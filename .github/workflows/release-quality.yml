@@ -15,6 +15,13 @@ on:
         description: Build signed release artifacts (main only)
         type: boolean
         default: false
+      mac_signing:
+        description: macOS identity for signed release artifacts
+        type: choice
+        default: self-signed
+        options:
+          - self-signed
+          - developer-id
 
 permissions:
   contents: read
@@ -94,12 +101,12 @@ jobs:
             driver_cache: win-x64
           - name: macos-x64
             os: macos-15-intel
-            args: --mac dmg --x64
+            args: --mac dmg zip --x64
             driver_cache: mac-x64
             verification_args: -c.mac.identity=- -c.mac.hardenedRuntime=false
           - name: macos-arm64
             os: macos-15
-            args: --mac dmg --arm64
+            args: --mac dmg zip --arm64
             driver_cache: mac-arm64
             verification_args: -c.mac.identity=- -c.mac.hardenedRuntime=false
           - name: linux
@@ -127,26 +134,49 @@ jobs:
       - name: Prepare protected release signing
         if: inputs.signed_release && runner.os != 'Linux'
         env:
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          MAC_CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
+          MAC_CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          MAC_SIGNING_MODE: ${{ inputs.mac_signing }}
+          MAC_SELF_SIGNED_SHA1: ${{ vars.MAC_SELF_SIGNED_SHA1 }}
+          APPLE_ID: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_TEAM_ID || '' }}
         run: node scripts/verify-release-signing-env.mjs --prepare
+      - name: Build self-signed macOS installers
+        if: inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'self-signed'
+        run: node scripts/build-mac.mjs ${{ matrix.args }}
       - name: Build installers
+        if: runner.os != 'macOS' || !inputs.signed_release || inputs.mac_signing != 'self-signed'
         env:
-          APPLE_ID: ${{ inputs.signed_release && runner.os == 'macOS' && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.signed_release && runner.os == 'macOS' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ inputs.signed_release && runner.os == 'macOS' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_ID: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_TEAM_ID || '' }}
         run: npx electron-builder ${{ matrix.args }} --publish never "-c.forceCodeSigning=${{ inputs.signed_release && runner.os != 'Linux' && 'true' || 'false' }}" ${{ !inputs.signed_release && matrix.verification_args || '' }}
       - name: Verify macOS notarization
-        if: inputs.signed_release && runner.os == 'macOS'
+        if: inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id'
         run: |
           app=$(find release -type d -name 'Muster Console.app' -print -quit)
           test -n "$app"
           xcrun stapler validate "$app"
+      - name: Verify macOS upgrade
+        if: inputs.signed_release && runner.os == 'macOS'
+        run: node scripts/test-packaged-upgrade.mjs mac
+      - name: Verify macOS upgrade with a test signature
+        if: runner.os == 'macOS' && !inputs.signed_release
+        run: node scripts/test-packaged-upgrade.mjs mac --self-signed-test
+      - name: Prepare Linux upgrade fixtures
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+      - name: Verify Linux AppImage and deb upgrades
+        if: runner.os == 'Linux'
+        env:
+          XDG_SESSION_TYPE: x11
+          MUSTER_UPGRADE_DISPOSABLE_VM: '1'
+        run: |
+          xvfb-run --auto-servernum node scripts/test-packaged-upgrade.mjs appimage
+          xvfb-run --auto-servernum node scripts/test-packaged-upgrade.mjs deb
       - name: Archive installers and packaged applications
         run: tar -cf "${{ runner.temp }}/packaged-${{ matrix.name }}.tar" -C release .
       - uses: actions/upload-artifact@v7
@@ -256,21 +286,27 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
+      - run: npm ci
       - uses: actions/download-artifact@v8
         with:
           pattern: packaged-*
           path: artifacts
           merge-multiple: true
-      - name: Extract installers before computing checksums
+      - name: Extract each target before assembling the update feed
         run: |
-          mkdir -p release
           for archive in artifacts/packaged-*.tar; do
-            tar -xf "$archive" -C release
+            target="$(basename "$archive" .tar)"
+            destination="release/${target#packaged-}"
+            mkdir -p "$destination"
+            tar -xf "$archive" -C "$destination"
           done
-      - run: node scripts/verify-release-artifacts.mjs
+      - run: node scripts/verify-release-artifacts.mjs release --matrix
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.signed_release && 'release' || 'verification' }}-manifest
-          path: release/release-manifest.json
+          path: |
+            release/release-manifest.json
+            release/latest*.yml
           if-no-files-found: error
           retention-days: 30

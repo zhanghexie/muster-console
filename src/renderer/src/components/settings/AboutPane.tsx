@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { UpdaterStatus } from '../../../../shared/updater';
-import { PRODUCT_NAME_ZH } from '../../../../shared/productIdentity';
+import { PRODUCT_NAME_ZH, PRODUCT_REPOSITORY_URL } from '../../../../shared/productIdentity';
+import { useUpdaterStatus } from '../../updaterStatus';
 import { SettingRow, SettingsRows, SettingsSection } from './shared';
 import { FeedbackPane } from './FeedbackPane';
 
@@ -29,33 +30,33 @@ function formatTime(ts: number | undefined): string {
 /** 「关于」页：版本号 + 检查更新/下载进度/重启安装（主进程 updater 状态机的渲染层镜像）。 */
 export function AboutPane(): React.JSX.Element {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<UpdaterStatus | null>(null);
-  const [revealMiss, setRevealMiss] = useState(false);
-
-  useEffect(() => {
-    let mounted = true;
-    void window.api.updater.getState().then((s) => {
-      if (mounted) setStatus(s);
-    });
-    const off = window.api.on('updater:status', (s) => setStatus(s));
-    return () => {
-      mounted = false;
-      off();
-    };
-  }, []);
-
-  // 状态机任何迁移都视为新局面，清掉上一态的「安装包缺失」提示
-  useEffect(() => {
-    setRevealMiss(false);
-  }, [status]);
+  const status = useUpdaterStatus();
+  const [revealMiss, setRevealMiss] = useState<UpdaterStatus>();
+  const [openFailed, setOpenFailed] = useState(false);
 
   const check = (): void => {
     void window.api.updater.check();
   };
 
   const reveal = (): void => {
-    void window.api.updater.revealInstaller().then((ok) => setRevealMiss(!ok));
+    if (!status) return;
+    void window.api.updater.revealInstaller().then(ok => {
+      if (!ok) setRevealMiss(status);
+    }, () => setRevealMiss(status));
   };
+
+  const openReleases = async (): Promise<void> => {
+    setOpenFailed(false);
+    try {
+      const result = await window.api.shell.openExternal(`${PRODUCT_REPOSITORY_URL}/releases`);
+      setOpenFailed(!result.ok);
+    } catch {
+      setOpenFailed(true);
+    }
+  };
+  const releasesButton = <button type="button" className="btn ghost tiny" onClick={() => void openReleases()}>
+    {t('打开版本发布页')}
+  </button>;
 
   const stateLine = (): React.ReactNode => {
     if (!status) return null;
@@ -94,7 +95,7 @@ export function AboutPane(): React.JSX.Element {
             title={<span>{t(PRODUCT_NAME_ZH)} <code className="mono">v{status.currentVersion}</code></span>}
             desc={
               status.state === 'unsupported'
-                ? t('自动更新仅在 Windows 安装版（NSIS 安装包）上启用；macOS / Linux 请手动下载新安装包。')
+                ? t('当前安装方式需要手动下载新版。')
                 : stateLine()
             }
           >
@@ -105,13 +106,14 @@ export function AboutPane(): React.JSX.Element {
                 disabled={
                   status.state === 'checking' ||
                   status.state === 'downloading' ||
-                  status.state === 'downloaded'
+                  (status.state === 'downloaded' && revealMiss !== status)
                 }
                 onClick={check}
               >
                 {status.state === 'checking' ? t('检查中…') : t('检查更新')}
               </button>
-            ) : null}
+            ) : releasesButton}
+            {status.state === 'error' ? releasesButton : null}
           </SettingRow>
           {status.state === 'downloading' && status.progress ? (
             <SettingRow title={t('下载进度')} desc={
@@ -119,7 +121,8 @@ export function AboutPane(): React.JSX.Element {
                 ? `${formatBytes(status.progress.bytesPerSecond)}/s`
                 : undefined
             }>
-              <div className="about-progress" style={{ width: 160 }}>
+              <div className="about-progress" style={{ width: 160 }} role="progressbar"
+                aria-label={t('下载进度')} aria-valuenow={Math.min(100, Math.max(0, status.progress.percent))}>
                 <div className="about-progress-fill" style={{ width: `${Math.min(100, Math.max(0, status.progress.percent))}%` }} />
               </div>
             </SettingRow>
@@ -127,26 +130,33 @@ export function AboutPane(): React.JSX.Element {
           {status.state === 'downloaded' ? (
             <SettingRow
               title={t('新版本已就绪')}
-              desc={revealMiss ? t('安装包已被清理，请重新检查更新') : t('不立即重启也可以：退出应用时会自动完成安装。')}
+              desc={<span role="status">
+                {status.errorMessage || (revealMiss === status ? t('安装包已被清理，请重新检查更新')
+                  : status.installOnQuit ? t('不立即重启也可以：退出应用时会自动完成安装。')
+                    : status.requiresAdminApproval ? t('安装 deb 更新时，系统可能要求管理员授权。') : null)}
+              </span>}
             >
               <button type="button" className="btn tiny" onClick={() => void window.api.updater.install()}>
                 {t('重启并安装更新')}
               </button>
-              <button type="button" className="btn ghost tiny" onClick={reveal}>
+              {status.installerPath && revealMiss !== status ? <button type="button" className="btn ghost tiny" onClick={reveal}>
                 {t('打开安装包文件夹')}
-              </button>
+              </button> : releasesButton}
             </SettingRow>
           ) : null}
 
           <SettingRow
             title={t('自动更新')}
-            desc={t('发现新版本自动下载，退出应用时完成安装。')}
+            desc={status.state !== 'unsupported'
+              ? status.installOnQuit ? t('发现新版本自动下载，退出应用时完成安装。') : t('发现新版本自动下载，确认后安装。')
+              : undefined}
           >
             <span className={`s-tag ${status.state === 'unsupported' ? '' : 'ok'}`}>
               {status.state === 'unsupported' ? t('此平台不适用') : t('已启用')}
             </span>
           </SettingRow>
         </SettingsRows>
+        <div role="status">{openFailed ? t('无法打开版本发布页。') : ''}</div>
       </SettingsSection> : <p className="empty-hint">{t('加载版本信息…')}</p>}
       <FeedbackPane />
     </div>

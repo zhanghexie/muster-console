@@ -108,6 +108,15 @@ assert.match(
   /runningTasks\(\)/,
   'installNow 前必须查扩展任务 runningTasks——非空时暂缓而非硬撞 before-quit 确认门'
 );
+
+const main = fs.readFileSync(path.join(root, 'src/main/index.ts'), 'utf8');
+const shutdown = main.slice(main.indexOf("app.on('before-quit'"), main.indexOf('// ── 后台启动链'));
+assert.match(install, /macRestartPending = true;\s+app\.quit\(\)/,
+  'macOS must first request a normal workbench shutdown');
+assert.match(shutdown, /isQuitting = true;\s+const updateRestart = takeMacUpdateRestart\(\)/,
+  'macOS restart must be handed off after both shutdown barriers');
+assert.match(shutdown, /storeRef\?\.flushSync\(\);[\s\S]*event\.preventDefault\(\);\s+setImmediate\(updateRestart\)/,
+  'the native installer must run after workbench state has been flushed and window close is allowed');
 assert.match(install, /更新已暂缓/, '扩展任务运行中的暂缓分支必须带提示');
 
 console.log('updater-notify-wiring: all assertions passed');

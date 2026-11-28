@@ -173,7 +173,7 @@
 | [features/ui-capture.md](features/ui-capture.md) | **UI 截图采集**：非沙盒启动当前源码、遍历主要页面、生成截图索引与遗漏入口清单 |
 | [features/product-identity.md](features/product-identity.md) | **产品身份与命名**：`PRODUCT_NAME`（纯 ASCII 身份名，进 UA/安装器/日志/CLI）与 `PRODUCT_NAME_ZH`（仅界面的「集序」）的分工、禁止中英混排名、中文名进 UA 曾让四类自定义协议全挂的事故、安装器改名代价与存储身份不变的边界 |
 | [features/packaging.md](features/packaging.md) | **打包与安装包**：traversal 依赖收集器（packageManager 字段勿删）；依赖归类合同（renderer-only→devDependencies）；asarUnpack 整树解包（0.1.17 起）；0.1.23 死重裁剪（扩展名排除 / electronLanguages / beforePack 裁 @esbuild / claude·codex 平台 vendor）；体积基线与安装慢根因（NSIS+Defender 逐文件）；国内镜像内置（.npmrc registry + package.json config 段二进制镜像，覆盖口径与切源方法见文内） |
-| [features/auto-update.md](features/auto-update.md) | **Windows 安装版自动更新**通过 `zhanghexie/muster-console` 的公开 GitHub Releases 提供静默检查、差量下载和重启安装。任务栏、系统通知、托盘及设置「关于」页显示进度和安装状态。 |
+| [features/auto-update.md](features/auto-update.md) | **GitHub Releases 自动更新**覆盖 Windows NSIS、macOS Intel/Apple Silicon、Linux AppImage/deb。包含签名、更新元数据汇总、按包型安装及两版本升级验收。 |
 | [features/ipc-contract.md](features/ipc-contract.md) | **IPC 通道与返回值合同**：handle() 统一注册入口与通道注册表（web 网关复用、重复注册守卫、失败日志）；返回值合同规范——新通道一律 `{ok,error?}`/可判别联合、禁裸布尔当失败信号、裸布尔与 chat:switchModel 域错位属遗留登记触碰时对齐 |
 | [features/crash-observability.md](features/crash-observability.md) | **崩溃观测**：主进程 console 落盘（logs/main.log，1MB 滚 .old）+ render-process-gone 死因落盘 + crashReporter 本地 minidump（不联网）+ 既有渲染层错误上报链路盘点；主窗口滑动窗口限频自动 reload 自愈、超限发原生系统通知；起因=2026-09-25 安装版黑屏排查零痕迹 |
 

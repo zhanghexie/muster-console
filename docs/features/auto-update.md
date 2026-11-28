@@ -1,110 +1,62 @@
-# 自动更新（electron-updater）
+# 自动更新
 
-## 功能职责
+Muster Console 的生产安装包从 `zhanghexie/muster-console` 的公开 GitHub Releases 获取更新。`electron-builder.yml` 的 `publish` 配置在构建时写入 `resources/app-update.yml`。客户端匿名读取已发布的版本和对应资产。[GitHub Releases](https://github.com/zhanghexie/muster-console/releases)
 
-Windows 安装版（NSIS）的自动更新：启动后延迟静默检查更新源 → 发现新版自动后台下载（blockmap 差量，通常远小于 200MB 全量；下载全程任务栏进度条实时可见）→ 完成后系统 toast 必弹 + 弹「立即重启？」+ 托盘菜单插入「重启并安装更新」→ 静默安装并自启。用户可无视弹窗继续用旧版：退出应用时会自动补装（`autoInstallOnAppQuit` 默认开）。自动安装失败（如 UAC 被拒）走「打开已下载安装包手动安装」兜底。macOS/Linux 不启用（mac 自动更新必须签名+公证，未配置）。
+## 安装方式
 
-更新源为公开仓库 `zhanghexie/muster-console` 的 GitHub Releases。由此配置构建的安装包可匿名读取已发布的 Release。
+| 平台及包型 | 更新器 | 安装行为 |
+|---|---|---|
+| Windows x64 NSIS | `NsisUpdater` | 后台下载，确认重启或正常退出时安装。UAC 未授权时可从「关于」打开已下载的安装包。 |
+| macOS Intel 和 Apple Silicon | `MacUpdater` / Squirrel.Mac | 后台下载对应架构的 ZIP，等待原生签名校验和暂存完成。确认重启时先完成工作台退出收尾，再由 Squirrel 安装并启动。 |
+| Linux AppImage | `AppImageUpdater` | 通过 `APPIMAGE` 识别运行中的文件。确认重启后在同一目录暂存新文件，再原子替换原文件名，保留已有桌面入口和执行权限。 |
+| Linux deb | `DebUpdater` | 通过 `resources/package-type` 识别包型。后台下载，用户确认安装时由系统包管理器请求必要授权。重启前核对 dpkg 已配置的版本与下载的包一致。 |
 
-## 关键文件与入口
+Linux 当前发布矩阵生成 x64 的 AppImage 和 deb。开发态默认关闭更新，未识别的安装格式在「关于」提供发布页入口。macOS 和 Linux 已安装的旧版本需要手动装一次首个支持更新的新版本。
 
-| 文件 | 说明 |
+## 客户端入口
+
+- [`src/main/updater/target.ts`](../../src/main/updater/target.ts) 和 [`platformUpdater.ts`](../../src/main/updater/platformUpdater.ts) 选择包型及安装器。Linux 的文件替换和 dpkg 版本核验由 [`linuxInstall.ts`](../../src/main/updater/linuxInstall.ts) 负责。
+- [`src/main/updater/index.ts`](../../src/main/updater/index.ts) 负责启动后 3 分钟静默检查、下载进度、通知、安装错误以及 macOS 原生重启交接。静默检查失败记录日志，「关于」显示可操作的错误。活动扩展任务运行期间会暂缓重启。macOS 的重启请求由 [`src/main/index.ts`](../../src/main/index.ts) 在退出收尾完成后交回 Squirrel。
+- [`src/main/ipc/updater.ts`](../../src/main/ipc/updater.ts) 暴露 `updater:getState`、`updater:check`、`updater:install` 和 `updater:revealInstaller`。`install` 回传请求是否受理，下载和安装结果通过 `updater:status` 推送。设置「关于」显示进度和失败信息，可打开已下载文件或 GitHub 发布页。
+- 更新通知在发现新版时捕获工作区归属，后续用同一个通知键更新。重复检查同一已就绪版本时保留通知状态，迟到的进度事件不会覆盖已就绪或失败状态。
+
+## 发布到 GitHub
+
+从 `main` 手动运行 `release-quality` 并选择签名档。安装包放在 `packaged-signed-*` Actions 工件。`release-manifest` 工件提供三份已校验的更新元数据及安装包的 SHA-256 清单。解开各平台工件后，将清单列出的文件及发布说明上传到同一版本标签的 GitHub Release。草稿资产齐全后再公开发布。[GitHub Actions 发布矩阵](testing.md#github-actions-发布矩阵)
+
+| 更新元数据 | 对应该版本的资产 |
 |---|---|
-| [electron-builder.yml](../../electron-builder.yml) `publish` 块 | 构建时将 GitHub 发布源写入安装包的 `resources/app-update.yml`。客户端启动时读取该配置。 |
-| `package.json` `release:win` 脚本 | 出包 + 发布一体：`electron-builder --publish always` 自动上传三件套并建 tag/release |
-| `src/main/updater/index.ts` | 更新服务：事件挂载、状态机、启动检查调度、安装与兜底 |
-| `src/main/updater/surface.ts` | 全局可见面纯决策：任务栏进度值 / 通知条目文案 / 托盘菜单模板（`test/updater-surface.mjs` 守卫） |
-| `src/main/ipc/updater.ts` | `updater:getState / updater:check / updater:install / updater:revealInstaller`（走统一 `handle()`，web 网关可见） |
-| `src/shared/updater.ts` | `UpdaterStatus` 状态快照类型；`updater:status` 事件（登记于 `src/shared/ipcEvents.ts` 白名单） |
-| `src/renderer/src/components/settings/AboutPane.tsx` | 设置 →「关于」页：版本号、检查更新、下载进度、重启安装、手动兜底入口 |
-| `src/preload/index.ts` | `window.api.updater.*` 与 `app.version()` |
+| `latest.yml` | Windows 安装包和 `.exe.blockmap` |
+| `latest-mac.yml` | 两个架构的已签名 app ZIP、ZIP 的 `.blockmap` 和用于手动安装的 DMG |
+| `latest-linux.yml` | 同架构、同版本的 AppImage 和 deb |
 
-## 数据流
+[`prepare-release-update-feed.mjs`](../../scripts/prepare-release-update-feed.mjs) 在独立目录读取各构建的元数据，验证包型、架构、版本、SHA-512 和必要的 blockmap。macOS 合成一份同时列出 Intel 与 Apple Silicon ZIP 的 `latest-mac.yml`，发布时使用这份合成文件。
 
-```
-[构建期] electron-builder.yml publish 块 → resources/app-update.yml 烘进安装包
-[发布期] GH_TOKEN=… npm run release:win → electron-builder 上传 Setup.exe/.blockmap/latest.yml
-         到 GitHub Release（tag v<version>，releaseType: release 即直接发布）
-[运行期] initUpdater（registerIpc 链内调用一次）
-  ├─ 非 win32 或 dev（无 MUSTER_UPDATER_DEV=1）→ state='unsupported'，仅显示版本号
-  └─ NsisUpdater 子类（暴露 protected installerPath 供兜底）挂事件：
-       启动 +3min 静默检查（失败只记日志）→ checking
-       update-available → autoDownload 自动下载（差量优先，失败回退全量）
-         ├─ 系统 toast「发现新版本，正在后台下载」（updateKey=updater:progress；
-         │  同版本已播报过「已就绪」则跳过——「跳过重启 → 再次检查」会重发本事件，
-         │  不守卫会把通知倒回下载中文案且不再自愈）
-         └─ download-progress → updater:status 节流广播（500ms）+ 任务栏进度条
-              （下载进度不推通知——应用内通知面板已移除，toast 只在状态迁移时各弹
-              一次）。首个真进度解除「已就绪」播报守卫（缓存命中秒发 downloaded 无
-              进度事件，防打扰不受影响），同版本重下（撤回重发/缓存损坏）可再次走完
-              下载中→已就绪；downloaded/error 后迟到的进度事件直接忽略，不倒转状态机
-       update-downloaded → 同键通知收口「已就绪」+ 系统 toast 必弹
-         ├─ 窗口可见：ui.confirm「立即重启？」→ 是 = installNow
-         │    └─ installNow（X7-F03）：扩展任务运行中不硬撞 before-quit 确认门——
-         │       toast「更新已暂缓，将在下次退出工作台时完成安装」后返回，
-         │       退出时 autoInstallOnAppQuit 兜底；quit 被确认门取消（返回工作台）
-         │       时 noteInstallDeferred 清 30s 安装失败窗残留并补同款 toast
-         ├─ 托盘菜单插入「重启并安装更新 vX」（离开 downloaded 态自动移除）
-         └─ 不操作则退出时静默安装
-       error（安装触发失败，30s 窗口内）→ 保持 downloaded 态 + toast 指引手动安装
-       error（下载途中）→ 通知条目同键收口成「下载失败」（无开始条目的检查失败不打扰）
-```
+### macOS 发布签名
 
-通知条目归属「发现更新那一刻」的活动工区（`notifyWsId` 快照），全程固定：下载中切换工区不会分裂出第二条同键条目，面板可见性跟随归属工区；任务栏/托盘/toast/「关于」页不受切工区影响。
+签名档的 `mac_signing` 默认选择 `self-signed`。两种架构用同一张自签名代码签名证书，并将 `com.zhanghexie.muster.console` 和证书指纹写进应用的指定要求（designated requirement）。Squirrel 用已安装版本的指定要求验收新版。后续发布需继续使用原证书和私钥，更换证书的首个版本需要用户手动安装。
 
-状态机（`UpdaterState`）：`unsupported / idle / checking / downloading / downloaded / error`；快照经 `updater:getState` 拉取、`updater:status` 推送，`AboutPane` 订阅镜像。
+1. 在 macOS「钥匙串访问 → 证书助理 → 创建证书」中选择「自签名根」和「代码签名」，将有效期设到覆盖计划的发布周期。将证书连同私钥导出为带密码的 `.p12`，保留安全备份。[Apple 代码签名指南](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html)
+2. 在仓库「Settings → Secrets and variables → Actions」中，将 `.p12` 的单行 Base64 内容配置为 `MAC_CSC_LINK` secret，将导出密码配置为 `MAC_CSC_KEY_PASSWORD` secret。将证书的 40 位 SHA-1 指纹（去掉冒号）配置为 `MAC_SELF_SIGNED_SHA1` variable。
+3. 在 `main` 上手动运行签名档，保留 `mac_signing: self-signed`。
 
-## 手动发布 Windows 安装包
+用户首次安装时，从 GitHub 下载对应架构的 DMG，再将应用复制到可写的「应用程序」目录。此前安装的 ad-hoc 版需手动替换为第一版自签名应用。如果遇到 Gatekeeper 拦截，可在确认下载来源后按系统策略从「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)
 
-1. 源码和 Releases 使用同一个公开仓库。[`zhanghexie/muster-console`](https://github.com/zhanghexie/muster-console)
-2. 用 `npm version --no-git-tag-version` 更新版本号，将该版本提交推送到发布仓库。版本号以 `package.json` 为准。
-3. `GH_TOKEN=<PAT> npm run release:win`（Electron zip 与 nsis·winCodeSign 镜像已由 package.json `config` 内置，2026-09-20 起；npmmirror 故障需切官方源时设 `NPM_CONFIG_ELECTRON_MIRROR` / `NPM_CONFIG_ELECTRON_BUILDER_BINARIES_MIRROR` 覆盖——直接设 `ELECTRON_MIRROR` 会被内置值盖住，详见 [packaging.md](packaging.md)「国内镜像」）
-   - `GH_TOKEN`：classic PAT 勾 `repo` scope，或 fine-grained PAT 对该仓库给 Contents: read+write；只在发布机环境变量里，绝不入库；
-   - 发布机需能直连 github.com（electron-builder 上传走 GitHub API + uploads）；
-   - `releaseType: release` = 传完直接可见；若改回默认 draft，需要去 GitHub 页面手动点 Publish，更新器看不到 draft。
-   - **跨仓库首发 422 坑（2026-09-14 实测）**：electron-builder 建 Release 时把**本仓**的 commit SHA 当 `target_commitish` 传给发布仓库（该 SHA 在载体仓库不存在）；若彼时远端又没有对应 tag——载体仓库的 tag 不会自动产生，预建的 draft Release 也不生成 tag——POST /releases 即 422 "Published releases must have a valid tag"。此时 draft 可能已被发布流程转成正式 Release 且只传上一部分资产（如仅 blockmap），处于「更新源坏」状态。**修复：直接重跑本发布命令**——第二次运行能找到已存在的 Release 与 tag，补齐缺失资产（同名资产按名覆盖），全程幂等，无需手工清理；本地 `release/latest.yml` 若是旧构建残留（version 对不上），以上传后远端为准，勿手传。
-4. 发布后运行 `curl -fsS https://api.github.com/repos/zhanghexie/muster-console/releases/latest`，检查 `tag_name` 以及 `assets` 中的 `latest.yml`、安装包和对应的 `.blockmap`。
+选择 `developer-id` 时使用 `Developer ID Application` 证书和 Apple 公证。继续使用 `MAC_CSC_LINK` 和 `MAC_CSC_KEY_PASSWORD`，另配 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。发布包应保持兼容的签名团队和 bundle ID。[Apple Developer ID](https://developer.apple.com/developer-id/)
 
-## dev 联调（不打包）
+Windows 单平台可用 `npm run release:win` 直发。先更新版本、提交并推送对应源码，再从已配置 `GH_TOKEN`（仓库 Contents 写权限）的发布机运行。此命令按照 `releaseType: release` 直接公开 Windows 资产。多平台版本使用完整的签名矩阵和 Release 草稿流程。
 
-1. 项目根建 `dev-app-update.yml`（与 app-update.yml 同构）：
-   ```yaml
-   provider: github
-   owner: zhanghexie
-   repo: muster-console
-   ```
-2. 以 `MUSTER_UPDATER_DEV=1` 启动 dev：updater 启用 + `forceDevUpdateConfig` 读上面这份配置，启动 2s 后即检查。
-3. 端到端演练：远端发一个高于本地 `package.json` 版本的 Release → 观察 AboutPane 进度 → 下载完成弹窗 → 重启后安装（dev 态安装的是正式安装包，会把 dev 环境覆盖成安装版——建议在测试机做）。
+## 升级验证
 
-## 迁移
-
-- 更新源地址不写进应用代码：构建时由 `publish` 块烘成安装包内的 `app-update.yml`。将来换托管= 改 `publish` 块 + 换发布命令，应用代码零改动。
-- **clean-break 分叉**：Muster 使用新的 `appId`、`productName` 和 `executableName`，旧 MetaAgent 安装包不原地升级，用户需要单独安装 Muster。新客户端不读取旧 feed。
-- 安装包继续读取构建时写入的更新源。已安装的旧版本可通过旧源接收桥接版本，或手动安装指向新仓库的新版本。
+- `node test/run.mjs updater-platform updater-notify-wiring updater-surface release-artifacts packaging-file-filters` 运行包型、失败路径、状态流及发布清单回归。`npm run test:unit -- about-update` 运行「关于」页交互回归。
+- [`test-packaged-upgrade.mjs`](../../scripts/test-packaged-upgrade.mjs) 构建 `1.0.0` 和 `1.0.1` 两个真实测试安装包。运行时使用生产更新代码，通过只监听回环地址的 GitHub Releases 夹具下载、校验、安装并重启。`packaged-upgrade.spec.ts` 读取重新启动的进程版本，deb 另外检查系统安装记录。夹具使用独立测试身份和数据目录。
+- 两种 macOS runner 都执行升级。验证档运行 `node scripts/test-packaged-upgrade.mjs mac --self-signed-test`，两版夹具共用一张临时自签名证书。签名档使用对应的发布证书验证升级。`self-signed` 校验真实发布包和夹具的整包签名及证书指纹，`developer-id` 额外校验真实发布包的公证票据。
+- Linux runner 在 Xvfb 下运行 `appimage` 和 `deb` 升级。deb 验证须使用未安装 Muster Console 的一次性 Debian/Ubuntu 虚拟机，并设置 `MUSTER_UPGRADE_DISPOSABLE_VM=1`，因为测试会实际安装和清理系统包。该无界面测试以管理员身份验证包管理器的替换、版本和重启。图形授权、取消授权及 Wayland 桌面升级须在发布测试机单独验收。
+- 发布前用签名的真实应用安装包在 Intel、Apple Silicon 和 Linux X11/Wayland 预发行环境分别跑一次 N→N+1。从「关于」发起更新，确认重启后版本、会话和原有授权状态。Windows 安装版执行升级回归。
 
 ## 已知边界
 
-- **首次启用需人工过渡**：0.1.18 及更早的安装包内没有 app-update.yml（构建时无 publish 配置），永远无法自动更新——首个带更新能力的版本（0.1.19+）要靠用户最后手动安装一次，之后全自动。
-- **客户端网络要求**：更新检查和下载需要访问 GitHub API 与 Release 资产。网络受限时，手动检查会在「关于」页显示错误。
-- **静默升级 UAC 边界**（packaging.md 2026-09-08 实测）：HKLM 有 per-machine 残留记录时 `/S` 强制提权，UAC 被拒则装不上且外层无可靠退出码。updater 侧 30s 窗口内的安装 error 会转「手动安装」兜底提示（toast + AboutPane 的「打开安装包文件夹」）；若 error 晚于应用退出才发生，用户侧表现是「重启后仍是旧版」——重新检查更新即可，安装包仍在缓存。
-- **draft Release 客户端不可见**：GitHubProvider 只读 published release，别用 draft 做灰度。
-- 未配签名：electron-updater 未配置 `publisherName` 时跳过 Windows 签名校验，完整性靠 latest.yml 的 sha512；GitHub 不强制签名（与 GitLab 无关，代码签名是独立事项，见 packaging.md）。
-- 中文 artifactName 上传 GitHub 时经 safeArtifactName 归一化；Muster 当前产物名为 `Muster-Console-<v>-Setup.exe`，`latest.yml` 里引用的正是实际归一化名，客户端按 url 直取。
-
-## 验证方法
-
-- 静态：`npm run typecheck`、`npm run build`（main/preload/renderer 三端）。
-- 烘包验证：`build:win` 后看 `release/win-unpacked/resources/app-update.yml`，应为 `provider: github` + 正确 owner/repo。
-- 发布首个正式 Release 后，按上述查询命令确认匿名访问可返回版本和三个发布资产。
-- 状态机/IPC：dev 起 `MUSTER_UPDATER_DEV=1`（配 dev-app-update.yml）或直接看 AboutPane 的 unsupported 态与版本号显示。
-- 端到端（建议在测试机）：安装 0.1.19 → GitHub 发更高版本 → 重启应用等静默检查 → 验证差量下载、弹窗、静默安装与重启后版本号；再手工构造 HKLM 残留验证 UAC 兜底分支。
-
-## 设计初衷（2026-10-26 与用户定稿）
-
-> 依据 campaign-intent-drafts/D10-D14.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
-
-- 为谁/什么场景：Windows 安装版 electron-updater 自动更新——GitHub Releases 托管、差量下载、后台静默+toast/托盘/关于页三出口、退出补装、失败手动兜底。
-- 为什么这样设计：启动+3min 静默检查失败只记日志不打扰；状态机同键通知收口防「已就绪→下载中」倒转；通知条目归属发现更新那一刻的工区快照全程固定；安装 error 30s 窗口转「打开安装包手动装」兜底；更新源烘进 app-update.yml（换托管=改 publish 块零代码改动）；换源走桥接发布双发。
-- 明确不做：mac/Linux 不启用（签名未配）；网络无法访问 GitHub 时更新静默失败（About 页可见错误）；draft Release 不做灰度；不承诺内网环境可用。
-
----
+- 旧安装包继续读打包时内置的更新源。源迁移可通过旧源的桥接版本或手动安装。旧 MetaAgent 和 Muster 使用不同的应用身份，需要独立安装 Muster。
+- 客户端需要访问 GitHub Releases 和下载资产。正式版本以更高的应用版本号触发升级，草稿不会出现在稳定更新源。
+- AppImage 要放在可写目录。权限不足或下载损坏时，已运行的原文件继续可用。deb 安装需要可用的系统包管理器和管理员授权。在「关于」可看到失败原因和手动入口。
+- Windows 使用 NSIS，旧的 per-machine 安装记录或 UAC 拒绝可能阻止静默安装。安装失败可从「关于」打开对应安装包手动处理。

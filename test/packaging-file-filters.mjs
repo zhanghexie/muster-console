@@ -435,6 +435,8 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.deepEqual(definition.on.workflow_dispatch?.inputs?.signed_release, {
     description: 'Build signed release artifacts (main only)', type: 'boolean', default: false
   });
+  assert.equal(definition.on.workflow_dispatch?.inputs?.mac_signing?.default, 'self-signed');
+  assert.deepEqual(definition.on.workflow_dispatch?.inputs?.mac_signing?.options, ['self-signed', 'developer-id']);
   const jobs = definition.jobs;
   const qualitySteps = jobs.quality.steps;
   const dependenciesIndex = qualitySteps.findIndex(step => step.run === 'npm ci');
@@ -472,7 +474,13 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.equal(signing?.if, "inputs.signed_release && runner.os != 'Linux'");
   assert.equal(packageJob.env, undefined, 'verification steps must not inherit release signing secrets');
   assert.match(packageJob.steps[buildIndex].run, /"-c\.forceCodeSigning=\$\{\{ inputs\.signed_release && runner\.os != 'Linux' && 'true' \|\| 'false' \}\}"/, 'pass a literal signing boolean as one argument in Bash and PowerShell');
-  assert.equal(packageJob.steps.find(step => step.name === 'Verify macOS notarization')?.if, "inputs.signed_release && runner.os == 'macOS'");
+  const selfSignedBuild = packageJob.steps.findIndex(step => step.name === 'Build self-signed macOS installers');
+  assert.ok(selfSignedBuild > prepareIndex && selfSignedBuild < archiveIndex, 'sign and verify the macOS app before upload');
+  assert.equal(packageJob.steps[selfSignedBuild]?.if, "inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'self-signed'");
+  assert.equal(packageJob.steps[selfSignedBuild]?.run, 'node scripts/build-mac.mjs ${{ matrix.args }}');
+  assert.equal(packageJob.steps[buildIndex]?.if, "runner.os != 'macOS' || !inputs.signed_release || inputs.mac_signing != 'self-signed'");
+  assert.equal(packageJob.steps.find(step => step.name === 'Verify macOS notarization')?.if,
+    "inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id'");
   const smokeJob = jobs['packaged-smoke'];
   assert.equal(smokeJob.needs, 'package', 'installer smoke should follow the package job');
   assert.doesNotMatch(JSON.stringify(smokeJob.env ?? {}), /\brunner\s*\./, 'GitHub Actions cannot resolve runner context in job-level env');
@@ -485,15 +493,30 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.ok(restoreIndex >= 0 && restoreIndex < smokeJob.steps.indexOf(smokeSteps[0]), 'packaged smoke must unpack the tar before launching the executable');
   const manifestSteps = jobs['release-artifact'].steps;
   assert.deepEqual(jobs['release-artifact'].needs, ['package', 'packaged-smoke']);
-  assert.ok(!manifestSteps.some(step => step.run === 'npm ci'), 'the checksum manifest job only needs Node built-ins');
+  assert.ok(manifestSteps.some(step => step.run === 'npm ci'), 'the manifest job uses the locked YAML parser');
   const extractManifestIndex = manifestSteps.findIndex(step => step.run?.includes('tar -xf'));
   assert.ok(extractManifestIndex >= 0 && extractManifestIndex < manifestSteps.findIndex(step => step.run?.includes('verify-release-artifacts.mjs')), 'release manifest must hash the extracted installers');
+  assert.match(manifestSteps[extractManifestIndex].run, /tar -xf "\$archive" -C "\$destination"/, 'each macOS updater manifest needs its own directory before assembly');
+  assert.match(manifestSteps.find(step => step.with?.name?.includes('-manifest')).with.path, /latest\*\.yml/, 'the verified channel files must be available for publishing');
+  for (const name of ['macos-x64', 'macos-arm64']) {
+    assert.match(packageJob.strategy.matrix.include.find(target => target.name === name).args, /--mac dmg zip/);
+  }
+  const macUpgrade = packageJob.steps.findIndex(step => step.run?.includes('test-packaged-upgrade.mjs mac'));
+  assert.ok(macUpgrade > buildIndex && macUpgrade < archiveIndex, 'verify the signed updater before uploading macOS packages');
+  assert.equal(packageJob.steps[macUpgrade]?.if, "inputs.signed_release && runner.os == 'macOS'");
+  const testSignedUpgrade = packageJob.steps.findIndex(step => step.run?.includes('test-packaged-upgrade.mjs mac --self-signed-test'));
+  assert.ok(testSignedUpgrade > buildIndex && testSignedUpgrade < archiveIndex, 'exercise both architectures without release credentials in verification mode');
+  assert.equal(packageJob.steps[testSignedUpgrade]?.if, "runner.os == 'macOS' && !inputs.signed_release");
+  const linuxUpgrade = packageJob.steps.findIndex(step => step.run?.includes('test-packaged-upgrade.mjs deb'));
+  assert.ok(linuxUpgrade > buildIndex && linuxUpgrade < archiveIndex, 'verify Linux upgrades before uploading packages');
+  assert.match(packageJob.steps[linuxUpgrade].run, /test-packaged-upgrade\.mjs appimage/);
   for (const step of smokeSteps) {
     assert.equal(step.env?.MUSTER_PACKAGED_PROFILE_DIR, '${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}', step.name);
   }
   assert.match(workflow, /verify-release-signing-env\.mjs --prepare/, 'protected release package must fail closed before unsigned signing');
-  assert.match(workflow, /WIN_CSC_LINK: \$\{\{ secrets\.WIN_CSC_LINK \}\}/, 'Windows signing secret must be injected only through Actions secrets');
-  assert.match(workflow, /APPLE_APP_SPECIFIC_PASSWORD: \$\{\{ secrets\.APPLE_APP_SPECIFIC_PASSWORD \}\}/, 'macOS notarization secret must be injected only through Actions secrets');
+  assert.equal(signing?.env?.WIN_CSC_LINK, "${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}");
+  assert.equal(signing?.env?.MAC_SELF_SIGNED_SHA1, "${{ vars.MAC_SELF_SIGNED_SHA1 }}");
+  assert.match(signing?.env?.APPLE_APP_SPECIFIC_PASSWORD, /inputs\.mac_signing == 'developer-id' && secrets\.APPLE_APP_SPECIFIC_PASSWORD/);
 }
 
 // Packaged smoke must be able to isolate userData from an installed instance.

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { macSigningEnvironment, selectMacSigning, sign, verifySigningDetails } from '../scripts/build-mac.mjs';
+import { macSigningEnvironment, readSelfSignedFingerprint, selectMacSigning, sign,
+  verifySelfSignedRequirement, verifySigningDetails } from '../scripts/build-mac.mjs';
 
 const selected = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const other = 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
@@ -32,6 +33,14 @@ assert.deepEqual(macSigningEnvironment(imported), { CSC_LINK: 'fixture-certifica
 assert.equal(imported.CSC_NAME, selected, 'selecting the imported certificate must not modify the parent environment');
 assert.deepEqual(macSigningEnvironment({ CSC_LINK: ' ', CSC_NAME: selected }), { CSC_NAME: selected });
 
+const selfSignedEnv = { MUSTER_MAC_SELF_SIGNED_SHA1: selected.toLowerCase(), CSC_LINK: 'fixture.p12' };
+assert.deepEqual(selectMacSigning(selfSignedEnv, () => assert.fail('self-signed selection is explicit')),
+  { mode: 'self-signed', identity: '-' });
+assert.deepEqual(selectMacSigning({ MUSTER_MAC_SELF_SIGNED_SHA1: selected, CSC_KEYCHAIN: '/tmp/self-signed.keychain' },
+  () => assert.fail('self-signed selection is explicit')), { mode: 'self-signed', identity: '-' });
+assert.throws(() => selectMacSigning({ MUSTER_MAC_SELF_SIGNED_SHA1: selected }, keychain), /requires CSC_LINK or CSC_KEYCHAIN/);
+assert.throws(() => readSelfSignedFingerprint({ MUSTER_MAC_SELF_SIGNED_SHA1: 'invalid' }), /40-digit/);
+
 const options = { identity: selected, app: 'App.app', identityValidation: false, optionsForFile: () => ({}) };
 const builder = identity => ({ platformSpecificBuildOptions: { identity } });
 await sign(options, builder(selected), async actual => assert.equal(actual, options,
@@ -44,11 +53,38 @@ await assert.rejects(sign({ ...options, identity: 'Developer ID Application: Exa
   () => assert.fail('a certificate name does not identify the selected certificate')), /did not resolve an exact certificate fingerprint/);
 
 const appId = 'com.example.desktop';
-const sealedBundle = [`Identifier=${appId}`, 'Info.plist entries=32', 'Sealed Resources version=2 rules=13 files=1'];
-verifySigningDetails([...sealedBundle, 'Signature=adhoc', 'TeamIdentifier=not set'].join('\n'), appId, true);
-verifySigningDetails([...sealedBundle, 'Authority=Developer ID Application: Example Company (TEAM000001)',
-  'TeamIdentifier=TEAM000001'].join('\n'), appId, false);
-assert.throws(() => verifySigningDetails(`Identifier=${appId}\nSignature=adhoc\nInfo.plist=not bound\nSealed Resources=none`, appId, true), /sealed/);
-assert.throws(() => verifySigningDetails([...sealedBundle, 'Signature=adhoc'].join('\n'), appId, false), /expected Developer ID/);
+const selfSignedBuilder = { ...builder('-'), appInfo: { id: appId } };
+const selfSignedOptions = { ...options, identity: '-', platform: 'darwin', keychain: '/tmp/isolated.keychain',
+  optionsForFile: () => ({ hardenedRuntime: true, entitlements: 'product.plist' }) };
+const pinned = `designated => identifier "${appId}" and certificate leaf = H"${selected.toLowerCase()}"`;
+await sign(selfSignedOptions, selfSignedBuilder, async actual => {
+  assert.equal(actual.identity, selected, 'codesign receives the pinned certificate fingerprint');
+  assert.equal(actual.keychain, selfSignedOptions.keychain);
+  assert.equal(actual.preAutoEntitlements, false);
+  assert.deepEqual(actual.optionsForFile('App.app'), {
+    hardenedRuntime: true, entitlements: 'product.plist', timestamp: 'none', requirements: `=${pinned}`
+  });
+  assert.deepEqual(actual.optionsForFile('App.app/Contents/MacOS/Helper'), {
+    hardenedRuntime: true, entitlements: 'product.plist', timestamp: 'none'
+  });
+}, selfSignedEnv);
+await assert.rejects(sign({ ...selfSignedOptions, keychain: undefined }, selfSignedBuilder,
+  () => assert.fail('self-signed builds need a keychain'), selfSignedEnv), /requires the dedicated/);
+await assert.rejects(sign({ ...selfSignedOptions, identity: other }, selfSignedBuilder,
+  () => assert.fail('do not let an auto-discovered identity replace the pinned signer'), selfSignedEnv), /requires the dedicated/);
+verifySelfSignedRequirement(pinned, appId, selected);
+assert.throws(() => verifySelfSignedRequirement(`designated => identifier "${appId}"`, appId, selected), /must pin/);
+assert.throws(() => verifySelfSignedRequirement(pinned, appId, other), /must pin/);
+assert.throws(() => verifySelfSignedRequirement(`${pinned} or identifier "${appId}"`, appId, selected), /must pin/);
 
-console.log('macOS packaging signing: pinned Developer ID selection, explicit certificate, ambiguity, failure and ad-hoc fallback passed');
+const sealedBundle = [`Identifier=${appId}`, 'Info.plist entries=32', 'Sealed Resources version=2 rules=13 files=1'];
+verifySigningDetails([...sealedBundle, 'Signature=adhoc', 'TeamIdentifier=not set'].join('\n'), appId, 'ad-hoc');
+verifySigningDetails([...sealedBundle, 'Authority=Developer ID Application: Example Company (TEAM000001)',
+  'TeamIdentifier=TEAM000001'].join('\n'), appId, 'developer-id');
+verifySigningDetails([...sealedBundle, 'Signature size=1234', 'TeamIdentifier=not set'].join('\n'), appId, 'self-signed');
+assert.throws(() => verifySigningDetails(`Identifier=${appId}\nSignature=adhoc\nInfo.plist=not bound\nSealed Resources=none`,
+  appId, 'ad-hoc'), /sealed/);
+assert.throws(() => verifySigningDetails([...sealedBundle, 'Signature=adhoc'].join('\n'), appId, 'developer-id'), /expected developer-id/);
+assert.throws(() => verifySigningDetails([...sealedBundle, 'Signature=adhoc'].join('\n'), appId, 'self-signed'), /expected self-signed/);
+
+console.log('macOS packaging signing: Developer ID, ad-hoc and certificate-pinned self-signing passed');
