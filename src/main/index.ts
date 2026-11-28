@@ -124,7 +124,7 @@ import { isDevSandboxEnabled, setupDevSandbox } from './devSandbox';
 import { parseDemoArgs } from './demo/options';
 import { ensureInstanceId, loadInstancePorts } from './instance/portsFile';
 import { listAppInstances, removeInstanceHeartbeat, writeInstanceHeartbeat } from './instance/registry';
-import { noteInstallDeferred } from './updater';
+import { noteInstallDeferred, takeMacUpdateRestart } from './updater';
 import { installDevServerShutdown } from './devServerShutdown';
 import { attachEventRelay } from './webAccess/relay';
 import { WebAccessServer } from './webAccess/server';
@@ -599,6 +599,7 @@ app.whenReady().then(async () => {
   createTray({ showWindow: showMainWindow });
 
   app.on('before-quit', event => {
+    if (isQuitting) return;
     if (process.env.MUSTER_RUNTIME_DIAGNOSTICS === '1') console.info('[shutdown] barriers', {
       desktopQuitReady, runtimeKernelQuitReady
     });
@@ -682,7 +683,8 @@ app.whenReady().then(async () => {
       return;
     }
     isQuitting = true;
-    if (extensionRestartRequested) app.relaunch();
+    const updateRestart = takeMacUpdateRestart();
+    if (extensionRestartRequested && !updateRestart) app.relaunch();
     // 顺序有意：先把内存态同步落盘，再停各类定时器/监听，最后杀子进程。
     sessionsRef?.flushPersist();
     agentSessionsRef?.flushPersist();
@@ -697,6 +699,10 @@ app.whenReady().then(async () => {
     catch (error) { console.error('[desktop] scheduler epoch shutdown failed', error); }
     safetyRef?.dispose();
     removeInstanceHeartbeat(appInstance.id);
+    if (updateRestart) {
+      event.preventDefault();
+      setImmediate(updateRestart);
+    }
   });
 
   // ── 后台启动链：保持原有相对顺序（notify/scaffold/shellApi/IPC 语义不变），
@@ -1113,7 +1119,8 @@ app.whenReady().then(async () => {
           // close/release 必须交回 Promise：有 worktree 时 sessions 会 await 后再删目录
           close: (id, opts) => agentSessions.close(id, opts),
           refresh: (id) => void agentSessions.refresh(id),
-          release: (id) => agentSessions.release(id)
+          release: (id) => agentSessions.release(id),
+          nativeHistory: (s) => s.runtime ? agentSessions.drivers.get(s.runtime)?.nativeHistory : undefined
         });
         agentSessions.onPush((p) => {
           if (p.kind !== 'busy' || p.busy !== false) return;

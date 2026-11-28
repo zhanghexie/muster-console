@@ -7,9 +7,6 @@ export function registerUpdaterIpc(ctx: AppContext): void {
   initUpdater(ctx);
   handle('updater:getState', () => getUpdaterStatus());
   handle('updater:check', () => checkNow());
-  handle('updater:install', () => {
-    installNow();
-    return { ok: true };
-  });
+  handle('updater:install', () => ({ ok: installNow() }));
   handle('updater:revealInstaller', () => revealUpdaterInstaller());
 }

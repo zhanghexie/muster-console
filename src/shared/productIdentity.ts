@@ -21,6 +21,7 @@ export const PRODUCT_SLOGAN = '多多益善，集序有方。';
 export const PRODUCT_EASTER_EGG = 'Inspired by Han Xin’s muster.';
 
 export const PRODUCT_PACKAGE_NAME = 'muster-console';
+export const PRODUCT_REPOSITORY_URL = 'https://github.com/zhanghexie/muster-console';
 export const PRODUCT_APP_ID = 'com.zhanghexie.muster.console';
 export const PRODUCT_EXECUTABLE_NAME = 'MusterConsole';
 export const PRODUCT_STORAGE_DIR = 'muster-console';

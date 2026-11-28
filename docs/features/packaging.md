@@ -4,7 +4,7 @@
 
 Windows 安装器同时分发 [外部 Agent CLI](cli.md)：独立 `out/main/cliRuns/entry.mjs` 随 asarUnpack 解包，`resources/cli` 作为 extraResources 原样保留 Skill／安装脚本／调度说明。NSIS 安装与卸载钩子运行该脚本，维护当前用户 PATH 及带归属标记的命令入口；不额外依赖 Node.js。第三方同名命令冲突会报告并保留原命令。
 
-把 electron-vite 产物（`out/`）+ 生产依赖 node_modules 打成 Windows NSIS 安装包（`release/Muster-Console-<version>-Setup.exe`），mac dmg / linux AppImage·deb 同配置。体积与安装时长主要由「落盘总量 + 解出 asar 的物理文件数」决定。
+把 electron-vite 产物（`out/`）和生产依赖打成 Windows NSIS、macOS DMG 和更新 ZIP、Linux AppImage 与 deb。体积与安装时长主要取决于落盘总量和 ASAR 解包的物理文件数。[自动更新资产与发布校验](auto-update.md#发布到-github)
 
 ## 关键文件与入口
 
@@ -100,14 +100,15 @@ Unix 全局 Esc 监听辅助进程由构建插件单独打成 `out/main/desktop/
 
 1. `npm install`（Electron 二进制 v42 起无 postinstall，首个 `require('electron')` 时惰性下载并继承 config 镜像，见「国内镜像」节；`npm install` 本身不下载二进制）。
 2. `npm run rebuild`：node-pty 编到**宿主架构**的 Electron ABI（`build/Release` 只能放一个架构；另一架构 dmg 运行时由 `lib/utils.js` 回退到 `prebuilds/darwin-<arch>/` 的 N-API 产物，实测 Electron 43 可加载，prebuilds 里两个 darwin 架构都在、spawn-helper 执行位由 beforePack 补）。
-3. `npm run build:mac` 一次生成双架构 dmg，产物为 `release/Muster-Console-<version>-{arm64,x64}.dmg`。「一键打包」也使用这个脚本。CLI 的 `--arm64`/`--x64` 与 yml 的 `mac.target.arch` 取并集。
+3. `npm run build:mac` 一次生成双架构 DMG 和 ZIP。「一键打包」也使用这个脚本。仅指定架构时，CLI 的 `--arm64`/`--x64` 与 yml 的 `mac.target.arch` 取并集。CI 显式指定 `--mac dmg zip <架构>`，分别构建签名产物，再汇总更新元数据。
 
 已知边界（除上述并集行为外）：
 
 - **node-pty helperPath 双重 unpack（已修，钩子补丁）**：node-pty 1.1.0 unixTerminal 在模块加载时 `helperPath.replace('app.asar', 'app.asar.unpacked')`，假设自己住在 asar 里；本仓 node_modules 整树 asarUnpack，node-pty 从 require 起就在真实 `app.asar.unpacked/` 路径上，被二次拼成 `app.asar.unpacked.unpacked/` → spawn-helper ENOENT → 打包版终端创建即 "posix_spawnp failed."（**dev 路径不含 app.asar 子串，永远复现不了**）。beforePack 把 replace 锚定到 `path.sep` 使其幂等；node-pty 升级后模式未命中会打 warn，需人工核对。Windows 的 conpty 不走 unixTerminal，不受影响。
-- 本机 `build:mac` 与「一键打包」共用 `scripts/build-mac.mjs`。已配置 `CSC_LINK` 时从导入证书的临时钥匙串发现 Developer ID Application 身份。否则读取有效的钥匙串身份，可以用 `CSC_KEYCHAIN` 指定钥匙串。只有一个身份时按证书指纹使用，多个时用 `CSC_NAME` 指定证书 SHA-1。签名钩子将解析出的指纹传给签名工具，同名的新旧证书也可以精确选定。没有可用身份时使用整包 ad-hoc 签名，也可用 `CSC_IDENTITY_AUTO_DISCOVERY=false` 跳过本机钥匙串发现。指定的身份缺失、签名失败或验签失败时构建失败。每个架构在生成 DMG 前用 `codesign --verify --deep --strict` 校验整包，并核对 bundle ID 与实际签名模式。本机脚本只构建，不公证或发布。
-- 跨版本沿用 TCC 授权需要保留兼容的签名要求。使用 Developer ID Application 时保持同一签名团队与 `com.zhanghexie.muster.console` bundle ID。首次从临时签名换用 Developer ID 或重新生成 ad-hoc 版可能需要重授；请在系统设置为正在运行的那份应用授权。仅有 Electron 链接器签名的旧包也应重新打包后授权。[电脑操作状态与 macOS 授权](desktop-control.md#电脑操作状态与-macos-授权) · [Apple 签名要求](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
-- 日常 CI 使用 ad-hoc 签名生成 macOS 验证包。正式发布通过 `main` 的 signed release Actions 检查 Windows 证书、macOS Developer ID 和 Apple 公证凭据，再强制签名并校验公证票据。缺少凭据时发布构建在打包前失败。
+- 本机 `build:mac` 与「一键打包」共用 `scripts/build-mac.mjs`。设置 `MUSTER_MAC_SELF_SIGNED_SHA1` 可启用自签名，同时提供 `CSC_LINK`（`.p12` 路径或 Base64 内容）和 `CSC_KEY_PASSWORD`，或指定有此证书和私钥的 `CSC_KEYCHAIN`。临时钥匙串随构建清理。两种架构用整包签名，启动 Hardened Runtime，并核对指定要求里的 bundle ID 和证书指纹。[自动更新发布签名配置](auto-update.md#macos-发布签名)
+- 未设置自签名指纹时，脚本从 `CSC_LINK` 或 macOS 钥匙串发现 Developer ID Application 身份。可以用 `CSC_KEYCHAIN` 指定钥匙串。仅有一个身份时使用其证书指纹，多个时用 `CSC_NAME` 指定证书 SHA-1。同名的新旧证书也能精确选定。没有可用身份时使用整包 ad-hoc 签名，也可用 `CSC_IDENTITY_AUTO_DISCOVERY=false` 跳过本机钥匙串发现。身份缺失、签名或验签失败都会终止构建。每个架构出包前用 `codesign --verify --deep --strict --all-architectures` 校验，并核对 bundle ID 和签名模式。本机脚本仅生成安装和更新资产。
+- 跨版本沿用 TCC 授权需要保留兼容的签名要求。自签名保持同一证书和 bundle ID，Developer ID Application 保持兼容的签名团队和 bundle ID。首次转换签名方式或重打 ad-hoc 版后可能需要重授，请在系统设置为正在运行的应用授权。仅有 Electron 链接器签名的旧包也应重新打包后授权。[电脑操作状态与 macOS 授权](desktop-control.md#电脑操作状态与-macos-授权) · [Apple 签名要求](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
+- 日常 CI 使用 ad-hoc 签名生成 macOS 冒烟包，并用独立的临时自签名身份验证升级。正式发布通过 `main` 的 signed release Actions 检查并使用所选签名模式的凭据。`self-signed` 验证证书指纹和指定要求，`developer-id` 验证公证票据。
 - 出包后 `npm install` 恢复被裁剪的非 darwin 平台目录。
 - 验收口径：两个解包 app 里 `@esbuild`（嵌套 0.28.1 那份）必须是 x64+arm64 双架构；`node-pty/prebuilds/darwin-*/spawn-helper` 带执行位；ELECTRON_RUN_AS_NODE 下对解包 node_modules `require('node-pty')` 并 spawn `/bin/echo` 两架构都要通（x64 在 Rosetta 下测即可）。
 

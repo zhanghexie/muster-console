@@ -158,11 +158,13 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 
 ## GitHub Actions 发布矩阵
 
-`.github/workflows/release-quality.yml` 在 Windows、Ubuntu 和 macOS hosted runners 上执行日常测试、类型检查和构建。打包阶段按目标准备并校验固定版本 Cua 驱动。Windows 打包使用搭载 Visual Studio 2022 的 `windows-2022`，供固定版本的 node-gyp 重建 node-pty；macOS x64 使用 `macos-15-intel`，arm64 使用 `macos-15`。打包生成 Windows NSIS、macOS x64/arm64 DMG、Linux AppImage/deb。CI 将安装器和解包应用一起封装为 tar artifact，保留可执行位和符号链接；冒烟和发布清单阶段先解包再读取对应产物。Linux smoke 分别通过 Xvfb 覆盖 X11，并通过 headless Weston 覆盖 Wayland。`npm run test:packaged-smoke` 使用 Playwright Electron 启动实际产物，检查窗口、IPC、boot failure 和优雅关闭，并验证解包后的扩展 Worker 能完成启动握手。
+`.github/workflows/release-quality.yml` 在 Windows、Ubuntu 和 macOS hosted runners 上执行日常测试、类型检查和构建。打包阶段按目标准备并校验固定版本 Cua 驱动。Windows 打包使用搭载 Visual Studio 2022 的 `windows-2022`，供固定版本的 node-gyp 重建 node-pty。macOS x64 使用 `macos-15-intel`，arm64 使用 `macos-15`。打包生成 Windows NSIS、macOS 双架构 DMG 和更新 ZIP、Linux AppImage/deb。CI 将安装器和解包应用一起封装为 tar artifact，保留可执行位和符号链接。Linux smoke 分别通过 Xvfb 覆盖 X11，通过 headless Weston 覆盖 Wayland。`npm run test:packaged-smoke` 使用 Playwright Electron 启动实际产物，检查窗口、IPC、boot failure 和优雅关闭，并验证解包后的扩展 Worker 能完成启动握手。
 
 PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质量检查，也可以在 Actions → `release-quality` → Run workflow 选中目标分支并勾选 `Run quality checks only`。公开仓的安装包通过手动运行验证。私有维护仓的 `main` 推送在质量检查通过后也会继续打包和冒烟。
 
-手动运行默认打包、冒烟并生成 `packaged-verification-*` 和 `verification-manifest`。完成安装包分发范围及许可证验收后，可在 `main` 上勾选 `Build signed release artifacts (main only)` 进入正式发布验证。签名模式要求关闭 `Run quality checks only`，从 Actions secrets 检查 Windows 签名和 macOS Developer ID、公证凭据，强制签名并校验 macOS 公证票据，冒烟通过后生成 `release-manifest`。两种打包模式均通过 Actions artifacts 交付，electron-builder 使用 `--publish never`。 [GitHub 工件访问规则](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+手动运行默认打包、验证 macOS 双架构和 Linux 升级、冒烟并生成 `packaged-verification-*` 和 `verification-manifest`。完成安装包分发范围及许可证验收后，可在 `main` 上勾选 `Build signed release artifacts (main only)` 并关闭 `Run quality checks only`，进入正式发布验证。Windows 检查签名凭据。macOS 默认使用 `self-signed`，核对证书指纹和应用指定要求。选择 `developer-id` 时检查对应签名、公证凭据及公证票据。macOS 升级夹具在验证档使用临时自签名，在签名档使用对应的发布证书。发布清单阶段独立解包各目标，校验更新资产并生成合并后的 `latest-mac.yml`、Windows 和 Linux 更新元数据，以及 `release-manifest.json`。两种打包模式均通过 Actions artifacts 交付，electron-builder 使用 `--publish never`。[macOS 签名配置](auto-update.md#macos-发布签名) · [GitHub 工件访问规则](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+
+升级测试使用本地 GitHub Releases 夹具和实际打包的两个 Electron 版本，检查下载、安装和重新启动的版本。Linux deb 在一次性 runner 内通过真实包管理器安装。系统授权窗口及 Wayland 桌面升级另在发布测试机验证。[自动更新验收](auto-update.md#升级验证)
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
 
