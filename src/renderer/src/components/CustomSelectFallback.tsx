@@ -75,7 +75,7 @@ export function CustomSelectFallback({
 
   useLayoutEffect(() => {
     if (open) place();
-  }, [open, place, options]);
+  }, [open, place, options, value]);
   // Reposition once the real menu exists; path options can wrap over many lines.
   useLayoutEffect(() => {
     if (open && menuPos && menuRef.current) place();
