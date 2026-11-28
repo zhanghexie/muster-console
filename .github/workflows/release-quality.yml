@@ -166,7 +166,7 @@ jobs:
         run: >-
           npx electron-builder ${{ matrix.args }} --publish never
           "-c.forceCodeSigning=${{ inputs.signed_release && (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned')) && 'true' || 'false' }}"
-          ${{ inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && '-c.win.signExecutable=false -c.win.verifyUpdateCodeSignature=false' || '' }}
+          ${{ inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && '"-c.win.signExecutable=false" "-c.win.verifyUpdateCodeSignature=false"' || '' }}
           ${{ !inputs.signed_release && matrix.verification_args || '' }}
       - name: Verify unsigned Windows release
         if: inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned'

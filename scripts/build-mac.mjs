@@ -118,6 +118,21 @@ export function prepareSelfSignedKeychain(env) {
       'set-key-partition-list', '-S', 'apple-tool:,apple:,codesign:', '-s', '-k', password, keychain
     ]);
     checkSigningIdentity(keychain, fingerprint);
+    // macOS uses the search list to resolve the certificate chain even with --keychain.
+    const searchList = runSecurity('Could not read the macOS user keychain search list.', [
+      'list-keychains', '-d', 'user'
+    ]).split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => line.slice(1, -1));
+    runSecurity('Could not add the temporary signing keychain to the macOS user search list.', [
+      'list-keychains', '-d', 'user', '-s', keychain, ...searchList
+    ]);
+    const probe = path.join(directory, 'signing-probe');
+    fs.copyFileSync('/usr/bin/true', probe);
+    const signature = spawnSync('/usr/bin/codesign', [
+      '--force', '--sign', fingerprint, '--keychain', keychain, '--timestamp=none', probe
+    ], { encoding: 'utf8', timeout: 15_000 });
+    if (signature.error || signature.status !== 0) {
+      throw new Error(`Could not sign a probe with the imported macOS release identity. ${signature.error?.message ?? signature.stderr.trim()}`);
+    }
     delete env.CSC_LINK;
     delete env.CSC_KEY_PASSWORD;
     env.CSC_KEYCHAIN = keychain;

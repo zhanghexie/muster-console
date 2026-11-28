@@ -1,5 +1,6 @@
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { mkdtemp, readFile, writeFile, mkdir, readdir, stat, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, mkdir, readdir, realpath, stat, rm } from 'node:fs/promises';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomBytes, X509Certificate } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -149,12 +150,24 @@ let debInstalled = false;
 let succeeded = false;
 let testSigningDir;
 let cleanupSigning;
+let signingKeychain;
+let originalKeychains;
+const userKeychains = () => execFileSync('/usr/bin/security', ['list-keychains', '-d', 'user'], {
+  encoding: 'utf8', timeout: 10_000
+}).split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 try {
   if (disposableMacIdentity) {
     testSigningDir = await mkdtemp(path.join(tmpdir(), 'mac-upgrade-fixture-signing-'));
     Object.assign(process.env, createTestSigningIdentity(testSigningDir));
+    originalKeychains = userKeychains();
   }
   if (kind === 'mac' && !localAdHoc) cleanupSigning = prepareSelfSignedKeychain(process.env);
+  if (disposableMacIdentity) {
+    signingKeychain = await realpath(process.env.CSC_KEYCHAIN);
+    const visible = userKeychains();
+    assert.ok(visible.includes(`"${signingKeychain}"`), 'the imported signing keychain is visible to macOS code signing');
+    assert.ok(originalKeychains.every(item => visible.includes(item)), 'existing keychains remain visible while signing');
+  }
   if (kind === 'deb') {
     const query = spawnSync('/usr/bin/dpkg-query', ['--show', packageName], { stdio: 'ignore' });
     if (query.error || query.status !== 1) throw new Error('The disposable VM must have no existing Muster Console package.');
@@ -205,6 +218,11 @@ try {
   }
   try {
     cleanupSigning?.();
+    if (signingKeychain) {
+      const visible = userKeychains();
+      assert.ok(!visible.includes(`"${signingKeychain}"`), 'cleanup removes the temporary signing keychain from the search list');
+      assert.ok(originalKeychains.every(item => visible.includes(item)), 'cleanup preserves the original keychains');
+    }
   } finally {
     if (testSigningDir) await rm(testSigningDir, { recursive: true, force: true });
   }

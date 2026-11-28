@@ -486,8 +486,8 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   const buildRun = packageJob.steps[buildIndex].run;
   assert.ok(buildRun.includes(`"-c.forceCodeSigning=\${{ ${requiresSigning} && 'true' || 'false' }}"`),
     'pass a literal signing boolean as one argument in Bash and PowerShell');
-  assert.ok(buildRun.includes(`\${{ ${unsignedWindows} && '-c.win.signExecutable=false -c.win.verifyUpdateCodeSignature=false' || '' }}`),
-    'only the explicit unsigned Windows release may disable signing and omit the update publisher');
+  assert.ok(buildRun.includes(`\${{ ${unsignedWindows} && '"-c.win.signExecutable=false" "-c.win.verifyUpdateCodeSignature=false"' || '' }}`),
+    'PowerShell must forward each dotted unsigned Windows override as a single argument');
   const verifyUnsignedIndex = packageJob.steps.findIndex(step => step.name === 'Verify unsigned Windows release');
   const verifyUnsigned = packageJob.steps[verifyUnsignedIndex];
   assert.ok(verifyUnsignedIndex > buildIndex && verifyUnsignedIndex < archiveIndex, 'verify the unsigned installer and its update config before upload');
