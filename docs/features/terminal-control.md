@@ -10,7 +10,7 @@
 
 ### 本地 TUI 键盘输入
 
-`TerminalView.tsx` 将 xterm `onData` 原样交给 `window.api.pty.input(sessionId, data)`。`terminal/keyEvents.ts` 管理选区与输入的优先级：有选区时 Ctrl/Cmd+C 复制并清选区；Esc 和其他普通键清选区后继续交给 xterm，Esc 的 `\x1b` 必须在第一次按键就到达 TUI，用于 CLI 自己的打断/取消操作。扫描、爆炸遮罩期间仍阻止终端输入；全局弹层由 `KeybindingProvider` 优先处理，不同时打断下层 TUI。
+`TerminalView.tsx` 渲染终端容器与识屏浮层。`terminal/useTerminalSession.ts` 按会话持有 xterm、PTY 输出订阅、尺寸和识屏生命周期，隐藏时取消识屏和待执行的 fit，重新可见时补做 fit。该资源将 xterm `onData` 原样交给 `window.api.pty.input(sessionId, data)`。`terminal/keyEvents.ts` 管理选区与输入的优先级：有选区时 Ctrl/Cmd+C 复制并清选区；Esc 和其他普通键清选区后继续交给 xterm，Esc 的 `\x1b` 必须在第一次按键就到达 TUI，用于 CLI 自己的打断/取消操作。扫描、爆炸遮罩期间仍阻止终端输入；全局弹层由 `KeybindingProvider` 优先处理，不同时打断下层 TUI。
 
 每个终端不再安装全局 Esc 选区清理监听，避免隐藏/分屏终端残留选区时消费别处按键并抢回焦点。此路径是三个桌面平台共用的渲染层逻辑，没有新增系统按键模拟。
 

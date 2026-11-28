@@ -4,7 +4,8 @@
  * - 行右键：多选=批量隐藏/固定所选；单选=与行内按钮同义的菜单
  */
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { pathKey } from '../../src/shared/pathKey';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitRepoSummary } from '../../src/shared/types';
 import { RepoListPane } from '../../src/renderer/src/panels/gitpanel/RepoListPane';
@@ -173,4 +174,22 @@ describe('Git 仓库列表多选', () => {
     fireEvent.click(await screen.findByText('隐藏此仓库'));
     expect(toggleHidden).toHaveBeenCalledWith('E:/A/r1');
   });
+});
+
+it('待选仓库被隐藏或卸载时取消延迟选中', () => {
+  vi.useFakeTimers();
+  try {
+    const select = vi.fn();
+    const tree = renderHook(({ hidden }: { hidden: Set<string> }) => useRepoTree({ selectedPath: null,
+      setSelectedPath: select, repos: REPOS, hiddenRepoKeys: hidden, workspacePath: 'E:/A', repoSort: 'name' }),
+      { initialProps: { hidden: new Set<string>() } });
+    act(() => tree.result.current.scheduleSelectedPath(REPOS[0].path));
+    tree.rerender({ hidden: new Set([pathKey(REPOS[0].path)]) });
+    act(() => vi.runAllTimers());
+    expect(select).not.toHaveBeenCalled();
+    act(() => tree.result.current.scheduleSelectedPath(REPOS[1].path));
+    tree.unmount();
+    act(() => vi.runAllTimers());
+    expect(select).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
 });

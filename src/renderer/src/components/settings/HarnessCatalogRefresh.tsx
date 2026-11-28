@@ -1,5 +1,7 @@
 import { ErrorTip } from '../ErrorTip';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
+import { useDomEvent } from '../../hooks/useDomEvent';
 import { useTranslation } from 'react-i18next';
 import type { HarnessCatalogRefreshRow } from '../../../../shared/harnessCatalogRefresh';
 import { localizeGuiHostError } from '../../../../shared/guiHostError';
@@ -28,27 +30,21 @@ export function HarnessCatalogRefresh({ active, detecting }: { active: boolean; 
   const busy = state?.phase === 'detecting' || state?.phase === 'reading';
   const close = (): void => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
   useOverlayDismiss(visible && presence.mounted, close);
-  useEffect(() => {
-    const off = window.api.on('agentSession:harnessCatalogRefreshProgress', event => {
-      if (event.requestId !== request.current) return;
-      if (event.kind === 'catalogs') {
-        setState({ phase: 'reading', workspace: event.workspace, rows: event.rows });
-      } else {
-        setState(previous => previous ? { ...previous, rows: previous.rows.map(row => row.id === event.row.id ? event.row : row) } : previous);
-      }
-    });
-    return () => { request.current = null; off(); };
-  }, []);
-  useEffect(() => { if (!active) setOpen(false); }, [active]);
-  useEffect(() => {
-    if (!visible || !presence.mounted) return;
-    closeButton.current?.focus({ preventScroll: true });
-    const outside = (event: PointerEvent): void => {
-      if (event.target instanceof Node && !container.current?.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', outside);
-    return () => document.removeEventListener('pointerdown', outside);
+  useIpcEvent('agentSession:harnessCatalogRefreshProgress', event => {
+    if (event.requestId !== request.current) return;
+    if (event.kind === 'catalogs') {
+      setState({ phase: 'reading', workspace: event.workspace, rows: event.rows });
+    } else {
+      setState(previous => previous ? { ...previous, rows: previous.rows.map(row => row.id === event.row.id ? event.row : row) } : previous);
+    }
+  });
+  if (!active && open) setOpen(false);
+  useLayoutEffect(() => {
+    if (visible && presence.mounted) closeButton.current?.focus({ preventScroll: true });
   }, [visible, presence.mounted]);
+  useDomEvent(visible && presence.mounted ? document : null, 'pointerdown', (event: PointerEvent) => {
+    if (event.target instanceof Node && !container.current?.contains(event.target)) setOpen(false);
+  });
 
   const refresh = async (): Promise<void> => {
     setOpen(true);
@@ -58,11 +54,11 @@ export function HarnessCatalogRefresh({ active, detecting }: { active: boolean; 
     setState({ phase: 'detecting', workspace: '', rows: [] });
     try {
       const result = await window.api.agentSession.refreshHarnessModelCatalogs(id);
-      if (request.current !== id) return;
+      if (!container.current || request.current !== id) return;
       if (result.ok) setState({ phase: 'done', workspace: result.workspace, rows: result.rows });
       else setState(previous => ({ phase: 'done', workspace: previous?.workspace ?? '', rows: previous?.rows ?? [], error: result.error }));
     } catch (error) {
-      if (request.current === id) setState(previous => ({ phase: 'done', workspace: previous?.workspace ?? '', rows: previous?.rows ?? [],
+      if (container.current && request.current === id) setState(previous => ({ phase: 'done', workspace: previous?.workspace ?? '', rows: previous?.rows ?? [],
         error: (error as Error).message || String(error) }));
     } finally {
       if (request.current === id) request.current = null;

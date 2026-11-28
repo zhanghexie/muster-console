@@ -1,6 +1,8 @@
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip } from './ErrorTip';
 import { randomUuid } from '../../../shared/randomUuid';
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceRoot } from '../../../shared/types';
 import { pathKey } from '../../../shared/pathKey';
@@ -13,34 +15,32 @@ interface Props {
   controlRootId?: string;
   onChange: (roots: WorkspaceRoot[], defaultRootId?: string, controlRootId?: string) => void;
   onPick: () => Promise<string[] | undefined>;
+  picking?: boolean;
   onPickingChange?: (picking: boolean) => void;
   busy?: boolean;
   active?: boolean;
 }
 
 /** 创建/编辑复用。只编辑登记草稿；磁盘、真实路径和移除依赖由保存入口校验。 */
-export function WorkspaceRootsEditor({ roots, defaultRootId, controlRootId, onChange, onPick, onPickingChange, busy, active = true }: Props): React.JSX.Element {
+export function WorkspaceRootsEditor({ roots, defaultRootId, controlRootId, onChange, onPick, picking: controlledPicking, onPickingChange, busy, active = true }: Props): React.JSX.Element {
   const { t } = useTranslation();
-  const [picking, setPicking] = useState(false);
-  const [error, setError] = useState('');
-  const [expanded, setExpanded] = useState<string>();
-  const request = useRef(0);
+  const [localPicking, setLocalPicking] = useScopedState([active], false);
+  const picking = active && (controlledPicking ?? localPicking);
+  const [error, setError] = useScopedState([active], '');
+  const [expanded, setExpanded] = useScopedState<string | undefined>([active], undefined);
+  const request = useRequestOwner(active);
   const locked = !!busy || picking || !active;
-  useEffect(() => { onPickingChange?.(picking); }, [picking, onPickingChange]);
-  useEffect(() => {
-    setPicking(false);
-    setError('');
-    setExpanded(undefined);
-    return () => { request.current++; };
-  }, [active]);
-
+  const changePicking = (value: boolean): void => {
+    if (controlledPicking === undefined) setLocalPicking(value);
+    onPickingChange?.(value);
+  };
   const pick = async (): Promise<void> => {
-    const token = ++request.current;
-    setPicking(true);
+    const token = request.begin();
+    changePicking(true);
     setError('');
     try {
       const paths = await onPick();
-      if (token !== request.current || !paths?.length) return;
+      if (!request.isCurrent(token) || !paths?.length) return;
       const seen = new Set(roots.map((r) => pathKey(r.path)));
       const next = [...roots];
       let duplicate = false;
@@ -52,8 +52,8 @@ export function WorkspaceRootsEditor({ roots, defaultRootId, controlRootId, onCh
       if (next.length > roots.length) onChange(next, defaultRootId ?? next[0].id, controlRootId ?? next[0].id);
       if (duplicate) setError(t('源文件夹已在列表中'));
     } catch (err) {
-      if (token === request.current) setError(String((err as Error).message ?? err));
-    } finally { if (token === request.current) setPicking(false); }
+      if (request.isCurrent(token)) setError(String((err as Error).message ?? err));
+    } finally { if (request.isCurrent(token)) changePicking(false); }
   };
 
   return <div className="ws-roots-editor">

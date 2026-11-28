@@ -110,12 +110,14 @@ assert.match(
   '专注期间不得改写保存的页位'
 );
 
-// 2026-09-26 GitPanel 拆分：prefs 水合/写盘在 gitpanel/useGitPrefs.ts，SplitPane 落盘在 gitpanel/GitPanelCore.tsx
+// GitPanel 通过资源 hook 水合，prefs 层仍负责写盘。
 const gitPrefsSrc = fs.readFileSync(
   path.join(root, 'src/renderer/src/panels/gitpanel/useGitPrefs.ts'),
   'utf8'
 );
-assert.match(gitPrefsSrc, /parseHiddenView\(git\.hiddenView\)/, 'Git 面板必须从 workspace.json hydrate hiddenView');
+const gitHydrationSrc = fs.readFileSync(path.join(root, 'src/renderer/src/hooks/useGitPreferenceHydration.ts'), 'utf8');
+assert.match(gitPrefsSrc, /useGitPreferenceHydration\(/, 'Git 面板必须接入偏好水合');
+assert.match(gitHydrationSrc, /parseHiddenView\(git\.hiddenView\)/, '偏好水合必须从 workspace.json 读取 hiddenView');
 assert.match(gitPrefsSrc, /git:\s*\{\s*hiddenView/, 'Git 面板必须 patch hiddenView');
 const gitCoreSrc = fs.readFileSync(
   path.join(root, 'src/renderer/src/panels/gitpanel/GitPanelCore.tsx'),

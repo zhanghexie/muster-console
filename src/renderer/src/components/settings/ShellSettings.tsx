@@ -1,5 +1,6 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { ErrorTip } from '../ErrorTip';
-import React, { useEffect, useId, useState } from 'react';
+import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BgShellMode, ShellEnvInfo } from '../../../../shared/types';
 import { FieldRow, SettingRow, SettingsRows, SettingsSection } from './shared';
@@ -28,10 +29,15 @@ export function ShellSettings(): React.JSX.Element {
       .catch((e) => setError((e as Error).message || t('探测失败')));
   };
 
-  useEffect(() => {
-    reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  const initial = useAsyncQuery([], () => window.api.shell.getInfo());
+  const [seenInitial, setSeenInitial] = useState<ShellEnvInfo | undefined>();
+  if (initial.data && initial.data !== seenInitial) {
+    setSeenInitial(initial.data);
+    setInfo(initial.data);
+    setDraft(initial.data.manualGitBashPath);
+    setMode(initial.data.bgShellMode ?? 'auto');
+  }
+  const initialError = !info && initial.error ? String(initial.error instanceof Error ? initial.error.message : initial.error) : '';
 
   /** 整对象写 shell：patch 会整体替换 shell 字段，必须同时带上路径与档位防互踩 */
   const persist = (manualValue: string, modeValue: BgShellMode): void => {
@@ -142,10 +148,10 @@ export function ShellSettings(): React.JSX.Element {
             </FieldRow>
           ) : null}
           {msg ? <p className="settings-ok" role="status">{msg}</p> : null}
-          {error ? <ErrorTip message={error} /> : null}
+          {(error || initialError) ? <ErrorTip message={error || initialError} /> : null}
         </SettingsRows>
-      ) : error ? (
-        <SettingRow title={t('探测失败')} desc={<span role="alert">{error}</span>}>
+      ) : (error || initialError) ? (
+        <SettingRow title={t('探测失败')} desc={<span role="alert">{error || initialError}</span>}>
           <button type="button" className="btn tiny" onClick={reload}>{t('重试')}</button>
         </SettingRow>
       ) : (

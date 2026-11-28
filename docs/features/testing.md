@@ -47,11 +47,17 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - i18n 日常守卫核对全仓 `t()` 字面量和重复键，按 TypeScript 语法树检查渲染层裸中文、JSX 文本/属性及已登记的数据驱动文案；只遮盖翻译调用、正则与已验证的数据键。主进程和共享层的原文字面量由显式 `node test/i18n-coverage.mjs --audit` 检查；该扫描同时包含模型协议和持久数据，需要结合实际展示路径判断。日常门禁不会证明所有主进程错误都已翻译，已知用户可见错误通过对应字典与 IPC/组件回归核对。共享模块渲染安全守卫区分类型与运行时导入，也检查 Node 内置模块和真实 `process` 引用。
 - 真实 Git 进程测试与 Chromium 测试仍不进默认抽样（但被直接修改时会跑，见「无论档位」条）；长耗时集成专项可能吃满日常 55s 预算，预算耗尽按既有语义记 failed 而非静默跳过，完整验证用 `test:integration` / `test:visual` / `test:audit` 显式执行。专项数量和入口在输出中可见，`--list` 可查看每档实际清单与并入明细。
 - 组件日常档保留确认框与 presence 冒烟，优先直接修改的 spec，再按源码文件名/读文件补边挑选有限相关 spec。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
-- 文档改动不触发用例；`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
+- 文档改动只执行渲染层 Effect 边界守卫。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
 - `test/helpers/runScope.mjs` 让 AI 的 `--all` 和未过滤的 Vitest 请求降级日常档。现已识别 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`，以及 Cursor、Claude、MetaAgent、Gemini、OpenCode 标记。`--full` / `TEST_FULL=1` 能显式执行完整覆盖，并使用全量预算。
 - `test/design-lint.mjs` 用 PostCSS 按完整值检查圆角；当前分屏短标记只允许指定的隐藏态和对应焦点态，工作区短竖线只允许在切区按钮持有 `aria-current="true"` 的行上显示。内置日报检查读取 `resources/extensions/daily-report/ui/panel.html` 发布源码，不读取工作区安装副本。
 
 原生下拉禁用检查`capability-ui-controls.mjs`是小型 UI 契约例外：渲染代码改动时日常必跑，不会被 16 项抽样省略；`native-select-policy.mjs`验证该选择规则。
+
+### 渲染层 Effect 边界
+
+`test/renderer-use-effect-boundary.mjs` 检查 `src/renderer` 中 React `useEffect` 的直接调用、别名、成员访问、解构和再导出。资源持有者按完整路径登记在 `effectOwnerEntries`，每条注明已有调用数上限和具体资源。业务文件出现直接调用，或资源文件超出登记上限，守卫都会返回非零并报告位置或超出上限的文件。
+
+`npm test` 即使在无改动或纯文档改动时也执行这条守卫，发布质量 CI 复用同一入口。可以用 `node test/run.mjs --audit renderer-use-effect-boundary` 单独检查。边界先启用，存量调用清理完后守卫转绿。优先用现有公共接口承接外部资源生命周期，针对业务状态在渲染时推导、按身份初始化或由明确的事件处理更新。 [既有调用审查](../audits/use-effect-review.md)
 
 ### 资源与时间预算
 
@@ -152,15 +158,19 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 
 ## GitHub Actions 发布矩阵
 
-`.github/workflows/release-quality.yml` 在 Windows、Ubuntu 和 macOS hosted runners 上执行日常测试、类型检查和构建。打包阶段按目标准备并校验固定版本 Cua 驱动。Windows 打包使用搭载 Visual Studio 2022 的 `windows-2022`，供固定版本的 node-gyp 重建 node-pty；macOS x64 使用 `macos-15-intel`，arm64 使用 `macos-15`。打包生成 Windows NSIS、macOS x64/arm64 DMG、Linux AppImage/deb。CI 将安装器和解包应用一起封装为 tar artifact，保留可执行位和符号链接；冒烟和发布清单阶段先解包再读取对应产物。Linux smoke 分别通过 Xvfb 覆盖 X11，并通过 headless Weston 覆盖 Wayland。`npm run test:packaged-smoke` 使用 Playwright Electron 启动实际产物，检查窗口、IPC、boot failure 和优雅关闭。
+`.github/workflows/release-quality.yml` 在 Windows、Ubuntu 和 macOS hosted runners 上执行日常测试、类型检查和构建。打包阶段按目标准备并校验固定版本 Cua 驱动。Windows 打包使用搭载 Visual Studio 2022 的 `windows-2022`，供固定版本的 node-gyp 重建 node-pty。macOS x64 使用 `macos-15-intel`，arm64 使用 `macos-15`。打包生成 Windows NSIS、macOS 双架构 DMG 和更新 ZIP、Linux AppImage/deb。CI 将安装器和解包应用一起封装为 tar artifact，保留可执行位和符号链接。Linux smoke 分别通过 Xvfb 覆盖 X11，通过 headless Weston 覆盖 Wayland。`npm run test:packaged-smoke` 使用 Playwright Electron 启动实际产物，检查窗口、IPC、boot failure 和优雅关闭，并验证解包后的扩展 Worker 能完成启动握手。
 
 PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质量检查，也可以在 Actions → `release-quality` → Run workflow 选中目标分支并勾选 `Run quality checks only`。公开仓的安装包通过手动运行验证。私有维护仓的 `main` 推送在质量检查通过后也会继续打包和冒烟。
 
-手动运行默认打包、冒烟并生成 `packaged-verification-*` 和 `verification-manifest`。完成安装包分发范围及许可证验收后，可在 `main` 上勾选 `Build signed release artifacts (main only)` 进入正式发布验证。签名模式要求关闭 `Run quality checks only`，从 Actions secrets 检查 Windows 签名和 macOS Developer ID、公证凭据，强制签名并校验 macOS 公证票据，冒烟通过后生成 `release-manifest`。两种打包模式均通过 Actions artifacts 交付，electron-builder 使用 `--publish never`。 [GitHub 工件访问规则](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+手动运行默认打包、验证 macOS 双架构和 Linux 升级、冒烟并生成 `packaged-verification-*` 和 `verification-manifest`。完成安装包分发范围及许可证验收后，可在 `main` 上勾选 `Build release artifacts (main only)` 并关闭 `Run quality checks only`，进入正式发布验证。Windows 默认使用 `signed` 并检查签名凭据。选择 `unsigned` 时校验 NSIS 安装包为未签名，且应用内更新配置省略 `publisherName`。macOS 默认使用 `self-signed`，核对证书指纹和应用指定要求。选择 `developer-id` 时检查签名、公证凭据及公证票据。macOS 升级夹具在验证档使用临时自签名，在正式发布档使用对应的发布证书。[发布签名配置](auto-update.md#发布到-github)
+
+发布清单阶段独立解包各目标，校验更新资产并生成合并后的 `latest-mac.yml`、Windows 和 Linux 更新元数据，以及 `release-manifest.json`。两种打包模式均通过 Actions artifacts 交付，electron-builder 使用 `--publish never`。[GitHub 工件访问规则](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+
+升级测试使用本地 GitHub Releases 夹具和实际打包的两个 Electron 版本，检查下载、安装和重新启动的版本。Linux deb 在一次性 runner 内通过真实包管理器安装。系统授权窗口及 Wayland 桌面升级另在发布测试机验证。[自动更新验收](auto-update.md#升级验证)
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
 
-CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的 Chromium 视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell，Linux 同时安装浏览器所需的系统依赖。
+CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 175 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
 
 质量检查、打包、冒烟、清单和 PR 审查草稿均通过 `setup-node` 配置 Node.js 24。工作流引用的 checkout、setup-node 和工件 Actions 也声明 Node.js 24 运行时。打包应用启动时使用 Electron 自带的运行时。`test/packaging-file-filters.mjs` 检查 CI 的 Node.js 版本、Actions 兼容版本，以及浏览器安装步骤的顺序和平台条件。
 

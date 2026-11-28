@@ -50,3 +50,27 @@ it('switching sessions closes the old review instead of showing another chat its
   act(() => currentApiMock().emit('sessions:changed', { sessions: [{ id: 'other', workspaceId: 'ws', name: 'Other' }], activeId: 'other' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });
+
+it('only shows changed active-workspace bubbles and replaces the toast expiry', async () => {
+  render(<StoreProvider><MobileApp /><Ready /></StoreProvider>);
+  await waitFor(() => expect(screen.getByTestId('ready').textContent).toBe('s'));
+  const bubble = (workspaceId: string, text: string) => currentApiMock().emit('ui:bubble', { workspaceId, text, status: 'idle' });
+
+  vi.useFakeTimers();
+  try {
+    act(() => bubble('ws', '待命'));
+    expect(screen.queryByText('待命')).toBeNull();
+    act(() => bubble('ws', '开始处理'));
+    expect(screen.getByText('开始处理')).toBeTruthy();
+    act(() => { vi.advanceTimersByTime(1500); bubble('other', '其他工作区'); });
+    expect(screen.queryByText('其他工作区')).toBeNull();
+    act(() => bubble('ws', '已完成'));
+    expect(screen.getByText('已完成')).toBeTruthy();
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.getByText('已完成')).toBeTruthy();
+    act(() => vi.advanceTimersByTime(1500));
+    expect(screen.queryByText('已完成')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

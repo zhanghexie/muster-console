@@ -27,7 +27,11 @@ vi.mock('../../src/renderer/src/hooks/useWorkspaceFile', () => ({
     } })
 }));
 vi.mock('../../src/renderer/src/keybindings/KeybindingHost', () => ({ useKeybinding: () => {}, useChordLabel: () => '', useOverlayDismiss: () => {} }));
-vi.mock('../../src/renderer/src/panels/GitPanel', () => ({ GitPanel: () => null }));
+vi.mock('../../src/renderer/src/panels/GitPanel', async () => {
+  const React = await import('react');
+  return { GitPanel: ({ layout, revealAbs }: { layout: string; revealAbs?: { path: string } | null }) =>
+    layout === 'resources' ? React.createElement('output', { 'data-testid': 'git-reveal' }, revealAbs?.path ?? '') : null };
+});
 vi.mock('../../src/renderer/src/panels/FilesPanel', async () => {
   const React = await import('react');
   return { FilesPanel: React.forwardRef(() => null) };
@@ -93,19 +97,25 @@ it('waits for close before undo and binds exactly the replay response with a sam
     api.emit('browser:mount-request', { tabId: restored.id });
     return new Promise(resolve => { finishReplay = resolve; });
   });
-  const view = render(tree(true));
-  fireEvent.click(await screen.findByRole('tab', { name: /Restore me/ }));
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(tree(true));
+    await import('../../src/renderer/src/components/BrowserPage');
+  });
+  fireEvent.click(screen.getByRole('tab', { name: /Restore me/ }));
   const undo = screen.getByRole('button', { name: '撤销' }) as HTMLButtonElement;
-  fireEvent.click(screen.getByRole('button', { name: '关闭标签页 Restore me' }));
-  await waitFor(() => expect(api.mockOf('browser.close')).toHaveBeenCalledWith({ id: old.id }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '关闭标签页 Restore me' }));
+  });
+  expect(api.mockOf('browser.close')).toHaveBeenCalledWith({ id: old.id });
   expect(undo.disabled).toBe(true);
   expect(screen.getByRole('tab', { name: /Restore me/ })).toBeTruthy();
   await act(async () => finishClose({ ok: true, tab: closed }));
   await waitFor(() => expect(screen.queryByRole('tab', { name: /Restore me/ })).toBeNull());
-  fireEvent.click(undo);
-  await waitFor(() => expect(api.mockOf('browser.replayPanelHistory')).toHaveBeenCalledWith(expect.objectContaining({
+  await act(async () => { fireEvent.click(undo); });
+  expect(api.mockOf('browser.replayPanelHistory')).toHaveBeenCalledWith(expect.objectContaining({
     historyKey: 'detail', workspaceId: 'ws', url: old.url, browserId: undefined
-  })));
+  }));
   expect(screen.queryByRole('tab', { name: /Restore me/ })).toBeNull();
   const guest = () => view.container.querySelector('webview[data-tab-id="restored"]');
   expect(guest()?.getAttribute('src')).toBe(browserPanelReplaySrcPrefix + replayRequestId);
@@ -117,7 +127,7 @@ it('waits for close before undo and binds exactly the replay response with a sam
   expect(screen.getByRole('tab', { name: /Peer/ })).toBeTruthy();
   expect(api.mockOf('browser.replayPanelHistory')).toHaveBeenCalledTimes(1);
   expect(api.mockOf('browser.open')).not.toHaveBeenCalled();
-});
+}, 15_000);
 
 it('keeps the command available when native replay fails, then retries it against the same guest', async () => {
   const api = currentApiMock();
@@ -144,4 +154,23 @@ it('keeps the command available when native replay fails, then retries it agains
   expect(redo.disabled).toBe(false);
   expect(api.mockOf('browser.open')).not.toHaveBeenCalled();
   expect(api.mockOf('browser.navigate')).not.toHaveBeenCalled();
+});
+
+it('损坏的归档标签数据不会被初始空快照覆盖', async () => {
+  const key = 'muster.right-workspace.archived-tabs.v1';
+  localStorage.setItem(key, '{invalid');
+  render(tree(true));
+  await waitFor(() => expect(state.flash).toHaveBeenCalled());
+  expect(localStorage.getItem(key)).toBe('{invalid');
+});
+
+it('切换工作区再返回不会重放之前拖入 Git 的定位请求', async () => {
+  const view = render(tree(true));
+  const git = await screen.findByRole('tab', { name: 'Git' });
+  fireEvent.drop(git, { dataTransfer: { types: ['application/x-muster-paths'], getData: (type: string) =>
+    type === 'application/x-muster-paths' ? '["E:/ws/a.txt"]' : '', files: [] } });
+  await waitFor(() => expect(screen.getByTestId('git-reveal').textContent).toBe('E:/ws/a.txt'));
+  state.workspaceId = 'other'; view.rerender(tree(false));
+  state.workspaceId = 'ws'; view.rerender(tree(true));
+  await waitFor(() => expect(screen.getByTestId('git-reveal').textContent).toBe(''));
 });

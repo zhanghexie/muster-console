@@ -1,5 +1,10 @@
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import { useInterval } from '../hooks/useInterval';
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip, ErrorTipDetails } from './ErrorTip';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { localizeKnowledgeHostText } from '../../../shared/knowledgeDisplayText';
 import type { KnowledgeSnapshot } from '../../../shared/knowledge';
@@ -64,51 +69,49 @@ export function MemoryProcessingView({ workspaceId, snapshot, initialFilter = 'a
   onRefresh: () => Promise<unknown>;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [filter,setFilter] = useState<Filter>(initialFilter), [offset,setOffset] = useState(0);
-  const [loadedPage,setPage] = useState<{context:string;value:MemoryCuratorQueuePage}|null>(null), [observedStatus,setStatus] = useState<MemoryCuratorSnapshot|null>(null);
-  const [loading,setLoading] = useState(false), [acting,setActing] = useState(false), [error,setError] = useState('');
-  const generation = useRef(0), actionGeneration = useRef(0), mounted = useRef(true), currentWorkspace = useRef(workspaceId);
+  const [filter,setFilter] = useScopedState<Filter>([workspaceId, initialFilter], initialFilter), [offset,setOffset] = useScopedState([workspaceId, initialFilter], 0);
+  const [loadedPage,setPage] = useScopedState<{context:string;value:MemoryCuratorQueuePage}|null>([workspaceId, initialFilter], null), [observedStatus,setStatus] = useScopedState<MemoryCuratorSnapshot|null>([workspaceId, initialFilter], null);
+  const [loading,setLoading] = useState(false), [acting,setActing] = useScopedState([workspaceId, initialFilter], false), [error,setError] = useScopedState([workspaceId, initialFilter], '');
+  const currentWorkspace = useRef(workspaceId);
+  const readOwner = useRequestOwner(JSON.stringify([workspaceId, filter, offset]));
+  const actionOwner = useRequestOwner(JSON.stringify([workspaceId, initialFilter]));
+  const eventTimer = useScheduledTimeout();
   currentWorkspace.current = workspaceId;
   const context = JSON.stringify([workspaceId,filter,offset]);
   const page = loadedPage?.context === context ? loadedPage.value : null;
   const status = observedStatus?.workspaceId === workspaceId ? observedStatus : null;
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current++; actionGeneration.current++; }; }, []);
-  useEffect(() => {
-    actionGeneration.current++;setFilter(initialFilter);setOffset(0);setPage(null);setStatus(null);setActing(false);setError('');
-  },[workspaceId,initialFilter]);
   const acceptStatus = useCallback((incoming:MemoryCuratorSnapshot):void => {
     if(incoming?.workspaceId !== currentWorkspace.current)return;
     setStatus(previous => previous?.workspaceId === incoming.workspaceId && (previous.generation > incoming.generation || previous.generation === incoming.generation && previous.updatedAt > incoming.updatedAt) ? previous : incoming);
   },[]);
   const load = useCallback(async (): Promise<void> => {
-    const token = ++generation.current; setLoading(true); setError('');
+    const token = readOwner.begin(); setLoading(true); setError('');
     try {
       const [entries,state] = await Promise.all([window.api.memoryCurator.inspect(workspaceId,{state:filter==='archived'?'all':filter,visibility:filter==='archived'?'archived':'visible',offset,limit:30}),window.api.memoryCurator.state(workspaceId)]);
-      if (!mounted.current || token !== generation.current || currentWorkspace.current !== workspaceId) return;
+      if (!readOwner.isCurrent(token) || currentWorkspace.current !== workspaceId) return;
       if (!entries || !Array.isArray(entries.items)) throw new Error(t('无法读取记忆整理记录'));
       const lastOffset = entries.total > 0 ? Math.floor((entries.total-1)/Math.max(1,entries.limit))*Math.max(1,entries.limit) : 0;
       if(offset > lastOffset){setOffset(lastOffset);return;}
       setPage({context,value:entries});acceptStatus(state);
-    } catch (failure) { if(mounted.current && token === generation.current)setError(String((failure as Error).message)); }
-    finally { if(mounted.current && token === generation.current)setLoading(false); }
-  },[workspaceId,filter,offset,context,t,acceptStatus]);
+    } catch (failure) { if(readOwner.isCurrent(token))setError(String((failure as Error).message)); }
+    finally { if(readOwner.isCurrent(token))setLoading(false); }
+  },[workspaceId,filter,offset,context,t,acceptStatus,readOwner]);
   const currentLoad = useRef(load); currentLoad.current = load;
   const currentRefresh = useRef(onRefresh);currentRefresh.current = onRefresh;
-  useEffect(() => {
-    setPage(null); void load();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const unsubscribe = window.api.memoryCurator.onChanged(incoming => {
-      if(incoming.workspaceId !== workspaceId || currentWorkspace.current !== workspaceId)return;
-      acceptStatus(incoming); clearTimeout(timer);
-      timer = setTimeout(() => { if(currentWorkspace.current !== workspaceId || !mounted.current)return;void currentLoad.current(); void currentRefresh.current().catch(() => undefined); },250);
-    });
-    const poll = setInterval(() => void currentLoad.current(),30_000);
-    return () => { generation.current++; clearTimeout(timer); clearInterval(poll); if(typeof unsubscribe === 'function')unsubscribe(); };
-  },[workspaceId,load,acceptStatus]);
+  useInterval(30_000, () => void currentLoad.current(), { immediate: true, restartKey: load });
+  useIpcEvent('memoryCurator:changed', incoming => {
+    if (incoming.workspaceId !== workspaceId || currentWorkspace.current !== workspaceId) return;
+    acceptStatus(incoming);
+    const scope = workspaceId;
+    eventTimer.schedule(() => {
+      if (currentWorkspace.current !== scope) return;
+      void currentLoad.current(); void currentRefresh.current().catch(() => undefined);
+    }, 250);
+  });
   const run = async (action: () => Promise<unknown>): Promise<void> => {
     if(acting)return;
-    const token=++actionGeneration.current,scope=workspaceId;
-    const current=():boolean=>mounted.current && token===actionGeneration.current && currentWorkspace.current===scope;
+    const token=actionOwner.begin(),scope=workspaceId;
+    const current=():boolean=>actionOwner.isCurrent(token) && currentWorkspace.current===scope;
     setActing(true);setError('');
     try { await action(); if(current())await Promise.all([currentLoad.current(),currentRefresh.current()]); }
     catch(failure) { if(current())setError(String((failure as Error).message)); }

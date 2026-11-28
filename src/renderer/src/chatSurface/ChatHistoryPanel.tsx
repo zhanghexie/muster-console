@@ -1,3 +1,4 @@
+import { useDomEvent } from '../hooks/useDomEvent';
 /**
  * 会话历史面板：右键点击用户消息气泡弹出，悬于转写中央（无遮罩，点面板外/Escape/✕ 关闭）。
  * 列表只列用户消息（每轮一条，单行截断）。交互：悬浮条目**不**动转写，只在面板
@@ -92,16 +93,11 @@ export function ChatHistoryPanel(props: {
   // 点面板以外区域关闭（无遮罩：转写就在面板下层，点哪都关；预览气泡不接指针
   // 事件，点击不会落在它身上，无需豁免）
   useOverlayDismiss(stage !== 'out', onClose);
-  React.useEffect(() => {
-    if (stage === 'out') return;
-    const onDocMousedown = (e: MouseEvent): void => {
+  useDomEvent((stage === 'out') ? null : document, 'mousedown', (e: MouseEvent): void => {
       const target = e.target instanceof Element ? e.target : null;
       if (target?.closest?.('.chat-history')) return;
       onClose();
-    };
-    document.addEventListener('mousedown', onDocMousedown);
-    return () => document.removeEventListener('mousedown', onDocMousedown);
-  }, [onClose, stage]);
+    });
 
   return (
     /* 居中层只负责定位（pointer-events 关，让面板外的点击落回转写），动画在内层；

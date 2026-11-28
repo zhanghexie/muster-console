@@ -1,3 +1,5 @@
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
 import React, { isValidElement, memo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useTranslation } from 'react-i18next';
@@ -8,6 +10,7 @@ import rehypeKatex from 'rehype-katex';
 import 'katex/dist/katex.min.css';
 import {
   WORKSPACE_FILE_LINK_SCHEME,
+  buildWorkspaceFileHref,
   parseWorkspaceFileHref
 } from '../../../shared/linkifyWorkspacePaths';
 import {
@@ -26,6 +29,7 @@ import { FileTypeIcon } from './FileTypeIcon';
 import { IconCopy } from './icons';
 import { ImageLightbox } from './ImageLightbox';
 import { localMarkdownImageUrl } from '../chatSurface/localMarkdownImage';
+import { parseChatFileTarget } from '../chatSurface/onFileLink';
 
 interface Props {
   text: string;
@@ -63,6 +67,14 @@ const URL_TRANSFORM = (url: string): string => {
   if (/^file:\/\//i.test(url)) return url;
   if (/^[A-Za-z]:[\\/]/.test(url)) return url;
   return defaultUrlTransform(url);
+};
+
+const CHAT_FILE_URL_TRANSFORM = (url: string, key: string): string => {
+  const target = URL_TRANSFORM(url);
+  if (target || key !== 'href') return target;
+  // The colon in report.md:16 looks like a scheme to the default transform.
+  const location = parseChatFileTarget(url);
+  return location?.line ? buildWorkspaceFileHref(location.path, location.line, location.col) : '';
 };
 
 function isHttpLink(href: string): boolean {
@@ -153,37 +165,21 @@ function CodeBlock({ children }: { children: React.ReactNode }): React.JSX.Eleme
   const { t } = useTranslation();
   const preRef = React.useRef<HTMLPreElement>(null);
   const [copyStatus, setCopyStatus] = React.useState<'idle' | 'copied' | 'failed'>('idle');
-  const copyLife = React.useRef({ mounted: true, request: 0, timer: null as number | null });
-  React.useEffect(() => {
-    const life = copyLife.current;
-    life.mounted = true;
-    return () => {
-      life.mounted = false;
-      life.request++;
-      if (life.timer != null) window.clearTimeout(life.timer);
-      life.timer = null;
-    };
-  }, []);
+  const copyOwner = useRequestOwner(null);
+  const resetCopyStatus = useScheduledTimeout();
   const copy = async (): Promise<void> => {
     const text = preRef.current?.textContent ?? '';
     if (!text) return;
-    const life = copyLife.current;
-    const request = ++life.request;
-    if (life.timer != null) window.clearTimeout(life.timer);
-    life.timer = null;
+    const request = copyOwner.begin();
+    resetCopyStatus.cancel();
     setCopyStatus('idle');
     try {
       await navigator.clipboard.writeText(text);
-      if (!life.mounted || life.request !== request) return;
+      if (!copyOwner.isCurrent(request)) return;
       setCopyStatus('copied');
-      // Business feedback lifetime, independent of the animation token duration.
-      life.timer = window.setTimeout(() => {
-        if (!life.mounted || life.request !== request) return;
-        life.timer = null;
-        setCopyStatus('idle');
-      }, 1500);
+      resetCopyStatus.schedule(() => setCopyStatus('idle'), 1500);
     } catch {
-      if (life.mounted && life.request === request) setCopyStatus('failed');
+      if (copyOwner.isCurrent(request)) setCopyStatus('failed');
     }
   };
   const copied = copyStatus === 'copied';
@@ -340,11 +336,12 @@ const MarkdownContent = memo(function MarkdownContent({ text, onFileLink, localI
   const plugins = React.useMemo(() => displayOnly ? REMARK_PLUGINS : [...REMARK_PLUGINS, [remarkUiArtifacts, { suppressedPaths }]] as Parameters<typeof ReactMarkdown>[0]['remarkPlugins'], [displayOnly, suppressedPaths]);
   const components = React.useMemo(() => displayOnly ? DISPLAY_COMPONENTS : buildComponents(onFileLink, localImages, imageCwd), [displayOnly, onFileLink, localImages, imageCwd]);
   const display = React.useMemo(() => guardInlineMathCurrency(softenCjkMarkdownEmphasis(text)), [text]);
+  const urlTransform = localImages && onFileLink ? CHAT_FILE_URL_TRANSFORM : URL_TRANSFORM;
   return (
     <ReactMarkdown
       remarkPlugins={plugins}
       rehypePlugins={REHYPE_PLUGINS}
-      urlTransform={displayOnly ? defaultUrlTransform : URL_TRANSFORM}
+      urlTransform={displayOnly ? defaultUrlTransform : urlTransform}
       skipHtml={displayOnly}
       components={components}
     >

@@ -1,8 +1,9 @@
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
 /**
  * 居中查找浮条共用壳：🔍 + 输入 + n/N + ↑↓ + 可选附加钮 + ×。
  * 进出场 usePresence + mp-pop，禁止自造时长/keyframes。
  */
-import React, { useEffect, useRef } from 'react';
+import React, { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { SearchBar } from './SearchBar';
@@ -36,14 +37,7 @@ export function FindFloatBar(props: {
     else if (r) (r as React.MutableRefObject<HTMLInputElement | null>).current = el;
   };
 
-  useEffect(() => {
-    if (!props.open) return;
-    const timer = window.setTimeout(() => {
-      innerRef.current?.focus();
-      innerRef.current?.select();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [props.open, props.focusEpoch]);
+  useTimeoutAfter(props.open ? 0 : null, () => { innerRef.current?.focus(); innerRef.current?.select(); }, props.focusEpoch);
 
   // 入 overlay 栈：Esc 走 overlay.close（捕获阶段）。不入栈时若看板探出条等已占栈，
   // Esc 会被吃掉，输入失焦后更收不到 SearchBar 自己的 keydown。

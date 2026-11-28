@@ -1,3 +1,5 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useRequestOwner } from '../hooks/useRequestOwner';
 /**
  * 手机端文件抽屉：右侧 90% 宽侧栏（mp-panel 骨架 + 自右滑入）。L3「⋯」菜单
  * 与聊天文件链接共用——链接目标经与桌面 SideToolsPanel 同款闸口判定（工作区内
@@ -8,7 +10,7 @@
  * （网页网关经 /media 字节路由、cookie 鉴权；Electron 壳回落自定义协议）；
  * office/归档等重格式出提示卡。编辑与外部目录仍归电脑端。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { FsDirEntry, WorkspaceFileRef, WorkspaceInfo } from '../../../shared/types';
 import { buildExternalFileUrl, previewKindForPath } from '../../../shared/filePreview';
@@ -85,33 +87,17 @@ function FileDetail(props: {
     | { phase: 'loading' }
     | { phase: 'ok'; content: string }
     | { phase: 'error'; error: string };
-  const [text, setText] = useState<TextState>({ phase: 'loading' });
-  useEffect(() => {
-    if (!props.active || !['text', 'markdown', 'html'].includes(kind)) return;
-    let cancelled = false;
-    setText({ phase: 'loading' });
-    void (async () => {
-      try {
-        const r = view.external
-          ? await window.api.fs.readExternal(view.path)
-          : await window.api.fs.readTextRef(view.fileRef);
-        if (cancelled) return;
-        if (r.ok) setText({ phase: 'ok', content: r.content });
-        else setText({ phase: 'error', error: r.error });
-      } catch (e) {
-        if (!cancelled) setText({ phase: 'error', error: e instanceof Error ? e.message : String(e) });
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [props.active, kind, view.path, view.external, view.fileRef, props.rootsRevision]);
-
-  /* 链接目标行：进入视口中心 */
-  const lineRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (text.phase === 'ok' && view.line) lineRef.current?.scrollIntoView({ block: 'center' });
-  }, [text, view.line]);
+  const textScope = JSON.stringify([kind, view.path, view.external, view.fileRef, props.rootsRevision]);
+  const reading = useAsyncQuery(props.active && ['text', 'markdown', 'html'].includes(kind) ? [textScope] : null, async () => {
+    const result = view.external ? await window.api.fs.readExternal(view.path) : await window.api.fs.readTextRef(view.fileRef);
+    if (!result.ok) throw new Error(result.error);
+    return { scope: textScope, content: result.content };
+  });
+  const text: TextState = reading.loading ? { phase: 'loading' }
+    : reading.error ? { phase: 'error', error: reading.error instanceof Error ? reading.error.message : String(reading.error) }
+    : reading.data?.scope === textScope ? { phase: 'ok', content: reading.data.content } : { phase: 'loading' };
+  const lineRef = useCallback((node: HTMLDivElement | null) => { node?.scrollIntoView({ block: 'center' }); },
+    [view.line, reading.data]);
 
   /* md 内链：按当前文件所在目录解析（与桌面 md 预览同规则），经闸口继续下钻 */
   const onMdLink = useCallback(
@@ -245,106 +231,86 @@ export function MobileFiles(props: {
     ? { kind: 'list', rootId: sources.roots[0].id, path: '' } : { kind: 'roots' }, [scope]);
   const [location, setLocation] = useState({ wsId: props.wsId, view: initialView });
   const view = location.wsId === props.wsId ? location.view : initialView;
-  const current = useRef({ scope, open: props.open, seq: 0 });
-  if (current.current.scope !== scope || current.current.open !== props.open) {
-    current.current = { scope, open: props.open, seq: current.current.seq + 1 };
-  }
-  useEffect(() => {
-    current.current.open = props.open;
-    return () => { current.current.open = false; current.current.seq++; };
-  }, [props.open]);
+  const routeRequest = useRequestOwner(JSON.stringify([scope, props.open]));
   const [openError, setOpenError] = useState<{ scope: string; message: string }>();
   const [refresh, setRefresh] = useState(0);
+  const [pendingTarget, setPendingTarget] = useState<{ scope: string; target: MobileFileTarget } | null>(null);
   const navigate = useCallback((next: FilesView): void => {
-    current.current.seq++;
+    routeRequest.invalidate();
+    setPendingTarget(null);
     setOpenError(undefined);
     setLocation({ wsId: props.wsId, view: next });
-  }, [props.wsId]);
+  }, [props.wsId, routeRequest]);
+  const hasWorkspace = props.workspace?.id === props.wsId;
+  const route = { open: props.open, target: props.target, nonce: props.nonce, workspaceId: props.wsId, hasWorkspace };
+  const [lastRoute, setLastRoute] = useState({ ...route, open: false });
+  if (lastRoute.open !== route.open || lastRoute.target !== route.target || lastRoute.nonce !== route.nonce ||
+    lastRoute.workspaceId !== route.workspaceId || lastRoute.hasWorkspace !== route.hasWorkspace) {
+    setLastRoute(route);
+    setPendingTarget(route.open && route.target ? { scope, target: route.target } : null);
+    if (route.open) {
+      setOpenError(undefined);
+      setLocation({ wsId: props.wsId, view: initialView });
+    }
+  }
   const rootId = view.kind === 'list' ? view.rootId : view.kind === 'file' ? view.fileRef?.rootId : undefined;
   const root = sources.roots.find(r => r.id === rootId);
   const rootError = sources.error || (rootId !== undefined && !root ? 'source folder not found' : '');
   const listKey = JSON.stringify([scope, view, refresh]);
-  const [list, setList] = useState<{ key: string; entries?: FsDirEntry[]; error?: string; watchError?: string }>();
-
-  /* 列表加载（从详情返回列表时也重拉，落进 agent 新写的文件） */
-  useEffect(() => {
-    if (!props.open || view.kind !== 'list' || rootError) return;
-    let cancelled = false;
-    void window.api.fs
-      .listDirRef({ workspaceId: props.wsId, rootId: view.rootId, relativePath: view.path })
-      .then((r) => {
-        if (cancelled) return;
-        setList({ key: listKey, ...(r.error ? { error: r.error } : { entries: sortEntries(r.entries), watchError: r.watchError }) });
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setList({ key: listKey, error: e instanceof Error ? e.message : String(e) });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [props.open, props.wsId, listKey, rootError]);
+  // Re-entering a directory reads its current entries, including newly written files.
+  const directory = useAsyncQuery<{ key: string; entries?: FsDirEntry[]; error?: string; watchError?: string } | null>(props.open && view.kind === 'list' && !rootError ? [listKey] : null, async () => {
+    if (view.kind !== 'list') return null;
+    const result = await window.api.fs.listDirRef({ workspaceId: props.wsId, rootId: view.rootId, relativePath: view.path });
+    return { key: listKey, ...(result.error ? { error: result.error } : { entries: sortEntries(result.entries), watchError: result.watchError }) };
+  });
+  const list = directory.data?.key === listKey ? directory.data : null;
 
   /**
    * 打开闸口：FileRef/主进程解析 → 根内 stat；目录进列表，文件只读预览。
    * 仅确认在所有源根之外的绝对路径可做磁盘级判断；相对路径不寻盘。
    */
-  const openTarget = useCallback(
-    (target: MobileFileTarget): void => {
-      const seq = ++current.current.seq;
-      const stillCurrent = (): boolean => current.current.open && current.current.scope === scope && current.current.seq === seq;
-      setOpenError(undefined);
-      setLocation({ wsId: props.wsId, view: initialView });
-      void (async () => {
-        try {
-          if (!props.workspace || sources.error) throw new Error(sources.error || t('工作区不存在'));
-          const resolved = target.fileRef ? { ok: true as const, fileRef: target.fileRef }
-            : await window.api.fs.resolveRef(props.wsId, target.path);
-          if (!stillCurrent()) return;
-          if (resolved.ok) {
-            const ref = resolved.fileRef;
-            if (ref.workspaceId !== props.wsId) throw new Error(t('工作区不存在'));
-            requireSourceRoot(props.workspace, ref.rootId);
-            const st = await window.api.fs.statRef(ref);
-            if (!stillCurrent()) return;
-            if (!st.ok) throw new Error(st.error || t('无法读取文件'));
-            navigate(st.isDirectory ? { kind: 'list', rootId: ref.rootId, path: ref.relativePath }
-              : { kind: 'file', path: ref.relativePath, fileRef: ref, external: false, line: target.line });
-            return;
-          }
-          // 仅确认在所有源根之外的绝对路径才可进外部只读；错误身份/越界不降级。
-          if (!target.fileRef && isAbsolutePath(target.path) && isOutsideWorkspaceRootsResult(resolved)) {
-            const stats = await window.api.shell.statPaths([target.path]);
-            const st = stats[target.path];
-            if (!stillCurrent()) return;
-            if (st?.exists && st.isFile) {
-              navigate({ kind: 'file', path: target.path, external: true, line: target.line });
-              return;
-            }
-            throw new Error(st?.exists ? t('外部目录请在电脑端查看') : t('文件不存在：{{path}}', { path: target.path }));
-          }
-          throw new Error(resolved.error);
-        } catch (err) {
-          if (!stillCurrent()) return;
-          const message = err instanceof Error ? err.message : String(err);
-          setOpenError({ scope, message });
-          props.onTip(message);
-        }
-      })();
-    },
-    [props.wsId, props.workspace, sources.error, scope, initialView, props.onTip, navigate, t]
-  );
+  const openTarget = useCallback((target: MobileFileTarget): void => {
+    routeRequest.invalidate();
+    setOpenError(undefined);
+    setLocation({ wsId: props.wsId, view: initialView });
+    setPendingTarget({ scope, target });
+  }, [routeRequest, props.wsId, initialView, scope]);
 
-  /* 新请求/重新打开才重置导航；元数据改名或排序保留当前位置，版本变化只让旧请求失效。
-   * 初次元数据到位后补处理目标；target 缺省 = 「⋯」菜单浏览源根。 */
-  const hasWorkspace = props.workspace?.id === props.wsId;
-  useEffect(() => {
-    if (!props.open) return;
-    if (!props.target) {
-      navigate(initialView);
-      return;
+  const routeEnabled = props.open && pendingTarget?.scope === scope;
+  const resolvedTarget = useAsyncQuery(routeEnabled ? [pendingTarget] : null, async signal => {
+    const pending = pendingTarget!;
+    const target = pending.target;
+    if (!props.workspace || sources.error) throw new Error(sources.error || t('工作区不存在'));
+    const resolved = target.fileRef ? { ok: true as const, fileRef: target.fileRef }
+      : await window.api.fs.resolveRef(props.wsId, target.path);
+    signal.throwIfAborted();
+    let view: FilesView;
+    if (resolved.ok) {
+      const ref = resolved.fileRef;
+      if (ref.workspaceId !== props.wsId) throw new Error(t('工作区不存在'));
+      requireSourceRoot(props.workspace, ref.rootId);
+      const stat = await window.api.fs.statRef(ref);
+      if (!stat.ok) throw new Error(stat.error || t('无法读取文件'));
+      view = stat.isDirectory ? { kind: 'list', rootId: ref.rootId, path: ref.relativePath }
+        : { kind: 'file', path: ref.relativePath, fileRef: ref, external: false, line: target.line };
+    } else if (!target.fileRef && isAbsolutePath(target.path) && isOutsideWorkspaceRootsResult(resolved)) {
+      const stats = await window.api.shell.statPaths([target.path]);
+      const stat = stats[target.path];
+      if (!stat?.exists || !stat.isFile) throw new Error(stat?.exists ? t('外部目录请在电脑端查看') : t('文件不存在：{{path}}', { path: target.path }));
+      view = { kind: 'file', path: target.path, external: true, line: target.line };
+    } else {
+      throw new Error(resolved.error);
     }
-    openTarget(props.target);
-  }, [props.open, props.target, props.nonce, props.wsId, hasWorkspace]);
+    return { pending, view };
+  }, error => {
+    const message = error instanceof Error ? error.message : String(error);
+    setOpenError({ scope, message });
+    props.onTip(message);
+  });
+  if (routeEnabled && pendingTarget && resolvedTarget.data?.pending === pendingTarget) {
+    setPendingTarget(null);
+    setLocation({ wsId: props.wsId, view: resolvedTarget.data.view });
+  }
 
   if (!presence.mounted) return null;
 
@@ -360,7 +326,7 @@ export function MobileFiles(props: {
     else props.onClose();
   };
   const entries = list?.key === listKey ? list.entries : undefined;
-  const listError = list?.key === listKey ? list.error || list.watchError : undefined;
+  const listError = !directory.loading && directory.error ? String(directory.error) : list?.error || list?.watchError;
 
   return (
     <div className="ma-files-layer">
@@ -401,14 +367,14 @@ export function MobileFiles(props: {
               {root ? <span className="ma-files-root-path">{root.path}</span> : null}
             </button>
             <button type="button" className="ma-topbar-btn" aria-label={t('刷新')} onClick={() => {
-              const seq = ++current.current.seq;
+              const seq = routeRequest.begin();
               const retry = root ? window.api.fs.refreshWatch(props.wsId, root.id) : Promise.resolve();
               void retry.then(result => {
                 if (result && !result.ok) throw new Error(result.error || t('无法读取文件'));
               }).catch(err => {
-                if (current.current.open && current.current.scope === scope && current.current.seq === seq) setOpenError({ scope, message: String(err) });
+                if (props.open && routeRequest.isCurrent(seq)) setOpenError({ scope, message: String(err) });
               }).finally(() => {
-                if (current.current.open && current.current.scope === scope && current.current.seq === seq) setRefresh(n => n + 1);
+                if (props.open && routeRequest.isCurrent(seq)) setRefresh(n => n + 1);
               });
             }}>{t('刷新')}</button>
           </div>

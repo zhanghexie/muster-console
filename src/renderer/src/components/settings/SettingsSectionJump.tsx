@@ -1,4 +1,6 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { useModalFocus } from '../../hooks/useModalFocus';
+import { useScopedState } from '../../hooks/useScopedState';
+import React, { createContext, useContext, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useOverlayDismiss } from '../../keybindings/KeybindingHost';
@@ -41,26 +43,14 @@ export function SettingsJumpTitle({ children }: { children: React.ReactNode }): 
 export function SettingsSectionJumpProvider({ children, activeTab }: { children: React.ReactNode; activeTab: string }): React.JSX.Element {
   const { t } = useTranslation();
   const [state, setState] = useState<{ entries: Entry[]; trigger: HTMLButtonElement; container: HTMLElement; host: HTMLElement } | null>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useScopedState([activeTab], false);
   const presence = usePresence(open);
   const dialog = useRef<HTMLDivElement | null>(null);
+  const initialFocus = useRef<HTMLButtonElement | null>(null);
   const destination = useRef<HTMLButtonElement | null>(null);
   const close = (): void => setOpen(false);
   useOverlayDismiss(open, close);
-  useEffect(() => { setOpen(false); }, [activeTab]);
-  useEffect(() => {
-    if (!open || !state || !presence.mounted) return;
-    const background = state.host.querySelector<HTMLElement>('.settings-tabpanes');
-    const wasInert = background?.inert ?? false;
-    if (background) background.inert = true;
-    dialog.current?.querySelector<HTMLButtonElement>('button')?.focus();
-    return () => {
-      if (background) background.inert = wasInert;
-      const target = destination.current ?? state.trigger;
-      destination.current = null;
-      if (target.isConnected) target.focus({ preventScroll: true });
-    };
-  }, [open, state, presence.mounted]);
+  useModalFocus(open && !!state && presence.mounted, state?.host.querySelector<HTMLElement>('.settings-tabpanes') ?? null, initialFocus, state?.trigger ?? null, destination);
 
   const show = (trigger: HTMLButtonElement): void => {
     const container = scrollContainer(trigger);
@@ -93,7 +83,7 @@ export function SettingsSectionJumpProvider({ children, activeTab }: { children:
         }}>
         <div className="settings-jump-header"><h2>{t('快速跳转')}</h2></div>
         <div className="settings-jump-list">{state.entries.map((entry, index) => <button type="button" key={index}
-          className="settings-jump-item" onClick={() => jump(entry)}>{entry.label}</button>)}</div>
+          ref={index === 0 ? initialFocus : undefined} className="settings-jump-item" onClick={() => jump(entry)}>{entry.label}</button>)}</div>
       </div>
     </div>, state.host)}</JumpContext.Provider>;
 }

@@ -45,6 +45,7 @@ export interface SelectionMenuState {
 
 export interface SelectionBangState {
   text: string;
+  tokens: string[];
   cwd?: string;
   /** 「爆炸」按钮的视口纵向位置，面板顶部尽量贴过去；横向仍居中 */
   originTop?: number;

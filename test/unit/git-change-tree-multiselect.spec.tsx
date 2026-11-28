@@ -48,6 +48,21 @@ function row(path: string): HTMLElement {
   return hit;
 }
 
+describe('GitChangeTree 焦点同步', () => {
+  it('切换区域时清除旧焦点，重新进入时采用选中文件', () => {
+    const props = {
+      files: makeFiles(), zone: 'unstaged' as const, busy: false,
+      badgeOf: () => 'M', onSelectFile: vi.fn(), onTogglePaths: vi.fn()
+    };
+    const { rerender } = render(<GitChangeTree {...props} selectedFile="src/a.ts" activeZone />);
+    expect(row('src/a.ts').className).toContain('is-active');
+    rerender(<GitChangeTree {...props} selectedFile={null} activeZone={false} />);
+    expect(row('src/a.ts').className).not.toContain('is-active');
+    rerender(<GitChangeTree {...props} selectedFile="src/b.ts" activeZone />);
+    expect(row('src/b.ts').className).toContain('is-active');
+  });
+});
+
 describe('GitChangeTree 多选', () => {
   it('Ctrl+点击切换选区且不触发查看 Diff；普通点击保持原行为', async () => {
     const onSelectFile = vi.fn();

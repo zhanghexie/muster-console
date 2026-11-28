@@ -36,6 +36,46 @@ it('添加 TODO 保存原文和名称，无可用 Worker/工作区也不创建�
   expect(currentApiMock().mockOf('sessions.create')).not.toHaveBeenCalled();
 });
 
+it('附件读取期间阻止保存，读取完成后立即使用表单持有的附件', async () => {
+  let reader!: ControlledReader;
+  class ControlledReader {
+    result = 'data:text/plain;base64,aGVsbG8=';
+    onload: (() => void) | null = null;
+    onloadend: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor() { reader = this; }
+    readAsDataURL() {}
+  }
+  vi.stubGlobal('FileReader', ControlledReader);
+  try {
+    const p = props(); renderTask(<NewTaskDialog {...p} />);
+    enterTask(screen.getByRole('textbox', { name: '任务' }), '待处理');
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: '添加代办' });
+    expect(save.disabled).toBe(false);
+    fireEvent.change(document.querySelector('input[type="file"]')!, {
+      target: { files: [new File(['hello'], 'notes.txt', { type: 'text/plain' })] }
+    });
+    expect(save.disabled).toBe(true);
+    act(() => { reader.onload?.(); reader.onloadend?.(); });
+    expect(save.disabled).toBe(false);
+    fireEvent.click(save);
+    await waitFor(() => expect(currentApiMock().mockOf('boardTodos.save')).toHaveBeenCalledWith(
+      expect.objectContaining({ attachments: [expect.objectContaining({ name: 'notes.txt', data: 'aGVsbG8=' })] }), undefined));
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('恢复代办附件后，移除附件立即更新保存条件', async () => {
+  currentApiMock().override('boardTodos.loadAttachments', async () => [
+    { id: 'doc', name: 'report.pdf', data: 'YQ==', mimeType: 'application/pdf' }
+  ]);
+  renderTask(<NewTaskDialog {...props()} todo={{ ...todo, task: '', attachmentKey: 'saved' }} />);
+  const remove = await screen.findByRole('button', { name: '移除附件 report.pdf' });
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: '保存代办' });
+  expect(save.disabled).toBe(false);
+  fireEvent.click(remove);
+  expect(save.disabled).toBe(true);
+});
+
 it('二次编辑恢复指定源目录和权限；保存失败保留草稿，成功更新同一个 TODO', async () => {
   const p = props(); renderTask(<NewTaskDialog {...p} todo={todo} />);
   expect(screen.getByRole('dialog', { name: '编辑代办' })).toBeTruthy();

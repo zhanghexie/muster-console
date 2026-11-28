@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
+import { useIpcEvent } from './useIpcEvent';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import type { SplitPaneRef } from '../../../shared/centerSplit';
 import { t } from '../../../shared/i18n';
 import { createCenterSplitSelectionGuard } from '../centerSplitSelectionGuard';
@@ -26,20 +27,18 @@ export function useCenterSplitSelection<T extends string>(options: SelectionOpti
     latest.current.setUtilityPanel(selection);
   }, []);
 
-  useLayoutEffect(() => { guard.current.invalidate(); }, [options.workspaceId]);
-  useEffect(() => {
-    const stop = window.api.on('sessions:reveal', payload => {
-      if (!guard.current.shouldHandleReveal(payload.sessionId, {
-        workspaceId: latest.current.workspaceId, utilityRevision: utilityRevision.current
-      })) return;
-      const deferReveal = guard.current.shouldDeferReveal(payload.sessionId, {
-        workspaceId: latest.current.workspaceId, utilityRevision: utilityRevision.current
-      });
-      setUtilityPanel(null);
-      if (!deferReveal) latest.current.revealSession();
+  useLayoutEffect(() => () => guard.current.invalidate(), [options.workspaceId]);
+  useIpcEvent('sessions:reveal', payload => {
+    if (!guard.current.shouldHandleReveal(payload.sessionId, {
+      workspaceId: latest.current.workspaceId, utilityRevision: utilityRevision.current
+    })) return;
+    const deferReveal = guard.current.shouldDeferReveal(payload.sessionId, {
+      workspaceId: latest.current.workspaceId, utilityRevision: utilityRevision.current
     });
-    return () => { stop(); guard.current.invalidate(); };
-  }, [setUtilityPanel]);
+    setUtilityPanel(null);
+    if (!deferReveal) latest.current.revealSession();
+  });
+
 
   const selectRef = useCallback((ref: SplitPaneRef, selectionOptions?: { deferReveal?: boolean }): void | Promise<void> => {
     const current = latest.current;

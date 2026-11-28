@@ -3,7 +3,7 @@
  * 或运行历史时常驻（工作流删光后仍可清理历史）；有问用户的待答问题时胶囊高亮并显示「待你答复」。面板 portal 进 .chat-input-shell，
  * 与后台任务面板同一布局与进出场（mp-pop mp-pop-up + usePresence）。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../../../shared/i18n';
 import { usePresence, MOTION } from '../components/motion';
@@ -16,7 +16,7 @@ export function WorkflowArea(props: { workspaceId: string }): React.JSX.Element 
   const [open, setOpen] = useState(false);
   const presence = usePresence(open, MOTION.menuMs);
   const { overview, reload } = useWorkflowOverview(workspaceId);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const setPanelNode = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;
@@ -27,11 +27,11 @@ export function WorkflowArea(props: { workspaceId: string }): React.JSX.Element 
   const visible =
     overview.workflows.length > 0 || overview.active.length > 0 || overview.recent.length > 0 || open || presence.mounted;
 
-  useEffect(() => {
-    if (!visible || shellEl) return;
-    const shell = rootRef.current?.closest('.chat-input-shell');
-    if (shell instanceof HTMLElement) setShellEl(shell);
-  }, [visible, shellEl]);
+  const attachRoot = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    const shell = node?.closest('.chat-input-shell');
+    setShellEl(shell instanceof HTMLElement ? shell : null);
+  }, []);
 
   const dismissRefs = useMemo(() => [rootRef, panelRef], []);
   useDismissOnOutsideClick(open, dismissRefs, () => setOpen(false));
@@ -50,7 +50,7 @@ export function WorkflowArea(props: { workspaceId: string }): React.JSX.Element 
   ) : null;
 
   return (
-    <div className="agent-composer-bgtasks agent-composer-workflow" ref={rootRef}>
+    <div className="agent-composer-bgtasks agent-composer-workflow" ref={attachRoot}>
       <button
         type="button"
         className={`bg-capsule wf-capsule${open ? ' is-open' : ''}${running > 0 ? ' is-running' : ''}${humanAsks > 0 ? ' has-ask' : ''}`}

@@ -82,6 +82,8 @@ Agent 调用
 
 后台 webview 仍留在原 DOM 位置，当前停放为固定 1280×900 非零布局，并设置隐藏、`inert`、`tabIndex=-1` 和 `pointer-events:none`。后台工具以 guest 身份为作用域，人工键鼠命中仍由前台的 webview 接收。切标签、会话和工作区不会卸载已有 guest，页面内存、草稿、滚动和历史由同一实例保持，因而仍有资源开销。关闭标签或归档其所属会话时解绑并销毁会话网页的 guest。归档时保留工作区共享网页。恢复会话后只恢复入口，网页显示或被后台请求时重新创建，不恢复页面内存或未提交表单。
 
+`BrowserPage` 的 `useBrowserTabs` 管理原生标签事件与初始恢复快照的先后顺序，`useBrowserWorkspaceBridge` 对账右侧模型并管理恢复壳、归属同步和迟到请求；恢复请求在工作面卸载后才返回时会关闭新建壳。`useBrowserGuest` 负责 guest 的 attach/detach 与外观消息订阅，切换可见性不替换网页节点。主页壁纸由 `useBrowserWallpaper` 管理读取、对象 URL 和错误提示；隐藏期间的错误在主页再次可见时报告一次。收藏图标读取随目标标签和 URL 失效，过期结果不会写到旧收藏。
+
 `BrowserPage` 在冷启动就订阅标签与挂载请求，不依赖用户先访问浏览器工作面。后台 mount 请求只创建目标 webview，不选中内容标签、不展开工作面，也不调用 `focus()`。 右侧分屏可同时呈现多个 guest，`BrowserPage` 按右侧槽位调整各 guest 的显示位置。用户在已显示的 guest 中点击时，`BrowserTabService` 从当前代且宿主窗口在前台的原生鼠标事件发出 `browser:guest-click`，渲染端按当前分屏与标签归属复核后更新工具栏焦点。StrictMode 的 effect 重放不应退役仍连接的 guest；实际节点断开后才上报 detach。
 
 跨中右栏放置仍未接入。Windows 隔离 Electron 探针显示，即使使用 `moveBefore` 移动包含 `<webview>` 的 DOM 容器，guest 仍换代且未保存输入丢失，不能套用扩展 iframe 的移动方式。另一个最小夹具 `test/e2e/webview-anchor-probe.spec.ts` 保持 webview 父节点固定，通过 CSS 锚点变更位置和跟随平移，guest 身份、脚本状态与输入值保持；简单平移动画逐帧位置误差小于 1 像素。鼠标命中和 guest 输入事件通过，物理键盘路由未验证。锚定层不会自动继承目标的裁切，须另行同步裁切；夹具验证了显式裁切和遮挡命中。这只是方案探索，不代表已接入工作台或验证多标签、真实虚拟屏动画、全套弹层和 macOS/Linux 真机。

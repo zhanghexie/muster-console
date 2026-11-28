@@ -79,6 +79,24 @@ beforeEach(() => {
 });
 
 describe('Worker model reference', () => {
+  it('关闭选择器后迟到的模型引用不会写入草稿', async () => {
+    const api = mockCatalog();
+    let finish!: (value: { targetRef: string; config: WorkerTargetConfig }) => void;
+    api.override('workerRouting.reference', () => new Promise(resolve => { finish = resolve; }));
+    const { editor } = composer();
+    typeInto(editor, '请用 /harness');
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    const dialog = await screen.findByRole('dialog', { name: '插入模型引用' });
+    fireEvent.click(await within(dialog).findByRole('tab', { name: 'Muster Core' }));
+    fireEvent.click(await within(dialog).findByRole('option', { name: 'Account A · Same model' }));
+    fireEvent.click(await within(dialog).findByRole('radio', { name: 'High' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '插入引用' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
+    await act(async () => finish({ targetRef: ref, config }));
+    expect(editor.textContent).toContain('/harness');
+    expect(within(editor).queryByRole('button', { name: label })).toBeNull();
+  });
+
   it('moves from Harness to model to parameters and confirms a single reference by keyboard', async () => {
     const api = mockCatalog();
     const { editor, onSend } = composer();
@@ -256,6 +274,14 @@ describe('Worker routing settings', () => {
     selections: [{ id: 'permissions', value: ':workspace' }, { id: 'approvalPolicy', value: 'on-request' }, { id: 'approvalsReviewer', value: 'user' }] };
   const consentLabel = '允许运行中跨 Harness，使用此候选选定的原生权限';
 
+  it('reports an invalid routing read without crashing the settings pane', async () => {
+    const api = mockCatalog();
+    api.override('workerRouting.read', async () => undefined as unknown as WorkerRoutingSettings);
+    render(<WorkerRoutingPane workspace={workspace} active/>);
+    await waitFor(async () => expect((await findAppTip()).textContent).toContain('无法读取派活配置'));
+    expect(screen.getByRole('group', { name: '自动派活应用范围' })).toBeTruthy();
+  });
+
   it('keeps both drafts and rebuilds an override from the saved global configuration after following', async () => {
     const api = mockCatalog();
     let global: WorkerRoutingConfig = { revision: 5, tiers: [{ id: 'light', kind: 'low', name: '轻量', description: '',
@@ -409,6 +435,7 @@ describe('Worker routing settings', () => {
     expect(screen.queryByRole('listbox', { name: '权限配置' })).toBeNull();
     expect(profile.closest<HTMLElement>('.worker-routing-cross-harness-body')?.inert).toBe(true);
     fireEvent.click(screen.getByText('跨 Harness 权限'));
+    expect(api.mockOf('agentSession.describeNativeConfig')).toHaveBeenCalledTimes(1);
 
     for (const [field, option] of [['权限配置', 'Workspace'], ['审批策略', 'On request'], ['审批者', 'User']]) {
       expect(checkbox().disabled).toBe(true);

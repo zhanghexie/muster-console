@@ -1,24 +1,21 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { fireEvent, render } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { guardVirtualScreenScroll } from '../../src/renderer/src/virtualScreenScrollGuard';
+import { resetVirtualScreenScroll } from '../../src/renderer/src/virtualScreenScrollGuard';
 
 it('切屏和重排不读取祖先滚动布局，实际异常滚动仍归零且卸载释放监听', () => {
   const read = vi.fn(); let left = 0;
   function View({ dock }: { dock: string }) {
-    const ref = useRef<HTMLDivElement>(null);
-    useEffect(() => {
-      const node = ref.current!;
-      Object.defineProperty(node, 'scrollLeft', { configurable: true, get: () => { read(); return left; }, set: value => { left = value; } });
-      return guardVirtualScreenScroll([node, null, node]);
-    }, [dock]);
-    return <div ref={ref} data-testid="view"><div data-testid="inner" /></div>;
+    return <div data-testid="view" data-dock={dock} onScroll={event => resetVirtualScreenScroll(event.currentTarget)}>
+      <div data-testid="inner" />
+    </div>;
   }
   const { getByTestId, rerender, unmount } = render(<View dock="terminal" />);
+  const node = getByTestId('view');
+  Object.defineProperty(node, 'scrollLeft', { configurable: true, get: () => { read(); return left; }, set: value => { left = value; } });
   rerender(<View dock="git" />);
   expect(read).not.toHaveBeenCalled();
   left = 16;
-  const node = getByTestId('view');
   fireEvent.scroll(node);
   expect(left).toBe(0);
   // The fallback owns its ancestor only, never an inner transcript/editor's offset.

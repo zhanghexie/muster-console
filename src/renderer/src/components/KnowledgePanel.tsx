@@ -1,4 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { t as translate } from '../../../shared/i18n';
 import { localizeKnowledgeHostText } from '../../../shared/knowledgeDisplayText';
@@ -30,23 +33,18 @@ function KnowledgeCard({ record, policySuppressed, deleted, readOnly, busy, api,
   onStop: (record:KnowledgeRecord)=>void; onRestore:(record:KnowledgeRecord,revision:number)=>void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false), [editing, setEditing] = useState(false), [promoting,setPromoting]=useState(false);
-  const [summary, setSummary] = useState(record.summary), [conditions, setConditions] = useState(record.applicability.join('\n'));
-  const [fields, setFields] = useState({ problem: record.problem ?? '', action: record.action ?? '', rationale: record.rationale ?? '', expectedFutureUse: record.expectedFutureUse ?? '', exceptions: (record.exceptions ?? []).join('\n') });
-  const [repoKey, setRepoKey] = useState(record.repoKey ?? ''), [branch, setBranch] = useState(record.branch ?? '');
-  const [evidence, setEvidence] = useState<KnowledgeEvidenceView | null>(null), [evidenceBusy, setEvidenceBusy] = useState(false), [evidenceError, setEvidenceError] = useState(''), [selectedEvidence, setSelectedEvidence] = useState('');
-  const evidenceGeneration = useRef(0), presence = usePresence(open);
-  useEffect(() => {
-    setSummary(record.summary); setConditions(record.applicability.join('\n')); setRepoKey(record.repoKey ?? ''); setBranch(record.branch ?? '');
-    setFields({ problem: record.problem ?? '', action: record.action ?? '', rationale: record.rationale ?? '', expectedFutureUse: record.expectedFutureUse ?? '', exceptions: (record.exceptions ?? []).join('\n') });
-    setEditing(false); setPromoting(false); setEvidence(null); setEvidenceBusy(false); setEvidenceError(''); evidenceGeneration.current++;
-  }, [record.id, record.revision]);
-  useEffect(() => () => { evidenceGeneration.current++; }, []);
+  const identity = [record.id, record.revision] as const;
+  const [open, setOpen] = useState(false), [editing, setEditing] = useScopedState(identity, false), [promoting,setPromoting]=useScopedState(identity, false);
+  const [summary, setSummary] = useScopedState(identity, record.summary), [conditions, setConditions] = useScopedState(identity, record.applicability.join('\n'));
+  const [fields, setFields] = useScopedState(identity, { problem: record.problem ?? '', action: record.action ?? '', rationale: record.rationale ?? '', expectedFutureUse: record.expectedFutureUse ?? '', exceptions: (record.exceptions ?? []).join('\n') });
+  const [repoKey, setRepoKey] = useScopedState(identity, record.repoKey ?? ''), [branch, setBranch] = useScopedState(identity, record.branch ?? '');
+  const [evidence, setEvidence] = useScopedState<KnowledgeEvidenceView | null>(identity, null), [evidenceBusy, setEvidenceBusy] = useScopedState(identity, false), [evidenceError, setEvidenceError] = useScopedState(identity, ''), [selectedEvidence, setSelectedEvidence] = useState('');
+  const evidenceOwner = useRequestOwner(JSON.stringify(identity)), presence = usePresence(open);
   const readEvidence = async (evidenceId: string, file?: string): Promise<void> => {
-    const token = ++evidenceGeneration.current; setEvidenceBusy(true); setEvidence(null); setEvidenceError(''); setSelectedEvidence(evidenceId);
-    try { const value = await api.evidence({ id: record.id, evidenceId, file }); if (token === evidenceGeneration.current) setEvidence(value); }
-    catch (error) { if (token === evidenceGeneration.current) setEvidenceError(String((error as Error).message ?? error)); }
-    finally { if (token === evidenceGeneration.current) setEvidenceBusy(false); }
+    const token = evidenceOwner.begin(); setEvidenceBusy(true); setEvidence(null); setEvidenceError(''); setSelectedEvidence(evidenceId);
+    try { const value = await api.evidence({ id: record.id, evidenceId, file }); if (evidenceOwner.isCurrent(token)) setEvidence(value); }
+    catch (error) { if (evidenceOwner.isCurrent(token)) setEvidenceError(String((error as Error).message ?? error)); }
+    finally { if (evidenceOwner.isCurrent(token)) setEvidenceBusy(false); }
   };
   return <article className="knowledge-card" aria-label={record.summary}>
     <div className="knowledge-meta"><span>{t(labels[record.kind])}</span><span>{t(scopes[record.namespace])}</span><span>{t(deleted ? '已删除' : policySuppressed?'策略已停用，暂停使用':statuses[record.status])}</span><span>r{record.revision}</span></div>
@@ -115,13 +113,31 @@ export function KnowledgePanel({ api, workspaceKey, initialTab = 'active', initi
   const { t } = useTranslation();
   const [localSnapshot, setSnapshot] = useState<{ workspaceKey: string; data: KnowledgeSnapshot } | null>(null), [tab, setTab] = useState<Tab>(initialTab);
   const snapshot = sharedSnapshot !== undefined ? sharedSnapshot : localSnapshot?.workspaceKey === workspaceKey ? localSnapshot.data : null;
-  const [query, setQuery] = useState(''), [namespace, setNamespace] = useState(initialNamespace), [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState(''), [namespace, setNamespace] = useState(initialNamespace), [error, setError] = useState(''), [operationBusy, setBusy] = useState(false);
   const [stateFilter, setStateFilter] = useState<StateFilter>(initialTab === 'pending' ? 'processing' : 'all');
-  const [searchHits, setSearchHits] = useState<KnowledgeHit[] | null>(null), [pageSize, setPageSize] = useState(30);
+  const [searchHits, setSearchHits] = useScopedState<KnowledgeHit[] | null>([tab, query, namespace, stateFilter, workspaceKey], null), [pageSize, setPageSize] = useScopedState([tab, query, namespace, stateFilter, workspaceKey], 30);
   const [observed, setObserved] = useState<{ workspaceKey: string; records: Record<string, ObservedRecord> }>({ workspaceKey, records: {} });
   const [confirmedDeletion,setConfirmedDeletion] = useState<{workspaceKey:string;id:string;revision:number}|null>(null);
   const [confirmedChange,setConfirmedChange] = useState<{workspaceKey:string;record:KnowledgeRecord;fromRevision:number}|null>(null);
   const generation = useRef(0), searchContext = useRef('');
+  const [queryScope, setQueryScope] = useState({ api, workspaceKey });
+  if (queryScope.api !== api || queryScope.workspaceKey !== workspaceKey) {
+    setQueryScope({ api, workspaceKey }); generation.current++; setSnapshot(null); setQuery('');
+  }
+  const initialList = useAsyncQuery([api, workspaceKey], async () => {
+    const token = ++generation.current;
+    try { return { workspaceKey, token, data: await api.list(), error: '' }; }
+    catch (failure) { return { workspaceKey, token, data: null, error: String((failure as Error).message ?? failure) }; }
+  });
+  const [seenInitialList, setSeenInitialList] = useState(initialList.data);
+  if (!initialList.loading && initialList.data && initialList.data !== seenInitialList) {
+    setSeenInitialList(initialList.data);
+    if (initialList.data.workspaceKey === workspaceKey && initialList.data.token === generation.current) {
+      if (initialList.data.data) { setSnapshot({ workspaceKey, data: initialList.data.data }); setError(''); }
+      else setError(t('记忆列表刷新失败：{{error}}', { error: initialList.data.error }));
+    }
+  }
+  const busy = operationBusy || initialList.loading;
   const focusRequest = useRef<{ workspaceKey: string; entryId: string | undefined; applied: boolean } | null>(null);
   const isHistory = tab === 'history' || tab === 'retired';
   const observedRecords = observed.workspaceKey === workspaceKey ? observed.records : {};
@@ -137,7 +153,9 @@ export function KnowledgePanel({ api, workspaceKey, initialTab = 'active', initi
   }
   const knownRecords = [...currentRecords.values()];
   searchContext.current = JSON.stringify([query, namespace, tab, stateFilter, workspaceKey]);
-  useEffect(() => {
+  const [observedInput, setObservedInput] = useState<{ snapshot: KnowledgeSnapshot | null; workspaceKey: string }>();
+  if (!observedInput || observedInput.snapshot !== snapshot || observedInput.workspaceKey !== workspaceKey) {
+    setObservedInput({ snapshot, workspaceKey });
     setObserved(previous => {
       const prior = previous.workspaceKey === workspaceKey ? previous.records : {};
       const next = { ...prior }, snapshotDeletedIds = new Set(snapshot?.deletedIds ?? []);
@@ -152,8 +170,7 @@ export function KnowledgePanel({ api, workspaceKey, initialTab = 'active', initi
       }
       return changed ? { workspaceKey, records: next } : previous;
     });
-  }, [snapshot, workspaceKey]);
-  useEffect(() => { setPageSize(30); setSearchHits(null); }, [tab, query, namespace, stateFilter, workspaceKey]);
+  }
   const refresh = useCallback(async (afterDeletion = false) => {
     // Read the shared i18n instance at completion without binding this callback
     // to react-i18next's locale-specific function identity.
@@ -163,19 +180,18 @@ export function KnowledgePanel({ api, workspaceKey, initialTab = 'active', initi
     catch (failure) { if (token === generation.current) setError(t(afterDeletion ? '记忆列表刷新失败：{{error}}。已确认的删除仍然生效。' : '记忆列表刷新失败：{{error}}', { error: String((failure as Error).message ?? failure) })); }
     finally { if (token === generation.current) setBusy(false); }
   }, [api, workspaceKey]);
-  useEffect(() => { setSnapshot(null); setQuery(''); void refresh(); return () => { generation.current++; }; }, [refresh]);
-  useEffect(() => {
+  {
     if (!focusRequest.current || focusRequest.current.workspaceKey !== workspaceKey || focusRequest.current.entryId !== focusEntryId) {
       focusRequest.current = { workspaceKey, entryId: focusEntryId, applied: false };
     }
     const request = focusRequest.current;
-    if (!focusEntryId || request.applied) return;
-    const record = currentRecords.get(focusEntryId);
-    if (!record) return;
+    const record = focusEntryId && !request.applied ? currentRecords.get(focusEntryId) : undefined;
+    if (record) {
     // A route is an initial navigation request, not a filter to reapply on every background snapshot.
     request.applied = true;
     setQuery(record.summary); setNamespace(record.namespace); setTab(retiredRecord(record, deletedIds.has(record.id)) ? 'retired' : record.kind === 'task_fact' ? 'history' : 'active'); setStateFilter('all');
-  }, [workspaceKey, focusEntryId, snapshot, observed]);
+    }
+  }
   const mutate = async (target:KnowledgeRecord,action: () => Promise<KnowledgeRecord>): Promise<void> => {
     const token = ++generation.current; setBusy(true); setError('');setConfirmedChange(null);
     try {

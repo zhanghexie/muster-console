@@ -8,6 +8,8 @@ import { GlobalBoard } from '../../src/renderer/src/panels/GlobalBoard';
 import { MOTION } from '../../src/renderer/src/components/motion';
 import { applyTheme } from '../../src/renderer/src/theme';
 import { builtinTheme } from '../../src/shared/theme';
+import { markNeedsRead, useNeedsRead } from '../../src/renderer/src/panels/needsReadStore';
+import { renderHook } from '@testing-library/react';
 
 const state = vi.hoisted(() => ({ sessions: [] as SessionMeta[] }));
 vi.mock('../../src/renderer/src/store', () => ({ useSessionStore: () => state }));
@@ -177,4 +179,18 @@ it('提醒中的 Beam 跟随应用主题切换，不取操作系统深浅主题'
   act(() => applyTheme(builtinTheme('dark')!));
   expect(beamStyle()).not.toBe(lightStyle);
   expect(view.container.querySelector('.g-board-peek-beam')?.getAttribute('style')).toContain('--beam-strength: 1');
+});
+
+it('初始空会话不清除已读记录，后续状态变化重新标记未读', () => {
+  state.sessions = [];
+  markNeedsRead('hover-session');
+  const view = render(<GlobalBoard open={false} onOpen={() => {}} onClose={() => {}} />);
+  const read = renderHook(() => useNeedsRead());
+  expect(read.result.current.has('hover-session')).toBe(true);
+  state.sessions = [session(false)];
+  view.rerender(<GlobalBoard open={false} onOpen={() => {}} onClose={() => {}} />);
+  expect(read.result.current.has('hover-session')).toBe(true);
+  state.sessions = [session(true)];
+  view.rerender(<GlobalBoard open={false} onOpen={() => {}} onClose={() => {}} />);
+  expect(read.result.current.has('hover-session')).toBe(false);
 });

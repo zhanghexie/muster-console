@@ -21,6 +21,12 @@ export function setPeekPointerHandler(fn: PeekPointerFn | null): void {
   handler = fn;
 }
 
+export function subscribePeekPointer(listener: (event: { type: 'move' | 'down'; page: PeekPage }) => void): () => void {
+  const receive: PeekPointerFn = (type, page) => listener({ type, page });
+  setPeekPointerHandler(receive);
+  return () => { if (handler === receive) setPeekPointerHandler(null); };
+}
+
 export function dispatchPeekPointer(type: 'move' | 'down', from: Element): void {
   const page = hPageOf(from);
   if (page) handler?.(type, page);

@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
+import { useScopedState } from '../hooks/useScopedState';
 import { useTranslation } from 'react-i18next';
 import { ContextMenu, type ContextMenuPoint } from '../components/ContextMenu';
 import { isWebGateway } from '../webGatewayEnvironment';
@@ -26,9 +27,8 @@ export function ChatLinkBoundary({ children, cwd, workspaceId, sessionId, active
   showWorkspace: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [menu, setMenu] = useState<Menu | null>(null);
+  const [menu, setMenu] = useScopedState<Menu | null>([cwd, workspaceId, sessionId, active], null);
   const owner = useMemo(() => ({ workspaceId, sessionId, scope: 'session' as const }), [workspaceId, sessionId]);
-  useEffect(() => { setMenu(null); }, [cwd, workspaceId, sessionId, active]);
 
   const openWeb = async (url: string): Promise<void> => {
     try {

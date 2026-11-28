@@ -35,6 +35,7 @@ const DEFAULTS: Record<string, unknown> = {
   'fs.openFile': { ok: true },
   'fs.closeFile': { ok: true },
   'sessions.list': { sessions: [], activeId: null },
+  'sessions.precheck': { isolate: false, dirty: false },
   'boardTodos.list': [],
   'workspaces.list': { workspaces: [], activeWorkspaceId: null },
   'config.waitingTips': { ok: true, path: 'waiting-tips.json', tips: [] },

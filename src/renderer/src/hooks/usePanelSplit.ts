@@ -1,3 +1,4 @@
+import { useIpcEvent } from './useIpcEvent';
 import { useEffect, useRef } from 'react';
 import { isWorkspaceFileClosePending } from '../workspaceFileClose';
 import { getCenterSplitPaneRefs, samePaneRef, type SplitPaneRef } from '../../../shared/centerSplit';
@@ -46,7 +47,7 @@ export function usePanelSplit(options: SplitOptions): void {
       : { ok: true, panes: item.panes, layoutId: item.layoutId });
   };
   const checkRef = useRef(check); checkRef.current = check;
-  useEffect(() => window.api.on('panel:split-request', request => {
+  useIpcEvent('panel:split-request', request => {
     const view = latest.current;
     if (pending.current) { window.api.panel.replySplit(request.requestId, { ok: false, error: 'A panel split is already in progress' }); return; }
     if (isWorkspaceFileClosePending(request.workspaceId) || view.workspaceId !== request.workspaceId || view.rootsRevision !== request.rootsRevision || view.switching || view.transitioning) {
@@ -93,7 +94,7 @@ export function usePanelSplit(options: SplitOptions): void {
       clearTimeout(item.timer); pending.current = null;
       window.api.panel.replySplit(request.requestId, { ok: false, outcome: 'unknown', error: `${error instanceof Error ? error.message : String(error)}; inspect before retrying` });
     });
-  }), []);
+  });
   useEffect(() => { checkRef.current(); }, [split, options.workspaceId, options.rootsRevision, options.switching,
     options.transitioning, options.page, options.virtualScreen, options.focusMode, options.navigation, options.targetsVisible]);
   useEffect(() => () => { if (pending.current) clearTimeout(pending.current.timer); pending.current = null; }, []);

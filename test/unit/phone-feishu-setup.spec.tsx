@@ -151,8 +151,13 @@ it('a late save response cannot change the next workspace or refresh the old wor
   expect(refreshNew).toHaveBeenCalledOnce();
 });
 
-it('必填选择项必须先选择才能保存，并可通过键盘选择', async () => {
-  currentApiMock().override('agentApps.query', async () => ({ records: [], total: 0 }));
+it('必填选择项支持键盘选择，后台数据返回时保留高亮', async () => {
+  let finishQuery!: () => void;
+  const queryPending = new Promise<void>(resolve => { finishQuery = resolve; });
+  currentApiMock().override('agentApps.query', async () => {
+    await queryPending;
+    return { records: [], total: 0 };
+  });
   currentApiMock().override('agentApps.call', async () => ({ status: 'ok' }));
   const app = structuredClone(builtInAgentApps().find(a => a.id === 'reminders')!);
   app.collections[0].fields = [{ id: 'missed', label: '错过时', type: 'select', required: true, options: ['catch-up', 'skip'] }];
@@ -166,6 +171,11 @@ it('必填选择项必须先选择才能保存，并可通过键盘选择', asyn
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
   const menu = await screen.findByRole('listbox', { name: '错过时' });
   fireEvent.keyDown(menu, { key: 'End' });
+  const skip = screen.getByRole('option', { name: 'skip' });
+  expect(menu.getAttribute('aria-activedescendant')).toBe(skip.id);
+  await act(async () => { finishQuery(); });
+  expect(trigger.closest('.ap-scroll')?.getAttribute('aria-busy')).toBe('false');
+  expect(menu.getAttribute('aria-activedescendant')).toBe(skip.id);
   fireEvent.keyDown(menu, { key: 'Enter' });
   fireEvent.submit(screen.getByRole('button', { name: '保存' }).closest('form')!);
   await waitFor(() => expect(currentApiMock().mockOf('agentApps.call')).toHaveBeenCalledWith('one', expect.objectContaining({ params: expect.objectContaining({ values: expect.objectContaining({ missed: 'skip' }) }) })));
@@ -224,4 +234,18 @@ it('新私聊和群自动显示，打开群后发送只需正文且使用该群�
   fireEvent.change(screen.getByRole('textbox', { name: '消息' }), { target: { value: '收到' } });
   fireEvent.click(screen.getByRole('button', { name: '发送' }));
   await waitFor(() => expect(currentApiMock().mockOf('agentApps.call')).toHaveBeenCalledWith('one', expect.objectContaining({ appId: 'messages', commandId: 'send', params: expect.objectContaining({ values: expect.objectContaining({ body: '收到', accountId: 'group' }) }) })));
+});
+
+it('ignores an authorization result from the previous workspace', async () => {
+  const { FeishuConnectionSetup } = await import('../../src/renderer/src/agentApps/FeishuConnectionSetup');
+  const mock = currentApiMock();
+  mock.override('agentApps.feishuStatus', async (workspaceId: string) => ({ workspaceId, cliReady: true, appBound: false, starting: false, onboarding: null }));
+  let finish!: (result: { ok: boolean; url: string }) => void;
+  mock.override('agentApps.startFeishuSetup', () => new Promise(resolve => { finish = resolve; }));
+  const view = render(<FeishuConnectionSetup workspaceId="one" />);
+  fireEvent.click(await screen.findByRole('button', { name: '扫码创建专用机器人' }));
+  view.rerender(<FeishuConnectionSetup workspaceId="two" />);
+  await act(async () => finish({ ok: true, url: 'https://old.example' }));
+  expect(screen.queryByRole('link', { name: '在浏览器打开授权页' })).toBeNull();
+  expect(mock.mockOf('agentApps.feishuStatus').mock.calls.filter(call => call[0] === 'one')).toHaveLength(1);
 });

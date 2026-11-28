@@ -1,4 +1,9 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import { useScopedState } from '../hooks/useScopedState';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { NativeConfigIntent, NativeConfigOption, NativeConfigSnapshot, NativeConfigValue } from '../../../shared/nativeSessionConfig';
 import { nativeOptionAccepts, sameNativeConfigIdentity } from '../../../shared/nativeSessionConfig';
@@ -77,44 +82,37 @@ function stateText(snapshot: NativeConfigSnapshot | null, t: (key: string) => st
   return snapshot.options.length ? '' : t('引擎没有公开可调设置');
 }
 
-/** Launch discovery uses a registered source and caches the directory independently of any session. */
-export function NativeConfigLaunchFields({ target, selection, onChange, disabled, menuEnabled, permissionsOnly = false, allowedValues, onSelectionReady }: {
+type NativeConfigLaunchProps = {
   target: Omit<CatalogRequest, 'refresh'>; selection?: NativeConfigIntent;
   onChange(value: NativeConfigIntent | undefined): void; disabled?: boolean;
   menuEnabled?: boolean;
   permissionsOnly?: boolean;
   allowedValues?: Readonly<Record<string, readonly string[]>>;
-  onSelectionReady?: (ready: boolean) => void;
+};
+
+/** Read the native catalog and derive readiness alongside the caller's selection. */
+export function useNativeConfigLaunchState({ target, selection, permissionsOnly = false, allowedValues, active = true }: {
+  target: Omit<CatalogRequest, 'refresh'>; selection?: NativeConfigIntent; permissionsOnly?: boolean;
+  allowedValues?: Readonly<Record<string, readonly string[]>>; active?: boolean;
 }) {
-  const { t } = useTranslation();
-  const [snapshot, setSnapshot] = useState<NativeConfigSnapshot | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const generation = useRef(0);
   const key = JSON.stringify(target);
-  const load = async (refresh: boolean) => {
-    const request = ++generation.current;
-    setError('');
-    setLoading(true);
-    try {
-      const result = await window.api.agentSession.describeNativeConfig({ ...target, refresh });
-      if (request === generation.current) setSnapshot(result);
-    } catch (cause) {
-      if (request === generation.current) setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      if (request === generation.current) setLoading(false);
-    }
+  const [requestState, setRequestState] = useScopedState([key], { revision: 0, refresh: false });
+  const [snapshot, setSnapshot] = useScopedState<NativeConfigSnapshot | null>([key], null);
+  const query = useAsyncQuery(active ? [key, requestState.revision] : null, async () => ({ key, snapshot: await window.api.agentSession.describeNativeConfig({ ...target, refresh: requestState.refresh }) }));
+  const [seenQuery, setSeenQuery] = useState(query.data);
+  if (!query.loading && query.data && query.data !== seenQuery && query.data.key === key) {
+    setSeenQuery(query.data); setSnapshot(query.data.snapshot);
+  }
+  const loading = active && query.loading;
+  const error = !loading && query.error ? String(query.error instanceof Error ? query.error.message : query.error) : '';
+  const load = (refresh: boolean): void => {
+    setRequestState(previous => ({ revision: previous.revision + 1, refresh }));
   };
-  useEffect(() => {
-    setSnapshot(null);
-    void load(false);
-    const off = window.api.on('agentSession:modelCatalogUpdated', event => {
-      if (event.error || event.runtimeId !== target.runtimeId || event.agentId !== target.presetId ||
-          event.workspaceId !== target.source.workspaceId || event.rootId !== target.source.rootId) return;
-      void load(false);
-    });
-    return () => { generation.current++; off(); };
-  }, [key]);
+  useIpcEvent('agentSession:modelCatalogUpdated', !active ? null : event => {
+    if (event.error || event.runtimeId !== target.runtimeId || event.agentId !== target.presetId ||
+        event.workspaceId !== target.source.workspaceId || event.rootId !== target.source.rootId) return;
+    load(false);
+  });
   const matching = snapshot && selection && sameNativeConfigIdentity(snapshot.identity, selection.identity) ? selection : undefined;
   const options = (snapshot?.options ?? []).filter(option =>
     option.changePolicy !== 'read-only' && (!permissionsOnly || option.category === 'permissions')).map(option => {
@@ -127,13 +125,23 @@ export function NativeConfigLaunchFields({ target, selection, onChange, disabled
     });
     return { ...option, choices };
   });
-  const selectionReady = !loading && !error && snapshot?.status === 'ready' && !!matching && options.length > 0 &&
+  const selectionReady = active && !loading && !error && snapshot?.status === 'ready' && !!matching && options.length > 0 &&
     matching.selections.length === options.length && options.every(option =>
       nativeOptionAccepts(option, matching.selections.find(item => item.id === option.id)?.value));
-  useEffect(() => {
-    onSelectionReady?.(selectionReady);
-    return () => { if (selectionReady) onSelectionReady?.(false); };
-  }, [onSelectionReady, selectionReady]);
+  return { snapshot, loading, error, load, matching, options, selectionReady };
+}
+
+/** Launch discovery uses a registered source and caches the directory independently of any session. */
+export function NativeConfigLaunchFields(props: NativeConfigLaunchProps) {
+  const state = useNativeConfigLaunchState(props);
+  return <NativeConfigLaunchFieldsView {...props} state={state} />;
+}
+
+export function NativeConfigLaunchFieldsView({ selection, onChange, disabled, menuEnabled, permissionsOnly = false, state }: NativeConfigLaunchProps & {
+  state: ReturnType<typeof useNativeConfigLaunchState>;
+}) {
+  const { t } = useTranslation();
+  const { snapshot, loading, error, load, matching, options } = state;
   const missingPermissions = permissionsOnly && snapshot?.status === 'ready' &&
     (!options.length || options.some(option => option.type === 'select' && !option.choices?.length));
   const detail = error || (!loading ? missingPermissions ? t('引擎没有返回所需的可选原生权限') : stateText(snapshot, t) : '');
@@ -167,65 +175,70 @@ function SessionConfigControl({ sessionId, busy, disabled, configuration }: Sess
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<NativeConfigSnapshot | null>(null);
-  const [reading, setReading] = useState(false);
+  const [readingManual, setReading] = useState(false);
   const [writing, setWriting] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const container = useRef<HTMLDivElement>(null);
-  const live = useRef(false);
+  const readOwner = useRequestOwner(sessionId);
+  const writeOwner = useRequestOwner(sessionId);
   const writeLock = useRef(false);
   const panelId = React.useId();
   const presence = usePresence(open, MOTION.menuMs);
   const manual = configuration?.enabled !== false;
   const observe = (next: NativeConfigSnapshot | null) => {
-    if (!live.current || !next) return;
+    if (!next) return;
     setSnapshot(previous => previous && previous.revision > next.revision ? previous : next);
   };
-  useEffect(() => {
-    live.current = true;
-    const off = window.api.on('agentSession:event', event => {
-      if (event.sessionId === sessionId && event.kind === 'native-config') observe(event.snapshot);
-    });
-    return () => { live.current = false; off(); };
-  }, [sessionId]);
+  useIpcEvent('agentSession:event', event => {
+    if (event.sessionId === sessionId && event.kind === 'native-config') observe(event.snapshot);
+  });
   const close = () => { setOpen(false); trigger.current?.focus(); };
   useOverlayDismiss(open, close);
-  useEffect(() => {
-    if (!open) return;
-    const dismiss = (event: MouseEvent) => {
+  useDomEvent((!open) ? null : document, 'mousedown', (event: MouseEvent) => {
       if (event.target instanceof Element && !container.current?.contains(event.target) &&
           !event.target.closest('.native-config-select-menu')) setOpen(false);
-    };
-    document.addEventListener('mousedown', dismiss);
-    return () => document.removeEventListener('mousedown', dismiss);
-  }, [open]);
+    });
   const read = async (refresh: boolean) => {
+    const token = readOwner.begin();
     setReading(true);
     try {
       const next = await (refresh ? window.api.agentSession.refreshNativeConfig(sessionId) : window.api.agentSession.getNativeConfig(sessionId));
-      if (!live.current) return;
+      if (!readOwner.isCurrent(token)) return;
       if (next?.status === 'error') showTip(stateText(next, t), { tone: 'error' });
       else observe(next);
     } catch (cause) {
-      if (live.current) showTip(cause instanceof Error ? cause.message : String(cause), { tone: 'error' });
-    } finally { if (live.current) setReading(false); }
+      if (readOwner.isCurrent(token)) showTip(cause instanceof Error ? cause.message : String(cause), { tone: 'error' });
+    } finally { if (readOwner.isCurrent(token)) setReading(false); }
   };
-  useEffect(() => { if (open && manual) void read(false); }, [open, manual]);
+  const initialQuery = useAsyncQuery(open && manual ? [sessionId] : null, async () => {
+    const next = await window.api.agentSession.getNativeConfig(sessionId);
+    if (next?.status === 'error') throw new Error(stateText(next, t));
+    return { sessionId, snapshot: next };
+  }, cause => showTip(cause instanceof Error ? cause.message : String(cause), { tone: 'error' }));
+  const [seenInitial, setSeenInitial] = useState(initialQuery.data);
+  if (open && manual && !initialQuery.loading && initialQuery.data && initialQuery.data !== seenInitial && initialQuery.data.sessionId === sessionId) {
+    setSeenInitial(initialQuery.data);
+    const next = initialQuery.data.snapshot;
+    if (next && (!snapshot || next.revision >= snapshot.revision)) setSnapshot(next);
+  }
+  const reading = readingManual || initialQuery.loading;
   const change = async (option: NativeConfigOption, value: NativeConfigValue | undefined) => {
     if (!manual || !snapshot || value === undefined || writeLock.current) return;
     writeLock.current = true;
+    const token = writeOwner.begin();
     setWriting(true);
     try {
       const result = await window.api.agentSession.setNativeConfig(sessionId, { identity: snapshot.identity, revision: snapshot.revision, id: option.id, value });
-      if (!live.current) return;
+      if (!writeOwner.isCurrent(token)) return;
       if (!result.ok) showTip(result.error ?? t('引擎拒绝了设置变更'), { tone: 'error' });
       else {
         if (result.snapshot) observe(result.snapshot);
       }
     } catch (cause) {
-      if (live.current) showTip(cause instanceof Error ? cause.message : String(cause), { tone: 'error' });
+      if (writeOwner.isCurrent(token)) showTip(cause instanceof Error ? cause.message : String(cause), { tone: 'error' });
     } finally {
       writeLock.current = false;
-      if (live.current) setWriting(false);
+      if (writeOwner.isCurrent(token)) setWriting(false);
     }
   };
   const detail = !reading ? stateText(snapshot, t) : '';

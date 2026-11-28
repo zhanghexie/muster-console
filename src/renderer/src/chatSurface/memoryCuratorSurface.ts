@@ -224,6 +224,11 @@ export function evictMemoryCuratorWorkspaces(liveWorkspaceIds: readonly string[]
   }
 }
 
+/** Keep cached curator surfaces bounded by the committed workspace inventory. */
+export function useMemoryCuratorWorkspaceInventory(workspaceIds: readonly string[]): void {
+  useEffect(() => { evictMemoryCuratorWorkspaces(workspaceIds); }, [workspaceIds]);
+}
+
 export function useMemoryCuratorSurface(workspaceId: string | null, enabled: boolean): MemoryCuratorSurface | null {
   const surface = useMemo(() => {
     if (!workspaceId) return null;

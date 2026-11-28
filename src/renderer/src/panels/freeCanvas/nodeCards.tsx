@@ -3,7 +3,7 @@
  * 事件全部由视口统一分类派发（useCanvasPointer），入参原始值保 memo。
  * 从 FreeCanvas.tsx 原样拆出，渲染结构与行为不变。
  */
-import React, { memo, useEffect, useRef } from 'react';
+import React, { memo, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BOARD_STATUS_PRESENTATION } from '../boardPresentation';
 import { SessionStatusIcon } from '../../components/StatusIcon';
@@ -61,10 +61,7 @@ export const CanvasNode = memo(function CanvasNode({
   const { t } = useTranslation();
   const visual = BOARD_STATUS_PRESENTATION[item.status];
   const skipBlurRef = useRef(false);
-  const taRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (editing) taRef.current?.focus();
-  }, [editing]);
+  const focusEditor = useCallback((input: HTMLTextAreaElement | null) => { input?.focus(); }, []);
   if (item.todoTask !== undefined) return <div className={`fc-node${selected ? ' is-selected' : ''}`} data-cnode={item.id} data-fc-kind="todo"
     data-fc-zone={item.zoneId} style={{ transform: `translate3d(${x}px, ${y}px, 0)` }}>
     <BoardTodoCard id={item.id} name={item.name} task={item.todoTask} workspaceName={item.workspaceName} onEdit={onEditTodo ? () => onEditTodo(item.id) : undefined} />
@@ -121,7 +118,7 @@ export const CanvasNode = memo(function CanvasNode({
 
         {editing ? (
           <textarea
-            ref={taRef}
+            ref={focusEditor}
             className="fc-note-input"
             data-fc-note={item.id}
             value={editValue}
@@ -207,11 +204,8 @@ export const StickyNode = memo(function StickyNode({
   onCancel: () => void;
   onStartTask: (id: string) => void;
 }): React.JSX.Element {
-  const taRef = useRef<HTMLTextAreaElement>(null);
   const skipBlurRef = useRef(false);
-  useEffect(() => {
-    if (editing) taRef.current?.focus();
-  }, [editing]);
+  const focusEditor = useCallback((input: HTMLTextAreaElement | null) => { input?.focus(); }, []);
   return (
     <div
       className={`fc-sticky${selected ? ' is-selected' : ''}`}
@@ -226,7 +220,7 @@ export const StickyNode = memo(function StickyNode({
     >
       {editing ? (
         <textarea
-          ref={taRef}
+          ref={focusEditor}
           className="fc-sticky-input"
           value={editValue}
           placeholder={placeholder}

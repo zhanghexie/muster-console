@@ -58,6 +58,36 @@ it('创建终端固定工作区，不抢主选中，等待列表推送后填充'
   view.rerender(<SplitContentPicker {...p} sessions={[row]} />);
   await waitFor(() => expect(p.onSelect).toHaveBeenCalledWith({ kind: 'session', sessionId: 'new' }));
 });
+it('严格模式下会话推送只填充一次，并在同一工作区等待迟到的列表', async () => {
+  const p = props(); currentApiMock().override('sessions.create', async () => row);
+  const view = render(<React.StrictMode><SplitContentPicker {...p} /></React.StrictMode>);
+  await waitFor(() => expect((screen.getByRole('button', { name: '新建终端' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'PowerShell' })));
+  view.rerender(<React.StrictMode><SplitContentPicker {...p} sessions={[{ ...row, workspaceId: 'other' }]} /></React.StrictMode>);
+  expect(p.onSelect).not.toHaveBeenCalled();
+  view.rerender(<React.StrictMode><SplitContentPicker {...p} sessions={[row]} /></React.StrictMode>);
+  expect(p.onSelect).toHaveBeenCalledTimes(1);
+  expect(p.onSelect).toHaveBeenCalledWith({ kind: 'session', sessionId: 'new' });
+});
+it('切换工作区使旧创建结果失效，并释放新工作区的创建按钮', async () => {
+  const p = props(); let finish!: (value: SessionMeta) => void;
+  currentApiMock().override('sessions.create', () => new Promise(resolve => { finish = resolve; }));
+  const view = render(<SplitContentPicker {...p} />);
+  await waitFor(() => expect((screen.getByRole('button', { name: '新建终端' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: '新建终端' }));
+  fireEvent.click(screen.getByRole('button', { name: 'PowerShell' }));
+  view.rerender(<SplitContentPicker {...p} workspace={{ ...workspace, id: 'other' }} />);
+  await act(async () => finish(row));
+  expect(p.onSelect).not.toHaveBeenCalled();
+  expect((screen.getByRole('button', { name: '新建会话' }) as HTMLButtonElement).disabled).toBe(false);
+});
+it('Shell 列表读取失败时显示错误并禁用创建终端', async () => {
+  currentApiMock().override('shell.listProfiles', async () => { throw new Error('profiles unavailable'); });
+  render(<SplitContentPicker {...props()} />);
+  expect((await screen.findByRole('alert')).textContent).toContain('profiles unavailable');
+  expect((screen.getByRole('button', { name: '新建终端' }) as HTMLButtonElement).disabled).toBe(true);
+});
 it.each(['创建空白', '创建任务'])('%s复用会话创建配置，关闭自动选择', async action => {
   const p = props(); currentApiMock().override('sessions.create', async () => row);
   currentApiMock().override('sessions.delegate', async () => ({ session: row }));

@@ -5,7 +5,7 @@
  * （工具栏 container-type 是包含块，原地 absolute 锚不到壳，见 .bg-tasks-pop）。
  * 关闭面板时 markRead（未读徽标清零）。
  */
-import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../../../shared/i18n';
 import { usePresence, MOTION } from '../components/motion';
@@ -27,7 +27,7 @@ export function BgTasksArea(props: {
   // 只有面板挂载期间才订阅子代理消息整包（胶囊只用 tasks 快照）——顺序上必须先算
   // presence 再订阅
   const { tasks, messagesByTask } = useBgTasks(sessionId, presence.mounted);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
   /** 面板根（portal 渲染，不在胶囊子树里；外点判定要带上） */
   const panelRef = useRef<HTMLDivElement | null>(null);
   const setPanelNode = useCallback((node: HTMLDivElement | null) => {
@@ -39,11 +39,11 @@ export function BgTasksArea(props: {
   const unread = tasks.filter((task) => task.unread).length;
   // presence.mounted：删空任务后关闭时让退场动画播完再卸载
   const visible = tasks.length > 0 || open || presence.mounted;
-  useEffect(() => {
-    if (!visible || shellEl) return;
-    const shell = rootRef.current?.closest('.chat-input-shell');
-    if (shell instanceof HTMLElement) setShellEl(shell);
-  }, [visible, shellEl]);
+  const attachRoot = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    const shell = node?.closest('.chat-input-shell');
+    setShellEl(shell instanceof HTMLElement ? shell : null);
+  }, []);
 
   // 外点关闭（胶囊 + portal 面板整体为根）
   const dismissRefs = useMemo(() => [rootRef, panelRef], []);
@@ -78,7 +78,7 @@ export function BgTasksArea(props: {
   ) : null;
 
   return (
-    <div className="agent-composer-bgtasks" ref={rootRef}>
+    <div className="agent-composer-bgtasks" ref={attachRoot}>
       <button
         type="button"
         className={`bg-capsule${open ? ' is-open' : ''}${running > 0 ? ' is-running' : ''}${unread > 0 ? ' has-unread' : ''}`}

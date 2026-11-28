@@ -1,5 +1,6 @@
+import { useDomEvent } from '../hooks/useDomEvent';
 import { leadingComposerSkill } from '../../../shared/composerSkills';
-import React, { useEffect, useImperativeHandle, useRef } from 'react';
+import React, { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import {
   noteTokenDomMatches,
   tokenizeComposerText,
@@ -107,6 +108,11 @@ function tokenSerialized(el: HTMLElement): string {
 export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
   function ComposerEditable(props, ref) {
     const rootRef = useRef<HTMLDivElement | null>(null);
+    const [rootNode, setRootNode] = useState<HTMLDivElement | null>(null);
+    const attachRoot = useCallback((node: HTMLDivElement | null) => {
+      rootRef.current = node;
+      setRootNode(node);
+    }, []);
     const emittedRef = useRef<string | null>(null);
     const composingRef = useRef(false);
     const propsRef = useRef(props);
@@ -514,23 +520,24 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       []
     );
 
-    // ── 外部 value 同步（≠ emitted 才重建；合成期挂起，compositionend 后由 emit 收口） ──
+    // Synchronize the actual DOM and its selection before paint. IME owns the
+    // native text while composition is in progress.
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (emittedRef.current === null || (props.value !== emittedRef.current && !composingRef.current)) {
         rebuild(props.value);
       }
     }, [props.value]);
     const extensionNamesKey = JSON.stringify(props.extensionSkillNames ?? []);
     const lastNamesKey = useRef(extensionNamesKey);
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (lastNamesKey.current !== extensionNamesKey && !composingRef.current && rootRef.current) rebuild(serialize(rootRef.current));
       lastNamesKey.current = extensionNamesKey;
     }, [extensionNamesKey]);
 
     // appendDraft 同步 setText 时 noteTokens 往往还是上一拍：最后一颗「批注N」落成纯文本，
     // 看起来像汇总条按钮却点不动。表到齐后再对账，不一致就按新表切药丸。
-    useEffect(() => {
+    useLayoutEffect(() => {
       if (emittedRef.current == null || composingRef.current) return;
       const root = rootRef.current;
       // 内容摘要变化时原地更新；不重建输入核、不移动光标，也不改序列化编号。
@@ -544,201 +551,187 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       rebuild(emittedRef.current);
     }, [props.noteTokens]);
 
-    // ── 原生事件（React 对 beforeinput/composition 的合成支持不稳，走原生） ──
+    // React delegates several editing events. Use the editable element's native
+    // events for beforeinput, clipboard and IME transactions.
+    const root = rootNode;
+    /** 删除波及 token（切进领地/边界子位）：扩为整颗删，吞掉部分删除 */
+    const tokenDeleteGuard = (e: InputEvent): boolean => {
+      if (!root || typeof e.getTargetRanges !== 'function') return false;
+      const victims = new Set<HTMLElement>();
+      for (const sr of e.getTargetRanges()) {
+        const probe = (container: Node, off: number): void => {
+          if (container.nodeType === Node.ELEMENT_NODE) {
+            const kid = (container as HTMLElement).childNodes[off];
+            if (kid && isTokenEl(kid)) victims.add(kid as HTMLElement);
+          }
+          let n: Node | null = container;
+          while (n && n !== root) {
+            if (isTokenEl(n)) {
+              victims.add(n as HTMLElement);
+              break;
+            }
+            n = n.parentNode;
+          }
+        };
+        probe(sr.startContainer, sr.startOffset);
+        probe(sr.endContainer, sr.endOffset);
+      }
+      if (victims.size === 0) return false;
+      e.preventDefault();
+      victims.forEach((el) => el.remove());
+      emit();
+      return true;
+    };
 
-    useEffect(() => {
-      const root = rootRef.current;
+    const onInput = (): void => {
+      emit();
+    };
+    const onBeforeInput = (e: Event): void => {
       if (!root) return;
-
-      /** 删除波及 token（切进领地/边界子位）：扩为整颗删，吞掉部分删除 */
-      const tokenDeleteGuard = (e: InputEvent): boolean => {
-        if (typeof e.getTargetRanges !== 'function') return false;
-        const victims = new Set<HTMLElement>();
-        for (const sr of e.getTargetRanges()) {
-          const probe = (container: Node, off: number): void => {
-            if (container.nodeType === Node.ELEMENT_NODE) {
-              const kid = (container as HTMLElement).childNodes[off];
-              if (kid && isTokenEl(kid)) victims.add(kid as HTMLElement);
-            }
-            let n: Node | null = container;
-            while (n && n !== root) {
-              if (isTokenEl(n)) {
-                victims.add(n as HTMLElement);
-                break;
-              }
-              n = n.parentNode;
-            }
-          };
-          probe(sr.startContainer, sr.startOffset);
-          probe(sr.endContainer, sr.endOffset);
-        }
-        if (victims.size === 0) return false;
+      const ie = e as InputEvent;
+      if (composingRef.current) return;
+      if (ie.inputType === 'historyUndo' || ie.inputType === 'historyRedo') {
+        e.preventDefault(); undo(ie.inputType === 'historyRedo'); return;
+      }
+      if (!historyRef.current.before) beforeEdit(ie.inputType);
+      if (ie.inputType === 'insertParagraph') {
+        // Enter 全在 keydown 接管（发送/菜单）；阻止默认段落插入。
         e.preventDefault();
-        victims.forEach((el) => el.remove());
-        emit();
-        return true;
-      };
-
-      const onInput = (): void => {
-        emit();
-      };
-      const onBeforeInput = (e: Event): void => {
-        const ie = e as InputEvent;
-        if (composingRef.current) return;
-        if (ie.inputType === 'historyUndo' || ie.inputType === 'historyRedo') {
-          e.preventDefault(); undo(ie.inputType === 'historyRedo'); return;
-        }
-        if (!historyRef.current.before) beforeEdit(ie.inputType);
-        if (ie.inputType === 'insertParagraph') {
-          // Enter 全在 keydown 接管（发送/菜单）；阻止默认段落插入。
-          e.preventDefault();
-          return;
-        }
-        if (ie.inputType === 'insertLineBreak') {
-          e.preventDefault();
-          insertNewline();
-          return;
-        }
-        if (ie.inputType === 'deleteContentBackward' || ie.inputType === 'deleteContentForward') {
-          const domSelection = window.getSelection();
-          if (domSelection && !domSelection.isCollapsed && domSelection.anchorNode && domSelection.focusNode &&
-              root.contains(domSelection.anchorNode) && root.contains(domSelection.focusNode) && root.querySelector('[data-prefix]')) {
-            const text = serialize(root), selected = readComposerSelection(root), first = resolvePosition(root, 0);
-            const firstVisible = offsetOfPosition(root, first.node, first.offset);
-            // A virtual Markdown prefix cannot be selected by Chromium. Treat a
-            // selection of all visible content as selection of the whole source.
-            if (Math.min(selected.anchor, selected.focus) <= firstVisible && Math.max(selected.anchor, selected.focus) >= text.length) {
-              e.preventDefault();
-              replaceSourceRange(0, text.length, '');
-              return;
-            }
-          }
-          if (tokenDeleteGuard(ie)) return;
-        }
-        // 原生文字/删除放行，input 事件跟进 emit；历史命令由输入核接管。
-      };
-      const onCompositionStart = (): void => {
-        beforeEdit('composition');
-        composingRef.current = true;
-      };
-      const onCompositionEnd = (): void => {
-        composingRef.current = false;
-        emit();
-      };
-      const onPaste = (e: ClipboardEvent): void => {
-        e.preventDefault(); // 净化：外部 HTML 永不进 DOM
-        const dt = e.clipboardData;
-        if (!dt) return;
-        const files: File[] = [];
-        for (const item of Array.from(dt.items ?? [])) {
-          if (item.kind === 'file') {
-            const f = item.getAsFile();
-            if (f) files.push(f);
+        return;
+      }
+      if (ie.inputType === 'insertLineBreak') {
+        e.preventDefault();
+        insertNewline();
+        return;
+      }
+      if (ie.inputType === 'deleteContentBackward' || ie.inputType === 'deleteContentForward') {
+        const domSelection = window.getSelection();
+        if (domSelection && !domSelection.isCollapsed && domSelection.anchorNode && domSelection.focusNode &&
+            root.contains(domSelection.anchorNode) && root.contains(domSelection.focusNode) && root.querySelector('[data-prefix]')) {
+          const text = serialize(root), selected = readComposerSelection(root), first = resolvePosition(root, 0);
+          const firstVisible = offsetOfPosition(root, first.node, first.offset);
+          // A virtual Markdown prefix cannot be selected by Chromium. Treat a
+          // selection of all visible content as selection of the whole source.
+          if (Math.min(selected.anchor, selected.focus) <= firstVisible && Math.max(selected.anchor, selected.focus) >= text.length) {
+            e.preventDefault();
+            replaceSourceRange(0, text.length, '');
+            return;
           }
         }
-        if (files.length > 0 && propsRef.current.onPasteFiles) {
-          propsRef.current.onPasteFiles(files);
-          return;
+        if (tokenDeleteGuard(ie)) return;
+      }
+      // 原生文字/删除放行，input 事件跟进 emit；历史命令由输入核接管。
+    };
+    const onCompositionStart = (): void => {
+      beforeEdit('composition');
+      composingRef.current = true;
+    };
+    const onCompositionEnd = (): void => {
+      composingRef.current = false;
+      emit();
+    };
+    const onPaste = (e: ClipboardEvent): void => {
+      e.preventDefault(); // 净化：外部 HTML 永不进 DOM
+      const dt = e.clipboardData;
+      if (!dt) return;
+      const files: File[] = [];
+      for (const item of Array.from(dt.items ?? [])) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile();
+          if (f) files.push(f);
         }
-        const types = Array.from(dt.types ?? []).map(type => type.toLowerCase());
-        const nativeFileType = types.some(type => ['files', 'public.file-url', 'nsfilenamespboardtype', 'cf_hdrop', 'filenamew'].includes(type));
-        const uriList = types.includes('text/uri-list') ? dt.getData('text/uri-list') : '';
-        const gnomeList = types.includes('x-special/gnome-copied-files') ? dt.getData('x-special/gnome-copied-files') : '';
-        if (!isWebGateway() && propsRef.current.onPasteNativeFiles &&
-            (nativeFileType || /(?:^|[\r\n])file:/i.test(uriList) || /(?:^|[\r\n])file:/i.test(gnomeList))) {
-          propsRef.current.onPasteNativeFiles(true);
-          return;
+      }
+      if (files.length > 0 && propsRef.current.onPasteFiles) {
+        propsRef.current.onPasteFiles(files);
+        return;
+      }
+      const types = Array.from(dt.types ?? []).map(type => type.toLowerCase());
+      const nativeFileType = types.some(type => ['files', 'public.file-url', 'nsfilenamespboardtype', 'cf_hdrop', 'filenamew'].includes(type));
+      const uriList = types.includes('text/uri-list') ? dt.getData('text/uri-list') : '';
+      const gnomeList = types.includes('x-special/gnome-copied-files') ? dt.getData('x-special/gnome-copied-files') : '';
+      if (!isWebGateway() && propsRef.current.onPasteNativeFiles &&
+          (nativeFileType || /(?:^|[\r\n])file:/i.test(uriList) || /(?:^|[\r\n])file:/i.test(gnomeList))) {
+        propsRef.current.onPasteNativeFiles(true);
+        return;
+      }
+      const text = dt.getData('text/plain');
+      if (text) { beforeEdit('insertFromPaste'); insertTextRaw(text.replace(/\r\n?/g, '\n')); }
+      else propsRef.current.onPasteNativeFiles?.();
+    };
+    const onCopy = (e: ClipboardEvent): void => {
+      if (!root) return;
+      const sel = window.getSelection();
+      if (!sel?.anchorNode || !sel.focusNode || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return;
+      const selection = readComposerSelection(root);
+      if (selection.anchor === selection.focus || !e.clipboardData) return;
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', serialize(root).slice(Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus)));
+      if (e.type === 'cut') {
+        beforeEdit('deleteByCut');
+        replaceSourceRange(Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus), '');
+      }
+    };
+    const onDrop = (e: DragEvent): void => {
+      if (!root) return;
+      const dt = e.dataTransfer;
+      if (!dt) return;
+      if (dt.files && dt.files.length > 0) return; // 文件/路径拖放交给容器 onDrop
+      if (dataTransferHasPaths(dt)) return; // 同上（文本形态的路径拖放）
+      e.preventDefault();
+      const text = dt.getData('text/plain');
+      if (!text) return;
+      let at = serialize(root).length;
+      const pos = document.caretRangeFromPoint(e.clientX, e.clientY);
+      if (pos && root.contains(pos.startContainer)) {
+        at = offsetOfPosition(root, pos.startContainer, pos.startOffset);
+      }
+      applyCaret(at);
+      insertTextRaw(text);
+    };
+    const reportCaret = (): void => {
+      if (root && !composingRef.current) propsRef.current.onCaretMove?.(serialize(root), caretToOffset());
+    };
+    const onMouseDown = (e: MouseEvent): void => {
+      if (!root) return;
+      const target = e.target as HTMLElement | null;
+      const tokenEl = target?.closest?.('[data-token]') as HTMLElement | null;
+      if (!tokenEl || !root.contains(tokenEl) || propsRef.current.disabled) return;
+      e.preventDefault(); // 别抽走焦点（同旧镜像药丸）
+      if (target!.closest('.composer-token-x')) {
+        const noteId = tokenEl.getAttribute('data-note-id');
+        if (noteId) {
+          propsRef.current.onNoteTokenDelete?.(noteId);
+        } else {
+          beforeEdit('deleteToken');
+          tokenEl.remove();
+          emit();
         }
-        const text = dt.getData('text/plain');
-        if (text) { beforeEdit('insertFromPaste'); insertTextRaw(text.replace(/\r\n?/g, '\n')); }
-        else propsRef.current.onPasteNativeFiles?.();
-      };
-      const onCopy = (e: ClipboardEvent): void => {
-        const sel = window.getSelection();
-        if (!sel?.anchorNode || !sel.focusNode || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) return;
-        const selection = readComposerSelection(root);
-        if (selection.anchor === selection.focus || !e.clipboardData) return;
-        e.preventDefault();
-        e.clipboardData.setData('text/plain', serialize(root).slice(Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus)));
-        if (e.type === 'cut') {
-          beforeEdit('deleteByCut');
-          replaceSourceRange(Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus), '');
-        }
-      };
-      const onDrop = (e: DragEvent): void => {
-        const dt = e.dataTransfer;
-        if (!dt) return;
-        if (dt.files && dt.files.length > 0) return; // 文件/路径拖放交给容器 onDrop
-        if (dataTransferHasPaths(dt)) return; // 同上（文本形态的路径拖放）
-        e.preventDefault();
-        const text = dt.getData('text/plain');
-        if (!text) return;
-        let at = serialize(root).length;
-        const pos = document.caretRangeFromPoint(e.clientX, e.clientY);
-        if (pos && root.contains(pos.startContainer)) {
-          at = offsetOfPosition(root, pos.startContainer, pos.startOffset);
-        }
-        applyCaret(at);
-        insertTextRaw(text);
-      };
-      const reportCaret = (): void => {
-        if (!composingRef.current) propsRef.current.onCaretMove?.(serialize(root), caretToOffset());
-      };
-      const onMouseDown = (e: MouseEvent): void => {
-        const target = e.target as HTMLElement | null;
-        const tokenEl = target?.closest?.('[data-token]') as HTMLElement | null;
-        if (!tokenEl || !root.contains(tokenEl) || propsRef.current.disabled) return;
-        e.preventDefault(); // 别抽走焦点（同旧镜像药丸）
-        if (target!.closest('.composer-token-x')) {
-          const noteId = tokenEl.getAttribute('data-note-id');
-          if (noteId) {
-            propsRef.current.onNoteTokenDelete?.(noteId);
-          } else {
-            beforeEdit('deleteToken');
-            tokenEl.remove();
-            emit();
-          }
-          return;
-        }
-        if (tokenEl.classList.contains('is-model')) {
-          openModelToken(tokenEl);
-          return;
-        }
-        const noteId =
-          tokenEl.getAttribute('data-note-id') ??
-          propsRef.current.noteTokens?.find((n) => n.token === tokenSerialized(tokenEl))?.id;
-        if (noteId) propsRef.current.onNoteTokenClick?.(noteId);
-      };
-
-      root.addEventListener('input', onInput);
-      root.addEventListener('beforeinput', onBeforeInput);
-      root.addEventListener('compositionstart', onCompositionStart);
-      root.addEventListener('compositionend', onCompositionEnd);
-      root.addEventListener('paste', onPaste);
-      root.addEventListener('copy', onCopy);
-      root.addEventListener('cut', onCopy);
-      root.addEventListener('drop', onDrop);
-      root.addEventListener('keyup', reportCaret);
-      root.addEventListener('click', reportCaret);
-      root.addEventListener('mousedown', onMouseDown);
-      return () => {
-        root.removeEventListener('input', onInput);
-        root.removeEventListener('beforeinput', onBeforeInput);
-        root.removeEventListener('compositionstart', onCompositionStart);
-        root.removeEventListener('compositionend', onCompositionEnd);
-        root.removeEventListener('paste', onPaste);
-        root.removeEventListener('copy', onCopy);
-        root.removeEventListener('cut', onCopy);
-        root.removeEventListener('drop', onDrop);
-        root.removeEventListener('keyup', reportCaret);
-        root.removeEventListener('click', reportCaret);
-        root.removeEventListener('mousedown', onMouseDown);
-      };
-    }, []);
+        return;
+      }
+      if (tokenEl.classList.contains('is-model')) {
+        openModelToken(tokenEl);
+        return;
+      }
+      const noteId =
+        tokenEl.getAttribute('data-note-id') ??
+        propsRef.current.noteTokens?.find((n) => n.token === tokenSerialized(tokenEl))?.id;
+      if (noteId) propsRef.current.onNoteTokenClick?.(noteId);
+    };
+    useDomEvent(root, 'input', onInput);
+    useDomEvent(root, 'beforeinput', onBeforeInput);
+    useDomEvent(root, 'compositionstart', onCompositionStart);
+    useDomEvent(root, 'compositionend', onCompositionEnd);
+    useDomEvent(root, 'paste', onPaste);
+    useDomEvent(root, 'copy', onCopy);
+    useDomEvent(root, 'cut', onCopy);
+    useDomEvent(root, 'drop', onDrop);
+    useDomEvent(root, 'keyup', reportCaret);
+    useDomEvent(root, 'click', reportCaret);
+    useDomEvent(root, 'mousedown', onMouseDown);
 
     return (
       <div
-        ref={rootRef}
+        ref={attachRoot}
         className={`composer-editable${props.disabled ? ' is-disabled' : ''}`}
         contentEditable={!props.disabled}
         role="textbox"

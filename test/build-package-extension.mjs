@@ -16,5 +16,10 @@ try {
   assert.equal(manifest.commandEntry, 'command.mjs');
   assert.deepEqual(manifest.surface, { kind: 'toolbar', command: 'build-package' });
   assert.deepEqual(manifest.commands.map(command => [command.id, command.handler]), [['build-package', 'build-package']]);
+
+  // extensions-build-package.mjs exercises the toolbar's npm run build:mac command.
+  // Keep that command routed through the local signing policy before packaging.
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(repo, 'package.json'), 'utf8'));
+  assert.match(scripts['build:mac'], /\bnode scripts\/build-mac\.mjs(?:\s|$)/);
   console.log('build-package-extension: ok');
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }

@@ -152,6 +152,19 @@ describe('通用参数交互', () => {
     expect(changed).toHaveBeenCalledTimes(1);
   });
 
+  it('目录确认不支持时仅清除失效参数，严格模式下只提交一次', async () => {
+    const changed = vi.fn();
+    function Fields() {
+      const [values, setValues] = React.useState({ budget: 'old', strategy: '1' });
+      return <TaskModelParameterFields runtime="budget-cli" modelKey="" disabled={false} values={values}
+        onChange={next => { changed(next); setValues(next as typeof values); }} />;
+    }
+    render(<React.StrictMode><Fields /></React.StrictMode>);
+    await screen.findByText('已清除当前模型不支持的参数');
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(changed).toHaveBeenCalledWith({ strategy: '1' });
+  });
+
   it('ACP 切到尚未读取的模型只读快照，手动刷新后的通知再读取新快照', async () => {
     const api = currentApiMock();
     let refreshed = false;

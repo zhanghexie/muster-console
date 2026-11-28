@@ -5,6 +5,7 @@ import type { WorkspaceRoot, GitRepoSummary, GitRepoListResult } from '../../src
 import { defaultWorkspaceFileConfig } from '../../src/shared/metaAgent';
 import { useGitRepoData } from '../../src/renderer/src/panels/gitpanel/useGitRepoData';
 import { useRepoTree } from '../../src/renderer/src/panels/gitpanel/useRepoTree';
+import { pathKey } from '../../src/shared/pathKey';
 import { FolderRow, RepoRow } from '../../src/renderer/src/panels/gitpanel/GitRepoRows';
 import { GitDiscoveryNotice } from '../../src/renderer/src/panels/gitpanel/GitDiscoveryNotice';
 import { currentApiMock } from './helpers/api-mock';
@@ -48,6 +49,7 @@ function Harness({ wsId = 'one', revision = 0, sources = roots, initial = null a
       roots={sources} busy={data.listLoading} retry={() => void data.refreshList(false, true)} />
     <button onClick={() => void data.refreshList(false, true)}>refresh</button>
     <button onClick={() => void data.loadDiff('D:/B', 'same.txt', false)}>diff</button>
+    <button onClick={() => data.onSelectFile({ path: 'same.txt', index: ' ', working_dir: 'M' }, 'unstaged')}>select-change</button>
     {tree.visibleItems.map(({ node, depth }) => node.kind !== 'repo'
       ? <FolderRow key={node.id} id={node.id} depth={depth} label={node.label} absPath={node.absPath ?? null}
         source={node.kind === 'source-root'} expandable={node.expandable} expanded={tree.expanded.has(node.id)} focused={false}
@@ -294,6 +296,19 @@ describe('Git 多根列表与来源', () => {
       await emit('b'); expect(api.mockOf('git.status')).toHaveBeenCalledWith('D:/B');
     } finally { vi.useRealTimers(); }
   });
+  it('文件事件延迟刷新在面板停用后取消', async () => {
+    vi.useFakeTimers();
+    try {
+      const api = currentApiMock();
+      const view = render(<Harness initial="D:/B" active />);
+      await act(async () => {});
+      api.mockOf('git.status').mockClear();
+      act(() => api.emit('fs:changed', { workspaceId: 'one', rootId: 'b', rootsRevision: 0, relativePaths: ['same.txt'] }));
+      view.rerender(<Harness initial="D:/B" active={false} />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(api.mockOf('git.status')).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
   it('卸载后慢列表失败不弹错误或写选仓偏好', async () => {
     const api = currentApiMock(); let reject!: (error: Error) => void;
     api.override('git.listRepoLocations', () => new Promise((_resolve, fail) => { reject = fail; }));
@@ -361,4 +376,44 @@ describe('Git 多根列表与来源', () => {
     await waitFor(() => expect(snapshot().status).toBe('RECOVERED'));
     expect(snapshot().diff).toBe(''); expect(snapshot().diffLoading).toBe(false);
   });
+});
+
+it('仓库树摘要重建不会重新展开用户折叠的选中祖先', () => {
+  const child = { ...b, path: 'D:/B/nested/repo', name: 'repo' };
+  let tree!: ReturnType<typeof useRepoTree>;
+  function Tree({ repos }: { repos: GitRepoSummary[] }) {
+    tree = useRepoTree({ selectedPath: child.path, setSelectedPath: noop, repos,
+      workspacePath: roots[0].path, workspaceRoots: roots, repoSort: 'name' });
+    return null;
+  }
+  const view = render(<Tree repos={[child]} />);
+  const chain = tree.chainById.get(`repo:${pathKey(child.path)}`);
+  expect(chain && chain.length > 1).toBe(true);
+  const ancestor = chain![0];
+  act(() => tree.onToggleExpand(ancestor));
+  expect(tree.expanded.has(ancestor)).toBe(false);
+  view.rerender(<Tree repos={[{ ...child, branch: 'updated' }]} />);
+  expect(tree.expanded.has(ancestor)).toBe(false);
+});
+
+
+it('切仓后旧文件 Diff 不能覆盖新仓同名文件的预览', async () => {
+  const api = currentApiMock();
+  const first = { ...b, path: 'E:/A', name: 'A', rootId: 'a' };
+  api.override('git.listRepoLocations', async () => listed([first, b]));
+  api.override('git.status', async () => ({ branch: 'main', files: [{ path: 'same.txt', index: ' ', working_dir: 'M' }] }));
+  let finishOld!: (value: unknown) => void;
+  api.override('git.diff', (path: string) => path === first.path ? new Promise(resolve => { finishOld = resolve; })
+    : Promise.resolve({ diff: 'new diff' }));
+  render(<Harness initial={first.path} />);
+  await waitFor(() => expect(snapshot().status).toBe('main'));
+  fireEvent.click(screen.getByText('select-change'));
+  await waitFor(() => expect(finishOld).toBeTypeOf('function'));
+  fireEvent.click(screen.getByLabelText('Same D:/B'));
+  await waitFor(() => expect(snapshot().selected).toBe(b.path));
+  await waitFor(() => expect(snapshot().status).toBe('main'));
+  fireEvent.click(screen.getByText('select-change'));
+  await waitFor(() => expect(snapshot().diff).toBe('new diff'));
+  await act(async () => finishOld({ diff: 'old diff' }));
+  expect(snapshot().diff).toBe('new diff');
 });

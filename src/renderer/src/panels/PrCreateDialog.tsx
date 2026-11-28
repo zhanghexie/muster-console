@@ -4,7 +4,7 @@ import { useGitWorkspaceScope } from './gitpanel/GitWorkspaceScope';
  * 创建 PR 前显示冻结的推送仓和目标仓。Git 推送及 API 创建由主进程连续验证。
  * 进出场走 usePresence + mp-panel/mp-scrim（动画规约）。
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -36,11 +36,11 @@ export function PrCreateDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [installUrl, setInstallUrl] = useState<string>();
-  const prevOpenRef = useRef(false);
-
-  // 每次打开重置草稿（沿用上次输入没有意义：分支可能已换）
-  useEffect(() => {
-    if (open && !prevOpenRef.current) {
+  const [previousOpen, setPreviousOpen] = useState(open);
+  // 新一次打开时重置草稿；关闭动画仍保留原内容。
+  if (previousOpen !== open) {
+    setPreviousOpen(open);
+    if (open) {
       setTitle('');
       setBody('');
       setBase('');
@@ -49,8 +49,7 @@ export function PrCreateDialog({
       setInstallUrl(undefined);
       setBusy(false);
     }
-    prevOpenRef.current = open;
-  }, [open]);
+  }
 
   useOverlayDismiss(presence.mounted && presence.stage !== 'out' && !busy, onClose);
 

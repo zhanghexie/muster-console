@@ -145,7 +145,7 @@ it('归档卡片删除失败时显示后端原因，清理失败结果也显示�
   await confirmDelete();
   const failure = await screen.findByRole('dialog', { name: '删除失败' });
   expect(failure.textContent).toContain('worktree 有未提交改动，已保留');
-  fullClick(within(failure).getByText('关闭', { selector: 'button' }));
+  fullClick(within(failure).getByRole('button', { name: '知道了' }));
   fireEvent.contextMenu(card);
   fullClick(await screen.findByText('强制清理 worktree'));
   fullClick(await screen.findByRole('button', { name: '放弃并清理' }));
@@ -160,6 +160,10 @@ it('未登记目录失败后，关闭提示不执行强制删除，显式确认�
     .mockResolvedValueOnce(undefined);
   setupBoard([{ ...workingSession('s1', '遗留会话'), archived: true, status: 'exited',
     worktreePath: 'E:/tree', worktreeBranch: 'ao/task', meta: { orphanWorktree: 'locked' } }]);
+  api.override('sessions.deletePreview', () => Promise.resolve({
+    name: '遗留会话', fingerprint: 'preview', descendants: 0, active: 0,
+    worktrees: [{ path: 'E:/tree', branch: 'ao/task', disposition: 'keep' }]
+  }));
   const card = (await screen.findAllByText('遗留会话')).map(el => el.closest('.board-card')).find(Boolean)!;
   const request = async () => {
     fireEvent.contextMenu(card);

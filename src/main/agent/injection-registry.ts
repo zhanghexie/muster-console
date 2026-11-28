@@ -108,7 +108,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'safety.reviewer.history', target: 'both', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
     note: '恢复或换代时加载同工作区脱敏审批历史；持续会话增量补入系统申请、用户发言及已完成的人工决定，附明确来源与请求标识。历史仅提供上下文，旧通过回执不能重放副作用。src/main/safety/pi.ts + service.ts。' },
   { id: 'github.tool-schema', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
-    note: 'host.github.run 继承调用方的工作区与 GitHub App 授权。动作参数见 ~/.muster/skills/github/SKILL.md。写入逐次确认，GitHub 结果视为外部资料。' },
+    note: 'host.github.run 继承调用方的工作区与 GitHub App 授权。动作参数见 ~/.muster/skills/github/SKILL.md。写入逐次确认，GitHub 结果视为外部资料。src/main/capabilities/catalog/runTools.ts + github.ts。' },
   { id: 'apps.tool-schema', target: 'scheduler', channel: 'tool-schema', mode: 'always', survivesCompact: true,
     note: 'host.apps.run 提供调度自身应用的查询、命令与声明式安装；使用说明仅指向 ~/.muster/skills/apps/SKILL.md。身份来自可信工具作用域，无 UI 参数。src/main/capabilities/catalog/agentApps.ts。' },
   { id: 'apps.notification', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,

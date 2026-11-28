@@ -1,11 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   detectFirstUrl,
   joinTokens,
-  looksLikePath,
-  tokenizeForBangLimited
+  looksLikePath
 } from '../../../shared/terminalSelectionText';
 import {
   beginSelectionDrag,
@@ -49,8 +48,7 @@ interface Props {
 /** 「爆炸」分词点选浮层（全局）：portal 到 body、fixed 全屏遮罩，来源不限终端 */
 export function SelectionBangOverlay({ state, services, onClose }: Props): React.JSX.Element {
   const { t } = useTranslation();
-  const { text, cwd, originTop } = state;
-  const { tokens, truncated, total } = useMemo(() => tokenizeForBangLimited(text), [text]);
+  const { text, cwd, originTop, tokens } = state;
   const [picked, setPicked] = useState<Set<number>>(() => new Set());
   const chipsRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{
@@ -62,20 +60,11 @@ export function SelectionBangOverlay({ state, services, onClose }: Props): React
   } | null>(null);
   // 已选词上按下后待定「单击移除」；真的拖出（dragstart/pointercancel）则作废
   const pendingToggleRef = useRef<number | null>(null);
-  const tippedRef = useRef(false);
 
-  useEffect(() => {
-    setPicked(new Set());
-    pendingToggleRef.current = null;
-    tippedRef.current = false;
-  }, [text]);
-
-  useEffect(() => {
-    if (truncated && !tippedRef.current) {
-      tippedRef.current = true;
-      services.tip(t('选区较大（{{total}} 词），已显示前 {{n}} 个', { total, n: tokens.length }));
-    }
-  }, [truncated, total, tokens.length, services, t]);
+  const [previousText, setPreviousText] = useState(text);
+  if (previousText !== text) {
+    setPreviousText(text); setPicked(new Set()); pendingToggleRef.current = null;
+  }
 
   const working = useMemo(() => joinTokens(tokens, [...picked]), [tokens, picked]);
   const hasUrl = Boolean(detectFirstUrl(working));

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type { Presence } from '../motion';
@@ -48,6 +48,9 @@ export function ComposerQuickInputPanel({
   onClose
 }: Props): React.JSX.Element | null {
   const { t } = useTranslation();
+  const scrollActive = useCallback((node: HTMLDivElement | null) => {
+    node?.scrollIntoView({ block: 'nearest' });
+  }, []);
   if (!presence.mounted) return null;
   return (
     <div
@@ -124,6 +127,7 @@ export function ComposerQuickInputPanel({
               qipFiltered.map((p, i) => (
                 <div
                   key={p.id}
+                  ref={presence.stage !== 'out' && i === qipActive ? scrollActive : undefined}
                   className={`agent-composer-qip-item${i === qipActive ? ' is-active' : ''}`}
                   data-active={i === qipActive ? 'true' : undefined}
                   onMouseEnter={() => setActive(i)}

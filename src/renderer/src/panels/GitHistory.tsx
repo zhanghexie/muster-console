@@ -1,9 +1,13 @@
+import { useGitCommitDetails } from '../hooks/useGitCommitDetails';
+import { useGitHistoryResource } from '../hooks/useGitHistoryResource';
+import { useGitHistoryViewport } from '../hooks/useGitHistoryViewport';
+import { useScopedState } from '../hooks/useScopedState';
+import { useDomEvent } from '../hooks/useDomEvent';
 import { ErrorTip } from '../components/ErrorTip';
 import { BrandLoading } from '../components/BrandLoader';
-import { useScopedGit } from './gitpanel/GitWorkspaceScope';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useGitWorkspaceScope, useScopedGit } from './gitpanel/GitWorkspaceScope';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { GitFileChange, GitGraphBranch, GitGraphCommit } from '../../../shared/types';
 import { getResolvedLocale } from '../../../shared/i18n';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { SplitPane } from '../components/SplitPane';
@@ -11,9 +15,6 @@ import { useListKeyboardNav } from '../hooks/useListKeyboardNav';
 import { FileDiffView } from './FileDiffView';
 import { GitChangeTree } from './GitChangeTree';
 import {
-  appendCommits,
-  emptyGraphState,
-  type GraphIncrementalState,
   type GraphLink,
   type GraphRow
 } from './gitGraphLayout';
@@ -30,21 +31,6 @@ const GRAPH_PAD_R = 10;
 const TEXT_GAP = 8;
 /** 虚拟滚动：可视区上下各多渲染的行数，避免快速滚动出现空白 */
 const VIRTUAL_OVERSCAN = 8;
-
-/** 计算所有行涉及的最大泳道列数（用于 SVG 宽度） */
-function computeMaxColumns(rows: GraphRow[]): number {
-  let columns = 0;
-  for (const row of rows) {
-    columns = Math.max(columns, row.col + 1);
-    for (const link of row.topLinks) {
-      columns = Math.max(columns, link.from + 1, link.to + 1);
-    }
-    for (const link of row.bottomLinks) {
-      columns = Math.max(columns, link.from + 1, link.to + 1);
-    }
-  }
-  return columns;
-}
 
 /** 该行涉及的最右泳道（节点 + 上下连线） */
 function rowOuterCol(row: GraphRow): number {
@@ -172,212 +158,29 @@ export function GitHistory({
 }): React.JSX.Element {
   const { t } = useTranslation();
   const git = useScopedGit();
-  const [commits, setCommits] = useState<GitGraphCommit[]>([]);
-  const [branchHeads, setBranchHeads] = useState<GitGraphBranch[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { workspaceId, rootsRevision } = useGitWorkspaceScope();
   const [selected, setSelected] = useState<string | null>(null);
-  const [scope, setScope] = useState<HistScope>('HEAD');
-  const [localBranches, setLocalBranches] = useState<string[]>([]);
-  const [scopeOpen, setScopeOpen] = useState(false);
-  const [scopeQuery, setScopeQuery] = useState('');
-  const [files, setFiles] = useState<GitFileChange[]>([]);
-  const [filesError, setFilesError] = useState<string | null>(null);
-  const [filesLoading, setFilesLoading] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<string | null>(null);
-  const [diffText, setDiffText] = useState('');
-  const [diffError, setDiffError] = useState<string | null>(null);
-  const [diffLoading, setDiffLoading] = useState(false);
-  /** 虚拟滚动可见行范围 [visibleStart, visibleEnd) */
-  const [visibleStart, setVisibleStart] = useState(0);
-  const [visibleEnd, setVisibleEnd] = useState(PAGE);
-  const loadingMore = useRef(false);
-  const repoRef = useRef(repoPath);
-  const scopeRef = useRef(scope);
+  const scopeIdentity = [workspaceId, rootsRevision, repoPath];
+  const [scope, setScope] = useScopedState<HistScope>(scopeIdentity, 'HEAD');
+  const [localBranches, setLocalBranches] = useScopedState<string[]>(scopeIdentity, []);
+  const [scopeOpen, setScopeOpen] = useScopedState([...scopeIdentity, active], false);
+  const [scopeQuery, setScopeQuery] = useScopedState([...scopeIdentity, active], '');
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scopeMenuRef = useRef<HTMLDivElement | null>(null);
-  const filesGen = useRef(0);
-  const diffGen = useRef(0);
-  const historyGen = useRef(0);
+  const historyKey = JSON.stringify([workspaceId, rootsRevision, repoPath, scope]);
+  const clearDetailRef = useRef<() => void>(() => {});
+  const resetSelection = useCallback(() => { setSelected(null); clearDetailRef.current(); }, []);
+  const { commits, branchHeads, hasMore, loading, error, graphRows, graphColumns, historyReady, loadMore } =
+    useGitHistoryResource({ git, active, historyKey, repoPath, scope, selected, setLocalBranches, resetSelection });
+  const { files, filesError, filesLoading, selectedFile, setSelectedFile, diffText, diffError, diffLoading, clearDetail } =
+    useGitCommitDetails({ git, active, historyReady, workspaceId, rootsRevision,
+      repoPath, selected, unavailable: t('Git API 未就绪，请重启应用') });
+  clearDetailRef.current = clearDetail;
+  const { visibleStart, visibleEnd, updateVisibleRange } = useGitHistoryViewport(scrollRef, commits.length, ROW_H, VIRTUAL_OVERSCAN, PAGE);
 
-  /** 根据 scrollTop / clientHeight 更新可见行范围（虚拟滚动） */
-  const updateVisibleRange = useCallback((el: HTMLElement) => {
-    const top = el.scrollTop;
-    const h = el.clientHeight;
-    const start = Math.max(0, Math.floor(top / ROW_H) - VIRTUAL_OVERSCAN);
-    const end = Math.min(
-      commits.length,
-      Math.ceil((top + h) / ROW_H) + VIRTUAL_OVERSCAN
-    );
-    setVisibleStart((prev) => (prev !== start ? start : prev));
-    setVisibleEnd((prev) => (prev !== end ? end : prev));
-  }, [commits.length]);
-
-  // commits 变化时重算可见范围（切仓/翻页后可见区可能失效）
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el) updateVisibleRange(el);
-  }, [commits.length, updateVisibleRange]);
-
-  const clearDetail = useCallback(() => {
-    setFiles([]);
-    setFilesError(null);
-    setFilesLoading(false);
-    setSelectedFile(null);
-    setDiffText('');
-    setDiffError(null);
-  }, []);
-
-  useEffect(() => {
-    scopeRef.current = scope;
-  }, [scope]);
-
-  const loadBranches = useCallback(async (path: string) => {
-    try {
-      const list = await git.listBranches(path);
-      setLocalBranches(list.local.map((b) => b.name));
-    } catch {
-      setLocalBranches([]);
-    }
-  }, [git]);
-
-  const loadInitial = useCallback(async (path: string, ref: HistScope) => {
-    const request = ++historyGen.current;
-    setLoading(true);
-    setError(null);
-    setSelected(null);
-    try {
-      const page = await git.log(path, 0, PAGE, ref);
-      if (request !== historyGen.current) return;
-      setCommits(page.commits);
-      setBranchHeads(page.branchHeads);
-      setHasMore(page.hasMore);
-      // 初始化 graph：用 appendCommits 从空 state 累积，同时拿到 rows 和 lanes 末态
-      const { newRows, state } = appendCommits(
-        page.commits.map((c) => ({
-          hash: c.sha,
-          parents: c.parents.map((p) => p.sha)
-        })),
-        emptyGraphState()
-      );
-      graphStateRef.current = state;
-      setGraphRows(newRows);
-      setGraphColumns(computeMaxColumns(newRows));
-    } catch (err) {
-      if (request !== historyGen.current) return;
-      setCommits([]);
-      setBranchHeads([]);
-      setHasMore(false);
-      setError(String(err));
-      graphStateRef.current = emptyGraphState();
-      setGraphRows([]);
-      setGraphColumns(0);
-    } finally {
-      if (request === historyGen.current) setLoading(false);
-    }
-  }, [git]);
-
-  useEffect(() => {
-    repoRef.current = repoPath;
-    setScope('HEAD');
-    setScopeOpen(false);
-    setScopeQuery('');
-    setSelected(null);
-    clearDetail();
-    // 重置增量 graph 状态，避免上次仓的 lanes 污染新仓
-    graphStateRef.current = emptyGraphState();
-    setGraphRows([]);
-    setGraphColumns(0);
-    setVisibleStart(0);
-    setVisibleEnd(PAGE);
-  }, [repoPath, clearDetail]);
-
-  useEffect(() => {
-    if (!active) {
-      setSelected(null);
-      setError(null);
-      clearDetail();
-      return;
-    }
-    void loadBranches(repoPath);
-    void loadInitial(repoPath, scope);
-    return () => { historyGen.current += 1; };
-  }, [repoPath, active, scope, loadInitial, loadBranches, clearDetail]);
-
-  useEffect(() => {
-    if (!active || !selected) return;
-    const commitFiles = git?.commitFiles;
-    if (typeof commitFiles !== 'function') {
-      setFilesError(t('Git API 未就绪，请重启应用'));
-      setFilesLoading(false);
-      return;
-    }
-    const gen = ++filesGen.current;
-    setFilesLoading(true);
-    setFilesError(null);
-    setFiles([]);
-    setSelectedFile(null);
-    setDiffText('');
-    setDiffError(null);
-    void commitFiles(repoPath, selected)
-      .then((res) => {
-        if (filesGen.current !== gen) return;
-        const mapped: GitFileChange[] = (res.files ?? []).map((f) => ({
-          path: f.path,
-          index: (f.status && f.status[0]) || 'M',
-          working_dir: ' '
-        }));
-        setFiles(mapped);
-        setSelectedFile(mapped[0]?.path ?? null);
-      })
-      .catch((err) => {
-        if (filesGen.current !== gen) return;
-        setFiles([]);
-        setFilesError(String(err));
-      })
-      .finally(() => {
-        if (filesGen.current === gen) setFilesLoading(false);
-      });
-  }, [git, active, selected, repoPath]);
-
-  useEffect(() => {
-    if (!active || !selected || !selectedFile) {
-      setDiffText('');
-      setDiffError(null);
-      setDiffLoading(false);
-      return;
-    }
-    const commitDiff = git?.commitDiff;
-    if (typeof commitDiff !== 'function') {
-      setDiffError(t('Git API 未就绪，请重启应用'));
-      return;
-    }
-    const gen = ++diffGen.current;
-    setDiffError(null);
-    setDiffLoading(true);
-    void commitDiff(repoPath, selected, selectedFile)
-      .then((res) => {
-        if (diffGen.current !== gen) return;
-        setDiffText(res.diff ?? '');
-        setDiffLoading(false);
-      })
-      .catch((err) => {
-        if (diffGen.current !== gen) return;
-        setDiffText('');
-        setDiffError(String(err));
-        setDiffLoading(false);
-      });
-  }, [git, active, selected, selectedFile, repoPath]);
-
-  useEffect(() => {
-    if (!scopeOpen) return;
-    const onDoc = (e: PointerEvent) => {
+  useDomEvent((!scopeOpen) ? null : document, 'pointerdown', (e: PointerEvent) => {
       if (!scopeMenuRef.current?.contains(e.target as Node)) setScopeOpen(false);
-    };
-    document.addEventListener('pointerdown', onDoc, true);
-    return () => document.removeEventListener('pointerdown', onDoc, true);
-  }, [scopeOpen]);
+    }, true);
 
   const filteredLocals = useMemo(() => {
     const q = scopeQuery.trim().toLowerCase();
@@ -409,53 +212,6 @@ export function GitHistory({
       onSelect: setSelected
     });
 
-  // 增量 graph 状态：保留 lanes，翻页时只对新 commit 生成新行，避免全量重算。
-  // 切仓 / 切 scope 时重置为空，由 loadInitial 重新填充。
-  const [graphRows, setGraphRows] = useState<GraphRow[]>([]);
-  const [graphColumns, setGraphColumns] = useState(0);
-  const graphStateRef = useRef<GraphIncrementalState>(emptyGraphState());
-
-  const loadMore = useCallback(() => {
-    if (!active || loadingMore.current || !hasMore) return;
-    loadingMore.current = true;
-    const path = repoRef.current;
-    const ref = scopeRef.current;
-    const request = historyGen.current;
-    const skip = commits.length;
-    void git
-      .log(path, skip, PAGE, ref)
-      .then((page) => {
-        if (historyGen.current !== request || repoRef.current !== path || scopeRef.current !== ref) return;
-        setCommits((prev) => {
-          const seen = new Set(prev.map((c) => c.sha));
-          const fresh = page.commits.filter((c) => !seen.has(c.sha));
-          // 增量追加 graph 行：复用上次 lanes 状态，只算新 commit
-          if (fresh.length > 0) {
-            const { newRows, state } = appendCommits(
-              fresh.map((c) => ({
-                hash: c.sha,
-                parents: c.parents.map((p) => p.sha)
-              })),
-              graphStateRef.current
-            );
-            graphStateRef.current = state;
-            setGraphRows((prevRows) => {
-              const all = [...prevRows, ...newRows];
-              setGraphColumns(computeMaxColumns(all));
-              return all;
-            });
-          }
-          return [...prev, ...fresh];
-        });
-        setBranchHeads(page.branchHeads);
-        setHasMore(page.hasMore);
-      })
-      .catch((err) => { if (historyGen.current === request) setError(String(err)); })
-      .finally(() => {
-        loadingMore.current = false;
-      });
-  }, [git, active, hasMore, commits.length]);
-
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -481,7 +237,7 @@ export function GitHistory({
   );
   const selectedMsg = selectedCommit?.commit.message.split('\n')[0] || '';
 
-  if (!active) return <div className="git-history-pane" />;
+  if (!active && !historyReady) return <div className="git-history-pane" />;
 
   const scopeLabel =
     scope === 'HEAD'
@@ -620,7 +376,7 @@ export function GitHistory({
           {filesLoading ? (
             <div className="empty-hint"><BrandLoading>{t('加载变更…')}</BrandLoading></div>
           ) : filesError ? (
-            <ErrorTip message={filesError} />
+            <ErrorTip active={active} message={filesError} />
           ) : (
             <GitChangeTree
               files={files}
@@ -638,7 +394,7 @@ export function GitHistory({
         </div>
         <div className="git-hist-diff">
           {diffError ? (
-            <ErrorTip message={diffError} />
+            <ErrorTip active={active} message={diffError} />
           ) : (
             <div className="git-diff-scroll">
               <ErrorBoundary label="Commit Diff">
@@ -652,7 +408,7 @@ export function GitHistory({
   ) : null;
 
   return (
-    <div className={`git-history-pane${selected ? ' has-detail' : ''}`}>
+    <div className={`git-history-pane${selected ? ' has-detail' : ''}`} {...(!active ? { inert: '', 'aria-hidden': true } : {})}>
       <div className="git-hist-toolbar">
         <span className="git-hist-scope-label">{t('范围')}</span>
         <div className="git-hist-scope-wrap" ref={scopeMenuRef}>
@@ -667,7 +423,7 @@ export function GitHistory({
               ▾
             </span>
           </button>
-          {scopeOpen ? (
+          {scopeOpen && active ? (
             <div className="git-hist-scope-menu">
               <button
                 type="button"
@@ -722,7 +478,7 @@ export function GitHistory({
           ) : null}
         </div>
       </div>
-      {error ? <ErrorTip message={error} /> : null}
+      {error ? <ErrorTip active={active} message={error} /> : null}
       {selected && commitDetail ? (
         <SplitPane
           axis="column"

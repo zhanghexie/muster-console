@@ -1,3 +1,6 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
+import { useScopedState } from '../../hooks/useScopedState';
 import { SetupCoachmark } from '../../onboarding/SetupCoachmark';
 import { dismissTip, getTipSnapshot } from '../../tips';
 import { SettingsResourceItem, SettingsResourceStatus, SettingsDetailSection } from './SettingsResource';
@@ -5,7 +8,7 @@ import { SearchBar } from '../SearchBar';
 import { BrandLoading } from '../BrandLoader';
 import type React from 'react';
 import { ErrorTip } from '../ErrorTip';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   AppConfig,
@@ -17,7 +20,7 @@ import type {
   LlmThinkingFormat
 } from '../../../../shared/types';
 import { LLM_THINKING_FORMATS } from '../../../../shared/types';
-import type { PiCatalogModel, PiCatalogView } from '../../../../shared/piCatalog';
+import type { PiCatalogModel } from '../../../../shared/piCatalog';
 import { indexModelInputSpecifications, normalizePiBaseUrl, piAccountEndpoint, piProviderPresetId, resolveCoreModelInput } from '../../../../shared/piCatalog';
 import { CustomSelect } from '../CustomSelect';
 import { AppConfirmDialog } from '../AppConfirmDialog';
@@ -298,28 +301,16 @@ export function ModelProviderPane({
     setGuideDismissed(false);
   }, [guideFocus]);
   /** 添加模型命中同 ID 的两步确认（F-06：静默覆盖→先提示，再次保存才覆盖） */
-  const [modelOverwriteArmed, setModelOverwriteArmed] = useState(false);
+  const [modelOverwriteArmed, setModelOverwriteArmed] = useScopedState([modelModal?.id, modelModal?.isNew, modelModal?.providerId, modelModal === null], false);
   const detailPresence = usePresence(true);
   /** 添加供应商菜单搜索词（打开时清空） */
   const [addMenuQuery, setAddMenuQuery] = useState('');
 
   /** pi-ai 内置目录（42 provider；主进程 prime 后可用）。null=目录不可用，回落静态 preset */
-  const [catalog, setCatalog] = useState<PiCatalogView | null>(null);
-  useEffect(() => {
-    let generation = 0;
-    const load = () => {
-      const request = ++generation;
-      void window.api.config.piCatalog?.().then(value => {
-        if (request === generation) setCatalog(value ?? null);
-      }).catch(() => { /* Retain the last usable snapshot. */ });
-    };
-    const off = window.api.on('agentSession:coreReasoningCatalogUpdated', load);
-    load();
-    return () => {
-      generation++;
-      off();
-    };
-  }, []);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  useIpcEvent('agentSession:coreReasoningCatalogUpdated', () => setCatalogRevision(value => value + 1));
+  const catalogQuery = useAsyncQuery([catalogRevision], () => window.api.config.piCatalog?.() ?? Promise.resolve(null));
+  const catalog = catalogQuery.data ?? null;
 
   /** providerId -> modelId -> 目录元数据（徽章/预填数据源） */
   const catalogModelMap = useMemo(() => {
@@ -697,10 +688,6 @@ export function ModelProviderPane({
   };
 
   // 新增模型的同 ID 确认态随 ID/弹窗变化复位：改了 ID 或重开弹窗都要重新确认
-  useEffect(() => {
-    setModelOverwriteArmed(false);
-  }, [modelModal?.id, modelModal?.isNew, modelModal?.providerId, modelModal === null]);
-
   const handleRemoveModel = (providerId: string, modelId: string): void => {
     updateLlm((llm) => {
       const prov = llm.providers.find((p) => p.id === providerId);

@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { isOverlayPageSwitch, overlayViewportOrigin, stripOverlayHost, useDismissOnPagePeek } from '../hooks/useDismissOnPagePeek';
 import { useTranslation } from 'react-i18next';
@@ -81,15 +82,12 @@ export function UtilityNavigationSection({ nodes, selectedId, openedIds = select
       top: Math.max(8, Math.min(y ?? rect.bottom, window.innerHeight - 128)) - origin.top
     });
   }
-  useEffect(() => {
-    if (!menu) return;
-    menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
-    const outside = (event: PointerEvent): void => {
-      if (!isOverlayPageSwitch(trigger, event.target) && !menuRef.current?.contains(event.target as Node)) setMenu(null);
-    };
-    window.addEventListener('pointerdown', outside);
-    return () => window.removeEventListener('pointerdown', outside);
+  useLayoutEffect(() => {
+    if (menu) menuRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
   }, [menu?.id]);
+  useDomEvent(menu ? window : null, 'pointerdown', event => {
+    if (!isOverlayPageSwitch(trigger, event.target) && !menuRef.current?.contains(event.target as Node)) setMenu(null);
+  });
 
   return <section className="utility-navigation" ref={section} aria-label={t('实用工具')}>
     <div className="utility-navigation-title panel-header-label">

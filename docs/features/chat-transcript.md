@@ -4,7 +4,11 @@
 
 桌面会话中的 HTTP(S) 链接（包括 localhost）单击进入所属工作区的内置浏览器；文件路径和附件名称进入工作台文件预览。链接右键可选内置浏览器或系统浏览器；文件链接、工具路径、附件名称及有源文件的图片右键可选工作台、系统默认应用或文件管理器。用户消息上的链接右键优先于消息历史菜单。内嵌图片单击仍使用大图查看器；没有文件路径的数据图片不提供文件操作。
 
-`ChatLinkBoundary` 在会话转写范围处理事件，`MarkdownBody`、`ToolTitleTarget`、`ChatAttachmentCard` 及有源路径的图片提供目标标记；其他 Markdown 阅读位置不改变行为。`onFileLink.ts` 统一解析工作区链接、file URI、相对及绝对路径，并保留行列；相对路径按会话 cwd 解析。系统打开经 `shell:openPath` 调 Electron `shell.openPath`，文件管理器沿用 `shell:revealPath`，错误显示原因；后者区分路径不存在与权限等其他访问失败，保留底层诊断。网页访问端没有内置浏览器，HTTP(S) 链接仍由访问设备浏览器打开；网关不允许调用宿主的 `shell:openPath`。`test/unit/chat-link-navigation.spec.tsx` 和 `test/unit/node-main/system-file-open.spec.ts` 覆盖转写交互、路径及失败处理；`test/e2e/chat-link-navigation.spec.ts` 在 Windows 隔离 Electron 验证文件预览、网页加载和系统打开 IPC（系统应用使用替身），macOS/Linux 真机未验收。
+`ChatLinkBoundary` 在会话转写范围处理事件，`MarkdownBody`、`ToolTitleTarget`、`ChatAttachmentCard` 及有源路径的图片提供目标标记。`onFileLink.ts` 统一解析工作区链接、`file://` URI、相对及绝对路径。显式 Markdown 链接的 `:行` 或 `:行:列` 后缀先于路径解码拆出，文件名里的冒号可用 `%3A` 表示。会话中的 `report.md:16` 这类裸文件名链接由 `MarkdownBody` 转成 `muster-file:`。相对路径按会话 cwd 解析，工作台打开后定位到指定行。
+
+系统默认应用和文件管理器只接收解析后的文件路径。系统打开经 `shell:openPath` 调 Electron `shell.openPath`，文件管理器沿用 `shell:revealPath`。失败时显示原因，文件管理器区分路径不存在与权限等其他访问失败并保留底层诊断。网页访问端的 HTTP(S) 链接由访问设备浏览器打开，宿主 `shell:openPath` 只在桌面端开放。
+
+`test/unit/chat-link-navigation.spec.tsx` 覆盖 GUI 和调度会话的点击、右键和 POSIX、Windows 盘符、UNC 路径解析。`test/unit/node-main/system-file-open.spec.ts` 覆盖系统打开失败处理。`test/e2e/chat-link-navigation.spec.ts` 通过隔离 Electron 验证网页加载、文件预览和系统打开 IPC，系统应用使用替身。基础链路曾在 Windows 实测，本次链接定位到第 16 行的回归在 macOS 实测通过。
 
 聊天消息的 Markdown 图片支持 Windows 盘符、Unix 绝对路径、`file://` 和相对会话 cwd 的路径；本地路径经 `buildExternalFileUrl` 和 `filePreviewUrl` 使用既有只读媒体服务，Web 网关走对应 `/media/ext/` 路由。HTTP(S) 图片保持原地址；缺少 cwd、路径无效或图片加载失败时显示提示。图片以紧凑卡片按比例显示，宽度不超过消息区或 320px、高度不超过 220px；卡片展示 Markdown 标题，没有标题时展示替代文字。点击或键盘激活卡片打开 `ImageLightbox`，可缩放、拖动和关闭，点击不会触发消息的其他操作。不会复制或托管原文件，源文件被移走后历史消息无法显示。其他 Markdown 阅读场景保持原有行为。组件回归见 `test/unit/markdown-local-images.spec.tsx`。
 
@@ -233,7 +237,7 @@ RO 补钉收敛（视觉上无感）；揭示重渲绕过 B1-6 行缓存（行�
 - 切回保活会话保留位置；LRU 重挂以进程内的消息 ID/偏移记忆恢复，缺页时用目标接口补载。应用重启默认读取尾页，未持久化阅读坐标和手动展开选择。
 - 批注角标仅挂在已渲染消息上，离屏时不显示；页到达后按实际几何重测。未测量历史仍用估高，滚动条总高度会随已读范围校正；不承诺未知图片或结构性 margin 的精确预估。
 
-`transcriptRangeController.ts` 提供无 DOM 的裁剪前缘和渐进尾部预算决策，`measuredVirtualizer.ts` 提供范围计算、稀疏行高和 anchor compensation。`sparseTranscript.ts` 不创建 total 长度的数组。`transcriptDisplay.ts` 独立维护宿主消息到 ChatMessage 的等价映射缓存和流式重映射节流，`transcriptScrollMemory.ts` 独立维护容量 64 的阅读位置 LRU。当前 Windows 长会话证据及跨平台、真实 driver 边界见本文顶部与重构执行账本。
+`useTranscriptScrollMemory` 管理阅读位置和延迟锚点计时，`useTranscriptViewportObserver` 管理视口/内容观察与页范围保留，`useTranscriptFindRange` 管理搜索定位的延迟派发。会话变更会使迟到的历史定位请求失效。`transcriptRangeController.ts` 提供无 DOM 的裁剪前缘和渐进尾部预算决策，`measuredVirtualizer.ts` 提供范围计算、稀疏行高和 anchor compensation。`sparseTranscript.ts` 不创建 total 长度的数组。`transcriptDisplay.ts` 独立维护宿主消息到 ChatMessage 的等价映射缓存和流式重映射节流，`transcriptScrollMemory.ts` 独立维护容量 64 的阅读位置 LRU。当前 Windows 长会话证据及跨平台、真实 driver 边界见本文顶部与重构执行账本。
 
 ## 首开渐进挂载（2026-10-14 性能专项）
 
@@ -347,7 +351,7 @@ content-visibility 跳过的锚点保留上次量位（`r.width === 0 && r.heigh
 
 GUI Worker range 只携带当前正文页所需的注入摘要与压缩记录；`AgentSessionSurfaceStore` 按实际消息 ID 持有生效摘要及锚定的压缩记录，重叠范围覆盖同一 ID 的数据；`PageMapCoordinator` 淘汰正文后同时释放对应元数据，尾页游标滑动不累计重复信封。没有正文或元数据变化的窗口保留操作保持注入数组、压缩标记数组与 Harness 快照的引用稳定，符合 `useSyncExternalStore` 的重读契约，避免首屏保留窗口与 React commit 互相触发无限更新。实时注入仅接收单条摘要，保留有界尾部；不再通过事件复制完整注入历史。摘要含来源、字符数和工具数量，不含提示词全文。
 
-`HarnessInjectCard` 使用现有 `AnimatedDetails`：展开后经 surface 的 `injectionDetails` 读取单条全文，显示读取/失败/重试；折叠即释放全文并使在途回执失效，记录或会话切换不会显示旧详情。哈希与内部引用不作为界面内容展示。
+`HarnessInjectCard` 使用现有 `AnimatedDetails`。展开内容经 surface 的 `injectionDetails` 读取单条全文，显示读取、失败和重试。折叠时立即卸载正文和请求状态，再展开时重新读取。切换记录或会话会使旧详情请求失效。界面仅展示内容、来源及大小等诊断信息。
 
 开启透明模式时，可见窗口内带发送记录的用户行通过 `agentSession:engineInput` 按引用读取提交文本。气泡以纯文本显示，复制按钮复制当前显示的内容。注入快照只在缺少发送记录的消息处按需展开，压缩标记显示在实际发生的位置。消息正文仍是用户原文，供查找、重发及分叉使用。详见 [Harness 透明模式](trajectory-view.md)。
 

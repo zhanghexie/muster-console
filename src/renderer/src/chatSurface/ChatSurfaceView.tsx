@@ -1,3 +1,4 @@
+import { useDomEvent } from '../hooks/useDomEvent';
 import { extensionSkillNamesFromMeta } from '../../../shared/composerSkills';
 import { BrandLoading } from '../components/BrandLoader';
 /**
@@ -490,8 +491,7 @@ export function ChatSurfaceView(props: {
   // UiWidgetCard 收到部件桥的 followup 动作后派发全局事件（detail 带卡片元素），
   // 回填追加到草稿；显式发送动作经宿主确认后复用当前表面的发送入口。
   // 只处理落在自己表面内的卡片——多表面同时挂载时不会把文本串进别的草稿。
-  React.useEffect(() => {
-    const onFollowup = (e: Event): void => {
+  useDomEvent(window, UI_FOLLOWUP_EVENT, (e: Event): void => {
       const detail = (e as CustomEvent<UiFollowupDetail>).detail;
       if (!detail || typeof detail.text !== 'string' || !detail.text) return;
       if (detail.sessionId && detail.sessionId !== surface.sessionId) return;
@@ -505,10 +505,7 @@ export function ChatSurfaceView(props: {
         requestComposerInsert(detail.text, { target: draftKey, replace: false });
         detail.respond?.({ ok: true, type: 'followup' });
       }
-    };
-    window.addEventListener(UI_FOLLOWUP_EVENT, onFollowup);
-    return () => window.removeEventListener(UI_FOLLOWUP_EVENT, onFollowup);
-  }, [surfaceNode, surface.sessionId, requestComposerInsert, draftKey, onSend, t]);
+    });
 
   const pendingSingleQuestion = useMemo(() => {
     if (caps.surfaceKind !== 'dispatch') return false;

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { Dispatch, KeyboardEvent as ReactKeyboardEvent, MutableRefObject, SetStateAction } from 'react';
 import { usePresence, MOTION } from '../motion';
 import { useDismissOnOutsideClick } from '../../hooks/useDismissOnOutsideClick';
@@ -13,9 +13,49 @@ import {
 import { PHRASES_STORE_KEY, type MenuKind } from './composerHelpers';
 import type { ComposerEditableHandle } from '../ComposerEditable';
 
+let phraseSnapshot: QuickPhrase[] | undefined;
+const phraseListeners = new Set<() => void>();
+function getPhraseSnapshot(): QuickPhrase[] {
+  if (!phraseSnapshot) {
+    let raw: string | null = null;
+    try { raw = localStorage.getItem(PHRASES_STORE_KEY); } catch { /* unavailable */ }
+    phraseSnapshot = parseQuickPhrases(raw);
+  }
+  return phraseSnapshot;
+}
+function receivePhrases(event: StorageEvent): void {
+  if (event.storageArea !== window.localStorage || (event.key !== PHRASES_STORE_KEY && event.key !== null)) return;
+  const next = parseQuickPhrases(event.key === null ? null : event.newValue);
+  if (serializeQuickPhrases(next) === serializeQuickPhrases(getPhraseSnapshot())) return;
+  phraseSnapshot = next;
+  phraseListeners.forEach(listener => listener());
+}
+
+function subscribePhrases(listener: () => void): () => void {
+  if (phraseListeners.size === 0) window.addEventListener('storage', receivePhrases);
+  phraseListeners.add(listener);
+  return () => {
+    phraseListeners.delete(listener);
+    if (phraseListeners.size === 0) {
+      window.removeEventListener('storage', receivePhrases);
+      phraseSnapshot = undefined;
+    }
+  };
+}
+function setSharedPhrases(update: SetStateAction<QuickPhrase[]>): void {
+  const previous = getPhraseSnapshot();
+  const next = typeof update === 'function' ? update(previous) : update;
+  const serialized = serializeQuickPhrases(next);
+  if (serialized === serializeQuickPhrases(previous)) return;
+  phraseSnapshot = next;
+  try { localStorage.setItem(PHRASES_STORE_KEY, serialized); } catch { /* unavailable */ }
+  phraseListeners.forEach((listener) => listener());
+}
+
 interface Params {
   /** 命令态下输入框全文即搜索词（普通态恒为 ''） */
   value: string;
+  active?: boolean;
   applyValue: (next: string) => void;
   setMenu: (menu: MenuKind) => void;
   editableRef: MutableRefObject<ComposerEditableHandle | null>;
@@ -27,7 +67,8 @@ export function useQuickInputPhrases({
   value,
   applyValue,
   setMenu,
-  editableRef
+  editableRef,
+  active = true
 }: Params): {
   cmdMode: null | 'quickInput';
   qipOpen: boolean;
@@ -50,46 +91,44 @@ export function useQuickInputPhrases({
   onQipKeyDown: (e: ReactKeyboardEvent) => void;
 } {
   const [cmdMode, setCmdMode] = useState<null | 'quickInput'>(null);
-  const [phrases, setPhrases] = useState<QuickPhrase[]>([]);
-  const [qipActive, setQipActive] = useState(0);
+  const phrases = useSyncExternalStore(subscribePhrases, getPhraseSnapshot);
+  const setPhrases = setSharedPhrases;
+  const [selection, setSelection] = useState({ query: '', index: 0 });
   /** 编辑态：id null=新增，否则改这条；null=列表模式 */
   const [qipEdit, setQipEdit] = useState<{ id: string | null; key: string; value: string } | null>(
     null
   );
-  const qipOpen = cmdMode === 'quickInput';
+  // Clear both the command state and its editor text before the hidden composer is reused.
+  useLayoutEffect(() => {
+    if (active || !cmdMode) return;
+    setCmdMode(null);
+    setQipEdit(null);
+    applyValue('');
+  }, [active, cmdMode, applyValue]);
+  const qipOpen = active && cmdMode === 'quickInput';
   const qipPresence = usePresence(qipOpen, MOTION.menuMs);
   const composerRef = useRef<HTMLDivElement>(null);
   const qipRef = useRef<HTMLDivElement>(null);
   const qipKeyRef = useRef<HTMLInputElement>(null);
   const qipValueRef = useRef<HTMLTextAreaElement>(null);
   const outsideRefs = useMemo(() => [composerRef, qipRef], []);
-  const phrasesLoadedRef = useRef(false);
-
-  useEffect(() => {
-    let raw: string | null = null;
-    try {
-      raw = localStorage.getItem(PHRASES_STORE_KEY);
-    } catch {
-      /* ignore */
-    }
-    phrasesLoadedRef.current = true;
-    setPhrases(parseQuickPhrases(raw));
-  }, []);
-
-  useEffect(() => {
-    if (!phrasesLoadedRef.current) return;
-    try {
-      localStorage.setItem(PHRASES_STORE_KEY, serializeQuickPhrases(phrases));
-    } catch {
-      /* ignore */
-    }
-  }, [phrases]);
-
   // 主输入框即搜索框：命令态下输入框全文就是过滤词（不再有面板内搜索框）
   const qipQuery = qipOpen ? value : '';
   const qipFiltered = useMemo(() => filterQuickPhrases(phrases, qipQuery), [phrases, qipQuery]);
+  const qipActive = selection.query === qipQuery
+    ? Math.min(selection.index, Math.max(0, qipFiltered.length - 1)) : 0;
+  if (selection.query !== qipQuery || selection.index !== qipActive) {
+    setSelection({ query: qipQuery, index: qipActive });
+  }
+  const setQipActive: Dispatch<SetStateAction<number>> = (update) => {
+    setSelection((current) => {
+      const index = current.query === qipQuery ? Math.min(current.index, Math.max(0, qipFiltered.length - 1)) : 0;
+      return { query: qipQuery, index: typeof update === 'function' ? update(index) : update };
+    });
+  };
 
   const enterCmdMode = (kind: 'quickInput'): void => {
+    if (!active) return;
     setMenu(null);
     setQipEdit(null);
     applyValue('');
@@ -120,8 +159,7 @@ export function useQuickInputPhrases({
 
   const savePhrase = (): void => {
     if (!qipEdit) return;
-    const { list } = upsertQuickPhrase(phrases, qipEdit.id, qipEdit.key, qipEdit.value);
-    setPhrases(list);
+    setPhrases(previous => upsertQuickPhrase(previous, qipEdit.id, qipEdit.key, qipEdit.value).list);
     setQipEdit(null);
     requestAnimationFrame(() => editableRef.current?.focus());
   };
@@ -141,23 +179,6 @@ export function useQuickInputPhrases({
       savePhrase();
     }
   };
-
-  // 换查询词回到首项
-  useEffect(() => {
-    setQipActive(0);
-  }, [qipQuery]);
-
-  useEffect(() => {
-    setQipActive((i) => (qipFiltered.length === 0 ? 0 : Math.min(i, qipFiltered.length - 1)));
-  }, [qipFiltered.length]);
-
-  // 键盘选中滚出可视区后跟随滚动（与斜杠菜单同配方）
-  useEffect(() => {
-    if (!qipOpen || qipEdit) return;
-    const root = qipRef.current;
-    if (!root) return;
-    root.querySelector<HTMLElement>('[data-active="true"]')?.scrollIntoView({ block: 'nearest' });
-  }, [qipActive, qipOpen, qipEdit]);
 
   // 点输入框以外的页面区域收起（面板挂在 composer 内，点输入框/面板都不算外部）；不抢焦点
   useDismissOnOutsideClick(qipOpen, outsideRefs, () => {

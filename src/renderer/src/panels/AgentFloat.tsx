@@ -1,5 +1,11 @@
+import { useExternalEvent } from '../hooks/useExternalEvent';
+import { useNextAnimationFrame } from '../hooks/useNextAnimationFrame';
+import { useOrchestratorPanelScope } from '../hooks/useOrchestratorPanelScope';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
+import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip } from '../components/ErrorTip';
-import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { workspaceAvatarImageSrc, workspaceIconUrl } from '../workspaceIcons';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +13,9 @@ import {
   useChatStore,
   useSessionStore,
   useUiStore,
-  useWorkspaceStore
+  useWorkspaceStore,
+  useWorkspaceEditRequests,
+  useAgentPanelRequests
 } from '../store';
 import { useWorkspaceSidebarCollapsed } from '../sidebarPreferences';
 import { MailEnvelopeViewport } from '../components/MailEnvelopeViewport';
@@ -39,15 +47,13 @@ import { resolveBubbleLabel } from './workspaceBubbleLabel';
 import { maxPanelHeight, panelOriginY } from './agentFloatGeom';
 import { workspaceNeedsYouCount } from '../../../shared/schedulerStatus';
 import {
-  ensureOrchestratorHistory,
   getOrchestratorSurface,
-  setOrchestratorFallbackWs,
   useOrchestratorSurface
 } from '../chatSurface/orchestratorSurface';
 import { useChatSurfaceSnapshot } from '../chatSurface/ChatSurfaceView';
-import { evictMemoryCuratorWorkspaces, useMemoryCuratorSurface } from '../chatSurface/memoryCuratorSurface';
+import { useMemoryCuratorWorkspaceInventory, useMemoryCuratorSurface } from '../chatSurface/memoryCuratorSurface';
 import { useSessionNotes } from '../chatSurface/useSessionNotes';
-import { registerDispatchOpener } from '../chatSurface/chatFindRegistry';
+import { subscribeDispatchOpen } from '../chatSurface/chatFindRegistry';
 import type { ChatSurface } from '../../../shared/chatSurface';
 import { workspaceAccent } from '../../../shared/workspaceAccent';
 import { useWorkspaceAccentVersion } from '../useWorkspaceAccents';
@@ -269,10 +275,14 @@ function WorkspaceStackItem({
   onPathDrop: (e: React.DragEvent) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const itemRef = useRef<HTMLDivElement>(null);
+  const itemRef = useRef<HTMLDivElement | null>(null);
+  const attachItem = useCallback((element: HTMLDivElement | null) => {
+    itemRef.current = element;
+    registerItem(ws.id, element);
+  }, [registerItem, ws.id]);
   const [replyHover, setReplyHover] = useState(false);
   const [replyAnchor, setReplyAnchor] = useState<DOMRect | null>(null);
-  const replyTimerRef = useRef<number | null>(null);
+  const replyTimer = useScheduledTimeout();
 
   const getReplyAnchor = useCallback((): DOMRect | null => {
     const item = itemRef.current;
@@ -281,24 +291,18 @@ function WorkspaceStackItem({
       ?? item.getBoundingClientRect();
   }, []);
 
-  const clearReplyTimer = useCallback(() => {
-    if (replyTimerRef.current !== null) {
-      window.clearTimeout(replyTimerRef.current);
-      replyTimerRef.current = null;
-    }
-  }, []);
+  const clearReplyTimer = replyTimer.cancel;
   const showReplyPreview = useCallback(() => {
     clearReplyTimer();
     if (!replyUnread || !replyText) return;
-    replyTimerRef.current = window.setTimeout(() => {
-      replyTimerRef.current = null;
+    replyTimer.schedule(() => {
       const rect = getReplyAnchor();
       if (rect) {
         setReplyAnchor(rect);
         setReplyHover(true);
       }
     }, 240);
-  }, [clearReplyTimer, getReplyAnchor, replyText, replyUnread]);
+  }, [clearReplyTimer, getReplyAnchor, replyText, replyUnread, replyTimer]);
   const hideReplyPreview = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
     clearReplyTimer();
     const related = event.relatedTarget;
@@ -306,28 +310,16 @@ function WorkspaceStackItem({
     setReplyHover(false);
   }, [clearReplyTimer]);
 
-  useEffect(() => {
-    registerItem(ws.id, itemRef.current);
-    return () => registerItem(ws.id, null);
-  }, [registerItem, ws.id]);
-  useEffect(() => () => clearReplyTimer(), [clearReplyTimer]);
-  useEffect(() => {
-    if (!replyHover) return;
-    const refreshAnchor = () => {
-      const rect = getReplyAnchor();
-      if (rect) setReplyAnchor(rect);
-    };
-    window.addEventListener('resize', refreshAnchor);
-    window.addEventListener('scroll', refreshAnchor, true);
-    return () => {
-      window.removeEventListener('resize', refreshAnchor);
-      window.removeEventListener('scroll', refreshAnchor, true);
-    };
-  }, [getReplyAnchor, replyHover]);
+  const refreshReplyAnchor = () => {
+    const rect = getReplyAnchor();
+    if (rect) setReplyAnchor(rect);
+  };
+  useDomEvent(replyHover ? window : null, 'resize', refreshReplyAnchor);
+  useDomEvent(replyHover ? window : null, 'scroll', refreshReplyAnchor, true);
 
   return (
     <div
-      ref={itemRef}
+      ref={attachItem}
       className={`agent-ws-stack-item${isActive ? ' is-active' : ''}${isChatting ? ' is-chatting' : ''}`}
       style={{ '--ws-accent': workspaceAccent(ws.id) } as React.CSSProperties}
       onDragOver={onPathDragOver}
@@ -391,7 +383,7 @@ function AgentFloatInner({
     setChatWorkspaceId,
     setChatWorkspaceIdAndLoad
   } = useChatStore();
-  const { agentPanelRequest, workspaceEditRequest, clearWorkspaceEditRequest, flashTip, requestOpenWorkspaceFile } = useUiStore();
+  const { clearWorkspaceEditRequest, flashTip, requestOpenWorkspaceFile } = useUiStore();
   const {
     workspaces,
     activeWorkspaceId,
@@ -424,7 +416,7 @@ function AgentFloatInner({
   /** 工作区栈折叠（iOS 堆叠式）：当前工作区行置顶可见，其余行收进堆叠；偏好持久化 */
   const [wsCollapsed, setWsCollapsed] = useWorkspaceSidebarCollapsed(activeWorkspaceId, 'workspaces');
   const workspaceSort = useWorkspaceReorder(workspaces, switching, () => setWsCollapsed(false));
-  const [overviewRequested, setOverviewRequested] = useState(false);
+  const [overviewRequested, setOverviewRequested] = useScopedState([workspaces.length > 0], false);
   const [overviewSourceId, setOverviewSourceId] = useState<string | null>(null);
   const overviewOpen = overviewRequested && workspaces.length > 0;
   const { presence: overviewPresence, value: overviewWorkspaces } = usePresenceValue(
@@ -438,9 +430,6 @@ function AgentFloatInner({
     onOverviewOpenChange?.(overviewOpen);
     return () => { if (overviewOpen) onOverviewOpenChange?.(false); };
   }, [onOverviewOpenChange, overviewOpen]);
-  useEffect(() => {
-    if (!workspaces.length) closeOverview();
-  }, [closeOverview, workspaces.length]);
   useLayoutEffect(() => {
     const restoreFocus = overviewWasOpen.current && !overviewOpen && !chatWorkspaceId;
     overviewWasOpen.current = overviewOpen;
@@ -450,21 +439,17 @@ function AgentFloatInner({
   }, [chatWorkspaceId, overviewOpen]);
   const workspaceIds = useMemo(() => workspaces.map(workspace => workspace.id), [workspaces]);
   const schedulerReplies = useSchedulerReplySnapshots(workspaceIds);
-  const replyRead = useSchedulerReplyRead();
+  const replyRead = useSchedulerReplyRead(chatWorkspaceId, chatWorkspaceId ? schedulerReplies[chatWorkspaceId]?.messageId : undefined, !overviewPresence.mounted);
   const unreadReplyIds = useMemo(
     () => schedulerReplyUnreadIds(workspaceIds, schedulerReplies, replyRead.isUnread),
     [replyRead, schedulerReplies, workspaceIds]
   );
-  useEffect(() => {
-    if (!chatWorkspaceId || overviewPresence.mounted) return;
-    replyRead.markRead(chatWorkspaceId, schedulerReplies[chatWorkspaceId]?.messageId);
-  }, [chatWorkspaceId, overviewPresence.mounted, replyRead, schedulerReplies]);
   /** 折叠⇄展开的动画窗口（is-stack-animating）：窗口内 CSS 保留行 z 层叠与槽位
    *  overflow: clip（float.css/left.css）——飞行行才能垫在当前行后、未起飞的行
    *  不会瞬时溢出左栏卡片底缘；收窗后回到无 z 的 DOM 绘制序，行投影才会
    *  被下一行盖住（带 z 的行投影会压在下一颗胶囊顶缘，看着像内阴影） */
   const [wsStackAnimating, setWsStackAnimating] = useState(false);
-  const wsStackAnimTimerRef = useRef<number | null>(null);
+  const wsStackTimer = useScheduledTimeout();
   const [editWs, setEditWsState] = useState<WorkspaceInfo | null>(null);
   const editWsEpoch = useRef(0);
   const setEditWs = useCallback((value: React.SetStateAction<WorkspaceInfo | null>): void => {
@@ -485,15 +470,14 @@ function AgentFloatInner({
       switchWorkspace: switchWorkspaceTransit, openFile: requestOpenWorkspaceFile });
     if (editWsEpoch.current === epoch && editWsRef.current === workspace) setEditWs(null);
   };
-  useEffect(() => {
-    if (!workspaceEditRequest) return;
-    const workspace = workspaces.find(ws => ws.id === workspaceEditRequest.workspaceId);
+  useWorkspaceEditRequests((request) => {
+    const workspace = workspaces.find(ws => ws.id === request.workspaceId);
     if (workspace) {
       setCreateOpen(false);
       setEditWs(workspace);
     }
     clearWorkspaceEditRequest();
-  }, [workspaceEditRequest, workspaces, clearWorkspaceEditRequest]);
+  });
   /** 面板开合以 store 的 chatWorkspaceId 为唯一来源：非空即开，退场期冻结最后一区内容；
    *  开着换区（非空→非空）只换内容不重播进出场 */
   const { presence: panelPresence, value: shownChatId } = usePresenceValue(
@@ -506,8 +490,7 @@ function AgentFloatInner({
   const phoneWorkspaceId = shownChatId ?? activeWorkspaceId ?? '';
   const phone = useAgentPhone(phoneWorkspaceId);
   const phoneTriggerRef = useRef<HTMLButtonElement>(null);
-  const [resetTarget, setResetTarget] = useState<ChatResetTarget | null>(null);
-  useEffect(() => { setResetTarget(null); }, [chatWorkspaceId]);
+  const [resetTarget, setResetTarget] = useScopedState<ChatResetTarget | null>([chatWorkspaceId], null);
   /** 可交互（非退场）：按钮/拖拽/查找/聚焦只在此态开放 */
   const panelReady = panelOpen && panelStage === 'in';
   const panelPhaseClass =
@@ -532,7 +515,7 @@ function AgentFloatInner({
   const memoryTriggerRef = useRef<HTMLButtonElement>(null), memorySheetRef = useRef<HTMLElement>(null);
   const memorySheetOpen = Boolean(shownChatId && memoryOpenByWorkspace[shownChatId] && panelReady);
   const memoryPresence = usePresence(memorySheetOpen);
-  const [safetyOpenWorkspace, setSafetyOpenWorkspace] = useState<string | null>(null);
+  const [safetyOpenWorkspace, setSafetyOpenWorkspace] = useScopedState<string | null>([shownChatId], null);
   const safetyTriggerRef = useRef<HTMLButtonElement>(null);
   const safetySheetOpen = Boolean(shownChatId && safetyOpenWorkspace === shownChatId && panelReady);
   const safetyPresence = usePresence(safetySheetOpen);
@@ -541,12 +524,12 @@ function AgentFloatInner({
     setSafetyOpenWorkspace(null);
     if (restoreFocus) safetyTriggerRef.current?.focus({ preventScroll: true });
   }, []);
-  useEffect(() => { setSafetyOpenWorkspace(null); }, [shownChatId]);
-  const memoryOpenRef = useRef(memorySheetOpen), dismissMemoryClick = useRef(false);
+  const memoryOpenRef = useRef(memorySheetOpen);
+  const [dismissMemoryClick] = useScopedState([panelReady, shownChatId], () => ({ current: false }));
   memoryOpenRef.current = memorySheetOpen;
   const memorySurface = useMemoryCuratorSurface(shownChatId, Boolean(shownChatId && memoryVisited[shownChatId]));
   const memorySnap = useChatSurfaceSnapshot(memorySurface);
-  useEffect(() => { evictMemoryCuratorWorkspaces(workspaces.map(workspace => workspace.id)); }, [workspaces]);
+  useMemoryCuratorWorkspaceInventory(workspaceIds);
   const closeMemorySheet = useCallback((restoreFocus = false): void => {
     if (!shownChatId) return;
     setMemoryOpenByWorkspace(previous => ({ ...previous, [shownChatId]: false }));
@@ -560,45 +543,37 @@ function AgentFloatInner({
     setMemoryVisited(previous => ({ ...previous, [shownChatId]: true }));
     setMemoryOpenByWorkspace(previous => ({ ...previous, [shownChatId]: true }));
   };
-  useEffect(() => {
-    if (!phone.state.open || !phoneWorkspaceId || overviewPresence.mounted) return;
+  useExternalEvent<void>(phone.controller.subscribeOpen, () => {
+    if (!phoneWorkspaceId || overviewPresence.mounted) return;
     closeMemorySheet();
     closeSafetySheet();
     if (!chatWorkspaceIdRef.current) void setChatWorkspaceIdAndLoad(phoneWorkspaceId);
-    // Only a new opening may reveal the scheduler. Closing its parent must not
-    // reopen it just because a phone was visible in that parent.
-  }, [phone.controller, phone.state.open]);
+    // Only a new opening may reveal the scheduler. Closing its parent must not reopen it.
+  });
   useOverlayDismiss(panelReady && phone.state.open, () => {
     const restoreFocus = document.activeElement?.closest('.agent-phone-panel');
     phone.controller.close();
     if (restoreFocus) phoneTriggerRef.current?.focus({ preventScroll: true });
   });
-  useEffect(() => {
-    if (!panelReady) return;
-    const isInside = (target:EventTarget|null):boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-safety-toggle,.agent-safety-sheet,.agent-ws-overview-btn'));
-    const consume = (event:Event):void => { event.preventDefault(); event.stopPropagation(); };
-    const onPointerDown = (event:PointerEvent):void => {
-      dismissMemoryClick.current = false;
-      if (event.target instanceof Element && event.target.closest('.app-confirm-mask')) return;
-      if (!memoryOpenRef.current || isInside(event.target)) return;
-      dismissMemoryClick.current = true;closeMemorySheet();consume(event);
-    };
-    const onClick = (event:MouseEvent):void => {
-      if (event.target instanceof Element && event.target.closest('.app-confirm-mask')) return;
-      if (event.target instanceof Node && memoryTriggerRef.current?.contains(event.target)) { dismissMemoryClick.current = false;return; }
-      if (dismissMemoryClick.current) { dismissMemoryClick.current = false;consume(event);return; }
-      if (memoryOpenRef.current && !isInside(event.target)) { closeMemorySheet();consume(event); }
-    };
-    const onKeyDown = (event:KeyboardEvent):void => {
-      if (document.querySelector('[aria-modal="true"]')) return;
-      if (event.key !== 'Escape' || !memoryOpenRef.current) return;
-      closeMemorySheet(true);consume(event);
-    };
-    document.addEventListener('pointerdown',onPointerDown,true);
-    document.addEventListener('click',onClick,true);
-    document.addEventListener('keydown',onKeyDown,true);
-    return () => { document.removeEventListener('pointerdown',onPointerDown,true);document.removeEventListener('click',onClick,true);document.removeEventListener('keydown',onKeyDown,true);dismissMemoryClick.current=false; };
-  },[panelReady,shownChatId,closeMemorySheet]);
+  const isMemoryInside = (target: EventTarget | null): boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-safety-toggle,.agent-safety-sheet,.agent-ws-overview-btn'));
+  const consumeMemoryDismiss = (event: Event): void => { event.preventDefault(); event.stopPropagation(); };
+  useDomEvent(panelReady ? document : null, 'pointerdown', (event: PointerEvent) => {
+    dismissMemoryClick.current = false;
+    if (event.target instanceof Element && event.target.closest('.app-confirm-mask')) return;
+    if (!memoryOpenRef.current || isMemoryInside(event.target)) return;
+    dismissMemoryClick.current = true; closeMemorySheet(); consumeMemoryDismiss(event);
+  }, true);
+  useDomEvent(panelReady ? document : null, 'click', (event: MouseEvent) => {
+    if (event.target instanceof Element && event.target.closest('.app-confirm-mask')) return;
+    if (event.target instanceof Node && memoryTriggerRef.current?.contains(event.target)) { dismissMemoryClick.current = false; return; }
+    if (dismissMemoryClick.current) { dismissMemoryClick.current = false; consumeMemoryDismiss(event); return; }
+    if (memoryOpenRef.current && !isMemoryInside(event.target)) { closeMemorySheet(); consumeMemoryDismiss(event); }
+  }, true);
+  useDomEvent(panelReady ? document : null, 'keydown', (event: KeyboardEvent) => {
+    if (document.querySelector('[aria-modal="true"]')) return;
+    if (event.key !== 'Escape' || !memoryOpenRef.current) return;
+    closeMemorySheet(true); consumeMemoryDismiss(event);
+  }, true);
   useLayoutEffect(() => {
     if (!memorySheetOpen || !memoryPresence.mounted) return;
     const sheet = memorySheetRef.current;
@@ -627,14 +602,7 @@ function AgentFloatInner({
   const panelBusy = Boolean(shownChatId && shownChatId === chatWorkspaceId && surfaceBusy);
   /** 面板显示区 = 聊天区（实况开关；退出动画期间为 false，视图冻结最后一份实况） */
   const chatLive = panelOpen && panelStage !== 'out' && shownChatId === chatWorkspaceId;
-  // 新面板装载历史；token/thinking/tool 事件的 ws 兜底随实况工作区走
-  useEffect(() => {
-    if (shownChatId) void ensureOrchestratorHistory(shownChatId);
-  }, [shownChatId]);
-  useEffect(() => {
-    setOrchestratorFallbackWs(overviewPresence.mounted ? null : chatWorkspaceId);
-    return () => setOrchestratorFallbackWs(null);
-  }, [chatWorkspaceId, overviewPresence.mounted]);
+  useOrchestratorPanelScope(shownChatId, chatWorkspaceId, overviewPresence.mounted);
 
   /** 右上角拖拽调面板大小：左下角锚定不动，向右/向上放大。直接写样式保证跟手，松手才落 state/localStorage。 */
   const onPanelResizeStart = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -761,27 +729,23 @@ function AgentFloatInner({
     setMemoryOpenByWorkspace(previous => ({ ...previous, [id]: false }));
     void ensureChatOpen(id);
   }, [ensureChatOpen]);
-  useEffect(() => {
-    registerDispatchOpener(openScheduler);
-    return () => registerDispatchOpener(null);
-  }, [openScheduler]);
+  useExternalEvent(subscribeDispatchOpen, openScheduler);
 
   const pathDragOpenRef = useRef<{ id: string; at: number } | null>(null);
 
   /** 外部请求打开面板并切到指定工作区（如定时任务运行历史跳转） */
   const agentPanelNonceSeenRef = useRef(0);
-  useEffect(() => {
-    if (!agentPanelRequest) return;
-    if (agentPanelNonceSeenRef.current === agentPanelRequest.nonce) return;
-    agentPanelNonceSeenRef.current = agentPanelRequest.nonce;
-    const purpose = agentPanelRequest.purpose ?? 'dispatch';
+  useAgentPanelRequests((request) => {
+    if (agentPanelNonceSeenRef.current === request.nonce) return;
+    agentPanelNonceSeenRef.current = request.nonce;
+    const purpose = request.purpose ?? 'dispatch';
     if (purpose === 'memory') closeOverview();
     setSafetyOpenWorkspace(null);
     phone.controller.close();
-    setMemoryOpenByWorkspace(previous => ({ ...previous, [agentPanelRequest.workspaceId]: purpose === 'memory' }));
-    if (purpose === 'memory') setMemoryVisited(previous => ({ ...previous, [agentPanelRequest.workspaceId]: true }));
-    void ensureChatOpen(agentPanelRequest.workspaceId);
-  }, [agentPanelRequest, closeOverview, ensureChatOpen]);
+    setMemoryOpenByWorkspace(previous => ({ ...previous, [request.workspaceId]: purpose === 'memory' }));
+    if (purpose === 'memory') setMemoryVisited(previous => ({ ...previous, [request.workspaceId]: true }));
+    void ensureChatOpen(request.workspaceId);
+  });
 
   const onStackPathDragOver = useCallback(
     (e: React.DragEvent, id: string): void => {
@@ -827,17 +791,13 @@ function AgentFloatInner({
 
   /** 流式自动滚底 / 划区跟随已随消息列表本体迁入 ChatSurfaceView（ChatTranscript） */
 
-  // 开面板/换区后聚焦输入框。不监听点外关闭——误关太容易，只走头像/气泡「收起」等显式手段
-  useEffect(() => {
-    if (!panelReady) return;
-    const raf = requestAnimationFrame(() => {
-      const el = safetyOpenWorkspace === shownChatId ? panelRef.current?.querySelector<HTMLElement>('[data-agent-purpose="safety"]') : memoryOpenRef.current ? memorySheetRef.current : panelRef.current?.querySelector(
-        '[data-agent-purpose="dispatch"] textarea, [data-agent-purpose="dispatch"] [contenteditable="true"]'
-      ) as HTMLElement | null;
-      el?.focus();
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [panelReady, shownChatId]);
+  // 开面板或换区后，在下一帧聚焦当前显示的输入区域。
+  useNextAnimationFrame(panelReady ? [shownChatId] : null, () => {
+    const el = safetyOpenWorkspace === shownChatId ? panelRef.current?.querySelector<HTMLElement>('[data-agent-purpose="safety"]') : memoryOpenRef.current ? memorySheetRef.current : panelRef.current?.querySelector(
+      '[data-agent-purpose="dispatch"] textarea, [data-agent-purpose="dispatch"] [contenteditable="true"]'
+    ) as HTMLElement | null;
+    el?.focus();
+  });
 
   const pickWorkspace = async (ws: WorkspaceInfo): Promise<void> => {
     if (!activeWorkspaceId || ws.id === activeWorkspaceId) return;
@@ -864,22 +824,9 @@ function AgentFloatInner({
   const beginWsStackAnimating = useCallback((): void => {
     if (prefersReducedMotion()) return;
     setWsStackAnimating(true);
-    if (wsStackAnimTimerRef.current !== null) window.clearTimeout(wsStackAnimTimerRef.current);
-    wsStackAnimTimerRef.current = window.setTimeout(
-      () => {
-        wsStackAnimTimerRef.current = null;
-        setWsStackAnimating(false);
-      },
-      MOTION.panelMs + Math.max(0, workspaces.length - 2) * MOTION.staggerMs
-    );
-  }, [workspaces.length]);
-
-  useEffect(
-    () => () => {
-      if (wsStackAnimTimerRef.current !== null) window.clearTimeout(wsStackAnimTimerRef.current);
-    },
-    []
-  );
+    wsStackTimer.schedule(() => setWsStackAnimating(false),
+      MOTION.panelMs + Math.max(0, workspaces.length - 2) * MOTION.staggerMs);
+  }, [workspaces.length, wsStackTimer]);
 
   const toggleWsCollapsed = useCallback((): void => {
     beginWsStackAnimating();

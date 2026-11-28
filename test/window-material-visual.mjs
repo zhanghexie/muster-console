@@ -123,7 +123,7 @@ try {
 
     if (scenario.settings) {
       assert.deepEqual(geometry.settings.radii, geometry.center.radii, `${label}: settings and session pages share one radius`);
-      assert.deepEqual(geometry.settings.radii, Array(4).fill('4px'), `${label}: settings uses the inset Mica radius`);
+      assert.deepEqual(geometry.settings.radii, Array(4).fill('8px'), `${label}: settings uses the inset Mica radius`);
       for (const [x, y] of [[100, 8], [100, 200], [100, 596], [106, 172]]) {
         framePixel(pixel(png, x, y), accent, `${label}: shared settings frame at ${x},${y}`);
       }

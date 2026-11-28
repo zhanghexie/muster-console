@@ -293,11 +293,13 @@ test.each(['success','failure'])('late action %s cannot affect a different works
 });
 
 test('a late page cannot replace a newer filter and subscriptions clean up',async()=>{
-  const mock=seed(),user=userEvent.setup(),stop=vi.fn();mock.mockOf('memoryCurator.onChanged').mockImplementation(()=>stop);
+  const mock=seed(),user=userEvent.setup();
   let resolve!:(value:MemoryCuratorQueuePage)=>void;
   mock.mockOf('memoryCurator.inspect').mockReturnValueOnce(new Promise<MemoryCuratorQueuePage>(done=>{resolve=done;})).mockResolvedValue(pageFor([]));
   const view=render(<MemoryProcessingView workspaceId="a" snapshot={null} onRefresh={async()=>{}} onOpenConversation={()=>{}}/>);
   await user.click(screen.getByRole('button',{name:'已处理'}));await screen.findByText('当前筛选下没有整理记录。新候选只在发现有用内容时提交。');
   await act(async()=>resolve(pageFor([row])));expect(screen.queryByText(row.text)).toBeNull();
-  view.unmount();expect(stop).toHaveBeenCalled();
+  const calls=mock.mockOf('memoryCurator.inspect').mock.calls.length;
+  view.unmount();act(()=>mock.emit('memoryCurator:changed',state));
+  expect(mock.mockOf('memoryCurator.inspect')).toHaveBeenCalledTimes(calls);
 });

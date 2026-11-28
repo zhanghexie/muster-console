@@ -1,8 +1,11 @@
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useIpcEvent } from '../hooks/useIpcEvent';
 import { ErrorTip } from '../components/ErrorTip';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
-import { CHANNEL_APP_ID, isLegacyChannelApp, type AgentAppDefinition, type AppSnapshot, type AppView } from '../../../shared/agentApps';
+import { CHANNEL_APP_ID, isLegacyChannelApp, type AgentAppDefinition, type AppView } from '../../../shared/agentApps';
 import { MOTION, usePresence } from '../components/motion';
 import { prefersReducedMotionPreference, useInteractionPreferences } from '../interactionPreferences';
 import { AppDataView } from './AppDataView';
@@ -28,13 +31,9 @@ function Scene({ active, route, turn, direction, fast, children }: { active: boo
   const reduced = prefersReducedMotionPreference();
   const [settledTurn, setSettledTurn] = useState(-1);
   const moving = !reduced && turn !== settledTurn;
-  useEffect(() => {
-    if (reduced) { setSettledTurn(turn); return; }
-    if (!active || !moving) return;
-    const duration = fast ? MOTION.microMs + MOTION.panelMs + FEATHER_STEPS * MOTION.staggerMs / 2 : MOTION.menuMs + MOTION.moveMs + FEATHER_STEPS * MOTION.staggerMs;
-    const timer = window.setTimeout(() => setSettledTurn(turn), duration);
-    return () => window.clearTimeout(timer);
-  }, [active, moving, turn, fast, reduced]);
+  if (reduced && settledTurn !== turn) setSettledTurn(turn);
+  const duration = fast ? MOTION.microMs + MOTION.panelMs + FEATHER_STEPS * MOTION.staggerMs / 2 : MOTION.menuMs + MOTION.moveMs + FEATHER_STEPS * MOTION.staggerMs;
+  useTimeoutAfter(!reduced && active && moving ? duration : null, () => setSettledTurn(turn), turn);
   if (!presence.mounted) return null;
   return <section className="ap-scene mp-panel" {...presence.spread} data-app={route.appId ?? (route.settings ? 'settings' : 'home')} data-active={active} data-direction={direction} data-flight={moving ? 'moving' : 'idle'} data-fast={fast} aria-hidden={!active} {...(!active ? { inert: '' } : {}) as object}>{children}</section>;
 }
@@ -45,10 +44,13 @@ export function AgentPhone({ workspaceId, workspaceName, phone, anchor, anchorRe
   const keybindings = useKeybindingsOptional();
   const presence = usePresence(state.open);
   const position = usePhonePosition(presence.mounted, anchor, anchorReady);
-  const [snapshot, setSnapshot] = useState<AppSnapshot>(), [error, setError] = useState(''), [revision, setRevision] = useState(0);
+  const [revision, setRevision] = useState(0), [refreshRevision, setRefreshRevision] = useState(0);
+  const query = useAsyncQuery(state.open ? [workspaceId, refreshRevision] : null, () => window.api.agentApps.snapshot(workspaceId));
+  const snapshot = state.open && query.data?.workspaceId === workspaceId ? query.data : undefined;
+  const error = query.error ? String(query.error) : '';
   const [searchOpen, setSearchOpen] = useState(false), [search, setSearch] = useState('');
   const [standard, setStandard] = useState(false);
-  const request = useRef(0), scrollPositions = useRef(new Map<string, number>()), searchInput = useRef<HTMLInputElement>(null);
+  const scrollPositions = useRef(new Map<string, number>()), searchInput = useRef<HTMLInputElement>(null);
   const routeKey = JSON.stringify(state.route);
   const [navigation, setNavigation] = useState(() => ({ key: routeKey, turn: 0, direction: 'forward' as 'forward' | 'back', scenes: [{ key: routeKey, route: state.route }] }));
   if (navigation.key !== routeKey) {
@@ -58,13 +60,8 @@ export function AgentPhone({ workspaceId, workspaceName, phone, anchor, anchorRe
     setNavigation({ key: routeKey, turn: navigation.turn + 1, direction, scenes: [...navigation.scenes.filter(scene => scene.key !== routeKey).slice(-2), { key: routeKey, route: state.route }] });
     setStandard(false); setSearch('');
   }
-  const refresh = useCallback(() => {
-    const current = ++request.current;
-    void window.api.agentApps.snapshot(workspaceId).then(value => { if (request.current === current) { setSnapshot(value); setError(''); } }).catch(err => { if (request.current === current) setError(String(err)); });
-  }, [workspaceId]);
-  useEffect(() => { setSnapshot(undefined); }, [workspaceId]);
-  useEffect(() => { if (state.open) refresh(); return () => { request.current++; }; }, [workspaceId, state.open, refresh]);
-  useEffect(() => window.api.on('agentApps:changed', event => { if (event.workspaceId === workspaceId) { setRevision(previous => previous + 1); if (state.open) refresh(); } }), [workspaceId, state.open, refresh]);
+  const refresh = useCallback(() => setRefreshRevision(value => value + 1), []);
+  useIpcEvent('agentApps:changed', event => { if (event.workspaceId === workspaceId) { setRevision(previous => previous + 1); if (state.open) refresh(); } });
   const navigate = useCallback((route: PhoneRoute) => { controller.manual(route); setSearchOpen(false); setSearch(''); }, [controller]);
   const selectCustom = useCallback((entityId: string) => navigate({ ...state.route, entityId }), [navigate, routeKey]);
   const back = useCallback(() => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ATTACHMENT_PROCESSING_FIELDS, type AttachmentProcessing } from '../../../../shared/attachmentPolicy';
 import { SettingsRows, SettingsSubsection, SettingRow } from './shared';
@@ -8,10 +8,10 @@ function BudgetInput({ label, value, fallback, min, max, onChange }: {
 }): React.JSX.Element {
   const [draft, setDraft] = useState(String(value ?? fallback));
   const emitted = useRef(value);
-  useEffect(() => {
-    if (value !== emitted.current) setDraft(String(value ?? fallback));
+  if (value !== emitted.current) {
     emitted.current = value;
-  }, [value, fallback]);
+    setDraft(String(value ?? fallback));
+  }
   return <input className="s-input is-num" aria-label={label} type="number" min={min} max={max} value={draft}
     onChange={event => {
       const next = event.target.value;

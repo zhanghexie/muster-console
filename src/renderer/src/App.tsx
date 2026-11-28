@@ -1,7 +1,17 @@
+import { createCenterSettingsVisibility, useCenterSettingsVisibility } from './hooks/useCenterSettingsVisibility';
+import { useAsyncQuery } from './hooks/useAsyncQuery';
+import { useDocumentClass } from './hooks/useDocumentClass';
+import { useDomEvent } from './hooks/useDomEvent';
+import { useMediaQuery } from './hooks/useMediaQuery';
+import { useExternalEvent } from './hooks/useExternalEvent';
+import { useIdleTask } from './hooks/useIdleTask';
+import { useScheduledTimeout } from './hooks/useScheduledTimeout';
+import { useScopedState } from './hooks/useScopedState';
+import { useIpcEvent } from './hooks/useIpcEvent';
 import { useSessionsPeekHover } from './components/useSessionsPeekHover';
 import { isWebGateway } from './webGatewayEnvironment';
-import { guardVirtualScreenScroll } from './virtualScreenScrollGuard';
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { resetVirtualScreenScroll } from './virtualScreenScrollGuard';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { t } from '../../shared/i18n';
@@ -17,6 +27,7 @@ import { GlobalBoard } from './panels/GlobalBoard';
 import { ProcessMonitorPanel } from './panels/ProcessMonitorPanel';
 import { requestMemoryCenterTab } from './memoryCenterRoute';
 import { ChromeBar } from './components/ChromeBar';
+import { DesktopSetupNotice } from './components/DesktopSetupCard';
 import { QuickOpen } from './components/QuickOpen';
 import { prewarmQuickOpenFiles } from './components/useQuickOpenQueries';
 import { ConfirmDialog } from './components/ConfirmDialog';
@@ -40,7 +51,7 @@ import {
   SplitExpandControl,
   type HSwitchMode
 } from './components/SplitExpandControl';
-import { pulseHStripBusy, useChatStore, useSessionStore, useUiStore, useWorkspaceStore } from './store';
+import { pulseHStripBusy, useChatPanelOpen, useChatStore, useConfirmQueueOpened, useSessionStore, useSideDockRequests, useUiStore, useWorkspaceStore } from './store';
 import { CliRunNavigation } from './components/CliRunNavigation';
 import { useHistoryWsId } from './panelHistory';
 import { LeftNavigationRecorder, type LeftNavigationController } from './hooks/useLeftNavigationHistory';
@@ -49,12 +60,14 @@ import { useWorkspaceFile } from './hooks/useWorkspaceFile';
 import { useGlobalSidebarWidth } from './sidebarPreferences';
 import { useCenterSplitPrefs } from './hooks/useCenterSplitPrefs';
 import { resolveActualCenterSelection, resolveCenterSplitPrimary, supportsCenterSplitRef } from './centerSplitSupport';
-import { getCenterSplitPaneRefs, samePaneRef, type SplitPaneRef } from '../../shared/centerSplit';
+import { getCenterSplitPaneRefs, samePaneRef } from '../../shared/centerSplit';
 import { RIGHT_UTILITY_TITLES } from '../../shared/rightWorkspace';
 import { useCenterSplitSelection } from './hooks/useCenterSplitSelection';
-import { useExtensionWorkbenchNavigation as useWorkbenchNavigation } from './extensionWorkbench';
-import { centerFileDockKey, centerFileHostKey, onCenterUtilityRequest, releaseDockTarget, requestRightPin, rightDockKey, rightDockSnapshot, showInCenter, useRightDock } from './rightDock';
-import { isWorkspaceFileClosePending, prepareWorkspaceFileClose, type WorkspaceFileCloseTransaction } from './workspaceFileClose';
+import { subscribeExtensionNavigation, useExtensionWorkbenchNavigation as useWorkbenchNavigation } from './extensionWorkbench';
+import { centerFileDockKey, onCenterUtilityRequest, requestRightPin, rightDockKey, rightDockSnapshot, showInCenter, useRightDock } from './rightDock';
+import { isWorkspaceFileClosePending } from './workspaceFileClose';
+import { useSettingsPanelAcknowledgements } from './settingsPanelAcknowledgements';
+import { useWorkspaceFileCloseBridge } from './workspaceFileCloseBridge';
 import { usePanelCenterFocus } from './hooks/usePanelCenterFocus';
 import { visualHDock, type HDockPage } from '../../shared/workspaceUiPersist';
 import { loadVirtualScreenPage, saveVirtualScreenPage } from './virtualScreenPagePreference';
@@ -67,12 +80,10 @@ import { getSetupInteractionLock } from './keybindings/overlayStack';
 import { useAppKeybindings } from './hooks/useAppKeybindings';
 import {
   getChatFindShared,
-  isChatFindDomTarget,
-  isFilesFindDomTarget,
   patchChatFindShared,
   resolveChatFindTarget
 } from './chatSurface/chatFindRegistry';
-import { setPreferredFindSurface } from './keybindings/findSurface';
+import { useVisibleFindSurface } from './keybindings/findSurface';
 import { usePresence, prefersReducedMotion } from './components/motion';
 import {
   createWorkspaceTransit,
@@ -84,19 +95,17 @@ import {
 import { usePageActivation } from './hooks/usePageActivation';
 import { ExtensionHomePeekContext } from './components/ExtensionSurface';
 import {
-  attachCenterSplitBridge,
-  centerSplitClose,
+  useCenterSplitBridge,
   centerSplitClosePane,
   centerSplitReconcilePrimary,
   centerSplitSelectAgentRef,
   centerSplitToggleShortcut,
   centerSplitTryFill,
   getCenterSplitState,
-  useCenterSplit,
-  pruneCenterSplit
+  useCenterSplit
 } from './centerSplitStore';
 import { loadSessionsOpen, saveSessionsOpen } from './sessionsVisibility';
-import { agentCenterFilesVersion, applyAgentRightLayout, closeAgentRightTab, focusAgentRightTab, openAgentRightContent, prepareAgentCenterFile, readAgentCenterFile, readRightPanelState, releaseAgentCenterFile, rightLayoutMatches, subscribeAgentCenterFiles } from './rightPanelState';
+import { agentCenterFilesVersion, applyAgentRightLayout, closeAgentRightTab, focusAgentRightTab, openAgentRightContent, prepareAgentCenterFile, readAgentCenterFile, readRightPanelState, rightLayoutMatches, subscribeAgentCenterFiles } from './rightPanelState';
 import { usePanelAxisFocus } from './hooks/usePanelAxisFocus';
 import { usePanelRightReveal } from './hooks/usePanelRightReveal';
 import { canFocusCenterTarget, focusCenterPaneElement, focusVisibleCenterPane } from './panelCenterFocus';
@@ -106,18 +115,8 @@ import { readFileEditorStates } from './fileEditorState';
 import { panelNavigationCurrent } from './panelNavigationIdentity';
 import { panelFilesCurrent } from './panelFileIdentity';
 import { settlePanelVisibility } from './panelVisibility';
-import type { CenterFileBinding, CenterNavigationIdentity, PanelRightLayoutResponse } from '../../shared/panelState';
-import type { ExtensionNavigationSnapshot } from '../../shared/extension';
-
-type BackgroundCenterView = { id: string; workspaceId: string; target: Exclude<SplitPaneRef, { kind: 'empty' }>;
-  navigation?: CenterNavigationIdentity; file?: CenterFileBinding; background?: boolean };
-function backgroundViewAvailable(item: BackgroundCenterView, sessions: ReadonlyArray<{ id: string; type: string; archived?: boolean; workspaceId?: string | null }>, navigation?: ExtensionNavigationSnapshot): boolean {
-  const target = item.target;
-  if (target.kind === 'session') return sessions.some(session => session.id === target.sessionId && session.type === 'terminal' && !session.archived && session.workspaceId === item.workspaceId);
-  if (target.sel.startsWith('center-file:')) return !!item.file && panelFilesCurrent(item.workspaceId, [target], [item.file]);
-  if (!target.sel.startsWith('nav:')) return !item.navigation;
-  return !!item.navigation && panelNavigationCurrent(item.workspaceId, [target], [{ sel: target.sel, ...item.navigation }], navigation);
-}
+import type { CenterFileBinding, PanelRightLayoutResponse } from '../../shared/panelState';
+import { backgroundViewAvailable, releaseCenterFileBacking, useBackgroundCenterFileCleanup, type BackgroundCenterView } from './backgroundCenterFiles';
 
 function centerFileLabel(file: CenterFileBinding): string {
   try { const content = JSON.parse(file.content) as { path?: unknown }; return typeof content.path === 'string' ? content.path.replace(/\\/g, '/').split('/').pop() || content.path : ''; }
@@ -305,6 +304,7 @@ function MainViewShell({
     <div
       className={`${className} ${chatWorkspaceId ? 'agent-expanded' : 'agent-collapsed'}`}
       ref={viewRef}
+      onScroll={event => resetVirtualScreenScroll(event.currentTarget)}
       style={styleVars}
       {...(schedulerOverviewOpen ? { inert: '' } : {})}
     >
@@ -313,35 +313,10 @@ function MainViewShell({
   );
 }
 
-/**
- * 确认请求边沿自动开调度面板（保持原行为：首轮 hydrate 不弹）。
- * 留在 chat store 消费侧的空渲染子组件里，避免把 App 拖进每 token 的重渲路径。
- */
+// 仅在桌面工作台已挂载时消费新确认边沿，启动时已有请求不抢占面板。
 function ChatAutoOpener(): null {
-  const { confirms } = useUiStore();
-  const { activeWorkspaceId } = useWorkspaceStore();
   const { setChatWorkspaceIdAndLoad } = useChatStore();
-  const prevConfirmsLenRef = useRef(-1);
-  useEffect(() => {
-    const prev = prevConfirmsLenRef.current;
-    prevConfirmsLenRef.current = confirms.length;
-    if (prev === -1) return; // 首轮 hydrate：已有确认不弹
-    if (prev === 0 && confirms.length > 0 && activeWorkspaceId) {
-      void setChatWorkspaceIdAndLoad(activeWorkspaceId);
-    }
-  }, [confirms.length, activeWorkspaceId, setChatWorkspaceIdAndLoad]);
-  return null;
-}
-
-/**
- * 调度对话面板在场标志上报（空渲染）：chat store 消费留在子组件，App 只在
- * 面板开/关边沿重渲，不随通知/气泡等 slice 更新走。
- */
-function AgentPanelFlag({ onOpenChange }: { onOpenChange: (open: boolean) => void }): null {
-  const { chatWorkspaceId } = useChatStore();
-  useEffect(() => {
-    onOpenChange(chatWorkspaceId != null);
-  }, [chatWorkspaceId, onOpenChange]);
+  useConfirmQueueOpened(workspaceId => { void setChatWorkspaceIdAndLoad(workspaceId); });
   return null;
 }
 
@@ -353,7 +328,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     confirms,
     dialogs,
     respondDialog,
-    sideDockRequest,
     clearSideDockRequest,
     flashTip,
     commandPalette,
@@ -362,7 +336,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     requestOpenWorkspaceFile
   } = useUiStore();
   const { workspaces, activeWorkspaceId, switching, switchWorkspace } = useWorkspaceStore();
-  useEffect(() => window.api.on('app:second-instance', ({ commandLine, workingDirectory }) => {
+  useIpcEvent('app:second-instance', ({ commandLine, workingDirectory }) => {
     for (const argument of commandLine.slice(1)) {
       if (argument.startsWith('-')) continue;
       const absolute = /^(?:[a-zA-Z]:[\\/]|[\\]{2}|\/)/.test(argument);
@@ -371,28 +345,16 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
         : `${workingDirectory.replace(/[\\/]+$/, '')}/${argument}`;
       requestOpenWorkspaceFile({ path, source: 'keep' });
     }
-  }), [requestOpenWorkspaceFile]);
+  });
   const closeWorkspaceList = useRef(workspaces); closeWorkspaceList.current = workspaces;
   // palette 首开预热（2026-10-14 性能专项）：boot 后/切工作区后的空闲档，后台
   // 枚举当前工作区文件清单垫进模块缓存——首次 Ctrl+P 直接出结果（stale-while-
   // revalidate 后台照常刷新）。枚举在主进程侧跑，不占渲染层。
-  useEffect(() => {
-    const ws = workspaces.find(w => w.id === activeWorkspaceId);
-    if (!ws) return;
-    const wid = ws.id;
-    const rev = ws.rootsRevision ?? 0;
-    const schedule =
-      window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 2500));
-    const cancel = window.cancelIdleCallback
-      ? (handle: number) => window.cancelIdleCallback(handle)
-      : (handle: number) => window.clearTimeout(handle);
-    const handle = schedule(() => prewarmQuickOpenFiles(wid, rev), { timeout: 12000 });
-    return () => cancel(handle);
-  }, [workspaces, activeWorkspaceId]);
+  const prewarmWorkspace = workspaces.find(workspace => workspace.id === activeWorkspaceId) ?? null;
+  useIdleTask(prewarmWorkspace, workspace => prewarmQuickOpenFiles(workspace.id, workspace.rootsRevision ?? 0), 2500, 12000);
   const { cfg, ready: wsFileReady, workspaceId: wsFileWorkspaceId, patch: patchWsFile } = useWorkspaceFile();
   const { t } = useTranslation();
-  const [splitPrefsError, setSplitPrefsError] = useState<{ workspaceId: string | null; message: string } | null>(null);
-  useEffect(() => { setSplitPrefsError(null); }, [activeWorkspaceId]);
+  const [splitPrefsError, setSplitPrefsError] = useScopedState<{ workspaceId: string | null; message: string } | null>([activeWorkspaceId], null);
   const saveSplitPrefs = useCenterSplitPrefs(activeWorkspaceId,
     wsFileReady && wsFileWorkspaceId === activeWorkspaceId, patchWsFile,
     error => {
@@ -402,82 +364,14 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [setupSettings, setSetupSettings] = useState<'model' | 'theme' | null>(null);
   const [appShell, setAppShell] = useState<HTMLDivElement | null>(null);
-  useEffect(() => {
-    const pending = new Map<string, { workspaceId: string; cancelled: boolean; sent: boolean; transaction?: WorkspaceFileCloseTransaction; hadInert: boolean }>();
-    const unlock = (id: string): void => {
-      const state = pending.get(id); if (!state) return;
-      pending.delete(id);
-      if (appShell && !state.hadInert) appShell.removeAttribute('inert');
-      if (!pending.size) onWorkspaceClosePendingChange?.(false);
-    };
-    const stopPrepare = window.api.on('workspace:close-prepare-request', request => {
-      if (!appShell || pending.size) { window.api.workspaces.replyClosePrepare(request.requestId, { ok: false, error: 'Workspace close surface is unavailable or busy' }); return; }
-      const state = { workspaceId: request.workspaceId, cancelled: false, sent: false, transaction: undefined as WorkspaceFileCloseTransaction | undefined, hadInert: appShell.hasAttribute('inert') };
-      pending.set(request.requestId, state); appShell.setAttribute('inert', '');
-      onWorkspaceClosePendingChange?.(true);
-      flashTip(t('正在保存文件并关闭工作区…'));
-      void prepareWorkspaceFileClose(request.workspaceId).then(transaction => {
-        state.transaction = transaction;
-        if (state.cancelled) { try { transaction.rollback(); } finally { unlock(request.requestId); } return; }
-        state.sent = true;
-        window.api.workspaces.replyClosePrepare(request.requestId, { ok: true });
-      }).catch(error => {
-        if (!state.cancelled) window.api.workspaces.replyClosePrepare(request.requestId, { ok: false, error: String(error) });
-        else console.error('[workspace close] cancelled preparation failed', error);
-        unlock(request.requestId);
-      });
-    });
-    const stopClosed = window.api.on('workspace:close-prepare-closed', ({ requestId }) => {
-      const state = pending.get(requestId);
-      if (state && !state.sent) { state.cancelled = true; unlock(requestId); }
-    });
-    const stopFinish = window.api.on('workspace:close-finish-request', request => { void (async () => {
-      const state = pending.get(request.preparationId);
-      let finalized = false;
-      try {
-        if (!state?.transaction || !state.sent || state.workspaceId !== request.workspaceId) throw new Error('Workspace close preparation is unavailable');
-        if (request.committed) {
-          await new Promise<void>((resolve, reject) => {
-            const deadline = Date.now() + 5000;
-            const check = (): void => {
-              if (pending.get(request.preparationId) !== state || state.cancelled) { reject(new Error('Workspace close preparation was cancelled')); return; }
-              if (!closeWorkspaceList.current.some(workspace => workspace.id === request.workspaceId)) { resolve(); return; }
-              if (Date.now() >= deadline) { reject(new Error('Closed workspace state was not observed')); return; }
-              setTimeout(check, 25);
-            };
-            check();
-          });
-          finalized = true;
-          state.transaction.commit();
-          flushSync(() => setBackgroundCenterViews(items => items.filter(item => item.workspaceId !== request.workspaceId || !item.file)));
-        } else { finalized = true; state.transaction.rollback(); }
-        window.api.workspaces.replyCloseFinish(request.requestId, { ok: true });
-      } catch (error) {
-        let message = String(error);
-        if (!finalized && state?.transaction && !state.cancelled) {
-          try { state.transaction.rollback(); } catch (rollbackError) { message += `; rollback failed: ${String(rollbackError)}`; }
-        }
-        window.api.workspaces.replyCloseFinish(request.requestId, { ok: false, error: message });
-      }
-      finally { unlock(request.preparationId); }
-    })(); });
-    const stopAbort = window.api.on('workspace:close-abort', ({ preparationId }) => {
-      const state = pending.get(preparationId);
-      if (!state) return;
-      state.cancelled = true;
-      if (!state.transaction) { unlock(preparationId); return; }
-      try { state.transaction.rollback(); } catch (error) { console.error('[workspace close] rollback failed', error); }
-      finally { unlock(preparationId); }
-    });
-    return () => {
-      stopPrepare(); stopClosed(); stopFinish(); stopAbort();
-      for (const [id, state] of pending) {
-        state.cancelled = true;
-        try { state.transaction?.rollback(); } catch (error) { console.error('[workspace close] rollback failed', error); }
-        unlock(id);
-      }
-    };
-  }, [appShell, flashTip, onWorkspaceClosePendingChange]);
+  useWorkspaceFileCloseBridge(appShell, id => closeWorkspaceList.current.some(workspace => workspace.id === id), event => {
+    if (event.kind === 'pending') {
+      onWorkspaceClosePendingChange?.(event.pending);
+      if (event.pending) flashTip(t('正在保存文件并关闭工作区…'));
+      return;
+    }
+    flushSync(() => setBackgroundCenterViews(items => items.filter(item => item.workspaceId !== event.workspaceId || !item.file)));
+  });
   const [settingsPrepared, setSettingsPrepared] = useState(false);
   const [settingsBackgroundWorkspace, setSettingsBackgroundWorkspace] = useState<string | null>(null);
   const [backgroundCenterViews, setBackgroundCenterViews] = useState<BackgroundCenterView[]>([]);
@@ -485,13 +379,10 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const backgroundCenterViewsRef = useRef(backgroundCenterViews);
   backgroundCenterViewsRef.current = backgroundCenterViews;
   const [settingsHost, setSettingsHost] = useState<HTMLDivElement | null>(null);
-  const [settingsVisible, setSettingsVisible] = useState(false);
+  const [settingsVisibility] = useState(createCenterSettingsVisibility);
+  const settingsVisible = useCenterSettingsVisibility(settingsVisibility);
   const [settingsReady, setSettingsReady] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const [settingsPending, setSettingsPending] = useState<Array<{ requestId: string; workspaceId: string; rootsRevision: number; focus: boolean; existing: boolean; tabId?: string }>>([]);
-  const [settingsClosePending, setSettingsClosePending] = useState<{ requestId: string; workspaceId: string; rootsRevision: number } | null>(null);
-  const settingsClosingRef = useRef(false);
-  const settingsOpeningRef = useRef(new Set<string>());
   const observedCenterSplit = useCenterSplit();
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [settingsFocus, setSettingsFocus] = useState<string | undefined>();
@@ -500,8 +391,12 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const settingsDock = useRightDock();
   const settingsDocked = settingsDock.docked.has('utility:settings');
   const settingsRightShown = settingsDock.shown.has('utility:settings');
-  // Restored right tabs must prepare the same settings instance before use.
-  useEffect(() => { if (settingsDocked) setSettingsPrepared(true); }, [settingsDocked]);
+  // Restored right tabs prepare the same settings instance before use.
+  const [previousSettingsDocked, setPreviousSettingsDocked] = useState(false);
+  if (previousSettingsDocked !== settingsDocked) {
+    setPreviousSettingsDocked(settingsDocked);
+    if (settingsDocked) setSettingsPrepared(true);
+  }
   // 挂载期间锁定所用组件：chunk 在打开途中才到位时不得换组件类型（会整树重挂丢草稿）
   const settingsImplRef = useRef<SettingsModalComponent>(SettingsModalLazy);
   if (!settingsPresence.mounted && !settingsPrepared) {
@@ -523,17 +418,16 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     if (kind === 'model') openSettings('agent', setup?.modelSettingsItem ?? 'agent-provider');
     else openSettings('appearance');
   };
-  const checkSetupModel = useRef(setup?.onModelReturn);
-  checkSetupModel.current = setup?.onModelReturn;
-  useEffect(() => {
-    if (!setupSettings || settingsOpen || settingsPresence.mounted) return;
-    if (setupSettings === 'theme') { setSetupSettings(null); return; }
-    let cancelled = false;
-    void Promise.resolve(checkSetupModel.current?.()).finally(() => {
-      if (!cancelled) setSetupSettings(null);
+  const setupSettingsReturned = !settingsOpen && !settingsPresence.mounted;
+  const checkedSetupModel = useAsyncQuery(setupSettingsReturned && setupSettings === 'model' ? [setupSettings] : null,
+    async () => {
+      await setup?.onModelReturn?.();
+      return true;
     });
-    return () => { cancelled = true; };
-  }, [setupSettings, settingsOpen, settingsPresence.mounted]);
+  if (setupSettingsReturned && (setupSettings === 'theme' ||
+    (setupSettings === 'model' && !checkedSetupModel.loading))) {
+    setSetupSettings(null);
+  }
   const closeUtilityPanel = useCallback((): void => setUtilityPanel(null), []);
   const toggleGlobalBoard = useCallback((): void => {
     setProcessMonitorOpen(false);
@@ -556,24 +450,19 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       flashTip(t('切屏位置无法保存，请检查本地存储空间或浏览器设置'));
     }
   }, [activeWorkspaceId, wsFileWorkspaceId, flashTip, t]);
-  const [historyReadyWorkspace, setHistoryReadyWorkspace] = useState<string | null>(null);
+  const historyReadyWorkspace = wsFileReady && wsFileWorkspaceId === activeWorkspaceId ? wsFileWorkspaceId : null;
   /** 专注模式：藏左栏会话列，会话与 Git 页并肩恒满全宽（虚拟屏临时退出） */
   const [focusMode, setFocusMode] = useState(false);
   const [focusRatio, setFocusRatio] = useState(FOCUS_RATIO_DEFAULT);
-  /** 进入专注前的布局快照（内存级，不落盘）：退出专注原样恢复；跨工作区切换即失效
+  /** 进入专注前的虚拟屏页位和占比（内存级，不落盘）：重新启用虚拟屏时恢复；跨工作区切换即失效
    *  （各工作区布局以各自 workspace.json 为准，专注期间从不改写它们） */
-  const focusRestoreRef = useRef<{
-    hVs: boolean;
-    hDock: HDock;
-    termRatio: number;
-    gitRatio: number;
-  } | null>(null);
+  const [focusRestoreRef] = useScopedState([activeWorkspaceId], () => ({
+    current: null as { hDock: HDock; termRatio: number; gitRatio: number } | null
+  }));
   /** 窄屏（手机/窄分屏，≤820px）：左右栏改悬浮抽屉（responsive.css），默认收起 */
-  const [narrow, setNarrow] = useState(
-    () => window.matchMedia('(max-width: 820px)').matches
-  );
-  const [leftDrawerOpen, setLeftDrawerOpen] = useState(false);
-  const [rightDrawerOpen, setRightDrawerOpen] = useState(false);
+  const narrow = useMediaQuery('(max-width: 820px)');
+  const [leftDrawerOpen, setLeftDrawerOpen] = useScopedState([narrow], false);
+  const [rightDrawerOpen, setRightDrawerOpen] = useScopedState([narrow], false);
   /** 会话栏显隐（全局偏好 localStorage）：展开=文档流占位；折叠=不占布局，
    *  可经右上角开关或左缘热区速览唤回。与专注模式完全解耦 */
   const [sessionsOpen, setSessionsOpen] = useState(() => loadSessionsOpen());
@@ -584,30 +473,11 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
    *  栈随侧边栏同生共死（速览悬停胶囊=悬停面板、显隐不再靠绑定类豁免）。
    *  展开列与速览浮层二选一挂载，槽位元素切换即 portal 容器切换 */
   const [wsSlotEl, setWsSlotEl] = useState<HTMLDivElement | null>(null);
-  /** 折叠态下经左缘热区速览唤出（瞬态，不落盘） */
-  const [sessionsPeekOpen, setSessionsPeekOpen] = useState(false);
-  /** 调度对话面板在场（边沿上报，见 AgentPanelFlag）：面板开着时速览侧边栏不自动
-   *  收回——收回去会把面板连带藏掉（sessions-hidden display:none），中断使用 */
-  const [agentPanelOpen, setAgentPanelOpen] = useState(false);
+  /** 调度对话面板在场时保留速览侧栏，避免中断输入。 */
+  const agentPanelOpen = useChatPanelOpen();
   const [schedulerOverviewOpen, setSchedulerOverviewOpen] = useState(false);
-  useEffect(() => {
-    const mq = window.matchMedia('(max-width: 820px)');
-    const onChange = (): void => {
-      setNarrow(mq.matches);
-      if (!mq.matches) {
-        setLeftDrawerOpen(false);
-        setRightDrawerOpen(false);
-      }
-    };
-    mq.addEventListener('change', onChange);
-    onChange();
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-  // is-narrow 挂 html 根：布局抽屉（responsive.css）与顶栏唤出按钮共用同一开关
-  useEffect(() => {
-    document.documentElement.classList.toggle('is-narrow', narrow);
-    return () => document.documentElement.classList.remove('is-narrow');
-  }, [narrow]);
+  // 布局抽屉和顶栏唤出按钮须在同一帧切换。
+  useDocumentClass('is-narrow', narrow);
   /** 会话栏以文档流形态生效：展开 + 宽屏（窄屏布局归抽屉管，列常挂载为抽屉）。
    *  与专注解耦——专注不改会话栏显隐 */
   const sessionsInFlow = sessionsOpen && !narrow;
@@ -635,10 +505,12 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const [leftResizing, setLeftResizing] = useState(false);
   /** 工作区切换胶片：先滑到固定骨架，再切区，再淡出骨架露出实况（编排见 workspaceTransit.ts） */
   const [wsTransit, setWsTransit] = useState<WsTransit | null>(null);
+  // 折叠态下经左缘热区速览唤出，切区或换布局时重新收起。
+  const [sessionsPeekOpen, setSessionsPeekOpen] = useScopedState([sessionsHidden, wsTransit], false);
   const viewRef = useRef<HTMLDivElement>(null);
   const workAreaRef = useRef<HTMLDivElement>(null);
   const keySinkRef = useRef<HTMLDivElement>(null);
-  const hTimerRef = useRef<number | null>(null);
+  const { schedule: scheduleHSwitch, cancel: clearHTimer } = useScheduledTimeout();
   const hCoolUntilRef = useRef(0);
   const onExpandBtnRef = useRef(false);
   const resizeBaseRef = useRef({
@@ -647,13 +519,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     focus: FOCUS_RATIO_DEFAULT
   });
   const resizeDraftRef = useRef<Partial<typeof resizeBaseRef.current>>({});
-
-  const clearHTimer = useCallback(() => {
-    if (hTimerRef.current != null) {
-      window.clearTimeout(hTimerRef.current);
-      hTimerRef.current = null;
-    }
-  }, []);
 
   /** 程序化切页后短暂抑制「点击/悬停切页」：输入框药丸/文件链接的跳转发生在
    *  mousedown/click 里，切页后紧跟的 mouseup-click 会落在露出的另一页上，
@@ -664,59 +529,57 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     suppressPageClickUntilRef.current = Date.now() + 700;
   }, []);
 
-  useEffect(
-    () => () => {
-      clearHTimer();
-    },
-    [clearHTimer]
-  );
-
-  useEffect(() => {
-    if (!wsFileReady) return;
-    // 专注期间虚拟屏强制视觉退出：cfg 里 hVirtualScreen 原值保留给退出恢复用
-    setHVs(cfg.focusMode ? false : !!cfg.hVirtualScreen);
-  }, [wsFileReady, cfg.hVirtualScreen, cfg.focusMode]);
-
-  // 虚拟屏当前页：按工作区 hydrate。VS 关 / 专注时视觉钳到 terminal（盘上值仍保留）
-  useEffect(() => {
-    if (!wsFileReady || wsFileWorkspaceId !== activeWorkspaceId) return;
-    setHDock(
-      visualHDock({
-        stored: loadVirtualScreenPage(wsFileWorkspaceId, cfg.hDock),
-        hVirtualScreen: !!cfg.hVirtualScreen,
-        focusMode: !!cfg.focusMode
-      })
-    );
-    setHistoryReadyWorkspace(wsFileWorkspaceId);
-  }, [wsFileReady, wsFileWorkspaceId, activeWorkspaceId, cfg.hDock, cfg.hVirtualScreen, cfg.focusMode]);
-
-  useEffect(() => {
-    if (!wsFileReady) return;
-    setFocusMode(!!cfg.focusMode);
-    if (cfg.focusRatio != null) {
-      setFocusRatio(clamp(cfg.focusRatio, FOCUS_RATIO_MIN, FOCUS_RATIO_MAX));
+  // Apply a changed workspace snapshot before committing the new layout. Local
+  // changes from dragging and commands stay visible while their write is pending.
+  const incomingLayout = wsFileReady && wsFileWorkspaceId === activeWorkspaceId ? {
+    workspaceId: wsFileWorkspaceId,
+    dock: cfg.hDock,
+    virtualScreen: Boolean(cfg.hVirtualScreen),
+    focus: Boolean(cfg.focusMode),
+    focusRatio: cfg.focusRatio,
+    terminalRatio: cfg.hTerminalRatio,
+    gitRatio: cfg.hGitRatio
+  } : null;
+  const [previousLayout, setPreviousLayout] = useState<typeof incomingLayout>(null);
+  if (incomingLayout === null) {
+    if (previousLayout !== null) setPreviousLayout(null);
+  } else {
+    const switchedWorkspace = previousLayout?.workspaceId !== incomingLayout.workspaceId;
+    const changedMode = switchedWorkspace || previousLayout?.virtualScreen !== incomingLayout.virtualScreen ||
+      previousLayout?.focus !== incomingLayout.focus;
+    const changedDock = changedMode || previousLayout?.dock !== incomingLayout.dock;
+    const changedFocusRatio = switchedWorkspace || previousLayout?.focusRatio !== incomingLayout.focusRatio;
+    const changedTerminalRatio = switchedWorkspace || previousLayout?.terminalRatio !== incomingLayout.terminalRatio;
+    const changedGitRatio = switchedWorkspace || previousLayout?.gitRatio !== incomingLayout.gitRatio;
+    if (changedDock || changedFocusRatio || changedTerminalRatio || changedGitRatio) {
+      setPreviousLayout(incomingLayout);
+      if (changedMode) {
+        setHVs(!incomingLayout.focus && incomingLayout.virtualScreen);
+        setFocusMode(incomingLayout.focus);
+      }
+      if (changedDock && incomingLayout.workspaceId === activeWorkspaceId) {
+        setHDockState(visualHDock({
+          stored: loadVirtualScreenPage(incomingLayout.workspaceId, incomingLayout.dock),
+          hVirtualScreen: incomingLayout.virtualScreen,
+          focusMode: incomingLayout.focus
+        }));
+      }
+      if (changedFocusRatio && incomingLayout.focusRatio != null) {
+        setFocusRatio(clamp(incomingLayout.focusRatio, FOCUS_RATIO_MIN, FOCUS_RATIO_MAX));
+      }
+      if (changedTerminalRatio && incomingLayout.terminalRatio != null) {
+        setTermRatio(clamp(incomingLayout.terminalRatio, TERM_RATIO_MIN, TERM_RATIO_MAX));
+      }
+      if (changedGitRatio && incomingLayout.gitRatio != null) {
+        setGitRatio(clamp(incomingLayout.gitRatio, GIT_RATIO_MIN, GIT_RATIO_MAX));
+      }
     }
-  }, [wsFileReady, cfg.focusMode, cfg.focusRatio]);
+  }
+  // DOM visibility acknowledgement must agree with the committed page before paint.
+  useLayoutEffect(() => { hDockIntent.current = hDock; }, [hDock]);
 
   // Git 页首用置位（恒真，不回落）：驱动 SideToolsPanel 懒挂载 Files/Git 内容
-  useEffect(() => {
-    if (hDock === 'git' || hVs || focusMode || rightDrawerOpen) setGitEverActive(true);
-  }, [hDock, hVs, focusMode, rightDrawerOpen]);
-
-  // 换工作区即弃专注快照：退出时无处可恢复，布局直接跟随新工作区的 workspace.json
-  useEffect(() => {
-    focusRestoreRef.current = null;
-  }, [activeWorkspaceId]);
-
-  useEffect(() => {
-    if (!wsFileReady) return;
-    if (cfg.hTerminalRatio != null) {
-      setTermRatio(clamp(cfg.hTerminalRatio, TERM_RATIO_MIN, TERM_RATIO_MAX));
-    }
-    if (cfg.hGitRatio != null) {
-      setGitRatio(clamp(cfg.hGitRatio, GIT_RATIO_MIN, GIT_RATIO_MAX));
-    }
-  }, [wsFileReady, cfg.hTerminalRatio, cfg.hGitRatio]);
+  if (!gitEverActive && (hDock === 'git' || hVs || focusMode || rightDrawerOpen)) setGitEverActive(true);
 
   // 通知不再自动弹出调度 Agent 面板：需要用户感知的提醒由通知气泡/全局看板探出承担，
   // 面板只在用户主动交互（或确有 confirm 对话框要答）时展开
@@ -729,14 +592,13 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       // 程序化切页后的短暂静默期：指针若停在露条上，不当作悬停切页意图
       if (Date.now() < suppressPageClickUntilRef.current) return;
       if (Date.now() < hCoolUntilRef.current) return;
-      hTimerRef.current = window.setTimeout(() => {
-        hTimerRef.current = null;
+      scheduleHSwitch(() => {
         if (onExpandBtnRef.current) return;
         apply();
         hCoolUntilRef.current = Date.now() + HOVER_COOLDOWN_MS;
       }, HOVER_SWITCH_MS);
     },
-    [hVs, hSwitchMode, clearHTimer]
+    [hVs, hSwitchMode, clearHTimer, scheduleHSwitch]
   );
 
   /** 点击切页：**两种模式都生效**（悬停模式只是多一条「驻留即自动切」的通道，
@@ -844,56 +706,47 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     setHSplitHot(false);
   }, [clearHTimer, pulseHStripBusy, saveWorkspacePage, patchWsFile]);
 
-  /** 进入专注：布局快照只存内存（专注期间从不改写 hVirtualScreen/占比），
-   *  退出专注原样恢复；专注自身状态落 workspace.json（重启保持）。入口：把手
-   *  长按菜单「关闭虚拟屏」落点（2026-10-10 由「专注」仅改名、行为不变）+
-   *  右栏开关的「恢复专注」 */
+  /** 把手菜单「关闭虚拟屏」与右栏开关「恢复专注」共用同一入口。
+   *  页位与占比快照留在内存，工作区配置只保存专注标记。 */
   const enterFocus = useCallback(() => {
-    focusRestoreRef.current = { hVs, hDock, termRatio, gitRatio };
+    focusRestoreRef.current = { hDock, termRatio, gitRatio };
     pulseHStripBusy(450);
     clearHTimer();
     onExpandBtnRef.current = false;
     setFocusMode(true);
     // 与侧边栏显隐解耦：不动 sessionsOpen/速览态——专注中会话栏照常可开合
-    // 仅视觉退出虚拟屏，不写 hVirtualScreen——快照负责恢复
     setHVs(false);
     setHDock('terminal');
     setHSplitHot(false);
     void patchWsFile({ focusMode: true });
-  }, [hVs, hDock, termRatio, gitRatio, clearHTimer, pulseHStripBusy, patchWsFile]);
+  }, [hDock, termRatio, gitRatio, clearHTimer, pulseHStripBusy, setHDock, patchWsFile, focusRestoreRef]);
 
-  const exitFocus = useCallback(() => {
+  const resumeVirtualScreen = useCallback(() => {
     pulseHStripBusy(450);
     clearHTimer();
     onExpandBtnRef.current = false;
-    setFocusMode(false);
     const snap = focusRestoreRef.current;
     focusRestoreRef.current = null;
-    if (!snap) {
-      void patchWsFile({ focusMode: false });
-      return;
+    const dock = snap?.hDock ?? loadVirtualScreenPage(wsFileWorkspaceId, cfg.hDock);
+    setFocusMode(false);
+    setHVs(true);
+    setHDock(dock);
+    saveWorkspacePage(dock);
+    setHSplitHot(false);
+    if (snap) {
+      setTermRatio(snap.termRatio);
+      setGitRatio(snap.gitRatio);
     }
-    setHVs(snap.hVs);
-    setHDock(snap.hDock);
-    saveWorkspacePage(snap.hDock);
-    setTermRatio(snap.termRatio);
-    setGitRatio(snap.gitRatio);
-    // focusMode 与恢复布局必须单条补丁原子落盘：拆两条会有「focusMode 已 false 而
-    // hVirtualScreen 还是盘上进入前旧值」的中间 cfg，回流被 hVs 同步 effect 按旧值
-    // 复活虚拟屏（右栏开关收起时曾据此闪回悬浮/点击模式）
+    // 选切屏方式显式开启虚拟屏；收起再展开右栏后，工作区配置中的开关可能仍为 false。
+    // 将退出专注和开启虚拟屏一起保存，让布局回读直接得到目标状态。
     void patchWsFile({
       focusMode: false,
-      hVirtualScreen: snap.hVs,
-      hTerminalRatio: snap.termRatio,
-      hGitRatio: snap.gitRatio,
+      hVirtualScreen: true,
+      ...(snap ? { hTerminalRatio: snap.termRatio, hGitRatio: snap.gitRatio } : {})
     });
-  }, [pulseHStripBusy, clearHTimer, saveWorkspacePage, patchWsFile]);
+  }, [pulseHStripBusy, clearHTimer, wsFileWorkspaceId, cfg.hDock, setHDock, saveWorkspacePage, patchWsFile, focusRestoreRef]);
 
-  /** 右上角开关「收起」专用（专注布局下）：一步退专注+关 VS，单条补丁原子落盘。
-   *  不能走 exitFocus（会把快照里的 hVirtualScreen 原值写回——收起语义是右栏连同
-   *  Git 页一起消失、落回普通全宽）；也不能 exitFocus+disableHVs 叠两条补丁
-   *  （focusMode 先 false 而 hVirtualScreen 还是盘上旧值的中间 cfg，会被 hVs 同步
-   *  effect 复活成虚拟屏）。占比照快照恢复，hVirtualScreen 强制 false */
+  /** 专注布局下收起右栏：一步退专注并关闭虚拟屏，占比从快照恢复。 */
   const collapseRightPanel = useCallback(() => {
     pulseHStripBusy(450);
     clearHTimer();
@@ -919,44 +772,27 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           }
         : {})
     });
-  }, [pulseHStripBusy, clearHTimer, saveWorkspacePage, patchWsFile]);
+  }, [pulseHStripBusy, clearHTimer, saveWorkspacePage, patchWsFile, focusRestoreRef]);
 
-  /** 把手长按菜单选切页：专注下拖到悬浮/点击 = 一步「退出专注（恢复进专注前快照）
-   *  + 应用切屏方式」——专注与悬浮/点击是互斥模式，切换即退出，不必先退再切 */
   const applySwitchModeFromMenu = useCallback(
     (mode: HSwitchMode) => {
       applySwitchMode(mode);
-      if (focusMode) exitFocus();
+      if (focusMode) resumeVirtualScreen();
     },
-    [applySwitchMode, exitFocus, focusMode]
+    [applySwitchMode, focusMode, resumeVirtualScreen]
   );
 
-  /** 把手长按菜单「关闭虚拟屏」落点（原「专注」，仅改名）：切换双栏全屏态
-   *  （focusMode）；已在该态时空操作 */
-  const toggleFocus = useCallback((): void => {
-    if (focusMode) exitFocus();
-    else enterFocus();
-  }, [focusMode, exitFocus, enterFocus]);
-
   // ---- 会话栏折叠/展开：折叠态左缘热区划开工作面，露出下方左栏 ----
-  const peekCloseTimerRef = useRef<number | null>(null);
-  const clearPeekCloseTimer = useCallback((): void => {
-    if (peekCloseTimerRef.current != null) {
-      window.clearTimeout(peekCloseTimerRef.current);
-      peekCloseTimerRef.current = null;
-    }
-  }, []);
+  const { schedule: schedulePeekClose, cancel: clearPeekCloseTimer } = useScheduledTimeout();
   const armPeekClose = useCallback((): void => {
     clearPeekCloseTimer();
     // 调度对话面板在场时不自动收回：收回去会把面板连带藏掉（sessions-hidden
     // display:none）中断使用；面板关闭后恢复正常收回时机
     if (agentPanelOpen || schedulerOverviewOpen) return;
-    peekCloseTimerRef.current = window.setTimeout(() => {
-      peekCloseTimerRef.current = null;
+    schedulePeekClose(() => {
       setSessionsPeekOpen(false);
     }, SESSIONS_FLOAT_HIDE_MS);
-  }, [agentPanelOpen, clearPeekCloseTimer, schedulerOverviewOpen]);
-  useEffect(() => clearPeekCloseTimer, [clearPeekCloseTimer]);
+  }, [agentPanelOpen, clearPeekCloseTimer, schedulePeekClose, schedulerOverviewOpen]);
   const openSessionsPeek = useCallback((): void => {
     clearPeekCloseTimer();
     setSessionsPeekOpen(true);
@@ -973,13 +809,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       return next;
     });
   }, []);
-  // 折叠失效（展开 / 切窄屏）即收起速览态
-  useEffect(() => {
-    if (!sessionsHidden) setSessionsPeekOpen(false);
-  }, [sessionsHidden]);
-  useEffect(() => {
-    if (wsTransit) setSessionsPeekOpen(false);
-  }, [wsTransit]);
   // 速览面板 keep-alive 必须用原生指针进出：React 合成 enter/leave 按 fiber 树
   // 计算路径，工作区栈 portal 进面板后 fiber 上是 AgentFloat 子树——悬停栈会被
   // 合成事件误判成「离开面板」照常收回；原生事件按 DOM 树判定，栈就是面板子树
@@ -1014,32 +843,23 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   /** 鼠标中键：任意位置开关全局看板；preventDefault 顺带禁掉中键自动滚动。
    *  iframe（扩展面板/HTML 预览）内容区的中键进不了宿主文档，由 guest 侧
    *  中继脚本（panelRelay.ts，协议层/srcDoc 注入）postMessage 回来补触发。 */
-  useEffect(() => {
-    const canToggleBoard = (): boolean => {
-      const lock = getSetupInteractionLock();
-      return !lock || lock.dataset.setupAllowBoard === 'true';
-    };
-    const onDown = (e: MouseEvent): void => {
-      if (e.button !== 1) return;
-      e.preventDefault();
-      if (canToggleBoard()) setGlobalBoardOpen((v) => !v);
-    };
-    const onRelay = (e: MessageEvent): void => {
-      const d = e.data as { __ma?: boolean; type?: string } | null;
-      if (!d || typeof d !== 'object' || d.__ma !== true || d.type !== 'middleClick') return;
-      if (canToggleBoard()) setGlobalBoardOpen((v) => !v);
-    };
-    window.addEventListener('message', onRelay);
-    const stopNativeRelay = window.api.on('workbench:middleClick', () => {
-      if (canToggleBoard()) setGlobalBoardOpen(value => !value);
-    });
-    document.addEventListener('mousedown', onDown);
-    return () => {
-      window.removeEventListener('message', onRelay);
-      stopNativeRelay();
-      document.removeEventListener('mousedown', onDown);
-    };
-  }, []);
+  const canToggleBoard = (): boolean => {
+    const lock = getSetupInteractionLock();
+    return !lock || lock.dataset.setupAllowBoard === 'true';
+  };
+  useDomEvent(document, 'mousedown', e => {
+    if (e.button !== 1) return;
+    e.preventDefault();
+    if (canToggleBoard()) setGlobalBoardOpen(v => !v);
+  });
+  useDomEvent(window, 'message', e => {
+    const d = e.data as { __ma?: boolean; type?: string } | null;
+    if (!d || typeof d !== 'object' || d.__ma !== true || d.type !== 'middleClick') return;
+    if (canToggleBoard()) setGlobalBoardOpen(v => !v);
+  });
+  useIpcEvent('workbench:middleClick', () => {
+    if (canToggleBoard()) setGlobalBoardOpen(v => !v);
+  });
 
   /** 主进程 sessions.select：与左栏点选对齐，露出终端。
    *  已读由 StoreProvider 的 subscribeRevealNeedsRead 兜底（不跟本 effect 绑在一起，
@@ -1058,12 +878,10 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const { setUtilityPanel } = splitSelection;
 
   /** 主进程 terminal.capture：离屏强制重绘后取画布 PNG */
-  useEffect(() => {
-    let chain = Promise.resolve();
-    return window.api.on('terminal:capture-request', (p) => {
-      chain = chain.then(() => handleTerminalCaptureRequest(p));
-    });
-  }, []);
+  const captureQueue = useRef(Promise.resolve());
+  useIpcEvent('terminal:capture-request', request => {
+    captureQueue.current = captureQueue.current.then(() => handleTerminalCaptureRequest(request));
+  });
 
   const selectUtilityPanel = useCallback(
     (id: UtilitySelection) => {
@@ -1074,27 +892,28 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     },
     [ensureWorkspaceVisible]
   );
-  useEffect(() => onCenterUtilityRequest(sel => {
+  useExternalEvent(onCenterUtilityRequest, sel => {
     clearSideDockRequest();
     showTerminal();
     selectUtilityPanel(sel as UtilitySelection);
-  }), [clearSideDockRequest, showTerminal, selectUtilityPanel]);
+  });
 
   // ---- 中央区分屏桥（pane0=当前选中；选中应用回 App；比例/方向按工作区记忆） ----
   const sessionStore = useSessionStore();
   const navigation = useWorkbenchNavigation(activeWorkspaceId ?? '');
-  const [trialTarget, setTrialTarget] = useState<string | null>(null);
+  const { data: trialTarget } = useAsyncQuery(isWebGateway() ? null : [],
+    () => window.api.extensionPublishing?.previewTarget());
   const openedTrial = useRef(false);
-  useEffect(() => {
-    if (!isWebGateway()) void window.api.extensionPublishing?.previewTarget().then(setTrialTarget, () => {});
-  }, []);
-  useEffect(() => {
-    if (!trialTarget || openedTrial.current) return;
-    const node = navigation.nodes.find(item => item.kind === 'extension' && item.extensionId === trialTarget);
-    if (!node) return;
+  const subscribeTrialView = useMemo(() => activeWorkspaceId && trialTarget ? (show: (nodeId: string) => void) =>
+    subscribeExtensionNavigation(activeWorkspaceId, snapshot => {
+      const node = snapshot.nodes.find(item => item.kind === 'extension' && item.extensionId === trialTarget);
+      if (node) show(node.id);
+    }) : null, [activeWorkspaceId, trialTarget]);
+  useExternalEvent(subscribeTrialView, nodeId => {
+    if (openedTrial.current) return;
     openedTrial.current = true;
-    selectUtilityPanel(`nav:${node.id}`);
-  }, [navigation.nodes, selectUtilityPanel, trialTarget]);
+    selectUtilityPanel(`nav:${nodeId}`);
+  });
   const centerFileIds = backgroundCenterViews.flatMap(item => item.workspaceId === activeWorkspaceId && item.file &&
     backgroundViewAvailable(item, sessionStore.sessions, navigation) ? [item.file.tabId] : []);
   const splitDepsRef = useRef({
@@ -1139,6 +958,16 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const closedRightRequests = useRef(new Set<string>());
   const settingsControlRef = useRef({ settingsPrepared, settingsOpen, settingsDirty, settingsDocked, settingsModal: settingsPresence.mounted, selectUtilityPanel, closeUtilityPanel, showTerminal, ensureWorkspaceVisible });
   settingsControlRef.current = { settingsPrepared, settingsOpen, settingsDirty, settingsDocked, settingsModal: settingsPresence.mounted, selectUtilityPanel, closeUtilityPanel, showTerminal, ensureWorkspaceVisible };
+  const { settingsOpeningRef, settingsClosingRef, setSettingsPending, setSettingsClosePending } = useSettingsPanelAcknowledgements({
+    activeWorkspaceId, panelRootsRevision, switching, transitioning: !!wsTransit, hDock, hVs, focusMode,
+    settingsHost, appShell, settingsModal: settingsPresence.mounted, settingsOpen, settingsReady, settingsVisible, settingsRightShown,
+    settingsDocked, settingsPrepared, settingsDirty, observedCenterSplit, utilityPanel,
+    primary: () => {
+      const deps = splitDepsRef.current;
+      return resolveActualCenterSelection(deps.utilityPanel, deps.displayActiveId, deps);
+    },
+    release: () => { setSettingsBackgroundWorkspace(null); setSettingsPrepared(false); }
+  });
   const focusBackgroundView = async (item: BackgroundCenterView, rootsRevision: number, requestId: string): Promise<void> => {
     const target = item.target;
     const current = (): boolean => {
@@ -1172,14 +1001,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
         (!view.hVs || view.focusMode || view.hDock === 'terminal') && (!view.narrow || !view.rightDrawerOpen);
     });
   };
-  const releaseCenterFileBacking = (item: BackgroundCenterView): void => {
-    if (!item.file) return;
-    if (rightDockSnapshot().docked.has(centerFileDockKey(item.file.tabId))) {
-      const result = releaseDockTarget(centerFileDockKey(item.file.tabId), centerFileHostKey(item.file.tabId));
-      if (!result.ok) throw new Error(result.error);
-    }
-    releaseAgentCenterFile(item.workspaceId, item.file.tabId, item.file.content);
-  };
   const closeBackgroundView = (item: BackgroundCenterView): void => {
     if (isWorkspaceFileClosePending(item.workspaceId)) throw new Error('Workspace close is pending');
     if (!item.file) {
@@ -1197,38 +1018,20 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     releaseCenterFileBacking(item);
     flushSync(() => setBackgroundCenterViews(items => items.filter(candidate => candidate.id !== item.id || candidate.workspaceId !== item.workspaceId)));
   };
-  useEffect(() => {
-    let alive = true;
-    queueMicrotask(() => {
-      if (!alive) return;
-      const deps = splitDepsRef.current, split = getCenterSplitState();
-      if (!deps.activeWorkspaceId || isWorkspaceFileClosePending(deps.activeWorkspaceId) || split.pendingLayout || panelSnapshotRef.current.switching || panelSnapshotRef.current.wsTransit) return;
-      const panes = getCenterSplitPaneRefs(resolveActualCenterSelection(deps.utilityPanel, deps.displayActiveId, deps), split);
-      for (const item of backgroundCenterViewsRef.current) {
-        if (!item.file || item.workspaceId !== deps.activeWorkspaceId || panes.some(pane => samePaneRef(pane, item.target))) continue;
-        const docked = rightDockSnapshot().docked.has(centerFileDockKey(item.file.tabId));
-        if (!backgroundViewAvailable(item, deps.sessions, deps.navigationIdentity)) {
-          try {
-            const current = readAgentCenterFile(item.workspaceId, item.file.tabId);
-            if (!docked && (!current || JSON.stringify(current.content) !== item.file.content || current.centerOnly !== item.file.centerOnly || current.pinned !== item.file.pinned)) {
-              setBackgroundCenterViews(items => items.filter(candidate => candidate.id !== item.id));
-            }
-          } catch { /* A temporarily unavailable reader is not evidence the source disappeared. */ }
-          continue;
-        }
-        if (item.background !== false) continue;
-        try {
-          releaseCenterFileBacking(item);
-          setBackgroundCenterViews(items => items.filter(candidate => candidate.id !== item.id));
-        } catch (error) {
-          setBackgroundCenterViews(items => items.map(candidate => candidate.id === item.id ? { ...candidate, background: true } : candidate));
-          flashTip(error instanceof Error ? error.message : String(error));
-        }
-      }
-    });
-    return () => { alive = false; };
-  }, [observedCenterSplit, utilityPanel, activeWorkspaceId, backgroundCenterViews, centerFilesVersion, settingsDock, switching, wsTransit, flashTip]);
-  useEffect(() => window.api.on('panel:snapshot-request', request => {
+  useBackgroundCenterFileCleanup({
+    views: backgroundCenterViews,
+    update: setBackgroundCenterViews,
+    workspaceId: activeWorkspaceId,
+    sessions: sessionStore.sessions,
+    navigation,
+    centerSplit: observedCenterSplit,
+    primary: resolveActualCenterSelection(utilityPanel, sessionStore.displayActiveId, splitDepsRef.current),
+    rootBusy: switching || !!wsTransit,
+    backingVersion: centerFilesVersion,
+    dock: settingsDock,
+    reportError: flashTip
+  });
+  useIpcEvent('panel:snapshot-request', request => {
     try {
       const deps = splitDepsRef.current;
       const view = panelSnapshotRef.current;
@@ -1253,9 +1056,9 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     } catch (error) {
       window.api.panel.replySnapshot(request.requestId, { ok: false, error: error instanceof Error ? error.message : String(error) });
     }
-  }), []);
+  });
   const pendingRightLayout = useRef<string | null>(null);
-  useEffect(() => window.api.on('panel:right-layout-request', request => {
+  useIpcEvent('panel:right-layout-request', request => {
     const reply = (response: PanelRightLayoutResponse) => window.api.panel.replyRightLayout(request.requestId, response);
     const view = panelSnapshotRef.current;
     if (pendingRightLayout.current || isWorkspaceFileClosePending(request.workspaceId) ||
@@ -1281,8 +1084,8 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
         pendingRightLayout.current = null;
       }
     })();
-  }), [revealRightPanel]);
-  useEffect(() => window.api.on('panel:open-content-request', request => {
+  });
+  useIpcEvent('panel:open-content-request', request => {
     const isCurrent = (): boolean => !isWorkspaceFileClosePending(request.workspaceId) && splitDepsRef.current.activeWorkspaceId === request.workspaceId &&
       !panelSnapshotRef.current.switching && !panelSnapshotRef.current.wsTransit &&
       panelSnapshotRef.current.panelRootsRevision === request.rootsRevision;
@@ -1479,66 +1282,13 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       window.api.panel.replyOpenContent(request.requestId, { ok: false, error: message,
         ...(message.includes('outcome is unknown') || message.includes('result is unknown') ? { outcome: 'unknown' as const } : {}) });
     }).finally(() => { activeRightRequests.current.delete(request.requestId); closedRightRequests.current.delete(request.requestId); });
-  }), []);
-  useEffect(() => window.api.on('panel:open-content-closed', ({ requestId }) => {
+  });
+  useIpcEvent('panel:open-content-closed', ({ requestId }) => {
     if (activeRightRequests.current.has(requestId)) closedRightRequests.current.add(requestId);
     settingsOpeningRef.current.delete(requestId);
     setSettingsPending(items => items.filter(item => item.requestId !== requestId));
-  }), []);
-  useEffect(() => {
-    if (!settingsPending.length) return;
-    const remaining: typeof settingsPending = [];
-    for (const request of settingsPending) {
-      const view = panelSnapshotRef.current;
-      if (splitDepsRef.current.activeWorkspaceId !== request.workspaceId || view.switching || view.wsTransit || view.panelRootsRevision !== request.rootsRevision) {
-        settingsOpeningRef.current.delete(request.requestId);
-        window.api.panel.replyOpenContent(request.requestId, { ok: false, outcome: 'unknown', error: 'Workspace changed; inspect the panel before retrying' });
-        continue;
-      }
-      const host = settingsPresence.mounted ? appShell : settingsHost;
-      const page = host?.querySelector<HTMLElement>('.settings-page');
-      const shown = request.tabId ? view.settingsRightShown : settingsVisible && !view.settingsDocked && (!view.hVs || view.focusMode || view.hDock === 'terminal');
-      if (request.tabId && request.focus && settingsPresence.mounted) {
-        settingsOpeningRef.current.delete(request.requestId);
-        window.api.panel.replyOpenContent(request.requestId, { ok: false, outcome: 'unknown', error: 'Settings modal opened; inspect the panel before retrying' });
-        continue;
-      }
-      if (!settingsReady || !page?.isConnected || (request.focus && !settingsPresence.mounted && !shown) ||
-          (request.focus && settingsPresence.mounted && !settingsOpen)) { remaining.push(request); continue; }
-      let selectedRight = false;
-      if (request.tabId) {
-        let right: ReturnType<typeof readRightPanelState>;
-        try { right = readRightPanelState(request.workspaceId); }
-        catch {
-          settingsOpeningRef.current.delete(request.requestId);
-          window.api.panel.replyOpenContent(request.requestId, { ok: false, outcome: 'unknown', error: 'Settings tab unavailable; inspect the panel before retrying' });
-          continue;
-        }
-        if (!right.tabs.some(tab => tab.id === request.tabId && tab.content.kind === 'utility' && tab.content.sel === 'settings')) {
-          settingsOpeningRef.current.delete(request.requestId);
-          window.api.panel.replyOpenContent(request.requestId, { ok: false, outcome: 'unknown', error: 'Settings tab changed; inspect the panel before retrying' });
-          continue;
-        }
-        selectedRight = right.selectedTabId === request.tabId;
-        if (request.focus && !selectedRight) { remaining.push(request); continue; }
-      }
-      if (request.focus) {
-        if (readFileEditorStates(request.workspaceId).some(editor => editor.active && editor.unsaved)) {
-          settingsOpeningRef.current.delete(request.requestId);
-          window.api.panel.replyOpenContent(request.requestId, { ok: false, outcome: 'unknown', error: 'Editor state changed; inspect the panel before retrying' });
-          continue;
-        }
-        const search = page.querySelector<HTMLInputElement>('input[type="search"]');
-        search?.focus();
-        if (!search || document.activeElement !== search) { remaining.push(request); continue; }
-      }
-      settingsOpeningRef.current.delete(request.requestId);
-      window.api.panel.replyOpenContent(request.requestId, { ok: true, tabId: request.tabId ?? 'settings', existing: request.existing,
-        selected: request.tabId ? selectedRight : shown || settingsPresence.mounted });
-    }
-    if (remaining.length !== settingsPending.length) setSettingsPending(remaining);
-  }, [settingsPending, settingsReady, settingsHost, settingsVisible, settingsRightShown, settingsDocked, settingsPresence.mounted, settingsOpen, appShell, activeWorkspaceId, switching, wsTransit, panelRootsRevision, hDock, hVs, focusMode]);
-  useEffect(() => window.api.on('panel:close-tab-request', request => {
+  });
+  useIpcEvent('panel:close-tab-request', request => {
     const view = panelSnapshotRef.current;
     if (typeof request.expectedContent !== 'string' || !request.expectedContent) {
       window.api.panel.replyCloseTab(request.requestId, { ok: false, error: 'Expected panel content is required' });
@@ -1606,36 +1356,15 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       window.api.panel.replyCloseTab(request.requestId, { ok: false, error: message,
         ...(message.includes('outcome is unknown') ? { outcome: 'unknown' as const } : {}) });
     }
-  }), []);
-  useEffect(() => window.api.on('panel:close-tab-closed', ({ requestId }) => {
+  });
+  useIpcEvent('panel:close-tab-closed', ({ requestId }) => {
     setSettingsClosePending(item => {
       if (item?.requestId !== requestId) return item;
       settingsClosingRef.current = false;
       return null;
     });
-  }), []);
-  useEffect(() => {
-    const item = settingsClosePending;
-    if (!item) return;
-    const deps = splitDepsRef.current, view = panelSnapshotRef.current;
-    if (deps.activeWorkspaceId !== item.workspaceId || view.panelRootsRevision !== item.rootsRevision || view.switching || view.wsTransit ||
-        settingsOpen || settingsPresence.mounted || settingsDirty || readFileEditorStates(item.workspaceId).some(editor => editor.active && editor.unsaved)) {
-      settingsClosingRef.current = false;
-      setSettingsClosePending(null);
-      window.api.panel.replyCloseTab(item.requestId, { ok: false, outcome: 'unknown', error: 'Settings or workspace changed; inspect before retrying' });
-      return;
-    }
-    const primary = resolveActualCenterSelection(deps.utilityPanel, deps.displayActiveId, deps);
-    const state = getCenterSplitState();
-    if (state.pendingLayout || getCenterSplitPaneRefs(primary, state).some(pane => pane.kind === 'utility' && pane.sel === 'settings')) return;
-    if (settingsPrepared) { setSettingsBackgroundWorkspace(null); setSettingsPrepared(false); return; }
-    if (settingsReady) return;
-    settingsClosingRef.current = false;
-    setSettingsClosePending(null);
-    window.api.panel.replyCloseTab(item.requestId, { ok: true, tabId: 'settings', closed: true });
-  }, [settingsClosePending, observedCenterSplit, utilityPanel, settingsPrepared, settingsReady, settingsDirty,
-    settingsOpen, settingsPresence.mounted, activeWorkspaceId, switching, wsTransit, panelRootsRevision]);
-  useEffect(() => window.api.on('panel:focus-tab-request', request => {
+  });
+  useIpcEvent('panel:focus-tab-request', request => {
     const view = panelSnapshotRef.current;
     if (typeof request.expectedContent !== 'string' || !request.expectedContent) {
       window.api.panel.replyFocusTab(request.requestId, { ok: false, error: 'Expected panel content is required' });
@@ -1684,10 +1413,10 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       window.api.panel.replyFocusTab(request.requestId, { ok: false, error: message,
         ...(message.includes('outcome is unknown') ? { outcome: 'unknown' as const } : {}) });
     }).finally(() => { activeRightRequests.current.delete(request.requestId); closedRightRequests.current.delete(request.requestId); });
-  }), []);
-  useEffect(() => window.api.on('panel:focus-tab-closed', ({ requestId }) => {
+  });
+  useIpcEvent('panel:focus-tab-closed', ({ requestId }) => {
     if (activeRightRequests.current.has(requestId)) closedRightRequests.current.add(requestId);
-  }), []);
+  });
   usePanelCenterFocus(() => {
     const view = panelSnapshotRef.current, deps = splitDepsRef.current;
     return { workspaceId: deps.activeWorkspaceId, rootsRevision: view.panelRootsRevision, switching: view.switching,
@@ -1746,38 +1475,35 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       const deps = splitDepsRef.current;
       return resolveActualCenterSelection(deps.utilityPanel, deps.displayActiveId, deps);
     } });
-  useEffect(() => {
-    attachCenterSplitBridge({
-      getPrimary: () => {
-        const deps = splitDepsRef.current;
-        return resolveActualCenterSelection(deps.utilityPanel, deps.displayActiveId, deps);
-      },
-      getSelectionScope: () => splitDepsRef.current.activeWorkspaceId,
-      getUnderlyingPrimary: () => {
-        const deps = splitDepsRef.current;
-        return resolveActualCenterSelection(null, deps.displayActiveId, deps);
-      },
-      supportsRef: ref => supportsCenterSplitRef(ref, splitDepsRef.current),
-      canSelectRef: ref => {
-        const deps = splitDepsRef.current;
-        return ref.kind === 'session'
-          ? deps.sessions.some(session => session.id === ref.sessionId && !session.archived)
-          : supportsCenterSplitRef(ref, deps);
-      },
-      selectRef: (ref, options) => splitDepsRef.current.selectSplitRef(ref, options),
-      getPrefs: () => {
-        const deps = splitDepsRef.current;
-        return {
-          dir: deps.cfgCenterSplitDir === 'col' ? 'col' : 'row',
-          ratio: typeof deps.cfgCenterSplitRatio === 'number' ? deps.cfgCenterSplitRatio : 0.5
-        };
-      },
-      savePrefs: prefs => splitDepsRef.current.saveSplitPrefs(prefs)
-    });
-    return () => {
-      attachCenterSplitBridge(null);
-    };
-  }, []);
+  const splitSources = useMemo(() => ({ sessions: sessionStore.sessions, navigation: navigation.nodes, backgroundCenterViews, centerFilesVersion }),
+    [sessionStore.sessions, navigation.nodes, backgroundCenterViews, centerFilesVersion]);
+  useCenterSplitBridge(() => ({
+    getPrimary: () => {
+      const deps = splitDepsRef.current;
+      return resolveActualCenterSelection(deps.utilityPanel, deps.displayActiveId, deps);
+    },
+    getSelectionScope: () => splitDepsRef.current.activeWorkspaceId,
+    getUnderlyingPrimary: () => {
+      const deps = splitDepsRef.current;
+      return resolveActualCenterSelection(null, deps.displayActiveId, deps);
+    },
+    supportsRef: ref => supportsCenterSplitRef(ref, splitDepsRef.current),
+    canSelectRef: ref => {
+      const deps = splitDepsRef.current;
+      return ref.kind === 'session'
+        ? deps.sessions.some(session => session.id === ref.sessionId && !session.archived)
+        : supportsCenterSplitRef(ref, deps);
+    },
+    selectRef: (ref, options) => splitDepsRef.current.selectSplitRef(ref, options),
+    getPrefs: () => {
+      const deps = splitDepsRef.current;
+      return {
+        dir: deps.cfgCenterSplitDir === 'col' ? 'col' : 'row',
+        ratio: typeof deps.cfgCenterSplitRatio === 'number' ? deps.cfgCenterSplitRatio : 0.5
+      };
+    },
+    savePrefs: prefs => splitDepsRef.current.saveSplitPrefs(prefs)
+  }), activeWorkspaceId, splitSources);
   useLayoutEffect(() => {
     const deps = splitDepsRef.current;
     const unsupportedPrimary = (deps.utilityPanel != null || deps.displayActiveId != null) &&
@@ -1786,22 +1512,12 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     // sessions.select awaits acknowledgement do not discard an otherwise valid split.
     centerSplitReconcilePrimary(undefined, unsupportedPrimary);
   }, [utilityPanel, sessionStore.displayActiveId, sessionStore.sessions, navigation.nodes, backgroundCenterViews, centerFilesVersion]);
-  // 分屏 secondary 失源清理（会话被关/归档）；切工作区整体收起
-  useEffect(() => {
-    const sources = splitDepsRef.current;
-    pruneCenterSplit(ref => supportsCenterSplitRef(ref, sources) &&
-      (ref.kind !== 'session' || sources.sessions.some(s => s.id === ref.sessionId && !s.archived)));
-  }, [sessionStore.sessions, navigation.nodes, backgroundCenterViews, centerFilesVersion]);
-  useEffect(() => { centerSplitClose(); }, [activeWorkspaceId]);
-
   /** 系统通知点击（决策 #9 审批注意流）：打开记忆中心并落到指定页签 */
-  useEffect(() => {
-    return window.api.on('ui:openPanel', (p) => {
+  useIpcEvent('ui:openPanel', (p) => {
       if (p.panel !== 'memory') return;
       selectUtilityPanel('memory');
       requestMemoryCenterTab(p.tab ?? 'overview');
     });
-  }, [selectUtilityPanel]);
 
   // Left history owns left content/split layouts and opaque visits to the right.
   const historyWsId = useHistoryWsId();
@@ -1823,31 +1539,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   };
 
   const filesSurfaceActive = (hDock === 'git' || focusMode) && !switching && !wsTransit;
-  useEffect(() => {
-    if (!filesSurfaceActive) {
-      setPreferredFindSurface('chat');
-      return;
-    }
-    if (!focusMode) {
-      setPreferredFindSurface('files');
-      return;
-    }
-    const syncFromFocus = (target: EventTarget | null): void => {
-      if (isFilesFindDomTarget(target)) setPreferredFindSurface('files');
-      else if (isChatFindDomTarget(target)) setPreferredFindSurface('chat');
-    };
-    syncFromFocus(document.activeElement);
-    const onFocus = (ev: FocusEvent): void => syncFromFocus(ev.target);
-    document.addEventListener('focusin', onFocus);
-    // 聊天正文不可聚焦：只听 focusin 时，焦点在文件编辑器里点一下聊天正文再按
-    // Ctrl+F 仍会开文件查找——点哪侧跟哪侧（pointerdown 捕获，不依赖可聚焦性）。
-    const onPointerDown = (ev: PointerEvent): void => syncFromFocus(ev.target);
-    document.addEventListener('pointerdown', onPointerDown, true);
-    return () => {
-      document.removeEventListener('focusin', onFocus);
-      document.removeEventListener('pointerdown', onPointerDown, true);
-    };
-  }, [filesSurfaceActive, focusMode]);
+  useVisibleFindSurface(filesSurfaceActive, focusMode);
 
   const findChat = useCallback(() => {
     const deps = splitDepsRef.current, split = getCenterSplitState();
@@ -1896,10 +1588,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     openCommands: () => openCommandPalette('command')
   });
 
-  useEffect(() => {
-    closeCommandPalette();
-  }, [activeWorkspaceId, closeCommandPalette]);
-
   const [stripEl, setStripEl] = useState<HTMLDivElement | null>(null);
   const hasPeekPage = hVs && !narrow && !focusMode && !switching && !wsTransit;
   usePageActivation(stripEl, {
@@ -1907,9 +1595,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     show: { terminal: showTerminal, git: showGit }
   });
 
-  useEffect(() => {
-    if (!sideDockRequest) return;
-    const dock = sideDockRequest.dock;
+  useSideDockRequests(({ dock }) => {
     clearSideDockRequest();
     if (narrow && dock === 'git') setRightDrawerOpen(true);
     pulseHStripBusy(450);
@@ -1923,7 +1609,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       saveWorkspacePage(dock);
     }
     setHDock(dock);
-  }, [sideDockRequest, clearSideDockRequest, pulseHStripBusy, suppressPageClicks, hVs, focusMode, narrow, saveWorkspacePage, patchWsFile]);
+  });
 
   // 过场编排实例常驻（防重入状态跨渲染保留）；布局快照在 arm 时按最新值锁定
   const transitLayoutRef = useRef({ workspaces, activeWorkspaceId, viewW, hVs, hDock, leftColW, focusMode, focusRatio, sessionsInFlow, termRatio, gitRatio });
@@ -2137,10 +1823,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     });
   };
 
-  // clip/visible prevents programmatic ancestor scrolling. Keep the event-only
-  // fallback without flushing the just-committed switch layout to read offsets.
-  useEffect(() => guardVirtualScreenScroll([viewRef.current, workAreaRef.current]), [hDock, hVs, viewW, hOffset]);
-
   const hSplitBar = (
     <div
       className={`pane-split pane-split-v${hSplitHot ? ' hot' : ''}`}
@@ -2160,7 +1842,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
         visible={hSplitHot}
         onAlong={setHBtnAlong}
         onHotChange={setHSplitHot}
-        onToggleFocus={toggleFocus}
+        onToggleFocus={enterFocus}
         onSwitchMode={applySwitchModeFromMenu}
         barX={
           hVs || focusLayout
@@ -2187,6 +1869,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     <div
       className="work-area"
       ref={workAreaRef}
+      onScroll={event => resetVirtualScreenScroll(event.currentTarget)}
       data-workspace-id={activeWorkspaceId ?? ''}
       style={{ width: viewW }}
     >
@@ -2300,7 +1983,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
                 }
               }))]}
               onSettingsHost={setSettingsHost}
-              onSettingsVisibilityChange={setSettingsVisible}
+              settingsVisibility={settingsVisibility}
             />
             </ExtensionHomePeekContext.Provider>
           </div>
@@ -2406,6 +2089,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
         onBackPanelHistory={backPanelHistory}
         onForwardPanelHistory={forwardPanelHistory}
       />
+      {!isWebGateway() && <DesktopSetupNotice />}
 
       {/* 窄屏抽屉遮罩：常挂，is-shown 切 opacity（responsive.css）；点击任意抽屉收起 */}
       <div
@@ -2588,7 +2272,6 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
 
       {/* 确认请求边沿自动开调度面板（空渲染，仅副作用） */}
       <ChatAutoOpener />
-      <AgentPanelFlag onOpenChange={setAgentPanelOpen} />
       <CliRunNavigation />
     </div>
     </WorkspaceTransitContext.Provider>

@@ -10,7 +10,7 @@
  * 右上角「收起」把面板缩成一枚胶囊（计数 + 展开），偏好记在 localStorage，跨会话/重启保持；
  * 面板与胶囊各走 usePresence + acc，与输入框共用实底外壳。
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { usePresence } from './motion';
 import { IconMore } from './icons';
@@ -290,10 +290,8 @@ export function QueueSendPanel(props: Props): React.JSX.Element | null {
     lane === 'auto' ? props.autoItems : props.manualItems;
 
   const menuItem = menu ? laneItems(menu.lane).find(item => item.id === menu.id) : undefined;
-  useEffect(() => {
-    if (menu && (!menuItem || minimized)) setMenu(null);
-  }, [menu, menuItem, minimized]);
-  useEffect(() => {
+  if (menu && (!menuItem || minimized)) setMenu(null);
+  useLayoutEffect(() => {
     if (!moveFocus.current) return;
     const target = minimized ? capsuleButton.current : panelButton.current;
     if (target) { target.focus(); moveFocus.current = false; }

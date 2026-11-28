@@ -82,11 +82,14 @@ assert.match(configSrc, /uiFont:\s*parseUiFontId/, 'config.ts 需解析 uiFont')
 assert.match(configSrc, /uiFontScale:\s*parseUiFontScale/, 'config.ts 需解析 uiFontScale');
 assert.match(configSrc, /uiFont:\s*this\.config\.uiFont/, 'config.save() 落盘 payload 必须含 uiFont（漏字段会被静默丢弃）');
 assert.match(configSrc, /uiFontScale:\s*this\.config\.uiFontScale/, 'config.save() 落盘 payload 必须含 uiFontScale');
-assert.match(read('src/renderer/src/components/TerminalView.tsx'), /fontFamily:\s*getTerminalFontFamily\(\)/, '终端字体需走 getTerminalFontFamily()');
+assert.match(read('src/renderer/src/terminal/useTerminalSession.ts'), /fontFamily:\s*getTerminalFontFamily\(\)/, '终端字体需走 getTerminalFontFamily()');
 
 /* ---------- standard 档与 base.css 默认字阶真对照（解析 CSS，防两处真值源漂移；
  * 这里是 standard 数值的唯一断言——不另存硬编码副本，任一侧漂移即红） ---------- */
 const baseCss = read('src/renderer/src/styles/base.css');
+const gitCss = read('src/renderer/src/styles/git.css');
+assert.match(gitCss, /\.git-remote-count\s*\{[^}]*font-weight:\s*500\s*;/,
+  'Git 同步计数使用 Medium 字重');
 const cssScale = {};
 for (const token of Object.keys(m.UI_FONT_SCALES.standard)) {
   const hit = baseCss.match(new RegExp(`--font-${token}:\\s*(\\d+)px`));

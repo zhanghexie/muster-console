@@ -64,6 +64,17 @@ describe('实际会话行更多入口', () => {
     } finally { vi.useRealTimers(); transcript.remove(); }
   });
 
+  it('已被其他快捷键处理的 Escape 不关闭侧栏会话预览', async () => {
+    setup();
+    const row = (await screen.findByText('测试会话')).closest('.session-item') as HTMLElement;
+    fireEvent.mouseEnter(row);
+    await screen.findByRole('dialog', { name: '会话详情' });
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    event.preventDefault();
+    fireEvent(window, event);
+    expect(screen.getByRole('dialog', { name: '会话详情' }).getAttribute('data-mp-stage')).not.toBe('out');
+  });
+
   it('悬停等待期间聊天滚动不取消打开，列表滚动取消打开', async () => {
     setup();
     const row = (await screen.findByText('测试会话')).closest('.session-item') as HTMLElement;
@@ -253,7 +264,10 @@ describe('实际会话行更多入口', () => {
     expect(document.getElementById('ctx-item-pin')).toBeTruthy();
     expect(document.getElementById('ctx-item-archive')).toBeTruthy();
     fireEvent.click(document.getElementById('ctx-item-rename')!);
-    const input = row.querySelector('.session-rename-input')!;
+    const input = row.querySelector('.session-rename-input')! as HTMLInputElement;
+    expect(document.activeElement).toBe(input);
+    expect(input.selectionStart).toBe(0);
+    expect(input.selectionEnd).toBe(input.value.length);
     expect(row.querySelector('.session-rail-status')).toBeNull();
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(row.querySelector('.session-rail-status')?.textContent).toBe('检查输入交互');

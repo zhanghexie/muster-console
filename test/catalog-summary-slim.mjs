@@ -24,7 +24,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   assert.doesNotMatch(create.description, /CLI is recommended/i);
   // 配置面收归引用：runtime 不再是 create 参数，子代理继承语义保留在 asSubagent 描述里。
   assert.equal(create.parameters.properties.runtime, undefined, 'runtime is not a create parameter');
-  assert.match(create.parameters.properties.asSubagent.description, /inherit from the parent/i);
+  assert.match(create.parameters.properties.asSubagent.description, /inherit for the parent setup/i);
   assert.match(catalog.getToolDef('runs.delegate').description, /CLI Workers are not recommended.*explicit runtime/i);
   assert.match(systemPrompt.buildDefaultDispatcherAppendBody(), /CLI Workers receive reporting instructions/i);
 }
@@ -112,7 +112,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   const DEFAULT_DOMAIN_BUDGET = 5000;
   /** 超预算登记：理由 + 现值（现值即上限）。新增条目必须说明为什么不能下沉到技能文档。 */
   const OVERBUDGET_DOMAINS = new Map([
-    ['host.sessions', 14749, '高频会话编排：create/observe/review/integrate 的逐字段约束直接影响任务隔离与验收，压描述会诱发错参'],
+    ['host.sessions', 14674, '会话创建使用精确目标或继承，保留 create/observe/review/integrate 的隔离与验收约束'],
     ['host.events', 5191, '订阅/发布/审核同域，事件载荷与投递语义无法在不丢失正确性的前提下下沉']
   ]);
 

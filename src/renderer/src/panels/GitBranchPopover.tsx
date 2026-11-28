@@ -1,11 +1,12 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useDomEvent } from '../hooks/useDomEvent';
 import { ErrorTip } from '../components/ErrorTip';
 import { BrandLoading } from '../components/BrandLoader';
 import { useScopedGit } from './gitpanel/GitWorkspaceScope';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   GitBranchInfo,
-  GitBranchList,
   GitCheckoutStashMode, GitActionResult
 } from '../../../shared/types';
 import { useListKeyboardNav } from '../hooks/useListKeyboardNav';
@@ -21,6 +22,7 @@ function branchItemId(b: GitBranchInfo, tab: Tab): string {
 
 export function GitBranchPopover({
   repoPath,
+  triggerRef,
   currentBranch,
   dirty,
   open,
@@ -28,6 +30,7 @@ export function GitBranchPopover({
   onChanged
 }: {
   repoPath: string;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
   currentBranch?: string;
   dirty: boolean;
   open: boolean;
@@ -40,8 +43,6 @@ export function GitBranchPopover({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<Tab>('local');
   const [query, setQuery] = useState('');
-  const [list, setList] = useState<GitBranchList | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
@@ -56,40 +57,33 @@ export function GitBranchPopover({
   const [wtName, setWtName] = useState('');
   const [wtBusy, setWtBusy] = useState(false);
 
-  const reload = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setList(await git.listBranches(repoPath));
-    } catch (err) {
-      setError(String(err));
-    } finally {
-      setLoading(false);
+  const [refresh, setRefresh] = useState(0);
+  const [opening, setOpening] = useState({ open, repoPath, git });
+  if (opening.open !== open || opening.repoPath !== repoPath || opening.git !== git) {
+    setOpening({ open, repoPath, git });
+    if (open) {
+      setQuery('');
+      setCreating(false);
+      setNewName('');
+      setPending(null);
+      setTab('local');
+      setWtOpen(false);
+      setWtName('');
+      setError(null);
     }
-  }, [git, repoPath]);
+  }
+  const branches = useAsyncQuery(open ? [repoPath, git, refresh] : null,
+    () => git.listBranches(repoPath), err => setError(String(err)));
+  const list = branches.data;
+  const loading = branches.loading;
+  const reload = () => { setError(null); setRefresh(value => value + 1); };
 
-  useEffect(() => {
-    if (!open) return;
-    setQuery('');
-    setCreating(false);
-    setNewName('');
-    setPending(null);
-    setTab('local');
-    setActiveName(null);
-    setWtOpen(false);
-    setWtName('');
-    void reload();
-  }, [open, reload]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: PointerEvent) => {
-      if (pending) return;
-      if (!rootRef.current?.contains(e.target as Node)) onClose();
-    };
-    document.addEventListener('pointerdown', onDoc, true);
-    return () => document.removeEventListener('pointerdown', onDoc, true);
-  }, [open, onClose, pending]);
+  useDomEvent(open ? document : null, 'pointerdown', event => {
+    const target = event.target as Node;
+    // The trigger toggles on click, after this capture listener runs.
+    if (pending || rootRef.current?.contains(target) || triggerRef?.current?.contains(target)) return;
+    onClose();
+  }, true);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -108,17 +102,16 @@ export function GitBranchPopover({
     [filtered, tab]
   );
 
-  useEffect(() => {
-    if (branchIds.length === 0) {
-      setActiveName(null);
-      return;
+  // Reconcile selection before rendering the changed list, so keyboard navigation
+  // never observes an item that has already disappeared.
+  const [selectionInputs, setSelectionInputs] = useState({ branchIds, filtered, tab, open });
+  if (selectionInputs.branchIds !== branchIds || selectionInputs.filtered !== filtered || selectionInputs.tab !== tab || selectionInputs.open !== open) {
+    setSelectionInputs({ branchIds, filtered, tab, open });
+    if ((open && !selectionInputs.open) || !activeName || !branchIds.includes(activeName)) {
+      const current = filtered.find((branch) => branch.current);
+      setActiveName(current ? branchItemId(current, tab) : branchIds[0] ?? null);
     }
-    setActiveName((prev) => {
-      if (prev && branchIds.includes(prev)) return prev;
-      const current = filtered.find((b) => b.current);
-      return current ? branchItemId(current, tab) : branchIds[0];
-    });
-  }, [branchIds, filtered, tab]);
+  }
 
   const { onListKeyDown: onBranchNavKeyDown, getItemProps: getBranchItemProps } =
     useListKeyboardNav({
@@ -307,7 +300,7 @@ export function GitBranchPopover({
               className="git-btn ghost tiny"
               aria-label={t('刷新')}
               disabled={loading || busy}
-              onClick={() => void reload()}
+              onClick={reload}
             >
               {loading ? <BrandLoading size={18} /> : <IconRefresh />}
             </button>

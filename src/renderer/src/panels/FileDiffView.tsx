@@ -1,5 +1,5 @@
 import { BrandLoading } from '../components/BrandLoader';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Diff, Hunk, markEdits, parseDiff, tokenize, type RenderGutter } from 'react-diff-view';
 import 'react-diff-view/style/index.css';
@@ -92,10 +92,10 @@ export function FileDiffView({
   }, [diffText]);
 
   // 大 diff 行数截断；换 diffText 后重置回默认预算
-  const [rowLimit, setRowLimit] = useState(MAX_RENDER_ROWS);
-  useEffect(() => {
-    setRowLimit(MAX_RENDER_ROWS);
-  }, [diffText]);
+  const [display, setDisplay] = useState({ diffText, expanded: false });
+  const sameDiff = display.diffText === diffText;
+  if (!sameDiff) setDisplay({ diffText, expanded: false });
+  const rowLimit = sameDiff && display.expanded ? Number.POSITIVE_INFINITY : MAX_RENDER_ROWS;
 
   const sliced = useMemo(() => sliceFilesByRows(files, rowLimit), [files, rowLimit]);
 
@@ -182,7 +182,7 @@ export function FileDiffView({
         <button
           type="button"
           className="git-btn ghost tiny git-diff-expand"
-          onClick={() => setRowLimit(Number.POSITIVE_INFINITY)}
+          onClick={() => setDisplay({ diffText, expanded: true })}
         >
           {t('展开剩余 {{n}} 行', { n: sliced.hiddenRows })}
         </button>

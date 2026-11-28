@@ -191,7 +191,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
 
   return (
     <div
-      ref={camera.vpRef}
+      ref={camera.attachViewport}
       className={`fc-viewport${keyboard.spaceDown ? ' is-space' : ''}${
         pointer.dragRef.current?.mode === 'pan' ? ' is-panning' : ''
       }${pointer.linkDrag ? ' is-linking' : ''}${arrange.arranging ? ' is-arranging' : ''}`}

@@ -146,3 +146,26 @@ describe('Claude 工作台聊天配置', () => {
   });
 
 });
+
+it('discards a late Claude configuration read after the source changes', async () => {
+  let finish!: (value: ClaudeGuiStatus) => void;
+  const api = currentApiMock();
+  api.override('agentSession.claudeStatus', vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue({ ...STATUS, configDir: '/new-config' }));
+  const view = render(<ClaudeAccountSettings isolated={false} busy={false} onChange={async () => {}}/>);
+  await waitFor(() => expect(finish).toBeDefined());
+  view.rerender(<ClaudeAccountSettings isolated busy={false} onChange={async () => {}}/>);
+  await waitFor(() => expect((screen.getByLabelText('配置目录') as HTMLInputElement).value).toBe('/new-config'));
+  await act(async () => finish({ ...STATUS, configDir: '/old-config' }));
+  expect((screen.getByLabelText('配置目录') as HTMLInputElement).value).toBe('/new-config');
+});
+
+it('does not display the previous source when the new source read fails', async () => {
+  const api = currentApiMock();
+  api.override('agentSession.claudeStatus', vi.fn().mockResolvedValueOnce(STATUS).mockRejectedValueOnce(new Error('read failed')));
+  const view = render(<ClaudeAccountSettings isolated={false} busy={false} onChange={async () => {}}/>);
+  await screen.findByLabelText('配置目录');
+  view.rerender(<ClaudeAccountSettings isolated busy={false} onChange={async () => {}}/>);
+  await waitFor(() => expect(screen.queryByLabelText('配置目录')).toBeNull());
+});

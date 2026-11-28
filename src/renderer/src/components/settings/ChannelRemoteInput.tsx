@@ -1,5 +1,8 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { usePollingQuery } from '../../hooks/usePollingQuery';
+import { useDeadline } from '../../hooks/useDeadline';
 import { ErrorTip } from '../ErrorTip';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LogicalChannel, LogicalChannelDiagnostics, LogicalChannelRemoteStatus, LogicalChannelSourceGrant, LogicalChannelStage } from '../../../../shared/messagingChannels';
 import { CustomSelect } from '../CustomSelect';
@@ -25,30 +28,14 @@ function RemoteSourceBinding({ channelId, grant, active, refresh }: {
   const [revision, setRevision] = useState(0);
   const pair = { channelId, sourceId: grant.sourceId };
   const enabled = grant.remoteTarget !== null;
-  const expiresAt = status?.binding?.expiresAt;
-  useEffect(() => { setStatus(grant.remote); }, [grant.remote]);
-  useEffect(() => {
-    if (!active || !enabled || busy) return;
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const poll = async (): Promise<void> => {
-      try {
-        const next = await request<LogicalChannelRemoteStatus>('remote.status', { channelId, sourceId: grant.sourceId });
-        if (disposed) return;
-        setStatus(next);
-        if (next.binding) timer = setTimeout(() => void poll(), Math.min(1500, Math.max(100, next.binding.expiresAt - Date.now())));
-      } catch (error) { if (!disposed && !isChannelCancellation(error)) setError(error instanceof Error ? error.message : String(error)); }
-    };
-    void poll();
-    return () => { disposed = true; clearTimeout(timer); };
-  }, [active, enabled, busy, request, channelId, grant.sourceId, revision]);
-  useEffect(() => {
-    if (!active || !expiresAt) return;
-    const timer = setTimeout(() => {
-      setStatus(current => current?.binding?.expiresAt === expiresAt ? { ...current, binding: null } : current);
-    }, Math.max(0, expiresAt - Date.now()));
-    return () => clearTimeout(timer);
-  }, [active, expiresAt]);
+  const poll = usePollingQuery(active && enabled && !busy ? [channelId, grant.sourceId, revision] : null,
+    () => request<LogicalChannelRemoteStatus>('remote.status', { channelId, sourceId: grant.sourceId }),
+    next => next.binding ? Math.min(1500, Math.max(100, next.binding.expiresAt - Date.now())) : null);
+  const [seenGrant, setSeenGrant] = useState(grant.remote);
+  const [seenPoll, setSeenPoll] = useState(poll.data);
+  if (seenGrant !== grant.remote) { setSeenGrant(grant.remote); setStatus(grant.remote); }
+  if (seenPoll !== poll.data && poll.data) { setSeenPoll(poll.data); setStatus(poll.data); }
+  const expired = useDeadline(active ? status?.binding?.expiresAt : undefined);
   const run = async (action: () => Promise<void>): Promise<void> => {
     if (!active || pending.current) return;
     pending.current = true; setBusy(true); setError(''); setNotice('');
@@ -56,7 +43,7 @@ function RemoteSourceBinding({ channelId, grant, active, refresh }: {
     catch (error) { if (!isChannelCancellation(error)) setError(error instanceof Error ? error.message : String(error)); }
     finally { pending.current = false; setBusy(false); setRevision(value => value + 1); }
   };
-  const binding = status?.binding && status.binding.expiresAt > Date.now() ? status.binding : null;
+  const binding = !expired && status?.binding && status.binding.expiresAt > Date.now() ? status.binding : null;
   const loadDiagnostics = async (): Promise<void> => {
     setError('');
     try { setDiagnostics(await request<LogicalChannelDiagnostics>('diagnostics', { channelId })); }
@@ -110,7 +97,7 @@ function RemoteSourceBinding({ channelId, grant, active, refresh }: {
         <button type="button" className="btn" onClick={() => void loadDiagnostics()}>{t('刷新状态')}</button>
       </div>
     </AnimatedDetails>
-    {error && <ErrorTip message={t('Channel 操作失败：{{message}}', { message: error })} />}
+    {(error || (poll.error && !isChannelCancellation(poll.error) ? String(poll.error instanceof Error ? poll.error.message : poll.error) : '')) && <ErrorTip message={t('Channel 操作失败：{{message}}', { message: error || String(poll.error instanceof Error ? poll.error.message : poll.error) })} />}
     <p className="logical-channel-notice" role="status" aria-live="polite">{notice}</p>
   </div>;
 }
@@ -128,17 +115,15 @@ export function ChannelRemoteInput({ active = true, onOpenChannels }: {
   const refresh = useCallback(async (): Promise<void> => {
     setChannels(await request<LogicalChannel[]>('list')); setLoading(false);
   }, [request]);
-  useEffect(() => {
-    if (!active) return;
-    let disposed = false;
-    void refresh().catch(error => { if (!disposed && !isChannelCancellation(error)) { setError(error instanceof Error ? error.message : String(error)); setLoading(false); } });
-    return () => { disposed = true; };
-  }, [active, refresh]);
+  const initial = useAsyncQuery(active ? [] : null, () => request<LogicalChannel[]>('list'));
+  const [seenInitial, setSeenInitial] = useState(initial.data);
+  if (initial.data && initial.data !== seenInitial) { setSeenInitial(initial.data); setChannels(initial.data); setLoading(false); }
+  const initialError = loading && initial.error && !isChannelCancellation(initial.error) ? String(initial.error instanceof Error ? initial.error.message : initial.error) : '';
   const selected = channels.find(channel => channel.id === channelId) ?? channels[0];
   const grant = selected?.sources.find(source => source.sourceId === sourceId) ?? selected?.sources[0];
   return <SettingsSection title={t('远程输入')} item="remote-messaging" desc={t('全局遥控工作台。先验证操作人，再在消息软件中选择工作区和会话。')}
     side={onOpenChannels && <button type="button" className="btn" onClick={onOpenChannels}>{t('管理 Channels')}</button>}>
-    {loading ? <p role="status" className="s-sec-desc">{t('正在读取 Channels…')}</p> : !channels.length ? <p className="s-sec-desc">{t('请先在 Channels 中创建 Channel 并添加消息源。')}</p> : <div className="logical-channel-form">
+    {loading && !initialError ? <p role="status" className="s-sec-desc">{t('正在读取 Channels…')}</p> : !channels.length ? <p className="s-sec-desc">{t('请先在 Channels 中创建 Channel 并添加消息源。')}</p> : <div className="logical-channel-form">
       <label className="logical-channel-field"><span>{t('使用 Channel')}</span><CustomSelect value={selected?.id ?? ''} ariaLabel={t('使用 Channel')} menuEnabled={active}
         options={channels.map(channel => ({ value: channel.id, label: channel.name }))} onChange={id => { setChannelId(id); setSourceId(''); }} /></label>
       {selected?.sources.length ? <label className="logical-channel-field"><span>{t('允许接收指令的对话')}</span><CustomSelect value={grant?.sourceId ?? ''} ariaLabel={t('允许接收指令的对话')} menuEnabled={active}
@@ -146,7 +131,7 @@ export function ChannelRemoteInput({ active = true, onOpenChannels }: {
         : <p className="s-sec-desc">{t('此 Channel 尚未添加消息源。')}</p>}
       {selected && grant && <RemoteSourceBinding key={`${selected.id}:${grant.sourceId}`} channelId={selected.id} grant={grant} active={active} refresh={refresh} />}
     </div>}
-    {error && <><ErrorTip message={t('Channel 操作失败：{{message}}', { message: error })} /><button type="button" className="btn tiny" onClick={() => {
+    {(error || initialError) && <><ErrorTip message={t('Channel 操作失败：{{message}}', { message: error || initialError })} /><button type="button" className="btn tiny" onClick={() => {
       setError(''); void refresh().catch(error => { if (!isChannelCancellation(error)) setError(String(error.message ?? error)); });
     }}>{t('重试')}</button></>}
   </SettingsSection>;

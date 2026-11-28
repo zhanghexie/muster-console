@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useCallback, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { MOTION, usePresence } from './motion';
@@ -101,9 +102,7 @@ export function ContextMenu({
   });
 
   // 方向键循环导航（跳过 disabled），Enter/Space 触发，Home/End 跳首尾
-  useEffect(() => {
-    if (leaving) return;
-    const onKey = (ev: KeyboardEvent): void => {
+  useDomEvent((leaving) ? null : window, 'keydown', (ev: KeyboardEvent): void => {
       if (ev.defaultPrevented || ev.key === 'Escape' || ev.isComposing || ev.keyCode === 229) return;
       // 焦点已在子菜单内：主菜单键盘导航让位（Enter/方向键由子菜单按钮自身处理）
       if (flyoutRef.current?.contains(document.activeElement)) {
@@ -150,14 +149,9 @@ export function ContextMenu({
       } else if (ev.key === 'ArrowLeft') {
         setFlyoutIdx(null);
       }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [items, activeIdx, onSelect, onClose, closeFlyout, openFlyoutWithFocus, leaving]);
+    });
 
-  useEffect(() => {
-    if (leaving) return;
-    const onDown = (ev: PointerEvent): void => {
+  useDomEvent((leaving) ? null : window, 'pointerdown', (ev: PointerEvent): void => {
       if (isOverlayPageSwitch(anchor, ev.target)) return;
       const node = ev.target as Node;
       if (ref.current?.contains(node)) return;
@@ -170,12 +164,7 @@ export function ContextMenu({
         : [];
       if (excludes.some((r) => r.current?.contains(node))) return;
       onClose();
-    };
-    window.addEventListener('pointerdown', onDown);
-    return () => window.removeEventListener('pointerdown', onDown);
-    // excludeCloseRef 是 useRef 产物，事件里读 .current
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [onClose, anchor, leaving]);
+    });
 
   useLayoutEffect(() => {
     const el = ref.current;

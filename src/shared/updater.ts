@@ -5,13 +5,13 @@
  */
 
 export type UpdaterState =
-  /** 非 Windows 安装版（mac/linux/dev）不启用自动更新 */
+  /** 当前运行方式没有适用的安装包更新器 */
   | 'unsupported'
   | 'idle'
   | 'checking'
   /** update-available 后自动进入；progress 持续刷新 */
   | 'downloading'
-  /** 安装包已就绪：可 quitAndInstall，或点重启用；不操作则退出应用时静默安装 */
+  /** 安装包已就绪，可发起升级 */
   | 'downloaded'
   | 'error';
 
@@ -31,6 +31,10 @@ export interface UpdaterStatus {
   /** 发布说明（GitHub Release body / latest.yml releaseNotes） */
   releaseNotes?: string | null;
   progress?: UpdaterProgress;
+  /** 退出时自动安装已下载更新。 */
+  installOnQuit?: boolean;
+  /** 安装时可能需要通过系统授权。 */
+  requiresAdminApproval?: boolean;
   /** error 态的人类可读信息；downloaded 态若安装触发失败也会带上 */
   errorMessage?: string;
   /** 已下载安装包的本地路径（downloaded 态携带；「手动安装」兜底用） */

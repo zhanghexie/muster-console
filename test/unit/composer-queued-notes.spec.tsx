@@ -134,3 +134,21 @@ describe('批注与队列：真实 host + composer', () => {
     expect(host.prepareManualDraft?.('批注10').text).toContain('用户批注：说明10');
   });
 });
+
+it('keeps persisted notes isolated when the same host switches sessions', async () => {
+  const keyA = 'muster.cli-notes.v1:notes-a', keyB = 'muster.cli-notes.v1:notes-b';
+  const note = (id: string) => ({ id, seq: 1, quote: id, note: `note-${id}`, messageId: '' });
+  localStorage.setItem(keyA, JSON.stringify([note('a')]));
+  localStorage.setItem(keyB, JSON.stringify([note('b')]));
+  function Notes({ sessionId }: { sessionId: string }) {
+    const ref = useRef<HTMLDivElement>(null);
+    host = useSessionNotes({ sessionId, persistDraftNotes: true, viewRef: ref, getMessageRole: () => 'assistant', flashTip: () => {}, requestOpenWorkspaceFile: openFile });
+    return <div ref={ref}/>;
+  }
+  const view = render(<Notes sessionId="notes-a"/>);
+  expect(host.notes.map(item => item.note)).toEqual(['note-a']);
+  view.rerender(<Notes sessionId="notes-b"/>);
+  expect(host.notes.map(item => item.note)).toEqual(['note-b']);
+  await waitFor(() => expect(JSON.parse(localStorage.getItem(keyB)!)).toEqual([note('b')]));
+  expect(JSON.parse(localStorage.getItem(keyA)!)).toEqual([note('a')]);
+});

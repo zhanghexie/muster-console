@@ -1,4 +1,4 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { GitFileChange } from '../../../shared/types';
 import type { TreeNavRow } from '../../../shared/listTreeKeyboardNav';
@@ -504,15 +504,14 @@ export function GitChangeTree({
 
   /** 空 = 全开（对齐原 DirRow useState(true)） */
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
-  const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState<string | null>(() => activeZone ? selectedFile ?? null : null);
 
-  useEffect(() => {
-    if (!activeZone) {
-      setFocusedId(null);
-    } else if (selectedFile != null) {
-      setFocusedId(selectedFile);
-    }
-  }, [selectedFile, activeZone]);
+  const [focusInputs, setFocusInputs] = useState({ selectedFile, activeZone });
+  if (focusInputs.selectedFile !== selectedFile || focusInputs.activeZone !== activeZone) {
+    setFocusInputs({ selectedFile, activeZone });
+    if (!activeZone) setFocusedId(null);
+    else if (selectedFile != null) setFocusedId(selectedFile);
+  }
 
   const nodeById = useMemo(() => indexNodes(roots), [roots]);
 

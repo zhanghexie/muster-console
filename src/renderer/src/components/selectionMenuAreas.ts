@@ -3,7 +3,8 @@ import type { SelectionAreaContext } from './selectionMenuController';
 import { openSelectionBang } from './selectionMenuController';
 import { startTextToolRun } from './textToolRunner';
 import type { TextToolFunction } from '../../../shared/types';
-import { detectFirstUrl } from '../../../shared/terminalSelectionText';
+import { t } from '../../../shared/i18n';
+import { detectFirstUrl, tokenizeForBangLimited } from '../../../shared/terminalSelectionText';
 import { requestChatNote } from '../agentChat/noteBridge';
 import { openFileNoteEntry } from './fileNoteEntry';
 import {
@@ -90,7 +91,9 @@ function contentItems({ text, cwd, context, services, textTools }: SelectionItem
       label: '爆炸',
       primary: true,
       run: (ctx) => {
-        openSelectionBang({ text, cwd, originTop: ctx.barRect?.top, context });
+        const { tokens, truncated, total } = tokenizeForBangLimited(text);
+        openSelectionBang({ text, tokens, cwd, originTop: ctx.barRect?.top, context });
+        if (truncated) services.tip(t('选区较大（{{total}} 词），已显示前 {{n}} 个', { total, n: tokens.length }));
       }
     }
   ];

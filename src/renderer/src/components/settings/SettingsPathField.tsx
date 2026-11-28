@@ -1,5 +1,7 @@
 import { ErrorTip } from '../ErrorTip';
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
+import { useScopedState } from '../../hooks/useScopedState';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
 import { useTranslation } from 'react-i18next';
 import { IconFolderOpen } from '../icons';
 import { FieldRow } from './shared';
@@ -13,18 +15,17 @@ type SettingsPathControlProps = { label: string; path: string; onChange?: (path:
 /** Reuse the same selectable path and open action in lists that already have a visible label. */
 export function SettingsPathControl({ label, path, onChange, action, placeholder, required, disabled = false, hideReveal = false, wrap = false }: SettingsPathControlProps): React.JSX.Element {
   const { t } = useTranslation();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const generation = useRef(0);
-  useEffect(() => { ++generation.current; setBusy(false); setError(''); return () => { ++generation.current; }; }, [path]);
+  const [busy, setBusy] = useScopedState([path], false);
+  const [error, setError] = useScopedState([path], '');
+  const generation = useRequestOwner(path);
   const reveal = async (): Promise<void> => {
-    const request = ++generation.current;
+    const request = generation.begin();
     setBusy(true); setError('');
     try {
       const result = await window.api.shell.revealPath(path);
       if (!result?.ok) throw new Error(result?.error || t('无法打开路径，请检查文件或目录是否存在。'));
-    } catch (cause) { if (request === generation.current) setError((cause as Error).message || String(cause)); }
-    finally { if (request === generation.current) setBusy(false); }
+    } catch (cause) { if (generation.isCurrent(request)) setError((cause as Error).message || String(cause)); }
+    finally { if (generation.isCurrent(request)) setBusy(false); }
   };
   const browsable = canRevealSettingsPath(path);
   return <>

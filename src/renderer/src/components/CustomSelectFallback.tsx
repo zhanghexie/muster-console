@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useScopedState } from '../hooks/useScopedState';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { IconChevronDown, IconInfo } from './icons';
@@ -27,6 +29,7 @@ export function CustomSelectFallback({
   ariaDescribedBy,
   placeholder,
   triggerLabel,
+  triggerIcon,
   className,
   menuClassName,
   detailsAsTooltip,
@@ -37,15 +40,19 @@ export function CustomSelectFallback({
   const listboxId = `${optionIdPrefix}-listbox`;
   const [menuRequested, setOpen] = useState(false);
   const open = menuEnabled && menuRequested;
-  useEffect(() => { if (open && !disabled) onOpen?.(); }, [open, disabled, onOpen]);
-  const [activeIdx, setActiveIdx] = useState(0);
+  const selectedIndex = options.findIndex(option => option.value === value);
+  const selected = options[selectedIndex] ?? null;
+  const initialActiveIndex = Math.max(selectedIndex, 0);
+  const [activeIdx, setActiveIdx] = useScopedState(
+    [value, ...options.map(option => option.value)],
+    initialActiveIndex
+  );
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [menuPos, setMenuPos] = useState<{ left: number; top?: number; bottom?: number; maxHeight?: number; minWidth: number } | null>(
     null
   );
 
-  const selected = options.find((o) => o.value === value) ?? null;
   const menuPresence = usePresence(open, MOTION.menuMs);
   useLayoutEffect(() => { if (!menuEnabled) setOpen(false); }, [menuEnabled]);
 
@@ -67,10 +74,7 @@ export function CustomSelectFallback({
   }, [options.length, detailsAsTooltip, placement]);
 
   useLayoutEffect(() => {
-    if (!open) return;
-    place();
-    const idx = options.findIndex((o) => o.value === value);
-    setActiveIdx(idx >= 0 ? idx : 0);
+    if (open) place();
   }, [open, place, options, value]);
   // Reposition once the real menu exists; path options can wrap over many lines.
   useLayoutEffect(() => {
@@ -92,28 +96,16 @@ export function CustomSelectFallback({
     triggerRef.current?.focus({ preventScroll: true });
   });
 
-  useEffect(() => {
-    if (!open) return;
-    const onDocDown = (e: MouseEvent): void => {
-      const target = e.target as Node | null;
-      if (target && menuRef.current?.contains(target)) return;
-      if (target && triggerRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onWinResize = (): void => place();
-    const onScroll = (event: Event): void => {
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      place();
-    };
-    document.addEventListener('mousedown', onDocDown);
-    document.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onWinResize);
-    return () => {
-      document.removeEventListener('mousedown', onDocDown);
-      document.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onWinResize);
-    };
-  }, [open, place]);
+  useDomEvent(open ? document : null, 'mousedown', (e: MouseEvent) => {
+    const target = e.target as Node | null;
+    if (target && (menuRef.current?.contains(target) || triggerRef.current?.contains(target))) return;
+    setOpen(false);
+  });
+  useDomEvent(open ? document : null, 'scroll', (event: Event) => {
+    if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+    place();
+  }, true);
+  useDomEvent(open ? window : null, 'resize', place);
 
   const pick = (idx: number): void => {
     const opt = options[idx];
@@ -123,11 +115,17 @@ export function CustomSelectFallback({
     triggerRef.current?.focus({ preventScroll: true });
   };
 
+  const openMenu = (): void => {
+    setActiveIdx(initialActiveIndex);
+    onOpen?.();
+    setOpen(true);
+  };
+
   const onTriggerKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>): void => {
     if (disabled || !menuEnabled) return;
     if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
       e.preventDefault();
-      setOpen(true);
+      if (!open) openMenu();
     }
   };
 
@@ -179,13 +177,17 @@ export function CustomSelectFallback({
         aria-expanded={open}
         aria-controls={open && menuPresence.mounted && menuPos ? listboxId : undefined}
         aria-label={ariaLabel}
+        title={triggerIcon ? ariaLabel : undefined}
         aria-invalid={ariaInvalid || undefined}
         aria-describedby={ariaDescribedBy}
         onClick={() => {
-          if (!disabled && menuEnabled) setOpen((v) => !v);
+          if (disabled || !menuEnabled) return;
+          if (open) setOpen(false);
+          else openMenu();
         }}
         onKeyDown={onTriggerKeyDown}
       >
+        {triggerIcon ? <span className="c-select-trigger-icon" aria-hidden="true">{triggerIcon}</span> : null}
         {selected?.icon ? <span className="c-select-option-icon" aria-hidden="true">{selected.icon}</span> : null}
         <span className={`c-select-value${selected || triggerLabel ? '' : ' is-placeholder'}`}>
           {triggerLabel ?? selected?.label ?? placeholder ?? t('请选择')}

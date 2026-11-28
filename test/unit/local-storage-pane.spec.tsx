@@ -574,3 +574,14 @@ it('explains that browser downloads without a verified receipt cannot be cleaned
   expect(screen.getByRole('button', { name: /old-file.txt/ }).textContent).toContain('下载来源或完成记录未知，不可清理。');
   expect((screen.getByRole('checkbox', { name: '选择 old-file.txt' }) as HTMLInputElement).disabled).toBe(true);
 });
+
+it('ignores a scan result after the settings pane unmounts', async () => {
+  const api = currentApiMock();
+  let finish!: (value: LocalStorageSnapshot) => void;
+  api.override('localStorage.scan', () => new Promise(resolve => { finish = resolve; }));
+  const view = render(<div className="settings-page"><SettingsContent><LocalStoragePane /></SettingsContent></div>);
+  await userEvent.click(screen.getByRole('button', { name: '开始扫描' }));
+  view.unmount();
+  await act(async () => finish(structuredClone(snapshot)));
+  expect(screen.queryByRole('navigation', { name: '存储类别' })).toBeNull();
+});

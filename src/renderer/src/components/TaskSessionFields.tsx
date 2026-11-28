@@ -1,8 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { GuiWorkerMode, LlmProviderConfig } from '../../../shared/types';
 import { guiPermissionOptions } from '../../../shared/guiPermissionOptions';
-import { resolveModelParameters, type ModelParameterContext, type ModelParameterValues, type ModelParameterProfile } from '../../../shared/modelParameters';
+import { resolveModelParameters, type ModelParameterValues } from '../../../shared/modelParameters';
 import { CustomSelect } from './CustomSelect';
 import { parseModelKey } from '../modelKey';
 import type { TaskSourceTarget } from './TaskSourceField';
@@ -50,107 +53,69 @@ export function TaskSessionFields({
   const { t } = useTranslation();
   const [piModes, setPiModes] = useState<Array<{ id: string; name: string }> | null>(null);
   const [providers, setProviders] = useState<LlmProviderConfig[]>([]);
-  const [catalog, setCatalog] = useState<Array<{ id: string; name: string }>>([]);
-  const [loadedCatalogKey, setLoadedCatalogKey] = useState('');
-  const [catalogBusy, setCatalogBusy] = useState(false);
-  const [catalogError, setCatalogError] = useState('');
-  const [catalogRevision, setCatalogRevision] = useState(0);
+  const [catalogRequestState, setCatalogRequestState] = useState({ revision: 0, refresh: false });
   const modelSelections = useHarnessModelSelections();
   const catalogRequest = useRef<{ id: string; sequence: number; cancellable: boolean } | null>(null);
   const catalogSequence = useRef(0);
   const pendingStartup = useRef(false);
   const sourceKey = JSON.stringify(source ?? null);
   const catalogKey = JSON.stringify([runtime, runtime === 'acp' ? piMode : '', sourceKey]);
-  const catalogKeyRef = useRef(catalogKey);
-  catalogKeyRef.current = catalogKey;
   const hasCatalog = runtime === 'codex-gui' || runtime === 'acp' || TASK_LOCAL_CATALOGS.has(runtime);
 
-  useEffect(() => {
-    let cancelled = false;
-    if (runtime === 'pi') {
-      void window.api.agentSession
-        .listPiModes()
-        .then((r) => {
-          if (!cancelled) setPiModes((r ?? []).filter((p) => !p.broken));
-        })
-        .catch(() => {});
-      void window.api.config
-        .get()
-        .then((cfg) => {
-          if (!cancelled) {
-            setProviders((cfg.llm?.providers ?? []).filter((p) => p.enabled !== false && p.models?.length));
-          }
-        })
-        .catch(() => {});
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [runtime]);
+  const piModesQuery = useAsyncQuery(runtime === 'pi' ? [] : null, async () => ({ items: await window.api.agentSession.listPiModes() }));
+  const providersQuery = useAsyncQuery(runtime === 'pi' ? [] : null, () => window.api.config.get());
+  const [seenModes, setSeenModes] = useState(piModesQuery.data);
+  if (runtime === 'pi' && !piModesQuery.loading && piModesQuery.data && piModesQuery.data !== seenModes) {
+    setSeenModes(piModesQuery.data); setPiModes((piModesQuery.data.items ?? []).filter(item => !item.broken));
+  }
+  const [seenProviders, setSeenProviders] = useState(providersQuery.data);
+  if (runtime === 'pi' && !providersQuery.loading && providersQuery.data && providersQuery.data !== seenProviders) {
+    setSeenProviders(providersQuery.data);
+    setProviders((providersQuery.data.llm?.providers ?? []).filter(provider => provider.enabled !== false && provider.models?.length));
+  }
 
-  /** Ordinary reads reuse the saved snapshot; only a button click refreshes it. */
-  const loadCatalog = async (refresh: boolean): Promise<void> => {
-    if (!hasCatalog || !source || (runtime === 'acp' && !piMode) || catalogRequest.current) return;
+  const catalogQuery = useAsyncQuery(hasCatalog && source && (runtime !== 'acp' || piMode) ? [catalogKey, catalogRequestState.revision] : null, async signal => {
     const sequence = ++catalogSequence.current;
-    const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${sequence.toString(36)}-${Math.random().toString(36).slice(2)}`;
+    const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${sequence.toString(36)}`;
     const request = { id, sequence, cancellable: runtime !== 'codex-gui' };
     catalogRequest.current = request;
-    setCatalogBusy(true); setCatalogError('');
+    const cancel = (): void => {
+      if (catalogRequest.current === request) catalogRequest.current = null;
+      pendingStartup.current = false;
+      if (request.cancellable) void window.api.agentSession.cancelHarnessModels(id).catch(error => console.warn('模型目录取消失败', error));
+    };
+    signal.addEventListener('abort', cancel, { once: true });
     try {
       const selectedModel = parseModelKey(modelKey);
       const selectedModelId = selectedModel?.providerId === runtime ? selectedModel.modelId : undefined;
-      const result = runtime === 'codex-gui'
-          ? await window.api.agentSession.listCodexModels(source, refresh)
-          : runtime === 'acp'
-            ? await window.api.agentSession.listAcpModels({ source, agentId: piMode, requestId: id, modelId: selectedModelId, refresh })
-            : await window.api.agentSession.listLocalHarnessModels({ source, runtimeId: runtime as TaskCatalogRuntime, requestId: id, refresh });
-      if (catalogRequest.current !== request || catalogKeyRef.current !== catalogKey) {
-        if (!result.ok && 'cleanupFailed' in result && result.cleanupFailed)
-          notifyComposerError(t('模型探测进程回收失败：{{message}}', { message: localizeGuiHostError(result.error) }));
-        return;
-      }
-      if (!result.ok) { setCatalogError(result.error); return; }
-      setCatalog(result.items.map(item => ({ id: item.id, name: 'displayName' in item ? item.displayName : item.name })));
-      setLoadedCatalogKey(catalogKey);
-      if ('warning' in result && result.warning) setCatalogError(result.warning);
-      setCatalogRevision(value => value + 1);
-    } catch (error) {
-      if (catalogRequest.current === request && catalogKeyRef.current === catalogKey) setCatalogError((error as Error).message || String(error));
+      const result = runtime === 'codex-gui' ? await window.api.agentSession.listCodexModels(source!, catalogRequestState.refresh)
+        : runtime === 'acp' ? await window.api.agentSession.listAcpModels({ source: source!, agentId: piMode, requestId: id, modelId: selectedModelId, refresh: catalogRequestState.refresh })
+        : await window.api.agentSession.listLocalHarnessModels({ source: source!, runtimeId: runtime as TaskCatalogRuntime, requestId: id, refresh: catalogRequestState.refresh });
+      if (signal.aborted && !result.ok && 'cleanupFailed' in result && result.cleanupFailed)
+        notifyComposerError(t('模型探测进程回收失败：{{message}}', { message: localizeGuiHostError(result.error) }));
+      if (!result.ok) throw new Error(result.error);
+      return { key: catalogKey, items: result.items.map(item => ({ id: item.id, name: 'displayName' in item ? item.displayName : item.name })), warning: 'warning' in result ? result.warning : undefined };
     } finally {
-      if (catalogRequest.current === request) {
-        catalogRequest.current = null;
-        if (catalogKeyRef.current === catalogKey) {
-          setCatalogBusy(false);
-          if (pendingStartup.current) { pendingStartup.current = false; void loadCatalog(false); }
-        }
-      }
+      signal.removeEventListener('abort', cancel);
+      if (catalogRequest.current === request) catalogRequest.current = null;
+      if (!signal.aborted && pendingStartup.current) { pendingStartup.current = false; setCatalogRequestState(value => ({ revision: value.revision + 1, refresh: false })); }
     }
+  });
+  const catalog = catalogQuery.data?.key === catalogKey ? catalogQuery.data.items : [];
+  const loadedCatalogKey = catalogQuery.data?.key === catalogKey ? catalogKey : '';
+  const catalogBusy = catalogQuery.loading;
+  const catalogRevision = catalogRequestState.revision * 2 + (catalogQuery.data?.key === catalogKey && !catalogBusy ? 1 : 0);
+  const catalogError = !catalogBusy && catalogQuery.error ? String(catalogQuery.error instanceof Error ? catalogQuery.error.message : catalogQuery.error) : catalogQuery.data?.key === catalogKey ? catalogQuery.data.warning ?? '' : '';
+  const loadCatalog = (refresh: boolean): void => {
+    if (!catalogRequest.current) setCatalogRequestState(value => ({ revision: value.revision + 1, refresh }));
   };
-
-  useEffect(() => {
-    setCatalog([]); setLoadedCatalogKey(''); setCatalogBusy(false); setCatalogError('');
-    if (hasCatalog && source && (runtime !== 'acp' || piMode)) void loadCatalog(false);
-    return () => {
-      const request = catalogRequest.current;
-      catalogRequest.current = null;
-      pendingStartup.current = false;
-      if (request?.cancellable) void window.api.agentSession.cancelHarnessModels(request.id)
-        .catch(error => console.warn('模型目录取消失败', error));
-    };
-  }, [catalogKey]);
-
-  useEffect(() => {
-    if (!hasCatalog || !source) return;
-    let live = true;
-    const off = window.api.on('agentSession:modelCatalogUpdated', event => {
-      if (!live || event.error || event.runtimeId !== runtime || (runtime === 'acp' && event.agentId !== piMode) ||
-          (event.workspaceId !== source.workspaceId || event.rootId !== source.rootId)) return;
-      if (event.requestId && event.requestId === catalogRequest.current?.id) return;
-      if (catalogRequest.current) pendingStartup.current = true;
-      else void loadCatalog(false);
-    });
-    return () => { live = false; off(); };
-  }, [catalogKey]);
+  useIpcEvent('agentSession:modelCatalogUpdated', !hasCatalog || !source ? null : event => {
+    if (event.error || event.runtimeId !== runtime || (runtime === 'acp' && event.agentId !== piMode) ||
+        event.workspaceId !== source.workspaceId || event.rootId !== source.rootId) return;
+    if (event.requestId && event.requestId === catalogRequest.current?.id) return;
+    if (catalogRequest.current) pendingStartup.current = true;
+    else loadCatalog(false);
+  });
 
   const providerModelOptions = providers.flatMap((p) =>
     (p.models ?? []).map((m) => ({
@@ -266,47 +231,40 @@ export function TaskSessionFields({
 }
 
 /** Resolve exactly the selected runtime/model, including any user-visible parameter aliases. */
-export function useTaskModelParameterState({ runtime, modelKey, piMode, cwd, source, values, onChange, legacyThinking, enabled = true, catalogRevision = 0, preserveOverrides = false }: {
+export function useTaskModelParameterState({ runtime, modelKey, piMode, cwd, source, values, legacyThinking, enabled = true, catalogRevision = 0, preserveOverrides = false }: {
   runtime: string; modelKey: string; piMode?: string; values?: ModelParameterValues;
-  onChange: (values: ModelParameterValues) => void; legacyThinking?: string; cwd?: string; source?: TaskSourceTarget; enabled?: boolean; catalogRevision?: number; preserveOverrides?: boolean;
+  legacyThinking?: string; cwd?: string; source?: TaskSourceTarget; enabled?: boolean; catalogRevision?: number; preserveOverrides?: boolean;
 }) {
   const { t } = useTranslation();
-  const [context, setContext] = useState<ModelParameterContext | null>(null);
-  const [profiles, setProfiles] = useState<ModelParameterProfile[]>([]);
-  const [error, setError] = useState('');
-  const [resolvedKey, setResolvedKey] = useState('');
-  const [requestState, setRequestState] = useState({ key: '', loading: false });
   const [coreCatalogRevision, setCoreCatalogRevision] = useState(0);
   const sourceKey = JSON.stringify(source ?? null);
   const requestKey = JSON.stringify([runtime, modelKey, piMode ?? '', cwd ?? '', sourceKey, enabled]);
-  useEffect(() => {
-    if (!enabled || runtime !== 'pi') return;
-    return window.api.on('agentSession:coreReasoningCatalogUpdated', () => setCoreCatalogRevision(value => value + 1));
-  }, [enabled, runtime]);
-  useEffect(() => {
-    let cancelled = false;
-    setContext(null); setError('');
-    if (!enabled) { setRequestState({ key: requestKey, loading: false }); return () => { cancelled = true; }; }
-    setRequestState({ key: requestKey, loading: true });
+  const [error, setError] = useScopedState([requestKey, catalogRevision, coreCatalogRevision], '');
+  useIpcEvent('agentSession:coreReasoningCatalogUpdated', (!enabled || runtime !== 'pi') ? null : () => setCoreCatalogRevision(value => value + 1));
+  const result = useAsyncQuery(enabled ? [requestKey, catalogRevision, coreCatalogRevision] : null, async () => {
     const { providerId, modelId } = parseModelKey(modelKey) ?? {};
-    const describe = window.api.agentSession.describeModelParameters({ runtimeId: runtime, ...(providerId ? { providerId, modelId } : {}), piModeId: piMode,
-      ...(cwd ? { cwd } : {}), ...(source ? { source } : {}) });
-    void Promise.all([describe, window.api.config.get()]).then(([next, cfg]) => {
-      if (cancelled) return;
-      setContext(next); setProfiles(cfg.modelParameterProfiles ?? []); setResolvedKey(requestKey); setError(next?.warning ?? '');
-    }).catch(e => { if (!cancelled) setError((e as Error).message); })
-      .finally(() => { if (!cancelled) setRequestState({ key: requestKey, loading: false }); });
-    return () => { cancelled = true; };
-  }, [runtime, modelKey, piMode, cwd, sourceKey, enabled, catalogRevision, coreCatalogRevision]);
+    const [context, cfg] = await Promise.all([
+      window.api.agentSession.describeModelParameters({ runtimeId: runtime, ...(providerId ? { providerId, modelId } : {}), piModeId: piMode,
+        ...(cwd ? { cwd } : {}), ...(source ? { source } : {}) }),
+      window.api.config.get()
+    ]);
+    return { key: requestKey, context, profiles: cfg.modelParameterProfiles ?? [] };
+  });
+  const current = !result.loading && !result.error && result.data?.key === requestKey ? result.data : undefined;
+  const context = current?.context ?? null;
+  const profiles = current?.profiles ?? [];
   const reasoning = context?.parameters.find(d => d.semantic === 'reasoning')?.id;
-  const snapshot = enabled && resolvedKey === requestKey && context ? resolveModelParameters({ ...context, ...(values === undefined && legacyThinking && reasoning ? { legacyValues: { [reasoning]: legacyThinking } } : {}) }, profiles, values ?? {}) : null;
-  useEffect(() => {
-    if (preserveOverrides || !context || !snapshot || context.unavailable || context.runtimeId !== runtime || values === undefined) return;
-    const next = Object.fromEntries(Object.entries(values).filter(([id, value]) => snapshot?.controls.some(c => c.descriptor.id === id && c.descriptor.options.some(o => o.value === value))));
-    if (Object.keys(next).length !== Object.keys(values).length) { setError(t('已清除当前模型不支持的参数')); onChange(next); }
-  }, [context, runtime, values, onChange, snapshot, preserveOverrides]);
-  const loading = enabled && (requestState.key !== requestKey || requestState.loading);
-  return { snapshot, error, loading };
+  const snapshot = enabled && context ? resolveModelParameters({ ...context, ...(values === undefined && legacyThinking && reasoning ? { legacyValues: { [reasoning]: legacyThinking } } : {}) }, profiles, values ?? {}) : null;
+  const supported = !preserveOverrides && context && snapshot && !context.unavailable && context.runtimeId === runtime && values !== undefined
+    ? Object.fromEntries(Object.entries(values).filter(([id, value]) =>
+        snapshot.controls.some(control => control.descriptor.id === id && control.descriptor.options.some(option => option.value === value))))
+    : undefined;
+  const normalizedValues = supported && values && Object.keys(supported).length !== Object.keys(values).length ? supported : undefined;
+  const clearedMessage = t('已清除当前模型不支持的参数');
+  if (normalizedValues && error !== clearedMessage) setError(clearedMessage);
+  const loading = enabled && result.loading;
+  const readError = !loading && result.error ? String(result.error instanceof Error ? result.error.message : result.error) : context?.warning ?? '';
+  return { snapshot, error: error || readError, loading, normalizedValues };
 }
 
 /** Creation and scheduled tasks use the same runtime-neutral controls as live sessions. */
@@ -318,13 +276,22 @@ export function TaskModelParameterFields({ runtime, modelKey, piMode, cwd, sourc
   const needsSource = runtime === 'claude' || runtime === 'acp' || runtime === 'codex-gui';
   const model = parseModelKey(modelKey);
   const validModelIdentity = !modelKey || !!model?.modelId && (runtime === 'pi' || model.providerId === runtime);
-  const { snapshot, error } = useTaskModelParameterState({ runtime, modelKey, piMode, cwd, source, values, onChange, legacyThinking, catalogRevision,
+  const { snapshot, error, normalizedValues } = useTaskModelParameterState({ runtime, modelKey, piMode, cwd, source, values, legacyThinking, catalogRevision,
     enabled: validModelIdentity && (!needsSource || !!source) && (runtime !== 'acp' || !!piMode) });
+  const normalizationKey = normalizedValues ? JSON.stringify([runtime, modelKey, values, normalizedValues]) : '';
+  const deliveredNormalization = useRef('');
+  const bindNormalization = useCallback((node: HTMLParagraphElement | null) => {
+    if (!node) return;
+    if (!normalizedValues) { deliveredNormalization.current = ''; return; }
+    if (deliveredNormalization.current === normalizationKey) return;
+    deliveredNormalization.current = normalizationKey;
+    onChange(normalizedValues);
+  }, [normalizationKey, onChange]);
   return <>{snapshot?.controls.map(control => <div key={control.descriptor.id} className="new-task-field">
     <label>{control.descriptor.label}</label>
     <CustomSelect ariaLabel={control.descriptor.label} menuClassName="task-options-menu" disabled={disabled} value={control.override ?? ''}
       onChange={value => { const next = { ...(values ?? {}) }; if (value) next[control.descriptor.id] = value; else delete next[control.descriptor.id]; onChange(next); }}
       options={[...(control.descriptor.supportsDefault ? [{ value: '', label: t('跟随默认') }] : []), ...control.descriptor.options.map(o => ({ value: o.value, label: o.label }))]} />
-  </div>)}{error && <p className="hint" role="status">{error}</p>}</>;
+  </div>)}{error && <p ref={bindNormalization} className="hint" role="status">{error}</p>}</>;
 }
 

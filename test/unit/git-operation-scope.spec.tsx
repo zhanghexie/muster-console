@@ -52,7 +52,7 @@ it('从分支旁的 Worktree 选择器进入检出目录', async () => {
     : invoke(scope, method, ...args));
   renderPanel();
   const branch = await screen.findByTitle('点击切换 / 新建分支');
-  const switcher = within(branch.parentElement!).getByRole('button', { name: '切换 Worktree' });
+  const switcher = within(branch.parentElement!).getByRole('button', { name: /^切换 Worktree · / });
   expect(branch.nextElementSibling).toBe(switcher);
   fireEvent.click(switcher);
   fireEvent.click(await screen.findByRole('option', { name: 'topic · topic' }));
@@ -178,4 +178,21 @@ it('A→B→A 同路径时旧请求也不能成为本次范围的结果', async 
   await act(async () => finish({ branch: 'OLD' }));
   expect(success).not.toHaveBeenCalled();
   expect(String(errors.mock.calls[0][0])).toContain('Git panel scope changed');
+});
+
+
+it('卸载后 Git 范围代理拒绝晚到结果和新的操作', async () => {
+  let finish!: (value: unknown) => void;
+  const mock = currentApiMock(); mock.override('git.invokeScoped', () => new Promise(resolve => { finish = resolve; }));
+  let scoped!: ReturnType<typeof useScopedGit>;
+  function Probe(): null { scoped = useScopedGit(); return null; }
+  const view = render(<React.StrictMode><GitWorkspaceProvider scope={{ workspaceId: 'one', rootsRevision: 0 }}>
+    <Probe />
+  </GitWorkspaceProvider></React.StrictMode>);
+  const outcome = scoped.status(a.path).then(() => null, error => error);
+  view.unmount();
+  await act(async () => finish({ branch: 'late' }));
+  expect(String(await outcome)).toContain('Git panel scope changed');
+  await expect(scoped.status(a.path)).rejects.toThrow('Git panel scope changed');
+  expect(mock.mockOf('git.invokeScoped')).toHaveBeenCalledTimes(1);
 });

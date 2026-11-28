@@ -1,5 +1,6 @@
+import { useInterval } from '../hooks/useInterval';
 import { ErrorTip, ErrorTipDetails } from './ErrorTip';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   USAGE_LLM_PAGE_MAX,
@@ -317,11 +318,7 @@ export function UsageStatsPanel(): React.JSX.Element {
     }
   }, [range.fromKey, range.toKey, llmLimit]);
 
-  useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [refresh]);
+  useInterval(REFRESH_MS, () => void refresh(), { immediate: true, restartKey: refresh });
 
   const selectDetail = useCallback((i: number) => setSelected(i), []);
 

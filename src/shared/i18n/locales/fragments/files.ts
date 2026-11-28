@@ -8,6 +8,7 @@ export const frag: Record<string, string> = {
   '在文件管理器中显示': 'Show in file manager',
   '无法确定文件路径': 'Cannot determine the file path',
   '无法打开文件': 'Cannot open file',
+  '读取文件失败': 'Could not read the file',
   '当前内容工具': 'Current content tools',
   '关闭所有未固定标签页': 'Close all unpinned tabs',
   '复制完整路径': 'Copy full path',

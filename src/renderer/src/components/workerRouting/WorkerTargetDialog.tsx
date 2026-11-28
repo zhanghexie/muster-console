@@ -9,6 +9,7 @@ import { AnimatedDetails } from '../AnimatedDetails';
 import { HarnessModelPicker, type PickerInitialSelection, type PickerSelection } from '../HarnessModelPicker';
 import { usePresenceValue } from '../motion';
 import { workerRoutingScopeKey } from './workerRoutingScope';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
 import './worker-routing.css';
 
 export interface WorkerTargetDialogRequest {
@@ -61,9 +62,7 @@ function WorkerTargetForm({ request, active, onClose, onSelect, mention }: Omit<
     nativeLaunchModel: original.cliLaunchOptions?.model,
     parameters: original.modelParameters ?? (original.cliLaunchOptions?.reasoning ? { reasoning: original.cliLaunchOptions.reasoning } : undefined)
   };
-  const binding = React.useRef({ active, surface });
-  binding.current = { active, surface };
-  React.useEffect(() => () => { binding.current.active = false; }, []);
+  const referenceOwner = useRequestOwner(JSON.stringify([active, surface]));
 
   const choose = async ({ harness, harnessLabel, model, nativeLaunchModel, parameters, catalog }: PickerSelection) => {
     const runtimeId = harness.runtimeId;
@@ -77,8 +76,9 @@ function WorkerTargetForm({ request, active, onClose, onSelect, mention }: Omit<
         ...(parameters.reasoning ? { reasoning: parameters.reasoning } : {}) };
       if (Object.keys(launch).length) config.cliLaunchOptions = launch;
     }
+    const token = referenceOwner.begin();
     const reference = await window.api.workerRouting.reference({ scope, config });
-    if (binding.current.active && binding.current.surface === surface) {
+    if (active && referenceOwner.isCurrent(token)) {
       const actual = reference.config;
       const concrete = catalog.models.find(row => row.providerId === actual.model?.providerId && row.modelId === actual.model?.modelId ||
         row.nativeLaunchModel !== undefined && row.nativeLaunchModel === actual.cliLaunchOptions?.model);

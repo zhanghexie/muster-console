@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUiStore } from '../store';
-import type { SandboxInfo } from '../../../shared/types';
 import { AppConfirmDialog } from './AppConfirmDialog';
 import { AppLogo } from './AppLogo';
 import { usePresence, MOTION } from './motion';
@@ -54,7 +55,8 @@ function ChromeBarInner({
   const { t } = useTranslation();
   const { flashTip, openCommandPalette } = useUiStore();
   const [open, setOpen] = useState<MenuKey>(null);
-  const [sandboxInfo, setSandboxInfo] = useState<SandboxInfo | null>(null);
+  const [sandboxRevision, setSandboxRevision] = useState(0);
+  const { data: sandboxInfo } = useAsyncQuery([sandboxRevision], () => window.api.sandbox?.getInfo());
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const sandboxRef = useRef<HTMLDivElement>(null);
   const { leftBackDepth, leftForwardDepth } = usePanelHistory();
@@ -63,22 +65,11 @@ function ChromeBarInner({
   const panelForwardDepth = leftForwardDepth(historyWsId);
   const sandboxMenuPresence = usePresence(open === 'sandbox', MOTION.menuMs);
 
-  useEffect(() => {
-    void window.api.sandbox?.getInfo().then((info) => {
-      setSandboxInfo(info);
-    });
-  }, []);
-
-  useEffect(() => {
-    if (open !== 'sandbox') return;
-    const onDown = (e: PointerEvent): void => {
+  useDomEvent((open !== 'sandbox') ? null : document, 'pointerdown', (e: PointerEvent): void => {
       if (sandboxRef.current && !sandboxRef.current.contains(e.target as Node)) {
         setOpen(null);
       }
-    };
-    document.addEventListener('pointerdown', onDown, true);
-    return () => document.removeEventListener('pointerdown', onDown, true);
-  }, [open]);
+    }, true);
   useOverlayDismiss(open !== null, () => setOpen(null));
 
   const settingsChord = useChordLabel('settings.open');
@@ -295,7 +286,7 @@ function ChromeBarInner({
                   void window.api.sandbox?.save().then((res) => {
                     if (res?.ok) {
                       flashTip(t('已成功将当前状态保存为沙箱默认基准！'));
-                      void window.api.sandbox?.getInfo().then((info) => setSandboxInfo(info));
+                      setSandboxRevision(revision => revision + 1);
                     } else {
                       flashTip(res?.message || t('保存快照失败'));
                     }

@@ -11,6 +11,7 @@ const compile = createSharedCompiler(project, path.join(fixture, 'compiled'));
 const { PromptTasksManager } = await import(pathToFileURL(compile('main/tasks/manager.ts')).href);
 const { servicesHost } = await import(pathToFileURL(compile('main/capabilities/hosts/services.ts')).href);
 const { resolveSessionTarget } = await import(pathToFileURL(compile('main/sessions/targets.ts')).href);
+const { WORKER_DELEGATION_CONTRACT } = await import(pathToFileURL(compile('shared/workerBrief.ts')).href);
 const a = path.join(fixture, 'a'); const b = path.join(fixture, 'b'); const c = path.join(fixture, 'c');
 for (const dir of [a, b, c]) fs.mkdirSync(dir);
 const workspace = { id: 'multi', path: b, controlRoot: a, rootsRevision: 9, defaultRootId: 'b',
@@ -84,7 +85,8 @@ try {
   mgr.update(task.id, { prompt: 'next prompt', runtime: 'shell' });
   createGate = undefined; release(); await pending;
   assert.equal(created.at(-1).prompt, 'edited');
-  assert.equal(guiPrompts.at(-1).prompt, 'edited', 'GUI injection uses the same captured prompt/runtime');
+  assert.equal(guiPrompts.at(-1).prompt, WORKER_DELEGATION_CONTRACT + '\n\nedited',
+    'GUI injection keeps the captured task and includes the delegation instructions');
   mgr.update(task.id, { rootId: 'a' });
   await mgr.runNow(task.id); assert.equal(created.at(-1).cwd, a);
   console.log('ok: in-flight source changes reject and the original GUI run keeps its snapshot');

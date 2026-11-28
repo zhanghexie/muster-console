@@ -56,6 +56,20 @@ describe('CustomSelect keyboard and portal focus', () => {
     }
   });
 
+  it('resizes the open menu when a controlled value changes trigger width', () => {
+    const select = (value: string) => <CustomSelect ariaLabel="Endpoint" value={value} options={options} onChange={() => {}} />;
+    const view = render(select('all'));
+    const trigger = screen.getByRole('button', { name: 'Endpoint' });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(8, 8, trigger.textContent?.includes('GUI') ? 180 : 100, 28)
+    );
+    fireEvent.click(trigger);
+    const menu = screen.getByRole('listbox');
+    expect(menu.style.minWidth).toBe('100px');
+    view.rerender(select('gui'));
+    expect(menu.style.minWidth).toBe('180px');
+  });
+
   it('click selection and Escape restore the trigger; exit retains an inert menu for its animation', () => {
     render(<Example/>);
     const trigger = screen.getByRole('button', { name: 'Endpoint' });

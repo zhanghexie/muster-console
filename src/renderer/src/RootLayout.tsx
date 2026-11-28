@@ -8,14 +8,18 @@
  * 懒 chunk 加载期间保留 root 外的 HTML 品牌加载标记；真实树提交后 BootReady 移除。换表面 = 刷新页面（判定在加载时锁定）。
  */
 import { BootReady } from './components/BootReady';
-import React, { Suspense, useEffect, useState, useSyncExternalStore } from 'react';
+import React, { Suspense, useState, useSyncExternalStore } from 'react';
+import { useAsyncQuery } from './hooks/useAsyncQuery';
+import { useDocumentClass } from './hooks/useDocumentClass';
 import { useMobileSurface } from './mobile/useMobileSurface';
 import { PanelHistoryProvider } from './panelHistory';
 import { KeybindingProvider } from './keybindings/KeybindingHost';
 import { useWorkspaceAppearance } from './useWorkspaceAppearance';
 import { useSessionStore, useWorkspaceStore } from './store';
 import { isWebGateway } from './webGatewayEnvironment';
-import { getSetupModelIssue, readSetupProgress, reconcileSetupStep, writeSetupProgress, type MoveSetup, type SetupState } from './onboarding/setupProgress';
+import { getSetupModelIssue, type MoveSetup } from './onboarding/setupProgress';
+import { useSetupProgressRecord } from './onboarding/useSetupProgressRecord';
+import { useScopedState } from './hooks/useScopedState';
 import { bootStatusSnapshot, subscribeBootStatus } from './bootStatus';
 import { BrandBootLoader } from './components/BrandLoader';
 import { showTip } from './tips';
@@ -28,40 +32,19 @@ const ExtensionDetachedWindow = React.lazy(() => import('./panels/ExtensionDetac
 
 /** 扩展独立窗口（加载时锁定，与表面判定同策略）：整个面板（iframe + AI 侧栏）一体。 */
 const detachedExtensionWindow = window.location.hash.startsWith('#extension-window');
-const noDeferredSteps = [] as const;
-
-function persistSetup(state: SetupState): string | undefined {
-  if (writeSetupProgress(state)) return undefined;
-  const message = t('无法保存引导进度，重启后可能需要重新进入这一步。');
-  showTip(message, { tone: 'error' });
-  return message;
-}
 
 function DesktopSurface(): React.JSX.Element {
   const { workspaces, activeWorkspaceId } = useWorkspaceStore();
   const { visibleSessions } = useSessionStore();
   const boot = useSyncExternalStore(subscribeBootStatus, bootStatusSnapshot);
-  const [saved, setSaved] = useState(readSetupProgress);
   const [closingWorkspace, setClosingWorkspace] = useState(false);
-  const [configuredModel, setConfiguredModel] = useState(false);
-  const [setupNotice, setSetupNotice] = useState<string>();
   const [modelIssue, setModelIssue] = useState<ReturnType<typeof getSetupModelIssue>>();
-  const started = saved?.step ?? (workspaces.length ? 'done' : 'tools');
-  const deferred = saved?.deferred ?? noDeferredSteps;
   const hasWorkspace = workspaces.some(workspace => workspace.id === activeWorkspaceId);
   const hasSession = visibleSessions.some(session => session.type === 'terminal' && !!session.runtime &&
     !session.archived && !session.hidden && session.launchKind !== 'shell');
-  const progress = reconcileSetupStep(started, hasWorkspace, hasSession);
-
-  const commit = (state: SetupState): void => { setSaved(state); setSetupNotice(persistSetup(state)); };
-
-  useEffect(() => {
-    if (activeWorkspaceId === null || (!saved && progress !== 'done')) return;
-    if (saved?.step === progress) return;
-    const reconciled: SetupState = { ...saved, step: progress, deferred: [...deferred] };
-    setSaved(reconciled);
-    setSetupNotice(persistSetup(reconciled));
-  }, [activeWorkspaceId, deferred, progress, saved]);
+  const { record: saved, deferred, progress, notice: setupNotice, setNotice: setSetupNotice, save: commit } =
+    useSetupProgressRecord(activeWorkspaceId !== null, workspaces.length > 0, hasWorkspace, hasSession);
+  const [configuredModelOverride, setConfiguredModelOverride] = useScopedState<boolean | undefined>([progress], undefined);
 
   const move: MoveSetup = (step, outcome) => {
     const remaining = outcome ? deferred.filter(item => item !== outcome.step) : [...deferred];
@@ -70,14 +53,9 @@ function DesktopSurface(): React.JSX.Element {
     commit({ step, deferred: remaining });
   };
 
-  useEffect(() => {
-    if (progress !== 'model' && progress !== 'finish') return;
-    let live = true;
-    void window.api.config.get().then(config => {
-      if (live) setConfiguredModel(!getSetupModelIssue(config.llm));
-    }).catch(() => {});
-    return () => { live = false; };
-  }, [progress]);
+  const configuredModelQuery = useAsyncQuery(progress === 'model' || progress === 'finish' ? [progress] : null,
+    async () => !getSetupModelIssue((await window.api.config.get()).llm));
+  const configuredModel = configuredModelOverride ?? configuredModelQuery.data ?? false;
 
   if (activeWorkspaceId === null) {
     return boot.phase === 'degraded' || boot.phase === 'failed' ? <DesktopApp onWorkspaceClosePendingChange={setClosingWorkspace} /> : <BrandBootLoader />;
@@ -100,7 +78,7 @@ function DesktopSurface(): React.JSX.Element {
         try {
           const config = await window.api.config.get();
           const issue = getSetupModelIssue(config.llm);
-          setConfiguredModel(!issue);
+          setConfiguredModelOverride(!issue);
           if (progress === 'model') {
             if (!issue) move('workspace', { step: 'model', skipped: false });
             else { setModelIssue(issue); setSetupNotice(undefined); }
@@ -118,10 +96,7 @@ export function RootLayout(): React.JSX.Element {
   useWorkspaceAppearance();
   const mobile = useMobileSurface();
   // is-mobile 挂 html 根：mobile.css 的壳级覆盖（composer 紧凑化等）共用同一开关
-  useEffect(() => {
-    document.documentElement.classList.toggle('is-mobile', mobile);
-    return () => document.documentElement.classList.remove('is-mobile');
-  }, [mobile]);
+  useDocumentClass('is-mobile', mobile);
 
   return (
     <Suspense fallback={null}>

@@ -1,3 +1,4 @@
+import { useIpcEvent } from './useIpcEvent';
 import { useEffect, useRef } from 'react';
 import { isWorkspaceFileClosePending } from '../workspaceFileClose';
 import { readFileEditorStates } from '../fileEditorState';
@@ -52,7 +53,7 @@ export function usePanelAxisFocus(options: AxisOptions): void {
       }
     }
   };
-  useEffect(() => window.api.on('panel:focus-axis-request', request => {
+  useIpcEvent('panel:focus-axis-request', request => {
     const view = latest.current;
     if (isWorkspaceFileClosePending(request.workspaceId) || view.workspaceId !== request.workspaceId || view.switching || view.transitioning ||
         view.rootsRevision !== request.rootsRevision || !['terminal', 'git'].includes(request.page)) {
@@ -94,11 +95,11 @@ export function usePanelAxisFocus(options: AxisOptions): void {
       window.api.panel.replyFocusAxis(request.requestId, { ok: false, error: error instanceof Error ? error.message : String(error),
         ...(item ? { outcome: 'unknown' as const } : {}) });
     }
-  }), []);
-  useEffect(() => window.api.on('panel:focus-axis-closed', ({ requestId }) => {
+  });
+  useIpcEvent('panel:focus-axis-closed', ({ requestId }) => {
     const item = pending.current.get(requestId); if (!item) return;
     clearTimeout(item.timer); pending.current.delete(requestId);
-  }), []);
+  });
   useEffect(() => {
     check();
   }, [options.workspaceId, options.rootsRevision, options.switching, options.transitioning, options.page, options.virtualScreen, options.focusMode, options.narrow, options.rightDrawerOpen, options.settingsModal, options.settingsDirtyDocked]);

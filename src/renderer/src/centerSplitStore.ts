@@ -1,5 +1,5 @@
 /** Central split geometry/secondary store. App remains the sole source of pane0 selection. */
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { LeftNavigationSplit } from '../../shared/leftNavigation';
 import {
   CENTER_SNAP_LAYOUTS, clampRatio, deriveCenterSplitDockLayout, deriveCenterSplitSnapLayout,
@@ -251,6 +251,23 @@ export function attachCenterSplitBridge(next: CenterSplitBridge | null): void {
   bridge = next;
   if (state.selectionScope !== bridge?.getSelectionScope?.()) set({ ...state });
 }
+/** Register one renderer owner for split commands and selection acknowledgements. */
+export function useCenterSplitBridge(
+  factory: () => CenterSplitBridge,
+  workspaceId: string | null,
+  availableSources: object
+): void {
+  const [surface] = useState(factory);
+  useEffect(() => {
+    attachCenterSplitBridge(surface);
+    return () => { if (bridge === surface) attachCenterSplitBridge(null); };
+  }, [surface]);
+  useEffect(() => {
+    pruneCenterSplit(ref => (surface.supportsRef?.(ref) ?? true) && (surface.canSelectRef?.(ref) ?? true));
+  }, [availableSources, surface]);
+  useEffect(() => { centerSplitClose(); }, [workspaceId]);
+}
+
 export function getCenterSplitState(): CenterSplitState {
   const selectionScope = bridge?.getSelectionScope?.();
   // App can change its scope while closed, without a geometry mutation. Replace the snapshot,

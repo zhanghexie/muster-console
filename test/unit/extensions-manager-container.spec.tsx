@@ -154,3 +154,26 @@ it('shows real install progress in the list and detail, and keeps a failed insta
   expect(api.centerInstall).toHaveBeenCalledTimes(2);
   expect(center.getByRole<HTMLButtonElement>('button', { name: '已安装' }).disabled).toBe(true);
 });
+
+it('defers workspace change refreshes until the selected-project transaction finishes', async () => {
+  const selection = deferred<ExtensionManagementSnapshot>();
+  let changed = (_workspaceId?: string): void => {};
+  let current = snapshot('a', 'one', 'first');
+  const api = {
+    snapshot: vi.fn(async () => current),
+    selectProject: vi.fn(() => selection.promise),
+    setEnabled: vi.fn(),
+    onChanged: vi.fn((listener: (workspaceId?: string) => void) => { changed = listener; return () => {}; })
+  };
+  render(<ExtensionsManagerContainer workspaceId="a" api={api}/>);
+  fireEvent.click(await screen.findByRole('tab', { name: /项目扩展/ }));
+  fireEvent.click(screen.getByRole('button', { name: '选择当前项目' }));
+  fireEvent.click(screen.getByRole('option', { name: '项目二' }));
+  act(() => changed('a'));
+  expect(api.snapshot).toHaveBeenCalledTimes(1);
+  current = snapshot('a', 'two', 'second');
+  await act(async () => { selection.resolve(current); await selection.promise; });
+  await waitFor(() => expect(api.snapshot).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText('second')).toBeTruthy();
+  expect(screen.queryByText('first')).toBeNull();
+});

@@ -397,3 +397,20 @@ describe('Lifecycle command directions', () => {
     }
   });
 });
+
+it('手机打开事件覆盖手动与自动边沿，重复状态更新不重复通知，退订后不通知', async () => {
+  const controller = new AppPresentationController('phone-edge');
+  const opened = vi.fn();
+  const unsubscribe = controller.subscribeOpen(opened);
+  controller.open();
+  controller.open();
+  expect(opened).toHaveBeenCalledTimes(1);
+  controller.close();
+  controller.accept({ workspaceId: 'phone-edge', agentId: 'orchestrator:phone-edge', appId: 'tasks', commandId: 'list', title: '读取待办', operationId: 'edge', sequence: 1, runId: 'run', actor: 'agent', phase: 'succeeded', at: 1, viewId: 'main' });
+  controller.advance();
+  expect(opened).toHaveBeenCalledTimes(2);
+  unsubscribe();
+  controller.close(); controller.open();
+  await Promise.resolve();
+  expect(opened).toHaveBeenCalledTimes(2);
+});

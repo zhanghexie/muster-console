@@ -3,7 +3,8 @@
  * 滚轮用 native 监听（passive:false 才能 preventDefault），active 为假时停用。
  * 从 FreeCanvas.tsx 原样拆出；缩放/平移的写盘口径不变。
  */
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
+import { useDomEvent } from '../../hooks/useDomEvent';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { getFreeViewLayout, updateFreeViewLayout } from '../freeViewStore';
 import { bboxOf, clampZoom, fitToRect, nodeRect, stickyRect, type FreePoint, type FreeSticky } from '../freeViewGeom';
@@ -23,13 +24,16 @@ export interface CanvasCameraOptions {
 
 export function useCanvasCamera(options: CanvasCameraOptions): {
   vpRef: MutableRefObject<HTMLDivElement | null>;
+  attachViewport: (node: HTMLDivElement | null) => void;
   toWorld: (sx: number, sy: number) => FreePoint;
   localPoint: (e: { clientX: number; clientY: number }) => FreePoint;
   zoomAt: (cx: number, cy: number, factor: number) => void;
   fitView: () => void;
 } {
   const { active, items, stickies, hOf, setSelEdges } = options;
-  const vpRef = useRef<HTMLDivElement>(null);
+  const vpRef = useRef<HTMLDivElement | null>(null);
+  const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const attachViewport = useCallback((node: HTMLDivElement | null) => { vpRef.current = node; setViewport(node); }, []);
 
   const toWorld = useCallback(
     (sx: number, sy: number): FreePoint => {
@@ -74,20 +78,14 @@ export function useCanvasCamera(options: CanvasCameraOptions): {
 
   // ---------- 滚轮缩放（native 监听才能 preventDefault） ----------
 
-  useEffect(() => {
-    if (!active) return;
-    const el = vpRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent): void => {
-      e.preventDefault();
-      const r = el.getBoundingClientRect();
-      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
-      const factor = Math.exp(-e.deltaY * unit * 0.0016);
-      zoomAt(e.clientX - r.left, e.clientY - r.top, factor);
-    };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
-  }, [active, zoomAt]);
+  useDomEvent(active ? viewport : null, 'wheel', (e: WheelEvent) => {
+    if (!viewport) return;
+    e.preventDefault();
+    const r = viewport.getBoundingClientRect();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1;
+    const factor = Math.exp(-e.deltaY * unit * 0.0016);
+    zoomAt(e.clientX - r.left, e.clientY - r.top, factor);
+  }, { passive: false });
 
-  return { vpRef, toWorld, localPoint, zoomAt, fitView };
+  return { vpRef, attachViewport, toWorld, localPoint, zoomAt, fitView };
 }

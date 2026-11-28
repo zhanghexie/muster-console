@@ -29,7 +29,7 @@ Worker 协议里的 `ui.setBubble` 已废弃（shellApi 返回 400 并指向 pha
 调度状态不再占用胶囊；未读 assistant 回复由 `SchedulerReplyBubble.tsx` 按消息水位和工作区行坐标显示正文。长 Worker 状态在单行内省略，完整内容与说明统一放在整行悬浮详情卡，见 sessions-dock.md §9。面板与栈行的「收起」共用透明 ghost 行为，hover/pressed/focus-visible
 各有独立反馈，不以常驻填充或描边表达已打开。
 
-工作区条目整行与头像右键共用 ContextMenu，提供编辑、删除、标记未读。编辑沿用 CreateWorkspaceModal；删除经 AppConfirmDialog 确认后调用现有 workspaces.close，只从已打开列表移除，保留磁盘文件，最后一个工作区禁用删除。调度回复已读由 `schedulerReplyRead.ts` 按工作区和 assistant messageId 记录，存于 localStorage 的 `muster.scheduler-reply-read.v1`；打开调度对话标记当前最新回复已读，新消息使用新 messageId 自动重新提醒，工作区之间互不影响。菜单和气泡层复用现有 presence/动效 token。
+工作区条目整行与头像右键共用 ContextMenu，提供编辑、删除、标记未读。编辑沿用 CreateWorkspaceModal；删除经 AppConfirmDialog 确认后调用现有 workspaces.close，只从已打开列表移除，保留磁盘文件，最后一个工作区禁用删除。调度回复已读由 `schedulerReplyRead.ts` 按工作区和 assistant messageId 记录，存于 localStorage 的 `muster.scheduler-reply-read.v1`；可见调度对话由已读资源在提交后标记当前最新回复已读，新消息使用新 messageId 自动重新提醒，工作区之间互不影响。菜单和气泡层复用现有 presence/动效 token。
 
 当前窗口的操作反馈另走 `tips.ts` / `AppTipHost`（详见 [menus-and-tooltips.md](menus-and-tooltips.md#全局操作轻提示)）：短暂显示、自动消失，不进入 NotifyStore，不改工作区实时气泡。权限设置失败与旧 `flashTip` 调用使用它；会话生命周期通知、通知中心跳转和 `composerNotice` 的系统桌面通知保持原渠道。
 

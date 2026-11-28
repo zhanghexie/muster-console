@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useZoomViewport } from '../hooks/useZoomViewport';
+import { useNextAnimationFrame } from '../hooks/useNextAnimationFrame';
+import React, { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -50,10 +52,10 @@ export function ImageLightbox({ src, alt, onClose }: ImageLightboxProps): React.
 
 function ImageLightboxContent(props: ImageLightboxProps & { src: string }): React.JSX.Element {
   const { t } = useTranslation();
-  const viewportRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const dragRef = useRef<{ px: number; py: number; x: number; y: number; content: boolean } | null>(null);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const { viewportRef, attachViewport } = useZoomViewport(setView);
   const [dragging, setDragging] = useState(false);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   // 首帧定位完成前隐藏舞台：初始 view 是原点，等 fit() 算好居中再显示，防左上角闪帧
@@ -70,25 +72,7 @@ function ImageLightboxContent(props: ImageLightboxProps & { src: string }): Reac
     setFitted(true);
   }, []);
 
-  useEffect(() => {
-    const id = requestAnimationFrame(() => fit());
-    return () => cancelAnimationFrame(id);
-  }, [props.src, fit]);
-
-  useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const onWheel = (e: WheelEvent): void => {
-      e.preventDefault();
-      const rect = vp.getBoundingClientRect();
-      const factor = e.deltaY < 0 ? MERMAID_ZOOM_STEP : 1 / MERMAID_ZOOM_STEP;
-      setView((cur) =>
-        zoomMermaidToward(cur, cur.scale * factor, e.clientX - rect.left, e.clientY - rect.top)
-      );
-    };
-    vp.addEventListener('wheel', onWheel, { passive: false });
-    return () => vp.removeEventListener('wheel', onWheel);
-  }, []);
+  useNextAnimationFrame([props.src, fit], () => fit());
 
   const zoomBtn = (dir: 1 | -1): void => {
     const vp = viewportRef.current;
@@ -143,7 +127,7 @@ function ImageLightboxContent(props: ImageLightboxProps & { src: string }): Reac
   return (
     <>
       <div
-        ref={viewportRef}
+        ref={attachViewport}
         className={`md-mermaid-viewport${dragging ? ' is-dragging' : ''}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

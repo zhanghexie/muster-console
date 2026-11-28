@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ProcessMonitorPanel } from '../../src/renderer/src/panels/ProcessMonitorPanel';
 import { currentApiMock } from './helpers/api-mock';
 
@@ -101,3 +101,23 @@ it('选中 Electron 进程后可以开始停止 CPU 采集并打开结果目录'
   await waitFor(() => expect(currentApiMock().mockOf('processMonitor.heapSnapshot')).toHaveBeenCalledWith(11));
 });
 
+
+it('CPU 采集到期后停止请求未完成时不会重复停止', async () => {
+  vi.useFakeTimers();
+  try {
+    const api = currentApiMock();
+    let finish!: (result: { ok: true; kind: 'cpu-profile'; pid: number; path: string; sizeBytes: number; capturedAt: number; durationMs: number }) => void;
+    api.override('processMonitor.cpuStart', async () => ({ ok: true, pid: 10, startedAt: Date.now(), maxDurationMs: 500 }));
+    api.override('processMonitor.cpuStop', () => new Promise(resolve => { finish = resolve; }));
+    render(<ProcessMonitorPanel open onClose={() => {}} />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: '开始 CPU 采集' }));
+    await act(async () => {});
+    await act(async () => { vi.advanceTimersByTime(1500); });
+    expect(api.mockOf('processMonitor.cpuStop')).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /停止采集/ }));
+    expect(api.mockOf('processMonitor.cpuStop')).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ ok: true, kind: 'cpu-profile', pid: 10, path: '/tmp/profile', sizeBytes: 10, capturedAt: 1, durationMs: 500 }));
+    expect(screen.getByText(/CPU profile：/)).toBeTruthy();
+  } finally { vi.useRealTimers(); }
+});

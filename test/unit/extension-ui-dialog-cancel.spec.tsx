@@ -6,12 +6,29 @@ import { ExtensionUiDialog } from '../../src/renderer/src/components/ExtensionUi
 import { closeTopOverlay } from '../../src/renderer/src/keybindings/overlayStack';
 import { currentApiMock } from './helpers/api-mock';
 import type { UiDialogRequest } from '../../src/shared/uiDialog';
-function Harness() { const { dialogs, respondDialog } = useUiStore(); return <ExtensionUiDialog request={dialogs[0] ?? null} onRespond={respondDialog} />; }
-async function mount() { await act(async () => { render(<StoreProvider><Harness /></StoreProvider>); }); }
-const prompt = (requestId: string): UiDialogRequest => ({ requestId, kind: 'prompt', title: requestId, placeholder: requestId });
+function Harness({ capture }: { capture?: (id: string, value: string | undefined) => void }) {
+  const { dialogs, respondDialog } = useUiStore();
+  const request = dialogs[0] ?? null;
+  React.useLayoutEffect(() => {
+    if (request) capture?.(request.requestId, document.querySelector<HTMLInputElement>('[role="dialog"] input')?.value);
+  }, [request, capture]);
+  return <ExtensionUiDialog request={request} onRespond={respondDialog} />;
+}
+async function mount(capture?: (id: string, value: string | undefined) => void) {
+  await act(async () => { render(<StoreProvider><Harness capture={capture} /></StoreProvider>); });
+}
+const prompt = (requestId: string): Extract<UiDialogRequest, { kind: 'prompt' }> => ({ requestId, kind: 'prompt', title: requestId, placeholder: requestId });
 const emit = (request: UiDialogRequest) => act(() => currentApiMock().emit('ui:dialog', request));
 const close = (requestId: string) => act(() => currentApiMock().emit('ui:dialogClosed', { requestId }));
 describe('host cancellation of extension dialogs', () => {
+  it('initializes the next queued prompt before it is committed', async () => {
+    const capture = vi.fn();
+    await mount(capture);
+    emit({ ...prompt('first'), defaultValue: 'first value' });
+    emit({ ...prompt('second'), defaultValue: 'second value' });
+    close('first');
+    expect(capture).toHaveBeenLastCalledWith('second', 'second value');
+  });
   it('removes only the cancelled queued id and releases Esc as the active dialog exits', async () => {
     await mount(); emit(prompt('active')); emit(prompt('queued'));
     close('queued'); expect(screen.getByRole('dialog').textContent).toContain('active');

@@ -1,3 +1,4 @@
+import { useIpcEvent } from './useIpcEvent';
 import { useEffect, useRef } from 'react';
 import { isWorkspaceFileClosePending } from '../workspaceFileClose';
 import type { SplitPaneRef, CenterPaneSlot } from '../../../shared/centerSplit';
@@ -19,7 +20,7 @@ interface State {
 export function usePanelCenterFocus(read: () => State): void {
   const latest = useRef(read); latest.current = read;
   const pending = useRef(new Map<string, object>());
-  useEffect(() => window.api.on('panel:focus-center-request', request => {
+  useIpcEvent('panel:focus-center-request', request => {
     const state = latest.current();
     if (isWorkspaceFileClosePending(request.workspaceId) || state.workspaceId !== request.workspaceId || state.switching || state.transitioning || state.rootsRevision !== request.rootsRevision) {
       window.api.panel.replyFocusCenter(request.requestId, { ok: false, error: 'Requested workspace or roots are no longer current' });
@@ -65,7 +66,7 @@ export function usePanelCenterFocus(read: () => State): void {
       window.api.panel.replyFocusCenter(request.requestId, { ok: false, error: message,
         ...(message.includes('outcome is unknown') ? { outcome: 'unknown' as const } : {}) });
     }
-  }), []);
-  useEffect(() => window.api.on('panel:focus-center-closed', ({ requestId }) => { pending.current.delete(requestId); }), []);
+  });
+  useIpcEvent('panel:focus-center-closed', ({ requestId }) => { pending.current.delete(requestId); });
   useEffect(() => () => { pending.current.clear(); }, []);
 }

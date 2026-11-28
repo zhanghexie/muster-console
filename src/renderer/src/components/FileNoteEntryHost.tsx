@@ -1,4 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useSessionStore, useUiStore } from '../store';
@@ -9,7 +10,7 @@ import {
 } from '../agentChat/noteBridge';
 import { expandNoteToken } from '../../../shared/noteAnnotations';
 import { getTerminalPaste } from '../terminalRegistry';
-import { cancelFileNoteMark, confirmFileNoteMark, removeFileNoteMark } from './fileNoteMarks';
+import { confirmFileNoteMark, removeFileNoteMark, usePendingFileNoteMark } from './fileNoteMarks';
 import {
   closeFileNoteEntry,
   getFileNoteRecord,
@@ -76,29 +77,13 @@ function FileNoteEntryCard({ state }: { state: FileNoteEntryState }): React.JSX.
 
   const cancel = (): void => closeFileNoteEntry();
 
-  useEffect(() => {
-    const onPointerDown = (e: PointerEvent): void => {
-      const t = e.target instanceof Element ? e.target : null;
-      if (t?.closest('[data-file-note-entry]')) return;
-      // edit 卡片允许点其他角标换目标（角标自己的 click 会重开），不在此收场
-      if (edit && t?.closest('.msg-note-badge')) return;
-      cancel();
-    };
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') cancel();
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-      // 未确认即收场（Esc/点外/换目标）：摘掉文件内待定标记
-      if (!edit && !settledRef.current && state.capture.markKey) {
-        cancelFileNoteMark(state.capture.markKey);
-      }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只在挂载/卸载时生效
-  }, []);
+  useDomEvent(document, 'pointerdown', (e: PointerEvent) => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest('[data-file-note-entry]') || edit && target?.closest('.msg-note-badge')) return;
+    cancel();
+  });
+  useDomEvent(document, 'keydown', (e: KeyboardEvent) => { if (e.key === 'Escape') cancel(); });
+  usePendingFileNoteMark(edit ? undefined : state.capture.markKey, settledRef);
 
   const submit = (text: string): void => {
     const note = text.trim();

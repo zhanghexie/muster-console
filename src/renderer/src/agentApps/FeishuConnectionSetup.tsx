@@ -1,8 +1,8 @@
+import { useRequestOwner } from '../hooks/useRequestOwner';
 import { ErrorTip } from '../components/ErrorTip';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFeishuStatus } from './useFeishuStatus';
 import { useTranslation } from 'react-i18next';
 import { localizeAppUserErrorText } from '../../../shared/appUserErrors';
-import type { AppFeishuStatus } from '../../../shared/agentApps';
 import { usePresenceValue } from '../components/motion';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -10,40 +10,24 @@ const message = (error: unknown) => error instanceof Error ? error.message : Str
 /** Connect one dedicated robot. Conversations are discovered by incoming messages. */
 export function FeishuConnectionSetup({ workspaceId }: { workspaceId: string }) {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<AppFeishuStatus>();
-  const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  const mounted = useRef(false), revision = useRef(0);
+  const { status, setStatus, busy, setBusy, error, setError, revision, readStatus } = useFeishuStatus(workspaceId);
+  const owner = useRequestOwner(workspaceId);
   const qr = usePresenceValue(status?.appBound ? null : status?.onboarding);
-  const readStatus = useCallback(async () => {
-    const current = ++revision.current;
-    setError('');
-    try {
-      const next = await window.api.agentApps.feishuStatus(workspaceId);
-      if (mounted.current && current === revision.current) setStatus(next);
-    } catch (err) { if (mounted.current && current === revision.current) setError(message(err)); }
-  }, [workspaceId]);
-  useEffect(() => {
-    mounted.current = true; setStatus(undefined);
-    const unsubscribe = window.api.on('agentApps:feishuStatus', next => {
-      if (next.workspaceId === workspaceId) { revision.current++; setStatus(next); }
-    });
-    void readStatus();
-    return () => { mounted.current = false; revision.current++; unsubscribe(); };
-  }, [workspaceId, readStatus]);
   const authorize = async (cancel = false) => {
     if (busy) return;
     setBusy(true); setError('');
     const current = revision.current;
+    const token = owner.begin();
     try {
       if (cancel) await window.api.agentApps.cancelFeishuSetup(workspaceId);
       else {
         const result = await window.api.agentApps.startFeishuSetup(workspaceId);
         if (!result.ok) throw new Error(result.error || t('扫码接入失败，请重试'));
-        if (mounted.current && current === revision.current && result.url) setStatus(old => old && !old.appBound ? { ...old, onboarding: { url: result.url!, qrDataUrl: result.qrDataUrl } } : old);
+        if (owner.isCurrent(token) && current === revision.current && result.url) setStatus(old => old && !old.appBound ? { ...old, onboarding: { url: result.url!, qrDataUrl: result.qrDataUrl } } : old);
       }
-      if (mounted.current) await readStatus();
-    } catch (err) { if (mounted.current) setError(message(err)); }
-    finally { if (mounted.current) setBusy(false); }
+      if (owner.isCurrent(token)) await readStatus();
+    } catch (err) { if (owner.isCurrent(token)) setError(message(err)); }
+    finally { if (owner.isCurrent(token)) setBusy(false); }
   };
   return <section className="ap-feishu-setup" aria-label={t('连接飞书')}>
     {error && <ErrorTip message={error} />}

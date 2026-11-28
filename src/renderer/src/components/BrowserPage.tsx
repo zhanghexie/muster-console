@@ -1,10 +1,20 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useBrowserGuest } from '../browser/useBrowserGuest';
+import { useBrowserWorkspaceBridge } from '../browser/useBrowserWorkspaceBridge';
+import { useBookmarkFavicon } from '../browser/useBookmarkFavicon';
+import { useExternalEvent } from '../hooks/useExternalEvent';
+import { useNativeTabActivation } from '../browser/useNativeTabActivation';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useBrowserInteractionOwner } from '../browser/useBrowserInteractionOwner';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useBrowserTabs } from '../browser/useBrowserTabs';
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import React, { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { uiSessionPageId } from '../../../shared/uiSessionPage';
 import { isBrowserHomeUrl } from '../../../shared/browserHome';
-import { bookmarkId, isBookmarkFavicon } from '../../../shared/bookmarks';
+import { bookmarkId } from '../../../shared/bookmarks';
 import { UiSessionPage } from '../chatSurface/UiSessionPage';
-import { rightTabAppliesToSession, visibleRightTabs, type BookmarkNode, type RightTab } from '../../../shared/rightWorkspace';
+import { visibleRightTabs } from '../../../shared/rightWorkspace';
 import { rightToolbarHosts, useRightWorkspace } from '../rightWorkspace';
 import { BrowserHome } from './BrowserHome';
 import { BrowserTabList } from './BrowserTabList';
@@ -12,7 +22,6 @@ import { useTranslation } from 'react-i18next';
 import { browserPanelReplaySrcPrefix, type BrowserAgentStatePayload, type BrowserTabInfo, type BrowserTabsPayload } from '../../../shared/browser';
 import type { SideToolsTab } from './SideToolsSwitcher';
 import { SideToolsSwitcher } from './SideToolsSwitcher';
-import { setBrowserNavActive } from '../browserNav';
 import { dispatchPeekPointer } from '../browserPointer';
 import { useUiStore, useWorkspaceStore } from '../store';
 import { runtimeSurface } from '../../../shared/types';
@@ -80,18 +89,6 @@ export function BrowserPage({
   const { t } = useTranslation();
   const bridge = useRightWorkspace();
   const bridgeRef = useRef(bridge); bridgeRef.current = bridge;
-  const knownTabs = useRef(new Set<string>());
-  const ownerSync = useRef(new Map<string, string>());
-  const attemptedFavicons = useRef(new Set<string>());
-  const receivedInitial = useRef(false);
-  const nativeActive = useRef<string | null>(null);
-  const reconciledPayload = useRef<BrowserTabsPayload | null>(null);
-  const snapshotBindings = useRef(new Set<string>());
-  const openingWebTabs = useRef(new Map<string, Pick<RightTab, 'workspaceId' | 'sessionId' | 'scope'> & { url: string }>());
-  const [openRevision, setOpenRevision] = useState(0);
-  const [payload, setPayload] = useState<BrowserTabsPayload>({ tabs: [], activeId: null });
-  const [nativeReady, setNativeReady] = useState(false);
-  const [uiPresentation, setUiPresentation] = useState<{ sessionId: string; tabId: string } | null>(null);
   const [agent, setAgent] = useState<BrowserAgentStatePayload>({
     active: false,
     action: null,
@@ -110,23 +107,15 @@ export function BrowserPage({
   /** 已挂载 webview 的 tab 集合（懒挂载；卸载仅发生在关 tab） */
   const [mounted, setMounted] = useState<Set<string>>(() => new Set());
   /** webview preload 路径（弹窗同步桥；主进程写盘） */
-  const [preloadPath, setPreloadPath] = useState('');
-  const [preloadReady, setPreloadReady] = useState(false);
+
   const { activeWorkspaceId } = useWorkspaceStore();
   /** 插入目标 = 当前挂载的会话输入框（划词「插进输入框」同款通道，非调度专用） */
   const { requestComposerInsert, requestShowWorkspace, flashTip } = useUiStore();
-  useEffect(() => window.api.on('uiWidget:present', setUiPresentation), []);
-  useEffect(() => {
-    if (!uiPresentation) return;
-    if (!bridge) { onSideTab('browser'); requestShowWorkspace(); setUiPresentation(null); return; }
-    if (!bridge.model.hydrated) return;
-    if (bridge.model.sessionId !== uiPresentation.sessionId) { setUiPresentation(null); return; }
-    const target = visibleRightTabs(bridge.model).find(tab => tab.content.kind === 'web' && tab.content.browserId === uiPresentation.tabId);
-    if (!target) return;
-    bridge.dispatch({ type: 'select', id: target.id });
-    requestShowWorkspace(); setUiPresentation(null);
-  }, [uiPresentation, bridge?.model, requestShowWorkspace, onSideTab]);
-  useEffect(() => window.api.on('uiWidget:draft', ({ sessionId, text }) => {
+  const { payload, nativeReady } = useBrowserTabs(error => flashTip(String(error)));
+  const preload = useAsyncQuery(['browser-preload'], () => window.api.browser.preloadPath(), error => flashTip(String(error)));
+  const preloadPath = preload.data?.path ?? '';
+  const preloadReady = !preload.loading && !preload.error;
+  useIpcEvent('uiWidget:draft', ({ sessionId, text }) => {
     void Promise.all([window.api.sessions.list(), window.api.runtimes.list()]).then(([snapshot, runtimes]) => {
       const session = snapshot.sessions.find(item => item.id === sessionId);
       const runtime = runtimes.find(item => item.id === session?.runtime);
@@ -135,8 +124,8 @@ export function BrowserPage({
         ? `cli-session:${sessionId}` : `agent-session:${sessionId}`;
       requestComposerInsert(text, { target: bucket, replace: false });
     }).catch(error => flashTip(t('回填输入框失败：{{error}}', { error: String(error) })));
-  }), [requestComposerInsert, flashTip, t]);
-  const hostRef = useRef<HTMLDivElement>(null);
+  });
+  const [hostNode, setHostNode] = useState<HTMLDivElement | null>(null);
   const addrRef = useRef<HTMLInputElement>(null);
   const addrFocusedRef = useRef(false);
   const currentWeb = bridge?.current?.content.kind === 'web' ? bridge.current.content : undefined;
@@ -146,202 +135,43 @@ export function BrowserPage({
   const currentPaneStyle = bridge?.current && bridge.splitPanes?.get(bridge.current.id);
   const controlledId = bridge ? currentWeb?.browserId ?? null : payload.activeId;
   const activeTab = payload.tabs.find((x) => x.id === controlledId) ?? null;
-  useEffect(() => {
-    if (!shown || !workspaceActive || !bridge?.splitPanes) return;
-    return window.api.on('browser:guest-click', ({ tabId }) => {
-      const latest = bridgeRef.current;
-      if (!latest?.splitPanes || latest.browserTransaction?.busy) return;
-      const pane = visibleRightTabs(latest.model).find(tab => latest.splitPanes?.has(tab.id) &&
-        tab.content.kind === 'web' && tab.content.browserId === tabId);
-      if (pane && pane.id !== latest.current?.id) latest.dispatch({ type: 'select', id: pane.id });
-    });
-  }, [shown, workspaceActive, !!bridge?.splitPanes]);
+  useIpcEvent('browser:guest-click', (!shown || !workspaceActive || !bridge?.splitPanes) ? null : ({ tabId }) => {
+    const latest = bridgeRef.current;
+    if (!latest?.splitPanes || latest.browserTransaction?.busy) return;
+    const pane = visibleRightTabs(latest.model).find(tab => latest.splitPanes?.has(tab.id) &&
+      tab.content.kind === 'web' && tab.content.browserId === tabId);
+    if (pane && pane.id !== latest.current?.id) latest.dispatch({ type: 'select', id: pane.id });
+  });
   const homeActive = !!activeTab && isBrowserHomeUrl(activeTab.url);
   const bookmarkNodes = bridge?.model.bookmarks[bridge.model.workspaceId];
   /** 崩溃错误态（达上限停止自动恢复）：错误卡进出场走 usePresence + mp-pop */
   const crashPresence = usePresence(!!activeTab?.crashed, MOTION.menuMs);
 
-  useEffect(() => {
-    if (!bridge || !activeTab?.favicon || !bookmarkNodes) return;
-    const find = (items: BookmarkNode[]): BookmarkNode | undefined => {
-      for (const item of items) {
-        if (item.url === activeTab.url && !item.favicon) return item;
-        const nested = item.children && find(item.children); if (nested) return nested;
-      }
-      return undefined;
-    };
-    const item = find(bookmarkNodes); if (!item) return;
-    const key = `${activeTab.id}:${activeTab.url}:${activeTab.favicon}:${item.id}`;
-    if (attemptedFavicons.current.has(key)) return;
-    attemptedFavicons.current.add(key);
-    const workspaceId = bridge.model.workspaceId;
-    void window.api.browser.bookmarkFavicon({ id: activeTab.id }).then(result => {
-      if (result.dataUrl && isBookmarkFavicon(result.dataUrl)) bridgeRef.current?.dispatch({ type: 'bookmarkChange', workspaceId, change: { kind: 'update', id: item.id, favicon: result.dataUrl } });
-    }).catch(error => flashTip(t('站点图标保存失败：{{error}}', { error: String(error) })));
-  }, [activeTab?.id, activeTab?.url, activeTab?.favicon, bookmarkNodes, bridge?.model.workspaceId, flashTip, t]);
+  useBookmarkFavicon(activeTab, bookmarkNodes, bridge, error => flashTip(t('站点图标保存失败：{{error}}', { error: String(error) })));
 
-  useEffect(() => {
-    if (!shown || !currentWeb || !activeTab || bridge?.browserTransaction?.busy) return;
-    if (payload.activeId !== activeTab.id) void window.api.browser.activate({ id: activeTab.id }).catch(error => flashTip(String(error)));
-  }, [activeTab?.id, currentWeb?.browserId, shown, bridge?.browserTransaction?.busy]);
+  useNativeTabActivation(activeTab?.id ?? null, payload.activeId, !!(shown && currentWeb && activeTab && !bridge?.browserTransaction?.busy), error => flashTip(String(error)));
 
-  useEffect(() => {
-    if (!bridge || !bridge.model.hydrated.includes(bridge.model.workspaceId)) return;
-    const previous = reconciledPayload.current;
-    const payloadChanged = previous !== payload;
-    const nativeIds = new Set(payload.tabs.map(tab => tab.id));
-    const removed = [...knownTabs.current].filter(id => !nativeIds.has(id) && !bridge.browserTransaction?.manages(id));
-    for (const id of removed) knownTabs.current.delete(id);
-    if (removed.length) bridge.dispatch({ type: 'nativeClosed', browserIds: removed });
-    const bindings = new Set<string>();
-    snapshotBindings.current = bindings;
-    for (const tab of payload.tabs) {
-      if (bridge.model.retiredBrowserIds.includes(tab.id) || bridge.browserTransaction?.manages(tab.id, tab.panelReplayRequest)) continue;
-      const parent = tab.openerId ? bridge.model.tabs.find(item => item.content.kind === 'web' && item.content.browserId === tab.openerId) : undefined;
-      // The native popup may arrive in the same batch as its parent.
-      if (tab.openerId && !parent && payload.tabs.some(item => item.id === tab.openerId)) continue;
-      const owner = parent?.workspaceId ?? tab.workspaceId ?? bridge.model.workspaceId;
-      const sessionId = parent?.sessionId ?? tab.sessionId ?? bridge.model.sessionId;
-      const scope = parent?.scope ?? tab.scope;
-      // Explicitly session-owned background pages must be tracked even when
-      // their workspace has never been opened, so archive can release them.
-      const ownerHydrated = bridge.model.hydrated.includes(owner);
-      if (!ownerHydrated && !(scope === 'session' && tab.sessionId)) continue;
-      const existing = bridge.model.tabs.find(item => item.content.kind === 'web' && item.content.browserId === tab.id);
-      if (existing) {
-        if (!payloadChanged) { knownTabs.current.add(tab.id); continue; }
-        bridge.dispatch({ type: 'web', browserId: tab.id, url: tab.url, title: tab.title, historyKey: tab.panelHistoryKey,
-          record: payloadChanged && tab.panelHistoryUserNavigation === true && (bridge.current?.id === existing.id || bridge.splitPanes?.has(existing.id)) && shown });
-      } else if (!knownTabs.current.has(tab.id)) {
-        // A snapshot can arrive before open() resolves. The reply identifies the exact new shell,
-        // including when two requests target the same URL.
-        if (tab.openInBackground && [...openingWebTabs.current.values()].some(request =>
-          request.url === tab.url && request.workspaceId === tab.workspaceId && request.sessionId === tab.sessionId && request.scope === tab.scope)) continue;
-        const pending = tab.openInBackground === undefined ? bridge.model.tabs.find(item => item.workspaceId === owner && item.content.kind === 'web' &&
-          !item.content.browserId && !item.suspended && !bindings.has(item.id) && !openingWebTabs.current.has(item.id) && item.content.url === tab.url &&
-          (scope === undefined || item.scope === scope) && (tab.sessionId === undefined && !parent || rightTabAppliesToSession(item, sessionId))) : undefined;
-        if (pending) {
-          bindings.add(pending.id);
-          bridge.dispatch({ type: 'bindWeb', id: pending.id, browserId: tab.id });
-        } else {
-          const userOpen = receivedInitial.current && (tab.panelUserOpen ?? tab.openInBackground === false);
-          bridge.dispatch({ type: 'openOwned', workspaceId: owner, sessionId, scope, content: { kind: 'web', browserId: tab.id, url: tab.url, title: tab.title },
-            focus: ownerHydrated && receivedInitial.current && !tab.openInBackground, record: userOpen,
-            origin: userOpen ? 'user' : 'unknown', webHistoryKey: tab.panelHistoryKey });
-          if (receivedInitial.current && !tab.openInBackground && owner === bridge.model.workspaceId && (scope === 'workspace' || sessionId === bridge.model.sessionId)) requestShowWorkspace();
-        }
-      }
-      knownTabs.current.add(tab.id);
-    }
-    if (receivedInitial.current && !bridge.browserTransaction?.busy && payload.activeId !== nativeActive.current && !removed.length) {
-      const target = visibleRightTabs(bridge.model).find(tab => tab.content.kind === 'web' && tab.content.browserId === payload.activeId);
-      if (target && target.id !== bridge.current?.id) bridge.dispatch({ type: 'select', id: target.id });
-    }
-    nativeActive.current = payload.activeId;
-    reconciledPayload.current = payload;
-    // An empty restored set is still an initialized owner. Its first subsequent open must focus.
-    if (nativeReady) receivedInitial.current = true;
-  }, [payload, nativeReady, openRevision, bridge?.model.hydrated, bridge?.model.tabs, bridge?.model.workspaceId, bridge?.model.sessionId, bridge?.browserTransaction?.busy, shown]);
-  useEffect(() => {
-    if (!bridge || !nativeReady) return;
-    for (const item of bridge.model.tabs) {
-      if (item.suspended || item.content.kind !== 'web' || !item.content.browserId) continue;
-      const browserId = item.content.browserId;
-      const tab = payload.tabs.find(value => value.id === browserId);
-      if (!tab) continue;
-      const { scope } = item;
-      if (tab.workspaceId === item.workspaceId && tab.sessionId === item.sessionId && tab.scope === scope) {
-        ownerSync.current.delete(tab.id);
-        continue;
-      }
-      const owner = { id: tab.id, workspaceId: item.workspaceId, sessionId: item.sessionId, scope } as const;
-      const key = JSON.stringify(owner);
-      if (ownerSync.current.get(tab.id) === key) continue;
-      ownerSync.current.set(tab.id, key);
-      void window.api.browser.setOwner(owner).then(result => {
-        if (!result.ok) ownerSync.current.delete(tab.id); // A concurrent close can retire the tab.
-      }).catch(error => {
-        ownerSync.current.delete(tab.id);
-        flashTip(String(error));
-      });
-    }
-  }, [bridge?.model.tabs, payload.tabs, nativeReady, flashTip]);
-  useEffect(() => {
-    if (!bridge || !shown || !nativeReady || !bridge.model.hydrated.includes(bridge.model.workspaceId) || bridge.browserTransaction?.busy) return;
-    for (const tab of visibleWebTabs) {
-      if (tab.content.kind !== 'web' || tab.content.browserId || snapshotBindings.current.has(tab.id) || openingWebTabs.current.has(tab.id)) continue;
-      const { id, workspaceId, sessionId, scope } = tab;
-      const request = { workspaceId, sessionId, scope, url: tab.content.url };
-      openingWebTabs.current.set(id, request);
-      void window.api.browser.open({ ...request, background: true, restoreShell: true }).then(async ({ id: browserId }) => {
-        const latest = bridgeRef.current;
-        if (!latest || latest.model.retiredBrowserIds.includes(browserId)) return;
-        const target = latest.model.tabs.find(item => item.id === id && !item.suspended);
-        if (target?.content.kind === 'web' && !target.content.browserId) {
-          latest.dispatch({ type: 'bindWeb', id, browserId });
-        } else {
-          const result = await window.api.browser.close({ id: browserId });
-          if (!result.ok) throw new Error(t('关闭标签页'));
-          latest.dispatch({ type: 'nativeClosed', browserIds: [browserId] });
-        }
-      }).catch(error => flashTip(String(error))).finally(() => {
-        openingWebTabs.current.delete(id);
-        setOpenRevision(revision => revision + 1);
-      });
-    }
-  }, [bridge?.current?.id, bridge?.model.tabs, bridge?.model.hydrated, bridge?.splitPanes, shown, nativeReady, bridge?.browserTransaction?.busy]);
+  useBrowserWorkspaceBridge({ bridge, payload, nativeReady, shown, onSideTab, requestShowWorkspace, onError: error => flashTip(String(error)) });
 
-  useEffect(() => {
-    let live = true;
-    let revision = 0;
-    const offTabs = window.api.on('browser:tabs', (p) => {
-      revision++;
-      setPayload(p);
-      setNativeReady(true);
-    });
-    const offAgent = window.api.on('browser:agentState', (p) => setAgent(p));
-    const offPick = window.api.on('browser:picked', (info) => {
-      setPicking(false);
-      if (info) setNoteCard(info);
-    });
-    const offMount = window.api.on('browser:mount-request', (p: { tabId?: string }) => {
-      const tabId = p?.tabId;
-      if (typeof tabId === 'string' && tabId) setMounted((m) => new Set(m).add(tabId));
-    });
-    // DOM actions do not borrow the user's native focus. Reject delayed requests
-    // from older main-process generations instead of selecting/revealing a page.
-    const offFocus = window.api.on('browser:focus-request', (request) => {
-      void window.api.browser.focusAck({ ...request, focused: false }).catch(err => flashTip(String(err)));
-    });
-    // owner 启动即订阅并同步标签壳，后台工具不依赖用户先打开侧工具页。
-    const initialRevision = revision;
-    void window.api.browser.restore().then((p) => {
-      if (live && revision === initialRevision && p) setPayload(p);
-      if (live) setNativeReady(true);
-    }).catch((err) => flashTip(String(err)));
-    return () => {
-      live = false;
-      offTabs();
-      offAgent();
-      offPick();
-      offMount();
-      offFocus();
-    };
-  }, [flashTip]);
+  useIpcEvent('browser:agentState', setAgent);
+  useIpcEvent('browser:picked', info => {
+    setPicking(false);
+    if (info) setNoteCard(info);
+  });
+  useIpcEvent('browser:mount-request', p => {
+    const tabId = p?.tabId;
+    if (typeof tabId === 'string' && tabId) setMounted(m => new Set(m).add(tabId));
+  });
+  // Reject delayed focus requests from older main-process generations.
+  useIpcEvent('browser:focus-request', request => {
+    void window.api.browser.focusAck({ ...request, focused: false }).catch(err => flashTip(String(err)));
+  });
 
-  /** 需要挂载的 tab：已挂载 ∪ 当前激活（激活即挂载——懒挂载策略） */
-  useEffect(() => {
-    if (!shown) return;
-    const ids = bridge ? [...visibleBrowserTabs.keys()] : controlledId ? [controlledId] : [];
-    setMounted(previous => ids.every(id => previous.has(id)) ? previous : new Set([...previous, ...ids]));
-  }, [controlledId, shown, bridge?.model.tabs, bridge?.splitPanes]);
-
-  useEffect(() => {
-    void window.api.browser
-      .preloadPath()
-      .then((r) => { setPreloadPath(r?.path ?? ''); setPreloadReady(true); })
-      .catch((err) => flashTip(String(err)));
-  }, []);
+  /** Keep previously visible guests mounted while immediately including the current ones. */
+  const visibleMountIds = shown ? (bridge ? [...visibleBrowserTabs.keys()] : controlledId ? [controlledId] : []) : [];
+  if (visibleMountIds.some(id => !mounted.has(id))) {
+    setMounted(new Set([...mounted, ...visibleMountIds]));
+  }
 
   /** 定向插入：目标 GUI 会话 → 网页批注通道（同款「批注N」胶囊 token + 发送展开，
    *  二次编辑=点输入框胶囊弹 WebNoteEntryHost）；无 GUI 会话目标 → 降级定向纯文本 */
@@ -376,16 +206,14 @@ export function BrowserPage({
   /** 标签栏布局：宽度/收起（初始读全局 config，变更经主进程合并落盘） */
   const [tabbarW, setTabbarW] = useState(208);
   const [tabbarCollapsed, setTabbarCollapsed] = useState(false);
-  useEffect(() => {
-    void window.api.config
-      .get()
-      .then((c) => {
-        const b = c.browser;
-        if (b?.tabbarWidth) setTabbarW(Math.max(140, Math.min(320, b.tabbarWidth)));
-        setTabbarCollapsed(!!b?.tabbarCollapsed);
-      })
-      .catch(() => {});
-  }, []);
+  const tabbarConfig = useAsyncQuery(['browser-tabbar-config'], () => window.api.config.get().catch(() => null));
+  const [appliedConfig, setAppliedConfig] = useState<typeof tabbarConfig.data>();
+  if (tabbarConfig.data && appliedConfig !== tabbarConfig.data) {
+    setAppliedConfig(tabbarConfig.data);
+    const browser = tabbarConfig.data.browser;
+    if (browser?.tabbarWidth) setTabbarW(Math.max(140, Math.min(320, browser.tabbarWidth)));
+    setTabbarCollapsed(!!browser?.tabbarCollapsed);
+  }
   const toggleTabbar = (): void => {
     setTabbarCollapsed((v) => {
       void window.api.browser.setTabbar({ collapsed: !v }).catch((err) => flashTip(String(err)));
@@ -432,16 +260,9 @@ export function BrowserPage({
     })().catch(error => flashTip(String(error)));
   };
 
-  // 离开浏览器页时取消拾取，防注入残留在网页里
-  useEffect(() => {
-    if (!active) {
-      setPicking(false);
-      void window.api.browser.cancelPick();
-    }
-  }, [active]);
-
-  // 工作台卸载时兜底取消拾取；切工作区保留 owner，仅按 active 状态结束拾取。
-  useEffect(() => () => void window.api.browser.cancelPick(), []);
+  useBrowserInteractionOwner(active);
+  const [previousActive, setPreviousActive] = useState(active);
+  if (previousActive !== active) { setPreviousActive(active); if (!active) setPicking(false); }
 
   /** 确认备注：投递目标 GUI 会话为「批注N」胶囊（发送时展开网页批注全文） */
   const confirmNote = useCallback((value = noteCardNote): void => {
@@ -457,19 +278,14 @@ export function BrowserPage({
     }
   }, [noteCard, noteCardNote, insertToComposer, flashTip, t]);
 
-  // 全局导航仅跟随交互激活，标签同步由常驻 owner 独立执行。
-  useEffect(() => {
-    setBrowserNavActive(active);
-    return () => setBrowserNavActive(false);
-  }, [active]);
-
-  // 地址栏非聚焦时跟随当前标签 URL
-  useEffect(() => {
-    const u = activeTab?.url ?? '';
-    if (isBrowserHomeUrl(u)) { setAddr(''); return; }
-    if (addrFocusedRef.current) return;
-    setAddr(u === 'about:blank' ? '' : u);
-  }, [activeTab?.url]);
+  // 地址栏非聚焦时跟随当前标签 URL。
+  const addressUrl = activeTab?.url ?? '';
+  const [previousAddressUrl, setPreviousAddressUrl] = useState<string | undefined>(undefined);
+  if (previousAddressUrl !== addressUrl) {
+    setPreviousAddressUrl(addressUrl);
+    if (isBrowserHomeUrl(addressUrl)) setAddr('');
+    else if (!addrFocusedRef.current) setAddr(addressUrl === 'about:blank' ? '' : addressUrl);
+  }
 
   const openTab = useCallback(async (url?: string): Promise<void> => {
     await window.api.browser.open({ ...(url ? { url } : { newTab: true }), workspaceId: bridgeRef.current?.model.workspaceId, sessionId: bridgeRef.current?.model.sessionId, scope: 'workspace' });
@@ -503,10 +319,8 @@ export function BrowserPage({
     },
     []
   );
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const onWheel = (e: WheelEvent): void => {
+  useDomEvent(hostNode, 'wheel', (e: WheelEvent): void => {
+      const host = hostNode; if (!host) return;
       const layer = (e.target as HTMLElement).closest<HTMLElement>('[data-browser-gesture-tab]');
       const tabId = layer?.dataset.browserGestureTab;
       if (!shown || workspaceActive || !layer || !tabId) return;
@@ -521,10 +335,7 @@ export function BrowserPage({
       const factorX = e.deltaMode === 1 ? line : e.deltaMode === 2 ? width : 1;
       const factorY = e.deltaMode === 1 ? line : e.deltaMode === 2 ? height : 1;
       void window.api.browser.wheelForward({ tabId, x, y, deltaX: e.deltaX * factorX, deltaY: e.deltaY * factorY });
-    };
-    host.addEventListener('wheel', onWheel, { passive: false });
-    return () => host.removeEventListener('wheel', onWheel);
-  }, [workspaceActive, shown]);
+    }, { passive: false });
 
   return (
     <div className={`browser-page${active ? ' is-active' : ''}`}>
@@ -664,7 +475,7 @@ export function BrowserPage({
       </> : null}
       <div className="browser-main">
         <div className="browser-content">
-          <div className="browser-host" ref={hostRef}>
+          <div className="browser-host" ref={setHostNode}>
             {payload.tabs
               .filter((tab) => preloadReady && mounted.has(tab.id))
               .map(tab => {
@@ -816,58 +627,22 @@ function BrowserTabView({
   preloadPath: string;
 }): React.JSX.Element {
   const elRef = useRef<Electron.WebviewTag | null>(null);
-  const attachedIdRef = useRef<number | null>(null);
-  const attachEffectRef = useRef(0);
   const initialSrc = useRef(tab.panelRestorePending && tab.panelReplayRequest ? browserPanelReplaySrcPrefix + tab.panelReplayRequest : 'about:blank');
   const visible = active && shown;
-  useEffect(() => {
-    const el = elRef.current; if (!el) return;
-    const appearance = (): void => { try { el.send('uiWidget:appearance', { ...uiWidgetAppearance(el), visible: active && shown, activationError: t('请点击或用键盘触发此操作') }); } catch { /* Wait for dom-ready. */ } };
-    const updated = window.api.on('uiWidget:updated', event => {
-      const parsed = parseExternalFileUrl(el.getURL());
-      if (parsed && uiWidgetIdentity(parsed.absPath) === uiWidgetIdentity(event.path)) el.reloadIgnoringCache();
-    });
-    el.addEventListener('dom-ready', appearance);
-    const offAppearance = subscribeAppearance(appearance), offFont = subscribeUiFont(appearance), offLocale = subscribeLocale(appearance); appearance();
-    return () => { el.removeEventListener('dom-ready', appearance); offAppearance(); offFont(); offLocale(); updated(); };
-  }, [active, shown]);
-  useEffect(() => {
+  const appearance = useCallback((): void => {
     const el = elRef.current;
     if (!el) return;
-    const effect = ++attachEffectRef.current;
-    const attach = (): void => {
-      if (attachedIdRef.current != null) return;
-      try {
-        attachedIdRef.current = el.getWebContentsId();
-      } catch {
-        return;
-      }
-      void window.api.browser.guestAttach({ tabId: tab.id, webContentsId: attachedIdRef.current });
-    };
-    // 元素可能已过 did-attach（StrictMode 二挂/恢复）：能读到 id 就直接补报
-    try {
-      if (Number.isInteger(el.getWebContentsId())) attach();
-    } catch {
-      /* 尚未 attach，等 dom-ready */
-    }
-    // did-attach 早于页面加载（dom-ready 时内联脚本已跑完，初始 console 会漏捕获）；
-    // dom-ready 兜底（如元素挂载时已过 did-attach）
-    // getWebContentsId 需 dom-ready 之后才可用（did-attach 时调用必抛）；
-    // 初始 src 固定 about:blank：立即 dom-ready → 上报 → 主进程 wire 完网络/console
-    // 监听后 loadURL(tab.url)，保证首次导航可捕获
-    el.addEventListener('dom-ready', attach);
-    return () => {
-      el.removeEventListener('dom-ready', attach);
-      const webContentsId = attachedIdRef.current;
-      // StrictMode replays effects while preserving the same connected guest.
-      // Only an actual disconnected node may retire its authoritative binding.
-      queueMicrotask(() => {
-        if (attachEffectRef.current !== effect || el.isConnected || webContentsId == null) return;
-        if (attachedIdRef.current === webContentsId) attachedIdRef.current = null;
-        void window.api.browser.guestDetach({ tabId: tab.id, webContentsId });
-      });
-    };
-  }, [tab.id]);
+    try { el.send('uiWidget:appearance', { ...uiWidgetAppearance(el), visible: active && shown, activationError: t('请点击或用键盘触发此操作') }); } catch { /* Wait for dom-ready. */ }
+  }, [active, shown]);
+  useExternalEvent(subscribeAppearance, appearance);
+  useExternalEvent<void>(subscribeUiFont, appearance);
+  useExternalEvent(subscribeLocale, appearance);
+  useIpcEvent('uiWidget:updated', event => {
+    const el = elRef.current; if (!el) return;
+    const parsed = parseExternalFileUrl(el.getURL());
+    if (parsed && uiWidgetIdentity(parsed.absPath) === uiWidgetIdentity(event.path)) el.reloadIgnoringCache();
+  });
+  useBrowserGuest(tab.id, elRef, appearance);
   return (
     <webview
       ref={elRef}

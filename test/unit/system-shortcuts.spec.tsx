@@ -11,6 +11,12 @@ import { KeybindingsPane } from '../../src/renderer/src/components/settings/Keyb
 
 const screenshot = { id: 'shot', name: '截图', chord: 'ctrl+alt+a' };
 describe('system shortcuts', () => {
+  it('reports a failed initial shortcut configuration read', async () => {
+    currentApiMock().override('config.get', async () => { throw new Error('shortcut read failed'); });
+    render(<SystemShortcutsSettings/>);
+    expect((await screen.findByRole('alert')).textContent).toContain('shortcut read failed');
+    expect((screen.getByLabelText('系统组合键') as HTMLButtonElement).disabled).toBe(true);
+  });
   it('switches between workbench and system recording without re-enabling application shortcuts', async () => {
     const settings = vi.fn();
     function Pane() { useKeybinding('settings.open', settings); return <KeybindingsPane/>; }

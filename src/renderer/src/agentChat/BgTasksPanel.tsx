@@ -1,3 +1,4 @@
+import { useClock } from '../hooks/useClock';
 /**
  * 后台任务面板：与输入壳同宽的上弹浮层（portal 进 .chat-input-shell 渲染，
  * mp-pop mp-pop-up + usePresence；见 BgTasksArea 头注释）。
@@ -7,7 +8,7 @@
  * - 后台终端 = TerminalView 直连 bg-* PTY（实时输出 + 可打字介入）；
  * - 定时器 = 倒计时卡。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BgTaskRecord } from '../../../shared/backgroundTasks';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
@@ -169,12 +170,7 @@ function SubagentDetail(props: {
 function TimerDetail(props: { task: BgTaskRecord; onCancel: () => void }): React.JSX.Element {
   const { task } = props;
   const { t } = useTranslation();
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    if (task.status !== 'running' || !task.wakeAt) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [task.status, task.wakeAt]);
+  const now = useClock(task.status === 'running' && task.wakeAt ? 1000 : null);
   const left = task.wakeAt ? Math.max(0, task.wakeAt - now) : 0;
   const min = Math.floor(left / 60000);
   const sec = Math.floor((left % 60000) / 1000);

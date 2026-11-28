@@ -18,9 +18,6 @@ boundary('main/agent/orchestrator/turnGate.mjs','export const releaseTurnGate=()
 boundary('main/agent/orchestrator/memoryInjection.mjs','export const composeReadPathTurnText=async(_ctx,_bucket,_id,text)=>text;');
 boundary('main/turnChanges/runtime.mjs','export const turnChanges=()=>({begin:(_owner,id)=>globalThis.__reviewTracker(id)});');
 boundary('main/attachments/service.mjs','export const clearAttachments=()=>{};');
-const electronStub=path.join(compiled,'node_modules','electron'); fs.mkdirSync(electronStub,{recursive:true});
-fs.writeFileSync(path.join(electronStub,'package.json'),JSON.stringify({type:'module',main:'index.js'}));
-fs.writeFileSync(path.join(electronStub,'index.js'),`export const app={getPath:()=>${JSON.stringify(tmp)}};`);
 const {startTurn}=await import(pathToFileURL(entry));
 const {workspaceRootUsesFor}=await import(pathToFileURL(compile('main/workspaceRootUses.ts')));
 const {initialCompactBreakerState}=await import(pathToFileURL(compile('shared/compactBreaker.ts')));

@@ -1,34 +1,44 @@
+import { useRightExtensionNavigation } from '../hooks/useRightExtensionNavigation';
+import { useRightSessionArchiveLifecycle } from '../hooks/useRightSessionArchiveLifecycle';
+import { useAgentCenterFileSurface } from '../hooks/useAgentCenterFileSurface';
+import { useRightWorkspacePersistence } from '../hooks/useRightWorkspacePersistence';
+import { useRightBookmarks } from '../hooks/useRightBookmarks';
+import { useAgentRightPanelControl, useAgentRightPanelCommands } from '../hooks/useAgentRightPanelControl';
+import { useRightWorkspaceFileRequest } from '../hooks/useRightWorkspaceFileRequest';
+import { useRightTurnReviewRequest } from '../hooks/useRightTurnReviewRequest';
+import { useRightPinRequests } from '../hooks/useRightPinRequests';
+import { useRightWorkspaceFileClose } from '../hooks/useRightWorkspaceFileClose';
+import { usePendingAgentRightOpens } from '../hooks/usePendingAgentRightOpens';
+import { useRightPanelPublication } from '../hooks/useRightPanelPublication';
+import { useArchivedRightTabsSync } from '../hooks/useArchivedRightTabsSync';
+import { useRightBrowserHistoryRetention } from '../hooks/useRightBrowserHistoryRetention';
+import { useScopedState } from '../hooks/useScopedState';
+import { useIpcEvent } from '../hooks/useIpcEvent';
 import { BrandLoading } from '../components/BrandLoader';
-import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { runtimeSurface, type SessionMeta } from '../../../shared/types';
 import { randomUuid } from '../../../shared/randomUuid';
 import { IconChat, IconLayout, IconPlus, IconRefresh, IconTerminal, IconWrench } from '../components/icons';
 import { runSessionRestart, sessionRestartActions } from '../sessionRestartActions';
-import { beginDockReturn, centerFileDockKey, centerFileHostKey, releaseCenterFileDock, RightDockHost, onRightPinRequest, publishRightPins, rightDockKey, rightDockSnapshot, showInCenter } from '../rightDock';
-import { isWorkspaceFileClosePending, prepareWorkspaceFiles, registerWorkspaceFileClose } from '../workspaceFileClose';
+import { centerFileDockKey, releaseCenterFileDock, RightDockHost, rightDockKey, rightDockSnapshot, showInCenter } from '../rightDock';
 import { useUiStore, useWorkspaceStore, useSessionStore, useRuntimesStore } from '../store';
 import { useWorkspaceFile } from '../hooks/useWorkspaceFile';
 import { useKeybinding } from '../keybindings/KeybindingHost';
 import { RightWorkspaceContext, rightToolbarHosts, type RightContentToolbarHosts, type RightWorkspaceBridge } from '../rightWorkspace';
-import { publishAgentCenterFiles, registerAgentCenterFile, registerAgentCenterFileRead, registerAgentCenterFileRelease, registerAgentRightClose, registerAgentRightFocus, registerAgentRightLayout, registerAgentRightOpen, registerRightPanelState, readRightPanelState, rightLayoutMatches, type AgentRightOpenResult } from '../rightPanelState';
-import { readFileEditorStates } from '../fileEditorState';
-import { readArchivedRightTabs, serializeArchivedRightTabs, writeArchivedRightTabs } from '../archivedRightTabs';
+import { readArchivedRightTabs } from '../archivedRightTabs';
 import type { RightAction } from '../../../shared/rightWorkspace';
-import { activeRightTab, initialRightWorkspace, isDockedRightContent, planRightHistory, projectRightTabs, reduceRightWorkspace, rightContentKey, rightResources, rightScope, rightTabAppliesToSession, rightWebHistoryKeys, saveRightWorkspace, visibleRightTabs, RIGHT_UTILITY_TITLES as UTILITY_TITLES, type ResourcePanel, type RightContent, type RightOpenScope, type RightTab, type RightUtilityId, type RightWebReplay } from '../../../shared/rightWorkspace';
+import { activeRightTab, initialRightWorkspace, planRightHistory, projectRightTabs, reduceRightWorkspace, rightContentKey, rightResources, rightScope, visibleRightTabs, type ResourcePanel, type RightContent, type RightOpenScope, type RightTab, type RightWebReplay } from '../../../shared/rightWorkspace';
 import { RightWorkspaceToolbar, RightWorkspaceContentToolbar } from '../components/RightWorkspaceToolbar';
 import { BookmarksPanel } from '../components/BookmarksPanel';
 import { ErrorTip } from '../components/ErrorTip';
 import type { FilesPanelHandle } from './FilesPanel';
 import { SplitPane } from '../components/SplitPane';
-import { useExtensionWorkbenchNavigation as useWorkbenchNavigation, setExtensionPlacement as setExtensionPlacement } from '../extensionWorkbench';
+import { setExtensionPlacement, useExtensionWorkbenchNavigation } from '../extensionWorkbench';
 import { ExtensionTabHost, extensionSurfaceKey } from '../components/ExtensionSurface';
 import { usePresence } from '../components/motion';
 import { usePaneFullscreen } from '../hooks/usePaneFullscreen';
-import type { RightPanelLayoutChange } from '../../../shared/panelState';
-import { rightPanelLayoutTabIds, validateRightPanelSplit, type RightPanelSplit } from '../../../shared/rightPanelLayout';
-import { panelNavigationCurrent } from '../panelNavigationIdentity';
+import { type RightPanelSplit } from '../../../shared/rightPanelLayout';
 import { useRightWorkspaceSplit } from '../hooks/useRightWorkspaceSplit';
 import { RightWorkspaceSnapPicker, RightWorkspaceSplitControls, type RightSnapSource } from '../components/RightWorkspaceSplitControls';
 import { isWebGateway } from '../webGatewayEnvironment';
@@ -51,7 +61,7 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   const { activeId, sessions: allSessions } = useSessionStore();
   const workspace = workspaces.find(w => w.id === (activeWorkspaceId ?? workspaces[0]?.id));
   const workspaceId = workspace?.id ?? '', sessionId = activeId ?? '';
-  const navigation = useWorkbenchNavigation(workspaceId);
+  const navigation = useExtensionWorkbenchNavigation(workspaceId);
   const rootScope = JSON.stringify([workspaceId, workspace?.rootsRevision ?? 0]);
   const { cfg, ready, patch, workspaceId: configWorkspaceId } = useWorkspaceFile();
   const { openWorkspaceFile, clearOpenWorkspaceFile, openTurnReview, clearTurnReview, flashTip, requestShowWorkspace } = useUiStore();
@@ -59,293 +69,37 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   const [archiveLoad] = useState(readArchivedRightTabs);
   const [model, dispatchModel] = useReducer(reduceRightWorkspace, undefined, () => reduceRightWorkspace(initialRightWorkspace(workspaceId, sessionId), { type: 'restoreArchived', tabs: archiveLoad.tabs }));
   const bookmarkScope = JSON.stringify([workspaceId, workspace?.controlRoot ?? workspace?.path, workspace?.rootsRevision ?? 0]);
-  const currentBookmarkScope = useRef(bookmarkScope);
-  currentBookmarkScope.current = bookmarkScope;
-  const bookmarkLoad = useRef<{ scope: string; ready: boolean; sent: number; applied: number } | null>(null);
-  const [bookmarkError, setBookmarkError] = useState<{ scope: string; message: string } | null>(null);
-  useEffect(() => {
-    if (!workspaceId || workspaceId !== activeWorkspaceId || !ready || configWorkspaceId !== workspaceId) return;
-    if (bookmarkLoad.current?.scope === bookmarkScope) return;
-    const owner = { scope: bookmarkScope, ready: false, sent: 0, applied: 0 };
-    bookmarkLoad.current = owner;
-    dispatchModel({ type: 'bookmarkSnapshot', workspaceId });
-    setBookmarkError(null);
-    const current = () => bookmarkLoad.current === owner && currentBookmarkScope.current === bookmarkScope;
-    void Promise.resolve().then(() => {
-      if (!window.api.workspaceBookmarks) throw new Error(t('收藏夹尚未就绪'));
-      return window.api.workspaceBookmarks.read(workspaceId);
-    }).then(result => {
-      if (!current()) return;
-      if (!result.ok) throw new Error(result.error);
-      const { snapshot, cleanupError } = result;
-      owner.ready = true;
-      dispatchModel({ type: 'bookmarkSnapshot', workspaceId, saved: snapshot });
-      if (cleanupError) setBookmarkError({ scope: bookmarkScope, message: t('收藏夹迁移清理失败：{{error}}', { error: cleanupError }) });
-    }).catch(error => {
-      if (current()) setBookmarkError({ scope: bookmarkScope, message: t('收藏夹读取失败：{{error}}', { error: String(error) }) });
-    });
-  }, [workspaceId, activeWorkspaceId, ready, configWorkspaceId, bookmarkScope, t]);
+  const bookmarks = useRightBookmarks({ workspaceId, activeWorkspaceId, ready, configWorkspaceId, scope: bookmarkScope, dispatch: dispatchModel, hydrated: model.hydrated, defaultsVersion: model.bookmarkDefaultsVersion, flashTip });
   const dispatch = useCallback((action: RightAction): void => {
-    if (action.type !== 'bookmarkChange') { dispatchModel(action); return; }
-    const owner = bookmarkLoad.current;
-    if (action.workspaceId !== workspaceId || currentBookmarkScope.current !== bookmarkScope || owner?.scope !== bookmarkScope || !owner.ready) return;
-    const seq = ++owner.sent;
-    const current = () => bookmarkLoad.current === owner && currentBookmarkScope.current === bookmarkScope;
-    void window.api.workspaceBookmarks.change(workspaceId, action.change).then(result => {
-      if (!current() || seq < owner.applied) return;
-      if (!result.ok) throw new Error(result.error);
-      owner.applied = seq;
-      dispatchModel({ type: 'bookmarkSnapshot', workspaceId, saved: result.snapshot });
-    }).catch(error => {
-      if (current()) setBookmarkError({ scope: bookmarkScope, message: t('收藏夹保存失败：{{error}}', { error: String(error) }) });
-    });
-  }, [bookmarkScope, workspaceId, t]);
+    if (action.type === 'bookmarkChange') bookmarks.change(action);
+    else dispatchModel(action);
+  }, [bookmarks.change]);
   const operation = useRef<TabOperation | null>(null);
   const [operationBusy, setOperationBusy] = useState(false);
-  const lastNavigation = useRef(navigation);
   if (model.workspaceId !== workspaceId || model.sessionId !== sessionId) dispatch({ type: 'scope', workspaceId, sessionId });
-  useEffect(() => {
-    const previous = lastNavigation.current;
-    lastNavigation.current = navigation;
-    if (navigation.workspaceId !== workspaceId || !navigation.sourceRootId) return;
-    dispatch({ type: 'extensions', contents: navigation.nodes
-      .filter(node => node.kind === 'extension' && node.placement === 'tab')
-      .map(node => ({ kind: 'extension' as const, nodeId: node.id, title: node.title })),
-      available: navigation.nodes.filter(node => node.kind === 'extension').map(node => node.id),
-      held: operation.current?.extensions,
-      record: previous !== navigation && previous.workspaceId === workspaceId && previous.sourceRootId === navigation.sourceRootId &&
-        previous.selectionRevision === navigation.selectionRevision });
-  }, [workspaceId, navigation, operationBusy]);
-  useEffect(() => {
-    if (remote) return;
-    void window.api.browser.retainPanelHistory?.(rightWebHistoryKeys(model)).catch(error => flashTip(String(error)));
-  }, [model.histories, flashTip, remote]);
+  const reconcileExtensions = useRightExtensionNavigation(workspaceId, operation, dispatch);
+  useRightBrowserHistoryRetention(model, remote);
   const modelRef = useRef(model); modelRef.current = model;
   const rightSplitRef = useRef<RightPanelSplit | null>(null);
   const panelReadRef = useRef({ ready, configWorkspaceId });
   panelReadRef.current = { ready, configWorkspaceId };
-  useEffect(() => registerRightPanelState(() => {
-    const current = modelRef.current;
-    if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== current.workspaceId ||
-        !current.hydrated.includes(current.workspaceId)) return null;
-    return { workspaceId: current.workspaceId, sessionId: current.sessionId,
-      selectedTabId: activeRightTab(current)?.id ?? null, split: structuredClone(rightSplitRef.current),
-      tabs: visibleRightTabs(current).map(tab => ({ id: tab.id, pinned: tab.pinned,
-        content: structuredClone(tab.content), origin: tab.origin ?? 'unknown', deferredDock: tab.deferredDock === true })),
-      editors: readFileEditorStates(current.workspaceId) };
-  }), []);
+  useAgentRightPanelControl(modelRef, rightSplitRef, panelReadRef, dispatch);
   const scopeIdentity = JSON.stringify([rootScope, sessionId]);
   const scopeEpoch = useRef({ identity: scopeIdentity, epoch: 0 });
   if (scopeEpoch.current.identity !== scopeIdentity) scopeEpoch.current = { identity: scopeIdentity, epoch: scopeEpoch.current.epoch + 1 };
   const requestScopeRef = useRef(''); requestScopeRef.current = JSON.stringify(scopeEpoch.current);
-  useEffect(() => registerAgentRightClose((requestedWorkspace, tabId, expectedContent) => {
-    // Flush any already queued user pin/selection before taking the snapshot.
-    flushSync(() => {});
-    const currentModel = modelRef.current;
-    if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== currentModel.workspaceId ||
-        requestedWorkspace !== currentModel.workspaceId || !currentModel.hydrated.includes(requestedWorkspace)) {
-      throw new Error('Right panel is unavailable for the requested workspace');
-    }
-    const tab = visibleRightTabs(currentModel).find(item => item.id === tabId);
-    if (!tab) throw new Error('Panel tab not found');
-    if (expectedContent !== undefined && JSON.stringify(tab.content) !== expectedContent) throw new Error('Panel tab changed; inspect before retrying');
-    if (tab.pinned) throw new Error('Pinned tabs cannot be closed by an agent');
-    if (tab.scope === 'workspace' && !isDockedRightContent(tab.content)) throw new Error('Workspace tabs cannot be closed by an agent');
-    if ((tab.content.kind === 'session' || tab.content.kind === 'utility') && tab.origin !== 'agent') {
-      throw new Error('User-docked views cannot be closed by an agent');
-    }
-    if (tab.content.kind === 'review' && tab.origin !== 'agent') throw new Error('User-owned reviews cannot be closed by an agent');
-    if (tab.content.kind !== 'file' && tab.content.kind !== 'image' && tab.content.kind !== 'git' && tab.content.kind !== 'diff' && tab.content.kind !== 'session' && tab.content.kind !== 'utility' && tab.content.kind !== 'review') {
-      throw new Error('Closing this panel content kind is not implemented');
-    }
-    if (tab.content.kind === 'file' || tab.content.kind === 'image') {
-      const target = tab.content;
-      if (rightDockSnapshot().docked.has(centerFileDockKey(tab.id))) throw new Error('File is in use in the center');
-      if (target.external || !target.fileRef) throw new Error('Closing external file views is not implemented');
-      if (readFileEditorStates(requestedWorkspace).some(editor => editor.unsaved && editor.path === target.path &&
-          editor.fileRef?.rootId === target.fileRef?.rootId)) throw new Error('Cannot close a file with unsaved changes');
-    }
-    flushSync(() => dispatch({ type: 'close', ids: [tabId], record: false }));
-    if (visibleRightTabs(modelRef.current).some(item => item.id === tabId)) throw new Error('Panel close outcome is unknown; inspect before retrying');
-    return { tabId, closed: true };
-  }), []);
-  useEffect(() => registerAgentRightFocus((requestedWorkspace, tabId, expectedContent) => {
-    flushSync(() => {});
-    const currentModel = modelRef.current;
-    if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== currentModel.workspaceId ||
-        requestedWorkspace !== currentModel.workspaceId || !currentModel.hydrated.includes(requestedWorkspace)) {
-      throw new Error('Right panel is unavailable for the requested workspace');
-    }
-    const tab = visibleRightTabs(currentModel).find(item => item.id === tabId);
-    if (!tab) throw new Error('Panel tab not found');
-    if (expectedContent !== undefined && JSON.stringify(tab.content) !== expectedContent) throw new Error('Panel tab changed; inspect before retrying');
-    if (activeRightTab(currentModel)?.id !== tabId && readFileEditorStates(requestedWorkspace).some(editor => editor.active && editor.unsaved)) {
-      throw new Error('Cannot change the selected tab while the active editor has unsaved changes');
-    }
-    if ((tab.content.kind === 'file' || tab.content.kind === 'image') && rightDockSnapshot().docked.has(centerFileDockKey(tab.id))) {
-      if (readFileEditorStates(requestedWorkspace).some(editor => editor.active && editor.unsaved)) throw new Error('Cannot move a file with unsaved changes');
-      const result = releaseCenterFileDock(tab.id);
-      if (!result.ok) throw new Error(result.error);
-    }
-    flushSync(() => dispatch({ type: 'select', id: tabId }));
-    if (activeRightTab(modelRef.current)?.id !== tabId) throw new Error('Panel focus outcome is unknown; inspect before retrying');
-    return { tabId, selected: true };
-  }), []);
-  const pendingAgentOpens = useRef(new Set<{ key: string; expected?: string; scope: string; focus: boolean; existing: boolean;
-    resolve: (result: AgentRightOpenResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>());
-  useEffect(() => registerAgentCenterFile((requestedWorkspace, content) => {
-    flushSync(() => {});
-    const currentModel = modelRef.current;
-    if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== currentModel.workspaceId ||
-        requestedWorkspace !== currentModel.workspaceId || !currentModel.hydrated.includes(requestedWorkspace)) throw new Error('File surface is unavailable for the requested workspace');
-    if (!content.fileRef || content.fileRef.workspaceId !== requestedWorkspace || content.fileRef.relativePath !== content.path || content.external || content.directory) {
-      throw new Error('Center file requires a workspace file reference');
-    }
-    const key = rightContentKey(content);
-    const find = () => projectRightTabs(modelRef.current).find(tab => !tab.suspended && rightTabAppliesToSession(tab, currentModel.sessionId) && rightContentKey(tab.content) === key);
-    const existing = find();
-    if (!existing) flushSync(() => dispatch({ type: 'openCenterOwned', workspaceId: requestedWorkspace, sessionId: currentModel.sessionId, content }));
-    const tab = find();
-    if (!tab) throw new Error('Center file preparation outcome is unknown; inspect before retrying');
-    return { tabId: tab.id, existing: !!existing, centerOnly: tab.centerOnly === true };
-  }), []);
-  useEffect(() => registerAgentCenterFileRead((requestedWorkspace, tabId) => {
-    const currentModel = modelRef.current;
-    if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== currentModel.workspaceId ||
-        requestedWorkspace !== currentModel.workspaceId || !currentModel.hydrated.includes(requestedWorkspace)) throw new Error('File surface is unavailable for the requested workspace');
-    const tab = projectRightTabs(currentModel).find(item => item.id === tabId && !item.suspended && rightTabAppliesToSession(item, currentModel.sessionId));
-    if (!tab || (tab.content.kind !== 'file' && tab.content.kind !== 'image')) return null;
-    return { tabId: tab.id, centerOnly: tab.centerOnly === true, pinned: tab.pinned, content: structuredClone(tab.content) };
-  }), []);
-  useEffect(() => { publishAgentCenterFiles(); }, [model]);
-  useEffect(() => registerAgentCenterFileRelease((requestedWorkspace, tabId, expectedContent) => {
-    flushSync(() => {});
-    const currentModel = modelRef.current;
-    if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== currentModel.workspaceId ||
-        requestedWorkspace !== currentModel.workspaceId || !currentModel.hydrated.includes(requestedWorkspace)) throw new Error('File surface is unavailable for the requested workspace');
-    const tab = projectRightTabs(currentModel).find(item => item.id === tabId && !item.suspended);
-    if (!tab || JSON.stringify(tab.content) !== expectedContent) throw new Error('File surface changed; inspect before retrying');
-    if (!tab.centerOnly) return { released: false };
-    if (tab.pinned || (tab.content.kind !== 'file' && tab.content.kind !== 'image') || !tab.content.fileRef) throw new Error('File surface cannot be released');
-    if (rightDockSnapshot().docked.has(`center-file:${tab.id}`)) throw new Error('Cannot release a file while its center host is in use');
-    const file = tab.content;
-    if (readFileEditorStates(requestedWorkspace).some(editor => editor.path === file.path && editor.fileRef?.rootId === file.fileRef?.rootId && (editor.active || editor.unsaved))) {
-      throw new Error('Cannot release an active or unsaved file');
-    }
-    flushSync(() => dispatch({ type: 'releaseCenterOwned', workspaceId: requestedWorkspace, id: tabId, expectedContent }));
-    if (modelRef.current.tabs.some(item => item.id === tabId)) throw new Error('File release outcome is unknown; inspect before retrying');
-    return { released: true };
-  }), []);
-  useEffect(() => registerAgentRightOpen((requestedWorkspace, content, focus) => {
-    const currentModel = modelRef.current;
-    if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== currentModel.workspaceId ||
-        requestedWorkspace !== currentModel.workspaceId || !currentModel.hydrated.includes(requestedWorkspace)) {
-      return Promise.reject(new Error('Right panel is unavailable for the requested workspace'));
-    }
-    if (content.kind === 'session') {
-      const sessionId = content.sessionId;
-      const session = sessionsRef.current.find(item => item.id === sessionId && !item.archived && item.workspaceId === requestedWorkspace);
-      if (!session) return Promise.reject(new Error('Session is not available in the requested workspace'));
-      content = { kind: 'session', sessionId: session.id, title: session.name,
-        chat: runtimeSurface(runtimesRef.current.find(runtime => runtime.id === session.runtime)) === 'chat' };
-    } else if (content.kind === 'utility') {
-      if (!Object.hasOwn(UTILITY_TITLES, content.sel)) return Promise.reject(new Error('Utility is not available'));
-      content = { kind: 'utility', sel: content.sel, title: UTILITY_TITLES[content.sel] };
-    } else if (content.kind === 'review') {
-      if (!content.owner || !['gui', 'dispatch'].includes(content.owner.kind) || !content.owner.id ||
-          (content.owner.kind === 'dispatch' && content.owner.id !== requestedWorkspace)) return Promise.reject(new Error('Invalid review owner'));
-    } else if (content.kind === 'git' || content.kind === 'diff') {
-      if (!content.repoPath) return Promise.reject(new Error('Agent Git open requires a repository path'));
-      if (content.kind === 'diff' && (!content.filePath || typeof content.staged !== 'boolean')) return Promise.reject(new Error('Agent diff open requires a file path and stage'));
-    } else if (content.kind === 'web') {
-      // Trusted main-process presentation; checked against the full tab model below.
-    } else if (!content.fileRef || content.fileRef.workspaceId !== requestedWorkspace || content.fileRef.relativePath !== content.path ||
-        content.external || content.directory) return Promise.reject(new Error('Agent file open requires a workspace file reference'));
-    if (content.kind === 'web') {
-      if (!focus || !content.ownerSessionId || !/^https?:/i.test(content.url)) return Promise.reject(new Error('Browser presentation requires an owned HTTP(S) tab and focus'));
-      const matches = currentModel.tabs.filter(tab => tab.workspaceId === requestedWorkspace && !tab.suspended && tab.sessionId === content.ownerSessionId &&
-        tab.content.kind === 'web' && tab.content.browserId === content.browserId && tab.content.url === content.url);
-      if (matches.length !== 1) return Promise.reject(new Error('Owned browser tab is unavailable or changed'));
-      if (readFileEditorStates(requestedWorkspace).some(editor => editor.active && editor.unsaved)) return Promise.reject(new Error('Cannot change the selected tab while the active editor has unsaved changes'));
-      flushSync(() => dispatch({ type: 'presentWeb', browserId: content.browserId, url: content.url, ownerSessionId: content.ownerSessionId }));
-      const shown = visibleRightTabs(modelRef.current).find(tab => tab.id === matches[0].id);
-      if (!shown || activeRightTab(modelRef.current)?.id !== shown.id) return Promise.reject(new Error('Browser presentation outcome is unknown'));
-      return Promise.resolve({ tabId: shown.id, existing: true, selected: true });
-    }
-    const key = rightContentKey(content);
-    const centerBacked = projectRightTabs(currentModel).find(tab => !tab.suspended && rightTabAppliesToSession(tab, currentModel.sessionId) && rightContentKey(tab.content) === key && rightDockSnapshot().docked.has(centerFileDockKey(tab.id)));
-    if (!focus && projectRightTabs(currentModel).some(tab => tab.centerOnly && !tab.suspended && tab.sessionId === currentModel.sessionId && rightContentKey(tab.content) === key)) {
-      return Promise.reject(new Error('Content is already open in the center; focus is required to move it'));
-    }
-    if (!focus && centerBacked) return Promise.reject(new Error('Content is already open in the center; focus is required to move it'));
-    const existing = visibleRightTabs(currentModel).find(tab => rightContentKey(tab.content) === key);
-    const selected = activeRightTab(currentModel);
-    const changedReview = content.kind === 'review' && existing && (existing.content.kind !== 'review' ||
-      existing.content.owner.kind !== content.owner.kind || existing.content.owner.id !== content.owner.id ||
-      existing.content.messageId !== content.messageId || existing.content.filePath !== content.filePath || existing.content.repoPath !== content.repoPath);
-    if (changedReview && (existing.scope === 'workspace' || existing.pinned || existing.origin !== 'agent')) {
-      return Promise.reject(new Error('Cannot replace a workspace-scoped, pinned or user-owned review'));
-    }
-    if (changedReview && !focus && existing.id === selected?.id) return Promise.reject(new Error('Cannot change the visible review in the background'));
-    if (focus && selected?.id !== existing?.id && readFileEditorStates(requestedWorkspace).some(editor => editor.active && editor.unsaved)) {
-      return Promise.reject(new Error('Cannot change the selected tab while the active editor has unsaved changes'));
-    }
-    if (focus && centerBacked) {
-      if (readFileEditorStates(requestedWorkspace).some(editor => editor.active && editor.unsaved)) return Promise.reject(new Error('Cannot move a file with unsaved changes'));
-      const result = releaseCenterFileDock(centerBacked.id);
-      if (!result.ok) return Promise.reject(new Error(result.error));
-    }
-    if (existing && !changedReview && (!focus || existing.id === selected?.id)) {
-      return Promise.resolve({ tabId: existing.id, existing: true, selected: selected?.id === existing.id });
-    }
-    return new Promise<AgentRightOpenResult>((resolve, reject) => {
-      const pending = { key, ...(changedReview ? { expected: JSON.stringify(content) } : {}), scope: requestScopeRef.current, focus, existing: !!existing, resolve, reject,
-        timer: setTimeout(() => { pendingAgentOpens.current.delete(pending); reject(new Error('Panel open result is unknown; inspect the panel before retrying')); }, 5000) };
-      pendingAgentOpens.current.add(pending);
-      if (existing && !changedReview) dispatch({ type: 'select', id: existing.id });
-      else dispatch({ type: 'openOwned', workspaceId: requestedWorkspace, sessionId: currentModel.sessionId, content, focus, origin: 'agent' });
-    });
-  }), []);
-  useEffect(() => {
-    for (const pending of pendingAgentOpens.current) {
-      if (pending.scope !== requestScopeRef.current) {
-        clearTimeout(pending.timer); pendingAgentOpens.current.delete(pending);
-        pending.reject(new Error('Panel open outcome is unknown after the workspace changed'));
-        continue;
-      }
-      const tab = visibleRightTabs(model).find(item => rightContentKey(item.content) === pending.key);
-      if (!tab || (pending.expected && JSON.stringify(tab.content) !== pending.expected) || (pending.focus && activeRightTab(model)?.id !== tab.id)) continue;
-      clearTimeout(pending.timer); pendingAgentOpens.current.delete(pending);
-      pending.resolve({ tabId: tab.id, existing: pending.existing, selected: activeRightTab(model)?.id === tab.id });
-    }
-  }, [model]);
-  useEffect(() => () => {
-    for (const pending of pendingAgentOpens.current) {
-      clearTimeout(pending.timer); pending.reject(new Error('Panel open outcome is unknown after panel closed'));
-    }
-    pendingAgentOpens.current.clear();
-  }, []);
+  const trackAgentOpen = usePendingAgentRightOpens(model, requestScopeRef.current);
+  useAgentCenterFileSurface(modelRef, panelReadRef, dispatch);
+  useRightPanelPublication(model, workspaceId);
   const filesRef = useRef<FilesPanelHandle>(null);
   const flushers = useRef(new Map<string, () => Promise<void>>());
-  useEffect(() => registerWorkspaceFileClose(async requestedWorkspace => {
-    const read = () => modelRef.current.tabs.filter(tab => tab.workspaceId === requestedWorkspace && !tab.suspended &&
-      (tab.content.kind === 'file' || tab.content.kind === 'image')).map(tab => ({ id: tab.id,
-        identity: JSON.stringify({ content: tab.content, scope: tab.scope, pinned: tab.pinned, centerOnly: tab.centerOnly, sessionId: tab.sessionId }),
-        docked: rightDockSnapshot().docked.has(centerFileDockKey(tab.id)) }));
-    return prepareWorkspaceFiles({ read, dirty: () => readFileEditorStates(requestedWorkspace).some(editor => editor.unsaved),
-      flush: async id => { await flushers.current.get(id)?.(); },
-      begin: ids => beginDockReturn(ids.map(id => ({ dockKey: centerFileDockKey(id), hostKey: centerFileHostKey(id) }))),
-      remove: () => { flushSync(() => dispatch({ type: 'forgetWorkspaceFiles', workspaceId: requestedWorkspace })); }
-    });
-  }), []);
+  useRightWorkspaceFileClose(modelRef, flushers, dispatch);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [location, setLocation] = useState<HTMLDivElement | null>(null);
-  const [gitReveal, setGitReveal] = useState<{ path: string; nonce: number; workspaceId: string } | null>(null);
+  const [gitReveal, setGitReveal] = useScopedState<{ path: string; nonce: number; workspaceId: string } | null>([rootScope], null);
   const [filesHost, setFilesHost] = useState<HTMLDivElement | null>(null);
   const [gitHost, setGitHost] = useState<HTMLDivElement | null>(null);
   const [browserHost, setBrowserHost] = useState<HTMLDivElement | null>(null);
-  const [saveError, setSaveError] = useState<{ workspaceId: string; message: string } | null>(null);
-  useEffect(() => { setSaveError(null); }, [workspaceId]);
   const current = activeRightTab(model), tabs = visibleRightTabs(model), resources = rightResources(model);
   const fullscreenRoot = useRef<HTMLDivElement>(null);
   const fullscreenSelection = useRef(false);
@@ -358,61 +112,15 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
     if (!current) void fullscreen.exit();
     else if (current.id !== fullscreen.target) void fullscreen.enter(current.id);
   }, [current?.id, fullscreen.target, fullscreen.enter, fullscreen.exit]);
-  useEffect(() => window.api.on('browser:escape', event => {
+  useIpcEvent('browser:escape', event => {
     if (fullscreen.target && current?.content.kind === 'web' && current.content.browserId === event.tabId) void fullscreen.exit();
-  }), [fullscreen.target, fullscreen.exit, current]);
+  });
   const history = model.histories[rightScope(model)], presence = usePresence(!resources.collapsed);
-  const savedRef = useRef(new Map<string, string>());
-  const archivedSavedRef = useRef('');
-  useEffect(() => {
-    if (archiveLoad.error) flashTip(t('归档标签恢复记录不可用：{{error}}', { error: archiveLoad.error }));
-  }, [archiveLoad.error, flashTip, t]);
-  useEffect(() => {
-    if (archiveLoad.error) return;
-    const value = serializeArchivedRightTabs(model);
-    if (value === archivedSavedRef.current) return;
-    try {
-      writeArchivedRightTabs(value);
-      archivedSavedRef.current = value;
-    } catch (error) {
-      flashTip(t('归档标签恢复记录不可用：{{error}}', { error: error instanceof Error ? error.message : String(error) }));
-    }
-  }, [model.tabs, archiveLoad.error, flashTip, t]);
-  useEffect(() => {
-    if (!ready || configWorkspaceId !== workspaceId || !workspaceId || model.hydrated.includes(workspaceId)) return;
-    if (cfg.rightWorkspace) {
-      const { bookmarks: _bookmarks, bookmarkDefaultsVersion: _version, ...layout } = cfg.rightWorkspace;
-      savedRef.current.set(workspaceId, JSON.stringify(layout));
-      dispatchModel({ type: 'hydrate', workspaceId, saved: layout });
-    } else dispatchModel({ type: 'hydrate', workspaceId });
-  }, [ready, configWorkspaceId, workspaceId, model.hydrated, cfg.rightWorkspace]);
-  useEffect(() => {
-    if (model.hydrated.includes(workspaceId) && model.bookmarkDefaultsVersion[workspaceId] === 0) flashTip(t('默认收藏未添加：收藏夹层级或数量超过上限'));
-  }, [model.hydrated, model.bookmarkDefaultsVersion, workspaceId, flashTip, t]);
-  useEffect(() => {
-    if (!ready || configWorkspaceId !== workspaceId || !model.hydrated.includes(workspaceId)) return;
-    const saved = saveRightWorkspace(model), json = JSON.stringify(saved);
-    if (savedRef.current.get(workspaceId) === json) return;
-    savedRef.current.set(workspaceId, json);
-    void patch({ rightWorkspace: saved }, workspaceId).then(result => {
-      if (!result.ok && modelRef.current.workspaceId === workspaceId) {
-        savedRef.current.delete(workspaceId);
-        if (result.reason !== 'not-ready' && result.reason !== 'stale-owner') setSaveError({ workspaceId, message: t('标签页状态保存失败') });
-      }
-    }).catch(error => {
-      savedRef.current.delete(workspaceId);
-      if (modelRef.current.workspaceId === workspaceId) setSaveError({ workspaceId, message: t('保存失败：{{error}}', { error: error instanceof Error ? error.message : String(error) }) });
-    });
-  }, [model, ready, configWorkspaceId, workspaceId, patch, flashTip, t]);
+  useArchivedRightTabsSync(model, archiveLoad);
+  const saveError = useRightWorkspacePersistence({ model, workspaceId, configWorkspaceId, ready,
+    config: cfg.rightWorkspace, patch, dispatch: dispatchModel });
   const open = useCallback((content: RightContent, source: 'preview' | 'keep' = 'keep', scope: RightOpenScope = 'workspace') => dispatch({ type: 'open', content, source, scope }), []);
-  useEffect(() => {
-    if (!openTurnReview) return;
-    clearTurnReview();
-    if (openTurnReview.workspaceId !== workspaceId || openTurnReview.sessionId !== sessionId) return;
-    const current = activeRightTab(modelRef.current)?.content;
-    const repoPath = current && (current.kind === 'git' || current.kind === 'diff' || current.kind === 'review') ? current.repoPath : undefined;
-    open({ ...openTurnReview.content, repoPath }, 'keep', 'session');
-  }, [openTurnReview, clearTurnReview, workspaceId, sessionId, open]);
+  useRightTurnReviewRequest(openTurnReview, clearTurnReview, workspaceId, sessionId, modelRef, dispatch);
   const registerFile = useCallback((id: string, flush: (() => Promise<void>) | null) => { if (flush) flushers.current.set(id, flush); else flushers.current.delete(id); }, []);
   const startTabOperation = useCallback((affected: RightTab[]): TabOperation => {
     const op = {
@@ -427,7 +135,8 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   const finishTabOperation = useCallback(() => {
     operation.current = null;
     setOperationBusy(false);
-  }, []);
+    reconcileExtensions();
+  }, [reconcileExtensions]);
   const flushClosingFiles = useCallback(async (closing: RightTab[]) => {
     for (const tab of closing) {
       if (tab.content.kind !== 'file' && tab.content.kind !== 'image') continue;
@@ -556,181 +265,44 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   // ── 固定到右侧：会话 / 内置工具标签由左栏与中栏请求，项目内共享；视图由中栏 DockSurface 移入 ──
   const sessionsRef = useRef(allSessions ?? []); sessionsRef.current = allSessions ?? [];
   const runtimesRef = useRef(runtimes); runtimesRef.current = runtimes;
-  /** 只清理「本次运行中见过、后来删除或归档」的会话：会话表初始为空，不能把未加载当成已删除 */
-  const seenSessions = useRef(new Set<string>());
-  const sessionKey = JSON.stringify((allSessions ?? []).map(s => [s.id, s.name, !!s.archived]));
-  const cleanupTasks = useRef(new Set<string>());
-  const cleanupFailures = useRef(new Set<string>());
-  const cleanupSessionKey = useRef(sessionKey);
-  const [cleanupRevision, setCleanupRevision] = useState(0);
-  if (cleanupSessionKey.current !== sessionKey) {
-    cleanupSessionKey.current = sessionKey;
-    cleanupFailures.current.clear();
-  }
-  useEffect(() => {
-    const list = sessionsRef.current, live = list.filter(s => !s.archived);
-    const liveIds = new Set(live.map(s => s.id));
-    const removed = [...seenSessions.current].filter(id => !liveIds.has(id));
-    for (const s of list) if (s.archived && !removed.includes(s.id)) removed.push(s.id);
-    seenSessions.current = liveIds;
-    dispatch({ type: 'sessions', titles: live.map(s => ({ id: s.id, title: s.name })), removed });
-  }, [sessionKey]);
-  // Archive keeps only a serializable tab record. Flush file drafts before
-  // unmounting and retire browser guests before allowing a fast unarchive.
-  useEffect(() => {
-    const sessions = new Map(sessionsRef.current.map(session => [session.id, session]));
-    for (const tab of model.tabs) {
-      if (isWorkspaceFileClosePending(tab.workspaceId)) continue;
-      if (tab.scope !== 'session') continue;
-      const session = sessions.get(tab.sessionId);
-      if (!session) continue; // The initial session list can still be loading.
-      if (!session.archived) {
-        if (tab.suspended && !cleanupTasks.current.has(tab.id)) dispatch({ type: 'resume', id: tab.id });
-        continue;
-      }
-      const browserId = tab.content.kind === 'web' ? tab.content.browserId : '';
-      if ((tab.suspended && !browserId) || cleanupTasks.current.has(tab.id) || cleanupFailures.current.has(tab.id)) continue;
-      cleanupTasks.current.add(tab.id);
-      void (async () => {
-        try {
-          if (!tab.suspended) {
-            await flushers.current.get(tab.id)?.();
-            const latest = modelRef.current.tabs.find(item => item.id === tab.id);
-            if (!latest || latest.scope !== 'session') return;
-            dispatch({ type: 'suspend', id: tab.id });
-          }
-          if (browserId) {
-            const result = await window.api.browser.close({ id: browserId });
-            if (!result.ok) throw new Error(t('关闭标签页'));
-            dispatch({ type: 'releaseWeb', id: tab.id, browserId });
-          }
-        } catch (error) {
-          cleanupFailures.current.add(tab.id);
-          flashTip(t('归档时关闭标签失败：{{error}}', { error: error instanceof Error ? error.message : String(error) }));
-        } finally {
-          cleanupTasks.current.delete(tab.id);
-          setCleanupRevision(value => value + 1);
-        }
-      })();
-    }
-  }, [sessionKey, model.tabs, cleanupRevision, flashTip, t]);
-  const sessionContent = useCallback((session: Pick<SessionMeta, 'id' | 'name' | 'runtime'>): RightContent => ({ kind: 'session', sessionId: session.id, title: session.name,
-    chat: runtimeSurface(runtimesRef.current.find(runtime => runtime.id === session.runtime)) === 'chat' }), []);
-  useEffect(() => onRightPinRequest(({ workspaceId: owner, ref, command }) => {
-    if (owner !== modelRef.current.workspaceId) return;
-    const tabs = projectRightTabs(modelRef.current);
-    if (ref.kind === 'utility' && ref.sel.startsWith('nav:')) {
-      const tab = tabs.find(tab => tab.content.kind === 'extension' && tab.content.nodeId === ref.sel.slice(4));
-      if (tab) dispatch({ type: 'select', id: tab.id });
-      requestShowWorkspace();
-      return;
-    }
-    const session = ref.kind === 'session' ? sessionsRef.current.find(s => s.id === ref.sessionId) : undefined;
-    const content: RightContent | null = ref.kind === 'session' ? session ? sessionContent(session) : null
-      : { kind: 'utility', sel: ref.sel as RightUtilityId, title: UTILITY_TITLES[ref.sel as RightUtilityId] };
-    if (!content) return;
-    const existing = tabs.find(tab => rightContentKey(tab.content) === rightContentKey(content));
-    if (command === 'unpin') { if (existing) dispatch({ type: 'close', ids: [existing.id] }); return; }
-    if (command === 'reveal' && existing) dispatch({ type: 'select', id: existing.id });
-    else if (command === 'pin' && existing) {
-      dispatch({ type: 'select', id: existing.id });
-      if (!existing.pinned) dispatch({ type: 'pin', id: existing.id });
-    } else if (command === 'pin') dispatch({ type: 'open', content, origin: 'user' });
-    requestShowWorkspace();
-  }), [sessionContent, requestShowWorkspace]);
+  useRightSessionArchiveLifecycle(model, modelRef, sessionsRef, flushers, dispatch, flashTip);
+  useRightPinRequests(modelRef, sessionsRef, runtimesRef, dispatch, requestShowWorkspace);
   const dockedTabs = projectRightTabs(model).filter(tab => tab.content.kind === 'session' || tab.content.kind === 'utility');
-  const dockedKey = JSON.stringify(dockedTabs.map(tab => [rightContentKey(tab.content), !!tab.deferredDock]));
-  useEffect(() => {
-    publishRightPins(workspaceId, dockedTabs.filter(tab => !tab.deferredDock).flatMap(tab => {
-      const key = tab.content.kind === 'session' ? rightDockKey({ kind: 'session', sessionId: tab.content.sessionId }) : tab.content.kind === 'utility' ? rightDockKey({ kind: 'utility', sel: tab.content.sel }) : null;
-      return key ? [key] : [];
-    }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspaceId, dockedKey]);
   useKeybinding('sideTools.back', () => navigate(-1), active);
   useKeybinding('sideTools.forward', () => navigate(1), active);
-  useEffect(() => {
-    if (!openWorkspaceFile) return;
-    const request = openWorkspaceFile, scope = requestScopeRef.current;
-    clearOpenWorkspaceFile();
-    void (async () => {
-      for (let i = 0; i < 40 && !filesRef.current; i++) await new Promise(resolve => window.setTimeout(resolve, 50));
-      if (requestScopeRef.current !== scope) return;
-      if (!filesRef.current) throw new Error(t('文件面板尚未就绪'));
-      await filesRef.current.openPath(request.fileRef ?? request.path, request.line, request.source ?? 'keep', request.replacePreview, request.scope, request.ownerSessionId);
-    })().catch(error => flashTip(String(error)));
-  }, [openWorkspaceFile, clearOpenWorkspaceFile, flashTip, gitEverActive, t]);
+  useRightWorkspaceFileRequest(openWorkspaceFile, clearOpenWorkspaceFile, filesRef, requestScopeRef, workspaceId, flashTip, gitEverActive);
   const split = useRightWorkspaceSplit(scopeIdentity, tabs, current?.id, full, selectRightTab);
   rightSplitRef.current = split.snapshot;
   const paneStyles = split.styles;
-  const splitBody = useRef<HTMLDivElement>(null);
-  const [snapSource, setSnapSource] = useState<(RightSnapSource & { scope: string }) | null>(null);
+  const splitBody = useRef<HTMLDivElement | null>(null);
+  const focusPaneRef = useRef<(event: Event) => void>(() => {});
+  const focusPaneListener = useCallback((event: Event) => focusPaneRef.current(event), []);
+  const attachSplitBody = useCallback((node: HTMLDivElement | null) => {
+    const previous = splitBody.current;
+    previous?.removeEventListener('pointerdown', focusPaneListener, true);
+    previous?.removeEventListener('focusin', focusPaneListener, true);
+    splitBody.current = node;
+    node?.addEventListener('pointerdown', focusPaneListener, true);
+    node?.addEventListener('focusin', focusPaneListener, true);
+  }, [focusPaneListener]);
+  const [snapSource, setSnapSource] = useScopedState<(RightSnapSource & { scope: string }) | null>([scopeIdentity, full, transitioning, operationBusy], null);
   const dismissSnap = useCallback(() => setSnapSource(null), []);
   const snap = !full && !transitioning && !operationBusy && snapSource?.scope === scopeIdentity &&
     tabs.some(tab => tab.id === snapSource.id) ? snapSource : null;
-  useLayoutEffect(dismissSnap, [dismissSnap, scopeIdentity, full, transitioning, operationBusy]);
-  const applyLayoutRef = useRef<(owner: string, change: RightPanelLayoutChange) => void>(() => {});
-  applyLayoutRef.current = (owner, change) => {
-    if (transitioning || full || operation.current || snap || splitBody.current?.hasAttribute('data-snap-resizing')) {
-      throw new Error('Right panel is busy or fullscreen');
-    }
-    const snapshot = readRightPanelState(owner);
-    if (!rightLayoutMatches(snapshot, change, change.expected)) throw new Error('Right split or tab identity changed; inspect before retrying');
-    const target = change.next.selectedTabId;
-    if (!target || change.next.split && !change.next.split.tabIds.includes(target)) throw new Error('Invalid right split focus');
-    if (change.next.split) validateRightPanelSplit(change.next.split);
-    const involved = snapshot.tabs.filter(tab => change.tabs.some(binding => binding.id === tab.id));
-    const extensions = involved.flatMap(({ content }) => content.kind === 'extension'
-      ? [{ kind: 'utility' as const, sel: `nav:${content.nodeId}` }] : []);
-    if (!panelNavigationCurrent(owner, extensions, change.navigation, navigation)) throw new Error('Right split extension changed');
-    const shownIds = new Set(rightPanelLayoutTabIds(change.next));
-    const hiddenFiles = involved.flatMap(tab => {
-      const content = tab.content;
-      if (content.kind !== 'file' && content.kind !== 'image') return [];
-      if (shownIds.has(tab.id)) {
-        if (rightDockSnapshot().docked.has(centerFileDockKey(tab.id))) throw new Error('File is in use in the center');
-        return [];
-      }
-      return [content];
-    });
-    if (snapshot.editors.some(editor => editor.unsaved && (editor.active || hiddenFiles.some(content =>
-      editor.path === content.path && editor.fileRef?.rootId === content.fileRef?.rootId)))) {
-      throw new Error('Cannot change the right split while an affected editor has unsaved changes');
-    }
-    flushSync(() => {
-      if (snapshot.selectedTabId !== target) dispatch({ type: 'select', id: target });
-      split.apply(change.next);
-    });
-    if (!rightLayoutMatches(readRightPanelState(owner), change, change.next)) {
-      throw new Error('Right split outcome is unknown; inspect before retrying');
-    }
-  };
-  useEffect(() => registerAgentRightLayout((owner, change) => {
-    flushSync(() => {});
-    applyLayoutRef.current(owner, change);
-  }), []);
+  useAgentRightPanelCommands({ modelRef, panelReadRef, dispatch, sessionsRef, runtimesRef, requestScopeRef, trackAgentOpen,
+    transitioning, full, operation, snap: !!snap, splitBody, navigation, split });
   const shown = (id: string) => current?.id === id || !!paneStyles?.has(id);
   const isWebVisible = tabs.some(tab => tab.content.kind === 'web' && shown(tab.id));
-  useLayoutEffect(() => {
-    const body = splitBody.current;
-    if (!body || !split.visible || !contentActive) return;
-    // Docked content and toolbar portals have separate React owners. Listen
-    // on the physical pane host so both select the pane they are displayed in.
-    const focusPane = (event: Event) => {
-      const target = event.target;
-      if (!(target instanceof Element) || target.closest('.right-pane-close')) return;
-      const pane = target.closest<HTMLElement>('[data-right-split-tab]');
-      if (!pane || pane.getAttribute('aria-hidden') === 'true') return;
-      const id = pane.dataset.rightSplitTab;
-      if (id && id !== activeRightTab(modelRef.current)?.id) selectRightTab(id);
-    };
-    body.addEventListener('pointerdown', focusPane, true);
-    body.addEventListener('focusin', focusPane, true);
-    return () => {
-      body.removeEventListener('pointerdown', focusPane, true);
-      body.removeEventListener('focusin', focusPane, true);
-    };
-  }, [split.visible, contentActive, selectRightTab]);
+  // Physical host listeners also see focus from portal-owned toolbars.
+  focusPaneRef.current = (event: Event) => {
+    if (!split.visible || !contentActive) return;
+    const target = event.target;
+    if (!(target instanceof Element) || target.closest('.right-pane-close')) return;
+    const pane = target.closest<HTMLElement>('[data-right-split-tab]');
+    if (!pane || pane.getAttribute('aria-hidden') === 'true') return;
+    const id = pane.dataset.rightSplitTab;
+    if (id && id !== activeRightTab(modelRef.current)?.id) selectRightTab(id);
+  };
   const paneProps = (id: string) => ({
     style: paneStyles?.get(id),
     'data-right-split-tab': id,
@@ -783,7 +355,7 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   });
   const content = <div className="right-workspace-main" {...(operationBusy ? { inert: '' } : {})}>
     {!split.visible && current?.content.kind !== 'extension' && <RightWorkspaceContentToolbar toolbarRef={setToolbar} locationRef={setLocation}/>}
-    <div ref={splitBody} className={`right-workspace-content${split.visible ? ' is-split' : ''}`}>
+    <div ref={attachSplitBody} className={`right-workspace-content${split.visible ? ' is-split' : ''}`}>
     {gitEverActive ? <Suspense fallback={<div className="right-empty"><BrandLoading>{t('加载中…')}</BrandLoading></div>}>
       <FilesPanel ref={filesRef} active={contentActive} sideTab={resources.panel} onSideTab={selectResource}/>
       {projectRightTabs(model).filter(tab => !tab.suspended && (tab.content.kind === 'git' || tab.content.kind === 'diff' || tab.content.kind === 'review')).map(tab => {
@@ -819,8 +391,8 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
     </div>
   </div>;
   return <RightWorkspaceContext.Provider value={bridge}><div ref={fullscreenRoot} className={`side-tools-panel right-workspace${contentActive ? ' is-active' : ''}${full ? ' is-tab-fullscreen' : ''}`} aria-busy={operationBusy}>
-    <ErrorTip message={saveError?.workspaceId === workspaceId ? saveError.message : null} />
-    <ErrorTip message={bookmarkError?.scope === bookmarkScope ? bookmarkError.message : null} />
+    <ErrorTip message={saveError} />
+    <ErrorTip message={bookmarks.error} />
     <RightWorkspaceToolbar transitioning={transitioning} tabs={tabs} current={current} panel={resources.panel} collapsed={resources.collapsed} backDepth={history?.index ?? 0} forwardDepth={history ? history.entries.length - history.index : 0} historyBusy={operationBusy} onHistory={dir => void navigate(dir)} onSelect={selectRightTab} onClose={ids => void closeTabs(ids)} onMove={(id, before) => dispatch({ type: 'move', id, before })} onResource={selectResource} onCollapse={() => dispatch({ type: 'resources', collapsed: !resources.collapsed })} onDropPaths={(panel, paths) => {
       selectResource(panel); const scope = requestScopeRef.current;
       void (async () => {

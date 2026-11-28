@@ -1,4 +1,5 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { FilterCheckbox } from '../components/FilterCheckbox';
@@ -117,16 +118,11 @@ export function BoardFilterMenu({
     if (interactive) menuRef.current?.querySelector<HTMLElement>('button:not(:disabled), input')?.focus({ preventScroll: true });
   }, [interactive]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent): void => {
+  useDomEvent((!open) ? null : window, 'pointerdown', (event: PointerEvent): void => {
       const target = event.target as Node;
       if (menuRef.current?.contains(target) || anchorRef.current?.contains(target)) return;
       onClose();
-    };
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => window.removeEventListener('pointerdown', onPointerDown);
-  }, [anchorRef, onClose, open]);
+    });
 
   if (!presence.mounted) return null;
   return createPortal(

@@ -209,3 +209,92 @@ it('opens workspace binding from the phone and the hardware Back key returns to 
   fireEvent.click(screen.getByRole('button', { name: '返回' }));
   expect(await screen.findByRole('button', { name: /客户请求.*通知群/ })).toBeTruthy();
 });
+
+it.each([
+  { initialBound: false, finishHidden: false },
+  { initialBound: true, finishHidden: false },
+  { initialBound: false, finishHidden: true }
+])('releases a retained binding scene after Back (bound=$initialBound, finished while hidden=$finishHidden)', async ({ initialBound, finishHidden }) => {
+  const api = currentApiMock();
+  let bound = initialBound;
+  let finishFirst!: () => void;
+  let finishSecond!: () => void;
+  api.override('agentApps.snapshot', async () => snapshot);
+  api.override('agentApps.query', async (_workspace, query) => query.viewId === 'bindings'
+    ? { channelCatalog: [{ id: channel.id, name: channel.name, sourceCount: 2, bound }] }
+    : { channels: [channel] });
+  api.override('agentApps.call', (_workspace, call) => new Promise(resolve => {
+    const finish = () => { bound = call.commandId === 'bind'; resolve({ status: bound ? 'bound' : 'unbound' }); };
+    if (!finishFirst) finishFirst = finish;
+    else finishSecond = finish;
+  }));
+
+  render(<Harness/>);
+  fireEvent.click(screen.getByRole('button', { name: '打开手机' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Channel' }));
+  fireEvent.click(await screen.findByRole('button', { name: '绑定 Channel' }));
+  const firstLabel = `${initialBound ? '解除绑定' : '绑定'} 客户请求`;
+  const nextLabel = `${initialBound ? '绑定' : '解除绑定'} 客户请求`;
+  const button = await screen.findByRole('button', { name: firstLabel });
+  const scene = button.closest('.ap-scene');
+  fireEvent.click(button);
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: '返回' }));
+  const openBindings = await screen.findByRole('button', { name: '绑定 Channel' });
+  if (finishHidden) await act(async () => finishFirst());
+  fireEvent.click(openBindings);
+
+  if (!finishHidden) {
+    const retainedButton = await screen.findByRole('button', { name: firstLabel });
+    expect(retainedButton.closest('.ap-scene')).toBe(scene);
+    expect((retainedButton as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: '刷新目录' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(retainedButton);
+    expect(api.mockOf('agentApps.call')).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(api.mockOf('agentApps.query').mock.calls.filter(([, query]) => query.viewId === 'bindings').length).toBeGreaterThanOrEqual(2));
+    await act(async () => finishFirst());
+  }
+
+  const next = await screen.findByRole('button', { name: nextLabel });
+  expect(next.closest('.ap-scene')).toBe(scene);
+  expect((next as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole('button', { name: '刷新目录' }) as HTMLButtonElement).disabled).toBe(false);
+  expect(screen.queryByText(/此工作区已绑定 客户请求|已解除此工作区与 客户请求 的绑定/)).toBeNull();
+  fireEvent.click(next);
+  expect(api.mockOf('agentApps.call')).toHaveBeenCalledTimes(2);
+  expect((next as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => finishSecond());
+  expect((await screen.findByRole('button', { name: firstLabel }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('unlocks the retained binding scene without showing a stale failure', async () => {
+  const api = currentApiMock();
+  let rejectOld!: (error: Error) => void;
+  api.override('agentApps.query', async () => ({ channelCatalog: [{ id: 'c', name: '测试频道', sourceCount: 1, bound: false }] }));
+  api.override('agentApps.call', () => new Promise((_resolve, reject) => { rejectOld = reject; }));
+  const props = { workspaceId: ws, route: { appId: CHANNEL_APP_ID, viewId: 'bindings' }, active: true, revision: 0, search: '', navigate: vi.fn() };
+  const view = render(<ChannelAppView {...props}/>);
+  const button = await screen.findByRole('button', { name: '绑定 测试频道' });
+  fireEvent.click(button);
+  view.rerender(<ChannelAppView {...props} active={false}/>);
+  view.rerender(<ChannelAppView {...props}/>);
+  await act(async () => rejectOld(new Error('过期的绑定错误')));
+  await waitFor(() => expect((screen.getByRole('button', { name: '绑定 测试频道' }) as HTMLButtonElement).disabled).toBe(false));
+  expect(getTipSnapshot()?.text ?? '').not.toContain('过期的绑定错误');
+  fireEvent.click(screen.getByRole('button', { name: '绑定 测试频道' }));
+  expect(api.mockOf('agentApps.call')).toHaveBeenCalledTimes(2);
+});
+
+it('ignores a binding failure after switching workspaces', async () => {
+  const api = currentApiMock();
+  api.override('agentApps.query', async () => ({ channelCatalog: [{ id: 'c', name: '测试频道', sourceCount: 1, bound: false }] }));
+  let rejectOld!: (error: Error) => void;
+  api.override('agentApps.call', () => new Promise((_resolve, reject) => { rejectOld = reject; }));
+  const props = { workspaceId: 'one', route: { appId: CHANNEL_APP_ID, viewId: 'bindings' }, active: true, revision: 0, search: '', navigate: vi.fn() };
+  const view = render(<ChannelAppView {...props}/>);
+  fireEvent.click(await screen.findByRole('button', { name: '绑定 测试频道' }));
+  view.rerender(<ChannelAppView {...props} workspaceId="two"/>);
+  await screen.findByRole('button', { name: '绑定 测试频道' });
+  await act(async () => rejectOld(new Error('旧工作区错误')));
+  expect(screen.queryByText('旧工作区错误')).toBeNull();
+});

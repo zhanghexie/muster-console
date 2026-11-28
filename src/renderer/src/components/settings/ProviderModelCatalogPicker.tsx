@@ -1,5 +1,9 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
+import { useScopedState } from '../../hooks/useScopedState';
+import { useDomEvent } from '../../hooks/useDomEvent';
 import { ErrorTip } from '../ErrorTip';
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { LlmModelConfig } from '../../../../shared/types';
@@ -25,11 +29,10 @@ export function ProviderModelCatalogPicker({ provider, models, builtin, onAdd, o
 }) {
   const { t, i18n } = useTranslation();
   const identity = JSON.stringify([provider.id, provider.baseUrl, provider.api, provider.apiKey]);
-  const currentIdentity = useRef(identity);
-  currentIdentity.current = identity;
-  const generation = useRef(0);
-  const [state, setState] = useState<{ identity: string; snapshot?: ProviderModelCatalogSnapshot | null; loading: boolean; error?: string }>({ identity, loading: true });
-  const [requestedOpen, setOpen] = useState(false);
+  const generation = useRequestOwner(identity);
+  const [state, setState] = useScopedState<{ identity: string; snapshot?: ProviderModelCatalogSnapshot | null; loading: boolean; error?: string } | null>([identity], null);
+  const initial = useAsyncQuery([identity], () => window.api.config.providerModelCatalog(provider));
+  const [requestedOpen, setOpen] = useScopedState([active], false);
   const [query, setQuery] = useState('');
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -44,33 +47,17 @@ export function ProviderModelCatalogPicker({ provider, models, builtin, onAdd, o
     triggerRef.current?.focus({ preventScroll: true });
   };
   useOverlayDismiss(open, close);
-  useEffect(() => { onOpenChange?.(open); }, [open, onOpenChange]);
-  useEffect(() => () => onOpenChange?.(false), [onOpenChange]);
-  useEffect(() => { if (!active) setOpen(false); }, [active]);
+  useLayoutEffect(() => { onOpenChange?.(open); return () => onOpenChange?.(false); }, [open, onOpenChange]);
 
-  useEffect(() => {
-    if (!open) return;
-    const dismissOutside = (event: PointerEvent): void => {
+  useDomEvent((!open) ? null : document, 'pointerdown', (event: PointerEvent): void => {
       const target = event.target as Node;
       if (!triggerRef.current?.contains(target) && !popupRef.current?.contains(target)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', dismissOutside, true);
-    return () => document.removeEventListener('pointerdown', dismissOutside, true);
-  }, [open]);
+    }, true);
 
-  useEffect(() => {
-    const request = ++generation.current;
-    setState({ identity, loading: true });
-    void window.api.config.providerModelCatalog(provider).then(result => {
-      if (request !== generation.current || currentIdentity.current !== identity) return;
-      setState(result.ok ? { identity, snapshot: result.snapshot, loading: false } : { identity, loading: false, error: result.error });
-    }).catch(error => {
-      if (request === generation.current && currentIdentity.current === identity) setState({ identity, loading: false, error: String(error instanceof Error ? error.message : error) });
-    });
-    return () => { generation.current++; };
-  }, [identity]);
-
-  const ownState = state.identity === identity ? state : { identity, loading: true };
+  const ownState = state ?? (initial.loading ? { identity, loading: true } : initial.error
+    ? { identity, loading: false, error: String(initial.error instanceof Error ? initial.error.message : initial.error) }
+    : initial.data?.ok ? { identity, loading: false, snapshot: initial.data.snapshot }
+      : { identity, loading: false, error: initial.data?.error });
   const snapshot = ownState.snapshot;
   const builtinCandidates = Array.from(builtin ?? [], ([id, meta]) => ({ id, ...meta }));
   // A failed refresh must never turn the candidate list into an empty state. For an
@@ -132,15 +119,15 @@ export function ProviderModelCatalogPicker({ provider, models, builtin, onAdd, o
 
   const refresh = async () => {
     if (ownState.loading) return;
-    const request = ++generation.current;
-    setState(previous => ({ ...previous, identity, loading: true, error: undefined }));
+    const request = generation.begin();
+    setState({ ...ownState, identity, loading: true, error: undefined });
     try {
       const result = await window.api.config.providerModelCatalog(provider, true);
-      if (request !== generation.current || currentIdentity.current !== identity) return;
-      setState(previous => result.ok ? { identity, snapshot: result.snapshot, loading: false }
-        : { ...previous, loading: false, error: result.error });
+      if (!generation.isCurrent(request)) return;
+      setState(result.ok ? { identity, snapshot: result.snapshot, loading: false }
+        : { ...ownState, loading: false, error: result.error });
     } catch (error) {
-      if (request === generation.current && currentIdentity.current === identity) setState(previous => ({ ...previous, loading: false, error: String(error instanceof Error ? error.message : error) }));
+      if (generation.isCurrent(request)) setState({ ...ownState, loading: false, error: String(error instanceof Error ? error.message : error) });
     }
   };
 

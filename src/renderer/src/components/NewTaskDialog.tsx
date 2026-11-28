@@ -1,9 +1,13 @@
+import { useDeferredTaskEditorFocus } from '../hooks/useDeferredTaskEditorFocus';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useIpcEvent } from '../hooks/useIpcEvent';
 import { ErrorTip } from './ErrorTip';
 import { AgentComposer } from './AgentComposer';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { randomUuid } from '../../../shared/randomUuid';
 import { BrandLoading } from './BrandLoader';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { parseModelKey } from '../modelKey';
@@ -143,30 +147,28 @@ export function NewTaskDialog({
   const [task, setTask] = useState('');
   const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
   const [readingAttachments, setReadingAttachments] = useState(false);
-  const attachmentsChanged = useCallback((items: ChatImageAttachment[], loading: boolean) => {
-    setAttachments(items); setReadingAttachments(loading);
-  }, []);
   const openingId = useRef('');
   const lastSubmission = useRef<{ fingerprint: string; id: string }>();
+  const [error, setError] = useState('');
   const [savedFiles, setSavedFiles] = useState<{ key: string; items: ChatImageAttachment[] }>();
   const [fileRetry, setFileRetry] = useState(0);
   const waitingForFiles = !!todo?.attachmentKey && savedFiles?.key !== todo.attachmentKey;
-  useEffect(() => {
-    if (!open || !todo?.attachmentKey) return;
-    let active = true;
-    const key = todo.attachmentKey;
-    void window.api.boardTodos.loadAttachments(todo.id, key).then(items => {
-      if (active) setSavedFiles({ key, items });
-    }).catch(reason => { if (active) setError(String(reason)); });
-    return () => { active = false; };
-  }, [open, todo?.id, todo?.attachmentKey, fileRetry]);
+  const attachmentQuery = useAsyncQuery(open && todo?.attachmentKey ? [todo.id, todo.attachmentKey, fileRetry] : null,
+    async () => ({ todoId: todo!.id, key: todo!.attachmentKey!, items: await window.api.boardTodos.loadAttachments(todo!.id, todo!.attachmentKey!) }));
+  const [seenAttachments, setSeenAttachments] = useState(attachmentQuery.data);
+  if (!attachmentQuery.loading && attachmentQuery.data && attachmentQuery.data !== seenAttachments && attachmentQuery.data.key === todo?.attachmentKey && attachmentQuery.data.todoId === todo?.id) {
+    setSeenAttachments(attachmentQuery.data); setSavedFiles(attachmentQuery.data); setAttachments(attachmentQuery.data.items);
+  }
+  const [seenAttachmentError, setSeenAttachmentError] = useState(attachmentQuery.error);
+  if (!attachmentQuery.loading && attachmentQuery.error && attachmentQuery.error !== seenAttachmentError) {
+    setSeenAttachmentError(attachmentQuery.error); setError(String(attachmentQuery.error));
+  }
   const [name, setName] = useState('');
   const [isolate, setIsolate] = useState(false);
   /** 用户手动改过隔离时，异步推荐不再覆盖。 */
   /** 主仓 dirty（预检；null=git 不可用未知）——会话起点快照提示 */
   const [repoDirty, setRepoDirty] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   const [queued, setQueued] = useState<TaskDelegateResult | null>(null);
   const [precheck, setPrecheck] = useState<{ key: string; error?: string; }>();
   const [retry, setRetry] = useState(0);
@@ -190,13 +192,8 @@ export function NewTaskDialog({
   const source = useTaskSource(open, workspace, todo?.source ?? initialSource);
   const repositories = useWorktreeSelection(open, isolate && !!source.target, workspace, source.target?.rootId, false, true, todo?.isolationGroups);
   const disabled = busy || !!queued;
-  const operation = useRef(0);
-  const mounted = useRef(true);
+  const operationOwner = useRequestOwner(null);
   const feedbackRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; operation.current++; }; }, []);
-  useEffect(() => {
-    if ((error || source.error || precheck?.error || repositories.error) && feedbackRef.current) feedbackRef.current.scrollTop = 0;
-  }, [error, source.error, precheck?.error, repositories.error]);
   const taskRef = useRef<HTMLDivElement | null>(null);
 
   // ── 会话态字段（GUI chat runtime）──
@@ -215,13 +212,12 @@ export function NewTaskDialog({
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [catalogUpdateRevision, setCatalogUpdateRevision] = useState(0);
   const modelCatalogRequest = useRef(0);
-  const manualCatalogRequests = useRef(new Set<string>());
   const [acpModels, setAcpModels] = useState<Array<{ id: string; name: string; resolvedModel?: string; effortLevels?: string[] }>>([]);
   const [acpCatalogKey, setAcpCatalogKey] = useState('');
   const [acpModelsLoading, setAcpModelsLoading] = useState(false);
   const [acpCatalogNotice, setAcpCatalogNotice] = useState('');
   const acpRequest = useRef<string | null>(null);
-  const acpRequestSeq = useRef(0);
+  const pendingCatalogUpdate = useRef(false);
   const [catalogNotice, setCatalogNotice] = useState('');
   const [configuredDefault, setConfiguredDefault] = useState('');
   const [runtimeConfigNotice, setRuntimeConfigNotice] = useState('');
@@ -237,19 +233,20 @@ export function NewTaskDialog({
     return isHarnessModelSelected(modelSelections.selections, harnessModelSelectionKey(runtimeId, agentId), harnessModelId(runtimeId, model.providerId, model.modelId));
   }, [modelSelections.ready, modelSelections.selections]);
 
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    setRuntimeConfigNotice('');
-    void window.api.config.get().then(config => { if (!cancelled) setConfiguredDefault(config.defaultRuntime); })
-      .catch(error => { if (!cancelled) setRuntimeConfigNotice((error as Error).message || String(error)); });
-    return () => { cancelled = true; };
-  }, [open]);
+  const runtimeConfigQuery = useAsyncQuery(open ? [] : null, () => window.api.config.get());
+  const [seenRuntimeConfig, setSeenRuntimeConfig] = useState(runtimeConfigQuery.data);
+  if (!runtimeConfigQuery.loading && runtimeConfigQuery.data && runtimeConfigQuery.data !== seenRuntimeConfig) {
+    setSeenRuntimeConfig(runtimeConfigQuery.data); setConfiguredDefault(runtimeConfigQuery.data.defaultRuntime); setRuntimeConfigNotice('');
+  }
+  const [seenRuntimeError, setSeenRuntimeError] = useState(runtimeConfigQuery.error);
+  if (!runtimeConfigQuery.loading && runtimeConfigQuery.error && runtimeConfigQuery.error !== seenRuntimeError) {
+    setSeenRuntimeError(runtimeConfigQuery.error); setRuntimeConfigNotice(String(runtimeConfigQuery.error instanceof Error ? runtimeConfigQuery.error.message : runtimeConfigQuery.error));
+  }
 
   const availability = useRuntimeAvailability(open);
-  useEffect(() => {
-    if (availability.error && feedbackRef.current) feedbackRef.current.scrollTop = 0;
-  }, [availability.error]);
+  useLayoutEffect(() => {
+    if ((error || source.error || precheck?.error || repositories.error || availability.error) && feedbackRef.current) feedbackRef.current.scrollTop = 0;
+  }, [error, source.error, precheck?.error, repositories.error, availability.error]);
   const registeredRef = useRef(runtimes);
   registeredRef.current = runtimes;
   const enabled = useMemo(() => availableRuntimeEntries(availability.snapshot, runtimes), [availability.snapshot, runtimes]);
@@ -289,11 +286,10 @@ export function NewTaskDialog({
   const usesKimiParameters = !scheduledEdit && !isChat && effectiveRuntime === 'kimi-cli';
   // Once the initial choice is shown, keep its identity if a later probe changes.
   // The user must explicitly choose another harness rather than send a draft to it by accident.
-  useEffect(() => {
-    if (!open || !availability.ready || runtime || !runtimeReady) return;
+  if (open && availability.ready && !runtime && runtimeReady) {
     setRuntime(effectiveRuntime);
     if (effectiveRuntime === 'acp') setPiMode(effectivePiMode);
-  }, [open, availability.ready, runtime, runtimeReady, effectiveRuntime, effectivePiMode]);
+  }
   const core = isChat && effectiveRuntime === 'pi';
   const permissionOptions = guiPermissionOptions(effectiveRuntime, guiMode ? guiMode as GuiWorkerMode : undefined);
   const permissionReady = !configurePermissions || !core || !guiMode || supportsGuiPermissionMode(effectiveRuntime, guiMode as GuiWorkerMode);
@@ -304,8 +300,9 @@ export function NewTaskDialog({
   const acpParameterDiscoveryReady = catalogRuntime !== 'acp' ||
     (acpCatalogKey === `acp\0${catalogAgent}\0${source.requestKey}` && !acpModelsLoading);
   const parameterState = useTaskModelParameterState({ runtime: catalogRuntime, modelKey: catalogModelKey, piMode: catalogAgent,
-    cwd: source.root?.path, source: source.target, values: modelParameters, onChange: setModelParameters, catalogRevision,
+    cwd: source.root?.path, source: source.target, values: modelParameters, catalogRevision,
     enabled: open && (isChat || usesKimiParameters) && !!source.target && !!catalogRuntime && acpParameterDiscoveryReady && runtimeReady });
+  if (parameterState.normalizedValues) setModelParameters(parameterState.normalizedValues);
 
   // 打开瞬间清掉上一次的表单残留：在 render 阶段重置（先于首帧绘制）——
   // 挪到 effect 里会晚一拍，入场动画期间闪现上次留下的勾选，看起来像「默认勾着却没标注」。
@@ -313,7 +310,7 @@ export function NewTaskDialog({
   const prevOpenRef = useRef(false);
   if (open !== prevOpenRef.current) {
     prevOpenRef.current = open;
-    operation.current++;
+    operationOwner.invalidate();
     if (open) {
       openingId.current = randomUuid();
       lastSubmission.current = undefined;
@@ -361,150 +358,132 @@ export function NewTaskDialog({
   const currentWorkspace = useRef(workspace?.id);
   if (currentWorkspace.current !== workspace?.id) {
     currentWorkspace.current = workspace?.id;
-    operation.current++;
+    operationOwner.invalidate();
     setBusy(false);
   }
 
-  useEffect(() => {
-    if (!open || waitingForFiles) return;
-    const timer = window.setTimeout(() => {
-      if (pickerPopup.current || taskRef.current?.closest('[role="dialog"]')?.contains(document.activeElement)) return;
-      taskRef.current?.querySelector<HTMLElement>('[role="textbox"]')?.focus();
-    }, 30);
-    return () => window.clearTimeout(timer);
-  }, [open, waitingForFiles]);
+  useDeferredTaskEditorFocus(open && !waitingForFiles, taskRef, pickerPopup);
 
-  useEffect(() => {
-    if (!open || !source.target || !catalogRuntime) return;
-    return window.api.on('agentSession:modelCatalogUpdated', event => {
-      if (manualCatalogRequests.current.size || event.runtimeId !== catalogRuntime ||
-          (event.runtimeId === 'acp' && event.agentId !== catalogAgent) ||
-          (event.workspaceId !== source.target?.workspaceId || event.rootId !== source.target?.rootId)) return;
-      if (event.error) {
-        if (catalogRuntime === 'codex-gui') setCatalogNotice(event.error);
-        else setAcpCatalogNotice(event.error);
-      } else setCatalogUpdateRevision(value => value + 1);
+  useIpcEvent('agentSession:modelCatalogUpdated', (!open || !source.target || !catalogRuntime) ? null : event => {
+    if (event.runtimeId !== catalogRuntime ||
+        (event.runtimeId === 'acp' && event.agentId !== catalogAgent) ||
+        (event.workspaceId !== source.target?.workspaceId || event.rootId !== source.target?.rootId)) return;
+    if (event.requestId && event.requestId === acpRequest.current) return;
+    if (!event.error && acpRequest.current) { pendingCatalogUpdate.current = true; return; }
+    if (event.error) {
+      if (catalogRuntime === 'codex-gui') setCatalogNotice(event.error);
+      else setAcpCatalogNotice(event.error);
+    } else setCatalogUpdateRevision(value => value + 1);
+  });
+
+  const piQueryEnabled = open && isChat && effectiveRuntime === 'pi';
+  const piModesQuery = useAsyncQuery(piQueryEnabled ? [] : null, async () => ({ items: await window.api.agentSession.listPiModes() }));
+  const piProvidersQuery = useAsyncQuery(piQueryEnabled ? [] : null, async () => ({ config: await window.api.config.get() }));
+  const [seenPiModes, setSeenPiModes] = useState(piModesQuery.data);
+  if (piQueryEnabled && !piModesQuery.loading && piModesQuery.data && piModesQuery.data !== seenPiModes) {
+    setSeenPiModes(piModesQuery.data); setPiModes((piModesQuery.data.items ?? []).filter(item => !item.broken));
+  }
+  const [seenPiProviders, setSeenPiProviders] = useState(piProvidersQuery.data);
+  if (piQueryEnabled && !piProvidersQuery.loading && piProvidersQuery.data && piProvidersQuery.data !== seenPiProviders) {
+    setSeenPiProviders(piProvidersQuery.data);
+    const configured = (piProvidersQuery.data.config.llm?.providers ?? []).filter(provider => provider.enabled !== false && provider.models?.length);
+    setProviders(configured);
+    if (!configured.length) setCatalogNotice(t('没有已配置的模型，可使用默认模型'));
+  }
+  const [seenPiError, setSeenPiError] = useState(piProvidersQuery.error);
+  if (piQueryEnabled && !piProvidersQuery.loading && piProvidersQuery.error && piProvidersQuery.error !== seenPiError) {
+    setSeenPiError(piProvidersQuery.error);
+    setCatalogNotice(String(piProvidersQuery.error instanceof Error ? piProvidersQuery.error.message : piProvidersQuery.error));
+  }
+
+  const codexIdentity = JSON.stringify([open, catalogRuntime, effectiveRuntime, source.requestKey, !!source.target]);
+  const [previousCodexIdentity, setPreviousCodexIdentity] = useState(codexIdentity);
+  if (previousCodexIdentity !== codexIdentity) {
+    setPreviousCodexIdentity(codexIdentity); modelCatalogRequest.current++;
+    setCodexModels([]); setCodexCatalogKey(''); setCatalogNotice('');
+  }
+  const codexQuery = useAsyncQuery(open && source.target && catalogRuntime === 'codex-gui'
+    ? [codexIdentity, catalogUpdateRevision] : null, async () => {
+      const request = ++modelCatalogRequest.current;
+      const result = await window.api.agentSession.listCodexModels(source.target!, false);
+      if (!result || (result.ok && !Array.isArray(result.items))) throw new Error(t('启动模型目录初始化失败'));
+      return { request, identity: codexIdentity, sourceKey: source.requestKey, result };
     });
-  }, [open, catalogRuntime, catalogAgent, source.requestKey, !!source.target]);
-
-  useEffect(() => {
-    if (!open || !isChat || !effectiveRuntime) return;
-    // Pi modes and configured providers are local configuration, not model discovery.
-    let cancelled = false;
-    if (effectiveRuntime === 'pi') {
-      setPiModes(null);
-      void window.api.agentSession
-        .listPiModes()
-        .then((r) => {
-          if (!cancelled) setPiModes((r ?? []).filter((p) => !p.broken));
-        })
-        .catch(() => {});
-      void window.api.config
-        .get()
-        .then((cfg) => {
-          if (cancelled) return;
-          const configured = (cfg.llm?.providers ?? []).filter((p) => p.enabled !== false && p.models?.length);
-          setProviders(configured);
-          if (!configured.length) setCatalogNotice(t('没有已配置的模型，可使用默认模型'));
-        })
-        .catch(error => { if (!cancelled) setCatalogNotice((error as Error).message || String(error)); });
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [open, isChat, effectiveRuntime]);
-
-  const loadSimpleCatalog = async (refresh = false): Promise<void> => {
-    if (!source.target || catalogRuntime !== 'codex-gui') return;
-    const request = ++modelCatalogRequest.current;
-    const manualKey = `simple:${request}`;
-    if (refresh) manualCatalogRequests.current.add(manualKey);
-    const catalogSource = source.requestKey;
-    setCatalogNotice('');
-    try {
-      const result = await window.api.agentSession.listCodexModels(source.target, refresh);
-      if (request !== modelCatalogRequest.current || !mounted.current) return;
+  const [seenCodex, setSeenCodex] = useState(codexQuery.data);
+  if (!codexQuery.loading && codexQuery.data && codexQuery.data !== seenCodex && codexQuery.data.identity === codexIdentity) {
+    setSeenCodex(codexQuery.data);
+    if (codexQuery.data.request === modelCatalogRequest.current) {
+      const result = codexQuery.data.result;
       if (!result.ok) setCatalogNotice(result.error);
-      else { setCodexModels(result.items); setCodexCatalogKey(catalogSource);
+      else { setCodexModels(result.items); setCodexCatalogKey(codexQuery.data.sourceKey);
         setCatalogNotice(result.warning ?? (result.items.length ? '' : t('引擎未提供模型目录，可使用默认模型'))); }
       setCatalogRevision(value => value + 1);
-    } catch (error) {
-      if (request === modelCatalogRequest.current && mounted.current) setCatalogNotice((error as Error).message || String(error));
-    } finally {
-      manualCatalogRequests.current.delete(manualKey);
     }
-  };
-  useEffect(() => {
-    setCodexModels([]); setCodexCatalogKey(''); setCatalogNotice('');
-    if (open && source.target && (catalogRuntime === 'codex-gui')) void loadSimpleCatalog();
-    return () => { modelCatalogRequest.current++; };
-  }, [open, catalogRuntime, effectiveRuntime, source.requestKey, !!source.target, catalogUpdateRevision]);
+  }
+  const [seenCodexError, setSeenCodexError] = useState(codexQuery.error);
+  if (!codexQuery.loading && codexQuery.error && codexQuery.error !== seenCodexError) {
+    setSeenCodexError(codexQuery.error); setCatalogNotice(String(codexQuery.error instanceof Error ? codexQuery.error.message : codexQuery.error));
+  }
 
-  useEffect(() => {
+  const acpIdentity = JSON.stringify([open, effectiveRuntime, catalogRuntime, catalogAgent, source.requestKey]);
+  const [previousAcpIdentity, setPreviousAcpIdentity] = useState(acpIdentity);
+  if (previousAcpIdentity !== acpIdentity) {
+    setPreviousAcpIdentity(acpIdentity);
     setAcpModels([]); setAcpCatalogKey(''); setAcpCatalogNotice(''); setAcpModelsLoading(false);
-    return () => {
-      const requestId = acpRequest.current;
-      acpRequest.current = null;
-      if (requestId) void window.api.agentSession.cancelHarnessModels(requestId).catch(error => console.warn('模型目录取消失败', error));
-    };
-  }, [open, effectiveRuntime, catalogRuntime, catalogAgent, source.requestKey]);
-
-  const loadAcpModels = async (refresh = false): Promise<void> => {
-    if (!source.target || acpModelsLoading || !['acp', 'claude', 'pi-external', 'omp', 'zcode-gui', 'muse-gui'].includes(catalogRuntime) || (catalogRuntime === 'acp' && !catalogAgent)) return;
-    const requestId = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${(++acpRequestSeq.current).toString(36)}`;
-    if (refresh) manualCatalogRequests.current.add(requestId);
+  }
+  const autoAcpEnabled = open && !!source.target && runtimeReady &&
+    ['acp', 'claude', 'pi-external', 'omp', 'zcode-gui', 'muse-gui'].includes(catalogRuntime) &&
+    (catalogRuntime !== 'acp' || !!catalogAgent);
+  const autoAcpKey = JSON.stringify([surface, effectiveRuntime, catalogRuntime, catalogAgent, source.requestKey, catalogUpdateRevision]);
+  const autoAcpQuery = useAsyncQuery(autoAcpEnabled ? [autoAcpKey] : null, async signal => {
+    const requestId = randomUuid();
     acpRequest.current = requestId;
-    setAcpModelsLoading(true); setAcpCatalogNotice('');
+    const cancel = (): void => {
+      if (acpRequest.current === requestId) acpRequest.current = null;
+      pendingCatalogUpdate.current = false;
+      void window.api.agentSession.cancelHarnessModels(requestId).catch(error => console.warn('模型目录取消失败', error));
+    };
+    signal.addEventListener('abort', cancel, { once: true });
     try {
       const result = catalogRuntime === 'acp'
-        ? await window.api.agentSession.listAcpModels({ source: source.target, agentId: catalogAgent, requestId, modelId: parseModelKey(catalogModelKey)?.modelId, refresh, ...(!isChat ? { cliRuntimeId: effectiveRuntime } : {}) })
-        : await window.api.agentSession.listLocalHarnessModels({ source: source.target, runtimeId: catalogRuntime as 'claude' | 'pi-external' | 'omp' | 'zcode-gui' | 'muse-gui', requestId, refresh, ...(!isChat ? { cliRuntimeId: effectiveRuntime } : {}) });
-      if (acpRequest.current !== requestId || !mounted.current) {
-        if (!result.ok && result.cleanupFailed) notifyComposerError(t('模型探测进程回收失败：{{message}}', { message: localizeGuiHostError(result.error) }));
-        return;
-      }
-      if (result.ok) {
-        setAcpModels(result.items);
-        setAcpCatalogKey(`${catalogRuntime}\0${catalogRuntime === 'acp' ? catalogAgent : ''}\0${source.requestKey}`);
-        setCatalogRevision(value => value + 1);
-        if (!result.items.length) setAcpCatalogNotice(t('引擎未提供模型目录，可使用默认模型'));
-      } else setAcpCatalogNotice(result.error);
-    } catch (error) {
-      if (acpRequest.current === requestId) setAcpCatalogNotice((error as Error).message || String(error));
+        ? await window.api.agentSession.listAcpModels({ source: source.target!, agentId: catalogAgent, requestId, modelId: parseModelKey(catalogModelKey)?.modelId, refresh: false, ...(!isChat ? { cliRuntimeId: effectiveRuntime } : {}) })
+        : await window.api.agentSession.listLocalHarnessModels({ source: source.target!, runtimeId: catalogRuntime as 'claude' | 'pi-external' | 'omp' | 'zcode-gui' | 'muse-gui', requestId, refresh: false, ...(!isChat ? { cliRuntimeId: effectiveRuntime } : {}) });
+      if (signal.aborted && !result.ok && result.cleanupFailed) notifyComposerError(t('模型探测进程回收失败：{{message}}', { message: localizeGuiHostError(result.error) }));
+      if (!result.ok) throw new Error(result.error);
+      return { key: autoAcpKey, catalogKey: `${catalogRuntime}\0${catalogRuntime === 'acp' ? catalogAgent : ''}\0${source.requestKey}`, items: result.items };
     } finally {
-      manualCatalogRequests.current.delete(requestId);
-      if (acpRequest.current === requestId) { acpRequest.current = null; setAcpModelsLoading(false); }
+      signal.removeEventListener('abort', cancel);
+      if (acpRequest.current === requestId) acpRequest.current = null;
+      if (!signal.aborted && pendingCatalogUpdate.current) { pendingCatalogUpdate.current = false; setCatalogUpdateRevision(value => value + 1); }
     }
-  };
+  });
+  if (acpModelsLoading !== autoAcpQuery.loading) setAcpModelsLoading(autoAcpQuery.loading);
+  const [seenAcp, setSeenAcp] = useState(autoAcpQuery.data);
+  if (autoAcpEnabled && !autoAcpQuery.loading && autoAcpQuery.data && autoAcpQuery.data !== seenAcp && autoAcpQuery.data.key === autoAcpKey) {
+    setSeenAcp(autoAcpQuery.data); setAcpModels(autoAcpQuery.data.items); setAcpCatalogKey(autoAcpQuery.data.catalogKey);
+    setCatalogRevision(value => value + 1);
+    setAcpCatalogNotice(autoAcpQuery.data.items.length ? '' : t('引擎未提供模型目录，可使用默认模型'));
+  }
+  const [seenAcpError, setSeenAcpError] = useState(autoAcpQuery.error);
+  if (autoAcpEnabled && !autoAcpQuery.loading && autoAcpQuery.error && autoAcpQuery.error !== seenAcpError) {
+    setSeenAcpError(autoAcpQuery.error);
+    setAcpCatalogNotice(String(autoAcpQuery.error instanceof Error ? autoAcpQuery.error.message : autoAcpQuery.error));
+  }
 
-  // Restore only a previous snapshot; selecting a harness never launches discovery.
-  const autoCatalogKey = useRef('');
-  useEffect(() => {
-    const hasCatalog = ['acp', 'claude', 'pi-external', 'omp', 'zcode-gui', 'muse-gui'].includes(catalogRuntime);
-    if (!open || !hasCatalog) { autoCatalogKey.current = ''; return; }
-    if (!source.target || !runtimeReady || acpModelsLoading) return;
-    // GUI and CLI can map to the same catalog identity but switching surfaces
-    // clears this component's local snapshot, so each surface must reload it.
-    const key = `${surface}\0${effectiveRuntime}\0${catalogRuntime}\0${catalogRuntime === 'acp' ? catalogAgent : ''}\0${source.requestKey}\0${catalogUpdateRevision}`;
-    if (autoCatalogKey.current === key) return;
-    autoCatalogKey.current = key;
-    void loadAcpModels();
-  }, [open, catalogRuntime, catalogAgent, effectiveRuntime, source.requestKey, !!source.target, runtimeReady, acpModelsLoading, catalogUpdateRevision]);
-
-  useEffect(() => {
-    if (!open || !source.target || queued) return;
-    let cancelled = false;
-    const key = source.requestKey;
-    void window.api.sessions.precheck(source.target.workspaceId, source.target.rootId, source.target.rootsRevision)
-      .then(r => {
-        if (cancelled) return;
-        setPrecheck({ key });
-        setRepoDirty(r.dirty);
-      }).catch(e => {
-        if (!cancelled) setPrecheck({ key, error: (e as Error).message || String(e) });
-      });
-    return () => { cancelled = true; };
-  }, [open, source.requestKey, !!source.target, retry, !!queued]);
+  const precheckQuery = useAsyncQuery(open && source.target && !queued ? [source.requestKey, retry] : null, async () => {
+    const result = await window.api.sessions.precheck(source.target!.workspaceId, source.target!.rootId, source.target!.rootsRevision);
+    if (!result || (result.dirty !== null && typeof result.dirty !== 'boolean')) throw new Error(t('目录预检结果无效'));
+    return { key: source.requestKey, result };
+  });
+  const [seenPrecheck, setSeenPrecheck] = useState(precheckQuery.data);
+  if (!precheckQuery.loading && precheckQuery.data && precheckQuery.data !== seenPrecheck && precheckQuery.data.key === source.requestKey) {
+    setSeenPrecheck(precheckQuery.data); setPrecheck({ key: precheckQuery.data.key }); setRepoDirty(precheckQuery.data.result.dirty);
+  }
+  const [seenPrecheckError, setSeenPrecheckError] = useState(precheckQuery.error);
+  if (!precheckQuery.loading && precheckQuery.error && precheckQuery.error !== seenPrecheckError) {
+    setSeenPrecheckError(precheckQuery.error);
+    setPrecheck({ key: source.requestKey, error: String(precheckQuery.error instanceof Error ? precheckQuery.error.message : precheckQuery.error) });
+  }
   const precheckReady = precheck?.key === source.requestKey && !precheck.error;
 
   // presence 进出场（mp-panel/mp-scrim 可打断）；退场期间表单内容保留
@@ -559,12 +538,12 @@ export function NewTaskDialog({
       onClose();
       return true;
     }
-    const generation = ++operation.current;
+    const generation = operationOwner.begin();
     setBusy(true);
     setError('');
     try {
       const checked = availability.snapshot;
-      if (!mounted.current || operation.current !== generation) return false;
+      if (!operationOwner.isCurrent(generation)) return false;
       if (!runtimeSelectionAvailable(checked, registeredRef.current, effectiveRuntime, effectivePiMode)) throw new Error(t('所选 Worker 已不可用，请重新选择'));
       writeLastTaskRuntime(effectiveRuntime, effectivePiMode);
       const launch = {
@@ -583,7 +562,7 @@ export function NewTaskDialog({
       }
       const result = await onDelegate({ ...launch, submissionId: lastSubmission.current.id,
         ...(files?.length ? { attachments: files } : {}) });
-      if (!mounted.current || operation.current !== generation) return false;
+      if (!operationOwner.isCurrent(generation)) return false;
       if (todo && (result.queued || result.session)) {
         // The runtime has accepted this TODO. Disable repeat launches even if cleanup fails.
         setQueued(result);
@@ -595,7 +574,7 @@ export function NewTaskDialog({
       onSessionCreated?.();
       return true;
     } catch (e) {
-      if (!mounted.current || operation.current !== generation) return false;
+      if (!operationOwner.isCurrent(generation)) return false;
       setError((e as Error).message || String(e));
       setBusy(false);
       return false;
@@ -604,30 +583,30 @@ export function NewTaskDialog({
 
   const blank = async (): Promise<void> => {
     if (disabled || cliOptionError || cliParameterPending || !runtimeReady || !permissionReady || !selectedModelAllowed || !source.target || !repositories.ready) return;
-    const generation = ++operation.current;
+    const generation = operationOwner.begin();
     setBusy(true); setError('');
     try {
       const checked = availability.snapshot;
-      if (!mounted.current || operation.current !== generation) return;
+      if (!operationOwner.isCurrent(generation)) return;
       if (!runtimeSelectionAvailable(checked, registeredRef.current, effectiveRuntime, effectivePiMode)) throw new Error(t('所选 Worker 已不可用，请重新选择'));
       writeLastTaskRuntime(effectiveRuntime, effectivePiMode);
       if (isolate) await onBlankSession(effectiveRuntime, name.trim(), collectAdvanced(),
         { ...source.target, cwd: source.root?.path },
         { isolate, ...(repositories.request ? { isolationGroups: repositories.request.isolationGroups } : {}) });
       else await onBlankSession(effectiveRuntime, name.trim(), collectAdvanced(), source.target);
-      if (mounted.current && operation.current === generation) {
+      if (operationOwner.isCurrent(generation)) {
         onClose();
         onSessionCreated?.();
       }
     } catch (e) {
-      if (!mounted.current || operation.current !== generation) return;
+      if (!operationOwner.isCurrent(generation)) return;
       setError((e as Error).message || String(e)); setBusy(false);
     }
   };
 
   const saveTodo = async (): Promise<void> => {
     if (waitingForFiles || (!task.trim() && !attachments.length) || readingAttachments || disabled) return;
-    const generation = ++operation.current;
+    const generation = operationOwner.begin();
     setBusy(true); setError('');
     try {
       const saved = await window.api.boardTodos.save({
@@ -641,23 +620,23 @@ export function NewTaskDialog({
           ...(modelParameters ? { modelParameters } : {}) } : { configurePermissions, cliLaunchOptions: activeCliOptions, ...(modelParameters ? { modelParameters } : {}) },
         isolate, ...(isolate ? { isolationGroups: repositories.request?.isolationGroups ?? todo?.isolationGroups } : {})
       }, todo?.id);
-      if (!mounted.current || operation.current !== generation) return;
+      if (!operationOwner.isCurrent(generation)) return;
       onTodoSaved?.(saved);
       onClose();
     } catch (error) {
-      if (mounted.current && operation.current === generation) { setError((error as Error).message || String(error)); setBusy(false); }
+      if (operationOwner.isCurrent(generation)) { setError((error as Error).message || String(error)); setBusy(false); }
     }
   };
 
   const deleteTodo = async (): Promise<void> => {
     if (!todo || busy) return;
-    const generation = ++operation.current;
+    const generation = operationOwner.begin();
     setBusy(true); setError('');
     try {
       await window.api.boardTodos.delete(todo.id);
-      if (mounted.current && operation.current === generation) onClose();
+      if (operationOwner.isCurrent(generation)) onClose();
     } catch (error) {
-      if (mounted.current && operation.current === generation) { setError((error as Error).message || String(error)); setBusy(false); }
+      if (operationOwner.isCurrent(generation)) { setError((error as Error).message || String(error)); setBusy(false); }
     }
   };
 
@@ -840,7 +819,7 @@ export function NewTaskDialog({
                   onChange={mode => setCliOptions(previous => ({ ...previous, mode }))}
                   options={[{ value: '', label: cliModeLabel }, ...cliCapability.modes.map(item => ({ value: item.value, label: t(item.label) }))]} /> : null}
             </>}
-            creation={{ initialText: task, initialAttachments: savedFiles?.items, onAttachments: attachmentsChanged,
+            creation={{ initialText: task, attachments: { images: attachments, loading: readingAttachments, setImages: setAttachments, setLoading: setReadingAttachments },
               label: t(lockedTask ? '本次任务' : '任务'), placeholder: t(lockedTask ? '输入交接后的任务，交接信息会自动补充' : '想让 Agent 做什么？'),
               submitLabel: t(scheduledEdit ? '保存' : '开始任务'), allowEmpty: !!lockedTask, rootId: source.target?.rootId,
               cli: !isChat, skillFileReference: !isChat || !nativeSkillTarget,

@@ -16,33 +16,16 @@
  * 切会话/重新生成（行按消息 id 重挂）即对齐最终状态、注销任务、无残余动画。
  * 用户或系统「减少动态」时揭示关闭：文本按合批节奏直出（现状行为）。
  */
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useSyncExternalStore } from 'react';
 import type { ChatDisplayPart, ChatMessage } from '../../../shared/types';
 import {
   prefersReducedMotionPreference,
   subscribeInteractionPreferences
 } from '../interactionPreferences';
-import { SPRING_TEXT, SPRING_TEXT_LONG, Spring } from './spring';
-import { registerRevealTask } from './revealTicker';
+import { revealCharTotal } from './streamRevealModel';
+import { useStreamRevealTicker } from './useStreamRevealTicker';
 
-/** 正文超过该长度换「长文」弹簧参数（k=144/c=24，稍缓） */
-export const REVEAL_LONG_TEXT_CHARS = 4000;
-/** 揭示渲染节拍下限（ms）：markdown 重解析限 ≤30 次/秒（节拍下限，非动画时长 token） */
-export const REVEAL_RENDER_MIN_INTERVAL = 33;
-/** 面板隐藏期间积压超过该字符数：重新可见时直接吸附，不播长追赶动画 */
-export const REVEAL_HIDDEN_SNAP_CHARS = 600;
-
-/** 消息的正文总字符数（parts 正文段累计；无 parts 退 content）。工具/思考不计入。 */
-export function revealCharTotal(message: ChatMessage): number {
-  if (message.parts?.length) {
-    let total = 0;
-    for (const p of message.parts) {
-      if (p?.kind === 'text') total += p.text.length;
-    }
-    return total;
-  }
-  return message.content?.length ?? 0;
-}
+export { REVEAL_HIDDEN_SNAP_CHARS, REVEAL_LONG_TEXT_CHARS, REVEAL_RENDER_MIN_INTERVAL, revealCharTotal } from './streamRevealModel';
 
 /**
  * 按字符预算截断 parts 视图（纯函数）：
@@ -92,8 +75,6 @@ export function applyRevealToParts(
   return out;
 }
 
-type ShownState = { id: string; n: number };
-
 /**
  * 流式消息的揭示投影：返回按当前字符预算截断后的消息视图（或原消息引用）。
  * 只应作用于「正在流式」的 assistant 行；非流式/减少动态/预算已满时原样返回。
@@ -107,75 +88,7 @@ export function useStreamReveal(
     subscribeInteractionPreferences,
     prefersReducedMotionPreference
   );
-  const [shown, setShown] = useState<ShownState | null>(null);
-  const messageRef = useRef(message);
-  messageRef.current = message;
-
-  useEffect(() => {
-    if (!streaming || reduced) return;
-    const initial = revealCharTotal(messageRef.current);
-    // 挂载即有正文（LRU 重挂/中途切回）：从当前全文起步，不回放旧内容
-    const spring = new Spring(
-      initial > REVEAL_LONG_TEXT_CHARS ? SPRING_TEXT_LONG : SPRING_TEXT,
-      initial
-    );
-    let rendered = initial;
-    if (initial > 0) setShown({ id: messageRef.current.id, n: initial });
-    let visibleNow = true;
-    let hiddenStreak = 0;
-    let longTuning = initial > REVEAL_LONG_TEXT_CHARS;
-    let lastRenderAt = 0;
-    const unsub = registerRevealTask({
-      measure: () => {
-        const root = rootRef.current;
-        // checkVisibility 覆盖 display:none 祖先与 content-visibility；checkVisibilityCSS
-        // 连 xfade 的 visibility:hidden 保活层一起判隐；jsdom 等无实现环境视为可见
-        type Checkable = Element & { checkVisibility?: (options?: { checkVisibilityCSS?: boolean }) => boolean };
-        const check = (root as Checkable | null)?.checkVisibility;
-        visibleNow =
-          !document.hidden &&
-          !!root &&
-          root.isConnected &&
-          (typeof check === 'function' ? check.call(root, { checkVisibilityCSS: true }) : true);
-      },
-      update: (dt, now) => {
-        if (!visibleNow) {
-          hiddenStreak++;
-          return;
-        }
-        const wasHidden = hiddenStreak > 0;
-        hiddenStreak = 0;
-        const msg = messageRef.current;
-        const t = revealCharTotal(msg);
-        if (t <= rendered) {
-          // 内容收缩（重生成/清空）：立即对齐，不倒放
-          if (t < rendered) {
-            spring.snap(t);
-            rendered = t;
-            setShown({ id: msg.id, n: t });
-          }
-          return;
-        }
-        // 隐藏期积压过长：吸附后继续，避免可见时播长追赶
-        if (wasHidden && t - spring.pos > REVEAL_HIDDEN_SNAP_CHARS) spring.snap(t);
-        if (!longTuning && t > REVEAL_LONG_TEXT_CHARS) {
-          spring.setTuning(SPRING_TEXT_LONG);
-          longTuning = true;
-        }
-        spring.target = t;
-        spring.update(dt);
-        const n = Math.max(0, Math.min(Math.round(spring.pos), t));
-        if (n !== rendered && (n >= t || now - lastRenderAt >= REVEAL_RENDER_MIN_INTERVAL)) {
-          lastRenderAt = now;
-          rendered = n;
-          setShown({ id: msg.id, n });
-        }
-      }
-    });
-    return unsub;
-    // message.id：换消息（重挂/换代）重建引擎；正文增长不重跑（target 经 ref 每帧读）
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [message.id, streaming, reduced]);
+  const shown = useStreamRevealTicker(message, streaming, reduced, rootRef);
 
   const total = revealCharTotal(message);
   if (!streaming || reduced || total === 0 || !shown || shown.id !== message.id || shown.n >= total) {

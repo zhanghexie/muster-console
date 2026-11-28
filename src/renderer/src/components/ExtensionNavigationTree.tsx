@@ -1,6 +1,8 @@
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
+import { useDomEvent } from '../hooks/useDomEvent';
 import { ErrorTip } from './ErrorTip';
 import { randomUuid } from '../../../shared/randomUuid';
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { CustomSelect } from './CustomSelect';
 import { createPortal } from 'react-dom';
 import { isOverlayPageSwitch, overlayViewportOrigin, stripOverlayHost, useDismissOnPagePeek } from '../hooks/useDismissOnPagePeek';
@@ -64,7 +66,7 @@ export function ExtensionNavigationTree({ nodes, selectedId, openedIds = selecte
   const menuRef = useRef<HTMLDivElement>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const dragRef = useRef<string | null>(null);
-  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverTimer = useScheduledTimeout();
   const hoverId = useRef<string | null>(null);
   const menuState = usePresenceValue(menu, MOTION.microMs);
   const rows = visibleNavigation(nodes);
@@ -101,8 +103,7 @@ export function ExtensionNavigationTree({ nodes, selectedId, openedIds = selecte
     setEditor(edit);
   }
   function stopHover(): void {
-    if (hoverTimer.current) clearTimeout(hoverTimer.current);
-    hoverTimer.current = null;
+    hoverTimer.cancel();
     hoverId.current = null;
   }
   function endDrag(): void {
@@ -111,16 +112,13 @@ export function ExtensionNavigationTree({ nodes, selectedId, openedIds = selecte
     setDragging(null);
     setDrop(null);
   }
-  useEffect(() => () => { if (hoverTimer.current) clearTimeout(hoverTimer.current); }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!menu) return;
     menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-    const outside = (event: PointerEvent): void => {
-      if (!isOverlayPageSwitch(returnFocus, event.target) && !menuRef.current?.contains(event.target as Node)) setMenu(null);
-    };
-    window.addEventListener('pointerdown', outside);
-    return () => window.removeEventListener('pointerdown', outside);
   }, [menu?.id, menu?.page]);
+  useDomEvent(menu ? window : null, 'pointerdown', (event: PointerEvent) => {
+    if (!isOverlayPageSwitch(returnFocus, event.target) && !menuRef.current?.contains(event.target as Node)) setMenu(null);
+  });
 
   function relocate(move: NavigationMove): void {
     const source = nodes.find(node => node.id === move.sourceId);
@@ -151,7 +149,7 @@ export function ExtensionNavigationTree({ nodes, selectedId, openedIds = selecte
     if (placement === 'inside' && node.kind === 'folder' && !node.expanded) {
       if (hoverId.current !== node.id) {
         stopHover(); hoverId.current = node.id;
-        hoverTimer.current = setTimeout(() => { toggle(node, true); hoverTimer.current = null; }, MOTION.moveMs);
+        hoverTimer.schedule(() => toggle(node, true), MOTION.moveMs);
       }
     } else stopHover();
   }

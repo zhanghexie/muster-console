@@ -1,10 +1,11 @@
+import { useNextAnimationFrame } from '../../hooks/useNextAnimationFrame';
 import { OperationButton } from '../../components/OperationButton';
 /**
  * GitPanel 提交输入条（2026-09-26 GitPanel.tsx → gitpanel/ 拆分，原样迁出）。
  * commitMsg 状态收敛在组件内部，每击键不再重渲整个 GitPanel；
  * 草稿经 draftRef 与外部共享，切详情 Tab / 切仓卸载后仍可恢复（对齐原整面板 state 行为）。
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconCheck } from '../../components/icons';
 
@@ -28,15 +29,12 @@ export function CommitBar({
 
   // 自动增高挪进 rAF：击键事件内不同步读 scrollHeight（强制 layout），帧内量一次；
   // 上限与 CSS .git-commit-input 的 max-height 保持一致
-  useEffect(() => {
-    const raf = requestAnimationFrame(() => {
-      const el = taRef.current;
-      if (!el) return;
-      el.style.height = '0px';
-      el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [msg]);
+  useNextAnimationFrame([msg], () => {
+    const el = taRef.current;
+    if (!el) return;
+    el.style.height = '0px';
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  });
 
   const setDraft = useCallback(
     (v: string) => {

@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
+import { useScopedState } from '../../hooks/useScopedState';
+import { useRef, type MutableRefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   encodeWorkerModelMention, hasWorkerModelMentions, workerModelMentions
@@ -31,21 +33,17 @@ export function useComposerModelMention({
   const identity = JSON.stringify([scopeKey, bucket, active]);
   const context = useRef(identity);
   context.current = identity;
-  const [editor, setEditor] = useState<Edit | null>(null);
-  const [error, setError] = useState('');
-  const generation = useRef(0);
+  const [editor, setEditor] = useScopedState<Edit | null>([identity], null);
+  const [error, setError] = useScopedState([identity], '');
+  const owner = useRequestOwner(identity);
   const pending = useRef(false);
   const available = !!scope && active && typeof window.api?.workerRouting?.reference === 'function';
 
-  useEffect(() => {
-    generation.current++;
-    pending.current = false;
-    setEditor(null);
-    setError('');
-  }, [identity]);
+  const previousIdentity = useRef(identity);
+  if (previousIdentity.current !== identity) { previousIdentity.current = identity; pending.current = false; }
 
   const close = () => {
-    generation.current++;
+    owner.invalidate();
     setEditor(null);
     editableRef.current?.focus();
     if (editor) editableRef.current?.setCaret(editor.returnCaret ?? editor.start + editor.text.length);
@@ -55,7 +53,7 @@ export function useComposerModelMention({
     if (!scope || !available) return false;
     setError('');
     const existing = workerModelMentions(text)[0]?.mention;
-    const operation = ++generation.current;
+    const operation = owner.begin();
     const request: WorkerTargetDialogRequest = { scope, ...(existing ? {
       currentRef: existing.targetRef, currentLabel: existing.label, editing: true
     } : {}) };
@@ -65,10 +63,10 @@ export function useComposerModelMention({
     }
     setEditor({ request, start, text, loading: true });
     void Promise.resolve().then(() => window.api.workerRouting.validate({ scope, targetRef: existing.targetRef })).then(reference => {
-      if (operation !== generation.current || context.current !== identity) return;
+      if (!owner.isCurrent(operation) || context.current !== identity) return;
       setEditor({ request: { ...request, initial: reference.config }, start, text });
     }).catch(() => {
-      if (operation !== generation.current || context.current !== identity) return;
+      if (!owner.isCurrent(operation) || context.current !== identity) return;
       setEditor({ request: { ...request, stale: true }, start, text });
     });
     return true;

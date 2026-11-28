@@ -1,5 +1,6 @@
+import {useRequestOwner} from '../hooks/useRequestOwner';
 import {CustomSelect} from './CustomSelect';
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import type {KnowledgeApi,KnowledgeHistorySource} from '../../../shared/knowledge';
 import {KNOWLEDGE_HISTORY_TRUNCATION_NOTE} from '../../../shared/knowledge';
@@ -9,24 +10,23 @@ export function KnowledgeHistory({api}:{api:KnowledgeApi}):React.JSX.Element {
   const {t}=useTranslation();
   const [open,setOpen]=useState(false),[sources,setSources]=useState<KnowledgeHistorySource[]>([]),[sessionId,setSession]=useState(''),[query,setQuery]=useState('');
   const [result,setResult]=useState<Awaited<ReturnType<KnowledgeApi['history']>>|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  const generation=useRef(0),presence=usePresence(open);
+  const owner=useRequestOwner(api),presence=usePresence(open);
   const historyText=(message:NonNullable<typeof result>['messages'][number])=>{
     const marker=`\n${KNOWLEDGE_HISTORY_TRUNCATION_NOTE}`;
     return message.textTruncated&&message.text.endsWith(marker)?`${message.text.slice(0,-marker.length)}\n${t(KNOWLEDGE_HISTORY_TRUNCATION_NOTE)}`:message.text;
   };
   const historyState=(state:string)=>state==='已中止'?t('已中止'):state==='失败'?t('失败'):state==='原始记录'?t('原始记录'):state;
-  useEffect(()=>()=>{generation.current++;},[]);
   const toggle=async()=>{
-    generation.current++;setBusy(false);setOpen(!open);setError('');
-    if(open)return;const token=generation.current;setBusy(true);
-    try{const list=await api.historySources();if(token===generation.current){setSources(list);setSession(list[0]?.id??'');setResult(null);}}
-    catch(e){if(token===generation.current)setError(String((e as Error).message));}
-    finally{if(token===generation.current)setBusy(false);}
+    owner.invalidate();setBusy(false);setOpen(!open);setError('');
+    if(open)return;const token=owner.begin();setBusy(true);
+    try{const list=await api.historySources();if(owner.isCurrent(token)){setSources(list);setSession(list[0]?.id??'');setResult(null);}}
+    catch(e){if(owner.isCurrent(token))setError(String((e as Error).message));}
+    finally{if(owner.isCurrent(token))setBusy(false);}
   };
-  const search=async()=>{const token=++generation.current;setBusy(true);setError('');setResult(null);
-    try{const value=await api.history({sessionId,query});if(token===generation.current)setResult(value);}
-    catch(e){if(token===generation.current)setError(String((e as Error).message));}
-    finally{if(token===generation.current)setBusy(false);}
+  const search=async()=>{const token=owner.begin();setBusy(true);setError('');setResult(null);
+    try{const value=await api.history({sessionId,query});if(owner.isCurrent(token))setResult(value);}
+    catch(e){if(owner.isCurrent(token))setError(String((e as Error).message));}
+    finally{if(owner.isCurrent(token))setBusy(false);}
   };
   return <section aria-label={t('原始会话查询')}><button className="ui-btn compact" aria-expanded={open} onClick={()=>void toggle()}>{t(open?'关闭原始会话查询':'查询原始会话（含切换前历史）')}</button>
     {presence.mounted?<div className={`acc${presence.stage==='in'?' is-open':''}`} {...presence.spread} {...(!open?{inert:'' as unknown as boolean}:{})}><div className="acc-body"><div className="knowledge-details">

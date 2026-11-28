@@ -1,19 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { COMPRESSION_SOURCE_PAGE, compressionFields, type CompressionSource, type ModelRequestRow, type RequestCompression } from '../../../shared/modelRequest';
+import { COMPRESSION_SOURCE_PAGE, compressionFields, type CompressionSource, type ModelRequestRow } from '../../../shared/modelRequest';
 import { AnimatedDetails } from '../components/AnimatedDetails';
 
 function SourcePage({ session, call, source }: { session: string; call: number; source: CompressionSource }) {
   const { t } = useTranslation();
   const [offset, setOffset] = useState(0);
-  const [result, setResult] = useState<{ offset: number; text?: string; next?: number | null }>();
-  useEffect(() => {
-    let live = true;
-    void window.api.agentSession.modelRequestSource(session, call, source.id, offset).then(page => {
-      if (live) setResult({ offset, ...page });
-    }, () => { if (live) setResult({ offset }); });
-    return () => { live = false; };
-  }, [session, call, source.id, offset]);
+  const key = JSON.stringify([session, call, source.id, offset]);
+  const query = useAsyncQuery([session, call, source.id, offset], async () => ({ key, ...(await window.api.agentSession.modelRequestSource(session, call, source.id, offset)) }));
+  const result: { offset: number; text?: string; next?: number | null } | undefined = query.data?.key === key ? { offset, ...query.data } : query.error ? { offset } : undefined;
   if (!result || result.offset !== offset) return <p role="status">{t('加载中…')}</p>;
   if (result.text === undefined) return <p role="status">{t('该调用的来源原文已不可用')}</p>;
   return <><pre>{result.text}</pre>{(offset > 0 || result.next != null) && <footer>
@@ -25,16 +21,11 @@ function SourcePage({ session, call, source }: { session: string; call: number; 
 
 export function RequestCompressionView({ session, row, data }: { session: string; row: ModelRequestRow; data: unknown }) {
   const { t } = useTranslation();
-  const [items, setItems] = useState<RequestCompression[] | null>();
   const fields = useMemo(() => compressionFields(data), [data]);
-  useEffect(() => {
-    if (!row.compressionCount) return;
-    let live = true;
-    void window.api.agentSession.modelRequestCompression(session, row.id).then(value => {
-      if (live) setItems(value.length ? value : null);
-    }, () => { if (live) setItems(null); });
-    return () => { live = false; };
-  }, [session, row.id, row.compressionCount]);
+  const key = JSON.stringify([session, row.id, row.compressionCount]);
+  const query = useAsyncQuery(row.compressionCount ? [session, row.id, row.compressionCount] : null,
+    async () => ({ key, items: await window.api.agentSession.modelRequestCompression(session, row.id) }));
+  const items = query.error ? null : query.data?.key === key ? (query.data.items.length ? query.data.items : null) : undefined;
   if (!row.compressionCount || !items) return <p role="status">{row.compressionCount === 0
     ? t('此次请求未检测到 Core 压缩内容') : row.compressionCount === undefined || items === null
     ? t('这条记录没有可核对的压缩来源') : t('加载中…')}</p>;

@@ -1,5 +1,7 @@
+import { useScopedState } from '../hooks/useScopedState';
+import { useClock } from '../hooks/useClock';
 import { ErrorTip } from './ErrorTip';
-import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { MarkdownBody } from './MarkdownBody';
@@ -15,14 +17,9 @@ import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { IconSpinner } from './icons';
 
 /** 运行计时：每秒跳动，区分"在工作"与"卡死" */
-function Elapsed({ seq }: { seq: number }): React.JSX.Element {
-  const [sec, setSec] = useState(0);
-  useEffect(() => {
-    setSec(0);
-    const started = Date.now();
-    const timer = setInterval(() => setSec(Math.floor((Date.now() - started) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, [seq]);
+function Elapsed(): React.JSX.Element {
+  const [started] = useState(Date.now);
+  const sec = Math.floor((useClock(1000) - started) / 1000);
   return <span className="tt-card-elapsed">{sec}s</span>;
 }
 
@@ -37,13 +34,12 @@ export function TextToolResultCard(): React.JSX.Element | null {
   const cardRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   /** 框内贴底跟随：用户上翻即暂停（新增量不再拽回），翻回底部/新一轮自动恢复 */
-  const followRef = useRef(true);
-  const lastTopRef = useRef(0);
+  const [scroll] = useScopedState([run?.seq], () => ({ follow: true, top: 0 }));
 
   // 打开期间占一层 overlay（Esc 关卡，先于设置壳等下层）
   useOverlayDismiss(!!run, closeTextToolRun);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const card = cardRef.current;
     if (!card || !run) return;
     const rect = run.barRect;
@@ -60,26 +56,21 @@ export function TextToolResultCard(): React.JSX.Element | null {
     card.style.top = `${top}px`;
   }, [run]);
 
-  // 新一轮调用恢复跟随（用户上一轮翻过不影响新一轮）
-  useEffect(() => {
-    followRef.current = true;
-  }, [run?.seq]);
-
   // 流式期间框内贴底跟随；用户上翻即暂停，翻回底部自动恢复
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = bodyRef.current;
-    if (run?.status === 'running' && el && followRef.current) {
+    if (run?.status === 'running' && el && scroll.follow) {
       el.scrollTop = el.scrollHeight;
     }
-  }, [run?.result]);
+  }, [run?.result, scroll]);
 
   const onBodyScroll = (): void => {
     const el = bodyRef.current;
     if (!el) return;
-    const goingUp = el.scrollTop < lastTopRef.current - 1;
-    lastTopRef.current = el.scrollTop;
-    if (goingUp) followRef.current = false;
-    else followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+    const goingUp = el.scrollTop < scroll.top - 1;
+    scroll.top = el.scrollTop;
+    if (goingUp) scroll.follow = false;
+    else scroll.follow = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
   };
 
   if (!run) return null;
@@ -105,7 +96,7 @@ export function TextToolResultCard(): React.JSX.Element | null {
                   ? t('生成中…')
                   : t('正在调用模型…')}
             </span>
-            <Elapsed seq={run.seq} />
+            <Elapsed key={run.seq} />
           </>
         ) : null}
         <button

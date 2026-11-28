@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, type MutableRefObject } from 'react';
+import { useCallback, useLayoutEffect, useReducer, useRef, type MutableRefObject } from 'react';
 import { leftNavigationKey, type LeftNavigationEntry } from '../../../shared/leftNavigation';
 import { usePanelHistory } from '../panelHistory';
 import { centerSplitCanRestoreHistory, centerSplitRestoreHistory, getCenterSplitState, useCenterSplit, type CenterSplitState } from '../centerSplitStore';
@@ -25,31 +25,35 @@ function snapshot(page: Options['page'], primary: SplitPaneRef, split: CenterSpl
 export function useLeftNavigationHistory(options: Options) {
   const split = useCenterSplit();
   const history = usePanelHistory();
-  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const [replayRevision, refresh] = useReducer((n: number) => n + 1, 0);
   const current = snapshot(options.page, options.primary, split);
-  const latest = useRef({ options, current, history });
-  latest.current = { options, current, history };
-  const previous = useRef<{ workspaceId: string; entry: LeftNavigationEntry } | null>(null);
+  const currentKey = leftNavigationKey(current);
+  const latest = useRef({ options, current, history, currentKey });
+  const previous = useRef<{ workspaceId: string; entry: LeftNavigationEntry; key: string } | null>(null);
   const replay = useRef<{ workspaceId: string; done: boolean; expected?: LeftNavigationEntry } | null>(null);
+  useLayoutEffect(() => { latest.current = { options, current, history, currentKey }; }, [options, current, history, currentKey]);
 
-  useEffect(() => {
-    if (!options.enabled || previous.current?.workspaceId !== options.workspaceId) {
-      previous.current = options.enabled ? { workspaceId: options.workspaceId, entry: current } : null;
+  // Publish a changed, committed visit before the toolbar can activate back/forward.
+  // A split transaction may have advanced during this same React commit.
+  useLayoutEffect(() => {
+    const { options: { workspaceId, enabled }, current: entry, currentKey: key, history: recorder } = latest.current;
+    if (!enabled || previous.current?.workspaceId !== workspaceId) {
+      previous.current = enabled ? { workspaceId, entry, key } : null;
       replay.current = null;
       return;
     }
-    if (split.pendingLayout) return;
+    if (getCenterSplitState().pendingLayout) return;
     if (replay.current) {
       // Completion can run during a layout effect, before the new App props render.
       if (!replay.current.done || !replay.current.expected ||
-          leftNavigationKey(current) !== leftNavigationKey(replay.current.expected)) return;
+          key !== leftNavigationKey(replay.current.expected)) return;
       replay.current = null;
-    } else if (leftNavigationKey(previous.current.entry) !== leftNavigationKey(current) &&
+    } else if (previous.current.key !== key &&
         (previous.current.entry.page === 'git' || previous.current.entry.primary.kind !== 'empty')) {
-      history.pushLeft(options.workspaceId, previous.current.entry);
+      recorder.pushLeft(workspaceId, previous.current.entry);
     }
-    previous.current = { workspaceId: options.workspaceId, entry: current };
-  });
+    previous.current = { workspaceId, entry, key };
+  }, [options.enabled, options.workspaceId, currentKey, split.pendingLayout, split.focused, split.ratio, split.ratios, replayRevision]);
 
   const navigate = useCallback((dir: -1 | 1): void => {
     const { options: opts, current: from, history: h } = latest.current;

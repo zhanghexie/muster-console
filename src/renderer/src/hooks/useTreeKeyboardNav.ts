@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useRef } from 'react';
 import {
   moveListIndex,
   nextTreeIndexOnArrow,
@@ -27,7 +27,6 @@ export function useTreeKeyboardNav(opts: {
   const { rows, selectedId, onSelect, onToggleExpand, disabled } = opts;
   const ids = rows.map((r) => r.id);
   const activeId = selectedId != null && ids.includes(selectedId) ? selectedId : null;
-  const itemRef = useRef<HTMLElement | null>(null);
 
   // getItemProps 身份保持稳定 + 按 id 缓存返回对象：
   // 否则每次 render 新对象会击穿 memo 行组件（memo 比较 props 引用），
@@ -38,10 +37,6 @@ export function useTreeKeyboardNav(opts: {
     activeIdRef.current = activeId;
     itemPropsCacheRef.current.clear();
   }
-
-  useEffect(() => {
-    itemRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [activeId]);
 
   const onTreeKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -96,7 +91,7 @@ export function useTreeKeyboardNav(opts: {
         props = {
           tabIndex: 0,
           ref: (el: HTMLElement | null) => {
-            if (activeIdRef.current === id) itemRef.current = el;
+            if (activeIdRef.current === id) el?.scrollIntoView({ block: 'nearest' });
           }
         };
       } else {

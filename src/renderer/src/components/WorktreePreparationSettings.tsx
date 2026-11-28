@@ -1,10 +1,10 @@
 import { ErrorTip } from './ErrorTip';
-import React, { useEffect, useRef, useState } from 'react';
+import React from 'react';
+import { useWorktreePreparationResource } from '../hooks/useWorktreePreparationResource';
 import { useTranslation } from 'react-i18next';
 import { pathKey } from '../../../shared/pathKey';
 import { sourceRootsFor } from '../../../shared/workspaceRoots';
-import { preparationCommands, repositoryPreparations, repositoryExclusions, type WorktreePreparationSnapshot, type WorktreeRepoPreparation, type WorktreeRepoExclusion } from '../../../shared/worktreePreparation';
-import { workspaceRepositoryChoices, type WorkspaceRepositoryChoice } from '../../../shared/worktreeSelection';
+import type { WorktreeRepoPreparation } from '../../../shared/worktreePreparation';
 import { CustomSelect } from './CustomSelect';
 import { usePresence } from './motion';
 
@@ -36,106 +36,10 @@ export function WorktreePreparationSettings({ workspaceId, active, busy }: {
   workspaceId: string; active: boolean; busy?: boolean;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  const { expanded, setExpanded, snapshot, commands, setCommands, recipes, setRecipes, exclusions, setExclusions,
+    exclusionSelection, setExclusionSelection, choices, selection, setSelection, loading, saving, error, warning, notice,
+    setReload, scoped, locked, edit, save, refreshRepositories } = useWorktreePreparationResource(workspaceId, active, busy);
   const presence = usePresence(active && expanded);
-  const [snapshot, setSnapshot] = useState<WorktreePreparationSnapshot>();
-  const [commands, setCommands] = useState<string[]>([]);
-  const [recipes, setRecipes] = useState<WorktreeRepoPreparation[]>([]);
-  const [exclusions, setExclusions] = useState<WorktreeRepoExclusion[]>([]);
-  const [exclusionSelection, setExclusionSelection] = useState('');
-  const [choices, setChoices] = useState<WorkspaceRepositoryChoice[]>([]);
-  const [selection, setSelection] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState('');
-  const [warning, setWarning] = useState('');
-  const [notice, setNotice] = useState('');
-  const [reload, setReload] = useState(0);
-  const epoch = useRef(0);
-  const loadedRequest = useRef<{ workspaceId: string; reload: number } | undefined>(undefined);
-  const operation = useRef(false);
-  const currentScope = useRef({ workspaceId, active });
-  currentScope.current = { workspaceId, active };
-
-  useEffect(() => {
-    epoch.current++;
-    loadedRequest.current = undefined;
-    setExpanded(false); setSnapshot(undefined); setChoices([]); setSelection('');
-    setCommands([]); setRecipes([]); setExclusions([]); setExclusionSelection(''); setError(''); setWarning(''); setNotice('');
-    setLoading(false); setSaving(false); setRefreshing(false); operation.current = false;
-  }, [workspaceId, active]);
-
-  useEffect(() => {
-    if (!active || !expanded) return;
-    if (loadedRequest.current?.workspaceId === workspaceId && loadedRequest.current.reload === reload) return;
-    const ticket = ++epoch.current;
-    let cancelled = false;
-    setLoading(true); setError(''); setWarning(''); setNotice('');
-    const valid = (): boolean => !cancelled && ticket === epoch.current
-      && currentScope.current.active && currentScope.current.workspaceId === workspaceId;
-    void (async () => {
-      const [config, repositories] = await Promise.allSettled([
-        window.api.workspaces.getWorktreePreparation(workspaceId), window.api.git.listRepoLocations(false, workspaceId)
-      ]);
-      if (!valid()) return;
-      if (config.status === 'rejected') {
-        setSnapshot(undefined); setError(String(config.reason?.message ?? config.reason)); return;
-      }
-      const next = config.value;
-      if (next.workspaceId !== workspaceId) { setSnapshot(undefined); setError(t('工作区源文件夹已变化，请刷新仓库。')); return; }
-      loadedRequest.current = { workspaceId, reload };
-      setSnapshot(next); setCommands([...next.commands]); setRecipes(next.recipes.map(recipe => ({ ...recipe, commands: [...recipe.commands] })));
-      setExclusions(repositoryExclusions(next.exclusions ?? [])); setExclusionSelection('');
-      setSelection(''); setChoices([]);
-      if (repositories.status === 'rejected') { setWarning(String(repositories.reason?.message ?? repositories.reason)); return; }
-      if (repositories.value.workspaceId !== workspaceId || repositories.value.rootsRevision !== next.rootsRevision) {
-        setWarning(t('工作区源文件夹已变化，请刷新仓库。')); return;
-      }
-      setChoices(workspaceRepositoryChoices(next.workspace, repositories.value.repos));
-      if (repositories.value.issueCount) setWarning(t('仓库扫描未完成（{{n}} 处）', { n: repositories.value.issueCount }));
-    })().catch(reason => { if (valid()) setError(String(reason?.message ?? reason)); })
-      .finally(() => { if (valid()) setLoading(false); });
-    return () => {
-      cancelled = true;
-      if (ticket === epoch.current) setLoading(false);
-    };
-  }, [workspaceId, active, expanded, reload, t]);
-
-  const scoped = snapshot?.workspaceId === workspaceId && active;
-  const locked = !!busy || !active || loading || saving || refreshing;
-  const edit = (update: () => void): void => { update(); setNotice(''); };
-  const save = async (): Promise<void> => {
-    if (locked || !scoped || !snapshot || operation.current) return;
-    const ticket = epoch.current;
-    const valid = (): boolean => ticket === epoch.current && currentScope.current.active && currentScope.current.workspaceId === workspaceId;
-    try {
-      const validatedCommands = preparationCommands(commands), validatedRecipes = repositoryPreparations(recipes);
-      operation.current = true; setSaving(true); setError(''); setNotice('');
-      const result = await window.api.workspaces.saveWorktreePreparation({ workspaceId, rootsRevision: snapshot.rootsRevision,
-        controlKey: snapshot.controlKey, sourceKeys: snapshot.sourceKeys, configVersion: snapshot.configVersion,
-        commands: validatedCommands, recipes: validatedRecipes, exclusions: repositoryExclusions(exclusions) });
-      if (!valid()) return;
-      setSnapshot(result); setNotice(t('准备命令已保存，创建隔离任务时执行。'));
-    } catch (reason) {
-      if (valid()) setError(t('准备命令未保存：{{error}}', { error: String((reason as Error)?.message ?? reason) }));
-    } finally { if (valid()) { operation.current = false; setSaving(false); } }
-  };
-
-  const refreshRepositories = async (): Promise<void> => {
-    if (locked || !scoped || !snapshot || operation.current) return;
-    operation.current = true; setRefreshing(true);
-    const ticket = epoch.current;
-    const valid = (): boolean => ticket === epoch.current && currentScope.current.active && currentScope.current.workspaceId === workspaceId;
-    try {
-      const result = await window.api.git.listRepoLocations(true, workspaceId);
-      if (!valid()) return;
-      if (result.workspaceId !== workspaceId || result.rootsRevision !== snapshot.rootsRevision) throw new Error(t('工作区源文件夹已变化，请刷新仓库。'));
-      setChoices(workspaceRepositoryChoices(snapshot.workspace, result.repos)); setSelection(''); setExclusionSelection('');
-      setWarning(result.issueCount ? t('仓库扫描未完成（{{n}} 处）', { n: result.issueCount }) : '');
-    } catch (reason) { if (valid()) setWarning(String((reason as Error)?.message ?? reason)); }
-    finally { if (valid()) { operation.current = false; setRefreshing(false); } }
-  };
 
   const available = choices.filter(choice => !recipes.some(recipe => recipeKey(recipe) === recipeKey(choice)));
   const exclusionChoices = choices.filter(choice => !!choice.relativePath && !exclusions.some(exclusion => recipeKey(exclusion) === recipeKey(choice)));

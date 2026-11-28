@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { useScopedState } from '../hooks/useScopedState';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   PermissionGateOptions,
@@ -117,9 +118,6 @@ export function useFreeTextFill(
   requestId: string | undefined,
   initial: string | undefined
 ): [string, (v: string) => void] {
-  const [freeText, setFreeText] = useState(initial ?? '');
-  useEffect(() => {
-    setFreeText(initial ?? '');
-  }, [requestId, initial]);
+  const [freeText, setFreeText] = useScopedState([requestId, initial], initial ?? '');
   return [freeText, setFreeText];
 }

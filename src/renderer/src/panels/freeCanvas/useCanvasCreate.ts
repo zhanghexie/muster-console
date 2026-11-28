@@ -4,7 +4,9 @@
  * fork / 交接走 window.api.sessions.canvasFork / canvasHandover（协议见 free-canvas-create.md）。
  * 从 FreeCanvas.tsx 原样拆出；raf 延挂菜单与 job 生命周期不变。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef } from 'react';
+import { useCanvasHandoverJobs } from '../../hooks/useCanvasHandoverJobs';
+import { useCanvasLinkMenu } from '../../hooks/useCanvasLinkMenu';
 import type { MutableRefObject } from 'react';
 import { updateFreeViewLayout } from '../freeViewStore';
 import {
@@ -53,17 +55,9 @@ export function useCanvasCreate(options: CanvasCreateOptions): {
   pendingPlaceRef: MutableRefObject<Record<string, FreePoint>>;
 } {
   const { posOf, flashTip, setStickyEdit, setSelNodes, setSelEdges, setSelGroups, onRequestCreate } = options;
-  const linkMenuRef = useRef<LinkMenuPayload | null>(null);
-  const linkMenuRafRef = useRef(0);
+  const { linkMenu, consumeLinkMenu, closeLinkMenu, requestLinkMenu, cancelLinkMenuRequest, isLinkMenuOpen } = useCanvasLinkMenu();
+  const { handoverJobs, handoverStubs, begin, cancel: cancelHandover, finish, isLive } = useCanvasHandoverJobs();
   const pendingPlaceRef = useRef<Record<string, FreePoint>>({});
-  const preparations = useRef(new Map<string, { cancelled: boolean }>());
-  const mounted = useRef(true);
-  const [linkMenu, setLinkMenu] = useState<LinkMenuPayload | null>(null);
-  const [handoverJobs, setHandoverJobs] = useState<Record<string, string>>({});
-  /** 交接文档准备期间的画布占位：jobId → 落点与来源；准备完成、失败或取消时移除 */
-  const [handoverStubs, setHandoverStubs] = useState<
-    Record<string, { world: FreePoint; from: string; fromPort: FreePort }>
-  >({});
 
   const placeSessionNode = useCallback(
     (sessionId: string, world: FreePoint, from?: { id: string; port?: FreePort; kind?: FreeEdgeKind }): void => {
@@ -94,37 +88,9 @@ export function useCanvasCreate(options: CanvasCreateOptions): {
     [posOf, setSelNodes, setSelEdges, setSelGroups]
   );
 
-  const closeLinkMenu = useCallback((): void => {
-    cancelAnimationFrame(linkMenuRafRef.current);
-    linkMenuRafRef.current = 0;
-    linkMenuRef.current = null;
-    setLinkMenu(null);
-  }, []);
-
-  /** 等本轮 pointerup/click 结束后再挂菜单，避免松手点击打在刚出现的第一项上 */
-  const requestLinkMenu = useCallback((payload: LinkMenuPayload): void => {
-    cancelAnimationFrame(linkMenuRafRef.current);
-    linkMenuRafRef.current = requestAnimationFrame(() => {
-      linkMenuRafRef.current = 0;
-      linkMenuRef.current = payload;
-      setLinkMenu(payload);
-    });
-  }, []);
-
-  const cancelLinkMenuRequest = useCallback((): void => {
-    if (linkMenuRafRef.current) {
-      cancelAnimationFrame(linkMenuRafRef.current);
-      linkMenuRafRef.current = 0;
-    }
-  }, []);
-
-  const isLinkMenuOpen = useCallback((): boolean => linkMenuRef.current != null, []);
-
   const onLinkMenu = useCallback(
     (id: string): void => {
-      const menu = linkMenuRef.current;
-      linkMenuRef.current = null;
-      setLinkMenu(null);
+      const menu = consumeLinkMenu();
       if (!menu) return;
       if (id === 'note') {
         const nid = uid('note');
@@ -165,18 +131,15 @@ export function useCanvasCreate(options: CanvasCreateOptions): {
       }
       if (id === 'handover') {
         if (!onRequestCreate) { flashTip(t('无法打开新建任务窗口')); return; }
-        if ([...preparations.current.values()].some(request => !request.cancelled)) { flashTip(t('正在准备交接，请稍候')); return; }
         const requestId = uid('handover');
-        const request = { cancelled: false };
-        preparations.current.set(requestId, request);
-        setHandoverStubs(m => ({ ...m, [requestId]: { world: menu.world, from: menu.from, fromPort: menu.fromPort } }));
-        setHandoverJobs(m => ({ ...m, [menu.from]: requestId }));
+        const request = begin(requestId, { world: menu.world, from: menu.from, fromPort: menu.fromPort });
+        if (!request) { flashTip(t('正在准备交接，请稍候')); return; }
         void (async () => {
           let prepared = false;
           try {
             const draft = await window.api.sessions.canvasHandover(menu.from);
             prepared = true;
-            if (request.cancelled || !mounted.current) {
+            if (!isLive(request)) {
               await window.api.sessions.canvasHandoverCancel(draft.id);
               return;
             }
@@ -185,29 +148,13 @@ export function useCanvasCreate(options: CanvasCreateOptions): {
           } catch (err) {
             if (!request.cancelled || prepared) flashTip(err instanceof Error ? err.message : String(err));
           } finally {
-            preparations.current.delete(requestId);
-            if (mounted.current) {
-              setHandoverJobs(m => { const next = { ...m }; if (next[menu.from] === requestId) delete next[menu.from]; return next; });
-              setHandoverStubs(m => { const next = { ...m }; delete next[requestId]; return next; });
-            }
+            finish(requestId, menu.from);
           }
         })();
       }
     },
-    [placeSessionNode, posOf, flashTip, setStickyEdit, setSelNodes, setSelEdges, setSelGroups, onRequestCreate]
+    [placeSessionNode, posOf, flashTip, setStickyEdit, setSelNodes, setSelEdges, setSelGroups, onRequestCreate, consumeLinkMenu, begin, finish, isLive]
   );
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; cancelAnimationFrame(linkMenuRafRef.current); for (const request of preparations.current.values()) request.cancelled = true; };
-  }, []);
-
-  const cancelHandover = useCallback((jobId: string): void => {
-    const request = preparations.current.get(jobId);
-    if (request) request.cancelled = true;
-    setHandoverJobs(m => Object.fromEntries(Object.entries(m).filter(([, id]) => id !== jobId)));
-    setHandoverStubs(m => { const next = { ...m }; delete next[jobId]; return next; });
-  }, []);
 
   return {
     placeSessionNode,

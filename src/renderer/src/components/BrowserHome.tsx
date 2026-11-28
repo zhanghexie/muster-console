@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useScopedState } from '../hooks/useScopedState';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { applyBookmarkChange, bookmarkId, findBookmark, isBookmarkUrl, type BookmarkChange } from '../../../shared/bookmarks';
 import type { BookmarkNode } from '../../../shared/rightWorkspace';
@@ -50,63 +52,63 @@ export function BrowserHome({ tabId, visible, active, workspaceId, sessionId }: 
   const { flashTip } = useUiStore();
   const nodes = bridge?.model.bookmarks[workspaceId] ?? [];
   const canEdit = !!bridge && bridge.model.workspaceId === workspaceId && bridge.model.bookmarkDefaultsVersion[workspaceId] !== undefined;
-  const [navigation, setNavigation] = useState<Navigation>(() => readNavigation(workspaceId));
+  const [navigation, setStoredNavigation] = useScopedState<Navigation>([workspaceId], () => readNavigation(workspaceId));
   const [query, setQuery] = useState(''), [searchCursor, setSearchCursor] = useState(-1);
   const [mode, setMode] = useState<'browse' | 'multi' | 'organize'>('browse');
   const [temporarySort, setTemporarySort] = useState<'default' | 'name' | 'time'>('default');
   const [selection, setSelection] = useState<Set<string>>(() => new Set());
   const [cut, setCut] = useState<string[]>([]);
-  const [editor, setEditor] = useState<HomeEditorRequest | null>(null);
-  const [confirm, setConfirm] = useState<Confirm | null>(null);
-  const [enginesOpen, setEnginesOpen] = useState(false);
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const { appearance, imageUrl, loadError } = useHomeAppearance();
-  const lastAppearanceError = useRef('');
+  const [editor, setEditor] = useScopedState<HomeEditorRequest | null>([visible], null);
+  const [confirm, setConfirm] = useScopedState<Confirm | null>([visible], null);
+  const [enginesOpen, setEnginesOpen] = useScopedState([visible], false);
+  const [appearanceOpen, setAppearanceOpen] = useScopedState([visible], false);
+  const { appearance, imageUrl, loadError } = useHomeAppearance(visible, flashTip);
   const [searchPrefs, setSearchPrefs] = useState<HomeSearchPreferences>(readHomeSearchPreferences);
   const [selectedEngines, setSelectedEngines] = useState<Set<string>>(() => new Set());
   const [engineCursor, setEngineCursor] = useState(0), [engineKeysActive, setEngineKeysActive] = useState(false);
   const searchPresence = usePresence(!!query.trim());
   const actionsPresence = usePresence(mode === 'organize');
-  const searchRef = useRef<HTMLInputElement>(null), searchResultsRef = useRef<HTMLDivElement>(null), listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null), searchResultsRef = useRef<HTMLDivElement>(null), listRef = useRef<HTMLDivElement>(null);
   const focusOnce = useRef(false), storageWarned = useRef(false);
   const bridgeRef = useRef(bridge); bridgeRef.current = bridge;
 
-  useEffect(() => {
-    const update = () => setSearchPrefs(readHomeSearchPreferences());
-    window.addEventListener(HOME_SEARCH_CHANGED, update);
-    window.addEventListener('storage', update);
-    return () => { window.removeEventListener(HOME_SEARCH_CHANGED, update); window.removeEventListener('storage', update); };
-  }, []);
-  useEffect(() => {
-    if (!active || focusOnce.current) return;
+  const readSearchPrefs = (): void => setSearchPrefs(readHomeSearchPreferences());
+  useDomEvent(window, HOME_SEARCH_CHANGED, readSearchPrefs);
+  useDomEvent(window, 'storage', readSearchPrefs);
+  const attachSearch = useCallback((node: HTMLInputElement | null) => {
+    searchRef.current = node;
+    if (!node || !active || focusOnce.current) return;
     focusOnce.current = true;
-    searchRef.current?.focus({ preventScroll: true });
+    node.focus({ preventScroll: true });
   }, [active]);
-  useEffect(() => {
+
+  const navigationRef = useRef(navigation);
+  useLayoutEffect(() => { navigationRef.current = navigation; }, [navigation]);
+  const setNavigation = (change: (previous: Navigation) => Navigation): void => {
+    const next = change(navigationRef.current);
+    navigationRef.current = next;
+    setStoredNavigation(next);
     if (!workspaceId) return;
-    try { localStorage.setItem(navKey(workspaceId), JSON.stringify(navigation)); }
+    try { localStorage.setItem(navKey(workspaceId), JSON.stringify(next)); }
     catch {
       if (!storageWarned.current) { storageWarned.current = true; flashTip(t('新标签页位置保存失败')); }
     }
-  }, [navigation, workspaceId, flashTip, t]);
-  useEffect(() => {
-    if (!canEdit) return;
+  };
+
+  if (canEdit) {
     const last = navigation.path.at(-1);
     if (last) {
       const actual = pathTo(nodes, last);
       const path = actual && !actual.at(-1)?.url ? actual.map(item => item.id) : [];
-      if (path.join('\u0000') !== navigation.path.join('\u0000')) setNavigation(prev => ({ ...prev, path }));
+      if (path.length !== navigation.path.length || path.some((part, index) => part !== navigation.path[index])) {
+        setStoredNavigation({ ...navigation, path });
+      }
     }
-    setSelection(prev => {
-      const next = new Set([...prev].filter(id => !!findBookmark(nodes, id)));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [nodes, navigation.path, canEdit]);
-  useEffect(() => { if (!visible) { setEditor(null); setConfirm(null); setEnginesOpen(false); setAppearanceOpen(false); } }, [visible]);
-  useEffect(() => {
-    if (!loadError) lastAppearanceError.current = '';
-    else if (visible && lastAppearanceError.current !== loadError) { lastAppearanceError.current = loadError; flashTip(loadError); }
-  }, [loadError, visible, flashTip]);
+    if (selection.size) {
+      const allowed = new Set([...selection].filter(id => !!findBookmark(nodes, id)));
+      if (allowed.size !== selection.size) setSelection(allowed);
+    }
+  }
 
   const folderId = navigation.path.at(-1) ?? null;
   const folder = folderId ? findBookmark(nodes, folderId) : null;
@@ -130,7 +132,7 @@ export function BrowserHome({ tabId, visible, active, workspaceId, sessionId }: 
     return flatten(nodes, label).filter(({ node }) => `${node.label} ${label(node)} ${node.url ?? ''} ${node.description ?? ''}`.toLocaleLowerCase().includes(term)).slice(0, 8);
   }, [nodes, query, t]);
   const defaultEngine = searchPrefs.engines.find(engine => engine.id === searchPrefs.defaultId) ?? searchPrefs.engines[0];
-  useEffect(() => {
+  useLayoutEffect(() => {
     const popup = searchResultsRef.current;
     if (!popup || !engineKeysActive) return;
     const selected = popup.querySelector<HTMLElement>(searchCursor < 0 ? '.browser-home-search-engines .is-keyboard-active' : '.browser-home-result.is-selected');
@@ -281,7 +283,7 @@ export function BrowserHome({ tabId, visible, active, workspaceId, sessionId }: 
       <div className="browser-home-search-area">
       <div className="browser-home-search">
         <IconSearch size={16}/>
-        <input ref={searchRef} aria-label={t('搜索收藏或网页')} placeholder={t('搜索收藏或网页')} value={query} onChange={event => { setQuery(event.target.value); setSearchCursor(-1); setEngineKeysActive(false); }} onKeyDown={event => {
+        <input ref={attachSearch} aria-label={t('搜索收藏或网页')} placeholder={t('搜索收藏或网页')} value={query} onChange={event => { setQuery(event.target.value); setSearchCursor(-1); setEngineKeysActive(false); }} onKeyDown={event => {
           if (event.key === 'Escape') { event.preventDefault(); if (query) { setQuery(''); setSearchCursor(-1); setEngineKeysActive(false); setSelectedEngines(new Set()); } else listRef.current?.focus(); }
           else if (event.key === 'ArrowDown' && query.trim()) { event.preventDefault(); if (!engineKeysActive) { setEngineKeysActive(true); setEngineCursor(Math.max(0, searchPrefs.engines.findIndex(engine => engine.id === searchPrefs.defaultId))); } else setSearchCursor(prev => Math.min(searchResults.length - 1, prev + 1)); }
           else if (event.key === 'ArrowUp' && engineKeysActive) { event.preventDefault(); if (searchCursor < 0) setEngineKeysActive(false); else setSearchCursor(prev => Math.max(-1, prev - 1)); }

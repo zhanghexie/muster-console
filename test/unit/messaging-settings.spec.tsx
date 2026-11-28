@@ -10,6 +10,15 @@ const channels = [
 ];
 const snapshot = { bots: [], revision: 1 };
 
+async function openChannelAccounts(): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+    // Vite loads this module on demand. Wait for the actual lazy import so
+    // cold-runner compilation does not consume the subsequent DOM wait.
+    await import('../../src/renderer/src/components/settings/ChannelAccountsPanel');
+  });
+}
+
 it('opens the messaging settings on demand and submits credentials through the channel IPC', async () => {
   const api = currentApiMock();
   api.override('messaging.status', async () => ({ state: 'ready', channels }));
@@ -28,7 +37,7 @@ it('opens the messaging settings on demand and submits credentials through the c
 
   render(<ChannelsSettingsPanel workspaceId="ws" />);
   expect(api.mockOf('messaging.status')).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  await openChannelAccounts();
   fireEvent.click(await screen.findByRole('button', { name: '填写 Bot Token' }));
   const token = screen.getByLabelText('Bot Token');
   expect(token.getAttribute('type')).toBe('password');
@@ -49,7 +58,7 @@ it('selects a provider from the Channels account page and explains iMessage rest
   api.override('messaging.status', async () => ({ state: 'ready', channels }));
   api.override('messaging.call', async (channel) => ({ ok: true, value: channel === 'channels' ? [] : snapshot }));
   render(<ChannelsSettingsPanel workspaceId="ws" />);
-  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  await openChannelAccounts();
   const select = await screen.findByRole('button', { name: '选择消息服务' });
   fireEvent.keyDown(select, { key: 'ArrowDown' });
   fireEvent.click(await screen.findByRole('option', { name: 'iMessage' }));
@@ -68,7 +77,7 @@ it('manages a previously connected WeChat account from Channels without opening 
   api.override('messaging.status', async () => ({ state: 'ready', channels: [{ key: 'weixin', label: '微信', supported: true }] }));
   api.override('messaging.call', async channel => ({ ok: true, value: channel === 'channels' ? [] : wechat }));
   const view = render(<ChannelsSettingsPanel workspaceId="ws" />);
-  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  await openChannelAccounts();
 
   expect(await screen.findByText('微信验收账号', { exact: true, selector: 'h3' })).toBeTruthy();
   const toggle = screen.getByRole('button', { name: '展开账号管理' });
@@ -96,4 +105,15 @@ it('cancels the provider IPC request when returning to Channels', async () => {
   expect(request[3]).toMatch(/^[\da-f-]{36}$/i);
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '返回 Channels' })); });
   expect(api.mockOf('messaging.cancel')).toHaveBeenCalledWith(request[3]);
+});
+
+it('reports a status read failure and retries the account inventory', async () => {
+  const api = currentApiMock();
+  api.override('messaging.status', vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ state: 'ready', channels }));
+  api.override('messaging.call', async (channel) => ({ ok: true, value: channel === 'channels' ? [] : snapshot }));
+  render(<ChannelsSettingsPanel workspaceId="ws" />);
+  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('无法获取消息渠道状态');
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByRole('button', { name: '填写 Bot Token' });
 });

@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useInterruptedDialogFocus } from '../chatSurface/useInterruptedDialogFocus';
+import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ChatSurface } from '../../../shared/chatSurface';
@@ -21,13 +22,9 @@ export function ChatResetDialog({ target, onClose, onReset }: { target: ChatRese
   const latest = useRef(target); latest.current = target;
   const inFlight = useRef<ChatResetTarget | null>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    setError(''); setPending(false);
-    if (!target) return;
-    const previous = document.activeElement;
-    cancelRef.current?.focus();
-    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
-  }, [target]);
+  const [previousTarget, setPreviousTarget] = useState(target);
+  if (previousTarget !== target) { setPreviousTarget(target); setError(''); setPending(false); }
+  useInterruptedDialogFocus(target, !!target, cancelRef);
   const cancel = () => { if (target && inFlight.current !== target) onClose(); };
   useOverlayDismiss(Boolean(target), cancel);
   const execute = async (action: 'remember' | 'reset') => {

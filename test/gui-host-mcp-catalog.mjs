@@ -120,7 +120,7 @@ assert.deepEqual(HOST_STATUS_TOOL_IDS, STATUS_QUARTET, '状态、提醒与建议
   }
   // R2 browser 域 run 化：三 preset 只投影 browser.run，25 个直调名从 Worker 面退役
   for (const id of [...HOST_STATUS_TOOL_IDS, ...HOST_COMMUNICATION_TOOL_IDS, ...HOST_OBSERVE_TOOL_IDS, ...HOST_SHARE_TOOL_IDS]) {
-    if (/^(panel|desktop)\.(?!run$)/.test(id)) {
+    if (/^(panel|desktop|github)\.(?!run$)/.test(id)) {
       assert.ok(!pty.includes(id) && !gui.includes(id) && !acp.includes(id), `${id} is internal after domain projection`);
     } else if (id === 'turnChanges.trackFiles') {
       assert.ok(!pty.includes(id) && gui.includes(id) && acp.includes(id), '轮次文件登记仅供 GUI/ACP');
@@ -130,8 +130,8 @@ assert.deepEqual(HOST_STATUS_TOOL_IDS, STATUS_QUARTET, '状态、提醒与建议
   }
   for (const ids of [pty, gui, acp]) {
     assert.ok(ids.includes('browser.run'), 'browser.run 全 preset 投影');
-    assert.ok(ids.includes('panel.run') && ids.includes('desktop.run'), 'panel and desktop run entries are exposed');
-    assert.ok(!ids.some((id) => /^browser\.(?!run$)/.test(id)), 'browser 直调名退出全部 preset');
+    assert.ok(['panel.run', 'desktop.run', 'github.run'].every(id => ids.includes(id)), 'domain run entries are exposed');
+    assert.ok(!ids.some((id) => /^(browser|github)\.(?!run$)/.test(id)), 'browser 和 github 直调名退出全部 preset');
   }
 }
 

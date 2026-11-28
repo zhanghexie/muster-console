@@ -104,6 +104,20 @@ try {
   assert.equal(dryRun.code, 0, dryRun.out);
   assert.match(dryRun.out, /unit:.*files/);
   assert.doesNotMatch(dryRun.out, /Vitest 组件单测|RUN v|passed/);
+  fs.writeFileSync(list, Array.from({ length: 7 }, (_, i) => `test/unit/changed-${i}.spec.tsx`).join('\n'));
+  for (const [ci, cap] of [['false', 90], ['true', 175]]) {
+    const broadList = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--changed-files', list, '--list'], {
+      cwd: root, env: { ...process.env, GITHUB_ACTIONS: ci, TEST_BUDGET_MS: '', TEST_DEADLINE: '' }, timeoutMs: 15_000
+    });
+    assert.equal(broadList.code, 0, broadList.out);
+    assert.match(broadList.out, new RegExp(`budget=${cap}s`));
+  }
+  for (const changes of ['', 'docs/README.md']) {
+    fs.writeFileSync(list, changes);
+    const boundaryList = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--changed-files', list, '--list'], { cwd: root, env: process.env, timeoutMs: 15_000 });
+    assert.equal(boundaryList.code, 0, boundaryList.out);
+    assert.match(boundaryList.out, /^renderer-use-effect-boundary\.mjs$/m);
+  }
   const firstPush = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--list'], {
     cwd: root, env: { ...process.env, TEST_FULL: '0', GITHUB_ACTIONS: 'true', MUSTER_CI_TEST_BASE: '0'.repeat(40) }, timeoutMs: 15_000
   });
@@ -184,6 +198,48 @@ try {
   assert.match((await streamed).out, /started[\s\S]*finished/, 'streaming must retain the complete captured output');
   const failure = await execute(process.execPath, ['-e', 'process.exit(3)'], { timeoutMs: 5000 });
   assert.equal(failure.code, 3);
+  const runnerRoot = path.join(tmp, 'smoke-runner');
+  const fixtureTests = path.join(runnerRoot, 'test');
+  fs.mkdirSync(fixtureTests, { recursive: true });
+  fs.copyFileSync(path.join(root, 'test/run.mjs'), path.join(fixtureTests, 'run.mjs'));
+  fs.cpSync(path.join(root, 'test/helpers'), path.join(fixtureTests, 'helpers'), { recursive: true });
+  fs.writeFileSync(path.join(fixtureTests, 'synthetic-failure.mjs'),
+    "console.log('x'.repeat(512 * 1024) + '\\nfixture-final-diagnostic'); process.exitCode = 1;");
+  const noisyFailure = await execute(process.execPath, [path.join(fixtureTests, 'run.mjs'), 'synthetic-failure'], {
+    cwd: runnerRoot, env: { ...process.env, NODE_PATH: moduleRoot, TEST_LEASE_TOKEN: '', TEST_DEADLINE: '', TEST_BUDGET_MS: '' }, timeoutMs: 15_000
+  });
+  assert.equal(noisyFailure.code, 1);
+  assert.ok(noisyFailure.out.includes('fixture-final-diagnostic'), 'the last buffered failure diagnostic reaches the CI pipe');
+  assert.ok(noisyFailure.out.includes('1/1 failed'), 'the suite summary reaches the CI pipe');
+
+  const fixtureUnit = path.join(fixtureTests, 'unit');
+  const fixtureVitest = path.join(runnerRoot, 'node_modules', 'vitest');
+  fs.mkdirSync(fixtureUnit, { recursive: true });
+  fs.mkdirSync(fixtureVitest, { recursive: true });
+  const changedSpecs = Array.from({ length: 65 }, (_, index) => `test/unit/changed-${index}.spec.tsx`);
+  for (const spec of changedSpecs) fs.writeFileSync(path.join(runnerRoot, spec), '');
+  fs.writeFileSync(path.join(runnerRoot, 'package.json'), '{}');
+  fs.writeFileSync(path.join(fixtureVitest, 'package.json'), '{}');
+  const batchLog = path.join(runnerRoot, 'batches.txt');
+  fs.writeFileSync(path.join(fixtureVitest, 'vitest.mjs'), `
+import fs from 'node:fs';
+const files = process.argv.slice(3);
+if (files.length > 64) throw new Error('unbounded Vitest comparison');
+await new Promise(resolve => setTimeout(resolve, files.length > 1 ? 2600 : 0));
+fs.appendFileSync(${JSON.stringify(batchLog)}, files.join('\\n') + '\\n');
+`);
+  fs.writeFileSync(path.join(fixtureTests, 'synthetic-failure.mjs'), "await new Promise(resolve => setTimeout(resolve, 2700));");
+  const comparisonList = path.join(runnerRoot, 'changed.txt');
+  fs.writeFileSync(comparisonList, [...changedSpecs, 'test/synthetic-failure.mjs'].join('\n'));
+  const comparison = await execute(process.execPath, [path.join(fixtureTests, 'run.mjs'), '--changed-files', comparisonList], {
+    cwd: runnerRoot,
+    env: { ...process.env, GITHUB_ACTIONS: 'true', TEST_LEASE_TOKEN: '', TEST_DEADLINE: '', TEST_BUDGET_MS: '5000' },
+    timeoutMs: 15_000
+  });
+  assert.equal(comparison.code, 0, comparison.out);
+  assert.match(comparison.out, /2 passed/, 'both selected phases finish under their separate CI budgets');
+  assert.deepEqual(fs.readFileSync(batchLog, 'utf8').trim().split('\n').sort(), changedSpecs.sort(),
+    'every selected spec runs exactly once across the bounded CI batches');
   const childScript = path.join(tmp, 'timeout.cjs');
   const pidFile = path.join(tmp, 'child.pid');
   fs.writeFileSync(childScript, `const {spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(child.pid));setInterval(()=>{},1000);`);

@@ -1,4 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import { useScopedState } from '../hooks/useScopedState';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ExtensionToolbarItem } from '../../../shared/extension';
 import { useUiStore, useWorkspaceStore } from '../store';
@@ -28,33 +32,21 @@ function Action({ item, open, inMenu, busy, toggle, run }: { item: ExtensionTool
 
 export function ExtensionChromeActions(): React.JSX.Element | null {
   const { t } = useTranslation(), { activeWorkspaceId } = useWorkspaceStore(), { flashTip } = useUiStore();
-  const [toolbar, setToolbar] = useState<{ workspaceId: string; sourceRootId: string; selectionRevision: number; items: ExtensionToolbarItem[] } | null>(null);
-  const [overflowOpen, setOverflowOpen] = useState(false), [openId, setOpenId] = useState<string | null>(null), [busy, setBusy] = useState<string[]>([]);
-  const root = useRef<HTMLDivElement>(null), generation = useRef(0), currentWorkspace = useRef(activeWorkspaceId), flashRef = useRef(flashTip);
-  currentWorkspace.current = activeWorkspaceId;
+  const [revision, invalidateToolbar] = useState(0);
+  const menuScope = [activeWorkspaceId, revision];
+  const [overflowOpen, setOverflowOpen] = useScopedState(menuScope, false);
+  const [openId, setOpenId] = useScopedState<string | null>(menuScope, null);
+  const [busy, setBusy] = useState<string[]>([]);
+  const root = useRef<HTMLDivElement>(null), flashRef = useRef(flashTip);
   flashRef.current = flashTip;
   const presence = usePresence(overflowOpen, MOTION.menuMs);
-  useEffect(() => {
-    let alive = true;
-    const refresh = (): void => {
-      const sequence = ++generation.current;
-      setToolbar(null); setOverflowOpen(false); setOpenId(null);
-      if (!activeWorkspaceId) return;
-      void window.api.extensions.toolbar(activeWorkspaceId).then(value => {
-        if (alive && sequence === generation.current && value.workspaceId === currentWorkspace.current) setToolbar(value);
-      }).catch(error => { if (alive && sequence === generation.current) flashRef.current(String(error)); });
-    };
-    const stop = window.api.on('extensions:changed', refresh); refresh();
-    return () => { alive = false; generation.current++; stop(); };
-  }, [activeWorkspaceId]);
-  useEffect(() => {
-    if (!overflowOpen && !openId) return;
-    const dismiss = (event: PointerEvent): void => { if (!root.current?.contains(event.target as Node)) { setOverflowOpen(false); setOpenId(null); } };
-    document.addEventListener('pointerdown', dismiss, true);
-    return () => document.removeEventListener('pointerdown', dismiss, true);
-  }, [overflowOpen, openId]);
+  useIpcEvent('extensions:changed', () => invalidateToolbar(value => value + 1));
+  const query = useAsyncQuery(activeWorkspaceId ? menuScope : null, () =>
+    window.api.extensions.toolbar(activeWorkspaceId!), error => flashTip(String(error)));
+  useDomEvent((!overflowOpen && !openId) ? null : document, 'pointerdown', (event: PointerEvent): void => { if (!root.current?.contains(event.target as Node)) { setOverflowOpen(false); setOpenId(null); } }, true);
   useOverlayDismiss(overflowOpen || !!openId, () => { setOverflowOpen(false); setOpenId(null); });
 
+  const toolbar = query.loading || query.error ? undefined : query.data;
   const current = toolbar?.workspaceId === activeWorkspaceId ? toolbar : null;
 
   const busyKey = (item: ExtensionToolbarItem): string => JSON.stringify([current?.workspaceId, current?.sourceRootId, current?.selectionRevision, item.scope, item.id]);

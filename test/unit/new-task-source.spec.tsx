@@ -162,6 +162,21 @@ it('预检和空会话失败可重试，创建成功后才通知抽屉收起', a
   expect(p.onClose).toHaveBeenCalledOnce();
 });
 
+it('无效预检结果保留任务草稿并提供重试，未知 Git 状态也可继续', async () => {
+  const precheck = currentApiMock().mockOf('sessions.precheck');
+  precheck.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ isolate: false, dirty: null });
+  const p = props();
+  renderTask(<NewTaskDialog {...p} />); typeTask();
+  await waitFor(() => expect(getTipSnapshot()?.text).toBe('目录预检失败：目录预检结果无效'));
+  expect(submit().hasAttribute('disabled')).toBe(true);
+  expect(screen.getByRole('dialog', { name: '新建任务' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '添加代办' }).hasAttribute('disabled')).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  await waitFor(() => expect(submit().hasAttribute('disabled')).toBe(false));
+  fireEvent.click(submit());
+  await waitFor(() => expect(p.onDelegate).toHaveBeenCalledWith(expect.objectContaining({ task: 'task text' })));
+});
+
 it('排队回执显示位置并禁止重复派活，不宣称已创建会话', async () => {
   const p = props(); p.onDelegate.mockResolvedValueOnce({ queued: true, queuePosition: 3, notified: false });
   renderTask(<NewTaskDialog {...p} />); typeTask(); await waitFor(() => expect(submit().hasAttribute('disabled')).toBe(false));

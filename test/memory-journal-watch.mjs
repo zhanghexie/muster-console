@@ -16,15 +16,18 @@ try {
   const relative = path.join('.muster', 'memory', 'journal');
   const journal = path.join(workspace, relative);
   fs.mkdirSync(journal, { recursive: true });
-  let notify;
-  const invalidated = new Promise(resolve => { notify = resolve; });
-  const watcher = watchMemorySources(workspace, { debounceMs: 20, onInvalidate: notify });
+  let invalidated;
+  const watcher = watchMemorySources(workspace, { debounceMs: 20, onInvalidate: dirs => { invalidated = dirs; } });
   assert.ok(watcher, 'the actual current journal directory must have a watcher');
   try {
-    fs.writeFileSync(path.join(journal, '2026-01-02.md'), 'isolated fixture');
-    let timer;
-    const dirs = await Promise.race([invalidated, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('journal change was not observed')), 4000); })]).finally(() => clearTimeout(timer));
-    assert.ok(dirs.includes(relative));
+    // The native subscription may finish registering after fs.watch returns.
+    // Leave a full debounce window between writes during the bounded startup.
+    const deadline = Date.now() + 4_000;
+    for (let attempt = 1; !invalidated && Date.now() < deadline; attempt++) {
+      fs.writeFileSync(path.join(journal, '2026-01-02.md'), `isolated fixture ${attempt}`);
+      await new Promise(resolve => setTimeout(resolve, 150));
+    }
+    assert.ok(invalidated?.includes(relative), 'journal change was not observed');
   } finally { watcher.close(); }
   const section = assembleJournalSection('fixture entry', '2026-01-02', 1000).text;
   assert.match(section, /\.muster\/memory\/journal\/2026-01-02\.md/);

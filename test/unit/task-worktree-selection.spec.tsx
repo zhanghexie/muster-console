@@ -1,8 +1,9 @@
 import { renderTask, enterTask } from './helpers/task-editor';
 import { pickerCatalog } from './helpers/picker-catalog';
 import React from 'react';
-import { act, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/react';
 import type { AgentRuntimeEntry, GitRepoListResult, WorkspaceInfo } from '../../src/shared/types';
+import { useWorktreeSelection } from '../../src/renderer/src/components/useWorktreeSelection';
 import { NewTaskDialog } from '../../src/renderer/src/components/NewTaskDialog';
 import { currentApiMock } from './helpers/api-mock';
 
@@ -101,4 +102,18 @@ it('状态未知时不显示 Git 状态提示', async () => {
   await waitFor(() => expect(currentApiMock().mockOf('sessions.precheck')).toHaveBeenCalled());
   await waitFor(() => expect(screen.queryByText('正在检查所选目录…')).toBeNull());
   expect(screen.queryByText('尚未确认目标仓 Git 状态；可重试检查或明确选择隔离范围。')).toBeNull();
+});
+
+
+it('ignores a repository result from the previous root revision', async () => {
+  let finish!: (value: GitRepoListResult) => void;
+  currentApiMock().override('git.listRepoLocations', vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue({ ...list(), rootsRevision: 3 }));
+  const hook = renderHook(({ current }) => useWorktreeSelection(true, true, current, 'b', true), { initialProps: { current: workspace } });
+  await waitFor(() => expect(finish).toBeDefined());
+  hook.rerender({ current: { ...workspace, rootsRevision: 3 } });
+  await waitFor(() => expect(hook.result.current.choices.length).toBeGreaterThan(0));
+  await act(async () => finish({ ...list(), repos: [] }));
+  expect(hook.result.current.choices.length).toBeGreaterThan(0);
 });

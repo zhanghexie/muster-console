@@ -18,6 +18,22 @@ const patch = vi.fn(async (partial: Partial<WorkspaceFileConfig>) => {
 });
 
 describe('useGitPrefs 水合竞态（A2-6-1）', () => {
+  it('only exposes hydrated preferences after the saved selection is committed for the current workspace', () => {
+    const cfgRef = { current: { git: { selectedRepo: 'R1' } } as WorkspaceFileConfig };
+    const readable: Array<string | null> = [];
+    const { rerender } = renderHook(({ ready, historyWsId }) => {
+      const prefs = useGitPrefs({ ready, gitCfg: cfgRef.current.git, cfgRef, patch, historyWsId });
+      React.useLayoutEffect(() => {
+        if (prefs.hydrated) readable.push(prefs.selectedPath);
+      }, [prefs.hydrated, prefs.selectedPath]);
+    }, { initialProps: { ready: false, historyWsId: 'ws1' } });
+    expect(readable).toEqual([]);
+    rerender({ ready: true, historyWsId: 'ws1' });
+    cfgRef.current = { git: { selectedRepo: 'R2' } } as WorkspaceFileConfig;
+    rerender({ ready: true, historyWsId: 'ws2' });
+    expect(readable).toEqual(['R1', 'R2']);
+  });
+
   it('并发 patch 换新 gitCfg 引用：不重新水合，会话内状态保持', () => {
     const cfgRef: React.MutableRefObject<WorkspaceFileConfig> = {
       current: { git: { selectedRepo: 'R1' } } as WorkspaceFileConfig

@@ -1,8 +1,15 @@
+import { usePublishCenterSettingsVisibility, type CenterSettingsVisibility } from '../hooks/useCenterSettingsVisibility';
+import { useNativeCenterDrag } from '../hooks/useNativeCenterDrag';
+import { useCenterUtilityPresence } from '../hooks/useCenterUtilityPresence';
+import { useScheduledAnimationFrame } from '../hooks/useScheduledAnimationFrame';
+import { useScopedState } from '../hooks/useScopedState';
+import { useDomEvent } from '../hooks/useDomEvent';
 import { sessionRuntimeLookup } from '../../../shared/retiredServiceRuntimes';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSessionStore, useRuntimesStore, useWorkspaceStore } from '../store';
-import { setLongtaskSessionSummary } from '../longtaskDiag';
+import { useLongtaskActiveSession } from '../longtaskDiag';
+import { useCenterSnapPickerFocus } from '../hooks/useCenterSnapPickerFocus';
 import { TerminalView } from '../components/TerminalView';
 import { ArchivedSessionView } from '../components/ArchivedSessionView';
 import { CliSessionView } from '../components/CliSessionView';
@@ -30,9 +37,8 @@ import { MOTION, usePresence, usePresenceValue } from '../components/motion';
 import {
   getSessionViewsVersion,
   keptSessionViews,
-  retainSessionViews,
   subscribeSessionViews,
-  touchSessionView
+  useSessionViewRetention
 } from '../sessionViewLru';
 import { canCloseCenterPane, centerPaneRects, centerSnapRevealAt, useCenterPaneDrag, type CenterPaneRect } from '../hooks/useCenterPaneDrag';
 import { isCenterSplitSession, supportsCenterSplitRef } from '../centerSplitSupport';
@@ -81,7 +87,6 @@ const nativeLayoutKey = (primary: SplitPaneRef, state: CenterSplitState): string
   refs: getCenterSplitPaneRefs(primary, state), open: state.open, dir: state.dir, ratio: state.ratio, ratios: state.ratios,
   layoutId: state.layoutId, order: state.order, selectionScope: state.selectionScope
 });
-interface NativePaneDrag { ref: SplitPaneRef; primary: SplitPaneRef; original: CenterSplitState; key: string; cardWidth: number; grabX: number }
 
 /** 层级路径面包屑的一级（子代理通用化 D2） */
 interface PaneCrumb {
@@ -124,14 +129,8 @@ function UtilityLayer({
   contentStyle?: React.CSSProperties;
   slot?: CenterPaneSlot | null;
 }): React.JSX.Element | null {
-  const presence = usePresence(open);
+  const presence = useCenterUtilityPresence(sel, open, keep, onShow, onGone);
   const mounted = presence.mounted;
-  useEffect(() => {
-    if (open) onShow(sel);
-  }, [open, sel, onShow]);
-  useEffect(() => {
-    if (!mounted && !keep) onGone(sel);
-  }, [mounted, sel, onGone, keep]);
   // 卸载那一拍不能留 enter 态空壳：:has(:not(out)) 会误藏终端闪一帧
   if (!mounted && !keep) return null;
   return (
@@ -224,38 +223,26 @@ function PaneToolbar({
   paneSwitch?: React.ReactNode;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const [menuAt, setMenuAt] = useScopedState<{ x: number; y: number } | null>([moving, hidden], null);
   const trigger = useRef<HTMLButtonElement>(null);
   const host = useRef<HTMLDivElement>(null);
-  const [hovered, setHovered] = useState(false);
-  const [keyboardFocus, setKeyboardFocus] = useState(false);
-  useEffect(() => { if (moving || hidden) setMenuAt(null); }, [moving, hidden]);
-  useEffect(() => { if (hidden) { setHovered(false); setKeyboardFocus(false); } }, [hidden]);
+  const [hovered, setHovered] = useScopedState([hidden], false);
+  const [keyboardFocus, setKeyboardFocus] = useScopedState([hidden], false);
   // Fullscreen moves this host without necessarily producing pointerleave.
   useLayoutEffect(() => { setHovered(false); }, [fullscreen]);
-  useEffect(() => {
-    if (!hovered && !keyboardFocus) return;
-    const pointerInteraction = (event: PointerEvent): void => {
-      setKeyboardFocus(false);
-      if (!host.current?.contains(event.target as Node)) setHovered(false);
-    };
-    const clear = (): void => { setHovered(false); setKeyboardFocus(false); };
-    const pointerOut = (event: PointerEvent): void => {
-      const next = event.relatedTarget;
-      if (host.current?.contains(event.target as Node) && !(next instanceof Node && host.current.contains(next))) clear();
-    };
-    window.addEventListener('pointerdown', pointerInteraction, true);
-    window.addEventListener('pointermove', pointerInteraction, true);
-    // Guest input can stop delivery of further pointer moves in this document.
-    window.addEventListener('pointerout', pointerOut, true);
-    window.addEventListener('blur', clear);
-    return () => {
-      window.removeEventListener('pointerdown', pointerInteraction, true);
-      window.removeEventListener('pointermove', pointerInteraction, true);
-      window.removeEventListener('pointerout', pointerOut, true);
-      window.removeEventListener('blur', clear);
-    };
-  }, [hovered, keyboardFocus]);
+  const listening = hovered || keyboardFocus;
+  const pointerInteraction = (event: PointerEvent): void => {
+    setKeyboardFocus(false);
+    if (!host.current?.contains(event.target as Node)) setHovered(false);
+  };
+  const clearHover = (): void => { setHovered(false); setKeyboardFocus(false); };
+  useDomEvent(listening ? window : null, 'pointerdown', pointerInteraction, true);
+  useDomEvent(listening ? window : null, 'pointermove', pointerInteraction, true);
+  useDomEvent(listening ? window : null, 'pointerout', (event: PointerEvent) => {
+    const next = event.relatedTarget;
+    if (host.current?.contains(event.target as Node) && !(next instanceof Node && host.current.contains(next))) clearHover();
+  }, true);
+  useDomEvent(listening ? window : null, 'blur', clearHover);
   const revealed = !hidden && (hovered || keyboardFocus || menuAt != null || moving || gesture.captureActive || gesture.barOpen);
   const toolbarPresence = usePresence(revealed);
   const statusLabel = status ? t({ working: '工作中', idle: '空闲', quiet: '空闲', blocked: '待确认', waiting: '需要你',
@@ -413,7 +400,7 @@ function CenterPanelInner({
   backgroundViews = [],
   retainedFiles = [],
   onSettingsHost,
-  onSettingsVisibilityChange
+  settingsVisibility
 }: {
   utilityPanel: UtilitySelection | null;
   onCloseUtilityPanel: () => void;
@@ -424,7 +411,7 @@ function CenterPanelInner({
   backgroundViews?: ReadonlyArray<BackgroundViewTab & { target: SplitPaneRef }>;
   retainedFiles?: ReadonlyArray<{ workspaceId: string; tabId: string; label: string; centerOnly: boolean }>;
   onSettingsHost?: (host: HTMLDivElement | null) => void;
-  onSettingsVisibilityChange?: (visible: boolean) => void;
+  settingsVisibility?: CenterSettingsVisibility;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const { activeWorkspaceId, workspaces, switchWorkspace } = useWorkspaceStore();
@@ -442,9 +429,7 @@ function CenterPanelInner({
     });
   }, []);
   // P1-3：长任务诊断的活跃会话摘要接线（id 尾段+名称，脱敏不含消息正文）
-  useEffect(() => {
-    setLongtaskSessionSummary(active ? `${active.id.slice(-8)}:${active.name}` : null);
-  }, [active?.id, active?.name]);
+  useLongtaskActiveSession(active?.id, active?.name);
   // 字典只随 runtimes 变化重建，避免每次渲染新对象/新引用
   const runtimesById = useMemo(
     () => {
@@ -471,9 +456,6 @@ function CenterPanelInner({
   // touch 时序）。被逐出的会话切回时重付一次首开（渐进挂载摊薄），阅读位置
   // 由 ChatTranscript 的滚动记忆恢复。版本号入 deps：存活集合变化才重算。 ──
   const viewsVersion = useSyncExternalStore(subscribeSessionViews, getSessionViewsVersion);
-  useEffect(() => {
-    if (displayActiveId) touchSessionView(displayActiveId);
-  }, [displayActiveId]);
   const splitSessionIds = useMemo(() => {
     const ids = new Set<string>();
     for (const ref of paneRefs) {
@@ -483,12 +465,7 @@ function CenterPanelInner({
     // paneRefs 是每渲染新建的数组：按其会话成员拼稳定键做 memo 依赖
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paneRefs.map((r) => (r.kind === 'session' ? r.sessionId : '')).join('|'), displayActiveId]);
-  useEffect(() => {
-    for (const id of splitSessionIds) touchSessionView(id);
-  }, [splitSessionIds]);
-  useEffect(() => {
-    retainSessionViews(new Set(sessions.map((s) => s.id)));
-  }, [sessions]);
+  useSessionViewRetention(displayActiveId, splitSessionIds, sessions);
   const dock = useRightDock();
   const rightPin = useRightPin();
   const dockedSessionIds = useMemo(() => [...dock.docked].flatMap(key => key.startsWith('session:') ? [key.slice(8)] : []), [dock.docked]);
@@ -692,16 +669,11 @@ function CenterPanelInner({
   };
 
   // ---- 拖拽分屏 ----
-  const [nativeDrag, setNativeDrag] = useState<NativePaneDrag | null>(null);
-  const nativeDragRef = useRef<NativePaneDrag | null>(null);
-  const [nativeTarget, setNativeTarget] = useState<CenterSnapTarget | null>(null);
-  const [nativeExpanded, setNativeExpanded] = useState(false);
-  const nativeExpandedRef = useRef(false);
+  const currentNativeKey = nativeLayoutKey(pane0Ref, split);
+  const { nativeDrag, setNativeDrag, nativeDragRef, nativeTarget, setNativeTarget,
+    nativeExpanded, setNativeExpanded, nativeExpandedRef, endNativeDrag } = useNativeCenterDrag(currentNativeKey, !!split.pendingLayout);
   const nativeContext = useRef({ primary: pane0Ref, split, cancel: gesture.cancel });
   nativeContext.current = { primary: pane0Ref, split, cancel: gesture.cancel };
-  const endNativeDrag = useCallback(() => {
-    nativeDragRef.current = null; setNativeDrag(null); setNativeTarget(null); nativeExpandedRef.current = false; setNativeExpanded(false);
-  }, []);
   const nativeTargetAt = useCallback((x: number, y: number): CenterSnapTarget | null => {
     for (const element of nativeExpandedRef.current ? mainRef.current?.querySelectorAll<HTMLButtonElement>('[data-center-snap-layout][data-center-snap-index]') ?? [] : []) {
       const rect = element.getBoundingClientRect();
@@ -749,33 +721,18 @@ function CenterPanelInner({
     endNativeDrag();
     if (candidate) centerSplitCommitIncomingSnapLayout(candidate);
   }, [nativeTargetAt, endNativeDrag]);
-  useEffect(() => {
-    // Read after the sidebar producer writes its MIME, while dragstart still
-    // permits access. Chromium protects getData during later dragover events.
-    const start = (e: DragEvent): void => {
-      const ref = e.dataTransfer && decodeSplitDragPayload(e.dataTransfer.getData(SPLIT_DRAG_MIME));
-      const context = nativeContext.current;
-      if (!ref || ref.kind === 'empty' || context.split.pendingLayout) return;
-      context.cancel();
-      const source = (e.target as HTMLElement | null)?.closest?.('[draggable="true"]')?.getBoundingClientRect();
-      const cardWidth = source && source.width > 0 ? source.width : 160;
-      const grabX = source ? Math.min(cardWidth, Math.max(0, e.clientX - source.left)) : cardWidth / 2;
-      const drag = { ref, primary: context.primary, original: context.split, key: nativeLayoutKey(context.primary, context.split), cardWidth, grabX };
-      nativeDragRef.current = drag; setNativeTarget(null); setNativeDrag(drag); nativeExpandedRef.current = false; setNativeExpanded(false);
-    };
-    const escape = (e: KeyboardEvent): void => { if (e.key === 'Escape') endNativeDrag(); };
-    window.addEventListener('dragstart', start);
-    window.addEventListener('dragend', endNativeDrag); window.addEventListener('drop', endNativeDrag);
-    window.addEventListener('blur', endNativeDrag); window.addEventListener('keydown', escape);
-    return () => { window.removeEventListener('dragstart', start);
-      window.removeEventListener('dragend', endNativeDrag); window.removeEventListener('drop', endNativeDrag);
-      window.removeEventListener('blur', endNativeDrag); window.removeEventListener('keydown', escape); };
-  }, [endNativeDrag]);
-  const currentNativeKey = nativeLayoutKey(pane0Ref, split);
-  useEffect(() => {
-    if (nativeDragRef.current && (nativeDragRef.current.key !== currentNativeKey || split.pendingLayout)) endNativeDrag();
-  }, [currentNativeKey, split.pendingLayout, endNativeDrag]);
-
+  // Read while dragstart still permits access to the sidebar producer's MIME.
+  useDomEvent(window, 'dragstart', (e: DragEvent) => {
+    const ref = e.dataTransfer && decodeSplitDragPayload(e.dataTransfer.getData(SPLIT_DRAG_MIME));
+    const context = nativeContext.current;
+    if (!ref || ref.kind === 'empty' || context.split.pendingLayout) return;
+    context.cancel();
+    const source = (e.target as HTMLElement | null)?.closest?.('[draggable="true"]')?.getBoundingClientRect();
+    const cardWidth = source && source.width > 0 ? source.width : 160;
+    const grabX = source ? Math.min(cardWidth, Math.max(0, e.clientX - source.left)) : cardWidth / 2;
+    const drag = { ref, primary: context.primary, original: context.split, key: nativeLayoutKey(context.primary, context.split), cardWidth, grabX };
+    nativeDragRef.current = drag; setNativeTarget(null); setNativeDrag(drag); nativeExpandedRef.current = false; setNativeExpanded(false);
+  });
   // 分屏焦点：点击命中哪个 pane（会话视图是 main 的绝对定位子节点，统一按坐标判）
   const onPointerDownMain = useCallback((e: React.PointerEvent) => {
     if (!split.open) return;
@@ -806,23 +763,16 @@ function CenterPanelInner({
   };
   // Guest documents do not bubble focus into React. Chromium focuses their host
   // iframe when the parent window blurs; read it after that focus has settled.
-  useEffect(() => {
-    let frame = 0;
-    const update = (): void => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        frame = 0;
-        const target = document.activeElement;
-        if (!getCenterSplitState().open || !(target instanceof HTMLIFrameElement) || !mainRef.current?.contains(target)) return;
-        const slot = target.closest('[data-center-slot]')?.getAttribute('data-center-slot');
-        if (slot === '0' || slot === '1' || slot === '2') centerSplitSetFocused(Number(slot) as CenterPaneSlot);
-      });
-    };
-    window.addEventListener('blur', update); window.addEventListener('focus', update);
-    return () => { cancelAnimationFrame(frame); window.removeEventListener('blur', update); window.removeEventListener('focus', update); };
-  }, []);
-  useEffect(() => {
-    const focusGuest = (event: MessageEvent): void => {
+  const scheduleGuestFocus = useScheduledAnimationFrame();
+  const updateGuestFocus = (): void => scheduleGuestFocus(() => {
+    const target = document.activeElement;
+    if (!getCenterSplitState().open || !(target instanceof HTMLIFrameElement) || !mainRef.current?.contains(target)) return;
+    const slot = target.closest('[data-center-slot]')?.getAttribute('data-center-slot');
+    if (slot === '0' || slot === '1' || slot === '2') centerSplitSetFocused(Number(slot) as CenterPaneSlot);
+  });
+  useDomEvent(window, 'blur', updateGuestFocus);
+  useDomEvent(window, 'focus', updateGuestFocus);
+  useDomEvent(window, 'message', (event: MessageEvent): void => {
       if (!getCenterSplitState().open || event.data?.__ma !== true || event.data?.type !== PANEL_FOCUS_EVENT) return;
       for (const iframe of mainRef.current?.querySelectorAll('iframe') ?? []) {
         if (iframe.contentWindow !== event.source) continue;
@@ -832,10 +782,7 @@ function CenterPanelInner({
         if (slot === '0' || slot === '1' || slot === '2') centerSplitSetFocused(Number(slot) as CenterPaneSlot);
         return;
       }
-    };
-    window.addEventListener('message', focusGuest);
-    return () => window.removeEventListener('message', focusGuest);
-  }, []);
+    });
 
   // ---- 分隔条拖拽 ----
   const dividers = getCenterSplitDividers(split);
@@ -947,7 +894,7 @@ function CenterPanelInner({
     (!sel.startsWith('center-file:') || retainedFiles.some(file => file.workspaceId === activeWorkspaceId && centerFileDockKey(file.tabId) === sel)) &&
     (!split.open ? sel === utilityPanel : splitSels.includes(sel) && (!singlePane || paneRefs[visibleSlot]?.kind === 'utility' && (paneRefs[visibleSlot] as { kind: 'utility'; sel: string }).sel === sel));
   const settingsVisible = settingsPrepared && !dock.docked.has('utility:settings') && layerOpen('settings');
-  useEffect(() => { onSettingsVisibilityChange?.(settingsVisible); }, [onSettingsVisibilityChange, settingsVisible]);
+  usePublishCenterSettingsVisibility(settingsVisibility, settingsVisible);
 
   const choices: SplitPaneRef[] = [
     ...terminals.filter(session => !session.archived && (session.workspaceId ?? null) === activeWorkspaceId).map(session => ({ kind: 'session' as const, sessionId: session.id })),
@@ -985,13 +932,7 @@ function CenterPanelInner({
     : (gesture.barOpen || gesture.drag && edgeAction !== 'fullscreen') && gesture.sourceRef
       ? { expanded: barExpanded, sourceRef: gesture.sourceRef, currentRefs: paneRefs, previewFor: gesture.previewFor, target: snapTarget } : null);
   const liftPresence = usePresence(!!gesture.drag);
-  const focusPicker = useRef(false);
-  useEffect(() => {
-    if (nativeDrag || !gesture.barOpen) { focusPicker.current = false; return; }
-    if (!gesture.drag && barPresence.mounted && !focusPicker.current) {
-      mainRef.current?.querySelector<HTMLButtonElement>('[data-testid="center-snap-bar"] button:not(:disabled)')?.focus({ preventScroll: true }); focusPicker.current = true;
-    }
-  }, [gesture.barOpen, gesture.drag, barPresence.mounted, nativeDrag]);
+  useCenterSnapPickerFocus(mainRef, gesture.barOpen, !!gesture.drag, barPresence.mounted, !!nativeDrag);
   return (
     <main
       ref={mainRef}

@@ -1,5 +1,7 @@
+import { useModalFocus } from '../../hooks/useModalFocus';
+import { useScopedState } from '../../hooks/useScopedState';
 import { ErrorTip } from '../ErrorTip';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { WaitingTip } from '../../../../shared/waitingTips';
@@ -14,17 +16,10 @@ export function WaitingTipsDialog({ open, trigger, tips, loaded, error, path, on
   const { t, i18n } = useTranslation();
   const presence = usePresence(open);
   const ref = useRef<HTMLDivElement | null>(null);
-  const [query, setQuery] = useState('');
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useScopedState([open], '');
   useOverlayDismiss(open && presence.mounted && presence.stage !== 'out', onClose);
-  useEffect(() => {
-    if (!open || !presence.mounted) return;
-    setQuery('');
-    const background = trigger?.closest<HTMLElement>('.settings-content');
-    const previousInert = background?.inert ?? false;
-    if (background) background.inert = true;
-    ref.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
-    return () => { if (background) background.inert = previousInert; if (trigger?.isConnected) trigger.focus({ preventScroll: true }); };
-  }, [open, presence.mounted, trigger]);
+  useModalFocus(open && presence.mounted, trigger?.closest<HTMLElement>('.settings-content') ?? null, search, trigger);
   const rows = tips.map(tip => i18n.resolvedLanguage?.startsWith('en') ? tip.en : tip['zh-CN'])
     .filter(text => text.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   if (!presence.mounted) return null;
@@ -41,7 +36,7 @@ export function WaitingTipsDialog({ open, trigger, tips, loaded, error, path, on
       <header className="modal-head"><h3>{t('全部功能提示')}</h3><button className="btn tiny" type="button" onClick={onClose}>{t('关闭')}</button></header>
       <div className="general-tips-body">
         <p>{t('查看或搜索全部提示。显示开关不会影响这里的列表；可在本机 JSON 文件中修改内容。')}</p>
-        <div className="s-frow general-tips-search-wrap"><input type="search" className="ui-input s-input general-tips-search" aria-label={t('搜索功能提示')} placeholder={t('搜索功能提示')} value={query} onChange={event => setQuery(event.target.value)}/></div>
+        <div className="s-frow general-tips-search-wrap"><input ref={search} type="search" className="ui-input s-input general-tips-search" aria-label={t('搜索功能提示')} placeholder={t('搜索功能提示')} value={query} onChange={event => setQuery(event.target.value)}/></div>
         {error ? <ErrorTip message={t('功能提示读取失败：{{error}}', { error })} /> : !loaded ? <p>{t('正在加载功能提示…')}</p>
           : !rows.length ? <p>{t(query ? '没有匹配的功能提示' : '暂无功能提示')}</p>
           : <ul className="general-tips-results">{rows.map((tip, index) => <li key={index}>{tip}</li>)}</ul>}

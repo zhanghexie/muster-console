@@ -107,8 +107,9 @@ export function workspaceIdFromDispatchFind(id: string): string {
 type DispatchOpener = (workspaceId: string) => void;
 let dispatchOpener: DispatchOpener | null = null;
 
-export function registerDispatchOpener(fn: DispatchOpener | null): void {
+export function subscribeDispatchOpen(fn: DispatchOpener): () => void {
   dispatchOpener = fn;
+  return () => { if (dispatchOpener === fn) dispatchOpener = null; };
 }
 
 export function openDispatchChat(workspaceId: string): void {

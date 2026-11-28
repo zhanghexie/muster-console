@@ -1,8 +1,10 @@
+import { useFilesPanelHistory } from '../hooks/useFilesPanelHistory';
+import { useFilesPanelEditors } from '../hooks/useFilesPanelEditors';
+import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip } from '../components/ErrorTip';
 import {
   forwardRef,
   useCallback,
-  useEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -15,7 +17,6 @@ import { centerFileDockKey, DockSurface, releaseCenterFileDock, useRightDock } f
 import { findRightTabForOpen, rightPreviewFor, rightContentKey, type RightContent, type RightOpenScope, type RightTab } from '../../../shared/rightWorkspace';
 import { useUiStore, useWorkspaceStore } from '../store';
 import { useWorkspaceFile } from '../hooks/useWorkspaceFile';
-import { usePanelHistory, useHistoryWsId } from '../panelHistory';
 import { SplitPane } from '../components/SplitPane';
 import { FileTree } from '../components/FileTree';
 import { FileEditor, type FileEditorHandle } from '../components/FileEditor';
@@ -29,7 +30,7 @@ import { isTextPreviewKind, previewKindForPath } from '../../../shared/filePrevi
 import { resolveWorkspaceId } from '../../../shared/workspaceFallback';
 import { isOutsideWorkspaceRootsResult } from '../../../shared/errors';
 import type { WorkspaceFileRef } from '../../../shared/types';
-import { sourceRootsFor, workspaceFileKey, workspaceRootLabel } from '../../../shared/workspaceRoots';
+import { sourceRootsFor, workspaceRootLabel } from '../../../shared/workspaceRoots';
 import { useChordLabel, useKeybinding } from '../keybindings/KeybindingHost';
 import { BrandLoading } from '../components/BrandLoader';
 import { IconPanelToggle, IconSearch, IconFile, IconRefresh } from '../components/icons';
@@ -46,10 +47,6 @@ export type FilesPanelHandle = {
   /** 当前打开的文件（无打开文件/目录视图时 null）；面板历史 file 轴回放用 */
   getOpenFile: () => { path: string; external: boolean; fileRef?: WorkspaceFileRef } | null;
 };
-
-function workspaceFileKeyOrNull(ref?: WorkspaceFileRef | null): string | null {
-  return ref ? JSON.stringify([ref.workspaceId, workspaceFileKey(ref)]) : null;
-}
 
 export const FilesPanel = forwardRef<
   FilesPanelHandle,
@@ -75,8 +72,6 @@ export const FilesPanel = forwardRef<
   for (const workspace of workspaces) rootRevisions.current.set(workspace.id, workspace.rootsRevision ?? 0);
   const { t } = useTranslation();
   const bridge = useRightWorkspace();
-  const bridgeRef = useRef(bridge); bridgeRef.current = bridge;
-  const tabEditors = useRef(new Map<string, FileEditorHandle>());
   const { openCommandPalette, flashTip } = useUiStore();
   const workspaceId = resolveWorkspaceId(activeWorkspaceId, workspaces);
   const workspace = workspaces.find((w) => w.id === workspaceId);
@@ -84,30 +79,36 @@ export const FilesPanel = forwardRef<
     try { return workspace ? sourceRootsFor(workspace) : []; }
     catch { return []; }
   }, [workspace]);
+  const workspaceEpoch = useRef({ workspaceId, version: 0 });
+  if (workspaceEpoch.current.workspaceId !== workspaceId) workspaceEpoch.current = { workspaceId, version: workspaceEpoch.current.version + 1 };
   const scopeRef = useRef('');
-  scopeRef.current = JSON.stringify([workspaceId, workspace?.rootsRevision ?? 0, bridge?.model.sessionId]);
+  scopeRef.current = JSON.stringify([workspaceId, workspaceEpoch.current.version, workspace?.rootsRevision ?? 0, bridge?.model.sessionId]);
   const openRequestRef = useRef(0);
   const { cfg, ready, patch } = useWorkspaceFile();
 
-  const editorRef = useRef<FileEditorHandle>(null);
-  const [openPath, setOpenPath] = useState<string | null>(null);
-  const [openFileRef, setOpenFileRef] = useState<WorkspaceFileRef | null>(null);
-  const [openIsDir, setOpenIsDir] = useState(false);
+  const { bridgeRef, tabEditors, editorRef, flush } = useFilesPanelEditors(bridge, active, flashTip);
+  const [openPath, setOpenPath] = useScopedState<string | null>([workspaceId], null);
+  const [openFileRef, setOpenFileRef] = useScopedState<WorkspaceFileRef | null>([workspaceId], null);
+  const [openIsDir, setOpenIsDir] = useScopedState([workspaceId], false);
   /** 打开的是工作区外的绝对路径：只读预览（无树定位/编辑/保存） */
-  const [openIsExternal, setOpenIsExternal] = useState(false);
+  const [openIsExternal, setOpenIsExternal] = useScopedState([workspaceId], false);
   /** 树定位请求（文件/目录皆可）：文件树展开祖先链并滚动到目标行 */
-  const [revealTree, setRevealTree] = useState<{
+  const [revealTree, setRevealTree] = useScopedState<{
     path: string;
     rootId?: string;
     isDir: boolean;
     nonce: number;
-  } | null>(null);
-  const [revealLine, setRevealLine] = useState<number | null>(null);
+  } | null>([workspaceId], null);
+  const [revealLine, setRevealLine] = useScopedState<number | null>([workspaceId], null);
   /** 当前文件内查找条（Ctrl+F）：只对打开中的文本文件生效 */
-  const [findInFileOpen, setFindInFileOpen] = useState(false);
-  const [treeOpen, setTreeOpen] = useState(true);
+  const [findInFileOpen, setFindInFileOpen] = useScopedState([workspaceId], false);
+  const [treeOpen, setTreeOpen] = useState(() => !ready || cfg.filesTreeOpen !== false);
+  const [treePreference, setTreePreference] = useState({ ready, value: cfg.filesTreeOpen });
+  if (treePreference.ready !== ready || treePreference.value !== cfg.filesTreeOpen) {
+    setTreePreference({ ready, value: cfg.filesTreeOpen });
+    if (ready) setTreeOpen(cfg.filesTreeOpen !== false);
+  }
   /** 右侧文件列表共用一次刷新：递增后每棵源根树各自重读 */
-  const [fileRefreshNonce, setFileRefreshNonce] = useState(0);
   const [loadingRoots, setLoadingRoots] = useState<ReadonlySet<string>>(() => new Set());
   const onTreeLoading = useCallback((id: string, loading: boolean) => {
     setLoadingRoots((prev) => {
@@ -120,8 +121,8 @@ export const FilesPanel = forwardRef<
   }, []);
   const rootOrderRef = useRef<string[]>([]);
   rootOrderRef.current = roots.map((root) => root.id);
-  const treeNavRef = useRef(new Map<string, { focusEdge: (edge: 'start' | 'end') => void; clear: () => void }>());
-  const registerTreeNav = useCallback((id: string, api: { focusEdge: (edge: 'start' | 'end') => void; clear: () => void } | null) => {
+  const treeNavRef = useRef(new Map<string, { focusEdge: (edge: 'start' | 'end') => void; clear: () => void; refresh: () => void }>());
+  const registerTreeNav = useCallback((id: string, api: { focusEdge: (edge: 'start' | 'end') => void; clear: () => void; refresh: () => void } | null) => {
     if (api) treeNavRef.current.set(id, api);
     else treeNavRef.current.delete(id);
   }, []);
@@ -136,40 +137,6 @@ export const FilesPanel = forwardRef<
   const claimTree = useCallback((id: string) => {
     for (const [other, api] of treeNavRef.current) if (other !== id) api.clear();
   }, []);
-
-  const flush = useCallback(async () => {
-    const current = bridgeRef.current?.current;
-    if (current) await tabEditors.current.get(current.id)?.flush();
-    await editorRef.current?.flush();
-  }, []);
-
-  useEffect(() => {
-    openRequestRef.current += 1;
-    setOpenPath(null);
-    setOpenFileRef(null);
-    setOpenIsDir(false);
-    setOpenIsExternal(false);
-    setRevealTree(null);
-    setRevealLine(null);
-    setFindInFileOpen(false);
-  }, [workspaceId]);
-
-  useEffect(() => {
-    if (!ready) return;
-    setTreeOpen(cfg.filesTreeOpen !== false);
-  }, [ready, cfg.filesTreeOpen]);
-
-  useEffect(() => {
-    if (!active) {
-      void flush().catch(error => flashTip(String(error instanceof Error ? error.message : error)));
-    }
-  }, [active, flush, flashTip]);
-
-  useEffect(() => {
-    return () => {
-      void flush().catch(error => flashTip(String(error instanceof Error ? error.message : error)));
-    };
-  }, [flush, flashTip]);
 
   const toggleTree = useCallback(() => {
     setTreeOpen((prev) => {
@@ -272,40 +239,7 @@ export const FilesPanel = forwardRef<
     setRevealTree({ path: openPath, rootId: openFileRef?.rootId, isDir: openIsDir, nonce: Date.now() });
   }, [openPath, openIsDir, openFileRef]);
 
-  // ---- 面板历史（右栈 file 轴）：打开文件切换入栈（文件树点选/超链接/快开等全部来源）。
-  //  只记「被切走的上一个文件」；目录不算文件不入栈；切工作区清空打开态只重置基线不入栈
-  //  （(wsId, path) 配对防串栈，同 GitPanel repo 轴） ----
-  const { pushRight: pushRightPanelHistory } = usePanelHistory();
-  const historyWsId = useHistoryWsId();
-  const prevFileNavRef = useRef<{
-    wsId: string;
-    path: string | null;
-    external: boolean;
-    fileRef?: WorkspaceFileRef;
-    isFile: boolean;
-  } | null>(null);
-  useEffect(() => {
-    if (bridgeRef.current) return;
-    const prev = prevFileNavRef.current;
-    const isFile = openPath != null && !openIsDir;
-    prevFileNavRef.current = {
-      wsId: historyWsId,
-      path: openPath,
-      external: openIsExternal,
-      fileRef: openFileRef ?? undefined,
-      isFile
-    };
-    if (!prev || prev.wsId !== historyWsId) return;
-    if (prev.path === openPath && prev.external === openIsExternal && workspaceFileKeyOrNull(prev.fileRef) === workspaceFileKeyOrNull(openFileRef)) return;
-    if (prev.isFile && prev.path != null) {
-      pushRightPanelHistory(historyWsId, {
-        kind: 'file',
-        path: prev.path,
-        external: prev.external,
-        fileRef: prev.fileRef
-      });
-    }
-  }, [openPath, openFileRef, openIsDir, openIsExternal, historyWsId, pushRightPanelHistory]);
+  useFilesPanelHistory(bridgeRef, openPath, openFileRef, openIsDir, openIsExternal);
 
   useImperativeHandle(
     ref,
@@ -339,14 +273,14 @@ export const FilesPanel = forwardRef<
     return <>
       {bridge.resourceHosts.files ? createPortal(<div className="right-files-resources">
         <div className="right-resource-heading"><span>{t('文件')}</span><div>
-          <button type="button" className="right-icon" title={t('刷新')} aria-label={t('刷新')} onClick={() => setFileRefreshNonce((n) => n + 1)}>
+          <button type="button" className="right-icon" title={t('刷新')} aria-label={t('刷新')} onClick={() => { for (const tree of treeNavRef.current.values()) tree.refresh(); }}>
             {loadingRoots.size > 0 ? <BrandLoading size={14} /> : <IconRefresh size={14} />}
           </button>
           <button type="button" className="right-icon" title={t('搜索文件')} aria-label={t('搜索文件')} onClick={() => openCommandPalette('file')}><IconFile size={14}/></button>
           <button type="button" className="right-icon" title={t('所有文件中搜索')} aria-label={t('所有文件中搜索')} onClick={() => openCommandPalette('content')}><IconSearch size={14}/></button>
         </div></div>
         <div className={roots.length > 1 ? 'workspace-file-trees' : 'workspace-file-tree-single'}>
-          {roots.map(root => <FileTree key={root.id} workspaceId={workspaceId} rootId={root.id} rootLabel={workspaceRootLabel(root)} showHeader={false} refreshNonce={fileRefreshNonce} onLoadingChange={onTreeLoading} onRegisterNav={roots.length > 1 ? registerTreeNav : undefined} onBoundary={roots.length > 1 ? (direction) => leaveTree(root.id, direction) : undefined} onClaimFocus={roots.length > 1 ? claimTree : undefined} active={resourceActive}
+          {roots.map(root => <FileTree key={root.id} workspaceId={workspaceId} rootId={root.id} rootLabel={workspaceRootLabel(root)} showHeader={false} onLoadingChange={onTreeLoading} onRegisterNav={registerTreeNav} onBoundary={roots.length > 1 ? (direction) => leaveTree(root.id, direction) : undefined} onClaimFocus={roots.length > 1 ? claimTree : undefined} active={resourceActive}
              onOpenFile={(p, external) => void (external ? openExternal(external, undefined, 'preview', false, 'workspace', 'user') : openFile({ workspaceId, rootId: root.id, relativePath: p }, undefined, 'preview', false, 'workspace', undefined, 'user'))}
              onKeepFile={(p, external) => void (external ? openExternal(external, undefined, 'keep', true, 'workspace', 'user') : openFile({ workspaceId, rootId: root.id, relativePath: p }, undefined, 'keep', true, 'workspace', undefined, 'user'))}
             selectedPath={file?.fileRef?.rootId === root.id ? file.path : openFileRef?.rootId === root.id ? openPath : null}
@@ -438,7 +372,7 @@ export const FilesPanel = forwardRef<
             <div className={roots.length > 1 ? 'workspace-file-trees' : 'workspace-file-tree-single'}>
               {roots.map((root) => <FileTree key={root.id} workspaceId={workspaceId} rootId={root.id}
                 rootLabel={workspaceRootLabel(root)} showRootPath={roots.length > 1} active={active}
-                onRegisterNav={roots.length > 1 ? registerTreeNav : undefined}
+                onRegisterNav={registerTreeNav}
                 onBoundary={roots.length > 1 ? (direction) => leaveTree(root.id, direction) : undefined}
                 onClaimFocus={roots.length > 1 ? claimTree : undefined}
                 onOpenFile={(p, external) => void (external ? openExternal(external) : openFile({ workspaceId, rootId: root.id, relativePath: p }))}

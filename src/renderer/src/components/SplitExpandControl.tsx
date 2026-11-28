@@ -1,7 +1,10 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { IconCheck, IconChevronLeft, IconChevronRight, IconCursor, IconLayout, IconMinus, IconMouse, IconPlus } from './icons';
 import { MOTION, usePresence, usePresenceValue } from './motion';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useScheduledAnimationFrame } from '../hooks/useScheduledAnimationFrame';
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
 
 export type HSwitchMode = 'hover' | 'click';
 type MenuDrop = HSwitchMode | 'focus';
@@ -127,8 +130,8 @@ export function SplitExpandControl({
   const menuRef = useRef<HTMLDivElement>(null);
   const pressRef = useRef<Press | null>(null);
   const dragAxisRef = useRef<'size' | 'mode' | null>(null);
-  const longTimer = useRef<number | null>(null);
-  const moveFrame = useRef<number | null>(null);
+  const longTimer = useScheduledTimeout();
+  const moveFrame = useScheduledAnimationFrame();
   const pendingMove = useRef<{ x: number; y: number } | null>(null);
   const [pressed, setPressed] = useState(false);
   const [hintHover, setHintHover] = useState(false);
@@ -148,25 +151,17 @@ export function SplitExpandControl({
     MOTION.microMs
   );
 
-  const clearLongTimer = useCallback(() => {
-    if (longTimer.current !== null) window.clearTimeout(longTimer.current);
-    longTimer.current = null;
-  }, []);
-
+  const clearLongTimer = longTimer.cancel;
   const cancelMoveFrame = useCallback(() => {
-    if (moveFrame.current !== null) window.cancelAnimationFrame(moveFrame.current);
-    moveFrame.current = null;
+    moveFrame.cancel();
     pendingMove.current = null;
-  }, []);
+  }, [moveFrame]);
 
-  useEffect(() => () => {
-    clearLongTimer();
-    cancelMoveFrame();
-  }, [clearLongTimer, cancelMoveFrame]);
-
-  useEffect(() => {
+  const [previousVisible, setPreviousVisible] = useState(visible);
+  if (previousVisible !== visible) {
+    setPreviousVisible(visible);
     if (!visible) setHintHover(false);
-  }, [visible]);
+  }
 
   const applyMode = useCallback((mode: MenuDrop) => {
     if (mode !== 'focus') onSwitchMode(mode);
@@ -198,31 +193,21 @@ export function SplitExpandControl({
     onBtnPointerActive(false);
   }, [onBtnPointerActive]);
 
-  useEffect(() => {
-    if (!pressed && !keyboardMenu) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (pressRef.current) endPress(null, true);
-      else closeKeyboardMenu(true);
-    };
-    const onBlur = (): void => {
-      if (pressRef.current) endPress(null, true);
-      if (keyboardMenu) closeKeyboardMenu(false);
-    };
-    const onOutside = (event: PointerEvent): void => {
-      if (keyboardMenu && !hitRef.current?.contains(event.target as Node)) closeKeyboardMenu(false);
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('blur', onBlur);
-    window.addEventListener('pointerdown', onOutside, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('blur', onBlur);
-      window.removeEventListener('pointerdown', onOutside, true);
-    };
-  }, [closeKeyboardMenu, endPress, keyboardMenu, pressed]);
+  const monitorInteraction = pressed || keyboardMenu !== null;
+  useDomEvent(monitorInteraction ? window : null, 'keydown', event => {
+    if (event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (pressRef.current) endPress(null, true);
+    else closeKeyboardMenu(true);
+  }, true);
+  useDomEvent(monitorInteraction ? window : null, 'blur', () => {
+    if (pressRef.current) endPress(null, true);
+    if (keyboardMenu) closeKeyboardMenu(false);
+  });
+  useDomEvent(monitorInteraction ? window : null, 'pointerdown', event => {
+    if (keyboardMenu && !hitRef.current?.contains(event.target as Node)) closeKeyboardMenu(false);
+  }, true);
 
   useLayoutEffect(() => {
     if (keyboardMenu && menuPresence.mounted) {
@@ -275,8 +260,7 @@ export function SplitExpandControl({
     onBtnPointerActive(true);
     onHotChange(true);
     button.setPointerCapture(event.pointerId);
-    longTimer.current = window.setTimeout(() => {
-      longTimer.current = null;
+    longTimer.schedule(() => {
       const press = pressRef.current;
       if (!press) return;
       press.picking = true;
@@ -292,9 +276,8 @@ export function SplitExpandControl({
       return;
     }
     pendingMove.current = { x: event.clientX, y: event.clientY };
-    if (moveFrame.current !== null) return;
-    moveFrame.current = window.requestAnimationFrame(() => {
-      moveFrame.current = null;
+    if (moveFrame.isScheduled()) return;
+    moveFrame(() => {
       const move = pendingMove.current;
       pendingMove.current = null;
       if (move) applyMove(move.x, move.y);

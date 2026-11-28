@@ -15,9 +15,9 @@ GitPanel 将发现的源仓和包含源仓的目录按实际路径组成树。�
 | `src/main/git/scan.ts` | `findGitRootsDetailed`：有界并发、按层扫描，命中 `.git` 仍继续下钻；记录根/子目录读取失败，跳过生成物、宿主数据与符号链接；旧 `findGitRoots` 保留数组接口 |
 | `src/main/git/discoveryCache.ts` | 深度 32 的物理拓扑快照，重叠源根去重，扫描队列共用目录池；浏览保留父仓忽略的独立 Git 入口。隔离预检延迟执行 `.gitignore` 过滤和 HEAD 健康检查（并发上限 8），复用同一目录快照 |
 | `src/main/git/service.ts` | `listRepoLocations(force, workspaceId, requestedPaths)` 发布无状态目录，供 Git 面板、隔离选仓和准备设置共用；显式补充登记主仓的外置 linked 检出。`listReposDetailed` 保留完整摘要兼容接口。物理去重/最具体根投影、摘要并发上限 6、同仓在途请求去重、当前登记准入与范围校验保持；dirty TTL 从 porcelain 完成时计时（见 [performance.md](performance.md)） |
-| `src/shared/gitOperations.ts`、`src/main/ipc/git.ts`、`src/renderer/src/panels/gitpanel/GitWorkspaceScope.tsx` | 类型化 Git 操作与显式方法名单；`git:invokeScoped` 携 workspaceId/rootsRevision 复用原 IPC，renderer 在切区/根版本变化后释放旧请求与交互状态 |
+| `src/shared/gitOperations.ts`、`src/main/ipc/git.ts`、`src/renderer/src/panels/gitpanel/GitWorkspaceScope.tsx` | 类型化 Git 操作与显式方法名单；`git:invokeScoped` 携 workspaceId/rootsRevision 复用原 IPC，renderer 的 `useGitScopedOperations` 创建带范围和卸载失效校验的 Git IPC 代理，在切区/根版本变化后释放旧请求与交互状态 |
 | `src/shared/gitRepoTree.ts` | 纯函数：`buildGitRepoTree`（按源分组和路径组树，隐藏父仓以相同 ID 保留目录）、`flattenGitRepoTree`（按展开状态产出可见行）、`buildChainById`（全树 ID 到祖先链） |
-| `src/renderer/src/panels/gitpanel/` | 2026-09-26 自 `panels/GitPanel.tsx`（现为其 re-export 垫片）拆出：`GitRepoRows.tsx`（`FolderRow`/`RepoRow`，模块级 memo，props 全原始值+稳定回调）、`useRepoTree.ts`（expanded/focusedId 状态、选中与自动展开 effect）、`useGitPrefs.ts`（hiddenView/置顶/隐藏/排序的 workspace.json 水合与写盘）；仓库搜索条为统一 [SearchBar](search-bar.md)（过滤仍走 `repoMatchesSearchQuery`） |
+| `src/renderer/src/panels/gitpanel/` | 2026-09-26 自 `panels/GitPanel.tsx`（现为其 re-export 垫片）拆出：`GitRepoRows.tsx`（`FolderRow`/`RepoRow`，模块级 memo，props 全原始值+稳定回调）、`useRepoTree.ts`（expanded/focusedId 状态、选中与自动展开 effect）、`useGitPrefs.ts`（hiddenView/置顶/隐藏/排序的 workspace.json 水合与写盘）；仓库搜索条为统一 [SearchBar](search-bar.md)（过滤仍走 `repoMatchesSearchQuery`）。`useGitRepoData` 组合目录、选仓 status、文件 diff 和后台摘要四个资源模块；目录先发布，独立请求按范围、选仓及卸载代次失效；文件定位和跟随会话由目录资源在就绪及命令变化时消费，重复定位 nonce 与已跟随目标各只处理一次 |
 | `src/renderer/src/panels/gitpanel/WorktreeSwitcher.tsx`、`GitDetailTopBar.tsx` | 详情工具栏的 Worktree 选择器按需读取检出，核对当前工作区与源根版本，再打开或激活该路径的 Git 标签 |
 
 ## 仓库树交互
@@ -34,7 +34,9 @@ GitPanel 将发现的源仓和包含源仓的目录按实际路径组成树。�
 
 ## 从 Git 工具栏切换 Worktree
 
-Git 详情工具栏在分支按钮右边显示 **Worktree**，用 `CustomSelect` 列出检出并指明当前项。选项包括当前会话的有效任务组成员、当前仓库的已登记检出（含工作区内的主检出），以及目录快照已发现的其他 linked checkout。路径用于区分同名成员。展开时调用 `git:listRepoLocations` 与当前仓的 scoped `worktreeList`。本地目录新增的发现沿用手动刷新，重新展开会重读当前仓的 Git 注册记录。
+Git 详情工具栏的当前分支按钮可以打开分支选择，再点一次收起。浏览分支时也可以用 Esc 或点击弹层外部收起。紧邻的 Worktree 按钮显示当前检出的目录名，任务内的嵌套检出使用源仓与相对路径区分同名项。长名称以省略号收尾。内容栏宽度不超过 470px 时，按钮以图标显示，悬浮提示与无障碍名称仍提供当前检出名。完整检出路径可从 Git 标签提示或操作详情查看，上游分支在操作详情中显示。
+
+Worktree 用 `CustomSelect` 列出检出并指明当前项。选项包括当前会话的有效任务组成员、当前仓库的已登记检出（含工作区内的主检出），以及目录快照已发现的其他 linked checkout。路径用于区分同名成员。展开时调用 `git:listRepoLocations` 与当前仓的 scoped `worktreeList`。本地目录新增的发现沿用手动刷新，重新展开会重读当前仓的 Git 注册记录。
 
 选择后通过 `listRepoLocations(false, workspaceId, [path])` 复核该确切路径和源根版本，成功后打开或激活对应 Git 标签。暂存、提交、分支和审阅操作使用该检出的实际路径。失效检出提供反馈，过期范围请求取消导航。
 
@@ -52,7 +54,7 @@ Git 详情工具栏在分支按钮右边显示 **Worktree**，用 `CustomSelect`
 
 - **手动发现刷新**：仓库列表工具栏与面板顶栏刷新触发同一强制发现；目录结果返回前按钮禁用，目录发布后解锁，后台状态继续。并发强制目录请求复用一次扫描，旧列表和摘要不能覆盖新结果；失败通过窗口 tip 反馈。工具栏在最小 140px 仓库栏宽度下允许换行，操作仍可达。
 - **发现与状态分离**：进程内首次使用一个范围时扫描一次；目录快照不按根目录 mtime/TTL 重扫。初次和手动刷新只等待目录清单，发布仓库树后独立读取选中仓与其他仓状态，不等待全仓汇总。状态未获取/失败时 `dirty` 缺省，分支显示省略号，不伪装成干净仓。外部新增/修复仓库需手动刷新；缓存读取检查来源与 Git 入口是否存在。应用内 `git init` 使相关范围失效，重启后首次重新发现；快照不持久化。
-- **列表刷新触发**：切换已列出仓库仅读取其 status，不把选中路径加入列表 effect 依赖。目录请求从 ref 补充保存的选仓、任务组和文件定位对应外置 linked 检出。`.git`/`.git/config` 信号按 800ms 防抖读取缓存目录并安排摘要更新，空路径信号独立按 10 秒冷却；首次激活、工作区/根变化、请求定位范围变化读取目录清单。隐藏面板不读取列表/status/diff。切回/聚焦读取当前仓并安排其他已列出成员的小批次更新；折叠/隐藏仓行不减少后台目标。2 秒是 dirty TTL，不是全仓轮询周期。
+- **列表刷新触发**：切换已列出仓库仅读取其 status，不把选中路径加入列表 effect 依赖。目录请求从 ref 补充保存的选仓、任务组和文件定位对应外置 linked 检出。`.git`/`.git/config` 信号按 800ms 防抖读取缓存目录并安排摘要更新，空路径信号独立按 10 秒冷却；首次激活、工作区/根变化、请求定位范围变化读取目录清单，同一首次读取完成到结果提交之间的导航更新不会重复发起。隐藏面板不读取列表/status/diff。切回/聚焦读取当前仓并安排其他已列出成员的小批次更新；折叠/隐藏仓行不减少后台目标。2 秒是 dirty TTL，不是全仓轮询周期。
 - **后台摘要更新**：`repoSummaries(paths)` 是显式 scoped 操作，桌面/Web 共用 IPC，每次最多两个明确路径。命令前校验当前登记，返回前校验范围/版本。选中仓先启动，其他仓队列独立推进，慢选中仓不阻挡其他仓；批次完成即更新 branch/dirty/ahead/behind 和活动时间，未变化时复用行引用，不覆盖期间新选中的摘要。隐藏/失焦、切区/根变化、手动目录读取或卸载使旧队列失效，已启动进程正常结束，后续批次停止；重复聚焦等待旧批次，避免叠加进程。GIT_STATUS 失败保留目录行、清除未知状态并展示问题。手动刷新清空状态缓存并重新读取保持选中的仓；刷新前的慢请求不能回填缓存，新的同仓读取等待旧进程结束后重新查询；目录发布后继续后台汇总，总状态耗时仍取决于 Git 命令本身。
 - **只读目录清单**：`git:listRepoLocations` 保留 workspaceId/rootsRevision、物理去重、最具体根投影、部分失败与 linked 标记；可选第三参数补充当前区登记主仓的任务检出。手动刷新重做目录发现并清空状态缓存，不执行健康/status 命令。隔离创建另作 Git 身份与健康验证，清单不授予访问权限。
 - **窄仓库栏**：容器宽度不超过 240px 时用每层 10px 缩进、隐藏行内分支摘要，不超过 220px 时用每层 8px 缩进并将隐藏/置顶入口留在行菜单。深层目录可水平滚动，完整路径仍可悬停查看。详情工具栏较窄时优先显示分支和 Worktree 入口，当前仓库仍可从标签识别。
@@ -107,3 +109,17 @@ Git 详情工具栏在分支按钮右边显示 **Worktree**，用 `CustomSelect`
 - 为什么这样设计：目录发现与状态分离——先零 Git 子进程发布树（实测 2.25s/38981 readdir），再后台逐仓摘要（选中仓先动、批次推进、失败不伪干净、分支显示省略号）；chainById 只随树结构 memo（修「收起祖先被选中自动展开 effect 弹回」）；物理路径去重+最具体根投影、重叠源根不复制仓列表；扫描失败部分保留+展示前 4 处路径/原因+手动重试（全部失败不显示「没有仓库」误导初始化）；准入不持久化——每次核对当前源根登记与 realpath，移除源根后旧缓存不能延续授权。
 - 自动隔离排除使用最近包围仓 `.gitignore`。外部新增或修复仓库使用手动刷新更新目录快照，工作区外源仓通过「添加源文件夹」登记。
 - 歧义点：①自动隔离排除只认 `.gitignore`——A=长期边界（排除精度有限可接受，用户可用显式隔离排除设置纠正；review 不把「全局 excludesFile 未生效」当缺陷）／B=补全 exclude 来源（review 要把嵌套仓被父仓全局规则误排除/误纳入记 finding）。推荐 A——误判主要影响隔离候选预检，已有显式设置兜底；补全局 excludesFile 会引入用户环境依赖，行为更难预测。②外部新增仓库必须手动刷新才出现（无 TTL/事件触发的目录重扫）——A=长期纪律（目录快照成本纪律，115 仓重扫 2.25s 不宜常跑；review 把「新仓不自动出现」当预期，只看刷新按钮可达性）／B=增量重扫（已有 `.git`/`.git/config` 800ms 防抖信号通道，可低成本接上目录增量发现）。推荐 A——B 会把「信号触发重扫」的语义从已知路径摘要升级为全目录发现，复杂度上一档；先等真实「加了仓没看见」反馈。
+
+Git 仓库偏好由专用水合资源按工作区恢复。仓库目录和状态请求等待选中仓库及导航基线完成提交，再使用保存的选仓。提交后的微任务解除选中仓库写回屏障。切换工作区或卸载会取消旧水合微任务。
+
+仓库树随选中仓库或其祖先链变化同步焦点和展开路径；仓库摘要或排序重建但祖先路径不变时，保留用户主动折叠的状态。延迟键盘选仓在目标隐藏时取消。
+
+Git 偏好写入绑定发起时的工作区与就绪状态；切换工作区或面板卸载后，旧写入失败不会在新面板显示错误。
+
+资源面板所指向的仓库在偏好水合应用后选中，优先于快照中保存的仓库；原有水合导航基线仍用于区分恢复与真实导航。
+
+Git 仓库文件事件按工作区、根目录及版本过滤；选中仓状态刷新和仓库列表刷新分别防抖，停用或切换作用域会取消待处理刷新。受管 worktree 仅在选中、面板可见且窗口聚焦时按 2.5 秒周期更新状态，前一次请求未完成时不重入。
+
+仓库列表、状态和 Diff 查询分别维护代次；切换工作区、隐藏面板或卸载会使旧请求失效，任一慢响应不能覆盖新作用域。
+
+仓库搜索框只在挂载时获取焦点，计数更新不会重新抢焦点；从快捷菜单展开完整仓库列表会清除快捷菜单状态，再次收起时保持关闭。

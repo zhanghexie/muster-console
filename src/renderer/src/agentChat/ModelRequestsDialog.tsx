@@ -1,5 +1,7 @@
+import { useRequestDialogFocus } from './useRequestDialogFocus';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { ErrorTip } from '../components/ErrorTip';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ModelRequestRow } from '../../../shared/modelRequest';
@@ -87,12 +89,9 @@ type CompactAction = () => Promise<{ ok: boolean; error?: string }>;
 
 function RequestBrowser({ sessionId, compact, recording }: { sessionId: string; compact?: CompactAction; recording: ModelRequestRecording }): React.JSX.Element {
   const { t } = useTranslation();
-  const [rows, setRows] = useState<ModelRequestRow[]>([]);
   const [page, setPage] = useState<number[]>([]);
   const [revision, refresh] = React.useReducer((n: number) => n + 1, 0);
   const [selected, select] = useState<number>();
-  const [detail, setDetail] = useState<{id: number; body: string | null}>();
-  const [listState, setListState] = useState<'loading' | 'ready' | 'error'>('loading');
   const [compacting, setCompacting] = useState(false);
   const [compactStatus, setCompactStatus] = useState('');
   const [exporting, setExporting] = useState(false);
@@ -129,32 +128,19 @@ function RequestBrowser({ sessionId, compact, recording }: { sessionId: string; 
     finally { setCompacting(false); }
   }
   const before = page.at(-1);
-  useEffect(() => {
-    let live = true;
-    setListState('loading');
-    void window.api.agentSession.modelRequests(sessionId, before).then(result => {
-      if (!live) return;
-      setRows(result);
-      select(id => result.some(row => row.id === id) ? id : result[0]?.id);
-      setListState('ready');
-    }, () => { if (live) { setRows([]); select(undefined); setListState('error'); } });
-    return () => { live = false; };
-  }, [sessionId, before, revision, recording.enabled]);
-  useEffect(() => {
-    if (selected === undefined) return;
-    let live = true;
-    void window.api.agentSession.modelRequestBody(sessionId, selected).then(body => {
-      if (live) setDetail({ id: selected, body });
-    }, () => { if (live) setDetail({ id: selected, body: null }); });
-    return () => { live = false; };
-  }, [sessionId, selected, revision]);
-  const row = rows.find(item => item.id === selected);
+  const list = useAsyncQuery([sessionId, before, revision, recording.enabled], () => window.api.agentSession.modelRequests(sessionId, before));
+  const listState = list.loading ? 'loading' : list.error ? 'error' : 'ready';
+  const rows = list.error ? [] : list.data ?? [];
+  const effectiveSelected = rows.some(row => row.id === selected) ? selected : rows[0]?.id;
+  const body = useAsyncQuery(effectiveSelected === undefined ? null : [sessionId, effectiveSelected, revision], () => window.api.agentSession.modelRequestBody(sessionId, effectiveSelected!));
+  const detail = effectiveSelected === undefined || body.loading ? undefined : { id: effectiveSelected, body: body.error ? null : body.data ?? null };
+  const row = rows.find(item => item.id === effectiveSelected);
   return <div className="request-columns">
     <div className="request-list"><header><h4>{t('调用记录')}</h4><button className="modal-close" aria-label={t('刷新')} title={t('刷新')} onClick={refresh}><IconRefresh/></button></header>
       <RecordingSwitch {...recording}/>
       <div className="request-export-actions" aria-busy={exporting}>
         <div><button type="button" className="ui-btn compact" disabled={exporting || listState !== 'ready' || !row}
-          onClick={() => void exportRequests(selected)}>{t('导出当前调用')}</button>
+          onClick={() => void exportRequests(effectiveSelected)}>{t('导出当前调用')}</button>
           <button type="button" className="ui-btn compact" disabled={exporting || listState !== 'ready' || !rows.length}
             title={t('导出本会话仍保留的全部调用，包含其他分页')} onClick={() => void exportRequests()}>{t('导出全部调用')}</button></div>
         {exporting && <small role="status">{t('导出中…')}</small>}
@@ -163,7 +149,7 @@ function RequestBrowser({ sessionId, compact, recording }: { sessionId: string; 
       {compact && <div className="request-compact-action"><button type="button" className="ui-btn compact"
         disabled={compacting} onClick={compactCurrent}>{compacting ? t('压缩中…') : t('压缩当前会话')}</button>
         {compactStatus && <small role="status">{compactStatus}</small>}</div>}
-      <div className="request-rows">{rows.map(item => <button type="button" key={item.id} aria-pressed={item.id === selected} onClick={() => select(item.id)}>
+      <div className="request-rows">{rows.map(item => <button type="button" key={item.id} aria-pressed={item.id === effectiveSelected} onClick={() => select(item.id)}>
         <span className="request-row-heading"><strong>{item.model}</strong><span className="request-id">#{item.id}</span></span>
         {!!item.compressionCount && <span className="request-compression-count">{t('压缩 {{n}} 项', { n: item.compressionCount })}</span>}
         <small><time title={new Date(item.at).toLocaleString()}>{new Date(item.at).toLocaleTimeString()}</time><span>{item.bytes < 1024 ? item.bytes + ' B' : (item.bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' KiB'}</span></small>
@@ -176,7 +162,7 @@ function RequestBrowser({ sessionId, compact, recording }: { sessionId: string; 
       <header className="request-heading"><h4>{row.model} <span className="request-id">#{row.id}</span></h4>
         <div className="request-meta"><span>{row.protocol}</span><span>{new Date(row.at).toLocaleString()}</span><span>{row.bytes.toLocaleString()} B</span>
           {!row.complete && <span className="request-warning">{t('发送未完成')}</span>}</div></header>
-      {row.omitted ? <p role="status">{t('请求正文超过 50 MB 存储上限')}</p> : detail?.id !== selected || !detail ? <p role="status">{t('加载中…')}</p> : detail.body === null
+      {row.omitted ? <p role="status">{t('请求正文超过 50 MB 存储上限')}</p> : detail?.id !== effectiveSelected || !detail ? <p role="status">{t('加载中…')}</p> : detail.body === null
         ? <p role="status">{t('无法读取请求正文')}</p> : <RequestBody key={row.id} body={detail.body} session={sessionId} row={row}/>}
     </>}</div>
   </div>;
@@ -194,15 +180,7 @@ export function ModelRequestsDialog({ sessionId, open, onClose, compact, recordi
   const presence = usePresence(open);
   useOverlayDismiss(open && presence.mounted, onClose);
   const closeButton = React.useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!open || !presence.mounted) return;
-    const previous = document.activeElement;
-    closeButton.current?.focus();
-    return () => {
-      if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected && !previous.closest('[inert]')) previous.focus();
-      else focusComposer?.();
-    };
-  }, [open, presence.mounted, focusComposer]);
+  useRequestDialogFocus(open && presence.mounted, closeButton, focusComposer);
   if (!presence.mounted) return null;
   return createPortal(<div className="modal-mask mp-scrim model-requests-mask" data-mp-stage={presence.stage} {...(!open ? { inert: '' } : {})} aria-hidden={!open}
     onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>

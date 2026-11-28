@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceInfo } from '../../../shared/types';
 import { choiceIncluded, workspaceRepositoryChoices, type WorkspaceRepositoryChoice } from '../../../shared/worktreeSelection';
@@ -7,7 +9,6 @@ export function useWorktreeSelection(open: boolean, enabled: boolean, workspace:
   initialGroups?: import('../../../shared/types').WorkspaceWorktreeGroupSelection[]) {
   const { t } = useTranslation();
   const scope = JSON.stringify([workspace?.id, workspace?.rootsRevision, workspace?.roots?.map(root => [root.id, root.path])]);
-  const [snapshot, setSnapshot] = useState<{ scope: string; choices: WorkspaceRepositoryChoice[]; error?: string; warning?: string }>();
   const [selected, setSelected] = useState<WorkspaceRepositoryChoice[]>([]);
   const [working, setWorking] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -19,7 +20,7 @@ export function useWorktreeSelection(open: boolean, enabled: boolean, workspace:
   const selectSourceOnLoad = useRef(false);
   if (wasOpen.current !== open) {
     wasOpen.current = open;
-    if (open) { setSelected([]); setWorking(''); setSnapshot(undefined); setReviewedSavedGroups(false); }
+    if (open) { setSelected([]); setWorking(''); setReviewedSavedGroups(false); }
   }
   if (wasEnabled.current !== (open && enabled)) {
     wasEnabled.current = open && enabled;
@@ -28,30 +29,35 @@ export function useWorktreeSelection(open: boolean, enabled: boolean, workspace:
       if (preserveCwd) setSelected([]);
     }
   }
-  useEffect(() => {
-    if (!open || !enabled || !workspace) return;
-    let cancelled = false;
+  const requestKey = JSON.stringify([scope, refresh, runningRootId]);
+  const [snapshot, setSnapshot] = useScopedState<{ scope: string; choices: WorkspaceRepositoryChoice[]; error?: string; warning?: string } | undefined>([open, enabled, requestKey], undefined);
+  const result = useAsyncQuery(open && enabled && workspace ? [requestKey, t] : null, async () => {
     const rescan = force.current; force.current = false;
-    setSnapshot(undefined);
-    void window.api.git.listRepoLocations(rescan, workspace.id).then(result => {
-      if (cancelled) return;
-      if (result.workspaceId !== workspace.id || result.rootsRevision !== (workspace.rootsRevision ?? 0)) throw new Error(t('工作区源文件夹已变化，请刷新仓库。'));
-      const choices = workspaceRepositoryChoices(workspace, result.repos);
-      if (selectSourceOnLoad.current) {
-        selectSourceOnLoad.current = false;
-        setSelected(initialGroups ? choices.filter(choice => initialGroups.some(group => group.rootId === choice.rootId && group.relativePath === choice.relativePath))
-          : choices.filter(choice => choice.rootId === runningRootId && !choice.relativePath));
-      }
-      if (selectAllOnLoad.current) {
-        selectAllOnLoad.current = false;
-        setSelected(choices);
-        const running = choices.filter(choice => choice.rootId === runningRootId);
-        setWorking((running.find(choice => !choice.relativePath) ?? (running.length === 1 ? running[0] : undefined))?.key ?? '');
-      }
-      setSnapshot({ scope, choices, ...(result.issueCount ? { warning: result.issues.map(issue => issue.message).join('\n') || t('仓库扫描未完成') } : {}) });
-    }).catch(error => { if (!cancelled) setSnapshot({ scope, choices: [], error: String(error) }); });
-    return () => { cancelled = true; };
-  }, [open, enabled, scope, refresh, runningRootId, t]);
+    const response = await window.api.git.listRepoLocations(rescan, workspace!.id);
+    if (response.workspaceId !== workspace!.id || response.rootsRevision !== (workspace!.rootsRevision ?? 0)) throw new Error(t('工作区源文件夹已变化，请刷新仓库。'));
+    return { requestKey, choices: workspaceRepositoryChoices(workspace!, response.repos),
+      warning: response.issueCount ? response.issues.map(issue => issue.message).join('\n') || t('仓库扫描未完成') : undefined };
+  });
+  const [seenResult, setSeenResult] = useState(result.data);
+  if (!result.loading && result.data && result.data !== seenResult && result.data.requestKey === requestKey) {
+    setSeenResult(result.data);
+    const choices = result.data.choices;
+    if (selectSourceOnLoad.current) {
+      selectSourceOnLoad.current = false;
+      setSelected(initialGroups ? choices.filter(choice => initialGroups.some(group => group.rootId === choice.rootId && group.relativePath === choice.relativePath))
+        : choices.filter(choice => choice.rootId === runningRootId && !choice.relativePath));
+    }
+    if (selectAllOnLoad.current) {
+      selectAllOnLoad.current = false; setSelected(choices);
+      const running = choices.filter(choice => choice.rootId === runningRootId);
+      setWorking((running.find(choice => !choice.relativePath) ?? (running.length === 1 ? running[0] : undefined))?.key ?? '');
+    }
+    setSnapshot({ scope, choices, ...(result.data.warning ? { warning: result.data.warning } : {}) });
+  }
+  const [seenError, setSeenError] = useState(result.error);
+  if (!result.loading && result.error && result.error !== seenError && open && enabled) {
+    setSeenError(result.error); setSnapshot({ scope, choices: [], error: String(result.error) });
+  }
   const choices = snapshot?.scope === scope ? snapshot.choices : [];
   const currentSelected = useMemo(() => selected.filter(selection => choices.some(choice => choice.key === selection.key && choice.path === selection.path)), [selected, choices]);
   const missingSavedGroup = !reviewedSavedGroups && initialGroups?.some(group => !choices.some(choice => choice.rootId === group.rootId && choice.relativePath === group.relativePath));

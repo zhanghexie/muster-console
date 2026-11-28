@@ -1,8 +1,8 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { ErrorTip } from '../ErrorTip';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LogicalChannel, LogicalChannelNotify, LogicalChannelPermission, LogicalChannelSource } from '../../../../shared/messagingChannels';
-import type { AppSnapshot } from '../../../../shared/agentApps';
 import type { WorkspaceInfo } from '../../../../shared/types';
 import { PhoneLegacyChannelSources } from '../../agentApps/PhoneLegacyChannelSources';
 import { isWebGateway } from '../../webGatewayEnvironment';
@@ -17,16 +17,10 @@ const ChannelAccountsPanel = lazy(() => import('./ChannelAccountsPanel'));
 
 function ExistingChannelAccounts({ workspaceId, active }: { workspaceId: string; active: boolean }): React.JSX.Element | null {
   const { t } = useTranslation();
-  const [snapshot, setSnapshot] = useState<AppSnapshot | null>(null);
-  const [error, setError] = useState('');
   const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    if (!active) return;
-    let cancelled = false;
-    void window.api.agentApps.snapshot(workspaceId).then(value => { if (!cancelled) { setSnapshot(value); setError(''); } })
-      .catch(error => { if (!cancelled) setError(error instanceof Error ? error.message : String(error)); });
-    return () => { cancelled = true; };
-  }, [workspaceId, active, revision]);
+  const result = useAsyncQuery(active ? [workspaceId, revision] : null, () => window.api.agentApps.snapshot(workspaceId));
+  const snapshot = result.loading ? null : result.data;
+  const error = !result.loading && result.error ? String(result.error instanceof Error ? result.error.message : result.error) : '';
   if (error) return <><ErrorTip message={t('无法读取已有连接：{{message}}', { message: error })} /><button type="button" className="btn tiny" onClick={() => setRevision(value => value + 1)}>{t('重试')}</button></>;
   if (!snapshot?.connections.length) return null;
   return <PhoneLegacyChannelSources workspaceId={workspaceId} snapshot={snapshot} refresh={() => setRevision(value => value + 1)} />;
@@ -77,15 +71,26 @@ function DesktopChannelsSettingsPanel({ workspaceId, workspaces, active = true, 
     setSources(nextSources);
     setLoading(false);
   }, [request]);
-  useEffect(() => {
-    if (!active) return;
-    let disposed = false;
-    setLoading(true);
-    setError('');
-    void refresh().catch(error => { if (!disposed && !isChannelCancellation(error)) { setError(String(error.message ?? error)); setLoading(false); } });
-    return () => { disposed = true; };
-  }, [active, refresh]);
-  useEffect(() => { setRename(selected?.name ?? ''); setSourceOpen(false); setRemoveOpen(false); }, [selected?.id, selected?.name]);
+  const initial = useAsyncQuery(active ? [] : null, async () => {
+    const [nextChannels, nextSources] = await Promise.all([
+      request<LogicalChannel[]>('list'), request<LogicalChannelSource[]>('sources.list')
+    ]);
+    return { channels: nextChannels, sources: nextSources };
+  });
+  const [seenInitial, setSeenInitial] = useState(initial.data);
+  if (!initial.loading && initial.data && initial.data !== seenInitial) {
+    setSeenInitial(initial.data); setChannels(initial.data.channels); setSources(initial.data.sources); setLoading(false); setError('');
+  }
+  const [seenInitialError, setSeenInitialError] = useState(initial.error);
+  if (!initial.loading && initial.error && initial.error !== seenInitialError) {
+    setSeenInitialError(initial.error); setLoading(false);
+    if (!isChannelCancellation(initial.error)) setError(String(initial.error instanceof Error ? initial.error.message : initial.error));
+  }
+  const [selectionIdentity, setSelectionIdentity] = useState([selected?.id, selected?.name]);
+  if (selectionIdentity[0] !== selected?.id || selectionIdentity[1] !== selected?.name) {
+    setSelectionIdentity([selected?.id, selected?.name]);
+    setRename(selected?.name ?? ''); setSourceOpen(false); setRemoveOpen(false);
+  }
   const perform = async (action: () => Promise<void>): Promise<void> => {
     if (pending.current || !active) return;
     pending.current = true; setBusy(true); setError(''); setNotice('');
@@ -119,7 +124,7 @@ function DesktopChannelsSettingsPanel({ workspaceId, workspaces, active = true, 
           <ExistingChannelAccounts key={legacyWorkspaceId} workspaceId={legacyWorkspaceId} active={active && page === 'accounts'} />
         </SettingsSubsection>}
       </SettingsSection> : <>
-        {loading ? <p className="s-sec-desc" role="status">{t('正在读取 Channels…')}</p> : <div className="logical-channel-grid">
+        {(loading || initial.loading) ? <p className="s-sec-desc" role="status">{t('正在读取 Channels…')}</p> : <div className="logical-channel-grid">
           <aside className="logical-channel-sidebar">
             <nav aria-label={t('Channels 列表')} className="logical-channel-list">
               {channels.map(channel => <button type="button" key={channel.id} className="logical-channel-choice"

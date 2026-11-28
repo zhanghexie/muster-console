@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef } from 'react';
+import { useScopedState } from './useScopedState';
+import { useScheduledTimeout } from './useScheduledTimeout';
 
 /** 悬停展开延迟：防列表快速划过误开 */
 export const HOVER_PIN_OPEN_MS = 400;
@@ -29,7 +31,8 @@ export function prefersHoverPreview(): boolean {
  */
 export function useHoverPinMenu<T>(
   sameTarget: (a: T, b: T) => boolean = Object.is,
-  canHover: () => boolean = prefersHoverPreview
+  canHover: () => boolean = prefersHoverPreview,
+  identity: readonly unknown[] = []
 ): {
   entry: HoverPinEntry<T> | null;
   open: boolean;
@@ -43,31 +46,15 @@ export function useHoverPinMenu<T>(
   openFixed: (data: T) => void;
   close: () => void;
 } {
-  const [entry, setEntry] = useState<HoverPinEntry<T> | null>(null);
+  const [entry, setEntry] = useScopedState<HoverPinEntry<T> | null>(identity, null);
   const entryRef = useRef(entry);
   entryRef.current = entry;
   const sameRef = useRef(sameTarget);
   sameRef.current = sameTarget;
   const canHoverRef = useRef(canHover);
   canHoverRef.current = canHover;
-  const openTimerRef = useRef<number | null>(null);
-  const leaveTimerRef = useRef<number | null>(null);
-  const pendingRef = useRef<T | null>(null);
-
-  const clearOpenTimer = useCallback((): void => {
-    if (openTimerRef.current != null) {
-      window.clearTimeout(openTimerRef.current);
-      openTimerRef.current = null;
-    }
-    pendingRef.current = null;
-  }, []);
-
-  const clearLeaveTimer = useCallback((): void => {
-    if (leaveTimerRef.current != null) {
-      window.clearTimeout(leaveTimerRef.current);
-      leaveTimerRef.current = null;
-    }
-  }, []);
+  const { schedule: scheduleOpen, cancel: clearOpenTimer } = useScheduledTimeout(identity);
+  const { schedule: scheduleLeave, cancel: clearLeaveTimer } = useScheduledTimeout(identity);
 
   const clearTimers = useCallback((): void => {
     clearOpenTimer();
@@ -90,12 +77,10 @@ export function useHoverPinMenu<T>(
   const scheduleLeaveClose = useCallback((): void => {
     clearOpenTimer();
     if (entryRef.current?.hold !== 'hover') return;
-    clearLeaveTimer();
-    leaveTimerRef.current = window.setTimeout(() => {
-      leaveTimerRef.current = null;
+    scheduleLeave(() => {
       if (entryRef.current?.hold === 'hover') setEntry(null);
     }, HOVER_PIN_LEAVE_MS);
-  }, [clearLeaveTimer, clearOpenTimer]);
+  }, [scheduleLeave, clearOpenTimer]);
 
   const onTriggerEnter = useCallback(
     (data: T): void => {
@@ -109,17 +94,12 @@ export function useHoverPinMenu<T>(
         setEntry({ hold: 'hover', data });
         return;
       }
-      clearOpenTimer();
-      pendingRef.current = data;
-      openTimerRef.current = window.setTimeout(() => {
-        openTimerRef.current = null;
-        const next = pendingRef.current;
-        pendingRef.current = null;
-        if (!next || entryRef.current?.hold === 'fixed') return;
-        setEntry({ hold: 'hover', data: next });
+      scheduleOpen(() => {
+        if (entryRef.current?.hold === 'fixed') return;
+        setEntry({ hold: 'hover', data });
       }, HOVER_PIN_OPEN_MS);
     },
-    [clearLeaveTimer, clearOpenTimer]
+    [clearLeaveTimer, clearOpenTimer, scheduleOpen]
   );
 
   const onTriggerLeave = useCallback((): void => {
@@ -144,8 +124,6 @@ export function useHoverPinMenu<T>(
     },
     [clearTimers]
   );
-
-  useEffect(() => () => clearTimers(), [clearTimers]);
 
   return {
     entry,

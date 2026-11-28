@@ -49,6 +49,13 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe('product-based Agent settings', () => {
+  it('reports a runtime list failure instead of silently showing an empty inventory', async () => {
+    currentApiMock().override('runtimes.list', async () => { throw new Error('runtime list unavailable'); });
+    currentApiMock().override('workerRouting.read', async () => ({ layer: 'global', origin: 'global', version: '1', config: { revision: 1, tiers: [] }, members: [] }));
+    wrapper();
+    expect((await findAppTip()).textContent).toContain('runtime list unavailable');
+  });
+
   it('uses the toolbar Refresh for the full catalog batch and displays scoped progress and failures', async () => {
     const api = currentApiMock();
     let finish!: (value: unknown) => void;

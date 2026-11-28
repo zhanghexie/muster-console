@@ -1,7 +1,9 @@
 import { ErrorTip } from '../components/ErrorTip';
 import { isTurnFileCollision, TURN_DIFF_OMITTED, turnChangesStatusText } from '../../../shared/turnChanges';
 import { turnChangeDisplayText, turnChangeFileStatus, turnChangeKindLabel } from '../turnChangeDisplay';
-import { memo, useEffect, useState } from 'react';
+import { memo, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useIpcEvent } from '../hooks/useIpcEvent';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { RightContent } from '../../../shared/rightWorkspace';
@@ -15,29 +17,26 @@ import { TurnRevertControl } from '../chatSurface/TurnRevertControl';
 type ReviewContent = Extract<RightContent, { kind: 'review' }>;
 export const TurnReviewPanel = memo(function TurnReviewPanel({ content, active, onSelect }: { content: ReviewContent; active: boolean; onSelect?: (content: ReviewContent) => void }) {
   const { t } = useTranslation(), bridge = useRightWorkspace();
-  const [entries, setEntries] = useState<TurnReviewEntry[]>([]);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
   const [refresh, setRefresh] = useState(0);
-  // Hidden tabs retain selection/scroll but stop requesting data. Each effect owns its responses.
-  useEffect(() => {
-    if (!active) return;
-    let live = true, sequence = 0;
-    const load = async () => {
-      const request = ++sequence;
-      try {
-        const result = await window.api.turnChanges.list(content.owner);
-        if (!live || request !== sequence) return;
-        setEntries(result.ok ? result.entries : []); setError(result.ok ? '' : result.error ?? t('本轮改动快照不可用')); setLoading(false);
-      } catch (error) { if (live && request === sequence) { setEntries([]); setError(String(error)); setLoading(false); } }
-    };
-    setLoading(true); void load();
-    const off = content.owner.kind === 'gui'
-      ? window.api.on('agentSession:event', p => { if (p.sessionId === content.owner.id && p.kind === 'sync') void load(); })
-      : window.api.on('agent:message', p => { if (p.workspaceId === content.owner.id && p.turnChanges) void load(); });
-    const offHistory = window.api.on('agent:history', p => { if (content.owner.kind === 'dispatch' && !Array.isArray(p) && p.workspaceId === content.owner.id) void load(); });
-    return () => { live = false; off(); offHistory(); };
-  }, [active, content.owner.kind, content.owner.id, refresh, t]);
+  const query = useAsyncQuery(active ? [content.owner.kind, content.owner.id, refresh, t] : null, async () => {
+    const result = await window.api.turnChanges.list(content.owner);
+    if (!result.ok) throw result.error ?? t('本轮改动快照不可用');
+    return result.entries;
+  });
+  useIpcEvent(active && content.owner.kind === 'gui' ? 'agentSession:event' : null, event => {
+    if (event.sessionId === content.owner.id && event.kind === 'sync') setRefresh(n => n + 1);
+  });
+  useIpcEvent(active && content.owner.kind === 'dispatch' ? 'agent:message' : null, event => {
+    if (event.workspaceId === content.owner.id && event.turnChanges) setRefresh(n => n + 1);
+  });
+  useIpcEvent(active && content.owner.kind === 'dispatch' ? 'agent:history' : null, event => {
+    if (!Array.isArray(event) && event.workspaceId === content.owner.id) setRefresh(n => n + 1);
+  });
+  const [local, setLocal] = useState<{ source: TurnReviewEntry[] | undefined; entries: TurnReviewEntry[] }>({ source: query.data, entries: query.data ?? [] });
+  if (local.source !== query.data) setLocal({ source: query.data, entries: query.data ?? [] });
+  const entries = query.error && !query.loading ? [] : local.source === query.data ? local.entries : query.data ?? [];
+  const error = query.error == null ? '' : String(query.error);
+  const loading = query.loading;
   const entry = content.messageId ? entries.find(e => e.target.messageId === content.messageId) : entries[0];
   const file = entry?.summary.files.find(f => f.path === content.filePath) ?? entry?.summary.files[0];
   const select = (messageId: string, filePath?: string) => {
@@ -53,7 +52,7 @@ export const TurnReviewPanel = memo(function TurnReviewPanel({ content, active, 
     </>, bridge.toolbar) : null}
     <div className="turn-review-header">
       <CustomSelect ariaLabel={t('选择审阅轮次')} value={entry?.target.messageId ?? ''} options={entries.map((e, index) => ({ value: e.target.messageId, label: `${t('轮次')} ${entries.length - index} · ${e.label || new Date(e.createdAt).toLocaleTimeString()}` }))} onChange={id => select(id)} disabled={!entries.length}/>
-      {entry ? <TurnRevertControl key={entry.summary.id} summary={entry.summary} target={entry.target} onSummary={summary => setEntries(prev => prev.map(e => e.target.messageId === entry.target.messageId ? { ...e, summary } : e))}/> : null}
+      {entry ? <TurnRevertControl key={entry.summary.id} summary={entry.summary} target={entry.target} onSummary={summary => setLocal(prev => ({ ...prev, entries: prev.entries.map(e => e.target.messageId === entry.target.messageId ? { ...e, summary } : e) }))}/> : null}
     </div>
     <div className="turn-review-note">{t('仅包含已捕获的工具改动，其他变化可能未记录。')}</div>
     {error ? <ErrorTip message={turnChangeDisplayText(error, t)} /> : null}

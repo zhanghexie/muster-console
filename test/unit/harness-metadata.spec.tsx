@@ -15,13 +15,18 @@ const openCard = () => fireEvent.click(screen.getByText('本次发送 · 注入 
 
 describe('bounded harness metadata', () => {
   it('loads only on expansion, retries failures and releases full text on collapse', async () => {
-    const load=vi.fn().mockResolvedValueOnce({ok:false,error:'读取失败'}).mockResolvedValue({ok:true,snapshot:full});
+    const reopened = deferred<GuiInjectionDetailsResult>();
+    const load=vi.fn().mockResolvedValueOnce({ok:false,error:'读取失败'}).mockResolvedValueOnce({ok:true,snapshot:full})
+      .mockReturnValueOnce(reopened.promise);
     render(<HarnessInjectCard snapshot={summary('policy')} loadDetails={load}/>);
     expect(load).not.toHaveBeenCalled();openCard();
     await screen.findByRole('alert');fireEvent.click(screen.getByText('重试'));
     await screen.findByText('private full text');expect(load).toHaveBeenCalledTimes(2);
     openCard();expect(screen.queryByText('private full text')).toBeNull();
     openCard();await waitFor(()=>expect(load).toHaveBeenCalledTimes(3));
+    expect(screen.queryByText('private full text')).toBeNull();
+    await act(async () => reopened.resolve({ok:true,snapshot:full}));
+    await screen.findByText('private full text');
   });
   it('keeps loaded details across equivalent summary objects and invalidates a changed key', async () => {
     const load=vi.fn().mockResolvedValue({ok:true,snapshot:full});

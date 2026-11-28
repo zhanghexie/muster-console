@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceInfo } from '../../../../shared/types';
 import {
@@ -25,23 +27,23 @@ export function WorkspaceAccentSettings(): React.JSX.Element {
   const saving = useRef(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    let alive = true;
-    void window.api.config.get().then(cfg => {
-      if (!alive) return;
-      const workspaces = cfg.workspaces ?? [];
-      setView({ workspaces, activeWorkspaceId: cfg.activeWorkspaceId, defaults: normalizeWorkspaceAccentDefault(cfg.workspaceAccentDefault) });
-      const ws = workspaces.find(w => w.id === cfg.activeWorkspaceId);
-      if (ws && hasWorkspaceAccentOverride(ws)) setScope('workspace');
-    }).catch(e => { if (alive) setError(String(e)); });
-    const off = window.api.on('workspaces:changed', p => {
-      setView(v => v ? {
-        workspaces: p.workspaces, activeWorkspaceId: p.activeWorkspaceId,
-        defaults: p.workspaceAccentDefault ? normalizeWorkspaceAccentDefault(p.workspaceAccentDefault) : v.defaults
-      } : v);
-    });
-    return () => { alive = false; off(); };
-  }, []);
+  const initial = useAsyncQuery([], () => window.api.config.get());
+  const [seenInitial, setSeenInitial] = useState(false);
+  if (initial.data && !seenInitial) {
+    setSeenInitial(true);
+    const cfg = initial.data;
+    const workspaces = cfg.workspaces ?? [];
+    setView({ workspaces, activeWorkspaceId: cfg.activeWorkspaceId, defaults: normalizeWorkspaceAccentDefault(cfg.workspaceAccentDefault) });
+    const ws = workspaces.find(w => w.id === cfg.activeWorkspaceId);
+    if (ws && hasWorkspaceAccentOverride(ws)) setScope('workspace');
+  }
+  useIpcEvent('workspaces:changed', p => {
+    setView(v => v ? {
+      workspaces: p.workspaces, activeWorkspaceId: p.activeWorkspaceId,
+      defaults: p.workspaceAccentDefault ? normalizeWorkspaceAccentDefault(p.workspaceAccentDefault) : v.defaults
+    } : v);
+  });
+  const initialError = initial.error ? String(initial.error) : '';
 
   const ws = view?.workspaces.find(w => w.id === view.activeWorkspaceId);
   const targetScope = ws ? scope : 'global';
@@ -114,7 +116,7 @@ export function WorkspaceAccentSettings(): React.JSX.Element {
           </div>
         </SettingRow>
       </SettingsRows> : <p className="empty-hint">{t('加载主题色…')}</p>}
-      {error && <p className="form-error" role="alert">{error}</p>}
+      {(error || initialError) && <p className="form-error" role="alert">{error || initialError}</p>}
     </SettingsSection>
   );
 }

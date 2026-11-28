@@ -1,11 +1,13 @@
+import { useDomEvent } from '../../hooks/useDomEvent';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { randomUuid } from '../../../../shared/randomUuid';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatSystemShortcut, normalizeSystemShortcuts, systemShortcutKeys, type SystemShortcut } from '../../../../shared/systemShortcuts';
 import { IconPencil } from '../icons';
 import { FieldRow, SettingsSection } from './shared';
 import { eventToChord, serializeChord } from '../../../../shared/keybindings';
-import { useKeybindingsOptional } from '../../keybindings/KeybindingHost';
+import { useShortcutRecording } from '../../keybindings/KeybindingHost';
 
 export function SystemShortcutsSettings({ active = true, onStartRecording }: { active?: boolean; onStartRecording?: () => void }): React.JSX.Element {
   const { t } = useTranslation();
@@ -15,43 +17,35 @@ export function SystemShortcutsSettings({ active = true, onStartRecording }: { a
   const [chord, setChord] = useState('');
   const [recording, setRecording] = useState(false);
   const chordButton = useRef<HTMLButtonElement>(null);
-  const setRecordingHost = useKeybindingsOptional()?.setRecording;
+  useShortcutRecording(recording && active);
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState('');
   const edit = (item: SystemShortcut, record = false): void => { setEditing(item.id); setName(item.name); setChord(item.chord); if (record) onStartRecording?.(); setRecording(record); };
-  useEffect(() => {
-    if (!recording || !active) return;
-    setRecordingHost?.(true);
-    chordButton.current?.focus();
+  useLayoutEffect(() => { if (recording && active) chordButton.current?.focus(); }, [recording, active]);
+  useDomEvent(recording && active ? window : null, 'keydown', (event: KeyboardEvent) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault(); event.stopImmediatePropagation();
     const finish = (): void => { setRecording(false); chordButton.current?.focus(); };
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.isComposing || event.keyCode === 229) return;
-      event.preventDefault(); event.stopImmediatePropagation();
-      if (event.key === 'Escape') { finish(); return; }
-      const value = eventToChord(event);
-      if (!value) return;
-      const serialized = serializeChord(value);
-      if (!systemShortcutKeys(serialized)) {
-        setError(t('请输入名称和有效组合键，例如 Ctrl+Alt+A、Win+Shift+S、F9 或 PrintScreen'));
-        return;
-      }
-      setChord(serialized); setError(''); finish();
-    };
-    const cancel = (): void => setRecording(false);
-    window.addEventListener('keydown', onKey, true);
-    window.addEventListener('blur', cancel);
-    return () => { setRecordingHost?.(false); window.removeEventListener('keydown', onKey, true); window.removeEventListener('blur', cancel); };
-  }, [recording, active, setRecordingHost, t]);
-  useEffect(() => { if (!active) setRecording(false); }, [active]);
-  useEffect(() => {
-    let alive = true;
-    void window.api.config.get().then(config => {
-      if (alive) { setItems(normalizeSystemShortcuts(config.systemShortcuts)); setLoaded(true); }
-    }).catch(e => { if (alive) setError(String(e)); });
-    return () => { alive = false; };
-  }, []);
+    if (event.key === 'Escape') { finish(); return; }
+    const value = eventToChord(event);
+    if (!value) return;
+    const serialized = serializeChord(value);
+    if (!systemShortcutKeys(serialized)) {
+      setError(t('请输入名称和有效组合键，例如 Ctrl+Alt+A、Win+Shift+S、F9 或 PrintScreen'));
+      return;
+    }
+    setChord(serialized); setError(''); finish();
+  }, true);
+  useDomEvent(recording && active ? window : null, 'blur', () => setRecording(false));
+  if (!active && recording) setRecording(false);
+  const initial = useAsyncQuery([], () => window.api.config.get());
+  if (!loaded && initial.data) {
+    setItems(normalizeSystemShortcuts(initial.data.systemShortcuts));
+    setLoaded(true);
+  }
+  const initialError = initial.error ? String(initial.error) : '';
   const persist = async (next: SystemShortcut[]): Promise<void> => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError('');
@@ -89,6 +83,6 @@ export function SystemShortcutsSettings({ active = true, onStartRecording }: { a
     <p className="hint-muted">{t('点击按键后直接按下组合键，Esc 取消。系统保留的组合键可能被系统接管。请先在目标工具中启用相同的全局快捷键；最多 20 项。')}</p>
     {/mac/i.test(navigator.platform) && <p className="hint-muted">{t('macOS 需允许工作台的辅助功能和自动化权限。')}</p>}
     {/linux/i.test(navigator.platform) && <p className="hint-muted">{t('Linux：X11 需 xdotool；Wayland 需 ydotool 1.x、运行中的 ydotoold 及设备/socket 权限。')}</p>}
-    {error && <p role="alert">{error}</p>}
+    {(error || initialError) && <p role="alert">{error || initialError}</p>}
   </SettingsSection>;
 }

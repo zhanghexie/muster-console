@@ -1,5 +1,6 @@
+import { useRequestOwner } from '../../hooks/useRequestOwner';
 import { ErrorTip } from '../ErrorTip';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AppConfig } from '../../../../shared/types';
 import { getLocaleSetting, type AppLocale } from '../../../../shared/i18n';
@@ -11,6 +12,8 @@ import {
   type ScrollFeel
 } from '../../interactionPreferences';
 import { CustomSelect } from '../CustomSelect';
+import { DesktopSetupCard } from '../DesktopSetupCard';
+import { isWebGateway } from '../../webGatewayEnvironment';
 import { FontSettings } from './FontSettings';
 import { refreshWaitingTips, useWaitingTips } from '../../waitingTips';
 import { SettingsContent } from './SettingsContent';
@@ -32,20 +35,21 @@ export function GeneralPane({
   const { t } = useTranslation();
   const waitingTips = useWaitingTips();
   const [tipsOpen, setTipsOpen] = useState(false);
+  const [desktopSetupOpen, setDesktopSetupOpen] = useState(false);
+  const desktopSetupId = React.useId();
   const tipsTrigger = useRef<HTMLButtonElement>(null);
   const [picking, setPicking] = useState(false);
   const [pickerError, setPickerError] = useState('');
-  const pickerRequest = useRef(0);
-  useEffect(() => () => { ++pickerRequest.current; }, []);
+  const pickerRequest = useRequestOwner(null);
   const chooseStorage = async (): Promise<void> => {
-    const request = ++pickerRequest.current; setPicking(true); setPickerError('');
+    const request = pickerRequest.begin(); setPicking(true); setPickerError('');
     try {
       const result = await window.api.workspaces.pickDir();
-      if (request !== pickerRequest.current) return;
+      if (!pickerRequest.isCurrent(request)) return;
       if (result.ok && result.path) set({ worktreeStorageRoot: result.path });
       else if (!result.ok && result.message && result.message !== 'cancelled') setPickerError(result.message);
-    } catch (cause) { if (request === pickerRequest.current) setPickerError((cause as Error).message || String(cause)); }
-    finally { if (request === pickerRequest.current) setPicking(false); }
+    } catch (cause) { if (pickerRequest.isCurrent(request)) setPickerError((cause as Error).message || String(cause)); }
+    finally { if (pickerRequest.isCurrent(request)) setPicking(false); }
   };
   /** 语言设置档位（本地状态驱动下拉显示；changeLocale 内部立即生效并落盘） */
   const [locale, setLocale] = useState<AppLocale>(getLocaleSetting());
@@ -172,6 +176,18 @@ export function GeneralPane({
 
         </SettingsRows>
       </SettingsSection>
+      {!isWebGateway() && <SettingsSection title={t('电脑操作')} item="desktop-setup">
+        <button
+          type="button"
+          className="btn"
+          aria-expanded={desktopSetupOpen}
+          aria-controls={desktopSetupOpen ? desktopSetupId : undefined}
+          onClick={() => setDesktopSetupOpen(open => !open)}
+        >
+          {desktopSetupOpen ? t('收起检查结果') : t('检查电脑操作状态')}
+        </button>
+        <DesktopSetupCard open={desktopSetupOpen} id={desktopSetupId} />
+      </SettingsSection>}
       <ShellSettings />
     </SettingsContent>
     <WaitingTipsDialog open={tipsOpen} trigger={tipsTrigger.current} tips={waitingTips.tips} loaded={waitingTips.loaded} error={waitingTips.error} path={waitingTips.path}

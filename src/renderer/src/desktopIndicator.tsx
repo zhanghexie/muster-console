@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useExternalEvent } from './hooks/useExternalEvent';
+import { useLayoutEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { DesktopIndicatorSnapshot } from '../../shared/desktopIndicator';
 import { builtinTheme } from '../../shared/theme';
@@ -17,18 +18,20 @@ declare global {
   }
 }
 
+function subscribeIndicator(accept: (snapshot: DesktopIndicatorSnapshot) => void): () => void {
+  let connected = true;
+  const off = window.desktopIndicator.onChanged(next => { if (connected) accept(next); });
+  void window.desktopIndicator.connect().then(next => {
+    if (connected) accept(next);
+  }).catch(error => { if (connected) console.error('[desktop-indicator] connect failed', error); });
+  return () => { connected = false; off(); };
+}
+
 function IndicatorApp() {
   const [snapshot, setSnapshot] = useState<DesktopIndicatorSnapshot | null>(null);
-  useEffect(() => {
-    let live = true;
-    const accept = (next: DesktopIndicatorSnapshot) => {
-      if (live) setSnapshot(current => !current || next.revision > current.revision ? next : current);
-    };
-    const off = window.desktopIndicator.onChanged(accept);
-    void window.desktopIndicator.connect().then(accept).catch(error => console.error('[desktop-indicator] connect failed', error));
-    return () => { live = false; off(); };
-  }, []);
-  useEffect(() => {
+  useExternalEvent(subscribeIndicator, next => setSnapshot(current => !current || next.revision > current.revision ? next : current));
+  // Deliver the native ready acknowledgement after applying the root palette.
+  useLayoutEffect(() => {
     if (!snapshot) return;
     const theme = snapshot.theme ?? builtinTheme('dark')!;
     const root = document.documentElement;

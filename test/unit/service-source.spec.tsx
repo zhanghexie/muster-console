@@ -273,3 +273,42 @@ describe('scheduled service source selection', () => {
 
 
 });
+
+it('任务列表切区再切回后，旧工作区请求不会覆盖新的列表', async () => {
+  const api = seed();
+  api.override('config.get', async () => ({ workspaces: [ws, other], activeWorkspaceId: 'multi', locale: 'zh-CN' }));
+  const old = deferred<{ services: PromptTask[] }>();
+  let first = true;
+  api.override('services.list', (id: string) => {
+    if (id === 'multi' && first) { first = false; return old.promise; }
+    return Promise.resolve({ services: id === 'multi' ? [{ ...base, name: '新列表任务' }] : [] });
+  });
+  render(<StoreProvider><PromptTaskPanel /></StoreProvider>);
+  await waitFor(() => expect(first).toBe(false));
+  act(() => api.emit('workspaces:changed', { workspaces: [ws, other], activeWorkspaceId: 'other' }));
+  await waitFor(() => expect(api.mockOf('services.list')).toHaveBeenCalledWith('other'));
+  act(() => api.emit('workspaces:changed', { workspaces: [ws, other], activeWorkspaceId: 'multi' }));
+  await screen.findByText('新列表任务');
+  await act(async () => old.resolve({ services: [{ ...base, name: '旧列表任务' }] }));
+  expect(screen.queryByText('旧列表任务')).toBeNull();
+  expect(screen.getByText('新列表任务')).toBeTruthy();
+});
+
+it('新任务定义读取完成后只消费一次自动编辑请求', async () => {
+  const api = seed();
+  const pending = deferred<PromptTask>();
+  let first = true;
+  api.override('services.get', () => {
+    if (first) { first = false; return pending.promise; }
+    return Promise.resolve(structuredClone(base));
+  });
+  const consumed = vi.fn();
+  render(<StoreProvider><ServiceView serviceId="service" autoEdit onAutoEditConsumed={consumed} /></StoreProvider>);
+  await waitFor(() => expect(first).toBe(false));
+  expect(consumed).not.toHaveBeenCalled();
+  await act(async () => pending.resolve(structuredClone(base)));
+  await screen.findByRole('button', { name: '保存（保持停用）' });
+  expect(consumed).toHaveBeenCalledTimes(1);
+  // Initial read plus the pre-edit and post-disable verification reads.
+  expect(api.mockOf('services.get')).toHaveBeenCalledTimes(3);
+});

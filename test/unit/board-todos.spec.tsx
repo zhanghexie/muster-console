@@ -73,3 +73,15 @@ it('读取失败显示原因，不清空持久位置；变更事件刷新同一�
   await waitFor(() => expect(view.container.querySelector('[data-zone="todo"] [data-todo-id="todo:a"]')).toBeTruthy());
   expect(view.container.textContent).not.toContain('读取代办失败：corrupt file');
 });
+
+it('代办变更后旧查询迟到不会覆盖新列表', async () => {
+  let finishOld!: (items: BoardTodo[]) => void;
+  const list = currentApiMock().mockOf('boardTodos.list');
+  list.mockImplementationOnce(() => new Promise<BoardTodo[]>(resolve => { finishOld = resolve; }));
+  const view = render(<StoreProvider><BoardPanel /></StoreProvider>);
+  await waitFor(() => expect(finishOld).toBeTypeOf('function'));
+  act(() => currentApiMock().emit('boardTodos:changed', {}));
+  await waitFor(() => expect(view.container.querySelector('[data-todo-id="todo:b"]')).toBeTruthy());
+  await act(async () => finishOld([]));
+  expect(view.container.querySelector('[data-todo-id="todo:b"]')).toBeTruthy();
+});

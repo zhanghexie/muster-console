@@ -21,6 +21,8 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 
 真实 picker 的开关、快速反转、减少动态效果由 `test/fixtures/custom-select-native-scenario.mjs` 验证；组件接线见 `test/unit/custom-select-native.spec.tsx`。
 
+需要在退场后释放队列槽位的调用方，通过 `usePresence(open, exitMs, onExited)` 接收关闭提交后的通知。退场途中重开会取消卸载，关闭回调使用最近一次提交的函数。
+
 ## 关键文件
 
 在场状态与交互注册：`stage` 是 CSS 动画阶段，不能单独当作“当前可交互”。初始关闭和退场卸载后均为 `mounted=false, stage='enter'`。常驻弹窗的 `useOverlayDismiss` 必须同时检查 `presence.mounted && presence.stage !== 'out'`，避免不可见弹窗截走终端 Esc；关闭退场阶段立即释放 Esc，退场完成后也不得重新注册。回归见 `test/unit/overlay-presence-escape.spec.tsx`。

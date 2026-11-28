@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type JSX, type RefObject } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useId, useLayoutEffect, useRef, useState, type JSX, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { WORKSPACE_ACCENTS } from '../../../shared/workspaceAccent';
 import { FilterCheckbox, FilterColorDot } from '../components/FilterCheckbox';
@@ -10,15 +11,10 @@ import { overviewStatusName, UNMARKED_STATUS, type SchedulerOverviewStatus, type
 function useOutsidePress(open: boolean, host: RefObject<HTMLDivElement>, dismiss: () => void): void {
   const dismissRef = useRef(dismiss);
   dismissRef.current = dismiss;
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent): void => {
+  useDomEvent((!open) ? null : document, 'pointerdown', (event: PointerEvent): void => {
       if (event.button !== 0 || event.isPrimary === false) return;
       if (event.target instanceof Node && !host.current?.contains(event.target)) dismissRef.current();
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [host, open]);
+    });
 }
 
 export function SchedulerStatusPicker({ active, status, kinds, onChoose }: {

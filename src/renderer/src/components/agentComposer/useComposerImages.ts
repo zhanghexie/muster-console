@@ -1,12 +1,20 @@
+import { useComposerAttachmentSnapshot } from '../../hooks/useComposerAttachmentSnapshot';
 import { randomUuid } from '../../../../shared/randomUuid';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { ChatImageAttachment } from '../../../../shared/types';
 import { composerAttachmentDraft, isCurrentAttachmentDraft, notifyAttachmentDraft } from '../../composerAttachmentDrafts';
 import type { Translate } from './composerHelpers';
 
+export interface ControlledComposerAttachments {
+  images: ChatImageAttachment[];
+  loading: boolean;
+  setImages: Dispatch<SetStateAction<ChatImageAttachment[]>>;
+  setLoading: Dispatch<SetStateAction<boolean>>;
+}
+
 /** 图片附件（待发条 + 隐藏 file input 共用）：读文件→dataURL→base64 附件项 */
-export function useComposerImages(t: Translate, scope?: string | null, onError?: (message: string) => void, remember = false, seed?: ChatImageAttachment[]): {
+export function useComposerImages(t: Translate, scope?: string | null, onError?: (message: string) => void, remember = false, seed?: ChatImageAttachment[], controlled?: ControlledComposerAttachments): {
   loading: boolean;
   pasteNativeFiles: (requireFiles?: boolean) => void;
   images: ChatImageAttachment[];
@@ -15,11 +23,13 @@ export function useComposerImages(t: Translate, scope?: string | null, onError?:
   addImageFiles: (fileList: File[] | FileList) => void;
   removeImage: (id: string) => void;
 } {
-  const initial = useRef(seed);
-  const [images, setImagesState] = useState<ChatImageAttachment[]>(() => remember && scope ? composerAttachmentDraft(scope).images : initial.current ?? []);
-  const imagesRef = useRef(images);
-  const onErrorRef = useRef(onError);
-  onErrorRef.current = onError;
+  const snapshot = useComposerAttachmentSnapshot(scope, remember, seed, onError);
+  const { imagesRef, generation, pending, onErrorRef } = snapshot;
+  const images = controlled?.images ?? snapshot.images;
+  const loading = controlled?.loading ?? snapshot.loading;
+  const setImagesState = controlled?.setImages ?? snapshot.setImagesState;
+  const setLoading = controlled?.setLoading ?? snapshot.setLoading;
+  imagesRef.current = images;
   const setImages = useCallback<Dispatch<SetStateAction<ChatImageAttachment[]>>>((update) => {
     const draft = remember && scope ? composerAttachmentDraft(scope) : undefined;
     const next = typeof update === 'function' ? update(draft?.images ?? imagesRef.current) : update;
@@ -27,23 +37,7 @@ export function useComposerImages(t: Translate, scope?: string | null, onError?:
     imagesRef.current = next;
     setImagesState(next);
     if (draft) { draft.images = next; notifyAttachmentDraft(draft); }
-  }, [remember, scope, t]);
-  const [loading, setLoading] = useState(false);
-  const generation = useRef(0);
-  const pending = useRef(0);
-  useEffect(() => {
-    generation.current++; pending.current = 0;
-    const draft = remember && scope ? composerAttachmentDraft(scope) : undefined;
-    const sync = (): void => {
-      const next = draft?.images ?? initial.current ?? [];
-      imagesRef.current = next; setImagesState(next); setLoading((draft?.pending ?? 0) > 0);
-      if (draft?.error) { const error = draft.error; draft.error = undefined; onErrorRef.current?.(error); }
-    };
-    draft?.listeners.add(sync);
-    sync();
-    return () => { generation.current++; draft?.listeners.delete(sync); };
-  }, [scope, remember]);
-
+  }, [remember, scope, t, setImagesState]);
   const addImageFiles = useCallback(
     (fileList: File[] | FileList) => {
       const filesArr = Array.from(fileList);
@@ -108,7 +102,7 @@ export function useComposerImages(t: Translate, scope?: string | null, onError?:
         catch { setPending(-1); report(`${file.name}: ${t('文件读取失败')}`); }
       }
     },
-    [t, setImages, remember, scope]
+    [t, setImages, remember, scope, setLoading]
   );
 
   const removeImage = useCallback((id: string) => {
@@ -138,7 +132,7 @@ export function useComposerImages(t: Translate, scope?: string | null, onError?:
         if (draft) { draft.pending--; notifyAttachmentDraft(draft); }
         else { pending.current--; setLoading(pending.current > 0); }
       });
-  }, [remember, scope, setImages, t]);
+  }, [remember, scope, setImages, setLoading, t]);
 
   return { images, getImages: () => imagesRef.current, setImages, addImageFiles, removeImage, loading, pasteNativeFiles };
 }

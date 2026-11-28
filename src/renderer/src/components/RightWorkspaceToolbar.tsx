@@ -1,4 +1,7 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useScopedState } from '../hooks/useScopedState';
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
+import React, { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useChordLabel } from '../keybindings/KeybindingHost';
 import { dataTransferHasPaths, pathsFromDataTransfer } from '../../../shared/fileDropPaths';
@@ -45,27 +48,24 @@ export function RightWorkspaceToolbar({ tabs, current, panel, collapsed, backDep
   const dragging = useRef<string | null>(null);
   const [menu, setMenu] = useState<ContextMenuPoint & { id?: string } | null>(null);
   const host = useRef<HTMLDivElement>(null);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
   const isFullscreen = fullscreenId != null;
-  useLayoutEffect(() => { setHovered(false); setFocused(false); }, [isFullscreen]);
-  useEffect(() => {
-    if (!fullscreenId || !hovered && !focused) return;
-    const clear = () => { setHovered(false); setFocused(false); };
-    const pointer = (event: PointerEvent) => { setFocused(false); if (!host.current?.contains(event.target as Node)) setHovered(false); };
-    window.addEventListener('pointermove', pointer, true); window.addEventListener('pointerdown', pointer, true); window.addEventListener('blur', clear);
-    return () => { window.removeEventListener('pointermove', pointer, true); window.removeEventListener('pointerdown', pointer, true); window.removeEventListener('blur', clear); };
-  }, [fullscreenId, hovered, focused]);
+  const [hovered, setHovered] = useScopedState([isFullscreen], false);
+  const [focused, setFocused] = useScopedState([isFullscreen], false);
+  const fullscreenEventTarget = fullscreenId && (hovered || focused) ? window : null;
+  const unfocusToolbar = (event: PointerEvent): void => {
+    setFocused(false);
+    if (!(event.target instanceof Node) || !host.current?.contains(event.target)) setHovered(false);
+  };
+  useDomEvent(fullscreenEventTarget, 'pointermove', unfocusToolbar, true);
+  useDomEvent(fullscreenEventTarget, 'pointerdown', unfocusToolbar, true);
+  useDomEvent(fullscreenEventTarget, 'blur', () => { setHovered(false); setFocused(false); });
   const presence = usePresence(!fullscreenId || hovered || focused || menu != null);
   // 多选（Ctrl/⌘ 点选、Shift 范围；横向轴）：显式选中的关闭不受固定保护限制
   const tabIds = useMemo(() => tabs.map((tab) => tab.id), [tabs]);
   const selection = useListSelection({ orderedIds: tabIds, axis: 'horizontal' });
-  useEffect(() => {
-    if (transitioning) return;
-    const reveal = (): void => { strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); };
-    const timer = window.setTimeout(reveal, 0);
-    return () => window.clearTimeout(timer);
-  }, [current?.id, tabs.length, transitioning]);
+  useTimeoutAfter(transitioning ? null : 0, () => {
+    strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, `${current?.id ?? ''}:${tabs.length}`);
   const target = tabs.find(tab => tab.id === (menu?.id ?? current?.id));
   const multiClose = Boolean(menu?.id && selection.isSelected(menu.id) && selection.selectedIds.size > 1);
   const items: ContextMenuItem[] = [

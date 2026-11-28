@@ -1,10 +1,11 @@
+import { useScheduledTimeout } from '../../hooks/useScheduledTimeout';
 /**
  * 自由视图画布 · 一键自动布局：快照 → autoArrange（确定性纯函数）→ 写盘 →
  * `.is-arranging` transform 过渡（MOTION.moveMs 兜底摘除、画布按下提前摘）→ fit 视野 →
  * 一次性撤销 toast（mp-pop 进出场，6 秒自动消失）。
  * 从 FreeCanvas.tsx 原样拆出；只动 nodes/stickies 位置与边端口朝向，其余字段不动。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import { getFreeViewLayout, updateFreeViewLayout } from '../freeViewStore';
 import {
@@ -52,14 +53,8 @@ export function useCanvasArrange(options: CanvasArrangeOptions): {
 
   /** 重排过渡：给 .fc-node/.fc-sticky 临时挂 is-arranging（只 transition transform），到点摘除 */
   const [arranging, setArranging] = useState(false);
-  const arrangeTimerRef = useRef(0);
-  const clearArrangeTimer = useCallback((): void => {
-    if (arrangeTimerRef.current) {
-      window.clearTimeout(arrangeTimerRef.current);
-      arrangeTimerRef.current = 0;
-    }
-  }, []);
-  useEffect(() => clearArrangeTimer, [clearArrangeTimer]);
+  const arrangeTimer = useScheduledTimeout();
+  const clearArrangeTimer = arrangeTimer.cancel;
 
   /** 撤销快照（一次性）：布局前的 nodes/stickies 位置、各边端口与相机（pan/zoom——
    * 布局末尾 fit 了视野，撤销只还位置不还相机会停在 fit 态，F-03）；6 秒后或任何画布操作时清除 */
@@ -69,14 +64,8 @@ export function useCanvasArrange(options: CanvasArrangeOptions): {
     edgePorts: Record<string, { fromPort?: FreePort; toPort?: FreePort }>;
     view: { pan: FreePoint; zoom: number };
   } | null>(null);
-  const toastTimerRef = useRef(0);
-  const clearToastTimer = useCallback((): void => {
-    if (toastTimerRef.current) {
-      window.clearTimeout(toastTimerRef.current);
-      toastTimerRef.current = 0;
-    }
-  }, []);
-  useEffect(() => clearToastTimer, [clearToastTimer]);
+  const toastTimer = useScheduledTimeout();
+  const clearToastTimer = toastTimer.cancel;
   const toastPresence = usePresence(arrangeToast != null);
 
   /** 任何后续画布操作提前收掉撤销 toast（.fc-ui 上的点击在视口手势里已拦截，不受影响） */
@@ -166,10 +155,7 @@ export function useCanvasArrange(options: CanvasArrangeOptions): {
     // 过渡动画（MOTION.moveMs 兜底摘除；拖拽会在 onPointerDown 提前摘）
     clearArrangeTimer();
     setArranging(true);
-    arrangeTimerRef.current = window.setTimeout(() => {
-      arrangeTimerRef.current = 0;
-      setArranging(false);
-    }, MOTION.moveMs + 80);
+    arrangeTimer.schedule(() => setArranging(false), MOTION.moveMs + 80);
     // fit 视野：与缩放条「适配」同口径——「仅当前工作区」过滤开启时只居中当前工作区的可见内容
     // （+常驻渲染的便签），未过滤时即全部内容
     const el = vpRef.current;
@@ -195,11 +181,8 @@ export function useCanvasArrange(options: CanvasArrangeOptions): {
       edgePorts: snapEdgePorts,
       view: { pan: { ...l.pan }, zoom: l.zoom }
     });
-    toastTimerRef.current = window.setTimeout(() => {
-      toastTimerRef.current = 0;
-      setArrangeToast(null);
-    }, 6000);
-  }, [aliveIds, zones, workspaceOrder, clearArrangeTimer, clearToastTimer, items, hOf, measuredH, vpRef, worldRef]);
+    toastTimer.schedule(() => setArrangeToast(null), 6000);
+  }, [aliveIds, zones, workspaceOrder, clearArrangeTimer, clearToastTimer, arrangeTimer, toastTimer, items, hOf, measuredH, vpRef, worldRef]);
 
   return { arranging, interruptArrange, toastPresence, undoArrange, runAutoArrange };
 }

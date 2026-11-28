@@ -30,10 +30,6 @@ boundary('main/memory/runtime.mjs', 'export const getMemoryService = () => undef
 boundary('main/turnChanges/runtime.mjs', 'export const turnChanges = () => ({ begin: (_owner, id) => ({ summary: { id, state: "collecting", files: [], warnings: [] }, ready: Promise.resolve(), finish: async () => ({ id, state: "ready", files: [], warnings: [] }) }) });');
 boundary('main/turnChanges/rootDirs.mjs', 'export const reviewRootDirs = () => [];');
 boundary('main/attachments/service.mjs', 'export const clearAttachments = () => {};');
-const electronStub = path.join(compiled, 'node_modules', 'electron');
-fs.mkdirSync(electronStub, { recursive: true });
-fs.writeFileSync(path.join(electronStub, 'package.json'), JSON.stringify({ type: 'module', main: 'index.js' }));
-fs.writeFileSync(path.join(electronStub, 'index.js'), `export const app = { getPath: () => ${JSON.stringify(temp)} };`);
 
 const sendPipeline = await import(pathToFileURL(sendEntry).href);
 const execution = await import(pathToFileURL(turnEntry).href);

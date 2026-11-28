@@ -1,5 +1,8 @@
+import { useRoutingCooldownRefresh } from '../../hooks/useRoutingCooldownRefresh';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
 import { ErrorTip } from '../ErrorTip';
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LlmProviderConfig, WorkspaceInfo } from '../../../../shared/types';
 import type { WorkerRoutingConfig, WorkerRoutingLayer, WorkerRoutingMember, WorkerRoutingMemberStatus, WorkerRoutingSettings, WorkerRoutingStandardKind, WorkerRoutingTier, WorkerTargetConfig } from '../../../../shared/workerRouting';
@@ -145,14 +148,13 @@ function WorkerRoutingLayerPane({ workspace, modelProviders, active, layer, savi
   const [saved, setSaved] = useState<WorkerRoutingSettings | null>(null);
   const [draft, setDraft] = useState<WorkerRoutingConfig | null>(null);
   const [intent, setIntent] = useState<'empty-override' | 'follow' | null>(null);
-  const [followPreview, setFollowPreview] = useState<{ config: WorkerRoutingConfig } | { error: string } | null>(null);
   const [statuses, setStatuses] = useState<WorkerRoutingMemberStatus[]>([]);
   const [editor, setEditor] = useState<EditRequest | null>(null);
   const [newSpecialOpen, setNewSpecialOpen] = useState(false);
   const [newSpecial, setNewSpecial] = useState({ name: '', description: '' });
   const specialFormId = useId();
   const specialTrigger = useRef<HTMLButtonElement>(null);
-  const [busy, setBusy] = useState(false);
+  const [operationBusy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [reload, setReload] = useState(0);
@@ -179,69 +181,51 @@ function WorkerRoutingLayerPane({ workspace, modelProviders, active, layer, savi
     setStatuses(result.members);
   };
 
-  useEffect(() => {
-    if (!active || !scope) {
-      if (!writing.current) setBusy(false);
-      return;
-    }
-    let live = true;
-    const generation = ++operation.current;
-    if (!writing.current) {
-      setBusy(true); setStatuses([]);
-      void Promise.resolve().then(() => window.api.workerRouting.read({ scope, layer })).then(result => {
-        if (!live || generation !== operation.current) return;
-        const current = latest.current;
-        if (discardDraft.current || !current.editor && !current.dirty) { install(result); setError(''); }
-        else if (result.version === current.saved?.version) setStatuses(result.members);
-        else setError(t('派活配置已在其他位置更新。请重新载入后再保存。'));
-      }).catch(cause => { if (live && generation === operation.current) setError(errorMessage(cause)); })
-        .finally(() => {
-          if (live && generation === operation.current) { setBusy(false); discardDraft.current = false; }
-        });
-    }
-    const refresh = () => {
-      if (writing.current) refreshAfterWrite.current = true;
-      else setReload(value => value + 1);
-    };
-    const off = window.api.on('agentSession:modelCatalogUpdated', event => {
-      if (event.workspaceId === scope.workspaceId && event.rootId === scope.rootId && !event.error) {
-        // Readiness is per-source, even when the saved pool is workspace-wide.
-        refresh();
-      }
-    });
-    const offRouting = window.api.on('workerRouting:changed', event => {
-      if (event.kind === 'global' && (layer === 'global' || latest.current.saved?.origin !== 'workspace') ||
-          event.kind === 'workspace' && layer === 'workspace' && event.workspaceId === scope.workspaceId ||
-          event.kind === 'cooldown' && (!event.workspaceId || event.workspaceId === scope.workspaceId)) refresh();
-    });
-    const offRuntimes = window.api.on('runtimes:availabilityChanged', refresh);
-    const offSelections = window.api.on('agentSession:harnessModelSelectionsChanged', refresh);
-    return () => { live = false; operation.current++; off(); offRouting(); offRuntimes(); offSelections(); };
-  }, [active, layer, scopeKey, reload, t]);
+  const refresh = (): void => {
+    if (writing.current) refreshAfterWrite.current = true;
+    else setReload(value => value + 1);
+  };
+  useIpcEvent('agentSession:modelCatalogUpdated', active && scope ? event => {
+    if (event.workspaceId === scope.workspaceId && event.rootId === scope.rootId && !event.error) refresh();
+  } : null);
+  useIpcEvent('workerRouting:changed', active && scope ? event => {
+    if (event.kind === 'global' && (layer === 'global' || latest.current.saved?.origin !== 'workspace') ||
+        event.kind === 'workspace' && layer === 'workspace' && event.workspaceId === scope.workspaceId ||
+        event.kind === 'cooldown' && (!event.workspaceId || event.workspaceId === scope.workspaceId)) refresh();
+  } : null);
+  useIpcEvent('runtimes:availabilityChanged', active && scope ? refresh : null);
+  useIpcEvent('agentSession:harnessModelSelectionsChanged', active && scope ? refresh : null);
+  const routingQuery = useAsyncQuery(active && scope ? [scopeKey, layer, reload] : null, async () => {
+    const generation = operation.current;
+    const value = await window.api.workerRouting.read({ scope: scope!, layer });
+    if (!value || !value.config || !Array.isArray(value.members)) throw new Error(t('无法读取派活配置'));
+    return { scopeKey, generation, value };
+  });
+  const busy = operationBusy || routingQuery.loading;
+  const [seenRouting, setSeenRouting] = useState(routingQuery.data);
+  if (!routingQuery.loading && routingQuery.data && routingQuery.data !== seenRouting && routingQuery.data.scopeKey === scopeKey && !writing.current) {
+    setSeenRouting(routingQuery.data);
+    const result = routingQuery.data.value;
+    if (routingQuery.data.generation !== operation.current) { /* Superseded by a write. */ }
+    else if (discardDraft.current || !editor && !dirty) { install(result); setError(''); }
+    else if (result.version === saved?.version) setStatuses(result.members);
+    else setError(t('派活配置已在其他位置更新。请重新载入后再保存。'));
+    discardDraft.current = false;
+  }
+  const [seenRoutingError, setSeenRoutingError] = useState(routingQuery.error);
+  if (!routingQuery.loading && routingQuery.error && routingQuery.error !== seenRoutingError && !writing.current) {
+    setSeenRoutingError(routingQuery.error); setError(errorMessage(routingQuery.error)); discardDraft.current = false;
+  }
 
-  useEffect(() => {
-    if (!active || editor && workerRoutingScopeKey(editor.dialog.scope) !== scopeKey) setEditor(null);
-  }, [active, scopeKey, editor]);
-  useEffect(() => {
-    if (!active || !scope || intent !== 'follow') return;
-    let live = true;
-    setFollowPreview(null);
-    void window.api.workerRouting.read({ scope, layer: 'global' }).then(result => {
-      if (live) setFollowPreview({ config: result.config });
-    }).catch(cause => { if (live) setFollowPreview({ error: errorMessage(cause) }); });
-    const off = window.api.on('workerRouting:changed', event => {
-      if (event.kind === 'global') setReload(value => value + 1);
-    });
-    return () => { live = false; off(); };
-  }, [active, scopeKey, intent, reload]);
-  useEffect(() => {
-    if (!active || busy) return;
-    const now = Date.now();
-    const next = Math.min(...statuses.flatMap(item => item.state === 'cooldown' && item.retryAt && item.retryAt > now ? [item.retryAt] : []));
-    if (!Number.isFinite(next)) return;
-    const timer = window.setTimeout(() => setReload(value => value + 1), next - now + 1);
-    return () => window.clearTimeout(timer);
-  }, [active, busy, statuses]);
+  if (editor && (!active || workerRoutingScopeKey(editor.dialog.scope) !== scopeKey)) setEditor(null);
+  const followQuery = useAsyncQuery(active && scope && intent === 'follow' ? [scopeKey, reload] : null,
+    () => window.api.workerRouting.read({ scope: scope!, layer: 'global' }));
+  useIpcEvent('workerRouting:changed', active && scope && intent === 'follow' ? event => {
+    if (event.kind === 'global') setReload(value => value + 1);
+  } : null);
+  const followPreview = followQuery.loading ? null : followQuery.error
+    ? { error: errorMessage(followQuery.error) } : followQuery.data ? { config: followQuery.data.config } : null;
+  useRoutingCooldownRefresh(active && !busy, statuses, () => setReload(value => value + 1));
 
   const mutate = (fn: (tiers: WorkerRoutingTier[]) => WorkerRoutingTier[]) => {
     setFeedback('');
@@ -478,7 +462,7 @@ function WorkerRoutingLayerPane({ workspace, modelProviders, active, layer, savi
       {feedback ? <p role="status" className="settings-ok">{feedback}</p> : null}
       {intent === 'follow' ? <div className="worker-routing-follow-preview">
         <strong>{t('已保存的全局默认')}</strong>
-        {followPreview && 'config' in followPreview ? followPreview.config.tiers.some(tier => tier.members.some(member => member.enabled)) ?
+        {followPreview && 'config' in followPreview && followPreview.config ? followPreview.config.tiers.some(tier => tier.members.some(member => member.enabled)) ?
           <ul>{[...followPreview.config.tiers].sort((a, b) => workerRoutingTierKindRank(a.kind ?? 'special') - workerRoutingTierKindRank(b.kind ?? 'special'))
             .filter(tier => tier.members.some(member => member.enabled)).map(tier => <li key={tier.id}>
               <span>{tierTitle(tier)}</span>

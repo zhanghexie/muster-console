@@ -1,3 +1,4 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import React, {
   createContext,
   useCallback,
@@ -90,8 +91,12 @@ function shouldFire(
   return true;
 }
 
+const EMPTY_OVERRIDES: KeybindingOverrides = {};
+
 export function KeybindingProvider({ children }: { children: React.ReactNode }): React.JSX.Element {
-  const [overrides, setOverrides] = useState<KeybindingOverrides>({});
+  const [overrideEdits, setOverrides] = useState<KeybindingOverrides | null>(null);
+  const initialOverrides = useAsyncQuery([], async () => (await window.api.config.get()).keybindings ?? {});
+  const overrides = overrideEdits ?? initialOverrides.data ?? EMPTY_OVERRIDES;
   const [recording, setRecording] = useState(false);
   const [handlerEpoch, setHandlerEpoch] = useState(0);
   const handlersRef = useRef(new Map<string, Handler>());
@@ -99,12 +104,6 @@ export function KeybindingProvider({ children }: { children: React.ReactNode }):
   recordingRef.current = recording;
   const overridesRef = useRef(overrides);
   overridesRef.current = overrides;
-
-  useEffect(() => {
-    void window.api.config.get().then((c) => {
-      setOverrides(c.keybindings ?? {});
-    });
-  }, []);
 
   const persist = useCallback(async (next: KeybindingOverrides): Promise<void> => {
     const prev = overridesRef.current;
@@ -300,4 +299,14 @@ export function useChordLabel(actionId: string): string {
     ctx ? ctx.resolvedChord(actionId) : resolveBinding(actionId),
     navigator.platform
   );
+}
+
+/** Suspend application shortcuts while a settings recorder owns keyboard input. */
+export function useShortcutRecording(active: boolean): void {
+  const setRecording = useKeybindingsOptional()?.setRecording;
+  useEffect(() => {
+    if (!active || !setRecording) return;
+    setRecording(true);
+    return () => setRecording(false);
+  }, [active, setRecording]);
 }

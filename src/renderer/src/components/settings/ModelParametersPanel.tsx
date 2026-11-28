@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
+import { useScopedState } from '../../hooks/useScopedState';
 import { useTranslation } from 'react-i18next';
 import type { AgentRuntimeEntry, AppConfig } from '../../../../shared/types';
 import { runtimeSurface } from '../../../../shared/types';
@@ -15,14 +17,16 @@ const scopeKey = (p: { runtimeId: string; providerId?: string; modelId?: string 
 export function ModelParametersPanel({ cfg, set, runtimes, focused }: { cfg: AppConfig; set: (patch: Partial<AppConfig>) => void; runtimes: AgentRuntimeEntry[]; focused?: { runtimeId: string; agentId?: string; models: HarnessSettingsModel[] } }): React.JSX.Element {
   const { t } = useTranslation();
   const available = runtimes.filter(r => runtimeSurface(r) === 'chat');
-  const [runtimeId, setRuntimeId] = useState(focused?.runtimeId ?? '');
+  const [selectedRuntimeId, setRuntimeId] = useState(focused?.runtimeId ?? '');
+  const runtimeId = selectedRuntimeId || available[0]?.id || '';
+  if (!selectedRuntimeId && runtimeId) setRuntimeId(runtimeId);
   const [providerId, setProviderId] = useState('');
   const [modelId, setModelId] = useState('');
-  const [context, setContext] = useState<ModelParameterContext | null>(null);
-  const [draft, setDraft] = useState<Settings>({});
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-  const request = useRef(0);
+  const [context, setContext] = useScopedState<ModelParameterContext | null>([runtimeId, providerId, modelId], null);
+  const [draft, setDraft] = useScopedState<Settings>([runtimeId, providerId, modelId], {});
+  const [busy, setBusy] = useScopedState([runtimeId, providerId, modelId], false);
+  const [message, setMessage] = useScopedState([runtimeId, providerId, modelId], '');
+  const request = useRequestOwner(JSON.stringify([runtimeId, providerId, modelId]));
   const presetProvider = focused?.agentId ? `acp:${focused.agentId}` : undefined;
   const target = { runtimeId, ...((presetProvider || providerId.trim()) ? { providerId: presetProvider || providerId.trim() } : {}), ...(modelId.trim() ? { modelId: modelId.trim() } : {}) };
   const scopes = focused ? [
@@ -35,15 +39,12 @@ export function ModelParametersPanel({ cfg, set, runtimes, focused }: { cfg: App
     if (profile.runtimeId !== runtimeId || (presetProvider && profile.providerId !== presetProvider) || scopes.some(scope => scope.value === scopeKey(profile))) continue;
     scopes.push({ value: scopeKey(profile), label: `${profile.providerId ? profile.providerId + ' / ' : ''}${profile.modelId || t('所有模型')} · ${t('已保存范围')}`, providerId: profile.providerId ?? '', modelId: profile.modelId ?? '' });
   }
-  useEffect(() => { if (!runtimeId && available.length) setRuntimeId(available[0].id); }, [runtimeId, available]);
-  useEffect(() => { ++request.current; setContext(null); setDraft({}); setMessage(''); setBusy(false); }, [runtimeId, providerId, modelId]);
-  useEffect(() => () => { ++request.current; }, []);
   const change = (id: string, patch: Settings[string]) => setDraft(prev => ({ ...prev, [id]: { ...prev[id], ...patch } }));
   const load = async () => {
-    const id = ++request.current; setBusy(true); setMessage('');
+    const id = request.begin(); setBusy(true); setMessage('');
     try {
       const next = await window.api.agentSession.describeModelParameters({ ...target, ...(focused?.agentId ? { piModeId: focused.agentId } : {}), refresh: true });
-      if (id !== request.current) return;
+      if (!request.isCurrent(id)) return;
       setContext(next);
       const settings = structuredClone(cfg.modelParameterProfiles?.find(p => scopeKey(p) === scopeKey(target))?.parameters ?? {});
       const rank = (p: { providerId?: string; modelId?: string }) => Number(!!p.modelId) * 2 + Number(!!p.providerId);
@@ -55,21 +56,21 @@ export function ModelParametersPanel({ cfg, set, runtimes, focused }: { cfg: App
       }
       setDraft(settings);
       setMessage(next?.warning || (!next?.parameters.length ? t('该运行时或模型未声明可配置参数') : ''));
-    } catch (e) { if (id === request.current) setMessage((e as Error).message); }
-    finally { if (id === request.current) setBusy(false); }
+    } catch (e) { if (request.isCurrent(id)) setMessage((e as Error).message); }
+    finally { if (request.isCurrent(id)) setBusy(false); }
   };
   const save = async (remove = false) => {
     if (!context) return;
-    const id = ++request.current; setBusy(true); setMessage('');
+    const id = request.begin(); setBusy(true); setMessage('');
     const profiles = (cfg.modelParameterProfiles ?? []).filter(p => scopeKey(p) !== scopeKey(target));
     if (!remove) profiles.push({ ...target, parameters: draft });
     try {
       const result = await window.api.agentSession.saveParameterProfiles(profiles);
-      if (id !== request.current) return;
+      if (!request.isCurrent(id)) return;
       if (result.ok) { set({ modelParameterProfiles: result.profiles ?? profiles }); if (remove) setDraft({}); setMessage(t('参数配置已保存；运行中的会话将在下一轮生效')); }
       else setMessage(result.error || t('保存失败'));
-    } catch (e) { if (id === request.current) setMessage((e as Error).message); }
-    finally { if (id === request.current) setBusy(false); }
+    } catch (e) { if (request.isCurrent(id)) setMessage((e as Error).message); }
+    finally { if (request.isCurrent(id)) setBusy(false); }
   };
   return <SettingsSection
     title={t('模型参数')}

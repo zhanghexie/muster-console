@@ -262,6 +262,20 @@ describe('CLI 终端悬浮输入区', () => {
     localStorage.removeItem('muster.quick-phrases.v1');
   });
 
+  it('隐藏终端时清掉快捷短语的临时搜索，回来后输入仍可用', async () => {
+    const view = render(<CliSessionView session={session} visible />);
+    fireEvent.click(screen.getByRole('button', { name: '添加附件' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: /命令 \/ 技能/ }));
+    fireEvent.mouseDown(await screen.findByRole('option', { name: /\/quickInput/ }));
+    const editor = view.container.querySelector<HTMLElement>('.composer-editable')!;
+    await userEvent.type(editor, 'temporary search');
+    expect(editor.textContent).toContain('temporary search');
+    view.rerender(<CliSessionView session={session} visible={false} />);
+    view.rerender(<CliSessionView session={session} visible />);
+    expect(editor.textContent).toBe('');
+    expect(editor.getAttribute('data-placeholder')).not.toContain('输入即搜索');
+  });
+
   it('加号菜单可调用已配置的系统快捷操作，并显示执行失败', async () => {
     const mock = currentApiMock();
     mock.override('config.get', async () => ({ systemShortcuts: [{ id: 'shot', name: '截图', chord: 'ctrl+alt+a' }] }));

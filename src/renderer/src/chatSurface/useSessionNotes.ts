@@ -1,3 +1,7 @@
+import { useConnectedNode } from '../hooks/useConnectedNode';
+import { useScopedState } from '../hooks/useScopedState';
+import { loadCliNotes, useSessionNoteStorage } from './useSessionNoteStorage';
+import { useNoteTargets } from './useNoteTargets';
 /**
  * 会话批注编排（壳侧宿主逻辑）：对 AI 回复划词批注 → 待定锚点 + 录入气泡；
  * 确认后 token（批注N）进输入框草稿，发送时由 expandForSend 展开成原文+批注；
@@ -6,7 +10,7 @@
  * GUI = AgentChatView（draftKey 缺省 agent-session:<id>）；
  * 调度 = AgentFloat（必须传 caps.draftKey = workspaceId）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -16,7 +20,6 @@ import {
   replaceNoteTokens,
   nextNoteSeq,
   stripNoteToken,
-  stripOrphanNoteTokens,
   type QueuedNoteDraft,
   type NoteAnnotationCore
 } from '../../../shared/noteAnnotations';
@@ -28,10 +31,6 @@ import {
   wrapNoteAnchor
 } from '../agentChat/noteAnchors';
 import {
-  registerChatNoteHandler,
-  registerFileNoteEditor,
-  registerFileNoteTarget,
-  registerWebNoteTarget,
   type ChatNoteRequest,
   type FileNoteDelivery,
   type WebNoteDelivery
@@ -43,7 +42,7 @@ import type { TranscriptNote } from './ChatTranscript';
 import { revealNoteInView } from './noteEntries';
 
 /** 会话批注：messageId 锚 AI 回复；文件批注锚在工作区文件上 */
-interface ChatNote {
+export interface ChatNote {
   id: string;
   seq: number;
   quote: string;
@@ -56,17 +55,7 @@ interface ChatNote {
   web?: { label: string; selector: string; url: string; shot?: string };
 }
 
-const CLI_NOTE_KEY = 'muster.cli-notes.v1:';
 const CLI_TERMINAL_MESSAGE = 'cli-terminal-selection';
-
-function loadCliNotes(sessionId: string): ChatNote[] {
-  try {
-    const value: unknown = JSON.parse(localStorage.getItem(CLI_NOTE_KEY + sessionId) || '[]');
-    return Array.isArray(value) ? value.filter((n): n is ChatNote =>
-      !!n && typeof n.id === 'string' && typeof n.seq === 'number' &&
-      typeof n.quote === 'string' && typeof n.note === 'string' && typeof n.messageId === 'string') : [];
-  } catch { return []; }
-}
 
 export interface SessionNotesHost {
   notes: TranscriptNote[];
@@ -110,36 +99,23 @@ export function useSessionNotes(args: {
 }): SessionNotesHost {
   const { sessionId, viewRef, flashTip, requestOpenWorkspaceFile } = args;
   const { t } = useTranslation();
-  const [chatNotes, setChatNotes] = useState<ChatNote[]>(() => args.persistDraftNotes ? loadCliNotes(sessionId) : []);
+  const [chatNotes, setChatNotes] = useScopedState<ChatNote[]>([sessionId, !!args.persistDraftNotes], () => args.persistDraftNotes ? loadCliNotes(sessionId) : []);
   const chatNotesRef = useRef(chatNotes);
   chatNotesRef.current = chatNotes;
   /** 三入口共用：打开了哪条批注的查看/编辑气泡 */
-  const [openNoteId, setOpenNoteId] = useState<string | null>(null);
+  const [openNoteId, setOpenNoteId] = useScopedState<string | null>([sessionId], null);
   /** 录入中的批注：span=已包裹的待定锚点（转正或撤销）；卡片由转写层贴着文字渲染 */
-  const [noteDraft, setNoteDraft] = useState<{
+  const [noteDraft, setNoteDraft] = useScopedState<{
     quote: string;
     messageId: string;
     span: HTMLElement;
-  } | null>(null);
+  } | null>([sessionId], null);
   const noteDraftRef = useRef(noteDraft);
   noteDraftRef.current = noteDraft;
   const noteDraftBucket = args.draftKey ?? (sessionId ? `agent-session:${sessionId}` : '');
 
-  useEffect(() => {
-    if (!args.persistDraftNotes || !sessionId) return;
-    try {
-      if (chatNotes.length) localStorage.setItem(CLI_NOTE_KEY + sessionId, JSON.stringify(chatNotes));
-      else localStorage.removeItem(CLI_NOTE_KEY + sessionId);
-    } catch { flashTip(t('批注无法保存到本地，请检查存储空间')); }
-  }, [args.persistDraftNotes, chatNotes, flashTip, sessionId, t]);
-
-  useEffect(() => {
-    if (!args.persistDraftNotes) return;
-    for (const n of chatNotesRef.current) {
-      if (n.file) putFileNoteRecord({ noteId: n.id, seq: n.seq, quote: n.quote, note: n.note,
-        path: n.file.path, fileRef: n.file.fileRef, line: n.file.line ?? null, endLine: n.file.endLine ?? null, sessionId });
-    }
-  }, [args.persistDraftNotes, sessionId]);
+  useSessionNoteStorage(sessionId, !!args.persistDraftNotes, chatNotes, noteDraftBucket,
+    () => flashTip(t('批注无法保存到本地，请检查存储空间')));
 
   const cancelNote = useCallback((): void => {
     if (noteDraftRef.current) unwrapNoteAnchor(PENDING_NOTE_ID);
@@ -233,19 +209,7 @@ export function useSessionNotes(args: {
   );
 
   /** 待定锚点被清（消息重渲/会话清空）时自动收场 */
-  useEffect(() => {
-    if (!noteDraft) return;
-    let raf = 0;
-    const tick = (): void => {
-      if (!noteDraft.span.isConnected) {
-        cancelNote();
-        return;
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [noteDraft, cancelNote]);
+  useConnectedNode(noteDraft?.span ?? null, cancelNote);
 
   /** 输入框全文对账：token 被手动删掉（或随发送清空）→ 批注与锚点一并摘除
    *  （token 是原子胶囊，backspace 整颗删；文本对账仍按 token 是否还在全文里判定） */
@@ -313,12 +277,6 @@ export function useSessionNotes(args: {
   // 划词桥注册：handler 经 ref 转发，拿到每渲染的最新状态
   const noteRequestRef = useRef<(req: ChatNoteRequest) => void>(() => {});
   noteRequestRef.current = handleNoteRequest;
-  useEffect(() => {
-    if (!sessionId) return;
-    registerChatNoteHandler(sessionId, (req) => noteRequestRef.current(req));
-    return () => registerChatNoteHandler(sessionId, null);
-  }, [sessionId]);
-
   // 文件批注接收端：file-editor 区划词「批注」经录入框确认后投递（带批注文字与
   // 批注 id，id 供文件内标记回填）；返回分配的序号给录入框做提示；同经 ref 转发
   const fileNoteRef = useRef<(p: FileNoteDelivery) => number>(() => 0);
@@ -348,12 +306,6 @@ export function useSessionNotes(args: {
     appendDraft(noteDraftBucket, cur.trim().length ? ` ${token}` : token);
     return seq;
   };
-  useEffect(() => {
-    if (!sessionId) return;
-    registerFileNoteTarget(sessionId, (p) => fileNoteRef.current(p));
-    return () => registerFileNoteTarget(sessionId, null);
-  }, [sessionId]);
-
   // 网页批注接收端（内置浏览器元素备注）：同款 token/药丸，锚在网页元素
   const webNoteRef = useRef<(p: WebNoteDelivery) => number>(() => 0);
   webNoteRef.current = (p) => {
@@ -377,50 +329,16 @@ export function useSessionNotes(args: {
     appendDraft(noteDraftBucket, cur.trim().length ? ` ${token}` : token);
     return seq;
   };
-  useEffect(() => {
-    if (!sessionId) return;
-    registerWebNoteTarget(sessionId, (p) => webNoteRef.current(p));
-    return () => registerWebNoteTarget(sessionId, null);
-  }, [sessionId]);
-
-  // 文件批注角标的二次编辑路由：更新正文 / 删除批注（连带 token 与文件内标记）
-  useEffect(() => {
-    if (!sessionId) return;
-    registerFileNoteEditor(sessionId, {
-      update: (id, note) => {
-        if (!chatNotesRef.current.some((n) => n.id === id)) return false;
-        updateNote(id, note);
-        return true;
-      },
-      remove: (id) => {
-        if (!chatNotesRef.current.some((n) => n.id === id)) return false;
-        deleteNote(id);
-        return true;
-      }
-    });
-    return () => registerFileNoteEditor(sessionId, null);
-  }, [sessionId, updateNote, deleteNote]);
+  useNoteTargets(sessionId, {
+    chat: noteRequestRef.current,
+    file: fileNoteRef.current,
+    web: webNoteRef.current,
+    update: (id, note) => { if (!chatNotesRef.current.some(n => n.id === id)) return false; updateNote(id, note); return true; },
+    remove: id => { if (!chatNotesRef.current.some(n => n.id === id)) return false; deleteNote(id); return true; }
+  });
 
   // 已删批注：收起它的气泡（输入框 token 对账 / 🗑 都会走这里）
-  useEffect(() => {
-    if (openNoteId && !chatNotes.some((n) => n.id === openNoteId)) {
-      setOpenNoteId(null);
-    }
-  }, [chatNotes, openNoteId]);
-
-  // 切换会话：未完成的录入卡片收场，待定锚点还原；孤儿批注 token 摘除
-  // （批注是内存态，草稿桶持久化——重启后 token 指向的批注已不存在）
-  useEffect(() => {
-    if (!sessionId) return;
-    if (noteDraftRef.current) unwrapNoteAnchor(PENDING_NOTE_ID);
-    setNoteDraft(null);
-    setOpenNoteId(null);
-    const cur = getDraft(noteDraftBucket);
-    const cleaned = stripOrphanNoteTokens(cur, args.persistDraftNotes ? chatNotesRef.current.map(n => n.seq) : []);
-    if (cleaned !== cur) replaceDraft(noteDraftBucket, cleaned);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 切会话时按当时空批注表清孤儿
-  }, [sessionId]);
-  useEffect(() => () => unwrapNoteAnchor(PENDING_NOTE_ID), []);
+  if (openNoteId && !chatNotes.some(n => n.id === openNoteId)) setOpenNoteId(null);
 
   const expandForSend = useCallback(
     (text: string): string =>

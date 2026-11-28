@@ -69,7 +69,7 @@ export interface BoardCardProps {
   /** 内联重命名（与左栏同款交互） */
   renaming?: boolean;
   renameValue?: string;
-  renameInputRef?: React.RefObject<HTMLInputElement>;
+  renameInputRef?: React.Ref<HTMLInputElement>;
   onRenameChange?: (v: string) => void;
   onRenameCommit?: () => void;
   onRenameCancel?: () => void;

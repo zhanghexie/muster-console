@@ -1,3 +1,7 @@
+import { useMobileNavigation } from './useMobileNavigation';
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
+import { useVisualViewport } from './useVisualViewport';
+import { useDomEvent } from '../hooks/useDomEvent';
 /**
  * 手机端应用壳（mobile-remote-interaction-plan）：三级页面栈宿主。
  * - 栈导航：L1 工作区列表 → L2 工作区详情 → L3 对话页；pop 的页面进 closing
@@ -14,7 +18,6 @@ import React, {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -31,6 +34,7 @@ import {
 } from '../webApiShim';
 import {
   useChatStore,
+  useFileOpenRequests,
   useSessionStore,
   useUiStore,
   useWorkspaceStore
@@ -44,8 +48,6 @@ import { MobileToast, type MobileToastAction } from './MobileToast';
 import { useSessionStatusPush } from './useSessionStatusPush';
 import {
   pageKeyOf,
-  persistNav,
-  readPersistedNav,
   type MobileChatTarget,
   type MobilePage
 } from './nav';
@@ -133,16 +135,13 @@ export function MobileApp(): React.JSX.Element {
     confirms,
     dialogs,
     respondDialog,
-    openWorkspaceFile,
     clearOpenWorkspaceFile
   } = useUiStore();
   const { workspaces, activeWorkspaceId, switchWorkspace } = useWorkspaceStore();
   const { sessions } = useSessionStore();
   const { bubblesByWs } = useChatStore();
 
-  const [pages, setPages] = useState<MobilePage[]>(
-    () => readPersistedNav() ?? [{ kind: 'workspaces' }]
-  );
+  const [pages, setPages] = useMobileNavigation(workspaces, sessions);
   /** pop 出场中的页面（播完退场由 onExited 移除） */
   const [closing, setClosing] = useState<{ key: string; page: MobilePage }[]>([]);
   const [needsOpen, setNeedsOpen] = useState(false);
@@ -161,74 +160,24 @@ export function MobileApp(): React.JSX.Element {
   activeWsRef.current = activeWorkspaceId;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-  const toastTimerRef = useRef<number | null>(null);
-
   /* toast（flashTip/调度气泡/session-status 推送的手机出口；桌面走 ChromeBar 气泡） */
   const showToast = useCallback((text: string, action?: MobileToastAction): void => {
     if (!text.trim()) return;
-    setToast({ text, nonce: Date.now(), action });
-    if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2500);
+    setToast(previous => ({ text, nonce: (previous?.nonce ?? 0) + 1, action }));
   }, []);
   const tip = useCallback((text: string): void => showToast(text), [showToast]);
-  useEffect(
-    () => () => {
-      if (toastTimerRef.current != null) window.clearTimeout(toastTimerRef.current);
-    },
-    []
-  );
 
   /* 调度气泡 → toast：只报「变化且非待命」的文案（flashTip 与 ui:bubble 同一存储） */
-  const bubbleText = activeWorkspaceId ? bubblesByWs[activeWorkspaceId]?.text : undefined;
-  const prevBubbleRef = useRef<string | null>(null);
-  useEffect(() => {
-    const first = prevBubbleRef.current === null;
-    prevBubbleRef.current = bubbleText ?? null;
-    if (first || !bubbleText || bubbleText === t('待命')) return;
-    tip(bubbleText);
-  }, [bubbleText, tip, t]);
+  const bubbleText = (activeWorkspaceId && bubblesByWs[activeWorkspaceId]?.text) || null;
+  const [previousBubble, setPreviousBubble] = useState(bubbleText);
+  if (bubbleText !== previousBubble) {
+    setPreviousBubble(bubbleText);
+    if (previousBubble !== null && bubbleText && bubbleText !== t('待命')) showToast(bubbleText);
+  }
+  useTimeoutAfter(toast ? 2500 : null, () => setToast(null), toast);
 
   /* 软键盘：visualViewport 高度/偏移同步根容器（仅 iOS Safari 等不缩 window 的浏览器必要） */
-  const [vv, setVv] = useState<{ h: number; top: number } | null>(null);
-  useEffect(() => {
-    const v = window.visualViewport;
-    if (!v) return;
-    const on = (): void => setVv({ h: v.height, top: v.offsetTop });
-    v.addEventListener('resize', on);
-    v.addEventListener('scroll', on);
-    on();
-    return () => {
-      v.removeEventListener('resize', on);
-      v.removeEventListener('scroll', on);
-    };
-  }, []);
-
-  /* 栈持久化 + 数据失效截断（工作区/会话没了→退到有效前缀） */
-  useEffect(() => {
-    persistNav(pages);
-  }, [pages]);
-  useEffect(() => {
-    if (workspaces.length === 0) return; // 元数据未到位前不判定
-    setPages((prev) => {
-      if (prev.length === 1) return prev;
-      const valid: MobilePage[] = [prev[0]!];
-      const p1 = prev[1];
-      if (p1?.kind === 'workspace' && workspaces.some((w) => w.id === p1.wsId)) {
-        valid.push(p1);
-        const p2 = prev[2];
-        if (
-          p2?.kind === 'chat' &&
-          p2.wsId === p1.wsId &&
-          (p2.target.kind === 'dispatch' ||
-            sessions.some((s) => s.id === (p2.target as { sessionId: string }).sessionId))
-        ) {
-          valid.push(p2);
-        }
-      }
-      if (valid.length === prev.length) return prev;
-      return valid;
-    });
-  }, [workspaces, sessions]);
+  const vv = useVisualViewport();
 
   /* ── 导航 ── */
 
@@ -246,14 +195,10 @@ export function MobileApp(): React.JSX.Element {
   const histExtraRef = useRef(0);
   const backRef = useRef(back);
   backRef.current = back;
-  useEffect(() => {
-    const onPop = (): void => {
+  useDomEvent(window, 'popstate', (): void => {
       histExtraRef.current = Math.max(0, histExtraRef.current - 1);
       backRef.current();
-    };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, []);
+    });
   const pushHist = useCallback((n: number): void => {
     for (let i = 0; i < n; i++) {
       window.history.pushState({ maNav: true }, '');
@@ -390,13 +335,12 @@ export function MobileApp(): React.JSX.Element {
 
   /* 会话文件链接的手机端消费闸口：ChatSurfaceView 点链接 → UiStore openWorkspaceFile
    * 一次性槽（桌面由 SideToolsPanel 消费；手机树没有它，这里接住开文件抽屉） */
-  useEffect(() => {
-    if (!openWorkspaceFile) return;
+  useFileOpenRequests(request => {
     clearOpenWorkspaceFile();
-    const wsId = openWorkspaceFile.fileRef?.workspaceId ?? activeWorkspaceId;
+    const wsId = request.fileRef?.workspaceId ?? activeWorkspaceId;
     if (!wsId) return;
-    openFiles(wsId, { path: openWorkspaceFile.path, line: openWorkspaceFile.line, fileRef: openWorkspaceFile.fileRef });
-  }, [openWorkspaceFile, clearOpenWorkspaceFile, activeWorkspaceId, workspaces, openFiles]);
+    openFiles(wsId, { path: request.path, line: request.line, fileRef: request.fileRef });
+  });
 
   /* ── needs_you 列表数据 ── */
   const needsRows = useMemo(

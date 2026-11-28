@@ -6,7 +6,7 @@ const AUDITS = new Set([
   'catalog-public-surface.mjs', 'composer-material-css.mjs', 'composer-overlay.mjs',
   'css-syntax.mjs', 'design-lint.mjs', 'glass-surfaces-css.mjs', 'i18n-coverage.mjs',
   'jump-bottom-hover-css.mjs', 'main-cjs-externals.mjs', 'memory-overview-css.mjs',
-  'motion-skeleton-css.mjs', 'packaging-file-filters.mjs', 'renderer-safe-shared.mjs',
+  'motion-skeleton-css.mjs', 'packaging-file-filters.mjs', 'renderer-safe-shared.mjs', 'renderer-use-effect-boundary.mjs',
   'service-source-layout.mjs', 'sessions-slide-css.mjs', 'settings-css.mjs', 'surface-parity.mjs',
   'test-hygiene.mjs', 'impact-select.mjs', 'theme-del-keyboard-css.mjs', 'updater-notify-wiring.mjs'
 ]);

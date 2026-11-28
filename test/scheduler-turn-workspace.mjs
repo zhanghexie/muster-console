@@ -19,10 +19,8 @@ boundary('main/agent/orchestrator/turnGate.mjs', 'export const releaseTurnGate =
 boundary('main/agent/orchestrator/memoryInjection.mjs', 'export const composeReadPathTurnText = (...args) => globalThis.__schedulerFixtureRecall(...args);');
 boundary('main/turnChanges/runtime.mjs', 'export const turnChanges = () => ({ begin: (_owner, messageId) => ({ summary: {id: messageId, state: "collecting", files: [], warnings: []}, ready: Promise.resolve(), finish: async () => ({id: messageId, state: "ready", files: [], warnings: []}) }) });');
 // 桶生命周期的附件清理是外部边界；本夹具不启动 Electron 或附件 Worker。
-const electronStub = path.join(compiled, 'node_modules', 'electron');
-fs.mkdirSync(electronStub, { recursive: true });
-fs.writeFileSync(path.join(electronStub, 'package.json'), JSON.stringify({ type: 'module', main: 'index.js' }));
-fs.writeFileSync(path.join(electronStub, 'index.js'), `export const app = { getPath: () => ${JSON.stringify(temp)} };`);
+const { app } = await import(pathToFileURL(path.join(compiled, 'node_modules/electron/index.cjs')).href);
+app.getPath = () => temp;
 boundary('main/attachments/service.mjs', 'export const clearAttachments = () => {};');
 const { startTurn, retry, recallAborted } = await import(pathToFileURL(entry).href);
 const { ensureBucket } = await import(pathToFileURL(compile('main/agent/orchestrator/buckets.ts')).href);
@@ -113,20 +111,24 @@ try {
   assert.deepEqual(bucket.display.map(message => message.id), ['plan']);
   delete bucket.schedulerSession;
 
-  const completed = { id: 'done', role: 'assistant', content: '', createdAt: 1, turnChanges: { id: 'complete', state: 'ready', files: [], warnings: [] } };
-  const interrupted = { id: 'stopped', role: 'assistant', content: '', createdAt: 2, turnChanges: { id: 'pending', state: 'collecting', files: [], warnings: [] } };
+  const now = Date.now();
+  const completed = { id: 'done', role: 'assistant', content: '', createdAt: now - 1, turnChanges: { id: 'complete', state: 'ready', files: [], warnings: [] } };
+  const interrupted = { id: 'stopped', role: 'assistant', content: '', createdAt: now, turnChanges: { id: 'pending', state: 'collecting', files: [], warnings: [] } };
   const { SchedulerSessionAdapter } = await import(pathToFileURL(compile('main/runtimeKernel/schedulerSession.ts')).href);
   const seeded = new SchedulerSessionAdapter(temp, 'restored', { display: [completed, interrupted], api: [] });
-  await seeded.flush('fixture');
+  try { await seeded.flush('fixture'); } finally { seeded.close(); }
   const restored = { ...o, buckets: new Map(), modes: {}, models: {}, thinkings: {}, ctx: { ...o.ctx, store: { loadChat: () => { throw new Error('legacy read forbidden'); } } } };
   const restoredBucket = ensureBucket(restored, 'restored');
-  assert.deepEqual(restoredBucket.display[0], completed, 'settled snapshots retain their state');
-  assert.equal(restoredBucket.display[1].turnChanges.state, 'error', 'restart must settle a dispatch capture that cannot finish');
-  assert.ok(restoredBucket.display[1].turnChanges.warnings.includes('上次改动采集中断，没有可用的回退快照'));
-  assert.equal(interrupted.turnChanges.state, 'collecting', 'restore does not mutate the saved input');
-  await restoredBucket.schedulerSession.flush('fixture');
+  try {
+    assert.deepEqual(restoredBucket.display[0], completed, 'settled snapshots retain their state');
+    assert.equal(restoredBucket.display[1].turnChanges.state, 'error', 'restart must settle a dispatch capture that cannot finish');
+    assert.ok(restoredBucket.display[1].turnChanges.warnings.includes('上次改动采集中断，没有可用的回退快照'));
+    assert.equal(interrupted.turnChanges.state, 'collecting', 'restore does not mutate the saved input');
+    await restoredBucket.schedulerSession.flush('fixture');
+  } finally { restoredBucket.schedulerSession.close(); }
   const reloaded = new SchedulerSessionAdapter(temp, 'restored', { display: [], api: [] });
-  assert.equal(reloaded.snapshot().display[1].turnChanges.state, 'error', 'restart sanitation is itself durable');
+  try { assert.equal(reloaded.snapshot().display[1].turnChanges.state, 'error', 'restart sanitation is itself durable'); }
+  finally { reloaded.close(); }
   assert.ok(events.some(e => e.activityId === 'scheduler:ws' && e.workspaceId === 'ws'), '调度回合记录实际工作区的活跃会话');
   console.log('scheduler-turn-workspace: recall waits, cleanup, immutable roots, live capture identity and interrupted restore passed');
 } finally {

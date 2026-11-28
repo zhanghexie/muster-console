@@ -117,7 +117,9 @@ export function resolveLaunch({ extraArgs }) { return { command: ${JSON.stringif
       roots: [{ id: 'a', path: a }, { id: 'b', path: b }, { id: 'c', path: c }], defaultRootId: 'b', controlRootId: 'a' }), { a, b, c });
     expect(opened.ok, opened.message).toBe(true); const workspaceId = opened.activeWorkspaceId;
     const created = await win.evaluate(async workspaceId => (window as any).api.sessions.create({ workspaceId, rootId: 'b', runtime: 'fixture-cli', force: true, name: 'CLI scope' }), workspaceId);
-    sessionId = created.id;
+    const createdId: unknown = created.id;
+    if (typeof createdId !== 'string' || !createdId) throw new Error('CLI fixture session did not return an ID');
+    sessionId = createdId;
     await expect.poll(() => readRecords().length, { timeout: 20_000 }).toBeGreaterThan(0);
     const start = readRecords()[0]; expect(start.cwd).toBe(b); expect(start.dirs).toEqual([a, c]);
     for (const dir of [a, b, c]) expect(start.prompt).toContain(JSON.stringify(dir));
@@ -307,6 +309,8 @@ export function resolveLaunch({ extraArgs }) { return { command: ${JSON.stringif
     await expect.poll(() => editor.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
     await editor.fill('');
     await expect.poll(async () => Math.abs((await editor.boundingBox())!.height - resizedEmptyEditorHeight)).toBeLessThan(2);
+    // Wait for the handle to settle after the editor and its containing dialog shrink.
+    await expandedHandle.hover();
     const movedHandle = (await expandedHandle.boundingBox())!;
     await win.mouse.move(movedHandle.x + movedHandle.width / 2, movedHandle.y + movedHandle.height / 2);
     await win.mouse.down();
@@ -393,7 +397,7 @@ export function resolveLaunch({ extraArgs }) { return { command: ${JSON.stringif
     await editor.fill('首行\n第二行，完整保留');
     await cli.getByRole('button', { name: '收起输入框' }).click();
     await cli.getByRole('button', { name: '展开输入框' }).click();
-    await expect(editor).toHaveText('首行\n第二行，完整保留');
+    await expect.poll(() => editor.innerText()).toBe('首行\n第二行，完整保留');
     await editor.press('Enter');
     await expect.poll(() => readRecords().find(row => row.kind === 'composer')?.contents, { timeout: 20_000 })
       .toBe('首行\n第二行，完整保留');
@@ -458,13 +462,14 @@ export function resolveLaunch({ extraArgs }) { return { command: ${JSON.stringif
     await win.mouse.wheel(0, -800);
     await expect.poll(() => slider.evaluate(el => Number.parseFloat((el as HTMLElement).style.top))).toBeLessThan(atBottom - 2);
     await expect(scrollbar).toHaveClass(/xterm-invisible/);
-    await win.evaluate(async id => (window as any).api.sessions.setArchived(id, true), sessionId);
-    await expect.poll(async () => (await removeC()).ok, { timeout: 20_000 }).toBe(true);
+    const archived = await win.evaluate(id => window.api.sessions.setArchived(id, true, undefined, [id]), createdId);
+    expect(archived).toMatchObject({ id: sessionId, archived: true });
+    await expect.poll(removeC, { timeout: 20_000 }).toMatchObject({ ok: true });
     expect((await workspace()).roots.some((root: { id: string }) => root.id === 'c')).toBe(false);
     expect(readRecords().filter(row => row.kind === 'start')).toHaveLength(1);
   } finally {
     fs.writeFileSync(path.join(fixture, 'electron-output.log'), appOutput.join(''));
-    if (sessionId) { const win = await app.firstWindow().catch(() => undefined); await win?.evaluate(async id => (window as any).api.sessions.setArchived(id, true), sessionId).catch(() => {}); }
+    if (sessionId) { const win = await app.firstWindow().catch(() => undefined); await win?.evaluate(id => window.api.sessions.setArchived(id, true, undefined, [id]), sessionId).catch(() => {}); }
     await app.close().catch(() => {});
   }
 }

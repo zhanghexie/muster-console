@@ -1,3 +1,4 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { ErrorTip } from './ErrorTip';
@@ -8,14 +9,7 @@ import { ErrorTip } from './ErrorTip';
  */
 export function BootFailure({ error }: { error: string }): React.JSX.Element {
   const { t } = useTranslation();
-  const [logDir, setLogDir] = React.useState('');
-
-  React.useEffect(() => {
-    void window.api.app
-      .logDir()
-      .then(setLogDir)
-      .catch(() => setLogDir(''));
-  }, []);
+  const { data: logDir } = useAsyncQuery([], () => window.api.app.logDir());
 
   return (
     <div className="boot-failure">

@@ -1,37 +1,21 @@
 import fs from 'node:fs';
-import { app, shell } from 'electron';
+import path from 'node:path';
+import { app, autoUpdater as nativeUpdater, shell } from 'electron';
 import type { BrowserWindow } from 'electron';
-import { NsisUpdater } from 'electron-updater';
-import type { ProgressInfo, UpdateInfo } from 'electron-updater';
+import type { AppUpdater, ProgressInfo, UpdateDownloadedEvent, UpdateInfo } from 'electron-updater';
 import { t } from '../../shared/i18n';
 import { isConfirmed } from '../../shared/confirmDialog';
 import type { UpdaterProgress, UpdaterStatus } from '../../shared/updater';
 import type { AppContext } from '../context';
 import { setTrayUpdateItem } from '../tray';
+import { createPlatformUpdater } from './platformUpdater';
+import { selectUpdateTarget, type UpdateTarget } from './target';
 import {
   UPDATE_NOTIFY_KEY,
   downloadFailedNotifyText,
   downloadStartNotifyText,
   taskbarProgressValue
 } from './surface';
-
-/**
- * 自动更新服务（electron-updater / NSIS）。
- *
- * - 更新源配置不在代码里：构建时由 electron-builder.yml 的 publish 块烘进
- *   resources/app-update.yml，运行期 updater 自动读取（迁移托管方 = 改 yml 重出包）。
- * - 仅 Windows 安装版启用（mac 未签名无法自动更新；dev 态默认关闭）。
- *   dev 联调：项目根放 dev-app-update.yml + 环境变量 MUSTER_UPDATER_DEV=1，
- *   详见 docs/features/auto-update.md。
- * - 策略：启动延迟静默检查（失败只记日志），发现新版自动后台下载（blockmap 差量）。
- *   下载中任务栏进度条 /「关于」页可见；发现新版与完成/失败各弹一次系统 toast（同键
- *   原地更新），窗口可见时再叠「立即重启？」确认弹窗 + 托盘菜单插「重启并安装更新」。
- *   用户可无视，退出应用时 autoInstallOnAppQuit
- *   兜底静默安装。
- * - 直接实例化 NsisUpdater（官方支持的姿势）而非 autoUpdater 单例：只为了把
- *   BaseUpdater 的 protected installerPath 暴露出来——「自动安装失败后手动运行安装包」
- *   的兜底需要知道它落在了哪（packaging.md：/S 静默升级遇 HKLM 残留可能强制 UAC）。
- */
 
 const STARTUP_CHECK_DELAY_MS = 3 * 60_000;
 const DEV_CHECK_DELAY_MS = 2_000;
@@ -40,13 +24,10 @@ const PROGRESS_BROADCAST_INTERVAL_MS = 500;
 /** quitAndInstall 后多久内的 error 视为「安装触发失败」，走手动安装兜底提示 */
 const INSTALL_FAIL_WINDOW_MS = 30_000;
 
-class WorkbenchUpdater extends NsisUpdater {
-  get downloadedInstallerPath(): string | null {
-    return this.installerPath;
-  }
-}
-
-let updater: WorkbenchUpdater | null = null;
+let updater: AppUpdater | null = null;
+let target: UpdateTarget | null = null;
+let macDownload: UpdateDownloadedEvent | null = null;
+let macRestartPending = false;
 let appCtx: AppContext | null = null;
 let status: UpdaterStatus;
 let installRequestedAt = 0;
@@ -64,11 +45,13 @@ let notifyWsId = '';
 /** 托盘「重启并安装更新」当前展示的版本（null = 不展示） */
 let trayItemVersion: string | null = null;
 
-function updaterEnabled(): boolean {
-  return (
-    process.platform === 'win32' &&
-    (app.isPackaged || process.env.MUSTER_UPDATER_DEV === '1')
-  );
+function linuxPackageType(): string | undefined {
+  if (process.platform !== 'linux' || !app.isPackaged) return;
+  try {
+    return fs.readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[updater] could not read Linux package type:', error);
+  }
 }
 
 export function getUpdaterStatus(): UpdaterStatus {
@@ -126,17 +109,25 @@ function syncTrayItem(): void {
   setTrayUpdateItem(v ? { version: v, install: installNow } : null);
 }
 
-/**
- * 挂事件 + 排启动检查。在 registerIpc 链里调用一次；未启用（mac/linux/dev）
- * 时仍保持 unsupported 状态快照，渲染层照常可显示版本号。
- */
+/** 挂事件并安排启动检查。更新源由构建写入 resources/app-update.yml。 */
 export function initUpdater(ctx: AppContext): void {
   appCtx = ctx;
-  const enabled = updaterEnabled();
-  status = { state: enabled ? 'idle' : 'unsupported', currentVersion: app.getVersion() };
+  target = selectUpdateTarget({
+    platform: process.platform,
+    packaged: app.isPackaged,
+    dev: process.env.MUSTER_UPDATER_DEV === '1',
+    appImage: process.env.APPIMAGE,
+    packageType: linuxPackageType()
+  });
+  status = { state: target ? 'idle' : 'unsupported', currentVersion: app.getVersion() };
 
-  if (!enabled) return;
-  updater = new WorkbenchUpdater();
+  if (!target) return;
+  updater = createPlatformUpdater(target);
+  // Linux installation may need a writable directory or explicit elevation.
+  // Keep the app running so failed installs can be reported and retried.
+  updater.autoInstallOnAppQuit = target === 'nsis' || target === 'mac';
+  status.installOnQuit = updater.autoInstallOnAppQuit;
+  status.requiresAdminApproval = target === 'deb';
   if (!app.isPackaged) updater.forceDevUpdateConfig = true;
   // 更新链路问题必须可查：主进程日志统一带前缀；debug 级噪声丢掉
   updater.logger = {
@@ -149,6 +140,7 @@ export function initUpdater(ctx: AppContext): void {
     setStatus({ state: 'checking', errorMessage: undefined });
   });
   updater.on('update-available', (info: UpdateInfo) => {
+    macDownload = null;
     setStatus({
       state: 'downloading',
       availableVersion: info.version,
@@ -156,6 +148,7 @@ export function initUpdater(ctx: AppContext): void {
       // merge 语义必须显式清残留：失败/中断后重新检查时，陈旧 progress 会让
       // 渲染层跳过「正在准备下载」分支并闪现旧百分比（首个新进度事件才自愈）
       progress: undefined,
+      installerPath: undefined,
       errorMessage: undefined
     });
     notifyUpdateStart(info.version);
@@ -165,6 +158,7 @@ export function initUpdater(ctx: AppContext): void {
       state: 'idle',
       checkedAt: Date.now(),
       availableVersion: undefined,
+      installerPath: undefined,
       progress: undefined,
       errorMessage: undefined
     });
@@ -183,22 +177,27 @@ export function initUpdater(ctx: AppContext): void {
     // 同版本撤回重发/缓存损坏重下后，才能再次走完 下载中→已就绪 并重新播报
     announcedVersion = null;
   });
-  updater.on('update-downloaded', (info: UpdateInfo) => {
-    setStatus({
-      state: 'downloaded',
-      availableVersion: info.version,
-      releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : null,
-      progress: undefined,
-      installerPath: updater?.downloadedInstallerPath ?? undefined,
-      checkedAt: Date.now()
-    });
-    announceDownloaded(info.version);
+  updater.on('update-downloaded', (info: UpdateDownloadedEvent) => {
+    if (target === 'mac') {
+      // The ZIP is cached. Squirrel still needs to stage it and validate the signature.
+      macDownload = info;
+    } else {
+      markDownloaded(info);
+    }
   });
+  if (target === 'mac') {
+    nativeUpdater.on('update-downloaded', () => {
+      if (macDownload && status.state === 'downloading') markDownloaded(macDownload);
+      macDownload = null;
+    });
+  }
   updater.on('error', (err: Error) => {
     console.error('[updater] error:', err);
+    macDownload = null;
     // 安装触发失败（spawn/EACCES、UAC 被拒等）：版本已下载，转手动兜底而不是打回 error 态
-    if (installRequestedAt && Date.now() - installRequestedAt < INSTALL_FAIL_WINDOW_MS) {
+    if (installRequestedAt && (target === 'deb' || Date.now() - installRequestedAt < INSTALL_FAIL_WINDOW_MS)) {
       installRequestedAt = 0;
+      macRestartPending = false;
       setStatus({ state: 'downloaded', errorMessage: errorMessageOf(err) });
       announceInstallFallback(err);
       return;
@@ -222,33 +221,72 @@ export function initUpdater(ctx: AppContext): void {
   timer.unref?.();
 }
 
+function markDownloaded(info: UpdateDownloadedEvent): void {
+  setStatus({
+    state: 'downloaded',
+    availableVersion: info.version,
+    releaseNotes: typeof info.releaseNotes === 'string' ? info.releaseNotes : null,
+    progress: undefined,
+    installerPath: target === 'mac' ? undefined : info.downloadedFile,
+    checkedAt: Date.now()
+  });
+  announceDownloaded(info.version);
+}
+
 /** 手动/定时检查；进行中（checking/downloading）时忽略重复触发。返回当前快照。 */
 export async function checkNow(): Promise<UpdaterStatus> {
   if (!updater) return status;
   if (status.state === 'checking' || status.state === 'downloading') return status;
   setStatus({ state: 'checking', errorMessage: undefined });
   try {
-    await updater.checkForUpdates();
+    const result = await updater.checkForUpdates();
+    if (!result && getUpdaterStatus().state === 'checking') setStatus({ state: 'unsupported' });
   } catch {
     // error 事件已统一处理状态与日志；这里只吞掉 promise 拒绝
   }
   return status;
 }
 
-/** 静默安装 + 装完自启。未就绪时是 no-op。 */
-export function installNow(): void {
-  if (!updater || status.state !== 'downloaded') return;
+/** 返回安装请求是否已接受。具体安装失败经状态与通知回传。 */
+export function installNow(): boolean {
+  if (!updater || status.state !== 'downloaded' || macRestartPending ||
+      (installRequestedAt && Date.now() - installRequestedAt < INSTALL_FAIL_WINDOW_MS)) return false;
   // X7-F03：扩展任务在跑时 quitAndInstall 会先撞 before-quit 确认门，用户选
   // 「返回工作台」后安装静默中止——直接暂缓并提示，退出时 autoInstallOnAppQuit 兜底。
   const running = appCtx?.extensionSystem?.runningTasks() ?? [];
   if (running.length) {
-    pushUpdaterNotify(
-      t('有 {{n}} 个扩展任务运行中，更新已暂缓，将在下次退出工作台时完成安装', { n: running.length })
-    );
-    return;
+    pushUpdaterNotify(status.installOnQuit
+      ? t('有 {{n}} 个扩展任务运行中，更新已暂缓，将在下次退出工作台时完成安装', { n: running.length })
+      : t('有 {{n}} 个扩展任务运行中，结束后可在「设置 → 关于」安装更新', { n: running.length }));
+    return false;
   }
   installRequestedAt = Date.now();
+  if (target === 'mac') {
+    macRestartPending = true;
+    app.quit();
+    return true;
+  }
   updater.quitAndInstall(true, true);
+  return installRequestedAt !== 0;
+}
+
+/** Squirrel closes windows before before-quit. Invoke it only after the host has drained. */
+export function takeMacUpdateRestart(): (() => void) | undefined {
+  if (!macRestartPending || !updater) return;
+  const macUpdater = updater;
+  macRestartPending = false;
+  return () => {
+    const quitAfterError = (error: Error): void => {
+      console.error('[updater] native restart failed:', error);
+      app.quit();
+    };
+    macUpdater.once('error', quitAfterError);
+    try {
+      macUpdater.quitAndInstall();
+    } catch (error) {
+      quitAfterError(error as Error);
+    }
+  };
 }
 
 /**
@@ -260,12 +298,13 @@ export function installNow(): void {
 export function noteInstallDeferred(): void {
   if (!installRequestedAt) return;
   installRequestedAt = 0;
+  macRestartPending = false;
   pushUpdaterNotify(t('更新已暂缓，将在下次退出工作台时完成安装'));
 }
 
 /** 打开已下载安装包所在文件夹（自动安装失败后的手动兜底入口） */
 export async function revealUpdaterInstaller(): Promise<boolean> {
-  const p = status.installerPath ?? updater?.downloadedInstallerPath ?? null;
+  const p = status.installerPath;
   if (!p || !fs.existsSync(p)) return false;
   shell.showItemInFolder(p);
   return true;
@@ -313,7 +352,7 @@ function announceInstallFallback(err: Error): void {
   if (!appCtx) return;
   console.error('[updater] install failed, fallback to manual:', err);
   pushUpdaterNotify(
-    t('自动安装未能完成，可在「设置 → 关于」打开已下载的安装包手动安装'),
+    t('自动安装未能完成，可在「设置 → 关于」获取安装包并手动安装'),
     'updater:install-fallback'
   );
 }

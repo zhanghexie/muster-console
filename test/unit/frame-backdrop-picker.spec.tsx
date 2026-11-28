@@ -139,6 +139,33 @@ describe('FrameBackdrop', () => {
       vi.stubGlobal('Image', Img);
     }
   });
+
+  it('只处理当前壁纸失败，切换时释放前一次预加载', async () => {
+    const images: PendingImage[] = [];
+    class PendingImage {
+      onerror: (() => void) | null = null;
+      onload: (() => void) | null = null;
+      removeAttribute = vi.fn();
+      constructor() { images.push(this); }
+    }
+    vi.stubGlobal('Image', PendingImage);
+    const error = vi.fn();
+    const first: FrameBackdropChoice = { id: 'custom', image: '/assets/first.png' };
+    const second: FrameBackdropChoice = { id: 'custom', image: '/assets/second.png' };
+    try {
+      const view = render(<FrameBackdrop choice={first} onImageError={error} />);
+      const stale = images[0].onerror;
+      view.rerender(<FrameBackdrop choice={second} onImageError={error} />);
+      expect(images[0].removeAttribute).toHaveBeenCalledWith('src');
+      await act(async () => stale?.());
+      expect(error).not.toHaveBeenCalled();
+      await act(async () => images[1].onerror?.());
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(view.container.querySelector('.fb-corner')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('useFrameBackdropChrome', () => {

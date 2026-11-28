@@ -113,16 +113,17 @@ const onlyChanged = runScope.scope === 'changed' || runScope.scope === 'changed-
 const withUnit = runScope.scope === 'full';
 const listOnly = argv.includes('--list');
 const daily = onlyChanged && !profile;
-// Leave time for process-tree cleanup and summary output. A broad release change
-// can carry several directly edited component specs. Give that explicit regression
-// set a bounded 90-second window while keeping the ordinary daily target at 55s.
+// Directly edited specs can dominate a release comparison. CI uses the
+// existing specialist-suite budget for that selection, with the same tests.
 const budgetChanged = onlyChanged
   ? (changedListPath
     ? fs.readFileSync(changedListPath, 'utf8').split(/\r?\n/).filter(Boolean)
     : changedFiles())
   : [];
 const directUnitTestCount = budgetChanged.filter(file => /test\/unit\/.*\.spec\.tsx?$/.test(file)).length;
-const capMs = daily ? (directUnitTestCount > 6 ? 90_000 : 55_000) : suiteBudgetMs(runScope.scope);
+const broadDaily = daily && directUnitTestCount > 6;
+const ciReleaseComparison = broadDaily && process.env.GITHUB_ACTIONS === 'true';
+const capMs = !daily || ciReleaseComparison ? suiteBudgetMs(runScope.scope) : broadDaily ? 90_000 : 55_000;
 const deadline = testDeadline(capMs, process.env, suiteStarted);
 const budgetMs = Math.max(0, deadline - suiteStarted);
 const remaining = () => Math.max(0, deadline - Date.now());
@@ -197,8 +198,10 @@ if (onlyChanged) {
   // 扫描型守卫随任意 src 改动入选，闭包型守卫在其目标文件改动时入选，宽泛/删除
   // 改动全带。守卫均为秒级静态断言，闭包选取保证「日常一分钟」预算不被整档拖垮。
   const auditTier = allFiles.filter((name) => tierOf.get(name) === 'audit');
-  const auditMerged = selectAffected(repoRoot, auditTier, changed)
-    .selected.filter((name) => !picked.includes(name));
+  const affectedAudits = new Set(selectAffected(repoRoot, auditTier, changed).selected);
+  // Enforce the renderer boundary even on clean or docs-only checkouts.
+  affectedAudits.add('renderer-use-effect-boundary.mjs');
+  const auditMerged = auditTier.filter((name) => affectedAudits.has(name) && !picked.includes(name));
   picked.push(...auditMerged);
   files = picked;
   mergedSpecial = directSpecial.length + auditMerged.length;
@@ -238,25 +241,54 @@ if (filters.length > 0) {
   files = files.filter((n) => filters.some((f) => n.includes(f)));
 }
 
-/** 起 Vitest 组件单测。buffered：输出留到最后一并打印 */
-function startUnitSuite(plan) {
+/** 起一批 Vitest 组件单测。失败时保留完整输出。 */
+function startUnitBatch(plan) {
   const args =
     plan.mode === 'related'
       ? [vitestBin, 'related', ...plan.files, '--run', '--passWithNoTests']
       : plan.mode === 'files'
         ? [vitestBin, 'run', ...plan.files]
       : [vitestBin, 'run'];
-  if (remaining() === 0) return Promise.resolve({ code: 1, ms: 0, out: '时间预算已用完，组件测试未执行。', timedOut: true });
+  // Broad CI comparisons still run both phases in sequence. Each phase gets
+  // the bounded specialist allowance, while local/full runs share one deadline.
+  const unitDeadline = ciReleaseComparison ? testDeadline(capMs) : deadline;
+  const unitBudget = Math.max(0, unitDeadline - Date.now());
+  if (unitBudget === 0) return Promise.resolve({ code: 1, ms: 0, out: '时间预算已用完，组件测试未执行。', timedOut: true });
   return execute(process.execPath, args, {
       cwd: repoRoot,
       // 全量为显式请求，别让 vitest.config 的 AI 守卫再降级一次
       env: plan.mode === 'full' ? { ...process.env, TEST_FULL: '1', TEST_FULL_SUITE: '1', TEST_DEADLINE: String(deadline) } : process.env,
       onOutput: plan.mode === 'full' ? data => process.stdout.write(data) : undefined,
-      timeoutMs: remaining()
+      timeoutMs: unitBudget
   });
 }
 
+async function startUnitSuite(plan) {
+  const batchSize = 64;
+  if (!ciReleaseComparison || plan.mode !== 'files' || plan.files.length <= batchSize) return startUnitBatch(plan);
+  const started = Date.now();
+  const batches = [];
+  for (let offset = 0; offset < plan.files.length; offset += batchSize) {
+    batches.push(await startUnitBatch({ mode: 'files', files: plan.files.slice(offset, offset + batchSize) }));
+  }
+  return {
+    code: batches.some(batch => batch.code !== 0) ? 1 : 0,
+    ms: Date.now() - started,
+    timedOut: batches.some(batch => batch.timedOut),
+    out: batches.map((batch, index) => [
+      `Vitest ${index + 1}/${batches.length}: ${batch.code === 0 ? 'passed' : 'failed'} (${batch.ms}ms)`,
+      batch.code === 0 ? '' : batch.out
+    ].filter(Boolean).join('\n')).join('\n')
+  };
+}
+
 const unitLabel = (plan) => (plan.mode === 'full' ? 'test:unit' : 'test:unit(daily)');
+
+async function exitWithReport(code) {
+  // CI reads a pipe. Wait for buffered test output and the summary to reach it.
+  await new Promise(resolve => process.stdout.write('', resolve));
+  process.exit(code);
+}
 
 if (daily && deferred.length > 0) {
   console.log(`daily: 其余 ${deferred.length - mergedSpecial} 个专项测试不默认执行（test:integration / test:visual / test:audit）；本次结果只代表日常范围加并入项。`);
@@ -282,7 +314,7 @@ if (files.length === 0) {
     if (unit.code !== 0) console.log(unit.out.trimEnd());
     if (unit.timedOut) console.log('时间预算已用完，组件验证未完成。');
     console.log(`${unit.code === 0 ? 'ok  ' : 'FAIL'} ${unitLabel(unitPlan)}  ${unit.ms}ms（Vitest 组件单测）`);
-    process.exit(unit.code === 0 ? 0 : 1);
+    await exitWithReport(unit.code === 0 ? 0 : 1);
   }
   console.error(
     filters.length > 0
@@ -395,4 +427,4 @@ console.log(`\nslowest: ${slowest.map((r) => `${r.key} ${r.ms}ms`).join(', ')}`)
 // 组件单测算作一项（它自己内部有上百个 spec，这里只计成败）
 const total = results.length + (unit ? 1 : 0);
 console.log(failed ? `${failed}/${total} failed  ${wall}ms` : `${total} passed  ${wall}ms（${Date.now() - suiteStarted}ms 含选测）`);
-process.exit(failed ? 1 : 0);
+await exitWithReport(failed ? 1 : 0);

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useScopedState } from '../hooks/useScopedState';
 import { useTranslation } from 'react-i18next';
 import type { DisplayAttachment } from '../../../shared/attachmentDisplay';
 import { buildExternalFileUrl } from '../../../shared/filePreview';
@@ -10,10 +11,9 @@ export function ChatAttachmentCard({ attachment, onFileLink }: {
   attachment: DisplayAttachment; onFileLink?: (href: string) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [failed, setFailed] = React.useState(false);
   const video = mediaKindForPath(attachment.name) === 'video';
   const src = filePreviewUrl(buildExternalFileUrl(attachment.sourcePath));
-  React.useEffect(() => setFailed(false), [src]);
+  const [failed, setFailed] = useScopedState([src], false);
   const label = onFileLink ? <button type="button" className="chat-attachment-open" title={attachment.name} data-chat-link-target={buildWorkspaceFileHref(attachment.sourcePath)}
     onClick={event => { event.stopPropagation(); onFileLink(buildWorkspaceFileHref(attachment.sourcePath)); }}>
     {attachment.name}

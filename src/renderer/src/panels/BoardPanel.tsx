@@ -1,5 +1,7 @@
+import { useCanvasHandoverDraft } from '../hooks/useCanvasHandoverDraft';
+import { useDomEvent } from '../hooks/useDomEvent';
 import { ErrorTip } from '../components/ErrorTip';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { WorktreeCleanupErrorDialog, worktreeCleanupFailure, type WorktreeCleanupFailure } from '../components/WorktreeCleanupErrorDialog';
 import { useTranslation } from 'react-i18next';
 import { useSessionStore, useRuntimesStore, useUiStore, useWorkspaceStore } from '../store';
@@ -242,20 +244,12 @@ export function BoardPanel({ onClose, onOpenWorkerSettings }: BoardPanelProps): 
     todo?: BoardTodo;
     handover?: { draft: import('../../../shared/canvasHandover').CanvasHandoverDraft; fromPort: import('./freeViewGeom').FreePort };
   }>({});
-  const handoverDraftRef = useRef<string>();
-  const reportErrorRef = useRef(reportError);
-  reportErrorRef.current = reportError;
+  const { draft: handoverDraftRef, cancel: cancelHandoverDraft } = useCanvasHandoverDraft(reportError);
   const closeTask = useCallback(() => {
     taskOpenRef.current = false;
     setTaskOpen(false);
-    const draft = handoverDraftRef.current;
-    handoverDraftRef.current = undefined;
-    if (draft) void window.api.sessions.canvasHandoverCancel(draft).catch(error => reportErrorRef.current(error));
-  }, []);
-  useEffect(() => () => {
-    const draft = handoverDraftRef.current;
-    if (draft) void window.api.sessions.canvasHandoverCancel(draft).catch(error => reportErrorRef.current(error));
-  }, []);
+    cancelHandoverDraft();
+  }, [cancelHandoverDraft]);
   const [discardConfirm, setDiscardConfirm] = useState<{
     sessionId: string;
     path: string;
@@ -351,11 +345,10 @@ export function BoardPanel({ onClose, onOpenWorkerSettings }: BoardPanelProps): 
   // 左右方向键在「状态｜自由」两视图间切换。仅无修饰键的纯方向键；
   // 输入态（input/textarea/contentEditable，含终端与背后面板）忽略；
   // 焦点不在看板内（如打开看板前聚焦的文件树）也不接管，避免误伤别处的方向键导航。
-  useEffect(() => {
+  useDomEvent(window, 'keydown', (e: KeyboardEvent) => {
     const isTyping = (target: EventTarget | null): boolean =>
       target instanceof HTMLElement &&
       (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-    const onKeyDown = (e: KeyboardEvent): void => {
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       if (isTyping(e.target)) return;
@@ -368,20 +361,15 @@ export function BoardPanel({ onClose, onOpenWorkerSettings }: BoardPanelProps): 
       if (!inBoard) return;
       e.preventDefault();
       setFreeViewMode(getFreeViewLayout().view === 'free' ? 'status' : 'free');
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  });
 
   // 卡片重命名：与左栏同款内联输入（Enter 提交 / Esc 取消 / 失焦提交）
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const renamingRef = useRef(renaming);
   renamingRef.current = renaming;
-  const renameInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    if (renaming) renameInputRef.current?.select();
-  }, [renaming]);
+  const renameInputRef = useCallback((input: HTMLInputElement | null) => {
+    input?.select();
+  }, []);
 
   const commitRename = useCallback((): void => {
     const r = renamingRef.current;

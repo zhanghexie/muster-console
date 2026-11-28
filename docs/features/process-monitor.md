@@ -31,3 +31,5 @@
 - CPU profile 和堆快照只支持当前 Electron 主进程及可附加的 Chromium `WebContents`；普通 OS 外部进程仍只能显示系统指标，不能被 Electron 直接注入 V8/DevTools 采集。
 - `process/owner.ts` 的受管外部 CLI 根进程会以 External 节点加入 Electron 进程树，并携带 owner 登记时的 workspace/session/task 归属。
 
+
+CPU 自动停止在计时到期时单次发起；停止请求尚未返回时不会重复发起停止，关闭或重开面板不重置进行中的采集倒计时。

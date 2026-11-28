@@ -187,3 +187,17 @@ test('native approval forwards the exact selected ID once', async () => {
   await waitFor(() => expect(api.mockOf('agentSession.respondApproval')).toHaveBeenCalledTimes(1));
   expect(api.mockOf('agentSession.respondApproval')).toHaveBeenCalledWith({ sessionId: 'worker', approvalId: 'approval', nativeChoiceId: 'native-persisted-denial' });
 });
+
+test('ignores a launch configuration returned for an earlier source', async () => {
+  const api = currentApiMock();
+  let finish!: (value: NativeConfigSnapshot) => void;
+  api.override('agentSession.describeNativeConfig', async request => request.source.rootId === 'old'
+    ? new Promise(resolve => { finish = resolve; })
+    : { ...snapshot(2), source: 'catalog' });
+  const view = render(<NativeConfigLaunchFields target={{ runtimeId: 'acp', source: { workspaceId: 'w', rootId: 'old' } }} onChange={() => {}}/>);
+  await waitFor(() => expect(finish).toBeDefined());
+  view.rerender(<NativeConfigLaunchFields target={{ runtimeId: 'acp', source: { workspaceId: 'w', rootId: 'new' } }} onChange={() => {}}/>);
+  await screen.findByRole('button', { name: 'Native workspace mode' });
+  await act(async () => finish({ ...snapshot(1), source: 'catalog', options: [] }));
+  expect(screen.getByRole('button', { name: 'Native workspace mode' })).toBeTruthy();
+});

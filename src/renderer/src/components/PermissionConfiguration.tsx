@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { usePresence } from './motion';
 import { showTip } from '../tips';
@@ -33,25 +34,19 @@ export function PermissionConfiguration({ children, className = '', ...props }: 
 export function useSessionPermissionConfiguration(sessionId: string | undefined, configured: boolean | undefined) {
   const { t } = useTranslation();
   const [state, setState] = useState({ sessionId, enabled: configured === true, saving: false });
-  const current = useRef({ sessionId, live: true, request: 0 });
+  const owner = useRequestOwner(sessionId);
   const lock = useRef(false);
-  if (current.current.sessionId !== sessionId) {
-    current.current = { sessionId, live: true, request: current.current.request + 1 };
-    lock.current = false;
+  const [previous, setPrevious] = useState({ sessionId, configured });
+  if (previous.sessionId !== sessionId || previous.configured !== configured) {
+    setPrevious({ sessionId, configured });
+    if (previous.sessionId !== sessionId) lock.current = false;
+    setState({ sessionId, enabled: configured === true, saving: previous.sessionId === sessionId && state.saving });
   }
-  useEffect(() => {
-    setState(previous => ({ sessionId, enabled: configured === true,
-      saving: previous.sessionId === sessionId && previous.saving }));
-  }, [sessionId, configured]);
-  useEffect(() => {
-    current.current.live = true;
-    return () => { current.current.live = false; current.current.request++; };
-  }, []);
   const change = async (enabled: boolean) => {
     if (!sessionId || lock.current) return;
     lock.current = true;
-    const request = ++current.current.request;
-    const isCurrent = () => current.current.live && current.current.sessionId === sessionId && current.current.request === request;
+    const request = owner.begin();
+    const isCurrent = () => owner.isCurrent(request);
     setState(previous => ({ ...previous, saving: true }));
     try {
       const result = await window.api.sessions.setConfigurePermissions(sessionId, enabled);

@@ -17,7 +17,7 @@ assert.match(rule(base, '.ws-stage'), /z-index:\s*1/);
 assert.match(rule(left, '.sessions-float'), /z-index:\s*0/);
 assert.doesNotMatch(rule(left, '.sessions-float'), /transform|backdrop-filter/);
 assert.match(rule(base, '.main-view.sessions-hidden .ws-stage'), /background:\s*var\(--workspace-frame-color,\s*var\(--surface-frame\)\)/);
-assert.match(app, /if \(wsTransit\) setSessionsPeekOpen\(false\)/);
+assert.match(app, /\[sessionsPeekOpen,\s*setSessionsPeekOpen\]\s*=\s*useScopedState\(\[sessionsHidden,\s*wsTransit\],\s*false\)/);
 // yieldBrowserView 让位管道已随内置浏览器迁移 <webview> 容器整体删除，不再守卫。
 // base.css 有多个 :root 块，变量定义散布其中；按全文断言定义值。
 assert.match(base, /--frame-gap:\s*4px/, '框边统一为 4px');

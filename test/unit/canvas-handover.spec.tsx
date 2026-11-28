@@ -48,6 +48,17 @@ it('准备中取消后清理迟到的草稿，不打开任务窗口', async () =
   expect(requestCreate).not.toHaveBeenCalled();
 });
 
+it('卸载时取消准备，迟到草稿被清理且不会打开任务窗口', async () => {
+  const api = currentApiMock(); let resolve!: (value: typeof draft) => void;
+  api.override('sessions.canvasHandover', () => new Promise(done => { resolve = done; }));
+  api.override('sessions.canvasHandoverCancel', async () => ({ ok: true }));
+  const view = render(<Actions />); await start();
+  view.unmount();
+  await act(async () => resolve(draft));
+  await waitFor(() => expect(api.mockOf('sessions.canvasHandoverCancel')).toHaveBeenCalledWith('draft'));
+  expect(requestCreate).not.toHaveBeenCalled();
+});
+
 it('英文界面重复准备时给出提示且不重复创建草稿', async () => {
   const api = currentApiMock(); let resolve!: (value: typeof draft) => void;
   api.override('sessions.canvasHandover', () => new Promise(done => { resolve = done; }));
@@ -58,4 +69,21 @@ it('英文界面重复准备时给出提示且不重复创建草稿', async () =
     expect(api.mockOf('sessions.canvasHandover')).toHaveBeenCalledTimes(1);
     await act(async () => resolve(draft));
   } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
+});
+
+it('看板草稿关闭后卸载不会重复取消，卸载仍会取消未关闭草稿', async () => {
+  const { useCanvasHandoverDraft } = await import('../../src/renderer/src/hooks/useCanvasHandoverDraft');
+  const { renderHook } = await import('@testing-library/react');
+  const api = currentApiMock();
+  api.override('sessions.canvasHandoverCancel', async () => ({ ok: true }));
+  const first = renderHook(() => useCanvasHandoverDraft(flashTip));
+  first.result.current.draft.current = 'first';
+  act(() => first.result.current.cancel());
+  first.unmount();
+  expect(api.mockOf('sessions.canvasHandoverCancel')).toHaveBeenCalledTimes(1);
+  const second = renderHook(() => useCanvasHandoverDraft(flashTip));
+  second.result.current.draft.current = 'second';
+  second.unmount();
+  expect(api.mockOf('sessions.canvasHandoverCancel')).toHaveBeenLastCalledWith('second');
+  expect(api.mockOf('sessions.canvasHandoverCancel')).toHaveBeenCalledTimes(2);
 });

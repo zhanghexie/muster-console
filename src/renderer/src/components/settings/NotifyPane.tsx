@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AppConfig } from '../../../../shared/types';
 import { parseHhmm, type NotifyPrefs } from '../../../../shared/notifyDecision';
@@ -33,12 +34,8 @@ export function NotifyPane({
   // F-01 应用内兜底：系统 toast 是唯一通知出口，本机无通知能力（Linux 无 libnotify、
   // 组策略禁用等）时在此节顶部提示一次——needs_you 依赖左栏胶囊与看板列。
   // 探测失败按有能力处理（不误报），能力在本机不会动态变化，取值一次即可。
-  const [noSystemNotify, setNoSystemNotify] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    window.api.notify.capability().then(ok => { if (alive) setNoSystemNotify(!ok); }).catch(() => {});
-    return () => { alive = false; };
-  }, []);
+  const capability = useAsyncQuery([], () => window.api.notify.capability());
+  const noSystemNotify = capability.data === false;
   const patchPrefs = (patch: Partial<NotifyPrefs>): void => {
     set({ notify: { ...cfg.notify, ...patch } });
   };

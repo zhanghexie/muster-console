@@ -14,6 +14,7 @@
 - 自绘菜单、Tooltip 与弹窗统一使用 `surface-overlay` 及对应前景，不在各域再次混色。`aria-disabled` 与原生 disabled 都使用显式禁用文字；hover 与键盘 active 填充同时排除两种禁用态，danger 禁用项也回落到禁用前景。状态提示使用成对的共享 fg/bg/border；声明回归在 `test/color-surfaces-css.mjs`，事件与 z-index 契约不变。
 
 来自原生选择器或任务输入框浮层的工具提示使用手动 popover，确保权限说明在对应菜单上方可见。
+`TooltipHost` 通过类型化 DOM 订阅接管指针与键盘事件。接管过的 `title` 在离开对应目标范围或宿主卸载时归还，嵌套目标也使用同一套机制。
 
 设置「模型与输入」中的模型目录是「模型列表」标题动作区按钮锚定的非模态 dialog 浮层（`ProviderModelCatalogPicker.tsx`），不撑高详情正文。打开时自动聚焦「搜索模型」，单击候选添加并关闭；Esc 关闭恢复触发按钮焦点，点击外部关闭保留点击目标焦点。开合复用 `usePresence` + `mp-pop`，退场立即 inert/aria-hidden；首次设置提示卡在目录打开期间隐藏。目录请求、候选来源与失败回退见 [模型服务商](model-providers.md)。
 
@@ -69,11 +70,11 @@
 
 `CustomSelect` 保持原 props 接口，优先使用 `appearance: base-select` + `::picker(select)`；选项为原生 option/optgroup，禁用项由浏览器跳过，方向键/Home/End/文字查找、当前项滚入可见区、点外关闭与 Esc 由浏览器负责。收起态仍只显示标签/图标/徽章，展开态保留分组、说明、紧凑说明提示与禁用项。说明通过 aria-describedby 关联，不混入选项名称；徽章和装饰图标不参与命名。缺失 value 显示禁用的隐藏 placeholder，不静默选第一项；显式重选同值仍回调，支持根目录重定位后的确认路径。
 
-可选 `onOpen` 在 picker 打开时启动按需读取。Git 工具栏的 Worktree 选择器借此获取仓库登记检出，等待读取时显示禁用的状态选项。可选 `triggerLabel` 固定按钮文案，菜单仍按所选值标记当前项。原生与主题回退共享两项行为。
+可选 `onOpen` 在 picker 打开时启动按需读取。Git 工具栏的 Worktree 选择器借此获取仓库登记检出，等待读取时显示禁用的状态选项。可选 `triggerLabel` 可提供独立于选项列表的按钮文案。Worktree 选择器据此在首次展开前显示当前检出名，菜单按所选值标记当前项。原生与主题回退共享两项行为。
 
 现代 picker 在 top layer，使用浏览器 anchor 定位和翻转，路径菜单宽度取 anchor-size(width) 并换行，视口约束和 overflow:auto 保证长列表可达。它不再使用 body portal/手算几何/z-index。`menuClassName` 仍为公开接口，内部将该类附在 select，样式通过 `::picker(select)` 定义菜单尺寸，不能误把菜单宽度写到触发器。Tab/Shift+Tab 在浏览器关闭 picker 后继续原表单顺序；KeybindingHost 在原生 picker 打开时把 Esc 留给浏览器，避免顺带关闭父弹窗。menuEnabled/disabled 变为不可用时由 React 替换 select 节点关闭浏览器 picker；程序化 overlay.close 同样替换并恢复焦点，不依赖不存在的 hidePicker API。宿主确认弹窗显式取走焦点时也关闭旧 picker，但不抢回确认焦点；选项导航中的临时 body 焦点不能触发该关闭。
 
-React 18 尚未识别富内容 select 的 DOM 嵌套：公共组件只通过 DOM API 创建 button/span 内容宿主，再用 React portal 渲染内容，不拼接 HTML、不复制内容 ID。升级 React 后可移除这一兼容桥。桌面目标是随应用分发的 Chromium；实际特性检测同时检查 appearance 与 picker 选择器。不支持新能力的浏览器使用 `CustomSelectFallback.tsx`，保留原 usePresence、body portal、已选项/键盘项滚入视野、aria-controls、快速重开 inert 处理和多行实高定位，不降级到系统默认样式。
+React 18 尚未识别富内容 select 的 DOM 嵌套：公共组件只通过 DOM API 创建 button/span 内容宿主，再用 React portal 渲染内容，不拼接 HTML、不复制内容 ID。升级 React 后可移除这一兼容桥。桌面目标是随应用分发的 Chromium；实际特性检测同时检查 appearance 与 picker 选择器。不支持新能力的浏览器使用 `CustomSelectFallback.tsx`，保留原 usePresence、body portal、已选项与键盘项滚入视野、aria-controls、快速重开 inert 处理和多行实高定位。已选值和选项顺序稳定时，后台数据刷新会保留键盘高亮，Enter 可继续确认。手机必填字段的回归由 `test/unit/phone-feishu-setup.spec.tsx` 覆盖。
 
 紧凑说明沿用 TooltipHost；只有来自原生 picker 的提示使用 manual popover 提升到 top layer，仍用既有主题、定位、presence 和 Escape 隐藏。普通提示继续走原 portal。
 

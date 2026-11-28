@@ -73,7 +73,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 | `src/renderer/src/chatSurface/guiMessageView.tsx` | GuiChatMessage 映射/等待态/卡插槽 + 两个 binding 构造器（调度 binding 另挂 askQuestion 卡） |
 | `src/renderer/src/chatSurface/ChatMarkdownBody.tsx` | assistant 正文渲染：路径链接化 + stat 二次校验（微批 statPaths + 模块缓存；流式跳过）；CJK 强调兼容与数学公式渲染都挂在下游 `MarkdownBody`（见 [markdown-cjk-emphasis.md](markdown-cjk-emphasis.md)、[markdown-math.md](markdown-math.md)） |
 | `src/renderer/src/chatSurface/guiApprovalCards.tsx` | 审批卡/提问卡（GUI 直连 agentSession IPC；调度 `DispatchUserQuestionCard` 走 `chat.respondUserQuestion`） |
-| `src/renderer/src/chatSurface/useSessionNotes.ts` | 批注编排宿主逻辑（划词桥/文件批注/token 对账，原 AgentChatView 平移） |
+| `src/renderer/src/chatSurface/useSessionNotes.ts`、`useSessionNoteStorage.ts` | 批注编排与按会话隔离的 CLI 草稿存储、文件记录恢复及待定锚点释放；切换会话先切换批注表，避免把旧会话批注写入新会话 |
 | `src/renderer/src/chatSurface/onFileLink.ts` | 路径/localhost 链接 → 文件面板（两表面同款，含 localhost 映射） |
 | `src/renderer/src/chatSurface/memoryCuratorSurface.ts` | 独立记忆适配器；workspace/purpose草稿与快照、generation转写身份；state只读加载，send/暂停/清空只调用专用IPC，丢弃旧代/旧时间戳与已删除工作区的迟到结果 |
 | `src/renderer/src/components/MemoryCuratorView.tsx` | 专用壳与读取失败重试；直接复用标准 AgentComposer/ChatTranscript，关闭技能、附件、提醒和工程动作，模型状态/切换委托调度 surface |

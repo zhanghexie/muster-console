@@ -9,6 +9,8 @@ import {
   parseFreeViewLayout,
   type FreeViewLayout,
   type FreeViewMode,
+  syncLayoutNodes,
+  type FreePoint,
   type BoardFilterPanel
 } from './freeViewGeom';
 
@@ -102,4 +104,20 @@ export function setBoardFilterPanelIds(ids: BoardFilterPanel[] | null): void {
   const next = ids === null ? null : [...new Set(ids)];
   if (JSON.stringify(state.filterPanelIds) === JSON.stringify(next)) return;
   updateFreeViewLayout((l) => ({ ...l, filterPanelIds: next }));
+}
+
+/** Reconcile persisted layout against the full alive set, preserving explicitly seeded positions. */
+export function reconcileFreeViewNodes(aliveIds: string[], pending: Record<string, FreePoint>): { layout: FreeViewLayout; firstFill: boolean } | null {
+  const current = getFreeViewLayout();
+  const nodes = { ...current.nodes };
+  let seeded = false;
+  for (const [id, point] of Object.entries(pending)) {
+    if (aliveIds.includes(id) && !nodes[id]) { nodes[id] = point; seeded = true; }
+  }
+  const base = seeded ? { ...current, nodes } : current;
+  const next = syncLayoutNodes(base, aliveIds);
+  if (!next && !seeded) return null;
+  const layout = next ?? base;
+  const firstFill = Object.keys(current.nodes).length === 0 && Object.keys(layout.nodes).length > 0;
+  return { layout, firstFill };
 }

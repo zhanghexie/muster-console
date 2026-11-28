@@ -14,15 +14,18 @@ export const frag: Record<string, string> = {
     'No rush — the update installs automatically when you quit the app.',
   '检查更新失败': 'Update check failed',
   '网络不可用或更新源不可达': 'network unavailable or update feed unreachable',
-  '自动更新仅在 Windows 安装版（NSIS 安装包）上启用；macOS / Linux 请手动下载新安装包。':
-    'Auto-update only runs on the Windows installer (NSIS). On macOS / Linux, download the new installer manually.',
+  '当前安装方式需要手动下载新版。': 'Download the latest installer for this installation type.',
+  '打开版本发布页': 'Open releases',
+  '无法打开版本发布页。': 'Could not open the releases page.',
+  '安装 deb 更新时，系统可能要求管理员授权。': 'The system may ask for administrator approval to install the deb update.',
+  '发现新版本自动下载，确认后安装。': 'New versions download automatically and install when you confirm.',
   '发现新版本': 'Update available',
   '新版本 v{{version}} 已就绪，重启工作台后完成更新':
     'Version v{{version}} is ready — restart the workbench to finish updating',
   'v{{version}} 已下载完成，是否立即重启以完成更新？':
     'v{{version}} has been downloaded. Restart now to finish the update?',
-  '自动安装未能完成，可在「设置 → 关于」打开已下载的安装包手动安装':
-    'Automatic install did not complete. Open the downloaded installer manually via Settings → About.',
+  '自动安装未能完成，可在「设置 → 关于」获取安装包并手动安装':
+    'Automatic install did not complete. Get the installer from Settings → About and install it manually.',
   '发现新版本，正在准备下载…': 'Update available — preparing download…',
   '发现新版本 v{{version}}，正在后台下载':
     'New version v{{version}} found — downloading in background',
@@ -35,5 +38,7 @@ export const frag: Record<string, string> = {
   '更新已暂缓，将在下次退出工作台时完成安装':
     'Update deferred; it will complete installation the next time you exit the workbench',
   '有 {{n}} 个扩展任务运行中，更新已暂缓，将在下次退出工作台时完成安装':
-    '{{n}} extension task(s) are running; the update is deferred and will install the next time you exit the workbench'
+    '{{n}} extension task(s) are running; the update is deferred and will install the next time you exit the workbench',
+  '有 {{n}} 个扩展任务运行中，结束后可在「设置 → 关于」安装更新':
+    '{{n}} extension task(s) are running. You can install the update from Settings → About after they finish.'
 };

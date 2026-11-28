@@ -1,5 +1,5 @@
 import { ErrorTip } from './ErrorTip';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { rankWorkspaceFiles } from '../../../shared/workspaceQuery';
@@ -121,7 +121,7 @@ export function QuickOpen({
   const [filter, setFilter] = useState<PaletteFilter>(() => modeToFilter(mode));
   const [selection, setSelection] = useState<{ scope: string; key: string | null } | null>(null);
   const [caseSensitive, setCaseSensitive] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const { sessions, activeId } = useSessionStore();
   const { workspaces, activeWorkspaceId, switchWorkspace: switchDirect } = useWorkspaceStore();
@@ -157,13 +157,16 @@ export function QuickOpen({
   const fileFailures = rootFailures(filesQuery.result?.roots);
   const contentFailures = rootFailures(contentQuery.result?.roots);
 
-  useEffect(() => {
-    setQuery((q) => setPaletteMode(q, mode));
+  const [lastCommand, setLastCommand] = useState({ mode, seq });
+  if (lastCommand.mode !== mode || lastCommand.seq !== seq) {
+    setLastCommand({ mode, seq });
+    setQuery(previous => setPaletteMode(previous, mode));
     setFilter(modeToFilter(mode));
-  }, [mode, seq]);
+  }
 
-  useEffect(() => {
-    inputRef.current?.focus();
+  const attachInput = useCallback((node: HTMLInputElement | null) => {
+    inputRef.current = node;
+    node?.focus();
   }, []);
 
   const files = (filesQuery.result?.items ?? []).filter(file => validRef(file.fileRef));
@@ -289,7 +292,7 @@ export function QuickOpen({
     });
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = listRef.current?.querySelector(`[data-idx="${activeIdx}"]`);
     if (el instanceof HTMLElement) el.scrollIntoView({ block: 'nearest' });
   }, [activeIdx, activeFilter]);
@@ -417,7 +420,7 @@ export function QuickOpen({
         aria-label={t('搜索')}
       >
         <input
-          ref={inputRef}
+          ref={attachInput}
           className="quick-open-input"
           type="text"
           role="combobox"

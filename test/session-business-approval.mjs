@@ -17,6 +17,7 @@ gate.config={};gate.sessions=[row];gate.get=id=>gate.sessions.find(row=>row.id==
 let revision=1, deleted=0, release;
 gate.approvalSnapshot=async(ids,options)=>JSON.stringify({ids,options,revision});
 gate.close=()=>{deleted++;};
+gate.nativeHistoryTarget=()=>undefined;
 gate.markArchived=row=>{row.archived=true;};gate.broadcast=()=>{};
 gate.businessApproval=async()=>new Promise(resolve=>{release=resolve;});
 const pending=gate.deletePermanently(['s']);

@@ -285,6 +285,19 @@ describe('UiWidgetCard 宿主桥消息', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('部件更新后重新开始握手期限', async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => { render(<MarkdownBody text={INLINE_MD} />); });
+      act(() => { vi.advanceTimersByTime(9000); });
+      await act(async () => { currentApiMock().emit('uiWidget:updated', { path: INLINE_PATH }); });
+      act(() => { vi.advanceTimersByTime(2000); });
+      expect(document.querySelector('.ma-ui-card.is-missing')).toBeNull();
+      act(() => { vi.advanceTimersByTime(8000); });
+      expect(screen.getByRole('status').textContent).toContain('内容加载超时');
+    } finally { vi.useRealTimers(); }
+  });
+
   it('活跃桥复查后仍无 render 会按最终期限失败', async () => {
     vi.useFakeTimers();
     try {
@@ -299,9 +312,9 @@ describe('UiWidgetCard 宿主桥消息', () => {
   });
 
   it('degraded resize without a message cannot erase the author error or its line', async () => {
-    render(<MarkdownBody text={INLINE_MD} />);
+    await act(async () => { render(<MarkdownBody text={INLINE_MD} />); });
     const source = { postMessage: vi.fn() }; stubContentWindow(await screen.findByTitle('1-board.inline.html'), source);
-    act(() => {
+    await act(async () => {
       postFromWidget(source, { __ma: true, type: 'error', message: 'HOST_EXPECTED_ERROR（行 7:3）' });
       postFromWidget(source, { __ma: true, type: 'resize', height: 80, stats: { degraded: 1 } });
     });

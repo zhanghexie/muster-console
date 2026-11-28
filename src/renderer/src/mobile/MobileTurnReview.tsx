@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback } from 'react';
+import { useScopedState } from '../hooks/useScopedState';
 import { useTranslation } from 'react-i18next';
 import type { RightContent } from '../../../shared/rightWorkspace';
-import { useSessionStore, useUiStore, useWorkspaceStore } from '../store';
+import { useSessionStore, useTurnReviewRequests, useUiStore, useWorkspaceStore } from '../store';
 import { usePresenceValue } from '../components/motion';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { TurnReviewPanel } from '../panels/TurnReviewPanel';
@@ -11,23 +12,20 @@ type Review = Extract<RightContent, { kind: 'review' }>;
 /** The mobile shell consumes the same review request without depending on a desktop dock. */
 export function MobileTurnReview({ navigationKey }: { navigationKey: string }) {
   const { t } = useTranslation();
-  const { openTurnReview, clearTurnReview } = useUiStore();
+  const { clearTurnReview } = useUiStore();
   const { activeWorkspaceId } = useWorkspaceStore();
   const { activeId } = useSessionStore();
   const scope = JSON.stringify([activeWorkspaceId, activeId, navigationKey]);
-  const [review, setReview] = useState<{ scope: string; content: Review } | null>(null);
+  const [review, setReview] = useScopedState<{ scope: string; content: Review } | null>([scope], null);
   const current = review?.scope === scope ? review.content : null;
   const { value, presence } = usePresenceValue(current);
   const close = useCallback(() => setReview(null), []);
   useOverlayDismiss(!!current, close);
-  useEffect(() => {
-    if (!openTurnReview) return;
+  useTurnReviewRequests(openTurnReview => {
     clearTurnReview();
     if (openTurnReview.workspaceId !== activeWorkspaceId || openTurnReview.sessionId !== (activeId ?? '')) return;
     setReview({ scope, content: openTurnReview.content });
-  }, [openTurnReview, clearTurnReview, activeWorkspaceId, activeId, scope]);
-  // Do not let a closed page's selection reappear if the user navigates back later.
-  useEffect(() => { setReview(previous => previous && previous.scope !== scope ? null : previous); }, [scope]);
+  });
   if (!value || !presence.mounted) return null;
   return <div className="ma-files-layer" {...presence.spread}>
     <div className="mp-scrim ma-files-scrim" {...presence.spread} onClick={close} aria-hidden />

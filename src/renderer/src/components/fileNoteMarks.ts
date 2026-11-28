@@ -1,3 +1,5 @@
+import { useEffect, type RefObject } from 'react';
+
 /**
  * 文件批注的文件内标记（角标留痕）：FileEditor 挂载时注册 API——
  * - CodeMirror 编辑态： Decoration mark（.msg-note-anchor 观感，随文档编辑映射位置）；
@@ -45,6 +47,13 @@ export function confirmFileNoteMark(key: string, noteId: string, seq?: number): 
 
 export function cancelFileNoteMark(key: string): void {
   api?.cancelMark(key);
+}
+
+/** Release an unconfirmed editor mark when its entry card is detached. */
+export function usePendingFileNoteMark(key: string | null | undefined, settled: RefObject<boolean>): void {
+  useEffect(() => () => {
+    if (key && !settled.current) cancelFileNoteMark(key);
+  }, [key, settled]);
 }
 
 export function removeFileNoteMark(noteId: string): void {

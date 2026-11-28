@@ -29,7 +29,7 @@ CLI 的 `host.ui.render` 在生成、冒烟及读取元数据完成后，根据�
 
 这是右侧浏览器中的宿主内部页面，不给内部 URL 创建 webview。`UiSessionPage` 经 `uiWidget:list` 读取该会话产物，按序号排序，所有产物（含 mode=browser）都使用 GUI 同源 `UiWidgetCard` 以 inline 卡片排列，只包含交互 UI，不复制模型叙述、用户消息或工具记录；每个部件仍有独立沙箱 iframe，新增卡片不重挂已有卡片。`uiWidget:updated` 同时负责新产物追加和原位更新，更新使用原路径身份，保留参数、折叠和主题同步。自然高度与滚轮转交沿用 GUI 桥。新到内容会定位到对应卡片，列表读取错误显示重试入口；浏览器刷新会重新读取列表。
 
-卡片动作使用 `uiWidget:session-action` 复用宿主现有网页动作处理：draft 回填所属 CLI 的工作台草稿并展开输入区，供用户编辑后发送；send 仍须用户确认，再经会话信箱投递。聚合页由所属卡片接收动作结果并定向回填一次；单文件 webview 则经 `uiWidget:draft` 按所属 runtime 路由到 CLI 或 GUI 草稿，避免直接写入终端或重复投递。切走聚合页时，仍保活的卡片立即撤销可见回执，忽略迟到的视口观察。切回后重新观察卡片的视口位置。
+卡片动作使用 `uiWidget:session-action` 复用宿主现有网页动作处理：draft 回填所属 CLI 的工作台草稿并展开输入区，供用户编辑后发送；send 仍须用户确认，再经会话信箱投递。聚合页由所属卡片接收动作结果并定向回填一次；单文件 webview 则经 `uiWidget:draft` 按所属 runtime 路由到 CLI 或 GUI 草稿，避免直接写入终端或重复投递。切走聚合页时，仍保活的卡片立即撤销可见回执。切回后以新建的视口观察实例为准，旧实例的迟到回调不会提交回执。
 
 返回值新增 `presentation: {opened,url,tabId?,error?}`，usage 在打开成功时要求模型提示用户去右侧浏览器查看；打开失败时保留产物及 Markdown，warnings/usage 明确报告失败。opened 仅表示宿主已登记/激活页签，实际绘制仍以 receipt 为准。A3 登记 `worker.tool-result.ui-session-page`。内部页面不接受 browser DOM 工具（明确 capability_unsupported），模型通过 `host.ui.inspect` 读取状态；单文件产物页仍支持原浏览器能力。Windows/macOS/Linux 使用同一 Electron/React/IPC 链路，无新增平台命令。
 

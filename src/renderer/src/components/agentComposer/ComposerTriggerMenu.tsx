@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MutableRefObject } from 'react';
 import type { MenuKind, SlashItem } from './composerHelpers';
@@ -33,6 +33,7 @@ export function ComposerTriggerMenu({
   presence
 }: Props): React.JSX.Element {
   const { t } = useTranslation();
+  const selectedRef = useCallback((node: HTMLButtonElement | null) => { node?.scrollIntoView({ block: 'nearest' }); }, []);
   return (
     <div className={`agent-composer-menu${presence ? ' mp-pop' : ''}`} role="listbox" ref={menuRef}
       // A press can open another popover before document-level outside-click handlers run.
@@ -52,6 +53,7 @@ export function ComposerTriggerMenu({
           <button
             key={item.id}
             type="button"
+            ref={i === activeIdx ? selectedRef : undefined}
             role="option"
             aria-selected={i === activeIdx}
             data-active={i === activeIdx ? 'true' : undefined}
@@ -72,6 +74,7 @@ export function ComposerTriggerMenu({
           <button
             key={file.fileRef ? workspaceFileKey(file.fileRef) : file.path}
             type="button"
+            ref={i === activeIdx ? selectedRef : undefined}
             role="option"
             aria-selected={i === activeIdx}
             data-active={i === activeIdx ? 'true' : undefined}
