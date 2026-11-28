@@ -3942,6 +3942,11 @@ input.s-switch:disabled::before { background: var(--fg-disabled); }
   font-weight: 500;
 }
 
+:is(.settings-section, .s-sec) .s-row-t > label {
+  color: inherit;
+  font-size: inherit;
+}
+
 .s-row-d {
   color: var(--fg-secondary);
   font-size: var(--font-ui);

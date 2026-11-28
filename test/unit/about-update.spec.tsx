@@ -6,12 +6,54 @@ import type { UpdaterStatus } from '../../src/shared/updater';
 import { currentApiMock } from './helpers/api-mock';
 
 const ready: UpdaterStatus = {
-  state: 'downloaded', currentVersion: '1.0.0', availableVersion: '1.0.1'
+  state: 'downloaded', channel: 'stable', currentVersion: '1.0.0', availableVersion: '1.0.1'
 };
 
 vi.mock('../../src/renderer/src/components/settings/FeedbackPane', () => ({ FeedbackPane: () => null }));
 
 describe('Settings → About updates', () => {
+  it('explains an empty stable channel and lets the user choose Preview', async () => {
+    const api = currentApiMock();
+    const user = userEvent.setup();
+    api.override('updater.getState', async () => ({ state: 'no-release', currentVersion: '1.0.0', channel: 'stable' }));
+    api.override('updater.setChannel', async () => {
+      api.emit('updater:status', { state: 'checking', currentVersion: '1.0.0', channel: 'preview' });
+      return true;
+    });
+    render(<AboutPane />);
+
+    expect(await screen.findByText('还没有发布稳定版。可切换到预览版检查更新。')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '更新渠道' }));
+    await user.click(screen.getByRole('option', { name: '预览版' }));
+    expect(api.mockOf('updater.setChannel')).toHaveBeenCalledWith('preview');
+    const select = screen.getByRole('button', { name: '更新渠道' });
+    expect(select.textContent).toContain('预览版');
+    expect(select.hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByText('还没有发布稳定版。可切换到预览版检查更新。')).toBeNull();
+  });
+
+  it('reports a failed channel change and retains the saved choice', async () => {
+    const api = currentApiMock();
+    const user = userEvent.setup();
+    api.override('updater.getState', async () => ({ state: 'idle', currentVersion: '1.0.0-beta.1', channel: 'preview' }));
+    api.override('updater.setChannel', async () => false);
+    render(<AboutPane />);
+
+    const select = await screen.findByRole('button', { name: '更新渠道' });
+    await user.click(select);
+    await user.click(screen.getByRole('option', { name: '稳定版' }));
+    expect(await screen.findByText('暂时无法切换更新渠道，请稍后重试。')).toBeTruthy();
+    expect(select.textContent).toContain('预览版');
+  });
+
+  it('offers the releases page for unsupported installers without a channel selector', async () => {
+    const api = currentApiMock();
+    api.override('updater.getState', async () => ({ state: 'unsupported', currentVersion: '1.0.0', channel: 'stable' }));
+    render(<AboutPane />);
+    expect(await screen.findByRole('button', { name: '打开版本发布页' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '更新渠道' })).toBeNull();
+  });
+
   it('opens Releases for a macOS ZIP update and can request a restart', async () => {
     const api = currentApiMock();
     const user = userEvent.setup();
@@ -19,6 +61,7 @@ describe('Settings → About updates', () => {
     api.override('shell.openExternal', async () => ({ ok: true }));
     render(<AboutPane />);
     const open = await screen.findByRole('button', { name: '打开版本发布页' });
+    expect(screen.getByRole('button', { name: '更新渠道' }).hasAttribute('disabled')).toBe(true);
     expect(screen.queryByRole('button', { name: '打开安装包文件夹' })).toBeNull();
     await user.click(open);
     expect(api.mockOf('shell.openExternal')).toHaveBeenCalledWith('https://github.com/zhanghexie/muster-console/releases');
@@ -49,15 +92,15 @@ describe('Settings → About updates', () => {
       ...ready, state: 'downloading',
       progress: { percent: 45, total: 1000, transferred: 450, bytesPerSecond: 100 }
     }));
-    await act(async () => resolveState({ state: 'idle', currentVersion: '1.0.0' }));
+    await act(async () => resolveState({ state: 'idle', channel: 'stable', currentVersion: '1.0.0' }));
     expect(screen.getByRole('progressbar', { name: '下载进度' }).getAttribute('aria-valuenow')).toBe('45');
   });
 
   it('subscribes before reading the initial updater state', async () => {
     const api = currentApiMock();
     api.override('updater.getState', async () => {
-      api.emit('updater:status', { state: 'checking', currentVersion: '2.0.0' });
-      return { state: 'idle', currentVersion: '1.0.0' };
+      api.emit('updater:status', { state: 'checking', channel: 'stable', currentVersion: '2.0.0' });
+      return { state: 'idle', channel: 'stable', currentVersion: '1.0.0' };
     });
     render(<AboutPane />);
     expect(await screen.findByText('v2.0.0')).toBeTruthy();

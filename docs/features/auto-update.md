@@ -17,8 +17,14 @@ Linux 当前发布矩阵生成 x64 的 AppImage 和 deb。开发态默认关闭�
 
 - [`src/main/updater/target.ts`](../../src/main/updater/target.ts) 和 [`platformUpdater.ts`](../../src/main/updater/platformUpdater.ts) 选择包型及安装器。Linux 的文件替换和 dpkg 版本核验由 [`linuxInstall.ts`](../../src/main/updater/linuxInstall.ts) 负责。
 - [`src/main/updater/index.ts`](../../src/main/updater/index.ts) 负责启动后 3 分钟静默检查、下载进度、通知、安装错误以及 macOS 原生重启交接。静默检查失败记录日志，「关于」显示可操作的错误。活动扩展任务运行期间会暂缓重启。macOS 的重启请求由 [`src/main/index.ts`](../../src/main/index.ts) 在退出收尾完成后交回 Squirrel。
-- [`src/main/ipc/updater.ts`](../../src/main/ipc/updater.ts) 暴露 `updater:getState`、`updater:check`、`updater:install` 和 `updater:revealInstaller`。`install` 回传请求是否受理，下载和安装结果通过 `updater:status` 推送。设置「关于」先订阅推送，再读取初始快照；已收到的推送不会被迟到的快照覆盖。页面显示进度和失败信息，可打开已下载文件或 GitHub 发布页。
+- [`src/main/ipc/updater.ts`](../../src/main/ipc/updater.ts) 暴露 `updater:getState`、`updater:check`、`updater:setChannel`、`updater:install` 和 `updater:revealInstaller`。切换和安装回传请求是否受理，更新状态通过 `updater:status` 推送。设置「关于」先订阅推送，再读取初始快照；已收到的推送不会被迟到的快照覆盖。页面显示进度和失败信息，可打开已下载文件或 GitHub 发布页。
 - 更新通知在发现新版时捕获工作区归属，后续用同一个通知键更新。重复检查同一已就绪版本时保留通知状态，迟到的进度事件不会覆盖已就绪或失败状态。
+
+## 更新渠道
+
+「设置 → 关于 → 更新渠道」可选择稳定版或预览版。稳定版只接收 GitHub 正式发布的版本，预览版接收 Beta 和正式版。首次使用时，正式版安装包默认选稳定版，预发布安装包默认选预览版。切换会保存到本机应用配置并立即检查，自动更新只安装更高版本。检查、下载及待安装期间，当前更新继续按它所属的渠道完成。
+
+稳定渠道还没有发布时，「关于」会提示可以切换到预览版，并提供 GitHub 发布页入口。网络和更新资产错误仍显示为检查失败。各平台共用渠道选择，上文的包型、签名及安装规则同时适用于两条渠道。
 
 ## 发布到 GitHub
 
@@ -31,6 +37,8 @@ Linux 当前发布矩阵生成 x64 的 AppImage 和 deb。开发态默认关闭�
 | `latest-linux.yml` | 同架构、同版本的 AppImage 和 deb |
 
 [`prepare-release-update-feed.mjs`](../../scripts/prepare-release-update-feed.mjs) 在独立目录读取各构建的元数据，验证包型、架构、版本、SHA-512 和必要的 blockmap。macOS 合成一份同时列出 Intel 与 Apple Silicon ZIP 的 `latest-mac.yml`，发布时使用这份合成文件。
+
+Beta 标签使用 `vX.Y.Z-beta.N`，在 GitHub 发布时勾选「Set as a pre-release」。Beta 和正式版都附上表中的平台更新元数据。
 
 ### Windows 发布签名
 
@@ -53,6 +61,7 @@ Windows 单平台可用 `npm run release:win` 直发。先更新版本、提交�
 ## 升级验证
 
 - `node test/run.mjs updater-platform updater-notify-wiring updater-surface release-artifacts packaging-file-filters` 运行包型、失败路径、状态流及发布清单回归。`npm run test:unit -- about-update` 运行「关于」页交互回归。
+- `npm run test:e2e -- test/e2e/updater-channel.spec.ts` 通过隔离的 Electron 应用和回环 GitHub 夹具验证切换、重启记忆、版本比较和检查错误。
 - [`test-packaged-upgrade.mjs`](../../scripts/test-packaged-upgrade.mjs) 构建 `1.0.0` 和 `1.0.1` 两个真实测试安装包。运行时使用生产更新代码，通过只监听回环地址的 GitHub Releases 夹具下载、校验、安装并重启。`packaged-upgrade.spec.ts` 读取重新启动的进程版本，deb 另外检查系统安装记录。夹具使用独立测试身份和数据目录。
 - 两种 macOS runner 都执行升级。验证档运行 `node scripts/test-packaged-upgrade.mjs mac --self-signed-test`，两版夹具共用一张临时自签名证书。正式发布档使用对应的发布证书验证升级。`self-signed` 校验真实发布包和夹具的整包签名及证书指纹，`developer-id` 额外校验真实发布包的公证票据。
 - Linux runner 在 Xvfb 下运行 `appimage` 和 `deb` 升级。deb 验证须使用未安装 Muster Console 的一次性 Debian/Ubuntu 虚拟机，并设置 `MUSTER_UPGRADE_DISPOSABLE_VM=1`，因为测试会实际安装和清理系统包。该无界面测试以管理员身份验证包管理器的替换、版本和重启。图形授权、取消授权及 Wayland 桌面升级须在发布测试机单独验收。

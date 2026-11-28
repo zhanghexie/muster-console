@@ -102,6 +102,7 @@ const INSTANT_KEYS = [
   'keybindings',
   'systemShortcuts',
   'locale',
+  'updateChannel',
   'globalPanelGlow',
   'frameEffects',
   'frameBackdrop',

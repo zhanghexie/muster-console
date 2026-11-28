@@ -5,7 +5,7 @@ import type { BrowserWindow } from 'electron';
 import type { AppUpdater, ProgressInfo, UpdateDownloadedEvent, UpdateInfo } from 'electron-updater';
 import { t } from '../../shared/i18n';
 import { isConfirmed } from '../../shared/confirmDialog';
-import type { UpdaterProgress, UpdaterStatus } from '../../shared/updater';
+import { canChangeUpdateChannel, isUpdateChannel, type UpdateChannel, type UpdaterProgress, type UpdaterStatus } from '../../shared/updater';
 import type { AppContext } from '../context';
 import { setTrayUpdateItem } from '../tray';
 import { createPlatformUpdater } from './platformUpdater';
@@ -119,10 +119,13 @@ export function initUpdater(ctx: AppContext): void {
     appImage: process.env.APPIMAGE,
     packageType: linuxPackageType()
   });
-  status = { state: target ? 'idle' : 'unsupported', currentVersion: app.getVersion() };
+  updater = target ? createPlatformUpdater(target) : null;
+  const savedChannel = ctx.config.get().updateChannel;
+  const channel = savedChannel ?? (updater?.allowPrerelease ? 'preview' : 'stable');
+  status = { state: updater ? 'idle' : 'unsupported', channel, currentVersion: app.getVersion() };
 
-  if (!target) return;
-  updater = createPlatformUpdater(target);
+  if (!updater) return;
+  applyChannel(updater, channel);
   // Linux installation may need a writable directory or explicit elevation.
   // Keep the app running so failed installs can be reported and retried.
   updater.autoInstallOnAppQuit = target === 'nsis' || target === 'mac';
@@ -192,6 +195,18 @@ export function initUpdater(ctx: AppContext): void {
     });
   }
   updater.on('error', (err: Error) => {
+    if (status.state === 'checking' && (err as NodeJS.ErrnoException).code === 'ERR_UPDATER_NO_PUBLISHED_VERSIONS') {
+      setStatus({
+        state: 'no-release',
+        checkedAt: Date.now(),
+        availableVersion: undefined,
+        releaseNotes: null,
+        installerPath: undefined,
+        progress: undefined,
+        errorMessage: undefined
+      });
+      return;
+    }
     console.error('[updater] error:', err);
     macDownload = null;
     // 安装触发失败（spawn/EACCES、UAC 被拒等）：版本已下载，转手动兜底而不是打回 error 态
@@ -221,6 +236,28 @@ export function initUpdater(ctx: AppContext): void {
   timer.unref?.();
 }
 
+function applyChannel(instance: AppUpdater, channel: UpdateChannel): void {
+  instance.allowPrerelease = channel === 'preview';
+  instance.channel = channel === 'preview' ? 'beta' : 'latest';
+  // electron-updater enables downgrades when the channel setter is called.
+  instance.allowDowngrade = false;
+}
+
+export function setUpdateChannel(channel: unknown): boolean {
+  if (!updater || !appCtx || !isUpdateChannel(channel) || !canChangeUpdateChannel(status.state)) return false;
+  if (channel === status.channel) return true;
+  try {
+    appCtx.config.updateReleaseChannel(channel);
+  } catch (error) {
+    console.error('[updater] could not save update channel:', error);
+    return false;
+  }
+  applyChannel(updater, channel);
+  status = { ...status, channel, checkedAt: undefined };
+  void checkNow();
+  return true;
+}
+
 function markDownloaded(info: UpdateDownloadedEvent): void {
   setStatus({
     state: 'downloaded',
@@ -233,10 +270,13 @@ function markDownloaded(info: UpdateDownloadedEvent): void {
   announceDownloaded(info.version);
 }
 
-/** 手动/定时检查；进行中（checking/downloading）时忽略重复触发。返回当前快照。 */
+/** 手动/定时检查。进行中或已有可安装更新时返回当前快照。 */
 export async function checkNow(): Promise<UpdaterStatus> {
   if (!updater) return status;
   if (status.state === 'checking' || status.state === 'downloading') return status;
+  // Recheck a staged download only if its installer was removed. Squirrel owns
+  // its staged update and provides no installer path or cancellation API.
+  if (status.state === 'downloaded' && (!status.installerPath || fs.existsSync(status.installerPath))) return status;
   setStatus({ state: 'checking', errorMessage: undefined });
   try {
     const result = await updater.checkForUpdates();

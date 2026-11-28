@@ -1285,6 +1285,8 @@ const api = {
     /** 手动检查更新；结果经 updater:status 事件/再拉一次 getState 获取 */
     check: (): Promise<import('../shared/updater').UpdaterStatus> =>
       ipcRenderer.invoke('updater:check'),
+    setChannel: (channel: import('../shared/updater').UpdateChannel): Promise<boolean> =>
+      ipcRenderer.invoke('updater:setChannel', channel),
     /** 静默安装已下载的更新并自启（仅 downloaded 态有效） */
     install: (): Promise<{ ok: boolean; }> => ipcRenderer.invoke('updater:install'),
     /** 打开已下载安装包所在文件夹（自动安装失败的手动兜底） */
