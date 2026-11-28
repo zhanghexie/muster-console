@@ -717,8 +717,8 @@
   color: var(--fg-secondary);
 }
 
-.git-worktree-picker { flex: none; }
-.git-worktree-picker .c-select-trigger-icon { display: none; }
+.git-worktree-picker { min-inline-size: 0; max-inline-size: 220px; }
+.git-worktree-picker .c-select-trigger-icon { display: inline-flex; flex: none; }
 .git-worktree-picker .c-select-button { gap: 4px; }
 .git-worktree-menu:not(.c-select-native) { width: min(300px, calc(100vw - 16px)); }
 @supports (appearance: base-select) {

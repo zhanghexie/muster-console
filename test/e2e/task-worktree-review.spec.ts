@@ -78,6 +78,8 @@ test('恢复多组任务后可审阅第二组及同名嵌套仓并只采纳到�
     const selectedTab = right.getByRole('tablist', { name: '内容标签页' }).getByRole('tab', { selected: true });
     await expect.poll(async () => pathKey((await selectedTab.getAttribute('title')) ?? '')).toBe(pathKey(selectedTree));
     await expect(location.locator('.git-branch-name')).toHaveText(branch);
+    await expect(picker).toHaveAccessibleName('切换 Worktree · b/Plugins/Same');
+    await expect(picker.locator('.c-select-value')).toHaveText('b/Plugins/Same');
     await expect(tree).toBeVisible();
     await expect(tree.getByRole('treeitem', { selected: true })).toHaveCount(0);
     for (const group of groups) await expect(tree.getByTitle(group.path, { exact: true })).toHaveCount(0);

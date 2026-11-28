@@ -8,7 +8,7 @@ import { IconFork } from '../../components/icons';
 import { useScopedGit } from './GitWorkspaceScope';
 import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 
-type WorktreeChoice = SelectOption & { repoPath: string };
+type WorktreeChoice = SelectOption & { repoPath: string; name: string };
 
 function directoryName(path: string): string {
   return path.split(/[/\\]/).filter(Boolean).at(-1) ?? path;
@@ -47,9 +47,9 @@ export function WorktreeSwitcher({ workspaceId, rootsRevision, session, repoPath
 
   const options = useMemo(() => {
     const choices = new Map<string, WorktreeChoice>();
-    const add = (repoPath: string, label: string, group: string) => {
+    const add = (repoPath: string, name: string, group: string, label = name) => {
       const value = pathKey(repoPath);
-      if (!choices.has(value)) choices.set(value, { value, label, group, repoPath, description: repoPath });
+      if (!choices.has(value)) choices.set(value, { value, name, label, group, repoPath, description: repoPath });
     };
     let taskError = '';
     if (session) {
@@ -60,7 +60,7 @@ export function WorktreeSwitcher({ workspaceId, rootsRevision, session, repoPath
         for (const member of members) {
           const root = groupNames.get(member.groupId);
           const name = (root && member.relativePath ? `${root}/${member.relativePath}` : root) ?? directoryName(member.sourcePath ?? member.repoPath);
-          add(member.repoPath, member.branch ? `${name} · ${member.branch}` : name, session.name);
+          add(member.repoPath, name, session.name, member.branch ? `${name} · ${member.branch}` : name);
         }
       } catch (error) { taskError = String(error); }
     }
@@ -71,7 +71,8 @@ export function WorktreeSwitcher({ workspaceId, rootsRevision, session, repoPath
       for (const repo of related) {
         if (repo.bare || (repo.main && !sourcePaths.has(pathKey(repo.path)))) continue;
         const name = directoryName(repo.path);
-        add(repo.path, repo.main ? t('主检出 · {{name}}', { name }) : repo.branch ? `${name} · ${repo.branch}` : name, t('当前仓库'));
+        const label = repo.main ? t('主检出 · {{name}}', { name }) : repo.branch ? `${name} · ${repo.branch}` : name;
+        add(repo.path, name, t('当前仓库'), label);
       }
     }
     for (const repo of locations) {
@@ -103,7 +104,9 @@ export function WorktreeSwitcher({ workspaceId, rootsRevision, session, repoPath
     }
   };
 
-  return <CustomSelect ariaLabel={t('切换 Worktree')} triggerLabel="Worktree" triggerIcon={<IconFork size={13} />} className="git-worktree-picker"
-    menuClassName="git-worktree-menu" detailsAsTooltip value={pathKey(repoPath)} options={options.rows}
+  const value = pathKey(repoPath);
+  const name = options.choices.get(value)?.name ?? directoryName(repoPath);
+  return <CustomSelect ariaLabel={t('切换 Worktree · {{name}}', { name })} triggerLabel={name} triggerIcon={<IconFork size={13} />} className="git-worktree-picker"
+    menuClassName="git-worktree-menu" detailsAsTooltip value={value} options={options.rows}
     disabled={!enabled} menuEnabled={enabled} onOpen={refresh} onChange={value => void switchCheckout(value)} />;
 }

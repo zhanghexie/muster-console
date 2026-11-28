@@ -21,7 +21,8 @@ test('Git 安全交互：真实分区丢弃、慢推送回执、远端更新与�
   const peer = path.join(fixture, 'peer'); git(fixture, 'clone', '-q', remote, peer); identity(peer);
   const nested = path.join(root, 'packages/toolbox');
   fs.mkdirSync(nested, { recursive: true }); git(nested, 'init', '-q', '-b', 'main');
-  const worktree = path.join(root, 'checkouts', 'linked topic');
+  const worktreeName = 'linked topic for the renderer effect migration';
+  const worktree = path.join(root, 'checkouts', worktreeName);
   fs.mkdirSync(path.dirname(worktree), { recursive: true });
   git(root, 'worktree', 'add', '-qb', 'topic', worktree);
   fs.appendFileSync(path.join(root, '.git/info/exclude'), '\n/packages/\n/checkouts/\n');
@@ -73,6 +74,7 @@ test('Git 安全交互：真实分区丢弃、慢推送回执、远端更新与�
     const branchTrigger = location.locator('button.git-branch-name-btn');
     const prIcon = toolbar.getByRole('button', { name: 'PR', exact: true }).locator('svg');
     const picker = location.getByRole('combobox', { name: '切换 Worktree' });
+    const worktreeLabel = picker.locator('.c-select-value');
     const selectedTab = pane.getByRole('tablist', { name: '内容标签页' }).getByRole('tab', { selected: true });
     const assertSelectedCheckout = (checkout: string) => expect.poll(async () =>
       pathKey((await selectedTab.getAttribute('title')) ?? '')).toBe(pathKey(checkout));
@@ -114,7 +116,9 @@ test('Git 安全交互：真实分区丢弃、慢推送回执、远端更新与�
       expect(controls.worktree).toEqual(controls.branch);
     });
     await assertCheckoutControlsFit('深色');
-    await expect(picker.locator('.c-select-value')).toBeVisible();
+    await expect(worktreeLabel).toBeVisible();
+    await expect(worktreeLabel).toHaveText('workspace');
+    await expect(picker).toHaveAccessibleName('切换 Worktree · workspace');
     await test.step('当前分支按钮可开合分支选择，完整检出路径仍可查', async () => {
       const branchLabel = branchTrigger.locator('.git-branch-name');
       await branchLabel.click();
@@ -128,6 +132,7 @@ test('Git 安全交互：真实分区丢弃、慢推送回执、远端更新与�
       await expect(branchTrigger).toHaveAttribute('aria-expanded', 'false');
       await expect(branches).toBeHidden();
       await win.screenshot({ path: path.join(output, 'dark-branch-menu-closed.png'), animations: 'disabled' });
+      await expect(branchTrigger).toBeEnabled();
       await branchTrigger.press('Enter');
       await expect(branchTrigger).toHaveAttribute('aria-expanded', 'true');
       await win.keyboard.press('Escape');
@@ -307,16 +312,23 @@ test('Git 安全交互：真实分区丢弃、慢推送回执、远端更新与�
     await expect(details).toBeHidden();
     await picker.focus();
     await picker.press('ArrowDown');
-    const topic = win.getByRole('option', { name: 'linked topic · topic', exact: true });
+    const topic = win.getByRole('option', { name: `${worktreeName} · topic`, exact: true });
     await expect(topic).toBeVisible();
     await win.screenshot({ path: path.join(output, 'light-worktree-toolbar.png'), animations: 'disabled' });
     await topic.click();
     await assertSelectedCheckout(worktree);
     await expect(pane.locator('.git-branch-name')).toHaveText('topic');
+    await expect(picker).toHaveAccessibleName(`切换 Worktree · ${worktreeName}`);
+    await expect(worktreeLabel).toHaveText(worktreeName);
     await expect(remoteDetails).toHaveAccessibleDescription(/未设置上游/);
     await expect(pull.getByText(/^\d+$/)).toHaveCount(0);
     await expect(push.getByText(/^\d+$/)).toHaveCount(0);
     await capture('light-no-upstream');
+    await resourceSplit.press('Home');
+    await expect(worktreeLabel).toBeVisible();
+    await expect.poll(() => worktreeLabel.evaluate(label => label.scrollWidth > label.clientWidth)).toBe(true);
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    await expect(remoteDetails).toBeInViewport({ ratio: 1 });
     await picker.click();
     await win.getByRole('option', { name: '主检出 · workspace', exact: true }).click();
     await assertSelectedCheckout(root);

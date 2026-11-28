@@ -39,7 +39,7 @@ export const frag: Record<string, string> = {
   '上次成功检查：{{time}}': 'Last successful check: {{time}}',
   'Git 同步状态': 'Git sync status',
   '切换分支 · {{branch}}': 'Switch branch · {{branch}}',
-  '切换 Worktree': 'Switch worktree',
+  '切换 Worktree · {{name}}': 'Switch worktree · {{name}}',
   '打开 Git 详情': 'Open Git details',
   '没有已隐藏的仓库': 'No hidden repositories',
   '主检出 · {{name}}': 'Main checkout · {{name}}',

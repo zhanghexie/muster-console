@@ -52,7 +52,7 @@ it('从分支旁的 Worktree 选择器进入检出目录', async () => {
     : invoke(scope, method, ...args));
   renderPanel();
   const branch = await screen.findByTitle('点击切换 / 新建分支');
-  const switcher = within(branch.parentElement!).getByRole('button', { name: '切换 Worktree' });
+  const switcher = within(branch.parentElement!).getByRole('button', { name: /^切换 Worktree · / });
   expect(branch.nextElementSibling).toBe(switcher);
   fireEvent.click(switcher);
   fireEvent.click(await screen.findByRole('option', { name: 'topic · topic' }));

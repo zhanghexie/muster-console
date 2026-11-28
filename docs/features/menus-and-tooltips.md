@@ -70,7 +70,7 @@
 
 `CustomSelect` 保持原 props 接口，优先使用 `appearance: base-select` + `::picker(select)`；选项为原生 option/optgroup，禁用项由浏览器跳过，方向键/Home/End/文字查找、当前项滚入可见区、点外关闭与 Esc 由浏览器负责。收起态仍只显示标签/图标/徽章，展开态保留分组、说明、紧凑说明提示与禁用项。说明通过 aria-describedby 关联，不混入选项名称；徽章和装饰图标不参与命名。缺失 value 显示禁用的隐藏 placeholder，不静默选第一项；显式重选同值仍回调，支持根目录重定位后的确认路径。
 
-可选 `onOpen` 在 picker 打开时启动按需读取。Git 工具栏的 Worktree 选择器借此获取仓库登记检出，等待读取时显示禁用的状态选项。可选 `triggerLabel` 固定按钮文案，菜单仍按所选值标记当前项。原生与主题回退共享两项行为。
+可选 `onOpen` 在 picker 打开时启动按需读取。Git 工具栏的 Worktree 选择器借此获取仓库登记检出，等待读取时显示禁用的状态选项。可选 `triggerLabel` 可提供独立于选项列表的按钮文案。Worktree 选择器据此在首次展开前显示当前检出名，菜单按所选值标记当前项。原生与主题回退共享两项行为。
 
 现代 picker 在 top layer，使用浏览器 anchor 定位和翻转，路径菜单宽度取 anchor-size(width) 并换行，视口约束和 overflow:auto 保证长列表可达。它不再使用 body portal/手算几何/z-index。`menuClassName` 仍为公开接口，内部将该类附在 select，样式通过 `::picker(select)` 定义菜单尺寸，不能误把菜单宽度写到触发器。Tab/Shift+Tab 在浏览器关闭 picker 后继续原表单顺序；KeybindingHost 在原生 picker 打开时把 Esc 留给浏览器，避免顺带关闭父弹窗。menuEnabled/disabled 变为不可用时由 React 替换 select 节点关闭浏览器 picker；程序化 overlay.close 同样替换并恢复焦点，不依赖不存在的 hidePicker API。宿主确认弹窗显式取走焦点时也关闭旧 picker，但不抢回确认焦点；选项导航中的临时 body 焦点不能触发该关闭。
 
