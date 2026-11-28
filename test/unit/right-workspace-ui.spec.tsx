@@ -799,9 +799,18 @@ describe('production right workspace interactions', () => {
     expect(captureFileNote()?.fileRef).toMatchObject({ rootId: 'a', relativePath: 'b.txt' }); selection.removeAllRanges();
   });
   it('capsule only changes resources; tab selection follows resources without expanding a collapsed tree', async () => {
-    const view = render(tree()); await openFile('a.txt');
-    const editor = document.querySelector('.cm-editor'), native = screen.getByTestId('native-owner');
-    fireEvent.click(resources().getByRole('tab', { name: '浏览器' })); expect(contentTabs()[0].getAttribute('aria-selected')).toBe('true'); expect(document.querySelector('.cm-editor')).toBe(editor);
+    const view = render(tree());
+    await openFile('a.txt');
+    const activeEditor = '.right-content-page.is-shown .cm-editor';
+    const editor = await waitFor(() => {
+      const mounted = document.querySelector(activeEditor);
+      expect(mounted?.querySelector('.cm-line')?.textContent).toBe('content a.txt');
+      return mounted;
+    });
+    const native = screen.getByTestId('native-owner');
+    fireEvent.click(resources().getByRole('tab', { name: '浏览器' }));
+    expect(contentTabs()[0].getAttribute('aria-selected')).toBe('true');
+    expect(document.querySelector(activeEditor)).toBe(editor);
     fireEvent.click(screen.getByRole('button', { name: '收起资源面板' }));
     fireEvent.click(contentTabs()[0]); expect(resources().getByRole('tab', { name: '文件' }).getAttribute('aria-selected')).toBe('true'); expect(screen.getByRole('button', { name: '展开资源面板' })).toBeTruthy();
     await act(async () => { view.rerender(tree(false)); }); expect(screen.getByTestId('native-owner')).toBe(native);
