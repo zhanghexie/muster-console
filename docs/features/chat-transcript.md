@@ -351,7 +351,7 @@ content-visibility 跳过的锚点保留上次量位（`r.width === 0 && r.heigh
 
 GUI Worker range 只携带当前正文页所需的注入摘要与压缩记录；`AgentSessionSurfaceStore` 按实际消息 ID 持有生效摘要及锚定的压缩记录，重叠范围覆盖同一 ID 的数据；`PageMapCoordinator` 淘汰正文后同时释放对应元数据，尾页游标滑动不累计重复信封。没有正文或元数据变化的窗口保留操作保持注入数组、压缩标记数组与 Harness 快照的引用稳定，符合 `useSyncExternalStore` 的重读契约，避免首屏保留窗口与 React commit 互相触发无限更新。实时注入仅接收单条摘要，保留有界尾部；不再通过事件复制完整注入历史。摘要含来源、字符数和工具数量，不含提示词全文。
 
-`HarnessInjectCard` 使用现有 `AnimatedDetails`：展开后经 surface 的 `injectionDetails` 读取单条全文，显示读取/失败/重试；折叠即释放全文并使在途回执失效，记录或会话切换不会显示旧详情。哈希与内部引用不作为界面内容展示。
+`HarnessInjectCard` 使用现有 `AnimatedDetails`。展开内容经 surface 的 `injectionDetails` 读取单条全文，显示读取、失败和重试。折叠时立即卸载正文和请求状态，再展开时重新读取。切换记录或会话会使旧详情请求失效。界面仅展示内容、来源及大小等诊断信息。
 
 开启透明模式时，可见窗口内带发送记录的用户行通过 `agentSession:engineInput` 按引用读取提交文本。气泡以纯文本显示，复制按钮复制当前显示的内容。注入快照只在缺少发送记录的消息处按需展开，压缩标记显示在实际发生的位置。消息正文仍是用户原文，供查找、重发及分叉使用。详见 [Harness 透明模式](trajectory-view.md)。
 

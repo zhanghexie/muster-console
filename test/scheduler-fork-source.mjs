@@ -11,10 +11,8 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'scheduler-fork-'));
 const compiled = path.join(temp, 'compiled');
 const compile = createSharedCompiler(repo, compiled);
-const electron = path.join(compiled, 'node_modules/electron');
-fs.mkdirSync(electron, { recursive: true });
-fs.writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ name: 'electron', type: 'module', exports: './index.mjs' }));
-fs.writeFileSync(path.join(electron, 'index.mjs'), `export const app = { getPath: () => ${JSON.stringify(temp)} };\n`);
+const { app } = await import(pathToFileURL(path.join(compiled, 'node_modules/electron/index.cjs')).href);
+app.getPath = () => temp;
 const entry = compile('main/agent/orchestrator/sessions.ts');
 fs.writeFileSync(path.join(compiled, 'main/agent/providers/piProvider.mjs'), `
 export const createForkedPiSession = (...args) => globalThis.__schedulerForkCreate(...args);

@@ -139,7 +139,11 @@ assert.equal('MCP_PROXY_ACTIONS' in proxy, false, 'B4: 四 action 词表随 lega
   const callRe = /\bsync(?:PiMcp|PiConfig)FromApp\s*\(/g;
   for (const rel of files) {
     const src = read(rel);
-    assert.match(src, /userDataStorage\([^\n]+\.resolve\('app', 'muster-core'\)/, `${rel} 必须解析 Core 私有目录`);
+    const storageAlias = src.match(/\bconst (\w+) = userDataStorage\([^\n]+\);/)?.[1];
+    const resolvesCore =
+      /userDataStorage\([^\n]+\.resolve\('app', 'muster-core'\)/.test(src) ||
+      (storageAlias && src.includes(`${storageAlias}.resolve('app', 'muster-core')`));
+    assert.ok(resolvesCore, `${rel} 必须解析 Core 私有目录`);
     let m;
     while ((m = callRe.exec(src))) {
       // 取该调用的实参串（到匹配的右括号）

@@ -7,8 +7,8 @@ export default async function({ page, capture, assert }) {
     gap: el.previousElementSibling ? el.getBoundingClientRect().top - el.previousElementSibling.getBoundingClientRect().bottom : 0,
     title: el.querySelector('h2')?.textContent
   })));
-  assert.equal(sections.length, 5);
-  assert.equal(sections[4].title, '命令行环境', 'Global shell settings live in General');
+  assert.deepEqual(sections.map(section => section.title),
+    ['语言与文字', '滚动与动效', '会话与记录', '任务与工作区', '电脑操作', '命令行环境']);
   assert.ok(sections.every(section => section.border === '0px'), 'Major groups have no block dividers');
   assert.ok(sections.every(section => section.underline === '0px'), 'Section headings have no underline');
   assert.ok(sections.slice(1).every(section => Math.abs(section.gap - 48) <= 1), 'Major groups have 48px of spacing');

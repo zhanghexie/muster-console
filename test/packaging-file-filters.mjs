@@ -443,11 +443,14 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   const jobs = definition.jobs;
   const qualitySteps = jobs.quality.steps;
   const dependenciesIndex = qualitySteps.findIndex(step => step.run === 'npm ci');
-  const testIndex = qualitySteps.findIndex(step => step.run === 'npm test');
+  const testIndex = qualitySteps.findIndex(step => step.name === 'Run quality tests');
   assert.ok(dependenciesIndex >= 0 && dependenciesIndex < testIndex, 'quality must install npm dependencies before testing');
   assert.equal(qualitySteps.find(step => step.uses?.startsWith('actions/checkout@'))?.with?.['fetch-depth'], 0);
   assert.equal(qualitySteps[testIndex]?.env?.MUSTER_CI_TEST_BASE,
     '${{ github.event.pull_request.base.sha || github.event.before }}');
+  assert.equal(qualitySteps[testIndex]?.run,
+    "${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}npm test",
+    'Linux quality tests need a display when the changed selection includes native Electron fixtures');
   const browserSetup = qualitySteps.slice(dependenciesIndex + 1, testIndex)
     .filter(step => step.run?.startsWith('npx playwright install'))
     .map(step => ({ if: step.if, run: step.run }));

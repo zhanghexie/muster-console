@@ -71,7 +71,8 @@ jobs:
       - name: Install Playwright Chromium
         if: runner.os != 'Linux'
         run: npx playwright install --only-shell chromium
-      - run: npm test
+      - name: Run quality tests
+        run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}npm test
         env:
           MUSTER_CI_TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           TEST_JOBS: 4

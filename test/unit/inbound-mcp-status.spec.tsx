@@ -81,15 +81,25 @@ describe('CLI automatic setup status', () => {
     await screen.findByText('permission denied'); expect(screen.queryByText('已配置')).toBeNull();
     expect(screen.getByRole('button', { name: '重试配置' }).hasAttribute('disabled')).toBe(false);
   });
-  it('ignores stale checks after a retry and refreshes when setup changes', async () => {
-    const api = currentApiMock(); let old!: (value: InboundMcpSetupStatus) => void;
+  it.each(['status', 'IPC error'])('ignores a stale %s after a retry and refreshes when setup changes', async outcome => {
+    const api = currentApiMock();
+    let resolveOld!: (value: InboundMcpSetupStatus) => void;
+    let rejectOld!: (error: Error) => void;
     api.override('inboundMcp.status', () => ok); api.override('inboundMcp.install', () => ok);
     const view = render(<InboundMcpStatus/>); await screen.findByText('已配置');
-    api.override('inboundMcp.status', () => new Promise<InboundMcpSetupStatus>(resolve => { old = resolve; }));
+    api.mockOf('inboundMcp.status').mockImplementationOnce(() => new Promise<InboundMcpSetupStatus>((resolve, reject) => {
+      resolveOld = resolve;
+      rejectOld = reject;
+    }));
     fireEvent(window, new Event('focus'));
+    await waitFor(() => expect(api.mockOf('inboundMcp.status')).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
     await waitFor(() => expect(screen.getByRole('button', { name: '重新检查' }).hasAttribute('disabled')).toBe(false));
-    await act(async () => old(failed)); expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => {
+      if (outcome === 'status') resolveOld(failed);
+      else rejectOld(new Error('stale status request failed'));
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
     api.override('inboundMcp.status', () => failed);
     act(() => api.emit('inboundMcp:changed', failed)); await screen.findByRole('alert');
     view.unmount();

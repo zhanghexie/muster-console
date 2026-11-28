@@ -50,6 +50,8 @@ describe('手动清单写失败一次性提示（send-queue F-02）', () => {
     quotaFail(true);
     mountHook();
     const toast = currentApiMock().mockOf('notify.toast');
+    expect(toast).not.toHaveBeenCalled();
+    await act(async () => { hookApi!.addTosend('首条写入失败'); });
     await waitFor(() => expect(toast).toHaveBeenCalled());
     expect(toast.mock.calls[0][0].text).toContain('清单未能保存');
     // 连续失败：再加两条，仍只有一次提示

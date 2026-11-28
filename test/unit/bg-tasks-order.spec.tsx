@@ -14,3 +14,21 @@ it('keeps a newer push when the initial session snapshot arrives late', async ()
   expect(screen.getByText(/new/)).toBeTruthy();
   expect(screen.queryByText(/old/)).toBeNull();
 });
+
+it('fetches the latest messages when the task panel reopens', async () => {
+  const api = currentApiMock();
+  const list = api.mockOf('bgTasks.list');
+  list.mockResolvedValueOnce({ tasks: [], messages: { task: [{ id: 'before-close' }] } });
+  function View({ open }: { open: boolean }) {
+    const state = useBgTasks('one', open);
+    return <output>{state.messagesByTask.task?.map(message => message.id).join(',')}</output>;
+  }
+  const { rerender } = render(<View open={false} />);
+  await screen.findByText('before-close');
+  list.mockResolvedValueOnce({ tasks: [], messages: { task: [{ id: 'while-closed' }] } });
+  rerender(<View open />);
+  expect(await screen.findByText('while-closed')).toBeTruthy();
+  expect(api.mockOf('bgTasks.subscribeMessages')).toHaveBeenCalledWith('one', true);
+  rerender(<View open={false} />);
+  expect(api.mockOf('bgTasks.subscribeMessages')).toHaveBeenLastCalledWith('one', false);
+});

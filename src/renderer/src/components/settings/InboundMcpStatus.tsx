@@ -18,19 +18,20 @@ export function useInboundMcpStatus(active = true) {
   const retrying = useRef(false);
   const owner = useRequestOwner(active);
   const query = useAsyncQuery(active ? [revision] : null, async () => {
-    const next = await window.api.inboundMcp.status();
-    if (!next || !Array.isArray(next.engines)) throw new Error(t('无法读取自动配置状态'));
-    return next;
+    if (retrying.current) return null;
+    const request = owner.begin();
+    try {
+      const next = await window.api.inboundMcp.status();
+      if (!next || !Array.isArray(next.engines)) throw new Error(t('无法读取自动配置状态'));
+      return { request, status: next };
+    } catch (error) {
+      return { request, status: { ok: false, engines: [], error: String(error instanceof Error ? error.message : error) } };
+    }
   });
   const [seenQuery, setSeenQuery] = useState(query.data);
   if (!query.loading && query.data && query.data !== seenQuery) {
     setSeenQuery(query.data);
-    setStatus(query.data);
-  }
-  const [seenError, setSeenError] = useState(query.error);
-  if (!query.loading && query.error && query.error !== seenError) {
-    setSeenError(query.error);
-    setStatus({ ok: false, engines: [], error: String(query.error instanceof Error ? query.error.message : query.error) });
+    if (active && owner.isCurrent(query.data.request)) setStatus(query.data.status);
   }
   const load = useCallback(async (repair = false): Promise<void> => {
     if (retrying.current) return;

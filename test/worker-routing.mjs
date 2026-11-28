@@ -28,6 +28,7 @@ Module._load = function (request, parent) {
   return originalLoad.apply(this, arguments);
 };
 const load = file => require(path.join(root, 'src', file));
+let closeMailbox = () => {};
 
 try {
   const { ConfigManager } = load('main/config.ts');
@@ -51,9 +52,11 @@ try {
   const { createSessionWithTask } = load('main/capabilities/hosts/creation.ts');
   const { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } = load('main/agent/agentScope.ts');
   const { delegateTask } = load('main/tasks/delegate.ts');
+  const { WORKER_DELEGATION_CONTRACT } = load('shared/workerBrief.ts');
   const { RuntimePreflightError } = load('shared/runtimePreflight.ts');
   const { recoverWorkerRouteAfterRestart } = load('shared/workerRouting.ts');
-  const { setAgentMessagesUserDataDir, readAgentMessageLedger } = load('main/metaAgent/messageStore.ts');
+  const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = load('main/metaAgent/messageStore.ts');
+  closeMailbox = resetMessageStoreChainsForTest;
   const { harnessModelId, harnessModelSelectionKey } = load('shared/harnessModelSelection.ts');
   setAgentMessagesUserDataDir(tmp);
   const runtimes = [{ id: 'pi', enabled: true, surface: 'chat' }, { id: 'codex-gui', enabled: true, surface: 'chat' }];
@@ -149,7 +152,8 @@ try {
   assert.deepEqual(starts.map(input => input.inheritMeta.modelOverride.providerId), ['first', 'second']);
   assert.equal(starts[0].reservedSessionId, starts[1].reservedSessionId);
   assert.equal(rows.length, 1);
-  assert.deepEqual(submittedTasks, [{ sessionId: rows[0].id, text: 'One logical task' }], 'only the committed GUI Worker receives the first task');
+  assert.deepEqual(submittedTasks, [{ sessionId: rows[0].id, text: WORKER_DELEGATION_CONTRACT + '\n\nOne logical task' }],
+    'only the committed GUI Worker receives the delegation instructions and the first task');
   assert.equal(readAgentMessageLedger(workspace, 'ws').messages.length, 0, 'a new GUI task does not duplicate its first input in the mailbox');
   assert.equal(result.routing.attempt, 2);
   assert.equal(result.routing.reason, 'engine-unavailable');
@@ -458,7 +462,7 @@ try {
   assert.deepEqual(starts.at(-1).isolationGroups, [{ rootId: 'root', relativePath: '', repoSet: [] }]);
   assert.deepEqual(starts.at(-1).inheritMeta, { modelOverride: codexModel, modelParameters: { reasoning: 'max' } });
   assert.equal(child.session.workerRouting.crossHarnessRestricted, true, 'startup selection does not authorize a later handoff');
-  assert.deepEqual(submittedTasks.at(-1), { sessionId: child.session.id, text: childInput.task });
+  assert.deepEqual(submittedTasks.at(-1), { sessionId: child.session.id, text: WORKER_DELEGATION_CONTRACT + '\n\n' + childInput.task });
 
   const launched = starts.length;
   await assert.rejects(launchChild({ ...childInput, asSubagent: false }), /cross-Harness.*subagent/i);
@@ -493,6 +497,7 @@ try {
   console.log('worker-routing: global inheritance, empty override, durable generations, per-source launch/cooldown, consent isolation and atomic receipts verified');
   console.log('worker-routing: an exact Codex child preserves model, reasoning, parent, isolation and assignment; restricted launches fail before commit');
 } finally {
+  closeMailbox();
   Module._load = originalLoad;
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
 }

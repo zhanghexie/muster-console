@@ -3121,7 +3121,7 @@ async function testMailboxWakeAdmission() {
 
 async function testInitialAssignmentNativeReceipt() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-assignment-'));
-  const { setAgentMessagesUserDataDir, readAgentMessageLedger } = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
+  const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
   const { sendSessionMail } = require(path.join(root, 'src/main/messages/assignment.ts'));
   const { attachMailboxWakes, flushMailboxWake } = require(path.join(root, 'src/main/messages/wake.ts'));
   const workspace = { id: 'assignment-fixture', name: 'Fixture', path: fixtureWorkspace };
@@ -3174,7 +3174,8 @@ async function testInitialAssignmentNativeReceipt() {
     await host.closeAll();
     await detach.drain();
     await host.flushPersistAsync();
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+    resetMessageStoreChainsForTest();
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
@@ -3206,7 +3207,7 @@ function installWorkerRouteSessionProjection(ctx) {
 async function testWorkerRouteNativeHandoff(scenario) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-route-host-'));
   const { GuiDeliveryError } = require(path.join(root, 'src/main/agentSession/types.ts'));
-  const { setAgentMessagesUserDataDir, readAgentMessageLedger } = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
+  const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
   const { sendSessionMail } = require(path.join(root, 'src/main/messages/assignment.ts'));
   const { attachMailboxWakes, holdMailboxWake } = require(path.join(root, 'src/main/messages/wake.ts'));
   const { readMailbox } = require(path.join(root, 'src/main/messages/read.ts'));
@@ -3527,7 +3528,8 @@ async function testWorkerRouteNativeHandoff(scenario) {
     await host.closeAll();
     await detach.drain();
     await host.flushPersistAsync();
-    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+    resetMessageStoreChainsForTest();
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 

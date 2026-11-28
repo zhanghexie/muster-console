@@ -170,7 +170,7 @@ PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质�
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
 
-CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 对已选中的验证使用 175 秒专项预算。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的 Chromium 视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell，Linux 同时安装浏览器所需的系统依赖。
+CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 让离线和组件阶段各使用 175 秒的专项预算，按顺序验证原选测范围。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
 
 质量检查、打包、冒烟、清单和 PR 审查草稿均通过 `setup-node` 配置 Node.js 24。工作流引用的 checkout、setup-node 和工件 Actions 也声明 Node.js 24 运行时。打包应用启动时使用 Electron 自带的运行时。`test/packaging-file-filters.mjs` 检查 CI 的 Node.js 版本、Actions 兼容版本，以及浏览器安装步骤的顺序和平台条件。
 

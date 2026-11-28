@@ -305,7 +305,11 @@ async function exercise(mode, directory) {
     if (['projection-change', 'win32-projection-change', 'serialization-loss'].includes(mode)) {
       assert.match(messages[0].content[0].text, /unconfirmed/);
     }
-    if (mode === 'parallel') assert.match(messages[1].content[0].text, /not dispatched/);
+    if (mode === 'parallel') {
+      const rejected = JSON.parse(messages[1].content[0].text);
+      assert.equal(rejected.ok, false);
+      assert.match(rejected.error, /not dispatched|requires delivery or independent recovery/);
+    }
   } finally {
     delete globalThis.__schedulerPiDesktopHandler;
     delivery.close(); session?.dispose(); if (stop) await stop;

@@ -48,10 +48,13 @@ try {
   const entry = path.join(output, 'electron.cjs');
   await fs.writeFile(entry, `const {app,BrowserWindow}=require('electron');
 app.setPath('userData', ${JSON.stringify(path.join(output, 'electron-profile'))});
-app.whenReady().then(()=>{const win=new BrowserWindow({width:1200,height:850,titleBarStyle:'hidden',webPreferences:{sandbox:true}});win.setIgnoreMouseEvents(true);
+app.whenReady().then(()=>{const win=new BrowserWindow({width:1200,height:850,titleBarStyle:'hidden',webPreferences:{sandbox:true,backgroundThrottling:false}});win.setIgnoreMouseEvents(true);
 win.fixtureHtmlFullscreen=false;
+win.fixtureNativeFullscreen=false;
 win.on('enter-html-full-screen',()=>{ win.fixtureHtmlFullscreen=true; });
 win.on('leave-html-full-screen',()=>{ win.fixtureHtmlFullscreen=false; });
+win.on('enter-full-screen',()=>{ win.fixtureNativeFullscreen=true; });
+win.on('leave-full-screen',()=>{ win.fixtureNativeFullscreen=false; });
 win.loadURL('${baseUrl}/?fullscreen');});
 app.on('window-all-closed',()=>app.quit());`);
   app = await _electron.launch({ args: [entry], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } });
@@ -63,29 +66,45 @@ app.on('window-all-closed',()=>app.quit());`);
   const frames = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const fullscreenState = () => app.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows()[0];
-    return { html: window.fixtureHtmlFullscreen, native: window.isFullScreen(), focused: window.isFocused() };
+    return { html: window.fixtureHtmlFullscreen, native: window.isFullScreen(), nativeEvent: window.fixtureNativeFullscreen, focused: window.isFocused() };
   });
   await page.locator('[data-session="a"]').waitFor();
   const nativeWindowVerified = process.platform !== 'darwin' || (await fullscreenState()).focused;
   evidence.nativeWindowVerified = nativeWindowVerified;
   if (!nativeWindowVerified) console.log('macOS window is unfocused. Checking actual Electron HTML fullscreen, layout, and exit; native Space transition is unavailable.');
   const waitFullscreen = async value => {
-    await page.waitForFunction(value => !!document.fullscreenElement === value, value);
+    await page.waitForFunction(value => !!document.fullscreenElement === value &&
+      (document.querySelector('.center-panel')?.classList.contains('is-pane-fullscreen') ?? false) === value,
+    value, { polling: 50 });
     const deadline = Date.now() + 8000;
     let state = await fullscreenState();
-    while ((state.html !== value || (nativeWindowVerified && state.native !== value)) && Date.now() < deadline) {
+    const nativeSettled = () => state.native === value && (process.platform !== 'darwin' || state.nativeEvent === value);
+    while ((state.html !== value || (nativeWindowVerified && !nativeSettled())) && Date.now() < deadline) {
       await new Promise(resolve => setTimeout(resolve, 25));
       state = await fullscreenState();
     }
     assert.equal(state.html, value);
-    if (nativeWindowVerified) assert.equal(state.native, value);
+    if (nativeWindowVerified) assert.ok(nativeSettled(), JSON.stringify(state));
     await frames();
   };
-  const menu = async (slot, label) => {
+  const revealToolbar = async slot => {
     const pane = page.getByTestId(`center-pane-${slot}`), rect = await pane.boundingBox(); assert.ok(rect);
-    await page.mouse.move(rect.x + rect.width / 2, rect.y + 4);
+    // After a native Space transition macOS can deliver a move at the physical
+    // cursor after the first CDP move. Re-enter with trusted input if that happens.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await page.mouse.move(rect.x + rect.width / 2, rect.y + 4);
+      try {
+        await page.waitForFunction(slot => Number(getComputedStyle(document.querySelector(`[data-testid="center-pane-${slot}"] [role="toolbar"]`)).opacity) === 1,
+          slot, { timeout: 1500 });
+        return;
+      } catch (error) {
+        if (error.name !== 'TimeoutError' || attempt === 2) throw error;
+      }
+    }
+  };
+  const menu = async (slot, label) => {
+    await revealToolbar(slot);
     const handle = page.getByTestId(`center-pane-handle-${slot}`);
-    await page.waitForFunction(slot => Number(getComputedStyle(document.querySelector(`[data-testid="center-pane-${slot}"] [role="toolbar"]`)).opacity) === 1, slot);
     await handle.click();
     await page.getByRole('menuitemcheckbox', { name: label, exact: true }).click();
     await page.getByRole('menu').waitFor({ state: 'detached' });
@@ -125,8 +144,7 @@ app.on('window-all-closed',()=>app.quit());`);
       assert.equal(await page.locator('.chrome-bar').isVisible(), false);
       await page.screenshot({ path: path.join(output, `${theme}-${kind}-fullscreen.png`) });
       const hoverX = await page.evaluate(() => innerWidth / 2);
-      await page.mouse.move(hoverX, 4);
-      await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-testid="center-pane-1"] [role="toolbar"]')).opacity) === 1);
+      await revealToolbar(1);
       await page.screenshot({ path: path.join(output, `${theme}-${kind}-toolbar-revealed.png`) });
       if (kind === 'extension') await draft.click();
       else await page.mouse.move(hoverX, 240);

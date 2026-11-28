@@ -45,10 +45,7 @@ try {
     'turnAbortKey', 'abortPiTurn', 'disposePiSessionResources', 'sessionModelReasoning', 'runPiTurn',
     'createPiSession', 'assertLlmConnectionCurrent', 'runPiProvider', 'runScopedPiProvider',
     'compactOrchestratorSession', 'compactScopedOrchestratorSession'];
-  let providerSource = declarations('main/agent/providers/piProvider.ts', names);
-  const importBoundary = "import('../../tasks/workerRouting')";
-  assert.equal(providerSource.split(importBoundary).length, 2, 'only the routing module import is substituted');
-  providerSource = providerSource.replace(importBoundary, 'loadWorkerRoutingFixture()');
+  const providerSource = declarations('main/agent/providers/piProvider.ts', names);
 
   function fixture() {
     const base = { llm: { activeProviderId: 'selected', activeModelId: 'same-model', providers: [{
@@ -116,7 +113,7 @@ try {
       registerToolsFactory: async () => () => {}, createModeExtensionFactory: () => () => {}, ensureModeController: () => ({}),
       createCoreContextExtension: () => () => {}, CORE_CONTEXT_TOOL: 'core_context',
       createSchedulerDirectoryExtension: () => () => {}, createSchedulerWorkerRoutingExtension: () => () => {},
-      loadWorkerRoutingFixture: async () => ({ summarizeWorkerRoutingTiers: () => [] }),
+      summarizeWorkerRoutingTiers: () => [],
       createSkillSourceLoader: () => ({ getSkills: () => ({ skills: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
         reload: async () => { await hooks.reload?.(); } }), schedulerProjectedCatalog: () => [], toApiName: name => name,
       installAttachmentPayload() {}, emitPiContext() {}, subscribePiReview: () => () => {}, subscribePiTurn: () => () => {},

@@ -14,6 +14,7 @@ const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'domain-agent-worksp
 const packageRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'domain-agent-package-'));
 const createOptions = [];
 const guiModes = [];
+const restores = [];
 let created = 0;
 let opened = 0;
 const ctx = {
@@ -31,6 +32,11 @@ const ctx = {
       if (!session) throw new Error('session missing');
       session.archived = archived;
       return session;
+    },
+    async restoreArchived(id) {
+      assert.equal(sessions.get(id)?.archived, true, 'restore starts from an archived session');
+      restores.push(id);
+      return this.setArchived(id, false);
     },
     updateGuiMode(id, mode) { guiModes.push({ id, mode }); }
   },
@@ -67,6 +73,7 @@ const second = await service.openExtension({ ...base, packageFingerprint: `packa
 
 assert.equal(first.sessionId, second.sessionId, 'package reload preserves the Pi session transcript');
 assert.equal(created, 1, 'package reload does not create a second hidden session');
+assert.deepEqual(restores, [first.sessionId], 'package reload restores the retained session');
 assert.equal(createOptions[0].cwd, workspaceRoot, 'Pi cwd stays inside the registered workspace source root');
 assert.equal(createOptions[0].rootId, 'root-a', 'Pi session is bound to the registered source root');
 assert.deepEqual(guiModes, [{ id: 'session-1', mode: 'standard' }], 'extension agent sessions default to the standard permission level');

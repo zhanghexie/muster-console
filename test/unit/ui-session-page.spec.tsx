@@ -80,10 +80,11 @@ describe('CLI UI-only page', () => {
     const item = widget(1, 'browser');
     api.override('uiWidgets.list', async () => [item]);
     const callbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+    const disconnect = vi.fn();
     vi.stubGlobal('IntersectionObserver', class {
-      constructor(callback: typeof callbacks[number]) { callbacks.push(callback); }
+      constructor(private readonly callback: typeof callbacks[number]) { callbacks.push(callback); }
       observe(): void {}
-      disconnect(): void {}
+      disconnect(): void { disconnect(this.callback); }
     });
     const view = render(<UiSessionPage sessionId="cli" visible />);
     try {
@@ -94,6 +95,7 @@ describe('CLI UI-only page', () => {
       expect(receipts).toHaveBeenLastCalledWith(item.path, expect.objectContaining({ visible: true }), expect.any(String));
 
       view.rerender(<UiSessionPage sessionId="cli" visible={false} />);
+      expect(disconnect).toHaveBeenCalledWith(callbacks[1]);
       expect(receipts).toHaveBeenLastCalledWith(item.path, expect.objectContaining({ visible: false }), expect.any(String));
       // A queued observation or late frame load from the previous tab cannot
       // make the now-hidden presentation appear visible again.
@@ -103,8 +105,9 @@ describe('CLI UI-only page', () => {
       expect(view.container.querySelector('iframe')).toBe(frame);
 
       view.rerender(<UiSessionPage sessionId="cli" visible />);
+      const receiptCount = receipts.mock.calls.length;
       act(() => callbacks[1]!([{ isIntersecting: true }]));
-      expect(receipts).toHaveBeenLastCalledWith(item.path, expect.objectContaining({ visible: false }), expect.any(String));
+      expect(receipts).toHaveBeenCalledTimes(receiptCount);
       act(() => callbacks.at(-1)!([{ isIntersecting: true }]));
       expect(receipts).toHaveBeenLastCalledWith(item.path, expect.objectContaining({ visible: true }), expect.any(String));
     } finally {

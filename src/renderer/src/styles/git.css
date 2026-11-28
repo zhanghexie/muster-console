@@ -256,7 +256,7 @@
 }
 .git-remote-count {
   font-size: var(--font-micro);
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }

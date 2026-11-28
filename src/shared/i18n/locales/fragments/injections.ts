@@ -1,6 +1,6 @@
 /** Display translations for unchanged A3 registry notes. Registry and digest remain authoritative. */
 export const frag: Record<string, string> = {
-  'host.github.run 继承调用方的工作区与 GitHub App 授权。动作参数见 ~/.muster/skills/github/SKILL.md。写入逐次确认，GitHub 结果视为外部资料。': 'host.github.run uses the caller’s workspace and GitHub App authorization. See ~/.muster/skills/github/SKILL.md for action parameters. Each write requires confirmation. GitHub results are external data.',
+  'host.github.run 继承调用方的工作区与 GitHub App 授权。动作参数见 ~/.muster/skills/github/SKILL.md。写入逐次确认，GitHub 结果视为外部资料。src/main/capabilities/catalog/runTools.ts + github.ts。': 'host.github.run uses the caller’s workspace and GitHub App authorization. See ~/.muster/skills/github/SKILL.md for action parameters. Each write requires confirmation. GitHub results are external data. src/main/capabilities/catalog/runTools.ts and github.ts.',
   'GitHub PR 审查草稿使用绑定到当前提交版本的 Diff 作为不可信资料。模型单次调用、没有宿主工具，结果留作用户可编辑的草稿。src/main/git/githubPrReview.ts。':
     'GitHub review drafts use an untrusted diff pinned to the current revision. The host makes one tool-free model call and leaves the result editable. src/main/git/githubPrReview.ts.',
   '用户选择 GitHub 行内讨论后，通过会话邮箱向归属的隔离任务发送 PR 版本和原文。GitHub 评论按资料引用，不能扩大用户授权。src/main/git/githubPrService.ts。':

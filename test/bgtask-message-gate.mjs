@@ -93,8 +93,7 @@ const managerSrc = fs.readFileSync(
     /subscribeMessages\(sessionId, false\)/,
     '卸载时必须退订，否则门控形同虚设'
   );
-  // 订阅时要补齐全量：关面板期间主进程没推，直接订阅会缺中间轮次
-  assert.match(hookSrc, /bgTasks\.list\(sessionId\)\.then\(\(r\) => \{\s*if \(alive && r\?\.messages\)/, '订阅时应走 list 补齐当前全量');
+  // 订阅后的补齐和迟到快照由 test/unit/bg-tasks-order.spec.tsx 验证。
 
   const areaSrc = fs.readFileSync(
     path.join(root, 'src/renderer/src/agentChat/BgTasksArea.tsx'),

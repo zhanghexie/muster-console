@@ -7,8 +7,11 @@ export function useIntersectionVisibility(ref: RefObject<Element>, enabled: bool
     const element = ref.current;
     if (!enabled || !element) return;
     if (typeof IntersectionObserver === 'undefined') { current.current(true); return; }
-    const observer = new IntersectionObserver(entries => current.current(entries.some(entry => entry.isIntersecting)), { rootMargin });
+    let attached = true;
+    const observer = new IntersectionObserver(entries => {
+      if (attached) current.current(entries.some(entry => entry.isIntersecting));
+    }, { rootMargin });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => { attached = false; observer.disconnect(); };
   }, [ref, enabled, rootMargin]);
 }

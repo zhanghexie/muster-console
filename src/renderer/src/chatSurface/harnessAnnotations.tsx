@@ -225,27 +225,17 @@ function SnapshotSegment(props: {
   );
 }
 
-/** 注入快照卡（§6.1）：只在代际首次生效/变化的回合出卡；展开看全文（滚动）+ 工具目录 */
-export function HarnessInjectCard(props: {
+interface HarnessInjectionCardProps {
   snapshot: GuiInjectionView;
   change?: HarnessInjectionChange;
   loadDetails?: (ref: GuiInjectionDetailRef) => Promise<GuiInjectionDetailsResult>;
-}): React.JSX.Element {
+}
+
+/** 注入快照卡（§6.1）：只在代际首次生效/变化的回合出卡；展开看全文（滚动）+ 工具目录 */
+export function HarnessInjectCard(props: HarnessInjectionCardProps): React.JSX.Element {
   const { t } = useTranslation();
   const { snapshot: view, change } = props;
   const [open, setOpen] = React.useState(false);
-  const [attempt, setAttempt] = React.useState(0);
-  const detailKey = isSummary(view) ? view.details.key : '';
-  const query = useAsyncQuery(open && isSummary(view) ? [detailKey, props.loadDetails, attempt] : null, async () => {
-    if (!isSummary(view) || !props.loadDetails) throw new Error(t('注入详情暂不可用'));
-    return { key: detailKey, loader: props.loadDetails, result: await props.loadDetails(view.details) };
-  });
-  const detail = !query.loading && query.data?.key === detailKey && query.data.loader === props.loadDetails ? query.data.result : undefined;
-  const snapshot = isSummary(view) ? detail?.ok ? detail.snapshot : undefined : view;
-  const loading = open && query.loading;
-  const error = query.error ? String(query.error) : detail && !detail.ok ? detail.error : '';
-  const load = () => setAttempt(value => value + 1);
-  const toggle = (next: boolean): void => { setOpen(next); if (next) setAttempt(value => value + 1); };
   const changeParts: string[] = change
     ? [
         ...change.updated.map((s) => `${s} ${t('更新')}`),
@@ -258,7 +248,7 @@ export function HarnessInjectCard(props: {
   return (
     <div className="harness-a harness-inject">
       <AnimatedDetails
-        open={open} onToggle={toggle}
+        open={open} onToggle={setOpen}
         summary={
           <>
             <span className="h-ico" aria-hidden>
@@ -285,68 +275,88 @@ export function HarnessInjectCard(props: {
           </>
         }
       >
-        {loading ? <p className="h-metadata-status" role="status">{t('正在读取注入详情…')}</p> : null}
-        {error ? <p className="h-metadata-status" role="alert">{error} <button className="h-metadata-action" type="button" onClick={load}>{t('重试')}</button></p> : null}
-        {snapshot?.segments.map((seg, i) => (
-          <SnapshotSegment
-            key={`${seg.source}-${i}`}
-            source={seg.source}
-            text={seg.text}
-            chars={seg.chars}
-            badge={
-              change
-                ? change.added.includes(seg.source)
-                  ? t('新增')
-                  : change.updated.includes(seg.source)
-                    ? t('更新')
-                    : undefined
-                : undefined
-            }
-          />
-        ))}
-        {snapshot?.enginePrompt ? (
-          <SnapshotSegment
-            source={t('引擎系统提示词')}
-            text={snapshot.enginePrompt.text}
-            chars={snapshot.enginePrompt.chars}
-            badge={change?.enginePromptChanged ? t('更新') : undefined}
-          />
-        ) : null}
-        {snapshot?.tools?.length ? (
-          <div className="harness-seg harness-tools">
-            <label>
-              {t('工具 {{n}} 个', { n: snapshot.tools.length })}
-              {change?.toolsChanged ? <span className="h-badge-inline">{t('更新')}</span> : null}
-            </label>
-            {snapshot.tools.map((tool) => (
-              <AnimatedDetails
-                key={tool.name}
-                className="h-tool"
-                summary={
-                  <>
-                    <code>{tool.name}</code>
-                    {tool.source ? <span className="h-tool-src">{tool.source}</span> : null}
-                    {tool.description ? (
-                      <span className="h-tool-desc" title={tool.description}>
-                        {tool.description}
-                      </span>
-                    ) : null}
-                  </>
-                }
-              >
-                {tool.params?.length ? (
-                  <div className="h-tool-params">
-                    {tool.params.map((p) => (
-                      <div key={p}>{p}</div>
-                    ))}
-                  </div>
-                ) : null}
-              </AnimatedDetails>
-            ))}
-          </div>
-        ) : null}
+        {open ? <HarnessInjectionDetails {...props} /> : null}
       </AnimatedDetails>
     </div>
+  );
+}
+
+/** The open body owns the fetched snapshot, so collapse releases the data and pending request. */
+function HarnessInjectionDetails({ snapshot: view, change, loadDetails }: HarnessInjectionCardProps): React.JSX.Element {
+  const { t } = useTranslation();
+  const [attempt, setAttempt] = React.useState(0);
+  const detailKey = isSummary(view) ? view.details.key : '';
+  const query = useAsyncQuery(isSummary(view) ? [detailKey, loadDetails, attempt] : null, async () => {
+    if (!isSummary(view) || !loadDetails) throw new Error(t('注入详情暂不可用'));
+    return loadDetails(view.details);
+  });
+  const detail = query.loading ? undefined : query.data;
+  const snapshot = isSummary(view) ? detail?.ok ? detail.snapshot : undefined : view;
+  const error = !isSummary(view) || query.loading ? '' : query.error ? String(query.error) : detail && !detail.ok ? detail.error : '';
+  const retry = () => setAttempt(value => value + 1);
+  return (
+    <>
+      {query.loading ? <p className="h-metadata-status" role="status">{t('正在读取注入详情…')}</p> : null}
+      {error ? <p className="h-metadata-status" role="alert">{error} <button className="h-metadata-action" type="button" onClick={retry}>{t('重试')}</button></p> : null}
+      {snapshot?.segments.map((seg, i) => (
+        <SnapshotSegment
+          key={`${seg.source}-${i}`}
+          source={seg.source}
+          text={seg.text}
+          chars={seg.chars}
+          badge={
+            change
+              ? change.added.includes(seg.source)
+                ? t('新增')
+                : change.updated.includes(seg.source)
+                  ? t('更新')
+                  : undefined
+              : undefined
+          }
+        />
+      ))}
+      {snapshot?.enginePrompt ? (
+        <SnapshotSegment
+          source={t('引擎系统提示词')}
+          text={snapshot.enginePrompt.text}
+          chars={snapshot.enginePrompt.chars}
+          badge={change?.enginePromptChanged ? t('更新') : undefined}
+        />
+      ) : null}
+      {snapshot?.tools?.length ? (
+        <div className="harness-seg harness-tools">
+          <label>
+            {t('工具 {{n}} 个', { n: snapshot.tools.length })}
+            {change?.toolsChanged ? <span className="h-badge-inline">{t('更新')}</span> : null}
+          </label>
+          {snapshot.tools.map((tool) => (
+            <AnimatedDetails
+              key={tool.name}
+              className="h-tool"
+              summary={
+                <>
+                  <code>{tool.name}</code>
+                  {tool.source ? <span className="h-tool-src">{tool.source}</span> : null}
+                  {tool.description ? (
+                    <span className="h-tool-desc" title={tool.description}>
+                      {tool.description}
+                    </span>
+                  ) : null}
+                </>
+              }
+            >
+              {tool.params?.length ? (
+                <div className="h-tool-params">
+                  {tool.params.map((p) => (
+                    <div key={p}>{p}</div>
+                  ))}
+                </div>
+              ) : null}
+            </AnimatedDetails>
+          ))}
+        </div>
+      ) : null}
+    </>
   );
 }
 

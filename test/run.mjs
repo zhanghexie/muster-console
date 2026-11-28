@@ -249,17 +249,27 @@ function startUnitSuite(plan) {
       : plan.mode === 'files'
         ? [vitestBin, 'run', ...plan.files]
       : [vitestBin, 'run'];
-  if (remaining() === 0) return Promise.resolve({ code: 1, ms: 0, out: '时间预算已用完，组件测试未执行。', timedOut: true });
+  // Broad CI comparisons still run both phases in sequence. Each phase gets
+  // the bounded specialist allowance, while local/full runs share one deadline.
+  const unitDeadline = ciReleaseComparison ? testDeadline(capMs) : deadline;
+  const unitBudget = Math.max(0, unitDeadline - Date.now());
+  if (unitBudget === 0) return Promise.resolve({ code: 1, ms: 0, out: '时间预算已用完，组件测试未执行。', timedOut: true });
   return execute(process.execPath, args, {
       cwd: repoRoot,
       // 全量为显式请求，别让 vitest.config 的 AI 守卫再降级一次
       env: plan.mode === 'full' ? { ...process.env, TEST_FULL: '1', TEST_FULL_SUITE: '1', TEST_DEADLINE: String(deadline) } : process.env,
       onOutput: plan.mode === 'full' ? data => process.stdout.write(data) : undefined,
-      timeoutMs: remaining()
+      timeoutMs: unitBudget
   });
 }
 
 const unitLabel = (plan) => (plan.mode === 'full' ? 'test:unit' : 'test:unit(daily)');
+
+async function exitWithReport(code) {
+  // CI reads a pipe. Wait for buffered test output and the summary to reach it.
+  await new Promise(resolve => process.stdout.write('', resolve));
+  process.exit(code);
+}
 
 if (daily && deferred.length > 0) {
   console.log(`daily: 其余 ${deferred.length - mergedSpecial} 个专项测试不默认执行（test:integration / test:visual / test:audit）；本次结果只代表日常范围加并入项。`);
@@ -285,7 +295,7 @@ if (files.length === 0) {
     if (unit.code !== 0) console.log(unit.out.trimEnd());
     if (unit.timedOut) console.log('时间预算已用完，组件验证未完成。');
     console.log(`${unit.code === 0 ? 'ok  ' : 'FAIL'} ${unitLabel(unitPlan)}  ${unit.ms}ms（Vitest 组件单测）`);
-    process.exit(unit.code === 0 ? 0 : 1);
+    await exitWithReport(unit.code === 0 ? 0 : 1);
   }
   console.error(
     filters.length > 0
@@ -398,4 +408,4 @@ console.log(`\nslowest: ${slowest.map((r) => `${r.key} ${r.ms}ms`).join(', ')}`)
 // 组件单测算作一项（它自己内部有上百个 spec，这里只计成败）
 const total = results.length + (unit ? 1 : 0);
 console.log(failed ? `${failed}/${total} failed  ${wall}ms` : `${total} passed  ${wall}ms（${Date.now() - suiteStarted}ms 含选测）`);
-process.exit(failed ? 1 : 0);
+await exitWithReport(failed ? 1 : 0);
