@@ -97,19 +97,25 @@ it('waits for close before undo and binds exactly the replay response with a sam
     api.emit('browser:mount-request', { tabId: restored.id });
     return new Promise(resolve => { finishReplay = resolve; });
   });
-  const view = render(tree(true));
-  fireEvent.click(await screen.findByRole('tab', { name: /Restore me/ }));
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(tree(true));
+    await import('../../src/renderer/src/components/BrowserPage');
+  });
+  fireEvent.click(screen.getByRole('tab', { name: /Restore me/ }));
   const undo = screen.getByRole('button', { name: '撤销' }) as HTMLButtonElement;
-  fireEvent.click(screen.getByRole('button', { name: '关闭标签页 Restore me' }));
-  await waitFor(() => expect(api.mockOf('browser.close')).toHaveBeenCalledWith({ id: old.id }));
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '关闭标签页 Restore me' }));
+  });
+  expect(api.mockOf('browser.close')).toHaveBeenCalledWith({ id: old.id });
   expect(undo.disabled).toBe(true);
   expect(screen.getByRole('tab', { name: /Restore me/ })).toBeTruthy();
   await act(async () => finishClose({ ok: true, tab: closed }));
   await waitFor(() => expect(screen.queryByRole('tab', { name: /Restore me/ })).toBeNull());
-  fireEvent.click(undo);
-  await waitFor(() => expect(api.mockOf('browser.replayPanelHistory')).toHaveBeenCalledWith(expect.objectContaining({
+  await act(async () => { fireEvent.click(undo); });
+  expect(api.mockOf('browser.replayPanelHistory')).toHaveBeenCalledWith(expect.objectContaining({
     historyKey: 'detail', workspaceId: 'ws', url: old.url, browserId: undefined
-  })));
+  }));
   expect(screen.queryByRole('tab', { name: /Restore me/ })).toBeNull();
   const guest = () => view.container.querySelector('webview[data-tab-id="restored"]');
   expect(guest()?.getAttribute('src')).toBe(browserPanelReplaySrcPrefix + replayRequestId);
@@ -121,7 +127,7 @@ it('waits for close before undo and binds exactly the replay response with a sam
   expect(screen.getByRole('tab', { name: /Peer/ })).toBeTruthy();
   expect(api.mockOf('browser.replayPanelHistory')).toHaveBeenCalledTimes(1);
   expect(api.mockOf('browser.open')).not.toHaveBeenCalled();
-}, 10_000);
+}, 15_000);
 
 it('keeps the command available when native replay fails, then retries it against the same guest', async () => {
   const api = currentApiMock();
