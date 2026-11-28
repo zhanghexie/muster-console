@@ -266,14 +266,15 @@ describe('Git hiddenView 持久化', () => {
 
     const eye = await screen.findByTitle(/只显示已隐藏的仓库/);
     expect(eye.className).toContain('is-on');
-    await waitFor(() => {
-      expect(screen.getByText('secret')).toBeTruthy();
-      expect(screen.queryByText(/^a$/)).toBeNull();
-    });
+    const repos = within(await screen.findByRole('tree', { name: '仓库' }));
+    expect(repos.getByText('secret', { exact: true })).toBeTruthy();
+    expect(repos.queryByText('a', { exact: true })).toBeNull();
 
     fireEvent.click(eye);
     await waitFor(() => {
       expect(patches.some((p) => p.git?.hiddenView === 'exclude')).toBe(true);
+      expect(repos.getByText('a', { exact: true })).toBeTruthy();
+      expect(repos.queryByText('secret', { exact: true })).toBeNull();
     });
   });
 

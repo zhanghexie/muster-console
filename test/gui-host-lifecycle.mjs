@@ -3173,7 +3173,8 @@ async function testInitialAssignmentNativeReceipt() {
     detach();
     await host.closeAll();
     await detach.drain();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await host.flushPersistAsync();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 
@@ -3525,7 +3526,8 @@ async function testWorkerRouteNativeHandoff(scenario) {
     releaseWake();
     await host.closeAll();
     await detach.drain();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    await host.flushPersistAsync();
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 }
 

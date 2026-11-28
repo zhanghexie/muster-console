@@ -134,7 +134,7 @@ export function KnowledgePanel({ api, workspaceKey, initialTab = 'active', initi
     setSeenInitialList(initialList.data);
     if (initialList.data.workspaceKey === workspaceKey && initialList.data.token === generation.current) {
       if (initialList.data.data) { setSnapshot({ workspaceKey, data: initialList.data.data }); setError(''); }
-      else setError(translate('记忆列表刷新失败：{{error}}', { error: initialList.data.error }));
+      else setError(t('记忆列表刷新失败：{{error}}', { error: initialList.data.error }));
     }
   }
   const busy = operationBusy || initialList.loading;

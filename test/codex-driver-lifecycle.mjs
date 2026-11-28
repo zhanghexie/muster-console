@@ -232,12 +232,18 @@ const cases = {
     // (workerPath) refuses to launch the CLI and reports the denial itself,
     // leaving a genuinely empty container that can be safely released.
     fs.writeFileSync(jobPath, `# MUSTER_WINDOWS_JOB_PROTOCOL=opened-challenge-v1
+param([int]$WorkerPid)
+$ErrorActionPreference = 'Stop'
+$worker = [System.Diagnostics.Process]::GetProcessById($WorkerPid)
+$null = $worker.Handle
 [Console]::Out.WriteLine('{"type":"opened"}')
 $command = [Console]::In.ReadLine()
 if ($command -ne 'assign') { return }
 [Console]::Out.WriteLine('{"type":"ready"}')
 while ($null -ne ($command = [Console]::In.ReadLine())) {
   if ($command -ne 'reclaim') { continue }
+  $worker.Kill()
+  $worker.WaitForExit()
   [Console]::Out.WriteLine('{"type":"released"}')
   break
 }`);

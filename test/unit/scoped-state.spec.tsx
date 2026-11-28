@@ -16,3 +16,14 @@ test('a changed identity initializes new state in its first commit and a rerende
   rerender({ id: 'one', initial: 'first' });
   expect(committed).toEqual(['first', 'first edited', 'second', 'first']);
 });
+
+test('sessions peek stays closed after a workspace transition settles', () => {
+  const { rerender, result } = renderHook(({ hidden, inTransit }) =>
+    useScopedState([hidden, inTransit], false), { initialProps: { hidden: true, inTransit: false } });
+  act(() => result.current[1](true));
+  expect(result.current[0]).toBe(true);
+  rerender({ hidden: true, inTransit: true });
+  expect(result.current[0]).toBe(false);
+  rerender({ hidden: true, inTransit: false });
+  expect(result.current[0]).toBe(false);
+});

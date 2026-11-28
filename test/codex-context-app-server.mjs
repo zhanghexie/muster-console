@@ -217,7 +217,7 @@ for (const [method, thread] of [['thread/start', isolatedClient.startThread(sett
   assert.equal(fs.existsSync(path.join(source, 'generated.txt')), false);
 }
 assert.equal(fixtureGit(tree, 'branch', '--show-current'), row.worktreeBranch);
-assert.equal(fs.realpathSync(fixtureGit(context.cwd, 'rev-parse', '--show-toplevel')), fs.realpathSync(tree));
+assert.equal(fs.realpathSync.native(fixtureGit(context.cwd, 'rev-parse', '--show-toplevel')), fs.realpathSync.native(tree));
 assert.equal(fixtureGit(source, 'branch', '--show-current'), 'master');
 fs.writeFileSync(transcript, '');
 fs.writeFileSync(path.join(tmp, 'wrong-cwd'), '1');

@@ -113,16 +113,17 @@ const onlyChanged = runScope.scope === 'changed' || runScope.scope === 'changed-
 const withUnit = runScope.scope === 'full';
 const listOnly = argv.includes('--list');
 const daily = onlyChanged && !profile;
-// Leave time for process-tree cleanup and summary output. A broad release change
-// can carry several directly edited component specs. Give that explicit regression
-// set a bounded 90-second window while keeping the ordinary daily target at 55s.
+// Directly edited specs can dominate a release comparison. CI uses the
+// existing specialist-suite budget for that selection, with the same tests.
 const budgetChanged = onlyChanged
   ? (changedListPath
     ? fs.readFileSync(changedListPath, 'utf8').split(/\r?\n/).filter(Boolean)
     : changedFiles())
   : [];
 const directUnitTestCount = budgetChanged.filter(file => /test\/unit\/.*\.spec\.tsx?$/.test(file)).length;
-const capMs = daily ? (directUnitTestCount > 6 ? 90_000 : 55_000) : suiteBudgetMs(runScope.scope);
+const broadDaily = daily && directUnitTestCount > 6;
+const ciReleaseComparison = broadDaily && process.env.GITHUB_ACTIONS === 'true';
+const capMs = !daily || ciReleaseComparison ? suiteBudgetMs(runScope.scope) : broadDaily ? 90_000 : 55_000;
 const deadline = testDeadline(capMs, process.env, suiteStarted);
 const budgetMs = Math.max(0, deadline - suiteStarted);
 const remaining = () => Math.max(0, deadline - Date.now());

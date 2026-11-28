@@ -104,6 +104,14 @@ try {
   assert.equal(dryRun.code, 0, dryRun.out);
   assert.match(dryRun.out, /unit:.*files/);
   assert.doesNotMatch(dryRun.out, /Vitest 组件单测|RUN v|passed/);
+  fs.writeFileSync(list, Array.from({ length: 7 }, (_, i) => `test/unit/changed-${i}.spec.tsx`).join('\n'));
+  for (const [ci, cap] of [['false', 90], ['true', 175]]) {
+    const broadList = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--changed-files', list, '--list'], {
+      cwd: root, env: { ...process.env, GITHUB_ACTIONS: ci, TEST_BUDGET_MS: '', TEST_DEADLINE: '' }, timeoutMs: 15_000
+    });
+    assert.equal(broadList.code, 0, broadList.out);
+    assert.match(broadList.out, new RegExp(`budget=${cap}s`));
+  }
   for (const changes of ['', 'docs/README.md']) {
     fs.writeFileSync(list, changes);
     const boundaryList = await execute(process.execPath, [path.join(root, 'test/run.mjs'), '--changed-files', list, '--list'], { cwd: root, env: process.env, timeoutMs: 15_000 });

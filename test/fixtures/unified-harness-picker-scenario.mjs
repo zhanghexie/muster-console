@@ -40,8 +40,10 @@ export default async function ({ page, capture, assert, width }) {
   await page.getByRole('button', { name: '打开任务表单' }).click();
   const original = page.locator('.new-task-dialog:has(.new-task-environment)');
   await original.getByRole('textbox', { name: '任务' }).fill('Keep the original task');
-  // Playwright's trial click waits for the original dialog's opening transform to settle.
-  await original.getByRole('button', { name: '选择 Harness 和模型' }).click({ trial: true });
+  await page.locator('.new-task-dialog[data-mp-stage="in"]:has(.new-task-environment)').waitFor();
+  await original.evaluate(async dialog => {
+    await Promise.allSettled(dialog.getAnimations().map(animation => animation.finished));
+  });
   const formBounds = await original.boundingBox();
   await original.getByRole('button', { name: '选择 Harness 和模型' }).click();
   const launch = page.getByRole('dialog', { name: '选择 Harness 和模型' });
