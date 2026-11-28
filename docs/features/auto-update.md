@@ -28,7 +28,7 @@ Linux 当前发布矩阵生成 x64 的 AppImage 和 deb。开发态默认关闭�
 
 ## 发布到 GitHub
 
-从 `main` 手动运行 `release-quality`，勾选 `Build release artifacts (main only)` 并关闭 `Run quality checks only`。选好 Windows 和 macOS 的签名方式。安装包放在 `packaged-signed-*` Actions 工件内，未签名的 Windows 安装包放在 `packaged-unsigned-windows`。`release-manifest` 工件提供三份已校验的更新元数据及安装包的 SHA-256 清单。解开各平台工件后，将清单列出的文件及发布说明上传到同一版本标签的 GitHub Release。草稿资产齐全后再公开发布。[GitHub Actions 发布矩阵](testing.md#github-actions-发布矩阵)
+从 `main` 触发 `release-quality`，由 Actions 构建并验证安装和更新，再上传通过清单校验的公开资产。启用 `publish_release` 后，发布任务先填充 Release 草稿，逐个核对资产和标签 SHA，再公开发布。版本计算、触发命令和恢复步骤见 [发版手册](release-process.md)。
 
 | 更新元数据 | 对应该版本的资产 |
 |---|---|
@@ -56,7 +56,7 @@ Beta 标签使用 `vX.Y.Z-beta.N`，在 GitHub 发布时勾选「Set as a pre-re
 
 选择 `developer-id` 时使用 `Developer ID Application` 证书和 Apple 公证。继续使用 `MAC_CSC_LINK` 和 `MAC_CSC_KEY_PASSWORD`，另配 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。发布包应保持兼容的签名团队和 bundle ID。[Apple Developer ID](https://developer.apple.com/developer-id/)
 
-Windows 单平台可用 `npm run release:win` 直发。先更新版本、提交并推送对应源码，再从已配置 `GH_TOKEN`（仓库 Contents 写权限）的发布机运行。此命令按照 `releaseType: release` 直接公开 Windows 资产。多平台版本使用正式发布矩阵和 Release 草稿流程。
+公开桌面版本使用完整的跨平台发布矩阵。`npm run release:win` 是旧的 Windows 单平台发布入口，其产物仅覆盖 Windows。
 
 ## 升级验证
 

@@ -520,6 +520,17 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.ok(extractManifestIndex >= 0 && extractManifestIndex < manifestSteps.findIndex(step => step.run?.includes('verify-release-artifacts.mjs')), 'release manifest must hash the extracted installers');
   assert.match(manifestSteps[extractManifestIndex].run, /tar -xf "\$archive" -C "\$destination"/, 'each macOS updater manifest needs its own directory before assembly');
   assert.match(manifestSteps.find(step => step.with?.name?.includes('-manifest')).with.path, /latest\*\.yml/, 'the verified channel files must be available for publishing');
+  const publish = jobs['publish-release'];
+  const releaseInputs = definition.on.workflow_dispatch.inputs;
+  assert.equal(releaseInputs.publish_release.default, false);
+  assert.equal(releaseInputs.release_channel.default, 'beta');
+  assert.deepEqual(definition.permissions, { contents: 'read' });
+  assert.equal(publish.needs, 'release-artifact');
+  assert.equal(publish.if, "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release");
+  assert.deepEqual(publish.permissions, { contents: 'write' });
+  const bundleUpload = manifestSteps.find(step => step.with?.name === 'release-bundle');
+  assert.equal(bundleUpload?.if, 'inputs.publish_release');
+  assert.equal(publish.steps.find(step => step.uses?.startsWith('actions/download-artifact@'))?.with.name, bundleUpload.with.name);
   for (const name of ['macos-x64', 'macos-arm64']) {
     assert.match(packageJob.strategy.matrix.include.find(target => target.name === name).args, /--mac dmg zip/);
   }
