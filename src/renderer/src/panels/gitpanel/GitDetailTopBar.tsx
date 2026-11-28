@@ -5,7 +5,7 @@ import { useScopedGit } from './GitWorkspaceScope';
  * 当前分支与 Worktree 入口、work/history/pr 页签、
  * Fetch/Pull/Push 与开 PR。无 memo：重渲时机与原整面板渲染保持一致。
  */
-import React from 'react';
+import React, { useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightWorkspace } from '../../rightWorkspace';
 import { IconBranch, IconChevronDown, IconClock, IconDiff, IconRefresh, IconDownload, IconUpload, IconFetch, IconEye, IconPlus, IconPullRequest } from '../../components/icons';
@@ -78,6 +78,7 @@ export function GitDetailTopBar({
   const { t } = useTranslation();
   const git = useScopedGit();
   const bridge = useRightWorkspace();
+  const branchTriggerRef = useRef<HTMLButtonElement>(null);
   const branchName = status?.branch ?? selectedSummary?.branch ?? '…';
   const runRemote = (kind: RemoteKind) => runAction(() => git[kind](selectedPath));
   const remoteControls = remote ? (
@@ -91,6 +92,7 @@ export function GitDetailTopBar({
       <div className="git-branch-info">
         <button
           type="button"
+          ref={branchTriggerRef}
           className="git-branch-name-btn"
           title={t('点击切换 / 新建分支')}
           aria-label={t('切换分支 · {{branch}}', { branch: branchName })}
@@ -115,6 +117,7 @@ export function GitDetailTopBar({
         {selectedPath && status?.branch ? (
           <GitBranchPopover
             repoPath={selectedPath}
+            triggerRef={branchTriggerRef}
             currentBranch={status.branch}
             dirty={(status.files?.length ?? 0) > 0}
             open={branchPopOpen}

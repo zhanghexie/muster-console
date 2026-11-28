@@ -115,13 +115,21 @@ test('Git 安全交互：真实分区丢弃、慢推送回执、远端更新与�
     });
     await assertCheckoutControlsFit('深色');
     await expect(picker.locator('.c-select-value')).toBeVisible();
-    await test.step('当前分支按钮打开分支选择，完整检出路径仍可查', async () => {
-      await branchTrigger.press('Enter');
+    await test.step('当前分支按钮可开合分支选择，完整检出路径仍可查', async () => {
+      const branchLabel = branchTrigger.locator('.git-branch-name');
+      await branchLabel.click();
       await expect(branchTrigger).toHaveAttribute('aria-expanded', 'true');
       const branches = win.locator('.git-branch-pop');
       const currentBranch = branches.locator('.git-branch-item.is-current');
       await expect(currentBranch.getByText('main', { exact: true })).toBeVisible();
       await expect(currentBranch.getByText('当前', { exact: true })).toBeVisible();
+      await win.screenshot({ path: path.join(output, 'dark-branch-menu-open.png'), animations: 'disabled' });
+      await branchLabel.click();
+      await expect(branchTrigger).toHaveAttribute('aria-expanded', 'false');
+      await expect(branches).toBeHidden();
+      await win.screenshot({ path: path.join(output, 'dark-branch-menu-closed.png'), animations: 'disabled' });
+      await branchTrigger.press('Enter');
+      await expect(branchTrigger).toHaveAttribute('aria-expanded', 'true');
       await win.keyboard.press('Escape');
       await expect(branchTrigger).toHaveAttribute('aria-expanded', 'false');
       await expect(branches).toBeHidden();

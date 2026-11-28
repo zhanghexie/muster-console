@@ -3,7 +3,7 @@ import { useDomEvent } from '../hooks/useDomEvent';
 import { ErrorTip } from '../components/ErrorTip';
 import { BrandLoading } from '../components/BrandLoader';
 import { useScopedGit } from './gitpanel/GitWorkspaceScope';
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   GitBranchInfo,
@@ -22,6 +22,7 @@ function branchItemId(b: GitBranchInfo, tab: Tab): string {
 
 export function GitBranchPopover({
   repoPath,
+  triggerRef,
   currentBranch,
   dirty,
   open,
@@ -29,6 +30,7 @@ export function GitBranchPopover({
   onChanged
 }: {
   repoPath: string;
+  triggerRef?: RefObject<HTMLButtonElement | null>;
   currentBranch?: string;
   dirty: boolean;
   open: boolean;
@@ -76,10 +78,12 @@ export function GitBranchPopover({
   const loading = branches.loading;
   const reload = () => { setError(null); setRefresh(value => value + 1); };
 
-  useDomEvent((!open) ? null : document, 'pointerdown', (e: PointerEvent) => {
-      if (pending) return;
-      if (!rootRef.current?.contains(e.target as Node)) onClose();
-    }, true);
+  useDomEvent(open ? document : null, 'pointerdown', event => {
+    const target = event.target as Node;
+    // The trigger toggles on click, after this capture listener runs.
+    if (pending || rootRef.current?.contains(target) || triggerRef?.current?.contains(target)) return;
+    onClose();
+  }, true);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
