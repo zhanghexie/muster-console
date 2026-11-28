@@ -28,3 +28,14 @@ it('reports a failure to open the issue tracker', async () => {
   fireEvent.click(screen.getByRole('button', { name: '打开反馈项目' }));
   expect((await findAppTip()).textContent).toContain('无法打开反馈项目');
 });
+
+it('keeps a pushed updater status when the initial read resolves late', async () => {
+  const api = currentApiMock();
+  let finish!: (value: any) => void;
+  api.override('updater.getState', () => new Promise(resolve => { finish = resolve; }));
+  render(<AboutPane/>);
+  act(() => api.emit('updater:status', { state: 'checking', currentVersion: '2.0.0' }));
+  await act(async () => finish({ state: 'idle', currentVersion: '1.0.0' }));
+  expect(screen.getByText('v2.0.0')).toBeTruthy();
+  expect(screen.queryByText('v1.0.0')).toBeNull();
+});

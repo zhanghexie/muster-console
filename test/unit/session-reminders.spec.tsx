@@ -201,3 +201,26 @@ it('shows failures instead of treating an unreadable list as empty, and lets the
   expect(await screen.findByText('确认目标分支')).toBeTruthy();
   expect(screen.queryByRole('alert')).toBeNull();
 });
+
+it('切回同一会话后，旧提醒读取不能覆盖本次结果', async () => {
+  const api = currentApiMock();
+  let finish!: (snapshot: SessionReminderSnapshot) => void;
+  let first = true;
+  api.override('sessionReminders.list', (target: SessionReminderTarget) => {
+    if (target.kind === 'session' && target.sessionId === 'a' && first) {
+      first = false;
+      return new Promise<SessionReminderSnapshot>(resolve => { finish = resolve; });
+    }
+    return Promise.resolve({ scope: target.kind === 'session' ? target.sessionId : '',
+      items: [{ ...initial[0], text: target.kind === 'session' && target.sessionId === 'a' ? '本次提醒' : '另一会话提醒' }] });
+  });
+  const rendered = render(<SessionReminders kind="session" id="a" visible/>);
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  rendered.rerender(<SessionReminders kind="session" id="b" visible/>);
+  rendered.rerender(<SessionReminders kind="session" id="a" visible/>);
+  await userEvent.click(screen.getByRole('button', { name: '用户待办提醒' }));
+  await screen.findByText('本次提醒');
+  await act(async () => finish({ scope: 'old', items: [{ ...initial[0], text: '旧提醒' }] }));
+  expect(screen.queryByText('旧提醒')).toBeNull();
+  expect(screen.getByText('本次提醒')).toBeTruthy();
+});

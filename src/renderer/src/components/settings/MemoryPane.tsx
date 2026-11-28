@@ -1,14 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AppConfig } from '../../../../shared/types';
 import { SettingRow, SettingsRows, SettingsSection, Switch } from './shared';
 
 export function KnowledgeProcessingSetting():React.JSX.Element {
   const {t}=useTranslation();
-  const [config,setConfig]=useState<AppConfig|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const initial=useAsyncQuery([],()=>window.api.config.get());
+  const [updated,setConfig]=useState<AppConfig|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
+  const config=updated??initial.data??null;
+  const initialError=!updated && initial.error ? String(initial.error instanceof Error ? initial.error.message : initial.error) : '';
   const [savedNote,setSavedNote]=useState('');
   const read=(c:AppConfig)=>{setConfig(c);};
-  useEffect(()=>{let alive=true;void window.api.config.get().then(c=>{if(alive)read(c);}).catch(e=>{if(alive)setError(String(e.message??e));});return()=>{alive=false;};},[]);
   const save=async(patch:Partial<NonNullable<AppConfig['memoryConsolidation']>>)=>{setBusy(true);setError('');setSavedNote('');try{
     const current=await window.api.config.get();
     read(await window.api.config.update({memoryConsolidation:{...current.memoryConsolidation,...patch}}));setSavedNote(t('已保存记忆处理配置'));
@@ -19,7 +22,7 @@ export function KnowledgeProcessingSetting():React.JSX.Element {
     </SettingsRows>
     <p className="settings-hint">{t('记忆对话沿用当前工作区调度模型；如需切换，请使用对话输入框左侧的模型按钮。')}</p>
     {savedNote?<p className="settings-hint" role="status">{savedNote}</p>:null}
-    {error?<p className="settings-hint" role="alert">{error}</p>:null}
+    {(error||initialError)?<p className="settings-hint" role="alert">{error||initialError}</p>:null}
   </SettingsSection>;
 }
 

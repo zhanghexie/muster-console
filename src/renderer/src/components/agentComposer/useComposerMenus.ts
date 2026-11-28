@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { usePresence, MOTION } from '../motion';
 import { useDismissOnOutsideClick } from '../../hooks/useDismissOnOutsideClick';
@@ -40,8 +41,6 @@ export function useComposerMenus(preset: ComposerPreset | undefined, separatePre
   const [showModeMenu, setShowModeMenu] = useState(false);
   const [showPresetMenu, setShowPresetMenu] = useState(false);
   const [showCtxMenu, setShowCtxMenu] = useState(false);
-  const [presetRoster, setPresetRoster] = useState<ComposerPresetItem[] | null>(null);
-  const [presetError, setPresetError] = useState(false);
   const modelMenuPresence = usePresence(showModelMenu, MOTION.menuMs);
   const plusMenuPresence = usePresence(showPlusMenu, MOTION.menuMs);
   const modeMenuPresence = usePresence(showModeMenu, MOTION.menuMs);
@@ -84,44 +83,18 @@ export function useComposerMenus(preset: ComposerPreset | undefined, separatePre
 
   useDismissOnOutsideClick(showCtxMenu, ctxMenuRef, () => setShowCtxMenu(false));
 
-  // 模式菜单：打开即拉最新 roster（创造模式随时可能落盘新模式，不做缓存）。
-  // loadRoster 经 ref 取用：preset 对象每渲染都是新引用，进 deps 会造成拉取→重渲→再拉循环。
-  const loadRosterRef = useRef(preset?.loadRoster);
-  loadRosterRef.current = preset?.loadRoster;
-  useEffect(() => {
-    if (!(separatePreset ? showPresetMenu : showModeMenu) || !preset) return;
-    let alive = true;
-    loadRosterRef
-      .current?.()
-      .then((roster) => {
-        if (alive) { setPresetRoster(roster); setPresetError(roster === null); }
-      })
-      .catch((error) => {
-        console.warn('模式列表读取失败', error);
-        if (alive) { setPresetRoster([]); setPresetError(true); }
-      });
-    return () => {
-      alive = false;
-    };
-  }, [showModeMenu, showPresetMenu, separatePreset, preset?.id]);
-
-  // 胶囊名解析：挂载/换选即拉一次 roster（菜单未开过也要显示中文名而非裸 id）
-  useEffect(() => {
-    if (!preset) return;
-    let alive = true;
-    loadRosterRef
-      .current?.()
-      .then((roster) => {
-        if (alive) { setPresetRoster(roster); setPresetError(roster === null); }
-      })
-      .catch((error) => {
-        console.warn('模式列表读取失败', error);
-        if (alive) { setPresetRoster([]); setPresetError(true); }
-      });
-    return () => {
-      alive = false;
-    };
-  }, [preset?.id]);
+  // Refresh the roster once per preset and again each time its menu opens.
+  const rosterOpen = separatePreset ? showPresetMenu : showModeMenu;
+  const [rosterEpoch, setRosterEpoch] = useState(0);
+  const [previousOpen, setPreviousOpen] = useState(rosterOpen);
+  if (previousOpen !== rosterOpen) {
+    setPreviousOpen(rosterOpen);
+    if (rosterOpen) setRosterEpoch(value => value + 1);
+  }
+  const rosterQuery = useAsyncQuery(preset ? [preset.id, rosterEpoch] : null,
+    () => preset?.loadRoster?.() ?? Promise.resolve(null));
+  const presetRoster = rosterQuery.error ? [] : rosterQuery.data ?? null;
+  const presetError = !rosterQuery.loading && (Boolean(rosterQuery.error) || rosterQuery.data === null);
 
   return {
     showModelMenu,

@@ -18,5 +18,12 @@ it('会话看板独立于任务表，保留重命名和归档，移除任务挂�
   expect(document.getElementById('ctx-item-link-task')).toBeNull();
   expect(document.getElementById('ctx-item-unlink-task')).toBeNull();
   expect(document.getElementById('ctx-item-archive')).toBeTruthy();
+  fireEvent.click(document.getElementById('ctx-item-rename')!);
+  const input = view.container.querySelector<HTMLInputElement>('.session-rename-input')!;
+  expect(input.selectionStart).toBe(0);
+  expect(input.selectionEnd).toBe(input.value.length);
+  fireEvent.change(input, { target: { value: '普通会话A' } });
+  expect(input.selectionStart).toBe(input.value.length);
+  expect(input.selectionEnd).toBe(input.value.length);
   expect(view.container.querySelector('.board-card-task')).toBeNull();
 });

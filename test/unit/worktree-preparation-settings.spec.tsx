@@ -133,3 +133,21 @@ it('旧单目录工作区的隐式源根仍显示路径，不误报配置来源�
   expect(screen.queryByText('该源文件夹已移除，请删除对应准备命令。')).toBeNull();
   expect(screen.getByText('E:/A', { exact: true })).toBeTruthy();
 });
+
+it('准备设置隐藏再显示后，旧配置读取不能覆盖新草稿', async () => {
+  let finishOld!: (value: WorktreePreparationSnapshot) => void;
+  let first = true;
+  currentApiMock().override('workspaces.getWorktreePreparation', () => {
+    if (first) { first = false; return new Promise(resolve => { finishOld = resolve; }); }
+    return Promise.resolve({ ...structuredClone(snapshot), commands: ['new command'] });
+  });
+  const view = render(<WorktreePreparationSettings workspaceId="ws" active />);
+  expand();
+  await waitFor(() => expect(finishOld).toBeTypeOf('function'));
+  view.rerender(<WorktreePreparationSettings workspaceId="ws" active={false} />);
+  view.rerender(<WorktreePreparationSettings workspaceId="ws" active />);
+  expand();
+  await waitFor(() => expect(globalCommand().value).toBe('new command'));
+  await act(async () => finishOld({ ...structuredClone(snapshot), commands: ['old command'] }));
+  expect(globalCommand().value).toBe('new command');
+});

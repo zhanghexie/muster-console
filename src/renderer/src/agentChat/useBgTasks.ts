@@ -1,13 +1,5 @@
-/**
- * 后台任务数据订阅：agentSession:bgTask 推送（快照 + 子代理消息整包）+ list 首帧兜底。
- * 一个会话挂载一个 BgTasksArea，只订阅一路。
- *
- * 消息整包按需订阅：payload 是全量 GuiChatMessage[]（含工具卡与输出，与主聊天 sync
- * 同构、真机可到 MB 级），而只有 BgTasksPanel 挂载时才消费它——胶囊只用 tasks 快照。
- * 故 wantMessages=false 时告诉主进程别推，面板打开时再订阅 + 走 list 补齐全量。
- */
 import { useEffect, useState } from 'react';
-import type { BgTaskPush, BgTaskRecord } from '../../../shared/backgroundTasks';
+import type { BgTaskRecord } from '../../../shared/backgroundTasks';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
 
 export interface BgTasksState {
@@ -15,47 +7,39 @@ export interface BgTasksState {
   messagesByTask: Record<string, GuiChatMessage[]>;
 }
 
+/** Own the session snapshot and live stream together so late snapshots cannot overwrite pushes. */
 export function useBgTasks(sessionId: string, wantMessages = true): BgTasksState {
-  const [tasks, setTasks] = useState<BgTaskRecord[]>([]);
-  const [messagesByTask, setMessagesByTask] = useState<Record<string, GuiChatMessage[]>>({});
-
+  const [state, setState] = useState<BgTasksState & { sessionId: string }>({ sessionId, tasks: [], messagesByTask: {} });
   useEffect(() => {
-    let alive = true;
-    setTasks([]);
-    setMessagesByTask({});
-    void window.api.bgTasks.list(sessionId).then((r) => {
-      if (!alive || !r) return;
-      setTasks(r.tasks ?? []);
-      setMessagesByTask(r.messages ?? {});
-    });
-    const off = window.api.on('agentSession:bgTask', (payload: BgTaskPush) => {
+    let alive = true, taskRevision = 0, messageRevision = 0;
+    setState({ sessionId, tasks: [], messagesByTask: {} });
+    const off = window.api.on('agentSession:bgTask', payload => {
       if (!payload || payload.sessionId !== sessionId) return;
       if (payload.kind === 'snapshot') {
-        setTasks(payload.tasks);
+        taskRevision++;
+        setState(previous => ({ ...previous, tasks: payload.tasks }));
       } else {
-        setMessagesByTask((prev) => ({ ...prev, [payload.taskId]: payload.messages }));
+        messageRevision++;
+        setState(previous => ({ ...previous, messagesByTask: { ...previous.messagesByTask, [payload.taskId]: payload.messages } }));
       }
     });
-    return () => {
-      alive = false;
-      off();
-    };
+    const initialTasks = taskRevision, initialMessages = messageRevision;
+    void window.api.bgTasks.list(sessionId).then(result => {
+      if (!alive || !result) return;
+      setState(previous => ({ ...previous, tasks: taskRevision === initialTasks ? result.tasks ?? [] : previous.tasks,
+        messagesByTask: messageRevision === initialMessages ? result.messages ?? {} : previous.messagesByTask }));
+    });
+    return () => { alive = false; off(); };
   }, [sessionId]);
-
-  // 订阅开关独立于数据订阅：面板开合不该重拉 tasks 快照
   useEffect(() => {
     if (!wantMessages) return;
+    let alive = true, changed = false;
+    const off = window.api.on('agentSession:bgTask', payload => { if (payload?.sessionId === sessionId && payload.kind !== 'snapshot') changed = true; });
     void window.api.bgTasks.subscribeMessages(sessionId, true);
-    // 订阅期间任务可能已跑过若干轮（关面板时主进程没推）：补齐一次全量
-    let alive = true;
-    void window.api.bgTasks.list(sessionId).then((r) => {
-      if (alive && r?.messages) setMessagesByTask(r.messages);
+    void window.api.bgTasks.list(sessionId).then(result => {
+      if (alive && !changed && result?.messages) setState(previous => ({ ...previous, messagesByTask: result.messages }));
     });
-    return () => {
-      alive = false;
-      void window.api.bgTasks.subscribeMessages(sessionId, false);
-    };
+    return () => { alive = false; off(); void window.api.bgTasks.subscribeMessages(sessionId, false); };
   }, [sessionId, wantMessages]);
-
-  return { tasks, messagesByTask };
+  return state.sessionId === sessionId ? state : { tasks: [], messagesByTask: {} };
 }

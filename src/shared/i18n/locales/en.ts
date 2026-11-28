@@ -55,6 +55,7 @@ import { frag as processMonitorFrag } from './fragments/process-monitor';
 import { frag as onboardingFrag } from './fragments/onboarding';
 
 export const en: Record<string, string> = {
+  '无法读取派活配置': 'Could not read worker routing settings',
   ...onboardingFrag,
   ...workerRoutingFrag,
   '编辑代办': 'Edit to-do',

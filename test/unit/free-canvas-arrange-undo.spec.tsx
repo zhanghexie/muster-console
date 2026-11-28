@@ -6,7 +6,8 @@
  */
 import React from 'react';
 import { act, renderHook } from '@testing-library/react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { MOTION } from '../../src/renderer/src/components/motion';
 import { useCanvasArrange } from '../../src/renderer/src/panels/freeCanvas/useCanvasArrange';
 import { getFreeViewLayout, setFreeViewLayout } from '../../src/renderer/src/panels/freeViewStore';
 import { emptyFreeViewLayout } from '../../src/renderer/src/panels/freeViewGeom';
@@ -65,6 +66,23 @@ describe('useCanvasArrange 撤销恢复相机（F-03）', () => {
     // F-03 核心：相机随快照恢复，不再停在 fit 态
     expect(restored.pan).toEqual({ x: 111, y: 222 });
     expect(restored.zoom).toBe(0.5);
+  });
+
+  it('卸载时取消布局动画和撤销提示的计时器', () => {
+    vi.useFakeTimers();
+    const schedule = vi.spyOn(window, 'setTimeout');
+    const cancel = vi.spyOn(window, 'clearTimeout');
+    try {
+      const view = mount();
+      act(() => view.result.current.runAutoArrange());
+      const ids = [MOTION.moveMs + 80, 6000].map(delay => {
+        const index = schedule.mock.calls.findIndex(call => call[1] === delay);
+        expect(index).toBeGreaterThanOrEqual(0);
+        return schedule.mock.results[index]!.value;
+      });
+      view.unmount();
+      for (const id of ids) expect(cancel).toHaveBeenCalledWith(id);
+    } finally { schedule.mockRestore(); cancel.mockRestore(); vi.useRealTimers(); }
   });
 
   it('无快照时撤销是安全的 no-op（不碰当前布局）', () => {

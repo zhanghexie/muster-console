@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SPLIT_RATIO_MAX, SPLIT_RATIO_MIN } from '../../../shared/workspaceUiPersist';
 
@@ -87,11 +87,11 @@ export function SplitPane({
     return () => observer.disconnect();
   }, [axis]);
 
-  useEffect(() => {
-    if (grabOffset.current !== null) return;
-    if (primaryRatioProp == null) return;
-    setPrimaryRatio(clampRatio(primaryRatioProp));
-  }, [primaryRatioProp]);
+  const [previousRatio, setPreviousRatio] = useState(primaryRatioProp);
+  if (!Object.is(previousRatio, primaryRatioProp)) {
+    setPreviousRatio(primaryRatioProp);
+    if (!hot && primaryRatioProp != null) setPrimaryRatio(clampRatio(primaryRatioProp));
+  }
 
   const applyFromPointer = useCallback(
     (clientX: number, clientY: number) => {

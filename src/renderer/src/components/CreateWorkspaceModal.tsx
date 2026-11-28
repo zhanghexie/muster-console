@@ -1,6 +1,8 @@
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useWorkspaceFormFocus } from '../hooks/useWorkspaceFormFocus';
 import { ErrorTip } from './ErrorTip';
 import { AppConfirmDialog } from './AppConfirmDialog';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -110,7 +112,7 @@ export function CreateWorkspaceModal({
   const [rootDependencies, setRootDependencies] = useState<WorkspaceRootDependency[]>([]);
   const [saving, setSaving] = useState(false);
   const [navigating, setNavigating] = useState(false);
-  const formEpoch = useRef(0);
+  const formOwner = useRequestOwner(JSON.stringify([open, initial?.id]));
   const saveInFlight = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -123,14 +125,11 @@ export function CreateWorkspaceModal({
   const nameRef = useRef<HTMLInputElement>(null);
   const nameTouched = useRef(editing);
 
-  // 常驻挂载（open 驱动 presence 进出场）后，表单在每次 open 边沿重置：
-  // 等价于原先「卸载重挂载自动回初值」的行为
-  useEffect(() => {
-    formEpoch.current++;
-    saveInFlight.current = false;
-    setSaving(false);
-    setNavigating(false);
-    if (!open) return;
+  const [formIdentity, setFormIdentity] = useState({ open: false, id: undefined as string | undefined });
+  if (formIdentity.open !== open || formIdentity.id !== initial?.id) {
+    setFormIdentity({ open, id: initial?.id });
+    formOwner.invalidate(); saveInFlight.current = false; setSaving(false); setNavigating(false);
+    if (open) {
     const suggested = guided && !editing ? recommendedRoot : undefined;
     setDirPath(initial?.path ?? suggested ?? '');
     setPickingRoots(false);
@@ -149,15 +148,10 @@ export function CreateWorkspaceModal({
     setSettingsExpanded(false);
     setUseRecommended(!!suggested);
     nameTouched.current = editing;
-    // 弹层在 portal 里：打开时抢回焦点，避免终端/聊天仍吃键盘
-    const active = document.activeElement as HTMLElement | null;
-    if (active && active !== document.body) active.blur();
-    const t = window.setTimeout(() => nameRef.current?.focus(), 30);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- open 边沿时 initial 必为本次打开的新值
-  }, [open, initial?.id]);
+    }
+  }
+  useWorkspaceFormFocus(open, initial?.id, nameRef);
 
-  useEffect(() => () => { formEpoch.current++; }, []);
 
   const presence = usePresence(open);
   // 常驻引导不进 ESC 栈：没有工作区时没有可关闭的退路，创建成功后由列表变化收起。
@@ -181,12 +175,12 @@ export function CreateWorkspaceModal({
 
   const pickDir = async (): Promise<void> => {
     if (editing || locked) return;
-    const epoch = formEpoch.current;
+    const epoch = formOwner.begin();
     setError('');
     setPickingRoots(true);
     try {
       const result = await window.api.workspaces.pickDir();
-      if (epoch !== formEpoch.current) return;
+      if (!formOwner.isCurrent(epoch)) return;
       if (!result.ok || !result.path) {
         if (result.message && result.message !== 'cancelled') setError(result.message);
         return;
@@ -195,9 +189,9 @@ export function CreateWorkspaceModal({
       setDirPath(result.path);
       if (!nameTouched.current) setName(basenameHint(result.path));
     } catch (error) {
-      if (epoch === formEpoch.current) setError(error instanceof Error ? error.message : String(error));
+      if (formOwner.isCurrent(epoch)) setError(error instanceof Error ? error.message : String(error));
     } finally {
-      if (epoch === formEpoch.current) setPickingRoots(false);
+      if (formOwner.isCurrent(epoch)) setPickingRoots(false);
     }
   };
 
@@ -234,31 +228,31 @@ export function CreateWorkspaceModal({
       ...(!editing && useRecommended ? { ensureRecommendedRoot: true } : {}),
       ...(multiFolder ? { roots: roots.map(root => ({ ...root })), defaultRootId, controlRootId,
         ...(editing ? { expectedRootsRevision: initial?.rootsRevision ?? 0 } : {}) } : {}) };
-    const epoch = formEpoch.current;
+    const epoch = formOwner.begin();
     saveInFlight.current = true;
     setSaving(true);
     setError('');
     setRootDependencies([]);
     try {
       const avatarAccent = await extractAvatarAccent(a);
-      if (epoch !== formEpoch.current) return;
+      if (!formOwner.isCurrent(epoch)) return;
       await onSave({ ...snapshot, avatarAccent });
     } catch (err) {
-      if (epoch !== formEpoch.current) return;
+      if (!formOwner.isCurrent(epoch)) return;
       setError(err instanceof WorkspaceSaveError && err.rootDependencies.length ? t('设置尚未保存') : String((err as Error).message ?? err));
       if (err instanceof WorkspaceSaveError) setRootDependencies(err.rootDependencies.map(item => ({ ...item })));
     } finally {
-      if (epoch === formEpoch.current) { saveInFlight.current = false; setSaving(false); }
+      if (formOwner.isCurrent(epoch)) { saveInFlight.current = false; setSaving(false); }
     }
   };
 
   const openDependency = async (dependency: WorkspaceRootDependency): Promise<void> => {
     if (!onOpenDependency || navigating || saving || busy || !open) return;
-    const epoch = formEpoch.current;
+    const epoch = formOwner.begin();
     setNavigating(true);
     try { await onOpenDependency(dependency); }
-    catch (err) { if (epoch === formEpoch.current) setError(String((err as Error).message ?? err)); }
-    finally { if (epoch === formEpoch.current) setNavigating(false); }
+    catch (err) { if (formOwner.isCurrent(epoch)) setError(String((err as Error).message ?? err)); }
+    finally { if (formOwner.isCurrent(epoch)) setNavigating(false); }
   };
 
   const remove = async (): Promise<void> => {
@@ -266,11 +260,11 @@ export function CreateWorkspaceModal({
     setConfirmDelete(false);
     setError('');
     setDeleting(true);
-    const epoch = formEpoch.current;
+    const epoch = formOwner.begin();
     try {
       await onDelete();
     } catch (err) {
-      if (epoch !== formEpoch.current) return;
+      if (!formOwner.isCurrent(epoch)) return;
       setError(String((err as Error).message ?? err));
       setDeleting(false);
       setConfirmDelete(false);
@@ -336,7 +330,7 @@ export function CreateWorkspaceModal({
 
         {multiFolder ? <div className="create-ws-field">
           <WorkspaceRootsEditor roots={roots} defaultRootId={defaultRootId} controlRootId={controlRootId} busy={locked} active={open}
-            onPickingChange={setPickingRoots}
+            picking={pickingRoots} onPickingChange={setPickingRoots}
             onPick={async () => {
               const r = await window.api.workspaces.pickDir(true);
               return r.ok ? r.paths ?? (r.path ? [r.path] : undefined) : undefined;

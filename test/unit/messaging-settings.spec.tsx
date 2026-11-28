@@ -97,3 +97,14 @@ it('cancels the provider IPC request when returning to Channels', async () => {
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '返回 Channels' })); });
   expect(api.mockOf('messaging.cancel')).toHaveBeenCalledWith(request[3]);
 });
+
+it('reports a status read failure and retries the account inventory', async () => {
+  const api = currentApiMock();
+  api.override('messaging.status', vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ state: 'ready', channels }));
+  api.override('messaging.call', async (channel) => ({ ok: true, value: channel === 'channels' ? [] : snapshot }));
+  render(<ChannelsSettingsPanel workspaceId="ws" />);
+  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('无法获取消息渠道状态');
+  fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  await screen.findByRole('button', { name: '填写 Bot Token' });
+});

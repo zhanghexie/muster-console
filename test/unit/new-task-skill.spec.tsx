@@ -4,15 +4,18 @@ import { AgentComposer } from '../../src/renderer/src/components/AgentComposer';
 import { serializeComposerDom } from '../../src/renderer/src/components/composerDomText';
 import { enterTask, renderTask } from './helpers/task-editor';
 import { currentApiMock } from './helpers/api-mock';
+import type { ChatImageAttachment } from '../../src/shared/types';
 
 const extensions = ['deck'];
-const onAttachments = vi.fn();
 
 function TaskField({ initial = '', path = false, save }: { initial?: string; path?: boolean; save: (text: string) => void }) {
+  const [images, setImages] = React.useState<ChatImageAttachment[]>([]);
+  const [loading, setLoading] = React.useState(false);
   return <AgentComposer workspaceId="ws" surfaceKind="gui-session" busy={false} plusMenu extensionSkillNames={extensions}
     skillTarget={path ? 'qwen-cli' : 'pi-gui'} onSend={save}
     creation={{ initialText: initial, label: '任务', placeholder: '任务描述', rootId: 'selected', submitLabel: '开始任务',
-      submitDisabled: false, allowEmpty: false, cli: path, skillFileReference: path, onAttachments, targetButton: null }} />;
+      submitDisabled: false, allowEmpty: false, cli: path, skillFileReference: path,
+      attachments: { images, loading, setImages, setLoading }, targetButton: null }} />;
 }
 
 it.each([false, true])('在选定根查找技能并按启动目标插入技能（文件引用 %s）', async path => {

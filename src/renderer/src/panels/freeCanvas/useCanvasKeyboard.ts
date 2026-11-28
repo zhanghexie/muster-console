@@ -7,7 +7,8 @@
  * window 级监听，active 为假（切回状态视图）时全部停用。
  * 从 FreeCanvas.tsx 原样拆出；输入态（input/textarea/contentEditable）不接管。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useDomEvent } from '../../hooks/useDomEvent';
+import { useScopedState } from '../../hooks/useScopedState';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 
 export interface CanvasKeyboardOptions {
@@ -39,15 +40,13 @@ export function useCanvasKeyboard(options: CanvasKeyboardOptions): {
     setSelEdges,
     setSelGroups
   } = options;
-  const spaceRef = useRef(false);
-  const [spaceDown, setSpaceDown] = useState(false);
+  const [spaceRef] = useScopedState([active], () => ({ current: false }));
+  const [spaceDown, setSpaceDown] = useScopedState([active], false);
 
-  useEffect(() => {
-    if (!active) return;
-    const isTyping = (target: EventTarget | null): boolean =>
+  const isTyping = (target: EventTarget | null): boolean =>
       target instanceof HTMLElement &&
       (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
-    const onKeyDown = (e: KeyboardEvent): void => {
+  useDomEvent(active ? window : null, 'keydown', (e: KeyboardEvent) => {
       if (isTyping(e.target)) return;
       if (e.code === 'Space') {
         e.preventDefault();
@@ -76,20 +75,13 @@ export function useCanvasKeyboard(options: CanvasKeyboardOptions): {
         e.preventDefault();
         runAutoArrange();
       }
-    };
-    const onKeyUp = (e: KeyboardEvent): void => {
+  });
+  useDomEvent(active ? window : null, 'keyup', (e: KeyboardEvent) => {
       if (e.code === 'Space') {
         spaceRef.current = false;
         setSpaceDown(false);
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-    };
-  }, [active, deleteSelection, groupSelection, ungroupSelection, itemIds, stickyIds, runAutoArrange, setSelNodes, setSelEdges, setSelGroups]);
+  });
 
   return { spaceRef, spaceDown };
 }

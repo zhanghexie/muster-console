@@ -13,6 +13,45 @@ const missing: DesktopSetupStatus = { macApp: 'electron', issues: [
 const granted: DesktopSetupStatus = { macApp: 'electron', issues: [] };
 
 describe('电脑操作授权引导', () => {
+  it.each([
+    { current: granted, ready: /当前进程已检测到屏幕录制和辅助功能授权/ },
+    { current: { issues: [] } as DesktopSetupStatus, ready: /已找到桌面后端和驱动/ }
+  ])('重新检测失败时清除旧的就绪提示，并接受新的引导状态', async ({ current, ready }) => {
+    const user = userEvent.setup();
+    const api = currentApiMock();
+    api.mockOf('desktopSetup.status').mockResolvedValueOnce(current).mockRejectedValueOnce(new Error('probe failed'));
+    render(<DesktopSetupNotice />);
+    act(() => api.emit('ui:desktopSetup', current));
+    const card = within(screen.getByRole('article', { name: '电脑操作状态' }));
+    const recheck = card.getByRole('button', { name: '重新检测' });
+    await user.click(recheck);
+    await waitFor(() => expect(card.getByRole('status').textContent).toMatch(ready));
+    expect(api.mockOf('desktopSetup.status')).toHaveBeenCalledTimes(1);
+
+    await user.click(recheck);
+    await waitFor(() => expect(card.getByRole('status').textContent).toContain('无法读取电脑操作状态'));
+    expect(card.queryAllByText(ready)).toHaveLength(0);
+
+    act(() => api.emit('ui:desktopSetup', missing));
+    expect(card.getByRole('status').textContent).toBe('缺少 macOS 授权');
+    expect(card.queryAllByText(/无法读取电脑操作状态/)).toHaveLength(0);
+  });
+
+  it('新引导到达后忽略上一次授权操作的迟到回执', async () => {
+    const user = userEvent.setup();
+    const api = currentApiMock();
+    let resolve!: (result: { ok: true; granted: true }) => void;
+    api.mockOf('desktopSetup.requestPermission').mockImplementation(() => new Promise(done => { resolve = done; }));
+    render(<DesktopSetupNotice />);
+    act(() => api.emit('ui:desktopSetup', missing));
+    const card = within(screen.getByRole('article', { name: '电脑操作状态' }));
+    await user.click(card.getByRole('button', { name: '请求辅助功能授权' }));
+    act(() => api.emit('ui:desktopSetup', { macApp: 'muster', issues: [{ code: 'secure_input_active' }] }));
+    await act(async () => resolve({ ok: true, granted: true }));
+    expect(card.getByRole('status').textContent).toBe('macOS 安全输入正在使用');
+    expect(card.queryByText(/macOS 已返回授权/)).toBeNull();
+  });
+
   it('首次打开设置入口就检查权限，按缺项打开设置，并通过重新检测更新结果', async () => {
     const user = userEvent.setup();
     const api = currentApiMock();

@@ -1,10 +1,12 @@
+import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip, ErrorTipDetails } from './ErrorTip';
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { FeedbackEntry, FeedbackReview, FeedbackSnapshot, ManualFeedbackInput } from '../../../shared/feedback';
 import { feedbackEditableText, feedbackEditorSections, joinFeedbackSections, type FeedbackEditorSection } from '../../../shared/feedbackFormatting';
 import { isWebGateway } from '../webGatewayEnvironment';
+import { refreshFeedbackSnapshot, updateFeedbackSnapshot, useFeedbackSnapshot } from '../feedbackSnapshot';
 import { showTip } from '../tips';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { IconClipboard } from './icons';
@@ -50,34 +52,19 @@ function AutoHeightField({ value, ...props }: Omit<React.TextareaHTMLAttributes<
 export function FeedbackEntryPoint({ variant = 'toolbar' }: { variant?: 'toolbar' | 'settings' }): React.JSX.Element {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const [snapshot, setSnapshot] = useState<FeedbackSnapshot | null>(null);
-  const [error, setError] = useState('');
-  const refreshSequence = useRef(0);
-  const refresh = useCallback(async () => {
-    if (isWebGateway()) return;
-    const request = ++refreshSequence.current;
-    try {
-      const next = await window.api.feedback.snapshot();
-      if (request !== refreshSequence.current) return;
-      setSnapshot(next);
-      setError('');
-    } catch (cause) {
-      if (request === refreshSequence.current) setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }, []);
-  useEffect(() => {
-    void refresh();
-    const unsubscribe = window.api.on('feedback:changed', () => void refresh());
-    return () => { ++refreshSequence.current; unsubscribe(); };
-  }, [refresh]);
+  const { value: snapshot, error } = useFeedbackSnapshot();
+  const show = (): void => {
+    setOpen(true);
+    void refreshFeedbackSnapshot();
+  };
   const count = snapshot?.entries.filter(needsAttention).length ?? 0;
   return <>
-    {variant === 'settings' ? <button type="button" className="btn tiny" onClick={() => setOpen(true)}>{t('反馈审核')}</button>
-      : count > 0 && <button type="button" className="chrome-menu-btn chrome-icon-btn feedback-entry" onClick={() => setOpen(true)}
+    {variant === 'settings' ? <button type="button" className="btn tiny" onClick={show}>{t('反馈审核')}</button>
+      : count > 0 && <button type="button" className="chrome-menu-btn chrome-icon-btn feedback-entry" onClick={show}
         aria-label={t('反馈审核（{{count}} 条待处理）', { count })} title={t('反馈审核')}>
         <IconClipboard size={15}/><span className="feedback-badge" aria-hidden>{count > 99 ? '99+' : count}</span>
       </button>}
-    <FeedbackCenter open={open} onClose={() => setOpen(false)} snapshot={snapshot} onSnapshot={setSnapshot} onRefresh={refresh}
+    <FeedbackCenter open={open} onClose={() => setOpen(false)} snapshot={snapshot} onSnapshot={updateFeedbackSnapshot} onRefresh={refreshFeedbackSnapshot}
       initialError={error}/>
   </>;
 }
@@ -89,27 +76,26 @@ export function FeedbackCenter({ open, onClose, snapshot, onSnapshot, onRefresh,
   const { t } = useTranslation();
   const presence = usePresence(open);
   useOverlayDismiss(presence.mounted && presence.stage !== 'out', onClose);
-  const [selected, setSelected] = useState('');
-  const [draft, setDraft] = useState<{ title: string; sections: FeedbackEditorSection[] } | null>(null);
+  const [selection, setSelected] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState<FeedbackReview | null>(null);
   const [adding, setAdding] = useState(false);
   const [manual, setManual] = useState<ManualFeedbackInput>(EMPTY_MANUAL);
-  const [deleteTarget, setDeleteTarget] = useState<FeedbackEntry | null>(null);
+  const [deleteTarget, setDeleteTarget] = useScopedState<FeedbackEntry | null>([open], null);
   const deleting = useRef(false);
   const editorRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLElement>(null);
   const entries = snapshot?.entries ?? [];
-  const entry = entries.find(e => e.id === selected) ?? null;
-  useEffect(() => {
-    if (!entries.some(item => item.id === selected)) {
-      setSelected((entries.find(needsAttention) ?? entries[0])?.id ?? '');
-    }
-  }, [entries, selected]);
-  useEffect(() => { setDraft(entry ? { title: entry.title, sections: feedbackEditorSections(entry) } : null); setReview(null); }, [entry?.id, entry?.revision]);
-  useEffect(() => { if (editorRef.current) editorRef.current.scrollTop = 0; }, [entry?.id, entry?.revision, review?.reviewId]);
-  useEffect(() => {
+  const selected = entries.some(item => item.id === selection) ? selection :
+    (entries.find(needsAttention) ?? entries[0])?.id ?? '';
+  if (selected !== selection) setSelected(selected);
+  const entry = entries.find(item => item.id === selected) ?? null;
+  const [draft, setDraft] = useScopedState<{ title: string; sections: FeedbackEditorSection[] } | null>(
+    [entry?.id, entry?.revision], () => entry ? { title: entry.title, sections: feedbackEditorSections(entry) } : null
+  );
+  const [review, setReview] = useScopedState<FeedbackReview | null>([entry?.id, entry?.revision], null);
+  useLayoutEffect(() => { if (editorRef.current) editorRef.current.scrollTop = 0; }, [entry?.id, entry?.revision, review?.reviewId]);
+  useLayoutEffect(() => {
     const list = listRef.current;
     const active = list?.querySelector<HTMLElement>('[aria-current="true"]');
     if (!list || !active || getComputedStyle(list).display !== 'flex') return;
@@ -117,8 +103,6 @@ export function FeedbackCenter({ open, onClose, snapshot, onSnapshot, onRefresh,
     if (row.left < bounds.left) list.scrollLeft += row.left - bounds.left;
     else if (row.right > bounds.right) list.scrollLeft += row.right - bounds.right;
   }, [selected, adding, entries.length, presence.mounted]);
-  useEffect(() => { if (open) void onRefresh(); }, [open, onRefresh]);
-  useEffect(() => { if (!open) setDeleteTarget(null); }, [open]);
   const text = draft ? `${draft.title}\n\n${joinFeedbackSections(draft.sections)}` : '';
   const dirty = !!entry && !!draft && text !== feedbackEditableText(entry);
   const sectionRequired = (section: FeedbackEditorSection): boolean => section.label === '类型' ||

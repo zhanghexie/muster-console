@@ -1,6 +1,7 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { ErrorTip } from './ErrorTip';
 /** Active reminder view, without retired review/approval tabs. */
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { usePresence } from './motion';
 import type { IntentEventPredicate, MemoryCenterIntentRow } from '../../../shared/memoryCenterIpc';
@@ -46,24 +47,12 @@ export function IntentTab(): React.JSX.Element {
   const { t } = useTranslation();
   const [exampleOpen, setExampleOpen] = useState(false);
   const examplePresence = usePresence(exampleOpen);
-  const [items, setItems] = useState<MemoryCenterIntentRow[] | null>(null);
-  const [loadError, setLoadError] = useState('');
+  const [revision, setRevision] = useState(0);
+  const result = useAsyncQuery([revision], () => window.api.memoryCenter.intents());
+  const items = result.data?.items ?? null;
+  const loadError = !result.loading && result.error ? String(result.error instanceof Error ? result.error.message : result.error) : '';
   const [busyId, setBusyId] = useState<number | null>(null);
   const [note, setNote] = useState('');
-
-  const load = useCallback(async (): Promise<void> => {
-    try {
-      const r = await window.api.memoryCenter.intents();
-      setItems(r.items);
-      setLoadError('');
-    } catch (e) {
-      setLoadError(String((e as Error)?.message ?? e));
-    }
-  }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const mutate = async (id: number, kind: 'cancel' | 'rearm'): Promise<void> => {
     if (busyId != null) return;
@@ -72,7 +61,7 @@ export function IntentTab(): React.JSX.Element {
       const r = kind === 'cancel' ? await window.api.memoryCenter.intentCancel(id) : await window.api.memoryCenter.intentRearm(id);
       if (!r.ok) setNote(r.error ?? t('操作失败'));
       else setNote(kind === 'cancel' ? t('已取消（持久状态，只有这里的重新武装能恢复）') : t('已重新武装（发射计数与冷却已清零）'));
-      await load();
+      setRevision(value => value + 1);
     } catch (e) {
       setNote(String((e as Error)?.message ?? e));
     } finally {

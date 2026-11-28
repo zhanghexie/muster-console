@@ -1,5 +1,5 @@
+import { usePendingDecision } from '../hooks/usePendingDecision';
 import { composerFileReference, composerSkillReference } from '../../../shared/noteAnnotations';
-import { leadingComposerSkill } from '../../../shared/composerSkills';
 import { ErrorTip } from './ErrorTip';
 import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -118,46 +118,21 @@ function AgentComposerInner({
   const [query, setQuery] = useState('');
   const [triggerStart, setTriggerStart] = useState(0);
   const [activeIdx, setActiveIdx] = useState(0);
-  const [fallbackText, setFallbackText] = useState<string | null>(null);
-  const fallbackResolver = useRef<((result: 'sent' | 'failed') => void) | null>(null);
-  const requestFallback = (text: string): Promise<'sent' | 'failed'> => new Promise(resolve => {
-    fallbackResolver.current = resolve;
-    setFallbackText(text);
-  });
-  const settleFallback = (result: 'sent' | 'failed'): void => {
-    const resolve = fallbackResolver.current;
-    fallbackResolver.current = null;
-    setFallbackText(null);
-    resolve?.(result);
-  };
-  React.useEffect(() => () => {
-    const resolve = fallbackResolver.current;
-    fallbackResolver.current = null;
-    resolve?.('failed');
-  }, []);
+  const { value: fallbackText, request: requestFallback, settle: settleFallback } =
+    usePendingDecision<string, 'sent' | 'failed'>(draftBucket, 'failed');
   const editableRef = useRef<ComposerEditableHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 输入框上方 hint 条已移除（2026-10-20 用户定稿）：失败/被拒提示改走桌面通知
-  const imgs = useComposerImages(t, draftBucket, notifyComposerError, false, creation?.initialAttachments);
+  const imgs = useComposerImages(t, draftBucket, notifyComposerError, false, undefined, creation?.attachments);
   const [draftEmpty, setDraftEmpty] = useState(true);
-  const draft = useComposerDraft({ draftBucket, initialText: creation?.initialText, editableRef, onValueChange: text => {
+  const skillScope = JSON.stringify([creation?.rootId, skillTarget, creation?.skillFileReference]);
+  const draft = useComposerDraft({ draftBucket, initialText: creation?.initialText, editableRef,
+    skillContext: creation ? { scope: skillScope, extensionSkillNames } : undefined, onValueChange: text => {
     setDraftEmpty(text.length === 0);
     onValueChange?.(text);
     modelMention.onDraftChange(text);
   } });
-  const reportAttachments = creation?.onAttachments;
-  React.useEffect(() => { reportAttachments?.(imgs.images, imgs.loading); }, [imgs.images, imgs.loading, reportAttachments]);
-  const skillScope = JSON.stringify([creation?.rootId, skillTarget, creation?.skillFileReference]);
-  const previousSkillScope = useRef(skillScope);
-  React.useEffect(() => {
-    if (creation && previousSkillScope.current !== skillScope) {
-      const text = draft.valueRef.current;
-      const skill = leadingComposerSkill(text, extensionSkillNames);
-      if (skill && (skill.path || skill.token.startsWith('/skill:'))) draft.applyValue(text.slice(skill.token.length).replace(/^ /, ''));
-    }
-    previousSkillScope.current = skillScope;
-  }, [skillScope]);
   const modelMention = useComposerModelMention({ scope: workerRoutingScope, bucket: draftBucket, editableRef, active: interactionActive && !disabled });
   const validateSend = (send: Props['onSend']): Props['onSend'] => (text, images) =>
     hasWorkerModelMentions(text) ? modelMention.validate(text).then(valid => valid && send(text, images)) : send(text, images);
@@ -209,11 +184,11 @@ function AgentComposerInner({
   const composerPreset = surfaceKind === 'gui-session' ? undefined : preset;
   const separatePreset = surfaceKind === 'gui-session' && !!composerPreset;
   const menus = useComposerMenus(composerPreset, separatePreset);
-  const previousModelMenuBucket = useRef(draftBucket);
-  React.useLayoutEffect(() => {
-    if (!interactionActive || previousModelMenuBucket.current !== draftBucket) menus.setShowModelMenu(false);
-    previousModelMenuBucket.current = draftBucket;
-  }, [interactionActive, draftBucket, menus.setShowModelMenu]);
+  const [modelMenuScope, setModelMenuScope] = useState({ active: interactionActive, bucket: draftBucket });
+  if (modelMenuScope.active !== interactionActive || modelMenuScope.bucket !== draftBucket) {
+    if (!interactionActive || modelMenuScope.bucket !== draftBucket) menus.setShowModelMenu(false);
+    setModelMenuScope({ active: interactionActive, bucket: draftBucket });
+  }
   const slash = useComposerSlashMenu({
     workspaceId,
     menu,

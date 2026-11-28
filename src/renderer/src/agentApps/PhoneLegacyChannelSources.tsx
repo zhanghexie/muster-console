@@ -1,5 +1,6 @@
+import { useRequestOwner } from '../hooks/useRequestOwner';
 import { ErrorTip, ErrorTipDetails } from '../components/ErrorTip';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isLegacyChannelApp, type AppConnection, type AppConnectionInput, type AppSnapshot } from '../../../shared/agentApps';
 import { appConnectionNameText } from '../../../shared/appConnectionName';
@@ -21,21 +22,22 @@ export function PhoneLegacyChannelSources({ workspaceId, snapshot, refresh, acti
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const presence = usePresence(active && open);
-  const generation = useRef(0);
+  const owner = useRequestOwner(`${workspaceId}:${active}`);
   const pending = useRef(false);
-  useEffect(() => {
+  const [scope, setScope] = useState({ workspaceId, active });
+  if (scope.workspaceId !== workspaceId || scope.active !== active) {
+    setScope({ workspaceId, active });
     setOpen(false); setBusy(false); pending.current = false; setError(''); setNotice('');
-    return () => { generation.current++; };
-  }, [workspaceId, active]);
+  }
   const legacyApps = builtInAgentApps().filter(app => app.id === 'mail' || app.id === 'messages');
   const run = async (fn: () => Promise<unknown>, success: string, done?: () => void) => {
     if (!active || pending.current) return;
-    const current = generation.current;
+    const current = owner.begin();
     pending.current = true;
     setBusy(true); setError(''); setNotice('');
-    try { await fn(); if (current === generation.current) { done?.(); setNotice(success); refresh(); } }
-    catch (error) { if (current === generation.current) setError(localizeAppUserErrorText(error instanceof Error ? error.message : String(error))); }
-    finally { if (current === generation.current) { pending.current = false; setBusy(false); } }
+    try { await fn(); if (owner.isCurrent(current)) { done?.(); setNotice(success); refresh(); } }
+    catch (error) { if (owner.isCurrent(current)) setError(localizeAppUserErrorText(error instanceof Error ? error.message : String(error))); }
+    finally { if (owner.isCurrent(current)) { pending.current = false; setBusy(false); } }
   };
   const update = (key: string, value: unknown) => setEditing(old => {
     if (!old) return old;

@@ -1,5 +1,5 @@
 import { ErrorTip } from './ErrorTip';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { BUILTIN_AVATARS, isImageAvatarSrc } from '../../../shared/userAvatar';
 
@@ -57,13 +57,12 @@ export function AvatarPicker({
     allowEmoji && value && !preset && !isImageAvatarSrc(value) && !isPreset(value) ? value : ''
   );
 
-  useEffect(() => {
-    if (!allowEmoji || preset || isImageAvatarSrc(value) || isPreset(value)) {
-      setCustomEmoji('');
-      return;
-    }
-    if (value) setCustomEmoji(value);
-  }, [value, preset, allowEmoji]);
+  const [previousSource, setPreviousSource] = useState({ value, preset, allowEmoji });
+  if (value !== previousSource.value || preset !== previousSource.preset || allowEmoji !== previousSource.allowEmoji) {
+    setPreviousSource({ value, preset, allowEmoji });
+    if (!allowEmoji || preset || isImageAvatarSrc(value) || isPreset(value)) setCustomEmoji('');
+    else if (value) setCustomEmoji(value);
+  }
 
   const applyCustom = (raw = customEmoji): void => {
     if (!allowEmoji) return;

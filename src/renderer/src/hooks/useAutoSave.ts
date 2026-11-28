@@ -12,12 +12,14 @@ export function useAutoSave({
   path,
   identity,
   getContent,
-  write
+  write,
+  flushOnDetach = false
 }: {
   path: string | null;
   /** 稳定文件身份；相同相对路径在不同源根中必须不同。 */
   identity?: string | null;
   getContent: () => string;
+  flushOnDetach?: boolean;
   write: (path: string, content: string) => Promise<{ ok: boolean; error?: string }>;
 }): {
   status: AutoSaveStatus;
@@ -131,9 +133,10 @@ export function useAutoSave({
 
   useEffect(
     () => () => {
-      clearTimer();
+      if (flushOnDetach) void flush();
+      else clearTimer();
     },
-    [clearTimer]
+    [clearTimer, flush, flushOnDetach]
   );
 
   return { status, error, flush, onChange, markPristine, isDirty, hasUnsavedChanges };

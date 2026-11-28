@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
+import { useScopedState } from '../../hooks/useScopedState';
+import { useRef, useState } from 'react';
 import type { ClearReplySuggestionsResult, ComposerReplySuggestions } from '../../../../shared/replySuggestions';
 import { notifyComposerError } from './composerNotice';
 import { t } from '../../../../shared/i18n';
@@ -12,16 +14,17 @@ export function useReplySuggestions(scope: string, suggestions: ComposerReplySug
     clear: (snapshot: ComposerReplySuggestions) => Promise<void>;
   } {
   const [hidden, setHidden] = useState<{ scope: string; key: string } | null>(null);
-  const [clearing, setClearing] = useState(false);
+  const [clearing, setClearing] = useScopedState([scope], false);
   const inFlight = useRef(false);
-  const mounted = useRef(false);
-  const scopeRef = useRef(scope); scopeRef.current = scope;
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const owner = useRequestOwner(scope);
+  const rollbackOwner = useRequestOwner(null);
   const keyFor = (value: ComposerReplySuggestions): string => JSON.stringify([value.messageId, value.replies]);
   const visible = suggestions && !(hidden?.scope === scope && hidden.key === keyFor(suggestions)) ? suggestions : null;
   const clear = async (snapshot: ComposerReplySuggestions): Promise<void> => {
     if (!onClear || inFlight.current) return;
     const key = keyFor(snapshot), originalScope = scope;
+    const token = owner.begin();
+    const rollback = rollbackOwner.begin();
     inFlight.current = true;
     setClearing(true);
     setHidden({ scope: originalScope, key });
@@ -29,13 +32,14 @@ export function useReplySuggestions(scope: string, suggestions: ComposerReplySug
       const result = await onClear(snapshot);
       if (!result?.ok) throw new Error(result?.error || t('请稍后重试'));
     } catch (error) {
-      if (mounted.current) setHidden(previous => previous?.scope === originalScope && previous.key === key ? null : previous);
+      // The optimistic dismissal belongs to the original snapshot even after navigation.
+      if (rollbackOwner.isCurrent(rollback)) setHidden(previous => previous?.scope === originalScope && previous.key === key ? null : previous);
       const message = t('清除建议失败：{{error}}', { error: error instanceof Error ? error.message : String(error) });
-      if (mounted.current && scopeRef.current === originalScope) onError(message);
+      if (owner.isCurrent(token)) onError(message);
       else notifyComposerError(message);
     } finally {
       inFlight.current = false;
-      if (mounted.current) setClearing(false);
+      if (owner.isCurrent(token)) setClearing(false);
     }
   };
   return { visible, clearing, clear };

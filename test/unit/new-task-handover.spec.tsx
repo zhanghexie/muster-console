@@ -89,6 +89,7 @@ it('默认 GUI 不受上次 CLI 或全局 CLI 配置影响，显式切换后仍�
   const entries = [runtime, cli];
   localStorage.setItem('muster:lastTaskRuntime', 'codex');
   currentApiMock().override('config.get', async () => ({ defaultRuntime: 'codex', workspaces: [workspace], activeWorkspaceId: workspace.id }));
+  currentApiMock().override('agentSession.listCodexModels', async () => undefined as never);
   currentApiMock().override('runtimes.availability', async () => ({ runtimes: entries, acpAgents: [], checkedAt: 1 }));
   const blank = vi.fn(async () => {});
   const props = { open: true, workspace, runtimes: entries, onClose: vi.fn(),
@@ -106,6 +107,7 @@ it('默认 GUI 不受上次 CLI 或全局 CLI 配置影响，显式切换后仍�
   const confirm = screen.getByRole<HTMLButtonElement>('button', { name: '确认配置' });
   await waitFor(() => expect(confirm.disabled).toBe(false));
   fireEvent.click(confirm);
+  await screen.findByText('启动模型目录初始化失败');
   await waitFor(() => expect((screen.getByRole('button', { name: '新建空白' }) as HTMLButtonElement).disabled).toBe(false));
   fireEvent.click(screen.getByRole('button', { name: '新建空白' }));
   await waitFor(() => expect(blank).toHaveBeenLastCalledWith('codex', '', { configurePermissions: false }, expect.any(Object)));

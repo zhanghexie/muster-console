@@ -160,3 +160,30 @@ it('切仓后晚到的结果不进入新仓或刷新新仓，返回原仓可查�
   expect(operation()).toContain('推送成功');
   expect(view.container.querySelector('.brand-loader')).toBeNull();
 });
+
+it('远端操作期间切仓并切回不会刷新过期操作的状态', async () => {
+  let finish!: (value: unknown) => void;
+  currentApiMock().override('git.invokeScoped', () => new Promise(resolve => { finish = resolve; }));
+  const view = render(<Page />);
+  fireEvent.click(button('Push'));
+  view.rerender(<Page path="E:/other" />);
+  view.rerender(<Page />);
+  await act(async () => finish({ ok: true }));
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('远端操作详情隐藏后恢复时更新时间而不丢失操作', async () => {
+  currentApiMock().override('git.invokeScoped', () => new Promise(() => {}));
+  vi.useFakeTimers();
+  const view = render(<Page />);
+  fireEvent.click(button('Push'));
+  fireEvent.click(detailsButton());
+  await act(async () => { vi.advanceTimersByTime(1100); });
+  expect(screen.getByRole('dialog', { name: 'Git 操作详情' }).textContent).toContain('已用时 1 秒');
+  view.rerender(<Page active={false} />);
+  await act(async () => { vi.advanceTimersByTime(3000); });
+  view.rerender(<Page />);
+  fireEvent.click(detailsButton());
+  await act(async () => {});
+  expect(screen.getByRole('dialog', { name: 'Git 操作详情' }).textContent).toContain('已用时 4 秒');
+});

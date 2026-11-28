@@ -98,3 +98,23 @@ it('手机优先对齐调度面板中心；只有越出视口时才让位', () =
   expect(narrow.left + narrow.width).toBeLessThanOrEqual(378);
   expect(narrow.top + narrow.height).toBeLessThanOrEqual(388);
 });
+
+it('记忆面板外点关闭时吞掉同一次点击，下一次点击可正常执行', async () => {
+  setup();
+  await screen.findByTitle(/手机工作区/);
+  fireEvent.click(document.querySelector('.agent-ws-stack:not(.agent-ws-stack-ghost) .agent-notify-chat')!);
+  const memory = await screen.findByRole('button', { name: '打开记忆子系统' });
+  await waitFor(() => expect((memory as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(memory);
+  await screen.findByRole('dialog', { name: '记忆子系统' });
+  const outside = document.createElement('button');
+  const click = vi.fn(); outside.addEventListener('click', click); document.body.appendChild(outside);
+  try {
+    fireEvent.pointerDown(outside);
+    fireEvent.click(outside);
+    expect(click).not.toHaveBeenCalled();
+    fireEvent.pointerDown(outside);
+    fireEvent.click(outside);
+    expect(click).toHaveBeenCalledTimes(1);
+  } finally { outside.remove(); }
+});

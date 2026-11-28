@@ -42,7 +42,7 @@ Markdown 的静止阅读清晰度依赖整条祖先链：正文取消 paint 隔�
 
 Word 预览关闭 `docx-preview` 的 `renderAltChunks`。常规 Word 内容继续按版式渲染，作为备用部件嵌入的 HTML 需在原文档应用查看。
 
-预览关闭、文件身份或界面语言变化时，`FileDocPreview` 取消在途读取。每次 Word 渲染使用挂在预览区内的独立容器。退出该次渲染时立即移除容器，库异步完成的旧版式只能写入已移除的节点。取消信号不能中断已经开始的同步解压和工作簿解析。组件回归见 `test/unit/file-doc-preview.spec.tsx`。
+预览关闭、文件身份或界面语言变化时，`useFileDocumentPreview` 取消在途读取。每次 Word 渲染使用挂在预览区内的独立容器。退出该次渲染时立即移除容器，库异步完成的旧版式只能写入已移除的节点。取消信号不能中断已经开始的同步解压和工作簿解析。媒体 stat 查询绑定文件身份，切换文件后忽略旧结果并清除原媒体错误。组件回归见 `test/unit/file-doc-preview.spec.tsx` 与 `test/unit/media-loading.spec.tsx`。
 
 ## 文件身份与工作区媒体协议
 
@@ -52,7 +52,7 @@ Word 预览关闭 `docx-preview` 的 `renderAltChunks`。常规 Word 内容继�
 
 HTML 由 `HtmlFilePreview` 在正文加载并进入预览后挂载，编辑/离开时卸载脚本与资源；桌面沿用 `sandbox="allow-scripts"`，手机显式禁用脚本，两者均不开放同源权限。默认 `<base>` 指向当前文件所在目录，已有相对/外部 base 保持其语义。桌面使用 `muster-root://r<UTF-8十六进制身份>/<路径>`，将工作区/根 ID 放在 authority 中，CSS、模块脚本等普通相对 URL 不会丢掉身份。主进程复用 FileRef、realpath 与根版本校验，CORS 允许沙箱资源加载。
 
-Web 沙箱无法依赖父页的 SameSite Cookie，故通过 `fs.createPreview(ref)` 获得 `/media/preview/<随机地址>/<路径>`：仅支持 GET/HEAD、限定一个登记源根的只读资源，不包含网关 Token，也不授权 IPC。`workspacePreview.ts` 每次请求检查根版本、realpath 与目录身份；关闭/编辑/切根/根版本变化后释放旧地址，晚到的创建结果也会释放。每应用最多 64 个地址，固定有效期 1 小时，过期后需重新打开预览；已开始传输的响应不承诺即时撤销。媒体与 Office/归档组件的 Web 地址通过 `filePreviewUrl.ts` 转为现有 HTTP 路由，保留 rootId 和编码。
+Web 沙箱无法依赖父页的 SameSite Cookie，故通过 `fs.createPreview(ref)` 获得 `/media/preview/<随机地址>/<路径>`：仅支持 GET/HEAD、限定一个登记源根的只读资源，不包含网关 Token，也不授权 IPC。`workspacePreview.ts` 每次请求检查根版本、realpath 与目录身份；渲染层 `useHtmlPreviewLease` 在关闭/编辑/切根/根版本变化后释放旧地址，晚到的创建结果也会释放。每应用最多 64 个地址，固定有效期 1 小时，过期后需重新打开预览；已开始传输的响应不承诺即时撤销。媒体与 Office/归档组件的 Web 地址通过 `filePreviewUrl.ts` 转为现有 HTTP 路由，保留 rootId 和编码。
 
 后端会在异步操作前后核对源根版本，删除目录前检查是否包含任何已登记源根或管理根。该保护不等同操作系统沙箱。文件树、编辑器、Markdown 相对内链、历史与批注回跳已贯穿 FileRef；媒体与 Office/归档 URL 携 rootId，按文件身份重建预览，避免旧 Word 渲染写入新文件的宿主。文本外改已由多根 watcher 按根/版本刷新并保护脏编辑，多根查询后端、@ 与 QuickOpen 也已接通。手机文件页已支持选根、Ref 导航和媒体/HTML 来源资源，Office/归档保留电脑端预览提示。普通多根创建/编辑入口已开放，全部格式的多根真 app 验证仍待完成；代码索引跨根跳转已通过独立 Electron 验收。
 
@@ -72,6 +72,8 @@ Web 沙箱无法依赖父页的 SameSite Cookie，故通过 `fs.createPreview(re
 产品身份现已拆成「身份名 `PRODUCT_NAME` = `Muster Console`（纯 ASCII）」+「展示名 `PRODUCT_NAME_ZH` = 集序（只走界面词条）」，见 [product-identity.md](product-identity.md)。同时 `src/main/index.ts` 在 `configureProductUserDataPath()` 之后仍执行 `app.userAgentFallback = asciiUserAgent(app.userAgentFallback)` 作为兜底（`shared/productIdentity.asciiUserAgent`：剥掉非 ASCII、保留 `MusterConsole/0.1.34` 产品段，产品名整段中文时补 `PRODUCT_EXECUTABLE_NAME` 令牌）。禁给 UA 加任何中文/emoji 段——这不是美观问题，是全类型预览的可用性开关。
 
 定位手法（可复用）：`%APPDATA%/muster-console/logs/main.log` 里成串的 ByteString `TypeError` 与渲染层每个自定义协议请求一一对应；用 CDP 把 `Network.setUserAgentOverride` 换成 ASCII UA 后同一 URL 立刻 `IMG_OK`，即可确认是 UA 而非路径/权限。回归守卫 `test/user-agent-ascii.mjs`（改回原始 UA 或删掉 index.ts 的赋值即转红）。上游修复前该清洗不可省，属跨平台一致行为（Windows/macOS/Linux 同一 UA 路径）。
+
+文件正文由按源根和路径隔离的查询加载。CodeMirror 视图将正文、语法、可编辑状态和保存基线在显示前同步，根目录重排不会刷新现有草稿。编辑器销毁时，自动保存使用销毁前抓取的正文，继续写入原文件。
 
 ## FileEditor 分流不变量
 

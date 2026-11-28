@@ -6,7 +6,7 @@
  * isViewingSession：用户正停在某个 L3 会话页时，该会话的推送由页面自身呈现，
  * 静默跳过（toast 只服务「没盯着」的会话）。
  */
-import { useEffect, useRef } from 'react';
+import { useExternalEvent } from '../hooks/useExternalEvent';
 import type { SessionStatusPush } from '../../../shared/webPush';
 import { subscribeSessionStatusPush } from '../webApiShim';
 
@@ -18,13 +18,7 @@ export interface UseSessionStatusPushOptions {
 }
 
 export function useSessionStatusPush(options: UseSessionStatusPushOptions): void {
-  const ref = useRef(options);
-  ref.current = options;
-  useEffect(() => {
-    const off = subscribeSessionStatusPush((push) => {
-      if (ref.current.isViewingSession?.(push.sessionId)) return;
-      ref.current.onPush(push);
-    });
-    return off;
-  }, []);
+  useExternalEvent(subscribeSessionStatusPush, push => {
+    if (!options.isViewingSession?.(push.sessionId)) options.onPush(push);
+  });
 }

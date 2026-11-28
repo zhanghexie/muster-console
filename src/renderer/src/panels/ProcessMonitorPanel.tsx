@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useInterval } from '../hooks/useInterval';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ProcessMonitorNode, ProcessMonitorProfileResult, ProcessMonitorSnapshot } from '../../../shared/processMonitor';
 import { IconChevronDown, IconRefresh } from '../components/icons';
@@ -53,6 +54,7 @@ export function ProcessMonitorPanel({ open, onClose }: Props): React.JSX.Element
   const [profileResult, setProfileResult] = useState<ProcessMonitorProfileResult | null>(null);
   const [cpuCapture, setCpuCapture] = useState<{ pid: number; deadline: number } | null>(null);
   const [cpuRemainingMs, setCpuRemainingMs] = useState(0);
+  const stoppingCapture = useRef<{ pid: number; deadline: number } | null>(null);
   const [artifactStatus, setArtifactStatus] = useState('');
 
   const refresh = useCallback(async (): Promise<void> => {
@@ -60,12 +62,7 @@ export function ProcessMonitorPanel({ open, onClose }: Props): React.JSX.Element
     try { setSnapshot(await window.api.processMonitor.snapshot()); }
     finally { setLoading(false); }
   }, []);
-  useEffect(() => {
-    if (!open) return;
-    void refresh();
-    const timer = window.setInterval(() => void refresh(), 2000);
-    return () => window.clearInterval(timer);
-  }, [open, refresh]);
+  useInterval(open ? 2000 : null, () => void refresh(), { immediate: true, restartKey: refresh });
   useOverlayDismiss(open, onClose);
 
   const rows = useMemo(() => flatten(snapshot?.nodes ?? []), [snapshot]);
@@ -80,12 +77,13 @@ export function ProcessMonitorPanel({ open, onClose }: Props): React.JSX.Element
     } finally { setProfileBusy(null); }
   }, [selected]);
   const toggleCpuCapture = useCallback(async (): Promise<void> => {
-    if (!selected) return;
+    if (!selected || profileBusy === 'cpu' || (cpuCapture && stoppingCapture.current === cpuCapture)) return;
     setProfileBusy('cpu');
     setProfileResult(null);
     setArtifactStatus('');
     try {
       if (cpuCapture?.pid === selected.pid) {
+        stoppingCapture.current = cpuCapture;
         const result = await window.api.processMonitor.cpuStop(selected.pid);
         setProfileResult(result);
         setCpuCapture(null);
@@ -97,23 +95,23 @@ export function ProcessMonitorPanel({ open, onClose }: Props): React.JSX.Element
           setCpuRemainingMs(result.maxDurationMs);
         } else setProfileResult(result);
       }
-    } finally { setProfileBusy(null); }
-  }, [cpuCapture, selected]);
-  useEffect(() => {
-    if (!cpuCapture) return;
-    const timer = window.setInterval(() => {
-      const remaining = Math.max(0, cpuCapture.deadline - Date.now());
-      setCpuRemainingMs(remaining);
-      if (!remaining) {
-        window.clearInterval(timer);
-        void window.api.processMonitor.cpuStop(cpuCapture.pid).then(result => {
-          setProfileResult(result);
-          setCpuCapture(null);
-        });
-      }
-    }, 250);
-    return () => window.clearInterval(timer);
-  }, [cpuCapture]);
+    } finally {
+      if (stoppingCapture.current === cpuCapture) stoppingCapture.current = null;
+      setProfileBusy(null);
+    }
+  }, [cpuCapture, profileBusy, selected]);
+  useInterval(cpuCapture ? 250 : null, () => {
+    if (!cpuCapture || stoppingCapture.current === cpuCapture) return;
+    const remaining = Math.max(0, cpuCapture.deadline - Date.now());
+    setCpuRemainingMs(remaining);
+    if (!remaining) {
+      stoppingCapture.current = cpuCapture;
+      void window.api.processMonitor.cpuStop(cpuCapture.pid).then(result => {
+        setProfileResult(result);
+        setCpuCapture(current => current === cpuCapture ? null : current);
+      }).finally(() => { if (stoppingCapture.current === cpuCapture) stoppingCapture.current = null; });
+    }
+  }, { restartKey: cpuCapture });
   const openArtifact = useCallback(async (): Promise<void> => {
     if (!profileResult?.ok) return;
     const result = await window.api.processMonitor.openArtifact(profileResult.path);

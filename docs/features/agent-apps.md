@@ -1,5 +1,7 @@
 # 调度 AI 的手机应用
 
+手机控制器统一发布手动与自动打开边沿；调度面板订阅该事件以关闭互斥面板并在需要时展开，关闭父面板不会因既有打开状态再次触发。
+
 手机通过 Channel 应用从全局目录选择本工作区使用的 Channel。绑定后，当前调度 Agent 和手机可以阅读、搜索和发送获授权来源的消息。原短信与邮箱的持久记录、连接及后台任务由兼容层读取。[消息接入](multi-channel-messaging.md) 统一 Channel 产品与验收账本
 
 模型出口对 `host.apps.run` 的直接 install 成功结果返回安装后的 sdkVersion、id、name、version、homeView、permissions 及其他告警/证据，省略调用者刚提交的 collections、commands、views、icon、description 和 notificationHint。installFromLibrary 的调用者只提交库 ID，因此回执保留完整 collections、commands（含固定 patch 和宿主补全的 presentation）及不含 html 的 views，提供选择命令、参数字段和页面入口所需的定义；只去 icon、description、notificationHint 和页面 HTML。不能依赖 describe 补齐这些基本合同：它返回完整安装对象，额外的 HTML、审核指纹和库元数据可能使最终信封超过 12k。describe 仍显式读取完整定义，query/call、图像资产路径和外发回执不套用安装投影；安装回执不证明页面已渲染。命令或字段定义本身特别大时仍受既有总预算限制，本轮没有新增分页。服务、手机 IPC 和持久化保留原始定义，见逐动作回执审计。
@@ -49,6 +51,8 @@ SQLite 状态按工作区缓存，单条记录和图片资产变更只更新受�
 手机使用 `agentApps:snapshot/query/call`，接收 `agentApps:operation/changed/feishuStatus`，其他配置、安装、图片和兼容 IPC 保持原合同。客户端身份由宿主确定。人工命令使用 human，模型来自调度作用域，后台使用 background。兼容配置保留本工作区手机专用飞书机器人的扫码和已接入邮箱编辑。
 
 `host.apps.run` 通过 `call` 访问 `muster.channel` 的 `catalog`、`bind`、`unbind`、`channels`、`search`、`list`、`get`、`state`、`reply`、`send`、`save-draft` 命令。宿主按可信调用作用域处理目录和当前工作区绑定。人在手机主页的「绑定 Channel」从全局目录选择或解除，目录仅显示 Channel ID、名称、来源数量和绑定状态。解除绑定即撤去本工作区对该 Channel 的查看、回复和通知，其他工作区仍可使用。后台任务不能外发，模型发送还经宿主授权。远程配对由桌面单独管理。模型显式使用旧 `mail`、`messages` 时仍须满足原工作区和账户权限，且来源属于当前工作区至少一个已绑定的 Channel。
+
+绑定和解除绑定在同一手机场景内串行执行；返回后若场景仍保留，在途请求继续占用操作状态，完成时释放对应按钮并重新读取目录。离开期间的旧成功或错误提示不会在重新进入后显示，切换工作区或卸载后的回执不更新新场景。
 
 本机应用库位于 `userData/agent-app-library/catalog.json`，自制 App 默认登记共享，也可设为私有；启动和列库时登记现有自制定义。相同 ID 的不同定义作为冲突条目保留，安装时不覆盖其他身份。共享版本只包含声明式定义，不携带记录、连接或授权；目标工作区自行安装，AI 发起自制定义安装时审核，人从界面安装直接执行。完整定义与随应用分发的内置 App 或相册模板一致时，AI 首次安装、更新和重新启用也免审核；修改过的定义不因同名而免审。版本更新需显式执行。人工来源由 IPC 固定并跨 worker 线程传递，模型参数不能指定来源。工作区本地有未发布修改时拒绝直接更新，发布时也校验基线，避免并发覆盖。不同 `userData` 或设备不会同步。
 

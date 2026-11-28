@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { usePresence } from '../motion';
 
@@ -18,7 +18,11 @@ export function WorkerDetailViews({ views, requestedView }: { views: WorkerDetai
   const [visited, setVisited] = useState<string[]>([requestedView ?? views[0]?.id]);
   const current = views.some(view => view.id === selected) ? selected : views[0]?.id;
   const select: Navigate = next => { setSelected(next); setVisited(previous => previous.includes(next) ? previous : [...previous, next]); };
-  useEffect(() => { if (requestedView) select(requestedView); }, [requestedView]);
+  const [previousRequest, setPreviousRequest] = useState(requestedView);
+  if (previousRequest !== requestedView) {
+    setPreviousRequest(requestedView);
+    if (requestedView) select(requestedView);
+  }
   return <div className="worker-task-layout" data-settings-layout="flat">
     {views.length > 1 ? <div className="worker-task-tabs" role="tablist" aria-label={t('Agent 配置内容')}>
       {views.map((view, index) => <button type="button" key={view.id} id={`${id}-${view.id}-tab`} role="tab"

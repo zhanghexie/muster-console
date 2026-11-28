@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { usePollingQuery } from '../../hooks/usePollingQuery';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MessagingChannelStatus, MessagingStatus } from '../../../../shared/messaging';
 import {
@@ -51,33 +52,11 @@ function useChannelAccountCall(active: boolean): ChannelAccountCall {
 }
 
 function useMessagingStatus(active: boolean): [MessagingStatus | null, () => void] {
-  const [status, setStatus] = useState<MessagingStatus | null>(null);
   const [revision, setRevision] = useState(0);
-  const retry = useCallback(() => {
-    setStatus(null);
-    setRevision(current => current + 1);
-  }, []);
-
-  useEffect(() => {
-    if (!active) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function refresh(): Promise<void> {
-      try {
-        const latest = await window.api.messaging.status();
-        if (cancelled) return;
-        setStatus(latest);
-        if (latest.state === 'initializing') timer = setTimeout(() => void refresh(), STATUS_POLL_MS);
-      } catch {
-        if (!cancelled) setStatus({ state: 'failed', channels: [] });
-      }
-    }
-    void refresh();
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [active, revision]);
+  const retry = useCallback(() => setRevision(current => current + 1), []);
+  const result = usePollingQuery(active ? [revision] : null, () => window.api.messaging.status(),
+    latest => latest.state === 'initializing' ? STATUS_POLL_MS : null);
+  const status: MessagingStatus | null = result.error ? { state: 'failed', channels: [] } : result.data ?? null;
   return [status, retry];
 }
 

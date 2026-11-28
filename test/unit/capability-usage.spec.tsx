@@ -74,3 +74,15 @@ describe('shared capability usage controls', () => {
     expect(currentApiMock().mockOf('capabilityManagement.usageList')).toHaveBeenCalledTimes(count);
   });
 });
+
+it('ignores usage data from an earlier workspace', async () => {
+  let finish!: (value: UsageSnapshot) => void;
+  currentApiMock().override('capabilityManagement.usageList', input => input.workspaceId === 'old'
+    ? new Promise(resolve => { finish = resolve; }) : snapshot(input));
+  const view = render(<CapabilityUsagePanel kind="skill" resourceId="one" workspaceId="old"/>);
+  await waitFor(() => expect(finish).toBeDefined());
+  view.rerender(<CapabilityUsagePanel kind="skill" resourceId="one" workspaceId="new"/>);
+  await screen.findByRole('checkbox', { name: '允许使用 one' });
+  await act(async () => finish({ ...snapshot({ kind: 'skill', workspaceId: 'old' }), resources: [] }));
+  expect(screen.getByRole('checkbox', { name: '允许使用 one' })).toBeTruthy();
+});

@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useStoredTosend } from '../../hooks/useStoredTosend';
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { MutableRefObject } from 'react';
 import {
   addTosendItem,
-  parseTosendList,
   removeTosendItem,
-  serializeTosendList,
   reorderTosendByIds,
   TOSEND_MAX_CHARS,
   TOSEND_MAX_ITEMS,
@@ -64,38 +63,7 @@ export function useTosendQueue({
 } {
   const { t } = useTranslation();
   const tosendStoreKey = `muster.tosend.v1:${draftBucket ?? '_global'}`;
-  const [tosend, setTosend] = useState<TosendItem[]>([]);
-  const tosendLoadedFor = useRef<string | null>(null);
-  /** 清单写失败提示只发一次（连续失败不刷屏；写恢复成功后重置） */
-  const tosendPersistWarnedRef = useRef(false);
-
-  useEffect(() => {
-    if (!enabled) return;
-    let raw: string | null = null;
-    try {
-      raw = localStorage.getItem(tosendStoreKey);
-    } catch {
-      /* 隐私模式等场景忽略 */
-    }
-    tosendLoadedFor.current = tosendStoreKey;
-    setTosend(parseTosendList(raw));
-  }, [enabled, tosendStoreKey]);
-
-  useEffect(() => {
-    // 载入完成前不回写：防切桶瞬间用旧清单盖掉新键
-    if (!enabled || tosendLoadedFor.current !== tosendStoreKey) return;
-    try {
-      localStorage.setItem(tosendStoreKey, serializeTosendList(tosend));
-      tosendPersistWarnedRef.current = false; // 恢复可写后解除静默：下次失败可再提示
-    } catch {
-      // send-queue F-02：配额满/隐私模式下写失败不再静默——一次性桌面通知，
-      // 否则重启后清单回退到最后一次成功写入，中间条目（含批注快照）无声丢失
-      if (!tosendPersistWarnedRef.current) {
-        tosendPersistWarnedRef.current = true;
-        notifyComposerError(t('清单未能保存，重启后将丢失（本地存储已满或不可用）'));
-      }
-    }
-  }, [enabled, tosend, tosendStoreKey, t]);
+  const [tosend, setTosend] = useStoredTosend(tosendStoreKey, enabled);
 
   const addTosend = (text: string, images?: TosendImage[]): void => {
     const prepared = prepareManualDraft?.(text) ?? { text };

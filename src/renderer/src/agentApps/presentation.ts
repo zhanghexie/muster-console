@@ -13,10 +13,24 @@ export class AppPresentationController {
   private active = new Set<string>();
   private navigationOrder = 0;
   private listeners = new Set<() => void>();
+  private openListeners = new Set<() => void>();
+  private openRevision = 0;
   constructor(readonly workspaceId: string, auto = true) { this.state = { open: false, openedBy: null, active: 0, following: true, automatic: false, auto, route: {}, pending: 0, compressed: 0, failures: [] }; }
   subscribe = (fn: () => void) => { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; };
   getSnapshot = () => this.state;
-  private set(patch: Partial<PhonePresentation>) { this.state = { ...this.state, ...patch }; this.listeners.forEach(fn => fn()); }
+  /** Observe openings, including a controller that was already open when selected. */
+  subscribeOpen = (fn: () => void) => {
+    this.openListeners.add(fn);
+    const revision = this.openRevision;
+    if (this.state.open) queueMicrotask(() => { if (this.state.open && revision === this.openRevision && this.openListeners.has(fn)) fn(); });
+    return () => { this.openListeners.delete(fn); };
+  };
+  private set(patch: Partial<PhonePresentation>) {
+    const wasOpen = this.state.open;
+    this.state = { ...this.state, ...patch };
+    this.listeners.forEach(fn => fn());
+    if (!wasOpen && this.state.open) { this.openRevision++; this.openListeners.forEach(fn => fn()); }
+  }
   accept(operation: AppOperation, visible = true): void {
     if (operation.workspaceId !== this.workspaceId || operation.agentId !== `orchestrator:${this.workspaceId}` || operation.actor !== 'agent') return;
     const old = this.seen.get(operation.operationId); if (old && old.sequence >= operation.sequence) return;

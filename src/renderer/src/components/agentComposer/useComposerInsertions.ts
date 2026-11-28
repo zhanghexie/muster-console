@@ -1,8 +1,9 @@
-import { useCallback, useEffect } from 'react';
+import { useComposerInsertBinding } from '../../hooks/useComposerInsertBinding';
+import { usePendingComposerInsert } from '../../hooks/usePendingComposerInsert';
+import { useCallback } from 'react';
 import type { Dispatch, DragEvent as ReactDragEvent, MutableRefObject, SetStateAction } from 'react';
 import type { ChatImageAttachment } from '../../../../shared/types';
 import { dataTransferHasPaths, agentInsertFromDataTransfer, pathsFromDataTransfer } from '../../../../shared/fileDropPaths';
-import { useUiStore } from '../../store';
 import { setDraft } from '../../composerDrafts';
 import type { ComposerEditableHandle, ComposerEditReplay } from '../ComposerEditable';
 
@@ -62,7 +63,6 @@ export function useComposerInsertions({
   onDragOver: (e: ReactDragEvent) => void;
   onDrop: (e: ReactDragEvent) => void;
 } {
-  const { composerInsert, clearComposerInsert } = useUiStore();
 
   /** 在光标处插入触发符（自动补空格，保证 findTrigger 认账并弹出候选面板） */
   const insertTriggerChar = useCallback(
@@ -80,51 +80,9 @@ export function useComposerInsertions({
     []
   );
 
-  useEffect(() => {
-    if (!composerInsert) return;
-    // 定向投递（target=会话草稿桶）：只由目标 composer 消费，其余挂载实例跳过不清槽
-    if ((requireTarget && !composerInsert.target) || (composerInsert.target && composerInsert.target !== draftBucket)) return;
-    if (composerInsert.target) onTargetedInsert?.();
-    const chunk = composerInsert.text;
-    const prev = valueRef.current;
-    // replace（R-20 建议回复点击）：整框替换草稿；缺省仍是追加（划词插入原行为）
-    if (chunk || composerInsert.replace) {
-      const next =
-        composerInsert.replace || !prev.trim().length
-          ? chunk
-          : `${prev.replace(/\s+$/, '')}\n${chunk}`;
-      applyValue(next);
-    }
-    if (composerInsert.images?.length && setImages) {
-      const nextImgs = composerInsert.images.map((im, i) => ({
-        ...im,
-        id: im.id || `img-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
-        data: im.data,
-        mimeType: im.mimeType,
-        ...(im.name ? { name: im.name } : {}),
-        ...(typeof im.size === 'number' ? { size: im.size } : {}),
-        url: im.url || `data:${im.mimeType};base64,${im.data}`
-      }));
-      setImages((previous) => [
-        ...previous,
-        ...nextImgs.filter((image) => !previous.some((old) => old.id === image.id))
-      ]);
-    }
-    clearComposerInsert();
-    requestAnimationFrame(() => {
-      const ed = editableRef.current;
-      if (!ed) return;
-      ed.focus();
-      ed.setCaret(ed.getText().length);
-    });
-  }, [composerInsert, clearComposerInsert, draftBucket, applyValue, setImages, requireTarget, onTargetedInsert]);
+  useComposerInsertBinding(draftBucket, requireTarget, valueRef, applyValue, editableRef, setImages, onTargetedInsert);
 
-  useEffect(() => {
-    if (!pendingInsert || disabled) return;
-    insertAtCaret(pendingInsert);
-    onPendingInsertConsumed?.();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingInsert, disabled]);
+  usePendingComposerInsert(pendingInsert, disabled, insertAtCaret, onPendingInsertConsumed);
 
   const onDragOver = (e: ReactDragEvent): void => {
     if (!dataTransferHasPaths(e.dataTransfer)) return;

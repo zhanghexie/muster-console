@@ -11,6 +11,26 @@ vi.mock('../../src/renderer/src/components/ExtensionSurface', () => ({ Extension
 import { TooltipHost } from '../../src/renderer/src/components/Tooltip';
 import { DomainExtensionPanel } from '../../src/renderer/src/panels/DomainExtensionPanel';
 
+it('releases an extension surface that resolves after switching workspace', async () => {
+  const api = currentApiMock();
+  const viewFor = (token: string) => ({ token, entry: 'ui/panel.html', manifest: { name: token, surface: { entry: 'ui/panel.html' } } });
+  let resolveOld!: (view: ReturnType<typeof viewFor>) => void;
+  api.override('extensionSurface.openExtension', async input => input.workspaceId === 'old'
+    ? new Promise<ReturnType<typeof viewFor>>(resolve => { resolveOld = resolve; })
+    : viewFor('active-extension'));
+  const onClose = vi.fn();
+  const view = render(<DomainExtensionPanel workspaceId="old" extensionId="bookshelf" onClose={onClose} />);
+  view.rerender(<DomainExtensionPanel workspaceId="current" extensionId="bookshelf" onClose={onClose} />);
+  await waitFor(() => expect(view.container.querySelector('iframe')?.src).toContain('active-extension'));
+  await act(async () => resolveOld(viewFor('superseded-extension')));
+  expect(view.container.querySelector('iframe')?.src).toContain('active-extension');
+  const close = api.mockOf('extensionSurface.closeExtension');
+  expect(close).toHaveBeenCalledWith('superseded-extension');
+  expect(close).not.toHaveBeenCalledWith('active-extension');
+  view.unmount();
+  expect(close).toHaveBeenCalledWith('active-extension');
+});
+
 it('opens the current sidebar and keeps its session alive across hide/show', async () => {
   const calls: Array<{ method?: string }> = [];
   currentApiMock().override('extensionSurface.openExtension', async () => ({ token: 'current-token', entry: 'ui/panel.html', sessionId: 'current-agent', manifest: { name: '书架', version: '0.1.0', surface: { entry: 'ui/panel.html' } } }));

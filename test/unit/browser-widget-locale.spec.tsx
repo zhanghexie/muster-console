@@ -20,6 +20,11 @@ it('updates the existing browser guest activation hint when the app language cha
     act(() => applyLocaleSetting('en'));
     expect(send).toHaveBeenLastCalledWith('uiWidget:appearance', expect.objectContaining({ locale: 'en', activationError: 'Click or use the keyboard to perform this action' }));
     expect(document.querySelector('webview')).toBe(guest);
+    view.rerender(<StoreProvider><BrowserPage active={false} shown={false} sideTab="browser" onSideTab={() => {}} /></StoreProvider>);
+    expect(send).toHaveBeenLastCalledWith('uiWidget:appearance', expect.objectContaining({ visible: false }));
+    view.rerender(<StoreProvider><BrowserPage active shown sideTab="browser" onSideTab={() => {}} /></StoreProvider>);
+    expect(send).toHaveBeenLastCalledWith('uiWidget:appearance', expect.objectContaining({ visible: true }));
+    expect(document.querySelector('webview')).toBe(guest);
     act(() => applyLocaleSetting('zh-CN'));
     expect(send).toHaveBeenLastCalledWith('uiWidget:appearance', expect.objectContaining({ activationError: '请点击或用键盘触发此操作' }));
     view.unmount();

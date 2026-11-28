@@ -57,7 +57,9 @@ it('首次 status 失败显示未知，不显示干净；重试后恢复', async
   await screen.findByText('无法确认工作区状态');
   expect(screen.queryByText('工作区干净')).toBeNull();
   expect(screen.getByRole('button', { name: 'Commit' }).hasAttribute('disabled')).toBe(true);
-  fail = false; fireEvent.click(screen.getByRole('button', { name: '重试' }));
+  const retry = screen.getByRole('button', { name: '重试' });
+  await waitFor(() => expect(retry.hasAttribute('disabled')).toBe(false));
+  fail = false; fireEvent.click(retry);
   await screen.findByText('工作区干净');
   expect(screen.queryByText('无法确认工作区状态')).toBeNull();
 });
@@ -121,6 +123,25 @@ it.each([true, false])('Stash 恢复失败保留警告、记录与冲突文件�
   await screen.findByText(new RegExp(warning));
   expect(document.body.textContent).toContain('abc123'); expect(document.body.textContent).toContain('same.txt');
   expect(close).not.toHaveBeenCalled(); expect(changed).toHaveBeenCalledWith(undefined, expect.objectContaining({ warning: true }));
+});
+
+it('切换仓库后忽略旧分支查询结果', async () => {
+  let resolveOld!: (value: unknown) => void;
+  configure(async (_scope, method, path) => {
+    if (method !== 'listBranches') return { ok: true };
+    if (path === ws.path) return new Promise(resolve => { resolveOld = resolve; });
+    return { current: 'new', local: [{ name: 'new', ref: 'new', current: true }], remote: [] };
+  });
+  const popover = (repoPath: string) => <GitWorkspaceProvider scope={{ workspaceId: ws.id, rootsRevision: 0 }}>
+    <GitBranchPopover repoPath={repoPath} dirty={false} open onClose={vi.fn()} onChanged={vi.fn()} />
+  </GitWorkspaceProvider>;
+  const view = render(popover(ws.path));
+  await waitFor(() => expect(resolveOld).toBeDefined());
+  view.rerender(popover(`${ws.path}/other`));
+  await screen.findByText('new');
+  await act(async () => resolveOld({ current: 'old', local: [{ name: 'old', ref: 'old', current: true }], remote: [] }));
+  expect(screen.queryByText('old')).toBeNull();
+  expect(screen.getByText('new')).toBeTruthy();
 });
 
 it('恢复失败的弹出 tip 不随分支菜单关闭', async () => {

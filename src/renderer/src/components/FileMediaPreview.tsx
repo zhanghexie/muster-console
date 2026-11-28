@@ -1,5 +1,7 @@
 import { BrandLoading } from './BrandLoader';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
 import { useTranslation } from 'react-i18next';
 import {
   buildWorkspaceMediaUrl,
@@ -33,41 +35,23 @@ export function FileMediaPreview({
   const src = filePreviewUrl(external ? buildExternalFileUrl(path) : buildWorkspaceMediaUrl(workspaceId, path, rootId));
   const fileName = path.includes('/') ? path.slice(path.lastIndexOf('/') + 1) : path;
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [sizeLabel, setSizeLabel] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setError(null);
-    setSizeLabel(null);
-    void (async () => {
-      const st = external
-        ? await (async () => {
-            const r = await window.api.shell.statPaths([path]);
-            const s = r[path];
-            if (!s?.exists || !s.isFile) return { ok: false as const, error: t('文件不存在') };
-            // statPaths 无大小信息：size=null 表示未知，跳过 0 字节检查
-            return { ok: true as const, size: null as number | null, isFile: true };
-          })()
-        : rootId !== undefined ? await window.api.fs.statRef({ workspaceId, rootId, relativePath: path }) : await window.api.fs.stat(workspaceId, path);
-      if (cancelled) return;
-      if (!st.ok) {
-        setError(st.error || t('无法读取文件'));
-        return;
-      }
-      if (!st.isFile) {
-        setError(t('不是文件'));
-        return;
-      }
-      setSizeLabel(st.size ? formatBytes(st.size) : null);
-      if (st.size === 0) {
-        setError(t('文件为空（0 字节），无法播放或预览'));
-      }
-    })().catch((error) => { if (!cancelled) setError(String(error)); });
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaceId, rootId, path, external, t]);
+  const [mediaError, setError] = useScopedState<string | null>([src], null);
+  const stat = useAsyncQuery([workspaceId, rootId, path, external, t], async () => {
+    const st = external
+      ? await (async () => {
+          const result = await window.api.shell.statPaths([path]);
+          const entry = result[path];
+          if (!entry?.exists || !entry.isFile) return { ok: false as const, error: t('文件不存在') };
+          return { ok: true as const, size: null as number | null, isFile: true };
+        })()
+      : rootId !== undefined ? await window.api.fs.statRef({ workspaceId, rootId, relativePath: path }) : await window.api.fs.stat(workspaceId, path);
+    if (!st.ok) return { error: st.error || t('无法读取文件'), sizeLabel: null };
+    if (!st.isFile) return { error: t('不是文件'), sizeLabel: null };
+    return { error: st.size === 0 ? t('文件为空（0 字节），无法播放或预览') : null,
+      sizeLabel: st.size ? formatBytes(st.size) : null };
+  });
+  const error = mediaError ?? (stat.loading ? null : stat.error ? String(stat.error) : stat.data?.error ?? null);
+  const sizeLabel = stat.loading ? null : stat.data?.sizeLabel ?? null;
 
   if (error) {
     return (

@@ -93,3 +93,23 @@ describe('useHoverPinMenu', () => {
     expect(result.current.hold).toBe('fixed');
   });
 });
+
+
+it('身份改变时立即关闭固定预览并取消旧身份的悬停计时', () => {
+  vi.useFakeTimers();
+  try {
+    const { result, rerender } = renderHook(({ workspace }) => useHoverPinMenu<{ id: string }>(
+      (a, b) => a.id === b.id, () => true, [workspace]
+    ), { initialProps: { workspace: 'one' } });
+    act(() => result.current.openFixed({ id: 'old' }));
+    rerender({ workspace: 'two' });
+    expect(result.current.open).toBe(false);
+    act(() => result.current.onTriggerEnter({ id: 'pending' }));
+    rerender({ workspace: 'one' });
+    act(() => vi.advanceTimersByTime(HOVER_PIN_OPEN_MS));
+    expect(result.current.open).toBe(false);
+    act(() => result.current.onTriggerEnter({ id: 'new' }));
+    act(() => vi.advanceTimersByTime(HOVER_PIN_OPEN_MS));
+    expect(result.current.data?.id).toBe('new');
+  } finally { vi.useRealTimers(); }
+});

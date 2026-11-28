@@ -1,10 +1,11 @@
+import { useDomEvent } from '../../hooks/useDomEvent';
 /**
  * 自由视图画布 · 屏幕层控件：框选矩形（屏幕系）、悬浮工具条（自动布局/打组/解散）、
  * 缩放条（− / 百分比重置 / ＋ / 适配）、左下操作提示、自动布局撤销 toast（mp-pop 进出场）、
  * 拉线落空白的 ContextMenu（Fork / 交接 / 思路便签）。
  * JSX 从 FreeCanvas.tsx 原样拆出；.fc-ui 元素不受视口手势影响的行为不变。
  */
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { clampZoom } from '../freeViewGeom';
 import { updateFreeViewLayout } from '../freeViewStore';
@@ -22,24 +23,15 @@ export function CanvasHelp({ hint }: { hint: string }): React.JSX.Element {
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const id = useId();
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      setOpen(false);
-      button.current?.focus();
-    };
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', escape, true);
-    return () => {
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', escape, true);
-    };
-  }, [open]);
+  useDomEvent(open ? document : null, 'pointerdown', (event: PointerEvent) => {
+    if (!root.current?.contains(event.target as Node)) setOpen(false);
+  });
+  useDomEvent(open ? document : null, 'keydown', (event: KeyboardEvent) => {
+    if (event.key !== 'Escape') return;
+    event.stopPropagation();
+    setOpen(false);
+    button.current?.focus();
+  }, true);
   return <div className="fc-ui fc-help" ref={root}>
     <button type="button" className="fc-help-toggle" ref={button} aria-label={t('操作说明')}
       aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>?</button>

@@ -1,6 +1,10 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
+import { useElementSize } from '../../hooks/useElementSize';
 import { ErrorTip } from '../ErrorTip';
 import { SettingsResourceItem, SettingsResourceStatus, SettingsDetailSection } from './SettingsResource';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AgentRuntimeEntry, AppConfig, RuntimeMutationResult } from '../../../../shared/types';
 import { runtimeSurface } from '../../../../shared/types';
@@ -65,7 +69,11 @@ export function WorkerPane({
   set: (patch: Partial<AppConfig>) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [runtimes, setRuntimes] = useState<AgentRuntimeEntry[]>([]);
+  const [revision, setRevision] = useState(0);
+  const runtimesQuery = useAsyncQuery([revision], () => window.api.runtimes.list());
+  const runtimes = runtimesQuery.data ?? [];
+  const reloadRuntimes = (): void => setRevision(value => value + 1);
+  useIpcEvent('runtimes:changed', reloadRuntimes);
   const [runtimeDrafts, setRuntimeDrafts] = useState<Record<string, RuntimeDraft>>({});
   const [executableDrafts, setExecutableDrafts] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState('');
@@ -75,72 +83,60 @@ export function WorkerPane({
   const [routingWorkspace] = useState(() => cfg.workspaces.find(workspace => workspace.id === cfg.activeWorkspaceId));
   const [routingLayer] = useState<'global' | 'workspace'>(() =>
     routingWorkspace && Object.hasOwn(cfg.workerRoutingByWorkspace ?? {}, routingWorkspace.id) ? 'workspace' : 'global');
-  const [narrow, setNarrow] = useState(false);
+  const [paneRef, paneSize] = useElementSize<HTMLDivElement>();
+  const narrow = !!paneSize && paneSize.width > 0 && paneSize.width <= 680;
   const [detailOpen, setDetailOpen] = useState(false);
   const [resourceFocused, setResourceFocused] = useState(false);
-  const paneRef = useRef<HTMLDivElement>(null), listRef = useRef<HTMLElement>(null), detailRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLElement>(null), detailRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null), restoreFocus = useRef(false);
-  const listRequest = useRef(0), runtimeListRef = useRef<AgentRuntimeEntry[]>([]), mounted = useRef(true);
+  const runtimeListRef = useRef<AgentRuntimeEntry[]>([]);
+  const owner = useRequestOwner(null);
 
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [manifestDraft, setManifestDraft] = useState('');
   const [runtimeMsg, setRuntimeMsg] = useState('');
   const [error, setError] = useState('');
+  const listError = runtimesQuery.error ? String(runtimesQuery.error instanceof Error ? runtimesQuery.error.message : runtimesQuery.error) : '';
   const [preflightError, setPreflightError] = useState('');
   const catalogAvailability = useRuntimeAvailability(active);
   const products = useMemo(() => workerProducts(runtimes, cfg, catalogAvailability.snapshot), [runtimes, cfg, catalogAvailability.snapshot]);
-  useEffect(() => {
-    if (!runtimes.length || selected === 'general') return;
-    if (products.some(product => product.key === selected)) return;
+  if (runtimes.length && selected !== 'general' && !products.some(product => product.key === selected)) {
     const preferred = products.find(product => product.runtime?.id === cfg.defaultRuntime || product.terminal?.id === cfg.defaultRuntime);
     setSelected(preferred?.key ?? products.find(product => product.mine && (product.runtime || product.terminal))?.key ?? products[0]?.key ?? 'general');
-  }, [products, selected, cfg.defaultRuntime, runtimes.length]);
+  }
 
 
   const persistClaude = async (next: NonNullable<AppConfig['claude']>): Promise<void> => {
     setError(''); setRuntimeMsg('');
+    const request = owner.begin();
     await window.api.config.update({ claude: next.isolateConfig ? next : {} });
-    if (mounted.current) set({ claude: next.isolateConfig ? next : undefined });
+    if (owner.isCurrent(request)) set({ claude: next.isolateConfig ? next : undefined });
   };
 
-  const reloadRuntimes = useCallback((): void => {
-    const request = ++listRequest.current;
-    void window.api.runtimes.list().then(list => {
-      if (!mounted.current || request !== listRequest.current) return;
-      const previousList = runtimeListRef.current;
-      setRuntimeDrafts(previous => Object.fromEntries(list.map(entry => {
-        const old = previousList.find(item => item.id === entry.id), draft = previous[entry.id];
-        const dirty = old && draft && (draft.label !== old.label || draft.extraArgs !== formatExtraArgs(old.extraArgs));
-        return [entry.id, dirty ? draft : { label: entry.label, extraArgs: formatExtraArgs(entry.extraArgs) }];
-      })));
-      runtimeListRef.current = list; setRuntimes(list);
-
-    }).catch(e => { if (mounted.current && request === listRequest.current) setError((e as Error).message); });
-  }, []);
-  useEffect(() => {
-    mounted.current = true; reloadRuntimes();
-    const unsubscribe = window.api.on('runtimes:changed', reloadRuntimes);
-    return () => { mounted.current = false; ++listRequest.current; unsubscribe(); };
-  }, [reloadRuntimes]);
-  useEffect(() => { setVisited(previous => previous.includes(selected) ? previous : [...previous, selected]); }, [selected]);
-  useEffect(() => {
-    const node = paneRef.current; if (!node) return;
-    const measure = (): void => { const width = node.getBoundingClientRect().width; if (width > 0) setNarrow(width <= 680); };
-    measure(); const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure); observer?.observe(node);
-    window.addEventListener('resize', measure); return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
-  }, []);
+  if (runtimesQuery.data && runtimeListRef.current !== runtimesQuery.data) {
+    const list = runtimesQuery.data;
+    const previousList = runtimeListRef.current;
+    runtimeListRef.current = list;
+    setRuntimeDrafts(previous => Object.fromEntries(list.map(entry => {
+      const old = previousList.find(item => item.id === entry.id), draft = previous[entry.id];
+      const dirty = old && draft && (draft.label !== old.label || draft.extraArgs !== formatExtraArgs(old.extraArgs));
+      return [entry.id, dirty ? draft : { label: entry.label, extraArgs: formatExtraArgs(entry.extraArgs) }];
+    })));
+  }
+  if (!visited.includes(selected)) setVisited(previous => [...previous, selected]);
   const choose = (value: string, trigger?: HTMLElement): void => {
     if (trigger) triggerRef.current = trigger;
     setSelected(value); setDetailOpen(true);
   };
   const back = (): void => { restoreFocus.current = true; setDetailOpen(false); };
   useOverlayDismiss(active && narrow && detailOpen && resourceFocused, back);
-  useEffect(() => {
-    if (!active || !focusItem) return;
-    if (focusItem === 'worker-default') choose('general');
-    if (focusItem === 'worker-claude-gui') choose('product:claude');
-  }, [focusItem, active]);
-  useEffect(() => {
+  const [focusIdentity, setFocusIdentity] = useState<{ active: boolean; focusItem?: string } | null>(null);
+  if (!focusIdentity || focusIdentity.active !== active || focusIdentity.focusItem !== focusItem) {
+    setFocusIdentity({ active, focusItem });
+    if (active && focusItem === 'worker-default') { setSelected('general'); setDetailOpen(true); }
+    if (active && focusItem === 'worker-claude-gui') { setSelected('product:claude'); setDetailOpen(true); }
+  }
+  useLayoutEffect(() => {
     if (listRef.current) listRef.current.inert = narrow && detailOpen;
     if (detailRef.current) detailRef.current.inert = narrow && !detailOpen;
     if (narrow && detailOpen) detailRef.current?.focus({ preventScroll: true });
@@ -379,7 +375,7 @@ export function WorkerPane({
     <div className={`worker-detail settings-resource-detail xfade${!narrow || detailOpen ? ' is-shown' : ''}`} ref={detailRef} tabIndex={-1} aria-label={t('Worker 详情')} aria-hidden={narrow && !detailOpen || undefined}>
       <button type="button" className="worker-back btn ghost tiny" aria-hidden={!narrow} onClick={back}><IconChevronLeft size={14}/>{t('返回 Worker 列表')}</button>
       {preflightError && <><ErrorTip message={preflightError} /><button className="btn tiny" onClick={() => void runPreflight()}>{t('重试')}</button></>}
-      {error && <ErrorTip message={error} />}
+      {(error || listError) && <ErrorTip message={error || listError} />}
       {runtimeMsg && <p className="settings-ok" role="status">{runtimeMsg}</p>}
       <SettingsDetailHeadingScope><div className="worker-pages xfade-stack">
         <section className={pageClass('general')} aria-label={t('默认与通用')} aria-hidden={selected !== 'general'} ref={node => { if (node) node.inert = selected !== 'general'; }}>

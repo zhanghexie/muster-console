@@ -1,4 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
+import { useZoomViewport } from '../hooks/useZoomViewport';
+import { useNextAnimationFrame } from '../hooks/useNextAnimationFrame';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { contrastMermaidLabels, fitMermaidView, MERMAID_ZOOM_STEP, normalizeMermaidSvg, zoomMermaidToward } from '../../../shared/mermaidView';
@@ -45,10 +49,10 @@ function sizeFromSvg(svg: SVGSVGElement): { w: number; h: number } {
 
 function MermaidLightbox({ svg, onClose }: { svg: string; onClose: () => void }): React.JSX.Element {
   const { t } = useTranslation();
-  const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ px: number; py: number; x: number; y: number; content: boolean } | null>(null);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const { viewportRef, attachViewport } = useZoomViewport(setView);
   const [dragging, setDragging] = useState(false);
   // 首帧定位完成前隐藏舞台：初始 view 是原点，等 rAF 里的 fit() 算好居中再显示，
   // 否则图会在左上角闪一帧才跳到中间
@@ -65,25 +69,7 @@ function MermaidLightbox({ svg, onClose }: { svg: string; onClose: () => void })
     setFitted(true);
   }, []);
 
-  useEffect(() => {
-    const id = requestAnimationFrame(() => fit());
-    return () => cancelAnimationFrame(id);
-  }, [svg, fit]);
-
-  useEffect(() => {
-    const vp = viewportRef.current;
-    if (!vp) return;
-    const onWheel = (e: WheelEvent): void => {
-      e.preventDefault();
-      const rect = vp.getBoundingClientRect();
-      const factor = e.deltaY < 0 ? MERMAID_ZOOM_STEP : 1 / MERMAID_ZOOM_STEP;
-      setView((cur) =>
-        zoomMermaidToward(cur, cur.scale * factor, e.clientX - rect.left, e.clientY - rect.top)
-      );
-    };
-    vp.addEventListener('wheel', onWheel, { passive: false });
-    return () => vp.removeEventListener('wheel', onWheel);
-  }, []);
+  useNextAnimationFrame([svg, fit], () => fit());
 
   const zoomBtn = (dir: 1 | -1): void => {
     const vp = viewportRef.current;
@@ -138,7 +124,7 @@ function MermaidLightbox({ svg, onClose }: { svg: string; onClose: () => void })
   return createPortal(
     <div className="md-mermaid-overlay backdrop-blur-overlay" role="dialog" aria-modal="true" aria-label={t('mermaid 图查看')}>
       <div
-        ref={viewportRef}
+        ref={attachViewport}
         className={`md-mermaid-viewport${dragging ? ' is-dragging' : ''}`}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
@@ -184,47 +170,17 @@ function MermaidLightbox({ svg, onClose }: { svg: string; onClose: () => void })
  */
 export function MermaidBlock({ source }: Props): React.JSX.Element {
   const { t } = useTranslation();
-  const [svg, setSvg] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [themeStamp, setThemeStamp] = useState(0);
   const [open, setOpen] = useState(false);
+  const fonts = useAsyncQuery([], async () => { await document.fonts?.ready; return true; });
+  const trimmed = source.trim();
+  const next = useMemo(() => ({ source: trimmed, fontsReady: fonts.data === true }), [trimmed, fonts.data]);
+  const [requested, setRequested] = useState<typeof next | null>(null);
+  if (!trimmed && requested) setRequested(null);
+  useTimeoutAfter(trimmed ? 160 : null, () => setRequested(next), next);
 
-  useEffect(() => {
-    let alive = true;
-    void document.fonts.ready.then(() => {
-      if (alive) setThemeStamp((n) => n + 1);
-    });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    const trimmed = source.trim();
-    if (!trimmed) {
-      setSvg(null);
-      setFailed(false);
-      return;
-    }
-    let cancelled = false;
-    const timer = window.setTimeout(() => {
-      void renderPeleSvg(trimmed)
-        .then((out) => {
-          if (cancelled) return;
-          setSvg(out);
-          setFailed(false);
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setSvg(null);
-          setFailed(true);
-        });
-    }, 160);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
-  }, [source, themeStamp]);
+  const rendered = useAsyncQuery(requested === next ? [requested] : null, () => renderPeleSvg(next.source));
+  const failed = !!trimmed && requested !== null && Boolean(rendered.error);
+  const svg = trimmed && requested && !failed ? rendered.data : null;
 
   if (svg) {
     return (

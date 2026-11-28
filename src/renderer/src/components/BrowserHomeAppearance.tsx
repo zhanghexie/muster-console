@@ -1,41 +1,26 @@
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useBrowserWallpaper } from '../browser/useBrowserWallpaper';
 import { ErrorTip } from './ErrorTip';
 import { randomUuid } from '../../../shared/randomUuid';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
   deleteHomeWallpaper, HOME_APPEARANCE_CHANGED, homeTransparencyFromSlider, homeTransparencyToSlider,
-  MAX_HOME_MATERIAL_BLUR, readHomeAppearance, readHomeWallpaper, saveHomeWallpaper,
+  MAX_HOME_MATERIAL_BLUR, readHomeAppearance, saveHomeWallpaper,
   validateHomeWallpaper, writeHomeAppearance, type HomeAppearance, type HomeWallpaper
 } from '../browserHomeAppearance';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { IconImage, IconTrash, IconUpload } from './icons';
 import { usePresence } from './motion';
 
-export function useHomeAppearance(): { appearance: HomeAppearance; imageUrl: string | null; loadError: string } {
-  const { t } = useTranslation();
+export function useHomeAppearance(visible: boolean, onError: (message: string) => void): { appearance: HomeAppearance; imageUrl: string | null; loadError: string } {
   const [appearance, setAppearance] = useState(readHomeAppearance);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [loadError, setLoadError] = useState('');
-  useEffect(() => {
-    const update = () => setAppearance(readHomeAppearance());
-    window.addEventListener(HOME_APPEARANCE_CHANGED, update);
-    window.addEventListener('storage', update);
-    return () => { window.removeEventListener(HOME_APPEARANCE_CHANGED, update); window.removeEventListener('storage', update); };
-  }, []);
-  useEffect(() => {
-    let alive = true, url: string | null = null;
-    setImageUrl(null); setLoadError('');
-    if (appearance.wallpaper === 'custom' && appearance.wallpaperId) {
-      void readHomeWallpaper(appearance.wallpaperId).then(file => {
-        if (!alive) return;
-        url = URL.createObjectURL(file);
-        setImageUrl(url);
-      }).catch(error => { if (alive) setLoadError(t('读取壁纸失败：{{error}}', { error: String(error) })); });
-    }
-    return () => { alive = false; if (url) URL.revokeObjectURL(url); };
-  }, [appearance.wallpaper, appearance.wallpaperId, t]);
-  return { appearance, imageUrl, loadError };
+  const update = (): void => setAppearance(readHomeAppearance());
+  useDomEvent(window, HOME_APPEARANCE_CHANGED, update);
+  useDomEvent(window, 'storage', update);
+  const wallpaperId = appearance.wallpaper === 'custom' ? appearance.wallpaperId : undefined;
+  return { appearance, ...useBrowserWallpaper(wallpaperId, visible, onError) };
 }
 
 export function BrowserHomeAppearanceDialog({ open, appearance, imageUrl, loadError, onClose, onError }: {
@@ -46,7 +31,11 @@ export function BrowserHomeAppearanceDialog({ open, appearance, imageUrl, loadEr
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const openRef = useRef(open); openRef.current = open;
-  useEffect(() => { if (open) setError(''); }, [open]);
+  const [previousOpen, setPreviousOpen] = useState(false);
+  if (open !== previousOpen) {
+    setPreviousOpen(open);
+    if (open) setError('');
+  }
   useOverlayDismiss(open && presence.mounted && presence.stage !== 'out', onClose);
 
   const reportError = (message: string) => { setError(message); if (!openRef.current) onError(message); };

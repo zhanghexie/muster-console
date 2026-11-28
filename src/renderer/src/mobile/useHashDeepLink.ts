@@ -8,6 +8,7 @@
  *    必须重试——apply 经 ref 读会话表、appliedHashRef 去重，重放幂等无害。
  */
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
 import { resolveSessionFromHash } from '../../../shared/sessionDeepLink';
 
 export function useHashDeepLink(options: {
@@ -31,12 +32,7 @@ export function useHashDeepLink(options: {
     onHitRef.current(hit.workspaceId, hit.sessionId);
   }, [sessionsRef]);
 
-  // 挂载即 apply（冷启动 hash 场景）+ 监听后续变化；apply 引用稳定，监听器只挂一次
-  useEffect(() => {
-    apply();
-    window.addEventListener('hashchange', apply);
-    return () => window.removeEventListener('hashchange', apply);
-  }, [apply]);
+  useDomEvent(window, 'hashchange', apply);
 
   // 冷启动重试：挂载时会话表常为空，到位后重放（appliedHashRef 去重，命中过即 no-op）
   useEffect(() => {

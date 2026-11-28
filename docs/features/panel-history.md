@@ -16,7 +16,7 @@
 |---|---|
 | `src/shared/leftNavigation.ts` | 左视图快照与按值比较键；右页为不含资源身份的节点，焦点/比例不进入比较键 |
 | `src/shared/panelHistoryCore.ts`、`src/renderer/src/panelHistory.tsx` | 双栈与工作区隔离；左侧完整快照，保留旧右侧轴接口供组件夹具 |
-| `src/renderer/src/hooks/useLeftNavigationHistory.ts` | 独立 `LeftNavigationRecorder` 订阅，避免焦点/调宽级联 App 重渲；观察已提交视图、回放确认和失败撤销游标 |
+| `src/renderer/src/hooks/useLeftNavigationHistory.ts` | 独立 `LeftNavigationRecorder` 订阅。在导航控件可交互前记录已提交视图，更新焦点和宽度快照，等待原子布局回放的确认；失败时撤销游标移动 |
 | `src/renderer/src/centerSplitStore.ts` | `centerSplitRestoreHistory` 原子恢复各逻辑槽与几何，沿用异步主选中事务与工作区意图保护 |
 | `src/renderer/src/App.tsx`、`components/ChromeBar.tsx` | 水合就绪边界、实际主引用、虚拟屏切页和顶栏按钮/快捷键接线 |
 | `src/shared/rightWorkspace.ts`、`src/renderer/src/panels/SideToolsPanel.tsx` | 操作的前后标签状态、作用域、回放事务和右侧快捷键 |

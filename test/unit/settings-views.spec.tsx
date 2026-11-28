@@ -27,6 +27,8 @@ it('分类切换保留草稿，隐藏视图不可交互，并支持方向键和�
   rerender(<SettingsViews label="分类" views={views} requestedView="inputs"/>);
   await waitFor(() => expect(inputs.getAttribute('aria-pressed')).toBe('true'));
   await user.click(models);
+  rerender(<SettingsViews label="分类" views={views} requestedView="inputs"/>);
+  expect(models.getAttribute('aria-pressed')).toBe('true');
   rerender(<SettingsViews label="分类" views={views} requestedView="inputs" requestKey={1}/>);
   await waitFor(() => expect(inputs.getAttribute('aria-pressed')).toBe('true'));
 });

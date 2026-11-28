@@ -1,18 +1,22 @@
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
+import { useIpcEvent } from '../hooks/useIpcEvent';
 import { ErrorTip } from './ErrorTip';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   HarnessPickerCatalog, HarnessPickerChoice, HarnessPickerIdentity, HarnessPickerModel,
   HarnessPickerModelIdentity, HarnessPickerRequest
 } from '../../../shared/harnessPicker';
 import type { ModelParameterValues } from '../../../shared/modelParameters';
-import { randomUuid } from '../../../shared/randomUuid';
 import { localizeGuiHostError } from '../../../shared/guiHostError';
 import { HARNESS_CATALOG } from '../../../shared/harnessCatalog';
 import { firstGrapheme } from '../../../shared/userAvatar';
 import { HarnessIcon } from './HarnessIcon';
 import { ModelPickerLayout, ModelPickerParameterFields } from './ModelPickerLayout';
 import { OperationButton } from './OperationButton';
+import { useHarnessPickerCatalog } from '../hooks/useHarnessPickerCatalog';
 import { pickerModelGroups, pickerModelRows, pickerModelSelectionLabel, pickerModelTitle } from '../../../shared/harnessModelPresentation';
 export { pickerModelRows } from '../../../shared/harnessModelPresentation';
 
@@ -99,54 +103,51 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   const { t } = useTranslation();
   const groupLabelPrefix = React.useId();
   const sourceTarget = 'source' in target ? target : undefined;
-  const [availability, setAvailability] = useState<{ choices: HarnessPickerChoice[]; error?: string }>();
   const [draft, setDraft] = useState<PickerInitialSelection>(() => initial ?? {});
   const [selectionRevision, setSelectionRevision] = useState(0);
   const [query, setQuery] = useState('');
-  const [read, setRead] = useState<{ targetKey: string; modelKey: string; dataKey?: string; catalog?: HarnessPickerCatalog; error?: string; loading: boolean }>();
-  const [refreshing, setRefreshing] = useState(false);
   const [committing, setCommitting] = useState(false);
   const [confirmError, setConfirmError] = useState('');
   const [refreshRevision, setRefreshRevision] = useState(0);
-  const request = useRef<{ id: string; key: string; refresh: boolean }>();
   const committed = useRef(false);
-  const mountEpoch = useRef(0);
-  const initialStamp = useRef<string>();
-  const known = useRef(new Map<string, readonly HarnessPickerModel[]>());
+  const confirmOwner = useRequestOwner(active);
 
   const sourceKey = sourceTarget && JSON.stringify(sourceTarget.source);
   const surface = sourceTarget?.surface;
-  useEffect(() => {
-    if (!active || !sourceTarget) return;
-    let live = true, generation = 0;
-    const load = (): void => {
-      const turn = ++generation;
-      void window.api.agentSession.listHarnessPickerChoices().then(result => {
-        if (live && turn === generation) setAvailability({ choices: result.choices });
-      }).catch(error => {
-        if (live && turn === generation) setAvailability(previous => ({ choices: previous?.choices ?? [], error: String(error) }));
-      });
-    };
-    known.current.clear();
-    load();
-    const off = (['runtimes:changed', 'runtimes:availabilityChanged'] as const).map(event => window.api.on(event, load));
-    return () => { live = false; off.forEach(unsubscribe => unsubscribe()); };
-  }, [active, sourceKey, surface]);
-  useEffect(() => { mountEpoch.current++; return () => { mountEpoch.current++; }; }, [active]);
+  const [availabilityRevision, setAvailabilityRevision] = useState(0);
+  const [availability, setAvailability] = useScopedState<{ choices: HarnessPickerChoice[]; error?: string } | undefined>([sourceKey, surface], undefined);
+  const choicesQuery = useAsyncQuery(active && sourceTarget ? [sourceKey, surface, availabilityRevision] : null,
+    () => window.api.agentSession.listHarnessPickerChoices());
+  const [seenChoices, setSeenChoices] = useState(choicesQuery.data);
+  if (!choicesQuery.loading && choicesQuery.data && choicesQuery.data !== seenChoices) {
+    setSeenChoices(choicesQuery.data); setAvailability({ choices: choicesQuery.data.choices });
+  }
+  const [seenChoiceError, setSeenChoiceError] = useState(choicesQuery.error);
+  if (!choicesQuery.loading && choicesQuery.error && choicesQuery.error !== seenChoiceError) {
+    setSeenChoiceError(choicesQuery.error);
+    setAvailability(previous => ({ choices: previous?.choices ?? [], error: String(choicesQuery.error) }));
+  }
+  useIpcEvent('runtimes:changed', active && sourceTarget ? () => setAvailabilityRevision(value => value + 1) : null);
+  useIpcEvent('runtimes:availabilityChanged', active && sourceTarget ? () => setAvailabilityRevision(value => value + 1) : null);
 
   const choices = availability?.choices.filter(choice => choice.surface === surface) ?? [];
   const requestedHarness = draft.harness ?? initial?.harness;
   const selected = choices.find(choice => choice.available && (!requestedHarness || identityKey(choice) === identityKey(requestedHarness)));
   const harnessKey = identityKey(selected);
-  useEffect(() => {
-    if (selected && !requestedHarness) setDraft(previous => ({ ...previous, harness: selected }));
-  }, [harnessKey, !!requestedHarness]);
+  if (selected && !requestedHarness) setDraft(previous => ({ ...previous, harness: selected }));
   const readTarget = 'source' in target ? selected && { source: target.source, harness: {
     harnessId: selected.harnessId, runtimeId: selected.runtimeId, surface: selected.surface, acpPresetId: selected.acpPresetId
   } } : target;
   const targetKey = readTarget && JSON.stringify(readTarget);
   const currentModelKey = modelKey(draft.model);
   const readKey = targetKey ? `${targetKey}\0${currentModelKey}` : '';
+  const { read, setRead, refreshing, setRefreshing, request, initialStamp, known, load, cancelRead } = useHarnessPickerCatalog({
+    active, readTarget, targetKey, readKey, currentModelKey, refreshRevision, draft, setDraft, isSource: !!sourceTarget, exact
+  });
+  const [previousChoiceScope, setPreviousChoiceScope] = useState({ sourceKey, surface, active });
+  if (previousChoiceScope.sourceKey !== sourceKey || previousChoiceScope.surface !== surface || previousChoiceScope.active !== active) {
+    setPreviousChoiceScope({ sourceKey, surface, active }); if (active) known.current.clear();
+  }
   const displayed = read?.targetKey === targetKey ? read : undefined;
   const catalog = displayed?.catalog;
   const loading = !!targetKey && (!displayed || displayed.loading || displayed.modelKey !== currentModelKey);
@@ -157,65 +158,15 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   const parameterReady = !loading && runtimeReady && catalog?.parameterState === 'ready';
   const stampChanged = !sourceTarget && !!initialStamp.current && initialStamp.current !== catalog?.sessionStamp;
 
-  const load = async (refresh: boolean): Promise<void> => {
-    if (!active || !readTarget || !targetKey) return;
-    const id = randomUuid();
-    const operation = { id, key: readKey, refresh };
-    request.current = operation;
-    setRefreshing(refresh);
-    const carry = (previous: typeof read) => previous?.targetKey === targetKey ? { catalog: previous.catalog, dataKey: previous.dataKey } : {};
-    setRead(previous => ({ targetKey, modelKey: currentModelKey, loading: true, ...carry(previous) }));
-    const current = (): boolean => request.current === operation;
-    try {
-      const result = await window.api.agentSession.readHarnessPickerCatalog({ ...readTarget, requestId: id, refresh,
-        ...(draft.model === undefined ? {} : { model: draft.model && { providerId: draft.model.providerId, modelId: draft.model.modelId } }) });
-      if (!current()) return;
-      if (!result.ok) {
-        setRead(previous => ({ targetKey, modelKey: currentModelKey, loading: false, ...carry(previous), error: result.error }));
-        return;
-      }
-      const next = result.catalog;
-      if (!sourceTarget && !initialStamp.current) initialStamp.current = next.sessionStamp;
-      known.current.set(identityKey(next.harness), next.models);
-      setRead({ targetKey, modelKey: currentModelKey, dataKey: currentModelKey, catalog: next, loading: false });
-      if (!sourceTarget && draft.model === undefined) {
-        setDraft({ model: next.selectedModel ?? null, parameters: next.selectedParameters ?? {} });
-      } else if (sourceTarget && draft.model === undefined) {
-        const native = next.models.find(row => row.nativeLaunchModel === draft.nativeLaunchModel && !!draft.nativeLaunchModel);
-        const first = exact && !next.defaultModel && next.state === 'ready' ? next.models[0] : undefined;
-        const chosen = native ?? first;
-        setDraft(previous => ({ ...previous, model: chosen ? { providerId: chosen.providerId, modelId: chosen.modelId } : null }));
-      }
-    } catch (error) {
-      if (current()) setRead(previous => ({ targetKey, modelKey: currentModelKey, loading: false, ...carry(previous), error: String(error) }));
-    } finally {
-      if (current()) { request.current = undefined; setRefreshing(false); }
-    }
-  };
-  const cancelRead = (): void => {
-    const previous = request.current;
-    request.current = undefined;
-    if (previous) void window.api.agentSession.cancelHarnessModels(previous.id).catch(error => console.warn('[harness picker] cancel read failed', error));
-  };
-  useEffect(() => {
-    if (readKey) void load(false);
-    return cancelRead;
-  }, [active, readKey, refreshRevision]);
-  useEffect(() => {
-    if (!active || !catalog) return;
-    return window.api.on('agentSession:modelCatalogUpdated', event => {
-      if (request.current?.refresh || event.requestId === request.current?.id && !!event.requestId ||
-          event.runtimeId !== catalog.harness.runtimeId || event.agentId !== catalog.harness.acpPresetId ||
-          event.workspaceId !== catalog.source.workspaceId || event.rootId !== catalog.source.rootId ||
-          event.cwd !== undefined && event.cwd !== catalog.source.cwd) return;
-      if (event.error) setRead(previous => previous && { ...previous, error: event.error });
-      else setRefreshRevision(value => value + 1);
-    });
-  }, [active, targetKey, catalog?.source.cwd, catalog?.harness.runtimeId, catalog?.harness.acpPresetId]);
-  useEffect(() => {
-    if (!active || !targetKey || (installedHarness && installedHarness.runtimeId !== 'pi')) return;
-    return window.api.on('agentSession:coreReasoningCatalogUpdated', () => setRefreshRevision(value => value + 1));
-  }, [active, targetKey, installedHarness?.runtimeId]);
+  useIpcEvent('agentSession:modelCatalogUpdated', (!active || !catalog) ? null : event => {
+    if (request.current?.refresh || event.requestId === request.current?.id && !!event.requestId ||
+        event.runtimeId !== catalog.harness.runtimeId || event.agentId !== catalog.harness.acpPresetId ||
+        event.workspaceId !== catalog.source.workspaceId || event.rootId !== catalog.source.rootId ||
+        event.cwd !== undefined && event.cwd !== catalog.source.cwd) return;
+    if (event.error) setRead(previous => previous && { ...previous, error: event.error });
+    else setRefreshRevision(value => value + 1);
+  });
+  useIpcEvent('agentSession:coreReasoningCatalogUpdated', (!active || !targetKey || (installedHarness && installedHarness.runtimeId !== 'pi')) ? null : () => setRefreshRevision(value => value + 1));
 
   const search = query.trim().toLocaleLowerCase();
   const matches = (...parts: Array<string | undefined>): boolean => !search || parts.some(value => value?.toLocaleLowerCase().includes(search));
@@ -264,17 +215,17 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   };
   const confirm = async (): Promise<void> => {
     if (!canConfirm || committed.current || !selection) return;
-    const epoch = mountEpoch.current;
+    const epoch = confirmOwner.begin();
     committed.current = true;
     setCommitting(true); setConfirmError('');
     try {
       const result = await onConfirm(selection);
-      if (epoch === mountEpoch.current && !result.ok) setConfirmError(result.error || t('模型切换失败'));
+      if (confirmOwner.isCurrent(epoch) && !result.ok) setConfirmError(result.error || t('模型切换失败'));
     } catch (error) {
-      if (epoch === mountEpoch.current) setConfirmError(error instanceof Error ? error.message : String(error));
+      if (confirmOwner.isCurrent(epoch)) setConfirmError(error instanceof Error ? error.message : String(error));
     } finally {
       committed.current = false;
-      if (epoch === mountEpoch.current) setCommitting(false);
+      if (confirmOwner.isCurrent(epoch)) setCommitting(false);
     }
   };
 

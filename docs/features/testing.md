@@ -47,11 +47,17 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - i18n 日常守卫核对全仓 `t()` 字面量和重复键，按 TypeScript 语法树检查渲染层裸中文、JSX 文本/属性及已登记的数据驱动文案；只遮盖翻译调用、正则与已验证的数据键。主进程和共享层的原文字面量由显式 `node test/i18n-coverage.mjs --audit` 检查；该扫描同时包含模型协议和持久数据，需要结合实际展示路径判断。日常门禁不会证明所有主进程错误都已翻译，已知用户可见错误通过对应字典与 IPC/组件回归核对。共享模块渲染安全守卫区分类型与运行时导入，也检查 Node 内置模块和真实 `process` 引用。
 - 真实 Git 进程测试与 Chromium 测试仍不进默认抽样（但被直接修改时会跑，见「无论档位」条）；长耗时集成专项可能吃满日常 55s 预算，预算耗尽按既有语义记 failed 而非静默跳过，完整验证用 `test:integration` / `test:visual` / `test:audit` 显式执行。专项数量和入口在输出中可见，`--list` 可查看每档实际清单与并入明细。
 - 组件日常档保留确认框与 presence 冒烟，优先直接修改的 spec，再按源码文件名/读文件补边挑选有限相关 spec。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
-- 文档改动不触发用例；`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
+- 文档改动只执行渲染层 Effect 边界守卫。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
 - `test/helpers/runScope.mjs` 让 AI 的 `--all` 和未过滤的 Vitest 请求降级日常档。现已识别 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`，以及 Cursor、Claude、MetaAgent、Gemini、OpenCode 标记。`--full` / `TEST_FULL=1` 能显式执行完整覆盖，并使用全量预算。
 - `test/design-lint.mjs` 用 PostCSS 按完整值检查圆角；当前分屏短标记只允许指定的隐藏态和对应焦点态，工作区短竖线只允许在切区按钮持有 `aria-current="true"` 的行上显示。内置日报检查读取 `resources/extensions/daily-report/ui/panel.html` 发布源码，不读取工作区安装副本。
 
 原生下拉禁用检查`capability-ui-controls.mjs`是小型 UI 契约例外：渲染代码改动时日常必跑，不会被 16 项抽样省略；`native-select-policy.mjs`验证该选择规则。
+
+### 渲染层 Effect 边界
+
+`test/renderer-use-effect-boundary.mjs` 检查 `src/renderer` 中 React `useEffect` 的直接调用、别名、成员访问、解构和再导出。资源持有者按完整路径登记在 `effectOwnerEntries`，每条注明已有调用数上限和具体资源。业务文件出现直接调用，或资源文件超出登记上限，守卫都会返回非零并报告位置或超出上限的文件。
+
+`npm test` 即使在无改动或纯文档改动时也执行这条守卫，发布质量 CI 复用同一入口。可以用 `node test/run.mjs --audit renderer-use-effect-boundary` 单独检查。边界先启用，存量调用清理完后守卫转绿。优先用现有公共接口承接外部资源生命周期，针对业务状态在渲染时推导、按身份初始化或由明确的事件处理更新。 [既有调用审查](../audits/use-effect-review.md)
 
 ### 资源与时间预算
 

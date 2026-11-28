@@ -1,7 +1,8 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { ErrorTip } from '../components/ErrorTip';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { AppLibraryItem, AppSnapshot } from '../../../shared/agentApps';
+import type { AppSnapshot } from '../../../shared/agentApps';
 import { builtInAgentApps } from '../../../shared/agentAppsBuiltins';
 import { phoneAppName, phoneBuiltinDescription } from './appName';
 import { localizeAppUserErrorText } from '../../../shared/appUserErrors';
@@ -11,13 +12,9 @@ export function PhoneSettings({ workspaceId, snapshot, auto, setAuto, refresh }:
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [deleteDataFor, setDeleteDataFor] = useState<Record<string, boolean>>({});
-  const [library, setLibrary] = useState<AppLibraryItem[]>([]), [libraryRevision, setLibraryRevision] = useState(0);
-  useEffect(() => {
-    let active = true;
-    setLibrary([]);
-    void window.api.agentApps.listLibrary(workspaceId).then(items => { if (active) setLibrary(Array.isArray(items) ? items : []); }).catch(err => { if (active) setError(err instanceof Error ? err.message : String(err)); });
-    return () => { active = false; };
-  }, [workspaceId, libraryRevision]);
+  const [libraryRevision, setLibraryRevision] = useState(0);
+  const libraryQuery = useAsyncQuery([workspaceId, libraryRevision], async () => ({ workspaceId, items: await window.api.agentApps.listLibrary(workspaceId) }), err => setError(err instanceof Error ? err.message : String(err)));
+  const library = libraryQuery.data?.workspaceId === workspaceId && Array.isArray(libraryQuery.data.items) ? libraryQuery.data.items : [];
   const run = async (fn: () => Promise<unknown>, success: string) => { if (busy) return; setBusy(true); setError(''); setNotice(''); try { await fn(); setNotice(success); refresh(); setLibraryRevision(revision => revision + 1); } catch (err) { setError(err instanceof Error ? err.message : String(err)); } finally { setBusy(false); } };
   return <div className="ap-scroll ap-settings">
     {error && <ErrorTip message={error} />}{notice && <p role="status">{notice}</p>}

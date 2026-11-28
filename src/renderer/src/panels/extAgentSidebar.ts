@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useMediaQuery } from '../hooks/useMediaQuery';
+import { useCallback, useState } from 'react';
 import type React from 'react';
 
 /**
@@ -59,14 +60,7 @@ export function useAgentSidebarWidth(layoutRef: React.RefObject<HTMLElement | nu
 } {
   const [width, setWidth] = useState(initialWidth);
   const [resizing, setResizing] = useState(false);
-  const [narrow, setNarrow] = useState(() => (typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 760px)').matches : false));
-  useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia('(max-width: 760px)');
-    const onChange = (): void => setNarrow(query.matches);
-    query.addEventListener('change', onChange);
-    return () => query.removeEventListener('change', onChange);
-  }, []);
+  const narrow = useMediaQuery('(max-width: 760px)');
   const startResize = useCallback((event: React.PointerEvent<HTMLDivElement>, fixedX: number) => {
     attachResize(
       event.currentTarget,

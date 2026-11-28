@@ -5,7 +5,7 @@
  * 回调用 ref 取最新状态，保证传给 memo 行组件的函数身份稳定。
  * 选区随 orderedIds 变化自动剪枝（折叠/删除/关闭后不可见的项被移除）。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   EMPTY_LIST_SELECTION,
   extendSelection,
@@ -37,19 +37,20 @@ export function useListSelection(opts: {
   const { orderedIds, axis = 'vertical' } = opts;
 
   const [state, setState] = useState<ListSelectionState>(EMPTY_LIST_SELECTION);
-  const stateRef = useRef(state);
+  const allowedIds = useMemo(() => new Set(orderedIds), [orderedIds]);
+  const visibleSelection = pruneSelection(state, allowedIds);
+  if (visibleSelection !== state) setState(visibleSelection);
+  const stateRef = useRef(visibleSelection);
   const orderedRef = useRef(orderedIds);
-  orderedRef.current = orderedIds;
+  useLayoutEffect(() => {
+    stateRef.current = visibleSelection;
+    orderedRef.current = orderedIds;
+  }, [visibleSelection, orderedIds]);
 
   const apply = useCallback((next: ListSelectionState): void => {
     stateRef.current = next;
     setState(next);
   }, []);
-
-  // 数据/可见行变化 → 剪掉消失项（同引用返回时 React 跳过渲染）
-  useEffect(() => {
-    apply(pruneSelection(stateRef.current, new Set(orderedIds)));
-  }, [orderedIds, apply]);
 
   const click = useCallback((id: string, e: ModifierSource): SelectionClickMode => {
     const { state: next, mode } = selectionClick(
@@ -66,7 +67,7 @@ export function useListSelection(opts: {
     apply(EMPTY_LIST_SELECTION);
   }, [apply]);
 
-  const isSelected = useCallback((id: string): boolean => stateRef.current.ids.has(id), []);
+  const isSelected = useCallback((id: string): boolean => visibleSelection.ids.has(id), [visibleSelection.ids]);
 
   const handleKeyDown = useCallback(
     (
@@ -112,5 +113,5 @@ export function useListSelection(opts: {
     [axis, apply]
   );
 
-  return { selectedIds: state.ids, isSelected, click, clear, handleKeyDown };
+  return { selectedIds: visibleSelection.ids, isSelected, click, clear, handleKeyDown };
 }

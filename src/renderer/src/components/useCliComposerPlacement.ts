@@ -1,3 +1,4 @@
+import { useDomEvent } from '../hooks/useDomEvent';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type React from 'react';
 import {
@@ -250,11 +251,10 @@ export function useCliComposerPlacement(args: {
     setDimensions(next);
     persistDimensions(next);
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible || !open) cancelResize();
-    window.addEventListener('blur', cancelResize);
-    return () => window.removeEventListener('blur', cancelResize);
   }, [visible, open]);
+  useDomEvent(window, 'blur', cancelResize);
 
   const above = Math.max(0, placement.top - 8);
   const below = Math.max(0, geometry.height - placement.top - geometry.dialogHeight - 8);

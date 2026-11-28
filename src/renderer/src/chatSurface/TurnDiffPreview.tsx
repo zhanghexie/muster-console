@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { TURN_DIFF_OMITTED, type TurnChangeTarget } from '../../../shared/turnChanges';
@@ -47,14 +48,10 @@ export function TurnDiffPreview({ anchor, target, onClose, onEnter, onLeave, onD
     observer.observe(value.element.closest('.turn-changes-card') ?? value.element);
     return () => observer.disconnect();
   }, [value, presence.mounted, onClose, strip]);
-  useEffect(() => {
-    if (!anchor) return;
-    const outside = (event: Event) => { if (!panel.current?.contains(event.target as Node) && !anchor.element.contains(event.target as Node)) onClose(); };
-    window.addEventListener('pointerdown', outside, true);
-    window.addEventListener('scroll', outside, true);
-    window.addEventListener('resize', onClose);
-    return () => { window.removeEventListener('pointerdown', outside, true); window.removeEventListener('scroll', outside, true); window.removeEventListener('resize', onClose); };
-  }, [anchor, onClose]);
+  const outside = (event: Event) => { if (anchor && !panel.current?.contains(event.target as Node) && !anchor.element.contains(event.target as Node)) onClose(); };
+  useDomEvent(anchor ? window : null, 'pointerdown', outside, true);
+  useDomEvent(anchor ? window : null, 'scroll', outside, true);
+  useDomEvent(anchor ? window : null, 'resize', onClose);
   if (!value || !presence.mounted) return null;
   return createPortal(<div ref={panel} className="turn-diff-preview mp-pop" {...presence.spread} data-h-strip-overlay=""
     style={{ ...placement?.style, visibility: placement?.anchor === value ? undefined : 'hidden' }}

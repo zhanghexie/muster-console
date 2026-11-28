@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { IconChevronDown, IconInfo } from './icons';
@@ -38,7 +39,6 @@ export function CustomSelectFallback({
   const listboxId = `${optionIdPrefix}-listbox`;
   const [menuRequested, setOpen] = useState(false);
   const open = menuEnabled && menuRequested;
-  useEffect(() => { if (open && !disabled) onOpen?.(); }, [open, disabled, onOpen]);
   const [activeIdx, setActiveIdx] = useState(0);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -93,28 +93,16 @@ export function CustomSelectFallback({
     triggerRef.current?.focus({ preventScroll: true });
   });
 
-  useEffect(() => {
-    if (!open) return;
-    const onDocDown = (e: MouseEvent): void => {
-      const target = e.target as Node | null;
-      if (target && menuRef.current?.contains(target)) return;
-      if (target && triggerRef.current?.contains(target)) return;
-      setOpen(false);
-    };
-    const onWinResize = (): void => place();
-    const onScroll = (event: Event): void => {
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      place();
-    };
-    document.addEventListener('mousedown', onDocDown);
-    document.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onWinResize);
-    return () => {
-      document.removeEventListener('mousedown', onDocDown);
-      document.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onWinResize);
-    };
-  }, [open, place]);
+  useDomEvent(open ? document : null, 'mousedown', (e: MouseEvent) => {
+    const target = e.target as Node | null;
+    if (target && (menuRef.current?.contains(target) || triggerRef.current?.contains(target))) return;
+    setOpen(false);
+  });
+  useDomEvent(open ? document : null, 'scroll', (event: Event) => {
+    if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+    place();
+  }, true);
+  useDomEvent(open ? window : null, 'resize', place);
 
   const pick = (idx: number): void => {
     const opt = options[idx];
@@ -128,6 +116,7 @@ export function CustomSelectFallback({
     if (disabled || !menuEnabled) return;
     if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') {
       e.preventDefault();
+      if (!open) onOpen?.();
       setOpen(true);
     }
   };
@@ -184,7 +173,7 @@ export function CustomSelectFallback({
         aria-invalid={ariaInvalid || undefined}
         aria-describedby={ariaDescribedBy}
         onClick={() => {
-          if (!disabled && menuEnabled) setOpen((v) => !v);
+          if (!disabled && menuEnabled) { if (!open) onOpen?.(); setOpen(!open); }
         }}
         onKeyDown={onTriggerKeyDown}
       >

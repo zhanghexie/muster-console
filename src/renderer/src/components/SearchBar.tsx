@@ -75,11 +75,11 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
 ) {
   const { t } = useTranslation();
   const innerRef = useRef<HTMLInputElement | null>(null);
-  const setRefs = (el: HTMLInputElement | null): void => {
+  const setRefs = useCallback((el: HTMLInputElement | null): void => {
     innerRef.current = el;
     if (typeof ref === 'function') ref(el);
     else if (ref) ref.current = el;
-  };
+  }, [ref]);
 
   const clear = useCallback(() => {
     onChange('');

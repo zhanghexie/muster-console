@@ -1,8 +1,15 @@
+import { useBubbleDiagnostics } from './bubbleDiagnostics';
+import { useCommandSlot } from './hooks/useCommandSlot';
+import { useScopedState } from './hooks/useScopedState';
+import { useDomEvent } from './hooks/useDomEvent';
+import { useIpcEvent } from './hooks/useIpcEvent';
+import { useExternalEvent } from './hooks/useExternalEvent';
+import { subscribeRendererBootSnapshots } from './rendererBootSnapshots';
+import { markNeedsRead } from './panels/needsReadStore';
 import React, {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -35,9 +42,7 @@ import type { PaletteMode } from '../../shared/commandPalette';
 import { isChatRuntimeId } from '../../shared/agentRuntimeCapabilities';
 import { clearDraft } from './composerDrafts';
 import { clearAttachmentDraft } from './composerAttachmentDrafts';
-import { subscribeRevealNeedsRead } from './sessionJump';
 import { resolveCenterActiveId } from '../../shared/workspaceActiveSession';
-import { BOOT_REHYDRATE_EVENT } from './bootStatus';
 
 /**
  * 会话删除的渲染层残留清理：GUI/CLI 草稿与 GUI tosend 队列由渲染层管理，
@@ -301,6 +306,25 @@ const RuntimesStoreContext = createContext<RuntimesSlice | null>(null);
 const ChatStoreContext = createContext<ChatSlice | null>(null);
 const WorkspaceStoreContext = createContext<WorkspaceSlice | null>(null);
 const UiStoreContext = createContext<UiSlice | null>(null);
+type FileOpenCommand = NonNullable<StoreValue['openWorkspaceFile']>;
+type TurnReviewCommand = NonNullable<StoreValue['openTurnReview']>;
+const FileOpenRequestsContext = createContext<((listener: (request: FileOpenCommand) => void) => () => void) | null>(null);
+const TurnReviewRequestsContext = createContext<((listener: (request: TurnReviewCommand) => void) => () => void) | null>(null);
+const ChatPanelOpenContext = createContext(false);
+type ConfirmQueueEvent = (workspaceId: string) => void;
+const ConfirmQueueContext = createContext<((listener: ConfirmQueueEvent) => () => void) | null>(null);
+type SideDockRequest = NonNullable<StoreValue['sideDockRequest']>;
+type SideDockListener = (request: SideDockRequest) => void;
+const SideDockRequestsContext = createContext<((listener: SideDockListener) => () => void) | null>(null);
+
+type WorkspaceEditRequest = NonNullable<StoreValue['workspaceEditRequest']>;
+type WorkspaceEditListener = (request: WorkspaceEditRequest) => void;
+const WorkspaceEditRequestsContext = createContext<((listener: WorkspaceEditListener) => () => void) | null>(null);
+
+type AgentPanelRequest = NonNullable<StoreValue['agentPanelRequest']>;
+type AgentPanelListener = (request: AgentPanelRequest) => void;
+const AgentPanelRequestsContext = createContext<((listener: AgentPanelListener) => () => void) | null>(null);
+
 const UiActionsStoreContext = createContext<UiActionsSlice | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode; }): React.JSX.Element {
@@ -321,6 +345,12 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   const [confirms, setConfirms] = useState<ConfirmRequest[]>([]);
   // IPC 关闭与点击可能发生在同一帧；同步失效，避免退场快照/旧回调再次发送批准。
   const pendingConfirmIds = useRef(new Set<string>());
+  const confirmQueueListeners = useRef(new Set<ConfirmQueueEvent>());
+  const subscribeConfirmQueue = useCallback((listener: ConfirmQueueEvent) => {
+    confirmQueueListeners.current.add(listener);
+    return () => { confirmQueueListeners.current.delete(listener); };
+  }, []);
+
   const [dialogs, setDialogs] = useState<UiDialogRequest[]>([]);
   const [switching, setSwitching] = useState(false);
   const [composerInsert, setComposerInsert] = useState<{
@@ -330,24 +360,16 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     replace?: boolean;
     images?: ChatImageAttachment[];
   } | null>(null);
-  const [openWorkspaceFile, setOpenWorkspaceFile] = useState<{
-    path: string;
-    fileRef?: WorkspaceFileRef;
-    line?: number;
-    col?: number;
-    source?: 'preview' | 'keep'; replacePreview?: boolean; scope?: RightOpenScope; ownerSessionId?: string; ownerWorkspaceId?: string;
-    nonce: number;
-  } | null>(null);
+  const { value: openWorkspaceFile, post: postOpenFile, clear: clearOpenWorkspaceFile, subscribe: subscribeOpenFile } = useCommandSlot<FileOpenCommand>();
   const [sideDockRequest, setSideDockRequest] = useState<{ dock: 'git'; nonce: number; } | null>(
     null
   );
-  const [openTurnReview, setOpenTurnReview] = useState<StoreValue['openTurnReview']>(null);
-  const clearTurnReview = useCallback(() => setOpenTurnReview(null), []);
-  const [commandPalette, setCommandPalette] = useState<{
+  const { value: openTurnReview, post: postTurnReview, clear: clearTurnReview, subscribe: subscribeTurnReview } = useCommandSlot<TurnReviewCommand>();
+  const [commandPalette, setCommandPalette] = useScopedState<{
     mode: PaletteMode;
     nonce: number;
     seq: number;
-  } | null>(null);
+  } | null>([activeWorkspaceId], null);
   const [agentPanelRequest, setAgentPanelRequest] = useState<{
     workspaceId: string;
     nonce: number;
@@ -358,7 +380,27 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
   const sideDockNonceRef = useRef(0);
   const commandPaletteNonceRef = useRef(0);
   const agentPanelNonceRef = useRef(0);
+  const latestAgentPanel = useRef<AgentPanelRequest | null>(null);
+  const agentPanelListeners = useRef(new Set<AgentPanelListener>());
+  const subscribeAgentPanelRequests = useCallback((listener: AgentPanelListener) => {
+    agentPanelListeners.current.add(listener);
+    const pending = latestAgentPanel.current;
+    if (pending) queueMicrotask(() => {
+      if (latestAgentPanel.current === pending && agentPanelListeners.current.has(listener)) listener(pending);
+    });
+    return () => { agentPanelListeners.current.delete(listener); };
+  }, []);
   const workspaceEditNonceRef = useRef(0);
+  const queuedWorkspaceEdit = useRef<WorkspaceEditRequest | null>(null);
+  const workspaceEditListeners = useRef(new Set<WorkspaceEditListener>());
+  const subscribeWorkspaceEditRequests = useCallback((listener: WorkspaceEditListener) => {
+    workspaceEditListeners.current.add(listener);
+    const pending = queuedWorkspaceEdit.current;
+    if (pending) queueMicrotask(() => {
+      if (queuedWorkspaceEdit.current === pending && workspaceEditListeners.current.has(listener)) listener(pending);
+    });
+    return () => { workspaceEditListeners.current.delete(listener); };
+  }, []);
   const [workspaceEditRequest, setWorkspaceEditRequest] = useState<{ workspaceId: string; nonce: number; } | null>(null);
   /** ui:bubble 缺 workspaceId 时回落 active（订阅 effect 闭包不能直接读最新 state） */
   const activeWorkspaceIdRef = useRef(activeWorkspaceId);
@@ -411,31 +453,38 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     [flashTip, setChatWorkspaceIdAndLoad, t]
   );
 
-  const clearOpenWorkspaceFile = useCallback((): void => {
-    setOpenWorkspaceFile(null);
-  }, []);
-
+  const queuedSideDock = useRef<SideDockRequest | null>(null);
+  const sideDockListeners = useRef(new Set<SideDockListener>());
   const clearSideDockRequest = useCallback((): void => {
+    queuedSideDock.current = null;
     setSideDockRequest(null);
   }, []);
+  const subscribeSideDockRequests = useCallback((listener: SideDockListener) => {
+    sideDockListeners.current.add(listener);
+    const pending = queuedSideDock.current;
+    if (pending) queueMicrotask(() => {
+      if (queuedSideDock.current === pending && sideDockListeners.current.has(listener)) listener(pending);
+    });
+    return () => { sideDockListeners.current.delete(listener); };
+  }, []);
   const requestShowWorkspace = useCallback((): void => {
-    sideDockNonceRef.current += 1;
-    setSideDockRequest({ dock: 'git', nonce: sideDockNonceRef.current });
+    const request: SideDockRequest = { dock: 'git', nonce: ++sideDockNonceRef.current };
+    queuedSideDock.current = request;
+    setSideDockRequest(request);
+    queueMicrotask(() => {
+      if (queuedSideDock.current === request) sideDockListeners.current.forEach(listener => listener(request));
+    });
   }, []);
 
-  useEffect(() => {
-    const onReview = (event: Event) => {
+  useDomEvent(window, TURN_REVIEW_EVENT, (event: Event) => {
       const detail = (event as CustomEvent<{ target: TurnChangeTarget; filePath?: string }>).detail;
       if (!detail?.target || !['gui', 'dispatch'].includes(detail.target.kind) || typeof detail.target.id !== 'string' || typeof detail.target.messageId !== 'string') return;
       const { target, filePath } = detail;
       const wsId = target.kind === 'dispatch' ? target.id : prevSessionsRef.current.find(s => s.id === target.id)?.workspaceId;
       if (!wsId || wsId !== activeWorkspaceIdRef.current) { flashTip(t('请先切换到该会话所在工作区')); return; }
-      setOpenTurnReview({ workspaceId: wsId, sessionId: activeReviewSessionRef.current ?? '', nonce: ++openFileNonceRef.current, content: { kind: 'review', owner: { kind: target.kind, id: target.id }, messageId: target.messageId, filePath } });
+      postTurnReview({ workspaceId: wsId, sessionId: activeReviewSessionRef.current ?? '', nonce: ++openFileNonceRef.current, content: { kind: 'review', owner: { kind: target.kind, id: target.id }, messageId: target.messageId, filePath } });
       requestShowWorkspace();
-    };
-    window.addEventListener(TURN_REVIEW_EVENT, onReview);
-    return () => window.removeEventListener(TURN_REVIEW_EVENT, onReview);
-  }, [requestShowWorkspace, flashTip]);
+    });
 
   const openCommandPalette = useCallback((mode: PaletteMode): void => {
     setCommandPalette((prev) => {
@@ -443,24 +492,35 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
       commandPaletteNonceRef.current += 1;
       return { mode, nonce: commandPaletteNonceRef.current, seq: 0 };
     });
-  }, []);
+  }, [setCommandPalette]);
 
   const closeCommandPalette = useCallback((): void => {
     setCommandPalette(null);
-  }, []);
+  }, [setCommandPalette]);
 
   const requestAgentPanel = useCallback((workspaceId: string, purpose: 'dispatch' | 'memory' = 'dispatch'): void => {
     agentPanelNonceRef.current += 1;
-    setAgentPanelRequest({ workspaceId, nonce: agentPanelNonceRef.current, purpose });
+    const request = { workspaceId, nonce: agentPanelNonceRef.current, purpose };
+    latestAgentPanel.current = request;
+    setAgentPanelRequest(request);
+    queueMicrotask(() => {
+      if (latestAgentPanel.current === request) agentPanelListeners.current.forEach(listener => listener(request));
+    });
   }, []);
 
   const clearAgentPanelRequest = useCallback((): void => {
+    latestAgentPanel.current = null;
     setAgentPanelRequest(null);
   }, []);
   const requestWorkspaceEdit = useCallback((workspaceId: string): void => {
-    setWorkspaceEditRequest({ workspaceId, nonce: ++workspaceEditNonceRef.current });
+    const request = { workspaceId, nonce: ++workspaceEditNonceRef.current };
+    queuedWorkspaceEdit.current = request;
+    setWorkspaceEditRequest(request);
+    queueMicrotask(() => {
+      if (queuedWorkspaceEdit.current === request) workspaceEditListeners.current.forEach(listener => listener(request));
+    });
   }, []);
-  const clearWorkspaceEditRequest = useCallback((): void => setWorkspaceEditRequest(null), []);
+  const clearWorkspaceEditRequest = useCallback((): void => { queuedWorkspaceEdit.current = null; setWorkspaceEditRequest(null); }, []);
 
   const requestOpenWorkspaceFile = useCallback(
     (args: { path: string; fileRef?: WorkspaceFileRef; line?: number; col?: number; source?: 'preview' | 'keep'; replacePreview?: boolean; scope?: RightOpenScope; ownerSessionId?: string; ownerWorkspaceId?: string; }): void => {
@@ -478,19 +538,16 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
         return;
       }
       openFileNonceRef.current += 1;
-      setOpenWorkspaceFile({ ...args, nonce: openFileNonceRef.current });
-      if (!args.ownerSessionId || args.ownerSessionId === activeReviewSessionRef.current) {
-        sideDockNonceRef.current += 1;
-        setSideDockRequest({ dock: 'git', nonce: sideDockNonceRef.current });
-      }
+      postOpenFile({ ...args, nonce: openFileNonceRef.current });
+      if (!args.ownerSessionId || args.ownerSessionId === activeReviewSessionRef.current) requestShowWorkspace();
     },
-    [flashTip, t]
+    [flashTip, postOpenFile, requestShowWorkspace, t]
   );
 
 
-  useEffect(() => window.api.on('extensionSurface:previewExport', ({ workspaceId, path }) => {
+  useIpcEvent('extensionSurface:previewExport', ({ workspaceId, path }) => {
     requestOpenWorkspaceFile({ path, ownerWorkspaceId: workspaceId, scope: 'workspace', source: 'preview' });
-  }), [requestOpenWorkspaceFile]);
+  });
 
   // 会话表统一入口：广播 / 直连重拉两条路径共用（差集清理 + 逐会话引用复用）
   const applySessions = useCallback((list: SessionMeta[]): void => {
@@ -506,94 +563,65 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     setRuntimes(Array.isArray(list) ? list : []);
   }, []);
 
-  /**
-   * 挂载期初始快照拉取（会话/工作区/配置/运行时）。X7-F01：bootWait 兜底超时降级
-   * 挂载时这些 invoke 全部 reject（handler 未注册）——失败至少 console 可见，
-   * 主进程就绪（app:boot:ready）后由 BOOT_REHYDRATE_EVENT 重放本函数补齐。
-   */
-  const pullInitialData = useCallback((): void => {
-    const notePullFailure = (err: unknown): void => {
-      console.error('[store] initial data pull failed (will retry once boot ready):', err);
-    };
-    window.api.sessions.list().then((r) => {
-      applySessions(r.sessions);
-      setActiveId(r.activeId);
-      if (r.schedulerByWs) setSchedulerByWs(r.schedulerByWs);
-    }, notePullFailure);
-    window.api.workspaces.list().then((r) => {
-      setWorkspaces(r.workspaces);
-      setActiveWorkspaceId(r.activeWorkspaceId);
-      setWorkspaceRecommendation(
-        r.recommendedRoot ? { root: r.recommendedRoot, name: r.recommendedName || '' } : null
-      );
-    }, notePullFailure);
-    window.api.config.get().then((c) => {
-      setWorkspaceAccentDefault(c.workspaceAccentDefault);
-      setWorkspaces(c.workspaces);
-      setActiveWorkspaceId(c.activeWorkspaceId);
-    }, notePullFailure);
-    window.api.runtimes.list().then(syncAndSet, notePullFailure);
-  }, [applySessions, syncAndSet]);
-
-  useEffect(() => {
-    pullInitialData();
-
-    const offs = [
-      window.api.on('runtimes:changed', (list: AgentRuntimeEntry[]) => {
-        syncAndSet(Array.isArray(list) ? list : []);
-      }),
-      window.api.on('sessions:changed', (p: { sessions: SessionMeta[]; activeId: string | null; }) => {
-        applySessions(p.sessions);
-        setActiveId(p.activeId);
-      }),
-      window.api.on('scheduler:status', (p) => {
-        setSchedulerByWs(p.byWorkspace ?? {});
-      }),
-      window.api.on(
-        'workspaces:changed',
-        (p) => {
-          if (p.workspaceAccentDefault) setWorkspaceAccentDefault(p.workspaceAccentDefault);
-          setWorkspaces(p.workspaces);
-          setActiveWorkspaceId(p.activeWorkspaceId);
-          const chatId = chatWorkspaceIdRef.current;
-          if (chatId && !p.workspaces.some((w) => w.id === chatId)) {
-            setChatWorkspaceId(null);
-          }
-        }
-      ),
-      window.api.on('ui:bubble', (b: BubbleState) => {
-        setBubblesByWs((prev) => {
-          const wsId = b.workspaceId?.trim() || activeWorkspaceIdRef.current || undefined;
-          if (!wsId) return prev;
-          return {
-            ...prev,
-            [wsId]: { text: b.text, status: b.status, workspaceId: wsId }
-          };
-        });
-      }),
-      window.api.on('ui:confirm', (c: ConfirmRequest) => {
-        pendingConfirmIds.current.add(c.requestId);
-        setConfirms((prev) => [...prev, c]);
-      }),
-      window.api.on('ui:confirmClosed', ({ requestId }) => {
-        pendingConfirmIds.current.delete(requestId);
-        setConfirms((prev) => prev.filter((c) => c.requestId !== requestId));
-      }),
-      window.api.on('ui:dialog', (d: UiDialogRequest) => setDialogs((prev) => [...prev, d])),
-      window.api.on('ui:dialogClosed', ({ requestId }) => setDialogs((prev) => prev.filter(dialog => dialog.requestId !== requestId))),
-      // 已读兜底：与 App 切页 effect 解耦，通知点击切区时不会被重绑拆掉
-      subscribeRevealNeedsRead()
-    ];
-    return () => offs.forEach((off) => off());
-  }, [pullInitialData, syncAndSet, applySessions]);
-
-  // X7-F01：主进程启动链就绪（bootStatus.settleBoot 广播）后重拉初始快照，
-  // 补齐 bootWait 兜底超时降级挂载期间「No handler registered」的失败拉取
-  useEffect(() => {
-    const rehydrate = (): void => pullInitialData();
-    window.addEventListener(BOOT_REHYDRATE_EVENT, rehydrate);
-    return () => window.removeEventListener(BOOT_REHYDRATE_EVENT, rehydrate);
-  }, [pullInitialData]);
+  useExternalEvent(subscribeRendererBootSnapshots, snapshot => {
+    switch (snapshot.kind) {
+      case 'sessions':
+        applySessions(snapshot.value.sessions);
+        setActiveId(snapshot.value.activeId);
+        if (snapshot.value.schedulerByWs) setSchedulerByWs(snapshot.value.schedulerByWs);
+        break;
+      case 'workspaces': {
+        const value = snapshot.value;
+        setWorkspaces(value.workspaces);
+        setActiveWorkspaceId(value.activeWorkspaceId);
+        setWorkspaceRecommendation(value.recommendedRoot ? { root: value.recommendedRoot, name: value.recommendedName || '' } : null);
+        break;
+      }
+      case 'config':
+        setWorkspaceAccentDefault(snapshot.value.workspaceAccentDefault);
+        setWorkspaces(snapshot.value.workspaces);
+        setActiveWorkspaceId(snapshot.value.activeWorkspaceId);
+        break;
+      case 'runtimes':
+        syncAndSet(snapshot.value);
+        break;
+    }
+  });
+  useIpcEvent('runtimes:changed', syncAndSet);
+  useIpcEvent('sessions:changed', ({ sessions, activeId }) => {
+    applySessions(sessions);
+    setActiveId(activeId);
+  });
+  useIpcEvent('scheduler:status', payload => setSchedulerByWs(payload.byWorkspace ?? {}));
+  useIpcEvent('workspaces:changed', payload => {
+    if (payload.workspaceAccentDefault) setWorkspaceAccentDefault(payload.workspaceAccentDefault);
+    setWorkspaces(payload.workspaces);
+    setActiveWorkspaceId(payload.activeWorkspaceId);
+    const chatId = chatWorkspaceIdRef.current;
+    if (chatId && !payload.workspaces.some(workspace => workspace.id === chatId)) setChatWorkspaceId(null);
+  });
+  useIpcEvent('ui:bubble', bubble => {
+    setBubblesByWs(previous => {
+      const workspaceId = bubble.workspaceId?.trim() || activeWorkspaceIdRef.current || undefined;
+      if (!workspaceId) return previous;
+      return { ...previous, [workspaceId]: { text: bubble.text, status: bubble.status, workspaceId } };
+    });
+  });
+  useIpcEvent('ui:confirm', confirm => {
+    const wasEmpty = pendingConfirmIds.current.size === 0;
+    pendingConfirmIds.current.add(confirm.requestId);
+    setConfirms(previous => [...previous, confirm]);
+    if (wasEmpty && activeWorkspaceId) {
+      confirmQueueListeners.current.forEach(listener => listener(activeWorkspaceId));
+    }
+  });
+  useIpcEvent('ui:confirmClosed', ({ requestId }) => {
+    pendingConfirmIds.current.delete(requestId);
+    setConfirms(previous => previous.filter(confirm => confirm.requestId !== requestId));
+  });
+  useIpcEvent('ui:dialog', dialog => setDialogs(previous => [...previous, dialog]));
+  useIpcEvent('ui:dialogClosed', ({ requestId }) => setDialogs(previous => previous.filter(dialog => dialog.requestId !== requestId)));
+  useIpcEvent('sessions:reveal', payload => { if (payload?.sessionId) markNeedsRead(payload.sessionId); });
 
   const bubble = useMemo(() => {
     if (!activeWorkspaceId) return { ...DEFAULT_BUBBLE, text: t('待命') };
@@ -848,7 +876,19 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
                     (import.meta as { env?: { DEV?: boolean; }; }).env?.DEV ? (
                       <BubbleDebugBridge />
                     ) : null}
-                    {children}
+                    <ChatPanelOpenContext.Provider value={chatWorkspaceId !== null}>
+                      <ConfirmQueueContext.Provider value={subscribeConfirmQueue}>
+                        <SideDockRequestsContext.Provider value={subscribeSideDockRequests}>
+                          <WorkspaceEditRequestsContext.Provider value={subscribeWorkspaceEditRequests}>
+                            <AgentPanelRequestsContext.Provider value={subscribeAgentPanelRequests}>
+                              <FileOpenRequestsContext.Provider value={subscribeOpenFile}>
+                                <TurnReviewRequestsContext.Provider value={subscribeTurnReview}>{children}</TurnReviewRequestsContext.Provider>
+                              </FileOpenRequestsContext.Provider>
+                            </AgentPanelRequestsContext.Provider>
+                          </WorkspaceEditRequestsContext.Provider>
+                        </SideDockRequestsContext.Provider>
+                      </ConfirmQueueContext.Provider>
+                    </ChatPanelOpenContext.Provider>
                 </UiActionsStoreContext.Provider>
               </UiStoreContext.Provider>
             </WorkspaceStoreContext.Provider>
@@ -863,31 +903,58 @@ function BubbleDebugBridge(): null {
   const { bubblesByWs, chatWorkspaceId, bubble } = useChatStore();
   const { activeWorkspaceId, workspaces } = useWorkspaceStore();
   const { sessions } = useSessionStore();
-  useEffect(() => {
-    (window as unknown as { __maBubbleDebug?: () => unknown; }).__maBubbleDebug = () => ({
-      activeWorkspaceId,
-      chatWorkspaceId,
-      dockBubble: bubble,
-      bubblesByWs,
-      workspaces: workspaces.map((w) => ({ id: w.id, name: w.name, path: w.path })),
-      sessions: sessions
-        .filter((s) => s.type === 'terminal')
-        .map((s) => ({
-          id: s.id.slice(0, 8),
-          name: s.name,
-          workspaceId: s.workspaceId,
-          cwd: s.cwd,
-          live: s.liveStatus?.label,
-          kind: s.liveStatus?.kind
-        }))
-    });
-  }, [bubblesByWs, activeWorkspaceId, chatWorkspaceId, workspaces, sessions, bubble]);
+  useBubbleDiagnostics(() => ({
+    activeWorkspaceId,
+    chatWorkspaceId,
+    dockBubble: bubble,
+    bubblesByWs,
+    workspaces: workspaces.map((w) => ({ id: w.id, name: w.name, path: w.path })),
+    sessions: sessions
+      .filter((s) => s.type === 'terminal')
+      .map((s) => ({
+        id: s.id.slice(0, 8),
+        name: s.name,
+        workspaceId: s.workspaceId,
+        cwd: s.cwd,
+        live: s.liveStatus?.label,
+        kind: s.liveStatus?.kind
+      }))
+  }));
   return null;
 }
 
 function requireSlice<T>(v: T | null, name: string): T {
   if (!v) throw new Error(t('{{name}} 必须在 StoreProvider 内使用', { name }));
   return v;
+}
+
+export function useChatPanelOpen(): boolean {
+  return useContext(ChatPanelOpenContext);
+}
+
+/** Subscribe to new empty-to-pending confirmation transitions while the surface is active. */
+export function useConfirmQueueOpened(listener: ConfirmQueueEvent): void {
+  useExternalEvent(useContext(ConfirmQueueContext), listener);
+}
+
+export function useAgentPanelRequests(listener: AgentPanelListener): void {
+  useExternalEvent(useContext(AgentPanelRequestsContext), listener);
+}
+
+export function useWorkspaceEditRequests(listener: WorkspaceEditListener): void {
+  useExternalEvent(useContext(WorkspaceEditRequestsContext), listener);
+}
+
+export function useSideDockRequests(listener: SideDockListener): void {
+  useExternalEvent(useContext(SideDockRequestsContext), listener);
+}
+
+export function useFileOpenRequests(listener: (request: FileOpenCommand) => void): void {
+  useExternalEvent(useContext(FileOpenRequestsContext), listener);
+}
+
+export function useTurnReviewRequests(listener: (request: TurnReviewCommand) => void): void {
+  useExternalEvent(useContext(TurnReviewRequestsContext), listener);
 }
 
 export function useSessionStore(): SessionSlice {

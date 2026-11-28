@@ -1,5 +1,8 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useInterval } from '../hooks/useInterval';
+import { useRequestOwner } from '../hooks/useRequestOwner';
 import { ErrorTip, ErrorTipDetails } from './ErrorTip';
-import React, { useCallback, useEffect, useMemo, useState, useRef } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { KnowledgeApi, KnowledgeSnapshot } from '../../../shared/knowledge';
 import {PROFILE_INJECTION_BUDGET} from '../../../shared/knowledge';
@@ -30,38 +33,42 @@ export function KnowledgeCenter({ onOpenSettings }: { onOpenSettings?: (tab?: 'm
 function WorkspaceKnowledgeCenter({ activeWorkspaceId, onOpenSettings }: { activeWorkspaceId: string; onOpenSettings?: (tab?: 'memory') => void }): React.JSX.Element {
   const { t } = useTranslation();
   const { requestAgentPanel } = useUiStore();
-  const requests = useRef(0), alive = useRef(true);
+  const requests = useRequestOwner(activeWorkspaceId);
   const [queueRoute,setQueueRoute] = useState<{filter:'attention'|'queued';nonce:number}>({filter:'attention',nonce:0});
   const route = useMemoryCenterRoute(), [view, setView] = useState<MemoryCenterTabId>('overview');
   const [visited, setVisited] = useState<Set<MemoryCenterTabId>>(new Set(['overview']));
-  const [snapshot, setSnapshot] = useState<KnowledgeSnapshot | null>(null), [error, setError] = useState(''), [intents, setIntents] = useState(0);
+  const [snapshot, setSnapshot] = useState<KnowledgeSnapshot | null>(null), [error, setError] = useState('');
   const [entriesNamespace, setEntriesNamespace] = useState('all'), [entriesRouteKey, setEntriesRouteKey] = useState(0);
   const selectTab = (tab: MemoryCenterTabId): void => {
     const normalized = normalizedTab(tab);
     if (tab === 'profile') { setEntriesNamespace('profile'); setEntriesRouteKey(key => key + 1); }
     setView(normalized); setVisited(current => new Set([...current, normalized]));
   };
-  useEffect(() => {
-    if (!route) return;
-    setEntriesNamespace(route.tab === 'profile' ? 'profile' : 'all'); setEntriesRouteKey(route.nonce);
+  const [routeNonce, setRouteNonce] = useState<number>();
+  if (route && routeNonce !== route.nonce) {
+    setRouteNonce(route.nonce);
     selectTab(route.tab);
-  }, [route?.nonce]);
+    setEntriesNamespace(route.tab === 'profile' ? 'profile' : 'all');
+    setEntriesRouteKey(route.nonce);
+  }
   const api = useMemo<KnowledgeApi>(() => ({
     historySources: () => window.api.knowledge.historySources(activeWorkspaceId), history: input => window.api.knowledge.history(activeWorkspaceId, input),
     govern: input => window.api.knowledge.govern(activeWorkspaceId, input), undoGovernance: input => window.api.knowledge.undoGovernance(activeWorkspaceId, input),
-    list: async () => { const token = ++requests.current; const data = await window.api.knowledge.list(activeWorkspaceId); if (alive.current && token === requests.current) { setSnapshot(data); setError(''); } return data; },
+    list: async () => { const token = requests.begin(); const data = await window.api.knowledge.list(activeWorkspaceId); if (requests.isCurrent(token)) { setSnapshot(data); setError(''); } return data; },
     search: input => window.api.knowledge.search(activeWorkspaceId, input), decide: input => window.api.knowledge.decide(activeWorkspaceId, input),
     revise: input => window.api.knowledge.revise(activeWorkspaceId, input), confirm: input => window.api.knowledge.confirm(activeWorkspaceId, input), promoteHost: input => window.api.knowledge.promoteHost(activeWorkspaceId,input), supersede: input => window.api.knowledge.supersede(activeWorkspaceId, input),
     restore: input => window.api.knowledge.restore(activeWorkspaceId, input), evidence: input => window.api.knowledge.evidence(activeWorkspaceId, input),
     process: () => window.api.knowledge.process(activeWorkspaceId), create: input => window.api.knowledge.create(activeWorkspaceId, input)
-  }), [activeWorkspaceId]);
-  useEffect(() => {
-    alive.current = true;
-    const pull = async (): Promise<void> => { try { await api.list(); } catch (failure) { if (alive.current) setError(String((failure as Error).message)); } };
-    void pull(); const timer = window.setInterval(() => void pull(), 30_000);
-    void window.api.memoryCenter.intents().then(data => { if (alive.current) setIntents(data?.items?.filter(item => ['pending', 'armed', 'fired'].includes(item.state)).length ?? 0); }).catch(failure => { if (alive.current) setError(String((failure as Error).message)); });
-    return () => { alive.current = false; requests.current++; window.clearInterval(timer); };
-  }, [api]);
+  }), [activeWorkspaceId, requests]);
+  const pull = async (): Promise<void> => {
+    try { await api.list(); }
+    catch (failure) { setError(String((failure as Error).message)); }
+  };
+  useAsyncQuery([activeWorkspaceId], pull);
+  useInterval(30_000, () => void pull(), { restartKey: activeWorkspaceId });
+  const intentQuery = useAsyncQuery([activeWorkspaceId], () => window.api.memoryCenter.intents(),
+    failure => setError(String((failure as Error).message)));
+  const intents = intentQuery.data?.items?.filter(item => ['pending', 'armed', 'fired'].includes(item.state)).length ?? 0;
   const refresh = useCallback(() => api.list(),[api]);
   const openCurator = (): void => requestAgentPanel(activeWorkspaceId,'memory');
   const live: MemoryOverviewLive = { stats: {

@@ -1,21 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useRef, useState } from 'react';
 import { t } from '../../../../shared/i18n';
 import { normalizeSystemShortcuts, type SystemShortcut } from '../../../../shared/systemShortcuts';
 import { MOTION } from '../motion';
 
 export function useSystemShortcuts(open: boolean, close: () => void) {
-  const [items, setItems] = useState<SystemShortcut[]>([]);
+  const config = useAsyncQuery(open ? [] : null, () => window.api.config.get());
+  const items: SystemShortcut[] = config.data ? normalizeSystemShortcuts(config.data.systemShortcuts) : [];
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    void window.api.config.get().then(config => {
-      if (alive) setItems(normalizeSystemShortcuts(config.systemShortcuts));
-    }).catch(e => { if (alive) setError(String(e)); });
-    return () => { alive = false; };
-  }, [open]);
   const run = async (id: string): Promise<void> => {
     if (lock.current) return;
     lock.current = true; setBusy(true); setError(''); close();
@@ -27,5 +21,5 @@ export function useSystemShortcuts(open: boolean, close: () => void) {
     } catch (e) { setError(String(e)); }
     finally { lock.current = false; setBusy(false); }
   };
-  return { items, error, busy, run };
+  return { items, error: error || (!config.loading && config.error ? String(config.error) : ''), busy, run };
 }

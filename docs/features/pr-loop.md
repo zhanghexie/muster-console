@@ -30,7 +30,7 @@ GitHub HTTP 和现有 Git 推送接口在 Windows、macOS、Linux 通用。Git �
 ## 桌面工作流
 
 1. **开 PR。** 主进程从当前检出解析 GitHub `origin` 和实际 push URL。fork 使用 GitHub 返回的父仓作为目标，界面展示两端仓库及分支。主进程核对 worktree、当前分支、提交和远端，先走原有 Git 推送，再通过 REST 创建。已有相同来源分支和目标的开放 PR 会复用。推送已完成而创建失败时明确告知。
-2. **看评审。** GraphQL 查询分页列表及 PR 详情。列表和详情各用一行图标工具栏，CI 状态和新讨论用有可访问名称的图标表示。变更文件使用与本地 Git 共用的分隔条，默认显示首个文件的 Diff，窄面板把列表排在预览上方。文件补丁经 REST 分页，取回前后核对 base 和 head SHA。追加文件会保留当前选中项，切换文件会保留已编辑的行内评论。CI 检查链接、审批状态、评审正文和已解决或陈旧的讨论独立显示。PR 列表按可见性轮询，单飞，每页 25 条。切离 Git 或 PR 页签时暂停读取，保留页面、滚动位置和未发布评审，收起弹窗。返回后用已有内容承接刷新，已翻页的列表和详情保留到手动刷新。提交版本变化时重新建立评审草稿。
+2. **看评审。** GraphQL 查询分页列表及 PR 详情。列表和详情各用一行图标工具栏，CI 状态和新讨论用有可访问名称的图标表示。变更文件使用与本地 Git 共用的分隔条，默认显示首个文件的 Diff，窄面板把列表排在预览上方。文件补丁经 REST 分页，取回前后核对 base 和 head SHA；`usePrDetailResource` 持有详情请求和文件、讨论分页，隐藏或刷新使旧读取失效。追加文件会保留当前选中项，切换文件会保留已编辑的行内评论。CI 检查链接、审批状态、评审正文和已解决或陈旧的讨论独立显示。PR 列表由 `usePrListResource` 管理连接、仓库和分页读取，按可见性轮询并保证单飞，每页 25 条；隐藏时停止轮询并使旧读取失效。切离 Git 或 PR 页签时暂停读取，保留页面、滚动位置和未发布评审，收起弹窗。返回后用已有内容承接刷新，已翻页的列表和详情保留到手动刷新。提交版本变化时重新建立评审草稿。
 3. **发给 Worker。** 用户选中 GitHub 讨论串后，宿主核对讨论所属 PR、提交版本，以及当前工作区唯一匹配的隔离 Worker。意见作为引用资料经现有邮箱送达。本人发起的 PR 被合并后，已有收口提醒沿用 API 复核。
 4. **发布评审。** 用户可在 Diff 行上留言并填写评审正文。「发布评审…」用于发表评论或要求修改。「批准…」直接打开发布确认框，评审正文可以留空。发布前须填写或删除空白的行内评论。自己发起的 PR 可以评论，批准和要求修改由其他评审人提交。确认框显示账号、仓库和提交。主进程提交前复核 PR 仍开放且 base/head 仍一致，并将 `commit_id` 显式交给 GitHub。可选「生成审查草稿」会使用已配置的文本模型读取该版本的有界 Diff，结果可以编辑后提交。 [GitHub 评审接口](https://docs.github.com/en/rest/pulls/reviews#create-a-review-for-a-pull-request)
 
@@ -47,6 +47,8 @@ GitHub HTTP 和现有 Git 推送接口在 Windows、macOS、Linux 通用。Git �
 
 ## 实现与验证
 
+GitHub App 配置读取按弹窗打开周期管理，关闭或重新打开后忽略上次的晚到结果；本地采纳预览、Diff 评论回执和开 PR 查询按仓库身份管理，切仓后旧结果不能写回当前草稿。相关回归见 `test/unit/pr-panel.spec.tsx` 和 `test/unit/git-adopt-comments-ownership.spec.tsx`。
+
 | 位置 | 合同 |
 |---|---|
 | `src/main/ipc/pr.ts`、`src/shared/githubPr.ts` | `pr:*` 配置 App、连接账号、列表、详情、创建、回传、草稿和发布。仓库请求绑定 workspace、仓库登记及 rootsRevision，失败返回结构化原因。 |
@@ -59,3 +61,7 @@ GitHub HTTP 和现有 Git 推送接口在 Windows、macOS、Linux 通用。Git �
 日常验证覆盖 `test/git-pr.mjs`、`test/hook-route.mjs`、`test/unit/node-main/github-pr.spec.ts`、`test/unit/pr-panel.spec.tsx`、`test/unit/pr-create-dialog.spec.tsx` 和 `test/e2e/github-pr.spec.ts`。Electron 验证使用真实工作台、Git 和 IPC，GitHub 及凭据加密由夹具提供。生产验收需要在已安装 App 的测试仓分别验证设备授权、fork 推送与创建、CI、意见回传、评审提交和签名事件，Windows、macOS、Linux 分别记录实机结果。
 
 Agent 验证覆盖调度与 Worker 工具目录、未认证调用、工作区隔离、分页预算、确认取消、权限或提交变化以及评审提交。Electron 用例经过已认证的 Shell API 和真实确认框。`test/git-operation-scope.mjs` 用本地裸仓验证确认后分支变动时实际推送的仍是已确认 SHA。
+
+PR 详情的 base 或 head 提交变化时立即重置旧版本的评审正文、文件选择和行内草稿，并提示用户版本已更新；同版本刷新保留草稿。
+
+新建 PR 的结果只自动打开一次；用户返回列表后，同一结果的重渲染不会再次打开详情。

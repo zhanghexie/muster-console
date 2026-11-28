@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -23,9 +23,11 @@ export function BoardReviewDialog({
   const { t } = useTranslation();
   const presence = usePresence(open);
   const [note, setNote] = useState(defaultNote);
-  useEffect(() => {
+  const [previous, setPrevious] = useState({ open, defaultNote });
+  if (previous.open !== open || previous.defaultNote !== defaultNote) {
+    setPrevious({ open, defaultNote });
     if (open) setNote(defaultNote);
-  }, [open, defaultNote]);
+  }
   useOverlayDismiss(presence.mounted && presence.stage !== 'out', onCancel);
   if (!presence.mounted) return null;
   return createPortal(

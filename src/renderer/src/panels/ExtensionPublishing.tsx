@@ -1,38 +1,13 @@
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
+import React, { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ExtensionPublishingApi, ExtensionPublishingConnection, ExtensionPublishingSession, ExtensionSubmission, ExtensionSubmissionReview } from '../../../shared/extensionPublishing';
 import { usePresence } from '../components/motion';
 import { showTip } from '../tips';
 
-export function useExtensionPublishing(api?: ExtensionPublishingApi) {
-  const [session, setSession] = useState<ExtensionPublishingSession>();
-  const [mine, setMine] = useState<ExtensionSubmission[]>([]);
-  const generation = useRef(0);
-  const refresh = useCallback(async () => {
-    if (!api) return;
-    const request = ++generation.current;
-    const current = await api.session().catch(error => {
-      if (request === generation.current) { setSession(undefined); setMine([]); }
-      throw error;
-    });
-    if (request !== generation.current) return;
-    setSession(current);
-    const submissions = current.login ? await api.mine() : [];
-    if (request === generation.current) setMine(submissions);
-  }, [api]);
-  useEffect(() => {
-    void refresh().catch(() => {});
-    return () => { generation.current++; };
-  }, [refresh]);
-  const pending = mine.some(row => row.status === 'checking' || row.status === 'ready');
-  useEffect(() => {
-    if (!pending) return;
-    const timer = setInterval(() => void refresh().catch(() => {}), 3000);
-    return () => clearInterval(timer);
-  }, [pending, refresh]);
-  return { session, mine, refresh };
-}
+export { useExtensionPublishing } from '../hooks/useExtensionPublishingResource';
 
 function PublishingDialog({ open, title, close, busy, children }: { open: boolean; title: string; close: () => void; busy: boolean; children: React.ReactNode }) {
   const { t } = useTranslation();
@@ -113,6 +88,7 @@ export function ExtensionPublishingAdminDialog({ open, api, session, close, refr
   const [review, setReview] = useState(false), [reviewBusy, setReviewBusy] = useState(false);
   const running = useRef(false);
   const reviewing = review && session?.reviewer === true;
+  const queueQuery = useAsyncQuery(reviewing ? [api] : null, () => api.queue());
   const synchronize = useCallback(async () => {
     setConnection(await api.connection());
     await refresh();
@@ -124,9 +100,12 @@ export function ExtensionPublishingAdminDialog({ open, api, session, close, refr
     try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { running.current = false; setWorking(''); }
   }, []);
-  useEffect(() => {
-    if (open) void run(t('正在检查发布服务…'), synchronize);
-  }, [open, run, synchronize, t]);
+  const connectionQuery = useAsyncQuery(open ? [api, refresh] : null, async signal => {
+    setError('');
+    const current = await api.connection();
+    if (!signal.aborted) { setConnection(current); await refresh(); }
+  }, cause => setError(cause instanceof Error ? cause.message : String(cause)));
+  const visibleWorking = connectionQuery.loading ? t('正在检查发布服务…') : working;
   const toggleLocal = () => run(t(connection?.local ? '正在停止发布服务…' : '正在启动发布服务…'), async () => {
     const result = connection?.local ? await api.stopLocal() : await api.startLocal();
     if (!result.ok) throw new Error(result.error);
@@ -134,35 +113,38 @@ export function ExtensionPublishingAdminDialog({ open, api, session, close, refr
     refreshCatalog?.();
     await synchronize();
   });
-  return <PublishingDialog open={open} title={t(reviewing ? '待审核' : '发布管理')} busy={reviewing && reviewBusy}
+  return <PublishingDialog open={open} title={t(reviewing ? '待审核' : '发布管理')} busy={reviewing && (reviewBusy || queueQuery.loading)}
     close={() => { setReview(false); close(); }}>
-    {reviewing ? <ExtensionReviewContent api={api} busy={reviewBusy} setBusy={setReviewBusy} back={() => setReview(false)}
+    {reviewing ? <ExtensionReviewContent api={api} busy={reviewBusy || queueQuery.loading} setBusy={setReviewBusy}
+      initialQueue={queueQuery.loading || queueQuery.error != null ? undefined : queueQuery.data} queueError={queueQuery.loading ? null : queueQuery.error} back={() => setReview(false)}
       changed={() => { void refresh().catch(() => {}); refreshCatalog?.(); }} />
       : <div className="ext-publishing-form">
         {connection?.origin ? <p><code>{connection.origin}</code>{connection.local && <> · {t('本机服务')}</>}</p>
           : connection && <p>{t('尚未连接发布服务')}</p>}
         {session?.login && <p>GitHub · {session.login}{!session.reviewer && <> · {t('当前账号无审核权限')}</>}</p>}
-        <p role="status">{working}</p>
+        <p role="status">{visibleWorking}</p>
         {error && <p role="alert">{error}</p>}
         <div className="modal-actions">
-          {connection?.origin && <button type="button" className="btn" disabled={Boolean(working)}
+          {connection?.origin && <button type="button" className="btn" disabled={Boolean(visibleWorking)}
             onClick={() => void run(t('正在检查发布服务…'), synchronize)}>{t('重新检测')}</button>}
-          {connection && <button type="button" className="btn" disabled={Boolean(working)} onClick={() => void toggleLocal()}>
+          {connection && <button type="button" className="btn" disabled={Boolean(visibleWorking)} onClick={() => void toggleLocal()}>
             {t(connection.local ? '停止本机服务' : '启动本机服务…')}
           </button>}
-          {session?.available && !session.login && <button type="button" className="btn primary" disabled={Boolean(working)}
+          {session?.available && !session.login && <button type="button" className="btn primary" disabled={Boolean(visibleWorking)}
             onClick={() => void run(t('请在浏览器完成 GitHub 登录。'), async () => { await api.signIn(); await synchronize(); })}>{t('登录 GitHub')}</button>}
-          {session?.reviewer === true && <button type="button" className="btn primary" disabled={Boolean(working)} onClick={() => setReview(true)}>{t('待审核')}</button>}
+          {session?.reviewer === true && <button type="button" className="btn primary" disabled={Boolean(visibleWorking)} onClick={() => setReview(true)}>{t('待审核')}</button>}
         </div>
       </div>}
   </PublishingDialog>;
 }
 
-function ExtensionReviewContent({ api, busy, setBusy, back, changed }: {
+function ExtensionReviewContent({ api, busy, setBusy, back, changed, initialQueue, queueError }: {
   api: ExtensionPublishingApi; busy: boolean; setBusy: (busy: boolean) => void; back: () => void; changed: () => void;
+  initialQueue?: ExtensionSubmission[]; queueError: unknown;
 }) {
   const { t } = useTranslation();
-  const [queue, setQueue] = useState<ExtensionSubmission[]>([]), [detail, setDetail] = useState<ExtensionSubmissionReview>();
+  const [queue, setQueue] = useScopedState<ExtensionSubmission[]>([initialQueue], () => initialQueue ?? []);
+  const [detail, setDetail] = useState<ExtensionSubmissionReview>();
   const [error, setError] = useState(''), [returning, setReturning] = useState(false), [reason, setReason] = useState('');
   const reasonId = useId();
   const run = async (action: () => Promise<void>) => {
@@ -170,13 +152,6 @@ function ExtensionReviewContent({ api, busy, setBusy, back, changed }: {
     try { await action(); } catch (cause) { setError(String(cause)); changed(); }
     finally { setBusy(false); }
   };
-  useEffect(() => {
-    let active = true;
-    setBusy(true);
-    void api.queue().then(rows => { if (active) setQueue(rows); }, cause => { if (active) setError(String(cause)); })
-      .finally(() => { if (active) setBusy(false); });
-    return () => { active = false; setBusy(false); };
-  }, [api, setBusy]);
   const decide = async (decision: 'approve' | 'return') => {
     if (!detail) return;
     await api.decide(detail.id, decision, decision === 'return' ? reason : undefined);
@@ -184,7 +159,7 @@ function ExtensionReviewContent({ api, busy, setBusy, back, changed }: {
     showTip(t(decision === 'approve' ? '扩展已上架' : '已退回修改'));
   };
   return <>
-    <p role="status">{error || (busy ? t('处理中…') : '')}</p>
+    <p role="status">{error || (queueError == null ? '' : String(queueError)) || (busy ? t('处理中…') : '')}</p>
     {detail ? <div className="ext-publishing-form">
       <h4>{detail.name} · v{detail.version}</h4>
       <p>{t('发布者')} · {detail.report.release.publisherId}</p>
@@ -204,7 +179,7 @@ function ExtensionReviewContent({ api, busy, setBusy, back, changed }: {
       </div>
     </div> : queue.length ? <ul className="ext-review-queue">{queue.map(item => <li key={item.id}>
       <button type="button" className="ui-btn" disabled={busy} onClick={() => void run(async () => setDetail(await api.review(item.id)))}>{item.name} · v{item.version}</button>
-    </li>)}</ul> : !busy && !error && <p>{t('暂无待审核扩展')}</p>}
+    </li>)}</ul> : !busy && !error && queueError == null && <p>{t('暂无待审核扩展')}</p>}
     {!detail && <div className="modal-actions"><button type="button" className="btn" disabled={busy} onClick={back}>{t('返回发布管理')}</button></div>}
   </>;
 }

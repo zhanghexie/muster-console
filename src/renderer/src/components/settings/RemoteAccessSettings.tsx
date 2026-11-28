@@ -1,5 +1,6 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { ErrorTip } from '../ErrorTip';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WebAccessStatusInfo } from '../../../../shared/webAccess';
 import { isWebGateway } from '../../webGatewayEnvironment';
@@ -9,14 +10,13 @@ import { ChannelRemoteInput } from './ChannelRemoteInput';
 /** 网址连接小节：当前网关地址 + 二维码 + 复制 / 重新生成 token（全部即时生效） */
 function UrlAccessSection(): React.JSX.Element {
   const { t } = useTranslation();
-  const [web, setWeb] = useState<WebAccessStatusInfo | null>(null);
+  const initialWeb = useAsyncQuery([], () => window.api.webAccess.status());
+  const [updatedWeb, setWeb] = useState<WebAccessStatusInfo | null>(null);
+  const web = updatedWeb ?? initialWeb.data ?? null;
   const [busy, setBusy] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [msg, setMsg] = useState('');
 
-  useEffect(() => {
-    void window.api.webAccess.status().then(setWeb);
-  }, []);
 
   const copy = (url: string): void => {
     void navigator.clipboard
@@ -128,14 +128,13 @@ function UrlAccessSection(): React.JSX.Element {
 /** Webhook 触发小节（T3.2）：hook 地址 + 签名密钥 + 公网风险提示 */
 export function HookAccessSection(): React.JSX.Element {
   const { t } = useTranslation();
-  const [web, setWeb] = useState<WebAccessStatusInfo | null>(null);
+  const initialWeb = useAsyncQuery([], () => window.api.webAccess.status());
+  const [updatedWeb, setWeb] = useState<WebAccessStatusInfo | null>(null);
+  const web = updatedWeb ?? initialWeb.data ?? null;
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState('');
   const [msg, setMsg] = useState('');
 
-  useEffect(() => {
-    void window.api.webAccess.status().then(setWeb);
-  }, []);
 
   const hook = web?.hook ?? null;
 

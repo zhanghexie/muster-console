@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
+import { useScopedState } from '../../hooks/useScopedState';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { UpdaterStatus } from '../../../../shared/updater';
 import { PRODUCT_NAME_ZH } from '../../../../shared/productIdentity';
@@ -29,25 +32,13 @@ function formatTime(ts: number | undefined): string {
 /** 「关于」页：版本号 + 检查更新/下载进度/重启安装（主进程 updater 状态机的渲染层镜像）。 */
 export function AboutPane(): React.JSX.Element {
   const { t } = useTranslation();
-  const [status, setStatus] = useState<UpdaterStatus | null>(null);
-  const [revealMiss, setRevealMiss] = useState(false);
-
-  useEffect(() => {
-    let mounted = true;
-    void window.api.updater.getState().then((s) => {
-      if (mounted) setStatus(s);
-    });
-    const off = window.api.on('updater:status', (s) => setStatus(s));
-    return () => {
-      mounted = false;
-      off();
-    };
-  }, []);
+  const [pushedStatus, setStatus] = useState<UpdaterStatus | null>(null);
+  const initial = useAsyncQuery([], () => window.api.updater.getState());
+  const status = pushedStatus ?? initial.data ?? null;
+  useIpcEvent('updater:status', setStatus);
+  const [revealMiss, setRevealMiss] = useScopedState([status], false);
 
   // 状态机任何迁移都视为新局面，清掉上一态的「安装包缺失」提示
-  useEffect(() => {
-    setRevealMiss(false);
-  }, [status]);
 
   const check = (): void => {
     void window.api.updater.check();

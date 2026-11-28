@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useRef, useState } from 'react';
 import { MOTION, usePresence } from './motion';
 
 const HOT_BAND_WIDTH = 48;
@@ -20,8 +21,7 @@ export function SessionsHotZone({
   activeRef.current = active;
   const presence = usePresence(bandHot, MOTION.microMs);
 
-  useEffect(() => {
-    const onMove = (e: PointerEvent): void => {
+  useDomEvent(window, 'pointermove', (e: PointerEvent): void => {
       const el = rootRef.current;
       if (!el) return;
       const r = el.getBoundingClientRect();
@@ -38,23 +38,18 @@ export function SessionsHotZone({
         bandHotRef.current = next;
         setBandHot(next);
       }
-    };
-    window.addEventListener('pointermove', onMove, { passive: true });
-    return () => window.removeEventListener('pointermove', onMove);
-  }, []);
+    }, { passive: true });
 
   // 失效时收回把手；恢复 active 的边沿同时解除武装（sessions-dock F-01）：速览
   // 经 Escape/点选收回时指针往往仍压在检测带内（面板原覆盖区域），不解除武装的话
   // 下一次 pointermove 会立刻重现把手、pointerenter 紧接着重开速览。指针须离开
   // 检测带再进入才重新武装，防止刚收起就重开。
-  useEffect(() => {
-    if (active) {
-      bandArmedRef.current = false;
-      return;
-    }
-    bandHotRef.current = false;
-    setBandHot(false);
-  }, [active]);
+  const [previousActive, setPreviousActive] = useState(active);
+  if (previousActive !== active) {
+    setPreviousActive(active);
+    if (active) bandArmedRef.current = false;
+    else { bandHotRef.current = false; setBandHot(false); }
+  }
 
   return (
     <div ref={rootRef} className="sessions-hot-root" aria-hidden>

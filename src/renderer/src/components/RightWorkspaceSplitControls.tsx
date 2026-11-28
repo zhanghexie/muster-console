@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useNextAnimationFrame } from '../hooks/useNextAnimationFrame';
+import { useScopedState } from '../hooks/useScopedState';
+import { useCallback, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { CENTER_SNAP_LAYOUTS, type CenterSnapTarget } from '../../../shared/centerSplit';
@@ -72,18 +75,17 @@ export function RightWorkspaceSnapPicker({ split, tabs, source, container, dismi
 }) {
   const { t } = useTranslation();
   const { presence, value } = usePresenceValue(source);
-  const [target, setTarget] = useState<CenterSnapTarget | null>(null);
+  const [target, setTarget] = useScopedState<CenterSnapTarget | null>([source?.id], null);
   const root = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!source) { setTarget(null); return; }
-    if (source.dragging) return;
-    const frame = requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus());
-    const outside = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node) && !(event.target as HTMLElement).closest?.('[data-right-snap-trigger]')) dismiss();
-    };
-    document.addEventListener('pointerdown', outside, true);
-    return () => { cancelAnimationFrame(frame); document.removeEventListener('pointerdown', outside, true); };
-  }, [source, dismiss]);
+  const keyboardSource = source && !source.dragging ? source : null;
+  useNextAnimationFrame(keyboardSource ? [keyboardSource.id] : null, () => {
+    root.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus();
+  });
+  useDomEvent(keyboardSource ? document : null, 'pointerdown', event => {
+    const target = event.target;
+    if (!(target instanceof Node) || root.current?.contains(target)) return;
+    if (!(target instanceof Element) || !target.closest('[data-right-snap-trigger]')) dismiss();
+  }, true);
   const cell = target && CENTER_SNAP_LAYOUTS.find(layout => layout.id === target.layoutId)?.cells[target.index];
   const preview = usePresenceValue(source ? cell : null);
   if (!value || !presence.mounted) return null;

@@ -97,6 +97,19 @@ describe('provider model catalog', () => {
     expect(screen.queryByRole('button', { name: /new/ })).toBeNull();
   });
 
+  it('does not show a late cached catalog from the previous endpoint', async () => {
+    const pending = deferred();
+    currentApiMock().override('config.providerModelCatalog', async request => request.baseUrl === provider.baseUrl
+      ? pending.promise : { ok: true, snapshot: null });
+    const view = render(<ProviderModelCatalogPicker provider={provider} builtin={builtin} models={models} onAdd={vi.fn()}/>);
+    view.rerender(<ProviderModelCatalogPicker provider={{ ...provider, baseUrl: 'https://other.test/v1' }} builtin={builtin} models={models} onAdd={vi.fn()}/>);
+    pending.resolve({ ok: true, snapshot });
+    await waitFor(() => expect((screen.getByRole('button', { name: '刷新目录' }) as HTMLButtonElement).disabled).toBe(false));
+    await userEvent.setup().click(screen.getByRole('button', { name: '从目录添加（1）' }));
+    expect(screen.getByRole('button', { name: /old/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /new/ })).toBeNull();
+  });
+
   it('opens a searchable dialog linked to its trigger and closes with restored focus after adding', async () => {
     const add = vi.fn();
     currentApiMock().override('config.providerModelCatalog', async () => ({ ok: true, snapshot: { ...snapshot, models: [{ id: 'old' }] } }));

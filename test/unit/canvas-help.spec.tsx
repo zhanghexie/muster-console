@@ -28,3 +28,15 @@ it('点击外部或 Escape 关闭，Escape 恢复按钮焦点', () => {
   expect(button.getAttribute('aria-expanded')).toBe('false');
   expect(document.activeElement).toBe(button);
 });
+
+it('说明打开时普通按键保持展开，更新内容后 Escape 仍归还焦点', () => {
+  const view = render(<CanvasHelp hint="初始说明" />);
+  const button = screen.getByRole('button', { name: '操作说明' });
+  fireEvent.click(button);
+  fireEvent.keyDown(document, { key: 'a' });
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  view.rerender(<CanvasHelp hint="更新说明" />);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(button.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(button);
+});

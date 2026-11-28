@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { renderWithAppTips as render } from './helpers/app-tips';
 import { currentApiMock } from './helpers/api-mock';
 import { PrPanel } from '../../src/renderer/src/panels/PrPanel';
+import { GitHubAppSetupDialog } from '../../src/renderer/src/panels/GitHubAppSetupDialog';
 import { GitWorkspaceProvider } from '../../src/renderer/src/panels/gitpanel/GitWorkspaceScope';
 import type { GitHubConnection, PrDetail } from '../../src/shared/githubPr';
 
@@ -44,6 +45,21 @@ function connected() {
 }
 
 describe('GitHub PR panel', () => {
+  it('新建 PR 打开详情后返回列表，同一结果不会再次强制打开', async () => {
+    connected();
+    const created = { number: pr.number, url: pr.url };
+    const make = (createdPr: typeof created | null) => <GitWorkspaceProvider scope={scope}>
+      <PrPanel repoPath="/workspace/repo" active createdPr={createdPr} />
+    </GitWorkspaceProvider>;
+    const view = render(make(null));
+    await screen.findByRole('button', { name: /Fix a missing state transition/ });
+    view.rerender(make(created));
+    await screen.findByRole('button', { name: '返回 PR 列表' });
+    fireEvent.click(screen.getByRole('button', { name: '返回 PR 列表' }));
+    view.rerender(make(created));
+    expect(screen.queryByRole('button', { name: '返回 PR 列表' })).toBeNull();
+  });
+
   it('does not request GitHub data in an inactive pane', () => {
     const mock = connected();
     renderPanel(false);
@@ -311,6 +327,21 @@ describe('GitHub PR panel', () => {
     });
   });
 
+  it('PR 提交版本更新后清除旧评审草稿并提示版本变化', async () => {
+    const mock = connected();
+    let version = pr;
+    mock.override('pr.detail', () => ({ ok: true, value: version }));
+    renderPanel();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: /Fix a missing state transition/ }));
+    const body = await screen.findByLabelText<HTMLTextAreaElement>('评审正文');
+    await user.type(body, 'outdated draft');
+    version = { ...pr, headSha: 'f'.repeat(40) };
+    await user.click(screen.getByRole('button', { name: '刷新' }));
+    await screen.findByText('PR 已更新到新的提交版本');
+    expect(screen.getByLabelText<HTMLTextAreaElement>('评审正文').value).toBe('');
+  });
+
   it('explains why the author cannot approve their own pull request', async () => {
     const mock = connected();
     mock.override('pr.detail', () => ({ ok: true, value: { ...pr, author: 'Developer' } }));
@@ -357,4 +388,53 @@ describe('GitHub PR panel', () => {
       comments: [{ path: 'src/state.ts', side: 'RIGHT', line: 8, body: 'Guard reconnects.' }]
     });
   });
+});
+
+
+it('重新打开 GitHub 配置时丢弃上一次尚未返回的设置', async () => {
+  const api = currentApiMock();
+  let finishOld!: (value: unknown) => void;
+  api.override('pr.appSetup', () => new Promise(resolve => { finishOld = resolve; }));
+  const dialog = (open: boolean) => <GitHubAppSetupDialog open={open} connected={false} onClose={() => {}} onSaved={() => {}} />;
+  const view = render(dialog(true));
+  await waitFor(() => expect(finishOld).toBeTypeOf('function'));
+  api.override('pr.appSetup', async () => ({ ok: true, value: { source: 'custom', hasDefault: false,
+    active: { slug: 'new-app', clientId: 'new-client' } } }));
+  view.rerender(dialog(false)); view.rerender(dialog(true));
+  const input = await screen.findByRole<HTMLInputElement>('textbox', { name: 'GitHub App 链接或名称' });
+  await waitFor(() => expect(input.value).toBe('https://github.com/apps/new-app'));
+  await act(async () => finishOld({ ok: true, value: { source: 'custom', hasDefault: false,
+    active: { slug: 'old-app', clientId: 'old-client' } } }));
+  expect(input.value).toBe('https://github.com/apps/new-app');
+});
+
+it('隐藏后旧列表读取失效，恢复后的列表不被晚到结果覆盖', async () => {
+  const mock = connected();
+  let finishOld!: (value: unknown) => void;
+  mock.override('pr.list', () => new Promise(resolve => { finishOld = resolve; }));
+  const rendered = renderPanel();
+  await waitFor(() => expect(finishOld).toBeTypeOf('function'));
+  rendered.rerender(panel(false));
+  mock.override('pr.list', async () => ({ ok: true, value: { prs: [{ ...pr, number: 50, title: 'New PR' }], cursor: null } }));
+  rendered.rerender(panel(true));
+  await screen.findByRole('button', { name: /New PR/ });
+  await act(async () => finishOld({ ok: true, value: { prs: [{ ...pr, title: 'Old PR' }], cursor: null } }));
+  expect(screen.queryByRole('button', { name: /Old PR/ })).toBeNull();
+  expect(screen.getByRole('button', { name: /New PR/ })).toBeTruthy();
+});
+
+it('隐藏 PR 详情会使旧请求失效，重新显示后保留新版本', async () => {
+  const mock = connected();
+  let finishOld!: (value: unknown) => void;
+  mock.override('pr.detail', () => new Promise(resolve => { finishOld = resolve; }));
+  const rendered = renderPanel();
+  fireEvent.click(await screen.findByRole('button', { name: /Fix a missing state transition/ }));
+  await waitFor(() => expect(finishOld).toBeTypeOf('function'));
+  rendered.rerender(panel(false));
+  mock.override('pr.detail', async () => ({ ok: true, value: { ...pr, body: 'new detail' } }));
+  rendered.rerender(panel(true));
+  await screen.findByText('new detail');
+  await act(async () => finishOld({ ok: true, value: { ...pr, body: 'old detail' } }));
+  expect(screen.queryByText('old detail')).toBeNull();
+  expect(screen.getByText('new detail')).toBeTruthy();
 });

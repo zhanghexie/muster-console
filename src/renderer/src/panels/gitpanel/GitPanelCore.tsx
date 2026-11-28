@@ -1,3 +1,5 @@
+import { useScopedState } from '../../hooks/useScopedState';
+import { useGitPreferenceWriter } from '../../hooks/useGitPreferenceWriter';
 import { ErrorTip } from '../../components/ErrorTip';
 import type { ContextMenuPoint } from '../../components/ContextMenu';
 /**
@@ -6,20 +8,21 @@ import type { ContextMenuPoint } from '../../components/ContextMenu';
  * useGitRepoSetup 分层；导航与浮层副作用集中在 useGitPanelEffects。hook 调用顺序对齐原
  * effect 声明顺序（初次拉取 → 选中仓 → diff 随数据层按原相对顺序排列）。
  */
-import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useRightWorkspace } from '../../rightWorkspace';
 import { useTranslation } from 'react-i18next';
 import { resolveWorkspaceId } from '../../../../shared/workspaceFallback';
 import { sourceRootsFor } from '../../../../shared/workspaceRoots';
 import { pathKey } from '../../../../shared/pathKey';
-import { sessionWorktreeReviewRepos } from '../../../../shared/sessionWorktreeReview';
+import { sessionWorktreeReviewRepos, sessionWorktreeReviewTarget } from '../../../../shared/sessionWorktreeReview';
 import { clampSplitRatio, GIT_REPO_SPLIT_RATIO_DEFAULT } from '../../../../shared/workspaceUiPersist';
 import { repoMatchesSearchQuery } from '../../../../shared/gitRepoSearch';
 import { useWorkspaceStore, useSessionStore } from '../../store';
-import { useHistoryWsId } from '../../panelHistory';
-import { useWorkspaceFile, type WorkspaceFilePatchOutcome } from '../../hooks/useWorkspaceFile';
-import type { WorkspaceFileConfig } from '../../../../shared/metaAgent';
+import { useHistoryWsId, usePanelHistory } from '../../panelHistory';
+import { useTrackedRepoSelection } from './useTrackedRepoSelection';
+import { createGitNavigationChannel } from './gitNavigationChannel';
+import { useWorkspaceFile } from '../../hooks/useWorkspaceFile';
 import { SplitPane } from '../../components/SplitPane';
 import type { SideToolsTab } from '../../components/SideToolsSwitcher';
 import type { DetailTab, RepoSort } from './gitPanelPure';
@@ -90,25 +93,7 @@ const GitPanelBody = forwardRef<
   const workspacePath = workspace?.path ?? '';
   const workspaceRoots = useMemo(() => workspace && !workspace.rootsError ? sourceRootsFor(workspace) : [], [workspace]);
   const { cfg, cfgRef, ready: prefsReady, workspaceId: prefsWorkspaceId, patch: patchWorkspaceFile } = useWorkspaceFile();
-  const [prefsError, setPrefsError] = useState<string | null>(null);
-  const patchScope = useMemo(() => ({ workspaceId, prefsWorkspaceId, prefsReady }), [workspaceId, prefsWorkspaceId, prefsReady]);
-  const currentPatchScope = useRef<typeof patchScope | null>(patchScope);
-  currentPatchScope.current = patchScope;
-  useEffect(() => {
-    currentPatchScope.current = patchScope;
-    return () => { if (currentPatchScope.current === patchScope) currentPatchScope.current = null; };
-  }, [patchScope]);
-  const patch = useCallback(async (partial: Partial<WorkspaceFileConfig>): Promise<WorkspaceFilePatchOutcome> => {
-    if (!patchScope.prefsReady || !patchScope.workspaceId || patchScope.prefsWorkspaceId !== patchScope.workspaceId) return { ok: false, config: cfgRef.current, reason: 'not-ready' };
-    try {
-      const result = await patchWorkspaceFile(partial, patchScope.workspaceId);
-      if (!result.ok && result.reason !== 'not-ready' && result.reason !== 'stale-owner' && currentPatchScope.current === patchScope) setPrefsError(t('Git 偏好保存失败'));
-      return result;
-    } catch (error) {
-      if (currentPatchScope.current === patchScope) setPrefsError(t('Git 偏好保存失败：{{error}}', { error: error instanceof Error ? error.message : String(error) }));
-      return { ok: false, config: cfgRef.current, reason: 'write-failed' };
-    }
-  }, [patchScope, patchWorkspaceFile, cfgRef, t]);
+  const { patch, prefsError } = useGitPreferenceWriter({ workspaceId, prefsWorkspaceId, prefsReady, cfgRef, patchWorkspaceFile });
   const historyWsId = useHistoryWsId();
 
   // ---------- 面板自有状态（原 GitPanel state 中跨 hook 共享的 busy/error 与 UI 菜单态） ----------
@@ -116,7 +101,6 @@ const GitPanelBody = forwardRef<
   const [localBusy, setBusy] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('work');
   const [branchPopOpen, setBranchPopOpen] = useState(false);
-  const [repoQuickOpen, setRepoQuickOpen] = useState(false);
   const [hideBtnMenu, setHideBtnMenu] = useState<ContextMenuPoint | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,14 +112,23 @@ const GitPanelBody = forwardRef<
   const commitDraftRef = useRef('');
 
   // ---------- prefs：selectedPath + 置顶/隐藏/视图/排序的水合与写盘 ----------
-  const prefs = useGitPrefs({ ready: prefsReady, gitCfg: cfg.git, cfgRef, patch, historyWsId, fixedRepoPath });
   const contentRepo = bridge?.current?.content.kind === 'git' || bridge?.current?.content.kind === 'diff' ? bridge.current.content.repoPath : undefined;
-  useEffect(() => {
-    if (layout === 'resources' && contentRepo) prefs.setSelectedPath(contentRepo);
-  }, [layout, contentRepo, prefsReady, prefs.setSelectedPath]);
+  const prefs = useGitPrefs({ ready: prefsReady, gitCfg: cfg.git, cfgRef, patch, historyWsId, fixedRepoPath,
+    resourceRepo: layout === 'resources' ? contentRepo : undefined });
+  const [repoQuickOpen, setRepoQuickOpen] = useScopedState([prefs.repoListOpen], false);
+  const { pushRight } = usePanelHistory();
+  const setSelectedPath = useTrackedRepoSelection(prefs.selectedPath, prefs.setSelectedPath, prefs.prefsAppliedRef,
+    prefs.repoNavBaselineRef, historyWsId, !!bridge, pushRight);
 
   // ---------- 数据层：列表/status/diff + 初次拉取/选中仓/diff 联动 + fs/焦点刷新 ----------
   const task = visibleSessions.find((s) => s.id === activeId);
+  const followTargetPath = useMemo(() => {
+    if (!task || task.type !== 'terminal') return undefined;
+    try { const repo = sessionWorktreeReviewTarget(task); return repo?.branch ? repo.repoPath : undefined; }
+    catch { return undefined; }
+  }, [task]);
+  const [navigationChannel] = useState(createGitNavigationChannel);
+  const navigationKey = JSON.stringify([revealAbs?.nonce, !layout && prefs.followSessionRepo, followTargetPath]);
   const taskReview = useMemo(() => {
     try { return { paths: sessionWorktreeReviewRepos(task).map(repo => repo.repoPath), error: null }; }
     catch (error) { return { paths: [], error: String(error) }; }
@@ -153,7 +146,7 @@ const GitPanelBody = forwardRef<
     rootsRevision,
     defaultRootId: workspace?.defaultRootId ?? workspaceRoots[0]?.id,
     selectedPath: prefs.selectedPath,
-    setSelectedPath: prefs.setSelectedPath,
+    setSelectedPath,
     savedRepoRef: prefs.savedRepoRef,
     patch,
     setError,
@@ -161,7 +154,9 @@ const GitPanelBody = forwardRef<
     setDetailTab,
     prefsAppliedRef: prefs.prefsAppliedRef,
     setBranchPopOpen,
-    prefsReady
+    prefsReady,
+    navigationKey,
+    navigationChannel
   });
   const remote = useGitRemote({ scopeKey: JSON.stringify([workspaceId, rootsRevision]),
     repoPath: prefs.selectedPath, active: active && layout !== 'resources', busy: localBusy || branchPopOpen,
@@ -198,9 +193,9 @@ const GitPanelBody = forwardRef<
   ], [displayedRepos, hiddenRepoKeys, hiddenRepos, worktreeLocations]);
   const openGit = bridge?.open;
   const selectTreeRepo: React.Dispatch<React.SetStateAction<string | null>> = useCallback(selection => {
-    if (!fixedRepoPath || typeof selection !== 'string' || pathKey(selection) === pathKey(fixedRepoPath)) prefs.setSelectedPath(selection);
+    if (!fixedRepoPath || typeof selection !== 'string' || pathKey(selection) === pathKey(fixedRepoPath)) setSelectedPath(selection);
     if (typeof selection === 'string') openGit?.({ kind: 'git', repoPath: selection });
-  }, [fixedRepoPath, openGit, prefs.setSelectedPath]);
+  }, [fixedRepoPath, openGit, setSelectedPath]);
   const repoTree = useRepoTree({
     selectedPath: layout === 'resources' && contentRepo ? contentRepo : prefs.selectedPath,
     setSelectedPath: selectTreeRepo,
@@ -239,10 +234,9 @@ const GitPanelBody = forwardRef<
 
   // ---------- 导航与浮层副作用（面板历史入栈 / reveal / 跟随会话 / 菜单关闭） ----------
   useGitPanelEffects({
+    navigationChannel,
     selectedPath: prefs.selectedPath,
     prefsAppliedRef: prefs.prefsAppliedRef,
-    repoNavBaselineRef: prefs.repoNavBaselineRef,
-    historyWsId,
     revealAbs,
     repos: data.repos,
     listLoading: data.listLoading,
@@ -254,16 +248,13 @@ const GitPanelBody = forwardRef<
     setRepoListOpen: prefs.setRepoListOpen,
     pendingChangeRelRef: data.pendingChangeRelRef,
     followSessionRepo: !layout && prefs.followSessionRepo,
-    followTargetPath: activeSessionWorktree?.path,
-    searchOpen,
-    searchInputRef,
+    followTargetPath,
     sortMenuOpen,
     setSortMenuOpen,
     sortMenuRef,
     repoQuickOpen,
     setRepoQuickOpen,
-    repoQuickRef,
-    repoListOpen: prefs.repoListOpen
+    repoQuickRef
   });
 
   const changeSort = useCallback(
@@ -284,7 +275,7 @@ const GitPanelBody = forwardRef<
     setBusy,
     setError,
     refreshList: data.refreshList,
-    setSelectedPath: prefs.setSelectedPath,
+    setSelectedPath,
     setDetailTab
   });
 
@@ -313,7 +304,7 @@ const GitPanelBody = forwardRef<
     setBusy,
     setError,
     refreshList: data.refreshList,
-    setSelectedPath: prefs.setSelectedPath
+    setSelectedPath
   });
 
   const showNoRepoState = !data.listLoading && data.repos.length === 0 && !data.discoveryIssueCount && !error && !taskReview.error;
@@ -405,7 +396,7 @@ const GitPanelBody = forwardRef<
         setRepoQuickOpen={setRepoQuickOpen}
         repoQuickRef={repoQuickRef}
         displayedRepos={displayedRepos}
-        setSelectedPath={prefs.setSelectedPath}
+        setSelectedPath={setSelectedPath}
         setRepoListOpen={prefs.setRepoListOpen}
         patch={patch}
         listLoading={data.listLoading}

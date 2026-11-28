@@ -74,7 +74,7 @@ Git 页内可拖动的横线和竖线在鼠标悬停或拖动时共用 `--resize
 
 Git 提交说明输入框的聚焦描边复用会话输入框的 `--input-focus-border`，与工作区列表中正在对话条目的高光颜色一致。
 
-Git 变更、提交历史和独立 Diff 共用 `FileDiffView`：统一 Diff 将旧/新行号合并成一列，删除行显示旧行号，上下文与新增行显示新行号。超过 1500 个变更行时按 hunk 截断，只有确实隐藏了 hunk 才显示「展开剩余」；短 Diff 已全量显示，不出现无效展开按钮。全量分支必须把已用行数记为总数，避免把已显示的行再次计入剩余。`test/unit/diff-comment.spec.tsx` 覆盖短 Diff 无按钮、单列行号取值以及大 Diff 展开后行数与按钮状态。
+Git 变更、提交历史和独立 Diff 共用 `FileDiffView`：统一 Diff 将旧/新行号合并成一列，删除行显示旧行号，上下文与新增行显示新行号。超过 1500 个变更行时按 hunk 截断，只有确实隐藏了 hunk 才显示「展开剩余」；短 Diff 已全量显示，不出现无效展开按钮。全量分支必须把已用行数记为总数，避免把已显示的行再次计入剩余；差异内容变化时立即恢复默认预算，高亮也只处理预算内的 hunk。`test/unit/file-diff-render-budget.spec.tsx` 覆盖展开后切换差异的高亮预算。`test/unit/diff-comment.spec.tsx` 覆盖短 Diff 无按钮、单列行号取值以及大 Diff 展开后行数与按钮状态。
 
 ### 2.2.1 窄屏抽屉
 
@@ -113,7 +113,7 @@ hOffset = (hVs && hDock === 'git')
 
 条带在 `.work-area`（宽 = `viewW`）内横向裁切，用 `translateX` 平移。
 
-注意：`overflow: hidden` 仍可能被焦点 / `scrollIntoView` 改 `scrollLeft`，表现为**最左边被裁**而 transform 仍为 0。`.main-view` 和 `.work-area` 使用 `overflow-x: clip; overflow-y: visible`，保持非滚动容器，正常焦点与 `scrollIntoView` 不会卷走祖先。`virtualScreenScrollGuard.ts` 仅在祖先实际收到 scroll 事件时复位横向偏移；切页/尺寸变更后的 effect 只重新接线，不读取滚动几何，避免在刚提交布局时同步强制结算。内部会话/编辑器仍按自己的滚动规则工作。
+注意：`overflow: hidden` 仍可能被焦点 / `scrollIntoView` 改 `scrollLeft`，表现为**最左边被裁**而 transform 仍为 0。`.main-view` 和 `.work-area` 使用 `overflow-x: clip; overflow-y: visible`，保持非滚动容器，正常焦点与 `scrollIntoView` 不会卷走祖先。`virtualScreenScrollGuard.ts` 仅在祖先实际收到 scroll 事件时复位横向偏移；祖先元素直接绑定滚动事件，切页或尺寸变更无需重绑，也不会在布局提交时主动读取滚动偏移。内部会话/编辑器仍按自己的滚动规则工作。
 
 ---
 

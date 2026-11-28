@@ -1,4 +1,6 @@
-import { useCallback, useContext, useEffect, useRef, useState, type RefObject } from 'react';
+import { useExternalEvent } from '../hooks/useExternalEvent';
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import { useCallback, useContext, useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { emptyUiWidgetState, uiWidgetIdentity, validateUiWidgetAction, type UiWidgetSnapshot, type UiWidgetStatePatch, type UiWidgetActionResult, type UiRenderStatus, type UiWidgetDiagnostic } from '../../../shared/uiWidgetProtocol';
 import { subscribeAppearance } from '../theme';
@@ -17,7 +19,9 @@ export function uiWidgetScrollContainer(node: Element | null): HTMLElement | nul
 }
 
 export function useUiWidgetBridge(filePath: string, card: RefObject<HTMLElement | null>, frame: RefObject<HTMLIFrameElement | null>, attempt: number, sessionPage = false,
-  onSessionDraft?: (sessionId: string, text: string) => void) {
+  onSessionDraft?: (sessionId: string, text: string) => void,
+  presentation?: { mode: string; inView: boolean; presentationVisible: boolean; error: string;
+    statusRef: MutableRefObject<'mounted' | 'rendered' | 'failed' | 'degraded'>; visibleRef: MutableRefObject<boolean> }) {
   const { t } = useTranslation();
   const owner = useContext(ChatLinkOwnerContext);
   const [title, setTitle] = useState('');
@@ -54,21 +58,27 @@ export function useUiWidgetBridge(filePath: string, card: RefObject<HTMLElement 
     return () => { active = false; live.current = false; };
   }, [filePath, attempt]);
 
-  useEffect(() => {
-    const off = window.api.on('uiWidget:changed', snapshot => {
-      if (uiWidgetIdentity(snapshot.path) !== uiWidgetIdentity(filePath)) return;
-      saved.current = snapshot; setCollapsed(snapshot.state.presentation.collapsed);
-      post({ type: 'state-sync', state: snapshot.state });
-    });
-    const offAppearance = subscribeAppearance(postAppearance), offFont = subscribeUiFont(postAppearance), offLocale = subscribeLocale(postAppearance);
-    return () => { off(); offAppearance(); offFont(); offLocale(); };
-  }, [filePath, post, postAppearance]);
+  useIpcEvent('uiWidget:changed', snapshot => {
+    if (uiWidgetIdentity(snapshot.path) !== uiWidgetIdentity(filePath)) return;
+    saved.current = snapshot; setCollapsed(snapshot.state.presentation.collapsed);
+    post({ type: 'state-sync', state: snapshot.state });
+  });
+  useExternalEvent(subscribeAppearance, postAppearance);
+  useExternalEvent<void>(subscribeUiFont, postAppearance);
+  useExternalEvent(subscribeLocale, postAppearance);
 
   const receipt = useCallback((status: UiRenderStatus, visible: boolean, error?: string, diagnostics?: UiWidgetDiagnostic[]) => {
     void window.api.uiWidgets?.receipt?.(filePath, {
       status, visible: visible && !collapsedRef.current, ...(error ? { error } : {}), ...(diagnostics ? { diagnostics } : {})
     }, receiptSource.current).catch(() => { /* telemetry failure does not destroy otherwise usable content */ });
   }, [filePath]);
+
+  // Receipts belong to this artifact lease and follow its committed presentation.
+  useEffect(() => {
+    if (presentation?.mode === 'inline' && presentation.inView && (!presentation.presentationVisible || loaded)) {
+      receipt(presentation.statusRef.current, presentation.visibleRef.current, presentation.error);
+    }
+  }, [collapsed, receipt, loaded, presentation?.error, presentation?.mode, presentation?.inView, presentation?.presentationVisible]);
 
   const toggleCollapsed = useCallback(() => {
     const next = !collapsedRef.current;

@@ -1,11 +1,13 @@
+import { useDomEvent } from '../hooks/useDomEvent';
+import { usePhoneFramePresentation } from './usePhoneFramePresentation';
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
 import { ErrorTip } from '../components/ErrorTip';
 import { randomUuid } from '../../../shared/randomUuid';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getResolvedLocale, t } from '../../../shared/i18n';
 import type { AgentAppDefinition, AppOperation, AppView } from '../../../shared/agentApps';
 import { MOTION } from '../components/motion';
-import { subscribeAppearance } from '../theme';
 import componentHostScript from '../../../main/uiRuntime/bridge.js?raw';
 import componentScript from '../../../main/uiRuntime/components.js?raw';
 import expressionScript from '../../../main/uiRuntime/expressions.js?raw';
@@ -44,16 +46,19 @@ export function CustomAppView({ workspaceId, app, view, entityId, operation, rev
   const selectRef = useRef(select); selectRef.current = select;
   const interactRef = useRef(interact); interactRef.current = interact;
   const token = useMemo(() => randomUuid(), [workspaceId, app.id, app.version, view.id]);
+  const tokenRef = useRef(token); tokenRef.current = token;
   const html = useMemo(() => pageHtml(view.html!, token), [view.html, token]);
-  useEffect(() => {
-    let active = true; setReady(false); setError(''); setTimedOut(false);
-    const timeout = window.setTimeout(() => setTimedOut(true), MOTION.breathMs * 3);
-    const receive = async (event: MessageEvent) => {
-      if (event.source !== frame.current?.contentWindow || event.data?.phoneApp !== token || !active) return;
+  const [previousToken, setPreviousToken] = useState(token);
+  if (previousToken !== token) { setPreviousToken(token); setReady(false); setError(''); setTimedOut(false); }
+  useTimeoutAfter(!ready && !error ? MOTION.breathMs * 3 : null, () => setTimedOut(true), token);
+  useDomEvent(window, 'message', async (event: MessageEvent) => {
+    const source = frame.current;
+    const current = () => source?.isConnected && frame.current === source && tokenRef.current === token;
+      if (event.source !== frame.current?.contentWindow || event.data?.phoneApp !== token) return;
       const message = event.data;
-      if (message.type === 'ready') { clearTimeout(timeout); setReady(true); }
+      if (message.type === 'ready') { setReady(true); }
       else if (message.type === 'interact') interactRef.current(message.editing === true);
-      else if (message.type === 'error') { clearTimeout(timeout); setError(String(message.error).slice(0, 400)); }
+      else if (message.type === 'error') { setError(String(message.error).slice(0, 400)); }
       else if (message.type === 'select' && typeof message.id === 'string' && message.id.length <= 128) selectRef.current(message.id);
       else if (message.type === 'query') {
         try {
@@ -62,34 +67,17 @@ export function CustomAppView({ workspaceId, app, view, entityId, operation, rev
           const collection = view.collection ?? query.collection;
           if (!app.collections.some(c => c.id === collection)) throw new Error('Unknown collection');
           const result = await window.api.agentApps.query(workspaceId, { ...query, appId: app.id, collection });
-          if (active) frame.current?.contentWindow?.postMessage({ phoneApp: token, type: 'result', id: message.id, result }, '*');
-        } catch (err) { if (active) frame.current?.contentWindow?.postMessage({ phoneApp: token, type: 'result', id: message.id, error: String(err) }, '*'); }
+          if (current()) frame.current?.contentWindow?.postMessage({ phoneApp: token, type: 'result', id: message.id, result }, '*');
+        } catch (err) { if (current()) frame.current?.contentWindow?.postMessage({ phoneApp: token, type: 'result', id: message.id, error: String(err) }, '*'); }
       } else if (message.type === 'asset') {
         try {
           const query = message.query;
           if (!query || typeof query.id !== 'string' || query.id.length > 128 || typeof query.thumbnail !== 'boolean') throw new Error('Invalid image request');
           const result = await window.api.agentApps.readImage(workspaceId, app.id, query.id, query.thumbnail);
-          if (active) frame.current?.contentWindow?.postMessage({ phoneApp: token, type: 'result', id: message.id, result }, '*');
-        } catch (err) { if (active) frame.current?.contentWindow?.postMessage({ phoneApp: token, type: 'result', id: message.id, error: String(err) }, '*'); }
+          if (current()) frame.current?.contentWindow?.postMessage({ phoneApp: token, type: 'result', id: message.id, result }, '*');
+        } catch (err) { if (current()) frame.current?.contentWindow?.postMessage({ phoneApp: token, type: 'result', id: message.id, error: String(err) }, '*'); }
       }
-    };
-    window.addEventListener('message', receive);
-    return () => { active = false; clearTimeout(timeout); window.removeEventListener('message', receive); };
-  }, [token]);
-  // A locale change updates bridge messages without reloading the author's page.
-  useEffect(() => {
-    if (!ready || !frame.current) return;
-    frame.current.contentWindow?.postMessage({ phoneApp: token, type: 'locale', locale,
-      labels: { readTimeout: t('读取超时'), useAppActions: t('请使用页面底部的应用操作按钮') } }, '*');
-  }, [ready, token, locale, t]);
-  useEffect(() => {
-    if (!ready || !frame.current) return;
-    const publish = () => {
-      if (!frame.current) return;
-      const style = getComputedStyle(frame.current), theme = Object.fromEntries(['--phone-bg', '--phone-fg', '--phone-muted', '--phone-accent', '--dur-micro', '--dur-panel', '--dur-exit', '--ease-standard'].map(key => [key, style.getPropertyValue(key)]));
-      frame.current.contentWindow?.postMessage({ phoneApp: token, type: 'present', theme, presentation: { entityId, operation, revision } }, '*');
-    };
-    publish(); return subscribeAppearance(publish);
-  }, [ready, token, entityId, operation, revision]);
+  });
+  usePhoneFramePresentation(frame, ready, token, locale, { readTimeout: t('读取超时'), useAppActions: t('请使用页面底部的应用操作按钮') }, { entityId, operation, revision });
   return <div className="ap-custom">{error || timedOut ? <><ErrorTip message={error || t('自定义页面未完成展示接入，请使用标准视图')} /><button onClick={fallback}>{t('打开标准视图')}</button></> : <iframe ref={frame} title={`${app.name} · ${view.title}`} sandbox="allow-scripts" srcDoc={html}/>}</div>;
 }

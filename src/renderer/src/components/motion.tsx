@@ -70,7 +70,7 @@ function flushStyles(): void {
  * - out 期间 open 回真：取消卸载、stage 直接回 'in'——transition 从当前位置
  *   回弹，不重播不跳变（可打断要求的核心路径）。
  */
-export function usePresence(open: boolean, exitMs: number = MOTION.exitMs): Presence {
+export function usePresence(open: boolean, exitMs: number = MOTION.exitMs, onExited?: () => void): Presence {
   const reduced = useSyncExternalStore(
     subscribeInteractionPreferences, prefersReducedMotionPreference, () => false
   );
@@ -121,6 +121,9 @@ export function usePresence(open: boolean, exitMs: number = MOTION.exitMs): Pres
     setState((s) => (s.mounted && s.stage === 'enter' ? { mounted: true, stage: 'in' } : s));
   }, [state.mounted, state.stage, reduced]);
 
+  const exitCallback = useRef(onExited);
+  useLayoutEffect(() => { exitCallback.current = onExited; }, [onExited]);
+  useEffect(() => { if (!open && !state.mounted) exitCallback.current?.(); }, [open, state.mounted]);
   useEffect(() => clearUnmount, []);
 
   return {

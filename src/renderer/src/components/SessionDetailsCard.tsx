@@ -1,4 +1,6 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useScopedState } from '../hooks/useScopedState';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { SessionMeta, WorkspaceInfo } from '../../../shared/types';
@@ -32,7 +34,7 @@ export function SessionDetailsCard({ target, session, workspace, runtime, stateL
   const cardRef = useRef<HTMLDivElement>(null);
   // 定位成功前不渲染：悬停捕获的 anchor 若已被 React 重建，回查失败时不能按 (0,0) 兜底闪现
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null);
-  const [copyResult, setCopyResult] = useState<{ sessionId: string; message: string } | null>(null);
+  const [copyResult, setCopyResult] = useScopedState<{ sessionId: string; message: string } | null>([target?.id], null);
   // A row can be rebuilt during the hover delay. Use the same live row for
   // placement and page ownership.
   const targetAnchor = value?.target.anchor;
@@ -54,32 +56,14 @@ export function SessionDetailsCard({ target, session, workspace, runtime, stateL
     setPosition({ left: Math.max(8, Math.min(left, window.innerWidth - card.width - 8)),
       top: Math.max(8, Math.min(rect.top, window.innerHeight - card.height - 8)) });
   }, [value, anchor, copyResult, onClose, presence.mounted, presence.stage]);
-  useEffect(() => setCopyResult(null), [target?.id]);
-  useEffect(() => {
-    if (!target) return;
-    const key = (event: KeyboardEvent): void => { if (event.key === 'Escape') onClose(); };
-    const outside = (event: Event): void => {
-      if (!(event.target instanceof Node) || !cardRef.current?.contains(event.target)) onClose();
-    };
-    // 只有滚动了 anchor 所在容器（会话列表/速览）才关：窗口级 scroll 捕获会收到所有面板的
-    // 滚动——会话流式更新时转写自动贴底也触发，不能当成「外部滚动」把卡片刷掉。
-    const onScroll = (event: Event): void => {
-      if (event.target instanceof Element && !event.target.contains(target.anchor)) return;
-      onClose();
-    };
-    window.addEventListener('keydown', key, true);
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onClose);
-    window.addEventListener('blur', onClose);
-    window.addEventListener('mousedown', outside, true);
-    return () => {
-      window.removeEventListener('keydown', key, true);
-      window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onClose);
-      window.removeEventListener('blur', onClose);
-      window.removeEventListener('mousedown', outside, true);
-    };
-  }, [target, onClose]);
+  useDomEvent(target ? window : null, 'keydown', (event: KeyboardEvent) => { if (event.key === 'Escape' && !event.defaultPrevented) onClose(); }, true);
+  useDomEvent(target ? window : null, 'scroll', (event: Event) => {
+    if (target && event.target instanceof Element && !event.target.contains(target.anchor)) return;
+    onClose();
+  }, true);
+  useDomEvent(target ? window : null, 'resize', onClose);
+  useDomEvent(target ? window : null, 'blur', onClose);
+  useDomEvent(target ? window : null, 'mousedown', (event: MouseEvent) => { if (!(event.target instanceof Node) || !cardRef.current?.contains(event.target)) onClose(); }, true);
   if (!presence.mounted || !value) return null;
   const s = value.session;
   const copy = async (text: string): Promise<void> => {

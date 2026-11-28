@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
-import { hPageOf, setPeekPointerHandler, type PeekPage } from '../browserPointer';
+import { hPageOf, subscribePeekPointer, type PeekPage } from '../browserPointer';
+import { useDomEvent } from './useDomEvent';
+import { useExternalEvent } from './useExternalEvent';
 
 /**
  * 虚拟屏切页的唯一入口：点击 / 悬停另一屏即激活它。
@@ -25,45 +26,31 @@ export interface PageActivationOptions {
 }
 
 export function usePageActivation(strip: HTMLElement | null, options: PageActivationOptions): void {
-  const latest = useRef(options);
-  latest.current = options;
-  useEffect(() => {
-    const activate = (page: PeekPage): void => {
-      const o = latest.current;
-      o.clearHTimer();
-      o.clickHSwitch(o.hDock === page, o.show[page]);
-    };
-    const hover = (page: PeekPage): void => {
-      const o = latest.current;
-      o.armHSwitch(o.hDock === page, o.show[page]);
-    };
-    setPeekPointerHandler((type, page) => {
-      // 窄屏两屏是抽屉，没有露条
-      if (latest.current.narrow) return;
-      // 覆盖层的 pointerdown 来自一次新的手势，可在程序化切页后立即激活。
-      if (type === 'down') activate(page); else hover(page);
-    });
-    if (!strip) return () => setPeekPointerHandler(null);
-    const onClick = (event: MouseEvent): void => {
-      if (Date.now() < latest.current.suppressUntil.current) return;
-      const page = hPageOf(event.target);
-      if (page) activate(page);
-    };
-    const onOver = (event: PointerEvent): void => {
-      const page = hPageOf(event.target);
-      if (page !== hPageOf(event.relatedTarget)) { if (page) hover(page); else latest.current.clearHTimer(); }
-    };
-    const onOut = (event: PointerEvent): void => {
-      if (!hPageOf(event.relatedTarget)) latest.current.clearHTimer();
-    };
-    strip.addEventListener('click', onClick);
-    strip.addEventListener('pointerover', onOver);
-    strip.addEventListener('pointerout', onOut);
-    return () => {
-      setPeekPointerHandler(null);
-      strip.removeEventListener('click', onClick);
-      strip.removeEventListener('pointerover', onOver);
-      strip.removeEventListener('pointerout', onOut);
-    };
-  }, [strip]);
+  const activate = (page: PeekPage): void => {
+    options.clearHTimer();
+    options.clickHSwitch(options.hDock === page, options.show[page]);
+  };
+  const hover = (page: PeekPage): void => {
+    options.armHSwitch(options.hDock === page, options.show[page]);
+  };
+  useExternalEvent(subscribePeekPointer, ({ type, page }) => {
+    // 窄屏是抽屉；覆盖层的 pointerdown 是一次新手势，可立即激活。
+    if (options.narrow) return;
+    if (type === 'down') activate(page);
+    else hover(page);
+  });
+  useDomEvent(strip, 'click', event => {
+    if (Date.now() < options.suppressUntil.current) return;
+    const page = hPageOf(event.target);
+    if (page) activate(page);
+  });
+  useDomEvent(strip, 'pointerover', event => {
+    const page = hPageOf(event.target);
+    if (page === hPageOf(event.relatedTarget)) return;
+    if (page) hover(page);
+    else options.clearHTimer();
+  });
+  useDomEvent(strip, 'pointerout', event => {
+    if (!hPageOf(event.relatedTarget)) options.clearHTimer();
+  });
 }

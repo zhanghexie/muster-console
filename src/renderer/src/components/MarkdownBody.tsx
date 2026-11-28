@@ -1,3 +1,5 @@
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
 import React, { isValidElement, memo } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useTranslation } from 'react-i18next';
@@ -153,37 +155,21 @@ function CodeBlock({ children }: { children: React.ReactNode }): React.JSX.Eleme
   const { t } = useTranslation();
   const preRef = React.useRef<HTMLPreElement>(null);
   const [copyStatus, setCopyStatus] = React.useState<'idle' | 'copied' | 'failed'>('idle');
-  const copyLife = React.useRef({ mounted: true, request: 0, timer: null as number | null });
-  React.useEffect(() => {
-    const life = copyLife.current;
-    life.mounted = true;
-    return () => {
-      life.mounted = false;
-      life.request++;
-      if (life.timer != null) window.clearTimeout(life.timer);
-      life.timer = null;
-    };
-  }, []);
+  const copyOwner = useRequestOwner(null);
+  const resetCopyStatus = useScheduledTimeout();
   const copy = async (): Promise<void> => {
     const text = preRef.current?.textContent ?? '';
     if (!text) return;
-    const life = copyLife.current;
-    const request = ++life.request;
-    if (life.timer != null) window.clearTimeout(life.timer);
-    life.timer = null;
+    const request = copyOwner.begin();
+    resetCopyStatus.cancel();
     setCopyStatus('idle');
     try {
       await navigator.clipboard.writeText(text);
-      if (!life.mounted || life.request !== request) return;
+      if (!copyOwner.isCurrent(request)) return;
       setCopyStatus('copied');
-      // Business feedback lifetime, independent of the animation token duration.
-      life.timer = window.setTimeout(() => {
-        if (!life.mounted || life.request !== request) return;
-        life.timer = null;
-        setCopyStatus('idle');
-      }, 1500);
+      resetCopyStatus.schedule(() => setCopyStatus('idle'), 1500);
     } catch {
-      if (life.mounted && life.request === request) setCopyStatus('failed');
+      if (copyOwner.isCurrent(request)) setCopyStatus('failed');
     }
   };
   const copied = copyStatus === 'copied';

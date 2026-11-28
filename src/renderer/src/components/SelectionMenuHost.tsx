@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import React, { useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { isOverlayPageSwitch, useDismissOnPagePeek } from '../hooks/useDismissOnPagePeek';
 import { MOTION, usePresenceValue } from './motion';
@@ -32,7 +34,7 @@ export function SelectionMenuHost(): React.JSX.Element | null {
   const { sessions, activeId } = useSessionStore();
   const { runtimes } = useRuntimesStore();
   const ui = useSyncExternalStore(subscribeSelectionUi, readSelectionUi);
-  const [textTools, setTextTools] = useState<TextToolFunction[]>([]);
+
 
   // 活动会话带出（文件区划词「批注」的投递目标）：GUI/CLI Agent 进工作台输入框，
   // 普通 Shell 粘贴到终端；其余（定时任务/未选中）不可批注。
@@ -49,15 +51,8 @@ export function SelectionMenuHost(): React.JSX.Element | null {
   const menuOpen = ui.menu != null;
   const menuState = usePresenceValue(ui.menu, MOTION.microMs);
   useDismissOnPagePeek(menuOpen, ui.menu?.anchorElement ?? null, dismissSelectionMenu);
-  useEffect(() => {
-    let cancelled = false;
-    void refreshTextTools().then((tt) => {
-      if (!cancelled) setTextTools(tt.functions.filter((f) => f.enabled !== false));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [menuOpen]);
+  const toolsQuery = useAsyncQuery([menuOpen], () => refreshTextTools());
+  const textTools: TextToolFunction[] = toolsQuery.data?.functions.filter(f => f.enabled !== false) ?? [];
 
   // DOM 区域统一用当前工作区根解析相对路径；终端用会话 cwd（经 context 传入）
   const domCwd = useMemo(
@@ -74,8 +69,7 @@ export function SelectionMenuHost(): React.JSX.Element | null {
     [flashTip, requestComposerInsert, requestOpenWorkspaceFile]
   );
 
-  useEffect(() => {
-    const onMouseUp = (e: MouseEvent): void => {
+  useDomEvent(document, 'mouseup', (e: MouseEvent): void => {
       if (e.button !== 0) return;
       if (isOverlayPageSwitch(readSelectionUi().menu?.anchorElement ?? null, e.target)) return;
       const t = e.target instanceof Element ? e.target : null;
@@ -110,28 +104,28 @@ export function SelectionMenuHost(): React.JSX.Element | null {
         context: selCwd || rightOwner ? { ...(selCwd ? { cwd: selCwd } : {}), ...(rightOwner ? { rightOwner } : {}) } : undefined
       });
       syncSelectionMenuToLiveSelection(sel);
-    };
-
-    const onMouseDown = (e: MouseEvent): void => {
+  });
+  useDomEvent(document, 'mousedown', (e: MouseEvent): void => {
       if (isInsideOverlay(e.target)) return;
       if (isOverlayPageSwitch(readSelectionUi().menu?.anchorElement ?? null, e.target)) return;
       dismissSelectionMenu();
-    };
+  });
 
     // 任意按键收起（对齐终端：选区内按键即清）；纯修饰键除外
-    const onKeyDown = (e: KeyboardEvent): void => {
+  useDomEvent(document, 'keydown', (e: KeyboardEvent): void => {
       if (e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt' || e.key === 'Meta') return;
       dismissSelectionMenu();
-    };
+  });
 
     // 选区仍在则跟手重锚定；塌了（中间会话刷新换节点）不收——外点/按键才关
-    const onSelectionChange = (): void => syncSelectionMenuToLiveSelection();
-    const onViewportChange = (): void => syncSelectionMenuToLiveSelection();
-    const onContextMenu = (): void => dismissSelectionMenu();
+  useDomEvent(document, 'selectionchange', () => syncSelectionMenuToLiveSelection());
+  useDomEvent(window, 'scroll', () => syncSelectionMenuToLiveSelection(), { capture: true, passive: true });
+  useDomEvent(window, 'resize', () => syncSelectionMenuToLiveSelection());
+  useDomEvent(document, 'contextmenu', () => dismissSelectionMenu());
 
     // 沙箱面板（扩展/HTML 预览）guest 内的划词：guest postMessage 上报，
     // 宿主按来源 iframe 的视口位置换算锚点后走同一全局菜单（区域=default）。
-    const onPanelSelection = (event: MessageEvent): void => {
+  useDomEvent(window, 'message', (event: MessageEvent): void => {
       const data = event.data as { __ma?: boolean; type?: string; text?: string; x?: number; y?: number } | null;
       if (!data || data.__ma !== true || data.type !== PANEL_SELECTION_EVENT) return;
       let iframe: HTMLIFrameElement | null = null;
@@ -152,28 +146,7 @@ export function SelectionMenuHost(): React.JSX.Element | null {
         anchorElement: iframe,
         context: { clearSelection: () => guest.contentWindow?.postMessage({ __ma: true, type: PANEL_CLEAR_SELECTION_EVENT }, '*') }
       });
-    };
-    window.addEventListener('message', onPanelSelection);
-
-    document.addEventListener('mouseup', onMouseUp);
-    document.addEventListener('mousedown', onMouseDown);
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('selectionchange', onSelectionChange);
-    document.addEventListener('contextmenu', onContextMenu);
-    // capture：内层滚动（chat-list / 编辑器）也跟手，不再一律 dismiss
-    window.addEventListener('scroll', onViewportChange, { capture: true, passive: true });
-    window.addEventListener('resize', onViewportChange);
-    return () => {
-      document.removeEventListener('mouseup', onMouseUp);
-      document.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('selectionchange', onSelectionChange);
-      document.removeEventListener('contextmenu', onContextMenu);
-      window.removeEventListener('message', onPanelSelection);
-      window.removeEventListener('scroll', onViewportChange, { capture: true } as EventListenerOptions);
-      window.removeEventListener('resize', onViewportChange);
-    };
-  }, []);
+    });
 
   const menu = menuState.value;
   if (!menu && !ui.bang) return null;

@@ -144,6 +144,31 @@ it('disables exporting when the session has no retained calls', async () => {
   expect((screen.getByRole('button', { name: '导出全部调用' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
+it('clears stale rows and displays the failure when refreshing model requests fails', async () => {
+  const api = currentApiMock();
+  api.mockOf('agentSession.modelRequestRecording').mockResolvedValue(false);
+  api.mockOf('agentSession.modelRequestBody').mockResolvedValue('{}');
+  let fails = false, id = 42;
+  api.mockOf('agentSession.modelRequests').mockImplementation(async () => {
+    if (fails) throw new Error('read failed');
+    return [{ id, at: id, model: 'fixture', protocol: 'test', bytes: 2, complete: true }];
+  });
+
+  render(<RequestsDialog open sessionId="refresh-failure" onClose={vi.fn()}/>);
+  await screen.findByRole('button', { name: /#42/ });
+  fails = true;
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  await screen.findByText('调用记录读取失败');
+  expect(screen.queryByRole('button', { name: /#42/ })).toBeNull();
+  expect((screen.getByRole('button', { name: '导出当前调用' }) as HTMLButtonElement).disabled).toBe(true);
+
+  fails = false;
+  id = 43;
+  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+  await screen.findByRole('button', { name: /#43/ });
+  expect(screen.queryByText('调用记录读取失败')).toBeNull();
+});
+
 it('compacts the current session independently of recording and shows a busy rejection', async () => {
   const api = currentApiMock();
   api.mockOf('agentSession.modelRequests').mockResolvedValue([]);
@@ -237,4 +262,18 @@ it.each([
     expect(screen.queryByRole('checkbox', { name: '格式化 JSON' })).toBeNull();
   }
   expect(view.baseElement.querySelector('.request-source pre')?.textContent).toBe(body);
+});
+
+it('ignores a compression response from an earlier session', async () => {
+  const { RequestCompressionView } = await import('../../src/renderer/src/agentChat/RequestCompressionView');
+  const api = currentApiMock();
+  let finish!: (value: never[]) => void;
+  api.override('agentSession.modelRequestCompression', (session: string) => session === 'old'
+    ? new Promise(resolve => { finish = resolve; }) : Promise.resolve([]));
+  const row = { id: 1, at: 1, bytes: 1, protocol: 'openai-responses', model: 'test', complete: true, compressionCount: 1 } as const;
+  const view = render(<RequestCompressionView session="old" row={row} data={{}}/>);
+  view.rerender(<RequestCompressionView session="new" row={row} data={{}}/>);
+  await screen.findByText('这条记录没有可核对的压缩来源');
+  await act(async () => finish([]));
+  expect(screen.getByText('这条记录没有可核对的压缩来源')).toBeTruthy();
 });

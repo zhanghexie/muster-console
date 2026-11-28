@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { UiDialogItem, UiDialogRequest } from '../../../shared/uiDialog';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -42,13 +42,13 @@ export function ExtensionUiDialog({ request, onRespond }: Props): React.JSX.Elem
   const cancel = (): void => respond(req.requestId, true);
 
   if (req.kind === 'prompt') {
-    return <PromptBody request={req} onRespond={respond} onCancel={cancel} mp={mp} />;
+    return <PromptBody key={req.requestId} request={req} onRespond={respond} onCancel={cancel} mp={mp} />;
   }
   if (req.kind === 'menu') {
     return <MenuBody request={req} onRespond={respond} onCancel={cancel} mp={mp} />;
   }
   // select | multiSelect：同一套列表样式
-  return <PickListBody request={req} onRespond={respond} onCancel={cancel} mp={mp} />;
+  return <PickListBody key={req.requestId} request={req} onRespond={respond} onCancel={cancel} mp={mp} />;
 }
 
 function PromptBody({
@@ -64,9 +64,6 @@ function PromptBody({
 }): React.JSX.Element {
   const { t } = useTranslation();
   const [value, setValue] = useState(request.defaultValue ?? '');
-  useEffect(() => {
-    setValue(request.defaultValue ?? '');
-  }, [request.requestId, request.defaultValue]);
 
   const submit = (): void => onRespond(request.requestId, false, value);
 
@@ -188,13 +185,6 @@ function PickListBody({
     if (multi) return new Set(request.selectedIds ?? []);
     return new Set<string>();
   });
-
-  const initialIds =
-    request.kind === 'multiSelect' ? (request.selectedIds ?? []).join('\0') : '';
-  useEffect(() => {
-    if (multi) setPicked(new Set(initialIds ? initialIds.split('\0') : []));
-    else setPicked(new Set());
-  }, [request.requestId, multi, initialIds]);
 
   const toggle = (id: string): void => {
     setPicked((prev) => {

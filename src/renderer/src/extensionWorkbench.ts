@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import type { ExtensionNavigationNode } from '../../shared/extensionNavigation';
 import type { ExtensionNavigationSnapshot } from '../../shared/extension';
 import { t } from '../../shared/i18n';
@@ -37,17 +37,48 @@ function publish(value: unknown): void {
   listeners.forEach(listener => listener());
 }
 export async function refreshExtensionNavigation(): Promise<void> { publish(await window.api.workbench.navigation()); }
+let unsubscribeNavigation: (() => void) | undefined;
+const reads = new Map<string, Promise<void>>();
+
+function reportNavigationError(error: unknown): void {
+  window.dispatchEvent(new CustomEvent('workbench:error', { detail: String(error) }));
+}
+
+function subscribeNavigation(workspaceId: string, listener: () => void): () => void {
+  listeners.add(listener);
+  if (!unsubscribeNavigation) {
+    unsubscribeNavigation = window.api.on('workbench:changed', value => {
+      try { publish(value); }
+      catch (error) { reportNavigationError(error); }
+    });
+  }
+  if (!reads.has(workspaceId)) {
+    const request = refreshExtensionNavigation().catch(reportNavigationError).finally(() => reads.delete(workspaceId));
+    reads.set(workspaceId, request);
+  }
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) {
+      unsubscribeNavigation?.();
+      unsubscribeNavigation = undefined;
+    }
+  };
+}
+
+export function subscribeExtensionNavigation(workspaceId: string, receive: (snapshot: ExtensionNavigationSnapshot) => void): () => void {
+  const emit = (): void => {
+    const snapshot = cache.get(workspaceId);
+    if (snapshot) receive(snapshot);
+  };
+  const off = subscribeNavigation(workspaceId, emit);
+  emit();
+  return off;
+}
+
 export function useExtensionWorkbenchNavigation(workspaceId: string): ExtensionNavigationSnapshot {
   if (!empty.has(workspaceId)) empty.set(workspaceId, { workspaceId, sourceRootId: '', selectionRevision: 0, revision: 0, nodes: [], libraryExpanded: false });
-  useEffect(() => {
-    const stop = window.api.on('workbench:changed', value => {
-      try { publish(value); }
-      catch (error) { window.dispatchEvent(new CustomEvent('workbench:error', { detail: String(error) })); }
-    });
-    void refreshExtensionNavigation().catch(error => window.dispatchEvent(new CustomEvent('workbench:error', { detail: String(error) })));
-    return stop;
-  }, [workspaceId]);
-  return useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => cache.get(workspaceId) ?? empty.get(workspaceId)!);
+  const subscribe = useCallback((listener: () => void) => subscribeNavigation(workspaceId, listener), [workspaceId]);
+  return useSyncExternalStore(subscribe, () => cache.get(workspaceId) ?? empty.get(workspaceId)!);
 }
 export function saveExtensionNavigation(workspaceId: string, changes: { nodes?: ExtensionNavigationNode[]; libraryExpanded?: boolean }): Promise<void> {
   const write = (pending.get(workspaceId) ?? Promise.resolve()).then(async () => {

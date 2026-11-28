@@ -1,3 +1,4 @@
+import { usePaneControlRegistration } from './usePaneControlRegistration';
 /**
  * GUI Worker 聊天壳（Pi/Cursor）：会话流/输入框/状态条全部委托 ChatSurfaceView
  * （ChatSurface 合同，见 docs/plans/implemented/chat-surface-plan.md），本文件只剩壳级 UI——
@@ -5,7 +6,7 @@
  * 与空态欢迎语。协议适配在 agentSessionSurface，映射在 guiMessageView。
  * 轨迹页签已随账本退役（pi-trajectory-plan extension B3'）：透明标注内联在会话流里。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUiActionsStore } from '../store';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
@@ -53,11 +54,7 @@ function AgentChatViewInner(props: {
   const harnessOn = harnessView.on;
   const canRecordRequests = getChatCapabilities(runtimeId ?? '').modelRequests === true;
   const toggleHarness = useCallback(() => surface.actions.setHarnessOn?.(!harnessOn), [surface.actions.setHarnessOn, harnessOn]);
-  useEffect(() => {
-    if (!props.compactHeader || !props.onPaneControl) return;
-    props.onPaneControl(sessionId, { on: harnessOn, toggle: toggleHarness });
-    return () => props.onPaneControl?.(sessionId, null);
-  }, [props.compactHeader, props.onPaneControl, sessionId, harnessOn, toggleHarness]);
+  usePaneControlRegistration(!!props.compactHeader, props.onPaneControl, sessionId, harnessOn, toggleHarness);
 
   const getMessageRole = useCallback(
     (messageId: string): 'user' | 'assistant' | undefined =>

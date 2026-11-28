@@ -248,6 +248,24 @@ describe('工作区栈折叠（iOS 堆叠式）', () => {
     expect(gestureHide).not.toMatch(/display:\s*none/);
   });
 
+  it('工作区栈卸载会取消尚未结束的动画计时', async () => {
+    seedWorkspaces(FIVE, 'ws-a');
+    const view = renderStack();
+    await screen.findByTitle(/Alpha/);
+    vi.useFakeTimers();
+    const schedule = vi.spyOn(window, 'setTimeout');
+    const cancel = vi.spyOn(window, 'clearTimeout');
+    try {
+      fireEvent.click(collapseBtn());
+      const delay = MOTION.panelMs + (FIVE.length - 2) * MOTION.staggerMs;
+      const index = schedule.mock.calls.findIndex(call => call[1] === delay);
+      expect(index).toBeGreaterThanOrEqual(0);
+      const timer = schedule.mock.results[index].value;
+      view.unmount();
+      expect(cancel).toHaveBeenCalledWith(timer);
+    } finally { schedule.mockRestore(); cancel.mockRestore(); vi.useRealTimers(); }
+  });
+
   it('切换动画窗口：点按挂 is-stack-animating，panelMs+级联延迟收窗，连点重置（防瞬时滚动条）', async () => {
     seedWorkspaces(FIVE, 'ws-a');
     renderStack();

@@ -197,8 +197,10 @@ if (onlyChanged) {
   // 扫描型守卫随任意 src 改动入选，闭包型守卫在其目标文件改动时入选，宽泛/删除
   // 改动全带。守卫均为秒级静态断言，闭包选取保证「日常一分钟」预算不被整档拖垮。
   const auditTier = allFiles.filter((name) => tierOf.get(name) === 'audit');
-  const auditMerged = selectAffected(repoRoot, auditTier, changed)
-    .selected.filter((name) => !picked.includes(name));
+  const affectedAudits = new Set(selectAffected(repoRoot, auditTier, changed).selected);
+  // Enforce the renderer boundary even on clean or docs-only checkouts.
+  affectedAudits.add('renderer-use-effect-boundary.mjs');
+  const auditMerged = auditTier.filter((name) => affectedAudits.has(name) && !picked.includes(name));
   picked.push(...auditMerged);
   files = picked;
   mergedSpecial = directSpecial.length + auditMerged.length;

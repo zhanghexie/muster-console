@@ -1,6 +1,8 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
 import { SetupCoachmark } from '../../onboarding/SetupCoachmark';
 import { ErrorTip } from '../ErrorTip';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   THEME_UI_GROUPS,
@@ -13,7 +15,7 @@ import {
   type ThemeMetaInfo,
   type WorkbenchTheme
 } from '../../../../shared/theme';
-import { applyTheme } from '../../theme';
+import { applyTheme, useThemeDraftPreview } from '../../theme';
 import { IconPlus, IconTrash } from '../icons';
 import { Chevron, FieldRow, SettingRow, SettingsRows, SettingsSection } from './shared';
 import { CustomSelect } from '../CustomSelect';
@@ -84,23 +86,24 @@ export function ThemePane({ setupGuide = false }: { setupGuide?: boolean }): Rea
     return v;
   };
 
-  useEffect(() => {
-    void reload();
-    // 别处（或本页保存/切换/Agent 工具）推送的主题变更 → 同步列表与「使用中」标记
-    return window.api.on('themes:changed', (p) => {
-      setView((v) =>
-        v
-          ? {
-              ...v,
-              activeId: p.activeId,
-              themes: p.themes,
-              globalThemeId: p.globalThemeId,
-              workspaceThemeId: p.workspaceThemeId
-            }
-          : v
-      );
-    });
-  }, []);
+  const initial = useAsyncQuery([], async () => {
+    const list = await window.api.themes.list();
+    const result = await window.api.themes.get(list.activeId);
+    return { list, result };
+  });
+  const [seenInitial, setSeenInitial] = useState(false);
+  if (!seenInitial && (initial.data || initial.error)) {
+    setSeenInitial(true);
+    if (initial.data) {
+      setView(initial.data.list);
+      setSelectedId(initial.data.list.activeId);
+      if (initial.data.result.ok) setTheme(initial.data.result.theme);
+      else setErrors([initial.data.result.error]);
+    } else setErrors([String(initial.error instanceof Error ? initial.error.message : initial.error)]);
+  }
+  useIpcEvent('themes:changed', p => {
+    setView(v => v ? { ...v, activeId: p.activeId, themes: p.themes, globalThemeId: p.globalThemeId, workspaceThemeId: p.workspaceThemeId } : v);
+  });
 
   const run = async (fn: () => Promise<void>): Promise<void> => {
     try {
@@ -134,13 +137,9 @@ export function ThemePane({ setupGuide = false }: { setupGuide?: boolean }): Rea
     return res.ok ? [] : res.errors;
   }, [dirty, preview, theme]);
 
-  // 实时预览：编辑当前主题且校验通过 → 直接应用到界面（applyTheme 只写内存 CSS 变量与缓存，不落盘）
-  useEffect(() => {
-    if (!dirty || !preview || !view) return;
-    if (selectedId !== view.activeId) return;
-    if (draftErrors.length > 0) return;
-    applyTheme({ ...preview, id: selectedId }, { persist: false });
-  }, [dirty, preview, view, selectedId, draftErrors]);
+  const appliedPreview = useMemo(() => dirty && preview && view && selectedId === view.activeId && draftErrors.length === 0
+    ? { ...preview, id: selectedId } : null, [dirty, preview, view, selectedId, draftErrors]);
+  useThemeDraftPreview(appliedPreview);
 
   const setColor = (section: 'colors' | 'terminal', key: string, value: string): void => {
     if (!theme) return;

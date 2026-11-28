@@ -179,7 +179,13 @@
 
 ## 方案与计划（plans/）
 
+- [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
+
 计划状态和生命周期见[计划索引](plans/README.md)：活跃方案留在 `plans/` 根目录；已有实现证据的方案移入 `plans/implemented/`；待验收、部分实施与待决策方案仍留在活跃区；被取代或取消的方案进入 `plans/archive/`。
+
+## 内部审查（audits/）
+
+- [渲染层 useEffect 审查](audits/use-effect-review.md)
 
 ## 外部项目与工具调研（research/）
 

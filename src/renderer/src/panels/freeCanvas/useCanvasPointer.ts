@@ -5,12 +5,13 @@
  * pointer capture 后 e.target 失真，DragState 自带 primaryId/nodeStarts。
  * 从 FreeCanvas.tsx 原样拆出；命中/吸附的纯计算在 canvasOps.ts（可单测）。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef } from 'react';
+import { useCanvasPointerSession } from '../../hooks/useCanvasPointerSession';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { getFreeViewLayout, updateFreeViewLayout } from '../freeViewStore';
-import { isPort, nearestPort, portAnchor, uid, type FreeGuide, type FreePoint, type FreePort } from '../freeViewGeom';
+import { isPort, nearestPort, portAnchor, uid, type FreePoint, type FreePort } from '../freeViewGeom';
 import { dragMovePositions, findDuplicateEdge, marqueeHits } from './canvasOps';
-import type { CanvasPointerApi, CanvasPointerOptions, DragState, LinkDragState } from './types';
+import type { CanvasPointerApi, CanvasPointerOptions, DragState } from './types';
 
 export function useCanvasPointer(options: CanvasPointerOptions): CanvasPointerApi {
   const {
@@ -37,30 +38,11 @@ export function useCanvasPointer(options: CanvasPointerOptions): CanvasPointerAp
     spaceRef
   } = options;
 
-  const dragRef = useRef<DragState | null>(null);
+  const { dragRef, pendingMoveRef, moveRafRef, captureRef, marquee, setMarquee, guides, setGuides,
+    hotZone, setHotZone, linkDrag, setLinkDrag } = useCanvasPointerSession(active);
   const rightPanMovedRef = useRef(false);
   const blankMovedRef = useRef(false);
   const lastNodeClickRef = useRef<{ id: string; t: number } | null>(null);
-  const [marquee, setMarquee] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
-  const [guides, setGuides] = useState<FreeGuide[]>([]);
-  const [hotZone, setHotZone] = useState<string | null>(null);
-  const [linkDrag, setLinkDrag] = useState<LinkDragState | null>(null);
-  /** P1-2：拖拽帧合帧——最新事件入 ref，rAF 每显示帧至多应用一次（几何+store+state
-   *  写从事件率封顶到帧率）；pointerup/cancel 同步 flush 尾值。回滚=还原单 commit。 */
-  const pendingMoveRef = useRef<{ d: DragState; e: ReactPointerEvent<HTMLDivElement> } | null>(null);
-  const moveRafRef = useRef<number | null>(null);
-
-  const clearTransient = useCallback((): void => {
-    dragRef.current = null;
-    setMarquee(null);
-    setGuides([]);
-    setLinkDrag(null);
-  }, []);
-
-  // 切回状态视图时清手势态（键盘/滚轮由 active 守卫）
-  useEffect(() => {
-    if (!active) clearTransient();
-  }, [active, clearTransient]);
 
   // ---------- 视口统一手势 ----------
 
@@ -91,6 +73,7 @@ export function useCanvasPointer(options: CanvasPointerOptions): CanvasPointerAp
         moved: false
       };
       e.currentTarget.setPointerCapture(e.pointerId);
+      captureRef.current = { element: e.currentTarget, id: e.pointerId };
 
       if (e.button === 0 && handle && nodeEl) {
         const raw = handle.getAttribute('data-fc-handle');
@@ -327,6 +310,7 @@ export function useCanvasPointer(options: CanvasPointerOptions): CanvasPointerAp
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      if (captureRef.current?.id === e.pointerId) captureRef.current = null;
       const d = dragRef.current;
       if (!d || d.pointerId !== e.pointerId) return;
       // P1-2：先同步 flush 拖拽尾值（rAF 未跑也不丢末位），再走收口逻辑
@@ -406,6 +390,7 @@ export function useCanvasPointer(options: CanvasPointerOptions): CanvasPointerAp
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      if (captureRef.current?.id === e.pointerId) captureRef.current = null;
       const d = dragRef.current;
       if (!d || d.pointerId !== e.pointerId) return;
       // P1-2：cancel 同步 flush 尾值（处方口径），再清手势态

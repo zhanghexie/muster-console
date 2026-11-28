@@ -56,3 +56,17 @@ it('隐藏终端滚动条但保留真实 xterm 回滚缓冲', async () => {
   term!.scrollToTop();
   await waitFor(() => expect(term!.buffer.active.viewportY).toBe(0));
 });
+
+it('keeps its xterm and scan registration across visibility changes and releases the registration on detach', () => {
+  const register = vi.fn();
+  const view = render(<TerminalView sessionId="kept-terminal" visible={false} onScanControl={register} />);
+  const term = observed.terminal;
+  const scan = register.mock.calls[0][0];
+  expect(scan).toBeTypeOf('function');
+  view.rerender(<TerminalView sessionId="kept-terminal" visible onScanControl={register} />);
+  view.rerender(<TerminalView sessionId="kept-terminal" visible={false} onScanControl={register} />);
+  expect(observed.terminal).toBe(term);
+  expect(register.mock.calls).toEqual([[scan]]);
+  view.unmount();
+  expect(register.mock.calls).toEqual([[scan], [null]]);
+});

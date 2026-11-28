@@ -1,5 +1,5 @@
 import { randomUuid } from '../../../shared/randomUuid';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { rightScope, visibleRightTabs, type BookmarkNode } from '../../../shared/rightWorkspace';
@@ -21,12 +21,12 @@ export function BookmarksPanel(): React.JSX.Element | null {
   const [edit, setEdit] = useState<(HomeEditorRequest & { workspaceId: string }) | null>(null);
   const [deleting, setDeleting] = useState<BookmarkNode | null>(null);
   const pendingHome = useRef<{ scope: string; url: string } | null>(null);
-  useEffect(() => {
-    const pending = pendingHome.current;
-    if (!pending || !bridge) return;
-    if (pending.scope !== rightScope(bridge.model) || visibleRightTabs(bridge.model).some(tab => tab.content.kind === 'web' && tab.content.url === pending.url)) pendingHome.current = null;
-  }, [bridge?.model]);
-  useEffect(() => { setEdit(null); setMenu(null); setDeleting(null); }, [bridge?.model.workspaceId]);
+  const workspaceId = bridge?.model.workspaceId;
+  const [previousWorkspaceId, setPreviousWorkspaceId] = useState(workspaceId);
+  if (previousWorkspaceId !== workspaceId) {
+    setPreviousWorkspaceId(workspaceId);
+    setEdit(null); setMenu(null); setDeleting(null);
+  }
   if (!bridge?.resourceHosts.browser) return null;
   const remote = isWebGateway();
   const nodes = bridge.model.bookmarks[bridge.model.workspaceId] ?? [];
@@ -61,6 +61,8 @@ export function BookmarksPanel(): React.JSX.Element | null {
       if (target.id !== bridge.current?.id) bridge.dispatch({ type: 'select', id: target.id });
       return;
     }
+    const pending = pendingHome.current;
+    if (pending && (pending.scope !== scope || visibleRightTabs(model).some(tab => tab.content.kind === 'web' && tab.content.url === pending.url))) pendingHome.current = null;
     if (pendingHome.current?.scope === scope) return;
     const url = browserHomeUrl(randomUuid());
     pendingHome.current = { scope, url };

@@ -40,7 +40,7 @@
 
 调度表头重置旁的脑形按钮打开记忆子系统；面板从正文底部上滑，铺满正文区域，仅露出调度表头。记忆表头按“左侧回转箭头重置、居中标题、右侧向下箭头收起”排列；图标按钮保留操作提示与无障碍名称。没有角色侧栏，调度始终是主体；点击表头、脑按钮或Escape收回，外点不透传调度动作。usePresence/mp-panel和现有token保证可逆开合；面板独立重置、关闭，后台不因关闭而暂停。
 
-调度仍使用 `orchestratorSurface`；`memoryCuratorSurface` 独立适配 `memoryCurator` API。两者按 workspace/purpose 分开草稿、快照、busy、错误和滚动；记忆转写身份包含 generation，清空换代不复用旧阅读位置。记忆首次访问才读取历史；切换回调度时保活记忆视图，工作区移除逐出缓存并使在途旧回调失效。打开/切换/读取不会发送用户消息或启动模型。
+调度仍使用 `orchestratorSurface`；`memoryCuratorSurface` 独立适配 `memoryCurator` API。两者按 workspace/purpose 分开草稿、快照、busy、错误和滚动；记忆转写身份包含 generation，清空换代不复用旧阅读位置。记忆首次访问才读取历史；切换回调度时保活记忆视图，工作区清单由记忆会话资源在提交后同步，移除工作区时逐出缓存并使在途旧回调失效。打开/切换/读取不会发送用户消息或启动模型。
 
 `MemoryCuratorView` 直接复用 `ChatSurfaceView` / `ChatTranscript` / `AgentComposer`，显示真实文字和工具输入/结果。记忆 surface 只通过 caps 关闭图片、技能、提醒、后台任务和工程动作；模型按钮保留，但委托当前 workspace 的调度 surface，输入框切换模型与调度 Agent 共用同一 `chat.switchModel` 链路。整个记忆面板沿用调度的glass-float底色及继承的文字、选中、悬停与焦点色，不另套overlay配色；输入条底部遮罩自然沿用同一底色，保留悬浮间距且不出现黑条。输入只用于记忆查询、更正、删除/恢复；实际能力仍由主进程专用工具边界决定。
 
@@ -77,6 +77,8 @@
 组件回归`test/unit/daily-report-memory.spec.tsx`覆盖真实面板脚本的读取、元数据隐藏、键盘切日、失败提示、迟到错误、手动生成/历史重生成及生成中切日；桥接权限/工作区边界见memory-journal-bridge，面板解析与格式合同一致性见`test/journal-panel-parse.mjs`。原 Windows Electron 用例 memory-journal.spec.ts（当前目录 IPC 读回、旧目录不导入、点击打开日报及修订→停用→撤销→历史恢复链路）已随扩展 迁移移除；修订/恢复的真实界面链路现行由 `test/e2e/knowledge-memory.spec.ts`（知识修订恢复与失效依据）与 `test/e2e/memory-correction-review.spec.ts`（更正审查与修订保留）覆盖；所有数据均为隔离夹具，不等于真实用户数据库或macOS/Linux验收。
 
 ## 关键文件与验证边界
+
+整理记录通过类型化 `memoryCurator:changed` 订阅合并短时更新，并按工作区与筛选作用域隔离读取和操作；30 秒轮询在卸载后释放。
 
 中心：`components/{KnowledgeCenter,KnowledgePanel,KnowledgeHistory,MemoryOverview,MemoryProcessingView,MemoryIntentTab}.tsx`、`memoryCenterRoute.ts`。对话：`panels/AgentFloat.tsx`、`components/MemoryCuratorView.tsx`、`components/AgentComposer.tsx`、`chatSurface/{ChatSurfaceView,memoryCuratorSurface}.ts`。IPC：`memory/{knowledgeIpc,curatorIpc}.ts`；提醒：`memory/ipc.ts` → `memory/centerState.ts`。桥接：`preload/index.ts`、`shared/{memoryCurator,knowledge}.ts`。
 

@@ -1,6 +1,8 @@
-import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
 import { useTranslation } from 'react-i18next';
-import type { GitHubAppInput, GitHubAppSetup, GitHubConnection } from '../../../shared/githubPr';
+import type { GitHubAppInput, GitHubConnection } from '../../../shared/githubPr';
 import { GITHUB_PR_APP_PERMISSIONS } from '../../../shared/githubPr';
 import { AnimatedDetails } from '../components/AnimatedDetails';
 import { AppConfirmDialog } from '../components/AppConfirmDialog';
@@ -19,40 +21,18 @@ export function GitHubAppSetupDialog({ open, connected, onSaved, onClose }: {
   const { t } = useTranslation();
   const id = useId();
   const appInput = useRef<HTMLInputElement>(null);
-  const [setup, setSetup] = useState<GitHubAppSetup>();
-  const [app, setApp] = useState('');
-  const [clientId, setClientId] = useState('');
-  const [manual, setManual] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const setupQuery = useAsyncQuery(open ? [t] : null, () => window.api.pr.appSetup());
+  const loading = open && setupQuery.loading;
+  const response = open && !loading ? setupQuery.data : undefined;
+  const setup = response?.ok ? response.value : undefined;
+  const identity = [open, t, response, !loading && setupQuery.error];
+  const [app, setApp] = useScopedState(identity, () => setup?.active ? `https://github.com/apps/${setup.active.slug}` : '');
+  const [clientId, setClientId] = useScopedState(identity, () => setup?.active?.clientId ?? '');
+  const [manual, setManual] = useScopedState(identity, false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [invalid, setInvalid] = useState<'app' | 'clientId'>();
-
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    setSetup(undefined);
-    setApp('');
-    setClientId('');
-    setManual(false);
-    setError('');
-    setInvalid(undefined);
-    setLoading(true);
-    void (async () => {
-      try {
-        const result = await window.api.pr.appSetup();
-        if (!alive) return;
-        if (result.ok) {
-          const current = result.value.active;
-          setSetup(result.value);
-          setApp(current ? `https://github.com/apps/${current.slug}` : '');
-          setClientId(current?.clientId ?? '');
-        } else setError(result.message);
-      } catch { if (alive) setError(t('读取 GitHub 设置失败，请重试')); }
-      finally { if (alive) setLoading(false); }
-    })();
-    return () => { alive = false; };
-  }, [open, t]);
+  const [error, setError] = useScopedState(identity, () => response && !response.ok ? response.message
+    : open && !loading && setupQuery.error ? t('读取 GitHub 设置失败，请重试') : '');
+  const [invalid, setInvalid] = useScopedState<'app' | 'clientId' | undefined>(identity, undefined);
 
   useLayoutEffect(() => {
     if (open && !loading) appInput.current?.focus({ preventScroll: true });

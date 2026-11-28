@@ -229,6 +229,19 @@ describe('right workspace split', () => {
     expect(contentTabs()).toHaveLength(2);
   });
 
+  it('切换会话后旧的分屏布局选择器不会重新出现', async () => {
+    const view = render(tree());
+    await openFile('a.txt');
+    fireEvent.click(screen.getByRole('button', { name: '选择分屏布局' }));
+    await screen.findByTestId('right-snap-cell-halves-0');
+    state.sessionId = 's2';
+    view.rerender(tree(false));
+    await waitFor(() => expect(screen.queryByTestId('right-snap-cell-halves-0')).toBeNull());
+    state.sessionId = 's1';
+    view.rerender(tree(true));
+    expect(screen.queryByTestId('right-snap-cell-halves-0')).toBeNull();
+  });
+
   it('drops a third tab onto a shared Snap target and clears the split when the session changes', async () => {
     const view = render(tree());
     await openFile('a.txt');

@@ -206,6 +206,18 @@ describe('new tab bookmarks', () => {
     await act(async () => rejectSave(new Error('disk full')));
     await waitFor(() => expect(uiFlashTip).toHaveBeenCalledWith(expect.stringContaining('disk full')));
   });
+  it('reports a failed wallpaper read when the home becomes visible, once per error', async () => {
+    appearanceStorage.writeHomeAppearance({ wallpaper: 'custom', wallpaperId: 'missing', transparency: 25, blur: 0 });
+    vi.mocked(appearanceStorage.readHomeWallpaper).mockRejectedValue(new Error('missing image'));
+    const view = render(<Harness visible={false}/>);
+    await waitFor(() => expect(appearanceStorage.readHomeWallpaper).toHaveBeenCalled());
+    expect(uiFlashTip).not.toHaveBeenCalled();
+    view.rerender(<Harness visible/>);
+    await waitFor(() => expect(uiFlashTip).toHaveBeenCalledWith(expect.stringContaining('missing image')));
+    view.rerender(<Harness visible={false}/>);
+    view.rerender(<Harness visible/>);
+    expect(uiFlashTip).toHaveBeenCalledTimes(1);
+  });
   it('makes footer navigation, opening, selection and organize controls interactive', async () => {
     const api = currentApiMock();
     render(<Harness/>);
@@ -532,4 +544,16 @@ describe('new tab bookmarks', () => {
     expect(saved.engines.find((engine: { name: string }) => engine.name === 'Custom').url).toBe('https://search.test/?q=%s');
     expect(saved.defaultId).toBe(saved.engines.find((engine: { name: string }) => engine.name === 'Custom').id);
   });
+});
+
+it('initializes a replacement bookmark editor before its first commit', async () => {
+  const { BrowserHomeEditor } = await import('../../src/renderer/src/components/BrowserHomeDialogs');
+  const seen: string[] = [];
+  function Capture({ label }: { label: string }) {
+    React.useLayoutEffect(() => { seen.push((document.querySelector('input.ui-input') as HTMLInputElement)?.value); }, [label]);
+    return <BrowserHomeEditor request={{ kind: 'rename', label }} onClose={() => {}} onSave={() => null} />;
+  }
+  const view = render(<Capture label="first" />);
+  view.rerender(<Capture label="second" />);
+  expect(seen.at(-1)).toBe('second');
 });

@@ -2,7 +2,7 @@
  * 记忆中心 hub 的跨组件路由（模块级小 store，needsReadStore 同模式）：
  * - 系统通知点击（ui:openPanel，决策 #9）→ App 订阅后 requestMemoryCenterTab(tab)
  *   打开面板并落到指定页签；面板未开时先开面板（App 侧），挂载后消费最新请求。
- * - nonce 递增：同页签重复请求也触发一次 effect（面板已开时精确跳页签）。
+ * - nonce 递增：面板按请求更新选择，同页签重复请求也可重新定位。
  */
 import { useSyncExternalStore } from 'react';
 

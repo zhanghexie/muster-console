@@ -5,7 +5,7 @@
  * 边滑与返回键是浏览器级历史导航，页面侧抢手势只会互相打架，正确做法是
  * MobileApp 接 History API（pushState/popstate），让原生返回手势弹页面栈。
  */
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { usePresence } from '../components/motion';
 
 /** 单页框架：presence 转场 + 非栈顶层禁交互 */
@@ -18,18 +18,10 @@ export function MobilePageFrame(props: {
   children: React.ReactNode;
 }): React.JSX.Element {
   const { active, top, onExited, children } = props;
-  const presence = usePresence(active);
-  const ref = useRef<HTMLDivElement>(null);
-  const onExitedRef = useRef(onExited);
-  onExitedRef.current = onExited;
-
-  useEffect(() => {
-    if (!presence.mounted) onExitedRef.current();
-  }, [presence.mounted]);
+  const presence = usePresence(active, undefined, onExited);
 
   return (
     <div
-      ref={ref}
       className={`mp-panel mpage${top ? ' is-top' : ''}`}
       data-mp-stage={presence.stage}
       aria-hidden={!top}

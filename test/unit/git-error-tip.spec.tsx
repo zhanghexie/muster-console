@@ -101,3 +101,40 @@ it('keeps the paged history, scroll position and commit diff through a warm acti
   expect(files).toHaveBeenCalledTimes(1);
   expect(diff).toHaveBeenCalledTimes(1);
 });
+
+it('切仓时范围恢复当前分支且不会用旧范围发出新仓请求', async () => {
+  const log = vi.fn(async (..._args: unknown[]) => ({ commits: [], branchHeads: [], hasMore: false }));
+  installApiMock().override('git.invokeScoped', (_scope, method, ...args) => method === 'log' ? log(...args) : { local: [] });
+  const panel = (path: string) => <GitWorkspaceProvider scope={{ workspaceId: 'workspace', rootsRevision: 0 }}>
+    <GitHistory active repoPath={path} currentBranch="main" />
+  </GitWorkspaceProvider>;
+  const view = render(panel('/first'));
+  await screen.findByText('暂无提交');
+  fireEvent.click(screen.getByTitle('当前（main）'));
+  fireEvent.click(screen.getByRole('button', { name: '所有分支' }));
+  await waitFor(() => expect(log).toHaveBeenCalledWith('/first', 0, 80, '--all'));
+  view.rerender(panel('/second'));
+  await waitFor(() => expect(log).toHaveBeenCalledWith('/second', 0, 80, 'HEAD'));
+  expect(log).not.toHaveBeenCalledWith('/second', 0, 80, '--all');
+});
+
+it('切换仓库后旧历史页迟到不会覆盖新仓内容', async () => {
+  let finishOld!: (page: GitLogPage) => void;
+  const oldCommit: GitGraphCommit = { sha: 'old', commit: { author: { name: 'A', date: '2026-01-01' }, message: 'Old repo commit' }, parents: [] };
+  const newCommit: GitGraphCommit = { sha: 'new', commit: { author: { name: 'A', date: '2026-01-01' }, message: 'New repo commit' }, parents: [] };
+  installApiMock().override('git.invokeScoped', (_scope, method, path) => {
+    if (method !== 'log') return { local: [] };
+    if (path === '/old') return new Promise<GitLogPage>(resolve => { finishOld = resolve; });
+    return { commits: [newCommit], branchHeads: [], hasMore: false };
+  });
+  const panel = (repoPath: string) => <GitWorkspaceProvider scope={{ workspaceId: 'workspace', rootsRevision: 0 }}>
+    <GitHistory active repoPath={repoPath} />
+  </GitWorkspaceProvider>;
+  const view = render(panel('/old'));
+  await waitFor(() => expect(finishOld).toBeTypeOf('function'));
+  view.rerender(panel('/new'));
+  await screen.findByText('New repo commit');
+  await act(async () => finishOld({ commits: [oldCommit], branchHeads: [], hasMore: false }));
+  expect(screen.queryByText('Old repo commit')).toBeNull();
+  expect(screen.getByText('New repo commit')).toBeTruthy();
+});

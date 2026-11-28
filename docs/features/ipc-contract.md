@@ -13,6 +13,10 @@
 - **寄信展示**：`mailPresentation:viewport` 和 `mailPresentation:depart` 限主工作台窗口主帧。上飞请求只释放同一寄件视图下由宿主签发的待寄 ID。寄件地址、正文和权限来自原寄信调用。收件界面收到 `messages:activity` 时，邮件已提交到邮箱。
 - **第二实例转发**：`app:second-instance` 是主进程锁持有者发给渲染层的 typed event，携带原始 `commandLine` 和 `workingDirectory`。主窗口尚未完成加载时由主进程排队，渲染层对绝对路径直接处理，对相对路径按工作目录解析后复用工作区打开入口。
 
+业务视图通过 `useIpcEvent` 订阅同一个 `IpcEventMap`。频道和启用状态决定订阅生命周期，监听函数读取当前已提交的视图状态，关闭或卸载会退订。该接口复用 `window.api.on`，同时适用于 Electron preload 和 Web 网关。
+
+渲染层 StoreProvider 使用类型化 IPC 订阅消费推送。启动快照分别读取会话、工作区、配置和运行时，收到启动恢复事件后重试，并丢弃上一轮迟到结果。工作区关闭桥接持有准备事务、界面锁和 IPC 回执，清理时回滚未完成事务。
+
 ## 2. 返回值合同规范（核心规范）
 
 - **新通道一律返回 `{ ok: boolean, error?: string }` 或等价的可判别联合（discriminated union）**；富数据通道在 `ok:true` 时携带载荷字段。

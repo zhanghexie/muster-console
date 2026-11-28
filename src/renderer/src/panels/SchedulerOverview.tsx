@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useSchedulerOverviewVisibility } from '../hooks/useSchedulerOverviewVisibility';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { WorkspaceInfo } from '../../../shared/types';
@@ -171,7 +172,6 @@ export function SchedulerOverview({
   const revealedWorkspaceId = useRef<string | null>(null);
   const pressedBlank = useRef<Element | null>(null);
   const [staggerEntry, setStaggerEntry] = useState(true);
-  const [visibleIds, setVisibleIds] = useState<ReadonlySet<string>>(() => new Set());
   const [resetTarget, setResetTarget] = useState<ChatResetTarget | null>(null);
   const [filterOpen, setFilterOpen] = useState(false);
   const [sizes, setSizes] = useState(storedPanelSizes);
@@ -184,11 +184,20 @@ export function SchedulerOverview({
     assign(workspaceId, statusId);
     if (hidden.has(statusId)) filterRef.current?.focus({ preventScroll: true });
   }, [assign, hidden]);
-  const lastSavedSizes = useRef(sizes);
+  const sizesRef = useRef(sizes);
+  const saveSizes = useCallback((next: Map<string, SchedulerOverviewSize>) => {
+    sizesRef.current = next;
+    setSizes(next);
+    try {
+      if (next.size) localStorage.setItem(PANEL_SIZES_KEY, JSON.stringify(Object.fromEntries(next)));
+      else localStorage.removeItem(PANEL_SIZES_KEY);
+    } catch { flashTip(t('面板尺寸保存失败')); }
+  }, [flashTip, t]);
   const resizePanel = useCallback((workspaceId: string, size: SchedulerOverviewSize) => {
-    setSizes(previous => new Map(previous).set(workspaceId, size));
-  }, []);
+    saveSizes(new Map(sizesRef.current).set(workspaceId, size));
+  }, [saveSizes]);
   const active = open && presence.stage === 'in';
+  const visibleIds = useSchedulerOverviewVisibility({ rootRef: scrollerRef, active, workspaces, shownIds, replies, markRead });
   const canArrange = shownIds.size > 0 && workspaces.some(workspace => sizes.has(workspace.id));
   useOverlayDismiss(open, onClose);
 
@@ -198,7 +207,7 @@ export function SchedulerOverview({
       arrangeFrom.current = Array.from(track.querySelectorAll<HTMLElement>(':scope > [data-scheduler-workspace]:not([hidden])'),
         slot => ({ slot, bounds: slot.getBoundingClientRect() }));
     }
-    setSizes(new Map());
+    saveSizes(new Map());
   };
 
   useLayoutEffect(() => {
@@ -207,17 +216,6 @@ export function SchedulerOverview({
     arrangeFrom.current = null;
     if (track && before) return animateArrangement(track, before);
   }, [shownIds, sizes]);
-
-  useEffect(() => {
-    if (lastSavedSizes.current === sizes) return;
-    lastSavedSizes.current = sizes;
-    try {
-      if (sizes.size) localStorage.setItem(PANEL_SIZES_KEY, JSON.stringify(Object.fromEntries(sizes)));
-      else localStorage.removeItem(PANEL_SIZES_KEY);
-    } catch {
-      flashTip(t('面板尺寸保存失败'));
-    }
-  }, [flashTip, sizes, t]);
 
   useLayoutEffect(() => {
     if (active) closeRef.current?.focus({ preventScroll: true });
@@ -257,32 +255,6 @@ export function SchedulerOverview({
       slot.style.setProperty('--scheduler-flight-x', `${-distance}px`);
     }
   }, [getWorkspaceAnchor, presence.stage]);
-
-  useEffect(() => {
-    const root = scrollerRef.current;
-    if (!active || !root || typeof IntersectionObserver === 'undefined') return;
-    const observer = new IntersectionObserver(entries => {
-      setVisibleIds(previous => {
-        const next = new Set(previous);
-        for (const entry of entries) {
-          const id = (entry.target as HTMLElement).dataset.schedulerWorkspace;
-          if (id && entry.intersectionRatio >= 0.5) next.add(id);
-          else if (id) next.delete(id);
-        }
-        return next;
-      });
-    }, { root, threshold: 0.5 });
-    root.querySelectorAll('[data-scheduler-workspace]').forEach(element => observer.observe(element));
-    return () => observer.disconnect();
-  }, [active, workspaces]);
-
-  useEffect(() => {
-    if (!active) return;
-    for (const workspace of workspaces) {
-      const reply = replies[workspace.id];
-      if (shownIds.has(workspace.id) && visibleIds.has(workspace.id) && reply && !reply.busy) markRead(workspace.id, reply.messageId);
-    }
-  }, [active, markRead, replies, shownIds, visibleIds, workspaces]);
 
   return createPortal(
     <div className="scheduler-overview" data-overlay-root="" {...presence.spread}

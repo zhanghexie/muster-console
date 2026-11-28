@@ -312,6 +312,22 @@ describe('长转录窗口裁剪（R-23 一期）', () => {
     expect(rendered.container.querySelector('[data-mid="m10"]')).toBeTruthy();
   });
 
+  it('ignores a late history reveal after the transcript switches sessions', async () => {
+    const all = manyMessages(40);
+    const tail = all.slice(20);
+    let resolve!: (found: boolean) => void;
+    const ensure = vi.fn(() => new Promise<boolean>(done => { resolve = done; }));
+    const base = { busy: false, model };
+    const view = render(<ChatTranscript {...base} sessionId="old-session" messages={tail} onEnsureMessageLoaded={ensure}/>);
+    const list = view.container.querySelector('.chat-list')!;
+    act(() => { list.dispatchEvent(new CustomEvent('chat-clip:reveal', { detail: 'm10' })); });
+    expect(ensure).toHaveBeenCalledOnce();
+    view.rerender(<ChatTranscript {...base} sessionId="new-session" messages={tail} onEnsureMessageLoaded={ensure}/>);
+    await act(async () => resolve(false));
+    expect(ensure).toHaveBeenCalledOnce();
+    expect(view.container.querySelector('.chat-list')?.getAttribute('data-session-id')).toBe('new-session');
+  });
+
   it('search hit outside loaded history loads and reveals its message', async () => {
     const all = manyMessages(600);
     const findActive = { messageId: 'm10', indexInMessage: 0 };

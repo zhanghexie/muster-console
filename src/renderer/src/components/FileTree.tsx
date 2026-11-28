@@ -1,8 +1,10 @@
+import { useWorkspaceTreeDirectories } from '../hooks/useWorkspaceTreeDirectories';
+import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip } from './ErrorTip';
 import { BrandLoading } from './BrandLoader';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { FsChangedPayload, FsDirEntry } from '../../../shared/types';
+import type { FsDirEntry } from '../../../shared/types';
 import { sourceRootsFor } from '../../../shared/workspaceRoots';
 import type { TreeNavRow } from '../../../shared/listTreeKeyboardNav';
 import { setPathDragData } from '../../../shared/fileDropPaths';
@@ -15,38 +17,10 @@ import { ContextMenu, type ContextMenuItem, type ContextMenuPoint } from './Cont
 import { AppConfirmDialog } from './AppConfirmDialog';
 import { IconExternalLink, IconFolder, IconFolderOpen, IconRefresh } from './icons';
 
-function sortEntries(entries: FsDirEntry[]): FsDirEntry[] {
-  return [...entries].sort((a, b) => {
-    if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
-    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-  });
-}
-
 function parentRel(rel: string): string {
   const parts = rel.replace(/\\/g, '/').split('/').filter(Boolean);
   if (parts.length <= 1) return '';
   return parts.slice(0, -1).join('/');
-}
-
-/** 变更路径影响到的、需要重载的目录（含自身若是目录条目的父链） */
-function dirsToReload(relativePaths: string[], expanded: Set<string>): string[] {
-  const out = new Set<string>();
-  for (const raw of relativePaths) {
-    const rel = raw.replace(/\\/g, '/');
-    if (!rel) {
-      out.add('');
-      continue;
-    }
-    let cur = parentRel(rel);
-    for (;;) {
-      if (expanded.has(cur)) out.add(cur);
-      if (!cur) break;
-      cur = parentRel(cur);
-    }
-    // 目录自身若已展开也重载（其下可能变更）
-    if (expanded.has(rel)) out.add(rel);
-  }
-  return [...out];
 }
 
 function buildVisibleRows(
@@ -116,7 +90,6 @@ export function FileTree({
   rootLabel,
   showRootPath,
   showHeader = true,
-  refreshNonce = 0,
   onLoadingChange,
   onRegisterNav,
   onBoundary,
@@ -135,11 +108,9 @@ export function FileTree({
   rootLabel?: string;
   /** 为假时不画根标题/路径/本树刷新（右侧文件列表改由标题栏统一刷新） */
   showHeader?: boolean;
-  /** 父级递增时刷新这一棵树，不在挂载时触发 */
-  refreshNonce?: number;
   onLoadingChange?: (rootId: string, loading: boolean) => void;
   /** 多根合成一条列表时登记：邻树用 focusEdge 把键盘焦点接过来，clear 去掉本树高亮 */
-  onRegisterNav?: (rootId: string, api: { focusEdge: (edge: 'start' | 'end') => void; clear: () => void } | null) => void;
+  onRegisterNav?: (rootId: string, api: { focusEdge: (edge: 'start' | 'end') => void; clear: () => void; refresh: () => void } | null) => void;
   /** 已在第一行再按上、或最后一行再按下时调用；返回 true 表示邻树已接过焦点 */
   onBoundary?: (direction: 'up' | 'down') => boolean;
   /** 本树得到键盘高亮时，请父级清掉其他源根的高亮 */
@@ -167,162 +138,53 @@ export function FileTree({
   );
   const revision = workspaces.find((w) => w.id === workspaceId)?.rootsRevision ?? 0;
 
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set(['']));
-  const [childrenMap, setChildrenMap] = useState<Map<string, FsDirEntry[]>>(() => new Map());
-  const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set());
-  const [dirErrors, setDirErrors] = useState<Map<string, string>>(() => new Map());
-  const [rootError, setRootError] = useState<string | null>(null);
-  const [watchError, setWatchError] = useState<string | null>(null);
-  const watchRequestRef = useRef(0);
-  const [ctx, setCtx] = useState<CtxTarget | null>(null);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [focusedPath, setFocusedPath] = useState<string | null>(null);
-  /** 定位请求的落点：祖先链懒加载完成、目标行出现后滚动到可见并清除 */
-  const [pendingReveal, setPendingReveal] = useState<string | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
+  const { scope, scopeRef, expanded, setExpanded, childrenMap, setChildrenMap, loadingDirs, dirErrors, rootError, watchError, loadDir, refresh } = useWorkspaceTreeDirectories({
+    workspaceId, rootId, revision, active, onLoadingChange,
+    defaultRootId: workspaces.find((w) => w.id === workspaceId)?.defaultRootId
+  });
+  const [ctx, setCtx] = useScopedState<CtxTarget | null>([scope], null);
+  const [focusedPath, setFocusedPath] = useScopedState<string | null>([scope], null);
+  const [pendingReveal, setPendingReveal] = useScopedState<string | null>([scope], null);
+  const [pendingDelete, setPendingDelete] = useScopedState<PendingDelete | null>([scope], null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const scopeIdentity = JSON.stringify([workspaceId, rootId, revision, refreshKey]);
-  const scopeEpochRef = useRef({ identity: scopeIdentity, version: 0 });
-  if (scopeEpochRef.current.identity !== scopeIdentity) {
-    scopeEpochRef.current = { identity: scopeIdentity, version: scopeEpochRef.current.version + 1 };
-  }
-  const scope = JSON.stringify([scopeIdentity, scopeEpochRef.current.version]);
-  const scopeRef = useRef(scope);
-  scopeRef.current = scope;
-  const requestsRef = useRef(new Map<string, string>());
-
-  const loadDir = useCallback(
-    async (dirRel: string): Promise<void> => {
-      if (requestsRef.current.get(dirRel) === scope) return;
-      requestsRef.current.set(dirRel, scope);
-      const current = (): boolean => scopeRef.current === scope && requestsRef.current.get(dirRel) === scope;
-      setLoadingDirs((prev) => new Set(prev).add(dirRel));
-      setDirErrors((prev) => {
-        const next = new Map(prev);
-        next.delete(dirRel);
+  // Derive local selection from changed external inputs before rendering rows.
+  // Claiming focus in sibling trees happens at the tree node's commit below.
+  const [sync, setSync] = useState<{
+    initialized: boolean; selectedPath: string | null | undefined; reveal: typeof reveal;
+    rootId: string | undefined; onClaimFocus: typeof onClaimFocus; claim: number;
+  }>({ initialized: false, selectedPath: undefined, reveal: undefined, rootId: undefined, onClaimFocus: undefined, claim: 0 });
+  const selectionChanged = !sync.initialized || sync.selectedPath !== selectedPath ||
+    sync.rootId !== rootId || sync.onClaimFocus !== onClaimFocus;
+  const revealChanged = !sync.initialized || sync.reveal !== reveal ||
+    sync.rootId !== rootId || sync.onClaimFocus !== onClaimFocus;
+  if (selectionChanged || revealChanged) {
+    let claim = sync.claim;
+    if (selectionChanged && selectedPath !== undefined) {
+      setFocusedPath(selectedPath);
+      if (selectedPath !== null && rootId) claim++;
+    }
+    if (revealChanged && reveal?.path) {
+      const rel = reveal.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      const segments = rel.split('/').filter(Boolean);
+      // 文件只展开祖先，避免把文件当作目录读取。
+      const dirSegments = reveal.isDir ? segments : segments.slice(0, -1);
+      if (rootId) claim++;
+      setFocusedPath(rel);
+      setPendingReveal(rel);
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        next.add('');
+        let cur = '';
+        for (const part of dirSegments) {
+          cur = cur ? cur + '/' + part : part;
+          next.add(cur);
+        }
         return next;
       });
-      try {
-        const res = rootId === undefined
-          ? await window.api.fs.listTreeDir(workspaceId, dirRel || undefined)
-          : await window.api.fs.listTreeDirRef({ workspaceId, rootId, relativePath: dirRel });
-        if (!current()) return;
-        if (dirRel === '') setWatchError(res.watchError ?? null);
-        if (res.error) {
-          setDirErrors((prev) => new Map(prev).set(dirRel, res.error!));
-          if (dirRel === '') setRootError(res.error);
-          return;
-        }
-        if (dirRel === '') setRootError(null);
-        setChildrenMap((prev) => {
-          const next = new Map(prev);
-          next.set(dirRel, sortEntries(res.entries));
-          return next;
-        });
-      } catch (err) {
-        if (!current()) return;
-        const msg = err instanceof Error ? err.message : String(err);
-        setDirErrors((prev) => new Map(prev).set(dirRel, msg));
-        if (dirRel === '') setRootError(msg);
-      } finally {
-        if (!current()) return;
-        requestsRef.current.delete(dirRel);
-        setLoadingDirs((prev) => {
-          const next = new Set(prev);
-          next.delete(dirRel);
-          return next;
-        });
-      }
-    },
-    [workspaceId, rootId, scope]
-  );
-
-  // 工作区变更或手动刷新：重置并加载根
-  useEffect(() => {
-    scopeRef.current = scope;
-    setExpanded(new Set(['']));
-    setChildrenMap(new Map());
-    setDirErrors(new Map());
-    setRootError(null);
-    setLoadingDirs(new Set());
-    setFocusedPath(null);
-    setPendingReveal(null);
-    setCtx(null);
-    setPendingDelete(null);
-    requestsRef.current.clear();
-    void loadDir('');
-  }, [scope, loadDir]);
-
-  useEffect(() => () => { scopeRef.current = ''; }, []);
-
-  useEffect(() => {
-    watchRequestRef.current += 1;
-    setWatchError(null);
-    return () => { watchRequestRef.current += 1; };
-  }, [workspaceId, rootId, revision]);
-
-  // 展开目录时懒加载
-  useEffect(() => {
-    for (const dir of expanded) {
-      if (childrenMap.has(dir) || loadingDirs.has(dir) || dirErrors.has(dir)) continue;
-      void loadDir(dir);
     }
-  }, [expanded, childrenMap, loadingDirs, dirErrors, loadDir]);
-
-  // 外部打开文件后同步树高亮
-  useEffect(() => {
-    if (selectedPath === undefined) return;
-    if (selectedPath != null && rootId) onClaimFocus?.(rootId);
-    setFocusedPath(selectedPath);
-  }, [selectedPath, onClaimFocus, rootId]);
-
-  // 隐藏期间不订阅事件；重新显示时补读展开目录，也带回根级监听状态。
-  const wasActiveRef = useRef(false);
-  useEffect(() => {
-    if (active && !wasActiveRef.current) for (const dir of expanded) void loadDir(dir);
-    wasActiveRef.current = active;
-  }, [active, expanded, loadDir]);
-
-  // 外部定位：展开祖先链并聚焦（子级由懒加载 effect 补齐）；文件只展开祖先、不把自身当目录
-  useEffect(() => {
-    if (!reveal?.path) return;
-    const rel = reveal.path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-    const segments = rel.split('/').filter(Boolean);
-    // 目录定位到自身为止；文件定位到父目录为止（自身进 expanded 会触发对文件的 listDir）
-    const dirSegments = reveal.isDir ? segments : segments.slice(0, -1);
-    if (rootId) onClaimFocus?.(rootId);
-    setFocusedPath(rel);
-    setPendingReveal(rel);
-    setExpanded((prev) => {
-      const next = new Set(prev);
-      next.add('');
-      let cur = '';
-      for (const part of dirSegments) {
-        cur = cur ? `${cur}/${part}` : part;
-        next.add(cur);
-      }
-      return next;
-    });
-  }, [reveal, onClaimFocus, rootId]);
-
-  // 磁盘变更 → 增量刷新已展开目录（按面板可见性挂卸：Git 页可见时隐藏的文件树不消费事件流）
-  useEffect(() => {
-    if (!active) return;
-    return window.api.on('fs:changed', (payload: FsChangedPayload) => {
-      if (!payload || payload.workspaceId !== workspaceId) return;
-      if (payload.rootsRevision !== undefined && payload.rootsRevision !== revision) return;
-      const eventRoot = payload.rootId ?? workspaces.find((w) => w.id === workspaceId)?.defaultRootId;
-      if (rootId !== undefined && eventRoot !== undefined && eventRoot !== rootId) return;
-      if (payload.error) { setWatchError(payload.error); return; }
-      setWatchError(null);
-      const dirs = dirsToReload(payload.relativePaths ?? [], expanded);
-      for (const dir of dirs) {
-        void loadDir(dir);
-      }
-    });
-  }, [active, workspaceId, rootId, revision, workspaces, expanded, loadDir]);
+    setSync({ initialized: true, selectedPath, reveal, rootId, onClaimFocus, claim });
+  }
 
   const toggleDir = useCallback((rel: string) => {
     setExpanded((prev) => {
@@ -333,30 +195,6 @@ export function FileTree({
     });
   }, []);
 
-  const refresh = useCallback(() => {
-    setRefreshKey((k) => k + 1);
-    if (rootId === undefined) return;
-    const request = ++watchRequestRef.current;
-    void window.api.fs.refreshWatch(workspaceId, rootId).then(res => {
-      if (watchRequestRef.current === request) setWatchError(res?.ok ? null : res?.error ?? null);
-    }).catch(err => {
-      if (watchRequestRef.current === request) setWatchError(err instanceof Error ? err.message : String(err));
-    });
-  }, [workspaceId, rootId]);
-
-  const seenRefreshNonce = useRef(refreshNonce);
-  useEffect(() => {
-    if (seenRefreshNonce.current === refreshNonce) return;
-    seenRefreshNonce.current = refreshNonce;
-    refresh();
-  }, [refreshNonce, refresh]);
-
-  useEffect(() => {
-    onLoadingChange?.(rootId ?? '', loadingDirs.size > 0);
-  }, [loadingDirs.size, onLoadingChange, rootId]);
-
-  useEffect(() => () => { onLoadingChange?.(rootId ?? '', false); }, [onLoadingChange, rootId]);
-
   // Callback dependency arrays below read these values during render, so they
   // must be initialized before drag/context callbacks are constructed.
   const visibleRows = useMemo(
@@ -365,19 +203,25 @@ export function FileTree({
   );
   const visibleRowsRef = useRef(visibleRows);
   visibleRowsRef.current = visibleRows;
-  useEffect(() => {
-    if (!rootId || !onRegisterNav) return;
-    onRegisterNav(rootId, {
+  const claimedRef = useRef(0);
+  const bindTree = useCallback((node: HTMLDivElement | null) => {
+    if (!rootId) return;
+    if (!node) { onRegisterNav?.(rootId, null); return; }
+    onRegisterNav?.(rootId, {
       focusEdge(edge) {
         const rows = visibleRowsRef.current;
         if (!rows.length) return;
         setFocusedPath(edge === 'start' ? rows[0].id : rows[rows.length - 1].id);
-        scrollRef.current?.focus({ preventScroll: true });
+        node.focus({ preventScroll: true });
       },
-      clear() { setFocusedPath(null); }
+      clear() { setFocusedPath(null); },
+      refresh
     });
-    return () => onRegisterNav(rootId, null);
-  }, [rootId, onRegisterNav]);
+    if (claimedRef.current !== sync.claim) {
+      claimedRef.current = sync.claim;
+      onClaimFocus?.(rootId);
+    }
+  }, [rootId, onRegisterNav, onClaimFocus, setFocusedPath, refresh, sync.claim]);
   const rowById = useMemo(() => {
     const map = new Map<string, TreeNavRow>();
     for (const row of visibleRows) map.set(row.id, row);
@@ -535,16 +379,6 @@ export function FileTree({
     }
   }, [pendingDelete, deleting, workspaceId, rootId, scope, loadDir, onDeleted, t]);
 
-  // 定位滚动：目标行进入可见行集合后滚动到视口中部（行未出现＝祖先还在懒加载，等下轮）
-  useEffect(() => {
-    if (!pendingReveal || !rowById.has(pendingReveal)) return;
-    const el = scrollRef.current?.querySelector<HTMLElement>(
-      `[data-file-tree-row="${pendingReveal.replace(/"/g, '\\"')}"]`
-    );
-    if (el) el.scrollIntoView({ block: 'center' });
-    setPendingReveal(null);
-  }, [pendingReveal, rowById]);
-
   const focusRow = useCallback((id: string) => {
     if (rootId) onClaimFocus?.(rootId);
     setFocusedPath(id);
@@ -652,6 +486,10 @@ export function FileTree({
               }}
               onContextMenu={(e) => openCtx(e, entry)}
               {...getItemProps(entry.relativePath)}
+              ref={pendingReveal === entry.relativePath ? (el) => {
+                getItemProps(entry.relativePath).ref?.(el);
+                if (el) { el.scrollIntoView({ block: 'center' }); setPendingReveal(null); }
+              } : getItemProps(entry.relativePath).ref}
             >
               <span className="file-tree-folder" aria-hidden>
                 {open ? <IconFolderOpen size={13} /> : <IconFolder size={13} />}
@@ -689,6 +527,10 @@ export function FileTree({
           onDoubleClick={() => { if (onKeepFile) openEntry(entry.relativePath, true); }}
           onContextMenu={(e) => openCtx(e, entry)}
           {...getItemProps(entry.relativePath)}
+          ref={pendingReveal === entry.relativePath ? (el) => {
+            getItemProps(entry.relativePath).ref?.(el);
+            if (el) { el.scrollIntoView({ block: 'center' }); setPendingReveal(null); }
+          } : getItemProps(entry.relativePath).ref}
         >
           <span className="file-tree-twist-spacer" aria-hidden />
           <span className="file-tree-name">{entry.name}</span>
@@ -738,7 +580,7 @@ export function FileTree({
       {watchError ? <ErrorTip message={t('文件监听失败：{{message}}', { message: watchError })} /> : null}
       <div
         className="file-tree-scroll"
-        ref={scrollRef}
+        ref={bindTree}
         role="tree"
         aria-label={label}
         aria-multiselectable="true"

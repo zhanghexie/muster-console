@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import React, { useCallback, useMemo, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '../../../shared/types';
@@ -28,17 +28,15 @@ export function useSchedulerReplySnapshots(workspaceIds: readonly string[]): Rec
   const surfaces = useMemo(() => ids.map(id => getOrchestratorSurface(id)), [idsKey]);
   const subscribe = useCallback((listener: () => void) => {
     const unsubs = surfaces.map(surface => surface.subscribe(listener));
+    ids.forEach(id => ensureOrchestratorHistory(id));
     return () => unsubs.forEach(unsubscribe => unsubscribe());
-  }, [surfaces]);
+  }, [surfaces, ids]);
   const getSnapshot = useCallback(() => surfaces.map((surface, index) => {
     const snap = surface.getSnapshot();
     const preview = schedulerReplyPreview(snap.messages as readonly ChatMessage[]);
     return `${ids[index] ?? ''}:${snap.busy ? '1' : '0'}:${preview?.messageId ?? ''}:${preview?.text ?? ''}`;
   }).join('\u0002'), [ids, surfaces]);
   const revision = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  useEffect(() => {
-    ids.forEach(id => ensureOrchestratorHistory(id));
-  }, [idsKey]);
   return useMemo(() => {
     void revision;
     const out: Record<string, SchedulerReplySnapshot> = {};

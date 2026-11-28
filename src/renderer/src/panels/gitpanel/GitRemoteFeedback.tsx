@@ -1,5 +1,7 @@
+import { useClock } from '../../hooks/useClock';
+import { useScopedState } from '../../hooks/useScopedState';
 import { ErrorTip } from '../../components/ErrorTip';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { GitRepoStatus } from '../../../../shared/types';
 import { AppConfirmDialog } from '../../components/AppConfirmDialog';
@@ -12,18 +14,11 @@ export function GitRemoteFeedback({ remote, repoPath, status, active, busy = fal
   remote: GitRemoteApi; repoPath: string; status: GitRepoStatus | null; active: boolean; busy?: boolean;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [now, setNow] = useState(Date.now);
-  const [detailKey, setDetailKey] = useState<string | null>(null);
+  const [detailKey, setDetailKey] = useScopedState<string | null>([active, remote.key], null);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const details = active && detailKey === remote.key;
   const { snapshot } = remote;
-  useEffect(() => {
-    setNow(Date.now());
-    if (!active) return;
-    const timer = window.setInterval(() => setNow(Date.now()), details && snapshot.running ? 1_000 : 30_000);
-    return () => window.clearInterval(timer);
-  }, [active, details, snapshot.running]);
-  useEffect(() => setDetailKey(null), [active, remote.key]);
+  const now = useClock(active ? (details && snapshot.running ? 1_000 : 30_000) : null);
   const closeDetails = () => {
     setDetailKey(null);
     if (active) detailsButton.current?.focus({ preventScroll: true });

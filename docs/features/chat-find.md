@@ -18,7 +18,7 @@
 | `src/shared/chatSearch.ts` | 可检索正文 / 命中 / 分组纯函数 |
 | `src/main/chatHistorySearch.ts`、`src/main/ipc/chatSearch.ts` | 120 条范围扫描、snippet 结果、按调用者取消与域退出回收 |
 | `src/renderer/src/chatSurface/ChatFindBar.tsx` | 居中浮条 + 全部会话结果列表 |
-| `src/renderer/src/chatSurface/useChatFind.ts` | 开合/查询/范围/跨会话跳转 |
+| `src/renderer/src/chatSurface/useChatFind.ts`、`useChatHistorySearch.ts` | 开合/查询/范围/跨会话跳转；历史搜索的防抖、主进程取消与迟到结果隔离 |
 | `src/renderer/src/chatSurface/chatFindRegistry.ts` | 多表面归属、调度面板打开缝 |
 | `src/renderer/src/chatSurface/chatFindHighlight.ts` | 渲染后包 `<mark>` |
 | `src/renderer/src/components/SearchBar.tsx` | 统一搜索条（inline / float） |

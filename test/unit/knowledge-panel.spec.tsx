@@ -413,6 +413,9 @@ test('entry rendering retains the thirty-record bound',async()=>{
   expect(screen.getAllByRole('article').length).toBe(30);
   await user.click(screen.getByRole('button',{name:'再显示 30 条（共 31 条）'}));
   expect(screen.getAllByRole('article').length).toBe(31);
+  await user.click(screen.getByRole('button',{name:'任务历史'}));
+  await user.click(screen.getByRole('button',{name:'长期知识'}));
+  expect(screen.getAllByRole('article').length).toBe(30);
 });
 test('revision preserves structured lesson and edits conditions',async()=>{
   const {api,mock}=setup();const user=userEvent.setup();render(<KnowledgePanel api={api} workspaceKey="ws-a"/>);

@@ -1,12 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useRecordingSnapshot, type RecordingStatus } from './useRecordingSnapshot';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MOTION, usePresence } from '../components/motion';
-
-type RecordingStatus = {
-  sessionId: string;
-  enabled?: boolean;
-  error?: 'read' | 'write';
-};
 
 export type ModelRequestRecording = Pick<RecordingStatus, 'enabled' | 'error'> & {
   pending: boolean;
@@ -20,23 +15,9 @@ export function useModelRequestViewer(sessionId: string | undefined) {
   const revision = useRef(0);
   const mutation = useRef<{ sessionId: string }>();
 
-  useEffect(() => {
-    setOpenId(undefined);
-    setStatus(undefined);
-    if (!sessionId) return;
-    const query = ++revision.current;
-    const off = window.api.on('modelRequests:recordingChanged', event => {
-      if (event.sessionId !== sessionId) return;
-      revision.current++;
-      setStatus(event);
-    });
-    void window.api.agentSession.modelRequestRecording(sessionId).then(enabled => {
-      if (query === revision.current) setStatus({ sessionId, enabled });
-    }, () => {
-      if (query === revision.current) setStatus({ sessionId, error: 'read' });
-    });
-    return () => { revision.current++; off(); };
-  }, [sessionId]);
+  const [previousSession, setPreviousSession] = useState(sessionId);
+  if (previousSession !== sessionId) { setPreviousSession(sessionId); setOpenId(undefined); setStatus(undefined); }
+  useRecordingSnapshot(sessionId, revision, setStatus);
 
   const change = useCallback(async (enabled: boolean) => {
     if (!sessionId || mutation.current?.sessionId === sessionId) return;

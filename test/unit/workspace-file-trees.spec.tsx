@@ -6,7 +6,7 @@ import { createApiMock, type ApiMock } from './helpers/api-mock';
 import type { WorkspaceFileRef, WorkspaceInfo } from '../../src/shared/types';
 
 const state = vi.hoisted(() => ({
-  activeWorkspaceId: 'ws',
+  activeWorkspaceId: 'ws', treePreference: undefined as boolean | undefined, prefsReady: true,
   workspaces: [] as WorkspaceInfo[],
   flashTip: vi.fn(), pushRight: vi.fn(), flush: vi.fn(async () => {}), patch: vi.fn(async () => {})
 }));
@@ -14,7 +14,7 @@ vi.mock('../../src/renderer/src/store', () => ({
   useWorkspaceStore: () => ({ activeWorkspaceId: state.activeWorkspaceId, workspaces: state.workspaces }),
   useUiStore: () => ({ flashTip: state.flashTip, openCommandPalette: vi.fn() })
 }));
-vi.mock('../../src/renderer/src/hooks/useWorkspaceFile', () => ({ useWorkspaceFile: () => ({ cfg: {}, ready: true, patch: state.patch }) }));
+vi.mock('../../src/renderer/src/hooks/useWorkspaceFile', () => ({ useWorkspaceFile: () => ({ cfg: { filesTreeOpen: state.treePreference }, ready: state.prefsReady, patch: state.patch }) }));
 vi.mock('../../src/renderer/src/panelHistory', () => ({ useHistoryWsId: () => 'ws', usePanelHistory: () => ({ pushRight: state.pushRight }) }));
 vi.mock('../../src/renderer/src/keybindings/KeybindingHost', () => ({ useKeybinding: () => {}, useChordLabel: () => '', useOverlayDismiss: () => {} }));
 vi.mock('../../src/renderer/src/components/FileEditor', () => ({
@@ -32,7 +32,7 @@ let api: ApiMock;
 const ref = (rootId: string, relativePath = 'src/index.ts'): WorkspaceFileRef => ({ workspaceId: 'ws', rootId, relativePath });
 const props = { active: true, sideTab: 'files' as const, onSideTab: vi.fn() };
 beforeEach(() => {
-  state.activeWorkspaceId = 'ws';
+  state.activeWorkspaceId = 'ws'; state.treePreference = undefined; state.prefsReady = true;
   state.workspaces = [{ id: 'ws', name: 'Workspace', path: 'E:/A', openedAt: 0, defaultRootId: 'a', controlRoot: 'E:/A', rootsRevision: 0,
     roots: [{ id: 'a', path: 'E:/A', label: '工程 A' }, { id: 'b', path: 'D:/B', label: '工程 B' }] }];
   state.flashTip.mockClear(); state.pushRight.mockClear(); state.flush.mockReset(); state.flush.mockResolvedValue(undefined);
@@ -79,6 +79,25 @@ describe('多根文件树与导航身份', () => {
     await act(async () => { await handle.current!.openExternal('D:/outside.txt'); });
     expect(screen.getByTestId('editor').getAttribute('data-root')).toBe('b');
   });
+  it('树偏好未就绪时保留当前状态，就绪后应用保存值', () => {
+    const view = render(<FilesPanel {...props} />);
+    expect(screen.getByRole('button', { name: '关闭文件列表' })).toBeTruthy();
+    state.prefsReady = false; state.treePreference = false;
+    view.rerender(<FilesPanel {...props} />);
+    expect(screen.getByRole('button', { name: '关闭文件列表' })).toBeTruthy();
+    state.prefsReady = true;
+    view.rerender(<FilesPanel {...props} />);
+    expect(screen.getByRole('button', { name: '打开文件列表' })).toBeTruthy();
+  });
+  it('隐藏文件面板时刷新当前编辑器草稿', async () => {
+    const handle = createRef<FilesPanelHandle>();
+    const view = render(<FilesPanel {...props} ref={handle} />);
+    await act(async () => { await handle.current!.openPath(ref('a')); });
+    await screen.findByTestId('editor');
+    state.flush.mockClear();
+    view.rerender(<FilesPanel {...props} active={false} ref={handle} />);
+    await waitFor(() => expect(state.flush).toHaveBeenCalled());
+  });
   it('隐藏期间不刷新，重新显示后补读目录和监听错误；手动刷新可恢复', async () => {
     const view = render(<FilesPanel {...props} active={false} />);
     await screen.findAllByText('src');
@@ -94,6 +113,17 @@ describe('多根文件树与导航身份', () => {
     fireEvent.click(within(rootB as HTMLElement).getByRole('button', { name: '刷新' }));
     await waitFor(() => expect(within(view.container).queryByText('文件监听失败：watch offline')).toBeNull());
     expect(api.mockOf('fs.refreshWatch')).toHaveBeenCalledWith('ws', 'b');
+  });
+  it('切换工作区立即清空独立文件详情，返回时不恢复旧文件', async () => {
+    const handle = createRef<FilesPanelHandle>();
+    const view = render(<FilesPanel {...props} ref={handle} />);
+    await act(async () => { expect(await handle.current!.openPath(ref('a'))).toBe(true); });
+    expect(handle.current!.getOpenFile()?.fileRef).toEqual(ref('a'));
+    state.workspaces = [...state.workspaces, { ...state.workspaces[0], id: 'other' }];
+    state.activeWorkspaceId = 'other'; view.rerender(<FilesPanel {...props} ref={handle} />);
+    expect(handle.current!.getOpenFile()).toBeNull();
+    state.activeWorkspaceId = 'ws'; view.rerender(<FilesPanel {...props} ref={handle} />);
+    expect(handle.current!.getOpenFile()).toBeNull();
   });
   it('切区再返回仍丢弃第一轮打开和目录请求', async () => {
     const finishes: Array<(result: any) => void> = [];

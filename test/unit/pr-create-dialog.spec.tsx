@@ -56,6 +56,16 @@ describe('Create GitHub PR', () => {
     expect(onCreated).not.toHaveBeenCalled();
   });
 
+  it('clears the previous draft when reopened', async () => {
+    const dialog = (open: boolean) => <GitWorkspaceProvider scope={scope}><PrCreateDialog open={open} repoPath="/repo" branch="topic"
+      repository={repository} onCreated={vi.fn()} onClose={vi.fn()} /></GitWorkspaceProvider>;
+    const view = render(dialog(true));
+    await userEvent.setup().type(screen.getByLabelText('PR 标题'), 'old draft');
+    view.rerender(dialog(false));
+    view.rerender(dialog(true));
+    expect((screen.getByLabelText('PR 标题') as HTMLInputElement).value).toBe('');
+  });
+
   it('cancels without sending a create request', async () => {
     const { onClose } = renderDialog();
     await userEvent.setup().click(screen.getByRole('button', { name: '取消' }));

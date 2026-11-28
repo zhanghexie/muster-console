@@ -104,6 +104,8 @@ describe('调度并排对话', () => {
     const [alpha] = columns();
     fireEvent.click(within(alpha).getByRole('button', { name: '更改面板状态（未标记）' }));
     fireEvent.click(within(alpha).getByRole('button', { name: '评审中' }));
+    const persisted = JSON.parse(localStorage.getItem('muster.schedulerOverviewStatuses.v1')!);
+    expect(persisted.kinds.find((kind: { name?: string }) => kind.name === '评审中')?.id).toBe(persisted.assignments[ALPHA.id]);
     const oldDialog = dialog();
     fireEvent.click(within(oldDialog).getByRole('button', { name: '收起并排对话' }));
     await waitFor(() => expect(oldDialog.isConnected).toBe(false));

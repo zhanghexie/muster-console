@@ -1,3 +1,4 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 /**
  * Harness 透明标注组件（pi-trajectory-plan extension §6 + §7 落地；视觉基准 =
  * docs/plans/pi-trajectory-demo/trace-demo.html——真实 DOM + 真实样式表验证过的增量样式）。
@@ -16,20 +17,12 @@ import { AnimatedDetails } from '../components/AnimatedDetails';
 import { toolCatalogFingerprint } from '../../../shared/guiWorker';
 import type {
   GuiHarnessSummary,
-  GuiInjectionSnapshot,
   GuiInjectionSegment
 } from '../../../shared/guiWorker';
 
 export function useHarnessInputText(messageId: string, ref?: string, load?: HarnessViewState['engineInput']): string | null | undefined {
-  const [result, setResult] = React.useState<{ messageId: string; ref: string; text: string | null }>();
-  React.useEffect(() => {
-    if (!ref || !load) return;
-    let current = true;
-    const complete = (text: string | null) => { if (current) setResult({ messageId, ref, text }); };
-    void load(messageId, ref).then(complete, () => complete(null));
-    return () => { current = false; };
-  }, [messageId, ref, load]);
-  return load && result?.messageId === messageId && result.ref === ref ? result.text : undefined;
+  const query = useAsyncQuery(ref && load ? [messageId, ref, load] : null, async () => ({ messageId, ref, text: await load!(messageId, ref!).catch(() => null) }));
+  return load && query.data?.messageId === messageId && query.data.ref === ref ? query.data.text : undefined;
 }
 
 /** token 数缩写（demo 同款：≥1000 → 46.2k） */
@@ -241,35 +234,18 @@ export function HarnessInjectCard(props: {
   const { t } = useTranslation();
   const { snapshot: view, change } = props;
   const [open, setOpen] = React.useState(false);
-  const [detail, setDetail] = React.useState<{ key: string; loader: typeof props.loadDetails; snapshot: GuiInjectionSnapshot }>();
-  const [error, setError] = React.useState('');
-  const [loading, setLoading] = React.useState(false);
-  const request = React.useRef(0);
+  const [attempt, setAttempt] = React.useState(0);
   const detailKey = isSummary(view) ? view.details.key : '';
-  const snapshot = isSummary(view) ? detail?.key === detailKey && detail.loader === props.loadDetails ? detail.snapshot : undefined : view;
-  const load = React.useCallback(() => {
-    if (!isSummary(view)) return;
-    const seq = ++request.current;
-    setLoading(true); setError('');
-    void Promise.resolve().then(() => {
-      if (seq !== request.current) return undefined;
-      if (!props.loadDetails) throw new Error(t('注入详情暂不可用'));
-      return props.loadDetails(view.details);
-    }).then(result => {
-      if (seq !== request.current || !result) return;
-      if (result.ok) setDetail({ key: detailKey, loader: props.loadDetails, snapshot: result.snapshot }); else setError(result.error);
-    }, reason => { if (seq === request.current) setError(String(reason)); })
-      .finally(() => { if (seq === request.current) setLoading(false); });
-  }, [detailKey, props.loadDetails, t]);
-  React.useEffect(() => {
-    setDetail(undefined); setError('');
-    if (open) load();
-    return () => { request.current++; };
-  }, [open, load]);
-  const toggle = (next: boolean): void => {
-    if (!next) { request.current++; setDetail(undefined); setLoading(false); setError(''); }
-    setOpen(next);
-  };
+  const query = useAsyncQuery(open && isSummary(view) ? [detailKey, props.loadDetails, attempt] : null, async () => {
+    if (!isSummary(view) || !props.loadDetails) throw new Error(t('注入详情暂不可用'));
+    return { key: detailKey, loader: props.loadDetails, result: await props.loadDetails(view.details) };
+  });
+  const detail = !query.loading && query.data?.key === detailKey && query.data.loader === props.loadDetails ? query.data.result : undefined;
+  const snapshot = isSummary(view) ? detail?.ok ? detail.snapshot : undefined : view;
+  const loading = open && query.loading;
+  const error = query.error ? String(query.error) : detail && !detail.ok ? detail.error : '';
+  const load = () => setAttempt(value => value + 1);
+  const toggle = (next: boolean): void => { setOpen(next); if (next) setAttempt(value => value + 1); };
   const changeParts: string[] = change
     ? [
         ...change.updated.map((s) => `${s} ${t('更新')}`),

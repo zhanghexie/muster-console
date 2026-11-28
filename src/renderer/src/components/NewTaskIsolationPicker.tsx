@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useScopedState } from '../hooks/useScopedState';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -20,7 +21,7 @@ export function NewTaskIsolationPicker({
   scopeLabel: string;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useScopedState([dialogOpen && !disabled], false);
   const [position, setPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
@@ -34,7 +35,6 @@ export function NewTaskIsolationPicker({
     if (restoreFocus) trigger.current?.focus({ preventScroll: true });
   }, []);
   useOverlayDismiss(visible, () => close());
-  useEffect(() => { if (!dialogOpen || disabled) setOpen(false); }, [dialogOpen, disabled]);
   useLayoutEffect(() => { if (panel.current) panel.current.inert = !visible; }, [visible, presence.mounted]);
 
   const place = useCallback((): void => {

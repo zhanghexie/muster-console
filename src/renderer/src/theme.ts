@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 /**
  * 主题应用（渲染层）：主题种子与工作区色先解析为一份 ResolvedAppearance，
  * 同步发布 CSS、CodeMirror、xterm、扩展面板与原生窗口的最终颜色。
@@ -157,3 +158,10 @@ export function terminalTheme(_mode?: unknown): Record<string, string> {
 
 export { BUILTIN_THEMES };
 export type { WorkbenchTheme };
+
+/** Publish a valid edited theme while its owning theme is active. */
+export function useThemeDraftPreview(theme: WorkbenchTheme | null): void {
+  useEffect(() => {
+    if (theme) applyTheme(theme, { persist: false });
+  }, [theme]);
+}

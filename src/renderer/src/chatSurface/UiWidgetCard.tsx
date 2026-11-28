@@ -1,3 +1,7 @@
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useIntersectionVisibility } from '../hooks/useIntersectionVisibility';
+import { useIpcEvent } from '../hooks/useIpcEvent';
 /**
  * ma-ui 部件卡（智能界面 M2 GUI 呈现层）：聊天 markdown 里 ui.render 产物链接
  * （…/agent-sessions/<sessionId>/ui/<n>-<slug>.<inline|browser>.html）的渲染层。
@@ -63,95 +67,57 @@ export function UiWidgetCard({
   const owner = React.useContext(ChatLinkOwnerContext);
   const iframeRef = React.useRef<HTMLIFrameElement | null>(null);
   const cardRef = React.useRef<HTMLDivElement | null>(null);
-  const ackTimerRef = React.useRef<number | null>(null);
+  const [loadAttempt, setLoadAttempt] = React.useState(0);
+  const [ack, setAck] = React.useState<{ attempt: number; active: boolean; phase: 'initial' | 'probe' | 'done' }>({ attempt: loadAttempt, active: false, phase: 'initial' });
   const [loadState, setLoadState] = React.useState<LoadState>(
     match.mode === 'browser' ? 'alive' : 'loading'
   );
   const [height, setHeight] = React.useState(DEFAULT_HEIGHT);
-  const [loadAttempt, setLoadAttempt] = React.useState(0);
   const [error, setError] = React.useState('');
   const errorRef = React.useRef('');
-  const widget = useUiWidgetBridge(match.path, cardRef, iframeRef, loadAttempt, sessionPage, onSessionDraft);
+  const [inView, setInView] = React.useState(false);
+  const visibleRef = React.useRef(false);
+  const statusRef = React.useRef<'mounted' | 'rendered' | 'failed' | 'degraded'>('mounted');
+  const widget = useUiWidgetBridge(match.path, cardRef, iframeRef, loadAttempt, sessionPage, onSessionDraft,
+    { mode: match.mode, inView, presentationVisible, error, statusRef, visibleRef });
   const presence = usePresence(!widget.collapsed);
   const contentId = React.useId();
-  const visibleRef = React.useRef(false);
   const presentationVisibleRef = React.useRef(presentationVisible);
   React.useLayoutEffect(() => {
     presentationVisibleRef.current = presentationVisible;
     if (!presentationVisible) visibleRef.current = false;
   }, [presentationVisible]);
-  const statusRef = React.useRef<'mounted' | 'rendered' | 'failed' | 'degraded'>('mounted');
   const url = React.useMemo(() => buildExternalFileUrl(match.path), [match.path]);
   const file = baseName(match.path);
 
   // 懒挂载（实测教训：一条消息 10+ 个沙箱 iframe 各占渲染进程，全量常驻既排队误杀又浪费）：
   // 卡片滚入视口（带预载带）才创建 iframe；无 IntersectionObserver 环境（jsdom/降级）直接挂。
-  const [inView, setInView] = React.useState(false);
-  React.useEffect(() => {
-    if (match.mode !== 'inline') return;
-    if (typeof IntersectionObserver === 'undefined') {
-      setInView(true);
-      return;
-    }
-    const el = cardRef.current;
-    if (!el) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((en) => en.isIntersecting)) {
-          setInView(true);
-          io.disconnect();
-        }
-      },
-      { rootMargin: LAZY_ROOT_MARGIN }
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [match.mode]);
+  useIntersectionVisibility(cardRef, match.mode === 'inline' && !inView, visible => { if (visible) setInView(true); }, LAZY_ROOT_MARGIN);
+  useIntersectionVisibility(cardRef, match.mode === 'inline' && presentationVisible && typeof IntersectionObserver !== 'undefined', visible => {
+    if (!presentationVisibleRef.current) return;
+    visibleRef.current = visible;
+    widget.receipt(statusRef.current, visible, error);
+  });
 
-  // Loading ahead of the viewport is distinct from actually showing the result.
-  React.useEffect(() => {
-    const el = cardRef.current;
-    if (!el || match.mode !== 'inline' || !presentationVisible) return;
-    if (typeof IntersectionObserver === 'undefined') return;
-    let observing = true;
-    const io = new IntersectionObserver(entries => {
-      if (!observing || !presentationVisibleRef.current) return;
-      visibleRef.current = entries.some(entry => entry.isIntersecting);
-      widget.receipt(statusRef.current, visibleRef.current, error);
-    });
-    io.observe(el);
-    return () => { observing = false; io.disconnect(); };
-  }, [match.mode, presentationVisible, widget.receipt, error]);
-
-  React.useEffect(() => {
-    if (match.mode === 'inline' && inView && (!presentationVisible || widget.loaded)) {
-      widget.receipt(statusRef.current, visibleRef.current, error);
-    }
-  }, [widget.collapsed, widget.receipt, widget.loaded, error, match.mode, inView, presentationVisible]);
-
-  React.useEffect(() => window.api.on('uiWidget:updated', event => {
+  useIpcEvent('uiWidget:updated', event => {
     if (event.path.replace(/\\/g, '/').toLowerCase() !== match.path.replace(/\\/g, '/').toLowerCase()) return;
     setLoadState('loading'); setError(''); errorRef.current = ''; statusRef.current = 'mounted';
     setLoadAttempt(value => value + 1);
-  }), [match.path]);
+  });
 
   // 宿主桥消息：resize/stats（活体信号 + 高度协商）与 followup 回填。
   // 只认自家 iframe 发出的（e.source 校验），别的部件/扩展窗口的消息不串。
-  React.useEffect(() => {
-    if (match.mode !== 'inline' || !inView || !widget.loaded) return;
-    let bridgeSeen = false;
-    const markAlive = (): void => {
-      if (ackTimerRef.current != null) {
-        clearTimeout(ackTimerRef.current);
-        ackTimerRef.current = null;
-      }
-      setLoadState('alive');
-    };
-    const onMessage = (e: MessageEvent): void => {
+  const bridgeSeen = React.useRef(false);
+  const bridgeActive = match.mode === 'inline' && inView && widget.loaded;
+  const markAlive = (): void => {
+    setAck(value => ({ ...value, phase: 'done' }));
+    setLoadState('alive');
+  };
+  useDomEvent(bridgeActive ? window : null, 'message', (e: MessageEvent): void => {
       if (e.source !== iframeRef.current?.contentWindow) return;
       const data = e.data as Record<string, any> | null;
       if (!data || data.__ma !== true || data.v !== 2) return;
-      bridgeSeen = true;
+      bridgeSeen.current = true;
       if (widget.process(data)) return;
       // Invalid input is editable inside the same frame. Fatal script errors still use the failure card.
       if (data.recoverable === true && (data.type === 'diagnostic' || data.type === 'render' && data.status === 'degraded')) {
@@ -162,8 +128,7 @@ export function UiWidgetCard({
       }
       if (data.type === 'error' || data.status === 'failed' || data.status === 'degraded' ||
         (typeof data.stats?.degraded === 'number' && data.stats.degraded > 0)) {
-        if (ackTimerRef.current != null) clearTimeout(ackTimerRef.current);
-        ackTimerRef.current = null;
+        setAck(value => ({ ...value, phase: 'done' }));
         const message = typeof data.message === 'string' && data.message ? data.message.slice(0, 1000) : errorRef.current || '内容渲染失败';
         errorRef.current = message;
         setError(message);
@@ -183,28 +148,22 @@ export function UiWidgetCard({
         setHeight(clampHeight(typeof data.height === 'number' ? data.height : DEFAULT_HEIGHT));
         return;
       }
-    };
-    window.addEventListener('message', onMessage);
-    // A state/ready message proves the document is alive, but is not render success.
-    // Ask the same iframe for a fresh render receipt once; no version churn/reload.
-    const failTimeout = (): void => {
-      errorRef.current = '内容加载超时';
-      setError(errorRef.current); setLoadState('failed'); statusRef.current = 'failed';
-      widget.receipt('failed', visibleRef.current, errorRef.current);
-    };
-    ackTimerRef.current = window.setTimeout(() => {
-      if (!bridgeSeen) { failTimeout(); return; }
+  });
+  if (ack.attempt !== loadAttempt || ack.active !== bridgeActive) {
+    setAck({ attempt: loadAttempt, active: bridgeActive, phase: 'initial' });
+    bridgeSeen.current = false;
+  }
+  useTimeoutAfter(bridgeActive && ack.active && ack.attempt === loadAttempt && ack.phase !== 'done' ? (ack.phase === 'initial' ? LOAD_ACK_TIMEOUT_MS : LOAD_RECHECK_TIMEOUT_MS) : null, () => {
+    if (ack.phase === 'initial' && bridgeSeen.current) {
       iframeRef.current?.contentWindow?.postMessage({ __ma: true, type: 'probe' }, '*');
-      ackTimerRef.current = window.setTimeout(failTimeout, LOAD_RECHECK_TIMEOUT_MS);
-    }, LOAD_ACK_TIMEOUT_MS);
-    return () => {
-      window.removeEventListener('message', onMessage);
-      if (ackTimerRef.current != null) {
-        clearTimeout(ackTimerRef.current);
-        ackTimerRef.current = null;
-      }
-    };
-  }, [match.mode, inView, widget.loaded, loadAttempt, widget.process, widget.receipt]);
+      setAck(value => ({ ...value, phase: 'probe' }));
+      return;
+    }
+    errorRef.current = '内容加载超时';
+    setError(errorRef.current); setLoadState('failed'); statusRef.current = 'failed';
+    widget.receipt('failed', visibleRef.current, errorRef.current);
+    setAck(value => ({ ...value, phase: 'done' }));
+  }, `${loadAttempt}:${ack.phase}`);
 
   if (match.mode === 'browser') {
     return (

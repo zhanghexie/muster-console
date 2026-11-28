@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 const STORAGE_KEY = 'muster.scheduler-reply-read.v1';
 
@@ -21,7 +21,7 @@ export interface SchedulerReplyReadStore {
 }
 
 /** Per-workspace assistant-message watermark. Status capsules do not participate in read state. */
-export function useSchedulerReplyRead(): SchedulerReplyReadStore {
+export function useSchedulerReplyRead(workspaceId?: string | null, messageId?: string, visible = false): SchedulerReplyReadStore {
   const [read, setRead] = useState<ReadMap>(load);
   const update = useCallback((workspaceId: string, messageId: string | undefined): void => {
     if (!workspaceId) return;
@@ -36,6 +36,10 @@ export function useSchedulerReplyRead(): SchedulerReplyReadStore {
   }, []);
   const markRead = useCallback((workspaceId: string, messageId?: string) => update(workspaceId, messageId), [update]);
   const markUnread = useCallback((workspaceId: string, messageId?: string) => update(workspaceId, messageId ? undefined : undefined), [update]);
+  // Visible conversation owns its watermark, including replies arriving while it is open.
+  useEffect(() => {
+    if (workspaceId && visible) markRead(workspaceId, messageId);
+  }, [workspaceId, messageId, visible, markRead, read]);
   return useMemo(() => ({
     isUnread: (workspaceId: string, messageId?: string) => !!messageId && read[workspaceId] !== messageId,
     markRead,

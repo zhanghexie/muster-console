@@ -1,9 +1,17 @@
+import { useCapabilityInventory } from '../../hooks/useCapabilityInventory';
+import { useReturnFocusAfterExit } from '../../hooks/useReturnFocusAfterExit';
+import { useModalFocus } from '../../hooks/useModalFocus';
+import { useElementSize } from '../../hooks/useElementSize';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
+import { useScopedState } from '../../hooks/useScopedState';
+import { useDomEvent } from '../../hooks/useDomEvent';
 import { ErrorTip } from '../ErrorTip';
 import { SettingsResourceItem, SettingsResourceStatus, SettingsDetailSection } from './SettingsResource';
 import { SettingsDetailHeader } from './SettingsDetailHeader';
 import { SettingsPathControl, SettingsPathField } from './SettingsPathField';
 import { SettingsTabs } from './SettingsViews';
-import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { AppConfig, McpServerConfig } from '../../../../shared/types';
@@ -22,13 +30,11 @@ import { CapabilityCatalog } from './CapabilityCatalog';
 import { InboundMcpStatusView, useInboundMcpStatus } from './InboundMcpStatus';
 import { CapabilityUsagePanel } from './CapabilityUsagePanel';
 import { CapabilityManagementResourcePage } from './CapabilityManagementResourcePage';
-import type { CapabilityCatalogInfo } from '../../../../shared/types';
 import { useOverlayDismiss } from '../../keybindings/KeybindingHost';
 import { localizeSkillConsolidationError } from '../../panels/skillConsolidationDisplay';
 import './capability-management.css';
 
 type Page = 'skills' | 'mcp' | 'review' | 'catalog' | 'host';
-type InventoryKind = 'skills' | 'mcp';
 type Selection = { kind: 'skill' | 'mcp'; id: string } | null;
 type DialogContent =
   | { kind: 'usage'; usageKind: 'skill' | 'mcp' }
@@ -98,21 +104,19 @@ function ManagementDialog({ value, title, busy, error, onClose, children }: {
 }): React.JSX.Element | null {
   const { t } = useTranslation();
   const frozen = usePresenceValue(value);
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLDivElement | null>(null);
   useOverlayDismiss(!!value, () => { if (!busy) onClose(); });
-  useEffect(() => {
-    if (!value || !frozen.presence.mounted) return;
-    const previous = document.activeElement as HTMLElement | null;
-    const node = ref.current;
-    node?.querySelector<HTMLElement>('input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled)')?.focus();
-    const trap = (event: KeyboardEvent): void => trapPanelTab(event, node);
-    document.addEventListener('keydown', trap);
-    return () => { document.removeEventListener('keydown', trap); if (previous?.isConnected) previous.focus({ preventScroll: true }); };
-  }, [!!value, frozen.presence.mounted]);
-  useEffect(() => { if (ref.current) ref.current.inert = frozen.presence.stage === 'out'; }, [frozen.presence.stage]);
+  const initialFocus = useRef<HTMLElement | null>(null);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const isOpen = !!value && frozen.presence.mounted;
+  if (isOpen && !previousFocus.current) previousFocus.current = document.activeElement as HTMLElement | null;
+  const restoreTarget = previousFocus.current;
+  if (!isOpen) previousFocus.current = null;
+  useModalFocus(isOpen, null, initialFocus, restoreTarget);
+  useDomEvent(isOpen ? document : null, 'keydown', (event: KeyboardEvent) => trapPanelTab(event, ref.current));
   if (!frozen.presence.mounted || !frozen.value) return null;
   return createPortal(<div className="cm-modal-shade mp-scrim" {...frozen.presence.spread} data-overlay-root aria-hidden={frozen.presence.stage === 'out'} onMouseDown={e => { if (e.target === e.currentTarget && value && !busy) onClose(); }}>
-    <div className="cm-modal mp-panel" {...frozen.presence.spread} ref={ref} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
+    <div className="cm-modal mp-panel" {...frozen.presence.spread} ref={node => { ref.current = node; if (node) { node.inert = frozen.presence.stage === 'out'; initialFocus.current = node.querySelector<HTMLElement>('input:not(:disabled), textarea:not(:disabled), select:not(:disabled), button:not(:disabled)'); } }} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1}>
       <header className="cm-modal-head"><h2>{title}</h2><button type="button" className="cm-icon-button" aria-label={t('关闭')} disabled={busy} onClick={onClose}><Icon name="close"/></button></header>
       {error && <ErrorTip message={localizeSkillConsolidationError(error)} />}
       {children(frozen.value)}
@@ -151,34 +155,30 @@ function NewSkillForm({ scope, snapshot, busy, onCancel, onSave }: {
   </form>;
 }
 
-function SkillComparison({ initial, scope, revision, active, busy, onCancel, onSave }: {
+export function SkillComparison({ initial, scope, revision, active, busy, onCancel, onSave }: {
   initial: SkillConsolidationPreview; scope: CapabilityScope; revision: number; active: boolean; busy: boolean;
   onCancel: () => void; onSave: (preview: SkillConsolidationPreview) => Promise<boolean>;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const [choice, setChoice] = useState('');
   const [preview, setPreview] = useState(initial);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [confirmed, setConfirmed] = useState(false);
   const [retry, setRetry] = useState(0);
-  const generation = useRef(0);
-  useEffect(() => {
-    const request = ++generation.current;
-    setConfirmed(false);
-    if (!active || !choice) { setLoading(false); return; }
-    let cancelled = false;
-    setLoading(true); setError('');
-    void window.api.capabilityManagement.previewSkillConsolidation(scope, initial.name, choice).then(next => {
-      if (!cancelled && request === generation.current) setPreview(next);
-    }).catch(reason => {
-      if (!cancelled && request === generation.current) setError(String(reason instanceof Error ? reason.message : reason));
-    }).finally(() => { if (!cancelled && request === generation.current) setLoading(false); });
-    return () => { cancelled = true; generation.current++; };
-  }, [active, choice, scope, initial.name, revision, retry]);
+  const scopeIdentity = JSON.stringify(scope);
+  const identity = [active, choice, scopeIdentity, initial.name, revision, retry] as const;
+  const [confirmed, setConfirmed] = useScopedState(identity, false);
+  const owner = useRequestOwner(JSON.stringify(identity));
+  const result = useAsyncQuery(active && choice ? identity : null,
+    () => window.api.capabilityManagement.previewSkillConsolidation(scope, initial.name, choice));
+  const [seenPreview, setSeenPreview] = useState<SkillConsolidationPreview | undefined>();
+  if (!result.loading && result.data && result.data !== seenPreview) {
+    setSeenPreview(result.data);
+    setPreview(result.data);
+  }
+  const loading = active && !!choice && result.loading;
+  const error = active && choice && result.error ? String(result.error instanceof Error ? result.error.message : result.error) : '';
   const selected = preview.candidates.find(candidate => candidate.skill.id === choice);
   const ready = active && !loading && !error && !!choice && preview.selectedId === choice && !!selected && !selected.skill.hostOwned;
-  return <form className="cm-consolidation" onSubmit={event => { event.preventDefault(); if (ready && confirmed && !busy) { const request = generation.current; setConfirmed(false); void onSave(preview).then(ok => { if (!ok && request === generation.current) setPreview(value => ({ ...value, selectedId: undefined })); }); } }}>
+  return <form className="cm-consolidation" onSubmit={event => { event.preventDefault(); if (ready && confirmed && !busy) { const request = owner.begin(); setConfirmed(false); void onSave(preview).then(ok => { if (!ok && owner.isCurrent(request)) setPreview(value => ({ ...value, selectedId: undefined })); }); } }}>
     <p className="cm-fine">{t('选择一份保留其内容与资源。归并到统一技能源后，列出的旧目录将删除并改为入口链接。执行前会保存备份。')}</p>
     <div className="cm-comparison">{preview.candidates.map(({ skill, document }) => <div className={`cm-compare-card ${choice === skill.id ? 'is-selected' : ''}`} key={skill.id} onClick={event => {
       if (busy || skill.hostOwned || (event.target as HTMLElement).closest('button, input, label')) return;
@@ -323,132 +323,51 @@ export function CapabilityManagementPane({ cfg, focusItem, active = true }: { cf
   const hostFailures = hostSetup.status?.engines.filter(engine => engine.state === 'error').length ?? 0;
   const hostAttention = hostFailures || (hostSetup.status?.ok === false ? 1 : 0);
   const hostLabel = t('宿主接入') + (hostAttention ? ` · ${hostAttention} ${t('异常')}` : '');
-  const pageRef = useRef(page); pageRef.current = page;
   const [scopeKind, setScopeKind] = useState<'global' | 'project'>(cfg.activeWorkspaceId ? 'project' : 'global');
   const [workspaceId, setWorkspaceId] = useState(cfg.activeWorkspaceId ?? cfg.workspaces?.[0]?.id ?? '');
-  const [skills, setSkills] = useState<SkillManagementSnapshot | null>(null);
-  const [mcp, setMcp] = useState<McpManagementInventory | null>(null);
   const [pendingMcpEnabled, setPendingMcpEnabled] = useState<boolean | null>(null);
   const [query, setQuery] = useState('');
-  const [globalExpanded, setGlobalExpanded] = useState(false);
   const [selection, setSelection] = useState<Selection>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
-  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [narrow, setNarrow] = useState(false);
+  const [sizeRef, paneSize] = useElementSize<HTMLElement>();
+  const narrow = !!paneSize && paneSize.width > 0 && paneSize.width <= 620;
   const workspaces = (cfg.workspaces ?? []).filter(item => !item.rootsError);
   const workspace = workspaces.find(item => item.id === workspaceId);
   const actualKind = workspace ? scopeKind : 'global';
   const projectPath = workspace ? controlRootFor(workspace) : undefined;
   const scope: CapabilityScope = actualKind === 'project' && projectPath ? { kind: 'project', projectPath } : { kind: 'global' };
   const scopeKey = actualKind === 'project' ? `project:${projectPath}` : 'global';
-  const scopeRef = useRef(scopeKey);
-  scopeRef.current = scopeKey;
-  const sequence = useRef(0);
-  const requestGeneration = useRef({ skills: 0, mcp: 0 });
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const pendingKinds = useRef(new Set<InventoryKind>());
-  const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const initialLoaded = useRef(false);
-  const mounted = useRef(true);
+  const [globalExpanded, setGlobalExpanded] = useScopedState([scopeKey, page], false);
+  const inventory = useCapabilityInventory(scopeKey, scope, workspaceId, active, page);
+  const { skills, setSkills, mcp, setMcp, loading, refresh, mounted, sequence, requestGeneration, scopeRef, activeRef } = inventory;
   const working = useRef(false);
   const lastTrigger = useRef<HTMLElement | null>(null);
   const pendingDetailFocus = useRef<HTMLElement | null>(null);
-  const paneRef = useRef<HTMLElement>(null);
-  useEffect(() => { if (paneRef.current) paneRef.current.scrollTop = 0; }, [page]);
-  const inventoryRef = useRef<HTMLDivElement>(null);
-  const detailRef = useRef<HTMLElement>(null);
+  const paneRef = useRef<HTMLElement | null>(null);
+  const attachPane = useCallback((node: HTMLElement | null) => { paneRef.current = node; sizeRef(node); }, [sizeRef]);
+  useLayoutEffect(() => { if (paneRef.current) paneRef.current.scrollTop = 0; }, [page]);
+  const inventoryRef = useRef<HTMLDivElement | null>(null);
+  const detailRef = useRef<HTMLElement | null>(null);
   const globalSelection = useRef<Selection>(null);
-  useEffect(() => {
-    const node = paneRef.current;
-    if (!node) return;
-    const measure = (): void => { const width = node.getBoundingClientRect().width; if (width > 0) setNarrow(width <= 620); };
-    measure();
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
-    observer?.observe(node);
-    window.addEventListener('resize', measure);
-    return () => { observer?.disconnect(); window.removeEventListener('resize', measure); };
-  }, []);
-  const refresh = useCallback(async (kinds: InventoryKind[] = ['skills', 'mcp'], showLoading = true): Promise<void> => {
-    const scopeVersion = sequence.current;
-    const requestedPage = pageRef.current;
-    const key = scopeKey;
-    const wantsSkills = kinds.includes('skills'), wantsMcp = kinds.includes('mcp');
-    const request = {
-      skills: wantsSkills ? ++requestGeneration.current.skills : 0,
-      mcp: wantsMcp ? ++requestGeneration.current.mcp : 0
-    };
-    const requestedScope = actualKind === 'project' && projectPath ? { kind: 'project' as const, projectPath } : { kind: 'global' as const };
-    if (showLoading) setLoading(true);
-    const results = await Promise.allSettled([
-      wantsSkills ? window.api.capabilityManagement.skillsList(requestedScope) : Promise.resolve(undefined),
-      wantsMcp ? window.api.capabilityManagement.mcpList(actualKind === 'project' ? workspaceId : undefined) : Promise.resolve(undefined)
-    ]);
-    if (!mounted.current || scopeVersion !== sequence.current || scopeRef.current !== key) return;
-    const failures: string[] = [];
-    if (wantsSkills && request.skills === requestGeneration.current.skills) {
-      if (results[0].status === 'fulfilled' && results[0].value) {
-        setSkills(results[0].value);
-        if (requestedScope.kind === 'global' && globalSelection.current) { setSelection(globalSelection.current); globalSelection.current = null; }
-      } else failures.push(String(results[0].status === 'rejected' ? results[0].reason : t('技能清单返回无效数据')));
-    }
-    if (wantsMcp && request.mcp === requestGeneration.current.mcp) {
-      if (results[1].status === 'fulfilled' && results[1].value) setMcp(results[1].value);
-      else failures.push(String(results[1].status === 'rejected' ? results[1].reason : t('MCP 清单返回无效数据')));
-    }
-    if (failures.length && requestedPage === pageRef.current) setError(failures.join('\n'));
-    if (showLoading) { initialLoaded.current = true; setLoading(false); }
-  }, [scopeKey, workspaceId, t]);
-  const flushPending = useCallback((): void => {
-    pendingTimer.current = null;
-    if (!activeRef.current || !pendingKinds.current.size) return;
-    const kinds = [...pendingKinds.current];
-    pendingKinds.current.clear();
-    void refresh(kinds, !initialLoaded.current);
-  }, [refresh]);
-  useEffect(() => {
-    if (!workspace && workspaces.length) setWorkspaceId(workspaces[0].id);
-  }, [workspaceId, workspaces.map(item => item.id).join('\n')]);
-  useEffect(() => {
-    mounted.current = true;
-    sequence.current++;
-    initialLoaded.current = false;
-    pendingDetailFocus.current = null;
-    pendingKinds.current = new Set<InventoryKind>(['skills', 'mcp']);
-    setSkills(null); setMcp(null); setSelection(null); setDialog(null); setError(''); setNotice('');
-    flushPending();
-    const off = window.api.on('capabilityManagement:changed', event => {
-      if (event?.kind === 'skills' || event?.kind === 'mcp') pendingKinds.current.add(event.kind);
-      else { pendingKinds.current.add('skills'); pendingKinds.current.add('mcp'); }
-      if (activeRef.current && pendingTimer.current === null) pendingTimer.current = setTimeout(flushPending, 0);
-    });
-    const refreshAvailability = (): void => {
-      pendingKinds.current.add('skills'); pendingKinds.current.add('mcp');
-      if (activeRef.current && pendingTimer.current === null) pendingTimer.current = setTimeout(flushPending, 0);
-    };
-    const offRuntimes = window.api.on('runtimes:changed', refreshAvailability);
-    const offAvailability = window.api.on('runtimes:availabilityChanged', refreshAvailability);
-    window.addEventListener('focus', refreshAvailability);
-    return () => {
-      mounted.current = false; sequence.current++; off(); offRuntimes(); offAvailability();
-      window.removeEventListener('focus', refreshAvailability);
-      if (pendingTimer.current !== null) clearTimeout(pendingTimer.current);
-      pendingTimer.current = null;
-    };
-  }, [refresh, flushPending]);
-  useEffect(() => {
-    if (active && initialLoaded.current) { pendingKinds.current.add('skills'); pendingKinds.current.add('mcp'); }
-    if (active && pendingKinds.current.size && pendingTimer.current === null) pendingTimer.current = setTimeout(flushPending, 0);
-    else if (!active && pendingTimer.current !== null) { clearTimeout(pendingTimer.current); pendingTimer.current = null; }
-  }, [active, flushPending]);
-  useEffect(() => {
+  if (!workspace && workspaces.length) setWorkspaceId(workspaces[0].id);
+  const [previousScopeKey, setPreviousScopeKey] = useState(scopeKey);
+  if (previousScopeKey !== scopeKey) {
+    setPreviousScopeKey(scopeKey); pendingDetailFocus.current = null;
+    setSelection(null); setDialog(null); setError(''); setNotice('');
+  }
+  if (actualKind === 'global' && skills && globalSelection.current) {
+    setSelection(globalSelection.current); globalSelection.current = null;
+  }
+  const [previousFocusItem, setPreviousFocusItem] = useState<string | undefined>(undefined);
+  if (previousFocusItem !== focusItem) {
+    setPreviousFocusItem(focusItem);
     if (focusItem === 'cap-catalog') setPage('catalog');
     if (focusItem === 'inbound-mcp') { setPage('host'); setSelection(null); }
     if (focusItem === 'mcp-enabled' || focusItem === 'mcp-servers') { setPage('mcp'); setSelection(null); }
-  }, [focusItem]);
+  }
   const perform = async (action: () => Promise<void>, message?: string): Promise<boolean> => {
     if (working.current) return false;
     working.current = true; setBusy(true); setError(''); setNotice('');
@@ -473,55 +392,33 @@ export function CapabilityManagementPane({ cfg, focusItem, active = true }: { cf
   };
   useOverlayDismiss(active && !!selection, () => { if (!working.current && !dialog) closeDetail(); });
   const choose = (next: Selection, trigger: HTMLElement): void => { pendingDetailFocus.current = null; lastTrigger.current = trigger; setSelection(next); };
-  const [capView, setCapView] = useState<CapabilityCatalogInfo | null>(null);
-  const [catalogError, setCatalogError] = useState('');
-  const [catalogLoading, setCatalogLoading] = useState(false);
-  const catalogGeneration = useRef(0);
-  const refreshCatalog = useCallback(async (): Promise<void> => {
-    const generation = ++catalogGeneration.current;
-    setCatalogLoading(true); setCatalogError('');
-    try {
-      const next = await window.api.catalog.get();
-      if (!next?.tools) throw new Error(t('能力目录返回无效数据'));
-      if (mounted.current && generation === catalogGeneration.current) setCapView(next);
-    } catch (error) { if (mounted.current && generation === catalogGeneration.current) setCatalogError(String(error instanceof Error ? error.message : error)); }
-    finally { if (mounted.current && generation === catalogGeneration.current) setCatalogLoading(false); }
-  }, [t]);
-  useEffect(() => {
-    setCapView(null); setCatalogError('');
-    if (page === 'catalog' && active) void refreshCatalog();
-    return () => { catalogGeneration.current++; };
-  }, [page, active, refreshCatalog, cfg.activeWorkspaceId]);
+  const [catalogRevision, setCatalogRevision] = useState(0);
+  const catalogKey = cfg.activeWorkspaceId ?? '';
+  const catalogResult = useAsyncQuery(page === 'catalog' && active ? [catalogKey, catalogRevision] : null, async () => {
+    const next = await window.api.catalog.get();
+    if (!next?.tools) throw new Error(t('能力目录返回无效数据'));
+    return { key: catalogKey, value: next };
+  });
+  const catalogLoading = catalogResult.loading;
+  const capView = page === 'catalog' && active && !catalogLoading && catalogResult.data?.key === catalogKey ? catalogResult.data.value : null;
+  const catalogError = !catalogLoading && catalogResult.error ? String(catalogResult.error instanceof Error ? catalogResult.error.message : catalogResult.error) : '';
+  const refreshCatalog = (): void => setCatalogRevision(value => value + 1);
   const isResourcePage = page === 'skills' || page === 'mcp' || page === 'review';
   const changePage = (next: Page): void => { setPage(next); setSelection(null); setQuery(''); setGlobalExpanded(false); setError(''); setNotice(''); };
   const selectedSkill = selection?.kind === 'skill' ? skills?.skills.find(item => item.id === selection.id) : undefined;
   const selectedMcp = selection?.kind === 'mcp' ? mcp?.servers.find(item => item.id === selection.id) : undefined;
   const detailValue = selectedSkill && skills ? { kind: 'skill' as const, skill: selectedSkill, key: `${scopeKey}-${selectedSkill.id}` } : selectedMcp && mcp ? { kind: 'mcp' as const, entry: selectedMcp, key: `${scopeKey}-${selectedMcp.id}` } : null;
   const detail = usePresenceValue(detailValue);
-  useEffect(() => { if (detailRef.current) detailRef.current.inert = detail.presence.stage === 'out'; }, [detail.presence.stage]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!selection || !detail.presence.mounted) return;
     const node = detailRef.current;
     if (node) node.scrollTop = 0;
   }, [selection?.id, scopeKey, detail.presence.mounted]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (active && narrow && selection && detail.presence.mounted) detailRef.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
   }, [active, narrow, selection?.id, scopeKey, detail.presence.mounted]);
-  useEffect(() => {
-    if (inventoryRef.current) inventoryRef.current.inert = narrow && detail.presence.mounted;
-    if (!detail.presence.mounted && pendingDetailFocus.current) {
-      const trigger = pendingDetailFocus.current;
-      pendingDetailFocus.current = null;
-      // Chromium rejects focus inside inert. Restore only after exit has released the list.
-      if (active && trigger.isConnected) trigger.focus({ preventScroll: true });
-    }
-  }, [active, narrow, detail.presence.mounted]);
-  useEffect(() => {
-    if (!active || !narrow || !selection || dialog) return;
-    const trap = (event: KeyboardEvent): void => trapPanelTab(event, detailRef.current);
-    document.addEventListener('keydown', trap);
-    return () => document.removeEventListener('keydown', trap);
-  }, [active, narrow, !!selection, !!dialog]);
+  useReturnFocusAfterExit(detail.presence.mounted, active, pendingDetailFocus);
+  useDomEvent((!active || !narrow || !selection || dialog) ? null : document, 'keydown', (event: KeyboardEvent): void => trapPanelTab(event, detailRef.current));
   const dialogPresence = usePresenceValue(dialog);
   const dialogTitle: Record<Dialog['kind'], string> = {
     usage: '能力使用设置',
@@ -547,7 +444,6 @@ export function CapabilityManagementPane({ cfg, focusItem, active = true }: { cf
   const inheritedCount = page === 'mcp' ? inheritedMcp.length : inheritedSkills.length;
   const inheritedConflictCount = page === 'mcp' ? inheritedMcp.filter(entry => entry.overridden).length : inheritedSkills.filter(skill => !!skill.conflictGroup).length;
   const showInherited = actualKind === 'global' || globalExpanded || !!filterQuery || page === 'review';
-  useEffect(() => { setGlobalExpanded(false); }, [scopeKey, page]);
   const openEdit = (skill: ManagedSkill): void => {
     const key = scopeKey;
     void perform(async () => {
@@ -605,14 +501,14 @@ export function CapabilityManagementPane({ cfg, focusItem, active = true }: { cf
       onTest={() => { void perform(async () => { const result = await window.api.capabilityManagement.testMcp(entry.id); setMcp(previous => previous ? { ...previous, servers: previous.servers.map(item => item.id === entry.id ? { ...item, test: result } : item) } : previous); }, t('连接测试已完成。')); }}/><CapabilityUsagePanel kind="mcp" resourceId={entry.server.name} workspaceId={actualKind === 'project' ? workspaceId : undefined} compact active={active}/></React.Fragment>;
   };
 
-  return <section ref={paneRef} className={`cm-pane${narrow ? ' is-narrow' : ''}${page === 'mcp' ? ' is-mcp-page' : ''}`} data-settings-layout="flat" data-settings-item="skills-manager" aria-label={t('能力管理')}>
+  return <section ref={attachPane} className={`cm-pane${narrow ? ' is-narrow' : ''}${page === 'mcp' ? ' is-mcp-page' : ''}`} data-settings-layout="flat" data-settings-item="skills-manager" aria-label={t('能力管理')}>
     <div className="cm-tabs-row"><SettingsTabs label={t('管理分类')} value={page === 'review' ? 'skills' : page} disabled={busy} onChange={changePage} options={[
       { value: 'skills', label: 'Skills' }, { value: 'mcp', label: 'MCP' },
       { value: 'catalog', label: t('应用能力') }, { value: 'host', label: hostLabel }
     ]}/><button className="btn tiny cm-refresh" aria-label={t('刷新')} disabled={busy || (page === 'host' ? hostSetup.busy : isResourcePage ? loading : catalogLoading)} onClick={() => { if (page === 'host') { void hostSetup.load(); return; } if (page === 'catalog') { void refreshCatalog(); return; } void perform(async () => { const next = await window.api.capabilityManagement.refresh(scope); applySkills(next); await refreshMcp(); }, t('已刷新技能和配置。')); }}><Icon name="refresh" size={15}/>{t('刷新')}</button></div>
     {hostPresence.mounted && <div className="cm-host-page settings-content mp-panel" {...hostPresence.spread} aria-hidden={page !== 'host'} ref={node => { if (node) node.inert = page !== 'host'; }}><InboundMcpStatusView setup={hostSetup}/></div>}
     {page !== 'host' && <p className="cm-page-description">{page === 'skills' || page === 'review' ? t('管理全局和项目 .agents/skills 中的技能内容。') : page === 'mcp' ? t('连接外部工具服务，并设置在何处使用。') : t('查看工作台提供的工具与操作。')}</p>}
-    {error && !dialog && <><ErrorTip message={localizeSkillConsolidationError(error)} /><button className="cm-text-button" disabled={busy || loading} onClick={() => { setError(''); void refresh(page === 'mcp' ? ['mcp'] : ['skills']); }}>{t('重试')}</button></>}
+    {(error || inventory.error) && !dialog && <><ErrorTip message={localizeSkillConsolidationError(error || inventory.error)} /><button className="cm-text-button" disabled={busy || loading} onClick={() => { setError(''); inventory.setError(''); void refresh(page === 'mcp' ? ['mcp'] : ['skills']); }}>{t('重试')}</button></>}
     {(page === 'skills' || page === 'review') && !!skills?.errors.length && <SkillDiagnostics messages={skills.errors}/>}
     {isResourcePage && <CapabilityManagementResourcePage
       page={page}
@@ -651,8 +547,8 @@ export function CapabilityManagementPane({ cfg, focusItem, active = true }: { cf
       renderMcp={rowMcp}
       narrow={narrow}
       detail={detail.presence}
-      detailRef={detailRef}
-      inventoryRef={inventoryRef}
+      detailRef={node => { detailRef.current = node; if (node) node.inert = detail.presence.stage === 'out'; }}
+      inventoryRef={node => { inventoryRef.current = node; if (node) node.inert = narrow && detail.presence.mounted; }}
       onCloseDetail={closeDetail}
       renderDetail={renderDetail}
       detailVisible={!!detail.value}

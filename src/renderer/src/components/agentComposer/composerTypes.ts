@@ -6,6 +6,7 @@ import type { PickerBoundTarget } from '../HarnessModelPicker';
 import type { CapabilityTargetId } from '../../../../shared/capabilityManagement';
 import type { ReactNode } from 'react';
 import type { PermissionConfigurationControl } from '../PermissionConfiguration';
+import type { ControlledComposerAttachments } from './useComposerImages';
 
 /** 模式花名册条目（Pi 自定义模式） */
 export interface ComposerPresetItem {
@@ -37,7 +38,7 @@ export interface Props {
   workspaceId: string | null;
   creation?: {
     initialText: string;
-    initialAttachments?: ChatImageAttachment[];
+    attachments: ControlledComposerAttachments;
     label: string;
     placeholder: string;
     submitLabel: string;
@@ -47,7 +48,6 @@ export interface Props {
     cli: boolean;
     skillFileReference: boolean;
     targetButton: ReactNode;
-    onAttachments: (items: ChatImageAttachment[], loading: boolean) => void;
   };
   workerRoutingScope?: import('../../../../shared/workerRouting').WorkerRoutingScope;
   /** 会话待办入口，放在输入框底栏。 */

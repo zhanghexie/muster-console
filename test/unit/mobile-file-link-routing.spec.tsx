@@ -6,7 +6,11 @@ import { MobileApp } from '../../src/renderer/src/mobile/MobileApp';
 const state = vi.hoisted(() => ({ request: null as any, activeId: 'first', gateway: { connected: true, note: '' },
   workspaces: [{ id: 'first', name: 'First', path: 'E:/First', openedAt: 0 }, { id: 'second', name: 'Second', path: 'D:/Second', openedAt: 0 }] }));
 vi.mock('../../src/renderer/src/store', () => ({
-  useUiStore: () => ({ confirms: [], dialogs: [], respondDialog: vi.fn(), openWorkspaceFile: state.request, clearOpenWorkspaceFile: () => { state.request = null; } }),
+  useUiStore: () => ({ confirms: [], dialogs: [], respondDialog: vi.fn(), clearOpenWorkspaceFile: () => { state.request = null; } }),
+  useFileOpenRequests: (listener: (request: NonNullable<typeof state.request>) => void) => {
+    React.useEffect(() => { if (state.request) listener(state.request); }, []);
+  },
+  useTurnReviewRequests: () => {},
   useWorkspaceStore: () => ({ workspaces: state.workspaces, activeWorkspaceId: state.activeId, switchWorkspace: vi.fn() }),
   useSessionStore: () => ({ sessions: [] }), useChatStore: () => ({ bubblesByWs: {} })
 }));

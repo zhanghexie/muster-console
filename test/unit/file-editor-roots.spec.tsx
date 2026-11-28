@@ -123,6 +123,17 @@ describe('真实 FileEditor 的源根身份', () => {
     expect(editor.state.doc.toString()).toBe('still editable');
     coords.mockRestore();
   });
+  it('卸载仍保存待写入的编辑内容，而不是空文档', async () => {
+    const view = render(<FileEditor {...editorProps} workspaceId="ws" rootId="b" path="index.txt" />);
+    await waitFor(() => expect(view.container.querySelector('.cm-content')?.textContent).toBe('from b'));
+    fireEvent.click(await screen.findByRole('tab', { name: '编辑' }));
+    const editor = EditorView.findFromDOM(view.container.querySelector('.cm-editor')!);
+    expect(editor).not.toBeNull();
+    act(() => editor!.dispatch({ changes: { from: 0, to: editor!.state.doc.length, insert: 'draft pending on detach' } }));
+    await act(async () => view.unmount());
+    expect(api.mockOf('fs.writeTextRef')).toHaveBeenCalledWith(fileRef('b'), 'draft pending on detach', 1);
+  });
+
   it('保存失败的 flush 拒绝导航，未保存正文和源文件登记继续保留', async () => {
     const ref = createRef<FileEditorHandle>();
     api.override('fs.writeTextRef', async () => ({ ok: false, conflict: true, error: 'save conflict' }));

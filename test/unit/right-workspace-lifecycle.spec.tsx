@@ -27,7 +27,11 @@ vi.mock('../../src/renderer/src/hooks/useWorkspaceFile', () => ({
     } })
 }));
 vi.mock('../../src/renderer/src/keybindings/KeybindingHost', () => ({ useKeybinding: () => {}, useChordLabel: () => '', useOverlayDismiss: () => {} }));
-vi.mock('../../src/renderer/src/panels/GitPanel', () => ({ GitPanel: () => null }));
+vi.mock('../../src/renderer/src/panels/GitPanel', async () => {
+  const React = await import('react');
+  return { GitPanel: ({ layout, revealAbs }: { layout: string; revealAbs?: { path: string } | null }) =>
+    layout === 'resources' ? React.createElement('output', { 'data-testid': 'git-reveal' }, revealAbs?.path ?? '') : null };
+});
 vi.mock('../../src/renderer/src/panels/FilesPanel', async () => {
   const React = await import('react');
   return { FilesPanel: React.forwardRef(() => null) };
@@ -144,4 +148,23 @@ it('keeps the command available when native replay fails, then retries it agains
   expect(redo.disabled).toBe(false);
   expect(api.mockOf('browser.open')).not.toHaveBeenCalled();
   expect(api.mockOf('browser.navigate')).not.toHaveBeenCalled();
+});
+
+it('损坏的归档标签数据不会被初始空快照覆盖', async () => {
+  const key = 'muster.right-workspace.archived-tabs.v1';
+  localStorage.setItem(key, '{invalid');
+  render(tree(true));
+  await waitFor(() => expect(state.flash).toHaveBeenCalled());
+  expect(localStorage.getItem(key)).toBe('{invalid');
+});
+
+it('切换工作区再返回不会重放之前拖入 Git 的定位请求', async () => {
+  const view = render(tree(true));
+  const git = await screen.findByRole('tab', { name: 'Git' });
+  fireEvent.drop(git, { dataTransfer: { types: ['application/x-muster-paths'], getData: (type: string) =>
+    type === 'application/x-muster-paths' ? '["E:/ws/a.txt"]' : '', files: [] } });
+  await waitFor(() => expect(screen.getByTestId('git-reveal').textContent).toBe('E:/ws/a.txt'));
+  state.workspaceId = 'other'; view.rerender(tree(false));
+  state.workspaceId = 'ws'; view.rerender(tree(true));
+  await waitFor(() => expect(screen.getByTestId('git-reveal').textContent).toBe(''));
 });

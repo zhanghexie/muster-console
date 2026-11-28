@@ -1,9 +1,14 @@
+import { useMemoryFlowParticles } from '../hooks/useMemoryFlowParticles';
+import { useElementClientSize } from '../hooks/useElementClientSize';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useInterval } from '../hooks/useInterval';
+import { useDomEvent } from '../hooks/useDomEvent';
 /**
  * 按需自动记忆总览：候选→专用 Pi 会话→长期知识；任务历史与提醒独立。
  * 实际账本事件驱动边计数与近五分钟脉冲，系统进度不作为人工待办。
  * 保留既有画布缩放、平移、适配与动态列表的交互。
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
   MemoryCenterEntriesResult,
@@ -401,36 +406,19 @@ export function MemoryOverview({
   live?:MemoryOverviewLive;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const rootRef = useRef<HTMLDivElement>(null);
-  const cardRef = useRef<HTMLDivElement>(null);
-  const [compact, setCompact] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [rootSizeRef, rootSize] = useElementClientSize<HTMLDivElement>();
+  const [cardSizeRef, cardSize] = useElementClientSize<HTMLDivElement>();
+  const attachRoot = useCallback((node: HTMLDivElement | null) => { rootRef.current = node; rootSizeRef(node); }, [rootSizeRef]);
+  const attachCard = useCallback((node: HTMLDivElement | null) => { cardRef.current = node; cardSizeRef(node); }, [cardSizeRef]);
+  const compact = !!rootSize && (rootSize.width < 1100 || rootSize.height < 520);
   const [feedOverride, setFeedOverride] = useState<boolean | null>(null);
   const feedOpen = feedOverride ?? !compact;
   const feedPresence = usePresence(feedOpen);
-  const [fitScale, setFitScale] = useState(1);
+  const fitScale = cardSize ? Math.max(0.05, Math.min(1400 / 1090, (cardSize.width - 24) / 1090, (cardSize.height - 24) / 700)) : 1;
   const [zoom, setZoom] = useState<number | null>(null);
   const scale = zoom ?? fitScale;
-
-  useEffect(() => {
-    const root = rootRef.current;
-    const card = cardRef.current;
-    if (!root || !card) return;
-    const measure = () => {
-      // Observe the whole panel for disclosure, so opening the feed cannot cause a resize loop.
-      if (root.clientWidth && root.clientHeight) {
-        setCompact(root.clientWidth < 1100 || root.clientHeight < 520);
-      }
-      if (card.clientWidth && card.clientHeight) {
-        setFitScale(Math.max(0.05, Math.min(1400 / 1090,
-          (card.clientWidth - 24) / 1090, (card.clientHeight - 24) / 700)));
-      }
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(root);
-    observer.observe(card);
-    return () => observer.disconnect();
-  }, []);
 
   const changeZoom = (factor: number) => {
     setTip(null);
@@ -459,10 +447,7 @@ export function MemoryOverview({
     setSelection(null);
     setPanning(false);
   };
-  useEffect(() => {
-    window.addEventListener('blur', cancelGesture);
-    return () => window.removeEventListener('blur', cancelGesture);
-  }, []);
+  useDomEvent(window, 'blur', cancelGesture);
   useLayoutEffect(() => {
     const focus = focusAfterZoom.current;
     const card = cardRef.current;
@@ -535,62 +520,25 @@ export function MemoryOverview({
   const pathRefs = useRef<Record<string, SVGPathElement | null>>({});
   const [hoverId, setHoverId] = useState<string | null>(null);
   const [tip, setTip] = useState<TipState | null>(null);
-  const [extra, setExtra] = useState<{ intents: number; recycle: number; lastConsolAt: number | null }>({
-    intents: 0,
-    recycle: 0,
-    lastConsolAt: null
+  const [pollRevision, setPollRevision] = useState(0);
+  const extraQuery = useAsyncQuery(live ? null : [center?.files.worker.hash], async () => {
+    const [intents, recycle, log] = await Promise.all([
+      window.api.memoryCenter.intents(), window.api.memoryCenter.recycle(), window.api.memoryCenter.log()
+    ]);
+    return { intents: intents.items.filter(item => ACTIVE_INTENT.has(item.state)).length,
+      recycle: recycle.preimages.length, lastConsolAt: log.items[0]?.finishedAt ?? null };
   });
-  const [feed, setFeed] = useState<MemoryCenterEventsResult | null>(null);
-  const [stagingBacklog, setStagingBacklog] = useState(0);
-
-  useEffect(() => {
-    if(live)return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const [intents, recycle, log] = await Promise.all([
-          window.api.memoryCenter.intents(),
-          window.api.memoryCenter.recycle(),
-          window.api.memoryCenter.log()
-        ]);
-        if (cancelled) return;
-        const last = log.items[0]?.finishedAt ?? null;
-        setExtra({
-          intents: intents.items.filter((it) => ACTIVE_INTENT.has(it.state)).length,
-          recycle: recycle.preimages.length,
-          lastConsolAt: last
-        });
-      } catch {
-        /* 角标失败不挡图 */
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [center?.files.worker.hash,!!live]);
-
-  // 事件账本 + 暂存积压：30s 轮询（沿用 MemoryCenterBadge 节奏）；失败静默保持上次值
-  useEffect(() => {
-    if(live)return;
-    let alive = true;
-    const pull = (): void => {
-      Promise.all([window.api.memoryCenter.events({ limit: 200 }), window.api.memoryCenter.stagingList()])
-        .then(([ev, st]) => {
-          if (!alive) return;
-          setFeed(ev ?? null);
-          setStagingBacklog(st?.pendingCount ?? 0);
-        })
-        .catch(() => undefined);
-    };
-    pull();
-    const timer = window.setInterval(pull, POLL_MS);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [!!live]);
-
-  useEffect(()=>{if(live){setFeed(live.feed);setStagingBacklog(live.backlog);}},[live]);
+  const extra = extraQuery.data ?? { intents: 0, recycle: 0, lastConsolAt: null };
+  useInterval(live ? null : POLL_MS, () => setPollRevision(value => value + 1));
+  const feedQuery = useAsyncQuery(live ? null : [pollRevision], async () => {
+    const [events, staging] = await Promise.all([window.api.memoryCenter.events({ limit: 200 }), window.api.memoryCenter.stagingList()]);
+    return { feed: events ?? null, backlog: staging?.pendingCount ?? 0 };
+  });
+  const [lastLive, setLastLive] = useState(live);
+  if (live && lastLive !== live) setLastLive(live);
+  const fallbackFeed = feedQuery.loading || feedQuery.error ? lastLive : feedQuery.data;
+  const feed = live?.feed ?? fallbackFeed?.feed ?? lastLive?.feed ?? feedQuery.data?.feed ?? null;
+  const stagingBacklog = live?.backlog ?? fallbackFeed?.backlog ?? lastLive?.backlog ?? feedQuery.data?.backlog ?? 0;
 
   const stats: OverviewStats = useMemo(
     () => live?.stats??({
@@ -633,55 +581,7 @@ export function MemoryOverview({
 
   const paths = useMemo(() => EDGES.map((e) => ({ ...e, d: rounded(e.pts) })), []);
 
-  useEffect(() => {
-    if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-      return;
-    const movers: Array<{ el: SVGCircleElement; path: SVGPathElement; len: number; speed: number; t: number }> = [];
-    const layer = cardRef.current?.querySelector('#mflow-particles');
-    if (!layer) return;
-    layer.replaceChildren();
-    for (const cfg of FLOW) {
-      if (!flowEdges.has(cfg.id)) continue; // 真信号门控：无近期事件不挂粒子
-      const path = pathRefs.current[cfg.id];
-      if (!path) continue;
-      let len = 1;
-      try {
-        len = path.getTotalLength() || 1;
-      } catch {
-        len = 1;
-      }
-      for (let i = 0; i < cfg.n; i++) {
-        const c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        c.setAttribute('r', '2.1');
-        c.setAttribute('class', 'mflow-particle');
-        c.setAttribute('fill', cfg.color);
-        layer.appendChild(c);
-        movers.push({ el: c, path, len, speed: cfg.speed, t: Math.random() * (len / cfg.speed) });
-      }
-    }
-    let last = performance.now();
-    let raf = 0;
-    const tick = (now: number): void => {
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      for (const m of movers) {
-        m.t = (m.t + dt) % (m.len / m.speed);
-        try {
-          const pt = m.path.getPointAtLength(Math.min(m.len, m.t * m.speed));
-          m.el.setAttribute('cx', String(pt.x));
-          m.el.setAttribute('cy', String(pt.y));
-        } catch {
-          /* jsdom 无 path 测长 */
-        }
-      }
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(raf);
-      layer.replaceChildren();
-    };
-  }, [paths, flowEdges]);
+  useMemoryFlowParticles(cardRef, pathRefs, FLOW, flowEdges);
 
   const showTip = useCallback(
     (el: Element, title: string, body: string, nav: string) => {
@@ -735,7 +635,7 @@ export function MemoryOverview({
   };
 
   return (
-    <div className="memory-overview" data-testid="memory-overview" ref={rootRef}>
+    <div className="memory-overview" data-testid="memory-overview" ref={attachRoot}>
       <div className="memory-overview-toolbar">
         <div className="memory-overview-zoom" role="group" aria-label={t('总览图缩放')}>
           <button className="ui-btn tiny" aria-label={t('缩小总览图')} onClick={() => changeZoom(1 / 1.2)}>−</button>
@@ -749,7 +649,7 @@ export function MemoryOverview({
       <div className="memory-overview-body">
       <div className="memory-overview-graph">
       <div className={`memory-overview-card${panning ? ' is-panning' : ''}${selection ? ' is-selecting' : ''}`}
-        ref={cardRef} onScroll={hideTip}
+        ref={attachCard} onScroll={hideTip}
         onDoubleClick={event => { if (isBlank(event.target)) resetView(); }}
         onPointerDown={startGesture} onPointerMove={moveGesture} onPointerUp={finishGesture}
         onPointerCancel={cancelGesture} onLostPointerCapture={cancelGesture}

@@ -1,4 +1,6 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { MOTION, usePresenceValue } from './motion';
 
@@ -30,36 +32,34 @@ type TipState = {
 export function TooltipHost(): React.JSX.Element | null {
   const [tip, setTip] = useState<TipState | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
-  const timerRef = useRef<number | null>(null);
+  const timer = useScheduledTimeout();
   const targetRef = useRef<Element | null>(null);
   /** 悬停期间被摘掉的 title，归还用 */
-  const stolenTitles = useRef(new WeakMap<Element, string>());
+  const stolenTitles = useRef(new Map<Element, string>());
   const { presence, value: shownTip } = usePresenceValue(tip, MOTION.microMs);
   const liveTipRef = useRef<TipState | null>(null);
   liveTipRef.current = tip;
   const warmUntilRef = useRef(0);
 
-  const clearTimer = (): void => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-  };
-
-  const restoreTitle = (el: Element): void => {
-    const t = stolenTitles.current.get(el);
-    if (t !== undefined) {
-      stolenTitles.current.delete(el);
-      // React 可能在悬停期间重灌了新值；只还空缺，不覆盖新值
-      if (!el.hasAttribute('title')) el.setAttribute('title', t);
-    }
-  };
+  useLayoutEffect(() => {
+    const suppressed = stolenTitles.current;
+    return () => {
+      for (const [element, text] of suppressed) {
+        if (!element.hasAttribute('title')) element.setAttribute('title', text);
+      }
+      suppressed.clear();
+      targetRef.current = null;
+    };
+  }, []);
 
   /** warm：因指针移出而隐藏（扫按钮）才开热身窗口；点击/滚动/拖拽等打断不开 */
   const hide = (warm = false, keepTitleSuppressed = false): void => {
-    clearTimer();
-    if (!keepTitleSuppressed && targetRef.current) {
-      restoreTitle(targetRef.current);
+    timer.cancel();
+    if (!keepTitleSuppressed) {
+      for (const [element, text] of stolenTitles.current) {
+        if (!element.hasAttribute('title')) element.setAttribute('title', text);
+      }
+      stolenTitles.current.clear();
       targetRef.current = null;
     }
     if (warm && liveTipRef.current?.stage === 'shown') {
@@ -72,14 +72,11 @@ export function TooltipHost(): React.JSX.Element | null {
 
   /** 摘 title 并返回文本；已摘过则返回记录值 */
   const suppress = (el: Element): string => {
-    const existing = stolenTitles.current.get(el);
-    if (existing !== undefined) return existing;
-    const t = el.getAttribute('title') ?? '';
-    if (t) {
-      stolenTitles.current.set(el, t);
-      el.removeAttribute('title');
-    }
-    return t;
+    const text = el.getAttribute('title');
+    if (!text) return stolenTitles.current.get(el) ?? '';
+    stolenTitles.current.set(el, text);
+    el.removeAttribute('title');
+    return text;
   };
 
   const schedule = (el: Element, text: string, delay: number): void => {
@@ -89,110 +86,96 @@ export function TooltipHost(): React.JSX.Element | null {
       setTip({ text, left: 0, top: 0, stage: 'pending', instant: true, topLayer });
       return;
     }
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
+    timer.schedule(() => {
       setTip({ text, left: 0, top: 0, stage: 'pending', instant: false, topLayer });
     }, delay);
   };
 
   const track = (el: Element, text: string, delay: number): void => {
-    clearTimer();
-    const prev = targetRef.current;
-    // 切到嵌套在旧宿主内的内层目标（看板卡 → 快捷按钮）时不要归还外层 title：
-    // 指针仍在外层内，归还会让原生提示沿祖先链找到外层 title，与主题化内层提示同屏
-    if (prev && prev !== el && !prev.contains(el)) restoreTitle(prev);
+    timer.cancel();
+    // 保持当前目标及其祖先的原生提示受控，离开其范围后归还。
+    for (const [element, priorTitle] of stolenTitles.current) {
+      if (element.contains(el)) continue;
+      if (!element.hasAttribute('title')) element.setAttribute('title', priorTitle);
+      stolenTitles.current.delete(element);
+    }
     schedule(el, text, delay);
   };
 
-  useEffect(() => {
-    const onOver = (e: MouseEvent): void => {
-      const t = e.target as Element | null;
-      if (!t || typeof t.closest !== 'function') return;
-      // 按住拖拽中不出提示
-      if (e.buttons) {
-        hide();
-        return;
-      }
-      const cur = targetRef.current;
-      // 同一宿主内部移动：先看落点是否在内层带 title 的子元素上（如轨迹泳道
-      // 行提示嵌段提示）——内层优先接管；否则 React 可能重灌了宿主 title，压回去保活
-      if (cur && cur !== t && cur.contains(t)) {
-        const inner = t.closest('[title]');
-        if (inner && inner !== cur) {
-          const innerText = suppress(inner);
-          if (innerText.trim()) {
-            track(inner, innerText, SHOW_DELAY_HOVER);
-            return;
-          }
+  const onOver = (e: MouseEvent): void => {
+    const t = e.target as Element | null;
+    if (!t || typeof t.closest !== 'function') return;
+    // 按住拖拽中不出提示
+    if (e.buttons) {
+      hide();
+      return;
+    }
+    const cur = targetRef.current;
+    // 同一宿主内部移动：先看落点是否在内层带 title 的子元素上（如轨迹泳道
+    // 行提示嵌段提示）——内层优先接管；否则 React 可能重灌了宿主 title，压回去保活
+    if (cur && cur !== t && cur.contains(t)) {
+      const inner = t.closest('[title]');
+      if (inner && inner !== cur) {
+        const innerText = suppress(inner);
+        if (innerText.trim()) {
+          track(inner, innerText, SHOW_DELAY_HOVER);
+          return;
         }
-        if (cur.hasAttribute('title')) suppress(cur);
-        return;
       }
-      const el = t.closest('[title]');
-      if (!el || el === cur) return;
-      const text = suppress(el);
-      if (!text.trim()) {
-        hide();
-        return;
-      }
-      track(el, text, SHOW_DELAY_HOVER);
-    };
+      if (cur.hasAttribute('title')) suppress(cur);
+      return;
+    }
+    const el = t.closest('[title]');
+    if (!el || el === cur) return;
+    const text = suppress(el);
+    if (!text.trim()) {
+      hide();
+      return;
+    }
+    track(el, text, SHOW_DELAY_HOVER);
+  };
 
-    const onOut = (e: MouseEvent): void => {
-      const cur = targetRef.current;
-      if (!cur) return;
-      const rel = e.relatedTarget as Element | null;
-      if (rel && typeof rel.contains === 'function' && cur.contains(rel)) return;
-      const t = e.target as Element | null;
-      if (t && (t === cur || cur.contains(t))) hide(true);
-    };
+  const onOut = (e: MouseEvent): void => {
+    const cur = targetRef.current;
+    if (!cur) return;
+    const rel = e.relatedTarget as Element | null;
+    if (rel && typeof rel.contains === 'function' && cur.contains(rel)) return;
+    const t = e.target as Element | null;
+    if (t && (t === cur || cur.contains(t))) hide(true);
+  };
 
-    const onFocusIn = (e: FocusEvent): void => {
-      const t = e.target as Element | null;
-      if (!t || typeof t.closest !== 'function') return;
-      if (targetRef.current) return; // 鼠标已在同一目标上时不重复调度
-      const el = t.closest('[title]');
-      if (!el) return;
-      const text = suppress(el);
-      if (!text.trim()) return;
-      track(el, text, SHOW_DELAY_FOCUS);
-    };
+  const onFocusIn = (e: FocusEvent): void => {
+    const t = e.target as Element | null;
+    if (!t || typeof t.closest !== 'function') return;
+    if (targetRef.current) return; // 鼠标已在同一目标上时不重复调度
+    const el = t.closest('[title]');
+    if (!el) return;
+    const text = suppress(el);
+    if (!text.trim()) return;
+    track(el, text, SHOW_DELAY_FOCUS);
+  };
 
-    const onFocusOut = (): void => {
-      if (targetRef.current) hide();
-    };
+  const onFocusOut = (): void => {
+    if (targetRef.current) hide();
+  };
 
-    const onBlock = (): void => hide();
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && targetRef.current) {
-        // 保留当前 title 接管直到移出，避免原生气泡在指针不动时补弹。
-        hide(false, true);
-      }
-    };
+  const onBlock = (): void => hide();
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229 && targetRef.current) {
+      // 保留当前 title 接管直到移出，避免原生气泡在指针不动时补弹。
+      hide(false, true);
+    }
+  };
 
-    window.addEventListener('mouseover', onOver, true);
-    window.addEventListener('mouseout', onOut, true);
-    window.addEventListener('focusin', onFocusIn, true);
-    window.addEventListener('focusout', onFocusOut, true);
-    window.addEventListener('mousedown', onBlock, true);
-    window.addEventListener('wheel', onBlock, { capture: true, passive: true });
-    window.addEventListener('scroll', onBlock, true);
-    window.addEventListener('contextmenu', onBlock, true);
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('mouseover', onOver, true);
-      window.removeEventListener('mouseout', onOut, true);
-      window.removeEventListener('focusin', onFocusIn, true);
-      window.removeEventListener('focusout', onFocusOut, true);
-      window.removeEventListener('mousedown', onBlock, true);
-      window.removeEventListener('wheel', onBlock, true);
-      window.removeEventListener('scroll', onBlock, true);
-      window.removeEventListener('contextmenu', onBlock, true);
-      window.removeEventListener('keydown', onKeyDown, true);
-      clearTimer();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useDomEvent(window, 'mouseover', onOver, true);
+  useDomEvent(window, 'mouseout', onOut, true);
+  useDomEvent(window, 'focusin', onFocusIn, true);
+  useDomEvent(window, 'focusout', onFocusOut, true);
+  useDomEvent(window, 'mousedown', onBlock, true);
+  useDomEvent(window, 'wheel', onBlock, { capture: true, passive: true });
+  useDomEvent(window, 'scroll', onBlock, true);
+  useDomEvent(window, 'contextmenu', onBlock, true);
+  useDomEvent(window, 'keydown', onKeyDown, true);
 
   useLayoutEffect(() => {
     const element = tipRef.current;

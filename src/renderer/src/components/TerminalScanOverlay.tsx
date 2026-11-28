@@ -1,4 +1,6 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useResizeObserver } from '../hooks/useResizeObserver';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useListKeyboardNav } from '../hooks/useListKeyboardNav';
 import { copySelectionText, openSelectionUrl } from '../terminal/selectionActions';
@@ -163,12 +165,15 @@ export function TerminalScanOverlay({
 }: Props): React.JSX.Element {
   const { t } = useTranslation();
   const [activeId, setActiveId] = useState<string | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const setRoot = useCallback((node: HTMLDivElement | null) => {
+    rootRef.current = node;
+    if (autoFocus) node?.focus();
+  }, [autoFocus]);
   const paintRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 1, h: 1 });
-  const [ready, setReady] = useState(false);
-  const [appearance, setAppearance] = useState(getResolvedAppearance);
-  useEffect(() => subscribeAppearance(setAppearance), []);
+  const [painted, setPainted] = useState<HTMLCanvasElement | null>(null);
+  const appearance = useSyncExternalStore(subscribeAppearance, getResolvedAppearance);
 
   const activeHit = useMemo(
     () => hits.find((h) => h.id === activeId) ?? null,
@@ -206,51 +211,32 @@ export function TerminalScanOverlay({
     }));
   }, [flatHitOrder]);
 
-  useEffect(() => {
-    if (autoFocus) rootRef.current?.focus();
-  }, [autoFocus]);
+  const measure = (): void => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (rect) setSize(previous => previous.w === rect.width && previous.h === rect.height ? previous : { w: rect.width, h: rect.height });
+  };
+  const observed = useMemo(() => [rootRef], []);
+  useResizeObserver(observed, measure);
+  useLayoutEffect(measure, []);
 
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    const sync = (): void => {
-      const r = el.getBoundingClientRect();
-      setSize({ w: r.width, h: r.height });
-    };
-    sync();
-    const ro = new ResizeObserver(sync);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  useEffect(() => {
-    let cancelled = false;
-    const paint = paintRef.current;
-    if (!paint || size.w < 2 || size.h < 2) return;
-
-    setReady(false);
-    void (async () => {
-      if (!snapshot) {
-        if (!cancelled) setReady(false);
-        return;
-      }
-      const composed = await composeFromSnapshot(snapshot, size.w, size.h, clearHoles, appearance.cssVars['--scrim']!);
-      if (cancelled || !composed || !paintRef.current) return;
-      const target = paintRef.current;
-      target.width = composed.width;
-      target.height = composed.height;
-      const ctx = target.getContext('2d');
-      if (!ctx) return;
-      ctx.setTransform(1, 0, 0, 1, 0, 0);
-      ctx.clearRect(0, 0, target.width, target.height);
-      ctx.drawImage(composed, 0, 0);
-      setReady(true);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [snapshot, size.w, size.h, clearHoles, appearance]);
+  const scrim = appearance.cssVars['--scrim']!;
+  const hasSnapshot = Boolean(snapshot && size.w >= 2 && size.h >= 2);
+  const composition = useAsyncQuery(hasSnapshot ? [snapshot, size.w, size.h, clearHoles, scrim] : null,
+    () => composeFromSnapshot(snapshot!, size.w, size.h, clearHoles, scrim));
+  const image = hasSnapshot && !composition.loading && !composition.error ? composition.data ?? null : null;
+  useLayoutEffect(() => {
+    const target = paintRef.current;
+    if (!target || !image) return;
+    target.width = image.width;
+    target.height = image.height;
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, target.width, target.height);
+    ctx.drawImage(image, 0, 0);
+    setPainted(image);
+  }, [image]);
+  const ready = image !== null && painted === image;
 
   useOverlayDismiss(true, onEscape ?? onClose);
 
@@ -472,7 +458,7 @@ export function TerminalScanOverlay({
 
   return (
     <div
-      ref={rootRef}
+      ref={setRoot}
       className="term-scan-mask"
       role="presentation"
       style={rootStyle}

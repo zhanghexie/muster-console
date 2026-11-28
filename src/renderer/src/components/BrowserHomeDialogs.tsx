@@ -1,6 +1,6 @@
 import { ErrorTip } from './ErrorTip';
 import { randomUuid } from '../../../shared/randomUuid';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -25,10 +25,13 @@ export function BrowserHomeEditor({ request, onClose, onSave }: {
   const { t } = useTranslation();
   const { presence, value: current } = usePresenceValue(request);
   const [label, setLabel] = useState(''), [url, setUrl] = useState(''), [description, setDescription] = useState(''), [error, setError] = useState('');
-  useEffect(() => {
-    if (!request) return;
-    setLabel(request.label ?? ''); setUrl(request.url ?? ''); setDescription(request.description ?? ''); setError('');
-  }, [request]);
+  const [previousRequest, setPreviousRequest] = useState(request);
+  if (previousRequest !== request) {
+    setPreviousRequest(request);
+    if (request) {
+      setLabel(request.label ?? ''); setUrl(request.url ?? ''); setDescription(request.description ?? ''); setError('');
+    }
+  }
   useOverlayDismiss(!!request && presence.stage !== 'out', onClose);
   if (!presence.mounted || !current) return null;
   const title = current.kind === 'folder' ? t('新建文件夹') : current.kind === 'bookmark' ? t('新建收藏') : current.kind === 'rename' ? t('重命名') : t('编辑描述');
@@ -60,7 +63,11 @@ export function BrowserHomeEngines({ open, value, onClose, onChange }: {
   const { t } = useTranslation();
   const presence = usePresence(open);
   const [editing, setEditing] = useState<string | null>(null), [name, setName] = useState(''), [url, setUrl] = useState(''), [error, setError] = useState('');
-  useEffect(() => { if (open) { setEditing(null); setName(''); setUrl(''); setError(''); } }, [open]);
+  const [previousOpen, setPreviousOpen] = useState(open);
+  if (previousOpen !== open) {
+    setPreviousOpen(open);
+    if (open) { setEditing(null); setName(''); setUrl(''); setError(''); }
+  }
   useOverlayDismiss(open && presence.stage !== 'out', onClose);
   if (!presence.mounted) return null;
   const reset = () => { setEditing(null); setName(''); setUrl(''); setError(''); };

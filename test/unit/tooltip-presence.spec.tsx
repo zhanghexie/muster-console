@@ -35,6 +35,24 @@ describe('TooltipHost 进出场', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it('restores both native titles when the tooltip host detaches during nested hover', () => {
+    const targets = (show: boolean) => <>
+      {show && <TooltipHost />}
+      <div title="外层提示" data-testid="outer"><button title="内层提示" data-testid="inner">内层</button></div>
+    </>;
+    const view = render(targets(true));
+    const outer = view.getByTestId('outer'), inner = view.getByTestId('inner');
+    hover(outer);
+    hover(inner);
+    expect(outer.hasAttribute('title')).toBe(false);
+    expect(inner.hasAttribute('title')).toBe(false);
+    view.rerender(targets(false));
+    expect(outer.getAttribute('title')).toBe('外层提示');
+    expect(inner.getAttribute('title')).toBe('内层提示');
+    act(() => vi.advanceTimersByTime(350));
+    expect(tipEl()).toBeNull();
+  });
+
   it('移出后保留 DOM 播退场（stage=out，内容冻结），退场时长过后才卸载', () => {
     const { getByTestId } = render(<Harness />);
     const a = getByTestId('a');

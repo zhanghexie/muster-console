@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { GitRepoLocation, GitWorktreeInfo, SessionMeta } from '../../../../shared/types';
+import type { SessionMeta } from '../../../../shared/types';
 import { pathKey } from '../../../../shared/pathKey';
 import { sessionWorktreeReviewRepos } from '../../../../shared/sessionWorktreeReview';
 import { CustomSelect, type SelectOption } from '../../components/CustomSelect';
 import { IconFork } from '../../components/icons';
 import { useScopedGit } from './GitWorkspaceScope';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 
 type WorktreeChoice = SelectOption & { repoPath: string };
 
@@ -26,32 +27,23 @@ export function WorktreeSwitcher({ workspaceId, rootsRevision, session, repoPath
   const { t } = useTranslation();
   const git = useScopedGit();
   const [query, setQuery] = useState(0);
-  const [lookup, setLookup] = useState<{
-    query: number; locations: GitRepoLocation[]; related: GitWorktreeInfo[]; error: string;
-  }>();
   const selection = useRef(0);
   const available = useRef(enabled);
   available.current = enabled;
   useLayoutEffect(() => () => { selection.current++; }, [enabled, repoPath, workspaceId, rootsRevision]);
   const refresh = useCallback(() => setQuery(current => current + 1), []);
 
-  useEffect(() => {
-    if (!query || !enabled) return;
-    let valid = true;
+  const { data: lookup } = useAsyncQuery(query && enabled ? [query, workspaceId, rootsRevision, repoPath, t] : null, async () => {
     const list = window.api.git.listRepoLocations(false, workspaceId).then(result => {
       if (result.workspaceId !== workspaceId || result.rootsRevision !== rootsRevision) throw new Error(t('工作区来源已变更'));
       return result;
     });
-    const related = git.worktreeList(repoPath);
-    void Promise.allSettled([list, related]).then(([locations, worktrees]) => {
-      if (!valid) return;
-      const error = [locations, worktrees].flatMap(result => result.status === 'rejected' ? [String(result.reason)] : []);
-      if (locations.status === 'fulfilled' && locations.value.issueCount) error.unshift(t('仓库扫描未完成'));
-      setLookup({ query, locations: locations.status === 'fulfilled' ? locations.value.repos : [],
-        related: worktrees.status === 'fulfilled' ? worktrees.value : [], error: error.join('\n') });
-    });
-    return () => { valid = false; };
-  }, [query, enabled, workspaceId, rootsRevision, repoPath, git, t]);
+    const [locations, worktrees] = await Promise.allSettled([list, git.worktreeList(repoPath)]);
+    const error = [locations, worktrees].flatMap(result => result.status === 'rejected' ? [String(result.reason)] : []);
+    if (locations.status === 'fulfilled' && locations.value.issueCount) error.unshift(t('仓库扫描未完成'));
+    return { query, locations: locations.status === 'fulfilled' ? locations.value.repos : [],
+      related: worktrees.status === 'fulfilled' ? worktrees.value : [], error: error.join('\n') };
+  });
 
   const options = useMemo(() => {
     const choices = new Map<string, WorktreeChoice>();

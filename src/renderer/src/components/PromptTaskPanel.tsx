@@ -1,6 +1,9 @@
+import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip } from './ErrorTip';
 import { AppConfirmDialog } from './AppConfirmDialog';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef } from 'react';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useInterval } from '../hooks/useInterval';
 import { useTranslation } from 'react-i18next';
 import type { PromptTask } from '../../../shared/types';
 import { t } from '../../../shared/i18n';
@@ -54,55 +57,40 @@ export function PromptTaskPanel({ onNavigateToSession }: { onNavigateToSession?:
   const { runtimes } = useRuntimesStore();
   const { workspaces, activeWorkspaceId } = useWorkspaceStore();
   const workspace = workspaces.find(ws => ws.id === activeWorkspaceId);
-  const activeRef = useRef(activeWorkspaceId);
-  const createRevision = useRef(0);
-  if (activeRef.current !== activeWorkspaceId) createRevision.current++;
-  activeRef.current = activeWorkspaceId;
-  const mounted = useRef(true);
-  const refreshRevision = useRef(0);
-  const [creating, setCreating] = useState(false);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; refreshRevision.current++; }; }, []);
+  const createOwner = useRequestOwner(activeWorkspaceId);
+  const refreshOwner = useRequestOwner(activeWorkspaceId);
+  const [creating, setCreating] = useScopedState([activeWorkspaceId], false);
   const availability = useRuntimeAvailability(true);
   const registeredRef = useRef(runtimes);
   registeredRef.current = runtimes;
   const enabledRuntimes = useMemo(() => availableRuntimeEntries(availability.snapshot, runtimes), [availability.snapshot, runtimes]);
-  const [tasks, setTasks] = useState<PromptTask[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [tasks, setTasks] = useScopedState<PromptTask[]>([activeWorkspaceId], () => []);
+  const [selectedId, setSelectedId] = useScopedState<string | null>([activeWorkspaceId], null);
   /** 刚创建的任务：详情挂载后直接进编辑态（免得新建完还要再点一次「编辑」） */
-  const [justCreatedId, setJustCreatedId] = useState<string | null>(null);
-  const [detailView, setDetailView] = useState<DetailView>('detail');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [error, setError] = useState('');
+  const [justCreatedId, setJustCreatedId] = useScopedState<string | null>([activeWorkspaceId], null);
+  // 切换任务即回到详情；当前任务的历史页签由用户控制。
+  const [detailView, setDetailView] = useScopedState<DetailView>([selectedId], 'detail');
+  const [confirmDeleteId, setConfirmDeleteId] = useScopedState<string | null>([activeWorkspaceId], null);
+  const [error, setError] = useScopedState([activeWorkspaceId], '');
 
   const refresh = useCallback(async () => {
-    const generation = ++refreshRevision.current;
+    const generation = refreshOwner.begin();
     try {
       setError('');
       if (!activeWorkspaceId) { setTasks([]); return; }
       const result = (await window.api.services.list(activeWorkspaceId)) as { services: PromptTask[] };
-      if (!mounted.current || activeRef.current !== activeWorkspaceId || refreshRevision.current !== generation) return;
+      if (!refreshOwner.isCurrent(generation)) return;
       const scheduled = result.services;
       setTasks(scheduled);
       setSelectedId((current) =>
         current && scheduled.some((task) => task.id === current) ? current : null
       );
     } catch (e) {
-      if (mounted.current && activeRef.current === activeWorkspaceId && refreshRevision.current === generation) setError((e as Error).message);
+      if (refreshOwner.isCurrent(generation)) setError((e as Error).message);
     }
-  }, [activeWorkspaceId]);
+  }, [activeWorkspaceId, refreshOwner]);
 
-  useEffect(() => {
-    setCreating(false);
-    setTasks([]); setSelectedId(null); setJustCreatedId(null); setConfirmDeleteId(null);
-    void refresh();
-    const timer = setInterval(() => void refresh(), 15_000);
-    return () => clearInterval(timer);
-  }, [refresh]);
-
-  // 切换选中任务时回到「详情」页签；停留在同一任务内切页签不受影响。
-  useEffect(() => {
-    setDetailView('detail');
-  }, [selectedId]);
+  useInterval(15_000, () => void refresh(), { immediate: true, restartKey: activeWorkspaceId });
 
   const taskIds = useMemo(() => tasks.map((t) => t.id), [tasks]);
   const selectedTask = useMemo(
@@ -127,16 +115,16 @@ export function PromptTaskPanel({ onNavigateToSession }: { onNavigateToSession?:
   const create = async (): Promise<void> => {
     if (creating || !availability.ready || !enabledRuntimes.length || !workspace) return;
     const workspaceId = workspace.id;
-    const generation = ++createRevision.current;
+    const generation = createOwner.begin();
     setCreating(true);
     try {
       setError('');
       const root = defaultRootFor(workspace);
       const target = { workspaceId, rootId: root.id, rootsRevision: workspace.rootsRevision };
       const cfg = await window.api.config.get();
-      if (!mounted.current || activeRef.current !== workspaceId || createRevision.current !== generation) return;
+      if (!createOwner.isCurrent(generation)) return;
       const checked = await availability.refresh(true);
-      if (!mounted.current || activeRef.current !== workspaceId || createRevision.current !== generation) return;
+      if (!createOwner.isCurrent(generation)) return;
       const available = availableRuntimeEntries(checked, registeredRef.current);
       const runtime =
         available.find((r) => r.id === cfg.defaultRuntime)?.id ?? available[0]?.id;
@@ -152,15 +140,15 @@ export function PromptTaskPanel({ onNavigateToSession }: { onNavigateToSession?:
         prompt: t('请在这里填写要执行的提示词'),
         schedule: { kind: 'daily', time: '09:00' }
       })) as PromptTask;
-      if (!mounted.current || activeRef.current !== workspaceId || createRevision.current !== generation) return;
+      if (!createOwner.isCurrent(generation)) return;
       await refresh();
-      if (!mounted.current || activeRef.current !== workspaceId || createRevision.current !== generation) return;
+      if (!createOwner.isCurrent(generation)) return;
       setSelectedId(task.id);
       setJustCreatedId(task.id);
     } catch (e) {
-      if (mounted.current && activeRef.current === workspaceId && createRevision.current === generation) setError((e as Error).message);
+      if (createOwner.isCurrent(generation)) setError((e as Error).message);
     } finally {
-      if (mounted.current && createRevision.current === generation) setCreating(false);
+      if (createOwner.isCurrent(generation)) setCreating(false);
     }
   };
 

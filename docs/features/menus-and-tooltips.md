@@ -14,6 +14,7 @@
 - 自绘菜单、Tooltip 与弹窗统一使用 `surface-overlay` 及对应前景，不在各域再次混色。`aria-disabled` 与原生 disabled 都使用显式禁用文字；hover 与键盘 active 填充同时排除两种禁用态，danger 禁用项也回落到禁用前景。状态提示使用成对的共享 fg/bg/border；声明回归在 `test/color-surfaces-css.mjs`，事件与 z-index 契约不变。
 
 来自原生选择器或任务输入框浮层的工具提示使用手动 popover，确保权限说明在对应菜单上方可见。
+`TooltipHost` 通过类型化 DOM 订阅接管指针与键盘事件。接管过的 `title` 在离开对应目标范围或宿主卸载时归还，嵌套目标也使用同一套机制。
 
 设置「模型与输入」中的模型目录是「模型列表」标题动作区按钮锚定的非模态 dialog 浮层（`ProviderModelCatalogPicker.tsx`），不撑高详情正文。打开时自动聚焦「搜索模型」，单击候选添加并关闭；Esc 关闭恢复触发按钮焦点，点击外部关闭保留点击目标焦点。开合复用 `usePresence` + `mp-pop`，退场立即 inert/aria-hidden；首次设置提示卡在目录打开期间隐藏。目录请求、候选来源与失败回退见 [模型服务商](model-providers.md)。
 

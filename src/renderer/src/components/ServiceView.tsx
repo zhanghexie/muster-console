@@ -1,5 +1,7 @@
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useInterval } from '../hooks/useInterval';
 import { ErrorTip, ErrorTipDetails } from './ErrorTip';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { parseModelKey } from '../modelKey';
 import type {
@@ -113,9 +115,8 @@ function ServiceViewContent({
   const [editing, setEditing] = useState(false);
   const [taskEditorOpen, setTaskEditorOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const refreshGeneration = useRef(0);
-  const mounted = useRef(true);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const refreshOwner = useRequestOwner(serviceId);
+  const actionOwner = useRequestOwner(serviceId);
   const source = useTaskSource(editing, workspaces.find(ws => ws.id === def?.workspaceId),
     def?.sourceRoot ?? { rootId: '', path: '' });
   const editingRef = useRef(false);
@@ -141,12 +142,17 @@ function ServiceViewContent({
   const selectedReady = availability.ready && runtimeSelectionAvailable(availability.snapshot, runtimes, runtime, piMode);
   const definitionReady = availability.ready && runtimeSelectionAvailable(availability.snapshot, runtimes, def?.runtime ?? '', def?.piModeId);
   const preservingWorker = runtime === def?.runtime && piMode === (def?.piModeId ?? '');
-  const verifyWorker = async (id: string, acpAgent?: string): Promise<boolean> => {
+  const verifyWorker = async (id: string, acpAgent: string | undefined, token: number): Promise<boolean> => {
     const checked = await availability.refresh(true);
-    if (!mounted.current) return false;
+    if (!actionOwner.isCurrent(token)) return false;
     if (!runtimeSelectionAvailable(checked, registeredRef.current, id, acpAgent)) throw new Error(t('所选 Worker 已不可用，请重新选择'));
     return true;
   };
+
+  const autoEditRef = useRef({ requested: autoEdit, consumed: false, onConsumed: onAutoEditConsumed });
+  autoEditRef.current.requested = autoEdit;
+  autoEditRef.current.onConsumed = onAutoEditConsumed;
+  const startAutoEditRef = useRef<(definition: PromptTask) => void>(() => {});
 
   /** 把任务定义灌进编辑字段（进入只读态 / 丢弃改动时用） */
   const applyDefToFields = useCallback((d: PromptTask): void => {
@@ -173,85 +179,90 @@ function ServiceViewContent({
   }, []);
 
   const refresh = useCallback(async () => {
-    const generation = ++refreshGeneration.current;
+    const generation = refreshOwner.begin();
     try {
       setError('');
       const [d, runsResult] = await Promise.all([
         window.api.services.get(serviceId) as Promise<PromptTask>,
         window.api.services.runs(serviceId)
       ]);
-      if (!mounted.current || generation !== refreshGeneration.current) return;
+      if (!refreshOwner.isCurrent(generation)) return;
       setDef(d);
       setRuns(runsResult.runs);
       // 编辑中：轮询只更新元数据与历史，不覆盖正在编辑的字段（防「改着改着被刷新」）
       if (!editingRef.current) applyDefToFields(d);
+      const request = autoEditRef.current;
+      if (request.requested && !request.consumed) {
+        request.consumed = true;
+        request.onConsumed?.();
+        startAutoEditRef.current(d);
+      }
     } catch (e) {
-      if (mounted.current && generation === refreshGeneration.current) setError((e as Error).message);
+      if (refreshOwner.isCurrent(generation)) setError((e as Error).message);
     }
-  }, [serviceId, applyDefToFields]);
+  }, [serviceId, applyDefToFields, refreshOwner]);
 
-  useEffect(() => {
-    void refresh();
-    const timer = setInterval(() => void refresh(), 15_000);
-    return () => clearInterval(timer);
-  }, [refresh]);
+  useInterval(15_000, () => void refresh(), { immediate: true, restartKey: refresh });
 
   const runNow = async (): Promise<void> => {
     if (busy || !def || !definitionReady) return;
+    const token = actionOwner.begin();
     setBusy(true);
     try {
-      if (!await verifyWorker(def.runtime, def.piModeId)) return;
+      if (!await verifyWorker(def.runtime, def.piModeId, token)) return;
       await window.api.services.runNow(serviceId);
       setTimeout(() => void refresh(), 3000);
     } catch (e) {
-      if (mounted.current) setError((e as Error).message);
+      if (actionOwner.isCurrent(token)) setError((e as Error).message);
     } finally {
-      if (mounted.current) setBusy(false);
+      if (actionOwner.isCurrent(token)) setBusy(false);
     }
   };
 
   const toggle = async (): Promise<void> => {
     if (!def || busy || !def.enabled && !definitionReady) return;
+    const token = actionOwner.begin();
     setBusy(true);
     try {
       if (def.enabled) await window.api.services.disable(serviceId);
       else {
-        if (!await verifyWorker(def.runtime, def.piModeId)) return;
+        if (!await verifyWorker(def.runtime, def.piModeId, token)) return;
         await window.api.services.enable(serviceId);
       }
       await refresh();
       onMutate?.();
     } catch (e) {
-      if (mounted.current) setError((e as Error).message);
+      if (actionOwner.isCurrent(token)) setError((e as Error).message);
     } finally {
-      if (mounted.current) setBusy(false);
+      if (actionOwner.isCurrent(token)) setBusy(false);
     }
   };
 
   /** 进入编辑：启用中的任务先自动停用（改配置不允许边跑边改） */
-  const startEdit = async (openTask = false): Promise<void> => {
-    if (!def || busy) return;
+  const startEdit = async (openTask = false, loaded = def): Promise<void> => {
+    if (!loaded || busy) return;
+    const token = actionOwner.begin();
     setBusy(true);
     try {
       const current = (await window.api.services.get(serviceId)) as PromptTask;
-      if (!mounted.current) return;
+      if (!actionOwner.isCurrent(token)) return;
       wasEnabledRef.current = current.enabled;
       if (current.enabled) {
         await window.api.services.disable(serviceId);
         await refresh();
       }
       const latest = (await window.api.services.get(serviceId)) as PromptTask;
-      if (!mounted.current) return;
-      refreshGeneration.current++;
+      if (!actionOwner.isCurrent(token)) return;
+      refreshOwner.invalidate();
       setDef(latest);
       applyDefToFields(latest);
       editingRef.current = true;
       setEditing(true);
       if (openTask) setTaskEditorOpen(true);
     } catch (e) {
-      setError((e as Error).message);
+      if (actionOwner.isCurrent(token)) setError((e as Error).message);
     } finally {
-      if (mounted.current) setBusy(false);
+      if (actionOwner.isCurrent(token)) setBusy(false);
     }
   };
 
@@ -261,29 +272,23 @@ function ServiceViewContent({
     setEditing(false);
   };
 
-  // 新建任务：定义加载完直接进编辑（只读门默认关着，新建后还要再点一次编辑太绕）
-  const autoEditRef = useRef(false);
-  useEffect(() => {
-    if (!autoEdit || autoEditRef.current || !def) return;
-    autoEditRef.current = true;
-    onAutoEditConsumed?.();
-    void startEdit();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoEdit, def]);
+  // The creation request is consumed when the first definition read completes.
+  startAutoEditRef.current = definition => { void startEdit(false, definition); };
 
   /** 丢弃改动：字段回滚到当前定义；编辑前是启用态则恢复启用 */
   const cancelEdit = async (): Promise<void> => {
     if (busy) return;
+    const token = actionOwner.begin();
     setBusy(true);
     try {
       const d = (await window.api.services.get(serviceId)) as PromptTask;
-      if (!mounted.current) return;
-      refreshGeneration.current++;
+      if (!actionOwner.isCurrent(token)) return;
+      refreshOwner.invalidate();
       setDef(d);
       applyDefToFields(d);
       if (wasEnabledRef.current && !d.enabled) {
         const checked = await availability.refresh(true);
-        if (!mounted.current) return;
+        if (!actionOwner.isCurrent(token)) return;
         if (runtimeSelectionAvailable(checked, registeredRef.current, d.runtime, d.piModeId)) {
           await window.api.services.enable(serviceId);
           await refresh();
@@ -292,9 +297,9 @@ function ServiceViewContent({
       finishEditing();
       onMutate?.();
     } catch (e) {
-      if (mounted.current) setError((e as Error).message);
+      if (actionOwner.isCurrent(token)) setError((e as Error).message);
     } finally {
-      if (mounted.current) setBusy(false);
+      if (actionOwner.isCurrent(token)) setBusy(false);
     }
   };
 
@@ -309,9 +314,10 @@ function ServiceViewContent({
       setError(t('请至少选择一个星期'));
       return;
     }
+    const token = actionOwner.begin();
     try {
       setBusy(true);
-      if ((enable || !preservingWorker) && !await verifyWorker(runtime, piMode)) return;
+      if ((enable || !preservingWorker) && !await verifyWorker(runtime, piMode, token)) return;
       const schedule: TaskSchedule =
         scheduleKind === 'once'
           ? // once 无 UI 编辑面：保存时原样保留，禁止被下拉默认改写成 daily
@@ -344,8 +350,8 @@ function ServiceViewContent({
         schedule,
         missedPolicy
       })) as PromptTask;
-      if (!mounted.current) return;
-      refreshGeneration.current++;
+      if (!actionOwner.isCurrent(token)) return;
+      refreshOwner.invalidate();
       setDef(d);
       applyDefToFields(d);
       if (enable && !d.enabled) {
@@ -355,9 +361,9 @@ function ServiceViewContent({
       finishEditing();
       onMutate?.();
     } catch (e) {
-      setError((e as Error).message);
+      if (actionOwner.isCurrent(token)) setError((e as Error).message);
     } finally {
-      if (mounted.current) setBusy(false);
+      if (actionOwner.isCurrent(token)) setBusy(false);
     }
   };
 

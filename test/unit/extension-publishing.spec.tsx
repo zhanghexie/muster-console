@@ -118,3 +118,15 @@ it('starts and stops the owned service and keeps startup failures in publishing 
   await waitFor(() => expect(dialog.getByRole('button', { name: '启动本机服务…' })).toHaveProperty('disabled', false));
   expect(api.stopLocal).toHaveBeenCalledOnce();
 });
+
+it('审核队列读取失败显示原因且不显示空队列', async () => {
+  const api = fixture(true);
+  api.queue.mockRejectedValueOnce(new Error('queue unavailable'));
+  const management = await openPublishingManagement();
+  const review = await within(management).findByRole('button', { name: '待审核' });
+  await waitFor(() => expect(review).toHaveProperty('disabled', false));
+  fireEvent.click(review);
+  const dialog = await screen.findByRole('dialog', { name: '待审核' });
+  expect(await within(dialog).findByText(/queue unavailable/)).toBeTruthy();
+  expect(within(dialog).queryByText('暂无待审核扩展')).toBeNull();
+});

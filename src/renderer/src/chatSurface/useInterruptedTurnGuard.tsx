@@ -1,16 +1,15 @@
+import { useInterruptedDialogFocus } from './useInterruptedDialogFocus';
+import { useInterruptedDecision, type PendingEdit } from './useInterruptedDecision';
 import { ErrorTip } from '../components/ErrorTip';
 import { turnChangesStatusText } from '../../../shared/turnChanges';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { ChatSurface } from '../../../shared/chatSurface';
-import type { TurnChanges, TurnChangeTarget, TurnRevertResult } from '../../../shared/turnChanges';
-import { locateAbortedTurn } from '../../../shared/chatTurnRail';
+import type { TurnChanges, TurnRevertResult } from '../../../shared/turnChanges';
 import { usePresenceValue } from '../components/motion';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { turnChangeDisplayText } from '../turnChangeDisplay';
-
-interface PendingEdit { target: TurnChangeTarget; snapshotId: string; resolve: (allow: boolean) => void }
 
 function InterruptedTurnDialog({ pending, summary, onDecide }: { pending: PendingEdit | null; summary?: TurnChanges; onDecide: (allow: boolean) => void }) {
   const { t } = useTranslation();
@@ -22,13 +21,12 @@ function InterruptedTurnDialog({ pending, summary, onDecide }: { pending: Pendin
   const cancelRef = useRef<HTMLButtonElement>(null);
   const summaryRef = useRef(summary); if (pending) summaryRef.current = summary;
   const shownSummary = pending ? summary : summaryRef.current;
-  useEffect(() => { if (pending) { setResult(null); setBusy(false); busyRef.current = false; } }, [pending]);
-  useEffect(() => {
-    if (!pending || !presence.mounted) return;
-    const previous = document.activeElement;
-    cancelRef.current?.focus();
-    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
-  }, [pending, presence.mounted]);
+  const [previousPending, setPreviousPending] = useState(pending);
+  if (previousPending !== pending) {
+    setPreviousPending(pending);
+    if (pending) { setResult(null); setBusy(false); busyRef.current = false; }
+  }
+  useInterruptedDialogFocus(pending, presence.mounted, cancelRef);
   const close = () => { if (!busyRef.current) onDecide(false); };
   useOverlayDismiss(!!pending, close);
   const revert = async () => {
@@ -73,33 +71,6 @@ function InterruptedTurnDialog({ pending, summary, onDecide }: { pending: Pendin
 
 /** One gate for both surfaces, before destructive recall or a new send after stop. */
 export function useInterruptedTurnGuard(surface: ChatSurface, enabled: boolean) {
-  const [pending, setPending] = useState<PendingEdit | null>(null);
-  const pendingRef = useRef<PendingEdit | null>(null);
-  const decide = useCallback((allow: boolean) => {
-    const request = pendingRef.current; pendingRef.current = null; setPending(null); request?.resolve(allow);
-  }, []);
-  useEffect(() => () => { const p = pendingRef.current; pendingRef.current = null; p?.resolve(false); }, [surface]);
-  const busy = surface.getSnapshot().busy;
-  useEffect(() => { if (!enabled || busy) decide(false); }, [enabled, surface, busy, decide]);
-  const confirm = useCallback((userMessageId?: string): Promise<boolean> => {
-    if (!enabled || pendingRef.current) return Promise.resolve(false);
-    const snap = surface.getSnapshot();
-    if (snap.busy) return Promise.resolve(true);
-    const messages = snap.messages as readonly { id: string; role: 'user' | 'assistant'; aborted?: boolean; turnChanges?: TurnChanges }[];
-    const loc = locateAbortedTurn(messages, userMessageId);
-    const summary = loc ? messages[loc.assistantIdx]?.turnChanges : undefined;
-    // 审阅尚未就绪或没有可安全回退的文件时，保留当前文件直接继续。
-    if (!loc || !summary || summary.state !== 'ready' || !summary.files.some(f => f.revertible && !f.reverted)) return Promise.resolve(true);
-    return new Promise(resolve => {
-      const request: PendingEdit = { target: { kind: surface.caps.surfaceKind === 'dispatch' ? 'dispatch' : 'gui', id: surface.sessionId, messageId: loc.assistantMessageId }, snapshotId: summary.id, resolve };
-      pendingRef.current = request; setPending(request);
-    });
-  }, [surface, enabled]);
-  const snap = surface.getSnapshot();
-  const messages = snap.messages as readonly { id: string; turnChanges?: TurnChanges }[];
-  const summary = pending ? messages.find(m => m.id === pending.target.messageId)?.turnChanges : undefined;
-  useEffect(() => {
-    if (pending && (!summary || summary.id !== pending.snapshotId)) decide(false);
-  }, [pending, summary, decide]);
+  const { confirm, pending, summary, decide } = useInterruptedDecision(surface, enabled);
   return { confirm, dialog: <InterruptedTurnDialog pending={pending} summary={summary} onDecide={decide}/> };
 }

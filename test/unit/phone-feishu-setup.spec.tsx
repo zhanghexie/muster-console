@@ -225,3 +225,17 @@ it('新私聊和群自动显示，打开群后发送只需正文且使用该群�
   fireEvent.click(screen.getByRole('button', { name: '发送' }));
   await waitFor(() => expect(currentApiMock().mockOf('agentApps.call')).toHaveBeenCalledWith('one', expect.objectContaining({ appId: 'messages', commandId: 'send', params: expect.objectContaining({ values: expect.objectContaining({ body: '收到', accountId: 'group' }) }) })));
 });
+
+it('ignores an authorization result from the previous workspace', async () => {
+  const { FeishuConnectionSetup } = await import('../../src/renderer/src/agentApps/FeishuConnectionSetup');
+  const mock = currentApiMock();
+  mock.override('agentApps.feishuStatus', async (workspaceId: string) => ({ workspaceId, cliReady: true, appBound: false, starting: false, onboarding: null }));
+  let finish!: (result: { ok: boolean; url: string }) => void;
+  mock.override('agentApps.startFeishuSetup', () => new Promise(resolve => { finish = resolve; }));
+  const view = render(<FeishuConnectionSetup workspaceId="one" />);
+  fireEvent.click(await screen.findByRole('button', { name: '扫码创建专用机器人' }));
+  view.rerender(<FeishuConnectionSetup workspaceId="two" />);
+  await act(async () => finish({ ok: true, url: 'https://old.example' }));
+  expect(screen.queryByRole('link', { name: '在浏览器打开授权页' })).toBeNull();
+  expect(mock.mockOf('agentApps.feishuStatus').mock.calls.filter(call => call[0] === 'one')).toHaveLength(1);
+});

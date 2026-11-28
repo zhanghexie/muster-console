@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import type { WaitingTip, WaitingTipsResult } from '../../shared/waitingTips';
 
 type Snapshot = { enabled: boolean; tips: WaitingTip[]; path: string; error: string | null; loaded: boolean };
@@ -62,3 +62,41 @@ function subscribe(listener: () => void): () => void {
   };
 }
 export function useWaitingTips(): Snapshot { return useSyncExternalStore(subscribe, () => snapshot); }
+
+/** Keep rotation and IPC catalog changes ordered for one mounted waiting row. */
+export function useRotatingWaitingTip(): WaitingTip | null {
+  const [rotation] = useState(() => {
+    let current: WaitingTip | null = null;
+    return {
+      read: () => current,
+      subscribe(onChange: () => void) {
+        let rotationTimer: ReturnType<typeof setInterval> | undefined;
+        let catalog: WaitingTip[] | undefined;
+        const update = (next: WaitingTip | null): void => {
+          if (current === next) return;
+          current = next;
+          onChange();
+        };
+        const choose = (): void => {
+          update(pickNextWaitingTip(snapshot.tips, current && waitingTipKey(current)));
+        };
+        const reconcile = (): void => {
+          const next = snapshot.enabled ? snapshot.tips : undefined;
+          if (catalog === next) return;
+          catalog = next;
+          clearInterval(rotationTimer);
+          rotationTimer = undefined;
+          if (!next?.length) { update(null); return; }
+          const same = current && next.find(item => waitingTipKey(item) === waitingTipKey(current!));
+          if (same) update(same);
+          else choose();
+          if (next.length > 1) rotationTimer = setInterval(choose, 5000);
+        };
+        const unsubscribe = subscribe(reconcile);
+        reconcile();
+        return () => { unsubscribe(); clearInterval(rotationTimer); };
+      }
+    };
+  });
+  return useSyncExternalStore(rotation.subscribe, rotation.read);
+}

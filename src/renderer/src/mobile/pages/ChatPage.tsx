@@ -1,3 +1,4 @@
+import { useOrchestratorPanelScope } from '../../hooks/useOrchestratorPanelScope';
 /**
  * 手机端 L3 对话页（mobile-remote-interaction-plan）：调度 Agent 与 GUI Worker
  * 会话共用。会话流/输入框 100% 复用 ChatSurfaceView（ChatSurface 合同）——手机端
@@ -10,14 +11,12 @@
  * 抽屉（本文件不参与链接解析）。T5.6：GUI 文本回复走邮箱存信；pty 会话仅
  * MobilePtyReply（无终端、无审批）。
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { runtimeSurface } from '../../../../shared/types';
 import type { ChatImageAttachment, SessionMeta } from '../../../../shared/types';
 import { formatHelpText } from '../../../../shared/workbenchCommands';
 import {
-  ensureOrchestratorHistory,
-  setOrchestratorFallbackWs,
   useOrchestratorSurface
 } from '../../chatSurface/orchestratorSurface';
 import { useAgentSessionSurface } from '../../chatSurface/agentSessionSurface';
@@ -48,15 +47,7 @@ export function ChatPage(props: {
 
   /* ── 调度表面（每工作区一桶）── */
   const dispatchSurface = useOrchestratorSurface(isDispatch ? props.wsId : null);
-  useEffect(() => {
-    if (isDispatch && props.active) void ensureOrchestratorHistory(props.wsId);
-  }, [isDispatch, props.wsId, props.active]);
-  useEffect(() => {
-    if (!isDispatch) return;
-    // token/thinking/tool 事件不带 workspaceId，兜底随本页工作区走（与桌面面板同款）
-    setOrchestratorFallbackWs(props.wsId);
-    return () => setOrchestratorFallbackWs(null);
-  }, [isDispatch, props.wsId]);
+  useOrchestratorPanelScope(isDispatch && props.active ? props.wsId : null, isDispatch ? props.wsId : undefined, false);
 
   /* ── GUI 会话表面（一会话一实例）── */
   const { sessions } = useSessionStore();

@@ -1,4 +1,7 @@
-import React, { Suspense, useEffect, useState } from 'react';
+import React, { Suspense } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useScopedState } from '../hooks/useScopedState';
 import { useTranslation } from 'react-i18next';
 import type { GuiWorkerHistoryPage } from '../../../shared/guiWorker';
 import type { SessionMeta } from '../../../shared/types';
@@ -9,29 +12,31 @@ export function ArchivedSessionView({ session, chat, style }: {
   session: SessionMeta; chat: boolean; style?: React.CSSProperties;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [history, setHistory] = useState<GuiWorkerHistoryPage | null>(null);
-  const [terminal, setTerminal] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const scope = JSON.stringify([session.id, chat]);
+  const archived = useAsyncQuery([scope], async () => ({
+    scope,
+    content: chat ? await window.api.agentSession.historyRange(session.id, undefined, 80)
+      : await window.api.sessions.archivedTerminalHistory(session.id)
+  }));
+  const content = archived.data?.scope === scope ? archived.data.content : null;
+  const [earlier, setHistory] = useScopedState<GuiWorkerHistoryPage | null>([scope], null);
+  const [actionError, setActionError] = useScopedState<string | null>([scope], null);
+  const [busy, setBusy] = useScopedState([scope], false);
+  const requests = useRequestOwner(scope);
+  const history = earlier ?? (typeof content === 'string' ? null : content);
+  const terminal = typeof content === 'string' ? content : '';
+  const loading = archived.loading;
+  const error = actionError ?? (!loading && archived.error ? String(archived.error) : '');
 
-  useEffect(() => {
-    let current = true;
-    const load = chat ? window.api.agentSession.historyRange(session.id, undefined, 80)
-      : window.api.sessions.archivedTerminalHistory(session.id);
-    void load.then(value => {
-      if (!current) return;
-      if (typeof value === 'string') setTerminal(value); else setHistory(value);
-    }).catch(cause => { if (current) setError(String(cause)); })
-      .finally(() => { if (current) setLoading(false); });
-    return () => { current = false; };
-  }, [chat, session.id]);
-
-  function run(action: () => Promise<unknown>): void {
+  function run(action: (isCurrent: () => boolean) => Promise<unknown>): void {
     if (busy) return;
+    const token = requests.begin();
+    const isCurrent = (): boolean => requests.isCurrent(token);
     setBusy(true);
-    setError('');
-    void action().catch(cause => setError(cause instanceof Error ? cause.message : String(cause))).finally(() => setBusy(false));
+    setActionError('');
+    void action(isCurrent).catch(cause => {
+      if (isCurrent()) setActionError(cause instanceof Error ? cause.message : String(cause));
+    }).finally(() => { if (isCurrent()) setBusy(false); });
   }
 
   return <section className="archived-session-view" style={style}>
@@ -47,9 +52,9 @@ export function ArchivedSessionView({ session, chat, style }: {
       {error && <p role="alert">{error}</p>}
       {terminal && <pre>{terminal}</pre>}
       {history && (history.messages.length > 0 || history.hasEarlier) && <Suspense fallback={<p role="status">{t('加载中…')}</p>}>
-        <ArchivedGuiTranscript session={session} history={history} onLoadEarlier={() => run(async () => {
+        <ArchivedGuiTranscript session={session} history={history} onLoadEarlier={() => run(async isCurrent => {
           const previous = await window.api.agentSession.historyRange(session.id, history.before, 80);
-          if (previous) setHistory({ ...previous, messages: [...previous.messages, ...history.messages] });
+          if (previous && isCurrent()) setHistory({ ...previous, messages: [...previous.messages, ...history.messages] });
         })} />
       </Suspense>}
       {loading && <p role="status">{t('加载中…')}</p>}

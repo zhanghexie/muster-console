@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TurnChanges, TurnChangeTarget } from '../../../shared/turnChanges';
 import { turnChangeDisplayText, turnChangeFileStatus, turnChangeKindLabel } from '../turnChangeDisplay';
@@ -7,22 +7,21 @@ import { IconDiff, IconInfo, IconChevronDown, IconChevronUp } from '../component
 import { TurnDiffPreview, type TurnDiffAnchor } from './TurnDiffPreview';
 import { TurnRevertControl } from './TurnRevertControl';
 import { openTurnReview } from './turnReviewNavigation';
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
+import { useScopedState } from '../hooks/useScopedState';
 import { TurnSnapshotVisibility } from './TurnSnapshotVisibility';
 
 export function TurnChangesCard({ summary, target }: { summary: TurnChanges; target: TurnChangeTarget }) {
   const { t } = useTranslation();
   const visibility = useContext(TurnSnapshotVisibility);
-  const [local, setLocal] = useState(summary);
+  const [local, setLocal] = useScopedState([summary], summary);
   const [hover, setHover] = useState<TurnDiffAnchor | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const expanded = expandedId === local.id;
   const extraPresence = usePresence(expanded, MOTION.exitMs);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const cancelTimer = useCallback(() => clearTimeout(timer.current), []);
+  const { schedule, cancel: cancelTimer } = useScheduledTimeout();
   const close = useCallback(() => { cancelTimer(); setHover(null); }, [cancelTimer]);
-  const leave = useCallback(() => { cancelTimer(); timer.current = setTimeout(close, MOTION.microMs); }, [cancelTimer, close]);
-  useEffect(() => { setLocal(summary); }, [summary]);
-  useEffect(() => () => clearTimeout(timer.current), []);
+  const leave = useCallback(() => schedule(close, MOTION.microMs), [schedule, close]);
   if (local.state !== 'ready' || !local.files.length || (visibility &&
     (visibility.owner.kind !== target.kind || visibility.owner.id !== target.id || visibility.id !== local.id || visibility.messageId !== target.messageId))) {
     return null;
@@ -30,7 +29,7 @@ export function TurnChangesCard({ summary, target }: { summary: TurnChanges; tar
   const totals = local.files.every(file => !file.diffOmitted) && local.files.reduce((sum, file) =>
     ({ added: sum.added + (file.added ?? 0), removed: sum.removed + (file.removed ?? 0) }), { added: 0, removed: 0 });
   const rows = local.files.map(file => <button key={file.path} type="button" className="turn-changes-file"
-        onMouseEnter={e => { cancelTimer(); const element = e.currentTarget; timer.current = setTimeout(() => setHover({ file: file.path, diffOmitted: file.diffOmitted, element }), MOTION.menuMs); }}
+        onMouseEnter={e => { const element = e.currentTarget; schedule(() => setHover({ file: file.path, diffOmitted: file.diffOmitted, element }), MOTION.menuMs); }}
         onMouseLeave={leave} onFocus={e => { cancelTimer(); setHover({ file: file.path, diffOmitted: file.diffOmitted, element: e.currentTarget }); }} onBlur={leave}
         onClick={() => { close(); openTurnReview(target, file.path); }}>
         <span className="turn-changes-path">{file.path}</span>

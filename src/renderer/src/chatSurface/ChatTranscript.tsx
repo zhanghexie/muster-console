@@ -1,3 +1,10 @@
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useNextAnimationFrame } from '../hooks/useNextAnimationFrame';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
+import { useTranscriptScrollMemory } from './useTranscriptScrollMemory';
+import { useTranscriptViewportObserver } from './useTranscriptViewportObserver';
+import { useTranscriptFindRange } from './useTranscriptFindRange';
 /**
  * 统一聊天转写视图（调度 Agent 面板 / GUI Worker 会话 / 后台任务子代理面板共用）：
  * GuiChatMessage→ChatMessage 映射经 toDisplay 注入（带缓存让 ChatMessageView memo 生效）、
@@ -13,7 +20,7 @@ import { NoteEditor } from '../components/NoteEditor';
 import { createPortal } from 'react-dom';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { overlayViewportOrigin, pageForOverlay, stripOverlayHost, usePagePeek } from '../hooks/useDismissOnPagePeek';
-import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChatMessage } from '../../../shared/types';
 import type { GuiHarnessSummary } from '../../../shared/guiWorker';
@@ -59,7 +66,6 @@ import { transcriptRows } from './sparseTranscript';
 import { mapTranscriptMessages, type TranscriptDisplayCache } from './transcriptDisplay';
 import { resolveProgressiveRange, resolveTranscriptClipRange } from './transcriptRangeController';
 import {
-  rememberTranscriptScroll,
   resetOneTranscriptScroll,
   takeTranscriptScroll,
   type TranscriptScrollMemory
@@ -88,8 +94,6 @@ function notePosEqual(a: Record<string, NotePos>, b: Record<string, NotePos>): b
   return true;
 }
 
-/** 角标重测量静默窗（ms）：RO 动画期逐帧触发的去抖窗，非动画时长（与 MOTION 无关） */
-const RO_SETTLE_MS = 120;
 /** 查找 mark 重刷防抖：连续命中变更合一次重刷 */
 const FIND_MARK_DEBOUNCE_MS = 160;
 /** 同一查询的重刷最长等待：流式 delta 密集时防抖被持续重排，超过该间隔强制重刷 */
@@ -290,6 +294,8 @@ function ChatTranscriptInner<
     onOpenNote
   } = props;
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
+  const attachScroll = useCallback((node: HTMLDivElement | null) => { scrollRef.current = node; setScrollNode(node); }, []);
   const snapshotPending = useContext(TurnSnapshotVisibility)?.pendingInitial ?? false;
   const wasSnapshotPending = useRef(snapshotPending);
   const stickBottomRef = useRef(true);
@@ -346,11 +352,6 @@ function ChatTranscriptInner<
   } | null>(null);
   /** 阅读位置记忆（LRU 逐出重挂恢复用）：sid 变化时从记忆取，渐进挂载走完后消费 */
   const pendingRestoreRef = useRef<TranscriptScrollMemory | null>(null);
-  /** onScroll/unmount 记忆写入需要当前值（onScroll 是零依赖回调，经 ref 读） */
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
-  const clipExtraRef = useRef(clipExtra);
-  clipExtraRef.current = clipExtra;
   const readingCorrectionRef = useRef<number | null>(null);
   const readingEpochRef = useRef(0);
   const initialLayoutCleanupRef = useRef<(() => void) | null>(null);
@@ -426,26 +427,9 @@ function ChatTranscriptInner<
     scrollController.jumpTo(top);
     setShowJump(!isTranscriptAtBottom(el));
   }, [cancelReadingWork, detachFromBottom, scrollController]);
-  /** 锚定消息节流测量（滚动停 150ms 后量视口顶行）。不能只在卸载时量——
-   *  LRU 逐出前视图已 display:none，几何全 0 量不出；滚动停后即时补记。 */
-  const anchorTimerRef = useRef<number | null>(null);
-  const measureAnchor = useCallback(() => {
-    anchorTimerRef.current = null;
-    const el = scrollRef.current;
-    const sid = sessionIdRef.current;
-    if (!el || !interactionActiveRef.current || el.clientHeight <= 0) return;
-    if (isTranscriptAtBottom(el)) return;
-    const mem = takeTranscriptScroll(sid);
-    if (!mem) return;
-    const anchor = visibleTranscriptAnchor(el);
-    rememberTranscriptScroll(sid, { ...mem, anchorMid: anchor?.node.dataset.mid ?? null, anchorOffset: anchor?.offset ?? 0 });
-  }, []);
-  useEffect(() => () => {
-    if (anchorTimerRef.current != null) {
-      window.clearTimeout(anchorTimerRef.current);
-      anchorTimerRef.current = null;
-    }
-  }, [measureAnchor]);
+  const rememberScroll = useTranscriptScrollMemory({ node: scrollNode, sessionId, clipExtra,
+    interactionActive: props.interactionActive !== false, pendingRestore: pendingRestoreRef,
+    stickBottom: stickBottomRef, setClipExtra, atBottom: isTranscriptAtBottom });
   /** 首开渐进预算（parts 计；Infinity=未启用或已挂满）。会话首渲染在
    *  renderedWindow 内按 parts 总量惰性初始化（重挂首拍转录常未到——
    *  displayMessages 为空，须等首个非空拍再定预算，否则渐进失效）；
@@ -457,7 +441,7 @@ function ChatTranscriptInner<
   const revealTargetRef = useRef<string | null>(null);
   const revealLoadRef = useRef<{ id: string; sessionId: string; ready: boolean } | null>(null);
   const [revealLoadTick, setRevealLoadTick] = useState(0);
-  useEffect(() => () => { revealLoadRef.current = null; }, [sessionId]);
+  const revealOwner = useRequestOwner(sessionId);
   /** delta 高频路径的映射缓存：内容没变就复用旧映射，让 ChatMessageView 的 memo 生效 */
   const displayCacheRef = useRef<TranscriptDisplayCache<T>>(new Map());
   /** 审批/提问卡缓存（同 displayCache 口径）：getInlineCards 每次产出新 JSX 元素，
@@ -503,6 +487,14 @@ function ChatTranscriptInner<
   // sessionId 变（调度面板关开重挂 / 切工作区 / 中栏切回新实例）必须重置门闩并贴底：
   // 不得把视口停在「最后一条用户消息」——那是当前回合起点，不是最新回复。
   useLayoutEffect(() => {
+    if (messages.length === 0 && (Object.keys(virtualMeasuredHeightsRef.current).length ||
+      Object.keys(virtualMeasuredMarginsRef.current).length || virtualViewportRef.current.offset !== undefined || virtualViewportRef.current.height !== 0)) {
+      virtualMeasuredHeightsRef.current = {};
+      virtualMeasuredMarginsRef.current = {};
+      virtualViewportRef.current = { height: 0 };
+      virtualBaseOffsetRef.current = 0;
+      setVirtualTick(tick => tick + 1);
+    }
     if (pageGenerationRef.current !== props.page?.generation) {
       pageGenerationRef.current = props.page?.generation;
       virtualMeasuredHeightsRef.current = {};
@@ -596,42 +588,6 @@ function ChatTranscriptInner<
     // eslint-disable-next-line react-hooks/exhaustive-deps -- waitStateOf 由宿主保证引用稳定
   }, [messages, busy, hasRunningCompaction, sessionId, props.interactionActive, props.page?.generation]);
 
-  // 卸载时保存阅读位置（LRU 逐出/父层关开重挂）：在底部则清记忆（重挂默认
-  // 贴底）。锚已在滚动停止时由 measureAnchor 记好（逐出前视图已 display:none，
-  // 此处几何不可靠，不量）；滚动后 150ms 内被逐出的极端情况退绝对值恢复。
-  useEffect(() => () => {
-    const el = scrollRef.current;
-    const sid = sessionIdRef.current;
-    if (anchorTimerRef.current != null) {
-      window.clearTimeout(anchorTimerRef.current);
-      anchorTimerRef.current = null;
-    }
-    if (!el) return;
-    if (isTranscriptAtBottom(el)) resetOneTranscriptScroll(sid);
-    else {
-      const mem = takeTranscriptScroll(sid);
-      if (!mem) {
-        rememberTranscriptScroll(sid, { top: el.scrollTop, clipExtra: clipExtraRef.current, anchorMid: null, anchorOffset: 0 });
-      }
-      // 已有记忆（滚动期写入 + 节流锚）不覆盖——其 anchor 更准
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 卸载时经 ref 读终值
-  }, []);
-
-  // 挂载期读取阅读位置记忆（LRU 逐出后的重挂是全新实例，不走上方 sid-change
-  // 重置块——那只在原地换会话时触发）。有记忆：恢复回填窗口 + 待渐进挂满后
-  // 跳回阅读位置；无记忆：默认贴底。
-  useEffect(() => {
-    const mem = takeTranscriptScroll(sessionId);
-    if (mem) {
-      pendingRestoreRef.current = mem;
-      stickBottomRef.current = false;
-      setClipExtra(mem.clipExtra);
-    }
-    // 仅挂载一次；deps 故意只认 sessionId（in-place 换会话由重置块负责）
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el || !interactionActiveRef.current) return;
@@ -650,12 +606,7 @@ function ChatTranscriptInner<
     const atBottom = isTranscriptAtBottom(el);
     // 阅读位置记忆：滚动中持续刷新绝对值（Map.set 微秒级）；在底部时清记忆
     //（贴底是重挂默认）。锚定消息在滚动停止后节流补记（measureAnchor）。
-    if (atBottom) resetOneTranscriptScroll(sessionIdRef.current);
-    else {
-      rememberTranscriptScroll(sessionIdRef.current, { top, clipExtra: clipExtraRef.current, anchorMid: null, anchorOffset: 0 });
-      if (anchorTimerRef.current != null) window.clearTimeout(anchorTimerRef.current);
-      anchorTimerRef.current = window.setTimeout(measureAnchor, 150);
-    }
+    rememberScroll(el);
     if (scrollController.isAnimating()) {
       setShowJump(!atBottom && !stickBottomRef.current);
       return;
@@ -684,19 +635,7 @@ function ChatTranscriptInner<
     } else {
       setShowJump(true);
     }
-  }, [detachFromBottom]);
-
-  useEffect(() => {
-    if (messages.length !== 0) return;
-    if (Object.keys(virtualMeasuredHeightsRef.current).length === 0 &&
-      Object.keys(virtualMeasuredMarginsRef.current).length === 0 &&
-      virtualViewportRef.current.offset === undefined && virtualViewportRef.current.height === 0) return;
-    virtualMeasuredHeightsRef.current = {};
-    virtualMeasuredMarginsRef.current = {};
-    virtualViewportRef.current = { height: 0 };
-    virtualBaseOffsetRef.current = 0;
-    setVirtualTick((tick) => tick + 1);
-  }, [messages.length, sessionId]);
+  }, [detachFromBottom, rememberScroll]);
 
   // 只对传给外层的上翻摘跟随：思考/代码等内部滚动区消费的 wheel 也会冒泡。
   // 内部到顶后允许滚动链时继续检查祖先，不能一律 stopPropagation 掐断外层滚动。
@@ -710,13 +649,7 @@ function ChatTranscriptInner<
   }, [detachFromBottom]);
 
   // Sandboxed content transfers wheel/collapse intent through its owning scroll container.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const onInteraction = (): void => { detachFromBottom(); scrollController.cancel(); cancelReadingWork(); };
-    el.addEventListener('chat-scroll:user-interaction', onInteraction);
-    return () => el.removeEventListener('chat-scroll:user-interaction', onInteraction);
-  }, [cancelReadingWork, detachFromBottom, scrollController]);
+  useDomEvent(scrollNode, 'chat-scroll:user-interaction', () => { detachFromBottom(); scrollController.cancel(); cancelReadingWork(); });
 
   const jumpBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -787,62 +720,10 @@ function ChatTranscriptInner<
   const historyPresence = usePresence(historyOpen, MOTION.exitMs);
   const historyId = props.historyId ?? sessionId;
   const { favoriteIds, setFavorite } = useHistoryFavorites(historyId);
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    // 角标重测量须等尺寸静默：RO 在面板开/合动画期间逐帧触发，跟随触发会让整个
-    // 转录每帧重渲（含 notePos 依赖的行重建）；角标是 16px 圆点，动画期错位 ≤静默窗可接受
-    let settle = 0;
-    const measure = (): void => setLayoutTick((t) => t + 1);
-    const bump = (): void => {
-      clearTimeout(settle);
-      settle = window.setTimeout(measure, RO_SETTLE_MS);
-    };
-    // 跟随许可与实际离底是两件事：不跟随时保持阅读位，几何变化仍更新回底入口。
-    const syncBottom = (): void => {
-      if (!interactionActiveRef.current) return;
-      if (virtualizerActiveRef.current &&
-        (virtualViewportRef.current.height !== el.clientHeight || virtualViewportRef.current.offset === undefined)) {
-        virtualViewportRef.current = {
-          offset: Math.max(0, el.scrollTop - virtualBaseOffsetRef.current),
-          height: el.clientHeight
-        };
-        setVirtualTick((tick) => tick + 1);
-      }
-      if (stickBottomRef.current) {
-        scrollController.followBottom();
-      }
-      setShowJump(!isTranscriptAtBottom(el));
-    };
-    const ro = new ResizeObserver(() => {
-      bump();
-      syncBottom();
-    });
-    ro.observe(el);
-    // 内容高度观察（.agent-chat-col）：流式节流落地、折叠思考块展开/收起、异步内容
-    // （图片/mermaid/高亮）加载完成、content-visibility 估算结算——这些都只长内容：
-    // 不改容器盒（容器 RO 不触发）、scrollTop 不动（无 scroll 事件，onScroll 补钉
-    // 不触发）、messages/busy 不变（贴底 effect 不重跑），三个贴底触发器全部漏掉，
-    // 视口停在旧底。内容 RO 补上这一路：跟随时补钉，不跟随时同步回底按钮；
-    // 相同按钮状态由 React 跳过更新，不 bump 角标重测量，避免流式期逐批补测。
-    const content = el.querySelector<HTMLElement>('.agent-chat-col');
-    let roContent: ResizeObserver | null = null;
-    if (content) {
-      roContent = new ResizeObserver(syncBottom);
-      roContent.observe(content);
-    }
-    window.addEventListener('resize', bump);
-    return () => {
-      clearTimeout(settle);
-      ro.disconnect();
-      roContent?.disconnect();
-      window.removeEventListener('resize', bump);
-    };
-  }, []);
-
   useLayoutEffect(() => {
     const root = scrollRef.current;
     if (!root) return;
+    if (openBubbleId && notes && !notes.some(note => note.id === openBubbleId)) setOpenBubbleId(null);
     const noteList = notes ?? [];
     if (!noteList.length && !pendingNote) {
       setNotePos((prev) => (Object.keys(prev).length ? {} : prev));
@@ -875,7 +756,7 @@ function ChatTranscriptInner<
     // clipExtra：窗口回填后新挂载的锚点 span 需要重测量（RO/resize 不覆盖此变化）。
     // P1-1：deps 不含 messages——流式期正文逐批增长不再每批强制量位（新锚点只随
     // notes 下发 / clipExtra 回填出现，两者已在依赖面；终帧校正见 busy 翻转补量）。
-  }, [notes, pendingNote, layoutTick, clipExtra]);
+  }, [notes, pendingNote, layoutTick, clipExtra, openBubbleId, setOpenBubbleId]);
 
   // P1-1 终帧校正：流式期量位被节流后，回合结束（busy 翻 false）补量一次，
   // 让角标落在最终正文位置
@@ -886,9 +767,7 @@ function ChatTranscriptInner<
   }, [busy]);
 
   // 点三入口/气泡以外：收起查看气泡；录入气泡直接取消该批注
-  useEffect(() => {
-    if (!openBubbleId && !pendingNote) return;
-    const onDocMousedown = (e: MouseEvent): void => {
+  useDomEvent((!openBubbleId && !pendingNote) ? null : document, 'mousedown', (e: MouseEvent): void => {
       const source = pageForOverlay(scrollRef.current);
       const target = e.target instanceof Element ? pageForOverlay(e.target) : null;
       if (source?.hasAttribute('data-h-peek') || (source && source !== target && target?.hasAttribute('data-h-peek'))) return;
@@ -900,17 +779,7 @@ function ChatTranscriptInner<
       }
       setOpenBubbleId(null);
       if (pendingNote) onPendingCancel?.();
-    };
-    document.addEventListener('mousedown', onDocMousedown);
-    return () => document.removeEventListener('mousedown', onDocMousedown);
-  }, [openBubbleId, pendingNote, onPendingCancel, setOpenBubbleId]);
-
-  // 已保存批注被删（含输入框 token 对账路径）时，收起它的气泡
-  useEffect(() => {
-    if (openBubbleId && notes && !notes.some((n) => n.id === openBubbleId)) {
-      setOpenBubbleId(null);
-    }
-  }, [notes, openBubbleId, setOpenBubbleId]);
+    });
 
   const displayMessages = useMemo(() => {
     return mapTranscriptMessages({
@@ -972,8 +841,7 @@ function ChatTranscriptInner<
 
   const findQuery = props.findQuery ?? '';
   const findActive = props.findActive ?? null;
-  const findApplyTimerRef = useRef<number | null>(null);
-  const findRevealTimerRef = useRef<number | null>(null);
+  const findApplyTimer = useScheduledTimeout();
   const findScheduledAtRef = useRef(0);
   const findScheduledQueryRef = useRef('');
 
@@ -1024,78 +892,29 @@ function ChatTranscriptInner<
     // 清空查询/失主（跨会话跳转让渡）：撤掉在途重刷。mark 的同步清除由上面的
     // 即时 effect（paintFindMarks(true) 对空查询走 clearChatFindMarks）负责。
     if (!findQuery.trim()) {
-      if (findApplyTimerRef.current != null) {
-        window.clearTimeout(findApplyTimerRef.current);
-        findApplyTimerRef.current = null;
-      }
+      findApplyTimer.cancel();
       return;
     }
     // 防抖 160ms 之外加最长等待：流式期间 delta 间隔小于防抖窗会不断重排定时器，
     // mark 一直不重建（而 markdown 重渲还会把手插的 mark 抹掉）。同查询在途且未饿
     // 死就不重排；查询变化（打字）或等待超时才重排，保证流式期间也能周期性重刷。
-    const pending = findApplyTimerRef.current != null;
+    const pending = findApplyTimer.isScheduled();
     const freshPending =
       pending &&
       findScheduledQueryRef.current === findQuery &&
       Date.now() - findScheduledAtRef.current < FIND_MARK_MAX_WAIT_MS;
     if (freshPending) return;
-    if (findApplyTimerRef.current != null) window.clearTimeout(findApplyTimerRef.current);
     findScheduledAtRef.current = Date.now();
     findScheduledQueryRef.current = findQuery;
-    findApplyTimerRef.current = window.setTimeout(() => {
-      findApplyTimerRef.current = null;
-      paintFindMarksRef.current(false);
-    }, FIND_MARK_DEBOUNCE_MS);
+    findApplyTimer.schedule(() => paintFindMarksRef.current(false), FIND_MARK_DEBOUNCE_MS);
   }, [displayMessages, findQuery]);
 
-  useEffect(
-    () => () => {
-      if (findApplyTimerRef.current != null) window.clearTimeout(findApplyTimerRef.current);
-      if (findRevealTimerRef.current != null) window.clearTimeout(findRevealTimerRef.current);
-    },
-    []
-  );
-
-  // 查找命中落在裁剪窗外时扩窗（与历史面板 clip-reveal 同口径）
-  useEffect(() => {
-    const id = findActive?.messageId;
-    if (!id) return;
-    let idx = -1;
-    for (let i = 0; i < messages.length; i++) {
-      if (messages[i]!.id === id) {
-        idx = i;
-        break;
-      }
-    }
-    const streamLen =
-      displayMessages.length + (props.compactions ?? EMPTY_COMPACTION_MARKERS).length;
-    const need = Math.max(0, streamLen - idx + 8 - TRANSCRIPT_CLIP_WINDOW);
-    // 渐进期未挂满时命中旧行：预算放行到挂满再扩窗（mark/滚动落在新挂行上）；
-    // 显式查找优先于阅读位置恢复
-    // Search can return a message whose body has been evicted. Use the same
-    // range-loading reveal path as explicit history navigation before looking
-    // for its row; requiring an existing row would silently strand that hit.
-    if (idx < 0 || virtualizerActiveRef.current) {
-      pendingRestoreRef.current = null;
-      if (findRevealTimerRef.current != null) window.clearTimeout(findRevealTimerRef.current);
-      findRevealTimerRef.current = window.setTimeout(() => {
-        findRevealTimerRef.current = null;
-        scrollRef.current?.dispatchEvent(new CustomEvent(CLIP_REVEAL_EVENT, { detail: id }));
-      }, 0);
-      return () => {
-        if (findRevealTimerRef.current != null) {
-          window.clearTimeout(findRevealTimerRef.current);
-          findRevealTimerRef.current = null;
-        }
-      };
-    }
-    if (progressiveRef.current.budget !== Infinity) {
-      progressiveRef.current.budget = Infinity;
-      setProgressTick((n) => n + 1);
-    }
-    pendingRestoreRef.current = null;
-    setClipExtra((cur) => (cur >= need ? cur : need));
-  }, [findActive?.messageId, messages, displayMessages.length, props.compactions]);
+  const findMessageId = findActive?.messageId;
+  useTranscriptFindRange({ sessionId, id: findMessageId, index: findMessageId ? messages.findIndex(message => message.id === findMessageId) : -1,
+    streamLength: displayMessages.length + (props.compactions ?? EMPTY_COMPACTION_MARKERS).length,
+    clipWindow: TRANSCRIPT_CLIP_WINDOW, virtualizer: virtualizerActiveRef, progressive: progressiveRef,
+    pendingRestore: pendingRestoreRef, scroll: scrollRef, event: CLIP_REVEAL_EVENT,
+    setProgressTick, setClipExtra, messagesIdentity: messages, compactionsIdentity: props.compactions });
 
   // P2-1③：interleave 提独立 memo——renderedWindow 其它依赖（layoutTick/notePos/
   // openBubbleId 等）变化不再重跑消息×分割线交错；markers 为空且引用未变时直接复用
@@ -1581,15 +1400,11 @@ function ChatTranscriptInner<
       ].join(':')
     : '';
 
-  // Absolute sparse coordinates survive payload eviction. Fetch gaps in either
-  // direction and retain the viewport plus a bounded live tail.
-  useEffect(() => {
+  // Publish the committed viewport to the page owner and retain its range.
+  const virtualRange = useMemo(() => {
     const virtual = renderedWindow.virtual;
-    if (!props.onVirtualWindow || !virtual || props.interactionActive === false) return;
-    if (stream.sparse) {
-      props.onVirtualWindow({ ...virtual.window, anchorIndex: virtual.anchor?.index });
-      return;
-    }
+    if (!virtual || props.interactionActive === false) return null;
+    if (stream.sparse) return { ...virtual.window, anchorIndex: virtual.anchor?.index };
     let start = displayMessages.length;
     let end = 0;
     for (const item of stream.slice(virtual.window.start, virtual.window.end)) {
@@ -1597,8 +1412,19 @@ function ChatTranscriptInner<
       start = Math.min(start, props.messageIndex?.(item.message.id) ?? item.srcIndex);
       end = Math.max(end, (props.messageIndex?.(item.message.id) ?? item.srcIndex) + 1);
     }
-    if (start < end) props.onVirtualWindow({ start, end });
-  }, [displayMessages.length, props.onVirtualWindow, props.interactionActive, renderedWindow.virtual, stream]);
+    return start < end ? { start, end } : null;
+  }, [displayMessages.length, props.interactionActive, props.messageIndex, renderedWindow.virtual, stream]);
+  useTranscriptViewportObserver(scrollNode, () => {
+    const el = scrollRef.current;
+    if (!el || !interactionActiveRef.current) return;
+    if (virtualizerActiveRef.current &&
+      (virtualViewportRef.current.height !== el.clientHeight || virtualViewportRef.current.offset === undefined)) {
+      virtualViewportRef.current = { offset: Math.max(0, el.scrollTop - virtualBaseOffsetRef.current), height: el.clientHeight };
+      setVirtualTick(tick => tick + 1);
+    }
+    if (stickBottomRef.current) scrollController.followBottom();
+    setShowJump(!isTranscriptAtBottom(el));
+  }, () => setLayoutTick(tick => tick + 1), virtualRange, props.onVirtualWindow);
 
   // Measure mounted rows after each window commit. The map is sparse, so rows
   // outside the current window never require DOM nodes and retain their last
@@ -1879,15 +1705,11 @@ function ChatTranscriptInner<
   // 首开渐进扩批：未挂满时每帧自尾部补一批。prepend 前记锚定几何（无溢出时
   // top=0、按增量挪回即贴底），提交后由下方补偿 effect 还原视口——与「加载
   // 更早」同机制，阅读位置/贴底跟随都不跳。
-  useEffect(() => {
-    if (renderedWindow.progressDone || props.interactionActive === false) return;
-    const raf = requestAnimationFrame(() => {
-      capturePrepend();
-      progressiveRef.current.budget += PROGRESSIVE_STEP_PARTS;
-      setProgressTick((n) => n + 1);
-    });
-    return () => cancelAnimationFrame(raf);
-  }, [renderedWindow, props.interactionActive, capturePrepend]);
+  useNextAnimationFrame(renderedWindow.progressDone || props.interactionActive === false ? null : [renderedWindow], () => {
+    capturePrepend();
+    progressiveRef.current.budget += PROGRESSIVE_STEP_PARTS;
+    setProgressTick(n => n + 1);
+  });
 
   // 阅读位置恢复（LRU 逐出重挂配套）：渐进挂载走满（轻会话首帧即满）后一拍
   // 执行一次；reveal/查找显式跳转会先清 pending——显式导航优先于位置恢复。
@@ -1934,10 +1756,9 @@ function ChatTranscriptInner<
   // 停靠点跳转 reveal：历史面板点到未挂载的旧回合时（querySelector 落空），
   // 在滚动容器上派发 chat-clip:reveal；这里一次扩窗覆盖目标，渲染提交后由
   // 下方补偿 effect 滚到其锚点。非裁剪态锚点恒在 DOM，本事件不会发生
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const onReveal = (ev: Event): void => {
+  useDomEvent(scrollNode, CLIP_REVEAL_EVENT, (ev: Event): void => {
+      const el = scrollNode;
+      if (!el) return;
       const detail = (ev as CustomEvent<string | { historyMessageId: string } | undefined>).detail;
       const fromHistory = typeof detail === 'object' && detail !== null;
       const id = fromHistory ? detail.historyMessageId : detail;
@@ -1965,11 +1786,12 @@ function ChatTranscriptInner<
           return;
         }
         if (revealLoadRef.current?.id === id && revealLoadRef.current.sessionId === sessionId) return;
+        const token = revealOwner.begin();
         const request = { id, sessionId, ready: false };
         revealLoadRef.current = request;
         revealTargetRef.current = id;
         void ensureMessageLoaded(id).then((found) => {
-          if (revealLoadRef.current !== request) return;
+          if (!revealOwner.isCurrent(token) || revealLoadRef.current !== request) return;
           if (!found || !scrollRef.current || revealTargetRef.current !== id) {
             if (!found && revealTargetRef.current === id) reportMissing();
             revealLoadRef.current = null;
@@ -1982,7 +1804,7 @@ function ChatTranscriptInner<
           request.ready = true;
           setRevealLoadTick(tick => tick + 1);
         }).catch(() => {
-          if (revealLoadRef.current !== request) return;
+          if (!revealOwner.isCurrent(token) || revealLoadRef.current !== request) return;
           if (revealTargetRef.current === id) reportMissing();
           revealLoadRef.current = null;
           if (revealTargetRef.current === id) revealTargetRef.current = null;
@@ -2030,25 +1852,18 @@ function ChatTranscriptInner<
         displayMessages.length + (props.compactions ?? EMPTY_COMPACTION_MARKERS).length;
       const need = Math.max(0, streamLen - idx + 8 - TRANSCRIPT_CLIP_WINDOW);
       setClipExtra((cur) => Math.max(cur, need));
-    };
-    el.addEventListener(CLIP_REVEAL_EVENT, onReveal);
-    return () => el.removeEventListener(CLIP_REVEAL_EVENT, onReveal);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- messages/compactions 变化即重建监听（闭包需新值）
-  }, [messages, displayMessages.length, props.compactions, props.onEnsureMessageLoaded, t]);
-
-  useEffect(() => {
-    const request = revealLoadRef.current;
-    if (!request?.ready || request.sessionId !== sessionId || revealTargetRef.current !== request.id) return;
-    if (!messages.some(message => message.id === request.id)) return;
-    revealLoadRef.current = null;
-    scrollRef.current?.dispatchEvent(new CustomEvent(CLIP_REVEAL_EVENT, { detail: request.id }));
-  }, [messages, sessionId, revealLoadTick]);
+  });
 
   // 窗口变化后的视口补偿（提交后、paint 前）：reveal 跳转优先（接管视口，
   // 锚定还原不必再做）；否则「加载更早」按高度增量还原 scrollTop
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const request = revealLoadRef.current;
+    if (request?.ready && request.sessionId === sessionId && revealTargetRef.current === request.id && messages.some(message => message.id === request.id)) {
+      revealLoadRef.current = null;
+      el.dispatchEvent(new CustomEvent(CLIP_REVEAL_EVENT, { detail: request.id }));
+    }
     const revealId = revealTargetRef.current;
     if (revealId) {
       const target = el.querySelector<HTMLElement>(`[data-mid="${revealId}"]`);
@@ -2084,7 +1899,7 @@ function ChatTranscriptInner<
       lastScrollTopRef.current = el.scrollTop;
       if (visible) correctReadingAnchor(visible);
     }
-  }, [renderedWindow, sessionId]);
+  }, [renderedWindow, sessionId, messages, revealLoadTick]);
 
   useLayoutEffect(() => {
     const wasPending = wasSnapshotPending.current;
@@ -2104,7 +1919,7 @@ function ChatTranscriptInner<
     >
       <div
         className="chat-list"
-        ref={scrollRef}
+        ref={attachScroll}
         style={snapshotPending ? { visibility: 'hidden' } : undefined}
         aria-busy={snapshotPending || undefined}
         onScroll={onScroll}

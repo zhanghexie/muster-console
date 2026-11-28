@@ -1,6 +1,10 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useSettingsItemFocus } from '../../hooks/useSettingsItemFocus';
+import { useScheduledTimeout } from '../../hooks/useScheduledTimeout';
+import { useDomEvent } from '../../hooks/useDomEvent';
 import { showTip } from '../../tips';
 import { BrandLoading } from '../BrandLoader';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AppConfig, CapabilitiesView } from '../../../../shared/types';
 import { THEME_UI_GROUPS } from '../../../../shared/theme';
@@ -177,6 +181,7 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   // Each success owns its feedback deadline, including consecutive saves while visible.
   const [savedFlash, setSavedFlash] = useState<symbol | null>(null);
+  const savedTimer = useScheduledTimeout();
   /** 离开时仍有未保存更改：未保存条切到「离开前确认」态 */
   const [leaveAsk, setLeaveAsk] = useState(false);
   const [capView, setCapView] = useState<CapabilitiesView | null>(null);
@@ -231,82 +236,41 @@ export function SettingsModal({
     };
   }, [presentation, active, modalShell]);
 
-  /** 初始加载失败信息（F-01）：config.get 拒绝时不再永远停在「加载配置…」 */
-  const [loadError, setLoadError] = useState('');
-  /** 重试计数：递增即重发 config.get/capabilities.get */
   const [loadEpoch, setLoadEpoch] = useState(0);
+  const configQuery = useAsyncQuery([loadEpoch], () => window.api.config.get());
+  const capabilitiesQuery = useAsyncQuery([loadEpoch], () => window.api.capabilities.get());
+  const [seenConfig, setSeenConfig] = useState<AppConfig | undefined>();
+  const [seenCapabilities, setSeenCapabilities] = useState<CapabilitiesView | undefined>();
+  if (!configQuery.loading && configQuery.data && configQuery.data !== seenConfig) {
+    setSeenConfig(configQuery.data);
+    setCfg(configQuery.data);
+    setBaseline(configQuery.data);
+  }
+  if (!capabilitiesQuery.loading && capabilitiesQuery.data && capabilitiesQuery.data !== seenCapabilities) {
+    const v = capabilitiesQuery.data;
+    setSeenCapabilities(v);
+    setCapView(v);
+    const custom = v.dispatcher.customBody.trim();
+    const next = custom ? { draft: custom, usingDefault: false } : { draft: v.dispatcher.defaultBody, usingDefault: true };
+    setPrompt(next);
+    setPromptBase(next);
+  }
+  const loadError = !configQuery.loading && configQuery.error
+    ? String(configQuery.error instanceof Error ? configQuery.error.message : configQuery.error) : '';
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoadError('');
-    void window.api.config.get().then((c) => {
-      if (cancelled) return;
-      setCfg(c);
-      setBaseline(c);
-    }).catch((e: unknown) => {
-      if (!cancelled) setLoadError(e instanceof Error ? e.message : String(e));
-    });
-    void window.api.capabilities.get().then((v) => {
-      if (cancelled) return;
-      setCapView(v);
-      const custom = v.dispatcher.customBody.trim();
-      const next = custom
-        ? { draft: custom, usingDefault: false }
-        : { draft: v.dispatcher.defaultBody, usingDefault: true };
-      setPrompt(next);
-      setPromptBase(next);
-    }).catch(() => undefined);
-    // capabilities 失败不卡整页：capView 保持 null，能力页沿用「加载能力信息…」占位。
-    return () => {
-      cancelled = true;
-    };
-  }, [loadEpoch]);
-
-  useEffect(() => {
+  const [previousInitialTab, setPreviousInitialTab] = useState(initialTab);
+  if (previousInitialTab !== initialTab) {
+    setPreviousInitialTab(initialTab);
     setTab(normalizeSettingsTab(initialTab));
-  }, [initialTab, setTab]);
-
-  useEffect(() => {
-    if (focusItem) setFocus((f) => ({ id: focusItem, n: (f?.n ?? 0) + 1 }));
-  }, [focusItem]);
+  }
+  const [previousFocusItem, setPreviousFocusItem] = useState(focusItem);
+  if (previousFocusItem !== focusItem) {
+    setPreviousFocusItem(focusItem);
+    if (focusItem) setFocus(f => ({ id: focusItem, n: (f?.n ?? 0) + 1 }));
+  }
 
   const draftReady = cfg !== null;
-  // 等到目标挂载后定位一次，草稿编辑不重启定位标记。
-  useEffect(() => {
-    if (!focus) return;
-    let cancelled = false;
-    let timer = 0;
-    let highlighted: HTMLElement | undefined;
-    const deadline = Date.now() + 3000;
-    const tick = (): void => {
-      if (cancelled) return;
-      const root = rootRef.current;
-      const el = root?.querySelector(`[data-settings-item="${CSS.escape(focus.id)}"]`);
-      if (el instanceof HTMLElement) {
-        const details = el.closest('details');
-        if (details) details.open = true;
-        if (el instanceof HTMLDetailsElement) el.open = true;
-        const heading = el.querySelector(':scope > :is(.s-sec-h, .settings-subgroup-heading)');
-        (heading ?? el).scrollIntoView({ block: 'center', behavior: 'instant' });
-        if (setupGuide === 'model' && focus.id === 'agent-provider-enabled') {
-          el.querySelector<HTMLInputElement>('input[type="checkbox"]')?.focus({ preventScroll: true });
-        }
-        highlighted = el;
-        el.classList.add('is-settings-flash');
-        timer = window.setTimeout(() => {
-          if (!cancelled) el.classList.remove('is-settings-flash');
-        }, 1600);
-        return;
-      }
-      if (Date.now() < deadline) timer = window.setTimeout(tick, 50);
-    };
-    timer = window.setTimeout(tick, 0);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      highlighted?.classList.remove('is-settings-flash');
-    };
-  }, [focus, tab, draftReady, setupGuide]);
+  useSettingsItemFocus(rootRef, focus, tab, draftReady, setupGuide);
 
   const configChangeCount = useMemo(() => {
     if (!cfg || !baseline) return 0;
@@ -354,7 +318,9 @@ export function SettingsModal({
         setFocus(f => ({ id: 'worker-routing', n: (f?.n ?? 0) + 1 }));
         return false;
       }
-      setSavedFlash(Symbol('saved-feedback'));
+      const flash = Symbol('saved-feedback');
+      setSavedFlash(flash);
+      savedTimer.schedule(() => setSavedFlash(current => current === flash ? null : current), 1600);
       return true;
     } catch (e) {
       showTip(t('保存失败：{{msg}}', { msg: (e as Error).message }), { tone: 'error' });
@@ -391,26 +357,18 @@ export function SettingsModal({
 
   // 首次 Esc 确认离开后又产生新编辑（未保存计数变化）：复位确认态，再次 Esc 仍先确认；
   // dirty 归零（保存/撤销）同样落在这里把 leaveAsk 收掉（F-02：确认后累积的编辑不能无提示丢）。
-  useEffect(() => {
+  const [previousChangeCount, setPreviousChangeCount] = useState(changeCount);
+  if (previousChangeCount !== changeCount) {
+    setPreviousChangeCount(changeCount);
     setLeaveAsk(false);
-  }, [changeCount]);
-
-  useEffect(() => {
-    if (!savedFlash) return;
-    const id = window.setTimeout(() => {
-      // A previous deadline must not revoke a more recent success, even if its
-      // callback was already queued before the old effect was cleaned up.
-      setSavedFlash(current => current === savedFlash ? null : current);
-    }, 1600);
-    return () => window.clearTimeout(id);
-  }, [savedFlash]);
+  }
 
   // 打开即抢焦点（否则焦点留在终端，打字直接进 xterm）；Esc 走 overlay 栈
   useOverlayDismiss(presentation === 'modal' && active, requestClose);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (presentation === 'modal' && active) rootRef.current?.focus();
   }, [presentation, active]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (active && searchFocusRequest > 0 && searchFocusRequest !== lastSearchFocusRequest.current) {
       lastSearchFocusRequest.current = searchFocusRequest;
       searchRef.current?.focus();
@@ -419,8 +377,7 @@ export function SettingsModal({
 
   // Ctrl+K 聚焦搜索、Ctrl+S 保存（快捷键页录制新组合键时让路）
   const recording = !!kb?.recording;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
+  useDomEvent(window, 'keydown', (e: KeyboardEvent): void => {
       if (!active || (presentation === 'embedded' && !rootRef.current?.contains(document.activeElement)) || e.defaultPrevented || recording) return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
       const k = e.key.toLowerCase();
@@ -432,10 +389,7 @@ export function SettingsModal({
         e.preventDefault();
         if (dirty && !saving) void save();
       }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [active, presentation, recording, dirty, saving, save]);
+    }, true);
 
   const themeItems = useMemo(() => themeGroupsToSettingsItems(THEME_UI_GROUPS), []);
   const hits = useMemo<SettingsHit[]>(

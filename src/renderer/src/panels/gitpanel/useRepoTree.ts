@@ -7,7 +7,6 @@
 import {
   startTransition,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -22,6 +21,7 @@ import {
 } from '../../../../shared/gitRepoTree';
 import { pathKey } from '../../../../shared/pathKey';
 import { useTreeKeyboardNav } from '../../hooks/useTreeKeyboardNav';
+import { useScheduledTimeout } from '../../hooks/useScheduledTimeout';
 import { DETAIL_SELECT_DEBOUNCE_MS, type RepoSort } from './gitPanelPure';
 
 type GitRepoTreeNode = ReturnType<typeof buildGitRepoTree>[number];
@@ -79,7 +79,7 @@ export function useRepoTree({
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const selectedId = selectedPath ? `repo:${pathKey(selectedPath)}` : null;
-  const previousSelection = useRef<{ id: string | null; chain?: string[] }>({ id: null });
+  const [previousSelection, setPreviousSelection] = useState<{ id: string | null; chain?: string[] }>({ id: null });
 
   // chainById 只随树结构变化：若随 flatten 走，每次 expand/collapse 都换新引用，
   // 下方「选中仓自动展开祖先」effect 会重跑，把用户刚收起的祖先又展开（收不动）
@@ -91,18 +91,19 @@ export function useRepoTree({
   const visibleNodes = useMemo(() => visibleItems.map((x) => x.node), [visibleItems]);
   const selectedChain = selectedId ? chainById.get(selectedId) : undefined;
 
-  useEffect(() => {
-    const previous = previousSelection.current;
-    previousSelection.current = { id: selectedId, chain: selectedChain };
+  if (previousSelection.id !== selectedId || previousSelection.chain !== selectedChain) {
+    const previous = previousSelection;
+    setPreviousSelection({ id: selectedId, chain: selectedChain });
     if (previous.id !== selectedId || (!previous.chain && selectedChain)) {
       setFocusedId(selectedChain ? selectedId : null);
     }
-    // 摘要或排序更新可能重建节点。祖先路径相同时保留用户折叠状态。
-    if (!selectedChain || (previous.chain?.length === selectedChain.length
-      && selectedChain.every((id, index) => id === previous.chain?.[index]))) return;
-    const ancestors = selectedChain.slice(0, -1);
-    setExpanded(prev => ancestors.every(id => prev.has(id)) ? prev : new Set([...prev, ...ancestors]));
-  }, [selectedId, selectedChain]);
+    // 相同祖先路径保留用户折叠状态，即使树节点因排序或摘要重建。
+    if (selectedChain && !(previous.chain?.length === selectedChain.length &&
+      selectedChain.every((id, index) => id === previous.chain?.[index]))) {
+      const ancestors = selectedChain.slice(0, -1);
+      setExpanded(prev => ancestors.every(id => prev.has(id)) ? prev : new Set([...prev, ...ancestors]));
+    }
+  }
 
   const onToggleExpand = useCallback((id: string) => {
     setExpanded((prev) => {
@@ -122,16 +123,17 @@ export function useRepoTree({
     [onToggleExpand]
   );
 
-  const pendingSelection = useRef<{ path: string; timer: number } | null>(null);
+  const pendingSelection = useRef<string | null>(null);
+  const timeout = useScheduledTimeout();
   const cancelPendingSelection = useCallback(() => {
     if (!pendingSelection.current) return;
-    window.clearTimeout(pendingSelection.current.timer);
+    timeout.cancel();
     pendingSelection.current = null;
-  }, []);
+  }, [timeout]);
 
   useLayoutEffect(() => {
     const pending = pendingSelection.current;
-    if (pending && hiddenRepoKeys?.has(pathKey(pending.path))) cancelPendingSelection();
+    if (pending && hiddenRepoKeys?.has(pathKey(pending))) cancelPendingSelection();
   }, [hiddenRepoKeys, cancelPendingSelection]);
 
   const commitSelectedPath = useCallback((repoPath: string) => {
@@ -150,14 +152,12 @@ export function useRepoTree({
 
   const scheduleSelectedPath = useCallback((repoPath: string) => {
     cancelPendingSelection();
-    const timer = window.setTimeout(() => {
+    pendingSelection.current = repoPath;
+    timeout.schedule(() => {
       pendingSelection.current = null;
       startTransition(() => setSelectedPath(repoPath));
     }, DETAIL_SELECT_DEBOUNCE_MS);
-    pendingSelection.current = { path: repoPath, timer };
-  }, [cancelPendingSelection, setSelectedPath]);
-
-  useEffect(() => cancelPendingSelection, [cancelPendingSelection]);
+  }, [cancelPendingSelection, setSelectedPath, timeout]);
 
   const onNavSelect = useCallback(
     (id: string) => {

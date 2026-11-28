@@ -26,7 +26,7 @@ it('按需列出当前任务与仓库的检出，选择时复核真实路径后�
   render(<Picker {...scope} session={session} repoPath={main.path} enabled onSelect={select} onError={vi.fn()} />);
   expect(api.mockOf('git.listRepoLocations')).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: '切换 Worktree' }));
-  expect(api.mockOf('git.invokeScoped')).toHaveBeenCalledWith(scope, 'worktreeList', main.path);
+  await waitFor(() => expect(api.mockOf('git.invokeScoped')).toHaveBeenCalledWith(scope, 'worktreeList', main.path));
   expect((await screen.findByRole('option', { name: '主检出 · main' })).getAttribute('aria-selected')).toBe('true');
   expect(screen.getAllByRole('option', { name: /linked/ })).toHaveLength(1);
   fireEvent.click(screen.getByRole('option', { name: 'main/Plugins/Kit · ao/task' }));

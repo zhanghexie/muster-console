@@ -1,4 +1,6 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { usePrDetailResource } from '../hooks/usePrDetailResource';
+import { useScopedState } from '../hooks/useScopedState';
 import { useTranslation } from 'react-i18next';
 import type {
   PrDetail, PrInlineDraft, PrRepoScope, PrReviewEvent, PrSummary, PrVersion, SubmitPrReviewInput
@@ -49,29 +51,20 @@ export function PrReviewPanel({ scope, repository, number, login, active, markSe
   onClose: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [detail, setDetail] = useState<PrDetail>();
-  const [loading, setLoading] = useState(false);
-  const [readFailed, setReadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const { detail, setDetail, loading, readFailed, error, setError, installUrl, setInstallUrl, pageBusy, setRefresh, activeRef, paginate } =
+    usePrDetailResource(active, scope, number, busy, markSeen, t);
   const [notice, setNotice] = useState('');
-  const [error, setError] = useState('');
-  const [installUrl, setInstallUrl] = useState<string>();
   const [selected, setSelected] = useState<string[]>([]);
   const [inline, setInline] = useState<PrInlineDraft[]>([]);
   const [reviewBody, setReviewBody] = useState('');
   const [reviewEvent, setReviewEvent] = useState<(typeof TEXT_REVIEW_EVENTS)[number]>('COMMENT');
-  const [confirm, setConfirm] = useState<SubmitPrReviewInput | null>(null);
-  const [pageBusy, setPageBusy] = useState(false);
+  const [confirm, setConfirm] = useScopedState<SubmitPrReviewInput | null>([active], null);
   const [knownVersion, setKnownVersion] = useState('');
-  const [refresh, setRefresh] = useState(0);
   const back = useRef<HTMLButtonElement>(null);
   const reviewInput = useRef<HTMLTextAreaElement>(null);
   const inlineInputs = useRef(new Map<string, HTMLTextAreaElement>());
   const focusInline = useRef<string>();
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  const detailGeneration = useRef(0);
-  const extendedAtRefresh = useRef<number>();
 
   useLayoutEffect(() => { back.current?.focus({ preventScroll: true }); }, []);
   useLayoutEffect(() => {
@@ -81,88 +74,17 @@ export function PrReviewPanel({ scope, repository, number, login, active, markSe
     }
   }, [inline]);
 
-  useEffect(() => {
-    ++detailGeneration.current;
-    if (!active) {
-      setLoading(false);
-      setPageBusy(false);
-      setConfirm(null);
-      return;
-    }
-    // Like the PR list, keep an explicitly paginated view until manual refresh.
-    if (extendedAtRefresh.current === refresh) return;
-    let alive = true;
-    setLoading(true);
-    setError('');
-    setInstallUrl(undefined);
-    void (async () => {
-      try {
-        const result = await window.api.pr.detail(scope, number);
-        if (!alive || !activeRef.current) return;
-        if (!result.ok) {
-          setError(result.message);
-          setInstallUrl(result.installUrl);
-          setReadFailed(true);
-          if (result.kind !== 'network' && result.kind !== 'rateLimit' && result.kind !== 'failed') setDetail(undefined);
-          return;
-        }
-        const snapshot = result.value;
-        setReadFailed(false);
-        setDetail(snapshot);
-        markSeen(snapshot);
-      } catch {
-        if (alive && activeRef.current) { setError(t('读取 GitHub 失败，请重试')); setReadFailed(true); }
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
-    return () => { alive = false; };
-  }, [active, scope, number, markSeen, refresh, t]);
 
-  useEffect(() => {
-    if (!detail) return;
-    const current = `${detail.baseSha}:${detail.headSha}`;
-    if (current === knownVersion) return;
-    setKnownVersion(current);
+  const currentVersion = detail ? `${detail.baseSha}:${detail.headSha}` : '';
+  if (detail && currentVersion !== knownVersion) {
+    setKnownVersion(currentVersion);
     setReviewBody(detail.draft?.body ?? '');
     setSelected([]);
     setInline([]);
     setReviewEvent('COMMENT');
     if (knownVersion) setNotice(t('PR 已更新到新的提交版本'));
-  }, [detail, knownVersion, t]);
+  }
 
-  const paginate = async (kind: 'files' | 'threads') => {
-    if (!activeRef.current || !detail || loading || readFailed || busy || pageBusy) return;
-    const version = versionFor(detail);
-    const generation = detailGeneration.current;
-    const current = () => activeRef.current && generation === detailGeneration.current;
-    setPageBusy(true);
-    setError('');
-    try {
-      if (kind === 'files') {
-        const result = await window.api.pr.files(scope, version, detail.filesPage + 1);
-        if (!current()) return;
-        if (!result.ok) setError(result.message);
-        else {
-          extendedAtRefresh.current = refresh;
-          setDetail(pr => pr?.headSha === version.headSha && pr.baseSha === version.baseSha ? {
-            ...pr, ...result.value, files: [...new Map([...pr.files, ...result.value.files].map(item => [item.path, item])).values()],
-            filesPage: pr.filesPage + 1
-          } : pr);
-        }
-      } else if (detail.threadCursor) {
-        const result = await window.api.pr.threads(scope, version, detail.threadCursor);
-        if (!current()) return;
-        if (!result.ok) setError(result.message);
-        else {
-          extendedAtRefresh.current = refresh;
-          setDetail(pr => pr?.headSha === version.headSha && pr.baseSha === version.baseSha ? { ...pr, ...result.value,
-            threads: [...new Map([...pr.threads, ...result.value.threads].map(item => [item.id, item])).values()] } : pr);
-        }
-      }
-    } catch { if (current()) setError(t('读取 GitHub 失败，请重试')); }
-    finally { if (current()) setPageBusy(false); }
-  };
 
   const runReviewAction = async (kind: 'draft' | 'forward') => {
     if (!activeRef.current || !detail || busy || loading || readFailed) return;

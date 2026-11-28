@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { addUsageDays } from '../../../shared/usageStats';
 import { type Presence } from './motion';
@@ -64,23 +65,14 @@ export function UsageCalendar({
   /** toKey 为空串表示只选了起点 */
   const [sel, setSel] = useState<CalendarRange>({ fromKey: value.fromKey, toKey: value.toKey });
 
-  useEffect(() => {
-    const onDown = (e: MouseEvent): void => {
-      const target = e.target as Node;
-      if (rootRef.current && rootRef.current.contains(target)) return;
-      if (anchorRef?.current?.contains(target)) return;
-      onClose();
-    };
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [anchorRef, onClose]);
+  useDomEvent(document, 'mousedown', (e: MouseEvent) => {
+    const target = e.target as Node;
+    if (rootRef.current?.contains(target) || anchorRef?.current?.contains(target)) return;
+    onClose();
+  });
+  useDomEvent(document, 'keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Escape') onClose();
+  });
 
   const months = useMemo(
     () => [

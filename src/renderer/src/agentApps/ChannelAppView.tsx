@@ -1,5 +1,9 @@
+import { useChannelPage } from './useChannelPage';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { ErrorTip } from '../components/ErrorTip';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CHANNEL_APP_ID, type AppQuery } from '../../../shared/agentApps';
 import type { LogicalChannel, LogicalChannelMessage, LogicalChannelMessagePage, LogicalChannelSourceGrant } from '../../../shared/messagingChannels';
@@ -29,7 +33,7 @@ export function ChannelAppView(props: Props) {
 
 function ChannelInboxView({ workspaceId, route, search, revision, active, navigate }: Props) {
   const { t } = useTranslation();
-  const [channels, setChannels] = useState<LogicalChannel[]>();
+
   const [page, setPage] = useState<LogicalChannelMessagePage>();
   const [searchTerm, setSearchTerm] = useState('');
   const [searchLimited, setSearchLimited] = useState(false);
@@ -46,31 +50,17 @@ function ChannelInboxView({ workspaceId, route, search, revision, active, naviga
   const pendingRef = useRef(false);
   const scope = { appId: CHANNEL_APP_ID, channelId: route.channelId, viewId: 'main' };
   const query: AppQuery = { appId: CHANNEL_APP_ID, channelId: route.channelId, id: route.entityId, search: searchTerm, channelQuery: { sourceId: route.accountId, drafts: route.folder === 'drafts', unread: unread || undefined, processed: unprocessed ? false : undefined } };
-  useEffect(() => {
-    if (!search.trim()) { setSearchTerm(''); return; }
-    if (!active) return;
-    const timer = window.setTimeout(() => setSearchTerm(search.trim()), 220);
-    return () => window.clearTimeout(timer);
-  }, [search, active]);
-  useEffect(() => {
-    if (!active) return;
-    let current = true;
-    void window.api.agentApps.query(workspaceId, { appId: CHANNEL_APP_ID }).then(result => { if (current) setChannels(result.channels ?? []); }).catch(error => { if (current) setError(errorText(error)); });
-    return () => { current = false; };
-  }, [active, workspaceId, revision, attempt]);
-  useEffect(() => {
-    if (!active) return;
-    let adjusted = true;
-    const token = ++pageRequest.current;
-    const load = route.channelId && !(route.editCommand === 'send' && !route.entityId) || !route.channelId && searchTerm;
-    setError(''); setPageBusy(!!load);
-    if (!load) { setPage(undefined); setMessage(undefined); return; }
-    void window.api.agentApps.query(workspaceId, query).then(result => {
-      if (adjusted && pageRequest.current === token) { setPage(result?.channelMessages); setMessage(result?.channelMessage); setSearchLimited(result?.searchLimited ?? false); }
-    }).catch(error => { if (adjusted) { setPage(undefined); setMessage(undefined); setError(errorText(error)); } })
-      .finally(() => { if (adjusted && pageRequest.current === token) setPageBusy(false); });
-    return () => { adjusted = false; pageRequest.current++; };
-  }, [active, workspaceId, route.channelId, route.entityId, route.accountId, route.folder, route.editCommand, searchTerm, unread, unprocessed, revision, attempt]);
+  const [previousSearch, setPreviousSearch] = useState(search);
+  if (previousSearch !== search) {
+    setPreviousSearch(search);
+    if (!search.trim()) setSearchTerm('');
+  }
+  useTimeoutAfter(active && search.trim() ? 220 : null, () => setSearchTerm(search.trim()), search);
+  const channelQuery = useAsyncQuery(active ? [workspaceId, revision, attempt] : null,
+    () => window.api.agentApps.query(workspaceId, { appId: CHANNEL_APP_ID }),
+    error => setError(errorText(error)));
+  const channels = channelQuery.data?.channels;
+  useChannelPage({ active, workspaceId, route, searchTerm, unread, unprocessed, revision, attempt, query, pageRequest, setPage, setMessage, setSearchLimited, setPageBusy, setError });
   const channel = channels?.find(item => item.id === route.channelId);
   const source = channel?.sources.find(grant => grant.sourceId === route.accountId);
   const sourceFor = (id: string) => channel?.sources.find(grant => grant.sourceId === id);
@@ -173,34 +163,34 @@ function ChannelInboxView({ workspaceId, route, search, revision, active, naviga
 
 function ChannelBindingsView({ workspaceId, workspaceName, active, revision, search }: Props) {
   const { t } = useTranslation();
-  const [catalog, setCatalog] = useState<{ id: string; name: string; sourceCount: number; bound: boolean }[]>();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [pending, setPending] = useState('');
+  const [pending, setPending] = useState<{ channelId: string } | null>(null);
   const [attempt, retry] = useState(0);
-  const alive = useRef(active);
-  const inFlight = useRef(false);
-  alive.current = active;
-  useEffect(() => {
-    if (!active) return;
-    let current = true;
-    void window.api.agentApps.query(workspaceId, { appId: CHANNEL_APP_ID, viewId: 'bindings' }).then(result => {
-      if (current) { setCatalog(result.channelCatalog ?? []); setError(''); }
-    }).catch(error => { if (current) setError(errorText(error)); });
-    return () => { current = false; };
-  }, [workspaceId, active, revision, attempt]);
-  useEffect(() => () => { alive.current = false; }, []);
-
+  const owner = useRequestOwner(`${workspaceId}:${active}`);
+  const lifetime = useRequestOwner(workspaceId);
+  const inFlight = useRef<typeof pending>(null);
+  const catalogQuery = useAsyncQuery(active ? [workspaceId, revision, attempt] : null,
+    async () => ({ workspaceId, result: await window.api.agentApps.query(workspaceId, { appId: CHANNEL_APP_ID, viewId: 'bindings' }) }));
+  const catalog = catalogQuery.data?.workspaceId === workspaceId ? catalogQuery.data.result.channelCatalog ?? [] : undefined;
+  const queryError = catalogQuery.error ? errorText(catalogQuery.error) : '';
   async function toggle(channel: { id: string; name: string; bound: boolean }) {
-    if (inFlight.current || !alive.current) return;
-    inFlight.current = true; setPending(channel.id); setError(''); setNotice('');
+    if (inFlight.current || !active) return;
+    const token = owner.begin();
+    const lifetimeToken = lifetime.begin();
+    const operation = { channelId: channel.id };
+    inFlight.current = operation; setPending(operation); setError(''); setNotice('');
     try {
       await window.api.agentApps.call(workspaceId, { appId: CHANNEL_APP_ID, commandId: channel.bound ? 'unbind' : 'bind', params: { channelId: channel.id } });
-      if (!alive.current) return;
-      setNotice(t(channel.bound ? '已解除此工作区与 {{name}} 的绑定。全局 Channel 和其他工作区不受影响。' : '此工作区已绑定 {{name}}。', { name: channel.name }));
-      retry(value => value + 1);
-    } catch (error) { if (alive.current) setError(errorText(error)); }
-    finally { inFlight.current = false; if (alive.current) setPending(''); }
+      if (owner.isCurrent(token)) setNotice(t(channel.bound ? '已解除此工作区与 {{name}} 的绑定。全局 Channel 和其他工作区不受影响。' : '此工作区已绑定 {{name}}。', { name: channel.name }));
+    } catch (error) { if (owner.isCurrent(token)) setError(errorText(error)); }
+    finally {
+      if (inFlight.current === operation) inFlight.current = null;
+      if (lifetime.isCurrent(lifetimeToken)) {
+        setPending(current => current === operation ? null : current);
+        retry(value => value + 1);
+      }
+    }
   }
 
   return <>
@@ -208,13 +198,13 @@ function ChannelBindingsView({ workspaceId, workspaceName, active, revision, sea
     <div className="ap-scroll ap-channel-list ap-flight">
       <p className="ap-muted">{t('从全局目录选择此工作区使用的 Channel。绑定后，调度 Agent 可以读取和处理其中的消息。')}</p>
       <div className="ap-channel-actions"><button type="button" disabled={!!pending} onClick={() => retry(value => value + 1)}>{t('刷新目录')}</button></div>
-      {error && <><ErrorTip message={error} /><button type="button" onClick={() => retry(value => value + 1)}>{t('重试')}</button></>}
-      {!catalog && !error && <p className="ap-muted" role="status">{t('正在加载…')}</p>}
+      {(error || queryError) && <><ErrorTip message={error || queryError} /><button type="button" onClick={() => retry(value => value + 1)}>{t('重试')}</button></>}
+      {!catalog && !error && !queryError && <p className="ap-muted" role="status">{t('正在加载…')}</p>}
       {catalog?.filter(item => !search || item.name.toLowerCase().includes(search.toLowerCase())).map(channel => <section className="ap-channel-binding" key={channel.id}>
         <h3>{channel.name}</h3><p className="ap-muted">{t('{{count}} 个消息源', { count: channel.sourceCount })} · {channel.bound ? t('已绑定') : t('未绑定')}</p>
         <button type="button" className={channel.bound ? '' : 'ap-primary'} disabled={!!pending}
           aria-label={t(channel.bound ? '解除绑定 {{name}}' : '绑定 {{name}}', { name: channel.name })}
-          onClick={() => void toggle(channel)}>{pending === channel.id ? t('执行中') : t(channel.bound ? '解除绑定' : '绑定')}</button>
+          onClick={() => void toggle(channel)}>{pending?.channelId === channel.id ? t('执行中') : t(channel.bound ? '解除绑定' : '绑定')}</button>
       </section>)}
       {catalog?.length === 0 && <p className="ap-empty">{t('全局目录还没有 Channel，请先在设置 → Channels 中创建。')}</p>}
       <p className="ap-muted" role="status" aria-live="polite">{notice}</p>

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import { useTimeoutAfter } from '../hooks/useTimeoutAfter';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SearchBar } from '../components/SearchBar';
 
@@ -21,15 +22,15 @@ export function GitRepoSearchInput({
 }): React.JSX.Element {
   const { t } = useTranslation();
   const [value, setValue] = useState('');
-  useEffect(() => {
-    const timer = window.setTimeout(() => onQueryChange(value), SEARCH_QUERY_DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [value, onQueryChange]);
+  const attachInput = useCallback((input: HTMLInputElement | null) => {
+    inputRef.current = input;
+    input?.focus();
+  }, [inputRef]);
+  const queryIdentity = useMemo(() => ({ value, onQueryChange }), [value, onQueryChange]);
+  useTimeoutAfter(SEARCH_QUERY_DEBOUNCE_MS, () => onQueryChange(value), queryIdentity);
   return (
     <SearchBar
-      ref={(el) => {
-        inputRef.current = el;
-      }}
+      ref={attachInput}
       placeholder={t('搜索仓库…')}
       aria-label={t('搜索仓库…')}
       value={value}

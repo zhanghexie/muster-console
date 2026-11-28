@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback } from 'react';
 import { moveListIndex } from '../../../shared/listTreeKeyboardNav';
 
 export function useListKeyboardNav(opts: {
@@ -19,12 +19,9 @@ export function useListKeyboardNav(opts: {
 } {
   const { items, selectedId, onSelect, disabled, isItemDisabled, pauseReveal = false } = opts;
   const activeId = selectedId != null && items.includes(selectedId) ? selectedId : null;
-  const itemRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (pauseReveal) return;
-    itemRef.current?.scrollIntoView({ block: 'nearest' });
-  }, [activeId, pauseReveal]);
+  const reveal = useCallback((node: HTMLElement | null) => {
+    if (!pauseReveal) node?.scrollIntoView({ block: 'nearest' });
+  }, [pauseReveal]);
 
   const findEnabledFrom = useCallback(
     (start: number, direction: 1 | -1): number => {
@@ -88,13 +85,9 @@ export function useListKeyboardNav(opts: {
   const getItemProps = useCallback(
     (id: string) => ({
       tabIndex: (activeId === id ? 0 : -1) as 0 | -1,
-      ref: (el: HTMLElement | null) => {
-        if (id === activeId) {
-          itemRef.current = el;
-        }
-      }
+      ref: id === activeId ? reveal : undefined
     }),
-    [activeId]
+    [activeId, reveal]
   );
 
   return { onListKeyDown, getItemProps, activeId };

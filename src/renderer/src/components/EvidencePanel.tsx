@@ -1,3 +1,5 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
 /**
  * 会话证据页（T4.5）：时间线回看 Worker 工作证据——看板 phase 翻转事件
  * （pty 切片缩略）+ 后台任务终态摘要 + browser 截图（默认关）+
@@ -7,7 +9,7 @@
  * 唯一宿主）。进出场：usePresence + mp-scrim/mp-panel；条目展开：acc 手风琴
  * （动画规约，见 docs/features/animation-system.md）。正文/图片按条目懒加载。
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { EvidenceEntry, EvidenceIndex } from '../../../shared/evidence';
@@ -77,22 +79,10 @@ const PhaseFlipItem = React.memo(function PhaseFlipItem({
   const { t } = useTranslation();
   const phase = entry.phase!;
   // 正文懒加载：首次展开才拉（undefined=未加载 / null=失败或已清理）
-  const [text, setText] = useState<string | null | undefined>(undefined);
-  useEffect(() => {
-    if (!expanded || text !== undefined) return;
-    let alive = true;
-    void window.api.evidence
-      .entryText(sessionId, entry.id)
-      .then((r) => {
-        if (alive) setText(r?.text ?? null);
-      })
-      .catch(() => {
-        if (alive) setText(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [expanded, text, sessionId, entry.id]);
+  const [requested, setRequested] = useState(false);
+  if (expanded && !requested) setRequested(true);
+  const query = useAsyncQuery(requested ? [sessionId, entry.id] : null, async () => ({ sessionId, id: entry.id, text: (await window.api.evidence.entryText(sessionId, entry.id))?.text ?? null }));
+  const text = query.error ? null : query.data?.sessionId === sessionId && query.data.id === entry.id ? query.data.text : undefined;
 
   return (
     <li className="ev-item ev-flip">
@@ -199,21 +189,8 @@ const BrowserShotItem = React.memo(function BrowserShotItem({
   onZoom: (dataUrl: string) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    void window.api.evidence
-      .entryImage(sessionId, entry.id)
-      .then((r) => {
-        if (alive) setSrc(r?.dataUrl ?? null);
-      })
-      .catch(() => {
-        if (alive) setSrc(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [sessionId, entry.id]);
+  const query = useAsyncQuery([sessionId, entry.id], async () => ({ sessionId, id: entry.id, src: (await window.api.evidence.entryImage(sessionId, entry.id))?.dataUrl ?? null }));
+  const src = query.data?.sessionId === sessionId && query.data.id === entry.id ? query.data.src : null;
 
   return (
     <li className="ev-item ev-shot">
@@ -271,37 +248,14 @@ function EvidenceBody({
   onClose: () => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [state, setState] = useState<LoadState>({ loading: true, index: null });
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
-  const [lightbox, setLightbox] = useState<string | null>(null);
-  // 代次守卫：慢响应后到时会话可能已切换（退场期可继续操作左栏），旧响应不得覆盖新会话
-  const genRef = useRef(0);
-
-  const load = useCallback((): void => {
-    const gen = ++genRef.current;
-    setState((s) => ({ ...s, loading: true, error: undefined }));
-    void window.api.evidence
-      .getIndex(target.sessionId)
-      .then((idx) => {
-        if (gen !== genRef.current) return;
-        setState({ loading: false, index: idx, error: undefined });
-      })
-      .catch((err: unknown) => {
-        if (gen !== genRef.current) return;
-        setState({ loading: false, index: null, error: err instanceof Error ? err.message : String(err) });
-      });
-  }, [target.sessionId]);
-
-  // 打开边沿 / 换会话拉取（退场期不拉）
-  useEffect(() => {
-    if (open) load();
-  }, [open, load]);
+  const [expanded, setExpanded] = useScopedState<ReadonlySet<string>>([target.sessionId], () => new Set());
+  const [lightbox, setLightbox] = useScopedState<string | null>([target.sessionId], null);
+  const [revision, setRevision] = useState(0);
+  const query = useAsyncQuery(open ? [target.sessionId, revision] : null, async () => ({ sessionId: target.sessionId, index: await window.api.evidence.getIndex(target.sessionId) }));
+  const state: LoadState = { loading: query.loading, index: query.data?.sessionId === target.sessionId ? query.data.index : null, error: query.error ? (query.error instanceof Error ? query.error.message : String(query.error)) : undefined };
+  const load = useCallback(() => setRevision(value => value + 1), []);
 
   // 换会话重置展开态
-  useEffect(() => {
-    setExpanded(new Set());
-    setLightbox(null);
-  }, [target.sessionId]);
 
   const entries = useMemo(
     () => (state.index ? [...state.index.entries].sort((a, b) => b.ts - a.ts) : []),

@@ -6,6 +6,8 @@
  * 内存/会话上下文），把「未归因」变可归因。回滚=main.tsx 摘除 initLongtaskDiag()。
  */
 
+import { useEffect } from 'react';
+
 const RING_CAP = 20;
 /** 入环形缓冲门槛：>1s 才算可疑长任务 */
 const RECORD_THRESHOLD_MS = 1000;
@@ -30,6 +32,11 @@ let pendingOverMs = 0;
 /** 诊断挂载点接线（中央面板活跃会话变化时更新摘要；脱敏由调用方负责截短） */
 export function setLongtaskSessionSummary(summary: string | null): void {
   sessionSummary = summary;
+}
+
+/** Publish the currently committed session to long-task diagnostics. */
+export function useLongtaskActiveSession(id?: string, name?: string): void {
+  useEffect(() => { setLongtaskSessionSummary(id ? `${id.slice(-8)}:${name ?? ''}` : null); }, [id, name]);
 }
 
 /** 测试专用：只读环形缓冲（非语义面，不供业务用） */

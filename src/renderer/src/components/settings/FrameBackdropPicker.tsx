@@ -1,9 +1,10 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { ErrorTip } from '../ErrorTip';
 /**
  * 设置「外观 → 效果 → 窗口背景」：模板缩略图点选 + 纯色浓度 + 壁纸模糊/暗化 + 作用域（全局 / 仅当前工作区）。
  * 缩略图直接复用 FrameBackdrop 本体渲染（与窗口同源，不另画）；「渐变与毛玻璃」关闭时整组禁用。
  */
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   FRAME_BACKDROPS,
@@ -34,24 +35,10 @@ const THUMB_SCALE = 0.18;
 export function FrameBackdropPicker({ disabled }: { disabled?: boolean }): React.JSX.Element {
   const { t } = useTranslation();
   const state = useFrameBackdropState();
-  const [wsId, setWsId] = useState<string | null>(null);
+  const config = useAsyncQuery([], () => window.api.config.get());
+  const wsId = config.data?.activeWorkspaceId || null;
   const [error, setError] = useState('');
   const [picking, setPicking] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    void window.api.config
-      .get()
-      .then((cfg) => {
-        if (alive) setWsId(cfg.activeWorkspaceId || null);
-      })
-      .catch(() => {
-        /* 无工作区：只能改全局 */
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
 
   const scope: Scope = wsId && state.byWorkspace[wsId] ? 'workspace' : 'global';
   const current = resolveFrameBackdrop(state.global, state.byWorkspace, wsId);

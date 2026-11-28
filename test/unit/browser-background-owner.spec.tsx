@@ -128,3 +128,15 @@ describe('background browser ownership', () => {
     expect(mock.mockOf('browser.focusAck')).not.toHaveBeenCalled();
   });
 });
+
+it('does not let a delayed restore overwrite a newer tab event', async () => {
+  const mock = currentApiMock();
+  let resolveRestore!: (payload: BrowserTabsPayload) => void;
+  mock.override('browser.restore', () => new Promise<BrowserTabsPayload>(resolve => { resolveRestore = resolve; }));
+  const view = render(<StoreProvider><Harness initial={initialFile()} /></StoreProvider>);
+  await waitFor(() => expect(mock.mockOf('browser.restore')).toHaveBeenCalled());
+  act(() => mock.emit('browser:tabs', tabs(['newer'], null)));
+  await waitFor(() => expect(view.getByTestId('owned-tabs').textContent).toContain('newer'));
+  await act(async () => resolveRestore(tabs(['stale'], null)));
+  expect(view.getByTestId('owned-tabs').textContent).not.toContain('stale');
+});

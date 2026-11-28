@@ -1,5 +1,5 @@
 import { SettingsResourceItem } from './SettingsResource';
-import React, { useEffect, useId, useState } from 'react';
+import React, { useId, useState } from 'react';
 import { usePresence } from '../motion';
 import { SettingsDetailHeadingScope } from './SettingsSectionJump';
 import './settings-content.css';
@@ -41,7 +41,11 @@ export function SettingsViews({ label, views, requestedView, requestKey, navigat
   const select = (next: string) => {
     setSelected(next); setVisited(previous => previous.includes(next) ? previous : [...previous, next]);
   };
-  useEffect(() => { if (requestedView) select(requestedView); }, [requestedView, requestKey]);
+  const [previousRequest, setPreviousRequest] = useState({ requestedView, requestKey });
+  if (previousRequest.requestedView !== requestedView || previousRequest.requestKey !== requestKey) {
+    setPreviousRequest({ requestedView, requestKey });
+    if (requestedView) select(requestedView);
+  }
   return <div className={`settings-task-layout${navigation === 'list' ? ' settings-entity-layout settings-resource-layout' : ''}`}>
     {navigation === 'list' ? <nav className="settings-entity-list settings-resource-nav" aria-label={label}>
       {views.map(view => <SettingsResourceItem key={view.id} name={view.label} selected={current === view.id} onClick={() => select(view.id)}/>)}

@@ -233,7 +233,7 @@ RO 补钉收敛（视觉上无感）；揭示重渲绕过 B1-6 行缓存（行�
 - 切回保活会话保留位置；LRU 重挂以进程内的消息 ID/偏移记忆恢复，缺页时用目标接口补载。应用重启默认读取尾页，未持久化阅读坐标和手动展开选择。
 - 批注角标仅挂在已渲染消息上，离屏时不显示；页到达后按实际几何重测。未测量历史仍用估高，滚动条总高度会随已读范围校正；不承诺未知图片或结构性 margin 的精确预估。
 
-`transcriptRangeController.ts` 提供无 DOM 的裁剪前缘和渐进尾部预算决策，`measuredVirtualizer.ts` 提供范围计算、稀疏行高和 anchor compensation。`sparseTranscript.ts` 不创建 total 长度的数组。`transcriptDisplay.ts` 独立维护宿主消息到 ChatMessage 的等价映射缓存和流式重映射节流，`transcriptScrollMemory.ts` 独立维护容量 64 的阅读位置 LRU。当前 Windows 长会话证据及跨平台、真实 driver 边界见本文顶部与重构执行账本。
+`useTranscriptScrollMemory` 管理阅读位置和延迟锚点计时，`useTranscriptViewportObserver` 管理视口/内容观察与页范围保留，`useTranscriptFindRange` 管理搜索定位的延迟派发。会话变更会使迟到的历史定位请求失效。`transcriptRangeController.ts` 提供无 DOM 的裁剪前缘和渐进尾部预算决策，`measuredVirtualizer.ts` 提供范围计算、稀疏行高和 anchor compensation。`sparseTranscript.ts` 不创建 total 长度的数组。`transcriptDisplay.ts` 独立维护宿主消息到 ChatMessage 的等价映射缓存和流式重映射节流，`transcriptScrollMemory.ts` 独立维护容量 64 的阅读位置 LRU。当前 Windows 长会话证据及跨平台、真实 driver 边界见本文顶部与重构执行账本。
 
 ## 首开渐进挂载（2026-10-14 性能专项）
 

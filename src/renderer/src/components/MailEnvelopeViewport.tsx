@@ -1,5 +1,5 @@
 import { MarkdownBody } from './MarkdownBody';
-import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MAIL_COLLECT_MS, type MailActivity } from '../../../shared/mailActivity';
 import { MOTION, prefersReducedMotion, usePresence } from './motion';
@@ -7,6 +7,7 @@ import { subscribeInteractionPreferences } from '../interactionPreferences';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { EnvelopePaper, envelopeTimingVars } from './envelope/EnvelopePaper';
 import { emptyMailEnvelopeState, mailEnvelopeReducer, mailPreviewDeadline, type MailEnvelopeAction } from './envelope/mailEnvelopeQueue';
+import { useTimeoutAt } from '../hooks/useTimeoutAfter';
 import { useEnvelopeMotion } from './envelope/useEnvelopeMotion';
 
 function documentForeground(): boolean {
@@ -31,7 +32,9 @@ export function MailEnvelopeViewport({ mailboxId, enabled = true, style }: {
   const scene = useRef<HTMLDivElement>(null);
   const reduced = useSyncExternalStore(subscribeInteractionPreferences, prefersReducedMotion, () => false);
   const active = state.active;
-  const presence = usePresence(enabled && !!active && active.phase !== 'exit', MOTION.exitMs);
+  const presence = usePresence(enabled && !!active && active.phase !== 'exit', MOTION.exitMs, () => {
+    if (active?.phase === 'exit') dispatch({ type: 'next', now: Date.now() });
+  });
   const seen = useRef(new Set<string>());
   const done = useCallback((played: boolean) => {
     dispatch(played ? { type: 'motionDone', now: Date.now() } : { type: 'dismiss' });
@@ -99,22 +102,14 @@ export function MailEnvelopeViewport({ mailboxId, enabled = true, style }: {
     };
   }, [enabled, mailboxId, viewportId, commit, dispatch]);
 
-  useEffect(() => {
-    if (!active || !enabled) return;
-    const { phase, direction } = active;
-    if (phase !== 'preview' && phase !== 'collect') return;
-    const deadline = phase === 'collect' ? active.firstAt + MAIL_COLLECT_MS : mailPreviewDeadline(active);
-    const timer = setTimeout(() => {
-      if (latest.current.active !== active) return;
-      if (phase === 'collect' && reduced) dispatch({ type: 'motionDone', now: Date.now() });
-      else if (phase === 'preview' && (direction === 'receive' || reduced)) dispatch({ type: 'dismiss' });
-      else dispatch({ type: 'begin' });
-    }, Math.max(0, deadline - Date.now()));
-    return () => clearTimeout(timer);
-  }, [active, enabled, reduced, dispatch]);
-  useEffect(() => {
-    if (active?.phase === 'exit' && !presence.mounted) dispatch({ type: 'next', now: Date.now() });
-  }, [active, presence.mounted, dispatch]);
+  const deadline = enabled && active && active.phase === 'collect' ? active.firstAt + MAIL_COLLECT_MS
+    : enabled && active && active.phase === 'preview' ? mailPreviewDeadline(active) : null;
+  useTimeoutAt(deadline, () => {
+    if (!active || latest.current.active !== active) return;
+    if (active.phase === 'collect' && reduced) dispatch({ type: 'motionDone', now: Date.now() });
+    else if (active.phase === 'preview' && (active.direction === 'receive' || reduced)) dispatch({ type: 'dismiss' });
+    else dispatch({ type: 'begin' });
+  }, active);
 
   if (!enabled || !active || !presence.mounted) return null;
   const first = active.letters[0]!;

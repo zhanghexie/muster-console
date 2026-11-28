@@ -1,13 +1,13 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import { useScopedState } from '../hooks/useScopedState';
+import { readDomainExtensionAppearance, useDomainExtensionPresentation, useDomainExtensionView, type DomainPanelView } from './domainExtensionResources';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AgentChatView } from '../agentChat/AgentChatView';
 import { AppConfirmDialog } from '../components/AppConfirmDialog';
 import { BrandLoading } from '../components/BrandLoader';
 import { filePreviewUrl } from '../filePreviewUrl';
 import { MUSTER_APP_SCHEME } from '../../../shared/protocolSchemes';
-import { getResolvedAppearance, subscribeAppearance } from '../theme';
-import { getUiFontStylesheets, subscribeUiFont } from '../uiFont';
-import { getResolvedLocale, subscribeLocale } from '../../../shared/i18n';
 import { ExtensionIcon } from '../extensionIcons';
 import { IconClose, IconRefresh, IconSparkle } from '../components/icons';
 import { AGENT_SIDEBAR_MIN, clampAgentSidebarWidth, useAgentSidebarWidth } from './extAgentSidebar';
@@ -53,19 +53,6 @@ function initialLayoutMode(): AgentLayoutMode {
   return mode;
 }
 
-type DomainPanelView = {
-  token: string;
-  identity?: { extensionInstanceId?: string; surfaceId?: string; sourceRootId?: string };
-  manifest: { name: string; icon?: string; version?: string; permissions?: string[]; theme?: { accent?: string; tokens?: Record<string, string> }; surface: { entry?: string } };
-  entry: string;
-  sessionId?: string;
-};
-
-function readAppearance(): { theme: Record<string, string>; colorScheme: string; fontStylesheets: string[]; revision: number; locale: string } {
-  const appearance = getResolvedAppearance();
-  return { theme: { ...appearance.cssVars }, colorScheme: appearance.appearance, fontStylesheets: getUiFontStylesheets(), revision: appearance.revision, locale: getResolvedLocale() };
-}
-
 function extensionFrameUrl(token: string, entry: string, revision: number): string {
   const path = entry.split('/').map(encodeURIComponent).join('/');
   const url = `${MUSTER_APP_SCHEME}://${token}/${path}`;
@@ -91,14 +78,16 @@ export function DomainExtensionPanel({ workspaceId, extensionId, scope = 'global
   const web = isWebGateway();
   const connected = useSyncExternalStore(subscribeWebGatewayStatus, () => getWebGatewayStatus().connected);
   const placement = web && savedPlacement === 'window' ? 'center' : savedPlacement;
-  const [view, setView] = useState<DomainPanelView | null>(null);
+  const input = useMemo(() => ({ workspaceId, extensionId, scope, ...(sourceRootId ? { sourceRootId } : {}) }),
+    [workspaceId, extensionId, scope, sourceRootId]);
+  const [error, setError] = useScopedState([input, connected], '');
+  const [view, setView] = useDomainExtensionView(input, connected, setError);
   const [confirmation, setConfirmation] = useState<{ title: string; detail?: string; confirmLabel?: string; cancelLabel?: string; danger: boolean } | null>(null);
   const pendingConfirmation = useRef<((value: boolean) => void) | null>(null);
   const finishConfirmation = (value: boolean): void => { const resolve = pendingConfirmation.current; pendingConfirmation.current = null; setConfirmation(null); resolve?.(value); };
-  const [error, setError] = useState('');
   const [frameRevision, setFrameRevision] = useState(0);
   const reloading = useRef<string | null>(null);
-  const [agentVisible, setAgentVisible] = useState(true);
+  const [agentVisible, setAgentVisible] = useScopedState([input, connected], true);
   const [layoutMode, setLayoutMode] = useState<AgentLayoutMode>(initialLayoutMode);
   const [floatSize, setFloatSize] = useState<AgentFloatSize>(initialFloatSize);
   /** 底栏状态胶囊（AI 侧栏隐藏时）：与调度气泡同源的回合状态 + 最后一条未读回复摘要 */
@@ -114,29 +103,10 @@ export function DomainExtensionPanel({ workspaceId, extensionId, scope = 'global
   const layoutModeRef = useRef(layoutMode); layoutModeRef.current = layoutMode;
   /** 关闭侧栏期间持续累计的助手正文（新一轮换 messageId 重开），收口时截尾做未读摘要 */
   const assistantText = useRef<{ messageId: string; text: string }>({ messageId: '', text: '' });
-  useEffect(() => {
-    setView(null); setError(''); setAgentVisible(true);
-    if (!connected) return;
-    let alive = true;
-    let openedToken: string | undefined;
-    const closeView = (token: string): void => {
-      if (getWebGatewayStatus().connected) void window.api.extensionSurface.closeExtension(token).catch(() => {});
-    };
-    void window.api.extensionSurface.openExtension({ workspaceId, extensionId, scope, ...(sourceRootId ? { sourceRootId } : {}) }).then(value => {
-      const opened = value as unknown as DomainPanelView;
-      openedToken = opened.token;
-      if (alive) setView(opened);
-      else closeView(opened.token);
-    }).catch(value => { if (alive) setError(String(value)); });
-    return () => {
-      alive = false;
-      if (openedToken) closeView(openedToken);
-    };
-  }, [workspaceId, extensionId, scope, sourceRootId, connected]);
   useLayoutEffect(() => {
     if (!view || !connected) return;
     let alive = true;
-    const initialize = (target: Window | null | undefined = frame.current?.contentWindow): void => target?.postMessage({ __ma: true, type: 'init', context: { extensionId, extensionInstanceId: view.identity?.extensionInstanceId, workspaceId, surfaceId: view.identity?.surfaceId ?? 'main', sourceRootId: view.identity?.sourceRootId, permissions: view.manifest.permissions ?? [], theme: view.manifest.theme, appearance: readAppearance() } }, '*');
+    const initialize = (target: Window | null | undefined = frame.current?.contentWindow): void => target?.postMessage({ __ma: true, type: 'init', context: { extensionId, extensionInstanceId: view.identity?.extensionInstanceId, workspaceId, surfaceId: view.identity?.surfaceId ?? 'main', sourceRootId: view.identity?.sourceRootId, permissions: view.manifest.permissions ?? [], theme: view.manifest.theme, appearance: readDomainExtensionAppearance() } }, '*');
     const receive = (event: MessageEvent): void => {
       const source = frame.current?.contentWindow;
       const data = event.data;
@@ -178,19 +148,7 @@ export function DomainExtensionPanel({ workspaceId, extensionId, scope = 'global
     initialize();
     return () => { pendingConfirmation.current?.(false); pendingConfirmation.current = null; setConfirmation(null); alive = false; window.removeEventListener('message', receive); stopEvents(); frame.current?.removeEventListener('load', handleLoad); };
   }, [view, connected, workspaceId, extensionId]);
-  useEffect(() => {
-    if (!view) return;
-    const sync = (): void => {
-      const appearance = readAppearance();
-      frame.current?.contentWindow?.postMessage({ __ma: true, type: 'appearance', ...appearance }, '*');
-      // 独立窗口经主进程转发 appearance；中栏/右侧的 iframe 走上面的 postMessage。
-      void window.api.workbench.panelAppearance({ token: view.token, appearance }).catch(() => {});
-    };
-    sync();
-    const stopAppearance = subscribeAppearance(sync), stopFont = subscribeUiFont(sync), stopLocale = subscribeLocale(sync);
-    return () => { stopAppearance(); stopFont(); stopLocale(); };
-  }, [view?.token]);
-  useEffect(() => { if (view && !detachedWindow) void window.api.workbench.panelPlacement({ token: view.token, placement: placement === 'window' ? 'window' : 'center' }).catch(error => setError(String(error))); }, [view?.token, placement, detachedWindow]);
+  useDomainExtensionPresentation(view?.token, frame, detachedWindow ? null : placement, setError);
   // 关闭侧栏 = 仅隐藏；Agent 会话常驻后台继续跑，状态由底栏胶囊承载，重开直接复用同一会话
   //（整面板关闭才 closeExtension → 主进程释放 runtime 与会话）。
   const toggleAgent = useCallback((): void => {
@@ -251,9 +209,8 @@ export function DomainExtensionPanel({ workspaceId, extensionId, scope = 'global
   // 与调度 Agent 悬浮气泡同源文案）。侧栏可见时整条短路——聊天视图自己消费推送，
   // 面板绝不能因流式 token 重渲染（这是今日卡顿的根因）；回合收口且侧栏隐藏时，
   // 把该轮最后一条助手正文的末段截尾存为未读摘要，重开侧栏即清除。
-  useEffect(() => {
-    const sessionId = view?.sessionId;
-    if (!sessionId) return;
+  useIpcEvent(view?.sessionId ? 'agentSession:event' : null, push => {
+    if (push.sessionId !== view?.sessionId || agentVisibleRef.current) return;
     const setLive = (label: string, status: AgentLiveStatus): void => setAgentLive(current => current.text === label && current.status === status ? current : { text: label, status });
     const settle = (): void => {
       setLive('', 'idle');
@@ -262,28 +219,24 @@ export function DomainExtensionPanel({ workspaceId, extensionId, scope = 'global
         if (paragraph) setUnreadReply(paragraph.length > UNREAD_SNIPPET_MAX ? `…${paragraph.slice(-UNREAD_SNIPPET_MAX)}` : paragraph);
       }
     };
-    const stop = window.api.on('agentSession:event', push => {
-      if (push.sessionId !== sessionId || agentVisibleRef.current) return;
-      if (push.kind === 'delta') {
-        if (push.deltaKind === 'thinking') setLive(t('思考中…'), 'thinking');
-        else {
-          setLive(t('生成中…'), 'streaming');
-          if (assistantText.current.messageId !== push.messageId) assistantText.current = { messageId: push.messageId, text: '' };
-          assistantText.current.text += push.delta;
-          if (assistantText.current.text.length > ASSISTANT_BUFFER_MAX) assistantText.current.text = assistantText.current.text.slice(-ASSISTANT_BUFFER_MAX / 2);
-        }
-      } else if (push.kind === 'part') {
-        if (push.part.kind === 'tool') setLive(t('执行工具 {{name}}…', { name: String(push.part.tool.name ?? '').replace(/_/g, '.') }), 'tool');
-        else if (push.part.kind === 'text') setLive(t('生成中…'), 'streaming');
-      } else if (push.kind === 'busy') {
-        if (push.busy) setLive(t('思考中…'), 'thinking');
-        else settle();
-      } else if (push.kind === 'error') {
-        setLive(push.message, 'error');
+    if (push.kind === 'delta') {
+      if (push.deltaKind === 'thinking') setLive(t('思考中…'), 'thinking');
+      else {
+        setLive(t('生成中…'), 'streaming');
+        if (assistantText.current.messageId !== push.messageId) assistantText.current = { messageId: push.messageId, text: '' };
+        assistantText.current.text += push.delta;
+        if (assistantText.current.text.length > ASSISTANT_BUFFER_MAX) assistantText.current.text = assistantText.current.text.slice(-ASSISTANT_BUFFER_MAX / 2);
       }
-    });
-    return stop;
-  }, [view?.sessionId, t]);
+    } else if (push.kind === 'part') {
+      if (push.part.kind === 'tool') setLive(t('执行工具 {{name}}…', { name: String(push.part.tool.name ?? '').replace(/_/g, '.') }), 'tool');
+      else if (push.part.kind === 'text') setLive(t('生成中…'), 'streaming');
+    } else if (push.kind === 'busy') {
+      if (push.busy) setLive(t('思考中…'), 'thinking');
+      else settle();
+    } else if (push.kind === 'error') {
+      setLive(push.message, 'error');
+    }
+  });
   const reloadExtension = useCallback((): void => {
     const current = viewRef.current;
     if (!current || reloading.current === current.token) return;
@@ -328,7 +281,7 @@ export function DomainExtensionPanel({ workspaceId, extensionId, scope = 'global
     <ExtensionSurface surfaceKey={surfaceKey} inTab={inTab} onError={setError}><section className="ext-panel"><div className="ext-panel-body">
       <div ref={layoutRef} className={`ext-agent-layout${sidebarShown ? ' has-agent' : ''}${docked ? ' docked' : ''}${sidebar.resizing ? ' resizing' : ''}${floating ? ` ${layoutMode}` : ''}${dockLeft ? ' dock-left' : ''}`} style={docked ? { gridTemplateColumns: columns } : undefined}>
       <div className="ext-agent-main">
-        <iframe key={frameRevision} ref={frame} className="ext-panel-frame" aria-label={t('扩展面板 {{name}}', { name: view.manifest.name })} sandbox="allow-scripts allow-downloads allow-forms" referrerPolicy="no-referrer" onLoad={() => frame.current?.contentWindow?.postMessage({ __ma: true, type: 'init', context: { extensionId, extensionInstanceId: view.identity?.extensionInstanceId, workspaceId, surfaceId: view.identity?.surfaceId ?? 'main', sourceRootId: view.identity?.sourceRootId, permissions: view.manifest.permissions ?? [], theme: view.manifest.theme, appearance: readAppearance() } }, '*')} src={extensionFrameUrl(view.token, view.entry, frameRevision)} style={away ? { display: 'none' } : undefined} />
+        <iframe key={frameRevision} ref={frame} className="ext-panel-frame" aria-label={t('扩展面板 {{name}}', { name: view.manifest.name })} sandbox="allow-scripts allow-downloads allow-forms" referrerPolicy="no-referrer" onLoad={() => frame.current?.contentWindow?.postMessage({ __ma: true, type: 'init', context: { extensionId, extensionInstanceId: view.identity?.extensionInstanceId, workspaceId, surfaceId: view.identity?.surfaceId ?? 'main', sourceRootId: view.identity?.sourceRootId, permissions: view.manifest.permissions ?? [], theme: view.manifest.theme, appearance: readDomainExtensionAppearance() } }, '*')} src={extensionFrameUrl(view.token, view.entry, frameRevision)} style={away ? { display: 'none' } : undefined} />
       </div>
       {sidebarSessionId && <aside ref={sidebarBox} className={`ext-agent-sidebar${floating ? ' floating' : ''}`} style={floating ? { width: floatSize.w ?? sidebar.width, height: floatSize.h } : undefined}>
         <AgentChatView sessionId={sidebarSessionId} visible={active} workspaceId={workspaceId} runtimeId="pi" runtimeLabel="Pi" compactHeader variant="extension" />

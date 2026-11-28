@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 /** 聊天、文件与网页批注共用的纯色编辑内容；定位和引用来源由宿主负责。 */
@@ -15,13 +15,9 @@ export function NoteEditor({ initial, source, placeholder, edit = false, onSave,
 }): React.JSX.Element {
   const { t } = useTranslation();
   const [text, setText] = useState(initial);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const attachInput = useCallback((node: HTMLTextAreaElement | null) => { if (node) { node.focus(); if (edit) node.select(); } }, [edit]);
   const original = useRef(initial);
   const canSave = !!text.trim() && (!edit || text.trim() !== original.current.trim());
-  useEffect(() => {
-    inputRef.current?.focus();
-    if (edit) inputRef.current?.select();
-  }, [edit]);
   const save = (): void => { if (canSave) onSave(text.trim()); };
   return <>
     <div className="msg-note-bubble-head">
@@ -29,7 +25,7 @@ export function NoteEditor({ initial, source, placeholder, edit = false, onSave,
       <button type="button" aria-label={t('关闭批注')} onClick={onCancel}>×</button>
     </div>
     {source && <div className="msg-note-bubble-loc">{source}</div>}
-    <textarea ref={inputRef} className="msg-note-bubble-input" value={text}
+    <textarea ref={attachInput} className="msg-note-bubble-input" value={text}
       placeholder={placeholder ?? t('批注内容…')} aria-label={t('批注内容…')}
       onChange={e => { setText(e.target.value); onChange?.(e.target.value); }} onKeyDown={e => {
         if (e.nativeEvent.isComposing) return;

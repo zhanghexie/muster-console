@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { AgentRuntimeEntry, SessionMeta, ShellProfile, WorkspaceInfo } from '../../../shared/types';
@@ -8,6 +8,9 @@ import { IconSearch, IconTerminal } from './icons';
 import { NewTaskDialog } from './NewTaskDialog';
 import { usePresence } from './motion';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useScopedState } from '../hooks/useScopedState';
 
 /** Mounted only for an empty pane, keyed by workspace: late creation cannot fill another pane/workspace. */
 export function SplitContentPicker({ choices, sessions, workspace, runtimes, labelFor, onSelect, testIdPrefix, onOpenWorkerSettings }: {
@@ -22,43 +25,43 @@ export function SplitContentPicker({ choices, sessions, workspace, runtimes, lab
 }): React.JSX.Element {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
-  const [taskOpen, setTaskOpen] = useState(false);
-  const [shellOpen, setShellOpen] = useState(false);
+  const [taskOpen, setTaskOpen] = useScopedState([workspace?.id], false);
+  const [shellOpen, setShellOpen] = useScopedState([workspace?.id], false);
   const shellPresence = usePresence(shellOpen);
-  const shellPanel = useRef<HTMLDivElement>(null);
   const shellTrigger = useRef<HTMLButtonElement>(null);
-  const [profiles, setProfiles] = useState<ShellProfile[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [createdId, setCreatedId] = useState<string | null>(null);
+  const profilesQuery = useAsyncQuery<ShellProfile[]>([], () => window.api.shell.listProfiles());
+  const profiles = profilesQuery.data ?? [];
+  const [busy, setBusy] = useScopedState([workspace?.id], false);
+  const [error, setError] = useScopedState([workspace?.id], '');
+  const [createdId, setCreatedId] = useScopedState<string | null>([workspace?.id], null);
   const closeShell = (): void => {
     if (busy) return;
     setShellOpen(false);
     shellTrigger.current?.focus();
   };
   useOverlayDismiss(shellOpen, closeShell);
-  useEffect(() => {
-    if (shellOpen && shellPresence.mounted) shellPanel.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
-  }, [shellOpen, shellPresence.mounted]);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    let cancelled = false;
-    void window.api.shell.listProfiles().then(list => { if (!cancelled && list?.length) setProfiles(list); })
-      .catch(reason => { if (!cancelled) setError(String(reason)); });
-    return () => { cancelled = true; alive.current = false; };
-  }, []);
-  useEffect(() => {
-    if (createdId && sessions.some(session => session.id === createdId && session.workspaceId === workspace?.id)) {
-      setCreatedId(null);
-      onSelect({ kind: 'session', sessionId: createdId });
+  const requestOwner = useRequestOwner(workspace?.id);
+  const bindShellPanel = useCallback((node: HTMLDivElement | null) => {
+    if (node && shellOpen) node.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+  }, [shellOpen]);
+  const readyId = createdId && sessions.some(session => session.id === createdId && session.workspaceId === workspace?.id)
+    ? createdId : null;
+  const claimedId = useRef<string | null>(null);
+  const bindPicker = useCallback((node: HTMLDivElement | null) => {
+    if (!node || !readyId || claimedId.current === readyId) return;
+    claimedId.current = readyId;
+    setCreatedId(null);
+    onSelect({ kind: 'session', sessionId: readyId });
+  }, [readyId, onSelect]);
+  const created = (session: SessionMeta | undefined, request: number): void => {
+    if (requestOwner.isCurrent(request) && session?.id) {
+      claimedId.current = null;
+      setCreatedId(session.id);
     }
-  }, [createdId, sessions, workspace?.id, onSelect]);
-  const created = (session?: SessionMeta): void => {
-    if (alive.current && session?.id) setCreatedId(session.id);
   };
+  const visibleError = error || (profilesQuery.error ? String(profilesQuery.error) : '');
   const filtered = choices.filter(ref => labelFor(ref).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  return <div className="center-split-pane-empty">
+  return <div ref={bindPicker} className="center-split-pane-empty">
     <div className="center-snap-picker">
       <p className="hint-muted">{t('选择内容')}</p>
       <label className="center-snap-search"><IconSearch size={16} />
@@ -70,7 +73,7 @@ export function SplitContentPicker({ choices, sessions, workspace, runtimes, lab
         <button ref={shellTrigger} type="button" className="ui-btn ghost" disabled={!workspace || busy || !profiles.length}
           aria-haspopup="dialog" aria-expanded={shellOpen} onClick={() => { setError(''); setShellOpen(true); }}>{t('新建终端')}</button>
       </div>
-      {error && !shellOpen && <p role="alert" className="hint-muted">{error}</p>}
+      {visibleError && !shellOpen && <p role="alert" className="hint-muted">{visibleError}</p>}
       <div className="center-snap-assist" aria-label={t('选择内容')}>
         {filtered.map(choice => {
           const id = choice.kind === 'session' ? choice.sessionId : choice.kind === 'utility' ? choice.sel : 'empty';
@@ -87,7 +90,7 @@ export function SplitContentPicker({ choices, sessions, workspace, runtimes, lab
       <div className="new-task-overlay mp-scrim" {...shellPresence.spread}
         ref={element => { if (element) { if (shellOpen) element.removeAttribute('inert'); else element.setAttribute('inert', ''); } }} aria-hidden={!shellOpen || undefined}
         onMouseDown={event => { if (event.target === event.currentTarget) closeShell(); }}>
-        <div ref={shellPanel} className="new-task-dialog split-shell-dialog mp-panel" {...shellPresence.spread}
+        <div ref={bindShellPanel} className="new-task-dialog split-shell-dialog mp-panel" {...shellPresence.spread}
           role="dialog" aria-modal="true" aria-label={t('选择 Shell')}
           onKeyDown={event => {
             if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeShell(); }
@@ -104,11 +107,12 @@ export function SplitContentPicker({ choices, sessions, workspace, runtimes, lab
               onClick={async () => {
                 if (!workspace || busy) return;
                 setBusy(true); setError('');
+                const request = requestOwner.begin();
                 try {
-                  created(await window.api.sessions.create({ shellProfileId: profile.id, workspaceId: workspace.id, rootsRevision: workspace.rootsRevision, activate: false }));
-                  if (alive.current) { setShellOpen(false); shellTrigger.current?.focus(); }
-                } catch (reason) { if (alive.current) setError(String(reason)); }
-                finally { if (alive.current) setBusy(false); }
+                  created(await window.api.sessions.create({ shellProfileId: profile.id, workspaceId: workspace.id, rootsRevision: workspace.rootsRevision, activate: false }), request);
+                  if (requestOwner.isCurrent(request)) { setShellOpen(false); shellTrigger.current?.focus(); }
+                } catch (reason) { if (requestOwner.isCurrent(request)) setError(String(reason)); }
+                finally { if (requestOwner.isCurrent(request)) setBusy(false); }
               }}><IconTerminal size={18} /><span>{profile.label}</span></button>)}
           </div>
           {error && <p role="alert">{error}</p>}
@@ -118,11 +122,13 @@ export function SplitContentPicker({ choices, sessions, workspace, runtimes, lab
     <NewTaskDialog open={taskOpen} runtimes={runtimes} workspace={workspace} onClose={() => setTaskOpen(false)}
       onOpenWorkerSettings={onOpenWorkerSettings ? () => { setTaskOpen(false); onOpenWorkerSettings(); } : undefined}
       onBlankSession={async (runtime, name, advanced, source, isolation) => {
-        created(await window.api.sessions.create({ runtime, name: name || undefined, ...advanced, ...source, ...isolation, activate: false }));
+        const request = requestOwner.begin();
+        created(await window.api.sessions.create({ runtime, name: name || undefined, ...advanced, ...source, ...isolation, activate: false }), request);
       }}
       onDelegate={async ({ task, attachments, submissionId, runtime, isolate, isolationGroups, name, advanced, source }) => {
+        const request = requestOwner.begin();
         const result = await window.api.sessions.delegate({ task, submissionId, ...(attachments?.length ? { attachments } : {}), runtime, isolate, isolationGroups, name: name || undefined, ...advanced, ...source, select: false });
-        created(result.session);
+        created(result.session, request);
         return result;
       }} />
   </div>;

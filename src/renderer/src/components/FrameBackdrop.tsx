@@ -1,9 +1,11 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
 /**
  * 窗口背景层（框底图）：主窗口（variant="window"，fixed 垫在整棵树下）、设置页与设置缩略图共用。
  * 模板与参数见 shared/frameBackdrop.ts；样式 styles/backdrop.css；
  * 几何系构图坐标以 docs/prototypes/frame-backdrop-templates/frame-backdrop-templates.html 的 GEO 为准。
  */
-import { useEffect, useId, useState, type CSSProperties, type ReactNode } from 'react';
+import { useId, type CSSProperties, type ReactNode } from 'react';
 import {
   frameBackdropKind,
   SOLID_LEVELS,
@@ -118,6 +120,26 @@ function GeoBody({ id, uid }: { id: FrameBackdropGeoId; uid: string }): ReactNod
   }
 }
 
+function preloadBackdrop(url: string, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const cleanup = (): void => {
+      image.onload = null;
+      image.onerror = null;
+      signal.removeEventListener('abort', abort);
+    };
+    const abort = (): void => {
+      cleanup();
+      image.removeAttribute('src');
+      reject(signal.reason);
+    };
+    image.onload = () => { cleanup(); resolve(); };
+    image.onerror = () => { cleanup(); reject(new Error('Failed to load window backdrop')); };
+    signal.addEventListener('abort', abort, { once: true });
+    image.src = url;
+  });
+}
+
 export interface FrameBackdropProps {
   choice: FrameBackdropChoice;
   /** window：主窗口 fixed 铺满视口；inline（缺省）：铺满最近的定位祖先（设置页 / 缩略图） */
@@ -139,26 +161,12 @@ export function FrameBackdrop({
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '');
   const kind = frameBackdropKind(choice.id);
   const imageUrl = kind === 'image' && choice.image ? buildExternalFileUrl(choice.image) : '';
-  const [brokenUrl, setBrokenUrl] = useState('');
+  const [broken, setBroken] = useScopedState([imageUrl], false);
+  useAsyncQuery(imageUrl ? [imageUrl] : null, signal => preloadBackdrop(imageUrl, signal), () => {
+    setBroken(true);
+    onImageError?.();
+  });
 
-  useEffect(() => {
-    if (!imageUrl) return;
-    let alive = true;
-    const img = new Image();
-    img.onerror = () => {
-      if (!alive) return;
-      setBrokenUrl(imageUrl);
-      onImageError?.();
-    };
-    img.src = imageUrl;
-    return () => {
-      alive = false;
-    };
-    // onImageError 只在失败瞬间读，不参与重订阅
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [imageUrl]);
-
-  const broken = !!imageUrl && brokenUrl === imageUrl;
   const id = kind === 'image' && (!imageUrl || broken) ? 'corner' : choice.id;
   const style: CSSProperties & Record<string, string> = {};
   if (id === 'solid') style['--fb-solid-k'] = `${SOLID_LEVELS[choice.solidLevel ?? 'deep']}%`;

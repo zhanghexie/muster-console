@@ -56,7 +56,7 @@ pty 仅回复框）。派活/看板/终端/Git 面板不进手机端。
 - **文件抽屉**：两个入口汇到 MobileApp 同一状态——L3「⋯」菜单「文件列表」（浏览
   根目录）与会话消息里的文件链接（ChatSurfaceView → `handleChatFileLink` → UiStore
   `openWorkspaceFile` 一次性槽；桌面由 SideToolsPanel 消费，手机树没有它，MobileApp
-  接住后优先按 FileRef.workspaceId 开抽屉；旧字符串仅使用活动工作区，无活动区不猜第一项。
+  订阅最新待处理命令并在消费后确认，优先按 FileRef.workspaceId 开抽屉；旧字符串仅使用活动工作区，无活动区不猜第一项。
   显式失效工作区/源根、歧义与 Junction 越界不会转为区外读取）。媒体字节走网关 `/media/ws|ext`
   路由（cookie 鉴权、支持 Range），Electron 壳回落 `muster-ws|ext://` 协议。
 - **文件来源**：单根直接浏览，多根先列全部源文件夹，同名显示绝对路径；选择后列表、stat、文本与媒体都携稳定 rootId。Markdown 相对内链沿所在根解析；旧完整路径由主进程定位更具体的源根，仅确认在全部源根外的绝对文件可进入外部只读通道（判定走 `fs:resolveRef` 结果携带的结构化 `reason:'outside-workspace-roots'`（`shared/errors` 的 `isOutsideWorkspaceRootsResult`，英文原文兜底），不匹配错误文案——与桌面 FilesPanel 同一契约）。返回详情时回到该文件所在目录，多根的根目录可返回源文件夹选择。
@@ -143,7 +143,7 @@ L2 pty 行可点进 L3（不再 toast「请在电脑端操作」）。
   顶栏返回（详情→所在目录 / 子目录→上一级 / 多根根目录→源文件夹 / 单根根目录或源文件夹页→关闭）与 ✕/遮罩关闭。
 - 输入框 placeholder 在窄屏可能截断——composer 是桌面共用组件，按「差异只在壳层」
   原则不改组件文案；后续如需处理应走 AgentComposer 的响应式能力位。
-- 文件改动卡片点击在审阅抽屉中展示所选轮次的 Diff，支持切轮次/文件与安全回退，不依赖 hover 或桌面 Git 面板；生命周期与保护见 [turn-checkpoint.md](turn-checkpoint.md)。`test/unit/mobile-turn-review.spec.tsx` 覆盖真实卡片点击到手机壳的消费链路。常驻聊天页通过 `interactionActive` 关闭隐藏页的中断确认。
+- 文件改动卡片点击向 `openTurnReview` 一次性槽投递，手机审阅抽屉订阅命令并确认消费。抽屉展示所选轮次的 Diff，支持切轮次/文件与安全回退，不依赖 hover 或桌面 Git 面板。生命周期与保护见 [turn-checkpoint.md](turn-checkpoint.md)。`test/unit/mobile-turn-review.spec.tsx` 覆盖真实卡片点击到手机壳的消费链路。常驻聊天页通过 `interactionActive` 关闭隐藏页的中断确认。
 - 浏览器左缘滑动 = 系统级返回导航（Android Chrome/iOS Safari），已按 History
   集成顺势接住；自绘手势与之冲突，不采用（plan 实施记录第 1 条）。
 - 验证：`test/surface-parity.mjs` 将 ChatPage 纳入「必须经 ChatSurfaceView +

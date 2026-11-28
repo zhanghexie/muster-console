@@ -1,4 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
+import { useDomEvent } from '../../hooks/useDomEvent';
+import { useRequestOwner } from '../../hooks/useRequestOwner';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { InboundMcpSetupStatus } from '../../../../shared/inboundMcp';
 import { AdvancedDetails, SettingRow, SettingsRows, SettingsSection } from './shared';
@@ -9,35 +13,43 @@ export function useInboundMcpStatus(active = true) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<InboundMcpSetupStatus | null>(null);
   const [busy, setBusy] = useState(false);
-  const generation = useRef(0);
+  const [revision, setRevision] = useState(0);
+  if (!active && busy) setBusy(false);
   const retrying = useRef(false);
-  const mounted = useRef(false);
+  const owner = useRequestOwner(active);
+  const query = useAsyncQuery(active ? [revision] : null, async () => {
+    const next = await window.api.inboundMcp.status();
+    if (!next || !Array.isArray(next.engines)) throw new Error(t('无法读取自动配置状态'));
+    return next;
+  });
+  const [seenQuery, setSeenQuery] = useState(query.data);
+  if (!query.loading && query.data && query.data !== seenQuery) {
+    setSeenQuery(query.data);
+    setStatus(query.data);
+  }
+  const [seenError, setSeenError] = useState(query.error);
+  if (!query.loading && query.error && query.error !== seenError) {
+    setSeenError(query.error);
+    setStatus({ ok: false, engines: [], error: String(query.error instanceof Error ? query.error.message : query.error) });
+  }
   const load = useCallback(async (repair = false): Promise<void> => {
     if (retrying.current) return;
-    const request = ++generation.current;
-    if (repair) { retrying.current = true; setBusy(true); }
+    if (!repair) { setRevision(value => value + 1); return; }
+    const request = owner.begin();
+    retrying.current = true; setBusy(true);
     try {
-      const next = await (repair ? window.api.inboundMcp.install() : window.api.inboundMcp.status());
+      const next = await window.api.inboundMcp.install();
       if (!next || !Array.isArray(next.engines)) throw new Error(t('无法读取自动配置状态'));
-      if (mounted.current && request === generation.current) setStatus(next);
+      if (owner.isCurrent(request)) setStatus(next);
     } catch (error) {
-      if (mounted.current && request === generation.current) setStatus({ ok: false, engines: [], error: String(error instanceof Error ? error.message : error) });
+      if (owner.isCurrent(request)) setStatus({ ok: false, engines: [], error: String(error instanceof Error ? error.message : error) });
     } finally {
-      if (repair) { retrying.current = false; if (mounted.current) setBusy(false); }
+      retrying.current = false;
+      if (owner.isCurrent(request)) setBusy(false);
     }
-  }, [t]);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; generation.current++; };
-  }, []);
-  useEffect(() => {
-    if (!active) return;
-    void load();
-    const refresh = (): void => { void load(); };
-    window.addEventListener('focus', refresh);
-    const off = window.api.on('inboundMcp:changed', refresh);
-    return () => { window.removeEventListener('focus', refresh); off(); generation.current++; };
-  }, [active, load]);
+  }, [owner, t]);
+  useDomEvent(active ? window : null, 'focus', () => { void load(); });
+  useIpcEvent('inboundMcp:changed', active ? () => { void load(); } : null);
   return { status, busy, load };
 }
 

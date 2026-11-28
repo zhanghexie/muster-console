@@ -164,3 +164,16 @@ it('真实调度列表从折叠态长按展开并排序，不切工作区或打�
   expect(document.querySelector('.agent-float-panel.is-open')).toBeNull();
   localStorage.removeItem('muster.sidebarCollapsed.v1:b:workspaces');
 });
+
+
+it('长按尚未触发时移除工作区，旧手势不会启动或保存顺序', () => {
+  vi.useFakeTimers();
+  const view = render(<Fixture />);
+  const root = screen.getByTestId('list'); geometry(root);
+  down(screen.getByText('a'));
+  view.rerender(<Fixture items={workspaces.slice(1)} />);
+  act(() => vi.advanceTimersByTime(WORKSPACE_SORT_HOLD_MS + 10));
+  expect(root.querySelector('[data-sorting]')).toBeNull();
+  expect(root.querySelector('[data-sort-pressing]')).toBeNull();
+  expect(localStorage.getItem(WORKSPACE_ORDER_KEY)).toBeNull();
+});

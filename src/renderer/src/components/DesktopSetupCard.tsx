@@ -1,4 +1,7 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useIpcEvent } from '../hooks/useIpcEvent';
+import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DesktopSetupIssue, DesktopSetupPermission, DesktopSetupStatus } from '../../../shared/desktopSetup';
 import { usePresence } from './motion';
@@ -8,7 +11,7 @@ type SetupFeedback = 'open_failed' | 'request_sent' | 'request_granted' | 'reque
 
 export function DesktopSetupNotice(): React.JSX.Element {
   const [notice, setNotice] = useState<DesktopSetupStatus | null>(null);
-  useEffect(() => window.api.on('ui:desktopSetup', setNotice), []);
+  useIpcEvent('ui:desktopSetup', setNotice);
   return <DesktopSetupCard open={notice !== null} initialStatus={notice} onClose={() => setNotice(null)} />;
 }
 
@@ -21,56 +24,32 @@ export function DesktopSetupCard({ open, initialStatus, onClose, id }: {
   const { t } = useTranslation();
   const heading = useId();
   const presence = usePresence(open);
-  const [status, setStatus] = useState<DesktopSetupStatus | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [readFailed, setReadFailed] = useState(false);
+  const [refreshRevision, setRefreshRevision] = useState(0);
   const [acting, setActing] = useState(false);
   const [feedback, setFeedback] = useState<SetupFeedback | null>(null);
-  const revision = useRef(0);
-
-  const refresh = useCallback(async () => {
-    const current = ++revision.current;
-    setChecking(true);
-    setFeedback(null);
-    setReadFailed(false);
-    try {
-      const next = await window.api.desktopSetup.status();
-      if (!next || !Array.isArray(next.issues)) throw new Error('Desktop setup status is unavailable');
-      if (current === revision.current) setStatus(next);
-    } catch {
-      if (current === revision.current) {
-        setStatus(null);
-        setReadFailed(true);
-      }
-    } finally {
-      if (current === revision.current) setChecking(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    setStatus(initialStatus ?? null);
-    setReadFailed(false);
-    setActing(false);
-    setFeedback(null);
-    if (initialStatus) setChecking(false);
-    else void refresh();
-    return () => { ++revision.current; };
-  }, [open, initialStatus, refresh]);
-
+  const [previousSetup, setPreviousSetup] = useState({ open, initialStatus });
+  if (previousSetup.open !== open || previousSetup.initialStatus !== initialStatus) {
+    setPreviousSetup({ open, initialStatus });
+    if (open) { setRefreshRevision(0); setActing(false); setFeedback(null); }
+  }
+  const owner = useRequestOwner(previousSetup);
+  const suppliedStatus = refreshRevision === 0 ? initialStatus : null;
+  const query = useAsyncQuery(open && !suppliedStatus ? [refreshRevision, initialStatus] : null, async () => {
+    const next = await window.api.desktopSetup.status();
+    if (!next || !Array.isArray(next.issues)) throw new Error('Desktop setup status is unavailable');
+    return next;
+  });
+  const status = suppliedStatus ?? (query.error ? null : query.data ?? null);
+  const checking = open && !suppliedStatus && query.loading;
+  const readFailed = !suppliedStatus && !checking && !!query.error;
+  const refresh = () => { setFeedback(null); setRefreshRevision(value => value + 1); };
   const runAction = async (action: () => Promise<SetupFeedback | null>, failure: SetupFeedback): Promise<void> => {
     if (!open || checking || acting) return;
-    const current = revision.current;
-    setActing(true);
-    setFeedback(null);
-    try {
-      const result = await action();
-      if (current === revision.current) setFeedback(result);
-    } catch {
-      if (current === revision.current) setFeedback(failure);
-    } finally {
-      if (current === revision.current) setActing(false);
-    }
+    const token = owner.begin();
+    setActing(true); setFeedback(null);
+    try { const result = await action(); if (owner.isCurrent(token)) setFeedback(result); }
+    catch { if (owner.isCurrent(token)) setFeedback(failure); }
+    finally { if (owner.isCurrent(token)) setActing(false); }
   };
 
   const openSettings = (permission: DesktopSetupPermission) => runAction(async () => {

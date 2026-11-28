@@ -1,3 +1,4 @@
+import { useDomEvent } from './useDomEvent';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { showTip } from '../tips';
@@ -45,13 +46,9 @@ export function usePaneFullscreen<T extends string | number>(identity: string, m
       report(error);
     }
   }, [identity, exit, report, t]);
-  useEffect(() => {
-    const changed = () => {
+  useDomEvent(document, 'fullscreenchange', () => {
       if (document.fullscreenElement !== document.documentElement) { owner.current = null; setTarget(null); }
-    };
-    document.addEventListener('fullscreenchange', changed);
-    return () => document.removeEventListener('fullscreenchange', changed);
-  }, []);
+    });
   useEffect(() => { if (owner.current && owner.current.identity !== identity) void exit(); }, [identity, exit]);
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {

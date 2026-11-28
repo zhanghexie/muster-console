@@ -1,21 +1,21 @@
+import { useChatFindRegistration } from './useChatFindRegistration';
+import { useChatHistorySearch } from './useChatHistorySearch';
 /**
  * 会话查找控制器：共享开合/查询/范围，当前会话即时匹配，全部会话防抖拉历史。
  * 活动命中以身份（sessionId+messageId+indexInMessage）跨表面共享；「全部会话」
  * 范围的列表与导航走规范序（调度面最前、GUI 会话按会话列表序），任意表面一致。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type { ChatSearchGroup, ChatSearchHit, ChatSearchableMessage } from '../../../shared/chatSearch';
 import {
-  CHAT_SEARCH_MAX_HITS,
   assembleChatSearchHitsWithMeta,
   chatSearchHitId,
   groupChatSearchHits,
   sameChatSearchHitId,
   searchChatMessagesWithMeta
 } from '../../../shared/chatSearch';
-import { t } from '../../../shared/i18n';
 import { jumpToSession } from '../sessionJump';
-import { runtimeSurface, type SessionMeta } from '../../../shared/types';
+import type { SessionMeta } from '../../../shared/types';
 import type { AgentRuntimeEntry } from '../../../shared/types';
 import {
   dispatchFindId,
@@ -23,14 +23,11 @@ import {
   isDispatchFindId,
   openDispatchChat,
   patchChatFindShared,
-  registerChatFindTarget,
   subscribeChatFindShared,
-  updateChatFindTarget,
   workspaceIdFromDispatchFind,
   type ChatFindScope
 } from './chatFindRegistry';
 
-const ALL_DEBOUNCE_MS = 150;
 const EMPTY_HITS: ChatSearchHit[] = [];
 
 export function chatFindIdFor(
@@ -77,37 +74,11 @@ export function useChatFind(opts: {
   // 查找保留查询词供下次打开；保活但隐藏的会话、关闭态不消费该查询，
   // 否则每批流式消息都会重扫全文，全部会话范围还会逐实例重复拉历史。
   const searching = shared.open && opts.enabled;
-  const EMPTY_REMOTE = { hits: EMPTY_HITS, failedSessions: 0, truncated: false, query: '', currentId: '' } as const;
-  const [remote, setRemote] = useState<{
-    hits: ChatSearchHit[];
-    failedSessions: number;
-    truncated: boolean;
-    query: string;
-    currentId: string;
-  }>(EMPTY_REMOTE);
-  const fetchGen = useRef(0);
+  const remote = useChatHistorySearch({ scope: shared.scope, query: shared.query, searching, findId,
+    workspaceId: opts.workspaceId, historyIncomplete: opts.historyIncomplete, sessionId: opts.sessionId,
+    sessionName: opts.sessionName, surfaceKind: opts.surfaceKind, sessions: opts.sessions, runtimes: opts.runtimes });
 
-  // 拉取防抖只在 query/scope/open 变化时重排：sessions/runtimes 引用随会话状态 tick
-  // 高频更换，进依赖会把 150ms 防抖无限推迟——定时器触发时经 ref 读最新值。
-  const sessionsRef = useRef(opts.sessions);
-  sessionsRef.current = opts.sessions;
-  const runtimesRef = useRef(opts.runtimes);
-  runtimesRef.current = opts.runtimes;
-
-  useEffect(() => {
-    const unreg = registerChatFindTarget({
-      id: findId,
-      kind: opts.surfaceKind,
-      enabled: opts.enabled,
-      sessionId: opts.sessionId,
-      el: opts.surfaceEl
-    });
-    return unreg;
-  }, [findId, opts.surfaceKind, opts.sessionId]);
-
-  useEffect(() => {
-    updateChatFindTarget(findId, { enabled: opts.enabled, el: opts.surfaceEl, sessionId: opts.sessionId });
-  }, [findId, opts.enabled, opts.surfaceEl, opts.sessionId]);
+  useChatFindRegistration(findId, opts.surfaceKind, opts.sessionId, opts.enabled, opts.surfaceEl);
 
   const currentResult = useMemo(
     () =>
@@ -163,40 +134,6 @@ export function useChatFind(opts: {
   const safeIndex =
     rawActiveIdx >= 0 ? rawActiveIdx : hits.length === 0 ? 0 : Math.max(0, ownFirstIdx);
   const activeHit = hits[safeIndex] ?? null;
-
-  useEffect(() => {
-    const gen = ++fetchGen.current;
-    if ((shared.scope !== 'all' && !opts.historyIncomplete) || !shared.query.trim() || !searching) {
-      setRemote(EMPTY_REMOTE);
-      return;
-    }
-    setRemote(EMPTY_REMOTE);
-    const requestId = crypto.randomUUID();
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void loadAllSessionHits({
-        query: shared.query,
-        workspaceId: opts.workspaceId,
-        sessions: sessionsRef.current,
-        runtimes: runtimesRef.current,
-        skipId: findId,
-        requestId,
-        active: () => active,
-        all: shared.scope === 'all',
-        current: opts.historyIncomplete ? { id: findId, sessionId: opts.sessionId, name: opts.sessionName, kind: opts.surfaceKind } : undefined
-      }).then((next) => {
-        if (fetchGen.current === gen) setRemote(next);
-      });
-    }, ALL_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-      active = false;
-      void window.api.chat.searchCancel(requestId).catch(() => {});
-      void window.api.agentSession.searchCancel(requestId).catch(() => {});
-      // 取消已发出的请求的结果投递；关闭、隐藏或改词均不能被旧结果回写。
-      fetchGen.current += 1;
-    };
-  }, [shared.scope, shared.query, searching, opts.workspaceId, findId, opts.historyIncomplete, opts.sessionId, opts.sessionName, opts.surfaceKind]);
 
   const setQuery = useCallback((q: string) => {
     patchChatFindShared({ query: q, activeHitId: null });
@@ -267,59 +204,4 @@ export function useChatFind(opts: {
     jumpToHit,
     focusEpoch: shared.focusEpoch
   };
-}
-
-/**
- * 拉全部会话命中：调度面在最前，GUI 会话按传入顺序各自成桶并发拉取后按桶拼接——
- * 完成顺序不影响最终顺序（规范序的输入必须稳定）。
- * 单会话拉取失败不再静默成空桶（F-01）：计入 failedSessions 供结果列表提示
- * 「N 个会话读取失败」，与「该会话确实无命中」区分开；任一会话命中触达上限时
- * truncated=true（F-02）。
- */
-async function loadAllSessionHits(input: {
-  query: string;
-  workspaceId?: string;
-  sessions: SessionMeta[];
-  runtimes: AgentRuntimeEntry[];
-  skipId: string;
-  requestId: string;
-  active: () => boolean;
-  all: boolean;
-  current?: { id: string; sessionId: string; name: string; kind: 'dispatch' | 'gui-session' };
-}): Promise<{ hits: ChatSearchHit[]; failedSessions: number; truncated: boolean; query: string; currentId: string }> {
-  const query = input.query.trim();
-  const buckets: Array<{ id: string; sessionId: string; name: string; kind: 'dispatch' | 'gui-session'; hits: ChatSearchHit[] }> = [];
-  if (input.current) buckets.push({ ...input.current, hits: [] });
-  if (input.all) {
-    const runtimes = Object.fromEntries(input.runtimes.map(runtime => [runtime.id, runtime]));
-    if (!isDispatchFindId(input.skipId) && input.workspaceId) buckets.push({ id: dispatchFindId(input.workspaceId), sessionId: input.workspaceId, name: t('调度'), kind: 'dispatch', hits: [] });
-    for (const session of input.sessions) {
-      if (session.archived || session.id === input.skipId || (input.workspaceId && session.workspaceId && session.workspaceId !== input.workspaceId)) continue;
-      if (runtimeSurface(session.runtime ? runtimes[session.runtime] : undefined) !== 'chat') continue;
-      buckets.push({ id: session.id, sessionId: session.id, name: session.name || session.id.slice(0, 8), kind: 'gui-session', hits: [] });
-    }
-  }
-  if (input.all) {
-    const order = new Map(input.sessions.map((session, index) => [session.id, index]));
-    buckets.sort((a, b) => (a.kind === 'dispatch' ? -1 : order.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
-      (b.kind === 'dispatch' ? -1 : order.get(b.id) ?? Number.MAX_SAFE_INTEGER));
-  }
-  let failedSessions = 0, truncated = false, next = 0, collected = 0;
-  const run = async (): Promise<void> => {
-    while (input.active() && next < buckets.length && collected <= CHAT_SEARCH_MAX_HITS) {
-      const bucket = buckets[next++];
-      try {
-        const api = bucket.kind === 'dispatch' ? window.api.chat : window.api.agentSession;
-        const result = await api.search(bucket.sessionId, query, bucket.name, input.requestId);
-        if (!input.active()) return;
-        bucket.hits = result.hits;
-        collected += result.hits.length;
-        truncated ||= result.truncated;
-      } catch { if (input.active()) failedSessions++; }
-    }
-  };
-  // Bound simultaneous readers across many sessions; a hidden/closed query
-  // cancels accepted jobs and never starts another queued session scan.
-  await Promise.all([run(), run()]);
-  return { hits: buckets.flatMap(bucket => bucket.hits).slice(0, CHAT_SEARCH_MAX_HITS), failedSessions, truncated: truncated || collected > CHAT_SEARCH_MAX_HITS, query, currentId: input.current?.id ?? '' };
 }

@@ -4,10 +4,10 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { KeybindingProvider } from '../../src/renderer/src/keybindings/KeybindingHost';
 import { resetOverlayStackForTest } from '../../src/renderer/src/keybindings/overlayStack';
 
-vi.mock('../../src/renderer/src/theme', () => ({
-  getResolvedAppearance: () => ({ cssVars: { '--scrim': 'rgba(0,0,0,0.4)' } }),
-  subscribeAppearance: () => () => {}
-}));
+vi.mock('../../src/renderer/src/theme', () => {
+  const appearance = { cssVars: { '--scrim': 'rgba(0,0,0,0.4)' } };
+  return { getResolvedAppearance: () => appearance, subscribeAppearance: () => () => {} };
+});
 import { TerminalScanOverlay } from '../../src/renderer/src/components/TerminalScanOverlay';
 
 afterEach(() => { resetOverlayStackForTest(); vi.unstubAllGlobals(); });

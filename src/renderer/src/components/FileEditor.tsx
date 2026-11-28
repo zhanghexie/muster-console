@@ -1,9 +1,13 @@
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useScopedState } from '../hooks/useScopedState';
+import { useIpcEvent } from '../hooks/useIpcEvent';
 import { ErrorTip } from './ErrorTip';
 import { BrandLoading } from './BrandLoader';
 import {
   forwardRef,
   useCallback,
-  useEffect,
+  useLayoutEffect,
   useImperativeHandle,
   useMemo,
   useRef,
@@ -16,7 +20,6 @@ import { isWebGateway } from '../webGatewayEnvironment';
 import { t } from '../../../shared/i18n';
 import {
   Compartment,
-  EditorState,
   RangeSet,
   StateEffect,
   StateField,
@@ -25,14 +28,8 @@ import {
 import {
   Decoration,
   EditorView,
-  keymap,
-  lineNumbers,
-  highlightActiveLine,
-  WidgetType,
   type DecorationSet
 } from '@codemirror/view';
-import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
-import { bracketMatching, foldGutter, foldKeymap, indentOnInput } from '@codemirror/language';
 import { javascript } from '@codemirror/lang-javascript';
 import { json } from '@codemirror/lang-json';
 import { markdown } from '@codemirror/lang-markdown';
@@ -50,21 +47,10 @@ import {
 import { HtmlFilePreview } from './HtmlFilePreview';
 import { PeekPointerShield } from './PeekPointerShield';
 import { resolveDocLink, joinUnderRoot } from '../../../shared/workspaceRelPath';
-import type { FsChangedPayload, FsDirEntry, FsWriteResult } from '../../../shared/types';
+import type { FsChangedPayload, FsWriteResult } from '../../../shared/types';
 import { requireSourceRoot, workspaceFileKey } from '../../../shared/workspaceRoots';
 import { useAutoSave, type AutoSaveStatus } from '../hooks/useAutoSave';
-import { registerFileNoteSource } from '../agentChat/noteBridge';
-import {
-  promoteNoteAnchor,
-  unwrapNoteAnchor,
-  wrapNoteAnchor
-} from '../agentChat/noteAnchors';
-import { openFileNoteEdit } from './fileNoteEntry';
-import {
-  placePendingFileNoteMarkCM,
-  placePendingFileNoteMarkPreview,
-  registerFileNoteMarks
-} from './fileNoteMarks';
+import { noteMarksField, removeNoteMarkEffect, useFileEditorNotes } from './fileEditorNotes';
 import { MarkdownBody } from './MarkdownBody';
 import { FileMediaPreview } from './FileMediaPreview';
 import { FileDocPreview } from './FileDocPreview';
@@ -72,10 +58,9 @@ import { FileTypeIcon } from './FileTypeIcon';
 import { FindFloatBar } from './FindFloatBar';
 import { IconFolder, IconFile, IconLocate, IconPencil, IconEye, IconGlobe, IconSearch, IconCopy, IconSave, IconLayout } from './icons';
 import { AppLogo } from './AppLogo';
-import { workbenchAppearanceTheme, workbenchEditorTheme, workbenchSyntaxHighlighting } from '../editor/workbenchCmTheme';
-import { getResolvedAppearance, subscribeAppearance } from '../theme';
+import { useFileEditorView } from '../editor/useFileEditorView';
 import { useWorkspaceStore } from '../store';
-import { registerFileEditorState } from '../fileEditorState';
+import { useFileEditorStateReader } from '../fileEditorState';
 import { MOTION, usePresence } from './motion';
 
 type ViewMode = 'edit' | 'preview';
@@ -171,108 +156,6 @@ const findDecorations = StateField.define<DecorationSet>({
     return next;
   },
   provide: (field) => EditorView.decorations.from(field)
-});
-
-// ---- 文件批注标记：文件批注的文件内留痕（与会话批注角标同款观感） ----
-
-interface FileNoteMark {
-  /** 待定期为标记 key，确认后为批注 id */
-  id: string;
-  from: number;
-  to: number;
-  pending: boolean;
-  /** 批注序号（确认后回填；驱动尾部计数角标） */
-  seq: number | null;
-}
-
-const addNoteMarkEffect = StateEffect.define<FileNoteMark>();
-const resolveNoteMarkEffect = StateEffect.define<{ from: string; to: string; seq: number }>();
-const removeNoteMarkEffect = StateEffect.define<string>();
-
-/** 批注计数角标（缀在被批注文字末尾，同会话角标观感）；点击开二次编辑气泡 */
-class NoteBadgeWidget extends WidgetType {
-  constructor(
-    readonly noteId: string,
-    readonly seq: number
-  ) {
-    super();
-  }
-  override eq(other: NoteBadgeWidget): boolean {
-    return other.noteId === this.noteId && other.seq === this.seq;
-  }
-  override toDOM(): HTMLElement {
-    const b = document.createElement('span');
-    b.className = 'msg-note-badge is-inline';
-    b.textContent = String(this.seq);
-    b.addEventListener('mousedown', (e) => e.stopPropagation());
-    b.addEventListener('click', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openFileNoteEdit(this.noteId);
-    });
-    return b;
-  }
-  override ignoreEvent(): boolean {
-    return true;
-  }
-}
-
-const noteMarksField = StateField.define<FileNoteMark[]>({
-  create: () => [],
-  update(value, tr) {
-    let next = value;
-    for (const e of tr.effects) {
-      if (e.is(addNoteMarkEffect)) {
-        next = next.filter((m) => m.id !== e.value.id);
-        next = [...next, e.value];
-      } else if (e.is(resolveNoteMarkEffect)) {
-        next = next.map((m) =>
-          m.id === e.value.from ? { ...m, id: e.value.to, pending: false, seq: e.value.seq } : m
-        );
-      } else if (e.is(removeNoteMarkEffect)) {
-        next = next.filter((m) => m.id !== e.value);
-      }
-    }
-    if (tr.docChanged) {
-      next = next.map((m) => ({
-        ...m,
-        from: tr.changes.mapPos(m.from),
-        to: tr.changes.mapPos(m.to)
-      }));
-    }
-    return next === value && !tr.docChanged ? value : next;
-  },
-  provide: (field) =>
-    EditorView.decorations.from(field, (marks) => {
-      if (!marks.length) return Decoration.none;
-      const specs: Array<{ deco: Decoration; from: number; to: number }> = [];
-      for (const m of marks) {
-        const lo = Math.min(m.from, m.to);
-        const hi = Math.max(m.from, m.to);
-        specs.push({
-          deco: Decoration.mark({
-            class: `msg-note-anchor${m.pending ? ' is-pending' : ''}`,
-            attributes: { 'data-note-id': m.id }
-          }),
-          from: lo,
-          to: hi
-        });
-        if (m.seq != null) {
-          specs.push({
-            deco: Decoration.widget({
-              widget: new NoteBadgeWidget(m.id, m.seq),
-              side: 1
-            }),
-            from: hi,
-            to: hi
-          });
-        }
-      }
-      return Decoration.set(
-        specs.map((s) => s.deco.range(s.from, s.to)),
-        true
-      );
-    })
 });
 
 function languageExtension(id: EditorLanguageId) {
@@ -373,20 +256,28 @@ export const FileEditor = forwardRef<
   const onKeepRef = useRef(onKeep); onKeepRef.current = onKeep;
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [ready, setReady] = useState(false);
+  const detachedDocument = useRef<string | null>(null);
+  const ready = useFileEditorView(hostRef, viewRef, [
+    findDecorations,
+    flashLineField,
+    noteMarksField,
+    langCompartment.current.of([]),
+    editableCompartment.current.of(EditorView.editable.of(false))
+  ], () => {
+    if (suppressDocChangeRef.current) return;
+    onKeepRef.current?.();
+    onChangeRef.current();
+    findDirtyRef.current();
+  }, detachedDocument);
   // 默认只读预览（md/html 走专门预览，其余代码文件 = 只读 CM）；点「编辑」才可写
-  const [viewMode, setViewMode] = useState<ViewMode>('preview');
-  const [previewText, setPreviewText] = useState('');
-  const [tocOpen, setTocOpen] = useState(false);
-  const [tocHeadings, setTocHeadings] = useState<MarkdownHeading[]>([]);
+  const [viewMode, setViewMode] = useScopedState<ViewMode>([fileIdentity], 'preview');
+  const [previewText, setPreviewText] = useScopedState([fileIdentity], '');
   const viewModeRef = useRef(viewMode);
   viewModeRef.current = viewMode;
   const loadGenRef = useRef(0);
   const loadedContentRef = useRef<string | null>(null);
+  const readingIdentityRef = useRef<string | null>(null);
   const contentIdentity = JSON.stringify([fileIdentity, sourceRoot?.path, isDirectory]);
-  const [dirEntries, setDirEntries] = useState<FsDirEntry[] | null>(null);
-  const [dirLoading, setDirLoading] = useState(false);
-  const [dirError, setDirError] = useState<string | null>(null);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const fileContextRef = useRef({ path, onOpenPath });
@@ -398,8 +289,8 @@ export const FileEditor = forwardRef<
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const findMatchesRef = useRef<FindMatch[]>([]);
   const findInputRef = useRef<HTMLInputElement>(null);
-  const findApplyTimerRef = useRef<number | null>(null);
-  const findReapplyTimerRef = useRef<number | null>(null);
+  const { schedule: scheduleApplyFind } = useScheduledTimeout([fileIdentity]);
+  const { schedule: scheduleReapplyFind } = useScheduledTimeout([fileIdentity]);
   /** updateListener 里调用（view 创建期闭包）：文档编辑后防抖重算命中 */
   const findDirtyRef = useRef<() => void>(() => undefined);
   const findBarOpenRef = useRef(findBarOpen);
@@ -429,113 +320,10 @@ export const FileEditor = forwardRef<
   const isDirectoryRef = useRef(isDirectory);
   isDirectoryRef.current = isDirectory;
 
-  // ---- 文件批注：向 noteBridge 注册「当前选区 → 路径+行号」解析器 ----
-  // 编辑态选区在 CodeMirror 内容里，posAtDOM 映射出行号并落待定标记（装饰）；
-  // md/html 预览是渲染后的 DOM，无行号映射，用包裹 span 落待定标记。
-  // 媒体/文件夹概览无可批注文本，直接拒绝。
-  useEffect(() => {
-    if (!active) return;
-    registerFileNoteSource(() => {
-      const p = pathRef.current;
-      if (!p || isDirectoryRef.current || !isTextPreviewKind(previewKindForPath(p))) return null;
-      const sel = window.getSelection();
-      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
-      const range = sel.getRangeAt(0);
-      const node = range.startContainer;
-      if (!rootRef.current?.contains(node) || !rootRef.current.contains(range.endContainer)) return null;
-      const el = node instanceof Element ? node : node.parentElement;
-      const view = viewRef.current;
-      if (el?.closest('.cm-content') && view) {
-        try {
-          const from = view.posAtDOM(node, range.startOffset);
-          const to = view.posAtDOM(range.endContainer, range.endOffset);
-          const lo = Math.min(from, to);
-          const hi = Math.max(from, to);
-          const line = view.state.doc.lineAt(lo).number;
-          // 选区止于某行行首时按互斥端点归到上一行（整行选区不虚报一行）
-          let endLine: number | null = null;
-          if (hi > lo) {
-            const endPos = view.state.doc.lineAt(hi).from === hi ? hi - 1 : hi;
-            const n = view.state.doc.lineAt(endPos).number;
-            endLine = n > line ? n : null;
-          }
-          const markKey = placePendingFileNoteMarkCM({ from: lo, to: hi });
-          return { path: noteLocationRef.current.path ?? p, ...(noteLocationRef.current.fileRef ? { fileRef: noteLocationRef.current.fileRef } : {}), line, endLine, markKey };
-        } catch {
-          return { path: noteLocationRef.current.path ?? p, ...(noteLocationRef.current.fileRef ? { fileRef: noteLocationRef.current.fileRef } : {}), line: null, endLine: null, markKey: null };
-        }
-      }
-      // 预览态：包裹 span 留痕（跨块选区包不上则无标记，批注仍可用）
-      const markKey = placePendingFileNoteMarkPreview(range);
-      return { path: noteLocationRef.current.path ?? p, ...(noteLocationRef.current.fileRef ? { fileRef: noteLocationRef.current.fileRef } : {}), line: null, endLine: null, markKey };
-    });
-    return () => registerFileNoteSource(null);
-  }, [active]);
-
-  // 文件内标记 API：待定（装饰/包裹）→ 确认回填批注 id 与序号 / 取消摘除；按 id 删除
-  useEffect(() => {
-    if (!active) return;
-    const badgeSeqRef = { n: 0 };
-    registerFileNoteMarks({
-      placePendingCM: (r) => {
-        const view = viewRef.current;
-        if (!view || r.to <= r.from) return null;
-        const key = `pending-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-        view.dispatch({
-          effects: addNoteMarkEffect.of({
-            id: key,
-            from: r.from,
-            to: r.to,
-            pending: true,
-            seq: null
-          })
-        });
-        return key;
-      },
-      placePendingPreview: (range) => {
-        const key = `pending-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-        const span = wrapNoteAnchor(range, key);
-        if (!span) return null;
-        return key;
-      },
-      confirmMark: (key, noteId, seq) => {
-        const n = seq ?? ++badgeSeqRef.n;
-        const view = viewRef.current;
-        if (view?.state.field(noteMarksField, false)?.some((m) => m.id === key)) {
-          view.dispatch({ effects: resolveNoteMarkEffect.of({ from: key, to: noteId, seq: n }) });
-        }
-        // 预览态包裹片段：按待定 key 全量转正，并在末片段缀计数角标（点击开二次编辑）
-        promoteNoteAnchor(key, noteId);
-        const nodes = document.querySelectorAll<HTMLElement>(
-          `.msg-note-anchor[data-note-id="${noteId}"]`
-        );
-        const last = nodes.length ? nodes[nodes.length - 1] : null;
-        if (last) {
-          const b = document.createElement('span');
-          b.className = 'msg-note-badge is-inline';
-          b.textContent = String(n);
-          b.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            openFileNoteEdit(noteId);
-          });
-          last.appendChild(b);
-        }
-      },
-      cancelMark: (key) => {
-        viewRef.current?.dispatch({ effects: removeNoteMarkEffect.of(key) });
-        unwrapNoteAnchor(key);
-      },
-      removeMark: (noteId) => {
-        viewRef.current?.dispatch({ effects: removeNoteMarkEffect.of(noteId) });
-        unwrapNoteAnchor(noteId);
-      }
-    });
-    return () => registerFileNoteMarks(null);
-  }, [active]);
+  useFileEditorNotes(active, pathRef, isDirectoryRef, noteLocationRef, rootRef, viewRef);
 
   const getContent = useMemo(
-    () => () => viewRef.current?.state.doc.toString() ?? '',
+    () => () => viewRef.current?.state.doc.toString() ?? detachedDocument.current ?? '',
     []
   );
 
@@ -543,6 +331,7 @@ export const FileEditor = forwardRef<
     path: autoSavePath,
     identity: fileIdentity,
     getContent,
+    flushOnDetach: true,
     write: async (p, content): Promise<FsWriteResult> => {
       if (!rootUseReadyRef.current) return { ok: false, error: rootUse.error || t('源文件夹连接尚未就绪，请重试') };
       if (!isTextPreviewKind(previewKindForPath(p))) {
@@ -572,14 +361,14 @@ export const FileEditor = forwardRef<
 
   const stateLocationRef = useRef({ workspaceId, path, fileRef, active });
   stateLocationRef.current = { workspaceId, path, fileRef, active };
-  useEffect(() => registerFileEditorState(() => {
+  useFileEditorStateReader(() => {
     const current = stateLocationRef.current;
     const unsaved = hasUnsavedChanges();
     const editing = viewModeRef.current === 'edit';
     if (!current.path || (!editing && !unsaved)) return null;
     return { workspaceId: current.workspaceId, path: current.path, ...(current.fileRef ? { fileRef: current.fileRef } : {}),
       active: current.active, editing, unsaved };
-  }), [hasUnsavedChanges]);
+  });
 
   onChangeRef.current = onChange;
 
@@ -665,13 +454,9 @@ export const FileEditor = forwardRef<
 
   const scheduleFindApply = useCallback(
     (q: string, cs: boolean): void => {
-      if (findApplyTimerRef.current != null) window.clearTimeout(findApplyTimerRef.current);
-      findApplyTimerRef.current = window.setTimeout(() => {
-        findApplyTimerRef.current = null;
-        applyFind(q, cs, 0);
-      }, 120);
+      scheduleApplyFind(() => applyFind(q, cs, 0), 120);
     },
-    [applyFind]
+    [applyFind, scheduleApplyFind]
   );
 
   /** 上/下一个命中（环形），同步高亮与滚动 */
@@ -703,20 +488,8 @@ export const FileEditor = forwardRef<
     viewRef.current?.focus();
   }, [onFindBarClose]);
 
-  // 查找条打开：聚焦输入框；已有关键字立即重高亮一次（关闭不清关键字）
-  useEffect(() => {
-    if (!findBarOpen) return;
-    const { query, caseSensitive } = findStateRef.current;
-    if (query) applyFind(query, caseSensitive, 0);
-    const timer = window.setTimeout(() => {
-      findInputRef.current?.focus();
-      findInputRef.current?.select();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [findBarOpen, applyFind]);
-
-  // 查找条跨文件保持打开：新文档就绪后重算；落到媒体/目录/错误态则收起
-  useEffect(() => {
+  // Apply matches to the committed editor document before the search bar is visible.
+  useLayoutEffect(() => {
     if (!findBarOpen) return;
     if (!path || !kind || !isTextPreviewKind(kind) || isDirectory || loadError) {
       onFindBarClose();
@@ -731,171 +504,73 @@ export const FileEditor = forwardRef<
   // 文档被编辑（查找条开着）：防抖重算命中，保持活动序号
   findDirtyRef.current = () => {
     if (!findBarOpenRef.current) return;
-    if (findReapplyTimerRef.current != null) window.clearTimeout(findReapplyTimerRef.current);
-    findReapplyTimerRef.current = window.setTimeout(() => {
-      findReapplyTimerRef.current = null;
+    scheduleReapplyFind(() => {
       const { query, caseSensitive, index } = findStateRef.current;
       applyFind(query, caseSensitive, index);
     }, 160);
   };
 
-  useEffect(
-    () => () => {
-      if (findApplyTimerRef.current != null) window.clearTimeout(findApplyTimerRef.current);
-      if (findReapplyTimerRef.current != null) window.clearTimeout(findReapplyTimerRef.current);
-    },
-    []
-  );
+  const canReadDocument = ready && !!path && !!kind && !isDirectory && isTextPreviewKind(kind);
+  const readDocument = useAsyncQuery(canReadDocument ? [contentIdentity] : null, async () => {
+    const result = isExternal
+      ? await window.api.fs.readExternal(path!)
+      : fileRef ? await window.api.fs.readTextRef(fileRef) : await window.api.fs.readText(workspaceId, path!);
+    if (!result?.ok) throw new Error(result?.error ?? t('读取文件失败'));
+    return result;
+  });
 
-  // 换文件默认回到只读预览
-  useEffect(() => {
-    setViewMode('preview');
-    setPreviewText('');
-  }, [path]);
-
-  // 持久 EditorView
-  useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const appearanceCompartment = new Compartment();
-    const initialAppearance = getResolvedAppearance();
-
-    const view = new EditorView({
-      state: EditorState.create({
-        doc: '',
-        extensions: [
-          lineNumbers(),
-          highlightActiveLine(),
-          history(),
-          foldGutter(),
-          indentOnInput(),
-          bracketMatching(),
-          keymap.of([...defaultKeymap, ...historyKeymap, ...foldKeymap]),
-          appearanceCompartment.of(workbenchAppearanceTheme(initialAppearance)),
-          workbenchEditorTheme,
-          workbenchSyntaxHighlighting,
-          findDecorations,
-          flashLineField,
-          noteMarksField,
-          langCompartment.current.of([]),
-          editableCompartment.current.of(EditorView.editable.of(false)),
-          EditorView.updateListener.of((update) => {
-            if (suppressDocChangeRef.current) return;
-            if (update.docChanged) {
-              onKeepRef.current?.();
-              onChangeRef.current();
-              findDirtyRef.current();
-            }
-          })
-        ]
-      }),
-      parent: host
-    });
-    viewRef.current = view;
-    view.dom.dataset.appearanceRevision = String(initialAppearance.revision);
-    const stopAppearance = subscribeAppearance(appearance => {
-      view.dispatch({ effects: appearanceCompartment.reconfigure(workbenchAppearanceTheme(appearance)) });
-      view.dom.dataset.appearanceRevision = String(appearance.revision);
-    });
-    setReady(true);
-
-    return () => {
-      stopAppearance();
-      view.destroy();
-      viewRef.current = null;
-      setReady(false);
-    };
-  }, []);
-
-  // 打开 / 关闭文件（媒体/文档/目录不走文本读取）
-  useEffect(() => {
-    if (!ready) return;
+  // Keep the native editor document, preview, permissions and write baseline in
+  // the same commit. A roots reordering leaves the document identity unchanged.
+  useLayoutEffect(() => {
     const view = viewRef.current;
-    if (!view) return;
-    // 根改名、排序与默认 cwd 变化不改变当前文档，不能清空尚未保存的编辑。
-    if (loadedContentRef.current === contentIdentity) return;
-    loadedContentRef.current = null;
-    const gen = ++loadGenRef.current;
-
-    // 换文件/清空：旧文件的批注标记位置不再有意义，整批摘除（预览包裹 span 随内容重渲自然消失）
-    const stale = view.state.field(noteMarksField, false);
-    if (stale?.length) {
-      view.dispatch({ effects: stale.map((m) => removeNoteMarkEffect.of(m.id)) });
-    }
-
-    if (!path || !kind || isDirectory || !isTextPreviewKind(kind)) {
-      loadedContentRef.current = contentIdentity;
-      markPristine();
+    if (!ready || !view || loadedContentRef.current === contentIdentity) return;
+    if (readingIdentityRef.current !== contentIdentity) {
+      readingIdentityRef.current = contentIdentity;
+      loadGenRef.current++;
       baselineMtimeRef.current = null;
       setDiskChanged(false);
-      loadingRef.current = false;
-      setLoadError(null);
-      setLoading(false);
+      markPristine();
+      const marks = view.state.field(noteMarksField, false);
       dispatchProgrammatic({
         changes: { from: 0, to: view.state.doc.length, insert: '' },
         effects: [
+          ...(marks?.map(mark => removeNoteMarkEffect.of(mark.id)) ?? []),
           langCompartment.current.reconfigure([]),
           editableCompartment.current.reconfigure(EditorView.editable.of(false))
         ]
       });
-      markPristine();
+    }
+
+    if (canReadDocument && readDocument.loading) {
+      loadingRef.current = true;
+      setLoading(true);
+      setLoadError(null);
       return;
     }
 
-    setLoading(true);
-    loadingRef.current = true;
-    baselineMtimeRef.current = null;
-    setDiskChanged(false);
-    setLoadError(null);
-    markPristine();
-    // 清场：加载期间不残留上一个文件的内容
+    loadedContentRef.current = contentIdentity;
+    loadingRef.current = false;
+    setLoading(false);
+    if (!canReadDocument) { setLoadError(null); return; }
+    if (readDocument.error) {
+      setLoadError(readDocument.error instanceof Error ? readDocument.error.message : String(readDocument.error));
+      return;
+    }
+    const result = readDocument.data;
+    if (!result) return;
     dispatchProgrammatic({
-      changes: { from: 0, to: view.state.doc.length, insert: '' },
-      effects: [editableCompartment.current.reconfigure(EditorView.editable.of(false))]
+      changes: { from: 0, to: view.state.doc.length, insert: result.content },
+      effects: [
+        langCompartment.current.reconfigure(languageExtension(languageIdForPath(path!))),
+        editableCompartment.current.reconfigure(EditorView.editable.of(viewModeRef.current === 'edit' && rootUseReadyRef.current))
+      ]
     });
-
-    void (async () => {
-      const res = isExternal
-        ? await window.api.fs.readExternal(path)
-        : fileRef ? await window.api.fs.readTextRef(fileRef) : await window.api.fs.readText(workspaceId, path);
-      if (gen !== loadGenRef.current || !viewRef.current) return;
-      const v = viewRef.current;
-
-      if (!res.ok) {
-        setLoadError(res.error);
-        setLoading(false);
-        loadingRef.current = false;
-        baselineMtimeRef.current = null;
-        dispatchProgrammatic({
-          changes: { from: 0, to: v.state.doc.length, insert: '' },
-          effects: [
-            langCompartment.current.reconfigure([]),
-            editableCompartment.current.reconfigure(EditorView.editable.of(false))
-          ]
-        });
-        markPristine();
-        return;
-      }
-
-      const langId = languageIdForPath(path);
-      dispatchProgrammatic({
-        changes: { from: 0, to: v.state.doc.length, insert: res.content },
-        effects: [
-          langCompartment.current.reconfigure(languageExtension(langId)),
-          editableCompartment.current.reconfigure(
-            EditorView.editable.of(viewModeRef.current === 'edit' && rootUseReadyRef.current)
-          )
-        ]
-      });
-      markPristine();
-      setLoadError(null);
-      setLoading(false);
-      loadingRef.current = false;
-      baselineMtimeRef.current = res.mtimeMs;
-      setPreviewText(res.content);
-      loadedContentRef.current = contentIdentity;
-    })();
-  }, [workspaceId, path, fileRef, rootsRevision, contentIdentity, ready, markPristine, kind, isDirectory, isExternal, dispatchProgrammatic]);
+    markPristine();
+    setLoadError(null);
+    baselineMtimeRef.current = result.mtimeMs;
+    setPreviewText(result.content);
+  }, [ready, contentIdentity, canReadDocument, readDocument.loading, readDocument.error, readDocument.data,
+    path, markPristine, dispatchProgrammatic, setPreviewText]);
 
   /** 从磁盘静默重读当前文件：无本地修改时原地刷新内容/预览/基线；期间产生编辑则转冲突提示 */
   const refreshFromDisk = useCallback(async (): Promise<void> => {
@@ -956,8 +631,7 @@ export const FileEditor = forwardRef<
   }, [flush]);
 
   // 外部修改监听：无本地修改→静默刷新；有→提示冲突，绝不自动覆盖
-  useEffect(() => {
-    return window.api.on('fs:changed', (payload: FsChangedPayload) => {
+  useIpcEvent('fs:changed', (payload: FsChangedPayload) => {
       if (payload.workspaceId !== workspaceId) return;
       if (payload.rootsRevision !== undefined && payload.rootsRevision !== rootsRevision) return;
       const eventRoot = payload.rootId ?? workspace?.defaultRootId;
@@ -972,43 +646,20 @@ export const FileEditor = forwardRef<
       }
       void refreshFromDisk();
     });
-  }, [workspaceId, rootId, rootsRevision, workspace?.defaultRootId, isDirty, refreshFromDisk]);
 
-  // 文件夹概览：子项列表 + 计数（目录在前，同 FileTree 排序）
-  useEffect(() => {
-    if (!isDirectory || !path) {
-      setDirEntries(null);
-      setDirError(null);
-      setDirLoading(false);
-      return;
-    }
-    let alive = true;
-    setDirLoading(true);
-    setDirError(null);
-    void (async () => {
-      const res = fileRef ? await window.api.fs.listDirRef(fileRef) : await window.api.fs.listDir(workspaceId, path);
-      if (!alive) return;
-      setDirLoading(false);
-      if (res.error) {
-        setDirEntries(null);
-        setDirError(res.error);
-        return;
-      }
-      setDirEntries(
-        [...res.entries].sort((a, b) => {
-          if (a.isDirectory !== b.isDirectory) return a.isDirectory ? -1 : 1;
-          return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-        })
-      );
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [workspaceId, path, fileRef, rootsRevision, isDirectory]);
+  const directory = useAsyncQuery(isDirectory && path ? [workspaceId, path, fileRef, rootsRevision] : null, async () => {
+    const result = fileRef ? await window.api.fs.listDirRef(fileRef) : await window.api.fs.listDir(workspaceId, path!);
+    if (result.error) throw new Error(result.error);
+    return [...result.entries].sort((a, b) => (a.isDirectory === b.isDirectory)
+      ? a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      : a.isDirectory ? -1 : 1);
+  });
+  const dirLoading = directory.loading;
+  const dirError = isDirectory && !dirLoading && directory.error ? String(directory.error instanceof Error ? directory.error.message : directory.error) : null;
+  const dirEntries = isDirectory && !dirLoading && !dirError ? directory.data ?? null : null;
 
-  // CM 可编辑态跟随模式：预览=只读（代码文件的预览形态），编辑=可写；加载完成后也重新同步一次
-  // 外部文件恒只读
-  useEffect(() => {
+  // Update the native editor compartment before the committed document can accept input.
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || !ready || loading) return;
     dispatchProgrammatic({
@@ -1019,29 +670,21 @@ export const FileEditor = forwardRef<
   }, [viewMode, ready, loading, path, isExternal, rootUse.ready, dispatchProgrammatic]);
 
   // 跳转目标行闪烁：亮→灭→再亮→灭（滚动落定后仍能认出目标行）；纯 JS 定时 + 静态背景，无 CSS 时长字面量
-  const flashTimersRef = useRef<number[]>([]);
+  const { schedule: clearFirstFlash } = useScheduledTimeout([fileIdentity]);
+  const { schedule: showSecondFlash } = useScheduledTimeout([fileIdentity]);
+  const { schedule: clearSecondFlash } = useScheduledTimeout([fileIdentity]);
   const flashLine = useCallback((line: number) => {
     const view = viewRef.current;
     if (!view) return;
-    for (const id of flashTimersRef.current) window.clearTimeout(id);
-    flashTimersRef.current = [];
-    const set = (v: number | null) => view.dispatch({ effects: flashLineEffect.of(v) });
+    const set = (value: number | null): void => view.dispatch({ effects: flashLineEffect.of(value) });
     set(line);
-    flashTimersRef.current.push(
-      window.setTimeout(() => set(null), 450),
-      window.setTimeout(() => set(line), 750),
-      window.setTimeout(() => set(null), 1600)
-    );
-  }, []);
-  useEffect(
-    () => () => {
-      for (const id of flashTimersRef.current) window.clearTimeout(id);
-    },
-    []
-  );
+    clearFirstFlash(() => set(null), 450);
+    showSecondFlash(() => set(line), 750);
+    clearSecondFlash(() => set(null), 1600);
+  }, [clearFirstFlash, showSecondFlash, clearSecondFlash]);
 
-  // revealLine：md/html 预览无法定位行才切回编辑；代码文件预览（只读 CM）原地滚动
-  useEffect(() => {
+  // Place the native viewport on the requested line before showing the new file.
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view || !path || loadError || loading || !ready) return;
     if (revealLine == null || revealLine < 1) return;
@@ -1055,12 +698,6 @@ export const FileEditor = forwardRef<
     });
     flashLine(line);
   }, [path, revealLine, revealNonce, loadError, loading, ready, mdHtmlKind, isExternal, flashLine]);
-
-  useEffect(() => {
-    return () => {
-      void flush();
-    };
-  }, [flush]);
 
   const saveLabel = statusLabel(status);
   const fileName = path
@@ -1089,19 +726,14 @@ export const FileEditor = forwardRef<
   );
   const plainReading = Boolean(inTextPreview && path && languageIdForPath(path) === 'plaintext');
   const readingSurface = (inTextPreview && mdHtmlKind === 'markdown') || plainReading;
-  useEffect(() => {
-    if (!inTextPreview || mdHtmlKind !== 'markdown') {
-      setTocHeadings([]);
-      setTocOpen(false);
-      return;
-    }
-    const body = rootRef.current?.querySelector<HTMLElement>('.file-editor-md-body');
-    if (!body) {
-      setTocHeadings([]);
-      return;
-    }
-    setTocHeadings(collectMarkdownHeadings(body));
-  }, [inTextPreview, mdHtmlKind, previewText]);
+  const markdownPreview = inTextPreview && mdHtmlKind === 'markdown';
+  const [tocOpen, setTocOpen] = useScopedState([fileIdentity, markdownPreview], false);
+  const [tocHeadings, setTocHeadings] = useScopedState<MarkdownHeading[]>([fileIdentity, markdownPreview, previewText], []);
+  const bindMarkdownPreview = useCallback((node: HTMLElement | null) => {
+    if (!node || !markdownPreview) return;
+    const body = node.querySelector<HTMLElement>('.file-editor-md-body');
+    if (body) setTocHeadings(collectMarkdownHeadings(body));
+  }, [markdownPreview, previewText, setTocHeadings]);
   const tocPresence = usePresence(tocOpen && tocHeadings.length > 0, MOTION.exitMs);
   const jumpToHeading = useCallback((id: string): void => {
     const heading = rootRef.current?.querySelector<HTMLElement>(`#${id}`);
@@ -1161,21 +793,11 @@ export const FileEditor = forwardRef<
     }
   }, [path, isExternal, wsRoot]);
 
-  const [unsupportedSize, setUnsupportedSize] = useState<number | null>(null);
-  useEffect(() => {
-    if (!showUnsupported || !path || isExternal) {
-      setUnsupportedSize(null);
-      return;
-    }
-    let alive = true;
-    setUnsupportedSize(null);
-    void (fileRef ? window.api.fs.statRef(fileRef) : window.api.fs.stat(workspaceId, path)).then((st) => {
-      if (alive && st.ok && st.isFile) setUnsupportedSize(st.size);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [path, showUnsupported, isExternal, workspaceId, fileRef, rootsRevision]);
+  const needsSize = showUnsupported && !!path && !isExternal;
+  const unsupportedFileInfo = useAsyncQuery(needsSize ? [workspaceId, path, fileRef, rootsRevision] : null,
+    () => fileRef ? window.api.fs.statRef(fileRef) : window.api.fs.stat(workspaceId, path!));
+  const unsupportedSize = needsSize && !unsupportedFileInfo.loading && !unsupportedFileInfo.error &&
+    unsupportedFileInfo.data?.ok && unsupportedFileInfo.data.isFile ? unsupportedFileInfo.data.size : null;
 
   return (
     <div className="file-editor" ref={rootRef} data-sel-area="file-editor">
@@ -1459,7 +1081,7 @@ export const FileEditor = forwardRef<
           <div className={`file-editor-pane xfade${inTextPreview ? ' is-shown' : ''}`}>
             {mdHtmlKind === 'markdown' ? (
               <div className="file-editor-markdown-layout">
-                <div className="file-editor-preview file-editor-preview-md">
+                <div className="file-editor-preview file-editor-preview-md" ref={bindMarkdownPreview}>
                   <MarkdownBody
                     text={previewText}
                     className="file-editor-md-body"

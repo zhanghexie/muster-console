@@ -1,3 +1,5 @@
+import { useRequestOwner } from '../../hooks/useRequestOwner';
+import { useScopedState } from '../../hooks/useScopedState';
 /**
  * 手机端 L2 工作区详情（mobile-remote-interaction-plan）：置顶调度 Agent 卡
  * （状态胶囊 + 低频消息预览，见 useDispatchDigest）+ 会话列表（needs_you 置顶）；
@@ -6,7 +8,7 @@
  *
  * T5.6：pty 会话可进 L3（仅回复框 → 邮箱存信）；GUI 会话进对话+审批卡。
  */
-import React, { useMemo, useRef, useState, useEffect } from 'react';
+import React, { useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { formatRelativeTime } from '../../../../shared/relativeTime';
 import { sessionCliLabel, formatSessionListName } from '../../../../shared/sessionListName';
@@ -28,24 +30,15 @@ export function WorkspaceDetailPage(props: {
   const { t } = useTranslation();
   const { sessions } = useSessionStore();
   const { runtimes } = useRuntimesStore();
-  const [createOpen, setCreateOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
+  const [createOpen, setCreateOpen] = useScopedState([props.wsId], false);
+  const [creating, setCreating] = useScopedState([props.wsId], false);
   const { workspaces } = useWorkspaceStore();
   const workspace = workspaces.find(w => w.id === props.wsId);
   const source = useTaskSource(createOpen, workspace);
   const availability = useRuntimeAvailability(createOpen);
   const registeredRef = useRef(runtimes);
   registeredRef.current = runtimes;
-  const generation = useRef(0);
-  const live = useRef(true);
-  useEffect(() => { live.current = true; return () => { live.current = false; generation.current++; }; }, []);
-  const lastWs = useRef(props.wsId);
-  if (lastWs.current !== props.wsId) {
-    lastWs.current = props.wsId;
-    generation.current++;
-    setCreating(false);
-    setCreateOpen(false);
-  }
+  const createRequest = useRequestOwner(props.wsId);
 
   const digest = useDispatchDigest(props.wsId);
 
@@ -80,21 +73,21 @@ export function WorkspaceDetailPage(props: {
 
   const onCreate = async (runtime: string): Promise<void> => {
     if (creating || !availability.ready || !source.target) return;
-    const attempt = ++generation.current;
+    const attempt = createRequest.begin();
     setCreating(true);
     try {
       const checked = await availability.refresh(true) ?? availability.snapshot;
-      if (!live.current || generation.current !== attempt) return;
+      if (!createRequest.isCurrent(attempt)) return;
       const piModeId = runtime === 'acp' ? checked?.acpAgents[0]?.id : undefined;
       if (!runtimeSelectionAvailable(checked, registeredRef.current, runtime, piModeId)) throw new Error(t('所选 Worker 已不可用，请重新选择'));
       const meta = await window.api.sessions.create({ runtime, ...source.target, ...(piModeId ? { piModeId } : {}) });
-      if (!live.current || generation.current !== attempt) return;
+      if (!createRequest.isCurrent(attempt)) return;
       setCreateOpen(false);
       props.onOpenChat(props.wsId, { kind: 'session', sessionId: meta.id });
     } catch (e) {
-      if (live.current && generation.current === attempt) props.onTip((e as Error).message || t('创建失败'));
+      if (createRequest.isCurrent(attempt)) props.onTip((e as Error).message || t('创建失败'));
     } finally {
-      if (live.current && generation.current === attempt) setCreating(false);
+      if (createRequest.isCurrent(attempt)) setCreating(false);
     }
   };
 

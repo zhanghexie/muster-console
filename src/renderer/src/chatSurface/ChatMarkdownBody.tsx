@@ -1,3 +1,4 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
 /**
  * 会话消息正文的路径链接化渲染层：语法候选（linkifyWorkspacePaths）之上加一道
  * stat 二次校验——先渲染原文，挂载后把有限候选路径批量 `shell:statPaths`（微批合并 +
@@ -95,28 +96,20 @@ function statExists(abs: string, signal?: AbortSignal): Promise<boolean> {
 
 /** 候选路径 → 存在性表（key 为 linkify 的 path 原文）；无 cwd 的相对路径解析不出，按不存在 */
 function usePathLinkifiedText(text: string, cwd: string | undefined, streaming: boolean): string {
-  const [existsMap, setExistsMap] = React.useState<Map<string, boolean> | null>(null);
   const candidateKey = React.useMemo(() => {
     if (streaming || !text) return '';
     return [...new Set(findWorkspacePathLinks(text).map((l) => l.path))].slice(0, MAX_CANDIDATES).join('\u0000');
   }, [text, streaming]);
 
-  React.useEffect(() => {
-    if (!candidateKey) return;
-    const controller = new AbortController();
-    setExistsMap(null); // 文本/cwd 变化先退回纯文本，旧结果不跨版本复用
+  const query = useAsyncQuery(candidateKey ? [candidateKey, cwd] : null, async signal => {
     const paths = candidateKey.split('\u0000');
-    void Promise.all(
-      paths.map((p) => {
-        const abs = resolvePathCandidate(p, cwd);
-        return abs ? statExists(abs, controller.signal) : Promise.resolve(false);
-      })
-    ).then((results) => {
-      if (controller.signal.aborted) return;
-      setExistsMap(new Map(paths.map((p, i) => [p, results[i] ?? false])));
-    });
-    return () => controller.abort();
-  }, [candidateKey, cwd]);
+    const results = await Promise.all(paths.map(path => {
+      const abs = resolvePathCandidate(path, cwd);
+      return abs ? statExists(abs, signal) : Promise.resolve(false);
+    }));
+    return { candidateKey, cwd, map: new Map(paths.map((path, index) => [path, results[index] ?? false])) };
+  });
+  const existsMap = !query.loading && query.data?.candidateKey === candidateKey && query.data.cwd === cwd ? query.data.map : null;
 
   if (streaming || !existsMap || !text) return text;
   return linkifyWorkspacePaths(text, { exists: (p) => existsMap.get(p) ?? false });

@@ -3,7 +3,8 @@
  * 期间 store 每帧都在变（rAF 合批），列表页若 useSyncExternalStore 直订会跟着
  * 满帧重渲。这里 1.5s 轮询快照（busy + 末条消息预览），进 L3 对话页才订阅实况。
  */
-import { useEffect, useState } from 'react';
+import { useInterval } from '../hooks/useInterval';
+import { useScopedState } from '../hooks/useScopedState';
 import { getOrchestratorSurface } from '../chatSurface/orchestratorSurface';
 import type { ChatMessage } from '../../../shared/types';
 
@@ -33,17 +34,7 @@ function readDigest(wsId: string): DispatchDigest {
 }
 
 export function useDispatchDigest(wsId: string | null): DispatchDigest {
-  const [digest, setDigest] = useState<DispatchDigest>({ busy: false, preview: '' });
-
-  useEffect(() => {
-    if (!wsId) {
-      setDigest({ busy: false, preview: '' });
-      return;
-    }
-    setDigest(readDigest(wsId));
-    const iv = window.setInterval(() => setDigest(readDigest(wsId)), 1500);
-    return () => window.clearInterval(iv);
-  }, [wsId]);
-
+  const [digest, setDigest] = useScopedState<DispatchDigest>([wsId], { busy: false, preview: '' });
+  useInterval(wsId ? 1500 : null, () => { if (wsId) setDigest(readDigest(wsId)); }, { immediate: true, restartKey: wsId });
   return digest;
 }

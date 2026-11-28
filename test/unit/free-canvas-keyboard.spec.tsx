@@ -21,7 +21,7 @@ function KeyboardHarness({
     runAutoArrange: () => void;
   };
 }): React.JSX.Element {
-  useCanvasKeyboard({
+  const keyboard = useCanvasKeyboard({
     active,
     ...handlers,
     itemIds: [],
@@ -30,7 +30,7 @@ function KeyboardHarness({
     setSelEdges: () => {},
     setSelGroups: () => {}
   });
-  return <div data-testid="harness" />;
+  return <div data-testid="harness" data-space={String(keyboard.spaceDown)} />;
 }
 
 function renderHarness(active = true) {
@@ -71,4 +71,14 @@ it('active=false（状态视图可见）时画布键盘全部停用', () => {
   fireEvent.keyDown(window, { key: 'g', ctrlKey: true });
   expect(h.ungroupSelection).not.toHaveBeenCalled();
   expect(h.groupSelection).not.toHaveBeenCalled();
+});
+
+it('按住空格时切离画布会清除平移态，返回后不会卡住', () => {
+  const handlers = { groupSelection: vi.fn(), ungroupSelection: vi.fn(), deleteSelection: vi.fn(), runAutoArrange: vi.fn() };
+  const view = render(<KeyboardHarness active handlers={handlers} />);
+  fireEvent.keyDown(window, { key: ' ', code: 'Space' });
+  expect(view.getByTestId('harness').getAttribute('data-space')).toBe('true');
+  view.rerender(<KeyboardHarness active={false} handlers={handlers} />);
+  view.rerender(<KeyboardHarness active handlers={handlers} />);
+  expect(view.getByTestId('harness').getAttribute('data-space')).toBe('false');
 });

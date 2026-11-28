@@ -1,5 +1,6 @@
+import { useRequestOwner } from '../../hooks/useRequestOwner';
 import { ErrorTip, ErrorTipDetails } from '../ErrorTip';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LocalStorageAction, LocalStorageCategory, LocalStorageCleanupResult, LocalStorageItem, LocalStorageReason, LocalStorageSnapshot } from '../../../../shared/localStorage';
 import { MAX_LOCAL_STORAGE_SELECTION } from '../../../../shared/localStorage';
@@ -193,8 +194,8 @@ export function LocalStoragePane(): React.JSX.Element {
   const [showResultDetails, setShowResultDetails] = useState(false);
   const resultPresence = usePresence(showResultDetails);
   const { presence: inspectionPresence, value: inspectionId } = usePresenceValue(focused || null);
-  const generation = useRef(0);
-  const mounted = useRef(true);
+  const scanOwner = useRequestOwner(null);
+  const cleanupOwner = useRequestOwner(null);
   const detailRef = useRef<HTMLDivElement>(null);
   const inspectionRef = useRef<HTMLElement>(null);
   const selectAllRef = useRef<HTMLInputElement>(null);
@@ -203,21 +204,20 @@ export function LocalStoragePane(): React.JSX.Element {
   const resetDetailScroll = (): void => { if (detailRef.current) detailRef.current.scrollTop = 0; };
   const locale = i18n.resolvedLanguage || i18n.language || 'zh-CN';
   const refresh = useCallback(async () => {
-    const request = ++generation.current;
+    const request = scanOwner.begin();
     setHasScanned(true); setLoading(true); setError(''); setPathErrors({}); setShowResultDetails(false);
     setSnapshot(null); setSelected({}); setAppData({}); setFocused('');
     try {
       const value = await window.api.localStorage.scan();
-      if (request === generation.current) {
+      if (scanOwner.isCurrent(request)) {
         setSnapshot(value);
         setKnownWorkspaces(value.workspaces);
         setResults([]);
         setScope(previous => previous.startsWith('workspace:') && !value.workspaces.some(ws => ws.id === previous.slice('workspace:'.length)) ? 'all' : previous);
       }
-    } catch (cause) { if (request === generation.current) setError((cause as Error)?.message || String(cause)); }
-    finally { if (request === generation.current) setLoading(false); }
-  }, []);
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; generation.current++; }; }, []);
+    } catch (cause) { if (scanOwner.isCurrent(request)) setError((cause as Error)?.message || String(cause)); }
+    finally { if (scanOwner.isCurrent(request)) setLoading(false); }
+  }, [scanOwner]);
   useLayoutEffect(() => {
     const trigger = reviewButton.current;
     if (!confirm) {
@@ -318,26 +318,27 @@ export function LocalStoragePane(): React.JSX.Element {
     }));
     const names = new Map(confirmed.map(item => [item.id, itemName(item, t)]));
     let started = false;
+    const cleanupRequest = cleanupOwner.begin();
     setConfirm(false); setCleaning(true); setError(''); setResults([]); setShowResultDetails(false); setProgress({ done: 0, total: chosen.length });
     try {
       const job = await window.api.localStorage.startCleanup(snapshot.id, chosen); started = true;
       let state = await window.api.localStorage.cleanupStatus(job.id);
-      while (!state.done && mounted.current) {
+      while (!state.done && cleanupOwner.isCurrent(cleanupRequest)) {
         setProgress({ done: state.results.length, total: state.total });
         await new Promise<void>(resolve => window.setTimeout(resolve, 500));
-        if (!mounted.current) return;
+        if (!cleanupOwner.isCurrent(cleanupRequest)) return;
         state = await window.api.localStorage.cleanupStatus(job.id);
       }
-      if (!mounted.current) return;
+      if (!cleanupOwner.isCurrent(cleanupRequest)) return;
       setResults(state.results.map(item => ({ ...item, name: names.get(item.id) ?? item.id })));
       setSnapshot(previous => previous ? applyCleanupResults(previous, chosen.map(item => item.id), state.results) : previous);
-      if (state.error && mounted.current) setError(state.error);
+      if (state.error && cleanupOwner.isCurrent(cleanupRequest)) setError(state.error);
     } catch (cause) {
       const message = (cause as Error)?.message || String(cause);
-      if (!mounted.current) return;
+      if (!cleanupOwner.isCurrent(cleanupRequest)) return;
       setSnapshot(previous => previous ? applyCleanupResults(previous, chosen.map(item => item.id), []) : previous);
-      if (mounted.current) setError(started ? t('清理结果暂未确认，操作可能仍在后台进行：{{error}}', { error: message }) : message);
-    } finally { if (mounted.current) { setSelected({}); setAppData({}); setFocused(''); setCleaning(false); setProgress(null); } }
+      if (cleanupOwner.isCurrent(cleanupRequest)) setError(started ? t('清理结果暂未确认，操作可能仍在后台进行：{{error}}', { error: message }) : message);
+    } finally { if (cleanupOwner.isCurrent(cleanupRequest)) { setSelected({}); setAppData({}); setFocused(''); setCleaning(false); setProgress(null); } }
   };
   const reviewName = (item: LocalStorageItem) => {
     return [itemName(item, t), workspaceNames.get(item.workspaceId ?? ''), categoryName(item.category, t)].filter(Boolean).join(' · ');

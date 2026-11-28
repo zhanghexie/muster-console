@@ -1,4 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useDomEvent } from '../../hooks/useDomEvent';
+import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   eventToChord,
@@ -7,7 +8,7 @@ import {
   matchKeybindingSearch,
   serializeChord
 } from '../../../../shared/keybindings';
-import { useKeybindings } from '../../keybindings/KeybindingHost';
+import { useKeybindings, useShortcutRecording } from '../../keybindings/KeybindingHost';
 import { SystemShortcutsSettings } from './SystemShortcutsSettings';
 import { SettingsJumpTitle } from './SettingsSectionJump';
 /**
@@ -16,7 +17,7 @@ import { SettingsJumpTitle } from './SettingsSectionJump';
  */
 export function KeybindingsPane({ active = true }: { active?: boolean }): React.JSX.Element {
   const { t } = useTranslation();
-  const { rows, conflicts, setRecording, setOverride, resetOverride } = useKeybindings();
+  const { rows, conflicts, setOverride, resetOverride } = useKeybindings();
   const [query, setQuery] = useState('');
   const [findChord, setFindChord] = useState<string | null>(null);
   const [finding, setFinding] = useState(false);
@@ -25,9 +26,7 @@ export function KeybindingsPane({ active = true }: { active?: boolean }): React.
   const [persistError, setPersistError] = useState<string | null>(null);
 
   const capturing = active && (finding || !!recordingId);
-  useEffect(() => {
-    if (!active) { setFinding(false); setRecordingId(null); }
-  }, [active]);
+  if (!active && (finding || recordingId)) { setFinding(false); setRecordingId(null); }
 
   /** 统一包三条 persist 路径：失败 → 设置页内联提示（不再 unhandledRejection 零反馈） */
   const runPersist = (op: Promise<void>): void => {
@@ -37,15 +36,9 @@ export function KeybindingsPane({ active = true }: { active?: boolean }): React.
     });
   };
 
-  useEffect(() => {
-    if (!capturing) return;
-    setRecording(true);
-    return () => setRecording(false);
-  }, [capturing, setRecording]);
+  useShortcutRecording(capturing);
 
-  useEffect(() => {
-    if (!capturing) return;
-    const onKey = (ev: KeyboardEvent): void => {
+  useDomEvent((!capturing) ? null : window, 'keydown', (ev: KeyboardEvent): void => {
       if (ev.key === 'Escape') {
         ev.preventDefault();
         ev.stopPropagation();
@@ -67,10 +60,7 @@ export function KeybindingsPane({ active = true }: { active?: boolean }): React.
         runPersist(setOverride(recordingId, serialized));
         setRecordingId(null);
       }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [capturing, finding, recordingId, setOverride, runPersist]);
+    }, true);
 
   const filtered = useMemo(() => {
     const base = findChord ? rows.filter((r) => r.chord === findChord) : rows;

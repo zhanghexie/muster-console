@@ -1,6 +1,6 @@
 import { IconPuzzle } from '../icons';
 import { SettingsResourceItem, SettingsResourceStatus, SettingsDetailSection } from './SettingsResource';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CustomSelect } from '../CustomSelect';
 import { SearchBar } from '../SearchBar';
@@ -36,7 +36,7 @@ export function CapabilityCatalog({ tools, version, narrow = false, active = tru
   const detail = usePresenceValue(selected);
   const close = (): void => { pendingFocus.current = true; setSelectedName(''); };
   useOverlayDismiss(active && !!selected, close);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (panel.current) panel.current.inert = !selected;
     if (inventory.current) inventory.current.inert = narrow && detail.presence.mounted;
     if (selected && narrow) panel.current?.querySelector('button')?.focus({ preventScroll: true });
@@ -45,10 +45,8 @@ export function CapabilityCatalog({ tools, version, narrow = false, active = tru
       if (active && trigger.current?.isConnected) trigger.current.focus({ preventScroll: true });
     }
   }, [active, narrow, selected?.name, detail.presence.mounted, detail.presence.stage]);
-  useEffect(() => { if (selected && panel.current) panel.current.scrollTop = 0; }, [selected?.name]);
-  useEffect(() => {
-    if (selectedName && !selected) { pendingFocus.current = true; setSelectedName(''); }
-  }, [selectedName, selected]);
+  useLayoutEffect(() => { if (selected && panel.current) panel.current.scrollTop = 0; }, [selected?.name]);
+  if (selectedName && !selected) { pendingFocus.current = true; setSelectedName(''); }
   const current = detail.value;
   const nativeCount = visible.filter(tool => tool.exposure && ['direct', 'domain'].includes(tool.exposure.kind)).length;
   return <>

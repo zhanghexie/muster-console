@@ -1,15 +1,15 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import React, { useMemo, useRef, useSyncExternalStore } from 'react';
+import { useBoardNeedsEdges } from '../hooks/useBoardNeedsEdges';
 import { BorderBeam } from 'border-beam';
 import { useTranslation } from 'react-i18next';
 import { useSessionStore } from '../store';
 import { isNeedsYouPeekSession } from '../../../shared/boardReview';
-import { isGlobalBoardSession } from '../../../shared/boardStatus';
-import type { SessionMeta } from '../../../shared/types';
 import { BoardPanel } from './BoardPanel';
 import { useBoardClock } from './boardClock';
 import { MOTION, usePresence } from '../components/motion';
 import { getResolvedAppearance, subscribeAppearance } from '../theme';
-import { markNeedsUnread, retainNeedsRead, useNeedsRead } from './needsReadStore';
+import { useNeedsRead } from './needsReadStore';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { isInsideOverlay } from '../keybindings/overlayStack';
 
@@ -49,11 +49,6 @@ const PEEK_BEAM_PROPS = {
   `
 } as const;
 
-/** 与看板分桶同口径：可上板的会话（排除 shell / 归档 / 非 terminal） */
-function isBoardSession(s: SessionMeta): boolean {
-  return isGlobalBoardSession(s) && !s.archived;
-}
-
 interface Props {
   open: boolean;
   onClose: () => void;
@@ -83,11 +78,7 @@ export function GlobalBoard({ open, onClose, onOpen, onOpenWorkerSettings }: Pro
   const now = useBoardClock();
   const appearance = useSyncExternalStore(subscribeAppearance, getResolvedAppearance);
   const sheetRef = useRef<HTMLDivElement>(null);
-  /** 初始压制：启动存量不算「新出现」，首个边沿才探出；Esc 显式收起后重新压制 */
-  const [suppressed, setSuppressed] = useState(true);
-  /** 上一帧各会话是否 needsYou（null = 尚无快照，不判边沿） */
-  const prevNeedsRef = useRef<Map<string, boolean> | null>(null);
-  const prevCapsulesRef = useRef<Map<string, string>>(new Map());
+  const [suppressed, setSuppressed] = useBoardNeedsEdges(sessions, now);
 
   const needsItems = useMemo(() => {
     return sessions.filter((s) => isNeedsYouPeekSession(s, now));
@@ -99,45 +90,6 @@ export function GlobalBoard({ open, onClose, onOpen, onOpenWorkerSettings }: Pro
     () => needsItems.filter((s) => !needsRead.has(s.id)),
     [needsItems, needsRead]
   );
-
-  // needsYou 边沿检测：新边沿解除压制并清掉已读（重新提醒）；探出由 visiblePeek
-  // 读时推导——只要有未读项就持续显示。已读也用于左栏胶囊，只修剪已删除会话。
-  useEffect(() => {
-    const prev = prevNeedsRef.current;
-    const next = new Map<string, boolean>();
-    const sessionIds = sessions.map(s => s.id);
-    const capsules = new Map<string, string>();
-    const newEdges: string[] = [];
-    let anyNeeds = false;
-    let rearm = false;
-    for (const s of sessions) {
-      if (!isBoardSession(s)) continue;
-      const capsule = JSON.stringify([s.liveStatus?.ts, s.liveStatus?.label, s.phase?.value,
-        s.phase?.ts, s.status, s.lifecycle, s.activity?.kind]);
-      capsules.set(s.id, capsule);
-      const previousCapsule = prevCapsulesRef.current.get(s.id);
-      if (previousCapsule !== undefined && previousCapsule !== capsule) newEdges.push(s.id);
-      const isNeeds = isNeedsYouPeekSession(s, now);
-      next.set(s.id, isNeeds);
-      if (isNeeds) {
-        anyNeeds = true;
-        if (prev && !prev.get(s.id)) {
-          rearm = true;
-          newEdges.push(s.id);
-        }
-      }
-    }
-    // 首帧 store 仍是 []：不能当「零需要你」。retain([]) 会把落盘已读剪光，
-    // 随后 sessions.list 到达又会被当成新边沿误探出。等拿到非空表（或之后
-    // 真的清空）再建快照。prev===null 本身也不判边沿。
-    if (prev === null && sessions.length === 0) return;
-    prevNeedsRef.current = next;
-    prevCapsulesRef.current = capsules;
-    retainNeedsRead(sessionIds);
-    if (newEdges.length > 0) markNeedsUnread(newEdges);
-    if (rearm) setSuppressed(false);
-    if (!anyNeeds) setSuppressed(false);
-  }, [sessions, now]);
 
   // 展开期间不探出（面板本身在场）；关闭后若仍有未读项，探条自动回来
   const visiblePeek = unreadNeeds.length > 0 && !suppressed && !open;
@@ -163,9 +115,7 @@ export function GlobalBoard({ open, onClose, onOpen, onOpenWorkerSettings }: Pro
   // 可点（展开态 overlay 让开顶栏），点下去会关看板再执行按钮。onClose 置 open=false
   // 后目标态自行分流——仍有未压制的 needsYou 项 → 收回到探出条（通知还在），
   // 否则完全隐藏。探出态点外不响应（提醒不能被顺手点掉）。
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: PointerEvent): void => {
+  useDomEvent((!open) ? null : document, 'pointerdown', (e: PointerEvent): void => {
       if (e.button !== 0) return;
       const t = e.target;
       if (isInsideOverlay(t)) return;
@@ -177,10 +127,7 @@ export function GlobalBoard({ open, onClose, onOpen, onOpenWorkerSettings }: Pro
       )
         return;
       onClose();
-    };
-    document.addEventListener('pointerdown', onDown, true);
-    return () => document.removeEventListener('pointerdown', onDown, true);
-  }, [open, onClose]);
+    }, true);
 
   if (!beamRetainedRef.current) return null;
 

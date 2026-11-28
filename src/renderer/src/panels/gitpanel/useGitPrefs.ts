@@ -6,15 +6,13 @@
  * - 等本次 apply 的 setState 提交后再允许 selectedPath 写回（queueMicrotask 置 prefsAppliedRef）。
  * hiddenCount / reposAfterHidden 依赖面板级 repos 列表，留在 GitPanelCore 计算（原位置语义）。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo } from 'react';
 import type { WorkspaceFileConfig } from '../../../../shared/metaAgent';
 import type { WorkspaceFilePatchOutcome } from '../../hooks/useWorkspaceFile';
 import { pathKey } from '../../../../shared/pathKey';
-import {
-  parseHiddenView,
-  type HiddenView
-} from '../../../../shared/workspaceUiPersist';
-import { parseRepoSort, type RepoSort } from './gitPanelPure';
+import type { HiddenView } from '../../../../shared/workspaceUiPersist';
+import { useGitPreferenceHydration } from '../../hooks/useGitPreferenceHydration';
+import type { RepoSort } from './gitPanelPure';
 
 export type GitPrefsApi = {
   selectedPath: string | null;
@@ -51,7 +49,8 @@ export function useGitPrefs({
   cfgRef,
   patch,
   historyWsId,
-  fixedRepoPath
+  fixedRepoPath,
+  resourceRepo
 }: {
   ready: boolean;
   gitCfg: WorkspaceFileConfig['git'];
@@ -60,43 +59,11 @@ export function useGitPrefs({
   patch: (partial: Partial<WorkspaceFileConfig>) => Promise<WorkspaceFilePatchOutcome>;
   historyWsId: string;
   fixedRepoPath?: string;
+  resourceRepo?: string;
 }): GitPrefsApi {
-  const [selectedPath, setSelectedPath] = useState<string | null>(fixedRepoPath ?? null);
-  const prefsAppliedRef = useRef(false);
-  const savedRepoRef = useRef<string | null>(null);
-  /** 面板历史 repo 轴入栈基线：(wsId, path) 配对——切工作区换源只重置基线不入栈（防串栈） */
-  const repoNavBaselineRef = useRef<{ wsId: string; path: string | null } | null>(null);
-  const [pinned, setPinned] = useState<string[]>([]);
-  const [hidden, setHidden] = useState<string[]>([]);
-  const [hiddenView, setHiddenView] = useState<HiddenView>('exclude');
-  const [repoListOpen, setRepoListOpen] = useState(true);
-  const [repoSort, setRepoSort] = useState<RepoSort>('name');
-
-  useEffect(() => {
-    if (!ready) {
-      prefsAppliedRef.current = false;
-      return;
-    }
-    // A2-6-1：deps 收窄为 [ready, historyWsId]——gitCfg 引用随任意并发 patch 换新，
-    // 会让本 effect 把用户会话内已改的 prefs 重新水合回去（竞态回写）；effect 内
-    // 经 cfgRef 读当次值，水合只发生在就绪/切工作区时机
-    const git = cfgRef.current?.git ?? {};
-    const saved = fixedRepoPath ?? git.selectedRepo ?? null;
-    savedRepoRef.current = saved;
-    setSelectedPath(saved);
-    setPinned(Array.isArray(git.pinnedRepos) ? git.pinnedRepos : []);
-    setHidden(Array.isArray(git.hiddenRepos) ? git.hiddenRepos : []);
-    setRepoListOpen(git.repoListOpen !== false);
-    setHiddenView(parseHiddenView(git.hiddenView));
-    setRepoSort(parseRepoSort(git.repoSort));
-    // prefs 恢复（含切工作区换源）不是导航：入栈基线同步设为恢复目标，
-    // 历史 effect 在 applied 窗口外才记录，恢复路径两个 commit 都不会误入栈
-    repoNavBaselineRef.current = { wsId: historyWsId, path: saved };
-    // 等本次 apply 的 setState 提交后再允许 selectedPath 写回，避免用旧选中误 patch 新工作区
-    queueMicrotask(() => {
-      prefsAppliedRef.current = true;
-    });
-  }, [ready, historyWsId, cfgRef, fixedRepoPath]);
+  const { selectedPath, setSelectedPath, prefsAppliedRef, savedRepoRef, repoNavBaselineRef,
+    pinned, setPinned, hidden, setHidden, hiddenView, setHiddenView, repoListOpen, setRepoListOpen,
+    repoSort, setRepoSort } = useGitPreferenceHydration({ ready, cfgRef, patch, historyWsId, fixedRepoPath, resourceRepo });
 
   const clearSelectedRepo = useCallback(
     (badPath?: string) => {
@@ -196,14 +163,6 @@ export function useGitPrefs({
     setHiddenView('exclude');
     void patch({ git: { hiddenRepos: [], hiddenView: 'exclude' } });
   }, [patch]);
-
-  useEffect(() => {
-    // 用隐藏名单本身判断，不用 hiddenCount：名单还在、列表未扫完时 count=0，
-    // 若此刻回落 exclude 会把刚 hydrate 的 include/only 写回磁盘。
-    if (hidden.length === 0 && hiddenView !== 'exclude') {
-      persistHiddenView('exclude');
-    }
-  }, [hidden.length, hiddenView, persistHiddenView]);
 
   const toggleRepoList = useCallback(() => {
     setRepoListOpen((prev) => {

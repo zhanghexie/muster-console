@@ -1,7 +1,9 @@
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useRequestOwner } from '../hooks/useRequestOwner';
 import { showTip } from '../tips';
 import { ErrorTip } from '../components/ErrorTip';
 import { randomUuid } from '../../../shared/randomUuid';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { t } from '../../../shared/i18n';
 import type { AgentAppDefinition, AppCollection, AppCommand, AppConnection, AppField, AppRecord, AppValues, AppView } from '../../../shared/agentApps';
@@ -71,11 +73,10 @@ export function AppDataView({ workspaceId, app, view, route, navigate, connectio
 }) {
   const { t } = useTranslation();
   const collection = app.collections.find(c => c.id === view.collection)!;
-  const [rows, setRows] = useState<AppRecord[]>([]), [record, setRecord] = useState<AppRecord>();
-  const [total, setTotal] = useState(0), [limit, setLimit] = useState(50);
-  const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState('');
+  const [limit, setLimit] = useState(50), [reload, setReload] = useState(0);
+  const [busy, setBusy] = useState(false), [actionError, setError] = useState('');
   const [account, setAccount] = useState('');
-  const generation = useRef(0), alive = useRef(true), scroll = useRef<HTMLDivElement>(null);
+  const actionOwner = useRequestOwner(workspaceId);
   const commands = (view.commands ?? []).flatMap(id => app.commands.filter(c => c.id === id));
   const isReminder = commands.some(c => c.handler === 'reminders.cancel');
   const accounts = connections.filter(c => c.enabled && c.grants[app.id]?.length);
@@ -83,21 +84,28 @@ export function AppDataView({ workspaceId, app, view, route, navigate, connectio
   const editCommand = commands.find(c => c.id === route.editCommand);
   const listRoute = { appId: app.id, viewId: view.id, ...(route.accountId ? { accountId: route.accountId } : {}), ...(route.folder ? { folder: route.folder } : {}) };
   const key = `${app.id}:${view.id}:${route.accountId ?? ''}:${route.entityId ?? 'list'}`;
-  useEffect(() => { alive.current = true; return () => { alive.current = false; generation.current++; }; }, []);
-  const load = useCallback(async () => {
-    const version = ++generation.current; setLoading(true);
-    try {
-      const filter = { ...(route.accountId ? { accountId: route.accountId } : {}), ...(collection.purpose === 'mail' ? { folder: route.folder ?? 'inbox' } : {}) };
-      const result = await window.api.agentApps.query(workspaceId, { appId: app.id, collection: collection.id, ...(route.entityId ? { id: route.entityId } : {}), filter, search, limit });
-      if (version !== generation.current || !alive.current) return;
-      setRows(result.records ?? []); setRecord(result.record); setTotal(result.total ?? 0); setError('');
-    } catch (err) { if (version === generation.current && alive.current) setError(errorText(err)); }
-    finally { if (version === generation.current && alive.current) setLoading(false); }
-  }, [workspaceId, app.id, collection.id, collection.purpose, route.entityId, route.accountId, route.folder, search, limit]);
-  useEffect(() => { void load(); }, [load, revision]);
-  useEffect(() => { const node = scroll.current; if (node) node.scrollTop = scrollPositions.get(key) ?? 0; return () => { if (node) scrollPositions.set(key, node.scrollTop); }; }, [key, scrollPositions]);
+  const scroll = useMemo(() => {
+    let attached: HTMLDivElement | null = null;
+    return (node: HTMLDivElement | null) => {
+      if (attached) scrollPositions.set(key, attached.scrollTop);
+      attached = node;
+      if (node) node.scrollTop = scrollPositions.get(key) ?? 0;
+    };
+  }, [key, scrollPositions]);
+  const queryKey = [workspaceId, app.id, collection.id, collection.purpose, route.entityId, route.accountId, route.folder, search, limit, revision, reload];
+  const query = useAsyncQuery(queryKey, async () => {
+    const filter = { ...(route.accountId ? { accountId: route.accountId } : {}), ...(collection.purpose === 'mail' ? { folder: route.folder ?? 'inbox' } : {}) };
+    const result = await window.api.agentApps.query(workspaceId, { appId: app.id, collection: collection.id, ...(route.entityId ? { id: route.entityId } : {}), filter, search, limit });
+    return { key: JSON.stringify(queryKey.slice(0, 8)), result };
+  });
+  const result = query.data?.key === JSON.stringify(queryKey.slice(0, 8)) ? query.data.result : undefined;
+  const [lastSuccess, setLastSuccess] = useState(query.data);
+  if (query.data !== lastSuccess) { setLastSuccess(query.data); if (query.data) setError(''); }
+  const rows = result?.records ?? [], record = result?.record, total = result?.total ?? 0;
+  const loading = query.loading, error = actionError || (query.error ? errorText(query.error) : '');
+  const load = useCallback(() => setReload(value => value + 1), []);
   const run = async (command: AppCommand, values?: AppValues) => {
-    if (busy) return; setBusy(true); setError('');
+    if (busy) return; const token = actionOwner.begin(); setBusy(true); setError('');
     try {
       const params: Record<string, unknown> = { ...(record ? { id: record.id, expectedRevision: record.revision } : {}), ...(values ? { values } : {}) };
       if (command.handler === 'messages.send') params.accountId = values?.accountId ?? selectedAccount;
@@ -105,15 +113,15 @@ export function AppDataView({ workspaceId, app, view, route, navigate, connectio
       // A feed sync's id is a feed reference, never the currently viewed article.
       if (command.handler === 'rss.sync') delete params.id;
       const result = await window.api.agentApps.call(workspaceId, { appId: app.id, commandId: command.id, params, requestId: randomUuid() });
-      if (!alive.current) return;
+      if (!actionOwner.isCurrent(token)) return;
       if (command.handler === 'mail.reply') navigate({ ...listRoute, entityId: result.record?.id, editCommand: app.commands.find(c => c.handler === 'records.update' && !c.patch)?.id });
       else if (editCommand || result.removed) {
         navigate({ ...listRoute, ...(collection.purpose === 'mail' && result.record?.values.folder === 'drafts' ? { folder: 'drafts' } : {}) });
         if (editCommand && !route.entityId && !result.removed) await load();
       }
       else await load();
-    } catch (err) { if (alive.current) setError(errorText(err)); }
-    finally { if (alive.current) setBusy(false); }
+    } catch (err) { if (actionOwner.isCurrent(token)) setError(errorText(err)); }
+    finally { if (actionOwner.isCurrent(token)) setBusy(false); }
   };
   const itemCommands = record ? commands.filter(c => {
     if (['records.list', 'records.get', 'records.create', 'rss.subscribe'].includes(c.handler) || isSync(c)) return false;

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isAccentHex, WORKSPACE_ACCENTS } from '../../../shared/workspaceAccent';
 import { useUiActionsStore } from '../store';
@@ -62,42 +62,45 @@ export function useSchedulerOverviewStatuses() {
   const { t } = useTranslation();
   const { flashTip } = useUiActionsStore();
   const [preferences, setPreferences] = useState(readPreferences);
-  const lastSaved = useRef(preferences);
+  const currentPreferences = useRef(preferences);
   const kinds = useMemo(() => [UNMARKED_STATUS, ...preferences.kinds], [preferences.kinds]);
   const hidden = useMemo(() => new Set(preferences.hidden), [preferences.hidden]);
 
-  useEffect(() => {
-    if (lastSaved.current === preferences) return;
-    lastSaved.current = preferences;
+  const updatePreferences = useCallback((update: (previous: Preferences) => Preferences) => {
+    const previous = currentPreferences.current;
+    const next = update(previous);
+    if (next === previous) return;
+    currentPreferences.current = next;
+    setPreferences(next);
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
       flashTip(t('面板状态保存失败'));
     }
-  }, [flashTip, preferences, t]);
+  }, [flashTip, t]);
 
   const assign = useCallback((workspaceId: string, id: string) => {
-    setPreferences(previous => {
+    updatePreferences(previous => {
       if (assignedOverviewStatus(previous.assignments, workspaceId) === id) return previous;
       const assignments = { ...previous.assignments, [workspaceId]: id };
       if (id === UNMARKED_STATUS.id) delete assignments[workspaceId];
       return { ...previous, assignments };
     });
-  }, []);
+  }, [updatePreferences]);
 
   const setShown = (id: string, shown: boolean): void => {
-    setPreferences(previous => ({
+    updatePreferences(previous => ({
       ...previous,
       hidden: shown ? previous.hidden.filter(hiddenId => hiddenId !== id) : [...previous.hidden, id]
     }));
   };
 
   const showAll = (shown: boolean): void => {
-    setPreferences(previous => ({ ...previous, hidden: shown ? [] : kinds.map(kind => kind.id) }));
+    updatePreferences(previous => ({ ...previous, hidden: shown ? [] : kinds.map(kind => kind.id) }));
   };
 
   const save = (status: SchedulerOverviewStatus): void => {
-    setPreferences(previous => ({
+    updatePreferences(previous => ({
       ...previous,
       kinds: previous.kinds.some(kind => kind.id === status.id)
         ? previous.kinds.map(kind => kind.id === status.id ? status : kind)
@@ -106,7 +109,7 @@ export function useSchedulerOverviewStatuses() {
   };
 
   const remove = (id: string): void => {
-    setPreferences(previous => ({
+    updatePreferences(previous => ({
       kinds: previous.kinds.filter(kind => kind.id !== id),
       assignments: Object.fromEntries(Object.entries(previous.assignments).filter(([, assigned]) => assigned !== id)),
       hidden: previous.hidden.filter(hiddenId => hiddenId !== id)

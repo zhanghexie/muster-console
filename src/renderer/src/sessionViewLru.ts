@@ -14,6 +14,8 @@
  * 主进程 pty buffer 重建 scrollback，视口回底。
  */
 
+import { useEffect } from 'react';
+
 /** 保活容量：覆盖日常并发使用；池满再访问新会话才逐出最旧的一个 */
 export const SESSION_VIEW_LRU_CAP = 16;
 
@@ -84,4 +86,11 @@ export function getSessionViewsDebug(): readonly string[] {
 export function resetSessionViewsForTest(): void {
   order.length = 0;
   changed();
+}
+
+/** Keep the LRU synchronized with committed center selection, split panes and live sessions. */
+export function useSessionViewRetention(activeId: string | null, shownIds: ReadonlySet<string>, sessions: readonly { id: string }[]): void {
+  useEffect(() => { if (activeId) touchSessionView(activeId); }, [activeId]);
+  useEffect(() => { for (const id of shownIds) touchSessionView(id); }, [shownIds]);
+  useEffect(() => { retainSessionViews(new Set(sessions.map(session => session.id))); }, [sessions]);
 }

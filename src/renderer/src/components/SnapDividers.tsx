@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type PointerEvent, type RefObject } from 'react';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useCallback, useLayoutEffect, useRef, type PointerEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getCenterSplitRatios, type CenterSplitDivider, type CenterSplitPaneState, type SnapPaneRef } from '../../../shared/centerSplit';
 
@@ -43,29 +44,18 @@ export function SnapDividers({ container, dividers, state, layoutKey, enabled, t
   useLayoutEffect(() => {
     if (drag.current && (!enabled || drag.current.layoutKey !== layoutKey)) release();
   }, [layoutKey, enabled, release]);
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !drag.current) return;
-      event.preventDefault();
-      event.stopPropagation();
-      cancel();
-    };
-    const outsideRelease = (event: globalThis.PointerEvent) => {
-      const current = drag.current;
-      if (current && event.pointerId === current.pointerId && event.buttons === 0 && !current.element.contains(event.target as Node)) cancel();
-    };
-    window.addEventListener('keydown', escape, true);
-    window.addEventListener('blur', cancel);
-    window.addEventListener('pointerup', outsideRelease);
-    window.addEventListener('pointermove', outsideRelease);
-    return () => {
-      window.removeEventListener('keydown', escape, true);
-      window.removeEventListener('blur', cancel);
-      window.removeEventListener('pointerup', outsideRelease);
-      window.removeEventListener('pointermove', outsideRelease);
-      release();
-    };
-  }, [cancel, release]);
+  useDomEvent(window, 'keydown', (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || !drag.current) return;
+    event.preventDefault(); event.stopPropagation(); cancel();
+  }, true);
+  const outsideRelease = (event: globalThis.PointerEvent) => {
+    const current = drag.current;
+    if (current && event.pointerId === current.pointerId && event.buttons === 0 && !current.element.contains(event.target as Node)) cancel();
+  };
+  useDomEvent(window, 'blur', cancel);
+  useDomEvent(window, 'pointerup', outsideRelease);
+  useDomEvent(window, 'pointermove', outsideRelease);
+  useLayoutEffect(() => () => { release(); }, [release]);
 
   const start = (event: PointerEvent<HTMLDivElement>, divider: CenterSplitDivider) => {
     if (event.button !== 0 || drag.current || !container.current) return;

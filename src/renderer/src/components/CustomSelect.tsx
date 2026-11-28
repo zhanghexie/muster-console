@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { IconChevronDown, IconInfo } from './icons';
@@ -108,17 +108,17 @@ function NativeSelect({ id, value, onChange, onOpen, options, disabled, menuEnab
   const enabled = !disabled && menuEnabled;
   const key = `${enabled}-${generation}`;
 
+  const openRef = useRef(false);
   useLayoutEffect(() => {
     const select = selectRef.current!;
     select.prepend(button);
-    setOpen(false);
+    openRef.current = false; setOpen(false);
     if (restoreFocus.current && enabled) select.focus({ preventScroll: true });
     restoreFocus.current = false;
     return () => { button.remove(); };
   }, [button, key, enabled]);
 
-  const syncOpen = (): void => setOpen(selectRef.current?.matches(':open') ?? false);
-  useEffect(() => { if (open && enabled) onOpen?.(); }, [open, enabled, onOpen]);
+  const syncOpen = (): void => { const next = selectRef.current?.matches(':open') ?? false; if (next && !openRef.current && enabled) onOpen?.(); openRef.current = next; setOpen(next); };
   useDismissOnPagePeek(open, selectRef, () => setGeneration(current => current + 1));
   useOverlayDismiss(open, () => {
     // HTMLSelectElement exposes showPicker but no hidePicker. A React-owned

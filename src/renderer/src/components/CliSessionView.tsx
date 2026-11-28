@@ -1,5 +1,5 @@
 import { ErrorTip } from './ErrorTip';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SessionMeta } from '../../../shared/types';
 import { useUiStore, useWorkspaceStore } from '../store';
@@ -105,7 +105,10 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
   const [triggerStart, setTriggerStart] = useState(0);
   const [activeIdx, setActiveIdx] = useState(0);
   const menus = useComposerMenus(undefined);
-  const qip = useQuickInputPhrases({ value: draft.value, applyValue: draft.applyValue, setMenu, editableRef });
+  const composerActive = open && visible;
+  const qip = useQuickInputPhrases({ value: draft.value, applyValue: draft.applyValue, setMenu, editableRef, active: composerActive });
+  if (!composerActive && menu) setMenu(null);
+  if (!composerActive && menus.showPlusMenu) menus.setShowPlusMenu(false);
   const scope = session.runtime && session.launchKind !== 'shell'
     ? workerRoutingScopeForSession(workspaces.find(workspace => workspace.id === session.workspaceId), session) : undefined;
   const modelMention = useComposerModelMention({ scope: isWebGateway() ? undefined : scope, bucket: draftKey, editableRef, active: visible && open });
@@ -130,12 +133,6 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
     onValueChangeRef: draft.onValueChangeRef, cmdMode: qip.cmdMode, refreshMenuFromCaret: slash.refreshMenuFromCaret,
     editableRef, addImageFiles: imgs.addImageFiles, setImages: imgs.setImages, insertAtCaret: slash.insertAtCaret,
     setShowPlusMenu: menus.setShowPlusMenu, formatPathReferences: paths => paths.map(composerFileReference).join(' ') + ' ' });
-  useEffect(() => {
-    if (open && visible) return;
-    setMenu(null);
-    menus.setShowPlusMenu(false);
-    if (qip.cmdMode) qip.exitCmdMode();
-  }, [open, visible, qip.cmdMode, menus.setShowPlusMenu]);
   const focusComposer = (): void => {
     requestAnimationFrame(() => {
       if (!openRef.current || !viewRef.current?.isConnected) return;

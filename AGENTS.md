@@ -29,6 +29,10 @@
 
 业务 UI 必须复用 `CustomSelect`；公共组件采用 Modern Web Guidance 的可定制原生 picker，禁止未定制系统下拉或业务内另造弹层。运行时、回退和验收要求见 [design.md](design.md) 与 [menus-and-tooltips.md](docs/features/menus-and-tooltips.md)。
 
+## 渲染层 Effect 边界
+
+业务组件和业务 Hook 禁止直接使用或转发 React `useEffect`。外部资源的绑定、退订和释放由有明确职责的公共模块负责。允许直接调用的基础设施文件及定向验证命令见 [测试体系](docs/features/testing.md#渲染层-effect-边界)。
+
 <!-- motion:begin -->
 ## 动画规约（所有 Agent 通用）
 

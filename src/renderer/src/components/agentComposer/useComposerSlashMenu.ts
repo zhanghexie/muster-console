@@ -1,5 +1,7 @@
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
+import { useIpcEvent } from '../../hooks/useIpcEvent';
 import { randomUuid } from '../../../../shared/randomUuid';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import type {
@@ -79,18 +81,13 @@ export function useComposerSlashMenu({
   insertAtCaret: (chunk: string) => void;
 } {
   const { t } = useTranslation();
-  const [skills, setSkills] = useState<AgentSkillInfo[]>([]);
   const [capabilityRevision, setCapabilityRevision] = useState(0);
   const target = skillTarget ?? (surfaceKind === 'dispatch' ? 'pi-dispatcher' : 'pi-gui');
-  const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
-  const [filesScope, setFilesScope] = useState('');
   const { workspaces } = useWorkspaceStore();
   const workspace = workspaces.find(w => w.id === workspaceId);
   const revision = workspace?.rootsRevision ?? 0;
   const scope = JSON.stringify([workspaceId, revision, query]);
-  const [workflows, setWorkflows] = useState<Array<{ name: string; description?: string }>>([]);
   const menuRef = useRef<HTMLDivElement>(null);
-  const loadGen = useRef(0);
   const lastTriggerPosition = useRef<{ text: string; cursor: number } | null>(null);
   const harnessAvailable = !!onOpenHarness;
   useOverlayDismiss(menu !== null, () => setMenu(null));
@@ -117,105 +114,63 @@ export function useComposerSlashMenu({
     []
   );
 
-  // 仅在菜单类型/过滤词变化时回到首项；上下键移动时不要被 onSelect 重置
-  useEffect(() => {
-    setActiveIdx(0);
-  }, [menu, query]);
+  const [previousMenuQuery, setPreviousMenuQuery] = useState({ menu, query });
+  const menuQueryChanged = previousMenuQuery.menu !== menu || previousMenuQuery.query !== query;
+  if (menuQueryChanged) {
+    setPreviousMenuQuery({ menu, query });
+    if (activeIdx !== 0) setActiveIdx(0);
+  }
 
-  useEffect(() => {
-    const on = window.api?.on;
-    if (typeof on !== 'function') return;
-    return on('capabilityManagement:changed', (payload: { kind?: string }) => {
-      if (payload?.kind === 'skills') setCapabilityRevision(revision => revision + 1);
-    });
-  }, []);
+  useIpcEvent('capabilityManagement:changed', payload => {
+    if (payload?.kind === 'skills') setCapabilityRevision(revision => revision + 1);
+  });
 
-  useEffect(() => {
-    if (!workspaceId || menu !== 'slash') return;
+  const skillsKey = JSON.stringify([workspaceId, revision, target, capabilityRevision, sessionId, rootId]);
+  const skillsQuery = useAsyncQuery(workspaceId && menu === 'slash' ? [skillsKey, t] : null, async () => {
     const listSkills = window.api?.agent?.listSkills;
-    if (typeof listSkills !== 'function') {
-      notifyComposerError(t('技能列表 API 未就绪，请完全重启应用（勿只靠热更新）'));
-      setSkills([]);
-      return;
-    }
-    const gen = ++loadGen.current;
-    setSkills([]);
-    void (rootId ? listSkills(workspaceId, target, undefined, rootId) : sessionId ? listSkills(workspaceId, target, sessionId) : listSkills(workspaceId, target))
-      .then((r) => {
-        if (gen !== loadGen.current) return;
-        if (r.error) {
-          setSkills([]);
-          notifyComposerError(t('加载技能失败：{{message}}', { message: r.error }));
-          return;
-        }
-        setSkills(r.skills ?? []);
-      })
-      .catch((err) => {
-        if (gen !== loadGen.current) return;
-        setSkills([]);
-        notifyComposerError(t('加载技能失败：{{message}}', { message: (err as Error).message || String(err) }));
-      });
-    return () => { if (gen === loadGen.current) loadGen.current++; };
-  }, [workspaceId, revision, menu, t, target, capabilityRevision, sessionId, rootId]);
+    if (typeof listSkills !== 'function') throw new Error(t('技能列表 API 未就绪，请完全重启应用（勿只靠热更新）'));
+    const r = await (rootId ? listSkills(workspaceId!, target, undefined, rootId) : sessionId ? listSkills(workspaceId!, target, sessionId) : listSkills(workspaceId!, target));
+    if (r.error) throw new Error(r.error);
+    return { key: skillsKey, items: r.skills ?? [] };
+  }, err => notifyComposerError(t('加载技能失败：{{message}}', { message: err instanceof Error ? err.message : String(err) })));
+  const skills: AgentSkillInfo[] = !skillsQuery.loading && skillsQuery.data?.key === skillsKey && !skillsQuery.error ? skillsQuery.data.items : [];
 
-  useEffect(() => {
-    if (!workspaceId || menu !== 'at') return;
+  const fileQuery = useAsyncQuery(workspaceId && menu === 'at' ? [scope, t] : null, signal => new Promise<{ scope: string; files: WorkspaceFileEntry[] }>((resolve, reject) => {
     const listFiles = window.api?.workspaces?.listFiles;
-    if (typeof listFiles !== 'function') {
-      notifyComposerError(t('文件列表 API 未就绪，请完全重启应用'));
-      setFiles([]);
-      return;
-    }
-    const gen = ++loadGen.current;
+    if (typeof listFiles !== 'function') { reject(new Error(t('文件列表 API 未就绪，请完全重启应用'))); return; }
     const requestId = randomUuid();
     const timer = window.setTimeout(() => {
-      void listFiles(workspaceId, query, requestId)
-        .then((r) => {
-          if (gen !== loadGen.current) return;
-          if (r.cancelled || r.rootsRevision !== undefined && r.rootsRevision !== revision) return;
-          setFiles(r.files ?? []);
-          setFilesScope(scope);
-          const failures = r.roots?.filter(root => root.error || root.timedOut).map(status => {
-            const root = workspace && sourceRootsFor(workspace).find(root => root.id === status.rootId);
-            return root ? `${workspaceRootLabel(root)} (${root.path})` : status.rootId;
-          }).join(', ');
-          if (r.error) notifyComposerError(r.error);
+      void listFiles(workspaceId!, query, requestId).then(result => {
+        if (result.cancelled || result.rootsRevision !== undefined && result.rootsRevision !== revision) { resolve({ scope, files: [] }); return; }
+        const failures = result.roots?.filter(root => root.error || root.timedOut).map(status => {
+          const root = workspace && sourceRootsFor(workspace).find(root => root.id === status.rootId);
+          return root ? `${workspaceRootLabel(root)} (${root.path})` : status.rootId;
+        }).join(', ');
+        if (!signal.aborted) {
+          if (result.error) notifyComposerError(result.error);
           else if (failures) notifyComposerError(t('部分文件夹搜索失败：{{folders}}', { folders: failures }));
-          else if (r.truncated) notifyComposerError(t('搜索结果已截断，请缩小范围'));
-        })
-        .catch((err) => {
-          if (gen !== loadGen.current) return;
-          setFiles([]);
-          setFilesScope(scope);
-          notifyComposerError(t('搜索文件失败：{{message}}', { message: (err as Error).message || String(err) }));
-        });
+          else if (result.truncated) notifyComposerError(t('搜索结果已截断，请缩小范围'));
+        }
+        resolve({ scope, files: result.files ?? [] });
+      }).catch(reject);
     }, 80);
-    return () => {
+    signal.addEventListener('abort', () => {
       window.clearTimeout(timer);
-      if (gen === loadGen.current) loadGen.current++;
-      void window.api.fs.cancelQuery(workspaceId, requestId).catch(err => console.warn('[composer] cancel file query failed', err));
-    };
-  }, [workspaceId, menu, query, revision, scope, t]);
+      void window.api.fs.cancelQuery(workspaceId!, requestId).catch(err => console.warn('[composer] cancel file query failed', err));
+      reject(new DOMException('Query cancelled', 'AbortError'));
+    }, { once: true });
+  }), err => notifyComposerError(t('搜索文件失败：{{message}}', { message: err instanceof Error ? err.message : String(err) })));
+  const files = !fileQuery.loading && !fileQuery.error && fileQuery.data?.scope === scope ? fileQuery.data.files : [];
+  const filesScope = fileQuery.data?.scope;
 
-  useEffect(() => {
-    if (!workspaceId || menu !== 'slash' || surfaceKind !== 'dispatch') return;
+  const workflowQuery = useAsyncQuery(workspaceId && menu === 'slash' && surfaceKind === 'dispatch' ? [workspaceId] : null, async () => {
     const overview = window.api?.workflow?.overview;
-    if (typeof overview !== 'function') return;
-    let alive = true;
-    void overview(workspaceId)
-      .then((r) => {
-        if (!alive) return;
-        setWorkflows(
-          (r?.workflows ?? [])
-            .filter((w) => !w.errors?.length)
-            .map((w) => ({ name: w.name, ...(w.description ? { description: w.description } : {}) }))
-        );
-      })
-      .catch(() => alive && setWorkflows([]));
-    return () => {
-      alive = false;
-    };
-  }, [workspaceId, menu, surfaceKind]);
+    if (typeof overview !== 'function') return { workspaceId, items: [] };
+    const result = await overview(workspaceId!);
+    return { workspaceId, items: (result?.workflows ?? []).filter(w => !w.errors?.length)
+      .map(w => ({ name: w.name, ...(w.description ? { description: w.description } : {}) })) };
+  });
+  const workflows = !workflowQuery.loading && !workflowQuery.error && workflowQuery.data?.workspaceId === workspaceId ? workflowQuery.data.items : [];
 
   const slashItems: SlashItem[] = useMemo(
     () => [
@@ -247,18 +202,7 @@ export function useComposerSlashMenu({
   const items = menu === 'slash' ? slashItems : menu === 'at' ? atItems : [];
   const itemCount = items.length;
 
-  useEffect(() => {
-    setActiveIdx((i) => (itemCount === 0 ? 0 : Math.min(i, itemCount - 1)));
-  }, [itemCount]);
-
-  // 键盘选中滚出可视区后会像「按不动」——跟随滚动
-  useEffect(() => {
-    if (!menu || itemCount === 0) return;
-    const root = menuRef.current;
-    if (!root) return;
-    const el = root.querySelector<HTMLElement>('[data-active="true"]');
-    el?.scrollIntoView({ block: 'nearest' });
-  }, [activeIdx, menu, itemCount]);
+  if (!menuQueryChanged && activeIdx > Math.max(0, itemCount - 1)) setActiveIdx(Math.max(0, itemCount - 1));
 
   const openHarness = (from: 'trigger' | 'draft'): boolean => {
     const ed = editableRef.current;

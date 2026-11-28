@@ -401,6 +401,17 @@ describe('网页式面板全屏', () => {
 });
 
 describe('hover pane toolbar', () => {
+  it('另一面板全屏隐藏后恢复时不保留旧悬停', async () => {
+    await mount(); await splitWith();
+    const toolbar = screen.getByRole('toolbar', { name: '会话甲' });
+    const host = toolbar.closest('.center-pane-toolbar-host')!;
+    fireEvent.pointerEnter(host);
+    await waitFor(() => expect(toolbar.dataset.mpStage).toBe('in'));
+    await menuAction(1, '全屏显示');
+    await menuAction(1, '退出全屏');
+    await waitFor(() => expect(toolbar.dataset.mpStage).toBe('out'));
+  });
+
   it.each(['button', 'menu'] as const)('从%s进入全屏后清除旧悬停状态，无需先进入再离开顶栏', async entry => {
     await mount(); await splitWith();
     const toolbar = screen.getByRole('toolbar', { name: '会话乙' });

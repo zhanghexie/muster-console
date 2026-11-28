@@ -1,3 +1,9 @@
+import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
+import { useResizeObserver } from '../hooks/useResizeObserver';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useScopedState } from '../hooks/useScopedState';
+import { useAsyncQuery } from '../hooks/useAsyncQuery';
+import { useNextAnimationFrame } from '../hooks/useNextAnimationFrame';
 import { useLiveThinkingOnly } from '../thinkingDisplayPreference';
 import React, { useSyncExternalStore } from 'react';
 import { readMailPresentations } from '../../../shared/mailReadPresentation';
@@ -110,9 +116,7 @@ function PlanCardView({
   const [revising, setRevising] = React.useState(false);
   const [draft, setDraft] = React.useState('');
   // 卡片从待确认转入执行中/被取代时收起全文（执行态默认只看步骤进度）
-  React.useEffect(() => {
-    if (plan.status !== 'pending' || !isActive) setExpanded(false);
-  }, [plan.status, isActive]);
+  if (!pending && expanded) setExpanded(false);
   const doneCount = plan.steps.filter((s) => s.completed).length;
   const showSteps =
     plan.steps.length > 0 && (plan.status !== 'pending' || !plan.markdown || !expanded);
@@ -448,16 +452,11 @@ function clipLines(text: string, maxLines: number): string {
 
 function CapturePreview({ path }: { path: string }): React.JSX.Element | null {
   const { t } = useTranslation();
-  const [src, setSrc] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    let cancelled = false;
-    void window.api.captures.readPreview(path).then((r) => {
-      if (!cancelled && r.ok) setSrc(r.dataUrl);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [path]);
+  const preview = useAsyncQuery([path], async () => {
+    const result = await window.api.captures.readPreview(path);
+    return { path, url: result.ok ? result.dataUrl : null };
+  });
+  const src = preview.data?.path === path ? preview.data.url : null;
   if (!src) return null;
   return (
     <div className="tool-capture-preview">
@@ -497,13 +496,9 @@ function ToolCallStack({
   }
   latestTool = currentTool ?? latestTool;
   const [budget, setBudget] = React.useState(TOOL_MOUNT_FIRST);
-  React.useEffect(() => {
-    if (budget >= items.length) return;
-    const raf = requestAnimationFrame(() =>
-      setBudget((b) => Math.min(b + TOOL_MOUNT_STEP, items.length))
-    );
-    return () => cancelAnimationFrame(raf);
-  }, [budget, items.length]);
+  useNextAnimationFrame(budget < items.length ? [budget, items.length] : null, () => {
+    setBudget(current => Math.min(current + TOOL_MOUNT_STEP, items.length));
+  });
   const latestPresentation = React.useMemo(
     () => latestTool ? presentToolCall(latestTool) : null,
     [latestTool?.input, latestTool?.arguments, latestTool?.name, latestTool?.result, latestTool?.status, latestTool?.patch]
@@ -580,7 +575,10 @@ function LiveThinkingText({ text }: { text: string }): React.JSX.Element {
   const contentRef = React.useRef<HTMLSpanElement>(null);
   const positionedRef = React.useRef(false);
   const previousRef = React.useRef({ text: '', offset: 0 });
-  const exitTimerRef = React.useRef<number | null>(null);
+  const exitTimer = useScheduledTimeout();
+  const targets = React.useMemo(() => [viewportRef, contentRef], []);
+  const widthRef = React.useRef(0);
+  React.useLayoutEffect(() => { widthRef.current = viewportRef.current?.clientWidth ?? 0; }, []);
   const [exiting, setExiting] = React.useState<{ text: string; offset: number } | null>(null);
   const exitPresence = usePresence(exiting !== null, MOTION.exitMs);
   const reducedMotion = useSyncExternalStore(subscribeInteractionPreferences, prefersReducedMotionPreference);
@@ -597,36 +595,30 @@ function LiveThinkingText({ text }: { text: string }): React.JSX.Element {
     const previous = previousRef.current;
     if (positionedRef.current && animate && offset > previous.offset && previous.text &&
       nextText.startsWith(previous.text) && !prefersReducedMotion() && !document.hidden &&
-      getComputedStyle(viewport).visibility !== 'hidden' && exitTimerRef.current == null) {
+      getComputedStyle(viewport).visibility !== 'hidden' && !exitTimer.isScheduled()) {
       setExiting({ text: previous.text, offset: previous.offset });
-      exitTimerRef.current = window.setTimeout(() => { exitTimerRef.current = null; setExiting(null); }, MOTION.exitMs);
+      exitTimer.schedule(() => setExiting(null), MOTION.exitMs);
     }
     content.style.transform = transform;
     positionedRef.current = true;
     previousRef.current = { text: nextText, offset };
-  }, []);
+  }, [exitTimer]);
 
   React.useLayoutEffect(() => { updatePosition(true, preview); }, [preview, updatePosition]);
-  React.useEffect(() => {
-    if (typeof ResizeObserver === 'undefined') return;
-    let width = viewportRef.current?.clientWidth ?? 0;
-    const observer = new ResizeObserver(() => {
-      const nextWidth = viewportRef.current?.clientWidth ?? 0;
-      if (nextWidth !== width && exitTimerRef.current != null) {
-        window.clearTimeout(exitTimerRef.current); exitTimerRef.current = null; setExiting(null);
-      }
-      width = nextWidth;
-      updatePosition(false, previousRef.current.text);
-    });
-    if (viewportRef.current) observer.observe(viewportRef.current);
-    if (contentRef.current) observer.observe(contentRef.current);
-    return () => observer.disconnect();
-  }, [updatePosition]);
-  React.useEffect(() => {
-    if (!reducedMotion || exitTimerRef.current == null) return;
-    window.clearTimeout(exitTimerRef.current); exitTimerRef.current = null; setExiting(null);
-  }, [reducedMotion]);
-  React.useEffect(() => () => { if (exitTimerRef.current != null) window.clearTimeout(exitTimerRef.current); }, []);
+  useResizeObserver(targets, () => {
+    const width = viewportRef.current?.clientWidth ?? 0;
+    if (width !== widthRef.current && exitTimer.isScheduled()) {
+      exitTimer.cancel();
+      setExiting(null);
+    }
+    widthRef.current = width;
+    updatePosition(false, previousRef.current.text);
+  });
+  React.useLayoutEffect(() => {
+    if (!reducedMotion || !exitTimer.isScheduled()) return;
+    exitTimer.cancel();
+    setExiting(null);
+  }, [reducedMotion, exitTimer]);
 
   return <span className="thinking-live-text" ref={viewportRef}>
     <span className="thinking-live-content" ref={contentRef} dir="auto" style={exiting ? { opacity: 0 } : undefined}>{preview || t('思考中…')}</span>
@@ -651,21 +643,10 @@ function ThinkingCard({
 }): React.JSX.Element {
   const { t } = useTranslation();
   const live = streaming && !contentStarted;
-  const [open, setOpen] = React.useState(live);
-  const userToggledRef = React.useRef(false);
-  const startedAtRef = React.useRef(Date.now());
-  const [durationLabel, setDurationLabel] = React.useState(t('持续了几秒'));
-
-  React.useEffect(() => {
-    if (userToggledRef.current) return;
-    setOpen(live);
-  }, [live]);
-
-  React.useEffect(() => {
-    if (!live) {
-      setDurationLabel(formatThinkingDuration(Date.now() - startedAtRef.current));
-    }
-  }, [live]);
+  const [chosenOpen, setChosenOpen] = React.useState<boolean | null>(null);
+  const open = chosenOpen ?? live;
+  const [startedAt] = React.useState(Date.now);
+  const [durationLabel] = useScopedState([live], () => live ? '' : formatThinkingDuration(Date.now() - startedAt));
 
   if (live) {
     return (
@@ -680,10 +661,7 @@ function ThinkingCard({
     <AnimatedDetails
       className={`thinking-card${open ? ' is-open' : ''}`}
       open={open}
-      onToggle={(next) => {
-        userToggledRef.current = true;
-        setOpen(next);
-      }}
+      onToggle={setChosenOpen}
       summary={
         <>
           <ThinkingActivityIcon active={false} />
@@ -731,18 +709,9 @@ export function ChatHoverbar({
   harnessMetrics?: { inputTokens: number; outputTokens: number; reasoningTokens?: number; durationMs?: number };
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const [copyStatus, setCopyStatus] = React.useState<'idle' | 'copied' | 'failed'>('idle');
-  const copyLife = React.useRef({ mounted: true, request: 0, timer: null as number | null });
-  React.useEffect(() => {
-    const life = copyLife.current;
-    life.mounted = true;
-    return () => {
-      life.mounted = false;
-      life.request++;
-      if (life.timer != null) window.clearTimeout(life.timer);
-      life.timer = null;
-    };
-  }, []);
+  const [copyStatus, setCopyStatus] = useScopedState<'idle' | 'copied' | 'failed'>([message.id], 'idle');
+  const owner = useRequestOwner(message.id);
+  const copyTimer = useScheduledTimeout([message.id]);
   const copy = async (): Promise<void> => {
     const text =
       message.role === 'user'
@@ -753,23 +722,17 @@ export function ChatHoverbar({
             .join('\n\n')
             .trim() || message.content;
     if (!text) return;
-    const life = copyLife.current;
-    const request = ++life.request;
-    if (life.timer != null) window.clearTimeout(life.timer);
-    life.timer = null;
+    const request = owner.begin();
+    copyTimer.cancel();
     setCopyStatus('idle');
     try {
       await navigator.clipboard.writeText(text);
-      if (!life.mounted || life.request !== request) return;
+      if (!owner.isCurrent(request)) return;
       setCopyStatus('copied');
       // Business feedback lifetime, independent of the animation token duration.
-      life.timer = window.setTimeout(() => {
-        if (!life.mounted || life.request !== request) return;
-        life.timer = null;
-        setCopyStatus('idle');
-      }, 1500);
+      copyTimer.schedule(() => { if (owner.isCurrent(request)) setCopyStatus('idle'); }, 1500);
     } catch {
-      if (life.mounted && life.request === request) setCopyStatus('failed');
+      if (owner.isCurrent(request)) setCopyStatus('failed');
     }
   };
   const copied = copyStatus === 'copied';

@@ -157,6 +157,7 @@ export const frag: Record<string, string> = {
   '所选源文件夹已失效，请重新选择': 'The selected source folder is no longer available. Select another folder',
   '仅隔离所选源文件夹的仓库组；其他源文件夹保持共享。': 'Only the repository group in the selected source folder is isolated; other source folders remain shared.',
   '目录预检失败：{{message}}': 'Folder precheck failed: {{message}}',
+  '目录预检结果无效': 'Invalid folder precheck result',
   '正在检查所选目录…': 'Checking the selected folder…',
   '任务已排队（第 {{position}} 位），空闲后将在所选目录启动。': 'Task queued (position {{position}}). It will start in the selected folder when a slot is available.',
   'GitLab 项目 ID': 'GitLab project ID',

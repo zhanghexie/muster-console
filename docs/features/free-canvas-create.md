@@ -15,7 +15,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `panels/FreeCanvas.tsx` + `panels/freeCanvas/` | 拉线菜单、节点落位；交接快照准备时显示可取消占位，完成后打开新建任务窗口；排队任务的落点由 `useQueuedHandoverPlacement.ts` 等会话出现后恢复 |
+| `panels/FreeCanvas.tsx` + `panels/freeCanvas/` | 拉线菜单、节点落位；交接快照准备时显示可取消占位，完成后打开新建任务窗口；排队任务的落点由 `useQueuedCanvasHandovers` 持有持久化队列并在会话出现后恢复 |
 | `panels/freeViewGeom.ts` | `FreeEdge.label?` / `kind?`；`FreeSticky`；`stickies` 集合；`parseFreeViewLayout` / `syncLayoutNodes` 兼容与修剪 |
 | `panels/BoardPanel.tsx` | 右侧「新建」；`NewTaskDialog`；`placeSession` 落点；`forkSupport` 喂画布 |
 | `components/NewTaskDialog.tsx` | 便签任务预填；交接时预填名称，在「本次任务」输入框提示交接信息会自动补充，不展示背景正文 |
@@ -28,7 +28,7 @@
 | `test/e2e/canvas-fork.spec.ts` | 隔离 Electron 和模拟 DeepSeek ACP：缺少模型目录缓存时 fork 并验证首轮上下文 |
 | `test/unit/*handover*.spec.tsx` / `test/unit/node-main/handover-*.spec.ts` / `test/e2e/canvas-handover.spec.ts` | 固定交接信息、历史文档、任务绑定、目录授权、排队与删除 |
 
-画布 fork 和交接 IPC 对可识别的宿主错误按界面语言展示；原始错误、交接文档内容及传给代理的协议不随语言变化。
+画布 fork 和交接 IPC 对可识别的宿主错误按界面语言展示；原始错误、交接文档内容及传给代理的协议不随语言变化。 连线菜单的延迟帧由 `useCanvasLinkMenu` 持有并在卸载时取消；`useCanvasHandoverJobs` 持有准备任务和画布占位，取消或卸载后若草稿迟到则调用取消接口清理，不打开新建任务窗口。
 
 ## 3. 拉线到空白
 

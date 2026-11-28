@@ -1,8 +1,12 @@
+import { useSessionReminderList } from '../hooks/useSessionReminderList';
+import { useScopedState } from '../hooks/useScopedState';
+import { useRequestOwner } from '../hooks/useRequestOwner';
+import { useDomEvent } from '../hooks/useDomEvent';
 import { ErrorTip } from './ErrorTip';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import type { SessionReminder, SessionReminderSnapshot, SessionReminderTarget } from '../../../shared/sessionReminders';
+import type { SessionReminder, SessionReminderTarget } from '../../../shared/sessionReminders';
 import { AnimatedDetails } from './AnimatedDetails';
 import { IconCheckSquare, IconChevronDown, IconClose, IconTrash } from './icons';
 import { MOTION, usePresence } from './motion';
@@ -23,19 +27,15 @@ export function SessionReminders({ kind, id, visible, onOpenSource, popupHostRef
   const target = useMemo<SessionReminderTarget>(() => kind === 'scheduler'
     ? { kind: 'scheduler', workspaceId: id } : { kind: 'session', sessionId: id }, [kind, id]);
   const targetKey = `${kind}:${id}`;
-  const [state, setState] = useState<{ key: string; snapshot: SessionReminderSnapshot } | null>(null);
-  const [open, setOpen] = useState(false);
+  const { snapshot, error, setError, refresh } = useSessionReminderList(target, targetKey, id, kind, visible);
+  const [open, setOpen] = useScopedState([visible && !!id], false);
   const [doneOpen, setDoneOpen] = useState(true);
-  const [error, setError] = useState('');
-  const [busyId, setBusyId] = useState<string | null>(null);
-  const sequence = useRef(0);
-  const actionSequence = useRef(0);
-  const current = useRef({ key: targetKey, visible });
-  current.current = { key: targetKey, visible };
+  const [busyId, setBusyId] = useScopedState<string | null>([targetKey, visible], null);
+  const actionOwner = useRequestOwner(JSON.stringify([targetKey, visible]));
   const wrapperRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const [inlinePanelWidth, setInlinePanelWidth] = useState<number | null>(null);
-  const focusId = useRef<string | null>(null);
+  const [focusId] = useScopedState([targetKey, visible], () => ({ current: null as string | null }));
   const presence = usePresence(open && visible, MOTION.microMs);
   const close = useCallback(() => setOpen(false), []);
   useOverlayDismiss(visible && presence.mounted && presence.stage !== 'out' && open, close);
@@ -63,50 +63,12 @@ export function SessionReminders({ kind, id, visible, onOpenSource, popupHostRef
     return () => { observer?.disconnect(); window.removeEventListener('resize', update); };
   }, [open, popupHostRef, visible]);
 
-  const refresh = useCallback(async (): Promise<void> => {
-    if (current.current.key !== targetKey || !current.current.visible) return;
-    const request = ++sequence.current;
-    try {
-      const snapshot = await window.api.sessionReminders.list(target);
-      if (request !== sequence.current || current.current.key !== targetKey || !current.current.visible) return;
-      if (!snapshot || !Array.isArray(snapshot.items)) throw new Error('Invalid reminder response.');
-      setState({ key: targetKey, snapshot });
-      setError('');
-    } catch (reason) {
-      if (request === sequence.current && current.current.key === targetKey && current.current.visible) setError(t('待办提醒读取失败：{{error}}', { error: String(reason) }));
-    }
-  }, [target, targetKey, t]);
 
-  useEffect(() => {
-    actionSequence.current++;
-    focusId.current = null;
-    setBusyId(null);
-    setError('');
-    if (!visible || !id) { setOpen(false); return; }
-    void refresh();
-    const offChanged = window.api.on('sessionReminders:changed', changed => {
-      const matches = changed.kind === target.kind && (changed.kind === 'session'
-        ? target.kind === 'session' && changed.sessionId === target.sessionId
-        : target.kind === 'scheduler' && changed.workspaceId === target.workspaceId);
-      if (matches) void refresh();
-    });
-    const offHistory = kind === 'scheduler' ? window.api.on('agent:history', event => {
-      if (Array.isArray(event) || !event.workspaceId || event.workspaceId === id) void refresh();
-    }) : () => {};
-    return () => { sequence.current++; actionSequence.current++; offChanged(); offHistory(); };
-  }, [id, kind, refresh, target, visible]);
-
-  useEffect(() => {
-    if (!open || !visible) return;
-    const onPointerDown = (event: PointerEvent): void => {
+  useDomEvent((!open || !visible) ? null : document, 'pointerdown', (event: PointerEvent): void => {
       if (event.target instanceof Node && !wrapperRef.current?.contains(event.target) &&
           !panelRef.current?.contains(event.target) && !isInsideOverlay(event.target)) close();
-    };
-    document.addEventListener('pointerdown', onPointerDown, true);
-    return () => document.removeEventListener('pointerdown', onPointerDown, true);
-  }, [close, open, visible]);
+    }, true);
 
-  const snapshot = state?.key === targetKey ? state.snapshot : null;
   const items = snapshot?.items ?? [];
   const pending = items.filter(item => item.completedAt === null);
   const completed = items.filter(item => item.completedAt !== null);
@@ -122,8 +84,8 @@ export function SessionReminders({ kind, id, visible, onOpenSource, popupHostRef
 
   const toggle = async (item: SessionReminder): Promise<void> => {
     if (!snapshot?.scope || busyId) return;
-    const action = ++actionSequence.current;
-    const stillCurrent = (): boolean => actionSequence.current === action && current.current.key === targetKey && current.current.visible;
+    const action = actionOwner.begin();
+    const stillCurrent = (): boolean => actionOwner.isCurrent(action);
     setBusyId(item.id);
     try {
       await window.api.sessionReminders.setCompleted(target, snapshot.scope, item.id, item.completedAt === null);
@@ -139,8 +101,8 @@ export function SessionReminders({ kind, id, visible, onOpenSource, popupHostRef
 
   const remove = async (item: SessionReminder): Promise<void> => {
     if (!snapshot?.scope || busyId) return;
-    const action = ++actionSequence.current;
-    const stillCurrent = (): boolean => actionSequence.current === action && current.current.key === targetKey && current.current.visible;
+    const action = actionOwner.begin();
+    const stillCurrent = (): boolean => actionOwner.isCurrent(action);
     const group = item.completedAt === null ? pending : completed;
     const index = group.findIndex(entry => entry.id === item.id);
     setBusyId(item.id);

@@ -1,7 +1,10 @@
+import { useScopedState } from '../hooks/useScopedState';
+import { useDomEvent } from '../hooks/useDomEvent';
+import { useIpcEvent } from '../hooks/useIpcEvent';
 import { ErrorTip } from '../components/ErrorTip';
 import { useScrollEdges } from '../hooks/useScrollEdges';
 import { WorktreeCleanupErrorDialog, worktreeCleanupFailure, type WorktreeCleanupFailure } from '../components/WorktreeCleanupErrorDialog';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   useSessionStore,
@@ -477,13 +480,8 @@ function LeftPanelInner({
     [visibleSessions]
   );
   const [showArchivedAgents, setShowArchivedAgents] = useState(false);
-  const [retainedWorktreesOnly, setRetainedWorktreesOnly] = useState(false);
-  const [bulkDeleteSelection, setBulkDeleteSelection] = useState<Set<string> | null>(null);
-  useEffect(() => {
-    if (archivedAgentCount > 0) return;
-    setRetainedWorktreesOnly(false);
-    setBulkDeleteSelection(null);
-  }, [archivedAgentCount]);
+  const [retainedWorktreesOnly, setRetainedWorktreesOnly] = useScopedState([archivedAgentCount > 0], false);
+  const [bulkDeleteSelection, setBulkDeleteSelection] = useScopedState<Set<string> | null>([archivedAgentCount > 0], null);
   const [showArchivedShells, setShowArchivedShells] = useState(false);
   const agentsAll = useMemo(
     () =>
@@ -522,18 +520,16 @@ function LeftPanelInner({
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [extensionDraftRevision, setExtensionDraftRevision] = useState(0);
   const [extensionDraft, setExtensionDraft] = useState<import('../../../shared/ipcEvents').IpcEventMap['extensionSurface:newTask']>();
-  useEffect(() => window.api.on('extensionSurface:newTask', draft => {
+  useIpcEvent('extensionSurface:newTask', draft => {
     if (workspace?.id !== draft.source.workspaceId) return;
     setExtensionDraftRevision(value => value + 1);
     setExtensionDraft(draft);
     setNewTaskOpen(true);
-  }), [workspace?.id]);
-  useEffect(() => {
-    if (extensionDraft && workspace?.id !== extensionDraft.source.workspaceId) {
-      setNewTaskOpen(false);
-      setExtensionDraft(undefined);
-    }
-  }, [workspace?.id, extensionDraft]);
+  });
+  if (extensionDraft && workspace?.id !== extensionDraft.source.workspaceId) {
+    setNewTaskOpen(false);
+    setExtensionDraft(undefined);
+  }
   const closeNewTask = (): void => { setNewTaskOpen(false); };
   const [ctxMenu, setCtxMenu] = useState<CtxMenuState | null>(null);
   const [utilityMenu, setUtilityMenu] = useState<ContextMenuPoint & { id: UtilityPanelId } | null>(null);
@@ -541,36 +537,24 @@ function LeftPanelInner({
   const toggleRightPin = useCallback((ref: SplitPaneRef): void => {
     if (rightPin.isPinned(ref)) rightPin.moveToCenter(ref); else rightPin.pin(ref);
   }, [rightPin]);
-  const [hoveredSessionId, setHoveredSessionId] = useState<string | null>(null);
+  const [hoveredSessionId, setHoveredSessionId] = useScopedState<string | null>([activeWorkspaceId], null);
   const detailsAnchorRef = useRef<SessionDetailsTarget | null>(null);
-  const detailsPreview = useHoverPinMenu<SessionDetailsTarget>((a, b) => a.id === b.id, () => true);
+  const detailsPreview = useHoverPinMenu<SessionDetailsTarget>((a, b) => a.id === b.id, () => true, [activeWorkspaceId]);
   const previewSession = visibleSessions.find(s => s.id === detailsPreview.data?.id);
-  useEffect(() => setHoveredSessionId(null), [activeWorkspaceId]);
-  useEffect(() => {
+  // 只在滚动包含锚点的容器时关闭，聊天流滚动不得影响侧栏预览。
+  useDomEvent(window, 'scroll', (event: Event) => {
+    const target = detailsAnchorRef.current;
+    if (event.target instanceof Element) {
+      const anchor = target?.anchor.isConnected ? target.anchor
+        : target && document.querySelector<HTMLElement>(`[data-session-row="${CSS.escape(target.id)}"]`);
+      if (!anchor || !event.target.contains(anchor)) return;
+    }
     detailsPreview.close();
-    const close = detailsPreview.close;
-    const onScroll = (event: Event): void => {
-      // 全局捕获也收到聊天流自动贴底的 scroll；只取消 anchor 容器的预览/待打开计时器。
-      // 卡片自身还有滚动过滤，不能在父组件这里无条件先关掉。
-      const target = detailsAnchorRef.current;
-      if (event.target instanceof Element) {
-        const anchor = target?.anchor.isConnected ? target.anchor
-          : target && document.querySelector<HTMLElement>(`[data-session-row="${CSS.escape(target.id)}"]`);
-        if (!anchor || !event.target.contains(anchor)) return;
-      }
-      close();
-    };
-    // capture Esc 让位（keybindings F-05）：同在 window capture、注册更早的
-    // 监听（快捷键录制取消 / overlay 栈关弹窗）已 preventDefault 时不再关预览，
-    // 否则录制中按 Esc 会连会话详情预览一起误关。
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !event.defaultPrevented) close();
-    };
-    window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('blur', close);
-    window.addEventListener('keydown', onKey, true);
-    return () => { window.removeEventListener('scroll', onScroll, true); window.removeEventListener('blur', close); window.removeEventListener('keydown', onKey, true); };
-  }, [activeWorkspaceId, detailsPreview.close]);
+  }, true);
+  useDomEvent(window, 'blur', detailsPreview.close);
+  useDomEvent(window, 'keydown', (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && !event.defaultPrevented) detailsPreview.close();
+  }, true);
   const [discardWorktreeConfirm, setDiscardWorktreeConfirm] = useState<{
     sessionId: string;
     path: string;
@@ -585,10 +569,9 @@ function LeftPanelInner({
   const { showWorktree, worktreeFlowNode } = useSessionWorktreeFlow(visibleSessions, reportCleanupError);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
-  const editInputRef = useRef<HTMLInputElement>(null);
+  const focusRenameInput = useCallback((input: HTMLInputElement | null) => { if (input) { input.focus(); input.select(); } }, []);
   const shellMenuRef = useRef<HTMLDivElement>(null);
-  const agentSearchRef = useRef<HTMLInputElement>(null);
-  const shellSearchRef = useRef<HTMLInputElement>(null);
+  const focusSearchInput = useCallback((input: HTMLInputElement | null) => { input?.focus(); }, []);
 
   const matchSession = useCallback(
     (s: SessionMeta, q: string): boolean =>
@@ -736,18 +719,11 @@ function LeftPanelInner({
 
   const closeCtxMenu = useCallback((): void => setCtxMenu(null), []);
 
-  useEffect(() => {
-    if (!openCreateMenu) return;
-    const onDown = (ev: MouseEvent): void => {
-      const target = ev.target as Node;
-      if (openCreateMenu === 'shell' && shellMenuRef.current?.contains(target)) return;
-      setOpenCreateMenu(null);
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-    };
-  }, [openCreateMenu]);
+  useDomEvent(openCreateMenu ? window : null, 'mousedown', (ev: MouseEvent) => {
+    const target = ev.target as Node;
+    if (openCreateMenu === 'shell' && shellMenuRef.current?.contains(target)) return;
+    setOpenCreateMenu(null);
+  });
   useOverlayDismiss(openCreateMenu != null, () => setOpenCreateMenu(null));
 
   const toggleUtility = useCallback(
@@ -768,20 +744,6 @@ function LeftPanelInner({
     setNewTaskOpen(true);
   });
   const newTaskChord = useChordLabel('session.newTask');
-
-  useEffect(() => {
-    if (agentSearchOpen) agentSearchRef.current?.focus();
-  }, [agentSearchOpen]);
-
-  useEffect(() => {
-    if (shellSearchOpen) shellSearchRef.current?.focus();
-  }, [shellSearchOpen]);
-
-  useEffect(() => {
-    if (!editingId) return;
-    editInputRef.current?.focus();
-    editInputRef.current?.select();
-  }, [editingId]);
 
   const startRename = (id: string, current: string): void => {
     detailsPreview.close();
@@ -928,7 +890,7 @@ function LeftPanelInner({
           </>}>
         {renaming ? (
           <input
-            ref={editInputRef}
+            ref={focusRenameInput}
             className="session-rename-input"
             value={editName}
             onChange={(e) => setEditName(e.target.value)}
@@ -987,10 +949,9 @@ function LeftPanelInner({
   };
 
   const navigation = useWorkbenchNavigation(activeWorkspaceId ?? '');
-  const [navigationUndo, setNavigationUndo] = useState<Array<typeof navigation.nodes>>([]);
-  useEffect(() => { setNavigationUndo([]); }, [activeWorkspaceId]);
+  const [navigationUndo, setNavigationUndo] = useScopedState<Array<typeof navigation.nodes>>([activeWorkspaceId], () => []);
   const [navigationError, setNavigationError] = useState('');
-  useEffect(() => { const listener = (event: Event): void => setNavigationError(String((event as CustomEvent).detail)); window.addEventListener('workbench:error', listener); return () => window.removeEventListener('workbench:error', listener); }, []);
+  useDomEvent(window, 'workbench:error', (event: Event): void => setNavigationError(String((event as CustomEvent).detail)));
   const persistNavigation = (change: Parameters<typeof saveNavigation>[1]): void => {
     void saveNavigation(activeWorkspaceId ?? '', change).then(() => setNavigationError('')).catch(error => setNavigationError(String(error)));
   };
@@ -1023,7 +984,7 @@ function LeftPanelInner({
       <div className="panel-header sub">
           {agentSearchOpen ? (
             <SearchBar
-              ref={agentSearchRef}
+              ref={focusSearchInput}
               placeholder={t('搜索工作会话…')}
               aria-label={t('搜索工作会话')}
               value={agentSearchQuery}
@@ -1118,7 +1079,7 @@ function LeftPanelInner({
         <div className="panel-header sub">
           {shellSearchOpen ? (
             <SearchBar
-              ref={shellSearchRef}
+              ref={focusSearchInput}
               placeholder={t('搜索终端…')}
               aria-label={t('搜索终端')}
               value={shellSearchQuery}

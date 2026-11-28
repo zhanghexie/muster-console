@@ -152,6 +152,17 @@ it('所有来源扫描失败时不展示无仓库/初始化引导，保留失败
 });
 
 describe('Git hiddenView 持久化', () => {
+  it('展开完整仓库列表后再次收起不会恢复旧快捷菜单', async () => {
+    seed({ ...defaultWorkspaceFileConfig(), git: { selectedRepo: VISIBLE.path, repoListOpen: false } });
+    renderGit();
+    const quick = await screen.findByRole('button', { name: VISIBLE.name });
+    fireEvent.click(quick);
+    fireEvent.click(await screen.findByRole('menuitem', { name: '展开完整仓库列表…' }));
+    fireEvent.click(screen.getByRole('button', { name: '隐藏仓库列表' }));
+    const reopened = await screen.findByRole('button', { name: VISIBLE.name });
+    expect(reopened.getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('隐藏根仓后继续用同一层级展开子仓，目录点击和键盘操作都不切到根仓', async () => {
     const { patches } = seed({ ...defaultWorkspaceFileConfig(), git: { selectedRepo: HIDDEN.path } });
     const status = currentApiMock().mockOf('git.status');
@@ -278,4 +289,37 @@ describe('Git hiddenView 持久化', () => {
       expect(patches.some((p) => p.git?.hiddenView === 'only')).toBe(true);
     });
   });
+});
+
+it('文件定位等待仓库目录完成，再显示隐藏仓并刷新选中状态', async () => {
+  const { patches } = seed(baseCfg('exclude'));
+  const mock = currentApiMock();
+  let finish!: (value: ReturnType<typeof listed>) => void;
+  mock.override('git.listRepoLocations', () => new Promise(resolve => { finish = resolve; }));
+  renderGit({ path: `${HIDDEN.path}/src/a.ts`, nonce: 71 });
+  await waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect(mock.mockOf('git.status')).not.toHaveBeenCalledWith(HIDDEN.path);
+  await act(async () => finish(listed([VISIBLE, HIDDEN])));
+  await waitFor(() => expect(mock.mockOf('git.status')).toHaveBeenCalledWith(HIDDEN.path));
+  expect(patches).toContainEqual({ git: { hiddenView: 'include', repoListOpen: true } });
+});
+
+it('跟随会话切仓一次，手动选仓后只在目标变化时再次跟随', async () => {
+  seed({ ...defaultWorkspaceFileConfig(), git: { selectedRepo: VISIBLE.path, followSessionRepo: true } });
+  const mock = currentApiMock();
+  const another = { path: 'E:/demo/a/second', name: 'second', branch: 'task-two', worktree: true };
+  mock.override('git.listRepoLocations', async () => listed([VISIBLE, HIDDEN, another]));
+  const session = (id: string, path: string) => ({ id, type: 'terminal', name: id, cwd: path, workspaceId: 'ws-a',
+    worktreePath: path, worktreeBranch: 'task-branch' });
+  mock.override('sessions.list', async () => ({ sessions: [session('one', HIDDEN.path)], activeId: 'one' }));
+  const handle = React.createRef<import('../../src/renderer/src/panels/GitPanel').GitPanelHandle>();
+  render(<StoreProvider><PanelHistoryProvider><GitPanel ref={handle} active sideTab="git" /></PanelHistoryProvider></StoreProvider>);
+  await waitFor(() => expect(handle.current?.getSelectedRepo()).toBe(HIDDEN.path));
+  act(() => handle.current?.selectRepo(VISIBLE.path));
+  await waitFor(() => expect(handle.current?.getSelectedRepo()).toBe(VISIBLE.path));
+  fireEvent.focus(window);
+  await act(async () => {});
+  expect(handle.current?.getSelectedRepo()).toBe(VISIBLE.path);
+  act(() => mock.emit('sessions:changed', { sessions: [session('two', another.path)], activeId: 'two' }));
+  await waitFor(() => expect(handle.current?.getSelectedRepo()).toBe(another.path));
 });

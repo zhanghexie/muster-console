@@ -37,7 +37,7 @@ import {
 import { parseCompactCommand } from '../../../shared/compactCommand';
 import { locateAbortedTurn } from '../../../shared/chatTurnRail';
 import { answerFromText, findAskQuestionAnchor } from '../../../shared/orchestratorAskQuestion';
-import { useEffect } from 'react';
+import { reportOrchestratorFeedback, useOrchestratorFeedback } from './orchestratorFeedback';
 import { t } from '../../../shared/i18n';
 import { useUiStore } from '../store';
 import {
@@ -742,14 +742,14 @@ export class OrchestratorChatStore {
     try {
       const res = await window.api.chat.fork(messageId, wsId);
       if (res?.ok) {
-        tipFn(t('已分叉出新会话'));
+        reportOrchestratorFeedback(t('已分叉出新会话'));
         return res;
       }
-      if (res?.error) tipFn(res.error);
+      if (res?.error) reportOrchestratorFeedback(res.error);
       return res ?? { ok: false };
     } catch (e) {
       const msg = (e as Error).message;
-      tipFn(t('分叉失败：{{message}}', { message: msg }));
+      reportOrchestratorFeedback(t('分叉失败：{{message}}', { message: msg }));
       return { ok: false, error: msg };
     }
   }
@@ -1142,7 +1142,6 @@ interface StreamDelta {
 }
 
 const store = new OrchestratorChatStore();
-let tipFn: (text: string) => void = () => undefined;
 
 /** delta 合批：rAF + 50ms 兜底（与 GUI 会话同一节奏控制，见 deltaBatcher） */
 const batcher = createRafBatcher<StreamDelta>({ apply: (q) => store.applyDeltaBatch(q) });
@@ -1185,12 +1184,7 @@ const surfaceCache = new Map<WsId, ChatSurface>();
 export function useOrchestratorSurface(wsId: string | null): ChatSurface | null {
   // 订阅由视图（useSyncExternalStore(surface.subscribe)）完成；这里只负责实例与装载
   const { flashTip } = useUiStore();
-  useEffect(() => {
-    tipFn = flashTip;
-    return () => {
-      if (tipFn === flashTip) tipFn = () => undefined;
-    };
-  }, [flashTip]);
+  useOrchestratorFeedback(flashTip);
   ensureListeners();
   return wsId ? getOrchestratorSurface(wsId) : null;
 }
@@ -1262,7 +1256,7 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
             images?.length ? images : undefined
           );
           if (!res?.accepted) {
-            if (res?.error) tipFn(res.error);
+            if (res?.error) reportOrchestratorFeedback(res.error);
             return false;
           }
           store.setBusy(wsId, true);
@@ -1270,7 +1264,7 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
         } catch (e) {
           // chat-surface F-04：IPC 异常不再静默吞——对齐 GUI 面（agentSessionSurface send）
           // 的失败 flashTip，调度面发送失败同样可见（Composer 仍保稿）
-          tipFn(t('发送失败：{{message}}', { message: (e as Error).message || String(e) }));
+          reportOrchestratorFeedback(t('发送失败：{{message}}', { message: (e as Error).message || String(e) }));
           return false;
         }
       },
@@ -1335,7 +1329,7 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
               available: r.available
             });
           } else if (r.error) {
-            tipFn(r.error);
+            reportOrchestratorFeedback(r.error);
           }
           return r;
         });
@@ -1344,17 +1338,17 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
         const result = await window.api.chat.switchModel(model, wsId, { expected, parameters });
         if (!result.ok || !result.applied) return { ok: false, error: result.error || t('模型切换失败') };
         store.refreshContext(wsId);
-        if (result.applied === 'next-turn') tipFn(t('下一轮生效'));
+        if (result.applied === 'next-turn') reportOrchestratorFeedback(t('下一轮生效'));
         return { ok: true, applied: result.applied, warning: result.warning };
       },
       setModel: (model) => {
         if (!model) return;
         void window.api.chat.switchModel(model, wsId).then((result) => {
           if (!result.ok) return;
-          if (result.thinkingReset) tipFn(result.thinkingUnknown
+          if (result.thinkingReset) reportOrchestratorFeedback(result.thinkingUnknown
             ? t('新模型的思考档位未知，已恢复默认') : t('新模型不支持之前的思考档，已恢复默认'));
           store.refreshContext(wsId);
-        }).catch(e => { tipFn((e as Error).message || t('模型切换失败')); });
+        }).catch(e => { reportOrchestratorFeedback((e as Error).message || t('模型切换失败')); });
       },
       localEcho: (content) => {
         store.localEcho(wsId, content);

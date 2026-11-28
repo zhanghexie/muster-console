@@ -470,4 +470,19 @@ describe('拖拽打断兜底', () => {
     expect(events.resizeEnds).toEqual([true]);
     expect(events.focusToggles).toBe(0);
   });
+
+  it('卸载时取消待处理的拖动帧', () => {
+    const move = vi.fn();
+    const cancelFrame = vi.spyOn(globalThis, 'cancelAnimationFrame');
+    const view = render(<SplitExpandControl hVs visible along={0.5} switchMode="click" growSign={1}
+      onAlong={() => {}} onHotChange={() => {}} onSwitchMode={() => {}} onToggleFocus={() => {}}
+      onBtnPointerActive={() => {}} onResizeStart={() => {}} onResizeMove={move} onResizeEnd={() => {}} />);
+    const button = screen.getByRole('button', { name: '虚拟屏操作' });
+    enterPick(button);
+    fireEvent.pointerMove(button, { clientX: 40, clientY: 300, buttons: 1, pointerId: 1 });
+    view.unmount();
+    act(() => vi.advanceTimersByTime(500));
+    expect(cancelFrame).toHaveBeenCalled();
+    expect(move).not.toHaveBeenCalled();
+  });
 });
