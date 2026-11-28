@@ -108,7 +108,7 @@ Unix 全局 Esc 监听辅助进程由构建插件单独打成 `out/main/desktop/
 - 本机 `build:mac` 与「一键打包」共用 `scripts/build-mac.mjs`。设置 `MUSTER_MAC_SELF_SIGNED_SHA1` 可启用自签名，同时提供 `CSC_LINK`（`.p12` 路径或 Base64 内容）和 `CSC_KEY_PASSWORD`，或指定有此证书和私钥的 `CSC_KEYCHAIN`。临时钥匙串随构建清理。两种架构用整包签名，启动 Hardened Runtime，并核对指定要求里的 bundle ID 和证书指纹。[自动更新发布签名配置](auto-update.md#macos-发布签名)
 - 未设置自签名指纹时，脚本从 `CSC_LINK` 或 macOS 钥匙串发现 Developer ID Application 身份。可以用 `CSC_KEYCHAIN` 指定钥匙串。仅有一个身份时使用其证书指纹，多个时用 `CSC_NAME` 指定证书 SHA-1。同名的新旧证书也能精确选定。没有可用身份时使用整包 ad-hoc 签名，也可用 `CSC_IDENTITY_AUTO_DISCOVERY=false` 跳过本机钥匙串发现。身份缺失、签名或验签失败都会终止构建。每个架构出包前用 `codesign --verify --deep --strict --all-architectures` 校验，并核对 bundle ID 和签名模式。本机脚本仅生成安装和更新资产。
 - 跨版本沿用 TCC 授权需要保留兼容的签名要求。自签名保持同一证书和 bundle ID，Developer ID Application 保持兼容的签名团队和 bundle ID。首次转换签名方式或重打 ad-hoc 版后可能需要重授，请在系统设置为正在运行的应用授权。仅有 Electron 链接器签名的旧包也应重新打包后授权。[电脑操作状态与 macOS 授权](desktop-control.md#电脑操作状态与-macos-授权) · [Apple 签名要求](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements/)
-- 日常 CI 使用 ad-hoc 签名生成 macOS 冒烟包，并用独立的临时自签名身份验证升级。正式发布通过 `main` 的 signed release Actions 检查并使用所选签名模式的凭据。`self-signed` 验证证书指纹和指定要求，`developer-id` 验证公证票据。
+- 日常 CI 使用 ad-hoc 签名生成 macOS 冒烟包，并用独立的临时自签名身份验证升级。正式发布通过 `main` 的 signed release Actions 检查并使用所选签名模式的凭据。`self-signed` 临时将导入的钥匙串加入用户搜索列表，先用该身份签署一个探测二进制，再校验应用的证书指纹和指定要求。构建结束删除临时钥匙串及其搜索列表项。`developer-id` 验证公证票据。
 - 出包后 `npm install` 恢复被裁剪的非 darwin 平台目录。
 - 验收口径：两个解包 app 里 `@esbuild`（嵌套 0.28.1 那份）必须是 x64+arm64 双架构；`node-pty/prebuilds/darwin-*/spawn-helper` 带执行位；ELECTRON_RUN_AS_NODE 下对解包 node_modules `require('node-pty')` 并 spawn `/bin/echo` 两架构都要通（x64 在 Rosetta 下测即可）。
 
