@@ -151,8 +151,13 @@ it('a late save response cannot change the next workspace or refresh the old wor
   expect(refreshNew).toHaveBeenCalledOnce();
 });
 
-it('必填选择项必须先选择才能保存，并可通过键盘选择', async () => {
-  currentApiMock().override('agentApps.query', async () => ({ records: [], total: 0 }));
+it('必填选择项支持键盘选择，后台数据返回时保留高亮', async () => {
+  let finishQuery!: () => void;
+  const queryPending = new Promise<void>(resolve => { finishQuery = resolve; });
+  currentApiMock().override('agentApps.query', async () => {
+    await queryPending;
+    return { records: [], total: 0 };
+  });
   currentApiMock().override('agentApps.call', async () => ({ status: 'ok' }));
   const app = structuredClone(builtInAgentApps().find(a => a.id === 'reminders')!);
   app.collections[0].fields = [{ id: 'missed', label: '错过时', type: 'select', required: true, options: ['catch-up', 'skip'] }];
@@ -166,6 +171,11 @@ it('必填选择项必须先选择才能保存，并可通过键盘选择', asyn
   fireEvent.keyDown(trigger, { key: 'ArrowDown' });
   const menu = await screen.findByRole('listbox', { name: '错过时' });
   fireEvent.keyDown(menu, { key: 'End' });
+  const skip = screen.getByRole('option', { name: 'skip' });
+  expect(menu.getAttribute('aria-activedescendant')).toBe(skip.id);
+  await act(async () => { finishQuery(); });
+  expect(trigger.closest('.ap-scroll')?.getAttribute('aria-busy')).toBe('false');
+  expect(menu.getAttribute('aria-activedescendant')).toBe(skip.id);
   fireEvent.keyDown(menu, { key: 'Enter' });
   fireEvent.submit(screen.getByRole('button', { name: '保存' }).closest('form')!);
   await waitFor(() => expect(currentApiMock().mockOf('agentApps.call')).toHaveBeenCalledWith('one', expect.objectContaining({ params: expect.objectContaining({ values: expect.objectContaining({ missed: 'skip' }) }) })));

@@ -74,7 +74,7 @@
 
 现代 picker 在 top layer，使用浏览器 anchor 定位和翻转，路径菜单宽度取 anchor-size(width) 并换行，视口约束和 overflow:auto 保证长列表可达。它不再使用 body portal/手算几何/z-index。`menuClassName` 仍为公开接口，内部将该类附在 select，样式通过 `::picker(select)` 定义菜单尺寸，不能误把菜单宽度写到触发器。Tab/Shift+Tab 在浏览器关闭 picker 后继续原表单顺序；KeybindingHost 在原生 picker 打开时把 Esc 留给浏览器，避免顺带关闭父弹窗。menuEnabled/disabled 变为不可用时由 React 替换 select 节点关闭浏览器 picker；程序化 overlay.close 同样替换并恢复焦点，不依赖不存在的 hidePicker API。宿主确认弹窗显式取走焦点时也关闭旧 picker，但不抢回确认焦点；选项导航中的临时 body 焦点不能触发该关闭。
 
-React 18 尚未识别富内容 select 的 DOM 嵌套：公共组件只通过 DOM API 创建 button/span 内容宿主，再用 React portal 渲染内容，不拼接 HTML、不复制内容 ID。升级 React 后可移除这一兼容桥。桌面目标是随应用分发的 Chromium；实际特性检测同时检查 appearance 与 picker 选择器。不支持新能力的浏览器使用 `CustomSelectFallback.tsx`，保留原 usePresence、body portal、已选项/键盘项滚入视野、aria-controls、快速重开 inert 处理和多行实高定位，不降级到系统默认样式。
+React 18 尚未识别富内容 select 的 DOM 嵌套：公共组件只通过 DOM API 创建 button/span 内容宿主，再用 React portal 渲染内容，不拼接 HTML、不复制内容 ID。升级 React 后可移除这一兼容桥。桌面目标是随应用分发的 Chromium；实际特性检测同时检查 appearance 与 picker 选择器。不支持新能力的浏览器使用 `CustomSelectFallback.tsx`，保留原 usePresence、body portal、已选项与键盘项滚入视野、aria-controls、快速重开 inert 处理和多行实高定位。已选值和选项顺序稳定时，后台数据刷新会保留键盘高亮，Enter 可继续确认。手机必填字段的回归由 `test/unit/phone-feishu-setup.spec.tsx` 覆盖。
 
 紧凑说明沿用 TooltipHost；只有来自原生 picker 的提示使用 manual popover 提升到 top layer，仍用既有主题、定位、presence 和 Escape 隐藏。普通提示继续走原 portal。
 
