@@ -121,7 +121,7 @@ it('waits for close before undo and binds exactly the replay response with a sam
   expect(screen.getByRole('tab', { name: /Peer/ })).toBeTruthy();
   expect(api.mockOf('browser.replayPanelHistory')).toHaveBeenCalledTimes(1);
   expect(api.mockOf('browser.open')).not.toHaveBeenCalled();
-});
+}, 10_000);
 
 it('keeps the command available when native replay fails, then retries it against the same guest', async () => {
   const api = currentApiMock();

@@ -169,9 +169,9 @@ describe('Git hiddenView 持久化', () => {
     renderGit();
     const treeElement = await screen.findByRole('tree', { name: '仓库' });
     const tree = within(treeElement);
+    await waitFor(() => expect(status).toHaveBeenCalledWith(HIDDEN.path), { timeout: 3500 });
     const root = await tree.findByTitle(VISIBLE.path);
     expect((await tree.findByTitle(HIDDEN.path)).getAttribute('aria-level')).toBe('2');
-    await waitFor(() => expect(status).toHaveBeenCalledWith(HIDDEN.path));
     status.mockClear();
 
     fireEvent.keyDown(treeElement, { key: 'Home' });

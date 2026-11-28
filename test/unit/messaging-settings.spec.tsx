@@ -28,7 +28,7 @@ it('opens the messaging settings on demand and submits credentials through the c
 
   render(<ChannelsSettingsPanel workspaceId="ws" />);
   expect(api.mockOf('messaging.status')).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '连接账号' })); });
   fireEvent.click(await screen.findByRole('button', { name: '填写 Bot Token' }));
   const token = screen.getByLabelText('Bot Token');
   expect(token.getAttribute('type')).toBe('password');
@@ -49,7 +49,7 @@ it('selects a provider from the Channels account page and explains iMessage rest
   api.override('messaging.status', async () => ({ state: 'ready', channels }));
   api.override('messaging.call', async (channel) => ({ ok: true, value: channel === 'channels' ? [] : snapshot }));
   render(<ChannelsSettingsPanel workspaceId="ws" />);
-  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '连接账号' })); });
   const select = await screen.findByRole('button', { name: '选择消息服务' });
   fireEvent.keyDown(select, { key: 'ArrowDown' });
   fireEvent.click(await screen.findByRole('option', { name: 'iMessage' }));
@@ -68,7 +68,7 @@ it('manages a previously connected WeChat account from Channels without opening 
   api.override('messaging.status', async () => ({ state: 'ready', channels: [{ key: 'weixin', label: '微信', supported: true }] }));
   api.override('messaging.call', async channel => ({ ok: true, value: channel === 'channels' ? [] : wechat }));
   const view = render(<ChannelsSettingsPanel workspaceId="ws" />);
-  fireEvent.click(screen.getByRole('button', { name: '连接账号' }));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '连接账号' })); });
 
   expect(await screen.findByText('微信验收账号', { exact: true, selector: 'h3' })).toBeTruthy();
   const toggle = screen.getByRole('button', { name: '展开账号管理' });

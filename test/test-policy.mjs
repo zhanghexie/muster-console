@@ -216,11 +216,18 @@ try {
   const fixtureVitest = path.join(runnerRoot, 'node_modules', 'vitest');
   fs.mkdirSync(fixtureUnit, { recursive: true });
   fs.mkdirSync(fixtureVitest, { recursive: true });
-  const changedSpecs = Array.from({ length: 7 }, (_, index) => `test/unit/changed-${index}.spec.tsx`);
+  const changedSpecs = Array.from({ length: 65 }, (_, index) => `test/unit/changed-${index}.spec.tsx`);
   for (const spec of changedSpecs) fs.writeFileSync(path.join(runnerRoot, spec), '');
   fs.writeFileSync(path.join(runnerRoot, 'package.json'), '{}');
   fs.writeFileSync(path.join(fixtureVitest, 'package.json'), '{}');
-  fs.writeFileSync(path.join(fixtureVitest, 'vitest.mjs'), "await new Promise(resolve => setTimeout(resolve, 2600));");
+  const batchLog = path.join(runnerRoot, 'batches.txt');
+  fs.writeFileSync(path.join(fixtureVitest, 'vitest.mjs'), `
+import fs from 'node:fs';
+const files = process.argv.slice(3);
+if (files.length > 64) throw new Error('unbounded Vitest comparison');
+await new Promise(resolve => setTimeout(resolve, files.length > 1 ? 2600 : 0));
+fs.appendFileSync(${JSON.stringify(batchLog)}, files.join('\\n') + '\\n');
+`);
   fs.writeFileSync(path.join(fixtureTests, 'synthetic-failure.mjs'), "await new Promise(resolve => setTimeout(resolve, 2700));");
   const comparisonList = path.join(runnerRoot, 'changed.txt');
   fs.writeFileSync(comparisonList, [...changedSpecs, 'test/synthetic-failure.mjs'].join('\n'));
@@ -231,6 +238,8 @@ try {
   });
   assert.equal(comparison.code, 0, comparison.out);
   assert.match(comparison.out, /2 passed/, 'both selected phases finish under their separate CI budgets');
+  assert.deepEqual(fs.readFileSync(batchLog, 'utf8').trim().split('\n').sort(), changedSpecs.sort(),
+    'every selected spec runs exactly once across the bounded CI batches');
   const childScript = path.join(tmp, 'timeout.cjs');
   const pidFile = path.join(tmp, 'child.pid');
   fs.writeFileSync(childScript, `const {spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});require('node:fs').writeFileSync(${JSON.stringify(pidFile)},String(child.pid));setInterval(()=>{},1000);`);

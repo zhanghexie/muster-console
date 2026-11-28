@@ -241,8 +241,8 @@ if (filters.length > 0) {
   files = files.filter((n) => filters.some((f) => n.includes(f)));
 }
 
-/** 起 Vitest 组件单测。buffered：输出留到最后一并打印 */
-function startUnitSuite(plan) {
+/** 起一批 Vitest 组件单测。失败时保留完整输出。 */
+function startUnitBatch(plan) {
   const args =
     plan.mode === 'related'
       ? [vitestBin, 'related', ...plan.files, '--run', '--passWithNoTests']
@@ -261,6 +261,25 @@ function startUnitSuite(plan) {
       onOutput: plan.mode === 'full' ? data => process.stdout.write(data) : undefined,
       timeoutMs: unitBudget
   });
+}
+
+async function startUnitSuite(plan) {
+  const batchSize = 64;
+  if (!ciReleaseComparison || plan.mode !== 'files' || plan.files.length <= batchSize) return startUnitBatch(plan);
+  const started = Date.now();
+  const batches = [];
+  for (let offset = 0; offset < plan.files.length; offset += batchSize) {
+    batches.push(await startUnitBatch({ mode: 'files', files: plan.files.slice(offset, offset + batchSize) }));
+  }
+  return {
+    code: batches.some(batch => batch.code !== 0) ? 1 : 0,
+    ms: Date.now() - started,
+    timedOut: batches.some(batch => batch.timedOut),
+    out: batches.map((batch, index) => [
+      `Vitest ${index + 1}/${batches.length}: ${batch.code === 0 ? 'passed' : 'failed'} (${batch.ms}ms)`,
+      batch.code === 0 ? '' : batch.out
+    ].filter(Boolean).join('\n')).join('\n')
+  };
 }
 
 const unitLabel = (plan) => (plan.mode === 'full' ? 'test:unit' : 'test:unit(daily)');

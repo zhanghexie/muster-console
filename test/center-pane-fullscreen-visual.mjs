@@ -165,7 +165,15 @@ app.on('window-all-closed',()=>app.quit());`);
       }
     }
   }
+  // Hosted Windows desktops can be 1024px wide. Use the full workspace pane
+  // for this drag case, which is only available in the two-pane layout.
+  const setWorkspaceWidth = async width => page.locator('#fixture-center').evaluate((element, value) => {
+    element.closest('.workspace-page').style.width = value;
+    element.style.width = `calc(${value} - 292px)`;
+  }, width);
+  await setWorkspaceWidth('100vw');
   await reset({ secondary: { kind: 'session', sessionId: 'b' }, ratio: .61 });
+  await page.locator('.center-panel.is-split:not(.is-split-narrow)').waitFor();
   const pane = await page.getByTestId('center-pane-1').boundingBox();
   await page.mouse.move(pane.x + pane.width / 2, pane.y + 4);
   const handle = page.getByTestId('center-pane-handle-1'); await handle.focus();
@@ -177,6 +185,7 @@ app.on('window-all-closed',()=>app.quit());`);
   await page.keyboard.press('Escape'); await waitFullscreen(false);
   assert.equal(await page.evaluate(() => window.__centerSplitTest.split.getCenterSplitState().open), true);
   evidence.cases.push({ kind: 'pointer-top-edge', nativeFullscreen: nativeWindowVerified, restoredSplit: true });
+  await setWorkspaceWidth('75vw');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(650, 700));
   await reset({ primary: { kind: 'utility', sel: 'tasks' } });
   await menu(0, '全屏显示'); await waitFullscreen(true);
