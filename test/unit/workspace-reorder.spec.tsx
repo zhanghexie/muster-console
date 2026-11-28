@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useWorkspaceReorder, WORKSPACE_ORDER_KEY, WORKSPACE_SORT_HOLD_MS } from '../../src/renderer/src/hooks/useWorkspaceReorder';
 import { AgentFloat } from '../../src/renderer/src/panels/AgentFloat';
 import { StoreProvider } from '../../src/renderer/src/store';
@@ -139,11 +139,17 @@ it('真实调度列表从折叠态长按展开并排序，不切工作区或打�
   mock.override('workspaces.list', () => Promise.resolve({ workspaces, activeWorkspaceId:'b' }));
   mock.override('config.get', () => Promise.resolve({ workspaces, activeWorkspaceId:'b', locale:'zh-CN' }));
   localStorage.setItem('muster.sidebarCollapsed.v1:b:workspaces', '1');
-  render(<StoreProvider><AgentFloat stackInline /></StoreProvider>);
-  await waitFor(() => expect(document.querySelectorAll('[data-workspace-sort-id]').length).toBe(3));
+  await act(async () => {
+    render(<StoreProvider><AgentFloat stackInline /></StoreProvider>);
+  });
   const root = document.querySelector<HTMLElement>('.agent-ws-stack:not(.agent-ws-stack-ghost)')!;
-  geometry(root); vi.useFakeTimers();
-  down(root.querySelector('[data-workspace-sort-id="b"] button')!);
+  expect(root.classList.contains('is-collapsed')).toBe(true);
+  expect(ids(root)).toEqual(['b', 'a', 'c']);
+  geometry(root);
+  vi.useFakeTimers();
+  const activeRow = root.querySelector<HTMLElement>('[data-workspace-sort-id="b"]')!;
+  down(activeRow.querySelector('button')!);
+  expect(activeRow.dataset.sortPressing).toBe('true');
   expect(root.querySelector('.agent-ws-sort-hint')!.textContent).toBe('');
   act(() => vi.advanceTimersByTime(200));
   expect(root.querySelector('.agent-ws-sort-hint')!.textContent).toBe('');

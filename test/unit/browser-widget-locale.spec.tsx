@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, render } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { BrowserPage } from '../../src/renderer/src/components/BrowserPage';
 import { StoreProvider } from '../../src/renderer/src/store';
@@ -9,10 +9,13 @@ import { currentApiMock } from './helpers/api-mock';
 it('updates the existing browser guest activation hint when the app language changes', async () => {
   act(() => applyLocaleSetting('zh-CN'));
   currentApiMock().override('browser.restore', async () => ({ tabs: [{ id: 'widget', title: 'Widget', url: 'https://example.com', favicon: null, loading: false, canGoBack: false, canGoForward: false }], activeId: 'widget', nav: { back: false, forward: false } }));
-  const view = render(<StoreProvider><BrowserPage active shown sideTab="browser" onSideTab={() => {}} /></StoreProvider>);
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(<StoreProvider><BrowserPage active shown sideTab="browser" onSideTab={() => {}} /></StoreProvider>);
+  });
   try {
-    await waitFor(() => expect(document.querySelector('webview')).toBeTruthy());
-    const guest = document.querySelector('webview')!;
+    const guest = view.container.querySelector('webview')!;
+    expect(guest).toBeTruthy();
     const send = vi.fn();
     Object.defineProperty(guest, 'send', { value: send, configurable: true });
     act(() => guest.dispatchEvent(new Event('dom-ready')));
