@@ -12,11 +12,18 @@ on:
         type: boolean
         default: false
       signed_release:
-        description: Build signed release artifacts (main only)
+        description: Build release artifacts (main only)
         type: boolean
         default: false
+      windows_signing:
+        description: Windows signing for release artifacts
+        type: choice
+        default: signed
+        options:
+          - signed
+          - unsigned
       mac_signing:
-        description: macOS identity for signed release artifacts
+        description: macOS identity for release artifacts
         type: choice
         default: self-signed
         options:
@@ -54,9 +61,9 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Validate signed release inputs
+      - name: Validate release inputs
         if: inputs.signed_release && (inputs.quality_only || github.ref != 'refs/heads/main')
-        run: node -e "throw new Error('Signed release builds must run from main with quality_only disabled')"
+        run: node -e "throw new Error('Release builds must run from main with quality_only disabled')"
       - run: npm ci
       - name: Install Playwright Chromium and system dependencies
         if: runner.os == 'Linux'
@@ -132,7 +139,9 @@ jobs:
           node -e "require('node:fs').mkdirSync('.tmp/desktop-driver', { recursive: true })"
           node scripts/desktop-driver/prepare.mjs --prepare --output "${{ github.workspace }}/.tmp/desktop-driver/${{ matrix.driver_cache }}"
       - name: Prepare protected release signing
-        if: inputs.signed_release && runner.os != 'Linux'
+        if: >-
+          inputs.signed_release &&
+          (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned'))
         env:
           WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
           WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
@@ -153,7 +162,25 @@ jobs:
           APPLE_ID: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_ID || '' }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
           APPLE_TEAM_ID: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_TEAM_ID || '' }}
-        run: npx electron-builder ${{ matrix.args }} --publish never "-c.forceCodeSigning=${{ inputs.signed_release && runner.os != 'Linux' && 'true' || 'false' }}" ${{ !inputs.signed_release && matrix.verification_args || '' }}
+        run: >-
+          npx electron-builder ${{ matrix.args }} --publish never
+          "-c.forceCodeSigning=${{ inputs.signed_release && (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned')) && 'true' || 'false' }}"
+          ${{ inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && '-c.win.signExecutable=false -c.win.verifyUpdateCodeSignature=false' || '' }}
+          ${{ !inputs.signed_release && matrix.verification_args || '' }}
+      - name: Verify unsigned Windows release
+        if: inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned'
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem -LiteralPath 'release' -Filter '*-Setup.exe' -File)
+          if ($installer.Count -ne 1) { throw 'Expected exactly one Windows NSIS installer.' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $installer[0].FullName
+          if ($signature.Status -ne 'NotSigned') { throw "Expected an unsigned Windows installer. Status: $($signature.Status)" }
+
+          $updateConfig = 'release/win-unpacked/resources/app-update.yml'
+          if (!(Test-Path -LiteralPath $updateConfig -PathType Leaf)) { throw 'Missing Windows update configuration.' }
+          if (Select-String -LiteralPath $updateConfig -Pattern '^\s*publisherName\s*:' -Quiet) {
+            throw 'An unsigned Windows release must omit publisherName from its update configuration.'
+          }
       - name: Verify macOS notarization
         if: inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id'
         run: |
@@ -181,7 +208,7 @@ jobs:
         run: tar -cf "${{ runner.temp }}/packaged-${{ matrix.name }}.tar" -C release .
       - uses: actions/upload-artifact@v7
         with:
-          name: packaged-${{ inputs.signed_release && 'signed' || 'verification' }}-${{ matrix.name }}
+          name: packaged-${{ inputs.signed_release && (runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && 'unsigned' || 'signed') || 'verification' }}-${{ matrix.name }}
           path: ${{ runner.temp }}/packaged-${{ matrix.name }}.tar
           if-no-files-found: error
           retention-days: 7
@@ -230,7 +257,7 @@ jobs:
       - run: npm ci
       - uses: actions/download-artifact@v8
         with:
-          name: packaged-${{ inputs.signed_release && 'signed' || 'verification' }}-${{ matrix.package || matrix.name }}
+          name: packaged-${{ inputs.signed_release && (runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && 'unsigned' || 'signed') || 'verification' }}-${{ matrix.package || matrix.name }}
           path: release
       - name: Restore executable modes and links
         run: tar -xf "release/packaged-${{ matrix.package || matrix.name }}.tar" -C release
@@ -277,7 +304,7 @@ jobs:
           if-no-files-found: ignore
 
   release-artifact:
-    name: ${{ inputs.signed_release && 'signed release' || 'verification' }} / manifest
+    name: ${{ inputs.signed_release && 'release' || 'verification' }} / manifest
     needs: [package, packaged-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 10

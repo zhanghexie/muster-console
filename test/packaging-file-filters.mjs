@@ -433,7 +433,10 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
     description: 'Run quality checks only', type: 'boolean', default: false
   });
   assert.deepEqual(definition.on.workflow_dispatch?.inputs?.signed_release, {
-    description: 'Build signed release artifacts (main only)', type: 'boolean', default: false
+    description: 'Build release artifacts (main only)', type: 'boolean', default: false
+  });
+  assert.deepEqual(definition.on.workflow_dispatch?.inputs?.windows_signing, {
+    description: 'Windows signing for release artifacts', type: 'choice', default: 'signed', options: ['signed', 'unsigned']
   });
   assert.equal(definition.on.workflow_dispatch?.inputs?.mac_signing?.default, 'self-signed');
   assert.deepEqual(definition.on.workflow_dispatch?.inputs?.mac_signing?.options, ['self-signed', 'developer-id']);
@@ -452,7 +455,7 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
     { if: "runner.os == 'Linux'", run: 'npx playwright install --with-deps --only-shell chromium' },
     { if: "runner.os != 'Linux'", run: 'npx playwright install --only-shell chromium' },
   ], 'quality must provision Chromium after npm ci and before visual tests can run');
-  assert.equal(qualitySteps.find(step => step.name === 'Validate signed release inputs')?.if,
+  assert.equal(qualitySteps.find(step => step.name === 'Validate release inputs')?.if,
     "inputs.signed_release && (inputs.quality_only || github.ref != 'refs/heads/main')");
   const typecheck = qualitySteps.find(step => step.run === 'npm run typecheck');
   assert.equal(typecheck?.env?.NODE_OPTIONS, '--max-old-space-size=4096', 'cold CI typecheck needs more than the runner default heap');
@@ -470,10 +473,24 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.match(packageJob.steps[prepareIndex].run, /--output "\$\{\{ github\.workspace \}\}\/\.tmp\/desktop-driver\/\$\{\{ matrix\.driver_cache \}\}"/);
   assert.ok(buildIndex < archiveIndex && archiveIndex < uploadIndex, 'package output must be archived before upload to preserve Unix modes and links');
   assert.match(packageJob.steps[uploadIndex].with.path, /packaged-.*\.tar$/);
+  const artifactPrefix = "packaged-${{ inputs.signed_release && (runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && 'unsigned' || 'signed') || 'verification' }}-";
+  assert.equal(packageJob.steps[uploadIndex].with.name, artifactPrefix + '${{ matrix.name }}');
   const signing = packageJob.steps.find(step => step.name === 'Prepare protected release signing');
-  assert.equal(signing?.if, "inputs.signed_release && runner.os != 'Linux'");
+  const requiresSigning = "inputs.signed_release && (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned'))";
+  const unsignedWindows = "inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned'";
+  assert.equal(signing?.if, requiresSigning, 'an unsigned Windows release must skip signature credential preparation');
   assert.equal(packageJob.env, undefined, 'verification steps must not inherit release signing secrets');
-  assert.match(packageJob.steps[buildIndex].run, /"-c\.forceCodeSigning=\$\{\{ inputs\.signed_release && runner\.os != 'Linux' && 'true' \|\| 'false' \}\}"/, 'pass a literal signing boolean as one argument in Bash and PowerShell');
+  const buildRun = packageJob.steps[buildIndex].run;
+  assert.ok(buildRun.includes(`"-c.forceCodeSigning=\${{ ${requiresSigning} && 'true' || 'false' }}"`),
+    'pass a literal signing boolean as one argument in Bash and PowerShell');
+  assert.ok(buildRun.includes(`\${{ ${unsignedWindows} && '-c.win.signExecutable=false -c.win.verifyUpdateCodeSignature=false' || '' }}`),
+    'only the explicit unsigned Windows release may disable signing and omit the update publisher');
+  const verifyUnsignedIndex = packageJob.steps.findIndex(step => step.name === 'Verify unsigned Windows release');
+  const verifyUnsigned = packageJob.steps[verifyUnsignedIndex];
+  assert.ok(verifyUnsignedIndex > buildIndex && verifyUnsignedIndex < archiveIndex, 'verify the unsigned installer and its update config before upload');
+  assert.equal(verifyUnsigned?.if, unsignedWindows);
+  assert.match(verifyUnsigned.run, /Get-AuthenticodeSignature[\s\S]*-ne 'NotSigned'/);
+  assert.match(verifyUnsigned.run, /app-update\.yml[\s\S]*Select-String[\s\S]*publisherName/);
   const selfSignedBuild = packageJob.steps.findIndex(step => step.name === 'Build self-signed macOS installers');
   assert.ok(selfSignedBuild > prepareIndex && selfSignedBuild < archiveIndex, 'sign and verify the macOS app before upload');
   assert.equal(packageJob.steps[selfSignedBuild]?.if, "inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'self-signed'");
@@ -483,6 +500,8 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
     "inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id'");
   const smokeJob = jobs['packaged-smoke'];
   assert.equal(smokeJob.needs, 'package', 'installer smoke should follow the package job');
+  assert.equal(smokeJob.steps.find(step => step.uses?.startsWith('actions/download-artifact@'))?.with.name,
+    artifactPrefix + '${{ matrix.package || matrix.name }}', 'smoke must download the Windows package for the selected signing mode');
   assert.doesNotMatch(JSON.stringify(smokeJob.env ?? {}), /\brunner\s*\./, 'GitHub Actions cannot resolve runner context in job-level env');
   const smokeSteps = smokeJob.steps.filter(step => step.run?.includes('node scripts/test-packaged-smoke.mjs'));
   assert.equal(smokeSteps.length, 3, 'packaged smoke must run on X11, Wayland, and macOS/Windows');

@@ -22,7 +22,7 @@ Linux 当前发布矩阵生成 x64 的 AppImage 和 deb。开发态默认关闭�
 
 ## 发布到 GitHub
 
-从 `main` 手动运行 `release-quality` 并选择签名档。安装包放在 `packaged-signed-*` Actions 工件。`release-manifest` 工件提供三份已校验的更新元数据及安装包的 SHA-256 清单。解开各平台工件后，将清单列出的文件及发布说明上传到同一版本标签的 GitHub Release。草稿资产齐全后再公开发布。[GitHub Actions 发布矩阵](testing.md#github-actions-发布矩阵)
+从 `main` 手动运行 `release-quality`，勾选 `Build release artifacts (main only)` 并关闭 `Run quality checks only`。选好 Windows 和 macOS 的签名方式。安装包放在 `packaged-signed-*` Actions 工件内，未签名的 Windows 安装包放在 `packaged-unsigned-windows`。`release-manifest` 工件提供三份已校验的更新元数据及安装包的 SHA-256 清单。解开各平台工件后，将清单列出的文件及发布说明上传到同一版本标签的 GitHub Release。草稿资产齐全后再公开发布。[GitHub Actions 发布矩阵](testing.md#github-actions-发布矩阵)
 
 | 更新元数据 | 对应该版本的资产 |
 |---|---|
@@ -32,25 +32,29 @@ Linux 当前发布矩阵生成 x64 的 AppImage 和 deb。开发态默认关闭�
 
 [`prepare-release-update-feed.mjs`](../../scripts/prepare-release-update-feed.mjs) 在独立目录读取各构建的元数据，验证包型、架构、版本、SHA-512 和必要的 blockmap。macOS 合成一份同时列出 Intel 与 Apple Silicon ZIP 的 `latest-mac.yml`，发布时使用这份合成文件。
 
+### Windows 发布签名
+
+`windows_signing` 默认选 `signed`，使用 Actions Secrets `WIN_CSC_LINK` 和 `WIN_CSC_KEY_PASSWORD` 进行 Authenticode 签名。没有 Windows 证书时，在正式发布档显式选择 `unsigned`。Windows runner 核对 NSIS 安装包的签名状态为 `NotSigned`，并确认内置更新配置没有 `publisherName`。`latest.yml` 和安装包 blockmap 仍随正式版本发布。未签名安装包可能受到 Windows 安全策略限制。
+
 ### macOS 发布签名
 
-签名档的 `mac_signing` 默认选择 `self-signed`。两种架构用同一张自签名代码签名证书，并将 `com.zhanghexie.muster.console` 和证书指纹写进应用的指定要求（designated requirement）。Squirrel 用已安装版本的指定要求验收新版。后续发布需继续使用原证书和私钥，更换证书的首个版本需要用户手动安装。
+正式发布档的 `mac_signing` 默认选择 `self-signed`。两种架构用同一张自签名代码签名证书，并将 `com.zhanghexie.muster.console` 和证书指纹写进应用的指定要求（designated requirement）。Squirrel 用已安装版本的指定要求验收新版。后续发布需继续使用原证书和私钥，更换证书的首个版本需要用户手动安装。
 
 1. 在 macOS「钥匙串访问 → 证书助理 → 创建证书」中选择「自签名根」和「代码签名」，将有效期设到覆盖计划的发布周期。将证书连同私钥导出为带密码的 `.p12`，保留安全备份。[Apple 代码签名指南](https://developer.apple.com/library/archive/documentation/Security/Conceptual/CodeSigningGuide/Procedures/Procedures.html)
 2. 在仓库「Settings → Secrets and variables → Actions」中，将 `.p12` 的单行 Base64 内容配置为 `MAC_CSC_LINK` secret，将导出密码配置为 `MAC_CSC_KEY_PASSWORD` secret。将证书的 40 位 SHA-1 指纹（去掉冒号）配置为 `MAC_SELF_SIGNED_SHA1` variable。
-3. 在 `main` 上手动运行签名档，保留 `mac_signing: self-signed`。
+3. 在 `main` 上手动运行正式发布档，保留 `mac_signing` 为 `self-signed`。
 
 用户首次安装时，从 GitHub 下载对应架构的 DMG，再将应用复制到可写的「应用程序」目录。此前安装的 ad-hoc 版需手动替换为第一版自签名应用。如果遇到 Gatekeeper 拦截，可在确认下载来源后按系统策略从「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)
 
 选择 `developer-id` 时使用 `Developer ID Application` 证书和 Apple 公证。继续使用 `MAC_CSC_LINK` 和 `MAC_CSC_KEY_PASSWORD`，另配 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。发布包应保持兼容的签名团队和 bundle ID。[Apple Developer ID](https://developer.apple.com/developer-id/)
 
-Windows 单平台可用 `npm run release:win` 直发。先更新版本、提交并推送对应源码，再从已配置 `GH_TOKEN`（仓库 Contents 写权限）的发布机运行。此命令按照 `releaseType: release` 直接公开 Windows 资产。多平台版本使用完整的签名矩阵和 Release 草稿流程。
+Windows 单平台可用 `npm run release:win` 直发。先更新版本、提交并推送对应源码，再从已配置 `GH_TOKEN`（仓库 Contents 写权限）的发布机运行。此命令按照 `releaseType: release` 直接公开 Windows 资产。多平台版本使用正式发布矩阵和 Release 草稿流程。
 
 ## 升级验证
 
 - `node test/run.mjs updater-platform updater-notify-wiring updater-surface release-artifacts packaging-file-filters` 运行包型、失败路径、状态流及发布清单回归。`npm run test:unit -- about-update` 运行「关于」页交互回归。
 - [`test-packaged-upgrade.mjs`](../../scripts/test-packaged-upgrade.mjs) 构建 `1.0.0` 和 `1.0.1` 两个真实测试安装包。运行时使用生产更新代码，通过只监听回环地址的 GitHub Releases 夹具下载、校验、安装并重启。`packaged-upgrade.spec.ts` 读取重新启动的进程版本，deb 另外检查系统安装记录。夹具使用独立测试身份和数据目录。
-- 两种 macOS runner 都执行升级。验证档运行 `node scripts/test-packaged-upgrade.mjs mac --self-signed-test`，两版夹具共用一张临时自签名证书。签名档使用对应的发布证书验证升级。`self-signed` 校验真实发布包和夹具的整包签名及证书指纹，`developer-id` 额外校验真实发布包的公证票据。
+- 两种 macOS runner 都执行升级。验证档运行 `node scripts/test-packaged-upgrade.mjs mac --self-signed-test`，两版夹具共用一张临时自签名证书。正式发布档使用对应的发布证书验证升级。`self-signed` 校验真实发布包和夹具的整包签名及证书指纹，`developer-id` 额外校验真实发布包的公证票据。
 - Linux runner 在 Xvfb 下运行 `appimage` 和 `deb` 升级。deb 验证须使用未安装 Muster Console 的一次性 Debian/Ubuntu 虚拟机，并设置 `MUSTER_UPGRADE_DISPOSABLE_VM=1`，因为测试会实际安装和清理系统包。该无界面测试以管理员身份验证包管理器的替换、版本和重启。图形授权、取消授权及 Wayland 桌面升级须在发布测试机单独验收。
 - 发布前用签名的真实应用安装包在 Intel、Apple Silicon 和 Linux X11/Wayland 预发行环境分别跑一次 N→N+1。从「关于」发起更新，确认重启后版本、会话和原有授权状态。Windows 安装版执行升级回归。
 
