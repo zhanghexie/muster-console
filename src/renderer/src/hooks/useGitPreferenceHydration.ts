@@ -23,6 +23,7 @@ export function useGitPreferenceHydration({ ready, cfgRef, patch, historyWsId, f
   const [repoListOpen, setRepoListOpen] = useState(true);
   const [repoSort, setRepoSort] = useState<RepoSort>('name');
   const [hydratedScope, setHydratedScope] = useState<string | null>(null);
+  const hydrated = ready && hydratedScope === historyWsId;
 
   useEffect(() => {
     prefsAppliedRef.current = false;
@@ -47,12 +48,12 @@ export function useGitPreferenceHydration({ ready, cfgRef, patch, historyWsId, f
   useEffect(() => { if (resourceRepo) setSelectedPath(resourceRepo); }, [resourceRepo, ready]);
 
   useEffect(() => {
-    if (ready && hydratedScope === historyWsId && hidden.length === 0 && hiddenView !== 'exclude') {
+    if (hydrated && hidden.length === 0 && hiddenView !== 'exclude') {
       setHiddenView('exclude');
       void patch({ git: { hiddenView: 'exclude' } });
     }
-  }, [ready, hydratedScope, historyWsId, hidden.length, hiddenView, patch]);
+  }, [hydrated, hidden.length, hiddenView, patch]);
 
-  return { selectedPath, setSelectedPath, prefsAppliedRef, savedRepoRef, repoNavBaselineRef,
+  return { hydrated, selectedPath, setSelectedPath, prefsAppliedRef, savedRepoRef, repoNavBaselineRef,
     pinned, setPinned, hidden, setHidden, hiddenView, setHiddenView, repoListOpen, setRepoListOpen, repoSort, setRepoSort };
 }

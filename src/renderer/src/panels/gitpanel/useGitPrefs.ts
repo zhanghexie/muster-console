@@ -15,6 +15,7 @@ import { useGitPreferenceHydration } from '../../hooks/useGitPreferenceHydration
 import type { RepoSort } from './gitPanelPure';
 
 export type GitPrefsApi = {
+  hydrated: boolean;
   selectedPath: string | null;
   setSelectedPath: React.Dispatch<React.SetStateAction<string | null>>;
   prefsAppliedRef: React.MutableRefObject<boolean>;
@@ -61,7 +62,7 @@ export function useGitPrefs({
   fixedRepoPath?: string;
   resourceRepo?: string;
 }): GitPrefsApi {
-  const { selectedPath, setSelectedPath, prefsAppliedRef, savedRepoRef, repoNavBaselineRef,
+  const { hydrated, selectedPath, setSelectedPath, prefsAppliedRef, savedRepoRef, repoNavBaselineRef,
     pinned, setPinned, hidden, setHidden, hiddenView, setHiddenView, repoListOpen, setRepoListOpen,
     repoSort, setRepoSort } = useGitPreferenceHydration({ ready, cfgRef, patch, historyWsId, fixedRepoPath, resourceRepo });
 
@@ -179,6 +180,7 @@ export function useGitPrefs({
   }, [patch, followSessionRepo]);
 
   return {
+    hydrated,
     selectedPath,
     setSelectedPath,
     prefsAppliedRef,

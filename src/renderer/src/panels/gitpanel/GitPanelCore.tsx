@@ -154,7 +154,7 @@ const GitPanelBody = forwardRef<
     setDetailTab,
     prefsAppliedRef: prefs.prefsAppliedRef,
     setBranchPopOpen,
-    prefsReady,
+    prefsReady: prefs.hydrated,
     navigationKey,
     navigationChannel
   });

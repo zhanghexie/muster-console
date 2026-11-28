@@ -312,9 +312,9 @@ describe('UiWidgetCard 宿主桥消息', () => {
   });
 
   it('degraded resize without a message cannot erase the author error or its line', async () => {
-    render(<MarkdownBody text={INLINE_MD} />);
+    await act(async () => { render(<MarkdownBody text={INLINE_MD} />); });
     const source = { postMessage: vi.fn() }; stubContentWindow(await screen.findByTitle('1-board.inline.html'), source);
-    act(() => {
+    await act(async () => {
       postFromWidget(source, { __ma: true, type: 'error', message: 'HOST_EXPECTED_ERROR（行 7:3）' });
       postFromWidget(source, { __ma: true, type: 'resize', height: 80, stats: { degraded: 1 } });
     });
