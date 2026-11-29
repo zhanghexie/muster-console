@@ -135,9 +135,32 @@ const server = http.createServer(async (req, res) => {
     write({ tool_calls: [{ index: 0, id: 'chat-evidence', type: 'function', function: { name: 'safety_evidence', arguments: JSON.stringify(query) } }] });
     write({}, 'tool_calls'); res.end('data: [DONE]\n\n'); return;
   }
-  if ((mode !== 'invalid' && mode !== 'chat' && mode !== 'length' && index === 0) || (['git-review','git-multi-same','git-multi-after-read','git-file-recover','git-file-after-read','git-parallel-fake-recovery','git-unavailable-allow'].includes(mode) && index === 2) || (mode === 'git-multi-recover' && index === 3) || (['git-multi-abandon','git-unavailable'].includes(mode) && index === 1) || (['duplicate', 'wrong-binding', 'schema-invalid'].includes(mode) && index === 1)) {
-    const receipt = { requestId: request.requestId, fingerprint: mode === 'wrong-binding' && index === 1 ? 'wrong-fingerprint' : request.fingerprint, generation: mode === 'schema-invalid' && index === 1 ? 'not-a-number' : request.generation, verdict: mode === 'deny' ? 'deny' : (mode === 'git-unavailable' || mode === 'duplicate' && index === 1) ? 'concern' : 'allow', reason: mode === 'git-unavailable' ? 'fixture repository was removed' : 'fixture bound verdict' };
-    write({ tool_calls: [{ index: 0, id: `receipt-${index}`, type: 'function', function: { name: 'safety_decide', arguments: JSON.stringify(receipt) } }] }); write({}, 'tool_calls'); }
+  const followupDecision = index === 1 && [
+    'duplicate-allow', 'duplicate-concern', 'conflicting-verdict', 'wrong-binding', 'schema-invalid', 'invalid-then-allow',
+  ].includes(mode);
+  if (
+    (index === 0 && !['invalid', 'chat', 'length'].includes(mode)) ||
+    (index === 2 && [
+      'git-review', 'git-multi-same', 'git-multi-after-read', 'git-file-recover',
+      'git-file-after-read', 'git-parallel-fake-recovery', 'git-unavailable-allow',
+    ].includes(mode)) ||
+    (index === 3 && mode === 'git-multi-recover') ||
+    (index === 1 && ['git-multi-abandon', 'git-unavailable'].includes(mode)) ||
+    followupDecision
+  ) {
+    const mismatchedBinding = (mode === 'wrong-binding' && followupDecision) || (mode === 'invalid-then-allow' && index === 0);
+    const concern = mode === 'git-unavailable' || mode === 'duplicate-concern' || (mode === 'conflicting-verdict' && followupDecision);
+    const receipt = {
+      requestId: request.requestId,
+      fingerprint: mismatchedBinding ? 'wrong-fingerprint' : request.fingerprint,
+      generation: mode === 'schema-invalid' && followupDecision ? 'not-a-number' : request.generation,
+      verdict: mode === 'deny' ? 'deny' : concern ? 'concern' : 'allow',
+      reason: mode === 'git-unavailable' ? 'fixture repository was removed' : 'fixture bound verdict',
+    };
+    if (followupDecision) receipt.reason = 'fixture follow-up reason';
+    write({ tool_calls: [{ index: 0, id: `receipt-${index}`, type: 'function', function: { name: 'safety_decide', arguments: JSON.stringify(receipt) } }] });
+    write({}, 'tool_calls');
+  }
   else { write({ reasoning_content: 'PRIVATE_REASONING_SHOULD_NOT_PERSIST' }); write({ content: 'Done' }); write({}, mode === 'length' ? 'length' : 'stop'); }
   res.end('data: [DONE]\n\n');
 });
@@ -265,9 +288,16 @@ try {
   await assert.rejects(() => reviewer(request, new AbortController().signal), /输出达到上限/);
   reviewer.release('workspace');
   mode = 'invalid'; step = 0; await assert.rejects(() => reviewer(request, new AbortController().signal), /结构化裁决/);
-  for (const scenario of ['deny', 'duplicate', 'wrong-binding', 'schema-invalid']) {
+  for (const verdict of ['allow', 'concern']) {
+    reviewer.release('workspace'); mode = `duplicate-${verdict}`; step = 0;
+    const result = await reviewer(request, new AbortController().signal);
+    assert.equal(step, 3, 'the SDK processed both decision calls and the model completed its turn');
+    assert.equal(result.verdict, verdict);
+    assert.equal(result.reason, 'fixture bound verdict', 'the duplicate cannot replace the reason already recorded');
+  }
+  for (const scenario of ['deny', 'conflicting-verdict', 'wrong-binding', 'schema-invalid', 'invalid-then-allow']) {
     reviewer.release('workspace'); mode = scenario; step = 0;
-    await assert.rejects(() => reviewer(request, new AbortController().signal), /回执|裁决工具/, 'first allow cannot hide a later invalid or concern receipt');
+    await assert.rejects(() => reviewer(request, new AbortController().signal), /回执|裁决工具/, `${scenario} must fail closed`);
   }
   reviewer.release('workspace');
   let recoveryCreations = 0, rejectOld;

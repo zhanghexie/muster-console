@@ -286,16 +286,23 @@ export function createSafetyPiReviewer(options: {
                 q = a.request;
               if (
                 q.action === '__user_chat__' ||
-                a.receipt ||
                 r.requestId !== q.requestId ||
                 r.fingerprint !== q.fingerprint ||
                 r.generation !== q.generation ||
                 !['allow', 'concern'].includes(r.verdict) ||
                 !r.reason?.trim() ||
-                r.reason.length > 1000
+                r.reason.length > 1000 ||
+                (a.receipt && r.verdict !== a.receipt.verdict)
               ) {
                 a.failure = new Error('重复或非法安全审核回执');
                 throw a.failure;
+              }
+              if (a.receipt) {
+                // Retain the original reason and the turn used to validate Git evidence.
+                return {
+                  content: [{ type: 'text', text: 'Decision already received.' }],
+                  details: {},
+                };
               }
               if (r.verdict === 'allow') {
                 try { requireEvidenceForAllow(a, a.count); }

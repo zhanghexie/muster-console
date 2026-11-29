@@ -38,7 +38,7 @@ const server = http.createServer(async (req,res) => {
   res.writeHead(200,{'content-type':'text/event-stream'});
   const write=(delta,finish_reason=null)=>res.write(`data: ${JSON.stringify({id:'fixture',object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason}]})}\n\n`);
   write({role:'assistant',content:''});
-  if(index<3){write({tool_calls:[{index:0,id:`call-${index}`,type:'function',function:{name:index<2?'safety_evidence':'safety_decide',arguments:JSON.stringify(args)}}]});write({},'tool_calls');}
+  if(index<4){write({tool_calls:[{index:0,id:`call-${index}`,type:'function',function:{name:index<2?'safety_evidence':'safety_decide',arguments:JSON.stringify(args)}}]});write({},'tool_calls');}
   else {write({content:'Done'});write({},'stop');}
   res.end('data: [DONE]\n\n');
 });
@@ -56,18 +56,31 @@ try {
   const exports={}; new Function('exports','fs','path','createHash',code)(exports,fsp,path,createHash);
   const probe=new exports.Probe();probe.assertAllowed=async()=>repo;probe.client=()=>simpleGit(repo);
   probe.status=async()=>{const s=await simpleGit(repo).status();return {branch:s.current,files:s.files};};
-  let captured;const evidence=await probe.approvalEvidence(repo,'main','feature',value=>{captured=value;});
+  let captured;const evidence=await probe.approvalEvidence(repo,'main','feature',value=>{captured=value;},true);
   assert.ok(captured.diff.length>48000);assert.equal(evidence.diff.truncated,true);
   offset=captured.diff.indexOf('END-OF-REAL-GIT-DIFF')-400;assert.ok(offset>48000);
   collector=createSafetyGitEvidenceCollector();collector.capture('session',repo,captured);
-  const source=collector.finish(JSON.stringify({sessions:[{session:{id:'session',name:'Fixture'},repositories:[evidence]}]}));
+  const source = collector.finish(JSON.stringify({
+    operation: 'integrate',
+    sessions: [{ session: { id: 'session', name: 'Fixture' }, repositories: [{ ...evidence, role: 'task' }] }],
+  }));
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const config={llm:{activeProviderId:'fixture',activeModelId:'fixture',providers:[{id:'fixture',name:'fixture',api:'openai-completions',baseUrl:`http://127.0.0.1:${server.address().port}`,apiKey:'fixture-api-secret',models:[{id:'fixture',contextWindow:32000}]}]}};
   reviewer=createSafetyPiReviewer({config:()=>config,directory});
   let humanCalls=0;
+  const reviews = [];
   service=createSafetyService({userDataPath:directory,reviewer,humanConfirm:async()=>{humanCalls++;return false;}});
-  const decision=await service.authorize({workspaceId:'ws',source:'catalog',action:'sessions.integrateWorktree',args:{sessionId:'session'},gitEvidence:source});
-  assert.equal(decision.allowed,true);assert.equal(humanCalls,0);
+  const decision = await service.authorize({
+    workspaceId: 'ws', source: 'catalog', action: 'sessions.integrateWorktree',
+    args: { sessionId: 'session' }, gitEvidence: source,
+    integrationApproval: { requireHuman: false, onReview: review => reviews.push(review) },
+  });
+  assert.equal(step, 5, 'the model submitted a second allow before completing the turn');
+  assert.equal(humanCalls, 0, 'duplicate allow must not hand off to human confirmation');
+  assert.equal(decision.allowed, true);
+  assert.deepEqual(reviews.map(({ requestId, verdict }) => ({ requestId, verdict })), [
+    { requestId: decision.requestId, verdict: 'allow' },
+  ]);
   assert.equal(service.snapshot('ws').records[0].status,'allowed');
   assert.equal(JSON.stringify(bodies[0]).includes('END-OF-REAL-GIT-DIFF'),false,'initial request contains no code body');
   assert.match(JSON.stringify(bodies[2]),/END-OF-REAL-GIT-DIFF/,'the model can request diff content beyond the old preview');
