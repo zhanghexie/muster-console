@@ -1,4 +1,5 @@
 import { TURN_FILE_LIMIT } from '../../../../shared/turnChanges';
+import { acceptGeneratedImagePath, generatedImagesRootFor } from './generatedImageRef';
 
 /** Codex app-server v0.166 item notifications projected to the Host event vocabulary. */
 type RecordValue = Record<string, unknown>;
@@ -21,6 +22,14 @@ export class CodexAppServerEventMapper {
   private readonly fileChanges = new Map<string, RecordValue[]>();
   private fileDiffBytes = 0;
   private fileCoverageWarning = false;
+  /** Codex 生成图片的落盘根目录：只有根内真实文件路径能进 Host 事件。 */
+  private readonly generatedImagesRoot: string;
+  private imagePathRejected = false;
+  private pendingWarning?: RecordValue;
+
+  constructor(options: { generatedImagesRoot?: string } = {}) {
+    this.generatedImagesRoot = options.generatedImagesRoot ?? generatedImagesRootFor(process.env);
+  }
 
   input(itemId: string): RecordValue { return this.toolInputs.get(itemId) ?? {}; }
 
@@ -79,7 +88,14 @@ export class CodexAppServerEventMapper {
       converted = { type: 'web_search', id, query: str(item.query) };
     } else if (isImageGeneration(kind, item)) {
       const image = { ...object(item.extension), ...item };
-      const revisedPrompt = str(image.revisedPrompt), savedPath = str(image.savedPath), generationId = str(image.generationId);
+      const revisedPrompt = str(image.revisedPrompt), rawSavedPath = str(image.savedPath), generationId = str(image.generationId);
+      // 模型给的 savedPath 只是线索：必须落在 Codex 生图目录内的真实图片才透出
+      const saved = rawSavedPath ? acceptGeneratedImagePath(rawSavedPath, this.generatedImagesRoot) : null;
+      if (rawSavedPath && !saved && !this.imagePathRejected) {
+        // 只提示一次：伪造/越界的路径不应逐条刷屏，但也不能静默丢弃让人误以为图片丢失
+        this.imagePathRejected = true;
+        this.pendingWarning = { type: 'app.warning', message: '生成图片路径不在 Codex 生成图片目录内，已仅保留摘要' };
+      }
       const failure = str(image.failure) || str(object(image.failure).type) || str(object(image.failure).message);
       const failed = image.status === 'failed' || (completed && Boolean(failure));
       // The worker already projects image bytes into a reference summary; this
@@ -87,13 +103,22 @@ export class CodexAppServerEventMapper {
       const raw = image.result;
       const result = typeof raw === 'string' ? (raw.length <= 4096 ? raw : '[Image omitted from host event]') : '';
       converted = { type: 'image_generation', id, status: failed ? 'failed' : completed ? 'completed' : 'in_progress',
-        ...(revisedPrompt ? { revisedPrompt } : {}), ...(savedPath ? { savedPath } : {}),
+        ...(revisedPrompt ? { revisedPrompt } : {}), ...(saved ? { savedPath: saved } : {}),
         ...(generationId ? { generationId } : {}), ...(result ? { result } : {}), ...(failure ? { failure } : {}) };
-      this.toolInputs.set(id, { ...(revisedPrompt ? { prompt: revisedPrompt } : {}), ...(savedPath ? { savedPath } : {}) });
+      this.toolInputs.set(id, { ...(revisedPrompt ? { prompt: revisedPrompt } : {}), ...(saved ? { savedPath: saved } : {}) });
     }
     if (converted && !completed) this.startedTools.add(id);
     if (completed) this.startedTools.delete(id);
-    return converted ? this.withFileWarning({ type: completed ? 'item.completed' : 'item.started', item: converted }) : [];
+    if (!converted) return this.takeWarning([]);
+    return this.takeWarning(this.withFileWarning({ type: completed ? 'item.completed' : 'item.started', item: converted }));
+  }
+
+  /** 把一次性警告插到本批事件前面（与 withFileWarning 一样只发一次）。 */
+  private takeWarning(events: unknown[]): unknown[] {
+    const warning = this.pendingWarning;
+    if (!warning) return events;
+    this.pendingWarning = undefined;
+    return [warning, ...events];
   }
 
   private withFileWarning(event: unknown): unknown[] {

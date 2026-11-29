@@ -572,19 +572,23 @@ worker 与传输层对单帧设 1 MiB 上限（`MAX_APP_SERVER_FRAME_BYTES` / `M
 
 事件映射侧 `appServerEvents.ts` 把图片生成投影成 `image_generation` 条目（`protocol.ts` 的 `CodexThreadItem`、`streamMap.ts` 的输入/输出投影、`tools/policy.ts` 归为 `edit` 类原生工具），`result` 超过 4096 字符时同样换摘要。
 
-**渲染层图片预览（2026-11-05）**：`image_generation` 工具卡的 `savedPath` 现在内联渲染 168×168 缩略图，点击开 `ImageLightbox` 大图（`ToolVisuals.classifyTool` 同时给它「生成图片 · prompt」摘要）。分工：`chatSurface/generatedImageSource.ts` 只从工具事件输入里取 `savedPath` 做安全闸门，`components/ToolImagePreview.tsx` 负责渲染与失败回退。
+**图片引用闸门与渲染层图片预览（2026-11-05，2026-11-29 加固）**：`image_generation` 工具卡的 `savedPath` 内联渲染 168×168 缩略图，点击开 `ImageLightbox` 大图（`ToolVisuals.classifyTool` 同时给它「生成图片 · prompt」摘要）。`savedPath` 来自模型输出，所以**权威校验在主进程**，渲染层只做词法纵深防御：
 
-- 只认 `input.savedPath`，且必须是 `trim` 后非空、≤1024 字符、不含 `\r`/`\n`/`\u0000`、无 URL scheme（Windows 盘符除外）、拒绝 `//` 协议相对 URL、必须绝对路径（`/…`、`X:\…`、`\\\\server\share`）、扩展名落在 `shared/mediaKinds` 的图片族。远程 http(s)、`data:`、`file:`、`muster-ws:`、相对路径一律返回空（不渲染 `img`，不猜路径）。用户输入或其他工具结果里的路径不会被当成图片来源。
+1. **主进程闸门**（`drivers/codex/generatedImageRef.ts`，`acceptGeneratedImagePath`）：根目录固定为 `<CODEX_HOME|~/.codex>/generated_images`（`generatedImagesRootFor(env)`，与运行中的 Codex 用同一 home），不接受任何事件输入拼进根；先做词法拦截（非绝对、UNC/协议相对、`..` 段、非图片扩展名、控制字符、超长），再 realpath 归一并判定「仍在根内」「是常规文件」「大小写折叠比较」（Windows/macOS 大小写不敏感，不能靠字符串前缀比）。文件还没落盘或已被清理时，要求父目录 realpath 仍在根内，返回「父目录 realpath + 文件名」——渲染层读不到就走占位，路径仍可见，整张卡片不因时序丢失。
+2. **事件映射**（`appServerEvents.ts`）：把闸门返回值写进 `item.savedPath` 与工具入参，模型给的原始字符串不再进 Host 事件；被拒绝的引用只保留卡片与摘要，并只发一条 `app.warning`（「生成图片路径不在 Codex 生成图片目录内，已仅保留摘要」），不逐条刷屏。`appServerTransport.ts` 按子进程 env 解析根后传给两个 mapper。
+3. **渲染层**：`chatSurface/generatedImageSource.ts` 只从工具事件输入里取 `savedPath` 再挡一轮词法（详见下），`components/ToolImagePreview.tsx` 负责渲染与失败回退。
+
+- 渲染层只认 `input.savedPath`，且必须是 `trim` 后非空、≤1024 字符、不含 `\r`/`\n`/`\u0000`、无 URL scheme（Windows 盘符除外）、拒绝 `//` 协议相对与 UNC、拒绝含 `..` 段、必须绝对路径（`/…`、`X:\…`）、扩展名落在 `shared/mediaKinds` 的图片族。远程 http(s)、`data:`、`file:`、`muster-ws:`、相对路径一律返回空（不渲染 `img`，不猜路径）。工具入参里的其他字段（`result`/`path` 等）不会被当成图片来源。
 - 路径转 URL 复用 `localMarkdownImage` 规则（`muster-ext://f/` 只读协议，webGateway 改写），不新开文件读取通道；base64 仍不进宿主事件。
 - 失败关闭：`img.onerror`（文件被清理、权限不足、非图片内容）与「路径不合法」都显示同尺寸虚线占位 + `role=status` 文案 + 路径文本，尺寸固定所以聊天滚动与流式追加不跳动；占位给出路径是让人能定位文件，不是静默吞掉。
 - 懒加载：`loading=lazy` + `decoding=async`，图片解码不阻塞流式渲染；缩略图 `object-fit: contain` 保持宽高比。
 - 状态无 effect：失败按具体 src 记账（`failedSrc`），换路径自然复位。
 
-已知边界：assistant 内嵌图片与其他工具结果仍只有摘要（超限帧的 `type: image` / `input_image` 会被投影成文本），没有可持久化本地路径就不伪造缩略图；`image_generation` 之外的来源想上内联图，需要引擎侧先给出受控本地路径。其他既有边界：`ImageLightbox` 的缩放工具条在约 390px 宽会横向溢出（`position: absolute; left: 50%` 加定宽内容，mermaid 大图同一套工具条同样受影响），这是查看器既有布局限制，不是本次缩略图改动引入，本次未改。
+已知边界：根目录内指向外部文件的硬链接无法用路径判断区分；同一 `generated_images` 根下的其他会话产物会被接受（同一 Codex 账号的生成结果）。assistant 内嵌图片与其他工具结果仍只有摘要（超限帧的 `type: image` / `input_image` 会被投影成文本），没有可持久化本地路径就不伪造缩略图；`image_generation` 之外的来源想上内联图，需要引擎侧先给出受控本地路径。其他既有边界：`ImageLightbox` 的缩放工具条在约 390px 宽会横向溢出（`position: absolute; left: 50%` 加定宽内容，mermaid 大图同一套工具条同样受影响），这是查看器既有布局限制，不是本次缩略图改动引入，本次未改。
 
 视觉验收（2026-11-05）：用临时 Electron harness 截真实 `ToolImagePreview`（真实 `chat.css` + `muster-ext` 协议读本地 PNG + `resolveAppearance` 注入真暗/亮主题 token），覆盖 920/390 宽 × 深/浅主题 + 点击放大态共 6 张，产物写到 Git 忽略的 `.tmp/ui-captures/` 不入库。结论：缩略图与失败占位在 390 窄栏同为 168×168 不跳动、深浅主题描边与路径文本可读。
 
-回归入口：`test/codex-image-frame.mjs`（投影与限额，含 2 MiB 图片生成帧、Extension 形状、内嵌 exec 输出里的 data URL、非图片大 base64/大文本仍报超限）、`test/codex-image-event-mapper.mjs`（mapper + streamMap 的条目、输入、成功/失败输出）、`test/tool-generated-image.mjs`（渲染层路径闸门：三平台绝对路径放行，远程/协议相对/scheme/相对/非图片扩展名拒绝）与 `test/unit/tool-image-preview.spec.tsx`（缩略图与懒加载、点击开大图并关闭、点击不冒泡展开工具卡、加载失败回退含路径、非法路径直接占位）。真实 Codex 图片回合未在本机复跑（复现需启动会撞同一 fatal 的 Codex Worker），修复依据是真实 rollout 事件形状与合成帧。
+回归入口：`test/codex-generated-image-ref.mjs`（主进程闸门：根内真实图片通过并返回 realpath；根外、`..`、UNC、协议相对、`\\?\` 前缀、`file://`、远程、相对路径、根目录本身/目录/非图片/无扩展名、根目录不存在或是文件、大小写变体、symlink/junction 逃逸全部拒绝；未落盘文件按父目录仍在根内才放行）、`test/codex-image-event-mapper.mjs`（mapper + streamMap 的条目、输入、成功/失败输出，以及伪造 `savedPath` 不透出且只警告一次）、`test/codex-image-frame.mjs`（投影与限额，含 2 MiB 图片生成帧、Extension 形状、内嵌 exec 输出里的 data URL、非图片大 base64/大文本仍报超限）、`test/tool-generated-image.mjs`（渲染层路径闸门：三平台绝对路径放行，远程/协议相对/UNC/`..`/scheme/相对/非图片扩展名拒绝）与 `test/unit/tool-image-preview.spec.tsx`（缩略图与懒加载、点击开大图并关闭、点击不冒泡展开工具卡、加载失败回退含路径、非法路径直接占位）。真实 Codex 图片回合未在本机复跑（复现需启动会撞同一 fatal 的 Codex Worker），修复依据是真实 rollout 事件形状与合成帧。
 
 ### 模型目录与会话覆盖
 

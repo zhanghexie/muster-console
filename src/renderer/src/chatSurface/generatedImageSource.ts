@@ -1,9 +1,12 @@
 /**
- * Codex `image_generation` 工具事件的内联图片门（纯函数）。
+ * Codex `image_generation` 工具事件的内联图片门（纯函数，纵深防御）。
  *
- * 只认工具事件自带的 `savedPath`：必须是绝对本地路径且扩展名属于图片族。
- * 远程地址（http/muster-ws/…）、`data:`/`file:` 等带 scheme 的串、相对路径一律
- * 拒绝——工具入参最终来自模型输出，不能当作渲染层文件读取的任意入口。
+ * 权威校验在主进程：`codex/generatedImageRef.ts` 只把落在本次 Codex home 下
+ * `generated_images` 目录内的真实图片（realpath 归一、拒绝 symlink 逃逸/`..`/UNC）
+ * 写进 Host 事件，渲染层拿到的 `savedPath` 已是被替换过的归一路径。
+ * 这里仍按词法再挡一层（不自作聪明地去拼根目录）：只认绝对本地图片路径，
+ * 远程地址（http/muster-ws/…）、`data:`/`file:` 等带 scheme 的串、相对路径、
+ * UNC、含 `..` 的路径一律拒绝——渲染层不把工具入参当成任意文件读取入口。
  * 图片本身走与聊天内图片/文件预览相同的只读媒体通道（localMarkdownImageUrl）。
  */
 import { mediaKindForPath } from '../../../shared/mediaKinds';
@@ -27,9 +30,11 @@ export function generatedImageSource(
   if (/[\r\n\u0000]/.test(path)) return null;
   // 带 scheme 的地址（Windows 盘符除外）不是本地生成图片路径
   if (HAS_SCHEME.test(path) && !DRIVE_PATH.test(path)) return null;
-  // `//host/a.png` 是协议相对 URL（浏览器会当远程地址加载），不是本地路径
-  if (path.startsWith('//')) return null;
-  const absolute = path.startsWith('/') || DRIVE_PATH.test(path) || path.startsWith('\\\\');
+  // `//host/a.png` 是协议相对 URL；`\\host\share` 是 UNC——都不是本地生成图片路径
+  if (/^[\\/]{2}/.test(path)) return null;
+  // `..` 段只可能是越界拼接；Codex 落盘路径不包含它
+  if (path.split(/[\\/]/).includes('..')) return null;
+  const absolute = path.startsWith('/') || DRIVE_PATH.test(path);
   if (!absolute) return null;
   if (mediaKindForPath(path) !== 'image') return null;
   const prompt = typeof input?.prompt === 'string' && input.prompt.trim() ? input.prompt : undefined;

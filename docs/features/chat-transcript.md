@@ -18,7 +18,7 @@
 
 工具卡展开后先显示命令或实际参数，再显示结果或读取内容。终端命令独立显示，其他参数仍可查阅。摘要中的文件链接显示文件名，悬停查看完整路径。搜索摘要显示匹配式或查询，MCP 调用显示工具名，无文件路径时显示服务名。迟到的参数沿用原调用 ID 更新卡片，展开状态随卡片保留。
 
-工具卡里的**本地生成图片**（目前只有 Codex `image_generation` 的 `savedPath`）在摘要下方渲染 168×168 缩略图，点击开 `ImageLightbox`；路径不合格、文件缺失或读取失败时换同尺寸占位并显示路径，摘要与布局不变。取路径的闸门在 `chatSurface/generatedImageSource.ts`，渲染与回退在 `components/ToolImagePreview.tsx`，只接受引擎给出的本地图片绝对路径（细节与回归入口见 [gui-worker-session.md](gui-worker-session.md#输出帧限额与图片投影)）。
+工具卡里的**本地生成图片**（目前只有 Codex `image_generation` 的 `savedPath`）在摘要下方渲染 168×168 缩略图，点击开 `ImageLightbox`；路径不合格、文件缺失或读取失败时换同尺寸占位并显示路径，摘要与布局不变。权威闸门在主进程（`drivers/codex/generatedImageRef.ts`：只放行 `generated_images` 根内 realpath 归一的真实图片），渲染层 `chatSurface/generatedImageSource.ts` 只做词法纵深防御，渲染与回退在 `components/ToolImagePreview.tsx`（细节与回归入口见 [gui-worker-session.md](gui-worker-session.md#输出帧限额与图片投影)）。
 
 GUI Worker 主动读到的来信正文是输出内容，折叠工具活动时继续显示；展开时位于原调用附近，快速切换不会产生重复卡片。宿主发给 Worker 的事件信仅在来源、主题和事件正文均匹配时翻译主题，其他信件及原始正文保持不变。调度主动读信的正文随工具结果进入模型上下文，调度聊天省略本次读取的来信卡片。
 
