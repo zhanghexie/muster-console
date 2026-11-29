@@ -17,7 +17,8 @@ import { armProcessDeadline } from './helpers/execute.mjs';
 import { inShard } from './helpers/shard.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const themes = ['dark', 'light'].filter((_, index) => inShard(index));
+// 每个主题固定取一个块序号（写死字面量，test-hygiene 要求声明与 inShard(<数字>) 成对）
+const themes = ['dark', 'light'].filter((_, index) => (index === 0 ? inShard(0) : inShard(1)));
 assert.ok(themes.length, 'The center split shard must select a theme');
 const releaseLease = acquireTestLease(root);
 const themeBudgetMs = 55_000;
