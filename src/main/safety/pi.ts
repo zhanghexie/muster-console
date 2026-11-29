@@ -13,7 +13,7 @@ import {
   normalizePiBaseUrl,
   primePiCatalogSnapshot,
 } from '../agent/piConfigSync';
-import { SAFETY_SYSTEM_PROMPT } from './prompt';
+import { MAX_SAFETY_DECISION_REASON_LENGTH, SAFETY_SYSTEM_PROMPT } from './prompt';
 import { collectEnvSecrets, redactSafetyEvidence, redactSafetyText, safetySecrets } from './redact';
 import { createSafetyGitEvidenceView, type SafetyEvidenceQuery } from './evidence';
 const SAFETY_TOOLS = ['safety_decide', 'safety_evidence', 'safety_rule'];
@@ -120,6 +120,7 @@ export function createSafetyPiReviewer(options: {
     signal: AbortSignal;
     envelope: SafetyEnvelope;
     receipt?: SafetyReviewResult;
+    reasonRetryVerdict?: SafetyReviewResult['verdict'];
     failure?: Error;
     modelFailure?: string;
     overflowRecoveryFailed?: boolean;
@@ -162,6 +163,18 @@ export function createSafetyPiReviewer(options: {
       a.request.onEvent?.({ type: 'error', message: detail });
     }
     return a.failure;
+  };
+  const logReceiptIssue = (a: Active, code: string, reasonLength?: number) => {
+    console.warn('[safety] decision receipt', {
+      requestId: a.request.requestId,
+      modelCall: a.count,
+      code,
+      ...(reasonLength === undefined ? {} : { reasonLength }),
+    });
+  };
+  const rejectReceipt = (a: Active, code: string, detail = '非法安全审核回执') => {
+    if (!a.failure) logReceiptIssue(a, code);
+    return setFailure(a, detail);
   };
   const disposeEntry = (id: string) => {
     const e = sessions.get(id);
@@ -292,7 +305,7 @@ export function createSafetyPiReviewer(options: {
             name: 'safety_decide',
             label: '审批裁决',
             description:
-              'For system_approval only: submit exactly one allow (通过) or concern (需要人工审核) with a concise factual reason. No direct deny or conversational reply. End the turn after this tool. Never use for human_chat.',
+              'For system_approval only: submit one allow (通过) or concern (需要人工审核). On reason_too_long, retry with the same verdict and a shorter reason. End the turn when the decision is acknowledged. Never use for human_chat.',
             parameters: {
               type: 'object',
               properties: {
@@ -300,7 +313,7 @@ export function createSafetyPiReviewer(options: {
                 fingerprint: { type: 'string' },
                 generation: { type: 'number' },
                 verdict: { type: 'string', enum: ['allow', 'concern'] },
-                reason: { type: 'string', description: 'Concise factual basis or specific risk/missing evidence. No questions, permission requests or dialogue.' },
+                reason: { type: 'string', description: `Concise factual basis or specific risk/missing evidence, at most ${MAX_SAFETY_DECISION_REASON_LENGTH} characters. No questions, permission requests or dialogue.` },
               },
               required: [
                 'requestId',
@@ -315,20 +328,17 @@ export function createSafetyPiReviewer(options: {
               const a = active(),
                 r = raw as unknown as SafetyReviewResult,
                 q = a.request;
-              if (
-                q.action === '__user_chat__' ||
-                a.modelFailure ||
-                r.requestId !== q.requestId ||
-                r.fingerprint !== q.fingerprint ||
-                r.generation !== q.generation ||
-                !['allow', 'concern'].includes(r.verdict) ||
-                !r.reason?.trim() ||
-                r.reason.length > 1000 ||
-                (a.receipt && r.verdict !== a.receipt.verdict)
-              ) {
-                a.failure = new Error('重复或非法安全审核回执');
-                throw a.failure;
-              }
+              if (a.failure) throw a.failure;
+              if (q.action === '__user_chat__') throw rejectReceipt(a, 'outside_approval');
+              if (a.modelFailure) throw rejectReceipt(a, 'model_failed');
+              if (r.requestId !== q.requestId) throw rejectReceipt(a, 'request_id_mismatch');
+              if (r.fingerprint !== q.fingerprint) throw rejectReceipt(a, 'fingerprint_mismatch');
+              if (r.generation !== q.generation) throw rejectReceipt(a, 'generation_mismatch');
+              if (r.verdict !== 'allow' && r.verdict !== 'concern') throw rejectReceipt(a, 'invalid_verdict');
+              if (typeof r.reason !== 'string' || !r.reason.trim()) throw rejectReceipt(a, 'empty_reason');
+              const priorVerdict = a.receipt?.verdict ?? a.reasonRetryVerdict;
+              if (priorVerdict && r.verdict !== priorVerdict)
+                throw rejectReceipt(a, 'verdict_conflict', '安全审核回执冲突');
               if (a.receipt) {
                 // Retain the original reason and the turn used to validate Git evidence.
                 return {
@@ -339,6 +349,18 @@ export function createSafetyPiReviewer(options: {
               if (r.verdict === 'allow') {
                 try { requireEvidenceForAllow(a, a.count); }
                 catch (error) { a.failure ??= error instanceof Error ? error : new Error(String(error)); throw a.failure; }
+              }
+              if (r.reason.length > MAX_SAFETY_DECISION_REASON_LENGTH) {
+                // The retry can repair the reason while preserving the verdict.
+                if (!a.reasonRetryVerdict) logReceiptIssue(a, 'reason_too_long', r.reason.length);
+                a.reasonRetryVerdict = r.verdict;
+                return {
+                  content: [{
+                    type: 'text',
+                    text: `reason_too_long: Decision pending. Resubmit the same verdict with a factual reason of at most ${MAX_SAFETY_DECISION_REASON_LENGTH} characters. Preserve material risks and missing evidence.`,
+                  }],
+                  details: {},
+                };
               }
               a.receiptAt = a.count;
               a.receipt = {
@@ -546,9 +568,9 @@ export function createSafetyPiReviewer(options: {
             a.request.onEvent?.({ type: 'tool-result', id: String(event.toolCallId ?? ''), output, isError: !!event.isError });
           }
           if (event.type === 'tool_execution_end' && event.isError) {
-            const detail = '安全裁决工具调用失败或回执非法';
-            a.failure ??= new Error(detail);
-            a.request.onEvent?.({ type: 'error', message: detail });
+            if (event.toolName === 'safety_decide' && !a.failure && !a.signal.aborted)
+              logReceiptIssue(a, 'tool_execution_failed');
+            setFailure(a, '安全裁决工具调用失败或回执非法');
           }
           if (
             a.request.action === '__user_chat__' &&
@@ -660,7 +682,9 @@ export function createSafetyPiReviewer(options: {
           verdict: 'concern',
           reason: a.text,
         };
-      if (!a.receipt) throw new Error('安全审核未返回结构化裁决');
+      if (!a.receipt) {
+        throw new Error(a.reasonRetryVerdict ? '安全审核裁决理由超长，未收到合规回执' : '安全审核未返回结构化裁决');
+      }
       if (a.receipt.verdict === 'allow') requireEvidenceForAllow(a, a.receiptAt ?? a.count);
       return a.receipt;
     } catch (error) {

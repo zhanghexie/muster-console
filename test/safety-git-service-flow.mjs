@@ -140,8 +140,11 @@ const server = http.createServer((req, res) => {
           if (current.pages.length > 0) queries = current.pages.splice(0, 12);
           if (!queries.length && current.decisions < (['full', 'compact'].includes(current.mode) ? 2 : 1)) {
             name = 'safety_decide';
-            queries = [{ requestId, fingerprint, generation, verdict: 'allow',
-              reason: current.decisions++ ? 'duplicate must preserve original verdict' : intent }];
+            const first = current.decisions++ === 0;
+            const reasons = current.mode === 'full'
+              ? ['x'.repeat(1186), intent]
+              : [intent, 'duplicate must preserve original verdict'];
+            queries = [{ requestId, fingerprint, generation, verdict: 'allow', reason: reasons[first ? 0 : 1] }];
           }
         }
       }
@@ -269,14 +272,31 @@ try {
     return false;
   } });
 
-  const { decision, attempts, bodies, decisions, reviews, humanReasons } = await authorize('ws', 'full', source);
+  const warnings = [];
+  const warn = console.warn;
+  let full;
+  console.warn = (...args) => {
+    if (args[0] === '[safety] decision receipt') warnings.push(args.slice(1));
+    else warn(...args);
+  };
+  try {
+    full = await authorize('ws', 'full', source);
+  } finally {
+    console.warn = warn;
+  }
+  const { decision, attempts, bodies, decisions, reviews, humanReasons } = full;
   console.log('Git approval sizes', JSON.stringify({ diffChars, providerRequests: bodies.length, attempts }));
   assert.equal(decision.allowed, true, humanReasons[0]);
   assert.ok(attempts.some(attempt => attempt.sdkChars > 262144));
   assert.ok(attempts.every(attempt => attempt.contextWindow === 256000 && attempt.estimatedTokens < attempt.contextWindow));
   assert.equal(attempts.length, bodies.length);
   assert.ok(attempts.length <= 12, 'parallel pages fit the existing Git model-call limit');
-  assert.equal(decisions, 2, 'the SDK processed a repeated allow');
+  assert.equal(decisions, 2, 'the SDK processed an overlong allow and its corrected receipt');
+  assert.ok(bodies.some(body => body.messages.some(message =>
+    message.role === 'tool' && message.content.startsWith('reason_too_long:'))),
+    'the model receives a retry instruction before submitting the corrected receipt');
+  assert.deepEqual(warnings, [[{ requestId: decision.requestId, modelCall: bodies.length - 2,
+    code: 'reason_too_long', reasonLength: 1186 }]], 'the diagnostic contains only host metadata');
   assert.deepEqual(humanReasons, []);
   assert.deepEqual(reviews.map(({ requestId, verdict }) => ({ requestId, verdict })), [
     { requestId: decision.requestId, verdict: 'allow' },

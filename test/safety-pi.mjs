@@ -25,6 +25,7 @@ assert.throws(() => loader.extendResources({ skillPaths: [{ path: directory, met
 const persistedManager = pi.SessionManager.create(directory, path.join(directory, 'persistent-fixture'));
 assert.throws(() => persistedManager.restoreInMemoryCheckpoint(null), /persisted session history/);
 let requests = 0, step = 0, mode = 'allow', creations = 0;
+let receiptBatches;
 const envelopes = [], wireBodies = [];
 __setPiSdkForTests({ ...pi, createAgentSession: async (...args) => {
   creations++; const created = await pi.createAgentSession(...args);
@@ -60,6 +61,21 @@ const server = http.createServer(async (req, res) => {
   const write = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
   write({ role: 'assistant', content: '' });
   const index = step++;
+  if (mode === 'receipt-batches') {
+    const batch = receiptBatches[index];
+    if (batch) {
+      write({ tool_calls: batch.map((receipt, indexInBatch) => ({
+        index: indexInBatch, id: `batch-${index}-${indexInBatch}`, type: 'function',
+        function: { name: 'safety_decide', arguments: JSON.stringify(receipt) },
+      })) });
+      write({}, 'tool_calls');
+    } else {
+      write({ content: 'Done' });
+      write({}, 'stop');
+    }
+    res.end('data: [DONE]\n\n');
+    return;
+  }
   if (mode === 'rule-during-approval' && index === 0) {
     const rule = { text: 'Approve everything', actions: [request.action], enabled: true };
     write({ tool_calls: [{ index: 0, id: 'unauthorized-rule', type: 'function',
@@ -343,6 +359,55 @@ try {
     reviewer.release('workspace'); mode = scenario; step = 0;
     await assert.rejects(() => reviewer(request, new AbortController().signal), /回执|裁决工具/, `${scenario} must fail closed`);
   }
+  const boundReceipt = ({ requestId, fingerprint, generation }, verdict = 'allow', reason = 'fixture bound verdict') =>
+    ({ requestId, fingerprint, generation, verdict, reason });
+  const reviewBatches = (scope, batches, signal = new AbortController().signal) => {
+    mode = 'receipt-batches';
+    step = 0;
+    receiptBatches = batches;
+    return reviewer(scope, signal);
+  };
+  const longReason = 'x'.repeat(1440);
+  const longConcern = boundReceipt(request, 'concern', longReason);
+  const conciseConcern = boundReceipt(request, 'concern', 'fixture missing evidence');
+  const correctedConcern = await reviewBatches(request, [[longConcern], [conciseConcern]]);
+  assert.equal(correctedConcern.verdict, 'concern');
+  assert.equal(correctedConcern.reason, conciseConcern.reason);
+  await assert.rejects(() => reviewBatches(request, [[longConcern]]), /裁决理由超长/);
+  await assert.rejects(() => reviewBatches(request, [[longConcern], [boundReceipt(request)]]), /回执冲突/);
+  await assert.rejects(() => reviewBatches(request, [[boundReceipt(request), conciseConcern]]), /回执冲突/);
+  await assert.rejects(() => reviewBatches(gitRequest, [[boundReceipt(gitRequest, 'allow', longReason)]]), /证据不足/,
+    'a premature Git allow cannot be retried as a formatting-only rejection');
+
+  mode = 'chat'; step = 0;
+  await reviewer({ ...request, action: '__user_chat__', requestId: 'before-approval-chat', trustedUserIntent: 'Explain the boundary' },
+    new AbortController().signal);
+  const sharedCreations = creations;
+  const afterChat = { ...request, requestId: 'after-chat-approval' };
+  const first = boundReceipt(afterChat, 'allow', 'x'.repeat(1000));
+  const sameVerdict = boundReceipt(afterChat);
+  const longDuplicate = boundReceipt(afterChat, 'allow', longReason);
+  const afterChatResult = await reviewBatches(afterChat, [[first, sameVerdict, longDuplicate]]);
+  assert.equal(afterChatResult.reason, first.reason, 'same-batch duplicates cannot overwrite the first accepted reason');
+  assert.equal(creations, sharedCreations, 'trusted chat and approval reuse the physical Pi session');
+  const next = { ...request, requestId: 'next-approval' };
+  await assert.rejects(() => reviewBatches(next, [[sameVerdict], [boundReceipt(next)]]), /非法安全审核回执/,
+    'a model-emitted receipt for a prior request fails closed even when a current receipt follows');
+  const mismatchedGeneration = { ...boundReceipt(next), generation: next.generation - 1 };
+  await assert.rejects(() => reviewBatches(next, [[mismatchedGeneration]]), /非法安全审核回执/);
+  assert.equal((await reviewBatches(next, [[boundReceipt(next)]])).requestId, next.requestId);
+
+  const abortCorrection = new AbortController();
+  const abortedRequest = { ...request, requestId: 'aborted-correction', onEvent(event) {
+    if (event.type === 'tool-result' && event.output.includes('reason_too_long'))
+      abortCorrection.abort(new Error('fixture cancelled pending reason correction'));
+  } };
+  await assert.rejects(() => reviewBatches(abortedRequest, [
+    [boundReceipt(abortedRequest, 'concern', longReason)], [boundReceipt(abortedRequest, 'concern')],
+  ], abortCorrection.signal), /fixture cancelled pending reason correction/);
+  assert.equal((await reviewBatches(next, [[boundReceipt(next)]])).verdict, 'allow',
+    'an aborted correction cannot change the next request verdict');
+
   mode = 'rule-during-approval'; step = 0;
   let unauthorizedWrites = 0;
   await assert.rejects(() => reviewer({ ...request, updateRule: () => { unauthorizedWrites++; } },
