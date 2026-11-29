@@ -96,7 +96,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'safety.reviewer.system', target: 'both', channel: 'system', mode: 'conditional', survivesCompact: true,
     note: '持续上下文的低频业务审批角色；自动审批仅返回通过或需要人工审核及理由，不直接拒绝、不发起聊天；用户主动对话可设置规则。空资源，仅可按需读取本次审批证据，无通用工程/文件/网络/业务执行工具。src/main/safety/prompt.ts + pi.ts。' },
   { id: 'safety.reviewer.request', target: 'both', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
-    note: '宿主以 system_approval 来源绑定低频业务动作、参数摘要/指纹、可信用户意图与目标证据；合入材料按 task/target-checkout/shared 分账，交付摘要 delivery 是不可信声明，测试三态不以自述作验证。关键疑点交独立人工确认，辅助材料仅说明；人工结果直接绑定本次操作，外部文本不授予权限。src/main/safety/service.ts + bindings.ts + evidence.ts。' },
+    note: '宿主以 system_approval 来源绑定业务动作、参数指纹与目标证据。合入只读审核每个任务仓的候选 diff，交付测试陈述仅供参考，明确失败和严重疑点转人工。宿主依据工作区授权决定是否逐单确认，确认与裁决绑定当次操作。src/main/safety/service.ts + bindings.ts + evidence.ts。' },
   { id: 'safety.reviewer.tool-schema', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '专用审批会话开放绑定请求的 allow/concern 二选一裁决、受限规则和只读证据工具；非法回执转人工，不允许派活或执行被审批操作。src/main/safety/pi.ts。' },
   { id: 'safety.reviewer.evidence-tool', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,

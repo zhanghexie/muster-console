@@ -14,6 +14,7 @@ const load = rel => import(pathToFileURL(compile(rel)).href);
 const { integrateSessionWorktree } = await load('main/git/worktreeIntegrate.ts');
 const { integrateTaskWorktrees } = await load('main/git/worktreeTaskIntegrate.ts');
 const { mergeIsolateBranch } = await load('main/git/mergeIsolate.ts');
+const { bindApprovedIntegration } = await load('main/git/approvedIntegration.ts');
 const { normalizeSessionWorktrees } = await load('shared/sessionWorktrees.ts');
 const { sourcePathKey } = await load('main/workspacePaths.ts');
 const { workspaceRootUsesFor } = await load('main/workspaceRootUses.ts');
@@ -68,6 +69,14 @@ const started = Date.now();
 const heads = task => task.groups.flatMap(group => [git(group.source.mainRepo, 'rev-parse', 'main'),
   ...group.repos.map(repo => git(path.join(group.source.mainRepo, repo.path), 'rev-parse', 'main'))]);
 const statuses = task => task.owner.worktreeGroups.groups.map(group => group.integration?.map(entry => entry.status));
+const reviewed = task => bindApprovedIntegration({ repositories: task.groups.flatMap(group => [
+  { path: '', branch: group.branch }, ...group.repos
+].map(repo => {
+  const root = path.join(group.path, repo.path);
+  const commit = git(root, 'rev-parse', 'HEAD');
+  return { root, role: 'task', head: commit, source: commit, sourceRef: `refs/heads/${repo.branch}`,
+    target: git(root, 'rev-parse', 'refs/heads/main'), targetRef: 'refs/heads/main' };
+})) }, () => {});
 try {
   const dirty = setup('dirty'); const original = heads(dirty);
   fs.writeFileSync(path.join(dirty.groups[1].path, 'untracked.txt'), 'user work');
@@ -90,6 +99,13 @@ try {
   await assert.rejects(integrateSessionWorktree(target.ctx, target.owner.id, { ...mergeOpts, targetBranch: 'release' }), /跨组任务合入停止/);
   assert.deepEqual(heads(target), targetHeads, 'a missing target in any group precedes the first merge');
 
+  const drift = setup('review-drift');
+  const driftApproval = reviewed(drift);
+  commit(drift.groups[2].source.mainRepo, 'late target commit');
+  const driftHeads = heads(drift);
+  await assert.rejects(integrateSessionWorktree(drift.ctx, drift.owner.id, { ...mergeOpts, approvedIntegration: driftApproval }), /target changed after review/);
+  assert.deepEqual(heads(drift), driftHeads, 'target drift in the last group blocks every reviewed merge');
+
   const busy = setup('busy'); const busyHeads = heads(busy);
   fs.writeFileSync(path.join(busy.groups[1].source.mainRepo, '.git', 'index.lock'), 'external operation');
   const busyResult = await integrateTaskWorktrees(busy.ctx, busy.owner, mergeOpts);
@@ -107,7 +123,8 @@ try {
   const partial = setup('partial', true); const before = heads(partial);
   const hook = path.join(partial.groups[1].source.mainRepo, '.git', 'hooks', 'pre-merge-commit');
   fs.writeFileSync(hook, '#!/bin/sh\necho fixture-second-group-hook >&2\nexit 1\n'); fs.chmodSync(hook, 0o755);
-  await assert.rejects(integrateSessionWorktree(partial.ctx, partial.owner.id, mergeOpts), /fixture-second-group-hook/);
+  await assert.rejects(integrateSessionWorktree(partial.ctx, partial.owner.id, { ...mergeOpts, approvedIntegration: reviewed(partial) }),
+    error => error.partial && /fixture-second-group-hook/.test(error.message));
   assert.deepEqual(statuses(partial), [['merged', 'merged'], ['merged', 'failed'], ['not-started']]);
   const after = heads(partial);
   assert.notEqual(after[0], before[0]); assert.notEqual(after[1], before[1]); assert.notEqual(after[3], before[3]);
@@ -118,7 +135,7 @@ try {
     row.worktreeGroups.groups[1].integration.at(-1).status === 'not-started'), 'completed groups are saved before a later failure');
   // Reload exactly the persisted record, then retry without remerging successful repositories.
   partial.restart(); fs.unlinkSync(hook);
-  const integrated = await integrateSessionWorktree(partial.ctx, partial.owner.id, mergeOpts);
+  const integrated = await integrateSessionWorktree(partial.ctx, partial.owner.id, { ...mergeOpts, approvedIntegration: reviewed(partial) });
   assert.equal(integrated.merged, true); assert.equal(integrated.cleanup, 'scheduled');
   assert.deepEqual(integrated.groups.map(group => [group.groupId, group.rootId, group.repos.map(repo => repo.repo)]),
     [['a', 'a', ['Plugins/A', '']], ['b', 'b', ['Plugins/A', '']], ['c', 'c', ['']]], 'duplicate nested labels remain grouped by stable identities');

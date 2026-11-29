@@ -71,7 +71,7 @@ export function buildGuiWorkerPromptSections(opts: GuiWorkerPromptOpts): { openi
     isolated ? [
       hasStatus ? WORKER_ISOLATION_GUIDANCE : 'Work in the assigned isolated worktree.',
       available.has('host.sessions.requestIntegrate')
-        ? `Call ${toolName('host.sessions.requestIntegrate')} after explicit user approval.` : ''
+        ? `Call ${toolName('host.sessions.requestIntegrate')} once delivery is ready and any explicit acceptance conditions are met.` : ''
     ].filter(Boolean).join(' ') : '',
     available.has('host.turnChanges.trackFiles')
       ? `For edits review may miss (e.g. shell or scripts), register exact paths before and after with ${toolName('host.turnChanges.trackFiles')}. See ~/.muster/skills/turn-changes/SKILL.md.` : '',

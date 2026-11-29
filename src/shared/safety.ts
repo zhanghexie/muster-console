@@ -1,4 +1,5 @@
 import type { GuiChatMessage } from './guiWorker';
+import type { IntegrationReviewVerdict } from './workspaceAutoMerge';
 
 export type SafetyStreamEvent =
   | { type: 'model-start' }
@@ -23,11 +24,11 @@ export interface SafetyGitEvidence {
     targetRef?: string;
     source?: string;
     target?: string;
+    head?: string;
     unavailable?: string;
     role?: 'task' | 'target-checkout' | 'shared';
     roleUnknown?: boolean;
     workingTreeEvidence?: 'informational' | 'critical';
-    tests?: { status: 'verified-pass' | 'verified-fail' | 'not-collected'; reason?: string };
     status?: unknown;
     untrackedFiles?: unknown[];
     content: Partial<Record<'diff' | 'workingDiff' | 'stagedDiff' | 'commits', string>>;
@@ -51,6 +52,11 @@ export interface SafetyOperation {
   targetFingerprint?: string;
   signal?: AbortSignal;
   humanConfirm?: (reason: string, signal?: AbortSignal) => Promise<boolean>;
+  /** Host-owned controls for a single integration request. */
+  integrationApproval?: {
+    requireHuman: boolean;
+    onReview?: (review: IntegrationReviewVerdict) => void;
+  };
 }
 export interface SafetyDecision {
   allowed: boolean;

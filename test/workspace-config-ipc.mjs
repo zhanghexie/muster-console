@@ -59,7 +59,7 @@ const agentSessions = {
 const workspaces = new WorkspaceService(config); workspaces.setRootRemovalGuard(() => 'running task uses b');
 let extensionRefreshes = 0;
 const ctx = {
-  config, workspaces, agentSessions, sessions: { list: () => [] }, getWindow: () => null,
+  config, workspaces, agentSessions, sessions: { list: () => [], onAutoMergeChanged: () => () => {} }, getWindow: () => null,
   extensionSystem: { refresh: () => { extensionRefreshes++; } }
 };
 const orchestrator = { invalidatePiSession: () => { invalidations++; } };
@@ -70,6 +70,10 @@ registerWorkspaceIpc(ctx, orchestrator, () => {
   watcher.syncFromConfig();
 });
 registerFsIpc(ctx, orchestrator, watcher);
+await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0], {
+  id: 'web-test', kind: 'web', isAlive: () => true
+}), /Web IPC permission denied/);
+await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0]), /requires the desktop workbench/);
 const original = structuredClone(cfg);
 const patches = [
   { workspaces: [{ ...cfg.workspaces[0], roots: [{ id: 'a', path: a }] }] },

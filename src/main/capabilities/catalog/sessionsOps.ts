@@ -115,7 +115,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.requestIntegrate',
     schedulerHidden: true,
     description:
-      'Called by the Worker after the user accepts: notifies the scheduler to integrate this session\'s isolated worktree into the main branch. Do not git merge / git worktree remove yourself. The scheduler will call sessions.integrate (confirmation per the approval policy, shown by default).',
+      'Sends the scheduler a request to review and integrate the committed isolated task tree. Use when the delivery is ready and any explicit task acceptance conditions are met. The scheduler requests approval=auto and the host enforces the workspace policy.',
     dangerous: false,
     parameters: {
       type: 'object',
@@ -188,7 +188,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'sessions.integrate',
     description:
-      "After acceptance, host merges into main, completes the session and removes its task tree; Workers must not merge/remove it themselves. Dirty task trees, overlapping main changes and conflicts block; non-overlapping dirt is allowed. Changed package/lock files trigger npm install and available typecheck unless skipped. Multi-repo: any preflight conflict rejects all; unchanged repos skip, nested merge first; actual merge failures may leave partial results without rollback. Inspect repos results. Confirmed failures notify the user; auto failures emit merge_blocked.",
+      "Reviews and integrates the committed isolated task tree into its target branch. Request approval=auto for ready Worker deliveries. Workspace policy and the independent read-only review decide whether human confirmation is required. Dirty task trees and overlapping target changes block. Existing post-merge npm/typecheck gates apply. Multi-repo: any preflight conflict rejects all; execution failures may leave partial results.",
     dangerous: true,
     confirmAction: '合入',
     confirmSummary: (args) => integrateConfirmSummary(args),
@@ -230,7 +230,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
           type: 'string',
           enum: ['auto', 'required'],
           description:
-            "required (default)=confirm. auto=only simple bug/style/copy changes, with notification+acceptance record. Product shape/data flow/IPC changes or uncertainty require confirmation."
+            "Use auto for ready Worker deliveries. With workspace automatic integration enabled, a passing review can merge without a dialog. With the setting off, auto behaves as required. required (default) always asks for human confirmation."
         }
       }
     }

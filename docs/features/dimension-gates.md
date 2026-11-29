@@ -11,9 +11,11 @@
 Worker 报 `needs_you`（交验）时，宿主先对**本次交付的改动**跑一组**零 LLM 的机械维度检查**（编译不过类语义维度不做机械检查，交给调度教学——见 §5）。设计定案（夜批决议）：
 
 - **硬阻断**：任一维度红灯的会话**不进「需要你」列**——卡片留在工作列（工作中 lane）带红灯徽标，验收 API（`sessions.review` passed）同时被阻断。
-- **逃生门**：红灯会话看板右键「强制验收（跳过维度门）」→ 确认框展示红灯详情 → 确认后按验收通过处理，验收账本留痕 `dimension-gate-override：详情`（重启可查，同 approval=auto 先例）。LLM 侧等价参数 `sessions.review` 的 `skipDimensionGate=true`。
+- **逃生门**：红灯会话看板右键「强制验收（跳过维度门）」→ 确认框展示红灯详情 → 确认后按验收通过处理，验收账本留痕 `dimension-gate-override：详情`。LLM 侧等价参数 `sessions.review` 的 `skipDimensionGate=true`。
 - **人是终审不变**：手工会话（未收编 orchestrated）不进门，人验即终局（与 R-08 授权方向一致）；只有编排会话（`orchestrated=true`）的 needs_you 触发。
 - **混合执行者**：机械脚本管 i18n/动画这类可静态判定的维度；常规维度（编译/测试/规约）靠调度教学自查（§5），不设机械门。
+
+调度在安排 `sessions.integrate` 前仍应处理已知的维度门红灯。工作区自动合入授权只改变安全审核通过后的逐单确认，`sessions.review` 的红灯阻断和人工强制验收继续沿用此处合同。[隔离 worktree](isolate-worktree.md)
 
 ## 2. 维度注册表
 

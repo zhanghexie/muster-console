@@ -28,6 +28,7 @@ import type { RuntimeAwarenessStore } from '../awareness/store';
 import { integrateRepoGroup, nestedRepoMainPath, nestedWorktreePath } from './nestedRepos';
 import { resolveSessionMainRepo, type SessionWorktreeCtx } from './worktreeSessionOps';
 import { integrateTaskWorktrees } from './worktreeTaskIntegrate';
+import type { ApprovedIntegration } from './approvedIntegration';
 
 /** integrate 后留给用户看一眼「已完成」再自动归档的时间 */
 export const INTEGRATE_ARCHIVE_DELAY_MS = 2_500;
@@ -39,7 +40,13 @@ export type IntegrateWorktreeOpts = {
   confirmNote?: string;
   /** 人手动触发（确认门 / review）失败时弹桌面 toast；调度 auto 免批不传 */
   notifyUserOnFail?: boolean;
+  /** Only the session approval service can bind reviewed repositories. */
+  approvedIntegration?: ApprovedIntegration;
 } & MergeIsolateOptions;
+
+export class WorktreeIntegrationError extends Error {
+  constructor(message: string, readonly partial: boolean) { super(message); }
+}
 
 /** integrate 收尾额外回接的服务回调（setPhase/setArchived 等公开方法转发） */
 export interface SessionIntegrateCtx extends SessionWorktreeCtx {
@@ -148,7 +155,7 @@ function finishIntegrate(
   ctx.recordAcceptance(s.id, {
     at: Date.now(),
     decision: 'passed',
-    ...(result.approval === 'auto' && result.acceptanceNote
+    ...(result.approval === 'auto'
       ? { note: integrateAutoAcceptanceNote(result.acceptanceNote) }
       : {})
   });
@@ -220,7 +227,7 @@ export async function integrateSessionWorktree(
       const fact = ctx.awareness?.recordIntegrate({ ts: Date.now(), sessionId: s.id, workspaceId: s.workspaceId,
         ok: task.ok, message: task.message, branch: s.worktreeBranch });
       if (fact) ctx.emitRuntimeFacts([fact]);
-      if (!task.ok) throw new Error(task.message);
+      if (!task.ok) throw new WorktreeIntegrationError(task.message, task.groups.some(group => group.repos.some(repo => repo.status === 'merged')));
       return finishIntegrate(ctx, s, { merged: true, cleanup: 'scheduled',
         approval: resolveIntegrateApproval(opts?.approval), ...(opts && acceptanceNoteFor(opts)),
         groups: task.groups, ...(task.warnings.length ? { warnings: task.warnings } : {}),
@@ -261,6 +268,7 @@ export async function integrateSessionWorktree(
       mainBranch: s.worktreeBranch,
       ...(s.worktreeBaseBranch ? { mainBaseBranch: s.worktreeBaseBranch } : {}),
       repos: s.worktreeRepoSet,
+      approvedIntegration: opts?.approvedIntegration,
       merge: {
         ...(opts?.targetBranch?.trim() ? { targetBranch: opts.targetBranch.trim() } : {}),
         ...(opts?.message?.trim() ? { message: opts.message.trim() } : {}),
@@ -288,7 +296,7 @@ export async function integrateSessionWorktree(
       });
       if (fail) ctx.emitRuntimeFacts([fail]);
       notifyIntegrateFail(ctx, s, group.message, opts?.notifyUserOnFail);
-      throw new Error(group.message);
+      throw new WorktreeIntegrationError(group.message, group.entries.some(repo => repo.status === 'merged'));
     }
     const okFact = ctx.awareness?.recordIntegrate({
       ts: Date.now(),
@@ -321,7 +329,7 @@ export async function integrateSessionWorktree(
     skipNpmInstall: opts?.skipNpmInstall,
     skipTypecheck: opts?.skipTypecheck,
     onGateFail: opts?.onGateFail
-  });
+  }, opts?.approvedIntegration);
   if (!merge.ok) {
     const fail = ctx.awareness?.recordIntegrate({
       ts: Date.now(),

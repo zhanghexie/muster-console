@@ -65,10 +65,7 @@ import {
   planCloseBatch,
   sessionToConfirmSnapshot
 } from '../../shared/sessionCloseBatch';
-import {
-  buildIntegrateAutoApprovalTrace,
-  shouldSkipIntegrateConfirm
-} from '../../shared/integrateApproval';
+import { buildIntegrateAutoApprovalTrace } from '../../shared/integrateApproval';
 import { previewFromToolArgs } from '../../shared/permissionOption';
 import { authorizeSafetyOperation } from '../safety/bindings';
 import { safetyRisk } from '../safety/policy';
@@ -374,7 +371,6 @@ async function executeToolInner(
     return { ok: false, error: t('未知工具: {{name}}', { name: dotName }) };
   }
 
-  const skipIntegrateConfirm = def.dangerous && shouldSkipIntegrateConfirm(dotName, args);
   const ownsCodeReview = ['extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.submit', 'extensions.retryReview', 'sessions.integrateWorktree', 'sessions.integrate', 'sessions.delete', 'apps.install', 'apps.setEnabled'].includes(dotName);
   if (safetyRisk({ action: dotName, args, source: 'catalog', workspaceId: '' }) === 'high' && !ownsCodeReview && !shouldSkipReviewConfirm(dotName, args)) {
     opts.onConfirming?.();
@@ -420,8 +416,9 @@ async function executeToolInner(
       return { ok: false, code: result.code, result,
         error: 'message' in result && typeof result.message === 'string' ? result.message : result.code };
     }
-    if (skipIntegrateConfirm) {
-      emitIntegrateAutoApprovalTrace(ctx, args);
+    if (dotName === 'sessions.integrate' && result && typeof result === 'object' &&
+        'approval' in result && result.approval === 'auto' && 'merged' in result && result.merged === true) {
+      emitIntegrateAutoApprovalTrace(ctx, args, 'target' in result && typeof result.target === 'string' ? result.target : undefined);
     }
     return {
       ok: true,
@@ -434,7 +431,7 @@ async function executeToolInner(
 }
 
 /** 免审批合入成功后的桌面 toast（NotifyStore 内存账本 + toast）；验收账本由 integrateWorktree 落盘 */
-function emitIntegrateAutoApprovalTrace(ctx: AppContext, args: Record<string, unknown>): void {
+function emitIntegrateAutoApprovalTrace(ctx: AppContext, args: Record<string, unknown>, mergedTarget?: string): void {
   const sid = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
   let sess = sid ? ctx.sessions.get(sid) : undefined;
   if (!sess && sid) {
@@ -446,7 +443,7 @@ function emitIntegrateAutoApprovalTrace(ctx: AppContext, args: Record<string, un
     }
   }
   const target =
-    typeof args.target === 'string' && args.target.trim() ? args.target.trim() : 'main';
+    mergedTarget || (typeof args.target === 'string' && args.target.trim() ? args.target.trim() : 'main');
   const trace = buildIntegrateAutoApprovalTrace({
     sessionName: sess?.name,
     sessionId: sess?.id || sid,
