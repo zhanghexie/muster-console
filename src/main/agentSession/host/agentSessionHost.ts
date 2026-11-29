@@ -351,6 +351,8 @@ export class AgentSessionHost implements HostCore {
       steerOnBusy?: boolean;
       hiddenFromTranscript?: boolean;
       fromInject?: boolean;
+      /** Host-created task text carries an automatic context prefix. */
+      workerTask?: true;
       /** 可信历史调度来源：转写用调度身份；输入框发送不得传 */
       source?: ChatTranscriptSource;
       sourceAgent?: import('../../../shared/subagentCharacters').SourceAgentIdentity;

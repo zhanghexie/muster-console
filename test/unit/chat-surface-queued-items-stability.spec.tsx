@@ -13,7 +13,7 @@ import { mockHistoryRange } from './helpers/chat-history-mock';
  * 运行: npx vitest run test/unit/chat-surface-queued-items-stability.spec.tsx
  */
 import React from 'react';
-import { render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { vi, beforeEach } from 'vitest';
 import { StoreProvider } from '../../src/renderer/src/store';
 import {
@@ -22,6 +22,8 @@ import {
   resetOrchestratorListenersForTest
 } from '../../src/renderer/src/chatSurface/orchestratorSurface';
 import { useAgentSessionSurface } from '../../src/renderer/src/chatSurface/agentSessionSurface';
+import { QueueSendPanel } from '../../src/renderer/src/components/QueueSendPanel';
+import { formatGuiHostContext } from '../../src/shared/guiHostContext';
 import { currentApiMock } from './helpers/api-mock';
 import type { ChatSurface } from '../../src/shared/chatSurface';
 import type { ChatMessage } from '../../src/shared/types';
@@ -384,5 +386,47 @@ describe('GUI 会话面快照 queuedItems 引用稳定', () => {
         imagePreviews: [{ id: 'im1', url: 'data:image/png;base64,a' }]
       }
     ]);
+  });
+
+  it('委派条目编辑后只预览正文，发送和取回都使用完整文本', async () => {
+    const sessionId = 'sess-worker-queued-edit';
+    const context = formatGuiHostContext('Automatic worker context');
+    const task = guiMsg({
+      id: 'q1',
+      role: 'user',
+      queued: true,
+      workerTask: true,
+      parts: [{ kind: 'text', text: `${context}\n\n原始任务正文` }]
+    });
+    seedSession([task]);
+    const onSendNow = vi.fn();
+    const onEditToDraft = vi.fn();
+    function QueuePreview() {
+      const surface = useAgentSessionSurface({ sessionId, visible: true, runtimeId: 'pi' });
+      const { queuedItems } = React.useSyncExternalStore(surface.subscribe, surface.getSnapshot);
+      return <QueueSendPanel autoItems={queuedItems} manualItems={[]} busy
+        onSendNow={onSendNow} onEditToDraft={onEditToDraft}
+        onDelete={() => {}} onMoveLane={() => {}} onReorder={() => {}} />;
+    }
+
+    render(<StoreProvider><QueuePreview /></StoreProvider>);
+    const row = await screen.findByRole('button', { name: '取回输入框编辑' });
+    expect(row.textContent).toBe('原始任务正文');
+
+    const editedText = `${context}\n\n编辑后的任务正文`;
+    const editedTask = { ...task, parts: [{ kind: 'text' as const, text: editedText }] };
+    const mock = currentApiMock();
+    act(() => mock.emit('agentSession:event', { sessionId, kind: 'sync', messages: [editedTask] }));
+    expect(row.textContent).toBe('编辑后的任务正文');
+    expect(row.title).toBe('编辑后的任务正文');
+    fireEvent.click(screen.getByRole('button', { name: '立即发送' }));
+    expect(onSendNow).toHaveBeenCalledWith(expect.objectContaining({ text: editedText }), 'auto');
+    fireEvent.click(row);
+    expect(onEditToDraft).toHaveBeenCalledWith(expect.objectContaining({ text: editedText }), 'auto');
+
+    act(() => mock.emit('agentSession:event', {
+      sessionId, kind: 'sync', messages: [{ ...editedTask, workerTask: undefined }]
+    }));
+    expect(row.textContent).toBe(editedText);
   });
 });

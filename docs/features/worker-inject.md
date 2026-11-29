@@ -14,7 +14,7 @@ sessionsHost / 桌面新建任务 → tasks/delegate.delegateTask → 来源/仓
 
 `src/shared/workerBrief.ts` 的英文派活契约随 CLI 任务简报，以及 GUI 委派和 GUI 定时任务的首条聊天消息投递。由本工作区调度直接或经父 Worker 派出的任务，以调度为任务权威：调度可调整范围、验收口径和实现细节；任务疑问发 `host.mail.send to=scheduler`，有父会话时发 `to=parent`，不因这些调整向用户要求确认。合入、推送、发布、修改凭据、删除数据和对外发送仍需用户明确批准；已有用户明确指令和工具权限继续生效。隔离树的 `host.sessions.requestIntegrate` 仍须在用户明确批准之后调用，已有的明确批准不需要重复取得。
 
-通用任务入口也接受桌面直接提交和定时任务，所以文本以“由调度派出时”为条件，不把所有首信都宣称为调度派活。CLI 无任务的 `buildHostIntro` 不含契约；旧版 GUI 首信及已受理消息的恢复沿用原正文和回执，不为追加契约重投。GUI 的契约是实际发送消息的前缀，会进入聊天转写；任务正文与附件处理沿用既有路径。
+通用任务入口也接受桌面直接提交和定时任务，所以文本以“由调度派出时”为条件，不把所有首信都宣称为调度派活。CLI 无任务的 `buildHostIntro` 不含契约；旧版 GUI 首信及已受理消息的恢复沿用原正文和回执，不为追加契约重投。新建 GUI 任务使用共享的 `formatGuiHostContext` 将契约包装为 `<muster_host_context source="automatic">` 前缀。任务正文在块外原样投递，附件处理沿用既有路径。宿主在任务消息上写入 `workerTask` 来源标记，普通气泡和排队预览据此省略前缀，[Harness 透明](trajectory-view.md) 预览也隐藏成对的宿主块。`editQueued` 保存排队条目时保留派活标记，正文改动沿用原块，开头显式提供新块时以新块为准。宿主将完整文本同步写入队列和转写。
 
 新派活传 task、isolation 和 target。isolated 省略 isolationGroups 时只隔离 cwd 所属 Git 仓库，无法确定仓库时明确报错；显式 isolationGroups 要求每组给出 rootId、relativePath 和 repoSet（[] 表示仅主仓）。shared 不接受 isolationGroups，dispatch.run 的 isolated delegate 要求显式隔离组。宿主入队时固定来源和隔离范围，出队重验版本与物理身份。并发超限返回队列身份。带路由的会话在注册表写入事务中完成最终校验，提交前失败会回滚本次隔离资源。提交后的投递失败保留原会话 ID 供查验。
 
@@ -37,7 +37,7 @@ sessionsHost / 桌面新建任务 → tasks/delegate.delegateTask → 来源/仓
 
 不要求每次额外调用预检或填写长篇理由。已有 Git 查询和会话观察可用于判断，信息不足时先核查。桌面新建任务默认共享检出，用户可手动选择隔离，UI 提交最终布尔选择；每次打开默认 GUI 页签，显式切换 CLI 仍可创建 CLI 会话。runs.delegate 同样必须明确 isolation 和隔离范围；工作流 wf.delegate 使用显式 isolate:true/false，执行层不再接收 auto 或省略值。
 
-新建传统 CLI 会话的第一条引擎消息使用 `buildHostIntro` 或任务简报，直接携带宿主身份、上报方式、必要工具指引和当前全局规约。工具参数从注册的 MCP 定义或带会话令牌的 GET MUSTER_TOOL_URL 获取。GUI 与 CLI 的目录快照均合并可读写目录并单列额外只读范围。启动参数或 TTY 回退传递临时文件的读取指令。原生 CLI 自行绘制终端，可能展示读取指令。普通 Shell 不触发 Worker 介绍。GUI 首条引擎输入附加宿主说明；任务首信的聊天转写包含契约前缀及完整任务正文。
+新建传统 CLI 会话的第一条引擎消息使用 `buildHostIntro` 或任务简报，直接携带宿主身份、上报方式、必要工具指引和当前全局规约。工具参数从注册的 MCP 定义或带会话令牌的 GET MUSTER_TOOL_URL 获取。GUI 与 CLI 的目录快照均合并可读写目录并单列额外只读范围。启动参数或 TTY 回退传递临时文件的读取指令。原生 CLI 自行绘制终端，可能展示读取指令。普通 Shell 不触发 Worker 介绍。GUI 首条引擎输入附加宿主说明，发送记录保留完整输入供查验。
 
 工作区初始化仅迁移曾由工作台写入的 `muster` / `metaagent` 及其 `-memory` 成对标记。迁移保留块外原文，只含托管块的空壳文件会被移除。跳过符号链接、硬链接及未闭合的块。新工作区初始化和再次打开均不生成根指令文件。`HOST.md` 和 `HOST-EXT.md` 退出投递路径，升级时只清理匹配旧生成模板的文件。
 

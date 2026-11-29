@@ -2,7 +2,7 @@
 
 Core 会话还可用 `/record-requests` 打开[模型请求窗口](model-request-viewer.md)，录制每次模型 HTTP 发送的正文。
 
-GUI Worker 会话顶栏的「Harness 透明」开关默认关闭。开启后在用户气泡里展示实际发送的文本，并按引擎提供的数据展示注入详情、插话、模型调用计量和上下文压缩点。Pi 的原方案与决策记录见
+GUI Worker 会话顶栏的「Harness 透明」开关默认关闭。开启后在用户气泡里预览已发送的文本，隐藏宿主自动说明，并按引擎提供的数据展示注入详情、插话、模型调用计量和上下文压缩点。Pi 的原方案与决策记录见
 plans/implemented/pi-trajectory-plan.md（v3，2026-09-24 实施；
 2026-09-25 用户返修轮：注入卡显示策略重做 + 引擎真身捕获落地）；
 视觉基准 [prototypes/pi-trajectory-demo/](../prototypes/pi-trajectory-demo/)。
@@ -20,7 +20,9 @@ plans/implemented/pi-trajectory-plan.md（v3，2026-09-24 实施；
 （内存，不持久化；重开默认关）。**默认关 = 现状零变化**——标注组件只在开启态挂载；
 宿主静默插话（`steering:'host'`）关闭态整条滤除。
 
-开启后，有发送记录的用户气泡以纯文本呈现 driver 实际提交给 Harness 的内容。发送时用 `<muster_host_context source="automatic">` 标出宿主说明和逐轮上下文，界面同步呈现这些标记。发送记录通过 `engine-input` 事件关联到本轮用户消息，独立保存在 `userData/agent-inputs/`。历史 IPC 只返回引用，打开开关后通过 `agentSession:engineInput` 按消息读取。重新发送同一条消息时以最新一次提交为准，清空或删除会话会清理记录。升级前的消息和分叉继承的消息保留原文。图片仍由附件视图展示。Harness 在收到消息后自行组装的系统提示、历史、原生技能和模型请求由各引擎管理。
+开启后，有发送记录的用户气泡以纯文本预览 driver 实际提交给 Harness 的内容。「发送给 Harness 的完整文本」隐藏成对的 `<muster_host_context source="automatic">` 宿主块，并在标题旁显示「已隐藏宿主自动说明」。任务正文、其他来源的标签、转义和未配对的标签保留。预览用转写正文定位用户自己输入的标签。若引擎转换或重复文本导致无法可靠定位这些标签，则保留发送原文。普通气泡仅省略宿主标记的首条任务消息的派活前缀，旧版无标记的历史仍按原文显示。
+
+完整发送记录通过 `engine-input` 事件关联到本轮用户消息，独立保存在 `userData/agent-inputs/`。历史 IPC 只返回引用，打开开关后通过 `agentSession:engineInput` 按消息读取，气泡的「复制内容」仍复制发送原文。重新发送同一条消息以最新一次提交为准，清空或删除会话会清理记录。升级前和分叉继承的消息没有发送记录时显示转写正文。图片继续使用附件视图。Harness 在收到消息后自行组装的系统提示、历史、原生技能和模型请求由各引擎管理。
 
 ## 标注一览（§6 视觉规范）
 

@@ -183,6 +183,7 @@ export const frag: Record<string, string> = {
   'Harness 透明': 'Harness transparency',
   '在用户消息里显示发送给 Harness 的完整文本': 'Show the full text sent to the harness in user messages',
   '发送给 Harness 的完整文本': 'Full text sent to the harness',
+  '已隐藏宿主自动说明': 'Automatic host context hidden',
   '发送原文暂不可用': 'Sent text is unavailable',
   '记录本会话请求': 'Record requests in this session',
   '录制请求并打开面板（加 view 只查看历史）': 'Start recording requests and open the panel (add view to browse history)',

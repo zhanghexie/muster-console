@@ -106,7 +106,7 @@
 | [features/node-repl.md](features/node-repl.md) | **node-repl 持久代码执行（S2.2/T2）**：每会话持久执行内核跑在独立 worker_threads Worker（跨调用 globalThis）；generation 单调防 ABA；超时/取消由主进程 terminate 硬杀并重建上下文（不静默，同步/异步死循环均可杀）；会话关闭/退出释放；工具面 node_repl.js（用户语言 title） |
 | [features/core-context-compression.md](features/core-context-compression.md) | **Core 上下文压缩**：已消费结果的原位摘录、跨代检查点和当前分支证据取回 |
 | [features/model-request-viewer.md](features/model-request-viewer.md) | **模型请求录制**：Core 会话、扩展 AI 侧栏与调度共用 `/record-requests` 和「录制中」入口，查看实际 HTTP 正文、对照 Core 压缩来源并导出原始请求 ZIP |
-| [features/trajectory-view.md](features/trajectory-view.md) | **Harness 透明模式**：通过 GUI 会话顶栏菜单在用户气泡中查看实际发送的文本，按引擎支持显示注入快照、插话、模型调用计量和压缩点 |
+| [features/trajectory-view.md](features/trajectory-view.md) | **Harness 透明模式**：通过 GUI 会话顶栏菜单在用户气泡中预览已发送的文本，隐藏宿主自动说明，并按引擎支持显示注入快照、插话、模型调用计量和压缩点 |
 | [features/turn-checkpoint.md](features/turn-checkpoint.md) | **轮次文件改动与 checkpoint**：GUI/调度轮末文件卡、悬浮 Diff 与右侧审阅；中断后编辑/发送前询问回退；并行会话同文件冲突静默记录并在回退时说明；可核实归属的文本修改支持回退，内容/文件指纹/活动回合/可写范围校验保留后续修改；shell 和仅有路径的 runtime 事件标明来源未确认。工具边界 checkpoint 元信息继续保留 |
 | [features/composer-rich-input.md](features/composer-rich-input.md) | **Composer 富文本输入**：contenteditable 输入核替代 textarea+镜像层，批注/@文件//技能为原子胶囊（整删/跳光标/真 hover）；同步回路、序列化契约不变、粘贴净化与已知边界 |
 | [features/suggestion-capsules.md](features/suggestion-capsules.md) | **建议胶囊与回复补全**：GUI、调度和 CLI 模型提供最多 3 条建议回复，空输入框灰字预览、胶囊切换、Tab 接受为草稿；调度提问卡选项不进入建议框 |

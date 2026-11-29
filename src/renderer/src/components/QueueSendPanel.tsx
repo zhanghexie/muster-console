@@ -17,6 +17,8 @@ import { IconMore } from './icons';
 import { ImageLightbox } from './ImageLightbox';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { notifyComposerError } from './agentComposer/composerNotice';
+import type { ChatQueuedItem } from '../../../shared/chatSurface';
+import { omitGuiHostContextPrefix } from '../../../shared/guiHostContext';
 import { summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
 
 export type QueueLane = 'auto' | 'manual';
@@ -27,11 +29,7 @@ export type QueueLane = 'auto' | 'manual';
  *  预检拦截才能把条目退回手动清单；真实受理语义仍以主进程为准。 */
 export const AUTO_LANE_MAX_ITEMS = 8;
 
-export interface QueueItemView {
-  id: string;
-  text: string;
-  /** 随文图片张数（角标；带图行禁用「立即」——steer 不带图） */
-  imageCount?: number;
+export interface QueueItemView extends ChatQueuedItem {
   /** 缩略图预览（轻量，不含 base64；点击开灯箱） */
   imagePreviews?: Array<{ id: string; url: string; name?: string }>;
 }
@@ -152,7 +150,8 @@ function QueueRow(props: RowProps): React.JSX.Element {
   const { t } = useTranslation();
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const previews = item.imagePreviews ?? [];
-  const summary = summarizeWorkerModelMentions(item.text);
+  const body = item.workerTask ? omitGuiHostContextPrefix(item.text) : item.text;
+  const summary = summarizeWorkerModelMentions(body);
   const imgN = previews.length || (item.imageCount ?? 0);
 
   return (

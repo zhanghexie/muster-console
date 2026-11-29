@@ -1,5 +1,6 @@
 /** First input for an empty or assigned terminal Worker. */
 import { renderAgentRulesSection, type AgentRule } from './agentConduct';
+import { formatGuiHostContext } from './guiHostContext';
 import { buildWorkerMemoryGuidance } from './memoryFormat';
 import { SESSION_REMINDER_GUIDANCE } from './sessionReminders';
 import { buildVisualOutputGuidance } from './visualOutputGuidance';
@@ -24,7 +25,7 @@ export const WORKER_DELEGATION_CONTRACT =
   'Respect explicit user instructions and existing tool permissions.';
 
 export function buildWorkerTaskMessage(task: string): string {
-  return WORKER_DELEGATION_CONTRACT + (task ? `\n\n${task}` : '');
+  return formatGuiHostContext(WORKER_DELEGATION_CONTRACT) + (task ? `\n\n${task}` : '');
 }
 
 function hostGuidance(rules?: AgentRule[]): string[] {
