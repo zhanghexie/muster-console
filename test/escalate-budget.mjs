@@ -100,7 +100,7 @@ const { ACTOR_SESSION_ID_ARG: actorKey } = await import(
   pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
 );
 // 通信单通道：未答提问从消息账本派生（挂账层已退役）
-const { setAgentMessagesUserDataDir, readAgentMessageLedger } = await import(
+const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = await import(
   pathToFileURL(compile('main/metaAgent/messageStore.ts')).href
 );
 setAgentMessagesUserDataDir(tmp);
@@ -172,6 +172,9 @@ function reset() {
   worker.escalateBudget = {};
   worker.phase = undefined;
   worker.liveStatus = undefined;
+  // The store keeps SQLite connections cached for the process; Windows holds the
+  // mailbox directory open through them, so close first instead of hitting EPERM.
+  resetMessageStoreChainsForTest();
   fs.rmSync(path.join(tmp, 'agent-messages'), { recursive: true, force: true });
 }
 

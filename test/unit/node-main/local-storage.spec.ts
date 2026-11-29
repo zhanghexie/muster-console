@@ -343,13 +343,31 @@ it('processes more than 200 selected items and rejects batches beyond the shared
   const snapshot = await f.service.scan();
   const selections = snapshot.items.filter(item => item.action === 'session').map(item => ({ id: item.id }));
   expect(selections).toHaveLength(225);
+  // Managed roots are verified once per batch, not once per selected session: 225 sessions
+  // must not repeat the same realpath walk (that pushed this case past the 5s default).
+  const realpath = vi.spyOn(fs, 'realpathSync');
   await expect(f.service.clean(snapshot.id, selections)).resolves.toHaveLength(225);
+  expect(realpath.mock.calls.length).toBeLessThan(200);
+  realpath.mockRestore();
   expect(f.removeSession).toHaveBeenCalledTimes(225);
 
   const next = await f.service.scan();
   const tooMany = Array.from({ length: MAX_LOCAL_STORAGE_SELECTION + 1 }, (_, i) => ({ id: `item-${i}` }));
   await expect(f.service.clean(next.id, tooMany)).rejects.toThrow('存储项目选择无效');
   expect(f.removeSession).toHaveBeenCalledTimes(225);
+});
+
+it('refuses a session cleanup when a managed session root was redirected after the scan', async () => {
+  const f = fixture();
+  const snapshot = await f.service.scan();
+  const session = snapshot.items.find(item => item.category === 'sessions' && item.action === 'session')!;
+  const original = path.join(f.userData, 'agent-sessions'), moved = path.join(f.root, 'agent-sessions-before'), outside = path.join(f.root, 'outside-sessions');
+  fs.renameSync(original, moved); fs.mkdirSync(outside);
+  fs.symlinkSync(outside, original, process.platform === 'win32' ? 'junction' : 'dir');
+  const result = await f.service.clean(snapshot.id, [{ id: session.id }]);
+  expect(result[0].status).toBe('failed');
+  expect(result[0].error).toMatch(/存储目录已变化或被重定向/);
+  expect(f.removeSession).not.toHaveBeenCalled();
 });
 
 it('rejects an attachment directory redirected after the scan', async () => {

@@ -635,6 +635,18 @@ export class StorageInventory {
       }
       results.push(result); onResult?.(result);
     };
+    // Managed roots are process-wide constants and the user data root cannot move mid-batch,
+    // so remember which roots were already verified: a 225-session cleanup used to repeat the
+    // same realpath/lstat walk ~10× per session. Only successes are cached, so a redirected
+    // root keeps failing every affected session item exactly like before.
+    const verifiedRoots = new Set<string>();
+    const assertSessionRoots = (): void => {
+      for (const root of [...sessionFiles.keys(), 'conversation-attachments', 'session-handovers', 'turn-changes']) {
+        if (verifiedRoots.has(root)) continue;
+        assertManagedDirectory(this.deps.userData, root, true);
+        verifiedRoots.add(root);
+      }
+    };
     for (const id of ordered) {
       const selection = chosen.get(id)!;
       const target = targets.get(id);
@@ -651,9 +663,7 @@ export class StorageInventory {
         }
         validateLiveTarget(id, target);
         if (target.kind === 'session') {
-          for (const root of [...sessionFiles.keys(), 'conversation-attachments', 'session-handovers', 'turn-changes']) {
-            assertManagedDirectory(this.deps.userData, root, true);
-          }
+          assertSessionRoots();
           await this.deps.removeSession(target.sessionId!);
           startedSessions.add(target.sessionId!);
           // These paths are now owned by the session's background cleanup.

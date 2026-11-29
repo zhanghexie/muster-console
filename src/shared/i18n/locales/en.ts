@@ -674,7 +674,7 @@ export const en: Record<string, string> = {
   '只编辑正文；Catalog 摘要会在运行时自动拼接，无需也不应手写进正文。':
     'Edit the body only; the Catalog summary is appended automatically at runtime — no need to write it into the body yourself.',
   '恢复默认': 'Restore default',
-  '{{n}} 个工具': '{{n}} tools',
+  // '{{n}} 个工具' 属会话活动行（fragments/agentchat.ts），此处不再登记，避免重复词条。
   ' · 需确认': ' · confirm',
   '该分类暂无工具。': 'No tools in this category.',
   'Worker 经本机 Shell API 仅可调用下列工具，其余编排能力由调度 Agent 执行。':

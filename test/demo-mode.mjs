@@ -62,6 +62,11 @@ try {
     fs.mkdirSync(external); fs.writeFileSync(path.join(external, 'keep'), 'original');
     fs.symlinkSync(external, path.join(work, 'workspace-link'), process.platform === 'win32' ? 'junction' : 'dir');
     prepareScene(db.root, recordingOpts);
+    // Re-preparing the scene clones the author tree; the directory link must survive as a
+    // link to the same external folder (Windows re-creating it as a plain symlink would EPERM).
+    const clonedLink = path.join(work, 'workspace-link');
+    assert.ok(fs.lstatSync(clonedLink).isSymbolicLink(), 'scene clone keeps the workspace link');
+    assert.equal(fs.realpathSync(clonedLink), fs.realpathSync(external));
     const tape = startTape(recordings, 900, 640);
     tape.append([{ type: 4, timestamp: 100, data: {} }]);
     assert.deepEqual(listTapes(recordings), []);

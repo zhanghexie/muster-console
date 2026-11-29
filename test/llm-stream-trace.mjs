@@ -215,7 +215,11 @@ try {
       res.end();
     });
     try {
-      const { default: OpenAI } = await import('openai');
+      // `openai` is an exact dependency of @earendil-works/pi-ai, not a direct
+      // dependency here, so a clean install keeps it nested and a bare `import('openai')`
+      // fails with MODULE_NOT_FOUND. Load the same SDK the host actually runs.
+      const nested = path.join(root, 'node_modules', '@earendil-works', 'pi-ai', 'node_modules', 'openai', 'index.mjs');
+      const { default: OpenAI } = fs.existsSync(nested) ? await import(pathToFileURL(nested).href) : await import('openai');
       const traces = [];
       const traced = wrapFetchForLlmTrace(fetch, (t) => traces.push(t));
       const client = new OpenAI({

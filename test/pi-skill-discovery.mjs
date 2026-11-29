@@ -84,9 +84,18 @@ try {
     loader.extendResources({ skillPaths: [{ path: forbidden.at(-1), metadata: { source: 'fixture', scope: 'user', origin: 'package' } }] });
   } finally { Object.assign(fs, originals); syncBuiltinESMExports(); }
   assert.deepEqual(blockedReads, [], 'neither SDK nor policy scans excluded skill sources');
-  assert.deepEqual(loader.getSkills().skills.map(skill => skill.name).sort(), ['global-ok', 'linked-ok', 'project-ok']);
-  assert.ok(!loader.getSkills().skills.some(skill => skill.filePath.startsWith(path.join(home, '.muster'))),
-    'ordinary skill discovery leaves host-owned domain instructions outside SDK injection');
+  const discovered = loader.getSkills().skills;
+  // Pi GUI/dispatcher runtime paths include the host-owned ~/.muster/skills root
+  // (docs/features/skills.md#宿主内置技能). Host built-ins must stay host-owned there —
+  // never reported as user or project skills — while the excluded roots stay unread.
+  assert.deepEqual(discovered.map(skill => skill.name).sort(),
+    ['global-ok', 'linked-ok', 'memory', 'muster-extensions', 'project-ok', 'ui-widget-design']);
+  for (const skill of discovered.filter(item => item.filePath.startsWith(path.join(home, '.muster')))) {
+    assert.equal(skill.musterSkill?.source?.kind, 'mode', `${skill.name} must stay host-owned`);
+    assert.equal(skill.musterSkill?.source?.label, '宿主内置', `${skill.name} keeps the built-in label`);
+  }
+  assert.deepEqual(discovered.filter(item => !item.filePath.startsWith(path.join(home, '.muster'))).map(skill => skill.name).sort(),
+    ['global-ok', 'linked-ok', 'project-ok'], 'user and project sources keep their own labels');
   assert.equal(loader.getPrompts().prompts.length, 1, 'non-skill resources retain their explicit loader path');
   service.dispose();
   const sandboxHome = path.join(temp, 'sandbox-home');
@@ -100,7 +109,11 @@ try {
   assert.ok(sandboxSkills.some(skill => skill.name === 'sandbox-global'));
   assert.ok(!sandboxSkills.some(skill => skill.name === 'global-ok'), 'managed sandbox home does not fall back to the OS user skills');
   const memoryFile = path.join(memory, 'SKILL.md');
-  assert.equal(canReadDiscoveredSkill(memoryFile, sandboxSkills), false, 'skill discovery grants no implicit access to the other home');
+  // Sandbox isolation covers the user skill root; host built-ins stay discovered from the
+  // installer's public root and keep read access (docs/features/skills.md#宿主内置技能).
+  assert.equal(canReadDiscoveredSkill(memoryFile, sandboxSkills), true, 'host built-ins remain readable in a sandbox');
+  assert.equal(canReadDiscoveredSkill(path.join(home, '.agents/skills/global-ok/SKILL.md'), sandboxSkills), false,
+    'skill discovery grants no implicit access to the other home user skills');
   const fresh = path.join(temp, 'empty-project'); fs.mkdirSync(fresh);
   bridge.setSkillsManagementService(undefined);
   const reloadable = createSkillSourceLoader(pi, { cwd: fresh, agentDir, noExtensions: true, noContextFiles: true,
