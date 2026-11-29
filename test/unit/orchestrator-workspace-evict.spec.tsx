@@ -7,13 +7,15 @@ import { mockHistoryRange } from './helpers/chat-history-mock';
  * 「dead 工作区快照清空 / surfaceCache 逐出 / 重进重拉」断言转红。
  * 运行: npx vitest run test/unit/orchestrator-workspace-evict.spec.tsx
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { waitFor } from '@testing-library/react';
 import {
   ensureOrchestratorHistory,
   getOrchestratorSurface,
-  resetOrchestratorListenersForTest
+  resetOrchestratorListenersForTest,
+  setOrchestratorFallbackWs
 } from '../../src/renderer/src/chatSurface/orchestratorSurface';
+import { clearAttachmentDraft, composerAttachmentDraft, isCurrentAttachmentDraft } from '../../src/renderer/src/composerAttachmentDrafts';
 import { currentApiMock } from './helpers/api-mock';
 import type { ChatMessage } from '../../src/shared/types';
 
@@ -39,6 +41,11 @@ describe('调度面工作区缓存逐出（A2-5-1）', () => {
         disconnect(): void {}
       }
     );
+  });
+
+  afterEach(() => {
+    setOrchestratorFallbackWs(null);
+    for (const id of ['ws-alive', 'ws-dead', 'ws-reset']) clearAttachmentDraft(id);
   });
 
   it('closed 工作区键被逐出，存活工作区保留，重进重拉', async () => {
@@ -99,5 +106,35 @@ describe('调度面工作区缓存逐出（A2-5-1）', () => {
       expect(deadReAcquired.getSnapshot().messages.length).toBe(2);
       expect(contentOf(deadReAcquired.getSnapshot().messages[1])).toBe('已关闭区回复');
     });
+  });
+
+  it('releases the attachment draft of a removed workspace even during panel exit', () => {
+    const live = getOrchestratorSurface('ws-alive').caps.draftKey;
+    const removed = getOrchestratorSurface('ws-dead').caps.draftKey;
+    setOrchestratorFallbackWs(removed);
+    const keptDraft = composerAttachmentDraft(live);
+    const removedDraft = composerAttachmentDraft(removed);
+    removedDraft.images = [{ id: 'draft', data: 'aQ==', mimeType: 'image/png' }];
+    removedDraft.pending = 1;
+
+    currentApiMock().emit('workspaces:changed', {
+      workspaces: [{ id: live, path: 'E:/alive', name: 'Alive' }],
+      activeWorkspaceId: live
+    });
+    expect(isCurrentAttachmentDraft(live, keptDraft)).toBe(true);
+    expect(isCurrentAttachmentDraft(removed, removedDraft)).toBe(false);
+    expect(removedDraft.images).toHaveLength(0);
+    expect(removedDraft.pending).toBe(0);
+  });
+
+  it('releases pending attachments when the current dispatch conversation is reset', async () => {
+    currentApiMock().override('chat.clear', async () => ({ cleared: true }));
+    const surface = getOrchestratorSurface('ws-reset');
+    const scope = surface.caps.draftKey;
+    const draft = composerAttachmentDraft(scope);
+    draft.pending = 1;
+    await surface.actions.clear();
+    expect(isCurrentAttachmentDraft(scope, draft)).toBe(false);
+    expect(draft.pending).toBe(0);
   });
 });

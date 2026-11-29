@@ -4,6 +4,8 @@
 
 调度 Agent、GUI Worker 和 CLI 悬浮输入区的 Composer 接受文件选择、粘贴和拖入。沿用 `images` 字段保持草稿/队列兼容，但入口中的 `ChatImageAttachment` 可以是任意文件；主进程受理前统一转换，传给图片 driver 的数组仍只有真正图片。CLI 走纯文本适配：图片和不可提取的附件只给受管路径及来源元信息，文档可附有界提取文字，不声称图片已被 CLI 模型读取。
 
+待发图片和其他附件按草稿桶保存在渲染进程内存中。调度按工作区、GUI 和 CLI 按会话隔离。收起面板或卸载输入框后再打开，会恢复同一草稿桶的附件条，进行中的文件读取也会继续。发送成功后清除本次发送的附件，失败时保留草稿。删除会话、重置调度对话或关闭其工作区时释放附件草稿并使尚未完成的读取失效。应用重启后需重新添加待发附件。新建任务的输入框由创建对话框管理附件种子和编辑状态。
+
 桌面新建任务接受纯附件或正文加附件。主进程 `tasks:delegate` 在入队前固定文件内容，队列保存这次提交的字节快照。GUI 首条用户消息和后续会话输入使用同一个 `prepareGuiInput`，CLI 使用目标会话的受管附件路径和可提取文字组装启动输入。看板代办保存自己的附件版本，重开时可预览、移除、继续派活。定时任务编辑使用其定义支持的文本与配置。
 
 附件数量、大小、会话清理和混合媒体限制等主进程错误按当前界面语言返回；附件名和上游诊断内容保留原文。
@@ -21,7 +23,7 @@
 
 | 文件 | 职责 |
 |---|---|
-| `components/agentComposer/useComposerImages.ts` | 任意 File 读取、读取中禁发送、失败提示、会话代际隔离、系统文件剪贴板兜底 |
+| `components/agentComposer/useComposerImages.ts` / `composerAttachmentDrafts.ts` | 任意 File 读取、读取中禁发送、失败提示、按草稿桶保留及清理、系统文件剪贴板兜底 |
 | `ComposerEditable.tsx` / `ComposerAttachBar.tsx` / `useComposerInsertions.ts` | 粘贴、选择、拖入文件；普通文本仍按纯文本净化 |
 | `ComposerImageStrip.tsx` | 图片缩略图/灯箱与普通文件卡片，支持移除 |
 | `src/shared/attachmentPolicy.ts` | 配置归一、协议与 MIME 能力判定 |
@@ -91,7 +93,7 @@ GUI scope 为 `gui:<sessionId>`：归档保留；清空/删除随 `GuiSessionSto
 - 视频抽帧是有损采样，最多前 `帧数 × 间隔` 秒，不含音轨；提示含近似时间点。FFmpeg 未安装/解码失败时回落源路径并记录原因。
 - 音频不能原生发送时目前回落路径，没有内置本地语音识别模型。旧 DOC 等无转换器的格式同样回落。
 - 路径引用需要 Agent 的本机文件工具才能继续读取；远端模型仅收到路径文本不会自动获得文件。
-- CLI 本身的沙箱和文件工具决定是否允许读取会话附件目录；本功能不扩大 CLI 的可写范围，路径被拒绝时需调整该 CLI 的读取权限或使用其可访问的位置。待发附件在同一渲染进程内保活，重启应用后需重新添加。
+- CLI 本身的沙箱和文件工具决定是否允许读取会话附件目录；本功能不扩大 CLI 的可写范围，路径被拒绝时需调整该 CLI 的读取权限或使用其可访问的位置。
 - Pi 原生输入模型仍为 text/image，SDK 内部上下文估算不包含钩子新增媒体的完整成本；计费以服务商实际 usage 为准。
 - 当前调度附件按工作区当前对话管理，不为不可重开的历史调度档案单独保留副本。
 
@@ -101,7 +103,7 @@ GUI scope 为 `gui:<sessionId>`：归档保留；清空/删除随 `GuiSessionSto
 
 `test/attachments-document.mjs`：真实多页 PDF 渲染、预览页数/大文件限制、单页和页内文字续读、PPTX 图片失败后文字降级与幻灯片排序、路径隔离及输出清理。实际 LibreOffice/PPT 图片渲染尚需安装引擎后现场验收。
 
-`test/unit/composer-attachments.spec.tsx` 与 `composer-image-strip.spec.tsx`：非图片粘贴/读取/移除、迟到结果隔离、队列来源保留、独立配置项；`test/llm-thinking-config.mjs` 验证配置往返。
+`test/unit/composer-attachments.spec.tsx` 与 `composer-image-strip.spec.tsx` 覆盖附件粘贴、读取和移除，以及调度和 GUI 草稿的重挂恢复、发送清理与桶隔离。`cli-attachment-drafts.spec.tsx` 与 `orchestrator-workspace-evict.spec.tsx` 覆盖删除和重置时的草稿释放。`test/llm-thinking-config.mjs` 验证配置往返。
 
 `test/e2e/attachments.spec.ts`：隔离 Electron 与本地模拟服务商，验证文件选择→IPC→后台转换→Pi 实际请求及清空。模拟服务商只证明载荷和接线，不证明付费远端服务商接受能力。组件深浅/窄宽截图见 `.tmp/ui-captures/attachments`；Windows Explorer 原生剪贴板、实际服务商及安装包仍需现场验收。
 

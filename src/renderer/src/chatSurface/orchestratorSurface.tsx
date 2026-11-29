@@ -39,6 +39,7 @@ import { locateAbortedTurn } from '../../../shared/chatTurnRail';
 import { answerFromText, findAskQuestionAnchor } from '../../../shared/orchestratorAskQuestion';
 import { reportOrchestratorFeedback, useOrchestratorFeedback } from './orchestratorFeedback';
 import { t } from '../../../shared/i18n';
+import { clearAttachmentDraft } from '../composerAttachmentDrafts';
 import { useUiStore } from '../store';
 import {
   beginCompaction,
@@ -599,6 +600,7 @@ export class OrchestratorChatStore {
     const gen = this.wsGen.get(wsId);
     await window.api.chat.clear(wsId);
     if (!this.genCurrent(wsId, gen)) return; // 等待期间被逐出/重开：不写回
+    clearAttachmentDraft(wsId);
     // Invalidate every in-flight history/recovery response before clearing the
     // projection. A late page from the previous generation must not resurrect
     // messages after a successful clear.
@@ -649,6 +651,11 @@ export class OrchestratorChatStore {
   ): void {
     const live = new Set((payload?.workspaces ?? []).map((w) => w.id));
     if (payload?.activeWorkspaceId) live.add(payload.activeWorkspaceId);
+    if (payload?.workspaces) {
+      for (const wsId of surfaceCache.keys()) {
+        if (!live.has(wsId)) clearAttachmentDraft(wsId);
+      }
+    }
     if (fallbackWs) live.add(fallbackWs);
     const dead = (wsId: WsId): boolean => !live.has(wsId);
     for (const wsId of [...this.messages.keys()]) if (dead(wsId)) this.messages.delete(wsId);
