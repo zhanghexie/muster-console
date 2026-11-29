@@ -29,7 +29,7 @@ AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView�
 
 - **合同** `src/shared/chatSurface.ts`：`ChatSurface`（caps + subscribe/getSnapshot + actions）。
   必选动作 = 适配器共同语义（编译器约束实现）；caps 能力位 = 表面差异（数据不是分支）。
-  快照 `queuedItems`（排队消息条目，引用稳定：空队列模块级单例、(id,text) 未变复用旧数组）
+  快照 `queuedItems` 保留排队原文和 GUI 派活标记。空队列复用模块级单例，条目的 ID、正文、图片张数与派活标记一致时复用旧数组。
   与可选动作 `sendNow`/`editQueued`/`reorderQueued`
   支撑统一排队面板，见 [send-queue-panel.md](send-queue-panel.md)；回归
   `test/unit/chat-surface-queued-items-stability.spec.tsx`。

@@ -2310,7 +2310,7 @@ async function testRejectImagesWhenModelLacksSupport() {
 }
 
 /** 行内编辑只改文本，随文图片必须保留（丢图=改错别字丢附件） */
-async function testEditQueuedPreservesImages() {
+async function testEditQueuedPreservesImages(replacePrefix = false) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-host-'));
   const { driver, state } = makeFakeDriver();
   driver.supportsImages = true;
@@ -2345,23 +2345,23 @@ async function testEditQueuedPreservesImages() {
   assert.equal(qmsg.images?.length, 1, '入队时带图');
   assert.equal(qmsg.workerTask, true, '保留宿主派活来源');
 
-  assert.equal(host.editQueued('s1', qmsg.id, `${prefix}\n\n看图（改）`), true);
+  const expectedPrefix = replacePrefix ? formatGuiHostContext('Replacement worker context') : prefix;
+  const edit = replacePrefix ? `${expectedPrefix}\n\n看图（改）` : '看图（改）';
+  assert.equal(host.editQueued('s1', qmsg.id, edit), true);
   const edited = host.getHistory('s1').messages.find((m) => m.id === qmsg.id);
-  assert.equal(edited.parts[0].text, `${prefix}\n\n看图（改）`, '正文改写保留前缀');
+  assert.equal(edited.parts[0].text, `${expectedPrefix}\n\n看图（改）`, '转写保留完整的编辑后投递文本');
   assert.equal(edited.images?.length, 1, '行内编辑保留随文图片');
-  assert.equal(edited.workerTask, true, '宿主前缀未改时保留来源');
+  assert.equal(edited.workerTask, true, '编辑后的任务仍有宿主派活标记');
 
-  const replacement = `${formatGuiHostContext('User-authored example')}\n\n看图（重写）`;
-  assert.equal(host.editQueued('s1', qmsg.id, replacement), true);
-  const replaced = host.getHistory('s1').messages.find((m) => m.id === qmsg.id);
-  assert.equal(replaced.workerTask, undefined, '不能把用户替换的标签认作宿主派活块');
+  assert.equal(host.editQueued('s1', qmsg.id, '看图（定稿）'), true);
+  const expectedText = `${expectedPrefix}\n\n看图（定稿）`;
 
   // 第一回合收口 → 出队派发必须带图
   state.queue.push({ type: 'turn-complete' });
   await sleep(80);
-  assert.equal(state.sends.at(-1), replacement, '出队文本为编辑后内容');
+  assert.equal(state.sends.at(-1), expectedText, '出队仍包含一个完整派活块与编辑后的正文');
   assert.equal(state.sentImages.at(-1)?.images?.length, 1, '出队派发带上图片');
-  assert.equal(state.sentImages.at(-1)?.text, replacement);
+  assert.equal(state.sentImages.at(-1)?.text, expectedText);
 }
 
 async function testLargeImageBatchCanSendAndRetry() {
@@ -4069,7 +4069,8 @@ const tests = [
   ['用户停止取消网络续作', testUserAbortDoesNotRetryNetworkError],
   ['非多模态模型带图拒绝且文案正确', testRejectImagesWhenModelLacksSupport],
   ['会话覆盖到非多模态后带图拒绝', testRejectImagesWhenOverrideLacksSupport],
-  ['行内编辑保留随文图片并出队透传', testEditQueuedPreservesImages],
+  ['行内编辑保留原派活块和随文图片并出队透传', testEditQueuedPreservesImages],
+  ['行内编辑保留显式替换的派活块并出队透传', () => testEditQueuedPreservesImages(true)],
   ['四张大图可发送并原样重试', testLargeImageBatchCanSendAndRetry],
   ['插话注入失败回队并在回合结束送达（M-7）', testSteeringFailedRequeue],
   ['插话失败回队遇队列满：error 回执可见（F-02）', testSteeringFailedQueueFullErrorReceipt],

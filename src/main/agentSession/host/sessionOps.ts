@@ -343,14 +343,15 @@ export function editQueued(host: HostCore, sessionId: string, messageId: string,
   const q = entry.queue.find((item) => item.messageId === messageId);
   if (!q) return false;
   const msg = entry.messages.find((m) => m.id === messageId);
-  if (msg?.workerTask && leadingGuiHostContext(q.text) !== leadingGuiHostContext(content)) {
-    delete msg.workerTask;
-  }
-  q.text = content;
+  const originalPrefix = msg?.workerTask ? leadingGuiHostContext(q.text) : '';
+  const updatedText = originalPrefix && !leadingGuiHostContext(content)
+    ? `${originalPrefix}\n\n${content}`
+    : content;
+  q.text = updatedText;
   // 行内编辑只改文本，随文图片保留
   if (msg) {
     const parts = msg.parts.filter((p) => p.kind !== 'text');
-    msg.parts = [{ kind: 'text', text: content }, ...parts];
+    msg.parts = [{ kind: 'text', text: updatedText }, ...parts];
   }
   persistEntry(host, entry, [msg]);
   syncEntry(host, entry);

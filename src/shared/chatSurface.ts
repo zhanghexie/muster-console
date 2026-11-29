@@ -152,10 +152,13 @@ export interface ChatEngineSlashCommand {
   inputHint?: string;
 }
 
-/** 排队消息条目（统一排队面板「排队自动发送」泳道用；text 为纯文本预览） */
+/** 排队消息条目（统一排队面板「排队自动发送」泳道用） */
 export interface ChatQueuedItem {
   id: string;
+  /** 完整文本，供立即发送、取回和跨组使用。 */
   text: string;
+  /** 宿主派活消息，预览时省略首部 automatic 块。 */
+  workerTask?: true;
   /** 随文图片张数（面板角标；不把 base64 放进快照） */
   imageCount?: number;
 }

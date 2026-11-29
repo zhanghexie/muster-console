@@ -294,7 +294,7 @@ export class AgentSessionSurfaceStore {
   private snap: ChatSurfaceSnapshot | null = null;
   /** 元数据推送不改变转写；按消息源与过滤开关保留可见列表身份。 */
   private visibleCache: { source: GuiChatMessage[]; harnessOn: boolean; messages: GuiChatMessage[] } | null = null;
-  /** 排队列表摘要缓存：流式期快照每批重建，(id,text) 未变则复用旧数组 */
+  /** 排队列表摘要缓存：流式期快照每批重建，条目数据未变则复用旧数组 */
   private queuedCache: { source: GuiChatMessage[]; digest: string; items: ReadonlyArray<ChatQueuedItem> } | null = null;
   private offEvent: (() => void) | null = null;
   private offCatalogEvent: (() => void) | null = null;
@@ -577,9 +577,8 @@ export class AgentSessionSurfaceStore {
   };
 
   /**
-   * 排队列表引用稳定化：流式期快照每批（~50ms）重建一次，排队 (id,text) 未变时
-   * 复用旧数组、空队列复用模块级单例——排队面板 props 不随每批快照换引用。
-   * 队列真变（新增/编辑/取消）摘要失配，自然换新数组新内容。
+   * 流式期快照每批（~50ms）重建一次。条目的 ID、文本、图片张数和派活标记
+   * 一致时复用旧数组，空队列复用模块级单例。
    */
   private queuedItemsOf(messages: GuiChatMessage[]): ReadonlyArray<ChatQueuedItem> {
     const hit = this.queuedCache;
@@ -590,7 +589,7 @@ export class AgentSessionSurfaceStore {
       return EMPTY_QUEUED;
     }
     const digest = queued
-      .map((m) => `${m.id}\u0000${guiMessageText(m)}\u0000${m.images?.length ?? 0}`)
+      .map((m) => `${m.id}\u0000${guiMessageText(m)}\u0000${m.images?.length ?? 0}\u0000${m.workerTask === true}`)
       .join('\u0001');
     if (hit && hit.digest === digest) {
       this.queuedCache = { ...hit, source: messages };
@@ -599,6 +598,7 @@ export class AgentSessionSurfaceStore {
     const items = queued.map((m) => ({
       id: m.id,
       text: guiMessageText(m),
+      ...(m.workerTask ? { workerTask: true as const } : {}),
       ...(m.images?.length
         ? {
             imageCount: m.images.length,

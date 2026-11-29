@@ -14,7 +14,7 @@ sessionsHost / 桌面新建任务 → tasks/delegate.delegateTask → 来源/仓
 
 `src/shared/workerBrief.ts` 的英文派活契约随 CLI 任务简报，以及 GUI 委派和 GUI 定时任务的首条聊天消息投递。由本工作区调度直接或经父 Worker 派出的任务，以调度为任务权威：调度可调整范围、验收口径和实现细节；任务疑问发 `host.mail.send to=scheduler`，有父会话时发 `to=parent`，不因这些调整向用户要求确认。合入、推送、发布、修改凭据、删除数据和对外发送仍需用户明确批准；已有用户明确指令和工具权限继续生效。隔离树的 `host.sessions.requestIntegrate` 仍须在用户明确批准之后调用，已有的明确批准不需要重复取得。
 
-通用任务入口也接受桌面直接提交和定时任务，所以文本以“由调度派出时”为条件，不把所有首信都宣称为调度派活。CLI 无任务的 `buildHostIntro` 不含契约；旧版 GUI 首信及已受理消息的恢复沿用原正文和回执，不为追加契约重投。新建 GUI 任务使用共享的 `formatGuiHostContext` 将契约包装为 `<muster_host_context source="automatic">` 前缀。任务正文在块外原样投递，附件处理沿用既有路径。宿主在任务消息上写入 `workerTask` 来源标记，普通气泡据此省略前缀，[Harness 透明](trajectory-view.md) 预览也隐藏成对的宿主块。编辑排队消息时，首部宿主块仍一致才保留该来源标记。
+通用任务入口也接受桌面直接提交和定时任务，所以文本以“由调度派出时”为条件，不把所有首信都宣称为调度派活。CLI 无任务的 `buildHostIntro` 不含契约；旧版 GUI 首信及已受理消息的恢复沿用原正文和回执，不为追加契约重投。新建 GUI 任务使用共享的 `formatGuiHostContext` 将契约包装为 `<muster_host_context source="automatic">` 前缀。任务正文在块外原样投递，附件处理沿用既有路径。宿主在任务消息上写入 `workerTask` 来源标记，普通气泡和排队预览据此省略前缀，[Harness 透明](trajectory-view.md) 预览也隐藏成对的宿主块。`editQueued` 保存排队条目时保留派活标记，正文改动沿用原块，开头显式提供新块时以新块为准。宿主将完整文本同步写入队列和转写。
 
 新派活传 task、isolation 和 target。isolated 省略 isolationGroups 时只隔离 cwd 所属 Git 仓库，无法确定仓库时明确报错；显式 isolationGroups 要求每组给出 rootId、relativePath 和 repoSet（[] 表示仅主仓）。shared 不接受 isolationGroups，dispatch.run 的 isolated delegate 要求显式隔离组。宿主入队时固定来源和隔离范围，出队重验版本与物理身份。并发超限返回队列身份。带路由的会话在注册表写入事务中完成最终校验，提交前失败会回滚本次隔离资源。提交后的投递失败保留原会话 ID 供查验。
 
