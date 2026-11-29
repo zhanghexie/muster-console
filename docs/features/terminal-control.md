@@ -94,7 +94,7 @@ macOS 上打开交互或后台终端前，宿主会检查当前 `node-pty` 原�
 | src/main/capabilities/catalog/runtimesTerminalChat.ts | 模型参数与返回语义 |
 | src/main/capabilities/executor.ts | 原执行链、序列化与 UI 元数据 |
 
-test/terminal-capture.mjs 走真实 handler→executor→serializeResult（R5 后直调），覆盖 PNG 路径、文本兜底、保存/分享失败。terminal-output-wait.mjs 走真实 manager 与模拟 PTY，覆盖游标、旧文本、ANSI/chunk、静默重置、取消、退出、停止、替换和淘汰。terminal-output-pty.mjs 使用真实 node-pty，验证 write→capture 间输出、静默与退出码；测试进程独立收口，避免 ConPTY 对已退出控制台再次枚举。`interactive-powershell-owner.mjs` 在 Windows 默认分别用系统 Node 与 Electron Node 模式运行真实 PowerShell，覆盖 cooked Ctrl+C 后继续执行、参数保真及原生退出；`interactive-pty-owner.mjs` 覆盖进程树与输出线程关闭。`test/e2e/interactive-pty-lifecycle.spec.ts` 经真实界面输入、改变窗口尺寸并正常退出应用，验证完整生命周期。Windows/macOS/Linux 真机证据分别记录，具体运行状态见重构账本。
+test/terminal-capture.mjs 走真实 handler→executor→serializeResult（R5 后直调），覆盖 PNG 路径、文本兜底、保存/分享失败。terminal-output-wait.mjs 走真实 manager 与模拟 PTY，覆盖游标、旧文本、ANSI/chunk、静默重置、取消、退出、停止、替换和淘汰。terminal-output-pty.mjs 使用真实 node-pty，验证 write→capture 间输出、静默与退出码；测试进程独立收口，避免 ConPTY 对已退出控制台再次枚举。`interactive-powershell-owner.mjs` 在 Windows 分别用系统 Node 与 Electron Node 模式运行真实 PowerShell，覆盖 cooked Ctrl+C 后继续执行、参数保真及原生退出。Electron Node 模式只对编译夹具解析 Electron IPC 桩，ConPTY 和 Job owner 走真实生产实现。邮箱打断与输入残留重试用例也走真实 owner，分别核对物理输入和持久回执。`interactive-pty-owner.mjs` 覆盖进程树与输出线程关闭。`test/e2e/interactive-pty-lifecycle.spec.ts` 经真实界面输入、改变窗口尺寸并正常退出应用，验证完整生命周期。Windows/macOS/Linux 真机证据分别记录，具体运行状态见重构账本。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

@@ -4,16 +4,19 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'events-register-'));
+await using fixture = createTemporaryFixture('events-register-');
+const tmp = fixture.path;
 const compile = createSharedCompiler(root, tmp);
-const { setAgentMessagesUserDataDir, readAgentMessageLedger } = await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
+const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
 setAgentMessagesUserDataDir(path.join(tmp, 'user'));
+fixture.defer(resetMessageStoreChainsForTest);
 
 const {
   EVENT_ID_RE,
@@ -34,6 +37,7 @@ const { FACT_SUBSCRIBE_DEBOUNCE_MS, FACT_SUBSCRIBE_HOURLY_LIMIT } = await import
 );
 
 const { RuntimeAwarenessStore } = await import(pathToFileURL(compile('main/awareness/store.ts')).href);
+const { attachMailboxWakes } = await import(pathToFileURL(compile('main/messages/wake.ts')).href);
 const { awarenessHost } = await import(
   pathToFileURL(compile('main/capabilities/hosts/awareness.ts')).href
 );
@@ -181,7 +185,7 @@ const sessionStore = new Map([
 
 function mockCtx(awareness, opts = {}) {
   const wsRoot = opts.wsRoot ?? fs.mkdtempSync(path.join(tmp, 'ws-'));
-  return {
+  const ctx = {
     awareness,
     sessions: {
       broadcastMessagesChanged() {},
@@ -218,6 +222,8 @@ function mockCtx(awareness, opts = {}) {
     },
     ui: opts.ui ?? {}
   };
+  ownMailboxWakes(fixture, ctx, attachMailboxWakes);
+  return ctx;
 }
 
 // ---------------------------------------------------------------------------
@@ -613,5 +619,4 @@ function mockCtx(awareness, opts = {}) {
   console.log('ok: F-06 并发同 id 注册后到方看到先写结果');
 }
 
-fs.rmSync(tmp, { recursive: true, force: true });
 console.log('[ok] events-register');

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'event-wake-'));
+await using fixture = createTemporaryFixture('event-wake-');
+const tmp = fixture.path;
 const originalNow = Date.now;
 let wakes;
 try {
@@ -14,6 +14,7 @@ try {
   const store = await load('main/metaAgent/messageStore.ts');
   const { MailboxWakes } = await load('main/messages/wake.ts');
   store.setAgentMessagesUserDataDir(path.join(tmp, 'user'));
+  fixture.defer(store.resetMessageStoreChainsForTest);
   let now = originalNow(); Date.now = () => now;
   const ctx = { workspaces: { list: () => [{ id: 'w', path: tmp }] }, sessions: { get: () => undefined, broadcastMessagesChanged() {} } };
   let sends = 0;
@@ -44,8 +45,7 @@ try {
   await store.appendAgentMessageToStore(tmp, 'w', { from: 'other', to: 'orchestrator:w', kind: 'notice', ts: now, receipt: 'stored', text: 'urgent ordinary mail' });
   await wakes.flush('orchestrator:w', 'w');
   assert.equal(sends, 2, 'ordinary mail does not wait for the event window');
-  wakes.dispose(); wakes = undefined;
 } finally {
-  Date.now = originalNow; wakes?.dispose(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  Date.now = originalNow; wakes?.dispose(); await wakes?.drain();
 }
 console.log('event-mailbox-wake: ok');

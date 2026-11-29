@@ -6,14 +6,14 @@ import ts from 'typescript';
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sessions-close-batch-'));
-const compile = createSharedCompiler(root, tmp);
+await using fixture = createTemporaryFixture('sessions-close-batch-');
+const compile = createSharedCompiler(root, fixture.path);
 
 const { CATALOG_VERSION, getToolDef, WORKER_TOOL_ALLOWLIST, isWorkerAllowedTool, isExtensionHostTool } =
   await import(pathToFileURL(compile('main/capabilities/catalog.ts')).href);
@@ -74,14 +74,18 @@ const liveC = {
   phase: { value: 'needs_you' }
 };
 
-function mockCtx(rows) {
+function mockCtx(rows, allowed = true) {
   const store = new Map(rows.map((s) => [s.id, { workspaceId:'ws', ...s }]));
   const closed = [];
+  const approvals = [];
   const context = {
-    closed,
+    closed, approvals,
     sessions: Object.assign(new fixtureExports.Gate(), {
       get sessions() { return [...store.values()]; },
-      businessApproval: async () => true,
+      businessApproval: async (workspaceId, action, args, evidence) => {
+        approvals.push({ workspaceId, action, args, evidence });
+        return { allowed };
+      },
       markArchived: row => { row.archived = true; },
       broadcast() {},
       approvalSnapshot: async () => JSON.stringify([...store.values()]),
@@ -115,6 +119,7 @@ function mockCtx(rows) {
     assert.match(String(e.message || e), /ids 不能为空/);
   }
   assert.deepEqual(ctx.closed, []);
+  assert.deepEqual(ctx.approvals, []);
 }
 
 {
@@ -127,6 +132,7 @@ function mockCtx(rows) {
   assert.deepEqual(res.closed, []);
   assert.equal(ctx.closed.length, 0, '未归档拒删：一个都没删');
   assert.ok(res.failed.some((f) => f.reason === 'unarchived' && f.name === '还在跑'));
+  assert.deepEqual(ctx.approvals, []);
 }
 
 {
@@ -142,6 +148,18 @@ function mockCtx(rows) {
   );
   assert.deepEqual(ctx.closed, [archivedA.id, archivedB.id]);
   assert.ok(ctx.sessions.get(liveC.id), '未点名的会话不受影响');
+  assert.deepEqual(ctx.approvals, [{ workspaceId: 'ws', action: 'sessions.delete',
+    args: { sessionIds: [archivedA.id, archivedB.id] },
+    evidence: JSON.stringify([archivedA, archivedB, liveC].map(row => ({ workspaceId: 'ws', ...row }))) }]);
+}
+
+{
+  const ctx = mockCtx([archivedA, archivedB], false);
+  await assert.rejects(sessionsHost['sessions.delete'](ctx, { sessionIds: [archivedA.id, archivedB.id] }),
+    /Permanent deletion approval denied or unavailable/);
+  assert.deepEqual(ctx.closed, []);
+  assert.equal(ctx.approvals.length, 1);
+  assert.deepEqual(ctx.sessions.list().map(row => row.id), [archivedA.id, archivedB.id]);
 }
 
 {
@@ -160,5 +178,4 @@ function mockCtx(rows) {
   assert.equal(ctx.sessions.get(archivedB.id), undefined, '父的级联删除包含后代');
 }
 
-fs.rmSync(tmp, { recursive: true, force: true });
 console.log('[ok] sessions-close-batch');

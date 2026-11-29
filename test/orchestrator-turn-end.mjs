@@ -12,20 +12,24 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-turn-end-'));
+await using fixture = createTemporaryFixture('orch-turn-end-');
+const tmp = fixture.path;
 const compile = createSharedCompiler(root, tmp);
 
 const { OrchestratorEventPump, startGitReflogWatches } = await import(
   pathToFileURL(compile('main/orchestrator/events.ts')).href
 );
 const messageStore = await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
+const { attachMailboxWakes } = await import(pathToFileURL(compile('main/messages/wake.ts')).href);
 messageStore.setAgentMessagesUserDataDir(path.join(tmp, 'user-data'));
+fixture.defer(messageStore.resetMessageStoreChainsForTest);
 
 /** 造一个只提供 sessions.get / config.get 的最小 ctx */
 function makeCtx(sessions, workspaces = []) {
@@ -146,6 +150,7 @@ function makePump(ctx) {
     ctx.schedulerStatus = {
       get: (ws) => (ws === 'ws1' ? { workspaceId: ws, phase: 'needs_you', ts: 1 } : undefined)
     };
+    ownMailboxWakes(fixture, ctx, attachMailboxWakes);
     return makePump(ctx);
   };
 
@@ -166,6 +171,7 @@ function makePump(ctx) {
     send: async () => {},
     getHumanWait: () => { throw new Error('question read failed'); }
   };
+  ownMailboxWakes(fixture, boom, attachMailboxWakes);
   const failOpen = makePump(boom);
   failOpen.enqueue({
     kind: 'merge_blocked',
@@ -298,7 +304,7 @@ function makePump(ctx) {
     dispose.sync(); assert.ok(watched.every(handle => handle.closed === 1), '移除根关闭全部句柄');
     lifecycle(); removed(); dispose(); dispose();
     assert.equal(unsubscribed, 2, '监听取消且重复dispose幂等');
-  } finally { fs.watch = realWatch; dispose?.(); }
+  } finally { fs.watch = realWatch; await dispose?.shutdown(); }
   console.log('ok: multi-root/common-dir/group ownership, first checkout, synchronization and complete release');
 }
 
@@ -325,5 +331,4 @@ function makePump(ctx) {
   console.log('ok: native fs.watch first registration and directory release');
 }
 
-fs.rmSync(tmp, { recursive: true, force: true });
 console.log('orchestrator-turn-end: all ok');

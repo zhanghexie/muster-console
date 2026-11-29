@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 const require = createRequire(import.meta.url);
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'host-notifications-'));
+await using fixture = createTemporaryFixture('host-notifications-');
+const tmp = fixture.path;
 const services = [];
 try {
   const output = path.join(tmp, 'test.cjs');
@@ -25,6 +25,7 @@ try {
   const api = require(output);
   const createService = options => { const service = new api.AgentAppsService(options); services.push(service); return service; };
   api.setAgentMessagesUserDataDir(tmp);
+  fixture.defer(api.resetMessageStoreChainsForTest);
   let now = Date.now(), articles = [];
   const actor = { kind: 'agent', runId: 'test' };
   const options = { root: path.join(tmp, 'apps'), workspaces: () => ['one', 'two'], now: () => now,
@@ -188,7 +189,7 @@ try {
     assert.ok(api.readAgentMessageLedger(tmp, 'one').messages.find(m => m.id === bulkStored.id).read);
     await wakes.flush('orchestrator:one', 'one');
     assert.equal(wakesSent, 1);
-  } finally { wakes.dispose(); }
+  } finally { wakes.dispose(); await wakes.drain(); }
 
   // Ambiguous SDK submission is retained for diagnosis, never automatically retried.
   let uncertain = 0;
@@ -220,4 +221,4 @@ try {
   admission.notification.settled();
   assert.equal(await failedAdmission, false, 'preflight failure remains pending for bounded queue retry');
   console.log('host-notifications: native hidden input + preflight, dense payload, first import, replay, workspace, stale cancellation, batch query and ordinary mail passed');
-} finally { for (const service of services) service.store.close?.(); fs.rmSync(tmp, { recursive: true, force: true }); }
+} finally { for (const service of services) service.store.close?.(); }
