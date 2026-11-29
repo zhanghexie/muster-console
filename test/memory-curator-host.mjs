@@ -154,8 +154,10 @@ try{
   assert.equal(journalReceipt.saved,true);
   const journalHits=await api.runAsAgentWorkspace('w',()=>api.memoryHost['memory.search'](context,{query:'工具日志',mode:'journal'}));
   assert.equal(journalHits.hits[0].topic,'工具日志');
-  assert.throws(()=>current.options.commit(cli,{candidateId:cli.id,decision:'save',sourceQuote:'邮箱 alice@example.com',reason:'伪造终端用户来源',
-    draft:{kind:'user_profile',summary:'邮箱 alice@example.com',applicability:[]}},()=>{}),/用户原话/,'a mixed CLI transcript cannot create a user-sourced profile');
+  current.options.commit(cli,{candidateId:cli.id,decision:'save',sourceQuote:'',reason:'保留可复核的推断',
+    draft:{kind:'user_profile',summary:'可能负责管理数据导入',applicability:['导入任务']}},()=>{});
+  assert.equal(writeScopes.at(-1).namespace,'profile');
+  assert.equal(writeScopes.at(-1).origin,'worker','routing a mixed CLI candidate to the profile does not grant user authority');
   current.options.commit({...candidate,repoKey:directory},{candidateId:candidate.id,decision:'discard',sourceQuote:'',reason:'comparison only',targetId:'profile-knowledge'},()=>{});
   assert.equal(writeScopes.at(-1).namespace,'worker','cross-namespace comparison never grants an ordinary candidate a foreign write scope');
   current.options.commit({...candidate,origin:'user',evidence:[{...candidate.evidence[0],source:'memory-curator-user'}]},

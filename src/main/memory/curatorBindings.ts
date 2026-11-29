@@ -3,6 +3,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import type {AppContext} from '../context';
 import type {MemoryCuratorCandidate} from '../../shared/memoryCurator';
 import type {KnowledgeNamespace,KnowledgeRecord} from '../../shared/knowledge';
+import {isProfileKnowledgeKind} from '../../shared/knowledge';
 import type {CuratorScope,CuratorReferences} from './curator/storageTypes';
 import type {GuiChatMessage} from '../../shared/guiWorker';
 import {MemoryCuratorRuntime} from './curator/runtime';
@@ -19,8 +20,6 @@ import {looksLikeUserProfileDirective} from './provenance';
 import {pathKey} from '../pathKey';
 import {turnChanges} from '../turnChanges/runtime';
 import {curatorDirectory} from './layout';
-import {findSourceQuote} from './curator/sourceQuote';
-import {validateProfileSource} from './profileProvenance';
 import {t} from '../../shared/i18n';
 import {localizeKnowledgeHostText} from '../../shared/knowledgeDisplayText';
 
@@ -157,23 +156,9 @@ export function memoryCurator(ctx:AppContext,workspaceId:string):MemoryCuratorRu
     },
     commit(candidate,decision,assertCurrent){
       assertWorkspace();assertCurrent();
-      const profileDraft=!candidate.correction&&decision.draft&&['user_preference','user_profile'].includes(decision.draft.kind)
-        &&['save','duplicate','suspend','supersede'].includes(decision.decision)?decision.draft:undefined;
-      let boundCandidate=candidate;
-      if(profileDraft){
-        validateProfileSource(candidate.userText,decision.sourceQuote,profileDraft,decision.decision!=='suspend');
-        if(!findSourceQuote(candidate.sourceText,decision.sourceQuote))throw new Error('用户画像依据不在宿主绑定材料中');
-        const userHash=createHash('sha256').update(candidate.userText!).digest('hex');
-        const observed=candidate.evidence.some(e=>e.observation==='user_input'&&e.contentHash===userHash);
-        const direct=candidate.origin==='user'&&candidate.evidence.some(e=>e.source==='memory-curator-user'||e.source==='memory-center');
-        if(!observed&&!direct)throw new Error('用户画像缺少宿主绑定的用户输入来源');
-        boundCandidate={...candidate,origin:'user',evidence:candidate.evidence.map(e=>e.observation==='user_input'&&e.contentHash===userHash
-          ?{...e,verification:candidate.explicit||direct?e.verification:'user_stated'}:e)};
-      }
-      if(!candidate.correction&&!profileDraft&&decision.draft&&['user_preference','stable_constraint'].includes(decision.draft.kind)){
-        if(candidate.origin!=='user'||!candidate.userText?.includes(decision.sourceQuote))throw new Error('用户偏好与持续约束必须直接依据原始用户输入');
-      }
-      let scope=profileDraft?{namespace:'profile' as const,repoKey:undefined,branch:undefined}:{namespace:candidate.namespace,repoKey:candidate.repoKey,branch:candidate.branch};
+      const toProfile=!candidate.correction&&decision.draft&&isProfileKnowledgeKind(decision.draft.kind)
+        &&['save','duplicate','suspend','supersede'].includes(decision.decision);
+      let scope=toProfile?{namespace:'profile' as const,repoKey:undefined,branch:undefined}:{namespace:candidate.namespace,repoKey:candidate.repoKey,branch:candidate.branch};
       if(candidate.evidence.some(e=>e.source==='memory-curator-user')&&decision.targetId){
         const targets=(['worker','scheduler','profile'] as const).flatMap(ns=>svc.knowledge(root,ns).list().records).filter(r=>r.id===decision.targetId);
         if(targets.length!==1)throw new Error('当前工作区不存在唯一目标知识');
@@ -191,7 +176,8 @@ export function memoryCurator(ctx:AppContext,workspaceId:string):MemoryCuratorRu
       }
       const store=svc.knowledge(root,scope.namespace),deletions=new Set(store.deletedKnowledge(scope).map(r=>r.id));
       return store.commitCuratorDecision({...decision,reviewedDeletionIds:decision.reviewedDeletionIds?.filter(id=>deletions.has(id)),
-        deletionComparisons:decision.deletionComparisons?.filter(item=>deletions.has(item.id))},{...boundCandidate,...scope,assertCurrent});
+        deletionComparisons:decision.deletionComparisons?.filter(item=>deletions.has(item.id))},
+        {...candidate,...scope,producer:candidate.namespace==='scheduler'?'scheduler':'worker',assertCurrent});
     },
     readEvidence(candidate,evidenceId){
       assertWorkspace();const evidence=candidate.evidence.find(e=>e.id===evidenceId);

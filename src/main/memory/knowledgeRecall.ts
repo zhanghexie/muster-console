@@ -20,7 +20,8 @@ export function formatKnowledgeHits(hits:KnowledgeHit[],budget=1600,currentBranc
     const evidence=r.evidence.map(e=>labels[e.verification]).filter((v,i,a)=>a.indexOf(v)===i).join('、');
     const environment=checkMemoryEnvironment(r);
     const warning=environment&&environment.state!=='current'?'\n  环境参数可能已变化，旧数值须重新核实。':'';
-    const line=`- [${r.id} r${r.revision}] ${r.summary}${branchNotice?`\n  ${branchNotice}`:''}${warning}\n  适用：${condition}（${hit.applicability==='matched'?'条件匹配':'需核实'}）${r.exceptions?.length?`；例外：${r.exceptions.join('；')}`:''}\n  依据：${evidence}；详情用 memory.get`;
+    const summary=r.inferred?`AI 推断（未验证）：${r.summary}`:r.summary;
+    const line=`- [${r.id} r${r.revision}] ${summary}${branchNotice?`\n  ${branchNotice}`:''}${warning}\n  适用：${condition}（${hit.applicability==='matched'?'条件匹配':'需核实'}）${r.exceptions?.length?`；例外：${r.exceptions.join('；')}`:''}\n  依据：${evidence}；详情用 memory.get`;
     if(used+line.length+1>budget) continue;
     seen.add(r.id);lines.push(line);used+=line.length+1;
   }

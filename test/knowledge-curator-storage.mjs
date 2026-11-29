@@ -54,7 +54,48 @@ try {
     context({namespace:'profile',origin:'user',explicit:true,userText:explicitUser,sourceText:explicitUser,evidence:[evidence('explicit-remember','user_confirmed')]}));
   assert.equal(remembered.disposition,'active');
   assert.equal(remembered.record.evidence[0].verification,'user_confirmed');
-  assert.throws(()=>store.commitCuratorDecision(decision({kind:'stable_constraint',summary:'始终运行回归测试',applicability:[]}),context()),/必须由用户/);
+  const possibleConstraint={kind:'stable_constraint',summary:'发布前可能需要校验汇总配置',applicability:[]};
+  const inferredConstraint=store.commitCuratorDecision(decision(possibleConstraint,unquoted),context()).record;
+  assert.equal(inferredConstraint.inferred,true);
+  assert.doesNotMatch(store.core('worker'),/校验汇总配置/);
+  const confirmedConstraint=store.confirm(inferredConstraint.id,inferredConstraint.revision,'用户确认这条内容');
+  assert.equal(confirmedConstraint.inferred,undefined);
+  assert.match(store.core('worker'),/校验汇总配置/);
+  const restoredInference=store.restore(confirmedConstraint.id,confirmedConstraint.revision,inferredConstraint.revision);
+  assert.equal(restoredInference.inferred,true,'restoration preserves the selected version’s inference');
+  assert.equal(restoredInference.userManaged,true,'selecting a version protects it without confirming the claim');
+  assert.ok(restoredInference.evidence.every(item=>item.verification==='unverified'));
+  assert.doesNotMatch(store.core('worker'),/校验汇总配置/);
+  const possiblePreference={kind:'user_preference',summary:'可能偏向用结构化清单记录巡检',applicability:['巡检']};
+  const asProfile=patch=>context({namespace:'profile',...patch});
+  assert.throws(()=>store.commitCuratorDecision(decision(possiblePreference,unquoted),asProfile({userText:'不要记录我的巡检偏好'})),/要求不记录/);
+  const inferredPreference=store.commitCuratorDecision(decision(possiblePreference,unquoted),asProfile()).record;
+  assert.equal(inferredPreference.inferred,true);
+  const rephrased={...possiblePreference,summary:'巡检或许优先采用清单'};
+  const linkedPreference=store.commitCuratorDecision(decision(rephrased,{...unquoted,decision:'duplicate',targetId:inferredPreference.id,
+    targetRevision:inferredPreference.revision}),asProfile()).record;
+  assert.equal(linkedPreference.id,inferredPreference.id);
+  assert.equal(linkedPreference.inferred,true);
+  assert.equal(linkedPreference.summary,inferredPreference.summary);
+  const conflictingPreference={...possiblePreference,summary:'巡检场景可能改为采用流程图'};
+  const preferenceTarget={decision:'supersede',targetId:linkedPreference.id,targetRevision:linkedPreference.revision};
+  assert.throws(()=>store.commitCuratorDecision(decision(conflictingPreference,{...preferenceTarget,...unquoted}),asProfile()),/sourceQuote:/);
+  const toolQuote='被观察到的后续巡检交付统一使用流程图。';
+  const directObservation={...evidence('inspection-output'),observation:'tool_output',contentHash:createHash('sha256').update(toolQuote).digest('hex'),excerpt:toolQuote};
+  const replacementPreference=store.commitCuratorDecision(decision(conflictingPreference,{...preferenceTarget,sourceQuote:toolQuote}),
+    asProfile({sourceText:toolQuote,evidence:[directObservation]}));
+  assert.equal(replacementPreference.disposition,'superseded');
+  assert.equal(replacementPreference.record.inferred,true);
+  assert.equal(current(linkedPreference.id).status,'superseded');
+  const removedPreference=store.deleteKnowledge(replacementPreference.record.id,replacementPreference.record.revision);
+  const restorePreference='请恢复这条巡检偏好';
+  const restoredPreference=store.commitCuratorDecision(decision(undefined,{decision:'restore',draft:undefined,sourceQuote:restorePreference,
+    targetId:removedPreference.id,targetRevision:removedPreference.revision,reviewedDeletionIds:[removedPreference.id],
+    deletionComparisons:[{id:removedPreference.id,equivalent:true}]}),asProfile({origin:'user',userText:restorePreference,sourceText:restorePreference,
+    evidence:[evidence('user-authorized-restore','user_confirmed')]})).record;
+  assert.equal(restoredPreference.status,'active');
+  assert.equal(restoredPreference.inferred,true);
+  assert.ok(restoredPreference.evidence.every(item=>item.verification==='unverified'),'authorization to restore is not confirmation of the inferred claim');
   const plain={kind:'stable_constraint',summary:'交付前检查回归用例',applicability:[]};
   const directUser=store.commitCuratorDecision(decision(plain,{sourceQuote:'交付前检查回归用例'}),context({origin:'user',sourceText:'持续约束：交付前检查回归用例'}));
   assert.equal(directUser.record.status,'active','user provenance may authorize an automatic constraint');

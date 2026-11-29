@@ -9,7 +9,7 @@ import { usePresenceValue } from './motion';
 import { appendDraft, getDraft } from '../composerDrafts';
 
 // Registered as chat.reset-memory-request; only fills a draft, never sends it.
-export const RESET_MEMORY_PROMPT = '我准备重置当前会话。请先回顾本次对话，用当前可用的记忆能力记录今后仍有价值的信息，例如用户表达的偏好、重要决策、持续约束和可复用经验。核对已有记忆的重复和冲突，写清适用条件，并注明哪些结论尚未验证。临时流水只留在任务历史。请实际完成记录后说明保存了什么。如果没有值得保存的信息，或记录失败，请如实说明。由我确认后再重置会话。';
+export const RESET_MEMORY_PROMPT = '我准备重置当前会话。请先回顾本次对话，用当前可用的记忆能力记录今后仍有价值的信息，例如重要决策、用户偏好、持续约束和可复用经验。核对已有记忆的重复和冲突，写清适用条件，并注明哪些结论来自推断、尚未验证。临时流水只留在任务历史。请实际完成记录后说明保存了什么。如果没有值得保存的信息，或记录失败，请如实说明。由我确认后再重置会话。';
 
 export type ChatResetTarget = { workspaceId: string; purpose: 'dispatch' | 'memory' | 'safety'; surface: ChatSurface };
 

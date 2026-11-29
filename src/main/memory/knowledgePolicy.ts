@@ -57,7 +57,7 @@ export function validateKnowledgeDraft(raw: unknown): KnowledgeDraft {
     environment:v.environment as KnowledgeDraft['environment']};
 }
 
-export function assessKnowledge(draft: KnowledgeDraft, evidence: KnowledgeEvidence[], origin: KnowledgeRecord['origin']): {eligible: boolean; reason: string} {
+export function assessKnowledge(draft: KnowledgeDraft, evidence: KnowledgeEvidence[], origin: KnowledgeRecord['origin'], inferred?:true): {eligible: boolean; reason: string} {
   if (draft.kind === 'task_fact') return {eligible:false,reason:'任务要求、进度和结果只保留在历史中'};
   if (origin === 'untrusted' || origin === 'system') return {eligible:false,reason:'来源不可信，不能成为长期指令'};
   if (!evidence.length || evidence.some(e => !e.id || !e.source || !Number.isFinite(e.eventTime))) return {eligible:false,reason:'缺少可追溯来源'};
@@ -65,8 +65,8 @@ export function assessKnowledge(draft: KnowledgeDraft, evidence: KnowledgeEviden
   if (/这次|本次|本轮|暂时|仅此次|this (?:time|turn|task)|for now/i.test(draft.summary)) return {eligible:false,reason:'临时要求只属于当前任务'};
   if (draft.kind === 'reusable_lesson') {
     if (!draft.problem || !draft.action || !draft.rationale || !draft.expectedFutureUse || !draft.applicability.length) return {eligible:false,reason:'经验需要问题、方法、依据、适用条件和未来用途'};
-  } else if (origin !== 'user') {
-    return {eligible:false,reason:'用户信息、稳定约束和偏好必须由用户表达'};
+  } else if (origin !== 'user' && !inferred) {
+    return {eligible:false,reason:'推断须经过整理审核后才能成为长期知识'};
   }
   return {eligible:true,reason:'具有明确用途和来源，等待确认适用范围'};
 }
