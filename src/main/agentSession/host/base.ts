@@ -48,7 +48,7 @@ export async function probeRuntime(
   }
 }
 
-export function push(host: HostCore, payload: GuiWorkerPush): void {
+export function push(host: HostCore, payload: GuiWorkerPush, toolOutputDelta?: string): void {
   const isMessageEvent = payload.kind === 'sync' || payload.kind === 'delta' || payload.kind === 'part';
   // Only message events advance the live cursor. Execution, usage and metadata
   // pushes must not create false gaps for a renderer that is recovering ranges.
@@ -56,7 +56,9 @@ export function push(host: HostCore, payload: GuiWorkerPush): void {
   if (entry && !entry.closed && !entry.clearing) {
     // Accept the durable event before publishing the corresponding live event.
     if (payload.kind === 'delta') host.store.recordDelta(payload.sessionId, payload.messageId, payload.deltaKind, payload.delta);
-    else if (payload.kind === 'part' && payload.part.kind === 'tool') host.store.recordToolPart(payload.sessionId, payload.messageId, payload.part);
+    else if (payload.kind === 'part' && payload.part.kind === 'tool') {
+      host.store.recordToolPart(payload.sessionId, payload.messageId, payload.part, toolOutputDelta);
+    }
   }
   const enriched = entry
     ? (() => {
@@ -132,7 +134,7 @@ export function syncEntry(host: HostCore, entry: SessionEntry): void {
  * 全量，实测渲染层固定开销 3.39ms/次（主进程另有同量克隆）。part 粒度把每次的
  * payload 压到一个工具卡。消息级变化（计划卡、审批、排队、错误）仍走全量 sync。
  */
-export function syncPart(host: HostCore, entry: SessionEntry, msg: GuiChatMessage, partIndex: number): void {
+export function syncPart(host: HostCore, entry: SessionEntry, msg: GuiChatMessage, partIndex: number, toolOutputDelta?: string): void {
   const part = msg.parts[partIndex];
   if (!part) {
     // 下标对不上时先记录完整目标消息，再发布尾部投影。
@@ -146,7 +148,7 @@ export function syncPart(host: HostCore, entry: SessionEntry, msg: GuiChatMessag
     messageId: msg.id,
     partIndex,
     part
-  });
+  }, toolOutputDelta);
 }
 
 export function persistEntry(host: HostCore, entry: SessionEntry, changes: readonly (GuiChatMessage | null | undefined)[] | 'replace'): void {

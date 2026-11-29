@@ -568,8 +568,8 @@ export class GuiSessionStore {
     this.eventAdapter(sessionId).recordDelta(messageId, kind, delta);
   }
 
-  recordToolPart(sessionId: string, messageId: string, part: Extract<GuiMessagePart, { kind: 'tool' }>): void {
-    this.eventAdapter(sessionId).recordToolPart(messageId, part);
+  recordToolPart(sessionId: string, messageId: string, part: Extract<GuiMessagePart, { kind: 'tool' }>, outputDelta?: string): void {
+    this.eventAdapter(sessionId).recordToolPart(messageId, part, outputDelta);
   }
 
 

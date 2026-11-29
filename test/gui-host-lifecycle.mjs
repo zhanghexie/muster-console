@@ -3788,6 +3788,56 @@ async function testDurableEventsBeforePublication() {
   }
 }
 
+async function testCodexToolOutputJournalsDeltas() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-codex-tool-output-'));
+  const { host, ctx } = makeHost(tmp);
+  const { handleEvent } = require(path.join(root, 'src/main/agentSession/host/events.ts'));
+  const { persistEntry } = require(path.join(root, 'src/main/agentSession/host/base.ts'));
+  const { CodexAppServerEventMapper } = require(path.join(root, 'src/main/agentSession/drivers/codex/appServerEvents.ts'));
+  const { GuiSessionEventAdapter } = require(path.join(root, 'src/main/runtimeKernel/guiSession.ts'));
+  const meta = session('codex-tool-output', 'codex');
+  ctx.__sessionsDb.set(meta.id, meta);
+  openExecution(host, meta);
+  const entry = host.entries.get(meta.id);
+  const reply = { id: 'reply', role: 'assistant', ts: 1, parts: [] };
+  entry.messages = [reply];
+  entry.assistant = reply;
+  const mapper = new CodexAppServerEventMapper();
+  const toolCallId = 'shell';
+  const file = path.join(tmp, 'agent-session-events', `${meta.id}.ndjson`);
+  try {
+    persistEntry(host, entry, 'replace');
+    mapper.map('item/started', { item: { id: toolCallId, type: 'commandExecution', command: 'fixture' } });
+    handleEvent(host, entry, { type: 'tool-start', toolCallId, toolName: 'shell', input: { command: 'fixture' } });
+    await host.store.flush();
+    const initialBytes = fs.statSync(file).size;
+    const chunks = Array.from({ length: 32 }, (_, index) => `${String(index).padStart(2, '0')}${'x'.repeat(1022)}`);
+    for (const delta of chunks) {
+      const [progress] = mapper.map('item/commandExecution/outputDelta', { itemId: toolCallId, delta });
+      assert.equal(progress.type, 'app.tool-progress');
+      handleEvent(host, entry, { type: 'tool-progress', toolCallId: progress.toolCallId, delta: progress.delta });
+    }
+    await host.store.flush();
+    const growth = fs.statSync(file).size - initialBytes;
+    assert.ok(growth < chunks.length * 1600, `32 KiB of tool output expanded into ${growth} journal bytes`);
+    const facts = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(facts.filter(fact => fact.type === 'gui-session/tool-output-delta').map(fact => fact.payload.delta), chunks);
+    const restored = new GuiSessionEventAdapter(tmp, meta.id, { messages: [], lastUsage: null, injections: [], compactions: [] }, () => false);
+    assert.equal(restored.snapshot().messages[0].parts[0].tool.output, chunks.join(''));
+
+    handleEvent(host, entry, { type: 'tool-result', toolCallId, toolName: 'shell', ok: true, output: 'final result' });
+    await host.store.flush();
+    const replay = await host.store.replayMaterial(meta.id);
+    const toolSteps = replay.tracks[0].steps.filter(step => step.tool);
+    assert.equal(toolSteps.length, chunks.length + 2);
+    assert.equal(toolSteps.at(-2).tool.output, chunks.join(''));
+    assert.equal(toolSteps.at(-1).tool.output, 'final result');
+  } finally {
+    await host.close(meta.id); host.flushPersist();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function testCorruptSemanticJournalDoesNotBreakDriverEvents() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-semantic-corrupt-'));
   const { host, ctx } = makeHost(tmp);
@@ -3992,6 +4042,7 @@ const tests = [
   ['后台资源关闭屏障（活视图/冷视图/失败继续清理）', testBackgroundSessionCloseBarrier],
   ['坏语义日志不阻断native-start和driver错误收口', testCorruptSemanticJournalDoesNotBreakDriverEvents],
   ['持久事实先于发布、拒绝追加不推送、旧计划卡失效持久恢复', testDurableEventsBeforePublication],
+  ['Codex tool output journals deltas', testCodexToolOutputJournalsDeltas],
   ['退出等待所有连接，单个失败不阻断清理，拒绝迟到打开', testShutdownDrainsAllEntries],
   ['桌面回合：附件处理中停止后旧消息不得恢复操作', testDesktopAttachmentAcceptedBeforeStopCannotResume],
   ['桌面回合：停止前排队的消息不得恢复操作', testDesktopQueuedBeforeStopCannotResume],

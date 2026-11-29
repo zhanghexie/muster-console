@@ -9,6 +9,7 @@ import {
 } from './sessionEventOffsetIndex';
 
 const WRITE_BEHIND_MS = 200;
+const MAX_FLUSH_RETRY_MS = 30_000;
 const MAX_RANGE_LIMIT = 1000;
 const MAX_RECENT_EVENT_IDS = 4096;
 const DEFAULT_MAX_PENDING_BYTES = 128 * 1024 * 1024;
@@ -44,6 +45,8 @@ export type SessionEventLogOptions = {
   maxPendingBytes?: number;
 };
 
+type PendingBatch = { data: string | Buffer; count: number; bytes: number; lastSeq: number };
+
 /** File-backed append-only session log used by scheduler and GUI adapters. */
 export class SessionEventLog implements SessionHandleContract {
   private readonly file: string;
@@ -59,7 +62,9 @@ export class SessionEventLog implements SessionHandleContract {
   private loaded = false;
   private loadPromise: Promise<void> | null = null;
   private flushPromise: Promise<void> | null = null;
-  private flushTimer: ReturnType<typeof setTimeout> | null = null;
+  private flushTimer: { timeout: ReturnType<typeof setTimeout>; delayMs: number } | null = null;
+  private lastFlushFailure: { error: Error; retryMs: number } | undefined;
+  private failedAppendEnd: number | undefined;
   private eventCount = 0;
   private persistedEventCount = 0;
   private persistedFileStamp: SessionEventFileStamp | undefined;
@@ -84,13 +89,17 @@ export class SessionEventLog implements SessionHandleContract {
 
   async append(event: EventEnvelope): Promise<{ seq: number }> {
     await this.ensureLoaded();
-    return this.appendLoaded(event);
+    for (;;) {
+      const result = this.appendLoaded(event, false);
+      if ('seq' in result) return result;
+      await result;
+    }
   }
 
   /** Synchronous append used by in-process projections that must flush during quit. */
   appendSync(event: EventEnvelope): { seq: number } {
     this.loadSync();
-    return this.appendLoaded(event);
+    return this.appendLoaded(event, true);
   }
 
   get hasPendingWrites(): boolean {
@@ -100,7 +109,11 @@ export class SessionEventLog implements SessionHandleContract {
   /** Encoded bytes waiting for the write-behind append (including newlines). */
   get pendingBytesCount(): number { return this.pendingBytes; }
 
-  private appendLoaded(event: EventEnvelope): { seq: number } {
+  private get persistedByteLength(): number { return this.nextByteOffset - this.pendingBytes; }
+
+  private appendLoaded(event: EventEnvelope, synchronous: true): { seq: number };
+  private appendLoaded(event: EventEnvelope, synchronous: false): { seq: number } | Promise<void>;
+  private appendLoaded(event: EventEnvelope, synchronous: boolean): { seq: number } | Promise<void> {
     this.validateEvent(event);
     const existingSeq = this.recentEventSeqById.get(event.eventId);
     if (existingSeq !== undefined) return { seq: existingSeq };
@@ -114,8 +127,19 @@ export class SessionEventLog implements SessionHandleContract {
     // event again at flush doubled CPU and transient allocations.
     const serialized = this.serializeEvent(next);
     const bytes = Buffer.byteLength(serialized, 'utf8') + 1;
-    if (this.pendingBytes + bytes > this.maxPendingBytes) {
-      throw new Error(`Session event pending byte limit exceeded (${this.maxPendingBytes})`);
+    if (bytes > this.maxPendingBytes) {
+      throw new Error(`Session event ${next.type} is ${bytes} bytes, exceeding the per-event limit of ${this.maxPendingBytes} bytes`);
+    }
+    if (this.lastFlushFailure) {
+      const { error } = this.lastFlushFailure;
+      throw new Error(`Cannot append session event ${next.type} (${bytes} bytes): ${error.message}`, { cause: error.cause });
+    }
+    if (bytes > this.maxPendingBytes - this.pendingBytes) {
+      if (!synchronous) return this.flushPromise ?? this.flush('append-backpressure');
+      if (this.flushPromise) {
+        throw new Error(`Session event ${next.type} (${bytes} bytes) is backpressured by an in-flight flush (${this.pendingBytes}/${this.maxPendingBytes} bytes pending)`);
+      }
+      this.flushSync();
     }
     this.eventCount = next.seq;
     this.rememberEventId(next.eventId, next.seq);
@@ -123,10 +147,10 @@ export class SessionEventLog implements SessionHandleContract {
     this.nextByteOffset += bytes;
     this.pending.push({ event: next, serialized, bytes });
     this.pendingBytes += bytes;
+    this.scheduleFlush();
     for (const listener of [...this.listeners]) {
       try { listener(next); } catch (error) { console.error('[runtime-kernel] session event listener failed:', error); }
     }
-    this.scheduleFlush();
     return { seq: next.seq };
   }
 
@@ -151,8 +175,7 @@ export class SessionEventLog implements SessionHandleContract {
     const from = Math.max(1, query.fromSeq ?? 1);
     const to = Math.min(this.eventCount, query.toSeq ?? Number.MAX_SAFE_INTEGER);
     if (to < from) return [];
-    const stamp = this.fileStampSync();
-    const seek = this.persistedFileStamp && sameFileStamp(stamp, this.persistedFileStamp) ? this.offsetIndex.seek(from) : undefined;
+    const seek = this.persistedFileStamp && sameFileStamp(this.fileStampSync(), this.persistedFileStamp) ? this.offsetIndex.seek(from) : undefined;
     const events: EventEnvelope[] = [];
     const done = {}, invalidSeek = {};
     const scan = (start = seek): void => {
@@ -175,7 +198,7 @@ export class SessionEventLog implements SessionHandleContract {
           if (event.seq > to) throw done;
           if (event.seq >= from) events.push(event);
           if (events.length >= limit) throw done;
-        }, this.persistedFileStamp?.byteLength ?? 0, start?.byteOffset ?? 0);
+        }, this.persistedByteLength, start?.byteOffset ?? 0);
       } catch (error) { if (error !== done) throw error; }
     };
     try { scan(); } catch (error) {
@@ -220,7 +243,7 @@ export class SessionEventLog implements SessionHandleContract {
       if (consumer) {
         this.forEachFileLineSync((line, lineNumber) => {
           if (line.trim()) consumer(this.parseEvent(JSON.parse(line), lineNumber));
-        }, this.persistedFileStamp?.byteLength ?? 0);
+        }, this.persistedByteLength);
         for (const item of this.pending) consumer(item.event);
       }
       return;
@@ -255,7 +278,7 @@ export class SessionEventLog implements SessionHandleContract {
       let raw: unknown;
       try { raw = JSON.parse(line); } catch { throw new Error(`Session event log line ${lineNumber} is invalid JSON`); }
       persisted.push(this.parseEvent(raw, lineNumber));
-    }, this.persistedFileStamp?.byteLength ?? 0);
+    }, this.persistedByteLength);
     return [...persisted, ...this.pending.map(item => item.event)].sort((a, b) => a.seq - b.seq);
   }
 
@@ -264,47 +287,41 @@ export class SessionEventLog implements SessionHandleContract {
     return () => this.listeners.delete(listener);
   }
 
-  async flush(_reason: string): Promise<void> {
+  async flush(reason: string): Promise<void> {
     await this.ensureLoaded();
     if (this.flushPromise) return this.flushPromise;
-    this.flushPromise = this.flushPending();
+    this.cancelFlushTimer();
+    this.flushPromise = this.flushPending().catch(error => { throw this.recordFlushFailure(reason, error); });
     try {
       await this.flushPromise;
     } finally {
       this.flushPromise = null;
+      this.scheduleFlush();
     }
   }
 
   /** Synchronous emergency drain used after the async quit barrier has settled. */
   flushSync(): void {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
     if (this.flushPromise) return;
-    if (this.pending.length === 0) {
-      this.persistOffsetIndexSync();
-      return;
+    this.cancelFlushTimer();
+    if (this.pending.length) {
+      try {
+        fs.mkdirSync(this.rootDir, { recursive: true });
+        const batch = this.prepareBatch();
+        if (batch.data.length) fs.appendFileSync(this.file, batch.data, 'utf8');
+        this.commitBatch(batch);
+      } catch (error) {
+        const failure = this.recordFlushFailure('sync', error);
+        this.scheduleFlush();
+        throw failure;
+      }
     }
-    fs.mkdirSync(this.rootDir, { recursive: true });
-    const batch = this.pending.splice(0, this.pending.length);
-    try {
-      fs.appendFileSync(this.file, `${batch.map(item => item.serialized).join('\n')}\n`, 'utf8');
-      this.pendingBytes -= batch.reduce((total, item) => total + item.bytes, 0);
-      this.persistOffsetIndexSync();
-    } catch (error) {
-      this.pending.unshift(...batch);
-      this.pendingBytes += batch.reduce((total, item) => total + item.bytes, 0);
-      throw error;
-    }
+    this.persistOffsetIndexSync();
   }
 
   deleteSync(): void {
     if (this.flushPromise) throw new Error('Cannot delete a session while its write is in flight');
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
+    this.cancelFlushTimer();
     this.pending.length = 0;
     this.pendingBytes = 0;
     try { fs.unlinkSync(this.file); }
@@ -315,6 +332,8 @@ export class SessionEventLog implements SessionHandleContract {
     this.eventCount = 0;
     this.persistedEventCount = 0;
     this.persistedFileStamp = undefined;
+    this.lastFlushFailure = undefined;
+    this.failedAppendEnd = undefined;
     this.nextByteOffset = 0;
     this.offsetIndex = new SessionEventOffsetIndex(this.offsetIndexStride);
     this.loaded = true;
@@ -580,8 +599,7 @@ export class SessionEventLog implements SessionHandleContract {
     }
   }
 
-  private persistOffsetIndexSync(): void {
-    if (this.pending.length > 0 || this.offsetIndex.lastSeq !== this.eventCount) return;
+  private offsetIndexSnapshot() {
     const stamp = this.fileStampSync();
     // A file edited behind this handle cannot safely reuse our offsets. The
     // next restart will perform the bounded controlled rebuild instead.
@@ -590,10 +608,15 @@ export class SessionEventLog implements SessionHandleContract {
       return;
     }
     const payload = { ...this.offsetIndex.snapshot(stamp), recentEventIds: [...this.recentEventSeqById] };
-    const snapshot = { ...payload, checksum: recoveryIndexChecksum(payload) };
     this.persistedFileStamp = { ...stamp };
-    this.persistedEventCount = this.eventCount;
+    return { ...payload, checksum: recoveryIndexChecksum(payload) };
+  }
+
+  private persistOffsetIndexSync(): void {
+    if (this.pending.length > 0 || this.offsetIndex.lastSeq !== this.eventCount) return;
     try {
+      const snapshot = this.offsetIndexSnapshot();
+      if (!snapshot) return;
       fs.mkdirSync(this.rootDir, { recursive: true });
       const temporary = `${this.indexFile}.${process.pid}.${randomUUID()}.tmp`;
       try {
@@ -617,15 +640,11 @@ export class SessionEventLog implements SessionHandleContract {
 
   private async persistOffsetIndex(): Promise<void> {
     if (this.pending.length > 0 || this.offsetIndex.lastSeq !== this.eventCount) return;
-    const stamp = this.fileStampSync();
-    if (stamp.byteLength !== this.nextByteOffset) {
-      this.persistedFileStamp = undefined;
-      return;
-    }
-    const payload = { ...this.offsetIndex.snapshot(stamp), recentEventIds: [...this.recentEventSeqById] };
-    const snapshot = { ...payload, checksum: recoveryIndexChecksum(payload) };
-    const temporary = `${this.indexFile}.${process.pid}.${randomUUID()}.tmp`;
+    let temporary: string | undefined;
     try {
+      const snapshot = this.offsetIndexSnapshot();
+      if (!snapshot) return;
+      temporary = `${this.indexFile}.${process.pid}.${randomUUID()}.tmp`;
       await fs.promises.mkdir(this.rootDir, { recursive: true });
       await fs.promises.writeFile(temporary, `${JSON.stringify(snapshot)}\n`, 'utf8');
       try {
@@ -634,18 +653,14 @@ export class SessionEventLog implements SessionHandleContract {
         await fs.promises.rm(this.indexFile, { force: true });
         await fs.promises.rename(temporary, this.indexFile);
       }
-      // An append can happen while the sidecar is being replaced. In that
-      // case the written stamp is intentionally stale and will be ignored.
-      if (this.pending.length === 0 && this.eventCount === snapshot.lastSeq) {
-        this.persistedFileStamp = { ...stamp };
-        this.persistedEventCount = snapshot.lastSeq;
-      }
     } catch (error) {
       // The event log remains durable when this optimization cannot be
       // replaced (for example a transient Windows file lock).
       console.error(`[runtime-kernel] session event index write failed: ${this.indexFile}`, error);
     } finally {
-      try { await fs.promises.rm(temporary, { force: true }); } catch { /* best effort */ }
+      if (temporary) {
+        try { await fs.promises.rm(temporary, { force: true }); } catch { /* best effort */ }
+      }
     }
   }
 
@@ -658,15 +673,16 @@ export class SessionEventLog implements SessionHandleContract {
   private async readPersistedRange(from: number, to: number, limit: number): Promise<EventEnvelope[]> {
     const persistedTo = Math.min(to, this.persistedEventCount);
     if (persistedTo < from) return [];
-    const stamp = this.fileStampSync();
+    const byteLength = this.persistedByteLength;
     const canSeek = !!this.persistedFileStamp &&
-      sameFileStamp(stamp, this.persistedFileStamp) &&
+      sameFileStamp(this.fileStampSync(), this.persistedFileStamp) &&
       this.offsetIndex.lastSeq >= this.persistedEventCount;
     const seek = canSeek ? this.offsetIndex.seek(Math.min(from, persistedTo)) : undefined;
     const attempted = await this.scanPersistedRange(
       from,
       persistedTo,
       limit,
+      byteLength,
       seek?.byteOffset ?? 0,
       seek?.seq ?? 1,
       !!seek
@@ -675,13 +691,14 @@ export class SessionEventLog implements SessionHandleContract {
     // A malformed or externally replaced sidecar must never change results.
     // Fall back to the existing full scan path and leave the next restart to
     // rebuild the sidecar from the authoritative event stream.
-    return (await this.scanPersistedRange(from, persistedTo, limit, 0, 1, false)).events;
+    return (await this.scanPersistedRange(from, persistedTo, limit, byteLength, 0, 1, false)).events;
   }
 
   private async scanPersistedRange(
     from: number,
     to: number,
     limit: number,
+    byteLength: number,
     byteOffset: number,
     expectedStartSeq: number,
     indexed: boolean
@@ -692,7 +709,7 @@ export class SessionEventLog implements SessionHandleContract {
     let firstEvent = true;
     let invalidIndex = false;
     try {
-      const stream = fs.createReadStream(this.file, { encoding: 'utf8', start: byteOffset });
+      const stream = fs.createReadStream(this.file, { encoding: 'utf8', start: byteOffset, end: byteLength - 1 });
       let buffer = '';
       const consume = (line: string): boolean => {
         if (!line.trim()) return false;
@@ -748,23 +765,12 @@ export class SessionEventLog implements SessionHandleContract {
   }
 
   private async flushPending(): Promise<void> {
-    if (this.flushTimer) {
-      clearTimeout(this.flushTimer);
-      this.flushTimer = null;
-    }
     while (true) {
       while (this.pending.length) {
-        const batch = this.pending.slice();
-        try {
-          await fs.promises.mkdir(this.rootDir, { recursive: true });
-          await fs.promises.appendFile(this.file, `${batch.map(item => item.serialized).join('\n')}\n`, 'utf8');
-          this.persistedEventCount = batch[batch.length - 1].event.seq;
-          this.persistedFileStamp = this.fileStampSync();
-          this.pending.splice(0, batch.length);
-          this.pendingBytes -= batch.reduce((total, item) => total + item.bytes, 0);
-        } catch (error) {
-          throw error;
-        }
+        await fs.promises.mkdir(this.rootDir, { recursive: true });
+        const batch = this.prepareBatch();
+        if (batch.data.length) await fs.promises.appendFile(this.file, batch.data, 'utf8');
+        this.commitBatch(batch);
       }
       // A synchronous append can arrive while the optional sidecar is being
       // replaced. Loop once more so that append is never left without a
@@ -774,13 +780,83 @@ export class SessionEventLog implements SessionHandleContract {
     }
   }
 
+  private prepareBatch(): PendingBatch {
+    let data: string | Buffer = `${this.pending.map(item => item.serialized).join('\n')}\n`;
+    if (this.failedAppendEnd !== undefined) {
+      const { byteLength } = this.fileStampSync();
+      const committed = this.persistedByteLength;
+      if (byteLength < committed || byteLength > this.failedAppendEnd) {
+        throw new Error('Session event log size changed after failed append');
+      }
+      const written = byteLength - committed;
+      if (written > 0) {
+        const encoded = Buffer.from(data, 'utf8');
+        this.verifyPartialAppend(committed, encoded.subarray(0, written));
+        data = encoded.subarray(written);
+      }
+    }
+    this.failedAppendEnd = this.nextByteOffset;
+    return { data, count: this.pending.length, bytes: this.pendingBytes, lastSeq: this.eventCount };
+  }
+
+  private verifyPartialAppend(offset: number, expected: Buffer): void {
+    const actual = Buffer.allocUnsafe(Math.min(expected.length, 64 * 1024));
+    const fd = fs.openSync(this.file, 'r');
+    try {
+      if (fs.fstatSync(fd).size !== offset + expected.length) throw new Error('Session event log size changed after failed append');
+      for (let checked = 0; checked < expected.length;) {
+        const read = fs.readSync(fd, actual, 0, Math.min(actual.length, expected.length - checked), offset + checked);
+        if (!read || !actual.subarray(0, read).equals(expected.subarray(checked, checked + read))) {
+          throw new Error('Session event log tail differs from the failed append');
+        }
+        checked += read;
+      }
+    } finally { fs.closeSync(fd); }
+  }
+
+  private commitBatch(batch: PendingBatch): void {
+    this.pending.splice(0, batch.count);
+    this.pendingBytes -= batch.bytes;
+    this.persistedEventCount = batch.lastSeq;
+    this.persistedFileStamp = undefined;
+    this.failedAppendEnd = undefined;
+    this.lastFlushFailure = undefined;
+    try {
+      const stamp = this.fileStampSync();
+      if (stamp.byteLength === this.persistedByteLength) this.persistedFileStamp = stamp;
+    } catch (error) {
+      console.error(`[runtime-kernel] session event index stamp failed: ${this.indexFile}`, error);
+    }
+  }
+
+  private recordFlushFailure(reason: string, cause: unknown): Error {
+    const retryMs = Math.min((this.lastFlushFailure?.retryMs ?? WRITE_BEHIND_MS / 2) * 2, MAX_FLUSH_RETRY_MS);
+    const error = new Error(`Session event flush failed (${this.pendingBytes} bytes pending): ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.lastFlushFailure = { error, retryMs };
+    const first = this.pending[0];
+    console.error('[runtime-kernel] session event flush failed:', {
+      sessionId: this.sessionId, reason, pendingBytes: this.pendingBytes, eventType: first?.event.type, eventBytes: first?.bytes, retryMs
+    }, cause);
+    return error;
+  }
+
+  private cancelFlushTimer(): void {
+    if (!this.flushTimer) return;
+    clearTimeout(this.flushTimer.timeout);
+    this.flushTimer = null;
+  }
+
   private scheduleFlush(): void {
-    if (this.flushTimer || this.flushPromise) return;
-    this.flushTimer = setTimeout(() => {
+    if (!this.pending.length || this.flushPromise) return;
+    const delayMs = this.lastFlushFailure?.retryMs ?? (this.pendingBytes >= this.maxPendingBytes * 0.75 ? 0 : this.writeBehindMs);
+    if (this.flushTimer && this.flushTimer.delayMs <= delayMs) return;
+    this.cancelFlushTimer();
+    const timeout = setTimeout(() => {
       this.flushTimer = null;
-      void this.flush('write-behind').catch(error => console.error('[runtime-kernel] session event flush failed:', error));
-    }, this.writeBehindMs);
-    this.flushTimer.unref?.();
+      void this.flush('write-behind').catch(() => {});
+    }, delayMs);
+    this.flushTimer = { timeout, delayMs };
+    timeout.unref?.();
   }
 
   private validateLimit(limit: number): number {

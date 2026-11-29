@@ -145,7 +145,7 @@ export function appendToolProgress(host: HostCore, entry: SessionEntry, toolCall
   const part = parts[hit];
   if (part.kind !== 'tool') return;
   part.tool.output = (part.tool.output ?? '') + delta;
-  syncPart(host, entry, assistant, hit);
+  syncPart(host, entry, assistant, hit, delta);
 }
 
 const acknowledgedInputs = new WeakMap<SessionEntry, NonNullable<SessionEntry['lastTurnInput']>>();

@@ -11,7 +11,7 @@ import { ProjectionManager } from './projectionManager';
 import { SessionEventLog } from './sessionEventLog';
 import type { SessionLogFactory, SessionLogHandle } from './sessionManager';
 import { resolveChatHistoryWindow } from '../../shared/chatHistory';
-import { guiReplayMaterial } from './guiReplayMaterial';
+import { GUI_TOOL_OUTPUT_DELTA_EVENT, guiReplayMaterial } from './guiReplayMaterial';
 
 export type GuiSessionProjection = {
   messages: GuiChatMessage[];
@@ -39,6 +39,7 @@ type GuiSessionEvent =
   | { kind:'compaction'; index:number; record:GuiCompactionRecord }
   | { kind: 'delta'; messageId: string; deltaKind: 'text' | 'thinking'; delta: string }
   | { kind: 'tool'; messageId: string; part: Extract<GuiMessagePart, { kind: 'tool' }> }
+  | { kind: 'tool-output-delta'; messageId: string; toolId: string; delta: string }
   | {
       kind: 'patch';
       upsert: GuiChatMessage[];
@@ -62,7 +63,7 @@ function applyEvent(
   event: EventEnvelope<GuiSessionEvent>,
   indexes: Map<string, number>
 ): GuiSessionProjection {
-  if (!event.type.startsWith('gui-session.')) return projection;
+  if (!event.type.startsWith('gui-session.') && event.type !== GUI_TOOL_OUTPUT_DELTA_EVENT) return projection;
   const payload = event.payload;
   if (payload.kind === 'snapshot') {
     const next = cloneProjection(payload.snapshot);
@@ -85,7 +86,7 @@ function applyEvent(
     if(payload.metadata.compactions!==undefined)projection.compactions = clone(payload.metadata.compactions);
     return projection;
   }
-  if (payload.kind === 'delta' || payload.kind === 'tool') {
+  if (payload.kind === 'delta' || payload.kind === 'tool' || payload.kind === 'tool-output-delta') {
     const index = indexes.get(payload.messageId);
     if (index === undefined) throw new Error(`GUI event targets unknown message: ${payload.messageId}`);
     const message = projection.messages[index];
@@ -93,10 +94,14 @@ function applyEvent(
       const last = message.parts.at(-1);
       if (last?.kind === payload.deltaKind) last.text += payload.delta;
       else message.parts.push({ kind: payload.deltaKind, text: payload.delta });
-    } else {
+    } else if (payload.kind === 'tool') {
       const at = message.parts.findIndex(part => part.kind === 'tool' && part.tool.id === payload.part.tool.id);
       if (at < 0) message.parts.push(clone(payload.part));
       else message.parts[at] = clone(payload.part);
+    } else {
+      const part = message.parts.find(part => part.kind === 'tool' && part.tool.id === payload.toolId);
+      if (part?.kind !== 'tool') throw new Error(`GUI event targets unknown tool: ${payload.toolId}`);
+      part.tool.output = (part.tool.output ?? '') + payload.delta;
     }
     return projection;
   }
@@ -247,8 +252,18 @@ export class GuiSessionEventAdapter {
     this.enqueue({ kind: 'delta', messageId, deltaKind, delta });
   }
 
-  recordToolPart(messageId: string, part: Extract<GuiMessagePart, { kind: 'tool' }>): void {
+  recordToolPart(messageId: string, part: Extract<GuiMessagePart, { kind: 'tool' }>, outputDelta?: string): void {
     this.ensureMessageSeed(messageId);
+    if (outputDelta) {
+      const index = this.indexes.get(messageId);
+      const previous = index === undefined ? undefined : this.state.messages[index]?.parts.find(
+        candidate => candidate.kind === 'tool' && candidate.tool.id === part.tool.id
+      );
+      if (previous?.kind === 'tool' && (previous.tool.output?.length ?? 0) + outputDelta.length === part.tool.output?.length) {
+        this.enqueue({ kind: 'tool-output-delta', messageId, toolId: part.tool.id, delta: outputDelta });
+        return;
+      }
+    }
     this.enqueue({ kind: 'tool', messageId, part: clone(part) });
   }
 
@@ -308,16 +323,17 @@ export class GuiSessionEventAdapter {
 
   private enqueue(payload: GuiSessionEvent): void {
     const messageId = 'messageId' in payload ? payload.messageId : payload.kind === 'messages' && payload.upsert.length === 1 ? payload.upsert[0].id : undefined;
+    const causeId = payload.kind === 'tool-output-delta' ? payload.toolId : payload.kind === 'tool' ? payload.part.tool.id : messageId;
     if ('messageId' in payload && !this.indexes.has(payload.messageId)) throw new Error(`GUI event targets unknown message: ${payload.messageId}`);
     const event: EventEnvelope<GuiSessionEvent> = {
       eventId: randomUUID(),
       sessionId: this.sessionId,
       seq: 0,
-      type: `gui-session.${payload.kind}`,
+      type: payload.kind === 'tool-output-delta' ? GUI_TOOL_OUTPUT_DELTA_EVENT : `gui-session.${payload.kind}`,
       schemaVersion: 1,
       createdAt: Date.now(),
       payload,
-      ...(messageId ? { causationId: payload.kind === 'tool' ? payload.part.tool.id : messageId, correlationId: `${this.sessionId}:${messageId}` } : {})
+      ...(messageId ? { causationId: causeId, correlationId: `${this.sessionId}:${messageId}` } : {})
     };
     const result = this.log.appendSync(event);
     this.projections.apply({ ...event, seq: result.seq });
