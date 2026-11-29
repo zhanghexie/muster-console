@@ -1205,6 +1205,12 @@ export class SessionsService {
     if (s.type !== 'terminal') return s;
     const launchKind = s.launchKind === 'shell' ? 'shell' : 'agent';
     s = { ...s };
+    // Restore the status even if an older snapshot's turn JSON was truncated.
+    const snapshot = s.interruptSnapshot;
+    if (snapshot && typeof snapshot === 'object' && 'workContext' in snapshot) {
+      const { workContext: _legacyWorkContext, ...status } = snapshot;
+      s.interruptSnapshot = status;
+    }
     // A process that existed before restart cannot prove a pending dispatch or
     // handoff reached the native engine. Keep the logical task and require review.
     if (s.workerRouting) s.workerRouting = recoverWorkerRouteAfterRestart(s.workerRouting);
@@ -2090,7 +2096,7 @@ export class SessionsService {
   }
 
   /** Persist the same recovery snapshot before a host-managed interruption. */
-  async captureManagedInterruptSnapshot(id: string, now = Date.now(), workContext?: string) {
+  async captureManagedInterruptSnapshot(id: string, now = Date.now(), progress?: string) {
     const s = this.sessions.find(item => item.id === id);
     if (!s || s.archived || s.type !== 'terminal' || s.launchKind === 'shell') throw new Error(t('目标不是可中断的受管会话'));
     const identity = JSON.stringify([s.cwd, s.runtime, s.externalSessionId, s.worktreePath, s.worktreeGroups]);
@@ -2108,7 +2114,7 @@ export class SessionsService {
     if (!this.sessions.includes(s) || s.archived || JSON.stringify([s.cwd, s.runtime, s.externalSessionId, s.worktreePath, s.worktreeGroups]) !== identity)
       throw new Error(t('捕获快照期间会话已变化，未发送中断'));
     const snapshot = buildInterruptSnapshot({ session: s, now, uncommitted, worktreeClean,
-      worktreeStatusUnknown, workContext, reason: 'preemption' });
+      worktreeStatusUnknown, progress, reason: 'preemption' });
     s.interruptSnapshot = snapshot;
     this.persist();
     this.broadcast();
