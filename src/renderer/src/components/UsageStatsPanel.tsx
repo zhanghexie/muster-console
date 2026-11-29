@@ -886,7 +886,7 @@ export function UsageStatsPanel(): React.JSX.Element {
                                     <div className="usage-run-meta">
                                       {t('模型 {{model}} · 上限 {{max}} · 温度 {{temp}}', {
                                         model: call.model ?? '—',
-                                        max: call.maxTokens,
+                                        max: call.maxTokens ?? t('端点默认'),
                                         temp: call.temperature
                                       })}
                                     </div>

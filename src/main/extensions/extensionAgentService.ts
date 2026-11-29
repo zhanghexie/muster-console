@@ -277,11 +277,16 @@ export class ExtensionAgentService {
       const configured = this.ctx.config.get();
       let llmContext = this.ctx;
       if (typeof options.providerId === 'string' && options.providerId) {
-        const provider = configured.llm?.providers.find(item => item.id === options.providerId && item.enabled !== false);
+        const llm = configured.llm;
+        const provider = llm?.providers.find(item => item.id === options.providerId && item.enabled !== false);
         const model = provider?.models.find(item => item.id === options.modelId);
-        if (!provider || !model) throw new Error(t('所选模型不存在或已禁用'));
+        if (!llm || !provider || !model) throw new Error(t('所选模型不存在或已禁用'));
         if (provider.api && provider.api !== 'openai-completions') throw new Error(t('扩展流式调用目前需要 OpenAI 兼容模型'));
-        llmContext = { ...this.ctx, config: { ...this.ctx.config, get: () => ({ ...configured, openai: { ...configured.openai, baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id } }) } } as AppContext;
+        llmContext = { ...this.ctx, config: { ...this.ctx.config, get: () => ({
+          ...configured,
+          llm: { ...llm, activeProviderId: provider.id, activeModelId: model.id },
+          openai: { baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: model.id }
+        }) } } as AppContext;
       }
       return llmChatStream(llmContext, identity.extensionId, args[0], options, onDelta ?? (() => {}), `${identity.workspaceId}:${identity.extensionInstanceId}`, context.signal);
     }
