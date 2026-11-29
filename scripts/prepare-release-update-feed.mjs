@@ -1,8 +1,7 @@
-import fs from 'node:fs';
 import { stat, readFile, writeFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { parse, stringify } from 'yaml';
+import { hashFile } from './release-file-hash.mjs';
 
 const expected = [
   { directory: 'windows', channel: 'latest.yml', extensions: ['.exe'], blockmap: '.exe' },
@@ -10,12 +9,6 @@ const expected = [
   { directory: 'macos-arm64', channel: 'latest-mac.yml', extensions: ['.zip', '.dmg'], arch: 'arm64', blockmap: '.zip' },
   { directory: 'linux', channel: 'latest-linux.yml', extensions: ['.appimage', '.deb'] }
 ];
-
-export async function hashFile(file, algorithm, encoding) {
-  const hash = createHash(algorithm);
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk);
-  return hash.digest(encoding);
-}
 
 /** Verify each job's files in isolation before creating the public channel files. */
 export async function prepareReleaseUpdateFeed(root, version) {

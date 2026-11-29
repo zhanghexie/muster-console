@@ -1,4 +1,5 @@
 name: release-quality
+run-name: ${{ inputs.publish_release && format('Publish {0}', inputs.release_tag) || '' }}
 
 on:
   pull_request:
@@ -29,13 +30,36 @@ on:
         options:
           - self-signed
           - developer-id
+      publish_release:
+        description: Publish the verified assets to GitHub Releases (main only)
+        type: boolean
+        default: false
+      release_channel:
+        description: GitHub release channel
+        type: choice
+        default: beta
+        options:
+          - beta
+          - stable
+      release_tag:
+        description: Expected tag for the package version (required for publication)
+        type: string
+      release_commit:
+        description: Full SHA of main to publish (required for publication)
+        type: string
+      release_notes:
+        description: Public Markdown release notes (required for publication)
+        type: string
+      promote_beta_tag:
+        description: Explicit stable source Beta (blank uses the latest published Beta)
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-quality-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ inputs.publish_release && 'muster-console-release-publication' || format('release-quality-{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ !inputs.publish_release }}
 
 jobs:
   quality:
@@ -64,6 +88,11 @@ jobs:
       - name: Validate release inputs
         if: inputs.signed_release && (inputs.quality_only || github.ref != 'refs/heads/main')
         run: node -e "throw new Error('Release builds must run from main with quality_only disabled')"
+      - name: Verify the release request
+        if: inputs.publish_release && matrix.name == 'linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.mjs check
       - run: npm ci
       - name: Install Playwright Chromium and system dependencies
         if: runner.os == 'Linux'
@@ -329,7 +358,15 @@ jobs:
             mkdir -p "$destination"
             tar -xf "$archive" -C "$destination"
           done
-      - run: node scripts/verify-release-artifacts.mjs release --matrix
+      - name: Verify update metadata and stage publication assets
+        env:
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+        run: |
+          if [[ "$PUBLISH_RELEASE" == true ]]; then
+            node scripts/verify-release-artifacts.mjs release --matrix --bundle "$RUNNER_TEMP/release-bundle"
+          else
+            node scripts/verify-release-artifacts.mjs release --matrix
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.signed_release && 'release' || 'verification' }}-manifest
@@ -338,3 +375,39 @@ jobs:
             release/latest*.yml
           if-no-files-found: error
           retention-days: 30
+          overwrite: true
+      - uses: actions/upload-artifact@v7
+        if: inputs.publish_release
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-bundle/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+          overwrite: true
+
+  publish-release:
+    name: Publish verified GitHub Release
+    needs: release-artifact
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-bundle
+          path: release-bundle
+      - name: Upload, verify, and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.mjs publish release-bundle

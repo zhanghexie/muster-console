@@ -1166,6 +1166,8 @@ export interface ClaudeConfig {
 }
 
 export interface AppConfig {
+  /** Preferred release channel. Older profiles follow the installed version until a channel is chosen. */
+  updateChannel?: import('./updater').UpdateChannel;
   /** Show only live thinking and exclude it from workbench display history (default true). */
   liveThinkingOnly?: boolean;
   /** Show product tips while waiting for the first response; defaults on. */

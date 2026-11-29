@@ -105,7 +105,8 @@ export function registerWorkspaceIpc(
     : path.resolve(__dirname, '../../resources/waiting-tips.json')));
   handle('config:update', async (_e, patch: Partial<AppConfig>) => {
     const current = ctx.config.get();
-    const { workerRoutingDefault, workerRoutingByWorkspace, workerRoutingWorkspaceRevisions, ...ordinaryPatch } = patch;
+    // Release channel changes go through the updater so pending installers keep their channel.
+    const { workerRoutingDefault, workerRoutingByWorkspace, workerRoutingWorkspaceRevisions, updateChannel: _updateChannel, ...ordinaryPatch } = patch;
     for (const key of ['workerRoutingDefault', 'workerRoutingByWorkspace', 'workerRoutingWorkspaceRevisions'] as const) {
       if (Object.hasOwn(patch, key) && JSON.stringify(patch[key]) !== JSON.stringify(current[key])) {
         throw new Error('Use Worker routing settings to update tiers.');

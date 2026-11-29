@@ -44,8 +44,10 @@ try {
   const intel = stage('macos-x64', 'latest-mac.yml', ['dmg', 'zip'], 'zip');
   const apple = stage('macos-arm64', 'latest-mac.yml', ['dmg', 'zip'], 'zip');
   const linux = stage('linux', 'latest-linux.yml', ['AppImage', 'deb']);
-  const verifyMatrix = () => execFileSync(process.execPath, [script, matrix, '--matrix'], { cwd: root, stdio: 'pipe' });
-  verifyMatrix();
+  const verifyMatrix = (...options) => execFileSync(process.execPath, [script, matrix, '--matrix', ...options], { cwd: root, stdio: 'pipe' });
+  const bundle = path.join(temp, 'public-assets');
+  fs.writeFileSync(path.join(linux.dir, 'internal.log'), 'build diagnostics');
+  verifyMatrix('--bundle', bundle);
   const mac = parse(fs.readFileSync(path.join(matrix, 'latest-mac.yml'), 'utf8'));
   assert.deepEqual(mac.files, [...intel.files, ...apple.files]);
   assert.equal(mac.path, intel.files.find(file => file.url.endsWith('.zip')).url);
@@ -57,6 +59,12 @@ try {
   }
   assert.deepEqual(parse(fs.readFileSync(path.join(matrix, 'latest-linux.yml'), 'utf8')).files, linux.files);
   const release = JSON.parse(fs.readFileSync(path.join(matrix, 'release-manifest.json'), 'utf8'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(bundle, 'release-manifest.json'), 'utf8')), release);
+  for (const asset of release.artifacts) {
+    assert.deepEqual(fs.readFileSync(path.join(bundle, asset.file)), fs.readFileSync(path.join(matrix, asset.file)));
+  }
+  assert.equal(fs.existsSync(path.join(bundle, 'linux', 'internal.log')), false);
+  assert.equal(fs.existsSync(path.join(bundle, 'macos-arm64', 'latest-mac.yml')), false);
   assert.ok(release.artifacts.some(file => file.file === 'latest-mac.yml'));
   assert.ok(release.artifacts.some(file => file.file.endsWith('macos-arm64.zip.blockmap')));
 

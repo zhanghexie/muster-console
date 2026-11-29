@@ -25,6 +25,10 @@
 能力域的动作或参数发生变更时（`X.run` 入口的 action 枚举、参数 schema、权限档或用法套路变化），**必须同步更新 `~/.muster` 全局技能根目录下对应域的 SKILL.md**（如 `~/.muster/skills/browser/SKILL.md`）——工具描述只指路，技能文档是模型读取的唯一用法真源，漂移即误导（对应 `docs/features/tool-discovery.md` 的工具面形态）。
 <!-- feature-docs:end -->
 
+## 发版
+
+处理发版、打包或晋升 Beta 的请求时，先读 [发版手册](docs/features/release-process.md)。用户说「发一个版」默认公开发布 Beta，用户说「发正式版」默认晋升最新已公开 Beta。
+
 ## 下拉选择规约
 
 业务 UI 必须复用 `CustomSelect`；公共组件采用 Modern Web Guidance 的可定制原生 picker，禁止未定制系统下拉或业务内另造弹层。运行时、回退和验收要求见 [design.md](design.md) 与 [menus-and-tooltips.md](docs/features/menus-and-tooltips.md)。

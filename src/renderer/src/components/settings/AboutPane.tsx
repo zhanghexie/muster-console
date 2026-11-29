@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { UpdaterStatus } from '../../../../shared/updater';
+import { canChangeUpdateChannel, isUpdateChannel, type UpdaterStatus } from '../../../../shared/updater';
 import { PRODUCT_NAME_ZH, PRODUCT_REPOSITORY_URL } from '../../../../shared/productIdentity';
 import { useUpdaterStatus } from '../../updaterStatus';
+import { CustomSelect } from '../CustomSelect';
 import { SettingRow, SettingsRows, SettingsSection } from './shared';
 import { FeedbackPane } from './FeedbackPane';
 
@@ -33,9 +34,25 @@ export function AboutPane(): React.JSX.Element {
   const status = useUpdaterStatus();
   const [revealMiss, setRevealMiss] = useState<UpdaterStatus>();
   const [openFailed, setOpenFailed] = useState(false);
+  const [channelChangeFailed, setChannelChangeFailed] = useState(false);
+  const channelId = useId();
+  const channelHintId = useId();
+  const updateBusy = status?.state === 'checking' || status?.state === 'downloading';
+  const canSwitchChannel = status ? canChangeUpdateChannel(status.state) : false;
 
   const check = (): void => {
     void window.api.updater.check();
+  };
+
+  const changeChannel = async (value: string): Promise<void> => {
+    if (!isUpdateChannel(value) || value === status?.channel) return;
+    setChannelChangeFailed(false);
+    try {
+      const changed = await window.api.updater.setChannel(value);
+      setChannelChangeFailed(!changed);
+    } catch {
+      setChannelChangeFailed(true);
+    }
   };
 
   const reveal = (): void => {
@@ -64,6 +81,11 @@ export function AboutPane(): React.JSX.Element {
       return status.checkedAt
         ? `${t('已是最新版本')} · ${formatTime(status.checkedAt)}`
         : t('尚未检查更新');
+    }
+    if (status.state === 'no-release') {
+      return status.channel === 'stable'
+        ? t('还没有发布稳定版。可切换到预览版检查更新。')
+        : t('还没有可用的预览版或稳定版。');
     }
     if (status.state === 'checking') return t('正在检查更新…');
     if (status.state === 'downloading' && !status.progress) {
@@ -96,7 +118,7 @@ export function AboutPane(): React.JSX.Element {
             desc={
               status.state === 'unsupported'
                 ? t('当前安装方式需要手动下载新版。')
-                : stateLine()
+                : <><span role="status">{!updateBusy && stateLine()}</span>{updateBusy && stateLine()}</>
             }
           >
             {status.state !== 'unsupported' ? (
@@ -104,8 +126,7 @@ export function AboutPane(): React.JSX.Element {
                 type="button"
                 className="btn tiny"
                 disabled={
-                  status.state === 'checking' ||
-                  status.state === 'downloading' ||
+                  updateBusy ||
                   (status.state === 'downloaded' && revealMiss !== status)
                 }
                 onClick={check}
@@ -113,7 +134,7 @@ export function AboutPane(): React.JSX.Element {
                 {status.state === 'checking' ? t('检查中…') : t('检查更新')}
               </button>
             ) : releasesButton}
-            {status.state === 'error' ? releasesButton : null}
+            {status.state === 'error' || status.state === 'no-release' ? releasesButton : null}
           </SettingRow>
           {status.state === 'downloading' && status.progress ? (
             <SettingRow title={t('下载进度')} desc={
@@ -145,6 +166,29 @@ export function AboutPane(): React.JSX.Element {
             </SettingRow>
           ) : null}
 
+          {status.state !== 'unsupported' ? (
+            <SettingRow
+              title={<label htmlFor={channelId}>{t('更新渠道')}</label>}
+              desc={<span id={channelHintId}>
+                {canSwitchChannel
+                  ? status.channel === 'stable' ? t('只接收正式发布的版本。') : t('接收 Beta 预览版和正式版。')
+                  : t('当前更新流程结束后可切换渠道。')}
+              </span>}
+            >
+              <CustomSelect
+                id={channelId}
+                ariaDescribedBy={channelHintId}
+                value={status.channel}
+                options={[
+                  { value: 'stable', label: t('稳定版') },
+                  { value: 'preview', label: t('预览版') }
+                ]}
+                disabled={!canSwitchChannel}
+                onChange={value => void changeChannel(value)}
+              />
+            </SettingRow>
+          ) : null}
+
           <SettingRow
             title={t('自动更新')}
             desc={status.state !== 'unsupported'
@@ -156,7 +200,10 @@ export function AboutPane(): React.JSX.Element {
             </span>
           </SettingRow>
         </SettingsRows>
-        <div role="status">{openFailed ? t('无法打开版本发布页。') : ''}</div>
+        <div role="status">
+          {channelChangeFailed ? <div>{t('暂时无法切换更新渠道，请稍后重试。')}</div> : null}
+          {openFailed ? <div>{t('无法打开版本发布页。')}</div> : null}
+        </div>
       </SettingsSection> : <p className="empty-hint">{t('加载版本信息…')}</p>}
       <FeedbackPane />
     </div>

@@ -164,7 +164,7 @@ PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质�
 
 手动运行默认打包、验证 macOS 双架构和 Linux 升级、冒烟并生成 `packaged-verification-*` 和 `verification-manifest`。完成安装包分发范围及许可证验收后，可在 `main` 上勾选 `Build release artifacts (main only)` 并关闭 `Run quality checks only`，进入正式发布验证。Windows 默认使用 `signed` 并检查签名凭据。选择 `unsigned` 时校验 NSIS 安装包为未签名，且应用内更新配置省略 `publisherName`。macOS 默认使用 `self-signed`，核对证书指纹和应用指定要求。选择 `developer-id` 时检查签名、公证凭据及公证票据。macOS 升级夹具在验证档使用临时自签名，在正式发布档使用对应的发布证书。[发布签名配置](auto-update.md#发布到-github)
 
-发布清单阶段独立解包各目标，校验更新资产并生成合并后的 `latest-mac.yml`、Windows 和 Linux 更新元数据，以及 `release-manifest.json`。两种打包模式均通过 Actions artifacts 交付，electron-builder 使用 `--publish never`。[GitHub 工件访问规则](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+发布清单阶段独立解包各目标，校验更新资产并生成合并后的 `latest-mac.yml`、Windows 和 Linux 更新元数据，以及 `release-manifest.json`。构建步骤使用 `--publish never` 并通过 Actions artifacts 交付。显式开启 `publish_release` 时，额外的发布任务从同一次运行取得校验后的资产，上传到 Release 草稿，核对大小、摘要和标签后再公开。普通质量和打包运行保留工件供检查。 [发版手册](release-process.md) · [GitHub 工件访问规则](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
 
 升级测试使用本地 GitHub Releases 夹具和实际打包的两个 Electron 版本，检查下载、安装和重新启动的版本。Linux deb 在一次性 runner 内通过真实包管理器安装。系统授权窗口及 Wayland 桌面升级另在发布测试机验证。[自动更新验收](auto-update.md#升级验证)
 

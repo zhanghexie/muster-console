@@ -1,13 +1,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hashFile, prepareReleaseUpdateFeed } from './prepare-release-update-feed.mjs';
+import { prepareReleaseUpdateFeed } from './prepare-release-update-feed.mjs';
+import { hashFile } from './release-file-hash.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
+const matrix = args.includes('--matrix');
+const bundleOption = args.indexOf('--bundle');
+let bundleDir;
+if (bundleOption !== -1) {
+  const [, destination] = args.splice(bundleOption, 2);
+  if (!matrix || !destination || destination.startsWith('-')) {
+    throw new Error('--bundle requires --matrix and a new destination directory.');
+  }
+  bundleDir = path.resolve(destination);
+}
 const releaseDir = path.resolve(args.find(arg => arg !== '--matrix') ?? path.join(root, 'release'));
 const packageJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const matrix = args.includes('--matrix');
 const supported = /\.(?:exe|dmg|AppImage|deb)$/i;
 
 function collect(dir) {
@@ -41,5 +51,14 @@ for (const file of files.sort()) {
   });
 }
 const manifest = { product: packageJson.name, version: packageJson.version, generatedAt: new Date().toISOString(), artifacts };
-fs.writeFileSync(path.join(releaseDir, 'release-manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+const manifestName = 'release-manifest.json';
+fs.writeFileSync(path.join(releaseDir, manifestName), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+if (bundleDir) {
+  fs.mkdirSync(bundleDir);
+  for (const name of [...artifacts.map(asset => asset.file), manifestName]) {
+    const destination = path.join(bundleDir, name);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.copyFileSync(path.join(releaseDir, name), destination);
+  }
+}
 console.log(`release artifacts verified: ${artifacts.length} files, version ${packageJson.version}`);

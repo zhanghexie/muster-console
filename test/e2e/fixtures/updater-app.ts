@@ -1,8 +1,9 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { app, BrowserWindow } from 'electron';
-import { checkNow, getUpdaterStatus, initUpdater, installNow, takeMacUpdateRestart } from '../../../src/main/updater';
+import { checkNow, getUpdaterStatus, initUpdater, installNow, setUpdateChannel, takeMacUpdateRestart } from '../../../src/main/updater';
 import type { AppContext } from '../../../src/main/context';
+import type { UpdateChannel } from '../../../src/shared/updater';
 
 declare const FIXTURE_PROFILE: string;
 declare const FIXTURE_REPORT: string;
@@ -35,9 +36,13 @@ void app.whenReady().then(async () => {
   window.on('close', event => {
     if (!quitPrepared) event.preventDefault();
   });
+  let savedChannel: UpdateChannel | undefined;
   initUpdater({
     getWindow: () => window,
-    config: { get: () => ({ activeWorkspaceId: '' }) },
+    config: {
+      get: () => ({ activeWorkspaceId: '', updateChannel: savedChannel }),
+      updateReleaseChannel: (channel: UpdateChannel) => { savedChannel = channel; }
+    },
     notify: { push: () => {} }
   } as unknown as AppContext);
   await checkNow();
@@ -49,6 +54,9 @@ void app.whenReady().then(async () => {
   const status = getUpdaterStatus();
   if (status.state !== 'downloaded' || status.availableVersion !== '1.0.1') {
     throw new Error(`Update did not become ready: ${JSON.stringify(status)}`);
+  }
+  if (setUpdateChannel('preview') || await checkNow() !== status) {
+    throw new Error('A staged update must keep its channel and remain ready to install');
   }
   report('downloaded');
   if (!installNow()) throw new Error(getUpdaterStatus().errorMessage || 'Install request was not accepted');

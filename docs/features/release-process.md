@@ -1,0 +1,135 @@
+# Muster Console 发版手册
+
+适用仓库是 `zhanghexie/muster-console`。公开安装包和更新元数据由 [GitHub Releases](https://github.com/zhanghexie/muster-console/releases) 提供。`release-quality` 在 Actions 内完成构建、校验、上传和公开发布。安装包在 GitHub runner 和 GitHub 服务之间流转。
+
+## Agent 如何执行用户指令
+
+| 用户指令 | 要执行的动作 |
+|---|---|
+| 「发一个版」「发个新版」「发版」 | 计算下一个 Beta 版本号，准备并验证 `dev`，合入 `main`，编写发布说明，公开发布为 GitHub Pre-release。 |
+| 「发正式版」「把最新 Beta 转成正式版」 | 选择最新已公开的 Beta，使用同一候选代码，更新版本号并从 `main` 重新构建，公开发布为正式 Release。 |
+| 「发 X.Y.Z 的 Beta」 | 以指定的 `X.Y.Z` 为目标，找该轮下一个可用的 Beta 序号。 |
+| 「把 vX.Y.Z-beta.N 发成正式版」 | 晋升指定的已公开 Beta。验收从更晚的同轮 Beta 升级到该正式版的路径。 |
+| 「只打包」「先验证」「先做发布说明」 | 完成对应的验证构建或说明草稿。Actions 的 `publish_release` 保持缺省 `false`。 |
+
+「怎么发版」一类询问用本手册回答。对真实发版指令，Agent 负责从选定代码到确认公开 Release 的全过程，包括查看 CI、处理可恢复的失败以及验证发布结果。遇到分支保护、权限、凭据或发布内容冲突时，指出具体阻塞。合并范围以本次要求发出的代码为准，用户正在编辑的其它内容留在原工作区。
+
+## 版本号和标签
+
+应用版本号使用 `X.Y.Z` 和 `X.Y.Z-beta.N`，Git 标签加前缀 `v`。`package.json`、`package-lock.json` 顶层和根包的版本号一致。GitHub Beta 标签启用 Pre-release，正式标签使用正式 Release。按 [SemVer](https://semver.org/#spec-item-11) 数值排序，`0.1.36-beta.10` 高于 `0.1.36-beta.9`，`0.1.36` 高于同轮全部 Beta。
+
+- 有一轮仍在预览时沿用其 `X.Y.Z`，递增 `N`。远端同轮标签和 Release 草稿都会占用序号。例如只有 `v0.1.36-beta.1` 公开且没有更高序号时，默认发 `v0.1.36-beta.2`。
+- 当一轮有了正式版，未指定目标的下一轮增加补丁号。比如 `v0.1.36` 之后从 `v0.1.37-beta.1` 开始。用户明确指定功能版本或大版本时使用指定的 `X.Y.Z`，版本应高于已公开的版本。
+- 第一次发布时使用仓库包版本的 `X.Y.Z` 作为目标，或采用用户给出的目标。Beta 序号从 1 开始，跳过已占用序号。
+- 正式版默认取按 SemVer 最高的已公开 Beta。候选 `v0.1.36-beta.3` 晋升成新的 `v0.1.36`，包内移除 `-beta.3` 后缀并重新构建。两个版本有各自的标签和安装包。候选验收通过即可晋升。
+- 如果最新 Beta 对应的正式版已经公开，返回现有正式 Release。对于要覆盖的已安装版本，预先核对候选版本在其渠道中的优先级。已安装 `0.1.36` 的用户要看到正式更新，需要高于 `0.1.36` 的正式版本。
+
+## 1. 计算本次版本
+
+先检查工作区、远端分支和已认证的 GitHub 帐号。全流程示例使用 GitHub CLI，已授权的 GitHub API 也可完成等价操作。
+
+```sh
+git status --short --branch
+git fetch origin --tags
+gh auth status
+export GITHUB_REPOSITORY=zhanghexie/muster-console
+GH_TOKEN="$(gh auth token)" node scripts/publish-github-release.mjs plan
+```
+
+上面的 `plan` 默认计算 Beta。正式版用 `plan stable`，指定新目标用 `plan beta 0.2.0`，明确指定候选用 `plan stable v0.1.36-beta.2`。它只读远端标签、已发布 Release 和可见草稿，返回 `channel`、`tag`、`version`，正式版还给出 `sourceBeta`。正式版遇到 `alreadyPublished: true` 时查看并返回已公开版本，遇到 `alreadyReserved: true` 时先检查旧标签或草稿和原 workflow。开始前也要查看同一标签是否已有尚在运行的发布任务。 [版本计算](../../scripts/release-version.mjs)
+
+## 2. 准备源码和发布说明
+
+### Beta
+
+1. 以本次用户要发出的 `dev` 内容为候选，核对 `git diff origin/main...dev`、工作区状态及现有 PR。把计划中的版本号提交到 `dev`。如果包文件需要更改，运行 `npm version "$release_version" --no-git-tag-version --ignore-scripts`，检查两个 JSON 文件后再提交。
+2. 根据改动跑相关的本地回归和类型检查。推送本次候选，创建或复用 `dev` 到 `main` 的 PR，等待必要检查通过后合入。若 `dev` 还有本次发布之外的提交，先整理本次要合入的范围。
+3. 合并完成后执行 `git fetch origin main --tags`，记录 `git rev-parse origin/main` 的完整 SHA。核对该提交实际的包版本和本次发布计划。
+
+GitHub CLI 的合并路径如下。根据 `gh pr list` 的结果创建或复用 PR，`release_pr` 使用该 PR 的编号或 URL。
+
+```sh
+git push origin dev
+gh pr list --repo "$GITHUB_REPOSITORY" --base main --head dev --state open
+gh pr create --repo "$GITHUB_REPOSITORY" --base main --head dev \
+  --title "Release $release_tag" --body-file "$release_pr_body_file"
+gh pr checks "$release_pr" --repo "$GITHUB_REPOSITORY" --watch
+gh pr merge "$release_pr" --repo "$GITHUB_REPOSITORY" --merge
+```
+
+### 正式版
+
+1. 核对候选 Beta 的 GitHub Release 已公开，并解析 `git rev-parse "$source_beta^{commit}"`。从该提交确定产品代码，用 `git diff --name-status "$source_beta" origin/main` 检查发布线。
+2. 在保留该 Beta 产品内容的发布提交中修改两个包文件的版本号并完成检查，然后合入 `main`。发布基础设施、测试及文档变更可以随该提交存在，应用代码、构建输入、依赖和包配置要与候选一致。Workflow 会自动校验这一点。Beta 已经从 `main` 发布时，可以直接为它提一个版本号 PR。仍待验证的 `dev` 产品改动留给下一轮 Beta。
+3. 如果 `main` 已合入与候选不同的产品内容，先解决发布线上的代码差异。保留这些产品变动时，它们要先经历一次公开 Beta。若用户点名晋升更早的候选，准备保留该候选内容的发布提交，并核对更晚 Beta 已写入的配置或数据能否升级。再读取远端 `main` 的准确 SHA。
+
+### 写用户能读懂的发布说明
+
+Beta 以之前已公开、离本轮最近的版本为对比基线。正式版以之前正式版为基线，首次正式版可以汇总本轮 Beta 的用户可见变化。读提交记录、实际差异和验证结果。用 `## 新功能`、`## 修复`、`## 安装和升级` 等与本次内容相符的 Markdown 小节。若存在需要首次手动更换签名包等实际影响，写清受影响的安装人群和操作。把 CI 验证和真机实测分清，凭据与私有数据留在公开说明之外。将说明存到临时 Markdown 文件，通过 JSON 传给 Actions。
+
+## 3. 启动同一次构建和公开发布
+
+前置条件是下面的工作流已合入远端 `main` 且当前帐号能触发它。现行发布配置用 Windows `unsigned`、macOS `self-signed`。获得并配置 Windows 证书后才按实际发布请求改用 `signed`。两种 Mac 架构继续使用现有发布证书。Linux 同时构建 AppImage 和 deb。 [签名配置与迁移](auto-update.md#macos-发布签名)
+
+把示例里的版本、渠道和说明文件替换成本次实际值。默认 Beta 用 `beta`，正式版用 `stable`。`RELEASE_SOURCE_BETA` 仅在用户明确给了 Beta 标签时填写。默认晋升使用 workflow 检查时最新公开的 Beta。
+
+```sh
+git fetch origin main --tags
+export RELEASE_TAG=v0.1.36-beta.2
+export RELEASE_CHANNEL=beta
+export RELEASE_COMMIT="$(git rev-parse origin/main)"
+export RELEASE_NOTES_FILE=/absolute/path/to/release-notes.md
+export RELEASE_SOURCE_BETA=
+
+node --input-type=module -e '
+  import { readFileSync } from "node:fs";
+  const env = process.env;
+  console.log(JSON.stringify({
+    quality_only: false,
+    signed_release: true,
+    windows_signing: "unsigned",
+    mac_signing: "self-signed",
+    publish_release: true,
+    release_channel: env.RELEASE_CHANNEL,
+    release_tag: env.RELEASE_TAG,
+    release_commit: env.RELEASE_COMMIT,
+    release_notes: readFileSync(env.RELEASE_NOTES_FILE, "utf8"),
+    promote_beta_tag: env.RELEASE_SOURCE_BETA || ""
+  }));
+' | gh workflow run release-quality.yml --repo "$GITHUB_REPOSITORY" --ref main --json
+```
+
+也可以在 GitHub Actions 页面选择 `main`，填写相同的字段。读取触发返回的运行链接，或按 `headSha`、触发时间和 `Publish <tag>` 的运行标题锁定本次任务。
+
+```sh
+gh run list --repo "$GITHUB_REPOSITORY" --workflow release-quality.yml \
+  --event workflow_dispatch --commit "$RELEASE_COMMIT" \
+  --json databaseId,displayTitle,headSha,status,conclusion,url
+
+gh run watch "$release_run_id" --repo "$GITHUB_REPOSITORY" --exit-status
+```
+
+## 4. Actions 发布链路和验收
+
+1. `quality` 验证 `main` 的 SHA、包版本、发布说明、版本顺序，以及正式版的 Beta 来源。三平台常规检查和类型检查通过后，`package` 构建 Windows NSIS、macOS Intel 和 Apple Silicon、Linux x64 AppImage 和 deb。
+2. 构建沿用原有安装包冒烟、签名和两版本升级检查。Windows 跑安装包冒烟，macOS 双架构和 Linux 两种包型跑真实升级夹具。系统授权界面、不同真机和其它未被 runner 覆盖的环境按改动内容单独说明。
+3. `release-artifact` 校验四路产物的 SHA-512，合成更新元数据，生成 SHA-256 的 `release-manifest.json`。仅把清单列出的安装包、blockmap、三个 `latest*.yml` 和清单本身送给发布任务。展开的应用、诊断日志和分架构的原始元数据留在 Actions。
+4. `publish-release` 在 GitHub 上创建草稿并上传文件，逐个核对 GitHub 回报的大小与 SHA-256。资产齐全后，创建或核对指向构建 SHA 的标签，再公开草稿。Beta 作为预发布，正式版设为 GitHub 的 Latest Release。公开写权限只在这个 job 使用。 [工作流](../../.github/workflows/release-quality.yml) · [上传脚本](../../scripts/publish-github-release.mjs)
+
+确认整个 run 成功后核对 GitHub。确认 Release 公开、发布类型正确、标签指向这次 `main` SHA，发布说明与资产齐全。当前清单有 14 个公开文件。正式版查询仓库的 `releases/latest`，应返回新正式标签。Beta 发布后核对稳定渠道，已有正式版时应返回原正式标签，首次 Beta 时该接口应返回无正式版。回报版本、发布链接、运行链接、验收范围和仍待真机验证的项目。
+
+```sh
+gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+  --json tagName,isDraft,isPrerelease,url,assets
+git ls-remote origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}"
+gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name
+```
+
+## 5. 失败和重试
+
+- **本地检查、合并或 CI 质量检查失败**时先诊断，定向修改并复跑。本次发布预期的 SHA 改变时，重新计算或核对标签和说明，触发带新 SHA 的运行。
+- **仅发布 job 失败**时，先用 `gh run view "$release_run_id" --log-failed` 和相同标签的 Release 确认状态。如果资产的原 Actions bundle 仍可用，执行 `gh run rerun "$release_run_id" --failed`，继续等待同一个运行。它识别由该运行创建的草稿，跳过已校验一致的上传文件，并重传 GitHub 的失败占位资产。
+- **标签指向别的提交、草稿属于其它运行、已上传文件校验不一致**时，核对实际归属和发布状态。原运行可重跑就从原运行恢复。原运行的产物已过期或新构建字节不一致时，用新的 Beta 序号重新出包。正式版的重建需要先解决旧草稿或标签的占用。公开版本作为不可变记录，用更高版本交付修复。
+- **发布请求返回失败但 Release 已经公开**时，先核对标签、资产和渠道。满足全部验收项即可报告已发布。任何需要清理或修正 GitHub 已公开记录的操作都按明确的用户指令处理。
+
+本地验证发布逻辑可运行 `node test/run.mjs release-publication release-artifacts release-signing-env packaging-file-filters`。测试使用隔离 Git 仓库和 GitHub API 模拟，不创建公开 Release。平台安装路径、升级验证及签名边界见 [自动更新](auto-update.md)。

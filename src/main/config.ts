@@ -6,6 +6,7 @@ export { defaultWorkspaceRoot };
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
 import { app } from 'electron';
 import { normalizeAttachmentPolicy, normalizeAttachmentTools, normalizeAttachmentProcessing } from '../shared/attachmentPolicy';
+import { isUpdateChannel, type UpdateChannel } from '../shared/updater';
 import { t } from '../shared/i18n';
 import { parseModelParameterProfiles } from '../shared/modelParameters';
 import { PI_PUBLIC_BASE_URLS, piProviderPresetId } from '../shared/piCatalog';
@@ -714,6 +715,7 @@ function normalizeConfig(parsed: Partial<AppConfig>, fallbackLlm?: LlmConfig): A
   return {
     ...DEFAULT_CONFIG,
     ...parsedRest,
+    updateChannel: isUpdateChannel(parsed.updateChannel) ? parsed.updateChannel : undefined,
     llm,
     openai,
     modelParameterProfiles,
@@ -1012,14 +1014,22 @@ export class ConfigManager {
     this.notifyChanged();
   }
 
-  private save(routing: WorkerRoutingConfigPatch = this.config): void {
+  updateReleaseChannel(updateChannel: UpdateChannel): void {
+    const next = { ...this.config, updateChannel };
+    this.save(next);
+    this.config = next;
+    this.notifyChanged();
+  }
+
+  private save(preferences: WorkerRoutingConfigPatch & Pick<AppConfig, 'updateChannel'> = this.config): void {
     fs.mkdirSync(path.dirname(this.configPath), { recursive: true });
     const payload: AppConfig = {
       attachmentTools: this.config.attachmentTools,
       attachmentProcessing: this.config.attachmentProcessing,
-      workerRoutingDefault: routing.workerRoutingDefault,
-      workerRoutingByWorkspace: routing.workerRoutingByWorkspace,
-      workerRoutingWorkspaceRevisions: routing.workerRoutingWorkspaceRevisions,
+      workerRoutingDefault: preferences.workerRoutingDefault,
+      workerRoutingByWorkspace: preferences.workerRoutingByWorkspace,
+      workerRoutingWorkspaceRevisions: preferences.workerRoutingWorkspaceRevisions,
+      updateChannel: preferences.updateChannel,
       modelParameterProfiles: this.config.modelParameterProfiles,
       openai: this.config.openai,
       llm: this.config.llm,
