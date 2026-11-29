@@ -72,11 +72,13 @@ host.waitFor({ condition: { kind: 'mail', from: childId }, note: '收到回信�
 
 ### 前台收发信展示
 
+调度调用 `host.mail.read` 时，正文仅随工具结果进入调度的模型上下文，聊天区省略本次读信的来信卡片。已读回执按实际返回的正文页记账。此前已写入调度历史的来信记录随旧消息回放。
+
 来信标题（发送者、来信标识及主题）放在气泡内部，外部不再显示标题行；左侧保留角色头像。来信标识与字符区间提示随界面语言切换，发送者、主题和正文保留原文。信件表面使用 `--radius-chat-card` 四角统一的大圆角，内部使用轻量信封图标及标题分隔线，不增加装饰动画。
 
 来信卡嵌套在助手工具结果中；quiet 模式的助手正文重置样式必须排除 `[data-mail-read]` 内的气泡，避免清掉来信背景、圆角和内边距。浏览器回归夹具 `test/fixtures/mail-read.tsx` 使用生产 quiet 模式，并断言这些计算样式。
 
-调度和 GUI 会话的实际读信结果在聊天左侧显示为来信气泡，带发送 Agent 的角色头像、名称、主题和本次读取的正文；工具折叠后仍可见。宿主在可信工具调用开始时绑定当前会话和助手消息，读取成功后将正文页作为仅展示记录写入该消息，不依赖 Harness 上报的工具名或结果格式；已取消的请求不附加。宿主执行成功不等于结果已送达模型，断线等不确定情况不能据此判断模型已收到。摘要预览、失败读取和提醒不生成正文气泡；同一消息内展示记录与工具结果按信件及偏移去重。旧历史继续从成功的 `sessions.readMessages` 工具结果解析，Codex 的 `mcp_tool_call` 从工具输入识别实际工具名，文本为空时驱动保留 MCP 结构化结果。长信标明已读取的字符区间，未读页不冒充完整内容。发送时把身份快照存入账本，随后读信与历史展示沿用该快照，旧信回退到现有会话身份。入口是 `capabilities/hosts/mailbox.ts`、`mailReadPresentation.ts`、`ReadMailCards.tsx` 与 `ChatMessageView.tsx`；回归见 `mail-display-source.spec.ts`、`display-item-anchor.spec.ts` 和 `mail-read-presentation.spec.tsx`。终端原生 TUI 暂不接入这条 GUI 展示记录。
+GUI Worker 实际读到的正文在聊天左侧显示为来信气泡，带发送 Agent 的角色头像、名称、主题和本次读取的正文；工具折叠后仍可见。宿主在可信 Worker 工具调用开始时绑定当前会话和助手消息，读取成功后将正文页作为仅展示记录写入该消息，不依赖 Harness 上报的工具名或结果格式；已取消的请求不附加。宿主执行成功不等于结果已送达模型，断线等不确定情况不能据此判断模型已收到。摘要预览、失败读取和提醒不生成正文气泡；同一消息内展示记录与工具结果按信件及偏移去重。历史回放兼容成功的 `sessions.readMessages` 工具结果，Codex 的 `mcp_tool_call` 从工具输入识别实际工具名，文本为空时驱动保留 MCP 结构化结果。长信标明已读取的字符区间，未读页不冒充完整内容。发送时把身份快照存入账本，随后读信与历史展示沿用该快照，旧信回退到现有会话身份。入口是 `capabilities/hosts/mailbox.ts`、`mailReadPresentation.ts`、`ReadMailCards.tsx` 与 `ChatMessageView.tsx`；回归见 `mail-display-source.spec.ts`、`display-item-anchor.spec.ts` 和 `mail-read-presentation.spec.tsx`。终端原生 TUI 暂不接入这条 GUI 展示记录。
 
 界面用短暂的信纸/信封动画让用户知道代理正在通信，原 `SchedulerAsksBanner` 与 `messages:openAsks` 查询已移除。邮件的 ask 类型不产生待答卡片、回复输入框、看板风险或验收/归档阻拦；真实的人类审批和结构化提问仍沿用各自入口。
 
