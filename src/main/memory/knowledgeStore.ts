@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { sqliteFilePath } from '../sqliteFilePath';
 import type { KnowledgeEvidence, KnowledgeHit, KnowledgeNamespace, KnowledgeQuery, KnowledgeRecord, KnowledgeSnapshot, KnowledgeWriteResult } from '../../shared/knowledge';
+import {isProfileKnowledgeKind} from '../../shared/knowledge';
 import { assessKnowledge, knowledgeIdentity, knowledgeSimilarity, knowledgeTokens, sameKnowledge, validateKnowledgeDraft,knowledgeRepoKey } from './knowledgePolicy';
 import { writeTextAtomicSync } from '../atomicJson';
 import { redactCredentialShapes } from './redact';
@@ -14,7 +15,7 @@ import {disableCuratorPolicy,isCuratorPolicyDisabled,curatorPolicyAvailable,comp
 import {findSourceQuote,normalizeQuoteFormatting} from './curator/sourceQuote';
 import {validateCuratorDraft} from './curator/draftDiagnostics';
 import {checkMemoryEnvironment} from './environment';
-import {validateProfileSource} from './profileProvenance';
+import {assertProfileRecordingAllowed,validateProfileSource} from './profileProvenance';
 
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 type ProjectionStorage={mode:string};
@@ -29,7 +30,8 @@ export function knowledgeFtsContentHash(record:KnowledgeRecord):string {
 const PREFIX = '<!-- muster-knowledge:1\n';
 export function encodeKnowledge(record: KnowledgeRecord): string {
   // JSON stays inside a comment, including adversarial comment delimiters in tool data.
-  return PREFIX + JSON.stringify(record).replace(/</g,'\\u003c').replace(/>/g,'\\u003e') + '\n-->\n\n' + record.summary + '\n';
+  const summary=record.inferred?'AI 推断（未验证）：'+record.summary:record.summary;
+  return PREFIX + JSON.stringify(record).replace(/</g,'\\u003c').replace(/>/g,'\\u003e') + '\n-->\n\n' + summary + '\n';
 }
 export function decodeKnowledge(text: string): KnowledgeRecord {
   if (!text.startsWith(PREFIX)) throw new Error('未知记忆资产格式');
@@ -43,6 +45,7 @@ export function decodeKnowledge(text: string): KnowledgeRecord {
     || !Number.isFinite(record.createdAt) || !Number.isFinite(record.updatedAt)
     || typeof record.decisionReason!=='string'
     || record.userManaged!==undefined&&typeof record.userManaged!=='boolean'
+    || record.inferred!==undefined&&record.inferred!==true
     || !Array.isArray(record.evidence) || !Array.isArray(record.history)) throw new Error('记忆资产元数据损坏');
   validateEvidence(record.evidence);
   return record;
@@ -131,6 +134,8 @@ export interface KnowledgeWriteContext {
   evidence: KnowledgeEvidence[];
   /** Host-only: authenticated explicit remember, never a model-supplied flag. */
   explicit?: boolean;
+  /** Curator-owned attribution. A model draft cannot supply this flag. */
+  inferred?: true;
   derivedFrom?: Array<{id:string;revision:number}>;
   now?: number;
   eventClaim?: {id:string;token:string};
@@ -332,7 +337,7 @@ export class KnowledgeStore {
         ||input.decision!=='discard'&&(input.targetId!==correction.memoryId||input.targetRevision!==correction.revision))throw new Error('纠错目标必须匹配宿主绑定的原始ID和版本');
     }
     const now=ctx.now??Date.now(),scope:CuratorScope={namespace:ctx.namespace,repoKey:knowledgeRepoKey(ctx.repoKey),branch:ctx.branch};
-    const signature=digest(JSON.stringify({input:{...input,operationId:undefined},namespace:ctx.namespace,origin:ctx.origin,evidence:ctx.evidence,source:digest(ctx.sourceText),user:ctx.userText==null?undefined:digest(ctx.userText),repoKey:scope.repoKey,branch:scope.branch,taskId:ctx.taskId,explicit:ctx.explicit??false,correction:ctx.correction,environment:ctx.environment}));
+    const signature=digest(JSON.stringify({input:{...input,operationId:undefined},namespace:ctx.namespace,origin:ctx.origin,producer:ctx.producer,evidence:ctx.evidence,source:digest(ctx.sourceText),user:ctx.userText==null?undefined:digest(ctx.userText),repoKey:scope.repoKey,branch:scope.branch,taskId:ctx.taskId,explicit:ctx.explicit??false,correction:ctx.correction,environment:ctx.environment}));
     const result=this.transaction(()=>{
       this.drain();
       const prior=this.db.prepare('SELECT signature,receipt FROM curator_receipts WHERE operation_id=?').get(input.operationId) as {signature:string;receipt:string}|undefined;
@@ -350,11 +355,30 @@ export class KnowledgeStore {
       const draft=cleaned?{...cleaned,environment,repoKey:scope.repoKey,branch:scope.branch,taskId:ctx.taskId}:undefined;
       if(!['discard','delete','restore'].includes(input.decision)&&!draft)throw new Error('draft: 该决策需要kind、summary和applicability等完整结构化记忆字段');
       const sourceQuote=findSourceQuote(ctx.sourceText,input.sourceQuote)?.text??'';
-      const retainedEvidence=evidenceForQuote(ctx.evidence,sourceQuote,ctx.userText);
+      const isAgentLesson=draft?.kind==='reusable_lesson'&&!ctx.explicit&&!ctx.correction;
+      const minimumQuoteLength=draft?.kind==='reusable_lesson'?12:3;
+      const hasProofQuote=sourceQuote.trim().length>=minimumQuoteLength&&sourceQuote.length<=6000;
+      const isProfile=!!draft&&isProfileKnowledgeKind(draft.kind);
+      const hasUserKnowledgeType=isProfile||draft?.kind==='stable_constraint';
+      const userText=ctx.userText??(ctx.origin==='user'?ctx.sourceText:'');
       // A task model's evidence hint is a locator, never proof or user authorization.
       const correctionUserQuote=!!ctx.correction&&!!ctx.userText&&!!sourceQuote&&!!findSourceQuote(ctx.userText,sourceQuote)
         &&sourceQuote.split(/[，,。.!！?？;；\n]/).some(clause=>authorizesUserAction(ctx.userText!,clause,/(?:更正|纠正|改为|改成|应改|换成|换为|变成|更新为|错了|错误|\b(?:correct|correction|change|wrong|instead)\b)/i));
-      const correctionOrigin=ctx.correction&&draft&&['user_preference','user_profile','stable_constraint'].includes(draft.kind)&&correctionUserQuote?'user':ctx.origin;
+      const userHash=userText?digest(userText):undefined;
+      const isBoundUserInput=(item:KnowledgeEvidence)=>!!userHash&&item.observation==='user_input'&&item.contentHash===userHash;
+      const canAttributeToUser=ctx.correction?correctionUserQuote:ctx.origin==='user'||isProfile&&ctx.evidence.some(isBoundUserInput);
+      const hasUserSource=hasUserKnowledgeType&&hasProofQuote&&ctx.origin!=='untrusted'&&ctx.origin!=='system'&&!!findSourceQuote(userText,sourceQuote)
+        &&canAttributeToUser;
+      const inferred=hasUserKnowledgeType&&!hasUserSource&&!ctx.explicit?true:undefined;
+      const producer=ctx.producer??(ctx.namespace==='scheduler'?'scheduler':'worker');
+      const origin=hasUserSource?'user':(isAgentLesson||inferred)&&ctx.origin==='user'?producer:ctx.origin;
+      const evidence=ctx.evidence.map(item=>{
+        if(inferred||isAgentLesson&&item.observation==='user_input'&&item.verification==='user_confirmed')return {...item,verification:'unverified' as const};
+        if(hasUserSource&&!ctx.explicit&&!ctx.correction&&isBoundUserInput(item))return {...item,verification:'user_stated' as const};
+        return item;
+      });
+      const retainedEvidence=evidenceForQuote(evidence,sourceQuote,ctx.userText);
+      const referencedTarget=input.targetId?before.find(item=>item.id===input.targetId):undefined;
       const checkDeletions=(candidate:Parameters<typeof sameKnowledge>[0],restoringId?:string)=>{
         const deleted=this.deletedKnowledge(scope),checked=new Set(input.reviewedDeletionIds??[]);
         if(!Array.isArray(input.reviewedDeletionIds??[])||(input.reviewedDeletionIds??[]).some(id=>typeof id!=='string')
@@ -367,15 +391,23 @@ export class KnowledgeStore {
         if(deleted.some(item=>item.id!==restoringId&&sameKnowledge(item,candidate)))throw new Error('该知识已被用户删除，不会自动复活');
       };
       if(!['discard','history','delete','restore'].includes(input.decision)){
-        const minimum=draft!.kind==='reusable_lesson'?12:3;
-        if(sourceQuote.trim().length<minimum||sourceQuote.length>6000)throw new Error(`sourceQuote: 记忆依据不能在宿主原始事件中定位；需要至少${minimum}字符的连续原文，仅容忍等价空白、换行和引号`);
-        if(['user_preference','stable_constraint'].includes(draft!.kind)&&ctx.userText!=null&&!findSourceQuote(ctx.userText,sourceQuote))throw new Error('sourceQuote: 用户偏好与持续约束必须直接来自原始用户输入');
-        if(draft!.kind==='user_profile')validateProfileSource(ctx.userText,sourceQuote,draft!,input.decision!=='suspend');
-        const assessment=assessKnowledge(draft!,ctx.evidence,correctionOrigin);
+        const requiresProof=ctx.explicit||!['save','duplicate'].includes(input.decision);
+        if(requiresProof&&!hasProofQuote)throw new Error(`sourceQuote: 记忆依据不能在宿主原始事件中定位；需要至少${minimumQuoteLength}字符的连续原文，仅容忍等价空白、换行和引号`);
+        if(input.sourceQuote.trim()&&(!sourceQuote||sourceQuote.length>6000))throw new Error('sourceQuote: 提供的引用须在宿主原始事件中定位，最多6000字符，仅容忍等价空白、换行和引号');
+        if(hasUserKnowledgeType&&!hasUserSource){
+          if(ctx.explicit)throw new Error('sourceQuote: 显式记住须引用原始用户输入');
+          if(['correct','suspend','supersede'].includes(input.decision)&&!referencedTarget?.inferred)
+            throw new Error('sourceQuote: 变更用户明确要求时须引用原始用户输入');
+        }
+        if(isProfile){
+          if(hasUserSource)validateProfileSource(userText,sourceQuote,draft!,input.decision!=='suspend');
+          else assertProfileRecordingAllowed(userText);
+        }
+        const assessment=assessKnowledge(draft!,evidence,origin,inferred);
         if(!assessment.eligible)throw new Error(assessment.reason);
         checkDeletions(draft!);
       }
-      const hostContext:KnowledgeWriteContext={namespace:ctx.namespace,origin:ctx.origin,evidence:retainedEvidence,explicit:ctx.explicit,now};
+      const hostContext:KnowledgeWriteContext={namespace:ctx.namespace,origin,evidence:retainedEvidence,explicit:ctx.explicit,inferred,now};
       const submit=()=>{const previous=this.curatorAdmission,previousReason=this.curatorReason;this.curatorAdmission=true;this.curatorReason=input.reason;
         try{return this.submit(draft!,hostContext);}finally{this.curatorAdmission=previous;this.curatorReason=previousReason;}};
       const target=()=>{
@@ -401,11 +433,11 @@ export class KnowledgeStore {
           record=old;disposition='needs_user';proposedCorrection={decision:input.decision as 'correct'|'suspend',draft:draft!};
         }else{
           if(!this.policyAllows(old))throw new Error('纠错目标受已停用策略影响，请先完成补偿');
-          if(old.origin==='user'&&['user_preference','user_profile','stable_constraint'].includes(old.kind)&&correctionOrigin!=='user')throw new Error('助手经验不能更改用户明确要求');
+          if(old.origin==='user'&&hasUserKnowledgeType&&!hasUserSource)throw new Error('助手经验不能更改用户明确要求');
           if(input.decision==='suspend'&&!this.sameBoundary(old,draft!))throw new Error('暂停须针对原条目的完整条件；缩窄条件请使用correct');
           if(input.decision==='correct'&&before.some(item=>item.id!==old.id&&item.namespace===old.namespace&&sameKnowledge(item,draft!)))throw new Error('更正内容与其他条目重复，请拒绝本请求并说明对照条目');
-          record={...old,...(input.decision==='correct'?draft:{}),userManaged:false,
-            origin:correctionOrigin,revision:old.revision+1,status:input.decision==='suspend'?'needs_revalidation':'active',updatedAt:now,decisionReason:input.reason,
+          record={...old,...(input.decision==='correct'?{...draft,origin,inferred}:{}),userManaged:false,
+            revision:old.revision+1,status:input.decision==='suspend'?'needs_revalidation':'active',updatedAt:now,decisionReason:input.reason,
             evidence:mergeEvidence(old.evidence,retainedEvidence),history:[...old.history,{revision:old.revision,summary:old.summary,status:old.status,at:old.updatedAt}].slice(-32)};
           this.persist(record,input.decision==='correct'?'auto_corrected':'conflict_suspended');
           disposition=input.decision==='correct'?'updated':'suspended';
@@ -430,10 +462,12 @@ export class KnowledgeStore {
         if(!this.policyAllows(old))throw new Error('该记忆受已停用策略影响，需先完成系统补偿，不能直接恢复');
         if(old.namespace!==scope.namespace||old.repoKey!==scope.repoKey||old.branch!==scope.branch)throw new Error('不能跨范围恢复记忆');
         if(old.kind==='task_fact'||old.kind!==deleted.kind)throw new Error('任务历史不能借恢复标签晋升为长期知识');
-        const assessment=assessKnowledge(old,old.evidence,old.origin);
+        const assessment=assessKnowledge(old,old.evidence,old.origin,old.inferred);
         if(!assessment.eligible)throw new Error(assessment.reason);
         checkDeletions(old,old.id);
-        const evidence=mergeEvidence(old.evidence,retainedEvidence);
+        // Permission to restore the record does not confirm its original inference.
+        const restoreEvidence=old.inferred?retainedEvidence.map(item=>({...item,verification:'unverified' as const})):retainedEvidence;
+        const evidence=mergeEvidence(old.evidence,restoreEvidence);
         this.db.prepare('DELETE FROM knowledge_deleted WHERE id=?').run(old.id);
         const pending:KnowledgeRecord={...old,revision:old.revision+1,status:'pending',updatedAt:now,decisionReason:input.reason,
           evidence,history:[...old.history,{revision:old.revision,summary:old.summary,status:old.status,at:old.updatedAt}].slice(-32)};
@@ -452,7 +486,7 @@ export class KnowledgeStore {
         if(exact?.userManaged)throw new Error('该版本已由用户确认，请在记忆中心修改');
         const outcome=submit();record=outcome.record;
         disposition=outcome.disposition==='proposed'?'rejected':outcome.disposition;
-        if(record?.status==='pending'||record?.status==='needs_revalidation'&&ctx.evidence.some(item=>item.verification!=='unverified'||hostObservedEvidence(item,sourceQuote))){
+        if(record?.status==='pending'||record?.status==='needs_revalidation'&&hasProofQuote&&evidence.some(item=>item.verification!=='unverified'||hostObservedEvidence(item,sourceQuote))){
           record={...record,status:'active',revision:record.revision+1,updatedAt:now,decisionReason:input.reason,
             history:[...record.history,{revision:record.revision,summary:record.summary,status:record.status,at:record.updatedAt}].slice(-32)};
           this.persist(record,'auto_admitted');disposition='active';
@@ -466,8 +500,8 @@ export class KnowledgeStore {
         disposition='duplicate';
       }else if(input.decision==='suspend'||input.decision==='supersede'){
         const old=target();
-        if(!ctx.evidence.some(item=>item.verification!=='unverified'||hostObservedEvidence(item,sourceQuote)))throw new Error('缺少宿主可核对的反证，不能暂停旧知识');
-        if(old.origin==='user'&&['user_preference','user_profile','stable_constraint'].includes(old.kind)&&ctx.origin!=='user')throw new Error('助手经验不能修改用户明确要求');
+        if(!evidence.some(item=>item.verification!=='unverified'||hostObservedEvidence(item,sourceQuote)))throw new Error('缺少宿主可核对的反证，不能暂停旧知识');
+        if(old.origin==='user'&&hasUserKnowledgeType&&!hasUserSource)throw new Error('助手经验不能修改用户明确要求');
         if(input.decision==='supersede'){
           const outcome=submit();record=outcome.record;
           if(record?.userManaged)throw new Error('该版本已由用户确认，请在记忆中心修改');
@@ -636,7 +670,7 @@ export class KnowledgeStore {
     if (ctx.namespace==='profile' && !['user_preference','user_profile'].includes(draft.kind)) throw new Error('用户画像范围仅允许用户信息和偏好');
     if (draft.kind==='user_profile' && ctx.namespace!=='profile') throw new Error('用户信息必须保存在全局画像范围');
     if (ctx.namespace==='host' && (draft.kind!=='reusable_lesson'||ctx.origin!=='user'||!ctx.explicit||draft.repoKey||draft.branch)) throw new Error('工作台通用经验只能由用户明确提交，且不能绑定仓库或分支');
-    const assessment=assessKnowledge(draft,ctx.evidence,ctx.origin);
+    const assessment=assessKnowledge(draft,ctx.evidence,ctx.origin,ctx.inferred);
     const history=draft.kind==='task_fact'||!assessment.eligible;
     if ((ctx.namespace==='profile'||ctx.namespace==='host')&&history) return {disposition:'rejected',reason:assessment.reason};
     if (history) draft={...draft,kind:'task_fact',expiresAt:draft.expiresAt??now+90*24*3600000};
@@ -685,7 +719,7 @@ export class KnowledgeStore {
       }
       const status=history?'archived':this.curatorAdmission||ctx.explicit&&ctx.origin==='user'?'active':'pending';
       const record:KnowledgeRecord={...draft,kind:history?'task_fact':draft.kind,schema:1,id:randomUUID(),revision:1,
-        namespace:ctx.namespace,status,origin:ctx.origin,...(ctx.namespace==='host'?{userManaged:true}:{}),evidence:[...ctx.evidence],createdAt:now,updatedAt:now,
+        namespace:ctx.namespace,status,origin:ctx.origin,...(ctx.inferred?{inferred:ctx.inferred}:{}),...(ctx.namespace==='host'?{userManaged:true}:{}),evidence:[...ctx.evidence],createdAt:now,updatedAt:now,
         decisionReason:history?assessment.reason:this.curatorAdmission?this.curatorReason??assessment.reason:ctx.explicit?'用户明确要求保存':assessment.reason,history:[]};
       if(ctx.derivedFrom){record.relations=ctx.derivedFrom.map(s=>({targetId:s.id,targetRevision:s.revision,kind:'derived_from',inferred:true}));record.decisionReason='基于独立事件归纳，等待核对条件；来源未被自动取代';}
       if (ctx.namespace==='profile'&&history) return {disposition:'rejected',reason:assessment.reason} as KnowledgeWriteResult;
@@ -700,7 +734,7 @@ export class KnowledgeStore {
       this.drain();
       const old=this.rows().find(r=>r.id===id);
       if (!old||old.revision!==revision) throw new Error('记忆已变化，请刷新后操作');
-      if (decision==='approve'&&(old.status!=='pending'||!assessKnowledge(old,old.evidence,old.origin).eligible)) throw new Error('该内容不具备长期记忆准入条件');
+      if (decision==='approve'&&(old.status!=='pending'||!assessKnowledge(old,old.evidence,old.origin,old.inferred).eligible)) throw new Error('该内容不具备长期记忆准入条件');
       if (decision==='reject'&&old.status!=='pending') throw new Error('仅待审记忆可驳回');
       if ((decision==='archive'||decision==='revalidate') && !['active','needs_revalidation'].includes(old.status)) throw new Error('仅生效知识可退场或标记复核');
       const status=decision==='approve'?'active':decision==='reject'?'rejected':decision==='archive'?'archived':'needs_revalidation';
@@ -761,7 +795,7 @@ export class KnowledgeStore {
     return hits.sort((a,b)=>b.score-a.score||b.record.updatedAt-a.record.updatedAt).slice(0,Math.max(1,Math.min(input.limit??5,20)));
   }
   /** Desktop user action: durable immediately, independent of curator availability. */
-  private userVersion(id:string,revision:number,raw:unknown,status:KnowledgeRecord['status'],event:string):KnowledgeRecord {
+  private userVersion(id:string,revision:number,raw:unknown,status:KnowledgeRecord['status'],event:string,restored?:KnowledgeRecord):KnowledgeRecord {
     const draft=validateKnowledgeDraft(JSON.parse(redactCredentialShapes(JSON.stringify(raw)).text));
     const result=this.transaction(()=>{
       this.drain();const old=this.rows().find(r=>r.id===id);
@@ -773,10 +807,13 @@ export class KnowledgeStore {
       if(status==='active'&&this.rows().some(r=>r.id!==id&&r.namespace===old.namespace&&r.status==='active'&&sameKnowledge(r,draft)))throw new Error('已有相同生效知识，请先处理重复条目');
       if(status==='active'&&this.deletedKnowledge({namespace:old.namespace,repoKey:draft.repoKey,branch:draft.branch}).some(r=>r.id!==id&&sameKnowledge(r,draft)))throw new Error('存在另一条已删除的同义知识，请先核对删除记录');
       const now=Date.now();
-      const evidence:KnowledgeEvidence={id:randomUUID(),source:'memory-center-user',eventTime:now,verification:'user_confirmed',observation:'user_input',excerpt:draft.summary};
-      const updated:KnowledgeRecord={...old,...draft,userManaged:true,origin:'user',status,revision:old.revision+1,updatedAt:now,
+      const retained=event==='user_stopped'?old:restored;
+      const inferred=retained?.inferred;
+      const evidence:KnowledgeEvidence={id:randomUUID(),source:'memory-center-user',eventTime:now,
+        ...(inferred?{verification:'unverified'}:{verification:'user_confirmed',observation:'user_input',excerpt:draft.summary})};
+      const updated:KnowledgeRecord={...old,...draft,userManaged:true,inferred,origin:inferred&&retained?retained.origin:'user',status,revision:old.revision+1,updatedAt:now,
         decisionReason:event==='user_stopped'?'用户停止使用':event==='user_restored'?'用户恢复历史版本':'用户修订并生效',
-        evidence:[...old.evidence,evidence].slice(-32),history:[...old.history,{revision:old.revision,summary:old.summary,status:old.status,at:old.updatedAt}].slice(-32)};
+        evidence:[...(inferred&&retained?retained.evidence:old.evidence),evidence].slice(-32),history:[...old.history,{revision:old.revision,summary:old.summary,status:old.status,at:old.updatedAt}].slice(-32)};
       if(status==='rejected')this.rememberDeletion(updated,updated.revision,now);
       else this.db.prepare('DELETE FROM knowledge_deleted WHERE id=?').run(id);
       this.persist(updated,status==='active'||event==='user_stopped'?event:`${event}_inactive`);return updated;
@@ -799,7 +836,7 @@ export class KnowledgeStore {
       if(old.evidence.length>=32)throw new Error('证据已达32条上限，请先核对已有依据');
       const now=Date.now();
       const evidence:KnowledgeEvidence={id:randomUUID(),source:'memory-user-confirmation',eventTime:now,verification:'user_confirmed',observation:'user_input',excerpt:source};
-      const updated:KnowledgeRecord={...old,userManaged:true,revision:old.revision+1,updatedAt:now,decisionReason:'用户确认当前版本',
+      const updated:KnowledgeRecord={...old,userManaged:true,inferred:undefined,origin:old.inferred?'user':old.origin,revision:old.revision+1,updatedAt:now,decisionReason:'用户确认当前版本',
         evidence:[...old.evidence,evidence],history:[...old.history,{revision:old.revision,summary:old.summary,status:old.status,at:old.updatedAt}].slice(-32)};
       this.persist(updated,'user_confirmed');return updated;
     });
@@ -816,7 +853,7 @@ export class KnowledgeStore {
       if(!source||!target||source.revision!==revision||target.revision!==targetRevision||source.id===target.id) throw new Error('记忆已变化或取代目标无效');
       if(source.namespace!==target.namespace||source.repoKey!==target.repoKey||source.branch!==target.branch||source.kind!==target.kind||source.kind==='task_fact') throw new Error('不同范围或类型的知识不能互相取代');
       if(!['pending','active'].includes(source.status)||!['active','needs_revalidation'].includes(target.status)) throw new Error('取代操作不适用于当前状态');
-      const assessment=assessKnowledge(source,source.evidence,source.origin);if(!assessment.eligible) throw new Error(assessment.reason);
+      const assessment=assessKnowledge(source,source.evidence,source.origin,source.inferred);if(!assessment.eligible) throw new Error(assessment.reason);
       const now=Date.now();
       const updated:KnowledgeRecord={...source,revision:source.revision+1,status:'active',updatedAt:now,supersedes:target.id,
         relations:[...(source.relations??[]),{targetId:target.id,targetRevision:target.revision,kind:'supersedes',inferred:false}],decisionReason:'用户确认取代旧结论；旧条目退出默认召回',
@@ -830,7 +867,7 @@ export class KnowledgeStore {
     const row=this.db.prepare('SELECT payload FROM versions WHERE id=? AND revision=?').get(id,fromRevision) as {payload:string}|undefined;
     if(!row)throw new Error('该历史版本不存在，无法恢复');
     const prior=JSON.parse(row.payload) as KnowledgeRecord;
-    return this.userVersion(id,revision,prior,prior.status,'user_restored');
+    return this.userVersion(id,revision,prior,prior.status,'user_restored',prior);
   }
   /** Review decisions and their inverse are atomic across every affected record. */
   govern(input:KnowledgeGovernanceInput):KnowledgeGovernanceReceipt {
@@ -864,7 +901,7 @@ export class KnowledgeStore {
             update(target,{evidence,decisionReason:`合并证据，结论与条件保持原样：${reason}`})];
         }else{
           if(sameKnowledge(source,target))throw new Error('两条内容与边界完全相同，请合并证据');
-          const assessment=assessKnowledge(source,source.evidence,source.origin);if(!assessment.eligible)throw new Error(assessment.reason);
+          const assessment=assessKnowledge(source,source.evidence,source.origin,source.inferred);if(!assessment.eligible)throw new Error(assessment.reason);
           after=[update(source,{status:'active',decisionReason:`保留差异（对照 ${target.id}）：${reason}`}),
             update(target,{decisionReason:`已核对差异（对照 ${source.id}）：${reason}`})];
         }
@@ -907,7 +944,7 @@ export class KnowledgeStore {
     for(const r of this.list().records) {
       if(this.deletedById(r.id))continue;
       if(!this.policyAllows(r))continue;
-      if(r.namespace!==namespace||r.status!=='active'||!['stable_constraint','user_preference','user_profile'].includes(r.kind)||r.applicability.length) continue;
+      if(r.namespace!==namespace||r.status!=='active'||r.inferred||!['stable_constraint','user_preference','user_profile'].includes(r.kind)||r.applicability.length) continue;
       if(r.repoKey&&r.repoKey!==knowledgeRepoKey(scope.repoKey)||r.branch&&r.branch!==scope.branch) continue;
       if(r.expiresAt!=null&&r.expiresAt<=Date.now()) continue;
       const environment=checkMemoryEnvironment(r);if(environment&&environment.state!=='current')continue;

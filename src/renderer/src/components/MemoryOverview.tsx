@@ -56,7 +56,7 @@ const NODES: ReadonlyArray<{
     titleKey: '对话会话',
     subKey: '外部输入 · 有用发现 / 明确记住',
     tipTitleKey: '对话会话 —— 一切记忆的源头',
-    tipKey: '工作 Agent 发现有原始依据和未来用途的内容时主动提交；普通对话结束不会触发整理。你也可以明确要求记住偏好或删除记忆。'
+    tipKey: '工作 Agent 主动提交以后有用的发现和经验。你也可以明确要求记住偏好或删除记忆。'
   },
   {
     id: 'n-staging',
@@ -68,7 +68,7 @@ const NODES: ReadonlyArray<{
     titleKey: '记忆候选',
     subKey: '记忆的排队区 · 不会自动带进对话',
     tipTitleKey: '记忆候选 —— 等待后台整理',
-    tipKey: '新事件先排队，按原始依据、未来用途和新增信息审查；任务事实留历史，重复内容不反复提案。',
+    tipKey: '候选入队后检查未来用途、适用条件、可信度，以及与已有知识的重复和冲突。任务事实留在历史。',
     dot: 'yellow',
     badgeTone: 'yellow'
   },
@@ -82,7 +82,7 @@ const NODES: ReadonlyArray<{
     titleKey: '记忆子系统',
     subKey: '按需整理 · 自动判断是否保存',
     tipTitleKey: '记忆子系统 —— 调度的记忆管理模块',
-    tipKey: '核对依据、适用条件和新增信息，自动保存、判重、合并与处理冲突。无保留价值可不收录。今日生效按当地日期对条目去重，含恢复生效；不受动态窗口限制。工具和提示词只服务记忆，无需人工审批。',
+    tipKey: '合格的经验自动保存，并保留验证等级。今日生效按当地日期对条目去重，含恢复生效。',
     badgeTone: 'green'
   },
   {

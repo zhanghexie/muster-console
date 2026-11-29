@@ -13,7 +13,7 @@ export function evidenceSummary(record:KnowledgeRecord) {
 
 export function compactKnowledge(record:KnowledgeRecord, branchNotice?:string, reason?:string) {
   const preview={id:record.id,namespace:record.namespace,revision:record.revision,userManaged:!!record.userManaged,
-    kind:record.kind,summary:clip(record.summary,500),summaryTruncated:record.summary.length>500,branch:record.branch,branchNotice,
+    kind:record.kind,inferred:record.inferred,summary:clip(record.summary,500),summaryTruncated:record.summary.length>500,branch:record.branch,branchNotice,
     applicability:record.applicability.slice(0,2).map(item=>clip(item,160)),
     exceptions:(record.exceptions??[]).slice(0,2).map(item=>clip(item,160)),
     conditionsTruncated:record.applicability.length>2||record.applicability.some(item=>item.length>160)
@@ -21,7 +21,7 @@ export function compactKnowledge(record:KnowledgeRecord, branchNotice?:string, r
     reason:reason?clip(reason,200):undefined,evidence:evidenceSummary(record),environmentCheck:checkMemoryEnvironment(record),detailAvailable:true};
   if(length(preview)<=3500)return preview;
   // Rare escape-heavy source names or conditions must not discard the entire page.
-  return {id:record.id,namespace:record.namespace,revision:record.revision,userManaged:!!record.userManaged,kind:record.kind,
+  return {id:record.id,namespace:record.namespace,revision:record.revision,userManaged:!!record.userManaged,kind:record.kind,inferred:record.inferred,
     summary:clip(record.summary,160),summaryTruncated:record.summary.length>160,conditionsTruncated:true,branchNoticeOmitted:!!branchNotice,
     evidence:{count:record.evidence.length,verification:[...new Set(record.evidence.map(item=>item.verification))],sourcesOmitted:true},
     environmentCheck:checkMemoryEnvironment(record),detailAvailable:true};

@@ -368,7 +368,7 @@ export function buildWorkerMemoryGuidance(toolName: (id: string) => string | und
     'Read ~/.muster/skills/memory/SKILL.md before your first memory tool call in this session.',
     search && `For prior work, past decisions or corrections, recurring issues, or standing preferences, search first with ${search} and short topic keywords.`,
     journal && `Use ${journal} for decisions, findings, or handoffs worth revisiting.`,
-    note && `Proactively submit lasting facts or preferences the user shares via ${note}.`,
+    note && `Proactively submit reusable lessons and lasting user facts or preferences via ${note}.`,
     remember && `For explicit remember requests, use ${remember}.`,
     'If the skill is unreadable, use registered tools. Report failures. Leave private memory files untouched.'
   ].filter(Boolean).join(' ');

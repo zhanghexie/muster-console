@@ -47,10 +47,10 @@ function KnowledgeCard({ record, policySuppressed, deleted, readOnly, busy, api,
     finally { if (evidenceOwner.isCurrent(token)) setEvidenceBusy(false); }
   };
   return <article className="knowledge-card" aria-label={record.summary}>
-    <div className="knowledge-meta"><span>{t(labels[record.kind])}</span><span>{t(scopes[record.namespace])}</span><span>{t(deleted ? '已删除' : policySuppressed?'策略已停用，暂停使用':statuses[record.status])}</span><span>r{record.revision}</span></div>
+    <div className="knowledge-meta"><span>{t(labels[record.kind])}</span><span>{t(scopes[record.namespace])}</span><span>{t(deleted ? '已删除' : policySuppressed?'策略已停用，暂停使用':statuses[record.status])}</span>{record.inferred ? <span>{t('AI 推断 · 未验证')}</span> : null}<span>r{record.revision}</span></div>
     <h3>{record.summary}</h3>
     {record.environmentCheck && record.environmentCheck.state!=='current' ? <p>{t('环境参数可能已变化，请重新核实。')}{record.environmentCheck.dependencies.map(item=><span key={item.key}> {item.key}: {item.recorded} → {item.current??t('当前值未知')}</span>)}</p> : null}
-    {record.userManaged ? <p>{t('用户已确认，自动整理不会覆盖此版本。')}</p> : null}
+    {record.userManaged ? <p>{t(record.inferred ? '用户管理，自动整理不会覆盖此版本。' : '用户已确认，自动整理不会覆盖此版本。')}</p> : null}
     {record.expiresAt ? <p>{record.expiresAt <= Date.now() ? t('历史保留期已过，不再参与召回') : t('历史保留至 {{date}}', { date: new Date(record.expiresAt).toLocaleDateString() })}</p> : null}
     {record.action ? <p><strong>{t('怎么做：')}</strong>{record.action}</p> : null}
     <p><strong>{t('适用条件：')}</strong>{record.applicability.join('；') || t('未声明特定条件')}{record.branch ? t(' · 分支 {{branch}}', { branch: record.branch }) : ''}</p>
@@ -60,7 +60,7 @@ function KnowledgeCard({ record, policySuppressed, deleted, readOnly, busy, api,
       <button type="button" className="ui-btn compact" aria-expanded={open} onClick={() => setOpen(value => !value)}>{t(open ? '收起依据' : readOnly ? '查看依据与历史' : '查看依据与修订')}</button>
       {record.kind !== 'task_fact' ? <button type="button" className="ui-btn compact" disabled={busy} onClick={() => { setOpen(true); setEditing(true); setPromoting(false); setRepoKey(record.repoKey??''); setBranch(record.branch??''); }}>{t(readOnly?'修改并恢复':'修订内容与条件')}</button> : null}
       {!readOnly && !policySuppressed && record.kind==='reusable_lesson' && record.namespace!=='host' && record.status==='active' ? <button type="button" className="ui-btn compact" disabled={busy} onClick={()=>{setOpen(true);setEditing(true);setPromoting(true);setRepoKey('');setBranch('');}}>{t('复制为工作台通用经验')}</button> : null}
-      {!readOnly && !policySuppressed && record.kind !== 'task_fact' && record.status === 'active' && !record.userManaged ? <button type="button" className="ui-btn compact" disabled={busy} onClick={()=>onConfirm(record)}>{t('确认当前记忆')}</button> : null}
+      {!readOnly && !policySuppressed && record.kind !== 'task_fact' && record.status === 'active' && (!record.userManaged || record.inferred) ? <button type="button" className="ui-btn compact" disabled={busy} onClick={()=>onConfirm(record)}>{t('确认当前记忆')}</button> : null}
       {!readOnly && record.kind !== 'task_fact' && record.status==='active' ? <button type="button" className="ui-btn compact" disabled={busy} onClick={()=>onStop(record)}>{t('停止使用')}</button> : null}
       {!readOnly ? <button type="button" className="ui-btn compact" disabled={busy} onClick={() => onDelete(record)}>{t('删除')}</button> : null}
     </div>

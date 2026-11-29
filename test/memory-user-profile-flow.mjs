@@ -23,7 +23,8 @@ try{
     export {memoryCurator,closeMemoryCurator} from './src/main/memory/curatorBindings';
     export {validateProfileSource} from './src/main/memory/profileProvenance';
     export {runAsAgentSession} from './src/main/agent/agentScope';
-    export {runWithTurnUserText,runWithExternalMemoryCandidate,runAsHeadlessTurn,markTurnNetworkTaint} from './src/main/agent/turnScope';
+    export {runAsNonUserTurn,runWithTurnUserText,runWithExternalMemoryCandidate,runAsHeadlessTurn,markTurnNetworkTaint} from './src/main/agent/turnScope';
+    export {formatKnowledgeHits} from './src/main/memory/knowledgeRecall';
   `,resolveDir:process.cwd()},outfile:bundle,bundle:true,platform:'node',format:'cjs',packages:'external',plugins:[{
     name:'model-only',setup(b){
       b.onResolve({filter:/^\.\/pi$/},args=>args.importer.replaceAll('\\','/').endsWith('/memory/curator/runtime.ts')?{path:'model',namespace:'fixture-model'}:undefined);
@@ -46,6 +47,14 @@ try{
   const replacementDraft={...originalDraft,summary:'常用邮箱 bob@example.com，手机号 +86 138 0013 8000'};
   const preferenceQuote='我喜欢简洁的回答。';
   const preferenceDraft={kind:'user_preference',summary:'偏好简洁回答',applicability:[],searchKeys:['回答偏好']};
+  const explicitQuote='我喜欢用浅色工作台。';
+  const drafts=new Map([
+    ['用户的回答偏好',{draft:preferenceDraft,quote:preferenceQuote}],
+    ['用户的界面偏好',{draft:{kind:'user_preference',summary:'偏好浅色工作台',applicability:[]},quote:explicitQuote}],
+    ['维护数据导入脚本',{draft:{kind:'user_profile',summary:'可能负责维护数据导入脚本',applicability:['脚本维护场景'],rationale:'根据多个任务中的维护行为推断'}}],
+    ['排查时倾向先看日志',{draft:{kind:'user_preference',summary:'排查时可能倾向先看日志',applicability:['故障诊断'],rationale:'多次排查均从日志开始'}}],
+    ['发布前检查脚本',{draft:{kind:'stable_constraint',summary:'项目发布前可能需要检查导入脚本',applicability:[],rationale:'在实际任务中观察到该流程'}}]
+  ]);
   const runs=[];
   globalThis.memoryUserProfileFlowModel=async input=>{
     const tools=Object.fromEntries(input.tools.map(tool=>[tool.name,tool]));
@@ -53,19 +62,21 @@ try{
       input.beforeModelRequest?.();input.onEvent({type:'model-start'});
       for(const candidate of await tools.memory_candidates.execute({},signal)){
         const correcting=!!candidate.correction;
-        const quote=correcting?replacement:candidate.text.includes('偏好')?preferenceQuote:original;
-        const draft=correcting?replacementDraft:candidate.text.includes('偏好')?preferenceDraft:originalDraft;
-        const source=await tools.memory_evidence.execute({candidateId:candidate.id,evidenceId:'source'},signal);
-        assert.ok(source.text.includes(quote));
+        const {draft,quote}=correcting?{draft:replacementDraft,quote:replacement}:drafts.get(candidate.text)??{draft:originalDraft,quote:original};
+        if(quote){
+          const source=await tools.memory_evidence.execute({candidateId:candidate.id,evidenceId:'source'},signal);
+          assert.ok(source.text.includes(quote));
+        }
         const references=await tools.memory_search.execute({candidateId:candidate.id,query:candidate.text},signal);
-        const result=await tools.memory_commit.execute({candidateId:candidate.id,decision:correcting?'correct':'save',draft,sourceQuote:quote,reason:'核对用户原话',
+        const result=await tools.memory_commit.execute({candidateId:candidate.id,decision:correcting?'correct':'save',draft,...(quote?{sourceQuote:quote}:{}),reason:quote?'核对用户原话':'按适用范围保留未验证推断',
           ...(correcting?{targetId:candidate.correction.memoryId,targetRevision:candidate.correction.revision}:{}),
           deletionComparisons:references.deleted.map(record=>({id:record.id,equivalent:false}))},signal);
         runs.push({candidate,result});
       }
     },async abort(){},dispose(){}};
   };
-  const call=(tool,args,userText)=>api.runAsAgentSession(session.id,()=>api.runWithTurnUserText(userText,()=>api.memoryHost[tool](ctx,args)));
+  const call=(tool,args,userText)=>api.runAsAgentSession(session.id,()=>userText===undefined
+    ?api.runAsNonUserTurn(()=>api.memoryHost[tool](ctx,args)):api.runWithTurnUserText(userText,()=>api.memoryHost[tool](ctx,args)));
   const waitFor=async check=>{
     const end=Date.now()+8000;
     while(Date.now()<end){const result=check();if(result&&!api.memoryCurator(ctx,'a').snapshot().running)return result;await new Promise(resolve=>setTimeout(resolve,10));}
@@ -88,6 +99,36 @@ try{
   await waitFor(()=>profile.curatorReceipt(second.candidateId));
   assert.ok(profile.list().records.some(record=>record.kind==='user_preference'&&record.summary==='偏好简洁回答'));
   assert.ok(svc.injectKnowledge(other,'worker').text.includes('偏好简洁回答'));
+
+  const inferredCases=[
+    {text:'维护数据导入脚本',kind:'user_profile',store:profile},
+    {text:'排查时倾向先看日志',kind:'user_preference',store:profile,userText:'以后每次汇报请写明测试范围'},
+    {text:'发布前检查脚本',kind:'stable_constraint',store:worker}
+  ];
+  for(const item of inferredCases){
+    const candidate=await call('memory.note',{text:item.text,searchKeys:[item.text]},item.userText);
+    assert.equal(candidate.queued,true);
+    const result=await waitFor(()=>item.store.curatorReceipt(candidate.candidateId));
+    assert.equal(result.disposition,'active',`unquoted ${item.kind} is saved`);
+    assert.equal(result.record.kind,item.kind);
+    assert.equal(result.record.inferred,true);
+    assert.equal(result.record.origin,'worker');
+    assert.ok(result.record.evidence.every(e=>e.verification==='unverified'),'an unrelated user instruction does not authenticate the inference');
+    assert.match(fs.readFileSync(path.join(item.store.assetsDir,`${result.record.id}.md`),'utf8'),/AI 推断（未验证）/);
+    const search=await call('memory.search',{query:item.text});
+    const hit=search.hits.find(entry=>entry.id===result.record.id);
+    assert.equal(hit.inferred,true,'tool search keeps the provenance flag');
+    const details=await call('memory.get',{id:hit.id,revision:hit.revision});
+    assert.equal(JSON.parse(details.text).inferred,true);
+    const recall=api.formatKnowledgeHits(item.store.search({query:item.text,namespace:result.record.namespace,repoKey:result.record.repoKey}));
+    assert.match(recall,/AI 推断（未验证）/);
+    assert.ok(!item.store.core(result.record.namespace,2400,{repoKey:result.record.repoKey}).includes(result.record.summary),'an inference stays out of standing instructions');
+  }
+  const named=await call('memory.remember',{text:'用户的界面偏好',searchKeys:['界面偏好']},`请记住：${explicitQuote}`);
+  const namedResult=await waitFor(()=>profile.curatorReceipt(named.candidateId));
+  assert.equal(namedResult.disposition,'active');
+  assert.equal(namedResult.record.inferred,undefined);
+  assert.ok(namedResult.record.evidence.some(e=>e.verification==='user_confirmed'));
 
   const correction=await call('memory.correct',{memoryId:saved.id,revision:saved.revision,problem:'用户更新了邮箱',evidence:'本轮用户原话'},replacement);
   const correctionStatus=await waitFor(()=>{
@@ -121,7 +162,7 @@ try{
   await assert.rejects(headless(),/交互轮次/);
   const tainted=await api.runAsAgentSession(session.id,()=>api.runWithTurnUserText(original,()=>{api.markTurnNetworkTaint();return api.memoryHost['memory.note'](ctx,{text:'邮箱',searchKeys:['邮箱']});}));
   assert.equal(tainted.queued,false);
-  assert.equal(runs.length,3);
+  assert.equal(runs.length,7);
   console.log('memory-user-profile-flow: user-stated contact and preference notes, global storage/injection, correction and source checks passed');
 }finally{
   if(api&&ctx)await api.closeMemoryCurator(ctx,'a');

@@ -50,7 +50,7 @@ try {
   assert.match(text, /kind=notice.*keep working.*kind=ask.*kind=handoff.*host_waitFor.*keep working/);
   assert.match(text, /Read ~\/\.muster\/skills\/memory\/SKILL\.md before your first memory tool call in this session\. For prior work, past decisions or corrections, recurring issues, or standing preferences, search first with host_memory_search and short topic keywords/);
   assert.match(text, /Use host_memory_journal for decisions, findings, or handoffs worth revisiting/);
-  assert.match(text, /Proactively submit lasting facts or preferences the user shares via host_memory_note/);
+  assert.match(text, /Proactively submit reusable lessons and lasting user facts or preferences via host_memory_note/);
   assert.match(text, /explicit remember requests, use host_memory_remember/);
   assert.match(text, /memory\/SKILL\.md.*If the skill is unreadable, use registered tools.*Leave private memory files untouched/);
   assert.match(text, /Before sending each final reply to the user, call host_ui_suggestReplies exactly once\./);

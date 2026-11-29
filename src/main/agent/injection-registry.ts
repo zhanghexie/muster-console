@@ -128,7 +128,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'both.turn-prefix.worker-model-reference', target: 'both', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '用户通过 /harness 选择配置后，宿主在实际输入前重验引用并展开委派调用。引用绑定本次委派的配置，沿用现有权限。src/main/tasks/workerRouting.ts + agent/orchestrator/turnExecution.ts + agentSession/host/turn.ts。' },
   {id:'memory.curator.system',target:'both',channel:'system',mode:'conditional',survivesCompact:true,
-    note:'按需Pi记忆会话专用角色与封闭记忆工具合同；可依据用户原话整理全局画像、偏好，无工作区/全局技能、原生工具、MCP或通用调度能力。src/main/memory/curator/prompt.ts + pi.ts'},
+    note:'按需Pi记忆会话使用封闭工具。按质量整理经验、画像、偏好及约束，保留推断和验证等级，禁用额外资源。src/main/memory/curator/prompt.ts + pi.ts'},
   {id:'memory.curator.candidate',target:'both',channel:'event-wake',mode:'conditional',survivesCompact:false,
     note:'主Agent显式提交后才唤醒；候选与依据为数据，身份/授权来自宿主可靠队列，不把后台消息当用户授权。src/main/memory/curator/runtime.ts + prompt.ts'},
   {id:'memory.curator.user-input',target:'both',channel:'turn-prefix',mode:'conditional',survivesCompact:false,

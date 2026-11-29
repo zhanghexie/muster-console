@@ -50,7 +50,7 @@ for (const input of [intro, brief]) {
   assert.match(input, /search first with host\.memory\.search/);
   assert.doesNotMatch(input, /host\.memory\.remember/);
   assert.match(input, /Use host\.memory\.journal for decisions, findings, or handoffs worth revisiting/);
-  assert.match(input, /Proactively submit lasting facts or preferences the user shares via host\.memory\.note/);
+  assert.match(input, /Proactively submit reusable lessons and lasting user facts or preferences via host\.memory\.note/);
   assert.match(input, /Read ~\/\.muster\/skills\/memory\/SKILL\.md before your first memory tool call.*If the skill is unreadable, use registered tools/);
   assert.match(input, /host_ui_suggestReplies.*once/);
   assert.match(input, /host\.ui\.reminders \(if available\).*action=add before replying.*chat to-do.*user still needs to/);
