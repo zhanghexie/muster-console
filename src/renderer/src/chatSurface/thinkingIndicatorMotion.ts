@@ -8,8 +8,10 @@ const MAX_PENDING = 32;
 const MAX_FINISH_PENDING = 8;
 const TRACK_CHECKPOINT = 160;
 const MAX_TRACK_UNITS = 1024;
-const MAX_RENDER_RATE = 28;
-const MAX_SPEED = 196;
+const MAX_RENDER_RATE = 96;
+const FINISH_RENDER_RATE = 28;
+const BASE_SCROLL_SPEED = 72;
+const MAX_SCROLL_SPEED = 440;
 const MAX_LEAD = 36;
 
 /** Owns one Text node and its observers for the useful lifetime of the live layer. */
@@ -95,10 +97,13 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
   function tick(dt: number, now: number): void {
     // Limit missed-frame catch-up as well as speed during regular frames.
     dt = Math.min(dt, 1 / 30);
+    const inputRate = rateAt(now);
     trimming = false;
     let appended = false;
     if (lead) {
-      lead -= Math.min(lead * -Math.expm1(-14 * dt), MAX_SPEED * dt);
+      // A square-root response separates sustained rates while damping chunk bursts.
+      const scrollSpeed = Math.min(MAX_SCROLL_SPEED, BASE_SCROLL_SPEED + 18 * Math.sqrt(inputRate));
+      lead -= Math.min(lead * -Math.expm1(-14 * dt), scrollSpeed * dt);
       if (lead < 0.2) lead = 0;
       position();
     }
@@ -112,7 +117,7 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
       // If no prefix is safely offscreen, keep the current line and wait.
       pending = '';
     } else if (pending && (lead < MAX_LEAD || ending)) {
-      const renderRate = ending ? MAX_RENDER_RATE : Math.min(MAX_RENDER_RATE, Math.max(10, rateAt(now) * 0.9));
+      const renderRate = ending ? FINISH_RENDER_RATE : Math.min(MAX_RENDER_RATE, Math.max(10, inputRate * 0.9));
       credit = Math.min(3, credit + renderRate * dt);
       let count = Math.min(pending.length, Math.floor(credit));
       if (isHighSurrogate(pending.charCodeAt(count - 1))) count -= 1;

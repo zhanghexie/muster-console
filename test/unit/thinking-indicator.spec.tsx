@@ -127,11 +127,11 @@ describe('实时单行思考', () => {
   });
 
   it.each([
-    { rate: 30, expected: 'text' },
-    { rate: 100, expected: 'text' },
-    { rate: 400, expected: 'text' },
+    { rate: 30, expected: 'text', pixelsPerSecond: [145, 190] },
+    { rate: 100, expected: 'text', pixelsPerSecond: [225, 280] },
+    { rate: 400, expected: 'text', pixelsPerSecond: [380, 445] },
     { rate: 2500, expected: 'band' }
-  ])('$rate/s 档速度显示 $expected，普通追赶积压不触发光带', ({ rate, expected }) => {
+  ])('$rate/s 档显示 $expected，三档文字实际横移速度可区分', ({ rate, expected, pixelsPerSecond }) => {
     const view = render(<ThinkingIndicator text="" durationMs={null} />);
     const track = readTrack(view.container);
     const viewport = track.parentElement!;
@@ -139,6 +139,8 @@ describe('实时单行思考', () => {
     const batch = '字'.repeat(rate / 10);
     let input = '';
     let measured = 0;
+    const glyphX = () => Number(track.style.transform.match(/translate3d\(([\d.]+)px/)?.[1] ?? 0) - measured;
+    let settledX = 0;
     for (let step = 0; step < 18; step += 1) {
       input += batch;
       view.rerender(<ThinkingIndicator text={input} durationMs={null} />);
@@ -149,10 +151,16 @@ describe('实时单行思考', () => {
         measure(track, width);
       });
       if (expected === 'text') expect(viewport.dataset.mode).not.toBe('band');
+      if (step === 9) settledX = glyphX();
     }
     expect(viewport.dataset.mode).toBe(expected);
     if (expected === 'band') expect(revealTickerIdle()).toBe(true);
     else expect(track.textContent!.length).toBeGreaterThan(0);
+    if (pixelsPerSecond) {
+      const observed = (settledX - glyphX()) / 0.8;
+      expect(observed).toBeGreaterThan(pixelsPerSecond[0]);
+      expect(observed).toBeLessThan(pixelsPerSecond[1]);
+    }
   });
 
   it('保留待显示文本的最近部分，大批文字结束后有界收尾', () => {
