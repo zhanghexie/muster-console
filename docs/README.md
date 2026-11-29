@@ -65,7 +65,7 @@
 | [features/evidence.md](features/evidence.md) | **证据归集器**：phase 翻转 pty 切片 + bgTasks 构建/测试摘要 + browser 截图（默认关）按会话落 userData/evidence/；索引 json + 7 天滚动清理；会话详情「证据」页时间线回看（T4.5） |
 | [features/worker-inject.md](features/worker-inject.md) | **Worker 拉起与简报**：首条引擎输入附加宿主说明；CLI 状态上报和工具发现；工作区旧宿主文档迁移 |
 | [features/runtime-preflight.md](features/runtime-preflight.md) | **Runtime 可用性预检**：`sessions.create` 拉起前探测（pty=脚本+CLI 在 PATH；chat=driver 依赖 CLI/配置，不 spawn 引擎），不可用拒绝创建并附「差什么、怎么装」（`force:true` 强创逃生门）；`runtimes.preflight` 只读工具 + 设置页徽标/「检测」按钮；配套空转回合守卫（引擎无输出收口必标错误） |
-| [features/isolate-worktree.md](features/isolate-worktree.md) | **隔离 worktree（含多仓隔离组 R-18b）**：Worker 在树里干活；交付就绪后 `sessions.requestIntegrate` 通知调度，调度合入先做只读代码审核，工作区可开启自动合入（默认关闭），记录候选及执行结果，人工看板沿用原确认；主仓内有嵌套独立仓（UE 插件场景）时自动发现全部建「嵌套容器」（发现时校验 HEAD/对象健全性，残缺仓跳过告警、全残缺报错；`repoSet` 收窄 + 首次任务信提示），组级合入全或无预检 + 零改动仓过滤 + 逐仓对称 target |
+| [features/isolate-worktree.md](features/isolate-worktree.md) | **隔离 worktree（含多仓隔离组 R-18b）**：Worker 在树里干活；交付就绪后 `sessions.requestIntegrate` 通知调度，调度合入先做只读代码审核，自动合入默认开启、可按工作区关闭，记录候选及执行结果，人工看板沿用原确认；主仓内有嵌套独立仓（UE 插件场景）时自动发现全部建「嵌套容器」（发现时校验 HEAD/对象健全性，残缺仓跳过告警、全残缺报错；`repoSet` 收窄 + 首次任务信提示），组级合入全或无预检 + 零改动仓过滤 + 逐仓对称 target |
 | [features/pr-loop.md](features/pr-loop.md) | **GitHub PR 审查**：Git 页配置和授权 GitHub App，创建 PR、查看 CI、回传 Worker、起草及确认发布。`host.github.run` 提供 Agent 入口，支持签名 Webhook 与可选 Actions 草稿。 |
 | [features/terminal-control.md](features/terminal-control.md) | **终端控制**：写入游标、PNG 路径与文本回执、有界文本/静默等待及取消/退出/重启边界 |
 | [features/tool-discovery.md](features/tool-discovery.md) | **宿主工具面**：常驻直调、域级 run、技能文档与角色权限。 |
