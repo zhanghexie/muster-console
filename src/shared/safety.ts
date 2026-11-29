@@ -1,8 +1,20 @@
 import type { GuiChatMessage } from './guiWorker';
 import type { IntegrationReviewVerdict } from './workspaceAutoMerge';
 
+export interface SafetyCompactionAudit {
+  reason: 'threshold' | 'overflow' | 'manual';
+  startedAt: number;
+  finishedAt?: number;
+  status: 'running' | 'completed' | 'failed' | 'aborted';
+  tokensBefore?: number;
+  estimatedTokensAfter?: number;
+}
+
 export type SafetyStreamEvent =
   | { type: 'model-start' }
+  | { type: 'compaction-start'; reason: SafetyCompactionAudit['reason'] }
+  | ({ type: 'compaction-end' } & Pick<SafetyCompactionAudit, 'tokensBefore' | 'estimatedTokensAfter'> &
+    { status: Exclude<SafetyCompactionAudit['status'], 'running'> })
   | { type: 'text-delta'; text: string }
   | { type: 'tool-start'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool-result'; id: string; output: string; isError: boolean }
@@ -82,6 +94,7 @@ export interface SafetyRecord {
   createdAt: number;
   finishedAt?: number;
   summary?: string;
+  compactions?: SafetyCompactionAudit[];
   model?: {
     providerId?: string;
     modelId?: string;
@@ -99,6 +112,7 @@ export interface SafetyMessage {
   /** Structured live parts shared with the scheduler transcript. */
   parts?: GuiChatMessage['parts'];
   error?: string;
+  compactions?: SafetyCompactionAudit[];
 }
 export interface SafetyRule {
   id: string;

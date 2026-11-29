@@ -75,15 +75,18 @@ export interface SafetyEvidenceQuery {
   limit?: number;
 }
 
-interface PatchPart { header: string; text: string }
+interface PatchPart { header: string; text: string; start: number }
+type DiffRange = [start: number, end: number];
+
 function patchParts(text: string): PatchPart[] {
   const matches = [...text.matchAll(/^diff --git [^\r\n]*/gm)];
-  if (!matches.length) return text ? [{ header: '(unparsed diff)', text }] : [];
+  if (!matches.length) return text ? [{ header: '(unparsed diff)', text, start: 0 }] : [];
   const out: PatchPart[] = [];
-  if (matches[0].index! > 0) out.push({ header: '(diff preamble)', text: text.slice(0, matches[0].index) });
+  if (matches[0].index! > 0) out.push({ header: '(diff preamble)', text: text.slice(0, matches[0].index), start: 0 });
   for (let i = 0; i < matches.length; i++) out.push({
     header: matches[i][0].slice(0, 1000),
     text: text.slice(matches[i].index!, matches[i + 1]?.index ?? text.length),
+    start: matches[i].index!,
   });
   return out;
 }
@@ -133,9 +136,26 @@ export function createSafetyGitEvidenceView(source: SafetyGitEvidence) {
     nextOffset: offset + limit < text.length ? offset + limit : null,
   });
   const relevant = source.repositories.filter(repo => source.operation !== 'integrate' || (repo.role === 'task' && !repo.roleUnknown));
-  const unreadTaskDiffs = new Set(source.operation === 'integrate'
-    ? relevant.flatMap(repo => repo.content.diff && source.contents[repo.content.diff]?.length ? [repo.content.diff] : []) : []);
-  const incomplete = source.incomplete || relevant.some(repo => !!repo.unavailable);
+  const unreadTaskDiffs = new Map<string, DiffRange[]>();
+  if (source.operation === 'integrate') for (const repo of relevant) {
+    const id = repo.content.diff;
+    if (id && source.contents[id]?.length) unreadTaskDiffs.set(id, [[0, source.contents[id].length]]);
+  }
+  const markTaskPageRead = (id: string, start: number, end: number) => {
+    const unread = unreadTaskDiffs.get(id);
+    if (!unread || start >= end) return;
+    const remaining = unread.flatMap(([from, to]): DiffRange[] => {
+      if (end <= from || start >= to) return [[from, to]];
+      const gaps: DiffRange[] = [];
+      if (from < start) gaps.push([from, start]);
+      if (end < to) gaps.push([end, to]);
+      return gaps;
+    });
+    if (remaining.length) unreadTaskDiffs.set(id, remaining);
+    else unreadTaskDiffs.delete(id);
+  };
+  const incomplete = source.incomplete || relevant.some(repo => repo.unavailable ||
+    (source.operation === 'integrate' && (!repo.content.diff || !Object.hasOwn(source.contents, repo.content.diff))));
   const unavailable = relevant.find(repo => !!repo.unavailable);
   const unavailableReason = unavailable?.unavailable
     ? `${unavailable.id}: ${unavailable.unavailable.replace(/\s+/g, ' ').slice(0, 400)}` : undefined;
@@ -152,7 +172,7 @@ export function createSafetyGitEvidenceView(source: SafetyGitEvidence) {
   return {
     summary, hasDiff: !!hasDiff, incomplete, unavailableReason,
     allTaskDiffsRead: () => unreadTaskDiffs.size === 0,
-    query(input: SafetyEvidenceQuery): { result: unknown; contentRead: boolean; selectionError?: boolean } {
+    query(input: SafetyEvidenceQuery): { result: unknown; contentRead: boolean; selectionError?: boolean; confirmRead?: () => void } {
       const offset = input.offset ?? 0;
       const max = input.action === 'read' || input.action === 'commits' ? 6000 : 30;
       const requestedLimit = input.limit ?? max;
@@ -212,10 +232,16 @@ export function createSafetyGitEvidenceView(source: SafetyGitEvidence) {
           fileCount: parts.length },
         contentRead: false, selectionError: true,
       };
-      const result = textPage(parts[input.fileId!].text, offset, limit);
-      const contentRead = (source.operation !== 'integrate' || (relevant.includes(repo) && part === 'diff')) && result.text.length >= Math.min(256, result.totalChars);
-      if (contentRead && part === 'diff' && repo.content.diff) unreadTaskDiffs.delete(repo.content.diff);
-      return { result: { repositoryId: repo.id, part, fileId: input.fileId, ...result }, contentRead };
+      const file = parts[input.fileId!];
+      const result = textPage(file.text, offset, limit);
+      const isTaskDiff = source.operation === 'integrate' && part === 'diff' && relevant.includes(repo);
+      const hash = repo.content.diff;
+      const start = file.start + offset;
+      const confirmRead = isTaskDiff && hash && result.text.length
+        ? () => markTaskPageRead(hash, start, start + result.text.length) : undefined;
+      const contentRead = isTaskDiff ? result.text.length > 0
+        : source.operation !== 'integrate' && result.text.length >= Math.min(256, result.totalChars);
+      return { result: { repositoryId: repo.id, part, fileId: input.fileId, ...result }, contentRead, confirmRead };
     },
   };
 }
