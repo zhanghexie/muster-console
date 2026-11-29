@@ -53,16 +53,30 @@ try {
   assert.equal(ambiguous.selectionError,true);assert.equal(ambiguous.result.code,'repository_selection_required');
   assert.deepEqual(ambiguous.result.repositories.map(item=>item.id),['repo-0','repo-1']);
   assert.equal(different.query({action:'files',repositoryId:'repo-0'}).result.repositoryId,'repo-0');
+  collector.capture('s', '/duplicate', parts);
   const taskSource = collector.finish(JSON.stringify({ operation: 'integrate', sessions: [{ session: { id: 's' }, repositories: [
-    { ...repo('/tree'), role: 'task' }, { ...repo('/main'), role: 'target-checkout' }, { ...otherRepo, role: 'task' }
+    { ...repo('/tree'), role: 'task' }, { ...repo('/main'), role: 'target-checkout' }, { ...otherRepo, role: 'task' },
+    { ...repo('/duplicate'), role: 'task' },
   ] }] }));
   const taskView = createSafetyGitEvidenceView(taskSource);
-  taskView.query({ action: 'read', repositoryId: 'repo-1', fileId: 1 });
-  assert.equal(taskView.allTaskDiffsRead(), false, 'an identical target checkout patch cannot stand in for the task');
-  taskView.query({ action: 'read', repositoryId: 'repo-0', fileId: 1 });
-  assert.equal(taskView.allTaskDiffsRead(), false, 'review of one task cannot authorize other changes');
-  taskView.query({ action: 'read', repositoryId: 'repo-2', fileId: 0 });
-  assert.equal(taskView.allTaskDiffsRead(), true);
+  const receive = input => taskView.query({ action: 'read', ...input }).confirmRead?.();
+  const [{ totalChars: firstFileChars }] = taskView.query({ action: 'files', repositoryId: 'repo-0' }).result.items;
+  for (let offset = 0; offset < firstFileChars; offset += 6000)
+    receive({ repositoryId: 'repo-1', fileId: 0, offset });
+  receive({ repositoryId: 'repo-1', fileId: 1 });
+  receive({ repositoryId: 'repo-2', fileId: 0 });
+  assert.equal(taskView.allTaskDiffsRead(), false, 'a complete identical target checkout patch cannot stand in for the task');
+  receive({ repositoryId: 'repo-0', fileId: 1 });
+  assert.equal(taskView.allTaskDiffsRead(), false, 'reading some files in every task does not cover the whole patch');
+  for (let offset = 6000; offset < firstFileChars; offset += 6000)
+    receive({ repositoryId: 'repo-0', fileId: 0, offset });
+  receive({ repositoryId: 'repo-0', fileId: 0, limit: 5999 });
+  receive({ repositoryId: 'repo-0', fileId: 0, offset: 5000, limit: 500 });
+  assert.equal(taskView.allTaskDiffsRead(), false, 'out-of-order, overlapping pages cannot cover a missing character');
+  const finalPage = taskView.query({ action: 'read', repositoryId: 'repo-3', fileId: 0, offset: 5999, limit: 1 });
+  assert.equal(taskView.allTaskDiffsRead(), false, 'a produced page does not complete coverage until delivery');
+  finalPage.confirmRead();
+  assert.equal(taskView.allTaskDiffsRead(), true, 'identical task patches share the complete coverage');
   const unavailableSource={...source,incomplete:true,repositories:[source.repositories[0],{...source.repositories[1],unavailable:'fixture missing repository'}]};
   const unavailableView=createSafetyGitEvidenceView(unavailableSource);
   assert.equal(unavailableView.unavailableReason,'repo-1: fixture missing repository');

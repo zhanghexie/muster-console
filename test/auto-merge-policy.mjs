@@ -86,6 +86,7 @@ try {
     const view = createSafetyGitEvidenceView(request.gitEvidence);
     const task = request.gitEvidence.repositories.find(repo => repo.role === 'task');
     const page = view.query({ action: 'read', repositoryId: task.id, fileId: 0 });
+    page.confirmRead();
     assert.ok(page.contentRead && view.allTaskDiffsRead());
     assert.match(page.result.text, /export const result/);
     assert.doesNotMatch(request.gitEvidence.contents[task.content.diff], /target-only\.txt/);

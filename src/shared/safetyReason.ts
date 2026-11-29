@@ -29,12 +29,40 @@ export const SAFETY_UI_ERROR_KEYS = [
   '安全会话禁止加载额外资源', '安全审核缺少可用模型或凭据', '安全模型注册失败', '没有活动审批任务',
   '审批上下文或请求超过预算', '重复或非法安全审核回执', '规则范围无效', '安全会话工具越界',
   '安全裁决工具调用失败或回执非法', '安全模型未完整结束审核', '安全模型输出达到上限', '安全模型调用已中止',
+  '安全会话缺少内存证据清理能力，请修复 Pi SDK 安装', '安全裁决工具调用 ID 重复',
   '审批证据不足或不可用', '审批证据作用域无效', '审批证据分页参数无效', '审批证据仓库不可用', '审批证据选择未完成', '审批模型必须先等待证据结果',
+  '审批证据捕获不完整，请检查仓库或拆分变更后重试', '审批未读完任务仓 diff，请人工核对完整变更或拆分后重试',
   '审批证据类型无效', '审批证据文件无效', '审批证据不可用',
   '审批会话必须串行', '安全审核未返回结构化裁决'
 ] as const;
 const known = new Set<string>(SAFETY_REASON_KEYS);
 const knownErrors = new Set<string>(SAFETY_UI_ERROR_KEYS);
+
+function localizeSafetyFailure(message: string): string {
+  if (knownErrors.has(message)) return t(message);
+  const callLimit = /^审批宿主模型调用次数已达上限（(\d+) 次），请缩小请求或拆分变更后重试$/.exec(message);
+  if (callLimit) return t('审批宿主模型调用次数已达上限（{{limit}} 次），请缩小请求或拆分变更后重试', { limit: callLimit[1] });
+  const recoveryFailure = '。Pi 原生上下文恢复失败';
+  if (message.endsWith(recoveryFailure)) {
+    const original = message.slice(0, -recoveryFailure.length);
+    const translated = localizeSafetyFailure(original);
+    return translated === original ? message : `${translated} ${t('Pi 原生上下文恢复失败')}`;
+  }
+  const cleanupPrefix = '审批模型取消清理失败：';
+  if (message.startsWith(cleanupPrefix)) return t('审批模型取消清理失败：{{detail}}', { detail: message.slice(cleanupPrefix.length) });
+  const providerPrefix = '安全模型调用失败：';
+  if (message.startsWith(providerPrefix)) return t('安全模型调用失败：{{detail}}', { detail: message.slice(providerPrefix.length) });
+  const upstream = /^安全模型供应商上下文或请求大小超限（模型窗口 (\d+) token），请核对模型窗口配置或拆分变更(?:：(.*))?$/.exec(message);
+  if (upstream) {
+    const [, window, detail] = upstream;
+    return detail
+      ? t('安全模型供应商上下文或请求大小超限（模型窗口 {{window}} token），请核对模型窗口配置或拆分变更：{{detail}}', { window, detail })
+      : t('安全模型供应商上下文或请求大小超限（模型窗口 {{window}} token），请核对模型窗口配置或拆分变更', { window });
+  }
+  const repositoryPrefix = '审批证据仓库不可用：';
+  if (message.startsWith(repositoryPrefix)) return t('审批证据仓库不可用：{{detail}}', { detail: message.slice(repositoryPrefix.length) });
+  return message;
+}
 
 /** Translate only summaries whose action and exact text are owned by the host. */
 export function localizeSafetySummary(action: string, summary: string): string {
@@ -61,16 +89,7 @@ export function localizeSafetyReason(reason: string): string {
     const suffix = 'suffix' in item ? item.suffix : '';
     if (reason.startsWith(item.prefix) && reason.endsWith(suffix) && reason.length >= item.prefix.length + suffix.length) {
       const detail = reason.slice(item.prefix.length, suffix ? -suffix.length : undefined);
-      let translated = item.prefix === '审批模型失败：' && knownErrors.has(detail) ? t(detail) : detail;
-      const cleanupPrefix = '审批模型取消清理失败：';
-      if (item.prefix === '审批模型失败：' && detail.startsWith(cleanupPrefix))
-        translated = t('审批模型取消清理失败：{{detail}}', { detail: detail.slice(cleanupPrefix.length) });
-      const providerPrefix = '安全模型调用失败：';
-      if (item.prefix === '审批模型失败：' && detail.startsWith(providerPrefix))
-        translated = t('安全模型调用失败：{{detail}}', { detail: detail.slice(providerPrefix.length) });
-      const repositoryPrefix = '审批证据仓库不可用：';
-      if (item.prefix === '审批模型失败：' && detail.startsWith(repositoryPrefix))
-        translated = t('审批证据仓库不可用：{{detail}}', { detail: detail.slice(repositoryPrefix.length) });
+      const translated = item.prefix === '审批模型失败：' ? localizeSafetyFailure(detail) : detail;
       return t(item.key, { detail: translated !== detail && translated.endsWith('.') ? translated.slice(0, -1) : translated });
     }
   }
@@ -80,11 +99,7 @@ export function localizeSafetyReason(reason: string): string {
 /** Leave the model's and audit log's original errors intact; copy only recognized UI errors. */
 export function localizeSafetyUserError(error: unknown): never {
   if (!(error instanceof Error)) throw error;
-  const providerPrefix = '安全模型调用失败：';
-  const translated = knownErrors.has(error.message) ? t(error.message)
-    : error.message.startsWith(providerPrefix)
-      ? t('安全模型调用失败：{{detail}}', { detail: error.message.slice(providerPrefix.length) })
-      : error.message;
+  const translated = localizeSafetyFailure(error.message);
   if (translated === error.message) throw error;
   const copy = new Error(translated, { cause: error });
   copy.name = error.name;

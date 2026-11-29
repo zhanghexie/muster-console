@@ -271,6 +271,7 @@ export function createSafetyService(
   ): Promise<SafetyReviewResult> {
     const s = state(id),
       controller = new AbortController();
+    const record = s.records.find(item => item.requestId === request.requestId);
     s.controller = controller;
     s.activeRequestId = request.requestId;
     const generation = s.generation;
@@ -280,6 +281,7 @@ export function createSafetyService(
       options.timeoutMs ?? (request.gitEvidence ? 90000 : 45000),
     );
     let streamed: SafetyMessage | undefined;
+    let compaction: NonNullable<SafetyMessage['compactions']>[number] | undefined;
     const ensureStreamMessage = (): SafetyMessage => {
       if (streamed) return streamed;
       streamed = message(id, 'assistant', '', request.requestId, 'reviewer');
@@ -288,7 +290,17 @@ export function createSafetyService(
     };
     const onStream = (event: SafetyStreamEvent): void => {
       if (event.type === 'model-start') ensureStreamMessage();
-      else if (event.type === 'text-delta') {
+      else if (event.type === 'compaction-start') {
+        const target = record ?? ensureStreamMessage();
+        compaction = { reason: event.reason, startedAt: Date.now(), status: 'running' };
+        (target.compactions ??= []).push(compaction);
+      } else if (event.type === 'compaction-end' && compaction) {
+        compaction.status = event.status;
+        compaction.finishedAt = Date.now();
+        compaction.tokensBefore = event.tokensBefore;
+        compaction.estimatedTokensAfter = event.estimatedTokensAfter;
+        compaction = undefined;
+      } else if (event.type === 'text-delta') {
         const target = ensureStreamMessage();
         const text = clean(event.text);
         const last = target.parts?.at(-1);
@@ -383,6 +395,10 @@ export function createSafetyService(
       }
       throw error;
     } finally {
+      if (compaction) {
+        compaction.status = 'aborted';
+        compaction.finishedAt = Date.now();
+      }
       clearTimeout(timer);
       controller.signal.removeEventListener('abort', listener);
       if (s.controller === controller) {
