@@ -1,7 +1,6 @@
 /**
  * 自由视图画布 · 节点卡片纯渲染（会话卡 + 思路便签）。
- * 事件全部由视口统一分类派发（useCanvasPointer），入参原始值保 memo。
- * 从 FreeCanvas.tsx 原样拆出，渲染结构与行为不变。
+ * 由视口统一处理画布手势，内联编辑器自行处理输入。
  */
 import React, { memo, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -18,9 +17,11 @@ import {
 } from '../freeViewGeom';
 import type { FreeCanvasItem } from './types';
 import { BoardTodoCard } from '../BoardTodoCard';
+import { BoardSessionRenameInput, type BoardSessionRenameInputProps } from '../BoardSessionRenameInput';
 
 export const CanvasNode = memo(function CanvasNode({
   item,
+  sessionRename,
   x,
   y,
   selected,
@@ -40,6 +41,7 @@ export const CanvasNode = memo(function CanvasNode({
   onCancelHandover
 }: {
   item: FreeCanvasItem;
+  sessionRename?: BoardSessionRenameInputProps;
   x: number;
   y: number;
   selected: boolean;
@@ -84,7 +86,11 @@ export const CanvasNode = memo(function CanvasNode({
       >
         <div className="board-card-head">
           <BoardHarnessAvatar harnessId={item.harnessId} runtimeLabel={item.runtimeLabel} />
-          <span className="board-card-name">{item.name}</span>
+          {sessionRename ? (
+            <BoardSessionRenameInput {...sessionRename} inCanvas />
+          ) : (
+            <span className="board-card-name">{item.name}</span>
+          )}
           {item.needsUnread ? <span className="board-card-unread-pip" aria-label={t('未读')} /> : null}
         </div>
         <div className="board-card-meta">

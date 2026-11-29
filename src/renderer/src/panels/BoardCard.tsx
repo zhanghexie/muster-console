@@ -9,6 +9,7 @@ import { SessionRowTools } from '../components/SessionRowTools';
 import { useBoardClock } from './boardClock';
 import type { WorkerRouteState } from '../../../shared/workerRouting';
 import { BoardWorkerRouting } from './BoardWorkerRouting';
+import { BoardSessionRenameInput } from './BoardSessionRenameInput';
 
 function UpdatedTools({ ts, archived, onArchive, onDelete }: { ts: number; archived?: boolean; onArchive?: () => void; onDelete?: () => void }): React.JSX.Element {
   const now = useBoardClock();
@@ -155,24 +156,12 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
         ) : null}
           </>}>
         {renaming && onRenameChange && onRenameCommit && onRenameCancel ? (
-          <input
-            ref={renameInputRef}
-            className="session-rename-input"
+          <BoardSessionRenameInput
+            inputRef={renameInputRef}
             value={renameValue ?? ''}
-            autoFocus
-            onChange={(e) => onRenameChange(e.target.value)}
-            onClick={(e) => e.stopPropagation()}
-            onBlur={() => onRenameCommit()}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                onRenameCommit();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                onRenameCancel();
-              }
-            }}
+            onChange={onRenameChange}
+            onCommit={onRenameCommit}
+            onCancel={onRenameCancel}
           />
         ) : (
           <span className="session-name"><button type="button" className="board-card-name session-name-text" onClick={(e) => { e.stopPropagation(); onSelect(sessionId); }}>{name}</button>

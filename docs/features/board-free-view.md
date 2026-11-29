@@ -18,6 +18,8 @@
 
 卡片**备注**只存 `layout.notes`（不进会话元数据）。空卡片不显示备注行；右键菜单「添加备注 / 编辑备注 / 清除备注」进入内联编辑（Esc 取消、失焦提交）。有内容才画在卡片底部并按折行抬高（最多 8 行）。
 
+右键会话卡片选「重命名」后，卡片标题切换为与状态视图共用的输入框，自动聚焦并全选原名称。Enter 或失焦保存，Esc 取消编辑并保留看板。输入法组合期间，`isComposing` 和 `keyCode === 229` 守卫让确认或取消候选时保留编辑。输入框拦截 `pointerdown`、`click` 和 `dblclick` 的冒泡，因此点按和拖选文字会保留画布选集及节点位置。入口仅对真实会话节点开放。回归见 `test/unit/free-canvas-rename.spec.tsx`。
+
 **工作区分区（hull）**：按会话 `workspaceId` 自动分组、实时重算凸包，不做手动编辑、不持久化几何。每个分区对成员卡片四角求凸包，顶点圆角化并外扩约 28px，呈圆滑气泡轮廓；极淡填充 + 工作区名标签（hull 左上，对齐 `.fc-group-label`）。纯背景层（`pointer-events: none`），垫在手动组框之下，不挡卡片/连线/组框/框选/平移缩放。无归属或工作区已不在列表中的会话归入灰色「未分区」hull。拖动卡片不改工作区归属，hull 跟随成员位置。与手动打组互不干涉。
 
 | 手势 | 行为 |
@@ -73,6 +75,8 @@
 ## 4. 数据流 / 持久化
 
 会话列表仍走全量 `sessions` 广播（hidden 临时会话不在其中，见 [session-model.md](session-model.md)）。画布布局（节点位/连线/分组/相机/视图档/工作区过滤开关/**卡片备注 notes** / **思路便签 stickies**）全在渲染层 localStorage。fork / 交接走新增 IPC，见 [free-canvas-create.md](free-canvas-create.md)。
+
+`BoardPanel` 持有会话重命名草稿和提交回调。自由视图可见时通过 `FreeCanvas`、`CanvasWorld` 交给命中的 `CanvasNode`，由共用的 `BoardSessionRenameInput` 渲染。提交调用 `window.api.sessions.rename`，主进程经 `sessions:rename` 更新会话元数据并广播。
 
 ```text
 手势/会话变化 → updateFreeViewLayout（内存 store 即时，localStorage 300ms 防抖）

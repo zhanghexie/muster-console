@@ -104,6 +104,8 @@ AppConfig.keybindings ──► resolveBinding ──► KeybindingHost capture 
 
 左栏/Git 嵌入搜索条、重命名框等控件内 Esc 仍由组件自己处理，不进栈。栈空时 `overlay.close` 不 `preventDefault`，让这些控件收到 Esc。会话/当前文件查找浮条（`FindFloatBar`）**入栈**：否则看板「需要你」探出条等已占栈时 Esc 被吃掉，输入失焦后更关不掉。
 
+自由画布的会话重命名输入框在显示期间入栈。默认 Esc 先取消重命名，下一次 Esc 再关闭看板。
+
 终端聚焦且没有弹层时，Esc 必须交给 TUI（用于 CLI 打断/取消）。xterm 有文本选区时同步清选区，不能吞掉第一次 Esc；其他终端的残留选区也不能通过全局监听消费按键或抢焦点。实现与回归见 [终端本地键盘输入](terminal-control.md#本地-tui-键盘输入)。
 
 使用 presence 的常驻弹窗必须以 `presence.mounted && presence.stage !== 'out'` 注册 Esc。`usePresence(false)` 初始状态以及退场卸载后的状态都是 `mounted=false, stage='enter'`；只判断 `stage !== 'out'` 会把不可见弹窗永久放进栈，消费终端 Esc 却不产生可见响应。AppConfirmDialog、BoardReviewDialog、ConfirmDialog、CreateWorkspaceModal、EvidencePanel、ExtensionUiDialog 与 GitBranchPopover 共用此条件。`test/unit/overlay-presence-escape.spec.tsx` 覆盖这七个生产组件的初始关闭状态、普通/减少动态效果，以及关闭完成后重新打开的栈生命周期。

@@ -7,6 +7,7 @@ import type { Dispatch, MutableRefObject, PointerEvent as ReactPointerEvent, Ref
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import type { LiveStatusKind } from '../../../../shared/types';
 import type { BoardStatus } from '../../../../shared/boardStatus';
+import type { BoardSessionRenameInputProps } from '../BoardSessionRenameInput';
 import type { FreeEdgeKind, FreeGuide, FreePoint, FreePort, FreeRect, FreeSticky } from '../freeViewGeom';
 
 /** 节点入参全原始值：会话 broadcast 全量刷时 memo 才挡得住（与 BoardCard 同策略） */
@@ -161,6 +162,8 @@ export interface FreeCanvasProps {
   workspaceOrder: string[];
   /** 视图当前是否在场（xfade 常驻双视图：隐藏侧须停用键盘/滚轮手势） */
   active: boolean;
+  /** 由 BoardPanel 持有的会话重命名状态，只传给当前可见视图。 */
+  sessionRename?: { id: string; input: BoardSessionRenameInputProps };
   onSelectSession: (id: string) => void;
   onContextMenu: (e: ReactMouseEvent, sessionId: string) => void;
   /** 双击空白 / 便签发起任务：打开 NewTaskDialog */

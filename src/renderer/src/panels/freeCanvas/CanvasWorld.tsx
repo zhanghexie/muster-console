@@ -9,11 +9,12 @@ import { edgeKindOf, FREE_NODE_H, FREE_NODE_W, FREE_STICKY_W, type FreePoint, ty
 import { CanvasNode, StickyNode } from './nodeCards';
 import type { CanvasEditValue, EditStateSetter } from './useCanvasEdits';
 import type { EdgeView, ForkStubView, GroupView, HullView } from './useCanvasViews';
-import type { FreeCanvasItem } from './types';
+import type { FreeCanvasItem, FreeCanvasProps } from './types';
 
 export interface CanvasWorldProps {
   onEditTodo?: (id: string) => void;
   items: FreeCanvasItem[];
+  sessionRename?: FreeCanvasProps['sessionRename'];
   /** 布局里的会话节点位置 */
   nodes: Record<string, FreePoint>;
   stickies: FreeSticky[];
@@ -66,6 +67,7 @@ export interface CanvasWorldProps {
 export function CanvasWorld(props: CanvasWorldProps): React.JSX.Element {
   const {
     items,
+    sessionRename,
     nodes,
     stickies,
     notes,
@@ -237,6 +239,7 @@ export function CanvasWorld(props: CanvasWorldProps): React.JSX.Element {
           <CanvasNode
             key={item.id}
             item={item}
+            sessionRename={sessionRename?.id === item.id ? sessionRename.input : undefined}
             onEditTodo={props.onEditTodo}
             x={p.x}
             y={p.y}
