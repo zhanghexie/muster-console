@@ -4,6 +4,14 @@ import { TURN_FILE_LIMIT } from '../../../../shared/turnChanges';
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue => value && typeof value === 'object' && !Array.isArray(value) ? value as RecordValue : {};
 const str = (value: unknown): string => typeof value === 'string' ? value : '';
+/** Image generation arrives as an `imageGeneration` item or an `extension` item with this kind. */
+const IMAGE_GENERATION_EXTENSION_KIND = 'image_gen.generation';
+
+function isImageGeneration(kind: string, item: RecordValue): boolean {
+  if (kind === 'imageGeneration') return true;
+  if (kind !== 'extension' && kind !== 'Extension') return false;
+  return (str(item.kind) || str(object(item.extension).kind)) === IMAGE_GENERATION_EXTENSION_KIND;
+}
 
 export class CodexAppServerEventMapper {
   private readonly text = new Map<string, string>();
@@ -69,6 +77,19 @@ export class CodexAppServerEventMapper {
       this.toolInputs.set(id, { server: str(item.server), tool: str(item.tool), arguments: item.arguments });
     } else if (kind === 'webSearch') {
       converted = { type: 'web_search', id, query: str(item.query) };
+    } else if (isImageGeneration(kind, item)) {
+      const image = { ...object(item.extension), ...item };
+      const revisedPrompt = str(image.revisedPrompt), savedPath = str(image.savedPath), generationId = str(image.generationId);
+      const failure = str(image.failure) || str(object(image.failure).type) || str(object(image.failure).message);
+      const failed = image.status === 'failed' || (completed && Boolean(failure));
+      // The worker already projects image bytes into a reference summary; this
+      // guard only stops an unexpected inline payload from reaching the Host.
+      const raw = image.result;
+      const result = typeof raw === 'string' ? (raw.length <= 4096 ? raw : '[Image omitted from host event]') : '';
+      converted = { type: 'image_generation', id, status: failed ? 'failed' : completed ? 'completed' : 'in_progress',
+        ...(revisedPrompt ? { revisedPrompt } : {}), ...(savedPath ? { savedPath } : {}),
+        ...(generationId ? { generationId } : {}), ...(result ? { result } : {}), ...(failure ? { failure } : {}) };
+      this.toolInputs.set(id, { ...(revisedPrompt ? { prompt: revisedPrompt } : {}), ...(savedPath ? { savedPath } : {}) });
     }
     if (converted && !completed) this.startedTools.add(id);
     if (completed) this.startedTools.delete(id);

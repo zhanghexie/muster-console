@@ -558,6 +558,22 @@ app-server 档暂不支持 MCP elicitation 或密文原生问卷，这类请求�
 
 容量错误 `Selected model is at capacity. Please try a different model.` 来自 Codex 引擎；原始 rollout 的 `event_msg/task_complete.error.codex_error_info=server_overloaded` 可确认模型服务过载。driver 保留原始错误，并在 exec 异常收口时追加「下一条消息会自动 resume 续聊」：这只说明下次发送恢复原线程，不自动重试、不自动换模型，也不保证服务恢复。用户可在本会话模型菜单换模型后发送继续，或稍后重试原模型。排查时对照 `userData/logs/main.log`、`sessions.json` 的 `runtimeResumeToken` 与 `~/.codex/sessions` 对应 rollout 的 `turn_context.model` / 回合错误；不要仅凭模型目录或当前 config.toml 推断失败回合的模型。参见 [官方模型过载说明](https://developers.openai.com/api/docs/guides/error-codes)。
 
+### 输出帧限额与图片投影
+
+worker 与传输层对单帧设 1 MiB 上限（`MAX_APP_SERVER_FRAME_BYTES` / `MAX_APP_SERVER_IMAGE_FRAME_BYTES`），超限帧会让整轮 app-error 收口，Host 随即按「投递状态未知」停止自动重发，因此限额必须只拒绝真正的协议异常，不能把正常图片输出当成故障。
+
+`worker/appServerOutput.mjs` 的 `projectAppServerOutput` 在超过 1 MiB 时投影图片字节，投影是 copy-on-write，不改动原生消息：
+
+- 截图：`mcpToolCall` 且 server=`muster`、tool=`host_desktop_look` 的成功或预览结果换成 `[Desktop screenshot image omitted from host event]`，保留 `ok` 等文本项；失败或被篡改的事件仍走严格校验。
+- 图片生成：`item.type=Extension`（`kind`/`extension.kind` 为 `image_gen.generation`）或 `item.imageGeneration`，其 `result` 里的 base64 换成 `[Image omitted from host event: image/png, N KB]`，`savedPath`、`revisedPrompt`、`generationId`、`failure`、`status` 全部保留。
+- 其他来源：assistant/工具结果中的 `type: image` / `input_image` 条目整体换成文本摘要；内嵌 `data:` URL 与裸 base64（5 种图片签名，≥64 KiB 才判定为图片，内嵌 data URL ≥4 KiB）就地摘要，普通短字符串不动。
+
+投影只对超限帧启用，且只在确实投影到图片时才放行：没有识别到图片的 >1 MiB 帧、投影后仍 >1 MiB 的帧继续报「Codex app-server 输出超限」。图生图输入、失败/中断的图片生成、被截断的结果都不伪装成功——`status`、`failure` 与错误文本原样保留，`savedPath` 是可打开的文件引用。
+
+事件映射侧 `appServerEvents.ts` 把图片生成投影成 `image_generation` 条目（`protocol.ts` 的 `CodexThreadItem`、`streamMap.ts` 的输入/输出投影、`tools/policy.ts` 归为 `edit` 类原生工具），`result` 超过 4096 字符时同样换摘要。渲染层目前不显示缩略图，只有工具卡文本（`savedPath` + `generationId`），图片本体仍可通过引擎侧文件打开；这是已知的展示边界，不是丢失。
+
+回归入口：`test/codex-image-frame.mjs`（投影与限额，含 2 MiB 图片生成帧、Extension 形状、内嵌 exec 输出里的 data URL、非图片大 base64/大文本仍报超限）与 `test/codex-image-event-mapper.mjs`（mapper + streamMap 的条目、输入、成功/失败输出）。真实 Codex 图片回合未在本机复跑（复现需启动会撞同一 fatal 的 Codex Worker），修复依据是真实 rollout 事件形状与合成帧。
+
 ### 模型目录与会话覆盖
 
 目录读取调用本机 Codex CLI 的 `app-server`，按 initialize → initialized → config/read → model/list 读取并分页。选择器展示可见条目，使用原生 `model` slug。`codex:listModels` IPC 按会话 ID 找 cwd，仅返回模型名称/说明、支持的参数描述与默认值，不把配置凭证传到 renderer；不维护硬编码模型清单。协议依据：[官方 app-server 模型目录说明](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server)。

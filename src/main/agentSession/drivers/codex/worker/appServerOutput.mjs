@@ -5,6 +5,150 @@ export const MAX_APP_SERVER_FRAME_BYTES = 1024 * 1024;
 export const MAX_APP_SERVER_IMAGE_FRAME_BYTES = MAX_APP_SERVER_FRAME_BYTES + Math.ceil(20 * 1024 * 1024 / 3) * 4 + 4096;
 export const DESKTOP_IMAGE_EVENT_SUMMARY = '[Desktop screenshot image omitted from host event]';
 
+// Image payloads arrive through several shapes: a bare base64 string (Codex
+// `imageGeneration.result`), a content part (`{type:'image', data}`), or an
+// inline `data:image/...;base64,` URL inside a longer string. Recognizing them
+// by their base64 signature keeps ordinary large text and tool output on the
+// hard limit below, so only real images are projected into a reference.
+const IMAGE_DATA_URL_PREFIX = 'data:image/';
+const IMAGE_DATA_URL_MARKER = ';base64,';
+const BASE64_ONLY = /^[A-Za-z0-9+/]+={0,2}$/;
+const IMAGE_SIGNATURES = [
+  ['image/png', 'iVBORw0KGgo'],
+  ['image/jpeg', '/9j/'],
+  ['image/gif', 'R0lGOD'],
+  ['image/webp', 'UklGR'],
+  ['image/bmp', 'Qk']
+];
+// Shorter base64 images stay inline: they are cheap and may be icons. The
+// threshold only exists so a long unrelated base64 blob is not mistaken for an
+// image, and the signature check still has to agree.
+const MIN_BASE64_IMAGE_CHARS = 64 * 1024;
+const MIN_EMBEDDED_DATA_URL_CHARS = 4096;
+const MAX_PROJECTION_DEPTH = 32;
+const MAX_PROJECTION_NODES = 50_000;
+const IMAGE_PART_TYPES = new Set(['image', 'input_image']);
+const IMAGE_PART_VALUE_KEYS = ['data', 'url', 'image_url'];
+
+function isBase64Char(code) {
+  return (
+    (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) || code === 43 || code === 47
+  );
+}
+
+function imageSummary(mime, base64Length) {
+  const kilobytes = Math.max(1, Math.round((base64Length * 3) / 4 / 1024));
+  return `[Image omitted from host event: ${mime}, ${kilobytes} KB]`;
+}
+
+function base64ImageMime(value) {
+  for (const [mime, signature] of IMAGE_SIGNATURES) {
+    if (value.startsWith(signature)) return mime;
+  }
+  return '';
+}
+
+function imageDataUrl(value) {
+  if (!value.startsWith(IMAGE_DATA_URL_PREFIX)) return null;
+  const markerAt = value.indexOf(IMAGE_DATA_URL_MARKER, IMAGE_DATA_URL_PREFIX.length);
+  if (markerAt < 0 || markerAt > IMAGE_DATA_URL_PREFIX.length + 32) return null;
+  const subtype = value.slice(IMAGE_DATA_URL_PREFIX.length, markerAt).toLowerCase();
+  if (!/^[a-z0-9.+-]{1,32}$/.test(subtype)) return null;
+  const data = value.slice(markerAt + IMAGE_DATA_URL_MARKER.length);
+  if (data.length < 256 || !BASE64_ONLY.test(data)) return null;
+  return { mime: `image/${subtype}`, base64Length: data.length };
+}
+
+/** The whole string is one image payload (base64 or data URL), otherwise null. */
+function imagePayload(value) {
+  if (typeof value !== 'string' || value.length < 256) return null;
+  const dataUrl = imageDataUrl(value);
+  if (dataUrl) return dataUrl;
+  if (value.length < MIN_BASE64_IMAGE_CHARS) return null;
+  const mime = base64ImageMime(value);
+  return mime && BASE64_ONLY.test(value) ? { mime, base64Length: value.length } : null;
+}
+
+/** Replace inline `data:image/...;base64,...` runs embedded in longer text. */
+function scrubEmbeddedDataUrls(value) {
+  let out = '';
+  let cursor = 0;
+  while (cursor < value.length) {
+    const at = value.indexOf(IMAGE_DATA_URL_PREFIX, cursor);
+    if (at < 0) break;
+    const markerAt = value.indexOf(IMAGE_DATA_URL_MARKER, at + IMAGE_DATA_URL_PREFIX.length);
+    const subtype = markerAt < 0 ? '' : value.slice(at + IMAGE_DATA_URL_PREFIX.length, markerAt).toLowerCase();
+    if (markerAt < 0 || markerAt > at + IMAGE_DATA_URL_PREFIX.length + 32 || !/^[a-z0-9.+-]{1,32}$/.test(subtype)) {
+      out += value.slice(cursor, at + IMAGE_DATA_URL_PREFIX.length);
+      cursor = at + IMAGE_DATA_URL_PREFIX.length;
+      continue;
+    }
+    const dataStart = markerAt + IMAGE_DATA_URL_MARKER.length;
+    let end = dataStart;
+    while (end < value.length && isBase64Char(value.charCodeAt(end))) end++;
+    let padded = 0;
+    while (end < value.length && value[end] === '=' && padded < 2) { end++; padded++; }
+    if (end - dataStart < MIN_EMBEDDED_DATA_URL_CHARS) {
+      out += value.slice(cursor, end);
+      cursor = end;
+      continue;
+    }
+    out += value.slice(cursor, at) + imageSummary(`image/${subtype}`, end - dataStart);
+    cursor = end;
+  }
+  return cursor === 0 ? value : out + value.slice(cursor);
+}
+
+/**
+ * Copy-on-write scrub of image payloads. Returns the original value when there
+ * is nothing to project; unrelated bytes are left untouched so the caller's
+ * frame limit still applies to them.
+ */
+function scrubImages(value, state, depth) {
+  if (depth > MAX_PROJECTION_DEPTH || ++state.nodes > MAX_PROJECTION_NODES) return value;
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map(entry => {
+      const projected = scrubImages(entry, state, depth + 1);
+      if (projected !== entry) changed = true;
+      return projected;
+    });
+    return changed ? next : value;
+  }
+  if (value && typeof value === 'object') {
+    let changed = false;
+    // An image content part becomes a text part so downstream projections keep
+    // a readable summary instead of an empty `{type:'image', data: summary}`.
+    if (IMAGE_PART_TYPES.has(value.type)) {
+      for (const key of IMAGE_PART_VALUE_KEYS) {
+        const payload = imagePayload(value[key]);
+        if (!payload) continue;
+        state.images++;
+        return { type: 'text', text: imageSummary(payload.mime, payload.base64Length) };
+      }
+    }
+    const next = {};
+    for (const [key, entry] of Object.entries(value)) {
+      const projected = scrubImages(entry, state, depth + 1);
+      if (projected !== entry) changed = true;
+      next[key] = projected;
+    }
+    return changed ? next : value;
+  }
+  const payload = imagePayload(value);
+  if (payload) {
+    state.images++;
+    return imageSummary(payload.mime, payload.base64Length);
+  }
+  if (value.length > MIN_EMBEDDED_DATA_URL_CHARS && value.includes(IMAGE_DATA_URL_PREFIX)) {
+    const projected = scrubEmbeddedDataUrls(value);
+    if (projected !== value) state.images++;
+    return projected;
+  }
+  return value;
+}
+
 export function projectAppServerOutput(value, frameBytes) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(frameBytes) || frameBytes < 0 ||
       frameBytes > MAX_APP_SERVER_IMAGE_FRAME_BYTES) throw new Error('Codex app-server 输出超限');
@@ -33,7 +177,7 @@ export function projectAppServerOutput(value, frameBytes) {
         content.filter(part => part.type === 'text' && typeof part.text === 'string').length !== 1 ||
         image.mimeType !== 'image/png' || typeof image.data !== 'string' || image.data.length < 60 ||
         image.data.length > Math.ceil(20 * 1024 * 1024 / 3) * 4 || image.data.length % 4 !== 0 ||
-        !image.data.startsWith('iVBORw0KGgo') || !/^[A-Za-z0-9+/]*={0,2}$/.test(image.data)) {
+        !image.data.startsWith('iVBORw0KGgo') || !BASE64_ONLY.test(image.data)) {
       throw new Error('Codex screenshot image event is invalid');
     }
     const projected = { ...value, params: { ...value.params, item: { ...item, result: { ...result,
@@ -41,6 +185,16 @@ export function projectAppServerOutput(value, frameBytes) {
     if (Buffer.byteLength(JSON.stringify(projected)) > MAX_APP_SERVER_FRAME_BYTES) throw new Error('Codex app-server 输出超限');
     return projected;
   }
-  if (frameBytes > MAX_APP_SERVER_FRAME_BYTES) throw new Error('Codex app-server 输出超限');
+  if (frameBytes > MAX_APP_SERVER_FRAME_BYTES) {
+    // Any other image-carrying frame (image generation, other MCP tools, an
+    // inline data URL in tool output) is projected to a reference summary. The
+    // item keeps its status, failure, prompt and saved path, so a failed or
+    // partial image never becomes an apparent success.
+    const state = { images: 0, nodes: 0 };
+    const projected = scrubImages(value, state, 0);
+    if (!state.images) throw new Error('Codex app-server 输出超限');
+    if (Buffer.byteLength(JSON.stringify(projected)) > MAX_APP_SERVER_FRAME_BYTES) throw new Error('Codex app-server 输出超限');
+    return projected;
+  }
   return value;
 }

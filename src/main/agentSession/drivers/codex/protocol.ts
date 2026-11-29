@@ -37,6 +37,8 @@ export type CodexThreadItem = { id: string } & (
       result?: { content?: unknown[]; structured_content?: unknown; structuredContent?: unknown };
       error?: { message?: string } }
   | { type: 'web_search'; query: string }
+  | { type: 'image_generation'; status: ItemStatus; revisedPrompt?: string; savedPath?: string; generationId?: string;
+      result?: string; failure?: string }
   | { type: 'todo_list'; items: Array<{ text: string; completed: boolean }> }
   | { type: 'error'; message: string }
 );
