@@ -565,6 +565,7 @@ export const en: Record<string, string> = {
   '壁纸图片读取失败，已临时换回默认背景': 'Could not load the wallpaper; using the default backdrop for now',
   '不支持的图片格式：{{ext}}': 'Unsupported image format: {{ext}}',
   '图片不存在或无法读取': 'Image not found or unreadable',
+  '生成的图片': 'Generated image',
   '图片超过 {{mb}}MB，请换一张小一点的': 'Image exceeds {{mb}}MB; please choose a smaller one',
   '主题色': 'Accent color',
   '跟随头像': 'Match avatar',
