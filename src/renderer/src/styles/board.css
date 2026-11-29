@@ -1269,12 +1269,17 @@ g:hover .fc-arrow {
   vector-effect: non-scaling-stroke;
 }
 
-.fc-link-live {
+.fc-link-live,
+.fc-fork-link {
   fill: none;
   stroke: var(--status-info-fg);
   stroke-width: 1.5;
   stroke-dasharray: 6 4;
   vector-effect: non-scaling-stroke;
+}
+
+.fc-fork-link {
+  pointer-events: none;
 }
 
 /* 工作区分区 hull：凸包圆角气泡，纯背景事件穿透，垫在手动组框之下 */
@@ -1795,6 +1800,30 @@ g:hover .fc-arrow {
   cursor: pointer;
   padding: 0 2px;
   font: inherit;
+}
+
+.fc-fork-stub {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px;
+  border: 1px dashed var(--status-info-border);
+  border-radius: var(--radius-card);
+  background: var(--surface-board-card);
+  color: var(--board-card-fg-primary);
+  font-size: var(--font-caption);
+  pointer-events: none;
+}
+
+.fc-fork-stub-from {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--board-card-fg-secondary);
 }
 
 /* 交接占位假节点：纯视觉，不吃指针（点击=空白语义） */

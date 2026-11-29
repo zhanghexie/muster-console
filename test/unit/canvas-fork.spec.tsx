@@ -1,50 +1,180 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
-import { useCanvasCreate } from '../../src/renderer/src/panels/freeCanvas/useCanvasCreate';
-import { emptyFreeViewLayout } from '../../src/renderer/src/panels/freeViewGeom';
+import { FreeCanvas, type FreeCanvasItem } from '../../src/renderer/src/panels/FreeCanvas';
+import { FREE_NODE_H, FREE_NODE_W, emptyFreeViewLayout } from '../../src/renderer/src/panels/freeViewGeom';
 import { getFreeViewLayout, setFreeViewLayout } from '../../src/renderer/src/panels/freeViewStore';
 import { currentApiMock } from './helpers/api-mock';
 
-const point = { x: 500, y: 240 };
-const flashTip = vi.fn();
+const { flashTip } = vi.hoisted(() => ({ flashTip: vi.fn() }));
+vi.mock('../../src/renderer/src/store', () => ({ useUiStore: () => ({ flashTip }) }));
 
-function CanvasActions() {
-  const create = useCanvasCreate({ posOf: () => ({ x: 0, y: 0 }), flashTip,
-    setStickyEdit: vi.fn(), setSelNodes: vi.fn(), setSelEdges: vi.fn(), setSelGroups: vi.fn() });
-  return <>
-    <button onClick={() => create.requestLinkMenu({ from: 'source', fromPort: 'e', world: point, x: 100, y: 100 })}>拉线</button>
-    {create.linkMenu && <button onClick={() => create.onLinkMenu('fork')}>Fork</button>}
-  </>;
+const point = { x: 500, y: 240 };
+const source = { id: 'source', name: 'Source session', runtimeLabel: 'Pi', status: 'idle',
+  zoneId: '', isActive: false, forkSupport: 'gui' } satisfies FreeCanvasItem;
+const child = { ...source, id: 'child', name: 'Source session ·fork' };
+const second = { ...source, id: 'second', name: 'Second source' };
+const sourcePosition = { x: 40, y: 80 };
+
+function deferredFork() {
+  let resolve!: (result: { session: { id: string } }) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<{ session: { id: string } }>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
 }
 
-async function clickFork() {
-  fireEvent.click(screen.getByText('拉线'));
-  const action = await screen.findByText('Fork');
-  await act(async () => { fireEvent.click(action); await Promise.resolve(); });
+function canvas(items: FreeCanvasItem[], onSelectSession = vi.fn()) {
+  return <FreeCanvas items={items} aliveIds={items.map(item => item.id)} zones={{}} workspaceOrder={[]}
+    active onSelectSession={onSelectSession} onContextMenu={vi.fn()} onRequestCreate={vi.fn()} />;
+}
+
+function drag(container: HTMLElement, start: Element, from: { x: number; y: number }, to: { x: number; y: number }) {
+  const viewport = container.querySelector('.fc-viewport')!;
+  fireEvent.pointerDown(start, { button: 0, pointerId: 1, clientX: from.x, clientY: from.y });
+  fireEvent.pointerMove(viewport, { pointerId: 1, clientX: to.x, clientY: to.y });
+  fireEvent.pointerUp(viewport, { pointerId: 1, clientX: to.x, clientY: to.y });
+}
+
+async function openForkMenu(container: HTMLElement, sourceId = source.id, drop = point) {
+  const handle = container.querySelector(`[data-cnode="${sourceId}"] [data-fc-handle="e"]`)!;
+  const { x, y } = getFreeViewLayout().nodes[sourceId];
+  drag(container, handle, { x: x + FREE_NODE_W, y: y + FREE_NODE_H / 2 }, drop);
+  return screen.findByRole('menuitemcheckbox', { name: 'Fork' });
+}
+
+function expectPending(container: HTMLElement) {
+  const stub = container.querySelector<HTMLElement>('.fc-fork-stub');
+  expect(stub).not.toBeNull();
+  expect(stub?.textContent).toContain('fork 中');
+  expect(stub?.textContent).toContain(source.name);
+  const link = container.querySelector('.fc-fork-link');
+  expect(link).not.toBeNull();
+  expect(link?.closest('[data-fc-edge]')).toBeNull();
 }
 
 beforeEach(() => {
   flashTip.mockReset();
-  setFreeViewLayout({ ...emptyFreeViewLayout(), nodes: { source: { x: 0, y: 0 } } });
+  Object.assign(Element.prototype, {
+    setPointerCapture: vi.fn(),
+    hasPointerCapture: () => false,
+    releasePointerCapture: vi.fn()
+  });
+  Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => null });
+  setFreeViewLayout({ ...emptyFreeViewLayout(), nodes: { source: sourcePosition } });
 });
 
-it('选择 Fork 后在拖线落点创建节点与 fork 类型连线', async () => {
-  const mock = currentApiMock();
-  mock.override('sessions.canvasFork', async () => ({ session: { id: 'child' } }));
-  render(<CanvasActions />);
-  await clickFork();
-  await waitFor(() => expect(getFreeViewLayout().nodes.child).toEqual(point));
-  expect(mock.mockOf('sessions.canvasFork')).toHaveBeenCalledWith('source');
-  expect(getFreeViewLayout().edges).toEqual([expect.objectContaining({ from: 'source', to: 'child', kind: 'fork' })]);
-});
+it('Fork 等待期间立刻显示落点卡片和线，发布后替换为选中的会话和 fork 连线', async () => {
+  const api = currentApiMock();
+  const fork = deferredFork();
+  api.override('sessions.canvasFork', () => fork.promise);
+  const onSelectSession = vi.fn();
+  const view = render(canvas([source], onSelectSession));
+  const { container } = view;
+  fireEvent.click(await openForkMenu(container));
 
-it('主进程拒绝 fork 时显示错误，不添加节点或连线', async () => {
-  const mock = currentApiMock();
-  mock.override('sessions.canvasFork', async () => { throw new Error('当前回合进行中'); });
-  render(<CanvasActions />);
-  await clickFork();
-  await waitFor(() => expect(flashTip).toHaveBeenCalledWith('当前回合进行中'));
+  expect(api.mockOf('sessions.canvasFork')).toHaveBeenCalledWith(source.id);
+  expectPending(container);
+  const stub = container.querySelector<HTMLElement>('.fc-fork-stub');
+  expect(stub?.style.transform).toBe('translate3d(500px, 240px, 0)');
+  expect(stub?.closest('[data-cnode]')).toBeNull();
+  expect(container.querySelector('.fc-fork-link')?.getAttribute('d')).toMatch(
+    new RegExp(`^M ${sourcePosition.x + FREE_NODE_W} ${sourcePosition.y + FREE_NODE_H / 2} C .* ${point.x} ${point.y + FREE_NODE_H / 2}$`)
+  );
+  expect(getFreeViewLayout().nodes).toEqual({ source: sourcePosition });
   expect(getFreeViewLayout().edges).toEqual([]);
-  expect(Object.keys(getFreeViewLayout().nodes)).toEqual(['source']);
+
+  await act(async () => { fork.resolve({ session: { id: child.id } }); });
+  view.rerender(canvas([source, second], onSelectSession));
+  expect(getFreeViewLayout().nodes.child).toEqual(point);
+  expectPending(container);
+  view.rerender(canvas([source, second, child], onSelectSession));
+
+  expect(screen.queryByText('fork 中')).toBeNull();
+  expect(container.querySelector('.fc-fork-link')).toBeNull();
+  const newCard = screen.getByText(child.name).closest<HTMLElement>('[data-cnode="child"]')!;
+  expect(newCard.classList.contains('is-selected')).toBe(true);
+  expect(newCard.style.transform).toBe('translate3d(500px, 240px, 0)');
+  const [edge] = getFreeViewLayout().edges;
+  expect(getFreeViewLayout().edges).toEqual([expect.objectContaining({
+    from: source.id, to: child.id, fromPort: 'e', toPort: 'w', kind: 'fork'
+  })]);
+  expect(container.querySelector(`[data-fc-edge="${edge.id}"]`)).not.toBeNull();
+  expect(screen.getByText('fork', { selector: '.fc-edge-chip' })).not.toBeNull();
+
+  drag(container, newCard, point, { x: 550, y: 280 });
+  expect(getFreeViewLayout().nodes.child).toEqual({ x: 550, y: 280 });
+  for (let click = 0; click < 2; click += 1) {
+    fireEvent.pointerDown(newCard, { button: 0, pointerId: 1, clientX: 565, clientY: 295 });
+    fireEvent.pointerUp(newCard, { pointerId: 1, clientX: 565, clientY: 295 });
+  }
+  expect(onSelectSession).toHaveBeenCalledWith(child.id);
+});
+
+it('Fork 失败时收起落点卡片和线，原样提示错误并保留布局', async () => {
+  const fork = deferredFork();
+  currentApiMock().override('sessions.canvasFork', () => fork.promise);
+  const { container } = render(canvas([source]));
+  fireEvent.click(await openForkMenu(container));
+  expectPending(container);
+
+  await act(async () => { fork.reject(new Error('当前回合进行中')); });
+  expect(screen.queryByText('fork 中')).toBeNull();
+  expect(container.querySelector('.fc-fork-link')).toBeNull();
+  expect(flashTip).toHaveBeenCalledWith('当前回合进行中');
+  expect(getFreeViewLayout().nodes).toEqual({ source: sourcePosition });
+  expect(getFreeViewLayout().edges).toEqual([]);
+});
+
+it('同源 Fork 等待时不能重复发起，不同来源的占位独立收口', async () => {
+  const api = currentApiMock();
+  const firstFork = deferredFork();
+  const secondFork = deferredFork();
+  const secondChild = { ...second, id: 'second-child', name: 'Second source ·fork' };
+  api.override('sessions.canvasFork', (id: string) => id === source.id ? firstFork.promise : secondFork.promise);
+  setFreeViewLayout({ ...getFreeViewLayout(), nodes: { source: sourcePosition, second: { x: 40, y: 400 } } });
+  const otherPoint = { x: 550, y: 500 };
+  const view = render(canvas([source, second]));
+  const { container } = view;
+  fireEvent.click(await openForkMenu(container));
+
+  const duplicate = await openForkMenu(container, source.id, { x: 500, y: 50 });
+  expect(duplicate.getAttribute('aria-disabled')).toBe('true');
+  fireEvent.click(duplicate);
+  expect(api.mockOf('sessions.canvasFork')).toHaveBeenCalledTimes(1);
+  fireEvent.pointerDown(document.body);
+  expect(screen.queryByRole('menuitemcheckbox', { name: 'Fork' })).toBeNull();
+
+  fireEvent.click(await openForkMenu(container, second.id, otherPoint));
+  expect(api.mockOf('sessions.canvasFork').mock.calls).toEqual([[source.id], [second.id]]);
+  expect(container.querySelectorAll('.fc-fork-stub')).toHaveLength(2);
+  expect(container.querySelectorAll('.fc-fork-link')).toHaveLength(2);
+
+  await act(async () => { secondFork.resolve({ session: { id: secondChild.id } }); });
+  view.rerender(canvas([source, second, secondChild]));
+  expectPending(container);
+  expect(container.querySelectorAll('.fc-fork-link')).toHaveLength(1);
+  expect(getFreeViewLayout().nodes[secondChild.id]).toEqual(otherPoint);
+
+  await act(async () => { firstFork.reject(new Error('首个 fork 失败')); });
+  expect(container.querySelectorAll('.fc-fork-stub, .fc-fork-link')).toHaveLength(0);
+  expect(getFreeViewLayout().edges).toEqual([expect.objectContaining({ from: second.id, to: secondChild.id, kind: 'fork' })]);
+  expect(flashTip).toHaveBeenCalledWith('首个 fork 失败');
+});
+
+it('卸载时占位随画布消失，迟到的 Fork 仍保存真实落点和边', async () => {
+  const fork = deferredFork();
+  currentApiMock().override('sessions.canvasFork', () => fork.promise);
+  const { container, unmount } = render(canvas([source]));
+  fireEvent.click(await openForkMenu(container));
+  expectPending(container);
+  unmount();
+  expect(container.querySelectorAll('.fc-fork-stub, .fc-fork-link')).toHaveLength(0);
+
+  await act(async () => { fork.resolve({ session: { id: child.id } }); });
+  expect(getFreeViewLayout().nodes.child).toEqual(point);
+  expect(getFreeViewLayout().edges).toEqual([expect.objectContaining({ from: source.id, to: child.id, kind: 'fork' })]);
+  expect(flashTip).not.toHaveBeenCalled();
 });

@@ -91,6 +91,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
   });
   const camera = useCanvasCamera({ active, items, stickies, hOf: metrics.hOf, setSelEdges });
   const create = useCanvasCreate({
+    aliveIds,
     posOf: metrics.posOf,
     flashTip,
     setStickyEdit: edits.setStickyEdit,
@@ -106,6 +107,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
     setSelNodes,
     items,
     vpRef: camera.vpRef,
+    awaitingForkIds: create.forkStubs.flatMap(({ sessionId }) => sessionId ? [sessionId] : []),
     pendingPlaceRef: create.pendingPlaceRef
   });
   const arrange = useCanvasArrange({
@@ -178,6 +180,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
     rectOf: metrics.rectOf,
     hOf: metrics.hOf,
     stickyById: metrics.stickyById,
+    forkStubs: create.forkStubs,
     linkDrag: pointer.linkDrag
   });
 
@@ -245,6 +248,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
           guides={pointer.guides}
           linkDrag={pointer.linkDrag}
           linkPath={views.linkPath}
+          forkStubViews={views.forkStubViews}
           handoverStubs={create.handoverStubs}
           handoverJobs={create.handoverJobs}
           sourceById={sourceById}
@@ -268,6 +272,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
         toastPresence={arrange.toastPresence}
         undoArrange={arrange.undoArrange}
         linkMenu={create.linkMenu}
+        forkPending={create.forkPendingForMenu}
         sourceById={sourceById}
         onLinkMenu={create.onLinkMenu}
         closeLinkMenu={create.closeLinkMenu}

@@ -11,7 +11,7 @@ const draft = { id: 'draft', sourceId: 'source', workspaceId: 'ws', sourceRoot: 
   name: '原任务 ·交接', documentPath: 'E:/data/history.md', lockedTask: '必须读取 E:/data/history.md' };
 
 function Actions() {
-  const create = useCanvasCreate({ posOf: () => ({ x: 0, y: 0 }), flashTip, onRequestCreate: requestCreate,
+  const create = useCanvasCreate({ aliveIds: ['source', 'second'], posOf: () => ({ x: 0, y: 0 }), flashTip, onRequestCreate: requestCreate,
     setStickyEdit: vi.fn(), setSelNodes: vi.fn(), setSelEdges: vi.fn(), setSelGroups: vi.fn() });
   return <>
     <button onClick={() => create.requestLinkMenu({ from: 'source', fromPort: 'e', world: point, x: 10, y: 10 })}>拉线</button>

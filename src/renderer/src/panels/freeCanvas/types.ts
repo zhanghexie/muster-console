@@ -77,6 +77,16 @@ export interface LinkMenuPayload {
   world: FreePoint;
 }
 
+export interface CanvasForkStub {
+  id: string;
+  world: FreePoint;
+  from: string;
+  fromPort: FreePort;
+  toPort: FreePort;
+  /** IPC 已成功，等待该会话进入列表。 */
+  sessionId?: string;
+}
+
 /** 视口统一指针手势的依赖注入契约（useCanvasPointer） */
 export interface CanvasPointerOptions {
   /** 视图当前是否在场（隐藏侧切回时清手势态） */

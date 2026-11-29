@@ -16,6 +16,8 @@ export interface CanvasSyncOptions {
   setSelNodes: Dispatch<SetStateAction<string[]>>;
   items: FreeCanvasItem[];
   vpRef: MutableRefObject<HTMLDivElement | null>;
+  /** 已落位、尚未出现在会话列表中的 fork 结果。 */
+  awaitingForkIds: string[];
   /** 建会话落位意向（与 useCanvasCreate 共享同一 ref） */
   pendingPlaceRef: MutableRefObject<Record<string, FreePoint>>;
 }

@@ -987,6 +987,7 @@ export const en: Record<string, string> = {
   '思路便签': 'Idea note',
   '该类型暂不支持': 'This runtime does not support this yet',
   'fork': 'fork',
+  'fork 中': 'Forking',
   '交接中': 'Handing off',
   '取消交接': 'Cancel handoff',
   '发起任务': 'Start task',

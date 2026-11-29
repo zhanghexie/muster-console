@@ -1,7 +1,6 @@
 /**
  * 自由视图画布 · 世界层渲染：分区 hull（垫底纯背景）→ 手动组框 → 连线 SVG 与标签 chip →
- * 会话节点 / 思路便签 → 交接占位假节点 → 顶层参考线与拖出中的连线。
- * JSX 从 FreeCanvas.tsx 原样拆出；层叠顺序、data-* 命中锚点与事件冒泡行为不变。
+ * 会话节点 / 思路便签 → 创建占位 → 顶层参考线与拖出中的连线。
  */
 import React from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,7 +8,7 @@ import { getFreeViewLayout } from '../freeViewStore';
 import { edgeKindOf, FREE_NODE_H, FREE_NODE_W, FREE_STICKY_W, type FreePoint, type FreeSticky } from '../freeViewGeom';
 import { CanvasNode, StickyNode } from './nodeCards';
 import type { CanvasEditValue, EditStateSetter } from './useCanvasEdits';
-import type { EdgeView, GroupView, HullView } from './useCanvasViews';
+import type { EdgeView, ForkStubView, GroupView, HullView } from './useCanvasViews';
 import type { FreeCanvasItem } from './types';
 
 export interface CanvasWorldProps {
@@ -53,6 +52,7 @@ export interface CanvasWorldProps {
     hoverPort?: 'n' | 'e' | 's' | 'w';
   } | null;
   linkPath: { path: string } | null;
+  forkStubViews: ForkStubView[];
   /** 交接占位（画布假节点）：jobId → 落点与来源 */
   handoverStubs: Record<string, { world: FreePoint; from: string; fromPort: 'n' | 'e' | 's' | 'w' }>;
   /** 源节点徽标：会话 id → jobId */
@@ -93,6 +93,7 @@ export function CanvasWorld(props: CanvasWorldProps): React.JSX.Element {
     guides,
     linkDrag,
     linkPath,
+    forkStubViews,
     handoverStubs,
     handoverJobs,
     sourceById,
@@ -167,6 +168,9 @@ export function CanvasWorld(props: CanvasWorldProps): React.JSX.Element {
 
       {/* 连线层 */}
       <svg className="fc-svg">
+        {forkStubViews.map(({ id, path }) => (
+          <path key={id} className="fc-fork-link" d={path} aria-hidden />
+        ))}
         {edgeViews.map(({ e, path, an, mid, angle, aName, bName }) => {
           const sel = selEdgeSet.has(e.id);
           return (
@@ -289,6 +293,21 @@ export function CanvasWorld(props: CanvasWorldProps): React.JSX.Element {
             });
           }}
         />
+      ))}
+
+      {forkStubViews.map(({ id, world, sourceName }) => (
+        <div
+          key={id}
+          className="fc-node fc-fork-stub"
+          style={{
+            transform: `translate3d(${world.x}px, ${world.y}px, 0)`,
+            width: FREE_NODE_W,
+            height: FREE_NODE_H
+          }}
+        >
+          <span>{t('fork 中')}</span>
+          <span className="fc-fork-stub-from">{sourceName}</span>
+        </div>
       ))}
 
       {/* 准备交接文档期间的画布占位；确认新任务后再创建真实节点 */}
