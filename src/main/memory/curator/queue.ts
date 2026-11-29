@@ -115,10 +115,11 @@ export class CuratorQueue {
       || !['worker','scheduler','profile'].includes(candidate.namespace)
       || !['user','worker','scheduler'].includes(candidate.origin)
       || typeof candidate.text !== 'string' || !candidate.text.trim() || candidate.text.length > 6000
-      || typeof candidate.sourceText !== 'string' || !candidate.sourceText.trim() || candidate.sourceText.length > 24000
+      || typeof candidate.sourceText !== 'string' || candidate.sourceText.length > 24000
       || candidate.hostInformationHash != null && !/^[a-f0-9]{64}$/.test(candidate.hostInformationHash)
       || !Number.isFinite(candidate.createdAt) || !Array.isArray(candidate.evidence) || !candidate.evidence.length || candidate.evidence.length > 32
-      || candidate.evidence.some(e => !e.id || !e.source || !Number.isFinite(e.eventTime))) throw new Error('记忆候选缺少可信身份、原始依据或超出长度范围');
+      || candidate.evidence.some(e => !e.id || !e.source || !Number.isFinite(e.eventTime))) throw new Error('记忆候选缺少可信身份、来源记录或超出长度范围');
+    if((kind==='user'||candidate.explicit||candidate.correction||candidate.origin==='user')&&!candidate.sourceText.trim())throw new Error('当前候选没有可定位的原始材料，未受理');
     if (candidate.hostInformationHash && candidate.hostInformationHash !== curatorSourceInformation(candidate)) throw new Error('宿主原始材料身份与内容不匹配，请重新绑定依据');
     if(candidate.searchKeys!=null&&(!Array.isArray(candidate.searchKeys)||candidate.searchKeys.length<1||candidate.searchKeys.length>12||candidate.searchKeys.some(key=>typeof key!=='string'||!key.trim()||key.length>300)))throw new Error(t('记忆候选 searchKeys 无效'));
     if(candidate.correction){

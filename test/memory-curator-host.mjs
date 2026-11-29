@@ -11,13 +11,13 @@ try{
     import {bindCandidateEvidence,bindMemoryCurator,memoryCurator,closeMemoryCurator,restoreMemoryCurators,boundCuratorReferences} from ${source('src/main/memory/curatorBindings.ts')};
     import {setMemoryService} from ${source('src/main/memory/serviceRef.ts')};
     import {runAsAgentWorkspace,runAsAgentSession,runAsSchedulerTool} from ${source('src/main/agent/agentScope.ts')};
-    import {runWithTurnUserText,runWithExternalMemoryCandidate} from ${source('src/main/agent/turnScope.ts')};
+    import {markTurnNetworkTaint,runAsNonUserTurn,runWithTurnUserText,runWithExternalMemoryCandidate} from ${source('src/main/agent/turnScope.ts')};
     import {noteKnowledge} from ${source('src/main/memory/knowledgeTools.ts')};
     import {memoryHost} from ${source('src/main/capabilities/hosts/memory.ts')};
     import {setMemoryEnvironmentProvider} from ${source('src/main/memory/environment.ts')};
     import {applyLocaleSetting} from ${source('src/shared/i18n/index.ts')};
     import {localizeKnowledgeHostText} from ${source('src/shared/knowledgeDisplayText.ts')};
-    export {bindCandidateEvidence,bindMemoryCurator,memoryCurator,closeMemoryCurator,restoreMemoryCurators,boundCuratorReferences,setMemoryService,setMemoryEnvironmentProvider,runAsAgentWorkspace,runAsAgentSession,runAsSchedulerTool,runWithTurnUserText,runWithExternalMemoryCandidate,noteKnowledge,memoryHost,applyLocaleSetting,localizeKnowledgeHostText};
+    export {bindCandidateEvidence,bindMemoryCurator,memoryCurator,closeMemoryCurator,restoreMemoryCurators,boundCuratorReferences,setMemoryService,setMemoryEnvironmentProvider,runAsAgentWorkspace,runAsAgentSession,runAsSchedulerTool,markTurnNetworkTaint,runAsNonUserTurn,runWithTurnUserText,runWithExternalMemoryCandidate,noteKnowledge,memoryHost,applyLocaleSetting,localizeKnowledgeHostText};
   `);
   await build({entryPoints:[path.join(directory,'entry.ts')],outfile:path.join(directory,'entry.cjs'),bundle:true,platform:'node',format:'cjs',packages:'external',plugins:[{
     name:'isolate-pi-and-snapshots',setup(build){
@@ -37,8 +37,8 @@ try{
     {kind:'tool',tool:{id:'pending',name:'bash',status:'running',input:{},output:'unsettled result'}}
   ]};
   const context={config:{get:()=>({workspaces:[{id:'w',path:directory}],memoryConsolidation:{enabled:false}})},
-    sessions:{get:id=>['cli','s'].includes(id)?{id,workspaceId:'w'}:undefined},
-    agentSessions:{entries:new Map([['s',{workspaceId:'w',assistant:message}]])},
+    sessions:{get:id=>['cli','s','background'].includes(id)?{id,workspaceId:'w'}:undefined},
+    agentSessions:{entries:new Map([['s',{workspaceId:'w',assistant:message}],['background',{workspaceId:'w'}]])},
     pty:{getBufferTail:()=> 'actual CLI terminal output'},orchestrator:null,getWindow:()=>null};
   const svc={};api.setMemoryService(svc);api.bindMemoryCurator(context);
   const bound=await api.runAsAgentWorkspace('w',()=>api.runAsAgentSession('s',()=>api.runWithTurnUserText('以后每次需要保留证据边界',()=>api.bindCandidateEvidence(context,'w',candidate))));
@@ -50,6 +50,29 @@ try{
   assert.equal(observed.verification,'unverified');assert.match(observed.contentHash,/^[a-f0-9]{64}$/);
   const receipt=await api.runAsAgentWorkspace('w',()=>api.runAsAgentSession('s',()=>api.runWithTurnUserText('解决问题',()=>api.noteKnowledge(svc,directory,'保留一次原始观察',undefined,['原始观察']))));
   assert.equal(receipt.queued,true);assert.equal(api.memoryCurator(context,'w').candidates.length,1);
+  const asWorker=fn=>api.runAsAgentWorkspace('w',()=>api.runAsAgentSession('background',fn));
+  const note={text:'同条件日志先对比输入，再排查执行逻辑',searchKeys:['日志对比']};
+  const inferred=await asWorker(()=>api.runAsNonUserTurn(()=>api.memoryHost['memory.note'](context,note)));
+  assert.equal(inferred.queued,true,'a host-bound worker can submit a useful lesson without a user or tool excerpt');
+  const inferredCandidate=api.memoryCurator(context,'w').candidates.at(-1);
+  assert.equal(inferredCandidate.sourceText,'','the candidate text is never copied into its own source');
+  assert.equal(inferredCandidate.origin,'worker');
+  assert.equal(inferredCandidate.evidence[0].verification,'unverified');
+  const remember={text:'我喜欢中文汇报',searchKeys:['汇报用语']};
+  await assert.rejects(asWorker(()=>api.runAsNonUserTurn(()=>api.memoryHost['memory.remember'](context,remember))),/本轮用户明确要求/);
+  const explicitUser='请记住：我喜欢中文汇报';
+  const remembered=await asWorker(()=>api.runWithTurnUserText(explicitUser,()=>api.memoryHost['memory.remember'](context,remember)));
+  assert.equal(remembered.queued,true);
+  const explicitCandidate=api.memoryCurator(context,'w').candidates.at(-1);
+  assert.equal(explicitCandidate.explicit,true);
+  assert.equal(explicitCandidate.userText,explicitUser);
+  assert.equal(explicitCandidate.evidence[0].verification,'user_confirmed');
+  await asWorker(()=>api.runWithTurnUserText(explicitUser,async()=>{
+    api.markTurnNetworkTaint();
+    const tainted=await api.memoryHost['memory.note'](context,note);
+    assert.equal(tainted.queued,false,'external taint still blocks the automatic candidate');
+    await assert.rejects(api.memoryHost['memory.remember'](context,remember),/可信的原始输入/);
+  }));
   api.setMemoryEnvironmentProvider(()=>({executorResultMaxChars:'12000'}));
   await api.runAsAgentWorkspace('w',()=>api.runAsAgentSession('s',()=>api.runWithTurnUserText('核对预算',()=>api.memoryHost['memory.note'](context,{text:'观察到执行器预算',searchKeys:['预算'],environmentKeys:['executorResultMaxChars']}))));
   assert.deepEqual(api.memoryCurator(context,'w').candidates.at(-1).environment,[{key:'executorResultMaxChars',value:'12000'}],'the real note route captures the host value on the candidate');

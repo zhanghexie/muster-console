@@ -350,7 +350,13 @@ export class KnowledgeStore {
       const draft=cleaned?{...cleaned,environment,repoKey:scope.repoKey,branch:scope.branch,taskId:ctx.taskId}:undefined;
       if(!['discard','delete','restore'].includes(input.decision)&&!draft)throw new Error('draft: 该决策需要kind、summary和applicability等完整结构化记忆字段');
       const sourceQuote=findSourceQuote(ctx.sourceText,input.sourceQuote)?.text??'';
-      const retainedEvidence=evidenceForQuote(ctx.evidence,sourceQuote,ctx.userText);
+      const isAgentLesson=draft?.kind==='reusable_lesson'&&!ctx.explicit&&!ctx.correction;
+      const minimumQuoteLength=draft?.kind==='reusable_lesson'?12:3;
+      const hasProofQuote=sourceQuote.trim().length>=minimumQuoteLength&&sourceQuote.length<=6000;
+      // The presence of a lasting user rule in the submitted turn cannot confirm an agent's lesson.
+      const evidence=isAgentLesson?ctx.evidence.map(item=>item.observation==='user_input'&&item.verification==='user_confirmed'
+        ?{...item,verification:'unverified' as const}:item):ctx.evidence;
+      const retainedEvidence=evidenceForQuote(evidence,sourceQuote,ctx.userText);
       // A task model's evidence hint is a locator, never proof or user authorization.
       const correctionUserQuote=!!ctx.correction&&!!ctx.userText&&!!sourceQuote&&!!findSourceQuote(ctx.userText,sourceQuote)
         &&sourceQuote.split(/[，,。.!！?？;；\n]/).some(clause=>authorizesUserAction(ctx.userText!,clause,/(?:更正|纠正|改为|改成|应改|换成|换为|变成|更新为|错了|错误|\b(?:correct|correction|change|wrong|instead)\b)/i));
@@ -367,15 +373,17 @@ export class KnowledgeStore {
         if(deleted.some(item=>item.id!==restoringId&&sameKnowledge(item,candidate)))throw new Error('该知识已被用户删除，不会自动复活');
       };
       if(!['discard','history','delete','restore'].includes(input.decision)){
-        const minimum=draft!.kind==='reusable_lesson'?12:3;
-        if(sourceQuote.trim().length<minimum||sourceQuote.length>6000)throw new Error(`sourceQuote: 记忆依据不能在宿主原始事件中定位；需要至少${minimum}字符的连续原文，仅容忍等价空白、换行和引号`);
+        const requiresProof=!isAgentLesson||!['save','duplicate'].includes(input.decision);
+        if(requiresProof&&!hasProofQuote)throw new Error(`sourceQuote: 记忆依据不能在宿主原始事件中定位；需要至少${minimumQuoteLength}字符的连续原文，仅容忍等价空白、换行和引号`);
+        if(input.sourceQuote.trim()&&(!sourceQuote||sourceQuote.length>6000))throw new Error('sourceQuote: 提供的引用须在宿主原始事件中定位，最多6000字符，仅容忍等价空白、换行和引号');
         if(['user_preference','stable_constraint'].includes(draft!.kind)&&ctx.userText!=null&&!findSourceQuote(ctx.userText,sourceQuote))throw new Error('sourceQuote: 用户偏好与持续约束必须直接来自原始用户输入');
         if(draft!.kind==='user_profile')validateProfileSource(ctx.userText,sourceQuote,draft!,input.decision!=='suspend');
         const assessment=assessKnowledge(draft!,ctx.evidence,correctionOrigin);
         if(!assessment.eligible)throw new Error(assessment.reason);
         checkDeletions(draft!);
       }
-      const hostContext:KnowledgeWriteContext={namespace:ctx.namespace,origin:ctx.origin,evidence:retainedEvidence,explicit:ctx.explicit,now};
+      const origin=isAgentLesson&&ctx.origin==='user'?(ctx.namespace==='scheduler'?'scheduler':'worker'):ctx.origin;
+      const hostContext:KnowledgeWriteContext={namespace:ctx.namespace,origin,evidence:retainedEvidence,explicit:ctx.explicit,now};
       const submit=()=>{const previous=this.curatorAdmission,previousReason=this.curatorReason;this.curatorAdmission=true;this.curatorReason=input.reason;
         try{return this.submit(draft!,hostContext);}finally{this.curatorAdmission=previous;this.curatorReason=previousReason;}};
       const target=()=>{
@@ -452,7 +460,7 @@ export class KnowledgeStore {
         if(exact?.userManaged)throw new Error('该版本已由用户确认，请在记忆中心修改');
         const outcome=submit();record=outcome.record;
         disposition=outcome.disposition==='proposed'?'rejected':outcome.disposition;
-        if(record?.status==='pending'||record?.status==='needs_revalidation'&&ctx.evidence.some(item=>item.verification!=='unverified'||hostObservedEvidence(item,sourceQuote))){
+        if(record?.status==='pending'||record?.status==='needs_revalidation'&&hasProofQuote&&evidence.some(item=>item.verification!=='unverified'||hostObservedEvidence(item,sourceQuote))){
           record={...record,status:'active',revision:record.revision+1,updatedAt:now,decisionReason:input.reason,
             history:[...record.history,{revision:record.revision,summary:record.summary,status:record.status,at:record.updatedAt}].slice(-32)};
           this.persist(record,'auto_admitted');disposition='active';
@@ -466,7 +474,7 @@ export class KnowledgeStore {
         disposition='duplicate';
       }else if(input.decision==='suspend'||input.decision==='supersede'){
         const old=target();
-        if(!ctx.evidence.some(item=>item.verification!=='unverified'||hostObservedEvidence(item,sourceQuote)))throw new Error('缺少宿主可核对的反证，不能暂停旧知识');
+        if(!evidence.some(item=>item.verification!=='unverified'||hostObservedEvidence(item,sourceQuote)))throw new Error('缺少宿主可核对的反证，不能暂停旧知识');
         if(old.origin==='user'&&['user_preference','user_profile','stable_constraint'].includes(old.kind)&&ctx.origin!=='user')throw new Error('助手经验不能修改用户明确要求');
         if(input.decision==='supersede'){
           const outcome=submit();record=outcome.record;

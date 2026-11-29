@@ -93,7 +93,7 @@ export function bindCandidateEvidence(ctx:AppContext,workspaceId:string,candidat
     }
   }
   const sourceText=safe([rawUser&&`用户原话：\n${rawUser}`,chunks.length&&`本轮已经完成的工具结果（状态只代表工具执行，不能扩大验证结论）：\n${chunks.join('\n\n').slice(0,16384)}`].filter(Boolean).join('\n\n'));
-  if(!sourceText.trim())throw new Error('当前候选没有可定位的原始材料，未受理');
+  if(!sourceText.trim()&&(candidate.explicit||candidate.correction||candidate.origin==='user'))throw new Error('当前候选没有可定位的原始材料，未受理');
   if(sourceText.length>24000)throw new Error('原始依据超过有界预算，请缩短本轮输入后再提交候选');
   const repo=assistant?.turnChanges?.repository;
   const userRule=candidate.origin!=='untrusted'&&persistentDirective(rawUser);

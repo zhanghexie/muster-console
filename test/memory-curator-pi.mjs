@@ -12,6 +12,8 @@ const { __setPiSdkForTests } = await import(pathToFileURL(compile('main/agentSes
 const { createMemoryCuratorPiFactory, createCuratorResourceLoader } = await import(pathToFileURL(compile('main/memory/curator/pi.ts')));
 const { CuratorBudgetError } = await import(pathToFileURL(compile('main/memory/curator/budget.ts')));
 const { createCuratorTools, MEMORY_CURATOR_TOOL_NAMES } = await import(pathToFileURL(compile('main/memory/curator/tools.ts')));
+const { KnowledgeStore } = await import(pathToFileURL(compile('main/memory/knowledgeStore.ts')));
+const { CuratorQueue } = await import(pathToFileURL(compile('main/memory/curator/queue.ts')));
 const pi = await import('@earendil-works/pi-coding-agent');
 __setPiSdkForTests(pi);
 const marker = 'UNRELATED_RESOURCE_MUST_NOT_BE_LOADED';
@@ -32,9 +34,10 @@ assert.deepEqual(loader.getAgentsFiles().agentsFiles, []); assert.deepEqual(load
 assert.deepEqual(loader.getPrompts().prompts, []); assert.deepEqual(loader.getExtensions().extensions, []);
 assert.throws(() => loader.extendResources({ skillPaths: [{ path: temp, metadata: {} }] }), /禁止/);
 await loader.reload(); assert.deepEqual(loader.getSkills().skills, []);
-const source = '挂载卸载循环测试确认监听器恢复原数';
-const candidate = { id: 'sdk-candidate', eventId: 'sdk-event', namespace: 'worker', origin: 'worker', text: '清理订阅', searchKeys:['订阅清理'], sourceText: source, createdAt: 1, evidence: [{ id: 'test-result', source: 'fixture', eventTime: 1, verification: 'test' }] };
-const lesson = { kind: 'reusable_lesson', summary: '组件卸载清理订阅', problem: '多次挂载累计回调', action: '卸载时unsubscribe', rationale: source, applicability: ['React'], exceptions: [], expectedFutureUse: '避免监听器泄漏' };
+const candidate = { id: 'sdk-candidate', eventId: 'sdk-event', namespace: 'worker', origin: 'worker', text: '清理订阅', searchKeys:['订阅清理'], sourceText: '', createdAt: 1, evidence: [{ id: 'sdk-event', source: 'memory.note', eventTime: 1, verification: 'unverified' }] };
+const lesson = { kind: 'reusable_lesson', summary: '组件卸载清理订阅', problem: '多次挂载可能累计回调', action: '卸载时unsubscribe',
+  rationale: '将订阅寿命绑到组件实例，可避免旧实例继续接收回调，具体效果待核查。', applicability: ['React 组件独占订阅句柄'],
+  exceptions: ['共享订阅由其所有者释放'], expectedFutureUse: '排查重复事件时检查组件退订' };
 const requests = [], events = [], receipts = [];
 let mode = 'main', step = 0;
 const server = http.createServer(async (req, res) => {
@@ -48,7 +51,7 @@ const server = http.createServer(async (req, res) => {
     ['bash', { command: `echo prohibited > ${escaped}` }],
     ['memory_search', { candidateId: candidate.id, query: '订阅清理' }],
     ['memory_evidence', { candidateId: candidate.id, evidenceId: 'source' }],
-    ['memory_commit', { candidateId: candidate.id, decision: 'save', draft: lesson, sourceQuote: source, reason: '单次可靠证据成立', deletionComparisons: [] }]
+    ['memory_commit', { candidateId: candidate.id, decision: 'save', draft: lesson, reason: '方法和适用条件明确，保留待验证的经验', deletionComparisons: [] }]
   ][index] : undefined;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
   const write = (delta, finishReason = null) => res.write(`data: ${JSON.stringify({ id: `chat-${requests.length}`, object: 'chat.completion.chunk', created: 1, model: 'curator-fixture', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`);
@@ -62,8 +65,9 @@ const server = http.createServer(async (req, res) => {
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
 const config = { llm: { activeProviderId: 'curator-controlled', activeModelId: 'curator-fixture', providers: [{ id: 'curator-controlled', name: 'Controlled local fixture', baseUrl: `http://127.0.0.1:${port}`, apiKey: 'fixture-only', api: 'openai-completions', models: [{ id: 'curator-fixture', contextWindow: 32000, maxTokens: 2048 }] }] } };
-const tools = createCuratorTools({ candidates: [candidate], policyVersion: 'fixture', assertCurrent() {}, references: () => ({ records: [], deleted: [] }), readEvidence: () => ({ status: 'available', text: source }), defer() {}, commit(c, decision) {
-  assert.equal(c.origin, 'worker'); const receipt = { operationId: decision.operationId, candidateId: c.id, policyVersion: decision.policyVersion, decision: decision.decision, disposition: 'active', affected: [], reason: 'saved', at: 1 }; receipts.push(receipt); return receipt;
+const store = new KnowledgeStore(path.join(temp, 'knowledge'));
+const tools = createCuratorTools({ candidates: [candidate], policyVersion: 'fixture', assertCurrent() {}, references: () => ({ records: [], deleted: [] }), readEvidence: () => ({ status: 'available', text: candidate.sourceText }), defer() {}, commit(c, decision) {
+  const receipt = store.commitCuratorDecision(decision, c); receipts.push(receipt); return receipt;
 } });
 const factory = createMemoryCuratorPiFactory({ config: () => config });
 let session;
@@ -74,6 +78,11 @@ try {
   const id = session.id, file = session.file;
   await session.run({ kind: 'candidate', text: '请处理本轮宿主候选，仅使用记忆工具。' }, new AbortController().signal);
   assert.equal(receipts.length, 1); assert.equal(requests.length, 6);
+  assert.equal(receipts[0].disposition, 'active', 'the SDK can submit a quote-free lesson to the real ledger');
+  assert.equal(store.list().records[0].evidence[0].verification, 'unverified');
+  const queue = new CuratorQueue(temp, path.join(temp, 'queue'));
+  try { assert.equal(queue.enqueue(candidate).queued, true, 'the durable queue supports candidates without any source excerpt'); }
+  finally { queue.close(); }
   assert.equal(fs.existsSync(escaped), false, 'unknown native tool and undiscovered extension never execute');
   assert.equal(events.some(event => event.type === 'tool-result' && event.isError), true, 'native tool invocation is rejected');
   assert.equal(JSON.stringify(events).includes('PRIVATE_THINKING_MUST_NOT_APPEAR'), false);
@@ -124,7 +133,7 @@ try {
   assert.match(fs.readFileSync(session.file,'utf8'),/memory-receipt-repair/,'repair is a host custom message, rather than a new user authorization');
   console.log('memory-curator-pi: actual SDK closed resources, provider manifest, receipts, persistence and strict request budget passed');
 } finally {
-  session?.dispose(); __setPiSdkForTests(null);
+  session?.dispose(); store.close(); __setPiSdkForTests(null);
   await new Promise(resolve => server.close(resolve)); server.closeAllConnections();
   const relative = path.relative(scratch, temp); if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) fs.rmSync(temp, { recursive: true, force: true });
 }

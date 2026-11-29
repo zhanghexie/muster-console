@@ -103,6 +103,8 @@ export const frag: Record<string, string> = {
   '记忆队列账本不能使用目录或符号链接': 'The memory queue ledger cannot be a directory or symbolic link.',
   '不可信或系统输出不能成为自动记忆候选': 'Untrusted or system output cannot become an automatic memory candidate.',
   '记忆候选缺少可信身份、原始依据或超出长度范围': 'The memory candidate lacks a trusted identity or original evidence, or exceeds the length limit.',
+  '记忆候选缺少可信身份、来源记录或超出长度范围': 'The memory candidate needs a trusted identity and a source record within the length limit.',
+  '当前候选没有可定位的原始材料，未受理': 'This memory request needs a traceable original source.',
   '宿主原始材料身份与内容不匹配，请重新绑定依据': 'The host source material identity does not match its content. Bind the evidence again.',
   '纠错请求缺少目标版本、问题、依据线索或宿主会话身份': 'The correction request lacks a target revision, problem, evidence clue or host session identity.',
   '同一记忆候选身份对应不同内容': 'The same memory candidate ID refers to different content.',
