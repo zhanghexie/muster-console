@@ -77,11 +77,27 @@ export default async function ({ page, capture, assert, theme, width }) {
   assert.equal((await track.textContent()).length, retainedLength);
   assert.equal(await track.evaluate(el => getComputedStyle(el).opacity), '0');
   assert.deepEqual(await positions(), initial);
+  const bandShape = await page.locator('.thinking-indicator-band').evaluate(el => {
+    const css = getComputedStyle(el);
+    const sweep = getComputedStyle(el, '::after');
+    return { height: el.clientHeight, radius: parseFloat(css.borderRadius), gradient: sweep.backgroundImage, filter: sweep.filter };
+  });
+  assert.equal(bandShape.height, initial.row.height - 2, 'the sweep fills the row vertically');
+  assert.ok(bandShape.radius > 0);
+  assert.match(bandShape.gradient, /^linear-gradient\(.+oklab/);
+  assert.equal(bandShape.filter, 'none');
   await page.waitForFunction(() => {
     const band = document.querySelector('.thinking-indicator-band');
     const { m41 } = new DOMMatrixReadOnly(getComputedStyle(band, '::after').transform);
-    return Math.abs(m41) < band.clientWidth * 0.1;
+    return Math.abs(m41 - band.clientWidth * 0.27) < band.clientWidth * 0.1;
   });
+  const sweepDelta = await page.locator('.thinking-indicator-band').evaluate(async el => {
+    const x = () => new DOMMatrixReadOnly(getComputedStyle(el, '::after').transform).m41;
+    const before = x();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return x() - before;
+  });
+  assert.ok(sweepDelta > 0, 'the blue highlight sweeps from left to right');
   await capture('band', { animations: 'allow' });
 
   const fade = await page.evaluate(() => {

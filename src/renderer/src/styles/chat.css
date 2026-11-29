@@ -2031,13 +2031,17 @@
   gap: 8px;
 }
 
-.thinking-live-text {
-  --thinking-edge: min(16px, 10%);
-  display: block;
+.thinking-indicator-channel {
   position: relative;
   flex: 1;
   min-width: 0;
   height: 100%;
+}
+
+.thinking-live-text {
+  --thinking-edge: min(16px, 10%);
+  position: absolute;
+  inset: 0;
   overflow: hidden;
   mask-image: linear-gradient(to right, transparent, #000 var(--thinking-edge), #000 calc(100% - var(--thinking-edge)), transparent);
 }
@@ -2064,38 +2068,45 @@
 }
 
 .thinking-indicator-band {
-  inset: calc(50% - 1px) 0 auto;
-  height: 2px;
-  background: color-mix(in srgb, var(--fg-muted) 24%, transparent);
+  --thinking-sweep-color: #6ea8fe;
+  inset: 1px 0;
+  overflow: hidden;
+  border-radius: var(--radius-control);
+  background: color-mix(in oklab, var(--thinking-sweep-color) 8%, var(--surface-canvas));
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--thinking-sweep-color) 16%, var(--border-subtle));
 }
 
 .thinking-indicator-band::after {
   content: '';
   position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent 10%, var(--fg-secondary), transparent 90%);
+  inset: 0 auto 0 0;
+  width: 46%;
+  background: linear-gradient(90deg in oklab, transparent,
+    color-mix(in oklab, var(--thinking-sweep-color) 12%, transparent) 22%,
+    color-mix(in oklab, var(--thinking-sweep-color) 55%, transparent) 50%,
+    color-mix(in oklab, var(--thinking-sweep-color) 12%, transparent) 78%, transparent);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-ui-motion='reduced']) .thinking-indicator-band::after {
-    animation: thinking-band-sweep var(--dur-breath) var(--ease-loop) infinite paused;
+    animation: thinking-band-sweep calc(var(--dur-breath) * 2 / 3) var(--ease-loop) infinite paused;
   }
-  :root:not([data-ui-motion='reduced']) .thinking-indicator-live[data-mp-stage='in'] [data-mode='band'] .thinking-indicator-band::after {
+  :root:not([data-ui-motion='reduced']) .thinking-indicator-live[data-mp-stage='in'] [data-mode='band'] + .thinking-indicator-band::after {
     animation-play-state: running;
   }
-  :root .xfade:not(.is-shown) .thinking-indicator-live[data-mp-stage='in'] [data-mode='band'] .thinking-indicator-band::after {
+  :root .xfade:not(.is-shown) .thinking-indicator-live[data-mp-stage='in'] [data-mode='band'] + .thinking-indicator-band::after {
     animation-play-state: paused;
   }
 }
 
 @keyframes thinking-band-sweep {
-  from { transform: translateX(100%); }
-  to { transform: translateX(-100%); }
+  from { transform: translate3d(-105%, 0, 0); }
+  to { transform: translate3d(375%, 0, 0); }
 }
 
 [data-mode='waiting'] .thinking-indicator-waiting,
 [data-mode='text'] .thinking-live-content,
-[data-mode='band'] .thinking-indicator-band { opacity: 1; }
+[data-mode='band'] + .thinking-indicator-band { opacity: 1; }
 
 .thinking-indicator-result {
   opacity: 0;

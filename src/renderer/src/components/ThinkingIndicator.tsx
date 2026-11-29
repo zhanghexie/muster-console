@@ -49,9 +49,11 @@ export function ThinkingIndicator({ text, durationMs, afterBadge }: {
     </span>
     {presence.mounted && <span className="thinking-indicator-live mp-scrim" {...presence.spread} aria-hidden="true">
       <ThinkingActivityIcon active />
-      <span className="thinking-live-text" ref={viewportRef} data-mode="waiting">
-        <span className="thinking-indicator-waiting">{t('思考中…')}</span>
-        <span className="thinking-live-content" ref={trackRef} />
+      <span className="thinking-indicator-channel">
+        <span className="thinking-live-text" ref={viewportRef} data-mode="waiting">
+          <span className="thinking-indicator-waiting">{t('思考中…')}</span>
+          <span className="thinking-live-content" ref={trackRef} />
+        </span>
         <span className="thinking-indicator-band" />
       </span>
     </span>}

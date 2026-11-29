@@ -126,6 +126,48 @@ describe('实时单行思考', () => {
     expect(viewport.getAttribute('data-mode')).toBe('text');
   });
 
+  it.each([
+    { rate: 30, expected: 'text' },
+    { rate: 100, expected: 'text' },
+    { rate: 400, expected: 'text' },
+    { rate: 2500, expected: 'band' }
+  ])('$rate/s 档速度显示 $expected，普通追赶积压不触发光带', ({ rate, expected }) => {
+    const view = render(<ThinkingIndicator text="" durationMs={null} />);
+    const track = readTrack(view.container);
+    const viewport = track.parentElement!;
+    measure(viewport, 350);
+    const batch = '字'.repeat(rate / 10);
+    let input = '';
+    let measured = 0;
+    for (let step = 0; step < 18; step += 1) {
+      input += batch;
+      view.rerender(<ThinkingIndicator text={input} durationMs={null} />);
+      advance(100, () => {
+        const width = track.textContent!.length * 10;
+        if (width === measured) return;
+        measured = width;
+        measure(track, width);
+      });
+      if (expected === 'text') expect(viewport.dataset.mode).not.toBe('band');
+    }
+    expect(viewport.dataset.mode).toBe(expected);
+    if (expected === 'band') expect(revealTickerIdle()).toBe(true);
+    else expect(track.textContent!.length).toBeGreaterThan(0);
+  });
+
+  it('保留待显示文本的最近部分，大批文字结束后有界收尾', () => {
+    const text = '旧'.repeat(358) + '尾声';
+    const view = render(<ThinkingIndicator text={text} durationMs={null} />);
+    const track = readTrack(view.container);
+    advance(160);
+    expect(track.textContent!.length).toBeGreaterThan(0);
+    view.rerender(<ThinkingIndicator text={text} durationMs={8200} />);
+    advance(360);
+    expect(track.textContent).toMatch(/尾声$/);
+    expect(screen.getByRole('status', { name: '已思考 · 8.2s' })).toBeTruthy();
+    expect(revealTickerIdle()).toBe(true);
+  });
+
   it('长时间慢速输出只回收左侧已离开遮罩的前缀，并复用原节点', () => {
     const remove = vi.spyOn(Text.prototype, 'deleteData');
     const view = render(<ThinkingIndicator text="" durationMs={null} />);

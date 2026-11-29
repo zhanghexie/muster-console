@@ -2,9 +2,10 @@ import { MOTION } from '../components/motion';
 import { registerRevealTask } from './revealTicker';
 
 const RATE_WINDOW_SECONDS = 0.45;
-const BAND_ENTER_RATE = 56;
-const BAND_LEAVE_RATE = 26;
+const BAND_ENTER_RATE = 1200;
+const BAND_LEAVE_RATE = 800;
 const MAX_PENDING = 32;
+const MAX_FINISH_PENDING = 8;
 const TRACK_CHECKPOINT = 160;
 const MAX_TRACK_UNITS = 1024;
 const MAX_RENDER_RATE = 28;
@@ -107,11 +108,10 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
       trimming = true;
       text.deleteData(0, checkpoint.count);
       checkpoint = undefined;
+    } else if (text.length > MAX_TRACK_UNITS - 3) {
+      // If no prefix is safely offscreen, keep the current line and wait.
+      pending = '';
     } else if (pending && (lead < MAX_LEAD || ending)) {
-      if (!ending && text.length >= MAX_TRACK_UNITS) {
-        showBand(now);
-        return;
-      }
       const renderRate = ending ? MAX_RENDER_RATE : Math.min(MAX_RENDER_RATE, Math.max(10, rateAt(now) * 0.9));
       credit = Math.min(3, credit + renderRate * dt);
       let count = Math.min(pending.length, Math.floor(credit));
@@ -160,7 +160,7 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
       if (!done && (size > 0 || !append)) {
         rate = rateAt(now) + size / RATE_WINDOW_SECONDS;
         sampledAt = now;
-        if (rate >= BAND_ENTER_RATE || pending.length + size > MAX_PENDING) {
+        if (rate >= BAND_ENTER_RATE) {
           showBand(now);
           return;
         }
@@ -174,21 +174,30 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
           viewport.dataset.mode = 'waiting';
         }
       }
-      if (bandSince === null && (append || !done) && size + pending.length <= MAX_PENDING) {
-        const chunk = `${spacePending ? ' ' : ''}${next.slice(start).replace(/\s+/g, ' ')}`;
+      if (bandSince === null && (append || !done)) {
+        const recent = recentUnits(next, MAX_PENDING, start);
+        const chunk = `${spacePending ? ' ' : ''}${recent.replace(/\s+/g, ' ')}`;
         spacePending = chunk.endsWith(' ');
         const normalized = chunk.trim();
         if (normalized) {
           const needsSpace = (text.length || pending.length) && chunk.startsWith(' ');
-          pending += `${needsSpace ? ' ' : ''}${normalized}`;
+          // Drop stale, unpainted preview content without moving visible glyphs.
+          pending = recentUnits(`${pending}${needsSpace ? ' ' : ''}${normalized}`, MAX_PENDING);
         }
       }
     }
+    if (done && pending.length > MAX_FINISH_PENDING) pending = recentUnits(pending, MAX_FINISH_PENDING);
     if (done && (doc.hidden || bandSince !== null || !pending)) finish();
     else if (bandSince === null && (pending || lead)) schedule();
   }
 
   return { receive, dispose };
+}
+
+function recentUnits(value: string, limit: number, start = 0): string {
+  let offset = Math.max(start, value.length - limit);
+  if (offset > start && isHighSurrogate(value.charCodeAt(offset - 1))) offset += 1;
+  return value.slice(offset);
 }
 
 function isHighSurrogate(code: number): boolean {
