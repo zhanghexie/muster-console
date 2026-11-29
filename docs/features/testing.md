@@ -75,6 +75,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
 - 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
 - 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
+- `task-worktree-worker-guard.mjs` 的多仓深层快照单独分片；其余真实子模块、钩子和身份变更场景分布在另外三个分片。夹具禁用无关的自动维护，子模块先提交到源仓再创建 linked worktree，不重复拆建。
 
 ### 为什么移出默认档
 
