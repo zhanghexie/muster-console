@@ -10,12 +10,15 @@ function measure(root: HTMLElement): {
   text: string; spans: Span[]; positions: Map<Node, { start: number; children?: number[] }>;
 } {
   let text = '';
+  let endsWithNewline = false;
   const spans: Span[] = [];
   const positions = new Map<Node, { start: number; children?: number[] }>();
   const append = (value: string, before: Position, after: Position, textNode?: Node, mdPrefix = false): void => {
     if (!value) return;
     spans.push({ start: text.length, text: value, before, after, textNode, mdPrefix });
     text += value;
+    // Checking the accumulated text here would repeatedly flatten a growing string.
+    endsWithNewline = value.endsWith('\n');
   };
   const walk = (parent: HTMLElement): void => {
     const offsets = [text.length];
@@ -27,7 +30,7 @@ function measure(root: HTMLElement): {
       const token = !!el?.hasAttribute('data-token');
       const block = !!el && !token && BLOCKS.has(el.tagName);
       offsets[i] = text.length;
-      if (i > 0 && (block || previousBlock) && (!text.endsWith('\n') || previousEmptyBlock)) {
+      if (i > 0 && (block || previousBlock) && (!endsWithNewline || previousEmptyBlock)) {
         append('\n', { node: parent, offset: i }, { node: block ? node : parent, offset: block ? 0 : i });
       }
       const start = text.length;

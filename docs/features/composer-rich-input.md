@@ -45,6 +45,9 @@ composer-contenteditable-plan。
   AgentComposer 写 `valueRef` + `setDraft`（300ms 落盘）+ `onValueChange` + findTrigger 刷菜单。
   **普通打字不 `setValue`**：输入核本就是 uncontrolled，每击回写会让整棵 Composer（底栏/
   排队面板/菜单）重渲。只在空↔非空（发送钮）或命令态搜索时才回写 React state。
+- **文本粘贴**：从当前选区的源文本偏移做一次替换，撤销快照保留原选区方向。Markdown 行先在
+  `DocumentFragment` 中组装，再批量挂入编辑区。输入核只通知一次 `onChange`，草稿和触发菜单直接收到
+  完整正文。IME 合成期间沿用原生插入，合成提交后再格式化。实测见[性能架构](performance.md#30-调度输入框多行粘贴)。
 - **外部写入**（草稿事件 / composerInsert / 快捷短语 / 清空）：`applyValue` 回写 state，
   并经 handle `setText` 命令式重建——因为 value 可能已是目标串（按键没回写），React
   bail 不会触发 `value` effect。`value` prop ≠ `emittedRef` 时也会重建（草稿回灌）。
@@ -74,8 +77,9 @@ composer-contenteditable-plan。
   批注/文件/技能节点原位迁移，装饰 label/× 不进入正文。复制/剪切输出 Markdown 源码，
   跨行替换按序列化范围重建，避免原生空行块残留。发送后 parts 与旧 content 路径共用
   MarkdownBody，普通软换行也保持可见，不更改发送正文。
-- 粘贴一律 preventDefault：文件走 `onPasteFiles`；明确的本机文件类型或文件 URI 优先走本机文件剪贴板，其余取 text/plain 插入；无文件和文本时也尝试本机文件剪贴板——外部
-  HTML 永不进 DOM。文件/路径拖放由容器 onDrop 接管，文本拖入按纯文本插到落点。
+- 粘贴一律 preventDefault。文件走 `onPasteFiles`，明确的本机文件类型或文件 URI 优先走本机文件剪贴板，
+  无文件和文本时也尝试本机文件剪贴板。文本粘贴取 `text/plain` 并统一换行，跨格式行粘贴时按源文本选区
+  替换，粘入的新行以剪贴板里的 Markdown 标记为准。文件或路径拖放由容器 onDrop 接管，文本拖入按纯文本插到落点。
 - 行级呈现会重排原生编辑节点，因此输入核统一维护有界撤销历史（至多 100 步，历史
   DOM 总量约百万字符，至少保留最近一步）。连续输入合并，换行、粘贴、引用插入、剪切及
   IME 提交独立记录；Ctrl/Cmd+Z 撤销，Ctrl+Y 或 Ctrl/Cmd+Shift+Z 重做，正文、选区和

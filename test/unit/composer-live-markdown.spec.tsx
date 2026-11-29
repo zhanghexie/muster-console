@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { ComposerEditable, type ComposerEditableHandle } from '../../src/renderer/src/components/ComposerEditable';
 import { composerLineFormats, composerNewlineEdit } from '../../src/renderer/src/components/composerMarkdown';
 import { composerOffsetOfPosition, resolveComposerPosition } from '../../src/renderer/src/components/composerDomText';
+import { encodeWorkerModelMention } from '../../src/shared/workerModelMention';
 
 function mount(value: string, onKeyDown?: React.KeyboardEventHandler<HTMLDivElement>) {
   const ref = React.createRef<ComposerEditableHandle>();
@@ -170,6 +171,42 @@ describe('Markdown 在输入框中呈现与续写', () => {
     act(() => ref.current!.setText('外部草稿'));
     fireEvent.keyDown(editor,{key:'z',ctrlKey:true});
     expect(ref.current!.getText()).toBe('外部草稿');
+  });
+
+  it('跨格式行粘贴只替换选区，撤销恢复反向选区和原子引用', () => {
+    const original = '批注1\n1. 前替换\n- 末尾';
+    const mention = encodeWorkerModelMention({ targetRef: 'wr1.' + 'a'.repeat(32), label: '模型' });
+    const pasted = mention + '\r\n# 小节';
+    const expected = '批注1\n1. 前' + mention + '\n# 小节尾';
+    const { editor, ref, onChange } = mount(original);
+    const token = editor.querySelector('[data-note-id="n1"]');
+    const start = original.indexOf('替换');
+    const end = original.indexOf('尾');
+    const from = resolveComposerPosition(editor, start);
+    const to = resolveComposerPosition(editor, end);
+    const selection = window.getSelection()!;
+    selection.setBaseAndExtent(to.node, to.offset, from.node, from.offset);
+
+    fireEvent.paste(editor, { clipboardData: {
+      items: [], types: ['text/html', 'text/plain'],
+      getData: (type: string) => type === 'text/plain' ? pasted : '<b>外部 HTML</b>'
+    } });
+    expect(ref.current!.getText()).toBe(expected);
+    expect(ref.current!.getCaret()).toBe(expected.indexOf('尾'));
+    expect(editor.querySelector('[data-md="heading"]')?.textContent).toBe('小节尾');
+    expect(editor.querySelector('b')).toBeNull();
+    expect(editor.querySelector('[data-note-id="n1"]')).toBe(token);
+    expect(editor.querySelector('.composer-token.is-model')?.getAttribute('data-token')).toBe(mention);
+    expect(onChange).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+    expect(ref.current!.getText()).toBe(original);
+    expect(composerOffsetOfPosition(editor, selection.anchorNode!, selection.anchorOffset)).toBe(end);
+    expect(composerOffsetOfPosition(editor, selection.focusNode!, selection.focusOffset)).toBe(start);
+    expect(editor.querySelector('[data-note-id="n1"]')).not.toBeNull();
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true, shiftKey: true });
+    expect(ref.current!.getText()).toBe(expected);
+    expect(ref.current!.getCaret()).toBe(expected.indexOf('尾'));
   });
 
   it('代码围栏里的标记不转换、不续写；中间插行保留后半段', () => {
