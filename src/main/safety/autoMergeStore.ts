@@ -51,7 +51,7 @@ export class WorkspaceAutoMergeStore {
   }
 
   policy(workspaceId: string): WorkspaceAutoMergeSnapshot['policy'] {
-    return this.entry(workspaceId).changes.at(-1) ?? { enabled: false, revision: 0 };
+    return this.entry(workspaceId).changes.at(-1) ?? { enabled: true, revision: 0 };
   }
 
   snapshot(workspaceId: string): WorkspaceAutoMergeSnapshot {

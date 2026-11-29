@@ -38,7 +38,7 @@ const {
 }
 
 {
-  assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'auto' }), false, 'default-off workspace requires confirmation');
+  assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'auto' }), false, 'the caller must resolve the workspace policy before skipping confirmation');
   assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'auto' }, true), true);
   assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'auto' }, false), false, 'turning off restores confirmation');
   assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'required' }, true), false);

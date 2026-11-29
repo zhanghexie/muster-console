@@ -101,7 +101,7 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 
 ## 类型检查（scripts/typecheck.mjs）
 
-自动合入先做只读代码审核，交付中的测试和构建结果供审阅，明确失败会转人工。贡献代码仍按本页要求验证，Git 合入后的 `npm install` 与 typecheck 继续遵循合入参数及仓库设置。定向用例为 `auto-merge-policy.mjs`、`integrate-approval.mjs`、`review-approval.mjs`、`safety-integration-classification.mjs` 和 `task-worktree-integrate.mjs`，多仓专项可单独运行。`test/unit/workspace-auto-merge.spec.tsx` 验证开关即时保存、最近状态可见且不渲染审核或失败正文；桌面重启后的开关持久化见 `test/e2e/workspace-auto-merge.spec.ts`。
+自动合入先做只读代码审核，交付中的测试和构建结果供审阅，明确失败会转人工。贡献代码仍按本页要求验证，Git 合入后的 `npm install` 与 typecheck 继续遵循合入参数及仓库设置。定向用例为 `auto-merge-policy.mjs`、`integrate-approval.mjs`、`review-approval.mjs`、`safety-integration-classification.mjs` 和 `task-worktree-integrate.mjs`，多仓专项可单独运行。`auto-merge-policy.mjs` 覆盖默认开启、关闭留痕及转人工确认。`test/unit/workspace-auto-merge.spec.tsx` 验证开关即时保存、最近状态可见且不渲染审核或失败正文。`test/e2e/workspace-auto-merge.spec.ts` 验证桌面开关默认开启、关闭后重启仍保持关闭。
 
 `npm run typecheck` 用最多 2 个进程执行四套 `tsc --noEmit`，均开 `incremental`（buildinfo 在 `.tmp/tsbuildinfo/`）；与其他测试入口共用 checkout 互斥：
 

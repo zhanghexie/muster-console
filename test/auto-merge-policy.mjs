@@ -96,45 +96,53 @@ try {
   gate.businessApproval = (workspaceId, action, args, _snapshot, gitEvidence, control) =>
     service.authorize({ workspaceId, action, args, gitEvidence, source: 'catalog', ...control });
 
-  assert.deepEqual(store.policy(row.workspaceId), { enabled: false, revision: 0 });
+  const initial = store.snapshot(row.workspaceId);
+  assert.equal(fs.existsSync(storeFile), false, 'reading the default does not save a policy change');
   callerWorkspace = 'other-workspace';
   await assert.rejects(request, /caller’s workspace/);
   assert.equal(latest(), undefined, 'requests outside the caller scope cannot write another workspace audit');
   callerWorkspace = row.workspaceId;
-  assert.equal((await request()).approval, 'required');
-  assert.equal(humanCalls, 1);
-  assert.equal(latest().status, 'manual-merged');
+  assert.equal((await request()).approval, 'auto', 'a passing review can merge without a saved policy');
+  assert.deepEqual(initial.policy, { enabled: true, revision: 0 });
+  assert.equal(humanCalls, 0);
+  assert.equal(latest().status, 'merged');
+  assert.equal(latest().policyRevision, 0);
   assert.equal(latest().review.verdict, 'allow');
   assert.equal(latest().repositories[0].commit, head(tree));
   assert.equal(fs.existsSync(path.join(main, 'target-only.txt')), true);
+  assert.deepEqual(new WorkspaceAutoMergeStore(storeFile).snapshot(row.workspaceId).policy, initial.policy);
 
-  const candidate = change(tree, 'code.ts', 'export const result = 2;');
-  store.setEnabled(row.workspaceId, true, 0);
+  change(tree, 'code.ts', 'export const result = 2;');
+  const disabled = store.setEnabled(row.workspaceId, false, 0).policy;
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.revision, 1);
+  assert.ok(Number.isFinite(disabled.changedAt));
+  assert.deepEqual(new WorkspaceAutoMergeStore(storeFile).snapshot(row.workspaceId).policy, disabled);
+  assert.throws(() => store.setEnabled(row.workspaceId, true, 0), /变化/);
+  assert.deepEqual(store.snapshot('other-workspace').policy, initial.policy);
+  assert.equal((await request()).approval, 'required');
+  assert.equal(humanCalls, 1);
+  assert.equal(latest().status, 'manual-merged');
+  assert.equal(latest().policyRevision, 1);
+  assert.equal(latest().review.verdict, 'allow');
+
+  const candidate = change(tree, 'code.ts', 'export const result = 3;');
+  store.setEnabled(row.workspaceId, true, 1);
   assert.equal(new WorkspaceAutoMergeStore(storeFile).policy(row.workspaceId).enabled, true);
-  assert.equal(store.policy('other-workspace').enabled, false);
   row.liveStatus = { summary: '测试通过' };
   assert.equal((await request()).approval, 'auto');
-  assert.equal(humanCalls, 1, 'passing read-only review never asks while opted in');
+  assert.equal(humanCalls, 1, 'passing read-only review does not ask after re-enabling');
   assert.equal(latest().status, 'merged');
-  assert.equal(latest().policyRevision, 1);
+  assert.equal(latest().policyRevision, 2);
   assert.equal(latest().repositories[0].commit, candidate);
-
-  change(tree, 'code.ts', 'export const result = 3;');
-  store.setEnabled(row.workspaceId, false, 1);
-  assert.throws(() => store.setEnabled(row.workspaceId, true, 1), /变化/);
-  row.liveStatus = undefined;
-  assert.equal((await request()).approval, 'required');
-  assert.equal(humanCalls, 2);
-  assert.equal(new WorkspaceAutoMergeStore(storeFile).policy(row.workspaceId).enabled, false);
-  console.log('PASS default off → review + human, on → review + auto, off → review + human; persisted consent and audit');
+  console.log('PASS default on → review + auto, off → review + human, re-enabled → review + auto; persisted revisions and audit');
 
   change(tree, 'code.ts', 'export const result = 4;');
   const unmodifiedTarget = head(main);
-  store.setEnabled(row.workspaceId, true, 2);
   humanAccepts = false;
   row.liveStatus = { summary: 'npm run build failed with exit code 1' };
   await assert.rejects(request, /approval denied/);
-  assert.equal(humanCalls, 3);
+  assert.equal(humanCalls, 2);
   assert.equal(head(main), unmodifiedTarget);
   assert.equal(latest().review.verdict, 'concern');
   assert.match(latest().review.reason, /交付报告明确说明/);
@@ -153,10 +161,10 @@ try {
   assert.equal(head(main), driftedTarget, 'only the simulated external target commit reached main');
   atWrite = undefined;
 
-  beforeDecision = () => { store.setEnabled(row.workspaceId, false, 3); };
+  beforeDecision = () => { store.setEnabled(row.workspaceId, false, 2); };
   await assert.rejects(request, /自动合入设置已变化/);
   assert.equal(head(main), driftedTarget);
-  assert.equal(humanCalls, 3);
+  assert.equal(humanCalls, 2);
   assert.equal(reviews, 7);
   assert.equal(latest().status, 'failed');
   assert.match(latest().reason, /设置已变化/);

@@ -2,7 +2,7 @@ import { _electron, expect, test, type Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
-test('桌面工作区即时保存自动合入授权，重启后可以撤销', async ({}, info) => {
+test('桌面工作区默认开启自动合入，关闭后重启仍保持关闭', async ({}, info) => {
   test.setTimeout(120_000);
   const project = path.resolve(__dirname, '../..');
   const cwd = info.outputPath('isolated-profile');
@@ -34,11 +34,11 @@ test('桌面工作区即时保存自动合入授权，重启后可以撤销', as
     let dialog = await edit(page);
     let toggle = dialog.getByRole('checkbox', { name: '自动合入' });
     await expect(toggle).toBeEnabled();
-    await expect(toggle).not.toBeChecked();
-    await toggle.press('Space');
     await expect(toggle).toBeChecked();
-    expect((await page.evaluate(() => window.api.workspaces.getAutoMerge('other-ws'))).policy.enabled).toBe(false);
     await dialog.screenshot({ path: info.outputPath('automatic-integration-on-dark.png'), animations: 'disabled' });
+    await toggle.press('Space');
+    await expect(toggle).not.toBeChecked();
+    expect((await page.evaluate(() => window.api.workspaces.getAutoMerge('other-ws'))).policy.enabled).toBe(true);
 
     await page.evaluate(() => { void window.api.app.quit(); }).catch(() => {});
     await app.close();
@@ -46,13 +46,15 @@ test('桌面工作区即时保存自动合入授权，重启后可以撤销', as
     page = await app.firstWindow();
     dialog = await edit(page);
     toggle = dialog.getByRole('checkbox', { name: '自动合入' });
-    await expect(toggle).toBeChecked();
-    await toggle.click();
+    await expect(toggle).toBeEnabled();
     await expect(toggle).not.toBeChecked();
-    expect((await page.evaluate(() => window.api.workspaces.getAutoMerge('auto-merge-ws'))).policy.revision).toBe(2);
+    expect((await page.evaluate(() => window.api.workspaces.getAutoMerge('auto-merge-ws'))).policy).toMatchObject({ enabled: false, revision: 1 });
     await page.evaluate(() => window.api.themes.activate('light'));
     await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].setContentSize(790, 630); });
     await dialog.screenshot({ path: info.outputPath('automatic-integration-off-light.png'), animations: 'disabled' });
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    expect((await page.evaluate(() => window.api.workspaces.getAutoMerge('auto-merge-ws'))).policy.revision).toBe(2);
   } finally {
     await app.close().catch(() => {});
   }

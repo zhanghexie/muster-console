@@ -79,7 +79,7 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 ## 生命周期/数据流
 
-桌面「编辑工作区 → 更多设置」提供自动合入开关、说明和设置错误提示。最近合入记录只显示状态和任务名，不显示审核或失败详情。开关默认关闭，经 `workspaces:getAutoMerge` / `workspaces:setAutoMerge` 读取和保存，编辑表单关闭后继续生效，主进程通过 `workspace:autoMergeChanged` 推送该区状态。关闭会撤销进行中的自动许可。具体审批与记录见 [隔离 worktree](isolate-worktree.md)。
+桌面「编辑工作区 → 更多设置」提供自动合入开关、说明和设置错误提示。最近合入记录只显示状态和任务名，不显示审核或失败详情。没有开关记录时默认开启，有记录时读取最后保存的值。开关经 `workspaces:getAutoMerge` / `workspaces:setAutoMerge` 读取和保存，编辑表单关闭后继续生效，主进程通过 `workspace:autoMergeChanged` 推送该区状态。关闭会撤销进行中的自动许可。具体审批与记录见 [隔离 worktree](isolate-worktree.md)。
 
 1. 创建：普通入口批量选择源文件夹，提交 roots/defaultRootId/controlRootId；旧单目录接口继续兼容。新条目生成 workspaceId，源根校验真实目录，管理根冲突拒绝。旧 open(path) 按管理根查找已有区并切换。
 2. 激活：applyWorkspaceActivation解析 controlRoot、确保脚手架、绑定扩展/调度桶、恢复会话选中、同步watcher、为全部源根后台预热轮次文件基线、广播workspaces:changed并重放主题。启动恢复、源根编辑与关闭活动区后的回退激活也接预热；不等待扫描完成，预热期间发送按文件写前采集，碰撞与安全回退边界见 [轮次快照](turn-checkpoint.md)。

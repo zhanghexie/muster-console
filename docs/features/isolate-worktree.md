@@ -1,6 +1,6 @@
 # 隔离 worktree（派活 isolate + 验收合入）
 
-> 状态：支持工作区授权的自动合入、审批前后候选快照与逐仓写入前校验，以及物理路径归属核对、多组预检、逐仓冲突报告和安全清理。自动合入默认关闭，见 §3。
+> 状态：支持按工作区配置的自动合入、审批前后候选快照与逐仓写入前校验，以及物理路径归属核对、多组预检、逐仓冲突报告和安全清理。自动合入默认开启，见 §3。
 > 代码：创建 `src/main/sessions/createTerminal.ts` isolate 分支（2026-09-26 自 sessions.ts 拆出，sessions.ts 保留委托）+ `src/main/git/worktree.ts`；收尾/自愈 `src/main/git/worktreeSessionOps.ts`；合入 `src/main/git/worktreeIntegrate.ts` 与 `src/main/git/mergeIsolate.ts`；多仓组 `src/main/git/nestedRepos.ts`；Worker `sessions.requestIntegrate` → 调度 `sessions.integrate`
 > 关联：看板归档清理见 [board-status.md](board-status.md)；派活见 [worker-inject.md](worker-inject.md)；设计定稿见 ../plans/archive/collab-retro-plan.md（已归档）链四
 
@@ -73,7 +73,7 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 | `approval` | 缺省 `required`，审核后逐单确认。`auto` 在工作区策略开启且当次审核通过时直接合入。策略关闭时按 `required` 处理 |
 | `confirmNote` / `reason` | 可选交付说明。自动合入成功时写入桌面通知与验收账本 |
 
-「编辑工作区 → 更多设置 → 自动合入」默认关闭，开关即时保存。改动策略会撤销尚待执行的自动合入许可。审核只读本次任务仓的提交 diff。明确的严重疑点、失败报告或不可审的材料会打开本次人工确认。[审核口径](safety-system.md#合入证据分账与分级)
+「编辑工作区 → 更多设置 → 自动合入」在没有开关记录时默认开启，有记录时读取最后保存的值。开关即时保存，变更会记录修订并撤销尚待执行的自动合入许可。审核只读本次任务仓的提交 diff。明确的严重疑点、失败报告或不可审的材料会打开本次人工确认。[审核口径](safety-system.md#合入证据分账与分级)
 
 合入失败可见性（操作者 vs 调度）：
 
@@ -421,7 +421,7 @@ UE 类工程的真实形态：主仓 + `Plugins/` 下每插件一个**嵌套独�
 
 `SessionsService.integrateWorktree` 采集当次任务的主仓、嵌套仓和多组 worktree 及实际目标分支。审核材料绑定参数、候选 HEAD、目标 SHA 和由 merge base 到候选的 diff。返回后重新采集快照，单仓、嵌套仓和跨组写入前再检查已批准的候选、目标与仍生效的许可。漂移使当前许可失效，下次提交重新审核。`deletePermanently` 继续核对归档及工作区范围并审批精确整枝目标。
 
-`test/auto-merge-policy.mjs` 通过临时 Git 仓覆盖开关默认关闭、开启与关闭、逐单确认、候选及目标漂移和审核中撤销。`test/session-business-approval.mjs` 覆盖会话删除及人工来源，`test/task-worktree-integrate.mjs` 覆盖多仓预检和部分成功。
+`test/auto-merge-policy.mjs` 通过临时 Git 仓覆盖默认开启、显式关闭后逐单确认、重开、设置修订、候选及目标漂移和审核中撤销。`test/session-business-approval.mjs` 覆盖会话删除及人工来源，`test/task-worktree-integrate.mjs` 覆盖多仓预检和部分成功。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 
