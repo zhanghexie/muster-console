@@ -299,7 +299,7 @@ export interface UsageLlmCall {
   extId: string;
   model?: string;
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
-  maxTokens: number;
+  maxTokens: number | null;
   temperature: number;
   /** 模型返回正文 */
   text?: string;
@@ -335,7 +335,7 @@ export function normalizeUsageLlmCalls(raw: unknown): UsageLlmCall[] {
       extId,
       model: typeof d.model === 'string' && d.model.trim() ? d.model.trim() : undefined,
       messages,
-      maxTokens: asCount(d.maxTokens) || 1024,
+      maxTokens: d.maxTokens === null ? null : asCount(d.maxTokens) || 1024,
       temperature: typeof d.temperature === 'number' && Number.isFinite(d.temperature) ? d.temperature : 0.3,
       text: typeof d.text === 'string' && d.text ? d.text : undefined,
       error: typeof d.error === 'string' && d.error ? d.error : undefined
@@ -382,7 +382,7 @@ export interface UsageLlmCallRow {
   ok: boolean;
   extId: string;
   model?: string;
-  maxTokens: number;
+  maxTokens: number | null;
   temperature: number;
   /** 预览（返回正文/错误/末条 user 消息，已折叠空白并截断） */
   preview: string;

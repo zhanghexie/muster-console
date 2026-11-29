@@ -4,6 +4,10 @@
 
 `ExtensionModelGateway` 从现有 `llm.providers` 配置解析 provider 和 model。文本走 OpenAI 兼容 chat completions；图片、TTS 和 ASR 走标准 OpenAI 风格端点；视频使用 provider 的 `media.video.submitPath`、`pollPath`、可选 `statusPath` 和 `resultPath` 做提交与轮询。模型能力由 provider/model 的 `modalities` 和 endpoint 配置合并推导，没有声明的能力会被宿主拒绝。模型描述中的 `isDefault` 标记宿主当前选择，扩展的「跟随默认」据此选模型。
 
+`llm.chat` 和 `llm.chatStream` 通过 `extensionLlm.ts` 调用同一个 Chat Completions 请求构造器。宿主按扩展身份为 `daily-report` 省略 `max_tokens`，输出预算由端点决定；其他扩展仍可通过 `maxTokens` 设置 1–8192，默认 1024。扩展可通过 `thinking` 请求 `off`、`light`、`medium` 或 `high`。宿主按实际端点、协议、模型匹配 Core 思考目录，只下发已支持的目录档位，`light` 对应 `low`。日报未传 `thinking` 时仅对目录支持的端点请求 `light`，其他情况不加默认思考参数。自定义连接可为声明的推理模型使用已配置的档位映射、effort 开关和 Qwen/DeepSeek 思考字段。
+
+同步完成与流式结束均检查 `finish_reason`。`length` 且没有正文时，若 `reasoning_content` 或 usage 中的思考 Token 证明存在思考，错误会提示思考耗尽预算；没有思考证据时提示达到输出上限。错误只在请求明确发送上限时显示该上限；预算由端点决定时建议缩短输入或更换模型，而不是提高一个未发送的 `maxTokens`。流式增量、调用结果和扩展 LLM 用量明细不输出思考正文。默认模型由宿主设置决定。
+
 声明 models 权限的 DomainRuntime 可使用 worker broker 的 `models.sealImageKey` 封存扩展自己的图片服务密钥，再用 `models.customImage` 调用兼容 /images/generations 的连接。密文绑定扩展实例与生成端点，扩展负责存储密文，宿主使用 Electron safeStorage 加解密。Windows 和 macOS 使用系统安全存储，Linux 需要可用的系统密钥环。试画可直接使用未保存的凭据。此连接不写入宿主模型目录。模型的 multimodal 图片输入标志不授予图片生成能力。
 
 图片、音频和视频结果经 `ExtensionMediaStore` 原子落盘，返回 owner 绑定的 asset ID 与本机 HTTP URL。媒体服务提供 MIME、HEAD、Range 206 和跨实例隔离；面板资源的 CSP 明确允许本机媒体 URL。`media.retain(assetId)` 原子保存 owner 绑定的资产元数据，使其可以跨面板关闭和应用重启恢复。关闭实例撤销旧 URL、删除未 retain 的临时资产并中断请求；显式 `media.release(assetId)` 删除文件及元数据。`media.url` 只在当前 owner 的目录内恢复资产。
@@ -13,6 +17,7 @@
 关键入口：
 
 - `src/main/extensions/extensionModelGateway.ts`
+- `src/main/extensions/extensionLlm.ts`
 - `src/main/extensions/extensionMediaStore.ts`
 - `src/main/extensions/mediaServer.ts`
 - `src/main/extensions/extensionExportService.ts`

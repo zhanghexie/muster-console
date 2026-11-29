@@ -277,6 +277,15 @@ export const frag: Record<string, string> = {
     'Host has no LLM configured (fill in an OpenAI-compatible baseUrl/apiKey in Settings)',
   'LLM 请求过于频繁（每面板最多 2 个在途）': 'LLM requests too frequent (max 2 in flight per panel)',
   'LLM 返回空内容': 'LLM returned empty content',
+  'LLM 思考耗尽输出预算（{{tokens}} Token），请提高 maxTokens 或降低思考强度':
+    'The LLM used its entire output budget ({{tokens}} tokens) on reasoning. Increase maxTokens or use a lower reasoning effort.',
+  'LLM 达到输出上限（{{tokens}} Token）且未生成正文，请提高 maxTokens':
+    'The LLM reached its output limit ({{tokens}} tokens) without generating text. Increase maxTokens.',
+  'LLM 思考耗尽端点输出预算，无法生成正文。请缩短输入或改用支持更大输出预算的模型':
+    'The LLM used the endpoint’s entire output budget on reasoning. Shorten the input or choose a model with a larger output budget.',
+  'LLM 达到端点输出上限且未生成正文。请缩短输入或改用支持更大输出预算的模型':
+    'The LLM reached the endpoint’s output limit without generating text. Shorten the input or choose a model with a larger output budget.',
+  '端点默认': 'Endpoint default',
   'LLM 请求超时（>{{sec}}s）': 'LLM request timed out (>{{sec}}s)',
 
   '命令：{{cmd}}': 'Command: {{cmd}}',
