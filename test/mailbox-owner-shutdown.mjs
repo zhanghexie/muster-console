@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mailbox-owner-'));
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+await using fixture = createTemporaryFixture('mailbox-owner-');
+const dir = fixture.path;
 const compile = createSharedCompiler(process.cwd(), path.join(dir, 'compiled'));
 const load = file => import(pathToFileURL(compile(file)).href);
 const store = await load('main/metaAgent/messageStore.ts');
 const { attachMailboxWakes, flushMailboxWake, requestMailboxWake } = await load('main/messages/wake.ts');
 store.setAgentMessagesUserDataDir(dir);
+fixture.defer(store.resetMessageStoreChainsForTest);
 let release, sends = 0, drained = false;
 const listeners = new Set();
 const target = { id: 'target', runtime: 'pi', lifecycle: 'idle', workspaceId: 'ws' };
@@ -33,4 +34,4 @@ try {
   release({ ok: true }); await pending; await draining;
   assert.equal(drained, true); assert.ok(store.readAgentMessageLedger(dir, 'ws').messages[0].notifiedAt);
   console.log('mailbox-owner-shutdown: stop admission, remove listeners, no resurrection and actual receipt drain passed');
-} finally { release?.({ ok: false }); owner?.(); await owner?.drain(); fs.rmSync(dir, { recursive: true, force: true }); }
+} finally { release?.({ ok: false }); owner?.(); await owner?.drain(); }

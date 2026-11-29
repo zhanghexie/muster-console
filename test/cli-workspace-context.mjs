@@ -1,23 +1,38 @@
 /** Actual RuntimeHost scripts, session launch/relaunch, policy snapshots and PTY disposal. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 import { codexWorktreeFixture, fixtureGit } from './helpers/codex-worktree.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cli-workspace-'));
+await using fixture = createTemporaryFixture('cli-workspace-');
+const tmp = fixture.path;
 const fixtureBin = path.join(tmp, 'bin'); fs.mkdirSync(fixtureBin);
 const pathVariable = Object.keys(process.env).find(key => key.toUpperCase() === 'PATH') ?? 'PATH';
-const originalPath = process.env[pathVariable] ?? '';
-for (const name of ['claude', 'codex', 'cursor-agent', 'gemini', 'opencode']) {
+const originalEnv = new Map([pathVariable, 'TMP', 'TEMP', 'TMPDIR', 'PATHEXT'].map(key => [key, process.env[key]]));
+fixture.defer(() => {
+  for (const [key, value] of originalEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
+for (const name of ['claude', 'cursor-agent', 'gemini', 'opencode']) {
   fs.writeFileSync(path.join(fixtureBin, process.platform === 'win32' ? `${name}.cmd` : name),
     process.platform === 'win32' ? '@exit /b 0\r\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 }
-process.env[pathVariable] = fixtureBin + path.delimiter + originalPath;
+const codexExecutable = path.join(fixtureBin, process.platform === 'win32' ? 'codex.exe' : 'codex');
+if (process.platform === 'win32') {
+  fs.copyFileSync(process.execPath, codexExecutable);
+  process.env.PATHEXT = '.EXE;.COM;.BAT;.CMD';
+} else {
+  fs.writeFileSync(codexExecutable, '#!/bin/sh\nprintf "fixture codex help\\n"\n', { mode: 0o755 });
+}
+process.env[pathVariable] = fixtureBin + path.delimiter + (originalEnv.get(pathVariable) ?? '');
+for (const key of ['TMP', 'TEMP', 'TMPDIR']) process.env[key] = tmp;
 const require = createRequire(import.meta.url); const ts = require('typescript'); const Module = require('node:module');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename
@@ -27,7 +42,22 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
   .replace(/\bimport\.meta\.url\b/g, '__filename'), filename);
 const processes = []; const spawnCalls = [];
 let beforeInteractiveSpawn;
-const commandLine = call => typeof call.args === 'string' ? call.args : process.platform === 'win32' ? call.args[3] : call.args.join(' ');
+const isCmdLaunch = launch => process.platform === 'win32' && launch.command.toLowerCase() === 'cmd.exe';
+const commandLine = call => typeof call.args === 'string' ? call.args : isCmdLaunch(call) ? call.args[3] : call.args.join(' ');
+function assertDirectoryArg(launch, flag, directory, promptSeparated) {
+  if (isCmdLaunch(launch)) {
+    assert.deepEqual(launch.args.slice(0, 3), ['/d', '/s', '/c']);
+    const command = commandLine(launch);
+    const flagAt = command.indexOf(`${flag} "${directory}"`);
+    assert.ok(flagAt >= 0, 'cmd wrapper must quote the directory as one argument');
+    if (promptSeparated) assert.ok(flagAt < command.indexOf(' -- '), 'directory flag stays before prompt separator');
+  } else {
+    const flagAt = launch.args.indexOf(flag);
+    assert.ok(flagAt >= 0, 'native argv contains the directory flag');
+    assert.equal(launch.args[flagAt + 1], directory);
+    if (promptSeparated) assert.ok(flagAt < launch.args.indexOf('--'), 'directory flag stays before prompt separator');
+  }
+}
 const originalLoad = Module._load;
 Module._load = function(request) {
   if (request === './interactiveOwner') return {
@@ -97,6 +127,7 @@ const s = { id: 'cli', name: 'CLI', type: 'terminal', launchKind: 'agent', runti
   cliLaunchOptions: { model: 'test-model', permission: 'edits', reasoning: 'high' },
   sourceRoot: { rootId: 'b', path: b, cwd: b } };
 const rows = [s]; const ptyMgr = new PtyManager(() => null); const launchErrors = [];
+fixture.defer(async () => { await ptyMgr.killAllAndWait(); await new Promise(resolve => setImmediate(resolve)); });
 const auxiliaryLeases = new Set();
 ptyMgr.getHostEnv = () => ({ MUSTER_SESSION_TOKEN: 'fixture-worker' });
 ptyMgr.onAuxiliaryPids = (id, pids) => {
@@ -137,9 +168,9 @@ try {
     assert.deepEqual(options.args, [id === 'gemini' ? '--include-directories' : '--add-dir', a]);
     const extra = [...options.args]; await runtimes.appendPrompt(id, 'fixture task', extra);
     const resolved = await runtimes.resolveLaunch(id, 'start', 'fixture-id', b, extra);
-    const command = process.platform === 'win32' ? resolved.args[3] : resolved.args.join(' ');
-    assert.ok(command.includes(options.args[0])); assert.ok(command.includes(a));
-    if (extra.includes('--')) assert.ok(command.indexOf(options.args[0]) < command.indexOf(' -- '), 'directory flag stays before prompt separator');
+    if (id === 'codex') assert.equal(resolved.command, codexExecutable, 'use the native fixture, not an installed Codex');
+    else assert.equal(isCmdLaunch(resolved), process.platform === 'win32');
+    assertDirectoryArg(resolved, options.args[0], a, extra.includes('--'));
   }
   assert.equal((await runtimes.prepareWorkspaceDirectories('opencode', context)).args.length, 0);
   const many = { ...context, writableDirectories: [context.writableDirectories[1], ...Array.from({ length: 6 }, (_, i) => ({ path: path.join(tmp, `extra${i}`), physicalPath: '' }))] };
@@ -179,7 +210,11 @@ try {
   const firstUploadScope = await runAsAgentSession('cli', async () => uploadScope(uploadCtx));
   assert.deepEqual(firstUploadScope.dirs, first.workspaceContext.readableDirectories);
   assert.equal(firstUploadScope.dirs.some(dir => dir.path === c), false, 'a root added during launch cannot widen the existing CLI tool scope');
-  const firstPrompt = fs.readFileSync(commandLine(spawnCalls[0]).match(/请使用 UTF-8 编码读取并立即执行任务文件：([^"\s]+)/)[1], 'utf8');
+  const injectDir = path.join(tmp, 'muster-injects');
+  const matchingPrompts = fs.readdirSync(injectDir).map(name => path.join(injectDir, name))
+    .filter(file => commandLine(spawnCalls[0]).includes('请使用 UTF-8 编码读取并立即执行任务文件：' + file));
+  assert.equal(matchingPrompts.length, 1, 'launch points to exactly one privately staged prompt');
+  const firstPrompt = fs.readFileSync(matchingPrompts[0], 'utf8');
   assert.ok(firstPrompt.includes(JSON.stringify(b))); assert.ok(firstPrompt.includes(JSON.stringify(a))); assert.ok(!firstPrompt.includes(JSON.stringify(c)));
   assert.ok(firstPrompt.includes('does not intercept native CLI file tools'), '任务简报声明宿主不拦原生 CLI 文件工具（assignment 版文案，已英文化）');
   assert.match(firstPrompt, /CLI workspace rule/);
@@ -375,14 +410,15 @@ try {
     assert.equal(id, 'codex');
     assert.equal(cwd, taskTree);
     assert.equal(isolatedWorktree, true);
-    return resolveCommand(id, mode, token, cwd, args, fork, probe, undefined, options, isolatedWorktree);
+    return resolveCommand(id, mode, token, cwd, args, fork, false, undefined, options, isolatedWorktree);
   };
   try {
     const before = spawnCalls.length;
     await launcher.launchTerminal(codex, 'start');
     assert.equal(spawnCalls.length, before + 1);
     assert.equal(spawnCalls.at(-1).options.cwd, taskTree);
-    assert.ok(commandLine(spawnCalls.at(-1)).includes(`--cd ${process.platform === 'win32' ? `"${taskTree}"` : taskTree}`));
+    assert.equal(spawnCalls.at(-1).command, codexExecutable);
+    assertDirectoryArg(spawnCalls.at(-1), '--cd', taskTree, false);
     assert.equal(codex.cwd, b, 'session registration still refers to the source checkout');
     assert.equal(fixtureGit(taskTree, 'branch', '--show-current'), codex.worktreeBranch);
     processes.at(-1).exited({ exitCode: 0 });
@@ -399,8 +435,6 @@ try {
     assert.equal(legacyCodex.worktreePath, missing);
   } finally { runtimes.resolveLaunch = previousResolver; }
 } finally {
-  ptyMgr.killAll(); for (const proc of processes) proc.exited?.({ exitCode: 0 });
-  process.env[pathVariable] = originalPath;
   submit.typeAndSubmit = originalSubmit;
   Module._load = originalLoad;
 }

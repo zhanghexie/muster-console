@@ -1,16 +1,18 @@
 /** Real mailbox + seeded TUI script + production Pi receive method. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
-const root = process.cwd(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mail-native-'));
+await using fixture = createTemporaryFixture('mail-native-');
+const root = process.cwd(), tmp = fixture.path;
 const compile = createSharedCompiler(root, tmp);
 const load = p => import(pathToFileURL(compile(p)).href);
 const store = await load('main/metaAgent/messageStore.ts');
+fixture.defer(store.resetMessageStoreChainsForTest);
 const { RuntimeHost } = await load('main/runtime/host.ts');
 const { deliverMailboxNotice } = await load('main/messages/communication.ts');
 const { sendInterruptMail } = await load('main/messages/interrupt.ts');
@@ -31,12 +33,13 @@ function world() {
     isChatRuntime: () => false, onLifecycle: () => () => {}, getCliWorkspaceContext: () => undefined
   }, workspaces: { list: () => [{ id: 'ws', path: dir }] }, resolveBubbleWorkspaceId: () => 'ws',
   pty: { isRunning: () => true, write() { writes++; throw new Error('keyboard fallback must not run'); } } };
-  const off = attachMailboxWakes(ctx);
+  const owner = attachMailboxWakes(ctx);
+  const off = async () => { owner(); await owner.drain(); };
   return { ctx, child, dir, ledger, off, writes: () => writes,
     send: (args = {}) => sendInterruptMail(ctx, { from: 'parent', to: 'child', text: 'new instructions',
       idempotencyKey: 'priority', ...args }) };
 }
-try {
+{
   const immediate = world();
   try {
     await assert.rejects(() => store.appendAgentMessageToStore(immediate.dir, 'ws', {
@@ -52,7 +55,7 @@ try {
     immediate.ctx.sessions.getCliWorkspaceContext = () => binding;
     const receipt = await deliverMailboxNotice(immediate.ctx, 'child', 'ws', 'notice', 'immediate', () => needed);
     assert.equal(receipt.status, 'accepted', 'a successful wake may start work and read mail before acknowledgement');
-  } finally { immediate.off(); }
+  } finally { await immediate.off(); }
   const selfReader = world();
   try {
     let busy = true, sends = 0, notice = '';
@@ -73,7 +76,7 @@ try {
     assert.equal(sends, 1, 'unread idle mail wakes once, independently of preview/read');
     assert.match(notice, /host\.mail\.read/);
     assert.doesNotMatch(notice, /sessions\.readMessages/);
-  } finally { selfReader.off(); }
+  } finally { await selfReader.off(); }
   const w = world();
   try {
     const builtinsDir = path.join(w.dir, 'builtins');
@@ -122,7 +125,7 @@ try {
     assert.doesNotMatch(received[1].text, /sessions\.readMessages/);
     await assert.rejects(w.send({ from: 'stranger' }), /直接子/);
     assert.equal(w.ledger().messages.length, 1);
-  } finally { w.off(); }
+  } finally { await w.off(); }
 
   const unready = world();
   try {
@@ -130,7 +133,7 @@ try {
     unready.ctx.runtimes = { async loadModule() { return { async receiveMessage() { throw new Error('must wait for engine identity'); } }; } };
     const result = await deliverMailboxNotice(unready.ctx, 'child', 'ws', 'notice', 'unready', () => true);
     assert.equal(result.status, 'deferred'); assert.equal(unready.writes(), 0);
-  } finally { unready.off(); }
+  } finally { await unready.off(); }
 
   for (const response of ['throw', 'invalid', 'stale']) {
     const w = world();
@@ -147,7 +150,7 @@ try {
       await assert.rejects(w.send(), /状态未知/);
       assert.equal(calls, 1, 'unknown delivery cannot be replayed or switch to keyboard');
       assert.equal(w.writes(), 0);
-    } finally { w.off(); }
+    } finally { await w.off(); }
   }
 
   const retryNative = world();
@@ -167,7 +170,7 @@ try {
     assert.equal(retryNative.ledger().messages[0].deliveryMethod, 'steered');
     assert.equal(retryNative.ledger().messages[0].interruption, 'accepted');
     assert.equal(retryNative.writes(), 0); assert.ok(calls >= 2);
-  } finally { retryNative.off(); }
+  } finally { await retryNative.off(); }
 
   const uncertain = world();
   try {
@@ -179,7 +182,7 @@ try {
     assert.equal(uncertain.ledger().messages[0].wakeUncertain, true);
     await flushMailboxWake(uncertain.ctx, 'child', 'ws');
     assert.equal(calls, 1, 'ordinary native delivery must not replay unknown input either');
-  } finally { uncertain.off(); }
+  } finally { await uncertain.off(); }
 
   // Pi currently queues follow-up messages; exercise its actual adapter policy.
   const ts = createRequire(import.meta.url)('typescript');
@@ -208,8 +211,8 @@ try {
       for (let n = 0; n < 100 && !lateReady.ledger().messages[0].notifiedAt; n++) await new Promise(r => setTimeout(r, 10));
       assert.equal(attempts, 6, 'no idle event: definitely unsubmitted wake still recovers after the initial burst');
       assert.equal(lateReady.ledger().messages[0].deliveryMethod, 'sent');
-    } finally { wakes.dispose(); }
-  } finally { lateReady.off(); }
+    } finally { wakes.dispose(); await wakes.drain(); }
+  } finally { await lateReady.off(); }
 
   const deferred = world();
   try {
@@ -220,6 +223,6 @@ try {
     assert.match(deferred.ledger().messages[0].wakeDeferred, /native ready/);
     assert.equal(deferred.ledger().messages[0].wakeError, undefined);
     assert.equal(deferred.ledger().messages[0].notifiedAt, undefined);
-  } finally { deferred.off(); }
+  } finally { await deferred.off(); }
   console.log('mailbox-runtime-communication: OK (builtin TUI, Pi queue policy, native receipts, no unknown replay, durable deferral)');
-} finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}

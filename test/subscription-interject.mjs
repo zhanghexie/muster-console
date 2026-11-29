@@ -1,17 +1,18 @@
 ﻿import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'subscription-interject-'));
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
+await using fixture = createTemporaryFixture('subscription-interject-');
+const tmp = fixture.path;
 const originalNow = Date.now;
 try {
   const compile = createSharedCompiler(process.cwd(), path.join(tmp, 'compiled'));
   const load = p => import(pathToFileURL(compile(p)).href);
   const store = await load('main/metaAgent/messageStore.ts');
   const { deliverAgentMessage } = await load('main/messages/deliver.ts');
-  const { MailboxWakes } = await load('main/messages/wake.ts');
+  const { attachMailboxWakes, MailboxWakes } = await load('main/messages/wake.ts');
   const { interjectHostNotification } = await load('main/agentSession/piInterject.ts');
   let noHistoryListener, noHistoryAccepted = false;
   const noHistory = { isStreaming: true, subscribe(fn) { noHistoryListener = fn; return () => {}; },
@@ -23,6 +24,7 @@ try {
   let now = originalNow(), busy = true, reject = false, interjects = 0, idleWakes = 0, submitted;
   Date.now = () => now;
   store.setAgentMessagesUserDataDir(path.join(tmp, 'user'));
+  fixture.defer(store.resetMessageStoreChainsForTest);
   let listener, entries = [];
   const pi = { isStreaming: true, subscribe(fn) { listener = fn; return () => { listener = undefined; }; },
     sessionManager: { getEntries: () => entries },
@@ -37,11 +39,13 @@ try {
     sessions: { get: () => undefined, broadcastMessagesChanged() {} },
     orchestrator: { isBusy: () => busy, getHumanWait: () => null,
       async interjectHostNotification(_ws, delivery) { interjects++; return interjectHostNotification(pi, delivery, () => busy, () => {}); } } };
+  ownMailboxWakes(fixture, ctx, attachMailboxWakes);
   const wakes = new MailboxWakes(ctx, async (_ctx, _recipient, _ws, _text, _id, _needed, options) => {
     if (busy) return false;
     idleWakes++; const batch = await options.notification.prepare(); if (batch) await options.notification.accepted(batch);
     return true;
   });
+  fixture.defer(async () => { wakes.dispose(); await wakes.drain(); });
   let n = 0;
   const event = async digest => deliverAgentMessage(ctx, { from: 'host', to: 'orchestrator:w', workspaceId: 'w',
     text: JSON.stringify({type:'event-subscription',eventType:'issue',source:'gitlab',summary:'issue',data:{eventId:`e${++n}`,untrusted:true}}),
@@ -61,6 +65,5 @@ try {
   busy=false; await wakes.flush('orchestrator:w','w'); assert.equal(rows()[2].read,false, 'uncertain subscription delivery is not replayed on idle');
   busy=true; await event(true); now += 46000; await wakes.flush('orchestrator:w','w');
   assert.equal(interjects,2,'digest never wakes independently'); assert.equal(rows()[3].read,false);
-  wakes.dispose();
-} finally { Date.now = originalNow; fs.rmSync(tmp,{recursive:true,force:true,maxRetries:3}); }
+} finally { Date.now = originalNow; }
 console.log('subscription-interject: ok');
