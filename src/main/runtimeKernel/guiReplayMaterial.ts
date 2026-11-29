@@ -3,6 +3,8 @@ import { jsonEqual, type GuiChatMessage, type GuiToolCallView } from '../../shar
 import { replayMessage, type SessionReplayMaterial, type SessionReplayStep } from '../../shared/sessionReplay';
 import type { EventEnvelope, SessionRangeQuery } from './contracts';
 
+export const GUI_TOOL_OUTPUT_DELTA_EVENT = 'gui-session/tool-output-delta';
+
 interface Track {
   message: GuiChatMessage;
   steps: SessionReplayStep[];
@@ -12,6 +14,7 @@ interface Track {
 }
 type StreamEvent =
   | { kind: 'delta'; messageId: string; deltaKind: 'text' | 'thinking'; delta: string }
+  | { kind: 'tool-output-delta'; messageId: string; toolId: string; delta: string }
   | { kind: 'tool'; messageId: string; part: { kind: 'tool'; tool: GuiToolCallView } };
 
 function addStep(track: Track, at: number, event: StreamEvent): boolean {
@@ -25,6 +28,12 @@ function addStep(track: Track, at: number, event: StreamEvent): boolean {
     track.tools.set(tool.id, { index, latest: tool });
     track.lengths[index] = 0;
     track.steps.push({ at, partIndex: index, tool });
+  } else if (event.kind === 'tool-output-delta') {
+    const previous = track.tools.get(event.toolId);
+    if (!previous) return false;
+    const tool = { ...previous.latest, output: (previous.latest.output ?? '') + event.delta };
+    previous.latest = tool;
+    track.steps.push({ at, partIndex: previous.index, tool });
   } else {
     const last = parts[index - 1];
     if (last?.kind === event.deltaKind && track.lengths[index - 1] < last.text.length) index--;
@@ -60,7 +69,7 @@ export async function guiReplayMaterial(source: GuiChatMessage[], lastSeq: numbe
     const last = page.at(-1);
     if (!last || last.seq < fromSeq) throw new Error(t('读取会话回放期间事件记录发生变化，请重试'));
     for (const entry of page) {
-      if (entry.type !== 'gui-session.delta' && entry.type !== 'gui-session.tool') continue;
+      if (entry.type !== 'gui-session.delta' && entry.type !== 'gui-session.tool' && entry.type !== GUI_TOOL_OUTPUT_DELTA_EVENT) continue;
       const event = entry.payload as StreamEvent;
       const track = candidates.get(event.messageId);
       if (track && !addStep(track, entry.createdAt, event)) candidates.delete(event.messageId);

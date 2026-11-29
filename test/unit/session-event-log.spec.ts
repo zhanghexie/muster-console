@@ -19,6 +19,10 @@ function event(sessionId: string, type: string, payload: unknown) {
   return { eventId: `${type}-${Math.random()}`, sessionId, seq: 999, type, schemaVersion: 1, createdAt: Date.now(), payload };
 }
 
+function encodedBytes(envelope: ReturnType<typeof event>, seq: number): number {
+  return Buffer.byteLength(`${JSON.stringify({ ...envelope, seq })}\n`, 'utf8');
+}
+
 describe('SessionEventLog', () => {
   it('keeps accepted batches readable during async flush and replays a shared writer without duplicates', async () => {
     const root = createRoot(), log = new SessionEventLog(root, 'flush-race', { writeBehindMs: 60_000 });
@@ -198,17 +202,204 @@ describe('SessionEventLog', () => {
     await expect(log.append(event('other', 'message', {}))).rejects.toThrow('another session');
   });
 
-  it('bounds pending encoded bytes without advancing the sequence on rejection', () => {
-    const log = new SessionEventLog(createRoot(), 'pending-budget', { writeBehindMs: 60_000, maxPendingBytes: 450 });
-    const first = event('pending-budget', 'message', { text: 'a'.repeat(100) });
-    expect(log.appendSync(first)).toEqual({ seq: 1 });
-    expect(log.pendingBytesCount).toBeGreaterThan(0);
-    expect(() => log.appendSync(event('pending-budget', 'message', { text: 'b'.repeat(100) })))
-      .toThrow('pending byte limit exceeded');
-    expect(log.readRangeSync({ limit: 10 }).map(item => item.seq)).toEqual([1]);
-    expect(log.pendingBytesCount).toBeLessThanOrEqual(450);
+  it('drains the accepted prefix before a synchronous append would exceed the byte budget', () => {
+    const root = createRoot(), sessionId = 'pending-budget';
+    const first = event(sessionId, 'message', { text: '消息'.repeat(50) });
+    const serialize = vi.fn(() => first.payload);
+    const next = event(sessionId, 'message', { text: 'b'.repeat(100) });
+    const log = new SessionEventLog(root, sessionId, { writeBehindMs: 60_000, maxPendingBytes: encodedBytes(first, 1) });
+    expect(log.appendSync({ ...first, payload: { toJSON: serialize } })).toEqual({ seq: 1 });
+    expect(log.pendingBytesCount).toBe(encodedBytes(first, 1));
+    expect(log.appendSync(next)).toEqual({ seq: 2 });
+    expect(fs.statSync(path.join(root, `${sessionId}.ndjson`)).size).toBe(encodedBytes(first, 1));
+    expect(log.pendingBytesCount).toBe(encodedBytes(next, 2));
     log.flushSync();
     expect(log.pendingBytesCount).toBe(0);
+    expect(serialize).toHaveBeenCalledTimes(1);
+    expect(log.readAllSync().map(item => item.seq)).toEqual([1, 2]);
+  });
+
+  it('rejects an individually oversized event without draining, advancing seq, or notifying listeners', () => {
+    const root = createRoot(), sessionId = 'oversized-event';
+    const log = new SessionEventLog(root, sessionId, { writeBehindMs: 60_000, maxPendingBytes: 450 });
+    const listener = vi.fn();
+    log.subscribeLive(listener);
+    const first = event(sessionId, 'message', {});
+    const oversized = event(sessionId, 'gui-session.snapshot', { text: '界'.repeat(250) });
+    log.appendSync(first);
+    expect(() => log.appendSync(oversized)).toThrow(`gui-session.snapshot is ${encodedBytes(oversized, 2)} bytes`);
+    expect(log.pendingBytesCount).toBe(encodedBytes(first, 1));
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(fs.existsSync(path.join(root, `${sessionId}.ndjson`))).toBe(false);
+    expect(log.appendSync(event(sessionId, 'message', {}))).toEqual({ seq: 2 });
+    log.flushSync();
+  });
+
+  it('advances an already scheduled write-behind flush when pending bytes approach the budget', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sessionId = 'urgent-flush';
+    const first = event(sessionId, 'message', { text: 'a'.repeat(50) });
+    const next = event(sessionId, 'message', { text: 'b'.repeat(250) });
+    const log = new SessionEventLog(createRoot(), sessionId, {
+      writeBehindMs: 60_000, maxPendingBytes: encodedBytes(first, 1) + encodedBytes(next, 2) + 20
+    });
+    const flush = vi.spyOn(log, 'flush');
+    try {
+      log.appendSync(first);
+      log.appendSync(next);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(flush).toHaveBeenCalledWith('write-behind');
+      await flush.mock.results[0]?.value;
+      expect(log.pendingBytesCount).toBe(0);
+    } finally {
+      log.flushSync();
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports the actual write-behind failure, backs off, and recovers accepted events without a new append', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const sessionId = 'failed-write-behind';
+    const first = event(sessionId, 'message', { text: 'a'.repeat(100) });
+    const next = event(sessionId, 'gui-session.delta', { text: 'b'.repeat(100) });
+    const log = new SessionEventLog(createRoot(), sessionId, {
+      writeBehindMs: 10, maxPendingBytes: encodedBytes(first, 1) + encodedBytes(next, 2) - 1
+    });
+    const failure = Object.assign(new Error('ENOSPC: no space left for fact log'), { code: 'ENOSPC' });
+    const writer = vi.spyOn(fs.promises, 'appendFile').mockRejectedValue(failure);
+    const flush = vi.spyOn(log, 'flush');
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      log.appendSync(first);
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(flush.mock.results[0]?.value).rejects.toThrow(failure.message);
+      expect(() => log.appendSync(next)).toThrow(failure.message);
+      expect(() => log.appendSync(event(sessionId, 'message', {}))).toThrow(failure.message);
+      expect(log.appendSync(first)).toEqual({ seq: 1 });
+      expect(log.pendingBytesCount).toBe(encodedBytes(first, 1));
+      expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('flush failed'), expect.objectContaining({
+        sessionId,
+        pendingBytes: encodedBytes(first, 1),
+        eventType: first.type,
+        eventBytes: encodedBytes(first, 1)
+      }), failure);
+
+      await vi.advanceTimersByTimeAsync(199);
+      expect(flush).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(flush.mock.results[1]?.value).rejects.toMatchObject({ cause: failure });
+      writer.mockRestore();
+      await vi.advanceTimersByTimeAsync(399);
+      expect(flush).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(flush.mock.results[2]?.value).resolves.toBeUndefined();
+      expect(log.hasPendingWrites).toBe(false);
+      expect(log.appendSync(next)).toEqual({ seq: 2 });
+    } finally {
+      writer.mockRestore();
+      diagnostic.mockRestore();
+      log.flushSync();
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits for an in-flight flush on asynchronous admission without starting a second writer', async () => {
+    const sessionId = 'inflight-budget';
+    const first = event(sessionId, 'message', { text: 'a'.repeat(100) });
+    const next = event(sessionId, 'message', { text: 'b'.repeat(100) });
+    const log = new SessionEventLog(createRoot(), sessionId, {
+      writeBehindMs: 60_000, maxPendingBytes: encodedBytes(first, 1) + encodedBytes(next, 2) - 1
+    });
+    log.appendSync(first);
+    const append = fs.promises.appendFile.bind(fs.promises);
+    let unblock!: () => void;
+    const writer = vi.spyOn(fs.promises, 'appendFile').mockImplementationOnce(async (...args) => {
+      await new Promise<void>(resolve => { unblock = resolve; });
+      return append(...args);
+    });
+    const flush = log.flush('blocked');
+    let admitted: Promise<unknown> | undefined;
+    try {
+      await vi.waitFor(() => expect(unblock).toBeTypeOf('function'));
+      expect(() => log.appendSync(next)).toThrow('in-flight flush');
+      admitted = log.append(next).catch(error => error);
+      await Promise.resolve();
+      expect(log.pendingBytesCount).toBe(encodedBytes(first, 1));
+      expect(writer).toHaveBeenCalledTimes(1);
+      unblock();
+      await expect(admitted).resolves.toEqual({ seq: 2 });
+    } finally {
+      unblock?.();
+      await flush;
+      await admitted;
+      writer.mockRestore();
+      log.flushSync();
+    }
+  });
+
+  it.each(['sync', 'async'])('retains exact bytes and repairs a partial %s append before retrying', async mode => {
+    const root = createRoot(), sessionId = `partial-${mode}`;
+    const log = new SessionEventLog(root, sessionId, { writeBehindMs: 60_000 });
+    const file = path.join(root, `${sessionId}.ndjson`);
+    log.appendSync(event(sessionId, 'message', { text: 'committed' }));
+    log.flushSync();
+    log.appendSync(event(sessionId, 'message', { text: 'pending one' }));
+    log.appendSync(event(sessionId, 'message', { text: 'pending two 界' }));
+    const pendingBytes = log.pendingBytesCount;
+    const append = fs.appendFileSync.bind(fs);
+    const failPartway = (_file: unknown, data: unknown): never => {
+      const encoded = Buffer.from(String(data), 'utf8');
+      append(file, encoded.subarray(0, encoded.indexOf('界') + 1));
+      throw new Error('interrupted append');
+    };
+    const writer = mode === 'sync'
+      ? vi.spyOn(fs, 'appendFileSync').mockImplementationOnce(failPartway)
+      : vi.spyOn(fs.promises, 'appendFile').mockImplementationOnce(async (file, data) => failPartway(file, data));
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const flush = async () => { if (mode === 'sync') log.flushSync(); else await log.flush('test'); };
+    try {
+      await expect(flush()).rejects.toThrow('interrupted append');
+      expect(log.pendingBytesCount).toBe(pendingBytes);
+      expect(log.readAllSync().map(item => item.seq)).toEqual([1, 2, 3]);
+      expect((await log.readRange({ limit: 10 })).map(item => item.seq)).toEqual([1, 2, 3]);
+      if (mode === 'async') {
+        const partial = fs.readFileSync(file);
+        const foreign = Buffer.from(partial);
+        foreign[foreign.length - 1] = 0;
+        fs.writeFileSync(file, foreign);
+        await expect(flush()).rejects.toThrow('tail differs from the failed append');
+        expect(fs.readFileSync(file)).toEqual(foreign);
+        expect(log.pendingBytesCount).toBe(pendingBytes);
+        fs.writeFileSync(file, partial);
+      }
+      await flush();
+      expect(log.pendingBytesCount).toBe(0);
+      expect(new SessionEventLog(root, sessionId).readAllSync()).toMatchObject([
+        { seq: 1 }, { seq: 2 }, { seq: 3, payload: { text: 'pending two 界' } }
+      ]);
+    } finally {
+      writer.mockRestore();
+      diagnostic.mockRestore();
+    }
+  });
+
+  it.each(['sync', 'async'])('does not requeue a committed %s append on an index stamp failure', async mode => {
+    const root = createRoot(), sessionId = `index-stamp-${mode}`;
+    const log = new SessionEventLog(root, sessionId, { writeBehindMs: 60_000 });
+    log.appendSync(event(sessionId, 'message', { text: 'committed' }));
+    const stamp = vi.spyOn(fs, 'statSync').mockImplementationOnce(() => { throw new Error('index stamp unavailable'); });
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      if (mode === 'sync') log.flushSync(); else await log.flush('test');
+      expect(log.pendingBytesCount).toBe(0);
+      expect(log.readAllSync().map(item => item.seq)).toEqual([1]);
+      expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('index stamp failed'), expect.any(Error));
+    } finally {
+      stamp.mockRestore();
+      diagnostic.mockRestore();
+    }
+    log.flushSync();
+    expect(new SessionEventLog(root, sessionId).readAllSync().map(item => item.seq)).toEqual([1]);
   });
 
   it('forks in bounded batches without reading the full log or including later appends', async () => {
