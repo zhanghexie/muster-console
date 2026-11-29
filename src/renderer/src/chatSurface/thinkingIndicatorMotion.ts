@@ -4,15 +4,16 @@ import { registerRevealTask } from './revealTicker';
 const RATE_WINDOW_SECONDS = 0.45;
 const BAND_ENTER_RATE = 1200;
 const BAND_LEAVE_RATE = 800;
-const MAX_PENDING = 32;
-const MAX_FINISH_PENDING = 8;
+const MAX_PENDING_UNITS = 1024;
 const TRACK_CHECKPOINT = 160;
 const MAX_TRACK_UNITS = 1024;
-const MAX_RENDER_RATE = 96;
-const FINISH_RENDER_RATE = 28;
-const BASE_SCROLL_SPEED = 72;
-const MAX_SCROLL_SPEED = 440;
-const MAX_LEAD = 36;
+const TRIM_MARGIN = 36;
+const MIN_RENDER_RATE = 30;
+const MAX_RENDER_RATE = 460;
+const BACKLOG_SECONDS = 0.12;
+const SCROLL_RESPONSE = 8;
+const MAX_FRAME_SECONDS = 1 / 30;
+const MAX_FRAME_UNITS = Math.ceil(MAX_RENDER_RATE * MAX_FRAME_SECONDS);
 
 /** Owns one Text node and its observers for the useful lifetime of the live layer. */
 export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement, onDrained: () => void) {
@@ -26,6 +27,7 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
   let rate = 0;
   let sampledAt = 0;
   let bandSince: number | null = null;
+  let bandLeaveRate = BAND_LEAVE_RATE;
   let ending = false;
   let stopped = false;
   let detachFrame: (() => void) | undefined;
@@ -95,31 +97,35 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
   doc.addEventListener('visibilitychange', onVisibilityChange);
 
   function tick(dt: number, now: number): void {
-    // Limit missed-frame catch-up as well as speed during regular frames.
-    dt = Math.min(dt, 1 / 30);
-    const inputRate = rateAt(now);
+    dt = Math.min(dt, MAX_FRAME_SECONDS);
     trimming = false;
-    let appended = false;
     if (lead) {
-      // A square-root response separates sustained rates while damping chunk bursts.
-      const scrollSpeed = Math.min(MAX_SCROLL_SPEED, BASE_SCROLL_SPEED + 18 * Math.sqrt(inputRate));
-      lead -= Math.min(lead * -Math.expm1(-14 * dt), scrollSpeed * dt);
+      lead *= Math.exp(-SCROLL_RESPONSE * dt);
       if (lead < 0.2) lead = 0;
       position();
     }
-    if (checkpoint && viewportWidth && width - checkpoint.width > viewportWidth + lead + MAX_LEAD) {
+    if (pending) {
+      // Spend the character budget independently of the transform. A backlog
+      // raises the reveal rate so the smoothed estimate doesn't leave text behind.
+      const pace = Math.max(MIN_RENDER_RATE, rateAt(now), pending.length / BACKLOG_SECONDS);
+      const renderRate = ending ? MAX_RENDER_RATE : Math.min(MAX_RENDER_RATE, pace);
+      credit = Math.min(MAX_FRAME_UNITS, credit + renderRate * dt);
+    }
+    let appended = false;
+    if (checkpoint && viewportWidth && width - checkpoint.width > viewportWidth + lead + TRIM_MARGIN) {
       // All of this prefix is past the left mask. The right anchor keeps the
       // remaining glyphs in place when the track gets shorter.
       trimming = true;
       text.deleteData(0, checkpoint.count);
       checkpoint = undefined;
-    } else if (text.length > MAX_TRACK_UNITS - 3) {
-      // If no prefix is safely offscreen, keep the current line and wait.
-      pending = '';
-    } else if (pending && (lead < MAX_LEAD || ending)) {
-      const renderRate = ending ? FINISH_RENDER_RATE : Math.min(MAX_RENDER_RATE, Math.max(10, inputRate * 0.9));
-      credit = Math.min(3, credit + renderRate * dt);
-      let count = Math.min(pending.length, Math.floor(credit));
+    } else if (pending) {
+      const room = MAX_TRACK_UNITS - text.length;
+      if (room < (isHighSurrogate(pending.charCodeAt(0)) ? 2 : 1)) {
+        if (ending) finish();
+        else showBand(now, MAX_RENDER_RATE);
+        return;
+      }
+      let count = Math.min(pending.length, Math.floor(credit), room);
       if (isHighSurrogate(pending.charCodeAt(count - 1))) count -= 1;
       if (count > 0) {
         text.appendData(pending.slice(0, count));
@@ -134,8 +140,11 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
     else if (!ending && !hasText && !lead) { credit = 0; stopFrame(); }
   }
 
-  function showBand(now: number): void {
-    bandSince ??= now;
+  function showBand(now: number, leaveRate = BAND_LEAVE_RATE): void {
+    if (bandSince === null) {
+      bandSince = now;
+      bandLeaveRate = leaveRate;
+    }
     if (viewport.dataset.mode !== 'band') viewport.dataset.mode = 'band';
     pending = '';
     stopFrame();
@@ -158,7 +167,7 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
       // per chunk does not scale with the length of a long thought.
       const deltaLength = next.length - source.length;
       const overlap = Math.max(0, source.length - 64);
-      const append = deltaLength >= 0 && (bandSince !== null || deltaLength > MAX_PENDING || next.startsWith(source.slice(overlap), overlap));
+      const append = deltaLength >= 0 && (bandSince !== null || next.startsWith(source.slice(overlap), overlap));
       const start = append ? source.length : 0;
       source = next;
       const size = next.length - start;
@@ -170,7 +179,7 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
           return;
         }
         if (bandSince !== null) {
-          if (rate > BAND_LEAVE_RATE || now - bandSince < MOTION.loopMs) return;
+          if (rate > bandLeaveRate || now - bandSince < MOTION.loopMs) return;
           bandSince = null;
           resetTrack();
         } else if (!append) {
@@ -180,29 +189,25 @@ export function bindThinkingIndicator(viewport: HTMLElement, track: HTMLElement,
         }
       }
       if (bandSince === null && (append || !done)) {
-        const recent = recentUnits(next, MAX_PENDING, start);
-        const chunk = `${spacePending ? ' ' : ''}${recent.replace(/\s+/g, ' ')}`;
+        if (pending.length + size + Number(spacePending) > MAX_PENDING_UNITS) {
+          if (done) finish();
+          else showBand(now, MAX_RENDER_RATE);
+          return;
+        }
+        const chunk = `${spacePending ? ' ' : ''}${next.slice(start).replace(/\s+/g, ' ')}`;
         spacePending = chunk.endsWith(' ');
         const normalized = chunk.trim();
         if (normalized) {
           const needsSpace = (text.length || pending.length) && chunk.startsWith(' ');
-          // Drop stale, unpainted preview content without moving visible glyphs.
-          pending = recentUnits(`${pending}${needsSpace ? ' ' : ''}${normalized}`, MAX_PENDING);
+          pending += `${needsSpace ? ' ' : ''}${normalized}`;
         }
       }
     }
-    if (done && pending.length > MAX_FINISH_PENDING) pending = recentUnits(pending, MAX_FINISH_PENDING);
     if (done && (doc.hidden || bandSince !== null || !pending)) finish();
     else if (bandSince === null && (pending || lead)) schedule();
   }
 
   return { receive, dispose };
-}
-
-function recentUnits(value: string, limit: number, start = 0): string {
-  let offset = Math.max(start, value.length - limit);
-  if (offset > start && isHighSurrogate(value.charCodeAt(offset - 1))) offset += 1;
-  return value.slice(offset);
 }
 
 function isHighSurrogate(code: number): boolean {

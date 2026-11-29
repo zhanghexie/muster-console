@@ -86,8 +86,8 @@ describe('实时单行思考', () => {
     measure(track.parentElement!, 350);
     view.rerender(<ThinkingIndicator text={'一 二\n三 四五六七八'} durationMs={null} />);
     expect(track.textContent).toBe('');
-    advance(230);
-    expect(track.textContent).toMatch(/^一 二?/);
+    advance(64);
+    expect(track.textContent).toMatch(/^一/);
     expect(track.textContent).not.toContain('八');
     measure(track, 40);
     const x = () => Number(track.style.transform.match(/translate3d\(([\d.]+)px/)?.[1]);
@@ -95,7 +95,7 @@ describe('实时单行思考', () => {
     advance(16);
     const moved = startX - x();
     expect(moved).toBeGreaterThan(0);
-    expect(moved).toBeLessThan(4);
+    expect(moved).toBeLessThan(startX / 3);
     advance(1400);
     expect(track.firstChild).toBe(node);
     expect(track.textContent).toBe('一 二 三 四五六七八');
@@ -126,54 +126,112 @@ describe('实时单行思考', () => {
     expect(viewport.getAttribute('data-mode')).toBe('text');
   });
 
-  it.each([
-    { rate: 30, expected: 'text', pixelsPerSecond: [145, 190] },
-    { rate: 100, expected: 'text', pixelsPerSecond: [225, 280] },
-    { rate: 400, expected: 'text', pixelsPerSecond: [380, 445] },
-    { rate: 2500, expected: 'band' }
-  ])('$rate/s 档显示 $expected，三档文字实际横移速度可区分', ({ rate, expected, pixelsPerSecond }) => {
+  it.each([30, 100, 400])('%i/s 档稳态追加跟上输入，结束后逐字相等', rate => {
+    const append = vi.spyOn(Text.prototype, 'appendData');
     const view = render(<ThinkingIndicator text="" durationMs={null} />);
     const track = readTrack(view.container);
     const viewport = track.parentElement!;
     measure(viewport, 350);
-    const batch = '字'.repeat(rate / 10);
     let input = '';
     let measured = 0;
-    const glyphX = () => Number(track.style.transform.match(/translate3d\(([\d.]+)px/)?.[1] ?? 0) - measured;
-    let settledX = 0;
-    for (let step = 0; step < 18; step += 1) {
-      input += batch;
-      view.rerender(<ThinkingIndicator text={input} durationMs={null} />);
-      advance(100, () => {
-        const width = track.textContent!.length * 10;
-        if (width === measured) return;
+    let previousLead = 0;
+    let travelled = 0;
+    const appendedText = () => append.mock.calls.map(([delta]) => delta).join('');
+    const readLead = () => Number(track.style.transform.match(/translate3d\(([\d.]+)px/)?.[1] ?? 0);
+    const measureTrack = () => {
+      travelled += previousLead - readLead();
+      const width = track.textContent!.length * 10;
+      if (width !== measured) {
         measured = width;
         measure(track, width);
-      });
-      if (expected === 'text') expect(viewport.dataset.mode).not.toBe('band');
-      if (step === 9) settledX = glyphX();
+      }
+      previousLead = readLead();
+    };
+    let warmupCount = 0;
+    let warmupTravel = 0;
+    for (let step = 0; step < 40; step += 1) {
+      const offset = input.length;
+      input += Array.from({ length: rate / 10 }, (_, index) => String.fromCharCode(0x4e00 + offset + index)).join('');
+      view.rerender(<ThinkingIndicator text={input} durationMs={null} />);
+      advance(100, measureTrack);
+      expect(viewport.dataset.mode).toBe('text');
+      expect(track.textContent!.length).toBeLessThanOrEqual(1024);
+      if (step === 19) {
+        warmupCount = appendedText().length;
+        warmupTravel = travelled;
+      }
     }
-    expect(viewport.dataset.mode).toBe(expected);
-    if (expected === 'band') expect(revealTickerIdle()).toBe(true);
-    else expect(track.textContent!.length).toBeGreaterThan(0);
-    if (pixelsPerSecond) {
-      const observed = (settledX - glyphX()) / 0.8;
-      expect(observed).toBeGreaterThan(pixelsPerSecond[0]);
-      expect(observed).toBeLessThan(pixelsPerSecond[1]);
-    }
+    const measuredRate = (appendedText().length - warmupCount) / 2;
+    expect(measuredRate).toBeGreaterThanOrEqual(rate * 0.95);
+    expect(measuredRate).toBeLessThanOrEqual(rate * 1.05);
+    const pixelsPerSecond = (travelled - warmupTravel) / 2;
+    expect(pixelsPerSecond).toBeGreaterThan(rate * 9);
+    expect(pixelsPerSecond).toBeLessThan(rate * 11);
+    expect(input.startsWith(appendedText())).toBe(true);
+
+    input += '最终追加内容完整保留🙂';
+    view.rerender(<ThinkingIndicator text={input} durationMs={8200} />);
+    advance(1200, measureTrack);
+    expect(appendedText()).toBe(input);
+    expect(screen.getByRole('status', { name: '已思考 · 8.2s' })).toBeTruthy();
+    expect(revealTickerIdle()).toBe(true);
   });
 
-  it('保留待显示文本的最近部分，大批文字结束后有界收尾', () => {
+  it('2500/s 档实际切换扫光，切换后停止 appendData', () => {
+    const append = vi.spyOn(Text.prototype, 'appendData');
+    const view = render(<ThinkingIndicator text="" durationMs={null} />);
+    const viewport = readTrack(view.container).parentElement!;
+    let input = '';
+    for (let step = 0; step < 4; step += 1) {
+      input += '字'.repeat(250);
+      view.rerender(<ThinkingIndicator text={input} durationMs={null} />);
+      advance(100);
+    }
+    expect(viewport.dataset.mode).toBe('band');
+    const count = append.mock.calls.length;
+    view.rerender(<ThinkingIndicator text={input + '字'.repeat(250)} durationMs={null} />);
+    advance(400);
+    expect(append).toHaveBeenCalledTimes(count);
+    expect(revealTickerIdle()).toBe(true);
+  });
+
+  it('正常文字结束时排空整批积压再收尾', () => {
+    const append = vi.spyOn(Text.prototype, 'appendData');
     const text = '旧'.repeat(358) + '尾声';
     const view = render(<ThinkingIndicator text={text} durationMs={null} />);
     const track = readTrack(view.container);
     advance(160);
     expect(track.textContent!.length).toBeGreaterThan(0);
     view.rerender(<ThinkingIndicator text={text} durationMs={8200} />);
-    advance(360);
-    expect(track.textContent).toMatch(/尾声$/);
+    advance(1000);
+    expect(append.mock.calls.map(([delta]) => delta).join('')).toBe(text);
     expect(screen.getByRole('status', { name: '已思考 · 8.2s' })).toBeTruthy();
     expect(revealTickerIdle()).toBe(true);
+  });
+
+  it('帧停顿导致积压超过容量时进入扫光', () => {
+    const view = render(<ThinkingIndicator text="" durationMs={null} />);
+    const track = readTrack(view.container);
+    for (let step = 1; step <= 11; step += 1) {
+      now += 300;
+      view.rerender(<ThinkingIndicator text={'字'.repeat(step * 100)} durationMs={null} />);
+    }
+    expect(track.parentElement?.dataset.mode).toBe('band');
+    expect(track.textContent).toBe('');
+    expect(revealTickerIdle()).toBe(true);
+    let input = '字'.repeat(1100);
+    for (let step = 0; step < 6; step += 1) {
+      advance(250);
+      input += '字'.repeat(150);
+      view.rerender(<ThinkingIndicator text={input} durationMs={null} />);
+    }
+    expect(track.parentElement?.dataset.mode).toBe('band');
+    advance(4000);
+    view.rerender(<ThinkingIndicator text={`${input}恢复`} durationMs={null} />);
+    advance(250);
+    measure(track, 20);
+    expect(track.parentElement?.dataset.mode).toBe('text');
+    expect(track.textContent).toBe('恢复');
   });
 
   it('长时间慢速输出只回收左侧已离开遮罩的前缀，并复用原节点', () => {
