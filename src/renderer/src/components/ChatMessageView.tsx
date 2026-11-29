@@ -519,8 +519,12 @@ function ToolCallStack({
       prefix={t('工具调用')}
     />
   ) : null;
-  const summary = thinking ? (
-    <ThinkingIndicator key={`${thinking.slot.key}:${thinking.slot.startedAt}`} text={thinking.text} durationMs={thinking.slot.durationMs} afterBadge={runningSummary} />
+  // 折叠行只反映「最后一个活动段」：工具收尾时工具摘要覆盖思考徽章（不再追加在
+  // 徽章后）；思考收尾时保留时长徽章并附工具数，避免连续「工具+思考」把工具信息整行掩盖。
+  const lastItem = items[items.length - 1];
+  const endThinking = lastItem && 'thinking' in lastItem ? thinking : undefined;
+  const summary = endThinking ? (
+    <ThinkingIndicator key={`${endThinking.slot.key}:${endThinking.slot.startedAt}`} text={endThinking.text} durationMs={endThinking.slot.durationMs} afterBadge={toolCount > 0 ? <span className="tool-call-group-count">{t('{{n}} 个工具', { n: toolCount })}</span> : null} />
   ) : runningSummary ?? (
     <>
       <ToolActivityIcon active={false} />
@@ -531,7 +535,7 @@ function ToolCallStack({
   return (
     <div className="tool-call-group">
       <AnimatedDetails
-        className={`tool-call-group-details${thinking ? ' is-thinking' : isRunning ? ' is-live' : ''}`}
+        className={`tool-call-group-details${endThinking ? ' is-thinking' : isRunning ? ' is-live' : ''}`}
         summary={summary}
       >
         <div className="tool-call-group-list">

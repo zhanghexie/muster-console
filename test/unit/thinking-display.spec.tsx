@@ -87,6 +87,33 @@ describe('thinking display preference', () => {
     expect(screen.getByText('answer')).toBeTruthy();
   });
 
+  it('folds the activity row to the last segment: a following tool covers the thinking badge, a trailing thought keeps the tool count', async () => {
+    const first = tool('first');
+    const second = tool('second');
+    // 思考收尾：先目瞎思考为末 part，再追加正文使其结束 → 时长徽章 + 工具数，工具信息不被整行掩盖。
+    const view = render(<ChatMessageView message={{ ...message, parts: [first, second, thinking] }} streaming />);
+    view.rerender(<ChatMessageView message={{ ...message, parts: [first, second, thinking, text] }} streaming />);
+    const trailing = view.container.querySelector('.tool-call-group-details > summary')!;
+    expect(trailing.querySelector('.thinking-indicator-badge')?.textContent).toMatch(/^已思考/);
+    await waitFor(() => expect(trailing.querySelector('.thinking-indicator-after')?.textContent).toContain('2 个工具'));
+    expect(trailing.querySelector('.tool-call-group-label')).toBeNull();
+
+    // 思考后紧接运行中工具：工具摘要覆盖徽章，而非追加在徽章后。
+    view.rerender(<ChatMessageView message={{ ...message, parts: [first, thinking] }} streaming />);
+    view.rerender(<ChatMessageView message={{ ...message, parts: [first, thinking, tool('third', 'running')] }} streaming />);
+    const running = view.container.querySelector('.tool-call-group-details > summary')!;
+    expect(running.querySelector('.thinking-indicator-badge')).toBeNull();
+    expect(running.querySelector('.thinking-indicator-after')).toBeNull();
+    expect(running.textContent).toContain('工具调用');
+
+    // 思考后紧接已完成工具：显示「调用了工具 N」，徽章让位。
+    view.rerender(<ChatMessageView message={{ ...message, parts: [first, thinking, tool('third'), text] }} streaming />);
+    const done = view.container.querySelector('.tool-call-group-details > summary')!;
+    expect(done.querySelector('.thinking-indicator-badge')).toBeNull();
+    expect(done.querySelector('.tool-call-group-label')?.textContent).toBe('调用了工具');
+    expect(done.textContent).toContain('2 个工具调用');
+  });
+
   it('keeps historical thinking accessible inside the group when enabled and respects inline card boundaries', () => {
     setLiveThinkingOnly(false);
     const first = tool('first');

@@ -6,6 +6,7 @@
   --ease-hover: ease-out;
   --ease-move: cubic-bezier(0.33, 0.1, 0.25, 1);
   --ease-loop: cubic-bezier(0.37, 0, 0.63, 1);
+  --ease-linear: linear;
   --dur-micro: 120ms;
   --dur-menu: 160ms;
   --dur-panel: 280ms;

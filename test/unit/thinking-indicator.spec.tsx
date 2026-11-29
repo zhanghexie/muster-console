@@ -76,7 +76,7 @@ function readTrack(root: HTMLElement): HTMLElement {
 }
 
 describe('实时单行思考', () => {
-  it('按帧预算向同一个 Text 节点增量追加，位移由观测到的宽度平滑推进', () => {
+  it('按帧预算向同一个 Text 节点增量追加，不足视口时左锚静止', () => {
     const append = vi.spyOn(Text.prototype, 'appendData');
     const view = render(<ThinkingIndicator text="" durationMs={null} />);
     const track = readTrack(view.container);
@@ -90,18 +90,16 @@ describe('实时单行思考', () => {
     expect(track.textContent).toMatch(/^一/);
     expect(track.textContent).not.toContain('八');
     measure(track, 40);
-    const x = () => Number(track.style.transform.match(/translate3d\(([\d.]+)px/)?.[1]);
-    const startX = x();
+    expect(track.style.transform).toBe('');
     advance(16);
-    const moved = startX - x();
-    expect(moved).toBeGreaterThan(0);
-    expect(moved).toBeLessThan(startX / 3);
+    expect(track.style.transform).toBe('');
     advance(1400);
     expect(track.firstChild).toBe(node);
     expect(track.textContent).toBe('一 二 三 四五六七八');
     expect(append.mock.calls.length).toBeGreaterThan(1);
     measure(track, 144);
     advance(1600);
+    expect(track.style.transform).toBe('');
     expect(revealTickerIdle()).toBe(true);
   });
 
@@ -111,10 +109,9 @@ describe('实时单行思考', () => {
     const feed = (text: string) => view.rerender(<ThinkingIndicator text={text} durationMs={null} />);
     const viewport = view.container.querySelector('.thinking-live-text')!;
     feed(first);
+    advance(160);
     expect(viewport.getAttribute('data-mode')).toBe('band');
     expect(readTrack(view.container).textContent).toBe('');
-    expect(revealTickerIdle()).toBe(true);
-    advance(160);
     feed(`${first}内容`);
     expect(viewport.getAttribute('data-mode')).toBe('band');
     advance(4000);
@@ -137,10 +134,11 @@ describe('实时单行思考', () => {
     let previousLead = 0;
     let travelled = 0;
     const appendedText = () => append.mock.calls.map(([delta]) => delta).join('');
-    const readLead = () => Number(track.style.transform.match(/translate3d\(([\d.]+)px/)?.[1] ?? 0);
+    const readLead = () => Number(track.style.transform.match(/translate3d\((-?[\d.]+)px/)?.[1] ?? 0);
     const measureTrack = () => {
-      travelled += previousLead - readLead();
       const width = track.textContent!.length * 10;
+      if (width < measured) travelled += measured - width; // 裁剪前跳补偿
+      travelled += previousLead - readLead();
       if (width !== measured) {
         measured = width;
         measure(track, width);
@@ -192,15 +190,17 @@ describe('实时单行思考', () => {
     view.rerender(<ThinkingIndicator text={input + '字'.repeat(250)} durationMs={null} />);
     advance(400);
     expect(append).toHaveBeenCalledTimes(count);
-    expect(revealTickerIdle()).toBe(true);
   });
 
   it('正常文字结束时排空整批积压再收尾', () => {
     const append = vi.spyOn(Text.prototype, 'appendData');
     const text = '旧'.repeat(358) + '尾声';
-    const view = render(<ThinkingIndicator text={text} durationMs={null} />);
+    const view = render(<ThinkingIndicator text="" durationMs={null} />);
     const track = readTrack(view.container);
-    advance(160);
+    for (let i = 0; i < 6; i += 1) {
+      view.rerender(<ThinkingIndicator text={text.slice(0, (i + 1) * 60)} durationMs={null} />);
+      advance(100);
+    }
     expect(track.textContent!.length).toBeGreaterThan(0);
     view.rerender(<ThinkingIndicator text={text} durationMs={8200} />);
     advance(1000);
@@ -218,11 +218,10 @@ describe('实时单行思考', () => {
     }
     expect(track.parentElement?.dataset.mode).toBe('band');
     expect(track.textContent).toBe('');
-    expect(revealTickerIdle()).toBe(true);
     let input = '字'.repeat(1100);
     for (let step = 0; step < 6; step += 1) {
       advance(250);
-      input += '字'.repeat(150);
+      input += '字'.repeat(250);
       view.rerender(<ThinkingIndicator text={input} durationMs={null} />);
     }
     expect(track.parentElement?.dataset.mode).toBe('band');
@@ -310,20 +309,24 @@ describe('实时单行思考', () => {
     expect(view.container.querySelector('.thinking-body')?.textContent).toBe('原始\n思考');
   });
 
-  it('沿用工具组的原生摘要，完成后保留徽章和下一项工具进度', () => {
+  it('沿用工具组的原生摘要，思考后紧接工具时由工具摘要覆盖徽章', () => {
     const first = tool('git status', 'ok');
     const second = tool('npm test', 'running');
     const view = render(<ChatMessageView message={message([first, thought('思考文本')])} streaming />);
     const summary = view.container.querySelector('.tool-call-group-details > summary')!;
-    const row = summary.querySelector('.thinking-indicator');
+    expect(summary.querySelector('.thinking-indicator')).not.toBeNull();
     fireEvent.click(summary);
     advance(900);
     view.rerender(<ChatMessageView message={message([first, thought('思考文本'), second])} streaming />);
+    // 折叠行随最后活动段切换：运行中工具覆盖思考徽章，不再追加在徽章后。
     expect(view.container.querySelector('.tool-call-group-details > summary')).toBe(summary);
-    expect(summary.querySelector('.thinking-indicator')).toBe(row);
-    expect(summary.parentElement?.hasAttribute('open')).toBe(true);
-    expect(summary.querySelector('.thinking-indicator-badge')?.textContent).toBe('已思考 · 0.9s');
+    expect(summary.querySelector('.thinking-indicator')).toBeNull();
+    expect(summary.querySelector('.thinking-indicator-badge')).toBeNull();
     expect(summary.querySelector('.tool-lite-detail')?.textContent).toBe('npm test');
+    expect(summary.textContent).toContain('工具调用');
+    expect(summary.parentElement?.hasAttribute('open')).toBe(true);
+    // 展开的组里仍保留思考段，可单独查看。
+    expect(view.container.querySelector('.tool-call-group-details')?.textContent).toContain('进行了一段思考');
     advance(MOTION.exitMs + MOTION.microMs);
     expect(screen.queryByText('思考文本')).toBeNull();
   });

@@ -41,12 +41,13 @@ export default async function ({ page, capture, assert, theme, width }) {
     requestAnimationFrame(sample);
     window.finishThinkingSample = () => { active = false; return samples; };
   });
-  const chunks = ['先检查', '正在执行的', '任务，', '再核对', '改动范围', '和对应', '测试用例。', '记录每一项', '通过的', '验证，', '并确认', '未覆盖的', '运行环境。', '最后汇总', '结果。'];
+  const thoughtText = '先检查正在执行的任务，再核对改动范围和对应测试用例。记录每一项通过的验证，并确认未覆盖的运行环境。最后汇总结果，确认没有遗漏的边界，再把结论整理成简洁的说明交给用户，确保输出稳定。';
+  const chunks = thoughtText.match(/.{1,2}/g);
   for (const chunk of chunks) {
     await call('push', chunk);
-    await page.waitForTimeout(185);
+    await page.waitForTimeout(100);
   }
-  await page.waitForFunction(expected => document.querySelector('.thinking-live-content').textContent === expected, chunks.join(''));
+  await page.waitForFunction(expected => document.querySelector('.thinking-live-content').textContent === expected, thoughtText);
   const samples = await page.evaluate(() => window.finishThinkingSample());
   const last = samples.at(-1);
   assert.ok(samples.length > 60, `only ${samples.length} frame samples`);
@@ -67,14 +68,13 @@ export default async function ({ page, capture, assert, theme, width }) {
   await call('narrow');
   await page.waitForFunction(expected => document.querySelector('.thinking-live-text').getBoundingClientRect().width === expected, wide);
 
-  const retainedLength = (await track.textContent()).length;
   await call('push', '大量思考内容'.repeat(240));
   await page.waitForFunction(() => {
     const band = document.querySelector('.thinking-indicator-band');
     return getComputedStyle(band).opacity === '1' && getComputedStyle(band, '::after').animationPlayState === 'running';
   });
   assert.equal(await viewport.getAttribute('data-mode'), 'band');
-  assert.equal((await track.textContent()).length, retainedLength);
+  assert.equal((await track.textContent()).length, 0);
   assert.equal(await track.evaluate(el => getComputedStyle(el).opacity), '0');
   assert.deepEqual(await positions(), initial);
   const bandShape = await page.locator('.thinking-indicator-band').evaluate(el => {

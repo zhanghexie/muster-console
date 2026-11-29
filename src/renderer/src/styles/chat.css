@@ -2112,10 +2112,11 @@
 
 .thinking-live-content {
   top: 0;
-  right: var(--thinking-edge);
+  left: var(--thinking-edge);
   width: max-content;
   white-space: nowrap;
   direction: ltr;
+  will-change: transform;
 }
 
 .thinking-indicator-waiting {
@@ -2128,8 +2129,6 @@
   inset: 1px 0;
   overflow: hidden;
   border-radius: var(--radius-control);
-  background: color-mix(in oklab, var(--thinking-sweep-color) 8%, var(--surface-canvas));
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--thinking-sweep-color) 16%, var(--border-subtle));
 }
 
 .thinking-indicator-band::after {
@@ -2145,7 +2144,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-ui-motion='reduced']) .thinking-indicator-band::after {
-    animation: thinking-band-sweep calc(var(--dur-breath) * 2 / 3) var(--ease-loop) infinite paused;
+    animation: thinking-band-sweep calc(var(--dur-breath) * 2 / 3) var(--ease-linear) infinite paused;
   }
   :root:not([data-ui-motion='reduced']) .thinking-indicator-live[data-mp-stage='in'] [data-mode='band'] + .thinking-indicator-band::after {
     animation-play-state: running;
