@@ -74,7 +74,7 @@
 
 ## 4. 数据流 / 持久化
 
-会话列表仍走全量 `sessions` 广播（hidden 临时会话不在其中，见 [session-model.md](session-model.md)）。画布布局（节点位/连线/分组/相机/视图档/工作区过滤开关/**卡片备注 notes** / **思路便签 stickies**）全在渲染层 localStorage。fork / 交接走新增 IPC，见 [free-canvas-create.md](free-canvas-create.md)。
+会话列表仍走全量 `sessions` 广播（hidden 临时会话不在其中，见 [session-model.md](session-model.md)）。画布布局（节点位/连线/分组/相机/视图档/筛选选项/**卡片备注 notes** / **思路便签 stickies**）全在渲染层 localStorage。「当前工作区」保存跟随模式，`BoardPanel` 随激活工作区重新推导会话与代办的可见集合；隐藏节点仍在全量 `aliveIds` 内，切回原工作区时复用原落点。其他筛选语义见 [全局看板](global-board.md)。fork / 交接走新增 IPC，见 [free-canvas-create.md](free-canvas-create.md)。
 
 `BoardPanel` 持有会话重命名草稿和提交回调。自由视图可见时通过 `FreeCanvas`、`CanvasWorld` 交给命中的 `CanvasNode`，由共用的 `BoardSessionRenameInput` 渲染。提交调用 `window.api.sessions.rename`，主进程经 `sessions:rename` 更新会话元数据并广播。
 
@@ -82,8 +82,8 @@
 手势/会话变化 → updateFreeViewLayout（内存 store 即时，localStorage 300ms 防抖）
 会话集变化   → syncLayoutNodes(aliveIds)：新会话网格补位、消失会话连带剪连线/分组成员/空组
                便签 stickies 保留；连线两端只要还是活会话或便签就保留
-               aliveIds = 全部未归档工作会话（不受工作区/面板过滤影响）
-过滤开关     → 只改渲染列表；nodes 位置原样保留，hull 按剩余卡片重算
+               aliveIds = 全部未归档工作会话与代办（不受工作区/面板过滤影响）
+筛选变化     → 只改渲染列表；跟随模式下切区触发同一过程，nodes 位置原样保留，hull 按可见卡片重算
 自动布局     → 快照 nodes+stickies → autoArrange(全量 zones/edges/侧栏序) → 整体替换位置
                → .is-arranging 过渡（moveMs 摘除）→ fit 全部内容 → 撤销 toast（6s）
 首次铺节点   → fitToRect 自动取景（一次性；取景框用当前可见卡片）

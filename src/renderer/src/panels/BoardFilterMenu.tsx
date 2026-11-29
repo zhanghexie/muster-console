@@ -48,6 +48,7 @@ export function BoardFilterMenu({
   onToggleWorkspace,
   onTogglePanel,
   currentWorkspaceId,
+  followsActiveWorkspace,
   onSelectCurrentWorkspace,
   onSelectAllWorkspaces,
   onSelectAllPanels,
@@ -62,6 +63,7 @@ export function BoardFilterMenu({
   onToggleWorkspace: (id: string) => void;
   onTogglePanel: (id: BoardFilterPanel) => void;
   currentWorkspaceId?: string | null;
+  followsActiveWorkspace: boolean;
   onSelectCurrentWorkspace: () => void;
   onSelectAllWorkspaces: () => void;
   onSelectAllPanels: () => void;
@@ -76,9 +78,7 @@ export function BoardFilterMenu({
   });
   const allWorkspaces = selectedWorkspaceIds === null;
   const allPanels = selectedPanelIds === null;
-  const currentWorkspaceSelected = Boolean(
-    currentWorkspaceId && selectedWorkspaceIds?.length === 1 && selectedWorkspaceIds[0] === currentWorkspaceId
-  );
+  const currentWorkspaceSelected = Boolean(currentWorkspaceId && followsActiveWorkspace);
   const workspaceChecked = (id: string): boolean => allWorkspaces || selectedWorkspaceIds?.includes(id) === true;
   const panelChecked = (id: BoardFilterPanel): boolean => allPanels || selectedPanelIds?.includes(id) === true;
 

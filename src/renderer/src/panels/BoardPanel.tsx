@@ -32,6 +32,7 @@ import {
   getFreeViewLayout,
   setBoardFilterPanelIds,
   setBoardFilterWorkspaceIds,
+  setFilterActiveWorkspace,
   setFreeViewMode,
   useFreeViewOptions
 } from './freeViewStore';
@@ -204,8 +205,9 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true }: Boa
   const isFreeView = freeLayout.view === 'free';
   const freeCanvasRef = useRef<FreeCanvasHandle>(null);
   useQueuedHandoverPlacement(sessions, freeCanvasRef, isFreeView);
+  const followsActiveWorkspace = freeLayout.filterActiveWorkspace && freeLayout.filterWorkspaceIds === null;
   const workspaceFilterIds = freeLayout.filterWorkspaceIds ??
-    (freeLayout.filterActiveWorkspace && activeWorkspaceId ? [activeWorkspaceId] : null);
+    (followsActiveWorkspace && activeWorkspaceId ? [activeWorkspaceId] : null);
   const panelFilterIds = freeLayout.filterPanelIds;
   const workspaceMatches = (workspaceId?: string): boolean =>
     workspaceFilterIds === null || workspaceFilterIds.includes(workspaceId ?? '');
@@ -778,8 +780,9 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         onToggleWorkspace={toggleWorkspaceFilter}
         onTogglePanel={togglePanelFilter}
         currentWorkspaceId={activeWorkspaceId}
+        followsActiveWorkspace={followsActiveWorkspace}
         onSelectCurrentWorkspace={() => {
-          if (activeWorkspaceId) setBoardFilterWorkspaceIds([activeWorkspaceId]);
+          if (activeWorkspaceId) setFilterActiveWorkspace(true);
         }}
         onSelectAllWorkspaces={() => setBoardFilterWorkspaceIds(null)}
         onSelectAllPanels={() => setBoardFilterPanelIds(null)}
