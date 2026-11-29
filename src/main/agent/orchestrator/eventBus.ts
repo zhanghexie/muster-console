@@ -5,6 +5,7 @@ import { applySchedulerDisplayEdit, type SchedulerDisplayEdit } from '../../runt
  */
 import type { OrchestratorHost } from './internal';
 import { CHAT_HISTORY_PAGE_SIZE } from '../../../shared/chatHistory';
+import type { AgentHistoryEvent } from '../../../shared/types';
 
 const liveSequences = new WeakMap<OrchestratorHost, Map<string, number>>();
 
@@ -77,17 +78,24 @@ export function emit(o: OrchestratorHost, channel: string, payload: unknown): vo
 /** Accept a structural command before changing the live read model. */
 export function commitDisplayEdit(o: OrchestratorHost, workspaceId: string, edit: SchedulerDisplayEdit, committed?: () => void): void {
   const bucket = o.ensureBucket(workspaceId);
+  const removedIds = edit.removeIds?.length ? new Set(edit.removeIds) : undefined;
+  const firstRemovedIndex = removedIds ? bucket.display.findIndex(message => removedIds.has(message.id)) : -1;
   bucket.schedulerSession?.recordEdit(edit, o.ctx.config.get().liveThinkingOnly !== false);
   bucket.display = applySchedulerDisplayEdit(bucket.display, edit);
   if (bucket.streamingAssistant) bucket.streamingAssistant = bucket.display.find(message => message.id === bucket.streamingAssistant!.id);
   committed?.();
-  publishCurrentHistory(o, workspaceId);
+  publishCurrentHistory(o, workspaceId, removedIds && firstRemovedIndex >= 0
+    ? { ids: [...removedIds], from: firstRemovedIndex }
+    : undefined);
 }
 
-export function publishCurrentHistory(o: OrchestratorHost, workspaceId: string): void {
+export function publishCurrentHistory(o: OrchestratorHost, workspaceId: string, removed?: AgentHistoryEvent['removed']): void {
   const bucket = o.ensureBucket(workspaceId);
   const total = bucket.display.length, before = Math.max(0, total - CHAT_HISTORY_PAGE_SIZE);
-  o.emit('agent:history', { workspaceId, messages: bucket.display.slice(before), total, before, hasEarlier: before > 0 });
+  o.emit('agent:history', {
+    workspaceId, messages: bucket.display.slice(before), total, before, hasEarlier: before > 0,
+    ...(removed ? { removed } : {})
+  });
 }
 
 /** Only explicit reset or native-session import may replace the full projection. */

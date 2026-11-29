@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { compactHistoryForRenderer, emit, publishHistoryRange } from '../../src/main/agent/orchestrator/eventBus';
+import { commitDisplayEdit, compactHistoryForRenderer, emit, publishHistoryRange } from '../../src/main/agent/orchestrator/eventBus';
 import type { OrchestratorHost } from '../../src/main/agent/orchestrator/internal';
 import type { ChatMessage } from '../../src/shared/types';
 
@@ -44,6 +44,39 @@ describe('调度历史渲染推送尾部窗口', () => {
     };
 
     expect(compactHistoryForRenderer(payload)).toBe(payload);
+  });
+
+  it('只在持久化删除和队列状态提交后推送被删除的 ID 与原位置', () => {
+    const queued: ChatMessage = { ...message(130), role: 'user', queued: true };
+    const recordEdit = vi.fn().mockImplementationOnce(() => { throw new Error('database busy'); });
+    const send = vi.fn();
+    const bucket = {
+      display: [...Array.from({ length: 130 }, (_, index) => message(index)), queued, message(131)],
+      queue: [{ id: queued.id, text: queued.content }],
+      schedulerSession: { recordEdit, recordDisplayEvent: vi.fn() }
+    };
+    const host = {
+      buckets: new Map([['ws', bucket]]),
+      ensureBucket: () => bucket,
+      eventListeners: new Set(),
+      ctx: { config: { get: () => ({}) }, getWindow: () => ({ webContents: { send } }) }
+    } as unknown as OrchestratorHost;
+    host.emit = (channel, payload) => emit(host, channel, payload);
+    const remove = () => commitDisplayEdit(host, 'ws', { removeIds: [queued.id] }, () => { bucket.queue = []; });
+
+    expect(remove).toThrow('database busy');
+    expect(bucket.queue).toHaveLength(1);
+    expect(bucket.display).toContain(queued);
+    expect(send).not.toHaveBeenCalled();
+
+    send.mockImplementation(() => {
+      expect(bucket.queue).toEqual([]);
+      expect(bucket.display).not.toContain(queued);
+    });
+    remove();
+    expect(send).toHaveBeenCalledWith('agent:history', expect.objectContaining({
+      before: 11, total: 131, hasEarlier: true, removed: { ids: [queued.id], from: 130 }
+    }));
   });
 
   it('消息事件按工作区分配单调 eventSeq，元数据事件不抢占游标', () => {

@@ -125,6 +125,8 @@ export class OrchestratorChatStore {
   private historyHasEarlier = new Map<WsId, boolean>();
   private historyPageRequests = new Map<WsId, Map<string, Promise<void>>>();
   private historyResyncRequests = new Map<WsId, Promise<void>>();
+  /** A structural deletion invalidates any pages requested before it. */
+  private historyRemoval = new WeakMap<PageMapCoordinator<ChatMessage>, object>();
   /** Renderer cursor for ordered live agent events. */
   private liveSeq = new Map<WsId, number>();
   private liveRecovery = new Map<WsId, Promise<void>>();
@@ -213,7 +215,8 @@ export class OrchestratorChatStore {
   private recordPageMapPage(
     wsId: WsId,
     page: ChatHistoryPage,
-    messages: readonly ChatMessage[] = page.messages
+    messages: readonly ChatMessage[] = page.messages,
+    invalidateFrom?: number
   ): void {
     const map = this.pageMapFor(wsId);
     const currentById = new Map(messages.map(message => [message.id, message]));
@@ -231,7 +234,7 @@ export class OrchestratorChatStore {
         total: Math.max(page.total, page.before + page.messages.length),
         hasEarlier: page.hasEarlier
       }
-    }, fullReplacement);
+    }, fullReplacement, invalidateFrom);
     this.trimPages(wsId);
   }
 
@@ -279,7 +282,7 @@ export class OrchestratorChatStore {
         const gen = this.wsGen.get(wsId);
         const recovery = this.loadHistoryPage(wsId)
           .then((page) => {
-            if (!this.genCurrent(wsId, gen)) return;
+            if (!page || !this.genCurrent(wsId, gen)) return;
             const current = this.messages.get(wsId) ?? [];
             const merged = mergeSchedulerPage(
               current,
@@ -318,7 +321,7 @@ export class OrchestratorChatStore {
         const gen = this.wsGen.get(wsId);
         const recovery = this.loadHistoryPage(wsId)
           .then((page) => {
-            if (!this.genCurrent(wsId, gen)) return;
+            if (!page || !this.genCurrent(wsId, gen)) return;
             const current = this.messages.get(wsId) ?? [];
             const merged = mergeSchedulerPage(
               current,
@@ -482,26 +485,28 @@ export class OrchestratorChatStore {
     try {
       const h = await this.loadHistoryPage(wsId);
       if (!this.genCurrent(wsId, gen)) return; // 逐出/重开：迟到响应不重建 dead key
-      const live = this.messages.get(wsId) ?? [];
-      const pageIds = new Set(h.messages.map(message => message.id));
-      const currentLiveSeq = this.liveSeq.get(wsId) ?? 0;
-      const pageSeq = typeof h.eventSeq === 'number' && Number.isSafeInteger(h.eventSeq)
-        ? h.eventSeq
-        : null;
-      const liveWins = pageSeq == null ? currentLiveSeq > 0 : currentLiveSeq > pageSeq;
-      const liveById = new Map(live.map(message => [message.id, message]));
-      const authoritativePage = liveWins
-        ? h.messages.map((message) => liveById.get(message.id) ?? message)
-        : h.messages;
-      this.messages.set(wsId, [
-        ...authoritativePage,
-        ...live.filter(message => !pageIds.has(message.id))
-      ]);
-      this.recordPageMapPage(wsId, h, authoritativePage);
-      this.historyBefore.set(wsId, h.before);
-      this.historyHasEarlier.set(wsId, h.hasEarlier);
-      if (pageSeq != null) this.liveSeq.set(wsId, Math.max(currentLiveSeq, pageSeq));
-      this.notify();
+      if (h) {
+        const live = this.messages.get(wsId) ?? [];
+        const pageIds = new Set(h.messages.map(message => message.id));
+        const currentLiveSeq = this.liveSeq.get(wsId) ?? 0;
+        const pageSeq = typeof h.eventSeq === 'number' && Number.isSafeInteger(h.eventSeq)
+          ? h.eventSeq
+          : null;
+        const liveWins = pageSeq == null ? currentLiveSeq > 0 : currentLiveSeq > pageSeq;
+        const liveById = new Map(live.map(message => [message.id, message]));
+        const authoritativePage = liveWins
+          ? h.messages.map((message) => liveById.get(message.id) ?? message)
+          : h.messages;
+        this.messages.set(wsId, [
+          ...authoritativePage,
+          ...live.filter(message => !pageIds.has(message.id))
+        ]);
+        this.recordPageMapPage(wsId, h, authoritativePage);
+        this.historyBefore.set(wsId, h.before);
+        this.historyHasEarlier.set(wsId, h.hasEarlier);
+        if (pageSeq != null) this.liveSeq.set(wsId, Math.max(currentLiveSeq, pageSeq));
+        this.notify();
+      }
     } catch (error) {
       if (this.genCurrent(wsId, gen)) { this.loaded.delete(wsId); this.historyErrors.set(wsId, String(error)); }
     } finally {
@@ -517,8 +522,9 @@ export class OrchestratorChatStore {
     }
   }
 
-  private async loadHistoryPage(wsId: WsId, before?: number, targetMessageId?: string): Promise<ChatHistoryPage> {
+  private async loadHistoryPage(wsId: WsId, before?: number, targetMessageId?: string): Promise<ChatHistoryPage | null> {
     const map = this.pageMapFor(wsId);
+    const removal = this.historyRemoval.get(map);
     const token = map.startLoad(before === undefined ? 'tail' : 'earlier');
     this.notify();
     try {
@@ -527,6 +533,7 @@ export class OrchestratorChatStore {
         const page = targetMessageId
           ? await historyRange(wsId, before, CHAT_HISTORY_PAGE_SIZE, targetMessageId)
           : await historyRange(wsId, before, CHAT_HISTORY_PAGE_SIZE);
+        if (this.historyRemoval.get(map) !== removal) return null;
         if (page && Array.isArray(page.messages) && Number.isSafeInteger(page.before) && page.before >= 0 &&
           Number.isSafeInteger(page.total) && page.total >= page.messages.length && page.before <= page.total &&
           page.before + page.messages.length <= page.total && page.hasEarlier === (page.before > 0)) {
@@ -536,6 +543,7 @@ export class OrchestratorChatStore {
       }
       throw new Error('History range unavailable');
     } catch (error) {
+      if (this.historyRemoval.get(map) !== removal) return null;
       map.finishLoad(token, String(error));
       throw error;
     }
@@ -556,7 +564,7 @@ export class OrchestratorChatStore {
     if (existing) return existing;
     const gen = this.wsGen.get(wsId);
     const request = this.loadHistoryPage(wsId, before, targetMessageId).then(page => {
-      if (!this.genCurrent(wsId, gen)) return;
+      if (!page || !this.genCurrent(wsId, gen)) return;
       if (page.messages.length === 0) return;
       if (targetMessageId) {
         const offset = page.messages.findIndex(message => message.id === targetMessageId);
@@ -903,7 +911,7 @@ export class OrchestratorChatStore {
           const gen = this.wsGen.get(wsId);
           const request = this.loadHistoryPage(wsId)
             .then((h) => {
-              if (!this.genCurrent(wsId, gen)) return;
+              if (!h || !this.genCurrent(wsId, gen)) return;
               const current = this.messages.get(wsId) ?? [];
               const merged = mergeSchedulerPage(
                 current,
@@ -945,39 +953,43 @@ export class OrchestratorChatStore {
     }
     // 主进程推送是新鲜权威数据：只落到已登记（存活）工作区；已关闭工作区的迟到
     // 推送不得重建缓存键。未登记的存活工作区会在面板打开时经 ensureHistory 拉取
-    if (!this.wsGen.has(payload.workspaceId)) return;
-    if (!this.acceptLiveEvent(payload.workspaceId, payload.eventSeq, true)) return;
-    const current = this.messages.get(payload.workspaceId) ?? [];
+    const { workspaceId: wsId, removed } = payload;
+    if (!this.wsGen.has(wsId)) return;
+    if (!this.acceptLiveEvent(wsId, payload.eventSeq, true)) return;
+    const map = this.pageMapFor(wsId);
+    let current = this.messages.get(wsId) ?? [];
+    if (removed) {
+      this.historyRemoval.set(map, {});
+      map.cancelLoads();
+      const removedIds = new Set(removed.ids);
+      const invalidated = new Set(map.loadedSlots().filter(slot => slot.index >= removed.from).map(slot => slot.messageId));
+      current = current.filter(message => !removedIds.has(message.id) && (message.queued || !invalidated.has(message.id)));
+    }
     const before = payload.before;
-    if (before === 0 && (payload.total ?? payload.messages.length) < this.pageMapFor(payload.workspaceId).getSnapshot().total) {
-      this.wsGen.set(payload.workspaceId, ++this.genCounter);
-      this.pageMapFor(payload.workspaceId).reset();
-      this.retainedWindows.delete(payload.workspaceId);
-      this.navigationWindows.delete(payload.workspaceId);
+    if (before === 0 && (payload.total ?? payload.messages.length) < map.getSnapshot().total) {
+      this.wsGen.set(wsId, ++this.genCounter);
+      map.reset();
+      this.retainedWindows.delete(wsId);
+      this.navigationWindows.delete(wsId);
     }
     if (typeof before === 'number' && Number.isSafeInteger(before)) {
-      const merged = mergeSchedulerPage(current, {
+      const page = {
         messages: payload.messages,
         before,
         total: payload.total ?? payload.messages.length,
         hasEarlier: payload.hasEarlier ?? before > 0,
         eventSeq: payload.eventSeq
-      });
-      this.messages.set(payload.workspaceId, merged.messages);
-      this.recordPageMapPage(payload.workspaceId, {
-        messages: payload.messages,
-        before,
-        total: payload.total ?? payload.messages.length,
-        hasEarlier: payload.hasEarlier ?? before > 0,
-        eventSeq: payload.eventSeq
-      }, merged.messages);
-      this.historyBefore.set(payload.workspaceId, merged.before);
-      this.historyHasEarlier.set(payload.workspaceId, merged.hasEarlier);
+      };
+      const merged = mergeSchedulerPage(current, page);
+      this.messages.set(wsId, merged.messages);
+      this.recordPageMapPage(wsId, page, merged.messages, removed?.from);
+      this.historyBefore.set(wsId, merged.before);
+      this.historyHasEarlier.set(wsId, merged.hasEarlier);
     } else {
-      this.messages.set(payload.workspaceId, payload.messages);
-      this.recordFullPage(payload.workspaceId, payload.messages);
-      this.historyBefore.delete(payload.workspaceId);
-      this.historyHasEarlier.set(payload.workspaceId, false);
+      this.messages.set(wsId, payload.messages);
+      this.recordFullPage(wsId, payload.messages);
+      this.historyBefore.delete(wsId);
+      this.historyHasEarlier.set(wsId, false);
     }
     this.notify();
   };
