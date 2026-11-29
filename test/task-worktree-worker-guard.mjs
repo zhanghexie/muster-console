@@ -7,33 +7,48 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 import { inShard } from './helpers/shard.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes, recordDirectSchedulerSends } from './helpers/mailbox-fixture.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tempRoot = path.join(project, '.tmp'); fs.mkdirSync(tempRoot, { recursive: true });
-const fixture = fs.mkdtempSync(path.join(tempRoot, 'task-worktree-worker-'));
+await using resources = createTemporaryFixture('task-worktree-worker-', { workspaceRoot: project });
+const fixture = resources.path;
 const compile = createSharedCompiler(project, path.join(fixture, 'compiled'));
 // sessionsHost imports the Electron app path via delegate; isolate it in this Node/Git fixture.
 const electron = path.join(fixture, 'compiled/node_modules/electron'); fs.mkdirSync(electron, { recursive: true });
 fs.appendFileSync(path.join(electron, 'index.cjs'), `module.exports.app.getPath = () => ${JSON.stringify(fixture)};\n`);
 const load = rel => import(pathToFileURL(compile(rel)).href);
+const { attachMailboxWakes } = await load('main/messages/wake.ts');
 const { beforeRequestIntegrate, afterNeedsYouReported } = await load('main/agentSession/workerTreeGuard.ts');
 const { normalizeSessionWorktrees } = await load('shared/sessionWorktrees.ts');
 const { sourcePathKey } = await load('main/workspacePaths.ts');
 const { workspaceRootUsesFor } = await load('main/workspaceRootUses.ts');
 const { beginTaskWorktreeOperation } = await load('main/git/worktreeTaskOperation.ts');
+const { gitCommandArgs } = await load('main/git/gitEnvironment.ts');
 // 通信单通道：requestIntegrate 的知会进消息账本（挂账层已退役）
-const { setAgentMessagesUserDataDir, readAgentMessageBody, readAgentMessageLedger } = await load('main/metaAgent/messageStore.ts');
+const { setAgentMessagesUserDataDir, readAgentMessageBody, readAgentMessageLedger, resetMessageStoreChainsForTest } = await load('main/metaAgent/messageStore.ts');
 setAgentMessagesUserDataDir(fixture);
-const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+resources.defer(resetMessageStoreChainsForTest);
+const gitConfig = { GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+const inheritedGit = Object.entries(process.env).filter(([key]) => /^GIT_/i.test(key));
+for (const [key] of inheritedGit) delete process.env[key];
+Object.assign(process.env, gitConfig);
+resources.defer(() => {
+  for (const key of Object.keys(gitConfig)) delete process.env[key];
+  Object.assign(process.env, Object.fromEntries(inheritedGit));
+});
+const git = (cwd, ...args) => execFileSync('git', gitCommandArgs(args), { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const source = (rootId, folder) => ({ rootId, path: folder, cwd: folder, physicalPath: sourcePathKey(folder) });
+function configureFixtureRepo(commonDir) {
+  const relative = path.relative(fixture, fs.realpathSync.native(commonDir));
+  assert.ok(relative && !relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative));
+  fs.appendFileSync(path.join(commonDir, 'config'),
+    '\n[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[commit]\n\tgpgsign = false\n[core]\n\tquotepath = false\n');
+}
 function init(main, tree) {
   fs.mkdirSync(main, { recursive: true });
   git(main, 'init', '-q', '-b', 'main');
-  git(main, 'config', 'user.name', 'Fixture'); git(main, 'config', 'user.email', 'fixture@example.invalid');
-  git(main, 'config', 'commit.gpgsign', 'false');
-  git(main, 'config', 'core.hooksPath', path.join(main, '.git', 'hooks'));
-  git(main, 'config', 'core.quotepath', 'false');
+  configureFixtureRepo(path.join(main, '.git'));
   fs.writeFileSync(path.join(main, '.gitignore'), 'Plugins/\n'); fs.writeFileSync(path.join(main, 'base.txt'), 'base');
   git(main, 'add', '-A'); git(main, 'commit', '-qm', 'base');
   const baseCommit = git(main, 'rev-parse', 'HEAD');
@@ -77,7 +92,8 @@ function queue(task) {
   });
   task.ctx.workspaces = { list: () => task.cfg.workspaces, activePath: ledgerPath };
   task.ctx.resolveBubbleWorkspaceId = () => task.ws.id;
-  task.ctx.orchestrator = { isBusy: () => false, send: async text => sent.push(text) };
+  task.ctx.orchestrator = { isBusy: () => false, send: recordDirectSchedulerSends(text => sent.push(text)) };
+  ownMailboxWakes(resources, task.ctx, attachMailboxWakes);
   return { sent, get asks() { return readAgentMessageLedger(ledgerPath(), task.ws.id).messages.filter(mail => mail.kind === 'ask'); } };
 }
 function hook(group, name, body) {
@@ -183,7 +199,9 @@ try {
   if (inShard(3)) {
     const task = setup('hook-ref-change'); dirty(task.groups[0].path);
     const external = task.groups[1];
-    const file = hook(task.groups[0], 'post-commit', `const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))); require('node:child_process').execFileSync('git', ['-C', ${JSON.stringify(external.path)}, 'commit', '--allow-empty', '-qm', 'external late commit'], { env });`);
+    const file = hook(task.groups[0], 'post-commit', `const parent = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key)));
+      const env = { ...parent, ...${JSON.stringify(gitConfig)} };
+      require('node:child_process').execFileSync('git', ${JSON.stringify(gitCommandArgs(['-C', external.path, 'commit', '--allow-empty', '-qm', 'external late commit']))}, { env });`);
     const before = head(task.groups[0].path);
     const result = await beforeRequestIntegrate(task.ctx, task.owner.id);
     assert.equal(result.fallbackCommit, false); assert.match(result.snapshots.find(repo => repo.status === 'failed').message, /commit changed after preflight/);
@@ -212,9 +230,7 @@ try {
     const relative = 'Child 项目', sourceChild = path.join(group.source.mainRepo, relative), taskChild = path.join(group.path, relative);
     git(group.source.mainRepo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', remote, relative);
     const { readGitDirectories } = await load('main/git/repoIdentity.ts');
-    git(sourceChild, 'config', 'user.name', 'Fixture'); git(sourceChild, 'config', 'user.email', 'fixture@example.invalid');
-    git(sourceChild, 'config', 'commit.gpgsign', 'false');
-    git(sourceChild, 'config', 'core.hooksPath', path.join(readGitDirectories(sourceChild).commonDir, 'hooks'));
+    configureFixtureRepo(readGitDirectories(sourceChild).commonDir);
     git(group.source.mainRepo, 'commit', '-qm', 'add real submodule');
     git(group.source.mainRepo, 'worktree', 'remove', group.path);
     git(group.source.mainRepo, 'branch', '-f', 'ao/task', 'main');
@@ -270,8 +286,4 @@ try {
 } catch (error) {
   console.error('[worker-guard regression]', error);
   throw error;
-} finally {
-  const target = path.resolve(fixture);
-  assert.ok(target.startsWith(`${path.resolve(tempRoot)}${path.sep}task-worktree-worker-`));
-  fs.rmSync(target, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

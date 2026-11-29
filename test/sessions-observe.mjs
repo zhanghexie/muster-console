@@ -5,13 +5,13 @@ import {createRequire} from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Keep compiled ESM under the checkout so runtime imports resolve its actual
 // dependencies (including playwright-core); only Electron is deliberately stubbed.
-const tempRoot = path.join(root, '.tmp');
-fs.mkdirSync(tempRoot, {recursive:true});
-const tmp = fs.mkdtempSync(path.join(tempRoot, 'sessions-observe-'));
-try {
+await using fixture = createTemporaryFixture('sessions-observe-', { workspaceRoot: root });
+const tmp = fixture.path;
+{
   const compile = createSharedCompiler(root, tmp);
   const load = async p => import(pathToFileURL(compile(p)).href);
   // This integration import graph uses both WS default and named ESM exports;
@@ -167,6 +167,7 @@ try {
   fs.writeFileSync(legacyPath, JSON.stringify({ display: schedulerMessages, api: [] }));
   const { SchedulerSessionAdapter } = await load('main/runtimeKernel/schedulerSession.ts');
   const schedulerLog = new SchedulerSessionAdapter(tmp, 'w', {display:schedulerMessages,api:[]});
+  fixture.defer(() => schedulerLog.close());
   await schedulerLog.flush('seed-observation');
   const schedulerHost = { ctx: { store: schedulerStore }, buckets: new Map() };
   let schedulerReads = 0;
@@ -204,8 +205,4 @@ try {
   assert.equal(fs.readFileSync(legacyPath,'utf8'),legacyBefore,'正常打开也不迁移旧JSON');
   assert.equal(fs.existsSync(path.join(tmp, 'chat-history-w.json')), false);
   console.log('sessions-observe: common host projection, lifecycle semantics, scope, paging, persistence and terminal boundary passed');
-} finally {
-  assert.equal(path.dirname(path.resolve(tmp)),path.resolve(tempRoot));
-  assert.ok(path.basename(tmp).startsWith('sessions-observe-'));
-  fs.rmSync(tmp, { recursive: true, force: true });
 }

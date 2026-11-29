@@ -4,13 +4,15 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'facts-subscribe-'));
+await using fixture = createTemporaryFixture('facts-subscribe-');
+const tmp = fixture.path;
 const compile = createSharedCompiler(root, tmp);
 
 const {
@@ -40,8 +42,10 @@ const { ACTOR_SESSION_ID_ARG } = await import(
   pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
 );
 
-const {setAgentMessagesUserDataDir,readAgentMessageLedger}=await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
+const {setAgentMessagesUserDataDir,readAgentMessageLedger,resetMessageStoreChainsForTest}=await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
 setAgentMessagesUserDataDir(path.join(tmp,'user'));
+fixture.defer(resetMessageStoreChainsForTest);
+const { attachMailboxWakes } = await import(pathToFileURL(compile('main/messages/wake.ts')).href);
 let eventNumber=0;
 const dispatchRuntimeFacts=(ctx,facts,opts)=>dispatchActual(ctx,facts.map(f=>({...f,id:f.id+':'+(++eventNumber),ts:opts?.now??f.ts})),opts);
 const now = 1_700_000_000_000;
@@ -188,7 +192,7 @@ const sessionStore = new Map([
 ]);
 
 function mockCtx(awareness) {
-  return {
+  const ctx = {
     awareness,
     sessions: {
       broadcastMessagesChanged() {},
@@ -215,6 +219,8 @@ function mockCtx(awareness) {
     resolveBubbleWorkspaceId: () => 'ws-1',
     config: { get: () => ({ workspaces: [{ id: 'ws-1', path: 'E:/ws' }], agentRules: [] }) }
   };
+  ownMailboxWakes(fixture, ctx, attachMailboxWakes);
+  return ctx;
 }
 
 {
@@ -342,5 +348,4 @@ function mockCtx(awareness) {
   console.log('ok: X1-F03 同值重报只产生一封信');
 }
 
-fs.rmSync(tmp, { recursive: true, force: true });
 console.log('[ok] facts-subscribe');

@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'event-delivery-'));
-let log, stopWakes;
-try {
+await using fixture = createTemporaryFixture('event-delivery-');
+const tmp = fixture.path;
+{
   const compile = createSharedCompiler(process.cwd(), path.join(tmp, 'compiled'));
   const load = p => import(pathToFileURL(compile(p)).href);
   const { EventLog } = await load('main/awareness/eventLog.ts');
@@ -17,13 +16,18 @@ try {
   const { getSubscriptionPolicyStore } = await load('main/orchestrator/subscriptionPolicyStore.ts');
   const store = await load('main/metaAgent/messageStore.ts');
   store.setAgentMessagesUserDataDir(path.join(tmp, 'user'));
+  fixture.defer(store.resetMessageStoreChainsForTest);
   const worker = { id: 'worker', workspaceId: 'w', name: 'Worker' };
   const ctx = { workspaces: { list: () => [{ id: 'w', path: tmp }] },
     sessions: { get: id => id === worker.id ? worker : undefined, broadcastMessagesChanged() {}, onLifecycle: () => () => {} },
     resolveBubbleWorkspaceId: () => 'w' };
-  log = new EventLog(path.join(tmp, 'db'));
+  const log = new EventLog(path.join(tmp, 'db'));
+  fixture.defer(() => log.close());
   const router = new EventRouter(log, (sub, event) => deliverSubscriptionEvent(ctx, sub, event));
-  ctx.eventRouter = router; stopWakes = attachMailboxWakes(ctx);
+  fixture.defer(() => router.shutdown());
+  ctx.eventRouter = router;
+  const stopWakes = attachMailboxWakes(ctx);
+  fixture.defer(async () => { stopWakes(); await stopWakes.drain(); });
   const base = { workspaceId: 'w', source: 'gitlab', types: ['issue'], scope: '6528', createdAt: Date.now(), expiresAt: null };
   log.subscribe({ ...base, subject: 'orchestrator:w', mode: 'digest' });
   log.subscribe({ ...base, subject: 'worker', mode: 'instant' });
@@ -39,6 +43,5 @@ try {
   rows = store.readAgentMessageLedger(tmp, 'w').messages;
   assert.equal(rows.filter(row => row.to === 'orchestrator:w').length, 1, 'scheduler source policy can mute');
   assert.equal(rows.filter(row => row.to === 'worker').length, 2, 'scheduler policy does not affect workers');
-  stopWakes(); stopWakes = undefined; router.stop(); log.close(); log = undefined;
-} finally { stopWakes?.(); log?.close(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); }
+}
 console.log('event-delivery: ok');

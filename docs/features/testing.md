@@ -69,6 +69,13 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - 显式全量中单个离线测试另有五分钟上限；超时只终止该测试进程树并记失败，继续执行余下测试，不能消耗整个全量预算。`turn-changes` 夹具在删除临时目录前释放文件监听，`test-policy` 以子进程退出断言守住该回归。
 - 上轮离线耗时缓存仍在 `.tmp/test-timings.json`，只用于慢文件优先；文件分片仍用 `// @test-shards N` + `TEST_SHARD` + `helpers/shard.mjs`，各分片受同一个并发/时间上限。
 
+### 离线夹具清理
+
+- 用 `test/helpers/temporary-fixture.mjs` 创建独占目录，以 `await using` 和 `fixture.defer` 按逆序清理。默认落系统临时目录；编译产物需要沿目录树解析真实依赖时，可传入当前检出的 `workspaceRoot`，落其 `.tmp`。先停止接收新任务并等在途写入、监听和进程退出，再关 SQLite，最后删除目录。
+- 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
+- 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
+- 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
+
 ### 为什么移出默认档
 
 现状盘点为 408 个离线文件，旧依赖分析有 68 个 alwaysRun，任意源码修改都会带上浏览器和真实 Git 集成测试；配置改动还会启动全套。旧耗时缓存中单个工作树集成测试超过 7 分钟。过去的“默认最多 16 进程 + Vitest 同时起跑”和空闲机器约 33 秒的记录不适合作为桌面低负载目标。

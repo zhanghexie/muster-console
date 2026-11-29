@@ -9,23 +9,27 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 
 const root = process.cwd();
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'facts-event-surface-'));
+await using fixture = createTemporaryFixture('facts-event-surface-');
+const tmp = fixture.path;
 const compile = createSharedCompiler(root, tmp);
 const load = (p) => import(pathToFileURL(compile(p)).href);
-try {
+{
   const { awarenessHost } = await load('main/capabilities/hosts/awareness.ts');
   const { dispatchRuntimeFacts } = await load('main/awareness/dispatch.ts');
   const { RuntimeAwarenessStore } = await load('main/awareness/store.ts');
-  const { setAgentMessagesUserDataDir, readAgentMessageLedger } = await load('main/metaAgent/messageStore.ts');
+  const { attachMailboxWakes } = await load('main/messages/wake.ts');
+  const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = await load('main/metaAgent/messageStore.ts');
   const { SUBSCRIBE_SUPPRESSED_KINDS, isSuppressedFactKind } = await load('shared/runtimeFactsSubscribe.ts');
   const { projectSessionFacts } = await load('shared/runtimeFactsQuery.ts');
   setAgentMessagesUserDataDir(path.join(tmp, 'user'));
+  fixture.defer(resetMessageStoreChainsForTest);
 
   const workers = [
     { id: 'a', name: 'A', workspaceId: 'w', lifecycle: 'idle', type: 'terminal', archived: false },
@@ -44,6 +48,7 @@ try {
     workspaces: { list: () => [{ id: 'w', path: tmp }] },
     resolveBubbleWorkspaceId: () => 'w'
   };
+  ownMailboxWakes(fixture, ctx, attachMailboxWakes);
   const mails = () => readAgentMessageLedger(tmp, 'w').messages;
   const emit = (id, kind, sessionId = 'b') => ({
     id, kind, sessionId, workspaceId: 'w', ts: Date.now(),
@@ -125,6 +130,4 @@ try {
   scan(path.join(root, 'test'));
 
   console.log('facts-event-surface: OK (activity/lifecycle 不投递, phase/verdict 照常, 查询面不动, 落盘订阅清理, 无 noticeScope 残留)');
-} finally {
-  fs.rmSync(tmp, { recursive: true, force: true });
 }

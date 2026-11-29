@@ -1,11 +1,12 @@
 /** Presentation is emitted once after commit, never on history/read/retry or while the app is backgrounded. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 // Production must retain the approved prototype curves and overlapping CSS tracks.
 const studyCss=fs.readFileSync(path.join(root,'docs/prototypes/envelope-send/envelope-send.css'),'utf8');
@@ -17,7 +18,8 @@ for(const name of ['es-flight','es-top','es-bottom','es-insert','es-sheet-scale'
   assert(approved,`missing prototype track: ${name}`);
   assert.equal(transition(productCss,'.mail-envelope-scene'),approved,`${name} preserves timing and easing`);
 }
-const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'mail-presentation-'));
+await using fixture=createTemporaryFixture('mail-presentation-');
+const tmp=fixture.path;
 const compile=createSharedCompiler(root,tmp);
 const load=rel=>import(pathToFileURL(compile(rel)).href);
 const store=await load('main/metaAgent/messageStore.ts');
@@ -27,10 +29,13 @@ const {setMailDepartureViewport, launchMailDepartures, storeMailAtDeparture}=awa
 const review=await load('shared/boardReview.ts');
 const events=[];let focused=true,visible=true;
 store.setAgentMessagesUserDataDir(tmp);
+fixture.defer(store.resetMessageStoreChainsForTest);
 const win=Object.assign(new EventEmitter(), {isDestroyed:()=>false,isVisible:()=>visible,isFocused:()=>focused,
   webContents:Object.assign(new EventEmitter(),{send:(...args)=>events.push(args)})});
 const ctx={getWindow:()=>win,resolveBubbleWorkspaceId:()=>'ws',workspaces:{list:()=>[{id:'ws',path:tmp}]},
   sessions:{get:id=>({id,name:id,workspaceId:'ws',archived:id==='b'}),broadcastMessagesChanged:()=>{}}};
+const {attachMailboxWakes}=await load('main/messages/wake.ts');
+ownMailboxWakes(fixture,ctx,attachMailboxWakes);
 const off=attachMailboxPresentation(ctx);
 const input={id:'mail-11111111-1111-1111-1111-111111111111',from:'a',to:'b',fromName:'甲',toName:'乙',
   subject:'检查结果',text:'完整正文'.repeat(1500),ts:1,kind:'ask',receipt:'stored'};
@@ -115,4 +120,4 @@ try{
   const beforeDispose=events.length;
   off();await store.appendAgentMessageToStore(tmp,'ws',{...input,id:undefined,text:'after dispose'});assert.equal(events.length,beforeDispose);
   console.log('mailbox-presentation: durable launch, foreground admission, immediate fallback and idempotency passed');
-}finally{off();assert(path.dirname(tmp)===os.tmpdir());fs.rmSync(tmp,{recursive:true,force:true});}
+}finally{off();}
