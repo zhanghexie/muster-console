@@ -78,11 +78,11 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 合入失败可见性（操作者 vs 调度）：
 
 - **手动**（看板「通过并合入」`sessions.review` / Worker `sessions.requestIntegrate` 本身失败）：桌面 toast，文案含失败原因（如主仓脏重叠文件清单）。`updateKey=integrate-fail:<sessionId>`。编排事件 `merge_blocked` 仍发给调度（不替代给人看的反馈）。
-- **自动**申请的转人工、实际合入失败和部分成功均出现在工作区的最近记录及工具回执。已进入 Git 的冲突和阻断继续走既有编排事件。
+- **自动**申请的转人工、实际合入失败和部分成功，在工作区设置的最近记录中只显示状态和任务名；详细结果见调度工具回执。已进入 Git 的冲突和阻断继续走既有编排事件。
 
 ### 3.1 调度合入留痕
 
-`sessions.integrate({ sessionId, approval: 'auto' })` 的 `approval` 回执表示实际授权方式。真正自动完成时发桌面通知，并为 `acceptanceLog.note` 加上 `approval=auto` 前缀。`autoMergeStore.ts` 在宿主 `userData/safety/automatic-integration.json` 按工作区保存策略版本、开关修订及变更时间，并为最近请求记录各仓候选和目标 SHA、审核裁决与理由及最终结果。桌面工作区设置可查看最近记录。调度 `sessions.review` 的通过动作在有隔离树时调用同一审批服务并要求逐单确认。
+`sessions.integrate({ sessionId, approval: 'auto' })` 的 `approval` 回执表示实际授权方式。真正自动完成时发桌面通知，并为 `acceptanceLog.note` 加上 `approval=auto` 前缀。`autoMergeStore.ts` 在宿主 `userData/safety/automatic-integration.json` 按工作区保存策略版本、开关修订及变更时间，并为最近请求记录各仓候选和目标 SHA、审核裁决与理由及最终结果。调度 `sessions.review` 的通过动作在有隔离树时调用同一审批服务并要求逐单确认。
 
 宿主步骤：
 

@@ -53,8 +53,6 @@ export function WorkspaceAutoMergeSettings({ workspaceId, active = true, busy }:
     {policy && !!snapshot?.recent.length && <ul aria-label={t('最近合入记录')}>
       {snapshot.recent.slice(0, 4).map(attempt => <li key={attempt.id}>
         <strong><span>{labels[attempt.status]}</span> · {attempt.sessionName}</strong>
-        {attempt.reason && <p>{attempt.reason}</p>}
-        {attempt.review?.reason && attempt.review.reason !== attempt.reason && <p>{attempt.review.reason}</p>}
       </li>)}
     </ul>}
   </section>;
