@@ -140,6 +140,10 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
       const [head, target, branch] = (await git(item.tree, ['rev-parse', 'HEAD',
         `refs/heads/${item.entry.target}^{commit}`, '--symbolic-full-name', 'HEAD'])).split(/\r?\n/);
       if (branch !== `refs/heads/${item.branch}`) throw new Error('worktree task branch changed');
+      const reviewed = opts.approvedIntegration?.refsFor(item.tree, item.branch, item.entry.target);
+      if (reviewed && (head !== reviewed.sourceCommit || target !== reviewed.targetCommit)) {
+        throw new Error('Integration candidate or target changed after review. Submit for a new review.');
+      }
       item.headCommit = head;
       item.entry.headCommit = head;
       item.targetCommit = target;
@@ -194,7 +198,7 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
       await assertItem(item, true);
       const pre = await precheckRepoMerge({ repoMain: item.main, worktreePath: item.tree, branch: item.branch,
         target: item.entry.target!, label: `${item.group.sourceRoot!.rootId}/${item.repo || '.'}`, stashMain: opts.stashMain,
-        sourceCommit: item.headCommit, sourceGitlinks: sourceGitlinks(item) });
+        sourceCommit: item.headCommit, targetCommit: item.targetCommit, sourceGitlinks: sourceGitlinks(item) });
       assertScope();
       if (!pre.ok) {
         item.entry.conflicts = pre.conflicts;
@@ -237,6 +241,7 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
         // Close directory/gitfile changes during the asynchronous ref/status reads.
         for (const other of items) assertIdentity(other);
         if (stage !== 'checkout' && fs.readFileSync(path.join(item.sourceGitDir!, 'HEAD'), 'utf8').trim() !== `ref: refs/heads/${item.entry.target}`) throw new Error('main checkout branch changed during integration');
+        opts.approvedIntegration?.assertCurrent();
       };
       await guard('checkout');
       const merge = await mergeIsolateBranch({ ...opts, mainRepo: item.main, worktreePath: item.tree,

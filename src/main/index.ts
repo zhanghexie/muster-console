@@ -1054,10 +1054,11 @@ app.whenReady().then(async () => {
         }
       });
       safetyRef = ctx.safety;
-      sessions.setBusinessApproval(async (workspaceId, action, args, evidence, gitEvidence) => (await authorizeSafetyOperation(ctx, {
+      sessions.setBusinessApproval((workspaceId, action, args, evidence, gitEvidence, control) => authorizeSafetyOperation(ctx, {
         workspaceId, action, args, evidence: gitEvidence ? undefined : evidence, gitEvidence, source: 'catalog',
+        ...control,
         humanConfirm: (reason, signal) => confirmSessionOperation(ctx, action, args, reason, signal)
-      })).allowed);
+      }));
       ctx.agentApps = createAgentAppsService(ctx);
       try { ctx.feedback = createFeedbackService(ctx); }
       catch (error) { ctx.feedbackError = errorMessage(error); console.error('[feedback] startup failed:', error); }

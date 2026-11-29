@@ -15,7 +15,7 @@ try {
   const parts = { diff, workingDiff: '', stagedDiff: '', commits: 'fixture commit\n' };
   const repo = root => ({ root, source:'source-sha', target:'target-sha', sourceRef:'feature', targetRef:'main',
     status:{files:[{path:'first',index:' ',working_dir:'M'}]}, untrackedFiles:[{path:'new',type:'file',sha256:'hash'}],
-    tests:'unavailable', ...Object.fromEntries(Object.entries(parts).map(([key, text]) => [key, { text:text.slice(0,48000), truncated:text.length>48000, sha256:digest(text) }])) });
+    ...Object.fromEntries(Object.entries(parts).map(([key, text]) => [key, { text:text.slice(0,48000), truncated:text.length>48000, sha256:digest(text) }])) });
   const snapshot = JSON.stringify({ sessions:[{session:{id:'s',name:'Fixture'},repositories:[repo('/tree'),repo('/main')]}] });
   const collector = createSafetyGitEvidenceCollector();
   collector.capture('s','/tree',parts); collector.capture('s','/main',parts);
@@ -53,6 +53,16 @@ try {
   assert.equal(ambiguous.selectionError,true);assert.equal(ambiguous.result.code,'repository_selection_required');
   assert.deepEqual(ambiguous.result.repositories.map(item=>item.id),['repo-0','repo-1']);
   assert.equal(different.query({action:'files',repositoryId:'repo-0'}).result.repositoryId,'repo-0');
+  const taskSource = collector.finish(JSON.stringify({ operation: 'integrate', sessions: [{ session: { id: 's' }, repositories: [
+    { ...repo('/tree'), role: 'task' }, { ...repo('/main'), role: 'target-checkout' }, { ...otherRepo, role: 'task' }
+  ] }] }));
+  const taskView = createSafetyGitEvidenceView(taskSource);
+  taskView.query({ action: 'read', repositoryId: 'repo-1', fileId: 1 });
+  assert.equal(taskView.allTaskDiffsRead(), false, 'an identical target checkout patch cannot stand in for the task');
+  taskView.query({ action: 'read', repositoryId: 'repo-0', fileId: 1 });
+  assert.equal(taskView.allTaskDiffsRead(), false, 'review of one task cannot authorize other changes');
+  taskView.query({ action: 'read', repositoryId: 'repo-2', fileId: 0 });
+  assert.equal(taskView.allTaskDiffsRead(), true);
   const unavailableSource={...source,incomplete:true,repositories:[source.repositories[0],{...source.repositories[1],unavailable:'fixture missing repository'}]};
   const unavailableView=createSafetyGitEvidenceView(unavailableSource);
   assert.equal(unavailableView.unavailableReason,'repo-1: fixture missing repository');

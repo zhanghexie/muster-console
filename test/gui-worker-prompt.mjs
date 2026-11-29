@@ -65,7 +65,7 @@ try {
   assert.match(codex, /Permission mode: plan/);
   assert.match(codex, /You are a subagent running in your own Muster session\. Your session ID in Muster is gui-session\..*delegated by your parent session/);
   assert.match(codex, /Assigned worktree \/task-tree/);
-  assert.match(codex, /commit before needs_you.*mcp__muster__host_sessions_requestIntegrate after explicit user approval/);
+  assert.match(codex, /commit before needs_you.*mcp__muster__host_sessions_requestIntegrate once delivery is ready/);
   assert.match(codex, /mcp__muster__host_mail_send.*to="parent"/);
   assert.match(codex, /mcp__muster__host_sessions_create\. Pass task, asSubagent=true/);
   assert.match(codex, /mcp__muster__host_ui_suggestReplies/);

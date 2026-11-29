@@ -219,6 +219,7 @@ export async function authorizeSafetyOperation(
       reason: current() ? `${accepted ? '人工批准本次操作' : '人工未批准本次操作'}${auditUnavailable ? '；审批记录暂不可保存' : ''}` : '人工确认期间目标作用域已变化',
       ...(auditUnavailable ? { auditUnavailable: true } : {}),
       escalated: true,
+      ...(current() ? { humanDecision: accepted } : {}),
       cancelled: !current(),
     };
   } catch {

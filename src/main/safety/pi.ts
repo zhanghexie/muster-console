@@ -129,7 +129,7 @@ export function createSafetyPiReviewer(options: {
     if (a.gitView.incomplete && a.gitView.unavailableReason)
       throw new Error(`审批证据仓库不可用：${a.gitView.unavailableReason}`);
     if (a.pendingEvidenceActions.size) throw new Error('审批证据选择未完成');
-    if (a.gitView.incomplete || !a.evidenceRead) throw new Error('审批证据不足或不可用');
+    if (a.gitView.incomplete || !a.evidenceRead || !a.gitView.allTaskDiffsRead()) throw new Error('审批证据不足或不可用');
     if (a.lastEvidenceQueryAt === undefined || a.lastEvidenceQueryAt >= decisionAt)
       throw new Error('审批模型必须先等待证据结果');
   };

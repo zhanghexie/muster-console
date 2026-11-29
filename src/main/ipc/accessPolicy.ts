@@ -1,6 +1,7 @@
 /** Transport restrictions enforced at the common dispatch boundary, including nested calls. */
 const WEB_DENIED = new Set([
   'workspaces:pickDir', 'app:quit', 'app:pickWallpaper',
+  'workspaces:getAutoMerge', 'workspaces:setAutoMerge',
   'shell:openPath', 'fs:openBrowserPreview',
   'usage:summary', 'usage:llm-call'
 ]);

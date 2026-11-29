@@ -51,9 +51,9 @@ export function createSafetyGitEvidenceCollector(maxChars = MAX_CAPTURE_CHARS) {
           }
           repositories.push({
             id: `repo-${repositories.length}`, sessionId, sessionName: item.session?.name, root,
-            sourceRef: repo.sourceRef, targetRef: repo.targetRef, source: repo.source, target: repo.target,
+            sourceRef: repo.sourceRef, targetRef: repo.targetRef, source: repo.source, target: repo.target, head: repo.head,
             unavailable, role: repo.role, roleUnknown: repo.roleUnknown, workingTreeEvidence: repo.workingTreeEvidence,
-            tests: typeof repo.tests === 'object' ? repo.tests : { status: 'not-collected' }, status: repo.status,
+            status: repo.status,
             untrackedFiles: Array.isArray(repo.untrackedFiles) ? repo.untrackedFiles : [], content: refs ?? {},
           });
         }
@@ -112,8 +112,8 @@ export function createSafetyGitEvidenceView(source: SafetyGitEvidence) {
     const sameDiffAs = diffId ? firstDiffRepo.get(diffId) : undefined;
     return {
       id: repo.id, sessionId: repo.sessionId, sessionName: repo.sessionName, root: repo.root,
-      sourceRef: repo.sourceRef, targetRef: repo.targetRef, source: repo.source, target: repo.target,
-      unavailable: repo.unavailable, role: repo.role, roleUnknown: repo.roleUnknown, workingTreeEvidence: repo.workingTreeEvidence, tests: repo.tests,
+      sourceRef: repo.sourceRef, targetRef: repo.targetRef, source: repo.source, target: repo.target, head: repo.head,
+      unavailable: repo.unavailable, role: repo.role, roleUnknown: repo.roleUnknown, workingTreeEvidence: repo.workingTreeEvidence,
       status: { branch: status?.branch, tracking: status?.tracking, ahead: status?.ahead, behind: status?.behind,
         count: Array.isArray(status?.files) ? status.files.length : 0 },
       untrackedCount: repo.untrackedFiles?.length ?? 0,
@@ -133,6 +133,8 @@ export function createSafetyGitEvidenceView(source: SafetyGitEvidence) {
     nextOffset: offset + limit < text.length ? offset + limit : null,
   });
   const relevant = source.repositories.filter(repo => source.operation !== 'integrate' || (repo.role === 'task' && !repo.roleUnknown));
+  const unreadTaskDiffs = new Set(source.operation === 'integrate'
+    ? relevant.flatMap(repo => repo.content.diff && source.contents[repo.content.diff]?.length ? [repo.content.diff] : []) : []);
   const incomplete = source.incomplete || relevant.some(repo => !!repo.unavailable);
   const unavailable = relevant.find(repo => !!repo.unavailable);
   const unavailableReason = unavailable?.unavailable
@@ -149,6 +151,7 @@ export function createSafetyGitEvidenceView(source: SafetyGitEvidence) {
   });
   return {
     summary, hasDiff: !!hasDiff, incomplete, unavailableReason,
+    allTaskDiffsRead: () => unreadTaskDiffs.size === 0,
     query(input: SafetyEvidenceQuery): { result: unknown; contentRead: boolean; selectionError?: boolean } {
       const offset = input.offset ?? 0;
       const max = input.action === 'read' || input.action === 'commits' ? 6000 : 30;
@@ -210,7 +213,9 @@ export function createSafetyGitEvidenceView(source: SafetyGitEvidence) {
         contentRead: false, selectionError: true,
       };
       const result = textPage(parts[input.fileId!].text, offset, limit);
-      return { result: { repositoryId: repo.id, part, fileId: input.fileId, ...result }, contentRead: (source.operation !== 'integrate' || (relevant.includes(repo) && part === 'diff')) && result.text.length >= Math.min(256, result.totalChars) };
+      const contentRead = (source.operation !== 'integrate' || (relevant.includes(repo) && part === 'diff')) && result.text.length >= Math.min(256, result.totalChars);
+      if (contentRead && part === 'diff' && repo.content.diff) unreadTaskDiffs.delete(repo.content.diff);
+      return { result: { repositoryId: repo.id, part, fileId: input.fileId, ...result }, contentRead };
     },
   };
 }

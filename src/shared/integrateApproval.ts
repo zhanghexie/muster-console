@@ -1,7 +1,7 @@
 /**
  * sessions.integrate 审批策略（纯函数，无 process）。
  * 缺省 required：弹确认，老调用不传参数行为不变。
- * 仅字面 'auto' 免确认；其它值（含大小写变体）一律 required。
+ * 仅字面 'auto' 加工作区长期授权可免逐单确认。两种模式均先经过安全审核。
  *
  * 合入失败可见性：人手动确认过（required / review / requestIntegrate）必须桌面 toast；
  * 调度 approval=auto 免确认失败只走编排事件，不重复弹给操作者。
@@ -22,12 +22,13 @@ export function resolveIntegrateApproval(raw: unknown): IntegrateApproval {
   return raw === 'auto' ? 'auto' : 'required';
 }
 
-/** 仅 sessions.integrate + approval=auto 跳过 dangerous 确认门 */
+/** 在拥有合入权限的工作区内判定是否免逐单确认。 */
 export function shouldSkipIntegrateConfirm(
   toolName: string,
-  args: Record<string, unknown> | undefined | null
+  args: { approval?: unknown } | undefined | null,
+  workspaceAutoMergeEnabled = false
 ): boolean {
-  return toolName === 'sessions.integrate' && resolveIntegrateApproval(args?.approval) === 'auto';
+  return workspaceAutoMergeEnabled === true && toolName === 'sessions.integrate' && resolveIntegrateApproval(args?.approval) === 'auto';
 }
 
 /**

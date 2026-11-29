@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SafetyOperation } from '../../shared/safety';
-export const SAFETY_POLICY_VERSION = 'business-approval-v3';
+export const SAFETY_POLICY_VERSION = 'business-approval-v4';
 /** Explicit business catalog. Engine permissions and dangerous metadata are independent. */
 export function safetyRisk(op: SafetyOperation): 'routine' | 'high' {
   const action = op.action;
@@ -19,5 +19,6 @@ function canonical(value: unknown): unknown {
 }
 export function operationFingerprint(op: SafetyOperation): string {
   return createHash('sha256').update(JSON.stringify(canonical({ workspaceId: op.workspaceId, actorId: op.actorId, action: op.action,
-    args: op.args, source: op.source, dangerous: op.dangerous, permissionClass: op.permissionClass, targetFingerprint: op.targetFingerprint, policy: SAFETY_POLICY_VERSION }))).digest('hex');
+    args: op.args, source: op.source, dangerous: op.dangerous, permissionClass: op.permissionClass, targetFingerprint: op.targetFingerprint,
+    requireHumanIntegration: op.integrationApproval?.requireHuman, policy: SAFETY_POLICY_VERSION }))).digest('hex');
 }

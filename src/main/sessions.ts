@@ -1,18 +1,22 @@
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
 import { attachTaskWorktrees } from './git/worktreeAttach';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { sessionSubtreePostOrder } from '../shared/sessionTree';
 import {
   archiveAffectedSessions, NativeSessionHistoryError, sessionMayInterrupt, type NativeSessionHistoryAction,
   type NativeSessionHistoryTarget, type SessionDeleteOptions, type SessionDeletePreview
 } from '../shared/sessionLifecycle';
-import type { SafetyGitEvidence } from '../shared/safety';
+import type { SafetyDecision, SafetyGitEvidence, SafetyOperation } from '../shared/safety';
+import { AUTO_MERGE_POLICY_VERSION, type AutoMergeAttempt, type WorkspaceAutoMergeSnapshot } from '../shared/workspaceAutoMerge';
+import { WorkspaceAutoMergeStore } from './safety/autoMergeStore';
+import { redactSafetyText } from './safety/redact';
 import { createSafetyGitEvidenceCollector, type GitEvidenceContents } from './safety/evidence';
 import { resolveRepoIdentity } from './git/repoIdentity';
 import { pathKey } from './pathKey';
 import { deriveAutoSessionName } from '../shared/sessionAutoName';
 import { cliArgsForSession, effectiveCliLaunchOptions } from '../shared/cliLaunchOptions';
 import { buildHostIntro } from '../shared/workerBrief';
+import { currentAgentWorkspaceId } from './agent/agentScope';
 import fs from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -41,7 +45,7 @@ import {
   appendAcceptanceLog,
   type ReviewDecision
 } from '../shared/boardReview';
-import type { IntegrateApproval } from '../shared/integrateApproval';
+import { shouldNotifyUserOnIntegrateFail, shouldSkipIntegrateConfirm, type IntegrateApproval } from '../shared/integrateApproval';
 import type { Store } from './store';
 import type { ConfigManager } from './config';
 import { resolveLlmConfig } from './config';
@@ -79,9 +83,12 @@ import {
 } from './git/worktreeSessionOps';
 import {
   integrateSessionWorktree,
+  WorktreeIntegrationError,
   type IntegrateWorktreeOpts,
   type SessionIntegrateCtx
 } from './git/worktreeIntegrate';
+import { bindApprovedIntegration } from './git/approvedIntegration';
+import { resolveDefaultBranch } from './git/mergeIsolate';
 import { nextPtyLifecycle, nextSessionActivity } from '../shared/sessionActivity';
 import { migrateOrchestratedFlag } from '../shared/orchestratorGuards';
 import { formatInjectQueueCapsule } from '../shared/injectQueue';
@@ -404,10 +411,34 @@ export class SessionsService {
     }
   }
 
-  private businessApproval?: (workspaceId: string, action: string, args: Record<string, unknown>, evidence: string, gitEvidence?: SafetyGitEvidence) => Promise<boolean>;
+  private businessApproval?: (workspaceId: string, action: string, args: Record<string, unknown>, evidence: string, gitEvidence?: SafetyGitEvidence,
+    control?: Pick<SafetyOperation, 'signal' | 'targetFingerprint' | 'integrationApproval'>) => Promise<SafetyDecision>;
   setBusinessApproval(authorize: NonNullable<SessionsService['businessApproval']>): void { this.businessApproval = authorize; }
+
+  private readonly autoMerge = new WorkspaceAutoMergeStore(path.join(userDataStorage(app.getPath('userData')).resolve('app', 'safety'), 'automatic-integration.json'));
+
+  private assertAutoMergeWorkspace(workspaceId: string): void {
+    if (typeof workspaceId !== 'string' || this.config.get().workspaces.filter(workspace => workspace.id === workspaceId && !workspace.rootsError).length !== 1) {
+      throw new Error(t('自动合入工作区已关闭或不可用。'));
+    }
+  }
+
+  autoMergeSnapshot(workspaceId: string): WorkspaceAutoMergeSnapshot {
+    this.assertAutoMergeWorkspace(workspaceId);
+    return this.autoMerge.snapshot(workspaceId);
+  }
+
+  setAutoMergeEnabled(workspaceId: string, enabled: boolean, revision: number): WorkspaceAutoMergeSnapshot {
+    this.assertAutoMergeWorkspace(workspaceId);
+    return this.autoMerge.setEnabled(workspaceId, enabled, revision);
+  }
+
+  onAutoMergeChanged(listener: (snapshot: WorkspaceAutoMergeSnapshot) => void): () => void {
+    return this.autoMerge.onChanged(listener);
+  }
+
   private async approvalSnapshot(ids: string[], options?: unknown, capture?: (sessionId: string, root: string, contents: GitEvidenceContents) => void, operation: 'integrate' | 'delete' = 'delete'): Promise<string> {
-    const rows = ids.flatMap(id => sessionSubtreePostOrder(this.sessions, id));
+    const rows = operation === 'integrate' ? this.sessions.filter(row => ids.includes(row.id)) : ids.flatMap(id => sessionSubtreePostOrder(this.sessions, id));
     const unique = [...new Map(rows.map(row => [row.id, row])).values()];
     const sessions = await Promise.all(unique.map(async row => {
       // Explicit operation identity: telemetry and presentation must never invalidate consent.
@@ -424,20 +455,21 @@ export class SessionsService {
           externalSessionId: row.externalSessionId, runtimeResumeToken: row.runtimeResumeToken
         } : {})
       };
-      const refs = new Map<string, { branch?: string; baseBranch?: string; role: 'task' | 'target-checkout' | 'shared' }>();
+      const refs = new Map<string, { branch?: string; baseBranch?: string; main?: string; role: 'task' | 'target-checkout' | 'shared' }>();
       const rootPaths = new Map<string, string>();
-      const add = (root: string | undefined, branch: string | undefined, baseBranch: string | undefined, role: 'task' | 'target-checkout') => {
+      const add = (root: string | undefined, branch: string | undefined, baseBranch: string | undefined, role: 'task' | 'target-checkout', main?: string) => {
         if (root) {
           const key = pathKey(root), previous = refs.get(key);
           rootPaths.set(key, root);
-          refs.set(key, { branch, baseBranch, role: previous && previous.role !== role ? 'shared' : role });
+          refs.set(key, { branch, baseBranch, main, role: previous && previous.role !== role ? 'shared' : role });
         }
       };
       const addGroup = (tree: string | undefined, main: string | undefined, branch: string | undefined, base: string | undefined, repos: NonNullable<SessionMeta['worktreeRepoSet']>) => {
-        add(tree, branch, base, 'task'); add(main, branch, base, 'target-checkout');
+        add(tree, branch, base, 'task', main); add(main, branch, base, 'target-checkout', main);
         for (const repo of repos) {
-          add(tree && path.join(tree, repo.path), repo.branch, repo.baseBranch, 'task');
-          add(main && path.join(main, repo.path), repo.branch, repo.baseBranch, 'target-checkout');
+          const source = main && path.join(main, repo.path);
+          add(tree && path.join(tree, repo.path), repo.branch, repo.baseBranch, 'task', source);
+          add(source, repo.branch, repo.baseBranch, 'target-checkout', source);
         }
       };
       addGroup(row.worktreePath, row.worktreeSource?.mainRepo, row.worktreeBranch, row.worktreeBaseBranch, row.worktreeRepoSet ?? []);
@@ -454,14 +486,25 @@ export class SessionsService {
       }
       const roots = [...new Map([...candidates, ...(cwdRoot ? [cwdRoot] : [])].map(root => [pathKey(root), root])).values()];
       const repositories = await Promise.all(roots.map(async root => {
-        const role = refs.get(pathKey(root))?.role;
+        const ref = refs.get(pathKey(root));
+        const role = ref?.role;
         const ownership = { role: role ?? 'shared', roleUnknown: !role, workingTreeEvidence: operation === 'integrate' ? 'informational' : 'critical' };
         if (!this.git) return { root, ...ownership, unavailable: 'Git service unavailable' };
         try {
           let contents: GitEvidenceContents | undefined;
-          const evidence = await this.git.approvalEvidence(root,
-            operation === 'integrate' ? (options as IntegrateWorktreeOpts | undefined)?.targetBranch ?? refs.get(pathKey(root))?.baseBranch ?? row.worktreeBaseBranch ?? 'HEAD' : 'HEAD',
-            operation === 'integrate' ? refs.get(pathKey(root))?.branch ?? row.worktreeBranch ?? 'HEAD' : 'HEAD', capture ? value => { contents = value; } : undefined);
+          let targetRef = 'HEAD', sourceRef = 'HEAD';
+          if (operation === 'integrate' && ref?.branch && (role === 'task' || role === 'target-checkout')) {
+            let target = (options as IntegrateWorktreeOpts | undefined)?.targetBranch?.trim() || ref.baseBranch?.trim();
+            if (!target) {
+              const main = ref.main ?? await this.git.resolveMainRepoFor(root);
+              if (!main) throw new Error('Cannot resolve the integration target repository');
+              target = await resolveDefaultBranch(main);
+            }
+            targetRef = `refs/heads/${target}`;
+            sourceRef = `refs/heads/${ref.branch}`;
+          }
+          const evidence = await this.git.approvalEvidence(root, targetRef, sourceRef, capture ? value => { contents = value; } : undefined,
+            operation === 'integrate' && (role === 'task' || role === 'target-checkout'));
           if (contents) capture?.(row.id, evidence.root, contents);
           // Remote polling timestamps/upstream counters do not affect local merge contents.
           return { ...evidence, ...ownership, status: { branch: evidence.status.branch, files: evidence.status.files } };
@@ -640,7 +683,7 @@ export class SessionsService {
       const collector = createSafetyGitEvidenceCollector();
       try {
         const evidence = await this.approvalSnapshot(targets, undefined, collector.capture);
-        if (!this.businessApproval || !await this.businessApproval(workspaceId, 'sessions.delete', { sessionIds: targets }, evidence, collector.finish(evidence))) throw new Error('Permanent deletion approval denied or unavailable');
+        if (!(await this.businessApproval?.(workspaceId, 'sessions.delete', { sessionIds: targets }, evidence, collector.finish(evidence)))?.allowed) throw new Error('Permanent deletion approval denied or unavailable');
         const currentEvidence = await this.approvalSnapshot(targets);
         if (currentEvidence !== evidence) throw new Error(`Deletion targets changed during approval: ${this.approvalChanges(evidence, currentEvidence)}`);
       } finally { collector.clear(); }
@@ -3137,7 +3180,8 @@ export class SessionsService {
   async integrateWorktree(
     sessionId: string,
     opts?: IntegrateWorktreeOpts,
-    initiatedBy: 'human' | 'agent' = 'agent'
+    initiatedBy: 'human' | 'agent' = 'agent',
+    signal?: AbortSignal
   ): Promise<{
     merged: boolean;
     alreadyMerged?: boolean;
@@ -3154,24 +3198,103 @@ export class SessionsService {
   }> {
     const row = this.get(sessionId);
     if (!row) throw new Error('Session not found');
-    if (initiatedBy !== 'human') {
-      const collector = createSafetyGitEvidenceCollector();
-      try {
-        const evidence = await this.approvalSnapshot([sessionId], opts, collector.capture, 'integrate');
-        const workspaceId = row.workspaceId ?? this.resolveWorkspaceId(row.cwd);
-        const reply = row.runtime && this.isChatRuntime(row.runtime) ? this.agentSessionsRef?.observe?.(sessionId)?.lastReply?.text : undefined;
-        const delivery = [row.liveStatus?.summary, reply].filter(Boolean).join('\n').slice(0, 8000);
-        if (!this.businessApproval || !await this.businessApproval(workspaceId, 'sessions.integrateWorktree', { sessionId, ...opts }, evidence, collector.finish(evidence, delivery))) throw new Error('Integration approval denied or unavailable');
-        const currentEvidence = await this.approvalSnapshot([sessionId], opts, undefined, 'integrate');
-        if (currentEvidence !== evidence) throw new Error(`Integration target or repository changed during approval: ${this.approvalChanges(evidence, currentEvidence)}`);
-      } finally { collector.clear(); }
+    const merge = async (options?: IntegrateWorktreeOpts) => {
+      const current = this.get(sessionId);
+      if (!current) throw new Error('Session not found');
+      if (usesTaskWorktreeLifecycle(current)) return integrateSessionWorktree(this.integrateCtx(), sessionId, options);
+      const operation = beginTaskWorktreeOperation(this.config, sessionId, 'integrate');
+      try { return await integrateSessionWorktree(this.integrateCtx(), sessionId, options); }
+      finally { operation.release(); }
+    };
+    if (initiatedBy === 'human') return merge(opts);
+
+    const workspaceId = row.workspaceId ?? this.resolveWorkspaceId(row.cwd);
+    const boundWorkspaceId = currentAgentWorkspaceId();
+    if (!workspaceId || (boundWorkspaceId && boundWorkspaceId !== workspaceId)) throw new Error('Integration must target the caller’s workspace');
+    const ownership = taskWorktreeOwnership(row);
+    const policy = opts?.approval === 'auto' ? this.autoMerge.policy(workspaceId) : undefined;
+    const automatic = shouldSkipIntegrateConfirm('sessions.integrate', opts, policy?.enabled);
+    const options = { ...opts, approval: automatic ? 'auto' as const : 'required' as const };
+    const controller = new AbortController();
+    const reviewSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const policyChanged = () => new Error(t('自动合入设置已变化，请重新提交审核。'));
+    const assertCurrent = () => {
+      reviewSignal.throwIfAborted();
+      const current = this.get(sessionId);
+      if (!current || taskWorktreeOwnership(current) !== ownership) throw new Error('Integration task ownership changed. Submit for a new review.');
+      if (automatic) {
+        this.assertAutoMergeWorkspace(workspaceId);
+        if (this.autoMerge.policy(workspaceId).revision !== policy?.revision) throw policyChanged();
+      }
+    };
+    const unsubscribe = automatic ? this.autoMerge.onChanged(snapshot => {
+      if (snapshot.workspaceId === workspaceId && snapshot.policy.revision !== policy?.revision) controller.abort(policyChanged());
+    }) : undefined;
+    const attempt: AutoMergeAttempt | undefined = policy && {
+      id: randomUUID(), sessionId, sessionName: row.name, startedAt: Date.now(),
+      policyVersion: AUTO_MERGE_POLICY_VERSION, policyRevision: policy.revision, status: 'reviewing', repositories: [],
+      ...(!automatic ? { reason: t('工作区自动合入已关闭，本次需要人工确认。') } : {})
+    };
+    const writeAttempt = () => { if (attempt) this.autoMerge.record(workspaceId, attempt); };
+    const collector = createSafetyGitEvidenceCollector();
+    try {
+      assertCurrent();
+      const evidence = await this.approvalSnapshot([sessionId], options, collector.capture, 'integrate');
+      const reply = row.runtime && this.isChatRuntime(row.runtime) ? this.agentSessionsRef?.observe?.(sessionId)?.lastReply?.text : undefined;
+      const delivery = [options.confirmNote, options.message, row.liveStatus?.summary, reply].filter(Boolean).join('\n').slice(0, 8000);
+      const gitEvidence = collector.finish(evidence, delivery);
+      if (attempt) attempt.repositories = gitEvidence.repositories.filter(repo => repo.role === 'task' && !repo.roleUnknown)
+        .map(repo => ({ root: repo.root, commit: repo.source, target: repo.targetRef?.replace(/^refs\/heads\//, ''), targetCommit: repo.target }));
+      writeAttempt();
+      assertCurrent();
+      const decision = await this.businessApproval?.(workspaceId, 'sessions.integrateWorktree', { sessionId, ...options }, evidence, gitEvidence, {
+        signal: reviewSignal,
+        targetFingerprint: createHash('sha256').update(evidence).update(JSON.stringify(policy ?? null)).digest('hex'),
+        integrationApproval: {
+          requireHuman: !automatic,
+          onReview: attempt ? review => {
+            attempt.review = review;
+            if (!automatic || review.verdict !== 'allow') attempt.status = 'manual';
+            writeAttempt();
+          } : undefined
+        }
+      });
+      assertCurrent();
+      if (attempt && !attempt.review && decision) attempt.review = { requestId: decision.requestId, verdict: 'unavailable', reason: decision.reason };
+      if (!decision?.allowed) throw new Error(`Integration approval denied or unavailable${decision?.reason ? `: ${decision.reason}` : ''}`);
+      const autoApproved = automatic && !decision.escalated && !decision.auditUnavailable && decision.risk === 'high' &&
+        attempt?.review?.requestId === decision.requestId && attempt.review.verdict === 'allow';
+      if (!autoApproved && decision.humanDecision !== true) throw new Error('Integration approval denied: human confirmation required');
+      const currentEvidence = await this.approvalSnapshot([sessionId], options, undefined, 'integrate');
+      if (currentEvidence !== evidence) throw new Error(`Integration target or repository changed during approval. Submit for a new review: ${this.approvalChanges(evidence, currentEvidence)}`);
+      const approvedIntegration = bindApprovedIntegration(gitEvidence, assertCurrent);
+      assertCurrent();
+      const approval = autoApproved ? 'auto' : 'required';
+      const result = await merge({ ...options, approvedIntegration, approval,
+        notifyUserOnFail: shouldNotifyUserOnIntegrateFail('sessions.integrate', { approval }) });
+      if (attempt) {
+        attempt.status = autoApproved ? 'merged' : 'manual-merged';
+        if (!autoApproved) attempt.reason ??= decision.reason;
+        if (result.warnings?.length) attempt.reason = redactSafetyText([attempt.reason, ...result.warnings].filter(Boolean).join('\n')).slice(0, 3000);
+        try { writeAttempt(); }
+        catch (error) {
+          console.error('[auto-merge] could not persist merge outcome', error);
+          result.warnings = [...(result.warnings ?? []), t('合入已完成，无法保存自动合入记录。')];
+        }
+      }
+      return result;
+    } catch (error) {
+      if (attempt) {
+        attempt.status = error instanceof WorktreeIntegrationError && error.partial ? 'partial' : 'failed';
+        attempt.reason = redactSafetyText(errorMessage(error)).slice(0, 3000);
+        try { writeAttempt(); }
+        catch (auditError) { console.error('[auto-merge] could not persist failure', auditError); }
+      }
+      throw error;
+    } finally {
+      unsubscribe?.();
+      collector.clear();
     }
-    const current = this.get(sessionId);
-    if (!current) throw new Error('Session not found');
-    if (usesTaskWorktreeLifecycle(current)) return integrateSessionWorktree(this.integrateCtx(), sessionId, opts);
-    const operation = beginTaskWorktreeOperation(this.config, sessionId, 'integrate');
-    try { return await integrateSessionWorktree(this.integrateCtx(), sessionId, opts); }
-    finally { operation.release(); }
   }
 
   /**
