@@ -8,7 +8,7 @@
  *   memo 只重解析活动段）；
  * - 工具段在「它之前的正文已全部揭示」（shown >= startOffset）时整行一次性
  *   插入（parts 前缀截断天然幂等：React 按原 part 下标 keyed upsert，不重复）；
- * - 思考段是 live 活动指示（LiveThinkingText 单行），不排队、即时出现。
+ * - 思考段是 live 活动指示（ThinkingIndicator 单行），不排队、即时出现。
  *
  * 数据侧只累加全文（store/deltaBatcher 不变）；本 Hook 在 ChatMessageView 行内
  * 自持状态逐帧重渲，绕过转写层的行缓存（B1-6 元素缓存不动，未变行零成本）。

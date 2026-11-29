@@ -32,10 +32,10 @@ export function formatTokens(n: number): string {
   return String(Math.round(n));
 }
 
-/** 时长缩写（≥1s → 28.7s；不足 1s → 480ms） */
-export function formatDurationMs(ms: number): string {
+/** 时长缩写（≥1s → 28.7s；不足 1s 默认用 480ms） */
+export function formatDurationMs(ms: number, minimumUnit: 'ms' | 's' = 'ms'): string {
   if (!Number.isFinite(ms) || ms < 0) return '—';
-  if (ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
+  if (minimumUnit === 's' || ms >= 1000) return `${(ms / 1000).toFixed(1)}s`;
   return `${Math.round(ms)}ms`;
 }
 

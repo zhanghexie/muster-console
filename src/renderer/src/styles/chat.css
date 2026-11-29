@@ -877,6 +877,7 @@
   50% { transform: translateY(-1.2px) scaleX(1); }
 }
 .xfade:not(.is-shown) :is(.waiting-activity-dot, .terminal-activity-command, .terminal-activity-cursor, .tool-activity-icon, .write-activity-pencil, .thinking-spark-main, .thinking-spark-small, .compaction-activity span),
+.thinking-indicator-live[data-mp-stage='out'] :is(.thinking-spark-main, .thinking-spark-small),
 .chat-compact-sep-state[data-mp-stage='out'] .compaction-activity span { animation-play-state: paused; }
 :root[data-ui-motion='reduced'] :is(.waiting-activity-dot, .terminal-activity-command, .terminal-activity-cursor, .tool-activity-icon, .write-activity-pencil, .compaction-activity span) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
@@ -959,7 +960,9 @@
 .tool-call-group-thought {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
+  height: 24px;
   color: var(--fg-secondary);
 }
 
@@ -1950,7 +1953,7 @@
 
 /* ---------- 思考中 / 思维链 ---------- */
 
-/* 思维链：轻量一行（无边框/底色长条）；当前段直接出正文，有后续内容后收成摘要 */
+/* 思维链：当前段在固定的槽位内切换，历史段可展开。 */
 .thinking-card {
   border: none;
   border-radius: 0;
@@ -1985,41 +1988,141 @@
   color: var(--fg-primary);
 }
 
-/* 实时思考始终是一行，不创建可展开的滚动区域。 */
-.thinking-live {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
+.thinking-card.has-thinking-indicator > summary,
+.tool-call-group-list > .thinking-card > summary {
   height: 24px;
-  color: var(--fg-secondary);
+  padding: 0;
+  vertical-align: top;
 }
 
-.thinking-live-text {
+.thinking-card.has-thinking-indicator > summary { width: 100%; }
+.thinking-card summary[aria-disabled='true'] { cursor: default; }
+.chat-msg.is-left-aligned .turn-fold-item:has(.thinking-indicator) { align-self: stretch; }
+.turn-fold-item:has(> .thinking-card:not([open]) > .thinking-indicator, > .thinking-card:not([open]) > summary > .thinking-indicator) {
+  contain-intrinsic-size: auto 24px;
+}
+
+.thinking-indicator {
   display: block;
   position: relative;
   flex: 1;
   min-width: 0;
   height: 24px;
-  overflow: hidden;
+  contain: layout paint;
   line-height: 24px;
+  color: var(--fg-secondary);
+}
+
+.thinking-indicator-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.thinking-indicator-live,
+.thinking-indicator-result {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.thinking-live-text {
+  --thinking-edge: min(16px, 10%);
+  display: block;
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  mask-image: linear-gradient(to right, transparent, #000 var(--thinking-edge), #000 calc(100% - var(--thinking-edge)), transparent);
+}
+
+.thinking-live-content,
+.thinking-indicator-waiting,
+.thinking-indicator-band {
+  position: absolute;
+  opacity: 0;
+  transition: opacity var(--dur-micro) var(--ease-hover);
 }
 
 .thinking-live-content {
-  display: block;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  top: 0;
+  right: var(--thinking-edge);
+  width: max-content;
+  white-space: nowrap;
+  direction: ltr;
 }
-.thinking-live-exit {
-  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
-  transform: translateX(0); opacity: 1;
-  transition: transform var(--dur-exit) var(--ease-standard), opacity var(--dur-exit) var(--ease-standard);
+
+.thinking-indicator-waiting {
+  left: var(--thinking-edge);
+  white-space: nowrap;
 }
-.thinking-live-exit[data-mp-stage='in'] { transform: translateX(-24px); opacity: 0; }
-.thinking-live-exit-content { display: block; white-space: normal; overflow-wrap: anywhere; }
-:root[data-ui-motion='reduced'] .thinking-live-exit { transition: none; }
+
+.thinking-indicator-band {
+  inset: calc(50% - 1px) 0 auto;
+  height: 2px;
+  background: color-mix(in srgb, var(--fg-muted) 24%, transparent);
+}
+
+.thinking-indicator-band::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 10%, var(--fg-secondary), transparent 90%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-ui-motion='reduced']) .thinking-indicator-band::after {
+    animation: thinking-band-sweep var(--dur-breath) var(--ease-loop) infinite paused;
+  }
+  :root:not([data-ui-motion='reduced']) .thinking-indicator-live[data-mp-stage='in'] [data-mode='band'] .thinking-indicator-band::after {
+    animation-play-state: running;
+  }
+  :root .xfade:not(.is-shown) .thinking-indicator-live[data-mp-stage='in'] [data-mode='band'] .thinking-indicator-band::after {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes thinking-band-sweep {
+  from { transform: translateX(100%); }
+  to { transform: translateX(-100%); }
+}
+
+[data-mode='waiting'] .thinking-indicator-waiting,
+[data-mode='text'] .thinking-live-content,
+[data-mode='band'] .thinking-indicator-band { opacity: 1; }
+
+.thinking-indicator-result {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-exit) var(--ease-standard) calc(var(--dur-micro) / 2);
+}
+
+.thinking-indicator[data-complete] .thinking-indicator-result { opacity: 1; }
+
+.thinking-indicator-badge {
+  padding-inline-start: 2px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+
+.thinking-indicator-after {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  padding-inline-start: 8px;
+  border-inline-start: 1px solid var(--border-subtle);
+}
+
+:root[data-ui-motion='reduced'] :is(.thinking-live-content, .thinking-indicator-waiting, .thinking-indicator-band, .thinking-indicator-result) { transition: none; }
 @media (prefers-reduced-motion: reduce) {
-  .thinking-live-exit { transition: none; }
+  :is(.thinking-live-content, .thinking-indicator-waiting, .thinking-indicator-band, .thinking-indicator-result) { transition: none; }
 }
 
 .thinking-orbit {
@@ -2070,8 +2173,7 @@
 }
 
 /* 手动展开已折叠段：正文略缩进，仍无卡片壳 */
-.thinking-card:not(.is-live).is-open .thinking-body,
-.thinking-card:not(.is-live)[open] .thinking-body {
+.thinking-card[open] .thinking-body {
   margin-top: 4px;
   padding-left: 18px;
   max-height: 240px;

@@ -1,5 +1,4 @@
 import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
-import { useResizeObserver } from '../hooks/useResizeObserver';
 import { useRequestOwner } from '../hooks/useRequestOwner';
 import { useScopedState } from '../hooks/useScopedState';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
@@ -39,9 +38,10 @@ import { MarkdownBody } from './MarkdownBody';
 import { ChatMarkdownBody } from '../chatSurface/ChatMarkdownBody';
 import { useStreamReveal } from '../chatSurface/useStreamReveal';
 import { useTranscriptFoldState } from '../chatSurface/transcriptFoldState';
-import { MOTION, prefersReducedMotion, usePresence } from './motion';
-import { prefersReducedMotionPreference, subscribeInteractionPreferences } from '../interactionPreferences';
+import { MOTION, usePresence } from './motion';
+import { projectThinkingActivity, toolsSharingThinkingSlots, useThinkingActivity, type ThinkingSlot } from '../chatSurface/thinkingActivity';
 import { AnimatedDetails } from './AnimatedDetails';
+import { ThinkingIndicator } from './ThinkingIndicator';
 import { UiWidgetCard } from '../chatSurface/UiWidgetCard';
 import { uiRenderWidgetFromToolCall, type UiArtifactLinkMatch } from '../../../shared/uiArtifactLink';
 import { uiWidgetIdentity } from '../../../shared/uiWidgetProtocol';
@@ -471,19 +471,19 @@ function CapturePreview({ path }: { path: string }): React.JSX.Element | null {
 const TOOL_MOUNT_FIRST = 40;
 const TOOL_MOUNT_STEP = 160;
 
-type ToolStackItem = ToolCallRecord | { thinking: string };
+type ToolStackItem = ToolCallRecord | { thinking: string; active?: boolean };
 
 function ToolCallStack({
   items,
   onFileLink,
   streaming = false,
-  activeThinking,
+  thinking,
   liveThinkingOnly = true
 }: {
   items: ToolStackItem[];
   onFileLink?: (href: string) => void;
   streaming?: boolean;
-  activeThinking?: string;
+  thinking?: { text: string; slot: ThinkingSlot };
   liveThinkingOnly?: boolean;
 }): React.JSX.Element | null {
   let currentTool: ToolCallRecord | undefined;
@@ -505,21 +505,18 @@ function ToolCallStack({
     [latestTool?.input, latestTool?.arguments, latestTool?.name, latestTool?.result, latestTool?.status, latestTool?.patch]
   );
   if (!latestTool || !latestPresentation) return null;
-  const isThinking = activeThinking !== undefined;
   const isRunning = streaming && !!currentTool;
-  const summary = isThinking ? (
-    <>
-      <ThinkingActivityIcon active />
-      <LiveThinkingText text={activeThinking} />
-    </>
-  ) : isRunning ? (
+  const runningSummary = isRunning ? (
     <ToolCallSummary
       tc={latestTool}
       parsed={latestPresentation}
       onFileLink={onFileLink}
       prefix={t('工具调用')}
     />
-  ) : (
+  ) : null;
+  const summary = thinking ? (
+    <ThinkingIndicator key={`${thinking.slot.key}:${thinking.slot.startedAt}`} text={thinking.text} durationMs={thinking.slot.durationMs} afterBadge={runningSummary} />
+  ) : runningSummary ?? (
     <>
       <ToolActivityIcon active={false} />
       <span className="tool-call-group-label">{t('调用了工具')}</span>
@@ -529,22 +526,20 @@ function ToolCallStack({
   return (
     <div className="tool-call-group">
       <AnimatedDetails
-        className={`tool-call-group-details${isThinking ? ' is-thinking' : isRunning ? ' is-live' : ''}`}
+        className={`tool-call-group-details${thinking ? ' is-thinking' : isRunning ? ' is-live' : ''}`}
         summary={summary}
       >
         <div className="tool-call-group-list">
           {items.slice(0, budget).map((item, idx) => 'thinking' in item ? (
-            liveThinkingOnly ? (
-              <div key={`thinking-${idx}`} className="tool-call-group-thought">
+            item.active || liveThinkingOnly ? (
+              <div key={`thinking-${idx}`} className="tool-call-group-thought" aria-hidden={item.active || undefined}>
                 <ThinkingActivityIcon active={false} />
-                <span>{t('进行了一段思考')}</span>
+                <span>{item.active ? t('思考中') : t('进行了一段思考')}</span>
               </div>
             ) : (
               <ThinkingCard
                 key={`thinking-${idx}`}
                 text={item.thinking}
-                streaming={false}
-                contentStarted
                 liveThinkingOnly={false}
                 historyLabel={t('进行了一段思考')}
               />
@@ -558,117 +553,29 @@ function ToolCallStack({
   );
 }
 
-/** 思考时长文案（折叠摘要用，贴近 Cursor「持续了几秒」轻量语气） */
-function formatThinkingDuration(ms: number): string {
-  const sec = Math.max(1, Math.round(ms / 1000));
-  if (sec < 10) return t('持续了几秒');
-  if (sec < 60) return t('持续了 {{n}} 秒', { n: sec });
-  const min = Math.max(1, Math.round(sec / 60));
-  return t('持续了 {{n}} 分钟', { n: min });
-}
-
-/**
- * 流式思考仅占一行；保留历史思考时，结束后仍可展开查看原文。
- */
-function LiveThinkingText({ text }: { text: string }): React.JSX.Element {
-  const { t } = useTranslation();
-  const viewportRef = React.useRef<HTMLSpanElement>(null);
-  const contentRef = React.useRef<HTMLSpanElement>(null);
-  const positionedRef = React.useRef(false);
-  const previousRef = React.useRef({ text: '', offset: 0 });
-  const exitTimer = useScheduledTimeout();
-  const targets = React.useMemo(() => [viewportRef, contentRef], []);
-  const widthRef = React.useRef(0);
-  React.useLayoutEffect(() => { widthRef.current = viewportRef.current?.clientWidth ?? 0; }, []);
-  const [exiting, setExiting] = React.useState<{ text: string; offset: number } | null>(null);
-  const exitPresence = usePresence(exiting !== null, MOTION.exitMs);
-  const reducedMotion = useSyncExternalStore(subscribeInteractionPreferences, prefersReducedMotionPreference);
-  const preview = text.replace(/\s+/g, ' ').trim();
-
-  // Wrap normally, then move only when another visual line is added. Keeping
-  // the viewport fixed prevents the rest of the transcript from shifting.
-  const updatePosition = React.useCallback((animate: boolean, nextText: string) => {
-    const viewport = viewportRef.current;
-    const content = contentRef.current;
-    if (!viewport || !content) return;
-    const offset = Math.max(0, content.offsetHeight - viewport.clientHeight);
-    const transform = `translateY(${-offset}px)`;
-    const previous = previousRef.current;
-    if (positionedRef.current && animate && offset > previous.offset && previous.text &&
-      nextText.startsWith(previous.text) && !prefersReducedMotion() && !document.hidden &&
-      getComputedStyle(viewport).visibility !== 'hidden' && !exitTimer.isScheduled()) {
-      setExiting({ text: previous.text, offset: previous.offset });
-      exitTimer.schedule(() => setExiting(null), MOTION.exitMs);
-    }
-    content.style.transform = transform;
-    positionedRef.current = true;
-    previousRef.current = { text: nextText, offset };
-  }, [exitTimer]);
-
-  React.useLayoutEffect(() => { updatePosition(true, preview); }, [preview, updatePosition]);
-  useResizeObserver(targets, () => {
-    const width = viewportRef.current?.clientWidth ?? 0;
-    if (width !== widthRef.current && exitTimer.isScheduled()) {
-      exitTimer.cancel();
-      setExiting(null);
-    }
-    widthRef.current = width;
-    updatePosition(false, previousRef.current.text);
-  });
-  React.useLayoutEffect(() => {
-    if (!reducedMotion || !exitTimer.isScheduled()) return;
-    exitTimer.cancel();
-    setExiting(null);
-  }, [reducedMotion, exitTimer]);
-
-  return <span className="thinking-live-text" ref={viewportRef}>
-    <span className="thinking-live-content" ref={contentRef} dir="auto" style={exiting ? { opacity: 0 } : undefined}>{preview || t('思考中…')}</span>
-    {exitPresence.mounted && exiting ? <span className="thinking-live-exit" {...exitPresence.spread} aria-hidden="true">
-      <span className="thinking-live-exit-content" dir="auto" style={{ transform: `translateY(${-exiting.offset}px)` }}>{exiting.text}</span>
-    </span> : null}
-  </span>;
-}
-
 function ThinkingCard({
   text,
-  streaming,
-  contentStarted,
+  slot,
   liveThinkingOnly,
   historyLabel
 }: {
   text: string;
-  streaming: boolean;
-  contentStarted: boolean;
+  slot?: ThinkingSlot;
   liveThinkingOnly: boolean;
   historyLabel?: string;
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const { t } = useTranslation();
-  const live = streaming && !contentStarted;
-  const [chosenOpen, setChosenOpen] = React.useState<boolean | null>(null);
-  const open = chosenOpen ?? live;
-  const [startedAt] = React.useState(Date.now);
-  const [durationLabel] = useScopedState([live], () => live ? '' : formatThinkingDuration(Date.now() - startedAt));
-
-  if (live) {
-    return (
-      <div className="thinking-card thinking-live" aria-label={t('思考中')}>
-        <ThinkingActivityIcon active />
-        <LiveThinkingText text={text} />
-      </div>
-    );
-  }
+  const indicator = slot ? <ThinkingIndicator key={slot.startedAt} text={text} durationMs={slot.durationMs} /> : null;
+  if (liveThinkingOnly) return indicator ? <div className="thinking-card">{indicator}</div> : null;
 
   return (
     <AnimatedDetails
-      className={`thinking-card${open ? ' is-open' : ''}`}
-      open={open}
-      onToggle={setChosenOpen}
+      className={`thinking-card${slot ? ' has-thinking-indicator' : ''}`}
+      summaryDisabled={!!slot && (slot.durationMs === null || !text)}
       summary={
-        <>
+        indicator ?? <>
           <ThinkingActivityIcon active={false} />
-          <span className="thinking-title">
-            {historyLabel ?? (liveThinkingOnly ? t('思考过程 · {{label}}', { label: durationLabel }) : t('正在思考中'))}
-          </span>
+          <span className="thinking-title">{historyLabel ?? t('正在思考中')}</span>
         </>
       }
     >
@@ -904,9 +811,13 @@ function PartsBody({
   foldOpen,
   onFoldToggle,
   staleTurn,
-  liveThinkingOnly
+  liveThinkingOnly,
+  thinkingSlots,
+  retainedToolIndices
 }: {
   liveThinkingOnly: boolean;
+  thinkingSlots: ReadonlyMap<number, ThinkingSlot>;
+  retainedToolIndices?: ReadonlySet<number>;
   message: ChatMessage;
   suppressedArtifacts: readonly string[];
   streaming: boolean;
@@ -952,12 +863,13 @@ function PartsBody({
     for (let i = 0; i < parts.length; i++) {
       const p = parts[i];
       if (!p) continue;
-      if (p.kind === 'thinking' && !liveThinkingOnly) {
+      if (p.kind === 'thinking' && !liveThinkingOnly && !thinkingSlots.has(i)) {
         msgHasFold = true;
         if (firstFoldableIdx < 0) firstFoldableIdx = i;
         foldThinkingCount += 1;
       } else if (
         p.kind === 'tool' &&
+        !retainedToolIndices?.has(i) &&
         (p as Extract<ChatDisplayPart, { kind: 'tool' }>).toolCall?.status !== 'running'
       ) {
         msgHasFold = true;
@@ -1013,7 +925,7 @@ function PartsBody({
     if (part.kind === 'tool') {
       const stack: ToolCallRecord[] = [];
       const items: ToolStackItem[] = [];
-      let activeThinking: string | undefined;
+      let thinking: { text: string; slot: ThinkingSlot } | undefined;
       while (i < end) {
         const current = parts[i];
         if (current.kind === 'tool') {
@@ -1025,18 +937,16 @@ function PartsBody({
           continue;
         }
         if (current.kind === 'thinking' && stack.length > 0) {
-          if (streaming && i === parts.length - 1) {
-            activeThinking = current.text ?? '';
-          } else {
-            items.push({ thinking: current.text ?? '' });
-          }
+          const slot = thinkingSlots.get(i);
+          if (slot) thinking = { text: current.text, slot };
+          items.push({ thinking: current.text, active: slot?.durationMs === null });
           i += 1;
           continue;
         }
         break;
       }
       if (stack.length) {
-        const foldable = folded && !stack.some((tc) => tc.status === 'running');
+        const foldable = folded && !thinking && !stack.some((tc) => tc.status === 'running');
         // 执行中的分组不参与回合级折叠，仍随尾部渲染；分组自身继续默认收起。
         const toBody = activityOnly ? foldable : !pastLastText && (!foldMode || foldable);
         const visible = foldVisible(toBody, foldable);
@@ -1049,7 +959,7 @@ function PartsBody({
               items={items}
               onFileLink={onFileLink}
               streaming={streaming}
-              activeThinking={activeThinking}
+              thinking={thinking}
               liveThinkingOnly={liveThinkingOnly}
             />
           ) : null
@@ -1075,19 +985,17 @@ function PartsBody({
       continue;
     }
     if (part.kind === 'thinking') {
-      if (liveThinkingOnly && !(streaming && isLast)) { i += 1; continue; }
-      const toBody = activityOnly ? true : !pastLastText;
-      const visible = foldVisible(toBody, folded);
+      const slot = thinkingSlots.get(idx);
+      if (liveThinkingOnly && !slot) { i += 1; continue; }
+      const toBody = !slot && (!!activityOnly || !pastLastText);
+      const visible = foldVisible(toBody, folded && !slot);
       addRun(toBody, {
-        key: `p-${idx}`,
+        key: slot ? `thinking-${slot.key}` : `p-${idx}`,
         el: visible ? (
           <ThinkingCard
             text={part.text ?? ''}
-            streaming={streaming && isLast}
+            slot={slot}
             liveThinkingOnly={liveThinkingOnly}
-            // 回合已结束（!streaming）时思考一律按「已收成摘要」处理：不再有 live 态，
-            // 否则收尾段是思考的消息会在折叠展开后常驻展开整段正文
-            contentStarted={idx < parts.length - 1 || !streaming}
           />
         ) : null
       });
@@ -1291,7 +1199,11 @@ function ChatMessageViewInner({
   // 流式揭示投影（2026-10-30）：按弹簧字符预算截断的正文视图（工具行在前置
   // 正文揭示完后排整行插入）；非流式/减少动态行原样返回原引用，零额外成本
   const revealRootRef = React.useRef<HTMLDivElement | null>(null);
-  const bodyMessage = useStreamReveal(message, streaming, revealRootRef);
+  const revealedMessage = useStreamReveal(message, streaming, revealRootRef);
+  const observedThinking = useThinkingActivity(message, streaming, transcriptKey, !collapsedTurn && !staleTurn && !message.archived);
+  const { message: bodyMessage, byPart: thinkingSlots, insertions: thinkingInsertions } = React.useMemo(
+    () => projectThinkingActivity(revealedMessage, observedThinking), [revealedMessage, observedThinking]
+  );
   const { t } = useTranslation();
   const liveThinkingOnly = useLiveThinkingOnly();
   const userAvatar = useSyncExternalStore(subscribeUserAvatar, getUserAvatar);
@@ -1314,7 +1226,8 @@ function ChatMessageViewInner({
     resolveAvatarTooltip({ sender, userAvatar, context: sourceAvatarContext })
   );
   const hasParts = !!bodyMessage.parts;
-  const legacyThinking = !liveThinkingOnly || (streaming && !bodyMessage.content && !message.toolCalls?.length) ? message.thinking : undefined;
+  const legacyThinkingSlot = observedThinking.get(-1);
+  const legacyThinking = !liveThinkingOnly || legacyThinkingSlot ? message.thinking : undefined;
   const artifactOutputs = React.useMemo(() => uiMessageArtifacts(message), [message]);
   const suppressedArtifacts = useUiArtifactSuppressionPaths(artifactOutputs.all.map(match => match.path));
   const [lightboxSrc, setLightboxSrc] = React.useState<string | null>(null);
@@ -1367,17 +1280,18 @@ function ChatMessageViewInner({
     ? bodyMessage.parts!.some((p) => (p.kind === 'text' && p.text) || p.kind === 'tool')
     : !!bodyMessage.content || !!message.archiveSummary || !!message.toolCalls?.length || archivedToolCount > 0);
   const hasLiveThinking = streaming && (hasParts
-    ? bodyMessage.parts!.at(-1)?.kind === 'thinking'
-    : !!legacyThinking && !bodyMessage.content && !message.toolCalls?.length);
+    ? message.parts?.at(-1)?.kind === 'thinking'
+    : legacyThinkingSlot?.durationMs === null);
   const empty = !hasAnyContent && !hasLiveThinking && !message.error && !isUser && !message.plan && !message.aborted;
   // 锚点插入：卡渲染在 anchorPartIndex 下标之前（提问/审批发生在两个工具之间时
   // 按真实顺序显示）；同消息两张卡（防御路径）按下标排序依次插入
+  const shiftAnchor = (index: number): number => index + thinkingInsertions.filter(before => before <= index).length;
   const inlineCards: Array<{ idx: number; node: React.ReactNode }> = [];
   if (inlineApproval) {
-    inlineCards.push({ idx: approvalAnchor ?? bodyMessage.parts?.length ?? 0, node: inlineApproval });
+    inlineCards.push({ idx: approvalAnchor === undefined ? bodyMessage.parts?.length ?? 0 : shiftAnchor(approvalAnchor), node: inlineApproval });
   }
   if (inlineUserQuestion) {
-    inlineCards.push({ idx: questionAnchor ?? bodyMessage.parts?.length ?? 0, node: inlineUserQuestion });
+    inlineCards.push({ idx: questionAnchor === undefined ? bodyMessage.parts?.length ?? 0 : shiftAnchor(questionAnchor), node: inlineUserQuestion });
   }
   const displayMailKeys = new Set<string>();
   for (const item of bodyMessage.displayItems ?? []) {
@@ -1387,9 +1301,11 @@ function ChatMessageViewInner({
       displayMailKeys.add(page.key);
       return true;
     });
-    if (pages.length && hasParts) inlineCards.push({ idx: item.anchorPartIndex, node: <ReadMailCards pages={pages} /> });
+    if (pages.length && hasParts) inlineCards.push({ idx: shiftAnchor(item.anchorPartIndex), node: <ReadMailCards pages={pages} /> });
   }
   inlineCards.sort((a, b) => a.idx - b.idx);
+  const retainedToolIndices = activityOnly && bodyMessage.parts && thinkingSlots.size
+    ? toolsSharingThinkingSlots(bodyMessage.parts, thinkingSlots, new Set(inlineCards.map(card => card.idx))) : undefined;
   const partsSegments: React.JSX.Element[] = [];
   if (hasParts && inlineCards.length > 0) {
     let from = 0;
@@ -1401,6 +1317,8 @@ function ChatMessageViewInner({
           <PartsBody
             key={`seg-${segKey++}`}
             liveThinkingOnly={liveThinkingOnly}
+            thinkingSlots={thinkingSlots}
+            retainedToolIndices={retainedToolIndices}
             message={bodyMessage}
             suppressedArtifacts={suppressedArtifacts}
             streaming={streaming}
@@ -1424,6 +1342,8 @@ function ChatMessageViewInner({
         <PartsBody
           key={`seg-${segKey++}`}
           liveThinkingOnly={liveThinkingOnly}
+          thinkingSlots={thinkingSlots}
+          retainedToolIndices={retainedToolIndices}
           message={bodyMessage}
           suppressedArtifacts={suppressedArtifacts}
           streaming={streaming}
@@ -1491,6 +1411,8 @@ function ChatMessageViewInner({
             ) : (
               <PartsBody
                 liveThinkingOnly={liveThinkingOnly}
+                thinkingSlots={thinkingSlots}
+                retainedToolIndices={retainedToolIndices}
                 message={bodyMessage}
                 suppressedArtifacts={suppressedArtifacts}
                 streaming={streaming}
@@ -1508,7 +1430,7 @@ function ChatMessageViewInner({
           </>
         ) : (
           <>
-            {legacyThinking || message.toolCalls?.length || archivedToolCount > 0 ? (
+            {legacyThinking || legacyThinkingSlot || message.toolCalls?.length || archivedToolCount > 0 ? (
               <>
                 {collapsedTurn && !streaming ? (
                   <TurnFold
@@ -1524,12 +1446,11 @@ function ChatMessageViewInner({
                     大栈由 ToolCallStack 渐进挂载补齐；时间衰减和归档回合恒折叠 */}
                 {collapsedTurn && !streaming && (foldLocked || !foldExpanded) ? null : (
                   <div className="turn-fold-item">
-                    {legacyThinking ? (
+                    {legacyThinking || legacyThinkingSlot ? (
                       <ThinkingCard
-                        text={legacyThinking}
-                        streaming={streaming}
+                        text={legacyThinking ?? ''}
+                        slot={legacyThinkingSlot}
                         liveThinkingOnly={liveThinkingOnly}
-                        contentStarted={!!message.content}
                       />
                     ) : null}
                     {message.toolCalls?.length ? (
