@@ -51,6 +51,8 @@ import { HarnessMetricsChips, useHarnessInputText } from '../chatSurface/harness
 import { makeNoteToken } from '../../../shared/noteAnnotations';
 import { summarizeWorkerModelMentions, workerModelInvocation, workerModelMentions } from '../../../shared/workerModelMention';
 import { ImageLightbox } from './ImageLightbox';
+import { ToolImagePreview } from './ToolImagePreview';
+import { generatedImageSource } from '../chatSurface/generatedImageSource';
 import { TerminalActivityIcon, ThinkingActivityIcon, ToolActivityIcon, WriteActivityIcon } from './ActivityIcons';
 import { WaitingTip } from './WaitingTip';
 import {
@@ -369,6 +371,8 @@ const ToolCallCard = React.memo(function ToolCallCard({
   // 解析/分类/美化都依赖原始字符串：流式期间父组件每拍重渲，这里必须按内容缓存
   // （JSON.parse + stringify 是卡片渲染的大头，几百文件的工具卡不缓存会连着重解析）
   const parsed = React.useMemo(() => presentToolCall(tc), [tc.input, tc.arguments, tc.name, tc.result, tc.status, tc.patch]);
+  // Codex image_generation 事件的 savedPath 经门控后内联缩略图；门控拒绝远程/相对/非图片路径
+  const image = React.useMemo(() => generatedImageSource(tc.input), [tc.input]);
   const { visual, prettyArgs, prettyResult, planMarkdown, uiWidget } = parsed;
   const diffText =
     tc.patch ??
@@ -378,6 +382,7 @@ const ToolCallCard = React.memo(function ToolCallCard({
   return (
     <div className="tool-call-block">
       {tc.previewPath ? <CapturePreview path={tc.previewPath} /> : null}
+      {image ? <ToolImagePreview path={image.path} prompt={image.prompt} /> : null}
       <AnimatedDetails
         className={`tool-card tool-lite ${tc.status}${tc.status === 'running' ? ' is-live' : ''}`}
         summary={<ToolCallSummary tc={tc} parsed={parsed} onFileLink={onFileLink} />}

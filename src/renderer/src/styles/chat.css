@@ -1083,6 +1083,62 @@
   contain-intrinsic-size: auto 100px;
 }
 
+/* Codex image_generation 内联缩略图：固定 168×168 槽位，失败占位同尺寸 → 无布局跳动 */
+.tool-image-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 168px;
+  max-width: 100%;
+}
+
+.tool-image-thumb {
+  display: block;
+  width: 168px;
+  height: 168px;
+  padding: 0;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-card);
+  overflow: hidden;
+  background: var(--surface-raised);
+  cursor: zoom-in;
+}
+
+.tool-image-thumb:focus-visible {
+  outline: 2px solid var(--raised-border-focus);
+  outline-offset: 2px;
+}
+
+.tool-image-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.tool-image-preview-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 168px;
+  height: 168px;
+  padding: 8px;
+  border: 1px dashed var(--border-control);
+  border-radius: var(--radius-card);
+  color: var(--fg-secondary);
+  font-size: var(--font-control);
+  text-align: center;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.tool-image-preview-path {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--font-ui);
+  word-break: break-all;
+}
+
 .tool-card summary,
 .tool-card.tool-lite summary {
   display: inline-flex;

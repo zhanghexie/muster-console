@@ -570,9 +570,21 @@ worker 与传输层对单帧设 1 MiB 上限（`MAX_APP_SERVER_FRAME_BYTES` / `M
 
 投影只对超限帧启用，且只在确实投影到图片时才放行：没有识别到图片的 >1 MiB 帧、投影后仍 >1 MiB 的帧继续报「Codex app-server 输出超限」。图生图输入、失败/中断的图片生成、被截断的结果都不伪装成功——`status`、`failure` 与错误文本原样保留，`savedPath` 是可打开的文件引用。
 
-事件映射侧 `appServerEvents.ts` 把图片生成投影成 `image_generation` 条目（`protocol.ts` 的 `CodexThreadItem`、`streamMap.ts` 的输入/输出投影、`tools/policy.ts` 归为 `edit` 类原生工具），`result` 超过 4096 字符时同样换摘要。渲染层目前不显示缩略图，只有工具卡文本（`savedPath` + `generationId`），图片本体仍可通过引擎侧文件打开；这是已知的展示边界，不是丢失。
+事件映射侧 `appServerEvents.ts` 把图片生成投影成 `image_generation` 条目（`protocol.ts` 的 `CodexThreadItem`、`streamMap.ts` 的输入/输出投影、`tools/policy.ts` 归为 `edit` 类原生工具），`result` 超过 4096 字符时同样换摘要。
 
-回归入口：`test/codex-image-frame.mjs`（投影与限额，含 2 MiB 图片生成帧、Extension 形状、内嵌 exec 输出里的 data URL、非图片大 base64/大文本仍报超限）与 `test/codex-image-event-mapper.mjs`（mapper + streamMap 的条目、输入、成功/失败输出）。真实 Codex 图片回合未在本机复跑（复现需启动会撞同一 fatal 的 Codex Worker），修复依据是真实 rollout 事件形状与合成帧。
+**渲染层图片预览（2026-11-05）**：`image_generation` 工具卡的 `savedPath` 现在内联渲染 168×168 缩略图，点击开 `ImageLightbox` 大图（`ToolVisuals.classifyTool` 同时给它「生成图片 · prompt」摘要）。分工：`chatSurface/generatedImageSource.ts` 只从工具事件输入里取 `savedPath` 做安全闸门，`components/ToolImagePreview.tsx` 负责渲染与失败回退。
+
+- 只认 `input.savedPath`，且必须是 `trim` 后非空、≤1024 字符、不含 `\r`/`\n`/`\u0000`、无 URL scheme（Windows 盘符除外）、拒绝 `//` 协议相对 URL、必须绝对路径（`/…`、`X:\…`、`\\\\server\share`）、扩展名落在 `shared/mediaKinds` 的图片族。远程 http(s)、`data:`、`file:`、`muster-ws:`、相对路径一律返回空（不渲染 `img`，不猜路径）。用户输入或其他工具结果里的路径不会被当成图片来源。
+- 路径转 URL 复用 `localMarkdownImage` 规则（`muster-ext://f/` 只读协议，webGateway 改写），不新开文件读取通道；base64 仍不进宿主事件。
+- 失败关闭：`img.onerror`（文件被清理、权限不足、非图片内容）与「路径不合法」都显示同尺寸虚线占位 + `role=status` 文案 + 路径文本，尺寸固定所以聊天滚动与流式追加不跳动；占位给出路径是让人能定位文件，不是静默吞掉。
+- 懒加载：`loading=lazy` + `decoding=async`，图片解码不阻塞流式渲染；缩略图 `object-fit: contain` 保持宽高比。
+- 状态无 effect：失败按具体 src 记账（`failedSrc`），换路径自然复位。
+
+已知边界：assistant 内嵌图片与其他工具结果仍只有摘要（超限帧的 `type: image` / `input_image` 会被投影成文本），没有可持久化本地路径就不伪造缩略图；`image_generation` 之外的来源想上内联图，需要引擎侧先给出受控本地路径。其他既有边界：`ImageLightbox` 的缩放工具条在约 390px 宽会横向溢出（`position: absolute; left: 50%` 加定宽内容，mermaid 大图同一套工具条同样受影响），这是查看器既有布局限制，不是本次缩略图改动引入，本次未改。
+
+视觉验收（2026-11-05）：用临时 Electron harness 截真实 `ToolImagePreview`（真实 `chat.css` + `muster-ext` 协议读本地 PNG + `resolveAppearance` 注入真暗/亮主题 token），覆盖 920/390 宽 × 深/浅主题 + 点击放大态共 6 张，产物写到 Git 忽略的 `.tmp/ui-captures/` 不入库。结论：缩略图与失败占位在 390 窄栏同为 168×168 不跳动、深浅主题描边与路径文本可读。
+
+回归入口：`test/codex-image-frame.mjs`（投影与限额，含 2 MiB 图片生成帧、Extension 形状、内嵌 exec 输出里的 data URL、非图片大 base64/大文本仍报超限）、`test/codex-image-event-mapper.mjs`（mapper + streamMap 的条目、输入、成功/失败输出）、`test/tool-generated-image.mjs`（渲染层路径闸门：三平台绝对路径放行，远程/协议相对/scheme/相对/非图片扩展名拒绝）与 `test/unit/tool-image-preview.spec.tsx`（缩略图与懒加载、点击开大图并关闭、点击不冒泡展开工具卡、加载失败回退含路径、非法路径直接占位）。真实 Codex 图片回合未在本机复跑（复现需启动会撞同一 fatal 的 Codex Worker），修复依据是真实 rollout 事件形状与合成帧。
 
 ### 模型目录与会话覆盖
 
