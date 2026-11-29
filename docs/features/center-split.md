@@ -230,6 +230,8 @@ canCloseCenterPane统一工具栏按钮和底边拖动的可用性：有两个�
 | `test/center-split-production-visual.mjs` | 生产 CenterPanel/StoreProvider/来源/CSS 的真实 Chromium；双/三会话及会话+工具+导航的打开标识、真实正文/iframe 切焦、关闭清理与背景/轮廓；侧栏实际 copy/move 到统一 Snap 格、跨 iframe 保活、满容量及旧边缘拒绝、560px/72px 面板和窄屏三列；工作面 source 清晰浮起、精确落位、sandbox iframe 首包路由、DOM/草稿、同背景 Gaussian 像素对照。IPC 与叶内容为替身 | 本轮深浅主题全部通过，布局及侧栏状态截图已查看 |
 | `test/e2e/center-pane-edges.spec.ts` | Snap 初版验收文件 `test/e2e/center-split-iframe.spec.ts`（iframe/PTY/GUI 三格并存、草稿/DOM、强制中央与逐侧关闭、xterm 尺寸恢复）已随扩展系统迁移移除，其「初版三个构建产物通过、最终 E2E 1 项通过 15.4s」为历史记录；现行分屏 E2E 为本文件：真实 App/IPC 双本地会话，卡片碰边派生左右分屏/上全屏/下关闭，与 Snap 选择器并行且可取消，草稿与会话不误归档 | 历史结果见上；现行文件随 2026-10 分屏交互改版引入 |
 
+`node test/run.mjs center-split-production-visual.mjs` 将完整深色和浅色场景分给两个进程。每个分片有独立的回环端口、Chromium 临时 profile 和 55 秒截止时间，清单与截图分别落在 `.tmp/ui-captures/center-split-production/dark/`、`.tmp/ui-captures/center-split-production/light/`。直接执行测试文件时仍依次验证两种主题。
+
 侧栏统一 Snap 改动定向回归 5 个文件、239 项通过（7.84s），最终 web/node/test 类型检查通过；类型收窄修正后 store 的 103 项再次通过。Chromium 验收沿用 55 秒预算，最终深浅主题通过，已查看 `dark-native-snap-picker.png`、`light-native-snap-picker.png` 和 `dark-narrow-snap-picker.png`。首次浏览器断言误用禁用按钮的 dragover 操作，已改为校验可信 dragend 为 none、无 drop 和完整状态保留；放大条后原拖离坐标落入保留缓冲，改到缓冲外重新通过。
 
 侧栏打开/聚焦标识定向回归 4 个文件、37 项通过（6.62s），web/node/test 类型检查通过。旧折叠浮层测试缺少新增订阅的 mock，补为保留真实分屏订阅；两处新增测试元素类型标注已修正，原断言不变。真实 Chromium 深浅主题再次通过，已查看 `dark-sidebar-open-focused.png` 与 `light-sidebar-open-focused.png`；本轮未构建或重跑 Electron。

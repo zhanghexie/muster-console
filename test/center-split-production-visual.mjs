@@ -2,6 +2,7 @@
  * Production CenterPanel/StoreProvider/store, LeftPanel/NavigationTree sources and complete CSS.
  * IPC, terminal/chat content and ExtensionPanel are leaf substitutes, including a real sandbox iframe.
  * Electron/native terminal process and App's workspace preference persistence need separate E2E. */
+// @test-shards 2
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -9,15 +10,21 @@ import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:http';
 import { build } from 'esbuild';
 import { viteFixtureAssets } from '../.agents/skills/ui-verification/scripts/vite-fixture-assets.mjs';
-import { chromium } from 'playwright-core';
+import { closeFixtureServer, launchFixtureChromium, listenFixtureServer, prepareFixtureFonts } from '../.agents/skills/ui-verification/scripts/chromium-fixture.mjs';
 import { PNG } from 'playwright-core/lib/utilsBundle';
 import { acquireTestLease } from './helpers/lease.mjs';
 import { armProcessDeadline } from './helpers/execute.mjs';
+import { inShard } from './helpers/shard.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const themes = ['dark', 'light'].filter((_, index) => inShard(index));
+assert.ok(themes.length, 'The center split shard must select a theme');
 const releaseLease = acquireTestLease(root);
-const disarm = armProcessDeadline(Date.now() + 55_000, 'Production center split Chromium');
-const output = path.join(root, '.tmp/ui-captures/center-split-production');
+const themeBudgetMs = 55_000;
+const startDeadline = theme => armProcessDeadline(Date.now() + themeBudgetMs, `Production center split Chromium (${theme})`);
+let disarm = startDeadline(themes[0]);
+const captureRoot = path.join(root, '.tmp/ui-captures/center-split-production');
+const output = themes.length === 1 ? path.join(captureRoot, themes[0]) : captureRoot;
 const report = { boundary: 'Current production shell/stores/producers/CSS; IPC and leaf terminal/chat/extension content substituted. Real native mouse, DataTransfer, iframe, geometry and pixels.', cases: [] };
 let browser;
 let server;
@@ -289,15 +296,23 @@ try {
       response.end(await fs.readFile(file));
     } catch { response.statusCode = 404; response.end(); }
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_EXECUTABLE || undefined });
+  const installFontRoutes = await prepareFixtureFonts(path.join(root, 'src/renderer/src/styles/base.css'));
+  const origin = await listenFixtureServer(server);
+  browser = await launchFixtureChromium();
+  report.origin = origin;
+  report.browserVersion = browser.version();
 
-  for (const theme of ['dark', 'light']) {
+  for (const theme of themes) {
+    if (theme !== themes[0]) {
+      disarm();
+      disarm = startDeadline(theme);
+    }
     const page = await browser.newPage({ viewport: { width: 1160, height: 720 }, colorScheme: theme, deviceScaleFactor: 1 });
     page.setDefaultTimeout(4500);
     const result = { theme, errors: [] }; report.cases.push(result);
     page.on('pageerror', error => result.errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.address().port}/?theme=${theme}`);
+    await installFontRoutes(page.context());
+    await page.goto(`${origin}/?theme=${theme}`);
     await page.locator('[data-session="a"]').waitFor(); await frames(page);
     await page.evaluate(() => window.__lruRetouch());
     const main = page.getByTestId('center-panel');
@@ -746,10 +761,26 @@ try {
     assert.deepEqual(result.errors, [], `${theme}: production fixture browser errors`);
     await page.close();
   }
-  console.log('Passed production central split: sidebar opened/focused sessions, utilities and navigation in both themes; close/narrow, unified native copy/move Snap picker and iframe capture, enlarged 560px/72px presets with narrow three-column fit, capacity-safe drops, Windows Snap thumbnails/three retained refs, fixed DOM/drafts, exact released target geometry and same-background actual blur pixels.');
-} catch (error) { report.error = String(error?.stack ?? error); throw error; }
-finally {
-  try { await fs.mkdir(output, { recursive: true }); await fs.writeFile(path.join(output, 'manifest.json'), JSON.stringify(report, null, 2)); }
-  finally { try { await browser?.close(); if (server?.listening) await new Promise(resolve => server.close(resolve)); }
-    finally { disarm(); releaseLease(); } }
+} catch (error) {
+  report.error = String(error?.stack ?? error);
+  console.error(report.error);
+  process.exitCode = 1;
+} finally {
+  try {
+    const cleanup = await Promise.allSettled([browser?.close(), closeFixtureServer(server)]);
+    const names = ['Chromium', 'fixture server'];
+    report.cleanupErrors = cleanup.flatMap((result, index) => result.status === 'rejected'
+      ? [`${names[index]} cleanup: ${result.reason.stack ?? result.reason}`] : []);
+    if (report.cleanupErrors.length) {
+      console.error(report.cleanupErrors.join('\n'));
+      process.exitCode = 1;
+    }
+    await fs.writeFile(path.join(output, 'manifest.json'), JSON.stringify(report, null, 2));
+  } finally {
+    disarm();
+    releaseLease();
+  }
+}
+if (!process.exitCode) {
+  console.log(`Passed production central split (${themes.join(', ')}): sidebar opened/focused sessions, utilities and navigation; close/narrow, unified native copy/move Snap picker and iframe capture, enlarged 560px/72px presets with narrow three-column fit, capacity-safe drops, Windows Snap thumbnails/three retained refs, fixed DOM/drafts, exact released target geometry and same-background actual blur pixels.`);
 }

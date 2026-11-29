@@ -2,7 +2,8 @@ export default async function ({ page, capture, assert, width }) {
   const global = page.getByRole('tab', { name: /全局扩展/ });
   await global.waitFor();
   assert.equal(await global.getAttribute('aria-selected'), 'true');
-  await page.getByText('内置日报：示例工作区已有无法确认归属的同名扩展，保留原文件').waitFor();
+  await page.getByRole('button', { name: '刷新', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: '内置日报：示例工作区已有无法确认归属的同名扩展，保留原文件' }).waitFor();
   await capture('transaction');
   await page.getByRole('button', { name: '保留现场并结束恢复' }).click();
   await page.getByText(/请先检查路径中是否有需要手动取回的数据/).waitFor();
