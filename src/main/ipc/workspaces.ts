@@ -360,7 +360,11 @@ export function registerWorkspaceIpc(
       const previousIdentity = identity(before);
       const res = ctx.workspaces.updateMeta(id, opts ?? {});
       if (res.ok) {
-        if (identity((res.workspaces ?? ctx.config.get().workspaces).find(workspace => workspace.id === id)) !== previousIdentity) ctx.extensionSystem?.refresh();
+        const after = (res.workspaces ?? ctx.config.get().workspaces).find(workspace => workspace.id === id);
+        if (identity(after) !== previousIdentity) {
+          syncFsWatches();
+          ctx.extensionSystem?.refresh();
+        }
         ctx.getWindow()?.webContents.send('workspaces:changed', {
           workspaces: res.workspaces,
           activeWorkspaceId: res.activeWorkspaceId

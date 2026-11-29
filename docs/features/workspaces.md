@@ -81,7 +81,7 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 1. 创建：普通入口批量选择源文件夹，提交 roots/defaultRootId/controlRootId；旧单目录接口继续兼容。新条目生成 workspaceId，源根校验真实目录，管理根冲突拒绝。旧 open(path) 按管理根查找已有区并切换。
 2. 激活：applyWorkspaceActivation解析 controlRoot、确保脚手架、绑定扩展/调度桶、恢复会话选中、同步watcher、为全部源根后台预热轮次文件基线、广播workspaces:changed并重放主题。启动恢复、源根编辑与关闭活动区后的回退激活也接预热；不等待扫描完成，预热期间发送按文件写前采集，碰撞与安全回退边界见 [轮次快照](turn-checkpoint.md)。
-3. 编辑：名称/头像/主题与索引保持原接口；源根/默认 cwd 变更须携 expectedRootsRevision，宿主检测过期拒绝。表单只显示完整路径，取消源根排序与显示名称编辑，既有 label 元数据仍保留。普通更新禁止重定位现有 rootId，移除管理根拒绝。移除其他根先经过 rootRemovalGuard，未注册守卫时拒绝；解除关联不删盘。索引接口使用 rootId+子路径的引用。
+3. 编辑：名称/头像/主题与索引保持原接口；源根/默认 cwd 变更须携 expectedRootsRevision，宿主检测过期拒绝。保存成功且源根、管理根、默认根或根版本等身份变化时，`workspaces:update` 在广播 `workspaces:changed` 前调用 `syncFsWatches()`。仅修改名称或头像时沿用当前监听绑定。表单只显示完整路径，取消源根排序与显示名称编辑，既有 label 元数据仍保留。普通更新禁止重定位现有 rootId，移除管理根拒绝。移除其他根先经过 rootRemovalGuard，未注册守卫时拒绝；解除关联不删盘。索引接口使用 rootId+子路径的引用。
 4. 关闭：编辑窗口使用共用 AppConfirmDialog 确认，显示工作区名和保留磁盘文件的说明；取消保留编辑草稿。关闭最后一个工作区后进入空工作区的新建页。宿主先检查目标，再撤销调度桌面任务并关闭区内会话，全部成功后才从配置移除工作区、清理调度状态并重绑回退区。撤销或会话关闭失败时保留工作区并返回错误；此前已成功关闭的会话不会自动恢复，提示明确说明可能部分关闭。Worker 代次写入失败后，该 Worker 在本进程内保持冻结；排除存储问题后须重启工作台再试。
 
 通用 `config:update` 用于设置；工作区登记、活动区、默认 cwd 的变化必须经 `workspaces:open/update/switch/close`。若请求携带这些字段，仅与当前快照完全一致时兼容接受；过期或改变登记的请求整项拒绝，不部分保存其他设置。「完全一致」按 `workspaceConfigPatch.ts` 的 `JSON.stringify` 全等比较判定——**键序也算变化**：语义相同但键序不同的对象同样会被判「改了登记」而整项拒绝（现实触发面窄：patch 由同一套类型化对象派生、JSON.parse 往返保序，属刻意从严的已接受口径）。设置页保存排除 workspaces、activeWorkspaceId 与 workspace，旧草稿不能覆盖另一窗口的新根/活动区。主进程 WorkspaceService 继续使用 ConfigManager 内部写入；本保护不阻止用户手工编辑磁盘配置文件，不替代完整根移除依赖检查。回归见 `test/workspace-config-ipc.mjs`、`test/unit/settings-page.spec.tsx` 与独立 Electron 的 `test/e2e/workspace-file-roots.spec.ts`。

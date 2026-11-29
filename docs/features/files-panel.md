@@ -93,7 +93,7 @@ HTML 图片、CSS 与脚本等相对资源按文件所在源根/目录解析；�
 - **保存冲突收敛**：自动保存撞上乐观锁时同样置 `diskChanged` 弹横幅；横幅在场时隐藏普通「重试」按钮（其重试仍会被锁拒绝）。写盘在途（`savesInFlightRef`）期间忽略该路径的 fs:changed，避免读到写前旧内容。
 - 媒体/文件夹/加载中不参与监听与刷新；初始读取失败时基线为空，后续保存不带锁（不误伤）。
 
-主进程 WorkspaceFsWatcher 按 realpath 归一、父子覆盖与物理目录身份共享句柄；根内跳过规则仍先过滤，显式登记的跳过目录单独监听。事件携 `workspaceId/rootId/rootsRevision`，每根独立 200ms 防抖、最多 1000 个路径，超限折为该根的 `''`。分发前校验真实路径，跨界 Junction 不送自动化；移除/版本变更/关闭后丢弃旧批次。源目录同路径重建时更换旧句柄，关闭一个工作区不关闭其他区仍使用的物理范围。
+主进程 WorkspaceFsWatcher 按 realpath 归一、父子覆盖与物理目录身份共享句柄；根内跳过规则仍先过滤，显式登记的跳过目录单独监听。保存源文件夹变更后，新增根的首次目录读取使用新的监听绑定，解除关联会释放已无其他根使用的物理句柄。事件携 `workspaceId/rootId/rootsRevision`，每根独立 200ms 防抖、最多 1000 个路径，超限折为该根的 `''`。分发前校验真实路径，跨界 Junction 不送自动化；移除/版本变更/关闭后丢弃旧批次。源目录同路径重建时更换旧句柄，关闭一个工作区不关闭其他区仍使用的物理范围。
 
 监听失败通过根级 `error` 事件及目录 API 的 `watchError` 返回，树通过窗口 tip 提示错误，用户可手动刷新。点该根「刷新」经 `fs.refreshWatch` 重试离线/失效句柄；隐藏树重新显示时补读展开目录和监听状态。file 自动化现固定服务定义的 sourceRoot，并只消费同工作区/同根事件；同名文件不跨根触发，见 [定时服务](prompt-tasks.md)。
 
@@ -122,6 +122,8 @@ HTML 图片、CSS 与脚本等相对资源按文件所在源根/目录解析；�
 链接目录与文件分类、断链、循环、区内读写和区外写入拒绝由 `test/workspace-tree-links.mjs` 覆盖；`test/unit/file-tree-links.spec.tsx` 与 `workspace-file-trees.spec.tsx` 覆盖展开、鼠标/键盘、删除限制和只读预览。`test/e2e/workspace-file-links.spec.ts` 使用隔离 Windows Electron 工作区，验证真实 Junction 到区外技能、桌面及网页 IPC/只读预览和写入拒绝。深浅主题 280px / 200px 截图在 `.tmp/ui-captures/file-tree-links/`，已查看；当前 Windows 环境无法创建文件符号链接，文件链接分类使用模拟覆盖，macOS/Linux 未真机验证。
 
 `workspace-file-trees.spec.tsx`、`file-editor-roots.spec.tsx`、`side-tools-file-roots.spec.tsx` 与 autosave/history/note 组件回归覆盖同名隔离、相对内链、键盘/定位、旧异步结果、离线失败、根变更保留编辑、媒体 URL、Word 宿主隔离与批注队列回跳；监听错误/手动恢复、隐藏后补读、根版本隔离和脏编辑冲突也有组件回归。`test/workspace-fs-watch-roots.mjs` 覆盖物理句柄共享、重叠/别名分发、撤销/旧批次、事件风暴、启动/运行失败及目录重建，并验证真实 Windows 事件。`test/e2e/workspace-file-roots.spec.ts` 在独立 Electron 沙箱实际打开第二根、键盘编辑/自动保存、外部程序修改对应根后自动刷新，切回第一根并检查磁盘；同时验证真实 IPC/Web/媒体。深浅主题常规宽度与 560px 四张截图存 `.tmp/ui-captures/workspace-file-roots/`，已逐张查看，使用系统字体。
+
+`test/workspace-config-ipc.mjs` 用真实 watcher 和临时目录验证新增源根后的首次 `fs:listTreeDir` 返回正常监听状态，以及解除关联后撤销根绑定。
 
 多根查询由 `test/workspace-queries.mjs`、`test/workspace-rg-cancel.mjs` 覆盖真实 rg 与进程控制；`agent-composer-file-roots.spec.tsx` 验证标签/发送值分离、根版本取消、晚到错误与部分失败。上述 Electron E2E 同时验证新查询 IPC/Web 转发、同名 @ 候选及第二根引用插入；返回会话虚拟屏后通过真实入口操作。菜单深浅、常规/390px 四张截图位于 `.tmp/ui-captures/workspace-mentions/`，已查看，系统字体。
 
