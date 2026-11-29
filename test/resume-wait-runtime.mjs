@@ -40,7 +40,7 @@ try {
       injectStrategy: async runtime => strategies.get(runtime), pasteInput: async () => false,
       async respawn(id) { respawns.push(id); running.add(id); cliBindings.set(id, {}); cliSessions.get(id).lifecycle = 'idle'; },
       async relaunchWithPrompt(id, text) { relaunches.push({ id, text }); },
-      captureManagedInterruptSnapshot: async (_id, _now, workContext) => ({ brief: `managed work snapshot\n${workContext}` }) },
+      captureManagedInterruptSnapshot: async (_id, _now, progress) => ({ brief: `managed work snapshot\n${progress}` }) },
     agentSessions: { entries: new Map(), isBusy: () => busy, isOpen: () => true,
       getDriver: () => driverAvailable ? { ...(guiCapabilities ? { deliveryCapabilities: guiCapabilities } : {}) } : undefined,
       async send(_id, text, _images, opts) { sends.push({ text, id: opts.messageId, desktopContinuation: opts.desktopContinuation }); return { ok: true }; },
@@ -126,6 +126,7 @@ try {
   ctx.orchestrator.send = async (_text, _ws, _images, options) => {
     if (!options.beforeStart()) return options.onSkipped();
     assert.equal(options.schedulerWake, true);
+    if (!options.notification) return options.onAccepted();
     const batch = await options.notification.prepare();
     schedulerWakes.push(batch.content);
     await options.notification.accepted(batch);
@@ -150,7 +151,8 @@ try {
   router.publish({ source: 'gitlab', type: 'issue', scope: 'worker', workspaceId: 'ws', receivedAt: now, summary: 'worker', payload: '{}' });
   await spin(() => sends.length === 2);
   assert.equal(aborts, 1);
-  assert.match(sends[1].text, /handle urgent[\s\S]*managed work snapshot[\s\S]*old work/);
+  assert.match(sends[1].text, /handle urgent[\s\S]*managed work snapshot\npartial work/);
+  assert.doesNotMatch(sends[1].text, /old work|"input"/);
   assert.equal(ctx.resumeWait.acknowledge('worker', sends[1].id), true);
   assert.equal(ctx.resumeWait.store.get(preempt.id).state, 'consumed');
   let guiMessage;

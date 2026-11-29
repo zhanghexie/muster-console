@@ -100,7 +100,8 @@ const BASE: Required<SessionMeta> = {
     interruptedAt: 1600,
     lastActivityAt: 1550,
     uncommitted: ['a.ts'],
-    worktreeClean: false
+    worktreeClean: false,
+    progress: '已完成采集'
   }
 };
 
@@ -165,6 +166,12 @@ describe('applySessions 逐会话结构等价（B1-4）', () => {
     const without = clone(BASE) as Record<string, unknown>;
     delete without.liveStatus;
     expect(sessionsEquivalent(BASE, without as unknown as SessionMeta)).toBe(false);
+  });
+
+  it('中断快照的进度变化会更新会话对象', () => {
+    const next = clone(BASE);
+    next.interruptSnapshot.progress = '已开始验证';
+    expect(reconcileSessions([BASE], [next])[0]).toBe(next);
   });
 
   it('全表全等：连数组引用一起复用', () => {

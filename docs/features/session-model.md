@@ -85,6 +85,8 @@ Catalog：`sessions.setModel({sessionId, providerId, modelId})`（两者都空=�
 
 应用重启后，启动链对 in-flight 终端会话写 `SessionMeta.interruptSnapshot`（`SessionsService.captureInterruptSnapshots`）：中断时刻、最后活动、未提交清单、worktree 是否干净。判定（纯函数 `isInFlightForInterrupt`）：`lifecycle=working`、或 `phase=needs_you`、或隔离树脏且未 `done`。已有快照不覆盖。
 
+受管停止前复用同一快照结构。续作简报包含中断时间、最后活动、看板相位、工作树状态及未提交清单、隔离目录（无隔离树时显示 cwd）和继续指令。GUI 额外保存 `progress`，取当前回合最后一段非空助手正文的末尾，压成最多 400 字符的一行。还没有正文时可用最近的工具名。进度按历史资料展示，任务书和工具详情按需查原会话历史。重新装载旧版快照时保留状态，丢弃旧版 `workContext` JSON。
+
 **产品默认（保守）**：无按天 TTL（保留到续作消费或归档/删除）；启动**不**自动开续作会话；续作默认 `select=false` 不抢焦点。
 
 入口：右键「带上下文续作」/ Catalog `sessions.recoverInterrupted`（左栏悬浮「续作」按钮已删除，悬停会话行不再出现续作入口）。等价于同 cwd 另开会话 + 续作简报；若源会话有隔离 worktree，归属移交到新会话（源字段清空，避免双会话抢同一树、归档误删）。回归：`test/interrupt-snapshot.mjs`；UI：`test/unit/left-session-no-resume-hover.spec.tsx`。

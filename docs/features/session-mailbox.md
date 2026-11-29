@@ -41,7 +41,7 @@ message 的 to 支持直接会话、scheduler 和 parent（由可信父关系解
 
 - 原生路径：接入收到轻量读信提醒和稳定标识，自行插话或投递。Codex TUI 向同一 app-server 的活动 turn 发 turn/steer；Claude SDK 的原生输入队列逐 result 收口，优先消息先请求 Query.interrupt、等 result 后才送入下一轮。Cursor GUI 使用通用 ACP 路径，不支持原生 steer。通用 worker 转发可选 receiveMessage，并兼容已声明的原生 redirect。受理写 interruption=accepted 和 deliveryMethod，不伪造当前工具已停止。
 - 只有明确 unsupported（保证没有提交输入）才进入兜底：GUI await abort 后重验 busy，PTY 按当前进程绑定的 interruptInput（缺省 Ctrl+C，Claude 为 Esc）请求中止后等待实际 idle/退出，再提醒读信。普通 deferred 不是改走停止的许可。并发兜底信件仍共用一次停止，每封记录 requested/stopped；已 stopped 的幂等重试不再中断新回合。
-- 原生请求开始前写 delivering；失败/超时/无效回执后保留不确定阶段，不重复插话、不切键盘。确定 deferred 恢复 pending，后续状态变化或有界重试可再尝试原生路径。原生成功记录提醒时间、不标读，同一信重试不再唤醒。受管兜底停止及 `sessions.interrupt` 在停止前记录中断快照，邮箱兜底的下一条提醒附带工作简报。
+- 原生请求开始前写 delivering；失败/超时/无效回执后保留不确定阶段，不重复插话、不切键盘。确定 deferred 恢复 pending，后续状态变化或有界重试可再尝试原生路径。原生成功记录提醒时间、不标读，同一信重试不再唤醒。受管兜底停止及 `sessions.interrupt` 在停止前记录中断快照。包含 stopped 信件的读信提醒附带状态与一行可选的 GUI 进度，完整任务和工具记录按需查原会话历史。[中断快照与带上下文续作](session-model.md#7-中断快照与带上下文续作r12)
 
 内置变化和获准自定义事件共用 events.subscribe/unsubscribe，命中后通过 message 保存通知信；旧事实查询同一收件人多订阅合一封，新持久事件按订阅和事件分别幂等存信。失败不推进订阅位点。调度的持久订阅事件使用独立策略类别和合并窗口，digest 随后续实际通知捎带；Worker 走邮箱。邮件保存/已读不向订阅事件系统发布新事件；独立 Kernel 语义日志中的存信事实不触发订阅回声；session.activity/session.lifecycle 已不向订阅方投递，业务 phase/Git 继续发布。
 

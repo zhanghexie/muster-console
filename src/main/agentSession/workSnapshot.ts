@@ -1,11 +1,21 @@
 import type { AppContext } from '../context';
+import { t } from '../../shared/i18n';
+import { compactInterruptProgress } from '../../shared/interruptSnapshot';
 
-/** Bounded in-flight context for a managed GUI interruption, never an authorization. */
+/** Capture the latest visible progress from the interrupted GUI turn. */
 export function captureGuiWorkContext(ctx: AppContext, sessionId: string): string | undefined {
   const entry = ctx.agentSessions?.entries?.get(sessionId);
   if (!entry?.busy) return undefined;
-  const parts = entry.assistant?.parts.map(part => part.kind === 'text' || part.kind === 'thinking'
-    ? { kind: part.kind, text: part.text.slice(-4000) }
-    : { kind: part.kind, tool: { name: part.tool.name, input: part.tool.input, status: part.tool.status } });
-  return JSON.stringify({ input: entry.lastTurnInput?.text?.slice(-4000), assistant: parts }, null, 2).slice(0, 12000);
+  const parts = entry.assistant?.parts ?? [];
+  let toolName: string | undefined;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    if (part.kind === 'text') {
+      const progress = compactInterruptProgress(part.text);
+      if (progress) return progress;
+    } else if (part.kind === 'tool' && !toolName) {
+      toolName = part.tool.name.trim();
+    }
+  }
+  return toolName ? compactInterruptProgress(t('最近工具 {{name}}', { name: toolName })) : undefined;
 }

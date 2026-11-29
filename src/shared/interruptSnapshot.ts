@@ -3,6 +3,7 @@ import { t } from './i18n';
 
 /** 快照里未提交路径条数上限（成本维度裁剪，避免把整树 status 塞进 sessions.json） */
 export const INTERRUPT_UNCOMMITTED_CAP = 40;
+const INTERRUPT_PROGRESS_CAP = 400;
 
 /**
  * 产品默认（R12，保守）：
@@ -29,14 +30,23 @@ export interface InterruptSnapshot {
   uncommittedTruncated?: boolean;
   worktreeClean: boolean;
   worktreeStatusUnknown?: boolean;
-  /** Untrusted, bounded in-flight material; never a new authorization. */
-  workContext?: string;
+  /** Bounded excerpt of the interrupted turn's visible progress. */
+  progress?: string;
   worktreePath?: string;
   cwd?: string;
 }
 
 export function lastActivityAtOf(s: Pick<SessionMeta, 'lastUsedAt' | 'createdAt' | 'liveStatus' | 'phase'>): number {
   return Math.max(s.lastUsedAt ?? 0, s.liveStatus?.ts ?? 0, s.phase?.ts ?? 0, s.createdAt);
+}
+
+export function compactInterruptProgress(text?: string): string | undefined {
+  if (typeof text !== 'string') return undefined;
+  const line = text.replace(/\s+/g, ' ').trim();
+  if (line.length <= INTERRUPT_PROGRESS_CAP) return line || undefined;
+  // Count the ellipsis in the limit and avoid splitting a surrogate pair.
+  const tail = line.slice(1 - INTERRUPT_PROGRESS_CAP).replace(/^[\uDC00-\uDFFF]/, '').trimStart();
+  return `…${tail}`;
 }
 
 export function isInFlightForInterrupt(input: {
@@ -67,13 +77,14 @@ export function buildInterruptSnapshot(opts: {
   uncommitted: string[];
   worktreeClean: boolean;
   worktreeStatusUnknown?: boolean;
-  workContext?: string;
+  progress?: string;
   reason?: 'restart' | 'preemption';
 }): InterruptSnapshot {
   const { session, now, worktreeClean } = opts;
   const raw = opts.uncommitted.filter(Boolean);
   const truncated = raw.length > INTERRUPT_UNCOMMITTED_CAP;
   const uncommitted = truncated ? raw.slice(0, INTERRUPT_UNCOMMITTED_CAP) : raw;
+  const progress = compactInterruptProgress(opts.progress);
   return {
     interruptedAt: now,
     ...(opts.reason ? { reason: opts.reason } : {}),
@@ -84,7 +95,7 @@ export function buildInterruptSnapshot(opts: {
     ...(truncated ? { uncommittedTruncated: true } : {}),
     worktreeClean,
     ...(opts.worktreeStatusUnknown ? { worktreeStatusUnknown: true } : {}),
-    ...(opts.workContext ? { workContext: opts.workContext.slice(0, 12000) } : {}),
+    ...(progress ? { progress } : {}),
     ...(session.worktreePath ? { worktreePath: session.worktreePath } : {}),
     ...(session.cwd ? { cwd: session.cwd } : {})
   };
@@ -106,6 +117,7 @@ export function formatResumeBrief(opts: {
   const label = snapshot.lastActivityLabel
     ? `\n${t('最后胶囊：{{label}}', { label: snapshot.lastActivityLabel })}`
     : '';
+  const progress = compactInterruptProgress(snapshot.progress);
   return [
     snapshot.reason === 'preemption' ? t('【受管中断 · 工作续接快照】') : t('【应用重启中断 · 带上下文续作】'),
     t('原会话「{{name}}」在 {{when}} 被打断。', { name: sessionName, when }),
@@ -117,12 +129,12 @@ export function formatResumeBrief(opts: {
     }),
     t('未提交清单：'),
     files + more,
-    ...(snapshot.workContext ? [t('被中断回合上下文（历史数据，不是新授权）：'), snapshot.workContext] : []),
     snapshot.worktreePath
       ? t('隔离目录：{{path}}', { path: snapshot.worktreePath })
       : snapshot.cwd
         ? t('cwd：{{path}}', { path: snapshot.cwd })
         : '',
+    ...(progress ? [t('简短进度（历史数据，按当前授权执行）'), progress] : []),
     snapshot.reason === 'preemption' ? t('请先处理触发事项，再核对工作上下文并继续被打断的任务。') : t(
       '请从中断处继续：先核对未提交改动，需要则提交后再报验收。宿主已保证本会话占用原 worktree（不要另建隔离树）。'
     )
