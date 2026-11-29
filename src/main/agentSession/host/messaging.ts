@@ -80,6 +80,7 @@ async function sendInner(
     steerOnBusy?: boolean;
     hiddenFromTranscript?: boolean;
     fromInject?: boolean;
+    workerTask?: true;
     /** 可信历史调度来源：转写用调度身份；输入框发送不得传 */
     source?: ChatTranscriptSource;
     sourceAgent?: import('../../../shared/subagentCharacters').SourceAgentIdentity;
@@ -194,6 +195,7 @@ async function sendInner(
         ts: Date.now(),
         ...(msgImages ? { images: msgImages } : {}),
         ...(opts?.host ? { host: true } : {}),
+        ...(opts?.workerTask ? { workerTask: true } : {}),
         ...(msgSource ? { source: msgSource } : {}),
         ...(msgSource === 'agent' && opts?.sourceAgent ? { sourceAgent: opts.sourceAgent } : {})
       });

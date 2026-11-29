@@ -2,7 +2,7 @@ import { _electron, expect, test } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 
-test('Qwen ACP displays the tool result and the exact submitted text on demand', async ({}, info) => {
+test('Qwen ACP chat and host context', async ({}, info) => {
   const project = path.resolve(__dirname, '../..');
   const cwd = info.outputDir;
   const userData = path.join(cwd, '.dev-sandbox', 'userData');
@@ -63,6 +63,7 @@ lines.on('line', line => {
   const pathKey = Object.keys(env).find(key => key.toLowerCase() === 'path') ?? 'PATH';
   env[pathKey] = `${bin}${path.delimiter}${env[pathKey] ?? ''}`;
   env.MUSTER_SANDBOX = '1';
+  env.MUSTER_WEB = '0';
   env.MUSTER_INSTANCE_ID = `qwen-tools-${process.pid}`;
   const app = await _electron.launch({ executablePath: require('electron'), args: [project, '--disable-gpu'], cwd, env });
   try {
@@ -70,12 +71,15 @@ lines.on('line', line => {
     win.setDefaultTimeout(8_000);
     await win.locator('.app-shell').waitFor();
     await win.evaluate(id => window.api.sessions.select(id), sessionId);
-    const sent = await win.evaluate(id => window.api.agentSession.send(id, 'Read the fixture.'), sessionId);
+    const requestText = ['Read the fixture.', '', ...Array.from({ length: 42 }, (_, index) => `Fixture line ${index + 1}`)].join('\n');
+    const sent = await win.evaluate(({ id, text }) => window.api.agentSession.send(id, text), { id: sessionId, text: requestText });
     expect(sent.ok, JSON.stringify(sent)).toBe(true);
     const chat = win.locator(`.agent-chat-view[data-session-id="${sessionId}"]`);
     await expect(chat.getByText('Read complete.')).toBeVisible({ timeout: 20_000 });
     const sentText = JSON.parse(fs.readFileSync(capturedPrompt, 'utf8')).find((block: { type: string }) => block.type === 'text').text;
-    expect(sentText).toMatch(/^Read the fixture\.\n\n<muster_host_context source="automatic">\nMuster Console opens or resumes your Harness session\.[\s\S]*\n<\/muster_host_context>$/);
+    const contextOpen = '<muster_host_context source="automatic">\n';
+    expect(sentText.startsWith(`${requestText}\n\n${contextOpen}Muster Console opens or resumes your Harness session.`)).toBe(true);
+    expect(sentText.endsWith('\n</muster_host_context>')).toBe(true);
     expect(sentText).toContain(`Your session ID in Muster is ${sessionId}.`);
     expect(sentText.split('</muster_host_context>')).toHaveLength(2);
     expect(sentText).toContain('## Workspace Directory Scope');
@@ -93,7 +97,8 @@ lines.on('line', line => {
     await expect(transparency).toHaveAttribute('aria-checked', 'false');
     await transparency.click();
     await expect(raw).toBeVisible();
-    expect(await raw.textContent()).toBe(sentText);
+    expect(await raw.textContent()).toBe(requestText);
+    await expect(userRow.getByText('已隐藏宿主自动说明', { exact: false })).toBeVisible();
     await expect(chat.locator('.harness-inject')).toHaveCount(0);
     await expect(chat.getByText(/注入与压缩记录/)).toHaveCount(0);
     await win.evaluate(() => {
@@ -123,6 +128,7 @@ lines.on('line', line => {
     await expect(raw).toHaveCount(0);
     await expect(userRow.getByText('Read the fixture.', { exact: true })).toBeVisible();
     await chat.locator('.turn-fold[aria-expanded="false"]').click();
+    await chat.locator('.tool-call-group-details > summary').click();
     const card = chat.locator('details.tool-card');
     await expect(card).toHaveCount(1);
     await expect(card.getByRole('link', { name: /settings-example\.txt/ })).toBeVisible();
@@ -151,22 +157,25 @@ lines.on('line', line => {
     await expect(firstMessage).toHaveAttribute('data-mid', launched.inject!.messageId!);
     await expect(firstMessage.getByText('Read the fixture from a new task.', { exact: true })).toBeVisible();
     await expect(firstMessage.getByText('Keep the whole first message.', { exact: true })).toBeVisible();
-    await expect(firstMessage.getByText(/scheduler is your task authority/)).toBeVisible();
+    await expect(firstMessage.getByText(/scheduler is your task authority/)).toHaveCount(0);
     await expect(firstMessage.getByLabel('发送给 Harness 的完整文本')).toHaveCount(0);
     const taskInput = JSON.parse(fs.readFileSync(capturedPrompt, 'utf8')).find((block: { type: string }) => block.type === 'text').text;
-    const [submittedTask, context, ...extra] = taskInput.split('\n\n<muster_host_context source="automatic">\n');
+    const [submittedTask, context, ...extra] = taskInput.split(`\n\n${contextOpen}`);
     expect(context).toContain('mcp__muster__host_turnChanges_trackFiles');
     expect(context).not.toContain('[Host initial assignment]');
     expect(context.endsWith('\n</muster_host_context>')).toBe(true);
+    expect(submittedTask.startsWith(contextOpen)).toBe(true);
     expect(submittedTask).toContain('scheduler is your task authority');
-    expect(submittedTask.endsWith(`\n\n${task}`)).toBe(true);
+    expect(submittedTask.endsWith(`\n</muster_host_context>\n\n${task}`)).toBe(true);
     expect(extra).toHaveLength(0);
     await firstMessage.screenshot({ path: info.outputPath('delegated-first-message.png') });
     await menu.press('Enter');
     await transparency.click();
     const taskRaw = firstMessage.getByLabel('发送给 Harness 的完整文本');
     await expect(taskRaw).toBeVisible();
-    expect(await taskRaw.textContent()).toBe(taskInput);
+    expect(await taskRaw.textContent()).toBe(task);
+    await expect(firstMessage.getByText('已隐藏宿主自动说明', { exact: false })).toBeVisible();
+    await firstMessage.screenshot({ path: info.outputPath('harness-delegated-on.png') });
   } finally {
     await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
     await app.close().catch(() => {});

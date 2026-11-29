@@ -53,6 +53,8 @@ try {
   const { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } = load('main/agent/agentScope.ts');
   const { delegateTask } = load('main/tasks/delegate.ts');
   const { WORKER_DELEGATION_CONTRACT } = load('shared/workerBrief.ts');
+  const { formatGuiHostContext } = load('shared/guiHostContext.ts');
+  const delegationBlock = formatGuiHostContext(WORKER_DELEGATION_CONTRACT);
   const { RuntimePreflightError } = load('shared/runtimePreflight.ts');
   const { recoverWorkerRouteAfterRestart } = load('shared/workerRouting.ts');
   const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = load('main/metaAgent/messageStore.ts');
@@ -152,7 +154,7 @@ try {
   assert.deepEqual(starts.map(input => input.inheritMeta.modelOverride.providerId), ['first', 'second']);
   assert.equal(starts[0].reservedSessionId, starts[1].reservedSessionId);
   assert.equal(rows.length, 1);
-  assert.deepEqual(submittedTasks, [{ sessionId: rows[0].id, text: WORKER_DELEGATION_CONTRACT + '\n\nOne logical task' }],
+  assert.deepEqual(submittedTasks, [{ sessionId: rows[0].id, text: delegationBlock + '\n\nOne logical task' }],
     'only the committed GUI Worker receives the delegation instructions and the first task');
   assert.equal(readAgentMessageLedger(workspace, 'ws').messages.length, 0, 'a new GUI task does not duplicate its first input in the mailbox');
   assert.equal(result.routing.attempt, 2);
@@ -462,7 +464,7 @@ try {
   assert.deepEqual(starts.at(-1).isolationGroups, [{ rootId: 'root', relativePath: '', repoSet: [] }]);
   assert.deepEqual(starts.at(-1).inheritMeta, { modelOverride: codexModel, modelParameters: { reasoning: 'max' } });
   assert.equal(child.session.workerRouting.crossHarnessRestricted, true, 'startup selection does not authorize a later handoff');
-  assert.deepEqual(submittedTasks.at(-1), { sessionId: child.session.id, text: WORKER_DELEGATION_CONTRACT + '\n\n' + childInput.task });
+  assert.deepEqual(submittedTasks.at(-1), { sessionId: child.session.id, text: delegationBlock + '\n\n' + childInput.task });
 
   const launched = starts.length;
   await assert.rejects(launchChild({ ...childInput, asSubagent: false }), /cross-Harness.*subagent/i);

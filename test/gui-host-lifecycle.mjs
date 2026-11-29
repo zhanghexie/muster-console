@@ -2330,7 +2330,9 @@ async function testEditQueuedPreservesImages() {
   const p1 = host.send('s1', '第一条');
   await sleep(20);
   const imgs = [{ data: 'AAAA', mimeType: 'image/png', name: 'shot.png' }];
-  const queued = await host.send('s1', '看图', imgs);
+  const { formatGuiHostContext } = require(path.join(root, 'src/shared/guiHostContext.ts'));
+  const prefix = formatGuiHostContext('Automatic worker context');
+  const queued = await host.send('s1', `${prefix}\n\n看图`, imgs, { workerTask: true });
   assert.equal(queued.ok, true);
   assert.equal(queued.queued, true, 'busy 中带图入队');
   state.resolveConnect();
@@ -2341,18 +2343,25 @@ async function testEditQueuedPreservesImages() {
   const qmsg = hist.messages.find((m) => m.queued);
   assert.ok(qmsg, '排队消息在历史里');
   assert.equal(qmsg.images?.length, 1, '入队时带图');
+  assert.equal(qmsg.workerTask, true, '保留宿主派活来源');
 
-  assert.equal(host.editQueued('s1', qmsg.id, '看图（改）'), true);
+  assert.equal(host.editQueued('s1', qmsg.id, `${prefix}\n\n看图（改）`), true);
   const edited = host.getHistory('s1').messages.find((m) => m.id === qmsg.id);
-  assert.equal(edited.parts[0].text, '看图（改）', '文本改写生效');
+  assert.equal(edited.parts[0].text, `${prefix}\n\n看图（改）`, '正文改写保留前缀');
   assert.equal(edited.images?.length, 1, '行内编辑保留随文图片');
+  assert.equal(edited.workerTask, true, '宿主前缀未改时保留来源');
+
+  const replacement = `${formatGuiHostContext('User-authored example')}\n\n看图（重写）`;
+  assert.equal(host.editQueued('s1', qmsg.id, replacement), true);
+  const replaced = host.getHistory('s1').messages.find((m) => m.id === qmsg.id);
+  assert.equal(replaced.workerTask, undefined, '不能把用户替换的标签认作宿主派活块');
 
   // 第一回合收口 → 出队派发必须带图
   state.queue.push({ type: 'turn-complete' });
   await sleep(80);
-  assert.equal(state.sends.at(-1), '看图（改）', '出队文本为编辑后内容');
+  assert.equal(state.sends.at(-1), replacement, '出队文本为编辑后内容');
   assert.equal(state.sentImages.at(-1)?.images?.length, 1, '出队派发带上图片');
-  assert.equal(state.sentImages.at(-1)?.text, '看图（改）');
+  assert.equal(state.sentImages.at(-1)?.text, replacement);
 }
 
 async function testLargeImageBatchCanSendAndRetry() {

@@ -353,6 +353,6 @@ GUI Worker range 只携带当前正文页所需的注入摘要与压缩记录；
 
 `HarnessInjectCard` 使用现有 `AnimatedDetails`。展开内容经 surface 的 `injectionDetails` 读取单条全文，显示读取、失败和重试。折叠时立即卸载正文和请求状态，再展开时重新读取。切换记录或会话会使旧详情请求失效。界面仅展示内容、来源及大小等诊断信息。
 
-开启透明模式时，可见窗口内带发送记录的用户行通过 `agentSession:engineInput` 按引用读取提交文本。气泡以纯文本显示，复制按钮复制当前显示的内容。注入快照只在缺少发送记录的消息处按需展开，压缩标记显示在实际发生的位置。消息正文仍是用户原文，供查找、重发及分叉使用。详见 [Harness 透明模式](trajectory-view.md)。
+开启透明模式时，可见窗口内带发送记录的用户行通过 `agentSession:engineInput` 按引用读取提交文本。气泡以纯文本预览，隐藏成对的 automatic 宿主块，复制按钮复制完整发送记录。注入快照只在缺少发送记录的消息处按需展开，压缩标记显示在实际发生的位置。重发和分叉使用原始消息。详见 [Harness 透明模式](trajectory-view.md)。
 
-组件回归见 `test/unit/harness-metadata.spec.tsx` 的失败重试、折叠释放、迟到回执和正文页淘汰，以及 `harness-annotations.spec.tsx` 的旧消息快照加载。`test/e2e/acp-tool-display.spec.ts` 通过真实 Electron 验证透明模式直接展示发送原文。
+组件回归见 `test/unit/harness-metadata.spec.tsx` 的失败重试、折叠释放、迟到回执和正文页淘汰，以及 `harness-annotations.spec.tsx` 的宿主块过滤与旧消息快照加载。`test/e2e/acp-tool-display.spec.ts` 通过真实 Electron 验证普通任务气泡、过滤后的发送预览与完整原文记录。

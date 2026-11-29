@@ -20,6 +20,7 @@ Module._load = function(request) {
 };
 const targets = require(path.join(repo, 'src/main/sessions/targets.ts'));
 const { WORKER_DELEGATION_CONTRACT } = require(path.join(repo, 'src/shared/workerBrief.ts'));
+const { formatGuiHostContext } = require(path.join(repo, 'src/shared/guiHostContext.ts'));
 const { SessionsService } = require(path.join(repo, 'src/main/sessions.ts'));
 const factory = require(path.join(repo, 'src/main/sessions/createTerminal.ts'));
 const queue = require(path.join(repo, 'src/main/tasks/delegateQueue.ts'));
@@ -304,7 +305,7 @@ try {
   const delegated = await delegate.delegateTask(delegatedCtx, { task: 'second root task', workspaceId: 'ws', rootId: 'b', isolate: false, select: false, notifyOrchestrator: false });
   assert.equal(delegated.session.cwd, b); assert.equal(delegated.session.sourceRoot.rootId, 'b');
   assert.equal(delegated.inject.mode,'gui-prompt');
-  assert.deepEqual(guiMessages, [{ id: delegated.session.id, text: WORKER_DELEGATION_CONTRACT + '\n\nsecond root task' }]);
+  assert.deepEqual(guiMessages, [{ id: delegated.session.id, text: formatGuiHostContext(WORKER_DELEGATION_CONTRACT) + '\n\nsecond root task' }]);
   assert.ok(!readAgentMessageLedger(a,'ws').messages.some(m=>m.to===delegated.session.id),'首次 GUI 任务不写邮箱');
   assert.equal(fs.existsSync(path.join(a,'.muster/tasks.json')),false,'不再自动建立共享任务表');
   assert.equal(fs.existsSync(path.join(b, '.muster/tasks.json')), false, 'source root does not acquire a second task table');

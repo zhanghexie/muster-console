@@ -310,6 +310,8 @@ export interface GuiChatMessage {
   sourceAgent?: SourceAgentIdentity;
   /** Trusted host notification, never accepted from the renderer's send options. */
   host?: boolean;
+  /** Host-created task message with a leading automatic context block. */
+  workerTask?: true;
   /** 用户消息附带的图片（多模态引擎使用；展示层回放） */
   images?: ChatImageAttachment[];
   /** Display-only reference to the text submitted to this session's Harness. */
@@ -388,6 +390,7 @@ export function createGuiUserMessage(input: {
   source?: ChatTranscriptSource;
   sourceAgent?: SourceAgentIdentity;
   host?: boolean;
+  workerTask?: true;
 }): GuiChatMessage {
   const sourceAgent = input.source === 'agent' ? coerceSourceAgentIdentity(input.sourceAgent) : undefined;
   return {
@@ -399,7 +402,8 @@ export function createGuiUserMessage(input: {
     ...(input.queued ? { queued: true } : {}),
     ...(input.source === 'scheduler' || input.source === 'agent' ? { source: input.source } : {}),
     ...(sourceAgent ? { sourceAgent } : {}),
-    ...(input.host ? { host: true } : {})
+    ...(input.host ? { host: true } : {}),
+    ...(input.workerTask ? { workerTask: true } : {})
   };
 }
 
@@ -456,7 +460,7 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
 export function guiChatMessageEqual(a: GuiChatMessage, b: GuiChatMessage): boolean {
   if (a === b) return true;
   if (a.id !== b.id || a.role !== b.role || a.ts !== b.ts) return false;
-  if (a.source !== b.source || a.host !== b.host) return false;
+  if (a.source !== b.source || a.host !== b.host || a.workerTask !== b.workerTask) return false;
   if (a.sourceAgent?.sessionId !== b.sourceAgent?.sessionId || a.sourceAgent?.name !== b.sourceAgent?.name
     || a.sourceAgent?.characterId !== b.sourceAgent?.characterId) return false;
   if (a.error !== b.error || a.aborted !== b.aborted || a.queued !== b.queued || a.finishedAt !== b.finishedAt || a.retryAttempts !== b.retryAttempts) return false;

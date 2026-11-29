@@ -50,6 +50,8 @@ AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView�
 
 GUI 快照按消息源引用与 Harness 开关复用可见消息数组；busy/context/模型目录等元数据更新不重新过滤消息或重建排队摘要。GUI 壳只订阅空态边沿，批注角色在调用时读取最新快照；正文仍由 ChatSurfaceView 独立订阅。聊天适配器、壳与统一视图通过独立 UiActions Context 取得稳定动作，命令面板、文件打开等 UI 请求不再广播到这些消费者。头像 Context 仅依赖实际展示字段，后台会话状态不改变其引用。
 
+GUI 任务首条消息由宿主标记来源，`guiMessageView` 映射气泡时省略首部派活块。开启 [Harness 透明](trajectory-view.md) 后，`ChatMessageView` 从 `engineInput` 读取已提交文本，隐藏成对的 `source="automatic"` 宿主说明并在标题旁提示。自动块以外的正文、用户输入的同名标签和原始发送记录均保留。
+
 GUI 原生会话重显可用已完整加载的消息版本做条件历史读取：主进程确认 live entry 代际及 revision 相同才省略 messages，其余元数据仍逐次返回并按原字段时钟应用。隐藏仍 dispose/退订；不保留额外后台 event hub。消息本地时钟改变、清空、显式 desync、版本/标记异常、LRU 真正卸载及 Web 网关均保守使用完整历史。版本归属、采集期边界与回归见 [GUI Worker 会话](gui-worker-session.md)。
 
 Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复用，正文 delta 不再串行化旧工具参数；id/name/input/status/output/patch 变化仍失效。工具卡保留 React.memo 边界。对应成本与更新契约由 snapshot-stability、shell-subscription、avatar-context-stability、gui-tool-display 与 chat-tool-card-memo 回归覆盖；真实性能见 [performance.md](performance.md)。

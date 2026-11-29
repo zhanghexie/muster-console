@@ -4,6 +4,7 @@ import { isOpen, materializeForExecution } from './lifecycle';
  * fork 新会话与排队消息的撤回/改写/重排。
  */
 import { guiMessageText } from '../../../shared/guiWorker';
+import { leadingGuiHostContext } from '../../../shared/guiHostContext';
 import { app } from 'electron';
 import fs from 'node:fs';
 import { attachmentDir, forkAttachments } from '../../attachments/service';
@@ -341,9 +342,12 @@ export function editQueued(host: HostCore, sessionId: string, messageId: string,
   if (!content) return false;
   const q = entry.queue.find((item) => item.messageId === messageId);
   if (!q) return false;
+  const msg = entry.messages.find((m) => m.id === messageId);
+  if (msg?.workerTask && leadingGuiHostContext(q.text) !== leadingGuiHostContext(content)) {
+    delete msg.workerTask;
+  }
   q.text = content;
   // 行内编辑只改文本，随文图片保留
-  const msg = entry.messages.find((m) => m.id === messageId);
   if (msg) {
     const parts = msg.parts.filter((p) => p.kind !== 'text');
     msg.parts = [{ kind: 'text', text: content }, ...parts];

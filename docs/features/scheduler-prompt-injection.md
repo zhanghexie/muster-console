@@ -333,7 +333,7 @@ headless 会话按隐藏面 ① 过滤扩展工厂注册集（静态+动态 def�
 - **缓存命中率**：字段已透传，但「命中率」比率与逐回合 cacheRead 曲线未算——pi 侧
   只有会话累计值，逐回合需订阅回合 usage 事件另行聚合。
 - **A2 第三档**（规约挪首条 user 消息 system-reminder 附件）未做，见 plan P2 项。
-- GUI Worker 在 `agentSession/host/connection.ts` 生成首条引擎输入的宿主说明，`host/injection.ts` 记录快照。
+- GUI Worker 在 `agentSession/host/connection.ts` 生成首条引擎输入的宿主说明，`host/injection.ts` 记录快照。新建 GUI 委派和定时任务由 `workerBrief.ts` 将派活契约包装为同格式的 automatic 宿主块，并把任务正文放在块外。任务气泡和 [Harness 透明](trajectory-view.md) 预览省略派活块，完整输入仍随发送记录保留。
 - 旧 `SUMMARY_GROUPED`（browser 整组折叠）与 `SUMMARY_MAX` 截断已删；A1 的组级地图
   与其 4000 字符硬预算三级降级（`catalogSummaryText/ForBudget`、`CATALOG_SUMMARY_BUDGET`）
   也在 A6（R5）随主消费方消失一并删除，被「Available tools 行内标注 + 瘦身附录」取代。

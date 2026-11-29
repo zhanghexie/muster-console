@@ -8,6 +8,7 @@
  */
 import type { ChatDisplayPart, ChatMessage } from '../../../shared/types';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
+import { omitGuiHostContextPrefix } from '../../../shared/guiHostContext';
 import {
   guiChatMessageEqual,
   guiMessageText,
@@ -22,10 +23,11 @@ export { guiMessageText, guiChatMessageEqual } from '../../../shared/guiWorker';
 export { safeJson } from './safeJson';
 import { toDisplayToolCall } from './guiToolDisplay';
 
-/** GuiChatMessage → ChatMessage（调度消息视图形状）；text part 原样透传
- *  （路径链接化在渲染层 ChatMarkdownBody，stat 校验后只链真实存在的路径）。 */
+/** GuiChatMessage → ChatMessage. A host-marked task exposes only its body to the transcript. */
 export function toDisplayMessage(m: GuiChatMessage): ChatMessage {
-  const parts: ChatDisplayPart[] | undefined = m.parts.map((p) =>
+  const text = guiMessageText(m);
+  const content = m.role === 'user' && m.workerTask ? omitGuiHostContextPrefix(text) : text;
+  const parts: ChatDisplayPart[] = content !== text ? [{ kind: 'text', text: content }] : m.parts.map((p) =>
     p.kind === 'tool'
       ? { kind: 'tool' as const, toolCall: toDisplayToolCall(p.tool) }
       : p.kind === 'thinking'
@@ -47,7 +49,7 @@ export function toDisplayMessage(m: GuiChatMessage): ChatMessage {
     ...(outputNotice ? { outputNotice } : {}),
     id: m.id,
     role: m.role,
-    content: guiMessageText(m),
+    content,
     parts,
     ...(m.displayItems?.length ? { displayItems: m.displayItems } : {}),
     ...(m.images?.length ? { images: m.images } : {}),

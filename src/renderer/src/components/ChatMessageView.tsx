@@ -10,6 +10,7 @@ import { readMailPresentations } from '../../../shared/mailReadPresentation';
 import { ReadMailCards } from './ReadMailCards';
 import { useTranslation } from 'react-i18next';
 import { localizeGuiHostError } from '../../../shared/guiHostError';
+import { displayGuiEngineInput } from '../../../shared/guiHostContext';
 import { ErrorTipDetails } from './ErrorTip';
 import { localizeKnowledgeHostText } from '../../../shared/knowledgeDisplayText';
 import type { ChatDisplayPart, ChatMessage, ToolCallRecord } from '../../../shared/types';
@@ -1273,6 +1274,9 @@ function ChatMessageViewInner({
   avatarContext?: ChatAvatarContext;
 }): React.JSX.Element {
   const engineInput = useHarnessInputText(sourceMessage.id, engineInputRef, loadEngineInput);
+  const visibleEngineInput = React.useMemo(() => typeof engineInput === 'string'
+    ? displayGuiEngineInput(engineInput, sourceMessage.content)
+    : undefined, [engineInput, sourceMessage.content]);
   const attachmentView = React.useMemo(() => sourceMessage.role === 'user' && !sourceMessage.host
     ? attachmentDisplay(sourceMessage.content) : { text: sourceMessage.content, attachments: [] }, [sourceMessage]);
   const modelReferences = React.useMemo(() => sourceMessage.role === 'user' && !sourceMessage.host
@@ -1472,10 +1476,13 @@ function ChatMessageViewInner({
         </div>
       )}
       <div className="chat-body">
-        {typeof engineInput === 'string' ? (
+        {visibleEngineInput !== undefined ? (
           <div className="harness-input">
-            <div className="harness-input-label">{t('发送给 Harness 的完整文本')}</div>
-            <pre aria-label={t('发送给 Harness 的完整文本')} tabIndex={0}>{engineInput}</pre>
+            <div className="harness-input-label">
+              {t('发送给 Harness 的完整文本')}
+              {visibleEngineInput !== engineInput ? ` · ${t('已隐藏宿主自动说明')}` : null}
+            </div>
+            <pre aria-label={t('发送给 Harness 的完整文本')} tabIndex={0}>{visibleEngineInput}</pre>
           </div>
         ) : hasParts ? (
           <>
