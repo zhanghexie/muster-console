@@ -493,12 +493,9 @@ export const frag: Record<string, string> = {
   '终端截图': 'Terminal screenshot',
 
   // ── 消息视图：思考块 ──
-  '持续了几秒': 'lasted a few seconds',
-  '持续了 {{n}} 秒': 'lasted {{n}}s',
-  '持续了 {{n}} 分钟': 'lasted {{n}} min',
   '思考中': 'Thinking',
+  '已思考 · {{duration}}': 'Thought for {{duration}}',
   '进行了一段思考': 'Thought for a while',
-  '思考过程 · {{label}}': 'Thought process · {{label}}',
 
   // ── 消息视图：悬浮操作条 / 角色与状态 ──
   '复制内容': 'Copy content',

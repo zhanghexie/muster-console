@@ -13,6 +13,8 @@ export function AnimatedDetails(props: {
   className?: string;
   /** summary 内容（不含 <summary> 壳；壳统一由本组件渲染） */
   summary: React.ReactNode;
+  /** 同一摘要槽从活动状态切换为可展开详情时，活动期间不进入键盘导航。 */
+  summaryDisabled?: boolean;
   /** 折叠体内容（仅展开/退场窗口挂载） */
   children: React.ReactNode;
   /** 受控开合（缺省内控） */
@@ -27,7 +29,13 @@ export function AnimatedDetails(props: {
   return (
     <details className={props.className} open={presence.mounted}>
       <summary
+        aria-disabled={props.summaryDisabled || undefined}
+        tabIndex={props.summaryDisabled ? -1 : undefined}
         onClick={(e) => {
+          if (props.summaryDisabled) {
+            e.preventDefault();
+            return;
+          }
           // summary 内嵌的交互元素（工具摘要行的文件链接等）自带行为，
           // 点击不翻转折叠（原生 details 下由 preventDefault 天然挡住，接管后需显式放行）
           if (
