@@ -80,7 +80,7 @@ export const TOOLS_MEMORY_INTENT_TOOL_DEFS: ToolDef[] = [
     name: 'intent',
     summary: "Manage keyword/event reminders",
     description:
-      "Register user-requested keyword/event reminders, one or both triggers. Creation requires an explicit request this turn; autonomous/background creation is rejected. Cancellation is persistent, never inferred. Pure time reminders use automations.run.",
+      "Register user-requested keyword/event reminders, one or both triggers. Creation requires an explicit request this turn; autonomous/background creation is rejected. Cancellation is persistent, never inferred. For a timed reminder in the scheduler chat, the scheduler uses the reminders app via host.apps.run.",
     dangerous: false,
     parameters: {
       type: 'object',

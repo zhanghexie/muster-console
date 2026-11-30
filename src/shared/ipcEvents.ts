@@ -67,6 +67,7 @@ export type IpcEventMap = {
   'agent:done': AgentDoneEvent;
   'agent:history': AgentHistoryEvent | ChatMessage[];
   'agent:context': AgentContextEvent;
+  'agent:schedulerBackground': { workspaceId: string; schedulerBackground: boolean };
   'ui:bubble': { text: string; status: AgentStatus; workspaceId?: string };
   'ui:desktopSetup': import('./desktopSetup').DesktopSetupStatus;
   'ui:confirm': {
@@ -216,6 +217,7 @@ export const IPC_EVENT_CHANNELS = [
   'agent:done',
   'agent:history',
   'agent:context',
+  'agent:schedulerBackground',
   'ui:bubble',
   'ui:desktopSetup',
   'ui:confirm',

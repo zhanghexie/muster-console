@@ -143,6 +143,7 @@ const { OrchestratorEventPump } = await import(pathToFileURL(compile('main/orche
   assert.equal(cmd.parseWorkflowCommand('/workflows'), null, '前缀相近的其它命令不误判');
   assert.equal(cmd.parseWorkflowCommand('帮我 /workflow demo'), null, '只认行首命令');
   const create = cmd.expandWorkflowCommand({ kind: 'new', description: 'x' });
+  assert.match(create, /创作交给 Worker/);
   assert.match(create, /~\/\.muster\/skills\/workflow\/SKILL\.md/);
   assert.doesNotMatch(create, /\.muster\/workflows\/README\.md/);
   assert.match(create, /WORKFLOW\.md.*run\.mjs.*host\.workflow\.run.*validate/);

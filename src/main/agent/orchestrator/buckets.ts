@@ -118,8 +118,9 @@ export function clearHistory(o: OrchestratorHost, wsId: string): void {
   o.emitContextStatus(wsId);
 }
 
-export function getColdHistoryRange(o: Pick<OrchestratorHost, 'ctx'>, workspaceId: string, before?: number, limit?: number, targetMessageId?: string) {
-  return loadSchedulerHistoryRange(app.getPath('userData'), workspaceId, before, limit, targetMessageId, o.ctx.sessionLogs);
+export function getColdHistoryRange(o: Pick<OrchestratorHost, 'ctx'>, workspaceId: string, before?: number, limit?: number, targetMessageId?: string,
+  scope: import('../../../shared/schedulerForeground').SchedulerHistoryScope = 'foreground') {
+  return loadSchedulerHistoryRange(app.getPath('userData'), workspaceId, before, limit, targetMessageId, o.ctx.sessionLogs, scope);
 }
 
 export function getColdSessionFile(o: Pick<OrchestratorHost, 'ctx'>, workspaceId: string): string | undefined {

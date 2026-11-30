@@ -15,3 +15,21 @@ export type AppWorkspaceState = {
   /** Last 10,000 scoped SHA-256 source identities; no deleted record bodies. */
   deletions?: string[];
 };
+
+/** Stop a job together with the state that the app and the scheduler can still see. */
+export function cancelRecordJob(state: AppWorkspaceState, job: AppJob, now: number): void {
+  if (job.enabled) { job.enabled = false; job.revision++; }
+  const recordId = String(job.params.id);
+  if (job.kind === 'reminder') {
+    const reminder = state.records[job.appId]?.find(record => record.id === recordId);
+    if (reminder?.values.enabled === true) {
+      reminder.values.enabled = false;
+      reminder.revision++;
+      reminder.updatedAt = now;
+    }
+  }
+  for (const event of state.outbox) if (event.appId === job.appId && event.recordIds.includes(recordId)) {
+    event.recordIds = event.recordIds.filter(id => id !== recordId);
+    if (!event.recordIds.length) event.action = 'mute';
+  }
+}

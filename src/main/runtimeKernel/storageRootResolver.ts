@@ -133,6 +133,7 @@ const FILE_SEGMENT = {
   "capability-usage": "capability-usage.json",
   "inbound-mcp-managed": "inbound-mcp-managed.json",
   "config": "config.json",
+  "mac-keychain-notice-v1": "mac-keychain-notice-v1",
   "sessions": "sessions.json",
   "runtime-awareness": "runtime-awareness.json",
   "event-log": "event-log.sqlite",

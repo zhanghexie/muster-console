@@ -177,7 +177,6 @@ console.log('ok: 发送即作答映射');
 const promptSrc = fs.readFileSync(path.join(root, 'src/main/agent/systemPrompt.ts'), 'utf8');
 assert.match(promptSrc, /Use host\.ask \(kind=choice\) when the user must choose, supply a key fact, or confirm a plan/);
 // R-20 来源二教学：决策类提问优先带 options
-assert.match(promptSrc, /focused questions with clear options/);
-assert.match(promptSrc, /presented through the question card rather than asking for an answer in prose/);
+assert.match(promptSrc, /Put the options and your recommendation on the question card/);
 assert.match(promptSrc, /cancel, refusal, or no answer does not count as consent/);
 console.log('ok: 系统提示指引');

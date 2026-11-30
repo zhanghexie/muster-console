@@ -246,10 +246,9 @@ assert.deepEqual(parseDimensionGateConfig('{bad json').disabled, []);
   );
   const body = buildDefaultDispatcherAppendBody();
   assert.match(body, /red dimension-gate light/, '调度正文须含交验前置门教学段');
-  assert.match(body, /red dimension-gate light/,);
   assert.match(body, /sessions\.review decision=rejected/);
   assert.match(body, /force acceptance/);
-  assert.match(body, /self-check the usual dimensions/, '教学段须引导验收前自查编译/测试/规约');
+  assert.match(body, /Verify results against the latest brief, artifacts, tests and repository rules/, '教学段须引导验收前核对最新需求、交付物、测试和规约');
 }
 
 /* ---------------- 8. 宿主接线（源码守卫；还原即红：删掉接线断言即失败） ---------------- */

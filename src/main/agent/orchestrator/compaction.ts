@@ -42,7 +42,7 @@ import { schedulerIsClosing, trackSchedulerWork } from './lifecycle';
  * - 'manual'（缺省；/compact 与 chat:compact IPC）：熔断不挡（手动是恢复通道）；
  *   成功即全量重置熔断状态（recordManualCompactSuccess）；摘要指令 = B3 全量
  *   模板 + 用户补充说明（优先级最高）。
- * - 'auto'（0.8 全量 / 0.72 与 idle 微压缩）：成败喂熔断状态机（失败连击、
+ * - 'auto'（0.8 全量 / 0.60 与 idle 微压缩）：成败喂熔断状态机（失败连击、
  *   成功开新窗口），达限自动打闸并向调度面板发可见信号。
  *
  * B3 transcript 快照：busy 窗置位后、记忆 flush 前复制会话 JSONL（保持
@@ -134,7 +134,7 @@ async function compactSessionOwned(
 
 /**
  * 调度侧阈值自动压缩：Pi 独有能力位；复用 compactSession（busy/单飞与手动互斥）。
- * B1 起走微压缩链：0.8 全量判定不变；低于 0.8 但达 0.72（阈值×0.9）档先试微压缩
+ * B1 起走微压缩链：0.8 全量判定不变；低于 0.8 但达 0.60（阈值×0.75）档先试微压缩
  * （层级二动作=带定向摘要指令的 compact，节省不足放行 0.8 全量）。
  * B2 熔断：已打闸直接跳过整条自动链；链给出 compact/micro 动作后先过
  * beginAutoCompactAttempt（rapid-refill 计数与熔断），再以 source='auto' 执行——
@@ -201,8 +201,8 @@ export async function maybeIdleMicrocompact(o: OrchestratorHost, wsId: string): 
   const b = o.buckets.get(wsId);
   if (!b || b.busy || b.queue.length > 0 || !b.piSession) return;
   if (isAutoCompactBlocked(b.compactBreaker)) return;
-  const mc = normalizeAutoCompactWithMicro(o.ctx.config.get().autoCompact).micro;
-  if (!mc.enabled) return;
+  const { enabled, micro: mc } = normalizeAutoCompactWithMicro(o.ctx.config.get().autoCompact);
+  if (!enabled || !mc.enabled) return;
   if (!isIdleTriggerDue(Date.now(), b.lastTurnCompletedAt, mc.idleMinutes * 60_000)) return;
   const decision = decideMicrocompact({
     trigger: 'idle',

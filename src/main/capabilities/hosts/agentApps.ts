@@ -77,17 +77,25 @@ export const agentAppsHost = {
     if (args.action === 'setEnabled') return service.setEnabled(workspaceId, args.appId, args.enabled!);
     // Tool queries are also operations; UI queries use a separate, side-effect-free IPC endpoint.
     if (args.action === 'query') return (async () => {
+      const executeQuery = (commandId: string, params?: Record<string, unknown>) => {
+        if ((args.commandId !== undefined && args.commandId !== commandId) || args.params?.values !== undefined) {
+          const hint = appId === 'reminders' ? ' To reschedule, use commandId=set with params.id, params.expectedRevision and params.values.dueAt.' : '';
+          throw new Error('query reads records. To change a record use action=call with its declared commandId.' + hint);
+        }
+        return service.execute(workspaceId, { appId, commandId, params },
+          { kind: 'agent', runId: currentMemoryTurn()?.eventId ?? randomUUID(), signal: options?.signal });
+      };
       if (appId === CHANNEL_APP_ID) {
         const { id, channelId, channelQuery, search, limit } = (args.params ?? {}) as Partial<AppQuery>;
-        return service.execute(workspaceId, { appId, commandId: id ? 'get' : channelId ? 'list' : typeof search === 'string' && search.trim() ? 'search' : 'channels', params: { ...channelQuery, channelId, messageId: id, ...(search !== undefined ? { search } : {}), ...(limit !== undefined ? { limit } : {}) } },
-          { kind: 'agent', runId: currentMemoryTurn()?.eventId ?? randomUUID(), signal: options?.signal });
+        return executeQuery(id ? 'get' : channelId ? 'list' : typeof search === 'string' && search.trim() ? 'search' : 'channels',
+          { ...channelQuery, channelId, messageId: id, ...(search !== undefined ? { search } : {}), ...(limit !== undefined ? { limit } : {}) });
       }
       const app = isLegacyChannelApp(appId) ? (await service.describeApp(workspaceId, appId)).definition
         : (await service.snapshot(workspaceId)).apps.find(a => a.definition.id === args.appId)?.definition;
       const params = args.params as AppQuery | undefined;
       const command = app?.commands.find(c => c.handler === (params?.id ? 'records.get' : 'records.list') && (!params?.collection || c.collection === params.collection));
       if (!command) throw new Error('No matching query command; use describe to select a command');
-      return service.execute(workspaceId, { appId, commandId: command.id, params: args.params }, { kind: 'agent', runId: currentMemoryTurn()?.eventId ?? randomUUID(), signal: options?.signal });
+      return executeQuery(command.id, args.params);
     })();
     if (args.action !== 'call' || !args.commandId) throw new Error('Unknown action or missing commandId');
     return service.execute(workspaceId, { appId: args.appId, commandId: args.commandId, params: args.params, requestId: args.requestId }, { kind: 'agent', runId: currentMemoryTurn()?.eventId ?? randomUUID(), signal: options?.signal });

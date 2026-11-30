@@ -1,3 +1,4 @@
+import { projectSchedulerForegroundMessage } from '../../../shared/schedulerForeground';
 import { t } from '../../../shared/i18n';
 import { currentSuggestedReplies, sameReplySuggestions, type ComposerReplySuggestions } from '../../../shared/replySuggestions';
 import type { OrchestratorHost } from './internal';
@@ -6,7 +7,8 @@ import type { OrchestratorHost } from './internal';
 export function clearSuggestedReplies(host: OrchestratorHost, workspaceId: string, expected: ComposerReplySuggestions): boolean {
   const bucket = host.buckets.get(workspaceId);
   if (!bucket) throw new Error(t('当前工作区不可用'));
-  if (!sameReplySuggestions(currentSuggestedReplies(bucket.display, bucket.busy, 'dispatch'), expected)) return false;
+  if (!sameReplySuggestions(currentSuggestedReplies(bucket.display.map((row, i) => projectSchedulerForegroundMessage(row, bucket.display[i - 1])).filter(Boolean),
+    bucket.busy && !bucket.streamingAssistant?.schedulerBackground, 'dispatch'), expected)) return false;
   const message = bucket.display.find(item => item.id === expected.messageId);
   if (!message) return false;
   const previous = message.suggestedReplies;

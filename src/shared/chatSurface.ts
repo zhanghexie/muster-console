@@ -246,6 +246,8 @@ export interface ChatSurfaceSnapshot {
   /** 适配器原生消息模型（GUI=GuiChatMessage，调度=ChatMessage）；转写经 toDisplay 映射 */
   messages: readonly unknown[];
   busy: boolean;
+  /** The scheduler is occupied by an autonomous turn while the foreground transcript is idle. */
+  schedulerBackground?: boolean;
   queuedCount: number;
   /** 排队中消息（自动发送顺序）；统一排队面板「排队自动发送」泳道数据源 */
   queuedItems: ReadonlyArray<ChatQueuedItem>;

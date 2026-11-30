@@ -198,7 +198,7 @@ export async function sendNow(
       else console.error('[chat:sendNow] accepted send failed', wsId, error);
     });
   });
-  if (!bucket.busy) return submit();
+  if (!bucket.busy || bucket.streamingAssistant?.schedulerBackground) return submit();
   const session = bucket.piSession;
   if (!bucket.workbenchRemoteAssistantId && session?.steer && session.isStreaming !== false) {
     let engineText = content;
@@ -207,7 +207,7 @@ export async function sendNow(
       if (!context) throw new Error('Worker model reference: the active turn has no bound workspace source.');
       engineText = await prepareWorkerModelMentions(o.ctx, { workspaceId: wsId, rootId: context.sourceRootId,
         rootsRevision: context.rootsRevision, cwd: context.cwd }, content);
-      if (!bucket.busy || bucket.piSession !== session) return submit();
+      if (!bucket.busy || bucket.piSession !== session || bucket.streamingAssistant?.schedulerBackground) return submit();
     }
     const tracked = !!o.ctx?.desktopTurns;
     const execution = bucket.desktopExecution;
@@ -250,7 +250,7 @@ export async function sendNow(
     const current = bucket.streamingAssistant;
     const steerMsg: ChatMessage = { id: messageId, role: 'user', content, createdAt: Date.now(), steering: 'send' };
     try {
-      if (bucket.busy && current) {
+      if (bucket.busy && current && !current.schedulerBackground && bucket.desktopExecution === execution && bucket.piSession === session) {
         const finalized = structuredClone(current);
         const changed = [finalized];
         const next = splitSteeredDisplayTurn(changed, finalized, steerMsg);

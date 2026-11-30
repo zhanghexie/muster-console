@@ -60,6 +60,7 @@ export interface Props {
     fields?: ReactNode;
   };
   busy: boolean;
+  schedulerBackground?: boolean;
   disabled?: boolean;
   /** False when a kept-alive conversation cannot receive interaction. */
   interactionActive?: boolean;

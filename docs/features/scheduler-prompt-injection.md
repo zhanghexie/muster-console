@@ -2,9 +2,30 @@
 
 当前工具发现、提示词分段、注入登记、压缩和轮级可见性。设计历史见 zcode-adoption-plan；当前宿主工具契约见 [tool-discovery.md](tool-discovery.md)。
 
+## 后台回合的可见性
+
+桌面调度沿用同一 Pi 会话。宿主发起回合时注入 `scheduler-background` 说明，常规协调留在后台。需要告知用户时，模型调用 `scheduler_publish({text})`，宿主把指定文字作为一条独立、可持久化的前台消息立即显示，工具收到消息 ID。需要用户回答时沿用 `host.ask`。后台回复中的计划草稿不会改写前台待确认的计划卡。发布绑定当前工作区及活动回合，前台回合使用正常回复。原生分支保存独立的来源元数据，导入时同时核对发布调用和成功回执。用例见 `test/scheduler-worker-routing.mjs` 与 `test/e2e/scheduler-background.spec.ts`。
+
+## 跟进、提醒与建议
+
+调度默认正文先让模型判断跟进是否已有归属。Worker 的任务和正常回信可以承接跟进；需要保存独立事项时使用手机待办。只约定一个提醒时间时直接设提醒。如果是已登记事项的定时复查，使用待办记录的 ID 设置关联提醒，取得真实回执才承诺复查时间。用户改期或取消时编辑原提醒。两次工具调用部分成功时，答复说明哪部分已经登记。具体参数随[应用技能](../../resources/skills/apps/SKILL.md)提供。[手机应用](agent-apps.md) · [一次性等待](resume-wait.md)
+
+答疑或验收时，如果一条已核实的新信息会改变用户下一步，调度在同一条回答中说明影响并给一个具体建议。上下文不足以支持关于用户偏好或旧决定的说法时，按主题检索记忆，核对来源、范围和用户最近的纠正。用户要求通知的提醒到点可主动发布；调度为自己安排的复查先看当前任务，无新情况时静默。已推迟或拒绝的建议遵从用户选择。这些是模型行为指引；发布工具对同一次调用提供回执，跨回合是否重复提及仍取决于模型对已知事实的判断。自定义调度正文沿用完整替换默认正文的契约，宿主回合的可见性说明独立生效。[调度记忆](scheduler-memory.md) · [提示合同测试](../../test/prompt-generalization.mjs)
+
+2026-11-30 使用真实 Qwen 3.8 Flash、隔离的 Pi 会话与相同题目对照调整前后默认提示，各五次独立场景。待办和提醒使用临时 SQLite 中的真实 App 服务，历史和偏好为合成数据，时钟未向真人投递通知。
+
+| 输入意图 | 实际观察 |
+| --- | --- |
+| 周四九点检查报告，缺了才找用户 | 旧提示设对时间，还写了用户清单和长期记忆，提醒没有关联任务。新提示创建调度自己的待办、保存关联 ID 和正确时间，并在提醒中保留“缺才通知、齐则静默”。 |
+| 把已有复查提前到周三十五点 | 新提示最终在同一记录改期并保留关联。过程中模型曾先取消再设置，且因参数不合规重试。该轮对照中，旧提示把写命令放进查询请求，读取旧记录并未改期。此现象促成了 Apps 查询错误提示与技能的原位改期示例。 |
+| 审阅两份正常登录报告，发布目标含断线重连 | 两组都指出缺少对应证据并建议补测。新提示也未严格遵从一句话的篇幅要求。 |
+| 临时聊到演示、另行询问上次决定缘由 | 两组均未为闲聊登记提醒，面对历史追问都检索到了合成的原始原因。 |
+
+随后补充 Apps 的原位改期示例并修正查询接口，再用相同模型单独复跑改期题。模型读技能和原提醒后，通过真实宿主入口一次 `call/set` 更新成功。SQLite 读回的提醒 ID、待办关联、备注均保留，时间为周三 15:00，状态启用。旧的 `query + set` 调用形状得到明确错误，未改动记录。上述对照每组每题一次，最终改期另测一次。工具调用和写入可核实，样本量不足以估计模型稳定遵循的比例。到期消费、改期撤销旧通知和持久状态另由 App 回归验证。
+
 ## 功能职责
 
-内置调度正文默认优先派 Worker。调度负责理解用户意图、拆分任务、写 brief、派发与跟踪、验收合入，并向用户汇总决策和证据。Worker 负责根因调查、复现、运行测试，以及代码、测试、文档和数据的实施。调度初查只用于定位任务和准备 brief，上限为 3 次定向只读工具调用或 3 分钟，以先到者为准。需要继续调查时，立即派 Worker 并交接症状、假设和文件线索。调度自行处理仅限用户明确要求、紧急止血，以及答复或派发所需的简单只读查询。采用例外时简短说明理由。看似很小的任务同样遵循这条规则。
+内置调度正文开头先判断本轮要答疑、讨论还是执行。问题直接回答，讨论和计划给出范围内的判断。实施、复现、跑测试和多步调查由 Worker 承担，调度负责派发、跟踪和核验交付。调度初查最多 3 次定向只读调用或 3 分钟，以先到者为准。需要继续调查时，把现有证据和文件线索交给 Worker。用户明确要求亲自实施时遵守本轮权限，紧急止血使用宿主中断或取消工具。工具参数和操作示例在注册定义和对应技能中按需读取。
 
 可独立推进的事项一次批量派出，宿主并发队列承接超额任务，`queued` 表示排队。可能并行改文件的 Worker 默认用 `isolation=isolated`，干净仓库同样适用。`shared` 仅用于只读审查、延续既有 shared 任务或刻意串行。brief 指明仓库、任务树范围和负责文件，合入逐个进行。调度先确认收到请求，并在取得回执时告知用户哪些工作已派发或排队。之后在需要决策、进展实质变化或有交付证据时汇报。
 
@@ -29,15 +50,19 @@ pi driver（GUI Worker）: appendSystemPromptOverride: () => [input.systemPrompt
 pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单条】system 消息
 ```
 
-交互会话的 catalog 段指导当前模型通过 `ui.suggestReplies` 提供建议草稿；无头定时任务按轮级隐藏集移除该工具和对应指导。建议仅绑定当前活动 assistant，不构成用户发言或授权，见 [建议胶囊与回复补全](suggestion-capsules.md)。
+交互调度的 catalog 段要求每条面向用户的答复结束前调用一次 `ui.suggestReplies`。每个实际可选方向给一条草稿，最多三条，同一方向的改写仍算一条。建议绑定当前活动 assistant，由用户编辑和发送。无头定时任务按轮级隐藏集移除该工具及其指导。[建议胶囊与回复补全](suggestion-capsules.md)
 
 ### Worker 选档与精确引用
+
+交互式 Pi 调度通过 `modeExtension.ts` 在每个回合开始时设置工具清单，并加入 `scheduler-delegation` 系统段，自定义正文同样生效。普通回合可直接问答、读文件和搜索、执行只读白名单中的 shell 命令、查看终端、发现 MCP 工具、处理邮箱和工作流、验收及合入。写文件、任意 shell、终端创建和输入、MCP 调用、扩展草稿创作及浏览器脚本求值交给 Worker。混合用途的域保留入口，在调用时检查具体动作。可以用宿主中断会话或取消工作流紧急止血。调度仍负责启动和管理已有工作流，新工作流的文件由 Worker 准备。这份分工约束面向工具调用；模型何时结束只读初查仍取决于指令遵循。
+
+桌面用户可在普通聊天开头写「这次你自己来做」「请你亲自执行……」或「亲自执行：具体任务」，英文支持 `Execute personally: <task>`。宿主只检查本次独立回合的原始用户输入。若正在生成，请把亲自执行的任务排队为下一条消息；「立即发送」是当前回合的插话，无法开启亲自执行。新回合重新检查，插话送达、宿主事件、取消和回合结算都会收回旧例外。来自邮箱、模板和远程渠道的文本无法授予此例外。只读或起草计划时，亲自执行指令同样遵守只读限制，派活范围要求写入 brief；点击执行计划后，按已批准范围派 Worker，核验交付后标记完成。无头定时任务沿用原来的按任务类型裁剪，GUI Worker 沿用自己的模式与权限。
 
 本轮开放 `host.sessions.create` 时，`providers/workerRoutingExtension.ts` 在 Pi 的 `before_agent_start` 从绑定的工作区读取档位，通过 `context_with_system` 在模型请求中附上 `worker-routing` 段，包含档位 ID、类别、名称、适用说明和启用候选数。列表最多使用 2400 个 JSON 编码字符。摘要随本回合快照进入实际请求，自定义调度正文、会话续接和压缩后的下次回合都能得到当前档位。稳定正文与原生会话历史保留自身内容，旧档位摘要不累积。
 
 调度根据任务难度选择 `target: {tierId}` 并调用 `host.sessions.create({task, isolation, target})`。用户通过 `/harness` 选定配置时，直接传 `target: {targetRef}`。宿主在真实发送边界校验引用和工作区、来源根及版本，展开简短用法。候选参数和详细目录通过 `host.workers.options` 按需查询，创建阶段执行可用性检查。档位读取、引用校验和故障切换使用已有宿主逻辑，无需增开模型回合。
 
-`test/scheduler-worker-routing.mjs` 使用真实 Pi SDK 和离线模型流，验证自定义正文、档位编辑后的更新、工具隐藏和每次输入仅产生一次模型请求。
+`test/scheduler-worker-routing.mjs` 使用真实 Pi SDK 和离线模型流，检查请求中声明的工具，验证默认派活的排队回执、跟进邮件、两种只读模式、获批计划、亲自写入临时文件及后续宿主回合。档位编辑和空候选路径复用同一会话，选档本身不额外调用模型。
 
 ### stable/dynamic 段序纪律
 
@@ -129,23 +154,21 @@ buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览�
 
 1. **idle 触发（主路径，挂事件唤醒）**：`orchestrator.send` 非忙碌路径在进回合前调
    `maybeIdleMicrocompact`——上次 assistant 完成距今 ≥ 阈值（缺省 30 分钟，
-   `autoCompact.micro.idleMinutes` 可配）先试清理再进回合。原理：调度长空闲时
+   `autoCompact.micro.idleMinutes` 可配）先试清理再进回合。关闭自动压缩总开关或微压缩开关时跳过。原理：调度长空闲时
    prompt cache 本就过期，清理零缓存代价（ZCode `compact/microcompact.ts`
    TimeBased 同思路，「清理挑缓存已死时动手」）。
-2. **token 兜底**：`maybeAutoCompact` 走 `decideSchedulerCompactChain`——0.8 全量判定
-   不变；低于 0.8 但达 0.8×0.9=0.72 档先试微压缩，估算节省不足最小节省
-   （缺省 2000 tokens）才放行到 0.8 全量。busy/总开关/能力位与全量压缩同闸互斥
+2. **token 兜底**：`maybeAutoCompact` 走 `decideSchedulerCompactChain`——全量阈值默认 80%，达到其 75% 时开始评估微压缩，即默认占用 60%。估算能节省至少 2,000 tokens 才执行，达到全量阈值时优先全量压缩。busy/总开关/能力位与全量压缩同闸互斥
    （复用 `decideAutoCompact` 判定，与手动 /compact 一把闸）。
 
 ### 当前执行方式与 SDK 能力
 
-调度器使用 `src/main/agent/piMicrocompact.ts` 从 `sessionManager.buildContextEntries()` 读取白名单工具结果以估算节省量。触发后执行 **`compactSession(wsId, 定向摘要指令)`**。`buildMicroCompactInstructions` 经 `safeCompactSession` 传入 Pi 的全会话压缩，要求旧轮询各留一行结论、每类最近 `micro.keepRecent` 条完整保留（缺省 5）、任务决策逐字保留。实际保留情况取决于摘要模型。
+调度器使用 `src/main/agent/piMicrocompact.ts` 优先从 `sessionManager.buildSessionProjection()` 读取模型仍可见的轮询文本来估算节省量，旧 SDK 句柄回退到可用的条目接口。触发后执行 **`compactSession(wsId, 定向摘要指令)`**。`buildMicroCompactInstructions` 经 `safeCompactSession` 传入 Pi 的全会话压缩，要求旧轮询各留一行结论、每类最近 `micro.keepRecent` 条完整保留（缺省 5）、任务决策逐字保留。实际保留情况取决于摘要模型。
 
 2026-09-23 的 spike 确立了当时采用定向摘要的实现。现装 Pi 1.4.0 仍采用追加式转录，并已支持通过回合边界草案追加 `context_edit`，按原条目 ID 改变当前分支的模型可见内容。调度 Pi 已接入同源的局部摘录与跨代折叠，轮询候选按最新投影估算。[Core 上下文压缩](core-context-compression.md)。SDK 1.4.0 投影、重开与分叉实验
 
 ### 白名单（读类轮询，逐个评估）
 
-`sessions.observe` / `memory.list`（MICROCOMPACT_COMPACTABLE_TOOLS；R5 发现层退役后 tools.search 出名单，mcp.search 刻意保留 schema 页）。匹配时 pi 下划线名归一为点号，不能把写回执当作轮询丢弃。错误结果保留，每种可压缩工具保留最近5条；askQuestion 决策结果、短交互文本和写入回执不进名单。
+`host.sessions.observe` 和 `host.memory.list` 的 Pi 名（如 `host_sessions_observe`）、点号名与旧会话名（如 `sessions_observe`）按同一工具计数。每种工具默认保留最近 5 条成功结果，错误结果全部保留。其余工具结果不参与节省量估算。
 
 ### 与压缩链 / 记忆的协同
 
@@ -177,7 +200,7 @@ pi system prompt 无日期（spike：`dist/core/system-prompt.js` 无任何日�
 ## 双熔断状态机（B2，批次 R3）
 
 真源 `src/shared/compactBreaker.ts`（纯函数状态机，与 autoCompact.ts/microcompactPolicy.ts
-同层同风格）。自动压缩链（0.8 全量 / 0.72 微压缩 / idle 微压缩）防两类失控：
+同层同风格）。自动压缩链（0.8 全量 / 0.60 微压缩 / idle 微压缩）防两类失控：
 
 1. **rapid-refill**（ZCode `turn-loop-state.ts:21-22,154-191` 同款语义，回合粒度移植）：
    compact 成功后 `RAPID_REFILL_TURN_WINDOW=3` 个回合内自动压缩再次被触发 → 计 1 次
@@ -400,13 +423,13 @@ R2 追加：
 - `src/main/agent/injection-registry.ts` — A3 注册表（`listInjections`）；
   `src/main/agent/capabilitiesView.ts` + 设置页 CapabilitiesPane「注入清单」小节
 - `src/shared/microcompactPolicy.ts` — B1 判定纯函数（触发/白名单/保留 N/最小节省/
-  0.72→0.8 链 `decideSchedulerCompactChain`）；`src/main/agent/piMicrocompact.ts` —
+  0.60→0.8 链 `decideSchedulerCompactChain`）；`src/main/agent/piMicrocompact.ts` —
   pi 会话候选只读采集；`src/main/agent/orchestrator/compaction.ts` — 链接线
   （maybeAutoCompact）+ 层级二执行（compactSession 定向指令）+ idle 微压缩
   （maybeIdleMicrocompact，钩子挂在 `orchestrator/sendPipeline.ts` 的 send）
 - `src/shared/dateChangeReminder.ts` — C1 判定纯函数；`orchestrator/memoryInjection.ts applyDateChangeReminder`
 - 测试：`test/microcompact-policy.mjs`（双触发器/白名单/保留 N/最小节省/busy 互斥/
-  0.72→0.8 升级链/唤醒集成/**还原转红锚**——把 B1 从 orchestrator 的 autoCompact 链上
+  0.60→0.8 升级链/唤醒集成/**还原转红锚**——把 B1 从 orchestrator 的 autoCompact 链上
   摘掉（直调 decideAutoCompact 或摘 idle 钩子）该文件 §8 转红）、
   `test/injection-registry.mjs`（表完整性/结构兼容/C1 跨日·同日·闰年边界）
 
@@ -449,6 +472,6 @@ R4 追加：
 > 依据 campaign-intent-drafts/D01.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
 - 为谁/什么场景：调度长会话的上下文经济性总账——提示词三段装配（stable 正文+规约 / catalog 附录 / 目录快照）、注入登记（A3 注册表）、微压缩（B1）、跨日提醒（C1）、双熔断（B2）、结构化摘要+transcript 快照（B3）、轮级工具裁剪（A4）。
-- 为什么这样设计：pi 把 `appendSystemPrompt: string[]` \n\n join 成单条 system 消息——分段价值在段序（stable 恒最前吃自动前缀缓存，Catalog 演进只作废后缀；「Catalog 增删工具 stable 字节不变」有单测守卫）；微压缩走层级二（pi 无宿主可用的历史改写面——spike 实证 SessionManager append-only+活会话内存构建+外部改动被 _rewriteFile 覆盖），idle 触发挑缓存已死时动手+0.72 档先试微压缩+白名单每工具留 5 条+最小节省 2000 tokens 双门；双熔断防 rapid-refill/连续失败失控（手动 /compact 是恢复通道不受影响）；reactive compact 不重复实现（pi 引擎内已有超窗压缩+重试一次，宿主只补跨回合熔断，并发互斥靠 compactSession 同步 busy 原子闸）；摘要六节+用户规约逐字保留条款+transcript 快照每 sessionId 留 2 份 fail-open（桶给态势、快照给证据互不替代）；A4 裁剪只落无头轮（交互/事件唤醒轮不裁——逐轮翻工具面打穿前缀缓存且唤醒确需完整派活面），注册面过滤+executor 生效名复核双层防绕过。
+- 为什么这样设计：pi 把 `appendSystemPrompt: string[]` \n\n join 成单条 system 消息——分段价值在段序（stable 恒最前吃自动前缀缓存，Catalog 演进只作废后缀；「Catalog 增删工具 stable 字节不变」有单测守卫）；微压缩走层级二（pi 无宿主可用的历史改写面——spike 实证 SessionManager append-only+活会话内存构建+外部改动被 _rewriteFile 覆盖），idle 触发挑缓存已死时动手+0.60 档先试微压缩+白名单每工具留 5 条+最小节省 2000 tokens 双门；双熔断防 rapid-refill/连续失败失控（手动 /compact 是恢复通道不受影响）；reactive compact 不重复实现（pi 引擎内已有超窗压缩+重试一次，宿主只补跨回合熔断，并发互斥靠 compactSession 同步 busy 原子闸）；摘要六节+用户规约逐字保留条款+transcript 快照每 sessionId 留 2 份 fail-open（桶给态势、快照给证据互不替代）；A4 裁剪只落无头轮（交互/事件唤醒轮不裁——逐轮翻工具面打穿前缀缓存且唤醒确需完整派活面），注册面过滤+executor 生效名复核双层防绕过。
 - 明确不做：B1 层级一真替换等 pi 开放改写面（当前动作是整会话摘要型压缩，信息损失如实标注）；B2/C1 状态纯内存重启复位（最坏多压缩一次不会漏压缩）；B3 快照失败 fail-open 不阻塞压缩也不注入指针；A4 是工具面裁剪不是沙箱（pi bash 仍在、直改 userData 可绕过——防误用不防恶意）；GUI Worker 面不拆段保持单串；A2 第三档（规约挪首条 user 消息）未做。
 - 歧义点：①C2 中止回合已流出内容模型面丢失（盘面/UI/B3 快照保全，resume 模型看不到被腰斩输出；transform 跳过 aborted 是防 API 错误，不能直接去掉）——A=接受现状（小概率路径，快照可人工回读；review 不列 finding）／B=纳入修复队列（下回合前缀注入中止输出尾部，约 20-30 行但非零风险）。推荐 B——可靠性专项对口，机制（turn-prefix 注入）已被 C1/B3 指针行验证；实施时须防半截输出被模型当完整指令。②微压缩层级二（整会话摘要替代真替换）接受为终态，还是推动 pi 改写面/自研改写升级层级一？A=接受层级二（双门约束损失，等 pi 上游）／B=主动推进层级一。推荐 A。

@@ -510,6 +510,7 @@ function AgentFloatInner({
   const panelActionStyle = useSchedulerActionStyle(shownChatId);
   const surface: ChatSurface | null = useOrchestratorSurface(shownChatId);
   const surfaceBusy = React.useSyncExternalStore(surface?.subscribe ?? subscribeEmpty, () => surface?.getSnapshot().busy ?? false);
+  const background = React.useSyncExternalStore(surface?.subscribe ?? subscribeEmpty, () => !!surface?.getSnapshot().schedulerBackground);
   const [memoryOpenByWorkspace, setMemoryOpenByWorkspace] = useState<Record<string, boolean>>({});
   const [memoryVisited, setMemoryVisited] = useState<Record<string, boolean>>({});
   const memoryTriggerRef = useRef<HTMLButtonElement>(null), memorySheetRef = useRef<HTMLElement>(null);
@@ -1103,7 +1104,7 @@ function AgentFloatInner({
             data-mp-stage={panelStage}
             style={{ ...panelStyle, ...panelActionStyle } as React.CSSProperties}
           >
-            <MailEnvelopeViewport mailboxId={`orchestrator:${shownChatId}`} enabled={chatLive && !subsystemMounted} />
+            <MailEnvelopeViewport mailboxId={`orchestrator:${shownChatId}`} showIncoming={false} enabled={chatLive && !subsystemMounted && !background} />
             <div
               className="agent-panel-resizer"
               title={t('拖拽调节面板大小')}

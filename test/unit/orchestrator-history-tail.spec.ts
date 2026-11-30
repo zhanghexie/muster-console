@@ -111,3 +111,35 @@ describe('调度历史渲染推送尾部窗口', () => {
   });
 
 });
+
+it('keeps background turns durable and private while publishing questions and foreground history positions', () => {
+  const background = { ...message(1), schedulerBackground: true as const };
+  const question: ChatMessage = { ...background, userQuestion: { questionId: 'q', questions: [], status: 'pending' } };
+  const visible = message(3);
+  const send = vi.fn(), recordDisplayEvent = vi.fn(), listener = vi.fn();
+  const bucket = { display: [background, visible], streamingAssistant: background,
+    schedulerSession: { hasMessage: () => true, recordDisplayEvent, recordEdit: vi.fn() } };
+  const host = { eventListeners: new Set([listener]), buckets: new Map([['ws', bucket]]), ensureBucket: () => bucket,
+    ctx: { config: { get: () => ({}) }, getWindow: () => ({ webContents: { send } }) } } as unknown as OrchestratorHost;
+  host.emit = (channel, payload) => emit(host, channel, payload);
+  emit(host, 'agent:message', { ...background, workspaceId: 'ws' });
+  for (const channel of ['agent:token', 'agent:thinking', 'agent:tool']) {
+    emit(host, channel, { workspaceId: 'ws', messageId: background.id, token: 'secret', toolCall: {} });
+  }
+  emit(host, 'agent:done', { workspaceId: 'ws', message: background });
+  expect(recordDisplayEvent).toHaveBeenCalledTimes(5);
+  expect(listener).toHaveBeenCalledTimes(5);
+  expect(send).not.toHaveBeenCalled();
+  commitDisplayEdit(host, 'ws', { upsert: [{ message: background }] });
+  expect(send).not.toHaveBeenCalled();
+  Object.assign(background, question);
+  emit(host, 'agent:message', { ...question, workspaceId: 'ws' });
+  expect(send).toHaveBeenLastCalledWith('agent:history', expect.objectContaining({ messages: [
+    expect.objectContaining({ id: background.id, content: '', userQuestion: expect.objectContaining({ questionId: 'q' }) }),
+    visible
+  ], total: 2, eventSeq: 1 }));
+  emit(host, 'agent:message', { ...background, content: 'still private', workspaceId: 'ws' });
+  expect(send).toHaveBeenCalledTimes(1);
+  commitDisplayEdit(host, 'ws', { removeIds: [visible.id] });
+  expect(send).toHaveBeenLastCalledWith('agent:history', expect.objectContaining({ before: 0, total: 1, removed: { ids: [visible.id], from: 1 }, eventSeq: 2 }));
+});

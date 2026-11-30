@@ -18,9 +18,11 @@ export const UPDATE_NOTIFY_KEY = 'updater:progress';
 /**
  * Windows 任务栏进度值（win.setProgressBar）。downloading 拿到百分比给真实进度；
  * 尚未收到首个进度事件给 2（>1 = 任务栏不定态动画，对应「正在准备下载」）；
+ * installing（已交给安装器、应用即将退出）也给 2：窗口还没关时必须有“在干活”的可见信号；
  * 其余状态给 -1（<0 = 移除进度条）。
  */
 export function taskbarProgressValue(state: UpdaterState, percent?: number): number {
+  if (state === 'installing') return 2;
   if (state !== 'downloading') return -1;
   if (typeof percent !== 'number' || !Number.isFinite(percent)) return 2;
   return Math.min(100, Math.max(0, percent)) / 100;
@@ -33,6 +35,13 @@ export function downloadStartNotifyText(version: string): string {
 /** 下载失败终态：同键收口（percent 不可信故不带数字） */
 export function downloadFailedNotifyText(version: string): string {
   return t('v{{version}} 更新下载失败，可从「设置 → 关于」重新检查', { version });
+}
+
+/** 安装已触发：应用即将退出重启，必须先把「正在安装」说清楚，不能无提示消失 */
+export function installStartNotifyText(version: string): string {
+  return version
+    ? t('正在安装 v{{version}} 更新，应用即将重启', { version })
+    : t('正在安装更新，应用即将重启');
 }
 
 export function trayInstallLabel(version: string): string {

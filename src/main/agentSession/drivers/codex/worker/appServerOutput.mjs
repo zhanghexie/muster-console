@@ -29,6 +29,12 @@ const MAX_PROJECTION_DEPTH = 32;
 const MAX_PROJECTION_NODES = 50_000;
 const IMAGE_PART_TYPES = new Set(['image', 'input_image']);
 const IMAGE_PART_VALUE_KEYS = ['data', 'url', 'image_url'];
+// Item fields that carry the payload of a declared image item (image generation
+// extension, `imageGeneration` item, another server's MCP image). They are only
+// treated as images when the item itself declares an image kind/mime, so a large
+// unrelated string in the same field keeps the hard limit.
+const IMAGE_FIELD_KEYS = new Set(['result', 'data', 'url', 'image_url', 'b64_json', 'base64', 'image']);
+const IMAGE_KIND_HINT = /image/i;
 
 function isBase64Char(code) {
   return (
@@ -42,11 +48,33 @@ function imageSummary(mime, base64Length) {
   return `[Image omitted from host event: ${mime}, ${kilobytes} KB]`;
 }
 
+function declaredMime(value) {
+  for (const key of ['mimeType', 'mime_type', 'mediaType', 'media_type']) {
+    const raw = value?.[key];
+    if (typeof raw === 'string' && /^image\/[a-z0-9.+-]{1,32}$/i.test(raw)) return raw.toLowerCase();
+  }
+  return '';
+}
+
 function base64ImageMime(value) {
   for (const [mime, signature] of IMAGE_SIGNATURES) {
     if (value.startsWith(signature)) return mime;
   }
   return '';
+}
+
+/** An image payload the producer declared as an image, so any mime qualifies. */
+function looseImagePayload(candidate, declared) {
+  const text = candidate && typeof candidate === 'object' && !Array.isArray(candidate)
+    ? (typeof candidate.url === 'string' ? candidate.url : candidate.data)
+    : candidate;
+  if (typeof text !== 'string') return null;
+  const dataUrl = imageDataUrl(text);
+  if (dataUrl) return dataUrl;
+  if (text.length < MIN_BASE64_IMAGE_CHARS || !BASE64_ONLY.test(text)) return null;
+  // Signatures cover png/jpeg/gif/webp/bmp; anything else declared as an image
+  // (avif, svg, a truncated payload) still projects instead of failing the turn.
+  return { mime: declared || base64ImageMime(text) || 'image/*', base64Length: text.length };
 }
 
 function imageDataUrl(value) {
@@ -118,24 +146,41 @@ function scrubImages(value, state, depth) {
   }
   if (value && typeof value === 'object') {
     let changed = false;
+    const declared = declaredMime(value);
     // An image content part becomes a text part so downstream projections keep
     // a readable summary instead of an empty `{type:'image', data: summary}`.
     if (IMAGE_PART_TYPES.has(value.type)) {
       for (const key of IMAGE_PART_VALUE_KEYS) {
-        const payload = imagePayload(value[key]);
+        const payload = imagePayload(value[key]) || looseImagePayload(value[key], declared);
         if (!payload) continue;
         state.images++;
         return { type: 'text', text: imageSummary(payload.mime, payload.base64Length) };
       }
     }
+    // A declared image item (image generation, another server's MCP image) may
+    // carry its bytes under a payload field without a recognizable signature.
+    const declaredImageKind = Boolean(declared) || [value.kind, value.type, value.server].some(
+      hint => typeof hint === 'string' && IMAGE_KIND_HINT.test(hint));
     const next = {};
     for (const [key, entry] of Object.entries(value)) {
-      const projected = scrubImages(entry, state, depth + 1);
+      let projected;
+      if (declaredImageKind && IMAGE_FIELD_KEYS.has(key) && !imagePayload(entry)) {
+        const payload = looseImagePayload(entry, declared);
+        if (payload) {
+          state.images++;
+          projected = imageSummary(payload.mime, payload.base64Length);
+        }
+      }
+      if (projected === undefined) projected = scrubImages(entry, state, depth + 1);
       if (projected !== entry) changed = true;
       next[key] = projected;
     }
     return changed ? next : value;
   }
+  // Primitives below: only strings can carry an image payload. Numbers, booleans
+  // and nulls (every Codex item has `failure: null`) must pass through instead of
+  // throwing into the caller's frame-error path.
+  if (typeof value !== 'string') return value;
   const payload = imagePayload(value);
   if (payload) {
     state.images++;
@@ -191,7 +236,13 @@ export function projectAppServerOutput(value, frameBytes) {
     // item keeps its status, failure, prompt and saved path, so a failed or
     // partial image never becomes an apparent success.
     const state = { images: 0, nodes: 0 };
-    const projected = scrubImages(value, state, 0);
+    let projected;
+    try {
+      projected = scrubImages(value, state, 0);
+    } catch (error) {
+      // A projection bug must never be reported as an invalid JSON-RPC frame.
+      throw new Error(`Codex app-server 输出投影失败：${String(error?.message ?? error).slice(0, 300)}`);
+    }
     if (!state.images) throw new Error('Codex app-server 输出超限');
     if (Buffer.byteLength(JSON.stringify(projected)) > MAX_APP_SERVER_FRAME_BYTES) throw new Error('Codex app-server 输出超限');
     return projected;

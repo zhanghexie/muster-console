@@ -106,6 +106,7 @@ const SchedulerOverviewCard = React.memo(function SchedulerOverviewCard({
   const { flashTip, requestOpenWorkspaceFile } = useUiActionsStore();
   const surface = getOrchestratorSurface(workspace.id);
   const busy = useSyncExternalStore(surface.subscribe, () => surface.getSnapshot().busy);
+  const background = useSyncExternalStore(surface.subscribe, () => !!surface.getSnapshot().schedulerBackground);
   const actionStyle = useSchedulerActionStyle(workspace.id);
   const viewRef = useRef<HTMLDivElement>(null);
   const getMessageRole = useCallback((messageId: string) => schedulerMessageRole(surface, messageId), [surface]);
@@ -121,7 +122,7 @@ const SchedulerOverviewCard = React.memo(function SchedulerOverviewCard({
     <section className="agent-float-panel scheduler-overview-card mp-panel" aria-label={workspace.name}
       data-mp-stage={stage} style={actionStyle}>
       <SchedulerOverviewResize workspaceId={workspace.id} name={workspace.name} active={active} size={size} onResize={onResize} />
-      <MailEnvelopeViewport mailboxId={`orchestrator:${workspace.id}`} enabled={active && visible} />
+      <MailEnvelopeViewport mailboxId={`orchestrator:${workspace.id}`} showIncoming={false} enabled={active && visible && !background} />
       <div className="agent-panel-body">
         <header className="agent-header">
           <SchedulerIdentity workspace={workspace} />

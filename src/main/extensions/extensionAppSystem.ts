@@ -1,5 +1,6 @@
 import { executeExtensionHostTool } from './executeExtensionHostTool';
-import { app, dialog, safeStorage, shell } from 'electron';
+import { app, dialog, shell } from 'electron';
+import { credentialCipher } from '../credentialStorage';
 import type { AppContext } from '../context';
 import { createExtensionAppHost } from './extensionAppAdapter';
 import { ExtensionManagementService } from './extensionManagement';
@@ -75,7 +76,7 @@ export function createExtensionAppSystem(ctx: AppContext) {
   const developmentTrust = new ExtensionDevelopmentTrustStore(userData, extensionCenter, development);
   const mediaStore = new ExtensionMediaStore(userData);
   const exportService = new ExtensionExportService(mediaStore);
-  const modelGateway = new ExtensionModelGateway(ctx.config, mediaStore, safeStorage);
+  const modelGateway = new ExtensionModelGateway(ctx.config, mediaStore, credentialCipher('extension-image', () => ctx.getWindow()));
   adapter.agent.setModelGateway(modelGateway);
   const extensionHost = new ExtensionHost(catalog, adapter.agent, developmentTrust, async (title, detail, signal) => (await ctx.ui.confirm(title, detail, { dangerous: true, signal })).confirmed,
     async (identity, name, rawArgs) => {

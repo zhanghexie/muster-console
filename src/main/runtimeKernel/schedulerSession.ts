@@ -375,14 +375,15 @@ export function loadSchedulerSessionSnapshot(rootDir: string, workspaceId: strin
   finally { adapter.close(); }
 }
 
-export function loadSchedulerHistoryRange(rootDir: string, workspaceId: string, before?: number, limit?: number, targetMessageId?: string, _factory?: SessionLogFactory): import('../../shared/chatSurface').ChatHistoryPage {
+export function loadSchedulerHistoryRange(rootDir: string, workspaceId: string, before?: number, limit?: number, targetMessageId?: string,
+  _factory?: SessionLogFactory, scope: import('../../shared/schedulerForeground').SchedulerHistoryScope = 'foreground'): import('../../shared/chatSurface').ChatHistoryPage {
   const sessionId = resolveSchedulerSessionId(rootDir, workspaceId);
   const file = schedulerSqlitePath(rootDir, sessionId);
   if (!fs.existsSync(file)) return { messages: [], before: 0, total: 0, hasEarlier: false };
   const store = new SchedulerSqliteStore(rootDir, sessionId);
   try {
     store.archiveExpired(Date.now() - STALE_TURN_MS);
-    const page = store.page(before, limit, targetMessageId);
+    const page = store.page(before, limit, targetMessageId, scope);
     return { ...page, messages: sanitizeRestoredSchedulerMessages(page.messages) };
   } finally { store.close(); }
 }

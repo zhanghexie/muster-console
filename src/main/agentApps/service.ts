@@ -3,7 +3,7 @@ import path from 'node:path';
 import { appError, CHANNEL_APP_ID, isLegacyChannelApp, normalizeAppQueryWindow, validateAppDefinition, validateRecordValues, type AgentAppDefinition, type AppCall, type AppCallResult, type AppChanged, type AppCommand, type AppConnection, type AppConnectionInput, type AppFeishuChat, type AppFeishuChatPage, type AppLibraryItem, type AppOperation, type AppPermission, type AppPlaceholderFields, type AppQuery, type AppRecord, type AppSnapshot, type AppValues } from '../../shared/agentApps';
 import { clearChangedAppPlaceholders, validAppPlaceholders } from '../../shared/appRecordPlaceholders';
 import { builtInAgentApps } from '../../shared/agentAppsBuiltins';
-import type { AppJob, AppOutboxEvent, AppWorkspaceState, StoredConnection } from './store';
+import { cancelRecordJob, type AppJob, type AppOutboxEvent, type AppWorkspaceState, type StoredConnection } from './store';
 import { appConnectionNameSource, validAppConnectionName } from '../../shared/appConnectionName';
 import { AgentAppsSqliteStateStore } from './sqliteStateStore';
 import { phoneFeishuProfile, type PhoneFeishuAccounts, type PhoneFeishuConversation } from './feishuAccounts';
@@ -719,11 +719,7 @@ export class AgentAppsService {
       }
       else this.updateValues(r, collection, command, p);
       if (handler === 'records.remove' || r.values.done === true || r.values.status === 'cancelled') for (const job of s.jobs) if (job.params.targetApp === app.id && job.params.targetId === r.id || handler === 'records.remove' && job.appId === app.id && job.params.id === r.id) {
-        job.enabled = false; job.revision++;
-        for (const event of s.outbox) if (event.appId === job.appId) {
-          event.recordIds = event.recordIds.filter(id => id !== String(job.params.id));
-          if (!event.recordIds.length) event.action = 'mute';
-        }
+        cancelRecordJob(s, job, this.clock());
       }
       if (handler === 'records.remove') for (const event of s.outbox) if (event.appId === app.id) {
         event.recordIds = event.recordIds.filter(id => id !== r.id);
@@ -754,7 +750,11 @@ export class AgentAppsService {
       }
       if (handler === 'reminders.set' && old?.values.enabled === false && Date.parse(String(old.values.dueAt)) <= this.clock() && !Object.prototype.hasOwnProperty.call(input, 'dueAt')) throw new Error('Re-enabling an overdue reminder requires an explicit dueAt; old delivered occurrences are not replayed');
       const values: AppValues = handler === 'reminders.cancel' ? { ...old!.values, enabled: false } : { ...old?.values, ...validateRecordValues(collection, input, !!old), enabled: true };
-      if (handler === 'reminders.set' && (values.targetApp || values.targetId)) { this.app(ws, required(values.targetApp, 'targetApp')); this.record(s, String(values.targetApp), values.targetId); }
+      if (handler === 'reminders.set' && (values.targetApp || values.targetId)) {
+        const targetApp = this.app(ws, required(values.targetApp, 'targetApp'));
+        const target = this.record(s, targetApp.id, values.targetId);
+        if (target.values.done === true || target.values.status === 'cancelled') throw new Error('Reminder target is already completed or cancelled');
+      }
       if (old) for (const event of s.outbox) if (event.appId === app.id) {
         event.recordIds = event.recordIds.filter(id => id !== old.id);
         if (!event.recordIds.length) event.action = 'mute';

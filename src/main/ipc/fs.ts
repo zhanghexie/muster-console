@@ -199,9 +199,10 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
   handle('chat:historyRange', (_e, workspaceId?: string, before?: number, limit?: number, targetMessageId?: string) =>
     orchestrator.getHistoryRange(workspaceId?.trim() || undefined, before, limit, targetMessageId)
   );
-  handle('chat:state', (_e, workspaceId?: string) => ({
-    busy: orchestrator.isBusy(workspaceId?.trim() || orchestrator.activeWorkspaceId)
-  }));
+  handle('chat:state', (_e, workspaceId?: string) => {
+    const ws = workspaceId?.trim() || orchestrator.activeWorkspaceId;
+    return { busy: orchestrator.isBusy(ws), schedulerBackground: orchestrator.isBackgroundBusy(ws) };
+  });
   handle('chat:sessions:list', (_e, workspaceId?: string) =>
     orchestrator.listSessions(workspaceId?.trim() || undefined)
   );

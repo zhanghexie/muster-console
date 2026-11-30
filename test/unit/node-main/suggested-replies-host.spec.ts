@@ -71,12 +71,17 @@ it('Worker 首条输入保留建议回复调用时机，调度和工具定义提
     expect(text).toContain('If available, call host_ui_suggestReplies once before a user-facing reply.');
     expect(text).not.toContain('300 UTF-16 code units');
   }
+  const appendix = buildCatalogAppendix();
+  expect(appendix).toContain('Before finishing each reply to the user, call host_ui_suggestReplies exactly once.');
+  expect(buildCatalogAppendix({ groups: [], tools: ['ui.suggestReplies'] })).not.toContain('host_ui_suggestReplies');
   const description = UI_APP_EXTENSIONS_TOOL_DEFS.find(tool => tool.name === 'ui.suggestReplies')!.description;
-  for (const text of [buildCatalogAppendix(), description]) {
+  for (const text of [appendix, description]) {
     expect(text).toContain('natural and complete');
-    expect(text).toContain('rather than filling all three slots');
+    expect(text).toContain('one per plausible next direction');
+    expect(text).toContain('If only one direction fits, return one.');
+    expect(text).toContain('Rewordings of the same request count as one direction.');
     expect(text).toContain('300 UTF-16 code units');
-    expect(text).toContain('never send or act on them yourself');
+    expect(text).toMatch(/never send or act on them yourself/i);
   }
 });
 

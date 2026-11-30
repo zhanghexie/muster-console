@@ -112,10 +112,10 @@ export interface RetryScanMessage {
  * 又有新进展」），跳过；但先撞到一条无 error 的 assistant 说明失败之后已有成功回合，
  * 旧失败不可再重试。返回失败 assistant 的下标，无可重试返回 -1。
  */
-export function locateRetryableTurn(display: RetryScanMessage[]): number {
+export function locateRetryableTurn<T extends RetryScanMessage>(display: T[], skip?: (message: T) => boolean): number {
   for (let i = display.length - 1; i >= 0; i--) {
     const m = display[i]!;
-    if (m.role !== 'assistant') continue;
+    if (m.role !== 'assistant' || skip?.(m)) continue;
     return m.error ? i : -1;
   }
   return -1;

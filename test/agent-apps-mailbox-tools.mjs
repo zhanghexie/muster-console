@@ -140,6 +140,16 @@ try {
   assert.throws(() => prepareMailboxConnection(envParams, [], {}), /not set/);
   assert.throws(() => prepareMailboxConnection({ ...envParams, password: 'literal' }, [], {}), /either/);
   assert.throws(() => prepareMailboxConnection({ ...envParams, passwordEnv: 'bad-name' }, [], {}), /Invalid/);
+  const time = new Date(Date.now() + 3_600_000).toISOString();
+  const later = new Date(Date.now() + 7_200_000).toISOString();
+  const reminders = args => invoke({ appId: 'reminders', ...args }, 'two');
+  const { record } = await reminders({ action: 'call', commandId: 'set', params: { values: { title: '复查报告', dueAt: time } } });
+  await assert.rejects(reminders({ action: 'query', commandId: 'set', params: { id: record.id, dueAt: later } }), /action=call.*params.values.dueAt/);
+  await assert.rejects(reminders({ action: 'query', params: { id: record.id, values: { dueAt: later } } }), /action=call/);
+  assert.equal((await reminders({ action: 'query', commandId: 'get', params: { id: record.id } })).record.values.dueAt, time);
+  const moved = await reminders({ action: 'call', commandId: 'set', params: { id: record.id, expectedRevision: record.revision, values: { dueAt: later } } });
+  assert.equal(moved.record.id, record.id);
+  assert.equal(moved.record.values.dueAt, later);
   const aborted = new AbortController(); aborted.abort();
   await assert.rejects(runAsAgentWorkspace('one', () => runAsSchedulerTool(async () => agentAppsHost['apps.run']({ agentApps: service }, { action: 'saveMailbox', params: base }, { signal: aborted.signal }))), /abort/i);
   console.log('agent apps mailbox tools: passed');

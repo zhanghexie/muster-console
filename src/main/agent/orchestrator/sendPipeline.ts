@@ -181,7 +181,8 @@ async function sendInner(
       images: images && images.length > 0 ? images : undefined,
       createdAt: Date.now(),
       queued: true,
-      host: opts?.host
+      host: opts?.host,
+      ...((opts?.host || opts?.notification) && !opts?.workbenchRemote ? { schedulerBackground: true as const } : {})
     };
     bucket.display.push(queuedMsg);
     bucket.queue.push({ id: queuedMsg.id, text, images, host: opts?.host,
@@ -222,7 +223,8 @@ async function sendInner(
     content: text,
     images: images && images.length > 0 ? images : undefined,
     createdAt: Date.now(),
-    host: opts?.host
+    host: opts?.host,
+    ...((opts?.host || opts?.notification) && !opts?.workbenchRemote ? { schedulerBackground: true as const } : {})
   };
   if (!opts?.notification) {
     bucket.display.push(userMsg);

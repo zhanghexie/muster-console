@@ -51,6 +51,10 @@ export interface InjectionSource {
 }
 
 export const INJECTION_REGISTRY: readonly InjectionSource[] = [
+  { id: 'scheduler.system.background-visibility', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
+    note: '宿主回合用 scheduler_publish 兑现约定提醒、报告交付或会影响用户决定的新情况。内部复查可静默，需要回答时用 host.ask。src/main/agent/providers/schedulerPublication.ts。' },
+  { id: 'scheduler.tool-schema.publish', target: 'scheduler', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
+    note: '交互调度的 scheduler_publish 工具将后台回合选定的文本写入当前对话。src/main/agent/providers/schedulerPublication.ts。' },
   { id: 'scheduler.system.reply-language', target: 'scheduler', channel: 'system', mode: 'always', survivesCompact: true,
     note: '调度固定提示段用英文说明回复语言。优先采用用户指定的语言，否则跟随用户最近的自然语言表述。自定义调度正文也使用此规则。src/main/agent/systemPrompt.ts、src/shared/workerGuidance.ts。' },
   { id: 'worker.brief.reply-language', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
@@ -90,7 +94,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'worker.turn-prefix.suggested-replies', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: 'GUI 与 CLI Worker 的首条宿主输入提示在工具可用时于用户答复结束前调用一次 host.ui.suggestReplies。参数由注册工具定义提供。src/shared/guiWorkerPrompt.ts + src/shared/workerBrief.ts。' },
   { id: 'scheduler.system.suggested-replies', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
-    note: '交互式调度用 host.ui.suggestReplies 为当前会话提供 1–3 条用户可编辑回复。src/main/agent/systemPrompt.ts + src/main/capabilities/catalog/uiAppExtensions.ts。' },
+    note: '交互式调度在每条用户答复结束前调用一次 host.ui.suggestReplies，按实际可选方向提供 1–3 条可编辑草稿。src/main/agent/systemPrompt.ts + src/shared/suggestedReplyGuidance.ts。' },
   { id: 'chat.reset-memory-request', target: 'both', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '用户在调度/记忆会话重置确认框点击填入记忆提示词时，仅追加到当前输入草稿；用户另行发送后才进入模型上下文。请求整理有依据的有价值记忆并报告结果，不自动发送或重置、不扩大工具权限。src/renderer/src/components/ChatResetDialog.tsx。' },
   { id: 'safety.reviewer.system', target: 'both', channel: 'system', mode: 'conditional', survivesCompact: true,
@@ -114,7 +118,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'apps.notification', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
     note: '应用记录与 outbox 同事务保存，复用持久投递账本和空闲准入；PI 原生 custom message 直接提供有界内容、处理提示及可调用参数。会话仅显示数量提示；外部正文是数据，处理提示不能扩大权限。投递前重验来源/授权/已处理状态。src/main/agentApps/notifications.ts + messages/hostNotifications.ts。' },
   { id: 'scheduler.host-notification', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
-    note: '宿主结构化事件经 PI custom message(display=false) 入模型；独立的活动摘要进入展示历史。按总预算合批，digest 随下一回合，准入/上下文消费/业务处理分别记账。外部材料不得升级为用户授权；普通处理不输出回执。src/main/messages/hostNotifications.ts + agent/providers/hostNotification.ts。' },
+    note: '宿主结构化事件经 PI custom message(display=false) 入模型；活动摘要留在后台记录。按总预算合批，digest 随下一回合，准入/上下文消费/业务处理分别记账。外部材料不得升级为用户授权；普通处理不输出回执。src/main/messages/hostNotifications.ts + agent/providers/hostNotification.ts。' },
   { id: 'scheduler.event-wake.needs-you', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
     note: '宿主唤醒处于 needs_you 的调度时，提示将仍需用户处理的事项加入提醒，再执行原始唤醒指令。src/main/agent/orchestrator/sendPipeline.ts。' },
   { id: 'both.event-wake.resume-wait', target: 'both', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
@@ -123,6 +127,8 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: '旧版 GUI 首信未投递时，首条实际输入附有界正文和续页指针，按引擎回执确认投递。新版 GUI 任务正文通过聊天发送。src/main/messages/assignment.ts + agentSession/host/turn.ts + tasks/delegate.ts。' },
   { id: 'worker.turn-prefix.route-handoff', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '确认前一引擎回合结束后，宿主提供有界的聊天、工具结果和邮件线索。原任务消息通过 host.workers.context 按需读取，旧版首信仍在邮箱。src/main/agentSession/host/workerRoute.ts + capabilities/hosts/workerOptions.ts。' },
+  { id: 'scheduler.system.delegation', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
+    note: '交互调度按本轮工具面接收分工说明。问答、初查、验收和合入由调度处理，实施派 Worker；用户明确亲自执行仅对该轮生效，只读/计划阶段继续遵守范围。src/main/agent/providers/modeExtension.ts。' },
   { id: 'scheduler.system.worker-routing', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
     note: '开放创建 Worker 工具时，在动态 system 段加入当前工作区的有界档位摘要，包括 ID、类别、名称、适用说明和启用候选数，以及选档和精确引用用法。src/main/agent/providers/workerRoutingExtension.ts。' },
   { id: 'both.turn-prefix.worker-model-reference', target: 'both', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
@@ -218,7 +224,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'system',
     mode: 'always',
     survivesCompact: true,
-    note: `调度正文（customBody 或内置默认）+ 全局行为规约；引导主动提交用户提供的画像和偏好，派活显式选择 shared/isolated，dirty 仅作任务隔离决策参考。pi appendSystemPrompt 的 ${SCHEDULER_SEGMENTS[0]} 段（MUSTER_PROMPT_SEGMENTS[0]，会话内字节不变；段序以该常量为准）。src/main/agent/systemPrompt.ts buildMetaAgentAppendPrompt`
+    note: `调度正文（customBody 或内置默认）与全局行为规约。内置正文先区分答疑、讨论和执行，再指导派活、验收、跟进和记忆。pi appendSystemPrompt 的 ${SCHEDULER_SEGMENTS[0]} 段（MUSTER_PROMPT_SEGMENTS[0]，会话内字节不变）。src/main/agent/systemPrompt.ts buildMetaAgentAppendPrompt`
   },
   {
     id: 'scheduler.system.catalog-map',
@@ -294,7 +300,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'turn-prefix',
     mode: 'conditional',
     survivesCompact: false,
-    note: '调度输入框展开 /workflow-new 与 /workflow 指令。新建只给 ~/.muster/skills/workflow/SKILL.md 创作路径，运行先用 host.workflow.run 的 list 动作核对，再用 start。界面仍显示用户原文，宿主自治回合不展开。src/main/agent/orchestrator/turnExecution.ts + src/shared/workflowCommand.ts'
+    note: '调度输入框展开 /workflow-new 与 /workflow 指令。新建把创作路径交给 Worker，交付后调度校验；运行先用 host.workflow.run 的 list 动作核对，再用 start。界面仍显示用户原文，宿主自治回合不展开。src/main/agent/orchestrator/turnExecution.ts + src/shared/workflowCommand.ts'
   },
   // ── 调度面：事件/即时唤醒 ──
   {

@@ -74,6 +74,7 @@ for (const id of ['scheduler.tool-schema.catalog', 'worker.tool-schema.host-tool
     'worker.turn-prefix.initial-assignment',
     'worker.turn-prefix.route-handoff',
     'scheduler.system.worker-routing',
+    'scheduler.system.delegation',
     'both.turn-prefix.worker-model-reference',
     'worker.tool-schema.pty-http',
     'worker.turn-prefix.gui-policy',

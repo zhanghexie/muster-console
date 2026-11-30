@@ -80,6 +80,8 @@ extraResources:
 asar: true
 asarUnpack:
   - out/main/extensions/sdk/extension-runtime-worker.mjs
+  # 更新看门狗：ELECTRON_RUN_AS_NODE 子进程只认真实文件，asar 内的脚本无法被 Node 执行
+  - out/main/updaterWatchdog.cjs
   - out/main/agentSession/drivers/pi/worker.cjs
   - out/main/agentApps/service-worker.cjs
   # 应用自身产物中按真实文件解析的部分：win32 preload + ACP 宿主 MCP shim + 入站 MCP

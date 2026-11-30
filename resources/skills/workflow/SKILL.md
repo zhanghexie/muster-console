@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.36
+x-muster-version: 0.1.37
 name: workflow
 description: Author and manage scripted multi-agent workflows. Covers WORKFLOW.md, run.mjs, the wf API, triggers, restart behavior, and host.workflow.run parameters.
 ---
@@ -50,7 +50,7 @@ host.workflow.run({ action, params })
 名字以小写字母或数字开头，最多 48 个字符，其余字符可用小写字母、数字和连字符。名字与目录名一致。工作流定义可随项目提交。
 
 - 启动：调度对话框输入 `/workflow <名字> <参数>`，或由调度调用 `host.workflow.run({ action: "start", params: { name, args } })`；也可在 frontmatter 声明定时/事件触发。
-- 新建：输入 `/workflow-new <想自动化什么>`，调度按本说明编写并校验，再向用户说明阶段、触发方式和何处需要判断。
+- 新建：输入 `/workflow-new <想自动化什么>`，调度把本说明的路径与目标目录交给 Worker。文件在宿主扫描的工作区目录中可见后，调度调用 validate，再向用户说明阶段、触发方式和何处需要判断。
 - 首次执行或校验新内容版本时要过指纹绑定的信任审核。改了脚本或说明后须重新审核。调度输入栏旁的「工作流」面板可看运行进度、答复问你的问题、取消、信任/撤销信任。
 
 ### 分工原则

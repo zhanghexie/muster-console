@@ -8,7 +8,7 @@
 
 调度与 GUI 的输入框底栏挂共用的 `SessionReminders` 入口，专用记忆会话显式关闭；CLI 在 `CliSessionView` 的输入框底栏挂同组件。展开的面板可以覆盖输入区；作用域、状态同步和原消息定位边界见[用户待办提醒](session-reminders.md)。
 
-代理间邮件的前台展示位于壳层：普通会话由 `CenterPanel` 按可见分屏格挂 `MailEnvelopeViewport`，调度单窗和并排视图的可见列挂同一组件。组件只订阅成功提交的 `messages:activity`，短暂展示信纸并双向播放信封轨道，不进入转写或增加回复输入。收发、前台过滤与读取状态边界见 [会话邮箱](session-mailbox.md#前台收发信展示)。
+代理间邮件的前台展示位于壳层：普通会话由 `CenterPanel` 按可见分屏格挂 `MailEnvelopeViewport`，调度单窗和并排视图的可见列挂同一组件。可见 Worker 会话展示收发信封，调度仅展示前台寄信。后台轮的输入、工具和正文由宿主从聊天投影中过滤，输入框使用独立的后台活动状态，发送仍遵守会话 busy 和队列。收发、前台过滤与读取状态边界见 [会话邮箱](session-mailbox.md#前台收发信展示)。
 
 ```
 AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView（顶栏/Harness 透明开关/批注编排）

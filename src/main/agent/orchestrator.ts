@@ -12,6 +12,7 @@ import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { randomUUID } from 'node:crypto';
 import type { DisplayItemSink } from '../../shared/displayItems';
 import { CHAT_HISTORY_PAGE_SIZE, resolveChatHistoryWindow } from '../../shared/chatHistory';
+import { schedulerForegroundHistoryPage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
 import {
   type AgentContextStatus,
   type AgentMode,
@@ -119,13 +120,18 @@ export class Orchestrator implements OrchestratorHost {
     return this.buckets.get(workspaceId)?.busy === true;
   }
 
+  isBackgroundBusy(workspaceId: string): boolean {
+    const bucket = this.buckets.get(workspaceId);
+    return !!bucket?.busy && bucket.streamingAssistant?.schedulerBackground === true;
+  }
+
   async interjectHostNotification(workspaceId: string, delivery: import('../../shared/hostNotification').HostNotificationDelivery): Promise<boolean> {
     const bucket = this.buckets.get(workspaceId);
-    if (!bucket?.busy || !bucket.piSession) return false;
+    if (!bucket?.busy || !bucket.piSession || !bucket.streamingAssistant?.schedulerBackground) return false;
     const session = bucket.piSession, execution = bucket.desktopExecution;
     return interjectHostNotification(session, delivery,
       () => bucket.busy && bucket.piSession === session && bucket.desktopExecution === execution, (summary, id) => {
-      const activity: ChatMessage = { id, role: 'user', host: true, content: summary, createdAt: Date.now() };
+      const activity: ChatMessage = { id, role: 'user', host: true, schedulerBackground: true, content: summary, createdAt: Date.now() };
       bucket.display.push(activity);
       this.emit('agent:message', { ...activity, workspaceId });
       this.persistBucket(workspaceId);
@@ -206,10 +212,12 @@ export class Orchestrator implements OrchestratorHost {
     return this.ensureBucket(workspaceId).display;
   }
 
-  getHistoryRange(workspaceId = this.workspaceId, before?: number, limit = CHAT_HISTORY_PAGE_SIZE, targetMessageId?: string): import('../../shared/chatSurface').ChatHistoryPage {
+  getHistoryRange(workspaceId = this.workspaceId, before?: number, limit = CHAT_HISTORY_PAGE_SIZE, targetMessageId?: string,
+    scope: SchedulerHistoryScope = 'foreground'): import('../../shared/chatSurface').ChatHistoryPage {
     const bucket = this.buckets.get(workspaceId);
     let page: import('../../shared/chatSurface').ChatHistoryPage;
-    if (!bucket) page = buckets.getColdHistoryRange(this, workspaceId, before, limit, targetMessageId);
+    if (!bucket) page = buckets.getColdHistoryRange(this, workspaceId, before, limit, targetMessageId, scope);
+    else if (scope === 'foreground') page = schedulerForegroundHistoryPage(bucket.display, before, limit, targetMessageId);
     else {
       const messages = bucket.display;
       const {start,end} = resolveChatHistoryWindow(messages,before,limit,targetMessageId);

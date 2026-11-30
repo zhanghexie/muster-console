@@ -49,5 +49,16 @@ export const frag: Record<string, string> = {
   '有 {{n}} 个扩展任务运行中，更新已暂缓，将在下次退出工作台时完成安装':
     '{{n}} extension task(s) are running; the update is deferred and will install the next time you exit the workbench',
   '有 {{n}} 个扩展任务运行中，结束后可在「设置 → 关于」安装更新':
-    '{{n}} extension task(s) are running. You can install the update from Settings → About after they finish.'
+    '{{n}} extension task(s) are running. You can install the update from Settings → About after they finish.',
+  '正在安装更新': 'Installing update',
+  '正在安装更新，应用即将重启…': 'Installing the update — the app is about to restart…',
+  '应用即将退出，安装完成后会自动重新打开。若长时间没有回来，请从开始菜单手动启动（安装日志在 logs/updater-install.log）。':
+    'The app will quit and reopen automatically once the install finishes. If it does not come back, start it from the Start menu (install log: logs/updater-install.log).',
+  '正在安装 v{{version}} 更新，应用即将重启': 'Installing v{{version}} — the app is about to restart',
+  '正在安装更新，应用即将重启': 'Installing the update — the app is about to restart',
+  '已更新到 v{{version}}': 'Updated to v{{version}}',
+  '上次更新未完成，可在「设置 → 关于」获取安装包并手动安装':
+    'The last update did not finish. Get the installer from Settings → About and install it manually.',
+  '上次更新未完成，可在「设置 → 关于」重新检查更新':
+    'The last update did not finish. Check for updates again from Settings → About.'
 };

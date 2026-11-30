@@ -182,6 +182,11 @@ const tmp = fixture.path;
   assert.equal(fs.existsSync(path.join(tmp, 'chat-history-w.json')), false);
   schedulerHost.buckets.set('w', { display: schedulerMessages, busy: true, streamingAssistant: schedulerMessages.at(-1) });
   assert.equal(observeScheduler(schedulerHost, 'w', true).lastReply.messageId, 'sched-done');
+  const hot = schedulerHost.buckets.get('w'), savedMessages = hot.display;
+  hot.display = [...savedMessages, { id: 'private', role: 'assistant', schedulerBackground: true,
+    content: 'private event report', createdAt: 92, finishedAt: 93 }];
+  assert.equal(observeScheduler(schedulerHost, 'w', true).lastReply.messageId, 'sched-done');
+  hot.display = savedMessages;
   ctx.workspaces = { list: () => [{ id: 'w' }, { id: 'other-ws' }] };
   ctx.schedulerStatus = { get: () => ({ note: '协调中', phase: 'idle', ts: 45 }) };
   ctx.orchestrator = { observe: (ws, detail) => observeScheduler(schedulerHost, ws, detail) };

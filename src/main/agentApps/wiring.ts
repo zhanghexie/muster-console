@@ -2,7 +2,8 @@ import { authorizeSafetyOperation } from '../safety/bindings';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { confirmAppDefinition } from '../safety/humanConfirmation';
 import path from 'node:path';
-import { app, safeStorage } from 'electron';
+import { app } from 'electron';
+import { credentialCipher } from '../credentialStorage';
 import type { AppContext } from '../context';
 import { AgentAppsServiceClient } from './serviceClient';
 import { attachmentDir } from '../attachments/service';
@@ -36,7 +37,8 @@ export function createLogicalChannelLegacyAdapter(ctx: AppContext): LogicalChann
 }
 
 export function createAgentAppsService(ctx: AppContext): AgentAppsServiceClient {
-  const checkStorage = () => assertCredentialStorage(safeStorage.isEncryptionAvailable(), process.platform, process.platform === 'linux' ? safeStorage.getSelectedStorageBackend() : undefined);
+  const cipher = credentialCipher('mail', () => ctx.getWindow());
+  const checkStorage = () => assertCredentialStorage(cipher.isEncryptionAvailable(), process.platform, process.platform === 'linux' ? cipher.getSelectedStorageBackend() : undefined);
   const channels = () => { if (!ctx.messagingChannels) throw new Error('Channel service is unavailable'); return ctx.messagingChannels; };
   const connectors = createAppConnectors(runCli, createSystemFeedProxy(), (mailbox, owner) => imapConsumerArbiter.claim(mailbox, owner));
   const worker = path.join(__dirname, 'agentApps', 'service-worker.cjs').replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked');
@@ -44,8 +46,8 @@ export function createAgentAppsService(ctx: AppContext): AgentAppsServiceClient 
     root: userDataStorage(app.getPath('userData')).resolve('app', 'agent-apps'),
     workspaces: () => ctx.workspaces.list().map(w => w.id),
     emit: (kind, event) => { const win = ctx.getWindow(); if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(`agentApps:${kind}`, event); },
-    encrypt: value => { checkStorage(); return safeStorage.encryptString(value).toString('base64'); },
-    decrypt: value => { checkStorage(); return safeStorage.decryptString(Buffer.from(value, 'base64')); },
+    encrypt: value => { checkStorage(); return cipher.encryptString(value).toString('base64'); },
+    decrypt: value => { checkStorage(); return cipher.decryptString(Buffer.from(value, 'base64')); },
     connectors,
     claimImapConsumer: (ws, mailbox) => imapConsumerArbiter.claim(mailbox, legacyImapOwner(ws, mailbox.id)),
     channels: {

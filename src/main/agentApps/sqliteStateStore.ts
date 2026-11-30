@@ -1,5 +1,5 @@
 import { APP_ID, CHANNEL_APP_ID, isLegacyChannelApp, type AppImageAsset, type AppInstallation, type AppOperation, type AppQuery, type AppRecord } from '../../shared/agentApps';
-import type { AppJob, AppOutboxEvent, AppReceipt, AppWorkspaceState, StoredConnection } from './store';
+import { cancelRecordJob, type AppJob, type AppOutboxEvent, type AppReceipt, type AppWorkspaceState, type StoredConnection } from './store';
 import { produceAppDraft } from './draft';
 import { AgentAppsSqliteRepository, type AppSqliteChange } from './sqliteRepository';
 
@@ -34,14 +34,16 @@ export class AgentAppsSqliteStateStore {
       jobs: this.repository.list(workspaceId, 'jobs') as AppJob[], outbox: this.repository.list(workspaceId, 'outbox') as AppOutboxEvent[],
       receipts: this.repository.list(workspaceId, 'receipts') as AppReceipt[], operations: this.repository.list(workspaceId, 'operations') as AppOperation[],
       connections: this.repository.list(workspaceId, 'connections') as StoredConnection[], ...extras };
-    this.states.set(workspaceId, state);
     const builtinVersions = this.seed();
     const channel = builtinVersions.find(seed => seed.definition.id === CHANNEL_APP_ID);
     const migrateChannel = channel && !state.installations.some(installed => installed.definition.id === CHANNEL_APP_ID);
     const recoverInterrupted = !this.initializedWorkspaces.has(workspaceId);
-    if (migrateChannel || (recoverInterrupted && (state.receipts.some(receipt => receipt.state === 'running') || state.operations.some(operation => operation.phase === 'running'))) ||
+    const staleJobs = recoverInterrupted ? this.repository.staleLinkedReminderJobs(workspaceId) : undefined;
+    this.states.set(workspaceId, state);
+    if (migrateChannel || staleJobs?.size || (recoverInterrupted && (state.receipts.some(receipt => receipt.state === 'running') || state.operations.some(operation => operation.phase === 'running'))) ||
         builtinVersions.some(seed => state.installations.some(app => app.definition.id === seed.definition.id && app.definition.version < seed.definition.version))) {
       try { this.transact(workspaceId, draft => {
+        if (staleJobs?.size) for (const job of draft.jobs) if (staleJobs.has(job.id)) cancelRecordJob(draft, job, Date.now());
         for (const receipt of draft.receipts) if (recoverInterrupted && receipt.state === 'running') {
           receipt.state = 'uncertain';
           const record = draft.records[receipt.key.split(':')[0]]?.find(item => item.id === receipt.recordId);

@@ -7,10 +7,11 @@ import { BrandLoading } from '../components/BrandLoader';
  */
 import React, { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Diff, Hunk, markEdits, parseDiff, tokenize } from 'react-diff-view';
+import { Diff, Hunk, parseDiff, tokenize } from 'react-diff-view';
 import 'react-diff-view/style/index.css';
 import type { GitAdoptHunkKey } from '../../../shared/types';
 import { adoptHunkKeyId } from '../../../shared/gitAdopt';
+import { markInlineEdits } from './gitDiffInlineEdits';
 import { languageFromPath, refractor } from './gitDiffHighlight';
 
 type ParsedFile = ReturnType<typeof parseDiff>[number];
@@ -80,7 +81,7 @@ export function AdoptDiffView({
           ...(language
             ? { highlight: true as const, refractor, language }
             : { highlight: false as const }),
-          enhancers: [markEdits(visible, { type: 'block' })]
+          enhancers: [markInlineEdits(visible)]
         });
       } catch {
         tokens = undefined;

@@ -58,6 +58,15 @@ afterEach(() => {
 });
 
 describe('前台会话的信纸收发展示', () => {
+  it('调度视口只展示前台寄信；Worker 来信先于后台活动也不会盖住聊天', () => {
+    const mailbox = 'orchestrator:alpha';
+    render(<MailEnvelopeViewport mailboxId={mailbox} showIncoming={false} />);
+    emit(letter('incoming', { to: mailbox }));
+    expect(scene()).toBeNull();
+    offer(letter('outgoing', { from: mailbox }));
+    expect(scene()?.dataset.phase).toBe('preview');
+  });
+
   it('starts folding after one second and requests the durable send at the flight boundary', async () => {
     expect(envelopeTiming).toBe(studyTiming);
     let stored!: (result: { ok: true }) => void;

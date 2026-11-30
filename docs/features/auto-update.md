@@ -6,7 +6,7 @@ Muster Console 的生产安装包从 `zhanghexie/muster-console` 的公开 GitHu
 
 | 平台及包型 | 更新器 | 安装行为 |
 |---|---|---|
-| Windows x64 NSIS | `NsisUpdater` | 后台下载，确认重启或正常退出时安装。UAC 未授权时可从「关于」打开已下载的安装包。 |
+| Windows x64 NSIS | `NsisUpdater` | 后台下载，确认重启或正常退出时安装。点「重启并安装更新」后先切到「正在安装更新」状态再退出，由独立看门狗保障新实例被拉起并记录时间线。UAC 未授权时可从「关于」打开已下载的安装包。 |
 | macOS Intel 和 Apple Silicon | `MacUpdater` / Squirrel.Mac | 后台下载对应架构的 ZIP，等待原生签名校验和暂存完成。确认重启时先完成工作台退出收尾，再由 Squirrel 安装并启动。 |
 | Linux AppImage | `AppImageUpdater` | 通过 `APPIMAGE` 识别运行中的文件。确认重启后在同一目录暂存新文件，再原子替换原文件名，保留已有桌面入口和执行权限。 |
 | Linux deb | `DebUpdater` | 通过 `resources/package-type` 识别包型。后台下载，用户确认安装时由系统包管理器请求必要授权。重启前核对 dpkg 已配置的版本与下载的包一致。 |
@@ -19,6 +19,8 @@ Linux 当前发布矩阵生成 x64 的 AppImage 和 deb。开发态默认关闭�
 - [`src/main/updater/index.ts`](../../src/main/updater/index.ts) 负责启动后 3 分钟静默检查、下载进度、通知、安装错误以及 macOS 原生重启交接。静默检查失败记录日志，「关于」显示可操作的错误。活动扩展任务运行期间会暂缓重启。macOS 的重启请求由 [`src/main/index.ts`](../../src/main/index.ts) 在退出收尾完成后交回 Squirrel。
 - [`src/main/ipc/updater.ts`](../../src/main/ipc/updater.ts) 暴露 `updater:getState`、`updater:check`、`updater:setChannel`、`updater:install` 和 `updater:revealInstaller`。切换和安装回传请求是否受理，更新状态通过 `updater:status` 推送。设置「关于」先订阅推送，再读取初始快照；已收到的推送不会被迟到的快照覆盖。页面显示进度和失败信息，可打开已下载文件或 GitHub 发布页。
 - 更新通知在发现新版时捕获工作区归属，后续用同一个通知键更新。重复检查同一已就绪版本时保留通知状态，迟到的进度事件不会覆盖已就绪或失败状态。
+- Windows 的「重启更新」在应用退出后才由 NSIS 完成，应用侧日志到 `quitAndInstall` 就断了，模板里的 `StdUtils.ExecShellAsUser` 返回码也被丢弃。因此安装触发前会拉起独立看门狗 [`src/main/updater/watchdog.ts`](../../src/main/updater/watchdog.ts)（入口 `watchdogEntry.ts`，构建成 `out/main/updaterWatchdog.cjs` 并在 asar 外，用 `ELECTRON_RUN_AS_NODE` + 应用 exe 运行）：先等原进程退出，再记录安装器出现/结束，安装器结束后留 20 秒交接宽限（NSIS `--force-run` 也许自己就拉起来了，重复拉起会撞单实例锁），仍未起来就自己拉起安装版，三次仍起不来则弹系统提示并写结果标记。接线在 [`relaunchGuard.ts`](../../src/main/updater/relaunchGuard.ts)。只有「重启并安装更新」（`isForceRunAfter`）会挂看门狗；普通退出触发的自动安装不会把应用重新拉起来。
+- 跨进程结论靠两个标记（`<userData>/updater/`）：`install-pending.json` 记录本次安装的 from/to 版本与安装包路径，`install-outcome.json` 记录看门狗结论。下次启动对照当前版本判定「已更新到 vX」还是「上次更新未完成」，并在「关于」给出可操作提示，播报一次即清理。时间线日志在 `<userData>/logs/updater-install.log`（应用退出、安装器出现/结束、拉起尝试），主进程日志同时打印该路径。
 
 ## 更新渠道
 
@@ -54,13 +56,15 @@ Beta 标签使用 `vX.Y.Z-beta.N`，在 GitHub 发布时勾选「Set as a pre-re
 
 用户首次安装时，从 GitHub 下载对应架构的 DMG，再将应用复制到可写的「应用程序」目录。此前安装的 ad-hoc 版需手动替换为第一版自签名应用。如果遇到 Gatekeeper 拦截，可在确认下载来源后按系统策略从「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)
 
+签名身份变化时，macOS 可能重新询问是否允许访问 `Muster Console Safe Storage`。应用首次处理加密凭据前会显示用途说明，详见 [配置、凭据和管理 IPC](multi-channel-messaging.md#配置凭据和管理-ipc)。
+
 选择 `developer-id` 时使用 `Developer ID Application` 证书和 Apple 公证。继续使用 `MAC_CSC_LINK` 和 `MAC_CSC_KEY_PASSWORD`，另配 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。发布包应保持兼容的签名团队和 bundle ID。[Apple Developer ID](https://developer.apple.com/developer-id/)
 
 公开桌面版本使用完整的跨平台发布矩阵。`npm run release:win` 是旧的 Windows 单平台发布入口，其产物仅覆盖 Windows。
 
 ## 升级验证
 
-- `node test/run.mjs updater-platform updater-notify-wiring updater-surface release-artifacts packaging-file-filters` 运行包型、失败路径、状态流及发布清单回归。`npm run test:unit -- about-update` 运行「关于」页交互回归。
+- `node test/run.mjs updater-platform updater-notify-wiring updater-surface updater-watchdog release-artifacts packaging-file-filters` 运行包型、失败路径、状态流、重启看门狗时间线及发布清单回归。`npm run test:unit -- about-update` 运行「关于」页交互回归（含 `installing` 态的可见性、按钮禁用）。
 - `npm run test:e2e -- test/e2e/updater-channel.spec.ts` 通过隔离的 Electron 应用和回环 GitHub 夹具验证切换、重启记忆、版本比较和检查错误。
 - [`test-packaged-upgrade.mjs`](../../scripts/test-packaged-upgrade.mjs) 构建 `1.0.0` 和 `1.0.1` 两个真实测试安装包。运行时使用生产更新代码，通过只监听回环地址的 GitHub Releases 夹具下载、校验、安装并重启。`packaged-upgrade.spec.ts` 读取重新启动的进程版本，deb 另外检查系统安装记录。夹具使用独立测试身份和数据目录。
 - 两种 macOS runner 都执行升级。验证档运行 `node scripts/test-packaged-upgrade.mjs mac --self-signed-test`，两版夹具共用一张临时自签名证书。正式发布档使用对应的发布证书验证升级。`self-signed` 校验真实发布包和夹具的整包签名及证书指纹，`developer-id` 额外校验真实发布包的公证票据。
@@ -73,3 +77,5 @@ Beta 标签使用 `vX.Y.Z-beta.N`，在 GitHub 发布时勾选「Set as a pre-re
 - 客户端需要访问 GitHub Releases 和下载资产。正式版本以更高的应用版本号触发升级，草稿不会出现在稳定更新源。
 - AppImage 要放在可写目录。权限不足或下载损坏时，已运行的原文件继续可用。deb 安装需要可用的系统包管理器和管理员授权。在「关于」可看到失败原因和手动入口。
 - Windows 使用 NSIS，旧的 per-machine 安装记录或 UAC 拒绝可能阻止静默安装。安装失败可从「关于」打开对应安装包手动处理。
+- Windows 升级链路的自动化只覆盖到「看门狗时间线」这一层（纯逻辑单测 `test/updater-watchdog.mjs`）；真实安装器重启仍需在 Windows 真机按上文跑一次 N→N+1，本仓库没有 Windows NSIS 的夹具往返测试。
+- 2026-11-30 的 beta.3 事故（点「重启更新」后窗口消失、约 5 分钟后才回来）：日志证明 12:31:29 触发安装、文件到 12:36:29 才落地、新实例 12:37:00 才起来；已实测排除「NSIS 的 PowerShell 进程探测慢」（本机 0.3s）。这 5 分钟停滞的具体成因（应用退出慢 / 安装期文件锁 / 安装器自身阶段）仍未证死，改为由看门狗时间线在下次复现时直接定位，不再靠猜。

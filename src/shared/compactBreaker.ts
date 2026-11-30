@@ -42,7 +42,7 @@ export interface CompactBreakerState {
   refillStreak: number;
   /** 连续自动压缩失败计数（成功归零） */
   failureStreak: number;
-  /** true=已熔断：自动压缩链停（0.8 全量 / 0.72 微压缩 / idle 微压缩都跳过），手动 /compact 不受限 */
+  /** true=已熔断：自动压缩链停（0.8 全量 / 0.60 微压缩 / idle 微压缩都跳过），手动 /compact 不受限 */
   tripped: boolean;
   /** 熔断原因（tripped 时有值） */
   trippedReason?: CompactBreakerTripReason;

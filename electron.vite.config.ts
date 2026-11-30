@@ -88,6 +88,25 @@ function buildDesktopInventoryWorker(): Plugin {
   return { name: 'build-desktop-inventory-worker', buildStart: build, writeBundle: build };
 }
 
+/** 更新重启看门狗：应用退出后仍要活着，必须是脱离主 bundle 的独立 Node 脚本。 */
+function buildUpdaterWatchdog(): Plugin {
+  const build = async (): Promise<void> => {
+    const esbuild = await import('esbuild');
+    const outfile = path.join(__dirname, 'out/main/updaterWatchdog.cjs');
+    fs.mkdirSync(path.dirname(outfile), { recursive: true });
+    await esbuild.build({
+      entryPoints: [path.join(__dirname, 'src/main/updater/watchdogEntry.ts')],
+      bundle: true,
+      platform: 'node',
+      format: 'cjs',
+      outfile,
+      packages: 'external',
+      logLevel: 'silent'
+    });
+  };
+  return { name: 'build-updater-watchdog', buildStart: build, writeBundle: build };
+}
+
 /** The built-in engine runs as a managed Node child and needs a real bundle. */
 function buildBuiltinEngineWorker(): Plugin {
   const build = async (): Promise<void> => {
@@ -277,6 +296,7 @@ export default defineConfig({
       buildExtensionRuntimeWorker(),
       buildDesktopInventoryWorker(),
       buildBuiltinEngineWorker(),
+      buildUpdaterWatchdog(),
       buildAgentAppsWorker(),
       copyWin32Preload(),
       copyCodexWorker(),
