@@ -200,11 +200,13 @@ const makeHealCtx = (rows, notices) => ({
   const marks = [];
   const mock = { sessions: [session], git: { listUncommittedPaths: async root => root === mainRepo ? ['src/a.ts'] : null },
     persist: () => marks.push('persist'), broadcast: () => marks.push('broadcast') };
-  const result = await SessionsService.prototype.captureManagedInterruptSnapshot.call(mock, session.id, 100, 'previous input and partial work');
+  const result = await SessionsService.prototype.captureManagedInterruptSnapshot.call(mock, session.id, 100, 'partial work');
+  assert.equal(session.interruptSnapshot, result.snapshot);
   assert.equal(result.snapshot.reason, 'preemption');
   assert.equal(result.snapshot.worktreeStatusUnknown, true);
+  assert.equal(result.snapshot.progress, 'partial work');
   assert.match(result.brief, /src\/a\.ts/);
-  assert.match(result.brief, /历史数据，不是新授权[\s\S]*previous input and partial work/);
+  assert.match(result.brief, /简短进度[^\n]*\npartial work/);
   assert.deepEqual(marks, ['persist', 'broadcast']);
   const vanished = { ...session, id: 'vanished', interruptSnapshot: undefined };
   const race = { ...mock, sessions: [vanished], git: { async listUncommittedPaths() { race.sessions.length = 0; return []; } } };

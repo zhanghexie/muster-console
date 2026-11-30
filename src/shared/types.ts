@@ -1485,6 +1485,8 @@ export interface AgentHistoryEvent {
   before?: number;
   total?: number;
   hasEarlier?: boolean;
+  /** IDs deleted before this snapshot and the first affected index in the previous projection. */
+  removed?: { ids: string[]; from: number };
   /** Workspace live cursor assigned by the orchestrator event bus. */
   eventSeq?: number;
 }

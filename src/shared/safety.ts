@@ -1,7 +1,20 @@
 import type { GuiChatMessage } from './guiWorker';
+import type { IntegrationReviewVerdict } from './workspaceAutoMerge';
+
+export interface SafetyCompactionAudit {
+  reason: 'threshold' | 'overflow' | 'manual';
+  startedAt: number;
+  finishedAt?: number;
+  status: 'running' | 'completed' | 'failed' | 'aborted';
+  tokensBefore?: number;
+  estimatedTokensAfter?: number;
+}
 
 export type SafetyStreamEvent =
   | { type: 'model-start' }
+  | { type: 'compaction-start'; reason: SafetyCompactionAudit['reason'] }
+  | ({ type: 'compaction-end' } & Pick<SafetyCompactionAudit, 'tokensBefore' | 'estimatedTokensAfter'> &
+    { status: Exclude<SafetyCompactionAudit['status'], 'running'> })
   | { type: 'text-delta'; text: string }
   | { type: 'tool-start'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'tool-result'; id: string; output: string; isError: boolean }
@@ -23,11 +36,11 @@ export interface SafetyGitEvidence {
     targetRef?: string;
     source?: string;
     target?: string;
+    head?: string;
     unavailable?: string;
     role?: 'task' | 'target-checkout' | 'shared';
     roleUnknown?: boolean;
     workingTreeEvidence?: 'informational' | 'critical';
-    tests?: { status: 'verified-pass' | 'verified-fail' | 'not-collected'; reason?: string };
     status?: unknown;
     untrackedFiles?: unknown[];
     content: Partial<Record<'diff' | 'workingDiff' | 'stagedDiff' | 'commits', string>>;
@@ -51,6 +64,11 @@ export interface SafetyOperation {
   targetFingerprint?: string;
   signal?: AbortSignal;
   humanConfirm?: (reason: string, signal?: AbortSignal) => Promise<boolean>;
+  /** Host-owned controls for a single integration request. */
+  integrationApproval?: {
+    requireHuman: boolean;
+    onReview?: (review: IntegrationReviewVerdict) => void;
+  };
 }
 export interface SafetyDecision {
   allowed: boolean;
@@ -76,6 +94,7 @@ export interface SafetyRecord {
   createdAt: number;
   finishedAt?: number;
   summary?: string;
+  compactions?: SafetyCompactionAudit[];
   model?: {
     providerId?: string;
     modelId?: string;
@@ -93,6 +112,7 @@ export interface SafetyMessage {
   /** Structured live parts shared with the scheduler transcript. */
   parts?: GuiChatMessage['parts'];
   error?: string;
+  compactions?: SafetyCompactionAudit[];
 }
 export interface SafetyRule {
   id: string;

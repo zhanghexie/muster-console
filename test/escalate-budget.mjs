@@ -5,13 +5,16 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes, recordDirectSchedulerSends } from './helpers/mailbox-fixture.mjs';
+import { codexWorktreeFixture } from './helpers/codex-worktree.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'escalate-budget-'));
+await using fixture = createTemporaryFixture('escalate-budget-');
+const tmp = fixture.path;
 const compile = createSharedCompiler(root, tmp);
 
 const {
@@ -100,11 +103,14 @@ const { ACTOR_SESSION_ID_ARG: actorKey } = await import(
   pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
 );
 // 通信单通道：未答提问从消息账本派生（挂账层已退役）
-const { setAgentMessagesUserDataDir, readAgentMessageLedger } = await import(
+const { setAgentMessagesUserDataDir, readAgentMessageLedger, resetMessageStoreChainsForTest } = await import(
   pathToFileURL(compile('main/metaAgent/messageStore.ts')).href
 );
-setAgentMessagesUserDataDir(tmp);
-const questionsNow = () => readAgentMessageLedger('E:/ws', 'ws-1').messages.filter(mail => mail.kind === 'ask');
+const { attachMailboxWakes } = await import(pathToFileURL(compile('main/messages/wake.ts')).href);
+fixture.defer(resetMessageStoreChainsForTest);
+const source = path.join(tmp, 'source');
+const { worktreePath, worktreeBranch, worktreeSource } = codexWorktreeFixture(source, path.join(tmp, 'linked-worktree'));
+const questionsNow = () => readAgentMessageLedger(source, 'ws-1').messages.filter(mail => mail.kind === 'ask');
 
 const sent = [];
 const notifyCalls = [];
@@ -114,8 +120,10 @@ const worker = {
   name: 'Worker-EB',
   runtime: 'pi',
   workspaceId: 'ws-1',
-  worktreePath: 'E:/wt',
-  worktreeBranch: 'ao/eb-w',
+  cwd: worktreePath,
+  worktreePath,
+  worktreeBranch,
+  worktreeSource,
   escalateBudget: {}
 };
 const store = new Map([[worker.id, worker]]);
@@ -124,9 +132,7 @@ function mockCtx() {
   return {
     orchestrator: {
       isBusy: () => false,
-      send: async (message, workspaceId) => {
-        sent.push({ message, workspaceId });
-      }
+      send: recordDirectSchedulerSends((message, workspaceId) => sent.push({ message, workspaceId }))
     },
     sessions: {
       get: (id) => store.get(id),
@@ -160,25 +166,30 @@ function mockCtx() {
       getTurnStartedAt: () => undefined,
       injectHostNudge: async () => ({ ok: true })
     },
-    workspaces: { activePath: () => 'E:/ws', list: () => [{ id: 'ws-1', path: 'E:/ws' }] },
+    workspaces: { activePath: () => source, list: () => [{ id: 'ws-1', path: source }] },
     resolveBubbleWorkspaceId: () => 'ws-1',
     schedulerStatus: { get: () => undefined, set: () => {} }
   };
 }
 
-function reset() {
+let closeWakes, mailboxCase = 0;
+async function reset() {
+  await closeWakes?.();
+  resetMessageStoreChainsForTest();
+  setAgentMessagesUserDataDir(path.join(tmp, 'mailbox-' + ++mailboxCase));
   sent.length = 0;
   notifyCalls.length = 0;
   worker.escalateBudget = {};
   worker.phase = undefined;
   worker.liveStatus = undefined;
-  fs.rmSync(path.join(tmp, 'agent-messages'), { recursive: true, force: true });
+  const ctx = mockCtx();
+  closeWakes = ownMailboxWakes(fixture, ctx, attachMailboxWakes);
+  return ctx;
 }
 
 // 用户注意通知仍受预算约束；普通寄信 是普通通信，不消费或受此预算阻挡。
 {
-  reset();
-  const ctx = mockCtx();
+  const ctx = await reset();
   await assert.rejects(() => sessionsHost['sessions.setStatus'](ctx, {
     sessionId: 'eb-w', phase: 'needs_you', note: '一二三四五六七八九十一'
   }), /10/);
@@ -191,8 +202,7 @@ function reset() {
   assert.equal(worker.phase, undefined, '自由文案不改变生命周期');
 }
 {
-  reset();
-  const ctx = mockCtx();
+  const ctx = await reset();
   for (let i = 0; i < 3; i++) {
     const r = await sessionsHost['sessions.setStatus'](ctx, {
       sessionId: 'eb-w',
@@ -200,6 +210,8 @@ function reset() {
       note: `等验收 ${i}`
     });
     assert.ok(!r.refused, `第 ${i + 1} 次 needs_you 不应 refused`);
+    assert.equal(r.warnings, undefined, 'clean linked worktree must pass the identity guard');
+    assert.equal(r.dirtyWorktree, undefined);
   }
   // 用尽用户注意通知预算仍可正常发问。
   const asked = await sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask",
@@ -243,7 +255,7 @@ function reset() {
 // 无任务条目回落会话链 key
 // Standing reviewer: spent task budget cannot swallow a dispatched PASS/FAIL.
 {
-  reset(); const ctx = mockCtx(); worker.orchestrated = true;
+  const ctx = await reset(); worker.orchestrated = true;
   worker.escalateBudget['session:eb-w'] = 3;
   for (let i = 0; i < 22; i++) {
     const r = await sessionsHost['sessions.message'](ctx,{to:"scheduler",kind:"ask", text: `Question ${i}`, [actorKey]: worker.id });
@@ -260,14 +272,14 @@ function reset() {
 }
 
 {
-  reset();
-  const ctx = mockCtx();
+  const ctx = await reset();
   const r = await sessionsHost['sessions.setStatus'](ctx, {
     sessionId: 'eb-w',
     phase: 'needs_you',
     note: '会话链计数'
   });
   assert.ok(!r.refused);
+  assert.equal(r.warnings, undefined, 'session-budget fallback must still verify the linked worktree');
   assert.equal(worker.escalateBudget['session:eb-w'], 1, '无任务挂会话任务链');
   console.log('ok: 无任务回落会话任务链');
 }
@@ -321,8 +333,6 @@ function reset() {
   assert.match(status.parameters.properties.reason.description, /Required for needs_you within 60s/);
   console.log('ok: registered status schema retains escalation guidance');
 }
-
-fs.rmSync(tmp, { recursive: true, force: true });
 
 // ── 2026-09-27 复审回归：HTTP 状态通道不得绕过预算（pty Worker 的主上报通道） ──
 {

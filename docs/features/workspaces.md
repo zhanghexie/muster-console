@@ -30,7 +30,7 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 左下工作区／调度列表支持按住条目 450ms 后上下拖动排序。按下立即轻压条目，不显示继续按住的文字提示，避免普通点击时提示闪现；触发后整行跟随指针，其他条目平滑让位，虚线空槽立即标出落点，标题显示目标序号与 Esc 取消提示。松手立即保存、整行吸附入槽；短按保持切区／开关对话，拖动生成的点击被抑制，下一次主动按下解除抑制。长按折叠列表自动展开，保留原抓取点，未移动便松手不改变排序。Escape、pointercancel、失去指针捕获、窗口失焦、窗口尺寸变化或祖先滚动取消并恢复原顺序；工作区集合变化、切区禁用或卸载直接清理手势。长按前移动超过 6px 取消武装，避免把普通移动误当排序；右键及外部文件拖入保留原行为。键盘聚焦条目按钮后 Alt+↑/↓ 同样可排序。
 
-工作区列表的标题、名称与状态标签不参与文字框选，停靠和内联布局共用该规则；搜索、重命名及正文保留可选字行为。浏览器拖动回归见 `test/selection-controls-visual.mjs`。
+工作区列表的标题、名称与状态标签不参与文字框选，停靠和内联布局共用该规则；搜索、重命名及正文保留可选字行为。浏览器拖动回归见 `test/selection-controls-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）。
 
 工作区行、排序落点和会话行复用中栏面板的 `--radius-page` 和 `--corner-shape-page`。停靠工作区与同栏顶层会话行共用 38px 行高、2px 行距、图标与标题列，以及动作的右侧留白。工作区头像图案为 14px，按钮命中区为 24px。当前工作区在行左缘内侧显示 2×12px 的中性短竖线。切区按钮按 `activeWorkspaceId` 设置 `aria-current`，停靠和内联列表共用该标记，折叠、排序和打开调度对话时仍随当前工作区显示。
 
@@ -42,7 +42,7 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 拖动期间固定 DOM 顺序和展开后的槽位几何，每帧合并指针输入，仅通过 transform 移动原行；命中计算不读取正在动画的邻居位置。松手使用公共 panel token 吸附，结束后提交 DOM 顺序并清除临时样式；减少动态效果时立即落定，中途切换偏好也结束等待。`AgentFloat` 的未读调度回复层按工作区行纵向坐标重测，拖动和折叠期间跟随行位置；排序时禁止折叠／新建，且藏按钮只关 opacity/visibility 不退布局——按压态在每次 pointerdown 行时立即挂上，`display:none` 会让栈头高度塌 6px、点一下行表头就下沉又弹回（2026-10-31 报单，守卫见 `ws-stack-collapse.spec.tsx`）。内联栈显式恢复指针命中，幽灵占位仍不接收指针。
 
-`test/unit/workspace-reorder.spec.tsx` 覆盖反馈、跟手／让位／吸附、持久化、取消与清理、短按、连续新点击、键盘、存储失败、折叠抓取点及真实 AgentFloat 详情卡互斥；`agent-ws-scheduler-entry.spec.tsx` 覆盖正常详情预览，`ws-stack-collapse.spec.tsx` 验证当前项语义随切区和折叠更新。`node test/workspace-reorder-visual.mjs` 使用生产组件/CSS、模拟 IPC 和真实 Chromium 鼠标，覆盖停靠／内联 × 深／浅 × 780／390px 的八组流程，包括折叠展开、减少动态效果和点击切区时短竖线移到当前项。停靠夹具用真实会话栏测量两种行的图标、标题、动作和行距，并在实色框和模拟 Mica、Vibrancy 下与中栏面板比较计算圆角。截图落于 `.tmp/workspace-reorder-visual/`。
+`test/unit/workspace-reorder.spec.tsx` 覆盖反馈、跟手／让位／吸附、持久化、取消与清理、短按、连续新点击、键盘、存储失败、折叠抓取点及真实 AgentFloat 详情卡互斥；`agent-ws-scheduler-entry.spec.tsx` 覆盖正常详情预览，`ws-stack-collapse.spec.tsx` 验证当前项语义随切区和折叠更新。`node test/workspace-reorder-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用生产组件/CSS、模拟 IPC 和真实 Chromium 鼠标，覆盖停靠／内联 × 深／浅 × 780／390px 的八组流程，包括折叠展开、减少动态效果和点击切区时短竖线移到当前项。停靠夹具用真实会话栏测量两种行的图标、标题、动作和行距，并在实色框和模拟 Mica、Vibrancy 下与中栏面板比较计算圆角。截图落于 `.tmp/workspace-reorder-visual/`。
 
 管理根的 workspace.json 由 `metaAgent/workspaceFile.ts` 读取：仅文件不存在时创建默认配置，合法对象补齐缺省键并保留未知字段。JSON 损坏、顶层或 git 字段结构非法、读取权限错误均向调用方报错，不重置或覆盖原文件；准备命令设置的保存同样遵守这一规则。回归见 `test/worktree-preparation.mjs`。
 
@@ -79,9 +79,11 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 ## 生命周期/数据流
 
+桌面「编辑工作区 → 更多设置」提供自动合入开关、说明和设置错误提示。最近合入记录只显示状态和任务名，不显示审核或失败详情。没有开关记录时默认开启，有记录时读取最后保存的值。开关经 `workspaces:getAutoMerge` / `workspaces:setAutoMerge` 读取和保存，编辑表单关闭后继续生效，主进程通过 `workspace:autoMergeChanged` 推送该区状态。关闭会撤销进行中的自动许可。具体审批与记录见 [隔离 worktree](isolate-worktree.md)。
+
 1. 创建：普通入口批量选择源文件夹，提交 roots/defaultRootId/controlRootId；旧单目录接口继续兼容。新条目生成 workspaceId，源根校验真实目录，管理根冲突拒绝。旧 open(path) 按管理根查找已有区并切换。
 2. 激活：applyWorkspaceActivation解析 controlRoot、确保脚手架、绑定扩展/调度桶、恢复会话选中、同步watcher、为全部源根后台预热轮次文件基线、广播workspaces:changed并重放主题。启动恢复、源根编辑与关闭活动区后的回退激活也接预热；不等待扫描完成，预热期间发送按文件写前采集，碰撞与安全回退边界见 [轮次快照](turn-checkpoint.md)。
-3. 编辑：名称/头像/主题与索引保持原接口；源根/默认 cwd 变更须携 expectedRootsRevision，宿主检测过期拒绝。表单只显示完整路径，取消源根排序与显示名称编辑，既有 label 元数据仍保留。普通更新禁止重定位现有 rootId，移除管理根拒绝。移除其他根先经过 rootRemovalGuard，未注册守卫时拒绝；解除关联不删盘。索引接口使用 rootId+子路径的引用。
+3. 编辑：名称/头像/主题与索引保持原接口；源根/默认 cwd 变更须携 expectedRootsRevision，宿主检测过期拒绝。保存成功且源根、管理根、默认根或根版本等身份变化时，`workspaces:update` 在广播 `workspaces:changed` 前调用 `syncFsWatches()`。仅修改名称或头像时沿用当前监听绑定。表单只显示完整路径，取消源根排序与显示名称编辑，既有 label 元数据仍保留。普通更新禁止重定位现有 rootId，移除管理根拒绝。移除其他根先经过 rootRemovalGuard，未注册守卫时拒绝；解除关联不删盘。索引接口使用 rootId+子路径的引用。
 4. 关闭：编辑窗口使用共用 AppConfirmDialog 确认，显示工作区名和保留磁盘文件的说明；取消保留编辑草稿。关闭最后一个工作区后进入空工作区的新建页。宿主先检查目标，再撤销调度桌面任务并关闭区内会话，全部成功后才从配置移除工作区、清理调度状态并重绑回退区。撤销或会话关闭失败时保留工作区并返回错误；此前已成功关闭的会话不会自动恢复，提示明确说明可能部分关闭。Worker 代次写入失败后，该 Worker 在本进程内保持冻结；排除存储问题后须重启工作台再试。
 
 通用 `config:update` 用于设置；工作区登记、活动区、默认 cwd 的变化必须经 `workspaces:open/update/switch/close`。若请求携带这些字段，仅与当前快照完全一致时兼容接受；过期或改变登记的请求整项拒绝，不部分保存其他设置。「完全一致」按 `workspaceConfigPatch.ts` 的 `JSON.stringify` 全等比较判定——**键序也算变化**：语义相同但键序不同的对象同样会被判「改了登记」而整项拒绝（现实触发面窄：patch 由同一套类型化对象派生、JSON.parse 往返保序，属刻意从严的已接受口径）。设置页保存排除 workspaces、activeWorkspaceId 与 workspace，旧草稿不能覆盖另一窗口的新根/活动区。主进程 WorkspaceService 继续使用 ConfigManager 内部写入；本保护不阻止用户手工编辑磁盘配置文件，不替代完整根移除依赖检查。回归见 `test/workspace-config-ipc.mjs`、`test/unit/settings-page.spec.tsx` 与独立 Electron 的 `test/e2e/workspace-file-roots.spec.ts`。

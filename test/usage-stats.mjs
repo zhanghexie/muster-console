@@ -166,13 +166,16 @@ const DAY = 24 * 60 * 60 * 1000;
   const raw = [
     { id: 'a', startedAt: now, ok: true, extId: 'journal', messages: [{ role: 'user', content: 'hi' }], text: 'ok' },
     { id: 'old', startedAt: now - 7 * DAY, ok: true, extId: 'journal', messages: [] },
+    { id: 'report', startedAt: now, ok: true, extId: 'daily-report', maxTokens: null, messages: [] },
     { junk: true },
     { startedAt: now - 2 * DAY, extId: 'x', messages: [{ role: 'nope', content: 'z' }, { role: 'user', content: 'q' }] }
   ];
   const calls = normalizeUsageLlmCalls(raw);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   assert.equal(calls[0].extId, 'journal');
-  assert.equal(calls[2].messages.length, 1);
+  assert.equal(calls[0].maxTokens, 1024);
+  assert.equal(calls.find((call) => call.id === 'report')?.maxTokens, null);
+  assert.equal(calls[3].messages.length, 1);
   const pruned = pruneUsageLlmCalls(calls, now, 7);
   assert.ok(pruned.some((c) => c.id === 'a'));
   assert.ok(!pruned.some((c) => c.id === 'old'));

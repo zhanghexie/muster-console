@@ -183,6 +183,7 @@ export const frag: Record<string, string> = {
   'Harness 透明': 'Harness transparency',
   '在用户消息里显示发送给 Harness 的完整文本': 'Show the full text sent to the harness in user messages',
   '发送给 Harness 的完整文本': 'Full text sent to the harness',
+  '已隐藏宿主自动说明': 'Automatic host context hidden',
   '发送原文暂不可用': 'Sent text is unavailable',
   '记录本会话请求': 'Record requests in this session',
   '录制请求并打开面板（加 view 只查看历史）': 'Start recording requests and open the panel (add view to browse history)',
@@ -492,12 +493,9 @@ export const frag: Record<string, string> = {
   '终端截图': 'Terminal screenshot',
 
   // ── 消息视图：思考块 ──
-  '持续了几秒': 'lasted a few seconds',
-  '持续了 {{n}} 秒': 'lasted {{n}}s',
-  '持续了 {{n}} 分钟': 'lasted {{n}} min',
   '思考中': 'Thinking',
+  '已思考 · {{duration}}': 'Thought for {{duration}}',
   '进行了一段思考': 'Thought for a while',
-  '思考过程 · {{label}}': 'Thought process · {{label}}',
 
   // ── 消息视图：悬浮操作条 / 角色与状态 ──
   '复制内容': 'Copy content',

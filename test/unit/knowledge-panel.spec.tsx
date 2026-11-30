@@ -100,6 +100,21 @@ test('用户确认当前记忆时等待真实版本回执并保留旧依据',asy
  expect(await screen.findByText('用户已确认，自动整理不会覆盖此版本。')).toBeTruthy();
 });
 
+test('画像推断在卡面标出来源，可明确确认且不会与管理保护混淆',async()=>{
+ const inferred={...record,kind:'user_profile' as const,namespace:'profile' as const,status:'active' as const,
+   summary:'可能维护导入脚本',inferred:true as const,userManaged:true,evidence:[{...record.evidence[0],verification:'unverified' as const}]};
+ const {api,mock}=setup([inferred]),user=userEvent.setup();
+ mock.mockOf('knowledge.confirm').mockResolvedValue({...inferred,inferred:undefined,origin:'user',revision:inferred.revision+1});
+ render(<KnowledgePanel api={api} workspaceKey="ws-a"/>);
+ const card=await screen.findByRole('article',{name:inferred.summary});
+ expect(card.textContent).toContain('AI 推断 · 未验证');
+ expect(card.textContent).not.toContain('用户已确认');
+ await user.click(screen.getByRole('button',{name:'确认当前记忆'}));
+ expect(mock.mockOf('knowledge.confirm')).toHaveBeenCalledWith({id:inferred.id,revision:inferred.revision});
+ expect(await screen.findByText('用户已确认，自动整理不会覆盖此版本。')).toBeTruthy();
+ expect(screen.queryByText('AI 推断 · 未验证')).toBeNull();
+});
+
 test('复制通用经验先让用户检查，再等待成功回执；失败时保留编辑内容',async()=>{
  const active={...record,status:'active' as const},copy={...active,id:'host-copy',namespace:'host' as const,userManaged:true,repoKey:undefined,branch:undefined};
  const {api,mock}=setup([active]),user=userEvent.setup();

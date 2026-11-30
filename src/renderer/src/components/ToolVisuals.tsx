@@ -127,6 +127,9 @@ export function classifyTool(
   if (/^(askquestion|ask_user_question)$/.test(base)) {
     return { verb: '提问', path: asString(input.title), isCommand: true };
   }
+  if (base === 'image_generation' || base === 'imagegen') {
+    return { verb: '生成图片', detail: asString(input.prompt) };
+  }
   return { verb: name, path, isCommand: command !== undefined && !path };
 }
 

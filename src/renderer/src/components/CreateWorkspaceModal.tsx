@@ -18,6 +18,7 @@ import { randomUuid } from '../../../shared/randomUuid';
 import { pathKey } from '../../../shared/pathKey';
 import { WorkspaceRootDependencies, WorkspaceSaveError } from './WorkspaceRootDependencies';
 import { WorktreePreparationSettings } from './WorktreePreparationSettings';
+import { WorkspaceAutoMergeSettings } from './WorkspaceAutoMergeSettings';
 import { IconChevronDown } from './icons';
 
 export { BUILTIN_AVATARS };
@@ -369,6 +370,7 @@ export function CreateWorkspaceModal({
         <div id="create-ws-settings" className={`acc${settingsPresence.stage === 'in' ? ' is-open' : ''}`} {...settingsPresence.spread} {...(!settingsExpanded ? { inert: '' } : {})} aria-hidden={!settingsExpanded}>
         <div className="acc-body">
         {editing && initial?.id ? <WorktreePreparationSettings workspaceId={initial.id} active={open} busy={locked} /> : null}
+        {editing && initial?.id ? <WorkspaceAutoMergeSettings key={initial.id} workspaceId={initial.id} active={open && settingsExpanded} busy={locked} /> : null}
         {onDelete ? <button type="button" className="btn danger create-ws-close-workspace" disabled={locked || !canDelete || confirmDelete}
           title={t('从已打开列表移除')} onClick={() => setConfirmDelete(true)}>{t('关闭工作区')}</button> : null}
         <AppConfirmDialog open={confirmDelete && open} title={t('关闭工作区')}

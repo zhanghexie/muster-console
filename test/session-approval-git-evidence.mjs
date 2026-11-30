@@ -24,7 +24,7 @@ try {
  const probe=new exports.Probe();probe.assertAllowed=async()=>folder;probe.client=()=>simpleGit(folder);probe.status=async()=>{const s=await simpleGit(folder).status();return {branch:s.current,files:s.files};};
  let captured;
  const before=await probe.approvalEvidence(folder,'main','feature',value=>{captured=value;});
- assert.match(before.diff.text,/feature/);assert.notEqual(before.source,before.target);assert.equal(before.tests.status,'not-collected');
+ assert.match(before.diff.text,/feature/);assert.notEqual(before.source,before.target);assert.equal(Object.hasOwn(before,'tests'),false);
  assert.equal(before.diff.truncated,true);assert.equal(before.diff.text.length,48000);
  assert.match(captured.diff,/end-of-complete-diff/,'the request-local tool can read beyond the old preview');
  assert.equal(createHash('sha256').update(captured.diff).digest('hex'),before.diff.sha256);

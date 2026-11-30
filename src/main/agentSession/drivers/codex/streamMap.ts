@@ -36,6 +36,11 @@ function toolInputOf(item: CodexThreadItem): Record<string, unknown> {
       };
     case 'web_search':
       return { query: item.query };
+    case 'image_generation':
+      return {
+        ...(item.revisedPrompt ? { prompt: item.revisedPrompt } : {}),
+        ...(item.savedPath ? { savedPath: item.savedPath } : {})
+      };
     case 'todo_list':
       return { items: item.items };
     default:
@@ -71,6 +76,15 @@ function toolOutputOf(item: CodexThreadItem): { ok: boolean; output: string } {
     }
     case 'web_search':
       return { ok: true, output: item.query };
+    case 'image_generation': {
+      const ok = item.status !== 'failed' && !item.failure;
+      const output = [
+        ok ? item.result : item.failure || '图片生成失败',
+        item.savedPath ? `savedPath: ${item.savedPath}` : '',
+        item.generationId ? `generationId: ${item.generationId}` : ''
+      ].filter(Boolean).join('\n');
+      return { ok, output };
+    }
     case 'todo_list':
       return {
         ok: true,
@@ -89,6 +103,7 @@ function isToolItem(item: CodexThreadItem): boolean {
     item.type === 'file_change' ||
     item.type === 'mcp_tool_call' ||
     item.type === 'web_search' ||
+    item.type === 'image_generation' ||
     item.type === 'todo_list'
   );
 }

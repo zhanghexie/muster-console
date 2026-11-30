@@ -286,8 +286,10 @@ export class PageMapCoordinator<T = unknown> {
     return this.version;
   }
 
-  /** Normalize overlapping responses into disjoint, at most 120-row pages. */
-  applyWindow(page: PagePayload<T>, replaceAll = false): PageApplyResult<T> {
+  /** Normalize overlapping responses into disjoint, at most 120-row pages.
+   * A deletion invalidates old ordinals from its first affected index onward.
+   */
+  applyWindow(page: PagePayload<T>, replaceAll = false, invalidateFrom?: number): PageApplyResult<T> {
     const normalized = normalizePage(page);
     if (!normalized || normalized.messages.length !== normalized.range.end - normalized.range.start) {
       return { status: 'invalid', generation: this.generationValue };
@@ -297,12 +299,14 @@ export class PageMapCoordinator<T = unknown> {
     const incoming = new Set(normalized.messages.map(message => message.messageId));
     for (const stored of replaceAll ? [] : this.pagesByRange.values()) stored.messages.forEach((message, offset) => {
       const index = stored.range.start + offset;
-      if (!incoming.has(message.messageId) && (index < normalized.range.start || index >= normalized.range.end)) {
+      if ((invalidateFrom === undefined || index < invalidateFrom) &&
+          !incoming.has(message.messageId) && (index < normalized.range.start || index >= normalized.range.end)) {
         slots.set(index, this.canonicalById.get(message.messageId) ?? message);
       }
     });
     normalized.messages.forEach((message, offset) => slots.set(normalized.range.start + offset, message));
-    this.totalValue = Math.max(replaceAll ? 0 : this.totalValue, normalized.range.end, normalized.cursor?.total ?? 0);
+    this.totalValue = Math.max(replaceAll || invalidateFrom !== undefined ? 0 : this.totalValue,
+      normalized.range.end, normalized.cursor?.total ?? 0);
     this.pagesByRange.clear();
     this.canonicalById.clear();
     let current: PagePayload<T> | undefined;

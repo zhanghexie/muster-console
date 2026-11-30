@@ -124,7 +124,7 @@ function AgentComposerInner({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // 输入框上方 hint 条已移除（2026-10-20 用户定稿）：失败/被拒提示改走桌面通知
-  const imgs = useComposerImages(t, draftBucket, notifyComposerError, false, undefined, creation?.attachments);
+  const imgs = useComposerImages(t, draftBucket, notifyComposerError, draftBucket !== null, undefined, creation?.attachments);
   const [draftEmpty, setDraftEmpty] = useState(true);
   const skillScope = JSON.stringify([creation?.rootId, skillTarget, creation?.skillFileReference]);
   const draft = useComposerDraft({ draftBucket, initialText: creation?.initialText, editableRef,
@@ -392,6 +392,7 @@ function AgentComposerInner({
           />}
 
           <ComposerAttachBar
+            key={draftBucket}
             allowImages={allowImages}
             images={imgs.images}
             onRemoveImage={imgs.removeImage}

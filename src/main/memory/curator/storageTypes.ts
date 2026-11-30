@@ -20,6 +20,8 @@ export interface CuratorDecisionInput {
 export interface CuratorDecisionContext {
   namespace:KnowledgeNamespace;
   origin:KnowledgeRecord['origin'];
+  /** Original producer when a candidate is routed to the shared profile ledger. */
+  producer?:'worker'|'scheduler';
   evidence:KnowledgeEvidence[];
   sourceText:string;
   /** Bound original human text. Mixed tool evidence must never authorize a user action. */

@@ -9,6 +9,13 @@ export type ArtifactFactory = (input: {
 }) => Promise<unknown>;
 
 /** Only explicit final links to files observed being written by this exact turn are eligible. */
+/**
+ * `Date.now()` is coarser than the timestamps a filesystem reports, so a result file written by
+ * the finishing turn can look newer than `finishedAt` on Windows and loaded machines. One
+ * second absorbs that skew; a rewrite after the turn is still far outside it.
+ */
+const RESULT_FILE_SKEW_MS = 1000;
+
 export async function deliverMessagingArtifacts(options: {
   message: GuiChatMessage; workspace: string; sessionId: string; turnId: string; signal: AbortSignal;
   createArtifact: ArtifactFactory; onArtifact: (artifact: unknown) => unknown;
@@ -52,7 +59,7 @@ export async function deliverMessagingArtifacts(options: {
     try {
       const before = await handle.stat();
       if (!before.isFile() || before.nlink !== 1 || before.size > 20 * 1024 * 1024 || total + before.size > 40 * 1024 * 1024 ||
-        Math.floor(Math.max(before.mtimeMs, before.ctimeMs)) > message.finishedAt) {
+        Math.floor(Math.max(before.mtimeMs, before.ctimeMs)) > message.finishedAt + RESULT_FILE_SKEW_MS) {
         throw new Error('The result file changed after the turn or exceeds the delivery limit.');
       }
       bytes = Buffer.alloc(before.size);

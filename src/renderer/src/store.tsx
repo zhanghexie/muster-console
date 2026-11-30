@@ -45,8 +45,8 @@ import { clearAttachmentDraft } from './composerAttachmentDrafts';
 import { resolveCenterActiveId } from '../../shared/workspaceActiveSession';
 
 /**
- * 会话删除的渲染层残留清理：GUI/CLI 草稿与 GUI tosend 队列由渲染层管理，
- * CLI 待发附件也在本次运行中按会话缓存，主进程删除时不知道这些键——
+ * 会话删除的渲染层残留清理：GUI/CLI 草稿、待发附件与 GUI tosend 队列由渲染层管理，
+ * 主进程删除时不知道这些键。
  * 在 sessions:changed 全量差集里懒清理（列表本身是跨工作区全量广播）。
  */
 function pruneRemovedSessionLocals(prev: SessionMeta[], next: SessionMeta[]): void {
@@ -62,9 +62,11 @@ function pruneRemovedSessionLocals(prev: SessionMeta[], next: SessionMeta[]): vo
       continue;
     }
     if (!s.runtime || !isChatRuntimeId(s.runtime)) continue;
+    const key = `agent-session:${s.id}`;
+    clearAttachmentDraft(key);
     try {
-      localStorage.removeItem(`muster.tosend.v1:agent-session:${s.id}`);
-      clearDraft(`agent-session:${s.id}`);
+      localStorage.removeItem(`muster.tosend.v1:${key}`);
+      clearDraft(key);
     } catch {
       /* localStorage 异常等情况非关键路径，忽略 */
     }

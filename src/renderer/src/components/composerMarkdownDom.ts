@@ -5,22 +5,24 @@ export type ComposerSelection = { anchor: number; focus: number };
 
 export function readComposerSelection(root: HTMLElement): ComposerSelection {
   const sel = window.getSelection();
-  const fallback = serializeComposerDom(root).length;
   if (!sel?.anchorNode || !sel.focusNode || !root.contains(sel.anchorNode) || !root.contains(sel.focusNode)) {
-    return { anchor: fallback, focus: fallback };
+    const end = serializeComposerDom(root).length;
+    return { anchor: end, focus: end };
   }
-  return { anchor: composerOffsetOfPosition(root, sel.anchorNode, sel.anchorOffset), focus: composerOffsetOfPosition(root, sel.focusNode, sel.focusOffset) };
+  const anchor = composerOffsetOfPosition(root, sel.anchorNode, sel.anchorOffset);
+  const focus = sel.isCollapsed ? anchor : composerOffsetOfPosition(root, sel.focusNode, sel.focusOffset);
+  return { anchor, focus };
 }
 
 export function restoreComposerSelection(root: HTMLElement, selection: ComposerSelection): void {
   if (document.activeElement !== root) return;
   const anchor = resolveComposerPosition(root, selection.anchor);
-  const focus = resolveComposerPosition(root, selection.focus);
+  const focus = selection.focus === selection.anchor ? anchor : resolveComposerPosition(root, selection.focus);
   window.getSelection()?.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
 }
 
-/** Replace serialized ranges without leaving Chromium's emptied line wrappers behind. */
-export function replaceComposerSourceRange(root: HTMLElement, start: number, end: number, replacement: string): void {
+/** Replace a source range and return the caret to restore after rendering. */
+export function replaceComposerSourceRange(root: HTMLElement, start: number, end: number, replacement: string): ComposerSelection {
   const source = serializeComposerDom(root);
   const text = source.slice(0, start) + replacement + source.slice(end);
   const tokens = [...root.querySelectorAll<HTMLElement>('[data-token]')].flatMap(node => {
@@ -30,15 +32,17 @@ export function replaceComposerSourceRange(root: HTMLElement, start: number, end
     if (at >= end) return [{ node, at: at + replacement.length - (end - start), size }];
     return [];
   });
-  root.replaceChildren();
+  const content = document.createDocumentFragment();
   let cursor = 0;
   for (const token of tokens) {
-    if (token.at > cursor) root.append(document.createTextNode(text.slice(cursor, token.at)));
-    root.append(token.node); cursor = token.at + token.size;
+    if (token.at > cursor) content.append(document.createTextNode(text.slice(cursor, token.at)));
+    content.append(token.node);
+    cursor = token.at + token.size;
   }
-  if (cursor < text.length) root.append(document.createTextNode(text.slice(cursor)));
+  if (cursor < text.length) content.append(document.createTextNode(text.slice(cursor)));
+  root.replaceChildren(content);
   const caret = start + replacement.length;
-  restoreComposerSelection(root, { anchor: caret, focus: caret });
+  return { anchor: caret, focus: caret };
 }
 
 /** Format the editable itself. Hidden source prefixes stay in the text model via the
@@ -47,15 +51,18 @@ export function replaceComposerSourceRange(root: HTMLElement, start: number, end
  *  poisons Chromium's caret metrics (0-height caret, invisible on empty list items:
  *  2026-10-07 报单②，Electron 实测元素边界一律不可见、真实文本内/首子为 br 的 (line,0) 可见）。
  *  Atomic reference nodes are moved intact, never expanded into their decorative labels. */
-export function formatComposerMarkdown(root: HTMLElement): void {
+export function formatComposerMarkdown(root: HTMLElement, selection?: ComposerSelection): void {
   const text = serializeComposerDom(root);
-  const selection = readComposerSelection(root);
+  if (!text) {
+    root.replaceChildren();
+    return;
+  }
+  const selectionToRestore = selection ?? readComposerSelection(root);
   const tokens = [...root.querySelectorAll<HTMLElement>('[data-token]')].map(node => ({
     node, start: composerOffsetOfPosition(root, node.parentNode!, [...node.parentNode!.childNodes].indexOf(node)),
     text: node.dataset.token ?? ''
   }));
-  root.replaceChildren();
-  if (!text) return;
+  const content = document.createDocumentFragment();
   const formats = composerLineFormats(text);
   let start = 0;
   text.split('\n').forEach((line, index) => {
@@ -84,8 +91,9 @@ export function formatComposerMarkdown(root: HTMLElement): void {
       placeholder.setAttribute('data-composer-placeholder', '');
       block.append(placeholder);
     }
-    root.append(block);
+    content.append(block);
     start += line.length + 1;
   });
-  restoreComposerSelection(root, selection);
+  root.replaceChildren(content);
+  restoreComposerSelection(root, selectionToRestore);
 }

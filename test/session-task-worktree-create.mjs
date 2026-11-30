@@ -110,7 +110,8 @@ fs.appendFileSync(${JSON.stringify(preparationTrace)},JSON.stringify({tag:proces
     assert.ok(gitEvidence.repositories.length>=4,'all task worktrees and their target repositories are captured');
     assert.match(Object.values(gitEvidence.contents).join('\n'),/integrated-a/);
     assert.match(Object.values(gitEvidence.contents).join('\n'),/integrated-b/);
-    return true;
+    // Same decision shape the real safety binding returns: allowed + human receipt.
+    return { allowed: true, humanDecision: true, requestId: 'fixture-integration-approval' };
   };
   const integrated = await SessionsService.prototype.integrateWorktree.call(service, session.id, { skipNpmInstall: true, skipTypecheck: true });
   assert.equal(approvalRequests.length,1,'production integration obtains exactly one business approval before all-group merge');

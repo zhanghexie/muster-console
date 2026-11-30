@@ -1,17 +1,23 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {pathToFileURL} from 'node:url';
+import path from 'node:path';import {pathToFileURL} from 'node:url';
 import {createSharedCompiler} from './helpers/shared-compile.mjs';
-const root=process.cwd(),tmp=fs.mkdtempSync(path.join(os.tmpdir(),'events-mailbox-'));
+import {createTemporaryFixture} from './helpers/temporary-fixture.mjs';
+import {ownMailboxWakes} from './helpers/mailbox-fixture.mjs';
+await using fixture=createTemporaryFixture('events-mailbox-');
+const root=process.cwd(),tmp=fixture.path;
 const compile=createSharedCompiler(root,tmp),load=p=>import(pathToFileURL(compile(p)).href);
-try{
+{
  const {awarenessHost}=await load('main/capabilities/hosts/awareness.ts');
  const {dispatchRuntimeFacts}=await load('main/awareness/dispatch.ts');
  const {RuntimeAwarenessStore}=await load('main/awareness/store.ts');
- const {setAgentMessagesUserDataDir,readAgentMessageLedger,readAgentMessageBody}=await load('main/metaAgent/messageStore.ts');
+ const {setAgentMessagesUserDataDir,readAgentMessageLedger,readAgentMessageBody,resetMessageStoreChainsForTest}=await load('main/metaAgent/messageStore.ts');
  setAgentMessagesUserDataDir(path.join(tmp,'user'));
+ fixture.defer(resetMessageStoreChainsForTest);
  const workers=[{id:'a',name:'A',workspaceId:'w',lifecycle:'working',type:'terminal'},{id:'b',name:'B',workspaceId:'w',lifecycle:'working',type:'terminal'},{id:'c',name:'C',workspaceId:'other',lifecycle:'working',type:'terminal'}];
  const awareness=new RuntimeAwarenessStore(path.join(tmp,'awareness'));
  const ctx={awareness,sessions:{list:()=>workers,get:id=>workers.find(s=>s.id===id),broadcastMessagesChanged(){},isChatRuntime:()=>true},agentSessions:{isBusy:()=>true},workspaces:{list:()=>[{id:'w',path:tmp},{id:'other',path:tmp}]},resolveBubbleWorkspaceId:()=> 'other'};
+ const {attachMailboxWakes}=await load('main/messages/wake.ts');
+ ownMailboxWakes(fixture,ctx,attachMailboxWakes);
  const sub=awarenessHost['events.subscribe'](ctx,{__actorSessionId:'a',kinds:['session.phase']});
  assert.equal(sub.subscription.query.workspaceId,'w');
  awarenessHost['events.subscribe'](ctx,{__actorSessionId:'a',kinds:['session.phase'],q:'needs_you'});
@@ -33,4 +39,4 @@ try{
  await dispatch([emit('after-unsubscribe')]);assert.equal(readAgentMessageLedger(tmp,'w').messages.length,before);
  assert.throws(()=>awarenessHost['events.subscribe'](ctx,{__actorSessionId:'a',kinds:['event.unapproved']}),/未批准/);
  console.log('events-mailbox: OK (actor workspace, overlap dedupe, durable body, retries, event surface narrowed, unsubscribe, approval)');
-}finally{fs.rmSync(tmp,{recursive:true,force:true});}
+}

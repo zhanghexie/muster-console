@@ -1,15 +1,106 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ReadableStream } from 'node:stream/web';
-import { llmChatStream } from '../../../src/main/extensions/extensionLlm';
+import { llmChat, llmChatStream } from '../../../src/main/extensions/extensionLlm';
 import type { AppContext } from '../../../src/main/context';
+import type { LlmProviderConfig } from '../../../src/shared/types';
 
-function context() {
+const messages = [{ role: 'user', content: 'Summarize this work log' }];
+const tokenPlanUrl = 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1';
+const tokenPlanModel = 'deepseek-v4.1-flash-1017';
+const tokenPlan = { baseUrl: tokenPlanUrl, id: 'qwen-token-plan-cn' };
+const tokenPlanProvider: LlmProviderConfig = { ...tokenPlan, name: 'Token Plan', apiKey: 'fixture', models: [{ id: tokenPlanModel }] };
+
+function context(provider?: LlmProviderConfig) {
   const record = vi.fn();
-  const ctx = { config: { get: () => ({ openai: { baseUrl: 'http://fixture/v1', apiKey: 'fixture', model: 'fixture' } }) }, usage: { recordExtLlmCall: record } } as unknown as AppContext;
+  const openai = { baseUrl: provider?.baseUrl ?? 'http://fixture/v1', apiKey: 'fixture', model: provider?.models[0]?.id ?? 'fixture' };
+  const llm = provider && { providers: [provider], activeProviderId: provider.id, activeModelId: openai.model };
+  const ctx = { config: { get: () => ({ openai, llm }) }, usage: { recordExtLlmCall: record } } as unknown as AppContext;
   return { ctx, record };
 }
 
+function completion(result: object) {
+  const fetch = vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json(result));
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+
 afterEach(() => vi.unstubAllGlobals());
+
+describe('extension LLM completions', () => {
+  it('leaves the daily report output budget to the endpoint even when the caller sends no options', async () => {
+    const { ctx, record } = context(tokenPlanProvider);
+    const fetch = completion({ choices: [{ finish_reason: 'stop', message: { content: '# Work log' } }] });
+
+    await expect(llmChat(ctx, 'daily-report', messages)).resolves.toEqual({ text: '# Work log' });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      model: tokenPlanModel, messages, stream: false, temperature: 0.3, enable_thinking: true, reasoning_effort: 'low'
+    });
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: true, maxTokens: null, text: '# Work log' }));
+  });
+
+  it('omits the automatic light effort when the endpoint has no matching catalog entry', async () => {
+    const fetch = completion({ choices: [{ message: { content: 'report' } }] });
+
+    await llmChat(context().ctx, 'daily-report', messages);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      model: 'fixture', messages, stream: false, temperature: 0.3
+    });
+  });
+
+  it('reports an exhausted reasoning budget and records the same error', async () => {
+    const { ctx, record } = context();
+    const fetch = completion({
+      choices: [{ finish_reason: 'length', message: { content: '', reasoning_content: 'private reasoning' } }],
+      usage: { completion_tokens: 1024, completion_tokens_details: { reasoning_tokens: 1024 } }
+    });
+    const error = 'LLM 思考耗尽输出预算（1024 Token），请提高 maxTokens 或降低思考强度';
+
+    await expect(llmChat(ctx, 'other-extension', messages)).rejects.toThrow(error);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledOnce();
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: false, maxTokens: 1024, error, text: undefined }));
+  });
+
+  it('uses reported reasoning tokens even when the provider withholds reasoning text', async () => {
+    completion({
+      choices: [{ finish_reason: 'length', message: { content: null } }],
+      usage: { completion_tokens_details: { reasoning_tokens: 256 } }
+    });
+    await expect(llmChat(context().ctx, 'usage-only', messages, { maxTokens: 256 })).rejects.toThrow('思考耗尽输出预算（256 Token）');
+  });
+
+  it.each([
+    ['length', 'LLM 达到输出上限（1024 Token）且未生成正文，请提高 maxTokens'],
+    ['stop', 'LLM 返回空内容']
+  ])('keeps an empty %s result distinct from an exhausted reasoning budget', async (finishReason, error) => {
+    completion({ choices: [{ finish_reason: finishReason, message: { content: null } }] });
+    await expect(llmChat(context().ctx, 'empty', messages)).rejects.toThrow(error);
+  });
+
+  it('returns and records only the final text of a successful completion', async () => {
+    const { ctx, record } = context();
+    completion({ choices: [{ finish_reason: 'stop', message: { content: '# Work log', reasoning_content: 'private reasoning' } }] });
+    await expect(llmChat(ctx, 'normal', messages)).resolves.toEqual({ text: '# Work log' });
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: '# Work log' }));
+  });
+
+  it.each([
+    { ...tokenPlan, model: tokenPlanModel, thinking: 'light', params: { enable_thinking: true, reasoning_effort: 'low' } },
+    { ...tokenPlan, model: tokenPlanModel, thinking: 'off', params: {} },
+    { ...tokenPlan, model: tokenPlanModel, thinking: 'medium', params: {} },
+    { ...tokenPlan, model: tokenPlanModel, thinking: undefined, params: {} },
+    { ...tokenPlan, model: 'qwen4-max', thinking: 'off', params: { enable_thinking: false } },
+    { id: 'deepseek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', thinking: 'off', params: { thinking: { type: 'disabled' } } },
+    { id: 'qwen-token-plan-cn', baseUrl: 'https://proxy.example/v1', model: tokenPlanModel, thinking: 'light', params: {} }
+  ])('uses the capability of $baseUrl / $model for thinking=$thinking', async ({ id, baseUrl, model, thinking, params }) => {
+    const provider: LlmProviderConfig = { id, name: id, baseUrl, apiKey: 'fixture', models: [{ id: model }] };
+    const fetch = completion({ choices: [{ message: { content: 'report' } }] });
+    await expect(llmChat(context(provider).ctx, 'thinking', messages, { thinking })).resolves.toEqual({ text: 'report' });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      model, messages, stream: false, max_tokens: 1024, temperature: 0.3, ...params
+    });
+  });
+});
 
 describe('extension LLM streaming', () => {
   it('parses OpenAI SSE deltas and records one completed call', async () => {
@@ -34,6 +125,25 @@ describe('extension LLM streaming', () => {
     expect(result).toEqual({ text: 'hello world' });
     expect(deltas).toEqual(['hello', ' world']);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the same provider thinking parameters and reports a stream with only reasoning', async () => {
+    const { ctx, record } = context(tokenPlanProvider);
+    const fetch = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response([
+      'data: {"choices":[{"delta":{"reasoning_content":"private reasoning"},"finish_reason":null}]}',
+      'data: {"choices":[{"delta":{},"finish_reason":"length"}]}',
+      'data: {"choices":[],"usage":{"completion_tokens_details":{"reasoning_tokens":1024}}}',
+      'data: [DONE]'
+    ].join('\n\n')));
+    vi.stubGlobal('fetch', fetch);
+    const onDelta = vi.fn();
+
+    await expect(llmChatStream(ctx, 'daily-report', messages, undefined, onDelta)).rejects.toThrow('LLM 思考耗尽端点输出预算，无法生成正文。请缩短输入或改用支持更大输出预算的模型');
+    expect(onDelta).not.toHaveBeenCalled();
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      model: tokenPlanModel, messages, stream: true, temperature: 0.3, enable_thinking: true, reasoning_effort: 'low'
+    });
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: false, maxTokens: null, error: expect.stringContaining('思考耗尽端点输出预算') }));
   });
 
   it('aborts the upstream stream when the caller is cancelled', async () => {

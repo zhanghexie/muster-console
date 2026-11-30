@@ -194,9 +194,20 @@ export const FilesPanel = forwardRef<
         if (typeof target === 'string' && (/^[A-Za-z]:[\\/]/.test(target) || target.startsWith('/') || target.startsWith('\\\\'))) {
           const stats = await window.api.shell.statPaths([target]);
           if (scopeRef.current !== scope || request !== openRequestRef.current) return false;
-          if (stats[target]?.exists && stats[target].isFile && isOutsideWorkspaceRootsResult(resolved)) {
+          const stat = stats?.[target];
+          if (stat?.exists && stat.isFile && isOutsideWorkspaceRootsResult(resolved)) {
             showExternal(target, line, source, replacePreview, tabScope, ownerSessionId, origin);
             return true;
+          }
+          // 区外绝对路径的失败要说人话：主进程的 outside-workspace-roots 是内部原因，
+          // 直接弹给用户等于「点了没反应」（本地路径链接最常见的两个失败是文件和目录）。
+          if (isOutsideWorkspaceRootsResult(resolved)) {
+            flashTip(!stat?.exists
+              ? t('文件不存在：{{path}}', { path: target })
+              : stat.isDirectory
+                ? t('这是一个目录，未打开预览：{{path}}', { path: target })
+                : t('无法打开路径'));
+            return false;
           }
         }
         flashTip(resolved.error);

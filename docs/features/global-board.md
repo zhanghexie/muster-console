@@ -27,7 +27,7 @@
 
 ## 1. 功能与入口
 
-状态卡片的会话名内联编辑在 Enter/Escape 前检查原生 `isComposing` 与 `keyCode === 229`，输入法确认或取消候选不提前保存或退出重命名。失焦保存合同不变；组件回归见 `test/unit/frontend-ime-actions.spec.tsx`。
+状态与自由视图的会话卡片共用内联重命名输入框。Enter 和 Escape 在输入法组合期间交给候选操作，输入框检查原生 `isComposing` 与 `keyCode === 229`。普通 Enter 或失焦通过 `sessions:rename` 保存，普通 Escape 取消。组件回归见 `test/unit/free-canvas-rename.spec.tsx` 和 `test/unit/frontend-ime-actions.spec.tsx`。
 
 代理邮箱不参与人类待办判定：未答复或未读邮件不产生问题/风险，也不阻止验收与完成归档。`boardReview.ts`、看板与主进程验收守卫只依据真实会话状态、审批和结构化用户输入；通信提示由 [前台信纸动画](session-mailbox.md#前台收发信展示) 承担。
 
@@ -35,11 +35,13 @@
 
 跨工作区的会话状态看板：**全部工作区**的顶层工作会话按四列（进行中〔工作中 / 等待输出 / 空闲〕 / 需要你 / 已完成 / 归档）展示，按状态列和工作区分组（卡片状态由状态图标表达，见 StatusIcon.tsx；工作中旋转弧与左栏/文本工具共用 IconSpinner + `--spinner-*`（相位由负 animation-delay 对齐），禁止再写第二套 spinner；卡片显示工作中、等待输出及待处理等有区分价值的状态；空闲与已完成胶囊不显示）。`SessionMeta.orchestrated === true` 的会话在状态图标右上角叠小蓝点（没有状态胶囊时改附在头像右上角）（`--blue`，绝对定位不占槽；hover title「由调度编排」）；状态列卡片与自由视图节点共用 `.board-card-orch-dot`。进行中列按工作区归组，通过状态标签突出工作中与等待输出；空闲不显示重复胶囊。归档列是否可见由面板过滤控制；列头可再收起。面板展开与通知探出时共用 28px 底缘状态条，直接透出面板底色，只显示待处理与未读数量；两态共用 `--board-ticker-h`，探出高度 `--peek-h` 引用该 token，不改变底缘留白。
 
-工具栏集中为一行，标题居左，「状态｜自由」切换器几何居中，过滤和新建图标按钮居右。过滤弹层与调度并排视图共用复选框行和浮层材质。工作区行显示复选框和名称。面板行沿用各列的颜色圆点，区分代办、进行中、需要你、已完成和归档。两组可独立多选，分别提供「当前工作区」「全选工作区」和「全选面板」。弹层在可用空间内滚动，Esc 收起后焦点回到过滤图标。工作区范围由过滤按钮的状态表达。
+工具栏集中为一行，标题居左，「状态｜自由」切换器几何居中，过滤和新建图标按钮居右。过滤弹层与调度并排视图共用复选框行和浮层材质。工作区行显示复选框和名称。面板行沿用各列的颜色圆点，区分代办、进行中、需要你、已完成和归档。两组可独立多选，分别提供「当前工作区」「全选工作区」和「全选面板」。弹层在可用空间内滚动，Esc 收起后焦点回到过滤图标。任一组限制显示范围时，过滤按钮高亮。
+
+「当前工作区」让状态和自由视图中的会话与代办跟随激活工作区。`freeViewStore` 只保存跟随模式（`filterActiveWorkspace: true`），不锁定当时的 ID；重启后按当时的激活工作区过滤。勾选具体工作区则保存固定集合，即便只勾了当前工作区也不会跟随，菜单只在跟随模式下选中该快捷项。「全选工作区」清除这两种限制，不影响面板筛选。旧版已存为固定单选的范围仍按固定集合处理；要改为跟随，请重新点一次「当前工作区」。
 
 [首次设置的工作台导览](first-run.md)先指向顶栏的「全局看板」，同时介绍鼠标中键和当前 `globalBoard.toggle` 快捷键。快捷键标签通过 `useChordLabel` 跟随用户改绑和平台格式；未绑定时保留中键提示，并引导到「设置 → 快捷键」配置。打开后将提示移至「状态｜自由」切换器，可操作真实视图。离开该导览步骤时收起看板。
 
-切换器沿用控件小圆角和中性明暗反色。左右方向键可切换视图，输入态与看板外焦点由各自控件处理。顶部工具栏固定 60px，两视图共用，窄容器的管理动作横向滚动。「新建」打开 `NewTaskDialog`，可添加代办、派活或打开空会话。若当前在自由视图，新节点落在画布取景点，双击空白时沿用双击点。过滤选择持久在 `freeViewStore`，旧 localStorage 的 `filterActiveWorkspace` 仍兼容为当前工作区筛选。
+切换器沿用控件小圆角和中性明暗反色。左右方向键可切换视图，输入态与看板外焦点由各自控件处理。顶部工具栏固定 60px，两视图共用，窄容器的管理动作横向滚动。「新建」打开 `NewTaskDialog`，可添加代办、派活或打开空会话。若当前在自由视图，新节点落在画布取景点，双击空白时沿用双击点。
 
 **工作面与主题**：全局看板外壳、工具栏、列底和底栏共用 `surface-board-column`（直接复用会话区域 `surface-canvas`），外壳描边使用与会话区域同源的 `surface-edge`，不再绑定 App 的 `surface-frame`；状态列保持实底以遮住通知 Beam，但不画独立轮廓或投影，视觉上融入同一工作面。自由画布沿用此底色，不再绘制内层圆角或轮廓，与状态视图一样呈现连续工作面；自由视口取消左右留白，放大后在面板两侧内缘裁切，相机逻辑不变。主题解析器保留会话 canvas 作为看板底色，卡片独立派生：先从已经过工作区染色的 canvas 向主题 ink 轻混（深色 2.5%、浅色 4%），深色卡片再向 ink 混入 4%，浅色卡片向 canvas 回混 85%。`surface-board-card` 不再复用 input。卡片普通边框、轻量 hover/pressed、文字、状态、焦点均由 resolver 配对生成，支持自定义主题与工作区色开关，不新增可编辑主题字段。当前会话以卡片左侧短中性色标记，不改变卡片底色和边框；自由画布的节点选中仍使用 `board-card-border-focus`。未读用标题字重和圆点提示，不再叠黄色整圈边框。
 
@@ -61,7 +63,7 @@
 - Esc（`overlay.close`，可改绑）、**点面板外空白**收起——点外时若仍有未压制的 needsYou 项则**收回到探出条**（通知还在，全部恢复才彻底消失），否则完全隐藏；探出态点外不响应（提醒不能被顺手点掉）。
 - **「需要你」探出**：任一会话进入 needsYou 区后，面板从窗口顶缘探出与普通底栏同高的 28px 薄边，上下轻浮并叠加 Libraries.dev 的 `border-beam` 提醒。底栏与普通态完全共用数量摘要，不轮播具体会话、不直接跳转或标记已读；没有右侧下拉箭头。探出时 `.g-board-peek-trigger` 以透明的原生按钮覆盖整张 sheet，文字、两侧和中间留白等所有露出区域都统一请求展开，支持 Enter/Space；被覆盖的 `.g-board-content` 设 inert/aria-hidden，隐藏卡片与工具栏不可被键盘或指针激活，展开后恢复。顶栏图标、中键和快捷键仍可开关，悬停不会自动展开。面板文字 `user-select: none`，圆角沿用 `--radius-modal` 与全局超椭圆。
 
-  Beam 直接包裹真实 BoardPanel 内容；首次 presence 实际挂载后保留唯一光效外壳与样式，不在应用启动预挂。完整退场后外壳 hidden/inert/aria-hidden，显式 display:none，strength=0 且无装饰循环；BoardPanel 仍按 presence.mounted 挂卸，退场中重开保留原业务状态，完整关闭后销毁业务内容、重开重新初始化。仅在通知探出且 presence 落定后通过 data-board-beam-active 启用装饰，参数集中在 `GlobalBoard.tsx` 的 `PEEK_BEAM_PROPS`：`size=line`、`colorVariant=colorful`、`strength=1`、`brightness=1.4`、`saturation=1.8`、`glowSize=1.5`，底边流动周期取 `MOTION.breathMs * 1.5`（默认 2.7 秒）。通过库的实例 `css` 扩展将光效层横向宽度放大 1.6 倍：根层保存动态 `--beam-w-{id}` 到 `--board-beam-base-width`，描边/内光/光晕继承计算值后乘 `--board-beam-width-scale`，保留原有宽窄变化与位置动画；这调的是光带本身，`glowSize` 仍控制模糊范围。显式固定库 line 默认内部 `borderRadius=16`，禁用 children 自动半径探测，避免卸掉 BoardPanel 后读取 bloom 并重写样式；真实根/伪层/bloom 圆角与裁剪继续由 CSS 继承 `--radius-modal`，不由该内部默认值决定。line 模式不启动库 pulse 专用 JS RAF。为避免 line 自带的白色光芯/中性内阴影被高亮放大后冲淡彩色，描边和柔光使用实例彩色渐变，移除中性内阴影，彩色层倍率为 stroke=3、inner=2.4、bloom=0.6；不靠整体增亮来提高显眼度。这是代码参数，设置页未新增控件。Beam 容器为完整面板内容高度（sheet 内缘），继承整张面板的圆角，光效随整张面板浮动；不再添加空 span 或单独的底栏光效块。只有装饰伪元素/光晕不命中指针，透明触发层在装饰之上；实际内容展开后照常交互。主题通过 `subscribeAppearance/getResolvedAppearance` 跟随应用实际外观，不跟随系统主题猜测。上下浮动采用 `--peek-bob=20px` 和 `--peek-breath=calc(var(--dur-breath) * 1.75)`（默认 3.15 秒），底栏自身高度不变，浮动时整个 sheet 多探出最多 20px（最大露出 48px）。展开、提醒消失或退场立即关闭装饰和全部循环，BoardPanel 保持挂载直到整体 presence 卸载，之后只保留隐藏外壳与样式；hover/focus-visible 同时暂停浮动与 Beam 的流动/边缘/呼吸/闪光与颜色动画，光效淡入仍完成。暂停浮动选择器必须覆盖 bob 动画 shorthand 的优先级；line 根有六条动画，暂停列表的前五项为 paused、最后的淡入为 running。不能用库的 `active=false` 实现暂停（该版本实际会淡出）。减少动态时关闭浮动和 Beam 动画，只隐藏伪元素/光晕，绝不隐藏包住实际内容的 Beam 容器；数量摘要、展开后的面板内容和入口保持可用。开合继续用原 `usePresence` 与 token transition。颜色绘制回归命令 `node test/global-board-beam-color-visual.mjs` 使用真实生产组件、mock IPC、深浅主题及两种宽度，比较三个动画相位与无光效基准的实际像素，断言明显彩色像素占比，并以灰度负控防止仅检查 colorful 配置；同一浏览器用例还验证各层真实圆角跟随 token、完整关闭无内容/焦点/运行动画、重新打开业务子树重建，以及 Beam/style 身份与样式文本全程不变。
+  Beam 直接包裹真实 BoardPanel 内容；首次 presence 实际挂载后保留唯一光效外壳与样式，不在应用启动预挂。完整退场后外壳 hidden/inert/aria-hidden，显式 display:none，strength=0 且无装饰循环；BoardPanel 仍按 presence.mounted 挂卸，退场中重开保留原业务状态，完整关闭后销毁业务内容、重开重新初始化。仅在通知探出且 presence 落定后通过 data-board-beam-active 启用装饰，参数集中在 `GlobalBoard.tsx` 的 `PEEK_BEAM_PROPS`：`size=line`、`colorVariant=colorful`、`strength=1`、`brightness=1.4`、`saturation=1.8`、`glowSize=1.5`，底边流动周期取 `MOTION.breathMs * 1.5`（默认 2.7 秒）。通过库的实例 `css` 扩展将光效层横向宽度放大 1.6 倍：根层保存动态 `--beam-w-{id}` 到 `--board-beam-base-width`，描边/内光/光晕继承计算值后乘 `--board-beam-width-scale`，保留原有宽窄变化与位置动画；这调的是光带本身，`glowSize` 仍控制模糊范围。显式固定库 line 默认内部 `borderRadius=16`，禁用 children 自动半径探测，避免卸掉 BoardPanel 后读取 bloom 并重写样式；真实根/伪层/bloom 圆角与裁剪继续由 CSS 继承 `--radius-modal`，不由该内部默认值决定。line 模式不启动库 pulse 专用 JS RAF。为避免 line 自带的白色光芯/中性内阴影被高亮放大后冲淡彩色，描边和柔光使用实例彩色渐变，移除中性内阴影，彩色层倍率为 stroke=3、inner=2.4、bloom=0.6；不靠整体增亮来提高显眼度。这是代码参数，设置页未新增控件。Beam 容器为完整面板内容高度（sheet 内缘），继承整张面板的圆角，光效随整张面板浮动；不再添加空 span 或单独的底栏光效块。只有装饰伪元素/光晕不命中指针，透明触发层在装饰之上；实际内容展开后照常交互。主题通过 `subscribeAppearance/getResolvedAppearance` 跟随应用实际外观，不跟随系统主题猜测。上下浮动采用 `--peek-bob=20px` 和 `--peek-breath=calc(var(--dur-breath) * 1.75)`（默认 3.15 秒），底栏自身高度不变，浮动时整个 sheet 多探出最多 20px（最大露出 48px）。展开、提醒消失或退场立即关闭装饰和全部循环，BoardPanel 保持挂载直到整体 presence 卸载，之后只保留隐藏外壳与样式；hover/focus-visible 同时暂停浮动与 Beam 的流动/边缘/呼吸/闪光与颜色动画，光效淡入仍完成。暂停浮动选择器必须覆盖 bob 动画 shorthand 的优先级；line 根有六条动画，暂停列表的前五项为 paused、最后的淡入为 running。不能用库的 `active=false` 实现暂停（该版本实际会淡出）。减少动态时关闭浮动和 Beam 动画，只隐藏伪元素/光晕，绝不隐藏包住实际内容的 Beam 容器；数量摘要、展开后的面板内容和入口保持可用。开合继续用原 `usePresence` 与 token transition。颜色绘制回归命令 `node test/global-board-beam-color-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用真实生产组件、mock IPC、深浅主题及两种宽度，比较三个动画相位与无光效基准的实际像素，断言明显彩色像素占比，并以灰度负控防止仅检查 colorful 配置；同一浏览器用例还验证各层真实圆角跟随 token、完整关闭无内容/焦点/运行动画、重新打开业务子树重建，以及 Beam/style 身份与样式文本全程不变。
 
   光效层级由低到高为 sheet 底板、Beam 装饰、看板纸面与卡片、透明点击入口。Beam 容器通过 `isolation: isolate` 建立局部层叠上下文，装饰层使用 z-index 0；其内部的 `.board-panel`、`.board-grid`、`.board-free-body` 仅在此容器下透出底板，列纸面、自由画布和会话卡片保留不透明背景，自然遮住经过的彩光，其他 BoardPanel 使用场景的底色不变。`board-beam-color` 视觉回归还对同一动画帧开关光效，逐像素确认露出的列纸面内部完全不变、底板仍有彩色光带。
 
@@ -160,7 +162,7 @@ board-grid 是横向滚动容器，上下与左右各留投影出墨槽（上 8p
 
 ## 外壳主题色边缘
 
-.g-board-sheet 的边框使用 resolver 派生的 frame-edge，与 surface-frame 配对；启用工作区色时边缘轻染同色，关闭时回中性。列容器仍使用同源 material-rim，不影响焦点/状态边和通知 Beam。验证见 test/global-board-edge-visual.mjs。
+.g-board-sheet 的边框使用 resolver 派生的 frame-edge，与 surface-frame 配对；启用工作区色时边缘轻染同色，关闭时回中性。列容器仍使用同源 material-rim，不影响焦点/状态边和通知 Beam。验证见 test/global-board-edge-visual.mjs（2026-11-29 随发布前套件瘦身退役，仅存历史结论）。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 
@@ -171,10 +173,10 @@ board-grid 是横向滚动容器，上下与左右各留投影出墨槽（上 8p
 - 明确不做：代理邮箱不参与人类待办判定（未答复/未读邮件不产生问题、不阻止验收——D02 定稿）；探出条不轮播具体会话、不直接跳转、不标已读（要看细节必须展开）；子代理不进看板列/自由视图/布局存活集合/统计/探出；左上角热区已删（误触教训）不复活；扩展面板沙箱 iframe 内中键无效（浏览器安全限制）。
 - 歧义点：子代理/孙代理不进看板是长期口径吗：A=长期（看板=顶层工作会话全景，层级细节走左栏树；review 不把「看板看不到子代理」当 finding）／B=未来加层级视图（卡片可展开子代理状态）。推荐 A——口径刚于 2026-10-20 统一并全链共用，改口径波及 isGlobalBoardSession 全部消费方。
 
-主题与布局试看验证使用 `node test/board-surfaces-visual.mjs`。测试加载生产 GlobalBoard 与主题发布函数，模拟 IPC，覆盖深浅主题、1920/780 窗口下不同卡片宽度的两行正文、工作区染色、自定义 canvas 种子及切回原主题。截图在 `.tmp/ui-captures/board-surfaces/`。
+主题与布局试看验证使用 `node test/board-surfaces-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）。测试加载生产 GlobalBoard 与主题发布函数，模拟 IPC，覆盖深浅主题、1920/780 窗口下不同卡片宽度的两行正文、工作区染色、自定义 canvas 种子及切回原主题。截图在 `.tmp/ui-captures/board-surfaces/`。
 
 看板代办列表按变更事件刷新；较早查询迟到时不会覆盖新列表，读取失败保留上次已加载的数据与布局。
 
-会话卡片重命名时，输入框初次出现会全选原名称；继续输入时保留用户光标，不重复全选。
+会话卡片进入重命名时，可见视图的输入框聚焦并全选原名称。继续输入时保留用户的光标和选区。
 
 看板提醒边沿由专用资源在会话快照提交后协调已读记录：初始空列表不修剪记录，新状态边沿重新标记未读。画布交接草稿由看板持有，关闭任务窗口或看板卸载时取消，避免重复清理。

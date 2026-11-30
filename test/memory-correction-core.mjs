@@ -76,7 +76,7 @@ try{
   assert.equal(prefResult.disposition,'updated','actual user correction can update preference even when producer origin is worker');
   assert.equal(prefResult.record.origin,'user');
   const negative='不要更正报告偏好';
-  assert.throws(()=>store.commitCuratorDecision(input({decision:'correct',draft:pref,sourceQuote:negative,targetId:prefResult.record.id,targetRevision:prefResult.record.revision}),ctx(correction(prefResult.record),{sourceText:negative,userText:negative,evidence:[{id:'negative-user',source:'host-turn',eventTime:now,verification:'unverified',observation:'user_input'}]})),/必须由用户表达/);
+  assert.throws(()=>store.commitCuratorDecision(input({decision:'correct',draft:pref,sourceQuote:negative,targetId:prefResult.record.id,targetRevision:prefResult.record.revision}),ctx(correction(prefResult.record),{sourceText:negative,userText:negative,evidence:[{id:'negative-user',source:'host-turn',eventTime:now,verification:'unverified',observation:'user_input'}]})),/变更用户明确要求时须引用原始用户输入/);
 
   const baselineDraft={...lesson,summary:'宿主坐标策略原有适用性'};
   const policyOriginal=store.commitCuratorDecision(input({policyVersion:'baseline-policy',draft:baselineDraft}),ctx()).record;

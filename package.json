@@ -1,6 +1,6 @@
 {
   "name": "muster-console",
-  "version": "0.1.36-beta.2",
+  "version": "0.1.36-beta.3",
   "description": "Muster Console · 集序：多多益善，集序有方。",
   "author": "Muster",
   "license": "MIT",
@@ -12,7 +12,7 @@
     "electron_builder_binaries_mirror": "https://npmmirror.com/mirrors/electron-builder-binaries/"
   },
   "scripts": {
-    "postinstall": "node scripts/patch-pi-skill-discovery.mjs && node scripts/patch-pi-context-range.mjs",
+    "postinstall": "node scripts/patch-pi-skill-discovery.mjs && node scripts/patch-pi-context-range.mjs && node scripts/patch-pi-safety-transcript.mjs",
     "desktop-driver:check": "node scripts/desktop-driver/build.mjs --check-host",
     "desktop-driver:sbom": "node scripts/desktop-driver/sbom.mjs --write .tmp/desktop-driver/sbom.cdx.json",
     "desktop-driver:sbom:check": "node scripts/desktop-driver/sbom.mjs --check .tmp/desktop-driver/sbom.cdx.json",

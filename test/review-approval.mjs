@@ -1,4 +1,3 @@
-import ts from 'typescript';
 /** Production executor + review handler: ordinary outcomes avoid dialogs; merges use the shared host gate. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -6,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { compileApprovalMethods } from './helpers/approval-fixture.mjs';
 const root = process.cwd(), temp = fs.mkdtempSync(path.join(os.tmpdir(), 'review-approval-'));
 try {
   const compile = createSharedCompiler(root, temp), entry = compile('main/capabilities/executor.ts');
@@ -26,20 +26,19 @@ try {
   const session = { id: 'review', name: 'Review', type: 'terminal', phase: {value:'needs_you'}, worktreePath:'tree', worktreeBranch:'ao/review' };
   const confirmations = [], acceptances = [], injected = [], merged = [], businessReviews = [], processed = [];
   let allowMerge = false;
-  const serviceSource=ts.createSourceFile('sessions.ts',fs.readFileSync(path.join(root,'src/main/sessions.ts'),'utf8'),ts.ScriptTarget.Latest,true);
-  const declaration=serviceSource.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='SessionsService');
-  const method=declaration.members.find(node=>node.name?.getText(serviceSource)==='integrateWorktree');
-  const emitted=ts.transpileModule(`class Gate { ${method.getText(serviceSource)} }; exports.Gate=Gate;`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-  const gateExports={};new Function('exports','integrateSessionWorktree','usesTaskWorktreeLifecycle','beginTaskWorktreeOperation','createSafetyGitEvidenceCollector',emitted)(gateExports,async()=>{merged.push(true);return {merged:true};},()=>false,()=>({release(){}}),()=>({capture(){},finish:()=>({}),clear(){}}));
+  const Gate = compileApprovalMethods('src/main/sessions.ts', 'SessionsService', ['integrateWorktree'], {
+    integrateSessionWorktree: async () => { merged.push(true); return {merged:true}; },
+    createSafetyGitEvidenceCollector: () => ({ capture() {}, finish: () => ({}), clear() {} })
+  });
   const ctx = { injected, resolveBubbleWorkspaceId: () => 'ws', isOrchestratorBusy: () => true,
     workspaces: {list: () => [{id:'ws',name:'Workspace'}]},
     ui: {confirm: async (...args) => { confirmations.push(args); return {confirmed:false,cancelledBy:'timeout'}; }},
     sessions: {get: () => session, list: () => [session], resolveSessionRef: () => ({id:session.id}),
       recordAcceptance: (_id, value) => acceptances.push(value), setReviewDeferred: (_id, value) => {session.reviewDeferred=value;},
       clearDimensionGates: () => {}, markProcessed: id => processed.push(id),
-      integrateWorktree: gateExports.Gate.prototype.integrateWorktree, integrateCtx: () => ({}),
+      integrateWorktree: Gate.prototype.integrateWorktree, integrateCtx: () => ({}),
       approvalSnapshot: async () => 'bound repository evidence', resolveWorkspaceId: () => 'ws',
-      businessApproval: async (...args) => {businessReviews.push(args);return allowMerge;} }
+      businessApproval: async (...args) => {businessReviews.push(args);return {allowed:allowMerge,humanDecision:allowMerge};} }
   };
   for (const decision of ['rejected','deferred']) {
     const r = await executeTool(ctx, 'sessions.review', JSON.stringify({sessionId:session.id,decision,note:'review evidence'}));

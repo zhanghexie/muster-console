@@ -29,7 +29,7 @@ AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView�
 
 - **合同** `src/shared/chatSurface.ts`：`ChatSurface`（caps + subscribe/getSnapshot + actions）。
   必选动作 = 适配器共同语义（编译器约束实现）；caps 能力位 = 表面差异（数据不是分支）。
-  快照 `queuedItems`（排队消息条目，引用稳定：空队列模块级单例、(id,text) 未变复用旧数组）
+  快照 `queuedItems` 保留排队原文和 GUI 派活标记。空队列复用模块级单例，条目的 ID、正文、图片张数与派活标记一致时复用旧数组。
   与可选动作 `sendNow`/`editQueued`/`reorderQueued`
   支撑统一排队面板，见 [send-queue-panel.md](send-queue-panel.md)；回归
   `test/unit/chat-surface-queued-items-stability.spec.tsx`。
@@ -48,7 +48,11 @@ AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView�
   [text-entity-recognition.md](text-entity-recognition.md)。
 - `orchestratorSurface` 负责 `agent:*` 事件订阅、消息分桶和 delta 合批，`store.tsx` 保留单窗选择、气泡和通知。并排视图按工作区挂同一适配器实例，用各自的草稿桶和阅读位置，默认划词插入由 store 定向到活动区。详见 [调度面板入口](scheduler-panel-entry.md)。
 
+调度和 GUI 的 `AgentComposer` 以 `draftBucket` 为键保留待发附件。调度面板关开和 GUI 会话重挂都恢复同一桶内的图片和读取状态。附件保留在当前渲染进程内存中，应用重启后需重新添加。发送和会话删除的清理规则见 [多模态输入与会话附件](multimodal-input.md)。
+
 GUI 快照按消息源引用与 Harness 开关复用可见消息数组；busy/context/模型目录等元数据更新不重新过滤消息或重建排队摘要。GUI 壳只订阅空态边沿，批注角色在调用时读取最新快照；正文仍由 ChatSurfaceView 独立订阅。聊天适配器、壳与统一视图通过独立 UiActions Context 取得稳定动作，命令面板、文件打开等 UI 请求不再广播到这些消费者。头像 Context 仅依赖实际展示字段，后台会话状态不改变其引用。
+
+GUI 任务首条消息由宿主标记来源，`guiMessageView` 映射气泡时省略首部派活块。开启 [Harness 透明](trajectory-view.md) 后，`ChatMessageView` 从 `engineInput` 读取已提交文本，隐藏成对的 `source="automatic"` 宿主说明并在标题旁提示。自动块以外的正文、用户输入的同名标签和原始发送记录均保留。
 
 GUI 原生会话重显可用已完整加载的消息版本做条件历史读取：主进程确认 live entry 代际及 revision 相同才省略 messages，其余元数据仍逐次返回并按原字段时钟应用。隐藏仍 dispose/退订；不保留额外后台 event hub。消息本地时钟改变、清空、显式 desync、版本/标记异常、LRU 真正卸载及 Web 网关均保守使用完整历史。版本归属、采集期边界与回归见 [GUI Worker 会话](gui-worker-session.md)。
 

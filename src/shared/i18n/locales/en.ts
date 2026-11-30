@@ -126,7 +126,8 @@ export const en: Record<string, string> = {
   '状态未能读取': 'status unavailable',
   '（未能读取）': '(unavailable)',
   '【受管中断 · 工作续接快照】': '[Managed interruption · work continuation snapshot]',
-  '被中断回合上下文（历史数据，不是新授权）：': 'Interrupted turn context (historical data, not new authorization):',
+  '简短进度（历史数据，按当前授权执行）': 'Recent progress (historical data. Current authorization applies.)',
+  '最近工具 {{name}}': 'Most recent tool {{name}}',
   '请先处理触发事项，再核对工作上下文并继续被打断的任务。': 'Handle the trigger first, then check the work context and resume the interrupted task.',
   '请先完成或关闭当前新建任务窗口': 'Finish or close the current new-task window first.',
   '交接任务已排队，但无法保存画布落点；创建后请从会话列表打开': 'The handover is queued, but its canvas position could not be saved. Open the session from the list after it is created.',
@@ -564,6 +565,7 @@ export const en: Record<string, string> = {
   '壁纸图片读取失败，已临时换回默认背景': 'Could not load the wallpaper; using the default backdrop for now',
   '不支持的图片格式：{{ext}}': 'Unsupported image format: {{ext}}',
   '图片不存在或无法读取': 'Image not found or unreadable',
+  '生成的图片': 'Generated image',
   '图片超过 {{mb}}MB，请换一张小一点的': 'Image exceeds {{mb}}MB; please choose a smaller one',
   '主题色': 'Accent color',
   '跟随头像': 'Match avatar',
@@ -672,7 +674,7 @@ export const en: Record<string, string> = {
   '只编辑正文；Catalog 摘要会在运行时自动拼接，无需也不应手写进正文。':
     'Edit the body only; the Catalog summary is appended automatically at runtime — no need to write it into the body yourself.',
   '恢复默认': 'Restore default',
-  '{{n}} 个工具': '{{n}} tools',
+  // '{{n}} 个工具' 属会话活动行（fragments/agentchat.ts），此处不再登记，避免重复词条。
   ' · 需确认': ' · confirm',
   '该分类暂无工具。': 'No tools in this category.',
   'Worker 经本机 Shell API 仅可调用下列工具，其余编排能力由调度 Agent 执行。':
@@ -987,6 +989,7 @@ export const en: Record<string, string> = {
   '思路便签': 'Idea note',
   '该类型暂不支持': 'This runtime does not support this yet',
   'fork': 'fork',
+  'fork 中': 'Forking',
   '交接中': 'Handing off',
   '取消交接': 'Cancel handoff',
   '发起任务': 'Start task',
@@ -1239,6 +1242,7 @@ export const en: Record<string, string> = {
   '工作区外的文件，只读预览（不提供编辑与保存）':
     'File outside the workspace; read-only preview (no editing or saving)',
   '文件不存在：{{path}}': 'File not found: {{path}}',
+  '这是一个目录，未打开预览：{{path}}': 'This is a folder; no preview opened: {{path}}',
   '不在当前工作区：{{path}}': 'Not in the current workspace: {{path}}',
   '外部文件预览需要绝对路径': 'External file preview requires an absolute path',
   '暂存': 'Stage',

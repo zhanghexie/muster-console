@@ -1,5 +1,8 @@
 /** Knowledge contract. Source identity and verification are supplied by the host. */
 export type KnowledgeKind = 'task_fact' | 'stable_constraint' | 'user_preference' | 'user_profile' | 'reusable_lesson';
+export function isProfileKnowledgeKind(kind: KnowledgeKind): boolean {
+  return kind === 'user_profile' || kind === 'user_preference';
+}
 /** Upper bound for the automatically injected user profile, not a storage limit. */
 export const PROFILE_INJECTION_BUDGET = 2400;
 export type KnowledgeStatus = 'pending' | 'active' | 'needs_revalidation' | 'superseded' | 'archived' | 'rejected';
@@ -49,6 +52,8 @@ export interface KnowledgeRecord extends KnowledgeDraft {
   namespace: KnowledgeNamespace;
   status: KnowledgeStatus;
   origin: 'user' | 'worker' | 'scheduler' | 'untrusted' | 'system';
+  /** The host retained this as an inference without attributing it to the user. */
+  inferred?: true;
   /** Explicit desktop confirmation; automatic curation cannot replace this version. */
   userManaged?: boolean;
   /** Read-time projection; never persisted as an assertion of validation. */

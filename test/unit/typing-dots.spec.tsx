@@ -238,15 +238,20 @@ describe('会话状态图标（组件级）', () => {
     expect(container.querySelector('.tool-activity-label')?.textContent).toBe('执行中');
   });
 
-  it('当前思考段为空时显示轨道动画和思考提示；回合结束后消失', () => {
+  it('当前思考段为空时显示实时思考指示器与扫光带；回合结束后收起动效', async () => {
     const message: ChatMessage = { id: 'm5', role: 'assistant', content: '', createdAt: 1,
       parts: [{ kind: 'thinking', text: '' }] };
     const live = render(<ChatMessageView message={message} streaming />);
-    expect(live.container.querySelector('.thinking-live .thinking-orbit')).toBeTruthy();
-    expect(live.container.querySelector('.thinking-live-text')?.textContent).toBe('思考中…');
+    // 空思考走实时指示器：活动图标 + 等待提示 + 扫光带，没有可展开正文。
+    expect(live.container.querySelector('.thinking-indicator-live .thinking-orbit')).toBeTruthy();
+    expect(live.container.querySelector('.thinking-indicator-status')?.textContent).toBe('思考中…');
+    expect(live.container.querySelector('.thinking-indicator-band')).toBeTruthy();
     expect(live.container.querySelector('.thinking-body')).toBeNull();
     live.rerender(<ChatMessageView message={message} />);
-    expect(live.container.querySelector('.thinking-live')).toBeNull();
+    // 回合结束：立即收出「已思考」徽章，实时动效退场后卸载。
+    expect(live.container.querySelector('.thinking-indicator')?.getAttribute('data-complete')).toBe('true');
+    expect(live.container.querySelector('.thinking-indicator-badge')?.textContent).toContain('已思考');
+    await waitFor(() => expect(live.container.querySelector('.thinking-indicator-live')).toBeNull());
     expect(live.container.querySelector('.waiting-tip, .typing-dots')).toBeNull();
   });
 });

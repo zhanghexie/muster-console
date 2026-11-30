@@ -8,6 +8,7 @@ import type { CodexClientHandle, CodexInput, CodexThreadHandle, CodexThreadOptio
 import { challengeCodexWorker, codexWorkerAsset, type CodexWorkerLimits } from './workerProcess';
 import { CodexProcessSupervisor } from './processSupervisor';
 import { CodexRpcError, sameCodexHome, withCodexNativeRpc } from './nativeRpc';
+import { generatedImagesRootFor } from './generatedImageRef';
 import { spawnOwnedProcess } from '../../process/owner';
 import { boundedAcpRequest } from '../../processReclamation';
 import { genericWorkerEnvironment } from '../../process/workerEnvironment';
@@ -183,13 +184,15 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
           child.stdout.once('close', () => reader?.close());
           child.stderr.resume();
           const events = new AsyncEventQueue<unknown>({ maxBuffered: 512 });
-          const mapper = new CodexAppServerEventMapper();
+          // 生图引用只放行本次 Codex home 的 generated_images：用实际 spawn env 解析根目录
+          const generatedImagesRoot = generatedImagesRootFor(options.env);
+          const mapper = new CodexAppServerEventMapper({ generatedImagesRoot });
           const requests = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
           const interactions = new Map<string, Interaction>();
           const interactionQueue: Interaction[] = [];
           const childThreads = new Set<string>();
           const childTurns = new Map<string, string>();
-          const childReviewMapper = new CodexAppServerEventMapper();
+          const childReviewMapper = new CodexAppServerEventMapper({ generatedImagesRoot });
           let draining = false, finished = false, submitted = false, turnId = '', hostTurn = '';
           let nextId = 1, earlyBytes = 0;
           const early: ServerMessage[] = [];

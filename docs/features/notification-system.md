@@ -155,7 +155,7 @@ Catalog `ui.confirm` 与 extension 扩展面板 `ma.ui.confirm` 返回 `{confirm
 
 `UiBridge.prompt/select/multiSelect/menu` 的末尾可选 AbortSignal 只供主进程调用，不进入模型参数或 renderer payload。未显示的请求取消后立即从主进程队列移除；显示中的请求通过 `requestRendererOnce.signal` 清理计时器和回执监听，并发送 `ui:dialogClosed {requestId}`。renderer Store 只删除匹配的请求，旧请求的迟到关闭不会撤销下一条。
 
-退出使用既有 `usePresenceValue` 动画，退场期停止 Esc 和表单提交响应；Body 不再额外注册绕过 presence 的 Esc。请求发送失败也会结算对应 Promise 并继续下一条队列，不遗留永久 pending 调用。主进程取消、超时及用户取消返回 null，底层发送异常沿错误合同上抛。该 dialog 独立将宽度限制为视口减去 32px，覆盖共享 modal 的 420px 最小宽度，390px 窄窗不会裁切；其它 modal 的尺寸合同保持不变。相关回归：`test/ui-dialog-cancellation.mjs`、`test/unit/extension-ui-dialog-cancel.spec.tsx` 及真实 Chromium 的 `test/extension-ui-dialog-cancel-visual.mjs`（含实际几何断言）。
+退出使用既有 `usePresenceValue` 动画，退场期停止 Esc 和表单提交响应；Body 不再额外注册绕过 presence 的 Esc。请求发送失败也会结算对应 Promise 并继续下一条队列，不遗留永久 pending 调用。主进程取消、超时及用户取消返回 null，底层发送异常沿错误合同上抛。该 dialog 独立将宽度限制为视口减去 32px，覆盖共享 modal 的 420px 最小宽度，390px 窄窗不会裁切；其它 modal 的尺寸合同保持不变。相关回归：`test/ui-dialog-cancellation.mjs`、`test/unit/extension-ui-dialog-cancel.spec.tsx` 及真实 Chromium 的 `test/extension-ui-dialog-cancel-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）（含实际几何断言）。
 
 ## 设计初衷（2026-10-25 与用户确认）
 

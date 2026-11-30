@@ -1,4 +1,4 @@
-/** Real generic config IPC must not bypass the dedicated workspace removal/revision guards. */
+/** Workspace IPC protects root changes and updates file watches when edits succeed. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,11 +18,12 @@ const shim = (name, source) => {
 };
 shim('electron', `
 export const app = { getPath: () => ${JSON.stringify(fixture)}, getAppPath: () => ${JSON.stringify(project)}, getName: () => 'test', on() {} };
-export const ipcMain = { handle() {}, on() {} }; export const dialog = {};
+export const ipcMain = { handle() {}, on() {} }; export const dialog = {}; export const clipboard = {};
 export const shell = {}; export const protocol = {}; export const session = { defaultSession: {} };
 export const nativeImage = {}; export class BrowserWindow {} export class WebContentsView {} export class Notification {}
 `);
 shim('playwright-core', 'export const chromium = {}; export default { chromium };');
+shim('fast-xml-parser', `export { XMLParser } from ${JSON.stringify(import.meta.resolve('fast-xml-parser'))};`);
 // Workspace activation now loads the real snapshot service. Resolve its CJS
 // diff dependency from this checkout, even when the bundle lives in OS temp.
 shim('unidiff', `import { createRequire } from 'node:module'; export default createRequire(${JSON.stringify(import.meta.url)})('unidiff');`);
@@ -30,17 +31,21 @@ shim('unidiff', `import { createRequire } from 'node:module'; export default cre
 const bundle = path.join(output, 'workspace-ipc.mjs');
 const require = createRequire(import.meta.url);
 require('esbuild').buildSync({
-  stdin: { contents: "export { registerWorkspaceIpc } from './src/main/ipc/workspaces'; export { invokeIpcChannel } from './src/main/ipc/handle';",
-    resolveDir: project, loader: 'ts' },
+  stdin: { contents: `
+export { registerWorkspaceIpc } from './src/main/ipc/workspaces';
+export { registerFsIpc } from './src/main/ipc/fs';
+export { invokeIpcChannel } from './src/main/ipc/handle';
+export { WorkspaceFsWatcher } from './src/main/workspaceFsWatcher';
+`, resolveDir: project, loader: 'ts' },
   outfile: bundle, platform: 'node', format: 'esm', bundle: true, packages: 'external', logLevel: 'silent'
 });
-const { registerWorkspaceIpc, invokeIpcChannel } = await import(pathToFileURL(bundle));
+const { registerWorkspaceIpc, registerFsIpc, invokeIpcChannel, WorkspaceFsWatcher } = await import(pathToFileURL(bundle));
 const { WorkspaceService } = await import(pathToFileURL(compile('main/workspaces.ts')));
 const a = path.join(fixture, 'a'); const b = path.join(fixture, 'b'); fs.mkdirSync(a); fs.mkdirSync(b);
 let cfg = { activeWorkspaceId: 'multi', workspace: a, locale: 'zh-CN', workspaces: [{ id: 'multi', name: 'Multi',
   path: a, controlRoot: a, rootsRevision: 3, defaultRootId: 'a', roots: [{ id: 'a', path: a }, { id: 'b', path: b }] }] };
 let writes = 0; let invalidations = 0;
-const config = { get: () => cfg, update: patch => {
+const config = { get: () => cfg, onChanged: () => () => {}, update: patch => {
   if (patch.worktreeStorageRoot && !path.isAbsolute(patch.worktreeStorageRoot)) throw new Error('absolute storage path required');
   writes++; cfg = { ...cfg, ...patch }; return cfg;
 } };
@@ -53,7 +58,22 @@ const agentSessions = {
 };
 const workspaces = new WorkspaceService(config); workspaces.setRootRemovalGuard(() => 'running task uses b');
 let extensionRefreshes = 0;
-registerWorkspaceIpc({ config, workspaces, agentSessions, sessions: { list: () => [] }, extensionSystem: { refresh: () => { extensionRefreshes++; } }, getWindow: () => null }, { invalidatePiSession: () => { invalidations++; } }, () => {});
+const ctx = {
+  config, workspaces, agentSessions, sessions: { list: () => [], onAutoMergeChanged: () => () => {} }, getWindow: () => null,
+  extensionSystem: { refresh: () => { extensionRefreshes++; } }
+};
+const orchestrator = { invalidatePiSession: () => { invalidations++; } };
+const watcher = new WorkspaceFsWatcher(ctx);
+let watchSyncs = 0;
+registerWorkspaceIpc(ctx, orchestrator, () => {
+  watchSyncs++;
+  watcher.syncFromConfig();
+});
+registerFsIpc(ctx, orchestrator, watcher);
+await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0], {
+  id: 'web-test', kind: 'web', isAlive: () => true
+}), /Web IPC permission denied/);
+await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0]), /requires the desktop workbench/);
 const original = structuredClone(cfg);
 const patches = [
   { workspaces: [{ ...cfg.workspaces[0], roots: [{ id: 'a', path: a }] }] },
@@ -74,6 +94,7 @@ const blocked = await invokeIpcChannel('workspaces:update', ['multi', {
 assert.equal(blocked.ok, false); assert.equal(blocked.message, 'running task uses b');
 assert.deepEqual(cfg, original); assert.equal(fs.statSync(b).isDirectory(), true);
 assert.equal(extensionRefreshes, 0, 'a rejected project update does not disturb extension instances');
+assert.equal(watchSyncs, 0, 'a rejected source root update does not sync watches');
 console.log('ok: generic IPC cannot remove/replace roots, relocate management, forge version or switch ownership');
 
 for (const [key, value] of Object.entries({ workerRoutingDefault: { revision: 1, tiers: [] },
@@ -107,9 +128,35 @@ assert.equal(invalidations, beforeProviderSave, 'provider changes must not dispo
 await invokeIpcChannel('config:update', [{ ...structuredClone(cfg), llm: { ...llm, providers: [{ ...llm.providers[0], compat: { supportsDeveloperRole: true } }] } }]);
 assert.equal(invalidations, beforeProviderSave, 'saving the whole settings form with only provider changes also preserves the current turn');
 assert.equal(cfg.llm.providers[0].compat.supportsDeveloperRole, true);
-const renamed = await invokeIpcChannel('workspaces:update', ['multi', { name: 'Renamed' }]);
-assert.equal(renamed.ok, true); assert.equal(extensionRefreshes, 0, 'a cosmetic rename does not cancel reviews');
-const c = path.join(fixture, 'c'); fs.mkdirSync(c);
-const changed = await invokeIpcChannel('workspaces:update', ['multi', { roots: [...cfg.workspaces[0].roots, { id: 'c', path: c }], expectedRootsRevision: cfg.workspaces[0].rootsRevision }]);
-assert.equal(changed.ok, true); assert.equal(extensionRefreshes, 1, 'a successful root change immediately refreshes extension instances');
+try {
+  watcher.syncFromConfig();
+  const renamed = await invokeIpcChannel('workspaces:update', ['multi', { name: 'Renamed' }]);
+  assert.equal(renamed.ok, true); assert.equal(extensionRefreshes, 0, 'a cosmetic rename does not cancel reviews');
+  assert.equal(watchSyncs, 0, 'a cosmetic rename does not sync watches');
+
+  const c = path.join(fixture, 'c'); fs.mkdirSync(c);
+  fs.writeFileSync(path.join(c, 'added.txt'), 'new source folder');
+  const changed = await invokeIpcChannel('workspaces:update', ['multi', {
+    roots: [...cfg.workspaces[0].roots, { id: 'c', path: c }], expectedRootsRevision: cfg.workspaces[0].rootsRevision
+  }]);
+  assert.equal(changed.ok, true); assert.equal(extensionRefreshes, 1, 'a successful root change immediately refreshes extension instances');
+  const tree = await invokeIpcChannel('fs:listTreeDir', [{ workspaceId: 'multi', rootId: 'c', relativePath: '' }]);
+  assert.equal(tree.error, undefined);
+  assert.deepEqual(tree.entries.map(entry => entry.name), ['added.txt']);
+  assert.equal(tree.watchError, undefined, 'the first tree read after adding a source folder must report a healthy watch');
+  assert.equal(watcher.errorForRoot('multi', 'c'), undefined);
+  assert.equal(watchSyncs, 1, 'adding a source folder syncs watches once');
+
+  workspaces.setRootRemovalGuard(() => []);
+  const removed = await invokeIpcChannel('workspaces:update', ['multi', {
+    roots: cfg.workspaces[0].roots.filter(root => root.id !== 'c'), expectedRootsRevision: cfg.workspaces[0].rootsRevision
+  }]);
+  assert.equal(removed.ok, true);
+  assert.equal(watcher.errorForRoot('multi', 'c'), 'source folder not found', 'a removed source folder has no watcher binding');
+  assert.equal(watchSyncs, 2, 'removing a source folder syncs watches once');
+  assert.equal(fs.existsSync(path.join(c, 'added.txt')), true);
+  console.log('ok: source folder edits bind new roots before the first tree read and unbind removed roots');
+} finally {
+  await watcher.shutdown();
+}
 console.log('workspace-config-ipc: OK');

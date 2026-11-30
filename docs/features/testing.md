@@ -53,6 +53,12 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 原生下拉禁用检查`capability-ui-controls.mjs`是小型 UI 契约例外：渲染代码改动时日常必跑，不会被 16 项抽样省略；`native-select-policy.mjs`验证该选择规则。
 
+### 组件视觉专项
+
+可将多个明确文件名传给 `node test/run.mjs` 一次执行，runner 会展开文件声明的所有分片。共享组件采集的准备、诊断和截图位置见 [UI 截图采集](ui-capture.md#局部组件验证与技能)。`ui-verification-infrastructure.mjs` 用本机回环服务和受控失败检查浏览器启动重试、生产字体字节复用、独立端口和活动连接清理。`ui-verification-ttf.mjs` 用真实 Headless Chromium 验证本地 TTF 的打包、加载及截图。
+
+活动指示器等到退场 DOM 卸载后检查完成态，同时验证退出中的图标已离开活动状态。看板预览使用行中心区分实际两行与被裁切的第三行字形度量，仍检查换行、水平边界和悬停/聚焦高度。扩展管理夹具在准备就绪后刷新清单，验证限时冲突提示和保留现场流程。中栏分屏按深浅主题在独立进程中各执行一遍完整布局、拖放、草稿和像素断言。
+
 ### 渲染层 Effect 边界
 
 `test/renderer-use-effect-boundary.mjs` 检查 `src/renderer` 中 React `useEffect` 的直接调用、别名、成员访问、解构和再导出。资源持有者按完整路径登记在 `effectOwnerEntries`，每条注明已有调用数上限和具体资源。业务文件出现直接调用，或资源文件超出登记上限，守卫都会返回非零并报告位置或超出上限的文件。
@@ -64,10 +70,18 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - `test/helpers/resources.mjs`：离线进程与 Vitest **默认 2**，`TEST_JOBS=1` 可串行，任何正整数覆盖最多取 4；异常值回落 2。类型检查最多 2，Playwright 仍为 1。
 - 离线与 Vitest 分阶段执行；显式 Git 门禁中的类型检查与测试也分阶段执行，不叠加各自的进程池。
 - `test/helpers/lease.mjs`：同一 checkout 只允许一条测试/类型检查命令；重复命令快速失败并提示占用 PID，不再额外起一组 Worker。子阶段通过令牌复用父锁；正常退出释放，死进程锁可回收。不同 checkout 各自独立。
-- 日常内部预算 **55 秒**，显式全量 **一小时**，离线专项/单独组件/E2E 入口 **175 秒**。当一次发布改动直接修改超过 6 个组件 spec 时，日常预算扩大到 **90 秒**，覆盖这组明确的回归测试；其他日常运行保持 55 秒。`TEST_BUDGET_MS` 只能缩短对应预算，不能延长。2026-10-28 全量包含 654 个离线文件、667 个进程及组件全套，三分钟只完成六个进程；经用户同意放宽全量预算，专项和日常上限不变。
+- 日常内部预算 **55 秒**，显式全量 **一小时**，离线专项、单独组件测试和 E2E 入口 **175 秒**。一次改动直接修改超过 6 个组件 spec 时，本地日常预算为 **90 秒**，CI 离线阶段为 **420 秒**，CI 组件批次各为 **175 秒**。`TEST_BUDGET_MS` 只能缩短对应预算。2026-10-28 全量包含 654 个离线文件、667 个进程及组件全套，三分钟只完成六个进程，经用户同意将全量预算调整为一小时。2026-11-30 的 Beta CI 在 `jobs=4` 下，Windows 和 macOS 离线阶段均耗时 199 秒，因此给这类 CI 离线批次分配 420 秒。
 - `scripts/test-full.mjs` 让类型检查、完整离线测试和组件全套共用同一个截止时刻，并实时转发子阶段输出；`scripts/test-e2e.mjs` 让构建和 Electron E2E 共用截止时刻。Vitest/Playwright 配置内也设看门狗：全量内的 Vitest 继承全量截止时刻，单独调用仍受专项上限约束。`test/helpers/execute.mjs` 超时终止测试进程树（Windows `taskkill /T /F`），返回非零并明确输出“验证未完成”；未执行项不能算绿。
 - 显式全量中单个离线测试另有五分钟上限；超时只终止该测试进程树并记失败，继续执行余下测试，不能消耗整个全量预算。`turn-changes` 夹具在删除临时目录前释放文件监听，`test-policy` 以子进程退出断言守住该回归。
 - 上轮离线耗时缓存仍在 `.tmp/test-timings.json`，只用于慢文件优先；文件分片仍用 `// @test-shards N` + `TEST_SHARD` + `helpers/shard.mjs`，各分片受同一个并发/时间上限。
+
+### 离线夹具清理
+
+- 用 `test/helpers/temporary-fixture.mjs` 创建独占目录，以 `await using` 和 `fixture.defer` 按逆序清理。默认落系统临时目录；编译产物需要沿目录树解析真实依赖时，可传入当前检出的 `workspaceRoot`，落其 `.tmp`。先停止接收新任务并等在途写入、监听和进程退出，再关 SQLite，最后删除目录。
+- 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
+- 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
+- 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
+- `task-worktree-worker-guard.mjs` 的多仓深层快照单独分片；其余真实子模块、钩子和身份变更场景分布在另外三个分片。夹具禁用无关的自动维护，子模块先提交到源仓再创建 linked worktree，不重复拆建。该文件自 2026-11-29 起改为手动专项（见下文「发布前全量瘦身」）：guard 与 `worktreeTaskWorker` 源码变更时手动 `node test/task-worktree-worker-guard.mjs`，不进 `test:full`。
 
 ### 为什么移出默认档
 
@@ -78,6 +92,94 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 依赖分析只在同一次分析内缓存重复入口闭包和已解析节点，不跨改动复用；纯 spec 改动不建源码图。已知依赖命中优先于不相关 alwaysRun 地板，宽泛改动优先冒烟与直接修改的测试。另修复两类无关扩大：`load('main/...ts')` 包装调用可解析为入口；测试读取单个源码文件、同时遍历临时夹具，不再被当成全仓扫描。`test/impact-select.mjs` 保守兜底和闭包守卫继续有效。
 
 实测：混合脏工作区下，16 个离线文件 + 6 个组件 spec 通过，首轮包含选范围 **40.967 秒**；依赖分析减重后两轮分别 **16.581 秒**、**17.803 秒**，默认并发 2。提交前的独立索引快照包含本任务改动，日常档选中 9 个离线文件 + 2 个组件 spec，全部通过，含选范围 **8.379 秒**；加上三套冷类型检查共 **24.1 秒**。依赖分析与测试卫生专项另行通过。三分钟截止与进程树清理由缩短预算的真实子进程回归验证；本轮未执行完整套件，也未声称全套能在三分钟内全部通过。计时随电脑负载变化。
+
+### 发布前全量瘦身（2026-11-29）
+
+用户要求：`test:full -- --full` 是发布前门禁，把墙钟从约 50 分钟压到 ≤25 分钟（jobs=2），**不靠 skip、不靠放宽断言**，只删重复/低价值用例、合并场景、给保留的慢文件加分片。
+
+基线取上一轮完整日志 `.tmp/full-test-20261129.log`：`43/1094 failed 3044214ms`（50.7 分钟）。runner 是单一队列 + jobs=2，墙钟 ≈ 队列总耗时/2 + 组件单测，所以删一个文件省的是它耗时的一半。按该日志分桶：视觉 1280s、真实 Git/工作树 1743s、daily（944 个文件）1989s、audit 35s、组件单测 504s。
+
+**保留的视觉 smoke（少量、覆盖真实渲染技术或真实像素断言）**
+
+| 文件 | 耗时 | 独特性 |
+|------|------|--------|
+| `thinking-live-visual.mjs` | 36s | 思考态在真实合成器上的在场动画 |
+| `keyboard-focus-visual.mjs` | 16s | 真实键盘走查与计算后的焦点环、forced-colors 回退（jsdom 无计算样式） |
+| `activity-indicators-visual.mjs` | 15s | 退场后完成态的 DOM 卸载与图标离场 |
+| `terminal-escape-visual.mjs` | 15s | 真实 xterm 的 ANSI 转义渲染 |
+| `window-material-visual.mjs` | 14s | 原生材质遮底的透明 alpha 像素（PNG） |
+| `frame-gap-visual.mjs` | 11s | 外缘净间距与四边像素 |
+| `select-badge-visual.mjs` | 9s | 描边/文字对比度阈值（≥1.25 / ≥4.5） |
+| `turn-diff-preview-visual.mjs` | 9s | 异步 Diff 加载每个可见帧不覆盖触发行 |
+| `git-history-graph-visual.mjs` | 9s | 分支图节点/跨行连线与穿过图层点击 |
+| `left-selection-resize-visual.mjs` | 8s | 拖动快照与选中态 |
+| `sidebar-alignment-visual.mjs` | 8s | 跨父层叠加后的左右/底部总留白 |
+| `board-card-compact-visual.mjs` | 5s | 紧凑卡片换行度量与悬浮高度 |
+| `ui-widget-three-visual.mjs`、`ui-widget-mermaid-visual.mjs` | 8s / 3s | 真实 WebGL / Mermaid 渲染 |
+| 其余 ≤3.1s 的小捕捉（`service-source-layout`、`model-provider-scrollbar`、`light-readability`、`utility-narrow-layout`、`extension-appearance`、`board-workspace-heading`、`memory-profile-layout`、`worker-refresh-layout`、`browser-screenshot`、`settings-path-layout`、`workspace-modal-layout`、`board-column-scroll`、`ws-stack-session-layout`、`utility-header-alignment`、`workspace-material`、`workspace-utility-material`、`turn-snapshot-visibility`） | 约 30s | 单场景，启动即结束，保留成本低 |
+
+**删除的捕捉与等价覆盖**
+
+| 删除 | 原耗时 | 等价覆盖 |
+|------|--------|----------|
+| `chat-opening-visual.mjs` | 165s | `test/unit/chat-transcript-initial-layout.spec.tsx`（首批不足一屏、超大单行、隐藏重显、分帧贴底）、`chat-transcript-progressive.spec.tsx`（长跳只动画最后一屏、8px 停靠点）、`chat-transcript-window.spec.tsx` |
+| `center-split-production-visual.mjs`、`session-pane-toolbar-visual.mjs`、`center-pane-fullscreen-visual.mjs` | 56s + 31s + 18s | `test/unit/center-split-panel.spec.tsx`、`center-split-model/store/selection/sources/subagent/prefs/keybinding` 等 10 个 spec、`panel-relay.spec.ts`、`split-pane-persist.spec.tsx`、`split-expand-trigger.spec.tsx` |
+| `extensions-manager-visual.mjs`、`extensions-toolbar-visual.mjs`、`extension-ui-dialog-cancel-visual.mjs` | 52s + 19s + 19s | `test/unit/extensions-manager.spec.tsx`、`extensions-manager-container.spec.tsx`、`extensions-toolbar.spec.tsx`、`extension-ui-dialog-cancel.spec.tsx`、`test/ui-dialog-cancellation.mjs` |
+| `reply-suggestions-height-visual.mjs`、`reply-suggestions-visual.mjs` | 57s + 22s | `test/unit/suggestion-capsules.spec.tsx`、`orchestrator-suggested-replies.spec.tsx`、`test/unit/node-main/suggested-replies-host.spec.ts`、`clear-reply-suggestions.spec.ts` |
+| `workspace-reorder-visual.mjs`、`selection-controls-visual.mjs` | 49s + 22s | `test/unit/workspace-reorder.spec.tsx`、`ws-stack-collapse.spec.tsx`、`agent-ws-scheduler-entry.spec.tsx`、`list-keyboard-nav.spec.tsx` |
+| `harness-model-groups-visual.mjs`、`session-harness-visual.mjs`、`agent-float-status-width-visual.mjs` | 40s + 26s + 16s | `test/unit/harness-model-presentation.spec.tsx`、`left-panel-harness-icon.spec.tsx`、`agent-float-chat-toggle.spec.tsx` |
+| `session-reminders-composer-visual.mjs` | 38s | `test/unit/session-reminders-composer.spec.tsx`、`session-reminders.spec.tsx`、`test/unit/node-main/session-reminders.spec.ts`、`test/session-reminders-lifecycle.mjs` |
+| `board-surfaces-visual.mjs`、`global-board-edge-visual.mjs`、`global-board-beam-color-visual.mjs` | 34s + 26s + 34s | `test/unit/board-card-layout/reply-preview/review/ws-accent.spec.tsx`、`global-board-beam-retention.spec.tsx`、`global-board-panel-glow.spec.tsx`、`global-board-peek-hover.spec.tsx`、`global-board-overlay-dismiss.spec.tsx` |
+| local-storage 8 个捕捉（`feedback`/`height`/`batch`/`dependencies`/`scan`/`maintenance`/`status`/`section-frame`） | 188s | `test/unit/local-storage-pane.spec.tsx` + `test/e2e/local-storage-{ipc,manual-scan,batch,maintenance}.spec.ts`（E2E 属另一层门禁，不在 `test:full` 内） |
+| `chat-reset-dialog-visual.mjs`、`chat-find-split-visual.mjs` | 31s + 14s | `test/unit/chat-reset-dialog.spec.tsx`、`chat-find-bar.idle/cross-session.spec.tsx` |
+| `settings-redesign-visual.mjs`、`general-settings-visual.mjs`、`settings-section-frames.mjs` | 28s + 20s + 5s | `test/unit/settings-page.spec.tsx`、`settings-section-hierarchy.spec.tsx`、`settings-section-jump.spec.tsx`、`settings-form-changes.spec.ts`、`general-settings.spec.tsx` |
+| `composer-toolbar-sizing-visual.mjs`、`composer-newlines-visual.mjs` | 27s + 6s | `test/unit/agent-composer-compact.spec.tsx`、`composer-solid-layout.spec.tsx`、`composer-newlines-markdown.spec.tsx` |
+| `turn-changes-card-visual.mjs` | 17s | `test/unit/turn-changes.spec.tsx`、`test/turn-changes-review.mjs`、`turn-changes-cleanup.mjs`、`turn-changes-observed.mjs` |
+| `workspace-chat-dock-visual.mjs`、`sidebar-header-visual.mjs` | 11s + 4s | `test/unit/agent-float-chat-toggle.spec.tsx`、`sidebar-preferences.spec.tsx`、`left-panel-harness-icon.spec.tsx` |
+
+删除捕捉时一并删掉只被它引用的夹具（`test/fixtures/<name>-scenario.mjs` / `<name>.tsx` / `board-surfaces/` / `board-beam-color/` 等），避免死资产。
+
+**真实 Git / 工作树**
+
+| 变更 | 原耗时 | 理由与等价覆盖 |
+|------|--------|----------------|
+| `task-worktree-worker-guard.mjs` 移入 `test/run.mjs` 的 EXCLUDE，改为手动专项 | 172s（4 分片） | 只在 `workerTreeGuard` / `worktreeTaskWorker` 源码变更时手动跑；日常档的 guard 行为仍由 `worker-status-guard.mjs`、`worker-tree-retry.mjs`、`escalate-budget.mjs` 覆盖 |
+| 删除 `mapped-worktree-lifecycle.mjs` | 66s | 聚合 cwd、别名、追加/回滚、脏树保留与最深层清理语义并入了 `task-worktree-create.mjs`（rooted preflight、第二组回滚、脏/已提交/冲突保留、三层嵌套、全部树后命令）与 `task-worktree-cleanup.mjs`（逆依赖、部分所有权、缺失目录、ref 竞态） |
+| 删除 `worktree-management.mjs` | 67s | 旧树/外置树生命周期由 `task-worktree-create.mjs`＋`task-worktree-cleanup.mjs`＋`multi-repo-worktree.mjs`＋`test/e2e/worktree-storage.spec.ts` 收敛；`git-workspace-roots.mjs` 仍守非 Git 根/别名/Junction 拒绝 |
+| 保留 `task-worktree-integrate.mjs`（1 个进程，完整真实集成） | 209s | 三组全局预检、钩子/部分持久化、重启重试、嵌套标签、目标回退、写入前竞态与租约是发布前唯一完整链路，不拆不删 |
+| 保留 `task-worktree-integrate-submodule.mjs`、`task-worktree-create.mjs`（2 分片）、`task-worktree-cleanup.mjs`（3 分片）、`task-worktree-adopt.mjs`（2 分片）、`session-task-worktree-create.mjs`、`session-task-worktree-cleanup.mjs` | — | 子模块 gitlink 归因、创建/清理引擎、采纳回滚、会话入口释放顺序与级联清理各有独特断言，无等价覆盖 |
+
+**真实交付**
+
+`gui-pi-delivery.mjs` 保留并加 `// @test-shards 2`：分片 0 跑本机交付 19 个模式、分片 1 跑全局交付 17 个模式（两条路径不共享状态），每个分片约 75s。`scheduler-pi-delivery.mjs`（61s，调度 Pi 工具路径/投影/串行化/崩溃边界）、`gui-pi-capture-worker.mjs`（41s，Pi worker 图像/文本回退/撤销/历史）、`codex-driver-lifecycle.mjs`（37s，app-server 资源释放）与 `gui-pi-delivery` 断言互不重复，保留。
+
+**本轮实测（2026-11-29/30，isolated worktree `ao/cb859a0c`，Windows）**
+
+| 项 | 基线（`.tmp/full-test-20261129.log`，jobs=2） | 瘦身后（jobs=4） |
+|----|------|------|
+| 离线文件 / 进程 | 1080 / 1093 | 1043 / 1055 |
+| `tsc` 四套 | 23.3s | 21.8s |
+| 离线队列 | 4520s（墙钟分摊约 38min） | 见总墙钟 |
+| 组件单测 | 672 文件 / 4447 用例 / 504s | 672 文件 / 4448 用例 / 268.6s |
+| 总墙钟 | **50.7min**（3044214ms） | **21m02s**（1261571ms，`real` 21m13.6s） |
+| 失败项 | 43 | **0**（1056 项全绿） |
+
+最终实测在 **rebase 到 dev 818ed1b 之后**的树上做的（先 `npm run build`，再 `TEST_JOBS=4 npm run test:full -- --full`）：1056 项全绿、0 失败、1261571ms（`real` 21m13.6s），组件单测 268.6s。三次 jobs=4 分别是 25m00s / 21m06s / 21m02s——同一棵树前后差 4 分钟，本机负载波动明显。**jobs=2 对照未跑**：按队列耗时估算约 34~36 分钟，要满足「jobs=2 ≤25 分钟」仍需合并 daily 小文件或精简 daily 存量用例（用户暂缓）。
+
+**发布前全量在干净检出上必须先 `npm run build`**：`desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual` 等 Electron/编译产物夹具会读 `out/`（或 `.tmp` 编译依赖），没有构建时直接报 "run npm run build"。本轮的 25 分钟是在**已构建**树上测得的。
+
+前两次 jobs=4 运行出现的失败都与本轮删改无关（第一次 7 个、第二次 1 个），已逐项修掉；第三次（rebase 到 818ed1b 后）0 失败。明细：
+
+- `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 另修了宿主 `ELECTRON_RUN_AS_NODE=1` 会让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题（启动前剔除该变量）。
+- `extensions-domain-source-layout`：用例用 `path.join('C:', ...)` 拼期望值，属**驱动器相对路径**，在 C 盘检出上解析成 `<cwd>\Users\...` 与产品结果不符（E 盘检出碰巧通过）。改为固定根路径后通过。
+- `gui-recall-delivery`：`host.send()` 后固定 `sleep(35)` 等正文，jobs=4 下不够（消息还没组装完就断言）。已改为 8s 有界轮询（断言不变，失守仍超时红），单独连跑 3 次通过；第二次全量仍是它单点红，其余全绿。
+- `awareness-scheduler-identity`：第一次运行红在末尾 `fs.rmSync(tmp)` 的 Windows `EPERM`（基线日志同一文件同样红）。原因是 `metaAgent/messageStore` 的模块级邮箱连接缓存仍持有句柄；改为 teardown 前调用已有的 `resetMessageStoreChainsForTest()` 后通过。
+
+**残余风险（本轮不再有自动门禁）**
+
+- 分屏、看板、设置、本机存储、扩展管理、会话提醒、建议胶囊、输入条、侧栏的**真实布局与像素**只剩组件契约和少量 smoke；拖放、分隔线几何、Gaussian 像素对照、beam 彩色像素占比、材质 alpha、胶囊逐帧高度弹簧改由真机走查承担。
+- 首开/重开的逐帧滚动位置（曾抓 165.50px 漂移）不再有 Chromium 断言，仅剩 jsdom 初始布局契约。
+- `mapped-worktree-lifecycle` 的延迟借用释放、`worktree-management` 的锁后重试与嵌套 Worker 兜底提交不再有真实 Git 直接断言。
 
 ## Git 测试钩子默认关闭
 
@@ -100,6 +202,8 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 不假定本机已配置每晚测试；周期验证仅由用户显式安排，本轮不新增定时任务。
 
 ## 类型检查（scripts/typecheck.mjs）
+
+自动合入先做只读代码审核，交付中的测试和构建结果供审阅，明确失败会转人工。贡献代码仍按本页要求验证，Git 合入后的 `npm install` 与 typecheck 继续遵循合入参数及仓库设置。定向用例为 `auto-merge-policy.mjs`、`integrate-approval.mjs`、`review-approval.mjs`、`safety-integration-classification.mjs` 和 `task-worktree-integrate.mjs`，多仓专项可单独运行。`auto-merge-policy.mjs` 覆盖默认开启、关闭留痕及转人工确认。`test/unit/workspace-auto-merge.spec.tsx` 验证开关即时保存、最近状态可见且不渲染审核或失败正文。`test/e2e/workspace-auto-merge.spec.ts` 验证桌面开关默认开启、关闭后重启仍保持关闭。
 
 `npm run typecheck` 用最多 2 个进程执行四套 `tsc --noEmit`，均开 `incremental`（buildinfo 在 `.tmp/tsbuildinfo/`）；与其他测试入口共用 checkout 互斥：
 
@@ -170,7 +274,7 @@ PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质�
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
 
-CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 175 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
+CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 420 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
 
 质量检查、打包、冒烟、清单和 PR 审查草稿均通过 `setup-node` 配置 Node.js 24。工作流引用的 checkout、setup-node 和工件 Actions 也声明 Node.js 24 运行时。打包应用启动时使用 Electron 自带的运行时。`test/packaging-file-filters.mjs` 检查 CI 的 Node.js 版本、Actions 兼容版本，以及浏览器安装步骤的顺序和平台条件。
 

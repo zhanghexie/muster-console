@@ -65,7 +65,7 @@
 | [features/evidence.md](features/evidence.md) | **证据归集器**：phase 翻转 pty 切片 + bgTasks 构建/测试摘要 + browser 截图（默认关）按会话落 userData/evidence/；索引 json + 7 天滚动清理；会话详情「证据」页时间线回看（T4.5） |
 | [features/worker-inject.md](features/worker-inject.md) | **Worker 拉起与简报**：首条引擎输入附加宿主说明；CLI 状态上报和工具发现；工作区旧宿主文档迁移 |
 | [features/runtime-preflight.md](features/runtime-preflight.md) | **Runtime 可用性预检**：`sessions.create` 拉起前探测（pty=脚本+CLI 在 PATH；chat=driver 依赖 CLI/配置，不 spawn 引擎），不可用拒绝创建并附「差什么、怎么装」（`force:true` 强创逃生门）；`runtimes.preflight` 只读工具 + 设置页徽标/「检测」按钮；配套空转回合守卫（引擎无输出收口必标错误） |
-| [features/isolate-worktree.md](features/isolate-worktree.md) | **隔离 worktree（含多仓隔离组 R-18b）**：Worker 在树里干活；人验收后 `sessions.requestIntegrate` 通知调度，调度合入前经业务审核，人工看板验收直接执行，`approval=auto` 留痕；主仓内有嵌套独立仓（UE 插件场景）时自动发现全部建「嵌套容器」（发现时校验 HEAD/对象健全性，残缺仓跳过告警、全残缺报错；`repoSet` 收窄 + 首次任务信提示），组级合入全或无预检 + 零改动仓过滤 + 逐仓对称 target |
+| [features/isolate-worktree.md](features/isolate-worktree.md) | **隔离 worktree（含多仓隔离组 R-18b）**：Worker 在树里干活；交付就绪后 `sessions.requestIntegrate` 通知调度，调度合入先做只读代码审核，自动合入默认开启、可按工作区关闭，记录候选及执行结果，人工看板沿用原确认；主仓内有嵌套独立仓（UE 插件场景）时自动发现全部建「嵌套容器」（发现时校验 HEAD/对象健全性，残缺仓跳过告警、全残缺报错；`repoSet` 收窄 + 首次任务信提示），组级合入全或无预检 + 零改动仓过滤 + 逐仓对称 target |
 | [features/pr-loop.md](features/pr-loop.md) | **GitHub PR 审查**：Git 页配置和授权 GitHub App，创建 PR、查看 CI、回传 Worker、起草及确认发布。`host.github.run` 提供 Agent 入口，支持签名 Webhook 与可选 Actions 草稿。 |
 | [features/terminal-control.md](features/terminal-control.md) | **终端控制**：写入游标、PNG 路径与文本回执、有界文本/静默等待及取消/退出/重启边界 |
 | [features/tool-discovery.md](features/tool-discovery.md) | **宿主工具面**：常驻直调、域级 run、技能文档与角色权限。 |
@@ -94,7 +94,7 @@
 | [features/intelligent-ui.md](features/intelligent-ui.md) | **智能界面（生成式交互 UI）**：统一 `ui.render` HTML 创作入口与 20 个公共组件；离线 D3/Three.js（含 OrbitControls）；声明式计算与定位诊断、分页/虚拟表、日期/级联/树/本地文件导入、步骤/清单、分段选择；GUI 自然高度/主动折叠、CLI 自动打开会话专属 UI 聚合页、共享状态与受控动作、模型公开选择、主题字体同步；旧九型模板已移除 |
 | [features/chat-message-avatar.md](features/chat-message-avatar.md) | **会话消息头像**：用户设置 / 调度工作区图标 / 宿主方印 / 跨会话代理职业头像；普通 AI 回复无头像；连续省略、悬浮发送者名、即时偏好与历史身份 |
 | [features/subagent-characters.md](features/subagent-characters.md) | **子代理职业角色**：24 张内置头像与名字、宿主轮选分配、创建命名、职业身份及旧汇报历史快照；新通信走宿主邮箱 |
-| [features/gui-worker-session.md](features/gui-worker-session.md) | **GUI Worker 会话**：chat surface runtime（Pi/Claude/**Codex（GUI）**/**ACP**，Cursor 走 ACP；DSH 已移除）；AgentSessionHost + driver 合同、权限与审批、路径点击、打包及鉴权探测 |
+| [features/gui-worker-session.md](features/gui-worker-session.md) | **GUI Worker 会话**：chat surface runtime（Pi/Claude/**Codex（GUI）**/**ACP**，Cursor 走 ACP；DSH 已移除）；AgentSessionHost + driver 合同、权限与审批、路径点击、打包及鉴权探测；Codex 输出帧限额与图片投影（`image_generation` 的 `savedPath` 在工具卡内联缩略图 + 点击大图；主进程只放行 `generated_images` 根内 realpath 归一的真实图片） |
 | [features/agent-runtime-registration.md](features/agent-runtime-registration.md) | **内置 Runtime 与 Harness 接入**：产品目录、内置 CLI 脚本、GUI Driver、ACP 预设与预检 |
 | [features/qwen-code.md](features/qwen-code.md) | **Qwen Code 接入**：Qwen CLI/ACP、模型与审批选项、Skills 目录和 `~/.qwen/settings.json` MCP 管理 |
 | [features/runtime-kernel.md](features/runtime-kernel.md) | **Runtime Kernel**：域依赖、LifecycleScope、启动失败回收和调度事件泵的首个真实域接入 |
@@ -106,7 +106,7 @@
 | [features/node-repl.md](features/node-repl.md) | **node-repl 持久代码执行（S2.2/T2）**：每会话持久执行内核跑在独立 worker_threads Worker（跨调用 globalThis）；generation 单调防 ABA；超时/取消由主进程 terminate 硬杀并重建上下文（不静默，同步/异步死循环均可杀）；会话关闭/退出释放；工具面 node_repl.js（用户语言 title） |
 | [features/core-context-compression.md](features/core-context-compression.md) | **Core 上下文压缩**：已消费结果的原位摘录、跨代检查点和当前分支证据取回 |
 | [features/model-request-viewer.md](features/model-request-viewer.md) | **模型请求录制**：Core 会话、扩展 AI 侧栏与调度共用 `/record-requests` 和「录制中」入口，查看实际 HTTP 正文、对照 Core 压缩来源并导出原始请求 ZIP |
-| [features/trajectory-view.md](features/trajectory-view.md) | **Harness 透明模式**：通过 GUI 会话顶栏菜单在用户气泡中查看实际发送的文本，按引擎支持显示注入快照、插话、模型调用计量和压缩点 |
+| [features/trajectory-view.md](features/trajectory-view.md) | **Harness 透明模式**：通过 GUI 会话顶栏菜单在用户气泡中预览已发送的文本，隐藏宿主自动说明，并按引擎支持显示注入快照、插话、模型调用计量和压缩点 |
 | [features/turn-checkpoint.md](features/turn-checkpoint.md) | **轮次文件改动与 checkpoint**：GUI/调度轮末文件卡、悬浮 Diff 与右侧审阅；中断后编辑/发送前询问回退；并行会话同文件冲突静默记录并在回退时说明；可核实归属的文本修改支持回退，内容/文件指纹/活动回合/可写范围校验保留后续修改；shell 和仅有路径的 runtime 事件标明来源未确认。工具边界 checkpoint 元信息继续保留 |
 | [features/composer-rich-input.md](features/composer-rich-input.md) | **Composer 富文本输入**：contenteditable 输入核替代 textarea+镜像层，批注/@文件//技能为原子胶囊（整删/跳光标/真 hover）；同步回路、序列化契约不变、粘贴净化与已知边界 |
 | [features/suggestion-capsules.md](features/suggestion-capsules.md) | **建议胶囊与回复补全**：GUI、调度和 CLI 模型提供最多 3 条建议回复，空输入框灰字预览、胶囊切换、Tab 接受为草稿；调度提问卡选项不进入建议框 |
@@ -180,6 +180,7 @@
 
 ## 方案与计划（plans/）
 
+- [审批迁移到常规 Pi 会话](plans/safety-native-pi-session.md)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
 
 计划状态和生命周期见[计划索引](plans/README.md)：活跃方案留在 `plans/` 根目录；已有实现证据的方案移入 `plans/implemented/`；待验收、部分实施与待决策方案仍留在活跃区；被取代或取消的方案进入 `plans/archive/`。

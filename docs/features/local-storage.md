@@ -44,6 +44,8 @@
 
 一次最多处理 1000 项，含必删及勾选的建议项。确认框列出相关项目和影响，初始焦点在取消。主进程独立重算依赖闭包，拒绝遗漏必删项或形成环的请求。删除前核对现行登记、完整依赖集合和目标身份，并预检所有选中的 Git 资源与扩展包。预检失败会保留受影响的依赖组。执行中重新确认依赖已删除，新的引用或必删项失败会阻止删除被引用资源。逐项结果允许报告执行阶段的部分完成，独立的项目仍可继续。
 
+托管根目录（会话文件目录与附件、交接、轮次改动目录）在一次清理批次内只核验一次（只缓存成功结果）：批量删除数百个会话不再为每个会话重复 `realpath`/`lstat` 同一批根目录。被重定向的根目录不缓存，仍然只让受影响的会话项失败并保留文件，与逐项核验时的语义一致。
+
 `localStorage:startCleanup` 接受最近 10 分钟的扫描 ID 和已确认的选择，由 `localStorage:cleanupStatus` 查询进度。实例内同时运行一个清理任务，尝试过的项目需要重新扫描才能重试。已删除依赖的边即时失效，同一扫描的其余项目仍可继续选择。会话移除后的附件和交接清理单独显示后台状态。
 
 ## 清理能力
@@ -80,6 +82,6 @@
 | `src/main/extensions/extensionAppSystem.ts` | 全局扩展包与工作区激活登记和生命周期 |
 | `src/shared/i18n/locales/fragments/local-storage.ts` | 新增中英文文案 |
 
-定向回归覆盖共享 worktree 的依赖闭包、后加入的引用、失败保留、截图与日志身份、扩展工作区停用及建议项重新计算。`test/local-storage-worktree-integration.mjs` 使用隔离真实 Git 和会话服务验证缺失登记、未合入分支保留及显式丢弃后的共享 worktree 删除。`test/local-storage-dependencies-visual.mjs` 用生产设置组件验证焦点、依赖确认和可选项，覆盖深浅主题与宽窄窗口。`test/e2e/local-storage-ipc.spec.ts`、`test/e2e/local-storage-manual-scan.spec.ts` 和 `test/e2e/local-storage-batch.spec.ts` 使用隐藏 Electron 窗口、隔离 userData 和真实 preload / IPC 验证依赖清单、手动扫描与批量结果，会话后端由测试替身驱动。
+定向回归覆盖共享 worktree 的依赖闭包、后加入的引用、失败保留、截图与日志身份、扩展工作区停用及建议项重新计算。`test/local-storage-worktree-integration.mjs` 使用隔离真实 Git 和会话服务验证缺失登记、未合入分支保留及显式丢弃后的共享 worktree 删除。`test/local-storage-dependencies-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 用生产设置组件验证焦点、依赖确认和可选项，覆盖深浅主题与宽窄窗口。`test/e2e/local-storage-ipc.spec.ts`、`test/e2e/local-storage-manual-scan.spec.ts` 和 `test/e2e/local-storage-batch.spec.ts` 使用隐藏 Electron 窗口、隔离 userData 和真实 preload / IPC 验证依赖清单、手动扫描与批量结果，会话后端由测试替身驱动。
 
-`test/e2e/local-storage-maintenance.spec.ts` 在两次启动之间验证「其他数据」的确认、排队和实际文件清理，并核对未选数据。`test/local-storage-maintenance-visual.mjs` 覆盖深浅主题及宽窄窗口下的确认与等待重启状态。主进程回归覆盖 SQLite 伴随文件、文件占用时的还原和重试、程序中断与跨目录链接。
+`test/e2e/local-storage-maintenance.spec.ts` 在两次启动之间验证「其他数据」的确认、排队和实际文件清理，并核对未选数据。`test/local-storage-maintenance-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 覆盖深浅主题及宽窄窗口下的确认与等待重启状态。主进程回归覆盖 SQLite 伴随文件、文件占用时的还原和重试、程序中断与跨目录链接。

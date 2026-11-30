@@ -4,7 +4,11 @@
 
 ## 功能职责
 
-调度提示词分为 stable 正文/用户规约/回复语言、dynamic 能力附录、workspace-context 目录快照。回复语言规则以英文给出，使用自定义正文时同样生效。用户指定回复语言时遵从指定，否则跟随用户最近用自己的话表达请求时所用的语言。R5 后调度常驻清单即全部可用面：工具原生注册带 schema 直调，九域经 X.run 单入口（executor 内按 action 展开真实目标），无发现层；回合裁剪共用当前范围。
+内置调度正文默认优先派 Worker。调度负责理解用户意图、拆分任务、写 brief、派发与跟踪、验收合入，并向用户汇总决策和证据。Worker 负责根因调查、复现、运行测试，以及代码、测试、文档和数据的实施。调度初查只用于定位任务和准备 brief，上限为 3 次定向只读工具调用或 3 分钟，以先到者为准。需要继续调查时，立即派 Worker 并交接症状、假设和文件线索。调度自行处理仅限用户明确要求、紧急止血，以及答复或派发所需的简单只读查询。采用例外时简短说明理由。看似很小的任务同样遵循这条规则。
+
+可独立推进的事项一次批量派出，宿主并发队列承接超额任务，`queued` 表示排队。可能并行改文件的 Worker 默认用 `isolation=isolated`，干净仓库同样适用。`shared` 仅用于只读审查、延续既有 shared 任务或刻意串行。brief 指明仓库、任务树范围和负责文件，合入逐个进行。调度先确认收到请求，并在取得回执时告知用户哪些工作已派发或排队。之后在需要决策、进展实质变化或有交付证据时汇报。
+
+调度提示词分为 stable 正文/用户规约/回复语言、dynamic 能力附录、workspace-context 目录快照。内置正文由 `buildDefaultDispatcherAppendBody()` 生成，设置了自定义正文时使用该正文。回复语言规则以英文给出，使用自定义正文时同样生效。用户指定回复语言时遵从指定，否则跟随用户最近用自己的话表达请求时所用的语言。R5 后调度常驻清单即全部可用面：工具原生注册带 schema 直调，九域经 X.run 单入口（executor 内按 action 展开真实目标），无发现层；回合裁剪共用当前范围。
 
 注入成本和缓存 token 进入上下文快照；全部注入点登记于 injection-registry.ts。压缩、跨日提醒与上下文回读保持独立职责。
 
@@ -329,7 +333,7 @@ headless 会话按隐藏面 ① 过滤扩展工厂注册集（静态+动态 def�
 - **缓存命中率**：字段已透传，但「命中率」比率与逐回合 cacheRead 曲线未算——pi 侧
   只有会话累计值，逐回合需订阅回合 usage 事件另行聚合。
 - **A2 第三档**（规约挪首条 user 消息 system-reminder 附件）未做，见 plan P2 项。
-- GUI Worker 在 `agentSession/host/connection.ts` 生成首条引擎输入的宿主说明，`host/injection.ts` 记录快照。
+- GUI Worker 在 `agentSession/host/connection.ts` 生成首条引擎输入的宿主说明，`host/injection.ts` 记录快照。新建 GUI 委派和定时任务由 `workerBrief.ts` 将派活契约包装为同格式的 automatic 宿主块，并把任务正文放在块外。任务气泡和 [Harness 透明](trajectory-view.md) 预览省略派活块，完整输入仍随发送记录保留。
 - 旧 `SUMMARY_GROUPED`（browser 整组折叠）与 `SUMMARY_MAX` 截断已删；A1 的组级地图
   与其 4000 字符硬预算三级降级（`catalogSummaryText/ForBudget`、`CATALOG_SUMMARY_BUDGET`）
   也在 A6（R5）随主消费方消失一并删除，被「Available tools 行内标注 + 瘦身附录」取代。

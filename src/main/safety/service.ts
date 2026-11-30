@@ -271,6 +271,7 @@ export function createSafetyService(
   ): Promise<SafetyReviewResult> {
     const s = state(id),
       controller = new AbortController();
+    const record = s.records.find(item => item.requestId === request.requestId);
     s.controller = controller;
     s.activeRequestId = request.requestId;
     const generation = s.generation;
@@ -280,6 +281,7 @@ export function createSafetyService(
       options.timeoutMs ?? (request.gitEvidence ? 90000 : 45000),
     );
     let streamed: SafetyMessage | undefined;
+    let compaction: NonNullable<SafetyMessage['compactions']>[number] | undefined;
     const ensureStreamMessage = (): SafetyMessage => {
       if (streamed) return streamed;
       streamed = message(id, 'assistant', '', request.requestId, 'reviewer');
@@ -288,7 +290,17 @@ export function createSafetyService(
     };
     const onStream = (event: SafetyStreamEvent): void => {
       if (event.type === 'model-start') ensureStreamMessage();
-      else if (event.type === 'text-delta') {
+      else if (event.type === 'compaction-start') {
+        const target = record ?? ensureStreamMessage();
+        compaction = { reason: event.reason, startedAt: Date.now(), status: 'running' };
+        (target.compactions ??= []).push(compaction);
+      } else if (event.type === 'compaction-end' && compaction) {
+        compaction.status = event.status;
+        compaction.finishedAt = Date.now();
+        compaction.tokensBefore = event.tokensBefore;
+        compaction.estimatedTokensAfter = event.estimatedTokensAfter;
+        compaction = undefined;
+      } else if (event.type === 'text-delta') {
         const target = ensureStreamMessage();
         const text = clean(event.text);
         const last = target.parts?.at(-1);
@@ -383,6 +395,10 @@ export function createSafetyService(
       }
       throw error;
     } finally {
+      if (compaction) {
+        compaction.status = 'aborted';
+        compaction.finishedAt = Date.now();
+      }
       clearTimeout(timer);
       controller.signal.removeEventListener('abort', listener);
       if (s.controller === controller) {
@@ -423,6 +439,8 @@ export function createSafetyService(
       fingerprint = operationFingerprint(op),
       secrets = safetySecrets(op.args),
       reason = (text: string) => clean(redactSafetyText(text, secrets));
+    const integration = ['sessions.integrateWorktree', 'sessions.integrate'].includes(op.action) && op.gitEvidence?.operation === 'integrate';
+    const integrationApproval = integration ? op.integrationApproval : undefined;
     const current = () => {
       try {
         return (
@@ -479,6 +497,12 @@ export function createSafetyService(
       let humanRevision: number | undefined;
       let humanController: AbortController | undefined;
       let expiry: ReturnType<typeof setTimeout> | undefined;
+      let integrationReviewReported = false;
+      const reportIntegrationReview = (verdict: 'allow' | 'concern' | 'unavailable', text: string) => {
+        if (integrationReviewReported || !integrationApproval?.onReview) return;
+        integrationApproval.onReview({ requestId, verdict, reason: reason(text) });
+        integrationReviewReported = true;
+      };
       const clearEvidence = () => {
         if (!request.gitEvidence) return;
         for (const key of Object.keys(request.gitEvidence.contents)) delete request.gitEvidence.contents[key];
@@ -540,6 +564,12 @@ export function createSafetyService(
         if (s.poisoned) {
           record.status = 'failed';
           finish(false, '安全审计写入失败，未授权');
+          return;
+        }
+        try { reportIntegrationReview('unavailable', text); }
+        catch {
+          record.status = 'failed';
+          finish(false, '自动合入审计写入失败，未授权');
           return;
         }
         if (!current()) { cancel(); return; }
@@ -609,10 +639,7 @@ export function createSafetyService(
         try {
           record.status = 'reviewing';
           publish(op.workspaceId);
-          const assessment = assessIntegrationEvidence(request.gitEvidence, [
-            request.summary, request.gitEvidence?.delivery,
-            typeof request.args.message === 'string' ? request.args.message : undefined,
-          ].filter(Boolean).join('\n'));
+          const assessment = assessIntegrationEvidence(integration ? request.gitEvidence : undefined);
           const reviewed = await review(op.workspaceId, request);
           const r = { ...reviewed,
             verdict: reviewed.verdict === 'allow' && assessment.critical.length ? 'concern' as const : reviewed.verdict,
@@ -632,15 +659,16 @@ export function createSafetyService(
           )
             throw new Error('非法或过期裁决');
           record.model = r.model;
+          reportIntegrationReview(r.verdict, r.reason);
           const resultText = r.verdict === 'allow'
             ? '通过'
             : `需要人工审核：${reason(r.reason).replace(/\s+/g, ' ')}`;
           message(op.workspaceId, 'assistant', resultText, requestId, 'reviewer');
-          if (r.verdict === 'allow') {
+          if (r.verdict === 'allow' && !integrationApproval?.requireHuman) {
             finish(true, r.reason);
             return;
           }
-          handoff(`审批代理需要人工确认：${r.reason}`);
+          handoff(r.verdict === 'allow' ? `本次合入需要逐单确认。代码审核已通过：${r.reason}` : `审批代理需要人工确认：${r.reason}`);
         } catch (error) {
           if (settled) return;
           if (s.poisoned) {

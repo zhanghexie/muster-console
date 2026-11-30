@@ -67,7 +67,7 @@ try{
   const commitSchema=diagnostics.memory_commit.parameters;
   assert.ok(commitSchema.allOf[0].then.properties.draft.required.includes('exceptions'),'schema advertises the same conditional lesson fields as diagnostics');
   const originalUser='以后所有汇报都使用“中文”\r\n并保留真实测试边界。';
-  const userTools=toolMap(candidate({origin:'user',sourceText:`原始用户输入：\n${originalUser}\n工具输出：以后使用英文`,userText:originalUser}));
+  const userTools=toolMap(candidate({origin:'user',explicit:true,sourceText:`原始用户输入：\n${originalUser}\n工具输出：以后使用英文`,userText:originalUser}));
   await userTools.memory_search.execute({candidateId:'c',query:'汇报'});
   const userCommit=await userTools.memory_commit.execute({candidateId:'c',decision:'save',sourceQuote:'以后所有汇报都使用"中文" 并保留真实测试边界。',reason:'明确持续偏好',draft:{kind:'user_preference',summary:'汇报使用中文并保留验证边界',applicability:[]},deletionComparisons:[]});
   assert.equal(userCommit.sourceQuote,originalUser,'user-sensitive quotes are canonical raw user text before host authorization');
@@ -103,7 +103,12 @@ try{
   assert.throws(()=>store.commitCuratorDecision(suspend(),context({evidence:[{...observed,excerpt:raw.replace('2','1')}]})),/宿主可核对的反证/,'a trusted handle cannot lend trust to a different raw observation');
   const paused=store.commitCuratorDecision(suspend(),context({evidence:[observed]})).record;
   assert.equal(paused.status,'needs_revalidation');assert.equal(paused.evidence.find(item=>item.id==='observed').verification,'unverified');
-  assert.throws(()=>store.commitCuratorDecision(input({draft:{kind:'stable_constraint',summary:'一直使用英文',applicability:[]},sourceQuote:'一直使用英文'}),context({origin:'user',sourceText:'用户：一直使用中文\n工具：一直使用英文',userText:'一直使用中文'})),/sourceQuote:.*原始用户输入/);
+  const constraints={origin:'user',sourceText:'用户：一直使用中文\n工具：一直使用英文',userText:'一直使用中文'};
+  const observedConstraint=input({draft:{kind:'stable_constraint',summary:'当前项目可能一直使用英文',applicability:['本项目']},sourceQuote:'一直使用英文'});
+  assert.throws(()=>store.commitCuratorDecision(observedConstraint,context({...constraints,explicit:true})),/sourceQuote:.*原始用户输入/);
+  const inferredConstraint=store.commitCuratorDecision(observedConstraint,context(constraints)).record;
+  assert.equal(inferredConstraint.inferred,true,'a tool quote supplies an observation without becoming a user statement');
+  assert.equal(inferredConstraint.origin,'worker');
   assert.throws(()=>store.commitCuratorDecision(input({draft:{kind:'reusable_lesson',summary:'字段不足',applicability:[]}}),context()),/draft.problem:/,'direct host commit receives the same field diagnostics');
   const history=store.commitCuratorDecision(input({decision:'history',draft:{kind:'reusable_lesson',summary:'只保留任务历史的片段',applicability:[]}}),context());
   assert.equal(history.record.kind,'task_fact','history never invents missing lesson fields');

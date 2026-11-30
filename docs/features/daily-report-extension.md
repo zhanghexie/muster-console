@@ -23,7 +23,7 @@
 - `ui.json` 保存日历宽度和待办分组折叠状态
 - `reports/<YYYY-MM-DD>.md` 保存生成后的日报
 - `ma.journal` 读取工作区日志日期和正文
-- `ma.llm.chat` 只在用户点击生成或重新生成日报时调用
+- `ma.llm.chat` 只在用户点击生成或重新生成日报时调用。宿主按 `daily-report` 身份省略 `max_tokens`，无需更新已安装的日报包；输出预算由当前端点决定，支持 `light` 的目录模型默认用轻量思考
 - `ma.commands.execute('dispatch', ...)` 负责派活和跳转 Worker 会话
 
 待办新增、编辑、状态切换、删除和派活记录统一经过 `ma.agent.domain.command` 进入 `DomainRuntime`。Domain 通过通用 broker 读写数据文件，写入后递增版本并发布 `state.changed`。面板收到事件后重新读取数据、日志日期和报告列表，更新日历、待办与详情。面板自己的命令完成后也刷新界面；异步刷新和详情读取都有代际保护，旧响应不会覆盖新日期或新语言。

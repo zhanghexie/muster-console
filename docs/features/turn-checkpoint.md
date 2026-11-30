@@ -152,7 +152,7 @@ Shell/脚本不触发轮末扫描。模型可在写入前调用 `host.turnChange
 - 调度会话 `ChatMessage` 暂未挂 checkpoint 字段（轮内工具边界只在 GUI Worker 链路产生）。
 - `sanitizeRestoredMessages` 恢复消毒**不剥离** checkpoints（历史落账，非进行时状态）。
 
-本次卡片回归：`test/unit/turn-changes.spec.tsx` 覆盖默认三文件、展开/折叠/快速反转、隐藏项 inert、新轮次重置、历史警告及上下边缘定位；`test/turn-changes-card-visual.mjs` 使用生产组件验证深浅主题与宽窄布局、全局 Tooltip，以及异步 Diff 加载过程每个可见帧不覆盖触发行。`--baseline-preview` 在隔离夹具中加载 HEAD 的旧浮层实现作为负向对照；2026-10-18 实测旧版可见帧 bottom=1060 / top=560 / anchor=635，逐帧检查转红，修复版通过。浏览器模拟 IPC 不替代真实 Electron 或具体项目扫描耗时验收。
+本次卡片回归：`test/unit/turn-changes.spec.tsx` 覆盖默认三文件、展开/折叠/快速反转、隐藏项 inert、新轮次重置、历史警告及上下边缘定位；`test/turn-changes-card-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用生产组件验证深浅主题与宽窄布局、全局 Tooltip，以及异步 Diff 加载过程每个可见帧不覆盖触发行。`--baseline-preview` 在隔离夹具中加载 HEAD 的旧浮层实现作为负向对照；2026-10-18 实测旧版可见帧 bottom=1060 / top=560 / anchor=635，逐帧检查转红，修复版通过。浏览器模拟 IPC 不替代真实 Electron 或具体项目扫描耗时验收。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

@@ -55,6 +55,7 @@ export interface CanvasControlsProps {
   toastPresence: Presence;
   undoArrange: () => void;
   linkMenu: LinkMenuPayload | null;
+  forkPending: boolean;
   sourceById: Map<string, FreeCanvasItem>;
   onLinkMenu: (id: string) => void;
   closeLinkMenu: () => void;
@@ -75,12 +76,14 @@ export function CanvasControls(props: CanvasControlsProps): React.JSX.Element {
     toastPresence,
     undoArrange,
     linkMenu,
+    forkPending,
     sourceById,
     onLinkMenu,
     closeLinkMenu
   } = props;
   const { t } = useTranslation();
   const hint = t('空白拖动框选 · 空格或右键拖动平移 · 滚轮缩放 · 双击空白新建 · 从节点圆点拉到空白可 fork / 交接 / 落便签');
+  const forkUnsupported = linkMenu !== null && (sourceById.get(linkMenu.from)?.forkSupport ?? 'none') === 'none';
 
   return (
     <>
@@ -192,11 +195,8 @@ export function CanvasControls(props: CanvasControlsProps): React.JSX.Element {
             {
               id: 'fork',
               label: t('Fork'),
-              disabled: (sourceById.get(linkMenu.from)?.forkSupport ?? 'none') === 'none',
-              title:
-                (sourceById.get(linkMenu.from)?.forkSupport ?? 'none') === 'none'
-                  ? t('该类型暂不支持')
-                  : undefined
+              disabled: forkPending || forkUnsupported,
+              title: forkPending ? t('fork 中') : forkUnsupported ? t('该类型暂不支持') : undefined
             },
             {
               id: 'handover',

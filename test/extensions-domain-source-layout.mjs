@@ -9,15 +9,20 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const compile = createSharedCompiler(repo, path.join(repo, '.tmp', 'extensions-source-layout-compile'));
 const { ExtensionSourceLayout, extensionGlobalSourceDirectory } = await import(pathToFileURL(compile('main/extensions/extensionSourceLayout.ts')));
 
-const layout = new ExtensionSourceLayout({ userData: path.join('C:', 'Users', 'tester', 'AppData', 'Muster') });
+// 绝对路径固定驱动器根：`path.join('C:', ...)` 是驱动器相对路径，会随 checkout 所在盘变成
+// `<cwd>\Users\...`，在 C 盘检出上会与本用例期望冲突（2026-11-29 修正）。
+const windows = process.platform === 'win32';
+const userData = windows ? 'C:\\Users\\tester\\AppData\\Muster' : '/Users/tester/AppData/Muster';
+const projectRoot = windows ? 'D:\\Workspace' : '/Workspace';
+const layout = new ExtensionSourceLayout({ userData });
 const global = layout.global('daily-report');
 assert.equal(global.copiedPerWorkspace, false);
-assert.equal(global.directory, path.resolve('C:', 'Users', 'tester', 'AppData', 'Muster', 'extensions', 'global', 'daily-report'));
+assert.equal(global.directory, path.resolve(userData, 'extensions', 'global', 'daily-report'));
 
-const project = layout.project(path.join('D:', 'Workspace'), 'project-tool');
+const project = layout.project(projectRoot, 'project-tool');
 assert.equal(project.copiedPerWorkspace, true);
-assert.equal(project.directory, path.resolve('D:', 'Workspace', '.muster', 'extensions', 'project-tool'));
-assert.deepEqual(layout.resolve({ scope: 'global', extensionId: 'daily-report', controlRoot: path.join('D:', 'Workspace') }), global);
+assert.equal(project.directory, path.resolve(projectRoot, '.muster', 'extensions', 'project-tool'));
+assert.deepEqual(layout.resolve({ scope: 'global', extensionId: 'daily-report', controlRoot: projectRoot }), global);
 assert.throws(() => layout.resolve({ scope: 'project', extensionId: 'project-tool' }), /control root/);
 assert.throws(() => layout.global('../outside'), /Invalid extension id/);
 assert.equal(extensionGlobalSourceDirectory('/profile', 'bookshelf', '/global-extensions'), path.resolve('/global-extensions/bookshelf'));

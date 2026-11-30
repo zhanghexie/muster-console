@@ -76,6 +76,7 @@ const NATIVE_CLASS: Record<string, GuiToolPermissionClass> = {
   file_change: 'edit',
   mcp_tool_call: 'mcp',
   web_search: 'read',
+  image_generation: 'edit',
   todo_list: 'status'
 };
 

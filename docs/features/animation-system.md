@@ -51,6 +51,7 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 --ease-hover:    ease-out;                         /* 微交互 */
 --ease-move:     cubic-bezier(0.33, 0.1, 0.25, 1); /* 大位移（虚拟屏/工作区胶片/全局看板） */
 --ease-loop:     cubic-bezier(0.37, 0, 0.63, 1);   /* 对称缓入缓出（循环装饰、双向伸缩） */
+--ease-linear:   linear;                          /* 匀速循环（思考扫光） */
 --dur-micro:   120ms;  /* hover/图标；菜单退场；xfade 旧视图淡出 */
 --dur-menu:    160ms;  /* 菜单/小浮层 */
 --dur-panel:   280ms;  /* 面板/弹窗入场 */

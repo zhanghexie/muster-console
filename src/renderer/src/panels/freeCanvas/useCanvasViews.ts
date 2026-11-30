@@ -11,6 +11,7 @@ import {
   edgeAnchors,
   endTangent,
   groupBoxOf,
+  nodeRect,
   portAnchor,
   workspaceHullOf,
   type FreeEdge,
@@ -20,7 +21,7 @@ import {
   type FreeRect,
   type FreeSticky
 } from '../freeViewGeom';
-import type { FreeCanvasItem } from './types';
+import type { CanvasForkStub, FreeCanvasItem } from './types';
 
 export interface CanvasViewsOptions {
   edges: FreeEdge[];
@@ -32,6 +33,7 @@ export interface CanvasViewsOptions {
   rectOf: (id: string) => FreeRect | null;
   hOf: (id: string) => number;
   stickyById: ReadonlyMap<string, FreeSticky>;
+  forkStubs: CanvasForkStub[];
   linkDrag: {
     from: string;
     fromPort: FreePort;
@@ -50,6 +52,13 @@ export interface EdgeView {
   angle: number;
   aName: string;
   bName: string;
+}
+
+export interface ForkStubView {
+  id: string;
+  world: FreePoint;
+  sourceName: string;
+  path: string;
 }
 
 export interface GroupView {
@@ -71,8 +80,9 @@ export function useCanvasViews(options: CanvasViewsOptions): {
   groupViews: GroupView[];
   hullViews: HullView[];
   linkPath: { path: string } | null;
+  forkStubViews: ForkStubView[];
 } {
-  const { edges, groups, items, nodes, visibleIdSet, rectOf, hOf, stickyById, linkDrag } = options;
+  const { edges, groups, items, nodes, visibleIdSet, rectOf, hOf, stickyById, linkDrag, forkStubs } = options;
   const { t } = useTranslation();
 
   const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
@@ -94,6 +104,16 @@ export function useCanvasViews(options: CanvasViewsOptions): {
       return [{ e, path, an, mid, angle, aName, bName }];
     });
   }, [edges, byId, visibleIdSet, rectOf, stickyById]);
+
+  const forkStubViews = useMemo(() => {
+    return forkStubs.flatMap(({ id, world, from, fromPort, toPort }) => {
+      const item = byId.get(from);
+      const source = rectOf(from);
+      if (!item || !source) return [];
+      const { a, aOut, b, bOut } = edgeAnchors(source, nodeRect(world), fromPort, toPort);
+      return [{ id, world, sourceName: item.name, path: bezierPath(a, aOut, b, bOut) }];
+    });
+  }, [forkStubs, byId, rectOf]);
 
   const groupViews = useMemo(() => {
     return groups.flatMap((g) => {
@@ -137,5 +157,5 @@ export function useCanvasViews(options: CanvasViewsOptions): {
     return { path: bezierPath(a.p, a.out, linkDrag.to, linkDrag.toOut) };
   }, [linkDrag, rectOf]);
 
-  return { edgeViews, groupViews, hullViews, linkPath };
+  return { edgeViews, groupViews, hullViews, linkPath, forkStubViews };
 }

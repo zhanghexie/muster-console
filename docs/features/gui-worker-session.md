@@ -4,7 +4,7 @@
 
 已有 GUI 会话可以作为本地假模型的素材，在工作台里重复播放文本增量和工具卡。[用真实会话回放聊天](session-replay.md)
 
-流式正文与工具卡以独立事件先进入会话日志，再发布到窗口和订阅者；追加失败不发布对应事件。正文事件只携带增量，工具事件按 tool ID 更新单卡，回合元数据节流不再复制整条 assistant。结构变化显式保存变更消息后再同步尾部；新计划卡需同时记录旧 pending 卡的失效状态，确保事件恢复与 live 一致。写后队列仍有短暂未刷盘窗口，退出/关闭等待 flush，不承诺每个 token fsync。
+流式正文与工具卡以独立事件先进入会话日志，再发布到窗口和订阅者；追加失败不发布对应事件。正文事件只携带增量；Codex 命令输出等工具进度事件也只记录本次新增输出和工具标识，不重复编码累计输出。工具开始、整卡更新及最终结果仍保存单卡，窗口继续收到单卡推送，历史恢复与演示回放都能重放进度。回合元数据节流不复制整条 assistant。结构变化显式保存变更消息后再同步尾部；新计划卡同时记录旧 pending 卡失效。未写入窗口、队列背压和关闭约定见 [Runtime Kernel](runtime-kernel.md)。
 
 GUI 清空会话并开始新对话时，宿主 ID 不变，但会清理旧对话的[待办提醒](session-reminders.md)并通知界面刷新；待办清理失败沿用清空未完成的阻断和重试行为。清空保留执行 entry，删除旧历史与 writer 后，在引擎句柄重置成功、解除清空保护前，为该 entry 重新 retain 已知为空的投影。随后范围读取和元数据时间线返回真实空状态，旧注入详情不可访问；下一次发送使用新 writer，不恢复旧元数据。
 
@@ -162,7 +162,7 @@ src/renderer/src/styles/chat.css        工具卡可视化（.tool-diff 红绿�
 | `src/main/sessions/createTerminal.ts` `createAgentTerminalSession`（`sessions.ts` 委托） | chat 忽略 initialPrompt/injectHostIntro（空会话只物化系统提示） |
 | `src/main/sessions.ts` `select` | chat 会话选中即幂等 `chatBridge.open`（重启后恢复入口；2026-08-26 修复） |
 | `sessions.close` / `sessions.restartConversation` | chat → `close(purgeHistory)` 仅左栏删会话时清落盘（应用侧 json + 引擎侧数据，见「落盘生命周期」）；退出/切走只释放 driver；`refresh` 只中止当前回合 |
-| `src/main/tasks/delegate.ts` | chat：建会话后 `agentSessions.send(派活契约 + 任务正文)`，mode `gui-prompt`，跳过 waitTerminalReady |
+| `src/main/tasks/delegate.ts` | chat：建会话后 `agentSessions.send(automatic 派活块 + 任务正文)`，mode `gui-prompt`，跳过 waitTerminalReady |
 | `messages/assignment.ts` / `messages/wake.ts` | 旧版 GUI 首信和后续邮件的兼容投递 |
 | `runtime/host.ts` | chat runtime 误走 allocate/resolveLaunch/scriptPath 明确抛错；migrateBuiltinHints 合并新 builtin 种子（老用户升级即见 Pi；旧 dsh 条目合并时清除） |
 | `agent/systemPrompt.ts` | 调度知道 surface=chat 的 runtime 也可 sessions.create（task 仍极简） |
@@ -386,13 +386,13 @@ Muster Core connect 用工作台 `resolveLlmConfigWithReload` 解析服务商和
 
 `materializeGuiWorkerPrompt` 先介绍 Muster 如何托管会话及 Harness 如何执行模型回合，再给出当前 Worker 或子代理身份、Muster 会话 ID 和目录范围。单根共享目录将源根、工作目录及读写范围合并一行。多根和隔离场景展示各源根、目录权限和映射。其后给出实际注册工具的协作提示和全局行为规约。Pi 加载项目指令时，逐字相同的规约沿用项目指令中的副本。Host 仅在完整说明待投递时给 GUI Harness 提供 `firstPromptPrefix`（沿用字段名），各 driver 用 `<muster_host_context source="automatic">` 与 `</muster_host_context>` 包住说明，再通过 `appendGuiHostContext` 以空行分隔附在用户消息之后，用户正文原样保留。宿主按发送文本末尾的完整说明及引擎回执确认投递，重连和冷启动续聊均跳过完整说明。Pi 系列将原生命令和模板的斜杠输入原样交给引擎，首条说明随下一条普通输入投递。分叉上下文、后台摘要、派活、交接、审批反馈、过期读取提示和交互选择按需沿用同一标记，逐轮记忆召回保持原有位置。回执与恢复规则见 [GUI Harness 接入](gui-harness-integration.md)。
 
-从新建任务直接启动时，派活契约和完整任务文本走 `AgentSessionHost.send`，和打开空白会话后发送消息共用同一套聊天转写和引擎投递。GUI 定时任务同样在首条消息前加契约；空会话及旧首信恢复不追加。已注册轮次文件登记工具时，GUI 首条宿主说明提醒 Worker 在审阅可能漏检的文件改动前后登记准确路径，用法见 [轮次文件改动](turn-checkpoint.md)。
+从新建任务直接启动时，`AgentSessionHost.send` 投递 automatic 派活块和块外的完整任务文本，沿用聊天转写和引擎投递路径。GUI 定时任务同样在首条消息前加契约；空会话及旧首信恢复不追加。已注册轮次文件登记工具时，GUI 首条宿主说明提醒 Worker 在审阅可能漏检的文件改动前后登记准确路径，用法见 [轮次文件改动](turn-checkpoint.md)。
 
 调度直接或经父 Worker 派活时，调度有权调整范围、验收口径及实现细节，任务疑问通过 `host.mail.send` 发给调度或父会话，无需向用户确认这些调整。合入、推送、发布、凭据修改、数据删除和对外发送仍需用户明确批准；现有用户指令和工具权限不因契约改变，隔离树 `requestIntegrate` 仍在用户明确批准后调用。契约以调度派活为条件，因为桌面用户也可直接创建任务；详情见 [Worker 创建与任务投递](worker-inject.md#调度权威与不可逆动作边界)。
 
 已注册 `host.sessions.create` 时，首条宿主说明提示 Worker 可把独立子任务交给子代理，传 `asSubagent: true`、`task` 和显式 `isolation`。可用 `inherit: true` 沿用父会话启动设置，也可传 `target: {targetRef}` 选择具体 Harness 和模型。「完全访问」的 Muster Core 父会话可在当前来源使用精确引用启动跨 Harness 子代理。完整创建用法见 [Worker 创建与任务投递](worker-inject.md)。
 
-宿主说明按实际注册的工具提供状态上报、邮件、隔离交付和记忆等调用提示。项目指令由各 Harness 自己加载，工具参数随注册定义提供。模式 persona 和扩展提示、记忆与模式钩子按各自入口运行。目录快照通过 `cwd` 和源根 ID 引用已列出的路径，可读写范围、额外只读范围及隔离映射各自列出。全局行为规约从设置读取并原样附加。默认聊天气泡显示发送的正文（任务首信包括派活契约前缀）。开启 [Harness 透明](trajectory-view.md) 后，用户气泡直接显示 driver 提交的完整文本，图片继续使用附件视图。
+宿主说明按实际注册的工具提供状态上报、邮件、隔离交付和记忆等调用提示。项目指令由各 Harness 自己加载，工具参数随注册定义提供。模式 persona 和扩展提示、记忆与模式钩子按各自入口运行。目录快照通过 `cwd` 和源根 ID 引用已列出的路径，可读写范围、额外只读范围及隔离映射各自列出。全局行为规约从设置读取并原样附加。任务气泡显示正文，省略宿主标记的派活前缀。开启 [Harness 透明](trajectory-view.md) 后，预览省略成对的 automatic 宿主块。完整文本仍由发送记录保留，图片继续使用附件视图。
 
 传统 CLI 随启动简报取得宿主说明，可从原生 MCP 或带会话令牌的本地接口取得工具定义。详见 [Worker 创建与任务投递](worker-inject.md)。
 
@@ -557,6 +557,38 @@ app-server 档暂不支持 MCP elicitation 或密文原生问卷，这类请求�
 会话级思考强度已接入 [通用模型参数](model-parameters.md)：Codex adapter 从所选模型的原生目录保留支持档位和默认值，每轮在 `turn/start.effort` 传入 Host 冻结的 `reasoning`。清除覆盖不传 effort，沿用 CLI 配置。共享 Host/UI 不识别 Codex 原生字段，也不固定五档。旧 `thinkingPolicy=unsupported` 仅控制旧 Pi 思考 IPC，通用参数走独立描述合同。
 
 容量错误 `Selected model is at capacity. Please try a different model.` 来自 Codex 引擎；原始 rollout 的 `event_msg/task_complete.error.codex_error_info=server_overloaded` 可确认模型服务过载。driver 保留原始错误，并在 exec 异常收口时追加「下一条消息会自动 resume 续聊」：这只说明下次发送恢复原线程，不自动重试、不自动换模型，也不保证服务恢复。用户可在本会话模型菜单换模型后发送继续，或稍后重试原模型。排查时对照 `userData/logs/main.log`、`sessions.json` 的 `runtimeResumeToken` 与 `~/.codex/sessions` 对应 rollout 的 `turn_context.model` / 回合错误；不要仅凭模型目录或当前 config.toml 推断失败回合的模型。参见 [官方模型过载说明](https://developers.openai.com/api/docs/guides/error-codes)。
+
+### 输出帧限额与图片投影
+
+worker 与传输层对单帧设 1 MiB 上限（`MAX_APP_SERVER_FRAME_BYTES` / `MAX_APP_SERVER_IMAGE_FRAME_BYTES`），超限帧会让整轮 app-error 收口，Host 随即按「投递状态未知」停止自动重发，因此限额必须只拒绝真正的协议异常，不能把正常图片输出当成故障。
+
+`worker/appServerOutput.mjs` 的 `projectAppServerOutput` 在超过 1 MiB 时投影图片字节，投影是 copy-on-write，不改动原生消息：
+
+- 截图：`mcpToolCall` 且 server=`muster`、tool=`host_desktop_look` 的成功或预览结果换成 `[Desktop screenshot image omitted from host event]`，保留 `ok` 等文本项；失败或被篡改的事件仍走严格校验。
+- 图片生成：`item.type=Extension`（`kind`/`extension.kind` 为 `image_gen.generation`）或 `item.imageGeneration`，其 `result` 里的 base64 换成 `[Image omitted from host event: image/png, N KB]`，`savedPath`、`revisedPrompt`、`generationId`、`failure`、`status` 全部保留。
+- 其他来源：assistant/工具结果中的 `type: image` / `input_image` 条目整体换成文本摘要；内嵌 `data:` URL 与裸 base64（5 种图片签名，≥64 KiB 才判定为图片，内嵌 data URL ≥4 KiB）就地摘要，普通短字符串不动。
+
+投影只对超限帧启用，且只在确实投影到图片时才放行：没有识别到图片的 >1 MiB 帧、投影后仍 >1 MiB 的帧继续报「Codex app-server 输出超限」。图生图输入、失败/中断的图片生成、被截断的结果都不伪装成功——`status`、`failure` 与错误文本原样保留，`savedPath` 是可打开的文件引用。
+
+事件映射侧 `appServerEvents.ts` 把图片生成投影成 `image_generation` 条目（`protocol.ts` 的 `CodexThreadItem`、`streamMap.ts` 的输入/输出投影、`tools/policy.ts` 归为 `edit` 类原生工具），`result` 超过 4096 字符时同样换摘要。
+
+**图片引用闸门与渲染层图片预览（2026-11-05，2026-11-29 加固）**：`image_generation` 工具卡的 `savedPath` 内联渲染 168×168 缩略图，点击开 `ImageLightbox` 大图（`ToolVisuals.classifyTool` 同时给它「生成图片 · prompt」摘要）。`savedPath` 来自模型输出，所以**权威校验在主进程**，渲染层只做词法纵深防御：
+
+1. **主进程闸门**（`drivers/codex/generatedImageRef.ts`，`acceptGeneratedImagePath`）：根目录固定为 `<CODEX_HOME|~/.codex>/generated_images`（`generatedImagesRootFor(env)`，与运行中的 Codex 用同一 home），不接受任何事件输入拼进根；先做词法拦截（非绝对、UNC/协议相对、`..` 段、非图片扩展名、控制字符、超长），再 realpath 归一并判定「仍在根内」「是常规文件」「大小写折叠比较」（Windows/macOS 大小写不敏感，不能靠字符串前缀比）。文件还没落盘或已被清理时，要求父目录 realpath 仍在根内，返回「父目录 realpath + 文件名」——渲染层读不到就走占位，路径仍可见，整张卡片不因时序丢失。
+2. **事件映射**（`appServerEvents.ts`）：把闸门返回值写进 `item.savedPath` 与工具入参，模型给的原始字符串不再进 Host 事件；被拒绝的引用只保留卡片与摘要，并只发一条 `app.warning`（「生成图片路径不在 Codex 生成图片目录内，已仅保留摘要」），不逐条刷屏。`appServerTransport.ts` 按子进程 env 解析根后传给两个 mapper。
+3. **渲染层**：`chatSurface/generatedImageSource.ts` 只从工具事件输入里取 `savedPath` 再挡一轮词法（详见下），`components/ToolImagePreview.tsx` 负责渲染与失败回退。
+
+- 渲染层只认 `input.savedPath`，且必须是 `trim` 后非空、≤1024 字符、不含 `\r`/`\n`/`\u0000`、无 URL scheme（Windows 盘符除外）、拒绝 `//` 协议相对与 UNC、拒绝含 `..` 段、必须绝对路径（`/…`、`X:\…`）、扩展名落在 `shared/mediaKinds` 的图片族。远程 http(s)、`data:`、`file:`、`muster-ws:`、相对路径一律返回空（不渲染 `img`，不猜路径）。工具入参里的其他字段（`result`/`path` 等）不会被当成图片来源。
+- 路径转 URL 复用 `localMarkdownImage` 规则（`muster-ext://f/` 只读协议，webGateway 改写），不新开文件读取通道；base64 仍不进宿主事件。
+- 失败关闭：`img.onerror`（文件被清理、权限不足、非图片内容）与「路径不合法」都显示同尺寸虚线占位 + `role=status` 文案 + 路径文本，尺寸固定所以聊天滚动与流式追加不跳动；占位给出路径是让人能定位文件，不是静默吞掉。
+- 懒加载：`loading=lazy` + `decoding=async`，图片解码不阻塞流式渲染；缩略图 `object-fit: contain` 保持宽高比。
+- 状态无 effect：失败按具体 src 记账（`failedSrc`），换路径自然复位。
+
+已知边界：根目录内指向外部文件的硬链接无法用路径判断区分；同一 `generated_images` 根下的其他会话产物会被接受（同一 Codex 账号的生成结果）。assistant 内嵌图片与其他工具结果仍只有摘要（超限帧的 `type: image` / `input_image` 会被投影成文本），没有可持久化本地路径就不伪造缩略图；`image_generation` 之外的来源想上内联图，需要引擎侧先给出受控本地路径。其他既有边界：`ImageLightbox` 的缩放工具条在约 390px 宽会横向溢出（`position: absolute; left: 50%` 加定宽内容，mermaid 大图同一套工具条同样受影响），这是查看器既有布局限制，不是本次缩略图改动引入，本次未改。
+
+视觉验收（2026-11-05）：用临时 Electron harness 截真实 `ToolImagePreview`（真实 `chat.css` + `muster-ext` 协议读本地 PNG + `resolveAppearance` 注入真暗/亮主题 token），覆盖 920/390 宽 × 深/浅主题 + 点击放大态共 6 张，产物写到 Git 忽略的 `.tmp/ui-captures/` 不入库。结论：缩略图与失败占位在 390 窄栏同为 168×168 不跳动、深浅主题描边与路径文本可读。
+
+回归入口：`test/codex-generated-image-ref.mjs`（主进程闸门：根内真实图片通过并返回 realpath；根外、`..`、UNC、协议相对、`\\?\` 前缀、`file://`、远程、相对路径、根目录本身/目录/非图片/无扩展名、根目录不存在或是文件、大小写变体、symlink/junction 逃逸全部拒绝；未落盘文件按父目录仍在根内才放行）、`test/codex-image-event-mapper.mjs`（mapper + streamMap 的条目、输入、成功/失败输出，以及伪造 `savedPath` 不透出且只警告一次）、`test/codex-image-frame.mjs`（投影与限额，含 2 MiB 图片生成帧、Extension 形状、内嵌 exec 输出里的 data URL、非图片大 base64/大文本仍报超限）、`test/tool-generated-image.mjs`（渲染层路径闸门：三平台绝对路径放行，远程/协议相对/UNC/`..`/scheme/相对/非图片扩展名拒绝）与 `test/unit/tool-image-preview.spec.tsx`（缩略图与懒加载、点击开大图并关闭、点击不冒泡展开工具卡、加载失败回退含路径、非法路径直接占位）。真实 Codex 图片回合未在本机复跑（复现需启动会撞同一 fatal 的 Codex Worker），修复依据是真实 rollout 事件形状与合成帧。
 
 ### 模型目录与会话覆盖
 

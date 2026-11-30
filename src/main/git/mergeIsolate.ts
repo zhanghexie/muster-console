@@ -28,6 +28,7 @@ export type MergeIsolateBranchOpts = {
   /** Task preflight pins the source commit, independent of a later ref update. */
   sourceCommit?: string;
   sourceGitlinks?: readonly TaskGitlinkMerge[];
+  approvedIntegration?: import('./approvedIntegration').ApprovedIntegration;
 } & MergeIsolateOptions;
 
 /** 仓库可挂 pre-merge-commit 门禁（跑全量测试），merge 本身不能套通用的 60s 超时 */
@@ -358,6 +359,25 @@ export async function runPostMergeGates(
   return { warnings, gates, abort };
 }
 
+export async function assertApprovedMergeRefs(approval: import('./approvedIntegration').ApprovedIntegration, worktree: string,
+  mainRepo: string, branch: string, target: string, requireTargetCheckout = false) {
+  const refs = approval.refsFor(worktree, branch, target);
+  const targetRef = `refs/heads/${target}`;
+  const [task, targetCommit, checkout] = await Promise.all([
+    git(worktree, ['--no-replace-objects', 'rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD']),
+    git(mainRepo, ['show-ref', '--verify', '--hash', targetRef]),
+    requireTargetCheckout ? git(mainRepo, ['--no-replace-objects', 'rev-parse', 'HEAD', '--symbolic-full-name', 'HEAD']) : ''
+  ]);
+  approval.assertCurrent();
+  const [head, actualBranch] = task.split(/\r?\n/);
+  const [checkedOut, checkedOutRef] = checkout.split(/\r?\n/);
+  if (target.startsWith('-') || head !== refs.sourceCommit || actualBranch !== `refs/heads/${branch}` || targetCommit !== refs.targetCommit ||
+      (requireTargetCheckout && (checkedOut !== refs.targetCommit || checkedOutRef !== targetRef))) {
+    throw new Error('Integration candidate or target changed after review. Submit for a new review.');
+  }
+  return refs;
+}
+
 export async function mergeIsolateBranch(opts: MergeIsolateBranchOpts): Promise<GitMergeIsolateResult> {
   const mainRepo = opts.mainRepo;
   const worktreePath = opts.worktreePath;
@@ -379,17 +399,26 @@ export async function mergeIsolateBranch(opts: MergeIsolateBranchOpts): Promise<
     opts.baseBranch?.trim() ||
     (await resolveDefaultBranch(mainRepo))
   ).trim();
+  const approved = opts.approvedIntegration;
+  const reviewed = approved && await assertApprovedMergeRefs(approved, worktreePath, mainRepo, branch, target);
+  const source = reviewed?.sourceCommit ?? opts.sourceCommit ?? branch;
+  const exactObjects = approved ? ['--no-replace-objects'] : [];
+  const beforeWrite = async (stage: 'checkout' | 'stash' | 'merge') => {
+    await opts.beforeWrite?.(stage);
+    if (approved) await assertApprovedMergeRefs(approved, worktreePath, mainRepo, branch, target, stage !== 'checkout');
+  };
   const current = await git(mainRepo, ['rev-parse', '--abbrev-ref', 'HEAD']);
   if (current !== target) {
-    await opts.beforeWrite?.('checkout');
-    const co = await gitAllowFail(mainRepo, [...(opts.sourceGitlinks?.length ? ['-c', 'submodule.recurse=false'] : []), 'checkout', target]);
+    await beforeWrite('checkout');
+    const co = await gitAllowFail(mainRepo, [...exactObjects, ...(opts.sourceGitlinks?.length ? ['-c', 'submodule.recurse=false'] : []), 'checkout', target]);
     if (!co.ok) {
       return { ok: false, branch, target, message: t('无法切到 {{target}}：{{error}}', { target, error: co.err }) };
     }
   }
 
-  const ancestor = await gitAllowFail(mainRepo, ['merge-base', '--is-ancestor', branch, 'HEAD']);
+  const ancestor = await gitAllowFail(mainRepo, [...exactObjects, 'merge-base', '--is-ancestor', source, 'HEAD']);
   if (ancestor.ok) {
+    if (approved) await assertApprovedMergeRefs(approved, worktreePath, mainRepo, branch, target, true);
     return {
       ok: true,
       branch,
@@ -399,12 +428,12 @@ export async function mergeIsolateBranch(opts: MergeIsolateBranchOpts): Promise<
     };
   }
 
-  const mergeBase = await gitAllowFail(mainRepo, ['merge-base', 'HEAD', branch]);
-  const range = mergeBase.ok ? `${mergeBase.out}...${branch}` : `HEAD...${branch}`;
+  const mergeBase = await gitAllowFail(mainRepo, [...exactObjects, 'merge-base', 'HEAD', source]);
+  const range = mergeBase.ok ? `${mergeBase.out}...${source}` : `HEAD...${source}`;
   // -z：NUL 分隔且路径不做 quotepath 引号转义——非 ASCII 文件名（如中文）按字面值
   // 输出，才能与 status 侧 parsePorcelainPaths 的结果对上（带引号转义形式永不相等，
   // 重叠检测会恒为空、stashMain 静默失效）
-  const mergeFilesOut = await gitAllowFail(mainRepo, ['diff', '--name-only', '-z', range]);
+  const mergeFilesOut = await gitAllowFail(mainRepo, [...exactObjects, 'diff', '--name-only', '-z', range]);
   const mergeFiles = mergeFilesOut.out
     ? mergeFilesOut.out.split('\0').map((l) => posixPath(l)).filter(Boolean)
     : [];
@@ -412,13 +441,13 @@ export async function mergeIsolateBranch(opts: MergeIsolateBranchOpts): Promise<
   // 输出同一形态（stripQuotes 只剥引号、不解八进制转义，非 ASCII 路径两侧才能对上）
   const dirtyOut = await gitRaw(mainRepo, ['status', '--porcelain', '-z']);
   const dirtyPaths = parsePorcelainPaths(dirtyOut);
-  const overlap = await filterTaskGitlinkOverlaps(mainRepo, opts.sourceCommit ?? `refs/heads/${branch}`,
+  const overlap = await filterTaskGitlinkOverlaps(mainRepo, reviewed?.sourceCommit ?? opts.sourceCommit ?? `refs/heads/${branch}`,
     intersectPaths(dirtyPaths, mergeFiles), opts.sourceGitlinks);
 
   let snapshot = '';
   if (overlap.length) {
     if (!opts.stashMain) return dirtyOverlapResult(branch, target, overlap);
-    await opts.beforeWrite?.('stash');
+    await beforeWrite('stash');
     try {
       snapshot = await saveIntegrateSnapshot(mainRepo, [...overlap]);
     } catch (error) {
@@ -443,12 +472,12 @@ export async function mergeIsolateBranch(opts: MergeIsolateBranchOpts): Promise<
   if (msg) mergeArgs.push('-m', msg);
   else if (opts.noFf) mergeArgs.push('-m', defaultMergeMessage(branch, target));
   else mergeArgs.push('--no-edit');
-  mergeArgs.push(opts.sourceCommit ?? branch);
+  mergeArgs.push(source);
 
   // quotepath=false：merge/diff 的错误文案与文件清单按字面输出非 ASCII 路径，
   // parseOverwrittenFiles/changedFiles 拿到的不再是八进制转义乱码
   try {
-    await opts.beforeWrite?.('merge');
+    await beforeWrite('merge');
   } catch (error) {
     // A changed source identity cannot authorize popping into the replacement checkout.
     return { ok: false, branch, target, message: snapshot
@@ -457,7 +486,7 @@ export async function mergeIsolateBranch(opts: MergeIsolateBranchOpts): Promise<
   }
   const merged = await gitAllowFail(
     mainRepo,
-    ['-c', 'core.quotepath=false', ...(opts.sourceGitlinks?.length ? ['-c', 'submodule.recurse=false'] : []), ...mergeArgs],
+    [...exactObjects, '-c', 'core.quotepath=false', ...(opts.sourceGitlinks?.length ? ['-c', 'submodule.recurse=false'] : []), ...mergeArgs],
     MERGE_TIMEOUT_MS
   );
   if (!merged.ok) {

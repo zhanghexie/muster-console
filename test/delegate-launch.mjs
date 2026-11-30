@@ -31,6 +31,8 @@ try {
   const { delegateTask } = load('main/tasks/delegate.ts');
   const { runAsSchedulerTool } = load('main/agent/agentScope.ts');
   const { WORKER_DELEGATION_CONTRACT } = load('shared/workerBrief.ts');
+  const { formatGuiHostContext } = load('shared/guiHostContext.ts');
+  const delegationBlock = formatGuiHostContext(WORKER_DELEGATION_CONTRACT);
   const { waitForSessionLaunch } = load('main/tasks/delegateLaunch.ts');
   const { sessionObservation } = load('shared/sessionObservation.ts');
   const { setAgentMessagesUserDataDir, readAgentMessageLedger, updateAgentMessageWakeInStore, resetMessageStoreChainsForTest } = load('main/metaAgent/messageStore.ts');
@@ -114,10 +116,10 @@ try {
   assert.equal(gui.session.runtime, 'pi', 'a configured CLI does not become the implicit task runtime');
   assert.deepEqual(replay.inject, gui.inject);
   assert.equal(gui.inject.mode, 'gui-prompt');
-  const guiMessage = `${WORKER_DELEGATION_CONTRACT}\n\n${guiTask}`;
+  const guiMessage = `${delegationBlock}\n\n${guiTask}`;
   assert.equal(gui.inject.briefChars, guiMessage.length);
   assert.deepEqual(sent, [{ sessionId: gui.session.id, task: guiMessage, images: undefined,
-    opts: { messageId: gui.inject.messageId, steerOnBusy: false } }]);
+    opts: { messageId: gui.inject.messageId, steerOnBusy: false, workerTask: true } }]);
   assert.equal(readAgentMessageLedger(tmp, 'w').messages.some(mail => mail.to === gui.session.id), false);
   const blank = await delegateTask(ctx, { ...guiInput, task: '', creationKey: 'blank-gui' });
   assert.equal(blank.inject, undefined);
@@ -134,18 +136,19 @@ try {
   assert.equal(guiChild.inject.mode, 'gui-prompt');
   assert.equal(sent.at(-1).opts.source, 'agent');
   assert.equal(sent.at(-1).opts.fromInject, true);
+  assert.equal(sent.at(-1).opts.workerTask, true);
   assert.equal(sent.at(-1).opts.sourceAgent.sessionId, existing.id);
-  assert.equal(sent.at(-1).task, `${WORKER_DELEGATION_CONTRACT}\n\nchild assignment`);
+  assert.equal(sent.at(-1).task, `${delegationBlock}\n\nchild assignment`);
   const schedulerTask = '调度调整范围\n完整任务正文';
   const scheduledGui = await runAsSchedulerTool(() => delegateTask(ctx, { task: schedulerTask, workspaceId: 'w', isolate: false, select: false, notifyOrchestrator: false }));
-  assert.equal(sent.at(-1).task, `${WORKER_DELEGATION_CONTRACT}\n\n${schedulerTask}`);
+  assert.equal(sent.at(-1).task, `${delegationBlock}\n\n${schedulerTask}`);
   assert.equal(sent.at(-1).opts.source, 'scheduler');
   assert.equal(sent.at(-1).opts.messageId, scheduledGui.inject.messageId);
   assert.equal(scheduledGui.inject.briefChars, sent.at(-1).task.length);
   const guiWithFile = await delegateTask(ctx, { ...guiInput, creationKey: 'gui-file', task: '附件任务',
     attachments: [{ id: 'gui-doc', name: 'task.txt', mimeType: 'text/plain', data: Buffer.from('gui attachment body').toString('base64') }] });
   const fileMessage = sent.at(-1);
-  assert.ok(fileMessage.task.startsWith(`${WORKER_DELEGATION_CONTRACT}\n\n附件任务`));
+  assert.ok(fileMessage.task.startsWith(`${delegationBlock}\n\n附件任务`));
   assert.ok(fileMessage.task.includes('gui attachment body'));
   assert.equal(guiWithFile.inject.briefChars, fileMessage.task.length);
   assert.equal(fileMessage.opts.messageId, guiWithFile.inject.messageId);

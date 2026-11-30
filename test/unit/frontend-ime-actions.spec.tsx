@@ -31,7 +31,7 @@ function canvasProps(): CanvasWorldProps {
     cancelNoteEdit: vi.fn(), changeStickyEdit: vi.fn(), commitStickyEdit: vi.fn(), cancelStickyEdit: vi.fn(),
     onRequestCreate: vi.fn(), cancelHandover: vi.fn(), selNodeSet: new Set(), selEdgeSet: new Set(),
     selGroupSet: new Set(), zoom: 1, hotZone: null, guides: [], linkDrag: null, linkPath: null,
-    handoverStubs: {}, handoverJobs: {}, sourceById: new Map(), edgeViews: [], groupViews: [], hullViews: []
+    forkStubViews: [], handoverStubs: {}, handoverJobs: {}, sourceById: new Map(), edgeViews: [], groupViews: [], hullViews: []
   };
 }
 

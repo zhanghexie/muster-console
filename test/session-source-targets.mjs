@@ -20,6 +20,7 @@ Module._load = function(request) {
 };
 const targets = require(path.join(repo, 'src/main/sessions/targets.ts'));
 const { WORKER_DELEGATION_CONTRACT } = require(path.join(repo, 'src/shared/workerBrief.ts'));
+const { formatGuiHostContext } = require(path.join(repo, 'src/shared/guiHostContext.ts'));
 const { SessionsService } = require(path.join(repo, 'src/main/sessions.ts'));
 const factory = require(path.join(repo, 'src/main/sessions/createTerminal.ts'));
 const queue = require(path.join(repo, 'src/main/tasks/delegateQueue.ts'));
@@ -92,20 +93,25 @@ try {
   assert.equal(invalidCloseRows.length, 1, 'malformed topology retains its owner before any release or cleanup');
   const taskSubdir = path.join(tree, 'src'); fs.mkdirSync(taskSubdir);
   restored.cwd = taskSubdir;
-  restored.interruptSnapshot = { interruptedAt: 1, lastActivityAt: 1, uncommitted: [], worktreeClean: true };
-  const resumeRows = [restored];
+  const snapshot = { interruptedAt: 1, lastActivityAt: 1, uncommitted: ['src/partial.ts'], worktreeClean: false };
+  restored.interruptSnapshot = { ...snapshot, workContext: '{"input":"legacy task book","assistant":[' };
+  const reloaded = SessionsService.prototype.normalizeLoadedSession.call(loader, JSON.parse(JSON.stringify(restored)));
+  assert.deepEqual(reloaded.interruptSnapshot, snapshot, 'restart restores the status from a legacy snapshot');
+  const resumeRows = [reloaded];
   const resume = { sessions: resumeRows, isChatRuntime: () => false, persist() {}, broadcast() {},
     get: id => resumeRows.find(row => row.id === id),
     async createTerminal(input) {
-      assert.equal(input.cwd, taskSubdir); assert.equal(input.sourceSessionId, restored.id);
+      assert.equal(input.cwd, taskSubdir); assert.equal(input.sourceSessionId, reloaded.id);
       const row = { id: 'continued', type: 'terminal', cwd: input.cwd, workspaceId: input.workspaceId };
       resumeRows.push(row); return row;
     } };
-  const continued = await SessionsService.prototype.resumeInterrupted.call(resume, restored.id);
+  const continued = await SessionsService.prototype.resumeInterrupted.call(resume, reloaded.id);
   assert.deepEqual(continued.session.worktreeGroups, groups);
   assert.equal(continued.session.cwd, taskSubdir, 'resuming a group preserves its actual subdirectory cwd');
-  assert.equal(restored.worktreeGroups, undefined); assert.equal(restored.worktreePath, undefined);
-  assert.equal(restored.interruptSnapshot, undefined);
+  assert.match(continued.brief, /src\/partial\.ts/);
+  assert.doesNotMatch(continued.brief, /legacy task book|"input"/);
+  assert.equal(reloaded.worktreeGroups, undefined); assert.equal(reloaded.worktreePath, undefined);
+  assert.equal(reloaded.interruptSnapshot, undefined);
   const inherited = await resolve({ workspaceId: 'ws', cwd: tree }, isolated);
   assert.equal(inherited.cwd, tree);
   assert.deepEqual(inherited.sourceRoot, target.sourceRoot, 'external tree inherits recorded source');
@@ -304,7 +310,7 @@ try {
   const delegated = await delegate.delegateTask(delegatedCtx, { task: 'second root task', workspaceId: 'ws', rootId: 'b', isolate: false, select: false, notifyOrchestrator: false });
   assert.equal(delegated.session.cwd, b); assert.equal(delegated.session.sourceRoot.rootId, 'b');
   assert.equal(delegated.inject.mode,'gui-prompt');
-  assert.deepEqual(guiMessages, [{ id: delegated.session.id, text: WORKER_DELEGATION_CONTRACT + '\n\nsecond root task' }]);
+  assert.deepEqual(guiMessages, [{ id: delegated.session.id, text: formatGuiHostContext(WORKER_DELEGATION_CONTRACT) + '\n\nsecond root task' }]);
   assert.ok(!readAgentMessageLedger(a,'ws').messages.some(m=>m.to===delegated.session.id),'首次 GUI 任务不写邮箱');
   assert.equal(fs.existsSync(path.join(a,'.muster/tasks.json')),false,'不再自动建立共享任务表');
   assert.equal(fs.existsSync(path.join(b, '.muster/tasks.json')), false, 'source root does not acquire a second task table');

@@ -3,7 +3,7 @@ import { randomUuid } from '../../../../shared/randomUuid';
 import { useCallback } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { ChatImageAttachment } from '../../../../shared/types';
-import { composerAttachmentDraft, isCurrentAttachmentDraft, notifyAttachmentDraft } from '../../composerAttachmentDrafts';
+import { isCurrentAttachmentDraft, notifyAttachmentDraft } from '../../composerAttachmentDrafts';
 import type { Translate } from './composerHelpers';
 
 export interface ControlledComposerAttachments {
@@ -24,26 +24,31 @@ export function useComposerImages(t: Translate, scope?: string | null, onError?:
   removeImage: (id: string) => void;
 } {
   const snapshot = useComposerAttachmentSnapshot(scope, remember, seed, onError);
-  const { imagesRef, generation, pending, onErrorRef } = snapshot;
+  const { draft, imagesRef, generation, pending, onErrorRef } = snapshot;
   const images = controlled?.images ?? snapshot.images;
   const loading = controlled?.loading ?? snapshot.loading;
   const setImagesState = controlled?.setImages ?? snapshot.setImagesState;
   const setLoading = controlled?.setLoading ?? snapshot.setLoading;
   imagesRef.current = images;
   const setImages = useCallback<Dispatch<SetStateAction<ChatImageAttachment[]>>>((update) => {
-    const draft = remember && scope ? composerAttachmentDraft(scope) : undefined;
+    // A late send receipt must update the draft it started with, even if the composer is gone.
+    if (draft && scope && !isCurrentAttachmentDraft(scope, draft)) return;
     const next = typeof update === 'function' ? update(draft?.images ?? imagesRef.current) : update;
     if (next.length > 32) { onErrorRef.current?.(t('一次最多发送 32 个附件')); return; }
-    imagesRef.current = next;
-    setImagesState(next);
-    if (draft) { draft.images = next; notifyAttachmentDraft(draft); }
-  }, [remember, scope, t, setImagesState]);
+    if (draft) {
+      draft.images = next;
+      notifyAttachmentDraft(draft);
+    } else {
+      imagesRef.current = next;
+      setImagesState(next);
+    }
+  }, [draft, scope, t, setImagesState]);
   const addImageFiles = useCallback(
     (fileList: File[] | FileList) => {
       const filesArr = Array.from(fileList);
       const gen = generation.current;
-      const draft = remember && scope ? composerAttachmentDraft(scope) : undefined;
       const active = (): boolean => draft && scope ? isCurrentAttachmentDraft(scope, draft) : generation.current === gen;
+      if (!active()) return;
       const report = (message: string): void => {
         if (!active()) return;
         if (draft) { draft.error = message; notifyAttachmentDraft(draft); }
@@ -102,7 +107,7 @@ export function useComposerImages(t: Translate, scope?: string | null, onError?:
         catch { setPending(-1); report(`${file.name}: ${t('文件读取失败')}`); }
       }
     },
-    [t, setImages, remember, scope, setLoading]
+    [t, setImages, draft, scope, setLoading]
   );
 
   const removeImage = useCallback((id: string) => {
@@ -110,8 +115,8 @@ export function useComposerImages(t: Translate, scope?: string | null, onError?:
   }, [setImages]);
   const pasteNativeFiles = useCallback((requireFiles = false) => {
     const gen = generation.current;
-    const draft = remember && scope ? composerAttachmentDraft(scope) : undefined;
     const active = (): boolean => draft && scope ? isCurrentAttachmentDraft(scope, draft) : generation.current === gen;
+    if (!active()) return;
     const report = (message: string): void => {
       if (!active()) return;
       if (draft) { draft.error = message; notifyAttachmentDraft(draft); }
@@ -132,7 +137,7 @@ export function useComposerImages(t: Translate, scope?: string | null, onError?:
         if (draft) { draft.pending--; notifyAttachmentDraft(draft); }
         else { pending.current--; setLoading(pending.current > 0); }
       });
-  }, [remember, scope, setImages, setLoading, t]);
+  }, [draft, scope, setImages, setLoading, t]);
 
   return { images, getImages: () => imagesRef.current, setImages, addImageFiles, removeImage, loading, pasteNativeFiles };
 }

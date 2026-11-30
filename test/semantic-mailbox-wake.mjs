@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'semantic-mailbox-'));
+await using fixture = createTemporaryFixture('semantic-mailbox-');
+const temp = fixture.path;
 const compile = createSharedCompiler(process.cwd(), path.join(temp, 'compiled'));
 const load = entry => import(pathToFileURL(compile(entry)).href);
 const store = await load('main/metaAgent/messageStore.ts');
+fixture.defer(store.resetMessageStoreChainsForTest);
 const { MailboxWakes } = await load('main/messages/wake.ts');
 let sequence = 0;
 function world() {
@@ -23,7 +25,7 @@ function world() {
     kind: 'notice', text: id, ts: Date.now(), receipt: 'stored' });
   return { root, ctx, seed, ledger: () => store.readAgentMessageLedger(root, 'ws') };
 }
-try {
+{
   {
     const w = world(); await w.seed('same'); let sent = 0;
     const sender = async () => { sent++; await new Promise(resolve => setTimeout(resolve, 5)); return true; };
@@ -79,4 +81,4 @@ try {
     assert.equal(w.ledger().messages[0].notifiedAt, undefined);
   }
   console.log('semantic-mailbox-wake: concurrent admission, deferred retry, committed receipt repair and unknown recovery passed');
-} finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}

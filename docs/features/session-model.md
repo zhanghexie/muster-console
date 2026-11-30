@@ -62,6 +62,7 @@
 - sessions.search({path?,commit?,q?,workspaceId?}) 按路径/提交/关键词检索落盘转写；默认本区含归档，*=本机全部区。见 [session-search.md](session-search.md)。
 - sessions.setArchived、completeAndArchive、delete 保留批量生命周期；`completeAndArchive` 任一目标无法解析或状态不符时整批拒绝。AI 删除经过业务审核，任一未归档目标仍整批拒绝。UI 点击删除由可信 IPC 标记为人工，直接删除已归档目标，不发起安全审核。
 - `sessions.review` 的单次 `processed` 会清除维度门并归档，不合入。工具面迁移中的批量 `host.sessions.review(processed)` 尚未注册；其执行底座先校验全部目标，再逐个清门和归档，并沿用单次 review 的审批。执行中途异常会报告已处理目标与结果不确定的目标，调用方应先检查状态再重试。
+- 隔离任务的自动合入授权按所属工作区存储。调度用 `sessions.integrate` 请求，经只读安全审核和 Git 预检执行。工作区开关关闭时需要当次人工确认。批准绑定任务树、候选与目标提交。自动完成才在 `acceptanceLog` 标记 `approval=auto`，尝试经过人工或部分合入时在工作区记录实际结果。[隔离 worktree](isolate-worktree.md#3-调度sessionsintegrate)
 
 ## 5. 会话级模型 / 思考档（P10）
 
@@ -83,6 +84,8 @@ Catalog：`sessions.setModel({sessionId, providerId, modelId})`（两者都空=�
 ## 7. 中断快照与带上下文续作（R12）
 
 应用重启后，启动链对 in-flight 终端会话写 `SessionMeta.interruptSnapshot`（`SessionsService.captureInterruptSnapshots`）：中断时刻、最后活动、未提交清单、worktree 是否干净。判定（纯函数 `isInFlightForInterrupt`）：`lifecycle=working`、或 `phase=needs_you`、或隔离树脏且未 `done`。已有快照不覆盖。
+
+受管停止前复用同一快照结构。续作简报包含中断时间、最后活动、看板相位、工作树状态及未提交清单、隔离目录（无隔离树时显示 cwd）和继续指令。GUI 额外保存 `progress`，取当前回合最后一段非空助手正文的末尾，压成最多 400 字符的一行。还没有正文时可用最近的工具名。进度按历史资料展示，任务书和工具详情按需查原会话历史。重新装载旧版快照时保留状态，丢弃旧版 `workContext` JSON。
 
 **产品默认（保守）**：无按天 TTL（保留到续作消费或归档/删除）；启动**不**自动开续作会话；续作默认 `select=false` 不抢焦点。
 

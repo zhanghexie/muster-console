@@ -30,6 +30,9 @@ function fixture(count=80,contextRepeats=600){
   return{root,injections,messages,compactions,checkpoint:path.join(root,'agent-sessions/session.json'),events:path.join(root,'agent-session-events/session.ndjson')};
 }
 describe('GUI metadata Store integration',()=>{
+  // Real-filesystem contract: a >16MB checkpoint with 400 injections, flushed 5× while the
+  // injection sidecar is rebuilt each time. Measured 4.3-4.8 s idle (and 6.5 s while the full
+  // suite runs in parallel), so the case carries its own budget instead of the 5 s default.
   it('keeps real cold pages and timeline reads bounded beyond the old metadata envelope limit, with no rebuild for a valid detail miss',()=>{
     // Keep the large checkpoint while bounding fixture construction. Each
     // append updates the real projection's metadata and counts against its batch limit.
@@ -45,7 +48,7 @@ describe('GUI metadata Store integration',()=>{
     const timeline=store.metadataTimeline('session','injections',undefined,5)!;
     expect(timeline.records).toHaveLength(5);expect(timeline.total).toBe(count);expect(JSON.stringify(timeline)).not.toContain('private-');
     expect(complete).not.toHaveBeenCalled();
-  });
+  },30_000);
   it('repairs a corrupt metadata sidecar once, including equal checkpoint/event mtimes, then reuses positional indexes',()=>{
     const {root,checkpoint,events,messages}=fixture();
     const equal=new Date(Date.now()-1000);fs.utimesSync(checkpoint,equal,equal);fs.utimesSync(events,equal,equal);

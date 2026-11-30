@@ -812,14 +812,20 @@ export class GitService {
   }
 
   /** Host-owned approval material; full hashes bind bounded previews to the actual bytes. */
-  async approvalEvidence(repoPath: string, targetRef = 'HEAD', sourceRef = 'HEAD', capture?: (contents: GitEvidenceContents) => void) {
+  async approvalEvidence(repoPath: string, targetRef = 'HEAD', sourceRef = 'HEAD', capture?: (contents: GitEvidenceContents) => void, taskDiff = false) {
     const root = await this.assertAllowed(repoPath), git = this.client(root);
-    const source = (await git.revparse(['--verify', `${sourceRef}^{commit}`])).trim();
-    const target = (await git.revparse(['--verify', `${targetRef}^{commit}`])).trim();
+    const raw = (args: string[]) => git.raw(['--no-replace-objects', ...args]);
+    const source = (await raw(['rev-parse', '--verify', `${sourceRef}^{commit}`])).trim();
+    const target = (await raw(['rev-parse', '--verify', `${targetRef}^{commit}`])).trim();
+    // Review what the candidate brings to the merge. Target-only commits are not task changes.
+    const base = taskDiff ? (await raw(['merge-base', '--all', target, source])).trim() : target;
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base)) throw new Error('Cannot isolate task changes: expected one merge base');
+    const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--ignore-submodules=none'];
     const [diff, workingDiff, stagedDiff, status, commits, head] = await Promise.all([
-      git.diff([`${target}..${source}`, '--']), git.diff(['--']), git.diff(['--cached', '--']),
-      this.status(root, true), git.raw(['log', '--format=%H %s', '-n', '100', `${target}..${source}`, '--']),
-      git.revparse(['--verify', 'HEAD^{commit}'])
+      raw([...diffArgs, '--patch', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '--submodule=short', base, source, '--']),
+      raw([...diffArgs, '--']), raw([...diffArgs, '--cached', '--']),
+      this.status(root, true), raw(['log', '--format=%H %s', '-n', '100', `${target}..${source}`, '--']),
+      raw(['rev-parse', '--verify', 'HEAD^{commit}'])
     ]);
     const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
     const untracked = await git.raw(['ls-files', '--others', '--exclude-standard', '-z']);
@@ -848,7 +854,7 @@ export class GitService {
     const preview = (value: string) => ({ text: value.slice(0, 48000), truncated: value.length > 48000, sha256: hash(value) });
     capture?.({ diff, workingDiff, stagedDiff, commits });
     return { root, sourceRef, targetRef, source, target, head: head.trim(), status, diff: preview(diff), workingDiff: preview(workingDiff),
-      stagedDiff: preview(stagedDiff), untrackedFiles, commits: preview(commits), tests: { status: 'not-collected' as const, reason: 'This Git probe does not collect commit-bound test execution receipts' } };
+      stagedDiff: preview(stagedDiff), untrackedFiles, commits: preview(commits) };
   }
 
   async status(repoPath: string, fresh = false): Promise<GitRepoStatus> {
@@ -1978,7 +1984,8 @@ export class GitService {
   async mergeIsolateBranch(
     worktreePath: string,
     branch: string,
-    targetOrOpts?: string | (MergeIsolateOptions & { targetBranch?: string; baseBranch?: string })
+    targetOrOpts?: string | (MergeIsolateOptions & { targetBranch?: string; baseBranch?: string }),
+    approvedIntegration?: import('./approvedIntegration').ApprovedIntegration
   ): Promise<GitMergeIsolateResult> {
     const wt = await this.assertAllowed(worktreePath);
     const mainRepo = await this.resolveMainRepoFor(wt);
@@ -2001,7 +2008,8 @@ export class GitService {
       stashMain: extra.stashMain,
       skipNpmInstall: extra.skipNpmInstall,
       skipTypecheck: extra.skipTypecheck,
-      onGateFail: extra.onGateFail
+      onGateFail: extra.onGateFail,
+      approvedIntegration
     });
     if (res.ok) {
       this.invalidateSummary(mainRepo);

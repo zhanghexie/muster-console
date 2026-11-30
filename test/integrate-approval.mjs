@@ -1,7 +1,5 @@
-import ts from 'typescript';
 /**
- * sessions.integrate：保留 legacy required/auto 留痕，合入统一由共享业务门授权。
- * 自查：跳过服务授权或让 approval=auto 绕过业务门，本文件应转红。
+ * sessions.integrate 请求策略、通知与调度提示。真实 Git 合入门见 auto-merge-policy.mjs。
  * Run: node test/integrate-approval.mjs
  */
 import assert from 'node:assert/strict';
@@ -40,12 +38,15 @@ const {
 }
 
 {
-  assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'auto' }), true);
+  assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'auto' }), false, 'the caller must resolve the workspace policy before skipping confirmation');
+  assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'auto' }, true), true);
+  assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'auto' }, false), false, 'turning off restores confirmation');
+  assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'required' }, true), false);
   assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', {}), false);
   assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'required' }), false);
   assert.equal(shouldSkipIntegrateConfirm('sessions.integrate', { approval: 'AUTO' }), false);
   assert.equal(
-    shouldSkipIntegrateConfirm('sessions.review', { approval: 'auto' }),
+    shouldSkipIntegrateConfirm('sessions.review', { approval: 'auto' }, true),
     false,
     'review 不吃 auto'
   );
@@ -102,8 +103,7 @@ const {
   );
   const body = buildDefaultDispatcherAppendBody();
   assert.match(body, /approval='auto'/);
-  assert.match(body, /approval defaults to required/);
-  assert.match(body, /product shape\/data flow\/IPC contracts/);
+  assert.match(body, /policy off, approval='auto' requires per-operation human confirmation/);
   assert.doesNotMatch(body, /立刻 sessions_integrate（sessionId 在通知里），会弹确认/);
 }
 
@@ -112,22 +112,8 @@ const {
     path.join(root, 'src', 'main', 'capabilities', 'executor.ts'),
     'utf8'
   );
-  assert.match(executorSrc, /shouldSkipIntegrateConfirm/, '确认门必须走共享判定，禁止另写 if');
-  assert.match(executorSrc, /skipIntegrateConfirm/, 'legacy auto still identifies desktop trace behavior');
   assert.match(executorSrc, /emitIntegrateAutoApprovalTrace/, '成功后必须留桌面通知');
-  // Execute the actual service entry: legacy auto controls tracing, never business authorization.
-  const source = ts.createSourceFile('sessions.ts', fs.readFileSync(path.join(root,'src/main/sessions.ts'),'utf8'), ts.ScriptTarget.Latest, true);
-  const declaration = source.statements.find(node=>ts.isClassDeclaration(node)&&node.name?.text==='SessionsService');
-  const method = declaration.members.find(node=>node.name?.getText(source)==='integrateWorktree');
-  const emitted = ts.transpileModule(`class Gate { ${method.getText(source)} }; exports.Gate=Gate;`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-  let effects=0, reviews=0, allowed=false;
-  const exports={};new Function('exports','integrateSessionWorktree','usesTaskWorktreeLifecycle','beginTaskWorktreeOperation','createSafetyGitEvidenceCollector',emitted)(exports,async()=>{effects++;return {merged:true};},()=>false,()=>({release(){}}),()=>({capture(){},finish:()=>({}),clear(){}}));
-  const gate=new exports.Gate();gate.config={};gate.get=()=>({id:'s',workspaceId:'ws'});gate.integrateCtx=()=>({});gate.approvalSnapshot=async()=> 'current actual repository evidence';
-  gate.businessApproval=async()=>{reviews++;return allowed;};
-  for(const approval of ['auto','required',undefined]) await assert.rejects(gate.integrateWorktree('s',{approval}),/approval denied/);
-  assert.equal(effects,0,'no merge before shared host approval, including approval=auto');assert.equal(reviews,3);
-  allowed=true;await gate.integrateWorktree('s',{approval:'auto'});assert.equal(effects,1);assert.equal(reviews,4);
-
+  assert.match(executorSrc, /result\.approval === 'auto'/, 'desktop trace follows the applied approval mode');
 }
 
 {
@@ -173,7 +159,6 @@ const {
     path.join(root, 'src', 'main', 'capabilities', 'hosts', 'sessions.ts'),
     'utf8'
   );
-  assert.match(hostSrc, /shouldNotifyUserOnIntegrateFail\('sessions.integrate'/);
   assert.match(hostSrc, /shouldNotifyUserOnIntegrateFail\('sessions.review'/);
   assert.match(hostSrc, /shouldNotifyUserOnIntegrateFail\('sessions.requestIntegrate'/);
   assert.match(hostSrc, /notifyUserOnFail/);

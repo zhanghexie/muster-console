@@ -13,7 +13,7 @@ it('保留隐藏会话的位置，清理不可见选集，仅首次填充时适�
     const [selection, setSelection] = useState(['shown', 'hidden']);
     const vpRef = useRef<HTMLDivElement | null>(viewport);
     const pendingPlaceRef = useRef({ shown: { x: 100, y: 200 }, hidden: { x: 300, y: 400 } });
-    useCanvasSync({ aliveIds: ['shown', 'hidden'], visibleKey: visible.join(','), visibleIdSet: new Set(visible), setSelNodes: setSelection, items: [item], vpRef, pendingPlaceRef });
+    useCanvasSync({ aliveIds: ['shown', 'hidden'], visibleKey: visible.join(','), visibleIdSet: new Set(visible), setSelNodes: setSelection, items: [item], vpRef, awaitingForkIds: [], pendingPlaceRef });
     return selection;
   }, { initialProps: { visible: ['shown'] } });
   expect(view.result.current).toEqual(['shown']);

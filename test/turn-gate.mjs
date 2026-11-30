@@ -16,13 +16,15 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'turn-gate-'));
+await using fixture = createTemporaryFixture('turn-gate-');
+const tmp = fixture.path;
 const compile = createSharedCompiler(root, tmp);
 
 const {
@@ -185,8 +187,9 @@ console.log('ok: TurnGateQueue 满闸暂存/释放 drain/FIFO/fail-open');
     pathToFileURL(compile('main/orchestrator/events.ts')).href
   );
   const messageStore = await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
-  const { flushMailboxWake } = await import(pathToFileURL(compile('main/messages/wake.ts')).href);
+  const { attachMailboxWakes, flushMailboxWake } = await import(pathToFileURL(compile('main/messages/wake.ts')).href);
   messageStore.setAgentMessagesUserDataDir(path.join(tmp, 'user-data'));
+  fixture.defer(messageStore.resetMessageStoreChainsForTest);
   const workspace = path.join(tmp, 'workspace'); fs.mkdirSync(workspace);
 
   const clock3 = 10_000;
@@ -207,7 +210,7 @@ console.log('ok: TurnGateQueue 满闸暂存/释放 drain/FIFO/fail-open');
     isBusy: () => false,
     send: async (text, _wsId, _images, opts) => {
       if (opts?.host) {
-        const outcome = queue.submit({ text, workspaceId: 'ws1', beforeStart: opts.beforeStart, onAccepted: opts.onAccepted });
+        const outcome = queue.submit({ text, workspaceId: 'ws1', beforeStart: opts.beforeStart, onAccepted: opts.onAccepted, onSkipped: opts.onSkipped });
         if (outcome === 'pending') { pending.push(text); markPending(); }
         return;
       }
@@ -224,6 +227,8 @@ console.log('ok: TurnGateQueue 满闸暂存/释放 drain/FIFO/fail-open');
     config: { get: () => ({ workspaces: [{ id: 'ws1', path: workspace }] }) },
     orchestrator: fakeOrchestrator
   };
+  ownMailboxWakes(fixture, ctx, attachMailboxWakes);
+  fixture.defer(() => queue.dispose());
   const pump = new OrchestratorEventPump({
     ctx,
     now: () => clock3,
@@ -232,6 +237,7 @@ console.log('ok: TurnGateQueue 满闸暂存/释放 drain/FIFO/fail-open');
     enabled: () => true
   });
 
+  fixture.defer(() => pump.stop());
   const held = gate3.tryAcquire(); // 满闸
   pump.enqueue({ kind: 'merge_blocked', workspaceId: 'ws1', sessionId: 's1', detail: '主仓脏文件挡住合入' });
   const res = await pump.flush('ws1');
@@ -257,9 +263,7 @@ console.log('ok: TurnGateQueue 满闸暂存/释放 drain/FIFO/fail-open');
   // 释放链收口（runTurn finally → releaseTurnGate）→ 槽归零
   gate3.release(sent[0].token);
   assert.equal(gate3.activeCount, 0);
-  pump.stop();
 }
 console.log('ok: 闸 × flush 集成（满闸排队不丢 / 释放 drain / 人输入直通）');
 
-fs.rmSync(tmp, { recursive: true, force: true });
 console.log('[ok] turn-gate');

@@ -1,131 +1,192 @@
-export default async function ({ page, capture, assert }) {
-  const field = page.getByLabel('思考文本');
-  const update = page.getByRole('button', { name: '更新思考' });
-  const view = page.locator('.thinking-live-text');
-  const content = page.locator('.thinking-live-content');
-  const apply = async text => { await field.fill(text); await update.click(); };
-  const settle = () => page.locator('.thinking-live-exit').waitFor({ state: 'detached' });
-  const rects = () => content.evaluate(el => {
-    const node = el.firstChild;
-    const range = document.createRange();
-    range.setStart(node, 0);
-    range.setEnd(node, 1);
-    const first = range.getBoundingClientRect();
-    range.setStart(node, node.textContent.length - 1);
-    range.setEnd(node, node.textContent.length);
-    const last = range.getBoundingClientRect();
-    const viewport = el.parentElement.getBoundingClientRect();
-    const following = document.querySelector('[data-testid="following-content"]').getBoundingClientRect();
-    return { first: { x: first.x, y: first.y }, last: { y: last.y, bottom: last.bottom },
-      viewport: { x: viewport.x, y: viewport.y, height: viewport.height }, followingY: following.y };
+/** Two frames at the ticker's maximum rate; a snap or trim moves well past this. */
+const MAX_SAMPLE_STEP_PX = 32;
+
+export default async function ({ page, capture, assert, theme, width }) {
+  const indicator = page.locator('.thinking-indicator');
+  const viewport = page.locator('.thinking-live-text');
+  const track = page.locator('.thinking-live-content');
+  const call = (method, delta) => page.evaluate(({ method, delta }) => window.thinkingFixture[method](delta), { method, delta });
+  const positions = () => page.evaluate(() => {
+    const read = selector => {
+      const box = document.querySelector(selector)?.getBoundingClientRect();
+      return box && { y: box.y, height: box.height };
+    };
+    return {
+      before: read('[data-testid="previous-content"]'),
+      after: read('[data-testid="following-content"]'),
+      row: read('.thinking-indicator'),
+      group: read('.tool-call-group-details > summary')
+    };
   });
 
-  await apply('先确认需求，');
-  await content.waitFor();
-  const first = await rects();
-  assert.equal(first.viewport.height, 24);
-  assert.ok(Math.abs(first.first.x - first.viewport.x) < 1);
-  await apply('先确认需求，再整理步骤。');
-  const appended = await rects();
-  assert.ok(Math.abs(appended.first.x - first.first.x) < 1);
-  assert.ok(Math.abs(appended.first.y - first.first.y) < 1);
-  assert.equal(appended.followingY, first.followingY);
-  await capture('typing', { animations: 'allow' });
+  await indicator.waitFor();
+  // Neighboring Markdown paragraphs may still use their intrinsic size on the first frame.
+  await page.waitForFunction(() => ['previous-content', 'following-content'].every(testId =>
+    document.querySelector(`[data-testid="${testId}"] .md-body > p`)?.checkVisibility({ contentVisibilityAuto: true })
+  ));
+  const initial = await positions();
+  assert.equal(initial.row.height, 24);
+  assert.equal(await indicator.evaluate(el => getComputedStyle(el).contain), 'layout paint');
+  assert.equal(await track.evaluate(el => getComputedStyle(el).whiteSpace), 'nowrap');
+  assert.equal(await track.evaluate(el => getComputedStyle(el).transitionProperty), 'opacity');
+  assert.match(await viewport.evaluate(el => getComputedStyle(el).maskImage), /^linear-gradient\(to right, rgba\(0, 0, 0, 0\).+, rgba\(0, 0, 0, 0\)\)$/);
 
-  const longText = '先确认需求，再整理步骤。' + '根据当前上下文逐项分析，确保关键条件清晰。'.repeat(24) + '最新内容';
   await page.evaluate(() => {
-    window.thinkingExitFrames = [];
-    const observer = new MutationObserver(() => {
-      const exiting = document.querySelector('.thinking-live-exit');
-      if (!exiting || window.thinkingExitObserved) return;
-      window.thinkingExitObserved = true;
-      const sample = () => {
-        if (!exiting.isConnected) return;
-        const css = getComputedStyle(exiting);
-        window.thinkingExitFrames.push({ x: new DOMMatrixReadOnly(css.transform).m41, opacity: Number(css.opacity) });
+    const track = document.querySelector('.thinking-live-content');
+    const samples = [];
+    let active = true;
+    function sample(timestamp) {
+      if (!active) return;
+      requestAnimationFrame(sample);
+      // Read the box after the rendering phase, including its ResizeObserver.
+      setTimeout(() => {
+        if (!active || !track.textContent) return;
+        const { x, y } = track.getBoundingClientRect();
+        // Read the clock at the read itself: the rAF timestamp can be far older than the
+        // paint this box reflects, which would fabricate a huge per-sample jump.
+        samples.push({ timestamp: performance.now(), x, y });
+      }, 0);
+    }
+    requestAnimationFrame(sample);
+    window.finishThinkingSample = () => { active = false; return samples; };
+  });
+  const thoughtText = '先检查正在执行的任务，再核对改动范围和对应测试用例。记录每一项通过的验证，并确认未覆盖的运行环境。最后汇总结果，确认没有遗漏的边界，再把结论整理成简洁的说明交给用户，确保输出稳定。';
+  const chunks = thoughtText.match(/.{1,2}/g);
+  for (const chunk of chunks) {
+    await call('push', chunk);
+    await page.waitForTimeout(100);
+  }
+  await page.waitForFunction(expected => document.querySelector('.thinking-live-content').textContent === expected, thoughtText);
+  const samples = await page.evaluate(() => window.finishThinkingSample());
+  const last = samples.at(-1);
+  assert.ok(samples.length > 60, `only ${samples.length} frame samples`);
+  assert.ok(samples[0].x - last.x > 170, 'slow chunks move visibly to the left');
+  assert.ok(samples.every(sample => Math.abs(sample.y - last.y) < 0.01), 'glyphs stayed on the same line');
+  const deltas = samples.slice(1).map((sample, index) => samples[index].x - sample.x);
+  assert.ok(Math.min(...deltas) >= -0.75, `track moved backwards by ${-Math.min(...deltas)}px`);
+  // The ticker clamps a frame to MAX_RENDER_RATE * (1/30s) and trims the track by at least
+  // MIN_TRACK_KEEP, so a snap would move the track far more than any animated step. Samples
+  // can also span several frames on a loaded runner or cluster when reads catch up, so bound
+  // the step itself instead of deriving a rate from the sampling clock.
+  const maxStep = Math.max(...deltas);
+  assert.ok(maxStep <= MAX_SAMPLE_STEP_PX, `track jumped ${maxStep.toFixed(2)}px in one sample`);
+  const intervals = samples.slice(1).map((sample, index) => sample.timestamp - samples[index].timestamp).sort((a, b) => a - b);
+  console.log(`[thinking ${theme}/${width}] frames=${samples.length} p50=${intervals[Math.floor(intervals.length * 0.5)].toFixed(1)}ms p95=${intervals[Math.floor(intervals.length * 0.95)].toFixed(1)}ms maxStep=${Math.max(...deltas).toFixed(2)}px`);
+  assert.deepEqual(await positions(), initial);
+  await capture('text', { animations: 'allow' });
+
+  const wide = (await viewport.boundingBox()).width;
+  await call('narrow');
+  await page.waitForFunction(previous => document.querySelector('.thinking-live-text').getBoundingClientRect().width < previous, wide);
+  assert.deepEqual(await positions(), initial);
+  await call('narrow');
+  await page.waitForFunction(expected => document.querySelector('.thinking-live-text').getBoundingClientRect().width === expected, wide);
+
+  await call('push', '大量思考内容'.repeat(240));
+  await page.waitForFunction(() => {
+    const band = document.querySelector('.thinking-indicator-band');
+    return getComputedStyle(band).opacity === '1' && getComputedStyle(band, '::after').animationPlayState === 'running';
+  });
+  assert.equal(await viewport.getAttribute('data-mode'), 'band');
+  assert.equal((await track.textContent()).length, 0);
+  assert.equal(await track.evaluate(el => getComputedStyle(el).opacity), '0');
+  assert.deepEqual(await positions(), initial);
+  const bandShape = await page.locator('.thinking-indicator-band').evaluate(el => {
+    const css = getComputedStyle(el);
+    const sweep = getComputedStyle(el, '::after');
+    return { height: el.clientHeight, radius: parseFloat(css.borderRadius), gradient: sweep.backgroundImage, filter: sweep.filter };
+  });
+  assert.equal(bandShape.height, initial.row.height - 2, 'the sweep fills the row vertically');
+  assert.ok(bandShape.radius > 0);
+  assert.match(bandShape.gradient, /^linear-gradient\(.+oklab/);
+  assert.equal(bandShape.filter, 'none');
+  await page.waitForFunction(() => {
+    const band = document.querySelector('.thinking-indicator-band');
+    const { m41 } = new DOMMatrixReadOnly(getComputedStyle(band, '::after').transform);
+    return Math.abs(m41 - band.clientWidth * 0.27) < band.clientWidth * 0.1;
+  });
+  const sweepDelta = await page.locator('.thinking-indicator-band').evaluate(async el => {
+    const x = () => new DOMMatrixReadOnly(getComputedStyle(el, '::after').transform).m41;
+    const before = x();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return x() - before;
+  });
+  assert.ok(sweepDelta > 0, 'the highlight sweeps from left to right');
+  await capture('band', { animations: 'allow' });
+
+  const fade = await page.evaluate(() => {
+    const layer = document.querySelector('.thinking-indicator-live');
+    const badge = document.querySelector('.thinking-indicator-result');
+    window.thinkingFixture.finish();
+    return new Promise(resolve => {
+      const samples = [];
+      const until = performance.now() + 750;
+      function sample(now) {
+        if (!layer.isConnected || now >= until) { resolve(samples); return; }
+        samples.push({ text: Number(getComputedStyle(layer).opacity), badge: Number(getComputedStyle(badge).opacity) });
         requestAnimationFrame(sample);
-      };
+      }
       requestAnimationFrame(sample);
     });
-    observer.observe(document.querySelector('.thinking-live-text'), { childList: true });
   });
-  await apply(longText);
-  await settle();
-  const exitFrames = await page.evaluate(() => window.thinkingExitFrames);
-  assert.ok(exitFrames.some(frame => frame.x < -1 && frame.opacity < 0.95), '上一行向左移动并淡出');
-  assert.equal(await content.textContent(), longText);
-  const wrapped = await rects();
-  assert.equal(wrapped.viewport.height, 24);
-  assert.equal(wrapped.followingY, first.followingY);
-  assert.ok(wrapped.first.y < wrapped.viewport.y);
-  assert.ok(wrapped.last.y >= wrapped.viewport.y && wrapped.last.bottom <= wrapped.viewport.y + 24);
-  assert.equal(await view.evaluate(el => getComputedStyle(el).overflow), 'hidden');
-  await capture('wrapped', { animations: 'allow' });
+  assert.ok(fade.some(({ text }) => text > 0.05 && text < 0.95), 'live layer faded before detaching');
+  assert.ok(fade.some(({ badge }) => badge > 0.05 && badge < 0.95), 'badge faded in at the same slot');
+  assert.match(await page.locator('.thinking-indicator-badge').textContent(), /^已思考 · \d+\.\ds$/);
+  assert.deepEqual(await positions(), initial);
+  await capture('finished');
 
-  // A character appended within an already-wrapped line must not move the
-  // characters that were visible before it (the old RTL ellipsis did so).
-  const anchor = () => content.evaluate((el, index) => {
-    const range = document.createRange();
-    range.setStart(el.firstChild, index);
-    range.setEnd(el.firstChild, index + 1);
-    const box = range.getBoundingClientRect();
-    return { x: box.x, y: box.y };
-  }, longText.length - 1);
-  const beforeAppend = await anchor();
-  await apply(longText + '好');
-  await settle();
-  const afterAppend = await anchor();
-  assert.ok(Math.abs(afterAppend.x - beforeAppend.x) < 1);
-  assert.ok(Math.abs(afterAppend.y - beforeAppend.y) < 1);
-
-  await page.getByRole('button', { name: '切换宽度' }).click();
-  await page.waitForFunction(() => {
-    const viewport = document.querySelector('.thinking-live-text');
-    const text = document.querySelector('.thinking-live-content');
-    if (!viewport || !text) return false;
-    const expected = Math.max(0, text.offsetHeight - viewport.clientHeight);
-    const actual = new DOMMatrixReadOnly(getComputedStyle(text).transform).m42;
-    return Math.abs(actual + expected) < 1;
-  });
-  const resized = await rects();
-  assert.equal(resized.followingY, first.followingY);
-  assert.ok(resized.last.y >= resized.viewport.y && resized.last.bottom <= resized.viewport.y + 24);
-  await capture('resized');
-
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await apply(longText + '好' + '新增思考内容'.repeat(20));
-  assert.equal(await page.locator('.thinking-live-exit').count(), 0, '减少动态时不创建退场动画');
-  await page.emulateMedia({ reducedMotion: 'no-preference' });
-  await page.evaluate(() => { document.documentElement.dataset.uiMotion = 'reduced'; });
-  assert.equal(await page.locator('.thinking-live-exit').count(), 0);
-  await page.evaluate(() => { delete document.documentElement.dataset.uiMotion; });
-
-  await page.getByRole('button', { name: '结束思考' }).click();
-  assert.equal(await page.locator('.thinking-live').count(), 0);
-  assert.equal(await page.getByText('回复已开始。').count(), 1);
-
-  await page.getByRole('button', { name: '切换宽度' }).click();
-  const advance = page.getByRole('button', { name: '推进工具链' });
+  await call('startToolGroup');
   const summary = page.locator('.tool-call-group-details > summary');
-  const following = page.getByTestId('following-content');
-  const nextY = async () => (await following.boundingBox()).y;
-  await advance.click();
-  const toolY = await nextY();
-  await capture('tool-chain-idle');
-  await advance.click();
-  assert.equal(await view.count(), 1);
-  assert.equal((await summary.boundingBox()).height, 24);
-  assert.equal(await nextY(), toolY, '思考复用原摘要行，下方内容不移动');
-  await capture('tool-chain-thinking');
-  await advance.click();
-  assert.equal(await view.count(), 0);
-  assert.equal(await nextY(), toolY, '恢复工具摘要时下方内容不移动');
+  await page.waitForFunction(() => document.querySelector('.tool-call-group-details')?.closest('.turn-fold-item').getBoundingClientRect().height === 24);
+  const toolIdle = await positions();
+  await call('startThinkingInGroup');
+  await indicator.waitFor();
+  await call('push', '确认测试状态');
+  await page.waitForFunction(() => document.querySelector('.thinking-live-content')?.textContent === '确认测试状态');
+  assert.equal((await positions()).after.y, toolIdle.after.y);
+  await call('startNextTool');
+  await summary.locator('.tool-lite-detail').waitFor();
   assert.equal(await summary.locator('.tool-lite-detail').textContent(), 'npm test');
+  assert.equal((await positions()).after.y, toolIdle.after.y);
+  assert.equal((await positions()).group.height, 24);
+  if (width === 390) await capture('tool-summary');
   await summary.press('Space');
   const entries = await page.locator('.tool-call-group-list > *').allTextContents();
   assert.equal(entries.length, 3);
   assert.ok(entries[0].includes('git status'));
   assert.equal(entries[1], '进行了一段思考');
   assert.ok(entries[2].includes('npm test'));
-  await capture('tool-chain-open');
+
+  await call('keepHistory', true);
+  await call('startToolGroup');
+  await page.waitForFunction(() => document.querySelector('.tool-call-group-details') && !document.querySelector('.thinking-indicator'));
+  await call('startThinkingInGroup');
+  await indicator.waitFor();
+  await call('push', '保留原始思考文本');
+  await summary.press('Space');
+  await page.waitForFunction(() => {
+    const body = document.querySelector('.tool-call-group-details .details-anim-body');
+    return body && !body.getAnimations().some(animation => animation.playState === 'running');
+  });
+  const openGroup = await positions();
+  await call('finish');
+  await page.locator('.thinking-indicator[data-complete]').waitFor();
+  assert.deepEqual(await positions(), openGroup);
+  await page.locator('.tool-call-group-list .thinking-card > summary').press('Space');
+  assert.equal(await page.locator('.tool-call-group-list .thinking-body').textContent(), '保留原始思考文本');
+
+  await call('keepHistory', false);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForFunction(() => document.documentElement.dataset.uiMotion === 'reduced');
+  await call('restart');
+  await summary.waitFor({ state: 'detached' });
+  await track.waitFor({ state: 'attached' });
+  const reduced = await positions();
+  await call('push', '减少动态效果'.repeat(100));
+  assert.equal(await viewport.getAttribute('data-mode'), 'waiting');
+  assert.equal(await track.textContent(), '');
+  assert.equal(await page.locator('.thinking-indicator-band').evaluate(el => getComputedStyle(el, '::after').animationName), 'none');
+  await call('finish');
+  await page.locator('.thinking-indicator-live').waitFor({ state: 'detached' });
+  assert.deepEqual(await positions(), reduced);
 }

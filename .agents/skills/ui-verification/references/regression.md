@@ -4,7 +4,7 @@
 
 - 测试分工与门禁：`docs/features/testing.md`。
 - 组件样板：`test/unit/confirm-dialog.spec.tsx`、`test/unit/helpers/api-mock.ts`。
-- 真实原生输入与发送：`test/composer-newlines-visual.mjs`、`test/unit/composer-live-markdown.spec.tsx`。
+- 真实原生输入与发送：`test/composer-newlines-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）、`test/unit/composer-live-markdown.spec.tsx`。
 - 拖动快照与实用功能选中态：`test/left-selection-resize-visual.mjs`（CSS 最小夹具，不是整 app）。
 - 动画生命周期：`test/unit/motion-presence.spec.tsx`；不要新增独立动画体系。
 - 完整应用：`test/e2e/fixtures/electron.ts` 和对应 spec。

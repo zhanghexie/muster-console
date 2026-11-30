@@ -4,15 +4,20 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-default-sub-'));
+await using fixture = createTemporaryFixture('orch-default-sub-');
+const tmp = fixture.path;
 const compile = createSharedCompiler(root, tmp);
-const {setAgentMessagesUserDataDir,readAgentMessageLedger}=await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);setAgentMessagesUserDataDir(path.join(tmp,'user'));
+const {setAgentMessagesUserDataDir,readAgentMessageLedger,resetMessageStoreChainsForTest}=await import(pathToFileURL(compile('main/metaAgent/messageStore.ts')).href);
+setAgentMessagesUserDataDir(path.join(tmp,'user'));
+fixture.defer(resetMessageStoreChainsForTest);
+const { attachMailboxWakes } = await import(pathToFileURL(compile('main/messages/wake.ts')).href);
 
 const {
   ORCHESTRATOR_DEFAULT_SUBSCRIBE_KINDS,
@@ -325,6 +330,7 @@ function kindsOf(subs) {
     config: { get: () => ({ workspaces: [{ id: ws1, path: 'E:/ws' }], agentRules: [] }) }
   };
 
+  ownMailboxWakes(fixture, ctx, attachMailboxWakes);
   const needsYou = projectSessionFacts({
     id: 'se-a',
     name: '改码',
@@ -387,5 +393,4 @@ function kindsOf(subs) {
   console.log('ok: Worker 仍须显式订阅');
 }
 
-fs.rmSync(tmp, { recursive: true, force: true });
 console.log('[ok] orchestrator-default-subscribe');

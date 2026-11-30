@@ -22,6 +22,49 @@ function remove(target: string) {
   fs.rmSync(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }
 
+function isInside(root: string, candidate: string) {
+  const relative = path.relative(root, candidate);
+  return !!relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+/**
+ * Clone a scene tree while preserving links.
+ *
+ * `fs.cpSync(..., { verbatimSymlinks: true })` re-creates every link as a plain
+ * symlink, which Windows refuses without symlink privilege (EPERM) even when the
+ * source is an unprivileged junction. Directory links therefore use the platform
+ * form (junction on Windows, relative symlink elsewhere); file links are re-linked
+ * when permitted and fall back to copying the resolved bytes, because a Windows
+ * file symlink needs the same privilege.
+ */
+function cloneTree(from: string, to: string, sourceRoot: string, targetRoot: string) {
+  // Only Chromium-owned top-level lock names, never project files of the same name.
+  if (/^chromium[/\\]Singleton(Cookie|Socket|Lock)$/.test(path.relative(sourceRoot, from))) return;
+  const stat = fs.lstatSync(from);
+  if (stat.isSymbolicLink()) {
+    const resolved = path.resolve(path.dirname(from), fs.readlinkSync(from));
+    // `targetRoot` is where the clone is published, so links inside the tree must
+    // point there rather than at the temporary copy that is renamed away.
+    const final = isInside(sourceRoot, resolved) ? path.join(targetRoot, path.relative(sourceRoot, resolved)) : resolved;
+    const directory = !!fs.statSync(resolved, { throwIfNoEntry: false })?.isDirectory();
+    const win32 = process.platform === 'win32';
+    try {
+      fs.symlinkSync(win32 ? final : path.relative(path.dirname(to), final), to, directory ? (win32 ? 'junction' : 'dir') : 'file');
+    } catch (error) {
+      if (directory || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+      fs.copyFileSync(resolved, to, fs.constants.COPYFILE_EXCL);
+    }
+    return;
+  }
+  if (stat.isDirectory()) {
+    fs.mkdirSync(to, { mode: 0o700 });
+    for (const name of fs.readdirSync(from)) cloneTree(path.join(from, name), path.join(to, name), sourceRoot, targetRoot);
+    return;
+  }
+  // Files are copied; sockets and FIFOs are runtime artifacts, never scene content.
+  if (stat.isFile()) fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+}
+
 export function demoWorkspaceResolver(storeRoot: string, work: string) {
   const physical = fs.realpathSync(storeRoot);
   const storage = path.join(work, 'workspace-data');
@@ -131,13 +174,7 @@ export function prepareScene(root: string, opts: DemoOptions) {
   directory(work);
   fs.renameSync(work, saved);
   try {
-    fs.cpSync(saved, staging, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false,
-      filter(file) {
-        const s = fs.lstatSync(file);
-        if (s.isSocket() || s.isFIFO()) return false;
-        // Only Chromium-owned top-level lock names, never project files of the same name.
-        return !/^chromium[/\\]Singleton(Cookie|Socket|Lock)$/.test(path.relative(saved, file));
-      } });
+    cloneTree(saved, staging, saved, work);
     fs.renameSync(staging, work);
   } catch (error) {
     remove(staging);

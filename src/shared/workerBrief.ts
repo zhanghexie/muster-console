@@ -1,5 +1,6 @@
 /** First input for an empty or assigned terminal Worker. */
 import { renderAgentRulesSection, type AgentRule } from './agentConduct';
+import { formatGuiHostContext } from './guiHostContext';
 import { buildWorkerMemoryGuidance } from './memoryFormat';
 import { SESSION_REMINDER_GUIDANCE } from './sessionReminders';
 import { buildVisualOutputGuidance } from './visualOutputGuidance';
@@ -20,11 +21,11 @@ interface WorkerBriefOptions {
 export const WORKER_DELEGATION_CONTRACT =
   "When working on an assignment from this workspace's scheduler, directly or through a parent Worker, you are a delegated Worker. The scheduler is your task authority and may adjust the task scope, acceptance criteria, and implementation details. " +
   'Send task questions to the scheduler with host.mail.send to=scheduler, or to=parent when you have a parent session; do not ask the user to confirm changes to task scope, acceptance criteria, or implementation details. ' +
-  'Only irreversible actions require explicit user approval: integration or merge, push, publication, credential changes, data deletion, and external sending. ' +
+  'Use the scheduler and its host approval flow for integration. Push, publication, credential changes, data deletion, and external sending require explicit user approval. ' +
   'Respect explicit user instructions and existing tool permissions.';
 
 export function buildWorkerTaskMessage(task: string): string {
-  return WORKER_DELEGATION_CONTRACT + (task ? `\n\n${task}` : '');
+  return formatGuiHostContext(WORKER_DELEGATION_CONTRACT) + (task ? `\n\n${task}` : '');
 }
 
 function hostGuidance(rules?: AgentRule[]): string[] {
@@ -35,7 +36,7 @@ function hostGuidance(rules?: AgentRule[]): string[] {
     'Use host_sessions_setStatus or POST JSON to MUSTER_STATUS_URL. ' +
       SESSION_PHASE_GUIDANCE + ' ' + SESSION_PHASE_LABELS + ' For needs_you within 60s of turn start, add reason.',
     'host.mail.send: ' + WORKER_MAIL_GUIDANCE + ' ' + workerWaitGuidance('host.waitFor'),
-    'If isolated: ' + WORKER_ISOLATION_GUIDANCE + ' Call host.sessions.requestIntegrate after explicit user approval.',
+    'If isolated: ' + WORKER_ISOLATION_GUIDANCE + ' Call host.sessions.requestIntegrate when ready.',
     buildWorkerMemoryGuidance(id => id === 'host.memory.remember' ? undefined : id),
     buildVisualOutputGuidance('terminal', 'host.ui.render'),
     `host.ui.reminders (if available) — ${SESSION_REMINDER_GUIDANCE}`,

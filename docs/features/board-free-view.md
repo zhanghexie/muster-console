@@ -18,6 +18,8 @@
 
 卡片**备注**只存 `layout.notes`（不进会话元数据）。空卡片不显示备注行；右键菜单「添加备注 / 编辑备注 / 清除备注」进入内联编辑（Esc 取消、失焦提交）。有内容才画在卡片底部并按折行抬高（最多 8 行）。
 
+右键会话卡片选「重命名」后，卡片标题切换为与状态视图共用的输入框，自动聚焦并全选原名称。Enter 或失焦保存，Esc 取消编辑并保留看板。输入法组合期间，`isComposing` 和 `keyCode === 229` 守卫让确认或取消候选时保留编辑。输入框拦截 `pointerdown`、`click` 和 `dblclick` 的冒泡，因此点按和拖选文字会保留画布选集及节点位置。入口仅对真实会话节点开放。回归见 `test/unit/free-canvas-rename.spec.tsx`。
+
 **工作区分区（hull）**：按会话 `workspaceId` 自动分组、实时重算凸包，不做手动编辑、不持久化几何。每个分区对成员卡片四角求凸包，顶点圆角化并外扩约 28px，呈圆滑气泡轮廓；极淡填充 + 工作区名标签（hull 左上，对齐 `.fc-group-label`）。纯背景层（`pointer-events: none`），垫在手动组框之下，不挡卡片/连线/组框/框选/平移缩放。无归属或工作区已不在列表中的会话归入灰色「未分区」hull。拖动卡片不改工作区归属，hull 跟随成员位置。与手动打组互不干涉。
 
 | 手势 | 行为 |
@@ -28,7 +30,7 @@
 | 左键拖动节点 | 移动（多选时整组跟手；单击已多选节点不拖动则收拢选集到该节点） |
 | ctrl/⌘ + 单击节点 | 加选/减选 |
 | 节点四缘悬浮圆点拖到另一节点 | 建连线：拖出圆点 = 起点锚、松手位置最近的目标圆点 = 终点锚（同对去重、禁自环）。旧边无 port 仍按两卡中心自动选边 |
-| 节点四缘圆点拖到空白 | 弹出菜单：Fork / 交接 / 思路便签（`ContextMenu` mp-pop）。交接会立刻落一个置灰目标节点，完成后亮起。松手在节点上仍是纯连线；Esc / 点空白 / 拖回源节点取消。详见 [free-canvas-create.md](free-canvas-create.md) |
+| 节点四缘圆点拖到空白 | 弹出 Fork / 交接 / 思路便签菜单（`ContextMenu` mp-pop）。Fork 在落点立即显示等待卡片和虚线，成功后原位换成真实卡片和连线。交接准备快照时显示占位，准备好后打开新建任务窗口。松手在节点上仍是纯连线。Esc、点空白或拖回源节点可取消。详见 [free-canvas-create.md](free-canvas-create.md) |
 | 点选连线 | 高亮选中；Delete 删除整条（含标签） |
 | 双击连线 | 内联编辑自定义文本（Esc/失焦保存，清空不显示）；fork/交接边另有不可编辑的类型徽标 |
 | Ctrl+G / Ctrl+Shift+D | 选中 ≥2 节点打组 / 解散（选中组或含选中成员的组）。解散不用 Ctrl+Shift+G——那是 `globalBoard.toggle` 的 keybindings 目录默认键，KeybindingHost 在 window capture 阶段先吞事件切走看板、画布 bubble 监听收不到（2026-10 由 Ctrl+Shift+G 换键；画布自管键须避开目录默认键） |
@@ -72,20 +74,24 @@
 
 ## 4. 数据流 / 持久化
 
-会话列表仍走全量 `sessions` 广播（hidden 临时会话不在其中，见 [session-model.md](session-model.md)）。画布布局（节点位/连线/分组/相机/视图档/工作区过滤开关/**卡片备注 notes** / **思路便签 stickies**）全在渲染层 localStorage。fork / 交接走新增 IPC，见 [free-canvas-create.md](free-canvas-create.md)。
+会话列表仍走全量 `sessions` 广播（hidden 临时会话不在其中，见 [session-model.md](session-model.md)）。画布布局（节点位/连线/分组/相机/视图档/筛选选项/**卡片备注 notes** / **思路便签 stickies**）全在渲染层 localStorage。「当前工作区」保存跟随模式，`BoardPanel` 随激活工作区重新推导会话与代办的可见集合；隐藏节点仍在全量 `aliveIds` 内，切回原工作区时复用原落点。其他筛选语义见 [全局看板](global-board.md)。fork / 交接走新增 IPC，见 [free-canvas-create.md](free-canvas-create.md)。
+
+`BoardPanel` 持有会话重命名草稿和提交回调。自由视图可见时通过 `FreeCanvas`、`CanvasWorld` 交给命中的 `CanvasNode`，由共用的 `BoardSessionRenameInput` 渲染。提交调用 `window.api.sessions.rename`，主进程经 `sessions:rename` 更新会话元数据并广播。
 
 ```text
 手势/会话变化 → updateFreeViewLayout（内存 store 即时，localStorage 300ms 防抖）
 会话集变化   → syncLayoutNodes(aliveIds)：新会话网格补位、消失会话连带剪连线/分组成员/空组
                便签 stickies 保留；连线两端只要还是活会话或便签就保留
-               aliveIds = 全部未归档工作会话（不受工作区/面板过滤影响）
-过滤开关     → 只改渲染列表；nodes 位置原样保留，hull 按剩余卡片重算
+               aliveIds = 全部未归档工作会话与代办（不受工作区/面板过滤影响）
+筛选变化     → 只改渲染列表；跟随模式下切区触发同一过程，nodes 位置原样保留，hull 按可见卡片重算
 自动布局     → 快照 nodes+stickies → autoArrange(全量 zones/edges/侧栏序) → 整体替换位置
                → .is-arranging 过渡（moveMs 摘除）→ fit 全部内容 → 撤销 toast（6s）
 首次铺节点   → fitToRect 自动取景（一次性；取景框用当前可见卡片）
 ```
 
 连线锚点：新建边写入 `fromPort`/`toPort`（四缘 `'n'|'e'|'s'|'w'`，对应拖出圆点与松手最近圆点）。旧边缺 port 时仍按两节点中心相对方向自动取相对侧。控制点沿法线伸出（距离自适应、夹在 40–160），`vector-effect: non-scaling-stroke` 使描边与箭头在任何 zoom 下恒定屏幕尺寸。
+
+Fork 等待态由 `useCanvasViews` 用源卡当前矩形和落点推导，源卡移动时虚线跟随源端口，源卡被筛选隐藏时占位和虚线一起隐藏。`CanvasWorld` 绘制 `.fc-fork-stub` 和静态 `.fc-fork-link`，两者均为只读视觉反馈，与节点和连线的命中、选集、标签和布局持久化无关。替换时真实边复用两端口。
 
 ## 5. 已知边界
 
@@ -109,7 +115,7 @@
 
 操作说明收进左下角圆形问号按钮：默认隐藏，点击切换说明浮层；点击外部或 Escape 关闭，Escape 恢复按钮焦点。浮层使用 usePresence + mp-pop 与现有动画 token，保留原说明内容；fc-ui 隔离画布手势。组件回归位于 test/unit/canvas-help.spec.tsx。
 
-自由画布外层容器共用 --shadow-paper 纸张高光与投影，与状态视图列容器和会话面板同步；内部会话卡、调度卡、便签和交接占位卡保持平面，不叠加纸张投影。
+自由画布外层容器共用 --shadow-paper 纸张高光与投影，与状态视图列容器和会话面板同步；内部会话卡、调度卡、便签和 Fork / 交接占位卡保持平面，不叠加纸张投影。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

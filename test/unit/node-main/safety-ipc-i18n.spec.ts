@@ -57,3 +57,14 @@ it('translates the host provider-error prefix in chat while preserving the provi
   await expect(handlers.get('safety:send')!({ alive: true }, 'ws', 'test')).rejects.toThrow('The safety model request failed: 429 provider offline');
   expect(error.message).toBe('安全模型调用失败：429 provider offline');
 });
+
+it('distinguishes host budgets, provider overflow and unread evidence in the human handoff', () => {
+  applyLocaleSetting('en');
+  const handoff = (detail: string) => localizeSafetyReason(`审批模型失败：${detail}。请人工决定本次操作`);
+  expect(handoff('审批宿主模型调用次数已达上限（12 次），请缩小请求或拆分变更后重试'))
+    .toContain('The approval host reached its limit of 12 model calls');
+  expect(handoff('安全模型供应商上下文或请求大小超限（模型窗口 32000 token），请核对模型窗口配置或拆分变更：400 context_length_exceeded。Pi 原生上下文恢复失败'))
+    .toContain('Verify the configured 32000-token window or split the changes. The provider returned “400 context_length_exceeded”. Pi could not recover the context');
+  expect(handoff('审批未读完任务仓 diff，请人工核对完整变更或拆分后重试'))
+    .toContain('The approval agent has unread task diff pages');
+});

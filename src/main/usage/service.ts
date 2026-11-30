@@ -21,7 +21,7 @@ export interface RecordExtLlmCallArgs {
   extId: string;
   model?: string;
   messages: UsageLlmCall['messages'];
-  maxTokens: number;
+  maxTokens: number | null;
   temperature: number;
   ok: boolean;
   text?: string;

@@ -5,11 +5,13 @@ import type { CanvasSyncOptions } from '../panels/freeCanvas/useCanvasSync';
 
 /** Commit changes in the canvas session set to the persisted layout and initial viewport. */
 export function useCanvasLayoutSynchronization(options: CanvasSyncOptions): void {
-  const { aliveIds, visibleKey, visibleIdSet, setSelNodes, items, vpRef, pendingPlaceRef } = options;
+  const { aliveIds, visibleKey, visibleIdSet, setSelNodes, items, vpRef, awaitingForkIds, pendingPlaceRef } = options;
   const aliveKey = aliveIds.join('\n');
+  const awaitingForkKey = awaitingForkIds.join('\n');
   useEffect(() => {
-    const result = reconcileFreeViewNodes(aliveIds, pendingPlaceRef.current);
-    setSelNodes(selection => selection.filter(id => visibleIdSet.has(id)));
+    const reconcileIds = awaitingForkIds.length ? [...aliveIds, ...awaitingForkIds] : aliveIds;
+    const result = reconcileFreeViewNodes(reconcileIds, pendingPlaceRef.current);
+    setSelNodes(selection => selection.filter(id => visibleIdSet.has(id) || awaitingForkIds.includes(id)));
     if (!result) return;
     updateFreeViewLayout(() => result.layout);
     if (!result.firstFill) return;
@@ -22,7 +24,7 @@ export function useCanvasLayoutSynchronization(options: CanvasSyncOptions): void
       const fitted = fitToRect(box, element.clientWidth, element.clientHeight);
       updateFreeViewLayout(layout => ({ ...layout, ...fitted }));
     }
-    // Only session membership and visibility trigger reconciliation, matching the canvas contract.
+    // Reconcile when session membership, visibility or awaiting fork results change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aliveKey, visibleKey]);
+  }, [aliveKey, visibleKey, awaitingForkKey]);
 }

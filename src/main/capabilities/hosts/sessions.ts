@@ -727,7 +727,8 @@ export const sessionsHost = {
       skipTypecheck?: boolean;
       onGateFail?: 'warn' | 'abort';
       approval?: string;
-    }
+    },
+    invocation?: { signal?: AbortSignal }
   ) => {
     const resolved = ctx.sessions.resolveSessionRef({
       sessionId: args?.sessionId,
@@ -742,9 +743,8 @@ export const sessionsHost = {
       skipTypecheck: args?.skipTypecheck === true,
       onGateFail: args?.onGateFail === 'abort' ? 'abort' : 'warn',
       approval: resolveIntegrateApproval(args?.approval),
-      confirmNote: pickConfirmNote(args as Record<string, unknown>) || undefined,
-      notifyUserOnFail: shouldNotifyUserOnIntegrateFail('sessions.integrate', args)
-    });
+      confirmNote: pickConfirmNote(args as Record<string, unknown>) || undefined
+    }, 'agent', invocation?.signal);
 
     return {
       ...merge,

@@ -44,9 +44,11 @@ IPC域在注册资源前建立accepted-call owner，停止时撤销所有同域�
 
 ## 事实日志、投影与范围读取
 
-FileSessionManager按resolver派生的namespace打开writer。create独占创建，旧handle释放后拒绝写入；flush失败不伪报释放完成。写入采用write-behind和显式flush，不声称每个token都fsync。每条会话日志的待写队列默认上限为 128 MiB，按序列化后的 UTF-8 字节计入事件及换行。异步提交期间pending仍保留到文件提交完成，范围查询合并磁盘前缀与待写事件，避免中途漏批次。
+FileSessionManager 按 resolver 派生的 namespace 打开独占 writer；旧 handle 释放后拒绝写入，flush 失败不报释放完成。每条日志的 write-behind 队列默认上限为 128 MiB，限制的是未确认写入的 NDJSON 编码字节（事件 JSON 的 UTF-8 字节加一个换行），不是文件总大小，也不等于进程内存用量。普通追加复用受理时的编码，默认 200 ms 后批量写入；队列到 75% 提前发起 flush。若下一条会跨上限，异步追加等待写入，同步追加在无并发 writer 时先写已受理的批次，有在途 flush 时明确拒绝并报告背压。单个事件自身超限则报事件类型及字节数，不占用序号。
 
-SessionEventLog支持按seq批读、固定seq边界fork、最终无换行有效JSON修复。带换行坏记录或seq间隙fail-closed。偏移sidecar和有限近期event ID带完整性校验，坏加速索引从事实日志重建；不能把sidecar当事实源。
+事实文件写入失败时保留已受理事件及准确字节数，新事件在恢复前收到真实写盘原因；相同 event ID 的重试仍可查到原 seq。后台从 200 ms 开始指数退避、最多 30 s，日志带会话 ID、队列字节、首条待写事件类型/字节、重试延迟和底层错误，不记录事件正文。遇到部分写入，独占 writer 校验磁盘尾部是本批次的字节前缀，再从断点续写；不匹配则拒绝，不覆盖已有文件。查询只读取已提交的文件前缀，再合并内存事件；偏移 sidecar 的失败单独按索引故障报告，不会重写已提交的事件。显式 flush 和退出 flush 仍等待或尝试真实写入，不承诺每个 token 都 fsync，也不保证断电时尚未写入的事件能恢复。
+
+SessionEventLog 支持按 seq 批读、固定 seq 边界 fork、最终无换行有效 JSON 修复。带换行坏记录或 seq 间隙 fail-closed。偏移 sidecar 和有限近期 event ID 带完整性校验，坏加速索引从事实日志重建；不能把 sidecar 当事实源。
 
 调度message/delta/tool先受理事件再广播，常规persist只处理metadata与活动assistant收口，不再全历史diff/order。排队撤回/编辑/重排、计划卡、重试、recall、通知插入使用scheduler.edit，只保存改变的消息或ID，受理后更新执行期读模型。agent:history广播不再写入事实日志；完整替换仅限显式reset、原生会话导入及首次恢复消毒。旧chat-history JSON读写/迁移和saveChat已经删除。
 
@@ -54,7 +56,7 @@ recall的计划控制器仅在结构编辑持久受理后更新，拒写不让�
 
 插话被原生引擎接受后，旧assistant收尾、插话user、新assistant以一个edit原子受理。拒写不会留下半段转写或修改旧工具终态，明确报告已经投递但本地记录失败，不自动重发。初始assistant拒写则回滚占位并释放notification等待者，模型尚未启动。
 
-GUI Host显式传递变更消息，文本/思考/tool独立增量事件先受理再发布；删除、重排和导入才显式替换。检查点包含seq、event ID和原始投影校验和，恢复仅批量重放suffix；自身检查点不按mtime误判为外部编辑。真实外部编辑仍明确诊断并受控重建。
+GUI Host 显式传递变更消息，正文/思考只记新增文本，工具输出进度只记工具 ID 和新增输出（`gui-session/tool-output-delta`）；开始、整卡更新和结果仍记单个工具卡。事实事件先受理再发布，新 reader 可混合重放旧工具卡事件和新输出增量；旧 reader 跳过增量记录，仍能读取普通工具卡记录。窗口仍收到原单卡推送。删除、重排和导入才显式替换。检查点包含 seq、event ID 和原始投影校验和，恢复仅批量重放 suffix；自身检查点不按 mtime 误判为外部编辑，真实外部编辑明确诊断并受控重建。
 
 正常浏览与实际执行分离：调度启动、切区、控制和观察不创建完整bucket；GUI open只登记视图身份，history/count/lastReply/observe走范围。实际发送等执行入口才恢复完整模型上下文。活动引擎的完整读模型是保留边界，不是浏览缓存。
 

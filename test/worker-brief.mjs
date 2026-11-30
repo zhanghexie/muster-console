@@ -35,7 +35,8 @@ assert.doesNotMatch(intro, /scheduler is your task authority/, 'an empty session
 assert.match(brief, /scheduler is your task authority.*task scope, acceptance criteria, and implementation details/);
 assert.match(brief, /Send task questions to the scheduler with host\.mail\.send to=scheduler, or to=parent when you have a parent session/);
 assert.match(brief, /do not ask the user to confirm changes to task scope, acceptance criteria, or implementation details/);
-assert.match(brief, /Only irreversible actions require explicit user approval: integration or merge, push, publication, credential changes, data deletion, and external sending/);
+assert.match(brief, /Use the scheduler and its host approval flow for integration/);
+assert.match(brief, /Push, publication, credential changes, data deletion, and external sending require explicit user approval/);
 assert.match(brief, /Respect explicit user instructions and existing tool permissions/);
 assert.ok(intro.length < 1980, 'keep the static CLI introduction compact with the reminder workflow');
 
@@ -45,11 +46,11 @@ for (const input of [intro, brief]) {
   assert.match(input, /host_sessions_setStatus.*MUSTER_STATUS_URL.*能继续就继续。.*普通对话自然结束即可。.*需要你 = needs_you，完成 = done/);
   assert.doesNotMatch(input, /phase.{0,8}idle|use idle|report idle/i);
   assert.match(input, /kind=notice.*keep working.*kind=ask.*kind=handoff.*host\.waitFor.*keep working/);
-  assert.match(input, /isolated worktree.*commit before needs_you.*host\.sessions\.requestIntegrate after explicit user approval/);
+  assert.match(input, /isolated worktree.*commit before needs_you.*host\.sessions\.requestIntegrate when ready/);
   assert.match(input, /search first with host\.memory\.search/);
   assert.doesNotMatch(input, /host\.memory\.remember/);
   assert.match(input, /Use host\.memory\.journal for decisions, findings, or handoffs worth revisiting/);
-  assert.match(input, /Proactively submit lasting facts or preferences the user shares via host\.memory\.note/);
+  assert.match(input, /Proactively submit reusable lessons and lasting user facts or preferences via host\.memory\.note/);
   assert.match(input, /Read ~\/\.muster\/skills\/memory\/SKILL\.md before your first memory tool call.*If the skill is unreadable, use registered tools/);
   assert.match(input, /host_ui_suggestReplies.*once/);
   assert.match(input, /host\.ui\.reminders \(if available\).*action=add before replying.*chat to-do.*user still needs to/);

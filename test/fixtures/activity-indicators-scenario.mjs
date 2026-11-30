@@ -79,7 +79,8 @@ export default async function ({ page, capture, assert }) {
 
   await page.getByRole('button', { name: '切换完成状态' }).click();
   await page.getByText('上下文已压缩').waitFor();
-  assert.equal(await page.locator('.waiting-tip, .thinking-orbit.is-active').count(), 0);
+  assert.equal(await page.locator('.waiting-tip, .thinking-indicator-live:not([data-mp-stage="out"]) .thinking-orbit.is-active').count(), 0);
+  await page.locator('.thinking-orbit.is-active').first().waitFor({ state: 'detached' });
   assert.equal(await page.locator('.terminal-activity.is-active, .wrench-activity.tool-activity-icon, .write-activity.is-active').count(), 0);
   const groups = await page.locator('.tool-call-group-details').filter({ hasText: '调用了工具' }).all();
   assert.ok(groups.length >= 3, 'completed tools are grouped in the transcript');

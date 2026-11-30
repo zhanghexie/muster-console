@@ -34,6 +34,8 @@ npm run capture:ui -- --out E:\ui-shots --width 1600 --height 1000
 
 单个控件或交互的修改可使用项目技能 [ui-verification](../../.agents/skills/ui-verification/SKILL.md)：先选择受影响回归测试，再用生产组件 + Chromium 的隔离夹具复现与截图，并实际打开图片检查。技能附有可替换 TSX 夹具与动作模块的截图脚本，输出 PNG、字体/几何/页面错误清单及索引。它不启动真实数据实例，不证明主进程 IPC 或内置浏览器 `<webview>` 链路；这些链路仍使用聚焦的 Electron 验证。截图脚本生成产物后标记视觉检查待完成，避免将生成成功等同于视觉验收。
 
+`capture-component.mjs` 默认启动项目 Playwright 对应的 Chromium Headless Shell。回环端口、临时浏览器 profile 和每个场景的上下文独立。使用默认字体时，脚本在场景挂载前取得 `base.css` 指向的生产 WOFF2，各场景复用同一份下载，仍检查浏览器实际加载字重和目标字体栈。浏览器启动和字体下载各允许一次重试，最终失败以及页面或清理错误会写入清单和 stderr。指定截图目录、浏览器覆盖和失败取证的用法见 [组件夹具参考](../../.agents/skills/ui-verification/references/capture.md)。
+
 ## 设计初衷（2026-10-26 与用户定稿）
 
 > 依据 campaign-intent-drafts/D10-D14.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。

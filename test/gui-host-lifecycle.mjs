@@ -2310,7 +2310,7 @@ async function testRejectImagesWhenModelLacksSupport() {
 }
 
 /** 行内编辑只改文本，随文图片必须保留（丢图=改错别字丢附件） */
-async function testEditQueuedPreservesImages() {
+async function testEditQueuedPreservesImages(replacePrefix = false) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-host-'));
   const { driver, state } = makeFakeDriver();
   driver.supportsImages = true;
@@ -2330,7 +2330,9 @@ async function testEditQueuedPreservesImages() {
   const p1 = host.send('s1', '第一条');
   await sleep(20);
   const imgs = [{ data: 'AAAA', mimeType: 'image/png', name: 'shot.png' }];
-  const queued = await host.send('s1', '看图', imgs);
+  const { formatGuiHostContext } = require(path.join(root, 'src/shared/guiHostContext.ts'));
+  const prefix = formatGuiHostContext('Automatic worker context');
+  const queued = await host.send('s1', `${prefix}\n\n看图`, imgs, { workerTask: true });
   assert.equal(queued.ok, true);
   assert.equal(queued.queued, true, 'busy 中带图入队');
   state.resolveConnect();
@@ -2341,18 +2343,25 @@ async function testEditQueuedPreservesImages() {
   const qmsg = hist.messages.find((m) => m.queued);
   assert.ok(qmsg, '排队消息在历史里');
   assert.equal(qmsg.images?.length, 1, '入队时带图');
+  assert.equal(qmsg.workerTask, true, '保留宿主派活来源');
 
-  assert.equal(host.editQueued('s1', qmsg.id, '看图（改）'), true);
+  const expectedPrefix = replacePrefix ? formatGuiHostContext('Replacement worker context') : prefix;
+  const edit = replacePrefix ? `${expectedPrefix}\n\n看图（改）` : '看图（改）';
+  assert.equal(host.editQueued('s1', qmsg.id, edit), true);
   const edited = host.getHistory('s1').messages.find((m) => m.id === qmsg.id);
-  assert.equal(edited.parts[0].text, '看图（改）', '文本改写生效');
+  assert.equal(edited.parts[0].text, `${expectedPrefix}\n\n看图（改）`, '转写保留完整的编辑后投递文本');
   assert.equal(edited.images?.length, 1, '行内编辑保留随文图片');
+  assert.equal(edited.workerTask, true, '编辑后的任务仍有宿主派活标记');
+
+  assert.equal(host.editQueued('s1', qmsg.id, '看图（定稿）'), true);
+  const expectedText = `${expectedPrefix}\n\n看图（定稿）`;
 
   // 第一回合收口 → 出队派发必须带图
   state.queue.push({ type: 'turn-complete' });
   await sleep(80);
-  assert.equal(state.sends.at(-1), '看图（改）', '出队文本为编辑后内容');
+  assert.equal(state.sends.at(-1), expectedText, '出队仍包含一个完整派活块与编辑后的正文');
   assert.equal(state.sentImages.at(-1)?.images?.length, 1, '出队派发带上图片');
-  assert.equal(state.sentImages.at(-1)?.text, '看图（改）');
+  assert.equal(state.sentImages.at(-1)?.text, expectedText);
 }
 
 async function testLargeImageBatchCanSendAndRetry() {
@@ -3788,6 +3797,56 @@ async function testDurableEventsBeforePublication() {
   }
 }
 
+async function testCodexToolOutputJournalsDeltas() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-codex-tool-output-'));
+  const { host, ctx } = makeHost(tmp);
+  const { handleEvent } = require(path.join(root, 'src/main/agentSession/host/events.ts'));
+  const { persistEntry } = require(path.join(root, 'src/main/agentSession/host/base.ts'));
+  const { CodexAppServerEventMapper } = require(path.join(root, 'src/main/agentSession/drivers/codex/appServerEvents.ts'));
+  const { GuiSessionEventAdapter } = require(path.join(root, 'src/main/runtimeKernel/guiSession.ts'));
+  const meta = session('codex-tool-output', 'codex');
+  ctx.__sessionsDb.set(meta.id, meta);
+  openExecution(host, meta);
+  const entry = host.entries.get(meta.id);
+  const reply = { id: 'reply', role: 'assistant', ts: 1, parts: [] };
+  entry.messages = [reply];
+  entry.assistant = reply;
+  const mapper = new CodexAppServerEventMapper();
+  const toolCallId = 'shell';
+  const file = path.join(tmp, 'agent-session-events', `${meta.id}.ndjson`);
+  try {
+    persistEntry(host, entry, 'replace');
+    mapper.map('item/started', { item: { id: toolCallId, type: 'commandExecution', command: 'fixture' } });
+    handleEvent(host, entry, { type: 'tool-start', toolCallId, toolName: 'shell', input: { command: 'fixture' } });
+    await host.store.flush();
+    const initialBytes = fs.statSync(file).size;
+    const chunks = Array.from({ length: 32 }, (_, index) => `${String(index).padStart(2, '0')}${'x'.repeat(1022)}`);
+    for (const delta of chunks) {
+      const [progress] = mapper.map('item/commandExecution/outputDelta', { itemId: toolCallId, delta });
+      assert.equal(progress.type, 'app.tool-progress');
+      handleEvent(host, entry, { type: 'tool-progress', toolCallId: progress.toolCallId, delta: progress.delta });
+    }
+    await host.store.flush();
+    const growth = fs.statSync(file).size - initialBytes;
+    assert.ok(growth < chunks.length * 1600, `32 KiB of tool output expanded into ${growth} journal bytes`);
+    const facts = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(facts.filter(fact => fact.type === 'gui-session/tool-output-delta').map(fact => fact.payload.delta), chunks);
+    const restored = new GuiSessionEventAdapter(tmp, meta.id, { messages: [], lastUsage: null, injections: [], compactions: [] }, () => false);
+    assert.equal(restored.snapshot().messages[0].parts[0].tool.output, chunks.join(''));
+
+    handleEvent(host, entry, { type: 'tool-result', toolCallId, toolName: 'shell', ok: true, output: 'final result' });
+    await host.store.flush();
+    const replay = await host.store.replayMaterial(meta.id);
+    const toolSteps = replay.tracks[0].steps.filter(step => step.tool);
+    assert.equal(toolSteps.length, chunks.length + 2);
+    assert.equal(toolSteps.at(-2).tool.output, chunks.join(''));
+    assert.equal(toolSteps.at(-1).tool.output, 'final result');
+  } finally {
+    await host.close(meta.id); host.flushPersist();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 async function testCorruptSemanticJournalDoesNotBreakDriverEvents() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-semantic-corrupt-'));
   const { host, ctx } = makeHost(tmp);
@@ -3992,6 +4051,7 @@ const tests = [
   ['后台资源关闭屏障（活视图/冷视图/失败继续清理）', testBackgroundSessionCloseBarrier],
   ['坏语义日志不阻断native-start和driver错误收口', testCorruptSemanticJournalDoesNotBreakDriverEvents],
   ['持久事实先于发布、拒绝追加不推送、旧计划卡失效持久恢复', testDurableEventsBeforePublication],
+  ['Codex tool output journals deltas', testCodexToolOutputJournalsDeltas],
   ['退出等待所有连接，单个失败不阻断清理，拒绝迟到打开', testShutdownDrainsAllEntries],
   ['桌面回合：附件处理中停止后旧消息不得恢复操作', testDesktopAttachmentAcceptedBeforeStopCannotResume],
   ['桌面回合：停止前排队的消息不得恢复操作', testDesktopQueuedBeforeStopCannotResume],
@@ -4060,7 +4120,8 @@ const tests = [
   ['用户停止取消网络续作', testUserAbortDoesNotRetryNetworkError],
   ['非多模态模型带图拒绝且文案正确', testRejectImagesWhenModelLacksSupport],
   ['会话覆盖到非多模态后带图拒绝', testRejectImagesWhenOverrideLacksSupport],
-  ['行内编辑保留随文图片并出队透传', testEditQueuedPreservesImages],
+  ['行内编辑保留原派活块和随文图片并出队透传', testEditQueuedPreservesImages],
+  ['行内编辑保留显式替换的派活块并出队透传', () => testEditQueuedPreservesImages(true)],
   ['四张大图可发送并原样重试', testLargeImageBatchCanSendAndRetry],
   ['插话注入失败回队并在回合结束送达（M-7）', testSteeringFailedRequeue],
   ['插话失败回队遇队列满：error 回执可见（F-02）', testSteeringFailedQueueFullErrorReceipt],

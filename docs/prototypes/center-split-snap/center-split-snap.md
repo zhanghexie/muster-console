@@ -24,7 +24,7 @@
 
 - [TSX](center-split-snap.tsx)、[CSS](center-split-snap.css)、[片段模板](center-split-snap.template.html)、[生成片段](center-split-snap.html)。
 - 生成/预览：`node scripts/build-center-split-snap.mjs --serve`。生成脚本为 `scripts/build-center-split-snap.mjs`，可用 `--visual-copy <绝对路径>` 同步对话预览。
-- 原型组件与视觉测试已移除；正式产品的分屏行为与视觉分别由 `test/unit/center-split-panel.spec.tsx`、`test/unit/center-snap-bar.spec.tsx` 和 `test/center-split-production-visual.mjs` 覆盖，场景不保证逐项相同。
+- 原型组件与视觉测试已移除；正式产品的分屏行为与视觉分别由 `test/unit/center-split-panel.spec.tsx`、`test/unit/center-snap-bar.spec.tsx` 和 `test/center-split-production-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 覆盖，场景不保证逐项相同。
 
 ## 验证与边界
 

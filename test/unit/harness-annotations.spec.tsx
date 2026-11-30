@@ -12,6 +12,8 @@ import React from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider } from '../../src/renderer/src/store';
+import { ChatMessageView } from '../../src/renderer/src/components/ChatMessageView';
+import { toDisplayMessage } from '../../src/renderer/src/chatSurface/guiMessageView';
 import type { ChatSurface } from '../../src/shared/chatSurface';
 import type { GuiChatMessage, GuiInjectionSnapshot } from '../../src/shared/guiWorker';
 import {
@@ -79,6 +81,7 @@ const MESSAGES: readonly GuiChatMessage[] = [
 ];
 
 const SENT_TEXT = '<muster-host>\n  Keep the whitespace.\n</muster-host>\n\nu1 的正文';
+const automaticBlock = (text: string) => `<muster_host_context source="automatic">\n${text}\n</muster_host_context>`;
 
 function makeSurface() {
   let harnessOn = false;
@@ -178,6 +181,46 @@ function renderView(): Promise<ReturnType<typeof render>> {
   return renderWithStore(<AgentChatView sessionId="harness-1" visible runtimeId="pi" runtimeLabel="Pi" />);
 }
 describe('Harness 透明模式', () => {
+  it('隐藏成对的宿主块并保留任务中的同名标签', async () => {
+    const task = `  完整任务正文\n${automaticBlock('用户写的标签')}\n&lt;muster_host_context source="automatic"&gt;转义标签&lt;/muster_host_context&gt;\n<muster_host_context source="user">其他来源</muster_host_context>\n`;
+    const submitted = `${automaticBlock('The scheduler is your task authority.')}\n\n${task}\n\n${automaticBlock('Host context after the task')}`;
+    const load = vi.fn(async () => submitted);
+    render(<ChatMessageView quiet message={{ id: 'engine-task', role: 'user', content: task, createdAt: 1 }}
+      engineInputRef="submitted-engine-task" loadEngineInput={load} />);
+
+    const text = await screen.findByLabelText('发送给 Harness 的完整文本');
+    expect(text.textContent).toBe(task);
+    expect(screen.getByText('已隐藏宿主自动说明', { exact: false })).toBeTruthy();
+    expect(load).toHaveBeenCalledExactlyOnceWith('engine-task', 'submitted-engine-task');
+  });
+
+  it('保留未闭合的标签和正文，同时隐藏独立成对的宿主块', async () => {
+    const incomplete = '<muster_host_context source="automatic">\n这段标签没有闭合，保留后面的正文';
+    const task = '原始任务正文';
+    const submitted = `${incomplete}\n\n${automaticBlock('Complete automatic block')}\n\n${task}`;
+    render(<ChatMessageView quiet message={{ id: 'incomplete', role: 'user', content: task, createdAt: 1 }}
+      engineInputRef="submitted-incomplete" loadEngineInput={async () => submitted} />);
+
+    expect((await screen.findByLabelText('发送给 Harness 的完整文本')).textContent).toBe(`${incomplete}\n\n${task}`);
+  });
+
+  it('普通任务气泡只省略有宿主来源标记的首个派活块', () => {
+    const task = `任务正文\n\n\`\`\`text\n${automaticBlock('用户写的同名标签')}\n\`\`\``;
+    const contract = 'The scheduler is your task authority.';
+    const original = `${automaticBlock(contract)}\n\n${task}`;
+    const message = msg({ id: 'worker-task', role: 'user', workerTask: true, parts: [{ kind: 'text', text: original }] });
+    const view = render(<ChatMessageView quiet message={toDisplayMessage(message)} />);
+
+    expect(view.container.querySelector('.chat-body')?.textContent).not.toContain(contract);
+    expect(screen.getByText('任务正文')).toBeTruthy();
+    expect(view.container.querySelector('code')?.textContent).toContain(automaticBlock('用户写的同名标签'));
+    expect(message.parts).toEqual([{ kind: 'text', text: original }]);
+
+    view.rerender(<ChatMessageView quiet message={toDisplayMessage({ ...message, workerTask: undefined,
+      parts: [{ kind: 'text', text: `\`\`\`text\n${original}\n\`\`\`` }] })} />);
+    expect(view.container.querySelector('code')?.textContent).toContain(automaticBlock(contract));
+  });
+
   it('中央compactHeader隐藏顶栏、注册实际Pi控制且切换后刷新状态，卸载释放控制', async () => {
     const onPaneControl = vi.fn<(id: string, control: AgentPaneControl | null) => void>();
     const view = await renderWithStore(<AgentChatView sessionId="harness-1" visible runtimeId="pi"

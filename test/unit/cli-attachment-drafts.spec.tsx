@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { composerAttachmentDraft, clearAttachmentDraft } from '../../src/renderer/src/composerAttachmentDrafts';
+import { composerAttachmentDraft, clearAttachmentDraft, isCurrentAttachmentDraft } from '../../src/renderer/src/composerAttachmentDrafts';
 import { getDraft, setDraft } from '../../src/renderer/src/composerDrafts';
 import { useComposerImages } from '../../src/renderer/src/components/agentComposer/useComposerImages';
 import { StoreProvider, useSessionStore } from '../../src/renderer/src/store';
@@ -66,17 +66,23 @@ describe('CLI attachment drafts', () => {
     } finally { clearAttachmentDraft(scope); vi.stubGlobal('FileReader', originalReader); }
   });
 
-  it('releases pending attachments and text when the session disappears from the full list', async () => {
-    const id = 'cli-draft-removal';
-    const scope = `cli-session:${id}`;
-    const session = { id, name: 'CLI', type: 'terminal', launchKind: 'agent', runtime: 'claude-code', createdAt: 1 };
+  it.each([
+    ['cli-session', 'claude-code'], ['agent-session', 'pi']
+  ])('releases %s attachments and text when the session disappears from the full list', async (prefix, runtime) => {
+    const id = `${prefix}-draft-removal`;
+    const scope = `${prefix}:${id}`;
+    const session = { id, name: 'Session', type: 'terminal', launchKind: 'agent', runtime, createdAt: 1 };
     currentApiMock().override('sessions.list', async () => ({ sessions: [session], activeId: id }));
-    composerAttachmentDraft(scope).images = [{ id: 'one', data: 'aQ==', mimeType: 'image/png' }];
+    const draft = composerAttachmentDraft(scope);
+    draft.images = [{ id: 'one', data: 'aQ==', mimeType: 'image/png' }];
+    draft.pending = 1;
     setDraft(scope, 'draft');
     const view = render(<StoreProvider><SessionCount /></StoreProvider>);
     await waitFor(() => expect(screen.getByTestId('sessions').textContent).toBe('1'));
     act(() => currentApiMock().emit('sessions:changed', { sessions: [], activeId: null }));
-    expect(composerAttachmentDraft(scope).images).toHaveLength(0);
+    expect(isCurrentAttachmentDraft(scope, draft)).toBe(false);
+    expect(draft.images).toHaveLength(0);
+    expect(draft.pending).toBe(0);
     expect(getDraft(scope)).toBe('');
     view.unmount(); clearAttachmentDraft(scope);
   });

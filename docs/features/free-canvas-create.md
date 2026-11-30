@@ -15,7 +15,7 @@
 
 | 文件 | 职责 |
 |------|------|
-| `panels/FreeCanvas.tsx` + `panels/freeCanvas/` | 拉线菜单、节点落位；交接快照准备时显示可取消占位，完成后打开新建任务窗口；排队任务的落点由 `useQueuedCanvasHandovers` 持有持久化队列并在会话出现后恢复 |
+| `panels/FreeCanvas.tsx` + `panels/freeCanvas/` | 拉线菜单、Fork 占位与真实节点落位；交接快照准备时显示可取消占位，完成后打开新建任务窗口；排队任务的落点由 `useQueuedCanvasHandovers` 持有持久化队列并在会话出现后恢复 |
 | `panels/freeViewGeom.ts` | `FreeEdge.label?` / `kind?`；`FreeSticky`；`stickies` 集合；`parseFreeViewLayout` / `syncLayoutNodes` 兼容与修剪 |
 | `panels/BoardPanel.tsx` | 右侧「新建」；`NewTaskDialog`；`placeSession` 落点；`forkSupport` 喂画布 |
 | `components/NewTaskDialog.tsx` | 便签任务预填；交接时预填名称，在「本次任务」输入框提示交接信息会自动补充，不展示背景正文 |
@@ -24,7 +24,7 @@
 | `main/tasks/delegate.ts` / `main/sessions/createTerminal.ts` | 派活排队保留交接预留会话 ID；目标启动前校验文档并绑定同一 ID |
 | `runtime/builtins/scripts/claude-code.mjs` | `mode==='fork'` → `claude --resume <源> --fork-session --session-id <新>` |
 | `test/fork-capability.mjs` / `test/free-view.mjs` | 能力矩阵、stickies/label/kind 解析与修剪 |
-| `test/canvas-fork-source-config.mjs` / `test/unit/node-main/canvas-fork.spec.ts` / `test/unit/canvas-fork.spec.tsx` | GUI fork 来源配置、画布 IPC 与节点/错误反馈回归 |
+| `test/canvas-fork-source-config.mjs` / `test/unit/node-main/canvas-fork.spec.ts` / `test/unit/canvas-fork.spec.tsx` | GUI fork 来源配置与画布 IPC。组件回归覆盖等待时的卡片和连线、真实会话替换、错误反馈、并发与卸载 |
 | `test/e2e/canvas-fork.spec.ts` | 隔离 Electron 和模拟 DeepSeek ACP：缺少模型目录缓存时 fork 并验证首轮上下文 |
 | `test/unit/*handover*.spec.tsx` / `test/unit/node-main/handover-*.spec.ts` / `test/e2e/canvas-handover.spec.ts` | 固定交接信息、历史文档、任务绑定、目录授权、排队与删除 |
 
@@ -36,9 +36,11 @@
 
 | 项 | 行为 |
 |----|------|
-| Fork | 立即后台建可见新会话，继承源 runtime/workspace/cwd；节点落松手点；名 = 源名 +「 ·fork」；连线 `kind:'fork'`；**不发消息** |
+| Fork | 松手点立即显示「fork 中」、源会话名和临时虚线。后台建会话成功后原位换成选中的真实卡与 `kind:'fork'` 连线。新会话继承源 runtime/workspace/cwd，名称为源名 +「 ·fork」，**不发消息** |
 | 交接 | 程序快照源聊天记录到新会话专属文档 → 打开新建任务窗口 → 用户可改名称、选择目标并填写本次任务 → 确认后派活并落画布节点；不再创建 hidden 会话或调用模型生成摘要 |
 | 思路便签 | 松手点落 `stickies` 节点并进入编辑；便利贴风格，可拖/双击编辑/Delete |
+
+`useCanvasCreate` 在调用 IPC 前登记临时占位。同源占位存在时 Fork 菜单项灰置，不同来源可并发。成功后先保存真实落点、端口和边，等待会话列表包含目标 ID 后收起占位。列表稍晚到达时，布局同步保留已落位的节点和选集。筛选隐藏的目标也按全量会话列表收尾。失败时清理该占位和虚线，通过 `flashTip` 显示 IPC 原错误。占位只存在画布组件内，卸载时随组件消失，迟到的成功回执仍写入真实节点和边。
 
 入口沿用同一能力矩阵；交接只读取历史，不调用 fork：
 
@@ -86,8 +88,9 @@
 
 ```text
 拉线落空白 → ContextMenu
-  Fork      → sessions:canvasFork → createTerminal / forkSession（activate:false）
-            → placeSession(id, world, { kind:'fork' })
+  Fork      → 立即画占位卡与虚线 → sessions:canvasFork → createTerminal / forkSession（activate:false）
+    成功    → placeSessionNode(id, world, { kind:'fork' }) → 会话列表接手，收起占位
+    失败    → 收起占位与虚线，flashTip 显示原错误
   交接      → sessions:canvasHandover（程序生成会话专属历史文档）
             → NewTaskDialog（名称 + 本次任务，交接背景自动补充）
             → tasks:delegate（主进程重组固定内容；预留会话 ID）→ placeSession

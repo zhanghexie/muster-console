@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-metadata-runtime-'));
-try {
+await using fixture = createTemporaryFixture('desktop-metadata-runtime-');
+const temp = fixture.path;
+{
   const compile = createSharedCompiler(process.cwd(), temp);
   const { DesktopMetadataRuntime } = await import(pathToFileURL(compile('main/desktop/metadataRuntime.ts')));
   const rows = [];
@@ -28,7 +29,8 @@ try {
   const partial = new DesktopMetadataRuntime(registry, async () => { throw new Error('Wayland unavailable'); }, audit);
   assert.deepEqual((await partial.list(actor)).windows, { ok: false, error: 'Wayland unavailable' });
   assert.equal(rows.at(-1).result, 'allowed');
-  const { listDesktop, desktopHost } = await import(pathToFileURL(compile('main/capabilities/hosts/desktop.ts')));
+  const { controlDesktop, listDesktop, desktopHost } = await import(pathToFileURL(compile('main/capabilities/hosts/desktop.ts')));
+  const { desktopRuntime } = await import(pathToFileURL(compile('main/desktop/runtime.ts')));
   const { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
   const { sourcePathKey } = await import(pathToFileURL(compile('main/workspacePaths.ts')));
   const workspacePath = path.join(temp, 'workspace'); fs.mkdirSync(workspacePath);
@@ -57,15 +59,28 @@ try {
   assert.equal(rows.at(-1).sessionId, 'worker');
   assert.match(rows.at(-1).taskId, /^metadata:/);
   const countBeforeUnsupported = rows.length;
+  function assertUnsupported(result, action, runtime, message) {
+    const { capabilities, ...failure } = result;
+    assert.deepEqual(failure, { ok: false, code: 'capability_unsupported', action, runtime, message });
+    assert.deepEqual(Object.keys(capabilities).sort(),
+      ['activate', 'backgroundInput', 'capture', 'foregroundInput', 'semanticAct', 'semanticRead', 'windowCapture']);
+    for (const status of Object.values(capabilities)) {
+      assert.equal(status.available, false);
+      assert.equal(status.backend, null);
+      assert.equal(status.limitation, 'capability_unsupported');
+      assert.ok(status.remediation);
+    }
+  }
   await runAsAgentSession('worker', async () => {
     for (const action of ['act', 'focus', 'launch']) {
       const args = action === 'act' ? { requestId: 'fixture', surfaceId: 'display', action: 'click', target: { windowId: 'window' } }
         : action === 'focus' ? { requestId: 'fixture', surfaceId: 'window' } : { requestId: 'fixture', appId: 'fixture.exe' };
-      if (process.platform === 'win32') await assert.rejects(desktopHost[`desktop.${action}`](ctx, args), /backend is unavailable/);
-      else {
-        const result = await desktopHost[`desktop.${action}`](ctx, args);
-        assert.equal(result.ok, false); assert.equal(result.code, 'capability_unsupported');
-        assert.equal(result.action, action);
+      const result = await desktopHost[`desktop.${action}`](ctx, args);
+      assertUnsupported(result, action, desktopRuntime(process.platform, process.env), result.capabilities.capture.remediation);
+      const unavailable = { ...ctx, desktopUnavailableReason: 'Fixture: desktop backend was not configured' };
+      for (const runtime of ['windows', 'macos', 'linux-x11', 'linux-wayland']) {
+        assertUnsupported(await controlDesktop(unavailable, action, args, undefined, runtime), action, runtime,
+          unavailable.desktopUnavailableReason);
       }
     }
   });
@@ -99,4 +114,4 @@ try {
   await assert.rejects(service.list(actor), /abort/i);
   assert.equal(disposed, true); assert.equal(closed, true);
   console.log('desktop metadata runtime: audited disclosure, stale caller, audit failure and partial inventory passed');
-} finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}

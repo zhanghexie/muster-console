@@ -129,9 +129,11 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       return { text: serialize(root), html: root.innerHTML, selection: readComposerSelection(root) };
     }
 
-    function beforeEdit(kind: string): void {
-      historyRef.current.before = snapshot();
+    function beforeEdit(kind: string): Snapshot {
+      const before = snapshot();
+      historyRef.current.before = before;
       historyRef.current.kind = kind;
+      return before;
     }
 
     function undo(redo = false): void {
@@ -201,13 +203,14 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
     }
 
     /** DOM 现状 → onChange（input 事件与命令式插入的统一出口） */
-    function emit(recordHistory = true): void {
+    function emit(recordHistory = true, selectionAfterEdit?: ComposerSelection): void {
       const root = rootRef.current;
       if (!root) return;
       const text = serialize(root);
       if (!composingRef.current && text.length === 0 && root.childNodes.length > 0) {
         root.textContent = ''; // 清空后清残骸（<br> 等），placeholder 由 data-empty 驱动
       }
+      let caret: number | undefined;
       if (!composingRef.current) {
         const history = historyRef.current;
         const previous = history.current;
@@ -224,17 +227,18 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
           history.lastKind = history.kind;
           history.time = now;
         }
-        syncModelTokens(root, text);
-        formatComposerMarkdown(root);
+        syncModelTokens(root, text, selectionAfterEdit === undefined);
+        formatComposerMarkdown(root, selectionAfterEdit);
         syncNoteLabels();
         history.current = snapshot();
+        if (selectionAfterEdit) caret = history.current.selection.focus;
         history.before = undefined;
         history.kind = '';
       }
       syncEmptyFlag(text);
       emittedRef.current = text;
       // 用与序列化同源的偏移报告光标，格式化后的滚动仍跟随正文末尾。
-      const caret = caretToOffset();
+      caret ??= caretToOffset();
       if (composingRef.current) propsRef.current.onChange?.(text, caret, 'composition');
       else if (!recordHistory) propsRef.current.onChange?.(text, caret, 'history');
       else propsRef.current.onChange?.(text, caret);
@@ -280,6 +284,22 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       ensureEmit();
     }
 
+    function insertPastedText(text: string): void {
+      const root = rootRef.current;
+      if (!root) return;
+      const { selection } = beforeEdit('insertFromPaste');
+      if (composingRef.current) {
+        insertTextRaw(text);
+        return;
+      }
+      // Chromium's multiline insertText command fires repeated input events.
+      // Paste is one source edit and undo step, regardless of its line count.
+      const start = Math.min(selection.anchor, selection.focus);
+      const end = document.activeElement === root ? Math.max(selection.anchor, selection.focus) : start;
+      const selectionAfterPaste = replaceComposerSourceRange(root, start, end, text);
+      emit(true, selectionAfterPaste);
+    }
+
     function buildTokenNode(cls: string, token: string, title: string, noteId?: string, label = token): HTMLElement {
       const el = document.createElement('span');
       el.className = `composer-token ${cls}`;
@@ -306,13 +326,13 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       return el;
     }
 
-    function syncModelTokens(root: HTMLDivElement, text: string): void {
+    function syncModelTokens(root: HTMLDivElement, text: string, preserveSelection = true): void {
       const mentions = workerModelMentions(text);
       if (!mentions.length) return;
       const existing = new Set(Array.from(root.querySelectorAll<HTMLElement>('.composer-token.is-model'),
         el => offsetOfPosition(root, el.parentNode!, Array.prototype.indexOf.call(el.parentNode!.childNodes, el))));
       if (mentions.every(item => existing.has(item.start))) return;
-      const selection = readComposerSelection(root);
+      const selection = preserveSelection ? readComposerSelection(root) : null;
       for (const { start, end, mention } of mentions.reverse()) {
         if (existing.has(start)) continue;
         const from = resolvePosition(root, start), to = resolvePosition(root, end);
@@ -322,7 +342,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
         range.deleteContents();
         range.insertNode(buildTokenNode('is-model', text.slice(start, end), mention.label, undefined, mention.label));
       }
-      restoreComposerSelection(root, selection);
+      if (selection) restoreComposerSelection(root, selection);
     }
 
     /** 从纯文本重建整棵 DOM（外部写入：草稿/清空/快捷短语…） */
@@ -378,7 +398,8 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
 
     function replaceSourceRange(start: number, end: number, text: string): void {
       const root = rootRef.current!;
-      replaceComposerSourceRange(root, start, end, text);
+      const selection = replaceComposerSourceRange(root, start, end, text);
+      restoreComposerSelection(root, selection);
       ensureEmit();
     }
 
@@ -655,7 +676,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
         return;
       }
       const text = dt.getData('text/plain');
-      if (text) { beforeEdit('insertFromPaste'); insertTextRaw(text.replace(/\r\n?/g, '\n')); }
+      if (text) insertPastedText(text.replace(/\r\n?/g, '\n'));
       else propsRef.current.onPasteNativeFiles?.();
     };
     const onCopy = (e: ClipboardEvent): void => {

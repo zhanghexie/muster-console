@@ -218,7 +218,7 @@ describe('工作区栈折叠（iOS 堆叠式）', () => {
   });
 
   it('折叠几何守卫：实际行高和飞行位移共用 --ws-row-h', () => {
-    // jsdom 无布局，守住共用 token；真实位置由 workspace-reorder-visual 校验。
+    // jsdom 无布局，守住共用 token；真实位置不再由 Chromium 捕捉守卫（2026-11-29 瘦身后）。
     const css = readFileSync(resolve(process.cwd(), 'src/renderer/src/styles/float.css'), 'utf8');
     expect(css).toMatch(/--ws-bubble-h:\s*var\(--ws-row-h\);/);
   });

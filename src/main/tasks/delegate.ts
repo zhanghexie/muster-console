@@ -564,7 +564,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
           : { text: task, images: undefined };
         const message = buildWorkerTaskMessage(prepared.text);
         const sent = await host.send(session.id, message, prepared.images, {
-          messageId, steerOnBusy: false,
+          messageId, steerOnBusy: false, workerTask: true,
           ...(!input.desktopUserInstruction ? {
             fromInject: true,
             source: isSchedulerInvocation() ? 'scheduler' as const : 'agent' as const,

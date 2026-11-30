@@ -28,6 +28,15 @@ try {
   assert.doesNotMatch(enabled, /services[._]|pipeline[._]|sessions[._]outbox/);
   assert.match(enabled, /queued.*verification incomplete/);
   assert.match(enabled, /external pages.*not a new operation authorization/);
+
+  const [defaultPrompt] = buildMetaAgentAppendPrompt();
+  assert.match(defaultPrompt, /Delegation is the default/i);
+  assert.match(defaultPrompt, /Workers own root-cause investigation and implementation/i);
+  assert.match(defaultPrompt, /Time-box .*read-only tool calls .*minutes/i);
+  assert.match(defaultPrompt, /Dispatch independent tasks in parallel/i);
+  assert.match(defaultPrompt, /Default to isolation=isolated for .*edit files/i);
+  assert.match(defaultPrompt, /Acknowledge .*report .*dispatched or queued/i);
+
   const custom = buildMetaAgentAppendPrompt(undefined, { customBody: 'My custom workflow', rules: [{id:'x',enabled:true,text:'My workspace rule'}] });
   assert.match(custom[0], /^My custom workflow/);
   assert.match(custom[0], /My workspace rule/);
@@ -55,7 +64,7 @@ try {
   const { buildHostIntro, buildTaskBriefText } = await load('shared/workerBrief.ts');
   const languageRule = "Reply in the user's requested language. Otherwise, use the language of their latest prose, excluding host prompts, quotes, code, and tool output.";
   for (const input of [
-    buildMetaAgentAppendPrompt()[0], custom[0], prompt,
+    defaultPrompt, custom[0], prompt,
     buildGuiWorkerSystemPrompt({ isSubagent: true, tools: [] }),
     buildHostIntro(), buildTaskBriefText('帮我解释这条日志：Connection refused')
   ]) {

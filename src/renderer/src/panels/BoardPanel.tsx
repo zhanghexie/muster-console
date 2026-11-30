@@ -32,6 +32,7 @@ import {
   getFreeViewLayout,
   setBoardFilterPanelIds,
   setBoardFilterWorkspaceIds,
+  setFilterActiveWorkspace,
   setFreeViewMode,
   useFreeViewOptions
 } from './freeViewStore';
@@ -191,7 +192,7 @@ export interface BoardPanelProps {
  * 卡片按工作区分组；点跨工作区卡片先切工作区再选中。
  * 看板过滤菜单按工作区和面板多选；过滤只改渲染，不改自由画布 nodes 位置。
  */
-export function BoardPanel({ onClose, onOpenWorkerSettings }: BoardPanelProps): React.JSX.Element {
+export function BoardPanel({ onClose, onOpenWorkerSettings, active = true }: BoardPanelProps): React.JSX.Element {
   const { t } = useTranslation();
   const { sessions, activeId } = useSessionStore();
   const { todos, error: todoError, loaded: todosLoaded } = useBoardTodos();
@@ -204,8 +205,9 @@ export function BoardPanel({ onClose, onOpenWorkerSettings }: BoardPanelProps): 
   const isFreeView = freeLayout.view === 'free';
   const freeCanvasRef = useRef<FreeCanvasHandle>(null);
   useQueuedHandoverPlacement(sessions, freeCanvasRef, isFreeView);
+  const followsActiveWorkspace = freeLayout.filterActiveWorkspace && freeLayout.filterWorkspaceIds === null;
   const workspaceFilterIds = freeLayout.filterWorkspaceIds ??
-    (freeLayout.filterActiveWorkspace && activeWorkspaceId ? [activeWorkspaceId] : null);
+    (followsActiveWorkspace && activeWorkspaceId ? [activeWorkspaceId] : null);
   const panelFilterIds = freeLayout.filterPanelIds;
   const workspaceMatches = (workspaceId?: string): boolean =>
     workspaceFilterIds === null || workspaceFilterIds.includes(workspaceId ?? '');
@@ -441,6 +443,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
     const facts = reason ? reviewFactsOf(item.s) : null;
     const gateRed = isDimensionGateRedSession(item.s);
     const harness = sessionHarness(item.s, runtimeLabelOf(item.s.runtime));
+    const isRenaming = !isFreeView && renaming?.id === item.s.id;
     return (
       <BoardCard
         key={item.s.id}
@@ -474,9 +477,9 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         orchestrated={item.s.orchestrated === true}
         gateRedLabel={gateRed ? dimensionGateBadgeLabel(item.s.dimensionGates) || undefined : undefined}
         gateRedDetail={gateRed ? dimensionGateDetailText(item.s.dimensionGates) || undefined : undefined}
-        renaming={renaming?.id === item.s.id}
-        renameValue={renaming?.id === item.s.id ? renaming.name : ''}
-        renameInputRef={renaming?.id === item.s.id ? renameInputRef : undefined}
+        renaming={isRenaming}
+        renameValue={isRenaming ? renaming.name : ''}
+        renameInputRef={isRenaming ? renameInputRef : undefined}
         onRenameChange={changeRename}
         onRenameCommit={commitRename}
         onRenameCancel={cancelRename}
@@ -777,8 +780,9 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         onToggleWorkspace={toggleWorkspaceFilter}
         onTogglePanel={togglePanelFilter}
         currentWorkspaceId={activeWorkspaceId}
+        followsActiveWorkspace={followsActiveWorkspace}
         onSelectCurrentWorkspace={() => {
-          if (activeWorkspaceId) setBoardFilterWorkspaceIds([activeWorkspaceId]);
+          if (activeWorkspaceId) setFilterActiveWorkspace(true);
         }}
         onSelectAllWorkspaces={() => setBoardFilterWorkspaceIds(null)}
         onSelectAllPanels={() => setBoardFilterPanelIds(null)}
@@ -803,6 +807,16 @@ const renderCard = (item: CardItem): React.JSX.Element => {
               zones={{ ...allFreeZones, ...Object.fromEntries(todos.map(todo => [todo.id, workspaceAlive(todo.workspaceId) ? todo.workspaceId! : ''])) }}
               workspaceOrder={workspaceOrder}
               active={isFreeView && !taskOpen}
+              sessionRename={active && isFreeView && renaming ? {
+                id: renaming.id,
+                input: {
+                  value: renaming.name,
+                  inputRef: renameInputRef,
+                  onChange: changeRename,
+                  onCommit: commitRename,
+                  onCancel: cancelRename
+                }
+              } : undefined}
               onSelectSession={select}
               onContextMenu={(event, id) => { if (todos.some(todo => todo.id === id)) select(id); else openCtxMenuBySessionId(event, id); }}
               onRequestCreate={({ world, initialTask, stickyId, handover }) => {

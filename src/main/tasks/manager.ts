@@ -141,7 +141,7 @@ export interface GuiPromptSender {
     sessionId: string,
     text: string,
     images?: unknown,
-    opts?: { fromInject?: boolean }
+    opts?: { fromInject?: boolean; workerTask?: true }
   ): Promise<{ ok: boolean; queued?: boolean; error?: string }>;
 }
 
@@ -1083,7 +1083,7 @@ export class PromptTasksManager {
       // send 派发即返回（回合异步推进），不会阻塞定时器；失败按本轮执行失败走统一收尾。
       if (isGuiRuntime) {
         if (!this.guiHost) throw new Error(t('GUI 会话宿主未就绪（应用初始化异常）'));
-        const sent = await this.guiHost.send(session.id, buildWorkerTaskMessage(runPrompt), undefined, { fromInject: true });
+        const sent = await this.guiHost.send(session.id, buildWorkerTaskMessage(runPrompt), undefined, { fromInject: true, workerTask: true });
         if (!sent.ok) throw new Error(sent.error || t('任务注入失败'));
       }
       task.lastResult = 'ok';

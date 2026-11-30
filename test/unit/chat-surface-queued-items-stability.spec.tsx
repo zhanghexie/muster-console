@@ -13,7 +13,7 @@ import { mockHistoryRange } from './helpers/chat-history-mock';
  * 运行: npx vitest run test/unit/chat-surface-queued-items-stability.spec.tsx
  */
 import React from 'react';
-import { render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { vi, beforeEach } from 'vitest';
 import { StoreProvider } from '../../src/renderer/src/store';
 import {
@@ -22,8 +22,12 @@ import {
   resetOrchestratorListenersForTest
 } from '../../src/renderer/src/chatSurface/orchestratorSurface';
 import { useAgentSessionSurface } from '../../src/renderer/src/chatSurface/agentSessionSurface';
+import { AgentComposer } from '../../src/renderer/src/components/AgentComposer';
+import { QueueSendPanel } from '../../src/renderer/src/components/QueueSendPanel';
+import { formatGuiHostContext } from '../../src/shared/guiHostContext';
+import { CHAT_HISTORY_PAGE_SIZE } from '../../src/shared/chatHistory';
 import { currentApiMock } from './helpers/api-mock';
-import type { ChatSurface } from '../../src/shared/chatSurface';
+import type { ChatHistoryPage, ChatSurface } from '../../src/shared/chatSurface';
 import type { ChatMessage } from '../../src/shared/types';
 import type { GuiChatMessage } from '../../src/shared/guiWorker';
 
@@ -206,6 +210,80 @@ describe('调度面快照 queuedItems 引用稳定', () => {
       }
     ]);
   });
+
+  it('长转写中立即发送失败保留条目，成功后旧尾页不能恢复已移除条目', async () => {
+    const mock = currentApiMock();
+    const wsId = 'ws-queued-long-history';
+    const history = Array.from({ length: CHAT_HISTORY_PAGE_SIZE + 2 }, (_, index): ChatMessage => ({
+      id: `history-${index}`, role: 'assistant', content: '先前回复', createdAt: index + 1
+    }));
+    const queued: ChatMessage = { id: 'queued', role: 'user', content: '立即纠正', createdAt: 200, queued: true };
+    const waiting: ChatMessage = { ...queued, id: 'waiting', content: '继续等待', createdAt: 201 };
+    let durable = [...history, queued, waiting];
+    let eventSeq = 1;
+    const tail = (): ChatHistoryPage => {
+      const before = durable.length - CHAT_HISTORY_PAGE_SIZE;
+      return { messages: durable.slice(before), before, total: durable.length, hasEarlier: true, eventSeq };
+    };
+    seedOrchestrator(durable);
+    mock.override('chat.historyRange', async () => tail());
+    mock.override('chat.sendNow', async () => {
+      durable = [...durable,
+        { ...queued, id: 'sent', createdAt: 202, queued: undefined, steering: 'send' },
+        { id: 'next-assistant', role: 'assistant', content: '', createdAt: 203 }];
+      eventSeq++;
+      mock.emit('agent:history', { workspaceId: wsId, ...tail() });
+      return 'steered';
+    });
+    mock.mockOf('chat.sendNow').mockResolvedValueOnce('failed');
+    mock.override('chat.cancelQueued', async id => {
+      const from = durable.findIndex(message => message.id === id);
+      durable = durable.filter(message => message.id !== id);
+      eventSeq++;
+      mock.emit('agent:history', { workspaceId: wsId, ...tail(), removed: { ids: [id], from } });
+      return true;
+    });
+    const surface = getOrchestratorSurface(wsId);
+    ensureOrchestratorHistory(wsId);
+    function Composer() {
+      const { queuedItems } = React.useSyncExternalStore(surface.subscribe, surface.getSnapshot);
+      return <AgentComposer workspaceId={wsId} surfaceKind="dispatch" busy
+        queuedItems={queuedItems} onSend={() => {}} onSendNow={surface.actions.sendNow}
+        onCancelQueued={surface.actions.cancelQueued} />;
+    }
+    render(<StoreProvider><Composer /></StoreProvider>);
+    const auto = await screen.findByRole('list', { name: '自动发送' });
+    const row = within(auto).getAllByRole('listitem')[0]!;
+    const sendNow = within(row).getByRole('button', { name: '立即发送' });
+    fireEvent.click(sendNow);
+    await waitFor(() => expect(mock.mockOf('notify.toast')).toHaveBeenCalledWith({ text: '立即发送失败，请重试' }));
+    expect(mock.mockOf('chat.cancelQueued')).not.toHaveBeenCalled();
+    expect(surface.getSnapshot().queuedCount).toBe(2);
+    expect(within(auto).getByText(queued.content)).toBeTruthy();
+
+    const staleTail = tail();
+    let resolveStale!: (page: ChatHistoryPage) => void;
+    const staleRead = new Promise<ChatHistoryPage>(resolve => { resolveStale = resolve; });
+    mock.override('chat.historyRange', () => staleRead);
+    eventSeq += 2;
+    act(() => mock.emit('agent:token', {
+      workspaceId: wsId, messageId: history.at(-1)!.id, token: 'gap', eventSeq
+    }));
+    expect(mock.mockOf('chat.historyRange')).toHaveBeenCalledWith(wsId, undefined, CHAT_HISTORY_PAGE_SIZE);
+
+    fireEvent.click(sendNow);
+    await waitFor(() => expect(mock.mockOf('chat.cancelQueued')).toHaveBeenCalledWith(queued.id, wsId));
+    expect(surface.getSnapshot().messages).toContainEqual(expect.objectContaining({
+      id: 'sent', content: queued.content, steering: 'send'
+    }));
+    expect(surface.getSnapshot().page?.total).toBe(durable.length);
+    expect(within(auto).queryByText(queued.content)).toBeNull();
+    await act(async () => { resolveStale(staleTail); await staleRead; });
+    expect(within(auto).queryByText(queued.content)).toBeNull();
+    expect(within(auto).getAllByRole('listitem')).toHaveLength(1);
+    expect(within(auto).getByText(waiting.content)).toBeTruthy();
+    expect(surface.getSnapshot().queuedCount).toBe(1);
+  });
 });
 
 /* ── GUI 会话面（agentSessionSurface）── */
@@ -384,5 +462,47 @@ describe('GUI 会话面快照 queuedItems 引用稳定', () => {
         imagePreviews: [{ id: 'im1', url: 'data:image/png;base64,a' }]
       }
     ]);
+  });
+
+  it('委派条目编辑后只预览正文，发送和取回都使用完整文本', async () => {
+    const sessionId = 'sess-worker-queued-edit';
+    const context = formatGuiHostContext('Automatic worker context');
+    const task = guiMsg({
+      id: 'q1',
+      role: 'user',
+      queued: true,
+      workerTask: true,
+      parts: [{ kind: 'text', text: `${context}\n\n原始任务正文` }]
+    });
+    seedSession([task]);
+    const onSendNow = vi.fn();
+    const onEditToDraft = vi.fn();
+    function QueuePreview() {
+      const surface = useAgentSessionSurface({ sessionId, visible: true, runtimeId: 'pi' });
+      const { queuedItems } = React.useSyncExternalStore(surface.subscribe, surface.getSnapshot);
+      return <QueueSendPanel autoItems={queuedItems} manualItems={[]} busy
+        onSendNow={onSendNow} onEditToDraft={onEditToDraft}
+        onDelete={() => {}} onMoveLane={() => {}} onReorder={() => {}} />;
+    }
+
+    render(<StoreProvider><QueuePreview /></StoreProvider>);
+    const row = await screen.findByRole('button', { name: '取回输入框编辑' });
+    expect(row.textContent).toBe('原始任务正文');
+
+    const editedText = `${context}\n\n编辑后的任务正文`;
+    const editedTask = { ...task, parts: [{ kind: 'text' as const, text: editedText }] };
+    const mock = currentApiMock();
+    act(() => mock.emit('agentSession:event', { sessionId, kind: 'sync', messages: [editedTask] }));
+    expect(row.textContent).toBe('编辑后的任务正文');
+    expect(row.title).toBe('编辑后的任务正文');
+    fireEvent.click(screen.getByRole('button', { name: '立即发送' }));
+    expect(onSendNow).toHaveBeenCalledWith(expect.objectContaining({ text: editedText }), 'auto');
+    fireEvent.click(row);
+    expect(onEditToDraft).toHaveBeenCalledWith(expect.objectContaining({ text: editedText }), 'auto');
+
+    act(() => mock.emit('agentSession:event', {
+      sessionId, kind: 'sync', messages: [{ ...editedTask, workerTask: undefined }]
+    }));
+    expect(row.textContent).toBe(editedText);
   });
 });

@@ -17,7 +17,7 @@
  * - useCanvasInteractions 双击分类 + 右键菜单
  * - useCanvasViews      连线 / 组框 / hull / 拉线预览推导
  * - CanvasWorld/CanvasControls  世界层与屏幕层 JSX
- * 本文件只做 hook 接线与视口骨架；对外 API（FreeCanvas/Handle/Item/Props）不变。
+ * 本文件只做 hook 接线与视口骨架。
  */
 import React, { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { useFreeViewLayout } from './freeViewStore';
@@ -51,10 +51,10 @@ export type { FreeCanvasItem, FreeCanvasHandle, FreeCanvasProps } from './freeCa
  * - 工作区分区 hull：按 zoneId 实时凸包（纯背景、事件穿透，垫在手动组框下）；
  * - 布局（节点位/连线/分组/相机/视图档/过滤开关）持久在 freeViewStore（localStorage）。
  *   会话集同步用 aliveIds（全量），渲染用 items（可被工作区过滤）。
- * 事件全走视口统一分类派发（节点纯渲染保 memo）；会话集变化自动补位/修剪。
+ * 画布手势由视口统一分类派发；会话集变化自动补位/修剪。
  */
 export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function FreeCanvas(
-  { items, aliveIds, zones, workspaceOrder, active, onSelectSession, onContextMenu, onRequestCreate },
+  { items, aliveIds, zones, workspaceOrder, active, sessionRename, onSelectSession, onContextMenu, onRequestCreate },
   ref
 ): React.JSX.Element {
   const { flashTip } = useUiStore();
@@ -91,6 +91,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
   });
   const camera = useCanvasCamera({ active, items, stickies, hOf: metrics.hOf, setSelEdges });
   const create = useCanvasCreate({
+    aliveIds,
     posOf: metrics.posOf,
     flashTip,
     setStickyEdit: edits.setStickyEdit,
@@ -106,6 +107,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
     setSelNodes,
     items,
     vpRef: camera.vpRef,
+    awaitingForkIds: create.forkStubs.flatMap(({ sessionId }) => sessionId ? [sessionId] : []),
     pendingPlaceRef: create.pendingPlaceRef
   });
   const arrange = useCanvasArrange({
@@ -178,6 +180,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
     rectOf: metrics.rectOf,
     hOf: metrics.hOf,
     stickyById: metrics.stickyById,
+    forkStubs: create.forkStubs,
     linkDrag: pointer.linkDrag
   });
 
@@ -218,6 +221,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
         <CanvasWorld
           onEditTodo={onSelectSession}
           items={items}
+          sessionRename={sessionRename}
           nodes={nodes}
           stickies={stickies}
           notes={notes}
@@ -245,6 +249,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
           guides={pointer.guides}
           linkDrag={pointer.linkDrag}
           linkPath={views.linkPath}
+          forkStubViews={views.forkStubViews}
           handoverStubs={create.handoverStubs}
           handoverJobs={create.handoverJobs}
           sourceById={sourceById}
@@ -268,6 +273,7 @@ export const FreeCanvas = forwardRef<FreeCanvasHandle, FreeCanvasProps>(function
         toastPresence={arrange.toastPresence}
         undoArrange={arrange.undoArrange}
         linkMenu={create.linkMenu}
+        forkPending={create.forkPendingForMenu}
         sourceById={sourceById}
         onLinkMenu={create.onLinkMenu}
         closeLinkMenu={create.closeLinkMenu}

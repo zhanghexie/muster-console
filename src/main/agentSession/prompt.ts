@@ -1,22 +1,13 @@
 import type { GuiWorkerMode, SessionMeta } from '../../shared/types';
 import { renderAgentRulesSection, type AgentRule } from '../../shared/agentConduct';
 import { contextHasRulesText } from './contextScan';
+import { formatGuiHostContext } from '../../shared/guiHostContext';
 import { buildGuiWorkerPromptSections } from '../../shared/guiWorkerPrompt';
 import type { GuiSessionToolset } from './tools/registry';
 import type { GuiDriverConnectInput } from './types';
 import type { WorkspaceExecutionContext } from '../../shared/workspaceExecutionContext';
 
-const HOST_CONTEXT_OPEN = '<muster_host_context source="automatic">';
-const HOST_CONTEXT_CLOSE = '</muster_host_context>';
-
-/** Delimit host-supplied text before joining it with the user's input. */
-export function formatGuiHostContext(...sections: Array<string | null | undefined>): string {
-  const body = sections.filter(section => section?.trim()).join('\n\n');
-  if (!body) return '';
-  const escaped = body.replaceAll(HOST_CONTEXT_OPEN, '&lt;muster_host_context source="automatic"&gt;')
-    .replaceAll(HOST_CONTEXT_CLOSE, '&lt;/muster_host_context&gt;');
-  return `${HOST_CONTEXT_OPEN}\n${escaped}\n${HOST_CONTEXT_CLOSE}`;
-}
+export { formatGuiHostContext };
 
 /** For adapters that deliver mode or extension instructions through the first input. */
 export function firstGuiUserMessageContext(input: Pick<GuiDriverConnectInput, 'firstPromptPrefix' | 'systemPromptAppend'>): string {

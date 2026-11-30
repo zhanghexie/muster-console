@@ -118,6 +118,7 @@ export const frag: Record<string, string> = {
   '允许': 'Allow',
   '拒绝': 'Deny',
   '{{n}} 个工具调用': '{{n}} tool calls',
+  '{{n}} 个工具': '{{n}} tools',
   '{{n}} 段思考': '{{n}} thinking blocks',
   '工作了 {{n}} 秒': 'Worked for {{n}}s',
   '工作了 {{m}} 分 {{s}} 秒': 'Worked for {{m}}m {{s}}s',

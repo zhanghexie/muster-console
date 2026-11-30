@@ -2,7 +2,7 @@
 
 ## 组件夹具：最常用的局部 UI 验证
 
-脚本 `scripts/capture-component.mjs` 在仓库内定位依赖，esbuild 打包 TSX，动态本地端口启动独立 Chromium；使用生产 CSS，逐组独立页面，输出 PNG、`manifest.json` 和 `index.html`。浏览器与临时构建目录在结束时清理，不改 app 的真实配置。
+脚本 `scripts/capture-component.mjs` 用 esbuild 打包 TSX，在回环地址的动态端口提供本次夹具。Playwright 启动有独立临时 profile 的 Chromium，每组主题和宽度使用独立浏览器上下文。脚本使用生产 CSS，输出 PNG、`manifest.json` 和 `index.html`，结束时关闭浏览器和服务器，删除本次临时构建目录。
 
 ```powershell
 # 默认示例：AgentComposer / ChatMessageView，空、编辑、列表续写、发送后四个状态
@@ -15,7 +15,7 @@ node .agents/skills/ui-verification/scripts/capture-component.mjs --out .tmp/ui-
 node .agents/skills/ui-verification/scripts/capture-component.mjs --fixture .tmp/my-task/fixture.tsx --scenario .tmp/my-task/scenario.mjs --target .my-panel --styles base,chat,float --out .tmp/ui-captures/my-task
 ```
 
-`--chrome` 可指定浏览器可执行文件；否则用 Windows 常见 Chrome 路径或 Playwright 默认 Chromium。缺浏览器时说明依赖缺失，不自动安装/切换成纯 DOM 并假称视觉已验证。
+默认使用与项目 Playwright 版本匹配的 Chromium Headless Shell。缺失时执行 `npx playwright install --only-shell chromium`，Linux 一并安装 Playwright 所需系统依赖。指定 `--chrome EXE` 或设置 `CHROME_EXECUTABLE` 可显式切换可执行文件。启动失败会记录原始错误并重试一次。
 
 ### TSX 夹具契约
 
@@ -49,9 +49,9 @@ export default async function ({ page, capture, assert }) {
 
 ### 字体与错误口径
 
-- 默认要求声明字体（OPPO Sans）的 400/500 FontFace 已加载，且 `--target` computed family 使用它。字体超时也会输出现有截图/清单并返回失败。
+- 使用 `base.css` 和默认 OPPO Sans 时，夹具在挂载前下载生产样式引用的 WOFF2，同一批截图复用实际字体字节。字体下载各最多两次，默认要求 400/500 FontFace 已加载，且 `--target` 的首选 computed family 使用它。
 - 仅验证行为、且明确允许字体回退时传 `--allow-fallback-font`；manifest 标记回退风险。不能用这次图片证明 OPPO 字体可读性通过。
-- pageerror、console.error、失败请求和未知 mock 调用进入 manifest；前两者与场景断言失败使命令失败。失败请求/未知 mock 要按本次功能判断，不自动忽略。
+- `manifest.json` 记录浏览器版本、夹具地址、字体状态、页面错误、失败请求、未知 mock 调用和清理错误。启动、字体、场景断言及清理失败会以非零状态退出并输出具体错误。单个场景的错误记录到对应主题和宽度，一并保留已生成的截图。失败请求和未知 mock 需要结合场景判断。
 - `visualReview` 始终初始为 `pending`。打开实际 PNG 后在产物目录写简短 `review.md`，注明看过哪些图、对应预期、问题及未覆盖状态。不要预先写「已通过」。
 
 ## 完整应用 / Electron
