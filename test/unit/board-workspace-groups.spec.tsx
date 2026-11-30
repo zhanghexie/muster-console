@@ -52,8 +52,6 @@ it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍�
   const work = await waitFor(() => {
     const column = view.container.querySelector<HTMLElement>('[data-zone="working"]');
     expect(column?.textContent).toContain('Beta 空闲');
-    // Group headings paint a frame after the cards; a loaded machine must wait for them
-    // instead of reading a half-rendered workspace group.
     expect(column?.querySelector('.board-workspace-group')?.textContent).toContain('Alpha 工作');
     return column!;
   }, { timeout: 5000 });
@@ -83,29 +81,44 @@ it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍�
   expect(alpha.getAttribute('aria-expanded')).toBe('true');
   expect(body.hasAttribute('inert')).toBe(false);
   await user.click(alpha);
-  await user.click(screen.getByRole('button', { name: '过滤' }));
+  await waitFor(() => expect(body.textContent).not.toContain('Alpha 工作'));
+  const filterButton = screen.getByRole('button', { name: '过滤' });
+  await user.click(filterButton);
   const filter = await screen.findByRole('dialog', { name: '过滤' });
   expect(within(filter).getByRole('button', { name: '当前工作区' })).toBeTruthy();
   await user.click(within(filter).getByRole('button', { name: '当前工作区' }));
-  // Filtering re-renders the groups; a loaded machine must wait for the new headings.
+  const filteredAlpha = await waitFor(() => {
+    expect(work.querySelectorAll('.board-workspace-group')).toHaveLength(1);
+    const heading = within(work).getByRole('button', { name: 'Alpha · 1' });
+    expect(heading.getAttribute('aria-expanded')).toBe('false');
+    expect(work.textContent).not.toContain('Beta 空闲');
+    return heading;
+  });
+  // The filter preserves the group's collapse state. Open it to verify the card.
+  await user.click(filteredAlpha);
   await waitFor(() => {
     expect(work.textContent).toContain('Alpha 工作');
     expect(work.textContent).not.toContain('Beta 空闲');
   }, { timeout: 5000 });
-  await user.click(within(filter).getByRole('button', { name: '全选工作区' }));
-  const betaOption = within(filter).getByRole('checkbox', { name: 'Beta' });
+  await user.click(filteredAlpha);
+  await user.click(filterButton);
+  const reopenedFilter = within(await screen.findByRole('dialog', { name: '过滤' }));
+  await user.click(reopenedFilter.getByRole('button', { name: '全选工作区' }));
+  const betaOption = reopenedFilter.getByRole('checkbox', { name: 'Beta' });
   expect(betaOption.closest('label')?.querySelector('.filter-color-dot')).toBeNull();
   await user.click(betaOption);
-  await user.click(within(filter).getByRole('checkbox', { name: '未归属' }));
+  await user.click(reopenedFilter.getByRole('checkbox', { name: '未归属' }));
   await waitFor(() => {
     expect(work.querySelectorAll('.board-workspace-group')).toHaveLength(1);
     expect(within(work).getByRole('button', { name: /^Alpha · \d+$/ }).getAttribute('aria-expanded')).toBe('false');
     expect(work.textContent).not.toContain('Beta 空闲');
   }, { timeout: 5000 });
-  await user.click(within(filter).getByRole('button', { name: '全选工作区' }));
-  const restored = within(work).getByRole('button', { name: /^Alpha · \d+$/ });
-  expect(restored.getAttribute('aria-expanded')).toBe('false');
-  expect(within(work).getByRole('button', { name: /^Beta · \d+$/ }).getAttribute('aria-expanded')).toBe('true');
+  await user.click(reopenedFilter.getByRole('button', { name: '全选工作区' }));
+  await waitFor(() => {
+    const restored = within(work).getByRole('button', { name: /^Alpha · \d+$/ });
+    expect(restored.getAttribute('aria-expanded')).toBe('false');
+    expect(within(work).getByRole('button', { name: /^Beta · \d+$/ }).getAttribute('aria-expanded')).toBe('true');
+  });
 });
 
 it('当前工作区筛选随切换更新会话与代办，且保留画布落点', async () => {

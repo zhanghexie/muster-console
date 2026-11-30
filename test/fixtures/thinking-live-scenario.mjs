@@ -20,6 +20,10 @@ export default async function ({ page, capture, assert, theme, width }) {
   });
 
   await indicator.waitFor();
+  // Neighboring Markdown paragraphs may still use their intrinsic size on the first frame.
+  await page.waitForFunction(() => ['previous-content', 'following-content'].every(testId =>
+    document.querySelector(`[data-testid="${testId}"] .md-body > p`)?.checkVisibility({ contentVisibilityAuto: true })
+  ));
   const initial = await positions();
   assert.equal(initial.row.height, 24);
   assert.equal(await indicator.evaluate(el => getComputedStyle(el).contain), 'layout paint');
