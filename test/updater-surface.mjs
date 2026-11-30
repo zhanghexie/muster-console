@@ -27,16 +27,21 @@ assert.equal(surface.taskbarProgressValue('downloading', 100), 1);
 // 越界百分比收敛到 [0,1]
 assert.equal(surface.taskbarProgressValue('downloading', 120), 1);
 assert.equal(surface.taskbarProgressValue('downloading', -5), 0);
-// 非 downloading 一律 -1（<0 移除任务栏进度条）
+// 非 downloading 一律 -1（<0 移除任务栏进度条）；installing 例外：窗口还没关时必须显示「在干活」
 for (const state of ['unsupported', 'idle', 'checking', 'downloaded', 'error']) {
   assert.equal(surface.taskbarProgressValue(state, 50), -1, state);
 }
+assert.equal(surface.taskbarProgressValue('installing', undefined), 2);
 
 // ---------- 通知条目文案 ----------
 assert.ok(surface.downloadStartNotifyText('0.1.23').includes('0.1.23'));
 assert.ok(surface.downloadStartNotifyText('0.1.23').includes('下载'));
 assert.ok(surface.downloadFailedNotifyText('0.1.24').includes('0.1.24'));
 assert.ok(surface.downloadFailedNotifyText('0.1.24').includes('下载失败'));
+// 安装触发后的播报：必须明说「正在安装」，不能让窗口无提示消失
+assert.ok(surface.installStartNotifyText('0.1.24').includes('0.1.24'));
+assert.ok(surface.installStartNotifyText('0.1.24').includes('安装'));
+assert.ok(surface.installStartNotifyText('').includes('安装'));
 
 // ---------- 更新通知键（全程同键原地更新，不堆 toast） ----------
 assert.equal(surface.UPDATE_NOTIFY_KEY, 'updater:progress');

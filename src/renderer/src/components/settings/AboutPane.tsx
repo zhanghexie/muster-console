@@ -37,7 +37,7 @@ export function AboutPane(): React.JSX.Element {
   const [channelChangeFailed, setChannelChangeFailed] = useState(false);
   const channelId = useId();
   const channelHintId = useId();
-  const updateBusy = status?.state === 'checking' || status?.state === 'downloading';
+  const updateBusy = status?.state === 'checking' || status?.state === 'downloading' || status?.state === 'installing';
   const canSwitchChannel = status ? canChangeUpdateChannel(status.state) : false;
 
   const check = (): void => {
@@ -103,6 +103,9 @@ export function AboutPane(): React.JSX.Element {
     if (status.state === 'downloaded') {
       return `${t('新版本已就绪')}${status.availableVersion ? ` v${status.availableVersion}` : ''}`;
     }
+    if (status.state === 'installing') {
+      return `${t('正在安装更新，应用即将重启…')}${status.availableVersion ? ` v${status.availableVersion}` : ''}`;
+    }
     if (status.state === 'error') {
       return `${t('检查更新失败')}: ${status.errorMessage ?? t('网络不可用或更新源不可达')}`;
     }
@@ -163,6 +166,17 @@ export function AboutPane(): React.JSX.Element {
               {status.installerPath && revealMiss !== status ? <button type="button" className="btn ghost tiny" onClick={reveal}>
                 {t('打开安装包文件夹')}
               </button> : releasesButton}
+            </SettingRow>
+          ) : null}
+
+          {status.state === 'installing' ? (
+            <SettingRow
+              title={t('正在安装更新')}
+              desc={<span role="status">
+                {t('应用即将退出，安装完成后会自动重新打开。若长时间没有回来，请从开始菜单手动启动（安装日志在 logs/updater-install.log）。')}
+              </span>}
+            >
+              <span className="s-tag ok">{t('安装中…')}</span>
             </SettingRow>
           ) : null}
 

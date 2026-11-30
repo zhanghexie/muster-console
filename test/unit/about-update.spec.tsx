@@ -126,4 +126,22 @@ describe('Settings → About updates', () => {
     expect(screen.getByRole('button', { name: '检查更新' }).hasAttribute('disabled')).toBe(false);
     expect(screen.getByRole('button', { name: '打开版本发布页' })).toBeTruthy();
   });
+
+  it('shows the installing state instead of letting the window vanish silently', async () => {
+    const api = currentApiMock();
+    api.override('updater.getState', async () => ({
+      state: 'installing', channel: 'stable', currentVersion: '1.0.0',
+      availableVersion: '1.0.1', installOnQuit: true
+    }));
+    render(<AboutPane />);
+
+    // 标题行 + 状态行都要说清楚「正在安装」，否则用户只能看到窗口消失
+    expect(await screen.findByText('正在安装更新')).toBeTruthy();
+    expect(screen.getByText('正在安装更新，应用即将重启… v1.0.1')).toBeTruthy();
+    expect(screen.getByText(/应用即将退出，安装完成后会自动重新打开/)).toBeTruthy();
+    // 已经在安装：不许再发安装/检查/换渠道
+    expect(screen.queryByRole('button', { name: '重启并安装更新' })).toBeNull();
+    expect(screen.getByRole('button', { name: '检查更新' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.getByRole('button', { name: '更新渠道' }).hasAttribute('disabled')).toBe(true);
+  });
 });

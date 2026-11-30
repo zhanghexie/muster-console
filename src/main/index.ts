@@ -181,6 +181,9 @@ setupDevSandbox({ initialize: false });
 // 独立 userData，跨目录共存是刻意支持的形态，不受本锁影响。
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
+  // 安装更新后重新拉起的实例最容易撞到这里（旧实例还在收尾/用户已手动启动）。
+  // 此时 console 尚未被 main.log 接管，不写 appendMainLog 就完全无痕——写清楚再退。
+  appendMainLog(app.getPath('userData'), 'warn', '[boot] second instance exited: single-instance lock held by another same-userData instance');
   console.error('[boot] same-userData instance already running; exiting (single-instance lock)');
   // showErrorBox 可在 app ready 前调用（三平台一致）；提示后退出，不进入启动链
   dialog.showErrorBox(
