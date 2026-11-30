@@ -50,6 +50,8 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 
 `credentials.json` 保存版本化密文映射，配置仅保存引用。Electron safeStorage 根据系统提供 Windows 用户保护、macOS 钥匙串或 Linux secret service。Linux 的 `basic_text`/未知后端拒绝存密钥；密钥环不可用或密文解密失败有操作提示，不回退明文。坏文件、未知版本、写入失败保留原件和已提交值。
 
+打包的 macOS 应用首次处理加密凭据前，通过 [credentialStorage.ts](../../src/main/credentialStorage.ts) 显示原生说明，描述触发功能以及 `Muster Console Safe Storage` 条目的用途。已连接的消息渠道若在启动时恢复连接，说明会在存储可用性检查前出现。无凭据可读时跳过检查和说明。GitHub 登录、旧邮箱和扩展图片服务密钥共用这次说明。应用数据目录只记录说明是否已展示，钥匙串授权由 macOS 自行管理。Windows 和 Linux 直接使用原有 Electron 安全存储。
+
 - `messaging:status` 返回渠道目录、平台支持及初始化状态。
 - `messaging:call(channel, method, payload, requestId)` 调用进程内管理路由。`channels` 下 `list/get/create/update/remove`、`sources.*`、`diagnostics` 和 `remote.*` 是全局设置。`bindings.list/add/remove` 指定工作区。平台名处理该平台账号。
 - `messaging:cancel(requestId)` 仅取消当前桌面调用者拥有的请求，AbortSignal 传到实际管理操作。

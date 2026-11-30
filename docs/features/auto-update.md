@@ -54,6 +54,8 @@ Beta 标签使用 `vX.Y.Z-beta.N`，在 GitHub 发布时勾选「Set as a pre-re
 
 用户首次安装时，从 GitHub 下载对应架构的 DMG，再将应用复制到可写的「应用程序」目录。此前安装的 ad-hoc 版需手动替换为第一版自签名应用。如果遇到 Gatekeeper 拦截，可在确认下载来源后按系统策略从「系统设置 → 隐私与安全性」选择「仍要打开」。[Apple 的应用打开说明](https://support.apple.com/zh-cn/102445)
 
+签名身份变化时，macOS 可能重新询问是否允许访问 `Muster Console Safe Storage`。应用首次处理加密凭据前会显示用途说明，详见 [配置、凭据和管理 IPC](multi-channel-messaging.md#配置凭据和管理-ipc)。
+
 选择 `developer-id` 时使用 `Developer ID Application` 证书和 Apple 公证。继续使用 `MAC_CSC_LINK` 和 `MAC_CSC_KEY_PASSWORD`，另配 `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`。发布包应保持兼容的签名团队和 bundle ID。[Apple Developer ID](https://developer.apple.com/developer-id/)
 
 公开桌面版本使用完整的跨平台发布矩阵。`npm run release:win` 是旧的 Windows 单平台发布入口，其产物仅覆盖 Windows。

@@ -1,4 +1,5 @@
-import { app, BrowserWindow, Menu, crashReporter, powerMonitor, powerSaveBlocker, shell, dialog, nativeTheme, screen, desktopCapturer, nativeImage, webContents, safeStorage, net } from 'electron';
+import { app, BrowserWindow, Menu, crashReporter, powerMonitor, powerSaveBlocker, shell, dialog, nativeTheme, screen, desktopCapturer, nativeImage, webContents, net } from 'electron';
+import { credentialCipher } from './credentialStorage';
 import fs from 'node:fs';
 import path from 'node:path';
 import { controlRootFor } from '../shared/workspaceRoots';
@@ -1434,7 +1435,7 @@ app.whenReady().then(async () => {
       const messagingHost: MessagingHost = new MessagingHost({
         dataDir: messagingDataDir,
         credentials: new MessagingCredentialStore({
-          file: path.join(messagingDataDir, 'credentials.json'), cipher: safeStorage, platform: process.platform
+          file: path.join(messagingDataDir, 'credentials.json'), cipher: credentialCipher('messaging', getWindow), platform: process.platform
         }),
         createOfficeHarness: options => messagingSessions.createHarness(options, 'office'),
         claimFeishuConsumer,

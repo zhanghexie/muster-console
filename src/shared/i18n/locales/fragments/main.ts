@@ -1,5 +1,14 @@
 /** 主进程用户可见错误串词条 */
 export const frag: Record<string, string> = {
+  'Muster 为什么需要访问钥匙串？': 'Why does Muster need Keychain access?',
+  'Muster 正在读取或保存 GitHub 登录凭据。': 'Muster is reading or saving your GitHub sign-in credentials.',
+  'Muster 正在读取或保存消息渠道的登录凭据。': 'Muster is reading or saving sign-in credentials for a messaging channel.',
+  'Muster 正在读取或保存邮箱登录凭据。': 'Muster is reading or saving your email sign-in credentials.',
+  'Muster 正在读取或保存扩展的图片服务密钥。': 'Muster is reading or saving an image service key for an extension.',
+  'macOS 可能会询问是否允许访问「Muster Console Safe Storage」。这是 Muster 在钥匙串中的专用条目，里面的密钥用于保护保存在这台 Mac 上的凭据。':
+    'macOS may ask to access “Muster Console Safe Storage”. This is Muster’s own Keychain item. It holds a key that protects credentials saved on this Mac.',
+  '这项授权只针对这个钥匙串条目。如果系统要求输入密码，请在 macOS 的授权窗口中输入。':
+    'The permission applies only to this Keychain item. If prompted for a password, enter it in the macOS dialog.',
   '会话归档失败': 'Could not archive the session',
   '会话恢复失败': 'Could not restore the session',
   '所有显示器': 'All displays',

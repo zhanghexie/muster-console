@@ -1,4 +1,5 @@
-import { app, net, safeStorage } from 'electron';
+import { app, net } from 'electron';
+import { credentialCipher } from '../credentialStorage';
 import type { AppContext } from '../context';
 import type { PrApi, PrFilter, PrRepoScope, PrResult } from '../../shared/githubPr';
 import { t } from '../../shared/i18n';
@@ -15,7 +16,7 @@ declare const __MUSTER_GITHUB_APP_SLUG__: string | undefined;
 
 export function registerPrIpc(ctx: AppContext): void {
   const fetcher = ((input, init) => net.fetch(input instanceof URL ? input.href : input, init)) as typeof fetch;
-  const storage = new GitHubPrStorage(userDataStorage(app.getPath('userData')).manifestPath('github-pr'), safeStorage, process.platform);
+  const storage = new GitHubPrStorage(userDataStorage(app.getPath('userData')).manifestPath('github-pr'), credentialCipher('github', () => ctx.getWindow()), process.platform);
   const config = defaultGitHubApp(
     process.env.MUSTER_GITHUB_APP_CLIENT_ID, process.env.MUSTER_GITHUB_APP_SLUG,
     typeof __MUSTER_GITHUB_APP_CLIENT_ID__ === 'string' ? __MUSTER_GITHUB_APP_CLIENT_ID__ : undefined,
