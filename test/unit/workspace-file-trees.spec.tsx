@@ -68,6 +68,29 @@ describe('多根文件树与导航身份', () => {
     await waitFor(() => expect(handle.current?.getOpenFile()?.fileRef).toEqual(ref('a', 'local-link.md')));
     expect(screen.getByTestId('editor').getAttribute('data-external')).toBe('false');
   });
+  it('区外绝对路径链接：存在即只读预览，缺失/目录给明确提示', async () => {
+    const handle = createRef<FilesPanelHandle>();
+    render(<FilesPanel {...props} ref={handle} />);
+    api.override('fs.resolveRef', async () => ({ ok: false as const, error: 'path outside workspace roots', reason: 'outside-workspace-roots' }));
+    const missing = 'D:/partymaker-main/partymaker-ai-agent/tests/agent/capabilities/test_public_browser_routing.py';
+    const statsOf = (exists: boolean, isFile: boolean, isDirectory: boolean) => async (paths: string[]) =>
+      Object.fromEntries(paths.map(path => [path, { exists, isFile, isDirectory }]));
+
+    api.override('shell.statPaths', statsOf(false, false, false));
+    state.flashTip.mockClear();
+    await act(async () => { expect(await handle.current!.openPath(missing)).toBe(false); });
+    expect(state.flashTip).toHaveBeenCalledWith(`文件不存在：${missing}`);
+    expect(handle.current!.getOpenFile()).toBeNull();
+
+    api.override('shell.statPaths', statsOf(true, false, true));
+    state.flashTip.mockClear();
+    await act(async () => { expect(await handle.current!.openPath('D:/refs')).toBe(false); });
+    expect(state.flashTip).toHaveBeenCalledWith('这是一个目录，未打开预览：D:/refs');
+
+    api.override('shell.statPaths', statsOf(true, true, false));
+    await act(async () => { expect(await handle.current!.openPath(missing)).toBe(true); });
+    await waitFor(() => expect(handle.current!.getOpenFile()).toEqual({ path: missing, external: true }));
+  });
   it('刷新保存失败时不切文件或改成外部预览，保留原来源并提示', async () => {
     const handle = createRef<FilesPanelHandle>();
     render(<FilesPanel {...props} ref={handle} />);

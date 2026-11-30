@@ -1242,6 +1242,7 @@ export const en: Record<string, string> = {
   '工作区外的文件，只读预览（不提供编辑与保存）':
     'File outside the workspace; read-only preview (no editing or saving)',
   '文件不存在：{{path}}': 'File not found: {{path}}',
+  '这是一个目录，未打开预览：{{path}}': 'This is a folder; no preview opened: {{path}}',
   '不在当前工作区：{{path}}': 'Not in the current workspace: {{path}}',
   '外部文件预览需要绝对路径': 'External file preview requires an absolute path',
   '暂存': 'Stage',

@@ -62,8 +62,23 @@ assert.equal(resolveDocLink('docs/a.md', 'file:///E:/x/y.md'), 'E:/x/y.md');
 assert.equal(resolveDocLink('E:\\refs\\a.md', 'file:///E:/x/y.md'), 'E:\\x\\y.md');
 // URL 编码目标解码
 assert.equal(resolveDocLink('docs/a.md', 'my%20doc.md'), 'docs/my doc.md');
+// 绝对本地路径链接：不被 scheme 正则误判成协议丢弃，也不拼到当前文档目录下
+// 用户实证样本：预览里的 [x](D:/…/test_public_browser_routing.py) 点击无动作（resolveDocLink 返回 null）
+assert.equal(
+  resolveDocLink('AGENTS.md', 'D:/partymaker-main/partymaker-ai-agent/tests/agent/capabilities/test_public_browser_routing.py'),
+  'D:\\partymaker-main\\partymaker-ai-agent\\tests\\agent\\capabilities\\test_public_browser_routing.py'
+);
+assert.equal(resolveDocLink('docs/README.md', 'd:\\refs\\x.py'), 'd:\\refs\\x.py');
+assert.equal(resolveDocLink('E:\\refs\\a.md', 'D:/other/y.py'), 'D:\\other\\y.py');
+assert.equal(resolveDocLink('docs/README.md', 'D:/refs/../x.py'), 'D:\\x.py');
+// POSIX 根路径：绝对目标原样，不拼当前目录
+assert.equal(resolveDocLink('docs/README.md', '/home/user/x.md'), '/home/user/x.md');
+// UNC 共享路径
+assert.equal(resolveDocLink('docs/README.md', '//server/share/x.md'), '//server/share/x.md');
 // 非文件形态返回 null（http/锚点/空）
 assert.equal(resolveDocLink('a.md', 'https://example.com/x'), null);
+assert.equal(resolveDocLink('a.md', 'javascript:alert(1)'), null);
+assert.equal(resolveDocLink('a.md', 'ftp://example.com/x'), null);
 assert.equal(resolveDocLink('a.md', '#section'), null);
 assert.equal(resolveDocLink('a.md', ''), null);
 assert.equal(resolveDocLink(null, 'a.md'), null);

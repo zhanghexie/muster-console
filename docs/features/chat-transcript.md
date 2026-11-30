@@ -4,7 +4,7 @@
 
 桌面会话中的 HTTP(S) 链接（包括 localhost）单击进入所属工作区的内置浏览器；文件路径和附件名称进入工作台文件预览。链接右键可选内置浏览器或系统浏览器；文件链接、工具路径、附件名称及有源文件的图片右键可选工作台、系统默认应用或文件管理器。用户消息上的链接右键优先于消息历史菜单。内嵌图片单击仍使用大图查看器；没有文件路径的数据图片不提供文件操作。
 
-`ChatLinkBoundary` 在会话转写范围处理事件，`MarkdownBody`、`ToolTitleTarget`、`ChatAttachmentCard` 及有源路径的图片提供目标标记。`onFileLink.ts` 统一解析工作区链接、`file://` URI、相对及绝对路径。显式 Markdown 链接的 `:行` 或 `:行:列` 后缀先于路径解码拆出，文件名里的冒号可用 `%3A` 表示。会话中的 `report.md:16` 这类裸文件名链接由 `MarkdownBody` 转成 `muster-file:`。相对路径按会话 cwd 解析，工作台打开后定位到指定行。
+`ChatLinkBoundary` 在会话转写范围处理事件，`MarkdownBody`、`ToolTitleTarget`、`ChatAttachmentCard` 及有源路径的图片提供目标标记。`onFileLink.ts` 统一解析工作区链接、`file://` URI、相对及绝对路径（含 `D:/…` 盘符形态）。显式 Markdown 链接的 `:行` 或 `:行:列` 后缀先于路径解码拆出，文件名里的冒号可用 `%3A` 表示。会话中的 `report.md:16` 这类裸文件名链接由 `MarkdownBody` 转成 `muster-file:`。相对路径按会话 cwd 解析，工作台打开后定位到指定行。文件面板 md 预览是另一条链路（`resolveDocLink`，相对当前文档目录），两条都要认得同一批本地形态，见 [文件预览](file-preview.md#点击路由两个表面各有一层解析)。
 
 系统默认应用和文件管理器只接收解析后的文件路径。系统打开经 `shell:openPath` 调 Electron `shell.openPath`，文件管理器沿用 `shell:revealPath`。失败时显示原因，文件管理器区分路径不存在与权限等其他访问失败并保留底层诊断。网页访问端的 HTTP(S) 链接由访问设备浏览器打开，宿主 `shell:openPath` 只在桌面端开放。
 
