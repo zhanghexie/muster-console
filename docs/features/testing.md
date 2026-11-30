@@ -132,7 +132,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 | `board-surfaces-visual.mjs`、`global-board-edge-visual.mjs`、`global-board-beam-color-visual.mjs` | 34s + 26s + 34s | `test/unit/board-card-layout/reply-preview/review/ws-accent.spec.tsx`、`global-board-beam-retention.spec.tsx`、`global-board-panel-glow.spec.tsx`、`global-board-peek-hover.spec.tsx`、`global-board-overlay-dismiss.spec.tsx` |
 | local-storage 8 个捕捉（`feedback`/`height`/`batch`/`dependencies`/`scan`/`maintenance`/`status`/`section-frame`） | 188s | `test/unit/local-storage-pane.spec.tsx` + `test/e2e/local-storage-{ipc,manual-scan,batch,maintenance}.spec.ts`（E2E 属另一层门禁，不在 `test:full` 内） |
 | `chat-reset-dialog-visual.mjs`、`chat-find-split-visual.mjs` | 31s + 14s | `test/unit/chat-reset-dialog.spec.tsx`、`chat-find-bar.idle/cross-session.spec.tsx` |
-| `settings-redesign-visual.mjs`、`general-settings-visual.mjs`、`settings-section-frames.mjs`、`select-badge` 之外的设置捕捉 | 28s + 20s + 5s + 8s | `test/unit/settings-page.spec.tsx`、`settings-section-hierarchy.spec.tsx`、`settings-section-jump.spec.tsx`、`settings-form-changes.spec.ts`、`general-settings.spec.tsx` |
+| `settings-redesign-visual.mjs`、`general-settings-visual.mjs`、`settings-section-frames.mjs` | 28s + 20s + 5s | `test/unit/settings-page.spec.tsx`、`settings-section-hierarchy.spec.tsx`、`settings-section-jump.spec.tsx`、`settings-form-changes.spec.ts`、`general-settings.spec.tsx` |
 | `composer-toolbar-sizing-visual.mjs`、`composer-newlines-visual.mjs` | 27s + 6s | `test/unit/agent-composer-compact.spec.tsx`、`composer-solid-layout.spec.tsx`、`composer-newlines-markdown.spec.tsx` |
 | `turn-changes-card-visual.mjs` | 17s | `test/unit/turn-changes.spec.tsx`、`test/turn-changes-review.mjs`、`turn-changes-cleanup.mjs`、`turn-changes-observed.mjs` |
 | `workspace-chat-dock-visual.mjs`、`sidebar-header-visual.mjs` | 11s + 4s | `test/unit/agent-float-chat-toggle.spec.tsx`、`sidebar-preferences.spec.tsx`、`left-panel-harness-icon.spec.tsx` |
@@ -161,19 +161,19 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 | `tsc` 四套 | 23.3s | 21.8s |
 | 离线队列 | 4520s（墙钟分摊约 38min） | 见总墙钟 |
 | 组件单测 | 672 文件 / 4447 用例 / 504s | 672 文件 / 4448 用例 / 303s |
-| 总墙钟 | **50.7min**（3044214ms） | **25m00s**（1499699ms，`real` 25m13.5s） |
-| 失败项 | 43 | 7 |
+| 总墙钟 | **50.7min**（3044214ms） | **21m06s**（1266137ms，`real` 21m17.6s） |
+| 失败项 | 43 | 1（`gui-recall-delivery` 并发 flake，已修） |
 
-注意：基线是 jobs=2，本轮是 jobs=4（runner 上限 4），两个数字不是同并发下的严格对照；同并发对照需 `TEST_JOBS=2` 重跑。
+两次 jobs=4 实测：修复前 25m00s / 7 失败，修复后 21m06s / 1 失败——同一棵树两次差 4 分钟，说明本机负载波动不小；同并发（jobs=2）对照未跑，按队列耗时估算约 34~36 分钟，要压到 jobs=2 的 ≤25 分钟仍需合并 daily 小文件或精简 daily 存量用例。
 
 **发布前全量在干净检出上必须先 `npm run build`**：`desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual` 等 Electron/编译产物夹具会读 `out/`（或 `.tmp` 编译依赖），没有构建时直接报 "run npm run build"。本轮的 25 分钟是在**已构建**树上测得的。
 
-本轮 7 个失败与本轮删改无关，逐项复核如下：
+两次 jobs=4 运行出现的失败都与本轮删改无关（第一次 7 个、第二次 1 个），逐项复核如下：
 
 - `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 另修了宿主 `ELECTRON_RUN_AS_NODE=1` 会让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题（启动前剔除该变量）。
 - `extensions-domain-source-layout`：用例用 `path.join('C:', ...)` 拼期望值，属**驱动器相对路径**，在 C 盘检出上解析成 `<cwd>\Users\...` 与产品结果不符（E 盘检出碰巧通过）。改为固定根路径后通过。
-- `gui-recall-delivery`：单独重跑通过（并发下时序 flake）。
-- `awareness-scheduler-identity`：**仍未转绿**。断言全通过，挂在末尾 `fs.rmSync(tmp)` 的 Windows `EPERM`；`maxRetries: 10` 也不恢复，说明有长期存活的句柄（邮箱 SQLite 缓存或 watcher）没关。基线日志同一文件同样红。需要给 `metaAgent/messageStore` 暴露关闭缓存 DB 的测试钩子，本轮未改产品代码。
+- `gui-recall-delivery`：`host.send()` 后固定 `sleep(35)` 等正文，jobs=4 下不够（消息还没组装完就断言）。已改为 8s 有界轮询（断言不变，失守仍超时红），单独连跑 3 次通过；第二次全量仍是它单点红，其余全绿。
+- `awareness-scheduler-identity`：第一次运行红在末尾 `fs.rmSync(tmp)` 的 Windows `EPERM`（基线日志同一文件同样红）。原因是 `metaAgent/messageStore` 的模块级邮箱连接缓存仍持有句柄；改为 teardown 前调用已有的 `resetMessageStoreChainsForTest()` 后通过。
 
 **残余风险（本轮不再有自动门禁）**
 

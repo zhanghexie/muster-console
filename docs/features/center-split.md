@@ -256,7 +256,7 @@ scheduled 与工作区偏好 owner 的覆盖来自 store/Hook 回归，未扩展
 
 ### 外轮廓与内部分隔
 
-分屏子面板不绘制右/下伪边框，避免贴外缘时与工作面轮廓重复。内部线仅由已有 center-split-divider 绘制并保留 divider-rest/active/focus 状态。会话页外轮廓与右侧页共用 surface-rim。相邻边缘像素回归见 test/frame-gap-visual.mjs（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 的 split-edges 场景。
+分屏子面板不绘制右/下伪边框，避免贴外缘时与工作面轮廓重复。内部线仅由已有 center-split-divider 绘制并保留 divider-rest/active/focus 状态。会话页外轮廓与右侧页共用 surface-rim。相邻边缘像素回归仍由 `test/frame-gap-visual.mjs` 的 `--baseline-pane-borders` / split-edges 场景覆盖（发布前全量不跑它，用 `npm run test:visual -- frame-gap-visual` 显式执行）。
 
 2026-10-17 Windows式分阶段展开验收：选择器本体藏在顶边外，仅露出底部18px，进入中央提示区后同一DOM通过transform滑到48px；不是独立提示条替换面板。探出时inert并禁用按钮，裁切容器限制在当前工作面内，侧栏与面板拖动共用。126项组件/边缘/选择器测试通过，新增本体DOM身份、五个预设保留和探出禁用断言；旧起始点进入加宽后的提示区，用先离开再进入的真实路径更新。三套类型检查及构建通过。生产Chromium深浅主题copy/move、跨iframe、容量/窄屏、左右快捷落点回归通过，已查看本体探出/展开截图。隔离Electron深浅阶段往返、同一DOM、触顶全屏和四边/取消/草稿/DOM 1项通过（21.4s），四张本体探出/展开截图已查看。原生悬停既有问题仍保留，测试用键盘聚焦唤出把手后真实鼠标拖动；没有重启当前用户客户端。
 

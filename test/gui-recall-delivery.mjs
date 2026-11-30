@@ -21,6 +21,8 @@ Module._load=function(request,parent,isMain){
 const {AgentSessionHost}=require(path.join(root,'src/main/agentSession/host.ts'));
 const {setMemoryService}=require(path.join(root,'src/main/memory/serviceRef.ts'));
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+// jobs=4 下固定 35ms 不足以等 host 组完正文；有界轮询等断言条件成立，断言本身不变。
+const waitFor=async(check,label)=>{const deadline=Date.now()+8000;for(;;){try{return check();}catch(error){if(Date.now()>=deadline)throw new Error(`${label}: ${error.message}`);await sleep(10);}}};
 const messages=[],row={id:'recall',name:'recall',runtime:'pi',type:'terminal',cwd:tmp};
 const ctx={getWindow:()=>null,store:{loadSessions:()=>[]},sessions:{get:id=>id===row.id?row:undefined,engineSweepRoster:()=>[row],
   applyActivitySignal(){},touchUsed(){},updateRuntimeHandle(){},resetRuntimeHandle(){},rootDependencyRoster:()=>[]},
@@ -34,18 +36,17 @@ setMemoryService({knowledge:()=>({}),injectKnowledge:()=>({text:''}),recallKnowl
 const host=new AgentSessionHost(ctx,{userDataDir:tmp});
 try {
   host.registerDriver(driver);host.open(row);
-  await host.send(row.id,'第一轮');await sleep(35);assert.match(messages[0],/适用：条件A/);
+  await host.send(row.id,'第一轮');await waitFor(()=>assert.match(messages[0],/适用：条件A/),'第一轮');
   queue.push({type:'text-delta',delta:'完成'});queue.push({type:'turn-complete'});await sleep(55);
-  await host.send(row.id,'第二轮');await sleep(35);
-  assert.match(messages[1],/上一轮已提供/);assert.doesNotMatch(messages[1],/适用：条件A/);
+  await host.send(row.id,'第二轮');await waitFor(()=>assert.match(messages[1],/上一轮已提供/),'第二轮');assert.doesNotMatch(messages[1],/适用：条件A/);
   queue.push({type:'turn-complete'});await sleep(55);
   assert.ok(host.getHistory(row.id).messages.at(-1).error,'empty completion is a failed delivery');
-  await host.send(row.id,'第三轮');await sleep(35);
-  assert.match(messages[2],/适用：条件A/,'empty failed turn cannot establish a deduplication receipt');
+  await host.send(row.id,'第三轮');
+  await waitFor(()=>assert.match(messages[2],/适用：条件A/,'empty failed turn cannot establish a deduplication receipt'),'第三轮');
   queue.push({type:'compaction',phase:'start'});queue.push({type:'compaction',phase:'end'});
   queue.push({type:'text-delta',delta:'完成'});queue.push({type:'turn-complete'});await sleep(55);
-  await host.send(row.id,'第四轮');await sleep(35);
-  assert.match(messages[3],/适用：条件A/,'compaction while the turn runs invalidates the context receipt');
+  await host.send(row.id,'第四轮');
+  await waitFor(()=>assert.match(messages[3],/适用：条件A/,'compaction while the turn runs invalidates the context receipt'),'第四轮');
   queue.push({type:'text-delta',delta:'完成'});queue.push({type:'turn-complete'});await sleep(55);
   console.log('gui-recall-delivery: real host/driver turns, empty output and compaction preserve recall boundaries');
 } finally {
