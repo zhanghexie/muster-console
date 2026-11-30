@@ -2125,7 +2125,7 @@
 }
 
 .thinking-indicator-band {
-  --thinking-sweep-color: #6ea8fe;
+  --thinking-sweep-color: #fff;
   inset: 1px 0;
   overflow: hidden;
   border-radius: var(--radius-control);

@@ -97,7 +97,7 @@ export default async function ({ page, capture, assert, theme, width }) {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     return x() - before;
   });
-  assert.ok(sweepDelta > 0, 'the blue highlight sweeps from left to right');
+  assert.ok(sweepDelta > 0, 'the highlight sweeps from left to right');
   await capture('band', { animations: 'allow' });
 
   const fade = await page.evaluate(() => {
