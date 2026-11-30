@@ -17,6 +17,8 @@ Skill 是一个包含 `SKILL.md` 的目录。管理器只认识两个通用根�
 
 宿主提示直接引用 `~/.muster/skills/memory/SKILL.md`。开发沙箱把用户技能目录指向隔离目录，Pi 的宿主内置技能仍从安装器使用的公开技能根发现并授予已发布技能只读访问。旧工作区可能仍有指向旧安装目录的链接，宿主记忆流程按安装路径读取。
 
+宿主技能根的公开路径判定（`skills.ts` 的 `publicSkillPath` → `isPublicHostSkillPath`）同时比对配置根和它的 `realpath`。家目录只要经过符号链接、junction 或 macOS `/var` 别名，`realpath` 就会离开配置根的字典序范围；只比对一侧会把整棵 `~/.muster/skills` 当成逃逸链接而丢弃，所有宿主内置技能随之消失（2026-11-30 CI 的 Windows/macOS 红点即此因，回归用例在 `test/capability-skills-runtime.mjs` 的 alias 场景）。
+
 ## Pi 发现与注入
 
 `skillSources.ts` 为 Pi 构造显式加载路径，按物理文件身份去重，并通过 workspace context 将任务 worktree 映射回项目源根做策略判断。`skillsList.ts` 复用同一加载器提供菜单清单。技能正文按需读取：显式 `/skill:name` 或点名触发注入，派活简报只提供 `SKILL.md` 路径；注入预算、审计和 injection registry 规则保持不变。

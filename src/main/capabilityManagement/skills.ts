@@ -154,9 +154,18 @@ function sourceFileList(directory: string): string[] {
 export class SkillsManagementService {
   // The sandbox can redirect user skills without changing the installed host skill root.
   private readonly hostSkillRoot = resolveHostSkillRootDir();
-  /** Only the public skill subtree is readable; its links may never escape it. */
+  private physicalHostSkillRoot?: string;
+  /**
+   * Only the public skill subtree is readable; its links may never escape it.
+   * Both the lexical and the physical form of the root count: when a parent of the
+   * home directory is a symlink, junction, or macOS `/var` alias, realpath() of a
+   * skill inside the root does not stay lexically under the configured root, and a
+   * one-sided check would reject every host built-in skill as an escaping link.
+   */
   private publicSkillPath(value: string): boolean {
-    return isPublicHostSkillPath(value, this.hostSkillRoot);
+    if (isPublicHostSkillPath(value, this.hostSkillRoot)) return true;
+    this.physicalHostSkillRoot ??= physicalPath(this.hostSkillRoot);
+    return isPublicHostSkillPath(physicalPath(value), this.physicalHostSkillRoot);
   }
   private assertAllowedPath(value: string, resolve = physicalKey, depth = 0): void {
     if (depth > 16) throw new Error(t('技能链接层级超过上限'));

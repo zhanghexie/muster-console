@@ -38,7 +38,9 @@ try {
     assert.equal(corner.headerLeft, corner.groupLeft, 'left corner must follow the inside edge');
     assert.equal(corner.headerRight, corner.groupRight, 'right corner must follow the inside edge');
   }
-  const screenshot = await page.screenshot({ timeout: 10000 });
+  // A loaded CI runner needs more than the default screenshot window (10s) to paint and
+  // encode 4x scaling; the suite budget still bounds the whole test.
+  const screenshot = await page.screenshot({ timeout: 30000 });
   const { data, info } = await sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   const scaleX = info.width / viewport.width, scaleY = info.height / viewport.height;

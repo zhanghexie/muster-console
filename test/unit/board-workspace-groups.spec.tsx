@@ -52,6 +52,9 @@ it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍�
   const work = await waitFor(() => {
     const column = view.container.querySelector<HTMLElement>('[data-zone="working"]');
     expect(column?.textContent).toContain('Beta 空闲');
+    // Group headings paint a frame after the cards; a loaded machine must wait for them
+    // instead of reading a half-rendered workspace group.
+    expect(column?.querySelector('.board-workspace-group')?.textContent).toContain('Alpha 工作');
     return column!;
   });
   const alpha = within(work).getByRole('button', { name: /^Alpha · \d+$/ });

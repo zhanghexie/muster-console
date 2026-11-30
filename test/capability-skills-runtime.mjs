@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 
@@ -33,8 +33,29 @@ try {
   assert.ok(otherPaths.includes(path.join(home, '.agents', 'skills')));
   assert.ok(otherPaths.includes(path.join(project, '.agents', 'skills')));
   assert.ok(!otherPaths.includes(resolveHostSkillRootDir()), 'non-host targets do not receive host built-ins');
-  console.log('capability-skills-runtime: ok');
 } finally {
   service.dispose();
+}
+// A home directory reached through an alias stays one directory: symlinks, junctions
+// and macOS `/var` all make realpath() leave the configured root lexically. Host
+// built-ins must survive that, otherwise every host-owned skill silently disappears.
+const realHome = path.join(temporary, 'real-home'), aliasHome = path.join(temporary, 'alias-home');
+const builtin = path.join(realHome, '.muster', 'skills', 'memory');
+fs.mkdirSync(builtin, { recursive: true });
+fs.writeFileSync(path.join(builtin, 'SKILL.md'), ['---', 'name: memory', 'description: Isolated alias fixture', '---', 'Body', ''].join('\n'));
+fs.symlinkSync(realHome, aliasHome, process.platform === 'win32' ? 'junction' : 'dir');
+const originalHomedir = os.homedir;
+os.homedir = () => aliasHome; syncBuiltinESMExports();
+const aliasService = new SkillsManagementService({ homeDir: aliasHome, userDataDir: path.join(temporary, 'alias-data'), getProjectPaths: () => [project], watch: false });
+try {
+  const hostRoot = path.join(aliasHome, '.muster', 'skills');
+  assert.equal(resolveHostSkillRootDir(), hostRoot, 'the host root follows the configured home alias');
+  const filter = await aliasService.prepareRuntimeSkillFilter('pi-gui', [project]);
+  const admitted = filter([{ filePath: path.join(hostRoot, 'memory', 'SKILL.md'), name: 'memory' }]);
+  assert.deepEqual(admitted.map(skill => skill.name), ['memory'], 'host built-ins stay admitted through an aliased home');
+  console.log('capability-skills-runtime: ok');
+} finally {
+  aliasService.dispose();
+  os.homedir = originalHomedir; syncBuiltinESMExports();
   fs.rmSync(temporary, { recursive: true, force: true });
 }

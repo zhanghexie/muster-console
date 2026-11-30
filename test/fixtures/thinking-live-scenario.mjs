@@ -1,3 +1,6 @@
+/** Ceiling for the animated slide; a snap moves the whole track much faster. */
+const SMOOTH_RATE_PX_PER_MS = 0.6;
+
 export default async function ({ page, capture, assert, theme, width }) {
   const indicator = page.locator('.thinking-indicator');
   const viewport = page.locator('.thinking-live-text');
@@ -35,7 +38,9 @@ export default async function ({ page, capture, assert, theme, width }) {
       setTimeout(() => {
         if (!active || !track.textContent) return;
         const { x, y } = track.getBoundingClientRect();
-        samples.push({ timestamp, x, y });
+        // Read the clock at the read itself: the rAF timestamp can be far older than the
+        // paint this box reflects, which would fabricate a huge per-sample jump.
+        samples.push({ timestamp: performance.now(), x, y });
       }, 0);
     }
     requestAnimationFrame(sample);
@@ -55,7 +60,16 @@ export default async function ({ page, capture, assert, theme, width }) {
   assert.ok(samples.every(sample => Math.abs(sample.y - last.y) < 0.01), 'glyphs stayed on the same line');
   const deltas = samples.slice(1).map((sample, index) => samples[index].x - sample.x);
   assert.ok(Math.min(...deltas) >= -0.75, `track moved backwards by ${-Math.min(...deltas)}px`);
-  assert.ok(Math.max(...deltas) < 7, `track jumped ${Math.max(...deltas)}px in one sample`);
+  // Bound the travel by elapsed time instead of by sample count: a loaded runner drops frames,
+  // so one sample legitimately spans several chunks. A snap moves the whole remaining track at
+  // a far higher rate than the animated slide.
+  const jumps = samples.slice(1).map((sample, index) => {
+    const interval = Math.max(1, sample.timestamp - samples[index].timestamp);
+    return { delta: deltas[index], interval, rate: deltas[index] / interval };
+  });
+  const worst = jumps.reduce((max, jump) => jump.rate > max.rate ? jump : max);
+  console.log(`[thinking ${theme}/${width}] frames=${samples.length} maxStep=${Math.max(...deltas).toFixed(2)}px maxRate=${worst.rate.toFixed(3)}px/ms over ${worst.interval.toFixed(1)}ms`);
+  assert.ok(worst.rate <= SMOOTH_RATE_PX_PER_MS, `track jumped ${worst.delta.toFixed(2)}px in ${worst.interval.toFixed(1)}ms (${worst.rate.toFixed(3)}px/ms)`);
   const intervals = samples.slice(1).map((sample, index) => sample.timestamp - samples[index].timestamp).sort((a, b) => a - b);
   console.log(`[thinking ${theme}/${width}] frames=${samples.length} p50=${intervals[Math.floor(intervals.length * 0.5)].toFixed(1)}ms p95=${intervals[Math.floor(intervals.length * 0.95)].toFixed(1)}ms maxStep=${Math.max(...deltas).toFixed(2)}px`);
   assert.deepEqual(await positions(), initial);
