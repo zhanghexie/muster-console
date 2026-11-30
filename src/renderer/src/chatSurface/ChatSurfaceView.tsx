@@ -81,14 +81,6 @@ export function ChatSurfaceView(props: {
   ) => void;
   /** 批注宿主侧（caps.notes 时由壳经 useSessionNotes 注入：GUI=AgentChatView，调度=AgentFloat） */
   notesHost?: SessionNotesHost;
-  /**
-   * 覆盖输入条发送（T5.6 手机一键处置：GUI 文本回复走邮箱存信）。
-   * 不传则走 surface.actions.send。带图时调用方应自行回落到 send。
-   */
-  onSend?: (
-    text: string,
-    images?: ChatImageAttachment[]
-  ) => void | Promise<unknown>;
   /** 本表面是否接收 Ctrl+F（GUI=会话可见；调度=面板打开） */
   findEnabled?: boolean;
   /** Harness 透明标注（GUI 会话壳注入；不传不渲染任何标注——现状零变化） */
@@ -416,22 +408,19 @@ export function ChatSurfaceView(props: {
     [setModeAction]
   );
   const sendAction = surface.actions.send;
-  const onSendProp = props.onSend;
   const onSendResolved = useCallback(
     async (text: string, images?: ChatImageAttachment[]) => {
       if (!await interrupted.confirm()) return false;
-      return onSendProp ? onSendProp(text, images) : sendAction(text, images);
+      return sendAction(text, images);
     },
-    [onSendProp, sendAction, interrupted.confirm]
+    [sendAction, interrupted.confirm]
   );
   const onSend = useCallback(
     async (text: string, images?: ChatImageAttachment[]) => {
       if (!await interrupted.confirm()) return false;
-      const expanded = expandText(text);
-      if (onSendProp) return onSendProp(expanded, images);
-      return sendAction(expanded, images);
+      return sendAction(expandText(text), images);
     },
-    [expandText, onSendProp, sendAction, interrupted.confirm]
+    [expandText, sendAction, interrupted.confirm]
   );
   const compactAction = surface.actions.compact;
   const onCompact = useCallback(
