@@ -37,6 +37,8 @@ try {
   const { getConfiguredCoreReasoning } = await load('main/agent/piConfigSync.ts');
   const { configurePiReasoning } = await load('main/agent/piReasoning.ts');
   const { safeCompactSession, safeSetThinkingLevel } = await load('shared/piEvents.ts');
+  const { SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication } =
+    await load('main/agent/providers/schedulerPublication.ts');
   const t = key => key;
   const { resolveLlmConfig, resolveLlmConfigWithReload } = await load('main/config.ts');
   const configFunctions = { resolveLlmConfig, resolveLlmConfigWithReload };
@@ -112,6 +114,7 @@ try {
       }, desktopEngineDeliveryFromContext: () => undefined,
       registerToolsFactory: async () => () => {}, createModeExtensionFactory: () => () => {}, ensureModeController: () => ({}),
       createCoreContextExtension: () => () => {}, CORE_CONTEXT_TOOL: 'core_context',
+      SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication,
       createSchedulerDirectoryExtension: () => () => {}, createSchedulerWorkerRoutingExtension: () => () => {},
       summarizeWorkerRoutingTiers: () => [],
       createSkillSourceLoader: () => ({ getSkills: () => ({ skills: [] }), getAgentsFiles: () => ({ agentsFiles: [] }),
