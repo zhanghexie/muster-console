@@ -160,15 +160,15 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 | 离线文件 / 进程 | 1080 / 1093 | 1043 / 1055 |
 | `tsc` 四套 | 23.3s | 21.8s |
 | 离线队列 | 4520s（墙钟分摊约 38min） | 见总墙钟 |
-| 组件单测 | 672 文件 / 4447 用例 / 504s | 672 文件 / 4448 用例 / 303s |
-| 总墙钟 | **50.7min**（3044214ms） | **21m06s**（1266137ms，`real` 21m17.6s） |
-| 失败项 | 43 | 1（`gui-recall-delivery` 并发 flake，已修） |
+| 组件单测 | 672 文件 / 4447 用例 / 504s | 672 文件 / 4448 用例 / 268.6s |
+| 总墙钟 | **50.7min**（3044214ms） | **21m02s**（1261571ms，`real` 21m13.6s） |
+| 失败项 | 43 | **0**（1056 项全绿） |
 
-两次 jobs=4 实测：修复前 25m00s / 7 失败，修复后 21m06s / 1 失败——同一棵树两次差 4 分钟，说明本机负载波动不小；同并发（jobs=2）对照未跑，按队列耗时估算约 34~36 分钟，要压到 jobs=2 的 ≤25 分钟仍需合并 daily 小文件或精简 daily 存量用例。
+最终实测在 **rebase 到 dev 818ed1b 之后**的树上做的（先 `npm run build`，再 `TEST_JOBS=4 npm run test:full -- --full`）：1056 项全绿、0 失败、1261571ms（`real` 21m13.6s），组件单测 268.6s。三次 jobs=4 分别是 25m00s / 21m06s / 21m02s——同一棵树前后差 4 分钟，本机负载波动明显。**jobs=2 对照未跑**：按队列耗时估算约 34~36 分钟，要满足「jobs=2 ≤25 分钟」仍需合并 daily 小文件或精简 daily 存量用例（用户暂缓）。
 
 **发布前全量在干净检出上必须先 `npm run build`**：`desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual` 等 Electron/编译产物夹具会读 `out/`（或 `.tmp` 编译依赖），没有构建时直接报 "run npm run build"。本轮的 25 分钟是在**已构建**树上测得的。
 
-两次 jobs=4 运行出现的失败都与本轮删改无关（第一次 7 个、第二次 1 个），逐项复核如下：
+前两次 jobs=4 运行出现的失败都与本轮删改无关（第一次 7 个、第二次 1 个），已逐项修掉；第三次（rebase 到 818ed1b 后）0 失败。明细：
 
 - `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 另修了宿主 `ELECTRON_RUN_AS_NODE=1` 会让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题（启动前剔除该变量）。
 - `extensions-domain-source-layout`：用例用 `path.join('C:', ...)` 拼期望值，属**驱动器相对路径**，在 C 盘检出上解析成 `<cwd>\Users\...` 与产品结果不符（E 盘检出碰巧通过）。改为固定根路径后通过。
