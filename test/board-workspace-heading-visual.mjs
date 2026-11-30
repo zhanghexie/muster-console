@@ -51,11 +51,16 @@ try {
   for (let i = 0; i < 2; i++) {
     const bounds = await headings.nth(i).boundingBox();
     assert.ok(bounds);
+    // Compare against the heading's own fill instead of a hardcoded byte: CI compositors apply
+    // their own color management, but the invariant under test is a flat lower edge.
+    const fill = (await headings.nth(i).evaluate(el => getComputedStyle(el).backgroundColor))
+      .match(/\d+/g).slice(0, 3).map(Number);
     const y = Math.floor((bounds.y + bounds.height - 4) * scaleY);
     for (const offset of [20, Math.floor(bounds.width / 2), bounds.width - 20]) {
       const x = Math.floor((bounds.x + offset) * scaleX);
       const pixel = sample(x, y);
-      assert.ok(pixel.every(c => Math.abs(c - 50) <= 2), `heading bottom must stay flat at x=${x}, width=${bounds.width}; got ${pixel}`);
+      assert.ok(pixel.every((component, index) => Math.abs(component - fill[index]) <= 6),
+        `heading bottom must stay flat at x=${x}, width=${bounds.width}; got ${pixel}, fill ${fill}`);
     }
   }
   console.log('Board workspace heading has a flat bottom at both widths.');

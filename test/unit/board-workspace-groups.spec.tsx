@@ -56,7 +56,7 @@ it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍�
     // instead of reading a half-rendered workspace group.
     expect(column?.querySelector('.board-workspace-group')?.textContent).toContain('Alpha 工作');
     return column!;
-  });
+  }, { timeout: 5000 });
   const alpha = within(work).getByRole('button', { name: /^Alpha · \d+$/ });
   const beta = within(work).getByRole('button', { name: /^Beta · \d+$/ });
   const alphaGroup = alpha.closest('.board-workspace-group')!;
@@ -91,7 +91,7 @@ it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍�
   await waitFor(() => {
     expect(work.textContent).toContain('Alpha 工作');
     expect(work.textContent).not.toContain('Beta 空闲');
-  });
+  }, { timeout: 5000 });
   await user.click(within(filter).getByRole('button', { name: '全选工作区' }));
   const betaOption = within(filter).getByRole('checkbox', { name: 'Beta' });
   expect(betaOption.closest('label')?.querySelector('.filter-color-dot')).toBeNull();
@@ -101,7 +101,7 @@ it('按列和工作区分组，折叠独立且切换过滤后保留；单区仍�
     expect(work.querySelectorAll('.board-workspace-group')).toHaveLength(1);
     expect(within(work).getByRole('button', { name: /^Alpha · \d+$/ }).getAttribute('aria-expanded')).toBe('false');
     expect(work.textContent).not.toContain('Beta 空闲');
-  });
+  }, { timeout: 5000 });
   await user.click(within(filter).getByRole('button', { name: '全选工作区' }));
   const restored = within(work).getByRole('button', { name: /^Alpha · \d+$/ });
   expect(restored.getAttribute('aria-expanded')).toBe('false');

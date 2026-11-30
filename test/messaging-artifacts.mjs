@@ -68,6 +68,12 @@ test('traversal, symlinks and post-turn modifications never read an unrelated fi
   const changed = fixture(); changed.message.finishedAt = Date.now() - 10000;
   await assert.rejects(deliverMessagingArtifacts(changed.options), /changed/);
   assert.equal(changed.artifacts.length, 0);
+  // Filesystem timestamps are finer than Date.now(), so a result written by the finishing turn
+  // can look slightly newer than finishedAt on Windows and loaded machines. That skew must not
+  // reject the file, while the ten-second case above still must.
+  const skewed = fixture(); skewed.message.finishedAt = Date.now() - 300;
+  await deliverMessagingArtifacts(skewed.options);
+  assert.equal(skewed.artifacts.length, 1, 'timestamp skew must not drop a legitimate result');
 });
 
 test('oversize results and cancelled transfers fail before returning successful delivery', async () => {
