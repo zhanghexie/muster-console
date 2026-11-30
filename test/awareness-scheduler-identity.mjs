@@ -33,7 +33,7 @@ const { projectSessionFacts } = await import(
   pathToFileURL(compile('shared/runtimeFactsQuery.ts')).href
 );
 const { observeHost } = await import(pathToFileURL(compile('main/sessions/observe.ts')).href);
-const { setAgentMessagesUserDataDir, readAgentMessageLedger, readAgentMessageBody } = await import(
+const { setAgentMessagesUserDataDir, readAgentMessageLedger, readAgentMessageBody, resetMessageStoreChainsForTest } = await import(
   pathToFileURL(compile('main/metaAgent/messageStore.ts')).href
 );
 setAgentMessagesUserDataDir(path.join(tmp, 'mail-user-data'));
@@ -254,6 +254,8 @@ function identityMissing(fn, re) {
   console.log('ok: 调度订阅保存邮箱，保留身份与未读回执');
 }
 
+// 邮箱 SQLite 连接缓存在模块级；必须先关掉缓存连接再删 fixture 目录，否则 Windows 句柄锁住目录导致 EPERM。
+resetMessageStoreChainsForTest();
 // Windows 下 fixture 的 watcher/SQLite 句柄可能短暂未释放；有界重试交给 fs.rmSync，耗尽仍抛错（不把 EPERM 当成功）。
 fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 console.log('[ok] awareness-scheduler-identity');
