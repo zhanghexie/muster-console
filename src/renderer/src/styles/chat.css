@@ -2131,15 +2131,26 @@
   border-radius: var(--radius-control);
 }
 
+/* 细微噪点：复用 backdrop 的分形噪声，soft-light 低透明度叠在扫光行上（静态合成，不参与动画） */
+.thinking-indicator-band::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='200' height='200'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  opacity: 0.06;
+  mix-blend-mode: soft-light;
+}
+
 .thinking-indicator-band::after {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
-  width: 46%;
+  width: 60%;
   background: linear-gradient(90deg in oklab, transparent,
-    color-mix(in oklab, var(--thinking-sweep-color) 12%, transparent) 22%,
-    color-mix(in oklab, var(--thinking-sweep-color) 55%, transparent) 50%,
-    color-mix(in oklab, var(--thinking-sweep-color) 12%, transparent) 78%, transparent);
+    color-mix(in oklab, var(--thinking-sweep-color) 20%, transparent) 22%,
+    color-mix(in oklab, var(--thinking-sweep-color) 82%, transparent) 50%,
+    color-mix(in oklab, var(--thinking-sweep-color) 20%, transparent) 78%, transparent);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -2155,8 +2166,8 @@
 }
 
 @keyframes thinking-band-sweep {
-  from { transform: translate3d(-105%, 0, 0); }
-  to { transform: translate3d(375%, 0, 0); }
+  from { transform: translate3d(-110%, 0, 0); }
+  to { transform: translate3d(200%, 0, 0); }
 }
 
 [data-mode='waiting'] .thinking-indicator-waiting,
