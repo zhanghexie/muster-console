@@ -135,6 +135,42 @@ export default async function ({ page, capture, assert, theme, width }) {
   assert.deepEqual(await positions(), initial);
   await capture('finished');
 
+  // 字阶契约（2026-10-31 截图回归）：带工具数的完成徽章与普通徽章必须同字号/同行高。
+  // 此前分组摘要行没声明字号，继承正文 15px → 整个徽章大一圈；计数又单独降成 13px。
+  const typeScale = () => page.evaluate(() => {
+    const read = selector => {
+      const el = document.querySelector(selector);
+      if (!el) return null;
+      const css = getComputedStyle(el);
+      return { fontSize: css.fontSize, lineHeight: css.lineHeight, height: el.getBoundingClientRect().height };
+    };
+    return {
+      control: getComputedStyle(document.documentElement).getPropertyValue('--font-control').trim(),
+      badge: read('.thinking-indicator-badge'),
+      count: read('.tool-call-group-count'),
+      row: read('.thinking-indicator')
+    };
+  });
+  const plainScale = await typeScale();
+  assert.equal(plainScale.badge.fontSize, plainScale.control, 'the plain badge sits on the control type token');
+  await call('startToolGroup');
+  await call('startThinkingInGroup');
+  await call('push', '确认测试状态');
+  await page.waitForFunction(() => document.querySelector('.thinking-live-content')?.textContent === '确认测试状态');
+  await call('finish');
+  await page.locator('.thinking-indicator-after > .tool-call-group-count').waitFor();
+  await page.locator('.thinking-indicator-live').waitFor({ state: 'detached' });
+  const countedScale = await typeScale();
+  assert.equal(await page.locator('.tool-call-group-count').first().textContent(), '1 个工具');
+  assert.equal(countedScale.badge.fontSize, plainScale.badge.fontSize, 'the counted badge must not enlarge over the plain badge');
+  assert.equal(countedScale.badge.lineHeight, plainScale.badge.lineHeight);
+  assert.equal(countedScale.badge.height, plainScale.badge.height, 'the counted badge must not grow taller');
+  assert.equal(countedScale.count.fontSize, plainScale.badge.fontSize, 'the tool count shares the row type scale');
+  assert.equal(countedScale.row.height, 24, 'the summary row keeps its 24px slot');
+  await capture('finished-with-tools');
+  await call('restart');
+  await page.locator('.tool-call-group-details').waitFor({ state: 'detached' });
+
   await call('startToolGroup');
   const summary = page.locator('.tool-call-group-details > summary');
   await page.waitForFunction(() => document.querySelector('.tool-call-group-details')?.closest('.turn-fold-item').getBoundingClientRect().height === 24);
