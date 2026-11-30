@@ -4,7 +4,9 @@
 
 ## 后台回合的可见性
 
-桌面调度沿用同一 Pi 会话。宿主发起回合时注入 `scheduler-background` 说明，常规协调留在后台。需要告知用户时，模型调用 `scheduler_publish({text})`，宿主把指定文字作为一条独立、可持久化的前台消息立即显示，工具收到消息 ID。需要用户回答时沿用 `host.ask`。后台回复中的计划草稿不会改写前台待确认的计划卡。发布绑定当前工作区及活动回合，前台回合使用正常回复。原生分支保存独立的来源元数据，导入时同时核对发布调用和成功回执。用例见 `test/scheduler-worker-routing.mjs` 与 `test/e2e/scheduler-background.spec.ts`。
+桌面调度沿用同一 Pi 会话。宿主发起的回合在**回合前缀**（`composeReadPathTurnText` 的 host 分支，与跨日提醒、transcript 指针同一条路）收到可见性说明，常规协调留在后台。需要告知用户时，模型调用 `scheduler_publish({text})`，宿主把指定文字作为一条独立、可持久化的前台消息立即显示，工具收到消息 ID。需要用户回答时沿用 `host.ask`。后台回复中的计划草稿不会改写前台待确认的计划卡。发布绑定当前工作区及活动回合，前台回合使用正常回复。原生分支保存独立的来源元数据，导入时同时核对发布调用和成功回执。
+
+这段说明**不写 system prompt**（真源 `src/shared/schedulerBackgroundTurn.ts`）：早先它由 `schedulerPublication.ts` 的 `before_agent_start` 写进 `systemPromptOptions.sections['scheduler-background']`，每开一次后台回合就改一次 system 字节，provider 的前缀缓存（stable 段与此前历史）随之作废；后台巡检频繁时等于每回合全量重算。改走回合前缀后 system 在后台回合与普通回合之间逐字一致（`test/scheduler-worker-routing.mjs` 用真实 Pi SDK 对比两次请求的 system 字节）。说明只进本回合引擎文本，用户可见转写仍是原文；宿主不记状态，普通用户回合不注入，与其它回合前缀同口径——内容随该回合用户消息留在会话历史，压缩后即失（登记 `scheduler.turn-prefix.background-visibility`，survivesCompact=false）。`scheduler_publish` 的注册仍在扩展装配时静态完成，不随回合翻动工具面。用例见 `test/scheduler-worker-routing.mjs`、`test/scheduler-background-turn.mjs` 与 `test/e2e/scheduler-background.spec.ts`。
 
 ## 跟进、提醒与建议
 
@@ -139,9 +141,9 @@ buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览�
 设置页展示时对完整 note 原文取英文词条；中文登记、快照及声明信任摘要不变。登记说明变化时需同步补全对应英文词条，覆盖检查枚举实际注册表；未知文本回退原文，不以旧译文冒充新说明。
 
 - 仓库 `AGENTS.md` 要求新增注入先登记。测试校验 ID 唯一、枚举有效及代码出处，评审核对实际接线。
-- **登记粒度**：调度 system 两段（stable 正文+规约 / catalog 地图）、回合前缀六类
+- **登记粒度**：调度 system 两段（stable 正文+规约 / catalog 地图）、回合前缀七类
   （memory 桶 / SITUATION / trigger+Lane2 / intents / date-change / R3 transcript
-  指针）、无头定时任务原文、事件唤醒两类（聚合编排事件 / 即时通道）、askQuestion
+  指针 / 后台回合可见性说明）、无头定时任务原文、事件唤醒两类（聚合编排事件 / 即时通道）、askQuestion
   工具结果、压缩面三条（B1 微压缩定向指令 / B3 全量摘要模板 / B3 transcript 指针
   的注册表位）、Worker 注入（GUI 首条输入 / CLI 简报 / 工具 schema / modeHooks 记忆）+
   Worker askQuestion。

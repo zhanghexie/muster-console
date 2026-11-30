@@ -53,7 +53,7 @@ assert.match(orchSrc, /bucket\.memoryInjectionVersion === inj\.versionToken/, '�
 assert.match(orchSrc, /writeSchedulerSituationNow\(ctx, wsId\)/, '注入前现采现写态势（冷启动新鲜）');
 assert.match(orchSrc, /bucket\.memoryInjectionDue = false;/, '注入即清除标记（同会话幂等）');
 assert.match(orchSrc, /svc\.recallKnowledge\(root,text,'scheduler'/, '用户回合走现有知识召回入口');
-assert.match(orchSrc, /if \(host\) return out;/, 'host 自治回合跳过 trigger/Lane2');
+assert.match(orchSrc, /if \(host\) return applySchedulerBackgroundTurnNotice\(out\);/, 'host 自治回合跳过 trigger/Lane2，并只在该分支带上后台可见性说明（turn-prefix）');
 // display 用户消息不被前缀污染：send() 里 userMsg 用原始 text，startTurn 才拿 turnText
 // （B3 直写门：startTurn 第 5 参是 host 标记，不影响文本——还原注入即红）
 assert.match(orchSrc, /const userMsg:\s*ChatMessage\s*=\s*\{[\s\S]*?content:\s*text,[\s\S]*?bucket\.display\.push\(userMsg\)/, 'display 用户消息保持原文');

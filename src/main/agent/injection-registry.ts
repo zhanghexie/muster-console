@@ -51,8 +51,8 @@ export interface InjectionSource {
 }
 
 export const INJECTION_REGISTRY: readonly InjectionSource[] = [
-  { id: 'scheduler.system.background-visibility', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
-    note: '宿主回合用 scheduler_publish 兑现约定提醒、报告交付或会影响用户决定的新情况。内部复查可静默，需要回答时用 host.ask。src/main/agent/providers/schedulerPublication.ts。' },
+  { id: 'scheduler.turn-prefix.background-visibility', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '宿主发起的后台回合在回合前缀收到可见性说明：普通回复与工具活动不进用户聊天，兑现约定提醒、报告交付或会影响用户决定时用 scheduler_publish，需要回答时用 host.ask，内部复查可静默。普通用户回合不注入；不改 system prompt（保 provider 前缀缓存），不写用户转写，压缩后即失。src/shared/schedulerBackgroundTurn.ts + src/main/agent/orchestrator/memoryInjection.ts composeReadPathTurnText。' },
   { id: 'scheduler.tool-schema.publish', target: 'scheduler', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '交互调度的 scheduler_publish 工具将后台回合选定的文本写入当前对话。src/main/agent/providers/schedulerPublication.ts。' },
   { id: 'scheduler.system.reply-language', target: 'scheduler', channel: 'system', mode: 'always', survivesCompact: true,
