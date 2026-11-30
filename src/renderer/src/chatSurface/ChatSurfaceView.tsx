@@ -152,9 +152,10 @@ export function ChatSurfaceView(props: {
   }, []);
   // 输入条高度弹簧（2026-10-31）：内容高度变化经弹簧逐帧写 wrap 显式 height，
   // 建议回复轮次变化时先按自然高度定位；其他高度变化由 RO 联动平滑让位。
+  const foregroundBusy = s.busy && !s.schedulerBackground;
   const replySuggestions = useMemo(
-    () => currentSuggestedReplies(s.messages, s.busy, caps.surfaceKind),
-    [s.messages, s.busy, caps.surfaceKind]
+    () => currentSuggestedReplies(s.messages, foregroundBusy, caps.surfaceKind),
+    [s.messages, foregroundBusy, caps.surfaceKind]
   );
   useSmoothComposerHeight(composerWrapRef, props.interactionActive !== false && props.live !== false, replySuggestions?.messageId);
 
@@ -583,6 +584,7 @@ export function ChatSurfaceView(props: {
       allowImages={caps.images !== false}
       plusMenu={caps.plusMenu}
       busy={s.busy}
+      schedulerBackground={s.schedulerBackground}
       replySuggestions={replySuggestions}
       pendingQuestion={pendingSingleQuestion}
       onClearReplySuggestions={onClearReplySuggestions}
@@ -623,8 +625,8 @@ export function ChatSurfaceView(props: {
     />
   );
 
-  const forkProps = caps.fork && forkAction ? { onFork } : {};
-  const editAbortedProps = recallAbortedAction ? { onEditAborted } : {};
+  const forkProps = caps.fork && forkAction && !s.busy ? { onFork } : {};
+  const editAbortedProps = recallAbortedAction && !s.busy ? { onEditAborted } : {};
   const notesHost = props.notesHost;
   const notesEnabled = !!(caps.notes && notesHost);
   const selArea = notesEnabled ? 'gui-chat' : 'agent-chat';
@@ -679,7 +681,8 @@ export function ChatSurfaceView(props: {
         model={dispatchBinding}
         interactionActive={props.interactionActive !== false && props.live !== false && !props.disabled}
         messages={transcriptMessages as readonly ChatMessage[]}
-        busy={s.busy}
+        busy={foregroundBusy}
+        planActionDisabled={s.busy}
         page={s.page}
         hasEarlier={s.historyHasEarlier}
         onLoadEarlier={surface.actions.loadEarlier}
@@ -692,7 +695,7 @@ export function ChatSurfaceView(props: {
         avatarContext={avatarContext}
         header={props.header}
         selArea={selArea}
-        onRetry={surface.actions.retry}
+        onRetry={s.busy ? undefined : surface.actions.retry}
         onCancelQueued={surface.actions.cancelQueued}
         onPlanAction={planAction ? onPlanAction : undefined}
         mode={s.mode}

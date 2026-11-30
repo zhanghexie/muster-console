@@ -8,9 +8,9 @@
 
 `wf.delegate({task,isolate,...})` 的 `isolate` 必须显式为布尔值：true 隔离、false 共享；不支持 auto、字符串或缺省。旧脚本需明确选择后再执行。参数在 memo 占位、计数和派活前校验；队列固定选择，已有 creationKey 的会话恢复沿用已有隔离资源。dirty 仅为创作脚本时可参考的策略，见 [Worker 隔离决策指引](worker-inject.md#隔离决策指引)。
 
-- **形态**：工作区 `.muster/workflows/<名字>/WORKFLOW.md`（扁平 frontmatter：`name` / `description` / `args` / `maxDelegates` / `maxHours`，可选触发 `schedule` / `on` / `cooldown`）+ `run.mjs`（`export default async function (wf, args)`）。目录进仓，人和调度都能写。
+- **形态**：工作区 `.muster/workflows/<名字>/WORKFLOW.md`（扁平 frontmatter：`name` / `description` / `args` / `maxDelegates` / `maxHours`，可选触发 `schedule` / `on` / `cooldown`）+ `run.mjs`（`export default async function (wf, args)`）。宿主从工作区读取这两份文件，是否进 Git 取决于仓库的跟踪规则。
 - **创作合同**：内置 `workflow` 技能统一提供 `host.workflow.run` 的参数参考、`wf` API 表、触发写法和重跑规则。调度指令和工具描述给安装路径 `~/.muster/skills/workflow/SKILL.md`（A5）。
-- **两个命令**（调度对话框，GUI Worker 面不出现）：`/workflow-new <想自动化什么>`（别名 `/新建工作流`）让调度按技能编写和校验脚本，并向用户说明流程。`/workflow <名字> <参数>`（别名 `/工作流`）让调度解析参数后调用 `host.workflow.run` 的 `start` 动作。在调度输入框手动键入命令。斜杠菜单不显示这两条命令或工作流名称。
+- **两个命令**（调度对话框，GUI Worker 面不出现）：`/workflow-new <想自动化什么>`（别名 `/新建工作流`）由调度派 Worker 按技能编写脚本；文件在宿主扫描目录可见后，调度校验并向用户说明流程。`/workflow <名字> <参数>`（别名 `/工作流`）让调度解析参数后调用 `host.workflow.run` 的 `start` 动作。在调度输入框手动键入命令。斜杠菜单不显示这两条命令或工作流名称。
 - **信任（TOFU）**：内容指纹 = sha256(WORKFLOW.md + `\0` + run.mjs) 前 16 位。AI 首次执行某指纹时以完整说明和脚本交独立安全审核，疑点才弹确认框，通过后写 `extensionTrust[ws]['workflow:<名字>']`；用户在面板点「信任」直接记录当前指纹，不运行也不送审，「撤销信任」删除该键。改了脚本或说明须重新信任。**`wf.run` 允许任意命令，只受这一道指纹信任审核约束，不逐条审批**。**执行前的统一信任门**：`workflow.start` 与 `workflow.validate` 的执行型冒烟经 `confirmExecutionTrust` 收口；自动触发、重启续跑与子工作流恢复只认已信任的当前指纹。审核和执行前后重读并校验指纹；内容变化则重新过门，稳定一致才使用绑定的脚本快照，定义错误或反复变化则拒绝执行。worker 线程不是沙箱，任何真实 import 模块代码的路径都必须先过这道门。
 - **触发**：frontmatter 声明，宿主直接起 run（不经调度回合）；只对**已信任的当前指纹**生效。
 - **工作流面板**：调度输入栏旁「工作流」胶囊 + 上弹面板，两个标签（复用全局看板的 `board-view-switch`，左右方向键切换；打开时有运行中的 run 落「运行」，否则落「列表」）——「运行」：run 卡片（阶段 / 在等什么 / 待答问题 / 日志 / 取消）+ 最近结束；「列表」：工作流清单（触发与信任状态；信任 / 撤销信任、停用 / 启用触发、删除）。问用户的问题在卡片上直接答。
@@ -144,7 +144,7 @@ kind=`workflow`，trigger ∈ started / phase / ask / ask_human / completed / fa
 
 > 依据 campaign-intent-drafts/D01.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
-- 为谁/什么场景：调度把「派活→等→读产物→判断→再派」的重复编排固化成工作区 `.muster/workflows/<名>/`（WORKFLOW.md+run.mjs，人和调度都能写、进仓），宿主按脚本执行机械步骤、`wf.ask` 挂起交还判断；调度对话框 `/workflow-new` `/workflow` 两命令，面板看运行/答问题/管信任/停触发。
+- 为谁/什么场景：调度把「派活→等→读产物→判断→再派」的重复编排固化成工作区 `.muster/workflows/<名>/`（WORKFLOW.md+run.mjs，按仓库规则跟踪），宿主按脚本执行机械步骤、`wf.ask` 挂起交还判断；调度对话框 `/workflow-new` `/workflow` 两命令，面板看运行/答问题/管信任/停触发。
 - 为什么这样设计：TOFU 指纹信任是唯一安全门（`wf.run` 允许任意命令、不逐条审批，用户拍板），确认与执行内容绑定（确认返回后重读校验指纹，变了重新过门有界循环）防 TOCTOU；memo 占位+确定性 taskId+creationKey 落盘实现重启续跑不重复派活；worker_threads 内核不是沙箱，任何真实 import 模块代码的路径必须先过信任门（start/validate/触发/续跑统一收口）；关键记录保存失败立即停内核、撤在途派活、写独立故障记录阻止重启续跑；取消收 W3（排队撤销/迟到补偿补关/迟到失败也结算）+W4（Windows taskkill 收整棵进程树、失败回退不死宿主）；并发 ≤3/嵌套 ≤3/maxDelegates/maxHours 预算护栏防风暴。
 - 明确不做：不带 key 的 `wf.run`/tool/read/glob 重启后会重跑（脚本须幂等，README 写明）；取消默认不收 Worker（closeSessions 显式勾选）；撤销信任不停止已运行 run（只断后续触发/续跑/validate）；事件触发定义缓存滞后一个 60s tick；已发生的命令副作用不可回滚；托管 README.md 是受管文件。
 - 歧义点：POSIX 进程树收回只杀直接子进程、孙进程可能存活（Windows taskkill /T /F 收全树）——A=接受为一期边界（已如实披露，真机泄漏案例再立项；review 记已知边界不升级）／B=排期补 POSIX 进程组方案（detached+进程组负 PID 杀树）。推荐 A；但若用户认为 mac/Linux 上跑长驻 wf.run（dev server 类）是真实使用场景，则选 B。

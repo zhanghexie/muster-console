@@ -652,7 +652,7 @@ const api = {
       targetMessageId?: string
     ): Promise<import('../shared/chatSurface').ChatHistoryPage> =>
       ipcRenderer.invoke('chat:historyRange', workspaceId, before, limit, targetMessageId),
-    state: (workspaceId?: string): Promise<{ busy: boolean }> =>
+    state: (workspaceId?: string): Promise<{ busy: boolean; schedulerBackground: boolean }> =>
       ipcRenderer.invoke('chat:state', workspaceId),
     sessionsList: (
       workspaceId?: string

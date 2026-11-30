@@ -71,6 +71,7 @@ export function bindModeController(o: OrchestratorHost, wsId: string): void {
       .map(m => ({ message: { ...m, plan: { ...m.plan!, active: false } } }));
     changed.push({ message: {
       id: randomUUID(), role: 'assistant', content: '', createdAt: Date.now(),
+      ...(bucket.streamingAssistant?.schedulerBackground ? { schedulerBackground: true as const } : {}),
       plan: { steps: extracted.steps, status: 'pending', active: true, markdown: extracted.markdown }
     } });
     commitDisplayEdit(o, wsId, { upsert: changed });
@@ -93,7 +94,7 @@ export function bindModeController(o: OrchestratorHost, wsId: string): void {
       text: formatNotifyText(t('调度'), t('计划已全部执行完成')),
       update: true,
       updateKey: `orch-plan-done:${wsId}`,
-      toast: true
+      toast: !o.ensureBucket(wsId).streamingAssistant?.schedulerBackground
     });
   };
 }

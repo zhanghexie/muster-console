@@ -4,6 +4,7 @@ import { BrandLoader } from '../BrandLoader';
 
 interface Props {
   busy: boolean;
+  backgroundBusy?: boolean;
   submitting?: boolean;
   onStop?: () => void;
   inputLocked: boolean;
@@ -17,6 +18,7 @@ interface Props {
 /** 发送/停止按钮（纯展示）：busy 且可停时切换为停止钮（排队消息保留）。 */
 export function ComposerSendButtons({
   busy,
+  backgroundBusy = false,
   submitting = false,
   onStop,
   inputLocked,
@@ -39,12 +41,13 @@ export function ComposerSendButtons({
         <button
           type="button"
           className="send-btn send-btn-icon stop-btn"
-          title={`${t('停止当前回合（排队消息保留）')} · ${route}`}
-          aria-label={t('停止')}
+          title={`${backgroundBusy ? t('停止后台处理（排队消息保留）') : t('停止当前回合（排队消息保留）')} · ${route}`}
+          aria-label={backgroundBusy ? t('停止后台处理') : t('停止')}
           onClick={onStop}
         >
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
-            <rect x="1.5" y="1.5" width="9" height="9" rx="1.5" fill="currentColor" />
+            <rect x="1.5" y="1.5" width="9" height="9" rx="1.5"
+              fill={backgroundBusy ? 'none' : 'currentColor'} stroke={backgroundBusy ? 'currentColor' : undefined} strokeWidth="1.5" />
           </svg>
         </button>
       ) : (

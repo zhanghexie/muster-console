@@ -16,6 +16,11 @@
 import type { AgentMode, PlanStepView } from '../../../shared/types';
 import { isReadOnlyShellCommand } from '../../../shared/guiWorkerPolicy';
 import { extractPlan, markCompletedSteps, type ExtractedPlan } from '../../../shared/planExtract';
+import { currentTurnUserText } from '../turnScope';
+import { isSchedulerBackgroundTurn } from './schedulerPublication';
+import { HOST_NOTIFICATION_CUSTOM_TYPE } from '../../../shared/hostNotification';
+import { DELEGATION_GUIDANCE, DIRECT_EXECUTION_GUIDANCE, isSchedulerImplementationAction,
+  isSchedulerImplementationTool, requestsSchedulerExecution } from './schedulerDelegation';
 
 /** plan 模式直接禁用的工具（ask 同样禁用；bash 保留但走只读白名单） */
 const READONLY_DISABLED_TOOLS = new Set(['edit', 'write']);
@@ -141,33 +146,39 @@ export function ensureModeController(wsId: string | undefined, initial: AgentMod
 
 /** 创建 mode 扩展 factory（加入 DefaultResourceLoader.extensionFactories） */
 export function createModeExtensionFactory(
-  controller: ModeController
+  controller: ModeController,
+  role: 'worker' | 'scheduler' = 'worker'
 ): (api: ModeExtApi) => void {
   return (api) => {
-    let toolsBeforeReadonly: string[] | undefined;
+    let filteredTools: string[] = [];
+    let orderBeforeFiltering: string[] = [];
+    let directRequest = false;
+    let backgroundTurn = false;
+    let sawStartingMessage = false;
 
     /** ask / plan（非执行态）都进入只读工具集：禁 edit/write */
     const readonlyActive = (): boolean =>
       controller.mode === 'ask' || (controller.mode === 'plan' && !controller.executing);
+    const delegationActive = (): boolean => role === 'scheduler' && (!directRequest || readonlyActive());
 
     const applyTools = (): void => {
-      if (readonlyActive()) {
-        if (toolsBeforeReadonly === undefined) {
-          toolsBeforeReadonly = api.getActiveTools();
-        }
-        api.setActiveTools(
-          toolsBeforeReadonly.filter((name) => !READONLY_DISABLED_TOOLS.has(name))
-        );
-      } else if (toolsBeforeReadonly !== undefined) {
-        api.setActiveTools(toolsBeforeReadonly);
-        toolsBeforeReadonly = undefined;
+      const active = api.getActiveTools();
+      const availableNames = new Set([...active, ...filteredTools]);
+      const available = [...new Set([...orderBeforeFiltering.filter(name => availableNames.has(name)), ...availableNames])];
+      const hidden = (name: string): boolean => (readonlyActive() && READONLY_DISABLED_TOOLS.has(name)) ||
+        (delegationActive() && isSchedulerImplementationTool(name));
+      filteredTools = available.filter(hidden);
+      orderBeforeFiltering = filteredTools.length ? available : [];
+      const selected = available.filter(name => !hidden(name));
+      if (selected.length !== active.length || selected.some((name, index) => name !== active[index])) {
+        api.setActiveTools(selected);
       }
     };
     controller.applyTools = applyTools;
 
     // 会话建立/恢复时若已在只读类模式（ask/plan），立即收掉写工具
     api.on('session_start', () => {
-      if (readonlyActive()) applyTools();
+      if (readonlyActive() || delegationActive()) applyTools();
     });
 
     // 只读类模式：bash 仅放行只读白名单（powershell 同判——无 Git Bash 时 driver 会
@@ -175,12 +186,18 @@ export function createModeExtensionFactory(
     api.on('tool_call', async (raw: never) => {
       const event = raw as ToolCallEvent;
       const tool = String(event.toolName ?? '');
-      if (readonlyActive() && (tool === 'bash' || tool === 'powershell')) {
+      if (delegationActive() && (isSchedulerImplementationTool(tool) ||
+          isSchedulerImplementationAction(tool, event.input))) {
+        return { block: true, reason: 'Delegate this implementation to a Worker with host.sessions.create, or send the follow-up using host.mail.send.' };
+      }
+      if ((readonlyActive() || delegationActive()) && (tool === 'bash' || tool === 'powershell')) {
         const command = String(event.input?.command ?? '');
         if (!isReadOnlyShellCommand(command)) {
           return {
             block: true,
-            reason: `当前为${controller.mode === 'ask' ? '只读' : '计划'}模式，仅允许只读命令（被拒：${command.slice(0, 120)}）。如需修改请先经用户切换模式/批准执行。`
+            reason: readonlyActive()
+              ? `当前为${controller.mode === 'ask' ? '只读' : '计划'}模式，仅允许只读命令（被拒：${command.slice(0, 120)}）。如需修改请先经用户切换模式/批准执行。`
+              : 'The scheduler shell allows targeted read-only commands. Send implementation or test work to a Worker.'
           };
         }
       }
@@ -191,9 +208,20 @@ export function createModeExtensionFactory(
     api.on('before_agent_start', (raw: never) => {
       // pi>=1.2：idle 的 sendCustomMessage({triggerTurn:true}) 触发的 run（memory 回执/安全审查）
       // 也走本钩子；此类结构化 run 不注入模式上下文，维持旧版注入面
-      const startEvent = raw as { messageType?: 'user' | 'custom' };
+      const startEvent = raw as { messageType?: 'user' | 'custom'; systemPromptOptions: { selectedTools: string[]; sections: Record<string, string> } };
+      if (role === 'scheduler') {
+        backgroundTurn = isSchedulerBackgroundTurn();
+        directRequest = startEvent.messageType === 'user' && !readonlyActive() && requestsSchedulerExecution(currentTurnUserText());
+        sawStartingMessage = false;
+        applyTools();
+        startEvent.systemPromptOptions.selectedTools = api.getActiveTools();
+        startEvent.systemPromptOptions.sections['scheduler-delegation'] = directRequest
+          ? DIRECT_EXECUTION_GUIDANCE : DELEGATION_GUIDANCE + (readonlyActive()
+            ? ' Limit any delegated brief or follow-up to read-only evidence and planning. Implementation awaits user approval.' : '');
+      }
       if (startEvent.messageType === 'custom') return undefined;
       if (controller.mode === 'plan' && !controller.executing) {
+        if (backgroundTurn) return;
         const result: BeforeAgentStartResult = {
           message: { customType: 'agent-mode-context', content: PLAN_CONTEXT, display: false }
         };
@@ -213,7 +241,9 @@ export function createModeExtensionFactory(
         const result: BeforeAgentStartResult = {
           message: {
             customType: 'agent-mode-context',
-            content: `[EXECUTING PLAN - 已授权完整工具]\n剩余步骤：\n${remaining}\n按顺序执行，完成后用 [DONE:n] 标记。`,
+            content: delegationActive()
+              ? `[EXECUTING PLAN]\n剩余步骤：\n${remaining}\n将实施步骤派给 Worker，收到并核实交付后用 [DONE:n] 标记。`
+              : `[EXECUTING PLAN - 已授权完整工具]\n剩余步骤：\n${remaining}\n按顺序执行，完成后用 [DONE:n] 标记。`,
             display: false
           }
         };
@@ -222,11 +252,33 @@ export function createModeExtensionFactory(
       return;
     });
 
+    if (role === 'scheduler') {
+      const closeDirectRequest = (): void => {
+        if (!directRequest) return;
+        directRequest = false;
+        applyTools();
+      };
+      // Steering joins an existing Pi run. Never carry a previous instruction's
+      // implementation tools into the newly consumed user message or host notification.
+      api.on('message_start', raw => {
+        const message = (raw as { message?: { role?: string; customType?: string } }).message;
+        if (message?.role === 'user') {
+          if (sawStartingMessage) closeDirectRequest();
+          sawStartingMessage = true;
+        } else if (message?.role === 'custom' && message.customType === HOST_NOTIFICATION_CUSTOM_TYPE) {
+          closeDirectRequest();
+        }
+      });
+      api.on('agent_settled', closeDirectRequest);
+    }
+
     // 回合结束：提取计划 / 追踪进度
     api.on('agent_end', (raw: never) => {
       const event = raw as AgentEndEvent;
       const text = assistantText(event.messages);
       if (controller.mode === 'plan' && !controller.executing) {
+        // A mail-handling turn cannot replace the user's pending plan with its internal prose.
+        if (backgroundTurn) return;
         const extracted = extractPlan(text);
         if (extracted) {
           controller.planSteps = extracted.steps;

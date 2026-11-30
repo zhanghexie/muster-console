@@ -1,4 +1,6 @@
+import { SCHEDULER_PUBLIC_MESSAGE_PREFIX } from '../../../shared/schedulerForeground';
 import { commitDisplayEdit } from './eventBus';
+import { publishSchedulerMessage } from './publishMessage';
 import { app } from 'electron';
 import { semanticOperationsFor } from '../../runtimeKernel/semanticOperations';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
@@ -60,6 +62,8 @@ export async function startTurn(
     role: 'assistant',
     content: '',
     toolCalls: [],
+    ...((host || notification) && !workbenchRemote ? { schedulerBackground: true as const } : {}),
+    ...(host && !workbenchRemote && !notification && causationId ? { schedulerInputId: causationId } : {}),
     ...(notification ? { hostEvent: 'pending' as const } : {}),
     createdAt: Date.now()
   };
@@ -73,7 +77,7 @@ export async function startTurn(
       bucket.streamingAssistant = previous;
       throw error;
     }
-    await runTurn(o, bucket, wsId, text, assistant, images, host, notification, desktopInstructionId, causationId, workbenchRemote);
+    await runTurn(o, bucket, wsId, text, assistant, images, assistant.schedulerBackground, notification, desktopInstructionId, causationId, workbenchRemote);
   } finally { notification?.settled?.(); }
 }
 
@@ -94,16 +98,18 @@ export function retry(o: OrchestratorHost, wsId: string): { accepted: boolean; e
   if (bucket.busy) return { accepted: false, error: t('该工作区 Agent 正忙，请等当前回合结束') };
 
   const display = bucket.display;
-  const failedIdx = locateRetryableTurn(display);
+  const failedIdx = locateRetryableTurn(display, message => message.id.startsWith(SCHEDULER_PUBLIC_MESSAGE_PREFIX));
   if (failedIdx < 0) {
     return { accepted: false, error: t('没有可重试的失败回合') };
   }
   if (display[failedIdx].hostEvent === 'pending') return { accepted: false, error: t('宿主事件尚未进入上下文，已保留在待投递队列') };
   const hostEvent = display[failedIdx].hostEvent === 'consumed';
+  const background = !!display[failedIdx].schedulerBackground || hostEvent;
+  const inputId = display[failedIdx].schedulerInputId;
   const source = hostEvent ? undefined : findRetrySourceMessage(
     display,
     failedIdx,
-    (m) => m.role === 'user' && !m.queued && !m.host
+    (m) => m.role === 'user' && !m.queued && (!inputId || m.id === inputId) && !!(m.host || m.schedulerBackground) === background
   );
   const text = hostEvent ? `${HOST_NOTIFICATION_TRIGGER}\n继续处理刚才未完成的宿主事件；使用已有事件上下文，先核对已完成的操作，避免重复副作用。只有有用结论或需要人介入才汇报。` : source?.content ?? '';
   const images = source?.images;
@@ -118,11 +124,15 @@ export function retry(o: OrchestratorHost, wsId: string): { accepted: boolean; e
     toolCalls: [],
     createdAt: Date.now()
   };
+  if (background) {
+    assistant.schedulerBackground = true;
+    if (source) assistant.schedulerInputId = source.id;
+  }
   if (hostEvent) assistant.hostEvent = 'consumed';
   commitDisplayEdit(o, wsId, { removeIds: [display[failedIdx].id], upsert: [{ message: assistant, index: failedIdx }] });
   bucket.streamingAssistant = assistant;
 
-  void runTurn(o, bucket, wsId, text, assistant, images, hostEvent).catch((e) =>
+  void runTurn(o, bucket, wsId, text, assistant, images, background).catch((e) =>
     console.error('[orchestrator] retry turn failed', e)
   );
   return { accepted: true };
@@ -205,6 +215,7 @@ async function runTurnOwned(
   workbenchRemote?: SchedulerWorkbenchRemoteTurn
 ): Promise<void> {
   bucket.busy = true;
+  if (assistant.schedulerBackground) o.emit('agent:schedulerBackground', { workspaceId: wsId, schedulerBackground: true });
   bucket.workbenchRemoteAssistantId = workbenchRemote?.assistantId;
   const cause = causationId ?? desktopInstructionId ?? assistant.id;
   void Promise.resolve().then(() => semanticOperationsFor(o.ctx, `orchestrator:${wsId}`, app.getPath('userData'), o.ctx.sessionLogs)
@@ -273,7 +284,7 @@ async function runTurnOwned(
     // A fresh human turn supersedes its previous report. Background wakes preserve it.
     if (!host && !notification) o.ctx.schedulerStatus?.remove(wsId);
     bindModeController(o, wsId);
-    o.ctx.ui.setBubble(t('思考中…'), 'thinking', wsId);
+    if (!assistant.schedulerBackground) o.ctx.ui.setBubble(t('思考中…'), 'thinking', wsId);
     try { fileChanges?.markExecutionStarted?.(); }
     catch (error) { console.error('[orchestrator] review execution boundary failed', error); }
     await runAsAgentWorkspace(wsId, () => runWithSchedulerDesktopTurnSource(() => {
@@ -285,6 +296,7 @@ async function runTurnOwned(
         ctx: o.ctx,
         text: turnText,
         notification,
+        onPublish: assistant.schedulerBackground ? (callId, body) => publishSchedulerMessage(o, bucket, wsId, assistant.id, callId, body) : undefined,
         onPiEvent: event => {
           if (bucket.desktopExecution !== desktopExecution || event.type !== 'message_start') return;
           const message = event.message as { role?: unknown } | undefined;
@@ -295,7 +307,7 @@ async function runTurnOwned(
         },
         onNotification: (summary, id) => {
           if (notification) assistant.hostEvent = 'consumed';
-          const activity: ChatMessage = { id, role: 'user', host: true, content: summary, createdAt: Date.now() };
+          const activity: ChatMessage = { id, role: 'user', host: true, schedulerBackground: true, content: summary, createdAt: Date.now() };
           const index = bucket.display.indexOf(assistant);
           commitDisplayEdit(o, wsId, { upsert: [{ message: activity, index: index < 0 ? bucket.display.length : index },
             ...(notification ? [{ message: assistant }] : [])] });
@@ -312,7 +324,7 @@ async function runTurnOwned(
         workspaceId: wsId,
         workspaceContext,
         mode: bucket.mode,
-        turnKind: host ? 'host' : 'user',
+        turnKind: assistant.schedulerBackground ? 'host' : 'user',
         originalUserText: host || workbenchRemote ? undefined : text,
         literalText: !!workbenchRemote,
         targetModel: {
@@ -321,6 +333,7 @@ async function runTurnOwned(
         },
         getThinkingLevel: () => o.getThinkingLevel(wsId),
         emit: (c, p) => {
+          if (assistant.schedulerBackground && c === 'ui:bubble') return;
           if (p && typeof p === 'object') {
             const status = c === 'agent:context' ? o.getContextStatus(wsId) : undefined;
             const extra = status ? { thinking: status.thinking, injection: status.injection } : {};
@@ -363,7 +376,7 @@ async function runTurnOwned(
       text: formatNotifyText(t('调度'), detail),
       update: true,
       updateKey: `orch-error:${wsId}`,
-      toast: true
+      toast: !assistant.schedulerBackground
     });
   } finally {
     if (bucket.desktopExecution === desktopExecution) {
@@ -409,7 +422,9 @@ async function runTurnOwned(
         finalAssistant.id, [cause], { assistantId: finalAssistant.id, aborted: !!finalAssistant.aborted, failed: !!finalAssistant.error }))
       .catch(error => console.error('[scheduler] turn outcome fact failed', wsId, error));
     o.persistBucket(wsId);
-    const doneMsg = bucket.display[bucket.display.length - 1] ?? finalAssistant;
+    const last = bucket.display[bucket.display.length - 1];
+    const doneMsg = assistant.schedulerBackground || last?.host || last?.schedulerBackground || last?.id.startsWith(SCHEDULER_PUBLIC_MESSAGE_PREFIX)
+      ? finalAssistant : last ?? finalAssistant;
     // 回合成败看本回合 assistant，不看 display 末条（忙时排队/插话会垫在后面）
     const plan = planOrchestratorTurnClose({
       assistantError: finalAssistant.error,
@@ -420,6 +435,10 @@ async function runTurnOwned(
     if (assistant.turnChanges?.state === 'error' && !fileChanges) plan.retryDelayMs = null;
     if (workbenchRemote) plan.retryDelayMs = null;
     if (finalAssistant.hostEvent === 'pending') plan.retryDelayMs = null; // Durable queue owns pre-consumption retry/backoff.
+    if (assistant.schedulerBackground && bucket.queue.some(item => !item.host)) {
+      plan.drainQueue = true;
+      plan.retryDelayMs = null;
+    }
     if (plan.invalidateSession) {
       o.invalidatePiSession(wsId);
     }
@@ -447,11 +466,12 @@ async function runTurnOwned(
     workbenchRemote?.settle(finalAssistant.id === workbenchRemote.assistantId ? finalAssistant : undefined);
     if (bucket.workbenchRemoteAssistantId === workbenchRemote?.assistantId) bucket.workbenchRemoteAssistantId = undefined;
     bucket.busy = false;
+    if (assistant.schedulerBackground) o.emit('agent:schedulerBackground', { workspaceId: wsId, schedulerBackground: false });
     // B1 idle 触发的计时锚：微压缩/唤醒判定用的「上次 assistant 完成时间」
     bucket.lastTurnCompletedAt = Date.now();
     // B2 熔断喂线：每个完成的回合让 rapid-refill 窗口计数 +1（成败都算回合）
     bucket.compactBreaker = feedBreakerTurnCompleted(bucket.compactBreaker);
-    o.ctx.ui.setBubble(
+    if (!assistant.schedulerBackground) o.ctx.ui.setBubble(
       plan.failed ? t('请求失败') : doneForUi.aborted ? t('已停止') : t('待命'),
       plan.failed ? 'error' : 'idle',
       wsId

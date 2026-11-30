@@ -127,6 +127,8 @@ function foldable(rows: ProjectedSessionEntry[]) {
   return boundaries;
 }
 
+class ProtectedMediaError extends Error {}
+
 function measureFoldRow(row: ProjectedSessionEntry, pending: Set<string>): number {
   let visibleSize = 0;
   const msg = row.messages[0];
@@ -143,7 +145,7 @@ function measureFoldRow(row: ProjectedSessionEntry, pending: Set<string>): numbe
       pending.add(part.id);
       visibleSize += JSON.stringify(part.arguments).length;
     } else if (part.type === 'text') visibleSize += part.text.length;
-    else if (part.type !== 'thinking') throw new Error('Preserve media in this range.');
+    else if (part.type !== 'thinking') throw new ProtectedMediaError(`Preserve media at entry ${row.sourceEntry.id}.`);
   }
   return visibleSize;
 }
@@ -210,8 +212,6 @@ function evidenceSize(entry: SessionEntry) {
 
 interface FoldCandidate { start?: string; first: string; keep: string; count: number; net: number }
 
-/** Inspect complete groups in model order. A protected group ends the current
- * span; later text groups can form a separately reversible range. */
 export function recommendCoreFold(rows: ProjectedSessionEntry[], highPressure: boolean) {
   const boundaries = foldable(rows);
   const lastKeep = boundaries.at(-2)?.sourceEntry.id;
@@ -222,12 +222,18 @@ export function recommendCoreFold(rows: ProjectedSessionEntry[], highPressure: b
     const details = sourceEntry.details as Partial<FoldCandidate> | undefined;
     if (details?.first && typeof details.net === 'number') previous.set(details.first, details.net);
   }
+  return findFoldCandidate(rows, lastKeep, highPressure ? 4096 : 32000, previous);
+}
+
+/** Inspect complete groups in model order. A protected group ends the current
+ * span; later text groups can form a separately reversible range. */
+function findFoldCandidate(rows: ProjectedSessionEntry[], lastKeep: string, threshold: number,
+    previous?: Map<string, number>, prefix = true) {
   // UTF-16 characters, never provider tokens. Reserve room for a useful
   // summary and its envelope in addition to the exact protected quotations.
-  const threshold = highPressure ? 4096 : 32000;
   let best: FoldCandidate | undefined;
   let first: string | undefined;
-  let prefix = true, net = 0, count = 0;
+  let net = 0, count = 0;
   const pending = new Set<string>();
   for (const row of rows) {
     const entry = row.sourceEntry, msg = row.messages[0];
@@ -239,7 +245,7 @@ export function recommendCoreFold(rows: ProjectedSessionEntry[], highPressure: b
     const boundary = msg.role === 'user' || msg.role === 'assistant';
     if (boundary && first && !pending.size && net - 2048 >= threshold) {
       const saved = net - 2048;
-      const last = previous.get(first);
+      const last = previous?.get(first);
       if ((last === undefined || saved - last >= Math.max(threshold / 2, last / 4)) && (!best || saved > best.net))
         best = { first, start: prefix ? undefined : first, keep: entry.id, count, net: saved };
     }
@@ -256,6 +262,14 @@ export function recommendCoreFold(rows: ProjectedSessionEntry[], highPressure: b
     }
   }
   return best;
+}
+
+// Explicit requests may revisit a previously suggested span. Budget for a
+// useful summary plus the same minimum margin used when committing a fold.
+function selectedFoldRange(rows: ProjectedSessionEntry[], keep: string, start?: string) {
+  const selected = start ? rows.slice(rows.findIndex(row => row.sourceEntry.id === start)) : rows;
+  const candidate = findFoldCandidate(selected, keep, 512, undefined, !start);
+  if (candidate) return { start: candidate.start, keep: candidate.keep };
 }
 
 function foldHint(rows: ProjectedSessionEntry[], usage: ReturnType<ExtensionContext['getContextUsage']>, ratio: number) {
@@ -465,7 +479,8 @@ export function createCoreContextExtension(config: () => AutoCompactConfig | und
             const available = foldable(rows).reverse();
             const boundaries: Array<{ keep: string; role: string; preview?: string }> = [];
             const response = { usage: ctx.getContextUsage(), checkpoints: branch.filter(entry => checkpoint(entry)).slice(-12).map(entry => entry.id),
-              boundaries, next: null as number | null };
+              boundaries, next: null as number | null,
+              suggestedFold: !offset && available[1] ? selectedFoldRange(rows, available[1].sourceEntry.id) : undefined };
             for (const { sourceEntry, messages } of available) {
               const position = positions.get(sourceEntry.id)!;
               // Positive cursors point into the append-only branch, not into a
@@ -480,6 +495,14 @@ export function createCoreContextExtension(config: () => AutoCompactConfig | und
                 while (response.checkpoints.length > 1 && !fits(response)) response.checkpoints.shift();
                 while (item.preview && !fits(response)) item.preview = item.preview.slice(0, Math.floor(item.preview.length / 2));
                 if (!item.preview) delete item.preview;
+                if (!fits(response) && response.suggestedFold) {
+                  // A narrow first page can return just the actionable range;
+                  // its cursor still includes this boundary on the next page.
+                  boundaries.pop();
+                  if (fits(response)) break;
+                  response.suggestedFold = undefined;
+                  boundaries.push(item);
+                }
               }
               response.next = null;
             }
@@ -490,7 +513,18 @@ export function createCoreContextExtension(config: () => AutoCompactConfig | und
             if (!!args.keep === !!args.id || (args.start && !args.keep)) throw new Error('Specify keep (optionally with start), or id.');
             const rows = sm.buildSessionProjection().entries;
             if (args.id) semanticEdit(rows, args.id, args.summary ?? '');
-            else foldDraft(sm, rows, args.keep!, args.summary ?? '', args.start);
+            else {
+              try {
+                foldDraft(sm, rows, args.keep!, args.summary ?? '', args.start);
+              } catch (error) {
+                if (!(error instanceof ProtectedMediaError)) throw error;
+                const candidate = selectedFoldRange(rows, args.keep!, args.start);
+                const suggestion = candidate
+                  ? `A separate text range is available: ${JSON.stringify(candidate)}. Summarize only that range.`
+                  : 'No substantial complete text range was found within this selection. Use status for other boundaries.';
+                throw new Error(`${error.message} ${suggestion}`);
+              }
+            }
             // The completed, persisted tool invocation is the proposal. At turn_end
             // revalidate it against the current projection before one checkpoint append.
             result = { proposed: true, start: args.start, keep: args.keep, id: args.id, effective: 'Check status after the tool group settles.' };

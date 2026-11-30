@@ -29,7 +29,7 @@ export function requestUserQuestion(
 ): Promise<OrchestratorAskOutcome> {
   const wsId = workspaceId?.trim() || o.ctx.resolveBubbleWorkspaceId();
   const bucket = o.ensureBucket(wsId);
-  const assistant = findAskQuestionAnchor(bucket.display);
+  const assistant = bucket.streamingAssistant ?? findAskQuestionAnchor(bucket.display);
   if (!assistant) {
     return Promise.resolve({ kind: 'aborted' });
   }
@@ -91,12 +91,12 @@ function resolvePendingAsk(o: OrchestratorHost, wsId: string, outcome: Orchestra
   if (!pending) return false;
   o.pendingAsks.delete(wsId);
   const bucket = o.buckets.get(wsId);
-  const assistant = bucket ? findAskQuestionAnchor(bucket.display) : undefined;
+  const assistant = bucket?.display.find(message => message.userQuestion?.questionId === pending.questionId);
   if (assistant) {
     settleAskQuestionCard(assistant, pending.questionId, outcome);
     o.emit('agent:message', { ...assistant, workspaceId: wsId });
   }
-  if (bucket?.busy) {
+  if (bucket?.busy && !bucket.streamingAssistant?.schedulerBackground) {
     o.ctx.ui.setBubble(t('思考中…'), 'thinking', wsId);
   }
   o.persistBucket(wsId);

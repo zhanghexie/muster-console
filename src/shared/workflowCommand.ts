@@ -29,7 +29,7 @@ export function expandWorkflowCommand(cmd: WorkflowCommand): string {
   if (cmd.kind === 'new') {
     return [
       `【工作流命令 · 新建】用户要新建一个工作流：${cmd.description || '（未写描述——先问用户这个工作流要做什么）'}`,
-      `做法：先读 ${WORKFLOW_SKILL_PATH}（创作说明，含 wf API 与可重跑写法），在 ${WORKFLOWS_DIR}/<名字>/ 下写 ${WORKFLOW_DOC_FILE} 与 ${WORKFLOW_SCRIPT_FILE}；写完用 host.workflow.run 的 validate 动作校验，再向用户说明阶段、要在哪里停下来问谁、大概派几个 Worker。新建或改动内容后，执行型校验和运行都遵循该版本的信任审核。`
+      `将创作交给 Worker，任务中注明按需读 ${WORKFLOW_SKILL_PATH}，在 ${WORKFLOWS_DIR}/<名字>/ 下写 ${WORKFLOW_DOC_FILE} 与 ${WORKFLOW_SCRIPT_FILE}。工作流文件已在宿主扫描的工作区目录中可见后，调度用 host.workflow.run 的 validate 动作校验，再向用户说明阶段、要在哪里停下来问谁、大概派几个 Worker。新建或改动内容后，执行型校验和运行都遵循该版本的信任审核。`
     ].join('\n');
   }
   if (!cmd.name) {

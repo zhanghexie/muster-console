@@ -43,7 +43,7 @@ export function notificationRecords(state: AppWorkspaceState, event: AppOutboxEv
     }
     if (event.kind === 'reminder.due' && r.values.targetApp && r.values.targetId) {
       const target = state.records[String(r.values.targetApp)]?.find(t => t.id === r.values.targetId);
-      if (!target || target.values.done === true) return [];
+      if (!target || target.values.done === true || target.values.status === 'cancelled') return [];
     }
     return [r];
   });

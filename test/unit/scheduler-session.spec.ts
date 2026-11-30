@@ -13,6 +13,8 @@ import {
 } from '../../src/main/runtimeKernel/schedulerSession';
 import { schedulerSqlitePath } from '../../src/main/runtimeKernel/schedulerSqlite';
 import { STALE_TURN_MS } from '../../src/shared/chatStaleTurn';
+import { schedulerForegroundHistoryPage } from '../../src/shared/schedulerForeground';
+import { searchHistoryPages } from '../../src/main/chatHistorySearch';
 import type { ChatDisplayPart, ChatMessage, ToolCallRecord } from '../../src/shared/types';
 
 const roots: string[] = [];
@@ -44,6 +46,55 @@ function tool(id: string, result: string, status: ToolCallRecord['status'] = 'ok
 }
 
 describe('SchedulerSessionAdapter SQLite projection', () => {
+  it('uses foreground ranks for hot and cold paging and search, retaining background evidence and only the human card', async () => {
+    const dir = root(), ws = 'foreground', now = Date.now();
+    const wake = message('mailbox-wake-' + 'a'.repeat(64), 'secret mail', now, { role: 'user', host: true });
+    const history = [
+      message('first', 'public first', now, { role: 'user' }), wake, message('legacy-reply', 'secret legacy reply'),
+      message('digest', 'secret digest', now, { role: 'user', host: true, steering: 'host' }),
+      message('ambiguous', 'public continuation'),
+      message('new-background', 'secret orchestration', now, { schedulerBackground: true }),
+      message('question', 'secret question context', now, { hostEvent: 'consumed', thinking: 'secret reasoning',
+        toolCalls: [tool('private', 'secret evidence')], suggestedReplies: ['secret suggestion'],
+        userQuestion: { questionId: 'q', questions: [], status: 'answered', anchorPartIndex: 8 } }),
+      message('last', 'public last')
+    ];
+    const adapter = open(dir, ws, { display: history, api: [] });
+    // Emulate a database created before assistant provenance or its partial index existed.
+    const db = new DatabaseSync(schedulerSqlitePath(dir, adapter.sessionId));
+    try {
+      db.exec(`UPDATE scheduler_message SET meta_json=json_remove(meta_json,'$.schedulerBackground') WHERE id='legacy-reply';
+        DROP INDEX scheduler_foreground_ordinal; PRAGMA user_version=1;`);
+    } finally { db.close(); }
+    const readers = [
+      (before?: number, limit?: number, target?: string) => schedulerForegroundHistoryPage(history, before, limit, target),
+      (before?: number, limit?: number, target?: string) => loadSchedulerHistoryRange(dir, ws, before, limit, target)
+    ];
+    for (const read of readers) {
+      const tail = read(undefined, 2);
+      expect(tail).toMatchObject({ before: 2, total: 4, hasEarlier: true });
+      expect(tail.messages.map(m => m.id)).toEqual(['question', 'last']);
+      expect(tail.messages[0]).toEqual({ id: 'question', role: 'assistant', createdAt: now, content: '',
+        userQuestion: { questionId: 'q', questions: [], status: 'answered', anchorPartIndex: 0 } });
+      expect(read(tail.before, 2).messages.map(m => m.id)).toEqual(['first', 'ambiguous']);
+      expect(read(undefined, 1, 'legacy-reply').messages).toEqual([]);
+      expect(read(undefined, 1, 'ambiguous')).toMatchObject({ before: 1, total: 4, messages: [{ id: 'ambiguous' }] });
+      const search = (q: string) => searchHistoryPages(read, q, { id: ws, name: ws }, () => true);
+      expect((await search('secret')).hits).toEqual([]);
+      expect((await search('public last')).hits).toMatchObject([{ messageId: 'last', messageIndex: 3 }]);
+    }
+    const raw = loadSchedulerHistoryRange(dir, ws, undefined, 20, undefined, undefined, 'all');
+    expect(raw.total).toBe(history.length);
+    expect(raw.messages.find(m => m.id === 'legacy-reply')).toMatchObject({ content: 'secret legacy reply', schedulerBackground: true });
+    expect(raw.messages.find(m => m.id === 'question')?.toolCalls?.[0]?.result).toBe('secret evidence');
+    for (const differentWake of [
+      { ...wake, queued: true }, { ...wake, steering: 'host' as const }, { ...wake, host: false },
+      { ...wake, id: 'host-event-mixed-digest' }, { ...wake, id: 'mailbox-wake-invalid' }
+    ]) {
+      expect(schedulerForegroundHistoryPage([differentWake, message('human-reply', 'answer')], undefined, 1)
+        .messages[0]?.id).toBe('human-reply');
+    }
+  });
   it('uses a readable stable-hash scheduler identity for lossy workspace IDs', () => {
     const slash = schedulerSessionId('a/b');
     expect(slash).toMatch(/^workspace-a-b~[a-f0-9]{16}$/);

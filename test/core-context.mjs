@@ -290,19 +290,40 @@ try {
   billedPrompt = 0;
   const imageData = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAEUlEQVR4nGP8z4AATEhsPBwAM9EBBzDn4UwAAAAASUVORK5CYII=';
   const originalText = 'after-image-phase-record '.repeat(2100);
-  choices.push({ content: originalText });
+  const imageFile = path.join(tmp, 'example.png');
+  fs.writeFileSync(imageFile, Buffer.from(imageData, 'base64'));
+  choices.push(call('read', { path: imageFile }), { content: originalText });
   await session.prompt('Keep this image.', { images: [{ type: 'image', mimeType: 'image/png', data: imageData }] });
   await session.prompt('The phase has finished.');
   await session.prompt('Continue with new work.');
   const segment = manager.getBranch().findLast(e => e.type === 'custom_message' && e.details?.start && e.details?.net >= 32000);
   assert.ok(segment, 'recommend a completed range below the pressure threshold');
   const { start: rangeStart, keep: rangeKeep } = segment.details;
-  assert.match(await coreCall({ action: 'fold', start: rangeStart, keep: rangeKeep, summary: 'Finished reviewing records after the image.' }), /proposed/);
+  const imageEntry = manager.getBranch().find(e => e.message?.role === 'user' && Array.isArray(e.message.content) &&
+    e.message.content.some(p => p.type === 'image'));
+  const unchanged = manager.getBranch().filter(e => e.type === 'compaction' || e.customType === 'muster.range.v1').length;
+  const refused = await coreCall({ action: 'fold', start: imageEntry.id, keep: rangeKeep, summary: 'Review the earlier phase.' });
+  assert.ok(refused.includes(imageEntry.id), refused);
+  const alternative = JSON.parse(refused.match(/text range is available: (\{[^}]+\})/)?.[1] ?? 'null');
+  assert.deepEqual(alternative, { start: rangeStart, keep: rangeKeep });
+  const imageResult = manager.getBranch().find(e => e.message?.role === 'toolResult' && e.message.content.some(p => p.type === 'image'));
+  const callId = imageResult.message.toolCallId;
+  const imageCall = manager.getBranch().find(e => e.message?.role === 'assistant' &&
+    e.message.content.some(p => p.type === 'toolCall' && p.id === callId));
+  const refusedToolImage = await coreCall({ action: 'fold', start: imageCall.id, keep: rangeKeep, summary: 'Review the image result.' });
+  assert.ok(refusedToolImage.includes(imageResult.id) && refusedToolImage.includes(JSON.stringify(alternative)), refusedToolImage);
+  assert.equal(manager.getBranch().filter(e => e.type === 'compaction' || e.customType === 'muster.range.v1').length, unchanged);
+  const rangeStatus = await coreCall({ action: 'status' });
+  assert.ok(rangeStatus.length <= 200);
+  assert.equal(JSON.parse(rangeStatus).suggestedFold?.start, rangeStart, rangeStatus);
+  assert.match(await coreCall({ action: 'fold', ...alternative, summary: 'Finished reviewing records after the image.' }), /proposed/);
   const range = manager.getBranch().findLast(e => e.customType === 'muster.range.v1');
   assert.ok(range?.data.sources.includes(rangeStart));
   const body = JSON.stringify(requests.at(-1).messages);
   const sentImage = requests.slice(0,-1).flatMap(r => r.messages).flatMap(m => Array.isArray(m.content) ? m.content : []).find(p => p.type === 'image_url');
   assert.ok(sentImage && body.includes(sentImage.image_url.url) && body.includes('Finished reviewing records after the image.') && !body.includes(originalText));
+  assert.ok(requests.at(-1).messages.some(m => m.role === 'assistant' && m.tool_calls?.some(call => call.id === callId)));
+  assert.ok(requests.at(-1).messages.some(m => m.role === 'tool' && m.tool_call_id === callId));
   assert.ok(trace().some(item => item.sources.some(source => source.id === rangeStart)));
   const reopenedRange = SessionManager.open(manager.getSessionFile());
   assert.ok(reopenedRange.buildSessionProjection().messages.some(m => m.role === 'compactionSummary' && m.summary === range.data.summary));
@@ -310,6 +331,21 @@ try {
   assert.ok(JSON.parse(await coreCall({ action: 'read', id: rangeStart })).text.startsWith('after-image-phase-record'));
   await coreCall({ action: 'expand', id: range.id });
   assert.ok(JSON.stringify(requests.at(-1).messages).includes(originalText));
+  // The native whole-session summarizer takes text, even with an old image
+  // outside keepRecentTokens. Inspect both its HTTP request and persisted source.
+  const nativeImageStart = requests.length;
+  choices.push({ content: 'Native checkpoint for the image fixture.' });
+  await session.compact('Summarize the completed image fixture.');
+  const nativeRequests = requests.slice(nativeImageStart);
+  assert.ok(nativeRequests.some(r => JSON.stringify(r.messages).includes('Keep this image.')));
+  assert.ok(nativeRequests.every(r => !JSON.stringify(r.messages).includes(sentImage.image_url.url)));
+  assert.ok(manager.getBranch().findLast(e => e.type === 'compaction').summary.includes('Native checkpoint for the image fixture.'));
+  await session.prompt('Use the native checkpoint.');
+  const afterNative = JSON.stringify(requests.at(-1).messages);
+  assert.ok(afterNative.includes('Native checkpoint for the image fixture.') && !afterNative.includes(sentImage.image_url.url));
+  const originalImage = SessionManager.open(manager.getSessionFile()).getEntry(imageEntry.id).message.content.find(p => p.type === 'image');
+  assert.equal(originalImage.data, imageEntry.message.content.find(p => p.type === 'image').data);
+  assert.ok(JSON.parse(await coreCall({ action: 'read', id: imageEntry.id })).text.includes('[image]'));
   const appRoot = process.env.CORE_BENCH_USER_DATA;
   if (appRoot || (process.env.CORE_BENCH_PROVIDER && process.env.CORE_BENCH_MODEL)) {
     assert.equal(views.size, 5, 'Supply both pinned reference checkouts for a live comparison.');

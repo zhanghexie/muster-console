@@ -25,7 +25,7 @@
 | 合同与 SDK | `src/shared/agentApps.ts` | App 定义、字段/命令/视图校验、展示绑定、标准 CRUD 工厂 |
 | 内置应用 | `src/shared/agentAppsBuiltins.ts` | 声明宿主维护的内置应用、旧工具兼容定义和 Channel 命令 |
 | Channel | `src/renderer/src/agentApps/ChannelAppView.tsx`、`src/main/agentApps/appChannels.ts`、`legacyChannelRecords.ts` | 手机 Channel 页面、工具命令、作用域检查和旧记录投影 |
-| 持久事务 | `src/main/agentApps/sqliteRepository.ts`、`sqliteStateStore.ts`、`store.ts` | 工作区 SQLite、增量记录、原子提交、游标/待投递事件、发送回执和恢复；`store.ts` 保留状态类型 |
+| 持久事务 | `src/main/agentApps/sqliteRepository.ts`、`sqliteStateStore.ts`、`store.ts` | 工作区 SQLite、增量记录、原子提交、游标/待投递事件、发送回执和恢复。`store.ts` 定义事务状态与关联提醒的级联停用 |
 | 本机共享库 | `src/main/agentApps/library.ts` | 本机应用定义和版本快照、私有可见性、冲突检测；不保存工作区业务数据 |
 | 后台服务 | `src/main/agentApps/serviceWorker.ts`、`serviceClient.ts` | 在 worker 线程运行完整手机服务和数据库，代理主进程专属的凭据、网络、审批和通知能力 |
 | 图片资产 | `src/main/agentApps/images.ts`、`managedImageSource.ts` | 工作区/App 资产归属、原图/缩略图、附件来源校验与回收 |
@@ -84,7 +84,7 @@ SQLite 状态按工作区缓存，单条记录和图片资产变更只更新受�
 
 | 应用 | 已实现 | 时间与通知 |
 |---|---|---|
-| 待办 | 标题、下一步/完成依据、完成/恢复、截止时间、等待对象、编辑/删除、搜索 | 截止不自动唤醒；显式关联提醒；完成/删除取消对应任务及未投递提醒 |
+| 待办 | 标题、下一步/完成依据、完成/恢复、截止时间、等待对象、编辑/删除、搜索 | 需要到点唤醒时显式关联提醒。完成或删除待办会在同一事务停用关联提醒、更新其记录版本并撤销待发通知。重开待办后可显式重新设置提醒。 |
 | 提醒 | 单次、按分钟重复、按当地时间每日或每周指定星期重复、改期、取消/重新设置、删除、关联 App/记录、到期与错过处理 | 服务每 2 秒检查；`dailyTime` 使用本地日历时间并处理系统时区切换，可选 `weekdays` 为逗号分隔的 0–6（周日到周六），清空后恢复每日；固定分钟周期不自动变为日历周期；通知保存独立的发生时间和下一次时间；取消保留记录，删除移除记录，均停止计时及未投递通知；catch-up 补一次，skip 忽略超过一分钟的过期发生点 |
 | Channel | 按 Channel → 来源对话 → 消息打开。在 Channel 主页跨已授权的 Channel 搜索正文和主题，结果标注来源。查看未读、已处理、发送状态、原消息回复与单一来源的新消息。旧邮箱带草稿、明确收件人、主题与附件元信息。 | 每个来源可选汇总、立即或静默；已用作远程输入的消息不重复唤醒调度 |
 | 阅读 | RSS/Atom 订阅/编辑/取消、刷新、去重、来源、摘要/正文/原文 URL、已读/已处理、收藏、关键词 | 每源自定义 1–10080 分钟，默认 30；默认摘要提醒，可唤醒或静音 |
@@ -103,13 +103,17 @@ SQLite 状态按工作区缓存，单条记录和图片资产变更只更新受�
 
 提醒到期从 outbox 进入统一事件日志，由工作区的系统订阅保存原有 app 通知邮件；只有实际保存邮件或确认静音/失效后才确认 outbox。投递和模型消费前仍向 app 服务重验记录，用户订阅 `reminder` 来源也遵循同一工作区边界。邮件、RSS 等其他 app 的通知路径保持原样。
 
+已有待办需要改期时，编辑关联提醒的同一条记录，传其最新 `expectedRevision` 和新的 `dueAt`。目标已完成或取消时，设置关联提醒返回错误。打开旧工作区时，应用服务会校正已停用时钟对应的旧提醒状态，并关闭仍指向已完成、取消或删除目标的旧时钟。手机和调度读取同一份状态。
+
+工具的 `query` 自动选择读命令。若同时指定不匹配的 `commandId` 或提供写入用的 `params.values`，宿主返回纠正提示，以免读出的旧值被当作写入回执。改期通过 `action:"call", commandId:"set"` 一步更新原提醒。回归见 `test/agent-apps-mailbox-tools.mjs`。
+
 通知规则匹配 subscription policy 的 `factKind: app.<事件类型>`，否则使用来源/连接策略；实际投递前重新读取。wake 遵守既有空闲和自治闸，digest 随下一次实际回合输入，不另开 loop，mute 仅收取。首次 RSS 同步记录 feedSyncedAt 并发 rss.imported（默认 digest），以后新增为 rss.new；既有文章视为已建立基线。宿主关闭时不运行，重开恢复，没有系统守护进程或离线云执行承诺。
 
 ### AI 上下文与人的活动提示
 
 `notifications.ts` 按当前记录、来源和授权生成内容，`messages/hostNotifications.ts` 合批、预算控制和消费记账。复用原有持久投递账本，但不再让调度调用内部邮箱工具取得应用事件；这些事件也不再出现在普通读信结果或来信信纸中。原有 Worker/Agent 信件继续走通用邮箱。
 
-- 人的会话仅显示“收到 3 条 RSS 更新”等一行计数，不展示标题、内容、规则、ID 或处理流水。需要人介入的异常由实际错误路径报告。人仍可自行打开手机应用；工具操作展示保持原机制。
+- “收到 3 条 RSS 更新”等计数属于后台活动。聊天正文只展示调度用 `scheduler_publish` 明确发布的内容，以及需要用户作答的提问。需要人介入的异常由实际错误路径报告。人仍可自行打开手机应用；工具操作展示保持原机制。
 - AI 收到来源、变化类型、内容、用户处理提示、当前 id/revision 和命令引用。最多每批 8 个事件，模型事件正文总预算 14000 字符；单个来源材料通常不超过 8500 字符，正文超限显式列出 truncated 字段，供按 get 读取。预算是字符数，不宣称 tokenizer 实测。
 - 大批次给准确的 `host.apps.run query params.notificationId` 续读参数，按 outbox 固定成员位置分页，返回 nextOffset；已处理不会移动位置，删除/撤权可导致短页或空页，不跨工作区/应用读取。续读同样按约 14000 字符预算返回紧凑记录，以 truncated 映射说明哪些记录字段被截断；选定记录的 get 仍可取全文。默认内容足够时无需查邮箱或重新发现工具。
 - 处理提示为 `notificationHint`，最多 2000 字符。来源（订阅/连接）覆盖应用定义默认值，再回落宿主默认；空值使用默认。RSS 标准表单和邮箱/飞书连接设置可编辑，AI 可通过订阅命令和 saveMailbox 配置。提示和外部 data 分开，均不扩大权限。

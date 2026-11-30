@@ -2,7 +2,7 @@
  * B1 调度会话 microcompact 回归（zcode-adoption-plan B1，批次 R2）：
  * 1) 配置归一（缺省/夹紧）；2) 白名单命中与跳过（点名/pi 注册名互认）；
  * 3) 逐工具保留最近 N 条 + 错误结果保留；4) 最小节省门槛（估算纯函数）；
- * 5) idle 触发判定；6) 0.72→0.8 升级链（decideSchedulerCompactChain：微压缩嵌在
+ * 5) idle 触发判定；6) 0.60→0.8 升级链（decideSchedulerCompactChain：微压缩嵌在
  *    autoCompact 链上，busy/开关互斥）；7) 唤醒集成（mock 层级二动作：idle 达标 →
  *    clear 决策 + 定向指令含白名单）；8) 还原转红锚：orchestrator 源码必须走微压缩
  *    链（把 B1 判定从 autoCompact 链上摘掉 → 本文件至少一条用例转红，见 §8 注）。
@@ -24,7 +24,6 @@ const {
   DEFAULT_MICROCOMPACT_IDLE_MINUTES,
   DEFAULT_MICROCOMPACT_MIN_SAVINGS_TOKENS,
   DEFAULT_MICROCOMPACT_KEEP_RECENT,
-  MICROCOMPACT_TOKEN_RATIO,
   MICROCOMPACT_COMPACTABLE_TOOLS,
   isMicrocompactableToolName,
   estimateTextTokens,
@@ -79,6 +78,11 @@ const {
   assert.equal(isMicrocompactableToolName('sessions_observe'), true, 'pi 注册名（下划线）命中');
   assert.equal(isMicrocompactableToolName('sessions.observe'), true, 'Catalog 点名命中');
   assert.equal(isMicrocompactableToolName(' sessions.observe '), true, '首尾空白容忍');
+  for (const name of ['host_sessions_observe', 'host.memory.list', 'host_memory_list']) {
+    assert.equal(isMicrocompactableToolName(name), true, name);
+  }
+  assert.equal(isMicrocompactableToolName('host_sessions_create'), false);
+  assert.equal(isMicrocompactableToolName('ext.host.sessions.observe'), false);
   // 写类/短结果/未知工具跳过
   assert.equal(isMicrocompactableToolName('sessions.create'), false, '写类回执不清');
   assert.equal(isMicrocompactableToolName('sessions_message'), false, '派活不清（对账价值）');
@@ -218,16 +222,16 @@ const {
   assert.equal(isIdleTriggerDue(last + TH, undefined, TH), false, '无完成时间（新桶/重启）不触发');
   assert.equal(isIdleTriggerDue(last + TH, NaN, TH), false, '非法时间戳不触发');
   assert.equal(isIdleTriggerDue(last + 1, last, 0), false, '非法阈值不触发');
-  assert.equal(microTriggerRatio(0.8), 0.8 * MICROCOMPACT_TOKEN_RATIO, '0.72 档 = 阈值×0.9');
-  assert.ok(Math.abs(microTriggerRatio(0.8) - 0.72) < 1e-9);
-  console.log('ok   idle 触发判定与 0.72 档换算');
+  assert.equal(microTriggerRatio(0.8), 0.6);
+  assert.equal(microTriggerRatio(0.9), 0.675, '按配置的全量阈值同比例换算');
+  console.log('ok   idle 触发判定与 0.60 档换算');
 }
 
-// ── 6) 0.72→0.8 升级链（decideSchedulerCompactChain）──
+// ── 6) 0.60→0.8 升级链（decideSchedulerCompactChain）──
 {
   const bigCandidates = Array.from({ length: 8 }, (_, i) => ({
     id: `p${i}`,
-    toolName: 'sessions.observe',
+    toolName: i < 4 ? 'sessions.observe' : 'host_sessions_observe',
     text: 'p'.repeat(4000)
   }));
   const base = {
@@ -243,14 +247,14 @@ const {
     decideSchedulerCompactChain({ ...base, tokens: 80_000, candidates: bigCandidates }),
     { action: 'compact' }
   );
-  // 0.75 档 + 节省足够 → micro（token-pressure）
-  const micro = decideSchedulerCompactChain({ ...base, tokens: 75_000, candidates: bigCandidates });
+  // 默认 60% 边界，真实 Pi 名与旧会话名合计八条
+  const micro = decideSchedulerCompactChain({ ...base, tokens: 60_000, candidates: bigCandidates });
   assert.equal(micro.action, 'micro');
   assert.equal(micro.trigger, 'token-pressure');
   assert.equal(micro.decision.clearIds.length, 3, '8 条清最旧 3 条（保留 5）');
-  // 0.71 档 → 还没到微压缩档
+  // 差一个 token 不触发
   assert.deepEqual(
-    decideSchedulerCompactChain({ ...base, tokens: 71_000, candidates: bigCandidates }),
+    decideSchedulerCompactChain({ ...base, tokens: 59_999, candidates: bigCandidates }),
     { action: 'skip', reason: 'below-micro-ratio' }
   );
   // 0.75 档但节省不足 → 放行等 0.8（skip below-min-savings）
@@ -280,7 +284,7 @@ const {
     decideSchedulerCompactChain({ ...base, tokens: null, candidates: bigCandidates }),
     { action: 'skip', reason: 'unknown-usage' }
   );
-  console.log('ok   0.72→0.8 升级链（micro 嵌在 autoCompact 链上，互斥同闸）');
+  console.log('ok   0.60→0.8 升级链（micro 嵌在 autoCompact 链上，互斥同闸）');
 }
 
 // ── 7) 唤醒集成（mock 层级二动作）：idle 达标 → 尝试清理 ──
@@ -352,7 +356,7 @@ const {
   );
   assert.ok(
     !src.match(/decideAutoCompact\s*\(/),
-    'orchestrator 不得绕过微压缩链直调 decideAutoCompact（0.72 档会被跳过）'
+    'orchestrator 不得绕过微压缩链直调 decideAutoCompact（0.60 档会被跳过）'
   );
   assert.ok(
     src.includes('await o.maybeIdleMicrocompact(wsId)'),

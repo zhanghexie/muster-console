@@ -59,9 +59,15 @@ try {
   assert.equal(service.query('one', { appId: custom.id }).records.length, 1);
   assert.throws(() => service.query('two', { appId: custom.id }), /not installed/);
   const task = (await call('tasks', 'create', { values: { title: '需要完成' } })).record;
-  await call('reminders', 'set', { values: { title: '关联提醒', dueAt: new Date(now + 10).toISOString(), targetApp: 'tasks', targetId: task.id } });
+  const linkedValues = { title: '关联提醒', dueAt: new Date(now + 10).toISOString(), targetApp: 'tasks', targetId: task.id };
+  const linkedReminder = (await call('reminders', 'set', { values: linkedValues })).record;
   await call('tasks', 'complete', { id: task.id, expectedRevision: 1 });
-  await service.execute('two', { appId: 'reminders', commandId: 'set', params: { values: { title: '另一区到期', dueAt: new Date(now + 10).toISOString() } } }, actor);
+  const stoppedReminder = await call('reminders', 'get', { id: linkedReminder.id });
+  assert.equal(stoppedReminder.record.values.enabled, false, 'completing the target keeps the reminder returned to the scheduler in sync with its clock');
+  assert.equal(stoppedReminder.record.revision, linkedReminder.revision + 1);
+  await assert.rejects(call('reminders', 'set', { values: linkedValues }), /already completed or cancelled/);
+  await assert.rejects(call('reminders', 'set', { id: linkedReminder.id, expectedRevision: linkedReminder.revision, values: linkedValues }), /changed/);
+  await service.execute('two', { appId: 'reminders', commandId: 'set', params: { values: { title: '另一区到期', dueAt: new Date(now + 10).toISOString(), targetApp: '', targetId: '' } } }, actor);
   service = new AgentAppsService(options); now += 100;
   await service.tick(); await service.tick();
   assert.equal(delivered.size, 1); assert.ok([...delivered][0].startsWith('two:'));
@@ -92,7 +98,19 @@ try {
   const removedTarget = (await removeService.execute('one', { appId: 'tasks', commandId: 'create', params: { values: { title: '已移除的关联待办' } } }, actor)).record;
   const orphan = (await removeCall('set', { values: { title: '解除关联提醒', dueAt: new Date(now + 10).toISOString(), targetApp: 'tasks', targetId: removedTarget.id } })).record;
   await removeService.execute('one', { appId: 'tasks', commandId: 'remove', params: { id: removedTarget.id, expectedRevision: removedTarget.revision } }, actor);
-  assert.equal((await removeCall('cancel', { id: orphan.id, expectedRevision: orphan.revision })).record.values.enabled, false, 'cancellation works even after linked target deletion');
+  const orphanAfterDelete = (await removeCall('get', { id: orphan.id })).record;
+  assert.equal(orphanAfterDelete.values.enabled, false);
+  assert.equal((await removeCall('cancel', { id: orphan.id, expectedRevision: orphanAfterDelete.revision })).record.values.enabled, false, 'cancellation works even after linked target deletion');
+  // Legacy cascades could leave a disabled clock labelled enabled, and old clients could arm one against an already closed target.
+  for (const enabled of [false, true]) {
+    removeService.store.transact('one', state => {
+      state.jobs.find(job => job.id === 'reminder:' + orphan.id).enabled = enabled;
+      state.records.reminders.find(record => record.id === orphan.id).values.enabled = true;
+    });
+    removeService = new AgentAppsService(removeOptions);
+    assert.equal((await removeCall('get', { id: orphan.id })).record.values.enabled, false);
+    assert.equal(removeService.store.read('one').jobs.find(job => job.id === 'reminder:' + orphan.id).enabled, false);
+  }
   // Existing workspaces receive additive built-in upgrades without resetting their records or preferences.
   const beforeUpgrade = structuredClone(service.store.read('one'));
   service.store.transact('one', state => {

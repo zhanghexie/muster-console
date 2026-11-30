@@ -81,6 +81,9 @@ try {
   assert.ok(listHostToolIds('acp-subset').includes('ui.suggestReplies'));
   assert.ok(listHostToolIds('pty-allowlist').includes('ui.suggestReplies'));
   assert.ok(worker.includes('intent'), 'intent 已开放 Worker（2026-10-23）');
+  const intentDescription = TOOL_DEFS.find(def => def.name === 'intent').description;
+  assert.match(intentDescription, /scheduler uses the reminders app via host\.apps\.run/i);
+  assert.doesNotMatch(intentDescription, /automations\.run/, 'a reminder for the scheduler must not launch a Worker');
   // 发现层退役：双角色清单均不再含 tools.search / tools.call
   for (const list of [scheduler, worker]) for (const retired of ['tools.search', 'tools.call']) assert.ok(!list.includes(retired), `${retired} retired from the model surface`);
   for (const list of [scheduler, worker]) for (const paused of ['runtimes.register', 'runtimes.registerDriver', 'runtimes.driverTrustStatus'])

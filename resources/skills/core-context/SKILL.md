@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.35
+x-muster-version: 0.1.36
 name: core-context
 description: Use the built-in Core tool core_context to inspect, summarize, expand, or recover evidence from the current conversation branch.
 ---
@@ -10,8 +10,8 @@ Use `core_context` when a completed phase can free substantial space. Core may s
 
 | Action | Arguments and result |
 |---|---|
-| `status` | Lists usage, recent checkpoint IDs and available prefix boundaries, newest first. Pass the returned `next` unchanged as `offset` for older boundaries. Small mode budgets can shorten previews. |
-| `fold` | Pass `keep` from a listed boundary and a `summary` to replace history before that entry. For a bounded range, pass the suggested `start` as well. The start is included and the keep entry stays visible. This can summarize work after a protected image. Alternatively, pass an original tool result `id` and a `summary` to distill only that result. Submit one history change per group. |
+| `status` | Lists usage, recent checkpoint IDs and available boundaries, newest first. The first page can suggest a completed text range in `suggestedFold`. Pass the returned `next` unchanged as `offset` for more boundaries, including when a small first page has room only for the suggestion. |
+| `fold` | Pass `keep` and a `summary` to replace the prefix before that entry. Include any suggested `start` to fold only that range. The start is included and the keep entry stays visible. If the selection crosses an image, the tool can return alternative boundaries. Write a summary of the newly selected range before retrying. Alternatively, pass an original tool result `id` and a `summary` to distill only that result. Submit one history change per group. |
 | `sources` | Pass a Core checkpoint `id` for its original entries and preceding checkpoint. Continue at `next` if present. |
 | `search` | Pass a literal `query` to find original text on this branch. Each hit contains an entry ID, a character offset and a preview. Continue searching at the response's `next`. |
 | `read` | Pass an entry `id` and optional UTF-16 `offset`. Use a hit's offset for the exact passage or start at zero. Continue at `next` until null to read all pages. |

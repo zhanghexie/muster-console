@@ -1,3 +1,4 @@
+import { SCHEDULER_PUBLIC_MESSAGE_PREFIX } from './schedulerForeground';
 /**
  * 调度 Agent askQuestion：挂卡 / 结算 / 重启消毒的纯函数。
  * 零运行时依赖，供 Orchestrator 与离线测试共用。
@@ -100,7 +101,7 @@ export function dispatchWaitState(m: ChatMessage | null | undefined): 'question'
 export function findAskQuestionAnchor(messages: readonly ChatMessage[]): ChatMessage | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]!;
-    if (m.role === 'assistant' && !m.queued) return m;
+    if (m.role === 'assistant' && !m.queued && !m.id.startsWith(SCHEDULER_PUBLIC_MESSAGE_PREFIX)) return m;
   }
   return undefined;
 }

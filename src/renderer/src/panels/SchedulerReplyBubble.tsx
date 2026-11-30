@@ -34,7 +34,7 @@ export function useSchedulerReplySnapshots(workspaceIds: readonly string[]): Rec
   const getSnapshot = useCallback(() => surfaces.map((surface, index) => {
     const snap = surface.getSnapshot();
     const preview = schedulerReplyPreview(snap.messages as readonly ChatMessage[]);
-    return `${ids[index] ?? ''}:${snap.busy ? '1' : '0'}:${preview?.messageId ?? ''}:${preview?.text ?? ''}`;
+    return `${ids[index] ?? ''}:${snap.busy && !snap.schedulerBackground ? '1' : '0'}:${preview?.messageId ?? ''}:${preview?.text ?? ''}`;
   }).join('\u0002'), [ids, surfaces]);
   const revision = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   return useMemo(() => {
@@ -43,7 +43,7 @@ export function useSchedulerReplySnapshots(workspaceIds: readonly string[]): Rec
     ids.forEach((id, index) => {
       const snap = surfaces[index]?.getSnapshot();
       const preview = snap ? schedulerReplyPreview(snap.messages as readonly ChatMessage[]) : null;
-      if (preview) out[id] = { ...preview, busy: !!snap?.busy };
+      if (preview) out[id] = { ...preview, busy: !!snap?.busy && !snap.schedulerBackground };
     });
     return out;
   }, [ids, surfaces, revision]);

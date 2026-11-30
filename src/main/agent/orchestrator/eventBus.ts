@@ -4,9 +4,12 @@ import { applySchedulerDisplayEdit, type SchedulerDisplayEdit } from '../../runt
  * （自 orchestrator.ts 拆分；监听器表由门面持有，经 OrchestratorHost 触达。）
  */
 import type { OrchestratorHost } from './internal';
-import { CHAT_HISTORY_PAGE_SIZE } from '../../../shared/chatHistory';
-import type { AgentHistoryEvent } from '../../../shared/types';
+import type { AgentHistoryEvent, ChatMessage } from '../../../shared/types';
+import { isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerForegroundHistoryPage } from '../../../shared/schedulerForeground';
 
+// Card updates may ride ordinary tool progress on their private owner. Publish a
+// card once per visible change; the bucket owns the lifetime of the original row.
+const publishedBackgroundCards = new WeakMap<ChatMessage, string>();
 const liveSequences = new WeakMap<OrchestratorHost, Map<string, number>>();
 
 function sequenceFor(o: OrchestratorHost, payload: unknown): number | undefined {
@@ -46,15 +49,7 @@ export function compactHistoryForRenderer(payload: unknown): unknown {
     Number.isSafeInteger(record.total) &&
     typeof record.hasEarlier === 'boolean'
   ) return payload;
-  const total = record.messages.length;
-  const before = Math.max(0, total - CHAT_HISTORY_PAGE_SIZE);
-  return {
-    ...(payload as Record<string, unknown>),
-    messages: record.messages.slice(before),
-    before,
-    total,
-    hasEarlier: before > 0
-  };
+  return { ...(payload as Record<string, unknown>), ...schedulerForegroundHistoryPage(record.messages) };
 }
 
 /** 事件泵（orchestrator/* 模块经 OrchestratorHost.emit 推送；勿在模块外直接调用） */
@@ -79,21 +74,34 @@ export function emit(o: OrchestratorHost, channel: string, payload: unknown): vo
 export function commitDisplayEdit(o: OrchestratorHost, workspaceId: string, edit: SchedulerDisplayEdit, committed?: () => void): void {
   const bucket = o.ensureBucket(workspaceId);
   const removedIds = edit.removeIds?.length ? new Set(edit.removeIds) : undefined;
-  const firstRemovedIndex = removedIds ? bucket.display.findIndex(message => removedIds.has(message.id)) : -1;
+  const moved = new Set(edit.moveToTail);
+  let visibleIndex = 0, firstRemovedIndex = -1;
+  const visibleRemoved: string[] = [];
+  let visibleMove = false;
+  if (removedIds || moved.size) {
+    for (const [i, row] of bucket.display.entries()) {
+      if (!projectSchedulerForegroundMessage(row, bucket.display[i - 1])) continue;
+      if (removedIds?.has(row.id)) {
+        if (firstRemovedIndex < 0) firstRemovedIndex = visibleIndex;
+        visibleRemoved.push(row.id);
+      }
+      if (moved.has(row.id)) visibleMove = true;
+      visibleIndex++;
+    }
+  }
   bucket.schedulerSession?.recordEdit(edit, o.ctx.config.get().liveThinkingOnly !== false);
   bucket.display = applySchedulerDisplayEdit(bucket.display, edit);
   if (bucket.streamingAssistant) bucket.streamingAssistant = bucket.display.find(message => message.id === bucket.streamingAssistant!.id);
   committed?.();
-  publishCurrentHistory(o, workspaceId, removedIds && firstRemovedIndex >= 0
-    ? { ids: [...removedIds], from: firstRemovedIndex }
-    : undefined);
+  if (visibleRemoved.length || visibleMove || edit.upsert?.some(item => projectSchedulerForegroundMessage(item.message))) {
+    publishCurrentHistory(o, workspaceId, visibleRemoved.length ? { ids: visibleRemoved, from: firstRemovedIndex } : undefined);
+  }
 }
 
 export function publishCurrentHistory(o: OrchestratorHost, workspaceId: string, removed?: AgentHistoryEvent['removed']): void {
   const bucket = o.ensureBucket(workspaceId);
-  const total = bucket.display.length, before = Math.max(0, total - CHAT_HISTORY_PAGE_SIZE);
   o.emit('agent:history', {
-    workspaceId, messages: bucket.display.slice(before), total, before, hasEarlier: before > 0,
+    workspaceId, ...schedulerForegroundHistoryPage(bucket.display),
     ...(removed ? { removed } : {})
   });
 }
@@ -119,7 +127,43 @@ function publish(o: OrchestratorHost, channel: string, payload: unknown): void {
       console.error('[orchestrator] event listener failed', e);
     }
   }
-  const rendererPayload = channel === 'agent:history' ? compactHistoryForRenderer(payload) : payload;
+  let rendererPayload = payload;
+  if (channel === 'agent:history') rendererPayload = compactHistoryForRenderer(payload);
+  if (payload && typeof payload === 'object') {
+    const record = payload as { workspaceId?: string; messageId?: string; message?: ChatMessage };
+    if (channel === 'agent:message') {
+      const message = payload as ChatMessage;
+      if (isSchedulerBackgroundMessage(message)) {
+        const card = projectSchedulerForegroundMessage(message);
+        if (!card) return;
+        const bucket = record.workspaceId ? o.buckets?.get(record.workspaceId) : undefined;
+        const owner = bucket?.streamingAssistant?.id === message.id ? bucket.streamingAssistant
+          : bucket?.display.find(item => item.id === message.id);
+        if (owner && bucket && record.workspaceId) {
+          const signature = JSON.stringify(card);
+          const previous = publishedBackgroundCards.get(owner);
+          if (previous === signature) return;
+          publishedBackgroundCards.set(owner, signature);
+          // A queued human message may already follow this previously invisible
+          // owner. Inserting the card at its durable index keeps page cursors valid.
+          const index = bucket.display.indexOf(owner);
+          if (!previous && index >= 0 && bucket.display.slice(index + 1).some(item => projectSchedulerForegroundMessage(item))) {
+            publishCurrentHistory(o, record.workspaceId);
+            return;
+          }
+        }
+        rendererPayload = { ...card, workspaceId: record.workspaceId };
+      }
+    } else if (channel === 'agent:done' && record.message && isSchedulerBackgroundMessage(record.message)) {
+      // The engine's terminal event still wakes internal mailbox/resume subscribers.
+      return;
+    } else if (record.messageId && (channel === 'agent:token' || channel === 'agent:thinking' || channel === 'agent:tool')) {
+      const bucket = record.workspaceId ? o.buckets?.get(record.workspaceId) : undefined;
+      const owner = bucket?.streamingAssistant?.id === record.messageId ? bucket.streamingAssistant
+        : bucket?.display.find(message => message.id === record.messageId);
+      if (owner && isSchedulerBackgroundMessage(owner)) return;
+    }
+  }
   const sequencedChannels = channel === 'agent:message' || channel === 'agent:token' ||
     channel === 'agent:thinking' || channel === 'agent:tool' || channel === 'agent:done' ||
     channel === 'agent:history';

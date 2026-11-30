@@ -5,7 +5,7 @@
  * 双触发器（对齐 ZCode compact/microcompact.ts）：
  * - idle（主路径）：调度空闲超阈值（事件唤醒/人回来）才动手——长空闲时 prompt cache
  *   本来就过期，清理零缓存代价（「清理挑缓存已死时动手」原则）；
- * - token-pressure（兜底）：占比达 autoCompact 阈值 × 0.9（缺省 0.72）档，先试
+ * - token-pressure（兜底）：占比达 autoCompact 阈值 × 0.75（缺省 0.60）档，先试
  *   microcompact，节省不足最小节省常量才放行到 0.8 全量压缩。
  *
  * **实现层级结论（2026-09-23 spike，详见 docs/features/scheduler-prompt-injection.md）**：
@@ -44,8 +44,8 @@ export interface MicroCompactConfig {
 export const DEFAULT_MICROCOMPACT_IDLE_MINUTES = 30;
 export const DEFAULT_MICROCOMPACT_MIN_SAVINGS_TOKENS = 2000;
 export const DEFAULT_MICROCOMPACT_KEEP_RECENT = 5;
-/** token 兜底档 = autoCompact 阈值 × 本系数（0.8 × 0.9 = 0.72） */
-export const MICROCOMPACT_TOKEN_RATIO = 0.9;
+/** 占全量阈值的百分比。全量默认 80% 时，从窗口的 60% 开始评估。 */
+const MICROCOMPACT_THRESHOLD_PERCENT = 75;
 
 /**
  * 微压缩白名单（调度宿主工具，Catalog 点名；匹配时把 pi 注册名的下划线归一回点号）。
@@ -63,10 +63,13 @@ export const MICROCOMPACT_COMPACTABLE_TOOLS: readonly string[] = [
   'memory.list'
 ];
 
-/** 白名单命中判定：pi 注册名（sessions_observe）与 Catalog 点名（sessions.observe）都认 */
+/** 现行宿主工具与旧会话使用同一个计数桶，按类型保留最近结果。 */
+function pollingToolKey(toolName: string): string {
+  return toolName.trim().replace(/_/g, '.').replace(/^host\./, '');
+}
+
 export function isMicrocompactableToolName(toolName: string): boolean {
-  const normalized = toolName.trim().replace(/_/g, '.');
-  return MICROCOMPACT_COMPACTABLE_TOOLS.includes(normalized);
+  return MICROCOMPACT_COMPACTABLE_TOOLS.includes(pollingToolKey(toolName));
 }
 
 /** 粗估 token 数：CJK 字符 ≈1 token/字，其余 ≈4 字符/token（确定性启发式，够门槛判定用） */
@@ -175,9 +178,9 @@ export function isIdleTriggerDue(
   return nowMs - lastAssistantCompletedAtMs >= idleThresholdMs;
 }
 
-/** token 兜底档阈值：autoCompact 阈值 × MICROCOMPACT_TOKEN_RATIO（0.8 → 0.72） */
+/** token 兜底档阈值：autoCompact 阈值 的 75%（0.8 → 0.60） */
 export function microTriggerRatio(ratioThreshold: number): number {
-  return ratioThreshold * MICROCOMPACT_TOKEN_RATIO;
+  return ratioThreshold * MICROCOMPACT_THRESHOLD_PERCENT / 100;
 }
 
 /**
@@ -213,7 +216,7 @@ export function decideMicrocompact(input: {
   // 每个 polling 工具都留一份最新快照，其余全清）
   const perTool = new Map<string, MicrocompactCandidate[]>();
   for (const c of clearable) {
-    const key = c.toolName.trim().replace(/_/g, '.');
+    const key = pollingToolKey(c.toolName);
     const list = perTool.get(key) ?? [];
     list.push(c);
     perTool.set(key, list);
@@ -237,7 +240,7 @@ export function decideMicrocompact(input: {
 }
 
 // ---------------------------------------------------------------------------
-// autoCompact 链上的 token 兜底（0.72 档先试微压缩，不足放行 0.8 全量）
+// autoCompact 链上的 token 兜底（0.60 档先试微压缩，不足放行 0.8 全量）
 // ---------------------------------------------------------------------------
 
 /** AutoCompactDecision 的 reason 与微压缩 skip reason 的并集 */
@@ -249,11 +252,11 @@ export type SchedulerCompactDecision =
   | { action: 'skip'; reason: SchedulerCompactSkipReason };
 
 /**
- * 调度自动压缩链（B1）：0.8 全量压缩判定不变；在它之前先判 0.72 微压缩档。
+ * 调度自动压缩链（B1）：0.8 全量压缩判定不变；在它之前先判 0.60 微压缩档。
  * - 0.8 全量、能力位/开关/busy/用量未知：沿用 decideAutoCompact 原语义（微压缩同受
  *   busy/开关互斥——与手动 /compact、在飞压缩一把闸）；
- * - 低于 0.8 但 ≥ 0.72 且微压缩开：用白名单候选试微压缩，节省不足 → skip
- *   below-min-savings（等 0.8 全量），未达 0.72 → skip below-micro-ratio。
+ * - 低于 0.8 但 ≥ 0.60 且微压缩开：用白名单候选试微压缩，节省不足 → skip
+ *   below-min-savings（等 0.8 全量），未达 0.60 → skip below-micro-ratio。
  * 纯函数；触发后动作（层级二 compact 定向指令）由调用方执行。
  */
 export function decideSchedulerCompactChain(input: {
@@ -302,7 +305,7 @@ export function decideSchedulerCompactChain(input: {
  * 微压缩版 = 轮询清理指令 + 共用核心精简引用（逐字保留条款随核心带上）。
  */
 export function buildMicroCompactInstructions(keepRecent: number = DEFAULT_MICROCOMPACT_KEEP_RECENT): string {
-  const tools = MICROCOMPACT_COMPACTABLE_TOOLS.join(' / ');
+  const tools = MICROCOMPACT_COMPACTABLE_TOOLS.map(name => `host.${name} / host_${name.replaceAll('.', '_')}`).join(', ');
   // 六节名从共用核心常量派生（节名=每节首个「:」前的标题），消除双份维护
   const sectionHeads = COMPACT_SUMMARY_CORE_SECTIONS.map((s) => s.split(':')[0]).join('/');
   return [
@@ -310,7 +313,7 @@ export function buildMicroCompactInstructions(keepRecent: number = DEFAULT_MICRO
     `For whitelisted tools (${tools}) keep only a one-line conclusion per historical tool result (format "<datetime> <tool>: <one-sentence conclusion>");`,
     'drop their stale values, list details and long JSON entirely (the scheduler re-queries fresh data when needed);',
     // 与判定侧 keepRecent 同口径（调用方传 normalize 后的配置值），指令不与决策脱节
-    `keep the most recent ${keepRecent} whitelisted tool results in full.`,
+    `keep the most recent ${keepRecent} results for each whitelisted tool in full.`,
     `The regular summary follows the scheduler compaction six-section core (${sectionHeads});`,
     `${COMPACT_SUMMARY_VERBATIM_CLAUSE}`,
     'User messages, task decisions, acceptance states, file paths and unfinished items are preserved verbatim.'

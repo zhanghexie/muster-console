@@ -15,8 +15,8 @@ function documentForeground(): boolean {
 }
 
 /** Outgoing previews release their pending writes at launch. Incoming previews follow stored mail. */
-export function MailEnvelopeViewport({ mailboxId, enabled = true, style }: {
-  mailboxId: string; enabled?: boolean; style?: React.CSSProperties;
+export function MailEnvelopeViewport({ mailboxId, enabled = true, showIncoming = true, style }: {
+  mailboxId: string; enabled?: boolean; showIncoming?: boolean; style?: React.CSSProperties;
 }) {
   const { t } = useTranslation();
   const viewportId = useId();
@@ -71,7 +71,7 @@ export function MailEnvelopeViewport({ mailboxId, enabled = true, style }: {
     const blur = () => { register(false); dispatch({ type: 'reset' }); };
     const offActivity = window.api.on('messages:activity', letter => {
       if (!documentForeground() || letter.from === letter.to) return;
-      const direction = letter.to === mailboxId ? 'receive'
+      const direction = letter.to === mailboxId && showIncoming ? 'receive'
         : letter.from === mailboxId && prefersReducedMotion() ? 'send' : null;
       if (!direction) return;
       const key = `${letter.mailboxWorkspaceId}:${letter.id}`;
@@ -100,7 +100,7 @@ export function MailEnvelopeViewport({ mailboxId, enabled = true, style }: {
       document.removeEventListener('visibilitychange', syncVisibility);
       register(false);
     };
-  }, [enabled, mailboxId, viewportId, commit, dispatch]);
+  }, [enabled, showIncoming, mailboxId, viewportId, commit, dispatch]);
 
   const deadline = enabled && active && active.phase === 'collect' ? active.firstAt + MAIL_COLLECT_MS
     : enabled && active && active.phase === 'preview' ? mailPreviewDeadline(active) : null;

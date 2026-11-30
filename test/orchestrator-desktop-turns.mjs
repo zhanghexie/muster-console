@@ -19,6 +19,7 @@ const scopeEntry = compile('main/agent/agentScope.ts');
 const activityEntry = compile('main/desktop/desktopActivity.ts');
 const turnsEntry = compile('main/desktop/desktopTurns.ts');
 const breakerEntry = compile('shared/compactBreaker.ts');
+const managerEntry = compile('main/runtimeKernel/sessionManager.ts');
 const boundary = (rel, code) => fs.writeFileSync(path.join(compiled, rel), code);
 boundary('main/agent/providers/piProvider.mjs', 'export const abortPiTurn = () => {}; export const disposePiSessionResources = async () => {}; export const runPiProvider = args => globalThis.__desktopSchedulerProvider(args);');
 boundary('main/agent/providers/modeExtension.mjs', 'export const getModeController = () => undefined;');
@@ -45,7 +46,11 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+const { FileSessionManager } = await import(pathToFileURL(managerEntry).href);
+const sessionLogsForTests = [];
 function fixture() {
+  const sessionLogs = new FileSessionManager(path.join(temp, 'sessions-' + sessionLogsForTests.length));
+  sessionLogsForTests.push(sessionLogs);
   const activity = new DesktopActivity({ show: async () => {}, close: () => {} }, async () => {}, {});
   const real = new DesktopTurns(activity);
   const notes = [], begins = [];
@@ -58,7 +63,7 @@ function fixture() {
   };
   const bucket = { display: [], api: [], busy: false, resetPiOnNextSend: false, queue: [], mode: 'default',
     compactBreaker: initialCompactBreakerState(), piSession: null };
-  const o = { ctx: { desktopTurns: () => turns, config: { get: () => ({}) },
+  const o = { ctx: { sessionLogs, desktopTurns: () => turns, config: { get: () => ({}) },
     usage: { recordSessionActivity() {}, recordDispatchTurn() {} }, ui: { setBubble() {} }, notify: { push() {} } },
     buckets: new Map([['ws', bucket]]), autoRetryTimers: new Map(), autoRetryAttempts: new Map(), pendingAsks: new Map(),
     ensureBucket: () => bucket, checkSendImages: () => ({ ok: true }), maybeIdleMicrocompact: async () => {},
@@ -96,6 +101,29 @@ try {
       assert.equal(report, phase, 'a background event preserves the human conversation status');
     }
   }
+  {
+    const f = fixture(), ready = deferred(), finish = deferred(), replied = deferred();
+    const states = [], prompts = [], notices = [];
+    f.o.ctx.notify.push = notice => notices.push(notice);
+    f.o.emit = (channel, value) => { if (channel === 'agent:schedulerBackground') states.push(value.schedulerBackground); };
+    globalThis.__desktopSchedulerProvider = async args => {
+      prompts.push([args.text, args.assistant.schedulerBackground === true]);
+      if (args.assistant.schedulerBackground) { ready.resolve(); await finish.promise; throw new Error('background failed'); }
+      replied.resolve();
+    };
+    const run = sendPipeline.send(f.o, 'worker update', 'ws', undefined, { host: true, gateToken: 'slot' });
+    await ready.promise;
+    f.bucket.piSession = { isStreaming: true, steer: () => { throw new Error('must not steer a human into a hidden turn'); } };
+    assert.equal(await queueOps.sendNow(f.o, 'my question', 'ws'), 'queued');
+    assert.deepEqual(f.bucket.display.map(m => !!m.schedulerBackground), [true, true, false]);
+    finish.resolve(); await run; await replied.promise;
+    assert.deepEqual(states, [true, false]);
+    assert.ok(notices.some(n => n.kind === 'error' && n.toast === false));
+    assert.deepEqual(prompts, [['worker update', true], ['my question', false]]);
+    assert.equal(f.bucket.display.find(m => m.error)?.schedulerBackground, true);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+
   // Acceptance precedes even the first microcompaction await. A message queued
   // before Stop must retain that exact identity when it is eventually drained.
   {
@@ -348,6 +376,8 @@ try {
     [{ id: 'host', text: 'event', host: true }]);
   console.log('scheduler desktop turns: acceptance, queued stop, new instruction, host/retry and steer snapshots passed');
 } finally {
+  await new Promise(resolve => setImmediate(resolve));
+  for (const log of sessionLogsForTests) await log.dispose();
   delete globalThis.__desktopSchedulerProvider;
   removeWorkspaceFixture(temp, 'scheduler-desktop-turns-');
 }

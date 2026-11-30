@@ -217,6 +217,18 @@ export class AgentAppsSqliteRepository {
   recordAppIds(workspaceId: string): string[] {
     return (this.database(workspaceId).prepare('SELECT id FROM record_groups ORDER BY rowid').all() as Array<{ id: string }>).map(row => row.id);
   }
+  staleLinkedReminderJobs(workspaceId: string): Set<string> {
+    const rows = this.database(workspaceId).prepare(`
+      SELECT j.id FROM jobs j
+      JOIN records r ON r.app_id=j.app_id AND r.id=json_extract(j.value,'$.params.id')
+      LEFT JOIN records t ON t.app_id=json_extract(j.value,'$.params.targetApp') AND t.id=json_extract(j.value,'$.params.targetId')
+      WHERE j.kind='reminder' AND json_extract(j.value,'$.params.targetId')<>''
+        AND json_extract(j.value,'$.params.targetApp')<>''
+        AND ((j.enabled=0 AND json_extract(r.value,'$.values.enabled')=1)
+          OR (j.enabled=1 AND (t.id IS NULL OR t.status='cancelled' OR json_extract(t.value,'$.values.done')=1)))
+    `).all() as Array<{ id: string }>;
+    return new Set(rows.map(row => row.id));
+  }
   recordsForApp(workspaceId: string, appId: string): AppRecord[] {
     return (this.database(workspaceId).prepare('SELECT id,collection_id,created_at,updated_at,record_revision,status,external_id,due_at,value FROM records WHERE app_id=? ORDER BY rowid').all(requiredId(appId)) as Array<Parameters<typeof loadedRecord>[0]>).map(loadedRecord);
   }

@@ -707,6 +707,10 @@ export interface ChatMessage {
   host?: boolean;
   /** Assistant round originated from a structured host event; retries must not replay an older human request. */
   hostEvent?: 'pending' | 'consumed';
+  /** Trusted scheduler admission provenance, retained across retries and display persistence. */
+  schedulerBackground?: true;
+  /** Original host input, when the background turn was admitted with a display row. */
+  schedulerInputId?: string;
   /**
    * 转写身份：scheduler = 调度注入，agent = 跨会话代理消息（引擎仍是 user 回合）。
    * 省略 = 用户真输入。host:true 优先于本字段（通栏不改）。

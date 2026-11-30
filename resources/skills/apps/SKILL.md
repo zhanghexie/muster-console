@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.40
+x-muster-version: 0.1.41
 name: apps
 description: Use and create the scheduler's own persistent phone apps through host.apps.run. Covers tasks, reminders, the unified Channel inbox, RSS, shared records and custom views.
 ---
@@ -56,6 +56,12 @@ For a weekly local-clock reminder, supply both `dailyTime: "09:00"` and `weekday
 Example: `host.apps.run({action:"call",appId:"reminders",commandId:"set",params:{values:{title:"Remind the user to clock in",dailyTime:"09:00",note:"At the due time, proactively remind the user in this scheduler chat"}}})`.
 - **rss**: subscribe values: title, url (public HTTP(S)), intervalMinutes (1–10080, default 30), keyword, notify (digest/wake/mute, default digest), enabled. sync optionally takes a feed id. list/get query articles; read/unread, save/unsave, processed/unprocessed and remove require id + expectedRevision. edit-feed/remove-feed operate feeds. Articles contain source-provided text, URL, date, read/saved state and stable external identities. RSS does not fetch arbitrary web pages to invent full text.
 - **Channel** (`muster.channel`): read and reply to the Channels bound to this workspace. Settings → Channels defines the global catalog and each Channel's Chat, IM and mail sources. Use `catalog` to discover available Channels and `bind` to select the ones needed by this scheduler.
+
+### Following up on a commitment
+
+Find the open task or create it with the agreed outcome in `note` and the Worker or dependency in `waitingFor`. A single timed message to the user only needs a reminder. To revisit a task at an agreed time, use `reminders.set` with `values:{title, dueAt, targetApp:"tasks", targetId:task.id}`, using the task ID returned by the host. Use the title to distinguish “tell the user” from “check the report myself”. Confirm the time only after the set command succeeds. If the task was saved but the reminder failed, report that and reuse the same task on retry.
+
+To reschedule, read the current reminder and change it in place with `{action:"call",appId:"reminders",commandId:"set",params:{id,expectedRevision,values:{dueAt}}}`. A single successful set replaces the old time. Use cancel only to stop the reminder. On a self-check, verify the latest report and task, and follow the user's condition for notifying them. Mark a fulfilled task complete using its latest revision.
 
 ### Channel commands
 

@@ -62,6 +62,7 @@ function AgentComposerInner({
   nativeSettings,
   permissionConfiguration,
   busy,
+  schedulerBackground,
   disabled,
   interactionActive = true,
   replySuggestions,
@@ -114,6 +115,7 @@ function AgentComposerInner({
   const { t } = useTranslation();
   const draftBucket = creation ? null : draftKey ?? workspaceId;
   const inputPendingQuestion = !!pendingQuestion;
+  const backgroundBusy = surfaceKind === 'dispatch' && busy && !!schedulerBackground;
   const [menu, setMenu] = useState<MenuKind>(null);
   const [query, setQuery] = useState('');
   const [triggerStart, setTriggerStart] = useState(0);
@@ -415,7 +417,9 @@ function AgentComposerInner({
                   : busy
                     ? queue.tosend.length > 0
                       ? t('Agent 正在工作，Enter 加入手动确认发送…')
-                      : t('Agent 正在工作，输入内容发送后将排队…')
+                      : backgroundBusy
+                        ? t('后台处理中，发送后将排队…')
+                        : t('Agent 正在工作，输入内容发送后将排队…')
                     : allowImages
                       ? t('对 Agent 说点什么（可粘贴/选择文件，/ 快捷指令，Enter 发送）')
                       : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）')
@@ -565,6 +569,7 @@ function AgentComposerInner({
                 <ComposerSendButtons
                   submitting={send.submitting}
                   busy={busy}
+                  backgroundBusy={backgroundBusy}
                   onStop={onStop}
                   inputLocked={inputLocked || !!qip.cmdMode || imgs.loading}
                   hasText={draft.hasText && !qip.cmdMode}

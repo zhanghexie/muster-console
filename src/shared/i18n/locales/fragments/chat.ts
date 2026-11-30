@@ -460,10 +460,13 @@ export const frag: Record<string, string> = {
   '添加图片': 'Add image',
 
   // ── 输入区：输入框 / 发送 / 停止 ──
+  '后台处理中，发送后将排队…': 'Working in the background. New messages will be queued…',
   'Agent 正在工作，输入内容发送后将排队…': 'Agent is working; what you send will be queued…',
   '对 Agent 说点什么（可粘贴/选择图片，/ 快捷指令，Enter 发送）':
     'Say something to the agent (paste/pick images, / for commands, Enter to send)',
   '停止当前回合（排队消息保留）': 'Stop the current round (queued messages are kept)',
+  '停止后台处理（排队消息保留）': 'Stop background work (queued messages are kept)',
+  '停止后台处理': 'Stop background work',
   '停止': 'Stop',
   '发送': 'Send',
 

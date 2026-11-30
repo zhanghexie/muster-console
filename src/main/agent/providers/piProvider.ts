@@ -1,9 +1,7 @@
 import { runWithToolInvocation } from '../../runtimeKernel/toolInvocation';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 import { desktopEngineDeliveryFromContext } from '../../desktop/globalEngineDelivery';
-import { randomUUID } from 'node:crypto';
 import type { HostNotificationDelivery } from '../../../shared/hostNotification';
-import { HOST_NOTIFICATION_TRIGGER } from '../../../shared/hostNotification';
 import { hostNotificationDelivery } from '../../messages/hostNotifications';
 import { sendHostNotification } from './hostNotification';
 import { app } from 'electron';
@@ -51,7 +49,9 @@ import { patchElectronForPi } from '../piElectronCompat';
 import { installLlmStreamTrace, LLM_STREAM_LOG_NAME } from '../llmStreamTrace';
 import { snapshotPiContext } from '../piContext';
 import { createModeExtensionFactory, ensureModeController } from './modeExtension';
+import { nativeSchedulerDisplay } from './nativeSchedulerDisplay';
 import { CORE_CONTEXT_TOOL, createCoreContextExtension } from '../coreContext';
+import { SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication, type PublishSchedulerText } from './schedulerPublication';
 import { createSchedulerDirectoryExtension } from './directoryExtension';
 import { createSchedulerWorkerRoutingExtension } from './workerRoutingExtension';
 import { summarizeWorkerRoutingTiers } from '../../tasks/workerRouting';
@@ -197,6 +197,7 @@ export interface PiRunArgs {
    * 不建用户证据面，memory.remember 保守拒绝（B3 评审 MAJOR-1）。
    */
   turnKind?: 'user' | 'host';
+  onPublish?: PublishSchedulerText;
   originalUserText?: string;
   literalText?: boolean;
 }
@@ -646,8 +647,9 @@ async function createPiSession(
   extensionFactories.push(createCoreContextExtension(() => ctx.config.get().autoCompact));
   // ask/plan 模式扩展：controller 按 wsId 常驻，session 重建后复用同一状态（无头任务不挂）
   if (!args.headless) {
+    extensionFactories.push(schedulerPublicationExtension);
     extensionFactories.push(
-      createModeExtensionFactory(ensureModeController(args.wsId, args.mode ?? 'default'))
+      createModeExtensionFactory(ensureModeController(args.wsId, args.mode ?? 'default'), 'scheduler')
     );
   }
   let getReadableSkills: () => ReturnType<ReturnType<typeof createSkillSourceLoader>['getSkills']>['skills'] = () => [];
@@ -683,6 +685,7 @@ async function createPiSession(
 
     const toolNames = [
       CORE_CONTEXT_TOOL,
+      ...(!args.headless ? [SCHEDULER_PUBLISH_TOOL] : []),
       'read',
       'bash',
       'edit',
@@ -835,8 +838,10 @@ async function runScopedPiProvider(args: PiRunArgs, workspaceContext: WorkspaceE
       await sendHostNotification(session, hostNotificationDelivery(ctx, wsId), args.onNotification, false);
     }
     assertLlmConnectionCurrent(ctx, args.targetModel, llmIdentity);
-    await runPiTurn(session, text, wsId, args.images, () => requestedThinking, args.turnKind ?? 'user', args.originalUserText,
-      args.notification ? { delivery: args.notification, show: args.onNotification ?? (() => {}) } : undefined, args.literalText);
+    const activeSession = session;
+    await withSchedulerPublication(args.turnKind === 'host' ? args.onPublish : undefined, () =>
+      runPiTurn(activeSession, text, wsId, args.images, () => requestedThinking, args.turnKind ?? 'user', args.originalUserText,
+        args.notification ? { delivery: args.notification, show: args.onNotification ?? (() => {}) } : undefined, args.literalText));
   } finally {
     emitPiContext(session, emit, modelId);
     unsub();
@@ -1132,36 +1137,6 @@ export async function listPiSessions(ctx: AppContext, wsId: string): Promise<Age
   return out.slice(0, MAX_SESSION_SUMMARIES);
 }
 
-function entryText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  const parts: string[] = [];
-  for (const block of content) {
-    if (block && typeof block === 'object' && (block as { type?: string }).type === 'text') {
-      parts.push(String((block as { text?: string }).text ?? ''));
-    }
-  }
-  return parts.join('');
-}
-
-/** 按块顺序把 Pi 内容块映射成交错 parts（thinking 不再丢弃；工具块不还原） */
-function entryParts(content: unknown): ChatDisplayPart[] {
-  if (!Array.isArray(content)) return [];
-  const out: ChatDisplayPart[] = [];
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    const type = (block as { type?: string }).type;
-    if (type === 'text') {
-      const text = String((block as { text?: string }).text ?? '');
-      if (text) out.push({ kind: 'text', text });
-    } else if (type === 'thinking') {
-      const text = String((block as { thinking?: string }).thinking ?? '');
-      if (text) out.push({ kind: 'thinking', text });
-    }
-  }
-  return out;
-}
-
 /** 只读装载一个历史 Pi 会话为 display 消息（时间取 entry 时间戳；工具调用不还原） */
 export async function loadPiSessionDisplay(
   ctx: AppContext,
@@ -1171,25 +1146,7 @@ export async function loadPiSessionDisplay(
   const pi = await loadPi();
   const sessionDir = ctx.store.getPiSessionDir(wsId);
   const sm = pi.SessionManager.open(sessionFile, sessionDir);
-  const display: ChatMessage[] = [];
-  for (const entry of sm.getEntries()) {
-    if (!entry || (entry as { type?: string }).type !== 'message') continue;
-    const msg = (entry as { message?: { role?: string; content?: unknown } }).message;
-    if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) continue;
-    const text = entryText(msg.content).trim();
-    if (msg.role === 'user' && text.startsWith(HOST_NOTIFICATION_TRIGGER)) continue;
-    if (!text) continue;
-    const ts = Date.parse((entry as { timestamp?: string }).timestamp ?? '');
-    const parts = msg.role === 'assistant' ? entryParts(msg.content) : [];
-    display.push({
-      id: randomUUID(),
-      role: msg.role,
-      content: text,
-      ...(parts.length > 0 ? { parts } : {}),
-      createdAt: Number.isFinite(ts) ? ts : Date.now()
-    });
-  }
-  return display;
+  return nativeSchedulerDisplay(sm.getBranch());
 }
 
 /**

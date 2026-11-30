@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { sqliteFilePath } from '../sqliteFilePath';
 import { userDataStorage } from './storageRootResolver';
 import { resolveChatHistoryBounds } from '../../shared/chatHistory';
+import { isLegacyMailboxReply, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
 import type { ArchivedToolCallSummary, ChatDisplayPart, ChatMessage, ToolCallRecord } from '../../shared/types';
 
 export type SchedulerSqliteSnapshot = {
@@ -44,6 +45,17 @@ type StoredTool = {
   finished_at: number | null;
 };
 
+// This predicate matches projectSchedulerForegroundMessage. A partial index
+// keeps rank/count queries on message ordinals, including pre-marker databases.
+const FOREGROUND = `(
+  NOT (
+    json_type(meta_json, '$.schedulerBackground') IS 'true' OR json_type(meta_json, '$.host') IS 'true'
+    OR json_extract(meta_json, '$.steering') IS 'host'
+    OR coalesce(json_extract(meta_json, '$.hostEvent') IN ('pending','consumed'), 0)
+    OR (role='user' AND coalesce(json_extract(meta_json, '$.source') IN ('scheduler','agent'), 0))
+  ) OR (role='assistant' AND (json_type(meta_json, '$.userQuestion') IS 'object' OR json_type(meta_json, '$.plan') IS 'object'))
+)`;
+
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS scheduler_meta (
     key TEXT PRIMARY KEY,
@@ -82,10 +94,10 @@ const SCHEMA = `
     PRIMARY KEY (message_id, tool_id)
   );
   CREATE INDEX IF NOT EXISTS scheduler_message_ordinal ON scheduler_message(ordinal);
+  CREATE INDEX IF NOT EXISTS scheduler_foreground_ordinal ON scheduler_message(ordinal) WHERE ${FOREGROUND};
   CREATE INDEX IF NOT EXISTS scheduler_tool_message_ordinal ON scheduler_tool(message_id, ordinal);
   INSERT OR IGNORE INTO scheduler_meta(key, value) VALUES
     ('api_json', '[]'), ('revision', '0');
-  PRAGMA user_version = 1;
 `;
 
 const json = (value: unknown): string => {
@@ -148,8 +160,8 @@ function toToolCall(tool: StoredTool): ToolCallRecord {
   return value;
 }
 
-function restoreMessage(row: StoredMessage, parts: StoredPart[], tools: StoredTool[]): ChatMessage {
-  const meta = JSON.parse(row.meta_json) as Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt'>;
+function restoreMessage(row: StoredMessage, parts: StoredPart[], tools: StoredTool[],
+  meta = JSON.parse(row.meta_json) as Omit<ChatMessage, 'id' | 'role' | 'content' | 'createdAt'>): ChatMessage {
   const text = parts.filter(part => part.kind === 'text' && part.text !== null).map(part => part.text).join('');
   const thinking = parts.filter(part => part.kind === 'thinking' && part.text !== null).map(part => part.text).join('');
   const message: ChatMessage = {
@@ -190,6 +202,23 @@ export class SchedulerSqliteStore {
     this.db = new DatabaseSync(sqliteFilePath(this.file));
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON;');
     this.db.exec(SCHEMA);
+    if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < 2) {
+      this.transaction(() => {
+        // Only old dedicated mailbox wakes and their immediate successors need
+        // inspection. No message parts or tool bodies are opened or rewritten.
+        const pairs = this.db.prepare(`SELECT wake.id AS wake_id, wake.meta_json AS wake_meta,
+          reply.id AS reply_id, reply.meta_json AS reply_meta FROM scheduler_message wake
+          JOIN scheduler_message reply ON reply.ordinal=wake.ordinal+1 AND reply.role='assistant'
+          WHERE wake.id GLOB 'mailbox-wake-*' AND wake.role='user'`).all();
+        const mark = this.db.prepare("UPDATE scheduler_message SET meta_json=json_set(meta_json,'$.schedulerBackground',json('true')) WHERE id=?");
+        for (const pair of pairs) {
+          const wake = { ...JSON.parse(String(pair.wake_meta)), id: pair.wake_id, role: 'user' };
+          const reply = { ...JSON.parse(String(pair.reply_meta)), id: pair.reply_id, role: 'assistant' };
+          if (isLegacyMailboxReply(reply, wake)) mark.run(pair.reply_id);
+        }
+        this.db.exec('PRAGMA user_version=2');
+      });
+    }
   }
 
   get hasData(): boolean {
@@ -379,7 +408,9 @@ export class SchedulerSqliteStore {
   writeMessages(messages: readonly ChatMessage[], api: readonly unknown[], piSessionFile?: string, fork?: SchedulerSqliteSnapshot['fork']): number {
     return this.transaction(() => {
       this.db.exec('DELETE FROM scheduler_message');
-      for (const message of messages) this.insertMessage(message);
+      for (const [index, message] of messages.entries()) {
+        this.insertMessage(isLegacyMailboxReply(message, messages[index - 1]) ? { ...message, schedulerBackground: true } : message);
+      }
       this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('api_json',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(json(api));
       if (piSessionFile === undefined) this.db.prepare("DELETE FROM scheduler_meta WHERE key='pi_session_file'").run();
       else this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('pi_session_file',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(piSessionFile);
@@ -453,19 +484,33 @@ export class SchedulerSqliteStore {
     return row?.value ? { piSessionFile: row.value } : {};
   }
 
-  page(before?: number, limit?: number, targetMessageId?: string): { messages: ChatMessage[]; before: number; total: number; hasEarlier: boolean } {
-    const total = Number((this.db.prepare('SELECT COUNT(*) AS n FROM scheduler_message').get() as { n: number }).n);
+  page(before?: number, limit?: number, targetMessageId?: string, scope: SchedulerHistoryScope = 'foreground'): { messages: ChatMessage[]; before: number; total: number; hasEarlier: boolean } {
+    const foreground = scope === 'foreground';
+    const where = foreground ? FOREGROUND : '1';
+    const total = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM scheduler_message WHERE ${where}`).get() as { n: number }).n);
     let target: number | undefined;
     if (targetMessageId) {
-      const row = this.db.prepare('SELECT ordinal FROM scheduler_message WHERE id=?').get(targetMessageId) as { ordinal?: number } | undefined;
-      target = row?.ordinal ?? -1;
+      const row = this.db.prepare(`SELECT ordinal FROM scheduler_message WHERE id=? AND ${where}`).get(targetMessageId) as { ordinal: number } | undefined;
+      target = !row ? -1 : (this.db.prepare(`SELECT COUNT(*) AS n FROM scheduler_message WHERE ${where} AND ordinal<?`)
+        .get(row.ordinal) as { n: number }).n;
     }
     const bounds = resolveChatHistoryBounds(total, before, limit, target);
-    const rows = this.db.prepare('SELECT * FROM scheduler_message WHERE ordinal>=? AND ordinal<? ORDER BY ordinal').all(bounds.start, bounds.end) as StoredMessage[];
+    const fromEnd = total - bounds.end < bounds.start;
+    const rows = this.db.prepare(`SELECT * FROM scheduler_message WHERE ${where} ORDER BY ordinal ${fromEnd ? 'DESC' : 'ASC'} LIMIT ? OFFSET ?`)
+      .all(bounds.end - bounds.start, fromEnd ? total - bounds.end : bounds.start) as StoredMessage[];
+    if (fromEnd) rows.reverse();
     const partStmt = this.db.prepare('SELECT ordinal,kind,text,tool_id FROM scheduler_part WHERE message_id=? ORDER BY ordinal');
     const toolStmt = this.db.prepare('SELECT tool_id,ordinal,name,arguments,input_json,result,status,preview_path,patch,started_at,finished_at FROM scheduler_tool WHERE message_id=? ORDER BY ordinal');
     return {
-      messages: rows.map(row => restoreMessage(row, partStmt.all(row.id) as StoredPart[], toolStmt.all(row.id) as StoredTool[])),
+      messages: rows.map(row => {
+        const meta = JSON.parse(row.meta_json) as ChatMessage;
+        if (foreground && isSchedulerBackgroundMessage({ ...meta, id: row.id, role: row.role })) {
+          const card = projectSchedulerForegroundMessage(restoreMessage(row, [], [], meta));
+          if (!card) throw new Error('Scheduler foreground index returned an internal message');
+          return card;
+        }
+        return restoreMessage(row, partStmt.all(row.id) as StoredPart[], toolStmt.all(row.id) as StoredTool[], meta);
+      }),
       before: bounds.start,
       total,
       hasEarlier: bounds.start > 0
