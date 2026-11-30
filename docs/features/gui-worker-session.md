@@ -566,9 +566,11 @@ worker 与传输层对单帧设 1 MiB 上限（`MAX_APP_SERVER_FRAME_BYTES` / `M
 
 - 截图：`mcpToolCall` 且 server=`muster`、tool=`host_desktop_look` 的成功或预览结果换成 `[Desktop screenshot image omitted from host event]`，保留 `ok` 等文本项；失败或被篡改的事件仍走严格校验。
 - 图片生成：`item.type=Extension`（`kind`/`extension.kind` 为 `image_gen.generation`）或 `item.imageGeneration`，其 `result` 里的 base64 换成 `[Image omitted from host event: image/png, N KB]`，`savedPath`、`revisedPrompt`、`generationId`、`failure`、`status` 全部保留。
-- 其他来源：assistant/工具结果中的 `type: image` / `input_image` 条目整体换成文本摘要；内嵌 `data:` URL 与裸 base64（5 种图片签名，≥64 KiB 才判定为图片，内嵌 data URL ≥4 KiB）就地摘要，普通短字符串不动。
+- 其他来源：assistant/工具结果中的 `type: image` / `input_image` 条目整体换成文本摘要；声明为图片的条目按 `mimeType` 定摘要 mime，不以字节签名反推，因此 avif/svg 或签名被截断、mime 不在白名单的非 muster MCP 图片同样只留摘要；声明为图片的条目里 `result`/`data`/`url`/`image_url`/`b64_json`/`base64`/`image` 字段（≥64 KiB 纯 base64）也按图片摘要。内嵌 `data:` URL 与裸 base64（5 种图片签名，≥64 KiB 才判定为图片，内嵌 data URL ≥4 KiB）就地摘要，普通短字符串不动。
 
-投影只对超限帧启用，且只在确实投影到图片时才放行：没有识别到图片的 >1 MiB 帧、投影后仍 >1 MiB 的帧继续报「Codex app-server 输出超限」。图生图输入、失败/中断的图片生成、被截断的结果都不伪装成功——`status`、`failure` 与错误文本原样保留，`savedPath` 是可打开的文件引用。
+投影只对超限帧启用，且只在确实投影到图片时才放行：没有识别到图片的 >1 MiB 帧、投影后仍 >1 MiB 的帧继续报「Codex app-server 输出超限」。图生图输入、失败/中断的图片生成、被截断的结果都不伪装成功——`status`、`failure` 与错误文本原样保留，`savedPath` 是可打开的文件引用。`null`/数字/布尔原语原样通过（item 普遍带 `failure: null`）；投影自身的异常报文是「输出投影失败：<原因>」，不会退回成协议错误。
+
+worker 的错误分类必须分开（`native-worker.mjs`）：`JSON.parse` 失败才是「Codex app-server 输出不是有效 JSON-RPC」；投影抛错报「Codex app-server 输出投影失败：…」；只有识别出的超限帧才报「输出超限」。三者都按 app-error 收口整回合，所以分类失真的代价是用户看到错误的「协议坏帧」而真实原因（图片投影 bug）无从查起——2026-11-30 的事故就是这样：真实生图帧 `{type:'Extension', kind:'image_gen.generation', result:'<2.8 MB PNG base64>', failure:null, savedPath}` 在投影里对 `failure:null` 取 `.length` 抛 TypeError，catch-all 把它报成 JSON-RPC 协议错误，回合失败且图片未显示。`test/codex-image-frame.mjs` 锁投影形状（事故帧、非 muster MCP 图片、小图原样通过、真坏帧仍超限），`test/codex-worker-image-frame.mjs` 用同形状帧驱动真实 worker 进程锁这三类错误文案。
 
 事件映射侧 `appServerEvents.ts` 把图片生成投影成 `image_generation` 条目（`protocol.ts` 的 `CodexThreadItem`、`streamMap.ts` 的输入/输出投影、`tools/policy.ts` 归为 `edit` 类原生工具），`result` 超过 4096 字符时同样换摘要。
 

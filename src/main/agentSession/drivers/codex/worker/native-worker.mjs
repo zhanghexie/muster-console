@@ -90,13 +90,27 @@ input.on('line', line => {
           const frameBytes = Buffer.byteLength(frame);
           if (frameBytes > MAX_APP_SERVER_IMAGE_FRAME_BYTES) { send({ type: 'app-error', error: 'Codex app-server 输出超限' }); return; }
           if (!frame.trim()) continue;
+          // Parse and project are separate failures: a malformed line is a
+          // protocol error, while a projection failure means the frame was valid
+          // JSON-RPC but our own bounded projection could not handle it.
+          let parsed;
           try {
-            const value = projectAppServerOutput(JSON.parse(frame), frameBytes);
-            if (!send({ type: 'app-rpc', value })) {
-              appServer.stdout.pause();
-              process.stdout.once('drain', () => appServer?.stdout.resume());
-            }
-          } catch (error) { send({ type: 'app-error', error: String(error?.message ?? '').includes('超限') ? 'Codex app-server 输出超限' : 'Codex app-server 输出不是有效 JSON-RPC' }); return; }
+            parsed = JSON.parse(frame);
+          } catch { send({ type: 'app-error', error: 'Codex app-server 输出不是有效 JSON-RPC' }); return; }
+          let value;
+          try {
+            value = projectAppServerOutput(parsed, frameBytes);
+          } catch (error) {
+            const message = String(error?.message ?? '');
+            send({ type: 'app-error', error: message.includes('超限')
+              ? 'Codex app-server 输出超限'
+              : `Codex app-server 输出投影失败：${message.replace(/^Codex app-server 输出投影失败：/, '').slice(0, 300) || '未知原因'}` });
+            return;
+          }
+          if (!send({ type: 'app-rpc', value })) {
+            appServer.stdout.pause();
+            process.stdout.once('drain', () => appServer?.stdout.resume());
+          }
         }
         if (bufferedBytes > MAX_APP_SERVER_IMAGE_FRAME_BYTES) send({ type: 'app-error', error: 'Codex app-server 未结束输出超限' });
       });
