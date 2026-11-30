@@ -898,6 +898,10 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  /* 活动摘要行统一字阶：分组摘要此前未声明字号，直接继承正文 15px，于是
+   * 「已思考 · 0.3s | 1 个工具」比单独的思考徽章（.thinking-card，14px）大一圈；
+   * 与 .thinking-card / .tool-card.tool-lite 同取 --font-control */
+  font-size: var(--font-control);
 }
 
 .tool-call-group-details {
@@ -938,7 +942,8 @@
 
 .tool-call-group-count {
   color: var(--fg-muted);
-  font-size: var(--font-ui);
+  /* 计数与同行徽章/标签同字号：单独降到 --font-ui 会让同一行出现两种字阶 */
+  font-size: inherit;
 }
 
 .tool-call-summary-prefix {
@@ -2065,6 +2070,9 @@
   min-width: 0;
   height: 24px;
   contain: layout paint;
+  /* 徽章自带字阶，不靠容器继承：同一徽章在 .thinking-card 与 .tool-call-group
+   * 两条路径上必须同尺寸（继承会随容器漂移，曾因此在工具分组里放大到正文 15px） */
+  font-size: var(--font-control);
   line-height: 24px;
   color: var(--fg-secondary);
 }

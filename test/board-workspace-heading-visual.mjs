@@ -38,7 +38,12 @@ try {
     assert.equal(corner.headerLeft, corner.groupLeft, 'left corner must follow the inside edge');
     assert.equal(corner.headerRight, corner.groupRight, 'right corner must follow the inside edge');
   }
-  const screenshot = await page.screenshot({ timeout: 10000 });
+  // A hidden Electron window never guarantees painted frames, so screenshotting it can hang
+  // forever on CI compositors. Show it and wait for two animation frames first; the suite
+  // budget still bounds the whole test.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const screenshot = await page.screenshot({ timeout: 30000 });
   const { data, info } = await sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   const scaleX = info.width / viewport.width, scaleY = info.height / viewport.height;
@@ -46,11 +51,16 @@ try {
   for (let i = 0; i < 2; i++) {
     const bounds = await headings.nth(i).boundingBox();
     assert.ok(bounds);
+    // Compare against the heading's own fill instead of a hardcoded byte: CI compositors apply
+    // their own color management, but the invariant under test is a flat lower edge.
+    const fill = (await headings.nth(i).evaluate(el => getComputedStyle(el).backgroundColor))
+      .match(/\d+/g).slice(0, 3).map(Number);
     const y = Math.floor((bounds.y + bounds.height - 4) * scaleY);
     for (const offset of [20, Math.floor(bounds.width / 2), bounds.width - 20]) {
       const x = Math.floor((bounds.x + offset) * scaleX);
       const pixel = sample(x, y);
-      assert.ok(pixel.every(c => Math.abs(c - 50) <= 2), `heading bottom must stay flat at x=${x}, width=${bounds.width}; got ${pixel}`);
+      assert.ok(pixel.every((component, index) => Math.abs(component - fill[index]) <= 6),
+        `heading bottom must stay flat at x=${x}, width=${bounds.width}; got ${pixel}, fill ${fill}`);
     }
   }
   console.log('Board workspace heading has a flat bottom at both widths.');

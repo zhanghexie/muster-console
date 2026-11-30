@@ -9,11 +9,19 @@ import { canChangeUpdateChannel, isUpdateChannel, type UpdateChannel, type Updat
 import type { AppContext } from '../context';
 import { setTrayUpdateItem } from '../tray';
 import { createPlatformUpdater } from './platformUpdater';
+import {
+  clearInstallMarkers,
+  readInstallOutcome,
+  readInstallPending,
+  updaterInstallLogPath,
+  writeInstallPending
+} from './relaunchGuard';
 import { selectUpdateTarget, type UpdateTarget } from './target';
 import {
   UPDATE_NOTIFY_KEY,
   downloadFailedNotifyText,
   downloadStartNotifyText,
+  installStartNotifyText,
   taskbarProgressValue
 } from './surface';
 
@@ -23,6 +31,11 @@ const DEV_CHECK_DELAY_MS = 2_000;
 const PROGRESS_BROADCAST_INTERVAL_MS = 500;
 /** quitAndInstall 后多久内的 error 视为「安装触发失败」，走手动安装兜底提示 */
 const INSTALL_FAIL_WINDOW_MS = 30_000;
+/**
+ * 安装触发到真正 quit 之间的留白：让「正在安装更新」在窗口/任务栏先渲染出来。
+ * 直接 quitAndInstall 会让窗口毫无提示地消失，这正是 beta.3 用户看到的现象。
+ */
+const INSTALL_UI_DELAY_MS = 900;
 
 let updater: AppUpdater | null = null;
 let target: UpdateTarget | null = null;
@@ -31,6 +44,10 @@ let macRestartPending = false;
 let appCtx: AppContext | null = null;
 let status: UpdaterStatus;
 let installRequestedAt = 0;
+/** 延后执行的 quitAndInstall（被 before-quit 确认门取消时须清掉） */
+let installQuitTimer: NodeJS.Timeout | null = null;
+/** quitAndInstall 是否已真的发出（安装器已 spawn）：此后的 before-quit 取消不再能撤回安装 */
+let installQuitFired = false;
 let lastProgressSentAt = 0;
 /** 每版本只播报一次（通知 + 弹窗），防止「跳过重启 → 再次检查」重复打扰 */
 let announcedVersion: string | null = null;
@@ -112,6 +129,8 @@ function syncTrayItem(): void {
 /** 挂事件并安排启动检查。更新源由构建写入 resources/app-update.yml。 */
 export function initUpdater(ctx: AppContext): void {
   appCtx = ctx;
+  // 先看上次「重启更新」的结论：应用能走到这里就说明它被重新拉起了。
+  reportPreviousInstallResult();
   target = selectUpdateTarget({
     platform: process.platform,
     packaged: app.isPackaged,
@@ -209,6 +228,11 @@ export function initUpdater(ctx: AppContext): void {
     }
     console.error('[updater] error:', err);
     macDownload = null;
+    // 安装已接手（应用即将退出）：此时任何 error 都不能把「正在安装」倒回失败态。
+    if (status.state === 'installing') {
+      console.error('[updater] error while installing; quitting anyway:', errorMessageOf(err));
+      return;
+    }
     // 安装触发失败（spawn/EACCES、UAC 被拒等）：版本已下载，转手动兜底而不是打回 error 态
     if (installRequestedAt && (target === 'deb' || Date.now() - installRequestedAt < INSTALL_FAIL_WINDOW_MS)) {
       installRequestedAt = 0;
@@ -273,6 +297,8 @@ function markDownloaded(info: UpdateDownloadedEvent): void {
 /** 手动/定时检查。进行中或已有可安装更新时返回当前快照。 */
 export async function checkNow(): Promise<UpdaterStatus> {
   if (!updater) return status;
+  // 安装已交给系统：再检查会把「正在安装」倒回 checking，而且马上要退出了。
+  if (status.state === 'installing') return status;
   if (status.state === 'checking' || status.state === 'downloading') return status;
   // Recheck a staged download only if its installer was removed. Squirrel owns
   // its staged update and provides no installer path or cancellation API.
@@ -289,6 +315,8 @@ export async function checkNow(): Promise<UpdaterStatus> {
 
 /** 返回安装请求是否已接受。具体安装失败经状态与通知回传。 */
 export function installNow(): boolean {
+  // 已经接受过安装请求：重复触发（确认弹窗 + 托盘项）直接回 true，不重复弹。
+  if (status.state === 'installing') return true;
   if (!updater || status.state !== 'downloaded' || macRestartPending ||
       (installRequestedAt && Date.now() - installRequestedAt < INSTALL_FAIL_WINDOW_MS)) return false;
   // X7-F03：扩展任务在跑时 quitAndInstall 会先撞 before-quit 确认门，用户选
@@ -301,13 +329,72 @@ export function installNow(): boolean {
     return false;
   }
   installRequestedAt = Date.now();
+  installQuitFired = false;
   if (target === 'mac') {
     macRestartPending = true;
     app.quit();
     return true;
   }
-  updater.quitAndInstall(true, true);
-  return installRequestedAt !== 0;
+  const version = status.availableVersion ?? '';
+  // 安装结果只能跨越进程边界判定：落一个 pending 标记，下次启动对照版本号。
+  writeInstallPending({
+    fromVersion: app.getVersion(),
+    toVersion: version,
+    installerPath: status.installerPath,
+    at: installRequestedAt
+  });
+  setStatus({ state: 'installing' });
+  pushUpdaterNotify(installStartNotifyText(version));
+  console.log(
+    '[updater] install accepted:', app.getVersion(), '→', version || '?',
+    '| timeline:', updaterInstallLogPath(),
+    '| quitting in', INSTALL_UI_DELAY_MS, 'ms'
+  );
+  // 先让「正在安装」渲染出来再退：无提示消失是 beta.3 的主要吐槽点。
+  installQuitTimer = setTimeout(() => {
+    installQuitTimer = null;
+    installQuitFired = true;
+    if (!updater) return;
+    console.log('[updater] quitAndInstall(silent=true, forceRun=true)');
+    updater.quitAndInstall(true, true);
+  }, INSTALL_UI_DELAY_MS);
+  installQuitTimer.unref?.();
+  return true;
+}
+
+/**
+ * 上次「重启更新」的结论（应用启动时一次性收口）。
+ * - pending.toVersion === 当前版本 → 安装成功，告知用户已更新；
+ * - 否则 → 安装没生效：给可操作的提示（优先指向仍在的安装包），并把看门狗结论写进日志。
+ * 看门狗自己的时间线在 logs/updater-install.log，出问题只认这两处。
+ */
+function reportPreviousInstallResult(): void {
+  const pending = readInstallPending();
+  if (!pending) {
+    // 没有 pending 就顺手清掉可能残留的 outcome（例如用户手动删了应用）
+    clearInstallMarkers();
+    return;
+  }
+  const current = app.getVersion();
+  const outcome = readInstallOutcome();
+  console.log(
+    '[updater] previous install:', pending.fromVersion, '→', pending.toVersion,
+    '| running:', current, '| watchdog:', outcome ? `${outcome.outcome} (${outcome.detail})` : '<none>',
+    '| timeline:', updaterInstallLogPath()
+  );
+  notifyWsId = activeWsId();
+  if (pending.toVersion && current === pending.toVersion) {
+    pushUpdaterNotify(t('已更新到 v{{version}}', { version: current }));
+  } else {
+    console.warn('[updater] previous update did not apply:', pending);
+    const installerStillThere = !!pending.installerPath && fs.existsSync(pending.installerPath);
+    pushUpdaterNotify(
+      installerStillThere
+        ? t('上次更新未完成，可在「设置 → 关于」获取安装包并手动安装')
+        : t('上次更新未完成，可在「设置 → 关于」重新检查更新')
+    );
+  }
+  clearInstallMarkers();
 }
 
 /** Squirrel closes windows before before-quit. Invoke it only after the host has drained. */
@@ -339,6 +426,14 @@ export function noteInstallDeferred(): void {
   if (!installRequestedAt) return;
   installRequestedAt = 0;
   macRestartPending = false;
+  if (installQuitTimer) {
+    clearTimeout(installQuitTimer);
+    installQuitTimer = null;
+  }
+  // 安装没发生（quitAndInstall 还没发出）：pending 标记必须撤掉，
+  // 否则下次启动会误报「上次更新未完成」。已发出就不能撤——安装器可能照样装完。
+  if (!installQuitFired) clearInstallMarkers();
+  if (status.state === 'installing') setStatus({ state: 'downloaded' });
   pushUpdaterNotify(t('更新已暂缓，将在下次退出工作台时完成安装'));
 }
 

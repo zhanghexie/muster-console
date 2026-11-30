@@ -116,8 +116,7 @@ const onlyChanged = runScope.scope === 'changed' || runScope.scope === 'changed-
 const withUnit = runScope.scope === 'full';
 const listOnly = argv.includes('--list');
 const daily = onlyChanged && !profile;
-// Directly edited specs can dominate a release comparison. CI uses the
-// existing specialist-suite budget for that selection, with the same tests.
+// Directly edited specs can dominate a release comparison.
 const budgetChanged = onlyChanged
   ? (changedListPath
     ? fs.readFileSync(changedListPath, 'utf8').split(/\r?\n/).filter(Boolean)
@@ -126,7 +125,10 @@ const budgetChanged = onlyChanged
 const directUnitTestCount = budgetChanged.filter(file => /test\/unit\/.*\.spec\.tsx?$/.test(file)).length;
 const broadDaily = daily && directUnitTestCount > 6;
 const ciReleaseComparison = broadDaily && process.env.GITHUB_ACTIONS === 'true';
-const capMs = !daily || ciReleaseComparison ? suiteBudgetMs(runScope.scope) : broadDaily ? 90_000 : 55_000;
+const suiteCapMs = suiteBudgetMs(runScope.scope);
+const dailyCapMs = broadDaily ? 90_000 : 55_000;
+// The offline stage of broad PR comparisons can exceed 175s on hosted runners.
+const capMs = ciReleaseComparison ? 420_000 : daily ? dailyCapMs : suiteCapMs;
 const deadline = testDeadline(capMs, process.env, suiteStarted);
 const budgetMs = Math.max(0, deadline - suiteStarted);
 const remaining = () => Math.max(0, deadline - Date.now());
@@ -252,9 +254,9 @@ function startUnitBatch(plan) {
       : plan.mode === 'files'
         ? [vitestBin, 'run', ...plan.files]
       : [vitestBin, 'run'];
-  // Broad CI comparisons still run both phases in sequence. Each phase gets
-  // the bounded specialist allowance, while local/full runs share one deadline.
-  const unitDeadline = ciReleaseComparison ? testDeadline(capMs) : deadline;
+  // CI starts each component batch with its own specialist deadline.
+  // Local and full runs share the offline stage's deadline.
+  const unitDeadline = ciReleaseComparison ? testDeadline(suiteCapMs) : deadline;
   const unitBudget = Math.max(0, unitDeadline - Date.now());
   if (unitBudget === 0) return Promise.resolve({ code: 1, ms: 0, out: '时间预算已用完，组件测试未执行。', timedOut: true });
   return execute(process.execPath, args, {

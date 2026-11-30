@@ -17,6 +17,8 @@ export type UpdaterState =
   | 'downloading'
   /** 安装包已就绪，可发起升级 */
   | 'downloaded'
+  /** 已把安装交给系统安装器，应用即将退出重启（此间不可再发安装/切渠道） */
+  | 'installing'
   | 'error';
 
 export function isUpdateChannel(value: unknown): value is UpdateChannel {

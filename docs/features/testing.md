@@ -70,7 +70,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - `test/helpers/resources.mjs`：离线进程与 Vitest **默认 2**，`TEST_JOBS=1` 可串行，任何正整数覆盖最多取 4；异常值回落 2。类型检查最多 2，Playwright 仍为 1。
 - 离线与 Vitest 分阶段执行；显式 Git 门禁中的类型检查与测试也分阶段执行，不叠加各自的进程池。
 - `test/helpers/lease.mjs`：同一 checkout 只允许一条测试/类型检查命令；重复命令快速失败并提示占用 PID，不再额外起一组 Worker。子阶段通过令牌复用父锁；正常退出释放，死进程锁可回收。不同 checkout 各自独立。
-- 日常内部预算 **55 秒**，显式全量 **一小时**，离线专项/单独组件/E2E 入口 **175 秒**。当一次发布改动直接修改超过 6 个组件 spec 时，日常预算扩大到 **90 秒**，覆盖这组明确的回归测试；其他日常运行保持 55 秒。`TEST_BUDGET_MS` 只能缩短对应预算，不能延长。2026-10-28 全量包含 654 个离线文件、667 个进程及组件全套，三分钟只完成六个进程；经用户同意放宽全量预算，专项和日常上限不变。
+- 日常内部预算 **55 秒**，显式全量 **一小时**，离线专项、单独组件测试和 E2E 入口 **175 秒**。一次改动直接修改超过 6 个组件 spec 时，本地日常预算为 **90 秒**，CI 离线阶段为 **420 秒**，CI 组件批次各为 **175 秒**。`TEST_BUDGET_MS` 只能缩短对应预算。2026-10-28 全量包含 654 个离线文件、667 个进程及组件全套，三分钟只完成六个进程，经用户同意将全量预算调整为一小时。2026-11-30 的 Beta CI 在 `jobs=4` 下，Windows 和 macOS 离线阶段均耗时 199 秒，因此给这类 CI 离线批次分配 420 秒。
 - `scripts/test-full.mjs` 让类型检查、完整离线测试和组件全套共用同一个截止时刻，并实时转发子阶段输出；`scripts/test-e2e.mjs` 让构建和 Electron E2E 共用截止时刻。Vitest/Playwright 配置内也设看门狗：全量内的 Vitest 继承全量截止时刻，单独调用仍受专项上限约束。`test/helpers/execute.mjs` 超时终止测试进程树（Windows `taskkill /T /F`），返回非零并明确输出“验证未完成”；未执行项不能算绿。
 - 显式全量中单个离线测试另有五分钟上限；超时只终止该测试进程树并记失败，继续执行余下测试，不能消耗整个全量预算。`turn-changes` 夹具在删除临时目录前释放文件监听，`test-policy` 以子进程退出断言守住该回归。
 - 上轮离线耗时缓存仍在 `.tmp/test-timings.json`，只用于慢文件优先；文件分片仍用 `// @test-shards N` + `TEST_SHARD` + `helpers/shard.mjs`，各分片受同一个并发/时间上限。
@@ -274,7 +274,7 @@ PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质�
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
 
-CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 175 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
+CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 420 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
 
 质量检查、打包、冒烟、清单和 PR 审查草稿均通过 `setup-node` 配置 Node.js 24。工作流引用的 checkout、setup-node 和工件 Actions 也声明 Node.js 24 运行时。打包应用启动时使用 Electron 自带的运行时。`test/packaging-file-filters.mjs` 检查 CI 的 Node.js 版本、Actions 兼容版本，以及浏览器安装步骤的顺序和平台条件。
 

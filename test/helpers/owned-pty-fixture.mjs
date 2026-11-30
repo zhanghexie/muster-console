@@ -8,6 +8,28 @@ import { createSharedCompiler } from './shared-compile.mjs';
 
 const require = createRequire(import.meta.url);
 
+/**
+ * Mirror the dev-build prep in src/main/pty/spawnHelper.ts for plain-node fixtures: npm's
+ * macOS prebuild can ship spawn-helper without its execute bits, and node-pty then fails with
+ * "posix_spawnp failed." The Electron main repairs it at startup; a node test process never
+ * reaches that code, so the fixture repairs the same file before spawning.
+ */
+function prepareDarwinSpawnHelper() {
+  if (process.platform !== 'darwin') return;
+  const packageRoot = path.dirname(require.resolve('node-pty/package.json'));
+  const candidates = [path.join(packageRoot, 'build', 'Release', 'spawn-helper'),
+    ...(fs.existsSync(path.join(packageRoot, 'prebuilds'))
+      ? fs.readdirSync(path.join(packageRoot, 'prebuilds')).map(name => path.join(packageRoot, 'prebuilds', name, 'spawn-helper'))
+      : [])];
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    const stat = fs.statSync(file);
+    if (!(stat.mode & 0o111)) fs.chmodSync(file, (stat.mode & 0o777) | 0o111);
+    fs.accessSync(file, fs.constants.X_OK);
+    return;
+  }
+}
+
 export function readPtyRecords(file) {
   if (!fs.existsSync(file)) return [];
   const contents = fs.readFileSync(file, 'utf8');
@@ -25,6 +47,7 @@ export async function runPtyFixtureChild(testUrl, marker, { executable = process
 }
 
 export async function loadOwnedPtyFixture(resources, compiledDir) {
+  prepareDarwinSpawnHelper();
   const compile = createSharedCompiler(process.cwd(), compiledDir);
   const load = file => import(pathToFileURL(compile(file)).href);
   const shim = path.join(compiledDir, 'node_modules', 'node-pty');

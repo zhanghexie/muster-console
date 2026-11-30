@@ -80,6 +80,17 @@ async function exercise(mode) {
     cwd: root, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true
   });
   let stderr = ''; child.stdout.resume(); child.stderr.on('data', chunk => { stderr = (stderr + String(chunk)).slice(-4000); });
+  // The IPC channel can close between the connected check and send() — the child may exit
+  // during a delivery acknowledgement. A failed send is then an EPIPE emitted as a
+  // ChildProcess 'error' event, which would otherwise crash this process instead of the
+  // fixture being reported through the normal failure path.
+  const errors = [];
+  child.on('error', error => errors.push(error.message));
+  const send = message => {
+    if (!child.connected) return false;
+    try { child.send(message, error => { if (error) errors.push(error.message); }); return true; }
+    catch (error) { errors.push(error.message); return false; }
+  };
   const childExit = new Promise(resolve => child.once('exit', (code, signal) => resolve({ code, signal })));
   const delivery = new GuiPiDesktopDelivery(() => hostTurn, () => child.connected, reason => reports.push(reason), 2000,
     globalMode ? { stager: vault.stager, issuer: vault.issuer, inspectMarker: () => globalBarrier.inspect() } : undefined);
@@ -222,11 +233,11 @@ async function exercise(mode) {
       if (message.method === 'desktop.deliveryAbandon') { delivery.abandon(message.generation, message.args.toolCallId, message.args.proof); return; }
       throw new Error('Unknown fixture call');
     };
-    void execute().then(result => { if (child.connected && !controller.signal.aborted) child.send({ type: 'reply', id: message.id, ok: true, result }); },
-      error => { if (child.connected && !controller.signal.aborted) child.send({ type: 'reply', id: message.id, ok: false, error: error.message }); })
+    void execute().then(result => { if (!controller.signal.aborted) send({ type: 'reply', id: message.id, ok: true, result }); },
+      error => { if (!controller.signal.aborted) send({ type: 'reply', id: message.id, ok: false, error: error.message }); })
       .finally(() => controls.delete(message.id));
   });
-  child.send({ type: 'start', mode, compiled, dir });
+  send({ type: 'start', mode, compiled, dir });
   const timeout = setTimeout(() => { failure = 'child fixture timed out'; child.kill(); finish(); }, 15000);
   try {
     const exitOrDone = await Promise.race([finished.then(() => 'done'), childExit.then(() => 'exit')]);
@@ -250,6 +261,10 @@ async function exercise(mode) {
     }
     const success = mode === 'normal' || mode === 'win32' || mode === 'parallel';
     if (success) {
+      // A closed channel only ever happens on the exit modes; a live delivery that cannot
+      // reach its child must still fail loudly instead of being swallowed by the guard.
+      assert.deepEqual(errors.filter(message => !/EPIPE|ERR_IPC_CHANNEL_CLOSED|channel closed/i.test(message)), [],
+        `unexpected child IPC errors: ${errors.join('; ')}`);
       assert.equal(ackCount, 1, JSON.stringify({ mode, globalMode, reports, doneMessage }));
       assert.deepEqual(reports, []);
       const replay = await delivery.acknowledge(1, 'call-1', observedProof, expectedDigest, new AbortController().signal);

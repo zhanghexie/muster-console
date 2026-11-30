@@ -1,3 +1,6 @@
+/** Two frames at the ticker's maximum rate; a snap or trim moves well past this. */
+const MAX_SAMPLE_STEP_PX = 32;
+
 export default async function ({ page, capture, assert, theme, width }) {
   const indicator = page.locator('.thinking-indicator');
   const viewport = page.locator('.thinking-live-text');
@@ -17,6 +20,10 @@ export default async function ({ page, capture, assert, theme, width }) {
   });
 
   await indicator.waitFor();
+  // Neighboring Markdown paragraphs may still use their intrinsic size on the first frame.
+  await page.waitForFunction(() => ['previous-content', 'following-content'].every(testId =>
+    document.querySelector(`[data-testid="${testId}"] .md-body > p`)?.checkVisibility({ contentVisibilityAuto: true })
+  ));
   const initial = await positions();
   assert.equal(initial.row.height, 24);
   assert.equal(await indicator.evaluate(el => getComputedStyle(el).contain), 'layout paint');
@@ -35,7 +42,9 @@ export default async function ({ page, capture, assert, theme, width }) {
       setTimeout(() => {
         if (!active || !track.textContent) return;
         const { x, y } = track.getBoundingClientRect();
-        samples.push({ timestamp, x, y });
+        // Read the clock at the read itself: the rAF timestamp can be far older than the
+        // paint this box reflects, which would fabricate a huge per-sample jump.
+        samples.push({ timestamp: performance.now(), x, y });
       }, 0);
     }
     requestAnimationFrame(sample);
@@ -55,7 +64,12 @@ export default async function ({ page, capture, assert, theme, width }) {
   assert.ok(samples.every(sample => Math.abs(sample.y - last.y) < 0.01), 'glyphs stayed on the same line');
   const deltas = samples.slice(1).map((sample, index) => samples[index].x - sample.x);
   assert.ok(Math.min(...deltas) >= -0.75, `track moved backwards by ${-Math.min(...deltas)}px`);
-  assert.ok(Math.max(...deltas) < 7, `track jumped ${Math.max(...deltas)}px in one sample`);
+  // The ticker clamps a frame to MAX_RENDER_RATE * (1/30s) and trims the track by at least
+  // MIN_TRACK_KEEP, so a snap would move the track far more than any animated step. Samples
+  // can also span several frames on a loaded runner or cluster when reads catch up, so bound
+  // the step itself instead of deriving a rate from the sampling clock.
+  const maxStep = Math.max(...deltas);
+  assert.ok(maxStep <= MAX_SAMPLE_STEP_PX, `track jumped ${maxStep.toFixed(2)}px in one sample`);
   const intervals = samples.slice(1).map((sample, index) => sample.timestamp - samples[index].timestamp).sort((a, b) => a - b);
   console.log(`[thinking ${theme}/${width}] frames=${samples.length} p50=${intervals[Math.floor(intervals.length * 0.5)].toFixed(1)}ms p95=${intervals[Math.floor(intervals.length * 0.95)].toFixed(1)}ms maxStep=${Math.max(...deltas).toFixed(2)}px`);
   assert.deepEqual(await positions(), initial);
@@ -120,6 +134,42 @@ export default async function ({ page, capture, assert, theme, width }) {
   assert.match(await page.locator('.thinking-indicator-badge').textContent(), /^已思考 · \d+\.\ds$/);
   assert.deepEqual(await positions(), initial);
   await capture('finished');
+
+  // 字阶契约（2026-10-31 截图回归）：带工具数的完成徽章与普通徽章必须同字号/同行高。
+  // 此前分组摘要行没声明字号，继承正文 15px → 整个徽章大一圈；计数又单独降成 13px。
+  const typeScale = () => page.evaluate(() => {
+    const read = selector => {
+      const el = document.querySelector(selector);
+      if (!el) return null;
+      const css = getComputedStyle(el);
+      return { fontSize: css.fontSize, lineHeight: css.lineHeight, height: el.getBoundingClientRect().height };
+    };
+    return {
+      control: getComputedStyle(document.documentElement).getPropertyValue('--font-control').trim(),
+      badge: read('.thinking-indicator-badge'),
+      count: read('.tool-call-group-count'),
+      row: read('.thinking-indicator')
+    };
+  });
+  const plainScale = await typeScale();
+  assert.equal(plainScale.badge.fontSize, plainScale.control, 'the plain badge sits on the control type token');
+  await call('startToolGroup');
+  await call('startThinkingInGroup');
+  await call('push', '确认测试状态');
+  await page.waitForFunction(() => document.querySelector('.thinking-live-content')?.textContent === '确认测试状态');
+  await call('finish');
+  await page.locator('.thinking-indicator-after > .tool-call-group-count').waitFor();
+  await page.locator('.thinking-indicator-live').waitFor({ state: 'detached' });
+  const countedScale = await typeScale();
+  assert.equal(await page.locator('.tool-call-group-count').first().textContent(), '1 个工具');
+  assert.equal(countedScale.badge.fontSize, plainScale.badge.fontSize, 'the counted badge must not enlarge over the plain badge');
+  assert.equal(countedScale.badge.lineHeight, plainScale.badge.lineHeight);
+  assert.equal(countedScale.badge.height, plainScale.badge.height, 'the counted badge must not grow taller');
+  assert.equal(countedScale.count.fontSize, plainScale.badge.fontSize, 'the tool count shares the row type scale');
+  assert.equal(countedScale.row.height, 24, 'the summary row keeps its 24px slot');
+  await capture('finished-with-tools');
+  await call('restart');
+  await page.locator('.tool-call-group-details').waitFor({ state: 'detached' });
 
   await call('startToolGroup');
   const summary = page.locator('.tool-call-group-details > summary');
