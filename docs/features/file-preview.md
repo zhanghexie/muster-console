@@ -62,7 +62,7 @@ Web 沙箱无法依赖父页的 SameSite Cookie，故通过 `fs.createPreview(re
 
 - 新增特权协议 `muster-ext://f/<encodeURIComponent(绝对路径)>`（`shared/filePreview.buildExternalFileUrl`；`f` 是哑 host，避免盘符进 hostname 被改写；UNC 同样整体编码）。主进程 `workspaceFsProtocol.ts` 注册，handler 只接受绝对路径，经 `serveWorkspaceFile`（stat isFile 校验、Range/206 支持）只读服务。安全姿态与 `fs:readExternal` 一致：渲染层发起的绝对路径预览，无任何写路径。
 - FileMediaPreview / FileDocPreview 接 `external` prop：src 换成 muster-ext URL；外部文件 stat 走 `shell.statPaths`（无大小信息，跳过 0 字节检查——传 size=null，不能拿 0 当未知值，曾误杀成「文件为空」）。
-- 入口仍是既有闸口：聊天链接/终端扫描 → SideToolsPanel 判定（工作区内 `openPath`；找不到且是完整路径 → 磁盘级 stat → `openExternal`），md 预览里的 file:/// 绝对链接同样可达。
+- 入口仍是既有闸口：聊天链接/终端扫描 → SideToolsPanel 判定（工作区内 `openPath`；找不到且是完整路径 → 磁盘级 stat → `openExternal`），md 预览里的绝对路径（含 `D:/…` 盘符形态）与 `file:///` 链接同样可达。
 - **信任边界（明示）**：外部只读通道对路径**无工作区范围约束**——除桌面渲染层外，web 网关的 `/media/ext/<任意绝对路径>` 路由复用同一 handler，经 token 鉴权后即可**只读访问磁盘上任意绝对路径文件**。即：持有访问 token 的手机/浏览器客户端拥有与桌面渲染层等同的「全盘只读」面（无写路径）。这是与 `fs:readExternal` 一致的有意信任边界，不是泄漏面；如需收窄，候选方案为 `/media/ext` 只服务本会话经 openExternal 打开过的路径白名单（未实施）。
 
 ## 自定义协议的硬前提：默认 UA 必须纯 ASCII
@@ -93,10 +93,27 @@ Web 沙箱无法依赖父页的 SameSite Cookie，故通过 `fs.createPreview(re
 - `.ws-file-link` 为 inline-flex + 图标间隙；链接一律不加下划线（用户验收，蓝色/图标即示意）。
 - 文件链接使用原生 `title` 悬浮展示目标原地址（URI 编码转为可读文字，非法编码保留原样）；自动生成的 `muster-file:` 链接展示原路径与行列号。悬浮地址保留 `/E:/...` 原形态，实际会话打开时由路径解析器兼容为 `E:/...`。组件回归见 `test/unit/markdown-file-links.spec.tsx`。
 
+### 点击路由：两个表面各有一层解析
+
+同一段 Markdown 在会话里由 `chatSurface/onFileLink.handleChatFileLink` 处理，在文件面板 md 预览里由 `components/FileEditor` 的 `onMdLink` + `shared/workspaceRelPath.resolveDocLink` 处理；两层都必须认得同一批本地形态，否则链接「有悬浮提示但点了没反应」（2026-12 用户实证：预览里的 `D:/…/test_public_browser_routing.py` 点击无动作——`resolveDocLink` 把盘符 `D:` 当 scheme 丢掉后静默 return）。
+
+| href 形态 | 会话（handleChatFileLink） | md 预览（resolveDocLink → FilesPanel 闸口） |
+| --- | --- | --- |
+| `http(s)://` | ChatLinkBoundary → 内置浏览器；右键可切系统浏览器 | 原生 `target=_blank` 锚点 → 系统浏览器（主进程 `setWindowOpenHandler` 只外链 http(s)） |
+| `D:/x`、`D:\x`、`//server/share`、`/home/x` | 原样绝对路径 → 闸口 | 绝对目标直通（不拼当前文档目录），盘符/UNC 归一为反斜杠 |
+| 相对路径（`./x.md`、`../a/b.ts`） | 相对会话 cwd 解析 | 相对当前文档所在目录解析 |
+| `file://`、`muster-file:` | 解出本地路径（保留 `:行:列`） | 解出本地路径后交闸口 |
+| `javascript:`、`ftp:` 等 | `defaultUrlTransform` 清空 href → 渲染成纯文本，不留死链 | 同上；`resolveDocLink` 对非文件 scheme 返回 null |
+
+- 绝对路径一律进 FilesPanel 闸口：工作区内正常打开；区外存在文件走外部只读预览；区外缺失提示「文件不存在：路径」，是目录提示「这是一个目录，未打开预览：路径」（不再把内部原因 `path outside workspace roots` 直接弹给用户）。
+- 安全边界：只有「本地路径形态 / `file://` / `muster-file:` / http(s)」能被路由；其余协议既不产生锚点也不进文件面板，闸口只读、不因链接放宽工作区写入范围。
+- 回归：`test/workspace-rel-path.mjs`（解析矩阵，含盘符/UNC/POSIX 绝对与 `javascript:`）、`test/unit/markdown-preview-file-links.spec.tsx`（md 预览点击绝对路径 / 相对路径 / 外链 / `javascript:`）、`test/unit/workspace-file-trees.spec.tsx`（闸口的区外存在/缺失/目录三态）、`test/unit/chat-link-navigation.spec.tsx`（会话点击与右键系统打开）。
+
 ## 关键文件
 
 ```
 src/shared/filePreview.ts        预览/图标分类、DOC_PREVIEW_CAP、muster-ext URL
+src/shared/workspaceRelPath.ts   md 预览链接解析（相对/绝对/file:///muster-file:）
 src/shared/archiveZip.ts         zip 中央目录解析（zip64；inflate 注入）
 src/shared/archiveTar.ts         tar 遍历（GNU L/PAX）+ gunzip（DecompressionStream）
 src/shared/pptxOutline.ts        pptx 大纲提取
