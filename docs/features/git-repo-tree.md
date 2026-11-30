@@ -93,7 +93,7 @@ Worktree 用 `CustomSelect` 列出检出并指明当前项。选项包括当前�
 
 `test/git-host-environment.mjs` 用真实 A/B 源仓、两组任务和另一个带用户暂存文件的仓，覆盖客户端缓存后环境变更、全局配置读取与认证环境接纳、危险参数拒绝、创建/准备/事实/合入/清理/回滚、记忆提交、子模块 gitlink 判断与交验门；指定来源正确，另一仓的 HEAD、索引、状态及文件字节保持不变。
 
-`test/git-workspace-roots.mjs` 使用真实 Git/磁盘，覆盖非 Git 默认根与第二根仓、重叠/别名去重、最具体根、工作区与版本在途隔离、手动刷新、登记撤销、linked 检出身份与 Junction 拒绝。`git-discovery-cache.mjs` 保留首次列表/预检并发只扫一次及派活/归档复用快照回归，`worktree-management.mjs` 覆盖旧树与外置树生命周期。`git-repo-tree.mjs`、`gitpanel-split-pure.mjs` 覆盖分组 ID/祖先链和身份变更不复用旧摘要。
+`test/git-workspace-roots.mjs` 使用真实 Git/磁盘，覆盖非 Git 默认根与第二根仓、重叠/别名去重、最具体根、工作区与版本在途隔离、手动刷新、登记撤销、linked 检出身份与 Junction 拒绝。`git-discovery-cache.mjs` 保留首次列表/预检并发只扫一次及派活/归档复用快照回归，`worktree-management.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 覆盖旧树与外置树生命周期。`git-repo-tree.mjs`、`gitpanel-split-pure.mjs` 覆盖分组 ID/祖先链和身份变更不复用旧摘要。
 
 `test/git-discovery-errors.mjs` 使用真实 Git 加确定性的 EACCES 注入，覆盖部分/全部失败、错误缓存/恢复、离线根不复活仓行、IPC 上限、扫描不完整禁止隔离和全区刷新版本检查。`test/unit/git-workspace-roots.spec.tsx` 九项实际 Hook/行组件回归覆盖选仓/折叠、失败重试、旧列表/status/diff、根事件、卸载与成员撤销；`git-hidden-view-persist.spec.tsx` 验证全失败不误导初始化。`test/e2e/worktree-storage.spec.ts` 在独立 Electron 沙盒/随机 Web 网关验证多根真实列表、第二根选仓、离线源根与重试恢复。仓库栏深浅主题 320/140px 四图已查看，源文件夹现改为单行名称、悬停路径，140px 下名称沿用普通目录截断。失败提示常规/390px 四图也已逐张查看，位于同一 `.tmp/ui-captures/workspace-git-roots/`；不等同真实用户工作区的端到端性能基准。
 

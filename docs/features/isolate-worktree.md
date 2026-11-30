@@ -405,7 +405,7 @@ UE 类工程的真实形态：主仓 + `Plugins/` 下每插件一个**嵌套独�
 - Worker 脏检查与兜底提交覆盖全组，按最深子仓到容器的顺序提交；宿主协议源模板不再假设隔离目录名必须为 `.worktrees`。
 - 位置迁移减少主工程递归扫描涉及的目录，不能等同于已量化 CPU 改善。默认 rg 原本就跳隐藏目录；watcher 回调过滤只减少下游处理。Git 摘要缓存、single-flight 和并发上限保留。
 
-回归入口：`test/worktree-management.mjs`（真实 Git）、`test/multi-repo-worktree.mjs`、`test/git-workspace-resolve.mjs`、设置/Git 面板组件测试及 `test/e2e/worktree-storage.spec.ts`。E2E 使用独立 cwd 的临时沙箱，不重置正在运行的开发实例。完整实施验收见 worktree-management-plan。
+回归入口：`test/worktree-management.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论），原覆盖真实 Git 旧树与外置树生命周期、`test/multi-repo-worktree.mjs`、`test/git-workspace-resolve.mjs`、设置/Git 面板组件测试及 `test/e2e/worktree-storage.spec.ts`。E2E 使用独立 cwd 的临时沙箱，不重置正在运行的开发实例。完整实施验收见 worktree-management-plan。
 
 ### 主仓让路与共享 stash 隔离
 

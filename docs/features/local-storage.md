@@ -82,6 +82,6 @@
 | `src/main/extensions/extensionAppSystem.ts` | 全局扩展包与工作区激活登记和生命周期 |
 | `src/shared/i18n/locales/fragments/local-storage.ts` | 新增中英文文案 |
 
-定向回归覆盖共享 worktree 的依赖闭包、后加入的引用、失败保留、截图与日志身份、扩展工作区停用及建议项重新计算。`test/local-storage-worktree-integration.mjs` 使用隔离真实 Git 和会话服务验证缺失登记、未合入分支保留及显式丢弃后的共享 worktree 删除。`test/local-storage-dependencies-visual.mjs` 用生产设置组件验证焦点、依赖确认和可选项，覆盖深浅主题与宽窄窗口。`test/e2e/local-storage-ipc.spec.ts`、`test/e2e/local-storage-manual-scan.spec.ts` 和 `test/e2e/local-storage-batch.spec.ts` 使用隐藏 Electron 窗口、隔离 userData 和真实 preload / IPC 验证依赖清单、手动扫描与批量结果，会话后端由测试替身驱动。
+定向回归覆盖共享 worktree 的依赖闭包、后加入的引用、失败保留、截图与日志身份、扩展工作区停用及建议项重新计算。`test/local-storage-worktree-integration.mjs` 使用隔离真实 Git 和会话服务验证缺失登记、未合入分支保留及显式丢弃后的共享 worktree 删除。`test/local-storage-dependencies-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 用生产设置组件验证焦点、依赖确认和可选项，覆盖深浅主题与宽窄窗口。`test/e2e/local-storage-ipc.spec.ts`、`test/e2e/local-storage-manual-scan.spec.ts` 和 `test/e2e/local-storage-batch.spec.ts` 使用隐藏 Electron 窗口、隔离 userData 和真实 preload / IPC 验证依赖清单、手动扫描与批量结果，会话后端由测试替身驱动。
 
-`test/e2e/local-storage-maintenance.spec.ts` 在两次启动之间验证「其他数据」的确认、排队和实际文件清理，并核对未选数据。`test/local-storage-maintenance-visual.mjs` 覆盖深浅主题及宽窄窗口下的确认与等待重启状态。主进程回归覆盖 SQLite 伴随文件、文件占用时的还原和重试、程序中断与跨目录链接。
+`test/e2e/local-storage-maintenance.spec.ts` 在两次启动之间验证「其他数据」的确认、排队和实际文件清理，并核对未选数据。`test/local-storage-maintenance-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 覆盖深浅主题及宽窄窗口下的确认与等待重启状态。主进程回归覆盖 SQLite 伴随文件、文件占用时的还原和重试、程序中断与跨目录链接。

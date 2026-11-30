@@ -1,5 +1,6 @@
 /** Production CenterPanel event/geometry contract. CSS hit testing, Gaussian blur,
- * native DataTransfer and iframe routing are verified by center-split-production-visual.mjs. */
+ * native DataTransfer and iframe routing are not asserted here; their Chromium capture was retired in the
+ * 2026-11-29 suite trim (see docs/features/testing.md), so jsdom 层只保留事件/几何契约。 */
 import React from 'react';
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { vi } from 'vitest';

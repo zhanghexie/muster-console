@@ -98,7 +98,10 @@ const EXCLUDE = new Set([
   // Claude GUI driver 在线冒烟（T2.1）：同上鉴权前提，驱动 ClaudeRuntimeDriver 本体
   'claude-driver-smoke.mjs',
   // ACP GUI driver 在线冒烟（T5.2）：要本机 opencode/gemini ACP CLI + 厂商鉴权
-  'acp-driver-smoke.mjs'
+  'acp-driver-smoke.mjs',
+  // Worker 工作树守卫的多仓真实快照管线（172s，4 分片）：改为手动专项，只在
+  // workerTreeGuard/worktreeTaskWorker 源码变更时跑，不进发布前全量（见 docs/features/testing.md）。
+  'task-worktree-worker-guard.mjs'
 ]);
 
 const argv = process.argv.slice(2);

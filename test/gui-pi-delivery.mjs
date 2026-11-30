@@ -1,3 +1,4 @@
+// @test-shards 2
 /** Supervised IPC fixture + real Pi AgentSession, gateway, Cua and SQLite receipt. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -7,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { Type } from '@earendil-works/pi-ai';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { inShard } from './helpers/shard.mjs';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';
 
 const root = process.cwd(), prefix = 'gui-pi-delivery-';
@@ -297,9 +299,10 @@ try {
   release();
   await descendant;
   delivery.close();
-  for (const mode of ['normal', 'win32', 'parallel', 'rewrite', 'missing-result', 'projection-change', 'tamper-in-transit', 'stop', 'host-change',
+  // 两条交付路径的场景块互不共享状态：分片 0 跑本机交付，分片 1 跑全局交付。
+  if (inShard(0)) for (const mode of ['normal', 'win32', 'parallel', 'rewrite', 'missing-result', 'projection-change', 'tamper-in-transit', 'stop', 'host-change',
     'desktop-change', 'generation-change', 'target-change', 'indicator-change', 'duplicate', 'duplicate-in-ack', 'exit', 'stop-in-lock', 'exit-in-lock', 'timeout-in-lock']) await exercise(mode);
-  for (const mode of ['normal', 'win32', 'parallel', 'rewrite', 'missing-result', 'tamper-in-transit', 'stop', 'host-change',
+  if (inShard(1)) for (const mode of ['normal', 'win32', 'parallel', 'rewrite', 'missing-result', 'tamper-in-transit', 'stop', 'host-change',
     'generation-change', 'target-change', 'indicator-change', 'duplicate', 'duplicate-in-ack', 'exit',
     'stop-during-ack', 'exit-during-ack', 'missing-tool-name']) await exercise(`global-${mode}`);
   console.log('gui-pi-delivery: real Pi IPC, gateway, Cua/Win32 and durable lifetime boundaries passed');

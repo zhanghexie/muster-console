@@ -48,7 +48,7 @@
 
 - `test/chat-search.mjs`：text part / host / thinking / 大小写 / 分组
 - `test/unit/chat-find-bar.spec.tsx`：开合、Ctrl+F 劫持、计数导航、范围列表、mark 高亮、Esc 关浮条（含下层 overlay / IME）
-- `test/chat-find-split-visual.mjs`：生产CenterPanel/查找控制器/浮条/高亮/CSS，真实Ctrl+F和顶栏图标、两/三分屏、分隔线改宽、顶栏避让及mark行内不重排，深浅主题；仅IPC与消息叶内容为替身。
+- `test/chat-find-split-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）：生产CenterPanel/查找控制器/浮条/高亮/CSS，真实Ctrl+F和顶栏图标、两/三分屏、分隔线改宽、顶栏避让及mark行内不重排，深浅主题；仅IPC与消息叶内容为替身。
 - `test/e2e/chat-find-split.spec.ts`：当前源码构建的隔离Electron，实际App快捷键、第二/第一格普通文本点击路由、宽度跟随和顶栏图标，深浅主题。
 - `test/unit/node-main/chat-history-search*.spec.ts`：有界页扫描、snippet 上限、取消、调用者隔离与域退出。
 - `test/e2e/chat-sparse-history.spec.ts`：真实 Electron 万条历史、搜索未加载目标、高亮/回填/回尾/重启。

@@ -32,7 +32,7 @@
 - `test/session-list-search.mjs` / `test/git-repo-search.mjs`：匹配纯函数
 - `test/unit/search-bar.spec.tsx`：计数 / 清空 / Esc
 - `test/unit/left-session-search.spec.tsx`：左栏过滤 / 计数 / 空态 / Esc
-- `node test/selection-controls-visual.mjs`：生产左栏和工作区组件搭配模拟 IPC，在 Chromium 中真实拖动验证导航、控件禁选，以及正文、搜索和重命名可选；覆盖深浅主题与 780/390px。
+- `node test/selection-controls-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）：生产左栏和工作区组件搭配模拟 IPC，在 Chromium 中真实拖动验证导航、控件禁选，以及正文、搜索和重命名可选；覆盖深浅主题与 780/390px。
 - `test/unit/git-repo-search.spec.tsx`：仓库搜索防抖与 Esc 关闭
 
 ## 已知边界

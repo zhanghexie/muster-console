@@ -70,7 +70,7 @@ MiMo Code 的 `mimo-code` 预设使用独立 ACP 身份。先查 PATH 与常用 
 
 分组只改变展示顺序与布局，保存及切换仍使用原有 provider/model 组合或外部不透明 ID；参数目录、白名单与跟随默认语义不变。已有外部目录快照缺少分组时保留普通列表，手动刷新后可取得新元数据。没有结构化短名的外部条目保留引擎原名，例如 Qwen 的渠道前缀；本次没有添加单独 Harness 的名称清洗规则。
 
-`test/unit/harness-model-presentation.spec.tsx` 覆盖首字符图标、分组名称、搜索和同名模型的选择身份。`npm run test:visual -- harness-model-groups-visual` 用真实组件核对图标位置、分隔线样式、窄窗分步视图和共享选择器的键盘操作。
+`test/unit/harness-model-presentation.spec.tsx` 覆盖首字符图标、分组名称、搜索和同名模型的选择身份。`npm run test:visual -- harness-model-groups-visual`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 用真实组件核对图标位置、分隔线样式、窄窗分步视图和共享选择器的键盘操作。
 
 ## 原生权限与会话设置
 

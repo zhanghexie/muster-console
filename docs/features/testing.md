@@ -81,7 +81,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
 - 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
 - 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
-- `task-worktree-worker-guard.mjs` 的多仓深层快照单独分片；其余真实子模块、钩子和身份变更场景分布在另外三个分片。夹具禁用无关的自动维护，子模块先提交到源仓再创建 linked worktree，不重复拆建。
+- `task-worktree-worker-guard.mjs` 的多仓深层快照单独分片；其余真实子模块、钩子和身份变更场景分布在另外三个分片。夹具禁用无关的自动维护，子模块先提交到源仓再创建 linked worktree，不重复拆建。该文件自 2026-11-29 起改为手动专项（见下文「发布前全量瘦身」）：guard 与 `worktreeTaskWorker` 源码变更时手动 `node test/task-worktree-worker-guard.mjs`，不进 `test:full`。
 
 ### 为什么移出默认档
 
@@ -92,6 +92,72 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 依赖分析只在同一次分析内缓存重复入口闭包和已解析节点，不跨改动复用；纯 spec 改动不建源码图。已知依赖命中优先于不相关 alwaysRun 地板，宽泛改动优先冒烟与直接修改的测试。另修复两类无关扩大：`load('main/...ts')` 包装调用可解析为入口；测试读取单个源码文件、同时遍历临时夹具，不再被当成全仓扫描。`test/impact-select.mjs` 保守兜底和闭包守卫继续有效。
 
 实测：混合脏工作区下，16 个离线文件 + 6 个组件 spec 通过，首轮包含选范围 **40.967 秒**；依赖分析减重后两轮分别 **16.581 秒**、**17.803 秒**，默认并发 2。提交前的独立索引快照包含本任务改动，日常档选中 9 个离线文件 + 2 个组件 spec，全部通过，含选范围 **8.379 秒**；加上三套冷类型检查共 **24.1 秒**。依赖分析与测试卫生专项另行通过。三分钟截止与进程树清理由缩短预算的真实子进程回归验证；本轮未执行完整套件，也未声称全套能在三分钟内全部通过。计时随电脑负载变化。
+
+### 发布前全量瘦身（2026-11-29）
+
+用户要求：`test:full -- --full` 是发布前门禁，把墙钟从约 50 分钟压到 ≤25 分钟（jobs=2），**不靠 skip、不靠放宽断言**，只删重复/低价值用例、合并场景、给保留的慢文件加分片。
+
+基线取上一轮完整日志 `.tmp/full-test-20261129.log`：`43/1094 failed 3044214ms`（50.7 分钟）。runner 是单一队列 + jobs=2，墙钟 ≈ 队列总耗时/2 + 组件单测，所以删一个文件省的是它耗时的一半。按该日志分桶：视觉 1280s、真实 Git/工作树 1743s、daily（944 个文件）1989s、audit 35s、组件单测 504s。
+
+**保留的视觉 smoke（少量、覆盖真实渲染技术或真实像素断言）**
+
+| 文件 | 耗时 | 独特性 |
+|------|------|--------|
+| `thinking-live-visual.mjs` | 36s | 思考态在真实合成器上的在场动画 |
+| `keyboard-focus-visual.mjs` | 16s | 真实键盘走查与计算后的焦点环、forced-colors 回退（jsdom 无计算样式） |
+| `activity-indicators-visual.mjs` | 15s | 退场后完成态的 DOM 卸载与图标离场 |
+| `terminal-escape-visual.mjs` | 15s | 真实 xterm 的 ANSI 转义渲染 |
+| `window-material-visual.mjs` | 14s | 原生材质遮底的透明 alpha 像素（PNG） |
+| `frame-gap-visual.mjs` | 11s | 外缘净间距与四边像素 |
+| `select-badge-visual.mjs` | 9s | 描边/文字对比度阈值（≥1.25 / ≥4.5） |
+| `turn-diff-preview-visual.mjs` | 9s | 异步 Diff 加载每个可见帧不覆盖触发行 |
+| `git-history-graph-visual.mjs` | 9s | 分支图节点/跨行连线与穿过图层点击 |
+| `left-selection-resize-visual.mjs` | 8s | 拖动快照与选中态 |
+| `sidebar-alignment-visual.mjs` | 8s | 跨父层叠加后的左右/底部总留白 |
+| `board-card-compact-visual.mjs` | 5s | 紧凑卡片换行度量与悬浮高度 |
+| `ui-widget-three-visual.mjs`、`ui-widget-mermaid-visual.mjs` | 8s / 3s | 真实 WebGL / Mermaid 渲染 |
+| 其余 ≤3.1s 的小捕捉（`service-source-layout`、`model-provider-scrollbar`、`light-readability`、`utility-narrow-layout`、`extension-appearance`、`board-workspace-heading`、`memory-profile-layout`、`worker-refresh-layout`、`browser-screenshot`、`settings-path-layout`、`workspace-modal-layout`、`board-column-scroll`、`ws-stack-session-layout`、`utility-header-alignment`、`workspace-material`、`workspace-utility-material`、`turn-snapshot-visibility`） | 约 30s | 单场景，启动即结束，保留成本低 |
+
+**删除的捕捉与等价覆盖**
+
+| 删除 | 原耗时 | 等价覆盖 |
+|------|--------|----------|
+| `chat-opening-visual.mjs` | 165s | `test/unit/chat-transcript-initial-layout.spec.tsx`（首批不足一屏、超大单行、隐藏重显、分帧贴底）、`chat-transcript-progressive.spec.tsx`（长跳只动画最后一屏、8px 停靠点）、`chat-transcript-window.spec.tsx` |
+| `center-split-production-visual.mjs`、`session-pane-toolbar-visual.mjs`、`center-pane-fullscreen-visual.mjs` | 56s + 31s + 18s | `test/unit/center-split-panel.spec.tsx`、`center-split-model/store/selection/sources/subagent/prefs/keybinding` 等 10 个 spec、`panel-relay.spec.ts`、`split-pane-persist.spec.tsx`、`split-expand-trigger.spec.tsx` |
+| `extensions-manager-visual.mjs`、`extensions-toolbar-visual.mjs`、`extension-ui-dialog-cancel-visual.mjs` | 52s + 19s + 19s | `test/unit/extensions-manager.spec.tsx`、`extensions-manager-container.spec.tsx`、`extensions-toolbar.spec.tsx`、`extension-ui-dialog-cancel.spec.tsx`、`test/ui-dialog-cancellation.mjs` |
+| `reply-suggestions-height-visual.mjs`、`reply-suggestions-visual.mjs` | 57s + 22s | `test/unit/suggestion-capsules.spec.tsx`、`orchestrator-suggested-replies.spec.tsx`、`test/unit/node-main/suggested-replies-host.spec.ts`、`clear-reply-suggestions.spec.ts` |
+| `workspace-reorder-visual.mjs`、`selection-controls-visual.mjs` | 49s + 22s | `test/unit/workspace-reorder.spec.tsx`、`ws-stack-collapse.spec.tsx`、`agent-ws-scheduler-entry.spec.tsx`、`list-keyboard-nav.spec.tsx` |
+| `harness-model-groups-visual.mjs`、`session-harness-visual.mjs`、`agent-float-status-width-visual.mjs` | 40s + 26s + 16s | `test/unit/harness-model-presentation.spec.tsx`、`left-panel-harness-icon.spec.tsx`、`agent-float-chat-toggle.spec.tsx` |
+| `session-reminders-composer-visual.mjs` | 38s | `test/unit/session-reminders-composer.spec.tsx`、`session-reminders.spec.tsx`、`test/unit/node-main/session-reminders.spec.ts`、`test/session-reminders-lifecycle.mjs` |
+| `board-surfaces-visual.mjs`、`global-board-edge-visual.mjs`、`global-board-beam-color-visual.mjs` | 34s + 26s + 34s | `test/unit/board-card-layout/reply-preview/review/ws-accent.spec.tsx`、`global-board-beam-retention.spec.tsx`、`global-board-panel-glow.spec.tsx`、`global-board-peek-hover.spec.tsx`、`global-board-overlay-dismiss.spec.tsx` |
+| local-storage 8 个捕捉（`feedback`/`height`/`batch`/`dependencies`/`scan`/`maintenance`/`status`/`section-frame`） | 188s | `test/unit/local-storage-pane.spec.tsx` + `test/e2e/local-storage-{ipc,manual-scan,batch,maintenance}.spec.ts`（E2E 属另一层门禁，不在 `test:full` 内） |
+| `chat-reset-dialog-visual.mjs`、`chat-find-split-visual.mjs` | 31s + 14s | `test/unit/chat-reset-dialog.spec.tsx`、`chat-find-bar.idle/cross-session.spec.tsx` |
+| `settings-redesign-visual.mjs`、`general-settings-visual.mjs`、`settings-section-frames.mjs`、`select-badge` 之外的设置捕捉 | 28s + 20s + 5s + 8s | `test/unit/settings-page.spec.tsx`、`settings-section-hierarchy.spec.tsx`、`settings-section-jump.spec.tsx`、`settings-form-changes.spec.ts`、`general-settings.spec.tsx` |
+| `composer-toolbar-sizing-visual.mjs`、`composer-newlines-visual.mjs` | 27s + 6s | `test/unit/agent-composer-compact.spec.tsx`、`composer-solid-layout.spec.tsx`、`composer-newlines-markdown.spec.tsx` |
+| `turn-changes-card-visual.mjs` | 17s | `test/unit/turn-changes.spec.tsx`、`test/turn-changes-review.mjs`、`turn-changes-cleanup.mjs`、`turn-changes-observed.mjs` |
+| `workspace-chat-dock-visual.mjs`、`sidebar-header-visual.mjs` | 11s + 4s | `test/unit/agent-float-chat-toggle.spec.tsx`、`sidebar-preferences.spec.tsx`、`left-panel-harness-icon.spec.tsx` |
+
+删除捕捉时一并删掉只被它引用的夹具（`test/fixtures/<name>-scenario.mjs` / `<name>.tsx` / `board-surfaces/` / `board-beam-color/` 等），避免死资产。
+
+**真实 Git / 工作树**
+
+| 变更 | 原耗时 | 理由与等价覆盖 |
+|------|--------|----------------|
+| `task-worktree-worker-guard.mjs` 移入 `test/run.mjs` 的 EXCLUDE，改为手动专项 | 172s（4 分片） | 只在 `workerTreeGuard` / `worktreeTaskWorker` 源码变更时手动跑；日常档的 guard 行为仍由 `worker-status-guard.mjs`、`worker-tree-retry.mjs`、`escalate-budget.mjs` 覆盖 |
+| 删除 `mapped-worktree-lifecycle.mjs` | 66s | 聚合 cwd、别名、追加/回滚、脏树保留与最深层清理语义并入了 `task-worktree-create.mjs`（rooted preflight、第二组回滚、脏/已提交/冲突保留、三层嵌套、全部树后命令）与 `task-worktree-cleanup.mjs`（逆依赖、部分所有权、缺失目录、ref 竞态） |
+| 删除 `worktree-management.mjs` | 67s | 旧树/外置树生命周期由 `task-worktree-create.mjs`＋`task-worktree-cleanup.mjs`＋`multi-repo-worktree.mjs`＋`test/e2e/worktree-storage.spec.ts` 收敛；`git-workspace-roots.mjs` 仍守非 Git 根/别名/Junction 拒绝 |
+| 保留 `task-worktree-integrate.mjs`（1 个进程，完整真实集成） | 209s | 三组全局预检、钩子/部分持久化、重启重试、嵌套标签、目标回退、写入前竞态与租约是发布前唯一完整链路，不拆不删 |
+| 保留 `task-worktree-integrate-submodule.mjs`、`task-worktree-create.mjs`（2 分片）、`task-worktree-cleanup.mjs`（3 分片）、`task-worktree-adopt.mjs`（2 分片）、`session-task-worktree-create.mjs`、`session-task-worktree-cleanup.mjs` | — | 子模块 gitlink 归因、创建/清理引擎、采纳回滚、会话入口释放顺序与级联清理各有独特断言，无等价覆盖 |
+
+**真实交付**
+
+`gui-pi-delivery.mjs` 保留并加 `// @test-shards 2`：分片 0 跑本机交付 19 个模式、分片 1 跑全局交付 17 个模式（两条路径不共享状态），每个分片约 75s。`scheduler-pi-delivery.mjs`（61s，调度 Pi 工具路径/投影/串行化/崩溃边界）、`gui-pi-capture-worker.mjs`（41s，Pi worker 图像/文本回退/撤销/历史）、`codex-driver-lifecycle.mjs`（37s，app-server 资源释放）与 `gui-pi-delivery` 断言互不重复，保留。
+
+**残余风险（本轮不再有自动门禁）**
+
+- 分屏、看板、设置、本机存储、扩展管理、会话提醒、建议胶囊、输入条、侧栏的**真实布局与像素**只剩组件契约和少量 smoke；拖放、分隔线几何、Gaussian 像素对照、beam 彩色像素占比、材质 alpha、胶囊逐帧高度弹簧改由真机走查承担。
+- 首开/重开的逐帧滚动位置（曾抓 165.50px 漂移）不再有 Chromium 断言，仅剩 jsdom 初始布局契约。
+- `mapped-worktree-lifecycle` 的延迟借用释放、`worktree-management` 的锁后重试与嵌套 Worker 兜底提交不再有真实 Git 直接断言。
 
 ## Git 测试钩子默认关闭
 

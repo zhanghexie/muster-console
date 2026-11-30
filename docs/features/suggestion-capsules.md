@@ -31,4 +31,4 @@
 | `src/shared/replySuggestions.ts`、`src/main/ipc/fs.ts`、`agentSession/host/suggestions.ts`、`agent/orchestrator/suggestions.ts` | 当前回合匹配、按身份清除和推送，保留新建议与待答问题 |
 | `src/main/agentSession/drivers/acp/{driver,cursor}.ts` | Cursor ACP 模式协商、提问与宿主 MCP 桥接 |
 
-相关回归用例：`test/unit/suggestion-capsules.spec.tsx`、`test/unit/orchestrator-suggested-replies.spec.tsx`、`test/unit/node-main/suggested-replies-host.spec.ts`、`test/unit/node-main/clear-reply-suggestions.spec.ts`、`test/reply-suggestions-visual.mjs`、`test/reply-suggestions-height-visual.mjs` 与 `test/e2e/cli-workspace-context.spec.ts`。高度回归在 Chromium 中逐帧检查胶囊与动作行同步收缩，并装配输入条高度弹簧。这些用例的存在不代表本次已执行；实际验证状态以交付说明为准。
+相关回归用例：`test/unit/suggestion-capsules.spec.tsx`、`test/unit/orchestrator-suggested-replies.spec.tsx`、`test/unit/node-main/suggested-replies-host.spec.ts`、`test/unit/node-main/clear-reply-suggestions.spec.ts`、`test/reply-suggestions-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）、`test/reply-suggestions-height-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 与 `test/e2e/cli-workspace-context.spec.ts`。高度回归在 Chromium 中逐帧检查胶囊与动作行同步收缩，并装配输入条高度弹簧。这些用例的存在不代表本次已执行；实际验证状态以交付说明为准。

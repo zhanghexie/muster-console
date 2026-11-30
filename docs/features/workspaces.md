@@ -30,7 +30,7 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 左下工作区／调度列表支持按住条目 450ms 后上下拖动排序。按下立即轻压条目，不显示继续按住的文字提示，避免普通点击时提示闪现；触发后整行跟随指针，其他条目平滑让位，虚线空槽立即标出落点，标题显示目标序号与 Esc 取消提示。松手立即保存、整行吸附入槽；短按保持切区／开关对话，拖动生成的点击被抑制，下一次主动按下解除抑制。长按折叠列表自动展开，保留原抓取点，未移动便松手不改变排序。Escape、pointercancel、失去指针捕获、窗口失焦、窗口尺寸变化或祖先滚动取消并恢复原顺序；工作区集合变化、切区禁用或卸载直接清理手势。长按前移动超过 6px 取消武装，避免把普通移动误当排序；右键及外部文件拖入保留原行为。键盘聚焦条目按钮后 Alt+↑/↓ 同样可排序。
 
-工作区列表的标题、名称与状态标签不参与文字框选，停靠和内联布局共用该规则；搜索、重命名及正文保留可选字行为。浏览器拖动回归见 `test/selection-controls-visual.mjs`。
+工作区列表的标题、名称与状态标签不参与文字框选，停靠和内联布局共用该规则；搜索、重命名及正文保留可选字行为。浏览器拖动回归见 `test/selection-controls-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）。
 
 工作区行、排序落点和会话行复用中栏面板的 `--radius-page` 和 `--corner-shape-page`。停靠工作区与同栏顶层会话行共用 38px 行高、2px 行距、图标与标题列，以及动作的右侧留白。工作区头像图案为 14px，按钮命中区为 24px。当前工作区在行左缘内侧显示 2×12px 的中性短竖线。切区按钮按 `activeWorkspaceId` 设置 `aria-current`，停靠和内联列表共用该标记，折叠、排序和打开调度对话时仍随当前工作区显示。
 
@@ -42,7 +42,7 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 拖动期间固定 DOM 顺序和展开后的槽位几何，每帧合并指针输入，仅通过 transform 移动原行；命中计算不读取正在动画的邻居位置。松手使用公共 panel token 吸附，结束后提交 DOM 顺序并清除临时样式；减少动态效果时立即落定，中途切换偏好也结束等待。`AgentFloat` 的未读调度回复层按工作区行纵向坐标重测，拖动和折叠期间跟随行位置；排序时禁止折叠／新建，且藏按钮只关 opacity/visibility 不退布局——按压态在每次 pointerdown 行时立即挂上，`display:none` 会让栈头高度塌 6px、点一下行表头就下沉又弹回（2026-10-31 报单，守卫见 `ws-stack-collapse.spec.tsx`）。内联栈显式恢复指针命中，幽灵占位仍不接收指针。
 
-`test/unit/workspace-reorder.spec.tsx` 覆盖反馈、跟手／让位／吸附、持久化、取消与清理、短按、连续新点击、键盘、存储失败、折叠抓取点及真实 AgentFloat 详情卡互斥；`agent-ws-scheduler-entry.spec.tsx` 覆盖正常详情预览，`ws-stack-collapse.spec.tsx` 验证当前项语义随切区和折叠更新。`node test/workspace-reorder-visual.mjs` 使用生产组件/CSS、模拟 IPC 和真实 Chromium 鼠标，覆盖停靠／内联 × 深／浅 × 780／390px 的八组流程，包括折叠展开、减少动态效果和点击切区时短竖线移到当前项。停靠夹具用真实会话栏测量两种行的图标、标题、动作和行距，并在实色框和模拟 Mica、Vibrancy 下与中栏面板比较计算圆角。截图落于 `.tmp/workspace-reorder-visual/`。
+`test/unit/workspace-reorder.spec.tsx` 覆盖反馈、跟手／让位／吸附、持久化、取消与清理、短按、连续新点击、键盘、存储失败、折叠抓取点及真实 AgentFloat 详情卡互斥；`agent-ws-scheduler-entry.spec.tsx` 覆盖正常详情预览，`ws-stack-collapse.spec.tsx` 验证当前项语义随切区和折叠更新。`node test/workspace-reorder-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用生产组件/CSS、模拟 IPC 和真实 Chromium 鼠标，覆盖停靠／内联 × 深／浅 × 780／390px 的八组流程，包括折叠展开、减少动态效果和点击切区时短竖线移到当前项。停靠夹具用真实会话栏测量两种行的图标、标题、动作和行距，并在实色框和模拟 Mica、Vibrancy 下与中栏面板比较计算圆角。截图落于 `.tmp/workspace-reorder-visual/`。
 
 管理根的 workspace.json 由 `metaAgent/workspaceFile.ts` 读取：仅文件不存在时创建默认配置，合法对象补齐缺省键并保留未知字段。JSON 损坏、顶层或 git 字段结构非法、读取权限错误均向调用方报错，不重置或覆盖原文件；准备命令设置的保存同样遵守这一规则。回归见 `test/worktree-preparation.mjs`。
 

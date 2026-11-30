@@ -26,7 +26,7 @@
 
 退出按钮、菜单「退出全屏」及 Esc 恢复原窗口与分屏；浏览器原生退出也按 `fullscreenchange` 回读。扩展/HTML iframe 经 `panelRelay.ts` 中继 Esc，宿主只接受当前可见中央 iframe 的真实来源窗口，隐藏或陌生来源不能退出全屏。进入期间或全屏中工作区、引用或布局变化会退出，迟到的进入回执立即回退。API 不可用或切换被拒绝时显示错误提示，保留当前布局。若页面已处于 document 全屏，则只切换面板展示，退出面板时保留原先的 document 全屏。
 
-Windows、macOS、Linux 共用 Chromium 的 Fullscreen API，不执行平台专属窗口命令；Linux X11/Wayland 的窗口管理由 Electron/Chromium 处理。`test/center-pane-fullscreen-visual.mjs` 使用独立 Electron profile、生产 CenterPanel/store/CSS 和模拟 IPC/内容叶子，验证原生窗口全屏、整屏几何、深浅主题、iframe 父节点/草稿、窄窗口往返及 Esc；不读取真实工作区存储。Windows 已实机验证。无系统窗口焦点的 macOS 测试会话验证 Electron HTML 全屏事件和界面往返，并记录系统全屏验收未执行。有焦点的 macOS 会话和 Linux X11/Wayland 仍断言原生窗口状态。窗口管理器拒绝时，产品走同一错误提示。组件用例位于 `test/unit/center-split-panel.spec.tsx`，iframe 中继用例位于 `test/unit/panel-relay.spec.ts`。
+Windows、macOS、Linux 共用 Chromium 的 Fullscreen API，不执行平台专属窗口命令；Linux X11/Wayland 的窗口管理由 Electron/Chromium 处理。`test/center-pane-fullscreen-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用独立 Electron profile、生产 CenterPanel/store/CSS 和模拟 IPC/内容叶子，验证原生窗口全屏、整屏几何、深浅主题、iframe 父节点/草稿、窄窗口往返及 Esc；不读取真实工作区存储。Windows 已实机验证。无系统窗口焦点的 macOS 测试会话验证 Electron HTML 全屏事件和界面往返，并记录系统全屏验收未执行。有焦点的 macOS 会话和 Linux X11/Wayland 仍断言原生窗口状态。窗口管理器拒绝时，产品走同一错误提示。组件用例位于 `test/unit/center-split-panel.spec.tsx`，iframe 中继用例位于 `test/unit/panel-relay.spec.ts`。
 
 内部 `panel:focus-center-request` 仅接受当前已确认显示的会话或工具引用，调用现有分屏焦点状态；引用不可见、布局待提交或工作区变化时拒绝，不创建会话也不猜测目标。公开 `host.panel.focus` 和 `host.panel.split` 使用这些入口。
 
@@ -226,11 +226,9 @@ canCloseCenterPane统一工具栏按钮和底边拖动的可用性：有两个�
 | `test/unit/center-split-selection.spec.tsx` | App 共用真实 Hook 的组件回归：reveal/Promise 兜底、工具覆盖、逆序回执、切区/返回、失败保留、外部 reveal 与卸载 | 10 项通过 |
 | `test/unit/panel-relay.spec.ts`、`center-split-selection-guard.spec.ts`、`center-split-keybinding.spec.tsx` | guest 重复 pointer/focus 消息、收板纯 guard、真实反斜线 Provider 分派及 notTyping | 2 + 4 + 2 项通过 |
 | `test/unit/harness-annotations.spec.tsx`、`center-utility-crossfade.spec.tsx` | compactHeader/Harness 控制注册、刷新与卸载；工具层退场/切回保留实例及导航草稿 | 9 + 5 项通过 |
-| `test/session-pane-toolbar-visual.mjs` | 生产 CenterPanel/store/CSS 的默认隐藏、顶部悬停实底、正文不预留栏高、真实 Tab/菜单保活、布局按钮与 Esc、真实指针拖动取消、320px 窄栏切换；三列/主辅/镜像的两条分隔线实际拖动及 Esc 恢复；单屏/左右/交换/上下/三列/主侧三分屏/窄栏的把手精确居中与外侧圆角；IPC 与正文叶组件为替身 | 深浅主题通过；已查看隐藏/悬停及三种调整后布局截图，不替代 Electron 原生验收 |
-| `test/center-split-production-visual.mjs` | 生产 CenterPanel/StoreProvider/来源/CSS 的真实 Chromium；双/三会话及会话+工具+导航的打开标识、真实正文/iframe 切焦、关闭清理与背景/轮廓；侧栏实际 copy/move 到统一 Snap 格、跨 iframe 保活、满容量及旧边缘拒绝、560px/72px 面板和窄屏三列；工作面 source 清晰浮起、精确落位、sandbox iframe 首包路由、DOM/草稿、同背景 Gaussian 像素对照。IPC 与叶内容为替身 | 本轮深浅主题全部通过，布局及侧栏状态截图已查看 |
 | `test/e2e/center-pane-edges.spec.ts` | Snap 初版验收文件 `test/e2e/center-split-iframe.spec.ts`（iframe/PTY/GUI 三格并存、草稿/DOM、强制中央与逐侧关闭、xterm 尺寸恢复）已随扩展系统迁移移除，其「初版三个构建产物通过、最终 E2E 1 项通过 15.4s」为历史记录；现行分屏 E2E 为本文件：真实 App/IPC 双本地会话，卡片碰边派生左右分屏/上全屏/下关闭，与 Snap 选择器并行且可取消，草稿与会话不误归档 | 历史结果见上；现行文件随 2026-10 分屏交互改版引入 |
 
-`node test/run.mjs center-split-production-visual.mjs` 将完整深色和浅色场景分给两个进程。每个分片有独立的回环端口、Chromium 临时 profile 和 55 秒截止时间，清单与截图分别落在 `.tmp/ui-captures/center-split-production/dark/`、`.tmp/ui-captures/center-split-production/light/`。直接执行测试文件时仍依次验证两种主题。
+分屏的两个昂贵 Chromium 捕捉（`center-split-production-visual.mjs` / `session-pane-toolbar-visual.mjs`，深浅分片各 56s/31s）已于 2026-11-29 发布前套件瘦身时退役：分屏行为仍由 `test/unit/center-split-*.spec.ts(x)` 与 `test/unit/panel-relay.spec.ts` 覆盖，拖放/分隔线几何与像素对照不再有自动门禁，只能按真机走查。
 
 侧栏统一 Snap 改动定向回归 5 个文件、239 项通过（7.84s），最终 web/node/test 类型检查通过；类型收窄修正后 store 的 103 项再次通过。Chromium 验收沿用 55 秒预算，最终深浅主题通过，已查看 `dark-native-snap-picker.png`、`light-native-snap-picker.png` 和 `dark-narrow-snap-picker.png`。首次浏览器断言误用禁用按钮的 dragover 操作，已改为校验可信 dragend 为 none、无 drop 和完整状态保留；放大条后原拖离坐标落入保留缓冲，改到缓冲外重新通过。
 
@@ -258,7 +256,7 @@ scheduled 与工作区偏好 owner 的覆盖来自 store/Hook 回归，未扩展
 
 ### 外轮廓与内部分隔
 
-分屏子面板不绘制右/下伪边框，避免贴外缘时与工作面轮廓重复。内部线仅由已有 center-split-divider 绘制并保留 divider-rest/active/focus 状态。会话页外轮廓与右侧页共用 surface-rim。相邻边缘像素回归见 test/frame-gap-visual.mjs 的 split-edges 场景。
+分屏子面板不绘制右/下伪边框，避免贴外缘时与工作面轮廓重复。内部线仅由已有 center-split-divider 绘制并保留 divider-rest/active/focus 状态。会话页外轮廓与右侧页共用 surface-rim。相邻边缘像素回归见 test/frame-gap-visual.mjs（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 的 split-edges 场景。
 
 2026-10-17 Windows式分阶段展开验收：选择器本体藏在顶边外，仅露出底部18px，进入中央提示区后同一DOM通过transform滑到48px；不是独立提示条替换面板。探出时inert并禁用按钮，裁切容器限制在当前工作面内，侧栏与面板拖动共用。126项组件/边缘/选择器测试通过，新增本体DOM身份、五个预设保留和探出禁用断言；旧起始点进入加宽后的提示区，用先离开再进入的真实路径更新。三套类型检查及构建通过。生产Chromium深浅主题copy/move、跨iframe、容量/窄屏、左右快捷落点回归通过，已查看本体探出/展开截图。隔离Electron深浅阶段往返、同一DOM、触顶全屏和四边/取消/草稿/DOM 1项通过（21.4s），四张本体探出/展开截图已查看。原生悬停既有问题仍保留，测试用键盘聚焦唤出把手后真实鼠标拖动；没有重启当前用户客户端。
 

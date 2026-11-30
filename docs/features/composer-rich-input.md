@@ -7,7 +7,7 @@ composer-contenteditable-plan。
 
 另含底部栏（`.agent-composer-toolbar`）的状态控件与窄面板降级，见下文「底部栏」节。调度、GUI 和展开的 CLI 输入框在底栏显示[用户待办提醒](session-reminders.md)入口，展开的面板可以覆盖输入区。
 
-底栏按主次统一尺寸：辅助触发器共用 24px 高度、14px 图标、`--font-caption` 字号与 `--radius-control` 圆角；加号和队列为 24px 方形点击区，文字控件保持自适应宽度。发送/停止是主要动作，单独使用 32px 方形按钮和 18px 图标，与辅助控件底部对齐。尺寸规则限定在底栏，不改变菜单项、顶部建议或其他表面的按钮。发送中的品牌加载图案保留原尺寸。布局分组、颜色、权限与发送行为不变；窄容器仍按既有四档规则降级。生产组件 Chromium 几何回归入口为 `test/composer-toolbar-sizing-visual.mjs`。
+底栏按主次统一尺寸：辅助触发器共用 24px 高度、14px 图标、`--font-caption` 字号与 `--radius-control` 圆角；加号和队列为 24px 方形点击区，文字控件保持自适应宽度。发送/停止是主要动作，单独使用 32px 方形按钮和 18px 图标，与辅助控件底部对齐。尺寸规则限定在底栏，不改变菜单项、顶部建议或其他表面的按钮。发送中的品牌加载图案保留原尺寸。布局分组、颜色、权限与发送行为不变；窄容器仍按既有四档规则降级。生产组件 Chromium 几何回归入口为 `test/composer-toolbar-sizing-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）。
 
 草稿桶与编辑器由 `useComposerDraftBinding` 在提交后同步；外部待插入文本在启用的编辑器提交后消费，已消费请求需由上游清空，再可投递相同文本。
 
@@ -97,7 +97,7 @@ composer-contenteditable-plan。
   `test/unit/agent-composer-skills.spec.tsx` 与 `test/e2e/workspace-skills.spec.ts` 覆盖关闭后原文发送。
 - 建议回复仅在草稿完全为空时以独立灰字层预览；顶部最多显示 10 个字符的胶囊或 Shift+Tab 循环切换候选，Tab 作为一次可撤销编辑接受，已有草稿包括空格时不覆盖。建议组末尾可清除当前一组，失败恢复提示，待答问题不受影响。长候选省略显示，悬停提示保留完整内容；命令菜单与快捷短语的 Tab 优先，IME 合成期不处理建议。数据来源、会话隔离及调度问答见 [建议胶囊与回复补全](suggestion-capsules.md)。
 - 回归：`test/unit/composer-live-markdown.spec.tsx` 覆盖输入内格式、续写/退出、选区替换、
-  引用/撤销/IME/复制剪切；`test/composer-newlines-visual.mjs` 使用实际 AgentComposer 在
+  引用/撤销/IME/复制剪切；`test/composer-newlines-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用实际 AgentComposer 在
   Chromium 中按真实键盘验证输入与发送，覆盖深浅主题及 780/390px 两档。
 
 ## 底部栏（模式胶囊 / 用量环 / 窄面板降级）

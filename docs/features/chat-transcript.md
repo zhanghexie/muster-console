@@ -272,7 +272,7 @@ RO 补钉收敛（视觉上无感）；揭示重渲绕过 B1-6 行缓存（行�
 - **建议回复**：输入条在首次显示建议时直接取得完整高度；打开会话前测量自然高度并即时贴底，避免建议胶囊展开带动可见消息移动。退出状态仍保留原有过渡。
 - **文件卡首开**：已有快照的会话等待首次可用性检查，文件卡装入后再即时定位并显示消息；查询超时解除等待并提示。具体见 [turn-checkpoint.md](turn-checkpoint.md)。
 
-回归：`test/unit/chat-transcript-progressive.spec.tsx`；reveal 新断言验证目标同步放行、长跳只动画最后一屏、在控制器截止时间内落到 8px 停靠点，无旧 `scrollTo` 调用次数假设。`chat-transcript-initial-layout.spec.tsx` 覆盖首批不足一屏、超大单行、隐藏重显及分帧贴底；`node test/chat-opening-visual.mjs` 使用真实 AgentFloat/ChatSurfaceView 与模拟 IPC，检查两表面深浅主题、1000/620px 窗口首开/重开的逐帧位置。2026-10-23 的重会话样本修复前漂移 165.50px，修复后八组均 0.00px（容许浮点误差 0.001px）；不等同于真实 Electron 或 macOS/Linux 验收。证据位于 `.tmp/chat-opening-visual/`。
+回归：`test/unit/chat-transcript-progressive.spec.tsx`；reveal 新断言验证目标同步放行、长跳只动画最后一屏、在控制器截止时间内落到 8px 停靠点，无旧 `scrollTo` 调用次数假设。`chat-transcript-initial-layout.spec.tsx` 覆盖首批不足一屏、超大单行、隐藏重显及分帧贴底；`node test/chat-opening-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论） 使用真实 AgentFloat/ChatSurfaceView 与模拟 IPC，检查两表面深浅主题、1000/620px 窗口首开/重开的逐帧位置。2026-10-23 的重会话样本修复前漂移 165.50px，修复后八组均 0.00px（容许浮点误差 0.001px）；不等同于真实 Electron 或 macOS/Linux 验收。证据位于 `.tmp/chat-opening-visual/`。
 
 ## 阅读位置记忆（2026-10-14 保活 LRU 配套）
 
