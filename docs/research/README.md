@@ -2,6 +2,8 @@
 
 这些文章记录公开项目、工具和方案的对比，以及对 Muster Console 的设计启发。实现现状见[文档总索引](../README.md)。
 
+- [Open Artifact 的作品编辑与会话协作（2026-11-30）](open-artifact-2026-11-30.md) — 九种作品的源文件、专用编辑器、批注回投与 Agent 宿主接入。
+
 - [个人助理如何跨周接续对话、主动跟进与提出建议（2026-11-30）](personal-assistant-context-compaction-2026-11-30.md) — 对照 OpenClaw、Hermes 与 Letta Code 的记忆、历史取证、定时和条件跟进，以及用户可以拒绝的建议。压缩专项在附录。
 
 - [dsh-im 多渠道接入方式与本仓移植可行性调研（2026-11-16）](dsh-im-multi-channel-integration-research-2026-11-16.md)：归一化渠道适配器、公共会话桥、凭据与状态隔离、连接监督，以及与本仓飞书桥、Agent Apps 和扩展运行时的差距。

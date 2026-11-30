@@ -193,6 +193,7 @@
 
 `research/` 只保存外部项目、工具、模型或方案的调研；目录清单见[调研索引](research/README.md)。
 
+- [Open Artifact 的作品编辑与会话协作（2026-11-30）](research/open-artifact-2026-11-30.md) — 本地作品库、九种编辑器、批注回投与 Agent 宿主接入。
 - [个人助理如何跨周接续对话、主动跟进与提出建议（2026-11-30）](research/personal-assistant-context-compaction-2026-11-30.md) — OpenClaw、Hermes 与 Letta Code 的记忆更新、历史取证、唤醒时机和建议去重。
 - [开源工具的 GitHub PR 审查接入（2026-11-24）](research/github-pr-review-integrations-2026-11-24.md) — T3 Code、DeepSeek Harness、VS Code 和 PR Agent 的认证、PR 评审与事件触发。
 - [DeepSeek Harness 插件发布与目录维护（2026-11-19）](research/deepseek-harness-plugin-distribution-2026-11-19.md) — npm/Git 发版、静态索引生成和社区市场的仓库链接投稿。
