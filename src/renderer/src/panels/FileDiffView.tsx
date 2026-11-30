@@ -1,8 +1,9 @@
 import { BrandLoading } from '../components/BrandLoader';
 import React, { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Diff, Hunk, markEdits, parseDiff, tokenize, type RenderGutter } from 'react-diff-view';
+import { Diff, Hunk, parseDiff, tokenize, type RenderGutter } from 'react-diff-view';
 import 'react-diff-view/style/index.css';
+import { markInlineEdits } from './gitDiffInlineEdits';
 import { languageFromPath, refractor } from './gitDiffHighlight';
 
 type ParsedFile = ReturnType<typeof parseDiff>[number];
@@ -111,7 +112,7 @@ export function FileDiffView({
           ...(language
             ? { highlight: true as const, refractor, language }
             : { highlight: false as const }),
-          enhancers: [markEdits(hunks, { type: 'block' })]
+          enhancers: [markInlineEdits(hunks)]
         });
       } catch {
         tokens = undefined;

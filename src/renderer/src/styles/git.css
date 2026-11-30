@@ -1793,8 +1793,15 @@
   color: var(--syn-orange);
 }
 
-.git-diff-view .diff-code-edit {
-  background: transparent;
+/* 行内修改层：只有 markInlineEdits 产出的「子串级」.diff-code-edit 会命中——
+   改动覆盖整行的行已在 gitDiffInlineEdits 里拆掉标记，因此这里不会与行底色叠成两层。
+   特异性 0,3,0 高于库的 .diff-code-insert .diff-code-edit，不依赖 CSS 加载顺序。 */
+.git-diff-view .diff-code-insert .diff-code-edit {
+  background-color: var(--diff-code-insert-edit-background-color);
+}
+
+.git-diff-view .diff-code-delete .diff-code-edit {
+  background-color: var(--diff-code-delete-edit-background-color);
 }
 
 /* Diff = 贴地内容面 L0（design.md §1.1） */
