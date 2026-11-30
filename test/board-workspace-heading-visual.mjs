@@ -38,8 +38,11 @@ try {
     assert.equal(corner.headerLeft, corner.groupLeft, 'left corner must follow the inside edge');
     assert.equal(corner.headerRight, corner.groupRight, 'right corner must follow the inside edge');
   }
-  // A loaded CI runner needs more than the default screenshot window (10s) to paint and
-  // encode 4x scaling; the suite budget still bounds the whole test.
+  // A hidden Electron window never guarantees painted frames, so screenshotting it can hang
+  // forever on CI compositors. Show it and wait for two animation frames first; the suite
+  // budget still bounds the whole test.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   const screenshot = await page.screenshot({ timeout: 30000 });
   const { data, info } = await sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
