@@ -153,6 +153,28 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 `gui-pi-delivery.mjs` 保留并加 `// @test-shards 2`：分片 0 跑本机交付 19 个模式、分片 1 跑全局交付 17 个模式（两条路径不共享状态），每个分片约 75s。`scheduler-pi-delivery.mjs`（61s，调度 Pi 工具路径/投影/串行化/崩溃边界）、`gui-pi-capture-worker.mjs`（41s，Pi worker 图像/文本回退/撤销/历史）、`codex-driver-lifecycle.mjs`（37s，app-server 资源释放）与 `gui-pi-delivery` 断言互不重复，保留。
 
+**本轮实测（2026-11-29/30，isolated worktree `ao/cb859a0c`，Windows）**
+
+| 项 | 基线（`.tmp/full-test-20261129.log`，jobs=2） | 瘦身后（jobs=4） |
+|----|------|------|
+| 离线文件 / 进程 | 1080 / 1093 | 1043 / 1055 |
+| `tsc` 四套 | 23.3s | 21.8s |
+| 离线队列 | 4520s（墙钟分摊约 38min） | 见总墙钟 |
+| 组件单测 | 672 文件 / 4447 用例 / 504s | 672 文件 / 4448 用例 / 303s |
+| 总墙钟 | **50.7min**（3044214ms） | **25m00s**（1499699ms，`real` 25m13.5s） |
+| 失败项 | 43 | 7 |
+
+注意：基线是 jobs=2，本轮是 jobs=4（runner 上限 4），两个数字不是同并发下的严格对照；同并发对照需 `TEST_JOBS=2` 重跑。
+
+**发布前全量在干净检出上必须先 `npm run build`**：`desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual` 等 Electron/编译产物夹具会读 `out/`（或 `.tmp` 编译依赖），没有构建时直接报 "run npm run build"。本轮的 25 分钟是在**已构建**树上测得的。
+
+本轮 7 个失败与本轮删改无关，逐项复核如下：
+
+- `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 另修了宿主 `ELECTRON_RUN_AS_NODE=1` 会让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题（启动前剔除该变量）。
+- `extensions-domain-source-layout`：用例用 `path.join('C:', ...)` 拼期望值，属**驱动器相对路径**，在 C 盘检出上解析成 `<cwd>\Users\...` 与产品结果不符（E 盘检出碰巧通过）。改为固定根路径后通过。
+- `gui-recall-delivery`：单独重跑通过（并发下时序 flake）。
+- `awareness-scheduler-identity`：**仍未转绿**。断言全通过，挂在末尾 `fs.rmSync(tmp)` 的 Windows `EPERM`；`maxRetries: 10` 也不恢复，说明有长期存活的句柄（邮箱 SQLite 缓存或 watcher）没关。基线日志同一文件同样红。需要给 `metaAgent/messageStore` 暴露关闭缓存 DB 的测试钩子，本轮未改产品代码。
+
 **残余风险（本轮不再有自动门禁）**
 
 - 分屏、看板、设置、本机存储、扩展管理、会话提醒、建议胶囊、输入条、侧栏的**真实布局与像素**只剩组件契约和少量 smoke；拖放、分隔线几何、Gaussian 像素对照、beam 彩色像素占比、材质 alpha、胶囊逐帧高度弹簧改由真机走查承担。

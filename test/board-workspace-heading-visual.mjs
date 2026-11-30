@@ -15,7 +15,10 @@ const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'board-heading-'));
 try {
   const bootstrap = path.join(fixture, 'main.cjs');
   fs.writeFileSync(bootstrap, `const { app, BrowserWindow } = require('electron'); app.setPath('userData', ${JSON.stringify(fixture)}); app.whenReady().then(() => { const win = new BrowserWindow({ show:false, width:700, height:260, webPreferences:{ backgroundThrottling:false } }); win.loadURL('data:text/html,<html><body></body></html>'); });`);
-  app = await _electron.launch({ executablePath: createRequire(import.meta.url)('electron'), args: [bootstrap] });
+  app = await _electron.launch({ executablePath: createRequire(import.meta.url)('electron'), args: [bootstrap],
+    // AI/CI 宿主常带 ELECTRON_RUN_AS_NODE=1（让 electron.exe 当 node 跑），它会让 Electron 拒绝
+    // --remote-debugging-port 并直接 “Process failed to launch”；Playwright 内部不会自动剔掉。
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'ELECTRON_RUN_AS_NODE')) });
   const page = await app.firstWindow();
   await page.setContent('<div class="board-workspace-group" style="width:260px"><button class="board-workspace-heading" aria-expanded="true" type="button"></button><div class="board-workspace-cards"></div></div><div class="board-workspace-group" style="width:440px"><button class="board-workspace-heading" aria-expanded="true" type="button"></button><div class="board-workspace-cards"></div></div>');
   for (const name of ['base', 'board']) await page.addStyleTag({ path: path.join(root, 'src/renderer/src/styles', name + '.css') });

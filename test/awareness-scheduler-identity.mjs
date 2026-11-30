@@ -254,5 +254,6 @@ function identityMissing(fn, re) {
   console.log('ok: 调度订阅保存邮箱，保留身份与未读回执');
 }
 
-fs.rmSync(tmp, { recursive: true, force: true });
+// Windows 下 fixture 的 watcher/SQLite 句柄可能短暂未释放；有界重试交给 fs.rmSync，耗尽仍抛错（不把 EPERM 当成功）。
+fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 console.log('[ok] awareness-scheduler-identity');
