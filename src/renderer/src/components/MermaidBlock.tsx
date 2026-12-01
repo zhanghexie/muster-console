@@ -14,6 +14,35 @@ interface Props {
 }
 
 let peleLoad: Promise<typeof import('pele')> | null = null;
+// Keep successful, ID-free diagrams across transcript remounts. Bound both entries and
+// string storage; font environments are weakly held and readiness changes the key.
+const svgCaches = new WeakMap<object, Map<string, string>>();
+const readyFonts = new WeakSet<object>();
+const noFonts = {};
+function diagramCache(): Map<string, string> {
+  const environment = document.fonts || noFonts;
+  let cache = svgCaches.get(environment);
+  if (!cache) { cache = new Map(); svgCaches.set(environment, cache); }
+  return cache;
+}
+function diagramKey(source: string, fontFamily: string): string {
+  const fonts = document.fonts;
+  const ready = !fonts || (fonts.status ? fonts.status === 'loaded' : readyFonts.has(fonts));
+  return JSON.stringify([source, fontFamily, ready]);
+}
+function cacheDiagram(key: string, svg: string): void {
+  // Never reuse DOM IDs across independent diagrams (data-id is merely metadata).
+  if (/\sid\s*=/i.test(svg) || key.length + svg.length > 2_000_000) return;
+  const cache = diagramCache();
+  cache.delete(key);
+  cache.set(key, svg);
+  let size = Array.from(cache, ([k, value]) => k.length + value.length).reduce((a, b) => a + b, 0);
+  while (cache.size > 32 || size > 2_000_000) {
+    const oldest = cache.keys().next().value!;
+    size -= oldest.length + cache.get(oldest)!.length;
+    cache.delete(oldest);
+  }
+}
 
 function loadPele(): Promise<typeof import('pele')> {
   if (!peleLoad) peleLoad = import('pele');
@@ -24,13 +53,15 @@ function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 }
 
-async function renderPeleSvg(source: string): Promise<string> {
+async function renderPeleSvg(source: string, fontFamily: string, key: string): Promise<string> {
   const pele = await loadPele();
   // pele 同步渲染、无临时 DOM；主题色经 SVG 内联 var(--pele-*) 引用容器映射（见 markdown.css），切主题无需重渲。
   // contrastMermaidLabels：源码 classDef 字面浅色填充配对比文字色（深色主题浅底浅字不可读）。
   // normalizeMermaidSvg 剥掉 pele 内联的 max-width/height，交给 .md-mermaid / 全屏 stage 的 CSS 管尺寸。
-  const { svg } = pele.render(source, { fontFamily: cssVar('--font-sans') || 'sans-serif' });
-  return normalizeMermaidSvg(contrastMermaidLabels(svg));
+  const { svg } = pele.render(source, { fontFamily });
+  const normalized = normalizeMermaidSvg(contrastMermaidLabels(svg));
+  cacheDiagram(key, normalized);
+  return normalized;
 }
 
 function sizeFromSvg(svg: SVGSVGElement): { w: number; h: number } {
@@ -171,16 +202,24 @@ function MermaidLightbox({ svg, onClose }: { svg: string; onClose: () => void })
 export function MermaidBlock({ source }: Props): React.JSX.Element {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const fonts = useAsyncQuery([], async () => { await document.fonts?.ready; return true; });
+  const fonts = useAsyncQuery([], async () => {
+    const environment = document.fonts;
+    await environment?.ready;
+    if (environment) readyFonts.add(environment);
+    return true;
+  });
   const trimmed = source.trim();
+  const fontFamily = cssVar('--font-sans') || 'sans-serif';
+  const key = diagramKey(trimmed, fontFamily);
+  const cached = diagramCache().get(key);
   const next = useMemo(() => ({ source: trimmed, fontsReady: fonts.data === true }), [trimmed, fonts.data]);
   const [requested, setRequested] = useState<typeof next | null>(null);
   if (!trimmed && requested) setRequested(null);
-  useTimeoutAfter(trimmed ? 160 : null, () => setRequested(next), next);
+  useTimeoutAfter(trimmed && !cached ? 160 : null, () => setRequested(next), next);
 
-  const rendered = useAsyncQuery(requested === next ? [requested] : null, () => renderPeleSvg(next.source));
+  const rendered = useAsyncQuery(!cached && requested === next ? [requested, key] : null, () => renderPeleSvg(next.source, fontFamily, key));
   const failed = !!trimmed && requested !== null && Boolean(rendered.error);
-  const svg = trimmed && requested && !failed ? rendered.data : null;
+  const svg = cached || (trimmed && requested && !failed ? rendered.data : null);
 
   if (svg) {
     return (

@@ -797,7 +797,7 @@ function AgentFloatInner({
     const el = safetyOpenWorkspace === shownChatId ? panelRef.current?.querySelector<HTMLElement>('[data-agent-purpose="safety"]') : memoryOpenRef.current ? memorySheetRef.current : panelRef.current?.querySelector(
       '[data-agent-purpose="dispatch"] textarea, [data-agent-purpose="dispatch"] [contenteditable="true"]'
     ) as HTMLElement | null;
-    el?.focus();
+    el?.focus({ preventScroll: true });
   });
 
   const pickWorkspace = async (ws: WorkspaceInfo): Promise<void> => {

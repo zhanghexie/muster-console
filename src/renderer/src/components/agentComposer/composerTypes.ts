@@ -66,6 +66,8 @@ export interface Props {
   interactionActive?: boolean;
   /** 当前回复关联的可选草稿，空输入框内预览，Tab 接受。 */
   replySuggestions?: import('../../chatSurface/currentSuggestedReplies').ComposerReplySuggestions | null;
+  /** Keep missing suggestion-row space in transcript scroll padding, never in the input card. */
+  reserveReplySuggestions?: boolean;
   /** 调度单题待答状态独立于建议，清除建议后仍可从输入框回答。 */
   pendingQuestion?: boolean;
   onClearReplySuggestions?: (snapshot: import('../../../../shared/replySuggestions').ComposerReplySuggestions) =>

@@ -19,6 +19,7 @@ import {
 } from '../../src/renderer/src/chatSurface/ChatTranscript';
 import type { ChatMessage } from '../../src/shared/types';
 import type { TranscriptModelBinding } from '../../src/renderer/src/chatSurface/ChatTranscript';
+import { rememberTranscriptScroll } from '../../src/renderer/src/chatSurface/transcriptScrollMemory';
 
 const { msgMock } = vi.hoisted(() => ({
   msgMock: vi.fn(({ message }: { message: { id: string } }) => (
@@ -31,12 +32,15 @@ vi.mock('../../src/renderer/src/components/ChatMessageView', async () => {
   return { ChatMessageView: React.memo(msgMock) };
 });
 
+const resizeContent = new Map<Element, () => void>();
 vi.stubGlobal(
   'ResizeObserver',
   class {
-    observe(): void {}
+    private targets: Element[] = [];
+    constructor(private callback: () => void) {}
+    observe(node: Element): void { this.targets.push(node); resizeContent.set(node, this.callback); }
     unobserve(): void {}
-    disconnect(): void {}
+    disconnect(): void { for (const node of this.targets) resizeContent.delete(node); }
   }
 );
 (Element.prototype as unknown as { scrollIntoView: () => void }).scrollIntoView = vi.fn();
@@ -83,6 +87,60 @@ const flushFrames = async (ms = 120): Promise<void> => {
 describe('转写阅读位置记忆', () => {
   beforeEach(() => resetTranscriptScrollMemoryForTest());
 
+  it('重挂首个布局提交恢复历史位置，后续高度结算仍保留原阅读偏移', async () => {
+    const sessionId = 's-mem-first-layout';
+    rememberTranscriptScroll(sessionId, { top: 1210, clipExtra: 0, anchorMid: 'm12', anchorOffset: 10 });
+    // Simulate content-visibility estimates that make the anchor unreachable
+    // until the saved row and its viewport have been realized.
+    let realized = false;
+    const height = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      realized ||= this.querySelector('[data-mid="m12"].chat-positioning-row') !== null;
+      return realized ? 5000 : 1000;
+    });
+    const viewport = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(400);
+    const layoutHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(400);
+    let anchorTop = 1200;
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const list = this.closest<HTMLElement>('.chat-list');
+      const top = this.dataset.mid === 'm12' ? 100 + (anchorTop - (list?.scrollTop ?? 0)) * 0.96 : 100;
+      return new DOMRect(0, top, 800, 384);
+    });
+    const writes = vi.spyOn(HTMLElement.prototype, 'scrollTop', 'set');
+    try {
+      const view = render(<ChatTranscript busy={false} sessionId={sessionId} model={model} messages={msgs(50)} />);
+      const list = view.container.querySelector<HTMLElement>('.chat-list')!;
+      expect(writes.mock.calls.filter((_, i) => writes.mock.contexts[i] === list)).toEqual([[1210]]);
+      expect(list.querySelector('[data-mid="m12"].chat-positioning-row')).toBeTruthy();
+      await flushFrames(80);
+      expect(list.querySelector('[data-mid="m12"].chat-positioning-row')).toBeNull();
+      anchorTop += 85;
+      act(() => resizeContent.get(list.querySelector('.agent-chat-col')!)!());
+      expect(list.scrollTop).toBeCloseTo(1295);
+      view.unmount();
+    } finally {
+      writes.mockRestore();
+      rects.mockRestore();
+      layoutHeight.mockRestore();
+      viewport.mockRestore();
+      height.mockRestore();
+    }
+  });
+
+  it('卸载时零尺寸的滚动容器不能清除可见时保存的阅读位置', () => {
+    const sessionId = 's-mem-detached';
+    const view = render(<ChatTranscript busy={false} sessionId={sessionId} model={model} messages={msgs(50)} />);
+    const list = view.container.querySelector<HTMLElement>('.chat-list')!;
+    Object.defineProperties(list, {
+      scrollHeight: { get: () => list.isConnected ? 5000 : 0 },
+      clientHeight: { get: () => list.isConnected ? 400 : 0 }
+    });
+    fireEvent.wheel(list, { deltaY: -120 });
+    list.scrollTop = 1200;
+    fireEvent.scroll(list);
+    view.unmount();
+    expect(takeTranscriptScroll(sessionId)?.top).toBe(1200);
+  });
+
   it('上翻阅读后卸载重挂：恢复 scrollTop 与回填窗口', async () => {
     const messages = msgs(600); // 裁剪态：初始窗口 120
     const p = { busy: false, sessionId: 's-mem', model };
@@ -92,6 +150,7 @@ describe('转写阅读位置记忆', () => {
     // 用户点「加载更早」回填 240 → 窗口 360 行；再上翻到中部阅读位
     fireEvent.click(first.container.querySelector('.chat-clip-more-btn')!);
     applyLayout(list, 360);
+    fireEvent.wheel(list, { deltaY: -120 });
     list.scrollTop = 120 * 100; // 阅读位置在中部（不在底部）
     fireEvent.scroll(list);
     expect(takeTranscriptScroll('s-mem')).toEqual({ top: 12000, clipExtra: 240, anchorMid: null, anchorOffset: 0 });
@@ -139,6 +198,7 @@ describe('转写阅读位置记忆', () => {
     const first = render(<ChatTranscript {...p} messages={messages} />);
     const list = first.container.querySelector('.chat-list') as HTMLDivElement;
     applyLayout(list, 120);
+    fireEvent.wheel(list, { deltaY: -120 });
     list.scrollTop = 50 * 100;
     fireEvent.scroll(list);
     first.unmount();
@@ -165,6 +225,7 @@ describe('转写阅读位置记忆', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 500));
     }); // 先走完渐进
+    fireEvent.wheel(list, { deltaY: -120 });
     list.scrollTop = 10 * 100; // 上翻到中部
     fireEvent.scroll(list);
     first.unmount();

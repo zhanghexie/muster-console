@@ -101,6 +101,21 @@ describe('ChatTranscript 内容高度贴底兜底', () => {
     view.unmount();
   });
 
+  it('开场定位后，布局变化造成的向上 scroll 不会解除贴底', () => {
+    render(<ChatTranscript messages={msgs} busy={false} sessionId="s-layout-scroll" model={model} />);
+    const list = document.querySelector('.chat-list') as HTMLDivElement;
+    mockMetrics(list, 1600);
+    fireEvent.scroll(list);
+
+    // 浏览器锚定把 scrollTop 上移，转写其他部分同时结算出新的总高度。
+    mockMetrics(list, 1570, 2200);
+    fireEvent.scroll(list);
+    act(() => contentRo().fire());
+
+    expect(list.scrollTop).toBe(2200);
+    expect(screen.queryByRole('button', { name: '滚动到底部' })).toBeNull();
+  });
+
   it('上翻摘跟随后的内容长高：不强行拉底', () => {
     const view = render(
       <ChatTranscript messages={msgs} busy={false} sessionId="s-nopin" model={model} />

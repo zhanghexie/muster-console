@@ -65,6 +65,7 @@ function AgentComposerInner({
   disabled,
   interactionActive = true,
   replySuggestions,
+  reserveReplySuggestions = false,
   pendingQuestion,
   onClearReplySuggestions,
   bgTasks,
@@ -351,6 +352,7 @@ function AgentComposerInner({
   return (
     <>
     <div className="agent-composer" ref={qip.composerRef}
+      data-reserve-reply-suggestions={reserveReplySuggestions && !creation ? 'true' : undefined}
       style={flyoutAnchor ? { anchorName } as React.CSSProperties : undefined} onDragOver={inserts.onDragOver} onDrop={inserts.onDrop}>
       {flyoutAnchor ? interactionActive && !modelMention.request && (trigger.presence.mounted || qip.qipPresence.mounted) &&
         <ComposerFlyout anchor={flyoutAnchor}>{suggestions}</ComposerFlyout> : suggestions}
