@@ -4,12 +4,9 @@
   color: var(--status-warning-fg);
 }
 
-.bg-capsule-dot.is-ask {
-  background: var(--status-warning-fg);
-}
-
 .wf-capsule-badge {
-  background: var(--status-warning-fg);
+  color: var(--status-warning-fg);
+  background: var(--status-warning-bg);
 }
 
 .wf-pop {

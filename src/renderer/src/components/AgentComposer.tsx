@@ -39,7 +39,6 @@ import { ComposerDraftCapsules } from './agentComposer/ComposerDraftCapsules';
 import { ComposerToolbarLeft } from './agentComposer/ComposerToolbarLeft';
 import { ComposerContextUsage } from './agentComposer/ComposerContextUsage';
 import { ComposerModelCluster } from './agentComposer/ComposerModelCluster';
-import { ComposerThinkingChip } from './agentComposer/ComposerThinkingChip';
 import { ComposerSendButtons } from './agentComposer/ComposerSendButtons';
 import { SteerFallbackDialog } from './agentComposer/SteerFallbackDialog';
 import { ComposerReplySuggestions } from './agentComposer/ComposerReplySuggestions';
@@ -300,11 +299,14 @@ function AgentComposerInner({
 
   // 状态条数据面（ChatSurfaceView 装配；缺数据时无模型按钮）
   const statusModel = (chatStatus?.modelLabel ?? '').trim();
+  const compactToolbar = !creation;
+  const thinkingLevel = chatStatus?.thinkingLevel;
   const modeLabel = (m: GuiWorkerMode): string =>
     modeChipLabels?.[m] ? t(modeChipLabels[m]!) : MODE_META[m].label;
-  const usage = chatStatus ? deriveContextUsage(chatStatus.usage, statusModel, t) : null;
+  const usage = chatStatus ? deriveContextUsage(chatStatus.usage, statusModel, t) ??
+    (thinkingLevel !== undefined ? { frac: null, label: '' } : null) : null;
   const statusTitle = chatStatus ? chatStatus.title ?? usage?.label : undefined;
-  const rawUsage = chatStatus?.usage ?? null;
+  const staleUsageAt = chatStatus?.usage?.stale ? chatStatus.usage.ts : undefined;
   const presetName = composerPreset
     ? (menus.presetRoster?.find((p) => p.id === composerPreset.id)?.name ?? composerPreset.id)
     : '';
@@ -458,10 +460,11 @@ function AgentComposerInner({
             {ghostReply ? <div className="composer-ghost-suggestion" aria-hidden="true">{ghostReply}</div> : null}
           </div>
           {modelMention.error ? <ErrorTip message={modelMention.error} /> : null}
-          <div className="agent-composer-toolbar">
+          <div className={`agent-composer-toolbar${compactToolbar ? ' is-compact' : ''}`}>
             <div className="agent-composer-tb-left">
               <ComposerToolbarLeft
                 flyoutAnchor={flyoutAnchor} plusMenu={plusMenu}
+                compactMode={compactToolbar}
                 allowImages={allowImages}
                 showPlusMenu={menus.showPlusMenu}
                 setShowPlusMenu={menus.setShowPlusMenu}
@@ -498,23 +501,15 @@ function AgentComposerInner({
               {nativeSettings}
               {reminders}
               {bgTasks ? (
-                <BgTasksArea sessionId={bgTasks.sessionId} cwd={bgTasks.cwd} workspaceId={bgTasks.workspaceId} />
+                <BgTasksArea sessionId={bgTasks.sessionId} cwd={bgTasks.cwd} workspaceId={bgTasks.workspaceId} iconOnly={compactToolbar} />
               ) : null}
               {surfaceKind === 'dispatch' && workspaceId ? <WorkflowArea workspaceId={workspaceId} /> : null}
             </div>
             <div className="agent-composer-tb-right">
               {usage ? (
-                <ComposerContextUsage
-                  usage={usage}
-                  statusTitle={statusTitle}
-                  rawUsage={rawUsage}
-                  showCtxMenu={menus.showCtxMenu}
-                  setShowCtxMenu={menus.setShowCtxMenu}
-                  ctxMenuPresence={menus.ctxMenuPresence}
-                  ctxMenuRef={menus.ctxMenuRef}
-                />
+                <ComposerContextUsage usage={usage} staleAt={staleUsageAt} thinkingLevel={thinkingLevel} />
               ) : null}
-              {statusModel || chatStatus?.modelParameters?.length || chatStatus?.thinking?.levels?.length || harnessId ? (
+              {statusModel || chatStatus?.modelParameters?.length || chatStatus?.modelPickerTarget || harnessId ? (
                 <ComposerModelCluster
                   interactionActive={interactionActive}
                   statusModel={statusModel || (harnessId ? t('跟随引擎默认') : t('模型参数'))}
@@ -529,8 +524,6 @@ function AgentComposerInner({
                   modelPopupRef={menus.modelPopupRef}
                 />
               ) : null}
-              {/* 兼容尚未提供档位目录的旧宿主，已声明档位时统一收进模型菜单。 */}
-              {chatStatus?.thinking && !chatStatus.thinking.levels ? <ComposerThinkingChip thinking={chatStatus.thinking} /> : null}
               {creation?.targetButton}
               {creation ? <button type="button" className="git-btn primary task-composer-submit"
                 disabled={inputLocked || creation.submitDisabled || !!qip.cmdMode || imgs.loading || send.submitting || (!draft.hasText && !imgs.images.length && !creation.allowEmpty)}

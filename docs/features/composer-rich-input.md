@@ -24,9 +24,9 @@ composer-contenteditable-plan。
 | `src/renderer/src/components/CliSessionView.tsx`、`useCliComposerPlacement.ts`、`cliComposerPlacement.ts` | CLI 面板内可拖动贴边的胶囊与可调尺寸的悬浮输入区，复用输入核、草稿桶和批注桥；不接管 CLI 自身快捷键或斜杠命令 |
 | `src/renderer/src/components/agentComposer/composerTypes.ts` | `Props` / `ComposerPreset` / `ComposerPresetItem`（类型单源） |
 | `src/renderer/src/components/agentComposer/composerHelpers.ts` | 纯函数：触发词解析 `findTrigger`、命令判定（`isUnsupportedSlash` 等）、菜单装配 `buildSlashItems`、用量展示 `deriveContextUsage`、`formatTokenCount`（`test/composer-helpers.mjs` 锁行为）；`MODE_META` 数据驱动词条 |
-| `src/renderer/src/components/agentComposer/useComposer*.ts`（`useComposer` 前缀 **7 个**钩子）+ `useTosendQueue.ts` / `useQuickInputPhrases.ts`（不以该前缀命名，同目录合计 **9 个**钩子） | `useComposerDraft`（草稿回灌/落盘/事件同步，echoValue=applyValue 命令式重建）、`useComposerSlashMenu`（触发菜单数据面：技能 `agent.listSkills`、文件 80ms 防抖、replaceTrigger/insertAtCaret）、`useComposerSubmit`（submit 本地命令拦截/busy 手动清单分流/图片快照回滚 + onKeyDown）、`useComposerCommands`（applyItem/runClear/runCompact）、`useTosendQueue`（手动确认清单 + 排队面板动作）、`useQuickInputPhrases`（/quickInput 命令态）、`useComposerMenus`（底栏五菜单开关 + preset roster 现拉）、`useComposerImages`（图片附件）、`useComposerInsertions`（composerInsert/pendingInsert/拖放/onEditorChange 热路径） |
+| `src/renderer/src/components/agentComposer/useComposer*.ts`（`useComposer` 前缀 **7 个**钩子）+ `useTosendQueue.ts` / `useQuickInputPhrases.ts`（不以该前缀命名，同目录合计 **9 个**钩子） | `useComposerDraft`（草稿回灌/落盘/事件同步，echoValue=applyValue 命令式重建）、`useComposerSlashMenu`（触发菜单数据面：技能 `agent.listSkills`、文件 80ms 防抖、replaceTrigger/insertAtCaret）、`useComposerSubmit`（submit 本地命令拦截/busy 手动清单分流/图片快照回滚 + onKeyDown）、`useComposerCommands`（applyItem/runClear/runCompact）、`useTosendQueue`（手动确认清单 + 排队面板动作）、`useQuickInputPhrases`（/quickInput 命令态）、`useComposerMenus`（加号、模型、权限和预设菜单开关，打开时读取预设列表）、`useComposerImages`（图片附件）、`useComposerInsertions`（composerInsert/pendingInsert/拖放/onEditorChange 热路径） |
 | `src/renderer/src/components/agentComposer/` 其余在役文件 | `useSystemShortcuts.ts`（加号面板系统快捷操作：列表拉取/执行反馈）、`composerNotice.ts`（输入区失败/被拒提示唯一出口——`notify:toast` IPC 弹桌面 toast，见 [notification-system.md](notification-system.md) §2）、`focusBucket.ts`（最近聚焦草稿桶模块单例：定向插入只投目标 composer，不广播）。记忆/审核不再通过 `composerOverride` 挂载第二套输入框，而是直接使用 `AgentComposer` 并由 surface caps 关闭不适用能力。 |
-| `src/renderer/src/components/agentComposer/Composer*.tsx`（输入和菜单组件） | `ComposerTriggerMenu`（@文件 / 命令与技能候选）、`ComposerQuickInputPanel`（快捷短语）、`ComposerAttachBar`（图片条+隐藏 file input，另导出 `ComposerCommandChip`）、`ComposerToolbarLeft`（加号、权限、Core 模式菜单）、`ComposerContextUsage`（用量环）、`ComposerModelCluster`（Harness 标识与模型簇，复用 `ModelPickerLayout` 的分列和参数选择，保存搜索和定位等界面状态）、`ComposerThinkingChip`、`ComposerSendButtons`、`ComposerDraftCapsules`（草稿参数胶囊）；业务状态经编排壳钩子注入 |
+| `src/renderer/src/components/agentComposer/Composer*.tsx`（输入和菜单组件） | `ComposerTriggerMenu`（@文件 / 命令与技能候选）、`ComposerQuickInputPanel`（快捷短语）、`ComposerAttachBar`（图片条+隐藏 file input，另导出 `ComposerCommandChip`）、`ComposerToolbarLeft`（加号、权限、Core 模式菜单）、`ComposerContextUsage`（用量环）、`ComposerModelCluster`（Harness 标识与模型簇，复用 `ModelPickerLayout` 的分列和参数选择，保存搜索和定位等界面状态）、`ComposerSendButtons`、`ComposerDraftCapsules`（草稿参数胶囊）；业务状态经编排壳钩子注入 |
 | `src/shared/composerSkills.ts` | 技能菜单收录 + `/skill:name` 展开（与 Pi `_expandSkillCommand` 同形态；`test/composer-skills.mjs`） |
 | `src/renderer/src/components/ComposerImageStrip.tsx` | 输入凹槽内待发图片条：缩略图点开 ImageLightbox，× 移除 |
 | `src/shared/composerTokens.ts` | 纯文本→token 分段（草稿/外部写入重建 DOM 时定位 批注N），`test/composer-tokens.mjs` 锁行为 |
@@ -102,8 +102,7 @@ composer-contenteditable-plan。
 
 ## 底部栏（模式胶囊 / 用量环 / 窄面板降级）
 
-布局：`.agent-composer-toolbar` = 左组（＋附件菜单、权限和 Core 模式菜单、后台任务胶囊）+
-右组（用量环、模型触发器、自动入队/留待确认小按钮、发送/停止），`space-between`。
+`.agent-composer-toolbar` 的左组放附件、权限模式或引擎设置、提醒和后台入口，调度还提供工作流图标。右组放用量环、模型、排队及发送。调度与 GUI 会话的权限模式、引擎设置、提醒和后台使用有悬浮说明的图标，保留待办、运行、待答复和未读结果数字。展开的 CLI 输入框也使用带数量的提醒图标。模型仍显示名称，窄栏截断名称后使用模型图标。
 
 ### 控件
 
@@ -112,30 +111,13 @@ composer-contenteditable-plan。
   多项菜单限制高度并滚动。配置/IPC/平台边界见 [快捷键系统](keybindings.md#系统快捷操作)。
 
 - **权限与模式**：GUI 权限菜单使用紧凑图标行，说明通过信息图标提供；当前档位标记选中，引擎未接通的档位置灰。Panda 已覆盖的 Harness 和 Core 不再提供工作台旧权限作为新选择，当前旧档只以不可重选的旧权限状态显示；Cursor、Gemini 和自定义运行时保留原有选项。Core 自定义模式独立成菜单，打开时读取模式花名册，首条消息后锁定其他模式；调度面保留原有合并菜单。选择 Core 模式若定义了默认权限仍会同步该权限，部分 Core 模式会带入旧档。权限策略和各引擎支持边界见 [GUI Harness](gui-harness-integration.md)。
-- **用量环**（`agent-ctx-ring`，button）：SVG 圆环，hover tooltip；点击弹**纯展示**
-  详情菜单 `agent-ctx-menu`（百分比大字 + 已用/上限的精确 token 数 + tokens 未知注记）；状态条使用十进制 k/M 缩写，缺少可靠数据时不构造百分比。
-  数据只有 `ChatUsageInfo {tokens, contextWindow}`，**没有手动压缩/清理上下文能力**
-  （pi 仅自动 compaction 生命周期事件，未透传渲染层），故菜单无操作项。
+- **用量环**（`agent-ctx-ring`）：调度与 GUI 底栏仅显示圆环。悬浮或通过键盘聚焦时，用共用提示浮层显示用量、已知思考档和陈旧状态。缺少可靠分母时显示空环。
 - **模型触发器**：GUI 会话始终显示当前 Harness 品牌图标和模型名，菜单仅供模型及参数选择；ACP 优先显示会话实际 agent 的图标，未知身份使用字母占位。调度面在全图标档显示立方体。
-  模型菜单按模型和参数分列并可搜索；GUI 会话按对应 Harness 的「可选模型」筛选，隐藏项不会替换已有会话的当前模型，默认模型仍可选。通用参数和调度思考档通过共用 `ModelPickerLayout` 纵向显示。调度思考档取当前模型声明的产品档，不用脑图标推断档位；设置影响当前工作区、下回合生效。旧 Cursor 参数胶囊（`agent-param-wrap`）仅在尚无通用参数描述时保留；未提供档位目录的旧思考接口继续保留独立胶囊。
+  模型菜单按模型和参数分列并可搜索；GUI 会话按对应 Harness 的「可选模型」筛选，隐藏项不会替换已有会话的当前模型，默认模型仍可选。通用参数和调度思考档通过共用 `ModelPickerLayout` 纵向显示。调度思考档取当前模型声明的产品档，设置影响当前工作区、下回合生效。GUI 的旧参数入口沿用现有布局。
 
 ### 窄面板降级（容器查询，按底栏自身宽度而非窗口）
 
-`.agent-composer-toolbar { container-type: inline-size }`，chat.css 末尾 `@container` 分档：
-
-| 档 | 触发 | 变化 |
-|----|------|------|
-| L3 | ≥600px | 全文字（默认样式） |
-| L2 | 360–599px | 环去文字、旧思考胶囊只留图标、模型名截断（max-width 110px） |
-| L1 | <360px | 权限和模式胶囊只留图标、GUI 模型只留 Harness 图标（调度面为立方体）、模型参数胶囊隐藏 |
-| L0 | <300px | 兜底按序隐藏：后台任务胶囊 → 思考档 |
-
-配套收缩安全网：左右两组 `min-width:0` 且可收缩，胶囊/模型文字一律
-`ellipsis` 截断——即使档位间隙内超出也截断而不重叠（历史 bug：右组 `flex:none` +
-子项不可收缩导致窄面板左右两组文字物理重叠）。
-
-已知边界：极窄下被隐藏的旧控件（后台任务/旧思考胶囊/旧 Cursor 参数胶囊）没有替代入口，面板宽度
-恢复即回来；上下文环详情菜单数据为快照值，不做实时刷新。
+`.agent-composer-toolbar { container-type: inline-size }`。调度与 GUI 会话的紧凑底栏在 600px 以下缩短模型名，在 360px 以下只显示模型图标（GUI 沿用 Harness 图标，调度为立方体）。可用空间不足时两组分行，用量环、工作流和后台入口仍保留。新建任务的输入框继续用原有表单底栏。
 
 ## 悬浮输入条（盖在会话流上）
 

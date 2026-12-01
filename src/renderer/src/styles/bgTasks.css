@@ -33,6 +33,18 @@
   background: var(--interaction-hover);
 }
 
+.agent-composer-toolbar .bg-capsule.is-icon-only {
+  min-inline-size: var(--composer-control-size);
+  padding-inline: 4px;
+  gap: 3px;
+  justify-content: center;
+}
+
+.bg-capsule.is-icon-only:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
+}
+
 .bg-capsule.is-running {
   color: var(--status-info-fg);
 }
@@ -77,6 +89,11 @@
   font-weight: 500;
   line-height: 14px;
   text-align: center;
+}
+
+.bg-capsule.is-icon-only.is-running:not(.has-unread, .has-ask) .bg-capsule-badge {
+  color: var(--status-info-fg);
+  background: var(--status-info-bg);
 }
 
 /* 面板：portal 进 .chat-input-shell 渲染（工具栏 container-type 是绝对定位包含块，

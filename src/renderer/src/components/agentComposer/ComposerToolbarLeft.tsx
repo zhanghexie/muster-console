@@ -39,6 +39,7 @@ function ModeGlyph({ mode, panda = false }: { mode: GuiWorkerMode; panda?: boole
 
 interface Props {
   plusMenu: boolean;
+  compactMode?: boolean;
   allowImages: boolean;
   showPlusMenu: boolean;
   setShowPlusMenu: Dispatch<SetStateAction<boolean>>;
@@ -105,6 +106,7 @@ function PresetItems({ preset, roster, error, close }: {
 /** 工具栏左组：GUI Core 的权限和自定义模式分别成菜单，调度面保留原有合并菜单。 */
 export function ComposerToolbarLeft({
   plusMenu,
+  compactMode,
   allowImages,
   showPlusMenu,
   setShowPlusMenu,
@@ -144,6 +146,10 @@ export function ComposerToolbarLeft({
   // modeOrder 显式为空 = 该会话没有可切换的档位（扩展侧栏固定 standard）：连 chip 一起隐藏，
   // 只留一个空菜单的按钮只会误导点击。
   const hasModeSelector = modeOrder?.length === 0 ? false : (!!permissionConfiguration || (!!onModeChange && (!modeOrder || modeOrder.length > 0)));
+  const iconOnly = compactMode && hasModeSelector;
+  const modeName = permissionConfiguration?.triggerLabel ?? (hasModeSelector ? modeLabel(mode) : presetName);
+  const presetSuffix = onModeChange && preset && !separatePreset && preset.id !== '' ? presetName : '';
+  const modeSummary = presetSuffix ? `${modeName} · ${presetSuffix}` : modeName;
   const permissionButton = React.useRef<HTMLButtonElement>(null);
   const permissionAnchor = flyoutAnchor ? { name: flyoutAnchor.name + '-permission', ref: permissionButton } : undefined;
   const systemShortcuts = useSystemShortcuts(showPlusMenu, () => setShowPlusMenu(false));
@@ -262,7 +268,7 @@ export function ComposerToolbarLeft({
             style={permissionAnchor ? { anchorName: permissionAnchor.name } as React.CSSProperties : undefined}
             className={`agent-mode-chip mode-${mode}${
               preset && !separatePreset && isCreativePreset(preset) ? ' is-creative' : ''
-            }`}
+            }${iconOnly ? ' is-icon-only' : ''}`}
             disabled={!!disabled || modeSwitchLocked}
             title={
               modeSwitchLocked
@@ -270,23 +276,19 @@ export function ComposerToolbarLeft({
                   t('当前回合进行中，切档会中断回合；请等回合结束再切'))
                 : preset?.locked && !onModeChange
                   ? preset.lockedTitle
-                  : undefined
+                  : iconOnly ? modeSummary : undefined
             }
             onClick={() => setShowModeMenu((v) => !v)}
             aria-haspopup={permissionConfiguration ? 'dialog' : 'menu'}
-            aria-label={permissionConfiguration ? t('权限模式') : undefined}
+            aria-label={permissionConfiguration ? t('权限模式') : iconOnly ? `${t('权限模式')} · ${modeSummary}` : undefined}
             aria-expanded={showModeMenu}
           >
             {hasModeSelector ? <ModeGlyph mode={mode} panda={!!modeDescriptions} /> : null}
-            <span className="agent-mode-chip-label">
-              {permissionConfiguration?.triggerLabel ?? (hasModeSelector ? modeLabel(mode) : presetName)}
-            </span>
-            {onModeChange && preset && !separatePreset && preset.id !== '' && presetName ? (
-              <span className="agent-mode-chip-suffix">· {presetName}</span>
-            ) : null}
-            <span className="agent-mode-caret" aria-hidden>
-              ▾
-            </span>
+            {!iconOnly && <>
+              <span className="agent-mode-chip-label">{modeName}</span>
+              {presetSuffix ? <span className="agent-mode-chip-suffix">· {presetSuffix}</span> : null}
+              <span className="agent-mode-caret" aria-hidden>▾</span>
+            </>}
           </button>
           {modeMenuPresence.mounted && portalWhenRequested(
             <div

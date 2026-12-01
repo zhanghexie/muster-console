@@ -69,6 +69,9 @@ describe('工作流胶囊', () => {
     renderArea();
     const capsule = await screen.findByRole('button', { name: /工作流待你答复/ });
     expect(capsule.className).toMatch(/\bhas-ask\b/);
+    expect(capsule.textContent).toBe('1');
+    expect(capsule.querySelector('svg')).not.toBeNull();
+    expect(capsule.getAttribute('title')).toMatch(/工作流待你答复/);
     const overview = currentApiMock().mockOf('workflow.overview');
     const before = overview.mock.calls.length;
     currentApiMock().emit('workflow:changed', { workspaceId: 'other' });

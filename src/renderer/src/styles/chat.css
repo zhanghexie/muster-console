@@ -1672,7 +1672,6 @@
 .composer-plus-menu,
 .agent-mode-menu,
 .agent-preset-menu,
-.agent-ctx-menu,
 .agent-composer-menu,
 .agent-composer-model-menu,
 .chat-find-results,
@@ -2341,6 +2340,22 @@
   flex: 0 1 auto;
 }
 
+.agent-composer-toolbar.is-compact {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.agent-composer-toolbar.is-compact .agent-composer-tb-left {
+  flex: none;
+  gap: 4px;
+}
+
+.agent-composer-toolbar.is-compact .agent-composer-tb-right {
+  flex: 1 1 0;
+  min-inline-size: min-content;
+  justify-content: flex-end;
+}
+
 .agent-composer-toolbar .composer-plus-wrap {
   align-self: flex-end;
   padding: 0;
@@ -2371,12 +2386,14 @@
   min-width: var(--composer-control-size);
 }
 
-.agent-composer-toolbar :is(.agent-mode-chip, .agent-ctx-ring, .agent-composer-model-trigger) {
+.agent-composer-toolbar :is(.agent-mode-chip, .agent-composer-model-trigger) {
   padding: 0 6px;
 }
 
-.agent-composer-toolbar .agent-ctx-ring-label {
-  font-size: var(--font-caption);
+.agent-composer-toolbar .agent-mode-chip.is-icon-only {
+  justify-content: center;
+  min-inline-size: var(--composer-control-size);
+  padding-inline: 0;
 }
 
 .agent-composer-toolbar :is(.composer-icon-btn, .agent-mode-chip, .agent-ctx-ring, .agent-composer-model-trigger, .composer-draft-action, .send-btn-icon, .bg-capsule) > svg {
@@ -2742,85 +2759,25 @@
   font-size: var(--font-caption);
 }
 
-.agent-ctx-wrap {
-  position: relative;
-  display: inline-flex;
+.agent-composer-toolbar .agent-ctx-ring {
+  display: inline-grid;
+  place-items: center;
   flex: none;
-  min-width: 0;
-}
-
-.agent-ctx-ring {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-  border: none;
-  background: transparent;
-  font-family: inherit;
-  padding: 3px 5px;
+  inline-size: var(--composer-control-size);
   border-radius: var(--radius-control);
-  cursor: pointer;
-  transition: background var(--dur-micro) var(--ease-hover);
 }
 
-.agent-ctx-ring:hover:not(:disabled) {
-  background: var(--interaction-hover);
+.agent-ctx-ring:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 1px;
 }
 
-/* 环旁数值（“42% · 88k/200k”）：与思考摘要同档的轻量排版 */
-.agent-ctx-ring-label {
-  font-size: 11px;
-  color: var(--fg-muted);
-  white-space: nowrap;
+.agent-composer-toolbar .agent-ctx-ring > svg {
+  inline-size: 16px;
+  block-size: 16px;
 }
 
-/* 用量详情菜单（纯展示）：百分比大字 + 已用/上限 + 未知态注记 */
-.agent-ctx-menu {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 0;
-  min-width: 180px;
-  padding: 10px 12px;
-  background: var(--surface-overlay);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-card);
-  box-shadow: var(--shadow-pop);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  z-index: 20;
-}
-
-.agent-ctx-menu-heading {
-  color: var(--fg-muted);
-  font-size: var(--font-caption);
-  user-select: none;
-}
-
-.agent-ctx-menu-pct {
-  color: var(--fg-primary);
-  font-size: 20px;
-  font-weight: 500;
-  line-height: 1.2;
-}
-
-.agent-ctx-menu-rows {
-  display: grid;
-  grid-template-columns: auto auto;
-  justify-content: space-between;
-  row-gap: 2px;
-  color: var(--fg-muted);
-  font-size: var(--font-caption);
-}
-
-.agent-ctx-menu-rows span:nth-child(even) {
-  color: var(--fg-secondary);
-}
-
-.agent-ctx-menu-note {
-  color: var(--fg-muted);
-  font-size: var(--font-caption);
-}
+.agent-ctx-ring.has-usage .agent-ctx-ring-track { opacity: .45; }
 
 .agent-ctx-ring circle {
   fill: none;
@@ -2831,7 +2788,7 @@
 }
 
 .agent-ctx-ring-val {
-  stroke: var(--fg-secondary);
+  stroke: var(--fg-primary);
   transition: stroke var(--dur-micro) var(--ease-hover);
 }
 
@@ -2843,18 +2800,8 @@
   stroke: var(--status-danger-fg);
 }
 
-/* ── 窄面板降级（容器查询按底栏自身宽度，与窗口/视口无关）──
- * L3 ≥600px 全文字（默认样式）
- * L2 360–599px 环去文字、思考变图标、模型名截短
- * L1 <360px 全图标+档位色（模式图标在 float.css 着色），Cursor 参数胶囊隐藏
- * L0 <300px 兜底：按序隐藏后台任务胶囊、思考档
- */
+/* 窄面板按底栏自身宽度缩短模型名，保留用量环和后台入口。 */
 @container (max-width: 599px) {
-  .agent-ctx-ring-label,
-  .agent-thinking-chip-text {
-    display: none;
-  }
-
   .agent-composer-model-trigger .agent-model-text {
     max-width: 110px;
   }
@@ -2880,8 +2827,7 @@
 }
 
 @container (max-width: 299px) {
-  .agent-composer-bgtasks,
-  .agent-thinking-wrap {
+  .agent-composer-toolbar:not(.is-compact) .agent-composer-bgtasks {
     display: none;
   }
 }

@@ -167,12 +167,15 @@ export function SessionReminders({ kind, id, visible, onOpenSource, popupHostRef
       <div className="session-reminder-foot">{t('AI 添加提醒 · 你和 AI 都可以完成')}</div>
     </section> : null;
 
+  const pendingSummary = snapshot && pending.length > 0 ? t('当前会话 · {{number}} 项待处理', { number: pending.length }) : undefined;
   return <div className="session-reminder-overlay" ref={wrapperRef} hidden={!visible} data-overlay-root={open && visible ? '' : undefined}>
-    <button className="session-reminder-trigger" type="button" aria-label={t('用户待办提醒')} title={t('用户待办提醒')}
+    <button className="session-reminder-trigger" type="button" aria-label={t('用户待办提醒')}
+      aria-description={pendingSummary}
+      title={pendingSummary ? `${t('用户待办提醒')}\n${pendingSummary}` : t('用户待办提醒')}
       aria-expanded={open && visible} onClick={() => setOpen(value => !value)}>
-      <IconCheckSquare size={14}/><span className="session-reminder-label">{t('我的提醒')}</span>
+      <IconCheckSquare size={14}/>
       {error || !snapshot || pending.length > 0 ? <span className="session-reminder-count">
-        {error ? '!' : snapshot ? pending.length : '–'}
+        {error ? '!' : snapshot ? (pending.length > 99 ? '99+' : pending.length) : '–'}
       </span> : null}
     </button>
     {panel && host ? createPortal(panel, host) : panel}

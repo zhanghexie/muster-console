@@ -257,7 +257,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 ## 调度思考档
 
-左列调度与中栏 GUI 共用 Composer 思考 chip（`status.thinking.available` + `actions.setThinking`；未设显示「默认」）。
+调度明确声明的思考档位放在模型与参数菜单。上下文用量环仅通过悬浮提示展示用量和宿主报告的当前思考档位，未设时显示「跟随默认」。
 
 - **调度**是工作区级：`chat:setThinking` → `Orchestrator.setThinking` 更新 v2 `agent-models.json` envelope 中的 `thinking`；启动时兼容读取旧 `agent-thinking.json`，成功迁移后删除 sidecar。`getContextStatus` / `agent:context` 推 `thinking: { level, available }`。未写入=跟随默认（`resolveThinkingLevel`：reasoning 模型 medium，否则 off）。`available` 与 GUI 同源 `providerThinkingConfigured`。
 - **热读**：`runPiProvider` / `createPiSession` / 每回合 `prompt` 前读 `getThinkingLevel` 再 `safeSetThinkingLevel`，切档无需重连。切到未配置映射的服务商时清档。

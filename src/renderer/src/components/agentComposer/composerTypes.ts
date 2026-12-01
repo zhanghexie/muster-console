@@ -208,13 +208,6 @@ export interface Props {
     modelParams?: Array<{ id: string; value: string }>;
     modelParameters?: import('../../../../shared/modelParameters').ModelParameterState[];
     onModelParameterChange?: (id: string, value: string | null) => void;
-    /**
-     * 旧思考接口的当前值和已知可选档；每回合热生效（无需重连）。
-     */
-    thinking?: {
-      level: string | null;
-      levels?: string[];
-      onChange: (level: string | null) => void;
-    };
+    thinkingLevel?: string | null;
   };
 }

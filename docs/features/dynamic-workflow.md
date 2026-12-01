@@ -37,7 +37,7 @@
 | `src/main/tasks/delegate.ts` → `SessionMeta.meta.creationKey` | 创建时持久化内部标识，供重启防重复找回普通会话 |
 | `src/main/agent/orchestrator/turnExecution.ts` | `runTurn` 在记忆前缀之前展开命令（仅非 host 回合；界面显示原文） |
 | `src/renderer/src/agentChat/WorkflowArea.tsx` / `WorkflowPanel.tsx` / `useWorkflowOverview.ts` | 胶囊 + 面板（portal 进 `.chat-input-shell`，`mp-pop mp-pop-up` + `usePresence(open, MOTION.menuMs)`，同后台任务面板）；概览首帧拉取 + `workflow:changed` 同工作区重拉 |
-| `src/renderer/src/components/AgentComposer.tsx` | 仅 `surfaceKind === 'dispatch'` 且有工作区时挂 `WorkflowArea`（与后台任务胶囊并列，窄宽容器查询下一起隐藏） |
+| `src/renderer/src/components/AgentComposer.tsx` | 调度会话有工作区时挂 `WorkflowArea`。入口用流程图标（箭头连接两个步骤）和运行或待答复数字，窄宽下跟随底栏折行 |
 | `src/renderer/src/components/agentComposer/composerHelpers.ts` + `useComposerSlashMenu.ts` | 斜杠菜单候选过滤与 `isUnsupportedSlash(..., workflowCommands)` 对手动命令的表面限制 |
 | `src/renderer/src/styles/workflow.css` | 面板样式（token-only，布局与进出场复用 bgTasks.css） |
 | `src/main/index.ts` | 创建期 scope 托管，`workflow-runtime` 域启动；3s 续跑定时器归该 scope，退出等待命令容器、内核线程、已受理宿主回调和启动确认 |

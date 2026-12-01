@@ -262,23 +262,7 @@ export function ChatSurfaceView(props: {
   const onModelParameterChange = useCallback((id: string, value: string | null) => {
     void setModelParameter?.(id, value).then(r => { if (!r.ok && r.error) flashTip(r.error); });
   }, [setModelParameter, flashTip]);
-  const setThinking = surface.actions.setThinking;
-  const onThinkingChange = useCallback(
-    (level: string | null) => {
-      if (!setThinking) return;
-      void setThinking(level).then((r) => {
-        if (!r.ok && r.error) flashTip(r.error);
-      });
-    },
-    [setThinking, flashTip]
-  );
-  const thinking = useMemo(
-    () =>
-      status?.thinking && status.thinking.available && setThinking
-        ? { level: status.thinking.level, levels: status.thinking.levels, onChange: onThinkingChange }
-        : undefined,
-    [status?.thinking?.level, status?.thinking?.available, status?.thinking?.levels, setThinking, onThinkingChange]
-  );
+  const thinkingLevel = status?.thinking?.available ? status.thinking.level : undefined;
 
   const setModel = surface.actions.setModel;
   const onModelConfiguration = surface.actions.setModelConfiguration;
@@ -319,7 +303,7 @@ export function ChatSurfaceView(props: {
             onModelParameterChange,
             usage: status.usage,
             title: status.usageTitle,
-            thinking,
+            thinkingLevel,
             onModelChange,
             onModelSwitched: onModelSwitchedCb,
             onReloadCodexCatalog,
@@ -345,7 +329,7 @@ export function ChatSurfaceView(props: {
       onModelParameterChange,
       status?.usage,
       status?.usageTitle,
-      thinking,
+      thinkingLevel,
       onModelChange,
       onModelSwitchedCb,
       onReloadCodexCatalog,
