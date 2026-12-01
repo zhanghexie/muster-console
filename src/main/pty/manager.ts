@@ -376,8 +376,10 @@ export class PtyManager {
   /** Background commands run under a held, authenticated Job/group leader. */
   async spawnOwnedBackground(sessionId: string, launch: ResolvedLaunch, cwd: string, assertCurrent: () => void): Promise<OwnedBackgroundPty> {
     if (this.entries.has(sessionId)) throw new Error('Background PTY already exists');
+    const windowsConsoleEnv = process.platform === 'win32' ? this.environment(sessionId, launch) : undefined;
+    if (windowsConsoleEnv && launch.env?.ELECTRON_RUN_AS_NODE === undefined) delete windowsConsoleEnv.ELECTRON_RUN_AS_NODE;
     let captured: PtyEntry | undefined;
-    const owner = await startOwnedBackgroundPty({ launch, cwd, assertCurrent,
+    const owner = await startOwnedBackgroundPty({ launch, cwd, assertCurrent, windowsConsoleEnv,
       monitor: sessionId.startsWith('bg-')
         ? { businessLabel: '后台任务终端', role: '后台任务进程', taskId: sessionId.slice(3) }
         : { businessLabel: '终端会话', role: '终端进程', sessionId },

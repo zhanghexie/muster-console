@@ -96,11 +96,7 @@
   background: var(--status-info-bg);
 }
 
-/* 面板：portal 进 .chat-input-shell 渲染（工具栏 container-type 是绝对定位包含块，
-   原地锚定只能贴按钮），left/right:0 与输入壳同宽对齐、底缘贴壳顶上方——与排队面板
-   同一竖列、radius-modal 同族。overflow:hidden 把列表/详情/终端等直角子层裁进四角
-   （不裁就会盖住底角，贴窗口缘时把宿主圆角压成直角）；阴影画在本盒外，不被
-   overflow 裁。进出场走 .mp-pop token */
+/* 面板在输入壳上方留出边距，内部以独立的终端阅读面与侧栏分区。 */
 .bg-tasks-pop {
   --fg-primary: var(--overlay-fg-primary);
   --border-focus: var(--overlay-border-focus);
@@ -131,37 +127,21 @@
 
 
   position: absolute;
-  bottom: 100%;
-  left: 0;
-  right: 0;
-  height: min(600px, 72vh);
-  margin-bottom: 6px;
+  inset-block-end: calc(100% + var(--frame-gap));
+  inset-inline: var(--frame-gap);
+  box-sizing: border-box;
+  height: min(600px, 72dvh);
+  max-inline-size: calc(100% - 2 * var(--frame-gap));
+  max-block-size: max(0px, calc(var(--bg-tasks-room, 76dvh) - 2 * var(--frame-gap)));
   display: flex;
   flex-direction: column;
+  container: bg-tasks / inline-size;
   background: var(--surface-overlay);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-modal);
   overflow: hidden;
   box-shadow: var(--shadow-pop);
   z-index: var(--z-dropdown);
-}
-
-.bg-tasks-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  /* 右侧让开斜纹手柄的 20px 角区，防「关闭面板」被抢点 */
-  padding: 10px 32px 10px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.bg-tasks-title {
-  font-size: var(--font-ui);
-  color: var(--fg-primary);
-}
-
-.bg-tasks-spacer {
-  flex: 1;
 }
 
 .bg-btn {
@@ -176,9 +156,14 @@
     background var(--dur-micro) var(--ease-hover);
 }
 
-.bg-btn:hover {
+.bg-btn:not(:disabled):hover {
   color: var(--fg-primary);
   background: var(--interaction-hover);
+}
+
+.bg-btn:disabled {
+  color: var(--fg-muted);
+  cursor: default;
 }
 
 .bg-btn.ghost {
@@ -192,38 +177,68 @@
 
 .bg-tasks-body {
   flex: 1;
-  min-height: 0;
+  min-block-size: 0;
   display: flex;
+  gap: var(--frame-gap);
+  padding: var(--frame-gap);
+}
+
+.bg-task-sidebar {
+  inline-size: clamp(116px, 20%, 152px);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
 }
 
 .bg-task-list {
-  width: 176px;
-  flex: none;
-  border-right: 1px solid var(--border-subtle);
+  flex: 1;
+  min-block-size: 0;
   overflow-y: auto;
-  padding: 6px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sidebar-row-spacing);
+}
+
+.bg-task-sidebar-actions {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-block-start: 4px;
+}
+
+.bg-task-sidebar-actions .bg-btn {
+  min-block-size: 28px;
+  padding-inline: 6px;
+  text-align: start;
 }
 
 .bg-task-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 7px 8px;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--fg-secondary);
-  text-align: left;
-  cursor: pointer;
-  user-select: none;
-  transition: background var(--dur-micro) var(--ease-hover);
+  position: relative;
+  flex: none;
 }
 
-.bg-task-item:hover,
-.bg-task-item:focus-visible {
+.bg-task-select {
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  min-inline-size: 0;
+  block-size: var(--sidebar-row-height);
+  gap: 6px;
+  padding-inline: var(--sidebar-row-inline-padding);
+  border: 0;
+  border-radius: var(--radius-page);
+  corner-shape: var(--corner-shape-page);
+  background: transparent;
+  color: var(--fg-primary);
+  font-size: var(--font-ui);
+  text-align: start;
+  cursor: pointer;
+  user-select: none;
+}
+
+.bg-task-select:hover {
   background: var(--interaction-hover);
 }
 
@@ -231,48 +246,51 @@
   --fg-primary: var(--fg-selected-primary);
   --fg-secondary: var(--fg-selected-secondary);
   --fg-muted: var(--fg-selected-muted);
+}
 
+.bg-task-item.is-active .bg-task-select {
   background: var(--interaction-selected);
-  color: var(--fg-selected-primary);
 }
 
-.bg-task-item-icon {
+.bg-task-item.is-active .bg-task-select:hover {
+  background: var(--interaction-selected-hover);
+}
+
+.bg-task-select:focus-visible,
+.bg-task-item-del:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+.bg-task-item-state {
   flex: none;
-  opacity: 0.8;
-  font-size: var(--font-ui);
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--fg-muted);
 }
 
-.bg-task-item-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+.bg-task-item-state.is-running { background: var(--status-info-fg); }
+.bg-task-item-state.is-done { background: var(--status-success-fg); }
+.bg-task-item-state.is-error { background: var(--status-danger-fg); }
+
+@media (forced-colors: active) {
+  .bg-task-item-state { border: 1px solid CanvasText; }
 }
 
 .bg-task-item-label {
-  font-size: var(--font-caption);
+  flex: 1;
+  min-inline-size: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.bg-task-item-meta {
-  font-size: var(--font-micro);
-  color: var(--fg-muted);
-}
-
-.bg-task-item-unread {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--status-success-fg);
-}
-
 /* 删除已完成：行悬浮/聚焦显形（与排队面板行内删除同款垃圾桶） */
 .bg-task-item-del {
-  flex: none;
+  position: absolute;
+  inset-block-start: calc(50% - 10px);
+  inset-inline-end: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -284,15 +302,18 @@
   color: var(--fg-secondary);
   cursor: pointer;
   opacity: 0;
-  transition:
-    opacity var(--dur-micro) var(--ease-hover),
-    color var(--dur-micro) var(--ease-hover),
-    background var(--dur-micro) var(--ease-hover);
+  pointer-events: none;
+  transition: opacity var(--dur-micro) var(--ease-hover);
 }
 
 .bg-task-item:hover .bg-task-item-del,
-.bg-task-item-del:focus-visible {
+.bg-task-item:focus-within .bg-task-item-del {
   opacity: 1;
+  pointer-events: auto;
+}
+
+.bg-task-item:has(.bg-task-item-del):is(:hover, :focus-within) .bg-task-select {
+  padding-inline-end: 28px;
 }
 
 .bg-task-item-del:hover {
@@ -303,49 +324,19 @@
 .bg-task-detail {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-}
-
-.bg-task-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border-subtle);
-}
-
-.bg-task-head-icon {
-  opacity: 0.8;
-}
-
-.bg-task-head-label {
-  font-size: var(--font-ui);
-  color: var(--fg-primary);
-  white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-page);
+  corner-shape: var(--corner-shape-page);
+  background: var(--surface-canvas);
 }
 
-.bg-task-spacer {
-  flex: 1;
-}
-
-.bg-task-state {
-  font-size: var(--font-caption);
-  color: var(--fg-muted);
-}
-
-.bg-task-state.is-running {
-  color: var(--status-info-fg);
-}
-
-.bg-task-state.is-done {
-  color: var(--status-success-fg);
-}
-
-.bg-task-state.is-error {
-  color: var(--status-danger-fg);
+@container bg-tasks (width < 420px) {
+  .bg-tasks-body { flex-direction: column; }
+  .bg-task-sidebar { inline-size: auto; max-block-size: 42%; }
 }
 
 /* 子代理转写：与主聊天同构（复用 chat-list），占满详情剩余高。
@@ -363,6 +354,50 @@
   padding: 24px 16px;
 }
 
+.bg-task-command {
+  min-inline-size: 0;
+  max-block-size: min(7em, 32vh);
+  overflow: auto;
+  margin: 0;
+  padding-inline-end: 14px;
+  font: var(--font-control) / 1.4 var(--font-mono);
+  color: var(--canvas-fg-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.bg-task-command code {
+  font: inherit;
+}
+
+.bg-task-command-prompt {
+  font-weight: 500;
+}
+
+.bg-task-output-hint {
+  position: relative;
+  grid-row: 2;
+  grid-column: 1;
+  align-self: start;
+  z-index: 1;
+  color: var(--canvas-fg-secondary);
+  font-size: var(--font-caption);
+  pointer-events: none;
+}
+
+.bg-task-output-hint pre {
+  max-block-size: 8em;
+  overflow: auto;
+  margin: 4px 0 0;
+  color: var(--canvas-fg-primary);
+  font: var(--font-caption) / 1.4 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+  user-select: text;
+}
+
 /* 后台终端：真 xterm 直连 bg-* 会话。
    .terminal-wrap 是 position:absolute/inset:0，向上找最近定位祖先——
    这里必须自己当定位上下文并裁剪，否则会盖满整个面板 */
@@ -370,13 +405,19 @@
   position: relative;
   flex: 1;
   min-height: 0;
-  display: flex;
   overflow: hidden;
 }
 
-.bg-task-terminal > * {
-  flex: 1;
-  min-width: 0;
+.bg-task-terminal .terminal-wrap {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 4px;
+}
+
+.bg-task-terminal .terminal-container {
+  grid-row: 2;
+  grid-column: 1;
+  min-inline-size: 0;
 }
 
 /* 定时器 */

@@ -1,5 +1,5 @@
 /**
- * 后台任务状态一句话（胶囊 title / 面板列表 / 详情头部共用）。
+ * 后台任务状态一句话（入口、任务行提示及详情共用）。
  * 独立成模块：BgTasksPanel（含 xterm 终端，重）懒加载后，胶囊 tooltip 仍要
  * 即时可用，不许跟着面板 chunk 走。
  */
@@ -21,5 +21,5 @@ export function bgTaskStateText(task: BgTaskRecord): string {
   }
   if (task.status === 'done') return `${kindLabel}${t('已完成')}`;
   if (task.status === 'cancelled') return `${kindLabel}${t('已取消')}`;
-  return `${kindLabel}${t('失败')}${typeof task.exitCode === 'number' ? t('失败（exit {{n}}）', { n: task.exitCode }) : ''}`;
+  return `${kindLabel}${typeof task.exitCode === 'number' ? t('失败（exit {{n}}）', { n: task.exitCode }) : t('失败')}`;
 }

@@ -12,7 +12,7 @@ import { spawnOwnedProcess, type OwnedProcess } from '../agentSession/process/ow
 import { resolveWindowsJobAsset } from '../agentSession/process/windowsJobAsset';
 import { boundedAcpRequest } from '../agentSession/processReclamation';
 import { INTERACTIVE_PTY_BOOTSTRAP } from './interactiveBootstrap';
-import { INTERACTIVE_WINDOWS_BOOTSTRAP } from './interactiveWindows';
+import { windowsPtyBootstrap } from './interactiveWindows';
 
 export class InteractivePtyCancelledError extends Error {
   constructor() { super('PTY command cancelled'); this.name = 'InteractivePtyCancelledError'; }
@@ -150,14 +150,10 @@ export function createOwnedInteractivePty(options: {
     const koffiPath = process.platform === 'win32' ? '' : (options.koffiPath ?? createRequire(typeof __filename === 'string' ? __filename : import.meta.url).resolve('koffi')).replace(/app\.asar(?!\.unpacked)/, 'app.asar.unpacked');
     // A console-subsystem bootstrap holds ConPTY, authenticates its own PID and
     // waits for the assigned Job before spawning any user command.
-    const bootstrap: ResolvedLaunch = {
+    const bootstrap: ResolvedLaunch = process.platform === 'win32' ? windowsPtyBootstrap(endpoint, token) : {
       command: process.execPath, args: ['-e', INTERACTIVE_PTY_BOOTSTRAP],
       env: { ELECTRON_RUN_AS_NODE: '1', MUSTER_PTY_OWNER_ENDPOINT: endpoint, MUSTER_PTY_OWNER_TOKEN: token, MUSTER_PTY_OWNER_KOFFI: koffiPath }
     };
-    if (process.platform === 'win32') {
-      bootstrap.command = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      bootstrap.args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(INTERACTIVE_WINDOWS_BOOTSTRAP, 'utf16le').toString('base64')];
-    }
     owner = spawnOwnedProcess({ command: bootstrap.command, args: bootstrap.args, spawnOptions: {}, windows: { kind: 'job', jobPath },
       monitor: options.monitor,
       beforeReclaim: async () => { if (process.platform !== 'win32' && runSent) await request('cleanup', randomBytes(16).toString('hex')); },

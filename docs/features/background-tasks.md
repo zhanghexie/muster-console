@@ -12,14 +12,14 @@ GUI（chat surface）会话内，声明后台任务能力的 Worker 可以把工
 
 | 工具 | 作用 | 完成通知 | 权限类 |
 | --- | --- | --- | --- |
-| `bgtasks.shell` | 后台终端跑一条命令（独立 PTY，长驻可保持 running） | 默认静默；`wake:true` 仅成功唤醒；失败默认静默，`wakeOn:'fail'\|'always'` 才跟进失败 | shell |
+| `bgtasks.shell` | 后台终端跑一条命令（独立 PTY，长驻可保持 running） | 默认静默；`wake:true` 时按 `wakeOn` 唤醒，缺省 `success`，需要跟进失败时用 `fail` 或 `always` | shell |
 | `bgtasks.wait` | 定时器（delaySec 或 HH:mm/ISO，上限 24h），等待期零消耗 | 到点自动唤醒 | status |
-| `bgtasks.list` | 列任务与结果摘要 | — | read |
+| `bgtasks.list` | 列任务、运行中的终端输出尾部、终态摘要和已有日志路径 | — | read |
 | `bgtasks.kill` | 终止任务 | — | status |
 
-立即启动的 shell 回执提供任务 ID 和实际唤醒策略。前台命令超时转后台时只返回任务 ID 和管理器的超时原因，后续通知仍由唤醒策略决定。定时器回执提供任务 ID 和解析后的毫秒数。命令和到点事项存入任务，后续列表与通知继续使用原值。
+立即启动的 shell 回执提供任务 ID 和实际唤醒策略。带 `timeoutMs` 的命令在等待窗口内结束时，`foreground` 回执显示退出码以及合并的 stdout/stderr 摘要。等待超时后，`backgrounded` 回执提供任务 ID 和超时原因。`bgtasks.list` 从运行中任务的 PTY 读取有界输出尾部，结束后显示记录中的退出码和摘要。终态时，保留的终端输出去除控制序列后达到 2,000 字符才尝试保存日志，成功后可在前台回执、列表和结果通知中看到路径。定时器回执提供任务 ID 和解析后的毫秒数。
 
-**通知路由**：父会话 busy 时经 `host.send` 优先尝试原生插话，明确不支持时由宿主排队；ZCode 当前使用队列。空闲时 wake 类任务经 `host.send` 接受一个新回合（消息带【后台任务】前缀）。P17：完成注入带 taskId+创建时刻；`shouldInjectBgWake`——shell 失败默认不唤醒（`wakeOn` 缺省 `success`）、同会话同命令族只留最新一条、会话已 `needs_you`/`idle` 且已有更新成功任务时丢弃更早失败。定时器缺省 `always`。静默 shell 结果置 `pendingDigest`。
+**通知路由**：父会话 busy 时经 `host.send` 优先尝试原生插话，明确不支持时由宿主排队；ZCode 当前使用队列。空闲时 wake 类任务经 `host.send` 接受一个新回合（消息带【后台任务】前缀）。P17：完成注入带 taskId+创建时刻；`shouldInjectBgWake` 按 `wakeOn`、命令族和会话阶段判断主动唤醒。定时器缺省 `always`。静默后台结果置 `pendingDigest`，供父会话下一轮读取。已通过前台回执交付且未要求 wake 的任务保存终态，标记 `parentNotification=disabled`。失败通知与待注入摘要均使用已记录的退出码，启动失败等没有退出码的情况使用已有错误信息。
 
 任务终态先持久保存，再以 task.id 写 Kernel 结果事实；终态与父通知状态分开。`parentNotification` 记录 pending/accepted/unknown/digest/digested/disabled，`pendingDigest` 直到真实确认前一直保留。父 wake 使用稳定 `background-wake-<task.id>` 请求；`ok: true` 只表示宿主接受或排队，不证明模型成功。明确失败仍保留摘要；投递未知不自动重发，并通过现有通知提示检查原生历史。已删除的任务不恢复，退出仍遵守 receipt callback 的 stopAdmission 所有权。
 
@@ -31,7 +31,7 @@ GUI（chat surface）会话内，声明后台任务能力的 Worker 可以把工
 
 **来源绑定**以父会话的 workspaceId、sourceRoot 与当前执行 cwd 为准，并保存目录物理键。隔离 Codex 的 Shell 在映射后的 worktree 中运行，来源仍指向源根。旧父会话仅在归属唯一时补齐来源。来源缺失、离线或调用上下文与父会话的实际执行 cwd 不符时会报告错误。历史记录保留任务启动时的目录。
 
-Shell 配置档探测后均重验目录/登记身份；移除根、Junction 改指向、父会话改来源/关闭或在途取消不能启动到另一位置。定时器到点重验来源，完成通知不能唤醒已经改来源的父会话，结果仍保留在面板与待消费摘要中。
+Shell 配置档探测后均重验目录/登记身份；移除根、Junction 改指向、父会话改来源/关闭或在途取消不能启动到另一位置。定时器到点重验来源，校验失败时将结果保留在面板与待消费摘要中。完成通知只能唤醒仍在原来源的父会话。
 
 子代理的目录继承（默认继承父、可覆盖）不走本模块——它是普通会话，来源由 `delegateTask` 的来源绑定决定，见 子代理通用化计划 §5.3。
 
@@ -50,10 +50,12 @@ Shell 配置档探测后均重验目录/登记身份；移除根、Junction 改�
 ## 渲染层
 
 - `agentChat/useBgTasks.ts` — 订阅推送 + list 首帧
-- `agentChat/BgTasksArea.tsx` — 胶囊（**有任务记录即常驻**：运行中蓝点脉冲 / 未读绿点+徽标；清空记录后消失）+ 外点关闭 + 关闭 markRead；挂在 AgentComposer 新可选插槽 `bgTasks`（queued 条之下），主聊天视图与 AgentFloat 共用 composer 自动获得
-- `agentChat/BgTasksPanel.tsx` — 上弹面板（portal 进 `.chat-input-shell` 与输入壳同宽，右上角可拖拽调尺寸、localStorage 记忆；`mp-pop mp-pop-up` + usePresence，GitBranchPopover 范式）：多任务左列表右详情；终端详情 = TerminalView 直连 `bg-*`（实时输出、可打字介入）；定时器 = 倒计时卡；列表行 🗑 删除单条（running 不显示）、头部「清除已完成」
+- `agentChat/BgTasksArea.tsx` — 有任务记录时，调度与 GUI 输入框底栏使用终端图标显示入口。图标旁显示运行数或未读数，优先显示未读数。清空记录后入口消失。面板支持外点关闭，关闭时标记已读。
+- `agentChat/BgTasksPanel.tsx` — 后台任务浮层锚在 `.chat-input-shell` 上方，按会话可用高度限制尺寸，四周留边。右上角拖拽调尺寸，localStorage 记忆，使用 `mp-pop mp-pop-up` 与 `usePresence`。窄侧栏每行只显示状态圆点和任务名，蓝色表示运行，绿色表示完成，红色表示失败，灰色表示取消。悬停或键盘聚焦可查看完整名称、状态、用时及未读信息。选中与删除为独立按钮，底部可终止选中的运行任务及清除已完成记录。窄栏将任务列表排在终端上方。终端卡首行显示任务实际 cwd 和完整命令，下面的 `TerminalView` 通过 `bg-*` 回放当前应用进程保留的 PTY 缓冲，实时显示标准输出、标准错误并支持键盘输入。终端缓冲不可回放时显示已有摘要。定时器详情显示倒计时。点击面板外或按 Esc 关闭并标记已读。
 - `agentChat/ChatTranscript（chatSurface）.tsx` — 从 AgentChatView 抽出的消息列表（映射缓存/时间分隔/审批卡/贴底随迁）；发送后跟随改为「新用户消息到达时重新贴底」；wake 回调不进转写（hiddenFromTranscript，见通知路由节）
-- `styles/bgTasks.css` — 全 token；`.bg-tasks-pop` 用 `--radius-modal` + `overflow:hidden` 把子层裁进四角（与排队面板同族）；进出场走 mp-pop 骨架，keyframes 仅胶囊呼吸点（循环装饰）
+- `styles/bgTasks.css` — 外层使用浮层底色、阴影和圆角，终端卡使用主终端的阅读底色及页面圆角。浮层留边、内边距及侧栏和终端之间的间距共用主界面的 `--frame-gap`，默认 4px。侧栏复用会话行高，状态圆点使用主题状态色。窄栏布局按浮层自身宽度切换。进出场走 mp-pop 骨架，keyframes 仅用于胶囊呼吸点。
+
+浮层留边、单行列表、窄栏分区与拖动尺寸由 `test/background-tasks-panel-visual.mjs` 使用生产组件及生产样式验证。
 
 ## 交互与已知边界
 
@@ -61,7 +63,8 @@ Shell 配置档探测后均重验目录/登记身份；移除根、Junction 改�
 - Shell 继承单 cwd，已启动进程不因外部配置变更自动回滚；跨组隔离与 CLI/调度接入仍见 多文件夹计划。
 - 长驻开发服务器和普通 Shell 命令使用相同的启动路径。开发服务器按自身配置监听端口，后台任务以进程为单位管理。预览应使用该任务成功启动后报告的实际 URL。见 [内置浏览器](builtin-browser.md)。
 - shell 任务 = 命令本身作 PTY 进程：命令退出即任务结束（退出码=结果）；长驻进程保持 running 直到 kill；面板 xterm 可直接打字介入。
-- 完成态任务可在面板删除（单条 🗑 / 头部「清除已完成」，running 拒绝、胶囊在记录清空后消失）；删除带未消费 `pendingDigest` 的记录会一并丢弃该摘要（父会话将不再得知该任务结果），视作「用户不再关心」的语义取舍。
+- 回放 ConPTY 的尺寸变更帧时，xterm 先按当时的行列还原输出，再适配当前面板，避免重绘帧把开头的内容挤出视口。
+- 完成态任务可在面板删除（单条 🗑 / 左栏底部「清除已完成」，running 拒绝、胶囊在记录清空后消失）；删除带未消费 `pendingDigest` 的记录会一并丢弃该摘要（父会话将不再得知该任务结果），视作「用户不再关心」的语义取舍。
 -pty.getHostEnv 对 `bg-*` 键不注入宿主身份环境/不领状态 token（index.ts 判空跳过）。
 - 计划/只读模式下 `bgtasks.shell` 走与 bash 相同的只读白名单（policy 层按 permissionClass=shell 自动套用，modeExtension 零改动）。
 
@@ -82,7 +85,7 @@ Shell 配置档探测后均重验目录/登记身份；移除根、Junction 改�
 
 `BackgroundTaskManager.shutdown()` 返回共享完成屏障：同步停止受理、取消任务和快照定时器，等待已受理的 Shell 准备、定时器准备、真实容器回收和唤醒回执，最后落盘。迟到准备必须在实际启动用户命令前检查任务仍为 running；迟到 handle 同样释放。停机后不再推送消息或创建落盘定时器；单任务失败不阻止其余清理，退出落盘及清理异常统一上抛给 Runtime Kernel。
 
-后台 Shell 经 `PtyManager.spawnOwnedBackground` 启动受控 Node leader（`pty/backgroundBootstrap.ts`），由 `backgroundOwner.ts` 在本机随机 IPC 端点执行 token 和 fresh nonce 挑战。Windows 在 Job handle 打开后验证同一 leader，再赋值 Job；Unix 使用 node-pty 建立的独立进程组。归属确认并复核任务来源后才允许 leader 启动用户命令。命令自然退出后 leader 持续存活，先回收整个 Job/进程组，再发布逻辑完成，避免 shell PID 已消失或复用时误判后代退出。普通终端保留原接口，后台 PTY 的同步 kill 会路由到该 owner，域退出仍等待其 Promise。
+后台 Shell 经 `PtyManager.spawnOwnedBackground` 启动受控 leader，由 `backgroundOwner.ts` 在本机随机 IPC 端点执行 token 和 fresh nonce 挑战。Windows 使用普通终端共用的 PowerShell 控制台引导（`pty/interactiveWindows.ts`），使子命令继承 ConPTY 的输入、标准输出和标准错误。在 Job handle 打开后验证同一 leader，再赋值 Job。macOS、Linux 使用 `pty/backgroundBootstrap.ts` 中的 Node leader 和 node-pty 建立的独立进程组。归属确认并复核任务来源后才允许 leader 启动用户命令。命令自然退出后 leader 持续存活，先回收整个 Job/进程组，再发布逻辑完成，避免 shell PID 已消失或复用时误判后代退出。后台 PTY 的同步 kill 会路由到该 owner，域退出仍等待其 Promise。
 
 `close()` 并发共享屏障；回收失败返回错误并保留 owner，不以发送 kill 或根 PID 消失当成功。逻辑退出码投影使用用户命令退出码，不使用回收 leader 的系统终止码。`ELECTRON_RUN_AS_NODE` 仅供受控 leader 启动，执行用户 Shell 时移除；新增代码包含在主进程 bundle 中，无独立 wrapper 资产漏拷贝路径，Windows Job 复用既有已打包 guardian。
 

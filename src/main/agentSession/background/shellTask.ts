@@ -24,6 +24,16 @@ import type { BgTaskLaunchGuard } from './source';
 
 export { bgPtyId };
 
+function summarizeShellOutput(cleanOutput: string): string {
+  return truncateBgTextTail(terminalTextTail(cleanOutput, 2000));
+}
+
+/** Read the task's retained PTY tail without waiting for the process to exit. */
+export function readBgShellOutputTail(ctx: AppContext, taskId: string): string {
+  const tail = ctx.pty.getBufferTail(bgPtyId(taskId), 2000) ?? '';
+  return summarizeShellOutput(ansiStrip(tail));
+}
+
 export interface BgShellStart {
   /** 任务结束回调（kill 时不触发，manager 自己落 cancelled）；outputPath=大输出落盘路径 */
   onExit(exitCode: number, summaryTail: string, outputPath?: string): void;
@@ -87,7 +97,7 @@ export async function startBgShell(
     settled = true;
     if (timeoutTimer) clearTimeout(timeoutTimer);
     const fullRaw = ansiStrip(ctx.pty.getBuffer(ptyId) ?? '');
-    const summary = truncateBgTextTail(terminalTextTail(fullRaw, 2000));
+    const summary = summarizeShellOutput(fullRaw);
     const outputPath = userDataDir ? writeShellOutput(userDataDir, taskId, fullRaw) : undefined;
     cb.onExit(exitCode, summary, outputPath);
   }, error => {
@@ -96,7 +106,7 @@ export async function startBgShell(
     if (timeoutTimer) clearTimeout(timeoutTimer);
     if (error instanceof BackgroundPtyCleanupError && cb.onCleanupFail) {
       const fullRaw = ansiStrip(ctx.pty.getBuffer(ptyId) ?? '');
-      const summary = truncateBgTextTail(terminalTextTail(fullRaw, 2000));
+      const summary = summarizeShellOutput(fullRaw);
       cb.onCleanupFail(String(error.cause ?? error), error.commandExitCode, summary, userDataDir ? writeShellOutput(userDataDir, taskId, fullRaw) : undefined);
     } else cb.onFail(t('后台命令清理失败：{{message}}', { message: String(error) }));
   });

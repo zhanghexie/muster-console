@@ -3,7 +3,7 @@ import { userDataStorage } from '../../runtimeKernel/storageRootResolver';
  * BackgroundTaskManager：GUI 会话的后台任务注册表（子代理 / 后台终端 / 定时器）。
  * 主进程唯一 writer；完成通知路由——
  * - wake 类（subagent/timer/带 wake 的 shell）：busy 由 host.send 自动 steer、idle 自动开新回合；
- * - 静默 shell：置 pendingDigest，父会话下一回合由 host.startTurn 经 takeDigest 注入引擎前缀
+ * - 静默后台 shell：置 pendingDigest，父会话下一回合由 host.startTurn 注入引擎前缀
  *   （forkTranscript 同款「只进引擎、不进 UI」）。
  * 任务注册表落盘 userData/bg-tasks.json（debounce，借鉴 rpiv-todo「真源是文件」）：
  * 重启后 replay 重建——中断的 running 任务标 error「应用重启，任务中断」并置 pendingDigest，
@@ -27,6 +27,7 @@ import type {
 import {
   BG_TASKS_MAX_PER_SESSION,
   buildBgTaskDigest,
+  buildOutputPointer,
   claimNotification,
   resolveShellWakePolicy,
   shouldInjectBgWake,
@@ -393,7 +394,7 @@ export class BackgroundTaskManager {
       onFail: (message) => {
         this.complete(task.id, 'error', message);
       }
-    }, undefined, undefined, this.launchGuard(task, source))
+    }, undefined, this.opts.userDataDir, this.launchGuard(task, source))
       .then(handle => this.acceptShell(task.id, handle))
       .catch((e: unknown) => {
         this.complete(task.id, 'error', (e as Error).message);
@@ -444,16 +445,16 @@ export class BackgroundTaskManager {
         {
           onExit: (exitCode, summary, outputPath) => {
             this.runtimes.delete(task.id); this.clearCleanupError(task.id);
-            this.complete(task.id, exitCode === 0 ? 'done' : 'error', summary || undefined, exitCode, outputPath);
+            this.complete(task.id, exitCode === 0 ? 'done' : 'error', summary || undefined, exitCode, outputPath, !settled);
             settle({ kind: 'foreground', exitCode, summary, outputPath });
           },
           onCleanupFail: (message, exitCode, summary, outputPath) => {
             this.recordCleanupError(task.id, new Error(message), summary);
-            this.complete(task.id, exitCode === 0 ? 'done' : 'error', this.tasks.get(task.id)?.summary, exitCode, outputPath);
+            this.complete(task.id, exitCode === 0 ? 'done' : 'error', this.tasks.get(task.id)?.summary, exitCode, outputPath, !settled);
             settle({ ok: false, error: `命令退出码 ${exitCode}；进程清理失败：${message}` });
           },
           onFail: (msg) => {
-            this.complete(task.id, 'error', msg);
+            this.complete(task.id, 'error', msg, undefined, undefined, !settled);
             settle({ ok: false, error: msg });
           },
           onTimeout: () => {
@@ -467,7 +468,7 @@ export class BackgroundTaskManager {
       )
         .then(handle => this.acceptShell(task.id, handle))
         .catch((e: unknown) => {
-            this.complete(task.id, 'error', (e as Error).message);
+          this.complete(task.id, 'error', (e as Error).message, undefined, undefined, !settled);
           settle({ ok: false, error: (e as Error).message });
         }), task.id);
     });
@@ -507,7 +508,8 @@ export class BackgroundTaskManager {
     status: Extract<BgTaskStatus, 'done' | 'error' | 'cancelled'>,
     summary?: string,
     exitCode?: number,
-    outputPath?: string
+    outputPath?: string,
+    foreground = false
   ): void {
     const task = this.tasks.get(taskId);
     if (!task || task.status !== 'running') return;
@@ -516,16 +518,17 @@ export class BackgroundTaskManager {
     if (summary) task.summary = summary;
     if (exitCode !== undefined) task.exitCode = exitCode;
     if (outputPath) task.outputPath = outputPath;
-    task.unread = true;
+    const silentForeground = foreground && !task.wake;
+    task.unread = !silentForeground;
     // Task outcome and parent delivery are distinct. Retain the digest until a
     // confirmed successful parent turn acknowledges this exact result version.
     const claimed = claimNotification(task);
-    task.pendingDigest = status !== 'cancelled';
+    task.pendingDigest = status !== 'cancelled' && !silentForeground;
     if (status === 'cancelled') task.wake = false;
-    const shouldWake = claimed && status !== 'cancelled' && shouldInjectBgWake({ task,
+    const shouldWake = claimed && task.pendingDigest && shouldInjectBgWake({ task,
       sessionPhase: this.ctx.sessions.get(task.parentSessionId)?.phase?.value,
       siblings: [...this.tasks.values()].filter(x => x.parentSessionId === task.parentSessionId) });
-    task.parentNotification = status === 'cancelled' ? 'disabled' : shouldWake ? 'pending' : 'digest';
+    task.parentNotification = !task.pendingDigest ? 'disabled' : shouldWake ? 'pending' : 'digest';
     let durable = true;
     try { this.persistNow(true); }
     catch (error) {
@@ -569,6 +572,10 @@ export class BackgroundTaskManager {
       return;
     }
     const failed = task.status === 'error';
+    const state = failed
+      ? typeof task.exitCode === 'number' ? t('失败（exit {{n}}）', { n: task.exitCode }) : t('失败')
+      : t('已完成');
+    const result = [task.summary, task.outputPath && buildOutputPointer(task.outputPath)].filter(Boolean).join('\n');
     const text =
       task.kind === 'timer'
         ? t('【后台任务】定时器（{{id}}）到点：{{reason}}。请继续处理之前安排的相关事项。', {
@@ -578,8 +585,8 @@ export class BackgroundTaskManager {
         : t('【后台任务】{{label}}（{{id}}）{{state}}{{summary}}。请查看并继续处理。', {
             label: task.label,
             id: task.id,
-            state: failed ? t('失败') : t('已完成'),
-            summary: task.summary ? t('，结果摘要：\n{{summary}}', { summary: task.summary }) : ''
+            state,
+            summary: result ? t('，结果摘要：\n{{summary}}', { summary: result }) : ''
           });
     const preserveDigest = (): void => {
       // 用户可能在异步回执之前删除记录；不得重新写回已删除的任务。
