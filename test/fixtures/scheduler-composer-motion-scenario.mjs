@@ -224,4 +224,21 @@ export default async function ({ page, capture, assert }) {
   console.log(JSON.stringify({ before, editing, after, flightFrames: visible.length,
     flightStart: firstDistance, flightEnd: finalDistance, flightSpan, resizeMaxGap: Math.max(...resized.map(frame => frame.gap)) }));
   await capture('reduced');
+  await page.evaluate(() => window.__composerMotion.offerQuestion());
+  const questionCard = panel.locator('[data-mid="ask-visual-card"] .ac-uq');
+  await questionCard.waitFor({ state: 'visible' });
+  await questionCard.getByText('接下来希望如何处理？', { exact: true }).waitFor();
+  await questionCard.getByText('继续核对', { exact: true }).waitFor();
+  await questionCard.getByText('稍后处理', { exact: true }).waitFor();
+  const cardGeometry = await questionCard.evaluate(card => {
+    const box = card.getBoundingClientRect();
+    const list = card.closest('.chat-list').getBoundingClientRect();
+    const composer = card.closest('.chat-surface-view').querySelector('.agent-chat-composer-wrap').getBoundingClientRect();
+    return { top: box.top, bottom: box.bottom, width: box.width, viewportTop: list.top, composerTop: composer.top };
+  });
+  assert.ok(cardGeometry.width > 150 && cardGeometry.top >= cardGeometry.viewportTop - 2 && cardGeometry.bottom <= cardGeometry.composerTop + 2,
+    `pure pending question is readable above composer: ${JSON.stringify(cardGeometry)}`);
+  assert.equal(await panel.locator('[data-mid="ask-visual-card"] .chat-pending-lite').count(), 0,
+    'pending card never becomes a blank avatar plus waiting placeholder');
+  await capture('pending-question-no-parts');
 }

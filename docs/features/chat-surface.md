@@ -142,14 +142,14 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 - **工具**：`uiHost.askQuestion` → `Orchestrator.requestUserQuestion`（映射入参、挂卡到当前 assistant、`setBubble('等你回答','confirm')`）→ 用户作答后返回 `{answers}`；取消则工具失败（与 Worker `formatCursorAskQuestionResult` 同文案）。
 - **回注**：专用通道 `chat:respondUserQuestion`（继续原用户提问回合）。渲染层 `DispatchUserQuestionCard` 复用同一套 `UserQuestionCard` 样式。
-- **等待态**：`ChatMessage.userQuestion` + `dispatchWaitState`（转写贴底）；`Orchestrator.getHumanWait` / `AppContext.onOrchestratorHumanWait` 预留给另一单的 needs_you 状态通道，本期不改看板相位。
+- **等待态**：`ChatMessage.userQuestion` + `dispatchWaitState` 让转写跟随待答消息。结构化消息按正文片段锚点显示卡片。前台投影只保留提问或旧消息只有正文时，卡片显示在消息内容末尾，待答时仍可点选、作答或取消。`Orchestrator.getHumanWait` / `AppContext.onOrchestratorHumanWait` 提供主进程的人机等待状态。
 - **卡片身份隔离**：`UserQuestionCard` 内部表单按 `[sessionId, questionId]` 重挂，调度/GUI 共用。新请求重置选中项、自定义文本、分页和提交中状态；同一请求刷新或分页仍保留草稿。`abortPendingAsk` 只结算主进程旧请求，不能代替 React 状态隔离。
 - **文本输入**：GUI 提问卡可按请求呈现单行或多行文本框及默认值；用户显式提交的空字符串、首尾空格和换行经 IPC 原样保留，取消与提交空文本不同。Worker 的 `host.ask` 适配器使用此能力，但公开工具注册仍随工具面迁移统一切换。
 - **呈现边界**：结构化 `askQuestion` / GUI 问卷始终映射到提问卡；系统提示要求需要用户决策的提问走卡片。普通模型正文仍是正文，不按问号等文本特征自动猜测、生成或提交问卷，不能保证任意模型永远遵守提示。
 - **输入框路由**：仅单题、去首尾空白后为单行且精确等于唯一选项 label 的文本快捷作答；不猜编号/字母。自由文本、多行、引用、多题与带附件消息走普通 `chat.send`，自定义答案需在卡内提交。`noteAnnotations.NOTE_ANNOTATION_PREFIX` 是展开端和识别端共享的批注协议标识，含会话/文件/网页批注的文本即使与选项相同也不作答。
 - **新消息取代**：主进程 `sendPipeline` 成功将用户原文入队后调用 `abortPendingAsk(..., 'superseded')`，提问 Promise 返回 `{kind:'aborted',reason:'superseded'}`，工具按既有取消格式返回；卡片保留 `status:'aborted'` 并带 `abortReason:'superseded'`，显示「已被新消息取代」。原文/附件留在正常队列，原回合退出工具等待后照常续发；队列满、图片校验拒绝或宿主通知不取消提问。GUI `agentSessionSurface` 直接走 `agentSession.send`，没有输入框文本转答案的同款分支。
 - **生命周期**：第二张提问卡到达或 `stop`/回合收口/清空/切历史会话时取消旧卡；重启装载 `sanitizeRestoredAskQuestions` 把 pending 翻 aborted。
-- **回归**：`test/orchestrator-ask-question.mjs`（注册/挂卡/回注/消毒）、`test/unit/dispatch-ask-question.spec.tsx`（卡渲染 + 点选走 chat IPC）、`test/unit/orchestrator-suggested-replies.spec.tsx`（真实输入框发送边界）、`test/unit/node-main/orchestrator-question-supersede.spec.ts`（受理后解除工具等待与拒收保护）、`test/e2e/question-supersede.spec.ts`（真 Electron + mock LLM 的取消与后续回合）。
+- **回归**：`test/orchestrator-ask-question.mjs`（注册、挂卡、回注和消毒）、`test/unit/dispatch-ask-question.spec.tsx`（卡渲染和点选回注）、`test/unit/orchestrator-suggested-replies.spec.tsx`（空正文卡和输入框发送边界）、`test/unit/node-main/orchestrator-question-supersede.spec.ts`（受理后解除工具等待与拒收保护）、`test/e2e/question-supersede.spec.ts`（Electron 中作答后恢复原回合，新消息取代待答后照常续发）。
 
 ## 手动上下文压缩（/compact）
 

@@ -1513,6 +1513,9 @@ function ChatMessageViewInner({
                   />
                 </UiArtifactSuppressionContext.Provider>
               ))}
+            {/* A projected reply can contain only an interaction card. Without
+                parts there is no inline anchor, so use the end of the body. */}
+            {inlineCards.map(({ node }, index) => <React.Fragment key={index}>{node}</React.Fragment>)}
           </>
         )}
         {engineInput === null ? <div className="harness-input-label" role="status">{t('发送原文暂不可用')}</div> : null}

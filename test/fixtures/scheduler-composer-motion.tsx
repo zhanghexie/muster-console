@@ -26,6 +26,15 @@ const fixture = {
   },
   setBusy(busy: boolean) {
     this.emit('agent:done', { workspaceId: workspace.id, message: history[29], queuedNext: busy });
+  },
+  offerQuestion() {
+    // Foreground projection deliberately has no text/tool parts. The card is
+    // still actionable and must render in the legacy message-body path.
+    this.emit('agent:message', { id: 'ask-visual-user', role: 'user', content: '请先向我确认下一步',
+      createdAt: Date.now(), workspaceId: workspace.id });
+    this.emit('agent:message', { id: 'ask-visual-card', role: 'assistant', content: '', createdAt: Date.now(),
+      workspaceId: workspace.id, userQuestion: { questionId: 'ask-visual', status: 'pending', anchorPartIndex: 0,
+        questions: [{ id: 'next-step', question: '接下来希望如何处理？', options: [{ label: '继续核对' }, { label: '稍后处理' }] }] } });
   }
 };
 (window as any).__composerMotion = fixture;
