@@ -14,6 +14,7 @@
 | 隔离树提交 | onGitReflog / onFsChanged | 默认静音 |
 | 空位释放且仍有排队 | onSlotFreed | 唤醒 |
 | 合入受阻、维度门红灯 | enqueue | 唤醒 |
+| 路由交付不确定（Worker routing 进 `blocked`） | sessions.noteWorkerRoute → noteWorkerRouteBlocked（`worker_route_blocked`，attempt 去重） | 唤醒 |
 | Worker 任务仓检查重试耗尽或快照失败 | workerTreeGuard → merge_blocked（worker-tree-guard key） | 同一持续问题去重后交调度，不回注 Worker、不刷新心跳 |
 | 心跳 / needs_you 超时 | tickGuards | 唤醒，去重状态持久化 |
 | 部分采纳、PR 已合并待核对 | settleNotify / prMergedWatch → settle_warn | 唤醒 |
@@ -21,9 +22,21 @@
 
 会话守卫只读实际生命周期、相位、最后活动和忙状态，不查共享任务。fired/lastActivity 的持久化及活动清键继续保留。工作区级的合入、并发与工作流信号不受会话编排标记过滤。
 
+## 路由交付不确定（worker_route_blocked）
+
+背景缺口：Worker 运行中路由进入 `blocked`（`delivery-unknown` 等）时，会话停在「交付不确定」，但心跳守卫只覆盖 working/quiet，`isSessionStallEligible`/`sessionHasStalled` 明确排除 idle/blocked，于是调度永远收不到信号，只能等 15 分钟 heartbeat 或人工发现（一次 Git 颜色 Worker 就这样静默卡住）。修法不是放宽守卫把 blocked 伪装成停滞——那会污染心跳语义和去重状态——而是新增一条专属事件。
+
+- 入口唯一：`sessions.noteWorkerRoute()` 落库 `blocked` 后发一次；`workerRoute.ts` 的交付不确定、路由耗尽、`handlePtyExit` 三入口都走该漏斗，别处不得重复发。
+- 内容：会话 ID/名称、attempt、reason，以及一句说明（心跳守卫不覆盖 blocked，需调度确认重新派活/换档）。
+- 去重键：`worker_route_blocked:<ws>:<sid>:<attempt>`。同一 attempt 后到覆盖先到，重复 `noteWorkerRoute`/轮询不刷屏；新 attempt 天然重新武装；恢复成功进 running/idle 不再报；`sessionEventAllowed` 白名单拦掉隐藏、归档、非编排与 phase=done 会话（不再对已收口会话告警）。
+- 策略：`builtin.default` 已让它默认 wake，同时在 `POLICY_FLOOR` 显式登记——用户规则写 mute 也会被底线升级为 wake（`floorOverride`），与维度门红灯同档。
+- 该事件不刷新心跳活动（`enqueue` 的 touchActivity 缺省只对 phase/turn_end 生效），因此不会把「停在交付不确定」伪装成活跃会话。
+
+回归：`test/worker-route-blocked-event.mjs`（首报唤醒、同 attempt 去重、新 attempt 再报、手工会话/hidden/归档/done 过滤、策略底线强制 wake、单漏斗源码守卫）。
+
 ## 持久化与唤醒
 
-会话信号在 enqueue 与 flush 两处检查当前状态，wake 与 digest 都过滤，避免告警入队后会话归档、旧告警仍延迟投递。终态扫描清除 needsYouSince 和两类 fired 键，取消归档或重新激活后可再次告警。已保存的邮件不追溯删除。merge_blocked、dim_gate_red、settle_warn、并发补位和工作流属于独立风险或工作区信号，不因附带会话归档而丢弃；普通 facts 订阅的历史事实不在这里改写。
+会话信号在 enqueue 与 flush 两处检查当前状态，wake 与 digest 都过滤，避免告警入队后会话归档、旧告警仍延迟投递。终态扫描清除 needsYouSince 和两类 fired 键，取消归档或重新激活后可再次告警。已保存的邮件不追溯删除。phase、turn_end、turn_error、heartbeat_stale、needs_you_stale、worker_route_blocked 按会话白名单过滤；merge_blocked、dim_gate_red、settle_warn、并发补位和工作流属于独立风险或工作区信号，不因附带会话归档而丢弃；普通 facts 订阅的历史事实不在这里改写。
 
 digest 的 phase pending 只保存事件 envelope 和顺序，正文继续以 `events` 表为唯一来源。打开旧库时会把仍由 pending 保留的旧正文恢复回 `events`，再移除历史重复列；保留中的事件不会被 retention 提前删除。
 

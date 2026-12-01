@@ -28,6 +28,17 @@ GUI 运行中切换要求原生终态、宿主与原生工具结果均结算，�
 
 Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Messages 非成功 HTTP 响应中读取有界结构，ACP 保留明确 JSON-RPC 终态错误数据，Codex 保留终态结构化错误字段。只报告文本、未确认终态或工具结果不全的引擎保留阻塞事实。传统 CLI 支持启动前预检选择，执行中的终端输出缺少通用可验证的终态和工具结算证据；退出时保留原会话供用户检查。不同表面的权限不能确认相容时也停在原会话。在线账号配额与 macOS、Linux 真机待验收。
 
+## 观测面与唤醒面
+
+路由状态有两个不同的消费面，别混为一谈：
+
+- 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts`，渲染在 `BoardWorkerRouting.tsx`。人/调度主动看时才能读到，写着「交付不确定」不代表有人被叫醒。
+- 唤醒面（推）：`blocked` 落库后由 `sessions.noteWorkerRoute` 发一条 `worker_route_blocked` 编排事件（去重键 = attempt），默认唤醒调度。
+
+关键区别：心跳/停滞守卫只覆盖 working/quiet，`idle`/`blocked` 本来就不在资格内，所以停在「交付不确定」既不会报停滞也不会刷心跳——不新增这条事件时只能靠人工巡检。不要把 blocked 当成停滞去放宽守卫，也不要靠 sleep 轮询兜底。事件去重、策略底线与测试见 [编排事件与调度唤醒](orchestrator-events.md#路由交付不确定worker_route_blocked)。
+
+运行中切换失败后的各类 blocked（quota、rate-limit、engine-unavailable、authentication、temporary-service、invalid-choice、delivery-unknown、source-changed）都走同一漏斗；reason 随事件带给调度，用于判断是换档、换候选还是重新派活。
+
 ## 入口与数据
 
 | 路径 | 职责 |

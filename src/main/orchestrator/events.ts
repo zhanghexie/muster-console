@@ -131,6 +131,30 @@ export function noteDimensionGateRed(opts: {
   });
 }
 
+/** 路由交付状态不确定（blocked）：心跳守卫只覆盖 working/quiet，blocked/idle 不报，
+ *  故这里直接给调度一条可唤醒事件；去重维度是 attempt（同一 attempt 只报一次，新 attempt 重新武装）。 */
+export function noteWorkerRouteBlocked(opts: {
+  workspaceId: string;
+  sessionId: string;
+  sessionName?: string;
+  attempt: number;
+  reason: string;
+  detail?: string;
+}): void {
+  const reason = opts.reason?.trim() || 'delivery-unknown';
+  pumpRef?.enqueue({
+    kind: 'worker_route_blocked',
+    workspaceId: opts.workspaceId,
+    sessionId: opts.sessionId,
+    sessionName: opts.sessionName,
+    extraKey: String(opts.attempt),
+    detail: clipOrchDetail(
+      `路由交付不确定（attempt ${opts.attempt}，reason=${reason}）${opts.detail ? `：${opts.detail}` : ''}。心跳守卫不覆盖 blocked，需调度确认是否重新派活/换档`
+    ),
+    view: { trigger: reason, orchestrated: true }
+  });
+}
+
 export function noteSlotFreed(workspaceId: string): void {
   pumpRef?.onSlotFreed(workspaceId);
 }
@@ -268,7 +292,7 @@ export class OrchestratorEventPump {
 
   /** Only session lifecycle signals expire with the worker; workspace risks remain actionable. */
   private sessionEventAllowed(kind: OrchEventKind, sessionId?: string, trigger?: string): boolean {
-    if (!sessionId || !['phase', 'turn_end', 'turn_error', 'heartbeat_stale', 'needs_you_stale'].includes(kind)) return true;
+    if (!sessionId || !['phase', 'turn_end', 'turn_error', 'heartbeat_stale', 'needs_you_stale', 'worker_route_blocked'].includes(kind)) return true;
     const session = this.deps.ctx.sessions.get(sessionId);
     if (!session || session.hidden || session.archived || !isOrchestratedWorker(session)) return false;
     // The transition to done remains observable by explicit policy/workflow taps.
