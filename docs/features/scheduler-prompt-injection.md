@@ -277,7 +277,7 @@ pi system prompt 无日期（spike：`dist/core/system-prompt.js` 无任何日�
    - **微压缩版** `buildMicroCompactInstructions()`（B1）：保留轮询清理指令
      （白名单一行结论/最近 5 条）+ 引用同一套六节核心与逐字条款——**两版共用
      一套核心**。
-2. **transcript 快照回读**：`compactSession` 执行前把当前 pi 会话 JSONL 复制为
+2. **transcript 快照回读**：`compactSession` 执行前把当前 Pi 会话 JSONL 投影为对话快照，过滤思考与工具载荷并保留条目引用，写到
    `<会话数据目录>/transcript-<sessionId>-<毫秒时间戳>.jsonl`（会话数据目录 =
    `store.getPiSessionDir(wsId)`；pi 会话文件名布局 `<时间戳>_<sessionId>.jsonl`，
    `session-manager.js:667`）。不 gzip——模型要用 Read 工具读原文；体积控制靠
@@ -285,9 +285,9 @@ pi system prompt 无日期（spike：`dist/core/system-prompt.js` 无任何日�
    与其他 sessionId 的快照不误伤）。快照**失败 fail-open**（降级日志、不阻塞压缩，
    也不注入指针行）。快照成功则在**下一回合前缀**注入一行（复用 C1 回合前缀通道
    与 `<系统提醒>` 形态，host 与用户回合都带、注入即清）：
-   `<系统提醒>完整历史快照已存 <路径>；摘要中丢失的细节可用文件工具按需读取。</系统提醒>`
+   `<system-reminder>The dialogue snapshot is stored at <路径>; use your file tool to recover details from the conversation text on demand.<system-reminder>`
 3. **与 SITUATION/MEMORY 桶的分工**：桶=结论（压缩后态势重建，每回合前缀重注入）；
-   transcript 快照=细节（完整历史在盘上，模型按需文件工具回读）。桶给态势、快照
+   transcript 快照=对话正文（模型按需用文件工具回读）。桶给态势、快照
    给证据，互不替代。
 
 登记：`scheduler.compact.summary-template`（survivesCompact=true）、

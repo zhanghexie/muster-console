@@ -381,17 +381,14 @@
   color: var(--fg-muted);
 }
 
-/* AI 回复无头像轨；用户在右侧，其他带头像的来源在左侧。 */
+/* 用户及调度回复共享气泡样式，头像轨按发送者镜像放置。 */
 .chat-msg {
   display: flex;
   align-items: flex-start;
   gap: 8px;
 }
 
-.chat-msg.user,
-.chat-msg.is-right-aligned {
-  flex-direction: row-reverse;
-}
+.chat-msg.is-right-aligned { flex-direction: row-reverse; }
 
 .chat-msg.is-avatarless { gap: 0; }
 
@@ -475,10 +472,7 @@
   margin-bottom: 4px;
 }
 
-.chat-msg.user .chat-role,
-.chat-msg.is-right-aligned .chat-role {
-  text-align: right;
-}
+.chat-msg.is-right-aligned .chat-role { text-align: end; }
 
 .chat-msg.is-local .chat-role {
   color: var(--fg-muted);
@@ -531,11 +525,7 @@
   transition: opacity var(--dur-micro) var(--ease-hover);
 }
 
-.chat-msg.user .chat-time,
-.chat-msg.is-right-aligned .chat-time {
-  margin-left: 0;
-  margin-right: 6px;
-}
+.chat-msg.is-right-aligned .chat-time { margin-inline: 0 6px; }
 
 .chat-msg:hover .chat-time,
 .chat-msg:focus-within .chat-time {
@@ -636,8 +626,7 @@
   gap: 6px;
 }
 
-/* 消息气泡：L2 + radius-card；用户/模型不靠颜色区分，靠对齐与标记
- * （design.md §10）——同层 L2 底，仅角色标记侧的顶角收小（单侧 4px 变体） */
+/* 通用消息正文。带头像的气泡共用下方的圆角和描边。 */
 .chat-text {
   white-space: pre-wrap;
   border-radius: 4px var(--radius-card) var(--radius-card) var(--radius-card);
@@ -647,19 +636,18 @@
   background: var(--surface-raised);
 }
 
-/* 限宽 8% 空隙做在 .chat-body 的 padding 上，气泡本体不得用百分比 max-width：
- * flex 收缩语境（align-items:flex-end）下 Chromium 把百分比 max-width 的基数
- * 解析成气泡自身的 max-content，宽度被缩到 max-content×0.92——短文本气泡
- * （如「你好」）因此逐字折行（发送内容与 DOM 都无换行，纯布局问题） */
-.chat-msg.user .chat-body,
-.chat-msg.is-right-aligned .chat-body {
-  align-items: flex-end;
-  padding-left: 8%;
+/* 留白由正文列提供，短气泡仍以内容宽度排版。 */
+.chat-msg.is-left-aligned .chat-body {
+  align-items: flex-start;
+  padding-inline-end: 8%;
 }
 
-.chat-msg.user .chat-text,
-.chat-msg.is-right-aligned .chat-text,
-.chat-msg.is-left-aligned .chat-text {
+.chat-msg.is-right-aligned .chat-body {
+  align-items: flex-end;
+  padding-inline-start: 4%;
+}
+
+.chat-msg:is(.is-left-aligned, .is-right-aligned) .chat-text {
   background: var(--surface-raised);
   padding: 9px 14px;
   border-radius: var(--radius-chat-card);
@@ -667,23 +655,16 @@
   outline: 1px solid var(--border-subtle);
   outline-offset: -1px;
 }
-.chat-msg.user .chat-text, .chat-msg.is-right-aligned .chat-text { margin-left: auto; }
-.chat-msg.is-left-aligned .chat-body { align-items: flex-start; padding-right: 8%; }
-.chat-msg.is-left-aligned .chat-text { margin-right: auto; }
-
-/* 只给用户本人消息着主题色；调度注入和宿主虽同样靠右，仍保持原有中性表面。 */
-.chat-msg.user .chat-text {
-  --fg-primary: var(--user-bubble-fg);
-  --fg-secondary: var(--user-bubble-fg);
-  --fg-muted: var(--user-bubble-fg);
-  background: var(--user-bubble-bg);
-  color: var(--user-bubble-fg);
-  outline: none;
+.chat-msg.is-left-aligned .chat-text { margin-inline-end: auto; }
+.chat-msg.is-right-aligned .chat-text { margin-inline-start: auto; }
+.chat-msg.is-scheduler-reply .chat-body { padding-inline-end: 4%; }
+.chat-msg:is(.user, .is-scheduler-reply) :is(.turn-fold-item, .chat-text) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
-.chat-msg.user .chat-text a { color: var(--user-bubble-link); }
+.chat-msg:is(.user, .is-scheduler-reply) .chat-text { background: var(--surface-canvas); }
 
-/* quiet：调度面板与 GUI 会话共用。助手正文落在面板底色上；用户仍保留右侧气泡。
-   操作条在消息下方占位，平时透明，悬停/焦点显形。 */
+/* quiet：调度面板与 GUI 会话共用。操作条在消息下方占位，悬停和聚焦时显示。 */
 .chat-msg.chat-quiet {
   position: relative;
 }
@@ -716,7 +697,7 @@
 .read-mail-letter-body { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
 /* Read-mail cards are nested within the assistant's tool results but own their bubbles. */
-.chat-msg.chat-quiet.assistant:not(.is-right-aligned):not(.is-left-aligned) .chat-text:not([data-mail-read] .chat-text) {
+.chat-msg.chat-quiet.assistant:not(.is-right-aligned):not(.is-left-aligned):not(.is-scheduler-reply) .chat-text:not([data-mail-read] .chat-text) {
   background: transparent;
   border: none;
   padding: 0;
@@ -734,10 +715,7 @@
   transition: opacity var(--dur-micro) var(--ease-hover);
 }
 
-.chat-msg.chat-quiet.user .chat-hoverbar,
-.chat-msg.chat-quiet.is-right-aligned .chat-hoverbar {
-  justify-content: flex-end;
-}
+.chat-msg.chat-quiet.is-right-aligned .chat-hoverbar { justify-content: flex-end; }
 
 .chat-msg.chat-quiet:hover .chat-hoverbar,
 .chat-msg.chat-quiet:focus-within .chat-hoverbar {
@@ -750,9 +728,8 @@
   margin: 0 6px 0 0;
 }
 
-.chat-msg.chat-quiet.user .chat-hoverbar .chat-time,
 .chat-msg.chat-quiet.is-right-aligned .chat-hoverbar .chat-time {
-  margin: 0 0 0 6px;
+  margin-inline: 6px 0;
   order: -1;
 }
 

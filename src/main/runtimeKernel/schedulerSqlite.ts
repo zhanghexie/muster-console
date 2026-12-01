@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { sqliteFilePath } from '../sqliteFilePath';
 import { userDataStorage } from './storageRootResolver';
 import { resolveChatHistoryBounds } from '../../shared/chatHistory';
-import { isLegacyMailboxReply, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
+import { isLegacyMailboxReply, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
 import type { ArchivedToolCallSummary, ChatDisplayPart, ChatMessage, ToolCallRecord } from '../../shared/types';
 
 export type SchedulerSqliteSnapshot = {
@@ -106,8 +106,6 @@ const json = (value: unknown): string => {
   return encoded;
 };
 
-const nullableJson = (value: unknown): string | null => value === undefined ? null : json(value);
-
 export function schedulerSqlitePath(rootDir: string, sessionId: string): string {
   return userDataStorage(rootDir).scopedPath('session', 'scheduler-sessions', sessionId, id => `${id}.sqlite`);
 }
@@ -127,19 +125,6 @@ function messageMeta(message: ChatMessage): string {
     ...meta
   } = message;
   return json(meta);
-}
-
-function toolArguments(tool: ToolCallRecord): string | null {
-  return typeof tool.arguments === 'string' ? tool.arguments : null;
-}
-
-function partsOf(message: ChatMessage): ChatDisplayPart[] {
-  if (message.parts?.length) return message.parts;
-  const parts: ChatDisplayPart[] = [];
-  if (message.thinking) parts.push({ kind: 'thinking', text: message.thinking });
-  if (message.content) parts.push({ kind: 'text', text: message.content });
-  for (const tool of message.toolCalls ?? []) parts.push({ kind: 'tool', toolCall: tool });
-  return parts;
 }
 
 function archivedToolSummaries(tools: readonly StoredTool[]): ArchivedToolCallSummary[] {
@@ -265,88 +250,37 @@ export class SchedulerSqliteStore {
         ordinal = row.ordinal;
       }
     }
-    const archived = message.archived === true;
-    const archivedTools = message.archivedTools ?? [];
-    const allTools = message.toolCalls ?? [];
-    const tools = archived ? archivedTools.map((tool, toolOrdinal) => ({
-      id: tool.id,
-      ordinal: toolOrdinal,
-      name: tool.name,
-      arguments: null,
-      input_json: null,
-      result: null,
-      status: tool.status,
-      preview_path: null,
-      patch: null,
-      started_at: null,
-      finished_at: null
-    })) : allTools.map((tool, toolOrdinal) => ({
-      id: tool.id,
-      ordinal: toolOrdinal,
-      name: tool.name,
-      arguments: toolArguments(tool),
-      input_json: nullableJson(tool.input),
-      result: tool.result ?? null,
-      status: tool.status,
-      preview_path: tool.previewPath ?? null,
-      patch: tool.patch ?? null,
-      started_at: null,
-      finished_at: null
-    }));
     this.db.prepare(`INSERT INTO scheduler_message(id,ordinal,role,created_at,finished_at,archived,meta_json)
       VALUES(?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET ordinal=excluded.ordinal,role=excluded.role,
       created_at=excluded.created_at,finished_at=excluded.finished_at,archived=excluded.archived,
       meta_json=excluded.meta_json`)
       .run(message.id, ordinal, message.role, message.createdAt, message.finishedAt ?? null,
-        archived ? 1 : 0, messageMeta(message));
+        0, messageMeta(message));
+    this.replaceTextParts(message);
+  }
+
+  private replaceTextParts(message: ChatMessage): void {
     this.db.prepare('DELETE FROM scheduler_part WHERE message_id=?').run(message.id);
     this.db.prepare('DELETE FROM scheduler_tool WHERE message_id=?').run(message.id);
-    if (!archived) {
-      const insertPart = this.db.prepare('INSERT INTO scheduler_part(message_id,ordinal,kind,text,tool_id) VALUES(?,?,?,?,?)');
-      const insertTool = this.db.prepare(`INSERT INTO scheduler_tool(message_id,tool_id,ordinal,name,arguments,input_json,result,status,preview_path,patch,started_at,finished_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
-      const toolById = new Map(allTools.map((tool, toolOrdinal) => [tool.id, { tool, toolOrdinal }]));
-      const parts = partsOf(message);
-      for (let partOrdinal = 0; partOrdinal < parts.length; partOrdinal++) {
-        const part = parts[partOrdinal]!;
-        if (part.kind === 'tool') insertPart.run(message.id, partOrdinal, part.kind, null, part.toolCall.id);
-        else insertPart.run(message.id, partOrdinal, part.kind, part.text, null);
-      }
-      for (const [toolId, value] of toolById) {
-        const tool = value.tool;
-        insertTool.run(message.id, toolId, value.toolOrdinal, tool.name, toolArguments(tool), nullableJson(tool.input),
-          tool.result ?? null, tool.status, tool.previewPath ?? null, tool.patch ?? null, null, null);
-      }
-    } else {
-      const insertPart = this.db.prepare('INSERT INTO scheduler_part(message_id,ordinal,kind,text,tool_id) VALUES(?,?,?,?,?)');
-      if (message.content) insertPart.run(message.id, 0, 'text', message.content, null);
-      const insertTool = this.db.prepare(`INSERT INTO scheduler_tool(message_id,tool_id,ordinal,name,arguments,input_json,result,status,preview_path,patch,started_at,finished_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`);
-      for (const tool of tools) insertTool.run(message.id, tool.id, tool.ordinal, tool.name, null, null, null, tool.status, null, null, null, null);
-    }
+    const insert = this.db.prepare("INSERT INTO scheduler_part(message_id,ordinal,kind,text) VALUES(?,?,'text',?)");
+    const text = message.parts?.flatMap(part => part.kind === 'text' ? [part.text] : []);
+    if (text?.length) text.forEach((part, index) => insert.run(message.id, index, part));
+    else if (message.content) insert.run(message.id, 0, message.content);
   }
 
   writeMessage(message: ChatMessage, index?: number): number {
     return this.transaction(() => { this.insertMessage(message, index); return this.bumpRevision(); });
   }
 
-  writeDelta(message: ChatMessage, token: string, thinking: boolean): number {
+  writeDelta(id: string, token: string, extend: boolean): number {
     return this.transaction(() => {
-      if (thinking) {
-        this.db.prepare('UPDATE scheduler_message SET meta_json=? WHERE id=?')
-          .run(messageMeta(message), message.id);
+      const tail = this.db.prepare('SELECT ordinal,kind FROM scheduler_part WHERE message_id=? ORDER BY ordinal DESC LIMIT 1').get(id) as { ordinal: number; kind: string } | undefined;
+      if (extend && tail?.kind === 'text') {
+        this.db.prepare('UPDATE scheduler_part SET text=COALESCE(text,\'\') || ? WHERE message_id=? AND ordinal=?').run(token, id, tail.ordinal);
       } else {
-        this.db.prepare('UPDATE scheduler_message SET meta_json=? WHERE id=?')
-          .run(messageMeta(message), message.id);
-      }
-      const kind = thinking ? 'thinking' : 'text';
-      const tail = this.db.prepare('SELECT ordinal,kind FROM scheduler_part WHERE message_id=? ORDER BY ordinal DESC LIMIT 1').get(message.id) as { ordinal: number; kind: string } | undefined;
-      if (tail?.kind === kind) {
-        this.db.prepare('UPDATE scheduler_part SET text=COALESCE(text,\'\') || ? WHERE message_id=? AND ordinal=?').run(token, message.id, tail.ordinal);
-      } else {
-        this.db.prepare('INSERT INTO scheduler_part(message_id,ordinal,kind,text,tool_id) VALUES(?,?,?,?,NULL)')
-          .run(message.id, (tail?.ordinal ?? -1) + 1, kind, token);
+        this.db.prepare("INSERT INTO scheduler_part(message_id,ordinal,kind,text) VALUES(?,?,'text',?)")
+          .run(id, (tail?.ordinal ?? -1) + 1, token);
       }
       return this.bumpRevision();
     });
@@ -354,44 +288,10 @@ export class SchedulerSqliteStore {
 
   replaceParts(message: ChatMessage): number {
     return this.transaction(() => {
-      this.db.prepare('DELETE FROM scheduler_part WHERE message_id=?').run(message.id);
-      const insertPart = this.db.prepare('INSERT INTO scheduler_part(message_id,ordinal,kind,text,tool_id) VALUES(?,?,?,?,?)');
-      for (const [ordinal, part] of partsOf(message).entries()) {
-        if (part.kind === 'tool') insertPart.run(message.id, ordinal, part.kind, null, part.toolCall.id);
-        else insertPart.run(message.id, ordinal, part.kind, part.text, null);
-      }
-      const ids = (message.toolCalls ?? []).map(tool => tool.id);
-      if (ids.length) {
-        const placeholders = ids.map(() => '?').join(',');
-        this.db.prepare(`DELETE FROM scheduler_tool WHERE message_id=? AND tool_id NOT IN (${placeholders})`).run(message.id, ...ids);
-      } else {
-        this.db.prepare('DELETE FROM scheduler_tool WHERE message_id=?').run(message.id);
-      }
+      this.replaceTextParts(message);
       this.db.prepare('UPDATE scheduler_message SET role=?,created_at=?,finished_at=?,archived=?,meta_json=? WHERE id=?')
         .run(message.role, message.createdAt, message.finishedAt ?? null, message.archived ? 1 : 0,
           messageMeta(message), message.id);
-      return this.bumpRevision();
-    });
-  }
-
-  writeTool(message: ChatMessage, tool: ToolCallRecord): number {
-    return this.transaction(() => {
-      this.db.prepare(`INSERT INTO scheduler_tool(message_id,tool_id,ordinal,name,arguments,input_json,result,status,preview_path,patch,started_at,finished_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(message_id,tool_id) DO UPDATE SET ordinal=excluded.ordinal,name=excluded.name,
-        arguments=excluded.arguments,input_json=excluded.input_json,result=excluded.result,status=excluded.status,
-        preview_path=excluded.preview_path,patch=excluded.patch`)
-        .run(message.id, tool.id, message.toolCalls?.findIndex(item => item.id === tool.id) ?? 0, tool.name,
-          toolArguments(tool), nullableJson(tool.input), tool.result ?? null, tool.status,
-          tool.previewPath ?? null, tool.patch ?? null, null, null);
-      const part = this.db.prepare('SELECT ordinal FROM scheduler_part WHERE message_id=? AND kind=\'tool\' AND tool_id=?').get(message.id, tool.id) as { ordinal: number } | undefined;
-      if (!part) {
-        const tail = this.db.prepare('SELECT COALESCE(MAX(ordinal)+1,0) AS ordinal FROM scheduler_part WHERE message_id=?').get(message.id) as { ordinal: number };
-        this.db.prepare('INSERT INTO scheduler_part(message_id,ordinal,kind,text,tool_id) VALUES(?,?,?,?,?)')
-          .run(message.id, tail.ordinal, 'tool', null, tool.id);
-      }
-      this.db.prepare('UPDATE scheduler_message SET meta_json=?,finished_at=? WHERE id=?')
-        .run(messageMeta(message), message.finishedAt ?? null, message.id);
       return this.bumpRevision();
     });
   }
@@ -438,7 +338,10 @@ export class SchedulerSqliteStore {
 
   archiveExpired(cutoff: number): { ids: string[]; revision: number | null } {
     const rows = this.db.prepare(`SELECT id,meta_json FROM scheduler_message
-      WHERE role='assistant' AND archived=0 AND created_at<=? AND finished_at IS NOT NULL ORDER BY ordinal`).all(cutoff) as Array<{ id: string; meta_json: string }>;
+      WHERE role='assistant' AND archived=0 AND created_at<=? AND finished_at IS NOT NULL
+        AND (EXISTS(SELECT 1 FROM scheduler_tool WHERE message_id=scheduler_message.id)
+          OR EXISTS(SELECT 1 FROM scheduler_part WHERE message_id=scheduler_message.id AND kind!='text'))
+      ORDER BY ordinal`).all(cutoff) as Array<{ id: string; meta_json: string }>;
     if (!rows.length) return { ids: [], revision: null };
     return this.transaction(() => {
       const toolRows = this.db.prepare('SELECT tool_id,name,status FROM scheduler_tool WHERE message_id=? ORDER BY ordinal');
@@ -509,7 +412,8 @@ export class SchedulerSqliteStore {
           if (!card) throw new Error('Scheduler foreground index returned an internal message');
           return card;
         }
-        return restoreMessage(row, partStmt.all(row.id) as StoredPart[], toolStmt.all(row.id) as StoredTool[], meta);
+        const message = restoreMessage(row, partStmt.all(row.id) as StoredPart[], toolStmt.all(row.id) as StoredTool[], meta);
+        return foreground ? schedulerConversationMessage(message) : message;
       }),
       before: bounds.start,
       total,

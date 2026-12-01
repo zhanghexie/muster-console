@@ -113,14 +113,15 @@ describe('各类型头像渲染', () => {
     expect(avatar?.querySelector('img')?.getAttribute('src')).toContain(`${character.id}.webp`);
   });
 
-  it('用户 → 圆形 emoji', () => {
-    const { container } = render(<ChatMessageView message={msg({ role: 'user', content: '我' })} />);
+  it.each(['dispatch', 'gui-session'] as const)('%s 用户头像保持右侧并保留所选身份', surfaceKind => {
+    const { container } = render(<ChatMessageView message={msg({ role: 'user', content: '我' })} avatarContext={{ surfaceKind }} />);
     const av = container.querySelector('.chat-msg-avatar');
     expect(av?.getAttribute('data-avatar-sender')).toBe('user');
     expect(av?.getAttribute('data-avatar-face')).toBe('text');
     expect(av?.classList.contains('is-circle')).toBe(true);
     expect(av?.textContent).toBe('🦊');
-    expect(container.querySelector('.chat-msg')?.classList.contains('is-right-aligned')).toBe(true);
+    expect(container.querySelector('.chat-msg.user.is-right-aligned')?.firstElementChild).toBe(av);
+    expect(av?.getAttribute('title')).toBe('我');
   });
 
   it('宿主 → 方印「宿主」', () => {
@@ -168,17 +169,23 @@ describe('各类型头像渲染', () => {
     expect(container.querySelector('.chat-hoverbar')).toBeNull();
   });
 
-  it('调度面板里的 AI 回复不挂头像或占位', () => {
-    const { container } = render(
+  it('调度回复在气泡左侧显示当前工作区头像，切换图标时同步更新', () => {
+    const reply = msg({ role: 'assistant', content: '调度回复' });
+    const { container, rerender } = render(
       <ChatMessageView
-        message={msg({ role: 'assistant', content: '调度回复' })}
+        message={reply}
         avatarContext={dispatchCtx}
       />
     );
     const av = container.querySelector('.chat-msg-avatar');
-    expect(av).toBeNull();
-    expect(container.querySelector('.chat-msg')?.classList.contains('is-avatarless')).toBe(true);
-    expect(container.querySelector('.chat-msg')?.children.length).toBe(1);
+    expect(av?.getAttribute('data-avatar-sender')).toBe('scheduler');
+    expect(av?.getAttribute('title')).toBe('调度 Agent');
+    expect(av?.textContent).toBe('🚀');
+    expect(container.querySelector('.chat-msg.is-left-aligned.is-scheduler-reply')?.firstElementChild).toBe(av);
+    rerender(<ChatMessageView message={reply} avatarContext={{...dispatchCtx, workspaceAvatar: 'builtin-workspace:development'}} />);
+    expect(container.querySelector('.chat-msg-avatar.is-symbol img')?.getAttribute('src')).toBeTruthy();
+    rerender(<ChatMessageView message={{ ...reply, local: true }} avatarContext={dispatchCtx} />);
+    expect(container.querySelector('.chat-msg-avatar')).toBeNull();
   });
 
   it('Worker 会话里调度注入 → 工作区图标 +「调度 Agent」，不是用户黄脸', () => {
@@ -447,14 +454,17 @@ describe('连续消息头像省略', () => {
     expect(container.querySelector('[data-mid="a1"] .chat-msg')?.classList.contains('is-avatarless')).toBe(true);
   });
 
-  it('调度 AI 回复后注入的消息保留右侧头像，不被同名发送者省略', () => {
+  it('连续调度回复省略重复头像，与调度注入和宿主通知各自分组', () => {
     const { container } = render(<ChatTranscript busy={false} sessionId="s-side" model={model}
       avatarContext={dispatchCtx} messages={[
         msg({ id: 'a', role: 'assistant', content: '回复', createdAt: 10_000 }),
-        msg({ id: 's', role: 'user', source: 'scheduler', content: '派发', createdAt: 11_000 }),
-        msg({ id: 'h', role: 'user', host: true, content: '通知', createdAt: 12_000 })
+        msg({ id: 'next', role: 'assistant', content: '补充', createdAt: 11_000 }),
+        msg({ id: 's', role: 'user', source: 'scheduler', content: '派发', createdAt: 12_000 }),
+        msg({ id: 'h', role: 'user', host: true, content: '通知', createdAt: 13_000 })
       ]}/>);
-    expect(container.querySelector('[data-mid="a"] .chat-msg-avatar')).toBeNull();
+    expect(container.querySelector('[data-mid="a"] .chat-msg-avatar')?.textContent).toBe('🚀');
+    expect(container.querySelector('[data-mid="next"] .chat-msg-avatar')?.getAttribute('data-avatar-omitted')).toBe('1');
+    expect(container.querySelector('[data-mid="next"] .chat-msg-avatar')?.getAttribute('title')).toBeNull();
     const scheduler = container.querySelector('[data-mid="s"] .chat-msg-avatar');
     expect(scheduler?.getAttribute('data-avatar-omitted')).toBeNull();
     expect(scheduler?.textContent).toBe('🚀');

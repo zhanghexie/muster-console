@@ -17,6 +17,7 @@ import {
 import type { TranscriptInlineCards, TranscriptModelBinding } from './ChatTranscript';
 import { ApprovalCard, DispatchUserQuestionCard, UserQuestionCard } from './guiApprovalCards';
 import { dispatchWaitState } from '../../../shared/orchestratorAskQuestion';
+import { schedulerConversationMessage } from '../../../shared/schedulerForeground';
 import { TurnChangesCard } from './TurnChangesCard';
 
 export { guiMessageText, guiChatMessageEqual } from '../../../shared/guiWorker';
@@ -99,9 +100,9 @@ export function guiTranscriptBinding(sessionId: string): TranscriptModelBinding<
  *  suggestedReplies 由 ChatSurfaceView 投影到输入区，不再渲染到消息气泡。 */
 export function dispatchTranscriptBinding(workspaceId: string): TranscriptModelBinding<ChatMessage> {
   return {
-    toDisplay: (m) => m,
+    toDisplay: schedulerConversationMessage,
     waitStateOf: dispatchWaitState,
-    getInlineCards: (m) => dispatchInlineCards(workspaceId, m)
+    getInlineCards: (m) => dispatchInlineCards(workspaceId, schedulerConversationMessage(m))
   };
 }
 

@@ -359,7 +359,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'turn-prefix',
     mode: 'conditional',
     survivesCompact: false,
-    note: 'B3 transcript 快照指针：compact 前快照会话 JSONL 成功后，下一回合前缀注入一行「完整历史快照已存 <路径>」（host 与用户回合都带，注入即清；与 MEMORY/SITUATION 桶分工=桶给结论、快照给细节）。src/main/agent/transcriptSnapshot.ts + src/shared/compactSummary.ts buildTranscriptPointerLine + src/main/agent/orchestrator/memoryInjection.ts applyTranscriptPointerInjection'
+    note: 'B3 transcript 快照指针：compact 前保存对话正文快照后，下一回合前缀注入一行路径（host 与用户回合都带，注入即清）。src/main/agent/transcriptSnapshot.ts + src/shared/compactSummary.ts buildTranscriptPointerLine + src/main/agent/orchestrator/memoryInjection.ts applyTranscriptPointerInjection'
   },
   // ── Worker 面 ──
   {

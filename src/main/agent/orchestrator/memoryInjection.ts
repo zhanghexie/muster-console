@@ -92,9 +92,8 @@ export function applyDateChangeReminder(bucket: WsAgentBucket, text: string): st
 
 /**
  * B3 transcript 快照指针注入：compact 前快照成功后，下一回合（host 与用户回合
- * 都带）在最前注入一行「完整历史快照已存 <路径>」，摘要丢失的细节模型可用文件
- * 工具按需回读（ZCode buildCompactSummaryMessage transcriptPath 条款同思路，
- * 复用 C1 同款回合前缀通道与 <系统提醒> 形态）。一次性：注入即清；会话切换/
+ * 都带）在最前注入对话快照路径，模型可用文件工具回读对话正文。
+ * 复用 C1 回合前缀通道与 <system-reminder> 形态。一次性：注入即清；会话切换/
  * 清空时随旧会话失效（clearHistory/openSession/forkSession/deleteSession 已清）。
  */
 export function applyTranscriptPointerInjection(bucket: WsAgentBucket, text: string): string {

@@ -111,7 +111,7 @@ export interface WsAgentBucket {
   compactBreaker: CompactBreakerState;
   /**
    * B3 transcript 快照指针：compact 前快照成功的盘上路径，下一回合前缀注入
-   * 「完整历史快照已存 <路径>」后清除（一次性）。会话切换/清空时随指针失效清除。
+   * 对话快照路径后清除（一次性）。会话切换/清空时随指针失效清除。
    */
   transcriptPointer?: string;
 }

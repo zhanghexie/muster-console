@@ -79,10 +79,11 @@ describe('调度历史渲染推送尾部窗口', () => {
     }));
   });
 
-  it('消息事件按工作区分配单调 eventSeq，元数据事件不抢占游标', () => {
+  it('可见消息事件按工作区分配 eventSeq，内部思考和工具事件不占用游标', () => {
     const sent: Array<{ channel: string; payload: Record<string, unknown> }> = [];
+    const listener = vi.fn();
     const host = {
-      eventListeners: new Set(),
+      eventListeners: new Set([listener]),
       ctx: { getWindow: () => ({ webContents: { send: (channel: string, payload: Record<string, unknown>) => sent.push({ channel, payload }) } }) }
     } as unknown as OrchestratorHost;
 
@@ -93,10 +94,11 @@ describe('调度历史渲染推送尾部窗口', () => {
     emit(host, 'agent:done', { workspaceId: 'ws-a', message: { id: 'm' } });
     emit(host, 'agent:history', { workspaceId: 'ws-a', messages: [] });
 
-    expect(sent.map((item) => item.payload.eventSeq)).toEqual([1, 2, 1, 3, 4, 5]);
+    expect(sent.map((item) => item.payload.eventSeq)).toEqual([1, 1, 2, 3]);
     expect(sent.map((item) => item.channel)).toEqual([
-      'agent:token', 'agent:thinking', 'agent:message', 'agent:tool', 'agent:done', 'agent:history'
+      'agent:token', 'agent:message', 'agent:done', 'agent:history'
     ]);
+    expect(listener.mock.calls.map(([channel]) => channel)).toContain('agent:tool');
   });
   it('publishes a browsing page without recording a durable replacement even for a hot bucket',()=>{
     const recordDisplayEvent=vi.fn(()=>{throw new Error('a browsing page must never replace durable history');});
@@ -127,7 +129,7 @@ it('keeps background turns durable and private while publishing questions and fo
     emit(host, channel, { workspaceId: 'ws', messageId: background.id, token: 'secret', toolCall: {} });
   }
   emit(host, 'agent:done', { workspaceId: 'ws', message: background });
-  expect(recordDisplayEvent).toHaveBeenCalledTimes(5);
+  expect(recordDisplayEvent).toHaveBeenCalledTimes(3);
   expect(listener).toHaveBeenCalledTimes(5);
   expect(send).not.toHaveBeenCalled();
   commitDisplayEdit(host, 'ws', { upsert: [{ message: background }] });

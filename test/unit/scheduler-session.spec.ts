@@ -15,7 +15,7 @@ import { schedulerSqlitePath } from '../../src/main/runtimeKernel/schedulerSqlit
 import { STALE_TURN_MS } from '../../src/shared/chatStaleTurn';
 import { schedulerForegroundHistoryPage } from '../../src/shared/schedulerForeground';
 import { searchHistoryPages } from '../../src/main/chatHistorySearch';
-import type { ChatDisplayPart, ChatMessage, ToolCallRecord } from '../../src/shared/types';
+import type { ChatMessage, ToolCallRecord } from '../../src/shared/types';
 
 const roots: string[] = [];
 const adapters: SchedulerSessionAdapter[] = [];
@@ -86,7 +86,8 @@ describe('SchedulerSessionAdapter SQLite projection', () => {
     const raw = loadSchedulerHistoryRange(dir, ws, undefined, 20, undefined, undefined, 'all');
     expect(raw.total).toBe(history.length);
     expect(raw.messages.find(m => m.id === 'legacy-reply')).toMatchObject({ content: 'secret legacy reply', schedulerBackground: true });
-    expect(raw.messages.find(m => m.id === 'question')?.toolCalls?.[0]?.result).toBe('secret evidence');
+    expect(raw.messages.find(m => m.id === 'question')).toMatchObject({ content: 'secret question context' });
+    expect(raw.messages.find(m => m.id === 'question')).not.toHaveProperty('toolCalls');
     for (const differentWake of [
       { ...wake, queued: true }, { ...wake, steering: 'host' as const }, { ...wake, host: false },
       { ...wake, id: 'host-event-mixed-digest' }, { ...wake, id: 'mailbox-wake-invalid' }
@@ -114,77 +115,87 @@ describe('SchedulerSessionAdapter SQLite projection', () => {
     expect(second.snapshot().display[0]?.content).toBe('B');
   });
 
-  it('stores text parts and tool payloads once, then restores the same interleaved projection', () => {
+  it('persists only dialogue and remaps the question anchor around hidden live activity', () => {
     const dir = root();
+    const toolCall = tool('tool-1', 'tool result', 'running');
     const assistant: ChatMessage = {
-      ...message('live', 'answer'),
+      ...message('live', 'before after', Date.now(), { thinking: 'reasoning', retryHint: 'retry trace' }),
       parts: [
-        { kind: 'text', text: 'answer' },
-        { kind: 'tool', toolCall: tool('tool-1', 'first result', 'running') }
+        { kind: 'text', text: 'before ' },
+        { kind: 'thinking', text: 'reasoning' },
+        { kind: 'tool', toolCall },
+        { kind: 'text', text: 'after' }
       ],
-      toolCalls: [tool('tool-1', 'first result', 'running')]
+      toolCalls: [toolCall],
+      userQuestion: { questionId: 'q', questions: [], status: 'answered', anchorPartIndex: 3 }
     };
     const adapter = open(dir, 'events', { display: [], api: [] });
-    adapter.recordMessage(assistant, false);
-    adapter.recordDisplayEvent('agent:tool', { messageId: 'live', toolCall: tool('tool-1', 'large result '.repeat(1000)) }, false);
-    adapter.recordMessage(structuredClone(adapter.snapshot().display[0]), false);
+    adapter.recordDisplayEvent('agent:message', { ...assistant, workspaceId: 'events' });
+    const revision = adapter.revision;
+    adapter.recordDisplayEvent('agent:thinking', { messageId: 'live', token: 'another thought' });
+    adapter.recordDisplayEvent('agent:tool', { messageId: 'live', toolCall: tool('tool-1', 'another result') });
+    expect(adapter.revision).toBe(revision);
+    adapter.recordDisplayEvent('agent:done', { message: { ...assistant, finishedAt: Date.now() } });
     const db = new DatabaseSync(schedulerSqlitePath(dir, adapter.sessionId));
     try {
       const columns = db.prepare("SELECT name FROM pragma_table_info('scheduler_message') ORDER BY cid").all() as Array<{ name: string }>;
       expect(columns.map(column => column.name)).not.toContain('content');
       expect(Number((db.prepare('SELECT COUNT(*) AS n FROM scheduler_message').get() as { n: number }).n)).toBe(1);
       expect(Number((db.prepare('SELECT COUNT(*) AS n FROM scheduler_part').get() as { n: number }).n)).toBe(2);
-      expect(Number((db.prepare('SELECT COUNT(*) AS n FROM scheduler_tool').get() as { n: number }).n)).toBe(1);
-      expect((db.prepare('SELECT result FROM scheduler_tool WHERE tool_id=?').get('tool-1') as { result: string }).result).toHaveLength(13_000);
+      expect(db.prepare('SELECT * FROM scheduler_tool').all()).toHaveLength(0);
+      expect(db.prepare('SELECT kind,text FROM scheduler_part ORDER BY ordinal').all()).toEqual([
+        { kind: 'text', text: 'before ' }, { kind: 'text', text: 'after' }
+      ]);
     } finally {
       db.close();
     }
     const restored = open(dir, 'events', { display: [], api: [] });
-    expect(restored.snapshot().display[0]).toMatchObject({
-      content: 'answer',
-      parts: [{ kind: 'text', text: 'answer' }, { kind: 'tool', toolCall: { id: 'tool-1', status: 'ok' } }],
-      toolCalls: [{ id: 'tool-1', result: 'large result '.repeat(1000) }]
-    });
+    const saved = restored.snapshot().display[0];
+    expect(saved).toEqual({ id: 'live', role: 'assistant', content: 'before after',
+      createdAt: assistant.createdAt, finishedAt: expect.any(Number),
+      parts: [{ kind: 'text', text: 'before ' }, { kind: 'text', text: 'after' }],
+      userQuestion: { questionId: 'q', questions: [], status: 'answered', anchorPartIndex: 1 } });
   });
 
   it('persists streaming deltas in parts and serves bounded history pages', () => {
     const dir = root();
     const history = Array.from({ length: 200 }, (_, index) => message(`m-${index}`, `body ${index}`, Date.now()));
     const adapter = open(dir, 'paged', { display: history, api: [], piSessionFile: 'pi-session.jsonl' });
-    adapter.recordMessage(message('live', ''), false);
-    adapter.recordDisplayEvent('agent:token', { messageId: 'live', token: 'hello ' }, false);
-    adapter.recordDisplayEvent('agent:token', { messageId: 'live', token: 'world' }, false);
-    adapter.recordDisplayEvent('agent:thinking', { messageId: 'live', token: 'internal' }, false);
+    adapter.recordMessage(message('live', ''));
+    adapter.recordDisplayEvent('agent:token', { messageId: 'live', token: 'hello', partIndex: 0 });
+    adapter.recordDisplayEvent('agent:token', { messageId: 'live', token: ' ', partIndex: 0 });
+    adapter.recordDisplayEvent('agent:token', { messageId: 'live', token: 'world', partIndex: 1 });
     expect(loadSchedulerSessionMetadata(dir, 'paged')).toEqual({ piSessionFile: 'pi-session.jsonl' });
     const page = loadSchedulerHistoryRange(dir, 'paged', undefined, 12, 'm-123');
     expect(page.total).toBe(201);
     expect(page.messages).toHaveLength(12);
     expect(page.messages.some(item => item.id === 'm-123')).toBe(true);
-    expect(loadSchedulerSessionSnapshot(dir, 'paged')?.display.at(-1)).toMatchObject({ content: 'hello world', thinking: 'internal' });
+    expect(loadSchedulerSessionSnapshot(dir, 'paged')?.display.at(-1)).toMatchObject({ content: 'hello world',
+      parts: [{ kind: 'text', text: 'hello ' }, { kind: 'text', text: 'world' }] });
   });
 
-  it('archives completed old turns while retaining final text and tool summaries only', () => {
+  it('hides old traces before and after archival without archiving dialogue-only rows', () => {
     const dir = root();
     const old = Date.now() - STALE_TURN_MS - 60_000;
-    const archivedTool = tool('tool-old', 'secret result '.repeat(1000));
     const adapter = open(dir, 'archive', {
-      display: [{
-        ...message('old', 'final answer', old, { finishedAt: old + 1000, thinking: 'private reasoning' }),
-        parts: [
-          { kind: 'thinking', text: 'private reasoning' },
-          { kind: 'text', text: 'final answer' },
-          { kind: 'tool', toolCall: archivedTool }
-        ] as ChatDisplayPart[],
-        toolCalls: [archivedTool]
-      }],
+      display: [message('old', 'final answer', old), message('dialogue', 'just text', old, { finishedAt: old + 1000 })],
       api: []
     });
-    const restored = adapter.snapshot().display[0]!;
-    expect(restored).toMatchObject({ archived: true, content: 'final answer', archivedTools: [{ id: 'tool-old', name: 'sessions.list', status: 'ok' }] });
-    expect(restored.toolCalls).toBeUndefined();
-    expect(restored.thinking).toBeUndefined();
     const db = new DatabaseSync(schedulerSqlitePath(dir, adapter.sessionId));
     try {
+      db.exec(`INSERT INTO scheduler_part(message_id,ordinal,kind,text,tool_id) VALUES
+        ('old',1,'thinking','private reasoning',NULL),('old',2,'tool',NULL,'tool-old');
+        INSERT INTO scheduler_tool(message_id,tool_id,ordinal,name,arguments,result,status)
+          VALUES('old','tool-old',0,'sessions.list','private args','private result','ok');`);
+      const before = loadSchedulerHistoryRange(dir, 'archive').messages[0];
+      expect(before).toMatchObject({ content: 'final answer', parts: [{ kind: 'text', text: 'final answer' }] });
+      expect(before).not.toHaveProperty('toolCalls');
+      expect(before).not.toHaveProperty('thinking');
+      db.prepare('UPDATE scheduler_message SET finished_at=? WHERE id=\'old\'').run(old + 1000);
+      const restored = loadSchedulerHistoryRange(dir, 'archive').messages;
+      expect(restored.map(m => m.content)).toEqual(['final answer', 'just text']);
+      expect(restored[0]).not.toHaveProperty('archivedTools');
+      expect(db.prepare("SELECT id FROM scheduler_message WHERE archived=1").all()).toEqual([{ id: 'old' }]);
       expect(db.prepare('SELECT arguments,input_json,result,preview_path,patch FROM scheduler_tool WHERE tool_id=?').get('tool-old')).toEqual({ arguments: null, input_json: null, result: null, preview_path: null, patch: null });
       expect(Number((db.prepare("SELECT COUNT(*) AS n FROM scheduler_part WHERE message_id='old' AND kind='thinking'").get() as { n: number }).n)).toBe(0);
       expect((db.prepare("SELECT text FROM scheduler_part WHERE message_id='old' AND kind='text'").get() as { text: string }).text).toBe('final answer');

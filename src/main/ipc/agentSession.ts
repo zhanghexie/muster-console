@@ -601,7 +601,8 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
     requestSession(id) && Number.isSafeInteger(call) ? readCompressionTrace(app.getPath('userData'), id, call)?.items ?? [] : []);
   handle('agentSession:modelRequestSource', (_e, id: string, call: number, source: string, offset: number) =>
     requestSession(id) && Number.isSafeInteger(call) && typeof source === 'string' && Number.isSafeInteger(offset) && offset >= 0
-      ? readModelRequestSource(app.getPath('userData'), id, call, source, offset) : null);
+      ? readModelRequestSource(app.getPath('userData'), id, call, source, offset,
+        workspaceId => ctx.orchestrator?.buckets.get(workspaceId)?.piSession?.sessionManager) : null);
   handle('agentSession:injectionDetails',(_e,sessionId:string,reference:import('../../shared/guiHistoryMetadata').GuiInjectionDetailRef)=>
     ctx.agentSessions?.injectionDetails(String(sessionId??''),reference)??{ok:false,error:t('GUI 会话宿主未就绪')});
   handle('agentSession:engineInput', (_e, sessionId: string, messageId: string, ref: string) =>

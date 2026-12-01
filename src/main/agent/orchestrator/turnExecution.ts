@@ -284,7 +284,7 @@ async function runTurnOwned(
     // A fresh human turn supersedes its previous report. Background wakes preserve it.
     if (!host && !notification) o.ctx.schedulerStatus?.remove(wsId);
     bindModeController(o, wsId);
-    if (!assistant.schedulerBackground) o.ctx.ui.setBubble(t('思考中…'), 'thinking', wsId);
+    if (!assistant.schedulerBackground) o.ctx.ui.setBubble(t('处理中…'), 'thinking', wsId);
     try { fileChanges?.markExecutionStarted?.(); }
     catch (error) { console.error('[orchestrator] review execution boundary failed', error); }
     await runAsAgentWorkspace(wsId, () => runWithSchedulerDesktopTurnSource(() => {

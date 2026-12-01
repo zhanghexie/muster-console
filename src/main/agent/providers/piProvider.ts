@@ -13,7 +13,7 @@ import { promises as fsp, existsSync } from 'node:fs';
 import { dirname, join as pathJoin } from 'node:path';
 import type { AppContext } from '../../context';
 import { requireShellApi } from '../../context';
-import type { AgentMode, AgentSessionSummary, ChatDisplayPart, ChatImageAttachment, ChatMessage, ToolCallRecord } from '../../../shared/types';
+import type { AgentMode, AgentSessionSummary, ChatImageAttachment, ChatMessage, ToolCallRecord } from '../../../shared/types';
 import { GUI_THINKING_LEVELS, resolveThinkingLevel } from '../../../shared/thinkingLevels';
 import { pickSessionTitle } from '../../../shared/sessionTitle';
 import type { OrchestratorForkSeed } from '../../../shared/orchestratorFork';
@@ -52,6 +52,8 @@ import { createModeExtensionFactory, ensureModeController } from './modeExtensio
 import { nativeSchedulerDisplay } from './nativeSchedulerDisplay';
 import { CORE_CONTEXT_TOOL, createCoreContextExtension } from '../coreContext';
 import { SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication, type PublishSchedulerText } from './schedulerPublication';
+import { persistSchedulerConversation } from './schedulerPiStorage';
+import { isUiRenderToolName } from '../../../shared/uiArtifactLink';
 import { createSchedulerDirectoryExtension } from './directoryExtension';
 import { createSchedulerWorkerRoutingExtension } from './workerRoutingExtension';
 import { summarizeWorkerRoutingTiers } from '../../tasks/workerRouting';
@@ -315,25 +317,6 @@ function subscribePiTurn(
   /** 最近一次 agent_end 的末条 assistant 状态；settled 时据此判定回合成败 */
   let lastStopReason: string | undefined;
   let lastErrorMessage: string | undefined;
-  /** 回合阶段气泡（思考中/生成中/执行工具…）；仅变化时推送 */
-  let bubbleLabel = '';
-  const setTurnBubble = (label: string, status: 'thinking' | 'streaming' | 'tool'): void => {
-    if (label === bubbleLabel) return;
-    bubbleLabel = label;
-    emit('ui:bubble', { text: label, status });
-  };
-  /** 往当前 assistant.parts 尾部追加流式片段：尾部不是同 kind 就新开一段
-   *  （思考→正文→思考 自然交替），返回该段下标供渲染层按 partIndex 合并 */
-  const appendStreamPart = (a: ChatMessage, kind: 'text' | 'thinking', token: string): number => {
-    const parts = (a.parts ??= []);
-    const last = parts[parts.length - 1];
-    if (last && last.kind === kind) {
-      last.text += token;
-    } else {
-      parts.push({ kind, text: token } as ChatDisplayPart);
-    }
-    return parts.length - 1;
-  };
   return session.subscribe((event: PiAgentEvent) => {
     onPiEvent?.(event);
     // 每次事件动态取当前落点：插话切分（orchestrator sendNow steer）后换新占位，
@@ -345,20 +328,13 @@ function subscribePiTurn(
         const token = ev.assistantMessageEvent.delta;
         if (token) {
           assistant.content += token;
-          const partIndex = appendStreamPart(assistant, 'text', token);
+          const parts = assistant.parts ??= [];
+          const tail = parts.at(-1);
+          if (tail?.kind === 'text') tail.text += token;
+          else parts.push({ kind: 'text', text: token });
+          const partIndex = parts.filter(part => part.kind === 'text').length - 1;
           if (assistant.retryHint) assistant.retryHint = undefined;
-          setTurnBubble(t('生成中…'), 'streaming');
           emit('agent:token', { messageId: assistant.id, token, partIndex });
-        }
-      }
-      if (ev.assistantMessageEvent?.type === 'thinking_delta') {
-        const token = ev.assistantMessageEvent.delta;
-        if (token) {
-          assistant.thinking = (assistant.thinking ?? '') + token;
-          const partIndex = appendStreamPart(assistant, 'thinking', token);
-          if (assistant.retryHint) assistant.retryHint = undefined;
-          setTurnBubble(t('思考中…'), 'thinking');
-          emit('agent:thinking', { messageId: assistant.id, token, partIndex });
         }
       }
     }
@@ -368,7 +344,6 @@ function subscribePiTurn(
       // an observation; the independent agent-core subscription is the barrier.
       if (!hasAwaitedReview) void fileChanges?.toolStart(String(ev.toolCallId ?? ''), String(ev.toolName ?? ''), (ev.args ?? {}) as Record<string, unknown>);
       const name = String(ev.toolName ?? 'tool');
-      setTurnBubble(t('执行工具 {{name}}…', { name: name.replace(/_/g, '.') }), 'tool');
       const record: ToolCallRecord = {
         id: String(ev.toolCallId ?? Date.now()),
         name: name.replace(/_/g, '.'),
@@ -377,8 +352,7 @@ function subscribePiTurn(
       };
       assistant.toolCalls = assistant.toolCalls ?? [];
       assistant.toolCalls.push(record);
-      // 同一 record 引用挂进 parts，end 时原地改状态两边同步；
-      // 有 parts 时渲染层只认 parts，工具卡必须进 parts 才显示
+      // Keep runtime ordering for edits and question anchors; the chat projects text only.
       (assistant.parts ??= []).push({ kind: 'tool', toolCall: record });
       emit('agent:tool', { messageId: assistant.id, toolCall: { ...record } });
     }
@@ -393,6 +367,7 @@ function subscribePiTurn(
         const preview = takeCapturePreview(id);
         if (preview) rec.previewPath = preview;
         emit('agent:tool', { messageId: assistant.id, toolCall: { ...rec } });
+        if (rec.status === 'ok' && isUiRenderToolName(rec.name)) emit('agent:message', { ...assistant });
       }
     }
     if (event?.type === 'auto_retry_start') {
@@ -403,7 +378,6 @@ function subscribePiTurn(
         attempt: ev.attempt,
         max: ev.maxAttempts
       });
-      setTurnBubble(t('自动重试 {{attempt}}/{{max}}…', { attempt: ev.attempt, max: ev.maxAttempts }), 'thinking');
       emit('agent:message', { ...assistant });
       // abortRetry 的 AbortController 在 auto_retry_start 派发之后才创建；
       // 粘会话断流同会话再试必死，下一拍取消余下请求级重试，交给回合级重建会话。
@@ -563,6 +537,7 @@ async function createPiSession(
     : args.forceNewSession
       ? pi.SessionManager.create(args.cwd, sessionDir)
       : pi.SessionManager.continueRecent(args.cwd, sessionDir);
+  if (!args.headless) persistSchedulerConversation(sessionManager);
   const workspaceContext = bindSchedulerSessionContext(ctx.config.get(), sessionManager, args.workspaceContext);
   const priorMsgs = sessionManager.buildSessionContext()?.messages?.length ?? 0;
   const userData = app.getPath('userData');

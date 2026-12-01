@@ -61,7 +61,7 @@ export function persistBucket(o: OrchestratorHost, workspaceId: string): void {
     b.schedulerSession.persistMetadata(b.api, b.piSessionFile);
     // Terminal flags and review settlement can mutate the active assistant
     // just before persist. Only this message is captured, never full history.
-    if (b.streamingAssistant) b.schedulerSession.recordMessage(b.streamingAssistant, o.ctx.config.get().liveThinkingOnly !== false);
+    if (b.streamingAssistant) b.schedulerSession.recordMessage(b.streamingAssistant);
     return;
   }
   throw new Error(`Scheduler session is not initialized: ${workspaceId}`);

@@ -45,9 +45,9 @@ import { schedulerIsClosing, trackSchedulerWork } from './lifecycle';
  * - 'auto'（0.8 全量 / 0.60 与 idle 微压缩）：成败喂熔断状态机（失败连击、
  *   成功开新窗口），达限自动打闸并向调度面板发可见信号。
  *
- * B3 transcript 快照：busy 窗置位后、记忆 flush 前复制会话 JSONL（保持
+ * B3 对话快照：busy 窗置位后、记忆 flush 前投影会话 JSONL（保持
  * check-and-set 同步原子性——busy 检查与置位之间不插 await；快照 fail-open，
- * 不阻塞压缩），成功则记桶上指针，下一回合前缀注入「完整历史快照已存 <路径>」。
+ * 不阻塞压缩），成功则记桶上指针，下一回合前缀注入对话快照路径。
  */
 export function compactSession(...args: Parameters<typeof compactSessionOwned>): Promise<PiCompactResult> {
   if (schedulerIsClosing(args[0])) return Promise.resolve({ ok: false, error: 'Scheduler is shutting down' });

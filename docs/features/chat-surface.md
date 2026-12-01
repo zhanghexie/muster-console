@@ -39,8 +39,7 @@ AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView�
   动作（cancelQueued/editQueued/reorderQueued）同步消费 `{ok,error?}` 合同、失败
   flashTip（见 [gui-worker-session.md](gui-worker-session.md)「排队三通道合同」）。
   回归 `test/unit/orchestrator-send-error.spec.tsx`、`test/unit/agent-session-queued-errors.spec.tsx`。
-- **调度消息模型** = `ChatMessage` 原生（piProvider 产出 parts 交错模型），binding 透传
-  + askQuestion 提问卡/等待态（链接化在渲染层）；**GUI 消息模型** = `GuiChatMessage`
+- **调度消息模型** = `ChatMessage` 对话投影。`schedulerConversationMessage` 保留正文并调整提问锚点，binding 提供提问卡和等待态。**GUI 消息模型** = `GuiChatMessage`
   （`guiTranscriptBinding`：映射/深比较缓存/等待态/审批提问卡插槽，见 guiMessageView.tsx；
   调度注入的 `source:'scheduler'` 经 `toDisplayMessage` 带到 `ChatMessage`，头像见 [chat-message-avatar.md](chat-message-avatar.md)）。
   assistant 正文的路径链接化由 `ChatMarkdownBody` 在渲染层做：先渲染原文，候选路径批量
@@ -62,7 +61,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 调度模型菜单的思考档沿用工作区级 `chat:setThinking`，当前模型档位随上下文状态传入统一 Composer；`contextSeq` 防止迟到上下文覆盖较新的模型状态，切档响应同时校验工作区生命周期和模型身份。
 
-回合折叠头由 `ChatMessageView.tsx` 的 `TurnFold` 渲染：优先使用 Harness 盖章时长或消息的开始/结束时间显示“工作了 X 分 Y 秒”，组件亲历流式时再用前端 `Date.now()` 差值兜底，同时保留工具调用数与思考段数；旧历史缺少时长字段时回退已有计数。工具调用与其后的思考在原始 parts 位置合并成可展开分组，外层摘要原位切换工具与实时思考，展开后按顺序显示工具项和已结束的思考摘要。正文、审批与提问卡保留原始顺序并切断分组。展示及历史过滤见 [chat-transcript.md](chat-transcript.md#当前思考展示与展示记录)。
+调度正文使用左侧气泡，前台回合开始后显示「处理中…」，直到开始输出正文、出现待答提问或回合结束。隐藏工具和思考之后，相邻的正文段共用同一个气泡。可见的提问和交付卡保留原顺序。其余会话使用 `ChatMessageView.tsx` 的 `TurnFold` 和原有工具/思考分组，回合时长优先使用 Harness 记录或消息的开始/结束时间。展示及历史过滤见 [chat-transcript.md](chat-transcript.md#当前思考展示与展示记录)。
 
 | 文件 | 职责 |
 |---|---|

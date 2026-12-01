@@ -109,7 +109,7 @@ const SECTION_ANCHORS = [
   const line = buildTranscriptPointerLine('/data/pi-sessions/main/transcript-abc-123.jsonl');
   assert.ok(line.startsWith(TRANSCRIPT_POINTER_TAG) && line.endsWith(TRANSCRIPT_POINTER_TAG));
   assert.ok(line.includes('/data/pi-sessions/main/transcript-abc-123.jsonl'), '带快照路径');
-  assert.ok(line.includes('full-history snapshot'), '说明语义（快照已存）');
+  assert.ok(line.includes('dialogue snapshot'), '说明语义（对话快照已存）');
   assert.ok(line.includes('file tool'), '回读指引（文件工具）');
   console.log('ok   transcript 指针行（标签/路径/回读指引）');
 }

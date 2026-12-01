@@ -87,12 +87,12 @@
 | [features/chat-surface.md](features/chat-surface.md) | **ChatSurface 统一合同**：调度、GUI Worker、记忆与安全各自适配，共用转写和 AgentComposer；记忆/安全通过 caps 禁用工程能力与额外页签 |
 | [features/session-reminders.md](features/session-reminders.md) | **用户待办提醒**：调度/GUI/CLI 输入框底栏入口、身份绑定、按会话 SQLite 持久化与原消息定位边界 |
 | [features/chat-transcript.md](features/chat-transcript.md) | **聊天转写渲染层（R-23 一期）**：时间衰减（24h 旧回合归档只读不可展开，缺 ts 回落近期）+ 长转录窗口裁剪（>500 条只挂尾部窗口 + 「加载更早」回填 + 停靠点 reveal 跳转；完整虚拟化留二期）+ contain 登记表（锚点 88px/子块 100px 与回滚开关）+ 流式弹簧揭示与滚动跟随（字符预算/工具整行排队/活目标弹簧贴底，2026-10-30） |
-| [features/scheduler-session-storage.md](features/scheduler-session-storage.md) | **调度会话存储**：每 session 一份 SQLite 当前投影、消息/part/tool 分表、分页读取、fork active pointer、24h 完成回合工具载荷归档；Pi 原生会话文件不参与清理 |
+| [features/scheduler-session-storage.md](features/scheduler-session-storage.md) | **调度会话存储**：SQLite 聊天记录与分页、fork active pointer、Pi 重启续聊。交互调度的两处常规存储均省略思考和工具载荷 |
 | [features/chat-find.md](features/chat-find.md) | **会话内查找**：Ctrl+F 居中浮条搜当前/全部会话 text part；高亮+滚动；与 SearchBar 同视觉 |
 | [features/markdown-cjk-emphasis.md](features/markdown-cjk-emphasis.md) | **Markdown CJK 强调兼容**：CommonMark flanking 导致「。**汉字」不加粗；MarkdownBody 解析前定点插 ZWSP、跳过代码、解析后剥净；斜体/删除线一并兼容 |
 | [features/markdown-math.md](features/markdown-math.md) | **Markdown 数学公式**：$…$ / $$…$$ 经 remark-math + rehype-katex 渲染；货币误报守卫（首尾空白配对转义）、单行 $$ 按行内、KaTeX 字体随 vite 打包 |
 | [features/intelligent-ui.md](features/intelligent-ui.md) | **智能界面（生成式交互 UI）**：统一 `ui.render` HTML 创作入口与 20 个公共组件；离线 D3/Three.js（含 OrbitControls）；声明式计算与定位诊断、分页/虚拟表、日期/级联/树/本地文件导入、步骤/清单、分段选择；GUI 自然高度/主动折叠、CLI 自动打开会话专属 UI 聚合页、共享状态与受控动作、模型公开选择、主题字体同步；旧九型模板已移除 |
-| [features/chat-message-avatar.md](features/chat-message-avatar.md) | **会话消息头像**：用户设置 / 调度工作区图标 / 宿主方印 / 跨会话代理职业头像；普通 AI 回复无头像；连续省略、悬浮发送者名、即时偏好与历史身份 |
+| [features/chat-message-avatar.md](features/chat-message-avatar.md) | **会话消息头像**：调度回复使用工作区图标，用户使用自选头像，宿主用方印，跨会话代理用职业头像。支持连续省略和悬浮发送者名 |
 | [features/subagent-characters.md](features/subagent-characters.md) | **子代理职业角色**：24 张内置头像与名字、宿主轮选分配、创建命名、职业身份及旧汇报历史快照；新通信走宿主邮箱 |
 | [features/gui-worker-session.md](features/gui-worker-session.md) | **GUI Worker 会话**：chat surface runtime（Pi/Claude/**Codex（GUI）**/**ACP**，Cursor 走 ACP；DSH 已移除）；AgentSessionHost + driver 合同、权限与审批、路径点击、打包及鉴权探测；Codex 输出帧限额与图片投影（`image_generation` 的 `savedPath` 在工具卡内联缩略图 + 点击大图；主进程只放行 `generated_images` 根内 realpath 归一的真实图片） |
 | [features/agent-runtime-registration.md](features/agent-runtime-registration.md) | **内置 Runtime 与 Harness 接入**：产品目录、内置 CLI 脚本、GUI Driver、ACP 预设与预检 |

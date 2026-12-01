@@ -55,6 +55,8 @@ unreadReplyIds + WorkspaceStackItem（工作区行 DOM）
 
 单窗由 `AgentFloat` 管理，使用 `usePresenceValue(chatWorkspaceId)` 驱动可打断的开合。顶栏的记忆子系统与安全子系统覆盖当前对话正文，手机入口打开当前工作区的应用。记忆视图复用 `ChatSurface` 转写和纯文本输入，按 workspace/purpose/generation 隔离草稿与阅读位置。
 
+单窗、并排对话与手机调度聊天都将调度回复显示为左侧工作区头像和气泡，气泡底色与普通会话阅读面一致。连续回复共用首条消息的头像。前台等待正文时显示「处理中…」，用户提问卡、计划卡、轮次交付和失败反馈照常显示。旧记录与新对话都省略思考、工具明细和折叠入口。详情见 [调度会话存储](scheduler-session-storage.md)。
+
 重置继续使用 `ChatResetDialog`、`usePresenceValue`、`mp-panel/mp-scrim`；确认后才清空当前调度对话，记忆提示词只追加到草稿，不自动发送。
 
 ### 并排对话
