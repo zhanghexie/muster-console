@@ -48,7 +48,7 @@ import { llmConnectionIdentity } from '../llmConnectionIdentity';
 import { patchElectronForPi } from '../piElectronCompat';
 import { installLlmStreamTrace, LLM_STREAM_LOG_NAME } from '../llmStreamTrace';
 import { snapshotPiContext } from '../piContext';
-import { createModeExtensionFactory, ensureModeController } from './modeExtension';
+import { createModeExtensionFactory, ensureModeController, type ModeToolBinding } from './modeExtension';
 import { nativeSchedulerDisplay } from './nativeSchedulerDisplay';
 import { CORE_CONTEXT_TOOL, createCoreContextExtension } from '../coreContext';
 import { SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication, type PublishSchedulerText } from './schedulerPublication';
@@ -89,6 +89,7 @@ let piMod: PiModule | null = null;
 /** Retired with the actual in-process Pi session, never exposed to a model. */
 const sessionDeliveries = new WeakMap<object, SchedulerPiDelivery>();
 const sessionRequestCaptures = new WeakMap<object, () => void>();
+const sessionModeTools = new WeakMap<object, () => void>();
 const sessionLlmIdentities = new WeakMap<object, string>();
 const sessionReasoning = new WeakMap<object, { key: string; control: ReturnType<typeof configurePiReasoning> }>();
 const reasoningKey = (binding?: CoreReasoningBinding | null) => binding ? JSON.stringify(binding) : undefined;
@@ -135,6 +136,9 @@ async function loadPi(): Promise<PiModule> {
 
 export async function disposePiSessionResources(session: unknown, wsId?: string): Promise<void> {
   if (!session || typeof session !== 'object') return;
+  const detachModeTools = sessionModeTools.get(session);
+  sessionModeTools.delete(session);
+  detachModeTools?.();
   sessionRequestCaptures.get(session)?.();
   sessionRequestCaptures.delete(session);
   sessionDeliveries.get(session)?.close();
@@ -604,6 +608,7 @@ async function createPiSession(
   const delivery = new SchedulerPiDelivery(undefined, desktopEngineDeliveryFromContext(ctx));
   let session: PiSessionHandle | undefined;
   let stopRequestCapture: (() => void) | undefined;
+  let modeTools: ModeToolBinding | undefined;
   const registerTools = await registerToolsFactory(
     ctx,
     args.headless?.abortKey ?? args.wsId,
@@ -624,7 +629,12 @@ async function createPiSession(
   if (!args.headless) {
     extensionFactories.push(schedulerPublicationExtension);
     extensionFactories.push(
-      createModeExtensionFactory(ensureModeController(args.wsId, args.mode ?? 'default'), 'scheduler')
+      createModeExtensionFactory(ensureModeController(args.wsId, args.mode ?? 'default'), 'scheduler', tools => {
+        modeTools = tools;
+        // During loading, the extension API is not ready. A reload can attach
+        // immediately only for a session that still owns its live binding.
+        if (session && sessionModeTools.has(session)) tools.attach();
+      })
     );
   }
   let getReadableSkills: () => ReturnType<ReturnType<typeof createSkillSourceLoader>['getSkills']>['skills'] = () => [];
@@ -716,6 +726,10 @@ async function createPiSession(
     console.log(
       `[pi] session=${sessionManager.getSessionId()} file=${sessionManager.getSessionFile() ?? '(new)'} priorMsgs=${priorMsgs} forceNew=${!!args.forceNewSession}`
     );
+    if (modeTools) {
+      modeTools.attach();
+      sessionModeTools.set(session, () => modeTools?.detach());
+    }
     return { session, modelId, providerId, sessionFile: sessionManager.getSessionFile() };
   } catch (error) {
     stopRequestCapture?.();
