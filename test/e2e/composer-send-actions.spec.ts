@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 
 // 使用独立配置，不重置共享开发沙盒，也不继承个人配置。
 const repoRoot = path.resolve(__dirname, '../..');
-const test = base.extend<{}, { appCtx: AppContext }>({
+const test = base.extend<{ appCtx: AppContext }>({
   appCtx: [async ({}, use) => {
     fs.mkdirSync(path.join(repoRoot, '.tmp'), { recursive: true });
     const cwd = fs.mkdtempSync(path.join(repoRoot, '.tmp/e2e-composer-'));
@@ -34,13 +34,15 @@ const test = base.extend<{}, { appCtx: AppContext }>({
       await app.evaluate(({ app }) => app.exit()).catch(() => {});
       await app.close().catch(() => {});
     }
-  }, { scope: 'worker' }]
+  }, { scope: 'test' }]
 });
 
 test('调度直接发送：建议行保留且新气泡从输入区飞入', async ({ appCtx }) => {
   const { app, win: page } = appCtx;
+  let modelRequests = 0;
   const model = http.createServer((request, response) => {
     request.on('end', () => {
+      modelRequests++;
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       for (const [delta, finish_reason] of [[{ content: '已收到直接发送。' }, null], [{}, 'stop']] as const) {
         const chunk = { id: 'composer-motion', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }] };
@@ -117,6 +119,7 @@ test('调度直接发送：建议行保留且新气泡从输入区飞入', async
     await expect(panel.locator('[data-mid] .chat-msg.user .chat-text').getByText(suggestion, { exact: true })).toBeVisible();
     await expect.poll(() => motion.jsonValue()).toEqual({ appeared: true, animated: true });
     await expect(panel.locator('.chat-send-flight, .chat-text[data-send-animating]')).toHaveCount(0);
+    await expect.poll(() => modelRequests, { timeout: 15_000 }).toBeGreaterThan(0);
     await expect(panel.getByText('已收到直接发送。', { exact: true })).toBeVisible();
     await expect(editor).toHaveAttribute('data-empty', 'true');
     expect(appCtx.consoleErrors).toEqual([]);
@@ -217,9 +220,9 @@ test('紧凑输入区：按钮相邻、首字稳定、队列和短语在深浅�
   // 面板 mp-pop 的缩放入场完成后才量静态边界。
   await expect.poll(async () => (await measure()).hold.w).toBeCloseTo(24, 3);
   const empty = await measure();
-  expect(empty.hold.w).toBeCloseTo(24, 1); expect(empty.send.w).toBeCloseTo(30, 1);
+  expect(empty.hold.w).toBeCloseTo(24, 1); expect(empty.send.w).toBeCloseTo(32, 1);
   expect(empty.send.x - empty.hold.x - empty.hold.w).toBeCloseTo(5);
-  expect(empty.send.y + 15).toBeCloseTo(empty.hold.y + 12);
+  expect(empty.send.y + empty.send.h).toBeCloseTo(empty.hold.y + empty.hold.h);
   await expect(hold).toBeDisabled();
   await editor.fill('检查字体和间距');
   await expect(hold).toBeEnabled();

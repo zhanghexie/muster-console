@@ -19,6 +19,7 @@ composer-contenteditable-plan。
 |------|------|
 | `src/renderer/src/components/ComposerEditable.tsx` | 输入核组件（uncontrolled contenteditable + imperative handle：focus/getText/getCaret/setCaret/insertText/insertToken/replaceRange） |
 | `src/renderer/src/components/composerDomText.ts` | DOM 纯文本视图：文本/原子 token/br/原生 div、p 行块的统一序列化与光标偏移；空行占位 br 不重复计换行 |
+| `src/renderer/src/components/composerNativeText.ts` | 跟踪浏览器对文本节点的实际改动，复用当前光标偏移，处理行尾末字和相邻空行的删除 |
 | `src/renderer/src/components/composerMarkdown.ts` / `composerMarkdownDom.ts` | 输入内标题/有序/无序列表解析、换行续写/退出；保留源标记的行级呈现、原子引用节点和选区往返 |
 | `src/renderer/src/components/AgentComposer.tsx` | composer 编排壳（输入核的消费方；排队面板见 [send-queue-panel.md](send-queue-panel.md)）。实现体按职责区块拆在同目录 `agentComposer/`（2026-09-26 拆分，对外导入路径不变），本文件只做钩子装配与余量 JSX |
 | `src/renderer/src/components/CliSessionView.tsx`、`useCliComposerPlacement.ts`、`cliComposerPlacement.ts` | CLI 面板内可拖动贴边的胶囊与可调尺寸的悬浮输入区，复用输入核、草稿桶和批注桥；不接管 CLI 自身快捷键或斜杠命令 |
@@ -41,10 +42,12 @@ composer-contenteditable-plan。
 
 桌面新建任务直接挂载聊天使用的 `AgentComposer`。创建表单顶部的运行位置、工作区隔离与名称共用行高和边距，窄窗改为纵向排列。创建态的斜杠命令、文件候选、快捷短语和加号菜单共用编辑器上沿作为垂直锚点。浮层与输入框间隔 4px，最多高 260px，空间不足时缩短列表并在列表内滚动。工具栏的权限、启动模式、Harness 选择面板都在各自按钮上方 4px 处展开，上方空间不足时面板内部滚动。权限和模式与按钮左边对齐，Harness 与按钮右边对齐，窄窗时向视口内收。权限复用聊天输入框的配置开关和档位行。启动模式仅在引擎支持时显示，使用公共选择器。Harness 复用聊天模型浮层，GUI / CLI、模型和参数在其中切换，确认后才写回任务草稿。打开或关闭列表时，表单和编辑器保持原位。创建时每次打开都有独立草稿，正文、附件和编辑器在浏览 Harness 时保留。普通 Enter 换行，⌘Enter 或 Ctrl+Enter 启动任务或保存定时定义。输入法组词和当前候选菜单优先处理按键。加号、快捷短语、文件引用和技能沿用聊天编辑器。技能查询使用所选源根与目标引擎，原生技能写作 `/skill:name`，其他引擎使用带路径的技能引用。扩展声明的技能保留原始命令。已有会话的停止、消息队列和插话由会话入口提供。
 
-- **用户输入**：DOM 变化 → `input` 事件 → serialize + 一次 caret 度量 → `onChange(text, caret)` →
+- **用户输入**：DOM 变化 → `input` 事件 → 更新源文本、选区和撤销记录 → `onChange(text, caret)` →
   AgentComposer 写 `valueRef` + `setDraft`（300ms 落盘）+ `onValueChange` + findTrigger 刷菜单。
   **普通打字不 `setValue`**：输入核本就是 uncontrolled，每击回写会让整棵 Composer（底栏/
   排队面板/菜单）重渲。只在空↔非空（发送钮）或命令态搜索时才回写 React state。
+- 编辑器按本次 DOM 变更判断影响范围。单个文本节点的编辑直接更新源文本与后续引用的位置，由浏览器保持光标可见。Markdown 前缀、代码围栏、引用或多节点结构发生变化时重新核对行格式，保留内容一致的普通行。撤销记录保存源文本、选区方向和原子引用，只在恢复时重建。中文合成期间由输入法管理 DOM。
+- 全选删除直接清空，跨行选区按源文本一次替换。逐字退格删到行内最后一个字或相邻的空行时，按浏览器提供的删除范围更新对应行。当前端不能取得可靠的原生范围时，沿用浏览器编辑和格式核对。删除后仍能逐步撤销，带前缀的 Markdown 行、原子引用和部分选区按原有规则处理。
 - **文本粘贴**：从当前选区的源文本偏移做一次替换，撤销快照保留原选区方向。Markdown 行先在
   `DocumentFragment` 中组装，再批量挂入编辑区。输入核只通知一次 `onChange`，草稿和触发菜单直接收到
   完整正文。IME 合成期间沿用原生插入，合成提交后再格式化。实测见[性能架构](performance.md#30-调度输入框多行粘贴)。

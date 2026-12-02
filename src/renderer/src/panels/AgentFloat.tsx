@@ -571,8 +571,8 @@ function AgentFloatInner({
     if (memoryOpenRef.current && !isMemoryInside(event.target)) { closeMemorySheet(); consumeMemoryDismiss(event); }
   }, true);
   useDomEvent(panelReady ? document : null, 'keydown', (event: KeyboardEvent) => {
-    if (document.querySelector('[aria-modal="true"]')) return;
     if (event.key !== 'Escape' || !memoryOpenRef.current) return;
+    if (document.querySelector('[aria-modal="true"]')) return;
     closeMemorySheet(true); consumeMemoryDismiss(event);
   }, true);
   useLayoutEffect(() => {

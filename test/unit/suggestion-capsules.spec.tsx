@@ -378,6 +378,12 @@ describe('建议行滚动留白几何', () => {
     const wrap = root.firstElementChild as HTMLElement;
     const composer = wrap.firstElementChild as HTMLElement;
     const header = root.querySelector('.composer-actions-header') as HTMLElement;
+    const list = document.createElement('div');
+    list.className = 'chat-list';
+    root.append(list);
+    Object.defineProperty(list, 'offsetWidth', { get: () => 320 });
+    let clientWidth = 308;
+    Object.defineProperty(list, 'clientWidth', { get: () => clientWidth });
     wrap.style.paddingBottom = '14px';
     let headerHeight = 0;
     let overlayHeight = 120;
@@ -392,8 +398,11 @@ describe('建议行滚动留白几何', () => {
       expect(root.style.getPropertyValue('--composer-overlay-h')).toBe(`${overlay}px`);
       expect(root.style.getPropertyValue('--composer-suggestion-filler')).toBe(`${filler}px`);
     }
+    expect(root.style.getPropertyValue('--chat-sb')).toBe('12px');
+    clientWidth = 320;
     delete composer.dataset.reserveReplySuggestions;
     syncChatSurfaceLayout(root);
+    expect(root.style.getPropertyValue('--chat-sb')).toBe('0px');
     expect(root.style.getPropertyValue('--composer-suggestion-filler')).toBe('0px');
   });
 });
