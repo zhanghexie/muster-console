@@ -1,0 +1,410 @@
+import React from 'react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { WorkflowDefinitionWorkspace } from '../../src/renderer/src/agentChat/WorkflowDefinitionWorkspace';
+import type { WorkflowDefinitionDetails } from '../../src/shared/workflow';
+import type { WorkflowGraphWorkerRouting } from '../../src/shared/workflowGraph';
+import { currentApiMock } from './helpers/api-mock';
+
+vi.mock('../../src/renderer/src/agentChat/WorkflowWorkerRoutingField', () => ({
+  WorkflowWorkerRoutingField: ({ value, inherited, inheritLabel, onChange }: {
+    value?: WorkflowGraphWorkerRouting;
+    inherited?: WorkflowGraphWorkerRouting;
+    inheritLabel: string;
+    onChange: (value: WorkflowGraphWorkerRouting | null) => void;
+  }) => <>
+    {value ? <p>{JSON.stringify(value)}</p> : <p>{inheritLabel}{inherited ? ` · ${JSON.stringify(inherited)}` : ''}</p>}
+    <button type="button" onClick={() => onChange({ tier: 'review' })}>设为审查档位</button>
+    <button type="button" onClick={() => onChange(null)}>清除显式路由</button>
+  </>
+}));
+
+const workspaceId = 'ws-a', workflowId = 'release';
+const base: WorkflowDefinitionDetails = {
+  definition: { name: workflowId, description: '发布检查', fingerprint: 'revision-a', trust: 'trusted', schedule: 'every 10m' },
+  schedule: 'every 10m', runs: [],
+  inputs: [{ name: 'target', type: 'string', default: 'current' }, { name: 'options', type: 'json', default: { retries: 1 } },
+    { name: 'amount', type: 'number', default: 3 }, { name: 'confirm', type: 'boolean', default: true }]
+};
+
+const withExecution: WorkflowDefinitionDetails = {
+  ...base,
+  nodes: [
+    { id: 'review', name: '复查候选产物', type: 'agent', task: 'Read the existing evidence.', isolate: false, roleId: 'lead', routing: { tier: 'default' } },
+    { id: 'approval', name: '上线确认', type: 'approval', question: '允许上线吗？' }
+  ],
+  roles: [{ id: 'lead', name: '负责人', responsibility: '负责发布复查。', routing: { tier: 'strict' } }]
+};
+
+function mount(details: WorkflowDefinitionDetails = base, onOpenRun = vi.fn()) {
+  currentApiMock().override('workflow.definitionDetails', () => Promise.resolve(details));
+  return { ...render(<WorkflowDefinitionWorkspace workspaceId={workspaceId} workflowId={workflowId} onOpenRun={onOpenRun} />), onOpenRun };
+}
+
+async function openConfiguration(user = userEvent.setup()) {
+  await user.click(await screen.findByRole('button', { name: '配置' }));
+  const card = within(await screen.findByRole('dialog', { name: '配置' }));
+  return { card, form: within(card.getByRole('form', { name: '配置' })) };
+}
+
+async function choose(user: ReturnType<typeof userEvent.setup>, control: HTMLElement, option: string) {
+  await user.click(control);
+  await user.click(await screen.findByRole('option', { name: option }));
+}
+
+it('lets a runless definition save typed defaults, schedule and display name with its original fingerprint', async () => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
+  mount();
+  expect(await screen.findByText('尚无运行记录')).toBeTruthy();
+  expect(screen.getByRole('heading', { name: '发布检查' })).toBeTruthy();
+  expect(screen.queryByRole('form', { name: '配置' })).toBeNull();
+  const { card, form } = await openConfiguration(user);
+  await user.clear(form.getByLabelText('显示名称'));
+  await user.type(form.getByLabelText('显示名称'), '改名后的检查');
+  await choose(user, form.getByLabelText('定时频率'), '每天');
+  await choose(user, form.getByLabelText('执行小时'), '02');
+  await user.click(form.getByRole('button', { name: '清除 target' }));
+  await user.clear(form.getByLabelText('options'));
+  await user.type(form.getByLabelText('options'), '{{"retries":2}');
+  await user.click(form.getByLabelText('confirm'));
+  await user.click(await screen.findByRole('option', { name: '否' }));
+  await user.click(card.getByRole('button', { name: '保存配置' }));
+  expect(currentApiMock().mockOf('workflow.updateDefinition')).toHaveBeenCalledWith(workspaceId, workflowId, {
+    fingerprint: 'revision-a', displayName: '改名后的检查', schedule: 'daily 02:00',
+    inputDefaults: { target: { remove: true }, options: { value: { retries: 2 } }, confirm: { value: false } }
+  });
+});
+
+it('requires a weekday, accepts keyboard selection and saves per-node session continuation with the schedule', async () => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
+  mount();
+  const { card, form } = await openConfiguration(user);
+  const update = currentApiMock().mockOf('workflow.updateDefinition');
+  const frequency = form.getByLabelText('定时频率');
+  expect(form.getByLabelText('定时会话').textContent).toContain('每次新建会话');
+  await choose(user, frequency, '每周');
+  await choose(user, form.getByLabelText('执行小时'), '06');
+  await choose(user, form.getByLabelText('执行分钟'), '17');
+  const save = card.getByRole('button', { name: '保存配置' });
+  await user.click(save);
+  const monday = form.getByRole<HTMLInputElement>('checkbox', { name: '周一' });
+  expect(document.activeElement).toBe(monday);
+  expect(form.getByRole('alert').textContent).toBe('请至少选择一个星期几。');
+  expect(update).not.toHaveBeenCalled();
+  await user.keyboard('[Space]');
+  expect(monday.checked).toBe(true);
+  expect(form.queryByRole('alert')).toBeNull();
+  await user.click(form.getByRole('checkbox', { name: '周五' }));
+  await choose(user, form.getByLabelText('定时会话'), '继续上次会话');
+  expect(form.getByText('每个智能体节点接续自己的上次定时会话，首次运行时新建。需要能恢复会话的 GUI Harness。')).toBeTruthy();
+  await user.click(save);
+  expect(update).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, {
+    fingerprint: 'revision-a', displayName: '发布检查', schedule: 'weekly 1,5 06:17', scheduleSessionMode: 'reuse', inputDefaults: {}
+  });
+});
+
+it('shows the saved continuation and validates interval edits before saving their selected unit', async () => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
+  mount({ ...base, schedule: 'every 2h', scheduleSessionMode: 'reuse' });
+  const { card, form } = await openConfiguration(user);
+  const interval = form.getByLabelText<HTMLInputElement>('间隔时长');
+  const save = card.getByRole('button', { name: '保存配置' });
+  const update = currentApiMock().mockOf('workflow.updateDefinition');
+  expect(interval.value).toBe('2');
+  expect(form.getByLabelText('时间单位').textContent).toContain('小时');
+  expect(form.getByLabelText('定时会话').textContent).toContain('继续上次会话');
+  await choose(user, form.getByLabelText('时间单位'), '分钟');
+  await user.click(save);
+  expect(update).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(interval);
+  expect(form.getByRole('alert').textContent).toBe('请输入不小于 5 的整数。');
+  await user.clear(interval);
+  await user.type(interval, '25');
+  await choose(user, form.getByLabelText('定时会话'), '每次新建会话');
+  await user.click(save);
+  expect(update).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, {
+    fingerprint: 'revision-a', displayName: '发布检查', schedule: 'every 25m', scheduleSessionMode: 'new', inputDefaults: {}
+  });
+});
+
+it('removes only the time schedule when the frequency switches off', async () => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
+  mount({ ...base, scheduleSessionMode: 'reuse' });
+  const { card, form } = await openConfiguration(user);
+  await choose(user, form.getByLabelText('定时频率'), '不定时');
+  expect(form.queryByLabelText('定时会话')).toBeNull();
+  expect(form.queryByLabelText('间隔时长')).toBeNull();
+  await user.click(card.getByRole('button', { name: '保存配置' }));
+  expect(currentApiMock().mockOf('workflow.updateDefinition')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, {
+    fingerprint: 'revision-a', displayName: '发布检查', schedule: '', inputDefaults: {}
+  });
+});
+
+it('keeps an unrecognized stored rule during unrelated edits', async () => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
+  mount({ ...base, schedule: 'unrecognized rule' });
+  const { card, form } = await openConfiguration(user);
+  expect(form.getByLabelText('定时频率').textContent).toContain('选择频率');
+  await user.type(form.getByLabelText('显示名称'), ' v2');
+  await user.click(card.getByRole('button', { name: '保存配置' }));
+  expect(currentApiMock().mockOf('workflow.updateDefinition')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, {
+    fingerprint: 'revision-a', displayName: '发布检查 v2', schedule: 'unrecognized rule', inputDefaults: {}
+  });
+});
+
+it('keeps the draft and exposes a rejected save alongside the fixed submit action', async () => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.updateDefinition', () => Promise.reject(new Error('验证未通过')));
+  mount();
+  const { card, form } = await openConfiguration(user);
+  const name = form.getByLabelText<HTMLInputElement>('显示名称');
+  await user.type(name, ' 新草稿');
+  const save = card.getByRole<HTMLButtonElement>('button', { name: '保存配置' });
+  await user.click(save);
+  const error = await card.findByRole('alert');
+  expect(error.textContent).toBe('验证未通过');
+  expect(error.closest('footer')).toBe(save.closest('footer'));
+  expect(name.value).toBe('发布检查 新草稿');
+  expect(save.disabled).toBe(false);
+});
+
+it('groups workflow settings and node settings while saving both groups in one revision', async () => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.updateDefinition', () => Promise.resolve(true));
+  const update = currentApiMock().mockOf('workflow.updateDefinition');
+  mount(withExecution);
+  const { card, form } = await openConfiguration(user);
+  const workflowSettings = within(form.getByRole('group', { name: '工作流设置' }));
+  const executionSettings = within(form.getByRole('group', { name: '节点与角色' }));
+  expect(workflowSettings.getByLabelText('定时频率').textContent).toContain('固定间隔');
+  expect(workflowSettings.getByLabelText<HTMLInputElement>('间隔时长').value).toBe('10');
+  expect(workflowSettings.getByRole('button', { name: '停用触发' })).toBeTruthy();
+  expect(workflowSettings.queryByLabelText('任务提示词')).toBeNull();
+  expect(executionSettings.queryByLabelText('显示名称')).toBeNull();
+  expect(executionSettings.queryByLabelText('定时频率')).toBeNull();
+  expect(executionSettings.queryByRole('group', { name: '默认参数' })).toBeNull();
+  await user.type(workflowSettings.getByLabelText('显示名称'), ' v2');
+  const defaults = within(workflowSettings.getByRole('group', { name: '默认参数' }));
+  await user.click(defaults.getByRole('button', { name: '清除 target' }));
+  const select = async (name: string) => {
+    await user.click(executionSettings.getByLabelText('编辑对象'));
+    await user.click(await screen.findByRole('option', { name }));
+  };
+  const task = executionSettings.getByLabelText<HTMLTextAreaElement>('任务提示词');
+  expect(task.value).toBe('Read the existing evidence.');
+  await user.clear(task);
+  await user.type(task, 'Inspect logs.{enter}Report a decision.');
+  await user.click(executionSettings.getByRole('checkbox', { name: '使用隔离工作树' }));
+  await user.click(executionSettings.getByRole('button', { name: '清除显式路由' }));
+  expect(executionSettings.getByText('继承角色 负责人 · {"tier":"strict"}')).toBeTruthy();
+
+  await select('负责人');
+  const responsibility = executionSettings.getByLabelText<HTMLTextAreaElement>('角色职责');
+  expect(responsibility.value).toBe('负责发布复查。');
+  await user.clear(responsibility);
+  await user.type(responsibility, '检查证据质量。');
+  await user.click(executionSettings.getByRole('button', { name: '设为审查档位' }));
+  await select('上线确认');
+  const question = executionSettings.getByLabelText<HTMLTextAreaElement>('审批问题');
+  expect(question.value).toBe('允许上线吗？');
+  expect(executionSettings.queryByRole('checkbox', { name: '使用隔离工作树' })).toBeNull();
+  await user.clear(question);
+  await user.type(question, '验收通过后是否上线？');
+  await select('复查候选产物');
+  expect(executionSettings.getByLabelText<HTMLTextAreaElement>('任务提示词').value).toBe('Inspect logs.\nReport a decision.');
+  expect(executionSettings.getByText('继承角色 负责人 · {"tier":"review"}')).toBeTruthy();
+  await user.click(card.getByRole('button', { name: '保存配置' }));
+  expect(update).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, {
+    fingerprint: 'revision-a', displayName: '发布检查 v2', schedule: 'every 10m', inputDefaults: { target: { remove: true } },
+    nodeEdits: { review: { task: 'Inspect logs.\nReport a decision.', isolate: true, routing: null }, approval: { question: '验收通过后是否上线？' } },
+    roleEdits: { lead: { responsibility: '检查证据质量。', routing: { tier: 'review' } } }
+  });
+});
+
+it('uses the authored topology to select a node configuration without adding run statuses', async () => {
+  const user = userEvent.setup();
+  mount({ ...withExecution, topology: {
+    nodes: [
+      { id: 'review', name: '复查候选产物', type: 'agent', roleId: 'lead' },
+      { id: 'approval', name: '上线确认', type: 'approval' },
+      { id: 'publish', name: '执行发布', type: 'condition' }
+    ],
+    edges: [{ from: 'review', to: 'approval' }, { from: 'approval', to: 'publish' }],
+    roles: [{ id: 'lead', name: '负责人' }]
+  } });
+  const topology = await screen.findByRole('region', { name: '工作流结构' });
+  const graph = within(topology);
+  const review = graph.getByRole('tab', { name: /负责人.*复查候选产物/, selected: true });
+  const approval = graph.getByRole('tab', { name: /上线确认/ });
+  const publish = graph.getByRole('tab', { name: /执行发布/ });
+  expect(topology.querySelectorAll('.workflow-graph-edges g > path')).toHaveLength(2);
+  expect(graph.queryByText('待执行')).toBeNull();
+  expect(screen.queryByRole('dialog', { name: '配置' })).toBeNull();
+  await user.click(review);
+  expect(review.getAttribute('aria-controls')).toBe(screen.getByRole('tabpanel', { name: '复查候选产物' }).id);
+
+  await user.type(screen.getByLabelText('任务提示词'), ' Keep this draft.');
+  await user.click(approval);
+  expect(approval.getAttribute('aria-selected')).toBe('true');
+  expect(within(screen.getByRole('tabpanel', { name: '上线确认' })).getByLabelText<HTMLTextAreaElement>('审批问题').value).toBe('允许上线吗？');
+
+  await user.click(publish);
+  expect(within(screen.getByRole('tabpanel', { name: '执行发布' })).getByRole('status').textContent).toBe('此节点没有可编辑的设置');
+  expect(screen.queryByLabelText('任务提示词')).toBeNull();
+
+  await user.click(screen.getByRole('button', { name: '关闭配置' }));
+  expect(screen.queryByRole('dialog', { name: '配置' })).toBeNull();
+  review.focus();
+  await user.keyboard('{Enter}');
+  expect(review.getAttribute('aria-selected')).toBe('true');
+  expect(screen.getByLabelText<HTMLTextAreaElement>('任务提示词').value).toBe('Read the existing evidence. Keep this draft.');
+
+  await user.click(screen.getByRole('button', { name: '配置角色 负责人' }));
+  const responsibility = screen.getByLabelText<HTMLTextAreaElement>('角色职责');
+  expect(responsibility.value).toBe('负责发布复查。');
+  expect(document.activeElement).toBe(responsibility);
+  await user.click(screen.getByRole('button', { name: '返回节点 复查候选产物' }));
+  const prompt = screen.getByLabelText<HTMLTextAreaElement>('任务提示词');
+  expect(review.getAttribute('aria-selected')).toBe('true');
+  expect(prompt.value).toBe('Read the existing evidence. Keep this draft.');
+  expect(document.activeElement).toBe(prompt);
+});
+
+it('keeps history under the graph and opens configuration over both with its own body and fixed submit action', async () => {
+  mount({ ...withExecution, topology: { nodes: [{ id: 'review', name: '复查候选产物', type: 'agent' }], roles: [], edges: [] } });
+  const overview = await screen.findByRole('region', { name: '工作流配置和运行记录' });
+  const topology = within(overview).getByRole('region', { name: '工作流结构' });
+  const history = within(overview).getByRole('region', { name: '运行记录' });
+  const stack = topology.closest('.workflow-workspace-stack');
+  expect(stack?.children[0]).toBe(topology);
+  expect(stack?.children[1]).toBe(history);
+  expect(history.querySelector('.workflow-workspace-scroll')).toBeTruthy();
+  await openConfiguration();
+  const card = within(overview).getByRole('dialog', { name: '配置' });
+  expect(card.parentElement).toBe(stack?.parentElement);
+  const body = card.querySelector('.workflow-side-card-body')!;
+  expect(body.contains(within(card).getByRole('form', { name: '配置' }))).toBe(true);
+  expect(body.contains(within(card).getByRole('button', { name: '保存配置' }))).toBe(false);
+});
+
+it('explains when a graph definition response only provides basic settings', async () => {
+  mount({ ...base, definition: { ...base.definition!, graphArchitecture: 'team' } });
+  const { form } = await openConfiguration();
+  expect(form.getByRole('status').textContent).toBe('缺少工作流结构和节点配置数据，请更新应用后重新打开。');
+  expect(form.getByLabelText<HTMLInputElement>('显示名称').value).toBe('发布检查');
+});
+
+it('selects and focuses an invalid prompt draft even after moving on to another editing object', async () => {
+  const user = userEvent.setup();
+  mount(withExecution);
+  const { card, form } = await openConfiguration(user);
+  await user.clear(form.getByLabelText('任务提示词'));
+  await user.click(form.getByLabelText('编辑对象'));
+  await user.click(await screen.findByRole('option', { name: '负责人' }));
+  expect(form.getByLabelText('角色职责')).toBeTruthy();
+  await user.click(card.getByRole('button', { name: '保存配置' }));
+  const prompt = form.getByLabelText('任务提示词');
+  expect(document.activeElement).toBe(prompt);
+  expect(prompt.getAttribute('aria-invalid')).toBe('true');
+  expect(form.getByRole('alert').textContent).toBe('内容不能为空');
+  expect(currentApiMock().mockOf('workflow.updateDefinition')).not.toHaveBeenCalled();
+  await user.type(prompt, 'Updated task');
+  expect(prompt.getAttribute('aria-invalid')).toBeNull();
+});
+
+it('focuses a default parameter with the same name as the node prompt label', async () => {
+  const user = userEvent.setup();
+  mount({ ...withExecution, inputs: [{ name: '任务提示词', type: 'json' }] });
+  const { card, form } = await openConfiguration(user);
+  const defaults = within(form.getByRole('group', { name: '默认参数' }));
+  const parameter = defaults.getByLabelText('任务提示词');
+  await user.type(parameter, 'not JSON');
+  await user.click(card.getByRole('button', { name: '保存配置' }));
+  expect(document.activeElement).toBe(parameter);
+  expect(parameter.getAttribute('aria-invalid')).toBe('true');
+  expect(currentApiMock().mockOf('workflow.updateDefinition')).not.toHaveBeenCalled();
+});
+
+it('rejects malformed run parameters, focuses their labeled field and opens the actual returned run', async () => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.start', () => Promise.resolve('next-run'));
+  const start = currentApiMock().mockOf('workflow.start');
+  const { onOpenRun } = mount();
+  await user.click(await screen.findByRole('button', { name: '启动运行' }));
+  const dialog = within(screen.getByRole('dialog', { name: '启动运行' }));
+  await user.type(dialog.getByLabelText('options'), 'invalid');
+  await user.click(dialog.getByRole('button', { name: '确认启动' }));
+  const options = dialog.getByLabelText('options');
+  expect(document.activeElement).toBe(options);
+  expect(options.getAttribute('aria-invalid')).toBe('true');
+  expect(dialog.getByText('请输入有效 JSON')).toBeTruthy();
+  expect(start).not.toHaveBeenCalled();
+  await user.clear(options);
+  const amount = dialog.getByLabelText('amount');
+  await user.type(amount, '1e');
+  await user.click(dialog.getByRole('button', { name: '确认启动' }));
+  expect(document.activeElement).toBe(amount);
+  expect(dialog.getByText('请输入有效数字')).toBeTruthy();
+  expect(start).not.toHaveBeenCalled();
+  await user.clear(amount);
+  await user.type(amount, '0');
+  await user.click(dialog.getByRole('button', { name: '确认启动' }));
+  expect(start).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, { amount: 0 }, 'revision-a');
+  expect(onOpenRun).toHaveBeenCalledExactlyOnceWith('next-run');
+});
+
+it('opens a retained run, clears only the current workflow’s finished history, and keeps active runs', async () => {
+  const user = userEvent.setup();
+  const runs: WorkflowDefinitionDetails['runs'] = [
+    { runId: 'done', workflowId, name: '现在', status: 'completed', startedAt: 1000, needsInput: false },
+    { runId: 'active', workflowId, name: '现在', status: 'waiting', startedAt: 2000, needsInput: true }
+  ];
+  const { onOpenRun } = mount({ ...base, runs });
+  const history = within(await screen.findByRole('region', { name: '运行记录' }));
+  await user.click(history.getByRole('button', { name: /查看运行 .*待你答复/ }));
+  expect(onOpenRun).toHaveBeenCalledExactlyOnceWith('active');
+  currentApiMock().override('workflow.clearRuns', () => Promise.resolve(1));
+  await user.click(history.getByRole('button', { name: '清空历史' }));
+  const dialog = within(screen.getByRole('dialog', { name: '清空历史' }));
+  await user.click(dialog.getByRole('button', { name: '确认' }));
+  expect(currentApiMock().mockOf('workflow.clearRuns')).toHaveBeenCalledExactlyOnceWith(workspaceId, ['done']);
+});
+
+it('keeps a local draft when the definition changes and requires discarding it before writing the newer revision', async () => {
+  const user = userEvent.setup();
+  mount();
+  await openConfiguration(user);
+  await user.type(await screen.findByLabelText('显示名称'), ' local');
+  currentApiMock().override('workflow.definitionDetails', () => Promise.resolve({ ...base, definition: { ...base.definition!, fingerprint: 'new', description: '外部名称' } }));
+  act(() => currentApiMock().emit('workflow:changed', { workspaceId }));
+  expect(await screen.findByText('配置版本已变化，请放弃当前修改后再编辑。')).toBeTruthy();
+  const save = screen.getByRole<HTMLButtonElement>('button', { name: '保存配置' });
+  expect(save.disabled).toBe(true);
+  expect(screen.getByLabelText<HTMLInputElement>('显示名称').value).toBe('发布检查 local');
+  await user.click(screen.getByRole('button', { name: '放弃修改' }));
+  expect(screen.getByLabelText<HTMLInputElement>('显示名称').value).toBe('外部名称');
+  expect(currentApiMock().mockOf('workflow.updateDefinition')).not.toHaveBeenCalled();
+});
+
+it('keeps trust and trigger controls usable and shows an actual failure in the delete confirmation', async () => {
+  const user = userEvent.setup();
+  mount({ ...base, definition: { ...base.definition!, trust: 'changed', triggersDisabled: true } });
+  currentApiMock().override('workflow.trust', () => Promise.resolve(true));
+  await user.click(await screen.findByRole('button', { name: '信任' }));
+  expect(currentApiMock().mockOf('workflow.trust')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId);
+  await openConfiguration(user);
+  currentApiMock().override('workflow.setTriggers', () => Promise.resolve(true));
+  await user.click(screen.getByRole('button', { name: '启用触发' }));
+  expect(currentApiMock().mockOf('workflow.setTriggers')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, true);
+  currentApiMock().override('workflow.delete', () => Promise.reject(new Error('仍有运行中的实例')));
+  await user.click(screen.getByRole('button', { name: '删除工作流' }));
+  const dialog = within(screen.getByRole('dialog', { name: '确认删除' }));
+  await user.click(dialog.getByRole('button', { name: '确认' }));
+  expect(currentApiMock().mockOf('workflow.delete')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId);
+  await waitFor(() => expect(dialog.getByRole('alert').textContent).toBe('仍有运行中的实例'));
+});

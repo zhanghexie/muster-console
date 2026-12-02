@@ -73,7 +73,7 @@ awareness/dispatch.ts 匹配内置事实和已批准的自定义事件。默认�
 | src/shared/subscriptionPolicy.ts | 用户规则、默认、底线、阈值 |
 | src/main/agent/injection-registry.ts | 邮件与读信提醒的注入登记 |
 
-验证见 subscription-policy、orchestrator-default-subscribe、orchestrator-guard-state、facts-subscribe-workspace、events-register 和 mailbox 相关测试。工作流 tap 在策略判定之前取得原始事件，继续用于 wf.waitFor；不再支持任务表翻转条件。
+验证见 subscription-policy、orchestrator-default-subscribe、orchestrator-guard-state、facts-subscribe-workspace、events-register 和 mailbox 相关测试。工作流 tap 在策略判定前取得原始事件，供图的事件触发和等待节点匹配。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

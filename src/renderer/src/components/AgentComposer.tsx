@@ -29,7 +29,6 @@ import { useComposerInsertions } from './agentComposer/useComposerInsertions';
 import { ComposerEditable, type ComposerEditableHandle } from './ComposerEditable';
 import { QueueSendPanel } from './QueueSendPanel';
 import { BgTasksArea } from '../agentChat/BgTasksArea';
-import { WorkflowArea } from '../agentChat/WorkflowArea';
 import { ComposerFlyout } from './agentComposer/ComposerFlyout';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { ComposerTriggerMenu } from './agentComposer/ComposerTriggerMenu';
@@ -535,7 +534,6 @@ function AgentComposerInner({
               {bgTasks ? (
                 <BgTasksArea sessionId={bgTasks.sessionId} cwd={bgTasks.cwd} workspaceId={bgTasks.workspaceId} iconOnly={compactToolbar} />
               ) : null}
-              {surfaceKind === 'dispatch' && workspaceId ? <WorkflowArea workspaceId={workspaceId} /> : null}
             </div>
             <div className="agent-composer-tb-right">
               {usage ? (

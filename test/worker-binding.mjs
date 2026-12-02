@@ -140,6 +140,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   const { ptyProjectedCatalog } = await import(pathToFileURL(compile('main/capabilities/catalog/projectedCatalog.ts')).href);
   const { resolveProjectedHostApiName, routeProjectedHostCall } = await import(pathToFileURL(compile('main/capabilities/projectedHostRoute.ts')).href);
   const { executeProjectedPty } = await import(pathToFileURL(compile('main/capabilities/projectedPty.ts')).href);
+  const { hasWorkflowOutputProtocol, isWorkflowOutputTool } = await import(pathToFileURL(compile('shared/workflowOutputTools.ts')).href);
   const { modelToolResult } = await import(pathToFileURL(compile('shared/modelToolResult.ts')));
   const shot = { ok: true, path: '/fixture/shot', previewPath: '/fixture/shot' };
   const deps = {
@@ -151,6 +152,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     AcceptedWork: (await import(pathToFileURL(compile('main/net/acceptedWork.ts')).href)).AcceptedWork,
     requestAbort: () => { const controller = new AbortController(); return { controller, signal: controller.signal, dispose() {} }; },
     runToolDomainOf, expandRunToolCall, ptyProjectedCatalog, resolveProjectedHostApiName, routeProjectedHostCall, executeProjectedPty,
+    hasWorkflowOutputProtocol, isWorkflowOutputTool,
     exports: {}, ACTOR_SESSION_ID_ARG, bindWorkerToolArgs, workerToolRequiresToken,
     parseJsonBufferFlexible: buffer => JSON.parse(buffer.toString('utf8')),
     isWorkerAllowedTool: () => true,
@@ -182,6 +184,32 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     const pending = server.handle(req, res); req.end(JSON.stringify(body)); await pending;
     return { ok: res.status === 200, status: res.status, text: res.text };
   };
+  const listedTools = async () => {
+    const request = new PassThrough();
+    request.method = 'GET'; request.url = '/v1/tool'; request.headers = { authorization: 'Bearer bound-token' };
+    const response = { writeHead(status) { this.status = status; }, end(text) { this.body = JSON.parse(text); } };
+    await server.handle(request, response);
+    assert.equal(response.status, 200);
+    return response.body.tools.map(tool => tool.name);
+  };
+  const submitName = 'host.workflow.submitOutput', readName = 'host.workflow.readOutput';
+  const submitOutput = { name: submitName, arguments: { output: { result: 'ready' } } };
+  const bound = { Authorization: 'Bearer bound-token' };
+  assert.ok(!(await listedTools()).includes(submitName));
+  assert.equal((await post('/v1/tool', submitOutput, bound)).status, 403);
+  assert.equal((await post('/v1/tool', submitOutput, {})).status, 401);
+  const workerMeta = worker.meta;
+  worker.meta = { ...workerMeta, workflowOutputProtocol: 'explicit-v1' };
+  assert.ok((await listedTools()).includes(submitName));
+  assert.ok((await listedTools()).includes(readName));
+  assert.equal((await post('/v1/tool', { ...submitOutput, arguments: { ...submitOutput.arguments, __actorSessionId: 'forged' } }, bound)).status, 400);
+  assert.equal((await post('/v1/tool', submitOutput, bound)).status, 200);
+  assert.equal(calls.at(-1).name, 'workflow.submitOutput');
+  assert.equal(calls.at(-1).opts.callingSessionId, worker.id);
+  assert.deepEqual(calls.at(-1).args, { output: { result: 'ready' }, __actorSessionId: worker.id });
+  assert.equal((await post('/v1/tool', { name: readName, arguments: { nodeId: 'review' } }, bound)).status, 200);
+  assert.deepEqual(calls.at(-1).args, { nodeId: 'review', __actorSessionId: worker.id });
+  worker.meta = workerMeta;
   const shotArgs = { action: 'screenshot', params: { tabId: 'tab' } };
   const { dispatchInboundMcpTool } = await import(pathToFileURL(compile('shared/inboundMcp.ts')));
   const inbound = await dispatchInboundMcpTool('host_browser_run', shotArgs,

@@ -179,6 +179,9 @@ export class AgentSessionHost implements HostCore {
     return observation.observe(this, sessionId);
   }
 
+  observeTurnOutcome(sessionId: string, assistantMessageId?: string) {
+    return observation.observeTurnOutcome(this, sessionId, assistantMessageId);
+  }
 
   /** 最近一条 assistant 回复（正文 text part 拼接；无回复或纯空返回 null） */
   lastAssistantReply(sessionId: string): { id: string; text: string } | null {
@@ -360,6 +363,8 @@ export class AgentSessionHost implements HostCore {
       messageId?: string;
       desktopPreaccepted?: boolean;
       requireIdle?: boolean;
+      /** Host-only stable assistant identity for an admitted workflow continuation. */
+      workflowAssistantMessageId?: string;
       /** Host-only continuation evidence; never accepted from renderer or tool arguments. */
       desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation;
       nativeMessage?: import('../../../shared/runtimeCommunication').RuntimeMessage;

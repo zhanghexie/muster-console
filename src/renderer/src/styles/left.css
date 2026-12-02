@@ -1342,3 +1342,5 @@ html.is-narrow .sessions-column .left-panel::before {
 }
 .left-panel-scroll[data-fade-top='true'] { --scroll-fade-top: 4px; }
 .left-panel-scroll[data-fade-bottom='true'] { --scroll-fade-bottom: 4px; }
+.workflow-sidebar-item { width: 100%; text-align: left; font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; }
+.workflow-sidebar-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

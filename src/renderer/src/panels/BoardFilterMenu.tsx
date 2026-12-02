@@ -45,6 +45,8 @@ export function BoardFilterMenu({
   selectedWorkspaceIds,
   panelOptions,
   selectedPanelIds,
+  includeWorkflowSessions,
+  onIncludeWorkflowSessionsChange,
   onToggleWorkspace,
   onTogglePanel,
   currentWorkspaceId,
@@ -60,6 +62,8 @@ export function BoardFilterMenu({
   selectedWorkspaceIds: string[] | null;
   panelOptions: Array<BoardFilterOption & { id: BoardFilterPanel }>;
   selectedPanelIds: BoardFilterPanel[] | null;
+  includeWorkflowSessions: boolean;
+  onIncludeWorkflowSessionsChange: (include: boolean) => void;
   onToggleWorkspace: (id: string) => void;
   onTogglePanel: (id: BoardFilterPanel) => void;
   currentWorkspaceId?: string | null;
@@ -139,6 +143,9 @@ export function BoardFilterMenu({
       style={{ left: position.left, top: position.top, maxHeight: position.maxHeight }}
       onPointerDown={event => event.stopPropagation()}
     >
+      <div className="board-filter-section">
+        <FilterCheckbox label={t('工作流会话')} checked={includeWorkflowSessions} onChange={onIncludeWorkflowSessionsChange} />
+      </div>
       <div className="board-filter-section" role="group" aria-label={t('工作区')}>
         <div className="board-filter-section-head">
           <strong>{t('工作区')}</strong>

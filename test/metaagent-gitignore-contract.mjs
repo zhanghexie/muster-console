@@ -1,4 +1,4 @@
-/** The scaffold ignores transient workflow snapshots while leaving authored workflows trackable. */
+/** The scaffold ignores retired local snapshots and keeps graph definitions trackable. */
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -23,8 +23,7 @@ try {
   const scenarios = [
     ['.exec-abcd1234-run-7f3a.mjs', 0],
     ['.exec-validate-abcd1234-xyz.mjs', 0],
-    ['run.mjs', 1],
-    ['WORKFLOW.md', 1]
+    ['graph.json', 1]
   ];
   for (const [name, expected] of scenarios) {
     const file = '.muster/workflows/demo/' + name;
@@ -32,7 +31,7 @@ try {
     assert.ifError(result.error);
     assert.equal(result.status, expected, result.stderr || file);
   }
-  console.log('workflow gitignore: transient snapshots are ignored and authored files are trackable');
+  console.log('workflow gitignore: retired snapshots are ignored and graph definitions are trackable');
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
 }

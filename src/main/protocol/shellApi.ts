@@ -36,6 +36,7 @@ import { AcceptedWork } from '../net/acceptedWork';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { capturePtyDesktopRequest } from '../desktop/ptyDesktopRequest';
 import { runAsPtyDesktopTurn } from '../agent/agentScope';
+import { hasWorkflowOutputProtocol, isWorkflowOutputTool } from '../../shared/workflowOutputTools';
 
 class UnauthenticatedHostCall extends Error {}
 
@@ -348,7 +349,7 @@ export class ShellApiServer {
           sendJson(res, 401, { ok: false, error: 'Tool schemas require an authenticated Worker session.' });
           return;
         }
-        const tools = ptyProjectedCatalog(true).map(({ def }) => ({
+        const tools = ptyProjectedCatalog(true, hasWorkflowOutputProtocol(session.meta)).map(({ def }) => ({
           name: def.name, description: def.description, inputSchema: def.parameters
         }));
         sendJson(res, 200, { ok: true, tools });
@@ -383,7 +384,7 @@ export class ShellApiServer {
         } else if (body.arguments && typeof body.arguments === 'object') {
           argsObj = body.arguments as Record<string, unknown>;
         }
-        const entries = ptyProjectedCatalog(true);
+        const entries = ptyProjectedCatalog(true, true);
         const publicName = resolveProjectedHostApiName(entries, name);
         if (!publicName) {
           sendJson(res, 403, { ok: false, error: `Unknown Worker host tool: ${name}` });
@@ -395,6 +396,10 @@ export class ShellApiServer {
         const scopeToken = caller ? this.ctx.sessions.sessionScopeToken(caller.id) : undefined;
         if (caller && (!session || session.archived || !scopeToken)) {
           sendJson(res, 401, { ok: false, error: 'Worker session is no longer available.' });
+          return;
+        }
+        if (!hasWorkflowOutputProtocol(session?.meta) && entries.find(entry => entry.name === publicName)?.sources.some(isWorkflowOutputTool)) {
+          sendJson(res, caller ? 403 : 401, { ok: false, error: 'An authenticated workflow session is required for this tool.' });
           return;
         }
         const request = requestAbort(req, res);

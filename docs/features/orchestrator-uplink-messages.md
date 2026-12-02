@@ -46,7 +46,7 @@ OrchestratorEventPump（src/main/orchestrator/events.ts）按工作区归并事�
 
 编排 flush 和邮箱唤醒均会检查调度是否忙或有待答提问卡。调度自身的 `needs_you` 相位允许空闲唤醒，实际开回合时在原始唤醒指令前附上状态处理提示。邮箱传输通过 host/requireIdle 进入自治回合闸，全局默认 4 槽。队列重试、idle 边沿及启动扫邮箱用于恢复待投递输入。
 
-触发任务定时/file/phase/webhook 先拉起 Worker；脚本工作流的定时/事件入口先执行脚本，待答或结束等通知才可经编排泵唤醒调度。`bgtasks.wait` 是 Worker 后台能力，不是调度自身的定时唤醒工具；前瞻意图事件当前发 UI 通知，不直接进入调度 send。
+触发任务定时/file/phase/webhook 先拉起 Worker；图工作流的定时/事件入口先启动声明图，待答或结束等通知才可经编排泵唤醒调度。`bgtasks.wait` 是 Worker 后台能力，不是调度自身的定时唤醒工具；前瞻意图事件当前发 UI 通知，不直接进入调度 send。
 
 - src/main/messages/{deliver,wake,interrupt}.ts：邮箱、提醒与父对子中断。
 - src/main/awareness/dispatch.ts：订阅转邮件。

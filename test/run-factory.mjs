@@ -153,6 +153,10 @@ try {
     () => resolveRunToolCall(byRun('workflow.run'), { action: 'start', params: {} }),
     /must have required property/
   );
+  const graphDetails = { runId: 'wf-team', nodeId: 'review', logTail: 0 };
+  const focusedGet = resolveRunToolCall(byRun('workflow.run'), { action: 'get', params: graphDetails });
+  assert.equal(focusedGet.targetTool, 'workflow.get');
+  assert.deepEqual(focusedGet.args, graphDetails);
   // oneOf（browser.setViewport：宽高组合或 reset）
   assert.equal(resolveRunToolCall(browser, { action: 'setViewport', params: { tabId: 't', reset: true } }).targetTool, 'browser.setViewport');
   assert.equal(resolveRunToolCall(browser, { action: 'setViewport', params: { tabId: 't', width: 800, height: 600 } }).targetTool, 'browser.setViewport');

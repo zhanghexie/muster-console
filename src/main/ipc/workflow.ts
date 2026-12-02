@@ -1,5 +1,5 @@
 /**
- * 脚本工作流面板 IPC（dynamic-workflow）：渲染层动作面——概览（清单 + 活跃/最近 run）、
+ * 图工作流 IPC：渲染层动作面——概览（清单 + 活跃/最近 run）、
  * 在卡片上答复问用户的问题、取消（可一并关闭派出的会话）、信任 / 撤销信任、
  * 停用 / 启用触发、删除工作流（移到回收站）、清理运行历史。
  * 变化推送走 workflow:changed（wiring.ts 节流），这里只是拉取与动作。
@@ -7,7 +7,7 @@
 import { handle } from './handle';
 import type { AppContext } from '../context';
 import { getWorkflowRuntime } from '../workflow/runtimeRef';
-import type { WorkflowOverview } from '../../shared/workflow';
+import type { WorkflowDefinitionUpdate, WorkflowOverview, WorkflowRunDetails } from '../../shared/workflow';
 import { t } from '../../shared/i18n';
 
 const EMPTY: WorkflowOverview = { workflows: [], active: [], recent: [] };
@@ -18,11 +18,30 @@ function str(v: unknown): string {
 
 export function registerWorkflowIpc(ctx: AppContext): void {
   const wsOf = (v: unknown): string => str(v) || ctx.config.get().activeWorkspaceId;
+  const graphScope = (v: unknown): string => {
+    const ws = str(v);
+    if (!ws) throw new Error(t('工作流工作区不可用'));
+    return ws;
+  };
   const rt = () => {
     const r = getWorkflowRuntime();
     if (!r) throw new Error(t('工作流运行时未就绪'));
     return r;
   };
+
+  handle('workflow:navigation', (_e, workspaceId: string) => {
+    const ws = graphScope(workspaceId);
+    return getWorkflowRuntime()?.navigation(ws) ?? { definitions: [], runs: [], sessionOwners: {} };
+  });
+
+  handle('workflow:definitionDetails', (_e, workspaceId: string, workflowId: string) =>
+    getWorkflowRuntime()?.definitionDetails(graphScope(workspaceId), str(workflowId)) ?? null);
+
+  handle('workflow:updateDefinition', (_e, workspaceId: string, workflowId: string, edit: WorkflowDefinitionUpdate) =>
+    rt().updateDefinition(graphScope(workspaceId), str(workflowId), edit));
+
+  handle('workflow:start', (_e, workspaceId: string, workflowId: string, args: unknown, fingerprint: string) =>
+    rt().startDefinition(graphScope(workspaceId), str(workflowId), args, fingerprint));
 
   handle('workflow:overview', (_e, workspaceId: string): WorkflowOverview => {
     const r = getWorkflowRuntime();
@@ -34,6 +53,16 @@ export function registerWorkflowIpc(ctx: AppContext): void {
     }
   });
 
+  handle('workflow:runDetails', (_e, workspaceId: string, runId: string): WorkflowRunDetails | null => {
+    const ws = str(workspaceId);
+    const id = str(runId);
+    if (!ws || !id) return null;
+    return getWorkflowRuntime()?.runDetails(ws, id) ?? null;
+  });
+
+  handle('workflow:graphControl', (_e, workspaceId: string, runId: string, action: unknown, options: unknown) =>
+    rt().graphControl(graphScope(workspaceId), str(runId), action, options));
+
   /** 只答问用户的问题；问调度的由调度 workflow.reply 答 */
   handle('workflow:answer', (_e, workspaceId: string, runId: string, askId: string, answer: unknown) => {
     const ws = wsOf(workspaceId);
@@ -42,10 +71,6 @@ export function registerWorkflowIpc(ctx: AppContext): void {
     rt().answerHuman(ws, str(runId), ask.askId, answer ?? null);
     return true;
   });
-
-  handle('workflow:cancel', (_e, workspaceId: string, runId: string, closeSessions: boolean) =>
-    rt().cancel(wsOf(workspaceId), str(runId), t('用户在工作流面板取消'), { closeSessions: closeSessions === true, initiatedBy: 'human' })
-  );
 
   handle('workflow:trust', (_e, workspaceId: string, name: string) => rt().trust(wsOf(workspaceId), str(name), 'human'));
 

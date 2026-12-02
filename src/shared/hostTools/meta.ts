@@ -161,6 +161,8 @@ const COMMUNICATION: HostToolMeta[] = [
   def('terminal.create', 'communication', 'edit', ALL_PRESETS, ACTOR),
   def('sessions.setArchived', 'communication', 'edit', ALL_PRESETS, ACTOR),
   def('sessions.message', 'communication', 'status', ALL_PRESETS, ACTOR),
+  def('workflow.submitOutput', 'communication', 'status', ALL_PRESETS, ACTOR),
+  def('workflow.readOutput', 'communication', 'read', ALL_PRESETS, ACTOR),
   def('waitFor', 'communication', 'status', ALL_PRESETS, ACTOR),
   def('sessions.readMessages', 'communication', 'read', ALL_PRESETS, {
     argsHint: 'limit? unreadOnly? since?',

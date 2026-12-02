@@ -18,6 +18,7 @@ import type { SessionMeta } from '../../src/shared/types';
 import { currentApiMock } from './helpers/api-mock';
 import { touchSessionView } from '../../src/renderer/src/sessionViewLru';
 import { getChatFindShared, patchChatFindShared, resetChatFindSharedForTest } from '../../src/renderer/src/chatSurface/chatFindRegistry';
+import { workflowRunSelection } from '../../src/renderer/src/workflowRunNavigation';
 import { RightDockHost, onRightPinRequest, publishRightPins, type RightPinRequest } from '../../src/renderer/src/rightDock';
 
 function Content({ sessionId, visible, style, chat = false }: {
@@ -30,6 +31,15 @@ function Content({ sessionId, visible, style, chat = false }: {
     <textarea aria-label={`输入 ${sessionId}`} value={draft} onChange={event => setDraft(event.target.value)} />
   </div>;
 }
+vi.mock('../../src/renderer/src/agentChat/WorkflowRunWorkspace', () => ({
+  WorkflowRunWorkspace: ({ workspaceId, runId, onOpenSession }: { workspaceId: string; runId: string; onOpenSession: (id: string, name: string) => void }) => {
+    const [node, setNode] = React.useState('初始节点');
+    return <section data-testid="workflow-workspace" data-workspace={workspaceId} data-run={runId}>
+      <button onClick={() => setNode('保留节点')}>{node}</button>
+      <button onClick={() => onOpenSession('a', '候选版本复核')}>打开实际 Worker</button>
+    </section>;
+  }
+}));
 vi.mock('../../src/renderer/src/components/TerminalView', () => ({ TerminalView: (props: any) => <Content {...props} /> }));
 // CLI panes receive geometry on CliSessionView's outer root, not its nested TerminalView.
 vi.mock('../../src/renderer/src/components/CliSessionView', () => ({ CliSessionView: ({ session, visible, style }: { session: SessionMeta; visible: boolean; style?: React.CSSProperties }) => <Content sessionId={session.id} visible={visible} style={style} /> }));
@@ -1642,4 +1652,58 @@ describe('固定到右侧', () => {
     expect(main().contains(host)).toBe(true);
     expect(host.querySelector('input')).toBe(field);
   });
+});
+
+
+it('工作流 Worker 顶栏默认隐藏，悬停可返回并保留节点选择', async () => {
+  const workspace = { id: 'workflow-test', name: '运行导航', path: 'E:/workflow-test' };
+  rows = rows.map(row => ({ ...row, workspaceId: workspace.id }));
+  currentApiMock().override('workspaces.list', async () => ({ workspaces: [workspace], activeWorkspaceId: workspace.id }));
+  currentApiMock().override('config.get', async () => ({ locale: 'zh-CN', workspaces: [workspace], activeWorkspaceId: workspace.id }));
+  currentApiMock().override('sessions.select', async (id: string) => { selectPrimary({ kind: 'session', sessionId: id }); });
+  const route = workflowRunSelection(workspace.id, 'r1');
+  primary = { kind: 'utility', sel: route };
+  render(<Harness initialUtility={route} />);
+  const page = await screen.findByTestId('workflow-workspace');
+  const runToolbar = screen.getByRole('toolbar', { name: '工作流运行' });
+  const runToolbarHost = runToolbar.closest('.center-pane-toolbar-host')!;
+  expect(runToolbar.dataset.mpStage).toBe('out');
+  fireEvent.pointerEnter(runToolbarHost);
+  expect(runToolbar.dataset.mpStage).not.toBe('out');
+  expect(within(runToolbar).getByRole('button', { name: '刷新' })).toBeTruthy();
+  fireEvent.pointerLeave(runToolbarHost);
+  fireEvent.click(within(page).getByRole('button', { name: '初始节点' }));
+  fireEvent.click(within(page).getByRole('button', { name: '打开实际 Worker' }));
+  await waitFor(() => expect(currentApiMock().mockOf('sessions.select')).toHaveBeenCalledWith('a'));
+  await waitFor(() => expect(page.closest<HTMLElement>('.center-utility-layer')?.style.display).toBe('none'));
+  expect(content('a').style.top).toBe('');
+  expect(content('a').style.height).toBe('');
+  const parent = await screen.findByRole('button', { name: '返回工作流运行' });
+  expect(parent.textContent).toContain('候选版本复核');
+  const toolbar = parent.closest<HTMLElement>('[role="toolbar"]')!;
+  const host = toolbar.closest('.center-pane-toolbar-host')!;
+  expect(toolbar.dataset.mpStage).toBe('out');
+  fireEvent.pointerEnter(host);
+  expect(toolbar.dataset.mpStage).not.toBe('out');
+  fireEvent.pointerLeave(host);
+  expect(toolbar.dataset.mpStage).toBe('out');
+  fireEvent.pointerEnter(host);
+  expect(parent.closest('ol')?.querySelector('[aria-current="page"]')?.textContent).toContain('会话甲');
+  fireEvent.click(parent);
+  await waitFor(() => {
+    expect(within(page).getByRole('button', { name: '保留节点' })).toBeTruthy();
+    expect(page.closest<HTMLElement>('.center-utility-layer')?.style.display).not.toBe('none');
+  });
+  expect(screen.getByTestId('workflow-workspace')).toBe(page);
+});
+
+it('工作流路由在其他工作区不会加载原运行数据', async () => {
+  const workspace = { id: 'current', name: '当前', path: 'E:/current' };
+  currentApiMock().override('workspaces.list', async () => ({ workspaces: [workspace], activeWorkspaceId: workspace.id }));
+  currentApiMock().override('config.get', async () => ({ locale: 'zh-CN', workspaces: [workspace], activeWorkspaceId: workspace.id }));
+  const route = workflowRunSelection('other', 'r1');
+  primary = { kind: 'utility', sel: route };
+  render(<Harness initialUtility={route} />);
+  expect(await screen.findByText('工作流运行不可用')).toBeTruthy();
+  expect(screen.queryByTestId('workflow-workspace')).toBeNull();
 });

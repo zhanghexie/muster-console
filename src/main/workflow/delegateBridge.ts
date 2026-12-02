@@ -1,5 +1,5 @@
 /**
- * 排队派活等待桥（dynamic-workflow W3）：把「delegateTask 返回 queued → 挂起等
+ * 工作流排队派活等待桥：把「delegateTask 返回 queued → 挂起等
  * delegateQueue 出队回调」的桥接从 wiring 抽出，供真实队列联动测试复用——
  * wiring 用 delegateTask 的真实出口装配，测试直接驱动 delegateQueue 模块。
  *

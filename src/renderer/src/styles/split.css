@@ -100,6 +100,16 @@
   overflow: hidden;
 }
 
+.center-pane-crumb-list {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .center-pane-crumb-wrap { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
 
 .center-pane-crumb {

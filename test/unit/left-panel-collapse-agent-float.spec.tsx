@@ -103,6 +103,39 @@ it('点击会话行 → 置空 chatWorkspaceId（收起调度浮窗，同手动�
   expect(state.setChatWorkspaceId).toHaveBeenCalledWith(null);
 });
 
+it('侧栏工作流归集普通、置顶、当前和归档 Worker，并选中当前会话所属定义', async () => {
+  const [ordinary] = state.sessions;
+  state.sessions.push(
+    { ...ordinary, id: 'old-worker', name: '旧脚本 Worker', pinned: true },
+    { ...ordinary, id: 'active-worker', name: '当前工作流 Worker', meta: { workflowRunId: 'run-1' } },
+    { ...ordinary, id: 'old-graph-worker', name: '归档工作流 Worker', archived: true, meta: { workflowGraphRunId: 'run-1' } }
+  );
+  state.activeId = 'active-worker';
+  const api = createApiMock();
+  window.api = api.api;
+  api.mockOf('workflow.navigation').mockResolvedValue({
+    runs: [{ workflowId: 'release-check', runId: 'run-1', name: '真实运行', status: 'waiting', startedAt: 2, needsInput: true }],
+    definitions: [{ workflowId: 'release-check', name: '发布检查', available: true, activeCount: 1, needsInput: true }],
+    sessionOwners: { 'old-worker': 'run-1', 'active-worker': 'run-1' }
+  });
+  const select = vi.fn();
+  mount(select);
+  const group = await screen.findByRole('region', { name: '工作流' });
+  const workSessionsTitle = screen.getByText('工作会话', { selector: 'span' });
+  expect(group.compareDocumentPosition(workSessionsTitle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const row = within(group).getByRole('button', { name: /发布检查/ });
+  expect(row.getAttribute('aria-current')).toBe('page');
+  expect(screen.getByText('会话一')).toBeTruthy();
+  expect(screen.queryByText('旧脚本 Worker')).toBeNull();
+  expect(screen.queryByText('当前工作流 Worker')).toBeNull();
+  expect(screen.queryByText('归档工作流 Worker')).toBeNull();
+  const archive = screen.getByRole('button', { name: '显示已归档的工作会话（0）' });
+  fireEvent.click(archive);
+  expect(screen.queryByText('归档工作流 Worker')).toBeNull();
+  fireEvent.click(row);
+  expect(select).toHaveBeenCalledWith('workflow-definition:ws/release-check');
+});
+
 it('点击实用工具入口打开面板 → 同样收起；再点关闭不重复触发', async () => {
   const view = mount();
   await waitFor(() => expect(screen.getByText('会话一')).toBeTruthy());

@@ -4,7 +4,8 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, expect, it } from 'vitest';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { BoardPanel } from '../../src/renderer/src/panels/BoardPanel';
-import { getFreeViewLayout, setBoardFilterPanelIds, setBoardFilterWorkspaceIds, setFilterActiveWorkspace, setFreeViewMode } from '../../src/renderer/src/panels/freeViewStore';
+import { getFreeViewLayout, setBoardFilterPanelIds, setBoardFilterWorkspaceIds, setFilterActiveWorkspace, setFreeViewLayout, setFreeViewMode } from '../../src/renderer/src/panels/freeViewStore';
+import { emptyFreeViewLayout } from '../../src/renderer/src/panels/freeViewGeom';
 import { currentApiMock } from './helpers/api-mock';
 import type { BoardTodo } from '../../src/shared/boardTodo';
 import type { SessionMeta } from '../../src/shared/types';
@@ -239,4 +240,62 @@ it('过滤菜单可独立多选面板，并保留工作区与面板快捷入口'
   await user.click(within(menu).getByRole('button', { name: '全选面板' }));
   expect(document.querySelector('[data-zone="archived"]')).toBeTruthy();
   expect(archived.checked).toBe(true);
+});
+
+it('工作流会话默认隐藏，可与工作区和面板过滤组合，关闭后保留画布位置', async () => {
+  setFreeViewLayout(emptyFreeViewLayout());
+  const user = userEvent.setup();
+  const mock = currentApiMock();
+  mock.override('workspaces.list', async () => ({ workspaces, activeWorkspaceId: 'a' }));
+  mock.override('config.get', async () => ({ workspaces, activeWorkspaceId: 'a', locale: 'zh-CN' }));
+  mock.override('sessions.list', async () => ({ activeId: null, sessions: [
+    session('ordinary', '普通编排会话', 'a', { orchestrated: true }),
+    session('workflow-alpha', 'Alpha 工作流', 'a', { meta: { workflowRunId: 'alpha-run' } }),
+    session('workflow-archived', '已归档工作流会话', 'a', {
+      archived: true, status: 'exited', lifecycle: 'exited', meta: { workflowGraphRunId: 'archived-run' }
+    }),
+    session('workflow-retained', 'Beta 历史工作流', 'b')
+  ] }));
+  const view = render(<StoreProvider><BoardPanel workflowSessionIds={new Set(['workflow-retained'])} /></StoreProvider>);
+  const status = within(view.container.querySelector<HTMLElement>('.board-status-body')!);
+  const canvasIds = () => Array.from(view.container.querySelectorAll('[data-cnode]'), node => node.getAttribute('data-cnode')).sort();
+  await status.findByText('普通编排会话');
+  expect(status.queryByText('Alpha 工作流')).toBeNull();
+  expect(status.queryByText('已归档工作流会话')).toBeNull();
+  expect(status.queryByText('Beta 历史工作流')).toBeNull();
+  await waitFor(() => expect(canvasIds()).toEqual(['ordinary']));
+  const positions = structuredClone(getFreeViewLayout().nodes);
+  expect(positions).toHaveProperty('workflow-alpha');
+  expect(positions).toHaveProperty('workflow-retained');
+
+  await user.click(screen.getByRole('button', { name: '过滤' }));
+  const menu = within(await screen.findByRole('dialog', { name: '过滤' }));
+  const workflow = menu.getByRole<HTMLInputElement>('checkbox', { name: '工作流会话' });
+  expect(workflow.checked).toBe(false);
+  workflow.focus();
+  await user.keyboard(' ');
+  expect(workflow.checked).toBe(true);
+  expect(status.getByText('Alpha 工作流')).toBeTruthy();
+  expect(status.getByText('已归档工作流会话')).toBeTruthy();
+  expect(status.getByText('Beta 历史工作流')).toBeTruthy();
+  await waitFor(() => expect(JSON.parse(localStorage.getItem('gboard.freeview.v1') ?? 'null')).toMatchObject({
+    includeWorkflowSessions: true
+  }));
+
+  await user.click(menu.getByRole('button', { name: '当前工作区' }));
+  expect(status.queryByText('Beta 历史工作流')).toBeNull();
+  expect(status.getByText('Alpha 工作流')).toBeTruthy();
+  await user.click(menu.getByRole('checkbox', { name: '归档' }));
+  expect(status.queryByText('已归档工作流会话')).toBeNull();
+  await user.click(screen.getByRole('tab', { name: '自由' }));
+  expect(canvasIds()).toEqual(['ordinary', 'workflow-alpha']);
+
+  await user.click(screen.getByRole('button', { name: '过滤' }));
+  const reopened = within(await screen.findByRole('dialog', { name: '过滤' }));
+  await user.click(reopened.getByRole('checkbox', { name: '工作流会话' }));
+  expect(canvasIds()).toEqual(['ordinary']);
+  expect(getFreeViewLayout().nodes).toEqual(positions);
+  await waitFor(() => expect(JSON.parse(localStorage.getItem('gboard.freeview.v1') ?? 'null')).toMatchObject({
+    includeWorkflowSessions: false, filterActiveWorkspace: true, filterPanelIds: ['todo', 'working', 'needsYou', 'done']
+  }));
 });

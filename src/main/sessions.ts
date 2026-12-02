@@ -2551,6 +2551,25 @@ export class SessionsService {
     () => { session.nativePermissionRestore = next; });
   }
 
+  /** Strictly move the tool-visible workflow attempt before starting its next turn. */
+  async bindWorkflowWorkerAssignment(id: string, expectedCreationKey: string, fields: Record<string, string | undefined>, validate: () => void): Promise<void> {
+    const session = this.peek(id);
+    if (!session) throw new Error('定时工作流的原会话不存在');
+    let meta: Record<string, string>;
+    await this.persister.flushStrict(() => {
+      if (this.peek(id) !== session || session.archived || session.meta?.creationKey !== expectedCreationKey) {
+        throw new Error('定时工作流的原会话归属已变化，请重试节点');
+      }
+      validate();
+      meta = { ...session.meta };
+      for (const [key, value] of Object.entries(fields)) {
+        if (value === undefined) delete meta[key];
+        else meta[key] = value;
+      }
+    }, rows => rows.map(row => row === session ? { ...row, meta } : row), () => { session.meta = meta; });
+    this.broadcast();
+  }
+
   /** GUI 会话：模式持久化（guiMode + 派生 permissionMode 双写，重启仍在/旧数据兼容） */
   updateGuiMode(id: string, mode: GuiWorkerMode): void {
     const s = this.sessions.find((x) => x.id === id);

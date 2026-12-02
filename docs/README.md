@@ -20,7 +20,7 @@
 - **文件与 Git**：[右侧多标签、双顶栏与分屏](features/right-workspace-tabs.md) · [文件面板](features/files-panel.md) · [全格式预览](features/file-preview.md) · [Git 仓库树](features/git-repo-tree.md) · [Git 操作与同步反馈](features/git-operations.md) · [PR 验收闭环](features/pr-loop.md)
 - **加载反馈**：[品牌加载动效](features/brand-loading.md)
 - **运行诊断**：[运行监视器](features/process-monitor.md)（Electron/受管进程树、紧凑列表、CPU 条形图与手动 CPU/堆快照）
-- **聊天与调度**：[Core 上下文压缩](features/core-context-compression.md) · [ChatSurface 统一合同](features/chat-surface.md) · [聊天转写渲染层](features/chat-transcript.md) · [调度会话存储](features/scheduler-session-storage.md) · [会话内查找](features/chat-find.md) · [会话消息头像](features/chat-message-avatar.md) · [Markdown CJK 强调](features/markdown-cjk-emphasis.md) · [Markdown 数学公式](features/markdown-math.md) · [智能界面（生成式交互 UI）](features/intelligent-ui.md) · [GUI Worker 会话](features/gui-worker-session.md) · [GUI Harness 目录与接入](features/gui-harness-integration.md) · [Runtime Kernel](features/runtime-kernel.md) · [内置 Runtime 与 Harness 接入](features/agent-runtime-registration.md) · [Qwen Code 接入](features/qwen-code.md) · [ACP 通用 driver](features/acp-gui-driver.md) · [Pi 创造模式](features/pi-modes.md) · [后台任务](features/background-tasks.md) · [模型请求窗口](features/model-request-viewer.md) · [Harness 透明模式](features/trajectory-view.md) · [轮次改动与回退](features/turn-checkpoint.md) · [Composer 富输入](features/composer-rich-input.md) · [建议胶囊](features/suggestion-capsules.md) · [排队面板](features/send-queue-panel.md) · [多模态输入](features/multimodal-input.md) · [全局行为规约](features/agent-rules.md) · [触发任务](features/prompt-tasks.md) · [调度事件与守卫](features/orchestrator-events.md) · [调度订阅策略](features/subscription-policy.md) · [脚本工作流](features/dynamic-workflow.md) · [宿主→调度上行消息面](features/orchestrator-uplink-messages.md) · [会话互感与调度观测](features/scheduler-observe.md) · [调度长期记忆](features/scheduler-memory.md) · [调度提示词与注入面](features/scheduler-prompt-injection.md)
+- **聊天与调度**：[Core 上下文压缩](features/core-context-compression.md) · [ChatSurface 统一合同](features/chat-surface.md) · [聊天转写渲染层](features/chat-transcript.md) · [调度会话存储](features/scheduler-session-storage.md) · [会话内查找](features/chat-find.md) · [会话消息头像](features/chat-message-avatar.md) · [Markdown CJK 强调](features/markdown-cjk-emphasis.md) · [Markdown 数学公式](features/markdown-math.md) · [智能界面（生成式交互 UI）](features/intelligent-ui.md) · [GUI Worker 会话](features/gui-worker-session.md) · [GUI Harness 目录与接入](features/gui-harness-integration.md) · [Runtime Kernel](features/runtime-kernel.md) · [内置 Runtime 与 Harness 接入](features/agent-runtime-registration.md) · [Qwen Code 接入](features/qwen-code.md) · [ACP 通用 driver](features/acp-gui-driver.md) · [Pi 创造模式](features/pi-modes.md) · [后台任务](features/background-tasks.md) · [模型请求窗口](features/model-request-viewer.md) · [Harness 透明模式](features/trajectory-view.md) · [轮次改动与回退](features/turn-checkpoint.md) · [Composer 富输入](features/composer-rich-input.md) · [建议胶囊](features/suggestion-capsules.md) · [排队面板](features/send-queue-panel.md) · [多模态输入](features/multimodal-input.md) · [全局行为规约](features/agent-rules.md) · [触发任务](features/prompt-tasks.md) · [调度事件与守卫](features/orchestrator-events.md) · [调度订阅策略](features/subscription-policy.md) · [宿主→调度上行消息面](features/orchestrator-uplink-messages.md) · [会话互感与调度观测](features/scheduler-observe.md) · [调度长期记忆](features/scheduler-memory.md) · [调度提示词与注入面](features/scheduler-prompt-injection.md)
 - **调度手机应用**：[AI 应用平台](features/agent-apps.md)（待办、提醒、Channel 收件、RSS；兼容旧邮箱和飞书记录，工具与手机共用业务）
 - **用户提醒**：[用户待办提醒](features/session-reminders.md)（调度/GUI/CLI 输入框底栏入口，AI 添加、双方完成，按会话持久隔离）
 - **安全子系统**：[独立安全审核](features/safety-system.md)（低频业务审批、持续对话与用户规则，日常命令不逐条送审）
@@ -31,6 +31,8 @@
 - **工程基建**：[动画系统](features/animation-system.md) · [产品身份与命名](features/product-identity.md)（身份名纯 ASCII、中文名只做界面展示的硬规矩） · [性能架构](features/performance.md) · [崩溃观测](features/crash-observability.md) · [测试体系](features/testing.md) · [本机产物生命周期](features/tmp-lifecycle.md) · [UI 截图采集](features/ui-capture.md) · [打包](features/packaging.md) · [发版手册](features/release-process.md) · [自动更新](features/auto-update.md) · [IPC 通道与返回值合同](features/ipc-contract.md)
 
 > 新功能落地时：写 `features/<名>.md` 并**在能力地图加一个链接**（规则见文末约定）。
+
+- **工作流**：[图工作流与运行工作台](features/workflow-graphs.md)
 
 ## 功能实现说明（features/）
 
@@ -116,10 +118,10 @@
 | [features/prompt-tasks.md](features/prompt-tasks.md) | **触发任务**：定时任务界面与 AI `automations` 仅管理时间触发任务；事件通知由 `events.subscribe` 管理，旧事件任务和关联订阅启动时清理；仅 terminal（headless 已退役，启动 purge）；会话态字段对齐新建任务弹窗；错过策略 skip/catch-up/confirm；启动与系统唤醒评估错过窗口；keep-awake（powerSaveBlocker，设置可关）；早触发时钟偏差竞态修复 |
 | [features/orchestrator-events.md](features/orchestrator-events.md) | **调度事件队列与机械守卫（R1/R3）**：空闲聚合唤醒、无事件不唤醒；心跳/needs_you/补位/脏合入纯规则提醒 |
 | [features/subscription-policy.md](features/subscription-policy.md) | **调度订阅策略（C1）**：「哪些事件唤醒调度」改为每工作区声明式规则（wake / digest 顺带 / mute + 不可静音的底线层），调度经 `scheduler.policy.get/set` 自调，合并窗口与守卫阈值可调；facts 与自定义事件统一由 events 订阅，命中存入邮箱，调度即时事件可在归并后原生插话，Worker 按空闲规则提醒 |
-| [features/dynamic-workflow.md](features/dynamic-workflow.md) | **脚本工作流**：`.muster/workflows/<名字>/`（WORKFLOW.md + run.mjs）由宿主在 worker 线程执行机械步骤（派活 / 等事件 / 跑命令 / 读文件 / 子工作流），判断经 `wf.ask` 交还调度或直接问用户；自动记账可安全重跑、重启续跑、派活防重复；指纹首次运行需确认；frontmatter `schedule` / `on` 定时·事件触发（仅已信任版本，防连锁/冷却）；调度输入栏旁「工作流」面板（run 卡片答问用户的问题 / 取消可关会话 / 信任）；手动键入 `/workflow-new` 或 `/workflow`+ 调度工具组 `workflow.*`；进度以 kind=workflow 编排事件送达；自带三个示例（互审合入 / 竞品优化 / 夜间测试派修） |
+| [features/workflow-graphs.md](features/workflow-graphs.md) | **图工作流与运行工作台**：按定义启动和配置、运行历史、六种模板、团队角色与路由、执行图和 Worker 会话 |
 | [features/scheduler-memory.md](features/scheduler-memory.md) | **调度记忆与机械态势**：按需note/remember→专用Pi整理，类型化scheduler知识与全局偏好按1200/800预算刷新，任务召回1600；SITUATION保持宿主30秒节流与冷启动现采；旧整文件写入和压缩自动抽取退休 |
 | [features/orchestrator-uplink-messages.md](features/orchestrator-uplink-messages.md) | **宿主→调度上行消息面**：即时通道 + 编排事件 flush 全类型清单、是否 actionable、降噪建议；对照 t-15 审计/事件分级（已落地） |
-| [features/scheduler-observe.md](features/scheduler-observe.md) | **会话互感与调度观测**：`sessions.observe` 只读快照；`sessions.observe` 的显式 Git/历史读取与 `llm.quota` 按需读取 Git 判定、上下文与配额观测（剩余额度本地未知） |
+| [features/scheduler-observe.md](features/scheduler-observe.md) | **会话互感与调度观测**：`sessions.observe` 只读快照、工作流 Worker 归属和显式 Git/历史读取，`llm.quota` 按需查询配额 |
 | [features/scheduler-prompt-injection.md](features/scheduler-prompt-injection.md) | **调度提示词与注入面（ZCode 移植 R1+R5）**：Catalog 摘要 122 行→组级地图→工具目录寄生（A6：组职责进 pi Available tools 行内标注，system prompt 只留工作流白名单全文+指引）、工具真实参数 schema 注册（A7：命名参数直传+arguments_json 双形态兼容）、stable/dynamic 分段（pi 单 system 消息边界下的段序纪律与 stable 字节不变量）、注入构成/缓存 token 度量字段（数据层，UI 列留待后续） |
 | [features/builtin-browser.md](features/builtin-browser.md) | **内置浏览器**：稳定原生 webview、共享登录态、收藏夹和 DevTools；AI 后台语义快照、同步 JS 弹窗、整页截图、容器滚动、坐标点击、指针移动和受控文件赋值；多页并行、同页修改 FIFO；分平台验收见功能文档 |
 | [features/code-animation.md](features/code-animation.md) | **代码动画扩展**：341 种高密度风格挑选、静帧参考、作品库与内置浏览器确定性 WebM 渲染 |
@@ -180,6 +182,7 @@
 
 ## 方案与计划（plans/）
 
+- [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
 - [审批迁移到常规 Pi 会话](plans/safety-native-pi-session.md)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
 

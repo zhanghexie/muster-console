@@ -12,6 +12,8 @@
  * 新增迁移区域 = 新建 fragments/<area>.ts 并在下方接入。
  */
 import { frag as agentchatFrag } from './fragments/agentchat';
+import { frag as workflowGraphRunFrag } from './fragments/workflow-graph-run';
+import { frag as workflowPanelRedesignFrag } from './fragments/workflow-panel-redesign';
 import { frag as chatFrag } from './fragments/chat';
 import { frag as memoryCuratorFrag } from './fragments/memoryCurator';
 import { frag as dataFrag } from './fragments/data';
@@ -71,6 +73,7 @@ export const en: Record<string, string> = {
   '面板': 'Panels',
   '全选工作区': 'Select all workspaces',
   '全选面板': 'Select all panels',
+  '工作流会话': 'Workflow sessions',
   '未选择面板': 'No panels selected',
   '任务已启动': 'Task started',
   '处理中…': 'Processing…',
@@ -1540,6 +1543,8 @@ export const en: Record<string, string> = {
   '回退后继续': 'Undo and continue',
   // ── 全量迁移批次片段（按区域，fragments/*.ts）──
   ...agentchatFrag,
+  ...workflowGraphRunFrag,
+  ...workflowPanelRedesignFrag,
   ...chatFrag,
   ...memoryCuratorFrag,
   ...dataFrag,

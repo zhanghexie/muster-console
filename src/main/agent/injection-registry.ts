@@ -125,6 +125,8 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: 'host.waitFor 命中或超时后把会话自写的续接说明原文交还；外部触发材料标为不可信数据。投递和回合消费分别确认，失败与不确定状态不得冒充成功。src/main/resumeWait/service.ts + runtime.ts。' },
   { id: 'worker.turn-prefix.initial-assignment', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '旧版 GUI 首信未投递时，首条实际输入附有界正文和续页指针，按引擎回执确认投递。新版 GUI 任务正文通过聊天发送。src/main/messages/assignment.ts + agentSession/host/turn.ts + tasks/delegate.ts。' },
+  { id: 'worker.turn-prefix.workflow-graph-task', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '声明式图派发节点任务、角色职责、尝试身份及有界的上游产物引用。新运行通过宿主工具按需读产物并显式提交，协调者按条件字段提交决定。输入、上游摘要和产物均作为数据。旧运行保留原交付提示。src/main/workflow/graphWorker.ts。' },
   { id: 'worker.turn-prefix.route-handoff', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '确认前一引擎回合结束后，宿主提供有界的聊天、工具结果和邮件线索。原任务消息通过 host.workers.context 按需读取，旧版首信仍在邮箱。src/main/agentSession/host/workerRoute.ts + capabilities/hosts/workerOptions.ts。' },
   { id: 'scheduler.system.delegation', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
@@ -334,7 +336,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'tool-result',
     mode: 'conditional',
     survivesCompact: false,
-    note: 'workflow.askHuman：工作流脚本 wf.ask {to:human} 的问题默认亮在工作流面板由用户直接答；用户在对话里提起时调度可用本工具原样弹成问题卡，用户答案直接回写脚本，工具结果只回执答案与一句说明（未作答时问题仍挂着）。src/main/capabilities/hosts/workflow.ts + src/shared/workflow.ts'
+    note: 'workflow.askHuman：图工作流审批默认亮在工作流面板由用户直接答；用户在对话里提起时调度可用本工具原样弹成问题卡，用户答案直接回写待答节点，工具结果只回执答案与一句说明（未作答时问题仍挂着）。src/main/capabilities/hosts/workflow.ts + src/shared/workflow.ts'
   },
   // ── 调度面：压缩摘要指令（B1 层级二 / B3 结构化模板 + transcript 指针）──
   {

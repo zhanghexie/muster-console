@@ -262,8 +262,9 @@ export const RUN_TOOL_DOMAIN_SPECS: readonly RunToolDomainSpec[] = [
   },
   {
     prefix: 'workflow.',
-    purpose: 'Inspect and control scripted workflows.',
-    skillPath: WORKFLOW_SKILL_PATH
+    purpose: 'Inspect and control graph workflows.',
+    skillPath: WORKFLOW_SKILL_PATH,
+    exclude: ['submitOutput', 'readOutput']
   },
   {
     prefix: 'runtimes.',

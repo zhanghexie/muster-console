@@ -392,7 +392,7 @@ export class OrchestratorEventPump {
   }
 
   /**
-   * 工作流进度（dynamic-workflow）：trigger=started/phase/ask/ask_human/completed/failed/interrupted/trigger_blocked。
+   * 图工作流进度：trigger=started/ask/ask_human/completed/failed/interrupted/trigger_blocked。
    * 内置默认：问调度/失败/中断（属底线）与完成、触发被挡唤醒；启动、阶段、问用户（面板直答）只捎带。
    * 同 run 同 trigger 后到覆盖。
    */
