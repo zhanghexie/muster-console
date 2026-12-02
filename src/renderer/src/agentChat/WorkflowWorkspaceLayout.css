@@ -57,6 +57,11 @@
   scrollbar-gutter: stable;
 }
 
+@media (max-height: 690px) {
+  .workflow-workspace-stack { grid-template-rows: minmax(0, 1fr) min(22%, 112px); gap: 6px; }
+  .workflow-workspace-bottom-header { padding-block: 4px; }
+}
+
 .workflow-side-card {
   --fg-primary: var(--overlay-fg-primary);
   --fg-secondary: var(--overlay-fg-secondary);

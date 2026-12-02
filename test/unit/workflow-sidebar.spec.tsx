@@ -21,3 +21,12 @@ it('hides an empty category and shows each definition even before its first run'
   fireEvent.click(screen.getByRole('button', { name: '展开工作流' }));
   expect(screen.getByRole('button', { name: /发布检查/ }).getAttribute('aria-current')).toBe('page');
 });
+
+it('represents blocked and paused runs by their real status', () => {
+  const props = { workspaceId: 'sidebar-status-fixture', onSelect: vi.fn() };
+  const view = render(<WorkflowSidebar {...props} definitions={[{ ...definition, activeCount: 1, blockedCount: 1 }]} />);
+  expect(screen.getByText('已阻塞')).toBeTruthy();
+  expect(screen.queryByText('运行中')).toBeNull();
+  view.rerender(<WorkflowSidebar {...props} definitions={[{ ...definition, activeCount: 1, pausedCount: 1 }]} />);
+  expect(screen.getByText('已暂停')).toBeTruthy();
+});

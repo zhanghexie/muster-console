@@ -101,10 +101,33 @@ try {
   assert.match(state.reviews[0].evidence, /isolate/);
   await active.pop().dispose();
   const humanTrust = setup();
-  assert.equal(await humanTrust.trust('ws', 'probe', 'human'), true);
+  const approvedFingerprint = humanTrust.definitionDetails('ws', 'probe').definition.fingerprint;
+  await assert.rejects(humanTrust.trust('ws', 'probe', 'human'), /定义已变化/);
+  fs.writeFileSync(graphFile, JSON.stringify({ ...definition, name: 'Changed after the client confirmation opened' }));
+  await assert.rejects(humanTrust.trust('ws', 'probe', 'human', approvedFingerprint), /定义已变化/);
+  assert.deepEqual(state.ctx.config.get().extensionTrust, {});
+  fs.writeFileSync(graphFile, JSON.stringify(definition));
+  assert.equal(await humanTrust.trust('ws', 'probe', 'human', approvedFingerprint), true);
   assert.equal(state.reviews.length, 0);
   assert.ok(state.ctx.config.get().extensionTrust.ws);
   await active.pop().dispose();
+
+  fs.writeFileSync(graphFile, JSON.stringify({ ...definition, triggers: { schedule: 'every 10m' }, nodes: [
+    { id: 'show', name: 'Review command', type: 'command', config: { command: 'fixture-check', args: ['demo argument'] } },
+    { id: 'lookup', name: 'Review tool', type: 'tool', config: { tool: 'fixture.lookup' } },
+  ], budget: { ...definition.budget, maxNodes: 2 } }));
+  const showOperations = setup();
+  const details = showOperations.definitionDetails('ws', 'probe');
+  let desktopTrustDetails;
+  state.ctx.ui.confirm = async (_title, detail) => { desktopTrustDetails = detail; return { confirmed: false }; };
+  assert.equal(await showOperations.startDefinition('ws', 'probe', {}, details.definition.fingerprint), null);
+  assert.match(desktopTrustDetails, /fixture-check.*demo argument/);
+  assert.match(desktopTrustDetails, /fixture\.lookup/);
+  assert.match(desktopTrustDetails, /自动启动/);
+  assert.equal(details.trustOperations.length, 2);
+  assert.deepEqual(state.ctx.config.get().extensionTrust, {});
+  await active.pop().dispose();
+  fs.writeFileSync(graphFile, JSON.stringify(definition));
   const missingBridge = setup();
   delete state.ctx.agentSessions;
   await assert.rejects(missingBridge.startRun('ws', 'probe', {}), /Harness.*pi.*产物/);

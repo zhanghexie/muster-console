@@ -11,7 +11,7 @@ export const WORKFLOW_TOOL_DEFS: ToolDef[] = [
   {
     name: 'workflow.submitOutput',
     summary: 'Submit this workflow node’s output',
-    description: 'Store the final JSON output for the current workflow attempt before ending the task. The host binds the attempt to this session and returns a durable receipt. An identical retry returns the same receipt.',
+    description: 'Store the final JSON output for the current workflow attempt before ending the task. The host binds the attempt to this session and returns a durable receipt. Resubmitting the same output returns the original receipt and preserves the first summary.',
     dangerous: false,
     schedulerHidden: true,
     parameters: {

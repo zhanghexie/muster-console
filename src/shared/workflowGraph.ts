@@ -1,6 +1,8 @@
 /** Declarative workflow contract. Renderer safe; no executable expressions in definitions. */
 import { parseWorkerTargetConfig } from './workerTargetConfig';
 import type { WorkerTargetConfig } from './workerRouting';
+import { jsonEqual } from './guiWorker';
+import { isWorkflowGraphErrorCode, legacyWorkflowGraphErrorCode, type WorkflowGraphErrorCode } from './workflowRunErrors';
 
 export type WorkflowGraphArchitecture = 'single' | 'sequential' | 'parallel' | 'team' | 'graph' | 'dynamic';
 export type WorkflowGraphNodeType = 'agent' | 'condition' | 'join' | 'approval' | 'expansion' | 'repeat' | 'command' | 'tool' | 'read' | 'glob' | 'wait' | 'workflow' | 'decision';
@@ -41,13 +43,17 @@ export interface WorkflowGraphDefinition {
 export interface WorkflowGraphExpansion { key: string; expectedRevision: number; nodes: WorkflowGraphNode[]; edges: WorkflowGraphEdge[]; reason: string }
 export interface WorkflowGraphAttempt {
   id: string; creationKey: string; startedAt: number; endedAt?: number; output?: unknown; error?: string;
+  errorCode?: WorkflowGraphErrorCode;
   sessionId?: string; sessionIds?: string[]; status: 'running' | 'succeeded' | 'failed' | 'cancelled';
 }
 export interface WorkflowGraphNodeInstance {
   id: string; status: WorkflowGraphNodeStatus; attempts: WorkflowGraphAttempt[]; output?: unknown; error?: string;
+  errorCode?: WorkflowGraphErrorCode;
+  /** A previously failed path must be checked again, without replaying its attempt implicitly. */
+  retryRequired?: true;
   startedAt?: number; endedAt?: number; expansionDepth?: number;
 }
-export interface WorkflowGraphEvent { seq: number; at: number; type: string; nodeId?: string; detail?: string }
+export interface WorkflowGraphEvent { seq: number; at: number; type: string; nodeId?: string; detail?: string; errorCode?: WorkflowGraphErrorCode }
 export interface WorkflowGraphSnapshot {
   version: 'graph.v1'; runId: string; definition: WorkflowGraphDefinition; revision: number; input: unknown;
   status: 'running' | 'paused' | 'waiting-input' | 'blocked' | 'succeeded' | 'failed' | 'cancelled';
@@ -70,7 +76,12 @@ export function graphValueAt(value: unknown, path: string): unknown {
 }
 export function graphPredicateMatches(value: unknown, predicate: WorkflowGraphPredicate): boolean {
   const actual = graphValueAt(value, predicate.path);
-  return actual !== undefined && JSON.stringify(actual) === JSON.stringify(predicate.equals);
+  if (actual === undefined) return false;
+  // Match the JSON that is retained in the snapshot, including for values from native adapters.
+  const received = JSON.stringify(actual);
+  const expected = JSON.stringify(predicate.equals);
+  return received !== undefined && expected !== undefined &&
+    (received === expected || jsonEqual(JSON.parse(received), JSON.parse(expected)));
 }
 export function graphEdgeSelected(edge: WorkflowGraphEdge, source: WorkflowGraphNodeInstance): boolean {
   if (source.status === 'skipped') return false;
@@ -79,6 +90,46 @@ export function graphEdgeSelected(edge: WorkflowGraphEdge, source: WorkflowGraph
 }
 export function isGraphNodeTerminal(status: WorkflowGraphNodeStatus): boolean {
   return ['succeeded', 'failed', 'cancelled', 'skipped'].includes(status);
+}
+
+export function workflowGraphDependents(graph: WorkflowGraphSnapshot, nodeId: string, selectedOnly = false): Set<string> {
+  const outgoing = new Map<string, WorkflowGraphEdge[]>();
+  for (const edge of graph.definition.edges) {
+    if (selectedOnly && !graphEdgeSelected(edge, graph.nodes[edge.from])) continue;
+    const group = outgoing.get(edge.from);
+    if (group) group.push(edge);
+    else outgoing.set(edge.from, [edge]);
+  }
+  const nodes = new Set<string>([nodeId]);
+  for (const id of nodes) for (const edge of outgoing.get(id) ?? []) nodes.add(edge.to);
+  nodes.delete(nodeId);
+  return nodes;
+}
+
+export function workflowGraphRetryBlocker(graph: WorkflowGraphSnapshot, nodeId: string): WorkflowGraphErrorCode | undefined {
+  const node = graph.nodes[nodeId];
+  const definition = graph.definition.nodes.find(item => item.id === nodeId);
+  if (!definition || node?.status !== 'failed' || graph.status === 'cancelled') return 'retry_node_unavailable';
+  if (node.errorCode === 'condition_input_missing' || node.errorCode === 'condition_no_match') return node.errorCode;
+  if (graph.status === 'running' || graph.status === 'waiting-input' ||
+      Object.values(graph.nodes).some(item => item.status === 'running' || item.status === 'waiting-input')) return 'retry_running';
+  if (node.attempts.length >= (definition.config?.maxAttempts ?? 3)) return 'retry_attempt_limit';
+  for (const id of workflowGraphDependents(graph, nodeId)) {
+    if (graph.nodes[id].status === 'succeeded') return 'retry_delivered_downstream';
+  }
+  if (graph.status === 'succeeded') return 'retry_node_unavailable';
+}
+
+export function workflowGraphFailedPrerequisites(graph: WorkflowGraphSnapshot, nodeId: string): string[] {
+  const candidates = new Set<string>();
+  const unsettled = new Set<string>([nodeId]);
+  for (const id of unsettled) for (const edge of graph.definition.edges) {
+    if (edge.to !== id) continue;
+    const parent = graph.nodes[edge.from];
+    if (parent.status === 'blocked' || parent.status === 'pending') unsettled.add(parent.id);
+    else if (parent.status === 'failed' && edge.when !== 'failure' && !workflowGraphRetryBlocker(graph, parent.id)) candidates.add(parent.id);
+  }
+  return [...candidates];
 }
 const operationTypes = new Set<WorkflowGraphNodeType>(['command', 'tool', 'read', 'glob', 'wait', 'workflow', 'decision']);
 const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
@@ -226,12 +277,16 @@ export function assertWorkflowGraph(value: unknown, existingNodes?: Record<strin
   if (!result.valid) throw new Error(result.errors.join('; '));
 }
 export function workflowGraphInputs(definition: WorkflowGraphDefinition, value: unknown): Record<string, unknown> {
+  return parseWorkflowGraphInputs(definition, value, false);
+}
+function parseWorkflowGraphInputs(definition: WorkflowGraphDefinition, value: unknown, historical: boolean): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Graph inputs must be an object');
   const result: Record<string, unknown> = { ...value };
   for (const input of definition.inputs ?? []) {
     if (result[input.name] === undefined && input.default !== undefined) result[input.name] = input.default;
     const actual = result[input.name];
-    if (input.required && input.default === undefined && (actual == null || (typeof actual === 'string' && !actual.trim()))) {
+    // Older runs with a default could save null or a blank string. Read those histories as written.
+    if (input.required && (!historical || input.default === undefined) && (actual == null || (typeof actual === 'string' && !actual.trim()))) {
       throw new Error(`Missing required input: ${input.name}`);
     }
     if (actual === undefined) continue;
@@ -276,20 +331,38 @@ export function parseWorkflowGraphSnapshot(value: unknown, runId?: string): Work
     for (const node of s.definition.nodes) {
       const instance = s.nodes[node.id];
       if (!instance || instance.id !== node.id || !['pending', 'running', 'waiting-input', 'blocked', 'succeeded', 'failed', 'cancelled', 'skipped'].includes(instance.status) || !Array.isArray(instance.attempts)) return null;
+      if (instance.error !== undefined && typeof instance.error !== 'string') return null;
       for (const attempt of instance.attempts) {
         if (!attempt || !attempt.id || !attempt.creationKey || keys.has(attempt.creationKey) || !Number.isFinite(attempt.startedAt) || !['running', 'succeeded', 'failed', 'cancelled'].includes(attempt.status)) return null;
+        if (attempt.error !== undefined && typeof attempt.error !== 'string') return null;
         if (attempt.sessionIds !== undefined && (!Array.isArray(attempt.sessionIds) || attempt.sessionIds.some(id => typeof id !== 'string' || !id))) return null;
         keys.add(attempt.creationKey);
       }
+      if (instance.retryRequired !== undefined && (instance.retryRequired !== true || instance.attempts.at(-1)?.status !== 'failed')) return null;
       if (['running', 'waiting-input'].includes(instance.status) && instance.attempts.at(-1)?.status !== 'running') return null;
     }
     let seq = 0;
     for (const event of s.events) {
-      if (!event || !Number.isInteger(event.seq) || event.seq <= seq || !Number.isFinite(event.at) || typeof event.type !== 'string' || (event.nodeId && typeof event.nodeId !== 'string')) return null;
+      if (!event || !Number.isInteger(event.seq) || event.seq <= seq || !Number.isFinite(event.at) || Math.abs(event.at) > 8.64e15 ||
+          typeof event.type !== 'string' || (event.nodeId !== undefined && typeof event.nodeId !== 'string') ||
+          (event.detail !== undefined && typeof event.detail !== 'string')) return null;
       seq = event.seq;
     }
     for (const expansion of Object.values(s.expansions)) if (!expansion || typeof expansion.fingerprint !== 'string' || !Number.isInteger(expansion.revision) || expansion.revision < 1 || expansion.revision > s.revision) return null;
-    workflowGraphInputs(s.definition, s.input);
-    return JSON.parse(JSON.stringify(s)) as WorkflowGraphSnapshot;
+    parseWorkflowGraphInputs(s.definition, s.input, true);
+    const snapshot = JSON.parse(JSON.stringify(s)) as WorkflowGraphSnapshot;
+    for (const node of Object.values(snapshot.nodes)) {
+      restoreWorkflowErrorCode(node, node.error);
+      for (const attempt of node.attempts) restoreWorkflowErrorCode(attempt, attempt.error);
+    }
+    for (const event of snapshot.events) restoreWorkflowErrorCode(event, event.detail);
+    return snapshot;
   } catch { return null; }
+}
+
+function restoreWorkflowErrorCode(target: { errorCode?: WorkflowGraphErrorCode }, message?: string): void {
+  if (isWorkflowGraphErrorCode(target.errorCode)) return;
+  delete target.errorCode;
+  const code = legacyWorkflowGraphErrorCode(message);
+  if (code) target.errorCode = code;
 }

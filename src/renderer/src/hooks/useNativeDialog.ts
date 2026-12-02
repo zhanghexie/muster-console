@@ -1,0 +1,14 @@
+import { useLayoutEffect, type RefObject } from 'react';
+
+/** Keeps a mounted dialog in the browser's top layer through its exit animation. */
+export function useNativeDialog(dialog: RefObject<HTMLDialogElement | null>, mounted: boolean, open: boolean): void {
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (!mounted || !node) return;
+    return () => { if (node.open) node.close(); };
+  }, [dialog, mounted]);
+  useLayoutEffect(() => {
+    const node = dialog.current;
+    if (mounted && open && node && !node.open) node.showModal();
+  }, [dialog, mounted, open]);
+}

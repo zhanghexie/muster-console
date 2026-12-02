@@ -17,7 +17,7 @@ import { captureWorkerRoute, decodeWorkerReference, mintWorkerReference, workerR
 import { resolveSessionTarget, type SessionTargetInput } from '../sessions/targets';
 import type { OrchestratorEventPump } from '../orchestrator/events';
 import { isConfirmed } from '../../shared/confirmDialog';
-import { WORKFLOW_TRUST_PREFIX } from '../../shared/workflow';
+import { WORKFLOW_TRUST_PREFIX, workflowDefinitionTrustOperations } from '../../shared/workflow';
 import type { WorkerTargetSelection } from '../../shared/workerRouting';
 import { t } from '../../shared/i18n';
 import { localizeSafetyReason } from '../../shared/safetyReason';
@@ -243,12 +243,22 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
         catch { return undefined; }
       };
       if (currentFingerprint() !== wf.fingerprint) return false;
+      const definition = wf.graph.definition;
+      const operations = workflowDefinitionTrustOperations(definition.nodes).map(operation => {
+        const target = operation.type === 'command'
+          ? [operation.command, ...(operation.args ?? [])].map(argument => JSON.stringify(argument)).join(' ')
+          : operation.type === 'tool' ? operation.tool : operation.workflow;
+        const kind = operation.type === 'command' ? t('命令') : operation.type === 'tool' ? t('宿主工具') : t('子工作流');
+        return `• ${operation.name} (${operation.nodeId}) · ${kind} · ${target}`;
+      });
+      const automatic = wf.def?.schedule || wf.def?.on ? `\n\n${t('启用已配置的定时或事件触发后，此版本可由宿主自动启动。')}` : '';
+      const operationsDetail = operations.length ? `\n\n${t('定义中声明的命令、工具和子工作流')}\n${operations.join('\n')}` : '';
       const humanConfirm = async (reason: string, signal?: AbortSignal) => isConfirmed(await ctx.ui.confirm(
         changed ? t('工作流已修改，确认运行：{{name}}', { name: wf.name }) : t('首次运行工作流：{{name}}', { name: wf.name }),
         (reason ? `${localizeSafetyReason(reason)}\n` : '') + t(
           '{{description}}\n\n定义：{{path}}\n版本：{{fingerprint}}\n\n这个工作流可在当前工作区派发 Worker，并执行定义中的命令、工具和其他步骤。确认只对这个版本生效。',
           { description: wf.def?.description ?? '', path: wf.graphPath, fingerprint: wf.fingerprint }
-        ),
+        ) + automatic + operationsDetail,
         { dangerous: true, signal }
       ));
       if (initiatedBy === 'human-start') {
@@ -257,7 +267,7 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
         const decision = await authorizeSafetyOperation(ctx, {
           signal,
           workspaceId: ws, source: 'catalog', action: 'workflow.trust', args: { name: wf.name }, dangerous: true,
-          targetFingerprint: wf.fingerprint, evidence: JSON.stringify(wf.graph.definition), humanConfirm
+          targetFingerprint: wf.fingerprint, evidence: JSON.stringify(definition), humanConfirm
         });
         if (!decision.allowed || signal?.aborted) return false;
       }

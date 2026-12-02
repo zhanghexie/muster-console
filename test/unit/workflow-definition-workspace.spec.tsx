@@ -2,7 +2,7 @@ import React from 'react';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { WorkflowDefinitionWorkspace } from '../../src/renderer/src/agentChat/WorkflowDefinitionWorkspace';
-import type { WorkflowDefinitionDetails } from '../../src/shared/workflow';
+import { workflowDefinitionTrustOperations, type WorkflowDefinitionDetails } from '../../src/shared/workflow';
 import type { WorkflowGraphWorkerRouting } from '../../src/shared/workflowGraph';
 import { currentApiMock } from './helpers/api-mock';
 
@@ -396,7 +396,10 @@ it('keeps trust and trigger controls usable and shows an actual failure in the d
   mount({ ...base, definition: { ...base.definition!, trust: 'changed', triggersDisabled: true } });
   currentApiMock().override('workflow.trust', () => Promise.resolve(true));
   await user.click(await screen.findByRole('button', { name: '信任' }));
-  expect(currentApiMock().mockOf('workflow.trust')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId);
+  const trust = within(await screen.findByRole('dialog', { name: '信任工作流版本' }));
+  expect(currentApiMock().mockOf('workflow.trust')).not.toHaveBeenCalled();
+  await user.click(trust.getByRole('button', { name: '确认信任' }));
+  expect(currentApiMock().mockOf('workflow.trust')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId, 'revision-a');
   await openConfiguration(user);
   currentApiMock().override('workflow.setTriggers', () => Promise.resolve(true));
   await user.click(screen.getByRole('button', { name: '启用触发' }));
@@ -407,4 +410,39 @@ it('keeps trust and trigger controls usable and shows an actual failure in the d
   await user.click(dialog.getByRole('button', { name: '确认' }));
   expect(currentApiMock().mockOf('workflow.delete')).toHaveBeenCalledExactlyOnceWith(workspaceId, workflowId);
   await waitFor(() => expect(dialog.getByRole('alert').textContent).toBe('仍有运行中的实例'));
+});
+
+it('shows the version and operations being trusted, and disables confirmation when the reviewed version changes', async () => {
+  const user = userEvent.setup();
+  const definition = { ...base.definition!, trust: 'never' as const };
+  const trustOperations = workflowDefinitionTrustOperations([
+    { id: 'build', name: '构建', type: 'command', config: {
+      command: 'node', args: ['build.js'], cwd: 'packages/release', bindings: { 'args.1': 'input.target' }
+    } },
+    { id: 'report', name: '读取状态', type: 'tool', config: { tool: 'host.sessions.observe', params: { view: 'minimal' } } },
+    { id: 'child', name: '子流程', type: 'workflow', config: { workflow: 'release-checks' } },
+    { id: 'worker', name: '整理记录', type: 'agent', task: 'Summarize', isolate: false }
+  ]);
+  mount({ ...base, definition, trustOperations });
+  await user.click(await screen.findByRole('button', { name: '信任' }));
+  const dialog = within(screen.getByRole('dialog', { name: '信任工作流版本' }));
+  expect(dialog.getByText('revision-a')).toBeTruthy();
+  expect(dialog.getByText('node', { exact: true })).toBeTruthy();
+  expect(dialog.getByText(/build\.js/)).toBeTruthy();
+  expect(dialog.getByText('packages/release')).toBeTruthy();
+  expect(dialog.getByText('host.sessions.observe')).toBeTruthy();
+  expect(dialog.getByText('release-checks')).toBeTruthy();
+  expect(dialog.queryByText('整理记录')).toBeNull();
+  expect(currentApiMock().mockOf('workflow.trust')).not.toHaveBeenCalled();
+  currentApiMock().override('workflow.definitionDetails', () => Promise.resolve({
+    ...base, definition: { ...definition, fingerprint: 'revision-b' }, trustOperations: []
+  }));
+  act(() => currentApiMock().emit('workflow:changed', { workspaceId }));
+  expect((await dialog.findByRole('alert')).textContent).toBe('工作流定义已变化，请刷新后重试');
+  const confirm = dialog.getByRole<HTMLButtonElement>('button', { name: '确认信任' });
+  expect(confirm.disabled).toBe(true);
+  await user.click(confirm);
+  expect(currentApiMock().mockOf('workflow.trust')).not.toHaveBeenCalled();
+  await user.click(dialog.getByRole('button', { name: '取消' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '信任工作流版本' })).toBeNull());
 });

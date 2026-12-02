@@ -22,6 +22,7 @@ import {
   workflowRunView,
   workflowNavigation,
   workflowDefinitionEditableNode,
+  workflowDefinitionTrustOperations,
   type WorkflowNavigation,
   workflowRunCommandLog,
   WORKFLOW_LIMITS,
@@ -33,6 +34,7 @@ import {
   type WorkflowOverview,
   type WorkflowOverviewItem,
   type WorkflowRunDetails,
+  type WorkflowRunDetailsResult,
   type WorkflowDelegateRequest,
   type WorkflowRunRecord,
   type WorkflowRunTrigger,
@@ -42,8 +44,9 @@ import {
 } from '../../shared/workflow';
 import type { PolicyEventView, PolicyMatch } from '../../shared/subscriptionPolicy';
 import type { TaskSchedule } from '../../shared/types';
-import { workflowGraphInputs, workflowGraphWorkerRouting, type WorkflowGraphDefinition, type WorkflowGraphNode, type WorkflowGraphNodeConfig, type WorkflowGraphSnapshot } from '../../shared/workflowGraph';
-import { WORKFLOW_APPROVAL_EXPIRED_MESSAGE, workflowApprovalAskKey } from '../../shared/workflowApprovalReview';
+import { workflowGraphInputs, workflowGraphRetryBlocker, workflowGraphWorkerRouting, type WorkflowGraphDefinition, type WorkflowGraphNode, type WorkflowGraphNodeConfig, type WorkflowGraphSnapshot } from '../../shared/workflowGraph';
+import { workflowApprovalAskKey } from '../../shared/workflowApprovalReview';
+import { WorkflowGraphError, workflowGraphErrorMessage } from '../../shared/workflowRunErrors';
 import type { WorkflowGraphActionOptions } from '../../shared/workflowGraphActions';
 import { WorkflowGraphEngine, type WorkflowGraphExecutionContext } from './graphEngine';
 import { graphAgentOutput, graphExpansion, graphWorkerOutputManifest, graphWorkerPredecessors, graphWorkerTask } from './graphWorker';
@@ -53,10 +56,12 @@ import { hasCompletedScheduledWorkers, MAX_SCHEDULED_WORKER_SESSIONS, SCHEDULED_
   scheduledWorkerSlot, visitScheduledWorkerSessions, type ScheduledWorkerScope } from './scheduledWorkerSessions';
 import {
   deleteRunRecord,
+  listRunRecordStates,
   listRunRecords,
   listWorkflows,
   loadWorkflow,
   readRunRecord,
+  readRunRecordState,
   readTriggerState,
   updateWorkflowDefinition,
   workflowCatalogSignature,
@@ -232,10 +237,22 @@ const WORKER_OUTPUT_PAGE_MAX_CHARS = 8_000;
 const WORKER_OUTPUT_STATUS_PROBE_MS = 750;
 const BUDGET_TICK_MS = 60_000;
 const CATALOG_TICK_MS = 1_000;
-const DENIED_READ_PREFIXES = ['.muster/local/', '.muster/runtime.json', '.git/'];
 const GLOB_SKIP_DIRS = new Set(['node_modules', '.git', 'out', 'dist', 'release']);
 
 export class WorkflowError extends Error {}
+
+function isDeniedWorkspacePath(relativePath: string): boolean {
+  const lower = relativePath.toLowerCase();
+  return lower === '.muster/local' || lower.startsWith('.muster/local/') ||
+    lower.startsWith('.muster/runtime.json') || lower === '.git' || lower.startsWith('.git/');
+}
+
+/** Legacy approvals may have an answer saved as a label between the answer and node checkpoints. */
+function workflowApprovalBoolean(answer: unknown): boolean | undefined {
+  if (answer === true || answer === '批准' || answer === 'Approve') return true;
+  if (answer === false || answer === '拒绝' || answer === 'Deny' || answer === 'Reject') return false;
+  return undefined;
+}
 class WorkflowTrustDeclined extends WorkflowError {}
 
 function shortId(prefix: string): string {
@@ -524,6 +541,7 @@ export class WorkflowRuntime {
     return {
       definition: exists ? this.definitionOverview(ws, wf, this.now()) : null,
       inputs: graph?.inputs ?? [], schedule: graph?.triggers?.schedule ?? '', runs,
+      ...(graph ? { trustOperations: workflowDefinitionTrustOperations(graph.nodes) } : {}),
       ...(graph?.triggers?.schedule ? { scheduleSessionMode: graph.triggers.scheduleSessionMode ?? 'new' } : {}),
       roles: graph?.roles?.map(role => ({ id: role.id, name: role.name, responsibility: role.responsibility,
         ...(role.coordinator === undefined ? {} : { coordinator: role.coordinator }), ...(role.routing ? { routing: role.routing } : {}) })) ?? [],
@@ -561,11 +579,14 @@ export class WorkflowRuntime {
   }
 
   /** Read retained records directly: overview intentionally omits older and child runs. */
-  runDetails(ws: string, runId: string): WorkflowRunDetails | null {
+  runDetails(ws: string, runId: string): WorkflowRunDetailsResult {
     const root = this.root(ws);
-    const direct = this.live.get(runId)?.rec ?? this.failedWrites.get(runId) ?? readRunRecord(root, runId);
-    if (!direct || direct.workspaceId !== ws) return null;
-    const records = this.records(ws, root).filter((r) => r.workspaceId === ws);
+    const direct = this.live.get(runId)?.rec ?? this.failedWrites.get(runId);
+    const read = direct ? { status: 'found' as const, record: direct } : readRunRecordState(root, runId);
+    if (read.status === 'corrupt') return !read.workspaceId || read.workspaceId === ws ? { status: 'corrupt' } : null;
+    if (read.status !== 'found' || read.record.workspaceId !== ws) return null;
+    const scanned = listRunRecordStates(root);
+    const records = this.records(ws, root, scanned.records).filter((r) => r.workspaceId === ws);
     const children = new Map<string, WorkflowRunRecord[]>();
     for (const record of records) {
       if (!record.parentRunId) continue;
@@ -575,26 +596,53 @@ export class WorkflowRuntime {
     }
     const now = this.now();
     const descendants: WorkflowRunDetails['descendants'] = [];
+    const unavailable = new Map<string, NonNullable<WorkflowRunDetails['unavailableDescendants']>[number]>();
+    const damagedByParent = new Map<string, string[]>();
+    for (const [, damaged] of scanned.damaged) {
+      if (damaged.workspaceId !== ws || !damaged.parentRunId) continue;
+      const ids = damagedByParent.get(damaged.parentRunId) ?? [];
+      ids.push(damaged.runId);
+      damagedByParent.set(damaged.parentRunId, ids);
+    }
     const visited = new Set([runId]);
-    const pending = [runId];
+    const pending = [read.record];
+    const availableIds = new Set(records.map(record => record.runId));
     for (let i = 0; i < pending.length; i++) {
-      for (const child of children.get(pending[i]!) ?? []) {
+      const parent = pending[i]!;
+      const parentRunId = parent.runId;
+      for (const child of children.get(parentRunId) ?? []) {
         if (visited.has(child.runId)) continue;
         visited.add(child.runId);
-        pending.push(child.runId);
+        pending.push(child);
         descendants.push(workflowRunView(child, now, 30, true));
       }
+      for (const id of damagedByParent.get(parentRunId) ?? []) {
+        if (!availableIds.has(id)) unavailable.set(id, { runId: id, parentRunId, reason: 'corrupt' });
+      }
+      for (const [key, memo] of Object.entries(parent.memo)) {
+        if (!key.startsWith('graph:workflow:') || !isObj(memo)) continue;
+        const id = typeof memo[CALL_MEMO_CHILD] === 'string' ? memo[CALL_MEMO_CHILD] : `wf-${workflowFingerprint(parentRunId, key)}`;
+        if (availableIds.has(id)) continue;
+        const damaged = scanned.damaged.get(id);
+        if (damaged && (!damaged.workspaceId || damaged.workspaceId === ws)) {
+          unavailable.set(id, { runId: id, parentRunId, reason: 'corrupt' });
+        } else if (!damaged && memo[CALL_MEMO_DONE] === true) {
+          unavailable.set(id, { runId: id, parentRunId, reason: 'missing' });
+        }
+      }
     }
-    return { run: workflowRunView(direct, now, 30, true), descendants };
+    return { run: workflowRunView(read.record, now, 30, true), descendants,
+      ...(unavailable.size ? { unavailableDescendants: [...unavailable.values()] } : {}) };
   }
 
   /** 面板「信任」记录当前指纹（不运行）；定时基准随之重置。 */
-  trust(ws: string, name: string, initiatedBy: 'human' | 'agent' = 'agent'): Promise<boolean> {
-    return this.accept(() => this.trustInner(ws, name, initiatedBy));
+  trust(ws: string, name: string, initiatedBy: 'human' | 'agent' = 'agent', expectedFingerprint?: string): Promise<boolean> {
+    return this.accept(() => this.trustInner(ws, name, initiatedBy, expectedFingerprint));
   }
-  private async trustInner(ws: string, name: string, initiatedBy: 'human' | 'agent'): Promise<boolean> {
+  private async trustInner(ws: string, name: string, initiatedBy: 'human' | 'agent', expectedFingerprint?: string): Promise<boolean> {
     const wf = loadWorkflow(this.root(ws), name);
     if (wf.errors.length || !wf.def) throw new WorkflowError(`工作流 ${name} 不可用：${wf.errors.join('；')}`);
+    if (initiatedBy === 'human' && wf.fingerprint !== expectedFingerprint) throw new WorkflowError(t('工作流定义已变化，请刷新后重试'));
     const ok = await this.deps.ensureTrusted(ws, wf, initiatedBy, this.admission.signal);
     this.deps.onChange?.(ws);
     return ok;
@@ -723,12 +771,17 @@ export class WorkflowRuntime {
     });
   }
 
-  private runRecord(ws: string, runId: string): WorkflowRunRecord | undefined {
+  private runRecord(ws: string, runId: string, reportCorruption = false): WorkflowRunRecord | undefined {
     const current = this.live.get(runId)?.rec ?? this.failedWrites.get(runId);
     if (current?.workspaceId === ws) return current;
     const root = this.deps.workspaceRoot(ws);
-    const saved = root && readRunRecord(root, runId);
-    return saved && saved.workspaceId === ws ? saved : undefined;
+    if (!root) return undefined;
+    const saved = readRunRecordState(root, runId);
+    if (saved.status === 'found' && saved.record.workspaceId === ws) return saved.record;
+    if (reportCorruption && saved.status === 'corrupt' && (!saved.workspaceId || saved.workspaceId === ws)) {
+      throw new WorkflowError(t('运行记录 {{runId}} 无法读取或已损坏', { runId }));
+    }
+    return undefined;
   }
 
   private workerOutputContext(owner: WorkflowWorkerOutputOwner) {
@@ -766,7 +819,7 @@ export class WorkflowRuntime {
       if (previous.sessionId !== owner.sessionId || previous.receipt.nodeId !== owner.nodeId || previous.receipt.attemptId !== owner.attemptId) {
         throw new WorkflowError('当前会话不属于此产物回执');
       }
-      if (previous.summary !== summary || stableStringify(previous.output) !== stableStringify(output)) {
+      if (stableStringify(previous.output) !== stableStringify(output)) {
         throw new WorkflowError('当前尝试已提交不同的产物');
       }
       return { ...previous.receipt };
@@ -798,7 +851,7 @@ export class WorkflowRuntime {
   }
 
   get(ws: string, runId: string, logTail = 20, nodeId?: string): Record<string, unknown> {
-    const rec = this.runRecord(ws, runId);
+    const rec = this.runRecord(ws, runId, true);
     if (!rec) throw new WorkflowError(`找不到 run ${runId}`);
     const details = describeWorkflowRun(rec, this.now(), { logTail });
     const graph = rec.graph;
@@ -817,6 +870,8 @@ export class WorkflowRuntime {
         attempt.sessionIds?.length ? attempt.sessionIds : attempt.sessionId ? [attempt.sessionId] : []))];
       return [node.id, {
         name: node.name, type: node.type, status: state.status, sessionIds,
+        ...(state.error ? { error: workflowGraphErrorMessage(state.error, state.errorCode) } : {}),
+        ...(state.errorCode ? { errorCode: state.errorCode } : {}),
         ...(role ? { roleId: role.id, roleName: role.name, coordinator: role.coordinator === true } : {}),
         ...(node.groupId ? { groupId: node.groupId } : {})
       }];
@@ -1445,12 +1500,16 @@ export class WorkflowRuntime {
         },
         ask: async (node, context) => {
           const key = workflowApprovalAskKey(context.creationKey);
-          const options = rec.pendingAsk?.key === key ? rec.pendingAsk.options : undefined;
-          const decisions = options ?? [t('批准'), t('拒绝')];
+          const savedOptions = rec.pendingAsk?.key === key ? rec.pendingAsk.options : undefined;
+          const savedDecisions = new Set(savedOptions?.map(workflowApprovalBoolean));
+          const decisions = savedOptions?.length === 2 && savedDecisions.has(true) && savedDecisions.has(false)
+            ? savedOptions : [t('批准'), t('拒绝')];
           const startedAt = engine.snapshot.nodes[node.id]?.attempts.at(-1)?.startedAt;
           const deadline = startedAt !== undefined && node.config?.expiresAfterMs ? startedAt + node.config.expiresAfterMs : undefined;
           const answer = await this.askForDecision(live, node.config?.question, { to: 'human', options: decisions }, key, context.signal, deadline);
-          return answer === true || answer === decisions[0];
+          const approved = workflowApprovalBoolean(answer);
+          if (approved === undefined) throw new WorkflowError(t('请选择批准或拒绝'));
+          return approved;
         },
         executeOperation: (node, context) => this.accept(() => this.executeGraphOperation(live, node, context)),
         expand: async (node, context) => graphExpansion(engine.snapshot.definition, node, context),
@@ -1604,16 +1663,18 @@ export class WorkflowRuntime {
     let live = this.live.get(runId);
     let restored = false;
     if (!live && action === 'retry') {
-      const rec = readRunRecord(root, runId);
+      const rec = this.runRecord(ws, runId, true);
       if (rec?.workspaceId !== ws || rec.status !== 'failed' || rec.graph?.status !== 'failed') throw new WorkflowError('找不到可重试的图运行');
       if (this.deps.trustState(ws, rec.name, rec.fingerprint) !== 'trusted') throw new WorkflowError('运行版本已不受信任');
       const liveCount = [...this.live.values()].filter(item => item.rec.workspaceId === ws && !item.rec.parentRunId).length;
       if (liveCount + [...this.pendingStarts].filter(item => item.ws === ws).length >= WORKFLOW_LIMITS.maxActiveRuns) {
         throw new WorkflowError('已达到工作区同时运行的工作流上限');
       }
-      if (!options.nodeId || rec.graph.nodes[options.nodeId]?.status !== 'failed' || options.revision !== rec.graph.revision) {
+      if (typeof options.nodeId !== 'string' || options.revision !== rec.graph.revision) {
         throw new WorkflowError('运行已变化，或节点不可重试');
       }
+      const retryError = workflowGraphRetryBlocker(rec.graph, options.nodeId);
+      if (retryError) throw new WorkflowGraphError(retryError);
       delete rec.endedAt;
       delete rec.error;
       live = this.launchGraph(root, rec, rec.graph.definition, false);
@@ -1763,8 +1824,8 @@ export class WorkflowRuntime {
     return live;
   }
 
-  private records(ws: string, root: string): WorkflowRunRecord[] {
-    const records = new Map(listRunRecords(root).map(r => [r.runId, r]));
+  private records(ws: string, root: string, saved = listRunRecords(root)): WorkflowRunRecord[] {
+    const records = new Map(saved.map(r => [r.runId, r]));
     for (const l of this.live.values()) if (l.rec.workspaceId === ws) records.set(l.rec.runId, l.rec);
     for (const r of this.failedWrites.values()) if (r.workspaceId === ws) records.set(r.runId, r);
     return [...records.values()].sort((a, b) => b.startedAt - a.startedAt);
@@ -2099,7 +2160,7 @@ export class WorkflowRuntime {
         delete live.rec.humanWaitSince;
         this.touch(live);
       }
-      throw new WorkflowError(WORKFLOW_APPROVAL_EXPIRED_MESSAGE);
+      throw new WorkflowGraphError('approval_expired');
     }
     const prev = live.rec.pendingAsk;
     const askId = prev && prev.key === key ? prev.askId : shortId('ask');
@@ -2120,7 +2181,7 @@ export class WorkflowRuntime {
         if (timer) clearTimeout(timer);
         signal?.removeEventListener('abort', cancel);
       };
-      const rejectAsk = (message: string) => {
+      const rejectAsk = (error: Error) => {
         release();
         if (!live.stopped && live.ask?.askId === askId) {
           live.ask = undefined;
@@ -2130,10 +2191,10 @@ export class WorkflowRuntime {
           delete live.rec.waiting;
           this.persistRecord(live);
         }
-        reject(new WorkflowError(message));
+        reject(error);
       };
-      const cancel = () => rejectAsk('工作流已停止');
-      if (deadline !== undefined) timer = setTimeout(() => rejectAsk(WORKFLOW_APPROVAL_EXPIRED_MESSAGE), deadline - now);
+      const cancel = () => rejectAsk(new WorkflowError('工作流已停止'));
+      if (deadline !== undefined) timer = setTimeout(() => rejectAsk(new WorkflowGraphError('approval_expired')), deadline - now);
       live.ask = { askId, resolve: value => { release(); resolve(value); }, cancel, deadline };
       signal?.addEventListener('abort', cancel, { once: true });
       this.touch(live);
@@ -2163,10 +2224,15 @@ export class WorkflowRuntime {
     const pa = live.rec.pendingAsk;
     const pending = live.ask;
     if (!pa || !pending) throw new WorkflowError('没有待答问题');
-    if (pending.deadline !== undefined && this.now() >= pending.deadline) throw new WorkflowError(WORKFLOW_APPROVAL_EXPIRED_MESSAGE);
-    if (pa.key.startsWith('graph:ask:') && typeof rawAnswer !== 'boolean' &&
-        (typeof rawAnswer !== 'string' || !pa.options?.includes(rawAnswer))) {
-      throw new WorkflowError('请选择批准或拒绝');
+    if (pending.deadline !== undefined && this.now() >= pending.deadline) {
+      throw new WorkflowError(workflowGraphErrorMessage(undefined, 'approval_expired'));
+    }
+    if (pa.key.startsWith('graph:ask:')) {
+      const approved = workflowApprovalBoolean(rawAnswer);
+      if (approved === undefined || (typeof rawAnswer === 'string' && !pa.options?.includes(rawAnswer))) {
+        throw new WorkflowError(t('请选择批准或拒绝'));
+      }
+      rawAnswer = approved;
     }
     if (pa.key.startsWith('graph:decision:') && pa.options?.length) {
       const matches = (value: unknown) => typeof value === 'string' && pa.options!.includes(value);
@@ -2183,7 +2249,9 @@ export class WorkflowRuntime {
       live.rec.humanWaitMs += Math.max(0, now - live.rec.humanWaitSince);
       delete live.rec.humanWaitSince;
     }
-    appendWorkflowLog(live.rec, now, `${pa.to === 'human' ? '用户' : '调度'}答复：${typeof answer === 'string' ? answer : stableStringify(answer)}`);
+    const displayAnswer = pa.key.startsWith('graph:ask:') ? t(answer === true ? '批准' : '拒绝')
+      : typeof answer === 'string' ? answer : stableStringify(answer);
+    appendWorkflowLog(live.rec, now, `${pa.to === 'human' ? '用户' : '调度'}答复：${displayAnswer}`);
     delete live.rec.pendingAsk;
     live.ask = undefined;
     this.touch(live);
@@ -2282,8 +2350,7 @@ export class WorkflowRuntime {
     const checkPath = (root: string, target: string): void => {
       const relNorm = path.relative(root, target).replace(/\\/g, '/');
       if (relNorm.startsWith('..') || path.isAbsolute(relNorm)) throw new WorkflowError(`路径越出工作区：${rel}`);
-      const lower = `${relNorm.toLowerCase()}${fs.existsSync(target) && fs.statSync(target).isDirectory() ? '/' : ''}`;
-      if (DENIED_READ_PREFIXES.some(p => lower === p || lower.startsWith(p))) throw new WorkflowError(`不允许访问 ${relNorm}`);
+      if (isDeniedWorkspacePath(relNorm)) throw new WorkflowError(`不允许访问 ${relNorm}`);
     };
     checkPath(live.root, abs);
     if (fs.existsSync(abs)) {
@@ -2332,10 +2399,11 @@ export class WorkflowRuntime {
       }
       for (const e of entries) {
         const r = rel ? `${rel}/${e.name}` : e.name;
+        if (isDeniedWorkspacePath(r)) continue;
         if (e.isDirectory()) {
-          if (GLOB_SKIP_DIRS.has(e.name) || r.toLowerCase() === '.muster/local') continue;
+          if (GLOB_SKIP_DIRS.has(e.name)) continue;
           walk(path.join(dir, e.name), r);
-        } else if (re.test(r)) {
+        } else if (e.isFile() && re.test(r)) {
           out.push(r);
           if (out.length >= WORKFLOW_LIMITS.globMaxResults) return;
         }
@@ -2377,7 +2445,7 @@ export class WorkflowRuntime {
     if (done.status !== 'completed') {
       throw new WorkflowError(`子工作流 ${name}（${done.runId}）${done.status}${done.error ? `：${done.error}` : ''}`);
     }
-    live.rec.memo[key] = { [CALL_MEMO_DONE]: true, result: done.result ?? null };
+    live.rec.memo[key] = { [CALL_MEMO_CHILD]: done.runId, [CALL_MEMO_DONE]: true, result: done.result ?? null };
     delete live.rec.waiting;
     this.touch(live);
     return done.result ?? null;
@@ -2390,8 +2458,11 @@ export class WorkflowRuntime {
   private resumeChild(parent: LiveRun, runId: string): Promise<WorkflowRunRecord> | undefined {
     const liveChild = this.live.get(runId);
     if (liveChild?.rec.parentRunId === parent.rec.runId && liveChild.rec.workspaceId === parent.rec.workspaceId) return liveChild.settled;
-    const rec = readRunRecord(parent.root, runId);
-    if (!rec || rec.parentRunId !== parent.rec.runId || rec.workspaceId !== parent.rec.workspaceId) return undefined;
+    const state = readRunRecordState(parent.root, runId);
+    if (state.status === 'missing') return undefined;
+    if (state.status !== 'found') throw new WorkflowError(t('子工作流运行记录 {{runId}} 无法读取或已损坏，已停止续跑', { runId }));
+    const rec = state.record;
+    if (rec.parentRunId !== parent.rec.runId || rec.workspaceId !== parent.rec.workspaceId) throw new WorkflowError('子工作流运行归属与记录不符');
     if (!isWorkflowRunActive(rec.status)) return Promise.resolve(rec);
     if (this.deps.trustState(rec.workspaceId, rec.name, rec.fingerprint) !== 'trusted') {
       this.markInterrupted(parent.root, rec, '子工作流图版本已撤销信任，未续跑', false);

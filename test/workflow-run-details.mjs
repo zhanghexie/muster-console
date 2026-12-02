@@ -13,7 +13,7 @@ try {
   const { WorkflowGraphEngine } = await import(pathToFileURL(compile('main/workflow/graphEngine.ts')).href);
   const { workflowRunView } = await import(pathToFileURL(compile('shared/workflow.ts')).href);
   const { pendingWorkflowApprovalNodeId, workflowApprovalEvidence } = await import(pathToFileURL(compile('shared/workflowApprovalReview.ts')).href);
-  const { writeRunRecord } = await import(pathToFileURL(compile('main/workflow/store.ts')).href);
+  const { workflowRunsDir, writeRunRecord } = await import(pathToFileURL(compile('main/workflow/store.ts')).href);
   const root = path.join(tmp, 'fixture');
   fs.mkdirSync(root);
   const rt = new WorkflowRuntime({ workspaceRoot: ws => ws === 'w1' ? root : undefined, now: () => 1000 });
@@ -26,15 +26,23 @@ try {
     startedAt: 1, updatedAt: 2, endedAt: 2, memo: { private: true }, delegates: 0,
     humanWaitMs: 0, resumes: 0, log: Array.from({ length: 45 }, (_, ts) => ({ ts, text: String(ts) })), ...extra
   });
-  put('old');
+  put('old', { memo: {
+    'graph:workflow:opaque': { __child: 'opaque-child', __done: true },
+    'graph:workflow:missing': { __child: 'missing-child', __done: true },
+  } });
   put('legacy', { graph: undefined });
   put('invalid-graph', { graph: { version: 'graph.v1', runId: 'invalid-graph' } });
   assert.equal(rt.runDetails('w1', 'legacy'), null, 'script-only retained runs are hidden');
-  assert.equal(rt.runDetails('w1', 'invalid-graph'), null, 'malformed graph runs are hidden');
+  assert.deepEqual(rt.runDetails('w1', 'invalid-graph'), { status: 'corrupt' });
+  fs.writeFileSync(path.join(workflowRunsDir(root), 'opaque-child.json'), '{');
+  assert.deepEqual(rt.runDetails('w1', 'opaque-child'), { status: 'corrupt' });
+  assert.throws(() => rt.get('w1', 'opaque-child'), /无法读取或已损坏/);
   for (let i = 0; i < 12; i++) put(`recent-${i}`, { startedAt: 100 + i });
   put('child', { parentRunId: 'old', status: 'waiting', waiting: 'human', sessions: ['s1'],
     pendingAsk: { askId: 'ask-1', key: 'child-ask', to: 'human', question: 'Continue?', since: 2 } });
   put('grandchild', { parentRunId: 'child', sessions: ['s2'] });
+  put('invalid-child', { parentRunId: 'child', graph: { version: 'graph.v1', runId: 'invalid-child' } });
+  put('foreign-invalid-child', { parentRunId: 'old', workspaceId: 'w2', graph: {} });
   put('foreign', { parentRunId: 'old', workspaceId: 'w2', sessions: ['s-foreign'] });
   put('orphan', { parentRunId: 'missing' });
   const before = fs.readdirSync(path.join(root, '.muster/scheduler/workflow-runs')).map(n => fs.readFileSync(path.join(root, '.muster/scheduler/workflow-runs', n), 'utf8'));
@@ -45,10 +53,16 @@ try {
   assert.equal('memo' in details.run, false);
   assert.equal('state' in details.run, false);
   assert.deepEqual(details.descendants.map(r => r.runId).sort(), ['child', 'grandchild']);
+  assert.deepEqual(details.unavailableDescendants.sort((a, b) => a.runId.localeCompare(b.runId)), [
+    { runId: 'invalid-child', parentRunId: 'child', reason: 'corrupt' },
+    { runId: 'missing-child', parentRunId: 'old', reason: 'missing' },
+    { runId: 'opaque-child', parentRunId: 'old', reason: 'corrupt' },
+  ]);
   assert.deepEqual(rt.runDetails('w1', 'child').descendants.map(r => r.runId), ['grandchild']);
   assert.deepEqual(rt.runDetails('w1', 'child').run.sessions, ['s1']);
   assert.equal(rt.runDetails('w1', 'missing'), null);
   assert.equal(rt.runDetails('w1', 'foreign'), null);
+  assert.equal(rt.runDetails('w1', 'foreign-invalid-child'), null);
   assert.throws(() => rt.runDetails('w2', 'old'), /w2/);
   const navigation = rt.navigation('w1');
   assert.equal(navigation.runs.length, 13, 'sidebar uses retained history beyond the composer panel cap');

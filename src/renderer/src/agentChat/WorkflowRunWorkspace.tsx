@@ -1,9 +1,10 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import { t } from '../../../shared/i18n';
 import type { SessionMeta } from '../../../shared/types';
 import { parseWorkflowGraphSnapshot } from '../../../shared/workflowGraph';
-import type { WorkflowRunView } from '../../../shared/workflow';
+import type { WorkflowRunView, WorkflowUnavailableDescendant } from '../../../shared/workflow';
 import { pendingWorkflowApprovalNodeId } from '../../../shared/workflowApprovalReview';
+import { legacyWorkflowGraphErrorCode, workflowGraphErrorMessage } from '../../../shared/workflowRunErrors';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
 import { useIpcEvent } from '../hooks/useIpcEvent';
 import { StatusBadge } from '../components/StatusBadge';
@@ -20,7 +21,7 @@ function RunStatus({ run }: { run: WorkflowRunView }): React.JSX.Element {
   return <StatusBadge
     className={`workflow-run-status is-${run.status}`}
     attention={run.pendingAsk?.to === 'human'}
-    label={labels[run.status]}
+    label={run.graphStatus === 'blocked' ? t('已阻塞') : labels[run.status]}
   />;
 }
 
@@ -34,7 +35,7 @@ export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSessi
 }): React.JSX.Element {
   const [revision, setRevision] = useState(0);
   const [selection, setSelection] = useState({ workspaceId, runId, selected: runId });
-  const [review, setReview] = useState<{ scope: string; runId: string; nodeId: string; askId?: string } | null>(null);
+  const [review, setReview] = useState<{ scope: string; snapshot: WorkflowApprovalReview } | null>(null);
   const [answered, setAnswered] = useState<ReadonlySet<string>>(() => new Set());
   const reviewScope = `${workspaceId}/${runId}`;
   const answerKey = (askedRunId: string, askId: string) => JSON.stringify([workspaceId, askedRunId, askId]);
@@ -50,14 +51,28 @@ export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSessi
     return { workspaceId, runId, details: await window.api.workflow.runDetails(workspaceId, runId) };
   });
   const received = query.data?.workspaceId === workspaceId && query.data.runId === runId ? query.data.details : undefined;
-  const details = received && !parseWorkflowGraphSnapshot(received.run.graph, received.run.runId) ? null : received;
-  const runs = details ? [details.run, ...details.descendants].filter(run => parseWorkflowGraphSnapshot(run.graph, run.runId)) : [];
+  const { details, runs, corrupt, unavailable } = useMemo(() => {
+    const runs: WorkflowRunView[] = [];
+    const unavailable: WorkflowUnavailableDescendant[] = [];
+    if (!received) return { details: received, runs, corrupt: false, unavailable };
+    if (!('run' in received) || !parseWorkflowGraphSnapshot(received.run.graph, received.run.runId)) {
+      return { details: null, runs, corrupt: true, unavailable };
+    }
+    runs.push(received.run);
+    unavailable.push(...received.unavailableDescendants ?? []);
+    for (const child of received.descendants) {
+      if (parseWorkflowGraphSnapshot(child.graph, child.runId)) runs.push(child);
+      else unavailable.push({ runId: child.runId, parentRunId: child.parentRunId ?? received.run.runId, reason: 'corrupt' });
+    }
+    return { details: received, runs, corrupt: false, unavailable };
+  }, [received]);
   const selectedId = selection.workspaceId === workspaceId && selection.runId === runId ? selection.selected : runId;
   const selected = runs.find(run => run.runId === selectedId) ?? details?.run;
   const runName = details?.run.graph?.definition.name ?? details?.run.name ?? t('工作流运行');
   const openSession = (sessionId: string): void => onOpenSession(sessionId, runName);
   const questions = runs.filter(item => item.pendingAsk?.to === 'human' && !answered.has(answerKey(item.runId, item.pendingAsk.askId)));
-  const knownSessions = new Map(sessions.filter(session => session.workspaceId === workspaceId).map(session => [session.id, session]));
+  const knownSessions = useMemo(() => new Map(sessions.filter(session => session.workspaceId === workspaceId)
+    .map(session => [session.id, session])), [sessions, workspaceId]);
   const approvals = new Map(questions.map(item => [item.runId, pendingWorkflowApprovalNodeId(item)]));
   const approvalFor = (item: WorkflowRunView | undefined, nodeId: string): WorkflowApprovalReview | null => {
     const graph = item?.graph;
@@ -73,19 +88,30 @@ export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSessi
   const openApproval = (item: WorkflowRunView, nodeId: string): boolean => {
     const approval = approvalFor(item, nodeId);
     if (!approval) return false;
-    setReview({ scope: reviewScope, runId: item.runId, nodeId, askId: approval.ask?.askId });
+    setReview({ scope: reviewScope, snapshot: approval });
     return true;
   };
-  const currentReview = visible && review?.scope === reviewScope
-    ? approvalFor(runs.find(item => item.runId === review.runId), review.nodeId) : null;
-  const activeReview = currentReview?.ask?.askId === review?.askId ? currentReview : null;
+  const activeReview = (): WorkflowApprovalReview | null => {
+    if (!visible || review?.scope !== reviewScope) return null;
+    const snapshot = review.snapshot;
+    const current = approvalFor(runs.find(item => item.runId === snapshot.graph.runId), snapshot.node.id);
+    const sameAttempt = current && current.instance.attempts.at(-1)?.id === snapshot.instance.attempts.at(-1)?.id;
+    if (sameAttempt && current.ask?.askId === snapshot.ask?.askId) return current;
+    if (sameAttempt && !current.ask) {
+      const code = current.instance.errorCode ?? legacyWorkflowGraphErrorCode(current.instance.error);
+      return { ...current, question: snapshot.ask?.question, resolution: code === 'approval_expired' ? 'expired' : 'settled' };
+    }
+    return { ...snapshot, question: snapshot.ask?.question, ask: undefined, resolution: 'expired' };
+  };
 
   return (
     <section className="workflow-run-workspace" data-testid="workflow-run-workspace" aria-label={t('工作流运行')}>
       <div className="workflow-run-content">
         {query.error != null && !query.loading && <p className="workflow-run-error" role="alert">{String(query.error instanceof Error ? query.error.message : query.error)}</p>}
         {details === undefined && query.loading && <p role="status">{t('加载中…')}</p>}
-        {details === null && !query.loading && <p className="workflow-run-muted">{t('运行记录不存在')}</p>}
+        {details === null && !query.loading && (corrupt
+          ? <p className="workflow-run-error" role="alert">{t('运行记录已损坏，无法读取。')}</p>
+          : <p className="workflow-run-muted">{t('运行记录不存在')}</p>)}
         {details && selected && <>
           {questions.length > 0 && <section className="workflow-run-questions" aria-label={t('待你答复')}>
             {questions.map(item => {
@@ -116,6 +142,11 @@ export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSessi
               </button>
             ))}
           </nav>}
+          {unavailable.length > 0 && <ul className="workflow-unavailable-runs" aria-live="polite">
+            {unavailable.map(item => <li key={item.runId}>{item.reason === 'corrupt'
+              ? t('子运行 {{runId}} 的记录已损坏。', { runId: item.runId })
+              : t('子运行 {{runId}} 的记录不存在。', { runId: item.runId })}</li>)}
+          </ul>}
           <section className="workflow-run-record" data-run-kind="graph" aria-label={selected.name}>
             <div className="workflow-run-meta">
               <code title={selected.runId}>{selected.runId}</code>
@@ -123,7 +154,7 @@ export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSessi
               <span>{workflowRunTiming(selected)}</span>
             </div>
             {selected.pendingAsk?.to === 'scheduler' && <p>{t('等调度判断')} · {selected.pendingAsk.question}</p>}
-            {selected.error && <p className="workflow-run-error" role="alert">{selected.error}</p>}
+            {selected.error && <p className="workflow-run-error" role="alert">{workflowGraphErrorMessage(selected.error)}</p>}
             {selected.graph && <WorkflowGraphRun key={`${workspaceId}/${selected.runId}`} workspaceId={workspaceId} graph={selected.graph}
               sessions={knownSessions} onOpenSession={openSession} onChanged={reload} visible={visible}
               onOpenApproval={nodeId => openApproval(selected, nodeId)} />}
@@ -131,7 +162,7 @@ export function WorkflowRunWorkspace({ workspaceId, runId, sessions, onOpenSessi
           </section>
         </>}
       </div>
-      <WorkflowApprovalDialog key={reviewScope} review={activeReview} workspaceId={workspaceId} sessions={knownSessions} onChanged={reload}
+      <WorkflowApprovalDialog key={reviewScope} review={activeReview()} workspaceId={workspaceId} sessions={knownSessions} onChanged={reload}
         onClose={() => setReview(current => current === review ? null : current)}
         onAnswered={(askId, answeredRunId) => {
           setAnswered(previous => new Set(previous).add(answerKey(answeredRunId, askId)));

@@ -312,20 +312,43 @@ export function writeRunRecord(root: string, rec: WorkflowRunRecord): void {
   writeJsonAtomicSync(path.join(workflowRunsDir(root), `${rec.runId}.json`), rec);
 }
 
-export function readRunRecord(root: string, runId: string): ReturnType<typeof parseWorkflowRunRecord> {
-  if (!/^[\w-]+$/.test(runId)) return null;
+type RunRecord = NonNullable<ReturnType<typeof parseWorkflowRunRecord>>;
+type RunRecordState = { status: 'found'; record: RunRecord } | {
+  status: 'corrupt'; runId: string; workspaceId?: string; parentRunId?: string;
+} | { status: 'missing' | 'legacy' };
+
+function readRunFile(dir: string, runId: string, failureOverride: boolean): RunRecordState {
+  let raw: unknown;
   try {
-    const failed = parseWorkflowRunRecord(fs.readFileSync(path.join(workflowFailuresDir(root), `${runId}.json`), 'utf8'));
-    if (failed?.status === 'failed') return failed;
-  } catch { /* no independent failure record */ }
-  try {
-    return parseWorkflowRunRecord(fs.readFileSync(path.join(workflowRunsDir(root), `${runId}.json`), 'utf8'));
-  } catch {
-    return null;
+    raw = JSON.parse(fs.readFileSync(path.join(dir, `${runId}.json`), 'utf8'));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { status: 'missing' } : { status: 'corrupt', runId };
   }
+  const record = parseWorkflowRunRecord(raw);
+  if (record?.runId === runId && (!failureOverride || record.status === 'failed')) return { status: 'found', record };
+  if (optionObject(raw) && raw.runId === runId && typeof raw.workspaceId === 'string' && raw.workspaceId) {
+    // Old script-only records remain outside the graph product. A malformed provided graph is damaged.
+    if (!failureOverride && raw.version === 1 && typeof raw.name === 'string' &&
+      !Object.hasOwn(raw, 'graph') && !Object.hasOwn(raw, 'workerOutputProtocol')) return { status: 'legacy' };
+    return { status: 'corrupt', runId, workspaceId: raw.workspaceId,
+      ...(typeof raw.parentRunId === 'string' ? { parentRunId: raw.parentRunId } : {}) };
+  }
+  return { status: 'corrupt', runId };
 }
 
-export function listRunRecords(root: string): WorkflowRunRecord[] {
+export function readRunRecordState(root: string, runId: string): RunRecordState {
+  if (!/^[\w-]+$/.test(runId)) return { status: 'missing' };
+  const failed = readRunFile(workflowFailuresDir(root), runId, true);
+  // An unreadable failure override cannot safely expose the older runnable checkpoint.
+  return failed.status === 'missing' ? readRunFile(workflowRunsDir(root), runId, false) : failed;
+}
+
+export function readRunRecord(root: string, runId: string): RunRecord | null {
+  const state = readRunRecordState(root, runId);
+  return state.status === 'found' ? state.record : null;
+}
+
+export function listRunRecordStates(root: string): { records: WorkflowRunRecord[]; damaged: Map<string, Extract<RunRecordState, { status: 'corrupt' }>> } {
   const names = new Set<string>();
   for (const dir of [workflowRunsDir(root), workflowFailuresDir(root)]) {
     try {
@@ -333,11 +356,17 @@ export function listRunRecords(root: string): WorkflowRunRecord[] {
     } catch { /* a new workspace may not have either directory */ }
   }
   const out: WorkflowRunRecord[] = [];
+  const damaged = new Map<string, Extract<RunRecordState, { status: 'corrupt' }>>();
   for (const n of names) {
-    const rec = readRunRecord(root, n.slice(0, -5));
-    if (rec) out.push(rec);
+    const state = readRunRecordState(root, n.slice(0, -5));
+    if (state.status === 'found') out.push(state.record);
+    else if (state.status === 'corrupt') damaged.set(state.runId, state);
   }
-  return out.sort((a, b) => b.startedAt - a.startedAt);
+  return { records: out.sort((a, b) => b.startedAt - a.startedAt), damaged };
+}
+
+export function listRunRecords(root: string): WorkflowRunRecord[] {
+  return listRunRecordStates(root).records;
 }
 
 export function deleteRunRecord(root: string, runId: string): void {

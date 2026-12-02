@@ -35,6 +35,7 @@
 .workflow-run-selector button { display: flex; min-width: 0; max-width: 100%; align-items: center; gap: 8px; }
 .workflow-run-selector button > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workflow-run-selector button[aria-pressed='true'] { background: var(--interaction-selected); color: var(--fg-selected-primary); }
+.workflow-unavailable-runs { flex-shrink: 0; max-block-size: min(24%, 100px); overflow: auto; overscroll-behavior: contain; margin: 0; color: var(--status-warning-fg); }
 .workflow-run-questions { display: grid; gap: 12px; }
 .workflow-run-questions .wf-ask { margin: 0; }
 
@@ -68,6 +69,9 @@
 .workflow-graph-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--fg-secondary); font-size: var(--font-caption); }
 .workflow-graph-summary code { font-family: var(--font-mono); }
 .workflow-graph-controls { display: flex; gap: 8px; margin-inline-start: auto; }
+.workflow-timeline-controls { display: flex; align-items: center; gap: 4px; }
+.workflow-timeline-controls > span { color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+.workflow-timeline-controls > button[aria-pressed='true'] { background: var(--interaction-selected); color: var(--fg-selected-primary); }
 .workflow-graph-run .workflow-graph-toolbar h3 { font-size: var(--font-ui); font-weight: 500; }
 .workflow-graph-run > .workflow-run-error { margin: 0; max-block-size: 20%; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .workflow-node-details { display: flex; flex-direction: column; gap: 16px; min-inline-size: 0; overflow-wrap: anywhere; }
@@ -128,4 +132,10 @@
 .workflow-graph-modal-mask .confirm-modal { width: min(640px, calc(100vw - 32px)); min-width: 0; box-sizing: border-box; max-height: calc(100dvh - 32px); }
 @container workflow-run (max-width: 700px) {
   .workflow-graph-controls { margin-inline-start: 0; }
+}
+
+@media (max-height: 690px) {
+  .workflow-run-content { gap: 8px; padding-block: 10px; }
+  .workflow-graph-run { gap: 6px; }
+  .workflow-run-questions { max-block-size: min(24%, 104px); }
 }

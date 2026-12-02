@@ -140,3 +140,17 @@
 .workflow-definition-trigger p { margin: 0; }
 .workflow-definition-trigger button { justify-self: start; margin-block-start: 4px; }
 .workflow-definition-start-dialog .confirm-modal { min-width: 0; width: min(440px, calc(100% - 32px)); box-sizing: border-box; max-height: calc(100dvh - 32px); overflow: auto; }
+.workflow-trust-dialog .confirm-modal {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  width: min(560px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+}
+.workflow-trust-form { min-height: 0; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
+.workflow-trust-scope p, .workflow-trust-scope ul, .workflow-trust-scope pre { margin: 0; }
+.workflow-trust-scope, .workflow-trust-scope ul { display: grid; gap: 8px; }
+.workflow-trust-scope ul { padding-inline-start: 20px; }
+.workflow-trust-scope pre { white-space: pre-wrap; font: var(--font-caption) var(--font-mono); }
+.workflow-trust-dialog :is(.modal-head, .modal-actions) { flex-shrink: 0; }

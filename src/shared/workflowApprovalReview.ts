@@ -1,8 +1,6 @@
 import type { WorkflowRunView } from './workflow';
 import { graphEdgeSelected, isGraphNodeTerminal, type WorkflowGraphEdge, type WorkflowGraphSnapshot } from './workflowGraph';
 
-export const WORKFLOW_APPROVAL_EXPIRED_MESSAGE = '审批已过期，需要新的决策';
-
 export interface WorkflowApprovalEvidence {
   nodeId: string;
   name: string;

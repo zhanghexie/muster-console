@@ -1,12 +1,17 @@
-import React, { useCallback, useId, useRef, useState } from 'react';
+import React, { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { useDomEvent } from '../hooks/useDomEvent';
 import './WorkflowGraphCanvas.css';
 import { t } from '../../../shared/i18n';
 import type { WorkflowDefinitionTopology } from '../../../shared/workflow';
-import { graphPredicateMatches, isGraphNodeTerminal, type WorkflowGraphSnapshot, type WorkflowGraphEdge } from '../../../shared/workflowGraph';
+import { graphEdgeSelected, isGraphNodeTerminal, type WorkflowGraphNodeStatus, type WorkflowGraphSnapshot, type WorkflowGraphEdge } from '../../../shared/workflowGraph';
 
 // Margins keep spare pan room even when the whole graph fits the viewport.
 const PAN_MARGIN = 96;
+const GROUP_STATUS_ORDER = ['failed', 'blocked', 'waiting-input', 'running', 'pending', 'cancelled', 'skipped', 'succeeded'] as const;
+type Point = { x: number; y: number };
+const midpoint = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const distance = (a: Point, b: Point): number => Math.hypot(a.x - b.x, a.y - b.y);
+const clampZoom = (zoom: number): number => Math.max(.25, Math.min(1.5, zoom));
 
 export function graphNodeStatus(status: string, nodeType?: string): string {
   if (status === 'waiting-input' && nodeType === 'decision') return t('等调度判断');
@@ -29,22 +34,29 @@ export function graphNodeType(type: string): string {
 export function graphEdgeState(graph: WorkflowGraphSnapshot, edge: WorkflowGraphEdge): string {
   const source = graph.nodes[edge.from];
   if (!source || !isGraphNodeTerminal(source.status)) return 'pending';
-  if (source.status === 'skipped' || source.status === 'cancelled') return 'skipped';
-  const outcome = edge.when ?? 'success';
-  if (outcome !== 'always' && (outcome === 'success') !== (source.status === 'succeeded')) return 'skipped';
-  return edge.condition && !graphPredicateMatches(source.output, edge.condition) ? 'skipped' : 'selected';
+  return graphEdgeSelected(edge, source) ? 'selected' : 'skipped';
 }
 
 /** Stable dependency ranks; appending a dynamic branch never reorders existing siblings. */
 export function graphLayout(graph: { definition: Pick<WorkflowDefinitionTopology, 'nodes' | 'edges'> }) {
   const ranks = new Map<string, number>();
-  const visit = (id: string, seen = new Set<string>()): number => {
-    if (ranks.has(id)) return ranks.get(id)!;
-    if (seen.has(id)) return 0;
-    const next = new Set(seen).add(id);
-    const parents = graph.definition.edges.filter(edge => edge.to === id);
-    const rank = parents.length ? Math.max(...parents.map(edge => visit(edge.from, next) + 1)) : 0;
-    ranks.set(id, rank); return rank;
+  const parents = new Map<string, string[]>();
+  for (const edge of graph.definition.edges) {
+    const list = parents.get(edge.to);
+    if (list) list.push(edge.from);
+    else parents.set(edge.to, [edge.from]);
+  }
+  const visiting = new Set<string>();
+  const visit = (id: string): number => {
+    const known = ranks.get(id);
+    if (known !== undefined) return known;
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    let rank = 0;
+    for (const parent of parents.get(id) ?? []) rank = Math.max(rank, visit(parent) + 1);
+    visiting.delete(id);
+    ranks.set(id, rank);
+    return rank;
   };
   const rows = new Map<number, number>();
   return graph.definition.nodes.map(node => {
@@ -53,7 +65,7 @@ export function graphLayout(graph: { definition: Pick<WorkflowDefinitionTopology
   });
 }
 
-type CanvasSource = { graph: WorkflowGraphSnapshot; topology?: never; configurationId?: never }
+type CanvasSource = { graph: WorkflowGraphSnapshot; topology?: never; configurationId?: string }
   | { graph?: never; topology: WorkflowDefinitionTopology; configurationId: string };
 
 export function WorkflowGraphCanvas({ graph, topology, configurationId, selectedId, onSelect, onNavigate, workerSessions,
@@ -70,9 +82,10 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
   const marker = useId().replace(/:/g, '');
   const definition = graph?.definition ?? topology!;
   const title = topology ? t('工作流结构') : t('执行地图');
-  const roles = new Map(definition.roles?.map(role => [role.id, role.name]));
-  const baseline = useRef(new Set(definition.nodes.map(node => node.id)));
-  const newIds = new Set(graph ? definition.nodes.filter(node => !baseline.current.has(node.id) || (graph.nodes[node.id]?.expansionDepth ?? 0) > 0).map(node => node.id) : []);
+  const roles = useMemo(() => new Map(definition.roles?.map(role => [role.id, role.name])), [definition.roles]);
+  const [baseline] = useState(() => new Set(definition.nodes.map(node => node.id)));
+  const instances = graph?.nodes;
+  const newIds = useMemo(() => new Set(instances ? definition.nodes.filter(node => !baseline.has(node.id) || (instances[node.id]?.expansionDepth ?? 0) > 0).map(node => node.id) : []), [baseline, definition.nodes, instances]);
   const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>({});
   const [page, setPage] = useState({ index: 0, selectedId });
   const pendingLocate = useRef<string | null>(null);
@@ -80,6 +93,8 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
   const [viewportElement, setViewportElement] = useState<HTMLDivElement | null>(null);
   const pendingZoom = useRef<{ zoom: number; left: number; top: number } | null>(null);
   const drag = useRef<{ pointerId: number; x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  const touches = useRef(new Map<number, Point>());
+  const touchAnchor = useRef<Point | null>(null);
   const suppressClick = useRef(false);
   const firstWorkerClick = useRef<{ nodeId: string; x: number; y: number } | null>(null);
   const [panning, setPanning] = useState(false);
@@ -92,19 +107,29 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
       element.scrollTop = PAN_MARGIN + (initial.current?.top ?? 0);
     }
   }, []);
+  const scaleAt = (element: HTMLDivElement, factor: number, anchor: Point, destination = anchor) => {
+    const current = pendingZoom.current ?? { zoom, left: element.scrollLeft - PAN_MARGIN, top: element.scrollTop - PAN_MARGIN };
+    const bounds = element.getBoundingClientRect();
+    const offset = { x: bounds.left + element.clientLeft, y: bounds.top + element.clientTop };
+    const next = clampZoom(current.zoom * factor);
+    const ratio = next / current.zoom;
+    const left = (current.left + anchor.x - offset.x) * ratio - (destination.x - offset.x);
+    const top = (current.top + anchor.y - offset.y) * ratio - (destination.y - offset.y);
+    if (next === zoom) {
+      pendingZoom.current = null;
+      element.scrollLeft = left + PAN_MARGIN;
+      element.scrollTop = top + PAN_MARGIN;
+    } else {
+      pendingZoom.current = { zoom: next, left, top };
+    }
+    if (next !== current.zoom) onZoom(next);
+  };
   useDomEvent(viewportElement, 'wheel', event => {
     if (!viewportElement || !event.deltaY) return;
     firstWorkerClick.current = null;
     event.preventDefault();
-    const current = pendingZoom.current ?? { zoom, left: viewportElement.scrollLeft - PAN_MARGIN, top: viewportElement.scrollTop - PAN_MARGIN };
     const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewportElement.clientHeight : 1);
-    const next = Math.max(.25, Math.min(1.5, current.zoom * Math.exp(-Math.max(-100, Math.min(100, delta)) * .002)));
-    if (next === current.zoom) return;
-    const bounds = viewportElement.getBoundingClientRect();
-    const x = event.clientX - bounds.left - viewportElement.clientLeft;
-    const y = event.clientY - bounds.top - viewportElement.clientTop;
-    pendingZoom.current = { zoom: next, left: (current.left + x) * next / current.zoom - x, top: (current.top + y) * next / current.zoom - y };
-    onZoom(next);
+    scaleAt(viewportElement, Math.exp(-Math.max(-100, Math.min(100, delta)) * .002), { x: event.clientX, y: event.clientY });
   }, { passive: false });
   const sessionClickTarget = onOpenSession ? document : null;
   useDomEvent(sessionClickTarget, 'pointermove', event => {
@@ -126,26 +151,64 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
     }
   }, true);
   const endPan = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (touches.current.delete(event.pointerId)) {
+      touchAnchor.current = touches.current.values().next().value ?? null;
+      if (!touches.current.size) setPanning(false);
+      return;
+    }
     if (drag.current?.pointerId !== event.pointerId) return;
     suppressClick.current = drag.current.moved;
     drag.current = null;
     setPanning(false);
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
   };
-  const fullLayout = graphLayout({ definition });
-  const groups = new Map<string, typeof fullLayout>();
-  if (graph) for (const item of fullLayout) if (item.node.groupId) groups.set(item.node.groupId, [...groups.get(item.node.groupId) ?? [], item]);
-  const collapsed = new Map([...groups].filter(([id, members]) => groupOverrides[id] ?? members.length >= 4));
-  const representatives = new Map<string, string>();
-  for (const members of collapsed.values()) for (const item of members) representatives.set(item.node.id, members[0].node.id);
-  const visible = fullLayout.filter(item => !representatives.has(item.node.id) || representatives.get(item.node.id) === item.node.id);
+  const { nodes, edges } = definition;
+  const fullLayout = useMemo(() => graphLayout({ definition: { nodes, edges } }), [nodes, edges]);
+  const groups = useMemo(() => {
+    const groups = new Map<string, typeof fullLayout>();
+    if (graph) for (const item of fullLayout) {
+      const id = item.node.groupId;
+      if (!id) continue;
+      const members = groups.get(id);
+      if (members) members.push(item);
+      else groups.set(id, [item]);
+    }
+    return groups;
+  }, [fullLayout, !!graph]);
+  const { collapsed, representatives, visible } = useMemo(() => {
+    const collapsed = new Map([...groups].filter(([id, members]) => groupOverrides[id] ?? members.length >= 4));
+    const representatives = new Map<string, string>();
+    for (const members of collapsed.values()) for (const item of members) representatives.set(item.node.id, members[0].node.id);
+    const visible = fullLayout.filter(item => !representatives.has(item.node.id) || representatives.get(item.node.id) === item.node.id);
+    return { collapsed, representatives, visible };
+  }, [fullLayout, groups, groupOverrides]);
+  const groupStatuses = useMemo(() => new Map([...groups].map(([id, members]) => {
+    const counts = new Map<WorkflowGraphNodeStatus, number>();
+    for (const { node } of members) {
+      const status = instances?.[node.id]?.status ?? 'pending';
+      counts.set(status, (counts.get(status) ?? 0) + 1);
+    }
+    return [id, GROUP_STATUS_ORDER.filter(status => counts.has(status)).map(status => ({ status, count: counts.get(status)! }))];
+  })), [groups, instances]);
   const visibleSelected = representatives.get(selectedId) ?? selectedId;
   const selectedIndex = Math.max(0, visible.findIndex(item => item.node.id === visibleSelected));
   const pageCount = Math.max(1, Math.ceil(visible.length / 80));
   const pageIndex = Math.min(pageCount - 1, page.selectedId === selectedId ? page.index : Math.floor(selectedIndex / 80));
-  const layout = visible.slice(pageIndex * 80, (pageIndex + 1) * 80);
-  const positions = new Map(layout.map(item => [item.node.id, item]));
-  const width = Math.max(480, ...layout.map(item => item.x + 224)), height = Math.max(240, ...layout.map(item => item.y + 112));
+  const { layout, positions, width, height, paths } = useMemo(() => {
+    const layout = visible.slice(pageIndex * 80, (pageIndex + 1) * 80);
+    const positions = new Map(layout.map(item => [item.node.id, item]));
+    const paths = edges.flatMap((edge, index) => {
+      const from = representatives.get(edge.from) ?? edge.from;
+      const to = representatives.get(edge.to) ?? edge.to;
+      const a = positions.get(from), b = positions.get(to);
+      if (!a || !b || from === to) return [];
+      const x = a.x + 204, y = a.y + 44, endY = b.y + 44, mid = (x + b.x) / 2;
+      return [{ edge, index, x, y, endX: b.x, endY, mid }];
+    });
+    const width = Math.max(480, ...layout.map(item => item.x + 224));
+    const height = Math.max(240, ...layout.map(item => item.y + 112));
+    return { layout, positions, width, height, paths };
+  }, [edges, pageIndex, representatives, visible]);
   const focusNode = (id: string) => {
     (onNavigate ?? onSelect)(id);
     const element = [...viewport.current?.querySelectorAll<HTMLElement>('[data-node-id]') ?? []].find(item => item.dataset.nodeId === id);
@@ -178,16 +241,23 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
     {pageCount > 1 && <p className="workflow-run-muted">{topology ? t('仅显示本页节点与内部连线') : t('仅显示本页节点与内部连线；跨页依赖见节点详情')}</p>}
     {graph && groups.size > 0 && <div className="workflow-graph-groups" aria-label={t('分组')}>
       {[...groups].map(([id, members]) => <button type="button" className="bg-btn ghost" key={id} aria-expanded={!collapsed.has(id)} onClick={() => setGroupOverrides(current => ({ ...current, [id]: !collapsed.has(id) }))}>
-        {id} · {members.length} · {([...new Set(members.map(item => graph.nodes[item.node.id]?.status ?? 'pending'))]).map(status => `${graphNodeStatus(status)} ${members.filter(item => (graph.nodes[item.node.id]?.status ?? 'pending') === status).length}`).join(' / ')}
+        {id} · {members.length} · {groupStatuses.get(id)?.map(({ status, count }) => `${graphNodeStatus(status)} ${count}`).join(' / ')}
       </button>)}
     </div>}
     <div className="workflow-graph-viewport-frame">
     <div className={`workflow-graph-viewport${panning ? ' is-panning' : ''}`} ref={attachViewport}
       onPointerDown={event => {
+        if (event.pointerType === 'touch') {
+          if (!touches.current.size) suppressClick.current = false;
+          if (touches.current.size >= 2) return;
+          const point = { x: event.clientX, y: event.clientY };
+          touches.current.set(event.pointerId, point);
+          if (touches.current.size === 1) touchAnchor.current = point;
+          return;
+        }
         suppressClick.current = false;
         if (drag.current) return;
         if (event.button !== 1 && (event.button !== 0 || (event.target as Element).closest('button, a, input, textarea, select, [contenteditable="true"]'))) return;
-        if (event.pointerType === 'touch') return;
         const bounds = event.currentTarget.getBoundingClientRect();
         const x = event.clientX - bounds.left - event.currentTarget.clientLeft;
         const y = event.clientY - bounds.top - event.currentTarget.clientTop;
@@ -197,6 +267,23 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
         event.currentTarget.setPointerCapture?.(event.pointerId);
       }}
       onPointerMove={event => {
+        const previousTouch = touches.current.get(event.pointerId);
+        if (previousTouch) {
+          const point = { x: event.clientX, y: event.clientY };
+          const other = [...touches.current].find(([id]) => id !== event.pointerId)?.[1];
+          const anchor = touchAnchor.current ?? previousTouch;
+          if (!other && !suppressClick.current && distance(point, anchor) < 4) return;
+          touches.current.set(event.pointerId, point);
+          suppressClick.current = true;
+          setPanning(true);
+          if (other) {
+            scaleAt(event.currentTarget, Math.max(1, distance(point, other)) / Math.max(1, distance(previousTouch, other)), midpoint(previousTouch, other), midpoint(point, other));
+          } else {
+            event.currentTarget.scrollLeft -= point.x - previousTouch.x;
+            event.currentTarget.scrollTop -= point.y - previousTouch.y;
+          }
+          return;
+        }
         const current = drag.current;
         if (!current || current.pointerId !== event.pointerId) return;
         const dx = event.clientX - current.x, dy = event.clientY - current.y;
@@ -223,12 +310,9 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
         <div className="workflow-graph-plane" style={{ width, height, left: PAN_MARGIN, top: PAN_MARGIN, transform: `scale(${zoom})` }}>
           <svg className="workflow-graph-edges" width={width} height={height} aria-hidden="true">
             <defs><marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" /></marker></defs>
-            {definition.edges.map((edge, index) => {
-              const from = representatives.get(edge.from) ?? edge.from, to = representatives.get(edge.to) ?? edge.to;
-              const a = positions.get(from), b = positions.get(to); if (!a || !b || from === to) return null;
-              const x = a.x + 204, y = a.y + 44, endY = b.y + 44, mid = (x + b.x) / 2;
+            {paths.map(({ edge, index, x, y, endX, endY, mid }) => {
               return <g key={`${edge.from}-${edge.to}-${index}`} data-edge-state={graph ? graphEdgeState(graph, edge) : undefined}>
-                <path d={`M ${x} ${y} C ${mid} ${y}, ${mid} ${endY}, ${b.x} ${endY}`} markerEnd={`url(#${marker})`} />
+                <path d={`M ${x} ${y} C ${mid} ${y}, ${mid} ${endY}, ${endX} ${endY}`} markerEnd={`url(#${marker})`} />
                 {(edge.condition || edge.when === 'failure') && <text textAnchor="middle" x={mid} y={(y + endY) / 2 - 6}>{edge.when === 'failure' ? t('失败') : t('条件')}</text>}
               </g>;
             })}
@@ -253,10 +337,12 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
               const roleName = node.roleId ? roles.get(node.roleId) : undefined;
               const category = collapsedGroup ? node.groupId : roleName ?? node.groupId;
               const sessionId = collapsedGroup ? undefined : workerSessions?.get(node.id);
+              const groupStatus = collapsedGroup && node.groupId ? groupStatuses.get(node.groupId)?.[0]?.status : undefined;
+              const status = groupStatus ?? instances?.[node.id]?.status ?? 'pending';
               return <button key={node.id} type="button" role="tab" className="workflow-graph-node"
               ref={element => { if (element && pendingLocate.current === node.id) { element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); pendingLocate.current = null; } }}
-              data-node-id={node.id} data-status={graph ? graph.nodes[node.id]?.status ?? 'pending' : undefined}
-              aria-selected={visibleSelected === node.id} aria-controls={configurationId}
+              data-node-id={node.id} data-status={graph ? status : undefined}
+              aria-selected={visibleSelected === node.id} aria-controls={visibleSelected === node.id ? configurationId : undefined}
               title={sessionId ? t('双击打开会话') : undefined}
               tabIndex={visibleSelected === node.id || (!positions.has(visibleSelected) && index === 0) ? 0 : -1} style={{ left: x, top: y }} onClick={event => {
                 if (event.detail === 1 && sessionId && (!('pointerType' in event.nativeEvent) || event.nativeEvent.pointerType === 'mouse')) {
@@ -267,7 +353,7 @@ export function WorkflowGraphCanvas({ graph, topology, configurationId, selected
               }}>
               <span className="workflow-graph-node-kind">{graphNodeType(node.type)}{category ? ` · ${category}` : ''}</span>
               <strong>{collapsedGroup ? `${node.groupId} · ${collapsedGroup.length}` : node.name}</strong>
-              {graph && <span className="workflow-graph-node-status">{collapsedGroup ? t('展开分组') : graphNodeStatus(graph.nodes[node.id]?.status ?? 'pending', node.type)}{newIds.has(node.id) ? ` · ${t('新增')}` : ''}</span>}
+              {graph && <span className="workflow-graph-node-status">{graphNodeStatus(status, collapsedGroup ? undefined : node.type)}{collapsedGroup ? ` · ${t('展开分组')}` : ''}{newIds.has(node.id) ? ` · ${t('新增')}` : ''}</span>}
             </button>;
             })}
           </div>

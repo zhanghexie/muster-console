@@ -17,7 +17,7 @@ const until = async (predicate, label) => {
 try {
   const compile = createSharedCompiler(repo, tmp);
   const { WorkflowRuntime } = await import(pathToFileURL(compile('main/workflow/runtime.ts')).href);
-  const { loadWorkflow, readRunRecord, workflowsDir, writeRunRecord } = await import(pathToFileURL(compile('main/workflow/store.ts')).href);
+  const { loadWorkflow, readRunRecord, workflowRunsDir, workflowsDir, writeRunRecord } = await import(pathToFileURL(compile('main/workflow/store.ts')).href);
   const { createWorkflowGraphTemplate, WORKFLOW_GRAPH_TEMPLATES } = await import(pathToFileURL(compile('shared/workflowGraphTemplates.ts')).href);
   const roots = { ws: path.join(tmp, 'ws'), foreign: path.join(tmp, 'foreign') };
   Object.values(roots).forEach(root => fs.mkdirSync(root, { recursive: true }));
@@ -120,6 +120,7 @@ try {
   assert.equal(details(immutableRun).graph.definition.nodes[0].task, immutableDefinition.nodes[0].task);
 
   const approvalDef = createWorkflowGraphTemplate('graph', 'graph-approval');
+  approvalDef.nodes.find(node => node.type === 'approval').config.options = ['再想想', '批准'];
   writeGraph(approvalDef);
   const approvalRun = await runtime.startRun('ws', approvalDef.id, { objective: 'Requires a bound decision', requiresApproval: true });
   const waiting = await until(() => details(approvalRun.runId)?.pendingAsk && details(approvalRun.runId), 'approval ask');
@@ -127,10 +128,42 @@ try {
   assert.throws(() => runtime.answerHuman('foreign', approvalRun.runId, askId, true));
   assert.throws(() => runtime.answerHuman('ws', approvalRun.runId, 'stale-ask', true));
   assert.throws(() => runtime.answerHuman('ws', approvalRun.runId, askId, 'unrecognized decision'), /批准|拒绝/);
+  assert.throws(() => runtime.answerHuman('ws', approvalRun.runId, askId, '再想想'), /批准|拒绝/);
   assert.throws(() => runtime.answerHuman('ws', approvalRun.runId, askId, { approved: true }), /批准|拒绝/);
   assert.equal(details(approvalRun.runId).pendingAsk.askId, askId, 'invalid answers must leave the same decision pending');
-  runtime.answerHuman('ws', approvalRun.runId, askId, true);
+  runtime.answerHuman('ws', approvalRun.runId, askId, waiting.pendingAsk.options.find(label => label === '批准' || label === 'Approve'));
   assert.equal((await ended(approvalRun.runId)).status, 'completed');
+  assert.equal(details(approvalRun.runId).graph.nodes.approve.status, 'succeeded');
+
+  const rejectionDefinition = { ...approvalDef, id: 'graph-rejection', architecture: 'single', inputs: [],
+    nodes: [approvalDef.nodes.find(node => node.type === 'approval')], edges: [] };
+  writeGraph(rejectionDefinition);
+  const rejectedApproval = await runtime.startRun('ws', rejectionDefinition.id, {});
+  const rejectedAsk = await until(() => details(rejectedApproval.runId)?.pendingAsk, 'approval to reject');
+  runtime.answerHuman('ws', rejectedApproval.runId, rejectedAsk.askId, false);
+  await ended(rejectedApproval.runId);
+  assert.equal(details(rejectedApproval.runId).graph.nodes.approve.errorCode, 'approval_rejected');
+
+  const handledRejection = await runtime.startRun('ws', approvalDef.id, { objective: 'Take the documented rejection path', requiresApproval: true });
+  const handledAsk = await until(() => details(handledRejection.runId)?.pendingAsk, 'approval with a defined rejection path');
+  runtime.answerHuman('ws', handledRejection.runId, handledAsk.askId, false);
+  const rejectionOutcome = await ended(handledRejection.runId);
+  assert.equal(rejectionOutcome.status, 'completed');
+  assert.equal(rejectionOutcome.graph.nodes.execute.status, 'skipped');
+  assert.equal(rejectionOutcome.graph.nodes.declined.status, 'succeeded');
+
+  const legacyApproval = await runtime.startRun('ws', approvalDef.id, { objective: 'Interpret restored labels by intent', requiresApproval: true });
+  const legacyAsk = await until(() => details(legacyApproval.runId)?.pendingAsk, 'legacy approval before checkpoint');
+  await runtime.shutdown();
+  const legacyApprovalRecord = readRunRecord(roots.ws, legacyApproval.runId);
+  legacyApprovalRecord.pendingAsk.options = ['拒绝', '批准'];
+  writeRunRecord(roots.ws, legacyApprovalRecord);
+  runtime = new WorkflowRuntime(deps); runtimes.push(runtime); runtime.resumeAll();
+  await until(() => state.events.filter(event => event.runId === legacyApproval.runId && event.trigger === 'ask_human').length === 2,
+    'restored approval reattaches to the same ask');
+  assert.equal(details(legacyApproval.runId).pendingAsk.askId, legacyAsk.askId);
+  runtime.answerHuman('ws', legacyApproval.runId, legacyAsk.askId, '批准');
+  assert.equal((await ended(legacyApproval.runId)).graph.nodes.approve.status, 'succeeded');
 
   // Pause/resume operates on the Run immediately and does not launch its dependency tail early.
   state.hold = true;
@@ -146,6 +179,8 @@ try {
     await runtime.submitWorkerOutput(session.owner, { output: proposal });
     finishWorker(sessionId);
   }
+  await until(() => details(pausedRun.runId)?.graph.nodes.plan.status === 'succeeded', 'in-flight Worker publishes while paused');
+  assert.equal(details(pausedRun.runId).graph.nodes.implement.status, 'pending');
   state.hold = false;
   await runtime.graphControl('ws', pausedRun.runId, 'resume', {});
   assert.equal((await ended(pausedRun.runId)).status, 'completed');
@@ -180,6 +215,19 @@ try {
   assert.notEqual(retried.graph.nodes.execute.attempts[1].creationKey, firstKey);
   assert.equal(retried.graph.nodes.execute.attempts[0].status, 'failed');
 
+  state.fail = true;
+  const exhaustedGraph = createWorkflowGraphTemplate('single', 'graph-retry-exhausted');
+  exhaustedGraph.nodes[0].config = { maxAttempts: 1 };
+  writeGraph(exhaustedGraph);
+  const exhaustedRun = await runtime.startRun('ws', exhaustedGraph.id, { objective: 'Reject retry without changing history' });
+  const exhausted = await ended(exhaustedRun.runId);
+  const exhaustedFile = path.join(workflowRunsDir(roots.ws), `${exhaustedRun.runId}.json`);
+  const preserved = fs.readFileSync(exhaustedFile, 'utf8');
+  await assert.rejects(runtime.graphControl('ws', exhaustedRun.runId, 'retry', { nodeId: 'execute', revision: exhausted.graph.revision }),
+    { code: 'retry_attempt_limit' });
+  assert.equal(fs.readFileSync(exhaustedFile, 'utf8'), preserved);
+  state.fail = false;
+
   // Restart preserves the committed dispatch and reconciles its session instead of creating another Worker.
   state.hold = true;
   const restartDef = createWorkflowGraphTemplate('sequential', 'graph-restart');
@@ -212,6 +260,7 @@ try {
   const expiresRun = await runtime.startRun('ws', expires.id, { objective: 'Expire an unanswered candidate', requiresApproval: true });
   const expiringAsk = await until(() => details(expiresRun.runId)?.pendingAsk, 'expiring approval');
   await until(() => details(expiresRun.runId)?.graph.nodes.approve.status === 'failed', 'approval expiry');
+  assert.equal(details(expiresRun.runId).graph.nodes.approve.errorCode, 'approval_expired');
   assert.throws(() => runtime.answerHuman('ws', expiresRun.runId, expiringAsk.askId, true));
   assert.notEqual(details(expiresRun.runId).graph.nodes.execute.status, 'succeeded');
 
@@ -242,6 +291,9 @@ try {
   const [firstReceipt, duplicateReceipt] = await Promise.all([runtime.submitWorkerOutput(producer, submission), runtime.submitWorkerOutput(producer, submission)]);
   assert.equal(firstReceipt.ok, true);
   assert.deepEqual(duplicateReceipt, firstReceipt);
+  assert.deepEqual(await runtime.submitWorkerOutput(producer, {
+    output: { evidence: producerOutput.evidence, verdict: producerOutput.verdict }, summary: 'Edited while retrying the same JSON'
+  }), firstReceipt, 'summary changes do not replace the first durable publication or receipt');
   await assert.rejects(async () => runtime.submitWorkerOutput(producer, { output: { verdict: 'deny' } }));
   assert.equal(details(deliveryRun.runId).graph.nodes.producer.output, undefined, 'submitted data is staged while the Worker is still running');
   assert.equal(details(deliveryRun.runId).graph.nodes.consumer.status, 'pending');
@@ -261,6 +313,8 @@ try {
   assert.match(consumerTask, /Reviewed primary evidence/);
   assert.doesNotMatch(consumerTask, /producer-only-sentinel/);
   assert.deepEqual((await runtime.readWorkerOutput(consumer, {})).value, { objective: 'Verify explicit delivery' });
+  assert.equal((await runtime.readWorkerOutput(consumer, { list: true })).value.find(item => item.nodeId === 'producer').summary,
+    'Reviewed primary evidence');
   await assert.rejects(async () => runtime.readWorkerOutput(consumer, { nodeId: 'sibling' }));
   await assert.rejects(async () => runtime.readWorkerOutput(consumer, { nodeId: 'consumer' }));
   await assert.rejects(async () => runtime.readWorkerOutput({ ...consumer, runId: retryRun.runId }, { nodeId: 'producer' }));
@@ -323,12 +377,15 @@ try {
   const child = nativeGraph('graph-native-child', [{ id: 'read', name: 'Read', type: 'read', config: { path: 'evidence.txt' } }]);
   writeGraph(child);
   fs.writeFileSync(path.join(roots.ws, 'evidence.txt'), 'fixture evidence');
+  fs.writeFileSync(path.join(roots.ws, '.muster/runtime.json'), 'private fixture only');
+  fs.writeFileSync(path.join(roots.ws, '.muster/public-fixture.json'), '{}');
   const literal = 'data & echo shell %PATH%';
   const operations = [
     { id: 'command', name: 'Command', type: 'command', config: {
       command: process.execPath, args: ['-e', 'process.stdout.write(process.argv[1])', literal]
     } },
     { id: 'glob', name: 'Glob', type: 'glob', config: { pattern: '*.txt' } },
+    { id: 'visible-metadata', name: 'Match files', type: 'glob', config: { pattern: '.muster/*.json' } },
     { id: 'read', name: 'Read', type: 'read', config: { bindings: { path: 'input.file' } } },
     { id: 'tool', name: 'Tool', type: 'tool', config: { tool: 'fixture.report', bindings: { 'params.evidence': 'outputs.read' } } },
     { id: 'wait', name: 'Wait', type: 'wait', config: { match: { kind: 'fact', trigger: 'done' }, timeoutMs: 15000 } },
@@ -353,6 +410,7 @@ try {
   assert.equal(nativeDone.graph.nodes.command.output.code, 0);
   assert.equal(nativeDone.graph.nodes.command.output.stdout, literal);
   assert.deepEqual(nativeDone.graph.nodes.glob.output, ['evidence.txt']);
+  assert.deepEqual(nativeDone.graph.nodes['visible-metadata'].output, ['.muster/public-fixture.json']);
   assert.deepEqual(nativeDone.graph.nodes.tool.output, { evidence: 'fixture evidence' });
   assert.equal(nativeDone.graph.nodes.wait.output.kind, 'fact');
   assert.equal(nativeDone.graph.nodes.choose.output, 'accept');
@@ -376,6 +434,19 @@ try {
   assert.equal(resumedChildren[0].pendingAsk.askId, childBefore.pendingAsk.askId);
   runtime.reply('ws', childBefore.runId, childBefore.pendingAsk.askId, 'continue');
   assert.equal((await ended(parentRun.runId)).status, 'completed');
+
+  const damagedParent = await runtime.startRun('ws', resumableParent.id, {});
+  const damagedChild = await until(() => runtime.runDetails('ws', damagedParent.runId)?.descendants.find(run => run.pendingAsk), 'child before damaged checkpoint');
+  await runtime.shutdown();
+  const damagedFile = path.join(workflowRunsDir(roots.ws), `${damagedChild.runId}.json`);
+  fs.writeFileSync(damagedFile, '{');
+  runtime = new WorkflowRuntime(deps); runtimes.push(runtime); runtime.resumeAll();
+  const damaged = await ended(damagedParent.runId);
+  assert.match(damaged.graph.nodes.child.error, /子工作流运行记录.*停止续跑/);
+  assert.deepEqual(runtime.runDetails('ws', damagedParent.runId).unavailableDescendants, [
+    { runId: damagedChild.runId, parentRunId: damagedParent.runId, reason: 'corrupt' },
+  ]);
+  assert.equal(fs.readFileSync(damagedFile, 'utf8'), '{', 'restart does not overwrite a corrupt child and repeat its operations');
 
   state.holdTool = true;
   const risky = nativeGraph('graph-interrupted-tool', [

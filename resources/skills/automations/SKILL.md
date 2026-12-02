@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.35
+x-muster-version: 0.1.36
 name: automations
 description: Parameter reference for host.automations.run — creating and managing scheduled prompt tasks (time schedules, execution policy, enable/disable). Read this before passing params to any host.automations.run action.
 ---
@@ -7,6 +7,8 @@ description: Parameter reference for host.automations.run — creating and manag
 # host.automations.run — scheduled prompt tasks
 
 A prompt task launches a visible Worker to execute a prompt at the due time. `host.automations.run` manages them end to end. For a time-based reminder that should wake the current scheduler (including reminding the user), use the phone reminders app via `host.apps.run` instead, unless the user explicitly asks for a Worker automation.
+
+For a graph with multiple steps, Worker handoffs, approval, or continuation of the same Worker across scheduled runs, use the schedule under the workflow's `graph.json`. See `~/.muster/skills/workflow/SKILL.md`.
 
 ## Actions
 

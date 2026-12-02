@@ -16,6 +16,7 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  touch-action: none;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
   background: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--fg-muted) 26%, transparent) 1px, transparent 0) 0 0 / 20px 20px local var(--surface-canvas);
@@ -41,7 +42,13 @@
 .workflow-graph-node[data-status='failed'] > .workflow-graph-node-status { color: var(--status-danger-fg); }
 .workflow-graph-node[data-status='succeeded'] > .workflow-graph-node-status { color: var(--status-success-fg); }
 .workflow-graph-node:is([data-status='waiting-input'], [data-status='blocked']) > .workflow-graph-node-status { color: var(--status-warning-fg); }
-.workflow-graph-groups { display: flex; flex-wrap: wrap; gap: 8px; margin-block-end: 8px; }
+.workflow-graph-groups { display: flex; flex-wrap: wrap; gap: 8px; max-block-size: 64px; margin-block-end: 8px; overflow: auto; overscroll-behavior: contain; }
 .workflow-graph-viewport { cursor: grab; overscroll-behavior: contain; }
 .workflow-graph-viewport.is-panning,
 .workflow-graph-viewport.is-panning * { cursor: grabbing; user-select: none; }
+
+@media (max-height: 690px) {
+  .workflow-graph-toolbar { gap: 4px; margin-block-end: 4px; }
+  .workflow-graph-groups { flex-wrap: nowrap; margin-block-end: 4px; }
+  .workflow-graph-groups > button { flex: none; }
+}

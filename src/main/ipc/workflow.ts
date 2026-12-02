@@ -7,7 +7,8 @@
 import { handle } from './handle';
 import type { AppContext } from '../context';
 import { getWorkflowRuntime } from '../workflow/runtimeRef';
-import type { WorkflowDefinitionUpdate, WorkflowOverview, WorkflowRunDetails } from '../../shared/workflow';
+import type { WorkflowDefinitionUpdate, WorkflowOverview, WorkflowRunDetailsResult } from '../../shared/workflow';
+import { WorkflowGraphError, workflowGraphErrorMessage } from '../../shared/workflowRunErrors';
 import { t } from '../../shared/i18n';
 
 const EMPTY: WorkflowOverview = { workflows: [], active: [], recent: [] };
@@ -53,15 +54,21 @@ export function registerWorkflowIpc(ctx: AppContext): void {
     }
   });
 
-  handle('workflow:runDetails', (_e, workspaceId: string, runId: string): WorkflowRunDetails | null => {
+  handle('workflow:runDetails', (_e, workspaceId: string, runId: string): WorkflowRunDetailsResult => {
     const ws = str(workspaceId);
     const id = str(runId);
     if (!ws || !id) return null;
     return getWorkflowRuntime()?.runDetails(ws, id) ?? null;
   });
 
-  handle('workflow:graphControl', (_e, workspaceId: string, runId: string, action: unknown, options: unknown) =>
-    rt().graphControl(graphScope(workspaceId), str(runId), action, options));
+  handle('workflow:graphControl', async (_e, workspaceId: string, runId: string, action: unknown, options: unknown) => {
+    try {
+      await rt().graphControl(graphScope(workspaceId), str(runId), action, options);
+    } catch (error) {
+      if (error instanceof WorkflowGraphError) throw new Error(workflowGraphErrorMessage(error.message, error.code));
+      throw error;
+    }
+  });
 
   /** 只答问用户的问题；问调度的由调度 workflow.reply 答 */
   handle('workflow:answer', (_e, workspaceId: string, runId: string, askId: string, answer: unknown) => {
@@ -72,7 +79,8 @@ export function registerWorkflowIpc(ctx: AppContext): void {
     return true;
   });
 
-  handle('workflow:trust', (_e, workspaceId: string, name: string) => rt().trust(wsOf(workspaceId), str(name), 'human'));
+  handle('workflow:trust', (_e, workspaceId: string, name: string, fingerprint: unknown) =>
+    rt().trust(graphScope(workspaceId), str(name), 'human', str(fingerprint)));
 
   handle('workflow:revokeTrust', (_e, workspaceId: string, name: string) => {
     rt().revokeTrust(wsOf(workspaceId), str(name));

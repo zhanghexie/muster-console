@@ -1,4 +1,10 @@
 export const frag: Record<string, string> = {
+  '查看阻塞节点': 'View blocked node',
+  '处理下列失败节点后，此节点会重新判断依赖。': 'This node will recheck its dependencies after you resolve the failed nodes below.',
+  '查看失败节点 {{name}}': 'View failed node {{name}}',
+  '当前没有可重试的依赖。可以检查连线和条件，调整定义后启动新运行。': 'No dependencies can be retried. Review the edges and conditions, then start a new run after updating the definition.',
+  '上一页运行事件': 'Previous page of run events',
+  '下一页运行事件': 'Next page of run events',
   '定时会话状态保存失败，未清空运行历史。': 'Could not save scheduled-session state. Run history was kept.',
   '该定时节点已有更新运行的会话。请从工作流总览启动新运行。': 'A newer run has already updated this scheduled node’s session. Start a new run from the workflow overview.',
   '定时节点的角色、隔离或 Worker 路由已变化。请恢复原配置，或在定时设置中选择每次新建会话。': 'This scheduled node’s role, isolation, or Worker routing has changed. Restore the previous configuration or choose a new session for every run.',

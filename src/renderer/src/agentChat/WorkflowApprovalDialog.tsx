@@ -1,15 +1,17 @@
-import React, { useId, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react';
+import React, { useId, useRef, useState, type MutableRefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../../../shared/i18n';
 import type { SessionMeta } from '../../../shared/types';
 import type { WorkflowRunView } from '../../../shared/workflow';
-import type { WorkflowGraphNode, WorkflowGraphNodeInstance, WorkflowGraphSnapshot } from '../../../shared/workflowGraph';
-import { WORKFLOW_APPROVAL_EXPIRED_MESSAGE, workflowApprovalEvidence, type WorkflowApprovalEvidence } from '../../../shared/workflowApprovalReview';
+import { workflowGraphRetryBlocker, type WorkflowGraphNode, type WorkflowGraphNodeInstance, type WorkflowGraphSnapshot } from '../../../shared/workflowGraph';
+import { workflowApprovalEvidence, type WorkflowApprovalEvidence } from '../../../shared/workflowApprovalReview';
+import { legacyWorkflowGraphErrorCode, workflowActionErrorMessage, workflowGraphErrorMessage } from '../../../shared/workflowRunErrors';
 import { AnimatedDetails } from '../components/AnimatedDetails';
 import { IconChevronRight, IconClose } from '../components/icons';
 import { MarkdownBody } from '../components/MarkdownBody';
 import { usePresenceValue } from '../components/motion';
 import { StatusBadge } from '../components/StatusBadge';
+import { useNativeDialog } from '../hooks/useNativeDialog';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import './WorkflowApprovalDialog.css';
 
@@ -20,6 +22,8 @@ export type WorkflowApprovalReview = {
   node: WorkflowGraphNode;
   instance: WorkflowGraphNodeInstance;
   ask?: PendingAsk;
+  resolution?: 'settled' | 'expired';
+  question?: string;
 };
 
 function structuredReviewText(text: string): Record<string, unknown> | unknown[] | undefined {
@@ -73,7 +77,7 @@ function ReviewMaterial({ evidence, sessions, onOpenSession }: {
   const session = sessionId ? sessions.get(sessionId) : undefined;
   return <div className="workflow-review-material">
     {evidence.output !== undefined && <ReviewValue value={materialOutput(evidence.output)} />}
-    {evidence.error && <p className="workflow-run-error">{evidence.error}</p>}
+    {evidence.error && <p className="workflow-run-error">{workflowGraphErrorMessage(evidence.error)}</p>}
     {evidence.output === undefined && !evidence.error && <p className="workflow-review-muted">{t('此节点没有可查看的产物')}</p>}
     {session && <button type="button" className="btn" aria-label={t('打开会话 {{name}}', { name: session.name })}
       onClick={() => onOpenSession(session.id)}>{t('打开会话')}</button>}
@@ -90,11 +94,10 @@ function MaterialName({ evidence }: { evidence: WorkflowApprovalEvidence }): Rea
 function outcome(instance: WorkflowGraphNodeInstance): { label: string; tone: string; error?: string } {
   if (instance.status === 'succeeded') return { label: t('已批准'), tone: 'completed' };
   if (instance.status === 'cancelled') return { label: t('已取消'), tone: 'cancelled' };
-  if (instance.error === 'Approval rejected') return { label: t('已拒绝'), tone: 'failed' };
-  if (instance.error === WORKFLOW_APPROVAL_EXPIRED_MESSAGE || instance.error?.startsWith('Approval expired')) {
-    return { label: t('审批已过期'), tone: 'failed' };
-  }
-  return { label: t('失败'), tone: 'failed', error: instance.error };
+  const code = instance.errorCode ?? legacyWorkflowGraphErrorCode(instance.error);
+  if (code === 'approval_rejected') return { label: t('已拒绝'), tone: 'failed' };
+  if (code === 'approval_expired') return { label: t('审批已过期'), tone: 'failed' };
+  return { label: t('失败'), tone: 'failed', error: workflowGraphErrorMessage(instance.error, code) };
 }
 
 function ApprovalContent({ review, live, workspaceId, sessions, onClose, onAnswered, onChanged, onOpenSession, headingId, working }: {
@@ -109,7 +112,7 @@ function ApprovalContent({ review, live, workspaceId, sessions, onClose, onAnswe
   headingId: string;
   working: MutableRefObject<boolean>;
 }): React.JSX.Element {
-  const { graph, node, instance, ask } = review;
+  const { graph, node, instance, ask, resolution } = review;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const evidence = workflowApprovalEvidence(graph, node.id);
@@ -117,19 +120,23 @@ function ApprovalContent({ review, live, workspaceId, sessions, onClose, onAnswe
   const upstream = evidence.filter(item => !item.direct);
   const shownInline = direct.length ? direct : upstream.slice(0, 1);
   const expandable = direct.length ? upstream : upstream.slice(1);
-  const previous = ask ? undefined : outcome(instance);
+  const previous = resolution === 'expired' ? { label: t('审批已过期'), tone: 'failed', error: undefined }
+    : ask ? undefined : outcome(instance);
+  const showRetry = !resolution && !ask && instance.status === 'failed';
+  const retryBlocker = showRetry ? workflowGraphRetryBlocker(graph, node.id) : undefined;
+  const retryReasonId = useId();
   const hasInput = graph.input != null && (typeof graph.input !== 'object' || Object.keys(graph.input).length > 0);
-  const actions = ask?.options?.length ? ask.options : [t('批准'), t('拒绝')];
+  const question = ask?.question ?? review.question ?? node.config?.question;
   const runAction = async (action: () => Promise<void>) => {
     if (!live || working.current) return;
     working.current = true;
     setBusy(true);
     setError('');
     try { await action(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    catch (cause) { setError(workflowActionErrorMessage(cause)); }
     finally { working.current = false; setBusy(false); }
   };
-  const submit = (decision: string) => void runAction(async () => {
+  const submit = (decision: boolean) => void runAction(async () => {
     if (!ask) return;
     await window.api.workflow.answer(workspaceId, graph.runId, ask.askId, decision);
     onAnswered(ask.askId, graph.runId);
@@ -150,7 +157,10 @@ function ApprovalContent({ review, live, workspaceId, sessions, onClose, onAnswe
       <button type="button" className="modal-close" aria-label={t('关闭')} disabled={busy} onClick={onClose}><IconClose size={16} /></button>
     </header>
     <div className="workflow-review-scroll" tabIndex={0} role="region" aria-label={t('评审材料')}>
-      {(ask?.question || node.config?.question) && <p className="workflow-review-question">{ask?.question ?? node.config?.question}</p>}
+      {question && <p className="workflow-review-question">{question}</p>}
+      {resolution && <p role="status" className="workflow-review-muted">{resolution === 'expired'
+        ? t('此审批请求已失效，请在运行页查看当前状态。')
+        : instance.status === 'cancelled' ? t('本次审批已取消。') : t('本次审批已在别处处理。')}</p>}
       {previous?.error && <p className="workflow-run-error">{previous.error}</p>}
       {shownInline.map(item => <article className="workflow-review-primary" key={item.nodeId}>
         <h2><MaterialName evidence={item} /></h2>
@@ -169,17 +179,18 @@ function ApprovalContent({ review, live, workspaceId, sessions, onClose, onAnswe
       </AnimatedDetails>}
     </div>
     {error && <p role="alert" className="workflow-run-error">{error}</p>}
+    {retryBlocker && <p id={retryReasonId} className="workflow-review-muted">{workflowGraphErrorMessage(undefined, retryBlocker)}</p>}
     <footer className="modal-actions" aria-busy={busy}>
       {ask ? <>
         <button type="button" className="btn" disabled={busy} onClick={onClose}>{t('稍后处理')}</button>
         <div className="workflow-review-decisions">
-          {actions.slice(1).map(decision => <button type="button" key={decision} className="btn" disabled={busy}
-            onClick={() => submit(decision)}>{decision}</button>)}
-          <button type="button" className="btn primary" disabled={busy} onClick={() => submit(actions[0])}>{actions[0]}</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => submit(false)}>{t('拒绝')}</button>
+          <button type="button" className="btn primary" disabled={busy} onClick={() => submit(true)}>{t('批准')}</button>
         </div>
       </> : <>
         <button type="button" className="btn" disabled={busy} onClick={onClose}>{t('关闭')}</button>
-        {graph.status === 'failed' && instance.status === 'failed' && <button type="button" className="btn" disabled={busy} onClick={retry}>{t('重试节点')}</button>}
+        {showRetry && <button type="button" className="btn" disabled={busy || !!retryBlocker}
+          aria-describedby={retryBlocker ? retryReasonId : undefined} onClick={retry}>{t('重试节点')}</button>}
       </>}
     </footer>
   </div>;
@@ -197,20 +208,25 @@ export function WorkflowApprovalDialog({ review, ...props }: {
   const headingId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const working = useRef(false);
+  const pressedOutside = useRef(false);
   const { presence, value } = usePresenceValue(review);
   const dismiss = () => { if (!working.current) props.onClose(); };
-  useOverlayDismiss(review !== null && presence.mounted, dismiss);
-  useLayoutEffect(() => {
-    const node = dialog.current;
-    if (!node) return;
-    node.showModal();
-    return () => { if (node.open) node.close(); };
-  }, [presence.mounted]);
+  useOverlayDismiss(review !== null && presence.mounted && presence.stage !== 'out', dismiss);
+  useNativeDialog(dialog, presence.mounted, review !== null);
 
   if (!value || !presence.mounted) return null;
+  const fallbackLightDismiss = !('closedBy' in HTMLDialogElement.prototype);
+  const outside = (event: React.MouseEvent<HTMLDialogElement>): boolean => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return event.target === event.currentTarget && (event.clientX < bounds.left || event.clientX > bounds.right
+      || event.clientY < bounds.top || event.clientY > bounds.bottom);
+  };
   return createPortal(<dialog ref={dialog} className="workflow-review-dialog mp-panel" aria-labelledby={headingId} data-overlay-root
-    {...presence.spread} closedby="any" onCancel={event => { event.preventDefault(); dismiss(); }}>
-    <ApprovalContent key={`${props.workspaceId}/${value.graph.runId}/${value.node.id}/${value.ask?.askId ?? ''}`}
+    {...presence.spread} closedby="any" onCancel={event => { event.preventDefault(); dismiss(); }}
+    onClose={event => { if (!event.currentTarget.open && review) props.onClose(); }}
+    onPointerDown={fallbackLightDismiss ? event => { pressedOutside.current = event.button === 0 && outside(event); } : undefined}
+    onClick={fallbackLightDismiss ? event => { if (pressedOutside.current && outside(event)) dismiss(); pressedOutside.current = false; } : undefined}>
+    <ApprovalContent key={`${props.workspaceId}/${value.graph.runId}/${value.node.id}/${value.instance.attempts.at(-1)?.id ?? ''}`}
       review={value} live={review !== null} headingId={headingId} working={working} {...props} />
   </dialog>, document.body);
 }

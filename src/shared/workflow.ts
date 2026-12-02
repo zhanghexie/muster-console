@@ -189,6 +189,7 @@ export interface WorkflowNavigationRun {
   workflowId: string;
   name: string;
   status: WorkflowRunStatus;
+  graphStatus?: WorkflowGraphSnapshot['status'];
   trigger?: WorkflowRunTrigger;
   startedAt: number;
   endedAt?: number;
@@ -199,6 +200,8 @@ export interface WorkflowNavigationDefinition {
   name: string;
   available: boolean;
   activeCount: number;
+  blockedCount?: number;
+  pausedCount?: number;
   needsInput: boolean;
 }
 export interface WorkflowNavigation {
@@ -212,10 +215,12 @@ export function workflowNavigation(records: WorkflowRunRecord[], workspaceId: st
   const byId = new Map(scoped.map((r) => [r.runId, r]));
   const runs: WorkflowNavigationRun[] = scoped.filter((r) => !r.parentRunId).map((r) => ({
     runId: r.runId, workflowId: r.name, name: r.graph?.definition.name ?? r.name, status: r.status, startedAt: r.startedAt,
+    ...(r.graph ? { graphStatus: r.graph.status } : {}),
     ...(r.trigger !== undefined ? { trigger: r.trigger } : {}),
     ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), needsInput: false
   }));
   const top = new Map(runs.map((r) => [r.runId, r]));
+  const blockedRuns = new Set<string>();
   const sessionOwners: Record<string, string> = {};
   for (const record of scoped.sort((a, b) => b.startedAt - a.startedAt || b.updatedAt - a.updatedAt || a.runId.localeCompare(b.runId))) {
     let owner = record;
@@ -231,6 +236,7 @@ export function workflowNavigation(records: WorkflowRunRecord[], workspaceId: st
     }
     const run = top.get(owner.runId);
     if (run && record.pendingAsk?.to === 'human' && isWorkflowRunActive(record.status)) run.needsInput = true;
+    if (run && record.graph?.status === 'blocked' && isWorkflowRunActive(record.status)) blockedRuns.add(run.runId);
   }
   runs.sort((a, b) => b.startedAt - a.startedAt || a.runId.localeCompare(b.runId));
   const definitions = new Map<string, WorkflowNavigationDefinition>(known.map(entry => [entry.workflowId, {
@@ -242,7 +248,11 @@ export function workflowNavigation(records: WorkflowRunRecord[], workspaceId: st
       definition = { workflowId: run.workflowId, name: run.name, available: false, activeCount: 0, needsInput: false };
       definitions.set(run.workflowId, definition);
     }
-    if (isWorkflowRunActive(run.status)) definition.activeCount++;
+    if (isWorkflowRunActive(run.status)) {
+      definition.activeCount++;
+      if (run.graphStatus === 'paused') definition.pausedCount = (definition.pausedCount ?? 0) + 1;
+      else if (blockedRuns.has(run.runId)) definition.blockedCount = (definition.blockedCount ?? 0) + 1;
+    }
     definition.needsInput ||= run.needsInput;
   }
   return { definitions: [...definitions.values()].sort((a, b) => a.name.localeCompare(b.name) || a.workflowId.localeCompare(b.workflowId)), runs, sessionOwners };
@@ -554,6 +564,7 @@ export function describeWorkflowRun(rec: WorkflowRunRecord, now: number, opts: {
     runId: rec.runId,
     name: rec.name,
     status: rec.status,
+    ...(rec.graph ? { graphStatus: rec.graph.status } : {}),
     ...(rec.parentRunId ? { parentRunId: rec.parentRunId } : {}),
     ...(rec.trigger && rec.trigger !== 'manual' ? { trigger: rec.trigger } : {}),
     ...(rec.waiting ? { waiting: rec.waiting } : {}),
@@ -668,6 +679,24 @@ export interface WorkflowDefinitionTopology {
   roles: Pick<WorkflowGraphRole, 'id' | 'name'>[];
 }
 
+export type WorkflowDefinitionTrustOperation = { nodeId: string; name: string; bindings?: Record<string, string> } & (
+  { type: 'command'; command: string; args?: string[]; cwd?: string }
+  | { type: 'tool'; tool: string; params?: Record<string, unknown> }
+  | { type: 'workflow'; workflow: string; params?: Record<string, unknown> }
+);
+
+export function workflowDefinitionTrustOperations(nodes: readonly WorkflowGraphNode[]): WorkflowDefinitionTrustOperation[] {
+  return nodes.flatMap((node): WorkflowDefinitionTrustOperation[] => {
+    const { type, config } = node;
+    if (!config) return [];
+    const identity = { nodeId: node.id, name: node.name, bindings: config.bindings };
+    if (type === 'command' && config.command) return [{ ...identity, type, command: config.command, args: config.args, cwd: config.cwd }];
+    if (type === 'tool' && config.tool) return [{ ...identity, type, tool: config.tool, params: config.params }];
+    if (type === 'workflow' && config.workflow) return [{ ...identity, type, workflow: config.workflow, params: config.params }];
+    return [];
+  });
+}
+
 export interface WorkflowDefinitionDetails {
   definition: WorkflowOverviewItem | null;
   inputs: NonNullable<WorkflowGraphDefinition['inputs']>;
@@ -677,6 +706,7 @@ export interface WorkflowDefinitionDetails {
   topology?: WorkflowDefinitionTopology;
   nodes?: WorkflowDefinitionEditableNode[];
   roles?: WorkflowGraphRole[];
+  trustOperations?: WorkflowDefinitionTrustOperation[];
 }
 
 export type WorkflowDefinitionEditableNode = {
@@ -755,7 +785,13 @@ export interface WorkflowRunView {
   graphVersionId?: string;
 }
 
-export type WorkflowRunDetails = { run: WorkflowRunView; descendants: WorkflowRunView[] };
+export type WorkflowUnavailableDescendant = { runId: string; parentRunId: string; reason: 'corrupt' | 'missing' };
+export type WorkflowRunDetails = {
+  run: WorkflowRunView;
+  descendants: WorkflowRunView[];
+  unavailableDescendants?: WorkflowUnavailableDescendant[];
+};
+export type WorkflowRunDetailsResult = WorkflowRunDetails | { status: 'corrupt' } | null;
 
 export interface WorkflowOverview {
   workflows: WorkflowOverviewItem[];

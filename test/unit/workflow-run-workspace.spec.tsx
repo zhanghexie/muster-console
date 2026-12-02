@@ -94,7 +94,9 @@ it('replaces a scheduler decision with the latest human question on workflow cha
 
 it('lets the reviewer read the chair verdict, the original reviewer output and the input, then answer the exact child run question', async () => {
   const user = userEvent.setup();
-  currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [approvalRun] }));
+  currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [{ ...approvalRun,
+    pendingAsk: { ...approvalRun.pendingAsk, options: ['再想想', '批准'] }
+  }] }));
   render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
   const entry = await screen.findByRole('button', { name: '查看评审材料' });
   expect(screen.queryByRole('button', { name: '批准' })).toBeNull();
@@ -111,7 +113,7 @@ it('lets the reviewer read the chair verdict, the original reviewer output and t
   expect(within(materials).getByText('Keep drafts available offline')).toBeTruthy();
   expect(within(materials).queryByRole('button', { name: '批准' })).toBeNull();
   await user.click(review.getByRole('button', { name: '拒绝' }));
-  expect(currentApiMock().mockOf('workflow.answer')).toHaveBeenCalledExactlyOnceWith('ws-a', 'r2', 'decision-1', '拒绝');
+  expect(currentApiMock().mockOf('workflow.answer')).toHaveBeenCalledExactlyOnceWith('ws-a', 'r2', 'decision-1', false);
   expect(screen.queryByRole('button', { name: '查看评审材料' })).toBeNull();
 });
 
@@ -148,28 +150,55 @@ it('keeps a Markdown reply readable when it contains an invalid JSON code block'
   expect(review.getByText('{需要人工核对}').tagName).toBe('CODE');
 });
 
-it('opens review from the approval node and drops the stale decision when the same graph node gets a new question', async () => {
+it('explains when an open approval is replaced and never submits the stale decision', async () => {
   const user = userEvent.setup();
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [approvalRun] }));
   render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
   await user.click(await screen.findByRole('button', { name: /Team review/ }));
   await user.click(screen.getByRole('tab', { name: /你确认裁决/ }));
-  const dialog = await screen.findByRole('dialog', { name: '你确认裁决' });
-  expect(within(dialog).getByText('暂缓上线')).toBeTruthy();
-  fireEvent(dialog, new Event('cancel', { cancelable: true }));
+  const initialDialog = await screen.findByRole('dialog', { name: '你确认裁决' });
+  expect(within(initialDialog).getByText('暂缓上线')).toBeTruthy();
+  fireEvent(initialDialog, new Event('cancel', { cancelable: true }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   await user.click(screen.getByRole('button', { name: '查看评审材料' }));
+  const dialog = await screen.findByRole('dialog', { name: '你确认裁决' });
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [{
     ...approvalRun, pendingAsk: { ...approvalRun.pendingAsk, askId: 'decision-2', question: '确认新的裁决吗？' }
   }] }));
   act(() => currentApiMock().emit('workflow:changed', { workspaceId: 'ws-a' }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(await within(dialog).findByText('此审批请求已失效，请在运行页查看当前状态。')).toBeTruthy();
+  expect(within(dialog).queryByRole('button', { name: '批准' })).toBeNull();
   expect(currentApiMock().mockOf('workflow.answer')).not.toHaveBeenCalled();
+  await user.click(within(dialog).getAllByRole('button', { name: '关闭' })[0]);
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   await user.click(screen.getByRole('button', { name: '查看评审材料' }));
   const currentDialog = within(await screen.findByRole('dialog', { name: '你确认裁决' }));
   expect(currentDialog.getByText('确认新的裁决吗？')).toBeTruthy();
   await user.click(currentDialog.getByRole('button', { name: '批准' }));
-  expect(currentApiMock().mockOf('workflow.answer')).toHaveBeenCalledExactlyOnceWith('ws-a', 'r2', 'decision-2', '批准');
+  expect(currentApiMock().mockOf('workflow.answer')).toHaveBeenCalledExactlyOnceWith('ws-a', 'r2', 'decision-2', true);
+});
+
+it.each([
+  ['approval_rejected', '已拒绝', '本次审批已在别处处理。'],
+  ['approval_expired', '审批已过期', '此审批请求已失效，请在运行页查看当前状态。']
+] as const)('keeps the review open for an external %s result', async (errorCode, outcome, notice) => {
+  const user = userEvent.setup();
+  currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [approvalRun] }));
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  await user.click(await screen.findByRole('button', { name: '查看评审材料' }));
+  const review = await screen.findByRole('dialog', { name: '你确认裁决' });
+  const graph: WorkflowGraphSnapshot = { ...approvalGraph, status: 'failed', nodes: { ...approvalGraph.nodes,
+    approval: { ...approvalGraph.nodes.approval, status: 'failed', errorCode, error: 'renamed host diagnostic',
+      attempts: [{ ...approvalGraph.nodes.approval.attempts[0], status: 'failed', endedAt: 11 }] }
+  } };
+  currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [{
+    ...approvalRun, status: 'failed', graph, pendingAsk: undefined
+  }] }));
+  act(() => currentApiMock().emit('workflow:changed', { workspaceId: 'ws-a' }));
+  expect(await within(review).findByText(notice)).toBeTruthy();
+  expect(within(review).getByText(outcome)).toBeTruthy();
+  expect(within(review).queryByRole('button', { name: '拒绝' })).toBeNull();
+  expect(currentApiMock().mockOf('workflow.answer')).not.toHaveBeenCalled();
 });
 
 it('keeps recorded material and the outcome readable from a settled approval node', async () => {
@@ -211,6 +240,24 @@ it('renders a missing record explicitly', async () => {
   expect(await screen.findByText('运行记录不存在')).toBeTruthy();
 });
 
+it('distinguishes unreadable records from missing ones', async () => {
+  currentApiMock().override('workflow.runDetails', () => Promise.resolve({ status: 'corrupt' }));
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  expect(await screen.findByText('运行记录已损坏，无法读取。')).toBeTruthy();
+  expect(screen.queryByText('运行记录不存在')).toBeNull();
+});
+
+it('keeps a readable parent open while identifying missing and corrupt child records', async () => {
+  currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [], unavailableDescendants: [
+    { runId: 'damaged-child', parentRunId: 'r1', reason: 'corrupt' },
+    { runId: 'missing-child', parentRunId: 'r1', reason: 'missing' }
+  ] }));
+  render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
+  expect(await screen.findByText('子运行 damaged-child 的记录已损坏。')).toBeTruthy();
+  expect(screen.getByText('子运行 missing-child 的记录不存在。')).toBeTruthy();
+  expect(screen.getByText('actual-event')).toBeTruthy();
+});
+
 it('reloads the current run on a pane toolbar refresh', async () => {
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run, descendants: [] }));
   const view = render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
@@ -244,10 +291,10 @@ it('selects an actual descendant and opens only its available scoped Worker', as
 });
 
 
-it.each([undefined, { ...parentGraph, version: 'script.v1' }])('rejects non-graph and invalid direct run records', async graph => {
+it.each([undefined, { ...parentGraph, version: 'script.v1' }])('reports a malformed graph payload as corrupt', async graph => {
   currentApiMock().override('workflow.runDetails', () => Promise.resolve({ run: { ...baseRun, graph }, descendants: [] }));
   render(<WorkflowRunWorkspace workspaceId="ws-a" runId="r1" sessions={[]} onOpenSession={() => {}} />);
-  expect(await screen.findByText('运行记录不存在')).toBeTruthy();
+  expect(await screen.findByText('运行记录已损坏，无法读取。')).toBeTruthy();
   expect(screen.queryByText('actual-event')).toBeNull();
   expect(screen.queryByRole('region', { name: '图工作流运行' })).toBeNull();
 });

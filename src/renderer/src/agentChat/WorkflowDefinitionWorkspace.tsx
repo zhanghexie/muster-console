@@ -1,6 +1,6 @@
 import React, { useId, useRef, useState } from 'react';
 import { getResolvedLocale, t } from '../../../shared/i18n';
-import { isWorkflowRunActive, type WorkflowDefinitionDetails, type WorkflowDefinitionUpdate, type WorkflowNavigationRun } from '../../../shared/workflow';
+import { isWorkflowRunActive, type WorkflowDefinitionDetails, type WorkflowDefinitionTrustOperation, type WorkflowDefinitionUpdate, type WorkflowNavigationRun } from '../../../shared/workflow';
 import type { WorkflowGraphWorkerRouting } from '../../../shared/workflowGraph';
 import { AppConfirmDialog } from '../components/AppConfirmDialog';
 import { CustomSelect, type SelectOption } from '../components/CustomSelect';
@@ -21,10 +21,12 @@ type Definition = NonNullable<WorkflowDefinitionDetails['definition']>;
 type Mutation = (task: () => Promise<unknown>) => void;
 type NodeEdits = NonNullable<WorkflowDefinitionUpdate['nodeEdits']>;
 type RoleEdits = NonNullable<WorkflowDefinitionUpdate['roleEdits']>;
+type TrustReview = { definition: Definition; operations: WorkflowDefinitionTrustOperation[] };
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 
 function runStatus(run: WorkflowNavigationRun): string {
   if (run.needsInput) return t('待你答复');
+  if (run.graphStatus === 'blocked') return t('已阻塞');
   const labels = { running: t('运行中'), waiting: t('等待中'), completed: t('已完成'), failed: t('失败'), cancelled: t('已取消'), interrupted: t('已中断') };
   return labels[run.status];
 }
@@ -41,6 +43,29 @@ function focusInvalidInput(form: HTMLFormElement, name: string): void {
 
 function configuredRouting(draft: { routing?: WorkflowGraphWorkerRouting | null } | undefined, saved?: WorkflowGraphWorkerRouting) {
   return draft?.routing === null ? undefined : draft?.routing ?? saved;
+}
+
+function WorkflowTrustScope({ review: { definition, operations } }: { review: TrustReview }): React.JSX.Element {
+  return <div className="workflow-trust-scope">
+    <p>{definition.description || definition.name}</p>
+    <p>{t('定义版本')} <code>{definition.fingerprint}</code></p>
+    <p>{t('信任仅对这个版本生效。已启用的定时或事件触发可自动派发 Worker，并执行定义中的步骤。')}</p>
+    {definition.schedule && <p>{t('定时规则')} <code>{definition.schedule}</code></p>}
+    {definition.on && <p>{t('事件触发')} <code>{definition.on}</code></p>}
+    {operations.length > 0 && <ul>
+      {operations.map(operation => {
+        const target = operation.type === 'command' ? operation.command : operation.type === 'tool' ? operation.tool : operation.workflow;
+        const argumentsValue = operation.type === 'command' ? operation.args : operation.params;
+        return <li key={operation.nodeId}>
+          <strong>{operation.name}</strong> · {graphNodeType(operation.type)} <code>{target}</code>
+          {argumentsValue !== undefined && <pre>{JSON.stringify(argumentsValue, null, 2)}</pre>}
+          {operation.type === 'command' && operation.cwd && <p>{t('工作目录')} <code>{operation.cwd}</code></p>}
+          {operation.bindings && <p>{t('运行时参数绑定')} <code>{JSON.stringify(operation.bindings)}</code></p>}
+        </li>;
+      })}
+    </ul>}
+    {operations.some(operation => operation.type === 'workflow') && <p>{t('子工作流需各自通过信任校验。')}</p>}
+  </div>;
 }
 
 function DefinitionConfiguration({
@@ -302,6 +327,7 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
   const { definition, runs, topology } = details;
   const displayName = definition?.description || runs[0]?.name || workflowId;
   const formId = useId();
+  const trustFormId = useId();
   const historyId = useId();
   const configId = useId();
   const editorId = useId();
@@ -312,6 +338,8 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
   const [configurationOpen, setConfigurationOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<{ title: string; detail: string; action: () => Promise<unknown> } | null>(null);
   const [confirmationError, setConfirmationError] = useState('');
+  const [trustReview, setTrustReview] = useState<TrustReview | null>(null);
+  const [trustError, setTrustError] = useState('');
   const [start, setStart] = useState<{ fingerprint: string; inputs: WorkflowDefinitionDetails['inputs']; values: WorkflowInputDraft } | null>(null);
   const [startErrors, setStartErrors] = useState<Record<string, string>>({});
   const [startError, setStartError] = useState('');
@@ -329,6 +357,7 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
   const activeRuns = runs.filter(run => isWorkflowRunActive(run.status));
   const finishedRuns = runs.filter(run => !isWorkflowRunActive(run.status));
   const trust = definition?.trust === 'trusted' ? t('已信任') : definition?.trust === 'changed' ? t('已修改，待确认') : t('未信任');
+  const staleTrustReview = !!trustReview && definition?.fingerprint !== trustReview.definition.fingerprint;
   const transact = async (task: () => Promise<unknown>, report: (message: string) => void) => {
     if (operation.current) return;
     operation.current = true;
@@ -338,6 +367,15 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
     finally { operation.current = false; setBusy(false); }
   };
   const mutate: Mutation = task => { void transact(task, setError); };
+  const confirmTrust = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!trustReview || staleTrustReview) return;
+    void transact(async () => {
+      const trusted = await window.api.workflow.trust(workspaceId, workflowId, trustReview.definition.fingerprint);
+      if (!trusted) throw new Error(t('工作流定义已变化，请刷新后重试'));
+      setTrustReview(null);
+    }, setTrustError);
+  };
   const startRun = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!start) return;
@@ -373,7 +411,13 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
         <button className="btn tiny" type="button" aria-haspopup="dialog" aria-expanded={configurationOpen}
           aria-controls={configurationOpen ? configId : undefined} onClick={() => setConfigurationOpen(value => !value)}>{t('配置')}</button>
         <button className="btn tiny" type="button" disabled={busy || !!definition.errors?.length}
-          onClick={() => mutate(() => definition.trust === 'trusted' ? window.api.workflow.revokeTrust(workspaceId, workflowId) : window.api.workflow.trust(workspaceId, workflowId))}>
+          aria-haspopup={definition.trust === 'trusted' ? undefined : 'dialog'} onClick={() => {
+            if (definition.trust === 'trusted') mutate(() => window.api.workflow.revokeTrust(workspaceId, workflowId));
+            else {
+              setTrustError('');
+              setTrustReview({ definition, operations: details.trustOperations ?? [] });
+            }
+          }}>
           {definition.trust === 'trusted' ? t('撤销信任') : t('信任')}
         </button>
         <button className="btn primary" type="button" disabled={busy || !!definition.errors?.length} onClick={() => {
@@ -425,6 +469,14 @@ function DefinitionWorkspaceContent({ workspaceId, workflowId, details, visible,
       danger focusCancel busy={busy} onCancel={() => setConfirmation(null)} onConfirm={() => {
         if (confirmation) void transact(async () => { await confirmation.action(); setConfirmation(null); }, setConfirmationError);
       }} />
+    <AppConfirmDialog open={visible && !!trustReview} className="workflow-trust-dialog" title={t('信任工作流版本')}
+      confirmLabel={t('确认信任')} formId={trustFormId} focusCancel danger busy={busy} confirmDisabled={staleTrustReview}
+      onCancel={() => setTrustReview(null)} content={trustReview && <form id={trustFormId} className="workflow-trust-form" onSubmit={confirmTrust}>
+        <WorkflowTrustScope review={trustReview} />
+        {(staleTrustReview || trustError) && <p role="alert" className="workflow-definition-error">
+          {staleTrustReview ? t('工作流定义已变化，请刷新后重试') : trustError}
+        </p>}
+      </form>} />
     <AppConfirmDialog open={visible && !!start} className="workflow-definition-start-dialog" title={t('启动运行')} confirmLabel={t('确认启动')}
       formId={formId} busy={busy} onCancel={() => setStart(null)} content={start && <form id={formId} aria-label={t('运行参数')} onSubmit={startRun}>
         {start.inputs.length > 0 && <WorkflowInputFields inputs={start.inputs} mode="run" values={start.values} errors={startErrors} busy={busy}

@@ -28,6 +28,13 @@ function launchEnv(instance: string): Record<string, string> {
   return env;
 }
 
+function readWorkflowRun(page: Page, workspaceId: string, runId: string) {
+  return page.evaluate(async ({ workspaceId, runId }) => {
+    const details = await window.api.workflow.runDetails(workspaceId, runId);
+    return details && 'run' in details ? details : null;
+  }, { workspaceId, runId });
+}
+
 async function expectStacked(canvas: Locator, records: Locator): Promise<void> {
   await expect.poll(async () => {
     const graph = await canvas.boundingBox();
@@ -129,6 +136,67 @@ test('旧工作流文件和历史记录保留在磁盘，应用只加载图工�
   expect(fs.readFileSync(definitionFile, 'utf8')).toBe(definition);
   expect(fs.readFileSync(entryFile, 'utf8')).toBe(entry);
   expect(fs.readFileSync(recordFile, 'utf8')).toBe(record);
+});
+
+test('阻塞运行定位失败依赖，修复后重试并完成原运行', async ({}, info) => {
+  const workspaceId = 'workflow-blocked-fixture';
+  const root = path.join(info.outputDir, 'workspace');
+  const userData = path.join(info.outputDir, '.dev-sandbox/userData');
+  const definition: WorkflowGraphDefinition = {
+    version: 'graph.v1', id: 'retry-evidence', name: '恢复依赖测试', architecture: 'sequential',
+    nodes: [
+      { id: 'source', name: '读取上游材料', type: 'read', config: { path: 'source.txt' } },
+      { id: 'next', name: '读取下游材料', type: 'read', config: { path: 'next.txt' } },
+    ],
+    edges: [{ from: 'source', to: 'next' }],
+    budget: { maxNodes: 2, maxConcurrency: 1, maxDurationMs: 60_000, maxExpansions: 0 },
+  };
+  const definitionDir = path.join(root, '.muster', 'workflows', definition.id);
+  const source = path.join(root, 'source.txt');
+  for (const dir of [userData, definitionDir, source]) fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(root, 'next.txt'), 'downstream evidence');
+  fs.writeFileSync(path.join(definitionDir, 'graph.json'), JSON.stringify(definition));
+  const fingerprint = createHash('sha256').update('graph.v1').update('\0').update(stableStringify(definition)).digest('hex').slice(0, 16);
+  fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({
+    locale: 'zh-CN', themeId: 'light', activeWorkspaceId: workspaceId, defaultCwd: root,
+    workspaces: [{ id: workspaceId, name: '阻塞恢复隔离验证', path: root }],
+    extensionTrust: { [workspaceId]: { [`workflow:${definition.id}`]: fingerprint } },
+    webAccess: { enabled: false }, mcp: { enabled: false, servers: [] },
+  }));
+  const app = await _electron.launch({
+    executablePath: electronExecutable, args: [repoRoot, '--disable-gpu', '--in-process-gpu'], cwd: info.outputDir,
+    env: launchEnv('workflow-blocked'),
+  });
+  try {
+    const win = await app.firstWindow();
+    const sidebar = win.getByRole('region', { name: '工作流', exact: true });
+    await sidebar.getByRole('button', { name: /恢复依赖测试/ }).click();
+    const overview = win.getByTestId('workflow-definition-workspace');
+    await overview.getByRole('button', { name: '启动运行' }).click();
+    await win.getByRole('dialog', { name: '启动运行' }).getByRole('button', { name: '确认启动' }).click();
+    const run = win.getByTestId('workflow-run-workspace');
+    await expect(run.getByRole('button', { name: '查看阻塞节点' })).toBeVisible();
+    await expect(sidebar.getByRole('button', { name: /恢复依赖测试.*已阻塞/ })).toBeVisible();
+    await expect(run.getByRole('button', { name: '暂停运行' })).toHaveCount(0);
+    await run.getByRole('button', { name: '查看阻塞节点' }).click();
+    const card = run.getByRole('tabpanel', { name: '节点详情' });
+    await expect(card).toContainText('依赖的交付条件未满足');
+    await card.getByRole('button', { name: '查看失败节点 读取上游材料' }).click();
+    await expect(card.getByRole('heading', { name: '读取上游材料' })).toBeVisible();
+    fs.renameSync(source, path.join(root, 'old-source-directory'));
+    fs.writeFileSync(source, 'upstream evidence');
+    await card.getByRole('button', { name: '重试节点' }).click();
+    await expect(run.getByRole('tab', { name: /读取下游材料.*已完成/ })).toBeVisible();
+    await expect(run.getByRole('button', { name: '查看阻塞节点' })).toHaveCount(0);
+    const runs = await win.evaluate(ws => window.api.workflow.navigation(ws), workspaceId);
+    expect(runs.runs).toHaveLength(1);
+    const details = await readWorkflowRun(win, workspaceId, runs.runs[0].runId);
+    expect(details?.run.graph?.nodes.source.attempts.map(attempt => attempt.status)).toEqual(['failed', 'succeeded']);
+    expect(details?.run.graph?.nodes.next.output).toBe('downstream evidence');
+  } finally {
+    await app.evaluate(({ app: owner }) => owner.exit()).catch(() => {});
+    await app.close().catch(() => {});
+  }
 });
 
 test('图工作流从侧栏进入，双击节点下钻 Worker，返回后完成审批', async ({}, info) => {
@@ -236,9 +304,7 @@ test('图工作流从侧栏进入，双击节点下钻 Worker，返回后完成�
   try {
     const win = await app.firstWindow();
     await win.locator('.app-shell').waitFor();
-    await expect.poll(() => win.evaluate(async ({ workspace, id }) =>
-      (await window.api.workflow.runDetails(workspace, id))?.run.pendingAsk?.question,
-    { workspace: workspaceId, id: runId })).toBe(question);
+    await expect.poll(async () => (await readWorkflowRun(win, workspaceId, runId))?.run.pendingAsk?.question).toBe(question);
     const boardEntry = win.locator('.chrome-gboard-btn');
     const board = win.getByRole('dialog', { name: '全局看板', exact: true });
     const filterEntry = board.getByRole('button', { name: '过滤', exact: true });
@@ -509,12 +575,19 @@ test('在审批节点阅读主持裁决和各项评审后，拒绝并运行整�
   try {
     const win = await app.firstWindow();
     await win.locator('.app-shell').waitFor();
-    const readRun = () => win.evaluate(({ workspace, id }) => window.api.workflow.runDetails(workspace, id),
-      { workspace: workspaceId, id: runId });
+    const readRun = () => readWorkflowRun(win, workspaceId, runId);
     await expect.poll(async () => (await readRun())?.run.pendingAsk?.question).toBe(question);
     await win.getByRole('region', { name: '工作流', exact: true }).getByRole('button', { name: /模拟团队评审会/ }).click();
     await win.getByTestId('workflow-definition-workspace').getByRole('button', { name: /^查看运行 / }).click();
     const run = win.getByTestId('workflow-run-workspace');
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      win.setMinimumSize(640, 480);
+      win.setSize(960, 540);
+    });
+    await expect.poll(() => run.locator('.workflow-graph-viewport').evaluate(element => element.clientHeight)).toBeGreaterThanOrEqual(150);
+    await expect.poll(() => run.evaluate(element => element.scrollHeight <= element.clientHeight + 1)).toBe(true);
+    await win.screenshot({ path: info.outputPath('workflow-team-run-short.png'), animations: 'disabled' });
     const reviewEntry = run.getByRole('button', { name: '查看评审材料', exact: true });
     await expect(reviewEntry).toBeInViewport();
     await run.getByRole('tab', { name: /你确认裁决/ }).click();
@@ -546,6 +619,13 @@ test('在审批节点阅读主持裁决和各项评审后，拒绝并运行整�
     await expect(review).toBeVisible();
     await win.mouse.click(4, 80);
     await expect(review).toBeHidden();
+    await reviewEntry.click();
+    await expect(review).toBeVisible();
+    // A native close event can also be emitted without a cancel request.
+    await review.evaluate((element: HTMLDialogElement) => element.close());
+    await expect(win.locator('dialog.workflow-review-dialog')).toHaveCount(0);
+    await reviewEntry.click();
+    await expect(review).toBeVisible();
 
     await win.evaluate(() => window.api.themes.activate('light'));
     await expect.poll(() => win.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
@@ -554,7 +634,6 @@ test('在审批节点阅读主持裁决和各项评审后，拒绝并运行整�
       win.setMinimumSize(640, 640);
       win.setSize(720, 760);
     });
-    await reviewEntry.click();
     await expect(review.getByText(verdict, { exact: false })).toBeVisible();
     await expect(reject).toBeInViewport();
     await win.screenshot({ path: info.outputPath('workflow-team-review-light-narrow.png'), animations: 'disabled' });
@@ -569,7 +648,7 @@ test('在审批节点阅读主持裁决和各项评审后，拒绝并运行整�
     await reject.click();
     await expect(review).toBeHidden();
     await expect.poll(async () => (await readRun())?.run.graph).toMatchObject({
-      status: 'succeeded', nodes: { gate: { status: 'failed', error: 'Approval rejected' },
+      status: 'succeeded', nodes: { gate: { status: 'failed', errorCode: 'approval_rejected' },
         minutes: { status: 'skipped' }, checklist: { status: 'succeeded' } },
     });
     await expect(reviewEntry).toHaveCount(0);
@@ -673,7 +752,23 @@ test('未运行的图也有侧栏入口，在同一页面修改配置、启动�
     await win.screenshot({ path: info.outputPath('definition-configuration-dark.png'), animations: 'disabled' });
     await closeConfig.click();
     await expect(config).toBeHidden();
-    await page.getByRole('button', { name: '信任', exact: true }).click();
+    const trustEntry = page.getByRole('button', { name: '信任', exact: true });
+    await trustEntry.click();
+    const trustReview = win.getByRole('dialog', { name: '信任工作流版本' });
+    await expect(trustReview).toContainText('每 10 分钟');
+    const updatedFingerprint = await win.evaluate(async ({ ws, name, oldFingerprint }) => {
+      const current = await window.api.workflow.definitionDetails(ws, name);
+      const acceptedOldVersion = await window.api.workflow.trust(ws, name, oldFingerprint).catch(() => false);
+      return { version: current?.definition?.fingerprint, acceptedOldVersion };
+    }, { ws: workspaceId, name: definition.id, oldFingerprint: fingerprint });
+    expect(updatedFingerprint.acceptedOldVersion).toBe(false);
+    expect(updatedFingerprint.version).not.toBe(fingerprint);
+    await expect(trustReview).toContainText(updatedFingerprint.version!);
+    await trustReview.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(trustReview).toBeHidden();
+    await expect(page.getByText('已修改，待确认', { exact: true })).toBeVisible();
+    await trustEntry.click();
+    await trustReview.getByRole('button', { name: '确认信任', exact: true }).click();
     await expect(page.getByText('已信任', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: '启动运行', exact: true }).click();
     const start = win.getByRole('dialog', { name: '启动运行' });
@@ -722,6 +817,27 @@ test('未运行的图也有侧栏入口，在同一页面修改配置、启动�
     await expectWheelStaysLocal(win, body, [page, graphViewport, history]);
     await expect(save).toBeInViewport();
     await win.screenshot({ path: info.outputPath('definition-configuration-light-narrow.png'), animations: 'disabled' });
+
+    await closeConfig.click();
+    const scopedDefinition: WorkflowGraphDefinition = {
+      ...definition, id: 'scope-preview', name: '授权范围检查', architecture: 'sequential', inputs: [],
+      nodes: [
+        { id: 'check', name: '运行检查', type: 'command', config: { command: 'node', args: ['--version'] } },
+        { id: 'inspect', name: '查看状态', type: 'tool', config: { tool: 'host.sessions.observe', params: { view: 'minimal' } } }
+      ],
+      edges: [{ from: 'check', to: 'inspect' }], budget: { ...definition.budget, maxNodes: 2 }
+    };
+    const scopeDirectory = path.join(path.dirname(dir), scopedDefinition.id);
+    fs.mkdirSync(scopeDirectory, { recursive: true });
+    fs.writeFileSync(path.join(scopeDirectory, 'graph.json'), JSON.stringify(scopedDefinition));
+    await sidebar.getByRole('button', { name: /授权范围检查/ }).click();
+    await page.getByRole('button', { name: '信任', exact: true }).click();
+    await expect(trustReview).toContainText('node');
+    await expect(trustReview).toContainText('--version');
+    await expect(trustReview).toContainText('host.sessions.observe');
+    await win.screenshot({ path: info.outputPath('workflow-trust-scope-light.png'), animations: 'disabled' });
+    await trustReview.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(page.getByText('未信任', { exact: true })).toBeVisible();
   } finally {
     await app.evaluate(({ app: owner }) => owner.exit()).catch(() => {});
     await app.close().catch(() => {});
@@ -806,8 +922,7 @@ test('编辑现有节点的提示词和 Harness 后，新旧运行保留各自�
     }), { message }).toEqual([]);
     const readDefinition = () => win.evaluate(({ ws, id }) => window.api.workflow.definitionDetails(ws, id),
       { ws: workspaceId, id: definition.id });
-    const readRun = (id: string) => win.evaluate(({ ws, runId }) => window.api.workflow.runDetails(ws, runId),
-      { ws: workspaceId, runId: id });
+    const readRun = (id: string) => readWorkflowRun(win, workspaceId, id);
     const startAtApproval = async (expectedQuestion: string) => {
       await page.getByRole('button', { name: '启动运行', exact: true }).click();
       await win.getByRole('dialog', { name: '启动运行' }).getByRole('button', { name: '确认启动' }).click();
@@ -863,7 +978,7 @@ test('编辑现有节点的提示词和 Harness 后，新旧运行保留各自�
     expect(saved).toEqual({ ...definition, nodes: [savedApproval, { ...definition.nodes[1], task, routing: savedRoute }],
       roles: [{ ...definition.roles![0], responsibility }] });
     const nextFingerprint = (await readDefinition())?.definition?.fingerprint;
-    expect(nextFingerprint).toBeTruthy();
+    if (!nextFingerprint) throw new Error('The saved workflow must have a fingerprint');
     expect(nextFingerprint).not.toBe(fingerprint);
     await editObject.selectOption('role:auditor');
     await expect(settings.getByLabel('角色职责', { exact: true })).toHaveValue(responsibility);
@@ -891,6 +1006,9 @@ test('编辑现有节点的提示词和 Harness 后，新旧运行保留各自�
     await config.getByRole('button', { name: '关闭配置' }).click();
     await expect(config).toBeHidden();
     await page.getByRole('button', { name: '信任', exact: true }).click();
+    const trustReview = win.getByRole('dialog', { name: '信任工作流版本' });
+    await expect(trustReview).toContainText(nextFingerprint);
+    await trustReview.getByRole('button', { name: '确认信任', exact: true }).click();
     await expect(page.getByText('已信任', { exact: true })).toBeVisible();
     await startAtApproval(editedQuestion);
     const runs = (await readDefinition())?.runs ?? [];
@@ -1115,7 +1233,7 @@ test('连续两次定时触发复用同一个 Worker，会话重开后仍带着�
         { timeout: 20_000, message: `定时执行 ${round}` }).toBe(round);
       const nav = await navigation();
       const current = nav.runs.find(run => run.trigger === 'schedule')!;
-      const result = await win.evaluate(({ ws, runId }) => window.api.workflow.runDetails(ws, runId), { ws: workspaceId, runId: current.runId });
+      const result = await readWorkflowRun(win, workspaceId, current.runId);
       expect(result?.run.graph?.nodes.worker.output).toEqual({ tick: round, hasPriorContext: round === 2 });
       const sessionId = result?.run.sessions?.at(0);
       expect(sessionId).toBeTruthy();

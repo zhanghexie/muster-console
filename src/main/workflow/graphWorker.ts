@@ -1,4 +1,5 @@
 import { graphValueAt, type WorkflowGraphDefinition, type WorkflowGraphExpansion, type WorkflowGraphNode } from '../../shared/workflowGraph';
+import { WorkflowGraphError } from '../../shared/workflowRunErrors';
 import type { WorkflowGraphExecutionContext } from './graphEngine';
 
 export function graphWorkerPredecessors(definition: WorkflowGraphDefinition, nodeId: string): Set<string> {
@@ -101,7 +102,7 @@ export function graphExpansion(definition: WorkflowGraphDefinition, node: Workfl
   const candidates = node.config?.sourcePath
     ? [graphValueAt(values, node.config.sourcePath)].filter(isProposal)
     : upstreamProposals.length ? upstreamProposals : [graphValueAt(values, 'input.expansion')].filter(isProposal);
-  if (candidates.length !== 1) throw new Error('动态扩展需要一份明确的结构化计划，可通过来源路径指定');
+  if (candidates.length !== 1) throw new WorkflowGraphError('expansion_proposal_missing');
   const [{ key, nodes, edges, reason }] = candidates;
   return { key, nodes, edges, reason, expectedRevision: context.revision };
 }

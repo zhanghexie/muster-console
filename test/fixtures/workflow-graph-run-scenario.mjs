@@ -130,6 +130,29 @@ export default async function ({ page, capture, assert }) {
   assert.equal(await zoom.innerText(), zoomBeforeLog);
   await capture('scrolled-log');
 
+  const touch = await page.context().newCDPSession(page);
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 2 });
+  const dispatchTouch = (type, touchPoints) => touch.send('Input.dispatchTouchEvent', { type, touchPoints });
+  await page.getByRole('button', { name: '重置缩放' }).click();
+  const frame = await graph.boundingBox();
+  const x = frame.x + frame.width * .5, y = frame.y + 32;
+  const scrollLeft = await graph.evaluate(element => element.scrollLeft);
+  await dispatchTouch('touchStart', [{ x, y, id: 1 }]);
+  await dispatchTouch('touchMove', [{ x: x - 52, y: y + 26, id: 1 }]);
+  await dispatchTouch('touchEnd', []);
+  assert.ok(await graph.evaluate(element => element.scrollLeft) >= scrollLeft + 40, 'touch input pans the graph');
+  assert.equal(await drawer.count(), 0, 'touch panning does not activate a node');
+  const initialZoom = await zoom.innerText();
+  await dispatchTouch('touchStart', [{ x: x - 38, y, id: 1 }, { x: x + 38, y, id: 2 }]);
+  await dispatchTouch('touchMove', [{ x: x - 60, y, id: 1 }, { x: x + 60, y, id: 2 }]);
+  await dispatchTouch('touchEnd', []);
+  await page.waitForFunction(before => document.querySelector('button[aria-label="重置缩放"]').textContent !== before, initialZoom);
+  assert.ok(Number.parseInt(await zoom.innerText(), 10) > Number.parseInt(initialZoom, 10), 'two touch points zoom the graph');
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  await touch.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await touch.detach();
+  await capture('pinch-zoom');
+
   assert.equal(await page.getByRole('button', { name: '调整运行计划' }).count(), 0);
   await page.getByRole('button', { name: '取消运行', exact: true }).click();
   await page.getByRole('dialog', { name: '取消运行' }).waitFor();

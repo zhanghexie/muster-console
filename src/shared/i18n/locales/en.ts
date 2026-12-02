@@ -13,6 +13,7 @@
  */
 import { frag as agentchatFrag } from './fragments/agentchat';
 import { frag as workflowGraphRunFrag } from './fragments/workflow-graph-run';
+import { frag as workflowRunErrorsFrag } from './fragments/workflow-run-errors';
 import { frag as workflowPanelRedesignFrag } from './fragments/workflow-panel-redesign';
 import { frag as chatFrag } from './fragments/chat';
 import { frag as memoryCuratorFrag } from './fragments/memoryCurator';
@@ -1544,6 +1545,7 @@ export const en: Record<string, string> = {
   // ── 全量迁移批次片段（按区域，fragments/*.ts）──
   ...agentchatFrag,
   ...workflowGraphRunFrag,
+  ...workflowRunErrorsFrag,
   ...workflowPanelRedesignFrag,
   ...chatFrag,
   ...memoryCuratorFrag,

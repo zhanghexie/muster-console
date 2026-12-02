@@ -26,14 +26,15 @@ export function WorkflowSidebar({ workspaceId, definitions, activeWorkflowId, on
       aria-hidden={collapsed || undefined} ref={node => { if (node) node.inert = collapsed; }}>
     {presence.mounted && <div className="acc-body"><div className="session-list workflow-sidebar-list">
       {definitions.map(definition => {
-        const { workflowId, name, activeCount, needsInput, available } = definition;
-        const status = needsInput ? t('待你答复') : activeCount > 0 ? t('运行中') : !available ? t('已删除') : null;
+        const { workflowId, name, activeCount, needsInput, available, blockedCount = 0, pausedCount = 0 } = definition;
+        const status = needsInput ? t('待你答复') : activeCount > blockedCount + pausedCount ? t('运行中')
+          : blockedCount ? t('已阻塞') : pausedCount ? t('已暂停') : !available ? t('已删除') : null;
         return <button type="button" key={workflowId}
           className={`session-item workflow-sidebar-item${activeWorkflowId === workflowId ? ' is-pane-open is-pane-focused' : ''}`}
           aria-current={activeWorkflowId === workflowId ? 'page' : undefined}
           onClick={() => onSelect(workflowId)} title={name}>
           <IconWorkflow size={14} /><span className="workflow-sidebar-name">{name}</span>
-          {status && <StatusBadge attention={needsInput} label={status} />}
+          {status && <StatusBadge attention={needsInput || blockedCount > 0} label={status} />}
         </button>;
       })}
     </div></div>}

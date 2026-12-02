@@ -11,7 +11,8 @@ try {
   const compile = createSharedCompiler(repo, tmp);
   const { WorkflowGraphEngine } = await import(pathToFileURL(compile('main/workflow/graphEngine.ts')).href);
   const { graphAgentOutput, graphWorkerTask } = await import(pathToFileURL(compile('main/workflow/graphWorker.ts')).href);
-  const { validateWorkflowGraph, workflowGraphInputs, parseWorkflowGraphSnapshot, resolveWorkflowGraphNode } = await import(pathToFileURL(compile('shared/workflowGraph.ts')).href);
+  const { validateWorkflowGraph, workflowGraphInputs, parseWorkflowGraphSnapshot, resolveWorkflowGraphNode,
+    graphPredicateMatches, workflowGraphFailedPrerequisites, workflowGraphRetryBlocker } = await import(pathToFileURL(compile('shared/workflowGraph.ts')).href);
   const agent = id => ({ id, name: id, type: 'agent', task: id, isolate: true });
   const definition = (nodes, edges = []) => ({ version: 'graph.v1', id: 'test', name: 'Test', architecture: 'graph', nodes, edges,
     budget: { maxNodes: 20, maxConcurrency: 3, maxDurationMs: 60000, maxExpansions: 3, maxDepth: 3 } });
@@ -33,11 +34,29 @@ try {
   assert.throws(() => workflowGraphInputs({ inputs: [{ name: 'goal', type: 'string', required: true }] }, {}), /required/);
   assert.throws(() => workflowGraphInputs({ inputs: [{ name: 'goal', type: 'string', required: true }] }, { goal: '  ' }), /required/);
   assert.deepEqual(workflowGraphInputs({ inputs: [{ name: 'flag', type: 'boolean', default: true }] }, {}), { flag: true });
+  const requiredJson = { ...definition([agent('a')]), inputs: [{ name: 'params', type: 'json', required: true, default: { enabled: true } }] };
+  assert.deepEqual(workflowGraphInputs(requiredJson, {}), { params: { enabled: true } });
+  assert.throws(() => workflowGraphInputs(requiredJson, { params: null }), /Missing required input: params/);
+  assert.throws(() => workflowGraphInputs({ ...requiredJson, inputs: [{ ...requiredJson.inputs[0], default: null }] }, {}), /Missing required input: params/);
+  const oldRunWithNull = make(requiredJson).engine.snapshot;
+  oldRunWithNull.input.params = null;
+  assert.deepEqual(parseWorkflowGraphSnapshot(oldRunWithNull, 'run').input, { params: null });
+
+  const objectPredicate = { path: 'value', equals: { list: ['a', 'b'], review: { passed: true, score: 2 } } };
+  assert.equal(graphPredicateMatches({ value: { review: { score: 2, passed: true }, list: ['a', 'b'] } }, objectPredicate), true);
+  assert.equal(graphPredicateMatches({ value: { review: { score: 2, passed: true }, list: ['b', 'a'] } }, objectPredicate), false);
+  assert.equal(graphPredicateMatches({ value: { review: { score: '2', passed: true }, list: ['a', 'b'] } }, objectPredicate), false);
+  assert.equal(graphPredicateMatches({ value: new Date(0) }, { path: 'value', equals: {} }), false);
 
   let fixture = make(definition([agent('a'), agent('b')], [{ from: 'a', to: 'b' }]));
   assert.equal((await fixture.engine.run()).status, 'succeeded'); assert.deepEqual(fixture.calls, ['a', 'b']);
   fixture = make(definition([agent('a'), agent('b')], [{ from: 'a', to: 'b' }]), { executeAgent: async () => { throw new Error('bad'); } });
   let result = await fixture.engine.run(); assert.equal(result.nodes.b.status, 'blocked'); assert.equal(result.status, 'blocked');
+  assert.equal(result.nodes.b.errorCode, 'dependency_unsatisfied');
+  assert.deepEqual(workflowGraphFailedPrerequisites(result, 'b'), ['a']);
+  await assert.rejects(fixture.engine.retry('b'), { code: 'retry_node_unavailable' });
+  await assert.rejects(fixture.engine.resume(), { code: 'resume_unavailable' });
+  await assert.rejects(fixture.engine.pause(), { code: 'pause_unavailable' });
 
   const lead = { id: 'lead', name: 'Coordinator', responsibility: 'Resolve conflicting evidence.', coordinator: true };
   const builder = { id: 'builder', name: 'Builder', responsibility: 'Deliver verified work.' };
@@ -105,6 +124,90 @@ try {
   result = await fixture.engine.run(); assert.equal(result.nodes.approve.status, 'skipped'); assert.equal(result.nodes.b.status, 'succeeded');
   fixture = make(definition([condition, approve, agent('b')], routeEdges), { input: { flag: true } });
   assert.equal((await fixture.engine.run()).nodes.b.status, 'succeeded');
+  fixture = make(definition([condition, approve], [routeEdges[0]]), { input: { flag: false } });
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.route.status, 'failed');
+  assert.equal(result.nodes.route.errorCode, 'condition_no_match');
+  assert.equal(result.nodes.route.attempts[0].errorCode, 'condition_no_match');
+  assert.equal(result.events.find(event => event.type === 'node.failed').errorCode, 'condition_no_match');
+  assert.equal(workflowGraphRetryBlocker(result, 'route'), 'condition_no_match');
+  fixture = make(definition([condition]), { input: {} });
+  assert.equal((await fixture.engine.run()).nodes.route.errorCode, 'condition_input_missing');
+
+  const quorum = { id: 'collect', name: 'Collect', type: 'join', config: { policy: 'quorum', quorum: 2 } };
+  const selectedLanes = definition([quorum, agent('left'), agent('right'), condition], [
+    { from: 'route', to: 'left', condition: { path: 'matched', equals: true } },
+    { from: 'route', to: 'right', condition: { path: 'matched', equals: false } },
+    { from: 'left', to: 'collect' }, { from: 'right', to: 'collect' },
+  ]);
+  fixture = make(selectedLanes, { input: { flag: true } });
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.right.status, 'skipped');
+  assert.equal(result.nodes.collect.status, 'succeeded', 'deliberately skipped lanes do not count against quorum');
+  selectedLanes.edges[3].condition = { path: 'selected', equals: true };
+  fixture = make(selectedLanes, { input: { flag: true }, executeAgent: async node => {
+    if (node.id === 'left') throw new Error('applicable lane failed');
+    return { selected: false };
+  } });
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.collect.status, 'blocked', 'no result from a failed applicable lane cannot satisfy quorum');
+  assert.deepEqual(workflowGraphFailedPrerequisites(result, 'collect'), ['left']);
+
+  const quorumEdges = ['a', 'b'].map(from => ({ from, to: 'collect', condition: { path: 'selected', equals: true } }));
+  const quorumGraph = definition([quorum, agent('a'), agent('b')], quorumEdges);
+  fixture = make(quorumGraph, { executeAgent: async node => {
+    if (node.id === 'a') throw new Error('missing conditional result');
+    return { selected: true };
+  } });
+  assert.equal((await fixture.engine.run()).nodes.collect.status, 'blocked', 'a failed source cannot implicitly opt out of quorum');
+  fixture = make(quorumGraph, { executeAgent: async () => ({ selected: false }) });
+  assert.equal((await fixture.engine.run()).nodes.collect.status, 'skipped', 'a join with no selected lanes is skipped');
+
+  fixture = make(definition([approve]), { ask: async () => ({ approved: false }) });
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.approve.errorCode, 'approval_rejected');
+  delete result.nodes.approve.errorCode;
+  delete result.nodes.approve.attempts[0].errorCode;
+  assert.equal(parseWorkflowGraphSnapshot(result).nodes.approve.errorCode, 'approval_rejected', 'legacy approval outcomes are upgraded on read');
+  assert.equal(parseWorkflowGraphSnapshot(result).nodes.approve.attempts[0].errorCode, 'approval_rejected');
+
+  const approvalRoutes = definition([condition, approve, agent('execute'), agent('declined')], [
+    { from: 'route', to: 'approve', condition: { path: 'matched', equals: true } },
+    { from: 'route', to: 'execute', condition: { path: 'matched', equals: false } },
+    { from: 'approve', to: 'execute', when: 'success' },
+    { from: 'approve', to: 'declined', when: 'failure', condition: { path: '$', equals: false } },
+  ]);
+  fixture = make(approvalRoutes, { input: { flag: true }, ask: async () => false });
+  result = await fixture.engine.run();
+  assert.equal(result.status, 'succeeded', 'an explicit rejection route completes the workflow');
+  assert.equal(result.nodes.execute.status, 'skipped');
+  assert.equal(result.nodes.declined.status, 'succeeded');
+  assert.equal(result.nodes.approve.attempts[0].output, false);
+  assert.deepEqual(fixture.calls, ['declined']);
+  fixture = make(approvalRoutes, { input: { flag: true } });
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.execute.status, 'succeeded');
+  assert.equal(result.nodes.declined.status, 'skipped');
+
+  const approvalQuorum = definition([quorum, approve, agent('peer'), agent('declined')], [
+    { from: 'approve', to: 'collect' }, { from: 'peer', to: 'collect' },
+    { from: 'approve', to: 'declined', when: 'failure' },
+  ]);
+  fixture = make(approvalQuorum, { ask: async () => false });
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.collect.status, 'succeeded', 'an explicit approval rejection excludes its success lane from quorum');
+  assert.equal(result.nodes.declined.status, 'succeeded');
+  assert.equal(result.status, 'succeeded');
+
+  let approvalClock = 0;
+  const expiryRoutes = { ...approvalRoutes, nodes: approvalRoutes.nodes.map(node => node.id === 'approve'
+    ? { ...node, config: { ...node.config, expiresAfterMs: 1 } } : node) };
+  fixture = make(expiryRoutes, { input: { flag: true }, now: () => approvalClock, ask: async () => { approvalClock = 2; return false; } });
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.approve.errorCode, 'approval_expired');
+  assert.equal(result.nodes.execute.status, 'blocked', 'an expired approval does not deliberately exclude its success path');
+  assert.equal(result.nodes.declined.status, 'skipped', 'a predicate cannot mistake expiry for a recorded rejection');
+  assert.deepEqual(fixture.calls, []);
 
   // A failed durable-intent commit prevents every dispatch.
   let dispatched = 0;
@@ -120,6 +223,9 @@ try {
   assert.ok(parseWorkflowGraphSnapshot(result, 'run')); assert.equal(parseWorkflowGraphSnapshot(result, 'other'), null);
   assert.equal(parseWorkflowGraphSnapshot({ ...result, nodes: {} }), null);
   assert.equal(parseWorkflowGraphSnapshot({ ...result, events: [{ seq: 1, at: 1, type: 'a' }, { seq: 1, at: 2, type: 'b' }] }), null);
+  assert.equal(parseWorkflowGraphSnapshot({ ...result, events: [{ seq: 1, at: Number.MAX_VALUE, type: 'a' }] }), null);
+  assert.equal(parseWorkflowGraphSnapshot({ ...result, events: [{ seq: 1, at: 1, type: 'a', detail: {} }] }), null);
+  assert.equal(parseWorkflowGraphSnapshot({ ...result, nodes: { a: { ...result.nodes.a, retryRequired: true } } }), null);
 
   const expansionNode = { id: 'expand', name: 'Expand', type: 'expansion', config: { maxNodes: 2 } };
   const expansion = { key: 'plan-1', expectedRevision: 0, reason: 'Discovered tasks', nodes: [agent('child')], edges: [] };
@@ -157,7 +263,42 @@ try {
   await fixture.engine.run(); fail = false; await fixture.engine.retry('a'); result = await fixture.engine.run();
   assert.equal(result.status, 'succeeded'); assert.equal(result.nodes.a.attempts.length, 2); assert.equal(result.nodes.b.status, 'succeeded');
 
-  // Pausing stops new scheduling; already-dispatched work may finish. Revision is explicit and cannot rewrite started work.
+  const fallback = { id: 'fallback', name: 'Fallback', type: 'tool', config: { tool: 'report.update' } };
+  const failureRoute = definition([agent('a'), fallback], [{ from: 'a', to: 'fallback', when: 'failure' }]);
+  let fallbackCalls = 0;
+  fail = true;
+  const failureAdapters = {
+    executeAgent: async () => { if (fail) throw new Error('retry source'); return 'done'; },
+    executeOperation: async () => { fallbackCalls++; throw new Error('side effect uncertain'); },
+  };
+  fixture = make(failureRoute, failureAdapters);
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.fallback.status, 'failed');
+  await fixture.engine.retry('a');
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.fallback.status, 'failed', 'a still selected failed attempt keeps its failure');
+  assert.equal(fallbackCalls, 1, 'retrying an upstream node does not repeat a failed side effect');
+  await fixture.engine.retry('a');
+  const retrySnapshot = fixture.engine.snapshot;
+  assert.equal(retrySnapshot.nodes.fallback.status, 'pending', 'prior failure route is re-evaluated after retry');
+  fail = false;
+  fixture = make(failureRoute, { ...failureAdapters, initialSnapshot: retrySnapshot });
+  result = await fixture.engine.run();
+  assert.equal(result.status, 'succeeded');
+  assert.equal(result.nodes.fallback.status, 'skipped');
+  assert.equal(result.nodes.fallback.attempts[0].error, 'side effect uncertain');
+  assert.equal(result.nodes.fallback.attempts.length, 1);
+  assert.equal(fallbackCalls, 1);
+
+  const delivered = definition([agent('a'), agent('fallback'), agent('unrelated')], [{ from: 'a', to: 'fallback', when: 'failure' }]);
+  fixture = make(delivered, { executeAgent: async n => { if (n.id !== 'fallback') throw new Error('failure'); return 'delivered'; } });
+  result = await fixture.engine.run();
+  assert.equal(result.nodes.fallback.status, 'succeeded');
+  await assert.rejects(fixture.engine.retry('a'), { code: 'retry_delivered_downstream' });
+  assert.deepEqual(fixture.engine.snapshot, result, 'rejected retries leave delivered outputs and history intact');
+  assert.equal(workflowGraphRetryBlocker({ ...result, status: 'succeeded' }, 'a'), 'retry_delivered_downstream');
+
+  // Pausing stops new scheduling; already-dispatched work may finish.
   let finish, entered;
   const started = new Promise(resolve => { entered = resolve; });
   fixture = make({ ...definition([coordinator('a'), agent('b')], [{ from: 'a', to: 'b' }]), roles: [lead] }, {
@@ -165,13 +306,10 @@ try {
   });
   const running = fixture.engine.run(); await started; await fixture.engine.pause();
   assert.equal((await running).status, 'paused'); assert.equal(fixture.engine.snapshot.nodes.b.status, 'pending');
+  await assert.rejects(fixture.engine.retry('a'), { code: 'retry_running' });
   finish('done'); await new Promise(resolve => setTimeout(resolve, 0));
-  const revised = fixture.engine.snapshot.definition; revised.nodes[1].task = 'updated task';
-  await fixture.engine.revise(revised, 0, 'User clarified downstream task');
-  const invalidRevision = fixture.engine.snapshot.definition; invalidRevision.nodes[0].task = 'rewrite';
-  await assert.rejects(fixture.engine.revise(invalidRevision, 1, 'Invalid rewrite'), /started nodes/);
-  const reassignedRole = fixture.engine.snapshot.definition; reassignedRole.roles[0].coordinator = false;
-  await assert.rejects(fixture.engine.revise(reassignedRole, 1, 'Invalid role rewrite'), /started nodes or their roles/);
+  assert.equal(fixture.engine.snapshot.nodes.a.status, 'succeeded');
+  assert.equal(fixture.engine.snapshot.nodes.b.status, 'pending');
   await fixture.engine.resume(); assert.equal((await fixture.engine.run()).status, 'succeeded');
 
   // Cancellation wakes a run even when an external adapter never settles.
@@ -230,7 +368,7 @@ try {
   fixture = make(definition([nativeNodes[2]]), { input: { file: 123 }, executeOperation: async () => { operationCalls++; } });
   assert.equal((await fixture.engine.run()).nodes.read.status, 'failed'); assert.equal(operationCalls, 0);
   fixture = make(definition([nativeNodes[3]]));
-  assert.equal((await fixture.engine.run()).nodes.glob.status, 'failed', 'missing native adapter fails visibly');
+  assert.equal((await fixture.engine.run()).nodes.glob.errorCode, 'operation_adapter_unavailable', 'missing native adapter fails visibly');
   fixture = make(definition([nativeNodes[3]]));
   const nativeResume = fixture.engine.snapshot;
   nativeResume.nodes.glob = { id: 'glob', status: 'running', attempts: [{ id: 'glob:1', creationKey: 'run:glob:1', startedAt: Date.now(), status: 'running' }] };
@@ -243,6 +381,6 @@ try {
   assert.equal((await fixture.engine.run()).status, 'succeeded'); assert.equal(maxAsks, 1);
   assert.ok(fixture.writes.some(s => s.nodes.decision.status === 'waiting-input'));
   fixture = make(definition([expansionNode]));
-  for (const operation of nativeNodes) await assert.rejects(fixture.engine.commitExpansion(expansionNode, { ...expansion, nodes: [operation], edges: [] }), /Untrusted expansion/);
+  for (const operation of nativeNodes) await assert.rejects(fixture.engine.commitExpansion(expansionNode, { ...expansion, nodes: [operation], edges: [] }), { code: 'expansion_native_operation' });
   console.log('ok: graph validation, durable resume, teams, four joins, branches, expansion, repeat, controls, native operations/bindings, serialized decisions, untrusted operation/routing rejection');
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

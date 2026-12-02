@@ -51,6 +51,7 @@
 }
 
 .workflow-review-dialog:is([data-mp-stage='enter'], [data-mp-stage='out'])::backdrop { opacity: 0; }
+.workflow-review-dialog[data-mp-stage='out']::backdrop { transition: opacity var(--dur-exit) var(--ease-exit); }
 :root[data-ui-motion='reduced'] .workflow-review-dialog::backdrop { transition: none; }
 @media (prefers-reduced-motion: reduce) {
   .workflow-review-dialog::backdrop { transition: none; }
@@ -82,7 +83,7 @@
   min-width: 0;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-card);
-  background: var(--interaction-hover);
+  background: var(--surface-raised);
 }
 
 .workflow-review-primary h2 {

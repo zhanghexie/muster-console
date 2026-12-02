@@ -587,14 +587,14 @@ const api = {
       ipcRenderer.invoke('workflow:updateDefinition', workspaceId, workflowId, edit),
     start: (workspaceId: string, workflowId: string, args: Record<string, unknown>, fingerprint: string): Promise<string | null> =>
       ipcRenderer.invoke('workflow:start', workspaceId, workflowId, args, fingerprint),
-    runDetails: (workspaceId: string, runId: string): Promise<import('../shared/workflow').WorkflowRunDetails | null> =>
+    runDetails: (workspaceId: string, runId: string): Promise<import('../shared/workflow').WorkflowRunDetailsResult> =>
       ipcRenderer.invoke('workflow:runDetails', workspaceId, runId),
     overview: (workspaceId: string): Promise<import('../shared/workflow').WorkflowOverview> =>
       ipcRenderer.invoke('workflow:overview', workspaceId),
-    /** 答复问用户的问题（answer：单选为选项原文，多选为数组，自由作答为文字） */
-    answer: (workspaceId: string, runId: string, askId: string, answer: string | string[]): Promise<boolean> =>
+    /** 审批传布尔决策。问题表单可传选项原文、选项数组或文字。 */
+    answer: (workspaceId: string, runId: string, askId: string, answer: boolean | string | string[]): Promise<boolean> =>
       ipcRenderer.invoke('workflow:answer', workspaceId, runId, askId, answer),
-    trust: (workspaceId: string, name: string): Promise<boolean> => ipcRenderer.invoke('workflow:trust', workspaceId, name),
+    trust: (workspaceId: string, name: string, fingerprint: string): Promise<boolean> => ipcRenderer.invoke('workflow:trust', workspaceId, name, fingerprint),
     revokeTrust: (workspaceId: string, name: string): Promise<boolean> =>
       ipcRenderer.invoke('workflow:revokeTrust', workspaceId, name),
     /** 停用 / 启用该工作流的定时与事件触发（文件不动） */

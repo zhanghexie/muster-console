@@ -1,19 +1,21 @@
-import React, { useId, useLayoutEffect, useRef } from 'react';
+import React, { useId, useRef } from 'react';
 import { t } from '../../../shared/i18n';
 import { IconClose } from '../components/icons';
 import { usePresence } from '../components/motion';
 import { useDomEvent } from '../hooks/useDomEvent';
+import { useOverlayFocus } from '../hooks/useOverlayFocus';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { isInsideOverlay } from '../keybindings/overlayStack';
 import './WorkflowWorkspaceLayout.css';
 
 export function WorkflowSideCard({
-  open, visible = true, title, label, subtitle, actions, footer, children, onClose, closeLabel, className, id, contentKey, role = 'dialog'
+  open, visible = true, title, label, labelledBy, subtitle, actions, footer, children, onClose, closeLabel, className, id, contentKey, role = 'dialog'
 }: {
   open: boolean;
   visible?: boolean;
   title: string;
   label?: string;
+  labelledBy?: string;
   subtitle?: React.ReactNode;
   actions?: React.ReactNode;
   footer?: React.ReactNode;
@@ -26,28 +28,18 @@ export function WorkflowSideCard({
   role?: 'dialog' | 'tabpanel';
 }): React.JSX.Element | null {
   const card = useRef<HTMLElement>(null);
-  const trigger = useRef<HTMLElement | null>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const blankPress = useRef<{ pointerId: number; x: number; y: number } | null>(null);
   const headingId = useId();
   const shown = open && visible;
   const presence = usePresence(shown);
   const interactive = shown && presence.mounted && presence.stage !== 'out';
+  const restoreFocus = useOverlayFocus(interactive, card, role === 'dialog' ? closeButton : undefined);
+  if (!interactive) blankPress.current = null;
   const dismiss = (): void => {
-    if (card.current?.contains(document.activeElement)) trigger.current?.focus({ preventScroll: true });
+    restoreFocus();
     onClose();
   };
-
-  useLayoutEffect(() => {
-    if (!interactive) {
-      blankPress.current = null;
-      return;
-    }
-    const current = document.activeElement;
-    if (!(current instanceof HTMLElement) || card.current?.contains(current)) return;
-    trigger.current = current;
-    if (role === 'dialog' && current.matches(':focus-visible')) closeButton.current?.focus({ preventScroll: true });
-  }, [interactive, role]);
 
   useOverlayDismiss(interactive, dismiss);
   const outside = (target: EventTarget | null): boolean => target instanceof Element
@@ -77,7 +69,7 @@ export function WorkflowSideCard({
   }, true);
 
   if (!presence.mounted) return null;
-  return <section ref={card} id={id} role={role} aria-label={label} aria-labelledby={label ? undefined : headingId}
+  return <section ref={card} id={id} role={role} aria-label={label} aria-labelledby={labelledBy ?? (label ? undefined : headingId)}
     className={`workflow-side-card mp-panel${className ? ` ${className}` : ''}`}
     data-overlay-root="" aria-hidden={!interactive || undefined} {...presence.spread} {...(!interactive ? { inert: '' } : {})}>
     <header className="workflow-side-card-header">
