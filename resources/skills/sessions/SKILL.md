@@ -1,7 +1,7 @@
 ---
-x-muster-version: 0.1.4
+x-muster-version: 0.1.5
 name: sessions
-description: Reference for host.sessions.create routing, configuration references and the session management family.
+description: Reference for host.sessions.create routing, session management, and host.mail.read pagination.
 ---
 
 # Session tools
@@ -63,6 +63,12 @@ A `targetRef` is bound to the workspace source, expires when superseded, and mus
 - `host.sessions.search` — find sessions by text.
 - `host.sessions.setStatus` — report `phase: "needs_you"` for required user action and say what is needed. Report `phase: "done"` when an explicit task is delivered, verified and needs no user action. End ordinary conversation naturally. The host determines idle from turn activity. An optional `note` of up to 10 Unicode characters updates the capsule.
 - `host.sessions.interrupt` / `delete` / `select` / `recover` / `restart` — lifecycle operations; all require explicit session ids.
+
+## Reading session mail
+
+`host.mail.read()` opens a batch of unread bodies. Process the returned messages and save `nextCursor` as a checkpoint. Continue with `{ cursor: nextCursor }` while `hasMore` is `true`. Stop at `hasMore: false`, `reason: "empty"`, or an unchanged cursor. On an older host without `hasMore`, use the empty-page and cursor checks. Set a call limit for scripted reads.
+
+For a single letter, pass `messageId` and follow `nextOffset` with `bodyOffset` until it is `null`. Use `host.waitFor` to wait for new mail.
 
 ## Terminal capture
 

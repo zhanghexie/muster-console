@@ -165,7 +165,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'sessions.readMessages',
     summary: "Read mail and continue pages",
-    description: "Read mail only: batch unread bodies, page with cursors. wakeDeferred gives the reason and retryWhileUnread; wakeError is a delivery exception. For read messages, see read and readAt. To wait for a reply, event or session state, arm waitFor and keep working; continuation uses ordinary input at your turn boundary, or earlier if preempt is available.",
+    description: "Read mail in batches. Follow nextCursor only if hasMore=true. Stop at hasMore=false or reason=empty. Save nextCursor as a checkpoint for later arrivals. Use host.waitFor to wait for new mail. wakeDeferred gives the reason and retryWhileUnread, wakeError is a delivery exception, and read/readAt record opened mail.",
     dangerous: false,
     parameters: {
       type: 'object',
@@ -181,7 +181,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
         length: { type: 'number', description: "Single-body page: 1-5000 chars, default 4000. Batch: at most 5000 per mail." },
         includeBody: { type: 'boolean', description: "Inbox default true. False previews without marking read; unreturned pages stay unread." },
         maxChars: { type: 'number', description: "Batch JSON budget: default 8000, max 10000; insufficient budget errors without marking read." },
-        cursor: { type: 'string', description: "Mailbox/box/workspace-bound; start=beginning. nextCursor includes body tails; reuse original for replay." }
+        cursor: { type: 'string', description: "The cursor is bound to the mailbox, box and workspace. Use start to read from the beginning. Resume with a saved nextCursor, or reuse cursor to replay." }
       }
     }
   },

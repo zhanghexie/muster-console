@@ -11,11 +11,11 @@
 | 动作 | 实际含义 |
 |---|---|
 | `host.mail.send({to,text,subject?,kind?,replyTo?,idempotencyKey?,interrupt?})` | 正文先完整持久保存，返回 `receipt=stored`、`messageId`、`mailboxWorkspaceId`、`read`；保存不等于已读或已处理 |
-| `host.mail.read()` | 默认批量返回未读正文，预算外保留未读；返回稳定 cursor/nextCursor |
+| `host.mail.read()` | 默认批量返回未读正文，预算外的邮件保留未读。`hasMore` 标记当前是否还有下一页。`nextCursor` 记录续收位置 |
 | `host.mail.read({includeBody:false})` | 只预览摘要、不标读，保留筛选与 offset |
 | `host.mail.read({messageId,bodyOffset?,length?})` | 分页打开正文，跟随 nextOffset；只有收件 AI 打开才写 read/readAt，任一页打开即已读，不代表全文读完 |
 | `host.mail.read({includeBody:true,unreadOnly:true,limit?,maxChars?})` | 主动一次取得若干封未读正文页；只有实际返回的正文页标读，预算以外的信件保持未读 |
-| `host.mail.read({includeBody:true,cursor?})` | 立即读取当前邮件并返回稳定 cursor/nextCursor；等待邮件、事件或会话状态使用 `host.waitFor` |
+| `host.mail.read({includeBody:true,cursor?})` | 立即从保存的位置读取邮件。`hasMore` 为 `true` 时继续使用 `nextCursor`。等待邮件、事件或会话状态使用 `host.waitFor` |
 | `host.mail.read({box:"sent"})` | 列寄件记录和收件 AI 的 read/readAt；寄件人读自己寄出的正文不改变回执 |
 | 界面预览 | 宿主 UI 只看当前工作区的信件，不代替收件 AI 标读；调度工具调用则只看自身邮箱 |
 
@@ -54,15 +54,18 @@ message 的 to 支持直接会话、scheduler 和 parent（由可信父关系解
 const batch = await host.mail.read({
   includeBody: true, unreadOnly: true, limit: 8, maxChars: 8000
 });
-// 保留 batch.cursor 以便重放；处理接受本批后保存 batch.nextCursor。
-await host.mail.read({ includeBody: true, cursor: batch.nextCursor });
+// 处理本批 messages 后保存 batch.nextCursor，供以后继续接收。
+if (batch.hasMore) {
+  const nextBatch = await host.mail.read({ includeBody: true, cursor: batch.nextCursor });
+  // 处理 nextBatch.messages，继续检查 hasMore。
+}
 // 等回信时先武装一次续接，再继续其他工作。
 host.waitFor({ condition: { kind: 'mail', from: childId }, note: '收到回信后核对结果' });
 ```
 
-- `reason=mail` 表示本次返回邮件，`empty` 表示当前无内容。等待条件、超时及会话状态不由收信接口处理。
+- `hasMore` 根据本次查询的快照判断剩余邮件与当前信件的正文续页。长信即使已写入已读回执，正文有剩余时仍返回 `hasMore: true`。最后一页和空页都返回 `hasMore: false`，并提供可保存的 `nextCursor`。脚本应设读取次数上限，收到 `reason: "empty"` 或游标未前进时也停止。等待新信使用 `host.waitFor`。
 - 游标绑定可信邮箱、box 和 mailboxWorkspaceId，带每个存储工作区的单调 sequence、可选正文偏移和 since。重启后无需会话内存即可续收；新邮件、已读变化或系统时钟倒退不会挤动已有位置。多个工作区按队首时间合并，始终保持各自 sequence 前缀，不因时间回退漏信。
-- `cursor` 可重放已读正文；`nextCursor` 向前续收。指定游标后不再按 unreadOnly 过滤，避免已写回执但响应丢失的信无法重取；首次无游标才按 unreadOnly 筛选。`since` 只在首次设置，游标续收沿用；批量模式不用 offset。cursor=start 的请求可重试，首次无游标响应丢失时也可从 start 或单封 ID 恢复。
+- `cursor` 可重放已读正文，`nextCursor` 记录下一次读取的起点。指定游标后不再按 unreadOnly 过滤，避免已写回执但响应丢失的信无法重取；首次无游标才按 unreadOnly 筛选。`since` 只在首次设置，游标续收沿用；批量模式不用 offset。cursor=start 的请求可重试，首次无游标响应丢失时也可从 start 或单封 ID 恢复。
 - 计数有各自时点：读信提醒是该次通知批次的新信数，不是持续变化的总未读数；正文结果 `unread` 已扣除本次打开的未读信。预览列表 `total`/`unread` 则统计筛选后的结果；默认 inbox 只看未读。28 封未读打开 8 封后返回 20，再打开 3 封返回 17；游标取到此前已读的信时，未读数不下降。机械态势的 `scheduler unread mail` 只数调度普通来信，收信/已读落盘后合并刷新，旧上下文里的快照不是实时计数。
 - 取消或断线与宿主感知取消之间存在网络竞争，已完成的读取/回执不回滚，原游标仍能重放。已读不证明模型已接收或处理，只有调用方接受并保存 nextCursor 才推进自己的接收进度。
 - `phase` 是独立的看板状态，`busy` 和 `lifecycle` 描述运行状态；同一快照出现 `phase=idle` 与 `busy=true` 表示仍在执行，不是冲突。`busy=null` 表示无法确定，不能当成已停止；即便运行结束也不能据此判定任务成功或邮件已交付。
@@ -194,7 +197,7 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `test/mailbox-runtime-communication.mjs`：真实 RuntimeHost 的内置 TUI 通道，普通原生队列、父对子原生插话、同信并发去重、Pi 消息接收、deferred 恢复、未知/无效/换代回执留信且不切键盘。`gui-host-lifecycle.mjs` 覆盖 Host 路由、可信身份与迟到受理不制造幽灵回合。
 
 - `test/mailbox-scheduler.mjs` 运行真实调度 send/gate 管线，验证延迟准入、固定通知 ID、满输入队列不接提醒和已读取消；`test/mailbox.mjs`：12 封信不占队列、长正文分页还原、读信身份、寄件回执、跨区回复、幂等、同批去重、失败留信、200 条以上保留、坏索引、停止 CLI 与 blocked 守卫。
-- `test/mailbox-receive.mjs`：立即取信、响应总预算、未返回信保留未读、长信游标还原、旧游标重放、跨区时钟倒退、旧索引序号稳定、超时/取消清理、回执写前取消、观察失败/启动/删除/调度收口和历史完成去重。
+- `test/mailbox-receive.mjs`：立即取信、末页与空页结束标记、断点续收、响应总预算、未返回信保留未读、长信游标还原、旧游标重放、跨区时钟倒退、旧索引序号稳定、超时/取消清理、回执写前取消、观察失败/启动/删除/调度收口和历史完成去重。
 - `test/worker-initial-assignment.mjs`：空会话无唤醒、短信无需读正文工具、有界长信偏移、并发及换调用方重试复用首信、实际投递与已读分离、未知状态重启不重放、旧首信和普通来信兼容。
 - `test/mailbox-interrupt.mjs`、`test/mailbox-interrupt-pty.mjs`：调度和父子权限、同信重试/不同信并发、先存信、GUI abort 失败；真实受控 Node PTY 的 Ctrl+C、idle/退出后读信和写入失败留信。真实外部 CLI 的状态上报差异须另验。
 - `test/host-tool-cancellation.mjs`：真实 stdio 入口 + 官方 MCP 客户端 + HTTP 网关取消；请求 ID 隔离与清理、网关关闭中止、正常请求结束不误取消。`test/e2e/subagent-role-avatar.spec.ts`：真实 Windows Electron 经工具创建、寄信、读信与父对子打断；等待/取消边界另由离线真实网关测试覆盖。
