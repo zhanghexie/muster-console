@@ -74,6 +74,7 @@ function AgentComposerInner({
   queuedItems,
   onCancelQueued,
   onSendNow,
+  resolveSendNowText,
   onSendNowFallback,
   onEditQueued,
   onReorderQueued,
@@ -121,7 +122,7 @@ function AgentComposerInner({
   const [triggerStart, setTriggerStart] = useState(0);
   const [activeIdx, setActiveIdx] = useState(0);
   const { value: fallbackText, request: requestFallback, settle: settleFallback } =
-    usePendingDecision<string, 'sent' | 'failed'>(draftBucket, 'failed');
+    usePendingDecision<string, 'sent' | 'failed' | 'cancelled'>(draftBucket, 'cancelled');
   const editableRef = useRef<ComposerEditableHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -141,6 +142,32 @@ function AgentComposerInner({
   const sendDraft = validateSend(onSend);
   const sendQueued = validateSend(onSendResolved ?? onSend);
   const sendNow = onSendNowResolved ?? onSendNow;
+  const steerOnEnter = !!onSendNow && !creation && busy && !backgroundBusy && !inputPendingQuestion && imgs.images.length === 0;
+  const sendDraftNow = async (text: string): Promise<boolean> => {
+    if (!onSendNow) return false;
+    const resolvedText = resolveSendNowText?.(text) ?? text;
+    if (hasWorkerModelMentions(text) && !await modelMention.validate(text)) return false;
+    const result = await onSendNow(resolvedText).catch(() => 'failed');
+    if (result === 'unsupported' && onSendNowFallback) {
+      const fallback = await requestFallback(resolvedText);
+      if (fallback === 'failed') notifyComposerError(t('立即发送失败，请重试'));
+      return fallback === 'sent';
+    }
+    if (result === 'failed') notifyComposerError(t('立即发送失败，请重试'));
+    if (result === 'unsupported') notifyComposerError(t('当前引擎不支持立即插话，请稍后重试'));
+    if (result === 'queued') notifyComposerError(t('当前回合不接受插话，已加入排队末尾'));
+    return result === 'sent' || result === 'steered' || result === 'queued';
+  };
+  const completeFallback = async (method: 'mail' | 'interrupt') => {
+    if (fallbackText === null || !onSendNowFallback) return;
+    try {
+      const text = method === 'mail' ? serializeWorkerModelMentions(fallbackText) : fallbackText;
+      const ok = await modelMention.validate(fallbackText) && await onSendNowFallback(text, method);
+      settleFallback(ok ? 'sent' : 'failed');
+    } catch {
+      settleFallback('failed');
+    }
+  };
   const fillDraft = (
     text: string,
     images?: Array<{ id: string; data: string; mimeType: string; name?: string; size?: number; url?: string }>
@@ -164,7 +191,7 @@ function AgentComposerInner({
     onSendNow: sendNow ? text => hasWorkerModelMentions(text)
       ? modelMention.validate(text).then(valid => valid ? sendNow(text) : 'failed')
       : sendNow(text) : undefined,
-    onSendNowFallback: onSendNowFallback ? requestFallback : undefined,
+    onSendNowFallback: onSendNowFallback ? async text => await requestFallback(text) === 'sent' ? 'sent' : 'failed' : undefined,
     onCancelQueued,
     onEditQueued,
     onReorderQueued,
@@ -260,6 +287,7 @@ function AgentComposerInner({
     onCompact,
     onRecordRequests,
     onSend: sendDraft,
+    onSendNow: steerOnEnter ? sendDraftNow : undefined,
     onStop,
     onLocalCommand,
     tosend: queue.tosend,
@@ -419,11 +447,13 @@ function AgentComposerInner({
                   : inputPendingQuestion && !imgs.images.length
                     ? t('输入选项作答，或发送新消息')
                   : busy
-                    ? queue.tosend.length > 0
-                      ? t('Agent 正在工作，Enter 加入手动确认发送…')
-                      : backgroundBusy
-                        ? t('后台处理中，发送后将排队…')
-                        : t('Agent 正在工作，输入内容发送后将排队…')
+                    ? steerOnEnter
+                      ? t('Agent 正在工作，Enter 插话…')
+                      : queue.tosend.length > 0
+                        ? t('Agent 正在工作，Enter 加入手动确认发送…')
+                        : backgroundBusy
+                          ? t('后台处理中，发送后将排队…')
+                          : t('Agent 正在工作，输入内容发送后将排队…')
                     : allowImages
                       ? t('对 Agent 说点什么（可粘贴/选择文件，/ 快捷指令，Enter 发送）')
                       : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）')
@@ -565,6 +595,7 @@ function AgentComposerInner({
                   submitting={send.submitting}
                   busy={busy}
                   backgroundBusy={backgroundBusy}
+                  steerOnEnter={steerOnEnter}
                   onStop={onStop}
                   inputLocked={inputLocked || !!qip.cmdMode || imgs.loading}
                   hasText={draft.hasText && !qip.cmdMode}
@@ -581,17 +612,9 @@ function AgentComposerInner({
       </div>
       <SteerFallbackDialog
         text={fallbackText === null ? null : summarizeWorkerModelMentions(fallbackText)}
-        onCancel={() => settleFallback('failed')}
-        onMail={() => { void (async () => {
-          const text = fallbackText ?? '';
-          const ok = await modelMention.validate(text) && await onSendNowFallback?.(serializeWorkerModelMentions(text), 'mail');
-          settleFallback(ok ? 'sent' : 'failed');
-        })(); }}
-        onInterrupt={() => { void (async () => {
-          const text = fallbackText ?? '';
-          const ok = await modelMention.validate(text) && await onSendNowFallback?.(text, 'interrupt');
-          settleFallback(ok ? 'sent' : 'failed');
-        })(); }}
+        onCancel={() => settleFallback('cancelled')}
+        onMail={() => void completeFallback('mail')}
+        onInterrupt={() => void completeFallback('interrupt')}
       />
       <WorkerTargetDialog mention request={modelMention.request} onClose={modelMention.close} onSelect={modelMention.apply} />
     </>

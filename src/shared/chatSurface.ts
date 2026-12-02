@@ -272,8 +272,8 @@ export interface ChatSurfaceActions {
   /** 返回是否受理（false 时 Composer 保留草稿不丢稿） */
   send(text: string, images?: ChatImageAttachment[]): Promise<boolean>;
   /**
-   * 立即发送（统一排队面板「立即」）：空闲 = 正常发送；忙 = 插话（steer）当前
-   * 回合，引擎不支持时回落排队。供插话按钮与手动确认行直接触发。
+   * 立即发送（输入框 Enter、排队面板「立即」）：空闲时正常发送，忙时尝试插话。
+   * 引擎不支持时，GUI 由 Composer 请求兜底决定，调度可回落排队。
    * **仅文本**：steer 不带图片，带图消息走 `send` 排队（面板对带图行禁用「立即」）。
    */
   sendNow?(text: string): Promise<SendNowResult>;

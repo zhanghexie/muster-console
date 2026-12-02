@@ -385,10 +385,6 @@ export function ChatSurfaceView(props: {
     [expandForSend]
   );
   const sendNowAction = surface.actions.sendNow;
-  const onSendNow = useCallback(
-    (text: string) => sendNowAction!(expandText(text)),
-    [sendNowAction, expandText]
-  );
   const editQueuedAction = surface.actions.editQueued;
   const onEditQueued = useCallback(
     (id: string, text: string) => editQueuedAction?.(id, text),
@@ -589,7 +585,8 @@ export function ChatSurfaceView(props: {
       disabled={props.disabled}
       queuedItems={s.queuedItems}
       onCancelQueued={surface.actions.cancelQueued}
-      onSendNow={sendNowAction ? onSendNow : undefined}
+      onSendNow={onSendProp ? undefined : sendNowAction}
+      resolveSendNowText={expandText}
       onSendNowFallback={gui ? surface.actions.sendNowFallback : undefined}
       onEditQueued={editQueuedAction ? onEditQueued : undefined}
       onReorderQueued={reorderQueuedAction ? onReorderQueued : undefined}
@@ -616,7 +613,7 @@ export function ChatSurfaceView(props: {
       prepareManualDraft={props.notesHost?.prepareManualDraft}
       restoreManualDraft={props.notesHost?.restoreManualDraft}
       onSendResolved={onSendResolved}
-      onSendNowResolved={sendNowAction}
+      onSendNowResolved={onSendProp ? sendNowAction : undefined}
       noteTokens={props.notesHost?.tokens}
       onNoteTokenClick={props.notesHost?.onTokenClick}
       onNoteTokenDelete={props.notesHost?.onTokenDelete}

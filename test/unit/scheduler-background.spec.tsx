@@ -151,7 +151,7 @@ describe('调度后台活动', () => {
     expect(screen.getByTestId('preview').textContent).toBe(msg.content);
     act(() => api.emit('agent:message', { workspaceId, id: 'foreground', role: 'assistant', content: '', createdAt: 5 }));
     const foregroundStop = screen.getByRole('button', { name: '停止' });
-    expect(foregroundStop.title).toContain('Enter 加入自动队列');
+    expect(foregroundStop.title).toMatch(/Enter 插话.*(?:Ctrl|⌘)\+Enter 加入自动队列/);
     expect(editor.getAttribute('aria-placeholder')).not.toContain('后台');
     expect(editor.textContent).toBe('我还没发送的草稿');
     fireEvent.click(foregroundStop);

@@ -338,8 +338,9 @@ export const frag: Record<string, string> = {
   '排队自动发送': 'Send automatically in order',
   '手动确认发送': 'Send after confirmation',
   '关闭批注': 'Close annotation',
-  'Enter 留待确认': 'Enter to hold for confirmation',
-  'Enter 加入自动队列': 'Enter to queue',
+  'Enter 插话': 'Enter to interject',
+  '{{shortcut}} 留待确认': '{{shortcut}} to hold for confirmation',
+  '{{shortcut}} 加入自动队列': '{{shortcut}} to queue',
   '选择建议，按 Tab 填入': 'Choose a suggestion and press Tab to fill it in',
   'Shift+Tab 切换建议，Tab 填入': 'Shift+Tab to switch suggestions, Tab to fill in',
   '输入回复，Enter 回答提问': 'Type a reply and press Enter to answer',
@@ -461,6 +462,7 @@ export const frag: Record<string, string> = {
 
   // ── 输入区：输入框 / 发送 / 停止 ──
   '后台处理中，发送后将排队…': 'Working in the background. New messages will be queued…',
+  'Agent 正在工作，Enter 插话…': 'Agent is working. Press Enter to interject…',
   'Agent 正在工作，输入内容发送后将排队…': 'Agent is working; what you send will be queued…',
   '对 Agent 说点什么（可粘贴/选择图片，/ 快捷指令，Enter 发送）':
     'Say something to the agent (paste/pick images, / for commands, Enter to send)',

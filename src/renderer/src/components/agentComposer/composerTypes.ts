@@ -1,5 +1,5 @@
 import type { GuiWorkerMode, ChatImageAttachment } from '../../../../shared/types';
-import type { ChatSurfaceKind, ChatEngineSlashCommand } from '../../../../shared/chatSurface';
+import type { ChatSurfaceKind, ChatEngineSlashCommand, SendNowResult } from '../../../../shared/chatSurface';
 import type { CodexModelListItem } from '../../../../shared/codexModels';
 import type { SetModelConfigurationInput, SetModelConfigurationResult } from '../../../../shared/harnessPicker';
 import type { PickerBoundTarget } from '../HarnessModelPicker';
@@ -81,8 +81,10 @@ export interface Props {
   queuedItems?: ReadonlyArray<{ id: string; text: string; imageCount?: number }>;
   /** 撤回一条排队消息（自动泳道删除/立即出列时先摘排队副本） */
   onCancelQueued?: (messageId: string) => void;
-  /** 立即发送：空闲=正常发；忙=插话（steer）当前回合；不支持时回落排队 */
-  onSendNow?: (text: string) => Promise<'sent' | 'steered' | 'unsupported' | 'queued' | 'failed'>;
+  /** 忙时优先插话。草稿和队列都以已展开的正文调用。 */
+  onSendNow?: (text: string) => Promise<SendNowResult>;
+  /** 展开草稿批注，供立即发送和兜底弹窗共用同一份正文。 */
+  resolveSendNowText?: (text: string) => string;
   onSendNowFallback?: (text: string, method: 'mail' | 'interrupt') => Promise<boolean>;
   /** 改写一条排队消息（自动泳道行内编辑） */
   onEditQueued?: (messageId: string, text: string) => void;

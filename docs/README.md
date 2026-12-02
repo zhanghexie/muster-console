@@ -110,7 +110,7 @@
 | [features/turn-checkpoint.md](features/turn-checkpoint.md) | **轮次文件改动与 checkpoint**：GUI/调度轮末文件卡、悬浮 Diff 与右侧审阅；中断后编辑/发送前询问回退；并行会话同文件冲突静默记录并在回退时说明；可核实归属的文本修改支持回退，内容/文件指纹/活动回合/可写范围校验保留后续修改；shell 和仅有路径的 runtime 事件标明来源未确认。工具边界 checkpoint 元信息继续保留 |
 | [features/composer-rich-input.md](features/composer-rich-input.md) | **Composer 富文本输入**：contenteditable 输入核替代 textarea+镜像层，批注/@文件//技能为原子胶囊（整删/跳光标/真 hover）；同步回路、序列化契约不变、粘贴净化与已知边界 |
 | [features/suggestion-capsules.md](features/suggestion-capsules.md) | **建议胶囊与回复补全**：GUI、调度和 CLI 模型提供最多 3 条建议回复，空输入框灰字预览、胶囊切换、Tab 接受为草稿；调度提问卡选项不进入建议框 |
-| [features/send-queue-panel.md](features/send-queue-panel.md) | **统一排队面板**：输入框上方合并「排队自动发送（busy 队列）」与「手动确认发送」双泳道+分割线；拖拽排序（跨泳道拖=转手动确认）/行内编辑/删除、回车按手动泳道空否分流、「立即」= steer 插话（两表面 sendNow 管道）；原 /tosend 命令已删（存储沿用） |
+| [features/send-queue-panel.md](features/send-queue-panel.md) | **统一排队面板**：自动与手动确认双泳道支持拖拽排序、编辑与删除；忙时 Enter 优先插话，Ctrl/Cmd+Enter 沿用排队分流；队列行「立即」复用插话路径 |
 | [features/multimodal-input.md](features/multimodal-input.md) | **多模态输入（附件链路）**：任意文件粘贴/选择/拖入，原生输入→PDF/PPT 有界页面预览→文字/视频抽帧→路径回退；模型按页/文字/视频区间续读工具，源文件随会话管理、元信息与预算配置 |
 | [features/agent-rules.md](features/agent-rules.md) | **全局行为规约**：设置里维护规则，调度提示、GUI 首条引擎输入和 CLI 首条简报 |
 | [features/prompt-tasks.md](features/prompt-tasks.md) | **触发任务**：定时任务界面与 AI `automations` 仅管理时间触发任务；事件通知由 `events.subscribe` 管理，旧事件任务和关联订阅启动时清理；仅 terminal（headless 已退役，启动 purge）；会话态字段对齐新建任务弹窗；错过策略 skip/catch-up/confirm；启动与系统唤醒评估错过窗口；keep-awake（powerSaveBlocker，设置可关）；早触发时钟偏差竞态修复 |

@@ -5,6 +5,7 @@ import { BrandLoader } from '../BrandLoader';
 interface Props {
   busy: boolean;
   backgroundBusy?: boolean;
+  steerOnEnter?: boolean;
   submitting?: boolean;
   onStop?: () => void;
   inputLocked: boolean;
@@ -19,6 +20,7 @@ interface Props {
 export function ComposerSendButtons({
   busy,
   backgroundBusy = false,
+  steerOnEnter = false,
   submitting = false,
   onStop,
   inputLocked,
@@ -29,7 +31,11 @@ export function ComposerSendButtons({
   pendingQuestion = false
 }: Props): React.JSX.Element {
   const { t } = useTranslation();
-  const route = pendingQuestion && !imagesCount ? t('Enter 发送消息') : !busy ? t('Enter 发送') : manualCount ? t('Enter 留待确认') : t('Enter 加入自动队列');
+  const queueShortcut = /Mac/i.test(navigator.platform) ? '⌘+Enter' : 'Ctrl+Enter';
+  const queueKey = steerOnEnter ? queueShortcut : 'Enter';
+  const queueRoute = manualCount ? t('{{shortcut}} 留待确认', { shortcut: queueKey }) : t('{{shortcut}} 加入自动队列', { shortcut: queueKey });
+  const route = pendingQuestion && !imagesCount ? t('Enter 发送消息') : !busy ? t('Enter 发送')
+    : steerOnEnter ? `${t('Enter 插话')} · ${queueRoute}` : queueRoute;
   return (
     <>
       {submitting ? (
