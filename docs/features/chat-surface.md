@@ -69,8 +69,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 | `src/renderer/src/chatSurface/ChatSurfaceView.tsx` | 统一视图：按 caps 装配 Composer（chatStatus/preset/mode/chips）与转写；GUI 会话的 preset 只保留启动时的状态，不在输入条提供模式控制；`useChatSurfaceSnapshot` 供壳低频读快照。根节点 `.chat-surface-view`（agent-chat.css）承接壳的纵向 flex——转写铺满剩余高度，输入条绝对定位悬浮盖在会话流上（`--composer-overlay-h` 让转写 padding 与跳底按钮让位；左右与消息列同走 `--chat-col-inset` / `--chat-col-max` + `margin:auto`，不量视口坐标），两壳父容器（agent-panel-body / agent-chat-view）都靠它向下传弹性 |
 | `src/renderer/src/chatSurface/ChatTranscript.tsx` | 唯一会话容器：映射缓存、贴底跟随（新 user 消息/等待态解除重新跟随；60px 底部容差；外层上翻解除跟随，内部滚动消费或阻断滚动链时不解除；`host` 注入不重挂；**重开/切 sessionId 有阅读记忆则恢复，否则贴底**，跟随态下 composer/容器/内容几何变化补钉，不跟随时保持阅读位并同步回底按钮，详见 [chat-transcript.md](chat-transcript.md)）、「滚动到底部」浮钮（mp-pop-up，点击重新贴底）、时间分隔、回合工作折叠（Cursor 式 Worked for：回合结束即折叠，**折叠=真卸载**——条目不挂载只留折叠头与末段正文，展开重挂、大栈由 ToolCallStack 分批渐进挂载，见 performance.md §10）、会话历史面板接入（右键用户气泡弹出；宿主通知头像与内容靠左且不进停靠点）、批注角标、retryIdx 容错（按钮调 Host `agentSession:retry`：复用原用户消息、替换失败 assistant，不追加副本）、`editAbortedIdx`（末轮被用户手动停止时，对应用户消息悬停操作条出「重新编辑」按钮，先经 `useInterruptedTurnGuard` 询问文件回退，再调 `surface.actions.recallAborted` 移除该轮用户消息与已终止回复，并把原文与随文图片填回底部输入框）、审批/提问卡插槽、消息头像（AI 回复无头像占位；用户靠右，调度注入/宿主/代理靠左，连续同来源省略，见 [chat-message-avatar.md](chat-message-avatar.md)） |
 | `src/renderer/src/chatSurface/ChatHistoryPanel.tsx` | 会话历史面板：**右键**人工用户消息气泡弹出，与输入条共用列宽，无遮罩（点面板外空白/Escape/✕ 关闭）。打开时滚动到触发消息并短暂高亮。列表单行截断，书签按钮与气泡复制旁的书签同步，顶部「仅看收藏」可切换筛选。悬浮以只读 Markdown 预览提问及该轮 AI 回复的最后一个非空正文片段，点击条目经 ChatTranscript 跳转并保持面板打开。进出场 presence 由 ChatTranscript 驱动，收藏和历史回填见 [chat-transcript.md](chat-transcript.md)。 |
-| `src/shared/orchestratorFork.ts` | 调度 fork 纯函数：切点种子 / 剥卡 / 新 Pi 文件绑定（test/orchestrator-fork.mjs） |
-| `src/renderer/src/chatSurface/orchestratorSurface.tsx` | 调度适配器：chat:* 动作（含 fork / setThinking）+ agent:* 流（含本地回显 localNotes）；`status.thinking` 来自 `chat:context` / `agent:context`；`ensureOrchestratorHistory`/`setOrchestratorFallbackWs` 由面板壳调用。delta 守卫：text/thinking 增量命中 tool 卡/kind 失配/下标跳号时丢弃该批并拉 `chat.history` resync（不覆盖落盘，回归 `test/unit/orchestrator-delta-guard.spec.tsx`）；`workspaces:changed` 逐出已关闭工作区的全部缓存键（messages/snapCache/queuedCache/surfaceCache…，重进靠 ensureHistory 重拉，回归 `test/unit/orchestrator-workspace-evict.spec.tsx`）。**工作区生命周期代（2026-10-02 U3）**：每工作区 `wsGen`（全局单调计数）——ensureHistory 重拉换代、逐出删代，一切在途回调（history/getMode/context/resync/compact/clear/setThinking）按「代失配」丢弃，迟到响应不重建 dead key；重开同 id 新代只吃新请求；`handleHistory`/`handleContext`/`setBusy`/`setMode`/`setThinkingState`/`localEcho` 对未登记（dead）工作区不落键；隐藏面板 ≠ 关闭（工作区仍在存活列表则代保留、推送照常）。回归 `test/unit/orchestrator-ws-lifecycle-u3.spec.tsx` |
+| `src/renderer/src/chatSurface/orchestratorSurface.tsx` | 调度适配器：chat:* 动作（含 setThinking）+ agent:* 流（含本地回显 localNotes）；`status.thinking` 来自 `chat:context` / `agent:context`；`ensureOrchestratorHistory`/`setOrchestratorFallbackWs` 由面板壳调用。delta 守卫：text/thinking 增量命中 tool 卡/kind 失配/下标跳号时丢弃该批并拉 `chat.history` resync（不覆盖落盘，回归 `test/unit/orchestrator-delta-guard.spec.tsx`）；`workspaces:changed` 逐出已关闭工作区的全部缓存键（messages/snapCache/queuedCache/surfaceCache…，重进靠 ensureHistory 重拉，回归 `test/unit/orchestrator-workspace-evict.spec.tsx`）。**工作区生命周期代（2026-10-02 U3）**：每工作区 `wsGen`（全局单调计数）——ensureHistory 重拉换代、逐出删代，一切在途回调（history/getMode/context/resync/compact/clear/setThinking）按「代失配」丢弃，迟到响应不重建 dead key；重开同 id 新代只吃新请求；`handleHistory`/`handleContext`/`setBusy`/`setMode`/`setThinkingState`/`localEcho` 对未登记（dead）工作区不落键；隐藏面板 ≠ 关闭（工作区仍在存活列表则代保留、推送照常）。回归 `test/unit/orchestrator-ws-lifecycle-u3.spec.tsx` |
 | `src/renderer/src/chatSurface/agentSessionSurface.tsx` | GUI 适配器：每会话 store（历史/模式/思考档/模型覆盖/轨迹）；attach/sync/resync 整表替换经 `reconcileById` 复用未变消息引用（回归 `test/unit/agent-session-reconcile.spec.tsx`）。**迟到 history 分域应用与模式串行队列（2026-10-02 U1/U2，r1-r3 修订）**：生命周期 epoch（dispose/重挂作废在途回调，单飞状态随换代重置）+ clearSeq（clear 作废在途快照）+ 消息域（syncSeq+msgClock+逐消息 touched 时钟：均未动整表替换 / 仅 msgClock 动过逐消息合并——领先消息保本地增量并补齐缺失尾 parts / syncSeq 动过保本地）+ busy/mode/usage/inj/compact/engine/preset/model 细分时钟（任一推送先到不殃及其余字段装载；setMode 成功确认与 setModel 主变更即时推各自时钟，await 窗口不被旧快照回退）。history 单飞（并发 resync 串行化）；setMode 乐观更新+串行队列（失败回滚 confirmedMode，生命周期入队绑定）；setModel 主变更即时应用；快照 params 权威采纳（缺失才保留本地，生产 getHistory 透传完整 override）、覆盖变化（含 params）重算 modelInfo；changePreset 同链路加固。**参数域按模型判代（泛化迁移，取代原思考域判代）**：`parameters` 推送携带 host 快照身份（providerId/modelId），与会话显式模型选择不一致的迟到推送丢弃不污染新模型参数面板（sessionModel 为空=跟随默认时不硬判，靠 loadModelParameters 补拉收敛）；getModelParameters 响应按请求时身份比对作纵深防御（常态被 parameterRequest 代覆盖）；模型覆盖变化时先清除旧参数快照，待新模型结果返回再展示。legacy 思考字段（thinkingLevel/thinkingConfigured）不再消费——思考档由参数面板 modelParameters 承载，`status.thinking` 恒 null。回归 `test/unit/chat-state-race-u1.spec.tsx`、`test/unit/chat-mode-mutation-u2.spec.tsx`、`test/chat-mode-setmode-tips.mjs` |
 | `src/renderer/src/chatSurface/deltaBatcher.ts` | rAF+50ms 增量合批（两适配器同源节奏） |
 | `src/renderer/src/chatSurface/guiMessageView.tsx` | GuiChatMessage 映射/等待态/卡插槽 + 两个 binding 构造器（调度 binding 另挂 askQuestion 卡） |
@@ -108,7 +107,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 |---|---|---|---|
 | images | ✅ | 按 runtime（caps.images） | 输入框图片 |
 | plusMenu / bgTasks | ✅ | ✅ | 加号面板（bgTasks 含 cwd） |
-| fork | ✅ | ✅ | 用户/助手气泡操作条的双箭头分叉按钮，调度走 `chat:fork`，GUI 走 `agentSession:fork` |
+| fork | ❌ | ✅ | GUI Worker 的用户和助手消息操作条在空闲时提供分叉按钮，点击调用 `agentSession:fork` |
 | notes | ✅（AgentFloat 注入 notesHost，按 workspaceId 挂调度会话） | ✅（AgentChatView 注入） | 划词批注 / 角标 / 气泡 / 输入框 token；发送经 expandForSend 展开进 send。手机壳不注入 notesHost，selArea 仍走 agent-chat |
 | presets | ❌ | ✅ | GUI 会话在拉起任务时选择并随会话保存；输入条不显示模式胶囊（轨迹页签已随账本退役，见 trajectory-view.md） |
 | localCommands | ✅ | ❌ | /status /help /bind 命令清单与本地回显 |
@@ -124,17 +123,9 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 真实 `GuiChatMessage` 文本和工具输入/结果复用现有转写，私有 thinking 被过滤。暂停调专用 setPaused，清空只清记忆转录并换代，不删除知识。输入框沿用 AgentComposer 的草稿、发送失败保稿、输入法回车和模型按钮行为；记忆/审核 surface 的模型动作都转发到当前 workspace 的 `chat.switchModel`。审核后端把模型文本增量、工具开始/结果和错误作为结构化 parts 推送，因而工具卡在流式期间可见。此处能力限制只是前端交互面；真实五工具白名单和空资源加载器在主进程 `memory/curator/`、`safety/` 强制执行。回归：`test/unit/memory-curator-panel.spec.tsx`、`test/unit/safety-panel.spec.tsx` 与 `test/safety-service.mjs`，后端范围见 [记忆系统](memory-system.md)。
 
-## 调度会话 fork
+## 消息分叉入口
 
-从历史某条消息分叉出**新的调度对话**（原会话 Pi 文件不动）：
-
-- 入口与中栏一致：`ChatTranscript` 悬停条 fork 按钮（`caps.fork` + `actions.fork`；busy 中隐藏）。
-- `orchestratorSurface` → `chat:fork {messageId, workspaceId}` → `Orchestrator.forkSession`：
-  1. 纯函数 `planOrchestratorFork` 截到切点（含该消息），剥 queued / 计划卡 / 提问卡；种子只保留 user/assistant 正文。
-  2. 原会话若还没有 `piSessionFile`，先把**完整**当前历史落成一条 Pi 会话，避免切走后丢掉原对话。
-  3. `createForkedPiSession`：`SessionManager.create` + `appendMessage` 回放前缀 + `appendSessionInfo('Fork · …')`，与 GUI Pi driver 同款种子（工具调用不进种子）。
-  4. 当前桶切到新文件并 `agent:history` 推送前缀；下次 send 续该文件。新文件出现在 `chat.sessionsList`（与既有历史会话同一套注册/呈现）。
-- 回合进行中、空会话、切点不存在会拒绝。回归 `test/orchestrator-fork.mjs` + `test/unit/orchestrator-fork.spec.tsx`。
+`ChatSurfaceView` 在 `caps.fork` 开启、适配器提供 `actions.fork` 且会话空闲时向转写传入分叉动作。调度适配器关闭该能力，单窗、并排视图和手机聊天共用这个配置。已有调度分支记录沿用[调度会话存储](scheduler-session-storage.md)。`test/unit/orchestrator-fork.spec.tsx` 验证调度的用户和助手消息均无分叉按钮，以及 GUI Worker 按所选消息分叉。`test/e2e/scheduler-chat-scroll.spec.ts` 在 Electron 调度单窗中检查悬停操作条。
 
 ## 调度 askQuestion（结构化提问卡）
 
@@ -300,6 +291,6 @@ snapshot.historyLoading/historyError 表示历史 IPC 的等待与错误，独�
 > 依据 campaign-intent-drafts/D06.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
 - 为谁/什么场景：调度面板、GUI Worker 会话、专用记忆整理三用途共用唯一会话视图（转写+输入+状态条）——「一份渲染层合同 + caps 能力位 + 各用途适配器」，新增会话级功能改一处两表面生效；记忆会话只给纯文本输入壳，信封展示不进转写。
-- 为什么这样设计：必选动作=共同语义（tsc 报缺实现）、caps=表面差异（数据不是分支），surface-parity 护栏禁壳直调 IPC；性能合同是「打字与后台元数据更新不重渲会话流」（queuedItems 引用稳定、delta 合批、行缓存、头像 Context 稳定）；调度 fork 原文件不动回放前缀、/compact 与自动压缩同链路单飞、瞬态失败回合级重试只给调度面（30s/60s/120s×3）。
+- 为什么这样设计：必选动作=共同语义（tsc 报缺实现）、caps=表面差异（数据不是分支），surface-parity 护栏禁壳直调 IPC；性能合同是「打字与后台元数据更新不重渲会话流」（queuedItems 引用稳定、delta 合批、行缓存、头像 Context 稳定）；/compact 与自动压缩同链路单飞、瞬态失败回合级重试只给调度面（30s/60s/120s×3）。
 - 明确不做：记忆会话不继承工程能力（五工具白名单在主进程强制，非前端摆设）；GUI 会话不做回合级自动重试（只吃请求级预算）；提示条已退役（成功静默，失败走 notify:toast）；折叠头 Worked for 计时不持久化（已知边界，见歧义点）。
 - 歧义点：TurnFold「工作了 X 分 Y 秒」用前端 Date.now() 差值、未亲历流式的历史回退为工具/思考计数、同会话两种文案并存且不读 harness.durationMs——A=接受为观感级计时（非计量仪表，准确性诉求归 trajectory-view 的 harness chips；review 不把不读 durationMs 当缺陷）／B=改读 durationMs 并持久化（历史回合也显示真实耗时）。推荐 A。

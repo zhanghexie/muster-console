@@ -75,6 +75,18 @@ test('调度单窗通过真实 Electron 打开尾部并恢复滚轮阅读位置'
     await panel.screenshot({ path: info.outputPath('scheduler-restored-history.png') });
     await panel.getByRole('button', { name: '滚动到底部' }).click();
     await expect.poll(bottomGap).toBeLessThan(2);
+
+    // An active turn also hides this button on surfaces that support forking.
+    expect(await page.evaluate(id => window.api.chat.state(id), workspaceId)).toMatchObject({ busy: false });
+    for (const id of ['scheduler-scroll-118', 'scheduler-scroll-119']) {
+      const row = list.locator(`[data-mid="${id}"]`);
+      const copy = row.getByRole('button', { name: '复制内容', exact: true });
+      await copy.focus();
+      await expect(copy).toBeFocused();
+      await expect(row.locator('.chat-hoverbar')).toHaveCSS('opacity', '1');
+      await expect(row.getByRole('button', { name: '分叉会话', exact: true, includeHidden: true })).toHaveCount(0);
+    }
+    await panel.screenshot({ path: info.outputPath('scheduler-no-message-fork.png') });
   } finally {
     await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 0); }).catch(() => {});
     await app.close();

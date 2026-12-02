@@ -1,6 +1,6 @@
 # 调度会话存储
 
-交互调度的聊天记录按 session 保存为 SQLite。一个工作区可以先使用基础 session，也可以通过 active pointer 切换到一个独立 fork session。Pi 原生会话文件负责重启续聊。两处的常规写入均只保存对话与必要的会话状态。
+交互调度的聊天记录按 session 保存为 SQLite。工作区通过 active pointer 绑定当前会话，也可继续使用已有的独立分支记录。Pi 原生会话文件负责重启续聊。两处的常规写入均只保存对话与必要的会话状态。
 
 ## 入口与关键文件
 
@@ -30,6 +30,7 @@
 
 ## 已知边界
 
+- 调度聊天界面关闭消息分叉能力。底层 `chat:fork` 会话操作保留，由 `orchestrator/sessions.ts` 通过 `orchestratorFork.ts` 生成截止消息的历史和 Pi 种子，保存原会话后切换活动指针。底层回归见 `test/orchestrator-fork.mjs` 和 `test/scheduler-fork-source.mjs`。
 - 当前是 clean-break 存储格式，旧 scheduler NDJSON 不提供兼容读取或迁移。
 - 旧工具记录归档依赖有效 `createdAt` 和完成状态。缺时间戳或未收口的回合不会自动清理。
 - 真实 Electron 主进程内存、Windows/macOS/Linux 真机和安装包验证需要单独进行。
