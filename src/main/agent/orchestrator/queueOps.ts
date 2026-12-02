@@ -206,7 +206,7 @@ export async function sendNow(
       const context = getSchedulerConnectionContext(session);
       if (!context) throw new Error('Worker model reference: the active turn has no bound workspace source.');
       engineText = await prepareWorkerModelMentions(o.ctx, { workspaceId: wsId, rootId: context.sourceRootId,
-        rootsRevision: context.rootsRevision, cwd: context.cwd }, content);
+        rootsRevision: context.rootsRevision, cwd: context.cwd }, content, 'scheduler');
       if (!bucket.busy || bucket.piSession !== session || bucket.streamingAssistant?.schedulerBackground) return submit();
     }
     const tracked = !!o.ctx?.desktopTurns;

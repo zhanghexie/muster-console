@@ -2829,7 +2829,3 @@
 .chat-attachment-video > video { display: block; width: 100%; max-height: 300px; border-radius: var(--radius-control); background: #000; }
 .attachment-policy-fields { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border-control); border-radius: var(--radius-control); }
 .attachment-policy-fields > label:not(.settings-check) { display: grid; gap: 4px; }
-.chat-model-reference-details { margin-top: 8px; max-width: 100%; color: var(--fg-secondary); font-size: var(--font-caption); }
-.chat-model-reference-details summary { cursor: pointer; }
-.chat-model-reference-call { display: grid; gap: 4px; padding-top: 6px; min-width: 0; overflow-wrap: anywhere; }
-.chat-model-reference-call code { white-space: pre-wrap; user-select: text; }

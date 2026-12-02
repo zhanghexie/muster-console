@@ -16,6 +16,8 @@
 
 附件消息在 `ChatMessageView` 通过 `shared/attachmentDisplay.ts` 作展示投影：用户只看到正文和附件卡片（原生图片为缩略图），图片预览保持原有行为，模型专用的元信息和提取文字不直接渲染；原始消息保留完整上下文。详见 [multimodal-input.md](multimodal-input.md)。
 
+普通用户消息中的 Worker 模型引用显示为 `@配置名称`。内部引用保留在消息记录中，宿主实际发送时把引用展开为派活提示。已发送的普通消息没有独立的派活调用折叠区。详见 [Worker 自动派活与候选池](worker-routing.md)。
+
 工具卡展开后先显示命令或实际参数，再显示结果或读取内容。终端命令独立显示，其他参数仍可查阅。摘要中的文件链接显示文件名，悬停查看完整路径。搜索摘要显示匹配式或查询，MCP 调用显示工具名，无文件路径时显示服务名。迟到的参数沿用原调用 ID 更新卡片，展开状态随卡片保留。
 
 工具卡里的**本地生成图片**（目前只有 Codex `image_generation` 的 `savedPath`）在摘要下方渲染 168×168 缩略图，点击开 `ImageLightbox`；路径不合格、文件缺失或读取失败时换同尺寸占位并显示路径，摘要与布局不变。权威闸门在主进程（`drivers/codex/generatedImageRef.ts`：只放行 `generated_images` 根内 realpath 归一的真实图片），渲染层 `chatSurface/generatedImageSource.ts` 只做词法纵深防御，渲染与回退在 `components/ToolImagePreview.tsx`（细节与回归入口见 [gui-worker-session.md](gui-worker-session.md#输出帧限额与图片投影)）。

@@ -276,7 +276,7 @@ async function runTurnOwned(
     let checkedText = engineText;
     if (!host && !notification && !workbenchRemote && hasWorkerModelMentions(engineText)) {
       checkedText = await prepareWorkerModelMentions(o.ctx, { workspaceId: wsId, rootId: workspaceContext.sourceRootId,
-        rootsRevision: workspaceContext.rootsRevision, cwd: workspaceContext.cwd }, engineText);
+        rootsRevision: workspaceContext.rootsRevision, cwd: workspaceContext.cwd }, engineText, 'scheduler');
     }
     if (assistant.aborted || schedulerIsClosing(o)) return;
     const turnText = await composeReadPathTurnText(o.ctx, bucket, wsId, checkedText, host, assistant.id);

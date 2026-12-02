@@ -20,6 +20,10 @@ Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动�
 
 在调度、GUI 及受管 CLI 输入区选择 `/harness`，打开与新建任务和会话模型共用的选择器。候选来自实际安装和支持的表面，模型及参数复用原始源目录快照。确认后以配置胶囊替换命令文本。宿主生成 37 字符短引用，配置与来源记录留在有界的应用存储。草稿、手动队列、取回和重载保留胶囊身份，实际提交前重验模型可见性、来源、参数与运行时配置。已知引擎默认解析为具体型号，未知默认等待目录刷新或显式选择。
 
+输入区的配置胶囊和普通聊天正文显示所选配置。提交时宿主校验引用，并按接收者展开模型输入。调度通过 `host_sessions_create` 创建 Worker，GUI/ACP 或 CLI Worker 创建子代理时在同一调用中带 `asSubagent: true`。MCP 客户端使用实际注册的工具名称。提示提供直调的 JSON 参数，以用户交付要求填写 `task`，按任务选择 `shared` 或 `isolated`，并原样传入 `target.targetRef`。精确引用使用已选配置，省略 `inherit` 和内联启动字段。用户实际要求派活时才调用该工具，跨 Harness 子代理的权限条件见上文。
+
+普通发送、调度与 Worker 的立即插话、CLI 提交及 GUI 邮箱回退都传入明确的接收者类型。草稿和队列保留原始引用，注入说明随实际提交给模型的文本记录。`test/composer-tools.mjs` 用实际工具 schema 校验两种调用示例和输入接线。
+
 ## 运行与交接
 
 入队固定源目录、有效池的来源和版本及档位快照，出队重验。创建预检失败仅在提交资源前选择下一候选。首先按本档优先级，耗尽后才沿显式配置的后继档继续。禁用、无效和仍处于冷却的候选不会启动。确定的账号级错误可以在同一 Core endpoint 和凭据的配置间共享冷却。429 缺少硬额度证据时归限流，网络提交结果未知、用户拒绝和测试失败不按硬额度重试。可确认的短暂限流可在短 `Retry-After` 后重试一次，计时取消、候选或来源变动均阻止迟到启动。
@@ -34,7 +38,7 @@ Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Me
 
 路由状态有两个不同的消费面，别混为一谈：
 
-- 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts`，渲染在 `BoardWorkerRouting.tsx`。人/调度主动看时才能读到，写着「交付不确定」不代表有人被叫醒。
+- 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts` 保留所选模型、档位、尝试与故障原因，供人或调度主动诊断。全局看板卡片不展示模型路由摘要或尝试详情折叠块，状态与自由视图均聚焦任务和会话状态。读取到「交付不确定」不代表有人被叫醒。
 - 唤醒面（推）：`blocked` 落库后由 `sessions.noteWorkerRoute` 发一条 `worker_route_blocked` 编排事件（去重键 = attempt），默认唤醒调度。
 
 关键区别：心跳/停滞守卫只覆盖 working/quiet，`idle`/`blocked` 本来就不在资格内，所以停在「交付不确定」既不会报停滞也不会刷心跳——不新增这条事件时只能靠人工巡检。不要把 blocked 当成停滞去放宽守卫，也不要靠 sleep 轮询兜底。事件去重、策略底线与测试见 [编排事件与调度唤醒](orchestrator-events.md#路由交付不确定worker_route_blocked)。

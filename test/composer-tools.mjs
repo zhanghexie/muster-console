@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
@@ -45,7 +46,47 @@ const secondModel = { targetRef: 'wr1.' + 'B'.repeat(32), label: 'OpenCode · GU
 const referencedDraft = `${'x'.repeat(1999)} ${encodeWorkerModelMention(firstModel)} and ${encodeWorkerModelMention(secondModel)}`;
 assert.equal(parseTosendList(serializeTosendList(addTosendItem([], referencedDraft)))[0].text, referencedDraft);
 assert.deepEqual(workerModelMentions(referencedDraft).map(item => item.mention), [firstModel, secondModel]);
-assert.match(serializeWorkerModelMentions(referencedDraft), /host\.sessions\.create.*include asSubagent: true/);
+// Consume the actual injected call with task/isolation supplied, then validate
+// the nested arguments against the real catalog schema (not a copied schema).
+const compile = createSharedCompiler(root, path.join(tmp, 'contract'));
+const { SESSIONS_CORE_TOOL_DEFS } = await import(pathToFileURL(compile('main/capabilities/catalog/sessionsCore.ts')).href);
+const { assertToolArguments } = await import(pathToFileURL(compile('main/capabilities/schemaValidation.ts')).href);
+const createSchema = SESSIONS_CORE_TOOL_DEFS.find(tool => tool.name === 'sessions.create').parameters;
+for (const recipient of ['scheduler', 'worker']) {
+  const injected = serializeWorkerModelMentions(referencedDraft, recipient);
+  assert.match(injected, /If asked to delegate to/);
+  assert.match(injected, /registered name/);
+  assert.match(injected, /pass the JSON arguments directly/);
+  const calls = [...injected.matchAll(/host_sessions_create\((\{[^)]*\})\)/g)];
+  assert.equal(calls.length, 2, 'each reference gets exactly one role-appropriate call');
+  for (const [index, call] of calls.entries()) {
+    const example = JSON.parse(call[1]);
+    assertToolArguments(createSchema, example, 'host_sessions_create');
+    assert.equal(example.task, '<assigned task>');
+    assert.equal(example.target.targetRef, [firstModel, secondModel][index].targetRef);
+    assert.equal(example.asSubagent, recipient === 'worker' ? true : undefined);
+    assert.equal(example.inherit, undefined, 'an exact reference cannot inherit');
+    assert.deepEqual(Object.keys(example.target), ['targetRef'], 'reference belongs only inside target');
+    for (const isolation of ['shared', 'isolated']) {
+      assertToolArguments(createSchema, { ...example, task: 'Review the project', isolation }, 'host_sessions_create');
+    }
+  }
+  if (recipient === 'scheduler') assert.doesNotMatch(injected, /asSubagent/);
+  else assert.match(injected, /a child of the calling Worker/);
+}
+// All preparation paths must select the model recipient explicitly, including steer.
+for (const [file, role] of [
+  ['src/main/agent/orchestrator/turnExecution.ts', 'scheduler'],
+  ['src/main/agent/orchestrator/queueOps.ts', 'scheduler'],
+  ['src/main/agentSession/host/turn.ts', 'worker'],
+  ['src/main/agentSession/host/messaging.ts', 'worker'],
+  ['src/main/pty/composerSubmit.ts', 'worker']
+]) {
+  const source = fs.readFileSync(path.join(root, file), 'utf8');
+  assert.match(source, new RegExp(`prepareWorkerModelMentions\\([\\s\\S]*?, '${role}'\\)`), `${file} selects the correct recipient`);
+}
+assert.match(fs.readFileSync(path.join(root, 'src/renderer/src/components/AgentComposer.tsx'), 'utf8'),
+  /serializeWorkerModelMentions\(fallbackText, 'worker'\)/, 'mail fallback uses the same Worker child contract');
 assert.equal(workerModelMentions(`[File: ${JSON.stringify(encodeWorkerModelMention(firstModel))}]`).length, 0);
 
 // ---------- 手动确认发送清单操作 ----------

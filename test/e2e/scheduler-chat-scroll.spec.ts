@@ -1,9 +1,13 @@
 import { _electron, expect, test } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
+import { encodeWorkerModelMention } from '../../src/shared/workerModelMention';
 
 test('调度单窗通过真实 Electron 打开尾部并恢复滚轮阅读位置', async ({}, info) => {
   const workspaceId = 'scheduler-scroll';
+  const targetRef = `wr1.${'a'.repeat(32)}`;
+  const modelLabel = 'Muster Core · GUI · 审阅模型';
+  const routedPrompt = `请使用 ${encodeWorkerModelMention({ targetRef, label: modelLabel })} 审阅改动。`;
   const project = path.resolve(__dirname, '../..');
   const workspace = path.join(info.outputDir, 'workspace');
   const userData = path.join(info.outputDir, '.dev-sandbox', 'userData');
@@ -26,16 +30,16 @@ test('调度单窗通过真实 Electron 打开尾部并恢复滚轮阅读位置'
     await open.click();
     await expect(list).toBeVisible();
     // Controlled history over the same main→preload event used by the scheduler.
-    await app.evaluate(({ BrowserWindow }, workspaceId) => {
+    await app.evaluate(({ BrowserWindow }, { workspaceId, routedPrompt }) => {
       const messages = Array.from({ length: 120 }, (_, i) => ({
         id: `scheduler-scroll-${i}`, role: i % 2 === 0 ? 'user' : 'assistant', createdAt: Date.now() - (120 - i) * 1000,
-        content: i % 2 === 0 ? `问题 ${i}` : `## 回复 ${i}\n\n` + Array.from({ length: 7 }, (_, j) =>
+        content: i === 118 ? routedPrompt : i % 2 === 0 ? `问题 ${i}` : `## 回复 ${i}\n\n` + Array.from({ length: 7 }, (_, j) =>
           `第 ${j + 1} 段，验证调度会话的历史显示和真实滚轮滚动。`).join('\n\n')
       }));
       BrowserWindow.getAllWindows()[0].webContents.send('agent:history', {
         workspaceId, messages, before: 480, total: 600, hasEarlier: true
       });
-    }, workspaceId);
+    }, { workspaceId, routedPrompt });
     await expect(list.locator('[data-mid="scheduler-scroll-119"]')).toBeVisible();
     const bottomGap = () => list.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
     await expect.poll(bottomGap).toBeLessThan(2);
@@ -87,6 +91,12 @@ test('调度单窗通过真实 Electron 打开尾部并恢复滚轮阅读位置'
       await expect(row.getByRole('button', { name: '分叉会话', exact: true, includeHidden: true })).toHaveCount(0);
     }
     await panel.screenshot({ path: info.outputPath('scheduler-no-message-fork.png') });
+
+    const routedMessage = list.locator('[data-mid="scheduler-scroll-118"]');
+    await expect(routedMessage.getByText(`请使用 @${modelLabel} 审阅改动。`, { exact: true })).toBeVisible();
+    await expect(routedMessage.locator('details, summary')).toHaveCount(0);
+    await expect(routedMessage).not.toContainText(targetRef);
+    await routedMessage.screenshot({ path: info.outputPath('scheduler-model-reference.png') });
   } finally {
     await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 0); }).catch(() => {});
     await app.close();

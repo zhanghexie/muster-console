@@ -36,8 +36,16 @@ export function hasWorkerModelMentions(text: string): boolean {
   return workerModelMentions(text).length > 0;
 }
 
-export function workerModelInvocation(targetRef: string): string {
-  return `host.sessions.create({task, isolation, target: {targetRef: ${JSON.stringify(targetRef)}}})`;
+export type WorkerModelMentionRecipient = 'scheduler' | 'worker';
+
+export function workerModelInvocation(targetRef: string, recipient: WorkerModelMentionRecipient = 'scheduler'): string {
+  const args = {
+    task: '<assigned task>',
+    isolation: 'shared',
+    ...(recipient === 'worker' ? { asSubagent: true } : {}),
+    target: { targetRef }
+  };
+  return `host_sessions_create(${JSON.stringify(args)})`;
 }
 
 function mapMentions(text: string, map: (mention: WorkerModelMention) => string): string {
@@ -55,7 +63,8 @@ export function summarizeWorkerModelMentions(text: string): string {
 }
 
 /** Expand only after the caller has validated each reference against the current source. */
-export function serializeWorkerModelMentions(text: string): string {
+export function serializeWorkerModelMentions(text: string, recipient: WorkerModelMentionRecipient): string {
+  const delegation = recipient === 'worker' ? 'a child of the calling Worker' : 'a new Worker';
   return mapMentions(text, ({ label, targetRef }) =>
-    `[Worker model ${JSON.stringify(label)}. To delegate to this exact configuration, use ${workerModelInvocation(targetRef)}. To create a child of the calling Worker, include asSubagent: true.]`);
+    `[Worker configuration ${JSON.stringify(label)}. If asked to delegate to ${delegation}, use ${workerModelInvocation(targetRef, recipient)}. Fill in the actual task and choose isolation ("shared" or "isolated") for this task. Use the available tool's registered name and pass the JSON arguments directly. Copy targetRef verbatim and omit inherit and inline launch settings.]`);
 }

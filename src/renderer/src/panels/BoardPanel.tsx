@@ -454,7 +454,6 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         key={item.s.id}
         sessionId={item.s.id}
         replyPreview={item.s.boardReplyPreview}
-        workerRouting={item.s.workerRouting}
         name={item.s.name}
         runtimeLabel={harness?.name ?? runtimeLabelOf(item.s.runtime)}
         harnessId={harness?.id}

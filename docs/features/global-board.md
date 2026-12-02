@@ -27,6 +27,8 @@
 
 ## 1. 功能与入口
 
+看板卡片聚焦任务名称、会话状态与最近回复，不展示 Worker 的模型路由摘要、指定档位或尝试详情折叠块。状态列取消向 `BoardCard` 传入 `workerRouting`，自由视图同样不增加路由展示。路由状态、模型及尝试记录继续保存在会话元数据，并由 `sessions.observe` 的 routing / routeAttempts 提供诊断；派活和故障后继行为不受影响。组件回归 `test/unit/board-worker-routing.spec.tsx` 从完整会话元数据渲染状态卡，验证路由内容消失而状态和回复保留。
+
 状态与自由视图的会话卡片共用内联重命名输入框。Enter 和 Escape 在输入法组合期间交给候选操作，输入框检查原生 `isComposing` 与 `keyCode === 229`。普通 Enter 或失焦通过 `sessions:rename` 保存，普通 Escape 取消。组件回归见 `test/unit/free-canvas-rename.spec.tsx` 和 `test/unit/frontend-ime-actions.spec.tsx`。
 
 代理邮箱不参与人类待办判定：未答复或未读邮件不产生问题/风险，也不阻止验收与完成归档。`boardReview.ts`、看板与主进程验收守卫只依据真实会话状态、审批和结构化用户输入；通信提示由 [前台信纸动画](session-mailbox.md#前台收发信展示) 承担。

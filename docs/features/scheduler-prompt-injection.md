@@ -62,7 +62,7 @@ pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单�
 
 本轮开放 `host.sessions.create` 时，`providers/workerRoutingExtension.ts` 在 Pi 的 `before_agent_start` 从绑定的工作区读取档位，通过 `context_with_system` 在模型请求中附上 `worker-routing` 段，包含档位 ID、类别、名称、适用说明和启用候选数。列表最多使用 2400 个 JSON 编码字符。摘要随本回合快照进入实际请求，自定义调度正文、会话续接和压缩后的下次回合都能得到当前档位。稳定正文与原生会话历史保留自身内容，旧档位摘要不累积。
 
-调度根据任务难度选择 `target: {tierId}` 并调用 `host.sessions.create({task, isolation, target})`。用户通过 `/harness` 选定配置时，直接传 `target: {targetRef}`。宿主在真实发送边界校验引用和工作区、来源根及版本，展开简短用法。候选参数和详细目录通过 `host.workers.options` 按需查询，创建阶段执行可用性检查。档位读取、引用校验和故障切换使用已有宿主逻辑，无需增开模型回合。
+调度根据任务难度选择 `target: {tierId}`，通过模型端直接注册的 `host_sessions_create` 传入 `task`、`isolation` 和 `target`。用户通过 `/harness` 选定配置时，宿主在真实发送边界校验引用、工作区、来源根及版本，并展开 `target: {targetRef}` 的调用示例。调度示例创建顶层 Worker，Worker 的子代理示例则带 `asSubagent: true`。候选参数和详细目录通过 `host.workers.options` 按需查询，创建阶段执行可用性检查。档位读取、引用校验和故障切换复用已有宿主逻辑。详见 [Worker 自动派活与候选池](worker-routing.md)。
 
 `test/scheduler-worker-routing.mjs` 使用真实 Pi SDK 和离线模型流，检查请求中声明的工具，验证默认派活的排队回执、跟进邮件、两种只读模式、获批计划、亲自写入临时文件及后续宿主回合。档位编辑和空候选路径复用同一会话，选档本身不额外调用模型。
 

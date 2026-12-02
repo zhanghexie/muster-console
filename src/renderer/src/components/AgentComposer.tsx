@@ -160,7 +160,7 @@ function AgentComposerInner({
   const completeFallback = async (method: 'mail' | 'interrupt') => {
     if (fallbackText === null || !onSendNowFallback) return;
     try {
-      const text = method === 'mail' ? serializeWorkerModelMentions(fallbackText) : fallbackText;
+      const text = method === 'mail' ? serializeWorkerModelMentions(fallbackText, 'worker') : fallbackText;
       const ok = await modelMention.validate(fallbackText) && await onSendNowFallback(text, method);
       settleFallback(ok ? 'sent' : 'failed');
     } catch {

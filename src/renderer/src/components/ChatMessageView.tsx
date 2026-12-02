@@ -50,7 +50,7 @@ import { uiMessageArtifacts } from '../../../shared/uiMessageArtifacts';
 import { UiArtifactSuppressionContext, useUiArtifactSuppressionPaths } from '../chatSurface/UiArtifactContext';
 import { HarnessMetricsChips, useHarnessInputText } from '../chatSurface/harnessAnnotations';
 import { makeNoteToken } from '../../../shared/noteAnnotations';
-import { summarizeWorkerModelMentions, workerModelInvocation, workerModelMentions } from '../../../shared/workerModelMention';
+import { hasWorkerModelMentions, summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
 import { ImageLightbox } from './ImageLightbox';
 import { ToolImagePreview } from './ToolImagePreview';
 import { generatedImageSource } from '../chatSurface/generatedImageSource';
@@ -1210,15 +1210,14 @@ function ChatMessageViewInner({
     : undefined, [engineInput, sourceMessage.content]);
   const attachmentView = React.useMemo(() => sourceMessage.role === 'user' && !sourceMessage.host
     ? attachmentDisplay(sourceMessage.content) : { text: sourceMessage.content, attachments: [] }, [sourceMessage]);
-  const modelReferences = React.useMemo(() => sourceMessage.role === 'user' && !sourceMessage.host
-    ? workerModelMentions(attachmentView.text) : [], [sourceMessage.role, sourceMessage.host, attachmentView.text]);
   const message = React.useMemo(() => {
-    if (!attachmentView.attachments.length && !modelReferences.length) return sourceMessage;
-    const text = modelReferences.length ? summarizeWorkerModelMentions(attachmentView.text) : attachmentView.text;
+    const hasModelReferences = sourceMessage.role === 'user' && !sourceMessage.host && hasWorkerModelMentions(attachmentView.text);
+    if (!attachmentView.attachments.length && !hasModelReferences) return sourceMessage;
+    const text = hasModelReferences ? summarizeWorkerModelMentions(attachmentView.text) : attachmentView.text;
     const parts = !sourceMessage.parts ? undefined : attachmentView.attachments.length ? [{ kind: 'text' as const, text }]
       : sourceMessage.parts.map(part => part.kind === 'text' ? { ...part, text: summarizeWorkerModelMentions(part.text) } : part);
     return { ...sourceMessage, content: text, parts };
-  }, [sourceMessage, attachmentView, modelReferences]);
+  }, [sourceMessage, attachmentView]);
   // 流式揭示投影（2026-10-30）：按弹簧字符预算截断的正文视图（工具行在前置
   // 正文揭示完后排整行插入）；非流式/减少动态行原样返回原引用，零额外成本
   const revealRootRef = React.useRef<HTMLDivElement | null>(null);
@@ -1519,12 +1518,6 @@ function ChatMessageViewInner({
           </>
         )}
         {engineInput === null ? <div className="harness-input-label" role="status">{t('发送原文暂不可用')}</div> : null}
-        {typeof engineInput !== 'string' && modelReferences.length ? <AnimatedDetails className="chat-model-reference-details" summary={t('模型引用的派活调用')}>
-          {modelReferences.map(({ start, mention }) => <div key={start} className="chat-model-reference-call">
-            <span>{mention.label}</span>
-            <code>{workerModelInvocation(mention.targetRef)}</code>
-          </div>)}
-        </AnimatedDetails> : null}
         {/* Outputs survive activity folding; a final Markdown reference owns its own placement. */}
         {!message.parts && <>
           {(message.displayItems ?? []).map(item => item.kind === 'mail' ? <ReadMailCards key={item.id} pages={item.pages} />

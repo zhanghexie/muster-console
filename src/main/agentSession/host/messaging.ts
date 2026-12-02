@@ -229,7 +229,7 @@ async function sendInner(
       try {
         const source = host.ctx.sessions.get(sessionId)?.sourceRoot;
         engineText = await prepareWorkerModelMentions(host.ctx, { workspaceId: context.workspaceId, rootId: context.sourceRootId,
-          rootsRevision: context.rootsRevision, cwd: source?.cwd ?? context.cwd, capturedSource: source }, trimmed);
+          rootsRevision: context.rootsRevision, cwd: source?.cwd ?? context.cwd, capturedSource: source }, trimmed, 'worker');
       } catch (error) { return { ok: false, error: errorMessage(error) }; }
       if (entry.busy && entry.turnWorkspaceContext !== context)
         return { ok: false, error: 'Worker model reference: the active turn changed; resend to validate the current source.' };

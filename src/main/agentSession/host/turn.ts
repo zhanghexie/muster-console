@@ -193,7 +193,7 @@ export async function startTurn(
     }
     if (originalUserText !== undefined && !source?.workspaceId && hasWorkerModelMentions(input.text)) throw new Error('Worker model references need a registered source folder.');
     const preparedText = originalUserText !== undefined && source?.workspaceId ? await prepareWorkerModelMentions(host.ctx,
-      { workspaceId: source.workspaceId, rootId: source.sourceRoot?.rootId, cwd: source.sourceRoot?.cwd ?? entry.cwd, capturedSource: source.sourceRoot }, input.text) : input.text;
+      { workspaceId: source.workspaceId, rootId: source.sourceRoot?.rootId, cwd: source.sourceRoot?.cwd ?? entry.cwd, capturedSource: source.sourceRoot }, input.text, 'worker') : input.text;
     const parameters = await parameterSnapshot(host, entry.sessionId);
     if (entry.closed || entry.assistant !== assistant) return;
     if (entry.abortRequested) {
