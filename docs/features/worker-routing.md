@@ -8,7 +8,9 @@
 
 保存的分类依次为 `low`、`medium`、`high`、`xhigh` 和 `special`，派活请求使用稳定 `tierId`。宿主读取旧池时仅将唯一的「轻量／Lightweight」归为低、「攻坚／Complex tasks」归为高，冲突和其他旧池留在特殊功能，包括原来叫「极高」的特殊池。读取不写盘，保留 ID、旧名称、候选和后继。每层最多 16 个池，可把特殊池显式分配到空标准档，保留原身份和内容。
 
-调度在现有 Pi 回合里看到当前工作区的档位摘要，按任务要求调用 `host.sessions.create({task,isolation,target:{tierId}})`。用户指定精确型号时，调度直接传 `target:{targetRef}`。没有选择时，调度的普通新任务返回选档和设置入口。内部工作流可通过 `wf.delegate({task,isolate,tier})` 或 `targetRef` 走同一路由；手工建空会话和旧会话恢复沿用原合同。模型工具通过档位或引用提交 Harness、runtime、ACP preset、模型及思考等模型参数，内联启动字段由 `additionalProperties:false` 拒绝。新建对话框走独立入口，可传用户选择的原生设置。
+调度在现有 Pi 回合里看到当前工作区的档位摘要，按任务要求调用 `host.sessions.create({task,isolation,target:{tierId}})`。用户指定精确型号时，调度直接传 `target:{targetRef}`。没有选择时，调度的普通新任务返回选档和设置入口。内部图工作流的 agent 节点通过宿主派活适配走同一路由；手工建空会话和旧会话恢复沿用原合同。模型工具通过档位或引用提交 Harness、runtime、ACP preset、模型及思考等模型参数，内联启动字段由 `additionalProperties:false` 拒绝。新建对话框走独立入口，可传用户选择的原生设置。
+
+图的 `agent` 和 `repeat` 节点可以继承角色默认 `routing`，也可在节点上完整覆盖。`tier` 和 `targetRef` 走现有选档和引用，显式 `model: {providerId, modelId}` 解析为 Muster Core 精确选择。工作流配置页复用 Worker 候选选择器，选中的 Harness、GUI/CLI、具体模型和可用参数以 `routing.target` 保存，派发时对当前默认源重新校验。精确路由失败会报告原因。档位列表使用 `workerRouting:tiers` 返回工作区有效配置摘要。[图工作流](workflow-graphs.md)
 
 Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动设置。指定子代理的 Harness 或型号时，传 `asSubagent:true,target:{targetRef}`。处于「完全访问」的 Muster Core 父会话可以创建跨 Harness 子代理。宿主核对同一工作区和来源目录，在预检和会话持久化前复核父会话的生效权限。目标使用自己的常规启动权限，父子关系、隔离范围和首条任务沿用统一创建管线。受限 Core 和外部 Harness 的权限继承限兼容运行时及 ACP preset。改 preset 或模型后清除不兼容的旧参数，Pi persona 单独选择。
 
@@ -17,6 +19,10 @@ Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动�
 `host.workers.options` 在调度、接入宿主工具的 GUI/ACP 和 PTY 可用。缺省读取含分类的档位，`mode:harnesses` 查看接入，`mode:models` 按 Harness、表面、搜索或精确模型查目录及参数。目录读取使用既有缓存，未知快照在 Harness 设置手动刷新。来源由可信调度工作区、Worker 会话或用户选择绑定。模型目录按 provider、runtime、ACP preset 和来源匹配。原生响应未确认的模型和参数只在回执中标作已解析。
 
 在调度、GUI 及受管 CLI 输入区选择 `/harness`，打开与新建任务和会话模型共用的选择器。候选来自实际安装和支持的表面，模型及参数复用原始源目录快照。确认后以配置胶囊替换命令文本。宿主生成 37 字符短引用，配置与来源记录留在有界的应用存储。草稿、手动队列、取回和重载保留胶囊身份，实际提交前重验模型可见性、来源、参数与运行时配置。已知引擎默认解析为具体型号，未知默认等待目录刷新或显式选择。
+
+输入区的配置胶囊和普通聊天正文显示所选配置。提交时宿主校验引用，并按接收者展开模型输入。调度通过 `host_sessions_create` 创建 Worker，GUI/ACP 或 CLI Worker 创建子代理时在同一调用中带 `asSubagent: true`。MCP 客户端使用实际注册的工具名称。提示提供直调的 JSON 参数，以用户交付要求填写 `task`，按任务选择 `shared` 或 `isolated`，并原样传入 `target.targetRef`。精确引用使用已选配置，省略 `inherit` 和内联启动字段。用户实际要求派活时才调用该工具，跨 Harness 子代理的权限条件见上文。
+
+普通发送、调度与 Worker 的立即插话、CLI 提交及 GUI 邮箱回退都传入明确的接收者类型。草稿和队列保留原始引用，注入说明随实际提交给模型的文本记录。`test/composer-tools.mjs` 用实际工具 schema 校验两种调用示例和输入接线。
 
 ## 运行与交接
 
@@ -27,6 +33,17 @@ GUI 运行中切换要求原生终态、宿主与原生工具结果均结算，�
 工作区覆盖中的 Codex GUI 候选可以在设置中显式授权接替其他 Harness 的顶层任务。用户选择内建权限方案、审批策略和审批者，默认关闭。保存通过不发送模型回合的临时 Codex 线程确认生效权限，并把授权绑定到具体工作区、候选、源目录和版本。全局候选禁止携带此授权。实际接替与之后的恢复回合在 `turn/start` 前重验目标目录、有效沙箱、工作区根和审批设置。目标只接受自身工作目录对应的写根，检测到额外目录、权限或配置变化就暂停。进入已授权的 Codex 后，后续更换候选也需要新候选自己的授权。设置中的授权由用户操作，模型只能读取能力摘要。由 Worker 发起的任务和显式选择启动权限的任务继续约束运行时交接。其他引擎目前缺少完整的目标权限确认，运行中跨 Harness 接替停在可检查状态。
 
 Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Messages 非成功 HTTP 响应中读取有界结构，ACP 保留明确 JSON-RPC 终态错误数据，Codex 保留终态结构化错误字段。只报告文本、未确认终态或工具结果不全的引擎保留阻塞事实。传统 CLI 支持启动前预检选择，执行中的终端输出缺少通用可验证的终态和工具结算证据；退出时保留原会话供用户检查。不同表面的权限不能确认相容时也停在原会话。在线账号配额与 macOS、Linux 真机待验收。
+
+## 观测面与唤醒面
+
+路由状态有两个不同的消费面，别混为一谈：
+
+- 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts` 保留所选模型、档位、尝试与故障原因，供人或调度主动诊断。全局看板卡片不展示模型路由摘要或尝试详情折叠块，状态与自由视图均聚焦任务和会话状态。读取到「交付不确定」不代表有人被叫醒。
+- 唤醒面（推）：`blocked` 落库后由 `sessions.noteWorkerRoute` 发一条 `worker_route_blocked` 编排事件（去重键 = attempt），默认唤醒调度。
+
+关键区别：心跳/停滞守卫只覆盖 working/quiet，`idle`/`blocked` 本来就不在资格内，所以停在「交付不确定」既不会报停滞也不会刷心跳——不新增这条事件时只能靠人工巡检。不要把 blocked 当成停滞去放宽守卫，也不要靠 sleep 轮询兜底。事件去重、策略底线与测试见 [编排事件与调度唤醒](orchestrator-events.md#路由交付不确定worker_route_blocked)。
+
+运行中切换失败后的各类 blocked（quota、rate-limit、engine-unavailable、authentication、temporary-service、invalid-choice、delivery-unknown、source-changed）都走同一漏斗；reason 随事件带给调度，用于判断是换档、换候选还是重新派活。
 
 ## 入口与数据
 

@@ -8,9 +8,11 @@
 .session-reminder-trigger {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-inline-size: var(--composer-control-size, 24px);
   height: 24px;
-  padding: 0 6px;
+  padding: 0 4px;
   color: var(--fg-secondary);
   background: transparent;
   border: 0;
@@ -59,11 +61,7 @@
 }
 .cli-composer-popover.is-below > .session-reminder-panel { top: 0; bottom: auto; transform-origin: top left; }
 @container (max-width: 359px) {
-  .session-reminder-label { display: none; }
-  /* Keep existing workflow/background controls readable beside the new button. */
   .agent-composer-tb-left:has(.session-reminder-overlay:not([hidden])) { gap: 3px; }
-  .agent-composer-tb-left:has(.session-reminder-overlay:not([hidden])) .agent-composer-bgtasks { flex: none; }
-  .agent-composer-tb-left:has(.session-reminder-overlay:not([hidden])) .bg-capsule { padding-inline: 3px; white-space: nowrap; }
 }
 .session-reminder-head { display: flex; justify-content: space-between; gap: 12px; padding: 16px 16px 8px; }
 .session-reminder-head strong { font-weight: 500; }

@@ -189,6 +189,7 @@ export function ChatPage(props: {
             interactionActive={props.interactionActive}
             header={isDispatch ? dispatchHeader : guiHeader}
             onLocalCommand={isDispatch ? onLocalCommand : undefined}
+            preferSteerOnBusy={isDispatch}
           />
         ) : (
           <div className="ma-empty">{t('会话不可用，请返回重试')}</div>

@@ -46,7 +46,7 @@ export function createCliComposerSubmitter(ctx: AppContext, prepareInput?: Prepa
         if (!workspaceId) return { ok: false, error: 'Worker model reference: the terminal has no bound workspace source.' };
         const checked = await prepareWorkerModelMentions(ctx, { workspaceId, rootId: context?.sourceRootId ?? session.sourceRoot?.rootId,
           rootsRevision: context?.rootsRevision, cwd: session.sourceRoot?.cwd ?? context?.cwd ?? session.cwd,
-          capturedSource: session.sourceRoot }, text);
+          capturedSource: session.sourceRoot }, text, 'worker');
         if (ctx.sessions.getCliWorkspaceContext(sessionId) !== binding)
           return { ok: false, error: 'Worker model reference: the terminal source changed; resend to validate the current source.' };
         // Attachment preparation appends host notes to the original text.

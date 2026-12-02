@@ -1,3 +1,4 @@
+import { workflowRunOwner } from './workflowRunNavigation';
 import type { SplitPaneRef } from '../../shared/centerSplit';
 import type { ExtensionNavigationNode } from '../../shared/extensionNavigation';
 import type { SessionMeta } from '../../shared/types';
@@ -22,6 +23,7 @@ export function supportsCenterSplitRef(ref: SplitPaneRef, sources: CenterSplitSo
   if (ref.kind === 'empty') return true;
   if (ref.kind === 'session') return isCenterSplitSession(sources.sessions.find(session => session.id === ref.sessionId));
   if (['tasks', 'usage', 'memory', 'ext-manager', 'settings'].includes(ref.sel)) return true;
+  if (workflowRunOwner(ref.sel)) return true;
   if (ref.sel.startsWith('center-file:')) return !!ref.sel.slice(12) && !!sources.centerFileIds?.includes(ref.sel.slice(12));
   if (ref.sel.startsWith('nav:')) return sources.navigation.some(node => node.id === ref.sel.slice(4) && node.kind !== 'web');
   return false;

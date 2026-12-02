@@ -121,15 +121,14 @@ describe('Worker model reference', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
-  it('shows human model names in the transcript and reveals the invocation on demand', () => {
+  it.each([false, true])('keeps the model label and omits the delegation disclosure (message parts: %s)', (parts) => {
     const text = `Before ${encodeWorkerModelMention({ targetRef: ref, label })} after`;
     const { container } = render(<ChatMessageView message={{ id: 'mention', role: 'user', content: text, createdAt: 1,
-      parts: [{ kind: 'text', text }] }} />);
-    const summary = screen.getByText('模型引用的派活调用');
-    expect(container.textContent).toContain(label);
+      parts: parts ? [{ kind: 'text', text }] : undefined }} />);
+    expect(screen.getByText(`Before @${label} after`)).toBeTruthy();
+    expect(screen.queryByText('模型引用的派活调用')).toBeNull();
     expect(container.textContent).not.toContain(ref);
-    fireEvent.click(summary);
-    expect(container.querySelector('code')?.textContent).toContain(`host.sessions.create({task, isolation, target: {targetRef: "${ref}"}})`);
+    expect(container.textContent).not.toMatch(/host[._]sessions[._]create/);
   });
   it('opens the shared picker, preserves exact provider and parameters, and revalidates a stale editable chip', async () => {
     const api = mockCatalog();

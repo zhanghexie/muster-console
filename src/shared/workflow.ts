@@ -1,18 +1,12 @@
-/**
- * 轻量动态工作流（docs/plans/implemented/dynamic-workflow-plan.md W1）：纯函数与合同常量。无 process。
- *
- * 一个工作流 = `.muster/workflows/<name>/` 下的 WORKFLOW.md（给调度看的说明 + 扁平
- * frontmatter）与 run.mjs（`export default async function (wf, args)`，只做机械步骤）。
- * 判断经 wf.ask 交还调度；run 记录落 `.muster/scheduler/workflow-runs/`，重启后从头
- * 重跑脚本，delegate/ask/waitFor/call 按「种类 + 参数 + 第几次出现」自动记账跳过已完成步骤。
- */
+/** Graph workflow runtime contracts and pure helpers. */
 import { matchPolicyRule, parsePolicyMatch, type PolicyEventView, type PolicyMatch } from './subscriptionPolicy';
 import type { CursorAskQuestionMapped } from './cursorAskQuestion';
-import type { GuiWorkerMode, TaskSchedule } from './types';
-import type { GuiThinkingLevel } from './thinkingLevels';
-import { WORKFLOW_DOC_FILE } from './workflowCommand';
+import type { TaskSchedule } from './types';
+import { parseWorkflowGraphSnapshot, type WorkflowGraphDefinition, type WorkflowGraphEdge, type WorkflowGraphNode, type WorkflowGraphRole, type WorkflowGraphSnapshot, type WorkflowGraphWorkerRouting, type WorkflowScheduleSessionMode } from './workflowGraph';
+import { waitingWorkflowApprovals, workflowApprovalAskKey } from './workflowApprovalReview';
 
-export { WORKFLOWS_DIR, WORKFLOW_DOC_FILE, WORKFLOW_SCRIPT_FILE } from './workflowCommand';
+export { WORKFLOWS_DIR } from './workflowCommand';
+export type { WorkflowScheduleSessionMode } from './workflowGraph';
 export const WORKFLOW_RUNS_DIR = '.muster/scheduler/workflow-runs';
 export const WORKFLOW_TRIGGER_STATE_FILE = '.muster/scheduler/workflow-triggers.json';
 /** 扩展信任表里工作流条目的键前缀（与扩展 id 共用 extensionTrust[ws] 命名空间） */
@@ -54,26 +48,23 @@ export const WORKFLOW_LIMITS = {
 
 export const WORKFLOW_NAME_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
-/** 工作流脚本的派活参数：档位、精确引用和内联模型只能选一种。 */
-export type WorkflowDelegateOptions = {
+export type WorkflowDelegateRequest = {
   task: string;
   isolate: boolean;
-  runtime?: string;
   name?: string;
-  thinking?: GuiThinkingLevel;
-  guiMode?: GuiWorkerMode;
-  key?: string;
-} & (
-  | { tier: string; targetRef?: never; model?: never }
-  | { tier?: never; targetRef: string; model?: never }
-  | { tier?: never; targetRef?: never; model?: { providerId: string; modelId: string } }
-);
+  creationKey: string;
+  runId: string;
+  graphId: string;
+  nodeId: string;
+  attemptId: string;
+  roleId?: string;
+  routing?: WorkflowGraphWorkerRouting;
+  workerOutputProtocol?: 'explicit-v1';
+  reuseScheduledSessions?: boolean;
+  reuseSessionId?: string;
+};
 
-/** Runtime 只预校验目标选择；旧参数继续由 wiring 收窄。 */
-export type WorkflowDelegateRequest = Pick<WorkflowDelegateOptions, 'task' | 'isolate' | 'tier' | 'targetRef'> &
-  Record<string, unknown> & { creationKey: string };
-
-/** wf.tool 禁止通过工作流入口启动新 run；子工作流应使用 wf.call。 */
+/** 工具节点禁止通过工具入口启动新 run；子工作流使用 call 节点。 */
 export const WORKFLOW_TOOL_DENYLIST: readonly string[] = ['workflow.run', 'workflow.start'];
 
 /** 归一化工具名后判断是否为「启动工作流」入口：覆盖下划线/大小写别名与任意宿主/MCP 前缀。 */
@@ -84,7 +75,7 @@ export function isBlockedWorkflowTool(rawName: string): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// WORKFLOW.md
+// 图定义的调度摘要
 // ---------------------------------------------------------------------------
 
 export interface WorkflowArgSpec {
@@ -98,141 +89,16 @@ export interface WorkflowDef {
   args: WorkflowArgSpec[];
   maxDelegates: number;
   maxHours: number;
-  /** 定时触发（frontmatter schedule） */
+  /** 定时触发（graph.triggers.schedule） */
   schedule?: TaskSchedule;
-  /** 事件触发（frontmatter on，语法同 wf.waitFor 的 match） */
+  /** 事件触发（graph.triggers.on） */
   on?: PolicyMatch;
   /** 事件触发冷却（分钟） */
   cooldownMin: number;
-  /** frontmatter 之后的正文（给调度的使用说明） */
-  body: string;
-}
-
-export interface WorkflowDocParse {
-  def?: WorkflowDef;
-  /** 致命错误：有则工作流不可用 */
-  errors: string[];
-  /** 非致命（值被钳位/忽略） */
-  warnings: string[];
-}
-
-function unquote(v: string): string {
-  const s = v.trim();
-  if (s.length >= 2 && ((s[0] === '"' && s.endsWith('"')) || (s[0] === "'" && s.endsWith("'")))) {
-    return s.slice(1, -1);
-  }
-  return s;
-}
-
-function parseLimit(
-  raw: string | undefined,
-  key: string,
-  dflt: number,
-  ceiling: number,
-  warnings: string[]
-): number {
-  if (raw === undefined || raw === '') return dflt;
-  const n = Number(raw);
-  if (!Number.isFinite(n) || n <= 0) {
-    warnings.push(`${key}=${raw} 不是正数，按默认 ${dflt}`);
-    return dflt;
-  }
-  if (n > ceiling) {
-    warnings.push(`${key}=${n} 超过宿主上限 ${ceiling}，按 ${ceiling}`);
-    return ceiling;
-  }
-  return key === 'maxDelegates' ? Math.max(1, Math.floor(n)) : n;
-}
-
-export function parseWorkflowArgSpecs(raw: string | undefined): WorkflowArgSpec[] {
-  if (!raw) return [];
-  const s = raw.trim().replace(/^\[|\]$/g, '');
-  const out: WorkflowArgSpec[] = [];
-  const seen = new Set<string>();
-  for (const part of s.split(',')) {
-    const p = unquote(part);
-    if (!p) continue;
-    const optional = p.endsWith('?');
-    const name = optional ? p.slice(0, -1).trim() : p;
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    out.push({ name, optional });
-  }
-  return out;
-}
-
-export function parseWorkflowDoc(raw: string, dirName: string): WorkflowDocParse {
-  const errors: string[] = [];
-  const warnings: string[] = [];
-  const text = raw.replace(/^\uFEFF/, '');
-  const m = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
-  if (!m) {
-    return { errors: [`${WORKFLOW_DOC_FILE} 缺少 frontmatter（--- 包围的 name/description 等键）`], warnings };
-  }
-  const fm: Record<string, string> = {};
-  for (const line of m[1]!.split(/\r?\n/)) {
-    if (!line.trim() || line.trim().startsWith('#')) continue;
-    const i = line.indexOf(':');
-    if (i <= 0) continue;
-    fm[line.slice(0, i).trim()] = unquote(line.slice(i + 1));
-  }
-  const name = fm.name?.trim() || dirName;
-  if (!WORKFLOW_NAME_RE.test(name)) {
-    errors.push(`name「${name}」只能用小写字母、数字、连字符（≤48 字符）`);
-  } else if (name !== dirName) {
-    errors.push(`name「${name}」须与目录名「${dirName}」一致`);
-  }
-  const description = fm.description?.trim() ?? '';
-  if (!description) errors.push('description 必填：一句话说明何时用这个工作流');
-  if (errors.length) return { errors, warnings };
-  const args = parseWorkflowArgSpecs(fm.args);
-  const required = args.filter((a) => !a.optional).map((a) => a.name);
-  let schedule: TaskSchedule | undefined;
-  if (fm.schedule?.trim()) {
-    const r = parseWorkflowSchedule(fm.schedule);
-    if (r.error) warnings.push(`schedule 未生效：${r.error}`);
-    else if (required.length) warnings.push(`schedule 未生效：定时触发不带参数，但声明了必填参数 ${required.join(', ')}`);
-    else schedule = r.schedule;
-  }
-  let on: PolicyMatch | undefined;
-  if (fm.on?.trim()) {
-    const r = parseWorkflowOn(fm.on);
-    if (r.error) warnings.push(`on 未生效：${r.error}`);
-    else if (required.some((n) => n !== 'event')) {
-      warnings.push(`on 未生效：事件触发只传 event 参数，但声明了必填参数 ${required.filter((n) => n !== 'event').join(', ')}`);
-    } else on = r.match;
-  }
-  let cooldownMin: number = WORKFLOW_LIMITS.defaultCooldownMin;
-  if (fm.cooldown?.trim()) {
-    const n = Number(fm.cooldown);
-    if (Number.isFinite(n) && n >= 1) cooldownMin = Math.floor(n);
-    else warnings.push(`cooldown=${fm.cooldown} 不是 ≥1 的分钟数，按默认 ${WORKFLOW_LIMITS.defaultCooldownMin}`);
-  }
-  return {
-    def: {
-      name,
-      description,
-      args,
-      maxDelegates: parseLimit(
-        fm.maxDelegates,
-        'maxDelegates',
-        WORKFLOW_LIMITS.defaultMaxDelegates,
-        WORKFLOW_LIMITS.ceilingMaxDelegates,
-        warnings
-      ),
-      maxHours: parseLimit(fm.maxHours, 'maxHours', WORKFLOW_LIMITS.defaultMaxHours, WORKFLOW_LIMITS.ceilingMaxHours, warnings),
-      ...(schedule ? { schedule } : {}),
-      ...(on ? { on } : {}),
-      cooldownMin,
-      body: text.slice(m[0].length).trim()
-    },
-    errors,
-    warnings
-  };
 }
 
 // ---------------------------------------------------------------------------
-// 触发（frontmatter schedule / on）
+// 触发（graph.triggers.schedule / on）
 // ---------------------------------------------------------------------------
 
 const HHMM_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/;
@@ -262,6 +128,7 @@ export function parseWorkflowSchedule(raw: string): { schedule?: TaskSchedule; e
     const m = /^(\d+)(m|h)$/i.exec(parts[1]!);
     if (!m) return { error: `间隔「${parts[1]}」须形如 30m / 2h。${hint}` };
     const minutes = Number(m[1]) * (m[2]!.toLowerCase() === 'h' ? 60 : 1);
+    if (!Number.isSafeInteger(minutes * 60_000)) return { error: '定时间隔过大' };
     if (minutes < WORKFLOW_LIMITS.minScheduleEveryMin) return { error: `间隔至少 ${WORKFLOW_LIMITS.minScheduleEveryMin} 分钟` };
     return { schedule: { kind: 'interval', intervalMinutes: minutes } };
   }
@@ -275,7 +142,7 @@ export function describeWorkflowSchedule(s: TaskSchedule): string {
   return `一次 ${s.at}`;
 }
 
-/** frontmatter on：一行 JSON，语法同 wf.waitFor；kind 必填且不能是 workflow（防连锁） */
+/** 事件触发 JSON，语法同等待事件条件；kind 必填且不能是 workflow（防连锁） */
 export function parseWorkflowOn(raw: string): { match?: PolicyMatch; error?: string } {
   let o: unknown;
   try {
@@ -288,19 +155,6 @@ export function parseWorkflowOn(raw: string): { match?: PolicyMatch; error?: str
   const kinds = Array.isArray(match.kind) ? match.kind : [match.kind];
   if (kinds.some((k) => String(k).toLowerCase() === 'workflow')) return { error: '不能由 workflow 事件触发（防工作流互相连锁）' };
   return { match };
-}
-
-/** 启动参数校验：必填缺失即错；多给的参数放行（脚本自行忽略） */
-export function validateWorkflowArgs(def: WorkflowDef, args: Record<string, unknown>): string[] {
-  const errors: string[] = [];
-  for (const a of def.args) {
-    if (a.optional) continue;
-    const v = args[a.name];
-    if (v === undefined || v === null || (typeof v === 'string' && !v.trim())) {
-      errors.push(`缺少必填参数 ${a.name}`);
-    }
-  }
-  return errors;
 }
 
 // ---------------------------------------------------------------------------
@@ -330,6 +184,80 @@ export interface WorkflowLogEntry {
   text: string;
 }
 
+export interface WorkflowNavigationRun {
+  runId: string;
+  workflowId: string;
+  name: string;
+  status: WorkflowRunStatus;
+  graphStatus?: WorkflowGraphSnapshot['status'];
+  trigger?: WorkflowRunTrigger;
+  startedAt: number;
+  endedAt?: number;
+  needsInput: boolean;
+}
+export interface WorkflowNavigationDefinition {
+  workflowId: string;
+  name: string;
+  available: boolean;
+  activeCount: number;
+  blockedCount?: number;
+  pausedCount?: number;
+  needsInput: boolean;
+}
+export interface WorkflowNavigation {
+  definitions: WorkflowNavigationDefinition[];
+  runs: WorkflowNavigationRun[];
+  sessionOwners: Record<string, string>;
+}
+export function workflowNavigation(records: WorkflowRunRecord[], workspaceId: string,
+  known: Pick<WorkflowNavigationDefinition, 'workflowId' | 'name'>[] = []): WorkflowNavigation {
+  const scoped = records.filter((r) => r.workspaceId === workspaceId);
+  const byId = new Map(scoped.map((r) => [r.runId, r]));
+  const runs: WorkflowNavigationRun[] = scoped.filter((r) => !r.parentRunId).map((r) => ({
+    runId: r.runId, workflowId: r.name, name: r.graph?.definition.name ?? r.name, status: r.status, startedAt: r.startedAt,
+    ...(r.graph ? { graphStatus: r.graph.status } : {}),
+    ...(r.trigger !== undefined ? { trigger: r.trigger } : {}),
+    ...(r.endedAt !== undefined ? { endedAt: r.endedAt } : {}), needsInput: false
+  }));
+  const top = new Map(runs.map((r) => [r.runId, r]));
+  const blockedRuns = new Set<string>();
+  const sessionOwners: Record<string, string> = {};
+  for (const record of scoped.sort((a, b) => b.startedAt - a.startedAt || b.updatedAt - a.updatedAt || a.runId.localeCompare(b.runId))) {
+    let owner = record;
+    const seen = new Set<string>();
+    while (owner.parentRunId && !seen.has(owner.runId)) {
+      seen.add(owner.runId);
+      const parent = byId.get(owner.parentRunId);
+      if (!parent) break;
+      owner = parent;
+    }
+    for (const sessionId of record.sessions ?? []) {
+      if (!Object.hasOwn(sessionOwners, sessionId)) Object.defineProperty(sessionOwners, sessionId, { value: owner.runId, enumerable: true });
+    }
+    const run = top.get(owner.runId);
+    if (run && record.pendingAsk?.to === 'human' && isWorkflowRunActive(record.status)) run.needsInput = true;
+    if (run && record.graph?.status === 'blocked' && isWorkflowRunActive(record.status)) blockedRuns.add(run.runId);
+  }
+  runs.sort((a, b) => b.startedAt - a.startedAt || a.runId.localeCompare(b.runId));
+  const definitions = new Map<string, WorkflowNavigationDefinition>(known.map(entry => [entry.workflowId, {
+    ...entry, available: true, activeCount: 0, needsInput: false,
+  }]));
+  for (const run of runs) {
+    let definition = definitions.get(run.workflowId);
+    if (!definition) {
+      definition = { workflowId: run.workflowId, name: run.name, available: false, activeCount: 0, needsInput: false };
+      definitions.set(run.workflowId, definition);
+    }
+    if (isWorkflowRunActive(run.status)) {
+      definition.activeCount++;
+      if (run.graphStatus === 'paused') definition.pausedCount = (definition.pausedCount ?? 0) + 1;
+      else if (blockedRuns.has(run.runId)) definition.blockedCount = (definition.blockedCount ?? 0) + 1;
+    }
+    definition.needsInput ||= run.needsInput;
+  }
+  return { definitions: [...definitions.values()].sort((a, b) => a.name.localeCompare(b.name) || a.workflowId.localeCompare(b.workflowId)), runs, sessionOwners };
+}
+
 export interface WorkflowRunRecord {
   version: 1;
   runId: string;
@@ -339,15 +267,13 @@ export interface WorkflowRunRecord {
   depth: number;
   status: WorkflowRunStatus;
   args: Record<string, unknown>;
-  state: Record<string, unknown>;
-  /** 启动时 WORKFLOW.md + run.mjs 的内容指纹；续跑时不一致则标记中断 */
+  /** 启动时 graph.json 的内容指纹；续跑时不一致则标记中断 */
   fingerprint: string;
   maxDelegates: number;
   maxHours: number;
   startedAt: number;
   updatedAt: number;
   endedAt?: number;
-  phase?: string;
   /** 当前在等什么（一行描述，给 workflow.get 与面板看） */
   waiting?: string;
   pendingAsk?: WorkflowPendingAsk;
@@ -368,6 +294,9 @@ export interface WorkflowRunRecord {
   tasks?: string[];
   result?: unknown;
   error?: string;
+  graph?: WorkflowGraphSnapshot;
+  /** Old runs without a marker finish with their original Worker reply contract. */
+  workerOutputProtocol?: 'explicit-v1';
 }
 
 export type WorkflowRunTrigger = 'manual' | 'schedule' | 'event';
@@ -387,7 +316,7 @@ function num(v: unknown, dflt: number): number {
 }
 
 /** 读盘宽容解析：关键字段缺失返回 null（坏记录跳过，不挡其它 run） */
-export function parseWorkflowRunRecord(raw: unknown): WorkflowRunRecord | null {
+export function parseWorkflowRunRecord(raw: unknown): (WorkflowRunRecord & { graph: WorkflowGraphSnapshot }) | null {
   let o: unknown = raw;
   if (typeof raw === 'string') {
     try {
@@ -402,6 +331,7 @@ export function parseWorkflowRunRecord(raw: unknown): WorkflowRunRecord | null {
   const workspaceId = typeof o.workspaceId === 'string' ? o.workspaceId : '';
   const status = o.status as WorkflowRunStatus;
   if (!runId || !name || !workspaceId || !(WORKFLOW_RUN_STATUSES as readonly string[]).includes(status)) return null;
+  if (o.workerOutputProtocol !== undefined && o.workerOutputProtocol !== 'explicit-v1') return null;
   const pa = isObj(o.pendingAsk) ? o.pendingAsk : undefined;
   const pendingAsk: WorkflowPendingAsk | undefined =
     pa && typeof pa.askId === 'string' && typeof pa.key === 'string' && typeof pa.question === 'string'
@@ -416,6 +346,8 @@ export function parseWorkflowRunRecord(raw: unknown): WorkflowRunRecord | null {
         }
       : undefined;
   const startedAt = num(o.startedAt, 0);
+  const graph = parseWorkflowGraphSnapshot(o.graph, runId);
+  if (!graph) return null;
   return {
     version: 1,
     runId,
@@ -425,14 +357,12 @@ export function parseWorkflowRunRecord(raw: unknown): WorkflowRunRecord | null {
     depth: num(o.depth, 0),
     status,
     args: isObj(o.args) ? o.args : {},
-    state: isObj(o.state) ? o.state : {},
     fingerprint: typeof o.fingerprint === 'string' ? o.fingerprint : '',
     maxDelegates: num(o.maxDelegates, WORKFLOW_LIMITS.defaultMaxDelegates),
     maxHours: num(o.maxHours, WORKFLOW_LIMITS.defaultMaxHours),
     startedAt,
     updatedAt: num(o.updatedAt, startedAt),
     ...(typeof o.endedAt === 'number' ? { endedAt: o.endedAt } : {}),
-    ...(typeof o.phase === 'string' && o.phase ? { phase: o.phase } : {}),
     ...(typeof o.waiting === 'string' && o.waiting ? { waiting: o.waiting } : {}),
     ...(pendingAsk ? { pendingAsk } : {}),
     log: Array.isArray(o.log)
@@ -447,11 +377,13 @@ export function parseWorkflowRunRecord(raw: unknown): WorkflowRunRecord | null {
     ...(strList(o.sessions) ? { sessions: strList(o.sessions) } : {}),
     ...(strList(o.tasks) ? { tasks: strList(o.tasks) } : {}),
     ...('result' in o ? { result: o.result } : {}),
-    ...(typeof o.error === 'string' ? { error: o.error } : {})
+    ...(typeof o.error === 'string' ? { error: o.error } : {}),
+    ...(o.workerOutputProtocol ? { workerOutputProtocol: o.workerOutputProtocol } : {}),
+    graph
   };
 }
 
-/** wf.run 的日志行只记程序名与参数段数：run 日志会持久化并回传调度模型，参数里可能有密钥 */
+/** 命令节点的日志行只记程序名与参数段数：run 日志会持久化并回传调度模型，参数里可能有密钥 */
 export function workflowRunCommandLog(cmd: string, args: readonly string[]): string {
   const parts = args.length ? [cmd.trim(), ...args] : cmd.trim().split(/\s+/);
   const program = parts[0] ?? '';
@@ -492,8 +424,6 @@ export function fnv1a(s: string): string {
   return h.toString(16).padStart(8, '0');
 }
 
-export type WorkflowMemoKind = 'delegate' | 'ask' | 'waitFor' | 'call' | 'run';
-
 /** delegate 记账占位：已发出派活但结果未落盘（崩溃重跑时据此按会话创建标识找回，不重复派） */
 export const WORKFLOW_MEMO_PENDING = '__pending';
 
@@ -531,40 +461,20 @@ export function selectWorkflowRunsToPrune(
   return [...prune];
 }
 
-/** 同种类同参数在一次执行里第 n 次出现 → `kind:hash#n`（重跑时按同样顺序命中） */
-export class WorkflowMemoCounter {
-  private seen = new Map<string, number>();
-  next(kind: WorkflowMemoKind, payload: unknown): string {
-    const base = `${kind}:${fnv1a(stableStringify(payload))}`;
-    const n = (this.seen.get(base) ?? 0) + 1;
-    this.seen.set(base, n);
-    return `${base}#${n}`;
-  }
+function workflowClockEnd(rec: WorkflowRunRecord, now: number): number {
+  return isWorkflowRunActive(rec.status) ? now : rec.endedAt ?? rec.updatedAt;
 }
 
-// ---------------------------------------------------------------------------
-// 上限
-// ---------------------------------------------------------------------------
+/** Budget clock: approval, pauses and downtime are part of elapsed wall time. */
+export function workflowElapsedMs(rec: WorkflowRunRecord, now: number): number {
+  return Math.max(0, workflowClockEnd(rec, now) - rec.startedAt);
+}
 
-/** 存活时长：自启动起算，扣除等人答复的时间 */
+/** Active time excludes human answers and credited downtime. */
 export function workflowActiveMs(rec: WorkflowRunRecord, now: number): number {
-  const waiting = rec.humanWaitSince !== undefined ? Math.max(0, now - rec.humanWaitSince) : 0;
-  return Math.max(0, now - rec.startedAt - rec.humanWaitMs - waiting);
-}
-
-/** 超限返回原因（run 据此失败并唤醒调度），未超返回 null */
-export function workflowBudgetError(
-  rec: WorkflowRunRecord,
-  now: number,
-  opts: { addingDelegate?: boolean } = {}
-): string | null {
-  if (opts.addingDelegate && rec.delegates + 1 > rec.maxDelegates) {
-    return `派活次数将超过上限 ${rec.maxDelegates}（WORKFLOW.md 的 maxDelegates）`;
-  }
-  if (workflowActiveMs(rec, now) > rec.maxHours * 3_600_000) {
-    return `运行时长超过上限 ${rec.maxHours} 小时（WORKFLOW.md 的 maxHours；等人答复的时间不计）`;
-  }
-  return null;
+  const end = workflowClockEnd(rec, now);
+  const waiting = rec.humanWaitSince !== undefined ? Math.max(0, end - rec.humanWaitSince) : 0;
+  return Math.max(0, end - rec.startedAt - rec.humanWaitMs - waiting);
 }
 
 // ---------------------------------------------------------------------------
@@ -627,7 +537,7 @@ export function buildHumanAskMapped(name: string, ask: WorkflowPendingAsk): Curs
   };
 }
 
-/** 问题卡作答 → 脚本拿到的答案：单选为字符串，multi 为字符串数组；自定义作答并入。
+/** 问题卡作答 → 决策节点拿到的答案：单选为字符串，multi 为字符串数组；自定义作答并入。
  *  空选（含 multi）一律算未作答，与工作流面板禁止空提交一致。 */
 export function humanAnswerFromOutcome(
   outcome: { kind: 'answered'; answers: Array<{ id: string; selected: string[]; custom?: string }> } | { kind: 'aborted' },
@@ -649,13 +559,14 @@ export function humanAnswerFromOutcome(
 
 export function describeWorkflowRun(rec: WorkflowRunRecord, now: number, opts: { logTail?: number } = {}): Record<string, unknown> {
   const tail = opts.logTail ?? 10;
+  const activeMs = workflowActiveMs(rec, now);
   return {
     runId: rec.runId,
     name: rec.name,
     status: rec.status,
+    ...(rec.graph ? { graphStatus: rec.graph.status } : {}),
     ...(rec.parentRunId ? { parentRunId: rec.parentRunId } : {}),
     ...(rec.trigger && rec.trigger !== 'manual' ? { trigger: rec.trigger } : {}),
-    ...(rec.phase ? { phase: rec.phase } : {}),
     ...(rec.waiting ? { waiting: rec.waiting } : {}),
     ...(rec.sessions?.length ? { sessions: rec.sessions } : {}),
     ...(rec.pendingAsk
@@ -671,11 +582,13 @@ export function describeWorkflowRun(rec: WorkflowRunRecord, now: number, opts: {
       : {}),
     args: rec.args,
     delegates: `${rec.delegates}/${rec.maxDelegates}`,
-    activeMinutes: Math.round(workflowActiveMs(rec, now) / 60_000),
+    elapsedMs: workflowElapsedMs(rec, now),
+    activeMs,
+    activeMinutes: Math.round(activeMs / 60_000),
     maxHours: rec.maxHours,
     startedAt: rec.startedAt,
     updatedAt: rec.updatedAt,
-    ...(rec.endedAt ? { endedAt: rec.endedAt } : {}),
+    ...(rec.endedAt !== undefined ? { endedAt: rec.endedAt } : {}),
     ...(rec.resumes ? { resumes: rec.resumes } : {}),
     ...(tail > 0 && rec.log.length ? { log: rec.log.slice(-tail) } : {}),
     ...('result' in rec ? { result: rec.result } : {}),
@@ -698,6 +611,8 @@ export interface WorkflowTriggerEntry {
   lastSkip?: { at: number; reason: string };
   /** 用户在面板停用了触发（文件不动，可随时恢复） */
   disabled?: boolean;
+  /** Each scheduled node's latest compatible successful Worker, independent of run history retention. */
+  workerSessions?: Record<string, { sessionId: string; signature: string; finishedAt: number }>;
 }
 
 export type WorkflowTriggerState = Record<string, WorkflowTriggerEntry>;
@@ -721,6 +636,14 @@ export function parseWorkflowTriggerState(raw: unknown): WorkflowTriggerState {
     const s = v.lastSkip;
     if (isObj(s) && typeof s.at === 'number' && typeof s.reason === 'string') e.lastSkip = { at: s.at, reason: s.reason };
     if (v.disabled === true) e.disabled = true;
+    if (isObj(v.workerSessions)) {
+      const sessions = Object.entries(v.workerSessions).flatMap(([key, candidate]) =>
+        /^[a-f0-9]{64}$/.test(key) && isObj(candidate) && typeof candidate.sessionId === 'string' && candidate.sessionId.trim() &&
+        candidate.sessionId.length <= 200 && typeof candidate.signature === 'string' && /^[a-f0-9]{64}$/.test(candidate.signature) &&
+        typeof candidate.finishedAt === 'number' && Number.isFinite(candidate.finishedAt) && candidate.finishedAt >= 0
+          ? [[key, { sessionId: candidate.sessionId, signature: candidate.signature, finishedAt: candidate.finishedAt }] as const] : []);
+      if (sessions.length) e.workerSessions = Object.fromEntries(sessions.sort((a, b) => b[1].finishedAt - a[1].finishedAt).slice(0, 4096));
+    }
     out[name] = e;
   }
   return out;
@@ -747,6 +670,92 @@ export interface WorkflowOverviewItem {
   lastSkip?: { at: number; reason: string };
   errors?: string[];
   warnings?: string[];
+  graphArchitecture?: WorkflowGraphSnapshot['definition']['architecture'];
+}
+
+export interface WorkflowDefinitionTopology {
+  nodes: Pick<WorkflowGraphNode, 'id' | 'name' | 'type' | 'roleId' | 'groupId'>[];
+  edges: WorkflowGraphEdge[];
+  roles: Pick<WorkflowGraphRole, 'id' | 'name'>[];
+}
+
+export type WorkflowDefinitionTrustOperation = { nodeId: string; name: string; bindings?: Record<string, string> } & (
+  { type: 'command'; command: string; args?: string[]; cwd?: string }
+  | { type: 'tool'; tool: string; params?: Record<string, unknown> }
+  | { type: 'workflow'; workflow: string; params?: Record<string, unknown> }
+);
+
+export function workflowDefinitionTrustOperations(nodes: readonly WorkflowGraphNode[]): WorkflowDefinitionTrustOperation[] {
+  return nodes.flatMap((node): WorkflowDefinitionTrustOperation[] => {
+    const { type, config } = node;
+    if (!config) return [];
+    const identity = { nodeId: node.id, name: node.name, bindings: config.bindings };
+    if (type === 'command' && config.command) return [{ ...identity, type, command: config.command, args: config.args, cwd: config.cwd }];
+    if (type === 'tool' && config.tool) return [{ ...identity, type, tool: config.tool, params: config.params }];
+    if (type === 'workflow' && config.workflow) return [{ ...identity, type, workflow: config.workflow, params: config.params }];
+    return [];
+  });
+}
+
+export interface WorkflowDefinitionDetails {
+  definition: WorkflowOverviewItem | null;
+  inputs: NonNullable<WorkflowGraphDefinition['inputs']>;
+  schedule: string;
+  scheduleSessionMode?: WorkflowScheduleSessionMode;
+  runs: WorkflowNavigationRun[];
+  topology?: WorkflowDefinitionTopology;
+  nodes?: WorkflowDefinitionEditableNode[];
+  roles?: WorkflowGraphRole[];
+  trustOperations?: WorkflowDefinitionTrustOperation[];
+}
+
+export type WorkflowDefinitionEditableNode = {
+  id: string;
+  name: string;
+} & ({
+  type: 'agent' | 'repeat';
+  task: string;
+  isolate: boolean;
+  roleId?: string;
+  routing?: WorkflowGraphWorkerRouting;
+} | {
+  type: 'approval' | 'decision';
+  question: string;
+});
+
+/** Only fixed questions and Worker launch fields participate in the desktop editor. */
+export function workflowDefinitionEditableNode(node: WorkflowGraphNode): WorkflowDefinitionEditableNode | undefined {
+  const { id, name, type } = node;
+  if ((type === 'agent' || type === 'repeat') && node.task !== undefined && node.isolate !== undefined) {
+    return { id, name, type, task: node.task, isolate: node.isolate,
+      ...(node.roleId === undefined ? {} : { roleId: node.roleId }), ...(node.routing ? { routing: node.routing } : {}) };
+  }
+  if ((type === 'approval' || type === 'decision') && !node.config?.bindings?.question && node.config?.question !== undefined) {
+    return { id, name, type, question: node.config.question };
+  }
+  return undefined;
+}
+
+export interface WorkflowDefinitionNodeEdit {
+  task?: string;
+  isolate?: boolean;
+  routing?: WorkflowGraphWorkerRouting | null;
+  question?: string;
+}
+
+export interface WorkflowDefinitionRoleEdit {
+  responsibility?: string;
+  routing?: WorkflowGraphWorkerRouting | null;
+}
+
+export interface WorkflowDefinitionUpdate {
+  fingerprint: string;
+  displayName: string;
+  schedule: string;
+  scheduleSessionMode?: WorkflowScheduleSessionMode;
+  inputDefaults: Record<string, { value: unknown } | { remove: true }>;
+  nodeEdits?: Record<string, WorkflowDefinitionNodeEdit>;
+  roleEdits?: Record<string, WorkflowDefinitionRoleEdit>;
 }
 
 export interface WorkflowRunView {
@@ -755,11 +764,15 @@ export interface WorkflowRunView {
   status: WorkflowRunStatus;
   trigger?: WorkflowRunTrigger;
   parentRunId?: string;
-  phase?: string;
   waiting?: string;
-  pendingAsk?: { askId: string; to: 'scheduler' | 'human'; question: string; options?: string[]; multi?: boolean };
+  pendingAsk?: {
+    askId: string; to: 'scheduler' | 'human'; question: string; options?: string[]; multi?: boolean;
+    nodeId?: string; attemptId?: string;
+  };
   delegates: string;
   activeMinutes: number;
+  elapsedMs?: number;
+  activeMs?: number;
   startedAt: number;
   updatedAt: number;
   endedAt?: number;
@@ -767,7 +780,18 @@ export interface WorkflowRunView {
   log: WorkflowLogEntry[];
   result?: unknown;
   error?: string;
+  graph?: WorkflowGraphSnapshot;
+  graphStatus?: WorkflowGraphSnapshot['status'];
+  graphVersionId?: string;
 }
+
+export type WorkflowUnavailableDescendant = { runId: string; parentRunId: string; reason: 'corrupt' | 'missing' };
+export type WorkflowRunDetails = {
+  run: WorkflowRunView;
+  descendants: WorkflowRunView[];
+  unavailableDescendants?: WorkflowUnavailableDescendant[];
+};
+export type WorkflowRunDetailsResult = WorkflowRunDetails | { status: 'corrupt' } | null;
 
 export interface WorkflowOverview {
   workflows: WorkflowOverviewItem[];
@@ -775,15 +799,18 @@ export interface WorkflowOverview {
   recent: WorkflowRunView[];
 }
 
-export function workflowRunView(rec: WorkflowRunRecord, now: number, logTail = 30): WorkflowRunView {
+export function workflowRunView(rec: WorkflowRunRecord, now: number, logTail = 30, includeGraph = false): WorkflowRunView {
   const pa = rec.pendingAsk;
+  const approvalAttempt = includeGraph && pa?.to === 'human' && rec.graph
+    ? waitingWorkflowApprovals(rec.graph).find(({ attempt }) => workflowApprovalAskKey(attempt.creationKey) === pa.key)
+    : undefined;
+  const activeMs = workflowActiveMs(rec, now);
   return {
     runId: rec.runId,
     name: rec.name,
     status: rec.status,
     ...(rec.trigger ? { trigger: rec.trigger } : {}),
     ...(rec.parentRunId ? { parentRunId: rec.parentRunId } : {}),
-    ...(rec.phase ? { phase: rec.phase } : {}),
     ...(rec.waiting ? { waiting: rec.waiting } : {}),
     ...(pa
       ? {
@@ -792,24 +819,29 @@ export function workflowRunView(rec: WorkflowRunRecord, now: number, logTail = 3
             to: pa.to,
             question: pa.question,
             ...(pa.options ? { options: pa.options } : {}),
-            ...(pa.multi ? { multi: true } : {})
+            ...(pa.multi ? { multi: true } : {}),
+            ...(approvalAttempt ? { nodeId: approvalAttempt.nodeId, attemptId: approvalAttempt.attempt.id } : {})
           }
         }
       : {}),
     delegates: `${rec.delegates}/${rec.maxDelegates}`,
-    activeMinutes: Math.round(workflowActiveMs(rec, now) / 60_000),
+    elapsedMs: workflowElapsedMs(rec, now),
+    activeMs,
+    activeMinutes: Math.round(activeMs / 60_000),
     startedAt: rec.startedAt,
     updatedAt: rec.updatedAt,
-    ...(rec.endedAt ? { endedAt: rec.endedAt } : {}),
+    ...(rec.endedAt !== undefined ? { endedAt: rec.endedAt } : {}),
     ...(rec.sessions?.length ? { sessions: rec.sessions } : {}),
     log: logTail > 0 ? rec.log.slice(-logTail) : [],
     ...('result' in rec ? { result: rec.result } : {}),
-    ...(rec.error ? { error: rec.error } : {})
+    ...(rec.error ? { error: rec.error } : {}),
+    ...(rec.graph ? { graphStatus: rec.graph.status, graphVersionId: rec.fingerprint } : {}),
+    ...(includeGraph && rec.graph ? { graph: rec.graph } : {})
   };
 }
 
 // ---------------------------------------------------------------------------
-// wf.glob
+// 路径匹配
 // ---------------------------------------------------------------------------
 
 /** 简易 glob → 正则（`**` 跨目录、`*` `?` 不跨 `/`、`{a,b}` 任一）；路径分隔统一为 `/` */

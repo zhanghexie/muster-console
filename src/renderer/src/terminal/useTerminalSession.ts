@@ -48,6 +48,7 @@ import {
 
 export type TerminalScanPoint = { x: number; y: number };
 export type TerminalScanRequest = (point?: TerminalScanPoint) => void;
+export type TerminalOutputState = 'loading' | 'empty' | 'ready' | 'unavailable';
 
 export interface TerminalSessionOptions {
   sessionId: string;
@@ -56,6 +57,7 @@ export interface TerminalSessionOptions {
   linkSessionId?: string;
   visible: boolean;
   cwd?: string;
+  onOutputStateChange?: (state: TerminalOutputState) => void;
   onAnnotateSelection?: (text: string) => void;
   onBlankPointerDown?: (event: PointerEvent<HTMLDivElement>, remainsBlank: () => boolean) => void;
   /** 外部胶囊接管入口；缺省由终端提供自己的识屏胶囊。 */
@@ -420,7 +422,7 @@ function pointerInSelection(
 /** Own one xterm session, its PTY subscriptions, native geometry and scan requests. */
 export function useTerminalSession({
   sessionId, workspaceId, linkSessionId, visible, cwd, onAnnotateSelection, onBlankPointerDown,
-  onScanControl, onScanStateChange, prepareScanCapture
+  onScanControl, onScanStateChange, prepareScanCapture, onOutputStateChange
 }: TerminalSessionOptions, flashTip: (text: string) => void) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -577,9 +579,40 @@ export function useTerminalSession({
       }
     });
 
+    let outputState: TerminalOutputState = 'loading';
+    let replaying = false;
+    let replayResize: { dispose(): void } | undefined;
+    const reportOutputState = (next: TerminalOutputState): void => {
+      if (termRef.current !== term || next === outputState || outputState === 'ready') return;
+      outputState = next;
+      onOutputStateChange?.(next);
+    };
     void window.api.pty.getBuffer(sessionId).then((buf) => {
-      if (buf && termRef.current === term) term.write(buf);
-    });
+      if (termRef.current !== term) return;
+      if (!buf) { reportOutputState('empty'); return; }
+      if (!linkSessionId) { term.write(buf); return; }
+      // ConPTY reprints the whole screen after a resize. Replay those frames at
+      // their recorded size before fitting the terminal to the current panel.
+      replaying = true;
+      const windowOptions = term.options.windowOptions;
+      term.options.windowOptions = { ...windowOptions, setWinSizeChars: true };
+      replayResize = term.parser.registerCsiHandler({ final: 't' }, ([operation, rows, cols]) => {
+        if (operation !== 8) return false;
+        if (typeof rows === 'number' && rows >= 1 && rows <= 512 && typeof cols === 'number' && cols >= 2 && cols <= 512) {
+          term.resize(cols, rows);
+        }
+        return true;
+      });
+      term.write(buf, () => {
+        if (termRef.current !== term) return;
+        replayResize?.dispose();
+        replayResize = undefined;
+        term.options.windowOptions = windowOptions;
+        replaying = false;
+        reportOutputState('empty');
+        scheduleFitRef.current?.(true);
+      });
+    }).catch(() => reportOutputState('unavailable'));
 
     const onDataDisp = term.onData((data) => {
       window.api.pty.input(sessionId, data);
@@ -883,7 +916,17 @@ export function useTerminalSession({
         if (termRef.current === term) syncTerminalPadBackground(term, el);
       }, 50);
     };
-    const onWriteParsedDisp = term.onWriteParsed(schedulePadSync);
+    const onWriteParsedDisp = term.onWriteParsed(() => {
+      schedulePadSync();
+      if (!onOutputStateChange || outputState === 'ready') return;
+      const buffer = term.buffer.active;
+      for (let i = buffer.length - 1; i >= 0; i--) {
+        if (buffer.getLine(i)?.translateToString(true).trim()) {
+          reportOutputState('ready');
+          break;
+        }
+      }
+    });
 
     const onScroll = (): void => {
       schedulePadSync();
@@ -905,7 +948,7 @@ export function useTerminalSession({
       term.write(data);
     });
     const offExit = window.api.on('pty:exit', (p: { sessionId: string; exitCode: number }) => {
-      if (p.sessionId === sessionId) {
+      if (p.sessionId === sessionId && !linkSessionId) {
         term.write(`\r\n\x1b[90m[${t('进程已退出（{{code}}）。请在会话菜单选择启动方式', { code: p.exitCode })}]\x1b[0m\r\n`);
       }
     });
@@ -916,7 +959,7 @@ export function useTerminalSession({
     };
     /** force：即使 xterm 列行未变也 resize pty（spawn 默认 120 后必须再推一次） */
     const runFit = (force = false): void => {
-      if (!visibleRef.current) return;
+      if (!visibleRef.current || replaying) return;
       // display:none 时 offsetParent 为 null；虚拟屏移出视口时仍应有 offsetParent
       if (!el.offsetParent && el.offsetWidth === 0) return;
       try {
@@ -1008,6 +1051,7 @@ export function useTerminalSession({
       safeDispose(() => onSelDisp.dispose());
       safeDispose(() => onTermScroll.dispose());
       safeDispose(() => onWriteParsedDisp.dispose());
+      replayResize?.dispose();
       offData();
       offExit();
       offRespawn();
@@ -1026,7 +1070,7 @@ export function useTerminalSession({
         }, 0);
       });
     };
-  }, [sessionId, flashTip, scanOwner, scanPendingRef]);
+  }, [sessionId, linkSessionId, flashTip, scanOwner, scanPendingRef, onOutputStateChange]);
 
   // The terminal keeps its renderer when hidden. Defer the first GPU context
   // allocation until the session is visible and cancel if it is hidden again.

@@ -5,7 +5,7 @@ import { isGlobalBoardSession } from '../../../shared/boardStatus';
 import { markNeedsUnread, retainNeedsRead } from '../panels/needsReadStore';
 
 /** Reconcile committed session changes with persisted board read markers. */
-export function useBoardNeedsEdges(sessions: SessionMeta[], now: number): [boolean, (suppressed: boolean) => void] {
+export function useBoardNeedsEdges(sessions: SessionMeta[], now: number, isVisible: (session: SessionMeta) => boolean): [boolean, (suppressed: boolean) => void] {
   const [suppressed, setSuppressed] = useState(true);
   const previous = useRef<Map<string, boolean> | null>(null);
   const previousCapsules = useRef(new Map<string, string>());
@@ -24,8 +24,9 @@ export function useBoardNeedsEdges(sessions: SessionMeta[], now: number): [boole
       const needs = isNeedsYouPeekSession(session, now);
       next.set(session.id, needs);
       if (needs) {
-        anyNeeds = true;
-        if (previous.current && !previous.current.get(session.id)) { rearm = true; edges.push(session.id); }
+        const visible = isVisible(session);
+        anyNeeds ||= visible;
+        if (previous.current && !previous.current.get(session.id)) { rearm ||= visible; edges.push(session.id); }
       }
     }
     if (previous.current === null && sessions.length === 0) return;
@@ -34,6 +35,6 @@ export function useBoardNeedsEdges(sessions: SessionMeta[], now: number): [boole
     retainNeedsRead(sessions.map(session => session.id));
     if (edges.length) markNeedsUnread(edges);
     if (rearm || !anyNeeds) setSuppressed(false);
-  }, [sessions, now]);
+  }, [sessions, now, isVisible]);
   return [suppressed, setSuppressed];
 }

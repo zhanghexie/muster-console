@@ -113,6 +113,9 @@ it('still sends mail when the user explicitly chooses it after an unsupported st
   const queue = await screen.findByRole('list', { name: '自动发送' });
   await user.click(within(queue).getByRole('button', { name: '立即发送' }));
   const sendMail = await screen.findByRole('button', { name: '发到 AI 邮箱' });
+  expect(api.mockOf('agentSession.send')).toHaveBeenCalledExactlyOnceWith(
+    id, text, undefined, { steerOnBusy: true }
+  );
   expect(api.mockOf('sessions.sendMessage')).not.toHaveBeenCalled();
   await user.click(sendMail);
   await waitFor(() => expect(api.mockOf('sessions.sendMessage')).toHaveBeenCalledExactlyOnceWith({ sessionId: id, text }));

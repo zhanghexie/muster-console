@@ -378,6 +378,46 @@ describe('长转录窗口裁剪（R-23 一期）', () => {
     vi.stubGlobal('ResizeObserver', original);
   });
 
+  it('滚轮翻阅时，行高结算保留浏览器锚定且持续观察同一批行', () => {
+    const observers: Array<{ rows: Set<Element>; resize: (row: Element, height: number) => void }> = [];
+    const original = globalThis.ResizeObserver;
+    vi.stubGlobal('ResizeObserver', class {
+      rows = new Set<Element>();
+      resize: (row: Element, height: number) => void;
+      constructor(callback: ResizeObserverCallback) {
+        observers.push(this);
+        this.resize = (row, height) => callback([{ target: row, contentRect: new DOMRect(0, 0, 0, height) }] as ResizeObserverEntry[], this);
+      }
+      observe(row: Element) { this.rows.add(row); }
+      unobserve(row: Element) { this.rows.delete(row); }
+      disconnect() { this.rows.clear(); }
+    });
+    try {
+      const view = render(<ChatTranscript {...baseProps} messages={manyMessages(1200)} />);
+      const list = view.container.querySelector<HTMLElement>('.chat-list')!;
+      Object.defineProperties(list, { clientHeight: { value: 600 }, scrollHeight: { value: 139180 } });
+      list.scrollTop = 138580;
+      fireEvent.scroll(list);
+      fireEvent.wheel(list, { deltaY: -120 });
+      list.scrollTop = 11612;
+      fireEvent.scroll(list);
+
+      const row = list.querySelectorAll<HTMLElement>('[data-stream-index]')[10]!;
+      expect(Number(row.dataset.streamIndex)).toBeLessThan(100);
+      const observer = observers.find(entry => entry.rows.has(row))!;
+      expect(observer).toBeDefined();
+      // A mounted row above the viewport grew by 104px. Chromium has already
+      // moved scrollTop by the same amount to keep the visible content still.
+      list.scrollTop += 104;
+      act(() => observer.resize(row, 200));
+      expect(list.scrollTop).toBe(11716);
+      expect(observer.rows.has(row)).toBe(true);
+      view.unmount();
+    } finally {
+      vi.stubGlobal('ResizeObserver', original);
+    }
+  });
+
   it('稀疏行源：一次定位远处历史、释放正文后保持绝对占位、补页后原位显示', async () => {
     const all = manyMessages(10000);
     const tail = all.slice(-120);

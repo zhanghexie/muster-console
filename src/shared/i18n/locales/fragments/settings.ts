@@ -760,7 +760,6 @@ export const frag: Record<string, string> = {
   "动态工具管理": "Dynamic tool management",
   "长期记忆": "Long-term memory",
   "调度记忆与唤醒策略": "Scheduler memory and wake policy",
-  "脚本工作流": "Script workflows",
   "模型服务": "Model providers",
   "仓库索引刷新": "Refresh repository index",
   "网页文本读取": "Read web page text",

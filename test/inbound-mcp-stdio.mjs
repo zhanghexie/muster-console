@@ -60,7 +60,16 @@ process.stdin.resume();
 );
 
 let hits = 0;
+const listTokens = [];
 const server = http.createServer((req, res) => {
+  if (req.method === 'GET' && req.url === '/tool') {
+    listTokens.push(req.headers.authorization);
+    const tools = req.headers.authorization === 'Bearer workflow-session'
+      ? ['host.workflow.submitOutput', 'host.workflow.readOutput'].map(name => ({ name })) : [];
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, tools }));
+    return;
+  }
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', () => {
@@ -144,6 +153,27 @@ try {
   assert.match(result.content[0].text, /"ok":true/);
   assert.equal(hits, 2);
 } finally { await sdk.close(); }
-server.close();
-fs.rmSync(tmp, { recursive: true, force: true });
+try {
+  const entry = compile('main/inboundMcp/stdioEntry.ts');
+  for (const token of ['ordinary-session', 'workflow-session']) {
+    const actual = new Client({ name: 'workflow-scope-regression', version: '1' });
+    const sessionTransport = new StdioClientTransport({ command: process.execPath, args: [entry], env: {
+      MUSTER_SESSION_TOKEN: token,
+      MUSTER_TOOL_URL: `http://127.0.0.1:${port}/tool`,
+      MUSTER_STATUS_URL: `http://127.0.0.1:${port}/status`
+    } });
+    try {
+      await actual.connect(sessionTransport);
+      const names = (await actual.listTools()).tools.map(tool => tool.name);
+      assert.ok(names.includes('host_mail_read'));
+      for (const name of ['host_workflow_submitOutput', 'host_workflow_readOutput']) {
+        assert.equal(names.includes(name), token === 'workflow-session', name);
+      }
+    } finally { await actual.close(); }
+  }
+  assert.deepEqual(listTokens, ['Bearer ordinary-session', 'Bearer workflow-session']);
+} finally {
+  server.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
 console.log('inbound-mcp-stdio: ok');

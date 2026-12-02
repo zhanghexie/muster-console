@@ -123,8 +123,10 @@ test('手机 Web Access 的 GUI 回复是用户消息，忙时与桌面共用自
     await editor.press('Enter');
     await expect(automaticQueue.getByRole('listitem')).toContainText(mobileFollowUp);
     await expect(visibleUsers.getByText(mobileFollowUp, { exact: true })).toHaveCount(0);
-    await desktopChat.locator('.composer-editable').fill(desktopFollowUp);
-    await desktopChat.locator('.composer-editable').press('Enter');
+    const desktopEditor = desktopChat.locator('.composer-editable');
+    await expect(desktopEditor).toHaveAttribute('aria-placeholder', 'Agent 正在工作，Enter 插话…');
+    await desktopEditor.fill(desktopFollowUp);
+    await desktopEditor.press('ControlOrMeta+Enter');
     await expect(automaticQueue.getByRole('listitem')).toHaveText([new RegExp(mobileFollowUp), new RegExp(desktopFollowUp)]);
     expect(pending).toHaveLength(1);
     await mobile.screenshot({ path: info.outputPath('mobile-queue-dark.png') });

@@ -34,6 +34,7 @@ import {
 import { ChatTranscript, type TranscriptHarness } from './ChatTranscript';
 import { syncChatSurfaceLayout } from './chatSurfaceLayout';
 import { useSmoothComposerHeight } from './smoothComposerHeight';
+import { useChatSendMotion } from './useChatSendMotion';
 import { ChatFindBar } from './ChatFindBar';
 import { chatFindIdFor, useChatFind } from './useChatFind';
 import { currentSuggestedReplies, type ComposerReplySuggestions } from './currentSuggestedReplies';
@@ -81,6 +82,8 @@ export function ChatSurfaceView(props: {
   ) => void;
   /** 批注宿主侧（caps.notes 时由壳经 useSessionNotes 注入：GUI=AgentChatView，调度=AgentFloat） */
   notesHost?: SessionNotesHost;
+  /** 是否优先用插话提交忙时的纯文本草稿。队列的立即发送独立可用。 */
+  preferSteerOnBusy?: boolean;
   /** 本表面是否接收 Ctrl+F（GUI=会话可见；调度=面板打开） */
   findEnabled?: boolean;
   /** Harness 透明标注（GUI 会话壳注入；不传不渲染任何标注——现状零变化） */
@@ -169,9 +172,12 @@ export function ChatSurfaceView(props: {
     apply();
     const ro = new ResizeObserver(apply);
     ro.observe(wrap);
+    const measuredComposer = wrap.querySelector('[data-reserve-reply-suggestions]');
+    if (measuredComposer) ro.observe(measuredComposer);
     return () => {
       ro.disconnect();
       root.style.removeProperty('--composer-overlay-h');
+      root.style.removeProperty('--composer-suggestion-filler');
     };
   }, [surfaceNode]);
 
@@ -181,6 +187,7 @@ export function ChatSurfaceView(props: {
     () => s.messages.filter((m) => !(m as { queued?: boolean }).queued),
     [s.messages]
   );
+  const beginSendMotion = useChatSendMotion(surfaceNode, surface.sessionId, recordingActive && !replaying, s.messages);
   const openReminderSource = useCallback((messageId: string): boolean => {
     if (!transcriptMessages.some(message => (message as { id?: string }).id === messageId)) return false;
     const list = surfaceNode?.querySelector<HTMLElement>('.chat-list');
@@ -254,23 +261,7 @@ export function ChatSurfaceView(props: {
   const onModelParameterChange = useCallback((id: string, value: string | null) => {
     void setModelParameter?.(id, value).then(r => { if (!r.ok && r.error) flashTip(r.error); });
   }, [setModelParameter, flashTip]);
-  const setThinking = surface.actions.setThinking;
-  const onThinkingChange = useCallback(
-    (level: string | null) => {
-      if (!setThinking) return;
-      void setThinking(level).then((r) => {
-        if (!r.ok && r.error) flashTip(r.error);
-      });
-    },
-    [setThinking, flashTip]
-  );
-  const thinking = useMemo(
-    () =>
-      status?.thinking && status.thinking.available && setThinking
-        ? { level: status.thinking.level, levels: status.thinking.levels, onChange: onThinkingChange }
-        : undefined,
-    [status?.thinking?.level, status?.thinking?.available, status?.thinking?.levels, setThinking, onThinkingChange]
-  );
+  const thinkingLevel = status?.thinking?.available ? status.thinking.level : undefined;
 
   const setModel = surface.actions.setModel;
   const onModelConfiguration = surface.actions.setModelConfiguration;
@@ -311,7 +302,7 @@ export function ChatSurfaceView(props: {
             onModelParameterChange,
             usage: status.usage,
             title: status.usageTitle,
-            thinking,
+            thinkingLevel,
             onModelChange,
             onModelSwitched: onModelSwitchedCb,
             onReloadCodexCatalog,
@@ -337,7 +328,7 @@ export function ChatSurfaceView(props: {
       onModelParameterChange,
       status?.usage,
       status?.usageTitle,
-      thinking,
+      thinkingLevel,
       onModelChange,
       onModelSwitchedCb,
       onReloadCodexCatalog,
@@ -388,10 +379,7 @@ export function ChatSurfaceView(props: {
     [expandForSend]
   );
   const sendNowAction = surface.actions.sendNow;
-  const onSendNow = useCallback(
-    (text: string) => sendNowAction!(expandText(text)),
-    [sendNowAction, expandText]
-  );
+  const preferSteerOnBusy = props.preferSteerOnBusy ?? true;
   const editQueuedAction = surface.actions.editQueued;
   const onEditQueued = useCallback(
     (id: string, text: string) => editQueuedAction?.(id, text),
@@ -416,12 +404,22 @@ export function ChatSurfaceView(props: {
     [sendAction, interrupted.confirm]
   );
   const onSend = useCallback(
-    async (text: string, images?: ChatImageAttachment[]) => {
+    async (text: string, images?: ChatImageAttachment[], fromComposer = false) => {
       if (!await interrupted.confirm()) return false;
-      return sendAction(expandText(text), images);
+      const expanded = expandText(text);
+      const finishMotion = fromComposer && !surface.getSnapshot().busy ? beginSendMotion(expanded) : undefined;
+      try {
+        const result = await sendAction(expanded, images);
+        finishMotion?.(result !== false);
+        return result;
+      } catch (error) {
+        finishMotion?.(false);
+        throw error;
+      }
     },
-    [expandText, sendAction, interrupted.confirm]
+    [expandText, sendAction, interrupted.confirm, beginSendMotion, surface]
   );
+  const onComposerSend = useCallback((text: string, images?: ChatImageAttachment[]) => onSend(text, images, true), [onSend]);
   const compactAction = surface.actions.compact;
   const onCompact = useCallback(
     (instructions?: string) => compactAction!(instructions),
@@ -575,12 +573,14 @@ export function ChatSurfaceView(props: {
       busy={s.busy}
       schedulerBackground={s.schedulerBackground}
       replySuggestions={replySuggestions}
+      reserveReplySuggestions={gui || caps.surfaceKind === 'dispatch'}
       pendingQuestion={pendingSingleQuestion}
       onClearReplySuggestions={onClearReplySuggestions}
       disabled={props.disabled}
       queuedItems={s.queuedItems}
       onCancelQueued={surface.actions.cancelQueued}
-      onSendNow={sendNowAction ? onSendNow : undefined}
+      onSendNow={preferSteerOnBusy ? sendNowAction : undefined}
+      resolveSendNowText={expandText}
       onSendNowFallback={gui ? surface.actions.sendNowFallback : undefined}
       onEditQueued={editQueuedAction ? onEditQueued : undefined}
       onReorderQueued={reorderQueuedAction ? onReorderQueued : undefined}
@@ -597,7 +597,7 @@ export function ChatSurfaceView(props: {
       modeSwitchLocked={!!caps.modeLockOnBusy && s.busy}
       modeSwitchLockedTitle={modeSwitchLockedTitle}
       engineSlashCommands={s.engineSlashCommands}
-      onSend={onSend}
+      onSend={onComposerSend}
       onStop={surface.actions.stop}
       onClear={surface.actions.clear}
       onCompact={caps.manualCompact && compactAction ? onCompact : undefined}
@@ -607,7 +607,7 @@ export function ChatSurfaceView(props: {
       prepareManualDraft={props.notesHost?.prepareManualDraft}
       restoreManualDraft={props.notesHost?.restoreManualDraft}
       onSendResolved={onSendResolved}
-      onSendNowResolved={sendNowAction}
+      onSendNowResolved={preferSteerOnBusy ? undefined : sendNowAction}
       noteTokens={props.notesHost?.tokens}
       onNoteTokenClick={props.notesHost?.onTokenClick}
       onNoteTokenDelete={props.notesHost?.onTokenDelete}

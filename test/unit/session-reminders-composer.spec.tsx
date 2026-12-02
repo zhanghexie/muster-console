@@ -21,7 +21,9 @@ it.each([
   await user.type(editor, '保留草稿');
   const trigger = screen.getByRole('button', { name: '用户待办提醒' });
   expect(trigger.closest('.agent-composer-toolbar')).toBeTruthy();
-  await waitFor(() => expect(trigger.textContent).toContain('1'));
+  await waitFor(() => expect(trigger.textContent).toBe('1'));
+  expect(trigger.getAttribute('aria-description')).toBe('当前会话 · 1 项待处理');
+  expect(trigger.querySelector('svg')).not.toBeNull();
   expect(api.mockOf('sessionReminders.list')).toHaveBeenCalledWith(target);
   await user.click(trigger);
   const panel = screen.getByRole('dialog', { name: '用户待办提醒' });

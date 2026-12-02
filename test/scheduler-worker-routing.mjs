@@ -24,6 +24,8 @@ try {
     await import(pathToFileURL(compile('main/agent/providers/schedulerPublication.ts')));
   const { publishSchedulerMessage } = await import(pathToFileURL(compile('main/agent/orchestrator/publishMessage.ts')));
   const { nativeSchedulerDisplay } = await import(pathToFileURL(compile('main/agent/providers/nativeSchedulerDisplay.ts')));
+  const { applySchedulerBackgroundTurnNotice, SCHEDULER_BACKGROUND_TURN_NOTICE } =
+    await import(pathToFileURL(compile('shared/schedulerBackgroundTurn.ts')));
   const controller = new ModeController();
   for (const request of ['请你亲自执行这项任务', '这次你自己来做', '亲自执行：运行检查', 'Please do this yourself']) {
     assert.equal(requestsSchedulerExecution(request), true, request);
@@ -146,11 +148,22 @@ try {
   const publish = (call, text) => publishSchedulerMessage({ emit: (_channel, payload) => publications.push(payload) },
     bucket, 'workspace', owner.id, call, text);
   nextCalls.push(['scheduler_publish', { text: 'The worker has finished.' }]);
-  await runAsNonUserTurn(() => withSchedulerPublication(publish, () => session.prompt('Handle the worker delivery.')));
+  // 真实链路里宿主在 turn-prefix 组装时拼入这段说明（composeReadPathTurnText host 分支）。
+  const backgroundPromptText = applySchedulerBackgroundTurnNotice('Handle the worker delivery.');
+  await runAsNonUserTurn(() => withSchedulerPublication(publish, () => session.prompt(backgroundPromptText)));
   const currentSystem = () => inputs.at(-1).messages.findLast(message => message.role === 'system');
-  assert.match(JSON.stringify(currentSystem()), /ordinary reply, reasoning and tool activity stay out/);
-  assert.match(JSON.stringify(currentSystem()), /scheduler_publish for a due reminder requested by the user/);
-  assert.match(JSON.stringify(currentSystem()), /For your own follow-up, check the current task and evidence/);
+  const backgroundSystem = JSON.stringify(currentSystem());
+  // 后台说明不能出现在 system prompt（每回合改 system 会打穿 provider 前缀缓存）
+  assert.doesNotMatch(backgroundSystem, /ordinary reply, reasoning and tool activity stay out/,
+    'background visibility guidance must not ride in the system prompt');
+  assert.doesNotMatch(backgroundSystem, /scheduler-background/);
+  // 说明确实随本回合引擎文本到达模型
+  const lastUserMessage = () => JSON.stringify(inputs.at(-1).messages.findLast(message => message.role === 'user'));
+  const backgroundTurnMessage = lastUserMessage();
+  assert.ok(backgroundTurnMessage.includes(SCHEDULER_BACKGROUND_TURN_NOTICE),
+    'background turn must carry the visibility notice in its own turn text');
+  assert.match(backgroundTurnMessage, /scheduler_publish for a due reminder requested by the user/);
+  assert.match(backgroundTurnMessage, /When a decision is needed, use host\.ask/);
   assert.equal(publications.length, 1);
   assert.equal(publications[0].content, 'The worker has finished.');
   assert.equal(publications[0].schedulerBackground, undefined);
@@ -159,13 +172,16 @@ try {
   assert.equal(publications.length, 1);
   nextCalls.push(['scheduler_publish', { text: 'wrong visible duplicate' }]);
   await userTurn('Discuss the result.');
-  assert.doesNotMatch(JSON.stringify(currentSystem()), /ordinary reply, reasoning and tool activity stay out/);
+  assert.equal(JSON.stringify(currentSystem()), backgroundSystem,
+    'system prompt bytes must not depend on background versus ordinary turn');
+  assert.doesNotMatch(lastUserMessage(), /started by the host/,
+    'ordinary user turn must not receive the background notice');
   assert.match(JSON.stringify(inputs.at(-1).messages.at(-1)), /requires an active host-initiated scheduler turn/);
   assert.equal(publications.length, 1);
   bucket.busy = false;
   assert.throws(() => publish('late-call', 'late publication'), /no longer active/);
   const restored = nativeSchedulerDisplay(SessionManager.open(session.sessionManager.getSessionFile()).getBranch());
-  assert.ok(restored.find(m => m.content === 'Handle the worker delivery.')?.schedulerBackground);
+  assert.ok(restored.find(m => m.content === backgroundPromptText)?.schedulerBackground);
   assert.equal(restored.find(m => m.content === 'Discuss the result.')?.schedulerBackground, undefined);
   assert.deepEqual(restored.filter(m => m.id.startsWith('scheduler-public-')).map(m => [m.id, m.content]), [
     [publications[0].id, 'The worker has finished.']

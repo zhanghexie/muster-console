@@ -16,7 +16,7 @@ const test = base.extend<{}, { questionPort: number }>({
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         const emit = (delta: unknown, finish_reason: string | null = null) => res.write('data: ' + JSON.stringify({ id: 'mock', object: 'chat.completion.chunk', created: 1, model: 'mock', choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
         if (last.role === 'user' && text.includes('tool:askQuestion')) {
-          emit({ tool_calls: [{ index: 0, id: 'question', type: 'function', function: { name: 'askQuestion', arguments: JSON.stringify({ questions: [{ id: 'which', question: '选择方案？', options: [{ label: '方案A' }, { label: '方案B' }] }] }) } }] });
+          emit({ tool_calls: [{ index: 0, id: 'question', type: 'function', function: { name: 'host_ask', arguments: JSON.stringify({ kind: 'choice', questions: [{ id: 'which', question: '选择方案？', options: [{ label: '方案A' }, { label: '方案B' }] }] }) } }] });
           emit({}, 'tool_calls');
         } else {
           emit({ content: last.role === 'tool' ? '【mock】提问已结算' : '【mock】收到：' + text });
@@ -31,7 +31,9 @@ const test = base.extend<{}, { questionPort: number }>({
   }, { scope: 'worker' }]
 });
 
-test('普通消息保留原文并解除挂起提问，后续回合能完成', async ({ appCtx, questionPort }) => {
+test.use({ isolatedSandbox: true });
+
+test('无正文提问卡可见且能作答，普通消息仍可取代后续提问', async ({ appCtx, questionPort }) => {
   const { win } = appCtx;
   await win.evaluate(async baseUrl => {
     const api = (window as any).api;
@@ -52,6 +54,27 @@ test('普通消息保留原文并解除挂起提问，后续回合能完成', as
     if (failed) throw new Error(JSON.stringify(failed));
     return messages.some((m: any) => m.userQuestion?.status === 'pending') ? 'pending' : JSON.stringify(messages);
   }, { timeout: 15000 }).toBe('pending');
+  // Exercise the real transcript, not merely the stored question metadata. A
+  // tool-only reply has no visible text parts and must still render its card.
+  await win.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
+  const panel = win.locator('.agent-float-panel');
+  const question = panel.locator('.ac-uq').last();
+  await expect(question.getByText('Agent 提问', { exact: true })).toBeVisible();
+  await expect(question.getByText('选择方案？', { exact: true })).toBeVisible();
+  await expect(question.getByRole('button', { name: '方案B', exact: true })).toBeVisible();
+  await question.getByRole('button', { name: '方案A', exact: true }).click();
+  await question.getByRole('button', { name: '提交回答', exact: true }).click();
+  await expect.poll(async () => (await history()).some((m: any) =>
+    m.userQuestion?.status === 'answered' && m.userQuestion.answers?.[0]?.selected?.[0] === '方案A'
+  ), { timeout: 10000 }).toBe(true);
+  await expect(panel.getByText('【mock】提问已结算', { exact: true })).toBeVisible({ timeout: 15000 });
+
+  // Preserve the independent free-text supersede path after an answered card.
+  await win.evaluate(() => (window as any).api.chat.send('tool:askQuestion'));
+  await expect.poll(async () => (await history()).some((m: any) =>
+    m.userQuestion?.status === 'pending'
+  ), { timeout: 15000 }).toBe(true);
+  await expect(question.getByRole('button', { name: '方案A', exact: true })).toBeVisible();
   const text = '- [会话批注] 原文：“方案A”；用户批注：先检查日志';
   expect(await win.evaluate(t => (window as any).api.chat.send(t), text)).toMatchObject({ accepted: true });
   await expect.poll(async () => (await history()).some((m: any) => m.userQuestion?.abortReason === 'superseded'), { timeout: 10000 }).toBe(true);

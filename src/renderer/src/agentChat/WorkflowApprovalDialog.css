@@ -1,0 +1,135 @@
+.workflow-review-request {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-raised);
+}
+
+.workflow-review-request > div {
+  flex: 1 1 230px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.workflow-review-request strong { margin-inline-start: 8px; font-weight: 500; }
+.workflow-review-request > div > p {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  margin-block-start: 4px;
+  color: var(--fg-secondary);
+}
+
+.workflow-review-dialog {
+  box-sizing: border-box;
+  inline-size: min(760px, calc(100% - 24px));
+  max-inline-size: none;
+  max-block-size: calc(100dvh - 24px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: var(--radius-modal);
+  color: var(--fg-primary);
+  background: transparent;
+  box-shadow: var(--shadow-pop);
+}
+
+.workflow-review-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--scrim);
+  transition: opacity var(--dur-panel) var(--ease-standard);
+}
+
+.workflow-review-dialog:is([data-mp-stage='enter'], [data-mp-stage='out'])::backdrop { opacity: 0; }
+.workflow-review-dialog[data-mp-stage='out']::backdrop { transition: opacity var(--dur-exit) var(--ease-exit); }
+:root[data-ui-motion='reduced'] .workflow-review-dialog::backdrop { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .workflow-review-dialog::backdrop { transition: none; }
+}
+
+.workflow-review-dialog .workflow-review-panel {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  max-inline-size: none;
+  max-block-size: calc(100dvh - 24px);
+  overflow: hidden;
+  font-size: var(--font-ui);
+  color: var(--fg-primary);
+  box-shadow: none;
+}
+
+.workflow-review-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; min-width: 0; }
+.workflow-review-heading h1 { margin: 0; font-size: var(--font-title); font-weight: 500; overflow-wrap: anywhere; }
+.workflow-review-panel .modal-head { align-items: flex-start; flex-shrink: 0; }
+.workflow-review-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.workflow-review-scroll:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
+.workflow-review-scroll > * + * { margin-block-start: 12px; }
+.workflow-review-question { margin: 0; color: var(--fg-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.workflow-review-muted { color: var(--fg-secondary); }
+
+.workflow-review-primary {
+  min-width: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--surface-raised);
+}
+
+.workflow-review-primary h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  margin: 0;
+  padding: 10px 12px 0;
+  overflow-wrap: anywhere;
+  font-size: var(--font-control);
+  font-weight: 500;
+}
+
+.workflow-review-material { padding: 10px 12px; overflow-wrap: anywhere; }
+.workflow-review-material > *:first-child { margin-block-start: 0; }
+.workflow-review-material > *:last-child { margin-block-end: 0; }
+.workflow-review-material > .btn { margin-block-start: 8px; }
+.workflow-review-material pre { margin: 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); }
+.workflow-review-material :where(table, .katex-display) { display: block; max-inline-size: 100%; overflow: auto; }
+.workflow-review-fields { display: grid; gap: 8px; margin: 0; }
+.workflow-review-fields dd { margin: 0; }
+.workflow-review-fields dt, .workflow-review-heading .status-badge { font-size: var(--font-caption); }
+.workflow-review-fields dt { margin-block-end: 2px; color: var(--fg-secondary); }
+.workflow-review-list { display: grid; gap: 4px; margin: 0; padding-inline-start: 20px; }
+
+.workflow-review-upstream { display: grid; gap: 4px; }
+.workflow-review-details { min-width: 0; border: 1px solid var(--border-subtle); border-radius: var(--radius-control); }
+.workflow-review-details summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  min-height: 30px;
+  padding: 6px 10px;
+  list-style: none;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.workflow-review-details summary::-webkit-details-marker { display: none; }
+.workflow-review-details summary:hover { background: var(--interaction-hover); }
+.workflow-review-details summary svg { flex-shrink: 0; color: var(--fg-secondary); }
+.workflow-review-details[open] summary svg { transform: rotate(90deg); }
+.workflow-review-details .workflow-review-material { padding-inline-start: 32px; }
+
+.workflow-review-panel > .workflow-run-error { margin: 8px 0 0; overflow-wrap: anywhere; }
+.workflow-review-panel .modal-actions { flex-shrink: 0; flex-wrap: wrap; align-items: center; }
+.workflow-review-panel .modal-actions:has(.workflow-review-decisions) { justify-content: space-between; }
+.workflow-review-decisions { display: flex; flex-wrap: wrap; gap: 8px; }

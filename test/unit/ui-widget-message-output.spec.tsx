@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, waitFor } from '@testing-library/react';
 import { ChatMessageView } from '../../src/renderer/src/components/ChatMessageView';
 import { MarkdownBody } from '../../src/renderer/src/components/MarkdownBody';
+import { dispatchTranscriptBinding } from '../../src/renderer/src/chatSurface/guiMessageView';
 import type { ChatMessage, ToolCallRecord } from '../../src/shared/types';
 
 const path = 'E:/fixture/agent-sessions/a/ui/01-example.inline.html';
@@ -25,15 +26,19 @@ async function renderReady(node: React.ReactElement) {
 }
 
 describe('persistent artifact message placement', () => {
-  it('scheduler directory artifacts render from the scheduler tool envelope and deduplicate the final link', async () => {
+  it('scheduler preserves the artifact card without the tool envelope or a duplicate final link', async () => {
     const schedulerPath = 'E:/fixture/agent-sessions/orchestrator.12345678-1234-1234-1234-123456789abc/ui/01-scheduler.inline.html';
     const m = message(true, `[Scheduler](<${schedulerPath}>)`);
     const call = (m.parts![0] as { toolCall: ToolCallRecord }).toolCall;
     call.name = 'ui_render';
     call.result = JSON.stringify({ ok: true, result: { link: schedulerPath, version: 1 } });
-    const view = await renderReady(<ChatMessageView message={m} collapsedTurn staleTurn />);
+    const display = dispatchTranscriptBinding('ws').toDisplay(m, false);
+    expect(display.parts?.every(part => part.kind === 'text')).toBe(true);
+    expect(JSON.stringify(display)).not.toContain('version');
+    const view = await renderReady(<ChatMessageView message={display} avatarContext={{ surfaceKind: 'dispatch' }} collapsedTurn staleTurn />);
     expect(view.container.querySelectorAll('iframe.ma-ui-frame')).toHaveLength(1);
     expect(view.container.querySelector('iframe')?.getAttribute('src')).toContain('orchestrator.12345678');
+    expect(view.container.querySelector('.turn-fold, .tool-call-group')).toBeNull();
   });
   it.each([true, false])('tool-only output survives completed/stale activity folding; parts=%s', async (parts) => {
     const m = message(parts);

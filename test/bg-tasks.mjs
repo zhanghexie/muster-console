@@ -75,6 +75,11 @@ const digest = bg.buildBgTaskDigest([
 assert.ok(digest.includes('[后台任务结果通知'), 'digest 带标题');
 assert.ok(digest.includes('t-1') && digest.includes('编译通过'), 'digest 含成功摘要');
 assert.ok(digest.includes('t-2') && digest.includes('TS 报错'), 'digest 含失败摘要');
+const noOutputFailure = bg.buildBgTaskDigest([mk({ status: 'error', exitCode: 3 })]);
+assert.match(noOutputFailure, /失败.*exit 3/);
+assert.doesNotMatch(noOutputFailure, /未知错误/);
+const launchFailure = bg.buildBgTaskDigest([mk({ status: 'error', summary: '无法启动 Shell' })]);
+assert.match(launchFailure, /无法启动 Shell/);
 assert.equal(bg.buildBgTaskDigest([mk({ pendingDigest: false })]), null, '无待注入返回 null');
 assert.equal(bg.buildBgTaskDigest([mk({ status: 'running' })]), null, '运行中不进摘要');
 
@@ -465,6 +470,21 @@ assert.equal(shellTaskRec.status, 'error', 'stub 派发失败落 error');
     }),
     true,
     '子代理失败仍唤醒（缺省 always）'
+  );
+  const failedTimer = wake({ id: 'b', createdAt: 20, kind: 'timer', detail: 'check', wakeOn: undefined });
+  assert.equal(
+    bg.shouldInjectBgWake({ task: failedTimer, sessionPhase: 'working', siblings: [] }),
+    false,
+    '定时器来源校验失败只交付摘要'
+  );
+  assert.equal(
+    bg.shouldInjectBgWake({
+      task: wake({ kind: 'timer', detail: 'check', status: 'done', wakeOn: undefined }),
+      sessionPhase: 'working',
+      siblings: [failedTimer]
+    }),
+    true,
+    '后继失败定时器不抑制已到点的定时器'
   );
   assert.equal(bg.bgCommandFamily('shell', 'npm test -s'), 'npm test');
   assert.deepEqual(bg.resolveShellWakePolicy(true, undefined), { wake: true, wakeOn: 'success' });

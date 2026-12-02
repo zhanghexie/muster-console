@@ -96,6 +96,5 @@ export const frag: Record<string, string> = {
   '允许运行中跨 Harness，使用此候选选定的原生权限': 'Allow a running task to switch Harness using this candidate’s selected native permissions',
   '逐项选择此候选的原生权限后即可授权。': 'Choose each native permission for this candidate to authorize the switch.',
   '选择原生权限': 'Choose a native permission',
-  '引擎没有返回所需的可选原生权限': 'The engine did not return the required native permission options',
-  '模型引用的派活调用': 'Delegation calls for model references'
+  '引擎没有返回所需的可选原生权限': 'The engine did not return the required native permission options'
 };

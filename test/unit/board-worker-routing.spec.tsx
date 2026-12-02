@@ -1,10 +1,13 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
-import { BoardCard } from '../../src/renderer/src/panels/BoardCard';
+import { render, screen } from '@testing-library/react';
+import { expect, it } from 'vitest';
+import { BoardPanel } from '../../src/renderer/src/panels/BoardPanel';
+import { StoreProvider } from '../../src/renderer/src/store';
+import { setFilterActiveWorkspace, setFreeViewMode } from '../../src/renderer/src/panels/freeViewStore';
+import { currentApiMock } from './helpers/api-mock';
 import type { WorkerRouteState, WorkerTargetConfig } from '../../src/shared/workerRouting';
 
-it('shows the resolved Worker and switch reason, with requested and native-confirmed details on demand', () => {
+it('keeps routed Worker cards focused on task status and reply, without model or attempt disclosures', async () => {
   const initial: WorkerTargetConfig = { harnessId: 'codex', runtimeId: 'codex-gui', surface: 'gui',
     model: { providerId: 'codex-gui', modelId: 'first' } };
   const next: WorkerTargetConfig = { harnessId: 'claude', runtimeId: 'claude', surface: 'gui',
@@ -20,14 +23,24 @@ it('shows the resolved Worker and switch reason, with requested and native-confi
       { attempt: 2, state: 'running', config: next, startedAt: 2, tierName: '攻坚', nativeConfirmed: { modelId: 'native-second' } }
     ]
   };
-  const onSelect = vi.fn();
-  render(<BoardCard sessionId="worker" name="派活任务" runtimeLabel="Claude Code" status="working" isActive={false}
-    relTimeTs={2} onContextMenu={vi.fn()} onSelect={onSelect} workerRouting={routing} />);
-  const summary = screen.getByText(/Claude Code · GUI · second.*额度耗尽/);
-  expect(screen.queryByText('指定档位 攻坚')).toBeNull();
-  fireEvent.click(summary);
-  expect(screen.getByText('指定档位 攻坚')).toBeTruthy();
-  expect(screen.getByText('引擎尚未确认模型或参数')).toBeTruthy();
-  expect(screen.getByText('引擎已确认 native-second')).toBeTruthy();
-  expect(onSelect).not.toHaveBeenCalled();
+  setFreeViewMode('status'); setFilterActiveWorkspace(false);
+  const api = currentApiMock();
+  const workspaces = [{ id: 'workspace', name: '工作区', path: '/fixture', openedAt: 1 }];
+  api.override('workspaces.list', async () => ({ workspaces, activeWorkspaceId: 'workspace' }));
+  api.override('config.get', async () => ({ workspaces, activeWorkspaceId: 'workspace', locale: 'zh-CN' }));
+  api.override('sessions.list', async () => ({ sessions: [{
+    id: 'worker', name: '派活任务', type: 'terminal', runtime: 'claude', launchKind: 'agent',
+    workspaceId: 'workspace', createdAt: 1, status: 'running', lifecycle: 'working',
+    workerRouting: routing, boardReplyPreview: '任务的最新回复。'
+  }], activeId: null }));
+  render(<StoreProvider><BoardPanel active /></StoreProvider>);
+  const name = await screen.findByRole('button', { name: '派活任务' });
+  const card = name.closest('.board-card')!;
+  expect(card.textContent).toContain('任务的最新回复。');
+  expect(card.querySelector('.session-state-slot')).toBeTruthy();
+  expect(card.querySelector('.board-worker-routing')).toBeNull();
+  expect(card.querySelector('details, summary')).toBeNull();
+  for (const text of ['second', '指定档位', '第 1 次尝试', '额度耗尽', 'native-second']) {
+    expect(card.textContent).not.toContain(text);
+  }
 });

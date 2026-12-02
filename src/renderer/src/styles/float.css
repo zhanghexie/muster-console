@@ -1751,26 +1751,6 @@
   cursor: default;
 }
 
-/* 思考档 chip：普通 chip 观感，不做绿色高亮（档位值统一次要灰） */
-.agent-thinking-chip .agent-thinking-glyph {
-  flex: none;
-  margin-right: 4px;
-  color: var(--fg-muted);
-}
-
-.agent-thinking-chip .agent-thinking-chip-text {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.agent-thinking-chip .agent-thinking-chip-level {
-  margin: 0 2px;
-  color: var(--fg-muted);
-}
-
 /* 合并模式胶囊：图标随档位着色（窄屏图标化后即档位唯一视觉载体）；
  * 选中创造模式整胶囊染绿（原 preset 胶囊语义） */
 .agent-mode-chip .agent-mode-glyph {

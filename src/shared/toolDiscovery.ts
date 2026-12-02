@@ -8,6 +8,8 @@
  * invariant is guarded by test/tool-discovery.mjs.
  */
 
+import { WORKFLOW_OUTPUT_TOOL_IDS } from './workflowOutputTools';
+
 /** MCP relay pair (capability-delivery B1): resident for every role (search returns an empty list, not an error, when no server is configured). */
 export const MCP_RELAY_TOOL_IDS: readonly string[] = ['mcp.search', 'mcp.call'];
 
@@ -25,6 +27,7 @@ const WORKER_RESIDENT_TOOL_IDS: readonly string[] = [
   'feedback.propose', 'feedback.history', 'feedback.assess',
   // Session communication (4)
   'sessions.create', 'terminal.create', 'sessions.message', 'sessions.readMessages', 'waitFor', 'sessions.setArchived',
+  ...WORKFLOW_OUTPUT_TOOL_IDS,
   // Session status (5)
   'sessions.setStatus', 'sessions.rename', 'sessions.requestIntegrate', 'sessions.isolate', 'ui.notify',
   // Standing intents (1; memory-family scope GUI+PTY)

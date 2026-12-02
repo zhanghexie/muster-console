@@ -12,10 +12,12 @@
  */
 import type { AppContext } from '../../context';
 import type { BackgroundTaskManager } from '../background/manager';
+import { readBgShellOutputTail } from '../background/shellTask';
 import type { GuiHostTool, GuiToolExecContext } from '../types';
 import {
   BG_TIMER_MAX_MS,
   BG_SHELL_TIMEOUT_MS_CAP,
+  buildOutputPointer,
   formatShellRunResult,
   parseBgWakeOn,
   parseTimerDelayMs,
@@ -46,7 +48,7 @@ export function buildBgTaskTools(ctx: AppContext): GuiHostTool[] {
       id: 'bgtasks.shell',
       label: '后台执行命令',
       description:
-        '在后台终端跑一条命令（独立 PTY，支持 dev server 等长驻进程）。不传 timeoutMs 时立即返回不阻塞当前回合。传 timeoutMs 则等待命令完成或超时：超时前跑完返回 foreground（含输出摘要与 outputPath），超时自动转后台返回 backgrounded（sleep 命令超时判失败）。完成后默认静默。wake=true 仅在成功时唤醒；失败默认静默，需跟进时传 wakeOn=fail 或 always。',
+        '在独立后台终端执行命令。不传 timeoutMs 时立即返回任务 ID，可用 bgtasks.list 查看实时输出尾部。传 timeoutMs 时，完成则返回 foreground、退出码和合并的 stdout/stderr 摘要；超时则返回 backgrounded 和任务 ID（纯 sleep 超时判失败）。输出至少 2000 字符且成功保存时提供日志路径。默认不主动唤醒；前台已返回的静默任务也不再补发摘要。需要失败时唤醒请同时传 wake=true 和 wakeOn=fail 或 always。',
       argsHint: getHostToolMeta('bgtasks.shell')?.argsHint,
       parameters: specParams('bgtasks.shell'),
       permissionClass: getHostToolMeta('bgtasks.shell')?.permissionClass ?? 'shell',
@@ -103,7 +105,7 @@ export function buildBgTaskTools(ctx: AppContext): GuiHostTool[] {
     {
       id: 'bgtasks.list',
       label: '查后台任务',
-      description: '列出本会话的后台任务（状态/退出码/结果摘要）。',
+      description: '列出本会话的后台任务、状态，以及运行中终端的实时输出尾部。任务结束后显示退出码、结果摘要和已保存的日志路径。',
       argsHint: getHostToolMeta('bgtasks.list')?.argsHint,
       parameters: specParams('bgtasks.list'),
       permissionClass: getHostToolMeta('bgtasks.list')?.permissionClass ?? 'read',
@@ -123,7 +125,13 @@ export function buildBgTaskTools(ctx: AppContext): GuiHostTool[] {
             const usage = t.usage
               ? `；轮次 ${t.usage.turns}${t.budget?.maxTurns !== undefined ? `/${t.budget.maxTurns}` : ''}，token ${t.usage.tokens}${t.budget?.tokenCap !== undefined ? `/${t.budget.tokenCap}` : ''}`
               : '';
-            return `- [${t.id}] ${t.kind}「${t.label}」 ${state}${usage}${t.summary ? `\n  摘要：${t.summary}` : ''}`;
+            const liveOutput = t.kind === 'shell' && t.status === 'running' ? readBgShellOutputTail(ctx, t.id) : '';
+            return [
+              `- [${t.id}] ${t.kind}「${t.label}」 ${state}${usage}`,
+              liveOutput && `  实时输出（尾部）：${liveOutput}`,
+              t.summary && `  摘要：${t.summary}`,
+              t.outputPath && `  ${buildOutputPointer(t.outputPath)}`
+            ].filter(Boolean).join('\n');
           })
           .join('\n');
       }

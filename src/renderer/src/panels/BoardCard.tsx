@@ -7,8 +7,6 @@ import { IconBranch } from '../components/icons';
 import { SessionRowContent } from '../components/SessionRowContent';
 import { SessionRowTools } from '../components/SessionRowTools';
 import { useBoardClock } from './boardClock';
-import type { WorkerRouteState } from '../../../shared/workerRouting';
-import { BoardWorkerRouting } from './BoardWorkerRouting';
 import { BoardSessionRenameInput } from './BoardSessionRenameInput';
 
 function UpdatedTools({ ts, archived, onArchive, onDelete }: { ts: number; archived?: boolean; onArchive?: () => void; onDelete?: () => void }): React.JSX.Element {
@@ -81,7 +79,6 @@ export interface BoardCardProps {
   reviewRisks?: string;
   reviewDeferred?: boolean;
   reviewable?: boolean;
-  workerRouting?: WorkerRouteState;
 }
 
 function BoardCardBase(props: BoardCardProps): React.JSX.Element {
@@ -171,7 +168,6 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
         )}
         </SessionRowContent>
       </div>
-      {props.workerRouting ? <BoardWorkerRouting routing={props.workerRouting} /> : null}
       {replyPreview ? <div className="board-card-output" title={replyPreview}>{replyPreview}</div> : null}
       {gateRedLabel ? <div className="board-card-summary board-card-gate-summary">
           <span

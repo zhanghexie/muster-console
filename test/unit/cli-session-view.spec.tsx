@@ -71,7 +71,8 @@ describe('CLI 终端悬浮输入区', () => {
     const view = render(<CliSessionView session={session} visible/>);
     const trigger = screen.getByRole('button', { name: '用户待办提醒' });
     expect(trigger.closest('.agent-composer-toolbar')).toBeTruthy();
-    await waitFor(() => expect(trigger.textContent).toContain('1'));
+    await waitFor(() => expect(trigger.textContent).toBe('1'));
+    expect(trigger.querySelector('svg')).not.toBeNull();
     expect(api.mockOf('sessionReminders.list')).toHaveBeenCalledWith({ kind: 'session', sessionId: 'cli-test' });
     await user.click(trigger);
     const panel = screen.getByRole('dialog', { name: '用户待办提醒' });

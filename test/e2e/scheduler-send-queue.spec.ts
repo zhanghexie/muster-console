@@ -58,9 +58,9 @@ test('长对话里自动续发和立即插话都出列，失败时保留等待�
     const rows = panel.getByRole('list', { name: '自动发送', exact: true }).getByRole('listitem');
     const count = panel.locator('.agent-composer-qslane-head.is-auto b');
     const transcript = (text: string) => panel.locator('[data-mid]').getByText(text, { exact: true });
-    const submit = async (text: string) => {
+    const submit = async (text: string, key = 'Enter') => {
       await editor.fill(text);
-      await editor.press('Enter');
+      await editor.press(key);
       await expect(editor).toHaveAttribute('data-empty', 'true');
     };
     const requested = (n: number) => expect.poll(() => held.length).toBe(n);
@@ -68,8 +68,8 @@ test('长对话里自动续发和立即插话都出列，失败时保留等待�
     const second = '第二条自动发送';
     await submit('先占住当前回合');
     await requested(1);
-    await submit(first);
-    await submit(second);
+    await submit(first, 'Control+Enter');
+    await submit(second, 'Control+Enter');
     await expect(count).toHaveText('2');
     await expect(rows.nth(0)).toContainText(first);
     await expect(rows.nth(1)).toContainText(second);
@@ -94,7 +94,7 @@ test('长对话里自动续发和立即插话都出列，失败时保留等待�
       .filter(message => message.role === 'user').map(message => [message.content, !!message.queued]), wsId);
     expect(users).toEqual([['先占住当前回合', false], [first, false], [second, false]]);
 
-    await submit('当前回合失败时继续保留这条');
+    await submit('当前回合失败时继续保留这条', 'Control+Enter');
     await expect(count).toHaveText('1');
     held[2]!.writeHead(401, { 'content-type': 'application/json' });
     held[2]!.end(JSON.stringify({ error: { message: 'Queue fixture rejected the request' } }));
@@ -107,7 +107,7 @@ test('长对话里自动续发和立即插话都出列，失败时保留等待�
     await submit('开启新的当前回合');
     await requested(4);
     const correction = '不对，按新要求继续';
-    await submit(correction);
+    await submit(correction, 'Control+Enter');
     const correctionRow = rows.filter({ hasText: correction });
     await expect(count).toHaveText('2');
     await correctionRow.hover();
@@ -122,6 +122,20 @@ test('长对话里自动续发和立即插话都出列，失败时保留等待�
     await expect(rows.first()).toContainText('当前回合失败时继续保留这条');
     await transcript(correction).scrollIntoViewIfNeeded();
     await panel.screenshot({ path: info.outputPath('steered-queue.png'), animations: 'disabled' });
+
+    const directCorrection = '直接回车插话，保留原排队消息';
+    await submit(directCorrection);
+    await expect(transcript(directCorrection)).toHaveCount(1);
+    await expect.poll(() => win.evaluate(async ({ wsId, directCorrection }) => (await window.api.chat.historyRange(wsId))
+      .messages.filter(message => message.content === directCorrection).map(message => [message.steering, !!message.queued]),
+    { wsId, directCorrection })).toEqual([['send', false]]);
+    await expect(count).toHaveText('1');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toContainText('当前回合失败时继续保留这条');
+    await requested(4);
+    expect(held[3]!.destroyed, 'plain Enter must steer without aborting the in-flight model request').toBe(false);
+    await transcript(directCorrection).scrollIntoViewIfNeeded();
+    await panel.screenshot({ path: info.outputPath('enter-steered-queue.png'), animations: 'disabled' });
     finish(held[3]!, '新的当前回合完成。');
   } finally {
     model.closeAllConnections();

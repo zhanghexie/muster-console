@@ -78,3 +78,56 @@ test('有序列表续项后光标可见（空项行不被零宽前缀毒化）',
   // 多行输入后仍可继续在末项内编辑（光标存活）
   expect(await caretBlinks(page)).toBe(true);
 });
+
+test('长草稿连续编辑保留行节点；跨行删除、全删和输入法提交可撤销', async ({ appCtx }) => {
+  const { win: page } = appCtx;
+  const editor = page.locator('.agent-float-panel .composer-editable');
+  if (!await editor.isVisible()) await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
+  await editor.click();
+  await editor.press('ControlOrMeta+a');
+  await editor.press('Backspace');
+  const source = Array.from({ length: 300 }, (_, i) => '行 ' + i).join('\n');
+  await editor.evaluate((el, text) => {
+    const data = new DataTransfer();
+    data.setData('text/plain', text);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+  }, source);
+  const first = await editor.locator('.composer-md-line').first().elementHandle();
+  await editor.pressSequentially('abc');
+  for (let i = 0; i < 4; i++) await editor.press('Backspace');
+  await expect(editor.locator('.composer-md-line').last()).toHaveText('行 29');
+  expect(await first!.evaluate(el => el.isConnected)).toBe(true);
+  await editor.evaluate(el => {
+    const start = el.children[1].firstChild!, end = el.children[298].firstChild!;
+    window.getSelection()!.setBaseAndExtent(end, 1, start, 1);
+  });
+  await editor.press('Delete');
+  await expect(editor.locator('.composer-md-line')).toHaveCount(3);
+  await editor.press('ControlOrMeta+z');
+  expect(await editor.evaluate(el => window.getSelection()?.anchorNode === el.children[298].firstChild &&
+    window.getSelection()?.focusNode === el.children[1].firstChild)).toBe(true);
+  await editor.press('ControlOrMeta+a');
+  const cancelled = page.evaluate(() => new Promise<boolean>(resolve => window.addEventListener('beforeinput',
+    e => resolve(e.defaultPrevented), { once: true })));
+  await editor.press('Backspace');
+  expect(await cancelled).toBe(true);
+  await expect(editor).toHaveAttribute('data-empty', 'true');
+  await editor.press('ControlOrMeta+z');
+  expect(await editor.evaluate(el => [...el.children].map(line => line.textContent).join('\n'))).toBe(source.slice(0, -1));
+  await editor.press('ControlOrMeta+End');
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 });
+    await cdp.send('Input.insertText', { text: '中' });
+  } finally { await cdp.detach(); }
+  await expect(editor.locator('.composer-md-line').last()).toHaveText('行 29中');
+  await editor.press('ControlOrMeta+z');
+  await expect(editor.locator('.composer-md-line').last()).toHaveText('行 29');
+  const previousLine = await editor.locator('.composer-md-line').nth(298).elementHandle();
+  for (let i = 0; i < 5; i++) await editor.press('Backspace');
+  await expect(editor.locator('.composer-md-line')).toHaveCount(299);
+  expect(await previousLine!.evaluate(node => node.isConnected && window.getSelection()?.focusNode === node.lastChild)).toBe(true);
+  await editor.press('ControlOrMeta+z');
+  await expect(editor.locator('.composer-md-line')).toHaveCount(300);
+  await expect(editor.locator('.composer-md-line').last()).toHaveText('');
+});

@@ -1,4 +1,4 @@
-/** Real workflow assembly/kernel: creation-key contract and archive-before-delete cancellation. */
+/** Real graph workflow assembly: version trust, creation keys and cancellation. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,6 +11,7 @@ require.extensions['.ts'] = (mod, file) => mod._compile(ts.transpileModule(fs.re
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: file
 }).outputText, file);
 let state;
+let nextSessionId = 0;
 const { planCloseBatch } = require(path.join(root, 'src/shared/sessionCloseBatch.ts'));
 Module._load = function(name, parent) {
   if (name === 'electron') return { app: { getPath: () => dir }, shell: { trashItem: async () => {} } };
@@ -21,11 +22,10 @@ Module._load = function(name, parent) {
     if (name === '../tasks/delegate') return { delegateTask: async (_ctx, input) => {
       state.delegateInputs.push(input);
       if (state.realDelegate) {
-        try { return await oldLoad.call(this, path.join(root,'src/main/tasks/delegate.ts'), parent).delegateTask(_ctx,input); }
-        catch (error) { state.delegateError = error; throw error; }
+        return oldLoad.call(this, path.join(root, 'src/main/tasks/delegate.ts'), parent).delegateTask(_ctx, input);
       }
-      const session = { id: `session-${state.sessions.length}`, name: input.name || 'Worker', type: 'terminal',
-        runtime:'pi',cwd:dir,workspaceId: 'ws', archived: false, meta: { creationKey: input.creationKey } };
+      const session = { id: `session-${nextSessionId++}`, name: input.name || 'Worker', type: 'terminal',
+        runtime:'pi',cwd:dir,workspaceId: 'ws', archived: false, phase: { value: 'working' }, meta: { ...input.extensionMeta, creationKey: input.creationKey } };
       state.sessions.push(session);
       if (state.pause) await state.pause;
       return { session, notified: false, status: 'started' };
@@ -46,8 +46,13 @@ Module._load = function(name, parent) {
   return oldLoad.apply(this, arguments);
 };
 const { createWorkflowRuntime } = require(path.join(root, 'src/main/workflow/wiring.ts'));
+const { reuseScheduledWorkflowWorker } = require(path.join(root, 'src/main/workflow/scheduledWorker.ts'));
 const { applyLocaleSetting } = require(path.join(root, 'src/shared/i18n/index.ts'));
 const { readRunRecord } = require(path.join(root, 'src/main/workflow/store.ts'));
+const { workflowDelegateTaskId } = require(path.join(root, 'src/shared/workflow.ts'));
+const { parseWorkflowGraphSnapshot, validateWorkflowGraph } = require(path.join(root, 'src/shared/workflowGraph.ts'));
+const { workerRouteReceipt, mintWorkerReference } = require(path.join(root, 'src/main/tasks/workerRouting.ts'));
+const { resolveSessionTarget } = require(path.join(root, 'src/main/sessions/targets.ts'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(test, label) {
   for (let i = 0; i < 500; i++) { if (test()) return; await delay(10); }
@@ -55,17 +60,21 @@ async function until(test, label) {
 }
 const wfDir = path.join(dir, '.muster/workflows/probe');
 fs.mkdirSync(wfDir, { recursive: true });
-fs.writeFileSync(path.join(wfDir, 'WORKFLOW.md'), '---\nname: probe\ndescription: contract regression\n---\n');
-fs.writeFileSync(path.join(wfDir, 'run.mjs'), 'export default async wf => { wf.state.worker = await wf.delegate({task:"work",isolate:false}); await wf.ask("hold"); };\n');
+const definition = { version: 'graph.v1', id: 'probe', name: 'contract regression', architecture: 'single',
+  nodes: [{ id: 'worker', name: 'Worker', type: 'agent', task: 'work', isolate: false }], edges: [],
+  budget: { maxNodes: 1, maxConcurrency: 1, maxDurationMs: 60000, maxExpansions: 0 } };
+const graphFile = path.join(wfDir, 'graph.json');
+fs.writeFileSync(graphFile, JSON.stringify(definition));
 const active = [];
 function setup() {
   state = { sessions: [], calls: [], reviews: [], confirms: 0, delegateInputs: [] };
-  const config = { workspaces: [{ id: 'ws', path: dir }], extensionTrust: {} };
+  const config = { workspaces: [{ id: 'ws', path: dir }], extensionTrust: {}, defaultRuntime: 'pi' };
   const ctx = { config: { get: () => config, update: patch => Object.assign(config, patch) }, sessions: {
-    listByWorkspace: () => state.sessions, get: id => state.sessions.find(s => s.id === id),
+    isChatRuntime: id => id === 'pi', listByWorkspace: () => state.sessions, get: id => state.sessions.find(s => s.id === id),
     setArchived: (id, archived) => { if (state.archiveFails) throw new Error('operation busy'); state.sessions.find(s => s.id === id).archived = archived; },
     deletePermanently: async (ids, origin) => { assert.equal(origin, 'human'); for (const id of ids) { assert.equal(state.sessions.find(s => s.id === id).archived, true); state.calls.push({ tool: 'human.delete', id }); } }
-  },
+  }, pty: { isRunning: () => false, write: () => true, getBufferTail: () => "" },
+    agentSessions: { observeTurnOutcome: () => ({ status: 'running' }), abort: async () => {}, isBusy: () => false },
     extensions: { setActionTrust: (key, fingerprint) => config.extensionTrust.ws = { [key]: fingerprint } },
     safety: { authorize: async input => { state.reviews.push(input); return { allowed: true, reason: 'reviewed' }; } },
     ui: { confirm: async () => { state.confirms++; return { confirmed: true }; }, notify() {} }, getWindow: () => null };
@@ -77,202 +86,314 @@ try {
   const confirmRuntime = setup();
   let shown;
   state.ctx.ui.confirm = async (...args) => { shown = args; return { confirmed: false }; };
-  state.ctx.safety.authorize = async input => ({ allowed: await input.humanConfirm('审批代理需要人工确认：原始理由', new AbortController().signal), reason: '审批代理需要人工确认：原始理由' });
+  state.ctx.safety.authorize = async input => ({ allowed: await input.humanConfirm('审批代理需要人工确认：原始理由', new AbortController().signal), reason: 'denied' });
   try {
     applyLocaleSetting('en');
-    assert.equal(await confirmRuntime.trust('ws', 'probe'), false, 'denied confirmation never grants workflow trust');
-    assert.match(shown[1], /The approval agent requires human confirmation: 原始理由/);
-    assert.match(shown[1], /Script:/);
-    assert.match(shown[1], /Content fingerprint:/);
-    assert.ok(shown[1].includes('contract regression'), 'workflow description remains unchanged');
+    assert.equal(await confirmRuntime.trust('ws', 'probe'), false);
+    assert.match(shown[1], /Definition:/); assert.match(shown[1], /Version:/);
+    assert.ok(shown[1].includes('contract regression'));
     assert.deepEqual(state.ctx.config.get().extensionTrust, {});
-  } finally { applyLocaleSetting('zh-CN'); active.pop().dispose(); }
+  } finally { applyLocaleSetting('zh-CN'); await active.pop().dispose(); }
   const trustRuntime = setup();
   assert.equal(await trustRuntime.trust('ws', 'probe'), true);
-  assert.equal(state.reviews.length, 1, 'workflow code gets one independent review');
-  assert.equal(state.confirms, 0, 'review allow requires no human');
-  assert.match(state.reviews[0].evidence, /wf.delegate/);
-  active.pop().dispose();
+  assert.equal(state.reviews.length, 1); assert.equal(state.confirms, 0);
+  assert.match(state.reviews[0].evidence, /graph.v1/);
+  assert.match(state.reviews[0].evidence, /isolate/);
+  await active.pop().dispose();
   const humanTrust = setup();
-  assert.equal(await humanTrust.trust('ws', 'probe', 'human'), true);
-  assert.equal(state.reviews.length, 0, 'the explicit human trust button does not review');
-  assert.ok(state.ctx.config.get().extensionTrust.ws, 'human trust binds the current workflow fingerprint');
-  active.pop().dispose();
-  const changedRuntime = setup();
-  const scriptFile = path.join(wfDir, 'run.mjs'), originalScript = fs.readFileSync(scriptFile, 'utf8');
-  state.ctx.safety.authorize = async () => { fs.appendFileSync(scriptFile, '\n// changed during review'); return { allowed: true, reason: 'old bytes' }; };
-  assert.equal(await changedRuntime.trust('ws','probe'), false, 'changed workflow cannot store stale trust');
+  const approvedFingerprint = humanTrust.definitionDetails('ws', 'probe').definition.fingerprint;
+  await assert.rejects(humanTrust.trust('ws', 'probe', 'human'), /定义已变化/);
+  fs.writeFileSync(graphFile, JSON.stringify({ ...definition, name: 'Changed after the client confirmation opened' }));
+  await assert.rejects(humanTrust.trust('ws', 'probe', 'human', approvedFingerprint), /定义已变化/);
   assert.deepEqual(state.ctx.config.get().extensionTrust, {});
-  fs.writeFileSync(scriptFile, originalScript); active.pop().dispose();
-  for (const [index, choice] of [undefined, 'auto', 'false'].entries()) {
-    const name = `invalid-isolation-${index}`, badDir = path.join(dir,'.muster/workflows',name);
-    fs.mkdirSync(badDir,{recursive:true});
-    fs.writeFileSync(path.join(badDir,'WORKFLOW.md'),`---\nname: ${name}\ndescription: invalid isolation\n---\n`);
-    fs.writeFileSync(path.join(badDir,'run.mjs'),`export default wf => wf.delegate(${JSON.stringify({task:'work',...(choice === undefined ? {} : {isolate:choice})})});\n`);
-    const runtime = setup(), run = await runtime.startRun('ws',name,{});
-    await until(()=>runtime.get('ws',run.runId).status === 'failed','invalid isolation rejected');
-    const saved = readRunRecord(dir,run.runId);
-    assert.equal(state.sessions.length,0,'invalid workflow cannot create or queue a worker');
-    assert.equal(saved.delegates,0,'invalid workflow cannot consume delegation budget');
-    assert.deepEqual(saved.memo,{},'invalid workflow cannot leave a pending memo');
-    active.pop().dispose();
-  }
-  const writeDelegate = (name, input, catchError = false) => {
-    const workflowDir = path.join(dir, '.muster/workflows', name);
-    fs.mkdirSync(workflowDir, { recursive: true });
-    fs.writeFileSync(path.join(workflowDir, 'WORKFLOW.md'), `---\nname: ${name}\ndescription: routing contract\n---\n`);
-    const call = `await wf.delegate(${JSON.stringify(input)})`;
-    fs.writeFileSync(path.join(workflowDir, 'run.mjs'), catchError
-      ? `export default async wf => { try { ${call}; } catch (e) { return e.message; } };\n`
-      : `export default async wf => ${call};\n`);
+  fs.writeFileSync(graphFile, JSON.stringify(definition));
+  assert.equal(await humanTrust.trust('ws', 'probe', 'human', approvedFingerprint), true);
+  assert.equal(state.reviews.length, 0);
+  assert.ok(state.ctx.config.get().extensionTrust.ws);
+  await active.pop().dispose();
+
+  fs.writeFileSync(graphFile, JSON.stringify({ ...definition, triggers: { schedule: 'every 10m' }, nodes: [
+    { id: 'show', name: 'Review command', type: 'command', config: { command: 'fixture-check', args: ['demo argument'] } },
+    { id: 'lookup', name: 'Review tool', type: 'tool', config: { tool: 'fixture.lookup' } },
+  ], budget: { ...definition.budget, maxNodes: 2 } }));
+  const showOperations = setup();
+  const details = showOperations.definitionDetails('ws', 'probe');
+  let desktopTrustDetails;
+  state.ctx.ui.confirm = async (_title, detail) => { desktopTrustDetails = detail; return { confirmed: false }; };
+  assert.equal(await showOperations.startDefinition('ws', 'probe', {}, details.definition.fingerprint), null);
+  assert.match(desktopTrustDetails, /fixture-check.*demo argument/);
+  assert.match(desktopTrustDetails, /fixture\.lookup/);
+  assert.match(desktopTrustDetails, /自动启动/);
+  assert.equal(details.trustOperations.length, 2);
+  assert.deepEqual(state.ctx.config.get().extensionTrust, {});
+  await active.pop().dispose();
+  fs.writeFileSync(graphFile, JSON.stringify(definition));
+  const missingBridge = setup();
+  delete state.ctx.agentSessions;
+  await assert.rejects(missingBridge.startRun('ws', 'probe', {}), /Harness.*pi.*产物/);
+  assert.equal(state.delegateInputs.length, 0, 'a graph selecting an unsupported output bridge must not launch a Worker');
+  await active.pop().dispose();
+  const humanStart = setup();
+  const exact = humanStart.definitionDetails('ws', 'probe').definition.fingerprint;
+  state.ctx.ui.confirm = async () => { state.confirms++; return { confirmed: false }; };
+  assert.equal(await humanStart.startDefinition('ws', 'probe', {}, exact), null);
+  assert.equal(state.confirms, 1);
+  assert.equal(state.reviews.length, 0);
+  assert.deepEqual(state.ctx.config.get().extensionTrust, {});
+  assert.equal(state.delegateInputs.length, 0);
+  state.ctx.ui.confirm = async () => {
+    fs.writeFileSync(graphFile, JSON.stringify({ ...definition, name: 'changed during desktop confirmation' }));
+    return { confirmed: true };
   };
-  for (const [name, selection, target] of [
-    ['tier-route', { tier: 'tier-alpha', runtime: 'runtime-a' }, { tierId: 'tier-alpha' }],
-    ['ref-route', { targetRef: 'ref-alpha' }, { targetRef: 'ref-alpha' }],
-    ['trim-route', { tier: '  tier-alpha  ' }, { tierId: 'tier-alpha' }],
-    ['model-route', { model: { providerId: 'p', modelId: 'm' } }, undefined]
-  ]) {
-    writeDelegate(name, { task: 'work', isolate: false, ...selection });
-    const runtime = setup(), run = await runtime.startRun('ws', name, {});
-    await until(() => runtime.get('ws', run.runId).status === 'completed', `${name} completed`);
-    assert.deepEqual(state.delegateInputs[0].target, target, 'workflow wiring sends the selected Worker target');
-    if (selection.runtime) assert.equal(state.delegateInputs[0].runtime, selection.runtime);
-    if (selection.model) assert.deepEqual(state.delegateInputs[0].model, selection.model);
-    active.pop().dispose();
+  await assert.rejects(humanStart.startDefinition('ws', 'probe', {}, exact), /定义已变化/);
+  assert.deepEqual(state.ctx.config.get().extensionTrust, {});
+  fs.writeFileSync(graphFile, JSON.stringify(definition));
+  state.ctx.ui.confirm = async () => { state.confirms++; return { confirmed: true }; };
+  const desktopRunId = await humanStart.startDefinition('ws', 'probe', {}, exact);
+  assert.equal(humanStart.runDetails('ws', desktopRunId).run.trigger, 'manual');
+  assert.ok(state.ctx.config.get().extensionTrust.ws);
+  assert.equal(state.confirms, 2);
+  await active.pop().dispose();
+  const changed = setup();
+  state.ctx.safety.authorize = async () => {
+    fs.writeFileSync(graphFile, JSON.stringify({ ...definition, name: 'changed during review' }));
+    return { allowed: true, reason: 'stale version' };
+  };
+  assert.equal(await changed.trust('ws', 'probe'), false);
+  assert.deepEqual(state.ctx.config.get().extensionTrust, {});
+  fs.writeFileSync(graphFile, JSON.stringify(definition));
+  await active.pop().dispose();
+  for (const isolate of [false, true]) {
+    fs.writeFileSync(graphFile, JSON.stringify({ ...definition, nodes: [{ ...definition.nodes[0], isolate }] }));
+    const runtime = setup(), run = await runtime.startRun('ws', 'probe', {});
+    await until(() => readRunRecord(dir, run.runId)?.graph.nodes.worker.attempts[0]?.sessionId, 'durable Worker binding');
+    const record = readRunRecord(dir, run.runId), worker = state.sessions[0];
+    assert.equal(state.delegateInputs[0].isolate, isolate);
+    const attemptKey = record.graph.nodes.worker.attempts[0].creationKey;
+    assert.equal(worker.meta.creationKey, workflowDelegateTaskId(run.runId, `graph:delegate:${attemptKey}`));
+    assert.ok(record.sessions.includes(worker.id));
+    assert.equal(planCloseBatch(state.sessions, [worker.id]).failed[0].reason, 'unarchived');
+    await runtime.cancel('ws', run.runId, 'test');
+    assert.equal(state.sessions.length, 1, 'default graph cancellation preserves Worker evidence');
+    assert.deepEqual(state.calls, []);
+    await active.pop().dispose();
   }
-  const invalidRoutes = [
-    ...[null, '', '  ', 123, {}, []].map(tier => ({ input: { tier }, error: /wf\.delegate.*tier.*非空字符串/ })),
-    ...[null, '', '  ', 123].map(targetRef => ({ input: { targetRef }, error: /wf\.delegate.*targetRef.*非空字符串/ })),
-    { input: { tier: 'tier-alpha', model: { providerId: 'p', modelId: 'm' } }, error: /wf\.delegate.*tier.*model.*互斥/ },
-    { input: { tier: 'tier-alpha', model: null }, error: /wf\.delegate.*tier.*model.*互斥/ },
-    { input: { targetRef: 'ref-alpha', model: { providerId: 'p', modelId: 'm' } }, error: /wf\.delegate.*targetRef.*model.*互斥/ },
-    { input: { tier: 'tier-alpha', targetRef: 'ref-alpha' }, error: /wf\.delegate.*tier.*targetRef.*互斥/ }
-  ];
-  for (const [index, { input, error }] of invalidRoutes.entries()) {
-    const name = `invalid-route-${index}`;
-    writeDelegate(name, { task: 'work', isolate: false, ...input });
-    const runtime = setup(), run = await runtime.startRun('ws', name, {});
-    await until(() => runtime.get('ws', run.runId).status === 'failed', `${name} rejected`);
-    const saved = readRunRecord(dir, run.runId);
-    assert.match(saved.error, error);
-    assert.equal(state.delegateInputs.length, 0, 'invalid route cannot reach delegation');
-    assert.equal(saved.delegates, 0, 'invalid route cannot consume delegation budget');
-    assert.deepEqual(saved.memo, {}, 'invalid route cannot leave a pending memo');
-    active.pop().dispose();
+  const routingRuntime = setup();
+  state.realDelegate = true;
+  const routingContext = state.ctx;
+  const config = routingContext.config.get();
+  const models = ['default', 'strong', 'economy', 'review'];
+  const model = modelId => ({ providerId: 'fixture', modelId });
+  const core = { harnessId: 'muster-core', runtimeId: 'pi', surface: 'gui' };
+  const pi = { id: 'pi', enabled: true, surface: 'chat' };
+  config.defaultRuntime = 'pi';
+  config.llm = { providers: [{ id: 'fixture', name: 'Fixture', apiKey: 'offline-test', baseUrl: 'http://127.0.0.1:1/v1',
+    models: models.map(id => ({ id, name: id })) }], activeProviderId: 'fixture', activeModelId: 'default' };
+  config.modelParameterProfiles = [{ runtimeId: 'pi', providerId: 'fixture', modelId: 'strong', parameters: {
+    reasoning: { options: [{ value: 'focused', label: 'Focused', mappedValue: 'high' }] }
+  } }];
+  config.workerRoutingDefault = { revision: 1, tiers: [{ id: 'economy', name: 'Economy', description: '', fallbackTierIds: [],
+    members: [{ id: 'economy-core', enabled: true, config: { ...core, model: model('economy') } }] }] };
+  routingContext.runtimes = { get: id => id === pi.id ? pi : undefined, list: () => [pi] };
+  const launched = [];
+  const submitted = [];
+  const replies = new Map();
+  Object.assign(routingContext.sessions, {
+    isChatRuntime: id => id === 'pi',
+    ensureStatusToken() {}, clearDonePhase() {}, setOrchestrated() {},
+    createTerminal: async input => {
+      input.assertRoutingCurrent?.();
+      launched.push(input);
+      const session = { ...input, id: input.reservedSessionId ?? `session-${nextSessionId++}`, type: 'terminal',
+        launchKind: 'agent', lifecycle: 'working', phase: { value: 'working' }, sourceRoot: input.capturedSource };
+      state.sessions.push(session);
+      return session;
+    }
+  });
+  routingContext.agentSessions = {
+    getDriver: () => undefined, isOpen: () => true, isBusy: () => false,
+    validateLaunchModel: async () => {},
+    describeModelParameters: async ({ runtimeId, providerId, modelId }) => ({ runtimeId, providerId, modelId, parameters: modelId === 'strong'
+      ? [{ id: 'reasoning', semantic: 'reasoning', label: 'Reasoning', apply: 'next-turn', supportsDefault: true, options: [{ value: 'high', label: 'High' }] }] : [] }),
+    observeTurnOutcome: id => ({ status: replies.has(id) ? 'completed' : 'running' }),
+    send: async (sessionId, task) => {
+      submitted.push({ sessionId, task });
+      const session = routingContext.sessions.get(sessionId);
+      const meta = session.meta;
+      await routingRuntime.submitWorkerOutput({ workspaceId: session.workspaceId, sessionId, runId: meta.workflowRunId,
+        nodeId: meta.workflowNodeId, attemptId: meta.workflowAttemptId, creationKey: meta.creationKey }, { output: { finished: true } });
+      replies.set(sessionId, { status: 'completed', text: 'Finished fixture task' });
+      session.phase.value = 'done';
+      return { ok: true };
+    }
+  };
+  const reviewSource = path.join(dir, 'review');
+  fs.mkdirSync(reviewSource);
+  const source = await resolveSessionTarget(config, { workspaceId: 'ws', cwd: reviewSource });
+  const { targetRef } = await mintWorkerReference(routingContext, source, { ...core, model: model('review') });
+  const routed = { ...definition, architecture: 'team', budget: { ...definition.budget, maxNodes: 4 },
+    roles: [{ id: 'lead', name: 'Lead', responsibility: 'Decide how to proceed.', routing: {
+      target: { ...core, model: model('strong'), modelParameters: { reasoning: 'focused' } }
+    } },
+      { id: 'builder', name: 'Builder', responsibility: 'Deliver the work.', routing: { tier: 'economy' } }],
+    nodes: [{ ...definition.nodes[0], id: 'plan', roleId: 'lead' },
+      { ...definition.nodes[0], id: 'build', roleId: 'builder' },
+      { ...definition.nodes[0], id: 'review', type: 'repeat', roleId: 'builder', routing: { targetRef }, config: { maxIterations: 2 } },
+      { ...definition.nodes[0], id: 'wrap' }],
+    edges: [{ from: 'plan', to: 'build' }, { from: 'build', to: 'review' }, { from: 'review', to: 'wrap' }] };
+  assert.deepEqual(validateWorkflowGraph(routed), { valid: true, errors: [] });
+  for (const routing of [{}, { tier: ' contains spaces ' }, { targetRef: 'wrong-reference' }, { tier: 'economy', targetRef },
+    { model: { ...model('review'), apiKey: 'not-an-accepted-choice' } }, { model: model(' ') },
+    { target: { ...core, model: model('review'), cliLaunchOptions: { model: 'review' } } },
+    { target: { harnessId: 'codex', runtimeId: 'codex', surface: 'cli', cliLaunchOptions: { model: 'gpt', permission: 'never' } } },
+    { target: core }]) {
+    assert.match(validateWorkflowGraph({ ...routed, nodes: [{ ...routed.nodes[0], routing }, ...routed.nodes.slice(1)] }).errors[0], /Invalid node routing/);
+    assert.match(validateWorkflowGraph({ ...routed, roles: [{ ...routed.roles[0], routing }, routed.roles[1]] }).errors[0], /Invalid role routing/);
   }
-  writeDelegate('unknown-tier', { task: 'work', isolate: false, tier: 'not-configured' }, true);
-  const unknown = setup(); state.realDelegate = true;
-  const unknownRun = await unknown.startRun('ws', 'unknown-tier', {});
-  await until(() => unknown.get('ws', unknownRun.runId).status === 'completed', 'unknown tier surfaced to script');
-  const { WorkerOptionError } = require(path.join(root, 'src/main/tasks/workerRoutingCatalog.ts'));
-  assert.ok(state.delegateError instanceof WorkerOptionError, 'unknown tier comes from the real Worker route');
-  assert.match(state.delegateError.message, /Worker tier is not configured/);
-  assert.equal(readRunRecord(dir, unknownRun.runId).result, state.delegateError.message, 'script receives the original host error message');
-  assert.equal(readRunRecord(dir, unknownRun.runId).delegates, 0, 'failed route restores the delegation budget');
-  assert.deepEqual(readRunRecord(dir, unknownRun.runId).memo, {}, 'failed route clears its pending memo');
-  assert.equal(state.sessions.length, 0);
-  active.pop().dispose();
+  const nativeRoute = { ...routed.nodes[0], type: 'command', config: { command: 'fixture' }, routing: { tier: 'economy' } };
+  assert.match(validateWorkflowGraph({ ...routed, nodes: [nativeRoute, ...routed.nodes.slice(1)] }).errors[0], /requires an agent or repeat/);
+  const boundRoute = { ...routed.nodes[0], config: { bindings: { 'routing.tier': 'input.workerTier' } } };
+  assert.match(validateWorkflowGraph({ ...routed, nodes: [boundRoute, ...routed.nodes.slice(1)] }).errors[0], /unsafe config bindings/);
+  const badTeam = structuredClone(routed);
+  badTeam.roles[0].coordinator = 'true';
+  badTeam.nodes[0].groupId = {};
+  badTeam.nodes[1].groupId = ' ';
+  assert.deepEqual(validateWorkflowGraph(badTeam).errors, ['Invalid role coordinator: lead', 'Invalid node group: plan', 'Invalid node group: build']);
+  fs.writeFileSync(graphFile, JSON.stringify(routed));
+  const routingRun = await routingRuntime.startRun('ws', 'probe', {});
+  await until(() => readRunRecord(dir, routingRun.runId)?.endedAt, 'team routing completes');
+  const routingRecord = readRunRecord(dir, routingRun.runId);
+  assert.equal(routingRecord.status, 'completed', JSON.stringify(routingRecord.graph.events));
+  assert.deepEqual(launched.map(input => input.inheritMeta?.modelOverride?.modelId), ['strong', 'economy', 'review', 'review', undefined]);
+  assert.deepEqual(launched.map(input => input.cwd), [dir, dir, reviewSource, reviewSource, dir]);
+  assert.deepEqual(submitted.map(item => item.sessionId), state.sessions.map(item => item.id));
+  const receipts = state.sessions.map(row => row.workerRouting && workerRouteReceipt(row.workerRouting));
+  assert.deepEqual(receipts.map(receipt => receipt?.requested), [{ exact: true }, { tierId: 'economy' }, { exact: true }, { exact: true }, undefined]);
+  assert.deepEqual(receipts.map(receipt => receipt?.resolved?.config.model.modelId), ['strong', 'economy', 'review', 'review', undefined]);
+  assert.deepEqual(receipts[0].resolved.config.modelParameters, { reasoning: 'high' },
+    'a durable workflow choice restores the picker parameter and resolves it to the native setting');
+  const ownership = state.sessions.map(row => {
+    assert.equal(row.meta.workflowRunId, routingRun.runId);
+    assert.equal(row.meta.workflowGraphRunId, routingRun.runId);
+    assert.equal(row.meta.workflowGraphId, 'probe');
+    assert.equal(row.meta.workflowOutputProtocol, 'explicit-v1');
+    return [row.meta.workflowNodeId, row.meta.workflowRoleId, row.meta.workflowAttemptId];
+  });
+  const nodeAttempts = routingRecord.graph.nodes;
+  assert.deepEqual(ownership, [['plan', 'lead', nodeAttempts.plan.attempts[0].id], ['build', 'builder', nodeAttempts.build.attempts[0].id],
+    ['review', 'builder', `${nodeAttempts.review.attempts[0].id}:iteration:1`], ['review', 'builder', `${nodeAttempts.review.attempts[0].id}:iteration:2`],
+    ['wrap', undefined, nodeAttempts.wrap.attempts[0].id]]);
+  assert.deepEqual(nodeAttempts.review.output, [{ finished: true }, { finished: true }], 'each repeat iteration delivered through a separate attempt binding');
+  const legacy = structuredClone(routingRecord.graph);
+  legacy.definition.roles[0].coordinator = 'true';
+  legacy.definition.roles[1].coordinator = false;
+  legacy.definition.nodes[0].groupId = { imported: true };
+  legacy.definition.nodes[1].groupId = 'Implementation';
+  legacy.definition.nodes[3].roleId = '';
+  const restored = parseWorkflowGraphSnapshot(legacy, routingRun.runId);
+  assert.equal(restored.definition.roles[0].coordinator, undefined, 'old malformed metadata cannot grant priority');
+  assert.equal(restored.definition.roles[1].coordinator, false);
+  assert.equal(restored.definition.nodes[0].groupId, undefined);
+  assert.equal(restored.definition.nodes[1].groupId, 'Implementation');
+  assert.equal(restored.definition.nodes[3].roleId, undefined);
+  assert.deepEqual(restored.nodes, routingRecord.graph.nodes, 'historical guesses do not rewrite observed execution');
 
-  const rt = setup(), rec = await rt.startRun('ws', 'probe', {});
-  await until(() => rt.get('ws', rec.runId).pendingAsk, 'delegate result');
-  const saved = readRunRecord(dir, rec.runId), worker = state.sessions[0];
-  assert.equal(saved.state.worker.taskId, worker.meta.creationKey);
-  assert.equal(typeof saved.state.worker.taskId, 'string');
-  assert.deepEqual(saved.tasks, [worker.meta.creationKey]);
-  assert.equal(planCloseBatch(state.sessions, [worker.id]).failed[0].reason, 'unarchived', 'real deletion precondition');
-  const cancelled = await rt.cancel('ws', rec.runId, 'test', { closeSessions: true });
-  assert.deepEqual(cancelled.closed, [worker.id]);
-  assert.deepEqual(state.calls.map(call => call.tool), ['sessions.setArchived', 'sessions.delete']);
-  active.pop().dispose();
+  const singleRoute = { ...routed, nodes: [routed.nodes[0]], edges: [] };
+  const unavailable = { ...singleRoute, nodes: [{ ...singleRoute.nodes[0], routing: { model: model('unavailable') } }] };
+  fs.writeFileSync(graphFile, JSON.stringify(unavailable));
+  const invalidRun = await routingRuntime.startRun('ws', 'probe', {});
+  await until(() => readRunRecord(dir, invalidRun.runId)?.endedAt, 'unavailable model fails explicitly');
+  const invalidRecord = readRunRecord(dir, invalidRun.runId);
+  assert.equal(invalidRecord.status, 'failed');
+  assert.match(invalidRecord.graph.nodes.plan.error, /missing.*catalog|disabled/);
+  assert.equal(launched.length, 5, 'unavailable exact model never falls back to the default');
 
-  const human = setup(), humanRec = await human.startRun('ws', 'probe', {});
-  await until(() => human.get('ws', humanRec.runId).pendingAsk, 'human cancellation fixture');
-  state.calls = []; state.reviews = [];
-  const humanCancelled = await human.cancel('ws', humanRec.runId, 'human', { closeSessions: true, initiatedBy: 'human' });
-  assert.deepEqual(humanCancelled.closed, [state.sessions[0].id]);
-  assert.deepEqual(state.calls.map(call => call.tool), ['human.delete']);
-  assert.equal(state.reviews.length, 0, 'human cancellation uses the human deletion path');
-  active.pop().dispose();
-
-  const fail = setup(), failRec = await fail.startRun('ws', 'probe', {});
-  await until(() => fail.get('ws', failRec.runId).pendingAsk, 'failed archive fixture');
-  state.archiveFails = true;
-  const failure = await fail.cancel('ws', failRec.runId, 'test', { closeSessions: true });
-  assert.deepEqual(failure.closed, []); assert.match(failure.failed[0].error, /operation busy/);
-  assert.equal(state.sessions[0].archived, false);
-  assert.deepEqual(state.calls.map(call => call.tool), ['sessions.setArchived'], 'no deletion after archive failure');
-  active.pop().dispose();
-
-  const late = setup(); let release;
-  state.pause = new Promise(resolve => { release = resolve; });
-  const lateRec = await late.startRun('ws', 'probe', {});
-  await until(() => state.sessions.length, 'in-flight delegation');
-  const cancelledLate = await late.cancel('ws', lateRec.runId, 'test', { closeSessions: true });
-  assert.equal(cancelledLate.lateDelegates.length, 1); release();
-  await until(() => state.calls.some(call => call.tool === 'sessions.delete'), 'late compensation');
-  assert.equal(state.sessions[0].archived, true);
-  assert.deepEqual(state.calls.map(call => call.tool), ['sessions.setArchived', 'sessions.delete']);
-  await until(() => readRunRecord(dir, lateRec.runId).tasks.length === 1, 'late creation key bookkeeping');
-
-  active.pop().dispose();
-  const humanLate = setup(); let releaseHuman;
-  state.pause = new Promise(resolve => { releaseHuman = resolve; });
-  const humanLateRec = await humanLate.startRun('ws', 'probe', {});
-  await until(() => state.sessions.length, 'human in-flight delegation');
-  state.calls = []; state.reviews = [];
-  await humanLate.cancel('ws', humanLateRec.runId, 'human', { closeSessions: true, initiatedBy: 'human' });
-  releaseHuman();
-  await until(() => state.calls.some(call => call.tool === 'human.delete'), 'human late compensation');
-  assert.equal(state.reviews.length, 0, 'late compensation retains the human origin');
-
-  // Crash after session persistence but before the first chat message was accepted.
-  active.pop().dispose();
-  const crashed = setup(); state.pause = new Promise(() => {});
-  const crashedRec = await crashed.startRun('ws','probe',{});
-  await until(()=>state.sessions.length===1,'persisted session without a first message');
-  active.pop().dispose();
-  const ctx = state.ctx;
-  const { resolveSessionTarget } = require(path.join(root,'src/main/sessions/targets.ts'));
-  const target = await resolveSessionTarget(ctx.config.get(), {workspaceId:'ws'});
-  state.sessions[0].sourceRoot = target.sourceRoot;
-  const store = require(path.join(root,'src/main/metaAgent/messageStore.ts'));
-  store.setAgentMessagesUserDataDir(path.join(dir,'mail-data'));
-  let creates = 0;
-  Object.assign(ctx.sessions, { list:()=>state.sessions,isChatRuntime:()=>true,ensureStatusToken(){},setOrchestrated(){},clearDonePhase(id){delete state.sessions.find(row=>row.id===id).phase;},broadcastMessagesChanged(){},
-    createTerminal:async()=>{creates++;throw Error('must not create a second worker');} });
-  ctx.resolveBubbleWorkspaceId=()=> 'ws'; ctx.workspaces={list:()=>ctx.config.get().workspaces};
-  const chat = [];
-  ctx.agentSessions={isBusy:()=>true,isOpen:()=>true,async send(sessionId, text, _images, opts){
-    chat.push({sessionId,text,opts});return {ok:true};
-  }}; state.realDelegate=true;
-  assert.equal(store.readAgentMessageLedger(dir,'ws').messages.length,0);
-  const resumed = createWorkflowRuntime(ctx,{enqueueWorkflow(){},addTap:()=>()=>{}});active.push(resumed);
-  resumed.runtime.resumeAll();
-  await until(()=>resumed.runtime.get('ws',crashedRec.runId).pendingAsk,'recovered assignment');
-  assert.equal(creates,0);assert.equal(state.sessions.length,1);assert.equal(chat.length,1);
-  assert.equal(chat[0].sessionId,state.sessions[0].id);assert.equal(chat[0].opts.source,'scheduler');
-  assert.ok(chat[0].text.includes('work'), 'delegated task body is preserved after the delegation contract');
-  assert.match(chat[0].text, /scheduler is your task authority/i, 'GUI first message carries the delegation contract');
-  assert.equal(store.readAgentMessageLedger(dir,'ws').messages.length,0);
-  // Replaying an accepted task keeps the original chat message.
-  const { runAsSchedulerTool } = require(path.join(root,'src/main/agent/agentScope.ts'));
-  const { delegateTask } = require(path.join(root,'src/main/tasks/delegate.ts'));
-  for (const phase of ['needs_you','done']) {
-    state.sessions[0].phase={value:phase};
-    const replay = await runAsSchedulerTool(()=>delegateTask(ctx,{workspaceId:'ws',creationKey:state.sessions[0].meta.creationKey,task:'work',isolate:false,select:false,statusVocabulary:['新词表']}));
-    assert.equal(replay.inject.messageId,chat[0].opts.messageId);assert.equal(chat.length,1);
-    assert.equal(state.sessions[0].phase.value,phase,'recovery must retain an existing completed/reviewing phase');
+  fs.writeFileSync(graphFile, JSON.stringify(singleRoute));
+  let enteredValidation, resumeValidation;
+  const validating = new Promise(resolve => { enteredValidation = resolve; });
+  const continueValidation = new Promise(resolve => { resumeValidation = resolve; });
+  routingContext.agentSessions.validateLaunchModel = async () => { enteredValidation(); await continueValidation; };
+  const cancellingRun = await routingRuntime.startRun('ws', 'probe', {});
+  await validating;
+  try { await routingRuntime.cancel('ws', cancellingRun.runId, 'cancel before model resolution'); }
+  finally { resumeValidation(); }
+  await until(() => readRunRecord(dir, cancellingRun.runId)?.log.some(item => item.text.includes('派活迟到失败')), 'cancelled route finishes preflight');
+  assert.equal(launched.length, 5, 'cancelling during model preflight creates no Worker');
+  await active.pop().dispose();
+  fs.writeFileSync(graphFile, JSON.stringify(definition));
+  setup();
+  const continuationContext = state.ctx;
+  continuationContext.workspaces = { list: () => continuationContext.config.get().workspaces };
+  const continuationSource = await resolveSessionTarget(continuationContext.config.get(), { workspaceId: 'ws' });
+  const previousWorker = { id: 'scheduled-worker-keep', name: '定时 Worker', type: 'terminal', workspaceId: 'ws', runtime: 'pi',
+    cwd: dir, sourceRoot: continuationSource.sourceRoot, lifecycle: 'idle', runtimeResumeToken: 'prior-native-thread', phase: { value: 'done' },
+    meta: { workflowGraphId: 'probe', workflowNodeId: 'worker', workflowOutputProtocol: 'explicit-v1',
+      workflowRunId: 'previous-run', workflowAttemptId: 'previous-attempt', creationKey: 'previous-task', unrelated: 'preserved' } };
+  state.sessions.push(previousWorker);
+  let opened = false;
+  let sentCount = 0;
+  let returnBusy = false;
+  Object.assign(continuationContext.sessions, {
+    respawn: async id => { assert.equal(id, previousWorker.id); opened = true; },
+    bindWorkflowWorkerAssignment: async (id, expectedKey, fields, validate) => {
+      assert.equal(id, previousWorker.id);
+      assert.equal(previousWorker.meta.creationKey, expectedKey);
+      validate();
+      for (const [name, value] of Object.entries(fields)) {
+        if (value === undefined) delete previousWorker.meta[name]; else previousWorker.meta[name] = value;
+      }
+    }
+  });
+  Object.assign(continuationContext.agentSessions, {
+    isOpen: id => id === previousWorker.id && opened,
+    send: async (id, task, _images, options) => {
+      ++sentCount;
+      const key = previousWorker.meta.creationKey;
+      assert.equal(id, previousWorker.id);
+      assert.equal(previousWorker.runtimeResumeToken, 'prior-native-thread');
+      assert.equal(previousWorker.meta.workflowRunId, 'next-run');
+      assert.equal(previousWorker.meta.workflowAttemptId, 'next-attempt');
+      assert.equal(previousWorker.meta.unrelated, 'preserved');
+      assert.equal(previousWorker.meta.workflowAssistantMessageId, `workflow-assistant-${key}`);
+      assert.equal(options.messageId, `workflow-task-${key}`);
+      assert.equal(options.workflowAssistantMessageId, previousWorker.meta.workflowAssistantMessageId);
+      assert.equal(options.requireIdle, true);
+      assert.equal(options.steerOnBusy, false);
+      assert.match(task, /Use the previous observations/);
+      return returnBusy ? { ok: false, error: 'busy' } : { ok: true };
+    }
+  });
+  const followUp = { task: 'Use the previous observations.', isolate: false, creationKey: 'next-task', runId: 'next-run',
+    graphId: 'probe', nodeId: 'worker', attemptId: 'next-attempt', workerOutputProtocol: 'explicit-v1', reuseSessionId: previousWorker.id };
+  const advance = input => reuseScheduledWorkflowWorker(continuationContext, 'ws', input, { workspaceId: 'ws' }, undefined);
+  assert.equal((await advance(followUp)).sessionId, previousWorker.id);
+  assert.equal(opened, true);
+  assert.equal((await advance(followUp)).sessionId, previousWorker.id);
+  assert.equal(sentCount, 1, 'a replayed operation returns its durable receipt without another follow-up');
+  returnBusy = true;
+  await assert.rejects(advance({ ...followUp, creationKey: 'busy-task' }), /会话正在执行/);
+  assert.equal(previousWorker.meta.creationKey, 'next-task', 'a definite admission failure restores the previously committed assignment');
+  previousWorker.archived = true;
+  await assert.rejects(advance({ ...followUp, creationKey: 'archived-task' }), /已关闭、归档或删除/);
+  assert.equal(sentCount, 2, 'an archived continuation never sends or creates a replacement');
+  await active.pop().dispose();
+  for (const origin of ['agent', 'human', 'archive-failure']) {
+    const runtime = setup(), run = await runtime.startRun('ws', 'probe', {});
+    await until(() => readRunRecord(dir, run.runId)?.graph.nodes.worker.attempts[0]?.sessionId, 'close fixture binding');
+    state.archiveFails = origin === 'archive-failure';
+    const result = await runtime.cancel('ws', run.runId, 'test', { closeSessions: true, ...(origin === 'human' ? { initiatedBy: 'human' } : {}) });
+    if (state.archiveFails) {
+      assert.deepEqual(result.closed, []); assert.match(result.failed[0].error, /operation busy/);
+      assert.deepEqual(state.calls.map(call => call.tool), ['sessions.setArchived']);
+    } else {
+      assert.deepEqual(result.closed, [state.sessions[0].id]);
+      assert.deepEqual(state.calls.map(call => call.tool), origin === 'human' ? ['human.delete'] : ['sessions.setArchived', 'sessions.delete']);
+    }
+    await active.pop().dispose();
   }
-  state.realDelegate=false;
-  // Legacy suggestions must no longer constrain a new GUI assignment.
-  ctx.sessions.createTerminal=async input=>{creates++;const row={...state.sessions[0],id:'gui-vocab',meta:input.meta};state.sessions.push(row);return row;};
-  await runAsSchedulerTool(()=>delegateTask(ctx,{workspaceId:'ws',creationKey:'vocab-key',task:'new work',isolate:false,select:false,statusVocabulary:['实现中']}));
-  assert.equal(chat.at(-1).sessionId,'gui-vocab');
-  assert.ok(chat.at(-1).text.includes('new work'), 'delegated task body preserved after the contract prefix');
-  assert.match(chat.at(-1).text, /scheduler is your task authority/i);
-  console.log('workflow-wiring: OK (real assembly, creation key, archive/delete precondition, failure and late compensation)');
+  console.log('workflow-wiring: graph trust, isolation, creation keys, routing, session ownership and cancellation passed');
 } finally {
-  for (const item of active) item.dispose();
+  for (const item of active) await item.dispose();
   Module._load = oldLoad;
   if (oldTs) require.extensions['.ts'] = oldTs; else delete require.extensions['.ts'];
   fs.rmSync(dir, { recursive: true, force: true });

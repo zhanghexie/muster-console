@@ -10,7 +10,7 @@ import { nativeOptionAccepts, sameNativeConfigIdentity } from '../../../shared/n
 import { CustomSelect, type SelectOption } from './CustomSelect';
 import { usePresence, MOTION } from './motion';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
-import { IconChevronDown, IconRefresh } from './icons';
+import { IconRefresh, IconSliders } from './icons';
 import { PermissionConfiguration, type PermissionConfigurationControl } from './PermissionConfiguration';
 import { showTip } from '../tips';
 
@@ -259,9 +259,9 @@ function SessionConfigControl({ sessionId, busy, disabled, configuration }: Sess
     {!snapshot?.options.length ? refresh : null}
   </>;
   return <div className="native-config-anchor" ref={container}>
-    <button ref={trigger} type="button" className="agent-mode-chip" aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId} disabled={disabled}
-      onClick={() => setOpen(!open)}>
-      {t('引擎设置')} <IconChevronDown size={12} />
+    <button ref={trigger} type="button" className="agent-mode-chip is-icon-only" aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId} disabled={disabled}
+      title={t('引擎设置')} aria-label={t('引擎设置')} onClick={() => setOpen(!open)}>
+      <IconSliders size={14} />
     </button>
     {presence.mounted ? <section className="agent-mode-menu native-config-popover mp-pop mp-pop-up" id={panelId} role="dialog" aria-label={t('引擎设置')}
       ref={node => { if (node) node.inert = !open; }} aria-hidden={!open} data-mp-stage={presence.stage}>

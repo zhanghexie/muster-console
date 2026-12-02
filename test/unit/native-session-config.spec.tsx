@@ -36,7 +36,13 @@ test.each(['launch', 'session'])('localizes %s setting titles without changing n
     render(entry === 'launch'
       ? <NativeConfigLaunchFields target={{ runtimeId: 'acp', source: { workspaceId: 'w', rootId: 'root' } }} onChange={onChange} />
       : <NativeSessionConfigControl sessionId="worker" busy={false} />);
-    if (entry === 'session') fireEvent.click(screen.getByRole('button', { name: '引擎设置' }));
+    if (entry === 'session') {
+      const trigger = screen.getByRole('button', { name: '引擎设置' });
+      expect(trigger.textContent).toBe('');
+      expect(trigger.querySelector('svg')).not.toBeNull();
+      expect(trigger.title).toBe('引擎设置');
+      fireEvent.click(trigger);
+    }
     for (const [, title] of titles) expect(await screen.findByRole('button', { name: title })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '权限模式' }));
     fireEvent.click(await screen.findByRole('option', { name: 'Architect v2' }));

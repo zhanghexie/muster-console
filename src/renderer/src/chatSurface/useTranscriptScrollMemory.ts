@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type MutableRefObject } from 'react';
 import { visibleTranscriptAnchor } from './transcriptScrollAnchor';
 import { rememberTranscriptScroll, resetOneTranscriptScroll, takeTranscriptScroll, type TranscriptScrollMemory } from './transcriptScrollMemory';
 
@@ -10,7 +10,6 @@ export function useTranscriptScrollMemory(input: {
   interactionActive: boolean;
   pendingRestore: MutableRefObject<TranscriptScrollMemory | null>;
   stickBottom: MutableRefObject<boolean>;
-  setClipExtra: Dispatch<SetStateAction<number>>;
   atBottom: (node: HTMLDivElement) => boolean;
 }): (node: HTMLDivElement) => void {
   const current = useRef(input);
@@ -20,23 +19,21 @@ export function useTranscriptScrollMemory(input: {
   useEffect(() => {
     const { node, sessionId } = input;
     if (!node) return;
-    const memory = takeTranscriptScroll(sessionId);
-    if (memory) {
-      input.pendingRestore.current = memory;
-      input.stickBottom.current = false;
-      input.setClipExtra(memory.clipExtra);
-    }
     return () => {
       clear();
       // The same node can already display the next session when passive cleanup
       // runs; its geometry must never erase the previous session's memory.
       if (current.current.sessionId !== sessionId) return;
       // Do not discard a position still waiting to be restored (including StrictMode replay).
-      if (input.pendingRestore.current === memory && memory) return;
-      if (input.atBottom(node)) resetOneTranscriptScroll(sessionId);
-      else if (!takeTranscriptScroll(sessionId)) {
-        const clipExtra = current.current.sessionId === sessionId ? current.current.clipExtra : input.clipExtra;
-        rememberTranscriptScroll(sessionId, { top: node.scrollTop, clipExtra, anchorMid: null, anchorOffset: 0 });
+      if (input.pendingRestore.current) return;
+      if (input.stickBottom.current) resetOneTranscriptScroll(sessionId);
+      // A detached or hidden node reports 0/0/0. It cannot verify the tail or
+      // replace the last reading position captured while visible.
+      else if (node.clientHeight > 0) {
+        if (input.atBottom(node)) resetOneTranscriptScroll(sessionId);
+        else if (!takeTranscriptScroll(sessionId)) {
+          rememberTranscriptScroll(sessionId, { top: node.scrollTop, clipExtra: current.current.clipExtra, anchorMid: null, anchorOffset: 0 });
+        }
       }
     };
   }, [input.node, input.sessionId]);

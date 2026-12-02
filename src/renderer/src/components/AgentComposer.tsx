@@ -29,7 +29,6 @@ import { useComposerInsertions } from './agentComposer/useComposerInsertions';
 import { ComposerEditable, type ComposerEditableHandle } from './ComposerEditable';
 import { QueueSendPanel } from './QueueSendPanel';
 import { BgTasksArea } from '../agentChat/BgTasksArea';
-import { WorkflowArea } from '../agentChat/WorkflowArea';
 import { ComposerFlyout } from './agentComposer/ComposerFlyout';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { ComposerTriggerMenu } from './agentComposer/ComposerTriggerMenu';
@@ -39,7 +38,6 @@ import { ComposerDraftCapsules } from './agentComposer/ComposerDraftCapsules';
 import { ComposerToolbarLeft } from './agentComposer/ComposerToolbarLeft';
 import { ComposerContextUsage } from './agentComposer/ComposerContextUsage';
 import { ComposerModelCluster } from './agentComposer/ComposerModelCluster';
-import { ComposerThinkingChip } from './agentComposer/ComposerThinkingChip';
 import { ComposerSendButtons } from './agentComposer/ComposerSendButtons';
 import { SteerFallbackDialog } from './agentComposer/SteerFallbackDialog';
 import { ComposerReplySuggestions } from './agentComposer/ComposerReplySuggestions';
@@ -66,6 +64,7 @@ function AgentComposerInner({
   disabled,
   interactionActive = true,
   replySuggestions,
+  reserveReplySuggestions = false,
   pendingQuestion,
   onClearReplySuggestions,
   bgTasks,
@@ -74,6 +73,7 @@ function AgentComposerInner({
   queuedItems,
   onCancelQueued,
   onSendNow,
+  resolveSendNowText,
   onSendNowFallback,
   onEditQueued,
   onReorderQueued,
@@ -121,7 +121,7 @@ function AgentComposerInner({
   const [triggerStart, setTriggerStart] = useState(0);
   const [activeIdx, setActiveIdx] = useState(0);
   const { value: fallbackText, request: requestFallback, settle: settleFallback } =
-    usePendingDecision<string, 'sent' | 'failed'>(draftBucket, 'failed');
+    usePendingDecision<string, 'sent' | 'failed' | 'cancelled'>(draftBucket, 'cancelled');
   const editableRef = useRef<ComposerEditableHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -141,6 +141,32 @@ function AgentComposerInner({
   const sendDraft = validateSend(onSend);
   const sendQueued = validateSend(onSendResolved ?? onSend);
   const sendNow = onSendNowResolved ?? onSendNow;
+  const steerOnEnter = !!onSendNow && !creation && busy && !backgroundBusy && !inputPendingQuestion && imgs.images.length === 0;
+  const sendDraftNow = async (text: string): Promise<boolean> => {
+    if (!onSendNow) return false;
+    const resolvedText = resolveSendNowText?.(text) ?? text;
+    if (hasWorkerModelMentions(text) && !await modelMention.validate(text)) return false;
+    const result = await onSendNow(resolvedText).catch(() => 'failed');
+    if (result === 'unsupported' && onSendNowFallback) {
+      const fallback = await requestFallback(resolvedText);
+      if (fallback === 'failed') notifyComposerError(t('立即发送失败，请重试'));
+      return fallback === 'sent';
+    }
+    if (result === 'failed') notifyComposerError(t('立即发送失败，请重试'));
+    if (result === 'unsupported') notifyComposerError(t('当前引擎不支持立即插话，请稍后重试'));
+    if (result === 'queued') notifyComposerError(t('当前回合不接受插话，已加入排队末尾'));
+    return result === 'sent' || result === 'steered' || result === 'queued';
+  };
+  const completeFallback = async (method: 'mail' | 'interrupt') => {
+    if (fallbackText === null || !onSendNowFallback) return;
+    try {
+      const text = method === 'mail' ? serializeWorkerModelMentions(fallbackText, 'worker') : fallbackText;
+      const ok = await modelMention.validate(fallbackText) && await onSendNowFallback(text, method);
+      settleFallback(ok ? 'sent' : 'failed');
+    } catch {
+      settleFallback('failed');
+    }
+  };
   const fillDraft = (
     text: string,
     images?: Array<{ id: string; data: string; mimeType: string; name?: string; size?: number; url?: string }>
@@ -164,7 +190,7 @@ function AgentComposerInner({
     onSendNow: sendNow ? text => hasWorkerModelMentions(text)
       ? modelMention.validate(text).then(valid => valid ? sendNow(text) : 'failed')
       : sendNow(text) : undefined,
-    onSendNowFallback: onSendNowFallback ? requestFallback : undefined,
+    onSendNowFallback: onSendNowFallback ? async text => await requestFallback(text) === 'sent' ? 'sent' : 'failed' : undefined,
     onCancelQueued,
     onEditQueued,
     onReorderQueued,
@@ -260,6 +286,7 @@ function AgentComposerInner({
     onCompact,
     onRecordRequests,
     onSend: sendDraft,
+    onSendNow: steerOnEnter ? sendDraftNow : undefined,
     onStop,
     onLocalCommand,
     tosend: queue.tosend,
@@ -300,11 +327,14 @@ function AgentComposerInner({
 
   // 状态条数据面（ChatSurfaceView 装配；缺数据时无模型按钮）
   const statusModel = (chatStatus?.modelLabel ?? '').trim();
+  const compactToolbar = !creation;
+  const thinkingLevel = chatStatus?.thinkingLevel;
   const modeLabel = (m: GuiWorkerMode): string =>
     modeChipLabels?.[m] ? t(modeChipLabels[m]!) : MODE_META[m].label;
-  const usage = chatStatus ? deriveContextUsage(chatStatus.usage, statusModel, t) : null;
+  const usage = chatStatus ? deriveContextUsage(chatStatus.usage, statusModel, t) ??
+    (thinkingLevel !== undefined ? { frac: null, label: '' } : null) : null;
   const statusTitle = chatStatus ? chatStatus.title ?? usage?.label : undefined;
-  const rawUsage = chatStatus?.usage ?? null;
+  const staleUsageAt = chatStatus?.usage?.stale ? chatStatus.usage.ts : undefined;
   const presetName = composerPreset
     ? (menus.presetRoster?.find((p) => p.id === composerPreset.id)?.name ?? composerPreset.id)
     : '';
@@ -349,6 +379,7 @@ function AgentComposerInner({
   return (
     <>
     <div className="agent-composer" ref={qip.composerRef}
+      data-reserve-reply-suggestions={reserveReplySuggestions && !creation ? 'true' : undefined}
       style={flyoutAnchor ? { anchorName } as React.CSSProperties : undefined} onDragOver={inserts.onDragOver} onDrop={inserts.onDrop}>
       {flyoutAnchor ? interactionActive && !modelMention.request && (trigger.presence.mounted || qip.qipPresence.mounted) &&
         <ComposerFlyout anchor={flyoutAnchor}>{suggestions}</ComposerFlyout> : suggestions}
@@ -415,11 +446,13 @@ function AgentComposerInner({
                   : inputPendingQuestion && !imgs.images.length
                     ? t('输入选项作答，或发送新消息')
                   : busy
-                    ? queue.tosend.length > 0
-                      ? t('Agent 正在工作，Enter 加入手动确认发送…')
-                      : backgroundBusy
-                        ? t('后台处理中，发送后将排队…')
-                        : t('Agent 正在工作，输入内容发送后将排队…')
+                    ? steerOnEnter
+                      ? t('Agent 正在工作，Enter 插话…')
+                      : queue.tosend.length > 0
+                        ? t('Agent 正在工作，Enter 加入手动确认发送…')
+                        : backgroundBusy
+                          ? t('后台处理中，发送后将排队…')
+                          : t('Agent 正在工作，输入内容发送后将排队…')
                     : allowImages
                       ? t('对 Agent 说点什么（可粘贴/选择文件，/ 快捷指令，Enter 发送）')
                       : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）')
@@ -458,10 +491,11 @@ function AgentComposerInner({
             {ghostReply ? <div className="composer-ghost-suggestion" aria-hidden="true">{ghostReply}</div> : null}
           </div>
           {modelMention.error ? <ErrorTip message={modelMention.error} /> : null}
-          <div className="agent-composer-toolbar">
+          <div className={`agent-composer-toolbar${compactToolbar ? ' is-compact' : ''}`}>
             <div className="agent-composer-tb-left">
               <ComposerToolbarLeft
                 flyoutAnchor={flyoutAnchor} plusMenu={plusMenu}
+                compactMode={compactToolbar}
                 allowImages={allowImages}
                 showPlusMenu={menus.showPlusMenu}
                 setShowPlusMenu={menus.setShowPlusMenu}
@@ -498,23 +532,14 @@ function AgentComposerInner({
               {nativeSettings}
               {reminders}
               {bgTasks ? (
-                <BgTasksArea sessionId={bgTasks.sessionId} cwd={bgTasks.cwd} workspaceId={bgTasks.workspaceId} />
+                <BgTasksArea sessionId={bgTasks.sessionId} cwd={bgTasks.cwd} workspaceId={bgTasks.workspaceId} iconOnly={compactToolbar} />
               ) : null}
-              {surfaceKind === 'dispatch' && workspaceId ? <WorkflowArea workspaceId={workspaceId} /> : null}
             </div>
             <div className="agent-composer-tb-right">
               {usage ? (
-                <ComposerContextUsage
-                  usage={usage}
-                  statusTitle={statusTitle}
-                  rawUsage={rawUsage}
-                  showCtxMenu={menus.showCtxMenu}
-                  setShowCtxMenu={menus.setShowCtxMenu}
-                  ctxMenuPresence={menus.ctxMenuPresence}
-                  ctxMenuRef={menus.ctxMenuRef}
-                />
+                <ComposerContextUsage usage={usage} staleAt={staleUsageAt} thinkingLevel={thinkingLevel} />
               ) : null}
-              {statusModel || chatStatus?.modelParameters?.length || chatStatus?.thinking?.levels?.length || harnessId ? (
+              {statusModel || chatStatus?.modelParameters?.length || chatStatus?.modelPickerTarget || harnessId ? (
                 <ComposerModelCluster
                   interactionActive={interactionActive}
                   statusModel={statusModel || (harnessId ? t('跟随引擎默认') : t('模型参数'))}
@@ -529,8 +554,6 @@ function AgentComposerInner({
                   modelPopupRef={menus.modelPopupRef}
                 />
               ) : null}
-              {/* 兼容尚未提供档位目录的旧宿主，已声明档位时统一收进模型菜单。 */}
-              {chatStatus?.thinking && !chatStatus.thinking.levels ? <ComposerThinkingChip thinking={chatStatus.thinking} /> : null}
               {creation?.targetButton}
               {creation ? <button type="button" className="git-btn primary task-composer-submit"
                 disabled={inputLocked || creation.submitDisabled || !!qip.cmdMode || imgs.loading || send.submitting || (!draft.hasText && !imgs.images.length && !creation.allowEmpty)}
@@ -570,6 +593,7 @@ function AgentComposerInner({
                   submitting={send.submitting}
                   busy={busy}
                   backgroundBusy={backgroundBusy}
+                  steerOnEnter={steerOnEnter}
                   onStop={onStop}
                   inputLocked={inputLocked || !!qip.cmdMode || imgs.loading}
                   hasText={draft.hasText && !qip.cmdMode}
@@ -586,17 +610,9 @@ function AgentComposerInner({
       </div>
       <SteerFallbackDialog
         text={fallbackText === null ? null : summarizeWorkerModelMentions(fallbackText)}
-        onCancel={() => settleFallback('failed')}
-        onMail={() => { void (async () => {
-          const text = fallbackText ?? '';
-          const ok = await modelMention.validate(text) && await onSendNowFallback?.(serializeWorkerModelMentions(text), 'mail');
-          settleFallback(ok ? 'sent' : 'failed');
-        })(); }}
-        onInterrupt={() => { void (async () => {
-          const text = fallbackText ?? '';
-          const ok = await modelMention.validate(text) && await onSendNowFallback?.(text, 'interrupt');
-          settleFallback(ok ? 'sent' : 'failed');
-        })(); }}
+        onCancel={() => settleFallback('cancelled')}
+        onMail={() => void completeFallback('mail')}
+        onInterrupt={() => void completeFallback('interrupt')}
       />
       <WorkerTargetDialog mention request={modelMention.request} onClose={modelMention.close} onSelect={modelMention.apply} />
     </>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const state = vi.hoisted(() => ({ render: vi.fn() }));
@@ -118,6 +118,29 @@ function openLightbox(): HTMLElement {
   expect(overlay).toBeTruthy();
   return overlay as HTMLElement;
 }
+
+it('restores a successful diagram in the first commit on remount without source fallback', async () => {
+  const first = render(<MermaidBlock source="flowchart LR; Warm-->Remount" />);
+  await screen.findByRole('button', { name: '点击放大 mermaid 图' });
+  const calls = state.render.mock.calls.length;
+  first.unmount();
+  render(<MermaidBlock source="flowchart LR; Warm-->Remount" />);
+  expect(screen.getByRole('button', { name: '点击放大 mermaid 图' })).toBeTruthy();
+  expect(document.querySelector('.md-mermaid-fallback')).toBeNull();
+  await act(async () => { await new Promise((r) => setTimeout(r, 220)); });
+  expect(state.render).toHaveBeenCalledTimes(calls);
+});
+
+it('does not reuse cached SVGs containing DOM IDs across mounted diagrams', async () => {
+  state.render.mockReturnValue({ svg: SVG.replace('<g class="pele-nodes">', '<g id="local-node" class="pele-nodes">') });
+  const first = render(<MermaidBlock source="flowchart LR; Id-->Safety" />);
+  await screen.findByRole('button', { name: '点击放大 mermaid 图' });
+  first.unmount();
+  render(<MermaidBlock source="flowchart LR; Id-->Safety" />);
+  expect(document.querySelector('.md-mermaid-fallback')).toBeTruthy();
+  await screen.findByRole('button', { name: '点击放大 mermaid 图' });
+  expect(state.render).toHaveBeenCalledTimes(2);
+});
 
 it('全屏查看器：首帧防闪（定位前舞台隐藏）、点击图外空白关闭、点图和拖动不关', async () => {
   render(<MermaidBlock source="flowchart LR; A-->B" />);

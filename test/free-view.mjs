@@ -328,6 +328,7 @@ assert.equal(clampZoom(1.234), 1.234);
 {
   const empty = emptyFreeViewLayout();
   assert.equal(empty.filterActiveWorkspace, false);
+  assert.equal(empty.includeWorkflowSessions, false);
   assert.deepEqual(empty.notes, {});
   assert.deepEqual(empty.stickies, []);
   assert.equal(empty.version, 1);
@@ -343,6 +344,7 @@ assert.equal(clampZoom(1.234), 1.234);
   });
   assert.ok(old);
   assert.equal(old.filterActiveWorkspace, false, '旧数据缺字段 → 过滤默认关');
+  assert.equal(old.includeWorkflowSessions, false, '旧布局默认隐藏工作流会话');
   assert.deepEqual(old.notes, {}, '旧数据缺 notes → 空对象');
   assert.deepEqual(old.stickies, [], '旧数据缺 stickies → 空数组');
   assert.equal(old.edges[0].fromPort, undefined, '旧边无 port 仍可解析');
@@ -374,9 +376,11 @@ assert.equal(clampZoom(1.234), 1.234);
     nodes: {},
     edges: [],
     groups: [],
-    filterActiveWorkspace: true
+    filterActiveWorkspace: true,
+    includeWorkflowSessions: true
   });
   assert.equal(on.filterActiveWorkspace, true);
+  assert.equal(on.includeWorkflowSessions, true);
 
   const looseTrue = parseFreeViewLayout({
     version: 1,
@@ -386,9 +390,11 @@ assert.equal(clampZoom(1.234), 1.234);
     nodes: {},
     edges: [],
     groups: [],
-    filterActiveWorkspace: 'true'
+    filterActiveWorkspace: 'true',
+    includeWorkflowSessions: 'true'
   });
   assert.equal(looseTrue.filterActiveWorkspace, false, '非严格 true 不开启');
+  assert.equal(looseTrue.includeWorkflowSessions, false);
 
   assert.equal(parseFreeViewLayout({ version: 2, view: 'status' }), null);
   assert.equal(parseFreeViewLayout(null), null);

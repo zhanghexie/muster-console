@@ -144,10 +144,16 @@ export function ensureModeController(wsId: string | undefined, initial: AgentMod
   return c;
 }
 
+export interface ModeToolBinding {
+  attach(): void;
+  detach(): void;
+}
+
 /** 创建 mode 扩展 factory（加入 DefaultResourceLoader.extensionFactories） */
 export function createModeExtensionFactory(
   controller: ModeController,
-  role: 'worker' | 'scheduler' = 'worker'
+  role: 'worker' | 'scheduler' = 'worker',
+  bindTools: (binding: ModeToolBinding) => void = binding => binding.attach()
 ): (api: ModeExtApi) => void {
   return (api) => {
     let filteredTools: string[] = [];
@@ -174,7 +180,11 @@ export function createModeExtensionFactory(
         api.setActiveTools(selected);
       }
     };
-    controller.applyTools = applyTools;
+    const detach = (): void => {
+      if (controller.applyTools === applyTools) controller.applyTools = null;
+    };
+    bindTools({ attach: () => { controller.applyTools = applyTools; }, detach });
+    api.on('session_shutdown', detach);
 
     // 会话建立/恢复时若已在只读类模式（ask/plan），立即收掉写工具
     api.on('session_start', () => {

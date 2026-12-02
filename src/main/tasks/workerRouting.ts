@@ -11,7 +11,7 @@ import { assertSessionTargetCurrent, legacySessionSourceRoot, resolveSessionTarg
 import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
 import { optionObject, optionText, readTargetConfig, readWorkerNativeCatalog, validateWorkerConfig, WorkerOptionError } from './workerRoutingCatalog';
 import { cooldownFor, publishWorkerRoutingChanged, resetWorkerCooldown } from './workerRoutingPolicy';
-import { serializeWorkerModelMentions, workerModelMentions } from '../../shared/workerModelMention';
+import { serializeWorkerModelMentions, workerModelMentions, type WorkerModelMentionRecipient } from '../../shared/workerModelMention';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 
 type ParsedWorkerRoutingConfig = Omit<WorkerRoutingConfig, 'tiers'> & { tiers: ReturnType<typeof normalizeWorkerRoutingTierKinds> };
@@ -422,11 +422,11 @@ export function workerRouteReceipt(state: WorkerRouteState): WorkerRouteReceipt 
 }
 
 /** Last-send validation for persisted/queued composer chips. Ordinary input does no catalog IO. */
-export async function prepareWorkerModelMentions(ctx: AppContext, source: SessionTargetInput & { workspaceId: string }, text: string): Promise<string> {
+export async function prepareWorkerModelMentions(ctx: AppContext, source: SessionTargetInput & { workspaceId: string }, text: string, recipient: WorkerModelMentionRecipient): Promise<string> {
   const mentions = workerModelMentions(text);
   if (!mentions.length) return text;
   if (mentions.length > WORKER_ROUTING_LIMITS.mentionsPerMessage) throw new WorkerOptionError(`A message can include at most ${WORKER_ROUTING_LIMITS.mentionsPerMessage} Worker model choices.`);
   const target = await resolveSessionTarget(ctx.config.get(), source);
   for (const targetRef of new Set(mentions.map(mention => mention.mention.targetRef))) await validateWorkerReference(ctx, target, targetRef);
-  return serializeWorkerModelMentions(text);
+  return serializeWorkerModelMentions(text, recipient);
 }

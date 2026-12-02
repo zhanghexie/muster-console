@@ -9,6 +9,7 @@ import { clipObservationText, OBSERVE_TERMINAL_CHARS, sessionObservation } from 
 import type { SessionMeta } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { workerRouteReceipt } from '../tasks/workerRouting';
+import { getWorkflowRuntime } from '../workflow/runtimeRef';
 
 export interface ObserveSessionsArgs {
   mode?: 'directory' | 'detail';
@@ -75,12 +76,26 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     const explicitState = args.includeGit || args.facts;
     const turn = activeTurnMetrics({ now: Date.now(), turnStartedAt,
       slowTurnMs: normalizePipelineSlowTurnMs(explicitState ? ctx.config.get().pipeline?.slowTurnMs : undefined) });
+    const meta = s.meta;
+    const runId = meta?.workflowRunId || meta?.workflowGraphRunId;
+    const workflow = runId ? { runId,
+      ...(meta?.workflowGraphId ? { graphId: meta.workflowGraphId } : {}),
+      ...(meta?.workflowNodeId ? { nodeId: meta.workflowNodeId } : {}),
+      ...(meta?.workflowRoleId ? { roleId: meta.workflowRoleId } : {}),
+      ...(meta?.workflowAttemptId ? { attemptId: meta.workflowAttemptId } : {})
+    } : undefined;
     return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy), activeTurnMs: turn.activeTurnMs,
+      ...(workflow ? { workflow } : {}),
       ...(s.workerRouting ? { routing: workerRouteReceipt(s.workerRouting) } : {}),
       ...(explicitState ? { slowTurn: turn.slowTurn } : {}) };
   };
   if (target) {
-    const base = { ...snapshot(target), ...(target.workerRouting ? { routeAttempts: target.workerRouting.attempts.slice(-8).map(attempt => ({
+    const observed = snapshot(target);
+    const owner = observed.workflow;
+    const retainedOrigin = owner && (!owner.graphId || !owner.nodeId)
+      ? getWorkflowRuntime()?.workflowSessionOrigin(workspaceId, owner.runId, target.id) : undefined;
+    const base = { ...observed, ...(retainedOrigin ? { workflow: { ...owner!, ...retainedOrigin } } : {}),
+      ...(target.workerRouting ? { routeAttempts: target.workerRouting.attempts.slice(-8).map(attempt => ({
       attempt: attempt.attempt, tierId: attempt.tierId, harnessId: attempt.config.harnessId, state: attempt.state, reason: attempt.reason
     })), routeAttemptCount: target.workerRouting.attempts.length } : {}) };
     if (ctx.sessions.isChatRuntime(target.runtime ?? '')) {

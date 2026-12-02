@@ -1,6 +1,6 @@
 /**
  * B3 transcript 快照（zcode-adoption-plan B3）：compact 执行前把 pi 会话 JSONL
- * 复制为快照，压缩摘要丢细节时模型可用文件工具按需回读（ZCode
+ * 投影为对话快照，压缩摘要丢细节时模型可用文件工具按需回读（ZCode
  * buildCompactSummaryMessage 的 transcriptPath 条款同思路；pi 的摘要消息由引擎
  * 生成宿主不掺写，指针改走 C1 同款回合前缀注入）。
  *
@@ -14,8 +14,11 @@
  * **失败语义**：快照 fail-open——任何失败只降级日志，绝不阻塞 compact（压缩是主
  * 流程；丢快照的代价是细节回读不可用，可接受）。
  */
-import { promises as fsp } from 'node:fs';
+import { createReadStream, promises as fsp } from 'node:fs';
 import { join as pathJoin, basename } from 'node:path';
+import { createInterface } from 'node:readline';
+import { pipeline } from 'node:stream/promises';
+import { schedulerSnapshotEntry } from './providers/schedulerPiStorage';
 
 /** 每个 sessionId 保留的最近快照份数（更旧的删） */
 export const TRANSCRIPT_SNAPSHOT_KEEP = 2;
@@ -69,7 +72,7 @@ export interface TranscriptSnapshotArgs {
 }
 
 /**
- * compact 前快照：复制会话 JSONL → 快照 → 清旧。全程 fail-open：
+ * compact 前快照：按行投影会话 JSONL，写入后清理旧快照。全程 fail-open：
  * 会话文件缺失/读失败/写失败都只 console.warn 并返回 null（调用方不注入指针行）。
  */
 export async function snapshotTranscriptForCompact(args: TranscriptSnapshotArgs): Promise<string | null> {
@@ -81,7 +84,23 @@ export async function snapshotTranscriptForCompact(args: TranscriptSnapshotArgs)
     await fsp.access(sessionFile);
     const sessionId = parseSessionIdFromSessionFile(sessionFile);
     const target = pathJoin(args.sessionDir, snapshotFileName(sessionId, nowMs));
-    await fsp.copyFile(sessionFile, target);
+    const output = await fsp.open(target, 'wx');
+    const input = createReadStream(sessionFile, { encoding: 'utf8' });
+    const lines = createInterface({ input, crlfDelay: Infinity });
+    try {
+      await pipeline(lines, async function* (source) {
+        for await (const line of source) {
+          if (line.trim()) yield `${JSON.stringify(schedulerSnapshotEntry(JSON.parse(line)))}\n`;
+        }
+      }, output.createWriteStream());
+    } catch (error) {
+      await output.close().catch(() => {});
+      await fsp.rm(target, { force: true }).catch(() => {});
+      throw error;
+    } finally {
+      lines.close();
+      input.destroy();
+    }
     // 清旧：只动本 sessionId 的快照（同目录还有会话本体与其他快照）
     const files = await fsp.readdir(args.sessionDir);
     const stale = prunePlan(

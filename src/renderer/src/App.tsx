@@ -65,6 +65,7 @@ import { RIGHT_UTILITY_TITLES } from '../../shared/rightWorkspace';
 import { useCenterSplitSelection } from './hooks/useCenterSplitSelection';
 import { subscribeExtensionNavigation, useExtensionWorkbenchNavigation as useWorkbenchNavigation } from './extensionWorkbench';
 import { centerFileDockKey, onCenterUtilityRequest, requestRightPin, rightDockKey, rightDockSnapshot, showInCenter, useRightDock } from './rightDock';
+import { workflowRunOwner } from './workflowRunNavigation';
 import { isWorkspaceFileClosePending } from './workspaceFileClose';
 import { useSettingsPanelAcknowledgements } from './settingsPanelAcknowledgements';
 import { useWorkspaceFileCloseBridge } from './workspaceFileCloseBridge';
@@ -315,8 +316,11 @@ function MainViewShell({
 
 // 仅在桌面工作台已挂载时消费新确认边沿，启动时已有请求不抢占面板。
 function ChatAutoOpener(): null {
-  const { setChatWorkspaceIdAndLoad } = useChatStore();
+  const { chatWorkspaceId, setChatWorkspaceId, setChatWorkspaceIdAndLoad } = useChatStore();
   useConfirmQueueOpened(workspaceId => { void setChatWorkspaceIdAndLoad(workspaceId); });
+  useExternalEvent(onCenterUtilityRequest, selection => {
+    if (chatWorkspaceId && workflowRunOwner(selection) === chatWorkspaceId) setChatWorkspaceId(null);
+  });
   return null;
 }
 
@@ -883,8 +887,10 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     captureQueue.current = captureQueue.current.then(() => handleTerminalCaptureRequest(request));
   });
 
+  const centerUtilityRequest = useRef(0);
   const selectUtilityPanel = useCallback(
     (id: UtilitySelection) => {
+      centerUtilityRequest.current++;
       // 分屏焦点在第二 pane 时：工具/导航选择填充分屏位，不开主工具层
       if (centerSplitTryFill({ kind: 'utility', sel: id })) return;
       ensureWorkspaceVisible();
@@ -893,9 +899,22 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     [ensureWorkspaceVisible]
   );
   useExternalEvent(onCenterUtilityRequest, sel => {
-    clearSideDockRequest();
-    showTerminal();
-    selectUtilityPanel(sel as UtilitySelection);
+    const request = ++centerUtilityRequest.current;
+    const open = (): void => {
+      clearSideDockRequest();
+      showTerminal();
+      selectUtilityPanel(sel as UtilitySelection);
+    };
+    const workspaceId = workflowRunOwner(sel);
+    if (!workspaceId || workspaceId === activeWorkspaceId) {
+      open();
+      return;
+    }
+    void switchWorkspace(workspaceId).then(result => {
+      if (request !== centerUtilityRequest.current) return;
+      if (result.ok) open();
+      else flashTip(result.message ?? t('工作流运行不可用'));
+    }).catch(error => flashTip(error instanceof Error ? error.message : String(error)));
   });
 
   // ---- 中央区分屏桥（pane0=当前选中；选中应用回 App；比例/方向按工作区记忆） ----

@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event';
 import { vi, beforeEach } from 'vitest';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { ChatSurfaceView } from '../../src/renderer/src/chatSurface/ChatSurfaceView';
+import { syncChatSurfaceLayout } from '../../src/renderer/src/chatSurface/chatSurfaceLayout';
 import { clearDraft } from '../../src/renderer/src/composerDrafts';
 import { currentApiMock } from './helpers/api-mock';
 import type { SessionMeta } from '../../src/shared/types';
@@ -95,6 +96,31 @@ function makeGuiSurface(
 }
 
 describe('模型路 suggestedReplies（ChatSurfaceView 集成）', () => {
+  it('建议保持卡内原位，空草稿与接受后只标记转写滚动留白', async () => {
+    seed([sess({ id: 'sg-1', name: 'GUI 会话' })]);
+    const send = vi.fn(async () => true);
+    const empty = makeGuiSurface([], send);
+    const view = render(<StoreProvider><ChatSurfaceView surface={empty} workspaceId="ws-a" /></StoreProvider>);
+    const slot = view.container.querySelector('[data-reserve-reply-suggestions="true"]');
+    expect(slot).not.toBeNull();
+    expect(view.container.querySelector('.composer-reply-slot')).toBeNull();
+    expect(slot!.querySelector('.composer-reply-suggestions')).toBeNull();
+
+    const offered = makeGuiSurface([{ id: 'a1', role: 'assistant', parts: [{ kind: 'text', text: '完成。' }],
+      suggestedReplies: ['确认', '稍后'], ts: 2 }], send);
+    view.rerender(<StoreProvider><ChatSurfaceView surface={offered} workspaceId="ws-a" /></StoreProvider>);
+    expect((await screen.findByRole('button', { name: '确认' })).closest('.chat-input-shell')).not.toBeNull();
+    const editor = screen.getByRole('textbox');
+    fireEvent.keyDown(editor, { key: 'Tab' });
+    expect(editor.textContent).toBe('确认');
+    await waitFor(() => expect(slot!.querySelector('.composer-reply-suggestions')).toBeNull());
+    expect(view.container.querySelector('[data-reserve-reply-suggestions="true"]')).toBe(slot);
+
+    view.rerender(<StoreProvider><ChatSurfaceView surface={offered} workspaceId="ws-a" disabled /></StoreProvider>);
+    expect(view.container.querySelector('[data-reserve-reply-suggestions="true"]')).toBe(slot);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('GUI 输入区清除当前建议，不触发发送或验收动作', async () => {
     seed([sess({ id: 'sg-1', name: 'GUI 会话' })]);
     const mock = currentApiMock();
@@ -104,6 +130,9 @@ describe('模型路 suggestedReplies（ChatSurfaceView 集成）', () => {
       suggestedReplies: ['确认', '稍后'], ts: 2 }];
     const view = render(<StoreProvider><ChatSurfaceView surface={makeGuiSurface(messages, send)} workspaceId="ws-a" /></StoreProvider>);
     const clear = await screen.findByRole('button', { name: '清除本轮建议' });
+    const slot = clear.closest('[data-reserve-reply-suggestions="true"]');
+    expect(clear.closest('.chat-input-shell')).not.toBeNull();
+    expect(slot).not.toBeNull();
     const fold = clear.closest('.acc')!;
     expect(fold.classList.contains('is-open')).toBe(true);
     fireEvent.click(clear);
@@ -113,6 +142,7 @@ describe('模型路 suggestedReplies（ChatSurfaceView 集成）', () => {
       kind: 'gui', targetId: 'sg-1', messageId: 'a1', replies: ['确认', '稍后']
     }));
     expect(view.container.querySelector('.composer-ghost-suggestion')).toBeNull();
+    expect(view.container.querySelector('[data-reserve-reply-suggestions="true"]')).toBe(slot);
     expect(send).not.toHaveBeenCalled();
     expect(mock.mockOf('sessions.review')).not.toHaveBeenCalled();
   });
@@ -337,5 +367,42 @@ describe('模型路 suggestedReplies（ChatSurfaceView 集成）', () => {
     fireEvent.keyDown(editor, { key: 'Tab', shiftKey: true, isComposing: true });
     expect(document.querySelector('.composer-ghost-suggestion')?.textContent).toBe('第一条');
     expect(editor.textContent).toBe('');
+  });
+});
+
+
+describe('建议行滚动留白几何', () => {
+  it('只补缺失的38px，不抬高物理overlay；完整行和多行不叠加留白', () => {
+    const root = document.createElement('div');
+    root.innerHTML = '<div class="agent-chat-composer-wrap"><div class="agent-composer" data-reserve-reply-suggestions="true"><div class="chat-input-shell"><div class="composer-actions-header"></div></div></div></div>';
+    const wrap = root.firstElementChild as HTMLElement;
+    const composer = wrap.firstElementChild as HTMLElement;
+    const header = root.querySelector('.composer-actions-header') as HTMLElement;
+    const list = document.createElement('div');
+    list.className = 'chat-list';
+    root.append(list);
+    Object.defineProperty(list, 'offsetWidth', { get: () => 320 });
+    let clientWidth = 308;
+    Object.defineProperty(list, 'clientWidth', { get: () => clientWidth });
+    wrap.style.paddingBottom = '14px';
+    let headerHeight = 0;
+    let overlayHeight = 120;
+    Object.defineProperty(wrap, 'offsetHeight', { get: () => overlayHeight });
+    Object.defineProperty(composer, 'offsetHeight', { get: () => 106 + headerHeight });
+    Object.defineProperty(header, 'offsetHeight', { get: () => headerHeight });
+    for (const [height, overlay, filler] of [[0, 120, 38], [19, 139, 19], [38, 158, 0], [72, 192, 0],
+      [0, 158, 0], [38, 120, 38], [0, 120, 38]]) {
+      headerHeight = height;
+      overlayHeight = overlay;
+      syncChatSurfaceLayout(root);
+      expect(root.style.getPropertyValue('--composer-overlay-h')).toBe(`${overlay}px`);
+      expect(root.style.getPropertyValue('--composer-suggestion-filler')).toBe(`${filler}px`);
+    }
+    expect(root.style.getPropertyValue('--chat-sb')).toBe('12px');
+    clientWidth = 320;
+    delete composer.dataset.reserveReplySuggestions;
+    syncChatSurfaceLayout(root);
+    expect(root.style.getPropertyValue('--chat-sb')).toBe('0px');
+    expect(root.style.getPropertyValue('--composer-suggestion-filler')).toBe('0px');
   });
 });

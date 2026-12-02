@@ -27,8 +27,9 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function renameWithRetry(tmp: string, abs: string): void {
+function renameWithRetry(tmp: string, abs: string, beforeRename?: () => void): void {
   for (let i = 0; ; i += 1) {
+    beforeRename?.();
     try {
       fs.renameSync(tmp, abs);
       return;
@@ -40,17 +41,19 @@ function renameWithRetry(tmp: string, abs: string): void {
   }
 }
 
-export function writeTextAtomicSync(abs: string, text: string, options?: { mode?: number }): void {
+type AtomicSyncWriteOptions = { mode?: number; beforeRename?: () => void };
+
+export function writeTextAtomicSync(abs: string, text: string, options?: AtomicSyncWriteOptions): void {
   writeBytesAtomicSync(abs, text, options);
 }
 
 /** Same publication and Windows retry semantics for derived binary indexes. */
-export function writeBytesAtomicSync(abs: string, data: string | Uint8Array, options?: { mode?: number }): void {
+export function writeBytesAtomicSync(abs: string, data: string | Uint8Array, options?: AtomicSyncWriteOptions): void {
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   const tmp = tmpPathFor(abs);
   try {
     fs.writeFileSync(tmp, data, options?.mode === undefined ? 'utf8' : { encoding: 'utf8', mode: options.mode });
-    renameWithRetry(tmp, abs);
+    renameWithRetry(tmp, abs, options?.beforeRename);
   } catch (err) {
     try {
       fs.unlinkSync(tmp);
@@ -61,8 +64,9 @@ export function writeBytesAtomicSync(abs: string, data: string | Uint8Array, opt
   }
 }
 
-export function writeJsonAtomicSync(abs: string, data: unknown, space = 2): void {
-  writeTextAtomicSync(abs, `${JSON.stringify(data, null, space)}\n`);
+/** A pre-commit check runs after the temp file is written and before every rename attempt. */
+export function writeJsonAtomicSync(abs: string, data: unknown, space = 2, beforeRename?: () => void): void {
+  writeTextAtomicSync(abs, `${JSON.stringify(data, null, space)}\n`, { beforeRename });
 }
 
 /**

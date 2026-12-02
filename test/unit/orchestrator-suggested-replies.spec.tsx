@@ -135,6 +135,26 @@ describe('调度表面：提问卡不进入建议输入', () => {
     expect(screen.getByRole('button', { name: '方案A' })).toBeTruthy();
   });
 
+  it.each(['tool-only', 'card-only'] as const)('调度回复无可见正文时仍可点选并提交提问卡（%s）', async shape => {
+    seed();
+    const parts: ChatMessage['parts'] = shape === 'tool-only'
+      ? [{ kind: 'tool', toolCall: { id: 'ask', name: 'askQuestion', arguments: '{}', status: 'running' } }]
+      : undefined;
+    const message = pendingAskMessage({ parts });
+    const send = vi.fn(async () => true);
+    const view = render(<StoreProvider><ChatSurfaceView surface={makeDispatchSurface([userTurn(), message], true, send)} workspaceId="ws-a" /></StoreProvider>);
+    expect(view.container.querySelector('.composer-editable')?.getAttribute('data-placeholder')).toContain('发送新消息');
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: '方案B' }));
+    await user.click(screen.getByRole('button', { name: '提交回答' }));
+    expect(currentApiMock().mockOf('chat.respondUserQuestion')).toHaveBeenCalledWith({
+      workspaceId: 'ws-d', questionId: 'q-1', action: 'answer', answers: [{ id: 'arch', selected: ['方案B'] }]
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(view.container.querySelector('.tool-call-group, .waiting-tip')).toBeNull();
+  });
+
   it('待答单题即使手动队列非空，输入答案仍走作答发送通道', async () => {
     seed();
     localStorage.setItem('muster.tosend.v1:ws-d', JSON.stringify([{ id: 'queued', text: '之前待确认', ts: 1 }]));

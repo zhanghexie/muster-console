@@ -37,6 +37,7 @@ interface Params {
   onCompact?: import('./composerTypes').Props['onCompact'];
   onRecordRequests?: import('./composerTypes').Props['onRecordRequests'];
   onSend: import('./composerTypes').Props['onSend'];
+  onSendNow?: (text: string) => Promise<boolean>;
   onStop?: () => void;
   onLocalCommand?: import('./composerTypes').Props['onLocalCommand'];
   tosend: TosendItem[];
@@ -89,6 +90,7 @@ export function useComposerSubmit({
   onCompact,
   onRecordRequests,
   onSend,
+  onSendNow,
   onStop,
   onLocalCommand,
   tosend,
@@ -100,14 +102,14 @@ export function useComposerSubmit({
   preserveWhitespace = false
 }: Params): {
   submitting: boolean;
-  submit: () => Promise<void>;
+  submit: (mode?: 'default' | 'queue') => Promise<void>;
   onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
 } {
   const { t } = useTranslation();
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
 
-  const submit = async (): Promise<void> => {
+  const submit = async (mode: 'default' | 'queue' = 'default'): Promise<void> => {
     // 命令激活态：/quickInput 的 Enter 已在 onKeyDown 消费
     if (cmdMode || submittingRef.current) return;
     const text = preserveWhitespace ? valueRef.current : valueRef.current.trim();
@@ -210,10 +212,11 @@ export function useComposerSubmit({
         return;
       }
     }
-    // busy 分流（统一排队面板）：手动确认泳道非空时，新消息默认也进手动确认
+    const sendNow = mode === 'default' && !text.trimStart().startsWith('/') ? onSendNow : undefined;
+    // 普通发送的 busy 分流：手动确认泳道非空时，新消息也进手动确认
     //（清单语义跟随）；为空则维持原排队（主进程 busy 排队、空闲自动续发）。
     // 手动清单支持随文图片（2026-09-27）；图-only 也可入。
-    if (busy && tosend.length > 0 && (!pendingQuestion || images.length > 0)) {
+    if (!sendNow && busy && tosend.length > 0 && (!pendingQuestion || images.length > 0)) {
       addTosend(text, images.length > 0 ? [...images] : undefined);
       if (images.length > 0) setImages([]);
       applyValue('');
@@ -230,7 +233,7 @@ export function useComposerSubmit({
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      ok = await onSend(sentText, pendingImgs);
+      ok = await (sendNow ? sendNow(sentText) : onSend(sentText, pendingImgs));
     } catch {
       ok = false;
     } finally {
@@ -315,7 +318,7 @@ export function useComposerSubmit({
     if (e.key === 'Enter' && !e.shiftKey && (!creation || e.ctrlKey || e.metaKey)) {
       // isComposing：IME 合成期的 Enter 是「确认候选」，不能当发送（中文输入主场景）
       e.preventDefault();
-      void submit();
+      if (!e.repeat) void submit(e.ctrlKey || e.metaKey || e.altKey ? 'queue' : 'default');
     }
   };
 

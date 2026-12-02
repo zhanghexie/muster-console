@@ -61,7 +61,7 @@ export function persistBucket(o: OrchestratorHost, workspaceId: string): void {
     b.schedulerSession.persistMetadata(b.api, b.piSessionFile);
     // Terminal flags and review settlement can mutate the active assistant
     // just before persist. Only this message is captured, never full history.
-    if (b.streamingAssistant) b.schedulerSession.recordMessage(b.streamingAssistant, o.ctx.config.get().liveThinkingOnly !== false);
+    if (b.streamingAssistant) b.schedulerSession.recordMessage(b.streamingAssistant);
     return;
   }
   throw new Error(`Scheduler session is not initialized: ${workspaceId}`);
@@ -101,6 +101,8 @@ export function clearHistory(o: OrchestratorHost, wsId: string): void {
   clearModelRequests(app.getPath('userData'), requestId);
   publishModelRequestRecording(o.ctx, requestId, false);
   o.abortPendingAsk(wsId);
+  o.invalidatePiSession(wsId);
+  getModeController(wsId)?.abandonPlan();
   b.display = [];
   b.api = [];
   b.queue = [];
@@ -110,9 +112,6 @@ export function clearHistory(o: OrchestratorHost, wsId: string): void {
   b.compactBreaker = resetCompactBreaker();
   b.transcriptPointer = undefined;
   b.memoryInjectionDue = true;
-  // 清掉模式扩展里的旧计划状态
-  getModeController(wsId)?.abandonPlan();
-  o.invalidatePiSession(wsId);
   o.persistBucket(wsId);
   replaceDisplay(o, wsId, 'reset');
   o.emitContextStatus(wsId);

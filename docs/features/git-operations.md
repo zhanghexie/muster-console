@@ -44,6 +44,16 @@ Git 仓库详情在顶部工具栏的推送和拉取按钮上显示各自数量�
 
 `GitHistory` 在列表内把分支图绘制在提交行的悬浮和选中底色之上。分支图可见时，指针仍能穿过图层点击对应提交行。`test/git-history-graph-visual.mjs` 用 Chromium 验证节点、跨行连线和点击。
 
+## 差异视图着色分层
+
+文件 Diff（`FileDiffView`，统一视图）与采纳预览（`AdoptDiffView`）共用 `src/renderer/src/panels/gitDiffInlineEdits.ts` 的 `markInlineEdits` 作为唯一 enhancer，行为一致：
+
+- 配对仍交给 `markEdits(hunks, { type: 'block' })`（多行改写能对齐）。
+- **只有一层底色**：行级由 `--diff-code-{insert,delete}-background-color`（12%）负责，子串级 `.diff-code-edit`（18%）只在「改动没有覆盖整行」时出现。
+- 判据在 DOM 层而非 CSS：一行里未被 edit 标记的可见文本**不含字母/数字/汉字**即视为整行重写，拆掉 edit 标记只留行级底色。这条规则同时覆盖纯新增/纯删除行、整行重写，以及「改一行 + 顺手新增一行」的新行（`+syntaxErrorLine();` 只剩结尾 `;` 未标记）；仍有实义字符未改动的行（`const a = ` 前缀）保留子串高亮。
+
+历史做法是 `.git-diff-view .diff-code-edit { background: transparent }`，属于全局压制（行内微调也一起看不见），且该选择器特异性（0,2,0）与库的 `.diff-code-insert .diff-code-edit` 相同、谁生效取决于 CSS 加载顺序。现在由 DOM 决定是否产生编辑层，CSS 只按 `--diff-code-*-edit-background-color` 给出真实子串颜色（`.git-diff-view .diff-code-insert .diff-code-edit`，特异性 0,3,0）。
+
 ## 丢弃范围
 
 右键菜单按分区区分：
@@ -78,6 +88,7 @@ Git 仓库详情在顶部工具栏的推送和拉取按钮上显示各自数量�
 ## 回归与验收
 
 - `createHostGitClient` 使用 simple-git 的 `allowEnvironment` 接入已过滤的宿主变量，保留用户自己的 Git 配置和认证环境。仓库路径、索引等由调用作用域确定，操作请求无权重新指定环境或 Git 二进制。
+- `test/unit/git-change-tree-multiselect.spec.tsx` 与 `git-diff-inline-edits.spec.tsx`：前者覆盖变更列表多选，后者覆盖 diff 着色分层（纯新增/纯删除/混块新增行/改一行+新增一行/整行重写只留行级底色，行内微调只标子串，两个 diff 视图一致）；把 enhancer 换回直接 `markEdits` 时整行编辑层用例转红。
 - `test/unit/git-interaction-safety.spec.tsx`：错误保留/关闭、首次失败与旧快照、两种丢弃确认到 scoped IPC、Stash 恢复警告、切仓后晚到 checkout 结果隔离。
 - `test/git-operation-scope.mjs`：使用真实 Git 和 scoped IPC 覆盖首个提交前后的历史、当前分支空态、索引损坏时正常返回空页、脱离分支时的历史和分页，以及无效引用、损坏引用和缺失提交对象的报错。Git 命令跟踪验证空态没有发起 `git log`。
 - `test/unit/git-remote-feedback.spec.tsx` 覆盖推送和拉取按钮计数、详情弹窗与回执、慢推送与用时、去重与切页、失败保留与重试、状态错误隔离、自动检查及晚到结果归属。

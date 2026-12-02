@@ -53,11 +53,10 @@ import { showTip } from '../tips';
 import { applyChatFindMarks, clearChatFindMarks } from './chatFindHighlight';
 import { useTranscriptScrollController, wheelReachesTranscript } from './transcriptScrollController';
 import { transcriptAnchorTop, visibleTranscriptAnchor, type VisibleTranscriptAnchor } from './transcriptScrollAnchor';
-import { prepareTranscriptBottom } from './transcriptInitialLayout';
+import { prepareTranscriptBottom, prepareTranscriptReading } from './transcriptInitialLayout';
 import { syncChatSurfaceLayout } from './chatSurfaceLayout';
 import { TurnSnapshotVisibility } from './TurnSnapshotVisibility';
 import {
-  computeAnchorCompensation,
   computeVirtualWindow,
   type MeasuredVirtualizerResult
 } from './measuredVirtualizer';
@@ -298,11 +297,13 @@ function ChatTranscriptInner<
   const attachScroll = useCallback((node: HTMLDivElement | null) => { scrollRef.current = node; setScrollNode(node); }, []);
   const snapshotPending = useContext(TurnSnapshotVisibility)?.pendingInitial ?? false;
   const wasSnapshotPending = useRef(snapshotPending);
-  const stickBottomRef = useRef(true);
+  const [initialReadingPosition] = useState(() => takeTranscriptScroll(sessionId));
+  const stickBottomRef = useRef(!initialReadingPosition);
   /** 上一次 scrollTop：判定滚动方向用——「向上滚」是明确的翻看意图，
    *  只看距底 <60px 会被流式贴底回写抵消（小步滚动永远出不了容差带）。
    *  初值 -1 = 尚无基线：首个 scroll 事件只记录、不判方向 */
   const lastScrollTopRef = useRef(-1);
+  const lastScrollExtentRef = useRef(-1);
   const pendingWheelWriteRef = useRef<{ top: number; direction: number } | null>(null);
   /** 上一次见过的最后一条 user 消息 id：出现新 user 消息即重新贴底（跟随回复）。
    *  只作「新回合到了」的门闩，从不把视口滚到该条用户消息——重开/切会话一律贴底 */
@@ -317,7 +318,7 @@ function ChatTranscriptInner<
   const [showJump, setShowJump] = useState(false);
   const jumpPresence = usePresence(showJump, MOTION.menuMs);
   /** 窗口裁剪回填量（clipStart = stream.length - WINDOW - clipExtra）；切会话重置 */
-  const [clipExtra, setClipExtra] = useState(0);
+  const [clipExtra, setClipExtra] = useState(initialReadingPosition?.clipExtra ?? 0);
   const clipStartRef = useRef(0);
   /** Freeze the front edge while the reader is away from the tail. */
   const frozenClipStartRef = useRef<number | null>(null);
@@ -328,6 +329,7 @@ function ChatTranscriptInner<
   const virtualBaseOffsetRef = useRef(0);
   const virtualizerActiveRef = useRef(false);
   const virtualResultRef = useRef<MeasuredVirtualizerResult | null>(null);
+  const virtualRowObserverRef = useRef<{ observer: ResizeObserver; rows: Map<HTMLElement, string> } | null>(null);
   const virtualAnchorRef = useRef<{ key: string; offset: number } | null>(null);
   const pageGenerationRef = useRef(props.page?.generation);
   const restoreRequestRef = useRef<string | null>(null);
@@ -351,20 +353,23 @@ function ChatTranscriptInner<
     id: string | null;
   } | null>(null);
   /** 阅读位置记忆（LRU 逐出重挂恢复用）：sid 变化时从记忆取，渐进挂载走完后消费 */
-  const pendingRestoreRef = useRef<TranscriptScrollMemory | null>(null);
+  const pendingRestoreRef = useRef<TranscriptScrollMemory | null>(initialReadingPosition);
   const readingCorrectionRef = useRef<number | null>(null);
-  const readingEpochRef = useRef(0);
+  const readingAnchorRef = useRef<{ anchor: VisibleTranscriptAnchor; until: number } | null>(null);
   const initialLayoutCleanupRef = useRef<(() => void) | null>(null);
   const initialViewportPendingRef = useRef(false);
   const positionedContentSessionRef = useRef<string | null>(null);
+  const stopReadingCorrection = useCallback(() => {
+    readingAnchorRef.current = null;
+    if (readingCorrectionRef.current != null) cancelAnimationFrame(readingCorrectionRef.current);
+    readingCorrectionRef.current = null;
+  }, []);
   const cancelReadingWork = useCallback(() => {
     initialViewportPendingRef.current = false;
     initialLayoutCleanupRef.current?.();
     initialLayoutCleanupRef.current = null;
-    readingEpochRef.current++;
-    if (readingCorrectionRef.current != null) cancelAnimationFrame(readingCorrectionRef.current);
-    readingCorrectionRef.current = null;
-  }, []);
+    stopReadingCorrection();
+  }, [stopReadingCorrection]);
   const scrollController = useTranscriptScrollController(scrollRef, props.interactionActive !== false, {
     onWrite: (top, wheelDirection = 0) => {
       lastScrollTopRef.current = top;
@@ -390,23 +395,34 @@ function ChatTranscriptInner<
       };
     }
   }, []);
+  const reconcileReadingAnchor = useCallback((): boolean => {
+    const reading = readingAnchorRef.current;
+    const el = scrollRef.current;
+    if (!reading || !el || performance.now() > reading.until || !interactionActiveRef.current || document.hidden ||
+      stickBottomRef.current || scrollController.isAnimating() || !el.contains(reading.anchor.node)) {
+      readingAnchorRef.current = null;
+      return false;
+    }
+    const target = transcriptAnchorTop(el, reading.anchor);
+    const max = Math.max(0, el.scrollHeight - el.clientHeight);
+    const top = Math.max(0, Math.min(max, target));
+    if (Math.abs(el.scrollTop - top) >= 0.5) el.scrollTop = top;
+    lastScrollTopRef.current = el.scrollTop;
+    return true;
+  }, [scrollController]);
   const correctReadingAnchor = useCallback((anchor: VisibleTranscriptAnchor) => {
-    cancelReadingWork();
-    if (props.interactionActive === false || document.hidden) return;
-    const epoch = readingEpochRef.current;
+    stopReadingCorrection();
+    if (!interactionActiveRef.current || document.hidden) return;
+    // Entering the viewport can realize skipped rows over several paints. Keep
+    // a single anchor through the panel transition, with no extra polling.
+    readingAnchorRef.current = { anchor, until: performance.now() + MOTION.panelMs };
     let frames = 0;
     const correct = (): void => {
       readingCorrectionRef.current = null;
-      const el = scrollRef.current;
-      if (!el || epoch !== readingEpochRef.current || props.interactionActive === false || document.hidden ||
-        stickBottomRef.current || scrollController.isAnimating() || !anchor.node.isConnected || !el.contains(anchor.node)) return;
-      const max = Math.max(0, el.scrollHeight - el.clientHeight);
-      el.scrollTop = Math.max(0, Math.min(max, transcriptAnchorTop(el, anchor)));
-      lastScrollTopRef.current = el.scrollTop;
-      if (++frames < 2) readingCorrectionRef.current = requestAnimationFrame(correct);
+      if (reconcileReadingAnchor() && ++frames < 2) readingCorrectionRef.current = requestAnimationFrame(correct);
     };
     readingCorrectionRef.current = requestAnimationFrame(correct);
-  }, [cancelReadingWork, props.interactionActive, scrollController]);
+  }, [reconcileReadingAnchor, stopReadingCorrection]);
   const navigateToElement = useCallback((target: HTMLElement | (() => HTMLElement | null), center = false) => {
     const el = scrollRef.current;
     if (!el || !interactionActiveRef.current) return;
@@ -429,7 +445,7 @@ function ChatTranscriptInner<
   }, [cancelReadingWork, detachFromBottom, scrollController]);
   const rememberScroll = useTranscriptScrollMemory({ node: scrollNode, sessionId, clipExtra,
     interactionActive: props.interactionActive !== false, pendingRestore: pendingRestoreRef,
-    stickBottom: stickBottomRef, setClipExtra, atBottom: isTranscriptAtBottom });
+    stickBottom: stickBottomRef, atBottom: isTranscriptAtBottom });
   /** 首开渐进预算（parts 计；Infinity=未启用或已挂满）。会话首渲染在
    *  renderedWindow 内按 parts 总量惰性初始化（重挂首拍转录常未到——
    *  displayMessages 为空，须等首个非空拍再定预算，否则渐进失效）；
@@ -518,6 +534,7 @@ function ChatTranscriptInner<
       lastUserIdRef.current = null;
       lastWaitRef.current = null;
       lastScrollTopRef.current = -1;
+      lastScrollExtentRef.current = -1;
       virtualViewportRef.current = { height: 0 };
       virtualBaseOffsetRef.current = 0;
       virtualMeasuredHeightsRef.current = {};
@@ -555,8 +572,10 @@ function ChatTranscriptInner<
     if (lastUser && lastUser.id !== lastUserIdRef.current) {
       newTurn = lastUserIdRef.current != null;
       lastUserIdRef.current = lastUser.id;
-      stickBottomRef.current = true;
-      setShowJump(false);
+      if (newTurn || !pendingRestoreRef.current) {
+        stickBottomRef.current = true;
+        setShowJump(false);
+      }
     }
     // 审批/提问刚被作答（等待态消失而回合还在跑）：跟随重新挂上，
     // 后续流式内容立刻进入视口
@@ -590,23 +609,27 @@ function ChatTranscriptInner<
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
-    if (!el || !interactionActiveRef.current) return;
+    if (!el || !interactionActiveRef.current || pendingRestoreRef.current) return;
     const last = lastScrollTopRef.current;
+    const height = el.clientHeight;
+    const extent = el.scrollHeight - height;
     const top = el.scrollTop;
+    const layoutMoved = lastScrollExtentRef.current !== extent;
+    lastScrollExtentRef.current = extent;
     const normalizedTop = Math.max(0, top - virtualBaseOffsetRef.current);
     if (virtualizerActiveRef.current &&
-      (virtualViewportRef.current.offset !== normalizedTop || virtualViewportRef.current.height !== el.clientHeight)) {
-      virtualViewportRef.current = { offset: normalizedTop, height: el.clientHeight };
+      (virtualViewportRef.current.offset !== normalizedTop || virtualViewportRef.current.height !== height)) {
+      virtualViewportRef.current = { offset: normalizedTop, height };
       setVirtualTick((tick) => tick + 1);
     }
     const pendingWheel = pendingWheelWriteRef.current;
     const wheelDirection = pendingWheel && Math.abs(top - pendingWheel.top) <= 1 ? pendingWheel.direction : 0;
     pendingWheelWriteRef.current = null;
     lastScrollTopRef.current = top;
-    const atBottom = isTranscriptAtBottom(el);
+    const atBottom = extent - top < TRANSCRIPT_BOTTOM_PX;
     // 阅读位置记忆：滚动中持续刷新绝对值（Map.set 微秒级）；在底部时清记忆
     //（贴底是重挂默认）。锚定消息在滚动停止后节流补记（measureAnchor）。
-    rememberScroll(el);
+    if (atBottom || !stickBottomRef.current) rememberScroll(el);
     if (scrollController.isAnimating()) {
       setShowJump(!atBottom && !stickBottomRef.current);
       return;
@@ -621,8 +644,9 @@ function ChatTranscriptInner<
       return;
     }
     if (last < 0) return;
-    if (top < last - 1) {
+    if (top < last - 1 && !layoutMoved) {
       detachFromBottom();
+      rememberScroll(el);
       setShowJump(true);
       return;
     }
@@ -630,12 +654,12 @@ function ChatTranscriptInner<
     // 调度面板关开会重挂转写，composer overlay 写入晚于首帧贴底——旧逻辑在这里
     // 把 stickBottom 摘掉，视口停在最后一条用户消息，最新回复得手动滚。
     if (stickBottomRef.current) {
-      scrollController.followBottom();
+      scrollController.followBottom(!busy);
       setShowJump(false);
     } else {
       setShowJump(true);
     }
-  }, [detachFromBottom, rememberScroll]);
+  }, [busy, detachFromBottom, rememberScroll, scrollController]);
 
   // 只对传给外层的上翻摘跟随：思考/代码等内部滚动区消费的 wheel 也会冒泡。
   // 内部到顶后允许滚动链时继续检查祖先，不能一律 stopPropagation 掐断外层滚动。
@@ -984,7 +1008,7 @@ function ChatTranscriptInner<
         virtual = computeVirtualWindow({
           total: stream.length,
           viewport: {
-            offset: virtualViewportRef.current.height > 0 ? virtualViewportRef.current.offset : undefined,
+            offset: !stickBottomRef.current ? virtualViewportRef.current.offset : undefined,
             height: virtualViewportRef.current.height > 0 ? virtualViewportRef.current.height : 600
           },
           estimatedRowHeight: 96,
@@ -1391,7 +1415,6 @@ function ChatTranscriptInner<
     ? [
         renderedWindow.virtual.window.start,
         renderedWindow.virtual.window.end,
-        Math.round(renderedWindow.virtual.beforeHeight),
         ...stream
           .slice(renderedWindow.virtual.window.start, renderedWindow.virtual.window.end)
           .map((item) => item.kind === 'message'
@@ -1401,124 +1424,124 @@ function ChatTranscriptInner<
     : '';
 
   // Publish the committed viewport to the page owner and retain its range.
+  const windowStart = renderedWindow.virtual?.window.start;
+  const windowEnd = renderedWindow.virtual?.window.end;
+  const windowAnchorIndex = stream.sparse ? renderedWindow.virtual?.anchor?.index : undefined;
   const virtualRange = useMemo(() => {
-    const virtual = renderedWindow.virtual;
-    if (!virtual || props.interactionActive === false) return null;
-    if (stream.sparse) return { ...virtual.window, anchorIndex: virtual.anchor?.index };
+    if (windowStart == null || windowEnd == null || props.interactionActive === false) return null;
+    if (stream.sparse) return { start: windowStart, end: windowEnd, anchorIndex: windowAnchorIndex };
     let start = displayMessages.length;
     let end = 0;
-    for (const item of stream.slice(virtual.window.start, virtual.window.end)) {
+    for (const item of stream.slice(windowStart, windowEnd)) {
       if (item.kind !== 'message') continue;
       start = Math.min(start, props.messageIndex?.(item.message.id) ?? item.srcIndex);
       end = Math.max(end, (props.messageIndex?.(item.message.id) ?? item.srcIndex) + 1);
     }
     return start < end ? { start, end } : null;
-  }, [displayMessages.length, props.interactionActive, props.messageIndex, renderedWindow.virtual, stream]);
+  }, [displayMessages.length, props.interactionActive, props.messageIndex, stream, windowStart, windowEnd, windowAnchorIndex]);
+  const syncVirtualBase = useCallback((): void => {
+    const root = scrollRef.current;
+    const virtual = virtualResultRef.current;
+    if (!root || !virtual) return;
+    const height = root.clientHeight;
+    if (height <= 0) return;
+    const spacer = root.querySelector<HTMLElement>('.chat-virtual-spacer-before');
+    const firstRow = spacer || root.querySelector<HTMLElement>('[data-stream-index]');
+    if (!firstRow) return;
+    const marginTop = spacer ? 0 : Number.parseFloat(window.getComputedStyle(firstRow).marginTop) || 0;
+    // offsetTop uses layout pixels within the positioned list. A panel's
+    // animated scale must not change the virtual scroll coordinate system.
+    const base = Math.max(0, firstRow.offsetTop - marginTop);
+    if (Math.abs(base - virtualBaseOffsetRef.current) <= 0.5) return;
+    virtualBaseOffsetRef.current = base;
+    virtualViewportRef.current = { offset: Math.max(0, root.scrollTop - base), height };
+    setVirtualTick(tick => tick + 1);
+  }, []);
+  const composerLayoutRef = useRef<{ node: HTMLElement; inset: string } | null>(null);
   useTranscriptViewportObserver(scrollNode, () => {
     const el = scrollRef.current;
     if (!el || !interactionActiveRef.current) return;
+    const surface = el.closest<HTMLElement>('.chat-surface-view');
+    const composerInset = surface ? `${surface.style.getPropertyValue('--composer-overlay-h')}/${surface.style.getPropertyValue('--composer-suggestion-filler')}` : '';
+    const previousComposer = composerLayoutRef.current;
+    const composerChanged = previousComposer?.node === el && previousComposer.inset !== composerInset;
+    composerLayoutRef.current = { node: el, inset: composerInset };
+    reconcileReadingAnchor();
+    syncVirtualBase();
     if (virtualizerActiveRef.current &&
       (virtualViewportRef.current.height !== el.clientHeight || virtualViewportRef.current.offset === undefined)) {
       virtualViewportRef.current = { offset: Math.max(0, el.scrollTop - virtualBaseOffsetRef.current), height: el.clientHeight };
       setVirtualTick(tick => tick + 1);
     }
-    if (stickBottomRef.current) scrollController.followBottom();
-    setShowJump(!isTranscriptAtBottom(el));
+    if (stickBottomRef.current) {
+      if (composerChanged) scrollController.followLayoutBottom();
+      else scrollController.followBottom(!busy && !scrollController.isAnimating());
+    }
+    setShowJump(!stickBottomRef.current && !isTranscriptAtBottom(el));
   }, () => setLayoutTick(tick => tick + 1), virtualRange, props.onVirtualWindow);
 
-  // Measure mounted rows after each window commit. The map is sparse, so rows
-  // outside the current window never require DOM nodes and retain their last
-  // known height for spacer calculations.
+  // Reuse a single observer while the list is active. Changes to an overlapping
+  // window only observe entering rows and release departing rows.
   useLayoutEffect(() => {
-    if (!renderedWindow.virtual || props.interactionActive === false) return;
-    const virtual = renderedWindow.virtual;
-    const root = scrollRef.current;
-    if (!root) return;
-    const syncVirtualBase = (): void => {
-      const firstRow = root.querySelector<HTMLElement>('[data-stream-index]');
-      if (!firstRow) return;
-      const firstRowStyle = window.getComputedStyle(firstRow);
-      const firstRowMarginTop = Number.parseFloat(firstRowStyle.marginTop) || 0;
-      const base = Math.max(
-        0,
-        firstRow.getBoundingClientRect().top - root.getBoundingClientRect().top +
-          root.scrollTop - virtual.beforeHeight -
-          (virtual.window.start > 0 ? MEASURED_VIRTUALIZER_ROW_GAP : 0) -
-          firstRowMarginTop
-      );
-      if (Math.abs(base - virtualBaseOffsetRef.current) > 0.5) {
-        virtualBaseOffsetRef.current = base;
-        virtualViewportRef.current = {
-          offset: Math.max(0, root.scrollTop - base),
-          height: root.clientHeight
-        };
-        setVirtualTick((tick) => tick + 1);
-      }
-    };
-    syncVirtualBase();
+    if (!measuredVirtualizerActive || props.interactionActive === false || !scrollNode) return;
+    const rows = new Map<HTMLElement, string>();
     const observer = new ResizeObserver((entries) => {
       // Hidden keep-alive tabs report zero geometry. Those observations are not
       // real row measurements and must not destroy the retained scroll model.
-      if (!interactionActiveRef.current || root.clientHeight <= 0) return;
-      let changed = false;
+      if (!interactionActiveRef.current || scrollNode.clientHeight <= 0) return;
       const previous = virtualMeasuredHeightsRef.current;
       const previousMargins = virtualMeasuredMarginsRef.current;
-      const next = { ...previous };
-      const nextMargins = { ...previousMargins };
+      let next: Record<string, number> | undefined;
+      let nextMargins: Record<string, number> | undefined;
       const geometryChanged = (before: number | undefined, after: number): boolean =>
         before === undefined || Math.abs(before - after) > 0.25;
       for (const entry of entries) {
-        const index = entry.target instanceof HTMLElement
-          ? entry.target.dataset.streamIndex
-          : undefined;
-        const element = entry.target instanceof HTMLElement ? entry.target : null;
-        const style = element ? window.getComputedStyle(element) : null;
-        const margin = style
-          ? (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0)
-          : 0;
-        const marginTop = style ? Number.parseFloat(style.marginTop) || 0 : 0;
+        if (!(entry.target instanceof HTMLElement)) continue;
+        const index = rows.get(entry.target);
+        if (index == null) continue;
+        const style = window.getComputedStyle(entry.target);
+        const marginTop = Number.parseFloat(style.marginTop) || 0;
+        const margin = marginTop + (Number.parseFloat(style.marginBottom) || 0);
         // A continuation row can have a negative top margin larger than its
         // content box. Keep a small positive footprint so it remains in the
         // sparse model instead of falling back to the 96px estimate forever.
         const height = Math.max(0.5, entry.contentRect.height + margin);
-        if (index == null || !Number.isFinite(height)) continue;
-        if (geometryChanged(next[index], height) || geometryChanged(nextMargins[index], marginTop)) {
-          next[index] = height;
-          nextMargins[index] = marginTop;
-          changed = true;
+        if (!Number.isFinite(height)) continue;
+        if (geometryChanged(previous[index], height) || geometryChanged(previousMargins[index], marginTop)) {
+          (next ??= { ...previous })[index] = height;
+          (nextMargins ??= { ...previousMargins })[index] = marginTop;
         }
       }
-      if (changed) {
-        const currentVirtual = virtualResultRef.current;
-        if (!stickBottomRef.current && currentVirtual?.anchor) {
-          const root = scrollRef.current;
-          const compensation = root
-            ? computeAnchorCompensation({
-                anchor: currentVirtual.anchor,
-                estimatedRowHeight: currentVirtual.estimatedRowHeight,
-                previousMeasuredHeights: previous,
-                nextMeasuredHeights: next,
-                scrollOffset: root.scrollTop
-              })
-            : null;
-          if (root && compensation && compensation.scrollAdjustment !== 0) {
-            root.scrollTop = compensation.scrollOffset ?? root.scrollTop;
-            lastScrollTopRef.current = root.scrollTop;
-            virtualViewportRef.current = {
-              offset: Math.max(0, root.scrollTop - virtualBaseOffsetRef.current),
-              height: root.clientHeight
-            };
-          }
-        }
-        virtualMeasuredHeightsRef.current = next;
-        virtualMeasuredMarginsRef.current = nextMargins;
-        syncVirtualBase();
-        setVirtualTick((tick) => tick + 1);
-      }
+      if (!next || !nextMargins) return;
+      // These rows have already resized in the DOM. Browser anchoring (or the
+      // enhanced wheel's DOM witness) owns visible position. Applying the
+      // old estimate delta to scrollTop also moves rows that haven't resized.
+      virtualMeasuredHeightsRef.current = next;
+      virtualMeasuredMarginsRef.current = nextMargins;
+      setVirtualTick((tick) => tick + 1);
     });
-    root.querySelectorAll<HTMLElement>('[data-stream-index]').forEach((row) => observer.observe(row));
-    return () => observer.disconnect();
-  }, [virtualRowsKey, sessionId, props.interactionActive]);
+    virtualRowObserverRef.current = { observer, rows };
+    return () => { observer.disconnect(); virtualRowObserverRef.current = null; };
+  }, [measuredVirtualizerActive, props.interactionActive, props.page?.generation, scrollNode, sessionId]);
+
+  useLayoutEffect(() => {
+    const subscription = virtualRowObserverRef.current;
+    if (!scrollNode || !subscription) return;
+    const { observer, rows } = subscription;
+    const mounted = new Map(Array.from(scrollNode.querySelectorAll<HTMLElement>('[data-stream-index]'),
+      row => [row, row.dataset.streamIndex!]));
+    for (const [row, index] of rows) {
+      if (mounted.get(row) === index) continue;
+      observer.unobserve(row);
+      rows.delete(row);
+    }
+    for (const [row, index] of mounted) {
+      if (rows.has(row)) continue;
+      rows.set(row, index);
+      observer.observe(row);
+    }
+    syncVirtualBase();
+  }, [measuredVirtualizerActive, props.interactionActive, props.page?.generation, scrollNode, sessionId, syncVirtualBase, virtualRowsKey]);
 
   useLayoutEffect(() => {
     const markers = (props.compactions ?? EMPTY_COMPACTION_MARKERS)
@@ -1736,17 +1759,22 @@ function ChatTranscriptInner<
     pendingRestoreRef.current = null;
     clipAnchorRef.current = null;
     if (anchor) {
-      top = anchor.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop + mem.anchorOffset;
+      syncChatSurfaceLayout(el.closest<HTMLElement>('.chat-surface-view'));
+      initialLayoutCleanupRef.current?.();
+      initialLayoutCleanupRef.current = prepareTranscriptReading(el, anchor, mem.anchorOffset);
+      top = transcriptAnchorTop(el, { node: anchor, offset: mem.anchorOffset });
     }
     const max = Math.max(0, el.scrollHeight - el.clientHeight);
     top = Math.max(0, Math.min(top, max));
     el.scrollTop = top;
     lastScrollTopRef.current = top;
     if (renderedWindow.virtual) {
-      virtualViewportRef.current = {
-        offset: Math.max(0, top - virtualBaseOffsetRef.current),
-        height: el.clientHeight
-      };
+      const offset = Math.max(0, top - virtualBaseOffsetRef.current);
+      const height = el.clientHeight;
+      if (virtualViewportRef.current.offset !== offset || virtualViewportRef.current.height !== height) {
+        virtualViewportRef.current = { offset, height };
+        setVirtualTick(tick => tick + 1);
+      }
     }
     stickBottomRef.current = isTranscriptAtBottom(el);
     setShowJump(!stickBottomRef.current);
@@ -1926,6 +1954,7 @@ function ChatTranscriptInner<
         onWheel={onWheel}
         data-sel-area={props.selArea ?? 'gui-chat'}
         data-session-id={sessionId}
+        data-virtualized={measuredVirtualizerActive || undefined}
         data-sel-cwd={cwd || undefined}
       >
         <div className="agent-chat-col">

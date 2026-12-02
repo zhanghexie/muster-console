@@ -11,6 +11,7 @@ import { spawnOwnedProcess, type OwnedProcess } from '../agentSession/process/ow
 import { resolveWindowsJobAsset } from '../agentSession/process/windowsJobAsset';
 import { boundedAcpRequest } from '../agentSession/processReclamation';
 import { BACKGROUND_PTY_BOOTSTRAP } from './backgroundBootstrap';
+import { windowsPtyBootstrap } from './interactiveWindows';
 
 export class BackgroundPtyCleanupError extends Error {
   constructor(readonly commandExitCode: number, cause: unknown) {
@@ -50,6 +51,7 @@ export interface BackgroundPtyOptions {
   shell?: boolean;
   pipeInput?: boolean;
   replaceEnv?: boolean;
+  windowsConsoleEnv?: Record<string, string>;
   monitor?: { businessLabel?: string; role?: string; sessionId?: string; taskId?: string };
 }
 
@@ -126,11 +128,15 @@ export async function startOwnedBackgroundPty(options: BackgroundPtyOptions): Pr
   };
   try {
     const jobPath = process.platform === 'win32' ? options.jobPath ?? resolveWindowsJobAsset(__dirname) : '';
-    owner = spawnOwnedProcess({ command: process.execPath, args: ['-e', BACKGROUND_PTY_BOOTSTRAP],
+    const launch = process.platform === 'win32' && options.windowsConsoleEnv
+      ? windowsPtyBootstrap(endpoint, token)
+      : { command: process.execPath, args: ['-e', BACKGROUND_PTY_BOOTSTRAP],
+          env: { ELECTRON_RUN_AS_NODE: '1', MUSTER_BG_OWNER_ENDPOINT: endpoint, MUSTER_BG_OWNER_TOKEN: token } };
+    owner = spawnOwnedProcess({ command: launch.command, args: launch.args,
       spawnOptions: {}, windows: { kind: 'job', jobPath },
       monitor: options.monitor,
       spawnProcess: ((_command: string, _args: readonly string[], _spawnOptions: SpawnOptions) => {
-        proc = options.spawn({ command: process.execPath, args: ['-e', BACKGROUND_PTY_BOOTSTRAP], env: { ELECTRON_RUN_AS_NODE: '1', MUSTER_BG_OWNER_ENDPOINT: endpoint, MUSTER_BG_OWNER_TOKEN: token } });
+        proc = options.spawn(launch);
         const adapter = new EventEmitter() as unknown as ChildProcess;
         Object.assign(adapter, { pid: proc.pid, exitCode: null, signalCode: null, kill: (signal?: string) => { proc!.kill(signal); return true; } });
         proc.onExit(({ exitCode }) => { Object.assign(adapter, { exitCode }); adapter.emit('exit', exitCode, null); if (!closed) fail(new Error('PTY leader exited before reclamation')); });
@@ -146,7 +152,7 @@ export async function startOwnedBackgroundPty(options: BackgroundPtyOptions): Pr
     await owner.ready;
     await boundedAcpRequest(connected, 7000, 'PTY owner connection');
     options.assertCurrent();
-    connection!.write(JSON.stringify({ type: 'run', command: options.launch.command, args: options.launch.args, env: options.launch.env, replaceEnv: options.replaceEnv, windowsVerbatimArguments: options.launch.windowsVerbatimArguments, shell: options.shell, pipeInput: options.pipeInput, cwd: options.cwd }) + '\n');
+    connection!.write(JSON.stringify({ type: 'run', command: options.launch.command, args: options.launch.args, env: options.windowsConsoleEnv ?? options.launch.env, replaceEnv: options.replaceEnv, windowsVerbatimArguments: options.launch.windowsVerbatimArguments, shell: options.shell, pipeInput: options.pipeInput, cwd: options.cwd }) + '\n');
     await boundedAcpRequest(commandStarted, 7000, 'PTY command startup');
     const completedAndReclaimed = commandCompleted.then(async code => {
       try { await close(); } catch (error) { throw new BackgroundPtyCleanupError(code, error); }

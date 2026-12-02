@@ -40,10 +40,8 @@ describe('AgentComposer 工作流命令', () => {
 
   it('调度表面斜杠菜单不列工作流命令或工作流名称', async () => {
     const props = freshProps('dispatch');
-    currentApiMock().override('workflow.overview', async () => ({
-      workflows: [{ name: 'review-then-merge' }], active: [], recent: []
-    }));
     render(<StoreProvider><AgentComposer {...props} /></StoreProvider>);
+    expect(screen.queryByRole('button', { name: /^工作流/ })).toBeNull();
     typeInEditor('/');
     expect(await screen.findByRole('option', { name: /^\/new\b/ })).toBeTruthy();
     expect(screen.queryByRole('option', { name: /\/workflow/ })).toBeNull();

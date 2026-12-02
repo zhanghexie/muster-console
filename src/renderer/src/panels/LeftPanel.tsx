@@ -1,4 +1,7 @@
 import { useScopedState } from '../hooks/useScopedState';
+import { parseWorkflowDefinitionSelection, parseWorkflowRunSelection, workflowDefinitionSelection } from '../workflowRunNavigation';
+import { WorkflowSidebar } from '../components/WorkflowSidebar';
+import { useWorkflowNavigation } from '../hooks/useWorkflowNavigation';
 import { useDomEvent } from '../hooks/useDomEvent';
 import { useIpcEvent } from '../hooks/useIpcEvent';
 import { ErrorTip } from '../components/ErrorTip';
@@ -133,7 +136,7 @@ function sortSessions(list: SessionMeta[]): SessionMeta[] {
 
 /** 内置实用功能及扩展导航入口。 */
 export type UtilityPanelId = 'tasks' | 'usage' | 'memory' | 'ext-manager';
-export type UtilitySelection = UtilityPanelId | 'settings' | `nav:${string}` | `center-file:${string}`;
+export type UtilitySelection = UtilityPanelId | 'settings' | `nav:${string}` | `center-file:${string}` | `workflow-run:${string}` | `workflow-definition:${string}`;
 
 const UTILITY_ACTION: Record<UtilityPanelId, string> = {
   tasks: 'utility.tasks',
@@ -475,9 +478,19 @@ function LeftPanelInner({
   const { workspaces, activeWorkspaceId } = useWorkspaceStore();
   const { setChatWorkspaceId } = useChatStore();
   const workspace = workspaces.find(w => w.id === activeWorkspaceId);
+  const workflowNavigation = useWorkflowNavigation(activeWorkspaceId, reportError);
+  const sessionOwners = workflowNavigation?.sessionOwners;
+  const workflowRoute = focusedRef?.kind === 'utility' ? parseWorkflowRunSelection(focusedRef.sel) : null;
+  const workflowDefinitionRoute = focusedRef?.kind === 'utility' ? parseWorkflowDefinitionSelection(focusedRef.sel) : null;
+  const activeWorkflowRunId = focusedSessionId
+    ? sessionOwners?.[focusedSessionId]
+    : workflowRoute?.workspaceId === activeWorkspaceId ? workflowRoute?.runId : undefined;
+  const activeWorkflowId = workflowDefinitionRoute?.workspaceId === activeWorkspaceId ? workflowDefinitionRoute?.workflowId
+    : workflowNavigation?.runs.find(run => run.runId === activeWorkflowRunId)?.workflowId;
+  const isWorkflowSession = (s: SessionMeta): boolean => !!s.meta?.workflowRunId || !!s.meta?.workflowGraphRunId || !!sessionOwners?.[s.id];
   const archivedAgentCount = useMemo(
-    () => visibleSessions.filter((s) => isAgentSession(s) && s.archived).length,
-    [visibleSessions]
+    () => visibleSessions.filter((s) => isAgentSession(s) && !isWorkflowSession(s) && s.archived).length,
+    [visibleSessions, sessionOwners]
   );
   const [showArchivedAgents, setShowArchivedAgents] = useState(false);
   const [retainedWorktreesOnly, setRetainedWorktreesOnly] = useScopedState([archivedAgentCount > 0], false);
@@ -488,10 +501,11 @@ function LeftPanelInner({
       sortSessions(
         visibleSessions.filter(
           (s) => isAgentSession(s) && !!s.archived === showArchivedAgents &&
+            !isWorkflowSession(s) &&
             (!showArchivedAgents || !retainedWorktreesOnly || hasRetainedWorktree(s))
         )
       ),
-    [visibleSessions, showArchivedAgents, retainedWorktreesOnly]
+    [visibleSessions, showArchivedAgents, retainedWorktreesOnly, sessionOwners]
   );
   const shellsAll = useMemo(
     () =>
@@ -979,9 +993,12 @@ function LeftPanelInner({
       )}
       {navigationError && <ErrorTip message={navigationError} />}
 
-      {/* Both session groups scroll together; the workspace slot stays outside. */}
+      {/* Workflow and session groups scroll together; the workspace slot stays outside. */}
       <div className="left-panel-scroll" ref={sessionScrollRef}>
-      <div className="panel-header sub">
+        <WorkflowSidebar workspaceId={activeWorkspaceId} definitions={workflowNavigation?.definitions ?? []}
+          activeWorkflowId={activeWorkflowId}
+          onSelect={workflowId => activeWorkspaceId && selectUtility(workflowDefinitionSelection(activeWorkspaceId, workflowId))} />
+        <div className="panel-header sub">
           {agentSearchOpen ? (
             <SearchBar
               ref={focusSearchInput}

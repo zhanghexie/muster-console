@@ -112,7 +112,7 @@ export async function startTurn(
   host: HostCore,
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
-    desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string }
+    desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string }
 ): Promise<void> {
   if (entry.closed || entry.busy || entry.clearing || entry.forking || entry.workerSwitch) return;
   if (entry.forkPendingError || entry.forkDeliveryState === 'unknown') {
@@ -123,7 +123,7 @@ export async function startTurn(
   const originalUserText = messagingInput ? undefined : input.userText;
   if (originalUserText !== undefined || messagingInput) desktopTurnGrants.nextUserMessage(entry.sessionId);
   const assistant: GuiChatMessage = {
-    id: input.messagingAssistantId ?? randomUUID(),
+    id: input.workflowAssistantMessageId ?? input.messagingAssistantId ?? randomUUID(),
     role: 'assistant',
     parts: [],
     ts: Date.now()
@@ -193,7 +193,7 @@ export async function startTurn(
     }
     if (originalUserText !== undefined && !source?.workspaceId && hasWorkerModelMentions(input.text)) throw new Error('Worker model references need a registered source folder.');
     const preparedText = originalUserText !== undefined && source?.workspaceId ? await prepareWorkerModelMentions(host.ctx,
-      { workspaceId: source.workspaceId, rootId: source.sourceRoot?.rootId, cwd: source.sourceRoot?.cwd ?? entry.cwd, capturedSource: source.sourceRoot }, input.text) : input.text;
+      { workspaceId: source.workspaceId, rootId: source.sourceRoot?.rootId, cwd: source.sourceRoot?.cwd ?? entry.cwd, capturedSource: source.sourceRoot }, input.text, 'worker') : input.text;
     const parameters = await parameterSnapshot(host, entry.sessionId);
     if (entry.closed || entry.assistant !== assistant) return;
     if (entry.abortRequested) {

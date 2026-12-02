@@ -106,8 +106,8 @@ needs_you（以及任意已打开的 Worker）在手机 L3 可操作，不必回
 | pty | `MobilePtyReply` → `sessions.sendMessage`（存信并等待空闲提醒） | 不提供；桌面 `ui:confirm` 仍可在手机以全局 ConfirmDialog 出现 |
 | 调度 Agent | 原 ChatSurfaceView send，按原用户输入通道提交 | 提问卡走统一 `UserQuestionCard`（`chat.respondUserQuestion`）；无工具审批卡 |
 
-手机 GUI 回复与桌面共用普通发送和[排队规则](send-queue-panel.md)。输入条传入
-`steerOnBusy: false`，空闲直接提交，忙时进入自动队列并显示排队提示。手动确认泳道已有条目时，
+手机 GUI 回复通过共享会话适配器发送。按 Enter 提交时，输入条传入
+`steerOnBusy: false`，空闲直接提交，忙时按[排队规则](send-queue-panel.md)进入自动队列并显示排队提示。手动确认泳道已有条目时，
 按 Enter 会继续加入该泳道。等待输入的 GUI 会话可直接回复。宿主拒绝或连接失败时保留草稿，
 由 `AppTipHost` 显示错误。「立即发送」无法插话时，用户可显式选择「发到 AI 邮箱」。
 

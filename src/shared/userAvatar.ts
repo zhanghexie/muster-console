@@ -164,10 +164,9 @@ export function resolveAvatarTooltip(args: {
   return context?.sessionName?.trim() || context?.runtimeLabel?.trim() || 'Agent';
 }
 
-export function chatAvatarSender(
-  message: { role: string; host?: boolean; source?: string },
-  surfaceKind: 'dispatch' | 'gui-session'
-): ChatAvatarSender {
+type ChatAvatarMessage = { role: string; host?: boolean; source?: string; local?: boolean };
+
+export function chatAvatarSender(message: ChatAvatarMessage, surfaceKind: ChatAvatarContext['surfaceKind']): ChatAvatarSender {
   if (message.host) return 'host';
   if (message.source === 'scheduler') return 'scheduler';
   if (message.source === 'agent') return 'agent';
@@ -175,22 +174,27 @@ export function chatAvatarSender(
   return surfaceKind === 'dispatch' ? 'scheduler' : 'assistant';
 }
 
-/** 普通 AI 回复不挂头像；用户、调度注入与宿主通知在右侧保留身份。 */
-export function hasChatMessageAvatar(message: { role: string; host?: boolean; source?: string }): boolean {
-  return !!message.host || message.source === 'scheduler' || message.role === 'user';
+export function isSchedulerAvatarReply(message: ChatAvatarMessage, surfaceKind: ChatAvatarContext['surfaceKind']): boolean {
+  return surfaceKind === 'dispatch' && message.role === 'assistant' && !message.host && !message.source && !message.local;
+}
+
+export function hasChatMessageAvatar(message: ChatAvatarMessage, surfaceKind: ChatAvatarContext['surfaceKind']): boolean {
+  return !!message.host || message.source === 'scheduler' || message.role === 'user' || isSchedulerAvatarReply(message, surfaceKind);
 }
 
 /** 连续同发送者且展示方向相同，未被时间分隔/压缩线打断时压紧消息。 */
 export function shouldOmitRepeatedAvatar(
-  prev: { role: string; host?: boolean; source?: string } | undefined,
-  curr: { role: string; host?: boolean; source?: string },
-  surfaceKind: 'dispatch' | 'gui-session',
+  prev: ChatAvatarMessage | undefined,
+  curr: ChatAvatarMessage,
+  surfaceKind: ChatAvatarContext['surfaceKind'],
   interrupted?: boolean
 ): boolean {
   if (!prev || interrupted) return false;
   // 跨会话注入可能来自不同代理；没有发送者 id 时不能合并头像。
   if (curr.source === 'agent' || prev.source === 'agent') return false;
-  if (hasChatMessageAvatar(prev) !== hasChatMessageAvatar(curr)) return false;
+  // A scheduler reply and a scheduler injection share an icon but start separate groups.
+  if (isSchedulerAvatarReply(prev, surfaceKind) !== isSchedulerAvatarReply(curr, surfaceKind)) return false;
+  if (hasChatMessageAvatar(prev, surfaceKind) !== hasChatMessageAvatar(curr, surfaceKind)) return false;
   return chatAvatarSender(prev, surfaceKind) === chatAvatarSender(curr, surfaceKind);
 }
 

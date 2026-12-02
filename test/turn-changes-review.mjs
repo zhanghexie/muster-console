@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -22,6 +23,17 @@ const edit = async (t, dir, file, text) => { await t.toolStart(file, 'write', { 
 const begin = async (s, dir, id = 'm', owner = 'gui:a') => { const t = s.begin(owner, id, dir, [dir]); await t.ready; return t; };
 const commit = dir => { git(dir, 'add', '-A'); git(dir, '-c', 'user.name=Test', '-c', 'user.email=test@local.invalid', '-c', 'commit.gpgSign=false', 'commit', '--quiet', '-m', 'fixture'); };
 const originalRename = fs.promises.rename;
+async function moveFixture(source, target) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await originalRename(source, target);
+      return;
+    } catch (error) {
+      if (process.platform !== 'win32' || error.code !== 'EPERM' || attempt >= 5) throw error;
+      await delay(20 * 2 ** attempt);
+    }
+  }
+}
 try {
   const work = make('work'), s = service('store'); write(work, 'a', 'personal original');
   const t = await begin(s, work); await edit(t, work, 'a', 'model'); const summary = await t.finish();
@@ -118,7 +130,7 @@ try {
   write(child, 'a', 'child old'); write(aggregate, 'other', 'personal other');
   const aggregateService = service('aggregate-store');
   const moved = path.join(tmp, 'moved-child');
-  assert.equal(path.dirname(child), aggregate); assert.equal(path.dirname(moved), tmp); fs.renameSync(child, moved);
+  assert.equal(path.dirname(child), aggregate); assert.equal(path.dirname(moved), tmp); await moveFixture(child, moved);
   const remaining = await begin(aggregateService, aggregate);
   // The offline child only degrades discovery coverage; the healthy parent
   // root keeps full review and the stale child scope is retired after refresh.

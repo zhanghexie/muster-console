@@ -35,7 +35,7 @@ sessionsHost / 桌面新建任务 → tasks/delegate.delegateTask → 来源/仓
 | 希望避开他人的在途修改 | 可参考 Git dirty 决定隔离范围 |
 | 必须依赖尚未提交的修改 | 先确定如何取得这些改动，新树不自动复制它们 |
 
-不要求每次额外调用预检或填写长篇理由。已有 Git 查询和会话观察可用于判断，信息不足时先核查。桌面新建任务默认共享检出，用户可手动选择隔离，UI 提交最终布尔选择；每次打开默认 GUI 页签，显式切换 CLI 仍可创建 CLI 会话。runs.delegate 同样必须明确 isolation 和隔离范围；工作流 wf.delegate 使用显式 isolate:true/false，执行层不再接收 auto 或省略值。
+不要求每次额外调用预检或填写长篇理由。已有 Git 查询和会话观察可用于判断，信息不足时先核查。桌面新建任务默认共享检出，用户可手动选择隔离，UI 提交最终布尔选择；每次打开默认 GUI 页签，显式切换 CLI 仍可创建 CLI 会话。runs.delegate 同样必须明确 isolation 和隔离范围；工作流 agent 节点使用显式 isolate:true/false，执行层不再接收 auto 或省略值。
 
 新建传统 CLI 会话的第一条引擎消息使用 `buildHostIntro` 或任务简报，直接携带宿主身份、上报方式、必要工具指引和当前全局规约。工具参数从注册的 MCP 定义或带会话令牌的 GET MUSTER_TOOL_URL 获取。GUI 与 CLI 的目录快照均合并可读写目录并单列额外只读范围。启动参数或 TTY 回退传递临时文件的读取指令。原生 CLI 自行绘制终端，可能展示读取指令。普通 Shell 不触发 Worker 介绍。GUI 首条引擎输入附加宿主说明，发送记录保留完整输入供查验。
 
@@ -63,7 +63,7 @@ CLI Worker 的可信身份由进程启动投递：`MUSTER_HOST=1`、`MUSTER_SHEL
 
 ## 验证
 
-`test/session-isolation-choice.mjs` 覆盖模型 schema、缺参/旧 auto/错误范围在访问上下文前拒绝、明确选择不读 dirty、队列选择及范围快照；`catalog-tool-schema.mjs` 验证真实模型参数校验；`catalog-public-surface.mjs` 验证真实创建处理器；`delegate-launch.mjs` 覆盖真实派活/邮箱恢复及既有隔离资源复用；`cli-runs.mjs` 验证非法选择不留下预留 Worker 或日志。`workflow-wiring.mjs` / `workflow-runtime.mjs` 验证工作流执行和恢复。
+`test/session-isolation-choice.mjs` 覆盖模型 schema、缺参/旧 auto/错误范围在访问上下文前拒绝、明确选择不读 dirty、队列选择及范围快照；`catalog-tool-schema.mjs` 验证真实模型参数校验；`catalog-public-surface.mjs` 验证真实创建处理器；`delegate-launch.mjs` 覆盖真实派活/邮箱恢复及既有隔离资源复用；`cli-runs.mjs` 验证非法选择不留下预留 Worker 或日志。`workflow-wiring.mjs` 和 `workflow-graph-integration.mjs` 验证图工作流派活和恢复。
 
 `test/worker-brief.mjs` 和 `test/gui-worker-prompt.mjs` 检查契约内容与任务组合；`test/delegate-launch.mjs` 覆盖 GUI 实际发送、来源、附件、长度及幂等回执，`test/prompt-tasks-manager.mjs` 覆盖定时 GUI 首信。`test/e2e/acp-tool-display.spec.ts` 通过 Electron 和 Qwen ACP 夹具验证首条任务气泡与实际引擎输入。`test/e2e/codex-model-menu.spec.ts` 用本地模型和 Codex app-server 夹具验证 Core Worker 创建隔离子会话，并核对 Codex 原生回合的工作树、模型、思考档与任务正文。`test/worker-routing.mjs` 覆盖权限变化，`test/session-task-worktree-create.mjs` 使用真实 Git 验证注册前拒绝时的回滚。`test/worker-initial-assignment.mjs` 和 `test/gui-host-lifecycle.mjs` 覆盖旧首信的正文续页、原生输入和回执。
 

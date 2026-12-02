@@ -126,7 +126,7 @@ import { adjacentSessionId, decideAdoptActive, decideSelectDisplay, railFirstTer
 import { notifyDelegateSlotFreed } from './tasks/delegateQueue';
 import { turnChangesDir } from './turnChanges/runtime';
 import { purgeTurnChangesForSessions } from './turnChanges/cleanup';
-import { noteDimensionGateRed } from './orchestrator/events';
+import { noteDimensionGateRed, noteWorkerRouteBlocked } from './orchestrator/events';
 import { collectDimensionGates } from './dimensionGates/runner';
 import {
   dimensionGateBadgeLabel,
@@ -2456,6 +2456,21 @@ export class SessionsService {
     if (reason) attempt.reason = reason;
     if (nativeModel) attempt.nativeConfirmed = { modelId: nativeModel };
     this.persist(); this.broadcast();
+    // 路由交付被挡（blocked）：心跳守卫只覆盖 working/quiet，blocked 永远不会被报，
+    // 所以在这里发一条调度可唤醒事件。去重键=attempt（同 attempt 只报一次，
+    // 新 attempt 自然重新武装；恢复成功进 running/idle 不再报）。
+    if (phase === 'blocked') {
+      const workspaceId = session.workspaceId?.trim();
+      if (workspaceId) {
+        noteWorkerRouteBlocked({
+          workspaceId,
+          sessionId: session.id,
+          sessionName: session.name,
+          attempt: attemptNumber,
+          reason: reason ?? 'delivery-unknown'
+        });
+      }
+    }
   }
 
   updateRuntimeHandle(
@@ -2534,6 +2549,25 @@ export class SessionsService {
       validate();
     }, rows => rows.map(row => row === session ? { ...row, nativePermissionRestore: next } : row),
     () => { session.nativePermissionRestore = next; });
+  }
+
+  /** Strictly move the tool-visible workflow attempt before starting its next turn. */
+  async bindWorkflowWorkerAssignment(id: string, expectedCreationKey: string, fields: Record<string, string | undefined>, validate: () => void): Promise<void> {
+    const session = this.peek(id);
+    if (!session) throw new Error('定时工作流的原会话不存在');
+    let meta: Record<string, string>;
+    await this.persister.flushStrict(() => {
+      if (this.peek(id) !== session || session.archived || session.meta?.creationKey !== expectedCreationKey) {
+        throw new Error('定时工作流的原会话归属已变化，请重试节点');
+      }
+      validate();
+      meta = { ...session.meta };
+      for (const [key, value] of Object.entries(fields)) {
+        if (value === undefined) delete meta[key];
+        else meta[key] = value;
+      }
+    }, rows => rows.map(row => row === session ? { ...row, meta } : row), () => { session.meta = meta; });
+    this.broadcast();
   }
 
   /** GUI 会话：模式持久化（guiMode + 派生 permissionMode 双写，重启仍在/旧数据兼容） */

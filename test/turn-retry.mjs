@@ -18,6 +18,7 @@ const root = path.resolve(__dirname, '..');
 const compileTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'turn-retry-compile-'));
 const compile = createSharedCompiler(root, compileTmp);
 const entry = compile('main/agent/turnRetry.ts');
+const { SCHEDULER_PUBLIC_MESSAGE_PREFIX } = await import(pathToFileURL(compile('shared/schedulerForeground.ts')).href);
 const {
   isTransientProviderError,
   isNetworkTurnError,
@@ -181,6 +182,16 @@ try {
   );
   assert.equal(locateRetryableTurn([{ role: 'user' }, { role: 'user', queued: true }]), -1);
   assert.equal(locateRetryableTurn([]), -1);
+  assert.equal(
+    locateRetryableTurn([
+      { id: 'input', role: 'user' },
+      { id: 'failed', role: 'assistant', error: 'stream ended' },
+      { id: `${SCHEDULER_PUBLIC_MESSAGE_PREFIX}notice`, role: 'assistant' },
+      { id: 'queued', role: 'user', queued: true }
+    ], message => message.id.startsWith(SCHEDULER_PUBLIC_MESSAGE_PREFIX)),
+    1,
+    '调度公开通知和排队消息垫尾时仍须定位到失败回合'
+  );
 
   // 接线守卫：Orchestrator 必须消费该决策，否则 display 末条误判会再发一次
   // （拆分后回合执行在 src/main/agent/orchestrator/turnExecution.ts，读门面+子模块拼接源）
@@ -203,8 +214,8 @@ try {
   );
   assert.match(
     orchSrc,
-    /locateRetryableTurn\(display\)/,
-    'retry() 必须用扫描定位（跳过垫尾的排队消息），禁止只认 display 末条'
+    /locateRetryableTurn\(\s*display,\s*(\w+)\s*=>\s*\1\.id\.startsWith\(SCHEDULER_PUBLIC_MESSAGE_PREFIX\)\s*\)/,
+    'retry() 必须用扫描定位并跳过调度公开通知，禁止只认 display 末条'
   );
   assert.doesNotMatch(
     orchSrc,

@@ -61,6 +61,14 @@ export interface WorkerRoutingTier {
   fallbackTierIds: string[];
 }
 
+export interface WorkerRoutingTierSummary {
+  tierId: string;
+  name: string;
+  kind: WorkerRoutingTierKind;
+  description: string;
+  enabledCandidates: number;
+}
+
 const legacyWorkerTierKinds = new Map<string, WorkerRoutingStandardKind>([
   ['轻量', 'low'], ['Lightweight', 'low'], ['攻坚', 'high'], ['Complex tasks', 'high']
 ]);

@@ -21,9 +21,7 @@ export { patchWorkspaceFile, readWorkspaceFile } from './workspaceFile';
 // 的纯派生索引，删库可重建）——同属本地运行时状态，不随仓同步。
 // 发布前 schema v1 起邮箱 SQLite 和不可变正文文件落宿主 userData，不再落
 // .muster。旧邮箱由显式 pre-release reset 清理，scaffold 不读取、迁移或删除旧文件。
-// workflows/**/.exec-*.mjs=工作流执行快照（dw F-01）：workflows/ 目录本身进仓（人与
-// 调度共写），但 kernel 的 .exec-<指纹>-<runId>.mjs（validate 为 .exec-validate-*）是
-// 绑定执行字节的短期快照，terminate/宿主崩溃时残留——功能无害但不能进 git status。
+// Keep retired local execution snapshots out of Git even when provisioning an existing workspace.
 const DIR_GITIGNORE =
   'runtime.json\nlocal/\ntasks.json\ntasks-archive.json\nscheduler/\nmemory/\nknowledge/\nworkflows/**/.exec-*.mjs\n';
 

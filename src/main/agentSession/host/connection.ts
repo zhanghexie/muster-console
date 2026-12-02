@@ -16,6 +16,7 @@ import { buildProjectedGuiTools } from '../tools/projectedGuiTools';
 import type { GuiDriverConnectInput, GuiRuntimeConnection, GuiRuntimeDriver } from '../types';
 import { t } from '../../../shared/i18n';
 import { getChatCapabilities } from '../../../shared/agentRuntimeCapabilities';
+import { hasWorkflowOutputProtocol } from '../../../shared/workflowOutputTools';
 import type { ChatRuntimeId } from '../../../shared/agentRuntimeCapabilities';
 import { renderWorkerDirectoryScope } from '../../../shared/workspaceExecutionContext';
 import { captureWorkspaceExecutionContext } from '../../workspaceExecutionContext';
@@ -239,6 +240,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
       runtimeId: entry.runtimeId as ChatRuntimeId,
       extraHostTools: [...(resolvedMode?.extraHostTools ?? []), ...extensionTools],
       hostToolDeny: resolvedMode?.hostToolDeny,
+      workflowOutput: hasWorkflowOutputProtocol(session?.meta),
       sessionIdentity: { sessionId: entry.sessionId, cwd: executionCwd }
     });
     let activeConnection: GuiRuntimeConnection | undefined;

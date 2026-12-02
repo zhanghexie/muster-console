@@ -158,6 +158,7 @@ export const POLICY_FLOOR: readonly { match: PolicyMatch; why: string }[] = [
   { match: { kind: 'turn_error' }, why: 'Worker 回合因网络/传输失败' },
   { match: { kind: 'merge_blocked' }, why: '合入被主仓脏文件挡住' },
   { match: { kind: 'dim_gate_red' }, why: '交付被维度门挡下' },
+  { match: { kind: 'worker_route_blocked' }, why: 'Worker 路由交付状态不确定，需重新派活或换档' },
   { match: { kind: 'workflow', trigger: ['ask', 'failed', 'interrupted'] }, why: '工作流等你答复或失败/中断' }
 ];
 

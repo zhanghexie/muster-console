@@ -144,7 +144,7 @@ export type IpcEventMap = {
   'agentSession:harnessModelSelectionsChanged': { key: string; selections: import('./harnessModelSelection').HarnessModelSelections };
   /** GUI 会话后台任务推送（快照 + 子代理消息流；主进程是唯一 writer） */
   'agentSession:bgTask': import('./backgroundTasks').BgTaskPush;
-  /** 脚本工作流的 run 记录 / 触发状态 / 信任有变化（节流；面板收到后重新拉 workflow:overview） */
+  /** 图工作流的 run 记录 / 触发状态 / 信任有变化（节流；面板收到后重新拉 workflow:overview） */
   'workflow:changed': { workspaceId: string };
   /** 划词文本工具流式推送（runId 对齐当次请求；invoke 的最终返回仍是权威全文）：
    *  delta=正文增量；modelLabel 在首个事件携带（实际解析到的服务商·模型）；

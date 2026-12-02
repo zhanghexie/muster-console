@@ -11,6 +11,7 @@ export const ORCH_EVENT_KINDS = [
   'merge_blocked',
   'settle_warn',
   'dim_gate_red',
+  'worker_route_blocked',
   'fact',
   'event.subscription',
   'workflow'
@@ -140,6 +141,7 @@ const KIND_LABEL: Record<OrchEventKind, string> = {
   merge_blocked: '合入被挡',
   settle_warn: '收口提醒',
   dim_gate_red: '维度门红灯',
+  worker_route_blocked: '路由交付不确定',
   fact: '订阅',
   'event.subscription': '事件订阅',
   workflow: '工作流'

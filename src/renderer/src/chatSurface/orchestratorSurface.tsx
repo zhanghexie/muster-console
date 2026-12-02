@@ -754,26 +754,6 @@ export class OrchestratorChatStore {
     return { questionId: card.questionId, questions: card.questions };
   }
 
-  async fork(
-    wsId: WsId,
-    messageId: string
-  ): Promise<{ ok: boolean; sessionFile?: string; error?: string }> {
-    batcher.flush();
-    try {
-      const res = await window.api.chat.fork(messageId, wsId);
-      if (res?.ok) {
-        reportOrchestratorFeedback(t('已分叉出新会话'));
-        return res;
-      }
-      if (res?.error) reportOrchestratorFeedback(res.error);
-      return res ?? { ok: false };
-    } catch (e) {
-      const msg = (e as Error).message;
-      reportOrchestratorFeedback(t('分叉失败：{{message}}', { message: msg }));
-      return { ok: false, error: msg };
-    }
-  }
-
   async recallAborted(
     wsId: WsId,
     messageId?: string
@@ -1230,7 +1210,7 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
     images: true,
     plusMenu: true,
     bgTasks: true,
-    fork: true,
+    fork: false,
     notes: true,
     presets: false,
     localCommands: true,
@@ -1381,9 +1361,6 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
       },
       localEcho: (content) => {
         store.localEcho(wsId, content);
-      },
-      fork: (messageId) => {
-        void store.fork(wsId, messageId);
       }
     }
   };

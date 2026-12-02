@@ -4,6 +4,8 @@ sessions.observe 支持显式 mode=directory/detail：directory 只接受列表�
 
 指定 sessionId 读取身份、进程/运行状态、note/share 摘要和最近已结束回复。scheduler 为调用方工作区调度，orchestrator:<workspaceId> 可明确指定；显式 workspaceId 必须与目标一致。phase 为看板状态，busy/lifecycle 为运行状态：phase=idle 可与 busy=true 并存，busy=null 是未知；busy 与回复状态也独立，回复结束不证明任务成功。缺完成依据的旧历史 status=unknown；PTY 保留 terminalTail，lastReply=null，不能把原始终端尾部当 AI 最终回复。
 
+工作流派发的 Worker 在目录和详情中带 `workflow`。`runId` 是实际所属运行，`graphId` 是定义 ID，`nodeId`、`roleId`、`attemptId` 表示派活时的节点、角色和尝试。有界重复的新会话带每轮的尝试 ID。早期会话可能只保存了 `runId`，单会话详情可从保留的图快照补齐可核实的定义、节点和角色。普通子代理仍用 `parentSessionId` 表达会话父子关系。用 `host.workflow.run` 的 `get` 动作查询关联运行及节点产物。显式配置了档位或模型的工作流 Worker 也返回既有 `routing` 回执。[图工作流](workflow-graphs.md)
+
 `lastReply.text` 仅投影正文。工具或思考片段前后的正文保持段落边界，不泄露被跳过的内容；连续相邻正文片段仍按流式文本原样拼接，已有段落换行不会重复补齐。GUI 与调度使用同一观察格式，截断及 `totalChars` 按最终投影文本计算；不改变引擎输入、聊天转写或全局复制文本的拼接规则。回归见 `test/sessions-observe.mjs`。
 
 调度详情的最近回复通过每页 120 条范围从尾部查找，不创建执行桶、不调用 `Store.loadChat`。保持最近已结束回复优先于更新但无结束证据的旧片段；没有已结束回复时回退最近可用旧片段。首尾时间单独读取必要范围；若历史一直没有已结束回复，查找可能遍历全部页，但只保留当前页和一个候选回复。只查 busy、不请求回复的冷会话不读正文。

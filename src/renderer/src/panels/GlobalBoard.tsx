@@ -1,15 +1,19 @@
 import { useDomEvent } from '../hooks/useDomEvent';
-import React, { useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useCallback, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useBoardNeedsEdges } from '../hooks/useBoardNeedsEdges';
+import { useWorkflowSessionIds } from '../hooks/useWorkflowNavigation';
 import { BorderBeam } from 'border-beam';
 import { useTranslation } from 'react-i18next';
 import { useSessionStore } from '../store';
 import { isNeedsYouPeekSession } from '../../../shared/boardReview';
+import { isWorkflowBoardSession } from '../../../shared/boardStatus';
+import type { SessionMeta } from '../../../shared/types';
 import { BoardPanel } from './BoardPanel';
 import { useBoardClock } from './boardClock';
 import { MOTION, usePresence } from '../components/motion';
 import { getResolvedAppearance, subscribeAppearance } from '../theme';
 import { useNeedsRead } from './needsReadStore';
+import { useIncludeWorkflowSessions } from './freeViewStore';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { isInsideOverlay } from '../keybindings/overlayStack';
 
@@ -75,14 +79,18 @@ interface Props {
 export function GlobalBoard({ open, onClose, onOpen, onOpenWorkerSettings }: Props): React.JSX.Element | null {
   const { t } = useTranslation();
   const { sessions } = useSessionStore();
+  const includeWorkflowSessions = useIncludeWorkflowSessions();
+  const workflowSessionIds = useWorkflowSessionIds(sessions);
+  const isSessionVisible = useCallback((session: SessionMeta) =>
+    includeWorkflowSessions || !isWorkflowBoardSession(session, workflowSessionIds), [includeWorkflowSessions, workflowSessionIds]);
   const now = useBoardClock();
   const appearance = useSyncExternalStore(subscribeAppearance, getResolvedAppearance);
   const sheetRef = useRef<HTMLDivElement>(null);
-  const [suppressed, setSuppressed] = useBoardNeedsEdges(sessions, now);
+  const [suppressed, setSuppressed] = useBoardNeedsEdges(sessions, now, isSessionVisible);
 
   const needsItems = useMemo(() => {
-    return sessions.filter((s) => isNeedsYouPeekSession(s, now));
-  }, [sessions, now]);
+    return sessions.filter(s => isSessionVisible(s) && isNeedsYouPeekSession(s, now));
+  }, [sessions, now, isSessionVisible]);
 
   /** 未读的「需要你」项：探出与底栏未读数只认未读（跳转会话页即已读，见 needsReadStore） */
   const needsRead = useNeedsRead();
@@ -165,7 +173,8 @@ export function GlobalBoard({ open, onClose, onOpen, onOpenWorkerSettings }: Pro
           {...(!open ? { inert: '' } : {})}
           aria-hidden={!open || undefined}
         >
-          {presence.mounted ? <BoardPanel onClose={onClose} onOpenWorkerSettings={onOpenWorkerSettings} active={open} /> : null}
+          {presence.mounted ? <BoardPanel onClose={onClose} onOpenWorkerSettings={onOpenWorkerSettings} active={open}
+            workflowSessionIds={workflowSessionIds} /> : null}
         </BorderBeam>
         {visiblePeek && (
           /* 无可见装饰的整面入口，覆盖浮动时露出的全部区域。

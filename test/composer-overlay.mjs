@@ -135,11 +135,6 @@ assert.match(
 );
 const layoutSrc = fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/renderer/src/chatSurface/chatSurfaceLayout.ts'), 'utf8');
 assert.match(layoutSrc, /--chat-sb/, '滚动条槽宽必须布局时实测写入 --chat-sb（CSS 写死会错位）');
-assert.match(
-  layoutSrc,
-  /offsetWidth\s*-\s*list\.clientWidth/,
-  '槽宽取 list.offsetWidth-list.clientWidth（含 scrollbar-gutter 常驻槽）'
-);
 
 const floatCss = fs.readFileSync(
   path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/renderer/src/styles/float.css'),

@@ -7,6 +7,7 @@ vi.mock('../../../src/main/ipc/handle', () => ({
   ownIpcResource: (cleanup: () => void | Promise<void>) => state.cleanups.push(cleanup)
 }));
 import { registerHistorySearchIpc } from '../../../src/main/ipc/chatSearch';
+import { pagedSearchCursor } from '../../../src/main/chatHistorySearch';
 
 describe('history search ownership', () => {
   beforeEach(() => { state.handlers.clear(); state.cleanups.length = 0; });
@@ -14,7 +15,8 @@ describe('history search ownership', () => {
   const read = () => ({ before: 0, total: 1, messages: [{ id: 'm', role: 'user' as const, content: 'hit' }] });
 
   it('cancels only the requesting client and drains on domain disposal', async () => {
-    registerHistorySearchIpc('chat', read);
+    const close = vi.fn();
+    registerHistorySearchIpc('chat', () => ({ ...pagedSearchCursor(read), close }));
     const search = state.handlers.get('chat:search')!;
     const cancel = state.handlers.get('chat:searchCancel')!;
     const a = search(caller('a'), 's', 'hit', 'S', 'same-request');
@@ -25,14 +27,17 @@ describe('history search ownership', () => {
     const closing = search(caller('b'), 's', 'hit', 'S', 'closing');
     await state.cleanups[0]();
     expect((await closing).hits).toEqual([]);
+    expect(close).toHaveBeenCalledTimes(3);
   });
 
   it('stops a disconnected client before scanning another body page', async () => {
     let alive = true, reads = 0;
-    registerHistorySearchIpc('chat', () => { reads++; return read(); });
+    const close = vi.fn();
+    registerHistorySearchIpc('chat', () => ({ ...pagedSearchCursor(() => { reads++; return read(); }), close }));
     const result = state.handlers.get('chat:search')!({ id: 'a', isAlive: () => alive }, 's', 'hit', 'S', 'disconnect');
     alive = false;
     expect((await result).hits).toEqual([]);
     expect(reads).toBe(1);
+    expect(close).toHaveBeenCalledTimes(1);
   });
 });

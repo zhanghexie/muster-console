@@ -1,14 +1,14 @@
 import { useClock } from '../hooks/useClock';
 /**
- * 后台任务面板：与输入壳同宽的上弹浮层（portal 进 .chat-input-shell 渲染，
+ * 后台任务面板：在输入壳上方留边的浮层（portal 进 .chat-input-shell 渲染，
  * mp-pop mp-pop-up + usePresence；见 BgTasksArea 头注释）。
- * 单任务全宽详情；多任务左列表右详情。列表行可删除已完成记录，头部一键清除。
+ * 左侧任务列表与清理操作，右侧查看选中的任务。
  * 三种详情：
  * - 子代理 = AgentTranscript（与主聊天同构，无输入条）；
  * - 后台终端 = TerminalView 直连 bg-* PTY（实时输出 + 可打字介入）；
  * - 定时器 = 倒计时卡。
  */
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { BgTaskRecord } from '../../../shared/backgroundTasks';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
@@ -19,13 +19,8 @@ import { ChatTranscript } from '../chatSurface/ChatTranscript';
 import { guiTranscriptBinding } from '../chatSurface/guiMessageView';
 import { useRuntimesStore, useSessionStore, useWorkspaceStore } from '../store';
 import type { ChatAvatarContext } from '../../../shared/userAvatar';
+import type { TerminalOutputState } from '../terminal/useTerminalSession';
 import { bgTaskStateText } from './bgTaskStateText';
-
-const KIND_ICON: Record<BgTaskRecord['kind'], string> = {
-  subagent: '◉',
-  shell: '⌘',
-  timer: '⏱'
-};
 
 // ---------- 面板尺寸（右上角拖拽调整；localStorage 记忆，跨开合/重启） ----------
 const BG_SIZE_KEY = 'bg-tasks-pop-size';
@@ -52,7 +47,7 @@ function durationLabel(t: BgTaskRecord): string {
   return `${min}m${sec % 60 ? `${sec % 60}s` : ''}`;
 }
 
-/** 列表 meta：时长；已完成追加结束时刻（HH:mm） */
+/** 任务用时；已结束时追加结束时刻。 */
 function metaLabel(task: BgTaskRecord): string {
   const dur = durationLabel(task);
   if (task.status === 'running' || !task.endedAt) return dur;
@@ -69,43 +64,26 @@ interface TaskItemProps {
 }
 
 function TaskListItem(props: TaskItemProps): React.JSX.Element {
-  const { task, active } = props;
+  const { task, active, onSelect, onRemove } = props;
   const { t } = useTranslation();
+  const status = bgTaskStateText(task);
+  const time = metaLabel(task);
+  const unread = task.unread ? t('有未读结果') : undefined;
   return (
-    // 行内含删除按钮，根不能是 button（禁嵌套交互元素）；键盘经 Enter/Space 选中
-    <div
-      className={`bg-task-item${active ? ' is-active' : ''}`}
-      role="button"
-      tabIndex={0}
-      onClick={props.onSelect}
-      onKeyDown={(e) => {
-        // 行内按钮（删除）的按键不在行级拦截，否则会吃掉按钮的原生 Enter/Space 激活
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          props.onSelect();
-        }
-      }}
-      title={task.detail}
-    >
-      <span className="bg-task-item-icon" aria-hidden>
-        {KIND_ICON[task.kind]}
-      </span>
-      <span className="bg-task-item-body">
+    <div className={`bg-task-item${active ? ' is-active' : ''}`}>
+      <button type="button" className="bg-task-select" aria-pressed={active} onClick={onSelect}
+        aria-description={[status, time, unread].filter(Boolean).join(' · ')}
+        title={[task.label, task.detail, status, time, unread, task.summary].filter(Boolean).join('\n')}>
+        <span className={`bg-task-item-state is-${task.status}`} aria-hidden="true" />
         <span className="bg-task-item-label">{task.label}</span>
-        <span className="bg-task-item-meta">{metaLabel(task)}</span>
-      </span>
-      {task.unread ? <span className="bg-task-item-unread" aria-label={t('有未读结果')} /> : null}
-      {task.status !== 'running' && props.onRemove ? (
+      </button>
+      {task.status !== 'running' && onRemove ? (
         <button
           type="button"
           className="bg-task-item-del"
           title={t('删除任务')}
           aria-label={t('删除任务')}
-          onClick={(e) => {
-            e.stopPropagation();
-            props.onRemove?.();
-          }}
+          onClick={onRemove}
         >
           <IconTrash size={11} />
         </button>
@@ -166,6 +144,47 @@ function SubagentDetail(props: {
   );
 }
 
+function ShellDetail({ task, sessionId, workspaceId, open }: {
+  task: BgTaskRecord;
+  sessionId: string;
+  workspaceId?: string;
+  open: boolean;
+}): React.JSX.Element {
+  const { t } = useTranslation();
+  const [output, setOutput] = useState<TerminalOutputState>('loading');
+
+  const outputHint = output === 'loading' ? t('正在读取终端输出…')
+    : output === 'unavailable' ? t('无法读取终端输出')
+    : task.status === 'running' ? t('等待终端输出…')
+    : t('没有可回放的终端输出');
+  const summary = output !== 'loading' && task.status !== 'running' ? task.summary : undefined;
+
+  return (
+    <section className="bg-task-terminal" aria-label={t('终端输出')}>
+      <TerminalView
+        sessionId={`bg-${task.id}`}
+        workspaceId={task.workspaceId ?? workspaceId}
+        linkSessionId={sessionId}
+        visible={open}
+        cwd={task.cwd}
+        onOutputStateChange={setOutput}
+        header={
+          <pre className="bg-task-command" tabIndex={0} aria-label={t('执行命令')}>
+            <span className="bg-task-command-prompt">{task.cwd ? `${task.cwd}> ` : '$ '}</span>
+            <code>{task.detail}</code>
+          </pre>
+        }
+        emptyHint={output !== 'ready' ? (
+          <div className="bg-task-output-hint">
+            <div role="status">{outputHint}</div>
+            {summary ? <pre>{summary}</pre> : null}
+          </div>
+        ) : null}
+      />
+    </section>
+  );
+}
+
 /** 定时器详情：倒计时卡 */
 function TimerDetail(props: { task: BgTaskRecord; onCancel: () => void }): React.JSX.Element {
   const { task } = props;
@@ -215,6 +234,28 @@ export function BgTasksPanel(props: {
     popRef.current = node;
     props.outerRef?.(node);
   };
+
+  useLayoutEffect(() => {
+    const panel = popRef.current;
+    const shell = panel?.closest('.chat-input-shell');
+    if (!panel || !shell) return;
+    const surface = shell.closest('.chat-surface-view');
+    const updateRoom = (): void => {
+      const anchor = shell.getBoundingClientRect();
+      if (anchor.width === 0) return;
+      const top = Math.max(0, surface?.getBoundingClientRect().top ?? 0);
+      panel.style.setProperty('--bg-tasks-room', `${Math.max(0, anchor.top - top)}px`);
+    };
+    updateRoom();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(updateRoom);
+    observer?.observe(shell);
+    if (surface) observer?.observe(surface);
+    window.addEventListener('resize', updateRoom);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateRoom);
+    };
+  }, []);
 
   // 右上角拖拽：横向拖改宽（右缘跟手）、纵向拖改高（顶缘跟手，底边锚定在输入壳上缘）
   const onResizeStart = (e: React.PointerEvent<HTMLDivElement>): void => {
@@ -267,55 +308,46 @@ export function BgTasksPanel(props: {
       data-mp-stage={props.stage}
       ref={setRoot}
       style={size ? { width: size.w, height: size.h } : undefined}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented) onClose();
+      }}
     >
-      <div className="bg-tasks-head">
-        <span className="bg-tasks-title">{t('后台任务')}</span>
-        <span className="bg-tasks-spacer" />
-        {tasks.some((task) => task.status !== 'running') ? (
-          <button
-            type="button"
-            className="bg-btn ghost"
-            onClick={() => void window.api.bgTasks.clearFinished(sessionId)}
-          >
-            {t('清除已完成')}
-          </button>
-        ) : null}
-        <button type="button" className="bg-btn ghost" onClick={onClose}>
-          {t('关闭面板')}
-        </button>
-      </div>
       {tasks.length === 0 ? (
         <div className="empty-hint bg-task-empty">
           {t('暂无后台任务。可以让 Agent 在后台跑命令或设定时提醒。')}
         </div>
       ) : (
         <div className="bg-tasks-body">
-          <div className="bg-task-list">
-            {tasks.map((t) => (
-              <TaskListItem
-                key={t.id}
-                task={t}
-                active={t.id === effectiveId}
-                onSelect={() => setActiveId(t.id)}
-                onRemove={() => void window.api.bgTasks.remove(t.id)}
-              />
-            ))}
-          </div>
+          <aside className="bg-task-sidebar" aria-label={t('后台任务')}>
+            <div className="bg-task-list">
+              {tasks.map((task) => (
+                <TaskListItem
+                  key={task.id}
+                  task={task}
+                  active={task.id === effectiveId}
+                  onSelect={() => setActiveId(task.id)}
+                  onRemove={() => void window.api.bgTasks.remove(task.id)}
+                />
+              ))}
+            </div>
+            <div className="bg-task-sidebar-actions">
+              {active?.status === 'running' && active.kind !== 'timer' ? (
+                <button type="button" className="bg-btn danger ghost" onClick={() => kill(active.id)}>
+                  {t('终止')}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="bg-btn ghost"
+                disabled={tasks.every((task) => task.status === 'running')}
+                onClick={() => void window.api.bgTasks.clearFinished(sessionId)}
+              >
+                {t('清除已完成')}
+              </button>
+            </div>
+          </aside>
           {active ? (
             <div className="bg-task-detail">
-              <div className="bg-task-head">
-                <span className="bg-task-head-icon" aria-hidden>
-                  {KIND_ICON[active.kind]}
-                </span>
-                <span className="bg-task-head-label">{active.label}</span>
-                <span className={`bg-task-state is-${active.status}`}>{bgTaskStateText(active)}</span>
-                <span className="bg-task-spacer" />
-                {active.status === 'running' ? (
-                  <button type="button" className="bg-btn danger" onClick={() => kill(active.id)}>
-                    {active.kind === 'timer' ? t('取消') : t('终止')}
-                  </button>
-                ) : null}
-              </div>
               {active.kind === 'subagent' ? (
                 <SubagentDetail
                   taskId={active.id}
@@ -326,19 +358,11 @@ export function BgTasksPanel(props: {
                   workspaceId={props.workspaceId}
                 />
               ) : active.kind === 'shell' ? (
-                <div className="bg-task-terminal">
-                  <TerminalView
-                    sessionId={`bg-${active.id}`}
-                    workspaceId={props.workspaceId}
-                    linkSessionId={sessionId}
-                    visible={open}
-                    cwd={props.cwd}
-                  />
-                </div>
+                <ShellDetail key={active.id} task={active} sessionId={sessionId} workspaceId={props.workspaceId} open={open} />
               ) : (
                 <TimerDetail task={active} onCancel={() => kill(active.id)} />
               )}
-              {active.status !== 'running' && active.kind !== 'timer' && active.summary ? (
+              {active.status !== 'running' && active.kind === 'subagent' && active.summary ? (
                 <div className="bg-task-result">{active.summary}</div>
               ) : null}
             </div>

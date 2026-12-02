@@ -46,9 +46,46 @@ test('existing mail returns immediately; bulk reads only returned recipient bodi
   const start=Date.now();const r=await w.read({includeBody:true,unreadOnly:true,limit:2,maxChars:4000});
   assert.ok(Date.now()-start<1000);assert.equal(r.reason,'mail');assert.deepEqual(r.messages.map(m=>m.text),['first','second']);
   assert.match(r.note, /host\.sessions\.observe/);
+  assert.equal(r.hasMore, true);
   assert.ok(JSON.stringify(r).length<=4000);assert.deepEqual(w.ledger().messages.map(m=>m.read),[true,true,false]);
   const next=await w.read({includeBody:true,cursor:r.nextCursor});assert.deepEqual(next.messages.map(m=>m.text),['third']);
+  assert.equal(next.hasMore, false);
   assert.equal(w.ledger().messages[2].read,true);
+});
+
+test('one new message ends the batch while preserving a checkpoint for later arrivals', async () => {
+  const w = world();
+  await w.send('only unread message');
+
+  const page = await w.read();
+  assert.deepEqual(page.messages.map(message => message.text), ['only unread message']);
+  assert.equal(page.hasMore, false);
+  assert.ok(page.nextCursor);
+
+  const empty = await w.read({ cursor: page.nextCursor });
+  assert.equal(empty.reason, 'empty');
+  assert.equal(empty.hasMore, false);
+  assert.deepEqual(empty.messages, []);
+  assert.equal(empty.nextCursor, page.nextCursor);
+
+  await w.send('arrived later');
+  const resumed = await w.read({ cursor: empty.nextCursor });
+  assert.deepEqual(resumed.messages.map(message => message.text), ['arrived later']);
+  assert.equal(resumed.hasMore, false);
+});
+
+test('a single letter with an unread body tail has a next page after its read receipt', async () => {
+  const w = world();
+  await w.send('onetwo');
+
+  const first = await w.read({ length: 3 });
+  assert.equal(first.messages[0].text, 'one');
+  assert.equal(first.unread, 0);
+  assert.equal(first.hasMore, true);
+
+  const last = await w.read({ cursor: first.nextCursor, length: 3 });
+  assert.equal(last.messages[0].text, 'two');
+  assert.equal(last.hasMore, false);
 });
 
 test('unread counts reflect newly opened bodies; cursor continuation can include earlier read mail',async()=>{
@@ -85,7 +122,7 @@ test('JSON character budget and partial-body cursor preserve an escaped long rep
 test('old cursors replay read bodies after lost response; next cursor survives store reinitialization and new arrivals',async()=>{
   const w=world();await w.send('one',{idempotencyKey:'one'});await w.send('two');
   const first=await w.read({includeBody:true,cursor:'start',limit:1});
-  assert.match(first.note,/保存 nextCursor 续收，复用 cursor 可重放/);
+  assert.match(first.note,/hasMore=false 时结束本次读取并保存游标。复用 cursor 可重放/);
   const replay=await w.read({includeBody:true,cursor:first.cursor,unreadOnly:true,limit:1});
   assert.equal(replay.messages[0].id,first.messages[0].id);assert.equal(replay.messages[0].text,'one');
   store.resetMessageStoreChainsForTest();store.setAgentMessagesUserDataDir(w.dir);

@@ -5,7 +5,7 @@ import { applySchedulerDisplayEdit, type SchedulerDisplayEdit } from '../../runt
  */
 import type { OrchestratorHost } from './internal';
 import type { AgentHistoryEvent, ChatMessage } from '../../../shared/types';
-import { isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerForegroundHistoryPage } from '../../../shared/schedulerForeground';
+import { isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, schedulerForegroundHistoryPage } from '../../../shared/schedulerForeground';
 
 // Card updates may ride ordinary tool progress on their private owner. Publish a
 // card once per visible change; the bucket owns the lifetime of the original row.
@@ -56,14 +56,15 @@ export function compactHistoryForRenderer(payload: unknown): unknown {
 export function emit(o: OrchestratorHost, channel: string, payload: unknown): void {
   // Durable event acceptance precedes publication. A failed append must not
   // report a successful message to subscribers or the renderer.
-  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+  if ((channel === 'agent:message' || channel === 'agent:token' || channel === 'agent:done') &&
+      payload && typeof payload === 'object' && !Array.isArray(payload)) {
     const record = payload as Record<string, unknown>;
     const bucket = typeof record.workspaceId === 'string' ? o.buckets?.get(record.workspaceId) : undefined;
     const session = bucket?.schedulerSession;
     if (session) {
       const insertionIndex = channel === 'agent:message' && typeof record.id === 'string' && !session.hasMessage(record.id)
         ? bucket.display.findIndex(message => message.id === record.id) : undefined;
-      session.recordDisplayEvent(channel, record, o.ctx.config.get().liveThinkingOnly !== false,
+      session.recordDisplayEvent(channel, record,
         insertionIndex !== undefined && insertionIndex >= 0 ? insertionIndex : undefined);
     }
   }
@@ -89,7 +90,7 @@ export function commitDisplayEdit(o: OrchestratorHost, workspaceId: string, edit
       visibleIndex++;
     }
   }
-  bucket.schedulerSession?.recordEdit(edit, o.ctx.config.get().liveThinkingOnly !== false);
+  bucket.schedulerSession?.recordEdit(edit);
   bucket.display = applySchedulerDisplayEdit(bucket.display, edit);
   if (bucket.streamingAssistant) bucket.streamingAssistant = bucket.display.find(message => message.id === bucket.streamingAssistant!.id);
   committed?.();
@@ -127,6 +128,7 @@ function publish(o: OrchestratorHost, channel: string, payload: unknown): void {
       console.error('[orchestrator] event listener failed', e);
     }
   }
+  if (channel === 'agent:thinking' || channel === 'agent:tool') return;
   let rendererPayload = payload;
   if (channel === 'agent:history') rendererPayload = compactHistoryForRenderer(payload);
   if (payload && typeof payload === 'object') {
@@ -153,11 +155,12 @@ function publish(o: OrchestratorHost, channel: string, payload: unknown): void {
           }
         }
         rendererPayload = { ...card, workspaceId: record.workspaceId };
-      }
-    } else if (channel === 'agent:done' && record.message && isSchedulerBackgroundMessage(record.message)) {
+      } else rendererPayload = schedulerConversationMessage(message);
+    } else if (channel === 'agent:done' && record.message) {
       // The engine's terminal event still wakes internal mailbox/resume subscribers.
-      return;
-    } else if (record.messageId && (channel === 'agent:token' || channel === 'agent:thinking' || channel === 'agent:tool')) {
+      if (isSchedulerBackgroundMessage(record.message)) return;
+      rendererPayload = { ...record, message: schedulerConversationMessage(record.message) };
+    } else if (record.messageId && channel === 'agent:token') {
       const bucket = record.workspaceId ? o.buckets?.get(record.workspaceId) : undefined;
       const owner = bucket?.streamingAssistant?.id === record.messageId ? bucket.streamingAssistant
         : bucket?.display.find(message => message.id === record.messageId);
@@ -165,7 +168,7 @@ function publish(o: OrchestratorHost, channel: string, payload: unknown): void {
     }
   }
   const sequencedChannels = channel === 'agent:message' || channel === 'agent:token' ||
-    channel === 'agent:thinking' || channel === 'agent:tool' || channel === 'agent:done' ||
+    channel === 'agent:done' ||
     channel === 'agent:history';
   const eventSeq = sequencedChannels ? sequenceFor(o, rendererPayload) : undefined;
   const outgoing = eventSeq === undefined || !rendererPayload || typeof rendererPayload !== 'object'

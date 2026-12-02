@@ -9,7 +9,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'host-projected-catalog-'));
 try {
   const compile = createSharedCompiler(process.cwd(), path.join(temp, 'compiled'));
   const load = p => import(pathToFileURL(compile(p)).href);
-  const { schedulerProjectedCatalog, workerProjectedCatalog, workerPresetProjectedCatalog, ptyProjectedCatalog } = await load('main/capabilities/catalog/projectedCatalog.ts');
+  const { schedulerProjectedCatalog, workerProjectedCatalog, workerPresetProjectedCatalog, ptyProjectedCatalog, extensionWorkerProjectedCatalog } = await load('main/capabilities/catalog/projectedCatalog.ts');
   const { projectHostDescriptions } = await load('main/capabilities/catalog/projectedDescriptions.ts');
   const { routeProjectedHostCall } = await load('main/capabilities/projectedHostRoute.ts');
   const scheduler = schedulerProjectedCatalog();
@@ -57,6 +57,20 @@ try {
   assert.ok(!workerProjectedCatalog(tools, false).some(entry => entry.name === 'host.ask'));
   assert.throws(() => workerProjectedCatalog([tools[0], tools[0]], true), /Duplicate/);
   const pty = ptyProjectedCatalog(true);
+  const workflowPty = ptyProjectedCatalog(true, true);
+  for (const id of ['workflow.submitOutput', 'workflow.readOutput']) {
+    const name = `host.${id}`;
+    for (const catalog of [scheduler, pty, extensionWorkerProjectedCatalog()]) {
+      assert.ok(!catalog.some(entry => entry.name === name), `${name} requires a workflow Worker`);
+    }
+    const entry = workflowPty.find(tool => tool.name === name);
+    assert.deepEqual(entry.sources, [id]);
+    const args = id === 'workflow.submitOutput' ? { output: { verdict: 'pass' } } : { nodeId: 'review' };
+    assert.equal(routeProjectedHostCall(workflowPty, 'worker', name, args).target, id);
+    assert.throws(() => routeProjectedHostCall(workflowPty, 'worker', name, { ...args, runId: 'other' }), /additional properties/);
+  }
+  assert.throws(() => routeProjectedHostCall(workflowPty, 'worker', 'host.workflow.readOutput', { list: true, nodeId: 'review' }), /Invalid parameters/);
+  assert.ok(!scheduler.find(entry => entry.name === 'host.workflow.run').def.parameters.properties.action.enum.includes('submitOutput'));
   for (const catalog of [scheduler, workerPresetProjectedCatalog('gui-full', true), workerPresetProjectedCatalog('acp-subset', true)]) {
     const tool = catalog.find(entry => entry.name === 'host.turnChanges.trackFiles');
     assert(tool, 'explicit review capture reaches each supported model surface');
