@@ -190,6 +190,7 @@
 
 ## 内部审查（audits/）
 
+- [桌面客户端的百倍优化空间](audits/desktop-performance-headroom-2026-12-02.md)
 - [渲染层 useEffect 审查](audits/use-effect-review.md)
 
 ## 外部项目与工具调研（research/）
