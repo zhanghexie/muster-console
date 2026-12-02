@@ -41,6 +41,8 @@ export interface WsAgentBucket {
   /** Append-only scheduler history adapter; display is its current live projection. */
   schedulerSession?: SchedulerSessionAdapter;
   display: ChatMessage[];
+  /** Structural edits replace display. Adding a question can reveal a row in place. */
+  questionVisibilityRevision?: number;
   api: unknown[];
   piSession: PiSessionHandle | null;
   /**

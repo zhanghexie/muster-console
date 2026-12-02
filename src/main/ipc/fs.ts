@@ -195,7 +195,7 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       workspaceId?.trim() || undefined
     )
   );
-  registerHistorySearchIpc('chat', (id, before, limit) => orchestrator.getHistoryRange(id, before, limit), id => `dispatch:${id}`);
+  registerHistorySearchIpc('chat', id => orchestrator.openHistorySearch(id), id => `dispatch:${id}`);
   handle('chat:historyRange', (_e, workspaceId?: string, before?: number, limit?: number, targetMessageId?: string) =>
     orchestrator.getHistoryRange(workspaceId?.trim() || undefined, before, limit, targetMessageId)
   );

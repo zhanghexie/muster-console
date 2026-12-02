@@ -7,6 +7,7 @@
  * 对外 import 路径不变：本模块仍导出 Orchestrator 类，方法多为一步转发。
  */
 import type { AppContext } from '../context';
+import { pagedSearchCursor, schedulerSearchCursor, type SearchCursor } from '../chatHistorySearch';
 import { app } from 'electron';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { randomUUID } from 'node:crypto';
@@ -210,6 +211,14 @@ export class Orchestrator implements OrchestratorHost {
 
   getHistory(workspaceId = this.workspaceId): ChatMessage[] {
     return this.ensureBucket(workspaceId).display;
+  }
+
+  openHistorySearch(workspaceId: string): SearchCursor {
+    const bucket = this.buckets.get(workspaceId);
+    if (!bucket) return pagedSearchCursor((before, limit) => buckets.getColdHistoryRange(this, workspaceId, before, limit));
+    const { display, questionVisibilityRevision } = bucket;
+    return schedulerSearchCursor(display, () => this.buckets.get(workspaceId)?.display === display &&
+      bucket.questionVisibilityRevision === questionVisibilityRevision);
   }
 
   getHistoryRange(workspaceId = this.workspaceId, before?: number, limit = CHAT_HISTORY_PAGE_SIZE, targetMessageId?: string,

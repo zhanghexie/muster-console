@@ -14,7 +14,7 @@ import {
 import { schedulerSqlitePath } from '../../src/main/runtimeKernel/schedulerSqlite';
 import { STALE_TURN_MS } from '../../src/shared/chatStaleTurn';
 import { schedulerForegroundHistoryPage } from '../../src/shared/schedulerForeground';
-import { searchHistoryPages } from '../../src/main/chatHistorySearch';
+import { pagedSearchCursor, searchHistoryBatches } from '../../src/main/chatHistorySearch';
 import type { ChatMessage, ToolCallRecord } from '../../src/shared/types';
 
 const roots: string[] = [];
@@ -79,7 +79,7 @@ describe('SchedulerSessionAdapter SQLite projection', () => {
       expect(read(tail.before, 2).messages.map(m => m.id)).toEqual(['first', 'ambiguous']);
       expect(read(undefined, 1, 'legacy-reply').messages).toEqual([]);
       expect(read(undefined, 1, 'ambiguous')).toMatchObject({ before: 1, total: 4, messages: [{ id: 'ambiguous' }] });
-      const search = (q: string) => searchHistoryPages(read, q, { id: ws, name: ws }, () => true);
+      const search = (q: string) => searchHistoryBatches(() => pagedSearchCursor(read), q, { id: ws, name: ws }, () => true);
       expect((await search('secret')).hits).toEqual([]);
       expect((await search('public last')).hits).toMatchObject([{ messageId: 'last', messageIndex: 3 }]);
     }

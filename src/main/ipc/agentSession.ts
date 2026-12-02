@@ -4,6 +4,7 @@
  */
 import { handle, ipcCaller, type IpcCaller } from './handle';
 import { registerHistorySearchIpc } from './chatSearch';
+import { pagedSearchCursor } from '../chatHistorySearch';
 import { listModelRequests, readModelRequest, readCompressionTrace, recordingToken, setModelRequestRecording } from '../agentSession/modelRequestStore';
 import { publishModelRequestRecording } from '../agentSession/modelRequestEvents';
 import { readModelRequestSource } from '../agentSession/modelRequestSource';
@@ -552,7 +553,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
         ? ctx.agentSessions.planAction(String(args?.sessionId ?? ''), args?.action ?? 'execute')
         : Promise.resolve({ ok: false, error: t('GUI 会话宿主未就绪') })
   );
-  registerHistorySearchIpc('agentSession', (id, before, limit) => ctx.agentSessions?.getHistoryRange(id, before, limit) ?? null);
+  registerHistorySearchIpc('agentSession', id => pagedSearchCursor((before, limit) => ctx.agentSessions?.getHistoryRange(id, before, limit) ?? null));
   const requestSession = (id: string): boolean => {
     if (typeof id !== 'string') return false;
     const workspaceId = modelRequestSchedulerWorkspace(id);
