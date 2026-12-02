@@ -65,6 +65,11 @@ export function editQueuedTurn(
   const msg = display.find((m) => m.id === messageId);
   if (msg) {
     msg.content = content;
+    // Restored queued messages also carry text parts, which take precedence
+    // over content in both the transcript and the SQLite writer.
+    if (msg.parts?.length) {
+      msg.parts = [{ kind: 'text', text: content }, ...msg.parts.filter(part => part.kind !== 'text')];
+    }
   }
   return true;
 }
@@ -114,11 +119,11 @@ export function cancelQueued(o: OrchestratorHost, messageId: string, wsId: strin
 /** 改写一条排队消息的内容（queue 与 display 同步改；未轮到执行的才可改） */
 export function editQueued(o: OrchestratorHost, messageId: string, text: string, wsId: string): boolean {
   const bucket = o.ensureBucket(wsId);
+  const original = bucket.display.find(message => message.id === messageId);
+  if (!original) return false;
+  const message = { ...original };
   const queue = bucket.queue.map(item => ({ ...item }));
-  const display = bucket.display.map(message => message.id === messageId ? { ...message } : message);
-  if (!editQueuedTurn(queue, display, messageId, text)) return false;
-  const message = display.find(item => item.id === messageId);
-  if (!message) return false;
+  if (!editQueuedTurn(queue, [message], messageId, text)) return false;
   commitDisplayEdit(o, wsId, { upsert: [{ message }] }, () => { bucket.queue = queue; });
   o.persistBucket(wsId);
   return true;

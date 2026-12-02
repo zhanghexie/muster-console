@@ -8,6 +8,8 @@ import { schedulerConversationMessage } from '../../shared/schedulerForeground';
 import { STALE_TURN_MS } from '../../shared/chatStaleTurn';
 import { safeScopedKey, userDataStorage } from './storageRootResolver';
 import { SchedulerSqliteStore, schedulerSqlitePath, type SchedulerSqliteSnapshot } from './schedulerSqlite';
+import type { SearchCursor } from '../chatHistorySearch';
+import { CHAT_HISTORY_PAGE_SIZE } from '../../shared/chatHistory';
 import type { SessionLogFactory } from './sessionManager';
 
 export type SchedulerSessionSnapshot = SchedulerSqliteSnapshot;
@@ -104,17 +106,18 @@ export class SchedulerSessionAdapter {
   constructor(private readonly rootDir: string, private readonly workspaceId: string, initial: SchedulerSessionSnapshot, _factory?: SessionLogFactory, forkSessionId?: string) {
     this.sessionId = forkSessionId ?? resolveSchedulerSessionId(rootDir, workspaceId);
     this.store = new SchedulerSqliteStore(rootDir, this.sessionId);
-    this.loadedFromStore = this.store.hasData;
-    if (this.loadedFromStore) this.state = this.store.snapshot();
-    else {
-      this.state = structuredClone({ ...initial, display: initial.display.map(schedulerConversationMessage) });
-      if (initial.display.length || initial.api.length || initial.piSessionFile) {
-        this.store.writeMessages(this.state.display, this.state.api, this.state.piSessionFile, this.state.fork);
+    try {
+      this.loadedFromStore = this.store.hasData;
+      if (!this.loadedFromStore && (initial.display.length || initial.api.length || initial.piSessionFile)) {
+        this.store.writeMessages(initial.display.map(schedulerConversationMessage), initial.api, initial.piSessionFile, initial.fork);
       }
+      this.store.archiveExpired(Date.now() - STALE_TURN_MS);
+      this.state = this.store.snapshot();
+      this.forkSourceRevisionValue = this.store.revision;
+    } catch (error) {
+      this.store.close();
+      throw error;
     }
-    this.archiveExpired();
-    this.state = this.store.snapshot();
-    this.forkSourceRevisionValue = this.store.revision;
   }
 
   get revision(): number { return this.store.revision; }
@@ -184,6 +187,20 @@ export class SchedulerSessionAdapter {
   }
 
   recordEdit(edit: SchedulerDisplayEdit): void {
+    const update = edit.upsert?.length === 1 ? edit.upsert[0].message : undefined;
+    if (update?.role === 'user' && update.queued && !edit.removeIds?.length && !edit.moveToTail?.length) {
+      const index = this.state.display.findIndex(item => item.id === update.id && item.role === 'user' && item.queued);
+      if (index >= 0) {
+        // An existing queued row keeps its ordinal and cannot be a legacy
+        // mailbox wake. Leave all other rows (including archived tools) alone.
+        const message = structuredClone(update);
+        this.archiveExpired();
+        const revision = this.store.replaceParts(message);
+        this.state.display[index] = message;
+        this.forkSourceRevisionValue = revision;
+        return;
+      }
+    }
     this.replaceState({ ...this.state, display: applySchedulerDisplayEdit(this.state.display, edit) });
   }
 
@@ -280,6 +297,37 @@ export function loadSchedulerHistoryRange(rootDir: string, workspaceId: string, 
     const page = store.page(before, limit, targetMessageId, scope);
     return { ...page, messages: sanitizeRestoredSchedulerMessages(page.messages) };
   } finally { store.close(); }
+}
+
+/** Own one connection per cold search. Keep no read transaction across yields
+ * so a concurrent writer or checkpoint never waits for this search to resume. */
+export function openColdSchedulerSearch(rootDir: string, workspaceId: string): SearchCursor {
+  const sessionId = resolveSchedulerSessionId(rootDir, workspaceId);
+  if (!fs.existsSync(schedulerSqlitePath(rootDir, sessionId))) return { next: () => null };
+  const store = new SchedulerSqliteStore(rootDir, sessionId);
+  try {
+    store.archiveExpired(Date.now() - STALE_TURN_MS);
+    const revision = store.historyEditRevision;
+    const through = store.lastOrdinal;
+    let after = -1, visibleCount = 0;
+    return {
+      next() {
+        const page = after < through ? store.foregroundSearchPage(after, through, CHAT_HISTORY_PAGE_SIZE) : undefined;
+        if (resolveSchedulerSessionId(rootDir, workspaceId) !== sessionId || store.historyEditRevision !== revision) {
+          throw new Error('Conversation changed during search; retry the search');
+        }
+        if (page?.lastOrdinal === undefined) return null;
+        after = page.lastOrdinal;
+        const before = visibleCount;
+        visibleCount += page.messages.length;
+        return { before, messages: sanitizeRestoredSchedulerMessages(page.messages) };
+      },
+      close: () => store.close()
+    };
+  } catch (error) {
+    store.close();
+    throw error;
+  }
 }
 
 export function loadSchedulerSessionMetadata(rootDir: string, workspaceId: string, _factory?: SessionLogFactory): { piSessionFile?: string } {

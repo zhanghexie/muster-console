@@ -145,7 +145,7 @@ ok=false）；调度面 `chat:send` 恒回受理成功（队满走 notify 弃置
   不再走 sendNow 丢图；`ChatSurfaceActions.sendNow` 合同同步收紧为纯文本。
 - **取回编辑**：点击行摘要或更多菜单的「取回输入框编辑」，整条文+图回到输入框并出列。
   原草稿非空时以换行追加文字、图片按 id 合并，不覆盖当前输入；附件条可删图/点开灯箱。
-  保存现有队列条目使用主进程 `editQueued`。GUI 派活条目的正文改动沿用原有 automatic 块，显式提交新块时改用新块。
+  保存现有队列条目使用主进程 `editQueued`。调度条目单独提交到 SQLite，恢复过的条目同时更新正文和文本分段，并保留原附件。写入失败时，队列和可见历史保留编辑前的内容。GUI 派活条目的正文改动沿用原有 automatic 块，显式提交新块时改用新块。
 - **重启恢复保留图片**（2026-09-27，调度面）：`collectRestoredQueue` 从 display 的
   `images` 还原队列条目；此前只还 `{id,text}`，出队发给模型时图片丢失。GUI 会话面
   恢复时整条队列按设计剥离（`sanitizeRestoredMessages` 去 queued 标记），不在此列。

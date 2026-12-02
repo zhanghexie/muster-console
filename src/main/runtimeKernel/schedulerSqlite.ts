@@ -185,6 +185,11 @@ export class SchedulerSqliteStore {
     this.file = schedulerSqlitePath(rootDir, sessionId);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     this.db = new DatabaseSync(sqliteFilePath(this.file));
+    try { this.initialize(); }
+    catch (error) { this.db.close(); throw error; }
+  }
+
+  private initialize(): void {
     this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=3000; PRAGMA foreign_keys=ON;');
     this.db.exec(SCHEMA);
     if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version) < 2) {
@@ -219,6 +224,15 @@ export class SchedulerSqliteStore {
     return revision;
   }
 
+  /** Legacy writers only advance revision, so their changes also invalidate a
+   * cold cursor. Appends and metadata writes leave every existing rank intact. */
+  get historyEditRevision(): number {
+    const row = this.db.prepare(`SELECT CAST(value AS INTEGER) - COALESCE(
+      (SELECT CAST(value AS INTEGER) FROM scheduler_meta WHERE key='prefix_preserving_writes'), 0
+    ) AS revision FROM scheduler_meta WHERE key='revision'`).get();
+    return Number(row!.revision);
+  }
+
   private transaction<T>(action: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
     try {
@@ -231,23 +245,30 @@ export class SchedulerSqliteStore {
     }
   }
 
-  private bumpRevision(): number {
+  private bumpRevision(preservesHistoryPrefix = false): number {
     const next = this.revision + 1;
     this.db.prepare("UPDATE scheduler_meta SET value=? WHERE key='revision'").run(String(next));
+    if (preservesHistoryPrefix) {
+      this.db.prepare(`INSERT INTO scheduler_meta(key,value) VALUES('prefix_preserving_writes','1')
+        ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1`).run();
+    }
     return next;
   }
 
-  private insertMessage(message: ChatMessage, index?: number): void {
+  private insertMessage(message: ChatMessage, index?: number): boolean {
     const existing = this.db.prepare('SELECT ordinal FROM scheduler_message WHERE id=?').get(message.id) as { ordinal: number } | undefined;
     let ordinal = existing?.ordinal;
+    let appended = false;
     if (ordinal === undefined) {
       if (index !== undefined) {
-        this.db.prepare('UPDATE scheduler_message SET ordinal=-ordinal-1 WHERE ordinal>=?').run(Math.max(0, index));
-        this.db.prepare('UPDATE scheduler_message SET ordinal=-ordinal WHERE ordinal<0').run();
+        const shifted = this.db.prepare('UPDATE scheduler_message SET ordinal=-ordinal-1 WHERE ordinal>=?').run(Math.max(0, index));
+        appended = shifted.changes === 0;
+        if (!appended) this.db.prepare('UPDATE scheduler_message SET ordinal=-ordinal WHERE ordinal<0').run();
         ordinal = Math.max(0, index);
       } else {
         const row = this.db.prepare('SELECT COALESCE(MAX(ordinal)+1,0) AS ordinal FROM scheduler_message').get() as { ordinal: number };
         ordinal = row.ordinal;
+        appended = true;
       }
     }
     this.db.prepare(`INSERT INTO scheduler_message(id,ordinal,role,created_at,finished_at,archived,meta_json)
@@ -258,6 +279,7 @@ export class SchedulerSqliteStore {
       .run(message.id, ordinal, message.role, message.createdAt, message.finishedAt ?? null,
         0, messageMeta(message));
     this.replaceTextParts(message);
+    return appended;
   }
 
   private replaceTextParts(message: ChatMessage): void {
@@ -270,7 +292,10 @@ export class SchedulerSqliteStore {
   }
 
   writeMessage(message: ChatMessage, index?: number): number {
-    return this.transaction(() => { this.insertMessage(message, index); return this.bumpRevision(); });
+    return this.transaction(() => {
+      const appended = this.insertMessage(message, index);
+      return this.bumpRevision(appended);
+    });
   }
 
   writeDelta(id: string, token: string, extend: boolean): number {
@@ -289,9 +314,10 @@ export class SchedulerSqliteStore {
   replaceParts(message: ChatMessage): number {
     return this.transaction(() => {
       this.replaceTextParts(message);
-      this.db.prepare('UPDATE scheduler_message SET role=?,created_at=?,finished_at=?,archived=?,meta_json=? WHERE id=?')
+      const result = this.db.prepare('UPDATE scheduler_message SET role=?,created_at=?,finished_at=?,archived=?,meta_json=? WHERE id=?')
         .run(message.role, message.createdAt, message.finishedAt ?? null, message.archived ? 1 : 0,
           messageMeta(message), message.id);
+      if (result.changes !== 1) throw new Error('Scheduler message no longer exists');
       return this.bumpRevision();
     });
   }
@@ -325,14 +351,14 @@ export class SchedulerSqliteStore {
       this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('api_json',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(json(api));
       if (piSessionFile === undefined) this.db.prepare("DELETE FROM scheduler_meta WHERE key='pi_session_file'").run();
       else this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('pi_session_file',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(piSessionFile);
-      return this.bumpRevision();
+      return this.bumpRevision(true);
     });
   }
 
   writeFork(fork: SchedulerSqliteSnapshot['fork']): number {
     return this.transaction(() => {
       this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('fork_json',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(json(fork));
-      return this.bumpRevision();
+      return this.bumpRevision(true);
     });
   }
 
@@ -387,6 +413,16 @@ export class SchedulerSqliteStore {
     return row?.value ? { piSessionFile: row.value } : {};
   }
 
+  get lastOrdinal(): number {
+    return Number(this.db.prepare('SELECT COALESCE(MAX(ordinal),-1) AS last FROM scheduler_message').get()!.last);
+  }
+
+  foregroundSearchPage(after: number, through: number, limit: number) {
+    const rows = this.db.prepare(`SELECT * FROM scheduler_message WHERE ${FOREGROUND} AND ordinal>? AND ordinal<=?
+      ORDER BY ordinal LIMIT ?`).all(after, through, limit) as StoredMessage[];
+    return { messages: this.readMessages(rows, true), lastOrdinal: rows.at(-1)?.ordinal };
+  }
+
   page(before?: number, limit?: number, targetMessageId?: string, scope: SchedulerHistoryScope = 'foreground'): { messages: ChatMessage[]; before: number; total: number; hasEarlier: boolean } {
     const foreground = scope === 'foreground';
     const where = foreground ? FOREGROUND : '1';
@@ -402,23 +438,22 @@ export class SchedulerSqliteStore {
     const rows = this.db.prepare(`SELECT * FROM scheduler_message WHERE ${where} ORDER BY ordinal ${fromEnd ? 'DESC' : 'ASC'} LIMIT ? OFFSET ?`)
       .all(bounds.end - bounds.start, fromEnd ? total - bounds.end : bounds.start) as StoredMessage[];
     if (fromEnd) rows.reverse();
+    return { messages: this.readMessages(rows, foreground), before: bounds.start, total, hasEarlier: bounds.start > 0 };
+  }
+
+  private readMessages(rows: StoredMessage[], foreground: boolean): ChatMessage[] {
     const partStmt = this.db.prepare('SELECT ordinal,kind,text,tool_id FROM scheduler_part WHERE message_id=? ORDER BY ordinal');
     const toolStmt = this.db.prepare('SELECT tool_id,ordinal,name,arguments,input_json,result,status,preview_path,patch,started_at,finished_at FROM scheduler_tool WHERE message_id=? ORDER BY ordinal');
-    return {
-      messages: rows.map(row => {
-        const meta = JSON.parse(row.meta_json) as ChatMessage;
-        if (foreground && isSchedulerBackgroundMessage({ ...meta, id: row.id, role: row.role })) {
-          const card = projectSchedulerForegroundMessage(restoreMessage(row, [], [], meta));
-          if (!card) throw new Error('Scheduler foreground index returned an internal message');
-          return card;
-        }
-        const message = restoreMessage(row, partStmt.all(row.id) as StoredPart[], toolStmt.all(row.id) as StoredTool[], meta);
-        return foreground ? schedulerConversationMessage(message) : message;
-      }),
-      before: bounds.start,
-      total,
-      hasEarlier: bounds.start > 0
-    };
+    return rows.map(row => {
+      const meta = JSON.parse(row.meta_json) as ChatMessage;
+      if (foreground && isSchedulerBackgroundMessage({ ...meta, id: row.id, role: row.role })) {
+        const card = projectSchedulerForegroundMessage(restoreMessage(row, [], [], meta));
+        if (!card) throw new Error('Scheduler foreground index returned an internal message');
+        return card;
+      }
+      const message = restoreMessage(row, partStmt.all(row.id) as StoredPart[], toolStmt.all(row.id) as StoredTool[], meta);
+      return foreground ? schedulerConversationMessage(message) : message;
+    });
   }
 
   close(): void {
