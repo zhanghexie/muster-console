@@ -28,6 +28,8 @@ npm run deploy -- --secrets-file .dev.vars.production
 
 桌面配置 `MUSTER_MOBILE_RENDEZVOUS_URL` 为这个 HTTPS origin，配置 `MUSTER_MOBILE_RENDEZVOUS_KEY` 为同一个部署密钥。桌面通过 `GET /mobile/v1/host` 升级，附带 Bearer 凭据及 `X-Muster-Host-Id`。启用公网后重新生成邀请可把信令地址及所选 STUN 发给已有手机。可用 Cloudflare 公共 STUN `stun:stun.cloudflare.com:3478`，也可以用 `MUSTER_MOBILE_STUN_URLS` 指向自己的 STUN。
 
+本机开发可以把这两个变量写入工作树根目录的 `.env.muster-mobile.local`，然后在该目录运行 `npm run dev`。桌面设置显示「公网信令已连接」后，再生成配对码。
+
 公网只发布 Worker 的 HTTPS 入口。桌面主动发出 WSS 连接，桌面网页网关留在本地网络。
 
 部署密钥在自建服务和该服务的桌面宿主间共享。手机配对密钥独立保存，握手证明由两端校验。Worker 不保存 SDP、配对凭据或会话内容。需要向互不信任的用户分发宿主注册权限时，应使用各自的 Worker 与密钥。

@@ -63,6 +63,8 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 | MUSTER_MOBILE_RENDEZVOUS_HOST、MUSTER_MOBILE_RENDEZVOUS_PORT | 可选信令监听覆盖 |
 | MUSTER_MOBILE_STUN_URLS | 可选的逗号分隔 STUN 地址，随新的配对码发给手机。有效的非环回 HTTPS 公网信令未配置覆盖时使用 `stun:stun.cloudflare.com:3478` |
 
+开发沙箱可以在当前工作树根目录的 `.env.muster-mobile.local` 写入 `MUSTER_MOBILE_RENDEZVOUS_URL`、`MUSTER_MOBILE_RENDEZVOUS_KEY` 和可选的 `MUSTER_MOBILE_STUN_URLS`，然后直接运行 `npm run dev`。该文件由 Git 忽略。启动环境显式提供地址或密钥时，需要在同一环境里提供配套的另一项。缺少本机配置时，开发桌面使用局域网配对。正式安装和 `dev:no-sandbox` 从启动环境获取桌面信令配置。
+
 公网入口接收手机的 HTTPS `POST /mobile/v1/connect` 和桌面发起的 WSS `/mobile/v1/host`。自托管反向代理保留升级请求的 `Authorization` 和 `X-Muster-Host-Id`。Cloudflare 每台电脑对应一个可休眠的 Durable Object，保留一条供后续建连使用的 WebSocket。同一台电脑上的多部手机共用这条信令注册，每对已配对设备建立自己的加密 WebRTC DataChannel。信令只转发签名的直连协商，采用直连候选地址，聊天、审批、文件和图片均由设备互传。
 
 启用公网后使用新的配对码给手机下发公网入口与 STUN 地址。此前的局域网配对继续适用于原来的地址。混合邀请会给局域网短暂的尝试时间，并为公网协商预留独立的超时，成功后优先复用有效地址。电脑需要保持运行，遇到无法穿透的网络会提示直连失败。锁屏时手机可能被系统挂起，回到前台会恢复设备和会话状态。

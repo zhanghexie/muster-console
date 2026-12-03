@@ -8,11 +8,37 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseEnv } from 'node:util';
 import { freeDevPorts, rendererDevPort } from './free-dev-port.mjs';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cli = path.join(path.dirname(require.resolve('electron-vite/package.json')), 'bin', 'electron-vite.js');
+const mobileDevEnvFile = '.env.muster-mobile.local';
+
+function devEnvironment(electronExecPath) {
+  const env = { ...process.env, ELECTRON_EXEC_PATH: electronExecPath };
+  // Treat an origin and its credential as a pair. An explicit origin must
+  // never inherit the credential for a different origin from the local file.
+  if (env.MUSTER_NO_SANDBOX === '1' || env.MUSTER_MOBILE_RENDEZVOUS_URL !== undefined || env.MUSTER_MOBILE_RENDEZVOUS_KEY !== undefined) {
+    return env;
+  }
+  try {
+    const local = parseEnv(fs.readFileSync(path.join(root, mobileDevEnvFile), 'utf8'));
+    const origin = local.MUSTER_MOBILE_RENDEZVOUS_URL?.trim();
+    const key = local.MUSTER_MOBILE_RENDEZVOUS_KEY?.trim();
+    if (!origin || !key) {
+      console.warn(`[dev] ${mobileDevEnvFile} 缺少公网信令地址或密钥，将使用局域网配对。`);
+      return env;
+    }
+    env.MUSTER_MOBILE_RENDEZVOUS_URL = origin;
+    env.MUSTER_MOBILE_RENDEZVOUS_KEY = key;
+    env.MUSTER_MOBILE_STUN_URLS ??= local.MUSTER_MOBILE_STUN_URLS;
+  } catch (error) {
+    if (error.code !== 'ENOENT') console.warn(`[dev] 无法读取 ${mobileDevEnvFile}，将使用局域网配对。`);
+  }
+  return env;
+}
 
 /**
  * electron-vite's dev build can start Electron before the main-process asset
@@ -70,7 +96,7 @@ export async function runElectronVite() {
   const child = spawn(process.execPath, [cli, 'dev', ...process.argv.slice(2)], {
     stdio: 'inherit',
     cwd: root,
-    env: { ...process.env, ELECTRON_EXEC_PATH: electronExecPath },
+    env: devEnvironment(electronExecPath),
     detached: process.platform !== 'win32',
     windowsHide: false
   });
