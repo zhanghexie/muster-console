@@ -299,6 +299,10 @@ export class MobileController {
     clearInterval(this.threadTimer);
     if (this.active || this.keepConnected) {
       this.snapshotTimer = setInterval(() => {
+        const epoch = this.networkEpoch;
+        this.updateNetworkRoute(this.readNetworkRoute());
+        // A route change cancels the old reads and starts a new round if connected.
+        if (this.networkEpoch !== epoch) return;
         void this.pollDevices(false);
         if (!this.active) void this.readActiveThread();
       }, this.active ? SNAPSHOT_INTERVAL : BACKGROUND_INTERVAL);

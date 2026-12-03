@@ -1203,3 +1203,72 @@ test('only the explicit Android lease schedules background reconnect work', asyn
   await jest.advanceTimersByTimeAsync(35_000);
   expect(mockConnect).toHaveBeenCalledTimes(1);
 });
+
+test('a locked Android client recovers both peers even if the restored route callback is missed', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  let route: string | null | undefined = 'wifi';
+  const lists = jest.fn(async (_hostId: string) => snapshot());
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    connection: { online: true, close: jest.fn(), request: () => lists(record.host.id) },
+    host: record.host, endpoint: record.endpoints[0],
+  }));
+  const client = new MobileController(() => route);
+  client.updateNetworkRoute(route);
+  client.setForeground(true);
+  await client.start();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['online', 'online']);
+
+  client.setKeepConnected(true);
+  client.setForeground(false);
+  route = null;
+  client.updateNetworkRoute(null);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['offline', 'offline']);
+  mockConnect.mockClear();
+  lists.mockClear();
+
+  route = 'cellular';
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(mockConnect.mock.calls.map(([record]) => record.host.id)).toEqual([host, otherHost]);
+  expect(lists.mock.calls).toEqual([[host], [otherHost]]);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['online', 'online']);
+
+  await jest.advanceTimersByTimeAsync(30_000);
+  route = undefined;
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(mockConnect).toHaveBeenCalledTimes(2);
+  expect(lists.mock.calls).toEqual([[host], [otherHost], [host], [otherHost], [host], [otherHost]]);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['online', 'online']);
+  client.setKeepConnected(false);
+});
+
+test('the first locked poll detects a silently lost route before using either old peer', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  let route: string | null = 'wifi';
+  const peers = [host, otherHost].map(id => ({
+    id, online: true, close: jest.fn(), request: jest.fn(async () => snapshot()),
+  }));
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    connection: peers.find(peer => peer.id === record.host.id),
+    host: record.host, endpoint: record.endpoints[0],
+  }));
+  const client = new MobileController(() => route);
+  client.updateNetworkRoute(route);
+  client.setForeground(true);
+  await client.start();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['online', 'online']);
+  expect(peers.map(peer => peer.request.mock.calls.length)).toEqual([1, 1]);
+
+  client.setKeepConnected(true);
+  client.setForeground(false);
+  route = null;
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['offline', 'offline']);
+  expect(peers.map(peer => peer.request.mock.calls.length)).toEqual([1, 1]);
+  expect(peers.map(peer => peer.close.mock.calls.length)).toEqual([1, 1]);
+  expect(client.getSnapshot().recent).toHaveLength(2);
+  client.setKeepConnected(false);
+});

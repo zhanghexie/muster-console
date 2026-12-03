@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
-import { Animated, Clipboard, Image } from 'react-native';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
+import { Animated, Clipboard, FlatList, Image } from 'react-native';
 import type { MobileMessage } from '@muster/mobile-protocol';
 import type { MobileModel, MobileOpenThread } from '../../model';
 import { ThreadScreen } from '../Thread';
@@ -11,24 +11,50 @@ jest.mock('react-native-safe-area-context', () => jest.requireActual('react-nati
 const reference = { hostId: 'desktop', kind: 'agent', id: 'team' } as const;
 const uri = 'file:///cache/picture.png';
 
-function Preview({ message, loadImage = async () => uri, onInitialViewportReady, loading = false }: {
-  message?: MobileMessage; loadImage?: MobileModel['loadImage']; onInitialViewportReady?: () => void; loading?: boolean;
+function Preview({ message, messages, olderThan, loadOlder, loadImage = async () => uri, onInitialViewportReady, loading = false }: {
+  message?: MobileMessage; messages?: MobileMessage[]; olderThan?: number; loadOlder?: MobileModel['loadOlder'];
+  loadImage?: MobileModel['loadImage']; onInitialViewportReady?: () => void; loading?: boolean;
 }) {
   const { colors } = useMobileTheme();
   const noop = async () => {};
   const model: MobileModel = {
     ready: true, refreshing: false, devices: [], recent: [], refresh: noop, pair: noop, removeHost: noop, retryHost: noop,
-    openThread: noop, removeRecent: noop, closeThread: jest.fn(), loadOlder: noop, loadImage, send: noop,
+    openThread: noop, removeRecent: noop, closeThread: jest.fn(), loadOlder: loadOlder ?? noop, loadImage, send: noop,
     draftText: () => undefined, rememberDraftText: jest.fn(), approve: noop, answer: noop,
   };
   const thread: MobileOpenThread = {
     ref: reference, loading, hostName: '桌面', data: loading ? undefined : {
       type: 'thread', target: reference, workspaceId: 'team', workspaceName: '工作区', title: '消息',
-      phase: 'idle', updatedAt: 1, canSend: true, messages: message ? [message] : [],
+      phase: 'idle', updatedAt: 1, canSend: true, messages: messages ?? (message ? [message] : []), olderThan,
     },
   };
   return <ThreadScreen colors={colors} model={model} thread={thread} initialDraft="" rememberDraft={jest.fn()} close={jest.fn()}
+    device={loadOlder ? { id: reference.hostId, name: '桌面', platform: 'darwin', state: 'online', agents: [], conversations: [] } : undefined}
     onInitialViewportReady={onInitialViewportReady} />;
+}
+
+function reply(id: string): MobileMessage {
+  return { id, role: 'assistant', text: id, createdAt: 1 };
+}
+
+function scrollFeed(height: number, y: number) {
+  fireEvent.scroll(screen.getByTestId('thread-feed'), { nativeEvent: {
+    contentSize: { height }, contentOffset: { y }, layoutMeasurement: { height: 300 },
+  } });
+}
+
+function measureFeed(height: number) {
+  const feed = screen.getByTestId('thread-feed');
+  fireEvent(feed, 'layout', { nativeEvent: { layout: { width: 380, height: 300 } } });
+  fireEvent(feed, 'contentSizeChange', 380, height);
+}
+
+function readEarlier(height: number) {
+  const feed = screen.getByTestId('thread-feed');
+  fireEvent(feed, 'scrollBeginDrag');
+  scrollFeed(height, 40);
+  fireEvent(feed, 'scrollEndDrag', { nativeEvent: {} });
+  expect(screen.getByTestId('thread-jump-latest')).toBeOnTheScreen();
 }
 
 beforeEach(() => {
@@ -129,4 +155,55 @@ test('waits through loading and exposes the empty conversation after a real view
   expect(ready).not.toHaveBeenCalled();
   fireEvent(feed, 'layout', { nativeEvent: { layout: { width: 380, height: 300 } } });
   expect(ready).toHaveBeenCalledTimes(1);
+});
+
+test('clears the reading shortcut after an authoritative empty reset before a new short reply', () => {
+  const view = render(<Preview messages={[reply('原来最早的回复'), reply('原来最新的回复')]} />);
+  measureFeed(1100);
+  readEarlier(1100);
+
+  view.rerender(<Preview />);
+  measureFeed(180);
+  expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+  view.rerender(<Preview message={reply('重置后的新回复')} />);
+  expect(screen.getByText('重置后的新回复')).toBeOnTheScreen();
+  // A short transcript fits without emitting a native scroll event.
+  expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+});
+
+test('a measured replacement that fits the viewport clears the shortcut even without an empty frame', () => {
+  const view = render(<Preview messages={[reply('很长的前文'), reply('很长的末尾')]} />);
+  measureFeed(1100);
+  readEarlier(1100);
+  view.rerender(<Preview message={reply('新的短会话')} />);
+  fireEvent(screen.getByTestId('thread-feed'), 'contentSizeChange', 380, 240);
+  expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+});
+
+test('prepending older history or receiving a reply while reading does not force an offset change', async () => {
+  jest.spyOn(FlatList.prototype, 'getNativeScrollRef').mockReturnValue(null);
+  const scrollToOffset = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+  const loadOlder = jest.fn(async () => {});
+  const current = reply('正在读的消息');
+  const old = reply('更早的消息');
+  const incoming = reply('收到的新消息');
+  const view = render(<Preview messages={[current]} olderThan={4} loadOlder={loadOlder} />);
+  measureFeed(1100);
+  readEarlier(1100);
+  scrollToOffset.mockClear();
+
+  await act(async () => fireEvent.press(screen.getByTestId('load-older')));
+  expect(loadOlder).toHaveBeenCalledWith(reference);
+  view.rerender(<Preview messages={[old, current]} olderThan={1} loadOlder={loadOlder} />);
+  fireEvent(screen.getByTestId('thread-feed'), 'contentSizeChange', 380, 1500);
+  view.rerender(<Preview messages={[old, current, incoming]} olderThan={1} loadOlder={loadOlder} />);
+  fireEvent(screen.getByTestId('thread-feed'), 'contentSizeChange', 380, 1550);
+  expect(scrollToOffset).not.toHaveBeenCalled();
+  expect(screen.getByTestId('thread-jump-latest')).toBeOnTheScreen();
+
+  fireEvent.press(screen.getByTestId('thread-jump-latest'));
+  expect(scrollToOffset).toHaveBeenLastCalledWith({ animated: true, offset: 1250 });
+  scrollFeed(1550, 1250);
+  expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+  readEarlier(1550);
 });

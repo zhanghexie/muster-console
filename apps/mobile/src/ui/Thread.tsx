@@ -308,19 +308,36 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   const canSend = available && !!thread.data?.canSend;
   const rawMessages = thread.data?.messages;
   const messages = useMemo(() => conversationTranscript(rawMessages ?? []), [rawMessages]);
+  const authoritativeEmpty = rawMessages?.length === 0 && thread.data?.olderThan === undefined;
   const terminalOutput = rawMessages?.some(message => message.role === 'system' && message.id === `terminal:${thread.ref.id}`);
   const connectionNotice = device?.state === 'connecting' ? '正在重新连接电脑。'
     : thread.error ?? (!available ? '设备离线。恢复连接后可以发送和审批。' : undefined);
+
+  const cancelEndAlignment = useCallback(() => {
+    const { frame } = alignment.current;
+    if (frame !== undefined) cancelAnimationFrame(frame);
+    alignment.current = { retries: 0 };
+  }, []);
 
   useEffect(() => {
     attached.current = true;
     return () => {
       attached.current = false;
-      const { frame } = alignment.current;
-      if (frame !== undefined) cancelAnimationFrame(frame);
-      alignment.current = { retries: 0 };
+      cancelEndAlignment();
     };
-  }, []);
+  }, [cancelEndAlignment]);
+
+  useLayoutEffect(() => {
+    if (!authoritativeEmpty) return;
+    // Reading position belongs to the old history. An empty page with an
+    // earlier cursor can still be part of that history.
+    cancelEndAlignment();
+    scrollMode.current = 'follow';
+    userScroll.current = false;
+    dragging.current = false;
+    feedSize.current.offset = 0;
+    setShowLatest(false);
+  }, [authoritativeEmpty, cancelEndAlignment]);
 
   const closeOverlay = useCallback(() => setOverlay(undefined), []);
   useEffect(() => {
@@ -419,12 +436,6 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     }
   }
 
-  function cancelEndAlignment() {
-    const { frame } = alignment.current;
-    if (frame !== undefined) cancelAnimationFrame(frame);
-    alignment.current = { retries: 0 };
-  }
-
   function confirmEndAlignment() {
     const pending = alignment.current;
     if (pending.frame !== undefined || !pending.retries || scrollMode.current !== 'follow' || dragging.current || isLoadingOlder.current) return;
@@ -474,9 +485,11 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   }
 
   function followLayout() {
-    if (scrollMode.current === 'reading' || dragging.current || isLoadingOlder.current || !messages.length) return;
+    if (dragging.current || isLoadingOlder.current || !messages.length) return;
     if (!feedSize.current.contentHeight || !feedSize.current.viewportHeight) return;
-    if (endOffset() <= END_ALIGNMENT_TOLERANCE) reportInitialViewport();
+    const fitsViewport = endOffset() <= END_ALIGNMENT_TOLERANCE;
+    if (scrollMode.current === 'reading' && !fitsViewport) return;
+    if (fitsViewport) reportInitialViewport();
     // The keyboard and loading media change the viewport or content height.
     // A short alignment check also allows for a final native layout pass.
     jumpToLatest(false);
@@ -508,12 +521,16 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
               keyboardShouldPersistTaps="handled"
               onScroll={trackScroll}
               onScrollBeginDrag={() => {
+                if (!messages.length) return;
                 cancelEndAlignment();
                 dragging.current = true;
                 userScroll.current = true;
                 scrollMode.current = 'reading';
               }}
-              onScrollEndDrag={() => { dragging.current = false; }}
+              onScrollEndDrag={() => {
+                dragging.current = false;
+                if (endOffset() <= END_ALIGNMENT_TOLERANCE) followLayout();
+              }}
               onMomentumScrollEnd={event => {
                 trackScroll(event);
                 if (scrollMode.current === 'jumping') jumpToLatest(false);
