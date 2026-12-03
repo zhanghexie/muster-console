@@ -23,6 +23,7 @@ jest.mock('../../update/androidUpdate', () => ({
 
 const release = { versionCode: 2, versionName: '0.1.2', sizeBytes: 1048576 };
 const installed = { enabled: true, versionCode: 1, versionName: '0.1.1', available: null, downloaded: null };
+const verificationFailure = 'Android 无法完成开发者验证，请检查网络。若重试仍失败，请联系发布方。';
 const initialAppState = AppState.currentState;
 
 beforeEach(() => {
@@ -336,6 +337,29 @@ test('switching to a newer offer clears the older download failure and retry lab
   expect(screen.getByRole('button', { name: '下载更新' })).toBeEnabled();
 });
 
+test('a developer verification failure keeps the verified package ready for another install attempt', async () => {
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValue({ ...installed, available: release, downloaded: release });
+  jest.mocked(requestAndroidUpdateInstall).mockResolvedValue('requested');
+  render(<AndroidUpdatePanel />);
+  const install = await screen.findByRole('button', { name: '安装更新' });
+  await act(async () => { fireEvent.press(install); });
+  expect(requestAndroidUpdateInstall).toHaveBeenCalledWith(release.versionCode);
+  const [[report]] = jest.mocked(addAndroidUpdateInstallListener).mock.calls;
+  act(() => report({ state: 'verification-failed', versionCode: release.versionCode }));
+
+  expect(screen.getByText(verificationFailure)).toBeTruthy();
+  expect(screen.queryByText('已取消安装，可以稍后继续。')).toBeNull();
+  expect(screen.getByRole('button', { name: '安装更新' })).toBeEnabled();
+  await act(async () => { fireEvent.press(screen.getByRole('button', { name: '安装更新' })); });
+  expect(requestAndroidUpdateInstall).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText(verificationFailure)).toBeNull();
+  expect(downloadAndroidUpdate).not.toHaveBeenCalled();
+
+  act(() => report({ state: 'cancelled', versionCode: release.versionCode }));
+  expect(screen.getByText('已取消安装，可以稍后继续。')).toBeTruthy();
+  expect(screen.queryByText(verificationFailure)).toBeNull();
+});
+
 test('an older Android installation callback cannot display a notice for the new update', async () => {
   const next = { ...release, versionCode: 3, versionName: '0.1.3' };
   jest.mocked(getAndroidUpdateStatus)
@@ -352,6 +376,8 @@ test('an older Android installation callback cannot display a notice for the new
   expect(screen.queryByText('已取消安装，可以稍后继续。')).toBeNull();
   act(() => report({ state: 'failed', versionCode: release.versionCode }));
   expect(screen.queryByText('Android 未能安装更新，请重新检查。')).toBeNull();
+  act(() => report({ state: 'verification-failed', versionCode: release.versionCode }));
+  expect(screen.queryByText(verificationFailure)).toBeNull();
   expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(2);
   act(() => report({ state: 'confirmation-ready', versionCode: next.versionCode }));
   expect(screen.getByText('请点「安装更新」，打开 Android 安装确认。')).toBeTruthy();

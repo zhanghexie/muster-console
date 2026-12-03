@@ -33,7 +33,7 @@ export type AndroidUpdateInstallResult = 'requested' | 'permission-required';
 
 export interface AndroidUpdateInstallEvent {
   versionCode: number;
-  state: 'confirmation-ready' | 'confirmation-opened' | 'cancelled' | 'failed' | 'installed';
+  state: 'confirmation-ready' | 'confirmation-opened' | 'cancelled' | 'verification-failed' | 'failed' | 'installed';
 }
 
 type UpdateEvents = {

@@ -26,6 +26,9 @@ import java.util.concurrent.CancellationException
 import kotlin.coroutines.coroutineContext
 
 private const val INSTALL_TOKEN = "expo.modules.musterandroidupdater.INSTALL_TOKEN"
+// The PackageInstaller constant for this extra was introduced in SDK 36.1.
+private const val DEVELOPER_VERIFICATION_FAILURE_REASON =
+  "android.content.pm.extra.DEVELOPER_VERIFICATION_FAILURE_REASON"
 private val updateStatus = UpdateStatusTracker()
 
 internal enum class InstallPhase { PREPARING, AWAITING_CONFIRMATION, HANDED_TO_ANDROID }
@@ -37,6 +40,13 @@ internal fun resolveInstallRequest(versionCode: Int, activeVersion: Int?, phase:
   activeVersion == versionCode -> InstallRequest.CONTINUE
   versionCode > activeVersion && phase == InstallPhase.AWAITING_CONFIRMATION -> InstallRequest.REPLACE
   else -> InstallRequest.WAIT
+}
+
+internal fun terminalInstallState(status: Int, hasExtra: (String) -> Boolean): String = when (status) {
+  PackageInstaller.STATUS_SUCCESS -> "installed"
+  PackageInstaller.STATUS_FAILURE_ABORTED ->
+    if (hasExtra(DEVELOPER_VERIFICATION_FAILURE_REASON)) "verification-failed" else "cancelled"
+  else -> "failed"
 }
 
 class UpdateInstallReceiver : BroadcastReceiver() {
@@ -268,16 +278,15 @@ class MusterAndroidUpdaterModule : Module() {
   private fun installStatus(intent: Intent) {
     val active = install ?: return
     if (intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1) != active.id || intent.getStringExtra(INSTALL_TOKEN) != active.token) return
-    when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
+    val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+    when (status) {
       PackageInstaller.STATUS_PENDING_USER_ACTION -> {
         active.confirmation = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
           else intent.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent
         if (active.confirmation == null) endInstall(active, "failed", abandon = true)
         else showConfirmation(active)
       }
-      PackageInstaller.STATUS_SUCCESS -> endInstall(active, "installed")
-      PackageInstaller.STATUS_FAILURE_ABORTED -> endInstall(active, "cancelled")
-      else -> endInstall(active, "failed")
+      else -> endInstall(active, terminalInstallState(status, intent::hasExtra))
     }
   }
 

@@ -159,6 +159,9 @@ export function AndroidUpdatePanel() {
       if (state === 'confirmation-ready') setInstallNotice({ versionCode, text: '请点「安装更新」，打开 Android 安装确认。' });
       if (state === 'confirmation-opened') setInstallNotice({ versionCode, text: '请在 Android 安装界面确认。' });
       if (state === 'cancelled') setInstallNotice({ versionCode, text: '已取消安装，可以稍后继续。' });
+      if (state === 'verification-failed') {
+        setInstallNotice({ versionCode, text: 'Android 无法完成开发者验证，请检查网络。若重试仍失败，请联系发布方。', error: true });
+      }
       if (state === 'failed') {
         setInstallNotice({ versionCode, text: 'Android 未能安装更新，请重新检查。', error: true });
         void refreshStatus().catch(() => {});
