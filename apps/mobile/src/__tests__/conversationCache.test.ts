@@ -945,6 +945,64 @@ test('restores received images and avatars offline after the system clears tempo
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+test('passively prefetched image bytes remain encrypted until its exact pairing reopens the viewer', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second, replacement]);
+  await cache.writeThread(first, thread(remoteImage.target.id, 'previously read body'));
+  const images = new ReceivedImages(cache);
+  const request = jest.fn(async (action: ReceivedMediaAction) => ({ ...imageChunk(action), revision: 'a'.repeat(32) }) as MobilePayload);
+  const budget = { remainingBytes: MOBILE_IMAGE_CHUNK_BYTES };
+  await expect(images.prefetch(first, remoteImage, request, new AbortController().signal, () => true, budget)).resolves.toBe(true);
+  expect(budget.remainingBytes).toBe(MOBILE_IMAGE_CHUNK_BYTES - png.length);
+  const previews = new Directory(Paths.cache, 'muster-received-images');
+  expect(previews.exists).toBe(false);
+  const entry = [...mockFiles.entries()].find(([path]) => path.includes('.image-'))!;
+  expect(entry[0]).toMatch(/\.sealed$/);
+  expect(Buffer.from(entry[1]).includes(Buffer.from(png))).toBe(false);
+  await expect(images.prefetch(first, remoteImage, request, new AbortController().signal, () => true, budget)).resolves.toBe(true);
+  expect(request).toHaveBeenCalledTimes(1);
+
+  const reopened = new ConversationCache();
+  await reopened.initialize([first, second, replacement]);
+  const offline = new ReceivedImages(reopened);
+  await expect(offline.load(second, remoteImage)).rejects.toThrow('电脑离线');
+  await expect(offline.load(replacement, remoteImage)).rejects.toThrow('电脑离线');
+  expect(previews.exists).toBe(false);
+  const restored = await offline.load(first, remoteImage);
+  expect(mockFiles.get(restored)).toEqual(png);
+});
+
+test('aborting passive image storage during disk relocation leaves nothing restorable offline', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  await cache.writeThread(first, thread(remoteImage.target.id, 'read body'));
+  const original = [...mockFiles.keys()];
+  const images = new ReceivedImages(cache);
+  const lease = new AbortController();
+  let markMoved!: () => void;
+  let resumeMove!: () => void;
+  const moved = new Promise<void>(resolve => { markMoved = resolve; });
+  const paused = new Promise<void>(resolve => { resumeMove = resolve; });
+  mockBlockMove = () => {
+    mockBlockMove = undefined;
+    markMoved();
+    return paused;
+  };
+  const request = async (action: ReceivedMediaAction) => ({ ...imageChunk(action), revision: 'a'.repeat(32) }) as MobilePayload;
+  const pending = images.prefetch(first, remoteImage, request, lease.signal, () => true, { remainingBytes: MOBILE_IMAGE_CHUNK_BYTES });
+  await moved;
+  lease.abort();
+  const visibleDuringMove = [...mockFiles.keys()].filter(path => path.endsWith('.sealed'));
+  resumeMove();
+  await expect(pending).resolves.toBe(false);
+  expect(visibleDuringMove).toEqual(original);
+  expect([...mockFiles.keys()]).toEqual(original);
+
+  const reopened = new ConversationCache();
+  await reopened.initialize([first]);
+  await expect(new ReceivedImages(reopened).load(first, remoteImage)).rejects.toThrow('电脑离线');
+});
+
 test('an uncommitted image remains a temporary online preview and cannot appear after restart', async () => {
   const cache = new ConversationCache();
   await cache.initialize([first]);
@@ -977,6 +1035,24 @@ test('bounds media independently of text and evicts the least recently accessed 
   expect(await restarted.readMedia(first, remoteAvatar)).toEqual(media);
   expect(await restarted.readSnapshot(first)).toEqual(host);
   expect(mockFiles.size).toBe(3);
+});
+
+test('detects durable message media only under its current saved thread and pairing', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  await cache.writeMedia(first, remoteImage, media);
+  expect(cache.hasMedia(first, remoteImage)).toBe(false);
+  await cache.writeThread(first, thread(remoteImage.target.id, '已缓存正文'));
+  expect(cache.hasMedia(first, remoteImage)).toBe(true);
+  expect(cache.hasMedia(second, remoteImage)).toBe(false);
+  expect(cache.hasMedia(first, { ...remoteImage, imageId: 'other-image' })).toBe(false);
+
+  const reopened = new ConversationCache();
+  await reopened.initialize([first, second]);
+  expect(reopened.hasMedia(first, remoteImage)).toBe(true);
+  const forgetting = reopened.forgetThread(first, remoteImage.target);
+  expect(reopened.hasMedia(first, remoteImage)).toBe(false);
+  await forgetting;
 });
 
 test('a durable thread tombstone hides unfinished or undeletable media but preserves workspace and device boundaries', async () => {

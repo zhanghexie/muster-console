@@ -15,7 +15,7 @@ import {
   type RecentActivity, type RecentConversationState, type TextSendAttempt
 } from './conversationCache';
 import { forgetHost, markHostRevoked, readHosts, saveHost, updateHostSignalRoutes } from './credentials';
-import { ReceivedImages } from './receivedImages';
+import { BACKGROUND_IMAGE_MAX_BYTES, ReceivedImages } from './receivedImages';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDevice, type MobileDraftAttachment, type MobileModel, type MobileOpenThread, type MobileThreadRef } from './model';
 
 const SNAPSHOT_INTERVAL = 6_000;
@@ -26,6 +26,9 @@ const BACKGROUND_HANDSHAKE_LIMIT = 2;
 const BACKGROUND_SNAPSHOT_LIMIT = 2;
 const BACKGROUND_THREAD_LIMIT = 2;
 const BACKGROUND_THREAD_PAGES = 2;
+const BACKGROUND_IMAGE_LOOKBACK = 4;
+const BACKGROUND_IMAGE_QUEUE_LIMIT = 16;
+const BACKGROUND_IMAGE_RETRY_DELAY = 120_000;
 const MAX_HISTORY_CATCHUP_PAGES = 3;
 const THREAD_CACHE_RETRY_DELAY = 5_000;
 const DRAFT_WRITE_DELAY = 220;
@@ -72,6 +75,7 @@ interface DeviceSlot {
   snapshotRevision?: string;
   snapshotConnection?: MobileConnection;
   backgroundActivity: Map<string, { updatedAt: number; preview: string; retryAt?: number }>;
+  backgroundImages: Map<string, BackgroundImage>;
   attempt?: AbortController;
   handshake?: QueuedHandshake;
   connection?: MobileConnection;
@@ -137,6 +141,17 @@ interface BackgroundThreadRound {
   jobs: BackgroundThread[];
   active: number;
   scanned: Set<DeviceSlot>;
+  openImageChecked?: boolean;
+  openImageDetail?: Detail;
+  imageUsed?: boolean;
+}
+
+type ImageAction = Extract<MobileAction, { type: 'image' }>;
+
+interface BackgroundImage {
+  action: ImageAction;
+  summary: MobileConversation;
+  retryAt: number;
 }
 
 interface Detail {
@@ -194,6 +209,22 @@ function recentPreview(item: MobileConversation): string {
 
 function sameActivity(first: MobileConversation, second: MobileConversation): boolean {
   return first.updatedAt === second.updatedAt && recentPreview(first) === recentPreview(second);
+}
+
+function backgroundImageKey({ target, messageId, imageId }: ImageAction): string {
+  return JSON.stringify([target.kind, target.id, messageId, imageId]);
+}
+
+function recentHostImages(data: MobileThread): ImageAction[] {
+  const images: ImageAction[] = [];
+  for (const message of data.messages.slice(-BACKGROUND_IMAGE_LOOKBACK).reverse()) {
+    for (const image of message.images ?? []) {
+      if (!MOBILE_CREDENTIAL_ID.test(image.id) || (image.source !== undefined && image.source !== `muster-mobile-image:${image.id}`)) continue;
+      images.push({ type: 'image', target: data.target, messageId: message.id, imageId: image.id });
+      if (images.length >= BACKGROUND_IMAGE_LOOKBACK) return images;
+    }
+  }
+  return images;
 }
 
 function coversRecentActivity(data: MobileThread | undefined, updatedAt: number, preview: string): boolean {
@@ -287,6 +318,7 @@ function newSlot(invite: MobileInvite): DeviceSlot {
     recent: restoreRecentState(),
     deniedThreads: new Set(),
     backgroundActivity: new Map(),
+    backgroundImages: new Map(),
     recentWrites: Promise.resolve(),
     observation: 0,
     nextAttempt: 0,
@@ -308,6 +340,9 @@ export class MobileController {
   private activeBackgroundScans = 0;
   private backgroundThreadRound?: BackgroundThreadRound;
   private backgroundThreadHost = 0;
+  private backgroundImageRound?: BackgroundThreadRound;
+  private backgroundImageHost = 0;
+  private backgroundImage?: { slot: DeviceSlot; candidate: BackgroundImage; attempt: AbortController };
   private readonly cache = new ConversationCache();
   private readonly images = new ReceivedImages(this.cache);
   private readonly listeners = new Set<() => void>();
@@ -364,7 +399,11 @@ export class MobileController {
   setForeground(active: boolean): void {
     if (this.active === active) return;
     this.active = active;
-    if (active) for (const job of this.backgroundThreadRound?.jobs ?? []) job.attempt.abort();
+    if (active) {
+      for (const job of this.backgroundThreadRound?.jobs ?? []) job.attempt.abort();
+      this.backgroundImageRound = undefined;
+      this.backgroundImage?.attempt.abort();
+    }
     this.schedulePolling();
     if (!active) {
       for (const slot of this.slots.values()) for (const draft of slot.textDrafts.values()) this.flushDraft(slot, draft);
@@ -412,6 +451,7 @@ export class MobileController {
     if (initial && route !== null) return;
     this.networkEpoch++;
     for (const job of this.backgroundThreadRound?.jobs ?? []) job.attempt.abort();
+    this.backgroundImage?.attempt.abort();
     const lease = this.active ? undefined : this.backgroundLease?.signal;
     const reconnecting = route !== null && this.ready && (this.active || !!lease);
     const visibleHost = this.detail?.view.ref.hostId;
@@ -437,7 +477,7 @@ export class MobileController {
     this.publish();
     if (reconnecting) {
       void this.pollDevices(false, lease);
-      void this.readActiveThread(false, lease);
+      if (!lease) void this.readActiveThread();
     }
   }
 
@@ -453,7 +493,6 @@ export class MobileController {
         const lease = this.active ? undefined : this.backgroundLease?.signal;
         if (!this.active && !lease) return;
         void this.pollDevices(false, lease);
-        if (lease) void this.readActiveThread(false, lease);
       }, this.active ? SNAPSHOT_INTERVAL : BACKGROUND_INTERVAL);
     } else if (cancelIdleQueue) {
       for (const slot of this.scanQueue.keys()) this.cancelQueuedScan(slot);
@@ -639,6 +678,7 @@ export class MobileController {
   }
 
   private detach(slot: DeviceSlot): void {
+    if (this.backgroundImage?.slot === slot) this.backgroundImage.attempt.abort();
     this.cancelQueuedHandshake(slot);
     this.cancelQueuedScan(slot);
     slot.attempt?.abort();
@@ -735,6 +775,8 @@ export class MobileController {
       try { markHostRevoked(slot.invite); }
       catch { void forgetHost(slot.invite.host.id, slot.scope.credentialId).catch(() => {}); }
       this.images.forgetScope(slot.scope);
+      if (this.backgroundImage?.slot === slot) this.backgroundImage.attempt.abort();
+      slot.backgroundImages.clear();
       this.discardDrafts(slot);
       void this.cache.forget(slot.scope).catch(() => {});
       slot.snapshotVersion = undefined;
@@ -934,11 +976,16 @@ export class MobileController {
     if (!this.ready || lease?.aborted) return;
     const epoch = this.networkEpoch;
     const slots = [...this.slots.values()];
+    const detail = lease && !this.active ? this.detail : undefined;
+    const openRead = detail ? this.readActiveThread(false, lease) : undefined;
     const previous = this.backgroundThreadRound;
     const round: BackgroundThreadRound | undefined = lease && this.backgroundThreadLeaseCurrent(lease, epoch) &&
       (!previous?.active || previous.lease !== lease || previous.epoch !== epoch)
       ? { lease, epoch, jobs: [], active: 0, scanned: new Set() } : undefined;
-    if (round) this.backgroundThreadRound = round;
+    if (round) {
+      this.backgroundThreadRound = round;
+      this.backgroundImageRound = round;
+    }
     // Healthy peers should not wait behind a saved desktop whose handshake is
     // still trying other routes. When cold, start as soon as a first scan finishes.
     const connected = new Set(round ? slots.filter(slot => slot.connection?.online) : []);
@@ -948,7 +995,15 @@ export class MobileController {
         if (round && this.backgroundThreadRound === round && this.backgroundThreadLeaseCurrent(round.lease, round.epoch)) {
           round.scanned.add(slot);
           connected.delete(slot);
-          if (!connected.size) await this.readBackgroundThreads(round);
+          if (!connected.size) {
+            const openSlot = detail && this.slots.get(detail.view.ref.hostId);
+            if (detail && openRead && openSlot && !round.openImageChecked && round.scanned.has(openSlot)) {
+              round.openImageChecked = true;
+              void openRead.then(() => this.offerOpenBackgroundImages(round, detail));
+            }
+            this.readBackgroundImage(round);
+            await this.readBackgroundThreads(round);
+          }
         }
       }));
     } finally {
@@ -958,6 +1013,110 @@ export class MobileController {
 
   private backgroundThreadLeaseCurrent(lease: AbortSignal, epoch: number): boolean {
     return !this.active && !lease.aborted && this.backgroundLease?.signal === lease && this.networkEpoch === epoch;
+  }
+
+  private backgroundSummary(slot: DeviceSlot, { kind, id }: MobileTarget): MobileConversation | undefined {
+    const row = (kind === 'agent' ? slot.view.agents : slot.view.conversations).find(row => row.target.id === id);
+    return row && recentConversation(row) ? row : undefined;
+  }
+
+  private offerOpenBackgroundImages(round: BackgroundThreadRound, detail: Detail): void {
+    const { ref, data, error, loading } = detail.view;
+    const slot = this.slots.get(ref.hostId);
+    const summary = slot && this.backgroundSummary(slot, ref);
+    if (this.detail !== detail || !slot || !data || error || loading || !summary ||
+        !coversRecentActivity(data, summary.updatedAt, recentPreview(summary))) return;
+    round.openImageDetail = detail;
+    this.offerBackgroundImages(round, slot, summary, data);
+  }
+
+  private offerBackgroundImages(round: BackgroundThreadRound, slot: DeviceSlot, summary: MobileConversation, data: MobileThread): void {
+    const key = targetKey(summary.target);
+    if (this.backgroundImageRound !== round || !this.backgroundThreadLeaseCurrent(round.lease, round.epoch) ||
+        !round.scanned.has(slot) || !slot.connection?.online || slot.snapshotConnection !== slot.connection ||
+        this.slots.get(slot.scope.hostId) !== slot || slot.deniedThreads.has(key) || targetKey(data.target) !== key ||
+        !this.cache.hasThread(slot.scope, summary.target)) return;
+    const actions = recentHostImages(data).filter(action => !this.cache.hasMedia(slot.scope, action));
+    const available = new Set(actions.map(backgroundImageKey));
+    for (const [id, candidate] of slot.backgroundImages) {
+      if (targetKey(candidate.action.target) === key && !available.has(id)) this.discardBackgroundImage(slot, id, candidate);
+    }
+    for (const action of actions) {
+      const id = backgroundImageKey(action);
+      const previous = slot.backgroundImages.get(id);
+      if (previous && sameActivity(previous.summary, summary)) continue;
+      if (previous) this.discardBackgroundImage(slot, id, previous);
+      slot.backgroundImages.set(id, { action, summary, retryAt: previous?.retryAt ?? 0 });
+    }
+    while (slot.backgroundImages.size > BACKGROUND_IMAGE_QUEUE_LIMIT) {
+      const [id, candidate] = slot.backgroundImages.entries().next().value!;
+      this.discardBackgroundImage(slot, id, candidate);
+    }
+    this.readBackgroundImage(round);
+  }
+
+  private discardBackgroundImage(slot: DeviceSlot, id: string, candidate: BackgroundImage): void {
+    if (this.backgroundImage?.slot === slot && this.backgroundImage.candidate === candidate) this.backgroundImage.attempt.abort();
+    slot.backgroundImages.delete(id);
+  }
+
+  private readBackgroundImage(round: BackgroundThreadRound): void {
+    if (this.backgroundImageRound !== round || round.imageUsed || !this.backgroundThreadLeaseCurrent(round.lease, round.epoch) ||
+        (this.backgroundImage && !this.backgroundImage.attempt.signal.aborted)) return;
+    const slots = [...this.slots.values()];
+    for (let checked = 0; checked < slots.length; checked++) {
+      const index = this.backgroundImageHost % slots.length;
+      this.backgroundImageHost = (index + 1) % slots.length;
+      const slot = slots[index]!;
+      const connection = slot.connection;
+      if (!round.scanned.has(slot) || !connection?.online || slot.snapshotConnection !== connection) continue;
+      for (const [id, candidate] of slot.backgroundImages) {
+        if (candidate.retryAt > Date.now()) continue;
+        if (this.cache.hasMedia(slot.scope, candidate.action)) {
+          this.discardBackgroundImage(slot, id, candidate);
+          continue;
+        }
+        if (this.startBackgroundImage(round, slot, connection, id, candidate)) return;
+      }
+    }
+  }
+
+  private startBackgroundImage(round: BackgroundThreadRound, slot: DeviceSlot, connection: MobileConnection,
+    id: string, candidate: BackgroundImage): boolean {
+    const { action, summary } = candidate;
+    const ref = { hostId: slot.scope.hostId, ...action.target };
+    const detail = this.detail && sameTarget(this.detail.view.ref, ref) ? this.detail : undefined;
+    if (detail && round.openImageDetail !== detail) return false;
+    const attempt = new AbortController();
+    const current = () => {
+      if (attempt.signal.aborted || !this.backgroundThreadLeaseCurrent(round.lease, round.epoch) ||
+          this.slots.get(ref.hostId) !== slot || slot.view.state !== 'online' || slot.connection !== connection ||
+          slot.snapshotConnection !== connection || !connection.online || slot.deniedThreads.has(targetKey(ref)) ||
+          slot.backgroundImages.get(id) !== candidate || !this.cache.hasThread(slot.scope, ref)) return false;
+      const row = this.backgroundSummary(slot, ref);
+      if (!row || !sameActivity(row, summary)) return false;
+      const selected = this.detail && sameTarget(this.detail.view.ref, ref) ? this.detail : undefined;
+      return selected === detail && (!detail || (!!detail.view.data &&
+        recentHostImages(detail.view.data).some(action => backgroundImageKey(action) === id)));
+    };
+    if (!current()) return false;
+    round.imageUsed = true;
+    const work = { slot, candidate, attempt };
+    this.backgroundImage = work;
+    const cancel = () => attempt.abort();
+    round.lease.addEventListener('abort', cancel, { once: true });
+    void this.images.prefetch(slot.scope, action, part => {
+      if (part.type !== 'image' || backgroundImageKey(part) !== id || !current()) {
+        return Promise.reject(new MobileConnectionError('图片同步已取消。'));
+      }
+      return connection.request(part, undefined, { passive: true, signal: attempt.signal });
+    }, attempt.signal, current, { remainingBytes: BACKGROUND_IMAGE_MAX_BYTES }).catch(() => false).then(complete => {
+      if (current()) candidate.retryAt = complete ? Infinity : Date.now() + BACKGROUND_IMAGE_RETRY_DELAY;
+    }).finally(() => {
+      round.lease.removeEventListener('abort', cancel);
+      if (this.backgroundImage === work) this.backgroundImage = undefined;
+    });
+    return true;
   }
 
   private chooseBackgroundThread(slot: DeviceSlot, jobs: readonly BackgroundThread[]): BackgroundThread | undefined {
@@ -1009,8 +1168,8 @@ export class MobileController {
           this.slots.get(hostId) !== slot || slot.view.state !== 'online' || slot.connection !== connection ||
           slot.snapshotConnection !== connection || !connection.online || slot.deniedThreads.has(key) ||
           (this.detail && sameTarget(this.detail.view.ref, ref))) return false;
-      const row = (kind === 'agent' ? slot.view.agents : slot.view.conversations).find(row => row.target.id === id);
-      return !!row && recentConversation(row) && sameActivity(row, summary);
+      const row = this.backgroundSummary(slot, target);
+      return !!row && sameActivity(row, summary);
     };
     const remember = (retry = false) => {
       if (!current()) return;
@@ -1030,7 +1189,11 @@ export class MobileController {
       const record = await this.cache.readThread(slot.scope, target, { touch: false });
       if (!current()) return;
       if (!record?.messages.length) { remember(!record); return; }
-      if (coversRecentActivity(record, summary.updatedAt, recentPreview(summary))) { remember(); return; }
+      if (coversRecentActivity(record, summary.updatedAt, recentPreview(summary))) {
+        if (record.updatedAt === summary.updatedAt) this.offerBackgroundImages(round, slot, summary, record);
+        remember();
+        return;
+      }
 
       const head = await latestRequest();
       if (!current()) return;
@@ -1055,6 +1218,7 @@ export class MobileController {
       }
       if (joined.data.messages.length && joined.data.updatedAt < summary.updatedAt) { remember(true); return; }
       const saved = await this.cache.writeThread(slot.scope, threadForCache(joined.data, joined.checkpoints), current);
+      if (saved === 'committed' && current()) this.offerBackgroundImages(round, slot, summary, joined.data);
       remember(saved === 'retry');
     } catch (error) {
       if (current() && this.denyThread(slot, ref, error)) return;
@@ -1087,6 +1251,7 @@ export class MobileController {
     const slot = this.slots.get(ref.hostId);
     if (!slot) throw new Error('这台电脑已移除。');
     if (slot.view.state === 'revoked') throw new Error(slot.view.error ?? '电脑已撤销授权，请重新配对。');
+    this.cancelBackgroundImageFor(ref);
     for (const job of this.backgroundThreadRound?.jobs ?? []) {
       if (sameTarget(job.ref, ref)) job.attempt.abort();
     }
@@ -1255,6 +1420,9 @@ export class MobileController {
         conversations: slot.view.conversations.filter(item => targetKey(item.target) !== key),
       });
     }
+    for (const [id, candidate] of slot.backgroundImages) {
+      if (targetKey(candidate.action.target) === key) this.discardBackgroundImage(slot, id, candidate);
+    }
     this.images.forgetThread(slot.scope, ref);
     void this.cache.forgetThread(slot.scope, ref).catch(() => {});
     if (this.detail && sameTarget(this.detail.view.ref, ref)) {
@@ -1275,8 +1443,14 @@ export class MobileController {
 
   private closeThread(): void {
     this.flushActiveDraft();
+    if (this.detail) this.cancelBackgroundImageFor(this.detail.view.ref);
     this.detail = undefined;
     this.publish();
+  }
+
+  private cancelBackgroundImageFor(ref: MobileThreadRef): void {
+    const current = this.backgroundImage;
+    if (current?.slot.scope.hostId === ref.hostId && targetKey(current.candidate.action.target) === targetKey(ref)) current.attempt.abort();
   }
 
   private readActiveThread(force = false, lease?: AbortSignal): Promise<void> {

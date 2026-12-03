@@ -351,12 +351,22 @@ export class ConversationCache {
           Number.isSafeInteger(checkpoint[1]) && checkpoint[1] > 0))), undefined, options?.touch);
   }
 
-  readMedia(scope: MobileCacheScope, action: ReceivedMediaAction): Promise<ReceivedMedia | undefined> {
-    return this.read(scope, mediaKey(action), decodeMedia);
+  readMedia(scope: MobileCacheScope, action: ReceivedMediaAction, options?: { touch?: boolean }): Promise<ReceivedMedia | undefined> {
+    return this.read(scope, mediaKey(action), decodeMedia, undefined, options?.touch);
   }
 
-  writeMedia(scope: MobileCacheScope, action: ReceivedMediaAction, media: ReceivedMedia): Promise<void> {
-    return this.write(scope, mediaKey(action), () => encodeMedia(media));
+  hasMedia(scope: MobileCacheScope, action: ReceivedMediaAction): boolean {
+    const scopeToken = scopeId(scope);
+    if (!scopeToken || !this.scopes.has(scopeToken)) return false;
+    const id = idOf(scopeToken, mediaKey(action));
+    const entry = this.entries.get(id);
+    if (!entry?.file.exists || entry.file.size !== entry.size) return false;
+    const group = threadGroup(id);
+    return !group || (!!this.entries.get(group)?.file.exists && !this.threadWasRemoved(group));
+  }
+
+  writeMedia(scope: MobileCacheScope, action: ReceivedMediaAction, media: ReceivedMedia, stillCurrent?: () => boolean): Promise<void> {
+    return this.write(scope, mediaKey(action), () => encodeMedia(media), stillCurrent ? '无法保存会话图片。' : undefined, false, stillCurrent);
   }
 
   forgetThread(scope: MobileCacheScope, target: MobileTarget): Promise<void> {
@@ -610,11 +620,15 @@ export class ConversationCache {
     const id = idOf(scopeToken, key);
     const group = threadGroup(id);
     const media = isMediaKey(key);
+    // Passive transcript refreshes replace an existing record. A passive
+    // image can be new, but must still belong to a saved transcript.
+    const requiredKey = media && group ? group : id;
+    const required = stillCurrent ? this.entries.get(requiredKey) : undefined;
     const prior = stillCurrent ? this.entries.get(id) : undefined;
     const task = this.serializeRecord(id, async recordUnchanged => {
       const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged() &&
-        (!stillCurrent || (stillCurrent() && prior !== undefined && this.entries.get(id) === prior &&
-          prior.file.exists && !this.threadWasRemoved(id)));
+        (!stillCurrent || (stillCurrent() && required !== undefined && this.entries.get(requiredKey) === required &&
+          this.entries.get(id) === prior && required.file.exists && !this.threadWasRemoved(requiredKey)));
       if (!unchanged() || !this.clearStale()) return unavailable();
       const data = prepare();
       if (!data && skipWithoutPayload) return;

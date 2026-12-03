@@ -16,6 +16,7 @@ const mockSnapshot = jest.fn();
 const mockWriteSnapshot = jest.fn();
 const mockThread = jest.fn();
 const mockHasThread = jest.fn();
+const mockHasMedia = jest.fn();
 const mockWriteThread = jest.fn();
 const mockReadDraft = jest.fn();
 const mockWriteDraft = jest.fn();
@@ -34,6 +35,7 @@ const mockMarkRevoked = jest.fn();
 const mockForgetImages = jest.fn();
 const mockForgetThreadImages = jest.fn();
 const mockLoadImages = jest.fn();
+const mockPrefetchImages = jest.fn();
 
 jest.mock('../connection', () => ({
   MobileConnectionError: class extends Error {
@@ -58,10 +60,11 @@ jest.mock('../attachments', () => ({
   uploadAttachment: (...args: unknown[]) => mockUploadAttachment(...args),
   attachmentDraftPreviewsAvailable: (...args: unknown[]) => mockAttachmentDraftPreviewsAvailable(...args),
 }));
-jest.mock('../receivedImages', () => ({ ReceivedImages: class {
+jest.mock('../receivedImages', () => ({ BACKGROUND_IMAGE_MAX_BYTES: 1024 * 1024, ReceivedImages: class {
   forgetScope = mockForgetImages;
   forgetThread = mockForgetThreadImages;
   load = mockLoadImages;
+  prefetch = mockPrefetchImages;
 } }));
 jest.mock('../conversationCache', () => ({
   CACHED_THREAD_MESSAGE_LIMIT: 120,
@@ -71,6 +74,7 @@ jest.mock('../conversationCache', () => ({
     allow = jest.fn();
     readSnapshot = mockSnapshot;
     hasThread = mockHasThread;
+    hasMedia = mockHasMedia;
     readThread = mockThread;
     readDraft = mockReadDraft;
     writeDraft = mockWriteDraft;
@@ -162,6 +166,7 @@ beforeEach(() => {
   mockWriteSnapshot.mockResolvedValue(undefined);
   mockThread.mockResolvedValue(thread);
   mockHasThread.mockReset().mockReturnValue(false);
+  mockHasMedia.mockReset().mockReturnValue(false);
   mockWriteThread.mockResolvedValue(undefined);
   mockReadDraft.mockResolvedValue(undefined);
   mockWriteDraft.mockResolvedValue(undefined);
@@ -176,6 +181,7 @@ beforeEach(() => {
   mockSaveRecentState.mockResolvedValue(undefined);
   mockForget.mockResolvedValue(undefined);
   mockForgetThread.mockResolvedValue(undefined);
+  mockPrefetchImages.mockReset().mockResolvedValue(true);
   mockConnect.mockRejectedValue(new MobileConnectionError('设备离线'));
 });
 
@@ -1989,6 +1995,183 @@ test('locked cold recovery saves new text for previously cached same-ID threads 
   }
   expect(recents.get(host)?.activity).toContainEqual([key, 101, '新正文 a', false]);
   offline.setForeground(false);
+});
+
+test('a cold locked peer queues only an opaque image from a previously cached body', async () => {
+  jest.useFakeTimers();
+  const imageId = 'a'.repeat(32);
+  const unseen = { ...active, target: { ...active.target, id: 'unseen-image' }, updatedAt: 121, preview: '未查看过' };
+  const current = { ...active, updatedAt: 120, preview: '图片与说明' };
+  const local = { id: imageId, source: `muster-mobile-image:${imageId}` };
+  const external = { id: 'b'.repeat(32), source: 'https://images.invalid/unseen.png' };
+  const cached = { ...thread, ...current, messages: [
+    { ...message('image-in-reply', 120), images: [external, local] },
+  ] };
+  mockHasThread.mockImplementation((_scope, target: MobileThreadRef) => target.id === ref.id);
+  mockThread.mockResolvedValue(cached);
+  mockPrefetchImages.mockResolvedValueOnce(false);
+  mockSnapshot.mockResolvedValue({ ...snapshot(current), agents: [current, unseen] });
+  const request = jest.fn(async () => ({ ...snapshot(current), agents: [current, unseen] }));
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  const locked = new MobileController();
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(1);
+  expect(mockPrefetchImages).toHaveBeenCalledWith({ hostId: host, credentialId: invite(host).credentialId },
+    { type: 'image', target: active.target, messageId: 'image-in-reply', imageId }, expect.any(Function),
+    expect.objectContaining({ aborted: false }), expect.any(Function), { remainingBytes: 1024 * 1024 });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(mockLoadImages).not.toHaveBeenCalled();
+  expect(locked.getSnapshot().thread).toBeUndefined();
+  await jest.advanceTimersByTimeAsync(90_000);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(2);
+  locked.setKeepConnected(false);
+});
+
+test.each(['before offer', 'after offer'])('a durable image on one desktop %s leaves the same round for a missing image on another', async timing => {
+  jest.useFakeTimers();
+  const imageId = 'a'.repeat(32);
+  const body = { ...thread, messages: [{ ...thread.messages[0]!, images: [{ id: imageId }] }] };
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  mockHasThread.mockReturnValue(true);
+  mockThread.mockResolvedValue(body);
+  let firstHostChecks = 0;
+  mockHasMedia.mockImplementation((scope: MobileCacheScope) => scope.hostId === host &&
+    (timing === 'before offer' || ++firstHostChecks > 1));
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    connection: { online: true, close: jest.fn(), request: async () => snapshot() }, host: record.host,
+  }));
+  const locked = new MobileController();
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(1);
+  expect(mockPrefetchImages.mock.calls[0]?.[0]).toEqual({ hostId: otherHost, credentialId: invite(otherHost).credentialId });
+  expect(mockPrefetchImages.mock.calls[0]?.[1]).toEqual({ type: 'image', target: active.target, messageId: 'answer', imageId });
+  locked.setKeepConnected(false);
+});
+
+test('a held image never blocks either desktop’s text writes and a later round chooses the other desktop', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  mockHasThread.mockReturnValue(true);
+  mockWriteThread.mockResolvedValue('committed');
+  const initialImage = { id: 'a'.repeat(32) };
+  const replyFor = (id: string, stamp: number) => {
+    const header = { ...active, updatedAt: stamp, preview: `回复 ${id[0]} ${stamp}` };
+    return { ...thread, ...header, messages: [...thread.messages, { ...message(`reply-${stamp}`, stamp), images: [initialImage] }] };
+  };
+  let stamp = 101;
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    connection: { online: true, close: jest.fn(), request: async (action: MobileAction) => {
+      const body = replyFor(record.host.id, record.host.id === host ? 101 : stamp);
+      return action.type === 'snapshot' ? snapshot(body) : body;
+    } }, host: record.host,
+  }));
+  let finish!: () => void;
+  mockPrefetchImages.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = () => resolve(true); }));
+  const locked = new MobileController();
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(1);
+  expect(mockPrefetchImages.mock.calls[0]![0]).toMatchObject({ hostId: host });
+  expect(mockWriteThread).toHaveBeenCalledTimes(2);
+
+  stamp++;
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(mockWriteThread).toHaveBeenCalledTimes(3);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(1);
+  expect(mockPrefetchImages.mock.calls[0]![3].aborted).toBe(false);
+  finish();
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(2);
+  expect(mockPrefetchImages.mock.calls[1]![0]).toMatchObject({ hostId: otherHost });
+  expect(locked.getSnapshot().unreadRecent).toEqual(expect.arrayContaining([ref, { ...ref, hostId: otherHost }]));
+  locked.setKeepConnected(false);
+});
+
+test.each(['stop', 'route', 'open', 'revoked'] as const)('passive image chunks are fenced by %s and interrupted work can be retried', async boundary => {
+  jest.useFakeTimers();
+  const data = { ...thread, messages: [{ ...thread.messages[0]!, images: [{ id: 'a'.repeat(32) }] }] };
+  mockHasThread.mockReturnValue(true);
+  mockThread.mockResolvedValue(data);
+  const connection = { online: true, close: jest.fn(), onClose: undefined as ((error: Error) => void) | undefined,
+    request: jest.fn(async (action: MobileAction) => action.type === 'snapshot' ? snapshot() : data) };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host });
+  let finish!: (value: boolean) => void;
+  mockPrefetchImages.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+  const locked = new MobileController();
+  locked.updateNetworkRoute('wifi');
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  const [, action, request, signal, current] = mockPrefetchImages.mock.calls[0]!;
+  expect(current()).toBe(true);
+  if (boundary === 'stop') locked.setKeepConnected(false);
+  if (boundary === 'route') locked.updateNetworkRoute(null);
+  if (boundary === 'open') {
+    const opened = locked.getSnapshot().openThread(ref);
+    locked.getSnapshot().closeThread();
+    await opened;
+  }
+  if (boundary === 'revoked') connection.onClose?.(new MobileConnectionError('授权已撤销', 'pairing'));
+  expect(signal.aborted).toBe(true);
+  expect(current()).toBe(false);
+  await expect(request(action)).rejects.toThrow('图片同步已取消');
+  expect(connection.request).not.toHaveBeenCalledWith(action, undefined, expect.anything());
+  finish(true);
+  await jest.advanceTimersByTimeAsync(0);
+  if (boundary === 'stop') locked.setKeepConnected(true, true);
+  if (boundary === 'route') locked.updateNetworkRoute('cellular');
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(boundary === 'revoked' ? 1 : 2);
+  locked.setKeepConnected(false);
+});
+
+test('open cached detail offers its newest exact local image without consuming an inactive text slot', async () => {
+  jest.useFakeTimers();
+  const otherRef = { ...ref, hostId: otherHost };
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  mockHasThread.mockReturnValue(true);
+  mockWriteThread.mockResolvedValue('committed');
+  const ready = { ...active, updatedAt: 101, preview: '新图片回复' };
+  const imageId = 'd'.repeat(32);
+  let reply = { ...thread, ...ready, messages: [...thread.messages, { ...message('image-reply', 101), images: [{ id: imageId }] }] };
+  const requests = jest.fn(async (id: string, action: MobileAction) => {
+    if (action.type === 'snapshot') return snapshot(id === host ? ready : { ...ready, preview: '别台正文' });
+    if (id === host) return reply;
+    return { ...thread, ...ready, preview: '别台正文', messages: [...thread.messages, message('other-reply', 101)] };
+  });
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    connection: { online: true, close: jest.fn(), request: (action: MobileAction) => requests(record.host.id, action) }, host: record.host,
+  }));
+  let finish!: () => void;
+  mockPrefetchImages.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = () => resolve(true); }));
+  const locked = new MobileController();
+  locked.updateNetworkRoute(null);
+  await locked.start();
+  await locked.getSnapshot().openThread(ref);
+  locked.setKeepConnected(true);
+  locked.updateNetworkRoute('wifi');
+  await jest.advanceTimersByTimeAsync(0);
+  const [, action, , , current] = mockPrefetchImages.mock.calls[0]!;
+  expect(action).toEqual({ type: 'image', target: active.target, messageId: 'image-reply', imageId });
+  expect(current()).toBe(true);
+  expect(mockWriteThread).toHaveBeenCalledWith(expect.objectContaining({ hostId: otherRef.hostId }),
+    expect.objectContaining({ messages: [...thread.messages, message('other-reply', 101)] }), expect.any(Function));
+  expect(locked.getSnapshot().unreadRecent).toContainEqual(ref);
+
+  reply = { ...reply, messages: [...thread.messages, { ...message('image-reply', 101), images: [{ id: 'f'.repeat(32) }] }] };
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(current()).toBe(false);
+  expect(locked.getSnapshot().unreadRecent).toContainEqual(ref);
+  finish();
+  await jest.advanceTimersByTimeAsync(0);
+  locked.setKeepConnected(false);
 });
 
 test('a ready desktop saves its inactive body while a different cold reconnect is still pending', async () => {
