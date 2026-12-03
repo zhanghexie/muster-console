@@ -146,6 +146,30 @@ class UpdateNetworkTest {
     assertNull(store.begin(identity))
   }
 
+  @Test fun temporaryServerErrorsRetainThePartialAndRetryFromTheSameOffset() = fixture { directory, store ->
+    val offset = 731
+    seed(store, offset, originalTag)
+    for (code in listOf(503, 429, 408, 500, 502, 504)) {
+      val response = DownloadResponse(code, mapOf("Retry-After" to listOf("1")), "unavailable".toByteArray())
+      var requests = 0
+      assertThrows(UpdateRejected::class.java) {
+        downloadApk(url, PartialApkStore(directory), release, {}, { requests++; response }) {}
+      }
+      assertEquals(1, requests)
+      assertEquals("bytes=$offset-", response.getRequestProperty("Range"))
+      assertEquals(originalTag, response.getRequestProperty("If-Range"))
+      assertEquals(0, response.bodyReads)
+      assertEquals("HTTP $code", ApkResume(offset.toLong(), originalTag), store.begin(identity))
+      assertArrayEquals(apk.copyOf(offset), store.file.readBytes())
+    }
+    val response = suffix(offset)
+    downloadApk(url, PartialApkStore(directory), release, {}, { response }) {}
+    assertEquals("bytes=$offset-", response.getRequestProperty("Range"))
+    assertEquals(originalTag, response.getRequestProperty("If-Range"))
+    assertArrayEquals(apk, store.file.readBytes())
+    verifyApkHash(store.file, release) {}
+  }
+
   @Test fun acceptsAReleaseWithContinuousProgressAtOneMegabitPerSecond() {
     val size = 148_615_136L
     val input = ThrottledResponse(size, bytesPerSecond = 125_000)

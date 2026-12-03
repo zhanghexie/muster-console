@@ -21,6 +21,7 @@ private const val UNAVAILABLE = "更新服务没有返回可用的文件，请�
 private const val TRANSFER_TIMEOUT = "更新传输超时，请重试。"
 private const val TRANSFER_INTERRUPTED = "安装包下载中断，请检查网络后重试。"
 private const val BAD_APK_LENGTH = "安装包大小与更新清单不一致。"
+private val RETRYABLE_APK_STATUSES = setOf(408, 429, 500, 502, 503, 504)
 
 private class ApkDownloadInterrupted(message: String) : Exception(message)
 
@@ -91,6 +92,8 @@ private fun fetchApk(
     }
     val status = interrupted { request.responseCode }
     check()
+    // A temporary server error supplies no APK bytes or new validator.
+    if (partial != null && status in RETRYABLE_APK_STATUSES) throw ApkDownloadInterrupted(UNAVAILABLE)
     if (status == 416 && partial != null) return@connection false
     val offset = if (status == 206 && partial != null) {
       if (!validApkRange(request, identity.sizeBytes, partial)) return@connection false

@@ -377,8 +377,16 @@ export class ConversationCache {
       validObservation(snapshot.observation) ? boundedSnapshot(snapshot, this.limits.snapshotBytes) : undefined);
   }
 
-  writeThread(scope: MobileCacheScope, thread: CachedMobileThread): Promise<void> {
-    return this.write(scope, threadKey(thread.target), () => boundedThread(thread, this.limits.threadBytes, this.limits.messages));
+  async writeThread(scope: MobileCacheScope, thread: CachedMobileThread): Promise<'committed' | 'skipped' | 'retry'> {
+    let skipped = false;
+    try {
+      await this.write(scope, threadKey(thread.target), () => {
+        const data = boundedThread(thread, this.limits.threadBytes, this.limits.messages);
+        skipped = data === undefined;
+        return data;
+      }, '无法保存会话缓存。', true);
+      return skipped ? 'skipped' : 'committed';
+    } catch { return 'retry'; }
   }
 
   async readDraft(scope: MobileCacheScope, target: MobileTarget): Promise<string | undefined> {
@@ -583,7 +591,8 @@ export class ConversationCache {
     });
   }
 
-  private write(scope: MobileCacheScope, key: string, prepare: () => Uint8Array | undefined, failureMessage?: string): Promise<void> {
+  private write(scope: MobileCacheScope, key: string, prepare: () => Uint8Array | undefined, failureMessage?: string,
+    skipWithoutPayload = false): Promise<void> {
     const unavailable = () => { if (failureMessage) throw new Error(failureMessage); };
     const scopeToken = scopeId(scope);
     const generation = scopeToken && this.scopes.get(scopeToken);
@@ -595,6 +604,7 @@ export class ConversationCache {
       const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged();
       if (!unchanged() || !this.clearStale()) return unavailable();
       const data = prepare();
+      if (!data && skipWithoutPayload) return;
       if (!data || data.length > this.recordLimit(key)) return unavailable();
       const removed = group && this.threadWasRemoved(group) ? group : undefined;
       if (removed && (media || isDraftKey(key) || isSendKey(key) || !this.purgeThreadFiles(removed))) return unavailable();

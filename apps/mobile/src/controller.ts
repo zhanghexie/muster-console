@@ -11,7 +11,7 @@ import {
 import { attachmentDraftPreviewsAvailable, uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
 import {
-  CACHED_THREAD_MESSAGE_LIMIT, ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type CachedMobileSnapshot, type MobileCacheScope,
+  CACHED_THREAD_MESSAGE_LIMIT, ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type CachedMobileSnapshot, type CachedMobileThread, type MobileCacheScope,
   type RecentActivity, type RecentConversationState, type TextSendAttempt
 } from './conversationCache';
 import { forgetHost, markHostRevoked, readHosts, saveHost, updateHostSignalRoutes } from './credentials';
@@ -25,6 +25,7 @@ const SAVED_HANDSHAKE_LIMIT = 3;
 const BACKGROUND_HANDSHAKE_LIMIT = 2;
 const BACKGROUND_SNAPSHOT_LIMIT = 2;
 const MAX_HISTORY_CATCHUP_PAGES = 3;
+const THREAD_CACHE_RETRY_DELAY = 5_000;
 const DRAFT_WRITE_DELAY = 220;
 const DRAFT_MEMORY_ENTRIES = 64;
 const RECENT_STATE_LIMIT = 256;
@@ -103,6 +104,14 @@ interface QueuedScan extends PendingRead {
   finish: () => void;
 }
 
+interface PendingThreadCache {
+  slot: DeviceSlot;
+  thread: CachedMobileThread;
+  version: string;
+  writing: boolean;
+  retryAt: number;
+}
+
 interface Detail {
   view: MobileOpenThread;
   read?: PendingRead;
@@ -115,6 +124,7 @@ interface Detail {
   latestPageRevision?: { connection: MobileConnection; value: string };
   hiddenHistory?: { connection: MobileConnection; epoch: number; head: string; before: number };
   savedVersion?: string;
+  pendingCache?: PendingThreadCache;
 }
 
 function rememberHistoryCheckpoint(checkpoints: Map<string, number>, page: MobileThread): void {
@@ -679,6 +689,7 @@ export class MobileController {
       slot.recent = restoreRecentState();
       slot.view = { ...slot.view, agents: [], conversations: [] };
       if (this.detail?.view.ref.hostId === slot.invite.host.id) {
+        this.detail.pendingCache = undefined;
         this.detail.view = { ...this.detail.view, loading: false, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message };
       }
     }
@@ -1032,9 +1043,28 @@ export class MobileController {
     const historyCheckpoints = detail.historyCheckpoints.size ? [...detail.historyCheckpoints] : undefined;
     const cached = { ...data, historyCheckpoints };
     const version = JSON.stringify(cached);
-    if (version === detail.savedVersion) return;
-    detail.savedVersion = version;
-    void this.cache.writeThread(slot.scope, cached);
+    const pending = detail.pendingCache;
+    if (version === (pending?.version ?? detail.savedVersion)) return;
+    detail.pendingCache = { slot, thread: cached, version, writing: false, retryAt: 0 };
+    this.flushThreadCache(slot, detail);
+  }
+
+  private flushThreadCache(slot: DeviceSlot, detail: Detail): void {
+    const pending = detail.pendingCache;
+    if (!pending || pending.slot !== slot || pending.writing || Date.now() < pending.retryAt ||
+        this.detail !== detail || this.slots.get(slot.invite.host.id) !== slot || slot.view.state === 'revoked' ||
+        slot.deniedThreads.has(targetKey(detail.view.ref))) return;
+    pending.writing = true;
+    void this.cache.writeThread(slot.scope, pending.thread).catch(() => 'retry' as const).then(result => {
+      if (detail.pendingCache !== pending) return;
+      if (result === 'retry') {
+        pending.writing = false;
+        pending.retryAt = Date.now() + THREAD_CACHE_RETRY_DELAY;
+      } else {
+        detail.savedVersion = pending.version;
+        detail.pendingCache = undefined;
+      }
+    });
   }
 
   private denyThread(slot: DeviceSlot, detail: Detail, error: unknown): boolean {
@@ -1053,8 +1083,10 @@ export class MobileController {
     this.images.forgetThread(slot.scope, ref);
     void this.cache.forgetThread(slot.scope, ref).catch(() => {});
     detail.savedVersion = undefined;
+    detail.pendingCache = undefined;
     if (this.detail && sameTarget(this.detail.view.ref, ref)) {
       this.detail.savedVersion = undefined;
+      this.detail.pendingCache = undefined;
       this.detail.latestPageVersion = undefined;
       this.detail.latestPageRevision = undefined;
       this.detail.hiddenHistory = undefined;
@@ -1080,6 +1112,9 @@ export class MobileController {
     const ref = detail.view.ref;
     const slot = this.slots.get(ref.hostId);
     if (!slot) return Promise.resolve();
+    // A healthy unchanged poll can recover a failed disk commit without
+    // downloading the already authenticated transcript again.
+    this.flushThreadCache(slot, detail);
     const pending = detail.read;
     if (pending && !pending.owner.lease?.aborted) {
       if (!lease && pending.owner.lease) {

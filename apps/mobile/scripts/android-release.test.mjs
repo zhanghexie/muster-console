@@ -403,6 +403,39 @@ test('staging only exposes complete immutable bytes and does not activate the ch
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test('staging and activation allow traversal of new origin directories under a restrictive umask',
+  { skip: process.platform === 'win32' }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'muster-android-origin-directories-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const origin = join(directory, 'origin');
+    const existing = join(origin, 'updates');
+    await mkdir(existing, { recursive: true });
+    await chmod(origin, 0o750);
+    await chmod(existing, 0o710);
+    const candidate = await originCandidate(origin, join(directory, 'candidate'), 1, {
+      url: 'https://android.test/updates/beta/latest.jws',
+    });
+
+    const payload = { origin, pathname: candidate.apkPath, source: candidate.source, sha256: digest(candidate.bytes) };
+    await execFileAsync(process.execPath, ['--input-type=module', '-e', `
+      import { createHash } from 'node:crypto';
+      import { readFile } from 'node:fs/promises';
+      import { stageAndroidOriginAsset } from ${JSON.stringify(new URL('./android-release-origin.mjs', import.meta.url).href)};
+      const { sha256, ...payload } = JSON.parse(process.argv[1]);
+      process.umask(0o077);
+      await stageAndroidOriginAsset({ ...payload, verify: async file => {
+        if (createHash('sha256').update(await readFile(file)).digest('hex') !== sha256) throw new Error('APK digest mismatch');
+      } });
+    `, JSON.stringify(payload)]);
+    await candidate.activateFromChild(0o077);
+
+    const mode = async path => (await stat(path)).mode & 0o777;
+    assert.equal(await mode(join(origin, 'android')), 0o755);
+    assert.equal(await mode(join(existing, 'beta')), 0o755);
+    assert.equal(await mode(origin), 0o750);
+    assert.equal(await mode(existing), 0o710);
+  });
+
 test('activation publishes a readable manifest and private reservation despite a restrictive umask',
   { skip: process.platform === 'win32' }, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'muster-android-umask-'));

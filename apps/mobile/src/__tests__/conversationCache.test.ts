@@ -1,14 +1,18 @@
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { MOBILE_IMAGE_CHUNK_BYTES, type MobileConversation, type MobilePayload, type MobileSnapshot, type MobileThread } from '@muster/mobile-protocol';
+import { MOBILE_IMAGE_CHUNK_BYTES, type MobileAction, type MobileConversation, type MobilePayload, type MobileSnapshot, type MobileThread } from '@muster/mobile-protocol';
+import type { MobileInvite } from '@muster/mobile-protocol/wire';
 import { Directory, Paths } from 'expo-file-system';
+import { MobileController } from '../controller';
 import { ConversationCache, type MobileCacheScope, type ReceivedMediaAction } from '../conversationCache';
+import { saveHost } from '../credentials';
 import type { MobileDraftAttachment } from '../model';
 import { ReceivedImages } from '../receivedImages';
 
 const mockFiles = new Map<string, Uint8Array>();
 const mockDirectories = new Set<string>();
 const mockKeys = new Map<string, string>();
+const mockConnect = jest.fn();
 let mockImageName = 0;
 let mockFailMove = false;
 let mockFailKeyDelete = false;
@@ -78,7 +82,14 @@ jest.mock('expo-file-system', () => {
   return { Directory, File, FileMode: { ReadOnly: 'r', WriteOnly: 'w' }, Paths: { document: 'file:///app/documents', cache: 'file:///app/cache' } };
 });
 
-jest.mock('../connection', () => ({ randomHex: () => (++mockImageName).toString(16).padStart(32, '0') }));
+jest.mock('../connection', () => ({
+  randomHex: () => (++mockImageName).toString(16).padStart(32, '0'),
+  connectMobileHost: (...args: unknown[]) => mockConnect(...args),
+  MobileActionError: class extends Error {},
+  MobileConnectionError: class extends Error {},
+}));
+
+jest.mock('../attachments', () => ({ attachmentDraftPreviewsAvailable: () => true }));
 
 jest.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device-only',
@@ -478,7 +489,7 @@ test('a body too large for an empty cache record cannot erase durable history', 
   const original = thread('long', 'previous readable body', 4);
   await cache.writeThread(first, original);
   const large = { id: 'large', role: 'assistant' as const, text: '大'.repeat(1_024), createdAt: 5 };
-  await cache.writeThread(first, { ...original, messages: [...original.messages, large] });
+  await expect(cache.writeThread(first, { ...original, messages: [...original.messages, large] })).resolves.toBe('skipped');
 
   const reopened = new ConversationCache(limits);
   await reopened.initialize([first]);
@@ -493,7 +504,7 @@ test('a nonterminal empty page cannot overwrite a durable transcript, but a comp
   await cache.initialize([first]);
   const original = { ...thread('visible', 'readable history', 8), olderThan: 24 };
   await cache.writeThread(first, original);
-  await cache.writeThread(first, { ...original, messages: [], olderThan: 120 });
+  await expect(cache.writeThread(first, { ...original, messages: [], olderThan: 120 })).resolves.toBe('skipped');
 
   const restarted = new ConversationCache();
   await restarted.initialize([first]);
@@ -501,6 +512,63 @@ test('a nonterminal empty page cannot overwrite a durable transcript, but a comp
   const cleared = { ...original, messages: [], olderThan: undefined };
   await restarted.writeThread(first, cleared);
   expect(await restarted.readThread(first, original.target)).toEqual(cleared);
+});
+
+test.each([false, true])('retries a failed thread commit during unchanged polls and reads it offline after restart (revisions: %s)', async revisions => {
+  const old = thread('write-retry', 'previously saved reply');
+  const current = thread('write-retry', 'reply displayed during the failed write');
+  const device: MobileInvite = {
+    host: { id: first.hostId, name: 'Fixture computer', platform: 'darwin' }, credentialId: first.credentialId,
+    secret: '3'.repeat(64), endpoints: ['https://signals.example.test/mobile/v1/connect'],
+  };
+  const ref = { hostId: first.hostId, ...old.target };
+  const summary: MobileSnapshot = { type: 'snapshot', agents: [conversation(old.target.id)], conversations: [] };
+  await saveHost(device);
+  const disk = new ConversationCache();
+  await disk.initialize([first]);
+  await disk.writeSnapshot(first, summary);
+  await disk.writeThread(first, old);
+
+  const revision = '4'.repeat(64);
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type !== 'thread') return summary;
+    if (action.revision === revision) return { type: 'threadUnchanged', revision };
+    return revisions ? { ...current, revision } : current;
+  });
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), supportsThreadRevisions: revisions, request },
+    host: device.host, endpoint: device.endpoints[0] });
+  const running = new MobileController();
+  jest.useFakeTimers();
+  try {
+    await running.start();
+    running.setForeground(true);
+    mockFailMove = true;
+    await running.getSnapshot().openThread(ref);
+    await jest.advanceTimersByTimeAsync(0);
+    expect(running.getSnapshot().thread?.data?.messages).toEqual(current.messages);
+
+    mockFailMove = false;
+    await jest.advanceTimersByTimeAsync(6_500);
+    const reads = request.mock.calls.flatMap(([action]) => action.type === 'thread' ? [action.revision] : []);
+    expect(reads.length).toBeGreaterThan(1);
+    expect(reads[0]).toBeUndefined();
+    expect(reads.slice(1).every(value => value === (revisions ? revision : undefined))).toBe(true);
+    running.setForeground(false);
+    running.updateNetworkRoute(null);
+
+    const restarted = new MobileController();
+    restarted.updateNetworkRoute(null);
+    mockConnect.mockClear();
+    await restarted.start();
+    await restarted.getSnapshot().openThread(ref);
+    expect(restarted.getSnapshot().thread?.data?.messages).toEqual(current.messages);
+    expect(mockConnect).not.toHaveBeenCalled();
+  } finally {
+    running.setForeground(false);
+    mockFailMove = false;
+    mockConnect.mockReset();
+    jest.useRealTimers();
+  }
 });
 
 test('a byte-clipped thread retains the nearest valid checkpoint without using the discarded prefix cursor', async () => {

@@ -8,8 +8,19 @@ const portableName = /^(?!(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$))[\w-]+(?
 const posixModes = process.platform !== 'win32';
 
 async function directory(path) {
-  await mkdir(path).catch(error => { if (error.code !== 'EEXIST') throw error; });
+  const created = await mkdir(path).then(() => true, error => {
+    if (error.code !== 'EEXIST') throw error;
+    return false;
+  });
   if (!(await lstat(path)).isDirectory()) throw new Error('The Android origin must use real directories.');
+  if (created && posixModes) {
+    const folder = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const mode = (await folder.stat()).mode & 0o7777;
+      const servedMode = mode | 0o055;
+      if (servedMode !== mode) await folder.chmod(servedMode);
+    } finally { await folder.close(); }
+  }
   return path;
 }
 
