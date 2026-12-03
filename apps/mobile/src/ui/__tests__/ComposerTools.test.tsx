@@ -40,6 +40,7 @@ function Fixture({ send = async () => {}, setModel = async () => {}, startAttach
     ready: true, refreshing: false, devices: [device], recent: [], refresh: async () => {}, pair: async () => {},
     removeHost: async () => {}, removeRecent: async () => {}, retryHost: async () => {}, openThread: async () => {}, closeThread: () => {},
     loadOlder: async () => {}, approve: async () => {}, answer: async () => {}, draftAttachments: () => attachments,
+    draftText: () => undefined, rememberDraftText: () => {},
     rememberDraftAttachments: (_, draft) => writeAttachments(draft),
     setModel: async (ref, id) => { await setModel(ref, id); writeModel(id); },
     send: async (ref, text, draft) => { await send(ref, text, draft); writeAttachments([]); },

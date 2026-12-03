@@ -61,9 +61,60 @@ npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
   --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --phase local
 ```
 
-发布人员先上传 APK 到清单中的不可变路径，再把同一条命令的阶段改为 `asset`。它会从真实 HTTPS 地址逐字节核验 APK，并确认渠道仍指向计划时的清单。首次上线时验证渠道端点返回 404。使用条件写入或由单一发布人员更新渠道清单，然后执行 `live` 核对线上清单和 APK。工具只读取 HTTPS；发布操作由发布人员完成。
+### 使用静态 HTTPS 源站
+
+有可写的本地源站目录时，可将构建候选部署到 Caddy 等静态 HTTPS 服务。下面的 `/srv/muster-updates` 是配置给 HTTPS 服务的本机目录，发布账号应有写权限，服务只需读权限。发布命令使用 Node.js 24、本地文件系统和硬链接。候选目录和签名凭据存放在源站目录以外。
+
+```sh
+npm run --silent release:android -- stage --cert "$ANDROID_PUBLIC_CERT" \
+  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --origin-dir /srv/muster-updates
+npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
+  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --phase asset
+npm run --silent release:android -- activate --cert "$ANDROID_PUBLIC_CERT" \
+  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --origin-dir /srv/muster-updates
+npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
+  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --phase live
+```
+
+`stage` 验包并写入不可变下载路径。`verify --phase asset` 从 HTTPS 逐字节核对 APK 和现有清单。首次上线时现有清单应返回 404。`activate` 再次校验 APK，并用发布计划的旧清单作为更新条件，在同一目录中原子替换清单。相同候选可安全重试，发生其他发布后重新生成计划。`live` 核对最终清单和下载。其他对象存储可采用同样的上传、校验、条件更新与线上校验顺序。
+
+Caddy 示例采用 `https://updates.example.com/android/latest.jws`，域名和清单路径应与构建计划一致。只公开清单及版本化 APK，源站目录中的临时文件和内部锁不通过 HTTP 提供。
+
+```caddyfile
+updates.example.com {
+	root * /srv/muster-updates
+	@manifest {
+		method GET HEAD
+		path /android/latest.jws
+	}
+	handle @manifest {
+		header Cache-Control "no-store"
+		header Content-Type "application/jose"
+		file_server
+	}
+	@apk {
+		method GET HEAD
+		path_regexp ^/android/muster-[1-9][0-9]{0,9}-[a-f0-9]{64}[.]apk$
+	}
+	handle @apk {
+		header Cache-Control "public, max-age=31536000, immutable"
+		header Content-Type "application/vnd.android.package-archive"
+		file_server
+	}
+	handle {
+		header Cache-Control "no-store"
+		respond 404
+	}
+	handle_errors {
+		header Cache-Control "no-store"
+		respond "{err.status_text}" {err.status_code}
+	}
+}
+```
 
 HTTPS 端点完整返回 APK 和清单，响应使用原始字节，不跳转。内容寻址的 APK 可长期缓存，`latest.jws` 应提供重新验证缓存的机制。主机和 CDN 都应禁止覆盖已发布的 APK 对象。手机使用已安装应用的证书核对清单和新安装包，Android 系统会要求用户确认安装。开发签名的旧测试包切换到正式签名时需要重新安装和配对。
+
+域名与 TLS 配置见 [Caddy HTTPS 文档](https://caddyserver.com/docs/quick-starts/https)。
 
 ## 使用
 

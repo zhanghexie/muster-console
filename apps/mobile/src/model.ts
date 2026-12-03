@@ -1,6 +1,7 @@
 import type { MobileConversation, MobileHost, MobileQuestionReply, MobileTarget, MobileThread } from '@muster/mobile-protocol';
 
 export type MobileThreadRef = MobileTarget & { hostId: string };
+export const MOBILE_DRAFT_TEXT_LIMIT = 12_000;
 
 export interface MobileDraftAttachment {
   id: string;
@@ -24,6 +25,8 @@ export interface MobileOpenThread {
   data?: MobileThread;
   loading: boolean;
   error?: string;
+  draftSaveError?: string;
+  draftDenied?: boolean;
 }
 
 export interface MobileModel {
@@ -44,6 +47,8 @@ export interface MobileModel {
   loadImage?(ref: MobileThreadRef, messageId: string, imageId: string): Promise<string>;
   loadWorkspaceAvatar?(hostId: string, workspaceId: string, imageId: string): Promise<string>;
   send(ref: MobileThreadRef, text: string, attachments?: readonly MobileDraftAttachment[]): Promise<void>;
+  draftText(ref: MobileThreadRef): string | undefined;
+  rememberDraftText(ref: MobileThreadRef, text: string): void;
   setModel?(ref: MobileThreadRef, modelId: string): Promise<void>;
   draftAttachments?(ref: MobileThreadRef): readonly MobileDraftAttachment[];
   rememberDraftAttachments?(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): void;

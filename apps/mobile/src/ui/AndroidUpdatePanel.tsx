@@ -3,7 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import {
   addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate, downloadAndroidUpdate,
   getAndroidUpdateStatus, openAndroidUpdatePermissionSettings, requestAndroidUpdateInstall,
-  type AndroidUpdateRelease, type AndroidUpdateStatus,
+  type AndroidUpdateStatus,
 } from '../update/androidUpdate';
 import { Button, Notice, errorText } from './Primitives';
 import { useMobileTheme } from './theme';
@@ -11,7 +11,6 @@ import { useMobileTheme } from './theme';
 export function AndroidUpdatePanel() {
   const { colors } = useMobileTheme();
   const [status, setStatus] = useState<AndroidUpdateStatus>();
-  const [release, setRelease] = useState<AndroidUpdateRelease>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [progress, setProgress] = useState<number>();
@@ -23,7 +22,6 @@ export function AndroidUpdatePanel() {
     void getAndroidUpdateStatus().then(value => {
       if (!active) return;
       setStatus(value);
-      setRelease(value.downloaded ?? undefined);
     }).catch(() => {});
     const removeProgress = addAndroidUpdateProgressListener(event => {
       if (active && event.sizeBytes > 0) setProgress(Math.min(100, Math.floor(event.receivedBytes * 100 / event.sizeBytes)));
@@ -42,6 +40,7 @@ export function AndroidUpdatePanel() {
   }, []);
 
   if (!status?.enabled) return null;
+  const release = status.available ?? status.downloaded;
 
   async function run(next: typeof action) {
     if (!next || action) return;
@@ -52,13 +51,12 @@ export function AndroidUpdatePanel() {
     try {
       if (next === 'check') {
         const found = await checkAndroidUpdate();
-        setRelease(found ?? undefined);
         setStatus(await getAndroidUpdateStatus());
         if (!found) setMessage('当前已是最新版本。');
       } else if (next === 'download' && release) {
         setProgress(0);
         const downloaded = await downloadAndroidUpdate(release.versionCode);
-        setStatus(current => current && { ...current, downloaded });
+        setStatus(current => current && { ...current, available: downloaded, downloaded });
         setMessage('下载和签名校验已完成。');
       } else if (next === 'install' && release) {
         const result = await requestAndroidUpdateInstall(release.versionCode);

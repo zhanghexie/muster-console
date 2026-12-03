@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import { generateKeyPairSync, sign } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildDirectRelease, directBuildCommands, directBuildEnvironment, planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import { activateDirectRelease, buildDirectRelease, directBuildCommands, directBuildEnvironment, planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
 import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkRuntime } from './android-release.mjs';
+import { stageAndroidOriginAsset } from './android-release-origin.mjs';
 
 const fingerprint = 'ab'.repeat(32);
 const badging = "package: name='com.muster.mobile' versionCode='22' versionName='0.2.2'";
@@ -168,4 +172,118 @@ test('the checksum supplied by the approver gates local and deployed verificatio
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+const runNode = promisify(execFile);
+
+async function originCandidate(origin, directory, versionCode, previousManifest = null, fill = versionCode) {
+  await mkdir(directory);
+  const bytes = Buffer.alloc(4_096, fill);
+  const apkPath = `/android/muster-${versionCode}-${digest(bytes)}.apk`;
+  const release = { ...version, apkPath, sha256: digest(bytes), versionCode };
+  const manifest = signedManifest(release);
+  const plan = { format: 1, signerSha256: fingerprint, channelUrl, versionName: release.versionName, versionCode, previousManifest };
+  const approval = Buffer.from(JSON.stringify({ format: 1, plan, manifestSha256: digest(manifest) }));
+  const approvalFile = join(directory, 'approval.json');
+  const source = join(directory, 'source.apk');
+  await Promise.all([
+    writeFile(approvalFile, approval), writeFile(join(directory, 'latest.jws'), manifest), writeFile(source, bytes),
+  ]);
+  const stage = () => stageAndroidOriginAsset({ origin, pathname: apkPath, source, verify: async file => {
+    const stored = await readFile(file);
+    if (digest(stored) !== release.sha256) throw new Error('APK digest mismatch');
+  } });
+  const candidate = { approvalFile, approvalDigest: digest(approval), origin };
+  const activate = () => activateDirectRelease({ ...candidate, trust });
+  const activateFromChild = () => runNode(process.execPath, ['--input-type=module', '-e', `
+    import { createPublicKey } from 'node:crypto';
+    import { activateDirectRelease } from ${JSON.stringify(new URL('./android-direct-release.mjs', import.meta.url).href)};
+    const { publicKey, fingerprint, ...candidate } = JSON.parse(process.argv[1]);
+    try { await activateDirectRelease({ ...candidate, trust: { key: createPublicKey(publicKey), fingerprint } }); }
+    catch (error) { console.error(error.message); process.exitCode = 1; }
+  `, JSON.stringify({ ...candidate, fingerprint, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) })]);
+  return { stage, activate, activateFromChild, bytes, manifest, source, apkPath };
+}
+
+test('staging only exposes complete immutable bytes and does not activate the channel', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'muster-android-stage-'));
+  const origin = join(directory, 'origin');
+  const channel = join(origin, 'android', 'latest.jws');
+  try {
+    const candidate = await originCandidate(origin, join(directory, 'candidate'), 1);
+    await assert.rejects(candidate.activate(), { code: 'ENOENT' });
+    const [apk, repeated] = await Promise.all([candidate.stage(), candidate.stage()]);
+    assert.equal(apk, repeated);
+    assert.deepEqual(await readFile(apk), candidate.bytes);
+    await assert.rejects(readFile(channel), { code: 'ENOENT' });
+
+    await writeFile(apk, Buffer.alloc(candidate.bytes.length, 23));
+    await assert.rejects(candidate.stage(), /APK digest mismatch/);
+    await assert.rejects(candidate.activate(), /length or SHA-256/);
+    assert.deepEqual(await readFile(apk), Buffer.alloc(candidate.bytes.length, 23));
+    await assert.rejects(readFile(channel), { code: 'ENOENT' });
+    assert.deepEqual(await readdir(join(origin, 'android')), [candidate.apkPath.split('/').at(-1)]);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('activation atomically admits one reviewed successor and a retry cannot move the channel backwards', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'muster-android-activate-'));
+  const origin = join(directory, 'origin');
+  try {
+    const first = await originCandidate(origin, join(directory, 'first'), 1);
+    await first.stage();
+    const { manifestPath } = await first.activate();
+    assert.deepEqual(await readFile(manifestPath), first.manifest);
+    assert.equal((await first.activate()).manifestPath, manifestPath);
+
+    const candidates = await Promise.all([2, 3].map(fill => originCandidate(origin, join(directory, `next-${fill}`),
+      2, first.manifest.toString('ascii'), fill)));
+    await Promise.all(candidates.map(candidate => candidate.stage()));
+    const { DatabaseSync } = await import('node:sqlite');
+    const lock = new DatabaseSync(join(origin, '.muster-activation.sqlite'));
+    lock.exec('BEGIN IMMEDIATE');
+    const children = Promise.allSettled(candidates.map(candidate => candidate.activateFromChild()));
+    try {
+      const deadline = Date.now() + 3_000;
+      let waiting = 0;
+      while (Date.now() < deadline) {
+        const entries = await readdir(join(origin, 'android'));
+        waiting = entries.filter(name => name.startsWith('.muster-activation-')).length;
+        if (waiting === candidates.length) break;
+        await delay(20);
+      }
+      assert.equal(waiting, candidates.length);
+      assert.equal(await Promise.race([children, delay(100, 'waiting on lock')]), 'waiting on lock');
+      assert.deepEqual(await readFile(manifestPath), first.manifest);
+    } finally {
+      lock.close();
+      await children;
+    }
+    const outcomes = await children;
+    const winner = outcomes.findIndex(outcome => outcome.status === 'fulfilled');
+    assert.equal(outcomes.filter(outcome => outcome.status === 'fulfilled').length, 1);
+    assert.match(outcomes[1 - winner].reason.stderr, /current channel has changed/);
+    assert.deepEqual(await readFile(manifestPath), candidates[winner].manifest);
+    await assert.rejects(first.activate(), /current channel has changed/);
+    assert.deepEqual(await readFile(manifestPath), candidates[winner].manifest);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+test('staging rejects non-portable paths and symlinked server directories', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'muster-android-path-'));
+  const origin = join(directory, 'origin');
+  try {
+    const candidate = await originCandidate(origin, join(directory, 'candidate'), 1);
+    const verify = () => { throw new Error('must reject before reading the APK'); };
+    for (const pathname of ['/android/../one.apk', '/android/%2E%2E/one.apk', '/android/NUL.apk']) {
+      await assert.rejects(stageAndroidOriginAsset({ origin, pathname, source: candidate.source, verify }), /portable file path/);
+    }
+    if (process.platform !== 'win32') {
+      await mkdir(origin);
+      await symlink(directory, join(origin, 'android'), 'dir');
+      await assert.rejects(candidate.stage(), /real directories/);
+      await assert.rejects(candidate.activate(), /real directories/);
+    }
+  } finally { await rm(directory, { recursive: true, force: true }); }
 });

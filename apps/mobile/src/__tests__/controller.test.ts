@@ -10,6 +10,8 @@ const mockSaveHost = jest.fn();
 const mockInitialize = jest.fn();
 const mockSnapshot = jest.fn();
 const mockThread = jest.fn();
+const mockReadDraft = jest.fn();
+const mockWriteDraft = jest.fn();
 const mockDismissals = jest.fn();
 const mockSaveDismissals = jest.fn();
 const mockForget = jest.fn();
@@ -49,6 +51,8 @@ jest.mock('../conversationCache', () => ({
     allow = jest.fn();
     readSnapshot = mockSnapshot;
     readThread = mockThread;
+    readDraft = mockReadDraft;
+    writeDraft = mockWriteDraft;
     readRecentDismissals = mockDismissals;
     writeRecentDismissals = mockSaveDismissals;
     forget = mockForget;
@@ -104,6 +108,8 @@ beforeEach(() => {
   mockInitialize.mockResolvedValue(undefined);
   mockSnapshot.mockResolvedValue(snapshot());
   mockThread.mockResolvedValue(thread);
+  mockReadDraft.mockResolvedValue(undefined);
+  mockWriteDraft.mockResolvedValue(undefined);
   mockDismissals.mockResolvedValue(undefined);
   mockSaveDismissals.mockResolvedValue(undefined);
   mockForget.mockResolvedValue(undefined);
@@ -361,6 +367,76 @@ test('returning from lock retries an offline device immediately instead of waiti
   await jest.advanceTimersByTimeAsync(0);
   expect(mockConnect).toHaveBeenCalledTimes(2);
   client.setForeground(false);
+});
+
+test('draft edits are coalesced and a stopped foreground flushes the latest offline text', async () => {
+  jest.useFakeTimers();
+  let saved: string | undefined;
+  mockReadDraft.mockImplementation(async () => saved);
+  mockWriteDraft.mockImplementation(async (_scope: unknown, _ref: MobileThreadRef, text: string) => { saved = text; });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  client.setForeground(true);
+  client.getSnapshot().rememberDraftText(ref, '存');
+  client.getSnapshot().rememberDraftText(ref, '存一条');
+  client.getSnapshot().rememberDraftText(ref, '存一条离线草稿');
+  expect(mockWriteDraft).not.toHaveBeenCalled();
+  client.setForeground(false);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockWriteDraft).toHaveBeenCalledTimes(1);
+  expect(mockWriteDraft).toHaveBeenLastCalledWith({ hostId: host, credentialId: invite(host).credentialId }, ref, '存一条离线草稿');
+
+  const restarted = new MobileController();
+  await restarted.start();
+  await restarted.getSnapshot().openThread(ref);
+  expect(restarted.getSnapshot().draftText(ref)).toBe('存一条离线草稿');
+});
+
+test('a late storage load cannot replace newly typed text and a failed save remains editable', async () => {
+  jest.useFakeTimers();
+  let loaded!: (text: string) => void;
+  mockReadDraft.mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));
+  mockWriteDraft.mockRejectedValueOnce(new Error('存储不可用'));
+  const client = new MobileController();
+  await client.start();
+  const opening = client.getSnapshot().openThread(ref);
+  client.getSnapshot().rememberDraftText(ref, '最新输入');
+  loaded('旧草稿');
+  await opening;
+  await jest.advanceTimersByTimeAsync(220);
+  expect(client.getSnapshot().draftText(ref)).toBe('最新输入');
+  expect(client.getSnapshot().thread?.draftSaveError).toBe('草稿未能保存到手机。');
+  client.getSnapshot().rememberDraftText(ref, '更新后重试');
+  await jest.advanceTimersByTimeAsync(220);
+  expect(client.getSnapshot().thread?.draftSaveError).toBeUndefined();
+  expect(mockWriteDraft).toHaveBeenLastCalledWith(expect.objectContaining({ hostId: host }), ref, '更新后重试');
+});
+
+test('an acknowledged send clears the matching draft even after closing its conversation', async () => {
+  jest.useFakeTimers();
+  let acknowledge!: (value: { type: 'receipt' }) => void;
+  const connection = {
+    online: true, close: jest.fn(),
+    request: jest.fn(async (action: MobileAction) => {
+      if (action.type === 'send') return new Promise<{ type: 'receipt' }>(resolve => { acknowledge = resolve; });
+      return action.type === 'thread' ? thread : snapshot();
+    }),
+  };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  client.getSnapshot().rememberDraftText(ref, '发给这台电脑');
+  const sending = client.getSnapshot().send(ref, '发给这台电脑');
+  await jest.advanceTimersByTimeAsync(0);
+  client.getSnapshot().closeThread();
+  acknowledge({ type: 'receipt' });
+  await sending;
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().draftText(ref)).toBe('');
+  expect(mockWriteDraft).toHaveBeenLastCalledWith(expect.objectContaining({ hostId: host }), ref, '');
 });
 
 test('a send pressed before the Android network event uses the new authenticated connection exactly once', async () => {

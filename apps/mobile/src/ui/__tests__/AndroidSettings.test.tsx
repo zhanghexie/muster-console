@@ -15,7 +15,7 @@ jest.mock('../../update/androidUpdate', () => ({
 }));
 
 const release = { versionCode: 2, versionName: '0.1.2', sizeBytes: 1048576 };
-const installed = { enabled: true, versionCode: 1, versionName: '0.1.1', downloaded: null };
+const installed = { enabled: true, versionCode: 1, versionName: '0.1.1', available: null, downloaded: null };
 
 beforeEach(() => jest.resetAllMocks());
 
@@ -30,7 +30,8 @@ test('Android background connection only starts on explicit action and can be st
 });
 
 test('updates require a separate install action after the verified download', async () => {
-  jest.mocked(getAndroidUpdateStatus).mockResolvedValue(installed);
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce(installed)
+    .mockResolvedValue({ ...installed, available: release });
   jest.mocked(checkAndroidUpdate).mockResolvedValue(release);
   jest.mocked(downloadAndroidUpdate).mockResolvedValue(release);
   jest.mocked(requestAndroidUpdateInstall).mockResolvedValue('permission-required');
@@ -44,11 +45,30 @@ test('updates require a separate install action after the verified download', as
 });
 
 test('recovers to downloading on the same settings page when the native verifier clears an invalid saved APK', async () => {
-  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce({ ...installed, downloaded: release }).mockResolvedValue(installed);
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce({ ...installed, downloaded: release })
+    .mockResolvedValue({ ...installed, available: release });
   jest.mocked(requestAndroidUpdateInstall).mockRejectedValue(new Error('安装包校验失败，请重新下载。'));
   render(<AndroidUpdatePanel />);
   fireEvent.press(await screen.findByRole('button', { name: '安装更新' }));
   expect(await screen.findByText('安装包校验失败，请重新下载。')).toBeTruthy();
   expect(await screen.findByRole('button', { name: '下载更新' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: '安装更新' })).toBeNull();
+});
+
+test('reopened settings can retry a checked release after an interrupted download and failed offline check', async () => {
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValue({ ...installed, available: release });
+  jest.mocked(checkAndroidUpdate).mockRejectedValue(new Error('当前网络不可用。'));
+  jest.mocked(downloadAndroidUpdate).mockRejectedValueOnce(new Error('更新下载已中断。')).mockResolvedValue(release);
+  const first = render(<AndroidUpdatePanel />);
+  fireEvent.press(await screen.findByRole('button', { name: '下载更新' }));
+  expect(await screen.findByText('更新下载已中断。')).toBeTruthy();
+  first.unmount();
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByText('新版本 0.1.2 · 1 MB')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: '检查更新' }));
+  expect(await screen.findByText('当前网络不可用。')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: '下载更新' }));
+  expect(await screen.findByRole('button', { name: '安装更新' })).toBeTruthy();
+  expect(jest.mocked(downloadAndroidUpdate).mock.calls).toEqual([[release.versionCode], [release.versionCode]]);
+  expect(requestAndroidUpdateInstall).not.toHaveBeenCalled();
 });

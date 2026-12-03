@@ -1,6 +1,7 @@
 package expo.modules.musterandroidupdater
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
@@ -64,9 +65,12 @@ private fun certificate(info: PackageInfo): X509Certificate? {
 @Suppress("DEPRECATION")
 private fun version(info: PackageInfo): Long = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
 
-internal class UpdateCache(context: Context) {
-  private val preferences = context.getSharedPreferences("muster.android.update", Context.MODE_PRIVATE)
-  private val directory = File(context.cacheDir, "muster-apk-update")
+internal class UpdateCache(private val preferences: SharedPreferences, cacheDir: File) {
+  constructor(context: Context) : this(
+    context.getSharedPreferences("muster.android.update", Context.MODE_PRIVATE), context.cacheDir,
+  )
+
+  private val directory = File(cacheDir, "muster-apk-update")
   private val record = File(directory, "verified.jws")
   private val nextRecord = File(directory, "verified.tmp")
   private val apk = File(directory, "verified.apk")
@@ -83,10 +87,24 @@ internal class UpdateCache(context: Context) {
     val highest = preferences.getInt("highest", 0)
     val digest = preferences.getString("digest", null)
     enforceMonotonicRelease(signed.release, highest, digest)
-    if (signed.release.versionCode > highest && !preferences.edit().putInt("highest", signed.release.versionCode)
-        .putString("digest", signed.release.sha256).commit()) {
+    if (preferences.getString("offer", null) == signed.envelope) return
+    if (!preferences.edit()
+        .putInt("highest", signed.release.versionCode)
+        .putString("digest", signed.release.sha256)
+        .putString("offer", signed.envelope)
+        .commit()) {
       throw UpdateRejected("无法保存更新状态，请重试。")
     }
+  }
+
+  fun offered(installed: InstalledUpdateApp): SignedUpdate? {
+    if (!installed.enabled) return null
+    val envelope = preferences.getString("offer", null) ?: return null
+    return try {
+      val signed = parse(envelope, installed)
+      enforceMonotonicRelease(signed.release, preferences.getInt("highest", 0), preferences.getString("digest", null))
+      signed.takeIf { it.release.versionCode > installed.versionCode }
+    } catch (_: UpdateRejected) { null }
   }
 
   fun ready(installed: InstalledUpdateApp): SignedUpdate? {

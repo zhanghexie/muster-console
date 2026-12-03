@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ActivityIndicator, Keyboard, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { attachmentIssue, pickAttachments, type AttachmentSource } from '../attachments';
-import type { MobileModel, MobileOpenThread } from '../model';
+import { MOBILE_DRAFT_TEXT_LIMIT, type MobileModel, type MobileOpenThread } from '../model';
 import { AttachmentTray, ComposerAction, DraftAttachments, ModelChooser } from './ComposerTools';
 import { MobileKeyboardArea } from './MobileKeyboardArea';
 import { Glyph, Notice, errorText } from './Primitives';
 import { inputColors, layout, type MobileColors } from './theme';
-
-const INPUT_LIMIT = 12_000;
 
 export function ThreadComposer({ children, colors, model, thread, available, initialDraft, rememberDraft, dismissOverlay,
   error, setError, onSent }: {
@@ -23,13 +21,14 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
   setError: (value: string) => void;
   onSent: () => void;
 }) {
-  const [draft, setDraft] = useState(initialDraft);
+  const [editedDraft, setDraft] = useState<string>();
+  const draft = editedDraft ?? initialDraft;
   const [sending, setSending] = useState(false);
   const [picking, setPicking] = useState(false);
   const [menu, setMenu] = useState<'models' | 'attachments'>();
   const [changingModel, setChangingModel] = useState<string>();
   const [modelError, setModelError] = useState('');
-  const holdDraft = useRef(initialDraft);
+  const holdDraft = useRef<{ text: string } | undefined>(undefined);
   const attached = useRef(true);
   const isSending = useRef(false);
   const isPicking = useRef(false);
@@ -45,6 +44,7 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
   const canAddFiles = !!limits && attachments.length < limits.maxFiles;
   const acceptsImages = selectedModel?.acceptsImages !== false;
   const attachmentError = attachments.length && limits ? attachmentIssue(attachments, limits, acceptsImages) : undefined;
+  const composerError = error || thread.draftSaveError || attachmentError;
   const toolsDisabled = !canSend || sending || picking || !!changingModel;
   const sendReady = !toolsDisabled && !attachmentError && !!(draft.trim() || attachments.length);
   const chooserOpen = menu === 'models' && hasModels;
@@ -63,7 +63,7 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
   }, [chooserOpen, trayOpen, dismissOverlay]);
 
   function updateDraft(value: string) {
-    holdDraft.current = value;
+    holdDraft.current = { text: value };
     setDraft(value);
     rememberDraft(value);
   }
@@ -120,18 +120,19 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
   }
 
   async function send() {
-    const text = holdDraft.current.trim();
+    const submitted = holdDraft.current;
+    const sentDraft = submitted?.text ?? initialDraft;
+    const text = sentDraft.trim();
     if (isSending.current || isPicking.current || isChangingModel.current || !canSend || attachmentError || (!text && !attachments.length)) return;
     setError('');
     setMenu(undefined);
     isSending.current = true;
     setSending(true);
-    const sentDraft = holdDraft.current;
     try {
       if (attachments.length) await model.send(thread.ref, text, attachments);
       else await model.send(thread.ref, text);
       if (attached.current) {
-        if (holdDraft.current === sentDraft) updateDraft('');
+        if (holdDraft.current === submitted) updateDraft('');
         onSent();
       }
     } catch (failure) {
@@ -147,7 +148,7 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
       <MobileKeyboardArea accessibilityElementsHidden={chooserOpen} importantForAccessibility={chooserOpen ? 'no-hide-descendants' : 'auto'}>
         {children}
         <View style={[styles.area, { backgroundColor: colors.surface }]}>
-          {error || attachmentError ? <Notice colors={colors} text={error || attachmentError || ''} error /> : null}
+          {composerError ? <Notice colors={colors} text={composerError} error /> : null}
           <View testID="composer-shell" style={[styles.shell, layout.hairline, layout.floating, { backgroundColor: colors.page, borderColor: colors.line }]}>
             <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => {
               setError('');
@@ -156,7 +157,7 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
             <View style={styles.inputRow}>
               {hasModels ? <ComposerAction colors={colors} label={`切换模型，${selectedModel?.label ?? '默认模型'}`} icon="hardware-chip-outline"
                 testID="composer-model" onPress={showModels} disabled={toolsDisabled} expanded={chooserOpen} /> : null}
-              <TextInput testID="composer-input" accessibilityLabel="消息" value={draft} onChangeText={updateDraft} maxLength={INPUT_LIMIT}
+              <TextInput testID="composer-input" accessibilityLabel="消息" value={draft} onChangeText={updateDraft} maxLength={MOBILE_DRAFT_TEXT_LIMIT}
                 {...inputColors(colors)}
                 onFocus={() => { if (trayOpen) setMenu(undefined); }}
                 placeholder={available ? (thread.data && !canSend ? '只读会话' : '输入消息') : '连接设备后发送'} placeholderTextColor={colors.muted}

@@ -41,7 +41,6 @@ class MusterAndroidUpdaterModule : Module() {
   private val work = Mutex()
   private val context get() = appContext.reactContext?.applicationContext ?: throw UpdateRejected("更新服务尚未启动。")
   private val cache by lazy { UpdateCache(context) }
-  private var offer: SignedUpdate? = null
   private val installListener: (Intent) -> Unit = ::installStatus
   @Volatile private var install: ActiveInstall? = null
 
@@ -69,6 +68,7 @@ class MusterAndroidUpdaterModule : Module() {
         "enabled" to installed.enabled,
         "versionCode" to installed.versionCode.toDouble(),
         "versionName" to installed.versionName,
+        "available" to cache.offered(installed)?.release?.display(),
         "downloaded" to cache.ready(installed)?.release?.display(),
       )
     }
@@ -79,13 +79,11 @@ class MusterAndroidUpdaterModule : Module() {
       val installed = installedUpdateApp(context)
       val endpoint = installed.manifestUrl
       if (!installed.enabled || endpoint == null) return@withLock null
-      offer = null
       val operation = coroutineContext
       val signed = networkFailure { cache.parse(readManifest(endpoint) { operation.ensureActive() }, installed) }
       cache.remember(signed)
       val release = signed.release
       if (release.versionCode <= installed.versionCode) return@withLock null
-      offer = signed
       release.display()
     }
   }
@@ -95,7 +93,7 @@ class MusterAndroidUpdaterModule : Module() {
       val installed = requireEnabled()
       val alreadyDownloaded = cache.ready(installed)
       if (alreadyDownloaded?.release?.versionCode == versionCode) return@withLock alreadyDownloaded.release.display()
-      val signed = offer?.takeIf { it.release.versionCode == versionCode && versionCode > installed.versionCode }
+      val signed = cache.offered(installed)?.takeIf { it.release.versionCode == versionCode }
         ?: throw UpdateRejected("请重新检查更新后再下载。")
       val release = signed.release
       val url = verifiedApkUrl(checkNotNull(installed.manifestUrl), release.apkPath)

@@ -108,6 +108,78 @@ const remoteAvatar = { type: 'workspaceAvatar', target: remoteImage.target, imag
 const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4v5ThPwgDABhpBUfMxB5UAAAAAElFTkSuQmCC', 'base64'));
 const media = { mimeType: 'image/png', bytes: png } as const;
 
+test('cold storage restores encrypted text drafts by exact pairing and thread, including a confirmed clear', async () => {
+  const target = { kind: 'agent', id: 'draft-target' } as const;
+  const worker = { ...target, kind: 'worker' } as const;
+  const text = '草稿只留在这台手机。\n第二行';
+  const cache = new ConversationCache();
+  await cache.initialize([first, second, replacement]);
+  await cache.writeDraft(first, target, text);
+  await cache.writeDraft(first, worker, '同 id 的 Worker');
+  await cache.writeDraft(second, target, '另一台电脑');
+  expect([...mockFiles.values()].every(bytes => !Buffer.from(bytes).includes(Buffer.from(text)))).toBe(true);
+
+  const restarted = new ConversationCache();
+  await restarted.initialize([first, second, replacement]);
+  await expect(restarted.readDraft(first, target)).resolves.toBe(text);
+  await expect(restarted.readDraft(first, worker)).resolves.toBe('同 id 的 Worker');
+  await expect(restarted.readDraft(second, target)).resolves.toBe('另一台电脑');
+  await expect(restarted.readDraft(replacement, target)).resolves.toBeUndefined();
+
+  await restarted.writeDraft(first, target, '');
+  const cleared = new ConversationCache();
+  await cleared.initialize([first, second]);
+  await expect(cleared.readDraft(first, target)).resolves.toBeUndefined();
+  await cleared.forgetThread(first, worker);
+  await expect(cleared.readDraft(first, worker)).resolves.toBeUndefined();
+  await expect(cleared.readDraft(second, target)).resolves.toBe('另一台电脑');
+});
+
+test('sent drafts free their quota and cannot resurrect while an old encrypted copy is stuck', async () => {
+  const target = { kind: 'agent', id: 'unfinished' } as const;
+  const sent = { kind: 'agent', id: 'sent' } as const;
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  await cache.writeDraft(first, target, '仍在编辑');
+  for (let index = 0; index < 64; index++) {
+    const finished = { ...sent, id: 'sent-' + index };
+    await cache.writeDraft(first, finished, '要发送的消息');
+    await cache.writeDraft(first, finished, '');
+  }
+  expect([...mockFiles.keys()].filter(file => file.includes('.draft-'))).toHaveLength(1);
+  const oldRecords = new Set(mockFiles.keys());
+  await cache.writeDraft(first, sent, '确认后不应恢复');
+  mockCannotDelete = [...mockFiles.keys()].find(file => !oldRecords.has(file));
+  expect(mockCannotDelete).toBeDefined();
+  await cache.writeDraft(first, sent, '');
+
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  await expect(restarted.readDraft(first, sent)).resolves.toBe('');
+  await expect(restarted.readDraft(first, target)).resolves.toBe('仍在编辑');
+});
+
+test('queued encrypted draft writes cannot resurrect an unavailable thread', async () => {
+  const target = { kind: 'worker', id: 'removed-draft' } as const;
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  await cache.writeDraft(first, target, '已保存的详情');
+  await cache.writeDraft(second, target, '保留另一台');
+  let unblock!: () => void;
+  let enterWrite!: () => void;
+  const waiting = new Promise<void>(resolve => { enterWrite = resolve; });
+  mockBlockEncryption = () => new Promise<void>(resolve => { unblock = resolve; enterWrite(); });
+  const writing = expect(cache.writeDraft(first, target, '尚未完成的写入')).rejects.toThrow('草稿未能保存');
+  await waiting;
+  const purge = cache.forgetThread(first, target);
+  unblock();
+  await Promise.all([writing, purge]);
+  const restarted = new ConversationCache();
+  await restarted.initialize([first, second]);
+  await expect(restarted.readDraft(first, target)).resolves.toBeUndefined();
+  await expect(restarted.readDraft(second, target)).resolves.toBe('保留另一台');
+});
+
 function imageChunk({ imageId, offset = 0 }: { imageId: string; offset?: number }): MobilePayload {
   return { type: 'image', id: imageId, revision: 'fixture', mimeType: 'image/png', offset, size: png.length,
     data: Buffer.from(png.subarray(offset, offset + MOBILE_IMAGE_CHUNK_BYTES)).toString('base64') };

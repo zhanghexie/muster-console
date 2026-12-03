@@ -1,9 +1,12 @@
 package expo.modules.musterandroidupdater
 
+import android.content.SharedPreferences
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
@@ -78,6 +81,49 @@ class UpdateManifestTest {
     assertThrows(UpdateRejected::class.java) { enforceMonotonicRelease(release, 8, "00".repeat(32)) }
   }
 
+  @Test fun remembersTheSignedOfferWithItsMonotonicStateForAnotherProcess() {
+    val directory = Files.createTempDirectory("muster-apk-offer-test-").toFile()
+    val written = mutableMapOf<String, Any?>("highest" to 8, "digest" to expectedHash)
+    var commits = 0
+    val preferences = interfaceMock(SharedPreferences::class.java) { _, method, args ->
+      when (method) {
+        "getInt", "getString" -> written[args[0] as String] ?: args[1]
+        "edit" -> {
+          val pending = mutableMapOf<String, Any?>()
+          interfaceMock(SharedPreferences.Editor::class.java) { editor, action, arguments ->
+            when (action) {
+              "putInt", "putString" -> editor.also { pending[arguments[0] as String] = arguments[1] }
+              "commit" -> true.also { commits++; written.putAll(pending) }
+              else -> error("Unexpected editor method: $action")
+            }
+          }
+        }
+        else -> error("Unexpected preferences method: $method")
+      }
+    }
+    try {
+      fun parse(envelope: String) = parseVerifiedManifest(envelope, trusted.public, fingerprint, packageName)
+      val envelope = sign()
+      val cache = UpdateCache(preferences, directory)
+      cache.remember(SignedUpdate(parse(envelope), envelope))
+      val restored = written["offer"] as String
+      assertEquals(parse(envelope), parse(restored))
+      assertEquals(8, written["highest"])
+      assertEquals(expectedHash, written["digest"])
+      cache.beginDownload()
+      cache.partial.writeBytes(byteArrayOf(1, 2, 3))
+
+      val replacement = UpdateCache(preferences, directory)
+      replacement.beginDownload()
+      assertFalse(replacement.partial.exists())
+      replacement.remember(SignedUpdate(parse(restored), restored))
+      val rollback = sign(payload().put("versionCode", 7))
+      assertThrows(UpdateRejected::class.java) { replacement.remember(SignedUpdate(parse(rollback), rollback)) }
+      assertEquals(envelope, written["offer"])
+      assertEquals(1, commits)
+    } finally { directory.deleteRecursively() }
+  }
+
   @Test fun archiveMustMatchInstalledAppAndTheSignedRelease() {
     val release = parseVerifiedManifest(sign(), trusted.public, fingerprint, packageName)
     verifyApkDescription(release, packageName, packageName, 7, 8, "0.1.8", fingerprint, fingerprint)
@@ -104,4 +150,9 @@ class UpdateManifestTest {
       assertThrows(UpdateRejected::class.java) { verifyApkHash(file, release) {} }
     } finally { file.delete() }
   }
+
+  private fun <T : Any> interfaceMock(type: Class<T>, handle: (Any, String, Array<out Any?>) -> Any?): T =
+    requireNotNull(type.cast(Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { self, method, args ->
+      handle(self, method.name, args ?: emptyArray())
+    }))
 }

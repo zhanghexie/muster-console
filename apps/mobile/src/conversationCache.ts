@@ -4,6 +4,7 @@ import { aesDecryptAsync, aesEncryptAsync, AESEncryptionKey, AESKeySize, AESSeal
 import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
 import { MOBILE_IMAGE_MAX_BYTES, type MobileAction, type MobileConversation, type MobileMessage, type MobileSnapshot, type MobileTarget, type MobileThread } from '@muster/mobile-protocol';
+import { MOBILE_DRAFT_TEXT_LIMIT } from './model';
 
 export interface MobileCacheScope {
   hostId: string;
@@ -21,13 +22,17 @@ const secureKey = (scope: string) => 'muster.mobile.offline.v1.' + scope;
 const digest = (bytes: Uint8Array) => Buffer.from(sha256(bytes)).toString('hex');
 const threadKey = (target: MobileTarget) => digest(Buffer.from(JSON.stringify([target.kind, target.id])));
 const aad = (scope: string, key: string) => Uint8Array.from(Buffer.from(`${DIRECTORY}:${scope}:${key}`));
-const RECORD = /^([a-f\d]{64})\.(snapshot|recents|[a-f\d]{64}|(?:image|avatar)-[a-f\d]{64}-[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
+const RECORD = /^([a-f\d]{64})\.(snapshot|recents|(?:draft-)?[a-f\d]{64}|(?:image|avatar)-[a-f\d]{64}-[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
 const THREAD_MARKER = /^([a-f\d]{64}\.[a-f\d]{64})\.removed$/;
 const KEY_DATA = /^[a-f\d]{64}$/;
 const AES_OVERHEAD = 28;
 const RECENT_KEYS = 256;
 const RECENTS_PER_SCOPE_BYTES = 256 * 1024;
 const RECENTS_TOTAL_BYTES = 4 * 1024 * 1024;
+const DRAFT_RECORD_BYTES = 80 * 1024;
+const DRAFT_TOTAL_BYTES = 4 * 1024 * 1024;
+const DRAFT_ENTRIES = 64;
+const EMPTY_DRAFT_BYTES = Buffer.byteLength(JSON.stringify({ type: 'draft', text: '' })) + AES_OVERHEAD;
 const MEDIA_LIMITS = { bytes: 48 * 1024 * 1024, entries: 96 };
 const LIMITS = {
   totalBytes: 24 * 1024 * 1024,
@@ -39,7 +44,8 @@ const LIMITS = {
 };
 
 type RecentDismissals = ReadonlyArray<readonly [string, number]>;
-type CachedValue = MobileSnapshot | MobileThread | { type: 'recents'; entries: RecentDismissals };
+type DraftRecord = { type: 'draft'; text: string };
+type CachedValue = MobileSnapshot | MobileThread | DraftRecord | { type: 'recents'; entries: RecentDismissals };
 export type ReceivedMediaAction = Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>;
 // The format index is the first byte of the encrypted media payload.
 const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
@@ -49,6 +55,8 @@ type Entry = { file: File; scope: string; key: string; size: number; touched: nu
 type RecordOperations = { revision: number; pending: number };
 const idOf = (scope: string, key: string) => `${scope}.${key}`;
 const isMediaKey = (key: string) => key.startsWith('image-') || key.startsWith('avatar-');
+const isDraftKey = (key: string) => key.startsWith('draft-');
+const draftKey = (target: MobileTarget) => 'draft-' + threadKey(target);
 
 function mediaKey(action: ReceivedMediaAction): string {
   const image = action.type === 'image';
@@ -60,6 +68,7 @@ function threadGroup(record: string): string | undefined {
   const [scope, key] = record.split('.', 2);
   if (!scope || !key) return undefined;
   if (key.startsWith('image-')) return idOf(scope, key.slice(6, 70));
+  if (isDraftKey(key)) return idOf(scope, key.slice(6));
   if (KEY_DATA.test(key)) return idOf(scope, key);
   return undefined;
 }
@@ -142,7 +151,7 @@ async function eraseKey(scope: string): Promise<void> {
   catch { await SecureStore.setItemAsync(secureKey(scope), 'revoked', SECURE_OPTIONS); }
 }
 
-/** Device-only encrypted projection of received conversations. Never stores phone grants or outgoing drafts. */
+/** Device-only encrypted conversations and text drafts. Pairing grants live in SecureStore. */
 export class ConversationCache {
   private readonly entries = new Map<string, Entry>();
   private readonly scopes = new Map<string, symbol>();
@@ -276,6 +285,17 @@ export class ConversationCache {
     return this.write(scope, threadKey(thread.target), () => boundedThread(thread, this.limits.threadBytes, this.limits.messages));
   }
 
+  async readDraft(scope: MobileCacheScope, target: MobileTarget): Promise<string | undefined> {
+    const draft = await this.readJson(scope, draftKey(target), (data): data is DraftRecord =>
+      data.type === 'draft' && typeof data.text === 'string' && data.text.length <= MOBILE_DRAFT_TEXT_LIMIT);
+    return draft?.text;
+  }
+
+  writeDraft(scope: MobileCacheScope, target: MobileTarget, text: string): Promise<void> {
+    return this.write(scope, draftKey(target), () =>
+      text.length <= MOBILE_DRAFT_TEXT_LIMIT ? encode({ type: 'draft', text }) : undefined, '草稿未能保存到手机。');
+  }
+
   async readRecentDismissals(scope: MobileCacheScope): Promise<RecentDismissals | undefined> {
     const data = await this.readJson(scope, 'recents', (data): data is Extract<CachedValue, { type: 'recents' }> =>
       data.type === 'recents' && validDismissals(data.entries));
@@ -284,7 +304,8 @@ export class ConversationCache {
 
   writeRecentDismissals(scope: MobileCacheScope, entries: RecentDismissals): Promise<void> {
     const latest = entries.slice(-RECENT_KEYS).map(([key, timestamp]) => [key, timestamp] as const);
-    return this.write(scope, 'recents', () => validDismissals(latest) ? encode({ type: 'recents', entries: latest }) : undefined, true);
+    return this.write(scope, 'recents', () => validDismissals(latest) ? encode({ type: 'recents', entries: latest }) : undefined,
+      '无法保存最近对话设置，请重试。');
   }
 
   private readJson<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T): Promise<T | undefined> {
@@ -331,8 +352,8 @@ export class ConversationCache {
     }).catch(() => undefined);
   }
 
-  private write(scope: MobileCacheScope, key: string, prepare: () => Uint8Array | undefined, important = false): Promise<void> {
-    const unavailable = () => { if (important) throw new Error('无法保存最近对话设置，请重试。'); };
+  private write(scope: MobileCacheScope, key: string, prepare: () => Uint8Array | undefined, failureMessage?: string): Promise<void> {
+    const unavailable = () => { if (failureMessage) throw new Error(failureMessage); };
     const scopeToken = scopeId(scope);
     const generation = scopeToken && this.scopes.get(scopeToken);
     if (!scopeToken || !generation) return Promise.resolve().then(unavailable);
@@ -345,12 +366,14 @@ export class ConversationCache {
       const data = prepare();
       if (!data || data.length > this.recordLimit(key)) return unavailable();
       const removed = group && this.threadWasRemoved(group) ? group : undefined;
-      if (removed && (media || !this.purgeThreadFiles(removed))) return unavailable();
+      if (removed && (media || isDraftKey(key) || !this.purgeThreadFiles(removed))) return unavailable();
       const checksum = media ? undefined : digest(data);
       const current = this.entries.get(id);
       if (checksum && current?.checksum === checksum && current.file.exists) return;
       const expectedSize = data.length + AES_OVERHEAD;
-      if (key === 'recents' ? !this.recentSpace(id, expectedSize) : expectedSize > (media ? this.mediaLimits.bytes : this.limits.totalBytes)) return unavailable();
+      if (isDraftKey(key) && expectedSize === EMPTY_DRAFT_BYTES && !current) return;
+      const byteLimit = media ? this.mediaLimits.bytes : isDraftKey(key) ? DRAFT_TOTAL_BYTES : this.limits.totalBytes;
+      if (key === 'recents' ? !this.recentSpace(id, expectedSize) : expectedSize > byteLimit) return unavailable();
       const encryptionKey = await this.key(scopeToken, generation, true);
       if (!encryptionKey || !unchanged()) return unavailable();
       const sealed = await aesEncryptAsync(data, encryptionKey, { additionalData: aad(scopeToken, key) });
@@ -412,6 +435,7 @@ export class ConversationCache {
   }
   private recordLimit(key: string): number {
     if (key === 'recents') return RECENTS_PER_SCOPE_BYTES;
+    if (isDraftKey(key)) return DRAFT_RECORD_BYTES;
     if (isMediaKey(key)) return MOBILE_IMAGE_MAX_BYTES + 1;
     return key === 'snapshot' ? this.limits.snapshotBytes : this.limits.threadBytes;
   }
@@ -451,18 +475,17 @@ export class ConversationCache {
   }
 
   private prune(): void {
-    const entries = [...this.entries.entries()].sort(([, a], [, b]) => a.touched - b.touched);
-    const media = entries.filter(([, entry]) => isMediaKey(entry.key));
-    let mediaBytes = media.reduce((total, [, entry]) => total + entry.size, 0);
-    let mediaCount = media.length;
-    for (const [id, entry] of media) {
-      if (mediaCount <= this.mediaLimits.entries && mediaBytes <= this.mediaLimits.bytes) break;
-      this.entries.delete(id);
-      mediaBytes -= entry.size;
-      mediaCount -= 1;
-      this.remove(entry.file);
+    if (this.clearStale()) {
+      for (const [id, entry] of this.entries) {
+        // Keep the encrypted empty record until all older draft copies have
+        // been removed. A restart can then never recover a sent draft.
+        if (isDraftKey(entry.key) && entry.size === EMPTY_DRAFT_BYTES && deleteFile(entry.file)) this.entries.delete(id);
+      }
     }
-    const oldest = entries.filter(([, entry]) => entry.key !== 'recents' && !isMediaKey(entry.key));
+    const entries = [...this.entries.entries()].sort(([, a], [, b]) => a.touched - b.touched);
+    this.pruneRecords(entries.filter(([, entry]) => isMediaKey(entry.key)), this.mediaLimits.bytes, this.mediaLimits.entries);
+    this.pruneRecords(entries.filter(([, entry]) => isDraftKey(entry.key) && entry.size !== EMPTY_DRAFT_BYTES), DRAFT_TOTAL_BYTES, DRAFT_ENTRIES);
+    const oldest = entries.filter(([, entry]) => entry.key !== 'recents' && !isMediaKey(entry.key) && !isDraftKey(entry.key));
     let bytes = oldest.reduce((total, [, entry]) => total + entry.size, 0);
     let threads = oldest.filter(([, entry]) => entry.key !== 'snapshot').length;
     let count = oldest.length;
@@ -473,6 +496,18 @@ export class ConversationCache {
       count -= 1;
       if (entry.key !== 'snapshot') threads -= 1;
       bytes -= entry.size;
+      this.remove(entry.file);
+    }
+  }
+
+  private pruneRecords(records: [string, Entry][], byteLimit: number, countLimit: number): void {
+    let bytes = records.reduce((total, [, entry]) => total + entry.size, 0);
+    let count = records.length;
+    for (const [id, entry] of records) {
+      if (bytes <= byteLimit && count <= countLimit) break;
+      this.entries.delete(id);
+      bytes -= entry.size;
+      count--;
       this.remove(entry.file);
     }
   }

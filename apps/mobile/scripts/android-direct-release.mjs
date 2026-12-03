@@ -11,6 +11,7 @@ import {
   inspectAndroidReleaseApk, manifestHeader, maxApkBytes, maxVersionCode, minApkBytes, packageName,
   signAndroidReleaseManifest, validApkPath, validReleaseName,
 } from './android-release.mjs';
+import { activateAndroidOrigin, stageAndroidOriginAsset } from './android-release-origin.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const hexDigest = /^[a-f0-9]{64}$/;
@@ -252,8 +253,7 @@ export async function buildDirectRelease({ plan, trust, sourceCommit, directory,
   }
 }
 
-export async function verifyDirectRelease({ approvalFile, approvalDigest, trust, phase }) {
-  if (!['local', 'asset', 'live'].includes(phase)) throw new Error('Use verification phase local, asset or live.');
+async function approvedRelease({ approvalFile, approvalDigest, trust }, live = false) {
   const approvalBytes = await limitedFile(approvalFile, recordLimit);
   if (sha256(approvalBytes) !== approvalDigest) throw new Error('Approval record SHA-256 differs from the reviewed record.');
   const approval = JSON.parse(approvalBytes.toString('utf8'));
@@ -263,19 +263,47 @@ export async function verifyDirectRelease({ approvalFile, approvalDigest, trust,
   }
   const { url, previous, previousVersionCode } = validatePlan(approval.plan, trust);
   const directory = dirname(approvalFile);
-  const manifest = phase === 'live' ? await fetchManifest(url) : await limitedFile(join(directory, 'latest.jws'), manifestLimit);
+  const manifest = live ? await fetchManifest(url) : await limitedFile(join(directory, 'latest.jws'), manifestLimit);
   if (sha256(manifest) !== approval.manifestSha256) throw new Error('Manifest bytes differ from the approved manifest.');
   const release = readSignedRelease(manifest, trust);
   if (release.versionCode !== approval.plan.versionCode || release.versionName !== approval.plan.versionName ||
       release.apkPath !== immutableApkPath(release)) {
     throw new Error('Manifest version or immutable APK path differs from the approved plan.');
   }
+  return { approval, url, previous, previousVersionCode, manifest, release, apk: join(directory, basename(release.apkPath)) };
+}
+
+async function verifyLocalApk({ apk, release, url, previousVersionCode }) {
+  const inspected = await inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl: url.href });
+  if (inspected.signerSha256 !== release.signerSha256 || inspected.versionCode !== release.versionCode ||
+      inspected.versionName !== release.versionName || inspected.sha256 !== release.sha256 || inspected.sizeBytes !== release.sizeBytes) {
+    throw new Error('Local signed APK differs from the approved manifest.');
+  }
+}
+
+export async function stageDirectRelease(options) {
+  const candidate = await approvedRelease(options);
+  await verifyLocalApk(candidate);
+  const { apk, release } = candidate;
+  const stagedPath = await stageAndroidOriginAsset({ origin: options.origin, pathname: release.apkPath, source: apk,
+    verify: file => verifyArtifact(createReadStream(file), release) });
+  return { apkPath: release.apkPath, stagedPath };
+}
+
+export async function activateDirectRelease(options) {
+  const { url, previous, manifest, release } = await approvedRelease(options);
+  const manifestPath = await activateAndroidOrigin({ origin: options.origin, pathname: url.pathname, apkPath: release.apkPath,
+    manifest, previous, verify: file => verifyArtifact(createReadStream(file), release) });
+  return { versionCode: release.versionCode, manifestPath, manifestSha256: sha256(manifest) };
+}
+
+export async function verifyDirectRelease(options) {
+  const { phase } = options;
+  if (!['local', 'asset', 'live'].includes(phase)) throw new Error('Use verification phase local, asset or live.');
+  const candidate = await approvedRelease(options, phase === 'live');
+  const { approval, url, previous, release } = candidate;
   if (phase === 'local') {
-    const inspected = await inspectAndroidReleaseApk({ apk: join(directory, basename(release.apkPath)), previousVersionCode, channelUrl: url.href });
-    if (inspected.signerSha256 !== release.signerSha256 || inspected.versionCode !== release.versionCode ||
-        inspected.versionName !== release.versionName || inspected.sha256 !== release.sha256 || inspected.sizeBytes !== release.sizeBytes) {
-      throw new Error('Local signed APK differs from the approved manifest.');
-    }
+    await verifyLocalApk(candidate);
   } else {
     await withHttps(new URL(release.apkPath, url), 600_000, false, async response => {
       if (response.headers['content-length'] !== undefined && Number(response.headers['content-length']) !== release.sizeBytes) {
@@ -298,17 +326,19 @@ export async function verifyDirectRelease({ approvalFile, approvalDigest, trust,
 const optionTypes = {
   cert: 'string', 'channel-url': 'string', 'version-name': 'string', 'previous-manifest': 'string', 'first-release': 'boolean',
   plan: 'string', apk: 'string', 'output-dir': 'string', approval: 'string', 'approval-sha256': 'string', phase: 'string',
-  commit: 'string', offline: 'boolean',
+  commit: 'string', offline: 'boolean', 'origin-dir': 'string',
 };
 const commandOptions = {
   plan: [['cert', 'channel-url', 'version-name'], ['previous-manifest', 'first-release']],
   prepare: [['cert', 'plan', 'apk', 'output-dir'], []],
   build: [['cert', 'plan', 'commit', 'output-dir'], ['offline']],
+  stage: [['cert', 'approval', 'approval-sha256', 'origin-dir'], []],
+  activate: [['cert', 'approval', 'approval-sha256', 'origin-dir'], []],
   verify: [['cert', 'approval', 'approval-sha256', 'phase'], []],
 };
 
 async function main([command, ...args]) {
-  if (!Object.hasOwn(commandOptions, command)) throw new Error('Use android-direct-release.mjs plan, build, prepare, or verify.');
+  if (!Object.hasOwn(commandOptions, command)) throw new Error('Use android-direct-release.mjs plan, build, prepare, stage, activate, or verify.');
   const [required, optional] = commandOptions[command];
   const options = Object.fromEntries([...required, ...optional].map(name => [name, { type: optionTypes[name] }]));
   const { values, tokens } = parseArgs({ args, options, tokens: true });
@@ -327,7 +357,12 @@ async function main([command, ...args]) {
     }
     return prepareDirectRelease({ plan, trust, apk: values.apk, directory: values['output-dir'] });
   }
-  return verifyDirectRelease({ approvalFile: values.approval, approvalDigest: values['approval-sha256'], trust, phase: values.phase });
+  const candidate = { approvalFile: values.approval, approvalDigest: values['approval-sha256'], trust };
+  if (command === 'stage' || command === 'activate') {
+    const options = { ...candidate, origin: values['origin-dir'] };
+    return command === 'stage' ? stageDirectRelease(options) : activateDirectRelease(options);
+  }
+  return verifyDirectRelease({ ...candidate, phase: values.phase });
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

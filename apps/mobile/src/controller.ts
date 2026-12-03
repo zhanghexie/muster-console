@@ -9,12 +9,24 @@ import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectio
 import { ConversationCache, type MobileCacheScope } from './conversationCache';
 import { forgetHost, markHostRevoked, readHosts, saveHost } from './credentials';
 import { ReceivedImages } from './receivedImages';
-import type { MobileDevice, MobileDraftAttachment, MobileModel, MobileOpenThread, MobileThreadRef } from './model';
+import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDevice, type MobileDraftAttachment, type MobileModel, type MobileOpenThread, type MobileThreadRef } from './model';
 
 const SNAPSHOT_INTERVAL = 6_000;
 const THREAD_INTERVAL = 1_300;
 const BACKGROUND_INTERVAL = 30_000;
 const MAX_HISTORY_CATCHUP_PAGES = 3;
+const DRAFT_WRITE_DELAY = 220;
+const DRAFT_MEMORY_ENTRIES = 64;
+
+interface TextDraft {
+  ref: MobileThreadRef;
+  text?: string;
+  revision: number;
+  savedRevision: number;
+  timer?: ReturnType<typeof setTimeout>;
+  writing?: Promise<void>;
+  error?: string;
+}
 const NO_ATTACHMENTS: readonly MobileDraftAttachment[] = [];
 
 interface DeviceSlot {
@@ -35,6 +47,7 @@ interface DeviceSlot {
   uncertain: Map<string, string>;
   mutations: Map<string, Promise<void>>;
   attachmentDrafts: Map<string, readonly MobileDraftAttachment[]>;
+  textDrafts: Map<string, TextDraft>;
 }
 
 interface Detail {
@@ -119,6 +132,7 @@ function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
     failures: 0,
     uncertain: new Map(),
     mutations: new Map(),
+    textDrafts: new Map(),
     attachmentDrafts: previous?.attachmentDrafts ?? new Map()
   };
 }
@@ -182,7 +196,10 @@ export class MobileController {
     if (this.active === active) return;
     this.active = active;
     this.schedulePolling();
-    if (!active) return;
+    if (!active) {
+      for (const slot of this.slots.values()) for (const draft of slot.textDrafts.values()) this.flushDraft(slot, draft);
+      return;
+    }
     for (const slot of this.slots.values()) {
       if (slot.view.state !== 'revoked') slot.nextAttempt = 0;
     }
@@ -259,6 +276,7 @@ export class MobileController {
   }
 
   private materialize(): MobileModel {
+    const threadSlot = this.detail && this.slots.get(this.detail.view.ref.hostId);
     const recent = [...this.slots.values()].flatMap(({ view, dismissed }) => [...view.agents, ...view.conversations]
       .filter(item => !item.archived && (item.hasMessages ?? Boolean(item.preview?.trim())) &&
         (dismissed.get(targetKey(item.target)) ?? -1) < item.updatedAt)
@@ -278,6 +296,10 @@ export class MobileController {
       loadImage: this.loadImage,
       loadWorkspaceAvatar: this.loadWorkspaceAvatar,
       send: (ref, text, attachments) => this.send(ref, text, attachments),
+      draftText: ref => this.slots.get(ref.hostId)?.textDrafts.get(targetKey(ref))?.text,
+      rememberDraftText: (ref, text) => {
+        if (threadSlot?.invite.host.id === ref.hostId) this.rememberDraftText(threadSlot, ref, text);
+      },
       setModel: (ref, modelId) => this.mutate(ref, { type: 'setModel', target: { id: ref.id, kind: ref.kind }, modelId }),
       draftAttachments: ref => this.slots.get(ref.hostId)?.attachmentDrafts.get(JSON.stringify([ref.kind, ref.id])) ?? NO_ATTACHMENTS,
       rememberDraftAttachments: (ref, attachments) => this.rememberDraftAttachments(ref, attachments),
@@ -322,6 +344,7 @@ export class MobileController {
       const previous = this.slots.get(id);
       if (previous) {
         this.detach(previous);
+        this.discardDrafts(previous);
         this.images.forgetScope(previous.scope);
         void this.cache.forget(previous.scope).catch(() => {});
         if (this.detail?.view.ref.hostId === id) this.detail = undefined;
@@ -373,6 +396,7 @@ export class MobileController {
     if (this.slots.get(id) !== slot) return;
     this.slots.delete(id);
     this.detach(slot);
+    this.discardDrafts(slot);
     this.images.forgetScope(slot.scope);
     void this.cache.forget(slot.scope).catch(() => {});
     if (this.detail?.view.ref.hostId === id) this.detail = undefined;
@@ -423,13 +447,14 @@ export class MobileController {
       try { markHostRevoked(slot.invite); }
       catch { void forgetHost(slot.invite.host.id, slot.scope.credentialId).catch(() => {}); }
       this.images.forgetScope(slot.scope);
+      this.discardDrafts(slot);
       void this.cache.forget(slot.scope).catch(() => {});
       slot.snapshotVersion = undefined;
       slot.snapshotRevision = undefined;
       slot.dismissed.clear();
       slot.view = { ...slot.view, agents: [], conversations: [] };
       if (this.detail?.view.ref.hostId === slot.invite.host.id) {
-        this.detail.view = { ...this.detail.view, loading: false, data: undefined, error: error.message };
+        this.detail.view = { ...this.detail.view, loading: false, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message };
       }
     }
     slot.nextAttempt = revoked ? Infinity : Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(slot.failures, 5));
@@ -534,8 +559,11 @@ export class MobileController {
     const slot = this.slots.get(ref.hostId);
     if (!slot) throw new Error('这台电脑已移除。');
     if (slot.view.state === 'revoked') throw new Error(slot.view.error ?? '电脑已撤销授权，请重新配对。');
-    const detail: Detail = { view: { ref, hostName: slot.view.name, loading: true }, paged: false };
+    const key = targetKey(ref);
+    const detail: Detail = { view: { ref, hostName: slot.view.name, loading: true, draftSaveError: slot.textDrafts.get(key)?.error }, paged: false };
+    this.flushActiveDraft();
     this.detail = detail;
+    const draft = this.restoreDraft(slot, ref);
     this.publish();
     const cached = this.cache.readThread(slot.scope, ref).then(data => {
       if (!data || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' ||
@@ -545,10 +573,9 @@ export class MobileController {
       detail.savedVersion = JSON.stringify(data);
       this.publish();
     });
-    const key = targetKey(ref);
     void this.setRecentDismissal(slot, key, undefined).catch(() => {});
     const live = this.readActiveThread(true);
-    await cached;
+    await Promise.all([cached, draft]);
     if (!detail.view.data) await live;
   }
 
@@ -588,6 +615,7 @@ export class MobileController {
     const key = targetKey(ref);
     if (!slot.deniedThreads.has(key)) {
       slot.deniedThreads.add(key);
+      this.discardDrafts(slot, key);
       this.setSnapshot(slot, {
         type: 'snapshot',
         agents: slot.view.agents.filter(item => targetKey(item.target) !== key),
@@ -601,13 +629,14 @@ export class MobileController {
       this.detail.savedVersion = undefined;
       this.detail.latestPageVersion = undefined;
       this.detail.paged = false;
-      this.detail.view = { ...this.detail.view, data: undefined, error: error.message, loading: false };
+      this.detail.view = { ...this.detail.view, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message, loading: false };
     }
     this.publish();
     return true;
   }
 
   private closeThread(): void {
+    this.flushActiveDraft();
     this.detail = undefined;
     this.publish();
   }
@@ -635,7 +664,7 @@ export class MobileController {
         const next = await this.joinLoadedHistory(detail, slot, connection, data);
         if (!next || this.detail !== detail || slot.connection !== connection) return;
         detail.latestPageVersion = version;
-        detail.view = { ...detail.view, data: next, loading: false, error: undefined };
+        detail.view = { ...detail.view, data: next, draftDenied: undefined, loading: false, error: undefined };
         this.persistThread(slot, detail, next);
         this.publish();
       } catch (error) {
@@ -721,6 +750,89 @@ export class MobileController {
       : { type: 'answer', target, questionId, answers: answer });
   }
 
+  private restoreDraft(slot: DeviceSlot, ref: MobileThreadRef): Promise<void> {
+    const key = targetKey(ref);
+    const existing = slot.textDrafts.get(key);
+    if (existing) {
+      slot.textDrafts.delete(key);
+      slot.textDrafts.set(key, existing);
+      return Promise.resolve();
+    }
+    const draft = this.createDraft(slot, ref);
+    return this.cache.readDraft(slot.scope, ref).then(text => {
+      if (!this.isCurrentDraft(slot, draft) || draft.revision !== 0) return;
+      draft.text = text ?? '';
+      if (this.detail && sameTarget(this.detail.view.ref, ref)) this.publish();
+    });
+  }
+
+  private createDraft(slot: DeviceSlot, ref: MobileThreadRef): TextDraft {
+    for (const [key, entry] of slot.textDrafts) {
+      if (slot.textDrafts.size < DRAFT_MEMORY_ENTRIES) break;
+      if (entry.text !== undefined && !entry.writing && entry.savedRevision === entry.revision) slot.textDrafts.delete(key);
+    }
+    const draft = { ref, revision: 0, savedRevision: 0 };
+    slot.textDrafts.set(targetKey(ref), draft);
+    return draft;
+  }
+
+  private isCurrentDraft(slot: DeviceSlot, draft: TextDraft): boolean {
+    return this.slots.get(draft.ref.hostId) === slot && slot.view.state !== 'revoked' &&
+      slot.textDrafts.get(targetKey(draft.ref)) === draft;
+  }
+
+  private rememberDraftText(slot: DeviceSlot, ref: MobileThreadRef, text: string): void {
+    const key = targetKey(ref);
+    if (text.length > MOBILE_DRAFT_TEXT_LIMIT || this.slots.get(ref.hostId) !== slot ||
+        slot.view.state === 'revoked' || slot.deniedThreads.has(key)) return;
+    const draft = slot.textDrafts.get(key) ?? this.createDraft(slot, ref);
+    if (draft.text === text) return;
+    draft.text = text;
+    draft.revision++;
+    if (!text) this.flushDraft(slot, draft);
+    else draft.timer ??= setTimeout(() => this.flushDraft(slot, draft), DRAFT_WRITE_DELAY);
+  }
+
+  private flushDraft(slot: DeviceSlot, draft: TextDraft): void {
+    clearTimeout(draft.timer);
+    draft.timer = undefined;
+    if (!this.isCurrentDraft(slot, draft) || draft.text === undefined || draft.writing || draft.savedRevision === draft.revision) return;
+    const revision = draft.revision;
+    const finish = (error?: string) => {
+      draft.writing = undefined;
+      if (!this.isCurrentDraft(slot, draft)) return;
+      if (!error) draft.savedRevision = revision;
+      if (draft.error !== error) {
+        draft.error = error;
+        if (this.detail && sameTarget(this.detail.view.ref, draft.ref)) {
+          this.detail.view = { ...this.detail.view, draftSaveError: error };
+          this.publish();
+        }
+      }
+      if (draft.revision !== revision) this.flushDraft(slot, draft);
+    };
+    draft.writing = this.cache.writeDraft(slot.scope, draft.ref, draft.text).then(
+      () => finish(), () => finish('草稿未能保存到手机。'),
+    );
+  }
+
+  private flushActiveDraft(): void {
+    const ref = this.detail?.view.ref;
+    const slot = ref && this.slots.get(ref.hostId);
+    const draft = slot && ref && slot.textDrafts.get(targetKey(ref));
+    if (slot && draft) this.flushDraft(slot, draft);
+  }
+
+  private discardDrafts(slot: DeviceSlot, key?: string): void {
+    if (key !== undefined) {
+      clearTimeout(slot.textDrafts.get(key)?.timer);
+      slot.textDrafts.delete(key);
+      return;
+    }
+    for (const draft of slot.textDrafts.values()) clearTimeout(draft.timer);
+    slot.textDrafts.clear();
+  }
+
   private rememberDraftAttachments(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): void {
     const drafts = this.slots.get(ref.hostId)?.attachmentDrafts;
     if (!drafts) return;
@@ -732,11 +844,13 @@ export class MobileController {
 
   private async send(ref: MobileThreadRef, text: string, attachments = NO_ATTACHMENTS): Promise<void> {
     const target = { id: ref.id, kind: ref.kind };
-    if (!attachments.length) return this.mutate(ref, { type: 'send', target, text });
+    const slot = this.slots.get(ref.hostId);
+    const draft = slot?.textDrafts.get(targetKey(target));
+    const sentRevision = draft?.text?.trim() === text.trim() ? draft?.revision : undefined;
     const attachmentIds = attachments.map(file => file.id);
     let uploadConnection: MobileConnection | undefined;
     try {
-      await this.mutate(ref, { type: 'send', target, text, attachmentIds }, async connection => {
+      await this.mutate(ref, { type: 'send', target, text, ...(attachments.length ? { attachmentIds } : {}) }, attachments.length ? async connection => {
         uploadConnection = connection;
         for (const attachment of attachments) {
           await uploadAttachment(attachment, target, async action => {
@@ -744,12 +858,15 @@ export class MobileController {
             if (result.type !== 'receipt') throw new Error('电脑未确认收到附件，草稿已保留。');
           });
         }
-      });
+      } : undefined);
     } catch (error) {
       if (uploadConnection?.online) {
         await uploadConnection.request({ type: 'discardUploads', target, attachmentIds }).catch(() => {});
       }
       throw error;
+    }
+    if (slot && draft && sentRevision !== undefined && draft.revision === sentRevision && this.isCurrentDraft(slot, draft)) {
+      this.rememberDraftText(slot, ref, '');
     }
     const key = JSON.stringify([ref.kind, ref.id]);
     const current = this.slots.get(ref.hostId)?.attachmentDrafts.get(key) ?? NO_ATTACHMENTS;

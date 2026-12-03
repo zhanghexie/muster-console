@@ -30,6 +30,7 @@ const model = {
   removeRecent: jest.fn(async () => {}),
   retryHost: jest.fn(async () => {}), openThread: jest.fn(async () => {}), closeThread: jest.fn(),
   loadOlder: jest.fn(async () => {}), send: jest.fn(async () => {}), approve: jest.fn(async () => {}), answer: jest.fn(async () => {}),
+  draftText: () => undefined, rememberDraftText: () => {},
 } satisfies MobileModel;
 
 let timings: Timing[];

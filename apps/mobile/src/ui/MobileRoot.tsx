@@ -80,14 +80,14 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
   }, []);
   const [filter, selectFilter] = useState<BoardFilter>('all');
   const [route, setRoute] = useState<DetailRoute>();
-  const drafts = useRef(new Map<string, string>());
   const dismissThreadOverlay = useRef<(() => boolean) | undefined>(undefined);
   const active = model.thread;
   const pairing = route?.type === 'pair' && (!active || route.incoming) ? route : undefined;
   const activeDevice = active && model.devices.find((device) => device.id === active.ref.hostId);
   const initialConversation = active && activeDevice && (active.ref.kind === 'agent' ? activeDevice.agents : activeDevice.conversations)
     .find(({ target }) => target.id === active.ref.id && target.kind === active.ref.kind);
-  const draftKey = active ? JSON.stringify([active.ref.hostId, active.ref.kind, active.ref.id]) : '';
+  const draftKey = active ? JSON.stringify([active.ref.hostId, active.ref.kind, active.ref.id,
+    activeDevice?.mediaVersion, active.draftDenied === true]) : '';
   const selectedDevice = route?.type === 'device' ? model.devices.find((device) => device.id === route.id) : undefined;
   const attention = model.devices.reduce((count, device) =>
     count + [...device.agents, ...device.conversations].filter(item => !item.archived && item.phase === 'needs_you').length, 0);
@@ -133,7 +133,8 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
   } else if (active) {
     detail = { key: `thread-${draftKey}`, render: () => <ThreadScreen thread={{ ...active, hostName: activeDevice?.name ?? active.hostName }}
       device={activeDevice} colors={colors} model={model} close={closeDetail} dismissOverlay={dismissThreadOverlay}
-      initialConversation={initialConversation} initialDraft={drafts.current.get(draftKey) ?? ''} rememberDraft={(value) => drafts.current.set(draftKey, value)} /> };
+      initialConversation={initialConversation} initialDraft={model.draftText(active.ref) ?? ''}
+      rememberDraft={(value) => model.rememberDraftText(active.ref, value)} /> };
   } else if (route?.type === 'settings') {
     detail = { key: 'settings', render: () => <SettingsScreen colors={colors} close={closeRoute}>{additionalSettings}</SettingsScreen> };
   } else if (selectedDevice) {

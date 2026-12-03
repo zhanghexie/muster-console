@@ -11,6 +11,7 @@ export interface AndroidUpdateStatus {
   enabled: boolean;
   versionCode: number;
   versionName: string;
+  available: AndroidUpdateRelease | null;
   downloaded: AndroidUpdateRelease | null;
 }
 
@@ -41,7 +42,7 @@ interface UpdateModule {
   openPermissionSettings(): Promise<void>;
 }
 
-const disabled: AndroidUpdateStatus = { enabled: false, versionCode: 0, versionName: '', downloaded: null };
+const disabled: AndroidUpdateStatus = { enabled: false, versionCode: 0, versionName: '', available: null, downloaded: null };
 
 function optionalUpdater(): UpdateModule | null {
   return Platform.OS === 'android' ? requireOptionalNativeModule<UpdateModule>('MusterAndroidUpdater') : null;

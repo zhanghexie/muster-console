@@ -50,6 +50,8 @@ const hosts: MobileDevice[] = [
 
 function makeModel(overrides: Partial<MobileModel> = {}) {
   const devices = overrides.devices ?? hosts;
+  const drafts = new Map<string, string>();
+  const threadKey = ({ hostId, kind, id }: MobileThreadRef) => JSON.stringify([hostId, kind, id]);
   return {
     ready: true, refreshing: false, devices,
     recent: devices.flatMap(device => device.agents.filter(agent => !!agent.preview && agent.updatedAt > 0)
@@ -58,6 +60,8 @@ function makeModel(overrides: Partial<MobileModel> = {}) {
     removeRecent: jest.fn(async () => {}),
     retryHost: jest.fn(async () => {}), openThread: jest.fn(async () => {}), closeThread: jest.fn(),
     loadOlder: jest.fn(async () => {}), send: jest.fn(async () => {}), approve: jest.fn(async () => {}), answer: jest.fn(async () => {}),
+    draftText: ref => drafts.get(threadKey(ref)),
+    rememberDraftText: (ref, text) => { drafts.set(threadKey(ref), text); },
     ...overrides,
   } satisfies MobileModel;
 }
@@ -484,6 +488,33 @@ test('drafts are scoped to the host and failed sends preserve the pending text f
   await act(async () => fireEvent.press(screen.getByTestId('send-message')));
   expect(send).toHaveBeenLastCalledWith(first.ref, '第一台的草稿');
   expect(screen.getByTestId('composer-input')).toHaveProp('value', '');
+});
+
+test('saved drafts arrive without remounting the input and an unavailable thread clears its previous draft from view', () => {
+  const thread = opened('desk');
+  const model = makeModel({ thread });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
+  view.rerender(<MobileRoot model={{ ...model, draftText: () => '手机上保存的内容' }} />);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('手机上保存的内容');
+  fireEvent.changeText(screen.getByTestId('composer-input'), '当前键盘输入');
+  view.rerender(<MobileRoot model={{ ...model, draftText: () => '稍后到达的旧草稿' }} />);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('当前键盘输入');
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...thread, data: undefined, draftDenied: true }, draftText: () => undefined }} />);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
+});
+
+test('a restored draft can be sent without editing it again', async () => {
+  const thread = opened('desk');
+  let restored: string | undefined;
+  const model = makeModel({ thread, draftText: () => restored });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByTestId('send-message')).toBeDisabled();
+  restored = '之前输入的文字';
+  view.rerender(<MobileRoot model={{ ...model }} />);
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(model.send).toHaveBeenCalledWith(thread.ref, restored);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
 });
 
 test('approvals identify the execution host and structured questions send selected values', async () => {
