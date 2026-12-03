@@ -11,6 +11,7 @@ export interface MobileDraftAttachment {
 }
 
 export interface MobileDevice extends MobileHost {
+  mediaVersion?: number;
   state: 'connecting' | 'online' | 'offline' | 'revoked';
   error?: string;
   agents: MobileConversation[];

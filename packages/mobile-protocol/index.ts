@@ -57,6 +57,18 @@ export interface MobileSnapshot {
   conversations: MobileConversation[];
 }
 
+export const MOBILE_SNAPSHOT_PAGE_BYTES = 256 * 1024;
+export const MOBILE_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
+export const MOBILE_SNAPSHOT_MAX_PAGES = 96;
+
+export type MobileSnapshotPage = {
+  type: 'snapshotPage';
+  revision: string;
+} & (
+  | { agents: MobileConversation[]; conversations: MobileConversation[]; cursor?: string; unchanged?: never }
+  | { unchanged: true; agents?: never; conversations?: never; cursor?: never }
+);
+
 export interface MobileApproval {
   id: string;
   title: string;
@@ -166,6 +178,7 @@ export interface MobileUploadAction {
 
 export type MobileAction =
   | { type: 'snapshot' }
+  | ({ type: 'snapshotPage' } & ({ revision?: string; cursor?: never } | { cursor: string; revision?: never }))
   | { type: 'thread'; target: MobileTarget; before?: number }
   | { type: 'image'; target: MobileTarget; messageId: string; imageId: string; offset?: number; revision?: string }
   | { type: 'workspaceAvatar'; target: { kind: 'agent'; id: string }; imageId: string; offset?: number; revision?: string }
@@ -195,7 +208,7 @@ export interface MobileImageChunk {
   revision?: string;
 }
 
-export type MobilePayload = MobileSnapshot | MobileThread | MobileReceipt | MobileImageChunk;
+export type MobilePayload = MobileSnapshot | MobileSnapshotPage | MobileThread | MobileReceipt | MobileImageChunk;
 
 export interface MobileError {
   code: 'bad_request' | 'not_found' | 'denied' | 'busy' | 'failed';

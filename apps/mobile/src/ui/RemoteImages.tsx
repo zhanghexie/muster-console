@@ -12,7 +12,7 @@ function useResolvedImage(key: string | undefined, load: (() => Promise<string>)
   const current = state?.key === key ? state : undefined;
   const uri = current?.uri;
   useEffect(() => {
-    if (!key || !load || !online || uri) return;
+    if (!key || !load || uri) return;
     let active = true;
     setState({ key });
     void load().then(
@@ -21,38 +21,43 @@ function useResolvedImage(key: string | undefined, load: (() => Promise<string>)
     );
     return () => { active = false; };
   }, [key, load, online, retry, uri]);
-  return { uri, failed: current?.error, retry: () => setRetry(value => value + 1) };
+  return { uri, failed: current?.error, retry: () => {
+    if (!key) return;
+    setState({ key });
+    setRetry(value => value + 1);
+  } };
 }
 
-export function WorkspaceIdentity({ title, glyph, kind, colors, hostId, workspaceId, online, loadAvatar }: {
+export function WorkspaceIdentity({ title, glyph, kind, colors, hostId, workspaceId, mediaVersion, online, loadAvatar }: {
   title: string; glyph?: string; kind?: 'agent' | 'worker'; colors: MobileColors;
-  hostId?: string; workspaceId?: string; online?: boolean; loadAvatar?: MobileModel['loadWorkspaceAvatar'];
+  hostId?: string; workspaceId?: string; mediaVersion?: number; online?: boolean; loadAvatar?: MobileModel['loadWorkspaceAvatar'];
 }) {
   const imageId = glyph?.startsWith(MOBILE_WORKSPACE_AVATAR_PREFIX) ? glyph.slice(MOBILE_WORKSPACE_AVATAR_PREFIX.length) : undefined;
   const load = useCallback(async () => {
     if (!loadAvatar || !hostId || !workspaceId || !imageId) throw new Error('没有可用的头像');
     return loadAvatar(hostId, workspaceId, imageId);
   }, [hostId, imageId, loadAvatar, workspaceId]);
-  const key = imageId ? `${hostId}/${workspaceId}/${imageId}` : undefined;
+  const key = imageId ? JSON.stringify([hostId, mediaVersion, workspaceId, imageId]) : undefined;
   const { uri } = useResolvedImage(key, loadAvatar ? load : undefined, !!online);
   const source = mobileWorkspaceIconSource(glyph) ?? (uri ? { uri } : undefined);
   return <Identity title={title} glyph={glyph} kind={kind} colors={colors} source={source} />;
 }
 
-export function MessageImage({ image, reference, messageId, loadImage, online, colors }: {
+export function MessageImage({ image, reference, messageId, mediaVersion, loadImage, online, colors }: {
   image: MobileImageRef; reference: MobileThreadRef; messageId: string; loadImage?: MobileModel['loadImage'];
-  online: boolean; colors: MobileColors;
+  mediaVersion?: number; online: boolean; colors: MobileColors;
 }) {
   const { id, name } = image;
   const { hostId, kind, id: targetId } = reference;
-  const key = JSON.stringify([hostId, kind, targetId, messageId, id]);
+  const key = JSON.stringify([hostId, mediaVersion, kind, targetId, messageId, id]);
   const load = useCallback(async () => {
     if (!loadImage) throw new Error('电脑版本不支持图片预览');
     return loadImage({ hostId, kind, id: targetId }, messageId, id);
   }, [hostId, id, kind, loadImage, messageId, targetId]);
   const { uri, failed, retry } = useResolvedImage(key, loadImage ? load : undefined, online);
-  return <ImageCard title={name || '会话图片'} uri={uri} loading={!!loadImage && online && !uri && !failed}
-    action={online && failed ? '点按重试' : !online ? '电脑离线' : undefined} onLoad={failed && online ? retry : undefined}
+  return <ImageCard title={name || '会话图片'} uri={uri} loading={!!loadImage && !uri && !failed}
+    action={failed ? (online ? '点按重试' : '电脑离线，图片暂时不可用') : undefined}
+    onLoad={loadImage && (uri || (failed && online)) ? retry : undefined}
     colors={colors} testID={`message-image-${id}`} />;
 }
 

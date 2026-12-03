@@ -160,8 +160,9 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
   );
 }
 
-function MessageRow({ message, previous, detail, hostName, colors, online, pending, approvalResults, questionResults, approve, answer, reference, model }: {
+function MessageRow({ message, previous, detail, hostName, colors, online, mediaVersion, pending, approvalResults, questionResults, approve, answer, reference, model }: {
   message: MobileMessage; previous?: MobileMessage; detail?: MobileConversation; hostName: string; colors: MobileColors; online: boolean; pending?: PendingOperation;
+  mediaVersion?: number;
   approvalResults: ReadonlyMap<string, ApprovalResult>; questionResults: ReadonlyMap<string, QuestionResult>; approve: (id: string, approved: boolean) => void;
   answer: (id: string, value: MobileQuestionReply) => void; reference: MobileThreadRef; model: MobileModel;
 }) {
@@ -177,7 +178,8 @@ function MessageRow({ message, previous, detail, hostName, colors, online, pendi
   const bubble = [styles.messageBubble, { backgroundColor: user ? colors.tint : system ? colors.raised : colors.page }, user && styles.userBubble, system && styles.systemBubble];
   function displayImage(source: string, alt: string) {
     const image = message.images?.find(item => item.source === source);
-    return image ? <MessageImage image={image} reference={reference} messageId={message.id} online={online} loadImage={model.loadImage} colors={colors} />
+    return image ? <MessageImage image={image} reference={reference} messageId={message.id}
+      mediaVersion={mediaVersion} online={online} loadImage={model.loadImage} colors={colors} />
       : <LinkedImage source={source} alt={alt} colors={colors} />;
   }
   return (
@@ -186,14 +188,14 @@ function MessageRow({ message, previous, detail, hostName, colors, online, pendi
       {showIdentity ? (
         <View style={styles.author}>
           <WorkspaceIdentity title={detail?.workspaceName || 'Agent'} glyph={detail?.icon} kind={detail?.target.kind} colors={colors}
-            hostId={reference.hostId} workspaceId={detail?.workspaceId} online={online} loadAvatar={model.loadWorkspaceAvatar} />
+            hostId={reference.hostId} workspaceId={detail?.workspaceId} mediaVersion={mediaVersion} online={online} loadAvatar={model.loadWorkspaceAvatar} />
           <Text numberOfLines={1} style={[styles.authorName, { color: colors.secondary }]}>{detail?.target.kind === 'agent' ? '调度 Agent' : (detail?.title || 'Worker')}</Text>
         </View>
       ) : null}
       {standaloneImages.length || files.length ? (
         <View style={[bubble, styles.mediaBubble]}>
           {standaloneImages.map(image => <MessageImage key={image.id} image={image} reference={reference} messageId={message.id}
-            online={online} loadImage={model.loadImage} colors={colors} />)}
+            mediaVersion={mediaVersion} online={online} loadImage={model.loadImage} colors={colors} />)}
           {files.map((name, index) => (
             <View key={`${index}-${name}`} style={[styles.messageFile, { backgroundColor: colors.page }]}>
               <Glyph name="attach-outline" size={17} color={colors.accent} />
@@ -429,7 +431,8 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
                   void model.openThread(thread.ref).catch((failure: unknown) => setError(errorText(failure, '未能加载对话。')));
                 }} /> : undefined} />}
               renderItem={({ item, index }) => <MessageRow message={item} previous={messages[index - 1]} detail={detail} hostName={thread.hostName} colors={colors}
-                online={available} pending={pending} approvalResults={approvalResults} questionResults={questionResults} reference={thread.ref} model={model}
+                online={available} mediaVersion={device?.mediaVersion} pending={pending} approvalResults={approvalResults}
+                questionResults={questionResults} reference={thread.ref} model={model}
                 approve={(id, value) => { void reply({ kind: 'approval', id }, value); }} answer={(id, value) => { void reply({ kind: 'answer', id }, value); }} />}
             />
             <MotionPanel open={showLatest && !!messages.length} style={styles.latestPosition}>

@@ -4,12 +4,22 @@ import { createReadStream, existsSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const packageName = 'com.muster.mobile';
-const maxVersionCode = 2_100_000_000;
-const maxApkBytes = 500 * 1024 * 1024;
+export const packageName = 'com.muster.mobile';
+export const maxVersionCode = 2_100_000_000;
+export const minApkBytes = 1024;
+export const maxApkBytes = 500 * 1024 * 1024;
 export const manifestHeader = Buffer.from('{"alg":"RS256","typ":"MUSTER-ANDROID-UPDATE"}').toString('base64url');
 const signerSource = fileURLToPath(new URL('./SignAndroidUpdateManifest.java', import.meta.url));
 const optionNames = new Set(['apk', 'apk-path', 'previous-version-code', 'output']);
+
+export function validReleaseName(name) {
+  return typeof name === 'string' && name.length <= 64 && /^\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$/.test(name);
+}
+
+export function validApkPath(path) {
+  return typeof path === 'string' && /^\/[A-Za-z0-9_./-]{1,240}\.apk$/.test(path) &&
+    path.slice(1).split('/').every(part => part && part !== '.' && part !== '..');
+}
 
 export function parseReleaseOptions(args) {
   const values = new Map();
@@ -28,7 +38,7 @@ export function parseReleaseOptions(args) {
     throw new Error('Invalid previous Android version code. Use 0 for the first direct release.');
   }
   const apkPath = values.get('apk-path');
-  if (!/^\/[A-Za-z0-9_./-]{1,240}\.apk$/.test(apkPath) || apkPath.slice(1).split('/').some(part => !part || part === '.' || part === '..')) {
+  if (!validApkPath(apkPath)) {
     throw new Error('Expected an APK path on the same HTTPS origin as the release manifest.');
   }
   return { apk: values.get('apk'), apkPath, previousVersionCode, output: values.get('output') };
@@ -39,7 +49,7 @@ export function readVerifiedApkInfo(badging, verification, previousVersionCode) 
   const versionCode = Number(match?.[2]);
   const versionName = match?.[3];
   if (!match || match[1] !== packageName || versionCode <= previousVersionCode || versionCode > maxVersionCode ||
-      versionName.length > 64 || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$/.test(versionName)) {
+      !validReleaseName(versionName)) {
     throw new Error('APK must be Muster with a valid version name and an increased Android version code.');
   }
   const fingerprints = [...verification.matchAll(/^Signer #\d+ certificate SHA-256 digest: ([a-f0-9]{64})\s*$/gm)];
@@ -57,36 +67,87 @@ function execute(binary, args, description, input) {
   return result.stdout;
 }
 
-export async function buildAndroidReleaseManifest(options) {
-  const { apk, apkPath, previousVersionCode, output } = options;
+function androidTools() {
   const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
   const buildTools = process.env.MUSTER_ANDROID_BUILD_TOOLS || (sdk && join(sdk, 'build-tools', '36.0.0'));
   const javaBase = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', 'java') : 'java';
   const executableSuffix = process.platform === 'win32' ? '.exe' : '';
   if (!buildTools) throw new Error('Configure the Android SDK or MUSTER_ANDROID_BUILD_TOOLS.');
+  return {
+    aapt: join(buildTools, 'aapt' + executableSuffix),
+    apksigner: join(buildTools, 'lib', 'apksigner.jar'),
+    java: javaBase + executableSuffix,
+  };
+}
+
+export function readApkUpdateChannel(tree) {
+  const manifest = tree.split(/\r?\n/);
+  const application = manifest.findIndex(line => /^\s+E: application\b/.test(line));
+  if (application < 0) return null;
+  const indent = manifest[application].match(/^\s+/)[0];
+  const channelValues = [];
+  const metadataStart = indent + '  E: meta-data ';
+  const attributeStart = indent + '    A: ';
+  for (let i = application + 1; i < manifest.length; i++) {
+    const line = manifest[i];
+    if (line.startsWith(indent + 'E: ')) break;
+    if (!line.startsWith(metadataStart)) continue;
+    const attributes = {};
+    while (manifest[i + 1]?.startsWith(attributeStart)) {
+      const attribute = /^android:(name|value)\([^)]+\)="([^"]+)"/.exec(manifest[++i].slice(attributeStart.length));
+      if (attribute) attributes[attribute[1]] = attribute[2];
+    }
+    if (attributes.name === 'expo.modules.musterandroidupdater.RELEASE_URL') channelValues.push(attributes.value);
+  }
+  return channelValues.length === 1 ? (channelValues[0] ?? null) : null;
+}
+
+export async function inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl }) {
+  const { aapt, apksigner, java } = androidTools();
   const signedFile = resolve(apk);
   const apkBefore = statSync(signedFile);
-  if (!apkBefore.isFile() || apkBefore.size < 1024 || apkBefore.size > maxApkBytes) throw new Error('APK size is outside updater limits.');
-  if (existsSync(output)) throw new Error('The signed manifest output already exists.');
-  const aapt = join(buildTools, 'aapt' + executableSuffix);
-  const apksigner = join(buildTools, 'lib', 'apksigner.jar');
-  const java = javaBase + executableSuffix;
+  if (!apkBefore.isFile() || apkBefore.size < minApkBytes || apkBefore.size > maxApkBytes) throw new Error('APK size is outside updater limits.');
   const badging = execute(aapt, ['dump', 'badging', signedFile], 'Unable to read the APK manifest.');
   const verification = execute(java, ['-jar', apksigner, 'verify', '--min-sdk-version', '24', '--verbose', '--print-certs', signedFile],
     'Android APK signature verification failed.');
   const release = readVerifiedApkInfo(badging, verification, previousVersionCode);
+  if (channelUrl) {
+    const tree = execute(aapt, ['dump', 'xmltree', signedFile, 'AndroidManifest.xml'], 'Unable to read the APK application metadata.');
+    const permissions = execute(aapt, ['dump', 'permissions', signedFile], 'Unable to read the APK installation permissions.');
+    if (readApkUpdateChannel(tree) !== channelUrl ||
+        !/^uses-permission: name='android\.permission\.REQUEST_INSTALL_PACKAGES'\r?$/m.test(permissions)) {
+      throw new Error('APK must embed the planned direct update URL and Android install permission.');
+    }
+  }
   const hash = createHash('sha256');
-  for await (const chunk of createReadStream(signedFile)) hash.update(chunk);
+  let bytes = 0;
+  for await (const chunk of createReadStream(signedFile)) {
+    bytes += chunk.length;
+    if (bytes > apkBefore.size) throw new Error('APK changed during verification.');
+    hash.update(chunk);
+  }
   const apkAfter = statSync(signedFile);
-  if (apkBefore.ino !== apkAfter.ino || apkBefore.size !== apkAfter.size || apkBefore.mtimeMs !== apkAfter.mtimeMs) {
+  if (apkBefore.ino !== apkAfter.ino || apkBefore.size !== apkAfter.size || bytes !== apkAfter.size ||
+      apkBefore.mtimeMs !== apkAfter.mtimeMs || apkBefore.ctimeMs !== apkAfter.ctimeMs) {
     throw new Error('APK changed during verification. Rebuild the signed manifest from the final APK.');
   }
-  const payload = { format: 1, packageName, ...release, apkPath, sizeBytes: apkAfter.size, sha256: hash.digest('hex') };
+  return { format: 1, packageName, ...release, sizeBytes: apkAfter.size, sha256: hash.digest('hex') };
+}
+
+export function signAndroidReleaseManifest(payload) {
+  const { java } = androidTools();
   const body = `${manifestHeader}.${Buffer.from(JSON.stringify(payload)).toString('base64url')}`;
-  const signature = execute(java, [signerSource, release.signerSha256],
+  const signature = execute(java, [signerSource, payload.signerSha256],
     'Manifest signing failed. Verify the permanent Android keystore matches the APK signer.', body).trim();
   if (!/^[A-Za-z0-9_-]+$/.test(signature)) throw new Error('Invalid response from the manifest signer.');
-  writeFileSync(output, `${body}.${signature}\n`, { flag: 'wx' });
+  return `${body}.${signature}\n`;
+}
+
+export async function buildAndroidReleaseManifest(options) {
+  const { apk, apkPath, previousVersionCode, output } = options;
+  if (existsSync(output)) throw new Error('The signed manifest output already exists.');
+  const payload = { ...await inspectAndroidReleaseApk({ apk, previousVersionCode }), apkPath };
+  writeFileSync(output, signAndroidReleaseManifest(payload), { flag: 'wx' });
   return payload;
 }
 

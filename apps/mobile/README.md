@@ -34,24 +34,40 @@ Android 端在配置 JDK 17 和 Android SDK 路径后，从手机目录执行 `n
 
 ## Android 直装更新
 
-本机测试构建默认关闭应用内 APK 安装。直装渠道在 Expo prebuild 和 Release 构建时提供以下参数，密码从 CI 或本机凭据管理提供。
+本机测试构建和应用商店构建默认关闭应用内 APK 安装。直装渠道使用一份长期保管的非调试 RSA 签名证书和固定 HTTPS 更新地址。保存证书公钥文件供发布核验使用，密钥库和密码从 CI 或本机凭据管理提供。
 
 | 变量 | 用途 |
 |---|---|
+| `ANDROID_PUBLIC_CERT` | 供发布命令使用的固定签名证书 PEM 或 DER 文件路径 |
 | `MUSTER_ANDROID_UPDATE_URL` | 直装渠道固定的 HTTPS `.jws` 清单地址，APK 与清单使用同一 origin |
-| `MUSTER_ANDROID_VERSION_CODE` | 比该渠道上一次发布更大的整数版本码 |
-| `MUSTER_MOBILE_VERSION_NAME` | 手机设置中显示的版本 |
+| `MUSTER_ANDROID_VERSION_CODE` | 发布计划中的下一版 Android 版本码 |
+| `MUSTER_MOBILE_VERSION_NAME` | 发布计划中的显示版本 |
 | `MUSTER_ANDROID_KEYSTORE`、`MUSTER_ANDROID_KEYSTORE_PASSWORD`、`MUSTER_ANDROID_KEY_ALIAS` | 持续使用的 RSA 发布密钥库、密码与别名 |
 | `MUSTER_ANDROID_KEY_PASSWORD` | 密钥密码与密钥库密码不同时设置 |
 
-在 APK 构建成功后，从手机目录用同一个签名密钥生成清单。`--apk-path` 是 HTTPS origin 下的发布路径。每次使用新文件名，先上传 APK 并核对大小和 SHA-256，再发布清单。
+从手机工程目录生成发布计划。脚本使用固定证书验证当前渠道清单，将其中的版本码加一。首次建立渠道时显式传入 `--first-release`。离线准备时，可从上一次已批准发布保留的 `.jws` 生成计划，使用 `--previous-manifest`。
 
 ```sh
-node scripts/android-release.mjs --apk android/app/build/outputs/apk/release/app-release.apk \
-  --apk-path /android/muster-0.1.1.apk --previous-version-code 1 --output latest.jws
+npm run --silent release:android -- plan --cert "$ANDROID_PUBLIC_CERT" \
+  --channel-url "$MUSTER_ANDROID_UPDATE_URL" --version-name 0.1.1 > release-plan.json
+export MUSTER_ANDROID_VERSION_CODE="$(node -p "require('./release-plan.json').versionCode")"
+export MUSTER_MOBILE_VERSION_NAME="$(node -p "require('./release-plan.json').versionName")"
+npm run prebuild -- --platform android
+(cd android && ./gradlew :app:assembleRelease)
+npm run --silent release:android -- prepare --cert "$ANDROID_PUBLIC_CERT" --plan release-plan.json \
+  --apk android/app/build/outputs/apk/release/app-release.apk --output-dir release-candidate
 ```
 
-手机根据本次安装包的证书核对清单签名，再核对新 APK 的长度、摘要、应用 ID、版本和签名。Android 安装界面需要用户确认。开发签名的旧测试包与正式签名的 APK 不能覆盖安装，首次切换到正式渠道需要重新安装和配对。商店渠道使用各自的更新机制，生成项目时关闭直装更新。
+脚本校验 APK 的应用 ID、证书、版本、清单地址和安装权限，再在新的候选目录写入 APK、签名清单和 `approval.json`。APK 的 HTTPS 路径包含版本码和完整 SHA-256。审核这三个文件后，单独记录脚本输出的 `approvalSha256`，并用该值完成本地验证。从计划到本地验证可以在正式发布前完成。
+
+```sh
+npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
+  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --phase local
+```
+
+发布人员先上传 APK 到清单中的不可变路径，再把同一条命令的阶段改为 `asset`。它会从真实 HTTPS 地址逐字节核验 APK，并确认渠道仍指向计划时的清单。首次上线时验证渠道端点返回 404。使用条件写入或由单一发布人员更新渠道清单，然后执行 `live` 核对线上清单和 APK。工具只读取 HTTPS；发布操作由发布人员完成。
+
+HTTPS 端点完整返回 APK 和清单，响应使用原始字节，不跳转。内容寻址的 APK 可长期缓存，`latest.jws` 应提供重新验证缓存的机制。主机和 CDN 都应禁止覆盖已发布的 APK 对象。手机使用已安装应用的证书核对清单和新安装包，Android 系统会要求用户确认安装。开发签名的旧测试包切换到正式签名时需要重新安装和配对。
 
 ## 使用
 

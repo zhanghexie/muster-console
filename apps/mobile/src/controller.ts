@@ -1,5 +1,9 @@
-import type { MobileAction, MobileMessage, MobileQuestionReply, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
-import { parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
+import { Buffer } from 'buffer';
+import {
+  MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
+  type MobileAction, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileThread
+} from '@muster/mobile-protocol';
+import { MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
 import { ConversationCache, type MobileCacheScope } from './conversationCache';
@@ -20,6 +24,7 @@ interface DeviceSlot {
   deniedThreads: Set<string>;
   dismissalWrites: Promise<void>;
   snapshotVersion?: string;
+  snapshotRevision?: string;
   attempt?: AbortController;
   connecting?: Promise<void>;
   connection?: MobileConnection;
@@ -61,11 +66,50 @@ function mergeMessages(older: MobileMessage[], newer: MobileMessage[]): MobileMe
   return [...byId.values()].sort((left, right) => left.createdAt - right.createdAt);
 }
 
+async function readDeviceSnapshot(connection: MobileConnection, knownRevision?: string, signal?: AbortSignal): Promise<{
+  data?: MobileSnapshot; revision?: string;
+}> {
+  const unexpected = () => new MobileConnectionError('电脑返回了不受支持的设备资料。', 'protocol');
+  if (!connection.supportsSnapshotPages) {
+    const data = await connection.request({ type: 'snapshot' });
+    if (data.type !== 'snapshot') throw unexpected();
+    return { data };
+  }
+  const data: MobileSnapshot = { type: 'snapshot', agents: [], conversations: [] };
+  let bytes = 0;
+  let cursor: string | undefined;
+  let revision: string | undefined;
+  const visited = new Set<string>();
+  for (let index = 0; index < MOBILE_SNAPSHOT_MAX_PAGES; index++) {
+    if (signal?.aborted) throw new MobileConnectionError('同步已取消。');
+    const page = await connection.request(cursor ? { type: 'snapshotPage', cursor } : { type: 'snapshotPage', revision: knownRevision });
+    if (page.type !== 'snapshotPage' || typeof page.revision !== 'string' || !MOBILE_SNAPSHOT_REVISION.test(page.revision) ||
+        (revision !== undefined && page.revision !== revision)) throw unexpected();
+    revision = page.revision;
+    if (page.unchanged) {
+      if (index !== 0 || revision !== knownRevision || page.cursor !== undefined) throw unexpected();
+      return { revision };
+    }
+    const size = Buffer.byteLength(JSON.stringify(page));
+    bytes += size;
+    if (size > MOBILE_SNAPSHOT_PAGE_BYTES || bytes > MOBILE_SNAPSHOT_MAX_BYTES + 512 * MOBILE_SNAPSHOT_MAX_PAGES ||
+        !Array.isArray(page.agents) || !Array.isArray(page.conversations)) throw unexpected();
+    data.agents.push(...page.agents);
+    data.conversations.push(...page.conversations);
+    cursor = page.cursor;
+    if (cursor === undefined) return { data, revision };
+    if (typeof cursor !== 'string' || !MOBILE_CREDENTIAL_ID.test(cursor) || visited.has(cursor)) throw unexpected();
+    visited.add(cursor);
+  }
+  throw unexpected();
+}
+
+let mediaVersion = 0;
 function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
   return {
     invite,
     scope: { hostId: invite.host.id, credentialId: invite.credentialId },
-    view: { ...invite.host, state: 'offline', agents: [], conversations: [] },
+    view: { ...invite.host, mediaVersion: ++mediaVersion, state: 'offline', agents: [], conversations: [] },
     dismissed: new Map(),
     deniedThreads: new Set(),
     dismissalWrites: Promise.resolve(),
@@ -79,8 +123,8 @@ function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
 
 export class MobileController {
   private readonly slots = new Map<string, DeviceSlot>();
-  private readonly images = new ReceivedImages();
   private readonly cache = new ConversationCache();
+  private readonly images = new ReceivedImages(this.cache);
   private readonly listeners = new Set<() => void>();
   private detail?: Detail;
   private active = false;
@@ -112,13 +156,13 @@ export class MobileController {
     if (!slot) return Promise.reject(unavailable());
     const authorized = () => this.slots.get(hostId) === slot && slot.view.state !== 'revoked' && !slot.deniedThreads.has(targetKey(action.target));
     if (!authorized()) return Promise.reject(unavailable());
-    const key = JSON.stringify([hostId, slot.invite.credentialId, action]);
-    return this.images.load(key, action, part => {
-      const connection = slot.connection;
+    const request = slot.connection?.online ? (part: typeof action) => {
       if (!authorized()) throw unavailable();
+      const connection = slot.connection;
       if (!connection?.online) throw new Error('电脑离线，请连接后重试。');
       return connection.request(part);
-    }).then(uri => {
+    } : undefined;
+    return this.images.load(slot.scope, action, request).then(uri => {
       if (!authorized()) throw unavailable();
       return uri;
     });
@@ -241,15 +285,17 @@ export class MobileController {
         this.detach(previous);
         this.images.forgetScope(previous.scope);
         void this.cache.forget(previous.scope).catch(() => {});
+        if (this.detail?.view.ref.hostId === id) this.detail = undefined;
       }
       const slot = newSlot(saved, previous);
       this.cache.allow(slot.scope);
       this.slots.set(id, slot);
+      if (previous) this.publish();
       try {
-        const snapshot = await connection.request({ type: 'snapshot' });
-        if (snapshot.type !== 'snapshot') throw new MobileConnectionError('电脑返回了不受支持的设备资料。', 'protocol');
+        const { data, revision } = await readDeviceSnapshot(connection, undefined, attempt.signal);
+        if (!data) throw new MobileConnectionError('电脑未返回初始列表。', 'protocol');
         if (this.slots.get(id) !== slot) return;
-        this.attach(slot, connection, snapshot);
+        this.attach(slot, connection, data, revision);
         connection = undefined;
       } catch (error) {
         this.markUnavailable(slot, error);
@@ -283,7 +329,7 @@ export class MobileController {
     }
   }
 
-  private attach(slot: DeviceSlot, connection: MobileConnection, snapshot: MobileSnapshot): void {
+  private attach(slot: DeviceSlot, connection: MobileConnection, snapshot: MobileSnapshot, revision?: string): void {
     slot.connection = connection;
     slot.failures = 0;
     slot.nextAttempt = 0;
@@ -298,6 +344,7 @@ export class MobileController {
       return;
     }
     slot.view = { ...slot.view, ...slot.invite.host, state: 'online', error: undefined };
+    slot.snapshotRevision = revision;
     this.setSnapshot(slot, snapshot);
     this.publish();
   }
@@ -319,6 +366,7 @@ export class MobileController {
       this.images.forgetScope(slot.scope);
       void this.cache.forget(slot.scope).catch(() => {});
       slot.snapshotVersion = undefined;
+      slot.snapshotRevision = undefined;
       slot.dismissed.clear();
       slot.view = { ...slot.view, agents: [], conversations: [] };
       if (this.detail?.view.ref.hostId === slot.invite.host.id) {
@@ -347,11 +395,11 @@ export class MobileController {
       try {
         const result = await connectMobileHost(slot.invite, attempt.signal);
         connection = result.connection;
-        const data = await connection.request({ type: 'snapshot' });
-        if (data.type !== 'snapshot') throw new MobileConnectionError('电脑返回了不受支持的设备资料。', 'protocol');
+        const { data, revision } = await readDeviceSnapshot(connection, undefined, attempt.signal);
+        if (!data) throw new MobileConnectionError('电脑未返回初始列表。', 'protocol');
         if (attempt.signal.aborted || this.slots.get(slot.invite.host.id) !== slot) return;
         slot.invite = { ...slot.invite, host: result.host, endpoints: preferEndpoint(slot.invite.endpoints, result.endpoint) };
-        this.attach(slot, connection, data);
+        this.attach(slot, connection, data, revision);
         connection = undefined;
       } catch (error) {
         if (!attempt.signal.aborted) this.markUnavailable(slot, error);
@@ -375,11 +423,13 @@ export class MobileController {
     if (slot.scan) return slot.scan;
     const work = (async () => {
       try {
-        const result = await connection.request({ type: 'snapshot' });
-        if (result.type === 'snapshot' && slot.connection === connection) {
+        const { data, revision } = await readDeviceSnapshot(connection, slot.snapshotRevision);
+        if (slot.connection === connection) {
+          const hadError = !!slot.view.error;
           slot.view = { ...slot.view, error: undefined };
-          this.setSnapshot(slot, result);
-          this.publish();
+          slot.snapshotRevision = revision;
+          if (data) this.setSnapshot(slot, data);
+          if (data || hadError) this.publish();
         }
       } catch (error) {
         if (connection.online && slot.connection === connection) {
@@ -480,6 +530,7 @@ export class MobileController {
         conversations: slot.view.conversations.filter(item => targetKey(item.target) !== key),
       });
     }
+    this.images.forgetThread(slot.scope, ref);
     void this.cache.forgetThread(slot.scope, ref).catch(() => {});
     detail.savedVersion = undefined;
     if (this.detail && sameTarget(this.detail.view.ref, ref)) {

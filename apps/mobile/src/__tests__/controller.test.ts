@@ -15,6 +15,8 @@ const mockForget = jest.fn();
 const mockForgetThread = jest.fn();
 const mockMarkRevoked = jest.fn();
 const mockForgetImages = jest.fn();
+const mockForgetThreadImages = jest.fn();
+const mockLoadImages = jest.fn();
 
 jest.mock('../connection', () => ({
   MobileConnectionError: class extends Error {
@@ -29,7 +31,11 @@ jest.mock('../connection', () => ({
 }));
 jest.mock('../credentials', () => ({ readHosts: () => mockReadHosts(), forgetHost: () => Promise.resolve(), markHostRevoked: (...args: unknown[]) => mockMarkRevoked(...args) }));
 jest.mock('../attachments', () => ({}));
-jest.mock('../receivedImages', () => ({ ReceivedImages: class { forgetScope = mockForgetImages; } }));
+jest.mock('../receivedImages', () => ({ ReceivedImages: class {
+  forgetScope = mockForgetImages;
+  forgetThread = mockForgetThreadImages;
+  load = mockLoadImages;
+} }));
 jest.mock('../conversationCache', () => ({
   ConversationCache: class {
     initialize = mockInitialize;
@@ -136,14 +142,73 @@ test('clears only the unavailable thread when the authenticated host returns not
   mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
   const client = new MobileController();
   await client.start();
+  const denied = new Promise<void>(resolve => {
+    const stop = client.subscribe(() => {
+      if (client.getSnapshot().thread?.error !== '会话不存在') return;
+      stop();
+      resolve();
+    });
+  });
   await client.getSnapshot().openThread(ref);
-  await Promise.resolve();
-  await Promise.resolve();
+  await denied;
   expect(client.getSnapshot().thread).toMatchObject({ data: undefined, error: '会话不存在' });
   expect(client.getSnapshot().recent).toEqual([]);
   expect(client.getSnapshot().devices[0]?.agents).toEqual([empty]);
   expect(mockForgetThread).toHaveBeenCalledWith({ hostId: host, credentialId: invite(host).credentialId }, ref);
+  expect(mockForgetThreadImages).toHaveBeenCalledWith({ hostId: host, credentialId: invite(host).credentialId }, ref);
   expect(mockForget).not.toHaveBeenCalled();
+});
+
+test('reads host-scoped locally saved media offline and refuses a preview that finishes after removal', async () => {
+  const client = new MobileController();
+  await client.start();
+  mockLoadImages.mockResolvedValueOnce('file:///offline.png');
+  await expect(client.getSnapshot().loadImage?.(ref, 'message', 'media')).resolves.toBe('file:///offline.png');
+  expect(mockLoadImages).toHaveBeenCalledWith(
+    { hostId: host, credentialId: invite(host).credentialId },
+    { type: 'image', target: active.target, messageId: 'message', imageId: 'media' },
+    undefined
+  );
+
+  let finish!: (uri: string) => void;
+  mockLoadImages.mockReturnValueOnce(new Promise<string>(resolve => { finish = resolve; }));
+  const pending = client.getSnapshot().loadWorkspaceAvatar!(host, active.workspaceId, 'avatar');
+  await client.getSnapshot().removeHost(host);
+  finish('file:///removed.png');
+  await expect(pending).rejects.toThrow('已无法访问');
+});
+
+test('commits a negotiated snapshot only when all pages agree and skips unchanged poll data', async () => {
+  const revision = 'd'.repeat(64);
+  const cursor = 'c'.repeat(32);
+  const worker = { ...active, target: { kind: 'worker', id: 'worker' } as const };
+  const changed = { ...active, title: '新工作区' };
+  let finish!: (value: unknown) => void;
+  const connection = {
+    supportsSnapshotPages: true, online: true, close: jest.fn(),
+    request: jest.fn()
+      .mockResolvedValueOnce({ type: 'snapshotPage', revision, agents: [changed], conversations: [], cursor })
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ type: 'snapshotPage', revision, unchanged: true })
+      .mockResolvedValueOnce({ type: 'snapshotPage', revision: 'e'.repeat(64), agents: [empty], conversations: [], cursor })
+      .mockResolvedValueOnce({ type: 'snapshotPage', revision, agents: [], conversations: [] }),
+  };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const client = new MobileController();
+  await client.start();
+  const connecting = client.getSnapshot().retryHost(host);
+  for (let step = 0; step < 5 && !finish; step++) await Promise.resolve();
+  expect(connection.request).toHaveBeenNthCalledWith(1, { type: 'snapshotPage', revision: undefined });
+  expect(connection.request).toHaveBeenNthCalledWith(2, { type: 'snapshotPage', cursor });
+  expect(client.getSnapshot().devices[0]?.agents).toEqual([active, empty]);
+  finish({ type: 'snapshotPage', revision, agents: [], conversations: [worker] });
+  await connecting;
+  expect(client.getSnapshot().devices[0]).toMatchObject({ state: 'online', agents: [changed], conversations: [worker] });
+  await client.getSnapshot().refresh();
+  expect(connection.request).toHaveBeenNthCalledWith(3, { type: 'snapshotPage', revision });
+  expect(client.getSnapshot().devices[0]?.agents).toEqual([changed]);
+  await client.getSnapshot().refresh();
+  expect(client.getSnapshot().devices[0]).toMatchObject({ state: 'online', agents: [changed], conversations: [worker], error: '电脑返回了不受支持的设备资料。' });
 });
 
 test('returning from lock retries an offline device immediately instead of waiting for its previous backoff', async () => {

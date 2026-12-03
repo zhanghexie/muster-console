@@ -1,11 +1,13 @@
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
-import type { MobileConversation, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
-import { ConversationCache, type MobileCacheScope } from '../conversationCache';
+import { MOBILE_IMAGE_CHUNK_BYTES, type MobileConversation, type MobilePayload, type MobileSnapshot, type MobileThread } from '@muster/mobile-protocol';
+import { ConversationCache, type MobileCacheScope, type ReceivedMediaAction } from '../conversationCache';
+import { ReceivedImages } from '../receivedImages';
 
 const mockFiles = new Map<string, Uint8Array>();
 const mockDirectories = new Set<string>();
 const mockKeys = new Map<string, string>();
+let mockImageName = 0;
 let mockFailMove = false;
 let mockFailKeyDelete = false;
 let mockBlockEncryption: (() => Promise<void>) | undefined;
@@ -38,13 +40,19 @@ jest.mock('expo-file-system', () => {
     constructor(parent: string, name: string) { this.uri = `${parent}/${name}`; }
     get exists() { return mockDirectories.has(this.uri); }
     create() { mockDirectories.add(this.uri); }
+    delete() {
+      this.list().forEach(file => file.delete());
+      mockDirectories.delete(this.uri);
+    }
     list() {
       const prefix = this.uri + '/';
       return [...mockFiles.keys()].filter(uri => uri.startsWith(prefix)).map(uri => new File(this, uri.slice(prefix.length)));
     }
   }
-  return { Directory, File, Paths: { document: 'file:///app/documents' } };
+  return { Directory, File, Paths: { document: 'file:///app/documents', cache: 'file:///app/cache' } };
 });
+
+jest.mock('../connection', () => ({ randomHex: () => (++mockImageName).toString(16).padStart(32, '0') }));
 
 jest.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device-only',
@@ -95,6 +103,15 @@ const first = scope('a', '1');
 const second = scope('b', '1');
 const replacement = scope('a', '2');
 const idFor = (scope: MobileCacheScope) => scope.hostId + scope.credentialId;
+const remoteImage = { type: 'image', target: { kind: 'agent', id: 'image-thread' }, messageId: 'image-message', imageId: 'remote-png' } as const;
+const remoteAvatar = { type: 'workspaceAvatar', target: remoteImage.target, imageId: 'workspace-icon' } as const;
+const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4v5ThPwgDABhpBUfMxB5UAAAAAElFTkSuQmCC', 'base64'));
+const media = { mimeType: 'image/png', bytes: png } as const;
+
+function imageChunk({ imageId, offset = 0 }: { imageId: string; offset?: number }): MobilePayload {
+  return { type: 'image', id: imageId, revision: 'fixture', mimeType: 'image/png', offset, size: png.length,
+    data: Buffer.from(png.subarray(offset, offset + MOBILE_IMAGE_CHUNK_BYTES)).toString('base64') };
+}
 
 function conversation(id: string, title = id): MobileConversation {
   return { target: { kind: 'agent', id }, workspaceId: id, workspaceName: title, title, updatedAt: 1, phase: 'idle' };
@@ -314,4 +331,103 @@ test('stores bounded recents preferences separately from cache eviction and reje
   expect(await relaunched.readSnapshot(first)).toBeUndefined();
   expect(await relaunched.readRecentDismissals(first)).toEqual(entries.slice(-256));
   expect(mockFiles.size).toBe(2);
+});
+
+test('restores received images and avatars offline after a cold restart without relying on stale plaintext', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  const images = new ReceivedImages(cache);
+  const request = jest.fn(async (action: ReceivedMediaAction) => imageChunk(action));
+  const online = await images.load(first, remoteImage, request);
+  await images.load(first, remoteAvatar, request);
+  const durable = [...mockFiles.entries()].filter(([uri]) => uri.endsWith('.sealed'));
+  expect(durable).toHaveLength(2);
+  for (const [uri, encrypted] of durable) {
+    expect(uri).not.toMatch(/image-thread|image-message|remote-png|workspace-icon/);
+    expect(Buffer.from(encrypted).includes(Buffer.from(png))).toBe(false);
+  }
+
+  const reopenedCache = new ConversationCache();
+  await reopenedCache.initialize([first, second, replacement]);
+  const offline = new ReceivedImages(reopenedCache);
+  expect(mockFiles.has(online)).toBe(false);
+  await expect(offline.load(second, remoteImage)).rejects.toThrow('电脑离线');
+  await expect(offline.load(replacement, remoteAvatar)).rejects.toThrow('电脑离线');
+  const restored = await offline.load(first, remoteImage);
+  const restoredAvatar = await offline.load(first, remoteAvatar);
+  expect(mockFiles.get(restored)).toEqual(png);
+  expect(mockFiles.get(restoredAvatar)).toEqual(png);
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+test('an uncommitted image remains a temporary online preview and cannot appear after restart', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  mockFailMove = true;
+  const uri = await new ReceivedImages(cache).load(first, remoteImage, async action => imageChunk(action));
+  expect(mockFiles.get(uri)).toEqual(png);
+  expect([...mockFiles.keys()]).toEqual([uri]);
+  mockFailMove = false;
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  await expect(new ReceivedImages(restarted).load(first, remoteImage)).rejects.toThrow('电脑离线');
+  expect(mockFiles.size).toBe(0);
+});
+
+test('bounds media independently of text and evicts the least recently accessed media on restart', async () => {
+  const limits = { bytes: (png.length + 29) * 2, entries: 2 };
+  const firstCache = new ConversationCache(undefined, limits);
+  await firstCache.initialize([first]);
+  const host = snapshot('desktop');
+  const secondImage = { ...remoteImage, messageId: 'second-message' };
+  await firstCache.writeSnapshot(first, host);
+  await firstCache.writeMedia(first, remoteImage, media);
+  await firstCache.writeMedia(first, secondImage, media);
+  expect(await firstCache.readMedia(first, remoteImage)).toEqual(media);
+  const restarted = new ConversationCache(undefined, limits);
+  await restarted.initialize([first]);
+  await restarted.writeMedia(first, remoteAvatar, media);
+  expect(await restarted.readMedia(first, secondImage)).toBeUndefined();
+  expect(await restarted.readMedia(first, remoteImage)).toEqual(media);
+  expect(await restarted.readMedia(first, remoteAvatar)).toEqual(media);
+  expect(await restarted.readSnapshot(first)).toEqual(host);
+  expect(mockFiles.size).toBe(3);
+});
+
+test('a durable thread tombstone hides unfinished or undeletable media but preserves workspace and device boundaries', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  await cache.writeMedia(first, remoteImage, media);
+  mockCannotDelete = [...mockFiles.keys()][0];
+  const otherThread = { ...remoteImage, target: { kind: 'worker', id: remoteImage.target.id } } as const;
+  await cache.writeMedia(first, remoteAvatar, media);
+  await cache.writeMedia(first, otherThread, media);
+  await cache.writeMedia(second, remoteImage, media);
+
+  let markWriting!: () => void;
+  let resumeWriting!: () => void;
+  const writing = new Promise<void>(resolve => { markWriting = resolve; });
+  const blocked = new Promise<void>(resolve => { resumeWriting = resolve; });
+  mockBlockEncryption = () => { markWriting(); return blocked; };
+  const incomplete = { ...remoteImage, imageId: 'in-flight' };
+  const oldWrite = cache.writeMedia(first, incomplete, media);
+  await writing;
+  const forgetting = cache.forgetThread(first, remoteImage.target);
+  const reopened = new ConversationCache();
+  await reopened.initialize([first, second]);
+  expect(await reopened.readMedia(first, remoteImage)).toBeUndefined();
+  resumeWriting();
+  await Promise.all([forgetting, oldWrite]);
+  expect(await reopened.readMedia(first, incomplete)).toBeUndefined();
+  expect(await reopened.readMedia(first, remoteAvatar)).toEqual(media);
+  expect(await reopened.readMedia(first, otherThread)).toEqual(media);
+  expect(await reopened.readMedia(second, remoteImage)).toEqual(media);
+
+  mockCannotDelete = undefined;
+  await reopened.forget(first);
+  const afterRevoke = new ConversationCache();
+  await afterRevoke.initialize([replacement, second]);
+  expect(await afterRevoke.readMedia(first, remoteAvatar)).toBeUndefined();
+  expect(await afterRevoke.readMedia(second, remoteImage)).toEqual(media);
+  expect([...mockFiles.keys()].some(path => path.includes(idFor(first)))).toBe(false);
 });

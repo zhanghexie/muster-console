@@ -1,0 +1,256 @@
+import { X509Certificate, createHash, verify } from 'node:crypto';
+import { constants, createReadStream } from 'node:fs';
+import { copyFile, mkdir, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { get } from 'node:https';
+import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import {
+  inspectAndroidReleaseApk, manifestHeader, maxApkBytes, maxVersionCode, minApkBytes, packageName,
+  signAndroidReleaseManifest, validApkPath, validReleaseName,
+} from './android-release.mjs';
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const hexDigest = /^[a-f0-9]{64}$/;
+const manifestLimit = 16_384;
+const recordLimit = 32_768;
+
+function channelUrl(value) {
+  const url = new URL(value);
+  if (url.href !== value || value.length > 512 || url.protocol !== 'https:' || url.username || url.password ||
+      url.search || url.hash || !url.pathname.endsWith('.jws')) {
+    throw new Error('Use the canonical HTTPS .jws URL embedded in the direct APK.');
+  }
+  return url;
+}
+
+function immutableApkPath({ versionCode, sha256: digest }) {
+  return `/android/muster-${versionCode}-${digest}.apk`;
+}
+
+function parseCertificate(bytes) {
+  const cert = new X509Certificate(bytes);
+  if (cert.publicKey.asymmetricKeyType !== 'rsa' || cert.publicKey.asymmetricKeyDetails.modulusLength < 2048 ||
+      /^CN=Android Debug$/mi.test(cert.subject)) {
+    throw new Error('Provide the permanent Android APK signing certificate.');
+  }
+  return { key: cert.publicKey, fingerprint: sha256(cert.raw) };
+}
+
+export function readSignedRelease(bytes, trust) {
+  const raw = bytes.toString('utf8');
+  const [header, body, signature, extra] = raw.trim().split('.');
+  const canonical = (part) => typeof part === 'string' && /^[A-Za-z0-9_-]+$/.test(part) &&
+    Buffer.from(part, 'base64url').toString('base64url') === part;
+  if (bytes.length > manifestLimit || /[^\x09\x0a\x0d\x20-\x7e]/.test(raw) ||
+      header !== manifestHeader || !canonical(body) || !canonical(signature) || extra !== undefined ||
+      !verify('RSA-SHA256', Buffer.from(`${header}.${body}`), trust.key, Buffer.from(signature, 'base64url'))) {
+    throw new Error('Cannot authenticate the Android release manifest with the pinned certificate.');
+  }
+  const release = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(body, 'base64url')));
+  if (release?.format !== 1 || release.packageName !== packageName || release.signerSha256 !== trust.fingerprint ||
+      !Number.isSafeInteger(release.versionCode) || release.versionCode < 1 || release.versionCode > maxVersionCode ||
+      !validReleaseName(release.versionName) || !validApkPath(release.apkPath) ||
+      !Number.isSafeInteger(release.sizeBytes) || release.sizeBytes < minApkBytes || release.sizeBytes > maxApkBytes ||
+      typeof release.sha256 !== 'string' || !hexDigest.test(release.sha256)) {
+    throw new Error('Android release manifest fields do not match the direct channel.');
+  }
+  return release;
+}
+
+async function limitedFile(file, limit) {
+  const info = await stat(file);
+  if (!info.isFile() || info.size > limit) throw new Error('Release verification input exceeds its size limit.');
+  return readLimited(createReadStream(file, { end: limit }), limit);
+}
+
+async function readLimited(stream, limit) {
+  const parts = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > limit) throw new Error('Release verification input exceeds its size limit.');
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts, size);
+}
+
+function openHttps(url, timeout) {
+  return new Promise((resolve, reject) => {
+    get(url, {
+      headers: { 'Accept-Encoding': 'identity', 'Cache-Control': 'no-cache' },
+      rejectUnauthorized: true,
+      signal: AbortSignal.timeout(timeout),
+    }, resolve).once('error', reject);
+  });
+}
+
+async function withHttps(url, timeout, allowMissing, consume) {
+  const response = await openHttps(url, timeout);
+  try {
+    if (allowMissing && response.statusCode === 404) return null;
+    if (response.statusCode !== 200 || (response.headers['content-encoding'] ?? 'identity') !== 'identity') {
+      throw new Error(`Expected HTTP 200 with identity encoding, got ${response.statusCode}. Redirects are refused.`);
+    }
+    return await consume(response);
+  } finally {
+    response.destroy();
+  }
+}
+
+const fetchManifest = (url, allowMissing = false) =>
+  withHttps(url, 25_000, allowMissing, response => readLimited(response, manifestLimit));
+
+async function verifyArtifact(stream, release) {
+  const hash = createHash('sha256');
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > release.sizeBytes) throw new Error('APK length differs from the approved release.');
+    hash.update(chunk);
+  }
+  if (size !== release.sizeBytes || hash.digest('hex') !== release.sha256) {
+    throw new Error('APK length or SHA-256 differs from the approved release.');
+  }
+}
+
+function validatePlan(plan, trust) {
+  if (plan?.format !== 1 || plan.signerSha256 !== trust.fingerprint || !validReleaseName(plan.versionName) ||
+      (plan.previousManifest !== null && typeof plan.previousManifest !== 'string')) {
+    throw new Error('Android release plan is invalid or uses a different certificate.');
+  }
+  const url = channelUrl(plan.channelUrl);
+  const previous = plan.previousManifest === null ? null : Buffer.from(plan.previousManifest);
+  const previousRelease = previous ? readSignedRelease(previous, trust) : null;
+  const previousVersionCode = previousRelease?.versionCode ?? 0;
+  if (plan.versionCode !== previousVersionCode + 1 || plan.versionCode > maxVersionCode) {
+    throw new Error('The next Android version code must follow the signed channel manifest.');
+  }
+  return { url, previous, previousVersionCode };
+}
+
+export async function planDirectRelease({ url, trust, versionName, previousFile, first }) {
+  const channel = channelUrl(url);
+  if (!validReleaseName(versionName) || (previousFile && first)) throw new Error('Invalid version name or ambiguous initial release.');
+  const previous = first ? null : previousFile ? await limitedFile(previousFile, manifestLimit) : await fetchManifest(channel);
+  const previousCode = previous ? readSignedRelease(previous, trust).versionCode : 0;
+  const plan = {
+    format: 1, channelUrl: channel.href, signerSha256: trust.fingerprint, previousManifest: previous?.toString('ascii') ?? null,
+    versionName, versionCode: previousCode + 1,
+  };
+  validatePlan(plan, trust);
+  return plan;
+}
+
+export async function prepareDirectRelease({ plan, trust, apk, directory }) {
+  const { url, previousVersionCode } = validatePlan(plan, trust);
+  const inspected = await inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl: url.href });
+  if (inspected.versionCode !== plan.versionCode || inspected.versionName !== plan.versionName ||
+      inspected.signerSha256 !== trust.fingerprint) {
+    throw new Error('APK version or signer does not match the reviewed Android release plan.');
+  }
+  const release = { ...inspected, apkPath: immutableApkPath(inspected) };
+  const manifest = Buffer.from(signAndroidReleaseManifest(release));
+  readSignedRelease(manifest, trust);
+  const approval = Buffer.from(JSON.stringify({ format: 1, plan, manifestSha256: sha256(manifest) }, null, 2) + '\n');
+  const apkName = basename(release.apkPath);
+  const destination = join(directory, apkName);
+  const manifestFile = join(directory, 'latest.jws');
+  const approvalFile = join(directory, 'approval.json');
+  const created = [];
+  await mkdir(directory);
+  try {
+    await copyFile(apk, destination, constants.COPYFILE_EXCL);
+    created.push(destination);
+    await verifyArtifact(createReadStream(destination), release);
+    await writeFile(manifestFile, manifest, { flag: 'wx' });
+    created.push(manifestFile);
+    await writeFile(approvalFile, approval, { flag: 'wx' });
+  } catch (error) {
+    await Promise.allSettled(created.map(file => rm(file, { force: true })));
+    await rmdir(directory).catch(() => {});
+    throw error;
+  }
+  return { approvalSha256: sha256(approval), manifestSha256: sha256(manifest), ...release };
+}
+
+export async function verifyDirectRelease({ approvalFile, approvalDigest, trust, phase }) {
+  if (!['local', 'asset', 'live'].includes(phase)) throw new Error('Use verification phase local, asset or live.');
+  const approvalBytes = await limitedFile(approvalFile, recordLimit);
+  if (sha256(approvalBytes) !== approvalDigest) throw new Error('Approval record SHA-256 differs from the reviewed record.');
+  const approval = JSON.parse(approvalBytes.toString('utf8'));
+  if (approval?.format !== 1 || typeof approval.manifestSha256 !== 'string' || !hexDigest.test(approval.manifestSha256)) {
+    throw new Error('Invalid Android release approval record.');
+  }
+  const { url, previous, previousVersionCode } = validatePlan(approval.plan, trust);
+  const directory = dirname(approvalFile);
+  const manifest = phase === 'live' ? await fetchManifest(url) : await limitedFile(join(directory, 'latest.jws'), manifestLimit);
+  if (sha256(manifest) !== approval.manifestSha256) throw new Error('Manifest bytes differ from the approved manifest.');
+  const release = readSignedRelease(manifest, trust);
+  if (release.versionCode !== approval.plan.versionCode || release.versionName !== approval.plan.versionName ||
+      release.apkPath !== immutableApkPath(release)) {
+    throw new Error('Manifest version or immutable APK path differs from the approved plan.');
+  }
+  if (phase === 'local') {
+    const inspected = await inspectAndroidReleaseApk({ apk: join(directory, basename(release.apkPath)), previousVersionCode, channelUrl: url.href });
+    if (inspected.signerSha256 !== release.signerSha256 || inspected.versionCode !== release.versionCode ||
+        inspected.versionName !== release.versionName || inspected.sha256 !== release.sha256 || inspected.sizeBytes !== release.sizeBytes) {
+      throw new Error('Local signed APK differs from the approved manifest.');
+    }
+  } else {
+    await withHttps(new URL(release.apkPath, url), 600_000, false, async response => {
+      if (response.headers['content-length'] !== undefined && Number(response.headers['content-length']) !== release.sizeBytes) {
+        throw new Error('Served APK length differs from the approved release.');
+      }
+      return verifyArtifact(response, release);
+    });
+    if (phase === 'asset') {
+      const current = await fetchManifest(url, previous === null);
+      if ((previous === null) !== (current === null) || (previous && !previous.equals(current))) {
+        throw new Error('The current channel has changed. Plan again before activating this release.');
+      }
+    } else if (sha256(await fetchManifest(url)) !== approval.manifestSha256) {
+      throw new Error('The channel changed while verifying the deployed APK.');
+    }
+  }
+  return release;
+}
+
+const optionTypes = {
+  cert: 'string', 'channel-url': 'string', 'version-name': 'string', 'previous-manifest': 'string', 'first-release': 'boolean',
+  plan: 'string', apk: 'string', 'output-dir': 'string', approval: 'string', 'approval-sha256': 'string', phase: 'string',
+};
+const commandOptions = {
+  plan: [['cert', 'channel-url', 'version-name'], ['previous-manifest', 'first-release']],
+  prepare: [['cert', 'plan', 'apk', 'output-dir'], []],
+  verify: [['cert', 'approval', 'approval-sha256', 'phase'], []],
+};
+
+async function main([command, ...args]) {
+  if (!Object.hasOwn(commandOptions, command)) throw new Error('Use android-direct-release.mjs plan, prepare, or verify.');
+  const [required, optional] = commandOptions[command];
+  const options = Object.fromEntries([...required, ...optional].map(name => [name, { type: optionTypes[name] }]));
+  const { values, tokens } = parseArgs({ args, options, tokens: true });
+  if (required.some(name => !values[name]) || new Set(tokens.map(token => token.name)).size !== tokens.length) {
+    throw new Error(`Pass each required option for ${command} once: ${required.map(name => `--${name}`).join(' ')}.`);
+  }
+  const trust = parseCertificate(await limitedFile(values.cert, manifestLimit));
+  if (command === 'plan') {
+    return planDirectRelease({ url: values['channel-url'], trust, versionName: values['version-name'],
+      previousFile: values['previous-manifest'], first: values['first-release'] });
+  }
+  if (command === 'prepare') {
+    const plan = JSON.parse((await limitedFile(values.plan, recordLimit)).toString('utf8'));
+    return prepareDirectRelease({ plan, trust, apk: values.apk, directory: values['output-dir'] });
+  }
+  return verifyDirectRelease({ approvalFile: values.approval, approvalDigest: values['approval-sha256'], trust, phase: values.phase });
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try {
+    console.log(JSON.stringify(await main(process.argv.slice(2)), null, 2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : 'Android direct release verification failed.');
+    process.exitCode = 1;
+  }
+}

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Alert, Animated, FlatList, I18nManager, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View } from 'react-native';
+import { Alert, Animated, FlatList, I18nManager, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import type { MobileConversation, MobilePhase } from '@muster/mobile-protocol';
 import type { MobileDevice, MobileModel, MobileThreadRef } from '../model';
 import { useMotionPosition, useMotionReveal } from './motion';
@@ -102,14 +102,16 @@ export function TabBar({ selected, select, attention, colors }: { selected: Mobi
   );
 }
 
-function ConversationRow({ item, colors, variant, open, loadAvatar, remove }: {
+function ConversationRow({ item, colors, variant, open, loadAvatar, remove, stackMetadata = false }: {
   item: OwnedConversation; colors: MobileColors; variant: 'recent' | 'contact'; open: () => void;
-  loadAvatar?: MobileModel['loadWorkspaceAvatar']; remove?: () => void;
+  loadAvatar?: MobileModel['loadWorkspaceAvatar']; remove?: () => void; stackMetadata?: boolean;
 }) {
   const { conversation, device } = item;
   const time = formatConversationTime(conversation.updatedAt);
   const preview = conversation.preview?.trim().replace(/\s+/g, ' ');
   const title = conversation.title || conversation.workspaceName;
+  const deviceStatus = device.state === 'online' ? '' : connectionPresentation[device.state].label;
+  const metadata = stackMetadata ? [time, deviceStatus].filter(Boolean).join(' · ') : time;
   const target = `${title}，${device.name}`;
   const conversationButton = (
     <Pressable accessibilityRole="button" accessibilityLabel={`${target}${device.state === 'online' ? '' : `，${connectionPresentation[device.state].label}`}`}
@@ -118,11 +120,13 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, remove }: {
         { backgroundColor: pressed ? colors.pressed : colors.page }]}
     >
       <WorkspaceIdentity title={conversation.workspaceName || title} glyph={conversation.icon} kind="agent" colors={colors}
-        hostId={device.id} workspaceId={conversation.workspaceId} online={device.state === 'online'} loadAvatar={loadAvatar} />
+        hostId={device.id} workspaceId={conversation.workspaceId} mediaVersion={device.mediaVersion}
+        online={device.state === 'online'} loadAvatar={loadAvatar} />
       <View style={styles.rowText}>
-        <View style={styles.rowTitleLine}>
-          <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={1}>{title}</Text>
-          {variant === 'recent' && time ? <Text numberOfLines={1} style={[styles.meta, { color: colors.muted }]}>{time}</Text> : null}
+        <View style={[styles.rowTitleLine, stackMetadata && styles.stackedTitle]}>
+          <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={stackMetadata ? 2 : 1}>{title}</Text>
+          {variant === 'recent' && metadata ? <Text numberOfLines={stackMetadata ? 2 : 1}
+            style={[styles.meta, { color: colors.muted }]}>{metadata}</Text> : null}
           {variant === 'contact' ? <Glyph name="chevron-forward" color={colors.muted} size={17} /> : null}
         </View>
         <Text style={[styles.rowDetail, { color: colors.muted }]} numberOfLines={variant === 'recent' ? 2 : 1}>
@@ -130,7 +134,7 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, remove }: {
             ? preview || (conversation.phase === 'working' ? '调度 Agent 正在处理' : '打开对话')
             : conversation.workspaceName !== title ? conversation.workspaceName : '调度 Agent'}
         </Text>
-        {variant === 'recent' ? <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.deviceMeta, { color: colors.muted }]}>{device.name}{device.state === 'online' ? '' : ` · ${connectionPresentation[device.state].label}`}</Text> : null}
+        {variant === 'recent' ? <Text numberOfLines={1} ellipsizeMode="middle" style={[styles.deviceMeta, { color: colors.muted }]}>{device.name}{!stackMetadata && deviceStatus ? ` · ${deviceStatus}` : ''}</Text> : null}
       </View>
       {conversation.phase === 'needs_you' ? <View style={[styles.attentionDot, { backgroundColor: colors.accent }]} /> : null}
     </Pressable>
@@ -150,12 +154,17 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, remove }: {
 export function Recent({ model, colors, open, pair, contacts, settings }: {
   model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void; contacts: () => void; settings: () => void;
 }) {
+  const { width, fontScale } = useWindowDimensions();
+  const stackMetadata = width <= 420 && fontScale >= 1.4;
   const recent = useMemo(() => {
     const devices = new Map(model.devices.map(device => [device.id, device]));
+    const targets = new Map(model.devices.map(device => [device.id, {
+      agent: new Map(device.agents.map(item => [item.target.id, item])),
+      worker: new Map(device.conversations.map(item => [item.target.id, item])),
+    }]));
     return model.recent.flatMap(ref => {
       const device = devices.get(ref.hostId);
-      const conversations = ref.kind === 'agent' ? device?.agents : device?.conversations;
-      const conversation = conversations?.find(item => item.target.id === ref.id);
+      const conversation = targets.get(ref.hostId)?.[ref.kind].get(ref.id);
       return device && conversation ? [{ device, conversation }] : [];
     });
   }, [model.devices, model.recent]);
@@ -195,7 +204,7 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
           label={model.devices.length ? '打开联系人' : '添加设备'} onPress={model.devices.length ? contacts : pair} testID={model.devices.length ? 'open-contacts' : 'add-first-device'} /> : undefined}
       />}
       renderItem={({ item }) => <ConversationRow colors={colors} item={item} variant="recent" open={() => open(openTarget(item))}
-        loadAvatar={model.loadWorkspaceAvatar} remove={() => confirmRemove(item)} />}
+        loadAvatar={model.loadWorkspaceAvatar} remove={() => confirmRemove(item)} stackMetadata={stackMetadata} />}
       ItemSeparatorComponent={ListGap}
     />
   );
@@ -355,6 +364,7 @@ const styles = StyleSheet.create({
   contactRow: { minHeight: 69, borderRadius: 0, paddingVertical: 9 },
   rowText: { flex: 1, minWidth: 0, gap: 4 },
   rowTitleLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  stackedTitle: { flexDirection: 'column', alignItems: 'stretch', gap: 2 },
   rowTitle: { flexShrink: 1, fontSize: 16, lineHeight: 21, fontWeight: '600' },
   rowDetail: { fontSize: 13, lineHeight: 18 },
   deviceMeta: { fontSize: 12, lineHeight: 16 },

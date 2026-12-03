@@ -20,6 +20,7 @@ const MAX_PARTS = Math.ceil(MOBILE_MAX_JSON / PART_SIZE);
 const MAX_FRAME = PART_SIZE * 6 + 240;
 export const MOBILE_CREDENTIAL_ID = /^[a-f0-9]{32}$/;
 export const MOBILE_SECRET = /^[a-f0-9]{64}$/;
+export const MOBILE_SNAPSHOT_REVISION = /^[a-f0-9]{64}$/;
 export const MOBILE_STUN_URL = /^stun:(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[1-9]\d{0,4})?$/i;
 const MAX_ENCODED_CHUNK = 4 * Math.ceil(MOBILE_ATTACHMENT_CHUNK_BYTES / 3);
 
@@ -138,6 +139,14 @@ export function parseMobileRequest(value: unknown): MobileRequest | null {
   if (!msg || typeof msg.id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(msg.id)) return null;
   const { id, type } = msg;
   if (type === 'snapshot') return { id, type };
+  if (type === 'snapshotPage') {
+    if (msg.cursor !== undefined) {
+      return typeof msg.cursor === 'string' && MOBILE_CREDENTIAL_ID.test(msg.cursor) && msg.revision === undefined
+        ? { id, type, cursor: msg.cursor } : null;
+    }
+    return msg.revision === undefined || (typeof msg.revision === 'string' && MOBILE_SNAPSHOT_REVISION.test(msg.revision))
+      ? { id, type, revision: msg.revision } : null;
+  }
   const remote = ownObject(msg.target);
   if (!remote || (remote.kind !== 'agent' && remote.kind !== 'worker') || !shortText(remote.id, 256)) return null;
   const target: MobileTarget = { kind: remote.kind, id: remote.id };

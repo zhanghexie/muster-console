@@ -82,6 +82,12 @@ test('mobile framing preserves Unicode and rejects malformed, reordered or overs
   assert.deepEqual(reader.read(frames.at(-1)), { kind: 'complete', value: input });
   assert.equal(reader.read(JSON.stringify([0, 100_000, 'malformed'])).kind, 'invalid');
   assert.throws(() => wire.packMobileFrames('a'.repeat(wire.MOBILE_MAX_JSON)));
+  const revision = '01'.repeat(32);
+  const cursor = '02'.repeat(16);
+  assert.deepEqual(wire.parseMobileRequest({ id: 'first', type: 'snapshotPage', revision }), { id: 'first', type: 'snapshotPage', revision });
+  assert.deepEqual(wire.parseMobileRequest({ id: 'next', type: 'snapshotPage', cursor }), { id: 'next', type: 'snapshotPage', cursor });
+  assert.equal(wire.parseMobileRequest({ id: 'next', type: 'snapshotPage', cursor, revision }), null);
+  assert.equal(wire.parseMobileRequest({ id: 'next', type: 'snapshotPage', cursor: 'wrong' }), null);
 });
 
 test('staged bytes belong to the live pairing connection and remain leased until dispatch finishes', () => {
@@ -113,13 +119,14 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
   const authorized = [];
   const inputs = [];
   const longPreview = '跨设备流式会话。'.repeat(2_500);
+  let conversations = [{ title: '验证 DataChannel', preview: longPreview }];
   const operations = {
     async dispatch(request, _signal, files) {
       authorized.push(request);
       if (files) inputs.push(files);
       if (request.type === 'snapshot') return {
         ok: true,
-        data: { type: 'snapshot', agents: [], conversations: [{ title: '验证 DataChannel', preview: longPreview }] }
+        data: { type: 'snapshot', agents: [], conversations }
       };
       return { ok: true, data: { type: 'receipt' } };
     }
@@ -153,6 +160,7 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     assert.equal((await post(signaling.url, offer)).status, 409, 'nonce cannot be reused');
     await client.setRemoteDescription({ type: 'answer', sdp: accepted.body.sdp });
     const ready = await waitFor(() => received.find(item => item.type === 'ready'), 'DataChannel did not become ready');
+    assert.equal(ready.snapshotPages, true);
     const paired = { ...invite, secret: ready.pairedSecret };
     assert.match(paired.secret, wire.MOBILE_SECRET);
     assert.notEqual(paired.secret, invite.secret);
@@ -201,6 +209,39 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     assert.equal((await call('cancelled-upload', tail)).error.code, 'bad_request');
     assert.equal((await call('model-setting', { type: 'setModel', target, modelId: 'catalog-model' })).ok, true);
     assert.equal(authorized.at(-1).modelId, 'catalog-model');
+
+    const large = Array.from({ length: 3_000 }, (_, index) => ({
+      target: { kind: 'worker', id: 'worker-' + index }, workspaceId: 'demo', workspaceName: '演示工作区',
+      title: '大列表' + index, phase: 'idle', updatedAt: index, preview: '文字。'.repeat(93)
+    }));
+    conversations = large;
+    assert(Buffer.byteLength(JSON.stringify(large)) > wire.MOBILE_MAX_JSON);
+    const legacy = await call('large-legacy', { type: 'snapshot' });
+    assert.equal(legacy.error.code, 'failed', 'an outdated App receives an error without closing its channel');
+    const firstPage = await call('large-paged', { type: 'snapshotPage' });
+    assert.equal(firstPage.data.type, 'snapshotPage');
+    assert.match(firstPage.data.revision, wire.MOBILE_SNAPSHOT_REVISION);
+    assert.match(firstPage.data.cursor, wire.MOBILE_CREDENTIAL_ID);
+    assert.equal((await call('bad-cursor', { type: 'snapshotPage', cursor: 'ee'.repeat(16) })).error.code, 'bad_request');
+    assert.equal((await call('already-paging', { type: 'snapshotPage' })).error.code, 'busy');
+    // Changes during the sequence belong to the next snapshot.
+    conversations = [{ ...large[0], title: '工作区在分页中改变' }, ...large.slice(1)];
+    const collected = [];
+    let page = firstPage.data;
+    for (let pageIndex = 0; ; pageIndex++) {
+      assert(pageIndex < protocol.MOBILE_SNAPSHOT_MAX_PAGES);
+      assert(Buffer.byteLength(JSON.stringify(page)) <= protocol.MOBILE_SNAPSHOT_PAGE_BYTES);
+      assert.equal(page.revision, firstPage.data.revision);
+      collected.push(...page.conversations);
+      if (!page.cursor) break;
+      const { cursor } = page;
+      page = (await call('large-next-' + pageIndex, { type: 'snapshotPage', cursor })).data;
+    }
+    assert.deepEqual(collected, large);
+    assert.equal((await call('cursor-replayed', { type: 'snapshotPage', cursor: firstPage.data.cursor })).error.code, 'bad_request');
+    conversations = large;
+    const same = await call('large-unchanged', { type: 'snapshotPage', revision: firstPage.data.revision });
+    assert.deepEqual(same.data, { type: 'snapshotPage', revision: firstPage.data.revision, unchanged: true });
 
     const reloaded = new MobileRemoteService(file, { platform: 'darwin', name: '重启宿主' }, operations);
     try {

@@ -2,7 +2,7 @@
 
 import { act, fireEvent, render, renderAsync, screen, waitFor, within } from '@testing-library/react-native';
 import * as SecureStore from 'expo-secure-store';
-import { AccessibilityInfo, Alert, Animated, Appearance, DeviceEventEmitter, FlatList, Image, Keyboard, KeyboardAvoidingView, Platform, Text } from 'react-native';
+import { AccessibilityInfo, Alert, Animated, Appearance, DeviceEventEmitter, Dimensions, FlatList, Image, Keyboard, KeyboardAvoidingView, Modal, Platform, Text } from 'react-native';
 import { MOBILE_WORKSPACE_AVATAR_PREFIX, type MobileConversation, type MobileMessage } from '@muster/mobile-protocol';
 import type { MobileDevice, MobileModel, MobileOpenThread, MobileThreadRef } from '../../model';
 import { mobileWorkspaceIconSource } from '../../workspaceIcons';
@@ -249,6 +249,19 @@ test('identical host names remain distinguishable in contacts, on the board, and
   expect(screen.getByText('Muster-PC · DESK · 产品')).toBeOnTheScreen();
 });
 
+test('the narrow large-text recent list gives the title room and preserves the device suffix', () => {
+  const measuredWindow = Dimensions.get('window');
+  const measuredScreen = Dimensions.get('screen');
+  jest.spyOn(Dimensions, 'get').mockImplementation(dimension => dimension === 'window'
+    ? { ...measuredWindow, width: 320, fontScale: 1.6 } : measuredScreen);
+  const devices = hosts.map(host => ({ ...host, name: 'Muster-PC' }));
+  render(<MobileRoot model={makeModel({ devices })} />);
+  const offline = within(screen.getByTestId('recent-remote-p'));
+  expect(offline.getByText('个人调度')).toHaveProp('numberOfLines', 2);
+  expect(offline.getByText('Muster-PC · REMOTE')).toHaveProp('ellipsizeMode', 'middle');
+  expect(offline.getByText(/ · 离线$/)).toBeOnTheScreen();
+});
+
 test('opening an invitation populates the contacts pairing sheet and asks for a tap', async () => {
   const model = makeModel();
   const url = 'muster-mobile://pair?prefilled-fixture';
@@ -258,6 +271,22 @@ test('opening an invitation populates the contacts pairing sheet and asks for a 
   await act(async () => fireEvent.press(screen.getByTestId('pair-submit')));
   expect(model.pair).toHaveBeenCalledWith(url);
   expect(screen.getByTestId('nav-contacts')).toBeSelected();
+});
+
+test('a pairing link opens over the active conversation and Android Back restores its draft', () => {
+  const model = makeModel({ thread: opened('desk') });
+  const view = render(<MobileRoot model={model} />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), '先保留这条草稿');
+  const url = 'muster-mobile://pair?new-device';
+  view.rerender(<MobileRoot model={model} incomingInvite={{ url, sequence: 1 }} />);
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+  expect(screen.getByTestId('pair-paste-input')).toHaveDisplayValue(url);
+  expect(model.pair).not.toHaveBeenCalled();
+
+  fireEvent(screen.UNSAFE_getByType(Modal), 'requestClose');
+  expect(screen.queryByTestId('pair-submit')).toBeNull();
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('先保留这条草稿');
+  expect(model.closeThread).not.toHaveBeenCalled();
 });
 
 test('failed manual pairing keeps the invite and successful retry returns to contacts', async () => {

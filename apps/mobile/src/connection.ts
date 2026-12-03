@@ -241,6 +241,7 @@ export class MobileConnection {
   });
   private opened = false;
   private hostReady = false;
+  private snapshotPages = false;
   private pairedSecret?: string;
   private closed = false;
   onClose?: (error: Error) => void;
@@ -261,6 +262,7 @@ export class MobileConnection {
   }
 
   get online(): boolean { return this.opened && !this.closed && this.channel.readyState === 'open'; }
+  get supportsSnapshotPages(): boolean { return this.snapshotPages; }
 
   async waitReady(signal: AbortSignal): Promise<string | undefined> {
     const fail = () => this.close(new MobileConnectionError('电脑已响应配对，当前网络无法建立直连。'));
@@ -320,6 +322,7 @@ export class MobileConnection {
         return;
       }
       this.pairedSecret = value.pairedSecret;
+      this.snapshotPages = value.snapshotPages === true;
       this.hostReady = true;
       this.checkReady();
       return;
@@ -334,7 +337,7 @@ export class MobileConnection {
     this.pending.delete(value.id);
     clearTimeout(waiter.timer);
     const response = value as unknown as MobileResponse;
-    if (response.ok === true && ['snapshot', 'thread', 'receipt', 'image'].includes(response.data?.type)) {
+    if (response.ok === true && ['snapshot', 'snapshotPage', 'thread', 'receipt', 'image'].includes(response.data?.type)) {
       waiter.resolve(response.data);
     } else if (response.ok === false && typeof response.error?.message === 'string') {
       waiter.reject(new MobileActionError(response.error.message, response.error.code));

@@ -83,6 +83,7 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
   const drafts = useRef(new Map<string, string>());
   const dismissThreadOverlay = useRef<(() => boolean) | undefined>(undefined);
   const active = model.thread;
+  const pairing = route?.type === 'pair' && (!active || route.incoming) ? route : undefined;
   const activeDevice = active && model.devices.find((device) => device.id === active.ref.hostId);
   const initialConversation = active && activeDevice && (active.ref.kind === 'agent' ? activeDevice.agents : activeDevice.conversations)
     .find(({ target }) => target.id === active.ref.id && target.kind === active.ref.kind);
@@ -120,18 +121,19 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
   }
 
   function requestDetailClose() {
+    if (pairing) { closeRoute(); return; }
     if (active && dismissThreadOverlay.current?.()) return;
     closeDetail();
   }
 
   let detail: DetailContent | undefined;
-  if (active) {
+  if (pairing) {
+    detail = { key: `pair-${pairing.incoming?.sequence ?? 0}`, render: (visible) => <PairScreen colors={colors} pair={model.pair}
+      close={closeRoute} initialInvite={pairing.incoming?.url} visible={visible} /> };
+  } else if (active) {
     detail = { key: `thread-${draftKey}`, render: () => <ThreadScreen thread={{ ...active, hostName: activeDevice?.name ?? active.hostName }}
       device={activeDevice} colors={colors} model={model} close={closeDetail} dismissOverlay={dismissThreadOverlay}
       initialConversation={initialConversation} initialDraft={drafts.current.get(draftKey) ?? ''} rememberDraft={(value) => drafts.current.set(draftKey, value)} /> };
-  } else if (route?.type === 'pair') {
-    detail = { key: `pair-${route.incoming?.sequence ?? 0}`, render: (visible) => <PairScreen colors={colors} pair={model.pair}
-      close={closeRoute} initialInvite={route.incoming?.url} visible={visible} /> };
   } else if (route?.type === 'settings') {
     detail = { key: 'settings', render: () => <SettingsScreen colors={colors} close={closeRoute}>{additionalSettings}</SettingsScreen> };
   } else if (selectedDevice) {

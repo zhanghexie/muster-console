@@ -1,15 +1,20 @@
 import { Buffer } from 'buffer';
 import { Directory, File, Paths } from 'expo-file-system';
-import { MOBILE_IMAGE_CHUNK_BYTES, MOBILE_IMAGE_MAX_BYTES, type MobileAction, type MobilePayload } from '@muster/mobile-protocol';
+import { MOBILE_IMAGE_CHUNK_BYTES, MOBILE_IMAGE_MAX_BYTES, type MobilePayload, type MobileTarget } from '@muster/mobile-protocol';
 import { randomHex } from './connection';
-import type { MobileCacheScope } from './conversationCache';
+import type { ConversationCache, MobileCacheScope, ReceivedMedia, ReceivedMediaAction, ReceivedMediaType } from './conversationCache';
 
-type ImageAction = Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>;
-type Entry = { file: File; size: number };
-type Pending = { promise: Promise<string>; controller: AbortController };
+type ImageOwner = { pairing: string; thread?: string };
+type Entry = ImageOwner & { file: File; size: number };
+type RequestImage = (action: ReceivedMediaAction) => Promise<MobilePayload>;
+type Pending = ImageOwner & { promise: Promise<string>; controller: AbortController; request?: RequestImage };
 const CACHE_LIMIT = 48 * 1024 * 1024;
 const CACHE_FILES = 96;
-const extensions = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp'], ['image/gif', 'gif']]);
+const extensions: Record<ReceivedMediaType, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+const pairingKey = ({ hostId, credentialId }: MobileCacheScope) => JSON.stringify([hostId, credentialId]);
+const targetKey = ({ kind, id }: MobileTarget) => JSON.stringify([kind, id]);
+
+function supportedMime(type: string): type is ReceivedMediaType { return Object.hasOwn(extensions, type); }
 
 function deleteFile(file: File): void {
   try { if (file.exists) file.delete(); } catch { /* The system can discard cache files at any time. */ }
@@ -20,10 +25,18 @@ function revoked(): Error { return new Error('此配对已断开，无法读取�
 export class ReceivedImages {
   private readonly entries = new Map<string, Entry>();
   private readonly pending = new Map<string, Pending>();
+  private readonly directory = new Directory(Paths.cache, 'muster-received-images');
   private tail: Promise<unknown> = Promise.resolve();
-  private directory?: Directory;
+  private clearedTemporaryFiles = false;
 
-  load(key: string, action: ImageAction, request: (action: ImageAction) => Promise<MobilePayload>): Promise<string> {
+  constructor(private readonly cache: Pick<ConversationCache, 'readMedia' | 'writeMedia'>) {
+    try { this.clearPriorFiles(); } catch { /* Retry before materializing the first preview. */ }
+  }
+
+  load(scope: MobileCacheScope, action: ReceivedMediaAction, request?: RequestImage): Promise<string> {
+    const target = targetKey(action.target);
+    const owner = { pairing: pairingKey(scope), thread: action.type === 'image' ? target : undefined };
+    const key = JSON.stringify([owner.pairing, action.type, target, action.type === 'image' ? action.messageId : null, action.imageId]);
     const cached = this.entries.get(key);
     if (cached?.file.exists) {
       this.entries.delete(key);
@@ -32,10 +45,26 @@ export class ReceivedImages {
     }
     if (cached) this.entries.delete(key);
     const pending = this.pending.get(key);
-    if (pending) return pending.promise;
+    if (pending) {
+      if (request) pending.request = request;
+      return pending.promise;
+    }
     const controller = new AbortController();
-    const next = this.tail.then(() => this.download(action, request, controller.signal)).then(entry => {
-      if (controller.signal.aborted) { deleteFile(entry.file); throw revoked(); }
+    const signal = controller.signal;
+    let job: Pending;
+    const next = this.tail.then(async () => {
+      if (signal.aborted) throw revoked();
+      const cached = await this.cache.readMedia(scope, action);
+      if (signal.aborted) throw revoked();
+      if (cached) return cached;
+      if (!job.request) throw new Error('电脑离线，图片暂时不可用。');
+      const media = await this.download(action, job.request, signal);
+      if (signal.aborted) throw revoked();
+      await this.cache.writeMedia(scope, action, media);
+      return media;
+    }).then(media => {
+      if (signal.aborted) throw revoked();
+      const entry = this.preview(media, owner);
       this.entries.set(key, entry);
       let total = [...this.entries.values()].reduce((size, item) => size + item.size, 0);
       for (const [oldKey, old] of this.entries) {
@@ -48,56 +77,64 @@ export class ReceivedImages {
     }).finally(() => {
       if (this.pending.get(key)?.controller === controller) this.pending.delete(key);
     });
-    this.pending.set(key, { promise: next, controller });
+    job = { ...owner, promise: next, controller, request };
+    this.pending.set(key, job);
     this.tail = next.catch(() => {});
     return next;
   }
 
-  forgetScope({ hostId, credentialId }: MobileCacheScope): void {
-    const prefix = JSON.stringify([hostId, credentialId]).slice(0, -1) + ',';
+  forgetScope(scope: MobileCacheScope): void {
+    const pairing = pairingKey(scope);
+    this.forget(owner => owner.pairing === pairing);
+  }
+
+  forgetThread(scope: MobileCacheScope, target: MobileTarget): void {
+    const pairing = pairingKey(scope);
+    const thread = targetKey(target);
+    this.forget(owner => owner.pairing === pairing && owner.thread === thread);
+  }
+
+  private forget(matches: (owner: ImageOwner) => boolean): void {
     for (const [key, job] of this.pending) {
-      if (!key.startsWith(prefix)) continue;
+      if (!matches(job)) continue;
       this.pending.delete(key);
       job.controller.abort();
     }
     for (const [key, entry] of this.entries) {
-      if (!key.startsWith(prefix)) continue;
+      if (!matches(entry)) continue;
       this.entries.delete(key);
       deleteFile(entry.file);
     }
   }
 
-  private createFile(extension: string): File {
-    if (!this.directory) {
-      const directory = new Directory(Paths.cache, 'muster-received-images');
-      if (directory.exists) directory.delete();
-      directory.create({ intermediates: true, idempotent: true });
-      this.directory = directory;
-    }
-    const file = new File(this.directory, `${randomHex(16)}.${extension}`);
-    file.create();
-    return file;
+  private clearPriorFiles(): void {
+    if (this.clearedTemporaryFiles) return;
+    if (this.directory.exists) this.directory.delete();
+    this.clearedTemporaryFiles = true;
   }
 
-  private async download(action: ImageAction, request: (action: ImageAction) => Promise<MobilePayload>, signal: AbortSignal): Promise<Entry> {
-    let file: File | undefined;
-    let handle: ReturnType<File['open']> | undefined;
-    let size = 0;
-    let mimeType: string | undefined;
+  private preview(media: ReceivedMedia, owner: ImageOwner): Entry {
+    this.clearPriorFiles();
+    this.directory.create({ intermediates: true, idempotent: true });
+    const file = new File(this.directory, `${randomHex(16)}.${extensions[media.mimeType]}`);
+    try {
+      file.write(media.bytes);
+      if (file.size !== media.bytes.length) throw new Error('图片预览保存失败。');
+      return { ...owner, file, size: media.bytes.length };
+    } catch (error) {
+      deleteFile(file);
+      throw error;
+    }
+  }
+
+  private async download(action: ReceivedMediaAction, request: RequestImage, signal: AbortSignal): Promise<ReceivedMedia> {
+    let media: ReceivedMedia | undefined;
     let revision: string | undefined;
     const invalid = () => new Error('图片数据不完整，请点按重试。');
-    const cleanup = () => {
-      try { handle?.close(); } catch { /* Continue removing the incomplete file. */ }
-      finally {
-        handle = undefined;
-        if (file) deleteFile(file);
-        file = undefined;
-      }
-    };
     if (signal.aborted) throw revoked();
     let cancel!: () => void;
     const cancelled = new Promise<never>((_, reject) => {
-      cancel = () => { cleanup(); reject(revoked()); };
+      cancel = () => reject(revoked());
     });
     signal.addEventListener('abort', cancel, { once: true });
     try {
@@ -110,26 +147,15 @@ export class ReceivedImages {
             typeof chunk.data !== 'string' || chunk.data.length > Math.ceil(MOBILE_IMAGE_CHUNK_BYTES / 3) * 4) throw invalid();
         const bytes = Buffer.from(chunk.data, 'base64');
         if (bytes.length !== Math.min(MOBILE_IMAGE_CHUNK_BYTES, chunk.size - offset) || bytes.toString('base64') !== chunk.data) throw invalid();
-        if (!handle) {
-          const extension = extensions.get(chunk.mimeType);
-          if (!extension) throw new Error('这张图片的格式暂时无法预览。');
-          size = chunk.size;
-          mimeType = chunk.mimeType;
+        if (!media) {
+          if (!supportedMime(chunk.mimeType)) throw new Error('这张图片的格式暂时无法预览。');
+          media = { mimeType: chunk.mimeType, bytes: new Uint8Array(chunk.size) };
           revision = chunk.revision;
-          file = this.createFile(extension);
-          handle = file.open();
-        } else if (chunk.size !== size || chunk.mimeType !== mimeType || chunk.revision !== revision) throw invalid();
-        // The iOS Expo bridge classifies typed arrays by constructor name.
-        handle.writeBytes(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+        } else if (chunk.size !== media.bytes.length || chunk.mimeType !== media.mimeType || chunk.revision !== revision) throw invalid();
+        media.bytes.set(bytes, offset);
         offset += bytes.length;
-      } while (offset < size);
-      handle?.close();
-      handle = undefined;
-      if (!file) throw invalid();
-      return { file, size };
-    } catch (error) {
-      cleanup();
-      throw error;
+      } while (offset < media.bytes.length);
+      return media;
     } finally { signal.removeEventListener('abort', cancel); }
   }
 }

@@ -1,13 +1,14 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RTCDataChannel, RTCPeerConnection } from 'werift';
 import {
   answerProofInput, MOBILE_CHANNEL_LABEL, MOBILE_PROTOCOL_VERSION, offerProofInput,
-  type MobileConnectAnswer, type MobileHost, type MobileRequest, type MobileResponseResult
+  MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
+  type MobileConnectAnswer, type MobileHost, type MobileRequest, type MobileResponseResult, type MobileSnapshot, type MobileSnapshotPage
 } from '../../../packages/mobile-protocol';
 import {
-  formatMobileInvite, MobileFrameReader, MOBILE_CREDENTIAL_ID, MOBILE_SECRET,
+  formatMobileInvite, MobileFrameReader, MOBILE_CREDENTIAL_ID, MOBILE_MAX_JSON, MOBILE_SECRET,
   ownObject, packMobileFrames, parseMobileOffer, parseMobileRequest
 } from '../../../packages/mobile-protocol/wire';
 import { writeTextAtomicSync } from '../atomicJson';
@@ -20,6 +21,19 @@ const MAX_SIGNAL_BYTES = 160_000;
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const MAX_PENDING_OFFERS = 16;
 const MAX_DEVICES = 128;
+const SNAPSHOT_LIFETIME_MS = 30_000;
+const SNAPSHOT_RETAINED_BYTES = 2 * MOBILE_SNAPSHOT_MAX_BYTES;
+
+type SnapshotRows = Pick<MobileSnapshot, 'agents' | 'conversations'>;
+
+interface PagedSnapshot {
+  pages: SnapshotRows[];
+  revision: string;
+  cursor: string;
+  index: number;
+  bytes: number;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 interface Credential {
   id: string;
@@ -47,6 +61,7 @@ interface Peer {
   controller: AbortController;
   requests: number;
   ready: boolean;
+  snapshot?: PagedSnapshot;
 }
 
 function validCredential(value: unknown): value is Credential {
@@ -114,6 +129,7 @@ export class MobileRemoteService {
   private readonly closing = new Set<Promise<void>>();
   private readonly work = new AcceptedWork();
   private readonly uploads = new MobileUploads();
+  private snapshotBytes = 0;
   private creating = 0;
 
   constructor(
@@ -293,7 +309,7 @@ export class MobileRemoteService {
       clearTimeout(peer.timer);
       peer.ready = true;
       this.active.set(peer.id, peer);
-      this.send(peer, { type: 'ready', pairedSecret });
+      this.send(peer, { type: 'ready', pairedSecret, snapshotPages: true });
     };
     channel.stateChanged.subscribe(state => {
       if (state === 'open') onOpen();
@@ -329,6 +345,12 @@ export class MobileRemoteService {
   }
 
   private async dispatch(peer: Peer, request: MobileRequest): Promise<MobileResponseResult> {
+    if (request.type === 'snapshotPage') return this.snapshotPage(peer, request);
+    if (request.type === 'snapshot') {
+      const result = await this.operations.dispatch({ ...request, id: peer.id + ':' + request.id }, peer.controller.signal);
+      return Buffer.byteLength(JSON.stringify(result)) < MOBILE_MAX_JSON - 128 ? result
+        : { ok: false, error: { code: 'failed', message: '会话列表过大，请更新手机 App 后重试。' } };
+    }
     if (request.type === 'upload') {
       const error = this.uploads.append(peer, request);
       return error ? { ok: false, error } : { ok: true, data: { type: 'receipt' } };
@@ -347,6 +369,74 @@ export class MobileRemoteService {
     } finally { staged?.release(); }
   }
 
+  private async snapshotPage(peer: Peer, request: Extract<MobileRequest, { type: 'snapshotPage' }>): Promise<MobileResponseResult> {
+    if (request.cursor) {
+      if (peer.snapshot?.cursor === request.cursor) return { ok: true, data: this.takeSnapshotPage(peer.snapshot, peer) };
+      return { ok: false, error: { code: 'bad_request', message: '会话列表分页已失效，请重新刷新。' } };
+    }
+    if (peer.snapshot) return { ok: false, error: { code: 'busy', message: '电脑正在同步会话列表，请稍后重试。' } };
+    const result = await this.operations.dispatch({ id: peer.id + ':' + request.id, type: 'snapshot' }, peer.controller.signal);
+    if (!result.ok) return result;
+    if (result.data.type !== 'snapshot' || peer.controller.signal.aborted) return { ok: false, error: { code: 'failed', message: '电脑未能读取会话列表。' } };
+    if (peer.snapshot) return { ok: false, error: { code: 'busy', message: '电脑正在同步会话列表，请稍后重试。' } };
+    const encoded = JSON.stringify(result.data);
+    const bytes = Buffer.byteLength(encoded);
+    const tooLarge = { ok: false, error: { code: 'failed', message: '会话列表超过手机同步上限。' } } as const;
+    if (bytes > MOBILE_SNAPSHOT_MAX_BYTES) return tooLarge;
+    const revision = createHash('sha256').update(encoded).digest('hex');
+    if (request.revision === revision) return { ok: true, data: { type: 'snapshotPage', revision, unchanged: true } };
+
+    const blank = (): SnapshotRows => ({ agents: [], conversations: [] });
+    let rows = blank();
+    let size = 512;
+    const pages = [rows];
+    for (const kind of ['agents', 'conversations'] as const) {
+      for (const row of result.data[kind]) {
+        const cost = Buffer.byteLength(JSON.stringify(row)) + 1;
+        if (cost + 512 > MOBILE_SNAPSHOT_PAGE_BYTES) return tooLarge;
+        if (size + cost > MOBILE_SNAPSHOT_PAGE_BYTES) {
+          rows = blank();
+          pages.push(rows);
+          size = 512;
+        }
+        rows[kind].push(row);
+        size += cost;
+      }
+    }
+    if (pages.length > MOBILE_SNAPSHOT_MAX_PAGES) return tooLarge;
+    const data = { type: 'snapshotPage', revision, ...pages[0]! } as const;
+    if (pages.length === 1) return { ok: true, data };
+    if (this.snapshotBytes + bytes > SNAPSHOT_RETAINED_BYTES) {
+      return { ok: false, error: { code: 'busy', message: '多台手机正在同步会话列表，请稍后重试。' } };
+    }
+    const snapshot: PagedSnapshot = {
+      pages, revision, bytes, index: 0, cursor: '',
+      timer: setTimeout(() => this.clearSnapshot(peer), SNAPSHOT_LIFETIME_MS)
+    };
+    peer.snapshot = snapshot;
+    this.snapshotBytes += bytes;
+    return { ok: true, data: this.takeSnapshotPage(snapshot, peer) };
+  }
+
+  private takeSnapshotPage(snapshot: PagedSnapshot, peer: Peer): MobileSnapshotPage {
+    const rows = snapshot.pages[snapshot.index++]!;
+    const data = { type: 'snapshotPage', revision: snapshot.revision, ...rows } as const;
+    if (snapshot.index >= snapshot.pages.length) {
+      this.clearSnapshot(peer);
+      return data;
+    }
+    snapshot.timer.refresh();
+    snapshot.cursor = randomBytes(16).toString('hex');
+    return { ...data, cursor: snapshot.cursor };
+  }
+
+  private clearSnapshot(peer: Peer): void {
+    if (!peer.snapshot) return;
+    clearTimeout(peer.snapshot.timer);
+    this.snapshotBytes -= peer.snapshot.bytes;
+    peer.snapshot = undefined;
+  }
+
   private send(peer: Peer, value: unknown): void {
     const channel = peer.channel;
     if (!channel || channel.readyState !== 'open') return;
@@ -363,6 +453,7 @@ export class MobileRemoteService {
     if (this.active.get(peer.id) === peer) this.active.delete(peer.id);
     clearTimeout(peer.timer);
     peer.controller.abort();
+    this.clearSnapshot(peer);
     this.uploads.drop(peer);
     const closing = peer.pc.close().catch(() => {});
     this.closing.add(closing);

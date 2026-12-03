@@ -11,7 +11,7 @@ import {
   answerProofInput, MOBILE_CHANNEL_LABEL, MOBILE_CONNECT_PATH, MOBILE_PROTOCOL_VERSION, offerProofInput,
   type MobileAction, type MobileConnectAnswer, type MobileConnectOffer, type MobilePayload, type MobileResponse
 } from '../../packages/mobile-protocol';
-import { MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
+import { MOBILE_SNAPSHOT_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
 import { guiMessageText } from '../../src/shared/guiWorker';
 
 async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous }: {
@@ -156,13 +156,17 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
   const reader = new MobileFrameReader();
   const responses = new Map<string, MobileResponse>();
   let ready = false;
+  let supportsSnapshotPages = false;
   let seq = 0;
   channel.onMessage.subscribe(raw => {
     if (typeof raw !== 'string') return;
     const frame = reader.read(raw);
     if (frame.kind !== 'complete') return;
     const message = ownObject(frame.value);
-    if (message?.type === 'ready') ready = true;
+    if (message?.type === 'ready') {
+      ready = true;
+      supportsSnapshotPages = message.snapshotPages === true;
+    }
     if (typeof message?.id === 'string') responses.set(message.id, frame.value as MobileResponse);
   });
   try {
@@ -185,6 +189,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
     return {
       hostId: invite.host.id,
       credentialId: invite.credentialId,
+      supportsSnapshotPages,
       close: () => connection.close(),
       async request(action: MobileAction): Promise<MobileResponse> {
         const id = `mobile-e2e-${++seq}`;
@@ -277,7 +282,10 @@ test('two paired desktop hosts isolate workers, models, attachments, and workspa
     expect(first.phone.hostId).not.toBe(second.phone.hostId);
     expect(first.workspaceId).toBe(second.workspaceId);
     const [firstBoard, secondBoard] = await Promise.all([first, second].map(async ({ phone }) =>
-      getPayload(await phone.request({ type: 'snapshot' }), 'snapshot')));
+      getPayload(await phone.request({ type: 'snapshotPage' }), 'snapshotPage')));
+    if (firstBoard.unchanged || secondBoard.unchanged) throw new Error('Initial device snapshots must include rows');
+    expect(firstBoard.revision).toMatch(MOBILE_SNAPSHOT_REVISION);
+    expect(secondBoard.revision).toMatch(MOBILE_SNAPSHOT_REVISION);
     expect(firstBoard.agents).toEqual(expect.arrayContaining([
       expect.objectContaining({ target: { kind: 'agent', id: first.workspaceId }, workspaceId: first.workspaceId, icon: 'builtin-workspace:gamepad' })
     ]));
@@ -408,8 +416,11 @@ test('Cloudflare rendezvous pairs two phones with two desktops and carries only 
 
     await rendezvous.close();
     signalingClosed = true;
-    const snapshots = await Promise.all(phones.map(phone => phone.request({ type: 'snapshot' })));
-    expect(snapshots.map(response => getPayload(response, 'snapshot').type)).toEqual(Array(4).fill('snapshot'));
+    expect(phones.every(phone => phone.supportsSnapshotPages)).toBe(true);
+    const snapshots = await Promise.all(phones.map(async phone => getPayload(await phone.request({ type: 'snapshotPage' }), 'snapshotPage')));
+    expect(snapshots.every(snapshot => !snapshot.unchanged && snapshot.agents.length > 0)).toBe(true);
+    const poll = await Promise.all(phones.map((phone, index) => phone.request({ type: 'snapshotPage', revision: snapshots[index].revision })));
+    expect(poll.map(response => getPayload(response, 'snapshotPage').unchanged)).toEqual(Array(4).fill(true));
   } finally {
     await Promise.allSettled(phones.map(phone => phone.close()));
     await Promise.allSettled(gateways.map(gateway => gateway.cleanup()));

@@ -3,7 +3,7 @@ import { Buffer } from 'buffer';
 import { aesDecryptAsync, aesEncryptAsync, AESEncryptionKey, AESKeySize, AESSealedData } from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import type { MobileConversation, MobileMessage, MobileSnapshot, MobileTarget, MobileThread } from '@muster/mobile-protocol';
+import { MOBILE_IMAGE_MAX_BYTES, type MobileAction, type MobileConversation, type MobileMessage, type MobileSnapshot, type MobileTarget, type MobileThread } from '@muster/mobile-protocol';
 
 export interface MobileCacheScope {
   hostId: string;
@@ -21,13 +21,14 @@ const secureKey = (scope: string) => 'muster.mobile.offline.v1.' + scope;
 const digest = (bytes: Uint8Array) => Buffer.from(sha256(bytes)).toString('hex');
 const threadKey = (target: MobileTarget) => digest(Buffer.from(JSON.stringify([target.kind, target.id])));
 const aad = (scope: string, key: string) => Uint8Array.from(Buffer.from(`${DIRECTORY}:${scope}:${key}`));
-const RECORD = /^([a-f\d]{64})\.(snapshot|recents|[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
+const RECORD = /^([a-f\d]{64})\.(snapshot|recents|[a-f\d]{64}|(?:image|avatar)-[a-f\d]{64}-[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
 const THREAD_MARKER = /^([a-f\d]{64}\.[a-f\d]{64})\.removed$/;
 const KEY_DATA = /^[a-f\d]{64}$/;
 const AES_OVERHEAD = 28;
 const RECENT_KEYS = 256;
 const RECENTS_PER_SCOPE_BYTES = 256 * 1024;
 const RECENTS_TOTAL_BYTES = 4 * 1024 * 1024;
+const MEDIA_LIMITS = { bytes: 48 * 1024 * 1024, entries: 96 };
 const LIMITS = {
   totalBytes: 24 * 1024 * 1024,
   snapshotBytes: 2 * 1024 * 1024,
@@ -39,9 +40,44 @@ const LIMITS = {
 
 type RecentDismissals = ReadonlyArray<readonly [string, number]>;
 type CachedValue = MobileSnapshot | MobileThread | { type: 'recents'; entries: RecentDismissals };
+export type ReceivedMediaAction = Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>;
+// The format index is the first byte of the encrypted media payload.
+const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
+export type ReceivedMediaType = typeof MEDIA_TYPES[number];
+export type ReceivedMedia = { mimeType: ReceivedMediaType; bytes: Uint8Array };
 type Entry = { file: File; scope: string; key: string; size: number; touched: number; checksum?: string };
 type RecordOperations = { revision: number; pending: number };
 const idOf = (scope: string, key: string) => `${scope}.${key}`;
+const isMediaKey = (key: string) => key.startsWith('image-') || key.startsWith('avatar-');
+
+function mediaKey(action: ReceivedMediaAction): string {
+  const image = action.type === 'image';
+  const asset = digest(Buffer.from(JSON.stringify(image ? [action.messageId, action.imageId] : [action.imageId])));
+  return `${image ? 'image' : 'avatar'}-${threadKey(action.target)}-${asset}`;
+}
+
+function threadGroup(record: string): string | undefined {
+  const [scope, key] = record.split('.', 2);
+  if (!scope || !key) return undefined;
+  if (key.startsWith('image-')) return idOf(scope, key.slice(6, 70));
+  if (KEY_DATA.test(key)) return idOf(scope, key);
+  return undefined;
+}
+
+function encodeMedia(media: ReceivedMedia): Uint8Array | undefined {
+  const format = MEDIA_TYPES.indexOf(media.mimeType);
+  if (format < 0 || media.bytes.length < 1 || media.bytes.length > MOBILE_IMAGE_MAX_BYTES) return undefined;
+  const bytes = new Uint8Array(media.bytes.length + 1);
+  bytes[0] = format;
+  bytes.set(media.bytes, 1);
+  return bytes;
+}
+
+function decodeMedia(bytes: Uint8Array): ReceivedMedia | undefined {
+  const mimeType = MEDIA_TYPES[bytes[0]!];
+  if (!mimeType || bytes.length < 2 || bytes.length > MOBILE_IMAGE_MAX_BYTES + 1) return undefined;
+  return { mimeType, bytes: bytes.subarray(1) };
+}
 
 function encode(value: CachedValue): Uint8Array {
   return Uint8Array.from(Buffer.from(JSON.stringify(value)));
@@ -118,7 +154,7 @@ export class ConversationCache {
   private startup?: Promise<void>;
   private stamp = 0;
 
-  constructor(private readonly limits = LIMITS) {}
+  constructor(private readonly limits = LIMITS, private readonly mediaLimits = MEDIA_LIMITS) {}
 
   initialize(scopes: readonly MobileCacheScope[]): Promise<void> {
     return this.startup ??= this.start(scopes);
@@ -143,10 +179,11 @@ export class ConversationCache {
         if (!match) { this.remove(file); continue; }
         const [, scope, key, age, expectedSize] = match;
         const record = idOf(scope!, key!);
+        const group = threadGroup(record);
         const allowed = this.scopes.has(scope!);
         if (!allowed) orphanScopes.add(scope!);
-        if (markers.has(record)) {
-          if (!deleteFile(file)) incomplete.add(record);
+        if (group && markers.has(group)) {
+          if (!deleteFile(file)) incomplete.add(group);
           continue;
         }
         if (!allowed) { this.remove(file); continue; }
@@ -195,21 +232,28 @@ export class ConversationCache {
   }
 
   readSnapshot(scope: MobileCacheScope): Promise<MobileSnapshot | undefined> {
-    return this.read(scope, 'snapshot', (data): data is MobileSnapshot =>
+    return this.readJson(scope, 'snapshot', (data): data is MobileSnapshot =>
       data.type === 'snapshot' && Array.isArray(data.agents) && Array.isArray(data.conversations));
   }
 
   readThread(scope: MobileCacheScope, target: MobileTarget): Promise<MobileThread | undefined> {
-    return this.read(scope, threadKey(target), (data): data is MobileThread => data.type === 'thread' &&
+    return this.readJson(scope, threadKey(target), (data): data is MobileThread => data.type === 'thread' &&
       data.target?.kind === target.kind && data.target?.id === target.id && Array.isArray(data.messages));
+  }
+
+  readMedia(scope: MobileCacheScope, action: ReceivedMediaAction): Promise<ReceivedMedia | undefined> {
+    return this.read(scope, mediaKey(action), decodeMedia);
+  }
+
+  writeMedia(scope: MobileCacheScope, action: ReceivedMediaAction, media: ReceivedMedia): Promise<void> {
+    return this.write(scope, mediaKey(action), () => encodeMedia(media));
   }
 
   forgetThread(scope: MobileCacheScope, target: MobileTarget): Promise<void> {
     const scopeToken = scopeId(scope);
     if (!scopeToken || !this.scopes.has(scopeToken)) return Promise.resolve();
     const id = idOf(scopeToken, threadKey(target));
-    const operation = this.operations.get(id);
-    if (operation) operation.revision += 1;
+    for (const [record, operation] of this.operations) if (threadGroup(record) === id) operation.revision += 1;
     this.blockedThreads.add(id);
     const marker = this.threadMarker(id);
     // A zero-length marker makes the removal durable even if the process dies
@@ -233,7 +277,7 @@ export class ConversationCache {
   }
 
   async readRecentDismissals(scope: MobileCacheScope): Promise<RecentDismissals | undefined> {
-    const data = await this.read(scope, 'recents', (data): data is Extract<CachedValue, { type: 'recents' }> =>
+    const data = await this.readJson(scope, 'recents', (data): data is Extract<CachedValue, { type: 'recents' }> =>
       data.type === 'recents' && validDismissals(data.entries));
     return data?.entries;
   }
@@ -243,31 +287,39 @@ export class ConversationCache {
     return this.write(scope, 'recents', () => validDismissals(latest) ? encode({ type: 'recents', entries: latest }) : undefined, true);
   }
 
-  private read<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T): Promise<T | undefined> {
+  private readJson<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T): Promise<T | undefined> {
+    return this.read(scope, key, plaintext => {
+      const data = JSON.parse(Buffer.from(plaintext).toString('utf8')) as CachedValue;
+      return data && valid(data) ? data : undefined;
+    });
+  }
+
+  private read<T>(scope: MobileCacheScope, key: string, decode: (plaintext: Uint8Array) => T | undefined): Promise<T | undefined> {
     const scopeToken = scopeId(scope);
     const generation = scopeToken && this.scopes.get(scopeToken);
     if (!scopeToken || !generation) return Promise.resolve(undefined);
     const id = idOf(scopeToken, key);
+    const group = threadGroup(id);
     return this.serializeRecord(id, async recordUnchanged => {
       const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged();
       const entry = this.entries.get(id);
-      if (!entry || !unchanged() || this.blockedThreads.has(id)) return undefined;
+      if (!entry || !unchanged() || (group && this.threadWasRemoved(group))) return undefined;
       const encryptionKey = await this.key(scopeToken, generation, false);
       if (!encryptionKey || !unchanged()) return undefined;
-      let data: CachedValue;
+      let data: T | undefined;
       let plaintext: Uint8Array;
       try {
         if (entry.file.size !== entry.size) throw new Error('Offline cache file changed');
         plaintext = await aesDecryptAsync(AESSealedData.fromCombined(await entry.file.bytes()), encryptionKey, { additionalData: aad(scopeToken, key) });
-        data = JSON.parse(Buffer.from(plaintext).toString('utf8')) as CachedValue;
-        if (!data || !valid(data)) throw new Error('Invalid cached conversation');
+        data = decode(plaintext);
+        if (data === undefined) throw new Error('Invalid offline cache record');
       } catch {
         this.entries.delete(id);
         this.remove(entry.file);
         return undefined;
       }
       if (!unchanged()) return undefined;
-      entry.checksum = digest(plaintext);
+      if (!isMediaKey(key)) entry.checksum = digest(plaintext);
       // Rename into a fresh slot so LRU order survives a cold launch. It does not
       // rewrite ciphertext, and the authenticated record identity is unchanged.
       const touched = this.nextStamp();
@@ -275,7 +327,7 @@ export class ConversationCache {
       try { await entry.file.move(next); entry.file = next; }
       catch { this.remove(next); }
       entry.touched = touched;
-      return unchanged() ? data as T : undefined;
+      return unchanged() ? data : undefined;
     }).catch(() => undefined);
   }
 
@@ -285,19 +337,20 @@ export class ConversationCache {
     const generation = scopeToken && this.scopes.get(scopeToken);
     if (!scopeToken || !generation) return Promise.resolve().then(unavailable);
     const id = idOf(scopeToken, key);
+    const group = threadGroup(id);
+    const media = isMediaKey(key);
     const task = this.serializeRecord(id, async recordUnchanged => {
       const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged();
       if (!unchanged() || !this.clearStale()) return unavailable();
       const data = prepare();
       if (!data || data.length > this.recordLimit(key)) return unavailable();
-      const marker = key === 'recents' || key === 'snapshot' ? undefined : this.threadMarker(id);
-      const removed = marker && (marker.exists || this.blockedThreads.has(id));
-      if (removed && !this.purgeThreadFiles(id)) return unavailable();
-      const checksum = digest(data);
+      const removed = group && this.threadWasRemoved(group) ? group : undefined;
+      if (removed && (media || !this.purgeThreadFiles(removed))) return unavailable();
+      const checksum = media ? undefined : digest(data);
       const current = this.entries.get(id);
-      if (current?.checksum === checksum && current.file.exists) return;
+      if (checksum && current?.checksum === checksum && current.file.exists) return;
       const expectedSize = data.length + AES_OVERHEAD;
-      if (key === 'recents' ? !this.recentSpace(id, expectedSize) : expectedSize > this.limits.totalBytes) return unavailable();
+      if (key === 'recents' ? !this.recentSpace(id, expectedSize) : expectedSize > (media ? this.mediaLimits.bytes : this.limits.totalBytes)) return unavailable();
       const encryptionKey = await this.key(scopeToken, generation, true);
       if (!encryptionKey || !unchanged()) return unavailable();
       const sealed = await aesEncryptAsync(data, encryptionKey, { additionalData: aad(scopeToken, key) });
@@ -319,8 +372,8 @@ export class ConversationCache {
         throw error;
       } finally { this.remove(new File(folder, temporary)); }
       if (!unchanged()) { this.remove(destination); return unavailable(); }
-      if (removed && !deleteFile(marker)) { this.remove(destination); return unavailable(); }
-      this.blockedThreads.delete(id);
+      if (removed && !deleteFile(this.threadMarker(removed))) { this.remove(destination); return unavailable(); }
+      if (removed) this.blockedThreads.delete(removed);
       this.entries.set(id, { file: destination, scope: scopeToken, key, size: bytes.length, touched, checksum });
       if (current) this.remove(current.file);
       this.prune();
@@ -346,18 +399,20 @@ export class ConversationCache {
   private directory(): Directory { return new Directory(Paths.document, DIRECTORY); }
   private recordFile(id: string, stamp: number, size: number): File { return new File(this.directory(), `${id}.${stamp}.${size}.sealed`); }
   private threadMarker(id: string): File { return new File(this.directory(), `${id}.removed`); }
+  private threadWasRemoved(id: string): boolean { return this.blockedThreads.has(id) || this.threadMarker(id).exists; }
 
   private purgeThreadFiles(id: string): boolean {
-    this.entries.delete(id);
+    for (const record of this.entries.keys()) if (threadGroup(record) === id) this.entries.delete(record);
     try {
       const folder = this.directory();
       const matches = folder.exists ? folder.list().filter((file): file is File =>
-        file instanceof File && file.name.startsWith(`${id}.`) && !THREAD_MARKER.test(file.name)) : [];
+        file instanceof File && threadGroup(file.name) === id && !THREAD_MARKER.test(file.name)) : [];
       return matches.map(deleteFile).every(Boolean);
     } catch { return false; }
   }
   private recordLimit(key: string): number {
     if (key === 'recents') return RECENTS_PER_SCOPE_BYTES;
+    if (isMediaKey(key)) return MOBILE_IMAGE_MAX_BYTES + 1;
     return key === 'snapshot' ? this.limits.snapshotBytes : this.limits.threadBytes;
   }
 
@@ -396,7 +451,18 @@ export class ConversationCache {
   }
 
   private prune(): void {
-    const oldest = [...this.entries.entries()].filter(([, entry]) => entry.key !== 'recents').sort(([, a], [, b]) => a.touched - b.touched);
+    const entries = [...this.entries.entries()].sort(([, a], [, b]) => a.touched - b.touched);
+    const media = entries.filter(([, entry]) => isMediaKey(entry.key));
+    let mediaBytes = media.reduce((total, [, entry]) => total + entry.size, 0);
+    let mediaCount = media.length;
+    for (const [id, entry] of media) {
+      if (mediaCount <= this.mediaLimits.entries && mediaBytes <= this.mediaLimits.bytes) break;
+      this.entries.delete(id);
+      mediaBytes -= entry.size;
+      mediaCount -= 1;
+      this.remove(entry.file);
+    }
+    const oldest = entries.filter(([, entry]) => entry.key !== 'recents' && !isMediaKey(entry.key));
     let bytes = oldest.reduce((total, [, entry]) => total + entry.size, 0);
     let threads = oldest.filter(([, entry]) => entry.key !== 'snapshot').length;
     let count = oldest.length;
