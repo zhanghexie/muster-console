@@ -27,6 +27,8 @@ const BASE: Required<SessionMeta> = {
   nativePermissionRestore: { identity: { runtimeId: 'pi', sourceKey: 'root' }, selections: [] },
   nativeConfig: { identity: { runtimeId: 'pi', sourceKey: 'root' }, selections: [] },
   workerRouting: { plan: { requested: { tierId: 'tier' }, scope: { workspaceId: 'w1', rootId: 'root', rootsRevision: 0 }, sourceKey: 'root', controlKey: 'root', candidates: [] }, attempts: [], phase: 'idle' },
+  workerDelivery: { assignmentId: 'worker:s1', mail: { messageId: 'mail-delivery', mailboxWorkspaceId: 'w1', storedAt: 1234 },
+    turn: { status: 'timed-out', finishedAt: 2345 } },
   id: 's1',
   type: 'terminal',
   name: '会话一',

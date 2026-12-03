@@ -65,6 +65,7 @@ import { sweepHandoverFiles } from './persistenceSweeps';
 import { deleteSessionHandover, sweepOrphanHandovers } from './handover/paths';
 import { purgeEndedSessionReminders, purgeSessionReminders } from './sessionReminders/service';
 import { recoverWorkerRouteAfterRestart } from '../shared/workerRouting';
+import { currentWorkerDelivery, workerDeliveryAssignmentId, type WorkerDeliveryState } from '../shared/workerDelivery';
 import { releaseThenCleanup } from './sessions/releaseThenCleanup';
 import { GuiSessionDataCleanupError } from './agentSession/cleanupError';
 import { holdPendingSource } from './workspaceRootUses';
@@ -1767,6 +1768,18 @@ export class SessionsService {
     else delete session.boardReplyPreview;
     this.persist();
     this.broadcast();
+  }
+
+  updateWorkerDelivery(id: string, assignmentId: string, update: (current: WorkerDeliveryState) => WorkerDeliveryState): boolean {
+    const session = this.peek(id);
+    if (!session || workerDeliveryAssignmentId(session) !== assignmentId) return false;
+    const current = currentWorkerDelivery(session) ?? { assignmentId };
+    const next = update(current);
+    if (next === current) return true;
+    session.workerDelivery = { ...next, assignmentId };
+    this.persist();
+    this.broadcast();
+    return true;
   }
 
   /** 模型建议只归属可信调用者自己的存活 CLI 会话。 */

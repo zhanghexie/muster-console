@@ -31,6 +31,11 @@ export function isSchedulerInvocation(): boolean {
   return schedulerToolAls.getStore() === true;
 }
 
+/** Authenticated Worker calls must not inherit authority from the delegating scheduler. */
+export function runOutsideSchedulerTool<T>(fn: () => T): T {
+  return schedulerToolAls.exit(() => runOutsideSchedulerDesktopTurn(fn));
+}
+
 /**
  * 当前调用所属的会话 id（GUI/CLI 工具执行链）。
  *

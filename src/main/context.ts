@@ -62,6 +62,7 @@ export interface AppContext {
   awareness: import('./awareness/store').RuntimeAwarenessStore;
   eventRouter?: import('./awareness/eventRouter').EventRouter;
   resumeWait?: import('./resumeWait/service').ResumeWaitService;
+  workerDelivery?: import('./tasks/workerDelivery').WorkerDeliveryService;
   /** Host-owned desktop task identity; not model-provided. Desktop actions remain unavailable until attached. */
   desktopEpochs?: { currentBinding(owner: string): { epoch: string; anchor: string; generation: number } | null;
     /** Optional host-private identity readback; it never supplies a desktop permission. */

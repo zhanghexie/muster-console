@@ -14,6 +14,7 @@ import { openExternalUrl, openSystemPath, revealPath } from '../shell/reveal';
 import { statPaths } from '../shell/pathStat';
 import { delegateTask, recommendIsolate } from '../tasks/delegate';
 import { sessionsHost } from '../capabilities/hosts/sessions';
+import { readWorkerDeliveryReport } from '../tasks/workerDelivery';
 import type { SessionMessageIpcResult, TerminalRestartIntent } from '../../shared/types';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -196,6 +197,10 @@ export function registerSessionIpc(ctx: AppContext): void {
   handle('sessions:continueArchived', (_e, id: string) => ctx.sessions.continueArchived(id));
   handle('sessions:deselect', (_e, id: string) => ctx.sessions.deselect(id));
   handle('sessions:archivedTerminalHistory', (_e, id: string) => ctx.sessions.archivedTerminalHistory(id));
+  handle('sessions:readWorkerDeliveryReport', (_e, sessionId: string, messageId: string) => {
+    if (typeof sessionId !== 'string' || typeof messageId !== 'string') throw new Error('Invalid worker delivery report identity.');
+    return readWorkerDeliveryReport(ctx, sessionId, messageId);
+  });
   handle('sessions:deletePreview', (_e, id: string) => ctx.sessions.previewPermanentDeletion(id));
   handle('sessions:previewArchiveDelete', (_e, id: string, workspaceId: string) => ctx.sessions.previewArchiveDelete(id, workspaceId));
   handle('sessions:archiveAndDelete', (_e, id: string, workspaceId: string, options: import('../../shared/sessionLifecycle').SessionDeleteOptions) =>

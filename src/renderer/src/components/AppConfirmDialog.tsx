@@ -17,6 +17,7 @@ export function AppConfirmDialog({
   danger = false,
   className = '',
   focusCancel = false,
+  containFocus = false,
   alternate,
   content,
   formId,
@@ -36,6 +37,7 @@ export function AppConfirmDialog({
   /** Optional mask class for a caller's layout constraints. */
   className?: string;
   focusCancel?: boolean;
+  containFocus?: boolean;
   alternate?: { label: string; onClick: () => void };
   content?: React.ReactNode;
   formId?: string;
@@ -51,11 +53,10 @@ export function AppConfirmDialog({
   const effCancelLabel = cancelLabel ?? t('取消');
   const presence = usePresence(open);
   const cancelButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const manageFocus = !!formId || containFocus;
   useLayoutEffect(() => {
-    if (open && presence.mounted && focusCancel) cancelButton.current?.focus({ preventScroll: true });
-  }, [open, presence.mounted, focusCancel]);
-  useLayoutEffect(() => {
-    if (!formId || !open || !presence.mounted) return;
+    if (!manageFocus || !open || !presence.mounted) return;
     const trigger = document.activeElement;
     const workbench = document.getElementById('root');
     const previousInert = workbench?.inert ?? false;
@@ -64,7 +65,12 @@ export function AppConfirmDialog({
       if (workbench) workbench.inert = previousInert;
       if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
     };
-  }, [formId, open, presence.mounted]);
+  }, [manageFocus, open, presence.mounted]);
+  useLayoutEffect(() => {
+    if (open && presence.mounted && focusCancel) {
+      (hideCancel ? closeButton : cancelButton).current?.focus({ preventScroll: true });
+    }
+  }, [open, presence.mounted, focusCancel, hideCancel]);
   const snapRef = useRef({
     title,
     detail,
@@ -75,6 +81,7 @@ export function AppConfirmDialog({
     alternate,
     content,
     formId,
+    manageFocus,
     confirmDisabled,
     busy,
     onConfirm,
@@ -91,6 +98,7 @@ export function AppConfirmDialog({
       alternate,
       content,
       formId,
+      manageFocus,
       confirmDisabled,
       busy,
       onConfirm,
@@ -107,7 +115,8 @@ export function AppConfirmDialog({
       className={`modal-mask app-confirm-mask mp-scrim${className ? ` ${className}` : ''}`}
       data-overlay-root
       data-mp-stage={presence.stage}
-      {...(p.formId && !open ? { 'aria-hidden': true, inert: '' } : {})}
+      {...(p.manageFocus && !open ? { 'aria-hidden': true, inert: '' } : {})}
+      onClick={p.manageFocus ? event => event.stopPropagation() : undefined}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !p.busy) p.onCancel();
       }}
@@ -118,7 +127,7 @@ export function AppConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        onKeyDown={p.formId ? event => {
+        onKeyDown={p.manageFocus ? event => {
           if (event.key !== 'Tab') return;
           const fields = event.currentTarget.querySelectorAll<HTMLElement>(
             'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, a[href]'
@@ -130,7 +139,7 @@ export function AppConfirmDialog({
       >
         <div className="modal-head">
           <h3 id={titleId}>{p.title}</h3>
-          <button type="button" className="modal-close" aria-label={t('关闭')} disabled={p.busy} onClick={p.onCancel}>
+          <button type="button" ref={closeButton} className="modal-close" aria-label={t('关闭')} disabled={p.busy} onClick={p.onCancel}>
             ×
           </button>
         </div>

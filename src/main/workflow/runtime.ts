@@ -121,6 +121,15 @@ interface StoredWorkflowWorkerOutput {
   summary: string;
 }
 
+interface StoredWorkerContinuation {
+  owner: WorkflowWorkerOutputOwner;
+  waitIds: string[];
+  assistantMessageId?: string;
+  resumedAt?: number;
+  resumedWaitIds?: string[];
+}
+const workerContinuationKey = (creationKey: string) => `graph:worker-continuation:${creationKey}`;
+
 export interface WorkflowRuntimeDeps {
   now?: () => number;
   workspaceIds: () => string[];
@@ -140,10 +149,14 @@ export interface WorkflowRuntimeDeps {
   waitForSessionResult?: (workspaceId: string, sessionId: string, signal: AbortSignal) => Promise<{ text: string } | null>;
   sessionHasStructuredReplies?: (workspaceId: string, sessionId: string) => boolean;
   /** Status from a host-observed Worker execution. The output tool receipt is independent. */
-  workerExecutionStatus?: (workspaceId: string, sessionId: string, assistantMessageId?: string) =>
+  workerExecutionStatus?: (workspaceId: string, sessionId: string, assistantMessageId?: string, resumedAt?: number) =>
     { status: 'running' | 'completed' | 'failed'; error?: string } | undefined;
+  workerWaitState?: (workspaceId: string, sessionId: string, waitId: string) =>
+    'armed' | 'ready' | 'delivering' | 'uncertain' | 'consumed' | 'cancelled' | undefined;
+  cancelWorkerWait?: (workspaceId: string, sessionId: string, waitId: string, reason: string) => void;
+  onWorkerDelivered?: (info: { workspaceId: string; runId: string; nodeId: string; attemptId: string; sessionId: string; summary?: string }) => Promise<void>;
   preflightWorkerOutput?: (workspaceId: string, definition: WorkflowGraphDefinition, signal?: AbortSignal, reuseScheduledSessions?: boolean) => Promise<void>;
-  stopGraphWorker?: (workspaceId: string, sessionId: string) => Promise<void>;
+  stopGraphWorker?: (workspaceId: string, sessionId: string, assistantMessageId?: string) => Promise<void>;
   /** The origin is supplied by the host entry point, not workflow parameters. */
   ensureTrusted: (workspaceId: string, wf: LoadedWorkflow, initiatedBy?: 'human' | 'human-start' | 'agent', signal?: AbortSignal) => Promise<boolean>;
   deleteSessionAsHuman?: (workspaceId: string, sessionId: string) => Promise<void>;
@@ -789,6 +802,17 @@ export class WorkflowRuntime {
     const attempt = live?.graphEngine?.workerAttempt(owner.nodeId, owner.attemptId);
     if (!live || live.stopped || live.graphCancelling || live.rec.workspaceId !== owner.workspaceId ||
         live.rec.workerOutputProtocol !== 'explicit-v1' || !attempt || !live.rec.graph) {
+      const rec = this.runRecord(owner.workspaceId, owner.runId);
+      const node = rec?.workerOutputProtocol === 'explicit-v1' ? rec.graph?.nodes[owner.nodeId] : undefined;
+      const ended = node?.attempts.find(item => item.id === owner.attemptId || owner.attemptId.startsWith(`${item.id}:iteration:`));
+      const suffix = ended && owner.attemptId.slice(ended.id.length);
+      const expected = ended && workflowDelegateTaskId(owner.runId, `graph:delegate:${ended.creationKey}${suffix || ''}`);
+      const assigned = ended && rec?.memo[`graph:delegate:${ended.creationKey}${suffix || ''}`];
+      if (ended && expected === owner.creationKey && isObj(assigned) && assigned.sessionId === owner.sessionId) {
+        const reason = ended.error ?? node?.error ?? rec?.error;
+        throw new WorkflowError(`工作流 Worker 尝试已结束：node=${owner.nodeId}, attempt=${owner.attemptId}, status=${ended.status}, runStatus=${rec?.status}` +
+          (ended.endedAt !== undefined ? `, endedAt=${new Date(ended.endedAt).toISOString()}` : '') + (reason ? `；原因：${reason}` : ''));
+      }
       throw new WorkflowError('工作流 Worker 尝试不存在或已结束');
     }
     const key = `graph:delegate:${attempt.creationKey}`;
@@ -799,6 +823,49 @@ export class WorkflowRuntime {
       throw new WorkflowError('当前会话不属于此工作流 Worker 尝试');
     }
     return { live, attempt, definition: live.rec.graph.definition };
+  }
+
+  /** Only the authenticated waitFor host calls this, after arming its own wait. */
+  registerWorkerWait(owner: WorkflowWorkerOutputOwner, waitId: string): void {
+    const { live } = this.workerOutputContext(owner);
+    const key = workerContinuationKey(owner.creationKey);
+    const previous = live.rec.memo[key] as StoredWorkerContinuation | undefined;
+    const record: StoredWorkerContinuation = previous ?? { owner, waitIds: [] };
+    if (record.waitIds.includes(waitId)) return;
+    live.rec.memo[key] = { ...record, waitIds: [...record.waitIds, waitId] };
+    if (!this.persist(live, () => { if (previous) live.rec.memo[key] = previous; else delete live.rec.memo[key]; })) {
+      throw new WorkflowError(live.rec.error!);
+    }
+  }
+
+  /** A trusted continuation delivery admits its actual new turn, never an arbitrary later turn. */
+  resumeWorkerWait(workspaceId: string, sessionId: string, waitIds: readonly string[], assistantMessageId?: string): void {
+    for (const live of this.live.values()) {
+      if (live.rec.workspaceId !== workspaceId || live.stopped) continue;
+      for (const [key, value] of Object.entries(live.rec.memo)) {
+        if (!key.startsWith('graph:worker-continuation:') || !isObj(value)) continue;
+        const record = value as unknown as StoredWorkerContinuation;
+        if (record.owner?.sessionId !== sessionId || !record.waitIds?.some(id => waitIds.includes(id))) continue;
+        this.workerOutputContext(record.owner);
+        const next = { ...record, ...(assistantMessageId ? { assistantMessageId } : {}), resumedAt: this.now(),
+          resumedWaitIds: [...new Set([...record.resumedWaitIds ?? [], ...waitIds.filter(id => record.waitIds.includes(id))])] };
+        live.rec.memo[key] = next;
+        if (!this.persist(live, () => { live.rec.memo[key] = record; })) throw new WorkflowError(live.rec.error!);
+      }
+    }
+  }
+
+  isWorkerContinuationTurn(owner: WorkflowWorkerOutputOwner, assistantMessageId: string | undefined): boolean {
+    if (!assistantMessageId) return false;
+    const { live } = this.workerOutputContext(owner);
+    const record = live.rec.memo[workerContinuationKey(owner.creationKey)] as StoredWorkerContinuation | undefined;
+    return record?.owner.sessionId === owner.sessionId && record.assistantMessageId === assistantMessageId;
+  }
+
+  private cancelWorkerContinuations(live: LiveRun, creationKey: string, reason: string): void {
+    const record = live.rec.memo[workerContinuationKey(creationKey)] as StoredWorkerContinuation | undefined;
+    if (!record) return;
+    for (const id of record.waitIds) this.deps.cancelWorkerWait?.(live.rec.workspaceId, record.owner.sessionId, id, reason);
   }
 
   submitWorkerOutput(owner: WorkflowWorkerOutputOwner, args: { output: unknown; summary?: string }): WorkflowWorkerOutputReceipt {
@@ -1473,11 +1540,16 @@ export class WorkflowRuntime {
           }
           await context.associateSession(sessionId);
           if (workerOutputProtocol === 'explicit-v1') {
-            await this.waitForExplicitWorkerCompletion(live, context, sessionId);
-            context.signal.throwIfAborted();
-            const accepted = storedWorkerOutput(rec, workflowDelegateTaskId(rec.runId, key));
-            if (accepted?.sessionId !== sessionId) throw new WorkflowError('Worker 已结束，但未提交产物');
-            return accepted.output;
+            const creationKey = workflowDelegateTaskId(rec.runId, key);
+            try {
+              await this.waitForExplicitWorkerCompletion(live, context, sessionId);
+              context.signal.throwIfAborted();
+              const accepted = storedWorkerOutput(rec, creationKey);
+              if (accepted?.sessionId !== sessionId) throw new WorkflowError('Worker 已结束，但未提交产物');
+              return accepted.output;
+            } finally {
+              if (!this.admission.signal.aborted) this.cancelWorkerContinuations(live, creationKey, '工作流 Worker 尝试已结束');
+            }
           }
           const phase = this.deps.sessionPhase?.(workspaceId, sessionId);
           if (phase === 'error') throw new WorkflowError('Worker 报告执行失败');
@@ -1512,6 +1584,15 @@ export class WorkflowRuntime {
           return approved;
         },
         executeOperation: (node, context) => this.accept(() => this.executeGraphOperation(live, node, context)),
+        onNodeSucceeded: async (node, state) => {
+          const attempt = state.attempts.at(-1);
+          const sessionId = attempt?.sessionIds?.at(-1) ?? attempt?.sessionId;
+          if (!attempt || !sessionId || !this.deps.onWorkerDelivered) return;
+          const creationKey = node.type === 'repeat' ? `${attempt.creationKey}:iteration:${Array.isArray(state.output) ? state.output.length : 0}` : attempt.creationKey;
+          const accepted = storedWorkerOutput(rec, workflowDelegateTaskId(rec.runId, `graph:delegate:${creationKey}`));
+          await this.deps.onWorkerDelivered({ workspaceId, runId: rec.runId, nodeId: node.id,
+            attemptId: attempt.id, sessionId, ...(accepted?.summary ? { summary: accepted.summary } : {}) });
+        },
         expand: async (node, context) => graphExpansion(engine.snapshot.definition, node, context),
         cancelAgent: async (node, context) => {
           if (node.type === 'command') {
@@ -1536,7 +1617,8 @@ export class WorkflowRuntime {
           const prior = rec.memo[key];
           if (isObj(prior) && typeof prior.sessionId === 'string') {
             if (!this.deps.stopGraphWorker) throw new WorkflowError('Worker 停止接口未就绪');
-            await this.deps.stopGraphWorker(workspaceId, prior.sessionId);
+            const continuation = rec.memo[workerContinuationKey(workflowDelegateTaskId(rec.runId, key))] as StoredWorkerContinuation | undefined;
+            await this.deps.stopGraphWorker(workspaceId, prior.sessionId, continuation?.assistantMessageId);
           }
         }
       });
@@ -1558,13 +1640,33 @@ export class WorkflowRuntime {
     const creationKey = workflowDelegateTaskId(live.rec.runId, `graph:delegate:${context.creationKey}`);
     const phase = () => this.deps.sessionPhase?.(ws, sessionId);
     const assistantMessageId = () => storedWorkerOutput(live.rec, creationKey)?.assistantMessageId;
+    let parked = false;
     const probe = (): (PolicyEventView & { detail?: string }) | undefined => {
       try {
         const currentPhase = phase();
-        const messageId = assistantMessageId();
-        const observed = workerExecutionStatus(ws, sessionId, messageId);
+        const submittedMessageId = assistantMessageId();
+        const continuation = live.rec.memo[workerContinuationKey(creationKey)] as StoredWorkerContinuation | undefined;
+        const messageId = submittedMessageId ?? continuation?.assistantMessageId;
+        const observed = workerExecutionStatus(ws, sessionId, messageId, continuation?.resumedAt);
         if (observed?.status === 'failed' || (!messageId && currentPhase === 'error')) {
           return { kind: 'turn_error', sessionId, detail: observed?.error };
+        }
+        if (!storedWorkerOutput(live.rec, creationKey) && continuation) {
+          const states = continuation.waitIds.map(id => ({ id, state: this.deps.workerWaitState?.(ws, sessionId, id) }));
+          // A consumed receipt can arrive inside send(), just before its actual
+          // assistant identity is durably admitted by resumeWorkerWait().
+          const waiting = states.some(({ state }) => state && state !== 'cancelled' && state !== 'consumed') ||
+            states.some(({ id, state }) => state === 'consumed' && !continuation.resumedWaitIds?.includes(id));
+          if (waiting) {
+            if (!parked && observed?.status === 'completed') {
+              parked = true;
+              appendWorkflowLog(live.rec, this.now(), `节点 ${context.nodeId} 保留当前尝试：Worker 回合结束，等待已登记的续接`);
+              void live.graphEngine?.recordWorkerWaiting(context.nodeId).catch(error =>
+                console.error('[workflow] could not save Worker waiting state', context.nodeId, error));
+            }
+            return undefined;
+          }
+          parked = false;
         }
         if (observed?.status === 'completed' && (messageId || currentPhase !== 'needs_you')) return { kind: 'turn_end', sessionId };
       } catch (error) {
@@ -2092,10 +2194,12 @@ export class WorkflowRuntime {
     if (sessionId && this.deps.sessionPhase) {
       const phase = this.deps.sessionPhase(ws, sessionId);
       if (phase && phaseSnapshotSatisfies(match, { id: sessionId, phase })) {
-        const hit = { kind: 'phase', sessionId, trigger: phase, snapshot: true };
-        live.rec.memo[key] = hit;
-        this.touch(live);
-        return Promise.resolve(hit);
+        const hit: PolicyEventView & { snapshot: true } = { kind: 'phase', sessionId, trigger: phase, snapshot: true };
+        if (!accept || accept(hit)) {
+          live.rec.memo[key] = hit;
+          this.touch(live);
+          return Promise.resolve(hit);
+        }
       }
     }
     return new Promise((resolve, reject) => {

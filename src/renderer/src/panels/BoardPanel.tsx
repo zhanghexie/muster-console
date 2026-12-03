@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { useSessionStore, useRuntimesStore, useUiStore, useWorkspaceStore } from '../store';
 import { useWorkspaceTransitSwitch } from '../workspaceTransit';
 import type { SessionMeta } from '../../../shared/types';
+import { currentWorkerDelivery } from '../../../shared/workerDelivery';
 import {
   boardStatusOfSession,
   isGlobalBoardSession,
@@ -448,12 +449,15 @@ const renderCard = (item: CardItem): React.JSX.Element => {
     const facts = reason ? reviewFactsOf(item.s) : null;
     const gateRed = isDimensionGateRedSession(item.s);
     const harness = sessionHarness(item.s, runtimeLabelOf(item.s.runtime));
+    const delivery = currentWorkerDelivery(item.s);
     const isRenaming = !isFreeView && renaming?.id === item.s.id;
     return (
       <BoardCard
         key={item.s.id}
         sessionId={item.s.id}
         replyPreview={item.s.boardReplyPreview}
+        deliveryMailId={delivery?.mail?.messageId}
+        deliveryTurnStatus={delivery?.turn?.status}
         name={item.s.name}
         runtimeLabel={harness?.name ?? runtimeLabelOf(item.s.runtime)}
         harnessId={harness?.id}

@@ -16,6 +16,7 @@ import { retireConnection, retirementBarrier } from './retirement';
 import { finishTurn, startTurn } from './turn';
 import { nativeConfigIdentity } from './nativeConfigState';
 import { sameNativeConfigIdentity } from '../../../shared/nativeSessionConfig';
+import { noteWorkerCandidate, workerCandidateFailureCode } from '../../tasks/workerCandidateDiagnostics';
 
 export type WorkerFailureBoundary = 'settled' | 'not-submitted' | 'unknown';
 
@@ -157,6 +158,7 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
     const switching = structuredClone(route);
     switching.phase = 'switching'; switching.reason = failure.reason;
     Object.assign(switching.attempts.at(-1)!, { state: 'failed', reason: failure.reason });
+    noteWorkerCandidate(switching, attempt, 'failed', failure.reason);
     await host.ctx.sessions.commitWorkerRoute(entry.sessionId, attempt.attempt, switching, undefined, assertCurrent);
     await retirementBarrier(host, entry.sessionId);
     assertCurrent();
@@ -167,34 +169,37 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
     if (retrySame) await delay(Math.max(250, failure.retryAfterMs!), undefined, { signal: cancellation.signal, ref: false });
     for (const candidate of [...(retrySame ? [attempt] : []), ...route.plan.candidates]) {
       const id = JSON.stringify(candidate.config);
-      if (candidate !== attempt && (attempted.has(id) || cooldownFor(host.ctx, target, candidate.config))) continue;
+      if (candidate !== attempt && attempted.has(id)) { noteWorkerCandidate(switching, candidate, 'skipped', 'duplicate'); continue; }
+      if (candidate !== attempt && cooldownFor(host.ctx, target, candidate.config)) { noteWorkerCandidate(switching, candidate, 'skipped', 'cooldown'); continue; }
       assertCurrent();
       assertWorkerRouteCurrent(host.ctx, target, route.plan);
       // A PTY inherits independent native permissions. Preserve the current GUI
       // policy and keep surface changes for pre-start routing or explicit user action.
-      if (candidate.config.surface !== 'gui') continue;
+      if (candidate.config.surface !== 'gui') { noteWorkerCandidate(switching, candidate, 'skipped', 'surface-incompatible'); continue; }
       const changedHarness = candidate.config.harnessId !== attempt.config.harnessId || candidate.config.runtimeId !== attempt.config.runtimeId ||
         candidate.config.acpPresetId !== attempt.config.acpPresetId;
       const hasWorkbenchMode = guiPermissionOptions(candidate.config.runtimeId, mode).length > 0;
-      if (hasWorkbenchMode && !supportsGuiPermissionMode(candidate.config.runtimeId, mode)) continue;
+      if (hasWorkbenchMode && !supportsGuiPermissionMode(candidate.config.runtimeId, mode)) { noteWorkerCandidate(switching, candidate, 'skipped', 'permission'); continue; }
       const requiresConsent = changedHarness || !!attempt.crossHarness;
       if (requiresConsent && (route.crossHarnessRestricted || state.session?.parentSessionId || mode === 'plan' || planExecuting ||
-          !candidate.crossHarness?.binding || !getDriver(host, candidate.config.runtimeId)?.captureWorkerPermission)) continue;
+          !candidate.crossHarness?.binding || !getDriver(host, candidate.config.runtimeId)?.captureWorkerPermission)) { noteWorkerCandidate(switching, candidate, 'skipped', 'handoff-permission'); continue; }
       const nextMode = hasWorkbenchMode ? mode : 'default';
       let checked: Awaited<ReturnType<typeof validateWorkerConfig>>;
       try {
         checked = await validateWorkerConfig(host.ctx, target, candidate.config, true);
         const availability = await preflightRuntime(host.ctx, candidate.config.runtimeId, { piModeId: candidate.config.acpPresetId, modelOverride: candidate.config.model });
-        if (!availability.ok) continue;
+        if (!availability.ok) { noteWorkerCandidate(switching, candidate, 'skipped', 'engine-unavailable'); continue; }
       } catch (error) {
+        noteWorkerCandidate(switching, candidate, 'failed', workerCandidateFailureCode(error));
         log(host, entry, 'warn', `Worker candidate validation failed: ${String(error)}`);
         continue;
       }
       const consent = requiresConsent ? candidate.crossHarness : undefined;
       if (requiresConsent && (!consent || !workerCrossHarnessSnapshot(target, candidate, checked.fingerprint) || !sameNativeConfigIdentity(consent.nativeConfig.identity,
         nativeConfigIdentity(host, { runtime: candidate.config.runtimeId, piModeId: candidate.config.acpPresetId,
-          workspaceId: target.workspaceId, sourceRoot: target.sourceRoot, cwd: target.sourceRoot.cwd })))) continue;
+          workspaceId: target.workspaceId, sourceRoot: target.sourceRoot, cwd: target.sourceRoot.cwd })))) { noteWorkerCandidate(switching, candidate, 'skipped', 'handoff-permission'); continue; }
       attempted.add(id);
+      noteWorkerCandidate(switching, candidate, 'selected', 'selected');
       const next = structuredClone(switching);
       next.phase = 'starting';
       next.attempts.push({ tierId: candidate.tierId, tierName: candidate.tierName, memberId: candidate.memberId,
@@ -225,7 +230,10 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
       await startTurn(host, entry, { text: 'Continue the existing Worker task.', userMessageId: user.id });
       return;
     }
-    if (current()) block(failure.reason, 'Worker route exhausted. Check model cooldowns and compatible Harness permissions in Settings before continuing.');
+    if (current()) {
+      await host.ctx.sessions.commitWorkerRoute(entry.sessionId, attempt.attempt, switching, undefined, assertCurrent);
+      block(failure.reason, 'Worker route exhausted. Check model cooldowns and compatible Harness permissions in Settings before continuing.');
+    }
   })().catch(error => {
     const session = host.ctx.sessions.get(entry.sessionId);
     if (entry.workerSwitch === owner && !entry.closed && !entry.clearing && session && !session.archived && session.phase?.value !== 'done') {

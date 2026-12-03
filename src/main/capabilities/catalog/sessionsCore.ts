@@ -25,6 +25,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
       nameContains: { type: 'string' },
       shortId: { type: 'string', description: "Host/runtime id prefix, at least 8 chars." },
       worktreePath: { type: 'string', description: "Worktree/cwd path filter." },
+      workflowRunId: { type: 'string', minLength: 1, description: 'Directory: exact owning workflow run ID from assignment.runId or a session’s workflow.runId.' },
       limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Default 12; response budget may return fewer.' },
       offset: { type: 'integer', minimum: 0, description: 'Use nextOffset.' }
     } }
@@ -49,6 +50,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
           { type: 'object', required: ['targetRef'], properties: { targetRef: { type: 'string' } }, additionalProperties: false }
         ] },
         inherit: { type: 'boolean', description: 'With asSubagent, inherit compatible parent launch settings; omit target and overrides.' },
+        notifyOnCompletion: { type: 'boolean', description: 'Scheduler task: request one completion receipt (default true). Set false for background work.' },
         workspaceId: {
           type: 'string',
           description: "Target workspace; default: current turn workspace."

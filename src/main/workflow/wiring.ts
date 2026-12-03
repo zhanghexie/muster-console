@@ -26,6 +26,7 @@ import { createQueuedDelegateBridge } from './delegateBridge';
 import { resolveLaunchConfiguration } from '../../shared/guiInheritMeta';
 import { isWorkflowTerminalStop, workflowOutputHarnessIssue } from './workerOutputHarness';
 import { reuseScheduledWorkflowWorker, scheduledWorkflowAssistantMessageId } from './scheduledWorker';
+import { publishWorkflowWorkerDelivery } from '../tasks/workerDelivery';
 
 function toDelegateResult(res: DelegateTaskResult): WorkflowDelegateResult {
   return {
@@ -68,6 +69,7 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
     workspaceIds: () => ctx.config.get().workspaces.map((w) => w.id),
     workspaceRoot: rootOf,
     emit: (ws, e) => pump.enqueueWorkflow(ws, e),
+    onWorkerDelivered: info => publishWorkflowWorkerDelivery(ctx, info),
     preflightWorkerOutput: async (ws, definition, signal, reuseScheduledSessions) => {
       const config = ctx.config.get();
       const roles = new Map(definition.roles?.map(role => [role.id, role]));
@@ -169,14 +171,23 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
       return s && s.workspaceId === ws ? s.phase?.value : undefined;
     },
     sessionHasStructuredReplies: hasStructuredReplies,
-    workerExecutionStatus: (ws, id, assistantMessageId) => {
+    workerWaitState: (ws, id, waitId) => {
+      const wait = ctx.resumeWait?.store.get(waitId);
+      return wait?.workspaceId === ws && wait.owner === id ? wait.state : undefined;
+    },
+    cancelWorkerWait: (ws, id, waitId, reason) => {
+      const wait = ctx.resumeWait?.store.get(waitId);
+      if (wait?.workspaceId === ws && wait.owner === id) ctx.resumeWait?.store.cancel(waitId, reason);
+    },
+    workerExecutionStatus: (ws, id, assistantMessageId, resumedAt) => {
       const session = ctx.sessions.get(id);
       if (!session || session.workspaceId !== ws) return;
       if (hasStructuredReplies(ws, id)) {
         const assignedAssistant = assistantMessageId ?? session.meta?.workflowAssistantMessageId;
         const observation = ctx.agentSessions?.observeTurnOutcome(id, assignedAssistant);
         if (observation?.status === 'failed' || (observation?.status === 'completed' && (assistantMessageId || session.phase?.value !== 'needs_you'))) return observation;
-      } else if (isWorkflowTerminalStop(session.runtime, session.activity) && session.phase?.value !== 'needs_you') {
+      } else if (isWorkflowTerminalStop(session.runtime, session.activity) && session.phase?.value !== 'needs_you' &&
+          (resumedAt === undefined || session.activity!.ts >= resumedAt)) {
         return { status: 'completed' };
       }
       if (session.status === 'exited' || session.lifecycle === 'exited') {
@@ -192,13 +203,13 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
       }
       return sessionResult(ws, sessionId);
     },
-    stopGraphWorker: async (ws, sessionId) => {
+    stopGraphWorker: async (ws, sessionId, continuationAssistantMessageId) => {
       const session = ctx.sessions.get(sessionId);
       if (!session || session.workspaceId !== ws) throw new Error('Worker 不属于当前工作区');
       if (ctx.sessions.isChatRuntime(session.runtime)) {
         if (!ctx.agentSessions) throw new Error('Worker 会话宿主不可用');
         // A later human message in a reused session is not the graph's turn to stop.
-        const assignedAssistant = session.meta?.workflowAssistantMessageId;
+        const assignedAssistant = continuationAssistantMessageId ?? session.meta?.workflowAssistantMessageId;
         if (assignedAssistant && ctx.agentSessions.currentAssistantMessageId(sessionId) !== assignedAssistant) return;
         await ctx.agentSessions.abort(sessionId, { holdQueue: true });
         if (ctx.agentSessions.isBusy(sessionId)) throw new Error('Worker 尚未结束，停止请求未结算');

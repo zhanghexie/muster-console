@@ -818,6 +818,7 @@
 .board-tone-done .board-card-state { background: var(--status-success-bg); color: var(--status-success-fg); }
 .board-card-summary { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 6px; color: var(--fg-secondary); }
 .board-card-summary .board-card-capsule:not(.error) { color: var(--fg-secondary); font-weight: 400; }
+.worker-delivery-report .confirm-modal { width: min(640px, calc(100% - 32px)); min-width: 0; }
 
 /* 状态看板紧凑卡：操作与标题同行；标题聚焦后同样可用键盘进入工具栏。 */
 .board-status-body .board-card { padding: 10px 11px; }

@@ -225,6 +225,8 @@ const api = {
     deselect: (id: string): Promise<boolean> => ipcRenderer.invoke('sessions:deselect', id),
     touchUsed: (id: string) => ipcRenderer.send('sessions:touch-used', id),
     archivedTerminalHistory: (id: string): Promise<string> => ipcRenderer.invoke('sessions:archivedTerminalHistory', id),
+    readWorkerDeliveryReport: (sessionId: string, messageId: string): Promise<{ subject?: string; text: string }> =>
+      ipcRenderer.invoke('sessions:readWorkerDeliveryReport', sessionId, messageId),
     deletePreview: (id: string): Promise<import('../shared/sessionLifecycle').SessionDeletePreview> => ipcRenderer.invoke('sessions:deletePreview', id),
     previewArchiveDelete: (id: string, workspaceId: string): Promise<import('../shared/sessionLifecycle').SessionDeletePreview> =>
       ipcRenderer.invoke('sessions:previewArchiveDelete', id, workspaceId),

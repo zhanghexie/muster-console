@@ -23,7 +23,7 @@ function requireScheduler(): WorkflowRuntime {
   return requireWorkflowRuntime();
 }
 
-function outputOwner(ctx: AppContext, args: Record<string, unknown>): WorkflowWorkerOutputOwner {
+export function workflowOutputOwner(ctx: AppContext, args: Record<string, unknown>): WorkflowWorkerOutputOwner {
   const actor = resolveToolActor(args);
   if (actor.role !== 'worker' || currentAgentSessionId() !== actor.id) {
     throw new Error('Workflow output tools require an authenticated workflow Worker.');
@@ -35,11 +35,13 @@ function outputOwner(ctx: AppContext, args: Record<string, unknown>): WorkflowWo
     throw new Error('The calling session has no active workflow output scope.');
   }
   const expectedAssistant = session.meta?.workflowAssistantMessageId;
-  if (expectedAssistant && ctx.agentSessions?.currentAssistantMessageId(actor.id) !== expectedAssistant) {
+  const owner = { workspaceId: session.workspaceId, sessionId: actor.id, runId: workflowRunId,
+    nodeId: workflowNodeId, attemptId: workflowAttemptId, creationKey };
+  const assistantMessageId = ctx.agentSessions?.currentAssistantMessageId(actor.id) ?? undefined;
+  if (expectedAssistant && assistantMessageId !== expectedAssistant && !requireWorkflowRuntime().isWorkerContinuationTurn(owner, assistantMessageId)) {
     throw new Error('Workflow output tools are available to the current scheduled assignment turn.');
   }
-  return { workspaceId: session.workspaceId, sessionId: actor.id, runId: workflowRunId,
-    nodeId: workflowNodeId, attemptId: workflowAttemptId, creationKey };
+  return { ...owner, ...(assistantMessageId ? { assistantMessageId } : {}) };
 }
 
 function wsOf(ctx: AppContext, workspaceId?: string): string {
@@ -53,13 +55,13 @@ function str(v: unknown): string {
 
 export const workflowHost = {
   'workflow.submitOutput': (ctx: AppContext, args: Record<string, unknown> & { output: unknown; summary?: string }) => {
-    const owner = outputOwner(ctx, args);
+    const owner = workflowOutputOwner(ctx, args);
     const assistantMessageId = ctx.agentSessions?.currentAssistantMessageId?.(owner.sessionId) ?? undefined;
     return requireWorkflowRuntime().submitWorkerOutput({ ...owner, assistantMessageId }, { output: args.output, summary: args.summary });
   },
 
   'workflow.readOutput': (ctx: AppContext, args: Record<string, unknown> & { list?: boolean; nodeId?: string; offset?: number; maxChars?: number }) => {
-    const owner = outputOwner(ctx, args);
+    const owner = workflowOutputOwner(ctx, args);
     const { list, nodeId, offset, maxChars } = args;
     return requireWorkflowRuntime().readWorkerOutput(owner, { list, nodeId, offset, maxChars });
   },

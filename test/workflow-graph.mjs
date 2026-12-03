@@ -26,6 +26,33 @@ try {
     }, ask: async () => true, ...extra });
     return { engine, writes, calls };
   };
+
+  const completionDeliveries = [];
+  let deliveryFixture;
+  const deliver = async (node, state) => {
+    assert.equal(deliveryFixture.writes.at(-1).nodes[node.id].status, 'succeeded');
+    completionDeliveries.push({ nodeId: node.id, attemptId: state.attempts.at(-1).id });
+  };
+  deliveryFixture = make(definition([
+    { ...agent('notify'), notifyOnCompletion: true }, agent('quiet'),
+    { ...agent('repeat-notify'), type: 'repeat', notifyOnCompletion: true, config: { maxIterations: 2 } }
+  ]), { onNodeSucceeded: deliver });
+  const completionDeliveriesSnapshot = await deliveryFixture.engine.run();
+  assert.deepEqual(completionDeliveries.map(item => item.nodeId).sort(), ['notify', 'repeat-notify']);
+  const restoredDelivery = new WorkflowGraphEngine(completionDeliveriesSnapshot.definition, { runId: 'run', initialSnapshot: completionDeliveriesSnapshot,
+    persist: async () => {}, executeAgent: async () => { throw Error('completed nodes must not rerun'); }, ask: async () => true,
+    onNodeSucceeded: async (node, state) => completionDeliveries.push({ nodeId: node.id, attemptId: state.attempts.at(-1).id }) });
+  await restoredDelivery.run();
+  assert.deepEqual(completionDeliveries.slice(2).sort((a,b) => a.nodeId.localeCompare(b.nodeId)), completionDeliveries.slice(0,2).sort((a,b) => a.nodeId.localeCompare(b.nodeId)),
+    'recovery replays the same delivery identity after a success checkpoint');
+  let failedDeliveryCount = 0;
+  const failedDelivery = make(definition([{ ...agent('failed'), notifyOnCompletion: true }]), {
+    executeAgent: async () => ({ ok: true }),
+    persist: async snapshot => { if (snapshot.nodes.failed.status === 'succeeded') throw Error('success checkpoint failed'); },
+    onNodeSucceeded: async () => { failedDeliveryCount++; }
+  });
+  await assert.rejects(failedDelivery.engine.run(), /success checkpoint failed/);
+  assert.equal(failedDeliveryCount, 0, 'uncommitted success never publishes completion');
   assert.equal(validateWorkflowGraph(definition([agent('a')], [{ from: 'a', to: 'a' }])).valid, false);
   assert.equal(validateWorkflowGraph(definition([{ ...agent('a'), isolate: undefined }])).valid, false);
   assert.equal(validateWorkflowGraph(definition([agent('__proto__')])).valid, false);
@@ -239,6 +266,10 @@ try {
   await assert.rejects(fixture.engine.commitExpansion(expansionNode, { ...expansion, nodes: [agent('a'), agent('b'), agent('c')] }), /budget/);
   const injectedRoute = { ...expansion, nodes: [{ ...agent('child'), routing: { tier: 'untrusted-tier' } }] };
   await assert.rejects(fixture.engine.commitExpansion(expansionNode, injectedRoute), /Untrusted expansion.*routing/);
+  for (const notifyOnCompletion of [true, false]) {
+    await assert.rejects(fixture.engine.commitExpansion(expansionNode,
+      { ...expansion, nodes: [{ ...agent('child'), notifyOnCompletion }] }), /Untrusted expansion.*notification/);
+  }
   assert.equal(fixture.engine.snapshot.revision, 0);
   await fixture.engine.commitExpansion(expansionNode, expansion);
   const legacyExpanded = fixture.engine.snapshot;

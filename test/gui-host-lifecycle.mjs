@@ -3369,6 +3369,8 @@ async function testWorkerRouteNativeHandoff(scenario) {
       assert.equal(row.workerRouting.attempts.length, 1);
       assert.equal(row.runtime, members[0].config.runtimeId);
       assert.equal(replacement.state.connects, 0);
+      assert.ok(row.workerRouting.candidateDiagnostics.some(item => item.rank === 2 && item.stage === 'skipped' &&
+        item.code === 'handoff-permission'), 'blocked handoff persists the exact skipped candidate and permission reason');
       if (nativeOrigin) assert.equal(row.nativeConfig.selections[0].value, 'on-request');
       return;
     }

@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { SKIP_DIR_NAMES } from '../workspaceSkipDirs';
 import { TURN_FILE_LIMIT } from '../../shared/turnChanges';
+import { WORKFLOW_NAME_RE } from '../../shared/workflow';
 
 export const MAX_FILE = TURN_FILE_LIMIT;
 export const MAX_TOTAL = 64 * 1024 * 1024;
@@ -10,6 +11,12 @@ export const MAX_FILES = 6000;
 export const SKIP = new Set([...SKIP_DIR_NAMES, '.muster', '.dev-sandbox', '.dev-sandbox-template', 'test-results']);
 const SKIP_KEYS = new Set([...SKIP].map(p => p.toLowerCase()));
 export const skipped = (part: string) => SKIP_KEYS.has(part.toLowerCase());
+/** Only the versioned graph definition is reviewable inside workspace .muster. */
+export function excludedReviewPath(parts: readonly string[]): boolean {
+  const graph = parts.length === 4 && parts[0] === '.muster' && parts[1] === 'workflows' &&
+    WORKFLOW_NAME_RE.test(parts[2]!) && parts[3] === 'graph.json';
+  return !graph && parts.some(skipped);
+}
 export type Image = { text: string; stamp: string; mode: number; clock?: { mtime: number; ctime: number; birth: number; size: number } };
 export type CapturedImage = Image | { oversized: true; text?: undefined; stamp: string; contentStamp: string };
 const clock = (st: fs.Stats) => ({ mtime: st.mtimeMs, ctime: st.ctimeMs, birth: st.birthtimeMs, size: st.size });
@@ -28,8 +35,9 @@ export function checkedPath(roots: Root[], abs: string, strict = false): boolean
   try {
     if (fs.realpathSync.native(root.path) !== root.physical) return false;
     let current = root.path;
-    for (const part of path.relative(root.path, abs).split(path.sep).filter(Boolean)) {
-      if (skipped(part)) return false;
+    const parts = path.relative(root.path, abs).split(path.sep).filter(Boolean);
+    if (excludedReviewPath(parts)) return false;
+    for (const part of parts) {
       current = path.join(current, part);
       try { if (fs.lstatSync(current).isSymbolicLink()) return false; }
       catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') { if (strict) throw e; return false; } }
@@ -73,7 +81,7 @@ export async function readImageAsync(roots: Root[], abs: string): Promise<Captur
  * per ancestor for every source file. Revert still validates every component afresh. */
 export async function captureImage(roots: Root[], abs: string, strict = false): Promise<CapturedImage | undefined> {
   const root = roots.filter(r => inside(r.path, abs)).sort((a,b) => b.path.length-a.path.length)[0];
-  if (!root || path.relative(root.path, abs).split(path.sep).some(skipped)) return undefined;
+  if (!root || excludedReviewPath(path.relative(root.path, abs).split(path.sep).filter(Boolean))) return undefined;
   try {
     const expected = path.join(root.physical, path.relative(root.path, abs));
     if (await fs.promises.realpath(abs) !== expected) return undefined;

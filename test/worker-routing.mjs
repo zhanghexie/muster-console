@@ -109,6 +109,23 @@ try {
   const captured = await captureWorkerRoute(ctx, source, { tierId: 'light' });
   assert.deepEqual(captured.candidates.map(item => item.memberId), ['first', 'second']);
 
+  const invalidModelDraft = structuredClone(saved.config);
+  invalidModelDraft.tiers[0].members[1].config.model.modelId = 'vanished-model';
+  await assert.rejects(saveWorkspace(invalidModelDraft, saved), error => {
+    assert.match(error.message, /tier "light" \(light\), candidate #2 second \(muster-core\), field model:/);
+    assert.match(error.message, /missing or disabled/);
+    assert.equal(error.message.includes('fixture-b'), false);
+    return true;
+  });
+  const invalidParameterDraft = structuredClone(saved.config);
+  invalidParameterDraft.tiers[0].members[1].config.modelParameters = { reasoning: 'unsupported-secret-value' };
+  await assert.rejects(saveWorkspace(invalidParameterDraft, saved), error => {
+    assert.match(error.message, /candidate #2 second .*field modelParameters:/);
+    assert.equal(error.message.includes('unsupported-secret-value'), false);
+    return true;
+  });
+  assert.equal((await readWorkspace()).version, saved.version, 'candidate validation failures leave the saved settings untouched');
+
   const schema = schedulerProjectedCatalog().find(entry => entry.name === 'host.sessions.create').def.parameters;
   assertToolArguments(schema, { task: 'task', isolation: 'shared', target: { tierId: 'light' } }, 'host.sessions.create');
   assert.throws(() => assertToolArguments(schema, { task: 'task', isolation: 'shared', runtime: 'codex', cliLaunchOptions: { model: 'same-id', reasoning: 'high' } }, 'host.sessions.create'), /Invalid parameters/);
@@ -158,6 +175,11 @@ try {
     'only the committed GUI Worker receives the delegation instructions and the first task');
   assert.equal(readAgentMessageLedger(workspace, 'ws').messages.length, 0, 'a new GUI task does not duplicate its first input in the mailbox');
   assert.equal(result.routing.attempt, 2);
+  assert.deepEqual(result.routing.candidateDiagnostics.map(item => [item.rank, item.stage, item.code]), [
+    [1, 'selected', 'selected'], [1, 'failed', 'engine-unavailable'], [2, 'selected', 'selected']
+  ], 'pre-submit fallback preserves candidate order and host-authored diagnostics');
+  assert.equal(JSON.stringify(result.routing.candidateDiagnostics).includes('Fixture unavailable'), false, 'raw adapter errors are not copied into diagnostics');
+  assert.equal(result.routing.candidateDiagnostics.at(-1).providerId, 'second', 'same-named models retain their provider identity');
   assert.equal(result.routing.reason, 'engine-unavailable');
   assert.equal(result.routing.nativeConfirmed, undefined);
   assert.equal(result.status, 'starting');
@@ -166,6 +188,37 @@ try {
   assert.equal(restored.reason, 'delivery-unknown');
   assert.equal(restored.attempts.length, 2, 'recovery retains attempt history without allocating a new Worker');
   assert.equal(result.session.workerRouting.phase, 'starting', 'readback recovery does not mutate the original snapshot');
+
+  const { noteWorkerCandidate, workerCandidateFailureCode, workerCandidateSummary } = load('main/tasks/workerCandidateDiagnostics.ts');
+  const { WorkerOptionError } = load('main/tasks/workerRoutingCatalog.ts');
+  const diagnosticState = { plan: structuredClone(captured), attempts: [], phase: 'starting' };
+  noteWorkerCandidate(diagnosticState, captured.candidates[1], 'skipped', 'cooldown');
+  const invalidModel = new WorkerOptionError('Worker model is missing from the current catalog or disabled. secret-fixture-token');
+  noteWorkerCandidate(diagnosticState, captured.candidates[0], 'failed', workerCandidateFailureCode(invalidModel));
+  assert.equal(diagnosticState.candidateDiagnostics[0].rank, 2, 'rank remains stable across persisted plan clones');
+  assert.equal(diagnosticState.candidateDiagnostics[1].code, 'invalid-model');
+  assert.equal(workerCandidateSummary(diagnosticState).includes('secret-fixture-token'), false);
+  assert.equal(workerCandidateFailureCode(new WorkerOptionError('Worker model parameter is no longer available: reasoning.')), 'invalid-parameters');
+  assert.equal(workerCandidateFailureCode(new WorkerOptionError('Candidate cannot preserve caller permissions.')), 'permission');
+  assert.equal(workerCandidateFailureCode(new WorkerOptionError('Model catalog unavailable.', 'unknown')), 'catalog-unavailable');
+
+  // A vanished model can exhaust a route before any session exists. The thrown
+  // message is also the workflow failed-node UI's existing diagnostic surface.
+  visible = { [harnessModelSelectionKey('pi')]: [] };
+  const countBeforeExhaustion = rows.length;
+  await assert.rejects(delegateTask(ctx, { task: 'No candidate can launch', workspaceId: 'ws', isolate: false,
+    target: { tierId: 'light' }, skipConcurrencyQueue: true, select: false, notifyOrchestrator: false }), error => {
+    assert.match(error.message, /Worker route exhausted/);
+    assert.match(error.message, /#2 muster-core: failed \(invalid-model\)/);
+    assert.deepEqual(error.candidateDiagnostics.map(item => [item.rank, item.stage, item.code]), [
+      [1, 'skipped', 'cooldown'], [2, 'failed', 'invalid-model']
+    ]);
+    assert.equal(error.message.includes('fixture-a'), false);
+    assert.equal(error.message.includes('fixture-b'), false);
+    return true;
+  });
+  assert.equal(rows.length, countBeforeExhaustion, 'exhaustion diagnostics do not require a created session');
+  visible = {};
 
   const reordered = { revision: 1, tiers: [tier('light', [member('second', second, false), member('first', first)], ['hard']), tier('hard', [member('hard-1', second)])] };
   const newSettings = await saveWorkspace(reordered, saved);

@@ -147,17 +147,65 @@ const tmp = fixture.path;
   const workflowMeta = { workflowRunId: 'wf-run', workflowGraphId: 'release-check', workflowNodeId: 'review',
     workflowRoleId: 'auditor', workflowAttemptId: 'review:2', creationKey: 'internal' };
   const expectedWorkflow = { runId: 'wf-run', graphId: 'release-check', nodeId: 'review', roleId: 'auditor', attemptId: 'review:2' };
-  const graphSession = meta('graph-worker', { meta: workflowMeta });
+  const delivery = { assignmentId: 'workflow:wf-run:review:2',
+    mail: { messageId: 'mail-delivery', mailboxWorkspaceId: 'w', storedAt: 3 },
+    turn: { status: 'timed-out', finishedAt: 4 } };
+  const candidateDiagnostics = [{ rank: 1, stage: 'skipped', code: 'cooldown', harnessId: 'codex' }];
+  const workerRouting = { phase: 'starting', plan: { requested: { tierId: 'medium' } }, attempts: [], candidateDiagnostics };
+  const graphSession = meta('graph-worker', { meta: workflowMeta, workerDelivery: delivery, workerRouting });
   const graphLegacy = meta('graph-legacy', { meta: { workflowGraphRunId: 'wf-legacy' } });
   const graphRows = [...rows, graphSession, graphLegacy];
   const graphCtx = { ...ctx, sessions: { ...ctx.sessions, list: () => graphRows, get: id => graphRows.find(s => s.id === id) } };
   const graphDetail = await observeHost(graphCtx, { sessionId: graphSession.id });
   assert.deepEqual(graphDetail.workflow, expectedWorkflow);
+  assert.deepEqual(graphDetail.delivery, delivery, 'detail reports saved mail and final turn outcome independently');
+  assert.deepEqual(graphDetail.routing.candidateDiagnostics, candidateDiagnostics);
   assert.equal(graphDetail.parentSessionId, null, 'workflow ownership is independent of a parent session');
   const graphDirectory = await observeHost(graphCtx, { workspaceId: 'w' });
-  assert.deepEqual(graphDirectory.sessions.find(s => s.sessionId === graphSession.id).workflow, expectedWorkflow);
+  const graphRow = graphDirectory.sessions.find(s => s.sessionId === graphSession.id);
+  assert.deepEqual(graphRow.workflow, expectedWorkflow);
+  assert.equal(Object.hasOwn(graphRow, 'delivery'), false, 'directory remains compact even when an assignment has delivery details');
+  assert.equal(Object.hasOwn(graphRow.routing, 'candidateDiagnostics'), false, 'candidate diagnostics belong in session detail');
   assert.deepEqual(graphDirectory.sessions.find(s => s.sessionId === graphLegacy.id).workflow, { runId: 'wf-legacy' });
   assert.equal(Object.hasOwn(directoryParent, 'workflow'), false, 'standalone sessions have no workflow ownership');
+  // Match stored workflow ownership before paginating the directory.
+  const runFilterRows = [
+    meta('run-other-first', { createdAt: 100, meta: { workflowRunId: 'wf-run-other' } }),
+    meta('run-current', { createdAt: 90, meta: { workflowRunId: 'wf-run', workflowGraphRunId: 'wf-shadow' } }),
+    meta('run-legacy', { createdAt: 80, meta: { workflowGraphRunId: 'wf-run' } }),
+    meta('run-shadowed', { createdAt: 70, meta: { workflowRunId: 'wf-other', workflowGraphRunId: 'wf-run' } }),
+    meta('run-archive', { archived: true, meta: { workflowRunId: 'wf-run' } }),
+    meta('run-other-workspace', { workspaceId: 'other-ws', meta: { workflowRunId: 'wf-run' } }),
+    meta('run-standalone', { name: 'wf-run' })
+  ];
+  const runFilterCtx = { ...ctx,
+    sessions: { ...ctx.sessions, list: () => runFilterRows, get: id => runFilterRows.find(s => s.id === id) },
+    awareness: { getShare: id => id === 'run-current' ? { text: 'Checking the approval outcome', updatedAt: 100 } : undefined },
+    orchestrator: { observe: () => assert.fail('run-filtered directories must exclude the synthetic scheduler') },
+    workspaces: { list: () => [{ id: 'w' }, { id: 'other-ws' }] }
+  };
+  const runFirst = await runAsAgentSession('run-current', () =>
+    observeHost(runFilterCtx, { mode: 'directory', workflowRunId: '  wf-run  ', limit: 1 }));
+  assert.equal(runFirst.workspaceId, 'w', 'use the calling Worker workspace for its run directory');
+  assert.equal(runFirst.total, 2, 'filter run ownership before computing totals or pagination');
+  assert.deepEqual(runFirst.sessions.map(s => s.sessionId), ['run-current']);
+  assert.deepEqual(runFirst.sessions[0].summary, { text: 'Checking the approval outcome', source: 'share', updatedAt: 100 });
+  assert.equal(runFirst.nextOffset, 1);
+  const runSecond = observeSessions(runFilterCtx, { workspaceId: 'w', workflowRunId: 'wf-run', limit: 1, offset: runFirst.nextOffset });
+  assert.deepEqual(runSecond.sessions.map(s => s.sessionId), ['run-legacy'], 'omitted mode also accepts the directory filter and legacy ownership');
+  assert.equal(runSecond.total, 2); assert.equal(runSecond.nextOffset, null);
+  assert.equal(observeSessions(runFilterCtx, { workspaceId: 'w', workflowRunId: 'wf-run', includeArchived: true }).total, 3);
+  assert.deepEqual(observeSessions(runFilterCtx, { workspaceId: 'w', workflowRunId: 'wf-run', archivedOnly: true }).sessions.map(s => s.sessionId), ['run-archive']);
+  assert.equal(observeSessions(runFilterCtx, { workspaceId: '*', workflowRunId: 'wf-run' }).total, 3, 'cross-workspace scope remains explicit');
+  assert.equal(observeSessions(runFilterCtx, { workspaceId: 'w', workflowRunId: 'wf-shadow' }).total, 0, 'current workflowRunId takes precedence over legacy workflowGraphRunId');
+  assert.equal(observeSessions(runFilterCtx, { workspaceId: 'w', workflowRunId: 'wf-ru' }).total, 0, 'run matching is exact');
+  for (const workflowRunId of ['', '  ', null, 1, true, {}, []]) {
+    assert.throws(() => observeSessions(runFilterCtx, { workspaceId: 'w', workflowRunId }), /workflowRunId/, 'provided run filters must be nonempty strings');
+  }
+  for (const target of [{ mode: 'detail', sessionId: 'run-current' }, { sessionId: 'run-current' }, { externalSessionId: 'run-current' }]) {
+    assert.throws(() => observeSessions(runFilterCtx, { ...target, workflowRunId: 'wf-run' }), /workflowRunId/, 'explicit and implied detail modes reject directory run filters');
+  }
+  assert.throws(() => observeSessions(runFilterCtx, { workflowRunId: 'wf-run', facts: {} }), /directory does not accept: facts/);
   const { bindWorkflowRuntime } = await load('main/workflow/runtimeRef.ts');
   let legacyReads = 0;
   bindWorkflowRuntime({ workflowSessionOrigin(workspaceId, runId, sessionId) {

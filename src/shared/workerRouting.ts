@@ -172,6 +172,21 @@ export interface WorkerRoutePlan {
 
 export type WorkerRouteReason = 'quota' | 'rate-limit' | 'engine-unavailable' | 'authentication' | 'temporary-service' | 'invalid-choice' | 'delivery-unknown' | 'source-changed';
 
+/** Host-authored, bounded diagnostics. Never include raw adapter errors or credentials. */
+export interface WorkerCandidateDiagnostic {
+  rank: number;
+  tierId?: string;
+  memberId?: string;
+  harnessId: string;
+  runtimeId: string;
+  providerId?: string;
+  modelId?: string;
+  parameterKeys?: string[];
+  stage: 'skipped' | 'failed' | 'selected';
+  code: string;
+  detail: string;
+}
+
 export interface WorkerRouteAttempt extends WorkerRouteCandidate {
   attempt: number;
   startedAt: number;
@@ -185,6 +200,7 @@ export interface WorkerRouteState {
   attempts: WorkerRouteAttempt[];
   phase: 'starting' | 'running' | 'idle' | 'switching' | 'blocked' | 'completed' | 'cancelled';
   reason?: WorkerRouteReason;
+  candidateDiagnostics?: WorkerCandidateDiagnostic[];
   /** An explicit launch policy or inherited parent policy takes priority over pool consent. */
   crossHarnessRestricted?: true;
 }
@@ -195,6 +211,7 @@ export interface WorkerRouteReceipt {
   resolved?: WorkerRouteCandidate;
   attempt?: number;
   reason?: WorkerRouteReason;
+  candidateDiagnostics?: WorkerCandidateDiagnostic[];
   nativeConfirmed?: WorkerRouteAttempt['nativeConfirmed'];
 }
 

@@ -4,7 +4,7 @@ import type { GuiDriverConnectInput, GuiHostTool } from '../types';
 import { decideToolCallPermission, evaluateNativeToolBoundary } from './policy';
 import { describeDenyReason } from '../drivers/pi/approvalExtension';
 import { isPlanToolName } from '../../../shared/planExtract';
-import { runAsGuiExecutionTurn, runOutsideGuiExecutionTurn } from '../../agent/agentScope';
+import { runAsGuiExecutionTurn, runOutsideGuiExecutionTurn, runOutsideSchedulerTool } from '../../agent/agentScope';
 import { withDesktopCaptureImageScope, type DesktopCaptureImage } from '../../desktop/captureImageScope';
 import { isDesktopLookCall } from '../../desktop/lookInvocation';
 
@@ -114,9 +114,9 @@ export function createGuiHostToolGateway(
             const execute = () => runWithToolInvocation({ sessionId: input.sessionId, toolCallId: call.id, turnId }, () => tool.execute(approvedInput, {
               sessionId: input.sessionId, cwd: input.cwd, signal: call.signal
             }));
-            const invoke = () => turnId ? runAsGuiExecutionTurn({ sessionId: input.sessionId, turnId, isCurrent: current,
+            const invoke = () => runOutsideSchedulerTool(() => turnId ? runAsGuiExecutionTurn({ sessionId: input.sessionId, turnId, isCurrent: current,
               ...(desktopTurnId ? { desktopTurnId, isDesktopCurrent: desktopCurrent } : {}) }, execute)
-              : runOutsideGuiExecutionTurn(execute);
+              : runOutsideGuiExecutionTurn(execute));
             const captured: { value: string; image?: DesktopCaptureImage; imageCurrent?: () => boolean } = options?.captureImages && isDesktopLookCall(tool.id, approvedInput)
               ? await withDesktopCaptureImageScope(invoke) : { value: await invoke() };
             const text = captured.value;

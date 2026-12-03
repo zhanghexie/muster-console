@@ -16,7 +16,7 @@ import { resolveRunToolCall } from './catalog/runFactory';
 import { isNetworkSourceTool } from '../memory/provenance';
 import { markTurnNetworkTaint, isHeadlessTurn } from '../agent/turnScope';
 import { isToolDefHidden, resolveTurnHiddenTools, schedulerTurnKindFromTurnScope, type TurnHiddenTools } from '../../shared/turnVisibility';
-import { runAsAgentSession } from '../agent/agentScope';
+import { runAsAgentSession, runOutsideSchedulerTool } from '../agent/agentScope';
 import { sessionsHost } from './hosts/sessions';
 import { terminalHost } from './hosts/terminal';
 import { chatHost } from './hosts/chat';
@@ -260,7 +260,8 @@ export async function executeTool(
   // 的 asSubagent——父必须是调用者本人，模型自报的值一律不算）。
   // 与 __actorSessionId 的分工：那是个按 meta.bind 逐工具注入的参数，这个是整链上下文。
   let result: ExecuteResult;
-  try { result = opts.callingSessionId ? await runAsAgentSession(opts.callingSessionId, run) : await run(); }
+  try { result = opts.callingSessionId
+    ? await runOutsideSchedulerTool(() => runAsAgentSession(opts.callingSessionId!, run)) : await run(); }
   catch (error) { result = { ok: false, ...(opts.signal?.aborted ? { cancelled: true } : {}), error: errorMessage(error) }; }
   // 记忆溯源（B3 §5 回合内污点）：网络来源工具执行过即给当前回合打污点——
   // 其后该回合 assistant 产生的记忆候选按 untrusted 分类（无回合作用域时 no-op）

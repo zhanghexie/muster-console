@@ -29,6 +29,7 @@ try {
   const props=getToolDef('sessions.readMessages').parameters.properties;
   assert.equal(props.offset,undefined); assert.ok(props.listOffset && props.bodyOffset);
   assert.equal(props.waitMs,undefined); assert.equal(props.watchSessionIds,undefined);
+  assert.equal(getToolDef('sessions.observe').parameters.properties.workflowRunId?.type, 'string');
   assert.ok(getToolDef('waitFor').parameters.properties.condition);
   console.log('session-tool-args: mode/offset contracts and confirmation alias compatibility passed');
 } finally { fs.rmSync(tmp,{recursive:true,force:true}); }

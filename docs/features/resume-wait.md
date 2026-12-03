@@ -15,6 +15,8 @@ waitFor({ condition: { kind: 'time', at: '2026-11-03T18:00:00+08:00' }, note: '�
 
 ## 数据流与可靠性
 
+Worker 的可信工具 actor 优先于调用链残留的调度标记，工作区也从该 Worker 解析。GUI 工具网关与带 `callingSessionId` 的执行器清除继承的调度工具及调度桌面授权作用域，再建立 Worker 自己的调用身份；调度派活时创建的子进程 IPC 因而不能把 Worker 等待登记到调度邮箱。邮件匹配仍同时要求工作区、收件 owner 和可选寄件人一致；同一寄件人发给调度的异常报告不能命中发给 Worker 的等待。
+
 `capabilities/hosts/resumeWait.ts` 校验可信身份、条件和来源 → `resumeWait/store.ts` 将等待及事件游标写进 userData 的 `event-log.sqlite` → `runtime.ts` 接收邮箱落盘、事件发布、会话生命周期/相位和定时扫描 → `service.ts` 原子选定第一项触发并交给 `agentSession/delivery.ts` → 通过既有 GUI send、调度通知或 CLI 邮箱传输发送。GUI 使用关联输入的原生活动回执，CLI 使用传输受理回执；确认后将等待记为 consumed，该状态不表示任务完成。同一会话同时就绪的普通等待合成一轮，每条保留自己的说明和标识。
 
 调度自身的 `needs_you` 相位允许空闲续接。实际开启调度回合时，宿主把状态处理提示加在原始续接说明前，保留触发内容和 `fireInstanceId`。调度的 `preempt` 可插入正在执行的宿主后台回合。用户或 IM 发起的回合执行期间，续接保留到空闲边界。待答提问和自治并发闸仍参与准入。

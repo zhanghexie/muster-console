@@ -112,6 +112,16 @@ export function hasAgentMessageInStore(workspaceId: string, id: string): boolean
   try { return !!opened.db.prepare('SELECT 1 FROM mailbox_message WHERE id=?').get(id); }
   finally { close(opened.db); }
 }
+export function readAgentMessageEntry(workspaceId: string, id: string): AgentMessageLedgerEntry | undefined {
+  const opened = openMailbox(workspaceId, false);
+  if (!opened) return undefined;
+  try {
+    const row = opened.db.prepare('SELECT entry_json FROM mailbox_message WHERE id = ?').get(id) as { entry_json: string } | undefined;
+    return row && decode(row.entry_json);
+  } finally {
+    close(opened.db);
+  }
+}
 function emitChanged(workspaceId: string): void { for (const fn of changeListeners) { try { fn(workspaceId); } catch (error) { console.error('[messageStore] change listener failed', error); } } }
 export function onAgentMessageAppended(fn: (workspaceId: string, entry: AgentMessageLedgerEntry, body: string) => void): () => void { appendListeners.add(fn); return () => { appendListeners.delete(fn); }; }
 export function onAgentMessagesChanged(fn: (workspaceId: string) => void): () => void { changeListeners.add(fn); return () => { changeListeners.delete(fn); }; }

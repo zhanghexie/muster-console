@@ -31,7 +31,7 @@ try {
   };
   const proposal = { key: 'discovered-1', expectedRevision: 0, reason: 'Discovered one bounded child',
     nodes: [{ id: 'child', name: 'Child', type: 'agent', task: 'Perform bounded child task', isolate: true }], edges: [{ from: 'expand', to: 'child' }] };
-  const state = { delegates: [], tools: [], stopped: [], events: [], sessions: new Map(), statusChecks: [], trust: [], hold: false, fail: false, holdTool: false };
+  const state = { delegates: [], tools: [], stopped: [], events: [], sessions: new Map(), waits: new Map(), statusChecks: [], trust: [], hold: false, fail: false, holdTool: false, delivered: [] };
   const ownerOf = sessionId => state.sessions.get(sessionId)?.owner;
   const finishWorker = (sessionId, phase = 'done', assistantMessageId) => {
     const session = state.sessions.get(sessionId);
@@ -63,6 +63,19 @@ try {
         : session.phase === 'done' ? 'completed' : session.phase === 'error' ? 'failed' : 'running';
       if (assistantMessageId) state.statusChecks.push({ assistantMessageId, status });
       return { status };
+    },
+    workerWaitState: (ws, id, waitId) => {
+      const wait = state.waits.get(waitId);
+      return wait?.ws === ws && wait.sessionId === id ? wait.state : undefined;
+    },
+    cancelWorkerWait: (ws, id, waitId) => {
+      const wait = state.waits.get(waitId);
+      if (wait?.ws === ws && wait.sessionId === id && wait.state !== 'consumed') wait.state = 'cancelled';
+    },
+    onWorkerDelivered: async info => {
+      const saved = readRunRecord(roots[info.workspaceId], info.runId);
+      assert.equal(saved.graph.nodes[info.nodeId].status, 'succeeded', 'notification follows the durable success checkpoint');
+      state.delivered.push(info);
     },
     sessionResult: (ws, id) => { const session = state.sessions.get(id); return session?.ws === ws ? { text: session.text } : null; },
     stopGraphWorker: async (ws, id) => { assert.equal(state.sessions.get(id)?.ws, ws); state.stopped.push(id); },
@@ -343,6 +356,116 @@ try {
   const noSubmitOutcome = await ended(noSubmitRun.runId);
   assert.equal(noSubmitOutcome.status, 'failed', 'a successful turn with a JSON-looking final reply is not a delivery');
   assert.match(noSubmitOutcome.graph.nodes.sole.error, /submitOutput|提交.*产物|产物.*提交/);
+
+  // Two Workers may park between normal turns; only their own durable waits
+  // keep the attempt alive, and only the submitted terminating turn releases it.
+  const mailGraph = nativeGraph('graph-mail-continuation', ['left', 'right', 'report'].map(id =>
+    ({ ...deliveryAgent(id), ...(id === 'report' ? { notifyOnCompletion: true } : {}) })),
+    [{ from: 'left', to: 'report' }, { from: 'right', to: 'report' }]);
+  writeGraph(mailGraph);
+  state.hold = true;
+  const mailRun = await runtime.startRun('ws', mailGraph.id, {});
+  const mailSessions = await Promise.all(['left', 'right'].map(id => nodeSession(mailRun.runId, id)));
+  const waitIds = mailSessions.map((sessionId, index) => {
+    const id = `fixture-mail-wait-${index}`;
+    state.waits.set(id, { ws: 'ws', sessionId, state: 'armed' });
+    runtime.registerWorkerWait(ownerOf(sessionId), id);
+    return id;
+  });
+  for (const sessionId of mailSessions) finishWorker(sessionId);
+  await until(() => details(mailRun.runId).graph.events.filter(event => event.type === 'node.waiting-continuation').length === 2,
+    'each parked Worker appears in the run timeline');
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual(['left', 'right'].map(id => details(mailRun.runId).graph.nodes[id].status), ['running', 'running']);
+  assert.equal(details(mailRun.runId).graph.nodes.report.status, 'pending');
+  await runtime.shutdown();
+  runtime = new WorkflowRuntime(deps); runtimes.push(runtime); runtime.resumeAll();
+  await until(() => {
+    try { mailSessions.forEach((sessionId, index) => runtime.registerWorkerWait(ownerOf(sessionId), waitIds[index])); return true; }
+    catch { return false; }
+  }, 'restore parked attempts');
+  assert.equal(details(mailRun.runId).graph.nodes.left.status, 'running', 'a done phase snapshot must still pass the completion predicate');
+  assert.throws(() => runtime.registerWorkerWait({ ...ownerOf(mailSessions[0]), attemptId: 'foreign' }, waitIds[1]));
+  for (let index = 0; index < mailSessions.length; index++) {
+    const sessionId = mailSessions[index], assistantMessageId = `mail-resume-${index}`;
+    const session = state.sessions.get(sessionId);
+    state.waits.get(waitIds[index]).state = 'consumed';
+    session.phase = 'working'; session.turnOutcomes.set(assistantMessageId, 'running');
+    runtime.resumeWorkerWait('ws', sessionId, [waitIds[index]], assistantMessageId);
+    assert.equal(runtime.isWorkerContinuationTurn(ownerOf(sessionId), assistantMessageId), true);
+    assert.equal(runtime.isWorkerContinuationTurn(ownerOf(sessionId), 'unrelated-user-turn'), false);
+    const owner = { ...ownerOf(sessionId), assistantMessageId };
+    const submission = { output: { source: index, reviewed: true } };
+    const receipt = runtime.submitWorkerOutput(owner, submission);
+    assert.deepEqual(runtime.submitWorkerOutput(owner, submission), receipt);
+    finishWorker(sessionId); // Prior/other turn completion is insufficient.
+    assert.equal(details(mailRun.runId).graph.nodes.report.status, 'pending');
+    finishWorker(sessionId, 'done', assistantMessageId);
+  }
+  const reportSession = await nodeSession(mailRun.runId, 'report');
+  runtime.submitWorkerOutput(ownerOf(reportSession), { output: { report: 'both peer results' }, summary: 'Peer discussion complete' });
+  finishWorker(reportSession);
+  assert.equal((await ended(mailRun.runId)).status, 'completed');
+  assert.equal(state.delegates.filter(row => row.runId === mailRun.runId && row.nodeId === 'report').length, 1);
+  assert.equal(state.delivered.filter(info => info.runId === mailRun.runId).length, 1);
+  assert.equal(state.delivered.at(-1).summary, 'Peer discussion complete');
+
+  for (const endKind of ['error', 'cancel', 'timeout', 'no-submit']) {
+    const waitGraph = nativeGraph(`graph-wait-${endKind}`, [deliveryAgent('sole')]);
+    if (endKind === 'timeout') waitGraph.budget.maxDurationMs = 100;
+    writeGraph(waitGraph);
+    const waitingRun = await runtime.startRun('ws', waitGraph.id, {});
+    const sessionId = await nodeSession(waitingRun.runId, 'sole');
+    const waitId = `fixture-${endKind}`;
+    state.waits.set(waitId, { ws: 'ws', sessionId, state: 'armed' });
+    runtime.registerWorkerWait(ownerOf(sessionId), waitId);
+    if (endKind === 'cancel') await runtime.cancel('ws', waitingRun.runId, 'cancel parked test');
+    else if (endKind === 'error') finishWorker(sessionId, 'error');
+    else if (endKind === 'no-submit') {
+      state.waits.get(waitId).state = 'consumed';
+      runtime.resumeWorkerWait('ws', sessionId, [waitId], 'resumed-without-output');
+      finishWorker(sessionId, 'done', 'resumed-without-output');
+    } else finishWorker(sessionId);
+    const outcome = await ended(waitingRun.runId);
+    assert.equal(outcome.status, endKind === 'cancel' ? 'cancelled' : 'failed', endKind);
+    if (endKind !== 'no-submit') assert.equal(state.waits.get(waitId).state, 'cancelled', endKind);
+    assert.throws(() => runtime.submitWorkerOutput(ownerOf(sessionId), { output: 'too late' }), /status=.*runStatus=.*endedAt=/);
+    assert.throws(() => runtime.readWorkerOutput(ownerOf(sessionId), {}), /status=.*runStatus=.*endedAt=/);
+    assert.throws(() => runtime.readWorkerOutput({ ...ownerOf(sessionId), sessionId: 'foreign' }, {}), /不存在或已结束/);
+  }
+
+  // Restore both sides of the approval-success checkpoint. A saved answer is
+  // replayed without another user prompt, and the condition tail runs once.
+  state.hold = false;
+  for (const checkpoint of ['answer', 'node-success']) {
+    const graph = nativeGraph(`graph-approval-replay-${checkpoint}`, [
+      { id: 'approve', name: 'Approve', type: 'approval', config: { question: 'Continue?' } },
+      { id: 'route', name: 'Route', type: 'condition', config: { predicate: { path: 'outputs.approve', equals: true } } },
+      deliveryAgent('report')
+    ], [{ from: 'approve', to: 'route' }, { from: 'route', to: 'report', condition: { path: 'matched', equals: true } }]);
+    writeGraph(graph);
+    const run = await runtime.startRun('ws', graph.id, {});
+    const ask = await until(() => details(run.runId)?.pendingAsk, 'approval checkpoint');
+    await runtime.shutdown();
+    const saved = readRunRecord(roots.ws, run.runId);
+    saved.memo[saved.pendingAsk.key] = true; delete saved.pendingAsk;
+    if (checkpoint === 'node-success') {
+      const approved = saved.graph.nodes.approve;
+      approved.status = 'succeeded'; approved.output = true; approved.endedAt = saved.updatedAt;
+      Object.assign(approved.attempts[0], { status: 'succeeded', output: true, endedAt: saved.updatedAt });
+    }
+    writeRunRecord(roots.ws, saved);
+    const prompts = state.events.filter(event => event.runId === run.runId && event.trigger === 'ask_human').length;
+    runtime = new WorkflowRuntime(deps); runtimes.push(runtime); runtime.resumeAll();
+    const outcome = await ended(run.runId);
+    assert.equal(outcome.status, 'completed');
+    assert.deepEqual(outcome.graph.nodes.route.output, { matched: true });
+    assert.equal(outcome.graph.nodes.route.attempts.length, 1);
+    assert.equal(outcome.graph.events.filter(event => event.nodeId === 'route' && event.type === 'node.ready').length, 1);
+    assert.equal(state.delegates.filter(row => row.runId === run.runId && row.nodeId === 'report').length, 1);
+    assert.equal(state.events.filter(event => event.runId === run.runId && event.trigger === 'ask_human').length, prompts);
+  }
+  state.hold = true;
 
   const storageRun = await runtime.startRun('ws', noSubmit.id, {});
   const storageOwner = ownerOf(await nodeSession(storageRun.runId, 'sole'));

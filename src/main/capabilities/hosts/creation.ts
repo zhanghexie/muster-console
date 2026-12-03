@@ -37,6 +37,7 @@ export const createSessionWithTask = (
       model?: { providerId: string; modelId: string };
       thinking?: 'off' | 'low' | 'medium' | 'high' | 'max';
       select?: boolean | string;
+      notifyOnCompletion?: boolean;
       /** 派子代理：父会话由宿主从调用者身份注入（模型无法伪造，见 tools.ts 的 asSubagent） */
       asSubagent?: boolean;
       /** 已停用（F-04）：出现即拒。角色由宿主轮选；显式角色仅剩内部可信路径（重试复用/队列重入直调 delegateTask） */
@@ -69,9 +70,14 @@ export const createSessionWithTask = (
       throw new Error('asSubagent 需要会话身份：请从 Worker 会话内调用（宿主从调用链注入父会话）');
     }
     const useParentSource = args.asSubagent && args.rootId === undefined && args.cwd === undefined && !!ctx.sessions.get(actorSessionId)?.sourceRoot;
+    const schedulerAssignment = isSchedulerInvocation() && !actorSessionId && !!args.task?.trim() && args.asSubagent !== true;
+    if (args.notifyOnCompletion !== undefined && (typeof args.notifyOnCompletion !== 'boolean' || !schedulerAssignment)) {
+      throw new Error('notifyOnCompletion requires a task delegated by the scheduler and a boolean value.');
+    }
     const source: SessionTargetInput = target ? workerReferenceSource(ctx, args, target) : args.inherit || useParentSource ? workerToolSource(ctx, args) : args;
     return delegateTask(ctx, {
       task: args?.task ?? '',
+      ...(schedulerAssignment ? { extensionMeta: { workerCompletionNotice: args.notifyOnCompletion === false ? 'silent' : 'enabled' } } : {}),
       force: args.force,
       modelParameters: args.modelParameters,
       runtime: args?.runtime,

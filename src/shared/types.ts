@@ -230,6 +230,7 @@ export interface SessionMeta {
   retainedWorktreeOnly?: boolean;
   worktreeCleanupPending?: boolean;
   workerRouting?: import('./workerRouting').WorkerRouteState;
+  workerDelivery?: import('./workerDelivery').WorkerDeliveryState;
   id: string;
   type: SessionType;
   name: string;

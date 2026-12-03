@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LiveStatusKind } from '../../../shared/types';
+import type { WorkerDeliveryTurn } from '../../../shared/workerDelivery';
 import type { BoardStatus } from '../../../shared/boardStatus';
 import { BOARD_STATUS_PRESENTATION } from './boardPresentation';
 import { IconBranch } from '../components/icons';
@@ -8,6 +9,7 @@ import { SessionRowContent } from '../components/SessionRowContent';
 import { SessionRowTools } from '../components/SessionRowTools';
 import { useBoardClock } from './boardClock';
 import { BoardSessionRenameInput } from './BoardSessionRenameInput';
+import { AppConfirmDialog } from '../components/AppConfirmDialog';
 
 function UpdatedTools({ ts, archived, onArchive, onDelete }: { ts: number; archived?: boolean; onArchive?: () => void; onDelete?: () => void }): React.JSX.Element {
   const now = useBoardClock();
@@ -34,6 +36,8 @@ export interface BoardCardProps {
   sessionId: string;
   /** 会话元数据中保存的最近助手正文。 */
   replyPreview?: string;
+  deliveryMailId?: string;
+  deliveryTurnStatus?: WorkerDeliveryTurn['status'];
   name: string;
   runtimeLabel: string;
   harnessId?: string;
@@ -79,6 +83,46 @@ export interface BoardCardProps {
   reviewRisks?: string;
   reviewDeferred?: boolean;
   reviewable?: boolean;
+}
+
+function WorkerDeliveryNotice({ sessionId, messageId, status }: {
+  sessionId: string; messageId?: string; status?: WorkerDeliveryTurn['status'];
+}): React.JSX.Element | null {
+  const { t } = useTranslation();
+  const [report, setReport] = useState<{ subject?: string; detail: string }>();
+  const sequence = useRef(0);
+  const reportButton = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    const closing = ++sequence.current;
+    setReport(undefined);
+    queueMicrotask(() => {
+      if (sequence.current === closing) reportButton.current?.focus({ preventScroll: true });
+    });
+  };
+  const open = async () => {
+    if (!messageId) return;
+    const current = ++sequence.current;
+    setReport({ detail: t('正在读取交付邮件…') });
+    try {
+      const mail = await window.api.sessions.readWorkerDeliveryReport(sessionId, messageId);
+      if (sequence.current === current) setReport({ subject: mail.subject, detail: mail.text });
+    } catch {
+      if (sequence.current === current) setReport({ detail: t('交付邮件读取失败') });
+    }
+  };
+  const turn = status === 'timed-out' ? t('回合收尾超时') :
+    status === 'failed' ? t('回合执行失败') :
+    status === 'cancelled' ? t('回合已取消') : '';
+  if (!messageId && !turn) return null;
+  return <>
+    <div className="board-card-summary">
+      {messageId && <button type="button" ref={reportButton} className="btn"
+        onClick={event => { event.stopPropagation(); void open(); }}>{t('交付邮件已保存')}</button>}
+      {turn && <div className="board-card-review-row">{turn}</div>}
+    </div>
+    <AppConfirmDialog open={!!report} className="worker-delivery-report" title={report?.subject || t('交付邮件')}
+      detail={report?.detail} hideCancel containFocus focusCancel confirmLabel={t('关闭')} onCancel={close} onConfirm={close} />
+  </>;
 }
 
 function BoardCardBase(props: BoardCardProps): React.JSX.Element {
@@ -169,6 +213,8 @@ function BoardCardBase(props: BoardCardProps): React.JSX.Element {
         </SessionRowContent>
       </div>
       {replyPreview ? <div className="board-card-output" title={replyPreview}>{replyPreview}</div> : null}
+      {(props.deliveryMailId || props.deliveryTurnStatus) &&
+        <WorkerDeliveryNotice sessionId={sessionId} messageId={props.deliveryMailId} status={props.deliveryTurnStatus} />}
       {gateRedLabel ? <div className="board-card-summary board-card-gate-summary">
           <span
             className="session-capsule error board-card-capsule board-card-gate-red"

@@ -6,6 +6,8 @@
 
 工作区有覆盖时使用该覆盖，包括显式保存的空池。其他工作区跟随已保存的全局默认。工作区范围第一次编辑继承配置即建立覆盖草稿，恢复跟随后保存会删除覆盖并重新使用全局值。已有工作区池保留为覆盖。设置写入核对带来源及代际的版本，配置选项、调度、队列、运行中后继都解析任务实际工作区的有效池。目录就绪和冷却仍按实际源目录校验。
 
+保存时逐候选的目录、模型、参数与权限校验失败会返回档位名称及 ID、档内候选序号和 ID、Harness 与已知失败字段（如 `model`、`modelParameters`、`permissions`）。错误说明使用宿主固定文案，不复制外部错误或参数值；配置不写入。现有设置页统一错误提示展示这些定位信息，尚未提供候选行内字段高亮。
+
 保存的分类依次为 `low`、`medium`、`high`、`xhigh` 和 `special`，派活请求使用稳定 `tierId`。宿主读取旧池时仅将唯一的「轻量／Lightweight」归为低、「攻坚／Complex tasks」归为高，冲突和其他旧池留在特殊功能，包括原来叫「极高」的特殊池。读取不写盘，保留 ID、旧名称、候选和后继。每层最多 16 个池，可把特殊池显式分配到空标准档，保留原身份和内容。
 
 调度在现有 Pi 回合里看到当前工作区的档位摘要，按任务要求调用 `host.sessions.create({task,isolation,target:{tierId}})`。用户指定精确型号时，调度直接传 `target:{targetRef}`。没有选择时，调度的普通新任务返回选档和设置入口。内部图工作流的 agent 节点通过宿主派活适配走同一路由；手工建空会话和旧会话恢复沿用原合同。模型工具通过档位或引用提交 Harness、runtime、ACP preset、模型及思考等模型参数，内联启动字段由 `additionalProperties:false` 拒绝。新建对话框走独立入口，可传用户选择的原生设置。
@@ -39,6 +41,7 @@ Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Me
 路由状态有两个不同的消费面，别混为一谈：
 
 - 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts` 保留所选模型、档位、尝试与故障原因，供人或调度主动诊断。全局看板卡片不展示模型路由摘要或尝试详情折叠块，状态与自由视图均聚焦任务和会话状态。读取到「交付不确定」不代表有人被叫醒。
+- `routing.candidateDiagnostics` 按声明候选顺序给出 `rank`、候选身份与 `skipped`／`failed`／`selected` 阶段，区分重复配置、冷却、模型或参数无效、目录不可确认、Harness 不可用、权限及工作流交付能力不兼容。详细说明使用宿主固定文案，不复制可能含凭据的外部错误。记录有界保留最近 192 项；`selected` 表示已通过启动校验并选择尝试启动，之后仍可能有启动失败记录。启动前所有候选耗尽时，错误正文也带逐候选摘要，并附结构化诊断；即使没有创建会话，工作流失败节点沿既有错误详情即可查看。配置保存与实际启动复用 `validateWorkerConfig`，启动仍重新核对当前目录。诊断不改变明确后继档、提交前切换或未知交付不重试的边界。
 - 唤醒面（推）：`blocked` 落库后由 `sessions.noteWorkerRoute` 发一条 `worker_route_blocked` 编排事件（去重键 = attempt），默认唤醒调度。
 
 关键区别：心跳/停滞守卫只覆盖 working/quiet，`idle`/`blocked` 本来就不在资格内，所以停在「交付不确定」既不会报停滞也不会刷心跳——不新增这条事件时只能靠人工巡检。不要把 blocked 当成停滞去放宽守卫，也不要靠 sleep 轮询兜底。事件去重、策略底线与测试见 [编排事件与调度唤醒](orchestrator-events.md#路由交付不确定worker_route_blocked)。
@@ -51,7 +54,7 @@ Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Me
 |---|---|
 | `src/shared/workerRouting.ts`、`src/main/tasks/workerRouting.ts` | 目标身份、版本、目录范围、短引用、配置池快照及简洁回执。调度、GUI 和 CLI 的提交入口静态引用同一校验模块，在输入包含配置胶囊时执行校验 |
 | `src/main/tasks/workerRoutingCatalog.ts` | 既有原生目录、模型白名单、描述符与 CLI 启动参数 |
-| `src/main/tasks/{delegate,delegateQueue,workerRoutingPolicy}.ts` | 委派、并发、结构化错误分类、冷却及启动前选择 |
+| `src/main/tasks/{delegate,delegateQueue,workerRoutingPolicy,workerCandidateDiagnostics}.ts` | 委派、并发、结构化错误分类、冷却、启动前选择及有界脱敏候选诊断 |
 | `src/main/agentSession/host/workerRoute.ts`、`src/main/sessions.ts` | 同一会话的运行中切换、严格落盘和原生连接回收 |
 | `src/main/capabilities/{catalog,hosts}/workerOptions.ts` | 调度及 Worker 的只读选型和自身交接查询 |
 | `src/main/ipc/workerRouting.ts`、`src/renderer/src/components/workerRouting/` | 按层读取与 CAS 保存、恢复跟随、引用、冷却恢复、共用选择器 |

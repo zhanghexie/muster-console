@@ -79,6 +79,7 @@ import { resolveRuntimeBuiltinsDir, RuntimeHost } from './runtime/host';
 import { configureModelCatalogStorage } from './agentSession/modelCatalogCache';
 import { setSkillAuditSink, makeSkillAuditSink } from './agent/skillInject';
 import { attachResumeWait } from './resumeWait/runtime';
+import { WorkerDeliveryService } from './tasks/workerDelivery';
 import { UsageStatsService } from './usage/service';
 import {
   registerMetaAgentWsProtocol,
@@ -1129,6 +1130,7 @@ app.whenReady().then(async () => {
         });
         agentSessions.onPush((p) => {
           if (p.kind !== 'busy' || p.busy !== false) return;
+          ctx.workerDelivery?.observeGuiTurn(p.sessionId, () => agentSessions.observe(p.sessionId)?.lastReply);
           if (p.outcome === 'network_error') {
             orchEventPump?.onTurnFailed(p.sessionId, {
               error: p.error,
@@ -1308,6 +1310,9 @@ app.whenReady().then(async () => {
       bindOrchestratorEventPump(orchPump);
       // 轻量动态工作流（W1）：waitFor 挂泵旁听点，进度以 workflow 事件进泵；
       // 未结束的 run 稍后续跑（等派活/会话等装配完成）
+      const workerDelivery = new WorkerDeliveryService(ctx);
+      ctx.workerDelivery = workerDelivery;
+      runtimeKernel.scope.add(workerDelivery.attach());
       const workflowWiring = createWorkflowRuntime(ctx, orchPump);
       bindWorkflowRuntime(workflowWiring.runtime);
       workflowRuntimeRef = workflowWiring.runtime;
