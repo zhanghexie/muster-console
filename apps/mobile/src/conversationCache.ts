@@ -165,6 +165,7 @@ function boundedSnapshot(snapshot: CachedMobileSnapshot, limit: number): Uint8Ar
 
 function boundedThread(thread: CachedMobileThread, limit: number, maximumMessages: number): Uint8Array | undefined {
   const { messages, olderThan, historyCheckpoints, ...view } = thread;
+  if (!messages.length && olderThan !== undefined) return undefined;
   const checkpoints = new Map(historyCheckpoints);
   const retainedCheckpoints: MobileHistoryCheckpoint[] = [];
   const latest: MobileMessage[] = [];

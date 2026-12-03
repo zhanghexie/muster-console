@@ -1382,6 +1382,98 @@ test('finds recent visible messages behind pages containing only desktop activit
   expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 24 });
 });
 
+test('only-hidden pages preserve the cached transcript and its cursor across an offline cold open', async () => {
+  jest.useFakeTimers();
+  const rows = Array.from({ length: 145 }, (_, index) => message(`turn-${index + 1}`, index + 1));
+  const saved = historyPage(rows.slice(-120), 25);
+  const history = fakeHistory(historyPage([], 217), new Map([
+    [217, historyPage([], 193)], [193, historyPage([], 169)], [169, historyPage([], 145)],
+  ]));
+  let stored = saved;
+  mockThread.mockImplementation(async () => stored);
+  mockWriteThread.mockImplementation(async (_scope, data: MobileThread) => { stored = data; });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(history.request.mock.calls.flatMap(([action]) => action.type === 'thread' ? [action.before] : []))
+    .toEqual([undefined, 217, 193, 169]);
+  expect(client.getSnapshot().thread?.data).toEqual(saved);
+  expect(mockWriteThread).not.toHaveBeenCalled();
+
+  const restarted = new MobileController();
+  restarted.updateNetworkRoute(null);
+  await restarted.start();
+  await restarted.getSnapshot().openThread(ref);
+  expect(restarted.getSnapshot().thread?.data).toEqual(saved);
+});
+
+test.each([false, true])('continues an empty bounded scan on later polls and reads only the discovered reply (revisions: %s)', async revisions => {
+  jest.useFakeTimers();
+  const preview = '隐藏活动之前的新回复';
+  const updated = { ...active, updatedAt: 151, preview };
+  const rows = Array.from({ length: 145 }, (_, index) => message(`turn-${index + 1}`, index + 1));
+  const saved = historyPage(rows.slice(-120), 25);
+  const reply = message('buried-reply', 151, preview);
+  const revision = 'f'.repeat(64);
+  const latest = { ...historyPage([], 242), ...updated, ...(revisions ? { revision } : {}) };
+  const older = new Map([
+    [242, historyPage([], 218)], [218, historyPage([], 194)], [194, historyPage([], 170)],
+    [170, historyPage([], 146)], [146, historyPage([...rows.slice(-23), reply], 122)],
+  ]);
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type !== 'thread') return snapshot(updated);
+    if (action.before !== undefined) return older.get(action.before);
+    if (action.revision === revision) return { type: 'threadUnchanged', revision };
+    return latest;
+  });
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request, supportsThreadRevisions: revisions },
+    host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  mockThread.mockResolvedValue(saved);
+  const client = new MobileController();
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  const beforeRequests = () => request.mock.calls.flatMap(([action]) => action.type === 'thread' ? [action.before] : []);
+  expect(beforeRequests()).toEqual([undefined, 242, 218, 194]);
+  expect(client.getSnapshot().unreadRecent).toEqual([ref]);
+  expect(mockWriteThread).not.toHaveBeenCalled();
+
+  await jest.advanceTimersByTimeAsync(1_300);
+  expect(beforeRequests()).toEqual([undefined, 242, 218, 194, undefined, 170, 146]);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [...saved.messages, reply], olderThan: 25 });
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+  expect(mockWriteThread).toHaveBeenCalledTimes(1);
+  await jest.advanceTimersByTimeAsync(1_300);
+  expect(beforeRequests()).toEqual([undefined, 242, 218, 194, undefined, 170, 146, undefined]);
+  expect(mockWriteThread).toHaveBeenCalledTimes(1);
+  client.setForeground(false);
+});
+
+test('a reset observed while the hidden-page scan is unfinished clears the cache without visiting the old cursor', async () => {
+  jest.useFakeTimers();
+  const saved = historyPage([message('old-reply', 1)], 12);
+  const history = fakeHistory(historyPage([], 100), new Map([
+    [100, historyPage([], 76)], [76, historyPage([], 52)], [52, historyPage([], 28)],
+  ]));
+  mockThread.mockResolvedValue(saved);
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+
+  history.setLatest(historyPage([]));
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(history.request.mock.calls.flatMap(([action]) => action.type === 'thread' ? [action.before] : []))
+    .toEqual([undefined, 100, 76, 52, undefined]);
+  expect(client.getSnapshot().thread?.data).toEqual(historyPage([]));
+  expect(mockWriteThread).toHaveBeenCalledTimes(1);
+  expect(mockWriteThread).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ messages: [], olderThan: undefined }));
+  client.setForeground(false);
+});
+
 test('does not insert an in-flight older page after a different active cursor arrives', async () => {
   jest.useFakeTimers();
   let finish!: (page: MobileThread) => void;

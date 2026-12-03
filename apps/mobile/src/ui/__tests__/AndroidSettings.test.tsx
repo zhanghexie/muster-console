@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { AppState, type AppStateStatus } from 'react-native';
 import { AndroidRemoteNotificationsError, openAndroidRemoteNotificationSettings, startAndroidRemoteConnection,
   stopAndroidRemoteConnection } from '../../androidRemoteConnection';
 import {
@@ -22,12 +23,21 @@ jest.mock('../../update/androidUpdate', () => ({
 
 const release = { versionCode: 2, versionName: '0.1.2', sizeBytes: 1048576 };
 const installed = { enabled: true, versionCode: 1, versionName: '0.1.1', available: null, downloaded: null };
+const initialAppState = AppState.currentState;
 
 beforeEach(() => {
   jest.resetAllMocks();
+  AppState.currentState = 'active';
+  jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() });
   jest.mocked(addAndroidUpdateInstallListener).mockReturnValue(() => {});
   jest.mocked(addAndroidUpdateProgressListener).mockReturnValue(() => {});
   jest.mocked(addAndroidUpdateDownloadListener).mockReturnValue(() => {});
+});
+
+afterEach(() => {
+  AppState.currentState = initialAppState;
+  jest.restoreAllMocks();
+  jest.useRealTimers();
 });
 
 test('Android background connection only starts on explicit action and can be stopped', async () => {
@@ -85,6 +95,74 @@ test('updates require a separate install action after the verified download', as
   fireEvent.press(await screen.findByRole('button', { name: '安装更新' }));
   expect(await screen.findByRole('button', { name: '打开安装权限设置' })).toBeTruthy();
   expect(requestAndroidUpdateInstall).toHaveBeenCalledWith(release.versionCode);
+});
+
+test('a transient first update status failure recovers without leaving Settings', async () => {
+  jest.useFakeTimers();
+  jest.mocked(getAndroidUpdateStatus).mockRejectedValueOnce(new Error('更新服务尚未启动。'))
+    .mockResolvedValue({ ...installed, available: release });
+  jest.mocked(checkAndroidUpdate).mockResolvedValue(release);
+  render(<AndroidUpdatePanel />);
+  await act(async () => { await Promise.resolve(); });
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(1);
+  await act(async () => { await jest.advanceTimersByTimeAsync(1_000); });
+
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(2);
+  await act(async () => fireEvent.press(screen.getByRole('button', { name: '检查更新' })));
+  expect(checkAndroidUpdate).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('button', { name: '下载更新' })).toBeEnabled();
+});
+
+test('update status stops automatic retry and recovers only once on the next foreground transition', async () => {
+  jest.useFakeTimers();
+  let change!: (state: AppStateStatus) => void;
+  const remove = jest.fn();
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, onChange) => {
+    change = onChange;
+    return { remove };
+  });
+  let resolveStatus!: (value: AndroidUpdateStatus) => void;
+  jest.mocked(getAndroidUpdateStatus).mockRejectedValueOnce(new Error('更新服务尚未启动。'))
+    .mockRejectedValueOnce(new Error('更新服务尚未启动。'))
+    .mockImplementation(() => new Promise(resolve => { resolveStatus = resolve; }));
+  const mounted = render(<AndroidUpdatePanel />);
+  await act(async () => { await Promise.resolve(); });
+  await act(async () => { await jest.advanceTimersByTimeAsync(60_000); });
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(2);
+
+  act(() => {
+    change('active');
+    change('background');
+    change('active');
+    change('active');
+    change('background');
+    change('active');
+  });
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(3);
+  await act(async () => resolveStatus({ ...installed, enabled: false }));
+  expect(screen.queryByRole('button', { name: '检查更新' })).toBeNull();
+  act(() => {
+    change('background');
+    change('active');
+  });
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(3);
+  mounted.unmount();
+  expect(remove).toHaveBeenCalledTimes(1);
+});
+
+test('leaving Settings cancels an already scheduled status retry', async () => {
+  jest.useFakeTimers();
+  const schedule = jest.spyOn(globalThis, 'setTimeout');
+  const cancel = jest.spyOn(globalThis, 'clearTimeout');
+  jest.mocked(getAndroidUpdateStatus).mockRejectedValueOnce(new Error('更新服务尚未启动。'));
+  const mounted = render(<AndroidUpdatePanel />);
+  await act(async () => { await Promise.resolve(); });
+  const retry = schedule.mock.calls.findIndex(([, delay]) => delay === 500);
+  expect(retry).toBeGreaterThanOrEqual(0);
+  mounted.unmount();
+  expect(cancel).toHaveBeenCalledWith(schedule.mock.results[retry]?.value);
+  await act(async () => { await jest.advanceTimersByTimeAsync(60_000); });
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(1);
 });
 
 test('recovers to downloading on the same settings page when the native verifier clears an invalid saved APK', async () => {
@@ -154,11 +232,20 @@ test('reopened settings follows active native progress and reconciles completion
   expect(requestAndroidUpdateInstall).not.toHaveBeenCalled();
 });
 
-test('a terminal native event wins over an outstanding mount snapshot', async () => {
+test.each([
+  ['an outstanding mount snapshot', false],
+  ['an outstanding retry snapshot', true],
+] as const)('a terminal native event wins over %s', async (_label, retried) => {
   let finishFirst!: (status: AndroidUpdateStatus) => void;
-  jest.mocked(getAndroidUpdateStatus).mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+  const getStatus = jest.mocked(getAndroidUpdateStatus);
+  if (retried) {
+    jest.useFakeTimers();
+    getStatus.mockRejectedValueOnce(new Error('更新服务尚未启动。'));
+  }
+  getStatus.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
     .mockResolvedValueOnce({ ...installed, available: release, downloaded: release });
   render(<AndroidUpdatePanel />);
+  if (retried) await act(async () => { await jest.advanceTimersByTimeAsync(1_000); });
   const [[terminal]] = jest.mocked(addAndroidUpdateDownloadListener).mock.calls;
   await act(async () => terminal({ versionCode: release.versionCode, state: 'completed' }));
   expect(await screen.findByRole('button', { name: '安装更新' })).toBeEnabled();

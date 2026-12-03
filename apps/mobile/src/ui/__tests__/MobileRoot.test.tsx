@@ -491,7 +491,7 @@ test('opening an unmeasured feed scrolls to the native end and bounds alignment 
 });
 
 test('drafts are scoped to the host and failed sends preserve the pending text for retry', async () => {
-  const send = jest.fn<Promise<void>, [MobileThreadRef, string]>().mockRejectedValueOnce(new Error('连接中断')).mockResolvedValueOnce(undefined);
+  const send = jest.fn<Promise<void>, [MobileThreadRef, string]>().mockRejectedValueOnce(new Error('连接中断'));
   const first = opened('desk');
   const second = opened('remote');
   const model = makeModel({ send, devices: hosts.map((host) => ({ ...host, state: 'online' })) });
@@ -505,9 +505,15 @@ test('drafts are scoped to the host and failed sends preserve the pending text f
   await act(async () => fireEvent.press(screen.getByTestId('send-message')));
   expect(screen.getByText('连接中断')).toBeOnTheScreen();
   expect(screen.getByTestId('composer-input')).toHaveProp('value', '第一台的草稿');
+  send.mockImplementationOnce(async (ref) => {
+    model.rememberDraftText(ref, '');
+    view.rerender(<MobileRoot model={{ ...model, thread: first }} />);
+  });
   await act(async () => fireEvent.press(screen.getByTestId('send-message')));
   expect(send).toHaveBeenLastCalledWith(first.ref, '第一台的草稿');
   expect(screen.getByTestId('composer-input')).toHaveProp('value', '');
+  view.rerender(<MobileRoot model={{ ...model, thread: second }} />);
+  expect(screen.getByTestId('composer-input')).toHaveProp('value', '第二台的草稿');
 });
 
 test('saved drafts arrive without remounting the input and an unavailable thread clears its previous draft from view', () => {
@@ -526,14 +532,20 @@ test('saved drafts arrive without remounting the input and an unavailable thread
 
 test('a restored draft can be sent without editing it again', async () => {
   const thread = opened('desk');
+  const savedDraft = '之前输入的文字';
   let restored: string | undefined;
-  const model = makeModel({ thread, draftText: () => restored });
+  const send = jest.fn<Promise<void>, [MobileThreadRef, string]>();
+  const model = makeModel({ thread, send, draftText: () => restored });
   const view = render(<MobileRoot model={model} />);
   expect(screen.getByTestId('send-message')).toBeDisabled();
-  restored = '之前输入的文字';
+  restored = savedDraft;
   view.rerender(<MobileRoot model={{ ...model }} />);
+  send.mockImplementationOnce(async () => {
+    restored = undefined;
+    view.rerender(<MobileRoot model={{ ...model }} />);
+  });
   await act(async () => fireEvent.press(screen.getByTestId('send-message')));
-  expect(model.send).toHaveBeenCalledWith(thread.ref, restored);
+  expect(send).toHaveBeenCalledWith(thread.ref, savedDraft);
   expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
 });
 

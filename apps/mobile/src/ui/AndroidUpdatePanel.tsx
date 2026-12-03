@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { AppState, StyleSheet, Text, View } from 'react-native';
 import {
   addAndroidUpdateDownloadListener, addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate, downloadAndroidUpdate,
   getAndroidUpdateStatus, openAndroidUpdatePermissionSettings, requestAndroidUpdateInstall,
@@ -17,6 +17,7 @@ interface DownloadAttempt {
 }
 
 const downloadFailure = '无法下载更新，请检查网络后重试。';
+const initialStatusRetryDelayMs = 500;
 
 export function AndroidUpdatePanel() {
   const { colors } = useMobileTheme();
@@ -34,6 +35,8 @@ export function AndroidUpdatePanel() {
   const currentAction = useRef<UpdateAction | undefined>(undefined);
   const currentStatus = useRef<AndroidUpdateStatus | undefined>(undefined);
   const statusRevision = useRef(0);
+  const statusRequest = useRef<number | undefined>(undefined);
+  const scheduleInitialStatusRetry = useRef<(() => void) | undefined>(undefined);
   const download = useRef<DownloadAttempt | undefined>(undefined);
   const earlyProgress = useRef<AndroidUpdateProgress | undefined>(undefined);
 
@@ -61,8 +64,18 @@ export function AndroidUpdatePanel() {
 
   async function refreshStatus() {
     const revision = ++statusRevision.current;
-    const value = await getAndroidUpdateStatus();
-    if (mounted.current && revision === statusRevision.current) applyStatus(value);
+    statusRequest.current = revision;
+    try {
+      const value = await getAndroidUpdateStatus();
+      if (mounted.current && revision === statusRevision.current) applyStatus(value);
+    } catch (failure) {
+      if (mounted.current && revision === statusRevision.current && !currentStatus.current) {
+        scheduleInitialStatusRetry.current?.();
+      }
+      throw failure;
+    } finally {
+      if (statusRequest.current === revision) statusRequest.current = undefined;
+    }
   }
 
   async function settleDownload(attempt: DownloadAttempt, event: AndroidUpdateDownloadEvent, verified?: AndroidUpdateRelease) {
@@ -91,6 +104,32 @@ export function AndroidUpdatePanel() {
 
   useEffect(() => {
     mounted.current = true;
+    let foreground = AppState.currentState === null || AppState.currentState === 'active';
+    let initialRetryScheduled = false;
+    let initialRetry: ReturnType<typeof setTimeout> | undefined;
+    function readInitialStatus() {
+      if (mounted.current && foreground && !currentStatus.current && statusRequest.current === undefined) {
+        void refreshStatus().catch(() => {});
+      }
+    }
+    function cancelInitialRetry() {
+      if (initialRetry !== undefined) clearTimeout(initialRetry);
+      initialRetry = undefined;
+    }
+    scheduleInitialStatusRetry.current = () => {
+      if (initialRetryScheduled || !foreground) return;
+      initialRetryScheduled = true;
+      initialRetry = setTimeout(() => {
+        initialRetry = undefined;
+        readInitialStatus();
+      }, initialStatusRetryDelayMs);
+    };
+    const appState = AppState.addEventListener('change', state => {
+      const wasForeground = foreground;
+      foreground = state === 'active';
+      if (!foreground) cancelInitialRetry();
+      else if (!wasForeground) readInitialStatus();
+    });
     const removeProgress = addAndroidUpdateProgressListener(event => {
       if (!mounted.current || event.sizeBytes <= 0) return;
       const active = download.current;
@@ -125,10 +164,14 @@ export function AndroidUpdatePanel() {
         void refreshStatus().catch(() => {});
       }
     });
-    void refreshStatus().catch(() => {});
+    readInitialStatus();
     return () => {
       mounted.current = false;
       statusRevision.current++;
+      statusRequest.current = undefined;
+      scheduleInitialStatusRetry.current = undefined;
+      cancelInitialRetry();
+      appState.remove();
       removeProgress();
       removeDownload();
       removeInstall();

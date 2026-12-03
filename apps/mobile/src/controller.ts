@@ -103,6 +103,7 @@ interface Detail {
   paged: boolean;
   latestPageVersion?: string;
   latestPageRevision?: { connection: MobileConnection; value: string };
+  hiddenHistory?: { connection: MobileConnection; epoch: number; head: string; before: number };
   savedVersion?: string;
 }
 
@@ -341,6 +342,7 @@ export class MobileController {
     if (this.detail) {
       this.detail.read = undefined;
       this.detail.paging = undefined;
+      this.detail.hiddenHistory = undefined;
     }
     this.publish();
     if (reconnecting) {
@@ -1012,6 +1014,7 @@ export class MobileController {
       this.detail.savedVersion = undefined;
       this.detail.latestPageVersion = undefined;
       this.detail.latestPageRevision = undefined;
+      this.detail.hiddenHistory = undefined;
       this.detail.cachedFirstMessageId = undefined;
       this.detail.historyCheckpoints.clear();
       this.detail.paged = false;
@@ -1070,18 +1073,36 @@ export class MobileController {
         if (detail.cacheRead) await detail.cacheRead;
         if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection) return;
         const recoveredDrafts = slot.deniedThreads.delete(key) || detail.view.draftDenied;
-        const version = supportsRevisions ? undefined : JSON.stringify(latest);
-        if (version !== undefined && detail.latestPageVersion === version && detail.view.data && !detail.view.error) {
+        const head = supportsRevisions && revision !== undefined ? revision : JSON.stringify(latest);
+        if (!supportsRevisions && detail.latestPageVersion === head && detail.view.data && !detail.view.error) {
           this.markRecentRead(detail, activityBeforeRequest);
           return;
         }
-        const joined = await this.joinLoadedHistory(detail, slot, connection, latest);
+        const hidden = detail.hiddenHistory;
+        const resumeBefore = hidden?.connection === connection && hidden.epoch === epoch && hidden.head === head
+          ? hidden.before : undefined;
+        const joined = await this.joinLoadedHistory(detail, slot, connection, latest, epoch, resumeBefore);
         if (!joined || this.networkEpoch !== epoch || this.detail !== detail || slot.connection !== connection) return;
         const { data: next, checkpoints } = joined;
+        if (!next.messages.length && next.olderThan !== undefined) {
+          // These pages contained desktop-only activity. Keep the last readable
+          // transcript and search farther on the next poll of the same head.
+          detail.hiddenHistory = { connection, epoch, head, before: next.olderThan };
+          detail.latestPageVersion = undefined;
+          detail.latestPageRevision = undefined;
+          const retained = detail.view.data?.messages.length ? detail.view.data : next;
+          if (retained !== detail.view.data || detail.view.loading || detail.view.error || recoveredDrafts) {
+            detail.view = { ...detail.view, data: retained, draftDenied: undefined, loading: false, error: undefined };
+            if (recoveredDrafts) void this.restoreComposerDrafts(slot, detail);
+            this.publish();
+          }
+          return;
+        }
+        detail.hiddenHistory = undefined;
         detail.historyCheckpoints = checkpoints;
         detail.paged ||= next.olderThan !== latest.olderThan;
         detail.cachedFirstMessageId = undefined;
-        detail.latestPageVersion = version;
+        detail.latestPageVersion = supportsRevisions ? undefined : head;
         detail.latestPageRevision = supportsRevisions && revision !== undefined ? { connection, value: revision } : undefined;
         detail.view = { ...detail.view, data: next, draftDenied: undefined, loading: false, error: undefined };
         this.persistThread(slot, detail, next);
@@ -1104,20 +1125,20 @@ export class MobileController {
     return work;
   }
 
-  private async joinLoadedHistory(detail: Detail, slot: DeviceSlot, connection: MobileConnection,
-    live: MobileThread): Promise<{ data: MobileThread; checkpoints: Map<string, number> } | undefined> {
+  private async joinLoadedHistory(detail: Detail, slot: DeviceSlot, connection: MobileConnection, live: MobileThread,
+    epoch: number, resumeBefore?: number): Promise<{ data: MobileThread; checkpoints: Map<string, number> } | undefined> {
     const { id, kind } = detail.view.ref;
     const checkpoints = new Map<string, number>();
     rememberHistoryCheckpoint(checkpoints, live);
     const result = (data: MobileThread, keepCached = false) => ({
       data, checkpoints: keepCached ? new Map([...detail.historyCheckpoints, ...checkpoints]) : checkpoints,
     });
-    let next = live;
+    let next = resumeBefore === undefined ? live : { ...live, olderThan: resumeBefore };
     for (let fetched = 0; ; fetched++) {
       const before = next.olderThan;
       if (before === undefined) return result(next);
       const previous = detail.paged ? detail.view.data : undefined;
-      if (previous) {
+      if (previous && next.messages.length) {
         const cachedCursor = previous.olderThan ?? 0;
         const sameBoundary = detail.historyCheckpoints.get(next.messages[0]?.id ?? '') === before;
         if (before < cachedCursor || (before === cachedCursor && !sameBoundary)) return result(next);
@@ -1144,7 +1165,8 @@ export class MobileController {
         return result(next);
       }
       const earlier = await connection.request({ type: 'thread', target: { kind, id }, before });
-      if (this.detail !== detail || this.slots.get(detail.view.ref.hostId) !== slot || slot.connection !== connection) return;
+      if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(detail.view.ref.hostId) !== slot ||
+          slot.connection !== connection) return;
       if (earlier.type !== 'thread' || (earlier.olderThan !== undefined && earlier.olderThan >= before)) {
         throw new MobileConnectionError('电脑返回了不支持的会话分页。', 'protocol');
       }

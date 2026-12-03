@@ -488,6 +488,21 @@ test('a body too large for an empty cache record cannot erase durable history', 
   expect(await reopened.readThread(first, original.target)).toEqual(cleared);
 });
 
+test('a nonterminal empty page cannot overwrite a durable transcript, but a complete empty thread can', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const original = { ...thread('visible', 'readable history', 8), olderThan: 24 };
+  await cache.writeThread(first, original);
+  await cache.writeThread(first, { ...original, messages: [], olderThan: 120 });
+
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  expect(await restarted.readThread(first, original.target)).toEqual(original);
+  const cleared = { ...original, messages: [], olderThan: undefined };
+  await restarted.writeThread(first, cleared);
+  expect(await restarted.readThread(first, original.target)).toEqual(cleared);
+});
+
 test('a byte-clipped thread retains the nearest valid checkpoint without using the discarded prefix cursor', async () => {
   const original = thread('long', '长正文'.repeat(16), 6);
   const checkpoint = [original.messages[4]!.id, 43] as const;
