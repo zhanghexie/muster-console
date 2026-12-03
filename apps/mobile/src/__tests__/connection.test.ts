@@ -41,6 +41,8 @@ class MockChannel extends MockEvents {
     this.readyState = 'closed';
     mockChannelClosed();
   }
+
+  send() {}
 }
 
 const OFFER = 'v=0\r\ns=phone\r\n';
@@ -55,9 +57,12 @@ const mockPeerClosed = jest.fn();
 const mockAppliedAnswer = jest.fn();
 let mockNonce = 0;
 let mockGatherMs = 0;
+let mockPeer: MockPeer;
 
 class MockPeer extends MockEvents {
   readonly channel = new MockChannel();
+  connectionState = 'new';
+  iceConnectionState = 'new';
   iceGatheringState = mockGatherMs ? 'gathering' : 'complete';
   localDescription?: { sdp: string };
 
@@ -77,13 +82,15 @@ class MockPeer extends MockEvents {
 
   async setRemoteDescription(description: { sdp: string }) {
     mockAppliedAnswer(description);
+    this.connectionState = 'connected';
+    this.iceConnectionState = 'connected';
     this.channel.open();
   }
 
   close() { mockPeerClosed(); }
 }
 
-jest.mock('react-native-webrtc', () => ({ RTCPeerConnection: jest.fn().mockImplementation(() => new MockPeer()) }));
+jest.mock('react-native-webrtc', () => ({ RTCPeerConnection: jest.fn().mockImplementation(() => (mockPeer = new MockPeer())) }));
 jest.mock('expo-crypto', () => ({ getRandomBytes: (length: number) => new Uint8Array(length).fill(++mockNonce) }));
 
 function invite(endpoints: string[]) {
@@ -186,6 +193,57 @@ test.each([
   jest.spyOn(globalThis, 'fetch').mockImplementation(async endpoint =>
     endpoint === PUBLIC ? response(publicStatus, publicBody) : response(401, { error: 'pairing' }));
   await expect(connect(invite([...endpoints]))).rejects.toMatchObject({ code });
+  expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+});
+
+test('a different desktop at the saved LAN address leaves the pairing retryable', async () => {
+  jest.spyOn(globalThis, 'fetch').mockResolvedValue(response(409, { error: 'connection' }));
+  await expect(connect(invite([LAN]))).rejects.toMatchObject({ code: 'offline' });
+});
+
+test.each([
+  [503, { error: 'unavailable' }, '公网信令可访问'],
+  [504, { error: 'connection' }, '电脑未及时响应'],
+  [502, {}, '手机暂时无法访问公网信令'],
+] as const)('diagnoses public signal failure with HTTP %i', async (status, body, description) => {
+  jest.spyOn(globalThis, 'fetch').mockResolvedValue(response(status, body));
+  await expect(connect(invite([PUBLIC]))).rejects.toMatchObject({ code: 'offline', message: expect.stringContaining(description) });
+});
+
+test('an ICE interruption that recovers keeps the same authenticated channel alive', async () => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const { connection } = await connect(invite([LAN]));
+  const onClose = jest.fn();
+  connection.onClose = onClose;
+  mockPeer.iceConnectionState = 'disconnected';
+  mockPeer.emit('iceconnectionstatechange');
+  await jest.advanceTimersByTimeAsync(3_000);
+  expect(connection.online).toBe(true);
+  mockPeer.iceConnectionState = 'completed';
+  mockPeer.emit('iceconnectionstatechange');
+  await jest.advanceTimersByTimeAsync(5_000);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(connection.online).toBe(true);
+  connection.close();
+});
+
+test('a stale channel closes before a pending request would time out and schedules only one recovery', async () => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const { connection } = await connect(invite([LAN]));
+  const onClose = jest.fn();
+  connection.onClose = onClose;
+  const pending = expect(connection.request({ type: 'snapshot' })).rejects.toMatchObject({
+    code: 'offline', message: '与电脑的直连已中断，请等待重新连接。',
+  });
+  mockPeer.iceConnectionState = 'disconnected';
+  mockPeer.emit('iceconnectionstatechange');
+  await jest.advanceTimersByTimeAsync(2_000);
+  mockPeer.connectionState = 'disconnected';
+  mockPeer.emit('connectionstatechange');
+  await jest.advanceTimersByTimeAsync(1_500);
+  await pending;
+  expect(connection.online).toBe(false);
+  expect(onClose).toHaveBeenCalledTimes(1);
   expect(mockPeerClosed).toHaveBeenCalledTimes(1);
 });
 

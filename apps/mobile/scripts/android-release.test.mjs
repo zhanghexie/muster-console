@@ -4,8 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
-import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo } from './android-release.mjs';
+import { buildDirectRelease, directBuildCommands, directBuildEnvironment, planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
+import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkRuntime } from './android-release.mjs';
 
 const fingerprint = 'ab'.repeat(32);
 const badging = "package: name='com.muster.mobile' versionCode='22' versionName='0.2.2'";
@@ -57,6 +57,30 @@ test('direct release accepts only a unique application-level update endpoint in 
   assert.equal(readApkUpdateChannel(app + androidUpdateMetadata() + '\n' + androidUpdateMetadata()), null);
 });
 
+test('direct release rejects development APKs and APKs missing the native runtime or private installer', () => {
+  const manifest = [
+    '    E: application (line=80)',
+    androidUpdateMetadata(),
+    '      E: receiver (line=110)',
+    '        A: android:name(0x01010003)="expo.modules.musterandroidupdater.UpdateInstallReceiver"',
+    '        A: android:exported(0x01010010)=(type 0x12)0x0',
+  ].join('\n');
+  const paths = ['assets/index.android.bundle', 'classes.dex', ...['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'].flatMap(abi =>
+    ['libhermesvm.so', 'libreactnative.so', 'libjingle_peerconnection_so.so'].map(file => `lib/${abi}/${file}`))].join('\n');
+  assert.doesNotThrow(() => verifyApkRuntime(badging, manifest, paths));
+  assert.throws(() => verifyApkRuntime(badging, manifest, paths.replace('assets/index.android.bundle', 'assets/debug.bundle')),
+    /standalone.*JavaScript/);
+  assert.throws(() => verifyApkRuntime(badging, manifest, paths.replace('lib/armeabi-v7a/libjingle_peerconnection_so.so', '')),
+    /armeabi-v7a/);
+  assert.throws(() => verifyApkRuntime(badging, manifest.replace('0x12)0x0', '0x12)0xffffffff'), paths),
+    /private Android update receiver/);
+  assert.throws(() => verifyApkRuntime(badging, manifest.replace('      E: receiver', '      E: activity'), paths),
+    /private Android update receiver/);
+  assert.throws(() => verifyApkRuntime(badging + '\napplication-debuggable\n', manifest, paths), /non-debuggable/);
+  assert.throws(() => verifyApkRuntime(badging, manifest.replace(androidUpdateMetadata(),
+    '      A: android:testOnly(0x01010272)=(type 0x12)0xffffffff\n' + androidUpdateMetadata()), paths), /non-test/);
+});
+
 const signer = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const trust = { key: signer.publicKey, fingerprint };
 const version = {
@@ -95,6 +119,41 @@ test('release verification rejects unauthentic, externally directed and noncanon
   assert.throws(() => readSignedRelease(signedManifest({ ...version, apkPath: '//evil.test/muster.apk' }), trust), /fields do not match/);
   assert.throws(() => readSignedRelease(Buffer.from(signedManifest(version).toString('ascii').replace(/\n$/, '=\n')), trust),
     /Cannot authenticate/);
+});
+
+test('isolated build uses the authenticated plan and ignores stale build-version and channel environment', async () => {
+  const plan = await planDirectRelease({ url: channelUrl, trust, versionName: '0.2.0', first: true });
+  const env = {
+    MUSTER_ANDROID_UPDATE_URL: 'https://old.test/latest.jws',
+    MUSTER_ANDROID_VERSION_CODE: '33',
+    MUSTER_MOBILE_VERSION_NAME: '2.0.0',
+    MUSTER_ANDROID_KEYSTORE: 'release-fixture.p12',
+    MUSTER_ANDROID_KEYSTORE_PASSWORD: 'test-password',
+    MUSTER_ANDROID_KEY_ALIAS: 'test-alias',
+  };
+  const buildEnv = directBuildEnvironment(plan, trust, env, true);
+  assert.equal(buildEnv.MUSTER_ANDROID_UPDATE_URL, channelUrl);
+  assert.equal(buildEnv.MUSTER_ANDROID_VERSION_CODE, '1');
+  assert.equal(buildEnv.MUSTER_MOBILE_VERSION_NAME, '0.2.0');
+  assert.equal(buildEnv.EXPO_NO_DOTENV, '1');
+  assert.equal(buildEnv.EXPO_OFFLINE, '1');
+  assert.equal(env.MUSTER_ANDROID_VERSION_CODE, '33');
+  assert.throws(() => directBuildEnvironment({ ...plan, versionCode: 33 }, trust, env, false), /follow the signed channel/);
+  assert.throws(() => directBuildEnvironment(plan, trust, { ...env, MUSTER_ANDROID_KEYSTORE: '' }, false), /keystore/);
+  await assert.rejects(buildDirectRelease({ plan, trust, sourceCommit: 'HEAD' }), /full Android source commit SHA/);
+});
+
+test('isolated build selects the proper Windows, macOS and Linux wrappers and preserves path arguments', () => {
+  const android = join(tmpdir(), 'app source', 'android');
+  const npm = join(tmpdir(), 'node distribution', 'npm-cli.js');
+  const windows = directBuildCommands(android, undefined, true, 'win32');
+  assert.deepEqual(windows.install, ['cmd.exe', '/d', '/c', 'npm.cmd', 'ci', '--no-audit', '--no-fund', '--offline']);
+  assert.deepEqual(windows.assemble, ['cmd.exe', '/d', '/c', 'gradlew.bat', ':app:assembleRelease', '--no-daemon', '--offline']);
+  for (const platform of ['darwin', 'linux']) {
+    const commands = directBuildCommands(android, npm, false, platform);
+    assert.deepEqual(commands.prebuild, [process.execPath, npm, 'run', 'prebuild', '--', '--platform', 'android']);
+    assert.deepEqual(commands.assemble, [join(android, 'gradlew'), ':app:assembleRelease', '--no-daemon']);
+  }
 });
 
 test('the checksum supplied by the approver gates local and deployed verification', async () => {

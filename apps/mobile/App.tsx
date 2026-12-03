@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Linking } from 'react-native';
 import { parseMobileInvite } from '@muster/mobile-protocol/wire';
+import { getAndroidNetworkRoute, subscribeAndroidNetworkRoute } from './src/androidNetworkRoute';
 import { getAndroidRemoteConnectionStatus, stopAndroidRemoteConnection, subscribeAndroidRemoteConnection,
   type AndroidRemoteConnectionStatus } from './src/androidRemoteConnection';
 import { MobileController } from './src/controller';
@@ -8,7 +9,7 @@ import { AndroidRemoteSettings } from './src/ui/AndroidRemoteSettings';
 import { AndroidUpdatePanel } from './src/ui/AndroidUpdatePanel';
 import { MobileRoot, type IncomingMobileInvite } from './src/ui/MobileRoot';
 
-const controller = new MobileController();
+const controller = new MobileController(getAndroidNetworkRoute);
 
 export default function App() {
   const model = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
@@ -38,10 +39,17 @@ export default function App() {
       revision += 1;
       applyBackground({ available: true, running: event.running });
     });
+    const removeNetworkRoute = subscribeAndroidNetworkRoute(route => {
+      if (!mounted) return;
+      const current = getAndroidNetworkRoute();
+      controller.updateNetworkRoute(current === undefined ? route : current);
+    });
+    controller.updateNetworkRoute(getAndroidNetworkRoute());
     controller.setForeground(AppState.currentState === null || AppState.currentState === 'active');
     syncBackground();
     void controller.start();
     const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') controller.updateNetworkRoute(getAndroidNetworkRoute());
       controller.setForeground(state === 'active');
       if (state === 'active') syncBackground();
     });
@@ -52,6 +60,7 @@ export default function App() {
       subscription.remove();
       linking.remove();
       removeRemoteConnection();
+      removeNetworkRoute();
       controller.setForeground(false);
     };
   }, []);

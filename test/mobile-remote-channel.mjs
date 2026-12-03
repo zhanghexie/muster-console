@@ -150,7 +150,9 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     await client.setLocalDescription(await client.createOffer());
     const offer = makeOffer(invite, client.localDescription.sdp);
     assert.equal((await post(signaling.url, { ...offer, deviceName: 'Different name' })).status, 401);
-    assert.equal((await post(signaling.url, { ...offer, hostId: '00'.repeat(16) })).status, 401);
+    const differentHost = { ...invite, host: { ...invite.host, id: '00'.repeat(16) } };
+    assert.deepEqual(await post(signaling.url, makeOffer(differentHost, client.localDescription.sdp)),
+      { status: 409, body: { error: 'connection' } });
     assert.equal((await post(signaling.url, { ...offer, sdp: offer.sdp + 'a=candidate:1 1 udp 1 127.0.0.1 3000 typ relay\r\n' })).status, 400);
     assert.equal(host.list().length, 0);
     const accepted = await post(signaling.url, offer);

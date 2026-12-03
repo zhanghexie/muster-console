@@ -1,9 +1,11 @@
+import { spawn } from 'node:child_process';
 import { X509Certificate, createHash, verify } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { copyFile, mkdir, rm, rmdir, stat, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, mkdtemp, rm, rmdir, stat, writeFile } from 'node:fs/promises';
 import { get } from 'node:https';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
   inspectAndroidReleaseApk, manifestHeader, maxApkBytes, maxVersionCode, minApkBytes, packageName,
@@ -12,8 +14,10 @@ import {
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const hexDigest = /^[a-f0-9]{64}$/;
+const commitDigest = /^[a-f0-9]{40}$/;
 const manifestLimit = 16_384;
 const recordLimit = 32_768;
+const checkoutRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
 function channelUrl(value) {
   const url = new URL(value);
@@ -142,7 +146,8 @@ export async function planDirectRelease({ url, trust, versionName, previousFile,
   return plan;
 }
 
-export async function prepareDirectRelease({ plan, trust, apk, directory }) {
+export async function prepareDirectRelease({ plan, trust, apk, directory, sourceCommit, signingEnv }) {
+  if (sourceCommit !== undefined && !commitDigest.test(sourceCommit)) throw new Error('Use a full Android source commit SHA.');
   const { url, previousVersionCode } = validatePlan(plan, trust);
   const inspected = await inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl: url.href });
   if (inspected.versionCode !== plan.versionCode || inspected.versionName !== plan.versionName ||
@@ -150,28 +155,101 @@ export async function prepareDirectRelease({ plan, trust, apk, directory }) {
     throw new Error('APK version or signer does not match the reviewed Android release plan.');
   }
   const release = { ...inspected, apkPath: immutableApkPath(inspected) };
-  const manifest = Buffer.from(signAndroidReleaseManifest(release));
+  const manifest = Buffer.from(signAndroidReleaseManifest(release, signingEnv));
   readSignedRelease(manifest, trust);
-  const approval = Buffer.from(JSON.stringify({ format: 1, plan, manifestSha256: sha256(manifest) }, null, 2) + '\n');
+  const provenance = sourceCommit ? { sourceCommit } : {};
+  const approval = Buffer.from(JSON.stringify({ format: 1, plan, ...provenance, manifestSha256: sha256(manifest) }, null, 2) + '\n');
   const apkName = basename(release.apkPath);
   const destination = join(directory, apkName);
   const manifestFile = join(directory, 'latest.jws');
   const approvalFile = join(directory, 'approval.json');
-  const created = [];
   await mkdir(directory);
   try {
     await copyFile(apk, destination, constants.COPYFILE_EXCL);
-    created.push(destination);
     await verifyArtifact(createReadStream(destination), release);
     await writeFile(manifestFile, manifest, { flag: 'wx' });
-    created.push(manifestFile);
     await writeFile(approvalFile, approval, { flag: 'wx' });
   } catch (error) {
-    await Promise.allSettled(created.map(file => rm(file, { force: true })));
+    await Promise.allSettled([destination, manifestFile, approvalFile].map(file => rm(file, { force: true })));
     await rmdir(directory).catch(() => {});
     throw error;
   }
-  return { approvalSha256: sha256(approval), manifestSha256: sha256(manifest), ...release };
+  return { approvalSha256: sha256(approval), manifestSha256: sha256(manifest), ...release, ...provenance };
+}
+
+function runBuild([command, ...args], cwd, env) {
+  return new Promise((done, fail) => {
+    const child = spawn(command, args, { cwd, env, stdio: ['ignore', 2, 2], windowsHide: true });
+    child.once('error', fail);
+    child.once('close', (code, signal) => {
+      if (code === 0) done();
+      else fail(new Error(`${basename(command)} failed while building the Android release (${signal ?? code}).`));
+    });
+  });
+}
+
+export function directBuildCommands(android, npmCli, offline, platform = process.platform) {
+  const windows = platform === 'win32';
+  const npm = npmCli ? [process.execPath, npmCli] : windows ? ['cmd.exe', '/d', '/c', 'npm.cmd'] : ['npm'];
+  const gradle = windows ? ['cmd.exe', '/d', '/c', 'gradlew.bat'] : [join(android, 'gradlew')];
+  const network = offline ? ['--offline'] : [];
+  return {
+    install: [...npm, 'ci', '--no-audit', '--no-fund', ...network],
+    prebuild: [...npm, 'run', 'prebuild', '--', '--platform', 'android'],
+    assemble: [...gradle, ':app:assembleRelease', '--no-daemon', ...network],
+  };
+}
+
+export function directBuildEnvironment(plan, trust, env, offline) {
+  const { url } = validatePlan(plan, trust);
+  if (!env.MUSTER_ANDROID_KEYSTORE || !env.MUSTER_ANDROID_KEYSTORE_PASSWORD || !env.MUSTER_ANDROID_KEY_ALIAS) {
+    throw new Error('Configure the Android release keystore, password and alias before starting the build.');
+  }
+  return {
+    ...env, EXPO_NO_DOTENV: '1',
+    ...(offline ? { EXPO_OFFLINE: '1' } : {}),
+    MUSTER_ANDROID_UPDATE_URL: url.href,
+    MUSTER_ANDROID_VERSION_CODE: String(plan.versionCode),
+    MUSTER_MOBILE_VERSION_NAME: plan.versionName,
+    MUSTER_ANDROID_KEYSTORE: resolve(env.MUSTER_ANDROID_KEYSTORE),
+  };
+}
+
+export async function buildDirectRelease({ plan, trust, sourceCommit, directory, offline }) {
+  if (typeof sourceCommit !== 'string' || !commitDigest.test(sourceCommit)) throw new Error('Use a full Android source commit SHA.');
+  const signingEnv = directBuildEnvironment(plan, trust, process.env, offline);
+  const setupEnv = { ...signingEnv };
+  delete setupEnv.MUSTER_ANDROID_KEYSTORE;
+  delete setupEnv.MUSTER_ANDROID_KEYSTORE_PASSWORD;
+  delete setupEnv.MUSTER_ANDROID_KEY_ALIAS;
+  delete setupEnv.MUSTER_ANDROID_KEY_PASSWORD;
+  const pathPresent = await lstat(directory).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
+  if (pathPresent) throw new Error('Use a new output directory for the Android release candidate.');
+
+  const scratch = await mkdtemp(join(tmpdir(), 'muster-android-direct-'));
+  const checkout = join(scratch, 'source');
+  const mobile = join(checkout, 'apps', 'mobile');
+  const android = join(mobile, 'android');
+  const commands = directBuildCommands(android, setupEnv.npm_execpath, offline);
+  let checkedOut = false;
+  try {
+    await runBuild(['git', 'worktree', 'add', '--detach', '--quiet', '--', checkout, sourceCommit], checkoutRoot, setupEnv);
+    checkedOut = true;
+    await runBuild(commands.install, mobile, setupEnv);
+    await runBuild(commands.prebuild, mobile, setupEnv);
+    await runBuild(commands.assemble, android, signingEnv);
+    const apk = join(android, 'app', 'build', 'outputs', 'apk', 'release', 'app-release.apk');
+    return await prepareDirectRelease({ plan, trust, apk, directory, sourceCommit, signingEnv });
+  } finally {
+    if (checkedOut) {
+      await runBuild(['git', 'worktree', 'remove', '--force', '--', checkout], checkoutRoot, setupEnv)
+        .then(() => { checkedOut = false; })
+        .catch(() => console.error(`Could not remove the temporary Android release worktree at ${checkout}.`));
+    }
+    if (!checkedOut) await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 export async function verifyDirectRelease({ approvalFile, approvalDigest, trust, phase }) {
@@ -179,7 +257,8 @@ export async function verifyDirectRelease({ approvalFile, approvalDigest, trust,
   const approvalBytes = await limitedFile(approvalFile, recordLimit);
   if (sha256(approvalBytes) !== approvalDigest) throw new Error('Approval record SHA-256 differs from the reviewed record.');
   const approval = JSON.parse(approvalBytes.toString('utf8'));
-  if (approval?.format !== 1 || typeof approval.manifestSha256 !== 'string' || !hexDigest.test(approval.manifestSha256)) {
+  if (approval?.format !== 1 || typeof approval.manifestSha256 !== 'string' || !hexDigest.test(approval.manifestSha256) ||
+      (approval.sourceCommit !== undefined && (typeof approval.sourceCommit !== 'string' || !commitDigest.test(approval.sourceCommit)))) {
     throw new Error('Invalid Android release approval record.');
   }
   const { url, previous, previousVersionCode } = validatePlan(approval.plan, trust);
@@ -213,21 +292,23 @@ export async function verifyDirectRelease({ approvalFile, approvalDigest, trust,
       throw new Error('The channel changed while verifying the deployed APK.');
     }
   }
-  return release;
+  return { ...release, ...(approval.sourceCommit ? { sourceCommit: approval.sourceCommit } : {}) };
 }
 
 const optionTypes = {
   cert: 'string', 'channel-url': 'string', 'version-name': 'string', 'previous-manifest': 'string', 'first-release': 'boolean',
   plan: 'string', apk: 'string', 'output-dir': 'string', approval: 'string', 'approval-sha256': 'string', phase: 'string',
+  commit: 'string', offline: 'boolean',
 };
 const commandOptions = {
   plan: [['cert', 'channel-url', 'version-name'], ['previous-manifest', 'first-release']],
   prepare: [['cert', 'plan', 'apk', 'output-dir'], []],
+  build: [['cert', 'plan', 'commit', 'output-dir'], ['offline']],
   verify: [['cert', 'approval', 'approval-sha256', 'phase'], []],
 };
 
 async function main([command, ...args]) {
-  if (!Object.hasOwn(commandOptions, command)) throw new Error('Use android-direct-release.mjs plan, prepare, or verify.');
+  if (!Object.hasOwn(commandOptions, command)) throw new Error('Use android-direct-release.mjs plan, build, prepare, or verify.');
   const [required, optional] = commandOptions[command];
   const options = Object.fromEntries([...required, ...optional].map(name => [name, { type: optionTypes[name] }]));
   const { values, tokens } = parseArgs({ args, options, tokens: true });
@@ -239,8 +320,11 @@ async function main([command, ...args]) {
     return planDirectRelease({ url: values['channel-url'], trust, versionName: values['version-name'],
       previousFile: values['previous-manifest'], first: values['first-release'] });
   }
-  if (command === 'prepare') {
+  if (command === 'prepare' || command === 'build') {
     const plan = JSON.parse((await limitedFile(values.plan, recordLimit)).toString('utf8'));
+    if (command === 'build') {
+      return buildDirectRelease({ plan, trust, sourceCommit: values.commit, directory: resolve(values['output-dir']), offline: values.offline });
+    }
     return prepareDirectRelease({ plan, trust, apk: values.apk, directory: values['output-dir'] });
   }
   return verifyDirectRelease({ approvalFile: values.approval, approvalDigest: values['approval-sha256'], trust, phase: values.phase });

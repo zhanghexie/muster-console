@@ -14,6 +14,7 @@ import type { MobileDevice, MobileDraftAttachment, MobileModel, MobileOpenThread
 const SNAPSHOT_INTERVAL = 6_000;
 const THREAD_INTERVAL = 1_300;
 const BACKGROUND_INTERVAL = 30_000;
+const MAX_HISTORY_CATCHUP_PAGES = 3;
 const NO_ATTACHMENTS: readonly MobileDraftAttachment[] = [];
 
 interface DeviceSlot {
@@ -41,6 +42,7 @@ interface Detail {
   read?: Promise<void>;
   paging?: Promise<void>;
   paged: boolean;
+  latestPageVersion?: string;
   savedVersion?: string;
 }
 
@@ -63,7 +65,7 @@ function messageFor(error: unknown, fallback: string): string {
 function mergeMessages(older: MobileMessage[], newer: MobileMessage[]): MobileMessage[] {
   const byId = new Map(older.map(item => [item.id, item]));
   for (const item of newer) byId.set(item.id, item);
-  return [...byId.values()].sort((left, right) => left.createdAt - right.createdAt);
+  return [...byId.values()];
 }
 
 async function readDeviceSnapshot(connection: MobileConnection, knownRevision?: string, signal?: AbortSignal): Promise<{
@@ -129,6 +131,8 @@ export class MobileController {
   private detail?: Detail;
   private active = false;
   private keepConnected = false;
+  private networkRoute?: string | null;
+  private networkEpoch = 0;
   private begun?: Promise<void>;
   private snapshotTimer?: ReturnType<typeof setInterval>;
   private threadTimer?: ReturnType<typeof setInterval>;
@@ -137,6 +141,8 @@ export class MobileController {
   private error?: string;
   private pairing = new Map<string, AbortController>();
   private view: MobileModel = this.materialize();
+
+  constructor(private readonly readNetworkRoute: () => string | null | undefined = () => undefined) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -188,6 +194,33 @@ export class MobileController {
     if (this.keepConnected === enabled) return;
     this.keepConnected = enabled;
     this.schedulePolling();
+  }
+
+  updateNetworkRoute(route: string | null | undefined): void {
+    if (route === undefined || route === this.networkRoute) return;
+    const initial = this.networkRoute === undefined;
+    this.networkRoute = route;
+    if (initial && route !== null) return;
+    this.networkEpoch++;
+    for (const slot of this.slots.values()) {
+      if (slot.view.state === 'revoked') continue;
+      this.detach(slot);
+      slot.attempt = undefined;
+      slot.connecting = undefined;
+      slot.scan = undefined;
+      slot.nextAttempt = 0;
+      slot.failures = 0;
+      slot.view = { ...slot.view, state: 'offline', error: route === null ? '手机当前未连接网络。' : undefined };
+    }
+    if (this.detail) {
+      this.detail.read = undefined;
+      this.detail.paging = undefined;
+    }
+    this.publish();
+    if (route !== null && (this.active || this.keepConnected)) {
+      void this.pollDevices(false);
+      void this.readActiveThread();
+    }
   }
 
   private schedulePolling(): void {
@@ -267,8 +300,14 @@ export class MobileController {
     const id = invite.host.id;
     if (this.pairing.has(id)) throw new Error('正在配对这台电脑，请稍等。');
     const attempt = new AbortController();
+    const epoch = this.networkEpoch;
     this.pairing.set(id, attempt);
     let connection: MobileConnection | undefined;
+    const closePending = () => {
+      const pending = connection;
+      connection = undefined;
+      pending?.close();
+    };
     try {
       const result = await connectMobileHost(invite, attempt.signal);
       connection = result.connection;
@@ -291,17 +330,37 @@ export class MobileController {
       this.cache.allow(slot.scope);
       this.slots.set(id, slot);
       if (previous) this.publish();
+      const resumePairing = async () => {
+        closePending();
+        if (this.slots.get(id) !== slot) return;
+        this.publish();
+        await this.connect(slot, true);
+      };
+      if (this.networkEpoch !== epoch || this.networkRoute === null) {
+        await resumePairing();
+        return;
+      }
+      slot.attempt = attempt;
+      attempt.signal.addEventListener('abort', closePending, { once: true });
       try {
         const { data, revision } = await readDeviceSnapshot(connection, undefined, attempt.signal);
-        if (!data) throw new MobileConnectionError('电脑未返回初始列表。', 'protocol');
         if (this.slots.get(id) !== slot) return;
+        if (this.networkEpoch !== epoch) {
+          await resumePairing();
+          return;
+        }
+        if (!data) throw new MobileConnectionError('电脑未返回初始列表。', 'protocol');
         this.attach(slot, connection, data, revision);
         connection = undefined;
       } catch (error) {
-        this.markUnavailable(slot, error);
+        if (this.networkEpoch !== epoch) await resumePairing();
+        else this.markUnavailable(slot, error);
+      } finally {
+        if (slot.attempt === attempt) slot.attempt = undefined;
       }
     } finally {
-      connection?.close();
+      attempt.signal.removeEventListener('abort', closePending);
+      closePending();
       this.pairing.delete(id);
     }
   }
@@ -382,7 +441,7 @@ export class MobileController {
   }
 
   private connect(slot: DeviceSlot, force: boolean): Promise<void> {
-    if (slot.view.state === 'revoked') return Promise.resolve();
+    if (this.networkRoute === null || slot.view.state === 'revoked') return Promise.resolve();
     if (slot.connection?.online) return Promise.resolve();
     if (slot.connecting) return slot.connecting;
     if (!force && Date.now() < slot.nextAttempt) return Promise.resolve();
@@ -392,9 +451,12 @@ export class MobileController {
     this.publish();
     const work = (async () => {
       let connection: MobileConnection | undefined;
+      const cancel = () => connection?.close();
       try {
         const result = await connectMobileHost(slot.invite, attempt.signal);
         connection = result.connection;
+        if (attempt.signal.aborted) return;
+        attempt.signal.addEventListener('abort', cancel, { once: true });
         const { data, revision } = await readDeviceSnapshot(connection, undefined, attempt.signal);
         if (!data) throw new MobileConnectionError('电脑未返回初始列表。', 'protocol');
         if (attempt.signal.aborted || this.slots.get(slot.invite.host.id) !== slot) return;
@@ -404,6 +466,7 @@ export class MobileController {
       } catch (error) {
         if (!attempt.signal.aborted) this.markUnavailable(slot, error);
       } finally {
+        attempt.signal.removeEventListener('abort', cancel);
         connection?.close();
       }
     })();
@@ -462,6 +525,7 @@ export class MobileController {
   private async retryHost(id: string): Promise<void> {
     const slot = this.slots.get(id);
     if (!slot) throw new Error('这台电脑已移除。');
+    if (this.networkRoute === null && slot.view.state !== 'revoked') throw new Error('手机当前未连接网络。');
     await this.scan(slot, true);
     if (!slot.connection?.online) throw new Error(slot.view.error ?? '电脑暂时无法连接。');
   }
@@ -535,6 +599,7 @@ export class MobileController {
     detail.savedVersion = undefined;
     if (this.detail && sameTarget(this.detail.view.ref, ref)) {
       this.detail.savedVersion = undefined;
+      this.detail.latestPageVersion = undefined;
       this.detail.paged = false;
       this.detail.view = { ...this.detail.view, data: undefined, error: error.message, loading: false };
     }
@@ -554,26 +619,27 @@ export class MobileController {
     const ref = detail.view.ref;
     const slot = this.slots.get(ref.hostId);
     if (!slot) return Promise.resolve();
+    const epoch = this.networkEpoch;
     const work = (async () => {
       try {
         await this.connect(slot, force);
-        if (this.detail !== detail) return;
+        if (this.detail !== detail || this.networkEpoch !== epoch) return;
         const connection = slot.connection;
         if (!connection?.online) throw new Error(slot.view.error ?? '请等待电脑重新上线。');
         const data = await connection.request({ type: 'thread', target: { id: ref.id, kind: ref.kind } });
         if (this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection) return;
         if (data.type !== 'thread') throw new Error('电脑没有返回对应的会话。');
         slot.deniedThreads.delete(targetKey(ref));
-        const previous = detail.view.data;
-        const next: MobileThread = detail.paged && previous
-          && data.olderThan !== undefined && data.messages.length > 0
-          ? { ...data, olderThan: previous.olderThan, messages: mergeMessages(
-            previous.messages.filter(message => message.createdAt < data.messages[0]!.createdAt), data.messages) }
-          : data;
+        const version = JSON.stringify(data);
+        if (detail.latestPageVersion === version && detail.view.data && !detail.view.error) return;
+        const next = await this.joinLoadedHistory(detail, slot, connection, data);
+        if (!next || this.detail !== detail || slot.connection !== connection) return;
+        detail.latestPageVersion = version;
         detail.view = { ...detail.view, data: next, loading: false, error: undefined };
         this.persistThread(slot, detail, next);
         this.publish();
       } catch (error) {
+        if (this.networkEpoch !== epoch) return;
         if (this.denyThread(slot, detail, error)) return;
         if (this.detail !== detail) return;
         const text = messageFor(error, '会话未能加载，请检查电脑连接。');
@@ -588,6 +654,34 @@ export class MobileController {
     return work;
   }
 
+  private async joinLoadedHistory(detail: Detail, slot: DeviceSlot, connection: MobileConnection,
+    live: MobileThread): Promise<MobileThread | undefined> {
+    const { id, kind } = detail.view.ref;
+    let next = live;
+    for (let fetched = 0; ; fetched++) {
+      const before = next.olderThan;
+      if (before === undefined) return next;
+      const previous = detail.paged ? detail.view.data : undefined;
+      if (previous) {
+        if (before <= (previous.olderThan ?? 0)) return next;
+        const incomingIds = new Set(next.messages.map(message => message.id));
+        const boundary = previous.messages.findIndex(message => incomingIds.has(message.id));
+        if (boundary >= 0) {
+          return { ...next, olderThan: previous.olderThan, messages: mergeMessages(previous.messages.slice(0, boundary), next.messages) };
+        }
+      } else if (next.messages.length) {
+        return next;
+      }
+      // If the windows don't overlap, fetch the missing pages before reusing
+      // the older cursor. On a large gap keep only the contiguous new window.
+      if (fetched >= MAX_HISTORY_CATCHUP_PAGES) return next;
+      const earlier = await connection.request({ type: 'thread', target: { kind, id }, before });
+      if (this.detail !== detail || this.slots.get(detail.view.ref.hostId) !== slot || slot.connection !== connection) return;
+      if (earlier.type !== 'thread' || (earlier.olderThan !== undefined && earlier.olderThan >= before)) return next;
+      next = { ...next, olderThan: earlier.olderThan, messages: mergeMessages(earlier.messages, next.messages) };
+    }
+  }
+
   private async loadOlder(ref: MobileThreadRef): Promise<void> {
     const detail = this.detail;
     if (!detail || !sameTarget(ref, detail.view.ref)) return;
@@ -595,12 +689,14 @@ export class MobileController {
     const before = detail.view.data?.olderThan;
     const slot = this.slots.get(ref.hostId);
     if (before === undefined || !slot?.connection?.online) return;
+    const epoch = this.networkEpoch;
     const work = (async () => {
       const connection = slot.connection;
       if (!connection) return;
       const data = await connection.request({ type: 'thread', target: { id: ref.id, kind: ref.kind }, before });
       const current = detail.view.data;
-      if (this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection || !current || data.type !== 'thread') return;
+      if (this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection ||
+          current?.olderThan !== before || data.type !== 'thread' || (data.olderThan !== undefined && data.olderThan >= before)) return;
       detail.paged = true;
       const next = { ...current, olderThan: data.olderThan, messages: mergeMessages(data.messages, current.messages) };
       detail.view = {
@@ -611,7 +707,7 @@ export class MobileController {
     })();
     detail.paging = work;
     try { await work; }
-    catch (error) { if (!this.denyThread(slot, detail, error)) throw error; }
+    catch (error) { if (this.networkEpoch === epoch && !this.denyThread(slot, detail, error)) throw error; }
     finally { if (detail.paging === work) detail.paging = undefined; }
   }
 
@@ -663,14 +759,19 @@ export class MobileController {
   }
 
   private async mutate(ref: MobileThreadRef, action: MobileAction, beforeSend?: (connection: MobileConnection) => Promise<void>): Promise<void> {
+    this.updateNetworkRoute(this.readNetworkRoute());
     const slot = this.slots.get(ref.hostId);
-    if (!slot?.connection?.online) throw new Error('电脑未连接，当前操作已保留。');
+    if (!slot) throw new Error('电脑未连接，当前操作已保留。');
     const key = JSON.stringify(action);
     const pending = slot.mutations.get(key);
     if (pending) return pending;
-    const connection = slot.connection;
     const work = (async () => {
+      if (!slot.connection?.online && slot.connecting) await slot.connecting;
+      const connection = slot.connection;
+      if (this.slots.get(ref.hostId) !== slot || !connection?.online) throw new Error('电脑未连接，当前操作已保留。');
       await beforeSend?.(connection);
+      this.updateNetworkRoute(this.readNetworkRoute());
+      if (slot.connection !== connection || !connection.online) throw new Error('网络已切换，当前操作已保留。连接恢复后可重新提交。');
       await this.sendMutation(slot, connection, ref, action, key);
     })();
     slot.mutations.set(key, work);

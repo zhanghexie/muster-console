@@ -17,17 +17,22 @@ import kotlinx.coroutines.withTimeout
 
 private const val START_TIMEOUT_MS = 6_000L
 private const val STOP_TIMEOUT_MS = 6_000L
+private const val ROUTE_EVENT = "onNetworkRouteChanged"
 
 class MusterRemoteConnectionModule : Module() {
   private var owner: Pair<Context, Int>? = null
   private val listener: (ConnectionStatus) -> Unit = { sendEvent(STATUS_EVENT, it.payload()) }
+  private val routes = AndroidNetworkRoutes { token ->
+    sendEvent(ROUTE_EVENT, mapOf("available" to (token != null), "token" to (token ?: "")))
+  }
 
   override fun definition() = ModuleDefinition {
     Name("MusterRemoteConnection")
-    Events(STATUS_EVENT)
+    Events(STATUS_EVENT, ROUTE_EVENT)
 
     OnCreate { RemoteConnectionRun.observe(listener) }
     OnDestroy {
+      routes.stop()
       RemoteConnectionRun.unobserve(listener)
       val previous = owner
       owner = null
@@ -37,6 +42,14 @@ class MusterRemoteConnectionModule : Module() {
       }
     }
 
+    OnStartObserving(ROUTE_EVENT) {
+      appContext.reactContext?.applicationContext?.let(routes::start)
+    }
+    OnStopObserving(ROUTE_EVENT) { routes.stop() }
+    Function("getDefaultNetworkRoute") {
+      val context = appContext.reactContext?.applicationContext ?: error("Android network state is unavailable")
+      routes.read(context)
+    }
     Function("isRunning") { RemoteConnectionRun.running }
     AsyncFunction("start") Coroutine { -> startConnection() }
     AsyncFunction("stop") Coroutine { -> stopConnection() }

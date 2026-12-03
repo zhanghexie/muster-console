@@ -31,6 +31,7 @@ const MAX_SIGNAL_RESPONSE = 160_000;
 const REQUEST_MS = 13_000;
 const UPLOAD_REQUEST_MS = 30_000;
 const ATTACHMENT_SEND_MS = 180_000;
+const DISCONNECTED_GRACE_MS = 3_500;
 type DataChannel = ReturnType<RTCPeerConnection['createDataChannel']>;
 type NativeWebRtcEvent = { data?: unknown };
 type NativeWebRtcListener = (event: NativeWebRtcEvent) => void;
@@ -156,6 +157,8 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
   const hasPublic = attempts.some(route => route.public);
   let localRejected = false;
   let publicRejected = false;
+  let publicHostUnavailable = false;
+  let publicHostTimedOut = false;
   let localHeadStartExpired = false;
   let invalidAnswer: MobileConnectionError | undefined;
   for (const { endpoint, public: publicSignal, timeout, retry } of attempts) {
@@ -186,7 +189,15 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
         }
         continue;
       }
-      if (!response.ok) continue;
+      if (!response.ok) {
+        if (publicSignal && (response.status === 503 || response.status === 504)) {
+          const body = await signalBody(response);
+          if (request.signal.aborted) continue;
+          if (response.status === 503 && body?.error === 'unavailable') publicHostUnavailable = true;
+          if (response.status === 504 && body?.error === 'connection') publicHostTimedOut = true;
+        }
+        continue;
+      }
       const answer = await signalBody(response);
       if (request.signal.aborted) continue;
       const host = ownObject(answer?.host);
@@ -218,9 +229,11 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
       throw new MobileConnectionError('配对码已过期，或这台电脑已撤销手机的授权。', 'pairing');
     }
     if (invalidAnswer) throw invalidAnswer;
+    if (publicHostTimedOut) throw new MobileConnectionError('公网信令已收到请求，但电脑未及时响应。请检查电脑的网络后重试。');
+    if (publicHostUnavailable) throw new MobileConnectionError('公网信令可访问，暂时联系不到这台电脑。请确认 Muster 正在运行，并检查电脑端的公网信令状态。');
   }
   throw new MobileConnectionError(hasPublic
-    ? '找不到这台电脑。请确认两端网络可用，并在电脑端检查公网信令状态。'
+    ? '手机暂时无法访问公网信令。请切换网络后重试。'
     : '找不到这台电脑。请确认 Muster 已打开、手机能访问电脑所在网络，并检查局域网权限。');
 }
 
@@ -244,6 +257,7 @@ export class MobileConnection {
   private snapshotPages = false;
   private pairedSecret?: string;
   private closed = false;
+  private disconnectTimer?: ReturnType<typeof setTimeout>;
   onClose?: (error: Error) => void;
 
   constructor(private readonly pc: RTCPeerConnection, private readonly channel: DataChannel) {
@@ -253,12 +267,9 @@ export class MobileConnection {
     data.addEventListener('open', () => this.checkReady());
     data.addEventListener('close', () => this.close());
     data.addEventListener('error', () => this.close());
-    const closeIfFailed = () => {
-      if (['failed', 'closed'].includes(pc.connectionState) || pc.iceConnectionState === 'failed') this.close();
-    };
     const peer = webRtcEvents(pc);
-    peer.addEventListener('connectionstatechange', closeIfFailed);
-    peer.addEventListener('iceconnectionstatechange', closeIfFailed);
+    peer.addEventListener('connectionstatechange', this.checkTransport);
+    peer.addEventListener('iceconnectionstatechange', this.checkTransport);
   }
 
   get online(): boolean { return this.opened && !this.closed && this.channel.readyState === 'open'; }
@@ -297,6 +308,7 @@ export class MobileConnection {
   close(error: Error = new MobileConnectionError('已断开和电脑的直连。')): void {
     if (this.closed) return;
     this.closed = true;
+    this.clearDisconnectTimer();
     this.readyReject(error);
     for (const waiter of this.pending.values()) {
       clearTimeout(waiter.timer);
@@ -350,6 +362,34 @@ export class MobileConnection {
     if (this.closed || !this.hostReady || this.channel.readyState !== 'open') return;
     this.opened = true;
     this.readyResolve(this.pairedSecret);
+    this.checkTransport();
+  }
+
+  private readonly checkTransport = () => {
+    if (this.closed) return;
+    const state = this.pc.connectionState;
+    const ice = this.pc.iceConnectionState;
+    if (state === 'failed' || state === 'closed' || ice === 'failed' || ice === 'closed') {
+      this.close(new MobileConnectionError(this.opened
+        ? '与电脑的直连已中断，请等待重新连接。'
+        : '电脑已响应配对，当前网络无法建立直连。'));
+      return;
+    }
+    if (!this.opened || (state !== 'disconnected' && ice !== 'disconnected')) {
+      this.clearDisconnectTimer();
+      return;
+    }
+    this.disconnectTimer ??= setTimeout(() => {
+      this.disconnectTimer = undefined;
+      if (this.pc.connectionState === 'disconnected' || this.pc.iceConnectionState === 'disconnected') {
+        this.close(new MobileConnectionError('与电脑的直连已中断，请等待重新连接。'));
+      }
+    }, DISCONNECTED_GRACE_MS);
+  };
+
+  private clearDisconnectTimer(): void {
+    clearTimeout(this.disconnectTimer);
+    this.disconnectTimer = undefined;
   }
 }
 

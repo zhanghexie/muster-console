@@ -40,8 +40,6 @@ Android 端在配置 JDK 17 和 Android SDK 路径后，从手机目录执行 `n
 |---|---|
 | `ANDROID_PUBLIC_CERT` | 供发布命令使用的固定签名证书 PEM 或 DER 文件路径 |
 | `MUSTER_ANDROID_UPDATE_URL` | 直装渠道固定的 HTTPS `.jws` 清单地址，APK 与清单使用同一 origin |
-| `MUSTER_ANDROID_VERSION_CODE` | 发布计划中的下一版 Android 版本码 |
-| `MUSTER_MOBILE_VERSION_NAME` | 发布计划中的显示版本 |
 | `MUSTER_ANDROID_KEYSTORE`、`MUSTER_ANDROID_KEYSTORE_PASSWORD`、`MUSTER_ANDROID_KEY_ALIAS` | 持续使用的 RSA 发布密钥库、密码与别名 |
 | `MUSTER_ANDROID_KEY_PASSWORD` | 密钥密码与密钥库密码不同时设置 |
 
@@ -50,15 +48,13 @@ Android 端在配置 JDK 17 和 Android SDK 路径后，从手机目录执行 `n
 ```sh
 npm run --silent release:android -- plan --cert "$ANDROID_PUBLIC_CERT" \
   --channel-url "$MUSTER_ANDROID_UPDATE_URL" --version-name 0.1.1 > release-plan.json
-export MUSTER_ANDROID_VERSION_CODE="$(node -p "require('./release-plan.json').versionCode")"
-export MUSTER_MOBILE_VERSION_NAME="$(node -p "require('./release-plan.json').versionName")"
-npm run prebuild -- --platform android
-(cd android && ./gradlew :app:assembleRelease)
-npm run --silent release:android -- prepare --cert "$ANDROID_PUBLIC_CERT" --plan release-plan.json \
-  --apk android/app/build/outputs/apk/release/app-release.apk --output-dir release-candidate
+npm run --silent release:android -- build --cert "$ANDROID_PUBLIC_CERT" --plan release-plan.json \
+  --commit "$(git rev-parse HEAD)" --output-dir release-candidate
 ```
 
-脚本校验 APK 的应用 ID、证书、版本、清单地址和安装权限，再在新的候选目录写入 APK、签名清单和 `approval.json`。APK 的 HTTPS 路径包含版本码和完整 SHA-256。审核这三个文件后，单独记录脚本输出的 `approvalSha256`，并用该值完成本地验证。从计划到本地验证可以在正式发布前完成。
+构建使用所选提交的临时 Git 工作树和锁文件，版本、版本码与清单地址取自发布计划。构建完成后清理临时工作树。如果 npm、Expo 模板和 Gradle 依赖均已缓存，命令可加 `--offline`。已有签名包可用 `prepare --apk <APK>` 接入同一验包流程。
+
+脚本核对应用 ID、证书、版本、清单地址、安装权限和私有接收组件。直装包包含独立 JavaScript bundle，以及 arm64、armv7、x64 和 x86 的运行库，并通过原生库 16 KiB APK 对齐检查。候选目录包含 APK、签名清单和 `approval.json`。构建入口在审核记录中保存源码提交，下载路径包含版本码和完整 SHA-256。审核这三个文件后，单独记录脚本输出的 `approvalSha256`，并用该值完成本地验证。
 
 ```sh
 npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \

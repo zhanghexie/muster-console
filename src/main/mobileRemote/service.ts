@@ -206,7 +206,7 @@ export class MobileRemoteService {
     return this.work.run(async () => {
       const offer = parseMobileOffer(raw);
       if (!offer) return rejected(400, 'offer');
-      if (offer.hostId !== this.host.id) return rejected(401, 'pairing');
+      if (offer.hostId !== this.host.id) return rejected(409, 'connection');
       const now = Date.now();
       for (const [nonce, expiry] of this.seenNonces) if (expiry <= now) this.seenNonces.delete(nonce);
       const nonce = offer.credentialId + ':' + offer.nonce;

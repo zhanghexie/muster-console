@@ -1,11 +1,12 @@
-import type { MobileConversation, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
-import type { MobileInvite } from '@muster/mobile-protocol/wire';
+import type { MobileAction, MobileConversation, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
+import { formatMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { MobileActionError, MobileConnectionError } from '../connection';
 import { MobileController } from '../controller';
 import type { MobileThreadRef } from '../model';
 
 const mockConnect = jest.fn();
 const mockReadHosts = jest.fn();
+const mockSaveHost = jest.fn();
 const mockInitialize = jest.fn();
 const mockSnapshot = jest.fn();
 const mockThread = jest.fn();
@@ -28,8 +29,14 @@ jest.mock('../connection', () => ({
     constructor(message: string, reason: string) { super(message); this.code = reason; }
   },
   connectMobileHost: (...args: unknown[]) => mockConnect(...args),
+  randomHex: () => 'a'.repeat(32),
 }));
-jest.mock('../credentials', () => ({ readHosts: () => mockReadHosts(), forgetHost: () => Promise.resolve(), markHostRevoked: (...args: unknown[]) => mockMarkRevoked(...args) }));
+jest.mock('../credentials', () => ({
+  readHosts: () => mockReadHosts(),
+  saveHost: (...args: unknown[]) => mockSaveHost(...args),
+  forgetHost: () => Promise.resolve(),
+  markHostRevoked: (...args: unknown[]) => mockMarkRevoked(...args),
+}));
 jest.mock('../attachments', () => ({}));
 jest.mock('../receivedImages', () => ({ ReceivedImages: class {
   forgetScope = mockForgetImages;
@@ -39,6 +46,7 @@ jest.mock('../receivedImages', () => ({ ReceivedImages: class {
 jest.mock('../conversationCache', () => ({
   ConversationCache: class {
     initialize = mockInitialize;
+    allow = jest.fn();
     readSnapshot = mockSnapshot;
     readThread = mockThread;
     readRecentDismissals = mockDismissals;
@@ -66,10 +74,33 @@ const thread: MobileThread = { ...active, type: 'thread', canSend: true, message
 }] };
 const snapshot = (conversation = active): MobileSnapshot => ({ type: 'snapshot', agents: [conversation, empty], conversations: [] });
 const ref: MobileThreadRef = { hostId: host, ...active.target };
+const message = (id: string, createdAt: number, text = id): MobileThread['messages'][number] =>
+  ({ id, role: 'assistant', text, createdAt });
+const historyPage = (messages: MobileThread['messages'], olderThan?: number): MobileThread =>
+  ({ ...thread, messages, olderThan });
+
+function fakeHistory(initial: MobileThread, older: Map<number, MobileThread | Promise<MobileThread>>) {
+  let latest = initial;
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'snapshot') return snapshot();
+    if (action.type === 'thread' && action.before === undefined) return latest;
+    if (action.type === 'thread' && action.before !== undefined) {
+      const page = older.get(action.before);
+      if (page) return page;
+    }
+    throw new Error('Unexpected test request: ' + JSON.stringify(action));
+  });
+  mockThread.mockResolvedValue(undefined);
+  mockConnect.mockResolvedValue({
+    connection: { online: true, close: jest.fn(), request }, host: invite(host).host, endpoint: invite(host).endpoints[0],
+  });
+  return { request, setLatest: (value: MobileThread) => { latest = value; } };
+}
 
 beforeEach(() => {
   jest.clearAllMocks();
   mockReadHosts.mockResolvedValue([invite(host)]);
+  mockSaveHost.mockResolvedValue(undefined);
   mockInitialize.mockResolvedValue(undefined);
   mockSnapshot.mockResolvedValue(snapshot());
   mockThread.mockResolvedValue(thread);
@@ -211,6 +242,112 @@ test('commits a negotiated snapshot only when all pages agree and skips unchange
   expect(client.getSnapshot().devices[0]).toMatchObject({ state: 'online', agents: [changed], conversations: [worker], error: '电脑返回了不受支持的设备资料。' });
 });
 
+test('retains loaded history in host order when the live window changes across equal or out-of-order timestamps', async () => {
+  jest.useFakeTimers();
+  const backlog = [message('old-a', 110), message('old-b', 100)];
+  const overlap = message('overlap', 100, '正在生成');
+  const newer = message('new', 90);
+  const history = fakeHistory(historyPage([overlap], 5), new Map([[5, historyPage(backlog, 3)]]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await client.getSnapshot().loadOlder(ref);
+  expect(client.getSnapshot().thread?.data?.messages).toEqual([...backlog, overlap]);
+
+  const finished = { ...overlap, text: '已经完成' };
+  history.setLatest(historyPage([finished, newer], 5));
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  const visible = client.getSnapshot().thread?.data;
+  expect(visible?.messages).toEqual([...backlog, finished, newer]);
+  expect(visible?.olderThan).toBe(3);
+
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(client.getSnapshot().thread?.data).toBe(visible);
+  client.setForeground(false);
+});
+
+test('fills a burst between the loaded history and live messages before advancing past the old cursor', async () => {
+  jest.useFakeTimers();
+  const loaded = [message('old-a', 1), message('old-b', 2)];
+  const anchor = message('anchor', 3);
+  const middle = [message('middle-a', 4), message('middle-b', 5)];
+  const latest = [message('new-a', 6), message('new-b', 7)];
+  const history = fakeHistory(historyPage([anchor], 7), new Map([
+    [7, historyPage(loaded, 5)],
+    [10, historyPage([anchor, ...middle], 7)],
+  ]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await client.getSnapshot().loadOlder(ref);
+
+  history.setLatest(historyPage(latest, 10));
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 10 });
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [...loaded, anchor, ...middle, ...latest], olderThan: 5 });
+  client.setForeground(false);
+});
+
+test('starts a fresh reachable history after the host replaces the old transcript', async () => {
+  jest.useFakeTimers();
+  const loaded = message('former-old', 1);
+  const former = message('former-last', 2);
+  const head = message('replacement-head', 3);
+  const latest = message('replacement-tail', 4);
+  const history = fakeHistory(historyPage([former], 7), new Map([
+    [7, historyPage([loaded], 5)],
+    [1, historyPage([head])],
+  ]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await client.getSnapshot().loadOlder(ref);
+
+  history.setLatest(historyPage([latest], 1));
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [latest], olderThan: 1 });
+  await client.getSnapshot().loadOlder(ref);
+  expect(client.getSnapshot().thread?.data?.messages).toEqual([head, latest]);
+  client.setForeground(false);
+});
+
+test('finds recent visible messages behind pages containing only desktop activity', async () => {
+  const body = message('actual-answer', 3);
+  const history = fakeHistory(historyPage([], 48), new Map([
+    [48, historyPage([], 24)],
+    [24, historyPage([body], 7)],
+  ]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [body], olderThan: 7 });
+  expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 48 });
+  expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 24 });
+});
+
+test('does not insert an in-flight older page after a different active cursor arrives', async () => {
+  jest.useFakeTimers();
+  let finish!: (page: MobileThread) => void;
+  const earlier = new Promise<MobileThread>(resolve => { finish = resolve; });
+  const replacement = message('replacement', 3);
+  const history = fakeHistory(historyPage([message('former', 1)], 7), new Map([[7, earlier]]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  const paging = client.getSnapshot().loadOlder(ref);
+
+  history.setLatest(historyPage([replacement], 1));
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  finish(historyPage([message('former-old', 2)], 5));
+  await paging;
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [replacement], olderThan: 1 });
+  client.setForeground(false);
+});
+
 test('returning from lock retries an offline device immediately instead of waiting for its previous backoff', async () => {
   jest.useFakeTimers();
   const client = new MobileController();
@@ -223,6 +360,101 @@ test('returning from lock retries an offline device immediately instead of waiti
   client.setForeground(true);
   await jest.advanceTimersByTimeAsync(0);
   expect(mockConnect).toHaveBeenCalledTimes(2);
+  client.setForeground(false);
+});
+
+test('a send pressed before the Android network event uses the new authenticated connection exactly once', async () => {
+  jest.useFakeTimers();
+  let route = 'wifi';
+  const old = { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()) };
+  const next = {
+    online: true,
+    close: jest.fn(),
+    request: jest.fn(async (action: MobileAction) => action.type === 'send' ? { type: 'receipt' } : snapshot()),
+  };
+  const connected = (connection: typeof old | typeof next) => ({
+    connection, host: invite(host).host, endpoint: invite(host).endpoints[0],
+  });
+  mockConnect.mockResolvedValueOnce(connected(old)).mockResolvedValueOnce(connected(next));
+  const client = new MobileController(() => route);
+  client.updateNetworkRoute(route);
+  await client.start();
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().devices[0]?.state).toBe('online');
+
+  route = 'cellular';
+  await client.getSnapshot().send(ref, '网络切换时发送');
+  expect(old.close).toHaveBeenCalledTimes(1);
+  expect(old.request).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'send' }), expect.anything());
+  expect(next.request.mock.calls.filter(([action]) => action.type === 'send')).toEqual([[{
+    type: 'send', target: active.target, text: '网络切换时发送',
+  }, 'a'.repeat(32)]]);
+  expect(mockConnect).toHaveBeenNthCalledWith(2, invite(host), expect.anything());
+  expect(mockForget).not.toHaveBeenCalled();
+  client.updateNetworkRoute(route);
+  expect(mockConnect).toHaveBeenCalledTimes(2);
+  client.setForeground(false);
+});
+
+test('no Android default route pauses retries, preserves offline history, and restoring a route reconnects both hosts', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    connection: { online: true, close: jest.fn(), request: async () => snapshot() },
+    host: record.host, endpoint: record.endpoints[0],
+  }));
+  const client = new MobileController();
+  client.updateNetworkRoute('wifi');
+  await client.start();
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['online', 'online']);
+
+  client.updateNetworkRoute(null);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['offline', 'offline']);
+  expect(client.getSnapshot().recent.map(item => item.hostId)).toEqual([host, otherHost]);
+  await jest.advanceTimersByTimeAsync(30_000);
+  await expect(client.getSnapshot().retryHost(host)).rejects.toThrow('手机当前未连接网络');
+  expect(mockConnect).toHaveBeenCalledTimes(2);
+
+  client.updateNetworkRoute('cellular');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().devices.map(device => device.state)).toEqual(['online', 'online']);
+  expect(mockConnect.mock.calls.map(([grant]) => grant.host.id)).toEqual([host, otherHost, host, otherHost]);
+  expect(mockMarkRevoked).not.toHaveBeenCalled();
+  expect(mockForget).not.toHaveBeenCalled();
+  client.setForeground(false);
+});
+
+test('a network switch while saving a consumed invite reconnects with the new grant', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValue([]);
+  let persist!: () => void;
+  mockSaveHost.mockImplementationOnce(() => new Promise<void>(resolve => { persist = resolve; }));
+  const initial = { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()) };
+  const updated = { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()) };
+  const record = { ...invite(host), stunUrls: [] };
+  const resolvedHost = { host: record.host, endpoint: record.endpoints[0] };
+  const grant = 'e'.repeat(64);
+  mockConnect.mockResolvedValueOnce({ ...resolvedHost, connection: initial, pairedSecret: grant })
+    .mockResolvedValueOnce({ ...resolvedHost, connection: updated });
+  const client = new MobileController();
+  client.updateNetworkRoute('wifi');
+  await client.start();
+  client.setForeground(true);
+  const pairing = client.getSnapshot().pair(formatMobileInvite(record));
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockSaveHost).toHaveBeenCalledWith({ ...record, secret: grant });
+  client.updateNetworkRoute('cellular');
+  persist();
+  await pairing;
+
+  expect(initial.close).toHaveBeenCalledTimes(1);
+  expect(initial.request).not.toHaveBeenCalled();
+  expect(mockConnect).toHaveBeenNthCalledWith(2, { ...record, secret: grant }, expect.anything());
+  expect(updated.request).toHaveBeenCalledWith({ type: 'snapshot' });
+  expect(client.getSnapshot().devices[0]?.state).toBe('online');
   client.setForeground(false);
 });
 

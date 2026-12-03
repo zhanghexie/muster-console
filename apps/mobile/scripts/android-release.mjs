@@ -11,6 +11,9 @@ export const maxApkBytes = 500 * 1024 * 1024;
 export const manifestHeader = Buffer.from('{"alg":"RS256","typ":"MUSTER-ANDROID-UPDATE"}').toString('base64url');
 const signerSource = fileURLToPath(new URL('./SignAndroidUpdateManifest.java', import.meta.url));
 const optionNames = new Set(['apk', 'apk-path', 'previous-version-code', 'output']);
+const directArmAndIntelAbi = ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'];
+const requiredNativeLibraries = ['libhermesvm.so', 'libreactnative.so', 'libjingle_peerconnection_so.so'];
+const updateReceiver = 'expo.modules.musterandroidupdater.UpdateInstallReceiver';
 
 export function validReleaseName(name) {
   return typeof name === 'string' && name.length <= 64 && /^\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$/.test(name);
@@ -61,49 +64,76 @@ export function readVerifiedApkInfo(badging, verification, previousVersionCode) 
   return { versionCode, versionName, signerSha256: fingerprints[0][1] };
 }
 
-function execute(binary, args, description, input) {
-  const result = spawnSync(binary, args, { encoding: 'utf8', input, timeout: 120_000, maxBuffer: 1024 * 1024 });
+function execute(binary, args, description, input, env) {
+  const result = spawnSync(binary, args, { encoding: 'utf8', input, env, timeout: 120_000, maxBuffer: 1024 * 1024 });
   if (result.error || result.status !== 0) throw new Error(description);
   return result.stdout;
 }
 
-function androidTools() {
-  const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
-  const buildTools = process.env.MUSTER_ANDROID_BUILD_TOOLS || (sdk && join(sdk, 'build-tools', '36.0.0'));
-  const javaBase = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', 'java') : 'java';
+function androidTools(env = process.env) {
+  const sdk = env.ANDROID_HOME || env.ANDROID_SDK_ROOT;
+  const buildTools = env.MUSTER_ANDROID_BUILD_TOOLS || (sdk && join(sdk, 'build-tools', '36.0.0'));
+  const javaBase = env.JAVA_HOME ? join(env.JAVA_HOME, 'bin', 'java') : 'java';
   const executableSuffix = process.platform === 'win32' ? '.exe' : '';
   if (!buildTools) throw new Error('Configure the Android SDK or MUSTER_ANDROID_BUILD_TOOLS.');
   return {
     aapt: join(buildTools, 'aapt' + executableSuffix),
+    zipalign: join(buildTools, 'zipalign' + executableSuffix),
     apksigner: join(buildTools, 'lib', 'apksigner.jar'),
     java: javaBase + executableSuffix,
   };
 }
 
-export function readApkUpdateChannel(tree) {
+function applicationElements(tree) {
   const manifest = tree.split(/\r?\n/);
   const application = manifest.findIndex(line => /^\s+E: application\b/.test(line));
-  if (application < 0) return null;
+  if (application < 0) return [];
   const indent = manifest[application].match(/^\s+/)[0];
-  const channelValues = [];
-  const metadataStart = indent + '  E: meta-data ';
-  const attributeStart = indent + '    A: ';
+  const childStart = indent + '  E: ';
+  const elements = [{ name: 'application', attributes: {} }];
   for (let i = application + 1; i < manifest.length; i++) {
     const line = manifest[i];
     if (line.startsWith(indent + 'E: ')) break;
-    if (!line.startsWith(metadataStart)) continue;
-    const attributes = {};
-    while (manifest[i + 1]?.startsWith(attributeStart)) {
-      const attribute = /^android:(name|value)\([^)]+\)="([^"]+)"/.exec(manifest[++i].slice(attributeStart.length));
-      if (attribute) attributes[attribute[1]] = attribute[2];
+    if (line.startsWith(childStart)) {
+      elements.push({ name: line.slice(childStart.length).split(' ', 1)[0], attributes: {} });
+      continue;
     }
-    if (attributes.name === 'expo.modules.musterandroidupdater.RELEASE_URL') channelValues.push(attributes.value);
+    const element = elements.at(-1);
+    const attributeIndent = element.name === 'application' ? indent + '  ' : indent + '    ';
+    const match = line.startsWith(attributeIndent + 'A: android:') &&
+      /^A: android:(name|value|exported|enabled|debuggable|testOnly)\([^)]+\)=(?:"([^"]+)"|\(type 0x12\)(0x0|0xffffffff)\b)/.exec(line.slice(attributeIndent.length));
+    if (match) element.attributes[match[1]] = match[2] ?? (match[3] !== '0x0');
   }
+  return elements;
+}
+
+export function readApkUpdateChannel(tree) {
+  const channelValues = applicationElements(tree)
+    .filter(({ name, attributes }) => name === 'meta-data' && attributes.name === 'expo.modules.musterandroidupdater.RELEASE_URL')
+    .map(({ attributes }) => attributes.value);
   return channelValues.length === 1 ? (channelValues[0] ?? null) : null;
 }
 
+export function verifyApkRuntime(badging, tree, paths) {
+  const [application, ...children] = applicationElements(tree);
+  if (!application || application.attributes.debuggable || application.attributes.testOnly || /^application-debuggable\b/m.test(badging)) {
+    throw new Error('A direct release must be a non-debuggable, non-test APK.');
+  }
+  const receivers = children.filter(({ name, attributes }) => name === 'receiver' && attributes.name === updateReceiver);
+  if (receivers.length !== 1 || receivers[0].attributes.exported !== false || receivers[0].attributes.enabled === false) {
+    throw new Error('APK is missing its private Android update receiver.');
+  }
+
+  const entries = new Set(paths.split(/\r?\n/));
+  if (!entries.has('assets/index.android.bundle') || !entries.has('classes.dex')) {
+    throw new Error('APK is missing the standalone application or JavaScript bundle.');
+  }
+  const missing = directArmAndIntelAbi.filter(abi => requiredNativeLibraries.some(library => !entries.has(`lib/${abi}/${library}`)));
+  if (missing.length) throw new Error(`APK is missing the Android JavaScript or WebRTC runtime for ${missing.join(', ')}.`);
+}
+
 export async function inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl }) {
-  const { aapt, apksigner, java } = androidTools();
+  const { aapt, apksigner, java, zipalign } = androidTools();
   const signedFile = resolve(apk);
   const apkBefore = statSync(signedFile);
   if (!apkBefore.isFile() || apkBefore.size < minApkBytes || apkBefore.size > maxApkBytes) throw new Error('APK size is outside updater limits.');
@@ -118,6 +148,9 @@ export async function inspectAndroidReleaseApk({ apk, previousVersionCode, chann
         !/^uses-permission: name='android\.permission\.REQUEST_INSTALL_PACKAGES'\r?$/m.test(permissions)) {
       throw new Error('APK must embed the planned direct update URL and Android install permission.');
     }
+    const paths = execute(aapt, ['list', signedFile], 'Unable to read the APK file list.');
+    verifyApkRuntime(badging, tree, paths);
+    execute(zipalign, ['-c', '-P', '16', '4', signedFile], 'APK does not have 16 KiB native-library ZIP alignment.');
   }
   const hash = createHash('sha256');
   let bytes = 0;
@@ -134,11 +167,11 @@ export async function inspectAndroidReleaseApk({ apk, previousVersionCode, chann
   return { format: 1, packageName, ...release, sizeBytes: apkAfter.size, sha256: hash.digest('hex') };
 }
 
-export function signAndroidReleaseManifest(payload) {
-  const { java } = androidTools();
+export function signAndroidReleaseManifest(payload, env) {
+  const { java } = androidTools(env);
   const body = `${manifestHeader}.${Buffer.from(JSON.stringify(payload)).toString('base64url')}`;
   const signature = execute(java, [signerSource, payload.signerSha256],
-    'Manifest signing failed. Verify the permanent Android keystore matches the APK signer.', body).trim();
+    'Manifest signing failed. Verify the permanent Android keystore matches the APK signer.', body, env).trim();
   if (!/^[A-Za-z0-9_-]+$/.test(signature)) throw new Error('Invalid response from the manifest signer.');
   return `${body}.${signature}\n`;
 }
