@@ -2,6 +2,8 @@ package expo.modules.musterremoteconnection
 
 import expo.modules.kotlin.exception.CodedException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withTimeout
 import java.util.concurrent.CopyOnWriteArraySet
 
 internal const val REMOTE_TASK = "MusterRemoteConnection"
@@ -39,6 +41,24 @@ internal object RemoteConnectionRun {
   fun active(): RemoteRun? = current
 
   fun create(): RemoteRun = RemoteRun(++sequence).also { current = it }
+
+  suspend fun awaitStartup(run: RemoteRun, timeoutMs: Long, stopService: () -> Boolean) {
+    try { withTimeout(timeoutMs) { run.ready.await() } }
+    catch (_: TimeoutCancellationException) {
+      val failure = RemoteConnectionException("锁屏连接启动超时，请返回 Muster 后重试。")
+      requestStop(run, "error", failure, stopService)
+      throw failure
+    }
+  }
+
+  fun requestStop(run: RemoteRun, reason: String, startupFailure: RemoteConnectionException? = null, stopService: () -> Boolean) {
+    if (current !== run) return
+    val stopReason = run.stopReason ?: reason
+    run.stopReason = stopReason
+    if (startupFailure != null) run.ready.completeExceptionally(startupFailure)
+    // Keep the run available to onStartCommand until the required promotion.
+    if (run.promoted && !stopService()) finish(run.id, stopReason)
+  }
 
   fun acknowledge(id: Int): Boolean {
     val run = current?.takeIf { it.id == id && it.promoted && it.stopReason == null } ?: return false

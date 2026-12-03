@@ -129,7 +129,7 @@ function fakeHistory(initial: MobileThread, older: Map<number, MobileThread | Pr
 }
 
 function holdHandshakes() {
-  const attempts: { hostId: string; signal: AbortSignal; close: jest.Mock; finish: () => void }[] = [];
+  const attempts: { hostId: string; signal: AbortSignal; close: jest.Mock; request: jest.Mock; finish: () => void }[] = [];
   let running = 0;
   let peak = 0;
   mockConnect.mockImplementation((record: MobileInvite, signal: AbortSignal) => new Promise(resolve => {
@@ -140,7 +140,7 @@ function holdHandshakes() {
       if (action.type === 'send') return { type: 'receipt' };
       return snapshot();
     });
-    attempts.push({ hostId: record.host.id, signal, close, finish: () => {
+    attempts.push({ hostId: record.host.id, signal, close, request, finish: () => {
       running--;
       resolve({ connection: { online: true, close, request }, host: record.host, endpoint: record.endpoints[0] });
     } });
@@ -1905,6 +1905,101 @@ test('only the explicit Android lease schedules background reconnect work', asyn
   client.setKeepConnected(false);
   await jest.advanceTimersByTimeAsync(35_000);
   expect(mockConnect).toHaveBeenCalledTimes(1);
+});
+
+test('stopping the Android lease aborts a passive handshake and rejects its late connection', async () => {
+  jest.useFakeTimers();
+  const { attempts } = holdHandshakes();
+  const client = new MobileController();
+  await client.start();
+  client.setKeepConnected(true);
+  await jest.advanceTimersByTimeAsync(30_000);
+  const pending = attempts[0]!;
+  expect(pending.signal.aborted).toBe(false);
+
+  client.setKeepConnected(false);
+  pending.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(pending.signal.aborted).toBe(true);
+  expect(pending.close).toHaveBeenCalledTimes(1);
+  expect(pending.request).not.toHaveBeenCalled();
+  expect(client.getSnapshot().devices[0]?.state).toBe('offline');
+});
+
+test('explicit retry can adopt an active background handshake before stopping its lease', async () => {
+  jest.useFakeTimers();
+  const { attempts } = holdHandshakes();
+  const client = new MobileController();
+  await client.start();
+  client.setKeepConnected(true);
+  await jest.advanceTimersByTimeAsync(30_000);
+  const pending = attempts[0]!;
+  const retry = client.getSnapshot().retryHost(host);
+  client.setKeepConnected(false);
+  pending.finish();
+  await retry;
+  expect(attempts).toHaveLength(1);
+  expect(pending.signal.aborted).toBe(false);
+  expect(pending.close).not.toHaveBeenCalled();
+  expect(pending.request).toHaveBeenCalledTimes(1);
+  expect(client.getSnapshot().devices[0]?.state).toBe('online');
+});
+
+test.each([false, true])('stopping the Android lease drops a late snapshot page unless an explicit retry adopted it (%s)', async adopt => {
+  jest.useFakeTimers();
+  const cursor = '1'.repeat(32);
+  const revision = '2'.repeat(64);
+  const newer = { ...active, updatedAt: 101, preview: 'new list' };
+  const page = { type: 'snapshotPage', revision, agents: [newer], conversations: [] } as const;
+  let finish!: (result: typeof page & { cursor: string }) => void;
+  const first = new Promise<typeof page & { cursor: string }>(resolve => { finish = resolve; });
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type !== 'snapshotPage') throw new Error(`Unexpected request ${action.type}`);
+    return action.cursor ? { ...page, agents: [] } : first;
+  });
+  const close = jest.fn();
+  mockConnect.mockResolvedValue({ connection: { online: true, request, supportsSnapshotPages: true, close },
+    host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const client = new MobileController();
+  await client.start();
+  client.setKeepConnected(true);
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(request).toHaveBeenCalledTimes(1);
+  const retry = adopt ? client.getSnapshot().retryHost(host) : undefined;
+  client.setKeepConnected(false);
+  finish({ ...page, cursor });
+  await jest.advanceTimersByTimeAsync(0);
+  await retry;
+  expect(request).toHaveBeenCalledTimes(adopt ? 2 : 1);
+  expect(mockWriteSnapshot).toHaveBeenCalledTimes(adopt ? 1 : 0);
+  expect(client.getSnapshot().devices[0]?.agents[0]?.updatedAt).toBe(adopt ? 101 : 100);
+  expect(close).not.toHaveBeenCalled();
+});
+
+test('stopping the Android lease stops thread catch-up and keeps the last readable cache', async () => {
+  jest.useFakeTimers();
+  const saved = historyPage([message('readable', 100)], 12);
+  let finish!: (data: MobileThread) => void;
+  const earlier = new Promise<MobileThread>(resolve => { finish = resolve; });
+  const history = fakeHistory(saved, new Map<number, MobileThread | Promise<MobileThread>>([
+    [100, earlier], [76, historyPage([message('behind-hidden-pages', 101)])],
+  ]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  expect(client.getSnapshot().thread?.data).toEqual(saved);
+  mockWriteThread.mockClear();
+  history.setLatest(historyPage([], 100));
+  client.setKeepConnected(true);
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 100 });
+
+  client.setKeepConnected(false);
+  finish(historyPage([], 76));
+  await jest.advanceTimersByTimeAsync(0);
+  expect(history.request).not.toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 76 });
+  expect(mockWriteThread).not.toHaveBeenCalled();
+  expect(client.getSnapshot().thread?.data).toEqual(saved);
 });
 
 test('a locked Android client recovers both peers even if the restored route callback is missed', async () => {

@@ -101,16 +101,7 @@ class MusterRemoteConnectionModule : Module() {
         throw RemoteConnectionException(message)
       }
     }
-    try { withTimeout(START_TIMEOUT_MS) { run.ready.await() } }
-    catch (_: TimeoutCancellationException) {
-      val message = "锁屏连接启动超时，请返回 Muster 后重试。"
-      if (RemoteConnectionRun.active() === run) {
-        run.stopReason = "error"
-        context.stopService(serviceIntent(context))
-        RemoteConnectionRun.finish(run.id, "error", message)
-      }
-      throw RemoteConnectionException(message)
-    }
+    RemoteConnectionRun.awaitStartup(run, START_TIMEOUT_MS) { context.stopService(serviceIntent(context)) }
   }
 
   private suspend fun stopConnection() = withContext(Dispatchers.Main.immediate) {
@@ -123,10 +114,7 @@ class MusterRemoteConnectionModule : Module() {
   }
 
   private fun requestStop(context: Context, run: RemoteRun, reason: String) {
-    run.stopReason = reason
-    // A pending startForegroundService must be promoted once before it is
-    // stopped. onStartCommand handles a stop requested before promotion.
-    if (run.promoted && !context.stopService(serviceIntent(context))) RemoteConnectionRun.finish(run.id, reason)
+    RemoteConnectionRun.requestStop(run, reason) { context.stopService(serviceIntent(context)) }
   }
 
   private fun serviceIntent(context: Context) = Intent(context, RemoteConnectionService::class.java)
