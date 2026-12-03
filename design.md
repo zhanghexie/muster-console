@@ -36,9 +36,9 @@
 | 角色 | 最终 Token | 语义 | 典型位置 |
 |---|---|---|---|
 | frame | `--surface-frame` | 框：窗口、导航与留白的共同材质参考 | 回退窗口框、原生 Mica 的前景配对基准；原生框单独叠一次 tint |
-| canvas | `--surface-canvas` | 连续、不透明的内容工作面 | 聊天、文件与 CM、Diff、终端默认底、资源树、设置正文、看板列井 |
+| canvas | `--surface-canvas` | 连续、不透明的内容工作面 | 聊天与代码块、文件与 CM、Diff、终端默认底、资源树、设置正文、看板列井 |
 | chrome | `--surface-chrome` | 轻微可辨的控件承载面 | 内容标签第一行、局部工具组和指定表头；当前内容第二行仍属于 canvas，不贯穿资源树 |
-| raised | `--surface-raised` | 页内浮起物 | 卡片、控件组、代码块、聊天气泡 |
+| raised | `--surface-raised` | 页内浮起物 | 卡片、控件组、聊天气泡 |
 | input | `--surface-input` | 输入控件 | 文本、搜索、网址、Composer |
 | overlay | `--surface-overlay` | 脱离文档流的浮层 | 菜单、popover、下拉、tooltip、弹窗与 drawer |
 
@@ -256,7 +256,7 @@ h1 20 / h2 17 / h3、h4 15+500（原为 h1–h3 同档 16 的平头梯）。
 | 左栏（功能入口+会话列表+调度栈） | 与顶栏同属框（§1.1，无独立卡片底）；功能磁贴、会话/终端行与工作区行统一左右实际留白 6px（`--left-pad-x`），工作面底边留白 4px（`--frame-gap`），工作区栈另上移 1px 对齐；会话行统一 38px 单行（名称 / 自适应状态胶囊；短状态贴合文字，长状态截断时至少 56px，文字中性，语义色仅用于图标；截断项展开时另一项隐藏，完整可见时不展开），选中与文件、功能列表共用中性材质；分组用 caption 标题与间距 |
 | 调度栈（左栏底部槽位） | 跟随会话行的 38px 行高、2px 行距、圆角、图标中心、标题起点和动作右侧留白。14px 图案居中显示在 24px 头像按钮内，当前区在行左缘内侧显示中性短竖线。普通、悬停、选中取同源 frame context。对话中行右缘固定并向右收窄，头像随行移动，关闭后复原。折叠用实底防透字，状态胶囊和独立通知数量表达状态。 |
 | 中栏终端区 | 完整 radius-page 的 canvas 阅读卡内满铺同源终端默认底，与右页之间露出 frame-gap 框；现有 padding 和扫描线遮罩保留；ANSI / 光标 / 选区由 resolver 输出，CLI 真彩内容保真 |
-| 聊天/调度 Agent（AgentFloat、气泡、输入） | 调度面板用 overlay 与 radius-modal；重置 / 收起为中性弱操作；消息间距 20（连续同发送者 4），用户气泡 raised + radius-modal + 单边，助手正文 canvas，代码块 raised；默认头像使用 identity，状态独立附加 |
+| 聊天/调度 Agent（AgentFloat、气泡、输入） | 调度面板用 overlay 与 radius-modal，重置 / 收起为中性弱操作。消息间距 20（连续同发送者 4），用户靠右，调度回复靠左，气泡共用 canvas 底色、圆角和描边。头像共用规格，默认头像使用 identity，状态独立附加。代码文字使用语法前景色。 |
 | AgentComposer 输入区 | input 实底 + 一条 control 边，上缘高光不因输入文字或聚焦消失；队列平铺，收起计数与建议用中性胶囊；顶部动作栏与空草稿占位保持，输入首字不抬面板；focus 仅改变边，发送 / 终止用成对 action 圆钮 |
 | 待答问题卡（needs-you） | raised 内容面与 warning 文案 / 图标 / 单边，沿原阅读列居中；不使用径向光晕或重叠亮环；答复键使用主按钮 |
 | 左栏实用功能 | 磁贴网格与现有图标 / 名称排布保留；frame context hover / selected；快捷键只在 title 提示 |

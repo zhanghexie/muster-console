@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type SetStateAction } from 'react';
 
-export type SidebarSection = 'utilities' | 'sessions' | 'terminals' | 'workspaces';
+export type SidebarSection = 'utilities' | 'sessions' | 'workflows' | 'terminals' | 'workspaces';
 const WIDTH_KEY = 'muster.leftColumnWidth.v1';
 const LEGACY_WORKSPACE_STACK_KEY = 'muster.wsStackCollapsed.v1';
 const subscribers = new Set<() => void>();

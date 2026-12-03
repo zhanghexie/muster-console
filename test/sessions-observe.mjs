@@ -40,6 +40,18 @@ const tmp = fixture.path;
   const msg = (id, role, text, extra = {}) => ({ id, role, ts: 20, parts: [{ kind: 'text', text }], ...extra });
   const messages = [msg('done', 'assistant', '完成的回复', { finishedAt: 30 }),
     msg('u', 'user', '新追问'), msg('stream', 'assistant', '尚未完成')];
+  const { observeTurnOutcome } = await load('main/agentSession/host/observation.ts');
+  const submittedTurn = msg('submitted', 'assistant', '', { parts: [], finishedAt: 30 });
+  const laterFailure = msg('later', 'assistant', '', { error: 'Later turn failed', finishedAt: 42 });
+  const activeTurn = msg('active', 'assistant', 'Still working');
+  const terminalHost = { entries: new Map([['s', { messages: [submittedTurn, laterFailure, activeTurn], assistant: activeTurn, busy: true }]]) };
+  assert.deepEqual(observeTurnOutcome(terminalHost, 's', 'submitted'), { status: 'completed' });
+  assert.deepEqual(observeTurnOutcome(terminalHost, 's', 'later'), { status: 'failed', error: 'Later turn failed' });
+  assert.deepEqual(observeTurnOutcome(terminalHost, 's', 'active'), { status: 'running' });
+  assert.deepEqual(observeTurnOutcome(terminalHost, 's'), { status: 'running' });
+  const restoredHost = { entries: new Map(), store: { loadRangeSnapshot: () => ({ messages: [submittedTurn, laterFailure], hasEarlier: false }) } };
+  assert.deepEqual(observeTurnOutcome(restoredHost, 's', 'submitted'), { status: 'completed' });
+  assert.deepEqual(observeTurnOutcome(restoredHost, 's', 'missing'), { status: 'running' });
   const original = JSON.stringify(messages);
   assert.equal(observeReply(messages, 'stream').messageId, 'done', '用户追问或流式回复不能覆盖上轮完成回复');
   assert.equal(observeReply(messages, 'stream').status, 'completed');
@@ -132,6 +144,33 @@ const tmp = fixture.path;
   const unknown = (await observeHost({ ...ctx, agentSessions: undefined }, { workspaceId: 'w' })).sessions.find(s => s.sessionId === 'parent');
   assert.equal(unknown.busy, null, 'unknown execution state remains explicit');
   assert.equal((await observeHost(ctx, { sessionId: 'parent' })).launchError, null, 'detail keeps its full shape');
+  const workflowMeta = { workflowRunId: 'wf-run', workflowGraphId: 'release-check', workflowNodeId: 'review',
+    workflowRoleId: 'auditor', workflowAttemptId: 'review:2', creationKey: 'internal' };
+  const expectedWorkflow = { runId: 'wf-run', graphId: 'release-check', nodeId: 'review', roleId: 'auditor', attemptId: 'review:2' };
+  const graphSession = meta('graph-worker', { meta: workflowMeta });
+  const graphLegacy = meta('graph-legacy', { meta: { workflowGraphRunId: 'wf-legacy' } });
+  const graphRows = [...rows, graphSession, graphLegacy];
+  const graphCtx = { ...ctx, sessions: { ...ctx.sessions, list: () => graphRows, get: id => graphRows.find(s => s.id === id) } };
+  const graphDetail = await observeHost(graphCtx, { sessionId: graphSession.id });
+  assert.deepEqual(graphDetail.workflow, expectedWorkflow);
+  assert.equal(graphDetail.parentSessionId, null, 'workflow ownership is independent of a parent session');
+  const graphDirectory = await observeHost(graphCtx, { workspaceId: 'w' });
+  assert.deepEqual(graphDirectory.sessions.find(s => s.sessionId === graphSession.id).workflow, expectedWorkflow);
+  assert.deepEqual(graphDirectory.sessions.find(s => s.sessionId === graphLegacy.id).workflow, { runId: 'wf-legacy' });
+  assert.equal(Object.hasOwn(directoryParent, 'workflow'), false, 'standalone sessions have no workflow ownership');
+  const { bindWorkflowRuntime } = await load('main/workflow/runtimeRef.ts');
+  let legacyReads = 0;
+  bindWorkflowRuntime({ workflowSessionOrigin(workspaceId, runId, sessionId) {
+    legacyReads++;
+    assert.deepEqual([workspaceId, runId, sessionId], ['w', 'wf-legacy', graphLegacy.id]);
+    return { graphId: 'legacy-check', nodeId: 'implement', roleId: 'maker' };
+  } });
+  try {
+    assert.deepEqual((await observeHost(graphCtx, { sessionId: graphLegacy.id })).workflow,
+      { runId: 'wf-legacy', graphId: 'legacy-check', nodeId: 'implement', roleId: 'maker' });
+    await observeHost(graphCtx, { workspaceId: 'w' });
+    assert.equal(legacyReads, 1, 'directory never opens retained runs to recover legacy details');
+  } finally { bindWorkflowRuntime(null); }
   assert.notEqual(observeSessions(ctx, { workspaceId: 'w', limit: 1, offset: page.nextOffset }).sessions[0].sessionId, page.sessions[0].sessionId);
   assert.throws(() => observeSessions(ctx, { sessionId: 'absent' }), /不存在/);
   assert.throws(() => observeSessions(ctx, { sessionId: 'child', workspaceId: 'other-ws' }), /不属于/);

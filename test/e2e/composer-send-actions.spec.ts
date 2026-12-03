@@ -7,7 +7,7 @@ import { createRequire } from 'node:module';
 
 // 使用独立配置，不重置共享开发沙盒，也不继承个人配置。
 const repoRoot = path.resolve(__dirname, '../..');
-const test = base.extend<{}, { appCtx: AppContext }>({
+const test = base.extend<{ appCtx: AppContext }>({
   appCtx: [async ({}, use) => {
     fs.mkdirSync(path.join(repoRoot, '.tmp'), { recursive: true });
     const cwd = fs.mkdtempSync(path.join(repoRoot, '.tmp/e2e-composer-'));
@@ -34,7 +34,102 @@ const test = base.extend<{}, { appCtx: AppContext }>({
       await app.evaluate(({ app }) => app.exit()).catch(() => {});
       await app.close().catch(() => {});
     }
-  }, { scope: 'worker' }]
+  }, { scope: 'test' }]
+});
+
+test('调度直接发送：建议行保留且新气泡从输入区飞入', async ({ appCtx }) => {
+  const { app, win: page } = appCtx;
+  let modelRequests = 0;
+  const model = http.createServer((request, response) => {
+    request.on('end', () => {
+      modelRequests++;
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const [delta, finish_reason] of [[{ content: '已收到直接发送。' }, null], [{}, 'stop']] as const) {
+        const chunk = { id: 'composer-motion', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason }] };
+        response.write(`data: ${JSON.stringify(chunk)}\n\n`);
+      }
+      response.end('data: [DONE]\n\n');
+    });
+    request.resume();
+  });
+  await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
+  const port = (model.address() as { port: number }).port;
+  const panel = page.locator('.agent-float-panel');
+  let restoreConfig: (() => Promise<void>) | undefined;
+  try {
+    const previous = await page.evaluate(async port => {
+      const config = await window.api.config.get();
+      await window.api.config.update({ llm: {
+        activeProviderId: 'composer-motion', activeModelId: 'mock', providers: [{ id: 'composer-motion', name: 'Composer motion test',
+          enabled: true, api: 'openai-completions', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'local-test',
+          models: [{ id: 'mock', name: 'Mock' }] }]
+      } });
+      return { llm: config.llm, workspaceId: config.activeWorkspaceId };
+    }, port);
+    restoreConfig = () => page.evaluate(async config => {
+      await window.api.chat.clear(config.workspaceId);
+      await window.api.config.update({ llm: config.llm });
+    }, previous);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
+    const editor = panel.locator('.composer-editable');
+    const header = panel.locator('.chat-input-shell .composer-actions-header');
+    const padding = () => panel.locator('.chat-surface-view').evaluate(root => {
+      const wrap = root.querySelector<HTMLElement>('.agent-chat-composer-wrap')!;
+      const row = wrap.querySelector<HTMLElement>('.chat-input-row')!;
+      const list = root.querySelector<HTMLElement>('.chat-list')!;
+      return {
+        filler: Number.parseFloat((root as HTMLElement).style.getPropertyValue('--composer-suggestion-filler')),
+        bottom: Number.parseFloat(getComputedStyle(list).paddingBottom),
+        extraMask: wrap.offsetHeight - row.offsetHeight - Number.parseFloat(getComputedStyle(wrap).paddingBottom)
+      };
+    });
+    await expect(editor).toBeVisible();
+    await expect.poll(async () => (await padding()).filler).toBe(38);
+    const empty = await padding();
+    expect(empty.extraMask).toBeCloseTo(0, 0);
+    const suggestion = '用简短的文本继续';
+    await app.evaluate(({ BrowserWindow }, { workspaceId, suggestion }) => {
+      BrowserWindow.getAllWindows()[0].webContents.send('agent:history', { workspaceId, messages: [{
+        id: 'composer-offer', role: 'assistant', content: '请选一个后续操作。', createdAt: Date.now(), suggestedReplies: [suggestion]
+      }] });
+    }, { workspaceId: previous.workspaceId, suggestion });
+    await expect(header.locator('.suggestion-capsule')).toHaveCount(1);
+    await expect.poll(async () => (await padding()).filler).toBe(0);
+    await expect.poll(async () => (await padding()).bottom).toBeCloseTo(empty.bottom, 0);
+    await editor.focus();
+    await editor.press('Tab');
+    await expect(editor).toHaveText(suggestion);
+    await expect.poll(async () => (await padding()).filler).toBe(38);
+    await expect.poll(async () => (await padding()).bottom).toBeCloseTo(empty.bottom, 0);
+
+    const motion = await panel.evaluateHandle(node => {
+      const evidence = { appeared: false, animated: false };
+      const observer = new MutationObserver(() => {
+        const copy = node.querySelector('.chat-send-flight .chat-text');
+        if (!copy) return;
+        evidence.appeared = true;
+        evidence.animated = getComputedStyle(copy).animationName === 'chat-send-to-transcript';
+        observer.disconnect();
+      });
+      observer.observe(node, { childList: true, subtree: true });
+      return evidence;
+    });
+    await editor.press('Enter');
+    await expect(panel.locator('[data-mid] .chat-msg.user .chat-text').getByText(suggestion, { exact: true })).toBeVisible();
+    await expect.poll(() => motion.jsonValue()).toEqual({ appeared: true, animated: true });
+    await expect(panel.locator('.chat-send-flight, .chat-text[data-send-animating]')).toHaveCount(0);
+    await expect.poll(() => modelRequests, { timeout: 15_000 }).toBeGreaterThan(0);
+    await expect(panel.getByText('已收到直接发送。', { exact: true })).toBeVisible();
+    await expect(editor).toHaveAttribute('data-empty', 'true');
+    expect(appCtx.consoleErrors).toEqual([]);
+  } finally {
+    model.closeAllConnections();
+    await new Promise<void>(resolve => model.close(() => resolve()));
+    await restoreConfig?.();
+    if (await panel.isVisible()) await panel.getByRole('button', { name: '收起', exact: true }).click();
+    await expect(panel).toHaveCount(0);
+  }
 });
 
 test('调度手动确认发送后，模型仍在运行时条目已出列', async ({ appCtx }, testInfo) => {
@@ -125,9 +220,9 @@ test('紧凑输入区：按钮相邻、首字稳定、队列和短语在深浅�
   // 面板 mp-pop 的缩放入场完成后才量静态边界。
   await expect.poll(async () => (await measure()).hold.w).toBeCloseTo(24, 3);
   const empty = await measure();
-  expect(empty.hold.w).toBeCloseTo(24, 1); expect(empty.send.w).toBeCloseTo(30, 1);
+  expect(empty.hold.w).toBeCloseTo(24, 1); expect(empty.send.w).toBeCloseTo(32, 1);
   expect(empty.send.x - empty.hold.x - empty.hold.w).toBeCloseTo(5);
-  expect(empty.send.y + 15).toBeCloseTo(empty.hold.y + 12);
+  expect(empty.send.y + empty.send.h).toBeCloseTo(empty.hold.y + empty.hold.h);
   await expect(hold).toBeDisabled();
   await editor.fill('检查字体和间距');
   await expect(hold).toBeEnabled();

@@ -86,6 +86,16 @@ afterEach(() => {
 });
 
 describe('bounded transcript scroll controller', () => {
+  it('composer layout correction preserves an explicit navigation target', () => {
+    const h = harness();
+    h.control.jumpTo(1200); h.control.followLayoutBottom();
+    settleFrames();
+    expect(h.element.scrollTop).toBe(1200);
+    h.geometry.height(2600); h.control.followLayoutBottom();
+    expect(h.element.scrollTop).toBe(2200);
+    expect(frames.size).toBe(0);
+  });
+
   it('native is untouched; coarse opt-in scales a detent and finishes without queued frames', () => {
     const h = harness();
     expect(h.wheel().defaultPrevented).toBe(false);
@@ -256,6 +266,29 @@ function transcript() {
   return { view, list };
 }
 describe('transcript controller integration', () => {
+  it.each([false, true])('composer resizing follows each committed layout without a second animation (busy: %s)', busy => {
+    const observers: ResizeObserverCallback[] = [];
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: ResizeObserverCallback) { observers.push(callback); } observe() {} disconnect() {} unobserve() {} });
+    const view = render(<div className="chat-surface-view" style={{ '--composer-overlay-h': '120px' } as React.CSSProperties}>
+      <ChatTranscript sessionId="composer-resize" messages={messages} busy={busy} model={model} />
+    </div>);
+    const surface = view.container.querySelector<HTMLElement>('.chat-surface-view')!;
+    const list = view.container.querySelector<HTMLElement>('.chat-list')!, geometry = metrics(list, 2000);
+    const observe = () => act(() => observers.forEach(callback => callback([], {} as ResizeObserver)));
+    observe(); settleFrames();
+    for (const height of [140, 165, 180, 150, 120]) {
+      surface.style.setProperty('--composer-overlay-h', `${height}px`);
+      geometry.height(2400 + height - 120);
+      observe();
+      expect(list.scrollTop).toBe(2000 + height - 120);
+    }
+    // Real upward input still owns history, including during another resize.
+    fireEvent.wheel(list, { deltaY: -12.5 }); list.scrollTop = 1000; fireEvent.scroll(list);
+    surface.style.setProperty('--composer-overlay-h', '200px'); geometry.height(2480); observe();
+    expect(list.scrollTop).toBe(1000);
+    view.unmount();
+  });
+
   it('an enhanced 50px up-wheel inside bottom tolerance stays reading after its final async scroll event', () => {
     state.prefs = { scrollFeel: 'soft', scrollDistance: 0.5, motion: 'system' };
     const observers: ResizeObserverCallback[] = [];

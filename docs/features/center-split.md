@@ -119,7 +119,7 @@ CenterPanel 在布局 effect、`ResizeObserver` 和窗口 resize 中读取中央
 - **宽屏多槽**：两侧/三格矩形按预设互补，正文与输入区同处真实内容根内。透明骨架和 pane body 透传事件，只有 handle、divider、空选择器等控件接收命中。
 - **窄屏**：中央宽度小于 `SPLIT_NARROW_PX`（560）时，焦点槽铺满，其余槽隐藏；右上轻量按钮可切换全部两/三个槽。布局、顺序、比例和绑定保留，拖宽恢复原布局。工具焦点槽保持 open，不因降级退场。窄屏禁用 handle 拖动，可用菜单和键盘选择 Snap 布局。
 
-顶部工具栏覆盖在正文上方，不预留栏高，悬停前后正文矩形不变。`--center-pane-toolbar-height` 只控制浮层高度（普通指针 36px，粗指针 48px）；终端和 GUI 保留原 padding，工具层使用稳定的 `.center-utility-content` 子容器且不增加顶部 margin，空选择器与待答问题横幅仍从面板顶部布局。内容根、草稿和 iframe 父节点保持原契约。
+悬停工具栏覆盖在正文上方，悬停前后正文矩形一致。工作流运行与 Worker 会话共用这条工具栏。运行顶栏提供名称和刷新，Worker 顶栏用面包屑返回父运行。工具栏通过顶边热区、键盘焦点及拖拽规则唤出，栏高由 `--center-pane-toolbar-height` 决定（普通指针 36px，粗指针 48px）。会话底边与所在工作面齐平。终端和 GUI 保留原 padding，工具层使用稳定的 `.center-utility-content` 子容器，空选择器与待答问题横幅从面板顶部布局。内容根、草稿和 iframe 父节点跟随既有面板保活机制。
 
 状态图标与文案通过 `sessionDisplayStatus` 派生，与侧栏/看板的运行状态规则相同；进展显示 `liveStatus.label` 的最近上报原文，无上报则留空。运行时取 registry label（缺失回落 runtime ID；普通 Shell 标为终端）。查找只在 chat surface 会话显示，点击将共享查找的 `ownerId` 指向所属 session、范围设为当前会话、递增 `focusEpoch`，保留查询词；终端和工具无此入口。GUI `AgentChatView` 使用 `compactHeader`，Pi Harness 透明开关仍通过 `onPaneControl` 注册进更多菜单。
 

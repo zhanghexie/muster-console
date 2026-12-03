@@ -25,11 +25,12 @@ export interface WorkerTargetDialogRequest {
 interface Props {
   request: WorkerTargetDialogRequest | null;
   onClose: () => void;
-  onSelect: (reference: WorkerTargetReference, label: string) => void;
+  onSelect: (reference: WorkerTargetReference, label: string, config: WorkerTargetConfig) => void;
   mention?: boolean;
+  title?: string;
 }
 
-export function WorkerTargetDialog({ request, onClose, onSelect, mention = false }: Props): React.JSX.Element | null {
+export function WorkerTargetDialog({ request, onClose, onSelect, mention = false, title }: Props): React.JSX.Element | null {
   const { t } = useTranslation();
   const { value, presence } = usePresenceValue(request);
   const titleId = useId();
@@ -41,7 +42,7 @@ export function WorkerTargetDialog({ request, onClose, onSelect, mention = false
       role="dialog" aria-modal="true" aria-labelledby={titleId} aria-hidden={!request || undefined}
       onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
       <div className="new-task-head">
-        <h2 id={titleId} className="new-task-title">{mention ? t(value.editing ? '编辑模型引用' : '插入模型引用') : t(value.editing ? '编辑候选配置' : '添加候选配置')}</h2>
+        <h2 id={titleId} className="new-task-title">{title ?? (mention ? t(value.editing ? '编辑模型引用' : '插入模型引用') : t(value.editing ? '编辑候选配置' : '添加候选配置'))}</h2>
         <button type="button" className="modal-close" autoFocus={value.restoring} aria-label={t('关闭')} onClick={onClose}>×</button>
       </div>
       {value.restoring ? <p className="settings-hint" role="status">{t('正在校验模型配置…')}</p> :
@@ -85,7 +86,12 @@ function WorkerTargetForm({ request, active, onClose, onSelect, mention }: Omit<
       const selectedModel = concrete?.label ?? actual.cliLaunchOptions?.model ?? actual.model?.modelId ?? t('跟随引擎默认');
       const reasoning = catalog.parameters?.find(control => control.descriptor.semantic === 'reasoning')?.descriptor;
       const effort = reasoning?.options.find(option => option.value === parameters[reasoning.id])?.label;
-      onSelect(reference, [harnessLabel, actual.surface.toUpperCase(), selectedModel, ...(effort ? [effort] : [])].join(' · '));
+      // Saved workflow choices keep picker parameter IDs and the concrete validated model.
+      const chosen = { ...config,
+        ...(actual.model ? { model: actual.model } : {}),
+        ...(actual.cliLaunchOptions?.model ? { cliLaunchOptions: { ...config.cliLaunchOptions, model: actual.cliLaunchOptions.model } } : {})
+      };
+      onSelect(reference, [harnessLabel, actual.surface.toUpperCase(), selectedModel, ...(effort ? [effort] : [])].join(' · '), chosen);
     }
     return { ok: true };
   };

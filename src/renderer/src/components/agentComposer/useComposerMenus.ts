@@ -6,7 +6,7 @@ import { useDismissOnOutsideClick } from '../../hooks/useDismissOnOutsideClick';
 import { useOverlayDismiss } from '../../keybindings/KeybindingHost';
 import type { ComposerPreset, ComposerPresetItem } from './composerTypes';
 
-/** 底部栏弹出菜单群（加号/模型/参数/模式/用量）的开关状态、presence、外部点击关闭
+/** 底部栏弹出菜单群（加号/模型/权限/预设）的开关状态、presence、外部点击关闭
  *  与 preset roster 现拉。打开即拉最新 roster（创造模式随时可能落盘新模式，不做缓存）。 */
 export function useComposerMenus(preset: ComposerPreset | undefined, separatePreset = false): {
   showModelMenu: boolean;
@@ -29,10 +29,6 @@ export function useComposerMenus(preset: ComposerPreset | undefined, separatePre
   setShowPresetMenu: Dispatch<SetStateAction<boolean>>;
   presetMenuPresence: ReturnType<typeof usePresence>;
   presetMenuRef: MutableRefObject<HTMLDivElement | null>;
-  showCtxMenu: boolean;
-  setShowCtxMenu: Dispatch<SetStateAction<boolean>>;
-  ctxMenuPresence: ReturnType<typeof usePresence>;
-  ctxMenuRef: MutableRefObject<HTMLDivElement | null>;
   presetRoster: ComposerPresetItem[] | null;
   presetError: boolean;
 } {
@@ -40,17 +36,14 @@ export function useComposerMenus(preset: ComposerPreset | undefined, separatePre
   const [showPlusMenu, setShowPlusMenu] = useState(false);
   const [showModeMenu, setShowModeMenu] = useState(false);
   const [showPresetMenu, setShowPresetMenu] = useState(false);
-  const [showCtxMenu, setShowCtxMenu] = useState(false);
   const modelMenuPresence = usePresence(showModelMenu, MOTION.menuMs);
   const plusMenuPresence = usePresence(showPlusMenu, MOTION.menuMs);
   const modeMenuPresence = usePresence(showModeMenu, MOTION.menuMs);
   const presetMenuPresence = usePresence(showPresetMenu, MOTION.menuMs);
-  const ctxMenuPresence = usePresence(showCtxMenu, MOTION.menuMs);
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const modePopupRef = useRef<HTMLDivElement>(null);
   const modeOutsideRefs = useMemo(() => [modeMenuRef, modePopupRef], []);
   const presetMenuRef = useRef<HTMLDivElement>(null);
-  const ctxMenuRef = useRef<HTMLDivElement>(null);
   const modelMenuRef = useRef<HTMLDivElement>(null);
   const modelPopupRef = useRef<HTMLDivElement>(null);
   const modelOutsideRefs = useMemo(() => [modelMenuRef, modelPopupRef], []);
@@ -80,8 +73,6 @@ export function useComposerMenus(preset: ComposerPreset | undefined, separatePre
   });
   useDismissOnOutsideClick(showPresetMenu, presetMenuRef, () => setShowPresetMenu(false));
   useOverlayDismiss(showPresetMenu, () => setShowPresetMenu(false));
-
-  useDismissOnOutsideClick(showCtxMenu, ctxMenuRef, () => setShowCtxMenu(false));
 
   // Refresh the roster once per preset and again each time its menu opens.
   const rosterOpen = separatePreset ? showPresetMenu : showModeMenu;
@@ -117,10 +108,6 @@ export function useComposerMenus(preset: ComposerPreset | undefined, separatePre
     setShowPresetMenu,
     presetMenuPresence,
     presetMenuRef,
-    showCtxMenu,
-    setShowCtxMenu,
-    ctxMenuPresence,
-    ctxMenuRef,
     presetRoster,
     presetError
   };

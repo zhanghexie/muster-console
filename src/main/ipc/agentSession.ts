@@ -4,6 +4,7 @@
  */
 import { handle, ipcCaller, type IpcCaller } from './handle';
 import { registerHistorySearchIpc } from './chatSearch';
+import { pagedSearchCursor } from '../chatHistorySearch';
 import { listModelRequests, readModelRequest, readCompressionTrace, recordingToken, setModelRequestRecording } from '../agentSession/modelRequestStore';
 import { publishModelRequestRecording } from '../agentSession/modelRequestEvents';
 import { readModelRequestSource } from '../agentSession/modelRequestSource';
@@ -552,7 +553,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
         ? ctx.agentSessions.planAction(String(args?.sessionId ?? ''), args?.action ?? 'execute')
         : Promise.resolve({ ok: false, error: t('GUI 会话宿主未就绪') })
   );
-  registerHistorySearchIpc('agentSession', (id, before, limit) => ctx.agentSessions?.getHistoryRange(id, before, limit) ?? null);
+  registerHistorySearchIpc('agentSession', id => pagedSearchCursor((before, limit) => ctx.agentSessions?.getHistoryRange(id, before, limit) ?? null));
   const requestSession = (id: string): boolean => {
     if (typeof id !== 'string') return false;
     const workspaceId = modelRequestSchedulerWorkspace(id);
@@ -601,7 +602,8 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
     requestSession(id) && Number.isSafeInteger(call) ? readCompressionTrace(app.getPath('userData'), id, call)?.items ?? [] : []);
   handle('agentSession:modelRequestSource', (_e, id: string, call: number, source: string, offset: number) =>
     requestSession(id) && Number.isSafeInteger(call) && typeof source === 'string' && Number.isSafeInteger(offset) && offset >= 0
-      ? readModelRequestSource(app.getPath('userData'), id, call, source, offset) : null);
+      ? readModelRequestSource(app.getPath('userData'), id, call, source, offset,
+        workspaceId => ctx.orchestrator?.buckets.get(workspaceId)?.piSession?.sessionManager) : null);
   handle('agentSession:injectionDetails',(_e,sessionId:string,reference:import('../../shared/guiHistoryMetadata').GuiInjectionDetailRef)=>
     ctx.agentSessions?.injectionDetails(String(sessionId??''),reference)??{ok:false,error:t('GUI 会话宿主未就绪')});
   handle('agentSession:engineInput', (_e, sessionId: string, messageId: string, ref: string) =>

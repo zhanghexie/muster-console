@@ -18,3 +18,20 @@ export function observe(host: HostCore, sessionId: string) {
     retry:entry?.busy&&entry.assistant?.retryHint?{attempt:entry.turnRetryAttempt,message:entry.assistant.retryHint}:null,
     updatedAt:Math.max(updatedAt??0,lastReply?.finishedAt??0)};
 }
+
+/** Inspect host settlement independently of reply text or a newer turn. */
+export function observeTurnOutcome(host: HostCore, sessionId: string, assistantMessageId?: string): {
+  status: 'running' | 'completed' | 'failed'; error?: string;
+} {
+  const entry = host.entries.get(sessionId);
+  if (entry?.busy && (!assistantMessageId || entry.assistant?.id === assistantMessageId)) return { status: 'running' };
+  for (const message of historyNewestFirst(host, sessionId)) {
+    if (message.role !== 'assistant' || (assistantMessageId && message.id !== assistantMessageId)) continue;
+    if (typeof message.finishedAt !== 'number' || !Number.isFinite(message.finishedAt)) {
+      if (assistantMessageId) break;
+      continue;
+    }
+    return message.error || message.aborted ? { status: 'failed', error: message.error } : { status: 'completed' };
+  }
+  return { status: 'running' };
+}

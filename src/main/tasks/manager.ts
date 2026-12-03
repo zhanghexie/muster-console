@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { assertPendingTaskReferencesSupported } from './composerObjectReferences';
 import { buildTaskBriefText, buildWorkerTaskMessage } from '../../shared/workerBrief';
 import { holdPendingSource } from '../workspaceRootUses';
 import { supportsGuiPermissionMode } from '../../shared/guiPermissionOptions';
@@ -1062,6 +1063,7 @@ export class PromptTasksManager {
         inheritDegradedNote = note;
       });
       const runPrompt = snapshot.prompt;
+      assertPendingTaskReferencesSupported(runPrompt);
       const isGuiRuntime = this.sessions.isChatRuntime(snapshot.runtime);
       const initialPrompt = isGuiRuntime ? runPrompt : buildTaskBriefText(runPrompt, { rules: config.agentRules });
       const session = await this.sessions.createTerminal({

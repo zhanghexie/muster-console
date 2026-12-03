@@ -11,10 +11,12 @@ import {
   handleInboundMcpMessage,
   parseHostToolsCatalogJson,
   resolveInboundIdentity,
+  toInboundMcpToolName,
   type InboundMcpToolDef
 } from '../../shared/inboundMcp';
 import { createMcpStdioFramer, encodeMcpStdioFrame } from '../../shared/inboundMcpStdio';
 import type { HostToolPresetId } from '../../shared/hostTools';
+import { WORKFLOW_OUTPUT_TOOL_IDS } from '../../shared/workflowOutputTools';
 
 function envRecord(): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {};
@@ -43,7 +45,7 @@ function nodeHttp(): {
   };
 }
 
-function loadTools(): { tools: InboundMcpToolDef[]; allowlist: readonly string[] } {
+function loadTools(): { tools: InboundMcpToolDef[]; allowlist: readonly string[]; usesPreset?: true } {
   const catalogPath = String(
     process.env.MUSTER_HOST_TOOLS_CATALOG ?? process.env.MUSTER_ACP_TOOLS_CATALOG ?? ''
   ).trim();
@@ -64,19 +66,42 @@ function loadTools(): { tools: InboundMcpToolDef[]; allowlist: readonly string[]
       ? presetRaw
       : 'pty-allowlist';
   const tools = inboundMcpToolDefs(preset);
-  return { tools, allowlist: inboundMcpAllowlist(preset) };
+  return { tools, allowlist: inboundMcpAllowlist(preset), usesPreset: true };
 }
 
-const { tools, allowlist } = loadTools();
+const { tools, allowlist, usesPreset } = loadTools();
+const workflowOutputNames = WORKFLOW_OUTPUT_TOOL_IDS.map(id => `host.${id}`);
+const workflowOutputMcpNames = new Set(workflowOutputNames.map(toInboundMcpToolName));
 
-async function callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
-  const identity = resolveInboundIdentity({
+function sessionIdentity() {
+  return resolveInboundIdentity({
     env: envRecord(),
     pid: process.pid,
     ppid: process.ppid,
     lookup: (pid) => readInboundMcpPidRecord(pid),
     parentOf: parentPidOf
   });
+}
+
+/** Match the authenticated PTY session's catalog, including for clients that omit session env. */
+async function listedTools(): Promise<InboundMcpToolDef[]> {
+  if (!usesPreset) return tools;
+  const identity = sessionIdentity();
+  if (identity && !identity.invokeStyle) {
+    try {
+      const response = await fetch(identity.toolUrl, { headers: { Authorization: `Bearer ${identity.token}` },
+        signal: AbortSignal.timeout(1800) });
+      if (response.ok) {
+        const catalog = parseHostToolsCatalogJson(await response.json());
+        if (workflowOutputNames.every(name => catalog.some(tool => tool.name === name))) return tools;
+      }
+    } catch { /* Detached standalone MCP still lists its ordinary preset tools. */ }
+  }
+  return tools.filter(tool => !workflowOutputMcpNames.has(tool.name));
+}
+
+async function callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+  const identity = sessionIdentity();
   if (!identity) {
     return {
       content: [
@@ -93,12 +118,13 @@ async function callTool(name: string, args: Record<string, unknown>, signal?: Ab
 
 const pendingCalls = new Map<string | number, AbortController>();
 const framer = createMcpStdioFramer((msg, format) => {
-  void handleInboundMcpMessage(msg, {
-    tools,
+  const listing = (msg as { method?: unknown } | null)?.method === 'tools/list';
+  void (listing ? listedTools() : Promise.resolve(tools)).then(visibleTools => handleInboundMcpMessage(msg, {
+    tools: visibleTools,
     callTool,
     pendingCalls,
     serverVersion: process.env.MUSTER_VERSION
-  }).then((reply) => {
+  })).then((reply) => {
     if (!reply) return;
     process.stdout.write(encodeMcpStdioFrame(reply, format));
   }).catch((error: unknown) => {

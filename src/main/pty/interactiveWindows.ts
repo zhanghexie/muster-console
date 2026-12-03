@@ -1,5 +1,8 @@
+import path from 'node:path';
+import type { ResolvedLaunch } from '../../shared/types';
+
 /** A console-subsystem held root; Electron's GUI executable cannot be the ConPTY console anchor. */
-export const INTERACTIVE_WINDOWS_BOOTSTRAP = String.raw`
+const WINDOWS_PTY_BOOTSTRAP = String.raw`
 $ErrorActionPreference='Stop'
 $pipe=$null; $reader=$null; $writer=$null; $command=$null
 try {
@@ -92,3 +95,11 @@ public static class MusterInteractiveConsole {
   if($null -ne $pipe){$pipe.Dispose()}
 }
 `;
+
+export function windowsPtyBootstrap(endpoint: string, token: string): ResolvedLaunch {
+  return {
+    command: path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WINDOWS_PTY_BOOTSTRAP, 'utf16le').toString('base64')],
+    env: { MUSTER_PTY_OWNER_ENDPOINT: endpoint, MUSTER_PTY_OWNER_TOKEN: token }
+  };
+}

@@ -202,9 +202,13 @@ export function buildBgTaskDigest(tasks: readonly BgTaskRecord[]): string | null
   if (pending.length === 0) return null;
   const lines = pending.map((t) => {
     const head = `- ${t.label}（${t.id}）`;
-    if (t.status === 'error') return `${head} 失败：${t.summary ?? '未知错误'}`;
     if (t.status === 'cancelled') return `${head} 已取消`;
-    return `${head} 完成${typeof t.exitCode === 'number' && t.exitCode !== 0 ? `（exit ${t.exitCode}）` : ''}${t.summary ? `：${t.summary}` : ''}`;
+    const failed = t.status === 'error';
+    const hasExitCode = typeof t.exitCode === 'number' && (failed || t.exitCode !== 0);
+    const state = (failed ? '失败' : '完成') + (hasExitCode ? `（exit ${t.exitCode}）` : '');
+    const summary = t.summary || (failed && !hasExitCode ? '未知错误' : '');
+    const result = `${head} ${state}${summary ? `：${summary}` : ''}`;
+    return t.outputPath ? `${result}\n  ${buildOutputPointer(t.outputPath)}` : result;
   });
   return `[后台任务结果通知（详情可用 bgtasks.list / bgtasks_kill 查询）]\n${lines.join('\n')}`;
 }
@@ -241,14 +245,15 @@ export interface BgWakeDecisionInput {
   >;
 }
 
-/** 该终态兄弟任务按自身唤醒策略是否真的会注入父会话（静默失败的兄弟不应抑制别人） */
-function siblingWouldWake(
-  s: Pick<BgTaskRecord, 'status' | 'kind' | 'wake' | 'wakeOn'>
+/** 终态任务是否符合自身的唤醒策略。 */
+function wouldWake(
+  task: Pick<BgTaskRecord, 'status' | 'kind' | 'wake' | 'wakeOn'>
 ): boolean {
-  if (!s.wake) return false;
-  const on = s.wakeOn ?? (s.kind === 'shell' ? 'success' : 'always');
-  if (s.status === 'done') return on !== 'fail';
-  if (s.status === 'error') return on === 'fail' || on === 'always';
+  if (!task.wake) return false;
+  const on = task.wakeOn ?? (task.kind === 'shell' ? 'success' : 'always');
+  if (task.status === 'done') return on !== 'fail';
+  // 定时器未能在原来源触发时，只保留结果摘要。
+  if (task.status === 'error') return task.kind !== 'timer' && (on === 'fail' || on === 'always');
   return false;
 }
 
@@ -260,11 +265,7 @@ function siblingWouldWake(
  */
 export function shouldInjectBgWake(input: BgWakeDecisionInput): boolean {
   const { task, sessionPhase, siblings } = input;
-  if (!task.wake) return false;
-  if (task.status === 'cancelled' || task.status === 'running') return false;
-  const wakeOn = task.wakeOn ?? (task.kind === 'shell' ? 'success' : 'always');
-  if (task.status === 'error' && wakeOn === 'success') return false;
-  if (task.status === 'done' && wakeOn === 'fail') return false;
+  if (!wouldWake(task)) return false;
 
   const family = bgCommandFamily(task.kind, task.detail);
   const newerSameFamily = siblings.some(
@@ -272,7 +273,7 @@ export function shouldInjectBgWake(input: BgWakeDecisionInput): boolean {
       s.id !== task.id &&
       s.createdAt > task.createdAt &&
       bgCommandFamily(s.kind, s.detail) === family &&
-      siblingWouldWake(s)
+      wouldWake(s)
   );
   if (newerSameFamily) return false;
 

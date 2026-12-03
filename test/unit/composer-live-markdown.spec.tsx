@@ -16,6 +16,69 @@ function mount(value: string, onKeyDown?: React.KeyboardEventHandler<HTMLDivElem
 }
 
 describe('Markdown 在输入框中呈现与续写', () => {
+  it('连续输入、退格和向前删除保留原行节点，撤销重做后光标和后续胶囊位置正确', () => {
+    const { editor, ref, onChange } = mount('first\n正文\n待办 批注1');
+    const lines = Array.from(editor.children), body = lines[1].firstChild as Text;
+    const chip = editor.querySelector('[data-note-id="n1"]');
+    const edit = (type: string, at: number, count: number, data: string) => {
+      window.getSelection()!.collapse(body, type === 'deleteContentBackward' ? at + count : at);
+      fireEvent(editor, new InputEvent('beforeinput', { bubbles: true, inputType: type }));
+      body.replaceData(at, count, data);
+      window.getSelection()!.collapse(body, at + data.length);
+      fireEvent(editor, new InputEvent('input', { bubbles: true, inputType: type }));
+      expect(editor.children[0]).toBe(lines[0]);
+      expect(editor.children[1].firstChild).toBe(body);
+      expect(editor.children[2]).toBe(lines[2]);
+      expect(editor.querySelector('[data-note-id="n1"]')).toBe(chip);
+    };
+    edit('insertText', 2, 0, '甲');
+    edit('insertText', 3, 0, '乙');
+    edit('deleteContentBackward', 3, 1, '');
+    edit('deleteContentForward', 0, 1, '');
+    expect(onChange).toHaveBeenLastCalledWith('first\n文甲\n待办 批注1', 6);
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+    expect(ref.current!.getText()).toBe('first\n正文甲\n待办 批注1');
+    expect(ref.current!.getCaret()).toBe(6);
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true, shiftKey: true });
+    expect(ref.current!.getText()).toBe('first\n文甲\n待办 批注1');
+    expect(editor.querySelector('[data-token="批注1"]')?.parentElement).toBe(editor.lastElementChild);
+  });
+
+  it('修改围栏时重算后续行格式，同一事件改动两处时保留两处正文', () => {
+    const { editor, ref } = mount('~~\n# heading');
+    const first = editor.firstElementChild!.firstChild as Text;
+    first.appendData('~');
+    window.getSelection()!.collapse(first, 3);
+    fireEvent.input(editor);
+    expect(editor.querySelector('[data-md="heading"]')).toBeNull();
+    expect(ref.current!.getText()).toBe('~~~\n# heading');
+    (editor.firstElementChild!.firstChild as Text).deleteData(2, 1);
+    const last = editor.lastElementChild!.firstChild as Text;
+    last.appendData('!');
+    window.getSelection()!.collapse(last, last.length);
+    fireEvent.input(editor);
+    expect(editor.lastElementChild?.getAttribute('data-md')).toBe('heading');
+    expect(ref.current!.getText()).toBe('~~\n# heading!');
+  });
+
+  it('Delete 按浏览器给出的完整字素范围删除末字，保留下行、空行光标和撤销', () => {
+    const emoji = '👩‍💻', { editor, ref } = mount(emoji + '\n尾行');
+    const line = editor.firstElementChild!, tail = editor.lastElementChild;
+    const text = line.firstChild as Text;
+    act(() => ref.current!.setCaret(0));
+    const event = new InputEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'deleteContentForward' });
+    Object.defineProperty(event, 'getTargetRanges', { value: () => [{
+      startContainer: text, startOffset: 0, endContainer: text, endOffset: text.length
+    }] });
+    fireEvent(editor, event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(editor.lastElementChild).toBe(tail);
+    expect(window.getSelection()?.focusNode).toBe(line);
+    expect(ref.current!.getText()).toBe('\n尾行');
+    fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
+    expect(ref.current!.getText()).toBe(emoji + '\n尾行');
+    expect(ref.current!.getCaret()).toBe(0);
+  });
   it('删除技能后的空格时，Chromium 在胶囊后插入的 br 不是换行', () => {
     const {editor, ref} = mount('');
     act(() => ref.current!.insertToken({type:'skill', name:'review'}));

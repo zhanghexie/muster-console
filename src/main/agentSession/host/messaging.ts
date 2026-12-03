@@ -1,3 +1,4 @@
+import { composerObjectReferences } from '../../../shared/composerObjectReferences';
 import { isOpen, materializeForExecution } from './lifecycle';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 /**
@@ -89,6 +90,7 @@ async function sendInner(
     /** Host IPC already captured this human instruction before attachment processing. */
     desktopPreaccepted?: boolean;
     requireIdle?: boolean;
+    workflowAssistantMessageId?: string;
     /** Host-only continuation evidence, kept out of transcript and engine input. */
     desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation;
     /** Trusted mailbox intent; unsupported native delivery must not enter the host queue. */
@@ -123,6 +125,10 @@ async function sendInner(
    * 空闲开新回合/忙时 steer/steer 失败入队，三种路径都不产生 GuiChatMessage。
    */
   const messagingSession = host.ctx.sessions.get(sessionId);
+  if (opts?.workflowAssistantMessageId && (!opts.requireIdle || !opts.workerTask || !opts.fromInject ||
+      !opts.messageId || messagingSession?.meta?.workflowAssistantMessageId !== opts.workflowAssistantMessageId)) {
+    return { ok: false, error: 'Workflow continuation has no current host assignment.' };
+  }
   const owner = messagingSession?.meta?.[MESSAGING_SESSION_OWNER];
   if (owner) {
     if (!messagingSession?.workspaceId || opts?.host || opts?.source || opts?.fromInject || opts?.hiddenFromTranscript || opts?.nativeMessage) {
@@ -218,13 +224,13 @@ async function sendInner(
     // skill 正文装配与首发同源（/skill: + 点名即加载；steer 沿用本回合预算）
     let engineText = trimmed;
     let referenceContext: SessionEntry['turnWorkspaceContext'];
-    if (!opts?.host && !msgSource && !opts?.fromInject && ordinarySteer && hasWorkerModelMentions(trimmed)) {
+    if (!opts?.host && !msgSource && !opts?.fromInject && ordinarySteer && (hasWorkerModelMentions(trimmed) || composerObjectReferences(trimmed).length > 0)) {
       const context = entry.turnWorkspaceContext;
       if (!context) return { ok: false, error: 'Worker model reference: the active turn has no bound workspace source.' };
       try {
         const source = host.ctx.sessions.get(sessionId)?.sourceRoot;
-        engineText = await prepareWorkerModelMentions(host.ctx, { workspaceId: context.workspaceId, rootId: context.sourceRootId,
-          rootsRevision: context.rootsRevision, cwd: source?.cwd ?? context.cwd, capturedSource: source }, trimmed);
+        engineText = await prepareWorkerModelMentions(host.ctx, { sessionId, workspaceId: context.workspaceId, rootId: context.sourceRootId,
+          rootsRevision: context.rootsRevision, cwd: source?.cwd ?? context.cwd, capturedSource: source }, trimmed, 'worker');
       } catch (error) { return { ok: false, error: errorMessage(error) }; }
       if (entry.busy && entry.turnWorkspaceContext !== context)
         return { ok: false, error: 'Worker model reference: the active turn changed; resend to validate the current source.' };
@@ -368,6 +374,7 @@ async function sendInner(
   // finishTurn），await 它不传错误、只剩拖住回执一个效果（队列派发同款 void）。
   void startTurn(host, entry, { text: trimmed, images: imgs, userText: userMsg && !userMsg.host && !userMsg.source ? trimmed : undefined,
     desktopUserInstruction: !opts?.fromInject && !!userMsg && !userMsg.host && !userMsg.source, userMessageId: userMsg?.id ?? (opts?.host ? opts.messageId : undefined),
+    ...(opts?.workflowAssistantMessageId ? { workflowAssistantMessageId: opts.workflowAssistantMessageId } : {}),
     ...(opts?.host && opts.desktopContinuation ? { desktopContinuation: opts.desktopContinuation } : {}) }).catch(() => {});
   return { ok: true };
   } catch (error) {

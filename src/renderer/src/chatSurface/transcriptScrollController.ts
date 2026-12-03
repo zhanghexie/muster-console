@@ -94,6 +94,14 @@ export class TranscriptScrollController {
 
   isAnimating(): boolean { return this.job !== null; }
 
+  /** Composer geometry is already animated by its owner. Follow that measured
+   * layout directly instead of putting a second spring behind it. Explicit
+   * navigation retains ownership even while the composer is resizing. */
+  followLayoutBottom(): void {
+    if (this.job?.kind === 'jump') return;
+    this.followBottom(true);
+  }
+
   /** 停掉在途跟随弹簧；finish=true 时先落到语义目标（当前最新底部）再停 */
   private stopSpring(finish = false): void {
     const spring = this.spring;

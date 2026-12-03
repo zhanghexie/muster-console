@@ -161,6 +161,8 @@ const COMMUNICATION: HostToolMeta[] = [
   def('terminal.create', 'communication', 'edit', ALL_PRESETS, ACTOR),
   def('sessions.setArchived', 'communication', 'edit', ALL_PRESETS, ACTOR),
   def('sessions.message', 'communication', 'status', ALL_PRESETS, ACTOR),
+  def('workflow.submitOutput', 'communication', 'status', ALL_PRESETS, ACTOR),
+  def('workflow.readOutput', 'communication', 'read', ALL_PRESETS, ACTOR),
   def('waitFor', 'communication', 'status', ALL_PRESETS, ACTOR),
   def('sessions.readMessages', 'communication', 'read', ALL_PRESETS, {
     argsHint: 'limit? unreadOnly? since?',
@@ -233,13 +235,13 @@ const BGTASKS: HostToolMeta[] = [
         name: { type: 'string', description: 'Short name (display only)' },
         wake: {
           type: 'boolean',
-          description: 'Whether to wake this session automatically after a successful finish (default false). Failures stay silent by default; pass wakeOn to follow up on failures'
+          description: 'Enable automatic wake-up after completion (default false). The wakeOn filter defaults to success'
         },
         wakeOn: {
           type: 'string',
           enum: ['success', 'fail', 'always'],
           description:
-            'When to wake: success=only on success (the default when wake=true) / fail=only on failure / always=either way. Pass fail or always explicitly when failures need follow-up'
+            'With wake=true: success=only on success (default), fail=only on failure, always=either outcome'
         },
         timeoutMs: {
           type: 'number',

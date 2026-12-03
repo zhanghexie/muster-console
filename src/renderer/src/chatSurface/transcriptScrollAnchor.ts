@@ -1,6 +1,11 @@
 export interface VisibleTranscriptAnchor {
   node: HTMLElement;
+  /** Distance from the anchor top to the viewport top, in layout pixels. */
   offset: number;
+}
+
+function layoutScale(root: HTMLElement, viewport: DOMRect): number {
+  return viewport.height > 0 && root.offsetHeight > 0 ? viewport.height / root.offsetHeight : 1;
 }
 
 /** Hit-test at most three visible points. Walking every message forces skipped
@@ -25,7 +30,9 @@ function visibleAnchor(root: HTMLElement, content: boolean): VisibleTranscriptAn
     const hit = root.ownerDocument.elementFromPoint(x, rect.top + Math.min(inset, rect.height - 1));
     const message = hit?.closest<HTMLElement>('[data-mid]');
     const node = content ? hit instanceof HTMLElement ? hit : hit?.parentElement : message;
-    if (message && node && root.contains(node)) return { node, offset: rect.top - node.getBoundingClientRect().top };
+    if (message && node && root.contains(node)) {
+      return { node, offset: (rect.top - node.getBoundingClientRect().top) / layoutScale(root, rect) };
+    }
   }
   return null;
 }
@@ -33,6 +40,7 @@ function visibleAnchor(root: HTMLElement, content: boolean): VisibleTranscriptAn
 export function transcriptAnchorTop(root: HTMLElement, anchor: VisibleTranscriptAnchor): number {
   // Read the realized node first: that layout read can itself settle CV and
   // change/clamp scrollTop. Combine its rect with the resulting current top.
-  const nodeTop = anchor.node.getBoundingClientRect().top, rootTop = root.getBoundingClientRect().top;
-  return root.scrollTop + nodeTop - rootTop + anchor.offset;
+  const nodeTop = anchor.node.getBoundingClientRect().top;
+  const viewport = root.getBoundingClientRect();
+  return root.scrollTop + (nodeTop - viewport.top) / layoutScale(root, viewport) + anchor.offset;
 }

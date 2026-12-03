@@ -183,6 +183,41 @@
   pointer-events: auto;
 }
 
+.chat-send-flight.chat-msg {
+  position: absolute;
+  display: block;
+  z-index: 9;
+  inset: 0 auto auto 0;
+  min-inline-size: 0;
+  margin: 0;
+  pointer-events: none;
+}
+
+.chat-send-flight > .chat-text {
+  inline-size: 100%;
+  margin: 0;
+  transform-origin: top left;
+  animation: chat-send-to-transcript var(--dur-panel) var(--ease-standard) both;
+}
+
+.chat-send-flight[data-subtle] > .chat-text {
+  animation-duration: var(--dur-menu);
+}
+
+/* The target and its visual copy need their real line widths before painting. */
+.chat-turn-anchor[data-send-flight-target],
+[data-send-flight-target] .md-body > *,
+.chat-send-flight .md-body > * {
+  content-visibility: visible;
+}
+
+.chat-text[data-send-animating] { opacity: 0; }
+
+@keyframes chat-send-to-transcript {
+  from { transform: translate(var(--chat-send-from-x), var(--chat-send-from-y)) scale(0.96); opacity: 0.6; }
+  to { transform: translate(0, 0) scale(1); opacity: 1; }
+}
+
 /* 会话动作、收起队列与命令状态共用一行；草稿动作位于发送旁。 */
 .composer-actions-header {
   display: flex;
@@ -246,6 +281,7 @@
   overflow: hidden;
 }
 .composer-actions-header .composer-reply-suggestions { min-width: 0; max-width: 100%; }
+[data-reserve-reply-suggestions] .composer-actions-header .composer-reply-suggestions { flex-wrap: nowrap; }
 .composer-replies-clear {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-control);
@@ -290,7 +326,7 @@
      消息列（margin:auto）的中轴便恒等于视口中线，与输入条同心 */
   padding-left: calc(var(--chat-col-inset, 12px) + var(--chat-sb, 0px));
   padding-right: var(--chat-col-inset, 12px);
-  padding-bottom: calc(var(--composer-overlay-h, 120px) + var(--composer-scroll-gap, 24px));
+  padding-bottom: calc(var(--composer-overlay-h, 120px) + var(--composer-scroll-gap, 24px) + var(--composer-suggestion-filler, 0px));
 }
 
 .chat-surface-view .trace-scroll {

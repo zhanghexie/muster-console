@@ -1,6 +1,6 @@
 import { mockHistoryRange } from './helpers/chat-history-mock';
 /**
- * 调度面思考档：status.thinking 推送 + actions.setThinking 接线 + chip 显隐。
+ * 调度面思考档：status.thinking 推送、actions.setThinking 接线和用量环提示。
  * 回归：orchestratorSurface 不接 thinking / 不把 available 推到 ChatSurfaceView，本文件应转红。
  * 运行: npx vitest run test/unit/orchestrator-thinking.spec.tsx
  */
@@ -8,6 +8,7 @@ import React from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { ChatSurfaceView } from '../../src/renderer/src/chatSurface/ChatSurfaceView';
+import { TooltipHost } from '../../src/renderer/src/components/Tooltip';
 import {
   ensureOrchestratorHistory,
   getOrchestratorSurface
@@ -80,19 +81,15 @@ describe('调度面思考档', () => {
     expect(surface.getSnapshot().status?.thinking).toEqual({ level: 'high', available: true });
   });
 
-  it('available=true 时 Composer 出思考 chip，点选触发 setThinking', async () => {
+  it('用量环悬停时展示当前思考档，点击不会打开菜单', async () => {
+    const user = userEvent.setup();
     mockHistoryRange(currentApiMock(), async () => []);
     currentApiMock().override('chat.getMode', async () => 'default');
     currentApiMock().override('chat.context', async () => ({
       ...CONTEXT,
-      thinking: { level: null, available: true }
+      thinking: { level: 'max', available: true }
     }));
-    currentApiMock().override('chat.setThinking', async () => ({
-      ok: true,
-      thinkingLevel: 'max',
-      available: true
-    }));
-    const wsId = 'ws-orch-thinking-chip';
+    const wsId = 'ws-orch-thinking-hint';
     const surface = getOrchestratorSurface(wsId);
     ensureOrchestratorHistory(wsId);
     await waitFor(() => {
@@ -101,17 +98,19 @@ describe('调度面思考档', () => {
     render(
       <StoreProvider>
         <ChatSurfaceView surface={surface} workspaceId={wsId} />
+        <TooltipHost />
       </StoreProvider>
     );
-    const chip = await screen.findByTitle(/模型思考强度/);
-    await userEvent.click(chip);
-    await userEvent.click(screen.getByRole('menuitem', { name: '最高' }));
-    await waitFor(() => {
-      expect(currentApiMock().mockOf('chat.setThinking')).toHaveBeenCalledWith('max', wsId);
-    });
+    const ring = await screen.findByRole('img', { name: '上下文用量' });
+    expect(ring.getAttribute('aria-description')).toContain('思考强度 · 最高');
+    await user.hover(ring);
+    expect((await screen.findByRole('tooltip')).textContent).toContain('思考强度 · 最高');
+    await user.click(ring);
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(currentApiMock().mockOf('chat.setThinking')).not.toHaveBeenCalled();
   });
 
-  it('available=false 不画出思考 chip', async () => {
+  it('available=false 时用量环提示省略思考档', async () => {
     mockHistoryRange(currentApiMock(), async () => []);
     currentApiMock().override('chat.getMode', async () => 'default');
     currentApiMock().override('chat.context', async () => ({
@@ -129,6 +128,8 @@ describe('调度面思考档', () => {
         <ChatSurfaceView surface={surface} workspaceId={wsId} />
       </StoreProvider>
     );
-    expect(screen.queryByTitle(/模型思考强度/)).toBeNull();
+    const ring = await screen.findByRole('img', { name: '上下文用量' });
+    expect(ring.title).toContain('上下文用量');
+    expect(ring.getAttribute('aria-description')).not.toContain('思考强度');
   });
 });

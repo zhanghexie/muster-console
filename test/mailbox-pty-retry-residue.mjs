@@ -38,8 +38,8 @@ process.stdin.on('data',data=>{for(const ch of data){
 }});
 record('ready');
 `);
-  // wake.ts:105 的固定提醒模板（1 封普通信、无打断信）；单行无首尾空白，flatten 原样保留。
-  const wakeText = '【宿主收信提醒】邮箱收到 1 封新信。请用 host.mail.read 批量读取未读正文，按 nextCursor 续收。提醒不代表信件已读或任务完成；无需回复本提醒。';
+  // wake.ts 中一封普通信的提醒。单行无首尾空白，flatten 原样保留。
+  const wakeText = '【宿主收信提醒】邮箱收到 1 封新信。请用 host.mail.read 批量读取未读正文。hasMore=true 时按 nextCursor 续收，hasMore=false 或 reason=empty 时结束本次读取。提醒不代表信件已读或任务完成；无需回复本提醒。';
   const flat = flattenForTypedInput(wakeText);
   const root = dir; fs.mkdirSync(root, { recursive: true }); store.setAgentMessagesUserDataDir(root);
   const log = path.join(root, 'records.jsonl');

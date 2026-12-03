@@ -287,7 +287,7 @@ export class MailboxWakes {
     const interruptSnapshot = target?.interruptSnapshot;
     const workBrief = interruptSnapshot && letters.some(m => m.interruption === 'stopped')
       ? `\n\n${formatResumeBrief({ sessionName: target.name, snapshot: interruptSnapshot })}` : '';
-    const text = letters.length ? `【宿主收信提醒】邮箱收到 ${letters.length} 封新信。请用 host.mail.read 批量读取未读正文，按 nextCursor 续收。${letters.some(m => m.meta?.interrupt) ? `收到打断类消息，请优先读取信件：${letters.filter(m => m.meta?.interrupt).map(m => m.id).join(', ')}。` : ''}提醒不代表信件已读或任务完成；无需回复本提醒。${workBrief}` : '';
+    const text = letters.length ? `【宿主收信提醒】邮箱收到 ${letters.length} 封新信。请用 host.mail.read 批量读取未读正文。hasMore=true 时按 nextCursor 续收，hasMore=false 或 reason=empty 时结束本次读取。${letters.some(m => m.meta?.interrupt) ? `收到打断类消息，请优先读取信件：${letters.filter(m => m.meta?.interrupt).map(m => m.id).join(', ')}。` : ''}提醒不代表信件已读或任务完成；无需回复本提醒。${workBrief}` : '';
     if (notification && letters.length) {
       const prepare = notification.prepare;
       notification.prepare = async () => await prepare() ?? (pending().some(m => letters.some(letter => letter.id === m.id))

@@ -178,7 +178,7 @@ export type DelegateDrainedOutcome =
 
 const drainedListeners = new Set<(queueId: string, workspaceId: string, outcome: DelegateDrainedOutcome) => void>();
 
-/** 排队项出队执行后的回调（工作流 wf.delegate 据 queueId 等到真正拉起）；返回退订函数 */
+/** 排队项出队执行后的回调（图工作流派活据 queueId 等到真正拉起）；返回退订函数 */
 export function addDelegateDrainedListener(
   fn: (queueId: string, workspaceId: string, outcome: DelegateDrainedOutcome) => void
 ): () => void {

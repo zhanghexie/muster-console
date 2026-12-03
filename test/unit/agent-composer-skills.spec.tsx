@@ -95,7 +95,7 @@ describe('AgentComposer GUI skill 菜单', () => {
     );
     typeInEditor('/');
     const item = await screen.findByRole('option', { name: /\/skill:journal/ });
-    fireEvent.mouseDown(item);
+    fireEvent.click(item);
     await waitFor(() => {
       expect(screen.getByRole('textbox').textContent).toMatch(/\/skill:journal/);
     });
@@ -116,7 +116,7 @@ describe('AgentComposer GUI skill 菜单', () => {
     const a = await screen.findByRole('option', { name: /Alpha/ });
     const b = await screen.findByRole('option', { name: /Beta/ });
     expect(a.textContent).toContain('E:/Alpha'); expect(b.textContent).toContain('D:/Beta');
-    fireEvent.mouseDown(b);
+    fireEvent.click(b);
     await waitFor(() => expect(screen.getByRole('textbox').textContent).toContain('/skill:root:b/fixture-review'));
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
     await waitFor(() => expect(props.onSend).toHaveBeenCalledTimes(1));

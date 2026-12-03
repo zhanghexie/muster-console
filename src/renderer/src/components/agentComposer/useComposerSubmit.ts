@@ -5,7 +5,8 @@ import { parseCompactCommand } from '../../../../shared/compactCommand';
 import { parseWorkbenchCommand } from '../../../../shared/workbenchCommands';
 import type { ChatImageAttachment } from '../../../../shared/types';
 import type { QuickPhrase, TosendItem } from '../../../../shared/composerTools';
-import { HARNESS_COMMAND, RECORD_REQUESTS_COMMAND, isLocalClearCommand, isUnsupportedSlash, type MenuKind } from './composerHelpers';
+import { HARNESS_COMMAND, RECORD_REQUESTS_COMMAND, isLocalClearCommand, isUnsupportedSlash, isDeclaredEngineSlashCommand, type MenuKind } from './composerHelpers';
+import type { ChatEngineSlashCommand } from '../../../../shared/chatSurface';
 import { notifyComposerError } from './composerNotice';
 
 interface Params {
@@ -29,14 +30,20 @@ interface Params {
   setActiveIdx: Dispatch<SetStateAction<number>>;
   applyValue: (next: string) => void;
   applyItem: (idx: number, via?: 'complete' | 'activate') => Promise<void>;
+  cycleMentionFilter?: () => void;
+  canCompletePath: boolean;
   runClear: () => Promise<void>;
   runCompact: (instructions?: string) => Promise<void>;
   toggleModelMenu: () => void;
   openHarness: () => boolean;
+  executeSessionCommand?: (text: string) => boolean;
+  /** Live declarations for this receiving session only; no cached/restored allowlist. */
+  engineSlashCommands?: ReadonlyArray<ChatEngineSlashCommand>;
   enterCmdMode: (kind: 'quickInput') => void;
   onCompact?: import('./composerTypes').Props['onCompact'];
   onRecordRequests?: import('./composerTypes').Props['onRecordRequests'];
   onSend: import('./composerTypes').Props['onSend'];
+  onSendNow?: (text: string) => Promise<boolean>;
   onStop?: () => void;
   onLocalCommand?: import('./composerTypes').Props['onLocalCommand'];
   tosend: TosendItem[];
@@ -81,14 +88,19 @@ export function useComposerSubmit({
   setActiveIdx,
   applyValue,
   applyItem,
+  cycleMentionFilter,
+  canCompletePath,
   runClear,
   runCompact,
   toggleModelMenu,
   openHarness,
+  executeSessionCommand,
+  engineSlashCommands,
   enterCmdMode,
   onCompact,
   onRecordRequests,
   onSend,
+  onSendNow,
   onStop,
   onLocalCommand,
   tosend,
@@ -100,14 +112,14 @@ export function useComposerSubmit({
   preserveWhitespace = false
 }: Params): {
   submitting: boolean;
-  submit: () => Promise<void>;
+  submit: (mode?: 'default' | 'queue') => Promise<void>;
   onKeyDown: (e: ReactKeyboardEvent<HTMLDivElement>) => void;
 } {
   const { t } = useTranslation();
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
 
-  const submit = async (): Promise<void> => {
+  const submit = async (mode: 'default' | 'queue' = 'default'): Promise<void> => {
     // 命令激活态：/quickInput 的 Enter 已在 onKeyDown 消费
     if (cmdMode || submittingRef.current) return;
     const text = preserveWhitespace ? valueRef.current : valueRef.current.trim();
@@ -118,6 +130,11 @@ export function useComposerSubmit({
       return;
     }
     if (text.trim().toLowerCase() === HARNESS_COMMAND && openHarness()) return;
+    if (executeSessionCommand?.(text)) {
+      setMenu(null);
+      applyValue('');
+      return;
+    }
     if (!nativeSlashCommands) {
       if (text.split(/\s/, 1)[0]?.toLowerCase() === RECORD_REQUESTS_COMMAND) {
         const argument = text.slice(RECORD_REQUESTS_COMMAND.length).trim().toLowerCase();
@@ -205,15 +222,17 @@ export function useComposerSubmit({
         await runClear();
         return;
       }
-      if (isUnsupportedSlash(text, !!onCompact, workflowCommands, extensionTask)) {
+      if (isUnsupportedSlash(text, !!onCompact, workflowCommands, extensionTask)
+        && !isDeclaredEngineSlashCommand(text, engineSlashCommands)) {
         notifyComposerError(t('未支持的命令：{{cmd}}（输入 / 查看命令）', { cmd: text.split(/\s/)[0] }));
         return;
       }
     }
-    // busy 分流（统一排队面板）：手动确认泳道非空时，新消息默认也进手动确认
+    const sendNow = mode === 'default' && !text.trimStart().startsWith('/') ? onSendNow : undefined;
+    // 普通发送的 busy 分流：手动确认泳道非空时，新消息也进手动确认
     //（清单语义跟随）；为空则维持原排队（主进程 busy 排队、空闲自动续发）。
     // 手动清单支持随文图片（2026-09-27）；图-only 也可入。
-    if (busy && tosend.length > 0 && (!pendingQuestion || images.length > 0)) {
+    if (!sendNow && busy && tosend.length > 0 && (!pendingQuestion || images.length > 0)) {
       addTosend(text, images.length > 0 ? [...images] : undefined);
       if (images.length > 0) setImages([]);
       applyValue('');
@@ -230,7 +249,7 @@ export function useComposerSubmit({
     submittingRef.current = true;
     setSubmitting(true);
     try {
-      ok = await onSend(sentText, pendingImgs);
+      ok = await (sendNow ? sendNow(sentText) : onSend(sentText, pendingImgs));
     } catch {
       ok = false;
     } finally {
@@ -282,21 +301,33 @@ export function useComposerSubmit({
       }
       return;
     }
-    if (menu && itemCount > 0) {
-      if (e.key === 'ArrowDown') {
+    if (menu) {
+      if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && cycleMentionFilter) {
+        e.preventDefault();
+        if (!e.repeat) cycleMentionFilter();
+        return;
+      }
+      if (e.key === 'ArrowDown' && itemCount > 0) {
         e.preventDefault();
         setActiveIdx((i) => (i + 1) % itemCount);
         return;
       }
-      if (e.key === 'ArrowUp') {
+      if (e.key === 'ArrowUp' && itemCount > 0) {
         e.preventDefault();
         setActiveIdx((i) => (i - 1 + itemCount) % itemCount);
         return;
       }
-      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         // 连发会在 re-render 前再次 activate：compact() 二次 abort 会掐死第一次摘要
         if (e.repeat) return;
+        if (!itemCount) {
+          // An explicit unsupported host command still reports its existing error. Do not
+          // send empty @ searches, loading skills, or unknown native CLI commands as text.
+          if (menu === 'slash' && !nativeSlashCommands &&
+            isUnsupportedSlash(valueRef.current, !!onCompact, workflowCommands, extensionTask)) void submit();
+          return;
+        }
         void applyItem(activeIdx, 'activate');
         return;
       }
@@ -305,7 +336,7 @@ export function useComposerSubmit({
         setMenu(null);
         return;
       }
-      if (e.key === 'Tab') {
+      if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && itemCount > 0 && (menu !== 'at' || canCompletePath)) {
         e.preventDefault();
         if (e.repeat) return;
         void applyItem(activeIdx, 'complete');
@@ -315,7 +346,7 @@ export function useComposerSubmit({
     if (e.key === 'Enter' && !e.shiftKey && (!creation || e.ctrlKey || e.metaKey)) {
       // isComposing：IME 合成期的 Enter 是「确认候选」，不能当发送（中文输入主场景）
       e.preventDefault();
-      void submit();
+      if (!e.repeat) void submit(e.ctrlKey || e.metaKey || e.altKey ? 'queue' : 'default');
     }
   };
 

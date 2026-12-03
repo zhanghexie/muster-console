@@ -41,6 +41,8 @@ export interface WsAgentBucket {
   /** Append-only scheduler history adapter; display is its current live projection. */
   schedulerSession?: SchedulerSessionAdapter;
   display: ChatMessage[];
+  /** Structural edits replace display. Adding a question can reveal a row in place. */
+  questionVisibilityRevision?: number;
   api: unknown[];
   piSession: PiSessionHandle | null;
   /**
@@ -111,7 +113,7 @@ export interface WsAgentBucket {
   compactBreaker: CompactBreakerState;
   /**
    * B3 transcript 快照指针：compact 前快照成功的盘上路径，下一回合前缀注入
-   * 「完整历史快照已存 <路径>」后清除（一次性）。会话切换/清空时随指针失效清除。
+   * 对话快照路径后清除（一次性）。会话切换/清空时随指针失效清除。
    */
   transcriptPointer?: string;
 }

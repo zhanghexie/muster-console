@@ -580,14 +580,6 @@
   color: var(--fg-secondary);
 }
 
-.board-worker-routing { min-width: 0; color: var(--fg-secondary); font-size: var(--font-caption); }
-.board-worker-routing summary { min-width: 0; cursor: pointer; }
-.board-worker-routing summary span { display: inline-block; max-width: calc(100% - 18px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; vertical-align: bottom; }
-.board-worker-attempts { padding-top: 6px; overflow-wrap: anywhere; }
-.board-worker-attempts p { margin: 0 0 6px; }
-.board-worker-attempts ol { margin: 0; padding-inline-start: 18px; }
-.board-worker-attempts li + li { margin-top: 6px; }
-
 .board-card-review {
   margin-top: 6px;
   display: flex;

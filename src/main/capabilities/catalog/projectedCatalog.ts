@@ -1,6 +1,7 @@
 import { residentHostToolIds } from '../../../shared/toolDiscovery';
 import { isToolDefHidden, type TurnHiddenTools } from '../../../shared/turnVisibility';
 import { listResidentWorkerToolMetas, type HostToolPresetId } from '../../../shared/hostTools';
+import { isWorkflowOutputTool } from '../../../shared/workflowOutputTools';
 import { getToolDef } from './api';
 import { projectHostDefinitions, type ProjectedHostDefinition } from './hostProjection';
 import { projectHostDescriptions } from './projectedDescriptions';
@@ -34,8 +35,8 @@ export function workerProjectedCatalog(tools: readonly { id: string; description
 }
 
 /** PTY schema and visibility are derived from the same preset as inbound MCP. */
-export function ptyProjectedCatalog(hasQuestionChannel: boolean): ProjectedHostDefinition[] {
-  return workerPresetProjectedCatalog('pty-allowlist', hasQuestionChannel);
+export function ptyProjectedCatalog(hasQuestionChannel: boolean, workflowOutput = false): ProjectedHostDefinition[] {
+  return projectWorkerPreset('pty-allowlist', hasQuestionChannel, workflowOutput);
 }
 
 export function workerPresetProjectedCatalog(preset: HostToolPresetId, hasQuestionChannel: boolean): ProjectedHostDefinition[] {
@@ -43,11 +44,11 @@ export function workerPresetProjectedCatalog(preset: HostToolPresetId, hasQuesti
 }
 
 export function extensionWorkerProjectedCatalog(): ProjectedHostDefinition[] {
-  return projectWorkerPreset(undefined, true);
+  return projectWorkerPreset(undefined, true, false);
 }
 
-function projectWorkerPreset(preset: HostToolPresetId | undefined, hasQuestionChannel: boolean): ProjectedHostDefinition[] {
-  const metas = listResidentWorkerToolMetas(preset);
+function projectWorkerPreset(preset: HostToolPresetId | undefined, hasQuestionChannel: boolean, workflowOutput = true): ProjectedHostDefinition[] {
+  const metas = listResidentWorkerToolMetas(preset).filter(meta => workflowOutput || !isWorkflowOutputTool(meta.id));
   const byId = new Map(metas.map(meta => [meta.id, meta]));
   const resolve = (id: string): ToolDef | undefined => {
     const def = getToolDef(id), meta = byId.get(id);

@@ -29,7 +29,9 @@ const {
   isUnsupportedSlash,
   buildSlashItems,
   deriveContextUsage,
-  deriveDraftQueueCapsules
+  deriveDraftQueueCapsules,
+  matchComposerSessionCommand,
+  isDeclaredEngineSlashCommand
 } = helpers;
 
 // ── 1) formatTokenCount ──
@@ -49,7 +51,17 @@ assert.equal(formatTokenCount(15_728_640), '16M');
 assert.deepEqual(findTrigger('hello', 5), null, '无触发符');
 assert.deepEqual(findTrigger('/', 1), { kind: 'slash', start: 0, query: '' });
 assert.deepEqual(findTrigger('/sk', 3), { kind: 'slash', start: 0, query: 'sk' });
+for (const text of ['hi /clear', '\n/stop', ' /compact', '正文，/new']) {
+  assert.equal(findTrigger(text, text.length), null, 'slash menu requires the absolute draft head');
+}
+assert.deepEqual(findTrigger('正文，@src', 7), { kind: 'at', start: 3, query: 'src' });
+assert.deepEqual(findTrigger('正文\n@src', 7), { kind: 'at', start: 3, query: 'src' });
 assert.deepEqual(findTrigger('hi @src', 7), { kind: 'at', start: 3, query: 'src' });
+assert.deepEqual(findTrigger('hi @src/main/', 13), { kind: 'at', start: 3, query: 'src/main/' });
+assert.deepEqual(findTrigger('@"产品 资料/', 9), { kind: 'at', start: 0, query: '"产品 资料/' });
+assert.deepEqual(findTrigger('@会话 构建', 6), { kind: 'at', start: 0, query: '会话 构建' });
+assert.equal(findTrigger('user@example.net', 16), null);
+assert.equal(findTrigger('`use @src', 9), null);
 // 触发符不在词首（前面非空白）→ 不触发
 assert.equal(findTrigger('a/b', 3), null);
 // 查询含空白（token 已结束）→ 不触发
@@ -93,6 +105,21 @@ assert.ok(
 
 const gui = buildSlashItems(skills, '', true, engine, true, id);
 const guiLabels = gui.map((i) => i.label);
+const hostSessionCommands = [{ label: '/archive', description: '归档' }, { label: '/delete', description: '删除会话' }];
+assert.equal(matchComposerSessionCommand(hostSessionCommands, ' /ARCHIVE '), hostSessionCommands[0]);
+assert.equal(matchComposerSessionCommand(hostSessionCommands, '/归档'), hostSessionCommands[0]);
+assert.equal(matchComposerSessionCommand(hostSessionCommands, '/archive extra'), undefined);
+const collisionMenu = buildSlashItems([], '', true,
+  ['archive', '归档', 'delete', '删除会话', 'clear', 'stop', 'engine-only'].map(name => ({ name })),
+  false, id, [], false, false, hostSessionCommands);
+assert.deepEqual(collisionMenu.filter(item => item.id.startsWith('acp:')).map(item => item.label), ['/engine-only'],
+  'engine candidates cannot impersonate active host command names or localized aliases');
+const withoutHostSession = buildSlashItems([], '', true, [{ name: 'archive' }], false, id);
+assert.ok(withoutHostSession.some(item => item.id === 'acp:archive'), 'inactive session actions do not reserve engine commands');
+assert.ok(isDeclaredEngineSlashCommand('/engine-only argument', [{ name: '/engine-only' }]));
+assert.equal(isDeclaredEngineSlashCommand('/engine-only-extra', [{ name: 'engine-only' }]), false);
+assert.equal(isDeclaredEngineSlashCommand('/ENGINE-ONLY', [{ name: 'engine-only' }]), false, 'do not invent case aliases for the engine');
+assert.equal(isDeclaredEngineSlashCommand('/engine-only', []), false, 'current owner declarations alone authorize forwarding');
 for (const banned of ['/status', '/status v', '/help', '/model', '/bind', '/unbind', '/workflow-new', '/workflow']) {
   assert.ok(!guiLabels.includes(banned), `GUI 菜单不得列调度专属 ${banned}`);
 }

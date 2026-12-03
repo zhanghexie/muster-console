@@ -20,13 +20,9 @@ export function schedulerPublicationExtension(api: ExtensionAPI): void {
     if (event.messageType === 'user' || background) {
       api.appendEntry(SCHEDULER_TURN_SOURCE, { background });
     }
-    if (background) {
-      event.systemPromptOptions.sections['scheduler-background'] =
-        'This turn was started by the host. Your ordinary reply, reasoning and tool activity stay out of the user chat. ' +
-        'Use scheduler_publish for a due reminder requested by the user, a promised result, or a material change that affects their next decision. ' +
-        'For your own follow-up, check the current task and evidence and apply the user’s reporting condition. Keep routine coordination and unchanged self-checks silent. ' +
-        'When a decision is needed, use host.ask with the relevant evidence and recommendation. Each publication appears immediately in the chat.';
-    }
+    // 后台可见性说明**不在这里**改 system prompt：每回合改 system 字节会作废
+    // provider 前缀缓存。说明由宿主在 turn-prefix 组装时拼进本回合引擎文本
+    // （shared/schedulerBackgroundTurn.ts + orchestrator/memoryInjection.ts）。
   });
   api.registerTool({
     name: SCHEDULER_PUBLISH_TOOL, label: 'Publish to scheduler chat',

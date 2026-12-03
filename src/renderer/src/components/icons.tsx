@@ -439,6 +439,16 @@ export function IconPullRequest(props: IconProps): React.JSX.Element {
   );
 }
 
+export function IconWorkflow(props: IconProps): React.JSX.Element {
+  return (
+    <svg {...base(props)}>
+      <rect x="1.5" y="1.5" width="7" height="3.5" rx="1" />
+      <path d="M5 5v2a1 1 0 0 0 1 1h4.25a1 1 0 0 1 1 1v2m-1.5-1.5 1.5 1.5 1.5-1.5" />
+      <rect x="8" y="11" width="6.5" height="3.5" rx="1" />
+    </svg>
+  );
+}
+
 /** 权限档：默认（盾） */
 export function IconShield(props: IconProps): React.JSX.Element {
   return (

@@ -1,6 +1,7 @@
 /**
  * 调度回合前缀注入（runTurn 进回合前组装，进 LLM 上下文、不进 display）：
  * - R-12 调度记忆（MEMORY.md bootstrap + SITUATION 态势）
+ * - 后台回合可见性说明（仅宿主发起的后台回合）
  * - C1 跨日日期提醒
  * - B3 transcript 快照指针（一次性）
  * - B5/B7 读路径（trigger / standing intents / Lane2，仅用户回合）
@@ -14,6 +15,7 @@ import { readSchedulerSituation } from '../../metaAgent/schedulerMemoryStore';
 import { SCHEDULER_SITUATION_INJECT_MARKER } from '../../../shared/schedulerMemory';
 import { buildTranscriptPointerLine } from '../../../shared/compactSummary';
 import { decideDateChangeReminder } from '../../../shared/dateChangeReminder';
+import { applySchedulerBackgroundTurnNotice } from '../../../shared/schedulerBackgroundTurn';
 import type { WsAgentBucket } from './types';
 import {defaultCwdFor} from '../../../shared/workspaceRoots';
 import {prepareRecall,clearRecall,piRecallEpoch} from '../../memory/recallDedup';
@@ -90,9 +92,8 @@ export function applyDateChangeReminder(bucket: WsAgentBucket, text: string): st
 
 /**
  * B3 transcript 快照指针注入：compact 前快照成功后，下一回合（host 与用户回合
- * 都带）在最前注入一行「完整历史快照已存 <路径>」，摘要丢失的细节模型可用文件
- * 工具按需回读（ZCode buildCompactSummaryMessage transcriptPath 条款同思路，
- * 复用 C1 同款回合前缀通道与 <系统提醒> 形态）。一次性：注入即清；会话切换/
+ * 都带）在最前注入对话快照路径，模型可用文件工具回读对话正文。
+ * 复用 C1 回合前缀通道与 <system-reminder> 形态。一次性：注入即清；会话切换/
  * 清空时随旧会话失效（clearHistory/openSession/forkSession/deleteSession 已清）。
  */
 export function applyTranscriptPointerInjection(bucket: WsAgentBucket, text: string): string {
@@ -108,6 +109,11 @@ export function applyTranscriptPointerInjection(bucket: WsAgentBucket, text: str
  * Lane2 深检索（回忆意图 && Lane1 无强命中；零模型调用，超时静默降级）。
  * host 自治回合只保留 R-12 前缀——无 trigger/intents/Lane2（方案立场：自治负载
  * 不做读路径增强，消息面/事件面只服务用户消息与事件流）。
+ *
+ * 后台回合的可见性说明也走这里（`applySchedulerBackgroundTurnNotice`）：它是逐回合
+ * 成立的指令，早先被写进 pi 的 `systemPromptOptions.sections`，等于每开一次后台
+ * 回合就改一次 system 字节、打穿 provider 前缀缓存。改走回合前缀后 system 在后台/
+ * 普通回合间逐字一致，说明不进用户转写、不跨回合保留、压缩后即失。
  */
 export async function composeReadPathTurnText(
   ctx: AppContext,
@@ -120,7 +126,8 @@ export async function composeReadPathTurnText(
   if(bucket.memoryInjectionDue||host)clearRecall(bucket);
   let out = applyDateChangeReminder(bucket, applySchedulerMemoryInjection(ctx, bucket, wsId, text));
   out = applyTranscriptPointerInjection(bucket, out);
-  if (host) return out;
+  // 仅宿主发起的后台回合；普通用户回合不注入（system 也不再随回合类型变化）
+  if (host) return applySchedulerBackgroundTurnNotice(out);
   const svc = getMemoryService();
   if (!svc) {clearRecall(bucket);return out;}
   let root: string | undefined;

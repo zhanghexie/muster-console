@@ -10,6 +10,7 @@ import type { SessionMeta } from '../../../shared/types';
 import {
   boardStatusOfSession,
   isGlobalBoardSession,
+  isWorkflowBoardSession,
   boardZoneOf,
   sessionBoardColumn,
   sessionDisplayStatus,
@@ -34,6 +35,7 @@ import {
   setBoardFilterWorkspaceIds,
   setFilterActiveWorkspace,
   setFreeViewMode,
+  setIncludeWorkflowSessions,
   useFreeViewOptions
 } from './freeViewStore';
 import { BOARD_FILTER_PANEL_ORDER, type BoardFilterPanel } from './freeViewGeom';
@@ -182,6 +184,7 @@ export interface BoardPanelProps {
   onClose?: () => void;
   onOpenWorkerSettings?: () => void;
   active?: boolean;
+  workflowSessionIds?: ReadonlySet<string>;
 }
 
 /**
@@ -192,7 +195,7 @@ export interface BoardPanelProps {
  * 卡片按工作区分组；点跨工作区卡片先切工作区再选中。
  * 看板过滤菜单按工作区和面板多选；过滤只改渲染，不改自由画布 nodes 位置。
  */
-export function BoardPanel({ onClose, onOpenWorkerSettings, active = true }: BoardPanelProps): React.JSX.Element {
+export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workflowSessionIds }: BoardPanelProps): React.JSX.Element {
   const { t } = useTranslation();
   const { sessions, activeId } = useSessionStore();
   const { todos, error: todoError, loaded: todosLoaded } = useBoardTodos();
@@ -209,6 +212,7 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true }: Boa
   const workspaceFilterIds = freeLayout.filterWorkspaceIds ??
     (followsActiveWorkspace && activeWorkspaceId ? [activeWorkspaceId] : null);
   const panelFilterIds = freeLayout.filterPanelIds;
+  const { includeWorkflowSessions } = freeLayout;
   const workspaceMatches = (workspaceId?: string): boolean =>
     workspaceFilterIds === null || workspaceFilterIds.includes(workspaceId ?? '');
   const panelMatches = (panel: BoardFilterPanel): boolean =>
@@ -216,8 +220,9 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true }: Boa
   const filterOn = workspaceFilterIds !== null;
   const globalBoardChord = useChordLabel('globalBoard.toggle');
   const scopedSessions = useMemo(() => {
-    return sessions.filter(s => isGlobalBoardSession(s) && workspaceMatches(s.workspaceId));
-  }, [sessions, workspaceFilterIds]);
+    return sessions.filter(s => isGlobalBoardSession(s) && workspaceMatches(s.workspaceId) &&
+      (includeWorkflowSessions || !isWorkflowBoardSession(s, workflowSessionIds)));
+  }, [sessions, workspaceFilterIds, includeWorkflowSessions, workflowSessionIds]);
   const scopedTodos = useMemo(() => todos.filter(todo => workspaceMatches(todo.workspaceId)), [todos, workspaceFilterIds]);
   const sessionsByWs = useMemo(() => {
     const grouped = new Map<string | undefined, SessionMeta[]>();
@@ -449,7 +454,6 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         key={item.s.id}
         sessionId={item.s.id}
         replyPreview={item.s.boardReplyPreview}
-        workerRouting={item.s.workerRouting}
         name={item.s.name}
         runtimeLabel={harness?.name ?? runtimeLabelOf(item.s.runtime)}
         harnessId={harness?.id}
@@ -552,7 +556,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
     const next = current.includes(id) ? current.filter(value => value !== id) : [...current, id];
     setBoardFilterPanelIds(next.length === BOARD_FILTER_PANEL_ORDER.length ? null : next);
   }, [panelFilterIds]);
-  const activeFilterCount = (workspaceFilterIds === null ? 0 : 1) + (panelFilterIds === null ? 0 : 1);
+  const filtersCustomized = workspaceFilterIds !== null || panelFilterIds !== null || includeWorkflowSessions;
 
   const unreadNeedsCount = useMemo(() => {
     return visibleBuckets.needsYou
@@ -751,7 +755,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
             aria-expanded={filterOpen}
             aria-haspopup="dialog"
             aria-label={t('过滤')}
-            data-filtered={activeFilterCount > 0 ? 'true' : undefined}
+            data-filtered={filtersCustomized ? 'true' : undefined}
             onClick={() => setFilterOpen(value => !value)}
           >
             <IconFilter size={15} />
@@ -777,6 +781,8 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         selectedWorkspaceIds={workspaceFilterIds}
         panelOptions={panelFilterOptions}
         selectedPanelIds={panelFilterIds}
+        includeWorkflowSessions={includeWorkflowSessions}
+        onIncludeWorkflowSessionsChange={setIncludeWorkflowSessions}
         onToggleWorkspace={toggleWorkspaceFilter}
         onTogglePanel={togglePanelFilter}
         currentWorkspaceId={activeWorkspaceId}

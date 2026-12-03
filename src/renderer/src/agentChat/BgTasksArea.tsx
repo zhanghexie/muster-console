@@ -1,7 +1,7 @@
 /**
  * 输入框上方的后台任务胶囊 + 上弹面板（一个会话一个实例，订阅一路推送）。
  * 显示规则：有任务记录即常驻胶囊（运行中=蓝、有未读=绿；完成态可在面板删除，
- * 清空后胶囊消失）。面板 portal 进 .chat-input-shell 渲染、与输入壳同宽对齐
+ * 清空后胶囊消失）。面板 portal 进 .chat-input-shell 渲染、在输入壳上方留边
  * （工具栏 container-type 是包含块，原地 absolute 锚不到壳，见 .bg-tasks-pop）。
  * 关闭面板时 markRead（未读徽标清零）。
  */
@@ -12,6 +12,7 @@ import { usePresence, MOTION } from '../components/motion';
 import { useDismissOnOutsideClick } from '../hooks/useDismissOnOutsideClick';
 import { useBgTasks } from './useBgTasks';
 import { bgTaskStateText } from './bgTaskStateText';
+import { IconTerminal } from '../components/icons';
 const BgTasksPanel = React.lazy(() =>
   import('./BgTasksPanel').then((m) => ({ default: m.BgTasksPanel }))
 );
@@ -20,8 +21,9 @@ export function BgTasksArea(props: {
   sessionId: string;
   cwd?: string;
   workspaceId?: string;
+  iconOnly?: boolean;
 }): React.JSX.Element | null {
-  const { sessionId } = props;
+  const { sessionId, iconOnly } = props;
   const [open, setOpen] = useState(false);
   const presence = usePresence(open, MOTION.menuMs);
   // 只有面板挂载期间才订阅子代理消息整包（胶囊只用 tasks 快照）——顺序上必须先算
@@ -59,7 +61,9 @@ export function BgTasksArea(props: {
     void window.api.bgTasks.markRead(sessionId);
   };
 
+  const summary = running > 0 ? t('后台 {{n}}', { n: running }) : unread > 0 ? t('{{n}} 个结果', { n: unread }) : t('后台任务');
   const title = tasks.map((task) => `${bgTaskStateText(task)}：${task.label}`).join('\n');
+  const count = iconOnly ? unread || running : unread;
 
   const panel = presence.mounted ? (
     <Suspense fallback={null}>
@@ -81,19 +85,21 @@ export function BgTasksArea(props: {
     <div className="agent-composer-bgtasks" ref={attachRoot}>
       <button
         type="button"
-        className={`bg-capsule${open ? ' is-open' : ''}${running > 0 ? ' is-running' : ''}${unread > 0 ? ' has-unread' : ''}`}
+        className={`bg-capsule${iconOnly ? ' is-icon-only' : ''}${open ? ' is-open' : ''}${running > 0 ? ' is-running' : ''}${unread > 0 ? ' has-unread' : ''}`}
         onClick={() => (open ? close() : setOpen(true))}
-        title={title}
+        title={iconOnly ? [summary, title].filter(Boolean).join('\n') : title}
+        aria-label={iconOnly ? t('后台任务') : undefined}
+        aria-description={iconOnly && summary !== t('后台任务') ? summary : undefined}
+        aria-expanded={open}
+        aria-haspopup="dialog"
       >
-        {running > 0 ? (
+        {iconOnly ? <IconTerminal size={14} /> : running > 0 ? (
           <span className="bg-capsule-dot" aria-hidden />
         ) : unread > 0 ? (
           <span className="bg-capsule-dot is-done" aria-hidden />
         ) : null}
-        <span className="bg-capsule-text">
-          {running > 0 ? t('后台 {{n}}', { n: running }) : unread > 0 ? t('{{n}} 个结果', { n: unread }) : t('后台任务')}
-        </span>
-        {unread > 0 ? <span className="bg-capsule-badge">{unread}</span> : null}
+        {!iconOnly && <span className="bg-capsule-text">{summary}</span>}
+        {count > 0 ? <span className="bg-capsule-badge">{iconOnly && count > 99 ? '99+' : count}</span> : null}
       </button>
       {panel && shellEl ? createPortal(panel, shellEl) : panel}
     </div>

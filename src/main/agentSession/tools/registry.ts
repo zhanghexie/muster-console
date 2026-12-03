@@ -11,6 +11,7 @@ import { buildCatalogHostTools } from './catalogHostTools';
 import { buildBgTaskTools } from './backgroundTasks';
 import { buildNodeReplTools } from './nodeRepl';
 import { hostToolPermissionClass, getHostToolMeta, listHostToolIds } from '../../../shared/hostTools';
+import { isWorkflowOutputTool } from '../../../shared/workflowOutputTools';
 import { filterResidentHostTools } from './discovery';
 import { bindSessionHostTools } from './identity';
 
@@ -37,6 +38,7 @@ export function buildSessionToolset(
     excludeHostTools?: readonly string[];
     /** Captured by the host for this connection, never supplied by the model. */
     sessionIdentity?: { sessionId: string; cwd: string };
+    workflowOutput?: boolean;
   }
 ): GuiSessionToolset {
   const deny = new Set(opts.hostToolDeny ?? []);
@@ -48,7 +50,8 @@ export function buildSessionToolset(
   }
   // catalog 背书宿主工具：R4 常驻终态清单
   // （后台子代理不豁免；身份绑定与权限档都取 shared/hostTools meta）
-  const hostTools: GuiHostTool[] = buildCatalogHostTools(ctx).filter(notDenied);
+  const hostTools: GuiHostTool[] = buildCatalogHostTools(ctx)
+    .filter(tool => notDenied(tool) && (opts.workflowOutput || !isWorkflowOutputTool(tool.id)));
   if (ctx.bgTasks && caps.bgtasks) {
     hostTools.push(...buildBgTaskTools(ctx).filter(notDenied));
   }

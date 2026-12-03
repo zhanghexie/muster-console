@@ -40,6 +40,8 @@ export interface PiSessionHandle {
     getEntries?: () => unknown[];
     getCwd?: () => string;
     getSessionFile?: () => string | undefined;
+    getSessionId?: () => string;
+    getEntry?: (id: string) => import('@earendil-works/pi-coding-agent').SessionEntry | undefined;
     appendCustomEntry?: (customType: string, data?: unknown) => string;
   };
 }

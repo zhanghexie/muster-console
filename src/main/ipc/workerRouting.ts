@@ -1,7 +1,7 @@
 import type { WorkerRoutingFollowGlobalInput, WorkerRoutingLayer, WorkerRoutingReadInput, WorkerRoutingResetCooldownInput, WorkerRoutingSaveInput, WorkerRoutingScope } from '../../shared/workerRouting';
 import type { AppContext } from '../context';
 import { resolveSessionTarget } from '../sessions/targets';
-import { clearRoutingCooldown, followGlobalWorkerRouting, mintWorkerReference, routingSettings, saveWorkerRoutingSettings, validateWorkerReference } from '../tasks/workerRouting';
+import { clearRoutingCooldown, followGlobalWorkerRouting, mintWorkerReference, routingSettings, saveWorkerRoutingSettings, summarizeWorkerRoutingTiers, validateWorkerReference } from '../tasks/workerRouting';
 import { optionText, WorkerOptionError } from '../tasks/workerRoutingCatalog';
 import { handle } from './handle';
 
@@ -15,6 +15,11 @@ export function registerWorkerRoutingIpc(ctx: AppContext): void {
     if (value !== 'global' && value !== 'workspace') throw new WorkerOptionError('Choose the global or workspace Worker routing settings.');
     return value;
   };
+  handle('workerRouting:tiers', (_event, workspaceId: string) => {
+    const config = ctx.config.get();
+    if (!config.workspaces.some(workspace => workspace.id === workspaceId)) throw new WorkerOptionError('Choose a current Workspace.');
+    return summarizeWorkerRoutingTiers(config, workspaceId);
+  });
   handle('workerRouting:read', async (_event, args: WorkerRoutingReadInput) => routingSettings(ctx, await target(args?.scope), layer(args?.layer)));
   handle('workerRouting:save', async (_event, args: WorkerRoutingSaveInput) => saveWorkerRoutingSettings(ctx, await target(args?.scope), { ...args, layer: layer(args?.layer) }));
   handle('workerRouting:followGlobal', async (_event, args: WorkerRoutingFollowGlobalInput) =>

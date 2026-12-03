@@ -1,5 +1,5 @@
 import React from 'react';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { KeybindingProvider, useKeybinding } from '../../src/renderer/src/keybindings/KeybindingHost';
 import {
@@ -31,7 +31,14 @@ describe('分屏默认快捷键的生产 Host 分发', () => {
 
   it('正文输入时沿用 notTyping 约定，不抢走反斜线输入', async () => {
     await act(async () => { render(<KeybindingProvider><SplitShortcutHarness /></KeybindingProvider>); });
-    fireEvent.keyDown(screen.getByRole('textbox', { name: '草稿' }), { key: '\\', code: 'Backslash', ctrlKey: true });
+    const input = screen.getByRole('textbox', { name: '草稿' });
+    const query = vi.spyOn(document, 'querySelector');
+    try {
+      fireEvent.keyDown(input, { key: 'a', code: 'KeyA' });
+      fireEvent.keyDown(input, { key: 'Backspace', code: 'Backspace' });
+      fireEvent.keyDown(input, { key: '\\', code: 'Backslash', ctrlKey: true });
+      expect(query).not.toHaveBeenCalledWith('[data-setup-lock="true"]');
+    } finally { query.mockRestore(); }
     expect(screen.getByTestId('split-open').textContent).toBe('false');
   });
 });

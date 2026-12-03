@@ -571,8 +571,8 @@ function AgentFloatInner({
     if (memoryOpenRef.current && !isMemoryInside(event.target)) { closeMemorySheet(); consumeMemoryDismiss(event); }
   }, true);
   useDomEvent(panelReady ? document : null, 'keydown', (event: KeyboardEvent) => {
-    if (document.querySelector('[aria-modal="true"]')) return;
     if (event.key !== 'Escape' || !memoryOpenRef.current) return;
+    if (document.querySelector('[aria-modal="true"]')) return;
     closeMemorySheet(true); consumeMemoryDismiss(event);
   }, true);
   useLayoutEffect(() => {
@@ -797,7 +797,7 @@ function AgentFloatInner({
     const el = safetyOpenWorkspace === shownChatId ? panelRef.current?.querySelector<HTMLElement>('[data-agent-purpose="safety"]') : memoryOpenRef.current ? memorySheetRef.current : panelRef.current?.querySelector(
       '[data-agent-purpose="dispatch"] textarea, [data-agent-purpose="dispatch"] [contenteditable="true"]'
     ) as HTMLElement | null;
-    el?.focus();
+    el?.focus({ preventScroll: true });
   });
 
   const pickWorkspace = async (ws: WorkspaceInfo): Promise<void> => {

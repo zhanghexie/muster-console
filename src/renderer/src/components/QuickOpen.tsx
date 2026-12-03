@@ -137,7 +137,7 @@ export function QuickOpen({
   const revision = workspace?.rootsRevision ?? 0;
   let roots: ReturnType<typeof sourceRootsFor> = [];
   try { if (workspace) roots = sourceRootsFor(workspace); } catch { /* 无效配置不提供文件导航 */ }
-  const filesQuery = useQuickOpenFiles(workspaceId, revision, needFiles && stage !== 'out' && !!workspace);
+  const filesQuery = useQuickOpenFiles(workspaceId, revision, needFiles && stage !== 'out' && !!workspace, search.trim());
   const contentQuery = useQuickOpenContent(workspaceId, revision, needContent && stage !== 'out' && !!workspace, search.trim(), caseSensitive);
   const validRef = (ref: WorkspaceFileRef | undefined): ref is WorkspaceFileRef =>
     !!ref && ref.workspaceId === workspaceId && roots.some(root => root.id === ref.rootId);

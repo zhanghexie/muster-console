@@ -33,12 +33,14 @@ const sessions = new Map([['parent', { id: 'parent', name: 'Parent', workspaceId
   sourceRoot: { rootId: 'b', path: b, cwd: b }, modelOverride: { providerId: 'old', modelId: 'model' } }]]);
 const spawns = []; const listeners = new Set(); const wakes = []; const sends = []; const connects = [];
 let connectGate; let endStream; let closes = 0; let sendError;
+let shellOutput = 'output';
 const ctx = {
   config: { get: () => config }, getWindow: () => null, sessions: { get: id => sessions.get(id) },
   pty: {
     addExitListener: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     spawn: (id, launch, cwd) => { spawns.push({ id, launch, cwd }); },
-    killAndWait: async () => {}, kill: () => {}, getBuffer: () => 'output'
+    killAndWait: async () => {}, kill: () => {}, getBuffer: () => shellOutput,
+    getBufferTail: (_id, chars) => shellOutput.slice(-chars)
   },
   agentSessions: {
     getPolicyState: () => ({ mode: 'default', planExecuting: false }),
@@ -67,7 +69,7 @@ const holdProfiles = () => {
   globalThis.bgProfileGate = () => { entered = true; return new Promise(resolve => { release = resolve; }); };
   return { entered: () => entered, release: () => { globalThis.bgProfileGate = undefined; release(); } };
 };
-const exit = id => { for (const listener of [...listeners]) listener(`bg-${id}`, 0); };
+const exit = (id, code = 0) => { for (const listener of [...listeners]) listener(`bg-${id}`, code); };
 try {
   let gate = holdProfiles();
   const first = manager.spawnShell('parent', b, 'echo source', undefined, false);
@@ -122,6 +124,7 @@ try {
   parent().cwd = a; parent().sourceRoot = { rootId: 'a', path: a, cwd: a };
   const wakeCount = wakes.length; await until(() => task(timer.id).status === 'error');
   assert.equal(wakes.length, wakeCount); assert.equal(task(timer.id).pendingDigest, true);
+  assert.equal(task(timer.id).parentNotification, 'digest');
   console.log('ok: timeout launches and timer wakeups cannot redirect to a changed parent source');
 
   const codexTree = path.join(fixture, 'codex task tree');
@@ -142,6 +145,58 @@ try {
   await until(() => task(staleCodex.id).status === 'error');
   assert.match(task(staleCodex.id).summary, /branch changed/);
   assert.equal(spawns.length, 3);
+
+  sessions.set('parent', { id: 'parent', workspaceId: 'multi', runtime: 'pi', cwd: b,
+    sourceRoot: { rootId: 'b', path: b, cwd: b } });
+  const { buildBgTaskTools } = await import(pathToFileURL(compile('main/agentSession/tools/backgroundTasks.ts')));
+  const listTool = buildBgTaskTools(ctx).find(tool => tool.id === 'bgtasks.list');
+  const listFromModel = () => listTool.execute({}, { sessionId: 'parent', cwd: parent().cwd });
+  const taskByLabel = label => manager.listFor('parent').find(row => row.label === label);
+  const noWakeCount = wakes.length;
+  const foreground = manager.runShellWithTimeout('parent', b, 'exit 3', 'foreground-fail', false, undefined, 5000);
+  await until(() => spawns.at(-1)?.id === 'bg-' + taskByLabel('foreground-fail').id);
+  shellOutput = 'stderr details';
+  exit(taskByLabel('foreground-fail').id, 3);
+  assert.deepEqual(await foreground, { kind: 'foreground', exitCode: 3, summary: shellOutput, outputPath: undefined });
+  const front = taskByLabel('foreground-fail');
+  assert.equal(front.unread, false);
+  assert.equal(front.pendingDigest, false);
+  assert.equal(front.parentNotification, 'disabled');
+  assert.equal(wakes.length, noWakeCount);
+  assert.ok(!manager.prepareDigest('parent').entries.some(item => item.id === front.id));
+
+  let timedBackground;
+  void manager.runShellWithTimeout('parent', b, 'exit 3', 'timed-background', false, undefined, 20)
+    .then(result => { timedBackground = result; });
+  await until(() => timedBackground !== undefined);
+  assert.equal(timedBackground.kind, 'backgrounded');
+  shellOutput = '';
+  exit(timedBackground.taskId, 3);
+  await until(() => task(timedBackground.taskId).status === 'error');
+  assert.match(manager.prepareDigest('parent').text, /timed-background.*失败.*exit 3/);
+
+  const wake = manager.spawnShell('parent', b, 'exit 3', 'wake-failure', true, 'fail');
+  await until(() => spawns.at(-1)?.id === 'bg-' + wake.id);
+  exit(wake.id, 3);
+  const wakeMessage = () => wakes.find(args => args[3]?.messageId === 'background-wake-' + wake.id);
+  await until(() => Boolean(wakeMessage()));
+  assert.match(wakeMessage()[1], /wake-failure.*失败.*exit 3/);
+  assert.ok(!wakes.some(args => args[3]?.messageId === 'background-wake-' + timer.id));
+
+  const background = manager.spawnShell('parent', b, 'echo live', 'live-logs', false);
+  await until(() => spawns.at(-1)?.id === 'bg-' + background.id);
+  shellOutput = 'start-of-output\n' + 'x'.repeat(2400) + '\n\x1b[32mlive stdout and stderr\x1b[0m';
+  const runningList = await listFromModel();
+  assert.match(runningList, /live-logs.*运行中[\s\S]*实时输出.*[\s\S]*live stdout and stderr/);
+  assert.doesNotMatch(runningList, /start-of-output|\x1b/);
+  exit(background.id);
+  await until(() => task(background.id).status === 'done');
+  const log = task(background.id).outputPath;
+  assert.ok(log);
+  assert.match(fs.readFileSync(log, 'utf8'), /^start-of-output[\s\S]*live stdout and stderr$/);
+  assert.ok((await listFromModel()).includes(log));
+  assert.ok(manager.prepareDigest('parent').text.includes(log));
+  console.log('ok: foreground delivery, background failures, live output and completed log paths');
 
   manager.shutdown();
   const restored = new BackgroundTaskManager(ctx, { userDataDir: fixture });

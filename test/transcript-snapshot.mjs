@@ -1,7 +1,7 @@
 /**
  * B3 transcript 快照回归（zcode-adoption-plan B3，批次 R3）：
  * 1) 会话文件名 → sessionId 解析（pi `<时间戳>_<sessionId>.jsonl` 布局）；
- * 2) 快照文件名/删除计划纯函数；3) tmpdir 集成：拷贝内容一致、每 sessionId 保留
+ * 2) 快照文件名/删除计划纯函数；3) tmpdir 集成：过滤过程并保留对话、每 sessionId 保留
  * 最近 2 份（更旧的删）、会话本体不被误删、keep 可调；4) fail-open：会话文件缺失/
  * 目录不可用返回 null 不抛错；5) 转红锚：orchestrator 必须把快照接进 compactSession。
  * 运行: node test/transcript-snapshot.mjs
@@ -65,11 +65,22 @@ const {
 {
   const dir = fs.mkdtempSync(path.join(tmp, 'sessions-'));
   const sessionFile = path.join(dir, '2026-09-23T10-00-00_sess1.jsonl');
-  fs.writeFileSync(sessionFile, '{"type":"message","message":{"role":"user"}}\n{"type":"message","message":{"role":"assistant"}}\n');
+  const user = { type: 'message', id: 'u', parentId: null, timestamp: '', message: { role: 'user', content: 'request' } };
+  const assistant = { type: 'message', id: 'a', parentId: 'u', timestamp: '', message: { role: 'assistant', content: [
+    { type: 'thinking', thinking: 'private reasoning' }, { type: 'text', text: 'answer' },
+    { type: 'toolCall', id: 'call', name: 'private tool', arguments: { data: 'private args' } }
+  ] } };
+  const tool = { type: 'message', id: 't', parentId: 'a', timestamp: '', message: { role: 'toolResult', content: [{ type: 'text', text: 'private result' }] } };
+  const original = [user, assistant, tool].map(entry => JSON.stringify(entry)).join('\n') + '\n';
+  fs.writeFileSync(sessionFile, original);
 
   const p1 = await snapshotTranscriptForCompact({ sessionFile, sessionDir: dir, nowMs: 1000 });
   assert.equal(p1, path.join(dir, 'transcript-sess1-1000.jsonl'));
-  assert.equal(fs.readFileSync(p1, 'utf8'), fs.readFileSync(sessionFile, 'utf8'), '快照内容=会话内容');
+  const snapshot = fs.readFileSync(p1, 'utf8');
+  assert.deepEqual(snapshot.trim().split('\n').map(line => JSON.parse(line).id), ['u', 'a', 't']);
+  assert.match(snapshot, /request.*\n.*answer/);
+  assert.doesNotMatch(snapshot, /private/);
+  assert.equal(fs.readFileSync(sessionFile, 'utf8'), original);
 
   const p2 = await snapshotTranscriptForCompact({ sessionFile, sessionDir: dir, nowMs: 2000 });
   const p3 = await snapshotTranscriptForCompact({ sessionFile, sessionDir: dir, nowMs: 3000 });
@@ -86,7 +97,7 @@ const {
   await snapshotTranscriptForCompact({ sessionFile, sessionDir: dir, nowMs: 4000, keep: 1 });
   const kept1 = fs.readdirSync(dir).filter((f) => f.startsWith(TRANSCRIPT_SNAPSHOT_PREFIX));
   assert.deepEqual(kept1, ['transcript-sess1-4000.jsonl'], 'keep=1 只留最新');
-  console.log('ok   集成（拷贝/保留 2 份/keep 可调/本体不误删）');
+  console.log('ok   集成（过滤/保留 2 份/keep 可调/本体不误删）');
 }
 
 // ── 4) fail-open：失败不阻塞压缩（返回 null，不抛错）──

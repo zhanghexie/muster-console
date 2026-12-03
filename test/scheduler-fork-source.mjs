@@ -348,12 +348,11 @@ try {
   // Fork uses the same thinking projection as its durable concurrency token.
   // Only the asynchronous SDK-loading boundary is deferred; files and semantic
   // child logs are real and reopened below.
-  const { withoutDisplayThinking } = await load('shared/thinkingDisplay.ts');
   const liveThinking = fixture(); liveThinking.cfg.liveThinkingOnly = true;
   liveThinking.bucket.display[1].thinking = 'initial transient reasoning';
   liveThinking.bucket.display[1].parts = [{kind:'thinking',text:'initial transient reasoning'}, {kind:'text',text:'later history'}];
   liveThinking.bucket.schedulerSession = makeSchedulerAdapter(path.dirname(liveThinking.sessionDir), 'ws', {
-    display: withoutDisplayThinking(liveThinking.bucket.display), api: [], piSessionFile: liveThinking.file});
+    display: liveThinking.bucket.display, api: [], piSessionFile: liveThinking.file});
   const liveThinkingRevision = liveThinking.bucket.schedulerSession.forkSourceRevision;
   const liveThinkingParentDisplay = liveThinking.bucket.display;
   let finishLiveThinking;
@@ -361,7 +360,7 @@ try {
   const liveThinkingFork = forkSession(liveThinking.o, 'later', 'ws');
   liveThinking.bucket.display[1].thinking += ' late transient reasoning';
   liveThinking.bucket.display[1].parts[0].text += ' late transient reasoning';
-  liveThinking.bucket.schedulerSession.recordMessage(liveThinking.bucket.display[1], true);
+  liveThinking.bucket.schedulerSession.recordMessage(liveThinking.bucket.display[1]);
   assert.equal(liveThinking.bucket.schedulerSession.forkSourceRevision, liveThinkingRevision);
   finishLiveThinking();
   const liveThinkingResult = await liveThinkingFork;
@@ -380,12 +379,12 @@ try {
   globalThis.__schedulerForkCreate = (...args) => new Promise(resolve => {finishKeptThinking = () => resolve(keptThinking.create(...args));});
   const keptThinkingFork = forkSession(keptThinking.o, 'later', 'ws');
   keptThinking.bucket.display[1].thinking = 'durable reasoning changed';
-  keptThinking.bucket.display[1].parts = [{kind:'thinking',text:'durable reasoning changed'}];
-  keptThinking.bucket.schedulerSession.recordMessage(keptThinking.bucket.display[1], false);
+  keptThinking.bucket.display[1].parts = [{kind:'thinking',text:'durable reasoning changed'}, {kind:'text',text:'later history'}];
+  keptThinking.bucket.schedulerSession.recordMessage(keptThinking.bucket.display[1]);
   finishKeptThinking();
   const keptThinkingResult = await keptThinkingFork;
-  assert.equal(keptThinkingResult.ok, false); assert.match(keptThinkingResult.error, /变化|changed/);
-  assert.deepEqual(keptThinking.deleted, keptThinking.created);
+  assert.equal(keptThinkingResult.ok, true, keptThinkingResult.error);
+  assert.equal(loadSchedulerSessionSnapshot(path.dirname(keptThinking.sessionDir), 'ws').display[1].thinking, undefined);
   await keptThinking.bucket.schedulerSession.flush('test-finally');
 
   const thinkingConfig = fixture(); thinkingConfig.cfg.liveThinkingOnly = true;
@@ -395,8 +394,7 @@ try {
   thinkingConfig.cfg.liveThinkingOnly = false;
   finishThinkingConfig();
   const thinkingConfigResult = await thinkingConfigFork;
-  assert.equal(thinkingConfigResult.ok, false); assert.match(thinkingConfigResult.error, /变化|changed/);
-  assert.deepEqual(thinkingConfig.deleted, thinkingConfig.created);
+  assert.equal(thinkingConfigResult.ok, true, thinkingConfigResult.error);
 
   // An in-place edit while SDK loading is detected by event revision even
   // though the display array identity and length remain unchanged.

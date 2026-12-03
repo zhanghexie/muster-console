@@ -10,7 +10,7 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'workflow-lifecycle-'));
 const compile = createSharedCompiler(repo, path.join(fixture, 'compiled'));
 const { WorkflowRuntime } = await import(pathToFileURL(compile('main/workflow/runtime.ts')).href);
-const { readRunRecord, listRunRecords, writeRunRecord } = await import(pathToFileURL(compile('main/workflow/store.ts')).href);
+const { readRunRecord, listRunRecords } = await import(pathToFileURL(compile('main/workflow/store.ts')).href);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 async function until(predicate, label) {
@@ -20,11 +20,15 @@ async function until(predicate, label) {
     await delay(10);
   }
 }
-function writeWorkflow(root, name, script) {
+const decision = { id: 'gate', name: 'Gate', type: 'decision', config: { question: 'hold' } };
+const agent = { id: 'worker', name: 'Worker', type: 'agent', task: 'must not dispatch', isolate: true };
+function writeWorkflow(root, name, nodes = [decision], edges = [], extra = {}) {
   const dir = path.join(root, '.muster', 'workflows', name);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'WORKFLOW.md'), `---\nname: ${name}\ndescription: regression fixture\n---\n`);
-  fs.writeFileSync(path.join(dir, 'run.mjs'), script);
+  fs.writeFileSync(path.join(dir, 'graph.json'), JSON.stringify({
+    version: 'graph.v1', id: name, name, architecture: 'graph', nodes, edges,
+    budget: { maxNodes: 10, maxConcurrency: 2, maxDurationMs: 3600000, maxExpansions: 0 }, ...extra
+  }));
 }
 const runtimes = [];
 function runtime(root, extra = {}) {
@@ -42,8 +46,8 @@ const cases = [];
 const test = (name, run) => cases.push({ name, run });
 for (const action of ['cancel', 'shutdown']) test(`child trust resolved after ${action}`, async () => {
   const root = path.join(fixture, action);
-  writeWorkflow(root, 'parent', `export default async wf => await wf.call('child', {});`);
-  writeWorkflow(root, 'child', `export default async wf => { await wf.delegate({task:'child'}); await wf.ask('hold'); };`);
+  writeWorkflow(root, 'parent', [{ id: 'child', name: 'Child', type: 'workflow', config: { workflow: 'child', params: {} } }]);
+  writeWorkflow(root, 'child', [agent]);
   const trust = deferred();
   let waiting = false, delegated = 0;
   const rt = runtime(root, {
@@ -52,9 +56,11 @@ for (const action of ['cancel', 'shutdown']) test(`child trust resolved after ${
   });
   const parent = await rt.startRun('ws', 'parent', {});
   await until(() => waiting, 'child confirmation');
+  let closing;
   if (action === 'cancel') await rt.cancel('ws', parent.runId, 'cancel', { closeSessions: true });
-  else rt.shutdown();
+  else closing = rt.shutdown();
   trust.resolve();
+  if (closing) await closing;
   await delay(200);
   assert.equal(delegated, 0, 'no child side effect after parent stops');
   assert.equal(listRunRecords(root).filter(r => r.name === 'child').length, 0);
@@ -63,14 +69,10 @@ for (const action of ['cancel', 'shutdown']) test(`child trust resolved after ${
 
 for (const stage of ['launch', 'delegate', 'answer', 'wait', 'completion']) test(`record failure at ${stage}`, async () => {
   const root = path.join(fixture, stage);
-  const scripts = {
-    launch: `await wf.delegate({task:'must not dispatch'});`,
-    delegate: `await wf.ask('gate'); await wf.delegate({task:'must not dispatch'});`,
-    answer: `await wf.ask('gate'); await wf.delegate({task:'must not dispatch'});`,
-    wait: `await wf.waitFor({kind:'phase',sessionId:'t1',trigger:['done']}); await wf.delegate({task:'must not dispatch'});`,
-    completion: `await wf.ask('gate'); return 'done';`
-  };
-  writeWorkflow(root, 'demo', `export default async wf => { ${scripts[stage]} };`);
+  const nodes = stage === 'launch' ? [agent]
+    : stage === 'wait' ? [{ id: 'gate', name: 'Wait for event', type: 'wait', config: { match: { kind: 'phase', sessionId: 't1', trigger: ['done'] } } }, agent]
+    : stage === 'completion' ? [decision] : [decision, agent];
+  writeWorkflow(root, 'demo', nodes, nodes.length > 1 ? [{ from: 'gate', to: 'worker' }] : []);
   const events = [];
   let delegated = 0;
   const rt = runtime(root, { delegate: async () => { delegated++; return {}; }, emit: (_ws, e) => events.push(e) });
@@ -89,7 +91,7 @@ for (const stage of ['launch', 'delegate', 'answer', 'wait', 'completion']) test
     if (stage === 'launch') await assert.rejects(rt.startRun('ws', 'demo', {}), /保存|落盘/);
     else {
       rec = await rt.startRun('ws', 'demo', {});
-      await until(() => rt.get('ws', rec.runId).status === 'waiting', 'wait registered');
+      await until(() => stage === 'wait' ? String(rt.get('ws', rec.runId).waiting).includes('等事件') : !!rt.get('ws', rec.runId).pendingAsk, 'wait registered');
       fail = true;
       if (stage === 'wait') assert.doesNotThrow(() => rt.onEvent('ws', {kind:'phase',sessionId:'t1',trigger:'done'}));
       else if (stage === 'answer') assert.throws(() => rt.reply('ws', rec.runId, rt.get('ws',rec.runId).pendingAsk.askId, 'go'), /保存|落盘/);
@@ -107,7 +109,7 @@ for (const stage of ['launch', 'delegate', 'answer', 'wait', 'completion']) test
     assert.equal(delegated, 0, 'storage failure prevents next side effect');
     assert.equal(events.some(e => e.trigger === 'completed'), false, 'no false success');
     assert.equal(readRunRecord(root, failed.runId).status, 'failed', 'durable failure overrides stale running record');
-    rt.shutdown();
+    await rt.shutdown();
     const restart = runtime(root, { delegate: async () => { delegated++; return {}; } });
     restart.resumeAll();
     await delay(80);
@@ -122,7 +124,7 @@ for (const stage of ['launch', 'delegate', 'answer', 'wait', 'completion']) test
 
 test('concurrent admission and release after rejection', async () => {
   const root = path.join(fixture, 'admission');
-  writeWorkflow(root, 'demo', `export default async wf => await wf.ask('hold');`);
+  writeWorkflow(root, 'demo');
   const gate = deferred();
   let asked = 0, denyFirst = true;
   const rt = runtime(root, { ensureTrusted: async () => { const n = ++asked; await gate.promise; return !(denyFirst && n === 1); } });
@@ -140,22 +142,21 @@ test('concurrent admission and release after rejection', async () => {
 });
 test('shutdown invalidates pending top-level admission', async () => {
   const root = path.join(fixture, 'shutdown-top');
-  writeWorkflow(root,'demo',`export default async () => 1;`);
+  writeWorkflow(root,'demo');
   const gate = deferred();
   const rt = runtime(root, {ensureTrusted: async () => { await gate.promise; return true; }});
   const pending = rt.startRun('ws','demo',{});
   const checked = assert.rejects(pending, /结束|关闭|失效/);
-  rt.shutdown();
+  const shutdown = rt.shutdown();
   gate.resolve();
+  await shutdown;
   await checked;
   assert.equal(listRunRecords(root).length, 0);
 });
 
 test('automatic starts reserve the same workflow before launch', async () => {
   const root = path.join(fixture, 'auto');
-  writeWorkflow(root,'demo',`export default async wf => await wf.ask('hold');`);
-  const doc = path.join(root,'.muster/workflows/demo/WORKFLOW.md');
-  fs.writeFileSync(doc, fs.readFileSync(doc,'utf8').replace('description:', 'on: {"kind":"phase","trigger":["done"]}\ncooldown: 1\ndescription:'));
+  writeWorkflow(root,'demo',[decision],[],{triggers:{on:{kind:'phase',trigger:['done']},cooldownMinutes:1}});
   let now = Date.now();
   const rt = runtime(root,{now:()=>now});
   rt.checkTriggers();
@@ -168,7 +169,7 @@ test('automatic starts reserve the same workflow before launch', async () => {
 
 test('both storage writes fail: visible stop and no same-process resume', async () => {
   const root = path.join(fixture,'unwritable');
-  writeWorkflow(root,'demo',`export default async wf => {await wf.ask('hold'); await wf.delegate({task:'forbidden'});};`);
+  writeWorkflow(root,'demo',[decision,agent],[{from:'gate',to:'worker'}]);
   let delegated = 0;
   const rt = runtime(root,{delegate:async()=>{delegated++;return {};}});
   const rec = await rt.startRun('ws','demo',{});
@@ -186,19 +187,19 @@ test('both storage writes fail: visible stop and no same-process resume', async 
     assert.equal(rt.overview('ws').active.length,0);
     assert.equal(delegated,0);
   } finally { fs.renameSync = rename; }
-  rt.shutdown();
+  await rt.shutdown();
   assert.equal(readRunRecord(root,rec.runId).status,'failed', 'shutdown retries failure record after storage recovers');
 });
 
 test('recovery write failure isolates the failed run', async () => {
   const root = path.join(fixture,'recovery');
-  writeWorkflow(root,'demo',`export default async wf => await wf.ask('hold');`);
+  writeWorkflow(root,'demo');
   const original = runtime(root);
   const rec = await original.startRun('ws','demo',{});
   await until(()=>original.get('ws',rec.runId).pendingAsk,'pending recovery');
-  original.shutdown();
-  const second = {...readRunRecord(root,rec.runId),runId:'wf-second',memo:{},pendingAsk:undefined};
-  writeRunRecord(root,second);
+  const second = await original.startRun('ws','demo',{});
+  await until(()=>original.get('ws',second.runId).pendingAsk,'second pending recovery');
+  await original.shutdown();
   const rename = fs.renameSync;
   fs.renameSync = function(from,to,...args) {
     if (String(to).includes(`workflow-runs${path.sep}${rec.runId}.json`)) throw new Error('synthetic recovery EIO');
@@ -207,7 +208,7 @@ test('recovery write failure isolates the failed run', async () => {
   try {
     const restart = runtime(root);
     assert.doesNotThrow(()=>restart.resumeAll());
-    await until(()=>restart.get('ws','wf-second').pendingAsk,'second recovery');
+    await until(()=>restart.get('ws',second.runId).pendingAsk,'second recovery');
     assert.equal(restart.get('ws',rec.runId).status,'failed');
     assert.equal(restart.overview('ws').active.length,1);
   } finally { fs.renameSync = rename; }
@@ -218,7 +219,7 @@ try {
   for (const {name, run} of cases) {
     try { await run(); console.log(`ok: ${name}`); }
     catch (err) { failures++; console.error(`FAIL: ${name}: ${err.stack}`); }
-    finally { for (const rt of runtimes) rt.shutdown(); runtimes.length = 0; }
+    finally { await Promise.allSettled(runtimes.map(rt => rt.shutdown())); runtimes.length = 0; }
   }
 } finally { fs.rmSync(fixture, {recursive:true,force:true}); }
 if (failures) process.exitCode = 1;

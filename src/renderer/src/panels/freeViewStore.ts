@@ -66,18 +66,29 @@ export function useFreeViewLayout(): FreeViewLayout {
   return useSyncExternalStore(subscribe, () => state);
 }
 
+export function useIncludeWorkflowSessions(): boolean {
+  return useSyncExternalStore(subscribe, () => state.includeWorkflowSessions);
+}
+
+export function setIncludeWorkflowSessions(includeWorkflowSessions: boolean): void {
+  if (state.includeWorkflowSessions === includeWorkflowSessions) return;
+  updateFreeViewLayout(layout => ({ ...layout, includeWorkflowSessions }));
+}
+
 /** 面板只订阅视图/筛选，画布拖拽和相机更新不重绘整个看板。 */
 export function useFreeViewOptions(): {
   view: FreeViewMode;
   filterActiveWorkspace: boolean;
   filterWorkspaceIds: string[] | null;
   filterPanelIds: BoardFilterPanel[] | null;
+  includeWorkflowSessions: boolean;
 } {
   const view = useSyncExternalStore(subscribe, () => state.view);
   const filterActiveWorkspace = useSyncExternalStore(subscribe, () => state.filterActiveWorkspace);
   const filterWorkspaceIds = useSyncExternalStore(subscribe, () => state.filterWorkspaceIds);
   const filterPanelIds = useSyncExternalStore(subscribe, () => state.filterPanelIds);
-  return { view, filterActiveWorkspace, filterWorkspaceIds, filterPanelIds };
+  const includeWorkflowSessions = useIncludeWorkflowSessions();
+  return { view, filterActiveWorkspace, filterWorkspaceIds, filterPanelIds, includeWorkflowSessions };
 }
 
 /** 状态/自由视图切换（持久） */

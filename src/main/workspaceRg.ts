@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { FsListPathsOptions, FsSearchHit, FsSearchTextOptions } from '../shared/types';
 import { t } from '../shared/i18n';
 import { SKIP_DIR_NAMES } from './workspaceSkipDirs';
+import { scoreFuzzyPath } from '../shared/fuzzyPathMatch';
 
 const DEFAULT_MAX_PATHS = 8000;
 const DEFAULT_MAX_HITS = 200;
@@ -71,6 +72,10 @@ function killRg(child: ChildProcess): void {
 type LineHandler = (line: string) => 'continue' | 'stop';
 
 export interface RgQueryOptions {
+  /** Bound the retained list payload as well as its path count. */
+  maxPathBytes?: number;
+  /** Apply path matching before the output budget, rather than to an arbitrary prefix. */
+  pathQuery?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
   /** 相对枚举根的目录；对应另一个显式查询根。 */
@@ -223,11 +228,15 @@ export async function listPathsDetailed(
   const max = Math.max(1, opts.max ?? DEFAULT_MAX_PATHS);
   const args = ['--files', '--color', 'never', ...skipGlobs(), ...queryGlobs(opts)];
   const paths: string[] = [];
+  let pathBytes = 0;
 
   const { code, stderr, stoppedEarly, timedOut, cancelled } = await runRgLines(
     args,
     absRoot,
     (line) => {
+      if (opts.pathQuery && scoreFuzzyPath(toPosix(line), opts.pathQuery) < 0) return 'continue';
+      if (opts.maxPathBytes !== undefined && pathBytes + line.length * 2 > opts.maxPathBytes) return 'stop';
+      pathBytes += line.length * 2;
       paths.push(toPosix(line));
       return paths.length >= max ? 'stop' : 'continue';
     },

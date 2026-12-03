@@ -1,3 +1,4 @@
+import { composerObjectReferences } from '../../../shared/composerObjectReferences';
 import { SCHEDULER_PUBLIC_MESSAGE_PREFIX } from '../../../shared/schedulerForeground';
 import { commitDisplayEdit } from './eventBus';
 import { publishSchedulerMessage } from './publishMessage';
@@ -274,9 +275,9 @@ async function runTurnOwned(
     }).catch(() => { /* ready never rejects */ });
     if (assistant.aborted || schedulerIsClosing(o)) return;
     let checkedText = engineText;
-    if (!host && !notification && !workbenchRemote && hasWorkerModelMentions(engineText)) {
+    if (!host && !notification && !workbenchRemote && (hasWorkerModelMentions(engineText) || composerObjectReferences(engineText).length > 0)) {
       checkedText = await prepareWorkerModelMentions(o.ctx, { workspaceId: wsId, rootId: workspaceContext.sourceRootId,
-        rootsRevision: workspaceContext.rootsRevision, cwd: workspaceContext.cwd }, engineText);
+        rootsRevision: workspaceContext.rootsRevision, cwd: workspaceContext.cwd }, engineText, 'scheduler');
     }
     if (assistant.aborted || schedulerIsClosing(o)) return;
     const turnText = await composeReadPathTurnText(o.ctx, bucket, wsId, checkedText, host, assistant.id);
@@ -284,7 +285,7 @@ async function runTurnOwned(
     // A fresh human turn supersedes its previous report. Background wakes preserve it.
     if (!host && !notification) o.ctx.schedulerStatus?.remove(wsId);
     bindModeController(o, wsId);
-    if (!assistant.schedulerBackground) o.ctx.ui.setBubble(t('思考中…'), 'thinking', wsId);
+    if (!assistant.schedulerBackground) o.ctx.ui.setBubble(t('处理中…'), 'thinking', wsId);
     try { fileChanges?.markExecutionStarted?.(); }
     catch (error) { console.error('[orchestrator] review execution boundary failed', error); }
     await runAsAgentWorkspace(wsId, () => runWithSchedulerDesktopTurnSource(() => {

@@ -1,4 +1,4 @@
-import { handle, ipcCaller } from './handle';
+import { handle, ipcCaller, ownIpcResource } from './handle';
 import { registerHistorySearchIpc } from './chatSearch';
 import { app, clipboard } from 'electron';
 import { promises as attachmentFs } from 'node:fs';
@@ -14,7 +14,6 @@ import type { Orchestrator } from '../agent/orchestrator';
 import { listAgentSkills } from '../agent/skillsList';
 import { WorkspaceQueries } from '../workspaceQueries';
 import { workspacePreviewsFor } from '../workspacePreview';
-import { rankWorkspaceFiles } from '../../shared/workspaceQuery';
 import { requireSourceRoot, requireWorkspace } from '../workspacePaths';
 import { listDir, listTreeDir, readText, readTextExternal, removePath, statPath, writeText } from '../workspaceFs';
 import { listPaths, searchText } from '../workspaceRg';
@@ -86,6 +85,17 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
     }));
   });
   const queries = new WorkspaceQueries(() => ctx.config.get(), undefined, ctx.config.onChanged.bind(ctx.config));
+  const unsubscribePathChanges = watcher?.subscribeChanged?.((workspaceId, _paths, rootId) => queries.invalidatePaths(workspaceId, rootId));
+  let queriesDisposed = false;
+  const disposeQueries = (): void => {
+    if (queriesDisposed) return;
+    queriesDisposed = true;
+    app.removeListener('before-quit', disposeQueries);
+    unsubscribePathChanges?.();
+    queries.dispose();
+  };
+  app.once('before-quit', disposeQueries);
+  ownIpcResource(disposeQueries);
   const views = workspaceRootUsesFor(ctx.config);
   const desktopOwners = new Set<number>();
   handle('fs:openFile', async (event, ref: WorkspaceFileRef, viewId: string) => {
@@ -195,7 +205,7 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       workspaceId?.trim() || undefined
     )
   );
-  registerHistorySearchIpc('chat', (id, before, limit) => orchestrator.getHistoryRange(id, before, limit), id => `dispatch:${id}`);
+  registerHistorySearchIpc('chat', id => orchestrator.openHistorySearch(id), id => `dispatch:${id}`);
   handle('chat:historyRange', (_e, workspaceId?: string, before?: number, limit?: number, targetMessageId?: string) =>
     orchestrator.getHistoryRange(workspaceId?.trim() || undefined, before, limit, targetMessageId)
   );
@@ -305,13 +315,23 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       return { skills: [], error: errorMessage(err) };
     } finally { release?.(); }
   });
-  handle('workspace:listFiles', async (_e, workspaceId?: string, query?: string, requestId?: string) => {
+  handle('workspace:listFiles', async (_e, workspaceId?: string, query?: string, requestId?: string, options?: { rootId?: string }) => {
     try {
       const id = requireWorkspace(ctx.config.get(), workspaceId).id;
-      const result = await queries.list(id, { max: 2000, query, includeHidden: true, includeIgnored: true, requestId });
-      const files = rankWorkspaceFiles(result.items, query ?? '', 40);
+      const result = await queries.paths(id, { max: 40, query, includeHidden: true, includeIgnored: true, includeDirectories: true, requestId,
+        ...(options?.rootId ? { rootIds: [options.rootId] } : {}) });
+      const files = result.items;
+      let directory;
+      if (query?.endsWith('/') && !result.cancelled && result.roots.length === 1 && !result.roots[0].error) {
+        const rootId = result.roots[0].rootId;
+        const relativePath = query.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
+        const ref = { workspaceId: id, rootId, relativePath };
+        directory = await withWorkspaceFileTarget(() => ctx.config.get(), ref, '', async (_root, fileRef, absolutePath) => ({
+          path: relativePath, fileRef, absolutePath, isDirectory: true
+        }));
+      }
       const { items, ...metadata } = result;
-      return { ...metadata, files, truncated: result.truncated || files.length < items.length };
+      return { ...metadata, files, ...(directory ? { directory } : {}) };
     } catch (err) {
       console.error('[workspace:listFiles]', err);
       return { files: [], error: errorMessage(err) };

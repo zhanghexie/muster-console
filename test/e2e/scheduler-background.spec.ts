@@ -1,9 +1,23 @@
-import { _electron, expect, test } from '@playwright/test';
+import { _electron, expect, test, type Locator } from '@playwright/test';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-test('Worker mail stays off the scheduler transcript until the scheduler publishes', async ({}, info) => {
+function messageLayout(message: Locator, side: 'left' | 'right') {
+  return message.evaluate((row, side) => {
+    const avatar = row.querySelector('.chat-msg-avatar')!.getBoundingClientRect();
+    const bubble = row.querySelector('.chat-text')!;
+    const bounds = bubble.getBoundingClientRect();
+    const style = getComputedStyle(bubble);
+    return {
+      gap: Math.round(side === 'right' ? avatar.left - bounds.right : bounds.left - avatar.right),
+      avatarSize: [avatar.width, avatar.height],
+      bubble: [style.backgroundColor, style.color, style.borderRadius, style.outline, style.padding, style.fontSize]
+    };
+  }, side);
+}
+
+test('scheduler chat shows replies without persisting execution traces and keeps Worker mail private until publication', async ({}, info) => {
   const ws = 'background-test';
   const project = path.resolve(__dirname, '../..');
   const workspace = path.join(info.outputDir, 'workspace');
@@ -11,8 +25,11 @@ test('Worker mail stays off the scheduler transcript until the scheduler publish
   fs.mkdirSync(workspace, { recursive: true });
   fs.mkdirSync(userData, { recursive: true });
   let backgroundRequests = 0;
+  let foregroundRequests = 0;
   let release!: () => void;
+  let releaseForeground!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
+  const foregroundGate = new Promise<void>(resolve => { releaseForeground = resolve; });
   const privateText = '内部收信记录 581';
   const announcement = 'Worker 已交付检验结果。';
   const original = '这是你正在阅读的答案。';
@@ -21,9 +38,10 @@ test('Worker mail stays off the scheduler transcript until the scheduler publish
     const chunks = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const { messages } = JSON.parse(Buffer.concat(chunks).toString());
-    const system = messages.filter((m: { role: string }) => m.role === 'system');
-    const background = JSON.stringify(system).includes('ordinary reply, reasoning and tool activity stay out');
-    const answer = JSON.stringify(messages.at(-1)).includes('换个问题') ? '已回答新的问题。' : original;
+    const latestUser = messages.findLast((message: { role: string }) => message.role === 'user');
+    const background = JSON.stringify(latestUser ?? '').includes('ordinary reply, reasoning and tool activity stay out');
+    const followUp = JSON.stringify(latestUser ?? '').includes('换个问题');
+    const answer = followUp ? '已回答新的问题。\n\n| 工作项 | 结果 |\n| --- | --- |\n| 调度对话与交付检查 | 已完成验证 |' : original;
     let delta: object = { content: answer };
     let reason = 'stop';
     if (background) {
@@ -35,6 +53,13 @@ test('Worker mail stays off the scheduler transcript until the scheduler publish
           function: { name: tool[0], arguments: JSON.stringify(tool[1]) } }] };
         reason = 'tool_calls';
       } else delta = { content: privateText };
+    } else if (answer === original) {
+      const step = ++foregroundRequests;
+      if (step === 1) {
+        delta = { tool_calls: [{ index: 0, id: 'foreground-tool-fixture', type: 'function',
+          function: { name: 'host_mail_read', arguments: '{}' } }] };
+        reason = 'tool_calls';
+      } else if (step === 2) await foregroundGate;
     }
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     for (const choice of [{ delta, finish_reason: null }, { delta: {}, finish_reason: reason }]) {
@@ -47,7 +72,7 @@ test('Worker mail stays off the scheduler transcript until the scheduler publish
   try {
     const baseUrl = 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1';
     fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({ locale: 'zh-CN', activeWorkspaceId: ws,
-      workspaces: [{ id: ws, name: '后台收信验收', path: workspace }], workspace,
+      workspaces: [{ id: ws, name: '后台收信验收', path: workspace, avatar: 'builtin-workspace:development' }], workspace,
       llm: { activeProviderId: 'fixture', activeModelId: 'mock', providers: [{ id: 'fixture', name: 'Fixture', enabled: true,
         api: 'openai-completions', baseUrl, apiKey: 'fixture', models: [{ id: 'mock', name: 'Mock' }] }] },
       mcp: { enabled: false, servers: [] }, webAccess: { enabled: false } }));
@@ -62,7 +87,24 @@ test('Worker mail stays off the scheduler transcript until the scheduler publish
     await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
     const panel = page.locator('.agent-float-anchor > .agent-float-panel');
     expect((await page.evaluate(ws => window.api.chat.send('给我一个回答。', ws), ws)).accepted).toBe(true);
+    await expect.poll(() => foregroundRequests, { timeout: 30_000 }).toBe(2);
+    await expect(panel.locator('.chat-list').getByText('处理中…', { exact: true })).toBeVisible();
+    await expect(panel.locator('.tool-call-group, .turn-fold, .thinking-indicator')).toHaveCount(0);
+    await panel.screenshot({ path: info.outputPath('scheduler-waiting.png') });
+    releaseForeground();
     await expect(panel.getByText(original, { exact: true })).toBeVisible();
+    await expect(panel.locator('.is-scheduler-reply .chat-text', { hasText: original })).toHaveCount(1);
+    const reply = panel.locator('.chat-msg.is-scheduler-reply', { hasText: original });
+    const avatar = reply.locator('.chat-msg-avatar[data-avatar-sender="scheduler"]');
+    await expect(avatar).toHaveAttribute('title', '调度 Agent');
+    await expect(avatar.locator('img')).toBeVisible();
+    expect(await avatar.evaluate(node => node.getBoundingClientRect().right)).toBeLessThan(
+      await reply.locator('.chat-text').evaluate(node => node.getBoundingClientRect().left));
+    const user = panel.locator('.chat-msg.user', { hasText: '给我一个回答。' });
+    await expect(user.locator('.chat-msg-avatar[data-avatar-sender="user"]')).toBeVisible();
+    const replyLayout = await messageLayout(reply, 'left');
+    expect(replyLayout.gap).toBeGreaterThan(0);
+    expect(await messageLayout(user, 'right')).toEqual(replyLayout);
     const reading = await panel.getByText(original, { exact: true }).elementHandle();
     const shell = JSON.parse(fs.readFileSync(path.join(userData, 'shell-api.json'), 'utf8')).baseUrl;
     const receipt = await fetch(shell + '/v1/tool', { method: 'POST',
@@ -95,8 +137,24 @@ test('Worker mail stays off the scheduler transcript until the scheduler publish
     const history = await page.evaluate(ws => window.api.chat.historyRange(ws), ws);
     expect(history.messages.map(m => m.content)).toContain(announcement);
     expect(JSON.stringify(history.messages)).not.toContain(privateText);
+    expect(history.messages.flatMap(m => m.parts ?? []).every(part => part.kind === 'text')).toBe(true);
+    const native = fs.readdirSync(userData, { recursive: true, encoding: 'utf8' })
+      .filter(file => file.startsWith(`pi-sessions${path.sep}`) && file.endsWith('.jsonl'))
+      .map(file => fs.readFileSync(path.join(userData, file), 'utf8')).find(contents => contents.includes(original));
+    expect(native).toContain(announcement);
+    expect(native).not.toMatch(/foreground-tool-fixture|"type":"toolCall"|"role":"toolResult"/);
+    expect((await page.evaluate(() => window.api.themes.activate('light'))).ok).toBe(true);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(480, 750));
+    const table = panel.locator('.is-scheduler-reply table');
+    await expect(table).toBeVisible();
+    const followUp = panel.locator('.chat-msg.user', { hasText: '换个问题。' });
+    const narrowReply = panel.locator('.is-scheduler-reply', { hasText: '已回答新的问题。' });
+    expect(await messageLayout(followUp, 'right')).toEqual(await messageLayout(narrowReply, 'left'));
+    await panel.screenshot({ path: info.outputPath('scheduler-light-narrow.png'), animations: 'disabled' });
   } finally {
     release();
+    releaseForeground();
     if (app) {
       await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 0); }).catch(() => {});
       await app.close();

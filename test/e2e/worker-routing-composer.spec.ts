@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fixtureLlm } from './helpers/available-workers';
 import { defaultRootFor } from '../../src/shared/workspaceRoots';
+import { composerObjectReferences } from '../../src/shared/composerObjectReferences';
 import { workerModelMentions } from '../../src/shared/workerModelMention';
 import { harnessModelSelectionKey } from '../../src/shared/harnessModelSelection';
 import type { WorkerRoutingLayer } from '../../src/shared/workerRouting';
@@ -29,6 +30,10 @@ const test = base.extend<{}, { appCtx: AppContext }>({
     for (const runtime of registry.runtimes) runtime.enabled = runtime.id === 'pi';
     fs.writeFileSync(path.join(runtimePath, 'registry.json'), JSON.stringify(registry));
     fs.mkdirSync(workspacePath, { recursive: true });
+    fs.mkdirSync(path.join(workspacePath, 'mention-folder', 'inner'), { recursive: true });
+    fs.writeFileSync(path.join(workspacePath, 'mention-folder', 'inner', 'needle.txt'), 'directory completion');
+    fs.mkdirSync(path.join(workspacePath, '产品 资料'), { recursive: true });
+    fs.writeFileSync(path.join(workspacePath, '产品 资料', '验收 记录.txt'), 'quoted directory completion');
     fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({
       locale: 'zh-CN', defaultRuntime: 'pi', activeWorkspaceId: 'demo-frontend', workspace: workspacePath,
       workspaces: [{ id: 'demo-frontend', name: 'Routing fixture', path: workspacePath }],
@@ -60,8 +65,68 @@ const test = base.extend<{}, { appCtx: AppContext }>({
     } finally {
       await app.evaluate(({ app }) => app.exit()).catch(() => {});
       await app.close().catch(() => {});
+      if (path.dirname(path.resolve(cwd)) === path.resolve(fixtureRoot)) {
+        await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 8, retryDelay: 150 });
+      }
     }
   }, { scope: 'worker' }]
+});
+
+test('completes a directory twice and selects a file through the real Composer', async ({ appCtx }) => {
+  const { win: page, app } = appCtx;
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1380, 980));
+  const workspace = await page.evaluate(async () => {
+    const config = await window.api.config.get();
+    return config.workspaces.find(item => item.id === config.activeWorkspaceId);
+  });
+  if (!workspace) throw new Error('The Electron test sandbox needs a registered source folder.');
+  const composer = page.locator('.agent-float-panel .agent-composer');
+  const toggle = page.locator('.agent-ws-stack-item.is-active .agent-notify-chat');
+  const alreadyOpen = await composer.isVisible();
+  if (!alreadyOpen) await toggle.click();
+  const input = composer.getByRole('textbox');
+  await input.click();
+  for (const value of ['@', '@codex', '@deepseek']) {
+    await input.fill(value);
+    await expect(composer.getByRole('option').first()).toHaveAccessibleName(/选择 Harness/);
+  }
+  await input.fill('');
+  await input.pressSequentially('@mention-f');
+  await expect(composer.getByRole('option', { name: '@mention-folder/', exact: true })).toBeVisible();
+  await input.press('Tab');
+  await expect(input).toHaveText('@mention-folder/');
+  await expect(composer.getByRole('option', { name: /选择 Harness/ })).toHaveCount(0);
+  for (const filter of ['文件', '会话', '页签', '全部']) {
+    await input.press('Shift+Tab');
+    await expect(composer.getByRole('button', { name: filter, exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(input).toBeFocused();
+  }
+  await expect(input).toHaveText('@mention-folder/');
+  await input.pressSequentially('in');
+  await expect(composer.getByRole('option', { name: '@mention-folder/inner/', exact: true })).toBeVisible();
+  await input.press('Tab');
+  await expect(input).toHaveText('@mention-folder/inner/');
+  await input.pressSequentially('needle');
+  await expect(composer.getByRole('option', { name: '@mention-folder/inner/needle.txt', exact: true })).toBeVisible();
+  await input.press('Enter');
+  const capsule = input.locator('.composer-token');
+  await expect(capsule).toHaveText(/@mention-folder\/inner\/needle\.txt/);
+  const [entry] = composerObjectReferences((await capsule.getAttribute('data-token')) ?? '');
+  expect(entry?.reference).toMatchObject({ kind: 'file', workspaceId: workspace.id, rootId: defaultRootFor(workspace).id,
+    relativePath: 'mention-folder/inner/needle.txt', directory: false });
+  await input.fill('@产');
+  await expect(composer.getByRole('option', { name: '@产品 资料/', exact: true })).toBeVisible();
+  await input.press('Tab');
+  await expect(input).toHaveText('@"产品 资料/');
+  await page.keyboard.insertText('验收');
+  await expect(composer.getByRole('option', { name: '@产品 资料/验收 记录.txt', exact: true })).toBeVisible();
+  await input.press('Enter');
+  await expect(capsule).toHaveText(/@产品 资料\/验收 记录\.txt/);
+  await input.fill('');
+  if (!alreadyOpen) {
+    await toggle.click();
+    await expect(composer).toBeHidden();
+  }
 });
 
 test('saves global Worker routing, overrides and restores inheritance, and keeps exact model references', async ({ appCtx }) => {
@@ -184,8 +249,8 @@ test('saves global Worker routing, overrides and restores inheritance, and keeps
   };
   const composer = await openComposer();
   const editor = composer.locator('.composer-editable');
-  await editor.pressSequentially('Use /harness');
-  await expect(page.locator('.agent-float-panel').getByRole('option', { name: /\/harness/ })).toBeVisible();
+  await editor.pressSequentially('Use @harness');
+  await expect(page.locator('.agent-float-panel').getByRole('option', { name: /选择 Harness/ })).toBeVisible();
   await editor.press('Enter');
   await chooseFixtureModel('插入模型引用', '插入引用');
   const chip = editor.locator('.composer-token.is-model');
@@ -232,5 +297,77 @@ test('saves global Worker routing, overrides and restores inheritance, and keeps
   const final = await page.evaluate(id => window.api.agentSession.historyRange(id), sessionId);
   expect(final?.modelOverride).toMatchObject({ providerId: 'fixture', modelId: 'fixture-alternate' });
   expect(final?.messages ?? []).toEqual([]);
+  expect(appCtx.consoleErrors).toEqual([]);
+});
+
+test('renames by typing immediately and deletes only the Composer-bound active session after confirmation', async ({ appCtx }) => {
+  const { win: page, app } = appCtx;
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1380, 980));
+  const workspace = await page.evaluate(async () => {
+    const config = await window.api.config.get();
+    return config.workspaces.find(item => item.id === config.activeWorkspaceId);
+  });
+  if (!workspace) throw new Error('The Electron test sandbox needs a registered source folder.');
+  const scope = { workspaceId: workspace.id, rootId: defaultRootFor(workspace).id, rootsRevision: workspace.rootsRevision ?? 0 };
+  const { targetId, archivedId } = await page.evaluate(async scope => {
+    const archived = await window.api.sessions.create({ ...scope, runtime: 'pi', name: 'Unrelated archive must remain' });
+    await window.api.sessions.setArchived(archived.id, true);
+    const target = await window.api.sessions.create({ ...scope, runtime: 'pi', name: 'Original rename target' });
+    await window.api.sessions.select(target.id);
+    return { targetId: target.id, archivedId: archived.id };
+  }, scope);
+  const schedulerComposer = page.locator('.agent-float-panel .agent-composer');
+  if (await schedulerComposer.isVisible()) await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
+  const composer = page.locator('.agent-chat-view:visible .agent-composer');
+  await expect(composer).toBeVisible();
+  const editor = composer.locator('.composer-editable');
+  await editor.fill('/rename');
+  await expect(composer.getByRole('option', { name: /\/rename/ })).toBeVisible();
+  await editor.press('Enter');
+  const rename = page.getByRole('dialog', { name: '重命名', exact: true });
+  const name = rename.getByRole('textbox', { name: '名称', exact: true });
+  await expect(name).toBeFocused();
+  expect(await name.evaluate(element => {
+    const input = element as HTMLInputElement;
+    return { start: input.selectionStart, end: input.selectionEnd, value: input.value };
+  })).toEqual({ start: 0, end: 'Original rename target'.length, value: 'Original rename target' });
+  const renamed = 'Renamed without clicking the field';
+  // Real keyboard input replaces the selected name; there is intentionally no field click/fill.
+  await page.keyboard.type(renamed);
+  await expect(name).toHaveValue(renamed);
+  await page.keyboard.press('Enter');
+  await expect(rename).toBeHidden();
+  await expect.poll(async () => (await page.evaluate(() => window.api.sessions.list())).sessions
+    .find(session => session.id === targetId)?.name).toBe(renamed);
+
+  const openDelete = async () => {
+    await editor.fill('/delete');
+    await expect(composer.getByRole('option', { name: /\/delete/ })).toBeVisible();
+    await editor.press('Enter');
+    const dialog = page.getByRole('dialog', { name: '删除会话', exact: true });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(renamed);
+    await expect(dialog).not.toContainText('Unrelated archive must remain');
+    await expect(dialog.getByRole('button', { name: '取消', exact: true })).toBeFocused();
+    return dialog;
+  };
+  const first = await openDelete();
+  await first.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(first).toBeHidden();
+  await expect.poll(async () => {
+    const state = await page.evaluate(() => window.api.sessions.list());
+    const target = state.sessions.find(session => session.id === targetId);
+    return { activeId: state.activeId, target: target ? !!target.archived : null,
+      archived: state.sessions.some(session => session.id === archivedId && session.archived) };
+  }).toEqual({ activeId: targetId, target: false, archived: true });
+
+  const second = await openDelete();
+  await second.getByRole('button', { name: '删除会话', exact: true }).click();
+  await expect.poll(async () => {
+    const state = await page.evaluate(() => window.api.sessions.list());
+    return { target: state.sessions.some(session => session.id === targetId),
+      archived: state.sessions.some(session => session.id === archivedId && session.archived) };
+  }).toEqual({ target: false, archived: true });
+  await expect(second).toBeHidden();
   expect(appCtx.consoleErrors).toEqual([]);
 });

@@ -10,12 +10,17 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-toolset-'));
 try {
   const compile = createSharedCompiler(process.cwd(), tmp);
   let source = fs.readFileSync('src/main/agentSession/tools/registry.ts', 'utf8');
-  for (const spec of ['../../../shared/agentRuntimeCapabilities', '../../../shared/hostTools', './discovery']) {
-    const rel = spec === './discovery' ? 'main/agentSession/tools/discovery.ts' : spec.includes('Capabilities') ? 'shared/agentRuntimeCapabilities.ts' : 'shared/hostTools/index.ts';
+  for (const [spec, rel] of [
+    ['../../../shared/agentRuntimeCapabilities', 'shared/agentRuntimeCapabilities.ts'],
+    ['../../../shared/hostTools', 'shared/hostTools/index.ts'],
+    ['../../../shared/workflowOutputTools', 'shared/workflowOutputTools.ts'],
+    ['./discovery', 'main/agentSession/tools/discovery.ts']
+  ]) {
     source = source.replace(`from '${spec}'`, `from '${pathToFileURL(compile(rel)).href}'`);
   }
   const ids = ['ui.render', 'ui.inspect', 'memory.search', 'memory.list', 'memory.note', 'memory.journal', 'memory.correct', 'memory.correctionStatus', 'memory.remember', 'sessions.setStatus'];
-  source = source.replace(/import \{ buildCatalogHostTools \}[^;]+;/, `const buildCatalogHostTools = () => ${JSON.stringify(ids)}.map(id => ({ id, description: id, permissionClass: 'read' }));`)
+  const outputIds = ['workflow.submitOutput', 'workflow.readOutput'];
+  source = source.replace(/import \{ buildCatalogHostTools \}[^;]+;/, `const buildCatalogHostTools = () => ${JSON.stringify([...ids, ...outputIds])}.map(id => ({ id, description: id, permissionClass: 'read' }));`)
     .replace(/import \{ buildBgTaskTools \}[^;]+;/, 'const buildBgTaskTools = () => [];')
     .replace(/import \{ buildNodeReplTools \}[^;]+;/, 'const buildNodeReplTools = () => [];')
     .replace(/import \{ bindSessionHostTools \}[^;]+;/, 'const bindSessionHostTools = tools => tools;');
@@ -27,6 +32,11 @@ try {
     for (const id of ids) {
       assert.ok(result.hostTools.some(tool => tool.id === id), `${runtimeId} exposes ${id}`);
     }
+    for (const id of outputIds) assert.ok(!result.hostTools.some(tool => tool.id === id));
+  }
+  for (const runtimeId of ['codex-gui', 'pi', 'claude', 'acp']) {
+    const workflow = buildSessionToolset({}, { runtimeId, workflowOutput: true });
+    for (const id of outputIds) assert.ok(workflow.hostTools.some(tool => tool.id === id), `${runtimeId} exposes ${id} to workflow sessions`);
   }
   const acp = buildSessionToolset({}, { runtimeId: 'acp' });
   assert.deepEqual(acp.hostTools.map(tool => tool.id), ids.filter(id => id.startsWith('memory.') || id === 'sessions.setStatus'));

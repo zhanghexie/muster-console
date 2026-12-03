@@ -6,6 +6,7 @@ import { acpCommandsToSlashItems, filterAcpSlashItems } from '../../../../shared
 import { parseWorkflowCommand } from '../../../../shared/workflowCommand';
 import type { GuiWorkerMode, AgentSkillInfo } from '../../../../shared/types';
 import type { ChatEngineSlashCommand } from '../../../../shared/chatSurface';
+import type { ComposerSessionAction } from './useComposerSessionActions';
 
 /** 快捷短语的全局存储键（跨会话/工作区共用） */
 export const PHRASES_STORE_KEY = 'muster.quick-phrases.v1';
@@ -44,6 +45,7 @@ export interface SlashItem {
   description: string;
   /** 源文件路径供需要文本指路的 CLI 表面使用。 */
   skillFilePath?: string;
+  sessionAction?: ComposerSessionAction;
   /** 选中后执行，而非插入文本 */
   action?:
     | 'clear'
@@ -60,6 +62,36 @@ export interface SlashItem {
     | 'quickInput';
   /** 插入到输入框的文本（含尾空格可选） */
   insert?: string;
+}
+
+export const COMPOSER_COMMAND_GROUPS = ['session', 'input', 'engine', 'skill'] as const;
+export function composerCommandGroup(item: SlashItem): typeof COMPOSER_COMMAND_GROUPS[number] {
+  if (item.id.startsWith('skill:') || item.id.startsWith('extension:')) return 'skill';
+  if (item.id.startsWith('acp:')) return 'engine';
+  if (item.sessionAction || ['clear', 'compact', 'stop'].includes(item.action ?? '')) return 'session';
+  return 'input';
+}
+
+export function composerCommandIntent(item: SlashItem): string {
+  if (item.sessionAction === 'delete') return t('确认');
+  if (item.sessionAction === 'rename' || ['quickInput', 'model', 'recordRequests'].includes(item.action ?? '')) return t('打开');
+  if (item.sessionAction || item.action) return t('执行');
+  return composerCommandGroup(item) === 'skill' ? t('插入') : t('补全');
+}
+
+/** Exact host ownership is shared by typed routing and engine-candidate exclusion. */
+export function matchComposerSessionCommand<T extends { label: string; description: string }>(items: readonly T[], text: string): T | undefined {
+  const command = text.trim().toLowerCase();
+  return items.find(item => command === item.label.toLowerCase() || command === '/' + item.description.toLowerCase());
+}
+
+/** ACP commands are submitted as ordinary prompt text, never a separate execute RPC.
+ * Match only the current owner's exact declared name; arguments stay with the original text.
+ */
+export function isDeclaredEngineSlashCommand(text: string, commands: ReadonlyArray<ChatEngineSlashCommand> = []): boolean {
+  const token = text.trim().split(/\s/, 1)[0];
+  return !!token && token.length > 1 && token.startsWith('/') && commands.some(command =>
+    token === '/' + command.name.trim().replace(/^\/+/, ''));
 }
 
 /** i18n 取词函数的最小形状（组件传 useTranslation 的 t，纯函数测试传恒等） */
@@ -137,21 +169,28 @@ export function findTrigger(
   value: string,
   cursor: number
 ): { kind: MenuKind; start: number; query: string } | null {
-  const before = value.slice(0, cursor);
-  // 从光标往前找最近的未转义触发符（行内 token）
-  const slash = before.lastIndexOf('/');
-  const at = before.lastIndexOf('@');
-  const pick = Math.max(slash, at);
-  if (pick < 0) return null;
-
-  const kind: MenuKind = pick === slash && (at < 0 || slash > at) ? 'slash' : 'at';
-  const start = kind === 'slash' ? slash : at;
-  // 触发符须在开头或前面是空白
-  if (start > 0 && !/\s/.test(value[start - 1]!)) return null;
-  const query = before.slice(start + 1);
-  // 查询中不能有空白（token 结束）
-  if (/\s/.test(query)) return null;
-  return { kind, start, query };
+  if (cursor <= 0) return null;
+  const lineStart = value.lastIndexOf('\n', cursor - 1) + 1;
+  const line = value.slice(lineStart, cursor);
+  const hit = /(^|[\s({，。；、：！？（【])(?:@("(?:\\"|[^"`])*"?|(?:文件|会话|页签|files?|sessions?|tabs?)[ \t]+[^`]*|[^\s"`]*)|\/([^\s/`]*))$/iu.exec(line);
+  if (!hit) return null;
+  const startInLine = hit.index + hit[1]!.length;
+  if ((line.slice(0, startInLine).match(/(?<!\\)`/g)?.length ?? 0) % 2) return null;
+  const start = lineStart + startInLine;
+  // Slash menus are draft-head actions; an inline mention never gains command semantics.
+  // Exact legacy commands submitted as text remain handled by the submit adapter.
+  if (hit[2] === undefined && start !== 0) return null;
+  let fence: string | undefined;
+  if (value.includes('```') || value.includes('~~~')) {
+    for (const match of value.matchAll(/^ {0,3}((?:`{3,}|~{3,})).*$/gm)) {
+      if (match.index >= start) break;
+      const marker = match[1]!;
+      if (!fence) fence = marker;
+      else if (marker.startsWith(fence)) fence = undefined;
+    }
+  }
+  if (fence) return null;
+  return { kind: hit[2] !== undefined ? 'at' : 'slash', start, query: hit[2] ?? hit[3]! };
 }
 
 /** 思考档标签（中文原词作比较键；展示走 t()） */
@@ -192,7 +231,8 @@ export function buildSlashItems(
   /** 调度表面：本工作区可运行的工作流，补全成 `/workflow 名字 ` */
   workflows: ReadonlyArray<{ name: string; description?: string }> = [],
   harnessAvailable = false,
-  requestRecordingAvailable = false
+  requestRecordingAvailable = false,
+  sessionCommands: readonly { label: string; description: string }[] = []
 ): SlashItem[] {
   const local: SlashItem[] = [
     ...(gui
@@ -289,6 +329,12 @@ export function buildSlashItems(
   const engineItems: SlashItem[] = gui
     ? filterAcpSlashItems(acpCommandsToSlashItems(engineSlashCommands ?? []), query)
         .filter(item => !harnessAvailable || item.label.toLowerCase() !== HARNESS_COMMAND)
+        // Active host command names/aliases are reserved. An engine candidate must never
+        // produce text that typed-command routing would execute against a host session.
+        .filter(item => !matchComposerSessionCommand(sessionCommands, item.label)
+          && !local.some(command => command.label.toLowerCase() === item.label.toLowerCase())
+          && parseWorkbenchCommand(item.label).type === 'plain'
+          && !['/model', '/quickinput', '/record-requests'].includes(item.label.toLowerCase()))
     : [];
   return [...filteredLocal, ...engineItems, ...skillItems];
 }

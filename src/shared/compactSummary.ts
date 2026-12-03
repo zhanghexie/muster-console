@@ -10,7 +10,7 @@
  * 模型的指令，不是 UI 文案）；R5 起统一英文（模型面英文化收编）。
  *
  * **与 scheduler-memory 桶的分工**：MEMORY.md/SITUATION.md 桶=结论（压缩后态势
- * 重建，每回合前缀重注入）；transcript 快照=细节（完整历史在盘上，模型按需用
+ * 重建，每回合前缀重注入）；transcript 快照=对话细节（正文历史在盘上，模型按需用
  * 文件工具回读）。桶给态势，快照给证据，互不替代（plan B3 §3）。
  */
 
@@ -64,5 +64,5 @@ export const TRANSCRIPT_POINTER_TAG = '<system-reminder>';
  * 条款同思路，改走回合前缀通道——pi 摘要消息由引擎生成，宿主不掺写）。
  */
 export function buildTranscriptPointerLine(snapshotPath: string): string {
-  return `${TRANSCRIPT_POINTER_TAG}The full-history snapshot is stored at ${snapshotPath}; details lost from the summary can be read back on demand with your file tool.${TRANSCRIPT_POINTER_TAG}`;
+  return `${TRANSCRIPT_POINTER_TAG}The dialogue snapshot is stored at ${snapshotPath}; use your file tool to recover details from the conversation text on demand.${TRANSCRIPT_POINTER_TAG}`;
 }

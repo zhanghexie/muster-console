@@ -16,7 +16,7 @@
 | 文件 | 职责 |
 |---|---|
 | `src/shared/chatSearch.ts` | 可检索正文 / 命中 / 分组纯函数 |
-| `src/main/chatHistorySearch.ts`、`src/main/ipc/chatSearch.ts` | 120 条范围扫描、snippet 结果、按调用者取消与域退出回收 |
+| `src/main/chatHistorySearch.ts`、`src/main/ipc/chatSearch.ts` | 单次查询独立游标，每批最多扫描 120 条，返回摘要和前台序号，按调用者取消与退出回收 |
 | `src/renderer/src/chatSurface/ChatFindBar.tsx` | 居中浮条 + 全部会话结果列表 |
 | `src/renderer/src/chatSurface/useChatFind.ts`、`useChatHistorySearch.ts` | 开合/查询/范围/跨会话跳转；历史搜索的防抖、主进程取消与迟到结果隔离 |
 | `src/renderer/src/chatSurface/chatFindRegistry.ts` | 多表面归属、调度面板打开缝 |
@@ -36,6 +36,8 @@
 - 重复 `Ctrl+F` 已开时把焦点拉回输入框并全选。
 - 命中在折叠回合里：该条 `forceFoldOpen`，露出正文再高亮。
 - 仅在查找打开且该表面可交互时搜索：已完整加载的当前会话即时 `useMemo`；稀疏当前会话与全部会话通过 `chat:search` / `agentSession:search` 防抖查询主进程范围索引。关闭或隐藏保留共享查询词与活动身份，停止正文扫描/新历史请求并使在途结果失效；重新启用时按最新消息重算。
+- 已载入主进程的调度会话从查询开始时的历史前缀顺序扫描，每批处理最多 120 条原始消息并让出事件循环。后台记录照常过滤，保留的人机交互卡占一个前台序号。并发查询各自计数，查询中新追加的消息留待下次查找。清空、换会话、结构编辑或原本隐藏的回复新增提问卡会使旧游标失效。
+- 尚未载入的调度会话每次查询打开一个 SQLite 连接，检查一次归档，记住当时最后一条消息的 ordinal。之后按前台部分索引向前扫描，每批最多 120 条可见消息。新追加的行由下次查找覆盖，覆盖旧消息或切换分支会使旧查询返回重试。完成、命中截断、取消、断开、退出和读取失败都会关闭连接。GUI Worker 仍走范围页。
 
 ## 全部会话模式（设计决策）
 
@@ -51,6 +53,7 @@
 - `test/chat-find-split-visual.mjs`（2026-11-29 随发布前套件瘦身退役，仅存历史结论）：生产CenterPanel/查找控制器/浮条/高亮/CSS，真实Ctrl+F和顶栏图标、两/三分屏、分隔线改宽、顶栏避让及mark行内不重排，深浅主题；仅IPC与消息叶内容为替身。
 - `test/e2e/chat-find-split.spec.ts`：当前源码构建的隔离Electron，实际App快捷键、第二/第一格普通文本点击路由、宽度跟随和顶栏图标，深浅主题。
 - `test/unit/node-main/chat-history-search*.spec.ts`：有界页扫描、snippet 上限、取消、调用者隔离与域退出。
+- `test/unit/node-main/scheduler-history-search.spec.ts` 核对每条原始消息的访问次数、旧收信回复的跨批过滤、前台序号、并发与历史变化。`test/e2e/scheduler-history-search.spec.ts` 在隔离 Electron 中核对冷热搜索、Ctrl+F 跳转及未加载正文高亮。
 - `test/e2e/chat-sparse-history.spec.ts`：真实 Electron 万条历史、搜索未加载目标、高亮/回填/回尾/重启。
 - `test/unit/chat-find-idle.spec.tsx`：关闭/隐藏不扫描正文或拉历史，重新启用恢复，迟到结果不回填。
 

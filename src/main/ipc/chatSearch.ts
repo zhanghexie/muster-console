@@ -1,10 +1,9 @@
 import { handle, ipcCaller, ownIpcResource } from './handle';
-import { searchHistoryPages } from '../chatHistorySearch';
-import type { ChatSearchableMessage } from '../../shared/chatSearch';
+import { searchHistoryBatches, type SearchCursor } from '../chatHistorySearch';
 
 export function registerHistorySearchIpc(
   channel: string,
-  read: (id: string, before: number | undefined, limit: number) => { messages: readonly ChatSearchableMessage[]; before: number; total: number } | null,
+  open: (id: string) => SearchCursor,
   findId: (id: string) => string = id => id
 ): void {
   const jobs = new Set<{ caller: string; requestId: string; cancelled: boolean; pending?: Promise<unknown> }>();
@@ -23,7 +22,7 @@ export function registerHistorySearchIpc(
     if ([...jobs].filter(job => job.caller === caller.id).length >= 8) throw new Error('Too many concurrent history searches');
     const job: { caller: string; requestId: string; cancelled: boolean; pending?: Promise<unknown> } = { caller: caller.id, requestId, cancelled: false }; jobs.add(job);
     try {
-      const pending = searchHistoryPages((before, limit) => read(id, before, limit), query,
+      const pending = searchHistoryBatches(() => open(id), query,
         { id: findId(id), name: typeof name === 'string' ? name.slice(0, 256) : id },
         () => !job.cancelled && caller.isAlive());
       job.pending = pending;

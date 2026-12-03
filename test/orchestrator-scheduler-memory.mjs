@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -32,11 +33,15 @@ const indexSrc = read('src/main/index.ts');
 
 // ---------- 1) 注入时机三处（桶建立 / clearHistory 后首轮 / compact 后） ----------
 assert.match(orchSrc, /memoryInjectionDue:\s*true/, '新桶建立必须置注入标记（每区首轮）');
-assert.match(
-  orchSrc,
-  /b\.memoryInjectionDue = true;[^\n]*\n\s*\/\/ 清掉模式扩展/,
-  'clearHistory 必须重置注入标记（新对话首轮再注入）'
-);
+assert.match(read('src/main/agent/orchestrator.ts'), /buckets\.clearHistory\(this, workspaceId\);/, 'Orchestrator 清空历史必须委托给桶');
+const bucketsPath = 'src/main/agent/orchestrator/buckets.ts';
+const bucketsSource = ts.createSourceFile(bucketsPath, read(bucketsPath), ts.ScriptTarget.Latest);
+const clearHistory = bucketsSource.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'clearHistory');
+assert.ok(clearHistory?.body, '必须存在实际的桶清空实现');
+const statements = clearHistory.body.statements;
+const resetInjection = statements.findIndex(statement => /^b\.memoryInjectionDue\s*=\s*true;$/.test(statement.getText(bucketsSource)));
+const persistBucket = statements.findIndex(statement => /^o\.persistBucket\(wsId\);$/.test(statement.getText(bucketsSource)));
+assert.ok(resetInjection >= 0 && persistBucket > resetInjection, 'clearHistory 必须在持久化前重置注入标记（新对话首轮再注入）');
 assert.match(
   orchSrc,
   /if \(result\.ok\) \{\s*\n\s*\/\/ R-12 compact 后刷新[\s\S]*?b\.memoryInjectionDue = true;/,
@@ -53,7 +58,7 @@ assert.match(orchSrc, /bucket\.memoryInjectionVersion === inj\.versionToken/, '�
 assert.match(orchSrc, /writeSchedulerSituationNow\(ctx, wsId\)/, '注入前现采现写态势（冷启动新鲜）');
 assert.match(orchSrc, /bucket\.memoryInjectionDue = false;/, '注入即清除标记（同会话幂等）');
 assert.match(orchSrc, /svc\.recallKnowledge\(root,text,'scheduler'/, '用户回合走现有知识召回入口');
-assert.match(orchSrc, /if \(host\) return out;/, 'host 自治回合跳过 trigger/Lane2');
+assert.match(orchSrc, /if \(host\) return applySchedulerBackgroundTurnNotice\(out\);/, 'host 自治回合跳过 trigger/Lane2，并只在该分支带上后台可见性说明（turn-prefix）');
 // display 用户消息不被前缀污染：send() 里 userMsg 用原始 text，startTurn 才拿 turnText
 // （B3 直写门：startTurn 第 5 参是 host 标记，不影响文本——还原注入即红）
 assert.match(orchSrc, /const userMsg:\s*ChatMessage\s*=\s*\{[\s\S]*?content:\s*text,[\s\S]*?bucket\.display\.push\(userMsg\)/, 'display 用户消息保持原文');

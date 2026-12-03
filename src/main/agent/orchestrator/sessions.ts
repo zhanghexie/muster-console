@@ -1,7 +1,6 @@
 import { replaceDisplay, publishCurrentHistory } from './eventBus';
 import { publishHistoryRange } from './eventBus';
 import { getColdHistoryRange } from './buckets';
-import { resolveChatHistoryWindow } from '../../../shared/chatHistory';
 /**
  * 调度会话档案：历史 Pi 会话的列举/重命名/删除/装载/分叉，以及工作区绑定切换。
  * R-12 去历史会话：聊天桶历史不再提供切换续聊，只放行无头定时任务桶的回看。
@@ -24,7 +23,7 @@ import {
   iterateOrchestratorForkSeeds,
   cloneOrchestratorForkMessage
 } from '../../../shared/orchestratorFork';
-import { withoutDisplayThinking } from '../../../shared/thinkingDisplay';
+import { schedulerConversationMessage, schedulerForegroundHistoryPage } from '../../../shared/schedulerForeground';
 import { pickSessionTitle } from '../../../shared/sessionTitle';
 import { resetCompactBreaker } from '../../../shared/compactBreaker';
 import {
@@ -198,7 +197,6 @@ export async function forkSession(
     return { ok: false, error: plan.error };
   }
 
-  const liveThinkingOnly = o.ctx.config.get().liveThinkingOnly !== false;
   const targetModel = { providerId: b.providerId, modelId: b.modelId };
   const original = { display: b.display, length: b.display.length, adapter: b.schedulerSession, revision: b.schedulerSession?.forkSourceRevision, file: b.piSessionFile,
     session: b.piSession, reset: b.resetPiOnNextSend };
@@ -226,15 +224,14 @@ export async function forkSession(
     // Only changes to copied facts invalidate the fork. Late undo/review
     // receipts are stripped from every branch and may finish after agent:done.
     const assertCurrent = (): void => {
-      if ((o.ctx.config.get().liveThinkingOnly !== false) !== liveThinkingOnly ||
-          o.buckets.get(wsId) !== b || b.busy || b.display !== original.display ||
+      if (o.buckets.get(wsId) !== b || b.busy || b.display !== original.display ||
           b.display.length !== original.length || b.schedulerSession !== original.adapter ||
           b.schedulerSession?.forkSourceRevision !== original.revision || b.piSessionFile !== original.file ||
           b.piSession !== original.session || b.resetPiOnNextSend !== original.reset) throw new Error(t('分叉期间会话已变化，请重试'));
     };
     assertCurrent();
     const copied = Array.from(iterateOrchestratorForkMessages(original.display, plan.end), message =>
-      cloneOrchestratorForkMessage(liveThinkingOnly ? withoutDisplayThinking([message])[0] : message));
+      cloneOrchestratorForkMessage(schedulerConversationMessage(message)));
     if (b.schedulerSession) prepared = await b.schedulerSession.prepareFork(copied, created.sessionFile, uptoMessageId);
     assertCurrent();
     assertWorkspaceExecutionContextCurrent(o.ctx.config.get(), workspaceContext);
@@ -289,6 +286,5 @@ export function bindWorkspace(o: OrchestratorHost, workspaceId: string): void {
     publishHistoryRange(o, workspaceId, getColdHistoryRange(o, workspaceId));
     return;
   }
-  const {start,end} = resolveChatHistoryWindow(b.display);
-  publishHistoryRange(o, workspaceId, {messages:b.display.slice(start,end),before:start,total:b.display.length,hasEarlier:start>0});
+  publishHistoryRange(o, workspaceId, schedulerForegroundHistoryPage(b.display));
 }

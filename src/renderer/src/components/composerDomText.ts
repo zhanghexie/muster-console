@@ -6,7 +6,7 @@ type Position = { node: Node; offset: number };
 type Span = { start: number; text: string; before: Position; after: Position; textNode?: Node; mdPrefix?: boolean };
 const BLOCKS = new Set(['DIV', 'P', 'LI', 'UL', 'OL', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'BLOCKQUOTE']);
 
-function measure(root: HTMLElement): {
+export function measureComposerDom(root: HTMLElement): {
   text: string; spans: Span[]; positions: Map<Node, { start: number; children?: number[] }>;
 } {
   let text = '';
@@ -68,11 +68,19 @@ function measure(root: HTMLElement): {
 }
 
 export function serializeComposerDom(root: HTMLElement | null): string {
-  return root ? measure(root).text : '';
+  return root ? measureComposerDom(root).text : '';
 }
 
-export function composerOffsetOfPosition(root: HTMLElement, container: Node, offset: number): number {
-  const view = measure(root);
+export type ComposerTokenPosition = { node: HTMLElement; start: number; size: number };
+
+export function composerTokenPositions(root: HTMLElement): ComposerTokenPosition[] {
+  const nodes = root.querySelectorAll<HTMLElement>('[data-token]');
+  if (!nodes.length) return [];
+  const { positions } = measureComposerDom(root);
+  return Array.from(nodes, node => ({ node, start: positions.get(node)!.start, size: node.dataset.token!.length }));
+}
+
+export function composerOffsetOfPosition(root: HTMLElement, container: Node, offset: number, view = measureComposerDom(root)): number {
   const info = view.positions.get(container);
   if (!info) {
     // 非编辑 token 内的装饰文字不计入偏移。
@@ -83,8 +91,7 @@ export function composerOffsetOfPosition(root: HTMLElement, container: Node, off
   return info.children?.[Math.max(0, Math.min(offset, info.children.length - 1))] ?? info.start;
 }
 
-export function resolveComposerPosition(root: HTMLElement, offset: number): Position {
-  const view = measure(root);
+export function resolveComposerPosition(root: HTMLElement, offset: number, view = measureComposerDom(root)): Position {
   const target = Math.max(0, Math.min(Math.floor(offset), view.text.length));
   for (const span of view.spans) {
     const end = span.start + span.text.length;

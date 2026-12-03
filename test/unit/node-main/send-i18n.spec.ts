@@ -48,6 +48,21 @@ it('localizes mailbox failures at the human IPC boundary without changing agent 
   expect(await send(null, { sessionId: 'session', text: 'message' })).toEqual({ ok: false, message: undefined });
 });
 
+it('validates composer references with the recipient before delivering through the mailbox', async () => {
+  const ctx = { sessions: { get: (id: string) => ({ id, workspaceId: 'ws' }) } };
+  const prepareComposerObjectReferences = vi.fn(async () => 'validated locator');
+  const sendSessionMail = vi.fn(async () => ({ delivered: true }));
+  const send = handler('src/main/ipc/sessions.ts', 'sessions:sendMessage', {
+    ctx, sendSessionMail, localizeMailboxUserText, prepareComposerObjectReferences
+  });
+  await expect(send(null, { sessionId: 'worker', text: 'See [@object:token]' })).resolves.toMatchObject({ ok: true });
+  expect(prepareComposerObjectReferences).toHaveBeenCalledWith(ctx, 'ws', 'See [@object:token]', 'worker');
+  expect(sendSessionMail).toHaveBeenCalledWith(ctx, expect.objectContaining({ sessionId: 'worker', text: 'validated locator' }));
+  prepareComposerObjectReferences.mockRejectedValueOnce(new Error('stale locator'));
+  await expect(send(null, { sessionId: 'worker', text: 'See [@object:stale]' })).resolves.toEqual({ ok: false, message: 'stale locator' });
+  expect(sendSessionMail).toHaveBeenCalledTimes(1);
+});
+
 it('localizes GUI send failures and still rejects a changed model before sending', async () => {
   applyLocaleSetting('en');
   const send = vi.fn();

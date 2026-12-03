@@ -52,7 +52,7 @@ describe('AgentComposer /compact', () => {
     render(<StoreProvider><AgentComposer {...props} onCompact={onCompact} /></StoreProvider>);
     typeInEditor('/');
     const item = await screen.findByRole('option', { name: /\/compact/ });
-    fireEvent.mouseDown(item);
+    fireEvent.click(item);
     await waitFor(() => expect(onCompact).toHaveBeenCalledTimes(1));
     // 菜单点选无摘要侧重：不得把输入框文本当参数传进去（实现方自行归一）
     expect(onCompact.mock.calls[0][0]).toBeUndefined();

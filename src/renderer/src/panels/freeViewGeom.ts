@@ -73,6 +73,8 @@ export interface FreeViewLayout {
   filterWorkspaceIds: string[] | null;
   /** Selected board panels; null means all. */
   filterPanelIds: BoardFilterPanel[] | null;
+  /** Opt in to showing workflow-owned sessions alongside ordinary work sessions. */
+  includeWorkflowSessions: boolean;
   /** 会话 id → 画布备注（自由视图卡片内；缺省 {}） */
   notes: Record<string, string>;
   /**
@@ -136,6 +138,7 @@ export function emptyFreeViewLayout(): FreeViewLayout {
     filterActiveWorkspace: false,
     filterWorkspaceIds: null,
     filterPanelIds: null,
+    includeWorkflowSessions: false,
     notes: {},
     stickies: []
   };
@@ -230,6 +233,7 @@ export function parseFreeViewLayout(v: unknown): FreeViewLayout | null {
     filterPanelIds: Array.isArray(o.filterPanelIds) && o.filterPanelIds.every((id): id is BoardFilterPanel => BOARD_FILTER_PANEL_ORDER.includes(id as BoardFilterPanel))
       ? o.filterPanelIds as BoardFilterPanel[]
       : null,
+    includeWorkflowSessions: o.includeWorkflowSessions === true,
     notes,
     stickies
   };

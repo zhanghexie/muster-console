@@ -1,15 +1,4 @@
-/**
- * 轻量动态工作流（dynamic-workflow W1）纯逻辑 + 事件泵接线：
- * - WORKFLOW.md 解析（名字/目录一致、description 必填、args 可选标记、上限钳位）与启动参数校验
- * - 自动记账键：同内容不同键序同键、同步骤第 n 次出现序号递增
- * - 上限：存活时长扣除等人时间；派活次数与时长超限原因
- * - waitFor：条件解析（kind 必填、拼错字段拒绝）、sessionId 匹配、会话相位快照判定
- * - 问人：问题卡映射与作答回写形状（单选/多选/自定义）
- * - 输入框命令解析与展开；简易 glob
- * - 订阅策略：workflow 默认（待答/失败/中断属底线、完成唤醒、启动/阶段捎带）；sessionId 可写进规则
- * - 事件泵旁听点：策略判定之前（被 mute 的事件也看得到）、会话相位原始流转带 sessionId
- * 运行: node test/workflow.mjs
- */
+/** Graph workflow pure helpers, event contracts and command expansion. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -26,72 +15,25 @@ const cmd = await import(pathToFileURL(compile('shared/workflowCommand.ts')).hre
 const { decidePolicyAction, parseSubscriptionPolicy } = await import(pathToFileURL(compile('shared/subscriptionPolicy.ts')).href);
 const { OrchestratorEventPump } = await import(pathToFileURL(compile('main/orchestrator/events.ts')).href);
 
-// ---------- 1) WORKFLOW.md 解析 ----------
 {
-  const ok = wf.parseWorkflowDoc(
-    '---\nname: review-then-merge\ndescription: "派活后互审"\nargs: task, reviewer?\nmaxDelegates: 4\nmaxHours: 12\n---\n\n正文说明\n',
-    'review-then-merge'
-  );
-  assert.deepEqual(ok.errors, []);
-  assert.equal(ok.def.description, '派活后互审', '引号剥掉');
-  assert.deepEqual(ok.def.args, [
-    { name: 'task', optional: false },
-    { name: 'reviewer', optional: true }
-  ]);
-  assert.equal(ok.def.maxDelegates, 4);
-  assert.equal(ok.def.maxHours, 12);
-  assert.equal(ok.def.body, '正文说明');
-
-  const dflt = wf.parseWorkflowDoc('---\ndescription: x\n---\n', 'demo');
-  assert.equal(dflt.def.name, 'demo', '缺 name 取目录名');
-  assert.equal(dflt.def.maxDelegates, wf.WORKFLOW_LIMITS.defaultMaxDelegates);
-  assert.equal(dflt.def.maxHours, wf.WORKFLOW_LIMITS.defaultMaxHours);
-
-  const clamp = wf.parseWorkflowDoc('---\ndescription: x\nmaxDelegates: 999\nmaxHours: -1\n---\n', 'demo');
-  assert.equal(clamp.def.maxDelegates, wf.WORKFLOW_LIMITS.ceilingMaxDelegates, '超天花板钳位');
-  assert.equal(clamp.def.maxHours, wf.WORKFLOW_LIMITS.defaultMaxHours, '非正数回默认');
-  assert.equal(clamp.warnings.length, 2);
-
-  assert.match(wf.parseWorkflowDoc('---\nname: other\ndescription: x\n---\n', 'demo').errors[0], /目录名/);
-  assert.match(wf.parseWorkflowDoc('---\nname: demo\n---\n', 'demo').errors[0], /description/);
-  assert.match(wf.parseWorkflowDoc('无 frontmatter', 'demo').errors[0], /frontmatter/);
-  assert.match(wf.parseWorkflowDoc('---\ndescription: x\n---\n', 'Bad_Name').errors[0], /小写/);
-
-  assert.deepEqual(wf.validateWorkflowArgs(ok.def, { task: 'x' }), []);
-  assert.deepEqual(wf.validateWorkflowArgs(ok.def, { task: '  ' }), ['缺少必填参数 task']);
-  console.log('ok: WORKFLOW.md 解析与参数校验');
-}
-
-// ---------- 2) 自动记账键 ----------
-{
-  assert.equal(wf.stableStringify({ b: 1, a: [2, { d: 1, c: 0 }] }), wf.stableStringify({ a: [2, { c: 0, d: 1 }], b: 1 }));
-  const c1 = new wf.WorkflowMemoCounter();
-  const k1 = c1.next('delegate', { task: 'x', name: 'a' });
-  const k2 = c1.next('delegate', { name: 'a', task: 'x' });
-  const k3 = c1.next('ask', { question: 'q' });
-  assert.notEqual(k1, k2, '同内容第二次出现序号不同');
-  assert.ok(k1.endsWith('#1') && k2.endsWith('#2') && k3.endsWith('#1'));
-  const c2 = new wf.WorkflowMemoCounter();
-  assert.equal(c2.next('delegate', { task: 'x', name: 'a' }), k1, '重跑时同顺序命中同一键');
-  console.log('ok: 自动记账键稳定且按出现次序编号');
-}
-
-// ---------- 3) 上限 ----------
-{
-  const rec = {
-    startedAt: 0,
-    humanWaitMs: 2 * 3_600_000,
-    humanWaitSince: 10 * 3_600_000,
-    delegates: 3,
-    maxDelegates: 3,
-    maxHours: 9
-  };
-  assert.equal(wf.workflowActiveMs(rec, 11 * 3_600_000), 8 * 3_600_000, '扣除已结清与正在等人的时间');
-  assert.equal(wf.workflowBudgetError(rec, 11 * 3_600_000), null);
-  assert.match(wf.workflowBudgetError(rec, 11 * 3_600_000, { addingDelegate: true }), /派活次数/);
-  delete rec.humanWaitSince;
-  assert.match(wf.workflowBudgetError(rec, 12 * 3_600_000), /运行时长/);
-  console.log('ok: 上限判定（等人不计时）');
+  const startedAt = 1796170793588;
+  const endedAt = 1796170846290;
+  const completed = { runId: 'wf-clock', name: 'clock', status: 'completed', startedAt,
+    updatedAt: endedAt, endedAt, log: [{ts: startedAt, text: '启动'}, {ts: endedAt, text: 'completed'}],
+    humanWaitMs: 0, delegates: 0, maxDelegates: 30 };
+  const observedLater = endedAt + 60_000;
+  for (const view of [wf.describeWorkflowRun(completed, observedLater), wf.workflowRunView(completed, observedLater)]) {
+    assert.equal(view.elapsedMs, 52_702);
+    assert.equal(view.activeMs, 52_702);
+    assert.equal(view.activeMinutes, 1, 'viewing a finished run later cannot inflate its duration');
+  }
+  const historical = { ...completed, endedAt: undefined };
+  assert.equal(wf.workflowElapsedMs(historical, observedLater), 52_702, 'older terminal records freeze at updatedAt');
+  const waiting = { ...completed, status: 'waiting', endedAt: undefined,
+    humanWaitMs: 10_000, humanWaitSince: startedAt + 40_000 };
+  assert.equal(wf.workflowElapsedMs(waiting, endedAt), 52_702);
+  assert.equal(wf.workflowActiveMs(waiting, endedAt), 30_000);
+  console.log('ok: graph wall and active clocks freeze at completion');
 }
 
 // ---------- 4) waitFor 条件 ----------
@@ -146,17 +88,7 @@ const { OrchestratorEventPump } = await import(pathToFileURL(compile('main/orche
   assert.match(create, /创作交给 Worker/);
   assert.match(create, /~\/\.muster\/skills\/workflow\/SKILL\.md/);
   assert.doesNotMatch(create, /\.muster\/workflows\/README\.md/);
-  assert.match(create, /WORKFLOW\.md.*run\.mjs.*host\.workflow\.run.*validate/);
-  const skill = fs.readFileSync(path.join(root, 'resources/skills/workflow/SKILL.md'), 'utf8');
-  const [, definition] = /### WORKFLOW\.md\s+```markdown\r?\n([\s\S]*?)```/.exec(skill);
-  assert.deepEqual(wf.parseWorkflowDoc(definition, 'review-then-merge').errors, []);
-  const [, trigger] = /#### 触发[^\n]*\s+```yaml\r?\n([\s\S]*?)```/.exec(skill);
-  const triggered = wf.parseWorkflowDoc(`---\nname: demo\ndescription: fixture\n${trigger}---\n`, 'demo');
-  assert.deepEqual(triggered.warnings, []);
-  assert.ok(triggered.def.schedule && triggered.def.on);
-  assert.equal(triggered.def.cooldownMin, 30);
-  const [, script] = /### run\.mjs\s+```js\r?\n([\s\S]*?)```/.exec(skill);
-  assert.equal(typeof (await import(`data:text/javascript,${encodeURIComponent(script)}`)).default, 'function');
+  assert.match(create, /graph\.json/);
   assert.match(cmd.expandWorkflowCommand({ kind: 'run', name: 'demo', args: 'a' }), /host\.workflow\.run.*list.*start/);
   assert.match(cmd.expandWorkflowCommand({ kind: 'run', name: '', args: '' }), /host\.workflow\.run.*list/);
 
@@ -236,20 +168,6 @@ const { OrchestratorEventPump } = await import(pathToFileURL(compile('main/orche
   assert.deepEqual(wf.parseWorkflowOn('{"kind":"phase","trigger":"error"}').match, {kind:'phase',trigger:'error'});
   assert.match(wf.parseWorkflowOn('{"kind":"workflow"}').error, /连锁/);
   assert.match(wf.parseWorkflowOn('kind: phase').error, /JSON/);
-
-  const trig = wf.parseWorkflowDoc('---\ndescription: x\nschedule: every 30m\ncooldown: 5\n---\n', 'demo');
-  assert.deepEqual(trig.warnings, []);
-  assert.deepEqual(trig.def.schedule, { kind: 'interval', intervalMinutes: 30 });
-  assert.equal(trig.def.cooldownMin, 5);
-  assert.equal(wf.parseWorkflowDoc('---\ndescription: x\n---\n', 'demo').def.cooldownMin, wf.WORKFLOW_LIMITS.defaultCooldownMin);
-  const needArgs = wf.parseWorkflowDoc('---\ndescription: x\nargs: task\nschedule: daily 02:00\n---\n', 'demo');
-  assert.equal(needArgs.def.schedule, undefined, '有必填参数时定时不生效');
-  assert.match(needArgs.warnings[0], /必填参数 task/);
-  const evArgs = wf.parseWorkflowDoc('---\ndescription: x\nargs: event, note?\non: {"kind":"fact"}\n---\n', 'demo');
-  assert.deepEqual(evArgs.def.on, { kind: 'fact' }, '必填只有 event 时事件触发生效');
-  const badOn = wf.parseWorkflowDoc('---\ndescription: x\nargs: task\non: {"kind":"fact"}\n---\n', 'demo');
-  assert.equal(badOn.def.on, undefined);
-  assert.match(badOn.warnings[0], /on 未生效/);
 
   const pm = wf.parseWaitMatch({ kind: 'phase', sessionId: 's1', trigger: ['needs_you', 'done'] }).match;
   assert.equal(wf.waitMatchSessionId(pm), 's1');

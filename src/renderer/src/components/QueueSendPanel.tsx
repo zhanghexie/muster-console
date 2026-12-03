@@ -20,6 +20,7 @@ import { notifyComposerError } from './agentComposer/composerNotice';
 import type { ChatQueuedItem } from '../../../shared/chatSurface';
 import { omitGuiHostContextPrefix } from '../../../shared/guiHostContext';
 import { summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
+import { summarizeComposerObjectReferences } from '../../../shared/composerObjectReferences';
 
 export type QueueLane = 'auto' | 'manual';
 
@@ -151,7 +152,7 @@ function QueueRow(props: RowProps): React.JSX.Element {
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const previews = item.imagePreviews ?? [];
   const body = item.workerTask ? omitGuiHostContextPrefix(item.text) : item.text;
-  const summary = summarizeWorkerModelMentions(body);
+  const summary = summarizeComposerObjectReferences(summarizeWorkerModelMentions(body));
   const imgN = previews.length || (item.imageCount ?? 0);
 
   return (

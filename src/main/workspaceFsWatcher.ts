@@ -54,6 +54,10 @@ export class WorkspaceFsWatcher {
   private readonly active = new Set<Promise<void>>();
   /** 先投递自动化，再向窗口发事件；旧单根回调可忽略第三个参数。 */
   onChanged: ((workspaceId: string, relativePaths: string[], rootId: string) => void) | null = null;
+  private readonly changeListeners = new Set<(workspaceId: string, relativePaths: string[], rootId: string) => void>();
+  subscribeChanged(listener: (workspaceId: string, relativePaths: string[], rootId: string) => void): () => void {
+    this.changeListeners.add(listener); return () => this.changeListeners.delete(listener);
+  }
 
   constructor(private readonly ctx: AppContext) {}
 
@@ -276,6 +280,10 @@ export class WorkspaceFsWatcher {
     if (!relativePaths.length || !this.current(batch.binding)) return;
     try { this.onChanged?.(batch.binding.workspaceId, relativePaths, batch.binding.rootId); }
     catch (err) { console.error('[fs.watch] onChanged listener failed', err); }
+    for (const listener of this.changeListeners) {
+      try { listener(batch.binding.workspaceId, relativePaths, batch.binding.rootId); }
+      catch (err) { console.error('[fs.watch] change subscriber failed', err); }
+    }
     this.send({ workspaceId: batch.binding.workspaceId, rootId: batch.binding.rootId,
       rootsRevision: batch.binding.revision, relativePaths });
   }

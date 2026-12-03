@@ -4,7 +4,9 @@
 
 ## 后台回合的可见性
 
-桌面调度沿用同一 Pi 会话。宿主发起回合时注入 `scheduler-background` 说明，常规协调留在后台。需要告知用户时，模型调用 `scheduler_publish({text})`，宿主把指定文字作为一条独立、可持久化的前台消息立即显示，工具收到消息 ID。需要用户回答时沿用 `host.ask`。后台回复中的计划草稿不会改写前台待确认的计划卡。发布绑定当前工作区及活动回合，前台回合使用正常回复。原生分支保存独立的来源元数据，导入时同时核对发布调用和成功回执。用例见 `test/scheduler-worker-routing.mjs` 与 `test/e2e/scheduler-background.spec.ts`。
+桌面调度沿用同一 Pi 会话。宿主发起的回合在**回合前缀**（`composeReadPathTurnText` 的 host 分支，与跨日提醒、transcript 指针同一条路）收到可见性说明，常规协调留在后台。需要告知用户时，模型调用 `scheduler_publish({text})`，宿主把指定文字作为一条独立、可持久化的前台消息立即显示，工具收到消息 ID。需要用户回答时沿用 `host.ask`。后台回复中的计划草稿不会改写前台待确认的计划卡。发布绑定当前工作区及活动回合，前台回合使用正常回复。原生分支保存独立的来源元数据，导入时同时核对发布调用和成功回执。
+
+这段说明**不写 system prompt**（真源 `src/shared/schedulerBackgroundTurn.ts`）：早先它由 `schedulerPublication.ts` 的 `before_agent_start` 写进 `systemPromptOptions.sections['scheduler-background']`，每开一次后台回合就改一次 system 字节，provider 的前缀缓存（stable 段与此前历史）随之作废；后台巡检频繁时等于每回合全量重算。改走回合前缀后 system 在后台回合与普通回合之间逐字一致（`test/scheduler-worker-routing.mjs` 用真实 Pi SDK 对比两次请求的 system 字节）。说明只进本回合引擎文本，用户可见转写仍是原文；宿主不记状态，普通用户回合不注入，与其它回合前缀同口径——内容随该回合用户消息留在会话历史，压缩后即失（登记 `scheduler.turn-prefix.background-visibility`，survivesCompact=false）。`scheduler_publish` 的注册仍在扩展装配时静态完成，不随回合翻动工具面。用例见 `test/scheduler-worker-routing.mjs`、`test/scheduler-background-turn.mjs` 与 `test/e2e/scheduler-background.spec.ts`。
 
 ## 跟进、提醒与建议
 
@@ -60,7 +62,7 @@ pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单�
 
 本轮开放 `host.sessions.create` 时，`providers/workerRoutingExtension.ts` 在 Pi 的 `before_agent_start` 从绑定的工作区读取档位，通过 `context_with_system` 在模型请求中附上 `worker-routing` 段，包含档位 ID、类别、名称、适用说明和启用候选数。列表最多使用 2400 个 JSON 编码字符。摘要随本回合快照进入实际请求，自定义调度正文、会话续接和压缩后的下次回合都能得到当前档位。稳定正文与原生会话历史保留自身内容，旧档位摘要不累积。
 
-调度根据任务难度选择 `target: {tierId}` 并调用 `host.sessions.create({task, isolation, target})`。用户通过 `/harness` 选定配置时，直接传 `target: {targetRef}`。宿主在真实发送边界校验引用和工作区、来源根及版本，展开简短用法。候选参数和详细目录通过 `host.workers.options` 按需查询，创建阶段执行可用性检查。档位读取、引用校验和故障切换使用已有宿主逻辑，无需增开模型回合。
+调度根据任务难度选择 `target: {tierId}`，通过模型端直接注册的 `host_sessions_create` 传入 `task`、`isolation` 和 `target`。用户通过 `/harness` 选定配置时，宿主在真实发送边界校验引用、工作区、来源根及版本，并展开 `target: {targetRef}` 的调用示例。调度示例创建顶层 Worker，Worker 的子代理示例则带 `asSubagent: true`。候选参数和详细目录通过 `host.workers.options` 按需查询，创建阶段执行可用性检查。档位读取、引用校验和故障切换复用已有宿主逻辑。详见 [Worker 自动派活与候选池](worker-routing.md)。
 
 `test/scheduler-worker-routing.mjs` 使用真实 Pi SDK 和离线模型流，检查请求中声明的工具，验证默认派活的排队回执、跟进邮件、两种只读模式、获批计划、亲自写入临时文件及后续宿主回合。档位编辑和空候选路径复用同一会话，选档本身不额外调用模型。
 
@@ -139,9 +141,9 @@ buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览�
 设置页展示时对完整 note 原文取英文词条；中文登记、快照及声明信任摘要不变。登记说明变化时需同步补全对应英文词条，覆盖检查枚举实际注册表；未知文本回退原文，不以旧译文冒充新说明。
 
 - 仓库 `AGENTS.md` 要求新增注入先登记。测试校验 ID 唯一、枚举有效及代码出处，评审核对实际接线。
-- **登记粒度**：调度 system 两段（stable 正文+规约 / catalog 地图）、回合前缀六类
+- **登记粒度**：调度 system 两段（stable 正文+规约 / catalog 地图）、回合前缀七类
   （memory 桶 / SITUATION / trigger+Lane2 / intents / date-change / R3 transcript
-  指针）、无头定时任务原文、事件唤醒两类（聚合编排事件 / 即时通道）、askQuestion
+  指针 / 后台回合可见性说明）、无头定时任务原文、事件唤醒两类（聚合编排事件 / 即时通道）、askQuestion
   工具结果、压缩面三条（B1 微压缩定向指令 / B3 全量摘要模板 / B3 transcript 指针
   的注册表位）、Worker 注入（GUI 首条输入 / CLI 简报 / 工具 schema / modeHooks 记忆）+
   Worker askQuestion。
@@ -275,7 +277,7 @@ pi system prompt 无日期（spike：`dist/core/system-prompt.js` 无任何日�
    - **微压缩版** `buildMicroCompactInstructions()`（B1）：保留轮询清理指令
      （白名单一行结论/最近 5 条）+ 引用同一套六节核心与逐字条款——**两版共用
      一套核心**。
-2. **transcript 快照回读**：`compactSession` 执行前把当前 pi 会话 JSONL 复制为
+2. **transcript 快照回读**：`compactSession` 执行前把当前 Pi 会话 JSONL 投影为对话快照，过滤思考与工具载荷并保留条目引用，写到
    `<会话数据目录>/transcript-<sessionId>-<毫秒时间戳>.jsonl`（会话数据目录 =
    `store.getPiSessionDir(wsId)`；pi 会话文件名布局 `<时间戳>_<sessionId>.jsonl`，
    `session-manager.js:667`）。不 gzip——模型要用 Read 工具读原文；体积控制靠
@@ -283,9 +285,9 @@ pi system prompt 无日期（spike：`dist/core/system-prompt.js` 无任何日�
    与其他 sessionId 的快照不误伤）。快照**失败 fail-open**（降级日志、不阻塞压缩，
    也不注入指针行）。快照成功则在**下一回合前缀**注入一行（复用 C1 回合前缀通道
    与 `<系统提醒>` 形态，host 与用户回合都带、注入即清）：
-   `<系统提醒>完整历史快照已存 <路径>；摘要中丢失的细节可用文件工具按需读取。</系统提醒>`
+   `<system-reminder>The dialogue snapshot is stored at <路径>; use your file tool to recover details from the conversation text on demand.<system-reminder>`
 3. **与 SITUATION/MEMORY 桶的分工**：桶=结论（压缩后态势重建，每回合前缀重注入）；
-   transcript 快照=细节（完整历史在盘上，模型按需文件工具回读）。桶给态势、快照
+   transcript 快照=对话正文（模型按需用文件工具回读）。桶给态势、快照
    给证据，互不替代。
 
 登记：`scheduler.compact.summary-template`（survivesCompact=true）、

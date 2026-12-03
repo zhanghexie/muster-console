@@ -19,6 +19,7 @@ import { ChatAttachmentCard } from './ChatAttachmentCard';
 import {
   chatAvatarSender,
   hasChatMessageAvatar,
+  isSchedulerAvatarReply,
   resolveAvatarFace,
   resolveAvatarTooltip,
   type ChatAvatarContext
@@ -49,11 +50,11 @@ import { uiMessageArtifacts } from '../../../shared/uiMessageArtifacts';
 import { UiArtifactSuppressionContext, useUiArtifactSuppressionPaths } from '../chatSurface/UiArtifactContext';
 import { HarnessMetricsChips, useHarnessInputText } from '../chatSurface/harnessAnnotations';
 import { makeNoteToken } from '../../../shared/noteAnnotations';
-import { summarizeWorkerModelMentions, workerModelInvocation, workerModelMentions } from '../../../shared/workerModelMention';
+import { hasWorkerModelMentions, summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
 import { ImageLightbox } from './ImageLightbox';
 import { ToolImagePreview } from './ToolImagePreview';
 import { generatedImageSource } from '../chatSurface/generatedImageSource';
-import { TerminalActivityIcon, ThinkingActivityIcon, ToolActivityIcon, WriteActivityIcon } from './ActivityIcons';
+import { TerminalActivityIcon, ThinkingActivityIcon, ToolActivityIcon, WaitingActivityIcon, WriteActivityIcon } from './ActivityIcons';
 import { WaitingTip } from './WaitingTip';
 import {
   buildReplaceDiffText,
@@ -814,6 +815,7 @@ function PartsBody({
   onFileLink,
   cwd,
   range,
+  joinTextParts,
   collapsedTurn,
   activityOnly,
   workedMs,
@@ -834,6 +836,7 @@ function PartsBody({
   /** 会话 cwd：路径链接化的 stat 校验与点击路由同源 */
   cwd?: string;
   range?: [number, number];
+  joinTextParts?: boolean;
   collapsedTurn?: boolean;
   activityOnly?: boolean;
   /** 回合工作时长（折叠头摘要用，见 TurnFold） */
@@ -930,7 +933,6 @@ function PartsBody({
   while (i < end) {
     const idx = i;
     const part = parts[i];
-    const isLast = idx === parts.length - 1;
     if (part.kind === 'tool') {
       const stack: ToolCallRecord[] = [];
       const items: ToolStackItem[] = [];
@@ -1009,24 +1011,36 @@ function PartsBody({
         ) : null
       });
     } else if (part.kind === 'text' && part.text) {
+      let text = part.text;
+      if (joinTextParts) {
+        // Hidden activity leaves adjacent text parts. The current range ends at any visible card.
+        while (i + 1 < end) {
+          const next = parts[i + 1];
+          if (next.kind !== 'text') break;
+          i += 1;
+          if (next.text) text += `\n\n${next.text}`;
+        }
+      }
       const isAssistant = message.role === 'assistant';
-      if (idx === lastTextIdx) pastLastText = true;
+      const isLastText = i >= lastTextIdx;
+      if (isLastText) pastLastText = true;
+      const streamingText = streaming && i === parts.length - 1;
       const inBody = !activityOnly && !pastLastText;
-      const visible = foldVisible(inBody, !activityOnly && msgHasFold && idx !== lastTextIdx);
+      const visible = foldVisible(inBody, !activityOnly && msgHasFold && !isLastText);
       addRun(inBody, {
         key: `p-${idx}`,
         el: visible ? isAssistant ? (
           <UiArtifactSuppressionContext.Provider value={suppressedArtifacts}><ChatMarkdownBody
-            className={`chat-text${streaming && isLast ? ' is-streaming' : ''}`}
-            text={part.text}
-            streaming={streaming && isLast}
+            className={`chat-text${streamingText ? ' is-streaming' : ''}`}
+            text={text}
+            streaming={streamingText}
             cwd={cwd}
             onFileLink={onFileLink}
           /></UiArtifactSuppressionContext.Provider>
         ) : (
           <MarkdownBody
-            className={`chat-text${streaming && isLast ? ' is-streaming' : ''}`}
-            text={part.text}
+            className={`chat-text${streamingText ? ' is-streaming' : ''}`}
+            text={text}
             onFileLink={onFileLink}
             localImages
             imageCwd={cwd}
@@ -1196,15 +1210,14 @@ function ChatMessageViewInner({
     : undefined, [engineInput, sourceMessage.content]);
   const attachmentView = React.useMemo(() => sourceMessage.role === 'user' && !sourceMessage.host
     ? attachmentDisplay(sourceMessage.content) : { text: sourceMessage.content, attachments: [] }, [sourceMessage]);
-  const modelReferences = React.useMemo(() => sourceMessage.role === 'user' && !sourceMessage.host
-    ? workerModelMentions(attachmentView.text) : [], [sourceMessage.role, sourceMessage.host, attachmentView.text]);
   const message = React.useMemo(() => {
-    if (!attachmentView.attachments.length && !modelReferences.length) return sourceMessage;
-    const text = modelReferences.length ? summarizeWorkerModelMentions(attachmentView.text) : attachmentView.text;
+    const hasModelReferences = sourceMessage.role === 'user' && !sourceMessage.host && hasWorkerModelMentions(attachmentView.text);
+    if (!attachmentView.attachments.length && !hasModelReferences) return sourceMessage;
+    const text = hasModelReferences ? summarizeWorkerModelMentions(attachmentView.text) : attachmentView.text;
     const parts = !sourceMessage.parts ? undefined : attachmentView.attachments.length ? [{ kind: 'text' as const, text }]
       : sourceMessage.parts.map(part => part.kind === 'text' ? { ...part, text: summarizeWorkerModelMentions(part.text) } : part);
     return { ...sourceMessage, content: text, parts };
-  }, [sourceMessage, attachmentView, modelReferences]);
+  }, [sourceMessage, attachmentView]);
   // 流式揭示投影（2026-10-30）：按弹簧字符预算截断的正文视图（工具行在前置
   // 正文揭示完后排整行插入）；非流式/减少动态行原样返回原引用，零额外成本
   const revealRootRef = React.useRef<HTMLDivElement | null>(null);
@@ -1221,8 +1234,9 @@ function ChatMessageViewInner({
   const isAgent = !isHost && message.source === 'agent';
   const isUser = message.role === 'user' && !isHost && !isScheduler && !isAgent;
   const surfaceKind = avatarContext?.surfaceKind ?? 'gui-session';
+  const isSchedulerReply = isSchedulerAvatarReply(message, surfaceKind);
   const sender = chatAvatarSender(message, surfaceKind);
-  const showAvatar = hasChatMessageAvatar(message);
+  const showAvatar = hasChatMessageAvatar(message, surfaceKind);
   const character = isAgent ? getSubagentCharacter(message.sourceAgent?.characterId) ?? getSubagentCharacter(DEFAULT_SUBAGENT_CHARACTER_ID)! : undefined;
   const sourceAvatarContext: ChatAvatarContext = { ...avatarContext, surfaceKind,
     workspaceBuiltinAvatarUrl: workspaceIconUrl(avatarContext?.workspaceAvatar),
@@ -1304,7 +1318,10 @@ function ChatMessageViewInner({
   }
   const displayMailKeys = new Set<string>();
   for (const item of bodyMessage.displayItems ?? []) {
-    if (item.kind !== 'mail') continue;
+    if (item.kind === 'widget') {
+      if (hasParts) inlineCards.push({ idx: shiftAnchor(item.anchorPartIndex), node: <UiWidgetCard match={item.match} /> });
+      continue;
+    }
     const pages = item.pages.filter(page => {
       if (displayMailKeys.has(page.key)) return false;
       displayMailKeys.add(page.key);
@@ -1334,6 +1351,7 @@ function ChatMessageViewInner({
             onFileLink={onFileLink}
             cwd={cwd}
             range={[from, cut]}
+            joinTextParts={isSchedulerReply}
             collapsedTurn={collapsedTurn}
             activityOnly={activityOnly}
             workedMs={foldDurationMs}
@@ -1359,6 +1377,7 @@ function ChatMessageViewInner({
           onFileLink={onFileLink}
           cwd={cwd}
           range={[from, bodyMessage.parts!.length]}
+          joinTextParts={isSchedulerReply}
           collapsedTurn={collapsedTurn}
           activityOnly={activityOnly}
           workedMs={foldDurationMs}
@@ -1376,7 +1395,7 @@ function ChatMessageViewInner({
         message.local ? ' is-local' : ''
       }${isHost ? ' is-host' : ''}${quiet ? ' chat-quiet' : ''}${showAvatar ? (isUser ? ' is-right-aligned' : ' is-left-aligned') : ' is-avatarless'}${
         showAvatar && omitAvatar ? ' is-avatar-omitted' : ''
-      }`}
+      }${isSchedulerReply ? ' is-scheduler-reply' : ''}`}
       data-sender={sender}
     >
       {showAvatar && <ChatMessageAvatar
@@ -1396,7 +1415,7 @@ function ChatMessageViewInner({
         ) : null
       ) : (
         <div className="chat-role">
-          {isUser ? t('我') : isScheduler ? t('调度 Agent') : isAgent ? message.sourceAgent?.name || character?.name : message.local ? t('本地') : t('Agent')}
+          {isUser ? t('我') : isScheduler || isSchedulerReply ? t('调度 Agent') : isAgent ? message.sourceAgent?.name || character?.name : message.local ? t('本地') : t('Agent')}
           {timeLabel ? (
             <span className="chat-time" title={new Date(message.createdAt).toLocaleString()}>
               {timeLabel}
@@ -1427,6 +1446,7 @@ function ChatMessageViewInner({
                 streaming={streaming}
                 onFileLink={onFileLink}
                 cwd={cwd}
+                joinTextParts={isSchedulerReply}
                 collapsedTurn={collapsedTurn}
                 activityOnly={activityOnly}
                 workedMs={foldDurationMs}
@@ -1492,18 +1512,16 @@ function ChatMessageViewInner({
                   />
                 </UiArtifactSuppressionContext.Provider>
               ))}
+            {/* A projected reply can contain only an interaction card. Without
+                parts there is no inline anchor, so use the end of the body. */}
+            {inlineCards.map(({ node }, index) => <React.Fragment key={index}>{node}</React.Fragment>)}
           </>
         )}
         {engineInput === null ? <div className="harness-input-label" role="status">{t('发送原文暂不可用')}</div> : null}
-        {typeof engineInput !== 'string' && modelReferences.length ? <AnimatedDetails className="chat-model-reference-details" summary={t('模型引用的派活调用')}>
-          {modelReferences.map(({ start, mention }) => <div key={start} className="chat-model-reference-call">
-            <span>{mention.label}</span>
-            <code>{workerModelInvocation(mention.targetRef)}</code>
-          </div>)}
-        </AnimatedDetails> : null}
         {/* Outputs survive activity folding; a final Markdown reference owns its own placement. */}
         {!message.parts && <>
-          {(message.displayItems ?? []).map(item => item.kind === 'mail' ? <ReadMailCards key={item.id} pages={item.pages} /> : null)}
+          {(message.displayItems ?? []).map(item => item.kind === 'mail' ? <ReadMailCards key={item.id} pages={item.pages} />
+            : <UiWidgetCard key={item.id} match={item.match} />)}
           <ReadMailCards pages={readMailPresentations(message.toolCalls ?? []).filter(page => !displayMailKeys.has(page.key))} />
         </>}
         {attachmentView.attachments.length > 0 ? (
@@ -1581,7 +1599,11 @@ function ChatMessageViewInner({
             ) : null}
           </div>
         )}
-        {empty && streaming && <WaitingTip />}
+        {empty && streaming && (isSchedulerReply
+          ? message.userQuestion?.status !== 'pending' && <div className="chat-pending-lite waiting-tip" role="status">
+              <WaitingActivityIcon />{t('处理中…')}
+            </div>
+          : <WaitingTip />)}
       </div>
       {quiet ? (
         <ChatHoverbar

@@ -163,6 +163,8 @@ export function KeybindingProvider({ children }: { children: React.ReactNode }):
   );
 
   const rows = useMemo(() => resolveAllBindings(overrides), [overrides]);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
   const conflicts = useMemo(() => findConflicts(overrides), [overrides]);
 
   const resolvedChord = useCallback(
@@ -208,11 +210,10 @@ export function KeybindingProvider({ children }: { children: React.ReactNode }):
       if (!chord) return;
       const serialized = serializeChord(chord);
       const ov = overridesRef.current;
-      const setupLock = getSetupInteractionLock();
 
       const overlayChord = resolveBinding('overlay.close', ov);
       if (overlayChord === serialized) {
-        if (setupLock) return;
+        if (getSetupInteractionLock()) return;
         // The UA must consume Escape in a customizable picker before our parent
         // overlay. Preventing its default here would leave the picker open.
         if (typeof CSS !== 'undefined' && CSS.supports('appearance', 'base-select')
@@ -226,7 +227,7 @@ export function KeybindingProvider({ children }: { children: React.ReactNode }):
         return;
       }
 
-      for (const row of resolveAllBindings(ov)) {
+      for (const row of rowsRef.current) {
         if (row.id === 'overlay.close') continue;
         if (row.chord !== serialized) continue;
         const action = getKeybindingAction(row.id);
@@ -235,6 +236,7 @@ export function KeybindingProvider({ children }: { children: React.ReactNode }):
         if (!shouldFire(action.when, ev.target, !!handler)) continue;
         ev.preventDefault();
         ev.stopPropagation();
+        const setupLock = getSetupInteractionLock();
         if (setupLock && (row.id !== 'globalBoard.toggle' || setupLock.dataset.setupAllowBoard !== 'true')) return;
         handler!();
         return;

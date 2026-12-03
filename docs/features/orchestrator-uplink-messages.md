@@ -27,6 +27,7 @@ OrchestratorEventPump（src/main/orchestrator/events.ts）按工作区归并事�
 | heartbeat_stale、needs_you_stale | 长期无活动或待处理 |
 | slot_free | 派活队列有待处理且出现空位 |
 | settle_warn、dim_gate_red | 收口或维度门异常 |
+| worker_route_blocked | Worker 路由交付不确定（blocked）；心跳守卫不覆盖该状态，去重键为 attempt |
 | fact、workflow | 内部结构化事实/工作流通知；不作为订阅正文直投入口 |
 
 共享任务状态翻转、旧正文注入排队/排空、专用通信审计副本入口均已移除。会话最终回复通过 sessions.observe 观察，不能由一次 turn_end 推断任务完成或代收件人标读。
@@ -45,7 +46,7 @@ OrchestratorEventPump（src/main/orchestrator/events.ts）按工作区归并事�
 
 编排 flush 和邮箱唤醒均会检查调度是否忙或有待答提问卡。调度自身的 `needs_you` 相位允许空闲唤醒，实际开回合时在原始唤醒指令前附上状态处理提示。邮箱传输通过 host/requireIdle 进入自治回合闸，全局默认 4 槽。队列重试、idle 边沿及启动扫邮箱用于恢复待投递输入。
 
-触发任务定时/file/phase/webhook 先拉起 Worker；脚本工作流的定时/事件入口先执行脚本，待答或结束等通知才可经编排泵唤醒调度。`bgtasks.wait` 是 Worker 后台能力，不是调度自身的定时唤醒工具；前瞻意图事件当前发 UI 通知，不直接进入调度 send。
+触发任务定时/file/phase/webhook 先拉起 Worker；图工作流的定时/事件入口先启动声明图，待答或结束等通知才可经编排泵唤醒调度。`bgtasks.wait` 是 Worker 后台能力，不是调度自身的定时唤醒工具；前瞻意图事件当前发 UI 通知，不直接进入调度 send。
 
 - src/main/messages/{deliver,wake,interrupt}.ts：邮箱、提醒与父对子中断。
 - src/main/awareness/dispatch.ts：订阅转邮件。

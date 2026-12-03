@@ -103,11 +103,11 @@ describe('批注与队列：真实 host + composer', () => {
     expect(app.send.mock.calls[0][0]).not.toContain('批注2');
   });
 
-  it('忙时 Enter 默认入手动队列也固化批注；发送队列不被当前新批注二次展开', async () => {
+  it('忙时 Ctrl+Enter 入手动队列也固化批注；发送队列不被当前新批注二次展开', async () => {
     localStorage.setItem(key, JSON.stringify([{ id: 'seed', text: '先确认', ts: 1 }]));
     const app = setup(true); app.mount();
     addNote('这里的“批注1”是正文', '旧原文');
-    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ctrlKey: true });
     await waitFor(() => expect(saved()).toHaveLength(2));
     const original = saved()[1].text;
     expect(original).toContain('用户批注：这里的“批注1”是正文');
@@ -118,6 +118,15 @@ describe('批注与队列：真实 host + composer', () => {
     await waitFor(() => expect(app.sendNow).toHaveBeenCalledWith(original));
     await waitFor(() => expect(saved()).toHaveLength(1));
     expect(getDraft(bucket)).toBe('批注1');
+  });
+
+  it('忙时 Enter 在当前草稿的批注展开后请求插话', async () => {
+    const app = setup(true); app.mount();
+    addNote('插话附上的批注', '当前引文');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(getDraft(bucket)).toBe(''));
+    expect(app.sendNow).toHaveBeenCalledExactlyOnceWith('[文件批注 src/app.ts:7-9] 原文：“当前引文”；用户批注：插话附上的批注');
+    expect(app.send).not.toHaveBeenCalled();
   });
 
   it('编号 1 / 10 独立展开，批注正文里提到其他编号不会被递归替换', () => {

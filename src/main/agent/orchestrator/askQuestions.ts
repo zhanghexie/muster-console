@@ -5,6 +5,7 @@
  * （自 orchestrator.ts 拆分；`this.` 改经 OrchestratorHost 协作面，逻辑逐字保留。）
  */
 import { randomUUID } from 'node:crypto';
+import { isSchedulerBackgroundMessage } from '../../../shared/schedulerForeground';
 import { t } from '../../../shared/i18n';
 import type { CursorAskQuestionMapped } from '../../../shared/cursorAskQuestion';
 import {
@@ -41,6 +42,12 @@ export function requestUserQuestion(
       mapped,
       assistant.parts?.length ?? assistant.toolCalls?.length ?? 0
     );
+    if (!assistant.userQuestion && !assistant.plan &&
+        isSchedulerBackgroundMessage(assistant, bucket.display[bucket.display.lastIndexOf(assistant) - 1])) {
+      // A previously hidden reply (including legacy mailbox replies) can now
+      // occupy a foreground ordinal even though the display array is unchanged.
+      bucket.questionVisibilityRevision = (bucket.questionVisibilityRevision ?? 0) + 1;
+    }
     attachAskQuestionCard(assistant, card);
     o.pendingAsks.set(wsId, { questionId, since: Date.now(), resolve });
     o.emit('agent:message', { ...assistant, workspaceId: wsId });
@@ -97,7 +104,7 @@ function resolvePendingAsk(o: OrchestratorHost, wsId: string, outcome: Orchestra
     o.emit('agent:message', { ...assistant, workspaceId: wsId });
   }
   if (bucket?.busy && !bucket.streamingAssistant?.schedulerBackground) {
-    o.ctx.ui.setBubble(t('思考中…'), 'thinking', wsId);
+    o.ctx.ui.setBubble(t('处理中…'), 'thinking', wsId);
   }
   o.persistBucket(wsId);
   pending.resolve(outcome);

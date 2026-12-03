@@ -12,6 +12,7 @@
 - **一次性等待**：`host.waitFor` 是调度与 Worker 的常驻直调工具，具体调用受可信会话身份和接入唤醒能力限制；`host.mail.read` 只读信。条件、持久化与投递边界见 [会话续接](resume-wait.md)。
 - **用户提醒**：`host.ui.reminders` 是调度和已接入宿主工具的 GUI/ACP/PTY Worker 常驻直调工具，不是 `X.run` 能力域；身份绑定当前会话，无头定时任务隐藏。用法与边界见[用户待办提醒](session-reminders.md)。
 - **域级 run 入口**：browser、workflow、runtimes、automations、themes、dispatch、llm、extensions、desktop、panel、GitHub 各提供一个 `X.run({action, params})` 入口。`action` 枚举即动作词表，参数细节在 `~/.muster/skills/<域>/SKILL.md`，模型按需读取。`desktop.act` 的输入类型是内层 `params.action`。
+- **工作流产物**：`host.workflow.submitOutput` 和 `host.workflow.readOutput` 随新协议的工作流 Worker 会话注册。GUI 与终端按宿主会话身份绑定节点尝试。调度管理动作沿用 `host.workflow.run`。参数与回执见 [图工作流](workflow-graphs.md#团队角色与派活)。
 - **会话管理入口**：`host.sessions.select`、`host.sessions.recover`、`host.sessions.restart` 独立注册；字段更新由 `host.sessions.update` 汇总并按实际动作逐项预检。批量 `host.sessions.review` 的 processed 动作先整体预检，再逐个处理；执行阶段的异常可能返回部分结果。`host.sessions.observe` 列表省略为空的附加字段，详情保留完整字段，见 [会话观察](scheduler-observe.md)。
 - **面板工具**：模型面只有 `host.panel.run`（action = list/open/split/focus/close）。`host.panel.open` 的 `kind` 判别仍保留在内部真源，`run` 的 `params` 按真实 action 用 `assertToolArguments` 校验完整分支；`split` 与 `close` 支持按右侧标签 ID 布局、按格位收起和解散分屏，`list` 返回右侧分屏快照。参数说明见 `~/.muster/skills/panel/SKILL.md`。
 - **GitHub 工具**：`host.github.run` 在调度及 GUI、ACP、PTY preset 注册。动作按实际的读取或编辑档执行，使用调用方工作区与 GitHub App 授权，确认后才能开 PR 或发评审。见 [GitHub PR 创建与审查](pr-loop.md#agent-调用)。

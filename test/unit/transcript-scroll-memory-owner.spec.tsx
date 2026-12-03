@@ -10,16 +10,16 @@ it('keeps a pending reading position through StrictMode resource replay', () => 
   rememberTranscriptScroll('strict-reading', memory);
   function View() {
     const [node, setNode] = useState<HTMLDivElement | null>(null);
-    const [clipExtra, setClipExtra] = useState(0);
-    const pendingRestore = useRef<TranscriptScrollMemory | null>(null);
-    const stickBottom = useRef(true);
-    useTranscriptScrollMemory({ node, sessionId: 'strict-reading', clipExtra, interactionActive: true,
-      pendingRestore, stickBottom, setClipExtra, atBottom: () => true });
+    const pendingRestore = useRef<TranscriptScrollMemory | null>(memory);
+    const stickBottom = useRef(false);
+    useTranscriptScrollMemory({ node, sessionId: 'strict-reading', clipExtra: memory.clipExtra, interactionActive: true,
+      pendingRestore, stickBottom, atBottom: () => true });
     return <div ref={setNode}/>;
   }
   const view = render(<React.StrictMode><View/></React.StrictMode>);
   expect(takeTranscriptScroll('strict-reading')).toEqual(memory);
   view.unmount();
+  expect(takeTranscriptScroll('strict-reading')).toEqual(memory);
   resetTranscriptScrollMemoryForTest();
 });
 
@@ -28,11 +28,10 @@ it('does not erase the previous reading position when the same node switches ses
   let atBottom = false;
   function View({ sessionId }: { sessionId: string }) {
     const [node, setNode] = useState<HTMLDivElement | null>(null);
-    const [clipExtra, setClipExtra] = useState(0);
     const pendingRestore = useRef<TranscriptScrollMemory | null>(null);
     const stickBottom = useRef(true);
-    const remember = useTranscriptScrollMemory({ node, sessionId, clipExtra, interactionActive: true,
-      pendingRestore, stickBottom, setClipExtra, atBottom: () => atBottom });
+    const remember = useTranscriptScrollMemory({ node, sessionId, clipExtra: 0, interactionActive: true,
+      pendingRestore, stickBottom, atBottom: () => atBottom });
     return <div ref={setNode} onScroll={event => remember(event.currentTarget)}/>;
   }
   const view = render(<View sessionId="old"/>);

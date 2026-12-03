@@ -17,8 +17,12 @@ const scanHarness = vi.hoisted(() => ({ request: vi.fn(),
   prepare: null as null | (() => () => void), escape: null as null | (() => boolean),
   state: null as null | ((active: boolean) => void) }));
 const holdHarness = vi.hoisted(() => ({ blank: true }));
-vi.mock('../../src/renderer/src/store', () => ({ useUiStore: () => store,
-  useWorkspaceStore: () => ({ workspaces: [{ id: 'ws-input', name: 'Input', path: '/workspace', openedAt: 1 }] }) }));
+vi.mock('../../src/renderer/src/store', () => ({
+  useUiStore: () => store,
+  useWorkspaceStore: () => ({ workspaces: [{ id: 'ws-input', name: 'Input', path: '/workspace', openedAt: 1 }] }),
+  useSessionStore: () => ({ sessions }),
+  useRuntimesStore: () => ({ runtimes })
+}));
 vi.mock('../../src/renderer/src/components/TerminalView', () => ({
   TerminalView: ({ onAnnotateSelection, onBlankPointerDown, onScanControl, onScanStateChange, onScanEscape, prepareScanCapture }: {
     onAnnotateSelection: (text: string) => void; onScanControl: (request: typeof scanHarness.request | null) => void;
@@ -37,6 +41,8 @@ import { CliSessionView } from '../../src/renderer/src/components/CliSessionView
 const session: SessionMeta = { id: 'cli-test', name: 'CLI', type: 'terminal', launchKind: 'agent',
   runtime: 'opencode', status: 'running', createdAt: 1, lastUsedAt: 1,
   cliSuggestedReplies: { messageId: 'one', replies: ['第一条建议', '第二条建议'] } };
+const sessions = [session];
+const runtimes = [] as const;
 
 beforeEach(() => {
   clearDraft('cli-session:cli-test');
@@ -71,7 +77,8 @@ describe('CLI 终端悬浮输入区', () => {
     const view = render(<CliSessionView session={session} visible/>);
     const trigger = screen.getByRole('button', { name: '用户待办提醒' });
     expect(trigger.closest('.agent-composer-toolbar')).toBeTruthy();
-    await waitFor(() => expect(trigger.textContent).toContain('1'));
+    await waitFor(() => expect(trigger.textContent).toBe('1'));
+    expect(trigger.querySelector('svg')).not.toBeNull();
     expect(api.mockOf('sessionReminders.list')).toHaveBeenCalledWith({ kind: 'session', sessionId: 'cli-test' });
     await user.click(trigger);
     const panel = screen.getByRole('dialog', { name: '用户待办提醒' });
@@ -255,9 +262,9 @@ describe('CLI 终端悬浮输入区', () => {
     await user.click(screen.getByRole('button', { name: '添加附件' }));
     expect(screen.getByRole('menu').closest('.cli-composer-popover')).not.toBeNull();
     await user.click(screen.getByRole('menuitem', { name: /命令 \/ 技能/ }));
-    fireEvent.mouseDown(await screen.findByRole('option', { name: /\/quickInput/ }));
+    await user.click(await screen.findByRole('option', { name: /\/quickInput/ }));
     const phrase = await screen.findByRole('option', { name: /摘要/ });
-    fireEvent.mouseDown(phrase);
+    await user.click(phrase);
     expect(view.container.querySelector('.composer-editable')?.textContent).toBe('请整理结论');
     localStorage.removeItem('muster.quick-phrases.v1');
   });
@@ -266,7 +273,7 @@ describe('CLI 终端悬浮输入区', () => {
     const view = render(<CliSessionView session={session} visible />);
     fireEvent.click(screen.getByRole('button', { name: '添加附件' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: /命令 \/ 技能/ }));
-    fireEvent.mouseDown(await screen.findByRole('option', { name: /\/quickInput/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /\/quickInput/ }));
     const editor = view.container.querySelector<HTMLElement>('.composer-editable')!;
     await userEvent.type(editor, 'temporary search');
     expect(editor.textContent).toContain('temporary search');
@@ -299,7 +306,7 @@ describe('CLI 终端悬浮输入区', () => {
     fireEvent.input(editor);
     const item = await screen.findByRole('option', { name: /\/skill:review/ });
     expect(mock.mockOf('agent.listSkills')).toHaveBeenCalledWith('ws-input', 'fixture-cli', 'cli-test');
-    fireEvent.mouseDown(item);
+    fireEvent.click(item);
     expect(editor.querySelector('.composer-token-label')?.textContent).toBe('/skill:review');
     expect(editor.querySelector('.composer-token')?.getAttribute('data-token')).toContain('/workspace/.agents/skills/review/SKILL.md');
     fireEvent.keyDown(editor, { key: 'Enter' });
@@ -307,7 +314,7 @@ describe('CLI 终端悬浮输入区', () => {
       expect.stringContaining('/workspace/.agents/skills/review/SKILL.md')));
   });
 
-  it('opens the Harness picker from managed CLI without submitting the local command to the PTY', async () => {
+  it('opens the Harness picker from a reference or an exact command without submitting to the PTY', async () => {
     const mock = currentApiMock();
     const targetRef = 'wr1.' + 'b'.repeat(32);
     const runtime = { id: 'pi', label: 'Muster Core', enabled: true, builtin: true, kind: 'gui', surface: 'chat' };
@@ -328,18 +335,24 @@ describe('CLI 终端悬浮输入区', () => {
     mock.override('pty.submitComposer', async () => ({ ok: true }));
     const view = render(<CliSessionView session={{ ...session, workspaceId: 'ws-input' }} visible />);
     const editor = view.container.querySelector<HTMLElement>('.composer-editable')!;
-    editor.focus(); editor.textContent = '/harness';
-    const range = document.createRange(); range.selectNodeContents(editor); range.collapse(false);
-    window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
-    fireEvent.input(editor);
-    await screen.findByRole('option', { name: /\/harness/ });
+    const setDraft = (text: string) => {
+      editor.focus(); editor.textContent = text;
+      const range = document.createRange(); range.selectNodeContents(editor); range.collapse(false);
+      window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
+      fireEvent.input(editor);
+    };
+    setDraft('@harness');
+    expect(await screen.findByRole('option', { name: /选择 Harness…/ })).toBeTruthy();
     fireEvent.keyDown(editor, { key: 'Enter' });
     const dialog = await screen.findByRole('dialog', { name: '插入模型引用' });
     fireEvent.keyDown(within(dialog).getByRole('searchbox'), { key: 'Escape' });
-    expect(editor.textContent).toBe('/harness');
+    expect(editor.textContent).toBe('@harness');
     expect(document.activeElement).toBe(editor);
     expect(mock.mockOf('pty.submitComposer')).not.toHaveBeenCalled();
+    expect(mock.mockOf('pty.input')).not.toHaveBeenCalled();
+    expect(mock.mockOf('sessions.create')).not.toHaveBeenCalled();
 
+    setDraft('/harness');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     const reopened = await screen.findByRole('dialog', { name: '插入模型引用' });
     fireEvent.click(await within(reopened).findByRole('tab', { name: 'Muster Core' }));
@@ -351,6 +364,8 @@ describe('CLI 终端悬浮输入区', () => {
     expect(workerModelMentions(chip.closest('.composer-token')?.getAttribute('data-token') ?? '')[0]?.mention.targetRef).toBe(targetRef);
     expect(editor.textContent).not.toContain('/harness');
     expect(mock.mockOf('pty.submitComposer')).not.toHaveBeenCalled();
+    expect(mock.mockOf('pty.input')).not.toHaveBeenCalled();
+    expect(mock.mockOf('sessions.create')).not.toHaveBeenCalled();
   });
 
   it('工作区文件候选和工作台拖放保留带空格的完整路径', async () => {
@@ -363,7 +378,7 @@ describe('CLI 终端悬浮输入区', () => {
     const range = document.createRange(); range.selectNodeContents(editor); range.collapse(false);
     window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
     fireEvent.input(editor);
-    fireEvent.mouseDown(await screen.findByRole('option', { name: /@my file.ts/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /@my file.ts/ }));
     expect(editor.querySelector('.composer-token')?.getAttribute('data-token')).toBe('[File: "/workspace/my file.ts"]');
     fireEvent.drop(view.container.querySelector('.cli-composer')!, { dataTransfer: {
       types: ['application/x-muster-paths'], files: [], getData: (type: string) => type === 'application/x-muster-paths' ? '["/workspace/other file.txt"]' : ''
@@ -381,7 +396,7 @@ describe('CLI 终端悬浮输入区', () => {
     const range = document.createRange(); range.selectNodeContents(editor); range.collapse(false);
     window.getSelection()!.removeAllRanges(); window.getSelection()!.addRange(range);
     fireEvent.input(editor);
-    fireEvent.mouseDown(await screen.findByRole('option', { name: /@legacy.ts/ }));
+    fireEvent.click(await screen.findByRole('option', { name: /@legacy.ts/ }));
     expect(editor.querySelector('.composer-token')).toBeNull();
     expect(mock.mockOf('notify.toast')).toHaveBeenCalledWith({ text: '文件完整路径不可用，请完全重启应用后重试' });
   });

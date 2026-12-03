@@ -8,10 +8,12 @@ import {
 } from '../../../shared/composerTokens';
 import { dataTransferHasPaths } from '../../../shared/fileDropPaths';
 import { isWebGateway } from '../webGatewayEnvironment';
+import { composerObjectReferences, type ComposerObjectReference } from '../../../shared/composerObjectReferences';
 import { workerModelMentions } from '../../../shared/workerModelMention';
-import { serializeComposerDom as serialize, composerOffsetOfPosition as offsetOfPosition, resolveComposerPosition as resolvePosition } from './composerDomText';
+import { serializeComposerDom as serialize, composerOffsetOfPosition as offsetOfPosition, resolveComposerPosition as resolvePosition, composerTokenPositions, type ComposerTokenPosition } from './composerDomText';
+import { ComposerNativeText, deleteComposerLineBoundary, type ComposerInlineEdit } from './composerNativeText';
 import { composerLineFormats, composerNewlineEdit } from './composerMarkdown';
-import { formatComposerMarkdown, readComposerSelection, restoreComposerSelection, replaceComposerSourceRange, type ComposerSelection } from './composerMarkdownDom';
+import { formatComposerMarkdown, readComposerSelection, restoreComposerSelection, replaceComposerSourceRange, writeComposerSource, type ComposerSelection } from './composerMarkdownDom';
 
 /**
  * contenteditable 输入核（替代 textarea+镜像层）：token（批注/文件/技能）是
@@ -42,16 +44,19 @@ export interface SkillTokenSpec {
   title?: string;
 }
 
-export type InsertTokenSpec = FileTokenSpec | SkillTokenSpec | {
-  type: 'model';
+interface ReferenceTokenSpec {
   label: string;
   serializedText: string;
   appendSpace?: boolean;
-};
+}
+
+export type InsertTokenSpec = FileTokenSpec | SkillTokenSpec
+  | (ReferenceTokenSpec & { type: 'model' })
+  | (ReferenceTokenSpec & { type: 'object' });
 
 /** token 的序列化文本（与旧纯文本契约逐字符一致） */
 export function tokenText(spec: InsertTokenSpec): string {
-  if (spec.type === 'model') return spec.serializedText;
+  if (spec.type === 'model' || spec.type === 'object') return spec.serializedText;
   return spec.serializedText ?? (spec.type === 'file' ? `@${spec.path}` : `/skill:${spec.name}`);
 }
 
@@ -79,6 +84,8 @@ interface Props {
   disabled?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  suggestionListId?: string;
+  activeSuggestionId?: string;
   enterNewline?: boolean;
   onChange: (text: string, caret: number, replay?: ComposerEditReplay) => void;
   /** 光标移动（点击/方向键）：触发词菜单刷新 */
@@ -92,6 +99,7 @@ interface Props {
   onNoteTokenClick?: (id: string) => void;
   /** 批注药丸 × 快删（连批注记录一起摘） */
   onNoteTokenDelete?: (id: string) => void;
+  onObjectTokenClick?: (reference: ComposerObjectReference) => void;
   onModelTokenClick?: (start: number, serializedText: string) => void;
 }
 
@@ -108,8 +116,11 @@ function tokenSerialized(el: HTMLElement): string {
 export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
   function ComposerEditable(props, ref) {
     const rootRef = useRef<HTMLDivElement | null>(null);
+    const nativeText = useRef<ComposerNativeText>();
     const [rootNode, setRootNode] = useState<HTMLDivElement | null>(null);
     const attachRoot = useCallback((node: HTMLDivElement | null) => {
+      nativeText.current?.disconnect();
+      nativeText.current = node ? new ComposerNativeText(node) : undefined;
       rootRef.current = node;
       setRootNode(node);
     }, []);
@@ -121,16 +132,24 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
     noteTokensRef.current = props.noteTokens;
     // DOM formatting invalidates Chromium's native undo nodes. Keep source + atomic nodes
     // together in one bounded history, including the selection before each edit/IME commit.
-    type Snapshot = { text: string; html: string; selection: ComposerSelection };
+    type Snapshot = { text: string; tokens: ComposerTokenPosition[]; tokenBytes: number; selection: ComposerSelection };
     const historyRef = useRef<{ past: Snapshot[]; future: Snapshot[]; current?: Snapshot; before?: Snapshot; kind: string; lastKind: string; time: number }>({ past: [], future: [], kind: '', lastKind: '', time: 0 });
 
-    function snapshot(): Snapshot {
+    function snapshot(text = serialize(rootRef.current)): Snapshot {
       const root = rootRef.current!;
-      return { text: serialize(root), html: root.innerHTML, selection: readComposerSelection(root) };
+      const tokens = composerTokenPositions(root).map(token => ({ ...token, node: token.node.cloneNode(true) as HTMLElement }));
+      return { text, tokens, tokenBytes: tokens.reduce((sum, token) => sum + token.node.outerHTML.length, 0),
+        selection: readComposerSelection(root) };
+    }
+
+    function currentSnapshot(): Snapshot {
+      const current = historyRef.current.current;
+      if (!current || !nativeText.current?.clean) return snapshot();
+      return { ...current, selection: nativeText.current.cachedSelection() ?? readComposerSelection(rootRef.current!) };
     }
 
     function beforeEdit(kind: string): Snapshot {
-      const before = snapshot();
+      const before = currentSnapshot();
       historyRef.current.before = before;
       historyRef.current.kind = kind;
       return before;
@@ -143,13 +162,12 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       const from = redo ? history.future : history.past;
       const target = from.pop();
       if (!target) return;
-      (redo ? history.past : history.future).push(snapshot());
-      root.innerHTML = target.html;
-      restoreComposerSelection(root, target.selection);
+      (redo ? history.past : history.future).push(currentSnapshot());
+      writeComposerSource(root, target.text, target.tokens.map(token => ({ ...token, node: token.node.cloneNode(true) as HTMLElement })));
       history.current = target;
       history.before = undefined;
       history.lastKind = '';
-      emit(false);
+      emit(false, target.selection);
     }
 
     // ── caret 基元 ──
@@ -189,7 +207,8 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
 
     function syncEmptyFlag(text: string): void {
       const root = rootRef.current;
-      if (root) root.dataset.empty = text.length ? 'false' : 'true';
+      const empty = text.length ? 'false' : 'true';
+      if (root && root.dataset.empty !== empty) root.dataset.empty = empty;
     }
 
     function syncNoteLabels(): void {
@@ -197,41 +216,53 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
         const spec = noteTokensRef.current?.find(n => n.id === el.dataset.noteId);
         if (!spec) continue;
         const label = el.querySelector('.composer-token-label');
-        if (label) label.textContent = spec.label ?? spec.token;
-        el.title = spec.title ?? spec.token;
+        if (label && label.textContent !== (spec.label ?? spec.token)) label.textContent = spec.label ?? spec.token;
+        if (el.title !== (spec.title ?? spec.token)) el.title = spec.title ?? spec.token;
       }
     }
 
     /** DOM 现状 → onChange（input 事件与命令式插入的统一出口） */
-    function emit(recordHistory = true, selectionAfterEdit?: ComposerSelection): void {
+    function emit(recordHistory = true, selectionAfterEdit?: ComposerSelection, edit?: ComposerInlineEdit): void {
       const root = rootRef.current;
       if (!root) return;
-      const text = serialize(root);
+      const history = historyRef.current;
+      const previous = history.current;
+      const text = edit?.text ?? serialize(root);
       if (!composingRef.current && text.length === 0 && root.childNodes.length > 0) {
         root.textContent = ''; // 清空后清残骸（<br> 等），placeholder 由 data-empty 驱动
       }
-      let caret: number | undefined;
+      let caret = edit?.selection.focus;
+      let nativeCaret = !!edit && !selectionAfterEdit;
       if (!composingRef.current) {
-        const history = historyRef.current;
-        const previous = history.current;
         if (recordHistory && previous && text !== previous.text) {
           const before = history.before?.text === previous.text ? history.before : previous;
           const now = Date.now();
           const merge = history.kind === 'insertText' && history.lastKind === 'insertText' &&
             now - history.time < 750 && before.selection.anchor === before.selection.focus &&
-            before.selection.focus === previous.selection.focus && text.split('\n').length === previous.text.split('\n').length;
+            before.selection.focus === previous.selection.focus && (!!edit || text.split('\n').length === previous.text.split('\n').length);
           if (!merge) history.past.push(before);
           // Limit both count and DOM payload size for large pasted drafts.
-          while (history.past.length > 100 || (history.past.length > 1 && history.past.reduce((n, s) => n + s.html.length, 0) > 1_000_000)) history.past.shift();
+          while (history.past.length > 100 || (history.past.length > 1 && history.past.reduce((n, s) => n + s.text.length + s.tokenBytes, 0) > 1_000_000)) history.past.shift();
           history.future = [];
           history.lastKind = history.kind;
           history.time = now;
         }
-        syncModelTokens(root, text, selectionAfterEdit === undefined);
-        formatComposerMarkdown(root, selectionAfterEdit);
-        syncNoteLabels();
-        history.current = snapshot();
-        if (selectionAfterEdit) caret = history.current.selection.focus;
+        let tokens = edit ? previous?.tokens : undefined;
+        if (edit && edit.delta && tokens?.length && tokens[tokens.length - 1].start >= edit.end) {
+          tokens = tokens.map(token => token.start >= edit.end ? { ...token, start: token.start + edit.delta } : token);
+        }
+        const newModelToken = syncModelTokens(root, text, selectionAfterEdit === undefined, tokens);
+        if (edit && previous && tokens && !newModelToken) {
+          history.current = { text, tokens, tokenBytes: previous.tokenBytes, selection: edit.selection };
+        } else {
+          nativeCaret = false;
+          formatComposerMarkdown(root, selectionAfterEdit, text);
+          syncNoteLabels();
+          history.current = snapshot(text);
+        }
+        const selection = history.current.selection;
+        nativeText.current?.committed(selection);
+        caret = selectionAfterEdit ? selection.focus : Math.min(selection.anchor, selection.focus);
         history.before = undefined;
         history.kind = '';
       }
@@ -242,7 +273,9 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       if (composingRef.current) propsRef.current.onChange?.(text, caret, 'composition');
       else if (!recordHistory) propsRef.current.onChange?.(text, caret, 'history');
       else propsRef.current.onChange?.(text, caret);
-      if (caret >= text.length) root.scrollTop = root.scrollHeight;
+      // Native inline edits already reveal the caret. Only a rebuilt selection
+      // needs explicit tail following (reading scrollHeight forces layout).
+      if (!nativeCaret && caret >= text.length) root.scrollTop = root.scrollHeight;
     }
 
     /** 命令式改动后兜底：DOM 与 emitted 漂移才补发（execCommand 自带 input 时不重发） */
@@ -313,7 +346,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       const labelEl = document.createElement('span');
       labelEl.className = 'composer-token-label';
       labelEl.textContent = label;
-      if (cls === 'is-model') {
+      if (cls === 'is-model' || cls === 'is-object') {
         labelEl.tabIndex = 0;
         labelEl.setAttribute('role', 'button');
       }
@@ -326,23 +359,24 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       return el;
     }
 
-    function syncModelTokens(root: HTMLDivElement, text: string, preserveSelection = true): void {
-      const mentions = workerModelMentions(text);
-      if (!mentions.length) return;
-      const existing = new Set(Array.from(root.querySelectorAll<HTMLElement>('.composer-token.is-model'),
-        el => offsetOfPosition(root, el.parentNode!, Array.prototype.indexOf.call(el.parentNode!.childNodes, el))));
-      if (mentions.every(item => existing.has(item.start))) return;
+    function syncModelTokens(root: HTMLDivElement, text: string, preserveSelection = true, tokens?: ComposerTokenPosition[]): boolean {
+      const mentions = [...workerModelMentions(text).map(item => ({ ...item, cls: 'is-model', label: item.mention.label })),
+        ...composerObjectReferences(text).map(item => ({ ...item, cls: 'is-object', label: '@' + item.reference.title }))].sort((a, b) => a.start - b.start);
+      if (!mentions.length) return false;
+      const existing = new Set((tokens ?? composerTokenPositions(root)).filter(token => (token.node.classList.contains('is-model') || token.node.classList.contains('is-object'))).map(token => token.start));
+      if (mentions.every(item => existing.has(item.start))) return false;
       const selection = preserveSelection ? readComposerSelection(root) : null;
-      for (const { start, end, mention } of mentions.reverse()) {
+      for (const { start, end, label, cls } of mentions.reverse()) {
         if (existing.has(start)) continue;
         const from = resolvePosition(root, start), to = resolvePosition(root, end);
         const range = document.createRange();
         range.setStart(from.node, from.offset);
         range.setEnd(to.node, to.offset);
         range.deleteContents();
-        range.insertNode(buildTokenNode('is-model', text.slice(start, end), mention.label, undefined, mention.label));
+        range.insertNode(buildTokenNode(cls, text.slice(start, end), label, undefined, label));
       }
       if (selection) restoreComposerSelection(root, selection);
+      return true;
     }
 
     /** 从纯文本重建整棵 DOM（外部写入：草稿/清空/快捷短语…） */
@@ -370,15 +404,16 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       const history = historyRef.current;
       history.past = []; history.future = []; history.before = undefined; history.lastKind = '';
       history.current = snapshot();
+      nativeText.current?.committed(history.current.selection);
     }
 
     /** 在选区 Range 处放 [token, 空格]，光标落空格后。
      *  不走 execCommand insertHTML：Chromium 会把光标留在 token 内部，补的空格会插进 token 里 */
     function placeTokenAtRange(r: Range, spec: InsertTokenSpec): void {
       beforeEdit('insertToken');
-      const title = spec.type === 'file' ? spec.path : spec.type === 'model' ? spec.label : spec.title ?? `/skill:${spec.name}`;
+      const title = spec.type === 'file' ? spec.path : (spec.type === 'model' || spec.type === 'object') ? spec.label : spec.title ?? `/skill:${spec.name}`;
       const node = buildTokenNode(`is-${spec.type}`, tokenText(spec), title, undefined,
-        spec.type === 'file' ? spec.label ?? `@${spec.path}` : spec.type === 'model' ? spec.label : `/skill:${spec.name}`);
+        spec.type === 'file' ? spec.label ?? `@${spec.path}` : (spec.type === 'model' || spec.type === 'object') ? spec.label : `/skill:${spec.name}`);
       r.deleteContents();
       r.insertNode(node);
       const space = document.createTextNode(' ');
@@ -413,7 +448,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
 
     function onEditorKeyDown(e: React.KeyboardEvent<HTMLDivElement>): void {
       if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
-      const modelToken = (e.target as HTMLElement).closest<HTMLElement>('.composer-token.is-model');
+      const modelToken = (e.target as HTMLElement).closest<HTMLElement>('.composer-token.is-model, .composer-token.is-object');
       if (modelToken && !propsRef.current.disabled) {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -450,6 +485,11 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       }
       if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         const root = rootRef.current!;
+        const sel = window.getSelection();
+        if (sel && (!sel.isCollapsed || (sel.focusNode?.nodeType === Node.TEXT_NODE && sel.focusOffset > 0))) return;
+        const container = sel?.focusNode;
+        const line = (container instanceof Element ? container : container?.parentElement)?.closest('.composer-md-line');
+        if (line?.parentElement === root && !line.hasAttribute('data-prefix')) return;
         const text = serialize(root), selection = readComposerSelection(root);
         if (selection.anchor !== selection.focus) return;
         const start = text.lastIndexOf('\n', selection.focus - 1) + 1;
@@ -465,7 +505,9 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
     }
 
     function openModelToken(el: HTMLElement): void {
-      propsRef.current.onModelTokenClick?.(modelTokenOffset(el), tokenSerialized(el));
+      const reference = composerObjectReferences(tokenSerialized(el))[0]?.reference;
+      if (reference) propsRef.current.onObjectTokenClick?.(reference);
+      else propsRef.current.onModelTokenClick?.(modelTokenOffset(el), tokenSerialized(el));
     }
 
     // ── 对外 handle（只经 refs 取状态，挂载后引用恒定） ──
@@ -605,16 +647,18 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
     };
 
     const onInput = (): void => {
-      emit();
+      const previous = historyRef.current.current;
+      emit(true, undefined, previous && nativeText.current?.readEdit(previous.text));
     };
     const onBeforeInput = (e: Event): void => {
       if (!root) return;
       const ie = e as InputEvent;
-      if (composingRef.current) return;
+      if (composingRef.current || ie.isComposing) return;
       if (ie.inputType === 'historyUndo' || ie.inputType === 'historyRedo') {
         e.preventDefault(); undo(ie.inputType === 'historyRedo'); return;
       }
-      if (!historyRef.current.before) beforeEdit(ie.inputType);
+      const deleting = /^delete(?:Content|Word|SoftLine|HardLine)(?:Forward|Backward)$/.test(ie.inputType);
+      if (deleting || !historyRef.current.before) beforeEdit(ie.inputType);
       if (ie.inputType === 'insertParagraph') {
         // Enter 全在 keydown 接管（发送/菜单）；阻止默认段落插入。
         e.preventDefault();
@@ -625,21 +669,37 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
         insertNewline();
         return;
       }
-      if (ie.inputType === 'deleteContentBackward' || ie.inputType === 'deleteContentForward') {
+      if (deleting) {
         const domSelection = window.getSelection();
-        if (domSelection && !domSelection.isCollapsed && domSelection.anchorNode && domSelection.focusNode &&
-            root.contains(domSelection.anchorNode) && root.contains(domSelection.focusNode) && root.querySelector('[data-prefix]')) {
-          const text = serialize(root), selected = readComposerSelection(root), first = resolvePosition(root, 0);
-          const firstVisible = offsetOfPosition(root, first.node, first.offset);
+        if (ie.cancelable && domSelection && !domSelection.isCollapsed && domSelection.anchorNode && domSelection.focusNode &&
+            root.contains(domSelection.anchorNode) && root.contains(domSelection.focusNode)) {
+          const { text, selection } = historyRef.current.before!;
+          const start = Math.min(selection.anchor, selection.focus), end = Math.max(selection.anchor, selection.focus);
+          const firstVisible = root.firstChild instanceof HTMLElement ? root.firstChild.dataset.prefix?.length ?? 0 : 0;
           // A virtual Markdown prefix cannot be selected by Chromium. Treat a
           // selection of all visible content as selection of the whole source.
-          if (Math.min(selected.anchor, selected.focus) <= firstVisible && Math.max(selected.anchor, selected.focus) >= text.length) {
+          if (start <= firstVisible && end >= text.length) {
             e.preventDefault();
-            replaceSourceRange(0, text.length, '');
+            root.replaceChildren();
+            emit(true, { anchor: 0, focus: 0 });
+            return;
+          }
+          // Chromium otherwise joins selected blocks one by one. Preserve the
+          // source selection and undo transaction while deleting the range once.
+          const newline = text.indexOf('\n', start);
+          if (newline >= 0 && newline < end) {
+            e.preventDefault();
+            replaceSourceRange(start, end, '');
             return;
           }
         }
-        if (tokenDeleteGuard(ie)) return;
+        if (ie.inputType.startsWith('deleteContent')) {
+          const before = historyRef.current.before!;
+          const boundary = nativeText.current?.clean && before.text === historyRef.current.current?.text
+            ? deleteComposerLineBoundary(root, ie, before.text, before.selection.focus) : undefined;
+          if (boundary) { e.preventDefault(); emit(true, boundary.selection, boundary); return; }
+          if (tokenDeleteGuard(ie)) return;
+        }
       }
       // 原生文字/删除放行，input 事件跟进 emit；历史命令由输入核接管。
     };
@@ -649,7 +709,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
     };
     const onCompositionEnd = (): void => {
       composingRef.current = false;
-      emit();
+      onInput();
     };
     const onPaste = (e: ClipboardEvent): void => {
       e.preventDefault(); // 净化：外部 HTML 永不进 DOM
@@ -710,7 +770,12 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       insertTextRaw(text);
     };
     const reportCaret = (): void => {
-      if (root && !composingRef.current) propsRef.current.onCaretMove?.(serialize(root), caretToOffset());
+      if (!root || composingRef.current || !propsRef.current.onCaretMove) return;
+      const current = historyRef.current.current;
+      if (current && nativeText.current?.clean) {
+        const selection = nativeText.current.cachedSelection();
+        propsRef.current.onCaretMove(current.text, selection ? Math.min(selection.anchor, selection.focus) : caretToOffset());
+      } else propsRef.current.onCaretMove(serialize(root), caretToOffset());
     };
     const onMouseDown = (e: MouseEvent): void => {
       if (!root) return;
@@ -729,7 +794,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
         }
         return;
       }
-      if (tokenEl.classList.contains('is-model')) {
+      if (tokenEl.classList.contains('is-model') || tokenEl.classList.contains('is-object')) {
         openModelToken(tokenEl);
         return;
       }
@@ -760,6 +825,9 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
         aria-label={props.ariaLabel}
         aria-placeholder={props.placeholder}
         aria-disabled={props.disabled || undefined}
+        aria-autocomplete={props.suggestionListId ? 'list' : undefined}
+        aria-controls={props.suggestionListId}
+        aria-activedescendant={props.activeSuggestionId}
         data-placeholder={props.placeholder}
         data-empty="true"
         onKeyDown={onEditorKeyDown}

@@ -2,8 +2,7 @@
 /* 聊天气泡与文件预览共用。内容色走 --syn-*（design.md §1.4），永不进壳层。 */
 
 /* 已完成消息的渲染隔离：流式更新别的消息时跳过本块之外的布局/绘制。
- * 安全性：不含 size（高度照常撑开）；代码块横向滚动是 pre 自身的
- * overflow-x（在 .md-body 边界内滚动），paint 裁剪不影响其滚动条与滚动手感。 */
+ * 高度照常撑开；宽表格和未启用自动换行的代码块各自在容器内滚动。 */
 .md-body {
   contain: layout paint;
   /* 阅读域排版（design.md §5）：正文 15px + 1.75 行高（二次调校：密度优先，仍保阅读舒适） */
@@ -87,10 +86,10 @@
 }
 
 /* 会话间注入的标题保持正文字号（也兼容历史 Setext 包裹）。 */
-.chat-msg.is-left-aligned:is([data-sender='scheduler'], [data-sender='agent']) .md-body.chat-text {
+.chat-msg.is-left-aligned:not(.is-scheduler-reply):is([data-sender='scheduler'], [data-sender='agent']) .md-body.chat-text {
   font-size: var(--font-body);
 }
-.chat-msg.is-left-aligned:is([data-sender='scheduler'], [data-sender='agent']) .md-body.chat-text :is(h1, h2, h3, h4, h5, h6) {
+.chat-msg.is-left-aligned:not(.is-scheduler-reply):is([data-sender='scheduler'], [data-sender='agent']) .md-body.chat-text :is(h1, h2, h3, h4, h5, h6) {
   font-size: inherit;
   line-height: inherit;
 }
@@ -380,6 +379,13 @@
   font-size: var(--font-ui);
   line-height: 1.6;
   color: var(--syn-fg);
+}
+
+/* 用户与调度回复的围栏代码随气泡换行，并给复制按钮留出空间。 */
+.chat-msg:is(.user, .is-scheduler-reply) .md-body.chat-text .md-code-block > pre {
+  padding-inline-end: 36px;
+  white-space: pre-wrap;
+  word-break: break-all;
 }
 
 /* ---------- 数学公式（remark-math + rehype-katex）：$…$ 行内 / $$…$$ 块级 ----------

@@ -1,4 +1,5 @@
 import { observedNativeConfigIntent } from '../../shared/nativeSessionConfig';
+import { assertPendingTaskReferencesSupported } from './composerObjectReferences';
 import { deliverAgentMessage, INITIAL_ASSIGNMENT_KEY } from '../messages/deliver';
 import { resumeLegacyGuiAssignment, sendSessionMail } from '../messages/assignment';
 import { holdMailboxWake } from '../messages/wake';
@@ -48,11 +49,13 @@ import { clearAttachments, prepareAttachments } from '../attachments/service';
 import { existingHandoverDirectory } from '../handover/paths';
 import type { WorkerRouteAttempt, WorkerRoutePlan, WorkerRouteState, WorkerTargetSelection } from '../../shared/workerRouting';
 import { WORKER_ROUTING_SETTINGS_LOCATION } from '../../shared/workerRouting';
+import { hasWorkflowOutputProtocol } from '../../shared/workflowOutputTools';
 import { assertWorkerRouteCurrent, captureWorkerRoute, validateWorkerReference, workerRouteReceipt } from './workerRouting';
 import { validateWorkerConfig, WorkerOptionError } from './workerRoutingCatalog';
 import { classifyWorkerRuntimeFailure, cooldownFor, recordWorkerCooldown } from './workerRoutingPolicy';
 import { supportsGuiPermissionMode } from '../../shared/guiPermissionOptions';
 import { semanticOperationsFor } from '../runtimeKernel/semanticOperations';
+import { workflowOutputHarnessIssue } from '../workflow/workerOutputHarness';
 
 const recoveryEpoch = randomUUID();
 
@@ -256,6 +259,7 @@ export async function delegateTask(
 
 async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput): Promise<DelegateTaskResult> {
   const task = input.task?.trim() ?? '';
+  assertPendingTaskReferencesSupported(task);
   if (input.reservedSessionId && !existingHandoverDirectory(app.getPath('userData'), input.reservedSessionId)) {
     throw new Error('交接历史文档不存在，无法创建任务');
   }
@@ -279,6 +283,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
   }
   const plan = input.capturedRoute ?? (input.target ? await captureWorkerRoute(ctx, target, input.target) : undefined);
   if (plan) assertWorkerRouteCurrent(ctx, target, plan);
+  const workflowOutputRequired = hasWorkflowOutputProtocol(input.extensionMeta);
   if (input.runtime && input.cliLaunchOptions) {
     const manifest = ctx.runtimes.get(input.runtime)?.manifest;
     const configurePermissions = input.configurePermissions ?? (parent?.runtime === input.runtime ? parent.configurePermissions : undefined);
@@ -395,6 +400,12 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
     // 排队前调用方已决定；出队不因 dirty 变化改写选择。
     const isolate = input.isolate;
     assertSessionTargetCurrent(ctx.config.get(), target);
+    const outputIssues = new Map<string, string | undefined>();
+    const outputIssue = (runtime: string): string | undefined => {
+      if (!workflowOutputRequired) return undefined;
+      if (!outputIssues.has(runtime)) outputIssues.set(runtime, workflowOutputHarnessIssue(ctx, runtime, input.extensionMeta?.workflowScheduledReuse === '1'));
+      return outputIssues.get(runtime);
+    };
     const routeSessionId = input.reservedSessionId ?? (plan || input.attachments?.length ? randomUUID() : undefined);
     const create = async (
       runtime: string,
@@ -429,6 +440,8 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
     });
     if (!plan) {
       const resolved = resolveLaunchConfiguration(input, launchParent, cfg.defaultRuntime, id => ctx.sessions.isChatRuntime(id));
+      const issue = outputIssue(resolved.runtime);
+      if (issue) throw new WorkerOptionError(issue);
       const sameAdapter = launchParent && launchParent.runtime === resolved.runtime &&
         (resolved.runtime !== 'acp' || launchParent.piModeId === resolved.inheritMeta?.piModeId);
       const nativeConfig = sameAdapter && resolved.inheritMeta?.configurePermissions === true && !input.nativeConfig ? inheritedNativeConfig(launchParent) : undefined;
@@ -442,11 +455,13 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
         throw error;
       }
     }
+    const candidates = plan.candidates.filter(candidate => !outputIssue(candidate.config.runtimeId));
+    if (!candidates.length && outputIssues.size) throw new WorkerOptionError([...new Set(outputIssues.values())].join(' '));
     const permissionOwnerId = parent?.id ?? input.routingCallerSessionId;
-    const routing: WorkerRouteState = { plan, attempts: [], phase: 'starting',
+    const routing: WorkerRouteState = { plan: candidates.length === plan.candidates.length ? plan : { ...plan, candidates }, attempts: [], phase: 'starting',
       ...(parent || input.routingCallerSessionId || input.configurePermissions === true ? { crossHarnessRestricted: true } : {}) };
     const attempted = new Set<string>();
-    for (const candidate of plan.candidates) {
+    for (const candidate of candidates) {
       if (input.isCancelled?.()) throw new WorkerOptionError('Worker task was cancelled before launch.');
       assertWorkerRouteCurrent(ctx, target, plan);
       const key = JSON.stringify(candidate.config);
@@ -563,8 +578,10 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
           ? await prepareGuiInput(ctx, session, task, input.attachments)
           : { text: task, images: undefined };
         const message = buildWorkerTaskMessage(prepared.text);
+        const workflowAssistantMessageId = session.meta?.workflowAssistantMessageId;
         const sent = await host.send(session.id, message, prepared.images, {
           messageId, steerOnBusy: false, workerTask: true,
+          ...(workflowAssistantMessageId ? { workflowAssistantMessageId, requireIdle: true } : {}),
           ...(!input.desktopUserInstruction ? {
             fromInject: true,
             source: isSchedulerInvocation() ? 'scheduler' as const : 'agent' as const,

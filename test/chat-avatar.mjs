@@ -49,12 +49,14 @@ const ok = (name) => {
   const sched = { role: 'user', source: 'scheduler' };
   assert.equal(m.shouldOmitRepeatedAvatar(u, sched, 'gui-session'), false);
   assert.equal(m.shouldOmitRepeatedAvatar(sched, sched, 'gui-session'), true);
-  assert.equal(m.hasChatMessageAvatar(a), false);
-  assert.equal(m.hasChatMessageAvatar(u), true);
-  assert.equal(m.hasChatMessageAvatar(sched), true);
-  assert.equal(m.hasChatMessageAvatar({ role: 'assistant', host: true }), true);
+  assert.equal(m.hasChatMessageAvatar(a, 'gui-session'), false);
+  assert.equal(m.hasChatMessageAvatar(a, 'dispatch'), true);
+  assert.equal(m.hasChatMessageAvatar({ ...a, local: true }, 'dispatch'), false);
+  assert.equal(m.hasChatMessageAvatar(u, 'gui-session'), true);
+  assert.equal(m.hasChatMessageAvatar(sched, 'gui-session'), true);
+  assert.equal(m.hasChatMessageAvatar({ role: 'assistant', host: true }, 'gui-session'), true);
   assert.equal(m.shouldOmitRepeatedAvatar(a, sched, 'dispatch'), false, 'AI 回复不能省略后续调度注入头像');
-  assert.equal(m.shouldOmitRepeatedAvatar(sched, a, 'dispatch'), false, '右侧注入与无头像回复不能归为连续消息');
+  assert.equal(m.shouldOmitRepeatedAvatar(sched, a, 'dispatch'), false, '调度注入与调度回复分别分组');
   ok('连续同发送者省略；时间分隔/换角色打断');
 }
 

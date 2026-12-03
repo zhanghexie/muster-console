@@ -1,5 +1,6 @@
 import { desktopTurnGrants } from '../desktop/turnGrant';
 import { sendSessionMail } from '../messages/assignment';
+import { prepareComposerObjectReferences } from '../tasks/composerObjectReferences';
 import { isolationRecommendation } from '../sessions/isolationPolicy';
 import { app, ipcMain, Notification } from 'electron';
 import { handle, ipcCaller } from './handle';
@@ -196,6 +197,9 @@ export function registerSessionIpc(ctx: AppContext): void {
   handle('sessions:deselect', (_e, id: string) => ctx.sessions.deselect(id));
   handle('sessions:archivedTerminalHistory', (_e, id: string) => ctx.sessions.archivedTerminalHistory(id));
   handle('sessions:deletePreview', (_e, id: string) => ctx.sessions.previewPermanentDeletion(id));
+  handle('sessions:previewArchiveDelete', (_e, id: string, workspaceId: string) => ctx.sessions.previewArchiveDelete(id, workspaceId));
+  handle('sessions:archiveAndDelete', (_e, id: string, workspaceId: string, options: import('../../shared/sessionLifecycle').SessionDeleteOptions) =>
+    ctx.sessions.archiveAndDelete(id, workspaceId, options));
   handle('sessions:cleanupArchivedWorktree', (_e, id: string) => ctx.sessions.cleanupArchivedWorktree(id));
   handle('sessions:close', (_e, id: string, options?: import('../../shared/sessionLifecycle').SessionDeleteOptions) =>
     ctx.sessions.deletePermanently([id], 'human', options));
@@ -258,7 +262,12 @@ export function registerSessionIpc(ctx: AppContext): void {
   // T1.7：Git 页 diff 评论回注。统一先存信，由邮箱唤醒层提醒读信。
   handle('sessions:sendMessage', async (_event, args: { sessionId: string; text: string; idempotencyKey?: string }): Promise<SessionMessageIpcResult> => {
     try {
-      const mail = await sendSessionMail(ctx, { sessionId: String(args?.sessionId ?? '').trim(), text: String(args?.text ?? ''), from: 'human', idempotencyKey: args.idempotencyKey });
+      const sessionId = String(args?.sessionId ?? '').trim();
+      const input = String(args?.text ?? '');
+      const text = input.includes('[@object:')
+        ? await prepareComposerObjectReferences(ctx, ctx.sessions.get(sessionId)?.workspaceId ?? '', input, sessionId)
+        : input;
+      const mail = await sendSessionMail(ctx, { sessionId, text, from: 'human', idempotencyKey: args?.idempotencyKey });
       return {
         ok: true, ...mail,
         ...(mail.semanticError ? { semanticError: localizeMailboxUserText(mail.semanticError) } : {})

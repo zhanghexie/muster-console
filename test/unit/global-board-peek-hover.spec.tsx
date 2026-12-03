@@ -8,11 +8,13 @@ import { GlobalBoard } from '../../src/renderer/src/panels/GlobalBoard';
 import { MOTION } from '../../src/renderer/src/components/motion';
 import { applyTheme } from '../../src/renderer/src/theme';
 import { builtinTheme } from '../../src/shared/theme';
-import { markNeedsRead, useNeedsRead } from '../../src/renderer/src/panels/needsReadStore';
+import { isNeedsRead, markNeedsRead, useNeedsRead } from '../../src/renderer/src/panels/needsReadStore';
+import { getFreeViewLayout, setFreeViewLayout } from '../../src/renderer/src/panels/freeViewStore';
 import { renderHook } from '@testing-library/react';
 
 const state = vi.hoisted(() => ({ sessions: [] as SessionMeta[] }));
 vi.mock('../../src/renderer/src/store', () => ({ useSessionStore: () => state }));
+vi.mock('../../src/renderer/src/hooks/useWorkflowNavigation', () => ({ useWorkflowSessionIds: () => undefined }));
 vi.mock('../../src/renderer/src/panels/BoardPanel', () => ({
   BoardPanel: () => <div>看板内容</div>
 }));
@@ -45,6 +47,43 @@ it('只有子代理进入需要你时，不触发全局看板探出', () => {
   view.rerender(<GlobalBoard {...props} />);
   act(() => vi.advanceTimersByTime(1_000));
   expect(view.container.querySelector('.g-board-peek-trigger')).toBeNull();
+});
+
+it('隐藏的工作流会话不触发探出，切换可见性保留已读状态', () => {
+  const savedLayout = getFreeViewLayout();
+  const toggleWorkflowSessions = (includeWorkflowSessions: boolean) =>
+    act(() => setFreeViewLayout({ ...savedLayout, includeWorkflowSessions }));
+  const workflowSession = (needs: boolean): SessionMeta => ({
+    ...session(needs), id: 'workflow-peek', meta: { workflowRunId: 'review-run' }
+  });
+  const props = { open: false, onOpen: () => {}, onClose: () => {} };
+  toggleWorkflowSessions(false);
+  state.sessions = [workflowSession(false)];
+  const view = render(<GlobalBoard {...props} />);
+  try {
+    state.sessions = [workflowSession(true)];
+    view.rerender(<GlobalBoard {...props} />);
+    const peekTrigger = () => view.container.querySelector('.g-board-peek-trigger');
+    expect(peekTrigger()).toBeNull();
+
+    toggleWorkflowSessions(true);
+    state.sessions = [workflowSession(false)];
+    view.rerender(<GlobalBoard {...props} />);
+    state.sessions = [workflowSession(true)];
+    view.rerender(<GlobalBoard {...props} />);
+    expect(peekTrigger()).toBeTruthy();
+    act(() => markNeedsRead('workflow-peek'));
+    expect(peekTrigger()).toBeNull();
+
+    toggleWorkflowSessions(false);
+    expect(isNeedsRead('workflow-peek')).toBe(true);
+    toggleWorkflowSessions(true);
+    expect(isNeedsRead('workflow-peek')).toBe(true);
+    expect(peekTrigger()).toBeNull();
+  } finally {
+    view.unmount();
+    setFreeViewLayout(savedLayout);
+  }
 });
 
 it('展开看板时挂磨砂，收回通知条时让已有磨砂淡出，重开可反转', () => {

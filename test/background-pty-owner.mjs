@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { fork } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { prepareDarwinSpawnHelper } from './helpers/owned-pty-fixture.mjs';
 
 if (!process.argv.includes('--pty-child')) {
   // A naturally exited ConPTY retains its output worker. Calling node-pty.kill()
@@ -32,6 +33,7 @@ catch (error) { process.send({ok:false,error:error.stack || String(error)}); }
 }
 
 async function check() {
+prepareDarwinSpawnHelper();
 const require = createRequire(import.meta.url), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-owner-'));
 const compile = createSharedCompiler(process.cwd(), dir);
 const entry = compile('main/pty/backgroundOwner.ts');
@@ -55,10 +57,12 @@ const spawn = launch => {
 };
 try {
   const marker = path.join(dir, 'tree.json');
-  const script = `const fs=require('node:fs'),{spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify(marker)},JSON.stringify({root:process.pid,child:child.pid}));process.exit(0);`;
+  const script = `const fs=require('node:fs'),{spawn}=require('node:child_process');const child=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore'});fs.writeFileSync(${JSON.stringify(marker)},JSON.stringify({root:process.pid,child:child.pid}));console.log('BACKGROUND_STDOUT');console.error('BACKGROUND_STDERR');process.exit(0);`;
   const owner = await manager.spawnOwnedBackground('owned', { command: process.execPath, args: ['-e', script] }, dir, () => {}); owners.push(owner); processes.push(manager.entries.get('owned').proc);
   assert.equal(await owner.completed, 0, 'natural shell completion includes tree reclamation');
   assert.equal(manager.entries.get('owned').exitCode, 0, 'PTY projection uses logical command exit code');
+  assert.match(manager.getBuffer('owned') ?? '', /BACKGROUND_STDOUT/);
+  assert.match(manager.getBuffer('owned') ?? '', /BACKGROUND_STDERR/);
   const pids = JSON.parse(fs.readFileSync(marker));
   for (const pid of [processes[0].pid, pids.root, pids.child]) assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
   const blocked = path.join(dir, 'blocked');

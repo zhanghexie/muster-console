@@ -97,8 +97,7 @@ const REQUIRED_ACTIONS = [
   'clear',
   'retry',
   'recallAborted',
-  'cancelQueued',
-  'fork'
+  'cancelQueued'
 ];
 const REQUIRED_CAPS = ['surfaceKind', 'draftKey'];
 for (const adapter of [
@@ -114,10 +113,10 @@ for (const adapter of [
 
 {
   const orch = read('src/renderer/src/chatSurface/orchestratorSurface.tsx');
-  if (/fork:\s*true/.test(orch) && !/fork:\s*false/.test(orch)) {
-    ok('orchestratorSurface caps.fork 开启');
+  if (/fork:\s*false/.test(orch) && !/fork:\s*true/.test(orch)) {
+    ok('orchestratorSurface caps.fork 关闭');
   } else {
-    bad('orchestratorSurface caps.fork 未开启', '调度面板应与中栏同款 fork');
+    bad('orchestratorSurface caps.fork 未关闭', '调度会话不提供分叉入口');
   }
   if (/notes:\s*true/.test(orch) && !/notes:\s*false/.test(orch)) {
     ok('orchestratorSurface caps.notes 开启');
@@ -136,11 +135,6 @@ for (const adapter of [
     bad('AgentFloat 未注入 notesHost', '调度壳须经 useSessionNotes 挂批注宿主');
   }
   const view = read('src/renderer/src/chatSurface/ChatSurfaceView.tsx');
-  if (view.includes('forkProps') && (view.match(/\{\.\.\.forkProps\}/g) || []).length >= 2) {
-    ok('ChatSurfaceView 调度/GUI 转写都接 onFork');
-  } else {
-    bad('ChatSurfaceView 未把 onFork 接到双转写');
-  }
   if ((view.match(/\{\.\.\.noteTranscriptProps\}/g) || []).length >= 2) {
     ok('ChatSurfaceView 调度/GUI 转写都接 notesHost');
   } else {

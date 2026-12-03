@@ -19,6 +19,10 @@ export function isGlobalBoardSession(s: Pick<SessionMeta, 'type' | 'launchKind' 
   return s.type === 'terminal' && s.launchKind !== 'shell' && !s.parentSessionId?.trim();
 }
 
+export function isWorkflowBoardSession(session: Pick<SessionMeta, 'id' | 'meta'>, retainedSessionIds?: ReadonlySet<string>): boolean {
+  return !!(session.meta?.workflowRunId || session.meta?.workflowGraphRunId || retainedSessionIds?.has(session.id));
+}
+
 /** no_signal 宽限：starting 超过此时长仍无任何权威信号 */
 export const NO_SIGNAL_GRACE_MS = 90_000;
 
