@@ -32,6 +32,8 @@ xcrun simctl launch "$SIMULATOR_UUID" com.muster.mobile
 
 Android 端在配置 JDK 17 和 Android SDK 路径后，从手机目录执行 `npm run prebuild -- --platform android`，然后在 `android` 下执行 `./gradlew :app:assembleRelease`。Windows 对应 `gradlew.bat :app:assembleRelease`。APK 位于 `android/app/build/outputs/apk/release/`。Expo 生成项目的本机测试包使用开发签名，分发需要自己的发布签名。
 
+在 Android 模拟器验收预测性返回时，先在系统设置里验证触屏边缘返回。若模拟器以硬件导航键启动，可在该 AVD 的 `config.ini` 中设置 `hw.mainKeys=no` 并冷启动，然后启用手势导航。返回键事件只能验证关闭页面，预测动画需用连续的触屏手势。
+
 ## Android 直装更新
 
 本机测试构建和应用商店构建默认关闭应用内 APK 安装。直装渠道使用一份长期保管的非调试 RSA 签名证书和固定 HTTPS 更新地址。保存证书公钥文件供发布核验使用，密钥库和密码从 CI 或本机凭据管理提供。按目标地区和设备适用的 Android 开发者验证流程登记正式包名和签名证书。 [Android 开发者验证](https://developer.android.com/developer-verification/guides/faq#package-name-registration-and-signing-keys)
