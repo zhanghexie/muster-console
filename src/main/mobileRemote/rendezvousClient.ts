@@ -1,6 +1,6 @@
 import { WebSocket } from 'ws';
 import { MOBILE_CONNECT_PATH } from '../../../packages/mobile-protocol';
-import { MOBILE_CREDENTIAL_ID, MOBILE_SECRET, ownObject, parseMobileOffer } from '../../../packages/mobile-protocol/wire';
+import { MOBILE_CREDENTIAL_ID, MOBILE_SECRET, MOBILE_STUN_URL, ownObject, parseMobileOffer } from '../../../packages/mobile-protocol/wire';
 
 const HOST_PATH = '/mobile/v1/host';
 const HEARTBEAT_MS = 15_000;
@@ -8,10 +8,11 @@ const HANDSHAKE_MS = 6_000;
 const MAX_PAYLOAD = 160_256;
 const MAX_PENDING = 8;
 const KEY = /^[a-zA-Z0-9_-]{32,128}$/;
+const PUBLIC_STUN = 'stun:stun.cloudflare.com:3478';
 
 // The repo's minimal ws declaration only declares the one-argument constructor.
 const HostSocket = WebSocket as unknown as new (url: string, options: {
-  headers: { Authorization: string };
+  headers: { Authorization: string; 'X-Muster-Host-Id': string };
   handshakeTimeout: number;
   maxPayload: number;
   perMessageDeflate: boolean;
@@ -30,15 +31,33 @@ interface MobileRendezvousOptions {
   onStatus?: (status: MobileRendezvousStatus) => void;
 }
 
+function loopbackHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(hostname);
+}
+
 function rendezvousOrigin(raw: string): URL {
   let url: URL;
   try { url = new URL(raw); } catch { throw new Error('Invalid MUSTER_MOBILE_RENDEZVOUS_URL'); }
-  const loopback = url.hostname === 'localhost' || url.hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(url.hostname);
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
-      (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) {
+      (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopbackHostname(url.hostname)))) {
     throw new Error('MUSTER_MOBILE_RENDEZVOUS_URL must be an HTTPS origin or a loopback HTTP origin');
   }
   return url;
+}
+
+/** Explicit STUN settings also apply to a LAN-only deployment. */
+export function mobileStunConfig(raw?: string, baseUrl?: string, key?: string): { valid: boolean; urls: string[] } {
+  const urls = [...new Set((raw ?? '').split(/[,\s]+/).filter(Boolean))];
+  if (urls.length > 4 || urls.some(url => url.length > 160 || !MOBILE_STUN_URL.test(url))) {
+    return { valid: false, urls: [] };
+  }
+  if (!urls.length && baseUrl && key && KEY.test(key)) {
+    try {
+      const origin = rendezvousOrigin(baseUrl);
+      if (!loopbackHostname(origin.hostname)) urls.push(PUBLIC_STUN);
+    } catch { /* The caller reports the invalid signaling configuration. */ }
+  }
+  return { valid: true, urls };
 }
 
 /** One outbound control socket. Mobile RPC payloads stay on the paired WebRTC peer. */
@@ -80,7 +99,7 @@ export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
     let ws: WebSocket;
     try {
       ws = new HostSocket(hostEndpoint.href, {
-        headers: { Authorization: `Bearer ${options.key}` },
+        headers: { Authorization: `Bearer ${options.key}`, 'X-Muster-Host-Id': options.hostId },
         handshakeTimeout: HANDSHAKE_MS,
         maxPayload: MAX_PAYLOAD,
         perMessageDeflate: false
@@ -98,6 +117,7 @@ export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
       if (!registered) return;
       if (!alive) { disconnect(ws); return; }
       alive = false;
+      // Protocol ping/pong keeps the socket live without waking a hibernating Durable Object.
       try { ws.ping(); } catch { disconnect(ws); }
     }, HEARTBEAT_MS);
     handshake.unref();

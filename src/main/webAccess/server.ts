@@ -6,11 +6,11 @@ import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import os from 'node:os';
 import path from 'node:path';
 import { MOBILE_CONNECT_PATH } from '../../../packages/mobile-protocol';
-import { mobilePlatform, MOBILE_STUN_URL } from '../../../packages/mobile-protocol/wire';
+import { mobilePlatform } from '../../../packages/mobile-protocol/wire';
 import type { MobileRemoteStatus } from '../../shared/mobileRemoteAccess';
 import { mobileSignalEndpoints } from '../mobileRemote/endpoints';
 import { createMobileOperations } from '../mobileRemote/operations';
-import { startMobileRendezvousClient } from '../mobileRemote/rendezvousClient';
+import { mobileStunConfig, startMobileRendezvousClient } from '../mobileRemote/rendezvousClient';
 import { MobileRemoteService } from '../mobileRemote/service';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -327,9 +327,9 @@ export class WebAccessServer {
       this.mobileDisabledReason = t('当前系统不支持手机配对。');
       return;
     }
-    const configuredStun = [...new Set((process.env.MUSTER_MOBILE_STUN_URLS ?? '').split(/[,\s]+/).filter(Boolean))];
-    const validStun = configuredStun.length <= 4 && configuredStun.every(url => url.length <= 160 && MOBILE_STUN_URL.test(url));
-    const stunUrls = validStun ? configuredStun : [];
+    const baseUrl = process.env.MUSTER_MOBILE_RENDEZVOUS_URL?.trim();
+    const key = process.env.MUSTER_MOBILE_RENDEZVOUS_KEY?.trim();
+    const { valid: validStun, urls: stunUrls } = mobileStunConfig(process.env.MUSTER_MOBILE_STUN_URLS, baseUrl, key);
     let service: MobileRemoteService;
     try {
       service = new MobileRemoteService(
@@ -344,8 +344,6 @@ export class WebAccessServer {
       console.error('[mobile-remote] unable to load pairing credentials:', error instanceof Error ? error.name : 'unknown');
       return;
     }
-    const baseUrl = process.env.MUSTER_MOBILE_RENDEZVOUS_URL?.trim();
-    const key = process.env.MUSTER_MOBILE_RENDEZVOUS_KEY?.trim();
     if (!baseUrl && !key && validStun) return;
     if (!validStun || !baseUrl || !key) {
       this.mobileRendezvousMessage = t('公网信令配置不完整，请检查信令地址、密钥和 STUN 地址。');
@@ -359,7 +357,7 @@ export class WebAccessServer {
           if (this.mobile !== service) return;
           this.mobileRendezvousReady = ready;
           this.mobileRendezvousMessage = ready
-            ? stunUrls.length ? t('公网信令已连接。') : t('公网信令已连接；配置 STUN 后可探测公网地址。')
+            ? t('公网信令已连接。')
             : reason === 'connecting' ? t('正在连接公网信令…') : t('公网信令暂时不可达，仍可使用局域网配对。');
         }
       });

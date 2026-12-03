@@ -35,6 +35,10 @@ function sameTarget(a: MobileThreadRef, b: MobileThreadRef): boolean {
   return a.hostId === b.hostId && a.kind === b.kind && a.id === b.id;
 }
 
+function preferEndpoint(endpoints: string[], connected: string): string[] {
+  return endpoints[0] === connected ? endpoints : [connected, ...endpoints.filter(endpoint => endpoint !== connected)];
+}
+
 function messageFor(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
@@ -169,7 +173,7 @@ export class MobileController {
       }
       const saved = {
         ...invite, host: result.host, secret: result.pairedSecret,
-        endpoints: [result.endpoint, ...invite.endpoints.filter(endpoint => endpoint !== result.endpoint)]
+        endpoints: preferEndpoint(invite.endpoints, result.endpoint)
       };
       await saveHost(saved);
       const previous = this.slots.get(id);
@@ -260,7 +264,7 @@ export class MobileController {
         const data = await connection.request({ type: 'snapshot' });
         if (data.type !== 'snapshot') throw new MobileConnectionError('电脑返回了不受支持的设备资料。', 'protocol');
         if (attempt.signal.aborted || this.slots.get(slot.invite.host.id) !== slot) return;
-        slot.invite = { ...slot.invite, host: result.host };
+        slot.invite = { ...slot.invite, host: result.host, endpoints: preferEndpoint(slot.invite.endpoints, result.endpoint) };
         this.attach(slot, connection, data);
         connection = undefined;
       } catch (error) {

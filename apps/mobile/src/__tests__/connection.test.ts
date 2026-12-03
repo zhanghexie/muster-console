@@ -1,0 +1,210 @@
+import { Buffer } from 'buffer';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import {
+  MOBILE_PROTOCOL_VERSION, answerProofInput, offerProofInput, type MobileConnectAnswer, type MobileConnectOffer
+} from '@muster/mobile-protocol';
+import { formatMobileInvite, packMobileFrames, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
+import { connectMobileHost } from '../connection';
+
+type Event = { data?: unknown };
+type Listener = (event: Event) => void;
+
+class MockEvents {
+  private readonly listeners = new Map<string, Set<Listener>>();
+
+  addEventListener(name: string, listener: Listener) {
+    const handlers = this.listeners.get(name) ?? new Set();
+    handlers.add(listener);
+    this.listeners.set(name, handlers);
+  }
+
+  removeEventListener(name: string, listener: Listener) {
+    this.listeners.get(name)?.delete(listener);
+  }
+
+  emit(name: string, event: Event = {}) {
+    for (const listener of this.listeners.get(name) ?? []) listener(event);
+  }
+}
+
+class MockChannel extends MockEvents {
+  readyState = 'connecting';
+
+  open() {
+    this.readyState = 'open';
+    for (const data of packMobileFrames({ type: 'ready' })) this.emit('message', { data });
+    this.emit('open');
+  }
+
+  close() {
+    this.readyState = 'closed';
+    mockChannelClosed();
+  }
+}
+
+const OFFER = 'v=0\r\ns=phone\r\n';
+const ANSWER = 'v=0\r\ns=paired-desktop\r\n';
+const LAN = 'http://192.168.1.30:7331/mobile/v1/connect';
+const SECOND_LAN = 'http://10.1.1.30:7331/mobile/v1/connect';
+const PUBLIC = 'https://connect.example.com/mobile/v1/connect';
+const host = { id: 'a'.repeat(32), name: '配对测试设备', platform: 'darwin' } as const;
+const secret = 'b'.repeat(64);
+const mockChannelClosed = jest.fn();
+const mockPeerClosed = jest.fn();
+const mockAppliedAnswer = jest.fn();
+let mockNonce = 0;
+let mockGatherMs = 0;
+
+class MockPeer extends MockEvents {
+  readonly channel = new MockChannel();
+  iceGatheringState = mockGatherMs ? 'gathering' : 'complete';
+  localDescription?: { sdp: string };
+
+  createDataChannel() { return this.channel; }
+
+  async createOffer() { return { type: 'offer', sdp: OFFER }; }
+
+  async setLocalDescription(description: { sdp: string }) {
+    this.localDescription = description;
+    if (mockGatherMs) {
+      setTimeout(() => {
+        this.iceGatheringState = 'complete';
+        this.emit('icegatheringstatechange');
+      }, mockGatherMs);
+    }
+  }
+
+  async setRemoteDescription(description: { sdp: string }) {
+    mockAppliedAnswer(description);
+    this.channel.open();
+  }
+
+  close() { mockPeerClosed(); }
+}
+
+jest.mock('react-native-webrtc', () => ({ RTCPeerConnection: jest.fn().mockImplementation(() => new MockPeer()) }));
+jest.mock('expo-crypto', () => ({ getRandomBytes: (length: number) => new Uint8Array(length).fill(++mockNonce) }));
+
+function invite(endpoints: string[]) {
+  const raw = formatMobileInvite({ host, credentialId: 'c'.repeat(32), secret, endpoints });
+  const parsed = parseMobileInvite(raw);
+  if (!parsed) throw new Error('Invalid v1 fixture');
+  return parsed;
+}
+
+function response(status: number, data: unknown): Response {
+  return { status, ok: status >= 200 && status < 300, headers: { get: () => null },
+    text: async () => JSON.stringify(data) } as unknown as Response;
+}
+
+function answer(init: RequestInit | undefined, signed = true) {
+  const offer = JSON.parse(String(init?.body)) as MobileConnectOffer;
+  const { proof, ...input } = offer;
+  const sign = (text: string) => Buffer.from(hmac(sha256, Buffer.from(secret, 'hex'), Buffer.from(text))).toString('hex');
+  expect(proof).toBe(sign(offerProofInput(input)));
+  const data: Omit<MobileConnectAnswer, 'proof'> = { v: MOBILE_PROTOCOL_VERSION, host, sdp: ANSWER };
+  return response(200, { ...data, proof: signed ? sign(answerProofInput(offer, data)) : 'd'.repeat(64) });
+}
+
+function untilAbort(init: RequestInit | undefined): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => reject(new Error('signal aborted')), { once: true });
+  });
+}
+
+function connect(value: MobileInvite, signal = new AbortController().signal) {
+  const connected = connectMobileHost(value, signal);
+  void connected.catch(() => {});
+  return connected;
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+  jest.clearAllMocks();
+  mockNonce = 0;
+  mockGatherMs = 0;
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+  jest.useRealTimers();
+});
+
+test('an existing LAN-only invite keeps its route order and full LAN answer budget', async () => {
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation((_endpoint, init) =>
+    new Promise(resolve => setTimeout(() => resolve(answer(init)), 2_500)));
+  const connected = connect(invite([LAN, SECOND_LAN]));
+  await jest.advanceTimersByTimeAsync(2_500);
+  const result = await connected;
+  expect(result.endpoint).toBe(LAN);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN]);
+  result.connection.close();
+});
+
+test('mixed pairing reaches public signaling before the second LAN URL and awaits its full authenticated answer', async () => {
+  mockGatherMs = 4_500;
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation((endpoint, init) =>
+    endpoint === PUBLIC
+      ? new Promise(resolve => setTimeout(() => resolve(answer(init)), 17_200))
+      : untilAbort(init));
+  const connected = connect(invite([LAN, SECOND_LAN, PUBLIC]));
+  await jest.advanceTimersByTimeAsync(6_000);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN, PUBLIC]);
+  expect(fetcher.mock.calls[0][1]?.signal?.aborted).toBe(true);
+  await jest.advanceTimersByTimeAsync(17_200);
+  const result = await connected;
+  expect(result.endpoint).toBe(PUBLIC);
+  expect(mockAppliedAnswer).toHaveBeenCalledTimes(1);
+  expect(result.connection.online).toBe(true);
+  result.connection.close();
+});
+
+test('public outage leaves a full attempt for a LAN route that outlasted its head start', async () => {
+  let lanAttempts = 0;
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation((endpoint, init) => {
+    if (endpoint === PUBLIC) return Promise.resolve(response(503, { error: 'unavailable' }));
+    if (++lanAttempts === 1) return untilAbort(init);
+    return new Promise(resolve => setTimeout(() => resolve(answer(init)), 2_500));
+  });
+  const connected = connect(invite([PUBLIC, LAN, SECOND_LAN]));
+  await jest.advanceTimersByTimeAsync(4_000);
+  const result = await connected;
+  expect(result.endpoint).toBe(LAN);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN, PUBLIC, LAN]);
+  const offers = fetcher.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as MobileConnectOffer);
+  expect(new Set(offers.map(offer => offer.nonce)).size).toBe(offers.length);
+  result.connection.close();
+});
+
+test.each([
+  ['local rejection with public outage', [LAN, PUBLIC], 503, { error: 'unavailable' }, 'offline'],
+  ['generic public HTTP challenge', [PUBLIC], 401, { error: 'unauthorized' }, 'offline'],
+  ['explicit public pairing rejection', [LAN, PUBLIC], 401, { error: 'pairing' }, 'pairing'],
+  ['existing LAN-only pairing rejection', [LAN], 503, { error: 'unavailable' }, 'pairing'],
+] as const)('%s yields the appropriate retry state', async (_case, endpoints, publicStatus, publicBody, code) => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async endpoint =>
+    endpoint === PUBLIC ? response(publicStatus, publicBody) : response(401, { error: 'pairing' }));
+  await expect(connect(invite([...endpoints]))).rejects.toMatchObject({ code });
+  expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+});
+
+test('an invalid local HMAC is never applied while a valid public route remains usable', async () => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (endpoint, init) => answer(init, endpoint === PUBLIC));
+  const result = await connect(invite([LAN, PUBLIC]));
+  expect(result.endpoint).toBe(PUBLIC);
+  expect(mockAppliedAnswer).toHaveBeenCalledTimes(1);
+  result.connection.close();
+});
+
+test('cancelling a pending LAN request closes its peer without starting the public route', async () => {
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation((_endpoint, init) => untilAbort(init));
+  const cancellation = new AbortController();
+  const connected = connect(invite([LAN, PUBLIC]), cancellation.signal);
+  await jest.advanceTimersByTimeAsync(0);
+  cancellation.abort();
+  await expect(connected).rejects.toMatchObject({ code: 'offline' });
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN]);
+  expect(mockChannelClosed).toHaveBeenCalledTimes(1);
+  expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+});

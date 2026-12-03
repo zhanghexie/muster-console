@@ -40,7 +40,7 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 | [共享契约](../../packages/mobile-protocol/index.ts)、[帧校验](../../packages/mobile-protocol/wire.ts) | 区分调度与 Worker 目标、请求结果、配对版本、大小上限与分帧 |
 | [桌面入口](../../src/renderer/src/components/settings/MobileRemoteSettings.tsx)、[宿主服务](../../src/main/mobileRemote/service.ts) | 一次性二维码、手机授权列表、撤销、直连资料认证和受限 RPC |
 | [业务操作](../../src/main/mobileRemote/operations.ts)、[消息投影](../../src/main/mobileRemote/transcript.ts)、[工作区图标](../../src/main/mobileRemote/workspaceAvatars.ts)、[附件暂存](../../src/main/mobileRemote/uploads.ts) | 从工作区、调度与会话域读取结构化内容及受限媒体，提交显式目标的回复、模型变更、附件、审批和问题处理 |
-| [信令服务](../../scripts/mobile-rendezvous.mjs)、[桌面信令客户端](../../src/main/mobileRemote/rendezvousClient.ts) | 可选的异网协商，注册主机、转发有界的 SDP 请求与响应 |
+| [Cloudflare 信令](../../apps/mobile-signaling/README.md)、[自托管 Node 信令](../../scripts/mobile-rendezvous.mjs)、[桌面信令客户端](../../src/main/mobileRemote/rendezvousClient.ts) | 可选的异网协商，注册主机、转发有界的 SDP 请求与响应 |
 
 工作区图标依赖当前配对宿主返回的元数据。开发时用 `npm run dev -- --watch` 可让 Electron 在主进程模块变更时重新加载。重启同一用户配置下的宿主后，手机会沿用已保存的配对。
 
@@ -54,16 +54,18 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 
 ### 可选公网建连
 
-局域网版通过现有监听端口的 /mobile/v1/connect 交换签名的建连元数据。异网可由同一操作者在可达位置运行 node scripts/mobile-rendezvous.mjs。服务默认绑定 127.0.0.1:7951，公开入口由自托管 HTTPS 反代提供。
+局域网通过桌面现有监听端口的 `/mobile/v1/connect` 交换签名的建连元数据。公网可以部署[仓库内的 Cloudflare Worker](../../apps/mobile-signaling/README.md)，也可运行 `node scripts/mobile-rendezvous.mjs` 自托管。手机 App、桌面和信令在同一仓库维护，手机独立打包，信令独立部署。自托管 Node 服务默认绑定 127.0.0.1:7951，公开入口由 HTTPS 反代提供。
 
 | 变量 | 设置位置与作用 |
 |---|---|
-| MUSTER_MOBILE_RENDEZVOUS_KEY | 信令进程和桌面使用相同部署密钥，32–128 个 Base64URL 或十六进制字符 |
+| MUSTER_MOBILE_RENDEZVOUS_KEY | 信令环境和桌面使用相同部署密钥，32–128 个 Base64URL 或十六进制字符，从服务端 secret 和桌面运行环境提供 |
 | MUSTER_MOBILE_RENDEZVOUS_URL | 桌面填写信令服务 HTTPS origin；本机测试也接受环回 HTTP |
 | MUSTER_MOBILE_RENDEZVOUS_HOST、MUSTER_MOBILE_RENDEZVOUS_PORT | 可选信令监听覆盖 |
-| MUSTER_MOBILE_STUN_URLS | 桌面配置逗号分隔的自建 STUN 地址，随新的配对码发给手机 |
+| MUSTER_MOBILE_STUN_URLS | 可选的逗号分隔 STUN 地址，随新的配对码发给手机。有效的非环回 HTTPS 公网信令未配置覆盖时使用 `stun:stun.cloudflare.com:3478` |
 
-反向代理将手机的 POST /mobile/v1/connect 和桌面发起的 WebSocket /mobile/v1/host 转到信令进程，并传递后者的 Authorization 头。业务数据走设备间的加密通道。遇到无法穿透的网络时，App 会提示直连失败。锁屏时手机可能被系统挂起，回到前台自动恢复设备和会话状态。本版的会话提醒在 App 内显示，桌面需要保持运行和可达。
+公网入口接收手机的 HTTPS `POST /mobile/v1/connect` 和桌面发起的 WSS `/mobile/v1/host`。自托管反向代理保留升级请求的 `Authorization` 和 `X-Muster-Host-Id`。Cloudflare 每台电脑对应一个可休眠的 Durable Object，保留一条供后续建连使用的 WebSocket。同一台电脑上的多部手机共用这条信令注册，每对已配对设备建立自己的加密 WebRTC DataChannel。信令只转发签名的直连协商，采用直连候选地址，聊天、审批、文件和图片均由设备互传。
+
+启用公网后使用新的配对码给手机下发公网入口与 STUN 地址。此前的局域网配对继续适用于原来的地址。混合邀请会给局域网短暂的尝试时间，并为公网协商预留独立的超时，成功后优先复用有效地址。电脑需要保持运行，遇到无法穿透的网络会提示直连失败。锁屏时手机可能被系统挂起，回到前台会恢复设备和会话状态。
 
 ## 验证
 
@@ -73,4 +75,5 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 - iOS 原生 UI 验证覆盖工作区头像、打开会话、键盘弹出时发送、接收图表和点按放大图片，并从输入框打开系统相册及文件选择器。
 - Android 实测两个宿主的内置和自定义工作区头像、宽表格横向滑动、Mermaid、公式、消息图片及问答提交。验收了相机拍照、从相册和文件选择器添加附件、发送前预览，以及键盘收起后输入框回到底部。
 - 黑白灰外观已在两个模拟器检查浅色和深色，组件测试覆盖界面色值无色相，以及常用文字与背景的对比度。iOS 最近对话实测核对了原宿主重连后的工作区图标和图片摘要。
-- iPhone 真机安装需要 Apple 开发签名。手机真机扫码、蜂窝网跨网连接以及 Windows、Linux 桌面宿主尚需实测。安装和构建命令见[手机工程说明](../../apps/mobile/README.md)。
+- Cloudflare Worker 通过 Wrangler 干构建。本机 Workerd 测试覆盖 WebSocket 休眠后唤醒、宿主隔离、注册替换和有界信令。Electron 端到端测试通过 Cloudflare 兼容的本地信令为两部模拟手机各连接两台桌面，停止信令后仍从四条直连读取会话。手机定向测试覆盖 LAN 和公网地址选择、超时回退及临时失败重试。
+- iPhone 真机安装需要 Apple 开发签名。Cloudflare 账户部署后的双网络实测、蜂窝网跨网连接以及 Windows、Linux 桌面宿主尚需验证。安装和构建命令见[手机工程说明](../../apps/mobile/README.md)。

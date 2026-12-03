@@ -212,6 +212,7 @@ export class MobileRemoteService {
         }
         const pc = new RTCPeerConnection({
           iceServers: this.stunUrls.map(urls => ({ urls })),
+          iceUseDefaultStunServer: false,
           bundlePolicy: 'max-bundle'
         });
         const connection: Peer = {

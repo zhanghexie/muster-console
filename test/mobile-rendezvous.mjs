@@ -15,6 +15,7 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const previousExtension = require.extensions['.ts'];
 let startMobileRendezvousClient;
+let mobileStunConfig;
 let MobileRemoteService;
 let protocol;
 let wire;
@@ -22,7 +23,7 @@ try {
   require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(readFileSync(filename, 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename
   }).outputText, filename);
-  ({ startMobileRendezvousClient } = require('../src/main/mobileRemote/rendezvousClient.ts'));
+  ({ mobileStunConfig, startMobileRendezvousClient } = require('../src/main/mobileRemote/rendezvousClient.ts'));
   ({ MobileRemoteService } = require('../src/main/mobileRemote/service.ts'));
   protocol = require('../packages/mobile-protocol/index.ts');
   wire = require('../packages/mobile-protocol/wire.ts');
@@ -82,6 +83,8 @@ test('production client routes validated negotiation only to the intended host a
   const relay = await listen(t);
   const states = new Map();
   const calls = [];
+  const upgradedHosts = [];
+  relay.server.on('upgrade', request => upgradedHosts.push(request.headers['x-muster-host-id']));
   for (const hostId of [A, B]) {
     const client = startMobileRendezvousClient({
       baseUrl: relay.origin, key: KEY, hostId,
@@ -95,6 +98,7 @@ test('production client routes validated negotiation only to the intended host a
     assert.equal(client.connectEndpoint, relay.origin + '/mobile/v1/connect');
   }
   await eventually(() => states.get(A)?.ready && states.get(B)?.ready);
+  assert.deepEqual(upgradedHosts.sort(), [A, B]);
   const onB = await post(relay.origin, offer(B));
   assert.equal(onB.status, 200);
   assert.deepEqual(await onB.json(), answer(B));
@@ -118,6 +122,22 @@ test('production client routes validated negotiation only to the intended host a
   assert.equal(onA.status, 200);
   assert.deepEqual(await onA.json(), answer(A));
   assert.deepEqual(calls, [[B, offer(B)], [A, offer(A)]]);
+});
+
+test('Cloudflare STUN defaults only for valid public signaling and explicit STUN takes precedence', () => {
+  const cloud = 'https://mobile.example/';
+  const noStun = { valid: true, urls: [] };
+  assert.deepEqual(mobileStunConfig(), noStun);
+  assert.deepEqual(mobileStunConfig('', 'http://127.0.0.1:7951', KEY), noStun);
+  assert.deepEqual(mobileStunConfig('', 'https://localhost:7951', KEY), noStun);
+  assert.deepEqual(mobileStunConfig('', cloud, 'invalid'), noStun);
+  assert.deepEqual(mobileStunConfig('', cloud + 'wrong/path', KEY), noStun);
+  assert.deepEqual(mobileStunConfig('', cloud, KEY), { valid: true, urls: ['stun:stun.cloudflare.com:3478'] });
+  const explicit = { valid: true, urls: ['stun:one.example:3478', 'stun:two.example'] };
+  const configured = 'stun:one.example:3478,stun:two.example stun:one.example:3478';
+  assert.deepEqual(mobileStunConfig(configured, cloud, KEY), explicit);
+  assert.deepEqual(mobileStunConfig(configured), explicit);
+  assert.deepEqual(mobileStunConfig('turn:relay.example:3478', cloud, KEY), { valid: false, urls: [] });
 });
 
 test('registration requires a bearer key and an active registration can only be replaced with its resume key', { timeout: 5_000 }, async t => {
@@ -178,6 +198,15 @@ test('real WebRTC operations continue after the signaling service shuts down', {
   const relay = await listen(t);
   const profile = { name: 'Muster Desktop', platform: process.platform };
   const data = { type: 'snapshot', agents: [], conversations: [] };
+  // The host's dynamically loaded CJS Werift and the test client's native ESM
+  // import have different prototypes.
+  const DesktopPeer = require('werift').RTCPeerConnection;
+  const originalSetRemoteDescription = DesktopPeer.prototype.setRemoteDescription;
+  let desktopIceConfig;
+  t.mock.method(DesktopPeer.prototype, 'setRemoteDescription', function (description) {
+    desktopIceConfig = this.getConfiguration();
+    return originalSetRemoteDescription.call(this, description);
+  });
   const service = new MobileRemoteService(join(fixture.path, 'mobile-remote.json'), profile, {
     async dispatch() { return { ok: true, data }; }
   });
@@ -194,7 +223,7 @@ test('real WebRTC operations continue after the signaling service shuts down', {
   assert.ok(invite);
   const proof = input => createHmac('sha256', Buffer.from(invite.secret, 'hex')).update(input).digest('hex');
 
-  const pc = new RTCPeerConnection({ iceServers: [], iceAdditionalHostAddresses: ['127.0.0.1'] });
+  const pc = new RTCPeerConnection({ iceServers: [], iceUseDefaultStunServer: false, iceAdditionalHostAddresses: ['127.0.0.1'] });
   fixture.defer(() => pc.close());
   const channel = pc.createDataChannel(protocol.MOBILE_CHANNEL_LABEL, { ordered: true });
   const reader = new wire.MobileFrameReader();
@@ -214,6 +243,8 @@ test('real WebRTC operations continue after the signaling service shuts down', {
   const signedOffer = { ...input, proof: proof(protocol.offerProofInput(input)) };
   const response = await post(relay.origin, signedOffer);
   assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(desktopIceConfig?.iceServers, []);
+  assert.equal(desktopIceConfig?.iceUseDefaultStunServer, false);
   const accepted = await response.json();
   assert.equal(accepted.proof, proof(protocol.answerProofInput(signedOffer, accepted)));
   await pc.setRemoteDescription({ type: 'answer', sdp: accepted.sdp });

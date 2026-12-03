@@ -14,7 +14,11 @@ import {
 import { MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
 import { guiMessageText } from '../../src/shared/guiWorker';
 
-async function launchGateway({ corruptPairing = false, modelBaseUrl }: { corruptPairing?: boolean; modelBaseUrl?: string } = {}) {
+async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous }: {
+  corruptPairing?: boolean;
+  modelBaseUrl?: string;
+  rendezvous?: { origin: string; key: string };
+} = {}) {
   const root = path.resolve(__dirname, '../..');
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-native-mobile-'));
   const userData = path.join(cwd, '.dev-sandbox', 'userData');
@@ -42,6 +46,10 @@ async function launchGateway({ corruptPairing = false, modelBaseUrl }: { corrupt
   for (const key of ['ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'MUSTER_NO_SANDBOX',
     'MUSTER_DEV_MOBILE_WS', 'MUSTER_DEVTOOLS_PORT', 'MUSTER_MOBILE_RENDEZVOUS_URL',
     'MUSTER_MOBILE_RENDEZVOUS_KEY', 'MUSTER_MOBILE_STUN_URLS']) delete env[key];
+  if (rendezvous) {
+    env.MUSTER_MOBILE_RENDEZVOUS_URL = rendezvous.origin;
+    env.MUSTER_MOBILE_RENDEZVOUS_KEY = rendezvous.key;
+  }
   try {
     const app = await _electron.launch({ executablePath: require('electron'), args: [root, '--disable-gpu'], cwd, env });
     return {
@@ -136,11 +144,14 @@ test('a damaged native pairing store preserves the authenticated legacy web gate
   }
 });
 
-async function connectPhone(link: string) {
+async function connectPhone(link: string, signalingEndpoint?: string) {
   const invite = parseMobileInvite(link);
   if (!invite) throw new Error('Desktop returned an invalid mobile invite');
+  if (signalingEndpoint) expect(invite.endpoints).toContain(signalingEndpoint);
   const proof = (value: string) => createHmac('sha256', Buffer.from(invite.secret, 'hex')).update(value).digest('hex');
-  const connection = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', iceAdditionalHostAddresses: ['127.0.0.1'] });
+  const connection = new RTCPeerConnection({
+    iceServers: [], iceUseDefaultStunServer: false, bundlePolicy: 'max-bundle', iceAdditionalHostAddresses: ['127.0.0.1']
+  });
   const channel = connection.createDataChannel(MOBILE_CHANNEL_LABEL, { ordered: true });
   const reader = new MobileFrameReader();
   const responses = new Map<string, MobileResponse>();
@@ -161,7 +172,7 @@ async function connectPhone(link: string) {
       deviceName: '隔离 WebRTC 手机', nonce: randomBytes(32).toString('hex'), sdp: connection.localDescription!.sdp
     };
     const offer = { ...unsigned, proof: proof(offerProofInput(unsigned)) };
-    const response = await fetch(invite.endpoints[0], {
+    const response = await fetch(signalingEndpoint ?? invite.endpoints[0], {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(offer), signal: AbortSignal.timeout(8000)
     });
@@ -346,5 +357,62 @@ test('two paired desktop hosts isolate workers, models, attachments, and workspa
     await Promise.allSettled(gateways.map(gateway => gateway.cleanup()));
     model.closeAllConnections();
     await new Promise<void>(resolve => model.close(() => resolve()));
+  }
+});
+
+test('Cloudflare rendezvous pairs two phones with two desktops and carries only signaling', async () => {
+  test.skip(process.env.MUSTER_TEST_CLOUDFLARE !== '1', 'Opt in after installing the standalone Worker test dependencies');
+  test.setTimeout(75_000);
+  const { startLocalRendezvous } = await import('../../apps/mobile-signaling/test/runtime.mjs');
+  const key = randomBytes(32).toString('hex');
+  const rendezvous = await startLocalRendezvous(key);
+  const signalingEndpoint = new URL(MOBILE_CONNECT_PATH, rendezvous.origin).href;
+  const gateways: Awaited<ReturnType<typeof launchGateway>>[] = [];
+  const phones: Awaited<ReturnType<typeof connectPhone>>[] = [];
+  let signalingClosed = false;
+  try {
+    for (const avatar of ['builtin-workspace:design', 'builtin-workspace:development']) {
+      const gateway = await launchGateway({ rendezvous: { origin: rendezvous.origin, key } });
+      gateways.push(gateway);
+      const page = await gateway.app.firstWindow();
+      await expect(page.locator('.app-shell')).toBeVisible();
+      await expect.poll(() => page.evaluate(() => window.api.mobileRemote.status().then(status => status.rendezvousReady))).toBe(true);
+      const workspaceId = await page.evaluate(async icon => {
+        const { activeWorkspaceId } = await window.api.workspaces.list();
+        if (!activeWorkspaceId) throw new Error('Demo workspace did not load');
+        await window.api.workspaces.update(activeWorkspaceId, { avatar: icon });
+        return activeWorkspaceId;
+      }, avatar);
+      const paired: Awaited<ReturnType<typeof connectPhone>>[] = [];
+      for (let index = 0; index < 2; index++) {
+        const invitation = await page.evaluate(() => window.api.mobileRemote.createInvite());
+        if (!invitation.ok) throw new Error('Desktop failed to create a one-time invitation');
+        const phone = await connectPhone(invitation.invite.link, signalingEndpoint);
+        phones.push(phone);
+        paired.push(phone);
+        const snapshot = getPayload(await phone.request({ type: 'snapshot' }), 'snapshot');
+        expect(snapshot.agents.find(agent => agent.workspaceId === workspaceId)?.icon).toBe(avatar);
+      }
+      expect(paired[0].hostId).toBe(paired[1].hostId);
+      expect(paired[0].credentialId).not.toBe(paired[1].credentialId);
+      await expect.poll(() => page.evaluate(() => window.api.mobileRemote.status().then(status =>
+        status.devices.filter(device => device.connected).length))).toBe(2);
+    }
+    expect(new Set(phones.map(phone => phone.hostId)).size).toBe(2);
+
+    const invalid = await fetch(signalingEndpoint, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'snapshot', hostId: phones[0].hostId }),
+    });
+    expect(invalid.status).toBe(400);
+
+    await rendezvous.close();
+    signalingClosed = true;
+    const snapshots = await Promise.all(phones.map(phone => phone.request({ type: 'snapshot' })));
+    expect(snapshots.map(response => getPayload(response, 'snapshot').type)).toEqual(Array(4).fill('snapshot'));
+  } finally {
+    await Promise.allSettled(phones.map(phone => phone.close()));
+    await Promise.allSettled(gateways.map(gateway => gateway.cleanup()));
+    if (!signalingClosed) await rendezvous.close();
   }
 });

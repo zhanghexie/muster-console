@@ -150,7 +150,7 @@
 | [features/memory-system.md](features/memory-system.md) | **按需Pi记忆系统**：可信候选→空资源五工具会话→自动事务准入，冲突暂停/取代、删除同义禁用、800ms已有向量比较、异步召回版本重检；历史ledger-only；当前目录单源，已移除旧库迁移；用户修订直接生效、停用/恢复/撤销及版本保护 |
 | [features/web-access.md](features/web-access.md) | **网页访问**：主进程 HTTP+WS 网关（静态页/`/media` 字节路由/token 鉴权）+ 渲染层 `window.api` web shim；浏览器远程会话（终端/GUI 聊天）。心跳半开重连、可靠 send 重发、caps 事件过滤、token 只认 query/Cookie；设置「远程访问」页展示网址/二维码/重新生成 |
 | [features/mobile-surface.md](features/mobile-surface.md) | **手机端表面** Web Access 手机版三级页面栈、needs_you 深链与推送、GUI 用户消息与排队、审批卡、PTY 邮箱回复、文件抽屉 |
-| [features/muster-mobile-app.md](features/muster-mobile-app.md) | **Muster 手机 App**：跨设备联系人与工作区图标、全局看板、原生富会话及输入框、独立配对、加密直连、可选公网信令 |
+| [features/muster-mobile-app.md](features/muster-mobile-app.md) | **Muster 手机 App**：跨设备联系人、原生富会话、独立配对、加密直连、可选 Cloudflare 或自托管公网信令 |
 | [features/multi-channel-messaging.md](features/multi-channel-messaging.md) | **多渠道消息接入**：工作区 Channels、共享平台来源、手机收发、独立工作台远程授权及 Office 任务；真账号证据分列 |
 | [features/feishu-remote-bridge.md](features/feishu-remote-bridge.md) | **旧飞书桥退役**：已移除独立桥、IPC、绑定与推送；飞书统一走 Channel，保留旧手机来源适配及重新接入说明 |
 | [features/client-mode-lease.md](features/client-mode-lease.md) | **clientMode 契约与 task-run 租约**：hello 强校验（`desktop-continuous\|web-remote-replayable` × deliveryProfile 严格配对，六类拒绝码）；owner/lease 词表（acquire/release、stream_mirror_gap/owner_lost）与互斥纯函数（他主未过期拒绝、过期 reclaim）；先立契约不实现全链路 relay |
