@@ -215,8 +215,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
     if (ready && message?.type === 'signalRoutes') signalRoutes = parseMobileSignalRoutes(message.routes) ?? signalRoutes;
     if (typeof message?.id === 'string') responses.set(message.id, { reply: frame.value as MobileResponse, bytes });
   });
-  async function requestMeasured(action: MobileAction) {
-    const id = `mobile-e2e-${++seq}`;
+  async function requestMeasured(action: MobileAction, id = `mobile-e2e-${++seq}`) {
     for (const frame of packMobileFrames({ ...action, id })) channel.send(frame);
     await expect.poll(() => responses.has(id), { timeout: 5000 }).toBe(true);
     const response = responses.get(id)!;
@@ -271,7 +270,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
           refusal.proof === sign(revocationKey, revocationAnswerProofInput(request, refusal));
       },
       requestMeasured,
-      async request(action: MobileAction): Promise<MobileResponse> { return (await requestMeasured(action)).reply; }
+      async request(action: MobileAction, id?: string): Promise<MobileResponse> { return (await requestMeasured(action, id)).reply; }
     };
   } catch (error) {
     await connection.close();
@@ -431,29 +430,48 @@ test('two paired desktop hosts isolate workers, models, attachments, and workspa
     expect(changed.messages).toEqual(complete.messages);
 
     const uploads = [
-      { name: '验证.png', mimeType: 'image/png', bytes: picture },
-      { name: '笔记.txt', mimeType: 'text/plain', bytes: Buffer.from(fileText) }
+      { fileId: randomBytes(16).toString('hex'), name: '验证.png', mimeType: 'image/png', bytes: picture },
+      { fileId: randomBytes(16).toString('hex'), name: '笔记.txt', mimeType: 'text/plain', bytes: Buffer.from(fileText) }
     ];
-    const attachmentIds: string[] = [];
-    for (const { name, mimeType, bytes } of uploads) {
-      const fileId = randomBytes(16).toString('hex');
-      attachmentIds.push(fileId);
-      getPayload(await first.phone.request({ type: 'upload', target: first.target, fileId, name, mimeType,
-        size: bytes.length, offset: 0, data: bytes.toString('base64') }), 'receipt');
+    const attachmentIds = uploads.map(file => file.fileId);
+    async function stageFiles(phone: Awaited<ReturnType<typeof connectPhone>>) {
+      for (const { fileId, name, mimeType, bytes } of uploads) {
+        getPayload(await phone.request({ type: 'upload', target: first.target, fileId, name, mimeType,
+          size: bytes.length, offset: 0, data: bytes.toString('base64') }), 'receipt');
+      }
     }
-    getPayload(await first.phone.request({ type: 'send', target: first.target, text: '', attachmentIds }), 'receipt');
+    const send = { type: 'send' as const, target: first.target, text: '', attachmentIds };
+    const requestId = randomBytes(16).toString('hex');
+    const grant = first.phone.reconnectLink();
+    await expect.poll(async () => {
+      await stageFiles(first.phone);
+      const result = await first.phone.request(send, requestId);
+      if (!result.ok && result.error.code !== 'busy') throw new Error(`Host rejected the first attachment send: ${result.error.code}`);
+      return result.ok;
+    }, { timeout: 12_000 }).toBe(true);
     await expect.poll(() => richInputs, { timeout: 8000 }).toEqual([{ model: 'mock-vision', hasImage: true }]);
-    await expect.poll(async () => getPayload(await first.phone.request({ type: 'thread', target: first.target }), 'thread').messages.at(-1)?.text,
+    // Treat the receipt as lost on the client. A phone recovering its draft
+    // re-uploads the same bytes before retrying the same request ID.
+    await first.phone.close();
+    const recovered = await connectPhone(grant);
+    phones.push(recovered);
+    expect(recovered.credentialId).toBe(first.phone.credentialId);
+    await stageFiles(recovered);
+    getPayload(await recovered.request(send, requestId), 'receipt');
+    await expect.poll(async () => getPayload(await recovered.request({ type: 'thread', target: first.target }), 'thread').messages.at(-1)?.text,
       { timeout: 8000 }).toBe(richOutput);
-    const withAttachments = getPayload(await first.phone.request({ ...latest, revision: changed.revision }), 'thread');
+    const withAttachments = getPayload(await recovered.request({ ...latest, revision: changed.revision }), 'thread');
     expect(withAttachments.revision).not.toBe(changed.revision);
     const { messages } = withAttachments;
     expect(messages.at(-1)?.parts).toMatchObject([{ kind: 'text', text: richOutput }]);
-    const media = messages.find(message => message.attachments?.length);
+    const mediaMessages = messages.filter(message => message.attachments?.length);
+    expect(mediaMessages).toHaveLength(1);
+    expect(richInputs).toEqual([{ model: 'mock-vision', hasImage: true }]);
+    const media = mediaMessages[0];
     expect(media?.attachments).toEqual(['验证.png', '笔记.txt']);
     const imageId = media?.images?.find(image => image.name === '验证.png')?.id;
     if (!media || !imageId) throw new Error('Uploaded image was not projected into the mobile transcript');
-    const image = getPayload(await first.phone.request({ type: 'image', target: first.target, messageId: media.id, imageId }), 'image');
+    const image = getPayload(await recovered.request({ type: 'image', target: first.target, messageId: media.id, imageId }), 'image');
     expect(await sharp(Buffer.from(image.data, 'base64')).metadata()).toMatchObject({ format: 'png', width: 48, height: 32 });
     expect(messages.every(message => !message.text.includes(fileText))).toBe(true);
   } finally {

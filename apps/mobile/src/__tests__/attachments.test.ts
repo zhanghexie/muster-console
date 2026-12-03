@@ -5,7 +5,7 @@ import { MOBILE_ATTACHMENT_CHUNK_BYTES, type MobileUploadAction } from '@muster/
 import { getDocumentAsync } from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { launchCameraAsync, launchImageLibraryAsync, PermissionStatus, requestCameraPermissionsAsync } from 'expo-image-picker';
-import { pickAttachments, uploadAttachment } from '../attachments';
+import { attachmentDraftPreviewsAvailable, pickAttachments, uploadAttachment } from '../attachments';
 import type { MobileDraftAttachment } from '../model';
 
 jest.mock('expo-crypto', () => ({ getRandomBytes: (length: number) => new Uint8Array(length).fill(17) }));
@@ -18,6 +18,19 @@ jest.mock('expo-image-picker', () => ({
 jest.mock('expo-document-picker', () => ({ getDocumentAsync: jest.fn() }));
 
 beforeEach(() => jest.clearAllMocks());
+
+test('identifies missing or truncated draft previews without opening file contents', () => {
+  const draft: MobileDraftAttachment = { id: '18'.repeat(16), uri: 'file:///cache/draft.txt', name: 'draft.txt', mimeType: 'text/plain', size: 12 };
+  const open = jest.fn();
+  jest.mocked(File).mockImplementationOnce(() => ({ exists: true, size: 12, open }) as unknown as File)
+    .mockImplementationOnce(() => ({ exists: false, size: 0, open }) as unknown as File)
+    .mockImplementationOnce(() => ({ exists: true, size: 7, open }) as unknown as File);
+  expect(attachmentDraftPreviewsAvailable([])).toBe(true);
+  expect(attachmentDraftPreviewsAvailable([draft])).toBe(true);
+  expect(attachmentDraftPreviewsAvailable([draft])).toBe(false);
+  expect(attachmentDraftPreviewsAvailable([draft])).toBe(false);
+  expect(open).not.toHaveBeenCalled();
+});
 
 test('native pickers select compatible images and cached files without reading their content', async () => {
   const open = jest.fn();

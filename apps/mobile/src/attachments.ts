@@ -66,6 +66,17 @@ export function attachmentIssue(attachments: readonly MobileDraftAttachment[], l
   return undefined;
 }
 
+export function attachmentDraftPreviewsAvailable(attachments: readonly MobileDraftAttachment[]): boolean {
+  try {
+    return attachments.every(draft => {
+      const file = new File(draft.uri);
+      return file.exists && file.size === draft.size;
+    });
+  } catch {
+    return false;
+  }
+}
+
 export async function uploadAttachment(draft: MobileDraftAttachment, target: MobileTarget, send: (upload: MobileUploadAction) => Promise<void>): Promise<void> {
   const file = new File(draft.uri);
   if (!file.exists || file.size !== draft.size) throw new Error(`「${draft.name}」已变更，请重新添加。`);

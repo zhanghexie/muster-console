@@ -27,6 +27,8 @@ export interface MobileOpenThread {
   error?: string;
   draftSaveError?: string;
   draftDenied?: boolean;
+  attachmentDraftReady?: boolean;
+  attachmentDraftError?: string;
 }
 
 export interface MobileModel {
@@ -54,7 +56,7 @@ export interface MobileModel {
   rememberDraftText(ref: MobileThreadRef, text: string): void;
   setModel?(ref: MobileThreadRef, modelId: string): Promise<void>;
   draftAttachments?(ref: MobileThreadRef): readonly MobileDraftAttachment[];
-  rememberDraftAttachments?(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): void;
+  rememberDraftAttachments?(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): Promise<void>;
   approve(ref: MobileThreadRef, approvalId: string, approved: boolean): Promise<void>;
   answer(ref: MobileThreadRef, questionId: string, answer: MobileQuestionReply): Promise<void>;
 }

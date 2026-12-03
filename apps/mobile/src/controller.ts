@@ -8,7 +8,7 @@ import {
   MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, formatMobileInvite, parseMobileInvite,
   type MobileInvite, type MobileSignalRoutes
 } from '@muster/mobile-protocol/wire';
-import { uploadAttachment } from './attachments';
+import { attachmentDraftPreviewsAvailable, uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
 import { ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type MobileCacheScope, type RecentActivity, type RecentConversationState, type TextSendAttempt } from './conversationCache';
 import { forgetHost, markHostRevoked, readHosts, saveHost, updateHostSignalRoutes } from './credentials';
@@ -39,6 +39,11 @@ interface TextDraft {
 }
 const NO_ATTACHMENTS: readonly MobileDraftAttachment[] = [];
 
+interface AttachmentDraft {
+  files?: readonly MobileDraftAttachment[];
+  pending?: Promise<unknown>;
+}
+
 interface RecentState {
   dismissed: Map<string, number>;
   pinned: Set<string>;
@@ -66,7 +71,7 @@ interface DeviceSlot {
   uncertain: Map<string, string>;
   mutations: Map<string, Promise<void>>;
   sendWrites: Map<string, Promise<unknown>>;
-  attachmentDrafts: Map<string, readonly MobileDraftAttachment[]>;
+  attachmentDrafts: Map<string, AttachmentDraft>;
   textDrafts: Map<string, TextDraft>;
 }
 
@@ -144,6 +149,10 @@ function messageFor(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+function draftHash(text: string): string {
+  return Buffer.from(sha256(Buffer.from(text, 'utf8'))).toString('hex');
+}
+
 function mergeMessages(older: MobileMessage[], newer: MobileMessage[]): MobileMessage[] {
   const byId = new Map(older.map(item => [item.id, item]));
   for (const item of newer) byId.set(item.id, item);
@@ -189,7 +198,7 @@ async function readDeviceSnapshot(connection: MobileConnection, knownRevision?: 
 }
 
 let mediaVersion = 0;
-function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
+function newSlot(invite: MobileInvite): DeviceSlot {
   return {
     invite,
     scope: { hostId: invite.host.id, credentialId: invite.credentialId },
@@ -203,7 +212,7 @@ function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
     mutations: new Map(),
     sendWrites: new Map(),
     textDrafts: new Map(),
-    attachmentDrafts: previous?.attachmentDrafts ?? new Map()
+    attachmentDrafts: new Map()
   };
 }
 
@@ -409,7 +418,7 @@ export class MobileController {
         if (threadSlot?.invite.host.id === ref.hostId) this.rememberDraftText(threadSlot, ref, text);
       },
       setModel: (ref, modelId) => this.mutate(ref, { type: 'setModel', target: { id: ref.id, kind: ref.kind }, modelId }),
-      draftAttachments: ref => this.slots.get(ref.hostId)?.attachmentDrafts.get(JSON.stringify([ref.kind, ref.id])) ?? NO_ATTACHMENTS,
+      draftAttachments: ref => this.slots.get(ref.hostId)?.attachmentDrafts.get(targetKey(ref))?.files ?? NO_ATTACHMENTS,
       rememberDraftAttachments: (ref, attachments) => this.rememberDraftAttachments(ref, attachments),
       approve: (ref, approvalId, approved) => this.mutate(ref, {
         type: 'approve', target: { id: ref.id, kind: ref.kind }, approvalId, approved
@@ -460,7 +469,7 @@ export class MobileController {
         void this.cache.forget(previous.scope).catch(() => {});
         if (this.detail?.view.ref.hostId === id) this.detail = undefined;
       }
-      const slot = newSlot(saved, previous);
+      const slot = newSlot(saved);
       slot.preferredEndpoint = result.endpoint;
       this.cache.allow(slot.scope);
       this.slots.set(id, slot);
@@ -811,10 +820,11 @@ export class MobileController {
     if (!slot) throw new Error('这台电脑已移除。');
     if (slot.view.state === 'revoked') throw new Error(slot.view.error ?? '电脑已撤销授权，请重新配对。');
     const key = targetKey(ref);
-    const detail: Detail = { view: { ref, hostName: slot.view.name, loading: true, draftSaveError: slot.textDrafts.get(key)?.error }, paged: false };
+    const detail: Detail = { view: { ref, hostName: slot.view.name, loading: true, draftSaveError: slot.textDrafts.get(key)?.error,
+      draftDenied: slot.deniedThreads.has(key) || undefined, attachmentDraftReady: false }, paged: false };
     this.flushActiveDraft();
     this.detail = detail;
-    const draft = this.restoreDraft(slot, ref);
+    const draft = this.restoreComposerDrafts(slot, detail);
     this.publish();
     const cached = this.cache.readThread(slot.scope, ref).then(data => {
       if (!data || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' ||
@@ -959,7 +969,8 @@ export class MobileController {
       this.detail.latestPageRevision = undefined;
       this.detail.cachedFirstMessageId = undefined;
       this.detail.paged = false;
-      this.detail.view = { ...this.detail.view, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message, loading: false };
+      this.detail.view = { ...this.detail.view, data: undefined, draftDenied: true, draftSaveError: undefined,
+        attachmentDraftReady: false, attachmentDraftError: undefined, error: error.message, loading: false };
     }
     this.publish();
     return true;
@@ -1012,7 +1023,7 @@ export class MobileController {
         // can contribute. A fast host must not overwrite the cached prefix.
         if (detail.cacheRead) await detail.cacheRead;
         if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection) return;
-        slot.deniedThreads.delete(key);
+        const recoveredDrafts = slot.deniedThreads.delete(key) || detail.view.draftDenied;
         const version = supportsRevisions ? undefined : JSON.stringify(latest);
         if (version !== undefined && detail.latestPageVersion === version && detail.view.data && !detail.view.error) {
           this.markRecentRead(detail, activityBeforeRequest);
@@ -1027,6 +1038,7 @@ export class MobileController {
         detail.view = { ...detail.view, data: next, draftDenied: undefined, loading: false, error: undefined };
         this.persistThread(slot, detail, next);
         this.markRecentRead(detail, activityBeforeRequest);
+        if (recoveredDrafts) void this.restoreComposerDrafts(slot, detail);
         this.publish();
       } catch (error) {
         if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(ref.hostId) !== slot ||
@@ -1133,6 +1145,28 @@ export class MobileController {
     });
   }
 
+  private async restoreComposerDrafts(slot: DeviceSlot, detail: Detail): Promise<void> {
+    const ref = detail.view.ref;
+    const current = () => this.detail === detail && this.slots.get(ref.hostId) === slot &&
+      slot.view.state !== 'revoked' && !slot.deniedThreads.has(targetKey(ref));
+    try {
+      await Promise.all([this.restoreDraft(slot, ref), this.attachmentWork(slot, ref, () => Promise.resolve())]);
+      const received = await this.editTextSendAttempts(slot, ref, attempts => ({ result: attempts.filter(attempt => attempt.cleanup) }));
+      for (const attempt of received) {
+        if (!attempt.cleanup || !await this.clearReceivedDraft(slot, ref, attempt.cleanup)) {
+          throw new Error('电脑已确认收到消息。请重新打开会话，重试清除已发草稿。');
+        }
+        await this.clearTextSend(slot, ref, attempt.fingerprint, attempt.id);
+      }
+      if (!current()) return;
+      detail.view = { ...detail.view, attachmentDraftReady: true, attachmentDraftError: undefined };
+    } catch (error) {
+      if (!current()) return;
+      detail.view = { ...detail.view, attachmentDraftError: messageFor(error, '附件草稿未能读取，请重新打开会话。') };
+    }
+    this.publish();
+  }
+
   private createDraft(slot: DeviceSlot, ref: MobileThreadRef): TextDraft {
     for (const [key, entry] of slot.textDrafts) {
       if (slot.textDrafts.size < DRAFT_MEMORY_ENTRIES) break;
@@ -1194,19 +1228,88 @@ export class MobileController {
     if (key !== undefined) {
       clearTimeout(slot.textDrafts.get(key)?.timer);
       slot.textDrafts.delete(key);
+      slot.attachmentDrafts.delete(key);
       return;
     }
     for (const draft of slot.textDrafts.values()) clearTimeout(draft.timer);
     slot.textDrafts.clear();
+    slot.attachmentDrafts.clear();
   }
 
-  private rememberDraftAttachments(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): void {
-    const drafts = this.slots.get(ref.hostId)?.attachmentDrafts;
-    if (!drafts) return;
-    const key = JSON.stringify([ref.kind, ref.id]);
-    if (attachments.length) drafts.set(key, attachments);
-    else drafts.delete(key);
+  private currentAttachmentDraft(slot: DeviceSlot, ref: MobileThreadRef, draft: AttachmentDraft): boolean {
+    const key = targetKey(ref);
+    return this.slots.get(ref.hostId) === slot && slot.view.state !== 'revoked' &&
+      !slot.deniedThreads.has(key) && slot.attachmentDrafts.get(key) === draft;
+  }
+
+  private publishAttachmentDraft(slot: DeviceSlot, ref: MobileThreadRef, draft: AttachmentDraft): void {
+    if (!this.currentAttachmentDraft(slot, ref, draft) || !this.detail || !sameTarget(this.detail.view.ref, ref)) return;
     this.publish();
+  }
+
+  private attachmentWork<T>(slot: DeviceSlot, ref: MobileThreadRef,
+    task: (draft: AttachmentDraft, files: readonly MobileDraftAttachment[]) => Promise<T>): Promise<T> {
+    const key = targetKey(ref);
+    let draft = slot.attachmentDrafts.get(key);
+    if (!draft) {
+      for (const [oldKey, entry] of slot.attachmentDrafts) {
+        if (slot.attachmentDrafts.size < DRAFT_MEMORY_ENTRIES) break;
+        if (!entry.pending) slot.attachmentDrafts.delete(oldKey);
+      }
+      draft = {};
+      slot.attachmentDrafts.set(key, draft);
+    }
+    const entry = draft;
+    const work = (entry.pending ?? Promise.resolve()).then(async () => {
+      if (!this.currentAttachmentDraft(slot, ref, entry)) throw new Error(DRAFT_CONNECTION_ERROR);
+      if (!entry.files || !attachmentDraftPreviewsAvailable(entry.files)) {
+        const previous = entry.files;
+        const restored = await this.cache.readAttachmentDraft(slot.scope, ref);
+        if (!this.currentAttachmentDraft(slot, ref, entry)) throw new Error(DRAFT_CONNECTION_ERROR);
+        if (previous?.length && !restored?.length) throw new Error('无法恢复附件草稿。请重新打开会话重试，并保留原文件。');
+        entry.files = restored ?? NO_ATTACHMENTS;
+        if (previous?.length) this.publishAttachmentDraft(slot, ref, entry);
+      }
+      return task(entry, entry.files);
+    });
+    const pending = work.catch(() => {});
+    entry.pending = pending;
+    void pending.then(() => { if (entry.pending === pending) entry.pending = undefined; });
+    return work;
+  }
+
+  private async writeAttachmentDraft(slot: DeviceSlot, ref: MobileThreadRef, draft: AttachmentDraft,
+    attachments: readonly MobileDraftAttachment[]): Promise<void> {
+    const saved = await this.cache.writeAttachmentDraft(slot.scope, ref, attachments);
+    if (!this.currentAttachmentDraft(slot, ref, draft)) throw new Error(DRAFT_CONNECTION_ERROR);
+    draft.files = saved;
+    this.publishAttachmentDraft(slot, ref, draft);
+  }
+
+  private async rememberDraftAttachments(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): Promise<void> {
+    const slot = this.slots.get(ref.hostId);
+    if (!slot) throw new Error(DRAFT_CONNECTION_ERROR);
+    await this.attachmentWork(slot, ref, draft => this.writeAttachmentDraft(slot, ref, draft, attachments));
+  }
+
+  private async finishDraftText(slot: DeviceSlot, draft: TextDraft): Promise<boolean> {
+    const revision = draft.revision;
+    this.flushDraft(slot, draft);
+    for (let pass = 0; pass < 2 && draft.savedRevision < revision && draft.writing; pass++) await draft.writing;
+    return draft.savedRevision >= revision || !this.isCurrentDraft(slot, draft);
+  }
+
+  private async clearReceivedDraft(slot: DeviceSlot, ref: MobileThreadRef, cleanup: NonNullable<TextSendAttempt['cleanup']>,
+    sentRevision?: number): Promise<boolean> {
+    await this.attachmentWork(slot, ref, async (entry, files) => {
+      const unsent = files.filter(file => !cleanup.attachmentIds.includes(file.id));
+      if (unsent.length !== files.length) await this.writeAttachmentDraft(slot, ref, entry, unsent);
+    });
+    const draft = slot.textDrafts.get(targetKey(ref));
+    if (!draft || !this.isCurrentDraft(slot, draft)) return true;
+    if (cleanup.textHash && draft.text !== undefined && (sentRevision === undefined || draft.revision === sentRevision) &&
+        draftHash(draft.text) === cleanup.textHash) this.rememberDraftText(slot, ref, '');
+    return this.finishDraftText(slot, draft);
   }
 
   private async send(ref: MobileThreadRef, text: string, attachments = NO_ATTACHMENTS): Promise<void> {
@@ -1215,26 +1318,71 @@ export class MobileController {
     const draft = slot?.textDrafts.get(targetKey(target));
     const sentRevision = draft?.text?.trim() === text.trim() ? draft?.revision : undefined;
     const attachmentIds = attachments.map(file => file.id);
-    const acknowledgeDraft = async (): Promise<boolean> => {
-      if (!slot || !draft || !this.isCurrentDraft(slot, draft)) return true;
+    if (!slot) throw new Error(DRAFT_CONNECTION_ERROR);
+    const acknowledgeDraft = async (attempt?: Pick<TextSendAttempt, 'fingerprint' | 'id'>): Promise<boolean> => {
+      if (attachmentIds.length && attempt) {
+        const textHash = draft && this.isCurrentDraft(slot, draft) && draft.revision === sentRevision && draft.text
+          ? draftHash(draft.text) : undefined;
+        const cleanup = { attachmentIds, ...(textHash ? { textHash } : {}) };
+        let recorded = false;
+        const markIncomplete = () => {
+          if (this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' || !this.detail ||
+              !sameTarget(this.detail.view.ref, ref) || slot.deniedThreads.has(targetKey(ref))) return;
+          this.detail.view = {
+            ...this.detail.view,
+            attachmentDraftReady: recorded ? false : this.detail.view.attachmentDraftReady,
+            attachmentDraftError: recorded
+              ? '电脑已确认收到消息。请重新打开会话，重试清除已发草稿。'
+              : '电脑已确认收到消息。草稿暂未清除，请重试同一次发送。',
+          };
+          this.publish();
+        };
+        try {
+          await this.editTextSendAttempts(slot, ref, attempts => {
+            const index = attempts.findIndex(item => item.id === attempt.id && item.fingerprint === attempt.fingerprint);
+            if (index < 0) throw new Error('无法保留已确认发送的清理记录。');
+            return { attempts: attempts.map((item, at) => at === index ? { ...item, cleanup } : item), result: undefined };
+          });
+          recorded = true;
+          if (await this.clearReceivedDraft(slot, ref, cleanup, sentRevision)) {
+            if (this.slots.get(ref.hostId) === slot && this.detail && sameTarget(this.detail.view.ref, ref) &&
+                this.detail.view.attachmentDraftReady) {
+              this.detail.view = { ...this.detail.view, attachmentDraftError: undefined };
+              this.publish();
+            }
+            return true;
+          }
+        } catch {
+          // Preserve the retry until both parts of the acknowledged draft are durable.
+        }
+        markIncomplete();
+        return false;
+      }
+      if (!draft || !this.isCurrentDraft(slot, draft)) return true;
       if (sentRevision !== undefined && draft.revision === sentRevision) this.rememberDraftText(slot, ref, '');
       // The completed send keeps its retry identity until the older draft can
       // no longer reappear after a cold launch.
-      const revision = draft.revision;
-      this.flushDraft(slot, draft);
-      for (let pass = 0; pass < 2 && draft.savedRevision < revision && draft.writing; pass++) await draft.writing;
-      return draft.savedRevision >= revision || !this.isCurrentDraft(slot, draft);
+      return this.finishDraftText(slot, draft);
     };
     let uploadConnection: MobileConnection | undefined;
     try {
       await this.mutate(ref, { type: 'send', target, text, ...(attachments.length ? { attachmentIds } : {}) }, attachments.length ? async connection => {
+        if (draft && this.isCurrentDraft(slot, draft) && draft.revision === sentRevision &&
+            !await this.finishDraftText(slot, draft)) throw new Error('文字草稿未能保存，请重试发送。');
         uploadConnection = connection;
-        for (const attachment of attachments) {
-          await uploadAttachment(attachment, target, async action => {
-            const result = await connection.request(action);
-            if (result.type !== 'receipt') throw new Error('电脑未确认收到附件，草稿已保留。');
+        await this.attachmentWork(slot, ref, async (_draft, files) => {
+          const saved = attachmentIds.map(id => {
+            const file = files.find(item => item.id === id);
+            if (!file) throw new Error('附件草稿已更改，请核对后重新发送。');
+            return file;
           });
-        }
+          for (const attachment of saved) {
+            await uploadAttachment(attachment, target, async action => {
+              const result = await connection.request(action);
+              if (result.type !== 'receipt') throw new Error('电脑未确认收到附件，草稿已保留。');
+            });
+          }
+        });
       } : undefined, acknowledgeDraft);
     } catch (error) {
       if (uploadConnection?.online) {
@@ -1242,15 +1390,10 @@ export class MobileController {
       }
       throw error;
     }
-    const key = JSON.stringify([ref.kind, ref.id]);
-    const current = this.slots.get(ref.hostId)?.attachmentDrafts.get(key) ?? NO_ATTACHMENTS;
-    if (current.some(item => attachmentIds.includes(item.id))) {
-      this.rememberDraftAttachments(ref, current.filter(item => !attachmentIds.includes(item.id)));
-    }
   }
 
   private async mutate(ref: MobileThreadRef, action: MobileAction, beforeSend?: (connection: MobileConnection) => Promise<void>,
-    acknowledgeDraft?: () => Promise<boolean>): Promise<void> {
+    acknowledgeDraft?: (attempt?: Pick<TextSendAttempt, 'fingerprint' | 'id'>) => Promise<boolean>): Promise<void> {
     this.updateNetworkRoute(this.readNetworkRoute());
     const slot = this.slots.get(ref.hostId);
     if (!slot) throw new Error(DRAFT_CONNECTION_ERROR);
@@ -1265,11 +1408,12 @@ export class MobileController {
         this.updateNetworkRoute(this.readNetworkRoute());
         if (slot.connection !== connection || !connection.online) throw new Error('网络已切换，当前操作已保留。连接恢复后可重新提交。');
       }
-      const fingerprint = action.type === 'send' && !action.attachmentIds?.length
-        ? Buffer.from(sha256(Buffer.from(key, 'utf8'))).toString('hex') : undefined;
+      const fingerprint = action.type === 'send' ? draftHash(key) : undefined;
       const id = fingerprint ? await this.reserveTextSend(slot, ref, fingerprint) : slot.uncertain.get(key) ?? randomHex(16);
-      if (!beforeSend) {
-        this.updateNetworkRoute(this.readNetworkRoute());
+      this.updateNetworkRoute(this.readNetworkRoute());
+      if (beforeSend) {
+        if (slot.connection !== connection || !connection.online) throw new Error('网络已切换，当前操作已保留。连接恢复后可重新提交。');
+      } else {
         while (slot.connection !== connection || !connection.online) {
           connection = await this.mutationConnection(slot, ref, deadline);
           this.updateNetworkRoute(this.readNetworkRoute());
@@ -1314,6 +1458,7 @@ export class MobileController {
 
   private reserveTextSend(slot: DeviceSlot, ref: MobileThreadRef, fingerprint: string): Promise<string> {
     return this.editTextSendAttempts(slot, ref, attempts => {
+      if (attempts.some(attempt => attempt.cleanup)) throw new Error('请重新打开会话，清除已发草稿后重试。');
       const earlier = attempts.find(attempt => attempt.fingerprint === fingerprint);
       if (earlier) return { result: earlier.id };
       if (attempts.length >= TEXT_SEND_ATTEMPT_LIMIT) throw new Error('这个会话有过多未确认发送，请先核对电脑上的记录。');
@@ -1350,7 +1495,7 @@ export class MobileController {
   }
 
   private async sendMutation(slot: DeviceSlot, connection: MobileConnection, ref: MobileThreadRef, action: MobileAction,
-    key: string, id: string, fingerprint?: string, acknowledgeDraft?: () => Promise<boolean>): Promise<void> {
+    key: string, id: string, fingerprint?: string, acknowledgeDraft?: (attempt?: Pick<TextSendAttempt, 'fingerprint' | 'id'>) => Promise<boolean>): Promise<void> {
     if (!fingerprint) slot.uncertain.set(key, id);
     const complete = async () => {
       if (fingerprint) await this.clearTextSend(slot, ref, fingerprint, id).catch(() => {});
@@ -1366,7 +1511,7 @@ export class MobileController {
       }
       throw new Error('未收到电脑确认。请先核对会话，再重新提交同一操作。');
     }
-    const draftSafe = await acknowledgeDraft?.();
+    const draftSafe = await acknowledgeDraft?.(fingerprint ? { fingerprint, id } : undefined);
     if (draftSafe !== false) await complete();
     const detail = this.detail;
     if (detail && sameTarget(detail.view.ref, ref)) {

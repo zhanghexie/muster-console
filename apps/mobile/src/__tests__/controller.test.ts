@@ -1,9 +1,11 @@
+import { Buffer } from 'buffer';
+import { sha256 } from '@noble/hashes/sha2.js';
 import type { MobileAction, MobileConversation, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
 import { formatMobileInvite, type MobileInvite, type MobileSignalRoutes } from '@muster/mobile-protocol/wire';
 import { MobileActionError, MobileConnectionError } from '../connection';
 import { MobileController } from '../controller';
 import type { RecentConversationState, TextSendAttempt } from '../conversationCache';
-import type { MobileThreadRef } from '../model';
+import type { MobileDraftAttachment, MobileThreadRef } from '../model';
 
 const mockConnect = jest.fn();
 const mockReadHosts = jest.fn();
@@ -14,6 +16,10 @@ const mockSnapshot = jest.fn();
 const mockThread = jest.fn();
 const mockReadDraft = jest.fn();
 const mockWriteDraft = jest.fn();
+const mockReadAttachmentDraft = jest.fn();
+const mockWriteAttachmentDraft = jest.fn();
+const mockUploadAttachment = jest.fn();
+const mockAttachmentDraftPreviewsAvailable = jest.fn();
 const mockReadTextSendAttempts = jest.fn();
 const mockWriteTextSendAttempts = jest.fn();
 const mockRandomId = jest.fn();
@@ -45,7 +51,10 @@ jest.mock('../credentials', () => ({
   forgetHost: () => Promise.resolve(),
   markHostRevoked: (...args: unknown[]) => mockMarkRevoked(...args),
 }));
-jest.mock('../attachments', () => ({}));
+jest.mock('../attachments', () => ({
+  uploadAttachment: (...args: unknown[]) => mockUploadAttachment(...args),
+  attachmentDraftPreviewsAvailable: (...args: unknown[]) => mockAttachmentDraftPreviewsAvailable(...args),
+}));
 jest.mock('../receivedImages', () => ({ ReceivedImages: class {
   forgetScope = mockForgetImages;
   forgetThread = mockForgetThreadImages;
@@ -60,6 +69,8 @@ jest.mock('../conversationCache', () => ({
     readThread = mockThread;
     readDraft = mockReadDraft;
     writeDraft = mockWriteDraft;
+    readAttachmentDraft = mockReadAttachmentDraft;
+    writeAttachmentDraft = mockWriteAttachmentDraft;
     readTextSendAttempts = mockReadTextSendAttempts;
     writeTextSendAttempts = mockWriteTextSendAttempts;
     readRecentState = mockRecentState;
@@ -87,6 +98,10 @@ const thread: MobileThread = { ...active, type: 'thread', canSend: true, message
 }] };
 const snapshot = (conversation = active): MobileSnapshot => ({ type: 'snapshot', agents: [conversation, empty], conversations: [] });
 const ref: MobileThreadRef = { hostId: host, ...active.target };
+const localAttachment: MobileDraftAttachment = {
+  id: '1'.repeat(32), name: '草稿.png', uri: 'file:///isolated-cache/draft.png', mimeType: 'image/png', size: 128,
+};
+const draftFingerprint = (text: string) => Buffer.from(sha256(Buffer.from(text))).toString('hex');
 const message = (id: string, createdAt: number, text = id): MobileThread['messages'][number] =>
   ({ id, role: 'assistant', text, createdAt });
 const historyPage = (messages: MobileThread['messages'], olderThan?: number): MobileThread =>
@@ -142,6 +157,10 @@ beforeEach(() => {
   mockThread.mockResolvedValue(thread);
   mockReadDraft.mockResolvedValue(undefined);
   mockWriteDraft.mockResolvedValue(undefined);
+  mockReadAttachmentDraft.mockResolvedValue(undefined);
+  mockWriteAttachmentDraft.mockImplementation(async (_scope, _target, files: readonly MobileDraftAttachment[]) => files);
+  mockUploadAttachment.mockResolvedValue(undefined);
+  mockAttachmentDraftPreviewsAvailable.mockReturnValue(true);
   mockReadTextSendAttempts.mockResolvedValue([]);
   mockWriteTextSendAttempts.mockResolvedValue(undefined);
   mockRandomId.mockReset().mockReturnValue('a'.repeat(32));
@@ -161,6 +180,199 @@ test('restores conversation text and contacts while offline and omits untouched 
   expect(client.getSnapshot().recent).toEqual([ref]);
   await client.getSnapshot().openThread(ref);
   expect(client.getSnapshot().thread?.data?.messages[0]?.text).toBe('保存过的消息');
+});
+
+test('restores a staged attachment on an offline cold open and keeps it when a draft edit fails', async () => {
+  mockReadAttachmentDraft.mockResolvedValue([localAttachment]);
+  mockWriteAttachmentDraft.mockRejectedValueOnce(new Error('手机空间不足'));
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  const model = client.getSnapshot();
+  expect(model.thread?.attachmentDraftReady).toBe(true);
+  expect(model.draftAttachments?.(ref)).toEqual([localAttachment]);
+  expect(mockReadAttachmentDraft).toHaveBeenCalledWith({ hostId: host, credentialId: invite(host).credentialId }, ref);
+  await expect(model.rememberDraftAttachments?.(ref, [])).rejects.toThrow('手机空间不足');
+  expect(client.getSnapshot().draftAttachments?.(ref)).toEqual([localAttachment]);
+  expect(mockConnect).not.toHaveBeenCalled();
+});
+
+test('recovers vanished staged previews on reopen and send without restarting the controller', async () => {
+  const reopened = { ...localAttachment, uri: 'file:///isolated-cache/reopened.png' };
+  const forUpload = { ...localAttachment, uri: 'file:///isolated-cache/upload.png' };
+  const available = new Set([localAttachment.uri, reopened.uri, forUpload.uri]);
+  mockAttachmentDraftPreviewsAvailable.mockImplementation((files: MobileDraftAttachment[]) => files.every(file => available.has(file.uri)));
+  mockReadAttachmentDraft.mockResolvedValueOnce([localAttachment]).mockResolvedValueOnce([reopened]).mockResolvedValueOnce([forUpload]);
+  let stored: readonly TextSendAttempt[] = [];
+  mockReadTextSendAttempts.mockImplementation(async () => stored);
+  mockWriteTextSendAttempts.mockImplementation(async (_scope, _target, next: readonly TextSendAttempt[]) => { stored = next; });
+  const request = jest.fn(async (action: MobileAction) => action.type === 'send' ? { type: 'receipt' }
+    : (action.type === 'thread' ? thread : snapshot()));
+  mockConnect.mockResolvedValue({
+    connection: { online: true, close: jest.fn(), request }, host: invite(host).host, endpoint: invite(host).endpoints[0],
+  });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  client.getSnapshot().closeThread();
+  await client.getSnapshot().openThread(ref);
+  expect(mockReadAttachmentDraft).toHaveBeenCalledTimes(1);
+
+  available.delete(localAttachment.uri);
+  client.getSnapshot().closeThread();
+  await client.getSnapshot().openThread(ref);
+  expect(client.getSnapshot().draftAttachments?.(ref)).toEqual([reopened]);
+
+  available.delete(reopened.uri);
+  await client.getSnapshot().send(ref, '', [reopened]);
+  expect(mockUploadAttachment).toHaveBeenCalledWith(forUpload, active.target, expect.any(Function));
+  expect(mockReadAttachmentDraft).toHaveBeenCalledTimes(3);
+  expect(request).toHaveBeenCalledWith({ type: 'send', target: active.target, text: '', attachmentIds: [forUpload.id] }, expect.any(String));
+});
+
+test('reports missing durable attachment data without dropping the in-memory draft', async () => {
+  mockReadAttachmentDraft.mockResolvedValueOnce([localAttachment]).mockResolvedValue(undefined);
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  mockAttachmentDraftPreviewsAvailable.mockReturnValue(false);
+  await client.getSnapshot().openThread(ref);
+  expect(client.getSnapshot().thread?.attachmentDraftReady).toBe(false);
+  expect(client.getSnapshot().thread?.attachmentDraftError).toContain('无法恢复附件草稿');
+  expect(client.getSnapshot().draftAttachments?.(ref)).toEqual([localAttachment]);
+  expect(mockWriteAttachmentDraft).not.toHaveBeenCalled();
+});
+
+test('restores composer access in place after the host makes an unavailable conversation readable', async () => {
+  jest.useFakeTimers();
+  let denied = true;
+  mockReadAttachmentDraft.mockResolvedValueOnce([localAttachment]).mockResolvedValue(undefined);
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'thread' && denied) throw new MobileActionError('会话不存在', 'not_found');
+    return action.type === 'thread' ? thread : snapshot();
+  });
+  mockConnect.mockResolvedValue({
+    connection: { online: true, close: jest.fn(), request }, host: invite(host).host, endpoint: invite(host).endpoints[0],
+  });
+  const client = new MobileController();
+  client.setForeground(true);
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.draftDenied).toBe(true);
+  expect(client.getSnapshot().draftAttachments?.(ref)).toEqual([]);
+  denied = false;
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(client.getSnapshot().thread?.data).toEqual(thread);
+  expect(client.getSnapshot().thread?.attachmentDraftReady).toBe(true);
+  expect(client.getSnapshot().draftAttachments?.(ref)).toEqual([]);
+  client.setForeground(false);
+});
+
+test('an attachment send with a lost receipt reuploads the frozen file and reuses its ID after restart', async () => {
+  const expectedText = '带图草稿';
+  let text = '';
+  let files: readonly MobileDraftAttachment[] = [localAttachment];
+  let stored: readonly TextSendAttempt[] = [];
+  mockReadDraft.mockImplementation(async () => text);
+  mockWriteDraft.mockImplementation(async (_scope, _target, value: string) => { text = value; });
+  mockReadAttachmentDraft.mockImplementation(async () => files);
+  mockWriteAttachmentDraft.mockImplementation(async (_scope, _target, next: readonly MobileDraftAttachment[]) => {
+    expect(stored[0]?.cleanup).toEqual({ attachmentIds: [localAttachment.id],
+      textHash: draftFingerprint(expectedText) });
+    files = next;
+    return files;
+  });
+  mockReadTextSendAttempts.mockImplementation(async () => stored);
+  mockWriteTextSendAttempts.mockImplementation(async (_scope, _target, next: readonly TextSendAttempt[]) => { stored = next; });
+  const ids: string[] = [];
+  const request = jest.fn(async (action: MobileAction, id?: string) => {
+    if (action.type === 'thread') return thread;
+    if (action.type === 'send') {
+      expect(action.attachmentIds).toEqual([localAttachment.id]);
+      expect(stored[0]?.id).toBe(id);
+      expect(text).toBe(expectedText);
+      ids.push(id!);
+      if (ids.length === 1) throw new Error('确认回复丢失');
+      return { type: 'receipt' };
+    }
+    return action.type === 'discardUploads' ? { type: 'receipt' } : snapshot();
+  });
+  mockConnect.mockImplementation(async () => ({
+    connection: { online: true, close: jest.fn(), request }, host: invite(host).host, endpoint: invite(host).endpoints[0],
+  }));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  client.getSnapshot().rememberDraftText(ref, expectedText);
+  await expect(client.getSnapshot().send(ref, expectedText, [localAttachment])).rejects.toThrow('未收到电脑确认');
+  expect(files).toEqual([localAttachment]);
+  expect(stored[0]?.cleanup).toBeUndefined();
+  mockRandomId.mockReturnValue('f'.repeat(32));
+
+  const restarted = new MobileController();
+  await restarted.start();
+  await restarted.getSnapshot().openThread(ref);
+  await restarted.getSnapshot().send(ref, text, restarted.getSnapshot().draftAttachments?.(ref));
+  expect(ids).toEqual(['a'.repeat(32), 'a'.repeat(32)]);
+  expect(mockUploadAttachment.mock.calls.map(([file]) => file)).toEqual([localAttachment, localAttachment]);
+  expect(text).toBe('');
+  expect(files).toEqual([]);
+  expect(stored).toEqual([]);
+});
+
+test('keeps both draft parts and the retry ID when persisting the receipt marker fails', async () => {
+  let stored: readonly TextSendAttempt[] = [];
+  mockReadDraft.mockResolvedValue('一并发送');
+  mockReadAttachmentDraft.mockResolvedValue([localAttachment]);
+  mockReadTextSendAttempts.mockImplementation(async () => stored);
+  mockWriteTextSendAttempts.mockImplementation(async (_scope, _target, next: readonly TextSendAttempt[]) => {
+    if (next.some(item => item.cleanup)) throw new Error('手机无法保存确认记录');
+    stored = next;
+  });
+  const request = jest.fn(async (action: MobileAction) => action.type === 'send'
+    ? { type: 'receipt' } : (action.type === 'thread' ? thread : snapshot()));
+  mockConnect.mockResolvedValue({
+    connection: { online: true, close: jest.fn(), request }, host: invite(host).host, endpoint: invite(host).endpoints[0],
+  });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await client.getSnapshot().send(ref, '一并发送', [localAttachment]);
+  expect(client.getSnapshot().draftText(ref)).toBe('一并发送');
+  expect(client.getSnapshot().draftAttachments?.(ref)).toEqual([localAttachment]);
+  expect(mockWriteAttachmentDraft).not.toHaveBeenCalled();
+  expect(mockWriteDraft).not.toHaveBeenCalled();
+  expect(stored).toEqual([{ fingerprint: expect.any(String), id: 'a'.repeat(32) }]);
+  expect(client.getSnapshot().thread?.attachmentDraftError).toContain('请重试同一次发送');
+});
+
+test.each([
+  ['matching text left after the attachment clear', ' 已发出的文字 ', [], '', []],
+  ['a sent attachment left with newer text and a newer file', '新写入的文字', [
+    localAttachment, { ...localAttachment, id: '2'.repeat(32) },
+  ], '新写入的文字', ['2'.repeat(32)]],
+] as const)('recovers an acknowledged attachment send after a cold launch with %s', async (_scenario, savedText, savedFiles, wantedText, wantedIds) => {
+  const acknowledged: TextSendAttempt = { fingerprint: '1'.repeat(64), id: '2'.repeat(32), cleanup: {
+    attachmentIds: [localAttachment.id],
+    textHash: draftFingerprint(' 已发出的文字 '),
+  } };
+  mockReadDraft.mockResolvedValue(savedText);
+  mockReadAttachmentDraft.mockResolvedValue(savedFiles);
+  mockReadTextSendAttempts.mockResolvedValue([acknowledged]);
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  const opening = client.getSnapshot().openThread(ref);
+  expect(client.getSnapshot().thread?.attachmentDraftReady).toBe(false);
+  await opening;
+  expect(client.getSnapshot().thread?.attachmentDraftReady).toBe(true);
+  expect(client.getSnapshot().draftText(ref)).toBe(wantedText);
+  expect(client.getSnapshot().draftAttachments?.(ref).map(file => file.id)).toEqual(wantedIds);
+  expect(mockWriteTextSendAttempts).toHaveBeenLastCalledWith(expect.anything(), ref, []);
+  expect(mockUploadAttachment).not.toHaveBeenCalled();
 });
 
 test('remembers current authenticated dialing routes across disconnect and relaunch without replacing the grant', async () => {

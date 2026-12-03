@@ -3,8 +3,11 @@ import { Buffer } from 'buffer';
 import { aesDecryptAsync, aesEncryptAsync, AESEncryptionKey, AESKeySize, AESSealedData } from 'expo-crypto';
 import { Directory, File, Paths } from 'expo-file-system';
 import * as SecureStore from 'expo-secure-store';
-import { MOBILE_IMAGE_MAX_BYTES, type MobileAction, type MobileConversation, type MobileMessage, type MobileSnapshot, type MobileTarget, type MobileThread } from '@muster/mobile-protocol';
-import { MOBILE_DRAFT_TEXT_LIMIT } from './model';
+import { MOBILE_ATTACHMENT_MAX_FILES, MOBILE_IMAGE_MAX_BYTES, type MobileAction, type MobileConversation, type MobileMessage, type MobileSnapshot, type MobileTarget, type MobileThread } from '@muster/mobile-protocol';
+import { MOBILE_CREDENTIAL_ID } from '@muster/mobile-protocol/wire';
+import { ATTACHMENT_DRAFT_MAX_BYTES, EMPTY_ATTACHMENT_DRAFT_BYTES, openAttachmentDraft, prepareAttachmentDraft,
+  readAttachmentSource, writeAttachmentRecord } from './attachmentDraftStorage';
+import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDraftAttachment } from './model';
 
 export interface MobileCacheScope {
   hostId: string;
@@ -12,6 +15,7 @@ export interface MobileCacheScope {
 }
 
 const DIRECTORY = 'muster-offline-v1';
+const ATTACHMENT_PREVIEW_DIRECTORY = 'muster-attachment-drafts-v1';
 const SECURE_OPTIONS: SecureStore.SecureStoreOptions = {
   keychainService: 'com.muster.mobile.offline-cache',
   keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
@@ -22,7 +26,7 @@ const secureKey = (scope: string) => 'muster.mobile.offline.v1.' + scope;
 const digest = (bytes: Uint8Array) => Buffer.from(sha256(bytes)).toString('hex');
 const threadKey = (target: MobileTarget) => digest(Buffer.from(JSON.stringify([target.kind, target.id])));
 const aad = (scope: string, key: string) => Uint8Array.from(Buffer.from(`${DIRECTORY}:${scope}:${key}`));
-const RECORD = /^([a-f\d]{64})\.(snapshot|recents|(?:(?:draft|send)-)?[a-f\d]{64}|(?:image|avatar)-[a-f\d]{64}-[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
+const RECORD = /^([a-f\d]{64})\.(snapshot|recents|(?:(?:draft|send|attachments)-)?[a-f\d]{64}|(?:image|avatar)-[a-f\d]{64}-[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
 const THREAD_MARKER = /^([a-f\d]{64}\.[a-f\d]{64})\.removed$/;
 const KEY_DATA = /^[a-f\d]{64}$/;
 const AES_OVERHEAD = 28;
@@ -35,9 +39,13 @@ const DRAFT_ENTRIES = 64;
 const EMPTY_DRAFT_BYTES = Buffer.byteLength(JSON.stringify({ type: 'draft', text: '' })) + AES_OVERHEAD;
 const EMPTY_SEND_BYTES = Buffer.byteLength(JSON.stringify({ type: 'sends', attempts: [] })) + AES_OVERHEAD;
 export const TEXT_SEND_ATTEMPT_LIMIT = 64;
-const TEXT_SEND_RECORD_BYTES = 8 * 1024;
+const TEXT_SEND_RECORD_BYTES = 40 * 1024;
 const TEXT_SEND_TOTAL_BYTES = 4 * 1024 * 1024;
 const TXT_SEND_FAILURE = '无法保存本机发送状态，草稿已保留。';
+const ATTACHMENT_SAVE_FAILURE = '无法保存附件草稿，之前保存的附件仍保留。';
+const ATTACHMENT_READ_FAILURE = '无法读取已保存的附件草稿，请重试或移除后重新添加。';
+const ATTACHMENT_CACHE_FULL = '手机附件草稿空间已满，请先发送或移除其他会话的附件。';
+const ATTACHMENT_LIMITS = { bytes: 96 * 1024 * 1024, entries: 64 };
 const MEDIA_LIMITS = { bytes: 48 * 1024 * 1024, entries: 96 };
 const LIMITS = {
   totalBytes: 24 * 1024 * 1024,
@@ -57,7 +65,11 @@ export interface RecentConversationState {
 }
 type RecentRecord = RecentConversationState & { type: 'recents' };
 type DraftRecord = { type: 'draft'; text: string };
-export type TextSendAttempt = { fingerprint: string; id: string };
+export type TextSendAttempt = {
+  fingerprint: string;
+  id: string;
+  cleanup?: { attachmentIds: readonly string[]; textHash?: string };
+};
 type SendRecord = { type: 'sends'; attempts: readonly TextSendAttempt[] };
 type CachedValue = MobileSnapshot | MobileThread | DraftRecord | SendRecord | RecentRecord;
 export type ReceivedMediaAction = Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>;
@@ -71,14 +83,26 @@ const idOf = (scope: string, key: string) => `${scope}.${key}`;
 const isMediaKey = (key: string) => key.startsWith('image-') || key.startsWith('avatar-');
 const isDraftKey = (key: string) => key.startsWith('draft-');
 const draftKey = (target: MobileTarget) => 'draft-' + threadKey(target);
+const isAttachmentDraftKey = (key: string) => key.startsWith('attachments-');
+const attachmentDraftKey = (target: MobileTarget) => 'attachments-' + threadKey(target);
 const isSendKey = (key: string) => key.startsWith('send-');
 const sendKey = (target: MobileTarget) => 'send-' + threadKey(target);
 
 function validTextSendAttempts(attempts: readonly TextSendAttempt[]): boolean {
   return Array.isArray(attempts) && attempts.length <= TEXT_SEND_ATTEMPT_LIMIT &&
     attempts.every(item => typeof item?.fingerprint === 'string' && KEY_DATA.test(item.fingerprint) &&
-      typeof item.id === 'string' && /^[a-f\d]{32}$/.test(item.id)) &&
+      typeof item.id === 'string' && MOBILE_CREDENTIAL_ID.test(item.id) &&
+      (item.cleanup === undefined || validSendCleanup(item.cleanup))) &&
     new Set(attempts.map(item => item.fingerprint)).size === attempts.length;
+}
+
+function validSendCleanup(cleanup: NonNullable<TextSendAttempt['cleanup']>): boolean {
+  if (!cleanup || typeof cleanup !== 'object' || Object.keys(cleanup).some(field => field !== 'attachmentIds' && field !== 'textHash')) return false;
+  const { attachmentIds, textHash } = cleanup;
+  return Array.isArray(attachmentIds) && attachmentIds.length <= MOBILE_ATTACHMENT_MAX_FILES &&
+    attachmentIds.every(id => typeof id === 'string' && MOBILE_CREDENTIAL_ID.test(id)) &&
+    new Set(attachmentIds).size === attachmentIds.length &&
+    (textHash === undefined || typeof textHash === 'string' && KEY_DATA.test(textHash));
 }
 
 function mediaKey(action: ReceivedMediaAction): string {
@@ -92,6 +116,7 @@ function threadGroup(record: string): string | undefined {
   if (!scope || !key) return undefined;
   if (key.startsWith('image-')) return idOf(scope, key.slice(6, 70));
   if (isDraftKey(key)) return idOf(scope, key.slice(6));
+  if (isAttachmentDraftKey(key)) return idOf(scope, key.slice('attachments-'.length));
   if (isSendKey(key)) return idOf(scope, key.slice(5));
   if (KEY_DATA.test(key)) return idOf(scope, key);
   return undefined;
@@ -185,7 +210,7 @@ async function eraseKey(scope: string): Promise<void> {
   catch { await SecureStore.setItemAsync(secureKey(scope), 'revoked', SECURE_OPTIONS); }
 }
 
-/** Device-only encrypted conversations and text drafts. Pairing grants live in SecureStore. */
+/** Device-only encrypted conversations and drafts. Pairing grants live in SecureStore. */
 export class ConversationCache {
   private readonly entries = new Map<string, Entry>();
   private readonly scopes = new Map<string, symbol>();
@@ -197,7 +222,8 @@ export class ConversationCache {
   private startup?: Promise<void>;
   private stamp = 0;
 
-  constructor(private readonly limits = LIMITS, private readonly mediaLimits = MEDIA_LIMITS) {}
+  constructor(private readonly limits = LIMITS, private readonly mediaLimits = MEDIA_LIMITS,
+    private readonly attachmentLimits = ATTACHMENT_LIMITS) {}
 
   initialize(scopes: readonly MobileCacheScope[]): Promise<void> {
     return this.startup ??= this.start(scopes);
@@ -206,6 +232,7 @@ export class ConversationCache {
   private start(scopes: readonly MobileCacheScope[]): Promise<void> {
     for (const scope of scopes) this.allow(scope);
     return this.serialize(async () => {
+      this.purgeAttachmentPreviews();
       const folder = this.directory();
       if (!folder.exists) return;
       const orphanScopes = new Set<string>();
@@ -260,6 +287,7 @@ export class ConversationCache {
     // Invalidate access immediately, including reads already decrypting data.
     this.scopes.delete(id);
     this.keys.delete(id);
+    this.purgeAttachmentPreviews(`${id}.`);
     return this.serialize(async () => {
       try { await eraseKey(id); }
       finally {
@@ -298,6 +326,7 @@ export class ConversationCache {
     const id = idOf(scopeToken, threadKey(target));
     for (const [record, operation] of this.operations) if (threadGroup(record) === id) operation.revision += 1;
     this.blockedThreads.add(id);
+    this.purgeAttachmentPreviews(`${id}.`);
     const marker = this.threadMarker(id);
     // A zero-length marker makes the removal durable even if the process dies
     // during encryption, an awaited rename, or before the queued purge runs.
@@ -328,6 +357,113 @@ export class ConversationCache {
   writeDraft(scope: MobileCacheScope, target: MobileTarget, text: string): Promise<void> {
     return this.write(scope, draftKey(target), () =>
       text.length <= MOBILE_DRAFT_TEXT_LIMIT ? encode({ type: 'draft', text }) : undefined, '草稿未能保存到手机。');
+  }
+
+  readAttachmentDraft(scope: MobileCacheScope, target: MobileTarget): Promise<readonly MobileDraftAttachment[] | undefined> {
+    const token = scopeId(scope);
+    const generation = token && this.scopes.get(token);
+    if (!token || !generation) return Promise.resolve(undefined);
+    const key = attachmentDraftKey(target);
+    const id = idOf(token, key);
+    const group = idOf(token, threadKey(target));
+    return this.serializeRecord(id, async recordUnchanged => {
+      const unchanged = () => this.scopes.get(token) === generation && recordUnchanged() && !this.threadWasRemoved(group);
+      const entry = this.entries.get(id);
+      if (!entry || !unchanged()) return undefined;
+      const encryptionKey = await this.key(token, generation, false).catch(() => undefined);
+      if (!unchanged()) return undefined;
+      if (!encryptionKey) throw new Error(ATTACHMENT_READ_FAILURE);
+      const created: File[] = [];
+      let complete = false;
+      try {
+        const reader = await openAttachmentDraft(entry.file, this.attachmentCipher(entry, encryptionKey));
+        try {
+          const result = await this.materializeAttachmentDraft(reader, group, unchanged, created);
+          if (result && unchanged()) {
+            complete = true;
+            return result.length ? result : undefined;
+          }
+        } finally { reader.close(); }
+      } catch { if (unchanged()) throw new Error(ATTACHMENT_READ_FAILURE); }
+      finally { if (!complete) created.forEach(file => this.remove(file)); }
+      return undefined;
+    });
+  }
+
+  writeAttachmentDraft(scope: MobileCacheScope, target: MobileTarget,
+    attachments: readonly MobileDraftAttachment[]): Promise<readonly MobileDraftAttachment[]> {
+    const token = scopeId(scope);
+    const generation = token && this.scopes.get(token);
+    if (!token || !generation) return Promise.reject(new Error(ATTACHMENT_SAVE_FAILURE));
+    const key = attachmentDraftKey(target);
+    const id = idOf(token, key);
+    const group = idOf(token, threadKey(target));
+    const requested = attachments.map(item => ({ ...item }));
+    return this.serializeRecord(id, async recordUnchanged => {
+      const unchanged = () => this.scopes.get(token) === generation && recordUnchanged() && !this.threadWasRemoved(group);
+      if (!unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+      const draft = prepareAttachmentDraft(requested);
+      const current = this.entries.get(id);
+      if (!current && !draft.files.length) {
+        this.purgeAttachmentPreviews(`${group}.`);
+        return [];
+      }
+      if (draft.files.length && !this.attachmentSpace(id, draft.size)) throw new Error(ATTACHMENT_CACHE_FULL);
+      // Never grow the store if earlier failed writes still leave extra copies behind.
+      if (draft.files.length && !this.clearStale()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+
+      const encryptionKey = await this.key(token, generation, true).catch(() => undefined);
+      if (!encryptionKey || !unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+      const touched = this.nextStamp();
+      const folder = this.directory();
+      folder.create({ idempotent: true, intermediates: true });
+      const partName = `${id}.${touched}.part`;
+      const part = new File(folder, partName);
+      const destination = this.recordFile(id, touched, draft.size);
+      const entry: Entry = { file: destination, scope: token, key, size: draft.size, touched };
+      const created: File[] = [];
+      let committed = false;
+      try {
+        const reader = current && draft.files.length ? await openAttachmentDraft(current.file, this.attachmentCipher(current, encryptionKey)) : undefined;
+        const staged: MobileDraftAttachment[] = [];
+        try {
+          if (reader && JSON.stringify(reader.files) === JSON.stringify(draft.files)) {
+            const result = await this.materializeAttachmentDraft(reader, group, unchanged, created);
+            if (!result || !unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+            committed = true;
+            return result;
+          }
+          const prior = new Map(reader?.files.map(item => [item.id, item]));
+          await writeAttachmentRecord(part, draft, this.attachmentCipher(entry, encryptionKey), async (item, index) => {
+            if (!unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+            const previous = prior.get(item.id);
+            if (previous && (previous.name !== item.name || previous.size !== item.size || previous.mimeType !== item.mimeType)) {
+              throw new Error(ATTACHMENT_SAVE_FAILURE);
+            }
+            const bytes = previous && reader ? await reader.read(previous) : readAttachmentSource(requested[index]!);
+            if (!unchanged()) throw new Error(ATTACHMENT_SAVE_FAILURE);
+            staged.push(this.attachmentPreview(group, item, bytes, created));
+            return bytes;
+          });
+        } finally { reader?.close(); }
+        if (!unchanged() || part.size !== draft.size) throw new Error(ATTACHMENT_SAVE_FAILURE);
+        await part.move(destination);
+        if (!unchanged() || destination.size !== draft.size) throw new Error(ATTACHMENT_SAVE_FAILURE);
+        this.entries.set(id, entry);
+        committed = true;
+        if (current) this.remove(current.file);
+        this.purgeAttachmentPreviews(`${group}.`, new Set(staged.map(item => item.uri)));
+        this.prune();
+        return staged;
+      } catch { throw new Error(ATTACHMENT_SAVE_FAILURE); }
+      finally {
+        this.remove(new File(folder, partName));
+        if (!committed) {
+          this.remove(destination);
+          created.forEach(file => this.remove(file));
+        }
+      }
+    });
   }
 
   async readTextSendAttempts(scope: MobileCacheScope, target: MobileTarget): Promise<readonly TextSendAttempt[]> {
@@ -483,9 +619,52 @@ export class ConversationCache {
   }
 
   private directory(): Directory { return new Directory(Paths.document, DIRECTORY); }
+  private attachmentPreviewDirectory(): Directory { return new Directory(Paths.cache, ATTACHMENT_PREVIEW_DIRECTORY); }
   private recordFile(id: string, stamp: number, size: number): File { return new File(this.directory(), `${id}.${stamp}.${size}.sealed`); }
   private threadMarker(id: string): File { return new File(this.directory(), `${id}.removed`); }
   private threadWasRemoved(id: string): boolean { return this.blockedThreads.has(id) || this.threadMarker(id).exists; }
+
+  private attachmentCipher(entry: Entry, key: AESEncryptionKey) {
+    return { key, associatedData: (part: string) => aad(entry.scope, `${entry.key}:${entry.touched}:${part}`) };
+  }
+
+  private attachmentPreview(group: string, item: Omit<MobileDraftAttachment, 'uri'>, bytes: Uint8Array,
+    created: File[]): MobileDraftAttachment {
+    if (bytes.length !== item.size) throw new Error(ATTACHMENT_READ_FAILURE);
+    const folder = this.attachmentPreviewDirectory();
+    folder.create({ idempotent: true, intermediates: true });
+    const safeExtension = /\.([a-z0-9]{1,12})$/i.exec(item.name)?.[1]?.toLowerCase() ??
+      /^[a-z0-9]{1,12}/i.exec(item.mimeType.split('/')[1] ?? '')?.[0]?.toLowerCase() ?? 'bin';
+    const file = new File(folder, `${group}.${item.id}.${safeExtension}`);
+    if (!file.exists || file.size !== item.size) {
+      created.push(file);
+      file.write(bytes);
+      if (file.size !== item.size) throw new Error(ATTACHMENT_SAVE_FAILURE);
+    }
+    return { ...item, uri: file.uri };
+  }
+
+  private async materializeAttachmentDraft(reader: Awaited<ReturnType<typeof openAttachmentDraft>>, group: string,
+    unchanged: () => boolean, created: File[]): Promise<MobileDraftAttachment[] | undefined> {
+    const staged: MobileDraftAttachment[] = [];
+    for (const item of reader.files) {
+      if (!unchanged()) return undefined;
+      const bytes = await reader.read(item);
+      if (!unchanged()) return undefined;
+      staged.push(this.attachmentPreview(group, item, bytes, created));
+    }
+    return staged;
+  }
+
+  private purgeAttachmentPreviews(prefix = '', keep?: ReadonlySet<string>): void {
+    try {
+      const folder = this.attachmentPreviewDirectory();
+      if (!folder.exists) return;
+      for (const file of folder.list()) {
+        if (file instanceof File && file.name.startsWith(prefix) && !keep?.has(file.uri)) this.remove(file);
+      }
+    } catch { /* A system cache reset can race with listing. */ }
+  }
 
   private purgeThreadFiles(id: string): boolean {
     for (const record of this.entries.keys()) if (threadGroup(record) === id) this.entries.delete(record);
@@ -499,6 +678,7 @@ export class ConversationCache {
   private recordLimit(key: string): number {
     if (key === 'recents') return RECENTS_PER_SCOPE_BYTES;
     if (isDraftKey(key)) return DRAFT_RECORD_BYTES;
+    if (isAttachmentDraftKey(key)) return ATTACHMENT_DRAFT_MAX_BYTES - AES_OVERHEAD;
     if (isSendKey(key)) return TEXT_SEND_RECORD_BYTES;
     if (isMediaKey(key)) return MOBILE_IMAGE_MAX_BYTES + 1;
     return key === 'snapshot' ? this.limits.snapshotBytes : this.limits.threadBytes;
@@ -545,19 +725,33 @@ export class ConversationCache {
     return total <= TEXT_SEND_TOTAL_BYTES;
   }
 
+  private attachmentSpace(id: string, proposed: number): boolean {
+    let bytes = proposed;
+    let entries = 1;
+    for (const [key, entry] of this.entries) {
+      if (key === id || !isAttachmentDraftKey(entry.key) || entry.size === EMPTY_ATTACHMENT_DRAFT_BYTES) continue;
+      bytes += entry.size;
+      entries++;
+    }
+    return bytes <= this.attachmentLimits.bytes && entries <= this.attachmentLimits.entries;
+  }
+
   private prune(): void {
     if (this.clearStale()) {
       for (const [id, entry] of this.entries) {
         // Keep the encrypted empty record until all older draft copies have
         // been removed. A restart can then never recover a sent draft.
-        const empty = isDraftKey(entry.key) && entry.size === EMPTY_DRAFT_BYTES || isSendKey(entry.key) && entry.size === EMPTY_SEND_BYTES;
+        const empty = isDraftKey(entry.key) && entry.size === EMPTY_DRAFT_BYTES ||
+          isSendKey(entry.key) && entry.size === EMPTY_SEND_BYTES ||
+          isAttachmentDraftKey(entry.key) && entry.size === EMPTY_ATTACHMENT_DRAFT_BYTES;
         if (empty && deleteFile(entry.file)) this.entries.delete(id);
       }
     }
     const entries = [...this.entries.entries()].sort(([, a], [, b]) => a.touched - b.touched);
     this.pruneRecords(entries.filter(([, entry]) => isMediaKey(entry.key)), this.mediaLimits.bytes, this.mediaLimits.entries);
     this.pruneRecords(entries.filter(([, entry]) => isDraftKey(entry.key) && entry.size !== EMPTY_DRAFT_BYTES), DRAFT_TOTAL_BYTES, DRAFT_ENTRIES);
-    const oldest = entries.filter(([, entry]) => entry.key !== 'recents' && !isMediaKey(entry.key) && !isDraftKey(entry.key) && !isSendKey(entry.key));
+    const oldest = entries.filter(([, entry]) =>
+      entry.key !== 'recents' && !isMediaKey(entry.key) && !isDraftKey(entry.key) && !isSendKey(entry.key) && !isAttachmentDraftKey(entry.key));
     let bytes = oldest.reduce((total, [, entry]) => total + entry.size, 0);
     let threads = oldest.filter(([, entry]) => entry.key !== 'snapshot').length;
     let count = oldest.length;

@@ -25,7 +25,8 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   onSent: () => void;
 }) {
   const [editedDraft, setDraft] = useState<string>();
-  const draft = editedDraft ?? initialDraft;
+  const draftReady = thread.attachmentDraftReady !== false;
+  const draft = draftReady ? (editedDraft ?? initialDraft) : '';
   const [sending, setSending] = useState(false);
   const [picking, setPicking] = useState(false);
   const [menu, setMenu] = useState<'models' | 'attachments'>();
@@ -43,15 +44,15 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   const hasModels = !!options.length && !!model.setModel;
   const limits = composer?.attachments;
   const hasAttachments = !!limits && !!model.rememberDraftAttachments;
-  const attachments = model.draftAttachments?.(thread.ref) ?? [];
+  const attachments = draftReady ? (model.draftAttachments?.(thread.ref) ?? []) : [];
   const canAddFiles = !!limits && attachments.length < limits.maxFiles;
   const acceptsImages = selectedModel?.acceptsImages !== false;
   const attachmentError = attachments.length && limits ? attachmentIssue(attachments, limits, acceptsImages) : undefined;
-  const composerError = error || thread.draftSaveError || attachmentError;
+  const composerError = error || thread.attachmentDraftError || thread.draftSaveError || attachmentError;
   const busy = sending || picking || !!changingModel;
   const toolsDisabled = !canSend || busy;
   const canWaitToSendText = connecting && !attachments.length && !!thread.data?.canSend;
-  const sendReady = (canSend || canWaitToSendText) && !busy && !attachmentError && !!(draft.trim() || attachments.length);
+  const sendReady = draftReady && (canSend || canWaitToSendText) && !busy && !attachmentError && !!(draft.trim() || attachments.length);
   const chooserOpen = menu === 'models' && hasModels;
   const trayOpen = menu === 'attachments' && hasAttachments;
 
@@ -106,21 +107,40 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   }
 
   async function pick(source: AttachmentSource) {
-    if (!canSend || !limits || !canAddFiles || (source !== 'files' && !acceptsImages) ||
+    if (!draftReady || !canSend || !limits || !canAddFiles || (source !== 'files' && !acceptsImages) ||
         isPicking.current || isSending.current || isChangingModel.current) return;
     isPicking.current = true;
     setPicking(true);
     setMenu(undefined);
     setError('');
+    let saving = false;
     try {
       const chosen = await pickAttachments(source, limits.maxFiles - attachments.length);
       if (!attached.current || !chosen.length) return;
       const next = [...attachments, ...chosen];
       const issue = attachmentIssue(next, limits, acceptsImages);
       if (issue) setError(issue);
-      else model.rememberDraftAttachments?.(thread.ref, next);
+      else {
+        saving = true;
+        await model.rememberDraftAttachments?.(thread.ref, next);
+      }
     } catch (failure) {
-      if (attached.current) setError(errorText(failure, '无法打开手机上的文件，请重试。'));
+      if (attached.current) setError(errorText(failure, saving ? '附件草稿未能保存，请重试添加。' : '无法打开手机上的文件，请重试。'));
+    } finally {
+      isPicking.current = false;
+      if (attached.current) setPicking(false);
+    }
+  }
+
+  async function removeAttachment(id: string) {
+    if (!draftReady || isPicking.current || isSending.current) return;
+    isPicking.current = true;
+    setPicking(true);
+    setError('');
+    try {
+      await model.rememberDraftAttachments?.(thread.ref, attachments.filter(file => file.id !== id));
+    } catch (failure) {
+      if (attached.current) setError(errorText(failure, '附件草稿未能更新，请重试移除。'));
     } finally {
       isPicking.current = false;
       if (attached.current) setPicking(false);
@@ -134,7 +154,8 @@ export function ThreadComposer({ children, colors, model, thread, available, con
     // An enabled Pressable can release after a route change. Let the
     // controller settle that text send using its bounded handover wait.
     const canSubmit = attachments.length ? canSend : !!thread.data?.canSend;
-    if (isSending.current || isPicking.current || isChangingModel.current || !canSubmit || attachmentError || (!text && !attachments.length)) return;
+    if (!draftReady || isSending.current || isPicking.current || isChangingModel.current || !canSubmit || attachmentError ||
+        (!text && !attachments.length)) return;
     setError('');
     setMenu(undefined);
     isSending.current = true;
@@ -143,7 +164,10 @@ export function ThreadComposer({ children, colors, model, thread, available, con
       if (attachments.length) await model.send(thread.ref, text, attachments);
       else await model.send(thread.ref, text);
       if (attached.current) {
-        if (holdDraft.current === submitted) updateDraft('');
+        if (holdDraft.current === submitted) {
+          holdDraft.current = undefined;
+          setDraft(undefined);
+        }
         onSent();
       }
     } catch (failure) {
@@ -161,10 +185,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
         <View style={[styles.area, { backgroundColor: colors.surface }]}>
           {composerError ? <Notice colors={colors} text={composerError} error /> : null}
           <View testID="composer-shell" style={[styles.shell, layout.hairline, layout.floating, { backgroundColor: colors.page, borderColor: colors.line }]}>
-            <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => {
-              setError('');
-              model.rememberDraftAttachments?.(thread.ref, attachments.filter(file => file.id !== id));
-            }} />
+            <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => { void removeAttachment(id); }} />
             <View style={styles.inputRow}>
               {hasModels ? <ComposerAction colors={colors} label={`切换模型，${selectedModel?.label ?? '默认模型'}`} icon="hardware-chip-outline"
                 testID="composer-model" onPress={showModels} disabled={toolsDisabled} expanded={chooserOpen} /> : null}
@@ -172,11 +193,11 @@ export function ThreadComposer({ children, colors, model, thread, available, con
                 {...inputColors(colors)}
                 onFocus={() => { if (trayOpen) setMenu(undefined); }}
                 placeholder={available ? (thread.data && !canSend ? '只读会话' : '输入消息') : '连接设备后发送'} placeholderTextColor={colors.muted}
-                multiline scrollEnabled editable={canSend} autoCorrect={false} autoCapitalize="sentences"
+                multiline scrollEnabled editable={canSend && draftReady} autoCorrect={false} autoCapitalize="sentences"
                 style={[styles.input, { color: colors.text }]} />
               {hasAttachments ? <ComposerAction colors={colors} label={trayOpen ? '关闭附件' : '添加附件'} icon={trayOpen ? 'close' : 'add'}
                 testID="composer-add-attachment" onPress={toggleTray} expanded={trayOpen}
-                disabled={!trayOpen && (toolsDisabled || !canAddFiles)}
+                disabled={!trayOpen && (!draftReady || toolsDisabled || !canAddFiles)}
                 hint={canAddFiles ? undefined : '移除一个待发附件后可以继续添加'} /> : null}
               <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={sending && attachments.length ? '正在发送附件' : '发送消息'}
                 accessibilityHint={canWaitToSendText && sendReady ? '连接恢复后发送' : undefined}
@@ -186,7 +207,8 @@ export function ThreadComposer({ children, colors, model, thread, available, con
               </Pressable>
             </View>
           </View>
-          <AttachmentTray open={trayOpen} canAddFiles={canAddFiles && !toolsDisabled} canAddImages={canAddFiles && acceptsImages && !toolsDisabled}
+          <AttachmentTray open={trayOpen} canAddFiles={draftReady && canAddFiles && !toolsDisabled}
+            canAddImages={draftReady && canAddFiles && acceptsImages && !toolsDisabled}
             pick={source => { void pick(source); }} colors={colors} />
         </View>
       </MobileKeyboardArea>

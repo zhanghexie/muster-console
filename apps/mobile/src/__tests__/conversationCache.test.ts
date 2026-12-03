@@ -3,6 +3,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { MOBILE_IMAGE_CHUNK_BYTES, type MobileConversation, type MobilePayload, type MobileSnapshot, type MobileThread } from '@muster/mobile-protocol';
 import { Directory, Paths } from 'expo-file-system';
 import { ConversationCache, type MobileCacheScope, type ReceivedMediaAction } from '../conversationCache';
+import type { MobileDraftAttachment } from '../model';
 import { ReceivedImages } from '../receivedImages';
 
 const mockFiles = new Map<string, Uint8Array>();
@@ -18,13 +19,37 @@ let mockCannotDelete: string | undefined;
 jest.mock('expo-file-system', () => {
   class File {
     uri: string;
-    constructor(directory: Directory, name: string) { this.uri = `${directory.uri}/${name}`; }
+    constructor(directory: Directory | string, name?: string) {
+      this.uri = typeof directory === 'string' ? directory : `${directory.uri}/${name}`;
+    }
     get name() { return this.uri.split('/').at(-1)!; }
     get exists() { return mockFiles.has(this.uri); }
     get size() { return mockFiles.get(this.uri)?.length ?? 0; }
     async bytes() { return mockFiles.get(this.uri)!.slice(); }
     create() { mockFiles.set(this.uri, new Uint8Array()); }
     write(bytes: Uint8Array) { mockFiles.set(this.uri, bytes.slice()); }
+    open() {
+      const uri = this.uri;
+      let offset = 0;
+      return {
+        get offset() { return offset; },
+        set offset(value: number) { offset = value; },
+        readBytes(length: number) {
+          const bytes = mockFiles.get(uri)!.slice(offset, offset + length);
+          offset += bytes.length;
+          return bytes;
+        },
+        writeBytes(bytes: Uint8Array) {
+          const previous = mockFiles.get(uri)!;
+          const next = new Uint8Array(Math.max(previous.length, offset + bytes.length));
+          next.set(previous);
+          next.set(bytes, offset);
+          mockFiles.set(uri, next);
+          offset += bytes.length;
+        },
+        close() {},
+      };
+    }
     delete() {
       if (this.uri === mockCannotDelete) throw new Error('File deletion failed');
       mockFiles.delete(this.uri);
@@ -50,7 +75,7 @@ jest.mock('expo-file-system', () => {
       return [...mockFiles.keys()].filter(uri => uri.startsWith(prefix)).map(uri => new File(this, uri.slice(prefix.length)));
     }
   }
-  return { Directory, File, Paths: { document: 'file:///app/documents', cache: 'file:///app/cache' } };
+  return { Directory, File, FileMode: { ReadOnly: 'r', WriteOnly: 'w' }, Paths: { document: 'file:///app/documents', cache: 'file:///app/cache' } };
 });
 
 jest.mock('../connection', () => ({ randomHex: () => (++mockImageName).toString(16).padStart(32, '0') }));
@@ -237,6 +262,163 @@ beforeEach(() => {
   mockBlockEncryption = undefined;
   mockBlockDecryption = undefined;
   mockCannotDelete = undefined;
+});
+
+const attachmentTarget = { kind: 'agent', id: 'attachment-draft' } as const;
+const attachmentFiles = () => [...mockFiles.keys()].filter(uri => uri.includes('.attachments-') && uri.endsWith('.sealed'));
+const attachmentPreviews = () => [...mockFiles.keys()].filter(uri => uri.startsWith(`${Paths.cache}/muster-attachment-drafts-v1/`));
+
+function diskAttachment(id: string, filename: string, content: string): MobileDraftAttachment {
+  const uri = `file:///picker/${filename}`;
+  const bytes = Uint8Array.from(Buffer.from(content));
+  mockFiles.set(uri, bytes);
+  return { id: id.repeat(32), uri, name: filename, mimeType: 'text/plain', size: bytes.length };
+}
+
+test('recovers encrypted attachment drafts after picker and app caches disappear, scoped to the target and pairing', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second, replacement]);
+  const a = diskAttachment('a', 'secret-name.txt', 'private attachment content');
+  const [staged] = await cache.writeAttachmentDraft(first, attachmentTarget, [a]);
+  expect(staged?.uri).toContain(`${Paths.cache}/muster-attachment-drafts-v1/`);
+  expect(Buffer.from(mockFiles.get(staged!.uri)!).toString()).toBe('private attachment content');
+  expect(attachmentFiles()).toHaveLength(1);
+  const ciphertext = Buffer.from(mockFiles.get(attachmentFiles()[0]!)!);
+  expect(ciphertext.includes(Buffer.from('private attachment content'))).toBe(false);
+  expect(ciphertext.includes(Buffer.from('secret-name.txt'))).toBe(false);
+  expect(attachmentFiles()[0]).not.toContain(a.name);
+  mockFiles.delete(a.uri);
+  mockFiles.delete(staged!.uri);
+
+  const restarted = new ConversationCache();
+  await restarted.initialize([first, second, replacement]);
+  await expect(restarted.readAttachmentDraft(second, attachmentTarget)).resolves.toBeUndefined();
+  await expect(restarted.readAttachmentDraft(replacement, attachmentTarget)).resolves.toBeUndefined();
+  await expect(restarted.readAttachmentDraft(first, { ...attachmentTarget, kind: 'worker' })).resolves.toBeUndefined();
+  await expect(restarted.readAttachmentDraft(first, attachmentTarget)).resolves.toEqual([staged]);
+  expect(Buffer.from(mockFiles.get(staged!.uri)!).toString()).toBe('private attachment content');
+
+  const b = diskAttachment('b', 'next.txt', 'next attachment');
+  mockFiles.delete(staged!.uri);
+  const next = await restarted.writeAttachmentDraft(first, attachmentTarget, [staged!, b]);
+  expect(next[0]).toEqual(staged);
+  expect(Buffer.from(mockFiles.get(staged!.uri)!).toString()).toBe('private attachment content');
+  expect(attachmentFiles()).toHaveLength(1);
+  await restarted.writeAttachmentDraft(first, attachmentTarget, [next[1]!]);
+  expect(attachmentPreviews()).toEqual([next[1]!.uri]);
+  await restarted.writeAttachmentDraft(first, attachmentTarget, []);
+  expect(attachmentPreviews()).toEqual([]);
+  expect(attachmentFiles()).toEqual([]);
+});
+
+test('failed attachment draft publication preserves the previous complete record and cleans up staging files', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const a = diskAttachment('a', 'prior.txt', 'first file');
+  const [prior] = await cache.writeAttachmentDraft(first, attachmentTarget, [a]);
+  const b = diskAttachment('b', 'replacement.txt', 'second file');
+  const files = attachmentFiles();
+  mockFailMove = true;
+  await expect(cache.writeAttachmentDraft(first, attachmentTarget, [b])).rejects.toThrow('之前保存的附件仍保留');
+  mockFailMove = false;
+  expect(attachmentFiles()).toEqual(files);
+  expect(attachmentPreviews()).toEqual([prior!.uri]);
+  expect([...mockFiles.keys()].some(uri => uri.endsWith('.part'))).toBe(false);
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  await expect(restarted.readAttachmentDraft(first, attachmentTarget)).resolves.toEqual([prior]);
+});
+
+test('a confirmed empty attachment draft cannot restore an old generation left behind by failed deletion', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  await cache.writeAttachmentDraft(first, attachmentTarget, [diskAttachment('a', 'old.txt', 'already sent')]);
+  mockCannotDelete = attachmentFiles()[0];
+  const old = mockCannotDelete!;
+  await cache.writeAttachmentDraft(first, attachmentTarget, []);
+  expect(attachmentFiles()).toContain(old);
+  expect(attachmentPreviews()).toEqual([]);
+  const reopened = new ConversationCache();
+  await reopened.initialize([first]);
+  await expect(reopened.readAttachmentDraft(first, attachmentTarget)).resolves.toBeUndefined();
+
+  mockCannotDelete = undefined;
+  const recovered = new ConversationCache();
+  await recovered.initialize([first]);
+  expect(attachmentFiles()).toEqual([]);
+});
+
+test('attachment limits reject an additional draft and do not evict the earlier unsent data', async () => {
+  const cache = new ConversationCache(undefined, undefined, { bytes: 300, entries: 64 });
+  await cache.initialize([first]);
+  const a = diskAttachment('a', 'prior.txt', 'first file'.repeat(9));
+  const b = diskAttachment('b', 'other.txt', 'second file'.repeat(8));
+  await expect(cache.writeAttachmentDraft(first, attachmentTarget, [{ ...a, size: 16 * 1024 * 1024 + 1 }])).rejects.toThrow('16 MiB');
+  await expect(cache.writeAttachmentDraft(first, attachmentTarget, [{ ...a, name: '../outside.txt' }])).rejects.toThrow('附件草稿无效');
+  await expect(cache.writeAttachmentDraft(first, attachmentTarget, [{ ...a, uri: 'https://example.test/private' }])).rejects.toThrow('附件草稿无效');
+  const saved = await cache.writeAttachmentDraft(first, attachmentTarget, [a]);
+  const other = { kind: 'agent', id: 'other-target' } as const;
+  await expect(cache.writeAttachmentDraft(first, other, [b])).rejects.toThrow('空间已满');
+  await expect(cache.readAttachmentDraft(first, attachmentTarget)).resolves.toEqual(saved);
+  await cache.writeAttachmentDraft(first, attachmentTarget, []);
+  await expect(cache.writeAttachmentDraft(first, other, [b])).resolves.toHaveLength(1);
+});
+
+test('forgetting the target invalidates in-flight attachment saves and deletes decrypted previews', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  await cache.writeThread(first, thread(attachmentTarget.id, 'to be deleted'));
+  const a = diskAttachment('a', 'incoming.txt', 'first file');
+  let release!: () => void;
+  let reached!: () => void;
+  const encryptedFile = new Promise<void>(resolve => { reached = resolve; });
+  const suspended = new Promise<void>(resolve => { release = resolve; });
+  let encryptions = 0;
+  mockBlockEncryption = async () => {
+    if (++encryptions === 2) { reached(); await suspended; }
+  };
+  const saving = expect(cache.writeAttachmentDraft(first, attachmentTarget, [a])).rejects.toThrow('无法保存附件草稿');
+  await encryptedFile;
+  expect(attachmentPreviews()).toHaveLength(1);
+  const forgetting = cache.forgetThread(first, attachmentTarget);
+  expect(attachmentPreviews()).toEqual([]);
+  release();
+  await Promise.all([saving, forgetting]);
+  expect(attachmentFiles()).toEqual([]);
+  await expect(cache.readAttachmentDraft(first, attachmentTarget)).resolves.toBeUndefined();
+});
+
+test('ciphertext tampering fails closed and revocation removes the cached preview and durable draft', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const a = diskAttachment('a', 'incoming.txt', 'first file');
+  await cache.writeAttachmentDraft(first, attachmentTarget, [a]);
+  const key = attachmentFiles()[0]!;
+  mockFiles.get(key)![mockFiles.get(key)!.length - 1]! ^= 0x80;
+  await expect(cache.readAttachmentDraft(first, attachmentTarget)).rejects.toThrow('无法读取已保存的附件草稿');
+  expect(attachmentFiles()).toEqual([key]);
+  await cache.forget(first);
+  expect(attachmentFiles()).toEqual([]);
+  expect(attachmentPreviews()).toEqual([]);
+  await expect(cache.readAttachmentDraft(first, attachmentTarget)).resolves.toBeUndefined();
+});
+
+test('the send acknowledgement journal accepts the bounded cleanup metadata and preserves older send identifiers', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const old = { fingerprint: 'e'.repeat(64), id: 'a'.repeat(32) };
+  const cleanup = { attachmentIds: Array.from({ length: 8 }, (_, index) => index.toString(16).repeat(32)), textHash: 'b'.repeat(64) };
+  const attempts = [old, ...Array.from({ length: 63 }, (_, index) => ({
+    fingerprint: index.toString(16).padStart(64, '0'), id: index.toString(16).padStart(32, '0'), cleanup,
+  }))];
+  await cache.writeTextSendAttempts(first, attachmentTarget, attempts);
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  await expect(restarted.readTextSendAttempts(first, attachmentTarget)).resolves.toEqual(attempts);
+  await expect(restarted.writeTextSendAttempts(first, attachmentTarget, [{ ...old, cleanup: {
+    attachmentIds: ['1'.repeat(32), '1'.repeat(32)], textHash: 'not a hash',
+  } }])).rejects.toThrow('草稿已保留');
+  await expect(restarted.readTextSendAttempts(first, attachmentTarget)).resolves.toEqual(attempts);
 });
 
 test('encrypts summaries and history across cold launch, isolated by both device and credential', async () => {

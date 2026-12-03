@@ -26,8 +26,10 @@ const options = [
   { id: 'vision', label: 'Vision One', provider: '本机', acceptsImages: true },
 ];
 
-function Fixture({ send = async () => {}, setModel = async () => {}, startAttachments = [], messages = [], dismissOverlay, state = 'online', allowed = true }: {
+function Fixture({ send = async () => {}, setModel = async () => {}, saveAttachments = async () => {}, startAttachments = [],
+  messages = [], dismissOverlay, state = 'online', allowed = true }: {
   send?: MobileModel['send']; setModel?: NonNullable<MobileModel['setModel']>; startAttachments?: MobileDraftAttachment[]; messages?: MobileMessage[];
+  saveAttachments?: NonNullable<MobileModel['rememberDraftAttachments']>;
   dismissOverlay?: RefObject<(() => boolean) | undefined>;
   state?: MobileDevice['state'];
   allowed?: boolean;
@@ -44,7 +46,7 @@ function Fixture({ send = async () => {}, setModel = async () => {}, startAttach
     removeHost: async () => {}, removeRecent: async () => {}, retryHost: async () => {}, openThread: async () => {}, closeThread: () => {},
     loadOlder: async () => {}, approve: async () => {}, answer: async () => {}, draftAttachments: () => attachments,
     draftText: () => undefined, rememberDraftText: () => {},
-    rememberDraftAttachments: (_, draft) => writeAttachments(draft),
+    rememberDraftAttachments: async (ref, draft) => { await saveAttachments(ref, draft); writeAttachments(draft); },
     setModel: async (ref, id) => { await setModel(ref, id); writeModel(id); },
     send: async (ref, text, draft) => { await send(ref, text, draft); writeAttachments([]); },
   };
@@ -121,7 +123,7 @@ test('native picker results stay as drafts until a file-only send is confirmed',
   expect(screen.getByText('「report.pdf」超过单个文件的 1 KB 限制。')).toBeOnTheScreen();
   openAttachments();
   await act(async () => fireEvent.press(screen.getByTestId('composer-add-file')));
-  fireEvent.press(screen.getByTestId(`composer-remove-${photo.id}`));
+  await act(async () => fireEvent.press(screen.getByTestId(`composer-remove-${photo.id}`)));
   expect(screen.queryByText(photo.name)).toBeNull();
 
   expect(screen.getByTestId('send-message')).toBeEnabled();
@@ -133,6 +135,25 @@ test('native picker results stay as drafts until a file-only send is confirmed',
   expect(screen.queryByText(report.name)).toBeNull();
 });
 
+test('a failed native draft write keeps the previous file and allows retry', async () => {
+  const save = jest.fn().mockRejectedValueOnce(new Error('附件草稿未能保存，请腾出手机空间后重试。'))
+    .mockRejectedValueOnce(new Error('附件草稿未能移除，请重试。'))
+    .mockResolvedValueOnce(undefined);
+  jest.mocked(pickAttachments).mockResolvedValue([report]);
+  render(<Fixture startAttachments={[photo]} saveAttachments={save} />);
+  openAttachments();
+  await act(async () => fireEvent.press(screen.getByTestId('composer-add-file')));
+  expect(screen.getByText('附件草稿未能保存，请腾出手机空间后重试。')).toBeOnTheScreen();
+  expect(screen.queryByText(report.name)).toBeNull();
+  expect(screen.getByText(photo.name)).toBeOnTheScreen();
+
+  await act(async () => fireEvent.press(screen.getByTestId(`composer-remove-${photo.id}`)));
+  expect(screen.getByText('附件草稿未能移除，请重试。')).toBeOnTheScreen();
+  expect(screen.getByText(photo.name)).toBeOnTheScreen();
+  await act(async () => fireEvent.press(screen.getByTestId(`composer-remove-${photo.id}`)));
+  expect(screen.queryByText(photo.name)).toBeNull();
+});
+
 test('switching to a text model leaves the selected image available to remove or send with a compatible model', async () => {
   render(<Fixture startAttachments={[photo, report]} messages={[{ id: 'old-message', role: 'user', text: '', createdAt: 0, attachments: ['older.txt'] }]} />);
   expect(screen.getByText('older.txt')).toBeOnTheScreen();
@@ -141,7 +162,7 @@ test('switching to a text model leaves the selected image available to remove or
   expect(screen.getByText('当前模型不支持图片。请移除图片或切换模型。')).toBeOnTheScreen();
   expect(screen.getByText(photo.name)).toBeOnTheScreen();
   expect(screen.getByTestId('send-message')).toBeDisabled();
-  fireEvent.press(screen.getByTestId(`composer-remove-${photo.id}`));
+  await act(async () => fireEvent.press(screen.getByTestId(`composer-remove-${photo.id}`)));
   openAttachments();
   expect(screen.getByTestId('composer-add-camera')).toBeDisabled();
   expect(screen.getByTestId('composer-add-photo')).toBeDisabled();
