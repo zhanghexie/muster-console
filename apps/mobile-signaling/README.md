@@ -43,3 +43,11 @@ npm run test:e2e -- test/e2e/native-mobile-access.spec.ts --grep "Cloudflare ren
 ```
 
 此用例启动本地 Workerd 和两个隔离的桌面宿主，模拟两部手机分别配对同两台电脑。四条直连都建立后关闭信令，再逐条读取会话快照。macOS 和 Linux 可在命令前加 `MUSTER_TEST_CLOUDFLARE=1`。PowerShell 使用 `$env:MUSTER_TEST_CLOUDFLARE = '1'`。
+
+已有 HTTPS 信令部署时，可以从仓库根用本机开发配置核对实际入口。将 `MUSTER_TEST_PUBLIC_RENDEZVOUS` 设为 `1` 后运行以下命令。用例使用隔离桌面和一次性测试授权，验证真实 WSS 注册、经 HTTPS 完成配对、直连读取快照和收到可验证的撤销。部署配置留在现有环境。
+
+```sh
+node --env-file=.env.muster-mobile.local scripts/test-e2e.mjs test/e2e/native-mobile-access.spec.ts --grep "configured HTTPS rendezvous"
+```
+
+模拟客户端与隔离桌面运行在同一台测试机。运营商网络上的直连仍使用 [Android 真机验收记录](../mobile/README.md#android-真机验收记录)。

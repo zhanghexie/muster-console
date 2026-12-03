@@ -8,7 +8,8 @@ import path from 'node:path';
 import { RTCPeerConnection } from 'werift';
 import sharp from 'sharp';
 import {
-  answerProofInput, MOBILE_CHANNEL_LABEL, MOBILE_CONNECT_PATH, MOBILE_PROTOCOL_VERSION, offerProofInput,
+  answerProofInput, MOBILE_CHANNEL_LABEL, MOBILE_CONNECT_PATH, MOBILE_PROTOCOL_VERSION, MOBILE_REVOCATION_CHALLENGE_BYTES, offerProofInput,
+  revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
   type MobileAction, type MobileConnectAnswer, type MobileConnectOffer, type MobilePayload, type MobileResponse
 } from '../../packages/mobile-protocol';
 import { MOBILE_SNAPSHOT_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
@@ -156,6 +157,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
   const reader = new MobileFrameReader();
   const responses = new Map<string, MobileResponse>();
   let ready = false;
+  let pairedSecret: string | undefined;
   let supportsSnapshotPages = false;
   let seq = 0;
   channel.onMessage.subscribe(raw => {
@@ -166,6 +168,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
     if (message?.type === 'ready') {
       ready = true;
       supportsSnapshotPages = message.snapshotPages === true;
+      if (typeof message.pairedSecret === 'string') pairedSecret = message.pairedSecret;
     }
     if (typeof message?.id === 'string') responses.set(message.id, frame.value as MobileResponse);
   });
@@ -176,9 +179,10 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
       deviceName: '隔离 WebRTC 手机', nonce: randomBytes(32).toString('hex'), sdp: connection.localDescription!.sdp
     };
     const offer = { ...unsigned, proof: proof(offerProofInput(unsigned)) };
-    const response = await fetch(signalingEndpoint ?? invite.endpoints[0], {
+    const endpoint = signalingEndpoint ?? invite.endpoints[0];
+    const response = await fetch(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(offer), signal: AbortSignal.timeout(8000)
+      body: JSON.stringify(offer), signal: AbortSignal.timeout(endpoint.startsWith('https:') ? 20_000 : 8_000)
     });
     expect(response.status).toBe(200);
     const answer = await response.json() as MobileConnectAnswer;
@@ -191,6 +195,24 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
       credentialId: invite.credentialId,
       supportsSnapshotPages,
       close: () => connection.close(),
+      async receivedRevocation(): Promise<boolean> {
+        if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
+        const sign = (key: string, input: string) => createHmac('sha256', Buffer.from(key, 'hex')).update(input).digest('hex');
+        const revocationKey = sign(pairedSecret, revocationKeyInput(invite.host.id, invite.credentialId));
+        const challenge = randomBytes(MOBILE_REVOCATION_CHALLENGE_BYTES).toString('hex');
+        const proposal = { ...unsigned, nonce: challenge };
+        const next = { ...proposal,
+          nonce: challenge + sign(revocationKey, revocationChallengeInput(proposal, challenge)).slice(0, challenge.length) };
+        const request = { ...next, proof: sign(pairedSecret, offerProofInput(next)) };
+        const reply = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(request), signal: AbortSignal.timeout(20_000)
+        });
+        if (reply.status !== 200) return false;
+        const refusal = await reply.json() as MobileConnectAnswer;
+        return refusal.host?.id === invite.host.id && refusal.sdp === revokedMobileSdp(unsigned.sdp) &&
+          refusal.proof === sign(revocationKey, revocationAnswerProofInput(request, refusal));
+      },
       async request(action: MobileAction): Promise<MobileResponse> {
         const id = `mobile-e2e-${++seq}`;
         for (const frame of packMobileFrames({ ...action, id })) channel.send(frame);
@@ -425,5 +447,32 @@ test('Cloudflare rendezvous pairs two phones with two desktops and carries only 
     await Promise.allSettled(phones.map(phone => phone.close()));
     await Promise.allSettled(gateways.map(gateway => gateway.cleanup()));
     if (!signalingClosed) await rendezvous.close();
+  }
+});
+
+test('configured HTTPS rendezvous forwards a paired desktop snapshot and authenticated revocation', async () => {
+  test.skip(process.env.MUSTER_TEST_PUBLIC_RENDEZVOUS !== '1', 'Opt in with an existing HTTPS rendezvous configuration');
+  test.setTimeout(65_000);
+  const origin = process.env.MUSTER_MOBILE_RENDEZVOUS_URL;
+  const key = process.env.MUSTER_MOBILE_RENDEZVOUS_KEY;
+  if (!origin || !key || new URL(origin).protocol !== 'https:') throw new Error('Configure the existing HTTPS rendezvous before running this smoke test');
+  const gateway = await launchGateway({ rendezvous: { origin, key } });
+  let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+  try {
+    const page = await gateway.app.firstWindow();
+    await expect(page.locator('.app-shell')).toBeVisible();
+    await expect.poll(() => page.evaluate(async () => (await window.api.mobileRemote.status()).rendezvousReady),
+      { timeout: 15_000 }).toBe(true);
+    const invitation = await page.evaluate(() => window.api.mobileRemote.createInvite());
+    if (!invitation.ok) throw new Error('The isolated desktop could not generate an invitation');
+    phone = await connectPhone(invitation.invite.link, new URL(MOBILE_CONNECT_PATH, origin).href);
+    const snapshot = getPayload(await phone.request({ type: 'snapshotPage' }), 'snapshotPage');
+    expect(!snapshot.unchanged && snapshot.agents.some(agent => agent.workspaceId === 'demo-playground')).toBe(true);
+    const revoked = await page.evaluate(async id => (await window.api.mobileRemote.revoke(id)).ok, phone.credentialId);
+    expect(revoked).toBe(true);
+    expect(await phone.receivedRevocation()).toBe(true);
+  } finally {
+    await phone?.close();
+    await gateway.cleanup();
   }
 });
