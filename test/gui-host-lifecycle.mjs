@@ -3189,14 +3189,15 @@ async function testInitialAssignmentNativeReceipt() {
 }
 
 function installWorkerRouteSessionProjection(ctx) {
+  const { noteWorkerRouteBlocked } = require(path.join(root, 'src/main/orchestrator/events.ts'));
   const source = fs.readFileSync(path.join(root, 'src/main/sessions.ts'), 'utf8');
   const ast = ts.createSourceFile('sessions.ts', source, ts.ScriptTarget.Latest, true);
   const klass = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionsService');
   const methods = ['commitWorkerRoute', 'noteWorkerRoute'].map(name =>
     klass.members.find(node => node.name?.getText(ast) === name).getText(ast));
-  const Projection = new Function(ts.transpileModule(`return class { ${methods.join('\n')} }`, {
+  const Projection = new Function('noteWorkerRouteBlocked', ts.transpileModule(`return class { ${methods.join('\n')} }`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
-  }).outputText)();
+  }).outputText)(noteWorkerRouteBlocked);
   const projection = new Projection();
   Object.assign(projection, {
     peek: ctx.sessions.get,
