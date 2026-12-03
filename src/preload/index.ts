@@ -790,6 +790,14 @@ const api = {
     status: (): Promise<import('../shared/inboundMcp').InboundMcpSetupStatus> => ipcRenderer.invoke('inboundMcp:status'),
     install: (): Promise<import('../shared/inboundMcp').InboundMcpSetupStatus> => ipcRenderer.invoke('inboundMcp:install')
   },
+  mobileRemote: {
+    status: (): Promise<import('../shared/mobileRemoteAccess').MobileRemoteStatus> =>
+      ipcRenderer.invoke('mobileRemote:status'),
+    createInvite: (): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ invite: import('../shared/mobileRemoteAccess').MobilePairingInvite }>> =>
+      ipcRenderer.invoke('mobileRemote:createInvite'),
+    revoke: (id: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:revoke', id)
+  },
   webAccess: {
     status: (): Promise<import('../shared/webAccess').WebAccessStatusInfo> =>
       ipcRenderer.invoke('webAccess:status'),

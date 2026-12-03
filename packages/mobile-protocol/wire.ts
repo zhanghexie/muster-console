@@ -1,0 +1,242 @@
+import {
+  MOBILE_ATTACHMENT_CHUNK_BYTES,
+  MOBILE_ATTACHMENT_MAX_FILE_BYTES,
+  MOBILE_ATTACHMENT_MAX_FILES,
+  MOBILE_IMAGE_CHUNK_BYTES,
+  MOBILE_IMAGE_MAX_BYTES,
+  MOBILE_CONNECT_PATH,
+  MOBILE_PAIR_SCHEME,
+  MOBILE_PROTOCOL_VERSION,
+  type MobileConnectOffer,
+  type MobileHost,
+  type MobileRequest,
+  type MobileTarget,
+  type MobileUploadAction
+} from './index';
+
+export const MOBILE_MAX_JSON = 2 * 1024 * 1024;
+const PART_SIZE = 6_000;
+const MAX_PARTS = Math.ceil(MOBILE_MAX_JSON / PART_SIZE);
+const MAX_FRAME = PART_SIZE * 6 + 240;
+export const MOBILE_CREDENTIAL_ID = /^[a-f0-9]{32}$/;
+export const MOBILE_SECRET = /^[a-f0-9]{64}$/;
+export const MOBILE_STUN_URL = /^stun:(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[1-9]\d{0,4})?$/i;
+const MAX_ENCODED_CHUNK = 4 * Math.ceil(MOBILE_ATTACHMENT_CHUNK_BYTES / 3);
+
+export interface MobileInvite {
+  host: MobileHost;
+  credentialId: string;
+  secret: string;
+  endpoints: string[];
+  stunUrls?: string[];
+}
+
+export function mobilePlatform(value: unknown): value is MobileHost['platform'] {
+  return value === 'darwin' || value === 'win32' || value === 'linux';
+}
+
+export function localSignalHostname(host: string): boolean {
+  if (host === 'localhost' || host === '[::1]' || host.endsWith('.local')) return true;
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+  const parts = host.split('.').map(Number);
+  if (parts.some(value => value > 255)) return false;
+  const [a, b] = parts;
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
+export function parseSignalEndpoint(raw: string): string | null {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password || url.search || url.hash || url.pathname !== MOBILE_CONNECT_PATH) return null;
+    if (url.protocol === 'https:' || (url.protocol === 'http:' && localSignalHostname(url.hostname))) return url.href;
+  } catch { /* Invalid input. */ }
+  return null;
+}
+
+export function formatMobileInvite(invite: MobileInvite): string {
+  const query = new URLSearchParams({
+    v: String(MOBILE_PROTOCOL_VERSION),
+    host: invite.host.id,
+    name: invite.host.name,
+    platform: invite.host.platform,
+    id: invite.credentialId,
+    secret: invite.secret
+  });
+  for (const endpoint of invite.endpoints) query.append('endpoint', endpoint);
+  for (const stun of invite.stunUrls ?? []) query.append('stun', stun);
+  return MOBILE_PAIR_SCHEME + '//pair?' + query.toString();
+}
+
+export function parseMobileInvite(raw: string): MobileInvite | null {
+  if (raw.length > 4096) return null;
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol !== MOBILE_PAIR_SCHEME || url.hostname !== 'pair' || url.username || url.password || url.hash) return null;
+    const params = url.searchParams;
+    const id = params.get('host') ?? '';
+    const credentialId = params.get('id') ?? '';
+    const secret = params.get('secret') ?? '';
+    const name = params.get('name')?.trim();
+    const platform = params.get('platform');
+    if (params.get('v') !== String(MOBILE_PROTOCOL_VERSION) || !MOBILE_CREDENTIAL_ID.test(id) ||
+        !MOBILE_CREDENTIAL_ID.test(credentialId) || !MOBILE_SECRET.test(secret) ||
+        !name || name.length > 96 || !mobilePlatform(platform)) return null;
+    const endpoints = [...new Set(params.getAll('endpoint').map(parseSignalEndpoint))];
+    if (!endpoints.length || endpoints.length > 8 || endpoints.some(x => x === null)) return null;
+    const stunUrls = [...new Set(params.getAll('stun'))];
+    if (stunUrls.length > 4 || stunUrls.some(url => url.length > 160 || !MOBILE_STUN_URL.test(url))) return null;
+    return { host: { id, name, platform }, credentialId, secret, endpoints: endpoints as string[], stunUrls };
+  } catch { return null; }
+}
+
+export function ownObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function shortText(value: unknown, limit: number): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= limit;
+}
+
+export function parseMobileOffer(value: unknown): MobileConnectOffer | null {
+  const body = ownObject(value);
+  if (!body || body.v !== MOBILE_PROTOCOL_VERSION || !shortText(body.hostId, 32) ||
+      !MOBILE_CREDENTIAL_ID.test(body.hostId) || !shortText(body.credentialId, 32) ||
+      !MOBILE_CREDENTIAL_ID.test(body.credentialId) || !shortText(body.deviceName, 80) ||
+      !shortText(body.nonce, 64) || !MOBILE_SECRET.test(body.nonce) ||
+      !shortText(body.sdp, 65_536) || !body.sdp.startsWith('v=0') || /[ \t]typ[ \t]+relay\b/i.test(body.sdp) ||
+      !shortText(body.proof, 64) || !MOBILE_SECRET.test(body.proof)) return null;
+  return body as unknown as MobileConnectOffer;
+}
+
+function validInteger(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function validAttachmentIds(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= MOBILE_ATTACHMENT_MAX_FILES &&
+    value.every(item => typeof item === 'string' && MOBILE_CREDENTIAL_ID.test(item)) &&
+    new Set(value).size === value.length;
+}
+
+function parseUpload(msg: Record<string, unknown>, target: MobileTarget): MobileUploadAction | null {
+  const { fileId, name, mimeType, size, offset, data } = msg;
+  if (typeof fileId !== 'string' || !MOBILE_CREDENTIAL_ID.test(fileId) ||
+      !shortText(name, 255) || name === '.' || name === '..' || /[/\\\u0000-\u001f\u007f]/.test(name) ||
+      !shortText(mimeType, 160) || !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(mimeType) ||
+      !validInteger(size, 1, MOBILE_ATTACHMENT_MAX_FILE_BYTES) ||
+      !validInteger(offset, 0, size - 1) || offset % MOBILE_ATTACHMENT_CHUNK_BYTES !== 0 ||
+      typeof data !== 'string' || !data.length || data.length > MAX_ENCODED_CHUNK || data.length % 4 !== 0 ||
+      !/^[a-zA-Z0-9+/]+={0,2}$/.test(data)) return null;
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  if (data.length / 4 * 3 - padding !== Math.min(MOBILE_ATTACHMENT_CHUNK_BYTES, size - offset)) return null;
+  return { type: 'upload', target, fileId, name, mimeType, size, offset, data };
+}
+
+export function parseMobileRequest(value: unknown): MobileRequest | null {
+  const msg = ownObject(value);
+  if (!msg || typeof msg.id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(msg.id)) return null;
+  const { id, type } = msg;
+  if (type === 'snapshot') return { id, type };
+  const remote = ownObject(msg.target);
+  if (!remote || (remote.kind !== 'agent' && remote.kind !== 'worker') || !shortText(remote.id, 256)) return null;
+  const target: MobileTarget = { kind: remote.kind, id: remote.id };
+  if (type === 'workspaceAvatar' && target.kind === 'agent' && typeof msg.imageId === 'string' && MOBILE_CREDENTIAL_ID.test(msg.imageId) &&
+      (msg.offset === undefined || (validInteger(msg.offset, 0, MOBILE_IMAGE_MAX_BYTES - 1) && msg.offset % MOBILE_IMAGE_CHUNK_BYTES === 0)) &&
+      (msg.revision === undefined || typeof msg.revision === 'string' && MOBILE_CREDENTIAL_ID.test(msg.revision))) {
+    return { id, type, target: { kind: 'agent', id: target.id }, imageId: msg.imageId, offset: msg.offset, revision: msg.revision };
+  }
+  if (type === 'thread' && (msg.before === undefined || typeof msg.before === 'number' && Number.isSafeInteger(msg.before) && msg.before >= 0)) {
+    return { id, type, target, before: msg.before };
+  }
+  if (type === 'image' && shortText(msg.messageId, 256) && typeof msg.imageId === 'string' && MOBILE_CREDENTIAL_ID.test(msg.imageId) &&
+      (msg.offset === undefined || (validInteger(msg.offset, 0, MOBILE_IMAGE_MAX_BYTES - 1) && msg.offset % MOBILE_IMAGE_CHUNK_BYTES === 0)) &&
+      (msg.revision === undefined || (typeof msg.revision === 'string' && MOBILE_CREDENTIAL_ID.test(msg.revision)))) {
+    return { id, type, target, messageId: msg.messageId, imageId: msg.imageId, offset: msg.offset, revision: msg.revision };
+  }
+  if (type === 'setModel' && shortText(msg.modelId, 512)) return { id, type, target, modelId: msg.modelId };
+  if (type === 'discardUploads' && validAttachmentIds(msg.attachmentIds) && msg.attachmentIds.length) {
+    return { id, type, target, attachmentIds: msg.attachmentIds };
+  }
+  if (type === 'upload') {
+    const upload = parseUpload(msg, target);
+    return upload && { ...upload, id };
+  }
+  if (type === 'send') {
+    const { text, attachmentIds } = msg;
+    if (typeof text !== 'string' || text.length > 65_536 ||
+        (attachmentIds !== undefined && !validAttachmentIds(attachmentIds))) return null;
+    if (!text.trim() && !attachmentIds?.length) return null;
+    return attachmentIds?.length ? { id, type, target, text, attachmentIds } : { id, type, target, text };
+  }
+  if (type === 'approve' && shortText(msg.approvalId, 256) && typeof msg.approved === 'boolean') {
+    return { id, type, target, approvalId: msg.approvalId, approved: msg.approved };
+  }
+  if (type === 'answer' && shortText(msg.questionId, 256)) {
+    if (msg.abort !== undefined) {
+      return msg.abort === true && msg.answer === undefined && msg.answers === undefined ? { id, type, target, questionId: msg.questionId, abort: true } : null;
+    }
+    if (shortText(msg.answer, 4096) && msg.answers === undefined) {
+      return { id, type, target, questionId: msg.questionId, answer: msg.answer };
+    }
+    if (msg.answer !== undefined || !Array.isArray(msg.answers) || msg.answers.length < 1 || msg.answers.length > 16) return null;
+    const answers = [];
+    for (const answer of msg.answers) {
+      const item = ownObject(answer);
+      if (!item || !shortText(item.id, 256) || !Array.isArray(item.selected) || item.selected.length > 32 ||
+          !item.selected.every(entry => shortText(entry, 2_048)) ||
+          (item.custom !== undefined && (typeof item.custom !== 'string' || item.custom.length > 4_096))) return null;
+      answers.push({ id: item.id, selected: item.selected as string[], custom: item.custom as string | undefined });
+    }
+    return { id, type, target, questionId: msg.questionId, answers };
+  }
+  return null;
+}
+
+/** SCTP messages stay bounded, including JSON escaping and astral Unicode characters. */
+export function packMobileFrames(value: unknown): string[] {
+  const json = JSON.stringify(value);
+  if (!json || json.length > MOBILE_MAX_JSON) throw new Error('手机消息超出大小限制');
+  const count = Math.ceil(json.length / PART_SIZE);
+  return Array.from({ length: count }, (_, index) => JSON.stringify([
+    index, count, json.slice(index * PART_SIZE, (index + 1) * PART_SIZE)
+  ]));
+}
+
+/** A dedicated ordered, reliable DataChannel serializes outgoing frames for each message. */
+export class MobileFrameReader {
+  private parts: string[] = [];
+  private expected = 0;
+  private received = 0;
+
+  read(raw: string): { kind: 'partial' } | { kind: 'invalid' } | { kind: 'complete'; value: unknown } {
+    try {
+      if (raw.length > MAX_FRAME) return this.invalid();
+      const record = JSON.parse(raw);
+      if (!Array.isArray(record) || record.length !== 3) return this.invalid();
+      const [index, count, chunk] = record;
+      if (!Number.isInteger(index) || !Number.isInteger(count) || count < 1 || count > MAX_PARTS ||
+          typeof chunk !== 'string' || !chunk.length || chunk.length > PART_SIZE ||
+          index !== this.parts.length || index >= count || (index > 0 && this.expected !== count)) return this.invalid();
+      this.expected = count;
+      this.received += chunk.length;
+      if (this.received > MOBILE_MAX_JSON) return this.invalid();
+      this.parts.push(chunk);
+      if (this.parts.length < count) return { kind: 'partial' };
+      const content = this.parts.join('');
+      this.reset();
+      return { kind: 'complete', value: JSON.parse(content) };
+    } catch { return this.invalid(); }
+  }
+
+  private reset(): void {
+    this.parts = [];
+    this.expected = 0;
+    this.received = 0;
+  }
+
+  private invalid(): { kind: 'invalid' } {
+    this.reset();
+    return { kind: 'invalid' };
+  }
+}

@@ -1,0 +1,314 @@
+import 'react-native-url-polyfill/auto';
+import { Buffer } from 'buffer';
+import { getRandomBytes } from 'expo-crypto';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { Platform } from 'react-native';
+import { RTCPeerConnection } from 'react-native-webrtc';
+import {
+  answerProofInput,
+  MOBILE_CHANNEL_LABEL,
+  MOBILE_PROTOCOL_VERSION,
+  offerProofInput,
+  type MobileAction,
+  type MobileConnectAnswer,
+  type MobileConnectOffer,
+  type MobileHost,
+  type MobilePayload,
+  type MobileResponse
+} from '@muster/mobile-protocol';
+import {
+  MOBILE_SECRET, MobileFrameReader, mobilePlatform, ownObject, packMobileFrames, type MobileInvite
+} from '@muster/mobile-protocol/wire';
+
+const GATHER_MS = 5_000;
+const CONNECT_MS = 20_000;
+const FETCH_MS = 4_000;
+const REQUEST_MS = 13_000;
+const UPLOAD_REQUEST_MS = 30_000;
+const ATTACHMENT_SEND_MS = 180_000;
+type DataChannel = ReturnType<RTCPeerConnection['createDataChannel']>;
+type NativeWebRtcEvent = { data?: unknown };
+type NativeWebRtcListener = (event: NativeWebRtcEvent) => void;
+interface NativeWebRtcEvents {
+  addEventListener(event: string, listener: NativeWebRtcListener): void;
+  removeEventListener(event: string, listener: NativeWebRtcListener): void;
+}
+
+// The module inherits this API at runtime. Its published EventTarget import
+// points to a subpath absent from the dependency's TypeScript export map.
+function webRtcEvents(target: RTCPeerConnection | DataChannel): NativeWebRtcEvents {
+  return target as unknown as NativeWebRtcEvents;
+}
+
+export class MobileConnectionError extends Error {
+  constructor(message: string, readonly code: 'offline' | 'pairing' | 'protocol' = 'offline') {
+    super(message);
+    this.name = 'MobileConnectionError';
+  }
+}
+
+export class MobileActionError extends Error {
+  constructor(message: string, readonly code: string) { super(message); this.name = 'MobileActionError'; }
+}
+
+export function randomHex(bytes: number): string {
+  return Buffer.from(getRandomBytes(bytes)).toString('hex');
+}
+
+function prove(secret: string, input: string): string {
+  const hash = hmac(sha256, Buffer.from(secret, 'hex'), Buffer.from(input, 'utf8'));
+  return Buffer.from(hash).toString('hex');
+}
+
+function matchesProof(actual: string, expected: string): boolean {
+  if (!MOBILE_SECRET.test(actual) || actual.length !== expected.length) return false;
+  let difference = 0;
+  for (let index = 0; index < actual.length; index++) difference |= actual.charCodeAt(index) ^ expected.charCodeAt(index);
+  return difference === 0;
+}
+
+function assertDirectSdp(sdp: string): void {
+  if (sdp.length > 65_536 || !sdp.startsWith('v=0') || /[ \t]typ[ \t]+relay\b/i.test(sdp)) {
+    throw new MobileConnectionError('连接提供了不受支持的传输路径，请在电脑上重新生成配对码。', 'protocol');
+  }
+}
+
+function waitForGathering(pc: RTCPeerConnection, signal: AbortSignal): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const events = webRtcEvents(pc);
+    const onState = () => { if (pc.iceGatheringState === 'complete') finish(); };
+    const onAbort = () => finish(new MobileConnectionError('连接已取消。'));
+    const timer = setTimeout(() => finish(), GATHER_MS);
+    function finish(error?: Error): void {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      events.removeEventListener('icegatheringstatechange', onState);
+      if (error) reject(error);
+      else resolve();
+    }
+    events.addEventListener('icegatheringstatechange', onState);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else onState();
+  });
+}
+
+function scopedTimeout(parent: AbortSignal, duration: number) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, duration);
+  parent.addEventListener('abort', abort, { once: true });
+  if (parent.aborted) abort();
+  return {
+    signal: controller.signal,
+    dispose() {
+      clearTimeout(timer);
+      parent.removeEventListener('abort', abort);
+    }
+  };
+}
+
+async function signalHost(invite: MobileInvite, sdp: string, signal: AbortSignal): Promise<{
+  answer: MobileConnectAnswer;
+  endpoint: string;
+}> {
+  let rejects = 0;
+  for (const endpoint of invite.endpoints) {
+    if (signal.aborted) break;
+    const input: Omit<MobileConnectOffer, 'proof'> = {
+      v: MOBILE_PROTOCOL_VERSION,
+      hostId: invite.host.id,
+      credentialId: invite.credentialId,
+      deviceName: Platform.OS === 'ios' ? 'Muster · iOS' : 'Muster · Android',
+      nonce: randomHex(32),
+      sdp
+    };
+    const offer: MobileConnectOffer = { ...input, proof: prove(invite.secret, offerProofInput(input)) };
+    const request = scopedTimeout(signal, FETCH_MS);
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', signal: request.signal,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(offer)
+      });
+      if (response.status === 401) { rejects++; continue; }
+      if (!response.ok || Number(response.headers.get('content-length')) > 160_000) continue;
+      const raw = await response.text();
+      if (raw.length > 160_000) continue;
+      const answer = ownObject(JSON.parse(raw));
+      const host = ownObject(answer?.host);
+      if (!answer || answer.v !== MOBILE_PROTOCOL_VERSION || host?.id !== invite.host.id ||
+          typeof host.name !== 'string' || !host.name.trim() || host.name.length > 96 ||
+          !mobilePlatform(host.platform) || typeof answer.proof !== 'string' || typeof answer.sdp !== 'string') {
+        throw new MobileConnectionError('电脑身份与配对码不匹配，请重新配对。', 'protocol');
+      }
+      assertDirectSdp(answer.sdp);
+      const signed: Omit<MobileConnectAnswer, 'proof'> = {
+        v: MOBILE_PROTOCOL_VERSION, sdp: answer.sdp, host: { id: host.id, name: host.name, platform: host.platform }
+      };
+      if (!matchesProof(answer.proof, prove(invite.secret, answerProofInput(offer, signed)))) {
+        throw new MobileConnectionError('电脑提供的连接证明无法验证，请重新配对。', 'protocol');
+      }
+      return { answer: { ...signed, proof: answer.proof }, endpoint };
+    } catch (error) {
+      if (error instanceof MobileConnectionError) throw error;
+      // Network failures on one address leave other advertised device addresses useful.
+    } finally { request.dispose(); }
+  }
+  if (!signal.aborted && rejects > 0) {
+    throw new MobileConnectionError('配对码已过期，或这台电脑已撤销手机的授权。', 'pairing');
+  }
+  throw new MobileConnectionError('找不到这台电脑。请确认 Muster 已打开、手机能访问电脑所在网络，并检查局域网权限。');
+}
+
+interface Pending {
+  timer: ReturnType<typeof setTimeout>;
+  resolve: (value: MobilePayload) => void;
+  reject: (error: Error) => void;
+}
+
+export class MobileConnection {
+  private readonly pending = new Map<string, Pending>();
+  private readonly reader = new MobileFrameReader();
+  private readyResolve!: (secret: string | undefined) => void;
+  private readyReject!: (error: Error) => void;
+  private readonly ready = new Promise<string | undefined>((resolve, reject) => {
+    this.readyResolve = resolve;
+    this.readyReject = reject;
+  });
+  private opened = false;
+  private hostReady = false;
+  private pairedSecret?: string;
+  private closed = false;
+  onClose?: (error: Error) => void;
+
+  constructor(private readonly pc: RTCPeerConnection, private readonly channel: DataChannel) {
+    void this.ready.catch(() => {});
+    const data = webRtcEvents(channel);
+    data.addEventListener('message', event => this.receive(event.data));
+    data.addEventListener('open', () => this.checkReady());
+    data.addEventListener('close', () => this.close());
+    data.addEventListener('error', () => this.close());
+    const closeIfFailed = () => {
+      if (['failed', 'closed'].includes(pc.connectionState) || pc.iceConnectionState === 'failed') this.close();
+    };
+    const peer = webRtcEvents(pc);
+    peer.addEventListener('connectionstatechange', closeIfFailed);
+    peer.addEventListener('iceconnectionstatechange', closeIfFailed);
+  }
+
+  get online(): boolean { return this.opened && !this.closed && this.channel.readyState === 'open'; }
+
+  async waitReady(signal: AbortSignal): Promise<string | undefined> {
+    const fail = () => this.close(new MobileConnectionError('电脑已响应配对，当前网络无法建立直连。'));
+    signal.addEventListener('abort', fail, { once: true });
+    if (signal.aborted) fail();
+    try {
+      const pairedSecret = await this.ready;
+      if (!this.online) throw new MobileConnectionError('远程连接已关闭，请重新连接。');
+      return pairedSecret;
+    } finally { signal.removeEventListener('abort', fail); }
+  }
+
+  async request(action: MobileAction, id = randomHex(16)): Promise<MobilePayload> {
+    if (!this.online) throw new MobileConnectionError('远程连接已关闭，请重新连接。');
+    if (this.pending.has(id)) throw new MobileActionError('同一操作正在等待电脑确认。', 'busy');
+    const timeout = action.type === 'upload' || action.type === 'image' || action.type === 'workspaceAvatar' ? UPLOAD_REQUEST_MS
+      : action.type === 'send' && action.attachmentIds?.length ? ATTACHMENT_SEND_MS : REQUEST_MS;
+    return new Promise((resolve, reject) => {
+      const result: Pending = {
+        resolve, reject,
+        timer: setTimeout(() => this.close(new MobileConnectionError('电脑暂时没有回应，已停止等待。')), timeout)
+      };
+      this.pending.set(id, result);
+      try {
+        for (const frame of packMobileFrames({ ...action, id })) this.channel.send(frame);
+      } catch {
+        this.close(new MobileConnectionError('无法将消息发给电脑，请重新连接。'));
+      }
+    });
+  }
+
+  close(error: Error = new MobileConnectionError('已断开和电脑的直连。')): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyReject(error);
+    for (const waiter of this.pending.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+    this.pending.clear();
+    this.channel.close();
+    this.pc.close();
+    this.onClose?.(error);
+  }
+
+  private receive(raw: unknown): void {
+    if (this.closed) return;
+    if (typeof raw !== 'string') { this.close(); return; }
+    const frame = this.reader.read(raw);
+    if (frame.kind === 'partial') return;
+    if (frame.kind === 'invalid') { this.close(); return; }
+    const value = ownObject(frame.value);
+    if (value?.type === 'ready') {
+      if (this.hostReady || (value.pairedSecret !== undefined &&
+          (typeof value.pairedSecret !== 'string' || !MOBILE_SECRET.test(value.pairedSecret)))) {
+        this.close(new MobileConnectionError('电脑提供的授权凭据无效，请更新两端版本后重新配对。', 'protocol'));
+        return;
+      }
+      this.pairedSecret = value.pairedSecret;
+      this.hostReady = true;
+      this.checkReady();
+      return;
+    }
+    if (value?.type === 'connectionError' && typeof value.message === 'string') {
+      this.close(new MobileConnectionError(value.message, 'protocol'));
+      return;
+    }
+    if (!value || typeof value.id !== 'string') return;
+    const waiter = this.pending.get(value.id);
+    if (!waiter) return;
+    this.pending.delete(value.id);
+    clearTimeout(waiter.timer);
+    const response = value as unknown as MobileResponse;
+    if (response.ok === true && ['snapshot', 'thread', 'receipt', 'image'].includes(response.data?.type)) {
+      waiter.resolve(response.data);
+    } else if (response.ok === false && typeof response.error?.message === 'string') {
+      waiter.reject(new MobileActionError(response.error.message, response.error.code));
+    } else {
+      waiter.reject(new MobileConnectionError('电脑返回了不受支持的消息，请更新双方版本。', 'protocol'));
+    }
+  }
+
+  private checkReady(): void {
+    if (this.closed || !this.hostReady || this.channel.readyState !== 'open') return;
+    this.opened = true;
+    this.readyResolve(this.pairedSecret);
+  }
+}
+
+export async function connectMobileHost(invite: MobileInvite, signal: AbortSignal): Promise<{
+  connection: MobileConnection;
+  host: MobileHost;
+  endpoint: string;
+  pairedSecret?: string;
+}> {
+  const deadline = scopedTimeout(signal, CONNECT_MS);
+  const pc = new RTCPeerConnection({ iceServers: (invite.stunUrls ?? []).map(urls => ({ urls })), bundlePolicy: 'max-bundle' });
+  const connection = new MobileConnection(pc, pc.createDataChannel(MOBILE_CHANNEL_LABEL, { ordered: true }));
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    await waitForGathering(pc, deadline.signal);
+    const sdp = pc.localDescription?.sdp ?? '';
+    assertDirectSdp(sdp);
+    const { answer, endpoint } = await signalHost(invite, sdp, deadline.signal);
+    await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+    const pairedSecret = await connection.waitReady(deadline.signal);
+    return { connection, host: answer.host, endpoint, pairedSecret };
+  } catch (error) {
+    connection.close();
+    throw error;
+  } finally { deadline.dispose(); }
+}

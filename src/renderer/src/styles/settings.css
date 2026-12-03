@@ -4561,6 +4561,44 @@ textarea:is(.s-input) {
   line-height: 1.7;
 }
 
+.mobile-remote-feedback:empty {
+  position: absolute;
+}
+
+.mobile-remote-feedback {
+  color: var(--fg-secondary);
+  font-size: var(--font-caption);
+}
+
+.mobile-remote-invite {
+  flex-wrap: wrap;
+}
+
+.mobile-remote-invite .webaccess-hero-body {
+  min-width: min(15rem, 100%);
+}
+
+.mobile-remote-link {
+  width: 100%;
+  font-family: var(--font-mono);
+}
+
+.mobile-remote-copy {
+  align-self: flex-start;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+
+.mobile-remote-devices {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mobile-remote-devices .s-row-t {
+  overflow-wrap: anywhere;
+}
+
 /* 状态点：跟随 s-tag 文字色 */
 .s-tag-dot {
   width: 5px;

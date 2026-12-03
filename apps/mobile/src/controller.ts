@@ -1,0 +1,491 @@
+import type { MobileAction, MobileMessage, MobileQuestionReply, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
+import { parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
+import { uploadAttachment } from './attachments';
+import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
+import { forgetHost, readHosts, saveHost } from './credentials';
+import { ReceivedImages } from './receivedImages';
+import type { MobileDevice, MobileDraftAttachment, MobileModel, MobileOpenThread, MobileThreadRef } from './model';
+
+const SNAPSHOT_INTERVAL = 6_000;
+const THREAD_INTERVAL = 1_300;
+const NO_ATTACHMENTS: readonly MobileDraftAttachment[] = [];
+
+interface DeviceSlot {
+  invite: MobileInvite;
+  view: MobileDevice;
+  attempt?: AbortController;
+  connecting?: Promise<void>;
+  connection?: MobileConnection;
+  scan?: Promise<void>;
+  nextAttempt: number;
+  failures: number;
+  uncertain: Map<string, string>;
+  mutations: Map<string, Promise<void>>;
+  attachmentDrafts: Map<string, readonly MobileDraftAttachment[]>;
+}
+
+interface Detail {
+  view: MobileOpenThread;
+  read?: Promise<void>;
+  paging?: Promise<void>;
+  paged: boolean;
+}
+
+function sameTarget(a: MobileThreadRef, b: MobileThreadRef): boolean {
+  return a.hostId === b.hostId && a.kind === b.kind && a.id === b.id;
+}
+
+function messageFor(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
+
+function mergeMessages(older: MobileMessage[], newer: MobileMessage[]): MobileMessage[] {
+  const byId = new Map(older.map(item => [item.id, item]));
+  for (const item of newer) byId.set(item.id, item);
+  return [...byId.values()].sort((left, right) => left.createdAt - right.createdAt);
+}
+
+function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
+  return {
+    invite,
+    view: { ...invite.host, state: 'offline', agents: [], conversations: [] },
+    nextAttempt: 0,
+    failures: 0,
+    uncertain: new Map(),
+    mutations: new Map(),
+    attachmentDrafts: previous?.attachmentDrafts ?? new Map()
+  };
+}
+
+export class MobileController {
+  private readonly slots = new Map<string, DeviceSlot>();
+  private readonly images = new ReceivedImages();
+  private readonly listeners = new Set<() => void>();
+  private detail?: Detail;
+  private active = false;
+  private begun?: Promise<void>;
+  private snapshotTimer?: ReturnType<typeof setInterval>;
+  private threadTimer?: ReturnType<typeof setInterval>;
+  private ready = false;
+  private refreshing = false;
+  private error?: string;
+  private pairing = new Map<string, AbortController>();
+  private view: MobileModel = this.materialize();
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  };
+  readonly getSnapshot = (): MobileModel => this.view;
+
+  private readonly loadImage = (ref: MobileThreadRef, messageId: string, imageId: string) =>
+    this.receiveImage(ref.hostId, { type: 'image', target: { kind: ref.kind, id: ref.id }, messageId, imageId });
+
+  private readonly loadWorkspaceAvatar = (hostId: string, workspaceId: string, imageId: string) =>
+    this.receiveImage(hostId, { type: 'workspaceAvatar', target: { kind: 'agent', id: workspaceId }, imageId });
+
+  private receiveImage(hostId: string, action: Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>): Promise<string> {
+    const slot = this.slots.get(hostId);
+    const key = JSON.stringify([hostId, slot?.invite.credentialId, action]);
+    return this.images.load(key, action, part => {
+      const connection = slot?.connection;
+      if (this.slots.get(hostId) !== slot || !connection?.online) throw new Error('电脑离线，请连接后重试。');
+      return connection.request(part);
+    });
+  }
+
+  start(): Promise<void> {
+    return this.begun ??= this.initialize();
+  }
+
+  setForeground(active: boolean): void {
+    if (this.active === active) return;
+    this.active = active;
+    clearInterval(this.snapshotTimer);
+    clearInterval(this.threadTimer);
+    if (active) {
+      void this.pollDevices(false);
+      void this.readActiveThread();
+      this.snapshotTimer = setInterval(() => void this.pollDevices(false), SNAPSHOT_INTERVAL);
+      this.threadTimer = setInterval(() => void this.readActiveThread(), THREAD_INTERVAL);
+    }
+  }
+
+  private async initialize(): Promise<void> {
+    try {
+      for (const invite of await readHosts()) this.slots.set(invite.host.id, newSlot(invite));
+    } catch {
+      this.error = '无法读取已配对的电脑。请解锁手机后重新打开 Muster。';
+    } finally {
+      this.ready = true;
+      this.publish();
+      if (this.active) void this.pollDevices(false);
+    }
+  }
+
+  private materialize(): MobileModel {
+    return {
+      ready: this.ready, refreshing: this.refreshing, error: this.error,
+      devices: [...this.slots.values()].map(slot => slot.view), thread: this.detail?.view,
+      refresh: () => this.refresh(),
+      pair: invite => this.pair(invite),
+      removeHost: id => this.removeHost(id),
+      retryHost: id => this.retryHost(id),
+      openThread: ref => this.openThread(ref),
+      closeThread: () => this.closeThread(),
+      loadOlder: ref => this.loadOlder(ref),
+      loadImage: this.loadImage,
+      loadWorkspaceAvatar: this.loadWorkspaceAvatar,
+      send: (ref, text, attachments) => this.send(ref, text, attachments),
+      setModel: (ref, modelId) => this.mutate(ref, { type: 'setModel', target: { id: ref.id, kind: ref.kind }, modelId }),
+      draftAttachments: ref => this.slots.get(ref.hostId)?.attachmentDrafts.get(JSON.stringify([ref.kind, ref.id])) ?? NO_ATTACHMENTS,
+      rememberDraftAttachments: (ref, attachments) => this.rememberDraftAttachments(ref, attachments),
+      approve: (ref, approvalId, approved) => this.mutate(ref, {
+        type: 'approve', target: { id: ref.id, kind: ref.kind }, approvalId, approved
+      }),
+      answer: (ref, questionId, answer) => this.answer(ref, questionId, answer)
+    };
+  }
+
+  private publish(): void {
+    this.view = this.materialize();
+    for (const listener of this.listeners) listener();
+  }
+
+  private async pair(raw: string): Promise<void> {
+    await this.start();
+    const invite = parseMobileInvite(raw);
+    if (!invite) throw new Error('这个配对码不是有效的 Muster 手机配对邀请。请从电脑端的「远程访问」重新生成。');
+    const id = invite.host.id;
+    if (this.pairing.has(id)) throw new Error('正在配对这台电脑，请稍等。');
+    const attempt = new AbortController();
+    this.pairing.set(id, attempt);
+    let connection: MobileConnection | undefined;
+    try {
+      const result = await connectMobileHost(invite, attempt.signal);
+      connection = result.connection;
+      if (!result.pairedSecret || result.pairedSecret === invite.secret) {
+        throw new MobileConnectionError('电脑未提供新的授权凭据，请更新电脑端并重新生成配对码。', 'protocol');
+      }
+      const saved = {
+        ...invite, host: result.host, secret: result.pairedSecret,
+        endpoints: [result.endpoint, ...invite.endpoints.filter(endpoint => endpoint !== result.endpoint)]
+      };
+      await saveHost(saved);
+      const previous = this.slots.get(id);
+      if (previous) this.detach(previous);
+      const slot = newSlot(saved, previous);
+      this.slots.set(id, slot);
+      try {
+        const snapshot = await connection.request({ type: 'snapshot' });
+        if (snapshot.type !== 'snapshot') throw new MobileConnectionError('电脑返回了不受支持的设备资料。', 'protocol');
+        if (this.slots.get(id) !== slot) return;
+        this.attach(slot, connection, snapshot);
+        connection = undefined;
+      } catch (error) {
+        this.markUnavailable(slot, error);
+      }
+    } finally {
+      connection?.close();
+      this.pairing.delete(id);
+    }
+  }
+
+  private async removeHost(id: string): Promise<void> {
+    const slot = this.slots.get(id);
+    if (!slot) return;
+    if (this.pairing.has(id)) throw new Error('电脑正在重新配对，请稍后移除。');
+    await forgetHost(id);
+    if (this.slots.get(id) !== slot) return;
+    this.slots.delete(id);
+    this.detach(slot);
+    if (this.detail?.view.ref.hostId === id) this.detail = undefined;
+    this.publish();
+  }
+
+  private detach(slot: DeviceSlot): void {
+    slot.attempt?.abort();
+    if (slot.connection) {
+      slot.connection.onClose = undefined;
+      slot.connection.close();
+      slot.connection = undefined;
+    }
+  }
+
+  private attach(slot: DeviceSlot, connection: MobileConnection, snapshot: MobileSnapshot): void {
+    slot.connection = connection;
+    slot.failures = 0;
+    slot.nextAttempt = 0;
+    const lost = (error: Error) => {
+      if (slot.connection !== connection) return;
+      slot.connection = undefined;
+      this.markUnavailable(slot, error);
+    };
+    connection.onClose = lost;
+    if (!connection.online) {
+      lost(new MobileConnectionError('电脑已断开，请重新连接。'));
+      return;
+    }
+    slot.view = {
+      ...slot.invite.host, state: 'online', agents: snapshot.agents, conversations: snapshot.conversations
+    };
+    this.publish();
+  }
+
+  private markUnavailable(slot: DeviceSlot, error: unknown): void {
+    if (this.slots.get(slot.invite.host.id) !== slot) return;
+    slot.failures += 1;
+    const revoked = error instanceof MobileConnectionError && error.code === 'pairing';
+    slot.nextAttempt = revoked ? Infinity : Date.now() + Math.min(60_000, 2_000 * 2 ** Math.min(slot.failures, 5));
+    slot.view = {
+      ...slot.view, state: revoked ? 'revoked' : 'offline',
+      error: messageFor(error, '电脑暂时无法连接。')
+    };
+    this.publish();
+  }
+
+  private connect(slot: DeviceSlot, force: boolean): Promise<void> {
+    if (slot.connection?.online) return Promise.resolve();
+    if (slot.connecting) return slot.connecting;
+    if (!force && Date.now() < slot.nextAttempt) return Promise.resolve();
+    const attempt = new AbortController();
+    slot.attempt = attempt;
+    slot.view = { ...slot.view, state: 'connecting', error: undefined };
+    this.publish();
+    const work = (async () => {
+      let connection: MobileConnection | undefined;
+      try {
+        const result = await connectMobileHost(slot.invite, attempt.signal);
+        connection = result.connection;
+        const data = await connection.request({ type: 'snapshot' });
+        if (data.type !== 'snapshot') throw new MobileConnectionError('电脑返回了不受支持的设备资料。', 'protocol');
+        if (attempt.signal.aborted || this.slots.get(slot.invite.host.id) !== slot) return;
+        slot.invite = { ...slot.invite, host: result.host };
+        this.attach(slot, connection, data);
+        connection = undefined;
+      } catch (error) {
+        if (!attempt.signal.aborted) this.markUnavailable(slot, error);
+      } finally {
+        connection?.close();
+      }
+    })();
+    slot.connecting = work;
+    void work.finally(() => {
+      if (slot.attempt === attempt) {
+        slot.attempt = undefined;
+        slot.connecting = undefined;
+      }
+    });
+    return work;
+  }
+
+  private scan(slot: DeviceSlot, force: boolean): Promise<void> {
+    const connection = slot.connection;
+    if (!connection?.online) return this.connect(slot, force);
+    if (slot.scan) return slot.scan;
+    const work = (async () => {
+      try {
+        const result = await connection.request({ type: 'snapshot' });
+        if (result.type === 'snapshot' && slot.connection === connection) {
+          slot.view = { ...slot.view, agents: result.agents, conversations: result.conversations, error: undefined };
+          this.publish();
+        }
+      } catch (error) {
+        if (connection.online && slot.connection === connection) {
+          slot.view = { ...slot.view, error: messageFor(error, '未能刷新电脑会话。') };
+          this.publish();
+        }
+      }
+    })();
+    slot.scan = work;
+    void work.finally(() => { if (slot.scan === work) slot.scan = undefined; });
+    return work;
+  }
+
+  private async pollDevices(force: boolean): Promise<void> {
+    if (!this.ready) return;
+    await Promise.all([...this.slots.values()].map(slot => this.scan(slot, force)));
+  }
+
+  private async refresh(): Promise<void> {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    this.publish();
+    try { await this.pollDevices(true); }
+    finally {
+      this.refreshing = false;
+      this.publish();
+    }
+  }
+
+  private async retryHost(id: string): Promise<void> {
+    const slot = this.slots.get(id);
+    if (!slot) throw new Error('这台电脑已移除。');
+    await this.scan(slot, true);
+    if (!slot.connection?.online) throw new Error(slot.view.error ?? '电脑暂时无法连接。');
+  }
+
+  private async openThread(ref: MobileThreadRef): Promise<void> {
+    const slot = this.slots.get(ref.hostId);
+    if (!slot) throw new Error('这台电脑已移除。');
+    this.detail = { view: { ref, hostName: slot.view.name, loading: true }, paged: false };
+    this.publish();
+    await this.readActiveThread(true);
+  }
+
+  private closeThread(): void {
+    this.detail = undefined;
+    this.publish();
+  }
+
+  private readActiveThread(force = false): Promise<void> {
+    const detail = this.detail;
+    if (!detail) return Promise.resolve();
+    if (detail.read) return detail.read;
+    const ref = detail.view.ref;
+    const slot = this.slots.get(ref.hostId);
+    if (!slot) return Promise.resolve();
+    const work = (async () => {
+      try {
+        await this.connect(slot, force);
+        if (this.detail !== detail) return;
+        const connection = slot.connection;
+        if (!connection?.online) throw new Error(slot.view.error ?? '请等待电脑重新上线。');
+        const data = await connection.request({ type: 'thread', target: { id: ref.id, kind: ref.kind } });
+        if (this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection) return;
+        if (data.type !== 'thread') throw new Error('电脑没有返回对应的会话。');
+        const previous = detail.view.data;
+        const next: MobileThread = detail.paged && previous
+          ? { ...data, olderThan: previous.olderThan, messages: mergeMessages(previous.messages, data.messages) }
+          : data;
+        detail.view = { ...detail.view, data: next, loading: false, error: undefined };
+        this.publish();
+      } catch (error) {
+        if (this.detail !== detail) return;
+        const text = messageFor(error, '会话未能加载，请检查电脑连接。');
+        if (detail.view.error !== text || detail.view.loading) {
+          detail.view = { ...detail.view, error: text, loading: false };
+          this.publish();
+        }
+      }
+    })();
+    detail.read = work;
+    void work.finally(() => { if (detail.read === work) detail.read = undefined; });
+    return work;
+  }
+
+  private async loadOlder(ref: MobileThreadRef): Promise<void> {
+    const detail = this.detail;
+    if (!detail || !sameTarget(ref, detail.view.ref)) return;
+    if (detail.paging) return detail.paging;
+    const before = detail.view.data?.olderThan;
+    const slot = this.slots.get(ref.hostId);
+    if (before === undefined || !slot?.connection?.online) return;
+    const work = (async () => {
+      const connection = slot.connection;
+      if (!connection) return;
+      const data = await connection.request({ type: 'thread', target: { id: ref.id, kind: ref.kind }, before });
+      const current = detail.view.data;
+      if (this.detail !== detail || !current || data.type !== 'thread') return;
+      detail.paged = true;
+      detail.view = {
+        ...detail.view, data: { ...current, olderThan: data.olderThan, messages: mergeMessages(data.messages, current.messages) }
+      };
+      this.publish();
+    })();
+    detail.paging = work;
+    try { await work; }
+    finally { if (detail.paging === work) detail.paging = undefined; }
+  }
+
+  private answer(ref: MobileThreadRef, questionId: string, answer: MobileQuestionReply): Promise<void> {
+    const target = { id: ref.id, kind: ref.kind };
+    if (typeof answer !== 'string' && !Array.isArray(answer)) {
+      return this.mutate(ref, { type: 'answer', target, questionId, abort: true });
+    }
+    return this.mutate(ref, typeof answer === 'string'
+      ? { type: 'answer', target, questionId, answer }
+      : { type: 'answer', target, questionId, answers: answer });
+  }
+
+  private rememberDraftAttachments(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): void {
+    const drafts = this.slots.get(ref.hostId)?.attachmentDrafts;
+    if (!drafts) return;
+    const key = JSON.stringify([ref.kind, ref.id]);
+    if (attachments.length) drafts.set(key, attachments);
+    else drafts.delete(key);
+    this.publish();
+  }
+
+  private async send(ref: MobileThreadRef, text: string, attachments = NO_ATTACHMENTS): Promise<void> {
+    const target = { id: ref.id, kind: ref.kind };
+    if (!attachments.length) return this.mutate(ref, { type: 'send', target, text });
+    const attachmentIds = attachments.map(file => file.id);
+    let uploadConnection: MobileConnection | undefined;
+    try {
+      await this.mutate(ref, { type: 'send', target, text, attachmentIds }, async connection => {
+        uploadConnection = connection;
+        for (const attachment of attachments) {
+          await uploadAttachment(attachment, target, async action => {
+            const result = await connection.request(action);
+            if (result.type !== 'receipt') throw new Error('电脑未确认收到附件，草稿已保留。');
+          });
+        }
+      });
+    } catch (error) {
+      if (uploadConnection?.online) {
+        await uploadConnection.request({ type: 'discardUploads', target, attachmentIds }).catch(() => {});
+      }
+      throw error;
+    }
+    const key = JSON.stringify([ref.kind, ref.id]);
+    const current = this.slots.get(ref.hostId)?.attachmentDrafts.get(key) ?? NO_ATTACHMENTS;
+    if (current.some(item => attachmentIds.includes(item.id))) {
+      this.rememberDraftAttachments(ref, current.filter(item => !attachmentIds.includes(item.id)));
+    }
+  }
+
+  private async mutate(ref: MobileThreadRef, action: MobileAction, beforeSend?: (connection: MobileConnection) => Promise<void>): Promise<void> {
+    const slot = this.slots.get(ref.hostId);
+    if (!slot?.connection?.online) throw new Error('电脑未连接，当前操作已保留。');
+    const key = JSON.stringify(action);
+    const pending = slot.mutations.get(key);
+    if (pending) return pending;
+    const connection = slot.connection;
+    const work = (async () => {
+      await beforeSend?.(connection);
+      await this.sendMutation(slot, connection, ref, action, key);
+    })();
+    slot.mutations.set(key, work);
+    try { await work; }
+    finally { if (slot.mutations.get(key) === work) slot.mutations.delete(key); }
+  }
+
+  private async sendMutation(
+    slot: DeviceSlot, connection: MobileConnection, ref: MobileThreadRef, action: MobileAction, key: string
+  ): Promise<void> {
+    const id = slot.uncertain.get(key) ?? randomHex(16);
+    slot.uncertain.set(key, id);
+    try {
+      const result = await connection.request(action, id);
+      if (result.type !== 'receipt') throw new Error('等待电脑确认失败，请核对会话记录。');
+      slot.uncertain.delete(key);
+      const detail = this.detail;
+      if (detail && sameTarget(detail.view.ref, ref)) {
+        const data = detail.view.data;
+        if (action.type === 'setModel' && data?.composer) {
+          detail.view = { ...detail.view, data: { ...data, composer: { ...data.composer, modelId: action.modelId } } };
+          this.publish();
+        }
+        void this.readActiveThread();
+      }
+      void this.scan(slot, false);
+    } catch (error) {
+      if (error instanceof MobileActionError) {
+        slot.uncertain.delete(key);
+        throw error;
+      }
+      throw new Error('未收到电脑确认。请先核对会话，再重新提交同一操作。');
+    }
+  }
+}

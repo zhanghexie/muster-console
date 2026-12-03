@@ -6,6 +6,7 @@ import type { WebAccessStatusInfo } from '../../../../shared/webAccess';
 import { isWebGateway } from '../../webGatewayEnvironment';
 import { AdvancedDetails, FieldRow, SettingRow, SettingsRows, SettingsSection } from './shared';
 import { ChannelRemoteInput } from './ChannelRemoteInput';
+import { MobileRemoteSettings } from './MobileRemoteSettings';
 
 /** 网址连接小节：当前网关地址 + 二维码 + 复制 / 重新生成 token（全部即时生效） */
 function UrlAccessSection(): React.JSX.Element {
@@ -258,6 +259,7 @@ export function RemoteAccessSettings({ active = true, onOpenChannels }: {
   const { t } = useTranslation();
   return (
     <div className="settings-section">
+      {!isWebGateway() && <MobileRemoteSettings active={active} />}
       {!isWebGateway() && <ChannelRemoteInput active={active} onOpenChannels={onOpenChannels} />}
       <UrlAccessSection />
       <SettingsSection title={t('Webhook')} desc={t('允许 GitHub、GitLab 等服务通过 Webhook 触发任务。')}>

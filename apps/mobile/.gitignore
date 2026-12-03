@@ -1,0 +1,6 @@
+/.expo/
+/.build/
+/android/
+/ios/
+/node_modules/
+/coverage/

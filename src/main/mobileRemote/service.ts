@@ -1,0 +1,370 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { RTCDataChannel, RTCPeerConnection } from 'werift';
+import {
+  answerProofInput, MOBILE_CHANNEL_LABEL, MOBILE_PROTOCOL_VERSION, offerProofInput,
+  type MobileConnectAnswer, type MobileHost, type MobileRequest, type MobileResponseResult
+} from '../../../packages/mobile-protocol';
+import {
+  formatMobileInvite, MobileFrameReader, MOBILE_CREDENTIAL_ID, MOBILE_SECRET,
+  ownObject, packMobileFrames, parseMobileOffer, parseMobileRequest
+} from '../../../packages/mobile-protocol/wire';
+import { writeTextAtomicSync } from '../atomicJson';
+import { AcceptedWork } from '../net/acceptedWork';
+import { MobileUploads, type MobileReceivedAttachment } from './uploads';
+
+const INVITE_LIFETIME_MS = 10 * 60_000;
+const OPEN_TIMEOUT_MS = 22_000;
+const MAX_SIGNAL_BYTES = 160_000;
+const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+const MAX_PENDING_OFFERS = 16;
+const MAX_DEVICES = 128;
+
+interface Credential {
+  id: string;
+  secret: string;
+  name: string;
+  pairedAt: number;
+}
+
+interface StoredMobileCredentials {
+  version: 1;
+  hostId: string;
+  credentials: Credential[];
+}
+
+export type PairedMobileDevice = Omit<Credential, 'secret'> & { connected: boolean };
+export type MobileOperations = {
+  dispatch(request: MobileRequest, signal?: AbortSignal, attachments?: readonly MobileReceivedAttachment[]): Promise<MobileResponseResult>;
+};
+
+interface Peer {
+  id: string;
+  pc: RTCPeerConnection;
+  channel?: RTCDataChannel;
+  timer: ReturnType<typeof setTimeout>;
+  controller: AbortController;
+  requests: number;
+  ready: boolean;
+}
+
+function validCredential(value: unknown): value is Credential {
+  const obj = ownObject(value);
+  return !!obj && typeof obj.id === 'string' && MOBILE_CREDENTIAL_ID.test(obj.id) &&
+    typeof obj.secret === 'string' && MOBILE_SECRET.test(obj.secret) &&
+    typeof obj.name === 'string' && obj.name.length > 0 && obj.name.length <= 80 &&
+    typeof obj.pairedAt === 'number' && Number.isFinite(obj.pairedAt);
+}
+
+function readCredentials(file: string): StoredMobileCredentials {
+  let raw: string;
+  try {
+    raw = readFileSync(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { version: 1, hostId: randomBytes(16).toString('hex'), credentials: [] };
+    }
+    throw error;
+  }
+  const parsed = ownObject(JSON.parse(raw));
+  if (!parsed || parsed.version !== 1 || typeof parsed.hostId !== 'string' ||
+      !MOBILE_CREDENTIAL_ID.test(parsed.hostId) || !Array.isArray(parsed.credentials) ||
+      parsed.credentials.length > MAX_DEVICES || !parsed.credentials.every(validCredential) ||
+      new Set(parsed.credentials.map(item => item.id)).size !== parsed.credentials.length) {
+    throw new Error('手机配对凭据文件损坏，请检查应用诊断日志');
+  }
+  return { version: 1, hostId: parsed.hostId, credentials: parsed.credentials };
+}
+
+function computeProof(secret: string, input: string): string {
+  return createHmac('sha256', Buffer.from(secret, 'hex')).update(input).digest('hex');
+}
+
+function writeSignal(res: ServerResponse, status: number, body: unknown): void {
+  if (res.destroyed || res.writableEnded) return;
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+/** Read signaling metadata only. Abort and size limits leave no accepted-work lease behind. */
+async function readSignal(req: IncomingMessage): Promise<unknown> {
+  if (Number(req.headers['content-length']) > MAX_SIGNAL_BYTES) return null;
+  const chunks: Buffer[] = [];
+  let length = 0;
+  try {
+    for await (const chunk of req) {
+      if (!Buffer.isBuffer(chunk)) return null;
+      length += chunk.length;
+      if (length > MAX_SIGNAL_BYTES) return null;
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  } catch { return null; }
+}
+
+/** Quarantines the wide legacy Web IPC surface behind an independently paired DataChannel. */
+export class MobileRemoteService {
+  readonly host: MobileHost;
+  private stored: StoredMobileCredentials;
+  private invite: { id: string; secret: string; expiresAt: number } | undefined;
+  private readonly seenNonces = new Map<string, number>();
+  private readonly peers = new Set<Peer>();
+  private readonly active = new Map<string, Peer>();
+  private readonly closing = new Set<Promise<void>>();
+  private readonly work = new AcceptedWork();
+  private readonly uploads = new MobileUploads();
+  private creating = 0;
+
+  constructor(
+    private readonly file: string,
+    profile: Omit<MobileHost, 'id'>,
+    private readonly operations: MobileOperations,
+    private readonly stunUrls: string[] = []
+  ) {
+    this.stored = readCredentials(file);
+    this.host = { ...profile, id: this.stored.hostId };
+  }
+
+  list(): PairedMobileDevice[] {
+    return this.stored.credentials.map(({ id, name, pairedAt }) => ({ id, name, pairedAt, connected: this.active.has(id) }));
+  }
+
+  createInvite(endpoints: string[]): { link: string; expiresAt: number } {
+    if (!this.work.accepting) throw new Error('手机远控服务已停止');
+    if (!endpoints.length) throw new Error('当前没有可用的局域网地址，请检查网络或防火墙');
+    if (this.stored.credentials.length >= MAX_DEVICES) throw new Error('请先撤销不再使用的手机授权');
+    const offer = {
+      id: randomBytes(16).toString('hex'),
+      secret: randomBytes(32).toString('hex'),
+      expiresAt: Date.now() + INVITE_LIFETIME_MS
+    };
+    if (this.invite) {
+      for (const peer of this.peers) if (peer.id === this.invite.id && !peer.ready) this.drop(peer);
+    }
+    this.invite = offer;
+    return {
+      link: formatMobileInvite({
+        host: this.host, credentialId: offer.id, secret: offer.secret, endpoints, stunUrls: this.stunUrls
+      }),
+      expiresAt: offer.expiresAt
+    };
+  }
+
+  revoke(id: string): void {
+    const credentials = this.stored.credentials.filter(entry => entry.id !== id);
+    if (credentials.length === this.stored.credentials.length) return;
+    this.persist(credentials);
+    for (const peer of this.peers) if (peer.id === id) this.drop(peer);
+  }
+
+  stopAdmission(): void {
+    this.work.stopAdmission();
+    this.invite = undefined;
+    for (const peer of this.peers) this.drop(peer);
+  }
+
+  async stop(): Promise<void> {
+    this.stopAdmission();
+    await this.work.drain();
+    while (this.closing.size) await Promise.allSettled([...this.closing]);
+  }
+
+  async handleSignal(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (req.method !== 'POST') {
+      writeSignal(res, 405, { error: 'method' });
+      return;
+    }
+    if (!this.work.accepting) {
+      writeSignal(res, 503, { error: 'unavailable' });
+      return;
+    }
+    req.setTimeout(10_000, () => req.destroy());
+    const result = await this.exchangeSignal(await readSignal(req));
+    writeSignal(res, result.status, result.body);
+  }
+
+  async exchangeSignal(raw: unknown): Promise<{ status: number; body: unknown }> {
+    const rejected = (status: number, error: string) => ({ status, body: { error } });
+    if (!this.work.accepting) return rejected(503, 'unavailable');
+    return this.work.run(async () => {
+      const offer = parseMobileOffer(raw);
+      if (!offer) return rejected(400, 'offer');
+      if (offer.hostId !== this.host.id) return rejected(401, 'pairing');
+      const now = Date.now();
+      for (const [nonce, expiry] of this.seenNonces) if (expiry <= now) this.seenNonces.delete(nonce);
+      const nonce = offer.credentialId + ':' + offer.nonce;
+      const secret = this.secretFor(offer.credentialId);
+      if (!secret || !timingSafeEqual(Buffer.from(offer.proof, 'hex'), Buffer.from(computeProof(secret, offerProofInput(offer)), 'hex'))) {
+        return rejected(401, 'pairing');
+      }
+      if (this.seenNonces.has(nonce)) return rejected(409, 'nonce');
+      if (this.seenNonces.size >= 2048 || this.creating + this.peers.size - this.active.size >= MAX_PENDING_OFFERS) {
+        return rejected(429, 'busy');
+      }
+      this.seenNonces.set(nonce, now + INVITE_LIFETIME_MS);
+      this.creating++;
+      let peer: Peer | undefined;
+      try {
+        const { RTCPeerConnection } = await import('werift');
+        if (!this.work.accepting || this.secretFor(offer.credentialId) !== secret) {
+          return rejected(401, 'pairing');
+        }
+        const pc = new RTCPeerConnection({
+          iceServers: this.stunUrls.map(urls => ({ urls })),
+          bundlePolicy: 'max-bundle'
+        });
+        const connection: Peer = {
+          id: offer.credentialId, pc, controller: new AbortController(), ready: false, requests: 0,
+          timer: setTimeout(() => this.drop(connection), OPEN_TIMEOUT_MS)
+        };
+        peer = connection;
+        this.peers.add(connection);
+        pc.connectionStateChange.subscribe(state => {
+          if (state === 'closed' || state === 'failed') this.drop(connection);
+        });
+        pc.onDataChannel.subscribe(channel => this.attachChannel(connection, channel, secret, offer.deviceName));
+        await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
+        await pc.setLocalDescription(await pc.createAnswer());
+        const sdp = pc.localDescription?.sdp;
+        if (!sdp || !this.peers.has(connection) || this.secretFor(offer.credentialId) !== secret) {
+          this.drop(connection);
+          return rejected(409, 'connection');
+        }
+        const answer: Omit<MobileConnectAnswer, 'proof'> = { v: MOBILE_PROTOCOL_VERSION, host: this.host, sdp };
+        return { status: 200, body: { ...answer, proof: computeProof(secret, answerProofInput(offer, answer)) } };
+      } catch (error) {
+        if (peer) this.drop(peer);
+        console.warn('[mobile-remote] ICE negotiation failed:', error instanceof Error ? error.name : 'unknown');
+        return rejected(503, 'connection');
+      } finally {
+        this.creating--;
+      }
+    });
+  }
+
+  private secretFor(id: string): string | undefined {
+    const paired = this.stored.credentials.find(entry => entry.id === id);
+    if (paired) return paired.secret;
+    const invite = this.invite;
+    return invite && invite.id === id && invite.expiresAt > Date.now() ? invite.secret : undefined;
+  }
+
+  private persist(credentials: Credential[]): void {
+    const next: StoredMobileCredentials = { ...this.stored, credentials };
+    writeTextAtomicSync(this.file, JSON.stringify(next), { mode: 0o600 });
+    this.stored = next;
+  }
+
+  private attachChannel(peer: Peer, channel: RTCDataChannel, secret: string, deviceName: string): void {
+    if (peer.channel || channel.label !== MOBILE_CHANNEL_LABEL || !channel.ordered ||
+        channel.maxPacketLifeTime != null || channel.maxRetransmits != null || !this.peers.has(peer)) {
+      this.drop(peer);
+      return;
+    }
+    peer.channel = channel;
+    const reader = new MobileFrameReader();
+    const onOpen = () => {
+      if (peer.ready) return;
+      if (!this.peers.has(peer) || !this.work.accepting || this.secretFor(peer.id) !== secret) {
+        this.drop(peer);
+        return;
+      }
+      let pairedSecret: string | undefined;
+      try {
+        if (!this.stored.credentials.some(entry => entry.id === peer.id)) {
+          pairedSecret = randomBytes(32).toString('hex');
+          this.persist([...this.stored.credentials, {
+            id: peer.id, secret: pairedSecret, name: deviceName, pairedAt: Date.now()
+          }]);
+          if (this.invite?.id === peer.id) this.invite = undefined;
+          for (const pending of this.peers) {
+            if (pending !== peer && pending.id === peer.id) this.drop(pending);
+          }
+        }
+      } catch {
+        this.send(peer, { type: 'connectionError', message: '无法保存手机授权，请检查宿主存储权限' });
+        this.drop(peer);
+        return;
+      }
+      const previous = this.active.get(peer.id);
+      if (previous && previous !== peer) this.drop(previous);
+      clearTimeout(peer.timer);
+      peer.ready = true;
+      this.active.set(peer.id, peer);
+      this.send(peer, { type: 'ready', pairedSecret });
+    };
+    channel.stateChanged.subscribe(state => {
+      if (state === 'open') onOpen();
+      if (state === 'closing' || state === 'closed') this.drop(peer);
+    });
+    channel.onMessage.subscribe(raw => {
+      if (!peer.ready || !this.work.accepting || this.active.get(peer.id) !== peer) return;
+      if (typeof raw !== 'string') { this.drop(peer); return; }
+      const frame = reader.read(raw);
+      if (frame.kind === 'invalid') { this.drop(peer); return; }
+      if (frame.kind === 'complete') this.receive(peer, frame.value);
+    });
+    if (channel.readyState === 'open') onOpen();
+  }
+
+  private receive(peer: Peer, value: unknown): void {
+    const request = parseMobileRequest(value);
+    if (!request) { this.drop(peer); return; }
+    if (peer.requests >= 8) {
+      this.send(peer, { id: request.id, ok: false, error: { code: 'busy', message: '宿主请求过多，请稍后重试' } });
+      return;
+    }
+    peer.requests++;
+    void this.work.run(async () => {
+      if (peer.controller.signal.aborted) return;
+      const result = await this.dispatch(peer, request);
+      if (!peer.controller.signal.aborted) this.send(peer, { ...result, id: request.id });
+    }).catch(() => {
+      if (!peer.controller.signal.aborted) {
+        this.send(peer, { id: request.id, ok: false, error: { code: 'failed', message: '宿主处理失败，请刷新后重试' } });
+      }
+    }).finally(() => { peer.requests--; });
+  }
+
+  private async dispatch(peer: Peer, request: MobileRequest): Promise<MobileResponseResult> {
+    if (request.type === 'upload') {
+      const error = this.uploads.append(peer, request);
+      return error ? { ok: false, error } : { ok: true, data: { type: 'receipt' } };
+    }
+    if (request.type === 'discardUploads') {
+      this.uploads.cancel(peer, request.target, request.attachmentIds);
+      return { ok: true, data: { type: 'receipt' } };
+    }
+    const staged = request.type === 'send' && request.attachmentIds?.length
+      ? this.uploads.take(peer, request.target, request.attachmentIds) : undefined;
+    if (request.type === 'send' && request.attachmentIds?.length && !staged) {
+      return { ok: false, error: { code: 'bad_request', message: '附件尚未上传完整或会话已变更，请重新发送。' } };
+    }
+    try {
+      return await this.operations.dispatch({ ...request, id: peer.id + ':' + request.id }, peer.controller.signal, staged?.files);
+    } finally { staged?.release(); }
+  }
+
+  private send(peer: Peer, value: unknown): void {
+    const channel = peer.channel;
+    if (!channel || channel.readyState !== 'open') return;
+    try {
+      for (const frame of packMobileFrames(value)) {
+        if (channel.bufferedAmount > MAX_BUFFERED_BYTES) { this.drop(peer); return; }
+        channel.send(frame);
+      }
+    } catch { this.drop(peer); }
+  }
+
+  private drop(peer: Peer): void {
+    if (!this.peers.delete(peer)) return;
+    if (this.active.get(peer.id) === peer) this.active.delete(peer.id);
+    clearTimeout(peer.timer);
+    peer.controller.abort();
+    this.uploads.drop(peer);
+    const closing = peer.pc.close().catch(() => {});
+    this.closing.add(closing);
+    void closing.then(() => this.closing.delete(closing));
+  }
+}

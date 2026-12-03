@@ -1,0 +1,143 @@
+/// <reference types="jest" />
+
+import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
+import { useState, type ReactNode, type RefObject } from 'react';
+import type { MobileMessage, MobileThread } from '@muster/mobile-protocol';
+import { pickAttachments } from '../../attachments';
+import type { MobileDevice, MobileDraftAttachment, MobileModel, MobileThreadRef } from '../../model';
+import { ThreadScreen } from '../Thread';
+import { useMobileTheme } from '../theme';
+
+jest.mock('@expo/vector-icons/Ionicons', () => () => null);
+jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
+jest.mock('../motion', () => ({ MotionPanel: ({ open, children }: { open: boolean; children: ReactNode }) => open ? children : null }));
+jest.mock('../../attachments', () => ({ ...jest.requireActual('../../attachments'), pickAttachments: jest.fn() }));
+
+const target = { hostId: 'workstation-b', kind: 'agent', id: 'workspace' } as const;
+const device: MobileDevice = { id: target.hostId, name: 'Workstation B', platform: 'darwin', state: 'online', agents: [], conversations: [] };
+const photo: MobileDraftAttachment = { id: '01'.repeat(16), uri: 'file:///photo.png', name: 'photo.png', mimeType: 'image/png', size: 12 };
+const report: MobileDraftAttachment = { id: '02'.repeat(16), uri: 'file:///report.pdf', name: 'report.pdf', mimeType: 'application/pdf', size: 900 };
+const options = [
+  { id: 'default', label: '跟随桌面', acceptsImages: true },
+  { id: 'text', label: 'Text One', provider: '本机', acceptsImages: false },
+  { id: 'vision', label: 'Vision One', provider: '本机', acceptsImages: true },
+];
+
+function Fixture({ send = async () => {}, setModel = async () => {}, startAttachments = [], messages = [], dismissOverlay }: {
+  send?: MobileModel['send']; setModel?: NonNullable<MobileModel['setModel']>; startAttachments?: MobileDraftAttachment[]; messages?: MobileMessage[];
+  dismissOverlay?: RefObject<(() => boolean) | undefined>;
+}) {
+  const [modelId, writeModel] = useState('default');
+  const [attachments, writeAttachments] = useState<readonly MobileDraftAttachment[]>(startAttachments);
+  const { colors } = useMobileTheme();
+  const data: MobileThread = { type: 'thread', target: { kind: target.kind, id: target.id }, phase: 'idle', updatedAt: 0,
+    messages, title: '调度 Agent', workspaceId: 'workspace', workspaceName: '产品', canSend: true,
+    composer: { models: options, modelId, attachments: { maxFiles: 2, maxFileBytes: 1024, maxTotalBytes: 1800 } } };
+  const model: MobileModel = {
+    ready: true, refreshing: false, devices: [device], refresh: async () => {}, pair: async () => {},
+    removeHost: async () => {}, retryHost: async () => {}, openThread: async () => {}, closeThread: () => {},
+    loadOlder: async () => {}, approve: async () => {}, answer: async () => {}, draftAttachments: () => attachments,
+    rememberDraftAttachments: (_, draft) => writeAttachments(draft),
+    setModel: async (ref, id) => { await setModel(ref, id); writeModel(id); },
+    send: async (ref, text, draft) => { await send(ref, text, draft); writeAttachments([]); },
+  };
+  return <ThreadScreen model={model} thread={{ ref: target, hostName: device.name, data, loading: false }} device={device}
+    initialDraft="" rememberDraft={() => {}} colors={colors} close={() => {}} dismissOverlay={dismissOverlay} />;
+}
+
+beforeEach(() => jest.mocked(pickAttachments).mockReset());
+
+function openAttachments() {
+  fireEvent.press(screen.getByLabelText('添加附件'));
+}
+
+test('attachment entry, draft and send share one input frame and the tray closes on focus or Back', () => {
+  const dismissOverlay: RefObject<(() => boolean) | undefined> = { current: undefined };
+  render(<Fixture dismissOverlay={dismissOverlay} />);
+  const composer = within(screen.getByTestId('composer-shell'));
+  const input = composer.getByTestId('composer-input');
+  expect(composer.getByTestId('composer-model')).toBeOnTheScreen();
+  expect(composer.getByLabelText('添加附件')).toBeOnTheScreen();
+  expect(composer.getByTestId('send-message')).toBeOnTheScreen();
+  expect(screen.queryByLabelText('相册')).toBeNull();
+  fireEvent.changeText(input, '保留草稿');
+
+  openAttachments();
+  expect(screen.getByLabelText('关闭附件')).toBeExpanded();
+  expect(screen.getByLabelText('相机')).toBeOnTheScreen();
+  expect(screen.getByLabelText('相册')).toBeOnTheScreen();
+  expect(screen.getByLabelText('文件')).toBeOnTheScreen();
+  fireEvent(input, 'focus');
+  expect(screen.queryByLabelText('相册')).toBeNull();
+
+  openAttachments();
+  act(() => { expect(dismissOverlay.current?.()).toBe(true); });
+  expect(screen.queryByLabelText('相册')).toBeNull();
+  expect(input).toHaveDisplayValue('保留草稿');
+});
+
+test('the chooser changes the selected model on this host and retains text when a switch fails', async () => {
+  const setModel = jest.fn<Promise<void>, [MobileThreadRef, string]>()
+    .mockRejectedValueOnce(new Error('设备拒绝切换')).mockResolvedValueOnce(undefined);
+  render(<Fixture setModel={setModel} />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), '保留这段内容');
+  fireEvent.press(screen.getByTestId('composer-model'));
+  expect(screen.getByTestId('composer-model-default')).toBeChecked();
+  await act(async () => fireEvent.press(screen.getByTestId('composer-model-vision')));
+  expect(setModel).toHaveBeenCalledWith(target, 'vision');
+  expect(screen.getByText('设备拒绝切换')).toBeOnTheScreen();
+  await act(async () => fireEvent.press(screen.getByTestId('composer-model-vision')));
+  expect(screen.queryByText('选择模型')).toBeNull();
+  expect(screen.getByLabelText('切换模型，Vision One')).toBeOnTheScreen();
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('保留这段内容');
+});
+
+test('native picker results stay as drafts until a file-only send is confirmed', async () => {
+  const send = jest.fn<ReturnType<MobileModel['send']>, Parameters<MobileModel['send']>>()
+    .mockRejectedValueOnce(new Error('连接中断')).mockResolvedValueOnce(undefined);
+  jest.mocked(pickAttachments).mockResolvedValueOnce([photo]).mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ ...report, size: 2000 }]).mockResolvedValueOnce([report]);
+  render(<Fixture send={send} />);
+
+  openAttachments();
+  await act(async () => fireEvent.press(screen.getByTestId('composer-add-camera')));
+  expect(pickAttachments).toHaveBeenCalledWith('camera', 2);
+  expect(within(screen.getByTestId('composer-shell')).getByText(photo.name)).toBeOnTheScreen();
+  expect(screen.queryByLabelText('相册')).toBeNull();
+  openAttachments();
+  await act(async () => fireEvent.press(screen.getByTestId('composer-add-photo')));
+  expect(pickAttachments).toHaveBeenLastCalledWith('photos', 1);
+  openAttachments();
+  await act(async () => fireEvent.press(screen.getByTestId('composer-add-file')));
+  expect(pickAttachments).toHaveBeenLastCalledWith('files', 1);
+  expect(screen.getByText(photo.name)).toBeOnTheScreen();
+  expect(screen.getByText('「report.pdf」超过单个文件的 1 KB 限制。')).toBeOnTheScreen();
+  openAttachments();
+  await act(async () => fireEvent.press(screen.getByTestId('composer-add-file')));
+  fireEvent.press(screen.getByTestId(`composer-remove-${photo.id}`));
+  expect(screen.queryByText(photo.name)).toBeNull();
+
+  expect(screen.getByTestId('send-message')).toBeEnabled();
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(send).toHaveBeenCalledWith(target, '', [report]);
+  expect(screen.getByText('连接中断')).toBeOnTheScreen();
+  expect(screen.getByText(report.name)).toBeOnTheScreen();
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(screen.queryByText(report.name)).toBeNull();
+});
+
+test('switching to a text model leaves the selected image available to remove or send with a compatible model', async () => {
+  render(<Fixture startAttachments={[photo, report]} messages={[{ id: 'old-message', role: 'user', text: '', createdAt: 0, attachments: ['older.txt'] }]} />);
+  expect(screen.getByText('older.txt')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('composer-model'));
+  await act(async () => fireEvent.press(screen.getByTestId('composer-model-text')));
+  expect(screen.getByText('当前模型不支持图片。请移除图片或切换模型。')).toBeOnTheScreen();
+  expect(screen.getByText(photo.name)).toBeOnTheScreen();
+  expect(screen.getByTestId('send-message')).toBeDisabled();
+  fireEvent.press(screen.getByTestId(`composer-remove-${photo.id}`));
+  openAttachments();
+  expect(screen.getByTestId('composer-add-camera')).toBeDisabled();
+  expect(screen.getByTestId('composer-add-photo')).toBeDisabled();
+  expect(screen.getByTestId('composer-add-file')).toBeEnabled();
+  expect(screen.getByTestId('send-message')).toBeEnabled();
+});

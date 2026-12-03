@@ -1,0 +1,166 @@
+import { StatusBar } from 'expo-status-bar';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Alert, Animated, I18nManager, Keyboard, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
+import type { MobileModel, MobileThreadRef } from '../model';
+import { DeviceScreen, PairScreen } from './Devices';
+import { Board, Contacts, Recent, TabBar, tabOrder, type BoardFilter, type MobileTab } from './Home';
+import { MobileMotionProvider, MotionTab, useMobilePresence, useMotionReveal } from './motion';
+import { errorText, Notice } from './Primitives';
+import { ThreadScreen } from './Thread';
+import { layout, useMobileTheme, type MobileColors } from './theme';
+
+export interface IncomingMobileInvite { url: string; sequence: number }
+type DetailRoute = { type: 'pair'; incoming?: IncomingMobileInvite } | { type: 'device'; id: string };
+type DetailContent = { key: string; render: (visible: boolean) => ReactNode };
+
+function DetailModal({ detail, close, colors, darkMode }: {
+  detail?: DetailContent; close: () => void; colors: MobileColors; darkMode: boolean;
+}) {
+  const { width } = useWindowDimensions();
+  const [presented, setPresented] = useState(false);
+  const previous = useRef(detail);
+  const open = !!detail;
+  const { mounted, offset } = useMobilePresence(open, {
+    kind: 'detail', from: I18nManager.isRTL ? -width : width, ready: presented, appear: true,
+  });
+  useLayoutEffect(() => {
+    if (detail) previous.current = detail;
+    else if (!mounted) previous.current = undefined;
+    if (!mounted) setPresented(false);
+  }, [detail, mounted]);
+  const content = detail ?? previous.current;
+  const replaceStyle = useMotionReveal(content?.key ?? '', 'replace', presented);
+  if (!mounted || !content) return null;
+
+  return (
+    <Modal visible transparent hardwareAccelerated presentationStyle="overFullScreen" animationType="none" statusBarTranslucent navigationBarTranslucent
+      onShow={() => setPresented(true)} onRequestClose={() => { if (open) close(); }}>
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <StatusBar style={darkMode ? 'light' : 'dark'} />
+        <Animated.View pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open} accessibilityViewIsModal={open}
+          importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+          style={[layout.fill, { backgroundColor: colors.surface, transform: [{ translateX: offset }] }]}>
+          <SafeAreaView edges={['top', 'right', 'bottom', 'left']} style={layout.fill}>
+            <Animated.View key={content.key} style={[layout.screen, replaceStyle]}>
+              {content.render(open)}
+            </Animated.View>
+          </SafeAreaView>
+        </Animated.View>
+      </SafeAreaProvider>
+    </Modal>
+  );
+}
+
+type MobileRootProps = { model: MobileModel; incomingInvite?: IncomingMobileInvite };
+
+export function MobileRoot(props: MobileRootProps) {
+  return <MobileMotionProvider><MobileNavigation {...props} /></MobileMotionProvider>;
+}
+
+function MobileNavigation({ model: source, incomingInvite }: MobileRootProps) {
+  const { colors, darkMode } = useMobileTheme();
+  const devices = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { name } of source.devices) {
+      const key = name.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return source.devices.map(device => (counts.get(device.name.toLowerCase()) ?? 0) > 1
+      ? { ...device, name: `${device.name} · ${device.id.slice(0, 6).toUpperCase()}` }
+      : device);
+  }, [source.devices]);
+  const model = { ...source, devices };
+  const [{ active: tab, previous: fromTab }, setTab] = useState<{ active: MobileTab; previous: MobileTab }>({ active: 'recent', previous: 'recent' });
+  const selectTab = useCallback((next: MobileTab) => {
+    setTab((current) => current.active === next ? current : { active: next, previous: current.active });
+  }, []);
+  const [filter, selectFilter] = useState<BoardFilter>('all');
+  const [route, setRoute] = useState<DetailRoute>();
+  const drafts = useRef(new Map<string, string>());
+  const dismissThreadOverlay = useRef<(() => boolean) | undefined>(undefined);
+  const active = model.thread;
+  const activeDevice = active && model.devices.find((device) => device.id === active.ref.hostId);
+  const initialConversation = active && activeDevice && (active.ref.kind === 'agent' ? activeDevice.agents : activeDevice.conversations)
+    .find(({ target }) => target.id === active.ref.id && target.kind === active.ref.kind);
+  const draftKey = active ? JSON.stringify([active.ref.hostId, active.ref.kind, active.ref.id]) : '';
+  const selectedDevice = route?.type === 'device' ? model.devices.find((device) => device.id === route.id) : undefined;
+  const attention = model.devices.reduce((count, device) =>
+    count + [...device.agents, ...device.conversations].filter(item => !item.archived && item.phase === 'needs_you').length, 0);
+
+  useEffect(() => {
+    if (!incomingInvite) return;
+    selectTab('contacts');
+    setRoute({ type: 'pair', incoming: incomingInvite });
+  }, [incomingInvite, selectTab]);
+
+  function pair() {
+    selectTab('contacts');
+    setRoute({ type: 'pair' });
+  }
+
+  function closeRoute() {
+    Keyboard.dismiss();
+    setRoute((current) => current === route ? undefined : current);
+  }
+
+  function open(ref: MobileThreadRef) {
+    void model.openThread(ref).catch((error: unknown) => {
+      Alert.alert('无法打开会话', errorText(error, '请确认设备已连接后再试。'));
+    });
+  }
+
+  function closeDetail() {
+    if (!active) { closeRoute(); return; }
+    Keyboard.dismiss();
+    model.closeThread();
+  }
+
+  function requestDetailClose() {
+    if (active && dismissThreadOverlay.current?.()) return;
+    closeDetail();
+  }
+
+  let detail: DetailContent | undefined;
+  if (active) {
+    detail = { key: `thread-${draftKey}`, render: () => <ThreadScreen thread={{ ...active, hostName: activeDevice?.name ?? active.hostName }}
+      device={activeDevice} colors={colors} model={model} close={closeDetail} dismissOverlay={dismissThreadOverlay}
+      initialConversation={initialConversation} initialDraft={drafts.current.get(draftKey) ?? ''} rememberDraft={(value) => drafts.current.set(draftKey, value)} /> };
+  } else if (route?.type === 'pair') {
+    detail = { key: `pair-${route.incoming?.sequence ?? 0}`, render: (visible) => <PairScreen colors={colors} pair={model.pair}
+      close={closeRoute} initialInvite={route.incoming?.url} visible={visible} /> };
+  } else if (selectedDevice) {
+    detail = { key: `device-${selectedDevice.id}`, render: () => <DeviceScreen colors={colors} model={model} device={selectedDevice} pair={pair} close={closeRoute} /> };
+  }
+
+  const direction = I18nManager.isRTL ? -1 : 1;
+  const currentIndex = tabOrder.indexOf(tab);
+  const enterFrom = Math.sign(currentIndex - tabOrder.indexOf(fromTab)) * direction;
+
+  return (
+    <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+      <StatusBar style={darkMode ? 'light' : 'dark'} />
+      <SafeAreaView edges={['top', 'right', 'bottom', 'left']} style={[layout.fill, { backgroundColor: colors.surface }]}
+        accessibilityElementsHidden={!!detail} importantForAccessibility={detail ? 'no-hide-descendants' : 'auto'}>
+        <View style={layout.screen}>
+          {model.error ? <View style={{ paddingHorizontal: 20 }}><Notice text={model.error} colors={colors} error /></View> : null}
+          <View style={styles.tabStage}>
+            <MotionTab active={tab === 'recent'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('recent') - currentIndex) * direction}>
+              <Recent model={model} colors={colors} open={open} pair={pair} contacts={() => selectTab('contacts')} />
+            </MotionTab>
+            <MotionTab active={tab === 'contacts'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('contacts') - currentIndex) * direction}>
+              <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })} />
+            </MotionTab>
+            <MotionTab active={tab === 'board'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('board') - currentIndex) * direction}>
+              <Board model={model} colors={colors} open={open} pair={pair} filter={filter} selectFilter={selectFilter} />
+            </MotionTab>
+          </View>
+          <TabBar selected={tab} select={selectTab} attention={attention} colors={colors} />
+        </View>
+      </SafeAreaView>
+      <DetailModal detail={detail} close={requestDetailClose} colors={colors} darkMode={darkMode} />
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({ tabStage: { flex: 1, overflow: 'hidden' } });

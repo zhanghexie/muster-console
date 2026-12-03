@@ -30,6 +30,12 @@
 - **KaTeX vlist 自带 ZWSP**：渲染产物内部含 U+200B，属 KaTeX 自身结构；预处理层的「正文零 ZWSP」契约只查公式子树之外（见测试）。
 - **体积**：katex 进 `vendor-markdown` chunk；59 个字体资产（woff2/woff/ttf 三格式全量）随包分发，未做 woff2 精简——如需瘦身可后续裁剪。
 
+## 原生手机会话
+
+[NativeMarkdown](../../apps/mobile/src/ui/NativeMarkdown.tsx) 复用桌面端的 CJK 强调、行内货币守卫和 remark-math 定界符。遇到数学节点后，[NativeMath](../../apps/mobile/src/ui/NativeMath.tsx) 在设备上用 MathJax Lite 的 base 和 AMS TeX 方言生成矢量路径，再交给原生 SVG 渲染。公式随会话文字颜色和系统字号调整，较宽的块级公式可横向滚动。未支持、未闭合或超出渲染预算的内容保留为可读源码。处理过程只加载已随 App 打包的数学模块。
+
+定向回归见 [NativeMarkdown.test.tsx](../../apps/mobile/src/ui/__tests__/NativeMarkdown.test.tsx)，覆盖行内上标、分数和根式，以及带空格的货币字面量。
+
 ## 预热
 
 `warmMarkdownParser` 样本已含行内/块级公式，KaTeX 首次初始化与 JIT 随预热移出首帧（P2-3② 机制，见 markdown-warmup.spec.tsx）。

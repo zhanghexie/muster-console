@@ -9,15 +9,20 @@ import { getChatCapabilities } from '../../shared/agentRuntimeCapabilities';
 import { readPiMode } from '../agentSession/drivers/pi/modes';
 
 export async function prepareGuiInput(ctx: AppContext, session: SessionMeta, text: string,
-  attachments: Parameters<typeof prepareAttachments>[0]['attachments']) {
+  attachments: Parameters<typeof prepareAttachments>[0]['attachments'],
+  options: { registerDiscard?: (discard: () => void) => void; maxTextChars?: number } = {}) {
   const isPi = session.runtime === 'pi';
   const resolveModel = () => resolveLlmConfig(ctx.config.get(), ctx.sessions.get(session.id)?.modelOverride ??
     (session.piModeId ? readPiMode(app.getPath('userData'), session.piModeId)?.model : undefined));
   const resolved = isPi ? resolveModel() : undefined;
+  const processing = ctx.config.get().attachmentProcessing;
   const prepared = await prepareAttachments({ userData: app.getPath('userData'), scope: `gui:${session.id}`,
     tools: ctx.config.get().attachmentTools,
-    processing: ctx.config.get().attachmentProcessing,
+    processing: options.maxTextChars === undefined ? processing : {
+      ...processing, maxTextChars: Math.min(options.maxTextChars, processing?.maxTextChars ?? 40_000)
+    },
     workerFile: path.join(app.getAppPath(), 'out/main/attachments/worker.mjs'),
+    registerDiscard: options.registerDiscard,
     text, attachments, model: resolved?.model, api: resolved?.provider.api || (isPi ? 'openai-completions' : undefined),
     ...(isPi ? {} : { supportsImages: !!getChatCapabilities(session.runtime || '').images }) });
   if (!ctx.sessions.get(session.id)) throw new Error(t('会话已删除'));

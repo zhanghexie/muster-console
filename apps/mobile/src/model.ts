@@ -1,0 +1,49 @@
+import type { MobileConversation, MobileHost, MobileQuestionReply, MobileTarget, MobileThread } from '@muster/mobile-protocol';
+
+export type MobileThreadRef = MobileTarget & { hostId: string };
+
+export interface MobileDraftAttachment {
+  id: string;
+  uri: string;
+  name: string;
+  mimeType: string;
+  size: number;
+}
+
+export interface MobileDevice extends MobileHost {
+  state: 'connecting' | 'online' | 'offline' | 'revoked';
+  error?: string;
+  agents: MobileConversation[];
+  conversations: MobileConversation[];
+}
+
+export interface MobileOpenThread {
+  ref: MobileThreadRef;
+  hostName: string;
+  data?: MobileThread;
+  loading: boolean;
+  error?: string;
+}
+
+export interface MobileModel {
+  ready: boolean;
+  refreshing: boolean;
+  error?: string;
+  devices: readonly MobileDevice[];
+  thread?: MobileOpenThread;
+  refresh(): Promise<void>;
+  pair(invite: string): Promise<void>;
+  removeHost(id: string): Promise<void>;
+  retryHost(id: string): Promise<void>;
+  openThread(ref: MobileThreadRef): Promise<void>;
+  closeThread(): void;
+  loadOlder(ref: MobileThreadRef): Promise<void>;
+  loadImage?(ref: MobileThreadRef, messageId: string, imageId: string): Promise<string>;
+  loadWorkspaceAvatar?(hostId: string, workspaceId: string, imageId: string): Promise<string>;
+  send(ref: MobileThreadRef, text: string, attachments?: readonly MobileDraftAttachment[]): Promise<void>;
+  setModel?(ref: MobileThreadRef, modelId: string): Promise<void>;
+  draftAttachments?(ref: MobileThreadRef): readonly MobileDraftAttachment[];
+  rememberDraftAttachments?(ref: MobileThreadRef, attachments: readonly MobileDraftAttachment[]): void;
+  approve(ref: MobileThreadRef, approvalId: string, approved: boolean): Promise<void>;
+  answer(ref: MobileThreadRef, questionId: string, answer: MobileQuestionReply): Promise<void>;
+}
