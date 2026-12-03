@@ -13,12 +13,20 @@ export interface AndroidUpdateStatus {
   versionName: string;
   available: AndroidUpdateRelease | null;
   downloaded: AndroidUpdateRelease | null;
+  downloading?: AndroidUpdateProgress | null;
+  downloadFailure?: { versionCode: number; message: string } | null;
 }
 
 export interface AndroidUpdateProgress {
   versionCode: number;
   receivedBytes: number;
   sizeBytes: number;
+}
+
+export interface AndroidUpdateDownloadEvent {
+  versionCode: number;
+  state: 'completed' | 'failed';
+  message?: string;
 }
 
 export type AndroidUpdateInstallResult = 'requested' | 'permission-required';
@@ -30,6 +38,7 @@ export interface AndroidUpdateInstallEvent {
 
 type UpdateEvents = {
   onDownloadProgress: (event: AndroidUpdateProgress) => void;
+  onDownloadStatus: (event: AndroidUpdateDownloadEvent) => void;
   onInstallStatus: (event: AndroidUpdateInstallEvent) => void;
 };
 
@@ -97,6 +106,11 @@ export async function openAndroidUpdatePermissionSettings(): Promise<void> {
 
 export function addAndroidUpdateProgressListener(listener: UpdateEvents['onDownloadProgress']): () => void {
   const subscription = optionalUpdater()?.addListener('onDownloadProgress', listener);
+  return () => subscription?.remove();
+}
+
+export function addAndroidUpdateDownloadListener(listener: UpdateEvents['onDownloadStatus']): () => void {
+  const subscription = optionalUpdater()?.addListener('onDownloadStatus', listener);
   return () => subscription?.remove();
 }
 

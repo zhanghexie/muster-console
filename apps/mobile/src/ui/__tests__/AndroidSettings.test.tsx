@@ -2,7 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-
 import { AndroidRemoteNotificationsError, openAndroidRemoteNotificationSettings, startAndroidRemoteConnection,
   stopAndroidRemoteConnection } from '../../androidRemoteConnection';
 import {
-  addAndroidUpdateInstallListener, checkAndroidUpdate, downloadAndroidUpdate, getAndroidUpdateStatus, requestAndroidUpdateInstall,
+  addAndroidUpdateDownloadListener, addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate,
+  downloadAndroidUpdate, getAndroidUpdateStatus, requestAndroidUpdateInstall, type AndroidUpdateStatus,
 } from '../../update/androidUpdate';
 import { AndroidRemoteSettings } from '../AndroidRemoteSettings';
 import { AndroidUpdatePanel } from '../AndroidUpdatePanel';
@@ -14,7 +15,7 @@ jest.mock('../../androidRemoteConnection', () => ({
   startAndroidRemoteConnection: jest.fn(), stopAndroidRemoteConnection: jest.fn(),
 }));
 jest.mock('../../update/androidUpdate', () => ({
-  addAndroidUpdateInstallListener: jest.fn(), addAndroidUpdateProgressListener: () => () => {},
+  addAndroidUpdateInstallListener: jest.fn(), addAndroidUpdateProgressListener: jest.fn(), addAndroidUpdateDownloadListener: jest.fn(),
   checkAndroidUpdate: jest.fn(), downloadAndroidUpdate: jest.fn(), getAndroidUpdateStatus: jest.fn(),
   requestAndroidUpdateInstall: jest.fn(), openAndroidUpdatePermissionSettings: jest.fn(),
 }));
@@ -25,6 +26,8 @@ const installed = { enabled: true, versionCode: 1, versionName: '0.1.1', availab
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(addAndroidUpdateInstallListener).mockReturnValue(() => {});
+  jest.mocked(addAndroidUpdateProgressListener).mockReturnValue(() => {});
+  jest.mocked(addAndroidUpdateDownloadListener).mockReturnValue(() => {});
 });
 
 test('Android background connection only starts on explicit action and can be stopped', async () => {
@@ -111,6 +114,139 @@ test('reopened settings can retry a checked release after an interrupted downloa
   expect(await screen.findByRole('button', { name: '安装更新' })).toBeTruthy();
   expect(jest.mocked(downloadAndroidUpdate).mock.calls).toEqual([[release.versionCode], [release.versionCode]]);
   expect(requestAndroidUpdateInstall).not.toHaveBeenCalled();
+});
+
+test('reopened settings follows active native progress and reconciles completion only once', async () => {
+  const nativeProgress = (fraction: number) => ({
+    versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: Math.round(release.sizeBytes * fraction),
+  });
+  jest.mocked(getAndroidUpdateStatus)
+    .mockResolvedValueOnce({ ...installed, available: release })
+    .mockResolvedValueOnce({ ...installed, available: release, downloading: nativeProgress(0.25) })
+    .mockResolvedValue({ ...installed, available: release, downloaded: release });
+  let finishOriginal!: (value: typeof release) => void;
+  jest.mocked(downloadAndroidUpdate).mockImplementation(() => new Promise(resolve => { finishOriginal = resolve; }));
+  const first = render(<AndroidUpdatePanel />);
+  fireEvent.press(await screen.findByRole('button', { name: '下载更新' }));
+  first.unmount();
+
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByText('正在下载 25%')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '下载更新' })).toBeDisabled();
+  const [progress] = jest.mocked(addAndroidUpdateProgressListener).mock.calls.at(-1)!;
+  const [terminal] = jest.mocked(addAndroidUpdateDownloadListener).mock.calls.at(-1)!;
+  act(() => progress({ ...nativeProgress(0.9), versionCode: release.versionCode + 1 }));
+  expect(screen.getByText('正在下载 25%')).toBeTruthy();
+  act(() => progress(nativeProgress(0.5)));
+  expect(screen.getByText('正在下载 50%')).toBeTruthy();
+
+  await act(async () => {
+    terminal({ versionCode: release.versionCode, state: 'completed' });
+    terminal({ versionCode: release.versionCode, state: 'completed' });
+    finishOriginal(release);
+  });
+  expect(await screen.findByRole('button', { name: '安装更新' })).toBeEnabled();
+  expect(screen.getByText('下载和签名校验已完成。')).toBeTruthy();
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(3);
+  act(() => progress(nativeProgress(0.75)));
+  expect(screen.queryByText('正在下载 75%')).toBeNull();
+  expect(requestAndroidUpdateInstall).not.toHaveBeenCalled();
+});
+
+test('a terminal native event wins over an outstanding mount snapshot', async () => {
+  let finishFirst!: (status: AndroidUpdateStatus) => void;
+  jest.mocked(getAndroidUpdateStatus).mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+    .mockResolvedValueOnce({ ...installed, available: release, downloaded: release });
+  render(<AndroidUpdatePanel />);
+  const [[terminal]] = jest.mocked(addAndroidUpdateDownloadListener).mock.calls;
+  await act(async () => terminal({ versionCode: release.versionCode, state: 'completed' }));
+  expect(await screen.findByRole('button', { name: '安装更新' })).toBeEnabled();
+  await act(async () => finishFirst({ ...installed, available: release,
+    downloading: { versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: 0 } }));
+  expect(screen.getByRole('button', { name: '安装更新' })).toBeEnabled();
+  expect(screen.queryByText('正在下载 0%')).toBeNull();
+});
+
+test('matching progress can start an external download after the initial snapshot reported idle', async () => {
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce({ ...installed, available: release });
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByRole('button', { name: '下载更新' })).toBeEnabled();
+  const [[report]] = jest.mocked(addAndroidUpdateProgressListener).mock.calls;
+  act(() => report({ versionCode: release.versionCode + 1, sizeBytes: release.sizeBytes, receivedBytes: 262_144 }));
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeEnabled();
+  act(() => report({ versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: 262_144 }));
+  expect(screen.getByText('正在下载 25%')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '下载更新' })).toBeDisabled();
+});
+
+test.each([
+  ['an idle start snapshot', null, '正在下载 25%'],
+  ['a native snapshot taken after a full restart', { versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: 0 }, '正在下载 0%'],
+] as const)('reconciles buffered progress with %s', async (_label, downloading, notice) => {
+  let finish!: (status: AndroidUpdateStatus) => void;
+  jest.mocked(getAndroidUpdateStatus).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<AndroidUpdatePanel />);
+  const [[report]] = jest.mocked(addAndroidUpdateProgressListener).mock.calls;
+  act(() => report({ versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: 262_144 }));
+  await act(async () => finish({ ...installed, available: release, downloading }));
+  expect(screen.getByText(notice)).toBeTruthy();
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeDisabled();
+});
+
+test.each([
+  ['verified installation', { downloaded: release }, '安装更新'],
+  ['recorded failure', { downloadFailure: { versionCode: release.versionCode, message: '更新下载已中断。' } }, '重试下载'],
+] as const)('matching buffered progress cannot revive a download settled with %s', async (_label, settled, button) => {
+  let finish!: (status: AndroidUpdateStatus) => void;
+  jest.mocked(getAndroidUpdateStatus).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<AndroidUpdatePanel />);
+  const [[report]] = jest.mocked(addAndroidUpdateProgressListener).mock.calls;
+  const event = { versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: release.sizeBytes };
+  act(() => report(event));
+  await act(async () => finish({ ...installed, available: release, ...settled }));
+  expect(screen.queryByText('正在下载 100%')).toBeNull();
+  expect(screen.getByRole('button', { name: button })).toBeEnabled();
+  if (button === '安装更新') {
+    act(() => report(event));
+    expect(screen.queryByText('正在下载 100%')).toBeNull();
+    expect(screen.getByRole('button', { name: button })).toBeEnabled();
+  }
+});
+
+test('a missed download failure is shown for its release and cleared when retry starts', async () => {
+  const message = '更新下载已中断，请恢复网络后重试。';
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce({
+    ...installed, available: release, downloadFailure: { versionCode: release.versionCode, message },
+  });
+  let finishRetry!: (value: typeof release) => void;
+  jest.mocked(downloadAndroidUpdate).mockImplementationOnce(() => new Promise(resolve => { finishRetry = resolve; }));
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByText(message)).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: '重试下载' }));
+  expect(screen.queryByText(message)).toBeNull();
+  const [[terminal]] = jest.mocked(addAndroidUpdateDownloadListener).mock.calls;
+  act(() => terminal({ versionCode: release.versionCode, state: 'failed', message }));
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeDisabled();
+  expect(screen.queryByText(message)).toBeNull();
+  await act(async () => finishRetry(release));
+  expect(screen.getByRole('button', { name: '安装更新' })).toBeEnabled();
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(1);
+});
+
+test('switching to a newer offer clears the older download failure and retry label', async () => {
+  const next = { ...release, versionCode: 3, versionName: '0.1.3' };
+  const downloadFailure = { versionCode: release.versionCode, message: '上一次下载失败。' };
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce({ ...installed, available: release, downloadFailure })
+    .mockResolvedValueOnce({ ...installed, available: next, downloadFailure });
+  jest.mocked(checkAndroidUpdate).mockResolvedValue(next);
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByText(downloadFailure.message)).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: '检查更新' }));
+  expect(await screen.findByText('新版本 0.1.3 · 1 MB')).toBeTruthy();
+  expect(screen.queryByText(downloadFailure.message)).toBeNull();
+  expect(screen.getByRole('button', { name: '下载更新' })).toBeEnabled();
 });
 
 test('an older Android installation callback cannot display a notice for the new update', async () => {

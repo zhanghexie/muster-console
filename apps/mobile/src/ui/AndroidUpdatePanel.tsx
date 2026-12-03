@@ -1,12 +1,22 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import {
-  addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate, downloadAndroidUpdate,
+  addAndroidUpdateDownloadListener, addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate, downloadAndroidUpdate,
   getAndroidUpdateStatus, openAndroidUpdatePermissionSettings, requestAndroidUpdateInstall,
-  type AndroidUpdateStatus,
+  type AndroidUpdateDownloadEvent, type AndroidUpdateProgress, type AndroidUpdateRelease, type AndroidUpdateStatus,
 } from '../update/androidUpdate';
 import { Button, Notice, errorText } from './Primitives';
 import { useMobileTheme } from './theme';
+
+type UpdateAction = 'check' | 'download' | 'install';
+interface DownloadAttempt {
+  versionCode: number;
+  panelStarted: boolean;
+  settled?: boolean;
+  reconciling?: boolean;
+}
+
+const downloadFailure = '无法下载更新，请检查网络后重试。';
 
 export function AndroidUpdatePanel() {
   const { colors } = useMobileTheme();
@@ -14,43 +24,123 @@ export function AndroidUpdatePanel() {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [installNotice, setInstallNotice] = useState<{ versionCode: number; text: string; error?: boolean }>();
-  const [progress, setProgress] = useState<number>();
-  const [action, setAction] = useState<'check' | 'download' | 'install'>();
+  const [downloadNotice, setDownloadNotice] = useState<AndroidUpdateDownloadEvent>();
+  const [progress, setProgress] = useState<AndroidUpdateProgress>();
+  const [reconciling, setReconciling] = useState(false);
+  const [action, setAction] = useState<UpdateAction>();
   const [permission, setPermission] = useState(false);
   const release = status?.available ?? status?.downloaded;
-  const visibleVersion = useRef<number | undefined>(undefined);
-  useLayoutEffect(() => { visibleVersion.current = release?.versionCode; }, [release?.versionCode]);
+  const mounted = useRef(false);
+  const currentAction = useRef<UpdateAction | undefined>(undefined);
+  const currentStatus = useRef<AndroidUpdateStatus | undefined>(undefined);
+  const statusRevision = useRef(0);
+  const download = useRef<DownloadAttempt | undefined>(undefined);
+  const earlyProgress = useRef<AndroidUpdateProgress | undefined>(undefined);
+
+  function visibleVersion(): number | undefined {
+    return (currentStatus.current?.available ?? currentStatus.current?.downloaded)?.versionCode;
+  }
+
+  function applyStatus(value: AndroidUpdateStatus) {
+    currentStatus.current = value;
+    setStatus(value);
+    const active = download.current;
+    const buffered = earlyProgress.current;
+    const bufferedActive = !active && buffered && buffered.versionCode === visibleVersion() &&
+      buffered.versionCode !== value.downloaded?.versionCode && buffered.versionCode !== value.downloadFailure?.versionCode;
+    const snapshot = value.downloading ?? (bufferedActive ? buffered : undefined);
+    if (snapshot) {
+      if (!active || active.settled || active.versionCode !== snapshot.versionCode) {
+        download.current = { versionCode: snapshot.versionCode, panelStarted: false };
+        setProgress(snapshot);
+        setReconciling(false);
+      }
+    }
+    earlyProgress.current = undefined;
+  }
+
+  async function refreshStatus() {
+    const revision = ++statusRevision.current;
+    const value = await getAndroidUpdateStatus();
+    if (mounted.current && revision === statusRevision.current) applyStatus(value);
+  }
+
+  async function settleDownload(attempt: DownloadAttempt, event: AndroidUpdateDownloadEvent, verified?: AndroidUpdateRelease) {
+    if (!mounted.current || download.current !== attempt || attempt.settled) return;
+    attempt.settled = true;
+    setProgress(undefined);
+    setDownloadNotice(event);
+    const current = currentStatus.current;
+    if (verified && current) {
+      statusRevision.current++;
+      applyStatus({ ...current, available: current.available ?? verified, downloaded: verified, downloading: null, downloadFailure: null });
+      return;
+    }
+    attempt.reconciling = true;
+    setReconciling(true);
+    try {
+      await refreshStatus();
+    } catch { /* The last verified offer still supports a retry. */ }
+    finally {
+      if (mounted.current && download.current === attempt) {
+        attempt.reconciling = false;
+        setReconciling(false);
+      }
+    }
+  }
 
   useEffect(() => {
-    let active = true;
-    void getAndroidUpdateStatus().then(value => {
-      if (!active) return;
-      setStatus(value);
-    }).catch(() => {});
+    mounted.current = true;
     const removeProgress = addAndroidUpdateProgressListener(event => {
-      if (active && event.versionCode === visibleVersion.current && event.sizeBytes > 0) {
-        setProgress(Math.min(100, Math.floor(event.receivedBytes * 100 / event.sizeBytes)));
+      if (!mounted.current || event.sizeBytes <= 0) return;
+      const active = download.current;
+      if (!active && !currentStatus.current) {
+        earlyProgress.current = event;
+      } else if (!active && event.versionCode === visibleVersion() && event.versionCode !== currentStatus.current?.downloaded?.versionCode) {
+        download.current = { versionCode: event.versionCode, panelStarted: false };
+        setProgress(event);
+      } else if (active?.versionCode === event.versionCode && !active.settled) {
+        setProgress(event);
       }
     });
+    const removeDownload = addAndroidUpdateDownloadListener(event => {
+      if (!mounted.current) return;
+      const active = download.current;
+      const version = visibleVersion();
+      // A download started here uses its own promise, which also identifies a
+      // same-version retry if a native callback from the previous try is late.
+      if (active?.panelStarted || (active && active.versionCode !== event.versionCode) ||
+          (!active && version !== undefined && version !== event.versionCode)) return;
+      const attempt = active ?? { versionCode: event.versionCode, panelStarted: false };
+      download.current = attempt;
+      void settleDownload(attempt, event);
+    });
     const removeInstall = addAndroidUpdateInstallListener(({ state, versionCode }) => {
-      if (!active || versionCode !== visibleVersion.current) return;
+      if (!mounted.current || versionCode !== visibleVersion()) return;
       if (state === 'confirmation-ready') setInstallNotice({ versionCode, text: '请点「安装更新」，打开 Android 安装确认。' });
       if (state === 'confirmation-opened') setInstallNotice({ versionCode, text: '请在 Android 安装界面确认。' });
       if (state === 'cancelled') setInstallNotice({ versionCode, text: '已取消安装，可以稍后继续。' });
       if (state === 'failed') {
         setInstallNotice({ versionCode, text: 'Android 未能安装更新，请重新检查。', error: true });
-        void getAndroidUpdateStatus().then(value => {
-          if (active && versionCode === visibleVersion.current) setStatus(value);
-        }).catch(() => {});
+        void refreshStatus().catch(() => {});
       }
     });
-    return () => { active = false; removeProgress(); removeInstall(); };
+    void refreshStatus().catch(() => {});
+    return () => {
+      mounted.current = false;
+      statusRevision.current++;
+      removeProgress();
+      removeDownload();
+      removeInstall();
+    };
   }, []);
 
   if (!status?.enabled) return null;
 
-  async function run(next: typeof action) {
-    if (!next || action) return;
+  async function run(next: UpdateAction) {
+    const active = download.current;
+    if (!mounted.current || currentAction.current || (active && (!active.settled || active.reconciling))) return;
+    currentAction.current = next;
     setAction(next);
     setMessage('');
     setError('');
@@ -59,32 +149,49 @@ export function AndroidUpdatePanel() {
     try {
       if (next === 'check') {
         const found = await checkAndroidUpdate();
-        setStatus(await getAndroidUpdateStatus());
-        if (!found) setMessage('当前已是最新版本。');
+        if (!mounted.current) return;
+        await refreshStatus();
+        if (!found && mounted.current) setMessage('当前已是最新版本。');
       } else if (next === 'download' && release) {
-        setProgress(0);
-        const downloaded = await downloadAndroidUpdate(release.versionCode);
-        setStatus(current => current && { ...current, available: downloaded, downloaded });
-        setMessage('下载和签名校验已完成。');
+        const attempt = { versionCode: release.versionCode, panelStarted: true };
+        download.current = attempt;
+        setDownloadNotice(undefined);
+        setProgress({ versionCode: release.versionCode, receivedBytes: 0, sizeBytes: release.sizeBytes });
+        try {
+          const downloaded = await downloadAndroidUpdate(release.versionCode);
+          await settleDownload(attempt, { versionCode: release.versionCode, state: 'completed' }, downloaded);
+        } catch (failure) {
+          await settleDownload(attempt, { versionCode: release.versionCode, state: 'failed', message: errorText(failure, downloadFailure) });
+        }
       } else if (next === 'install' && release) {
         const result = await requestAndroidUpdateInstall(release.versionCode);
-        if (result === 'permission-required') {
+        if (mounted.current && result === 'permission-required') {
           setPermission(true);
           setMessage('请允许 Muster 安装更新，返回后再点「安装更新」。');
         }
       }
     } catch (failure) {
+      if (!mounted.current) return;
       setError(errorText(failure, '更新未完成，请稍后再试。'));
-      if (next === 'install') await getAndroidUpdateStatus().then(setStatus).catch(() => {});
+      if (next === 'install') await refreshStatus().catch(() => {});
     } finally {
-      setAction(undefined);
-      setProgress(undefined);
+      currentAction.current = undefined;
+      if (mounted.current) setAction(undefined);
     }
   }
 
   const downloaded = !!release && status.downloaded?.versionCode === release.versionCode;
   const currentNotice = installNotice?.versionCode === release?.versionCode ? installNotice : undefined;
-  const feedback = error || currentNotice?.text || message;
+  const matchingDownload = downloadNotice?.versionCode === release?.versionCode ? downloadNotice : undefined;
+  const downloading = !!progress || reconciling;
+  const busy = !!action || downloading;
+  const matchingFailure = status.downloadFailure?.versionCode === release?.versionCode ? status.downloadFailure?.message : undefined;
+  const failedDownload = !downloading && !downloaded && (matchingDownload?.state === 'failed'
+    ? matchingDownload.message || downloadFailure : matchingFailure);
+  const completedDownload = matchingDownload?.state === 'completed' && downloaded ? '下载和签名校验已完成。' : undefined;
+  const feedback = error || currentNotice?.text || failedDownload || completedDownload || message;
+  const percentage = progress && progress.versionCode === release?.versionCode && progress.sizeBytes > 0
+    ? Math.min(100, Math.max(0, Math.floor(progress.receivedBytes * 100 / progress.sizeBytes))) : undefined;
   return (
     <View style={[styles.section, { borderColor: colors.line }]}>
       <Text style={[styles.title, { color: colors.text }]}>应用更新</Text>
@@ -92,14 +199,17 @@ export function AndroidUpdatePanel() {
       {release ? <Text style={[styles.detail, { color: colors.secondary }]}>
         新版本 {release.versionName} · {Math.ceil(release.sizeBytes / 1_048_576)} MB
       </Text> : null}
-      {action === 'download' && progress !== undefined ? <Notice text={`正在下载 ${progress}%`} colors={colors} /> : null}
-      {feedback ? <Notice text={feedback} colors={colors} error={!!error || currentNotice?.error} /> : null}
+      {percentage !== undefined ? <Notice text={`正在下载 ${percentage}%`} colors={colors} /> : null}
+      {feedback ? <Notice text={feedback} colors={colors} error={!!error || currentNotice?.error || !!failedDownload} /> : null}
       <View style={styles.actions}>
-        <Button colors={colors} kind="secondary" label="检查更新" disabled={!!action} busy={action === 'check'} onPress={() => void run('check')} />
-        {release ? <Button colors={colors} label={downloaded ? '安装更新' : '下载更新'} disabled={!!action} busy={action === 'download' || action === 'install'}
+        <Button colors={colors} kind="secondary" label="检查更新" disabled={busy} busy={action === 'check'} onPress={() => void run('check')} />
+        {release ? <Button colors={colors} label={downloaded ? '安装更新' : failedDownload ? '重试下载' : '下载更新'}
+          disabled={busy} busy={downloading || action === 'download' || action === 'install'}
           onPress={() => void run(downloaded ? 'install' : 'download')} /> : null}
         {permission ? <Button colors={colors} kind="secondary" label="打开安装权限设置"
-          onPress={() => { void openAndroidUpdatePermissionSettings().catch(failure => setError(errorText(failure, '无法打开 Android 设置。'))); }} /> : null}
+          disabled={busy} onPress={() => { void openAndroidUpdatePermissionSettings().catch(failure => {
+            if (mounted.current) setError(errorText(failure, '无法打开 Android 设置。'));
+          }); }} /> : null}
       </View>
     </View>
   );

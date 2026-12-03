@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import {
+  addAndroidUpdateDownloadListener,
   addAndroidUpdateInstallListener,
   addAndroidUpdateProgressListener,
   checkAndroidUpdate,
@@ -54,15 +55,17 @@ test('shows a single localized rejection and keeps unexpected native diagnostics
   await expect(downloadAndroidUpdate(22)).rejects.toMatchObject({ message: '无法下载更新，请稍后重试。' });
 });
 
-test('removes native progress and installer listeners when the UI unsubscribes', () => {
+test('removes native progress, terminal download and installer listeners when the UI unsubscribes', () => {
   jest.replaceProperty(Platform, 'OS', 'android');
   const remove = jest.fn();
   const addListener = jest.fn(() => ({ remove }));
   mockRequire.mockReturnValue({ addListener });
   const onProgress = jest.fn();
   const onInstall = jest.fn();
+  const onDownload = jest.fn();
   addAndroidUpdateProgressListener(onProgress)();
+  addAndroidUpdateDownloadListener(onDownload)();
   addAndroidUpdateInstallListener(onInstall)();
-  expect(addListener.mock.calls).toEqual([['onDownloadProgress', onProgress], ['onInstallStatus', onInstall]]);
-  expect(remove).toHaveBeenCalledTimes(2);
+  expect(addListener.mock.calls).toEqual([['onDownloadProgress', onProgress], ['onDownloadStatus', onDownload], ['onInstallStatus', onInstall]]);
+  expect(remove).toHaveBeenCalledTimes(3);
 });

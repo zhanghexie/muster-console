@@ -16,7 +16,6 @@ import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -27,7 +26,7 @@ import java.util.concurrent.CancellationException
 import kotlin.coroutines.coroutineContext
 
 private const val INSTALL_TOKEN = "expo.modules.musterandroidupdater.INSTALL_TOKEN"
-private val updateWork = Mutex()
+private val updateStatus = UpdateStatusTracker()
 
 internal enum class InstallPhase { PREPARING, AWAITING_CONFIRMATION, HANDED_TO_ANDROID }
 
@@ -51,7 +50,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
 }
 
 class MusterAndroidUpdaterModule : Module() {
-  private val work = updateWork
+  private val work = updateStatus.work
   private val context get() = appContext.reactContext?.applicationContext ?: throw UpdateRejected("更新服务尚未启动。")
   private val cache by lazy { UpdateCache(context) }
   private val installListener: (Intent) -> Unit = ::installStatus
@@ -59,7 +58,7 @@ class MusterAndroidUpdaterModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("MusterAndroidUpdater")
-    Events("onDownloadProgress", "onInstallStatus")
+    Events("onDownloadProgress", "onDownloadStatus", "onInstallStatus")
 
     OnCreate { UpdateInstallReceiver.listener = installListener }
     OnDestroy {
@@ -74,24 +73,21 @@ class MusterAndroidUpdaterModule : Module() {
   }
 
   private suspend fun status(): Map<String, Any?> = withContext(Dispatchers.IO) {
-    work.withLock {
-      val installed = installedUpdateApp(context)
-      clearInterruptedSession()
-      val offer = cache.offered(installed)
-      cache.discardStalePartial(installed, offer)
-      mapOf(
-        "enabled" to installed.enabled,
-        "versionCode" to installed.versionCode.toDouble(),
-        "versionName" to installed.versionName,
-        "available" to offer?.release?.display(),
-        "downloaded" to cache.ready(installed)?.release?.display(),
-      )
-    }
+    updateStatus.read { statusLocked(housekeeping = true) }.display()
   }
+
+  private fun statusLocked(installed: InstalledUpdateApp = installedUpdateApp(context), housekeeping: Boolean = false): UpdateStatusSnapshot {
+    if (housekeeping) clearInterruptedSession()
+    val offer = cache.offered(installed)
+    if (housekeeping) cache.discardStalePartial(installed, offer)
+    return UpdateStatusSnapshot(installed, offer, cache.ready(installed))
+  }
+
+  private fun loadStatus(): UpdateStatusSnapshot = updateStatus.load { statusLocked(housekeeping = true) }
 
   private suspend fun checkUpdate(): Map<String, Any>? = withContext(Dispatchers.IO) {
     work.withLock {
-      val installed = installedUpdateApp(context)
+      val installed = loadStatus().installed
       val endpoint = installed.manifestUrl
       if (!installed.enabled || endpoint == null) return@withLock null
       val operation = coroutineContext
@@ -100,43 +96,74 @@ class MusterAndroidUpdaterModule : Module() {
       val release = signed.release
       if (release.versionCode <= installed.versionCode) {
         cache.discardStalePartial(installed, null)
+        updateStatus.load { statusLocked(installed) }
         return@withLock null
       }
+      updateStatus.load { statusLocked(installed) }
       release.display()
     }
   }
 
   private suspend fun download(versionCode: Int): Map<String, Any> = withContext(Dispatchers.IO) {
     work.withLock {
-      val installed = requireEnabled()
-      val alreadyDownloaded = cache.ready(installed)
-      if (alreadyDownloaded?.release?.versionCode == versionCode) return@withLock alreadyDownloaded.release.display()
-      val signed = cache.offered(installed)?.takeIf { it.release.versionCode == versionCode }
-        ?: throw UpdateRejected("请重新检查更新后再下载。")
-      val release = signed.release
-      val url = verifiedApkUrl(checkNotNull(installed.manifestUrl), release.apkPath)
-      val operation = coroutineContext
-      networkFailure { downloadApk(url, cache.partial, release, { operation.ensureActive() }) { sendProgress(release, it) } }
-      var retain = false
-      try {
-        operation.ensureActive()
-        verifyArchive(context, cache.partial.file, release, installed)
-        operation.ensureActive()
-        cache.saveDownloaded(signed)
-        release.display()
-      } catch (cancelled: CancellationException) {
-        retain = true
-        throw cancelled
-      } finally { cache.partial.finish(ApkDownloadIdentity(release, url), retain) }
+      var initial: UpdateStatusSnapshot? = null
+      val settled = try {
+        val snapshot = loadStatus()
+        initial = snapshot
+        val installed = requireEnabled(snapshot.installed)
+        val alreadyDownloaded = snapshot.downloaded
+        if (alreadyDownloaded?.release?.versionCode == versionCode) return@withLock alreadyDownloaded.release.display()
+        val signed = snapshot.offered?.takeIf { it.release.versionCode == versionCode }
+          ?: throw UpdateRejected("请重新检查更新后再下载。")
+        val progress = UpdateDownloadProgress(versionCode, 0, signed.release.sizeBytes)
+        updateStatus.beginDownload(snapshot, progress)
+        sendProgress(progress)
+        val operation = coroutineContext
+        downloadVerified(installed, signed) { operation.ensureActive() }
+        snapshot.copy(downloaded = signed)
+      } catch (error: Exception) {
+        val message = when (error) {
+          is UpdateRejected -> error.message ?: "无法下载更新，请稍后重试。"
+          is CancellationException -> "下载已中断，可以重试。"
+          else -> "无法下载更新，请稍后重试。"
+        }
+        initial?.let { snapshot ->
+          val latest = runCatching { statusLocked(snapshot.installed) }.getOrDefault(snapshot)
+          updateStatus.finishDownload(latest, UpdateDownloadFailure(versionCode, message))
+        }
+        sendDownloadStatus(versionCode, "failed", message)
+        throw error
+      }
+      updateStatus.finishDownload(settled)
+      sendDownloadStatus(versionCode, "completed")
+      checkNotNull(settled.downloaded).release.display()
     }
+  }
+
+  private fun downloadVerified(installed: InstalledUpdateApp, signed: SignedUpdate, checkActive: () -> Unit) {
+    val release = signed.release
+    val url = verifiedApkUrl(checkNotNull(installed.manifestUrl), release.apkPath)
+    networkFailure { downloadApk(url, cache.partial, release, checkActive) { bytes ->
+      sendProgress(UpdateDownloadProgress(release.versionCode, bytes, release.sizeBytes))
+    } }
+    var retain = false
+    try {
+      checkActive()
+      verifyArchive(context, cache.partial.file, release, installed)
+      checkActive()
+      cache.saveDownloaded(signed)
+    } catch (cancelled: CancellationException) {
+      retain = true
+      throw cancelled
+    } finally { cache.partial.finish(ApkDownloadIdentity(release, url), retain) }
   }
 
   private suspend fun requestInstall(versionCode: Int): String = withContext(Dispatchers.IO) {
     work.withLock {
-      val installed = requireEnabled()
-      clearInterruptedSession()
+      val snapshot = loadStatus()
+      val installed = requireEnabled(snapshot.installed)
       if (withContext(Dispatchers.Main) { reusePendingInstall(versionCode) }) return@withLock "requested"
-      val signed = cache.ready(installed)?.takeIf { it.release.versionCode == versionCode }
+      val signed = snapshot.downloaded?.takeIf { it.release.versionCode == versionCode }
         ?: throw UpdateRejected("请先下载安装包。")
       if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
         return@withLock "permission-required"
@@ -151,6 +178,7 @@ class MusterAndroidUpdaterModule : Module() {
         verifyArchive(context, file, signed.release, installed)
       } catch (error: UpdateRejected) {
         cache.discardDownloaded()
+        updateStatus.load { statusLocked(installed) }
         throw error
       }
       operation.ensureActive()
@@ -285,7 +313,7 @@ class MusterAndroidUpdaterModule : Module() {
     }
   }
 
-  private fun requireEnabled(): InstalledUpdateApp = installedUpdateApp(context).also {
+  private fun requireEnabled(installed: InstalledUpdateApp = installedUpdateApp(context)): InstalledUpdateApp = installed.also {
     if (!it.enabled) throw UpdateRejected("此安装渠道不提供应用内更新。")
   }
 
@@ -302,9 +330,17 @@ class MusterAndroidUpdaterModule : Module() {
     }
   }
 
-  private fun sendProgress(release: UpdateManifest, received: Long) = sendEvent("onDownloadProgress", mapOf(
-    "versionCode" to release.versionCode, "receivedBytes" to received.toDouble(), "sizeBytes" to release.sizeBytes.toDouble(),
-  ))
+  private fun sendProgress(progress: UpdateDownloadProgress) {
+    updateStatus.progress(progress)
+    // A destroyed JS runtime cannot undo native progress or cache promotion.
+    runCatching { sendEvent("onDownloadProgress", progress.display()) }
+  }
+
+  private fun sendDownloadStatus(versionCode: Int, state: String, message: String? = null) {
+    val event = mutableMapOf<String, Any>("versionCode" to versionCode, "state" to state)
+    if (message != null) event["message"] = message
+    runCatching { sendEvent("onDownloadStatus", event) }
+  }
 
   private fun sendInstallStatus(active: ActiveInstall, state: String) = sendEvent("onInstallStatus", mapOf(
     "versionCode" to active.versionCode, "state" to state,
