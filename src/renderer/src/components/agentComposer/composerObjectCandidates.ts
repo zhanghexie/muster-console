@@ -1,4 +1,5 @@
 import { isChatRuntimeId } from '../../../../shared/agentRuntimeCapabilities';
+import { t } from '../../../../shared/i18n';
 import type { SessionMeta, WorkspaceFileRef } from '../../../../shared/types';
 import type { RightPanelSnapshot } from '../../../../shared/panelState';
 import type { ComposerObjectReference } from '../../../../shared/composerObjectReferences';
@@ -30,9 +31,9 @@ export function composerObjectCandidates(source: ComposerObjectCandidateSource, 
   const byId = new Map(sessions.map(s => [s.id, s]));
   const sessionCandidate = (s: SessionMeta): ComposerObjectCandidate => ({
     id: `session:${s.id}`, kind: 'session', label: s.name || s.id,
-    secondary: [isChatRuntimeId(s.runtime ?? '') ? 'GUI 会话' : '终端输出', s.runtime, s.archived ? '已归档' : s.phase?.value || s.status].filter(Boolean).join(' · '),
+    secondary: [isChatRuntimeId(s.runtime ?? '') ? t('GUI 会话') : t('终端输出'), s.runtime, s.archived ? t('已归档') : s.phase?.value || s.status].filter(Boolean).join(' · '),
     reference: { kind: 'session', workspaceId: source.workspaceId, sessionId: s.id, title: s.name || s.id },
-    ...(!source.canReadSessions ? { disabledReason: '当前接收者没有会话读取入口' } : {})
+    ...(!source.canReadSessions ? { disabledReason: t('当前接收者没有会话读取入口') } : {})
   });
   if (source.panel?.workspaceId === source.workspaceId) for (const tab of source.panel.tabs) {
     if (tab.deferredDock) continue;
@@ -45,20 +46,20 @@ export function composerObjectCandidates(source: ComposerObjectCandidateSource, 
     if (c.kind === 'file' || c.kind === 'image') {
       if (!c.fileRef || c.external || c.fileRef.workspaceId !== source.workspaceId) continue;
       result.push({ id: `file:${JSON.stringify(c.fileRef)}`, kind: 'file', label: c.path.replace(/\\/g, '/').split('/').pop() || c.path,
-        secondary: `${c.directory ? '文件夹' : '文件'} · ${c.path}`, file: { path: c.path, fileRef: c.fileRef, directory: !!c.directory } });
+        secondary: `${c.directory ? t('文件夹') : t('文件')} · ${c.path}`, file: { path: c.path, fileRef: c.fileRef, directory: !!c.directory } });
       continue;
     }
     if (c.kind === 'web' || c.kind === 'git' || c.kind === 'diff') {
       const target = c.kind === 'web' ? { kind: c.kind, browserId: c.browserId, urlDigest: composerBrowserUrlDigest(c.url) } : c.kind === 'git' ? { kind: c.kind, repoPath: c.repoPath } : { kind: c.kind, repoPath: c.repoPath, filePath: c.filePath, staged: c.staged };
       const title = c.kind === 'web' ? composerBrowserLabel(c.title, c.url) : c.kind === 'git' ? c.repoPath.split(/[\\/]/).pop() || c.repoPath : c.filePath;
       result.push({ id: `tab:${tab.id}`, kind: 'open-tab', label: title,
-        secondary: c.kind === 'web' ? '网页' : c.kind === 'git' ? 'Git 仓库' : 'Git 差异',
+        secondary: c.kind === 'web' ? t('网页') : c.kind === 'git' ? t('Git 仓库') : t('Git 差异'),
         reference: { kind: 'open-tab', workspaceId: source.workspaceId, tabId: tab.id, title, target },
-        ...(!source.canReadTabs ? { disabledReason: '当前接收者没有页签读取入口' } : {}) });
+        ...(!source.canReadTabs ? { disabledReason: t('当前接收者没有页签读取入口') } : {}) });
       continue;
     }
-    result.push({ id: `tab:${tab.id}`, kind: 'open-tab', label: 'title' in c ? c.title : '审阅', secondary: c.kind,
-      disabledReason: '此页签尚无受支持的只读内容入口' });
+    result.push({ id: `tab:${tab.id}`, kind: 'open-tab', label: 'title' in c ? c.title : t('审阅'), secondary: c.kind,
+      disabledReason: t('此页签尚无受支持的只读内容入口') });
   }
   // Source owns recency order, memoized by the session-array identity in the Composer hook.
   result.push(...sessions.map(sessionCandidate));

@@ -64,19 +64,19 @@ export interface SlashItem {
   insert?: string;
 }
 
-export const COMPOSER_COMMAND_GROUPS = ['会话操作', '输入工具', '当前引擎', '技能'] as const;
+export const COMPOSER_COMMAND_GROUPS = ['session', 'input', 'engine', 'skill'] as const;
 export function composerCommandGroup(item: SlashItem): typeof COMPOSER_COMMAND_GROUPS[number] {
-  if (item.id.startsWith('skill:') || item.id.startsWith('extension:')) return '技能';
-  if (item.id.startsWith('acp:')) return '当前引擎';
-  if (item.sessionAction || ['clear', 'compact', 'stop'].includes(item.action ?? '')) return '会话操作';
-  return '输入工具';
+  if (item.id.startsWith('skill:') || item.id.startsWith('extension:')) return 'skill';
+  if (item.id.startsWith('acp:')) return 'engine';
+  if (item.sessionAction || ['clear', 'compact', 'stop'].includes(item.action ?? '')) return 'session';
+  return 'input';
 }
 
-export function composerCommandIntent(item: SlashItem): '确认' | '打开' | '执行' | '插入' | '补全' {
-  if (item.sessionAction === 'delete') return '确认';
-  if (item.sessionAction === 'rename' || ['quickInput', 'model', 'recordRequests'].includes(item.action ?? '')) return '打开';
-  if (item.sessionAction || item.action) return '执行';
-  return composerCommandGroup(item) === '技能' ? '插入' : '补全';
+export function composerCommandIntent(item: SlashItem): string {
+  if (item.sessionAction === 'delete') return t('确认');
+  if (item.sessionAction === 'rename' || ['quickInput', 'model', 'recordRequests'].includes(item.action ?? '')) return t('打开');
+  if (item.sessionAction || item.action) return t('执行');
+  return composerCommandGroup(item) === 'skill' ? t('插入') : t('补全');
 }
 
 /** Exact host ownership is shared by typed routing and engine-candidate exclusion. */

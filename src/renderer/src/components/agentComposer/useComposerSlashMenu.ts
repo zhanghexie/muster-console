@@ -33,7 +33,7 @@ import type { ComposerSessionActionItem } from './useComposerSessionActions';
 export type ComposerPathItem = WorkspaceFileEntry & { currentDirectory?: true; rootLabel?: string; rootsRevision?: number };
 export interface ComposerMentionAction { id: string; label: string; description?: string; object?: ComposerObjectCandidate; disabledReason?: string }
 export type ComposerMentionItem = { id: string; file: ComposerPathItem } | ComposerMentionAction;
-export const COMPOSER_MENTION_FILTERS = ['全部', '文件', '会话', '页签'] as const;
+export const COMPOSER_MENTION_FILTERS = ['all', 'file', 'session', 'tab'] as const;
 export type ComposerMentionFilter = typeof COMPOSER_MENTION_FILTERS[number];
 const FILE_FILTER_PREFIX = /^(文件|files?)(?:[ \t]+|$)/i;
 const OBJECT_FILTER_PREFIX = /^(会话|sessions?|页签|tabs?)(?:[ \t]+|$)/i;
@@ -129,7 +129,7 @@ export function useComposerSlashMenu({
   const fileFilter = FILE_FILTER_PREFIX.exec(query);
   const objectFilter = OBJECT_FILTER_PREFIX.exec(query);
   const search = query.slice((objectFilter ?? fileFilter)?.[0].length ?? 0);
-  const mentionFilter = objectFilter ? (/^(会话|session)/i.test(objectFilter[1]) ? '会话' : '页签') : fileFilter ? '文件' : '全部';
+  const mentionFilter: ComposerMentionFilter = objectFilter ? (/^(会话|session)/i.test(objectFilter[1]) ? 'session' : 'tab') : fileFilter ? 'file' : 'all';
   const pathQuery = objectFilter ? '' : composerPathQuery(search);
   const asFileQuery = (trigger: string): string => fileFilter ? `@${fileFilter[1]} ${trigger.slice(1)}` : trigger;
   const [pathBinding, setPathBinding] = useState<{ scope: string; prefix: string; rootId: string; directory: boolean } | null>(null);
@@ -144,16 +144,16 @@ export function useComposerSlashMenu({
   const explicitSelection = useRef<{ scope: string; identity: string } | null>(null);
   const harnessAvailable = !!onOpenHarness;
   const harnessQuery = unquoteComposerQuery(search).trim().toLowerCase();
-  const harnessAliases = ['harness', '委派', t('委派').toLowerCase()];
+  const harnessAliases = ['harness', t('委派', { lng: 'zh-CN' }), t('委派').toLowerCase()];
   const matchesHarnessTerm = (term: string): boolean => term.startsWith(harnessQuery) ||
     term.length >= 4 && harnessQuery.startsWith(`${term}-`);
-  const rankHarness = menu === 'at' && harnessAvailable && mentionFilter === '全部' && !pathQuery.includes('/') && (
+  const rankHarness = menu === 'at' && harnessAvailable && mentionFilter === 'all' && !pathQuery.includes('/') && (
     harnessAliases.some(alias => alias.startsWith(harnessQuery)) || (harnessQuery.length >= 2 &&
       (HARNESS_ENGINE_TERMS.some(matchesHarnessTerm) || runtimeTerms.some(matchesHarnessTerm) ||
         harnessTerms?.some(term => term && matchesHarnessTerm(term.toLowerCase())))));
   const objectItems = menu === 'at' && workspaceId && objectReferences && !fileFilter
     ? readComposerObjectCandidates({ workspaceId, sessions: recentSessions, canReadSessions: true, canReadTabs: true, includeArchived },
-      unquoteComposerQuery(search)).filter(item => !objectFilter || (mentionFilter === '会话' ? item.kind === 'session' : item.kind !== 'session' || item.openSessionTab)) : [];
+      unquoteComposerQuery(search)).filter(item => !objectFilter || (mentionFilter === 'session' ? item.kind === 'session' : item.kind !== 'session' || item.openSessionTab)) : [];
   useOverlayDismiss(menu !== null, () => setMenu(null));
 
   const refreshMenuFromCaret = useCallback(
@@ -275,7 +275,7 @@ export function useComposerSlashMenu({
     return [{ path: item.file.fileRef.relativePath, fileRef: item.file.fileRef, isDirectory: item.file.directory,
       absolutePath: root.path.replace(/[\\/]$/, '') + '/' + item.file.fileRef.relativePath }];
   });
-  const scopedFiles: ComposerPathItem[] = [...(mentionFilter === '页签' || mentionFilter === '全部' && !pathQuery.includes('/') ? openFileItems : []), ...(currentFiles ? [
+  const scopedFiles: ComposerPathItem[] = [...(mentionFilter === 'tab' || mentionFilter === 'all' && !pathQuery.includes('/') ? openFileItems : []), ...(currentFiles ? [
     ...(currentFiles.directory ? [{ ...currentFiles.directory, currentDirectory: true as const }] : []),
     ...currentFiles.files
   ] : [])];
@@ -297,7 +297,7 @@ export function useComposerSlashMenu({
     ...atItems.map(file => ({ id: JSON.stringify([file.fileRef?.rootId, file.path, file.currentDirectory]), file })),
     ...objectItems.filter(item => item.kind !== 'file').slice(0, query ? 40 : 8)
       .map(object => ({ id: object.id, label: object.label, description: object.secondary, disabledReason: object.disabledReason, object })),
-    ...(objectReferences && mentionFilter === '会话' ? [{ id: 'include-archived', label: t(includeArchived ? '不含归档会话' : '包含归档会话') }] : [])
+    ...(objectReferences && mentionFilter === 'session' ? [{ id: 'include-archived', label: t(includeArchived ? '不含归档会话' : '包含归档会话') }] : [])
   ];
 
   const itemCount = menu === 'slash' ? slashItems.length : menu === 'at' ? mentionItems.length : 0;
@@ -360,9 +360,11 @@ export function useComposerSlashMenu({
     if (hit?.kind !== 'at' || hit.start !== triggerStart || hit.query !== query) return;
     setPathBinding(null);
     explicitSelection.current = null;
-    const needsQuotes = filter === '全部' && !search.startsWith('"') && (/\s/.test(search) || FILE_FILTER_PREFIX.test(search) || OBJECT_FILTER_PREFIX.test(search));
+    const needsQuotes = filter === 'all' && !search.startsWith('"') && (/\s/.test(search) || FILE_FILTER_PREFIX.test(search) || OBJECT_FILTER_PREFIX.test(search));
     const nextSearch = needsQuotes ? `"${search.replace(/"/g, '\\"')}"` : search;
-    ed.replaceRange(hit.start, cursor, '@' + (filter === '全部' ? '' : filter + ' ') + nextSearch);
+    // Keep the draft's existing filter syntax across UI languages.
+    const prefix = { all: '', file: t('文件', { lng: 'zh-CN' }), session: t('会话', { lng: 'zh-CN' }), tab: t('页签', { lng: 'zh-CN' }) }[filter];
+    ed.replaceRange(hit.start, cursor, `@${prefix ? prefix + ' ' : ''}${nextSearch}`);
   };
 
   const openHarness = (from: 'trigger' | 'draft'): boolean => {

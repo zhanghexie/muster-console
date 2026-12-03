@@ -14,13 +14,13 @@ const require = createRequire(import.meta.url);
  * "posix_spawnp failed." The Electron main repairs it at startup; a node test process never
  * reaches that code, so the fixture repairs the same file before spawning.
  */
-function prepareDarwinSpawnHelper() {
+export function prepareDarwinSpawnHelper() {
   if (process.platform !== 'darwin') return;
   const packageRoot = path.dirname(require.resolve('node-pty/package.json'));
-  const candidates = [path.join(packageRoot, 'build', 'Release', 'spawn-helper'),
-    ...(fs.existsSync(path.join(packageRoot, 'prebuilds'))
-      ? fs.readdirSync(path.join(packageRoot, 'prebuilds')).map(name => path.join(packageRoot, 'prebuilds', name, 'spawn-helper'))
-      : [])];
+  const candidates = [
+    path.join(packageRoot, 'build', 'Release', 'spawn-helper'),
+    path.join(packageRoot, 'prebuilds', `darwin-${process.arch}`, 'spawn-helper')
+  ];
   for (const file of candidates) {
     if (!fs.existsSync(file)) continue;
     const stat = fs.statSync(file);

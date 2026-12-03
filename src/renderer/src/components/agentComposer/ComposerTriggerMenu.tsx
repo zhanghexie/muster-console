@@ -55,8 +55,10 @@ export function ComposerTriggerMenu({
   const { t } = useTranslation();
   const selectedRef = useCallback((node: HTMLButtonElement | null) => { node?.scrollIntoView({ block: 'nearest' }); }, []);
   const folder = pathQuery.slice(0, pathQuery.lastIndexOf('/') + 1);
-  const emptyReference = !workspaceId ? '无工作区' : mentionFilter === '会话' ? '无匹配会话'
-    : mentionFilter === '页签' ? '无匹配页签' : '无匹配文件';
+  const emptyReference = !workspaceId ? t('无工作区') : mentionFilter === 'session' ? t('无匹配会话')
+    : mentionFilter === 'tab' ? t('无匹配页签') : t('无匹配文件');
+  const mentionFilterLabels = { all: t('全部'), file: t('文件'), session: t('会话'), tab: t('页签') };
+  const commandGroupLabels = { session: t('会话操作'), input: t('输入工具'), engine: t('当前引擎'), skill: t('技能') };
   const hasReferences = mentionItems.some(item => item.id !== 'include-archived');
   return (
     <div className={`agent-composer-menu${menu === 'at' ? ' is-mention-menu' : ''}${presence ? ' mp-pop' : ''}`} ref={menuRef}
@@ -69,7 +71,7 @@ export function ComposerTriggerMenu({
       )}
       {menu === 'at' && mentionFilter && <div className="agent-composer-menu-filters" role="group" aria-label={t('筛选')}>
         {COMPOSER_MENTION_FILTERS.map(filter => <button key={filter} type="button" aria-pressed={mentionFilter === filter}
-          onMouseDown={event => event.preventDefault()} onClick={() => onMentionFilter(filter)}>{t(filter)}</button>)}
+          onMouseDown={event => event.preventDefault()} onClick={() => onMentionFilter(filter)}>{mentionFilterLabels[filter]}</button>)}
       </div>}
       {menu === 'at' && folder && (
         <div className="agent-composer-menu-path">
@@ -82,7 +84,7 @@ export function ComposerTriggerMenu({
       {menu === 'at' && fileLoading && <div className="agent-composer-menu-empty">{t('搜索文件中…')}</div>}
       {menu === 'at' && !fileLoading && (fileStatus || !hasReferences) && (
         <div className="agent-composer-menu-empty" role="status">
-          {fileStatus || t(emptyReference)}
+          {fileStatus || emptyReference}
         </div>
       )}
       <div id={listId} role="listbox" aria-label={menu === 'at' ? t('引用') : t('命令')} aria-busy={fileLoading || undefined}>
@@ -90,7 +92,7 @@ export function ComposerTriggerMenu({
         slashItems.map((item, i) => (
           <React.Fragment key={item.id}>
           {(i === 0 || composerCommandGroup(slashItems[i - 1]) !== composerCommandGroup(item)) &&
-            <div className="agent-composer-menu-group" role="presentation">{t(composerCommandGroup(item))}</div>}
+            <div className="agent-composer-menu-group" role="presentation">{commandGroupLabels[composerCommandGroup(item)]}</div>}
           <button
             id={listId + '-' + i}
             type="button"
@@ -109,7 +111,7 @@ export function ComposerTriggerMenu({
               <span className="agent-composer-menu-label">{item.label}</span>
               <span className="agent-composer-menu-desc">{item.description}</span>
             </span>
-            <span className="agent-composer-menu-intent">{t(composerCommandIntent(item))}</span>
+            <span className="agent-composer-menu-intent">{composerCommandIntent(item)}</span>
           </button>
           </React.Fragment>
         ))}

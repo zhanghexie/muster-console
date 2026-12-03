@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -32,11 +33,15 @@ const indexSrc = read('src/main/index.ts');
 
 // ---------- 1) 注入时机三处（桶建立 / clearHistory 后首轮 / compact 后） ----------
 assert.match(orchSrc, /memoryInjectionDue:\s*true/, '新桶建立必须置注入标记（每区首轮）');
-assert.match(
-  orchSrc,
-  /b\.memoryInjectionDue = true;[^\n]*\n\s*\/\/ 清掉模式扩展/,
-  'clearHistory 必须重置注入标记（新对话首轮再注入）'
-);
+assert.match(read('src/main/agent/orchestrator.ts'), /buckets\.clearHistory\(this, workspaceId\);/, 'Orchestrator 清空历史必须委托给桶');
+const bucketsPath = 'src/main/agent/orchestrator/buckets.ts';
+const bucketsSource = ts.createSourceFile(bucketsPath, read(bucketsPath), ts.ScriptTarget.Latest);
+const clearHistory = bucketsSource.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === 'clearHistory');
+assert.ok(clearHistory?.body, '必须存在实际的桶清空实现');
+const statements = clearHistory.body.statements;
+const resetInjection = statements.findIndex(statement => /^b\.memoryInjectionDue\s*=\s*true;$/.test(statement.getText(bucketsSource)));
+const persistBucket = statements.findIndex(statement => /^o\.persistBucket\(wsId\);$/.test(statement.getText(bucketsSource)));
+assert.ok(resetInjection >= 0 && persistBucket > resetInjection, 'clearHistory 必须在持久化前重置注入标记（新对话首轮再注入）');
 assert.match(
   orchSrc,
   /if \(result\.ok\) \{\s*\n\s*\/\/ R-12 compact 后刷新[\s\S]*?b\.memoryInjectionDue = true;/,

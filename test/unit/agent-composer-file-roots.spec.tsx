@@ -6,6 +6,7 @@ import { StoreProvider } from '../../src/renderer/src/store';
 import { currentApiMock } from './helpers/api-mock';
 import type { WorkspaceInfo, WorkspaceFileEntry } from '../../src/shared/types';
 import { composerObjectReferences, encodeComposerObjectReference } from '../../src/shared/composerObjectReferences';
+import { applyLocaleSetting } from '../../src/shared/i18n';
 import { replaceDraft } from '../../src/renderer/src/composerDrafts';
 
 const ws: WorkspaceInfo = { id: 'files-ws', name: 'Files', path: 'E:/roots-a', openedAt: 1,
@@ -147,6 +148,24 @@ describe('Composer 多源根文件引用', () => {
     fireEvent.click(screen.getByRole('button', { name: /^会话$/ }));
     expect(screen.queryByText(/file service unavailable/)).toBeNull();
     expect(screen.getByText('无匹配会话')).toBeTruthy();
+  });
+
+  it('英文输入框翻译引用筛选和空状态，筛选前缀仍能往返解析', async () => {
+    const mock = currentApiMock();
+    mock.override('workspaces.listFiles', async () => ({ files: [], rootsRevision: 0 }));
+    await mount(props('dispatch'));
+    try {
+      act(() => applyLocaleSetting('en'));
+      type('@');
+      expect(screen.getByRole('button', { name: 'Tabs' })).toBeTruthy();
+      const sessionsFilter = screen.getByRole('button', { name: 'Session' });
+      fireEvent.click(sessionsFilter);
+      expect(sessionsFilter.getAttribute('aria-pressed')).toBe('true');
+      expect(screen.getByText('No matching sessions')).toBeTruthy();
+      expect(screen.getByRole('textbox').textContent).toBe('@会话 ');
+    } finally {
+      act(() => applyLocaleSetting('zh-CN'));
+    }
   });
 
   it('带正文和路径时仍显示筛选，Shift+Tab 循环，普通 Tab 保留文件档并补全目录', async () => {

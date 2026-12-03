@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { fork } from 'node:child_process';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { prepareDarwinSpawnHelper } from './helpers/owned-pty-fixture.mjs';
 
 if (!process.argv.includes('--pty-child')) {
   // A naturally exited ConPTY retains its output worker. Calling node-pty.kill()
@@ -32,6 +33,7 @@ catch (error) { process.send({ok:false,error:error.stack || String(error)}); }
 }
 
 async function check() {
+prepareDarwinSpawnHelper();
 const require = createRequire(import.meta.url), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-owner-'));
 const compile = createSharedCompiler(process.cwd(), dir);
 const entry = compile('main/pty/backgroundOwner.ts');

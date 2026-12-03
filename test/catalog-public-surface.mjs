@@ -1,17 +1,21 @@
 /** Native names, removed aliases, real handler side effects and role boundaries. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 import { EventEmitter } from 'node:events';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'catalog-public-'));
+// Compiled ESM uses the checkout's runtime packages, with a local Electron stub.
+await using fixture = createTemporaryFixture('catalog-public-', { workspaceRoot: root });
+const tmp = fixture.path;
+assert.equal(path.dirname(path.resolve(tmp)), path.join(fs.realpathSync.native(root), '.tmp'));
+assert.ok(path.basename(tmp).startsWith('catalog-public-'));
 const compile = createSharedCompiler(root, tmp);
 const load = (file) => import(pathToFileURL(compile(file)).href);
-try {
+{
   // sessionsHost now reaches delegate.ts, which imports Electron before the
   // terminal capture section. All compiled modules must see the same stub.
   const electronDir=path.join(tmp,'node_modules','electron');fs.mkdirSync(electronDir,{recursive:true});
@@ -165,8 +169,4 @@ try {
   const local=await terminalHost['terminal.capture'](captureCtx,{sessionId:'s1'});
   assert.ok(local.previewPath);assert.equal(local.imageCaptured,true);assert.equal(local.textTail,'output');
   console.log(`catalog-public-surface: ok (${visible.length} scheduler tools)`);
-} finally {
-  assert.equal(path.dirname(path.resolve(tmp)),path.resolve(os.tmpdir()));
-  assert.ok(path.basename(tmp).startsWith('catalog-public-'));
-  fs.rmSync(tmp,{recursive:true,force:true});
 }
