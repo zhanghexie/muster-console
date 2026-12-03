@@ -20,7 +20,7 @@ function Preview({ online, mediaVersion, loadImage, loadAvatar }: {
     {loadAvatar && <WorkspaceIdentity title="设计工作区" colors={colors} hostId="host" workspaceId="design"
       glyph={`${MOBILE_WORKSPACE_AVATAR_PREFIX}avatar`} online={online} mediaVersion={mediaVersion} loadAvatar={loadAvatar} />}
     <MessageImage reference={ref} image={image} messageId="photo-message" mediaVersion={mediaVersion}
-      colors={colors} online={online} loadImage={loadImage} />
+      colors={colors} online={online} loadImage={loadImage} onOpen={() => {}} />
   </>;
 }
 

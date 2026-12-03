@@ -35,6 +35,8 @@ export interface MobileModel {
   error?: string;
   devices: readonly MobileDevice[];
   recent: readonly MobileThreadRef[];
+  pinnedRecent?: readonly MobileThreadRef[];
+  unreadRecent?: readonly MobileThreadRef[];
   thread?: MobileOpenThread;
   refresh(): Promise<void>;
   pair(invite: string): Promise<void>;
@@ -42,6 +44,7 @@ export interface MobileModel {
   retryHost(id: string): Promise<void>;
   openThread(ref: MobileThreadRef): Promise<void>;
   removeRecent(ref: MobileThreadRef): Promise<void>;
+  setRecentPinned?(ref: MobileThreadRef, pinned: boolean): Promise<void>;
   closeThread(): void;
   loadOlder(ref: MobileThreadRef): Promise<void>;
   loadImage?(ref: MobileThreadRef, messageId: string, imageId: string): Promise<string>;

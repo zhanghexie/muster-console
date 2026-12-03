@@ -49,10 +49,17 @@ const LIMITS = {
 };
 
 type RecentDismissals = ReadonlyArray<readonly [string, number]>;
+export type RecentActivity = readonly [key: string, updatedAt: number, preview: string, unread: boolean];
+export interface RecentConversationState {
+  entries: RecentDismissals;
+  pinned?: readonly string[];
+  activity?: readonly RecentActivity[];
+}
+type RecentRecord = RecentConversationState & { type: 'recents' };
 type DraftRecord = { type: 'draft'; text: string };
 export type TextSendAttempt = { fingerprint: string; id: string };
 type SendRecord = { type: 'sends'; attempts: readonly TextSendAttempt[] };
-type CachedValue = MobileSnapshot | MobileThread | DraftRecord | SendRecord | { type: 'recents'; entries: RecentDismissals };
+type CachedValue = MobileSnapshot | MobileThread | DraftRecord | SendRecord | RecentRecord;
 export type ReceivedMediaAction = Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>;
 // The format index is the first byte of the encrypted media payload.
 const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
@@ -149,18 +156,28 @@ function deleteFile(file: File): boolean {
   } catch { return false; }
 }
 
-function validDismissals(value: unknown): value is RecentDismissals {
-  return Array.isArray(value) && value.length <= RECENT_KEYS && new Set(value.map(item => item?.[0])).size === value.length &&
-    value.every(item => {
-      if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== 'string' || item[0].length > 1600 ||
-        !Number.isSafeInteger(item[1]) || item[1] < 0) return false;
-      try {
-        const target = JSON.parse(item[0]);
-        return Array.isArray(target) && target.length === 2 && (target[0] === 'agent' || target[0] === 'worker') &&
-          typeof target[1] === 'string' && target[1].trim().length > 0 && target[1].length <= 256 &&
-          JSON.stringify(target) === item[0];
-      } catch { return false; }
-    });
+function validRecentKey(key: unknown): boolean {
+  if (typeof key !== 'string' || key.length > 1600) return false;
+  try {
+    const target = JSON.parse(key);
+    return Array.isArray(target) && target.length === 2 && (target[0] === 'agent' || target[0] === 'worker') &&
+      typeof target[1] === 'string' && target[1].trim().length > 0 && target[1].length <= 256 &&
+      JSON.stringify(target) === key;
+  } catch { return false; }
+}
+
+function validRecentState(value: RecentConversationState): boolean {
+  const timeAndTarget = (row: unknown[]) =>
+    validRecentKey(row[0]) && typeof row[1] === 'number' && Number.isSafeInteger(row[1]) && row[1] >= 0;
+  const { entries, pinned, activity } = value;
+  return Array.isArray(entries) && entries.length <= RECENT_KEYS && new Set(entries.map(item => item?.[0])).size === entries.length &&
+    entries.every(item => Array.isArray(item) && item.length === 2 && timeAndTarget(item)) &&
+    (pinned === undefined || (Array.isArray(pinned) && pinned.length <= RECENT_KEYS &&
+      new Set(pinned).size === pinned.length && pinned.every(validRecentKey))) &&
+    (activity === undefined || (Array.isArray(activity) && activity.length <= RECENT_KEYS &&
+      new Set(activity.map(item => item?.[0])).size === activity.length &&
+      activity.every(item => Array.isArray(item) && item.length === 4 && timeAndTarget(item) &&
+        typeof item[2] === 'string' && item[2].length <= 280 && typeof item[3] === 'boolean')));
 }
 
 async function eraseKey(scope: string): Promise<void> {
@@ -325,14 +342,21 @@ export class ConversationCache {
   }
 
   async readRecentDismissals(scope: MobileCacheScope): Promise<RecentDismissals | undefined> {
-    const data = await this.readJson(scope, 'recents', (data): data is Extract<CachedValue, { type: 'recents' }> =>
-      data.type === 'recents' && validDismissals(data.entries));
-    return data?.entries;
+    return (await this.readRecentState(scope))?.entries;
   }
 
   writeRecentDismissals(scope: MobileCacheScope, entries: RecentDismissals): Promise<void> {
-    const latest = entries.slice(-RECENT_KEYS).map(([key, timestamp]) => [key, timestamp] as const);
-    return this.write(scope, 'recents', () => validDismissals(latest) ? encode({ type: 'recents', entries: latest }) : undefined,
+    return this.writeRecentState(scope, { entries });
+  }
+
+  readRecentState(scope: MobileCacheScope): Promise<RecentConversationState | undefined> {
+    return this.readJson(scope, 'recents', (data): data is RecentRecord => data.type === 'recents' && validRecentState(data));
+  }
+
+  writeRecentState(scope: MobileCacheScope, state: RecentConversationState): Promise<void> {
+    const record: RecentRecord = { type: 'recents', entries: state.entries.slice(-RECENT_KEYS),
+      pinned: state.pinned?.slice(-RECENT_KEYS), activity: state.activity?.slice(-RECENT_KEYS) };
+    return this.write(scope, 'recents', () => validRecentState(record) ? encode(record) : undefined,
       '无法保存最近对话设置，请重试。');
   }
 

@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Alert, Animated, FlatList, I18nManager, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, Animated, FlatList, I18nManager, Modal, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import type { MobileConversation, MobilePhase } from '@muster/mobile-protocol';
 import type { MobileDevice, MobileModel, MobileThreadRef } from '../model';
-import { useMotionPosition, useMotionReveal } from './motion';
+import { useMobilePresence, useMotionPosition, useMotionReveal } from './motion';
 import { Button, EmptyState, Glyph, IconButton, PageHeading, Pill, connectionPresentation, errorText, phasePresentation, platforms, toneColors, type IconName } from './Primitives';
 import { WorkspaceIdentity } from './RemoteImages';
 import { layout, type MobileColors } from './theme';
@@ -48,7 +48,11 @@ function openTarget({ device, conversation }: OwnedConversation): MobileThreadRe
 }
 
 function rowKey({ device, conversation }: OwnedConversation): string {
-  return JSON.stringify([device.id, conversation.target.kind, conversation.target.id]);
+  return recentKey({ hostId: device.id, ...conversation.target });
+}
+
+function recentKey(ref: MobileThreadRef): string {
+  return JSON.stringify([ref.hostId, ref.kind, ref.id]);
 }
 
 function dayNumber(time: Date): number {
@@ -102,9 +106,9 @@ export function TabBar({ selected, select, attention, colors }: { selected: Mobi
   );
 }
 
-function ConversationRow({ item, colors, variant, open, loadAvatar, remove, stackMetadata = false }: {
+function ConversationRow({ item, colors, variant, open, loadAvatar, actions, pinned, unread, stackMetadata = false }: {
   item: OwnedConversation; colors: MobileColors; variant: 'recent' | 'contact'; open: () => void;
-  loadAvatar?: MobileModel['loadWorkspaceAvatar']; remove?: () => void; stackMetadata?: boolean;
+  loadAvatar?: MobileModel['loadWorkspaceAvatar']; actions?: () => void; pinned?: boolean; unread?: boolean; stackMetadata?: boolean;
 }) {
   const { conversation, device } = item;
   const time = formatConversationTime(conversation.updatedAt);
@@ -112,19 +116,28 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, remove, stac
   const title = conversation.title || conversation.workspaceName;
   const deviceStatus = device.state === 'online' ? '' : connectionPresentation[device.state].label;
   const metadata = stackMetadata ? [time, deviceStatus].filter(Boolean).join(' · ') : time;
-  const target = `${title}，${device.name}`;
-  const conversationButton = (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${target}${device.state === 'online' ? '' : `，${connectionPresentation[device.state].label}`}`}
-      testID={`${variant}-${device.id}-${conversation.target.id}`} onPress={open}
-      style={({ pressed }) => [styles.conversation, variant === 'contact' && styles.contactRow, remove && styles.recentContent,
-        { backgroundColor: pressed ? colors.pressed : colors.page }]}
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={[title, device.name, deviceStatus, pinned && '已置顶', unread && '未读']
+      .filter(Boolean).join('，')}
+      accessibilityActions={actions ? [{ name: 'longpress', label: '会话操作' }] : undefined}
+      onAccessibilityAction={actions ? event => { if (event.nativeEvent.actionName === 'longpress') actions(); } : undefined}
+      testID={`${variant}-${device.id}-${conversation.target.id}`} onPress={open} onLongPress={actions}
+      style={({ pressed }) => [styles.conversation, variant === 'contact' ? styles.contactRow : layout.hairline,
+        { backgroundColor: pressed ? colors.pressed : colors.page, borderColor: colors.line }]}
     >
-      <WorkspaceIdentity title={conversation.workspaceName || title} glyph={conversation.icon} kind="agent" colors={colors}
-        hostId={device.id} workspaceId={conversation.workspaceId} mediaVersion={device.mediaVersion}
-        online={device.state === 'online'} loadAvatar={loadAvatar} />
+      <View>
+        <WorkspaceIdentity title={conversation.workspaceName || title} glyph={conversation.icon} kind="agent" colors={colors}
+          hostId={device.id} workspaceId={conversation.workspaceId} mediaVersion={device.mediaVersion}
+          online={device.state === 'online'} loadAvatar={loadAvatar} />
+        {unread ? <View accessible={false} testID={`unread-${device.id}-${conversation.target.kind}-${conversation.target.id}`}
+          style={[styles.unreadBadge, { backgroundColor: colors.accent, borderColor: colors.page }]} /> : null}
+      </View>
       <View style={styles.rowText}>
         <View style={[styles.rowTitleLine, stackMetadata && styles.stackedTitle]}>
-          <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={stackMetadata ? 2 : 1}>{title}</Text>
+          <View style={styles.titleWithPin}>
+            {pinned ? <Glyph name="pin" color={colors.secondary} size={13} /> : null}
+            <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={stackMetadata ? 2 : 1}>{title}</Text>
+          </View>
           {variant === 'recent' && metadata ? <Text numberOfLines={stackMetadata ? 2 : 1}
             style={[styles.meta, { color: colors.muted }]}>{metadata}</Text> : null}
           {variant === 'contact' ? <Glyph name="chevron-forward" color={colors.muted} size={17} /> : null}
@@ -139,16 +152,34 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, remove, stac
       {conversation.phase === 'needs_you' ? <View style={[styles.attentionDot, { backgroundColor: colors.accent }]} /> : null}
     </Pressable>
   );
-  return remove ? (
-    <View style={[styles.recentCard, layout.hairline, { backgroundColor: colors.page, borderColor: colors.line }]}>
-      {conversationButton}
-      <Pressable testID={`remove-recent-${device.id}-${conversation.target.id}`} accessibilityRole="button"
-        accessibilityLabel={`从最近对话移除，${target}`} onPress={remove}
-        style={({ pressed }) => [styles.recentAction, { backgroundColor: pressed ? colors.pressed : colors.page }]}>
-        <Glyph name="remove-circle-outline" size={21} color={colors.secondary} />
-      </Pressable>
-    </View>
-  ) : conversationButton;
+}
+
+function RecentActions({ open, item, pinned, togglePin, requestClose, dismiss, colors }: {
+  open: boolean; item?: OwnedConversation; pinned: boolean; togglePin?: () => void; requestClose: () => void;
+  dismiss: () => void; colors: MobileColors;
+}) {
+  const { mounted, progress, offset } = useMobilePresence(open, { kind: 'menu', from: 10, appear: true });
+  if (!mounted || !item) return null;
+  return (
+    <Modal visible transparent animationType="none" onRequestClose={dismiss}>
+      <Animated.View pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open}
+        importantForAccessibility={open ? 'auto' : 'no-hide-descendants'} style={[styles.menuFrame, { opacity: progress }]}>
+        <Pressable style={[StyleSheet.absoluteFill, styles.menuBackdrop]} testID="dismiss-recent-actions"
+          accessibilityRole="button" accessibilityLabel="取消会话操作" onPress={dismiss} />
+        <Animated.View testID="recent-actions" accessibilityViewIsModal
+          style={[styles.recentMenu, layout.hairline, layout.floating, {
+            backgroundColor: colors.page, borderColor: colors.line, transform: [{ translateY: offset }],
+          }]}>
+          <Text style={[styles.menuTitle, { color: colors.secondary }]} numberOfLines={2}>
+            {item.conversation.title || item.conversation.workspaceName}
+          </Text>
+          {togglePin ? <Button colors={colors} testID="recent-pin" kind="secondary" icon={pinned ? 'pin' : 'pin-outline'}
+            label={pinned ? '取消置顶' : '置顶'} onPress={togglePin} /> : null}
+          <Button colors={colors} testID="recent-close" kind="secondary" icon="close-outline" label="关闭" onPress={requestClose} />
+        </Animated.View>
+      </Animated.View>
+    </Modal>
+  );
 }
 
 export function Recent({ model, colors, open, pair, contacts, settings }: {
@@ -156,6 +187,9 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
 }) {
   const { width, fontScale } = useWindowDimensions();
   const stackMetadata = width <= 420 && fontScale >= 1.4;
+  const [menu, setMenu] = useState<{ open: boolean; item: OwnedConversation }>();
+  const pinned = useMemo(() => new Set(model.pinnedRecent?.map(recentKey)), [model.pinnedRecent]);
+  const unread = useMemo(() => new Set(model.unreadRecent?.map(recentKey)), [model.unreadRecent]);
   const recent = useMemo(() => {
     const devices = new Map(model.devices.map(device => [device.id, device]));
     const targets = new Map(model.devices.map(device => [device.id, {
@@ -169,23 +203,31 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
     });
   }, [model.devices, model.recent]);
   const onlineCount = model.devices.filter((device) => device.state === 'online').length;
+  const menuPinned = !!menu && pinned.has(rowKey(menu.item));
+  const menuOpen = !!menu?.open && recent.some(item => rowKey(item) === rowKey(menu.item));
+
+  function dismissMenu() {
+    setMenu(current => current ? { ...current, open: false } : current);
+  }
 
   function confirmRemove(item: OwnedConversation) {
     const { conversation, device } = item;
     const title = conversation.title || conversation.workspaceName;
     const location = conversation.target.kind === 'agent' ? '联系人' : '全局看板';
     Alert.alert('从最近对话移除？', `「${title}」 · ${device.name}\n你可以随时从${location}重新打开。`, [
-      { text: '取消', style: 'cancel' },
+      { text: '取消', style: 'cancel', onPress: dismissMenu },
       { text: '移除', onPress: () => {
+        dismissMenu();
         void model.removeRecent(openTarget(item)).catch((error: unknown) => {
           Alert.alert('无法从最近对话移除', errorText(error, '请稍后重试。'));
         });
       } },
-    ], { cancelable: true });
+    ], { cancelable: true, onDismiss: dismissMenu });
   }
 
   return (
-    <FlatList
+    <View style={layout.fill}>
+      <FlatList
       key="recent"
       testID="recent-feed"
       overScrollMode="never"
@@ -204,9 +246,19 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
           label={model.devices.length ? '打开联系人' : '添加设备'} onPress={model.devices.length ? contacts : pair} testID={model.devices.length ? 'open-contacts' : 'add-first-device'} /> : undefined}
       />}
       renderItem={({ item }) => <ConversationRow colors={colors} item={item} variant="recent" open={() => open(openTarget(item))}
-        loadAvatar={model.loadWorkspaceAvatar} remove={() => confirmRemove(item)} stackMetadata={stackMetadata} />}
+        loadAvatar={model.loadWorkspaceAvatar} actions={() => setMenu({ item, open: true })}
+        pinned={pinned.has(rowKey(item))} unread={unread.has(rowKey(item))} stackMetadata={stackMetadata} />}
       ItemSeparatorComponent={ListGap}
-    />
+      />
+      <RecentActions open={menuOpen} item={menu?.item} pinned={menuPinned} colors={colors} dismiss={dismissMenu}
+        requestClose={() => { if (menu) confirmRemove(menu.item); }}
+        togglePin={menu && model.setRecentPinned ? () => {
+          dismissMenu();
+          void model.setRecentPinned?.(openTarget(menu.item), !menuPinned).catch((error: unknown) => {
+            Alert.alert('无法更新置顶', errorText(error, '请稍后重试。'));
+          });
+        } : undefined} />
+    </View>
   );
 }
 
@@ -358,9 +410,12 @@ const styles = StyleSheet.create({
   gap: { height: 7 },
   deviceGap: { height: 13 },
   conversation: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 84, borderRadius: 17, paddingHorizontal: 13, paddingVertical: 11 },
-  recentCard: { flexDirection: 'row', alignItems: 'center', borderRadius: 17, overflow: 'hidden' },
-  recentContent: { flex: 1, borderRadius: 0, paddingEnd: 2 },
-  recentAction: { width: 48, minHeight: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginEnd: 3 },
+  titleWithPin: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 5 },
+  unreadBadge: { position: 'absolute', top: -2, end: -3, width: 12, height: 12, borderRadius: 6, borderWidth: 2 },
+  menuFrame: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 },
+  menuBackdrop: { backgroundColor: '#00000055' },
+  recentMenu: { width: '100%', maxWidth: 320, borderRadius: 20, padding: 12, gap: 7 },
+  menuTitle: { paddingHorizontal: 6, paddingVertical: 3, fontSize: 14, fontWeight: '600', lineHeight: 20 },
   contactRow: { minHeight: 69, borderRadius: 0, paddingVertical: 9 },
   rowText: { flex: 1, minWidth: 0, gap: 4 },
   rowTitleLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },

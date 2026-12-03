@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { MOBILE_IMAGE_CHUNK_BYTES, type MobileConversation, type MobilePayload, type MobileSnapshot, type MobileThread } from '@muster/mobile-protocol';
+import { Directory, Paths } from 'expo-file-system';
 import { ConversationCache, type MobileCacheScope, type ReceivedMediaAction } from '../conversationCache';
 import { ReceivedImages } from '../receivedImages';
 
@@ -432,28 +433,43 @@ test('stores bounded recents preferences separately from cache eviction and reje
   expect(mockFiles.size).toBe(2);
 });
 
-test('restores received images and avatars offline after a cold restart without relying on stale plaintext', async () => {
+test('restores received images and avatars offline after the system clears temporary previews', async () => {
   const cache = new ConversationCache();
   await cache.initialize([first, second]);
   const images = new ReceivedImages(cache);
   const request = jest.fn(async (action: ReceivedMediaAction) => imageChunk(action));
-  const online = await images.load(first, remoteImage, request);
-  await images.load(first, remoteAvatar, request);
+  const onlineImage = await images.load(first, remoteImage, request);
+  const onlineAvatar = await images.load(first, remoteAvatar, request);
+  const previews = new Directory(Paths.cache, 'muster-received-images');
+  const records = new Directory(Paths.document, 'muster-offline-v1');
+  expect(onlineImage.startsWith(`${previews.uri}/`)).toBe(true);
+  expect(onlineAvatar.startsWith(`${previews.uri}/`)).toBe(true);
   const durable = [...mockFiles.entries()].filter(([uri]) => uri.endsWith('.sealed'));
   expect(durable).toHaveLength(2);
   for (const [uri, encrypted] of durable) {
+    expect(uri.startsWith(`${records.uri}/`)).toBe(true);
     expect(uri).not.toMatch(/image-thread|image-message|remote-png|workspace-icon/);
     expect(Buffer.from(encrypted).includes(Buffer.from(png))).toBe(false);
   }
 
+  previews.delete();
+  expect([...mockFiles.keys()]).toEqual(durable.map(([uri]) => uri));
+  const rebuilt = await images.load(first, remoteImage);
+  expect(rebuilt).not.toBe(onlineImage);
+  expect(previews.exists).toBe(true);
+  expect(mockFiles.get(rebuilt)).toEqual(png);
+  previews.delete();
+
   const reopenedCache = new ConversationCache();
   await reopenedCache.initialize([first, second, replacement]);
   const offline = new ReceivedImages(reopenedCache);
-  expect(mockFiles.has(online)).toBe(false);
+  expect(previews.exists).toBe(false);
   await expect(offline.load(second, remoteImage)).rejects.toThrow('电脑离线');
   await expect(offline.load(replacement, remoteAvatar)).rejects.toThrow('电脑离线');
   const restored = await offline.load(first, remoteImage);
   const restoredAvatar = await offline.load(first, remoteAvatar);
+  expect(restored.startsWith(`${previews.uri}/`)).toBe(true);
+  expect(restoredAvatar.startsWith(`${previews.uri}/`)).toBe(true);
   expect(mockFiles.get(restored)).toEqual(png);
   expect(mockFiles.get(restoredAvatar)).toEqual(png);
   expect(request).toHaveBeenCalledTimes(2);

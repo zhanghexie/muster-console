@@ -1,6 +1,6 @@
 import { Fragment, memo, useMemo, type ReactNode } from 'react';
 import { Alert, Linking, Platform, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle } from 'react-native';
-import type { Definition, PhrasingContent, Root, RootContent, Table } from 'mdast';
+import type { Definition, Nodes, PhrasingContent, Root, RootContent, Table } from 'mdast';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import remarkParse from 'remark-parse';
@@ -17,6 +17,7 @@ interface NativeMarkdownProps {
   colors: MobileColors;
   foreground?: string;
   renderImage?: (source: string, alt: string, title?: string) => ReactNode;
+  onActions?: () => void;
 }
 
 interface RenderContext {
@@ -25,6 +26,7 @@ interface RenderContext {
   definitions: ReadonlyMap<string, Definition>;
   footnotes: ReadonlyMap<string, number>;
   renderImage: NativeMarkdownProps['renderImage'];
+  onActions: NativeMarkdownProps['onActions'];
 }
 
 const parser = unified().use(remarkParse).use(remarkMath).use(remarkGfm).use(remarkStripCjkEmphasisZwsp).freeze();
@@ -35,6 +37,27 @@ function parse(text: string): Root | undefined {
   try {
     return parser.runSync(parser.parse(guardInlineMathCurrency(softenCjkMarkdownEmphasis(text)))) as Root;
   } catch { return undefined; }
+}
+
+function selectionText(node: Nodes): string {
+  if (node.type === 'image' || node.type === 'imageReference') return node.alt ?? '';
+  if (node.type === 'break') return '\n';
+  if (node.type === 'footnoteReference') return `[${node.label ?? node.identifier}]`;
+  if (node.type === 'definition') return '';
+  if ('value' in node) return node.value;
+  if (!('children' in node)) return '';
+  const contents = node.children.map(selectionText);
+  if (node.type === 'root' || node.type === 'blockquote') return contents.filter(Boolean).join('\n\n');
+  if (node.type === 'tableRow') return contents.join('\t');
+  if (node.type === 'table' || node.type === 'listItem' || node.type === 'footnoteDefinition') return contents.join('\n');
+  if (node.type === 'list') return contents.map((item, index) =>
+    `${node.ordered ? `${(node.start ?? 1) + index}.` : '•'} ${item}`).join('\n');
+  return contents.join('');
+}
+
+export function markdownSelectionText(text: string): string {
+  const ast = parse(text);
+  return ast ? selectionText(ast).trim() : text;
 }
 
 function openableUrl(value: string | undefined): string | undefined {
@@ -84,11 +107,16 @@ function RichText({ nodes, style, ctx, heading }: {
   const flush = () => {
     if (!line.length) return;
     items.push(<Text key={items.length} accessibilityRole={heading ? 'header' : undefined}
+      accessibilityActions={ctx.onActions ? [{ name: 'messageActions', label: '消息操作' }] : undefined}
+      onAccessibilityAction={ctx.onActions ? event => {
+        if (event.nativeEvent.actionName === 'messageActions') ctx.onActions?.();
+      } : undefined}
       style={[styles.text, { color: ctx.foreground }, style]}>{line}</Text>);
     line = [];
   };
   nodes.forEach((node, index) => {
-    const reference = imageRef(node, ctx);
+    const image = (node.type === 'link' || node.type === 'linkReference') && node.children.length === 1 ? node.children[0]! : node;
+    const reference = imageRef(image, ctx);
     if (reference && ctx.renderImage) {
       flush();
       items.push(<Fragment key={items.length}>{ctx.renderImage(reference.source, reference.alt, reference.title)}</Fragment>);
@@ -186,7 +214,7 @@ function blocks(nodes: RootContent[], ctx: RenderContext): ReactNode[] {
   });
 }
 
-export const NativeMarkdown = memo(function NativeMarkdown({ text, colors, foreground = colors.text, renderImage }: NativeMarkdownProps) {
+export const NativeMarkdown = memo(function NativeMarkdown({ text, colors, foreground = colors.text, renderImage, onActions }: NativeMarkdownProps) {
   const tree = useMemo(() => parse(text), [text]);
   const { definitions, footnotes } = useMemo(() => {
     const definitions = new Map<string, Definition>();
@@ -202,7 +230,7 @@ export const NativeMarkdown = memo(function NativeMarkdown({ text, colors, foreg
     return { definitions, footnotes };
   }, [tree]);
   if (!tree) return <Text style={[styles.text, { color: foreground }]}>{text}</Text>;
-  return <View testID="native-markdown" style={styles.body}>{blocks(tree.children, { colors, foreground, definitions, footnotes, renderImage })}</View>;
+  return <View testID="native-markdown" style={styles.body}>{blocks(tree.children, { colors, foreground, definitions, footnotes, renderImage, onActions })}</View>;
 });
 
 const styles = StyleSheet.create({

@@ -1,8 +1,8 @@
 /// <reference types="jest" />
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
-import { AccessibilityInfo, Animated, Modal, Text } from 'react-native';
-import type { MobileModel } from '../../model';
+import { AccessibilityInfo, Animated, Dimensions, Modal, Text } from 'react-native';
+import type { MobileModel, MobileOpenThread } from '../../model';
 import { MobileRoot } from '../MobileRoot';
 import { MobileMotionProvider, MotionPanel } from '../motion';
 
@@ -16,6 +16,13 @@ jest.mock('expo-camera', () => ({
     return React.createElement(View, { ...props, testID: 'test-motion-camera' });
   },
   useCameraPermissions: () => [{ granted: true }, jest.fn()],
+}));
+jest.mock('../../androidPredictiveBack', () => ({
+  AndroidPredictiveBack: ({ onBack, enabled }: { onBack: (event: unknown) => void; enabled: boolean }) => {
+    const React = jest.requireActual('react');
+    const { View } = jest.requireActual('react-native');
+    return React.createElement(View, { testID: 'detail-native-back', onBack, enabled });
+  },
 }));
 
 type Timing = {
@@ -102,6 +109,66 @@ test('detail animation starts on the native show event and keeps its visual exit
   act(() => exit.forEach(({ finish }) => finish()));
   expect(screen.queryByTestId('pair-paste-input', { includeHiddenElements: true })).toBeNull();
   expect(screen.getByTestId('nav-contacts')).toBeSelected();
+});
+
+test('a conversation waits for its first measured viewport before sliding into view', () => {
+  const setOffset = jest.spyOn(Animated.Value.prototype, 'setValue');
+  const ref = { hostId: 'desk', kind: 'worker', id: 'worker' } as const;
+  const waiting: MobileOpenThread = { ref, hostName: '桌面', loading: true };
+  const loaded: MobileOpenThread = { ...waiting, loading: false, data: {
+    type: 'thread', target: ref, title: '合成会话', workspaceId: 'demo', workspaceName: '演示', phase: 'idle', updatedAt: 1,
+    canSend: true, messages: [{ id: 'loaded', role: 'assistant', text: '已定位的正文', createdAt: 1 }],
+  } };
+  const view = render(<MobileRoot model={{ ...model, thread: waiting }} />);
+  fireEvent(screen.UNSAFE_getByType(Modal), 'show');
+  const before = timings.length;
+  expect(screen.queryByTestId('composer-input')).toBeNull();
+
+  view.rerender(<MobileRoot model={{ ...model, thread: loaded }} />);
+  const feed = screen.getByTestId('thread-feed', { includeHiddenElements: true });
+  fireEvent(feed, 'layout', { nativeEvent: { layout: { width: 300, height: 300 } } });
+  expect(timings).toHaveLength(before);
+  expect(screen.queryByText('已定位的正文')).toBeNull();
+
+  fireEvent(feed, 'contentSizeChange', 300, 110);
+  expect(timings.slice(before).map(({ config }) => config.duration)).toEqual([280, 280]);
+  expect(screen.getByText('已定位的正文')).toBeOnTheScreen();
+
+  const back = screen.getByTestId('detail-native-back', { includeHiddenElements: true });
+  fireEvent(back, 'back', { type: 'start', edge: 'left', progress: 0 });
+  fireEvent(back, 'back', { type: 'progress', edge: 'left', progress: 0.5 });
+  expect(setOffset).toHaveBeenCalledWith(Dimensions.get('window').width / 2);
+  fireEvent(back, 'back', { type: 'cancel' });
+
+  fireEvent(screen.getByText('已定位的正文'), 'longPress');
+  expect(screen.getByText('选择文本')).toBeOnTheScreen();
+  setOffset.mockClear();
+  fireEvent(back, 'back', { type: 'start', edge: 'left', progress: 0 });
+  fireEvent(back, 'back', { type: 'progress', edge: 'left', progress: 0.5 });
+  expect(setOffset).not.toHaveBeenCalledWith(Dimensions.get('window').width / 2);
+  fireEvent(back, 'back', { type: 'invoke' });
+  expect(model.closeThread).not.toHaveBeenCalled();
+});
+
+test('Android gesture tracks the selected edge, cancels in place, and sends a committed detail through its exit', () => {
+  const setOffset = jest.spyOn(Animated.Value.prototype, 'setValue');
+  render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('add-first-device'));
+  fireEvent(screen.UNSAFE_getByType(Modal), 'show');
+  const sendBack = (event: unknown) => fireEvent(screen.getByTestId('detail-native-back', { includeHiddenElements: true }), 'back', event);
+  const width = Dimensions.get('window').width;
+  sendBack({ type: 'start', edge: 'right', progress: 0 });
+  sendBack({ type: 'progress', edge: 'right', progress: 0.5 });
+  expect(setOffset).toHaveBeenCalledWith(-width / 2);
+  sendBack({ type: 'cancel' });
+  expect(screen.getByTestId('pair-paste-input')).toBeOnTheScreen();
+  expect(timings.at(-1)?.config).toMatchObject({ toValue: 0, duration: 200, useNativeDriver: true });
+
+  sendBack({ type: 'start', edge: 'right', progress: 0 });
+  sendBack({ type: 'progress', edge: 'right', progress: 0.5 });
+  sendBack({ type: 'invoke' });
+  expect(screen.queryByTestId('pair-paste-input')).toBeNull();
+  expect(timings.at(-1)?.config).toMatchObject({ toValue: -width, duration: 200, useNativeDriver: true });
 });
 
 test('hardware back closes the camera immediately and ignores a barcode delivered during the detail exit', async () => {

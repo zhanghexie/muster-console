@@ -49,6 +49,7 @@ const config: ExpoConfig = {
   android: {
     package: applicationId,
     versionCode,
+    predictiveBackGestureEnabled: true,
     blockedPermissions: ['android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'],
     adaptiveIcon: { foregroundImage: icon, backgroundColor: '#F6F6F6' }
   },

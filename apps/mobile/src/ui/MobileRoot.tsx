@@ -1,38 +1,84 @@
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Alert, Animated, I18nManager, Keyboard, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Alert, Animated, I18nManager, Keyboard, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
+import { AndroidPredictiveBack, type AndroidPredictiveBackEvent } from '../androidPredictiveBack';
 import { AndroidWindowStyle } from '../androidWindowStyle';
 import type { MobileModel, MobileThreadRef } from '../model';
 import { DeviceScreen, PairScreen } from './Devices';
 import { Board, Contacts, Recent, TabBar, tabOrder, type BoardFilter, type MobileTab } from './Home';
-import { MobileMotionProvider, MotionTab, useMobilePresence, useMotionReveal } from './motion';
+import { MobileMotionProvider, MotionTab, settlePredictiveDetail, useDetailLoadingIndicator, useMobilePresence, useMobileReducedMotion, useMotionReveal } from './motion';
 import { errorText, Notice } from './Primitives';
 import { SettingsScreen } from './Settings';
 import { ThreadScreen } from './Thread';
+import type { ThreadOverlayBack } from './ThreadComposer';
 import { layout, MobileThemeProvider, useMobileTheme, type MobileColors } from './theme';
 
 export interface IncomingMobileInvite { url: string; sequence: number }
 type DetailRoute = { type: 'pair'; incoming?: IncomingMobileInvite } | { type: 'device'; id: string } | { type: 'settings' };
-type DetailContent = { key: string; render: (visible: boolean) => ReactNode };
+type DetailContent = { key: string; waitsForViewport?: boolean; render: (visible: boolean, viewportReady: () => void) => ReactNode };
 
-function DetailModal({ detail, close, colors, darkMode }: {
-  detail?: DetailContent; close: () => void; colors: MobileColors; darkMode: boolean;
+function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }: {
+  detail?: DetailContent; close: () => boolean; allowsPredictiveMotion: () => boolean; colors: MobileColors; darkMode: boolean;
 }) {
   const { width } = useWindowDimensions();
+  const reduced = useMobileReducedMotion();
   const [presented, setPresented] = useState(false);
+  const [preparedKey, setPreparedKey] = useState<string>();
   const previous = useRef(detail);
+  const gestureDestination = useRef<number | undefined>(undefined);
+  const dragging = useRef(false);
+  const returnAnimation = useRef<Animated.CompositeAnimation | undefined>(undefined);
   const open = !!detail;
+  const content = detail ?? previous.current;
+  const from = I18nManager.isRTL ? -width : width;
+  const exitDestination = useCallback(() => gestureDestination.current ?? from, [from]);
+  const ready = !content?.waitsForViewport || preparedKey === content.key;
   const { mounted, offset } = useMobilePresence(open, {
-    kind: 'detail', from: I18nManager.isRTL ? -width : width, ready: presented, appear: true,
+    kind: 'detail', from, leaveTo: exitDestination, ready: presented && ready, appear: true,
   });
+  const loading = useDetailLoadingIndicator(open && presented && !ready);
   useLayoutEffect(() => {
     if (detail) previous.current = detail;
     else if (!mounted) previous.current = undefined;
-    if (!mounted) setPresented(false);
+    if (!mounted) {
+      setPresented(false);
+      setPreparedKey(undefined);
+    }
   }, [detail, mounted]);
-  const content = detail ?? previous.current;
-  const replaceStyle = useMotionReveal(content?.key ?? '', 'replace', presented);
+  useLayoutEffect(() => {
+    if (!open) return;
+    dragging.current = false;
+    gestureDestination.current = undefined;
+    return () => { returnAnimation.current?.stop(); };
+  }, [content?.key, open]);
+  const replaceStyle = useMotionReveal(content?.key ?? '', 'replace', presented && ready);
+
+  function restoreGesture() {
+    if (!dragging.current) return;
+    dragging.current = false;
+    gestureDestination.current = undefined;
+    returnAnimation.current = settlePredictiveDetail(offset);
+  }
+
+  function predictiveBack(event: AndroidPredictiveBackEvent) {
+    if (!open) return;
+    if (event.type === 'invoke') {
+      if (close()) dragging.current = false;
+      else restoreGesture();
+      return;
+    }
+    if (event.type === 'cancel') { restoreGesture(); return; }
+    if (event.type === 'start') {
+      if (!ready || reduced || !allowsPredictiveMotion()) return;
+      returnAnimation.current?.stop();
+      gestureDestination.current = event.edge === 'left' ? width : event.edge === 'right' ? -width : from;
+      dragging.current = true;
+    }
+    if (dragging.current && Number.isFinite(event.progress)) {
+      offset.setValue(exitDestination() * Math.min(1, Math.max(0, event.progress)));
+    }
+  }
   if (!mounted || !content) return null;
 
   return (
@@ -40,13 +86,17 @@ function DetailModal({ detail, close, colors, darkMode }: {
       onShow={() => setPresented(true)} onRequestClose={() => { if (open) close(); }}>
       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
         <StatusBar style={darkMode ? 'light' : 'dark'} />
-        <Animated.View pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open} accessibilityViewIsModal={open}
-          importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
-          style={[layout.fill, { backgroundColor: colors.surface, transform: [{ translateX: offset }] }]}>
-          <AndroidWindowStyle dark={darkMode} />
+        <AndroidPredictiveBack enabled={open} onBack={predictiveBack} />
+        <AndroidWindowStyle dark={darkMode} />
+        {loading ? <View pointerEvents="none" style={styles.detailLoading}>
+          <ActivityIndicator accessibilityLabel="正在打开会话" color={colors.accent} />
+        </View> : null}
+        <Animated.View pointerEvents={open && ready ? 'auto' : 'none'} accessibilityElementsHidden={!open || !ready} accessibilityViewIsModal={open && ready}
+          importantForAccessibility={open && ready ? 'auto' : 'no-hide-descendants'}
+          style={[layout.fill, { opacity: ready ? 1 : 0, backgroundColor: colors.surface, transform: [{ translateX: offset }] }]}>
           <SafeAreaView edges={['top', 'right', 'bottom', 'left']} style={layout.fill}>
             <Animated.View key={content.key} style={[layout.screen, replaceStyle]}>
-              {content.render(open)}
+              {content.render(open, () => setPreparedKey(content.key))}
             </Animated.View>
           </SafeAreaView>
         </Animated.View>
@@ -80,7 +130,7 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
   }, []);
   const [filter, selectFilter] = useState<BoardFilter>('all');
   const [route, setRoute] = useState<DetailRoute>();
-  const dismissThreadOverlay = useRef<(() => boolean) | undefined>(undefined);
+  const dismissThreadOverlay = useRef<ThreadOverlayBack | undefined>(undefined);
   const active = model.thread;
   const pairing = route?.type === 'pair' && (!active || route.incoming) ? route : undefined;
   const activeDevice = active && model.devices.find((device) => device.id === active.ref.hostId);
@@ -121,9 +171,10 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
   }
 
   function requestDetailClose() {
-    if (pairing) { closeRoute(); return; }
-    if (active && dismissThreadOverlay.current?.()) return;
+    if (pairing) { closeRoute(); return true; }
+    if (active && dismissThreadOverlay.current?.()) return false;
     closeDetail();
+    return true;
   }
 
   let detail: DetailContent | undefined;
@@ -131,9 +182,10 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
     detail = { key: `pair-${pairing.incoming?.sequence ?? 0}`, render: (visible) => <PairScreen colors={colors} pair={model.pair}
       close={closeRoute} initialInvite={pairing.incoming?.url} visible={visible} /> };
   } else if (active) {
-    detail = { key: `thread-${draftKey}`, render: () => <ThreadScreen thread={{ ...active, hostName: activeDevice?.name ?? active.hostName }}
+    detail = { key: `thread-${draftKey}`, waitsForViewport: true, render: (_visible, viewportReady) => <ThreadScreen thread={{ ...active, hostName: activeDevice?.name ?? active.hostName }}
       device={activeDevice} colors={colors} model={model} close={closeDetail} dismissOverlay={dismissThreadOverlay}
       initialConversation={initialConversation} initialDraft={model.draftText(active.ref) ?? ''}
+      onInitialViewportReady={viewportReady}
       rememberDraft={(value) => model.rememberDraftText(active.ref, value)} /> };
   } else if (route?.type === 'settings') {
     detail = { key: 'settings', render: () => <SettingsScreen colors={colors} close={closeRoute}>{additionalSettings}</SettingsScreen> };
@@ -167,9 +219,13 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
           <TabBar selected={tab} select={selectTab} attention={attention} colors={colors} />
         </View>
       </SafeAreaView>
-      <DetailModal detail={detail} close={requestDetailClose} colors={colors} darkMode={darkMode} />
+      <DetailModal detail={detail} close={requestDetailClose} allowsPredictiveMotion={() => !!pairing || !dismissThreadOverlay.current?.(false)}
+        colors={colors} darkMode={darkMode} />
     </SafeAreaProvider>
   );
 }
 
-const styles = StyleSheet.create({ tabStage: { flex: 1, overflow: 'hidden' } });
+const styles = StyleSheet.create({
+  tabStage: { flex: 1, overflow: 'hidden' },
+  detailLoading: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
+});

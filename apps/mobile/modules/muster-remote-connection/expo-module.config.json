@@ -3,7 +3,8 @@
   "android": {
     "modules": [
       "expo.modules.musterremoteconnection.MusterRemoteConnectionModule",
-      "expo.modules.musterremoteconnection.MusterAndroidWindowStyleModule"
+      "expo.modules.musterremoteconnection.MusterAndroidWindowStyleModule",
+      "expo.modules.musterremoteconnection.MusterAndroidPredictiveBackModule"
     ]
   }
 }

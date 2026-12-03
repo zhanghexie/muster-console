@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { ActivityIndicator, FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { AccessibilityInfo, ActivityIndicator, Animated, Clipboard, FlatList, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import type { MobileApproval, MobileConversation, MobileMessage, MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileQuestionReply } from '@muster/mobile-protocol';
 import type { MobileDevice, MobileModel, MobileOpenThread, MobileThreadRef } from '../model';
-import { NativeMarkdown } from './NativeMarkdown';
-import { ThreadComposer } from './ThreadComposer';
-import { Button, DetailHeader, EmptyState, Glyph, Notice, Pill, connectionPresentation, errorText } from './Primitives';
-import { LinkedImage, MessageImage, WorkspaceIdentity } from './RemoteImages';
+import { NativeMarkdown, markdownSelectionText } from './NativeMarkdown';
+import { ThreadComposer, type ThreadOverlayBack } from './ThreadComposer';
+import { Button, DetailHeader, EmptyState, Glyph, IconButton, Notice, Pill, connectionPresentation, errorText } from './Primitives';
+import { LinkedImage, MessageImage, ThreadImageViewer, WorkspaceIdentity, type ImagePreview } from './RemoteImages';
 import { formatConversationTime } from './Home';
-import { MotionPanel, useMobileReducedMotion } from './motion';
+import { MotionPanel, useMobilePresence, useMobileReducedMotion } from './motion';
 import { inputColors, layout, type MobileColors } from './theme';
 
 const QUESTION_INPUT_LIMIT = 4_096;
@@ -18,6 +18,7 @@ const MAX_END_ALIGNMENT_RETRIES = 2;
 type ApprovalResult = 'approved' | 'denied';
 type QuestionResult = 'answered' | 'aborted';
 type PendingOperation = { kind: 'approval' | 'answer'; id: string };
+type ThreadOverlay = { kind: 'menu' | 'selection'; text: string } | { kind: 'image'; image: ImagePreview };
 
 function conversationTranscript(raw: readonly MobileMessage[]): MobileMessage[] {
   return raw.flatMap(message => {
@@ -160,11 +161,13 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
   );
 }
 
-function MessageRow({ message, previous, detail, hostName, colors, online, mediaVersion, pending, approvalResults, questionResults, approve, answer, reference, model }: {
+function MessageRow({ message, previous, detail, hostName, colors, online, mediaVersion, pending, approvalResults, questionResults, approve, answer, reference, model,
+  openImage, openMessageMenu }: {
   message: MobileMessage; previous?: MobileMessage; detail?: MobileConversation; hostName: string; colors: MobileColors; online: boolean; pending?: PendingOperation;
   mediaVersion?: number;
   approvalResults: ReadonlyMap<string, ApprovalResult>; questionResults: ReadonlyMap<string, QuestionResult>; approve: (id: string, approved: boolean) => void;
   answer: (id: string, value: MobileQuestionReply) => void; reference: MobileThreadRef; model: MobileModel;
+  openImage: (image: ImagePreview) => void; openMessageMenu: (text: string) => void;
 }) {
   const user = message.role === 'user';
   const system = message.role === 'system';
@@ -179,8 +182,8 @@ function MessageRow({ message, previous, detail, hostName, colors, online, media
   function displayImage(source: string, alt: string) {
     const image = message.images?.find(item => item.source === source);
     return image ? <MessageImage image={image} reference={reference} messageId={message.id}
-      mediaVersion={mediaVersion} online={online} loadImage={model.loadImage} colors={colors} />
-      : <LinkedImage source={source} alt={alt} colors={colors} />;
+      mediaVersion={mediaVersion} online={online} loadImage={model.loadImage} colors={colors} onOpen={openImage} />
+      : <LinkedImage source={source} alt={alt} colors={colors} onOpen={openImage} />;
   }
   return (
     <View style={styles.messageRow}>
@@ -195,7 +198,7 @@ function MessageRow({ message, previous, detail, hostName, colors, online, media
       {standaloneImages.length || files.length ? (
         <View style={[bubble, styles.mediaBubble]}>
           {standaloneImages.map(image => <MessageImage key={image.id} image={image} reference={reference} messageId={message.id}
-            mediaVersion={mediaVersion} online={online} loadImage={model.loadImage} colors={colors} />)}
+            mediaVersion={mediaVersion} online={online} loadImage={model.loadImage} colors={colors} onOpen={openImage} />)}
           {files.map((name, index) => (
             <View key={`${index}-${name}`} style={[styles.messageFile, { backgroundColor: colors.page }]}>
               <Glyph name="attach-outline" size={17} color={colors.accent} />
@@ -205,9 +208,13 @@ function MessageRow({ message, previous, detail, hostName, colors, online, media
         </View>
       ) : null}
       {message.parts?.map((part, index) => {
-        if (part.kind === 'text') return <View key={index} style={[bubble, (part.text.includes('\n') || /!\[/.test(part.text)) && styles.richBubble]}>
-          <NativeMarkdown text={part.text} colors={colors} renderImage={displayImage} />
-        </View>;
+        if (part.kind === 'text') {
+          const showActions = () => openMessageMenu(part.text);
+          return <Pressable key={index} accessible={false} onLongPress={showActions}
+            style={[bubble, (part.text.includes('\n') || /!\[/.test(part.text)) && styles.richBubble]}>
+            <NativeMarkdown text={part.text} colors={colors} renderImage={displayImage} onActions={showActions} />
+          </Pressable>;
+        }
         if (part.kind === 'approval') return <ApprovalCard key={`approval-${part.approval.id}`} approval={part.approval}
           result={approvalResults.get(part.approval.id)} hostName={hostName} colors={colors} disabled={disabled}
           busy={pending?.kind === 'approval' && pending.id === part.approval.id} respond={approved => approve(part.approval.id, approved)} />;
@@ -223,17 +230,69 @@ function MessageRow({ message, previous, detail, hostName, colors, online, media
   );
 }
 
-export function ThreadScreen({ colors, close, model, thread, device, initialConversation, initialDraft, rememberDraft, dismissOverlay }: {
+function ThreadOverlays({ overlay, allowed, colors, close, selectText, copyText }: {
+  overlay: ThreadOverlay | undefined; allowed: boolean; colors: MobileColors; close: () => void;
+  selectText: (text: string) => void; copyText: (text: string) => void;
+}) {
+  const last = useRef(overlay);
+  const open = !!overlay && allowed;
+  const content = overlay ?? last.current;
+  const { mounted, progress, offset } = useMobilePresence(open, { kind: content?.kind === 'menu' ? 'menu' : 'detail', from: 0, appear: true });
+  useLayoutEffect(() => {
+    if (overlay && allowed) last.current = overlay;
+    else if (!mounted || !allowed) last.current = undefined;
+  }, [allowed, mounted, overlay]);
+  if (!allowed || !mounted || !content) return null;
+
+  return <Animated.View pointerEvents={open ? 'auto' : 'none'} accessibilityViewIsModal={open}
+    importantForAccessibility={open ? 'auto' : 'no-hide-descendants'} accessibilityElementsHidden={!open}
+    style={[StyleSheet.absoluteFill, styles.overlay, { opacity: progress, transform: [{ translateY: offset }] }]}>
+    {content.kind === 'image' ? <ThreadImageViewer key={content.image.uri} image={content.image} colors={colors} close={close} />
+      : content.kind === 'selection' ? <View style={[layout.fill, { backgroundColor: colors.page }]}>
+        <View style={styles.selectionHeader}>
+          <Text accessibilityRole="header" style={[styles.menuLabel, layout.fill, { color: colors.text }]}>选择文本</Text>
+          <IconButton colors={colors} label="关闭文本选择" icon="close" onPress={close} />
+        </View>
+        <ScrollView bounces={false} overScrollMode="never" contentContainerStyle={styles.selection}>
+          <Text style={[styles.selectionHint, { color: colors.secondary }]}>长按文字，然后拖动手柄选择要复制的内容。</Text>
+          <Text testID="thread-selectable-text" selectable selectionColor={colors.selection}
+            style={[styles.selectionText, { color: colors.text }]}>{content.text}</Text>
+        </ScrollView>
+      </View> : <>
+        <Pressable testID="thread-message-menu-dismiss" accessibilityRole="button" accessibilityLabel="关闭消息菜单" onPress={close}
+          style={[StyleSheet.absoluteFill, { backgroundColor: colors.text, opacity: 0.14 }]} />
+        <View accessibilityRole="menu" style={[styles.messageMenu, layout.hairline, layout.floating, { backgroundColor: colors.page, borderColor: colors.line }]}>
+          <Pressable accessibilityRole="menuitem" onPress={() => copyText(content.text)}
+            style={({ pressed }) => [styles.menuAction, pressed && { backgroundColor: colors.pressed }]}>
+            <Glyph name="copy-outline" size={20} color={colors.text} />
+            <Text style={[styles.menuLabel, { color: colors.text }]}>复制</Text>
+          </Pressable>
+          <Pressable accessibilityRole="menuitem" onPress={() => selectText(content.text)}
+            style={({ pressed }) => [styles.menuAction, pressed && { backgroundColor: colors.pressed }]}>
+            <Glyph name="text-outline" size={20} color={colors.text} />
+            <Text style={[styles.menuLabel, { color: colors.text }]}>选择文本</Text>
+          </Pressable>
+        </View>
+      </>}
+  </Animated.View>;
+}
+
+export function ThreadScreen({ colors, close, model, thread, device, initialConversation, initialDraft, rememberDraft, dismissOverlay, onInitialViewportReady }: {
   colors: MobileColors; close: () => void; model: MobileModel; thread: MobileOpenThread; device?: MobileDevice; initialConversation?: MobileConversation;
-  initialDraft: string; rememberDraft: (value: string) => void; dismissOverlay?: RefObject<(() => boolean) | undefined>;
+  initialDraft: string; rememberDraft: (value: string) => void; dismissOverlay?: RefObject<ThreadOverlayBack | undefined>;
+  onInitialViewportReady?: () => void;
 }) {
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [pending, setPending] = useState<PendingOperation | undefined>();
   const [error, setError] = useState('');
   const [showLatest, setShowLatest] = useState(false);
+  const [overlay, setOverlay] = useState<ThreadOverlay>();
+  const dismissComposer = useRef<ThreadOverlayBack | undefined>(undefined);
+  const canShowOverlay = !thread.draftDenied && device?.state !== 'revoked';
   const [approvalResults, setApprovalResults] = useState<ReadonlyMap<string, ApprovalResult>>(new Map());
   const [questionResults, setQuestionResults] = useState<ReadonlyMap<string, QuestionResult>>(new Map());
   const attached = useRef(true);
+  const initialViewportReady = useRef(false);
   const isLoadingOlder = useRef(false);
   const processing = useRef(false);
   const scrollMode = useRef<'follow' | 'reading' | 'jumping'>('follow');
@@ -262,6 +321,40 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
       alignment.current = { retries: 0 };
     };
   }, []);
+
+  const closeOverlay = useCallback(() => setOverlay(undefined), []);
+  useEffect(() => {
+    if (!dismissOverlay) return;
+    const dismiss: ThreadOverlayBack = (commit = true) => {
+      if (!overlay || !canShowOverlay) return dismissComposer.current?.(commit) ?? false;
+      if (commit) closeOverlay();
+      return true;
+    };
+    dismissOverlay.current = dismiss;
+    return () => { if (dismissOverlay.current === dismiss) dismissOverlay.current = undefined; };
+  }, [canShowOverlay, closeOverlay, dismissOverlay, overlay]);
+  useEffect(() => { if (!canShowOverlay) closeOverlay(); }, [canShowOverlay, closeOverlay]);
+
+  const openImage = useCallback((image: ImagePreview) => {
+    if (!canShowOverlay) return;
+    dismissComposer.current?.();
+    Keyboard.dismiss();
+    setOverlay(current => current ?? { kind: 'image', image });
+  }, [canShowOverlay]);
+
+  function openMessageMenu(text: string) {
+    dismissComposer.current?.();
+    Keyboard.dismiss();
+    setOverlay({ kind: 'menu', text });
+  }
+
+  function copyMessage(text: string) {
+    try {
+      Clipboard.setString(text);
+      AccessibilityInfo.announceForAccessibility('已复制');
+    } catch { setError('无法复制，请稍后重试。'); }
+    closeOverlay();
+  }
 
   async function loadOlder() {
     if (isLoadingOlder.current || !available) return;
@@ -309,6 +402,12 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     return Math.max(0, contentHeight + bottomInset - viewportHeight);
   }
 
+  function reportInitialViewport() {
+    if (initialViewportReady.current) return;
+    initialViewportReady.current = true;
+    onInitialViewportReady?.();
+  }
+
   function scrollToEnd(animated: boolean) {
     const nativeScroll = list.current?.getNativeScrollRef();
     // FlatList.scrollToEnd estimates the last row before it is measured.
@@ -332,10 +431,14 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     pending.frame = requestAnimationFrame(() => {
       pending.frame = undefined;
       if (!attached.current || scrollMode.current !== 'follow' || dragging.current || isLoadingOlder.current) return;
-      if (endOffset() - feedSize.current.offset <= END_ALIGNMENT_TOLERANCE) return;
+      if (endOffset() - feedSize.current.offset <= END_ALIGNMENT_TOLERANCE) {
+        reportInitialViewport();
+        return;
+      }
       pending.retries--;
       scrollToEnd(false);
-      confirmEndAlignment();
+      if (pending.retries) confirmEndAlignment();
+      else reportInitialViewport();
     });
   }
 
@@ -344,6 +447,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     feedSize.current = { contentHeight: contentSize.height, viewportHeight: layoutMeasurement.height,
       offset: contentOffset.y, bottomInset: contentInset?.bottom ?? 0 };
     const distance = endOffset() - contentOffset.y;
+    if (layoutMeasurement.height > 0 && contentSize.height > 0 && distance <= END_ALIGNMENT_TOLERANCE) reportInitialViewport();
     if (scrollMode.current === 'jumping') {
       if (distance > END_ALIGNMENT_TOLERANCE) return;
       scrollMode.current = 'follow';
@@ -372,15 +476,16 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   function followLayout() {
     if (scrollMode.current === 'reading' || dragging.current || isLoadingOlder.current || !messages.length) return;
     if (!feedSize.current.contentHeight || !feedSize.current.viewportHeight) return;
+    if (endOffset() <= END_ALIGNMENT_TOLERANCE) reportInitialViewport();
     // The keyboard and loading media change the viewport or content height.
     // A short alignment check also allows for a final native layout pass.
     jumpToLatest(false);
   }
 
-  return (
+  const composer = (
     <ThreadComposer colors={colors} model={model} thread={thread} available={available} connecting={device?.state === 'connecting'}
       initialDraft={initialDraft} rememberDraft={rememberDraft}
-      dismissOverlay={dismissOverlay} error={error} setError={setError} onSent={() => jumpToLatest(false)}>
+      dismissOverlay={dismissComposer} error={error} setError={setError} onSent={() => jumpToLatest(false)}>
         <DetailHeader colors={colors} title={detail?.title || (thread.ref.kind === 'agent' ? '调度对话' : 'Worker 会话')}
           detail={detail?.workspaceName ? `${thread.hostName} · ${detail.workspaceName}` : thread.hostName}
           close={close} action={<Pill label={status.label} tone={status.tone} colors={colors} />} />
@@ -415,6 +520,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
               }}
               onLayout={({ nativeEvent }) => {
                 feedSize.current.viewportHeight = nativeEvent.layout.height;
+                if (!messages.length && nativeEvent.layout.height > 0) reportInitialViewport();
                 followLayout();
               }}
               onContentSizeChange={(_width, height) => {
@@ -434,6 +540,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
               renderItem={({ item, index }) => <MessageRow message={item} previous={messages[index - 1]} detail={detail} hostName={thread.hostName} colors={colors}
                 online={available} mediaVersion={device?.mediaVersion} pending={pending} approvalResults={approvalResults}
                 questionResults={questionResults} reference={thread.ref} model={model}
+                openImage={openImage} openMessageMenu={openMessageMenu}
                 approve={(id, value) => { void reply({ kind: 'approval', id }, value); }} answer={(id, value) => { void reply({ kind: 'answer', id }, value); }} />}
             />
             <MotionPanel open={showLatest && !!messages.length} style={styles.latestPosition}>
@@ -447,6 +554,17 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
           </View>
         )}
     </ThreadComposer>
+  );
+
+  return (
+    <View style={layout.fill}>
+      <View style={layout.fill} importantForAccessibility={overlay && canShowOverlay ? 'no-hide-descendants' : 'auto'}
+        accessibilityElementsHidden={!!overlay && canShowOverlay}>
+        {composer}
+      </View>
+      <ThreadOverlays overlay={overlay} allowed={canShowOverlay} colors={colors} close={closeOverlay}
+        copyText={copyMessage} selectText={text => setOverlay({ kind: 'selection', text: markdownSelectionText(text) || text })} />
+    </View>
   );
 }
 
@@ -484,4 +602,12 @@ const styles = StyleSheet.create({
   latestPosition: { position: 'absolute', end: 14, bottom: 8 },
   latestButton: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13, gap: 5, borderRadius: 24 },
   latestText: { fontSize: 13, fontWeight: '600', lineHeight: 18 },
+  overlay: { zIndex: 2, justifyContent: 'flex-end' },
+  messageMenu: { margin: 12, padding: 6, borderRadius: 17, alignSelf: 'center', width: '92%', maxWidth: 380 },
+  menuAction: { minHeight: 48, paddingHorizontal: 12, borderRadius: 12, flexDirection: 'row', gap: 10, alignItems: 'center' },
+  menuLabel: { fontSize: 16, fontWeight: '600' },
+  selectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 8 },
+  selection: { padding: 16, gap: 16 },
+  selectionHint: { fontSize: 14, lineHeight: 20 },
+  selectionText: { fontSize: 16, lineHeight: 25 },
 });

@@ -7,7 +7,7 @@ import {
 import { MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
-import { ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type MobileCacheScope, type TextSendAttempt } from './conversationCache';
+import { ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type MobileCacheScope, type RecentActivity, type RecentConversationState, type TextSendAttempt } from './conversationCache';
 import { forgetHost, markHostRevoked, readHosts, saveHost } from './credentials';
 import { ReceivedImages } from './receivedImages';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDevice, type MobileDraftAttachment, type MobileModel, type MobileOpenThread, type MobileThreadRef } from './model';
@@ -21,6 +21,7 @@ const BACKGROUND_SNAPSHOT_LIMIT = 2;
 const MAX_HISTORY_CATCHUP_PAGES = 3;
 const DRAFT_WRITE_DELAY = 220;
 const DRAFT_MEMORY_ENTRIES = 64;
+const RECENT_STATE_LIMIT = 256;
 const MUTATION_CONNECTION_WAIT_MS = 40_000;
 const DRAFT_CONNECTION_ERROR = '电脑未连接，当前操作已保留。';
 
@@ -35,13 +36,19 @@ interface TextDraft {
 }
 const NO_ATTACHMENTS: readonly MobileDraftAttachment[] = [];
 
+interface RecentState {
+  dismissed: Map<string, number>;
+  pinned: Set<string>;
+  activity: Map<string, RecentActivity>;
+}
+
 interface DeviceSlot {
   invite: MobileInvite;
   scope: MobileCacheScope;
   view: MobileDevice;
-  dismissed: Map<string, number>;
+  recent: RecentState;
   deniedThreads: Set<string>;
-  dismissalWrites: Promise<void>;
+  recentWrites: Promise<void>;
   snapshotVersion?: string;
   snapshotRevision?: string;
   attempt?: AbortController;
@@ -74,6 +81,8 @@ interface Detail {
   view: MobileOpenThread;
   read?: Promise<void>;
   paging?: Promise<void>;
+  cacheRead?: Promise<void>;
+  cachedFirstMessageId?: string;
   paged: boolean;
   latestPageVersion?: string;
   latestPageRevision?: { connection: MobileConnection; value: string };
@@ -86,6 +95,18 @@ function sameTarget(a: MobileThreadRef, b: MobileThreadRef): boolean {
 
 function targetKey(ref: Pick<MobileThreadRef, 'kind' | 'id'>): string {
   return JSON.stringify([ref.kind, ref.id]);
+}
+
+function recentConversation(item: MobileSnapshot['agents'][number]): boolean {
+  return !item.archived && (item.hasMessages ?? Boolean(item.preview?.trim()));
+}
+
+function restoreRecentState(state?: RecentConversationState): RecentState {
+  return {
+    dismissed: new Map(state?.entries),
+    pinned: new Set(state?.pinned),
+    activity: new Map(state?.activity?.map(row => [row[0], row])),
+  };
 }
 
 function preferEndpoint(endpoints: string[], connected: string): string[] {
@@ -146,9 +167,9 @@ function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
     invite,
     scope: { hostId: invite.host.id, credentialId: invite.credentialId },
     view: { ...invite.host, mediaVersion: ++mediaVersion, state: 'offline', agents: [], conversations: [] },
-    dismissed: new Map(),
+    recent: restoreRecentState(),
     deniedThreads: new Set(),
-    dismissalWrites: Promise.resolve(),
+    recentWrites: Promise.resolve(),
     nextAttempt: 0,
     failures: 0,
     uncertain: new Map(),
@@ -305,11 +326,11 @@ export class MobileController {
       const slots = [...this.slots.values()];
       await this.cache.initialize(slots.map(slot => slot.scope));
       await Promise.all(slots.map(async slot => {
-        const [snapshot, dismissed] = await Promise.all([
-          this.cache.readSnapshot(slot.scope), this.cache.readRecentDismissals(slot.scope)
+        const [snapshot, recent] = await Promise.all([
+          this.cache.readSnapshot(slot.scope), this.cache.readRecentState(slot.scope)
         ]);
+        slot.recent = restoreRecentState(recent);
         if (snapshot) this.setSnapshot(slot, snapshot, false);
-        slot.dismissed = new Map(dismissed);
       }));
     } catch {
       this.error = '无法读取已配对的电脑。请解锁手机后重新打开 Muster。';
@@ -322,20 +343,27 @@ export class MobileController {
 
   private materialize(): MobileModel {
     const threadSlot = this.detail && this.slots.get(this.detail.view.ref.hostId);
-    const recent = [...this.slots.values()].flatMap(({ view, dismissed }) => [...view.agents, ...view.conversations]
-      .filter(item => !item.archived && (item.hasMessages ?? Boolean(item.preview?.trim())) &&
-        (dismissed.get(targetKey(item.target)) ?? -1) < item.updatedAt)
-      .map(item => ({ ref: { hostId: view.id, ...item.target }, title: item.title, updatedAt: item.updatedAt })));
-    recent.sort((a, b) => b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh-CN'));
+    const recent = [...this.slots.values()].flatMap(({ view, recent: state }) => [...view.agents, ...view.conversations]
+      .filter(item => recentConversation(item) && (state.dismissed.get(targetKey(item.target)) ?? -1) < item.updatedAt)
+      .map(item => {
+        const key = targetKey(item.target);
+        return { ref: { hostId: view.id, ...item.target }, title: item.title, updatedAt: item.updatedAt,
+          pinned: state.pinned.has(key), unread: state.activity.get(key)?.[3] ?? false };
+      }));
+    recent.sort((a, b) => Number(b.pinned) - Number(a.pinned) ||
+      b.updatedAt - a.updatedAt || a.title.localeCompare(b.title, 'zh-CN'));
     return {
       ready: this.ready, refreshing: this.refreshing, error: this.error,
-      devices: [...this.slots.values()].map(slot => slot.view), recent: recent.map(item => item.ref), thread: this.detail?.view,
+      devices: [...this.slots.values()].map(slot => slot.view), recent: recent.map(item => item.ref),
+      pinnedRecent: recent.filter(item => item.pinned).map(item => item.ref),
+      unreadRecent: recent.filter(item => item.unread).map(item => item.ref), thread: this.detail?.view,
       refresh: () => this.refresh(),
       pair: invite => this.pair(invite),
       removeHost: id => this.removeHost(id),
       retryHost: id => this.retryHost(id),
       openThread: ref => this.openThread(ref),
       removeRecent: ref => this.removeRecent(ref),
+      setRecentPinned: (ref, pinned) => this.setRecentPinned(ref, pinned),
       closeThread: () => this.closeThread(),
       loadOlder: ref => this.loadOlder(ref),
       loadImage: this.loadImage,
@@ -482,7 +510,13 @@ export class MobileController {
   private setSnapshot(slot: DeviceSlot, snapshot: MobileSnapshot, persist = true): void {
     slot.view = { ...slot.view, agents: snapshot.agents, conversations: snapshot.conversations };
     const version = JSON.stringify(snapshot);
-    if (persist && slot.snapshotVersion !== version) void this.cache.writeSnapshot(slot.scope, snapshot);
+    if (slot.snapshotVersion !== version) {
+      const observed = slot.snapshotVersion !== undefined;
+      if (persist) {
+        void this.cache.writeSnapshot(slot.scope, snapshot);
+        void this.updateRecent(slot, state => this.observeRecent(slot, state, snapshot, observed)).catch(() => {});
+      } else slot.recent = this.observeRecent(slot, slot.recent, snapshot, false);
+    }
     slot.snapshotVersion = version;
   }
 
@@ -498,7 +532,7 @@ export class MobileController {
       void this.cache.forget(slot.scope).catch(() => {});
       slot.snapshotVersion = undefined;
       slot.snapshotRevision = undefined;
-      slot.dismissed.clear();
+      slot.recent = restoreRecentState();
       slot.view = { ...slot.view, agents: [], conversations: [] };
       if (this.detail?.view.ref.hostId === slot.invite.host.id) {
         this.detail.view = { ...this.detail.view, loading: false, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message };
@@ -707,12 +741,24 @@ export class MobileController {
           slot.deniedThreads.has(targetKey(ref)) || detail.view.data) return;
       detail.view = { ...detail.view, data, loading: false };
       detail.paged = data.olderThan !== undefined;
+      // A clipped disk record omits its cursor, just like a complete history.
+      detail.cachedFirstMessageId = data.olderThan === undefined ? data.messages[0]?.id : undefined;
       detail.savedVersion = JSON.stringify(data);
       this.publish();
     });
-    void this.setRecentDismissal(slot, key, undefined).catch(() => {});
+    detail.cacheRead = cached;
+    void this.updateRecent(slot, state => {
+      const current = state.activity.get(key);
+      if (!state.dismissed.has(key) && !current?.[3]) return state;
+      const dismissed = new Map(state.dismissed);
+      const activity = new Map(state.activity);
+      dismissed.delete(key);
+      if (current?.[3]) activity.set(key, [key, current[1], current[2], false]);
+      return { ...state, dismissed, activity };
+    }).catch(() => {});
     const live = this.readActiveThread(true);
     await Promise.all([cached, draft]);
+    detail.cacheRead = undefined;
     if (!detail.view.data) await live;
   }
 
@@ -720,22 +766,69 @@ export class MobileController {
     const slot = this.slots.get(ref.hostId);
     const items = ref.kind === 'agent' ? slot?.view.agents : slot?.view.conversations;
     const item = items?.find(conversation => conversation.target.id === ref.id);
-    if (slot && item) await this.setRecentDismissal(slot, targetKey(ref), item.updatedAt);
+    if (!slot || !item) return;
+    const key = targetKey(ref);
+    await this.updateRecent(slot, state => {
+      if (state.dismissed.get(key) === item.updatedAt) return state;
+      const dismissed = new Map(state.dismissed);
+      dismissed.delete(key);
+      dismissed.set(key, item.updatedAt);
+      return { ...state, dismissed: new Map([...dismissed].slice(-RECENT_STATE_LIMIT)) };
+    });
   }
 
-  private setRecentDismissal(slot: DeviceSlot, key: string, at: number | undefined): Promise<void> {
-    const work = slot.dismissalWrites.then(async () => {
-      if (slot.dismissed.get(key) === at) return;
-      const entries = new Map(slot.dismissed);
-      entries.delete(key);
-      if (at !== undefined) entries.set(key, at);
-      const latest = [...entries].slice(-256);
-      await this.cache.writeRecentDismissals(slot.scope, latest);
-      if (this.slots.get(slot.invite.host.id) !== slot || slot.view.state === 'revoked') return;
-      slot.dismissed = new Map(latest);
+  private async setRecentPinned(ref: MobileThreadRef, pinned: boolean): Promise<void> {
+    const slot = this.slots.get(ref.hostId);
+    const items = ref.kind === 'agent' ? slot?.view.agents : slot?.view.conversations;
+    if (!slot || !items?.some(item => item.target.id === ref.id)) return;
+    const key = targetKey(ref);
+    await this.updateRecent(slot, state => {
+      if (state.pinned.has(key) === pinned) return state;
+      const next = new Set(state.pinned);
+      if (pinned) next.add(key);
+      else next.delete(key);
+      return { ...state, pinned: new Set([...next].slice(-RECENT_STATE_LIMIT)) };
+    });
+  }
+
+  private observeRecent(slot: DeviceSlot, state: RecentState, snapshot: MobileSnapshot, observed: boolean): RecentState {
+    const rows = [...snapshot.agents, ...snapshot.conversations].filter(recentConversation)
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_STATE_LIMIT);
+    const newest = Math.max(-1, ...Array.from(state.activity.values(), row => row[1]));
+    const activity = new Map(state.activity);
+    const dismissed = new Map(state.dismissed);
+    let changed = false;
+    for (const item of rows) {
+      const key = targetKey(item.target);
+      const previous = activity.get(key);
+      const preview = item.preview?.trim().slice(0, 280) ?? '';
+      if (previous && (!observed || (item.updatedAt === previous[1] && preview === previous[2]))) continue;
+      const arrived = observed && (previous ?
+        item.updatedAt > previous[1] || (item.updatedAt === previous[1] && !!preview && preview !== previous[2]) :
+        item.updatedAt > newest);
+      const reading = this.active && this.detail && sameTarget(this.detail.view.ref, { hostId: slot.view.id, ...item.target });
+      activity.set(key, [key, item.updatedAt, preview, !reading && (arrived || (previous?.[3] ?? false))]);
+      if (arrived) dismissed.delete(key);
+      changed = true;
+    }
+    if (!changed) return state;
+    return { ...state, dismissed, activity: new Map([...activity].sort((a, b) => b[1][1] - a[1][1]).slice(0, RECENT_STATE_LIMIT)) };
+  }
+
+  private updateRecent(slot: DeviceSlot, update: (state: RecentState) => RecentState): Promise<void> {
+    const current = () => this.slots.get(slot.invite.host.id) === slot && slot.view.state !== 'revoked';
+    const work = slot.recentWrites.then(async () => {
+      if (!current()) return;
+      const next = update(slot.recent);
+      if (next === slot.recent) return;
+      await this.cache.writeRecentState(slot.scope, {
+        entries: [...next.dismissed], pinned: [...next.pinned], activity: [...next.activity.values()],
+      });
+      if (!current()) return;
+      slot.recent = next;
       this.publish();
     });
-    slot.dismissalWrites = work.catch(() => {});
+    slot.recentWrites = work.catch(() => {});
     return work;
   }
 
@@ -766,6 +859,7 @@ export class MobileController {
       this.detail.savedVersion = undefined;
       this.detail.latestPageVersion = undefined;
       this.detail.latestPageRevision = undefined;
+      this.detail.cachedFirstMessageId = undefined;
       this.detail.paged = false;
       this.detail.view = { ...this.detail.view, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message, loading: false };
     }
@@ -788,10 +882,11 @@ export class MobileController {
     if (!slot) return Promise.resolve();
     const epoch = this.networkEpoch;
     const work = (async () => {
+      let connection: MobileConnection | undefined;
       try {
         await this.connect(slot, force);
         if (this.detail !== detail || this.networkEpoch !== epoch) return;
-        const connection = slot.connection;
+        connection = slot.connection;
         if (!connection?.online) throw new Error(slot.view.error ?? '请等待电脑重新上线。');
         const supportsRevisions = connection.supportsThreadRevisions;
         const knownRevision = supportsRevisions && detail.latestPageRevision?.connection === connection
@@ -812,20 +907,26 @@ export class MobileController {
         if (data.type !== 'thread') throw new Error('电脑没有返回对应的会话。');
         const { revision, ...latest } = data;
         if (supportsRevisions && (typeof revision !== 'string' || !MOBILE_THREAD_REVISION.test(revision))) throw invalidRevision();
+        // Start disk and network work together, but reconcile only once both
+        // can contribute. A fast host must not overwrite the cached prefix.
+        if (detail.cacheRead) await detail.cacheRead;
+        if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection) return;
         slot.deniedThreads.delete(targetKey(ref));
         const version = supportsRevisions ? undefined : JSON.stringify(latest);
         if (version !== undefined && detail.latestPageVersion === version && detail.view.data && !detail.view.error) return;
         const next = await this.joinLoadedHistory(detail, slot, connection, latest);
         if (!next || this.networkEpoch !== epoch || this.detail !== detail || slot.connection !== connection) return;
+        detail.paged ||= next.olderThan !== latest.olderThan;
+        detail.cachedFirstMessageId = undefined;
         detail.latestPageVersion = version;
         detail.latestPageRevision = supportsRevisions && revision !== undefined ? { connection, value: revision } : undefined;
         detail.view = { ...detail.view, data: next, draftDenied: undefined, loading: false, error: undefined };
         this.persistThread(slot, detail, next);
         this.publish();
       } catch (error) {
-        if (this.networkEpoch !== epoch) return;
+        if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(ref.hostId) !== slot ||
+            (connection && slot.connection !== connection)) return;
         if (this.denyThread(slot, detail, error)) return;
-        if (this.detail !== detail) return;
         const text = messageFor(error, '会话未能加载，请检查电脑连接。');
         if (detail.view.error !== text || detail.view.loading) {
           detail.view = { ...detail.view, error: text, loading: false };
@@ -853,6 +954,10 @@ export class MobileController {
         if (boundary >= 0) {
           return { ...next, olderThan: previous.olderThan, messages: mergeMessages(previous.messages.slice(0, boundary), next.messages) };
         }
+      } else if (detail.cachedFirstMessageId !== undefined) {
+        // Only a server page can tell us which cursor precedes the cached
+        // prefix. Reuse the usual bounded catch-up to find that boundary.
+        if (next.messages.some(message => message.id === detail.cachedFirstMessageId)) return next;
       } else if (next.messages.length) {
         return next;
       }
@@ -874,15 +979,15 @@ export class MobileController {
     if (detail.paging) return detail.paging;
     const before = detail.view.data?.olderThan;
     const slot = this.slots.get(ref.hostId);
-    if (before === undefined || !slot?.connection?.online) return;
+    const connection = slot?.connection;
+    if (before === undefined || !slot || !connection?.online) return;
     const epoch = this.networkEpoch;
+    const currentRead = () => this.networkEpoch === epoch && this.detail === detail &&
+      this.slots.get(ref.hostId) === slot && slot.connection === connection && detail.view.data?.olderThan === before;
     const work = (async () => {
-      const connection = slot.connection;
-      if (!connection) return;
       const data = await connection.request({ type: 'thread', target: { id: ref.id, kind: ref.kind }, before });
       const current = detail.view.data;
-      if (this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection ||
-          current?.olderThan !== before || data.type !== 'thread' || (data.olderThan !== undefined && data.olderThan >= before)) return;
+      if (!currentRead() || !current || data.type !== 'thread' || (data.olderThan !== undefined && data.olderThan >= before)) return;
       detail.paged = true;
       const next = { ...current, olderThan: data.olderThan, messages: mergeMessages(data.messages, current.messages) };
       detail.view = {
@@ -893,7 +998,7 @@ export class MobileController {
     })();
     detail.paging = work;
     try { await work; }
-    catch (error) { if (this.networkEpoch === epoch && !this.denyThread(slot, detail, error)) throw error; }
+    catch (error) { if (currentRead() && !this.denyThread(slot, detail, error)) throw error; }
     finally { if (detail.paging === work) detail.paging = undefined; }
   }
 

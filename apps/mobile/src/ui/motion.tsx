@@ -51,7 +51,7 @@ function move(value: Animated.Value, toValue: number, duration: number, easing =
 type PresenceOptions = {
   kind: keyof typeof timings;
   from: number;
-  leaveTo?: number;
+  leaveTo?: number | (() => number);
   ready?: boolean;
   appear?: boolean;
 };
@@ -67,9 +67,10 @@ export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, r
 
   useLayoutEffect(() => {
     if (!open && !retained) return;
+    const destination = open ? 0 : typeof leaveTo === 'function' ? leaveTo() : leaveTo;
     if (reduced || (!open && !ready)) {
       progress.setValue(open ? 1 : 0);
-      offset.setValue(open ? 0 : leaveTo);
+      offset.setValue(destination);
       started.current = open;
       setRetained(open);
       return;
@@ -88,7 +89,7 @@ export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, r
     const curve = open ? motion.enter : motion.leave;
     const animation = Animated.parallel([
       move(progress, open ? 1 : 0, duration, curve),
-      move(offset, open ? 0 : leaveTo, duration, curve),
+      move(offset, destination, duration, curve),
     ]);
     let replaced = false;
     animation.start(({ finished }) => {
@@ -104,6 +105,22 @@ export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, r
   }, [from, leaveTo, offset, open, progress, ready, reduced, retained, timing]);
 
   return { mounted: open || (!reduced && retained), progress, offset };
+}
+
+export function settlePredictiveDetail(offset: Animated.Value) {
+  const animation = move(offset, 0, motion.exit, motion.leave);
+  animation.start();
+  return animation;
+}
+
+export function useDetailLoadingIndicator(pending: boolean) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!pending) { setVisible(false); return; }
+    const timer = setTimeout(() => setVisible(true), motion.panel);
+    return () => clearTimeout(timer);
+  }, [pending]);
+  return pending && visible;
 }
 
 export function MotionTab({ active, from, leaveTo, children }: { active: boolean; from: number; leaveTo: number; children: ReactNode }) {

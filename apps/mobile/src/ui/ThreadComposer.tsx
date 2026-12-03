@@ -7,6 +7,8 @@ import { MobileKeyboardArea } from './MobileKeyboardArea';
 import { Glyph, Notice, errorText } from './Primitives';
 import { inputColors, layout, type MobileColors } from './theme';
 
+export type ThreadOverlayBack = (commit?: boolean) => boolean;
+
 export function ThreadComposer({ children, colors, model, thread, available, connecting, initialDraft, rememberDraft, dismissOverlay,
   error, setError, onSent }: {
   children: ReactNode;
@@ -17,7 +19,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   connecting: boolean;
   initialDraft: string;
   rememberDraft: (value: string) => void;
-  dismissOverlay?: RefObject<(() => boolean) | undefined>;
+  dismissOverlay?: RefObject<ThreadOverlayBack | undefined>;
   error: string;
   setError: (value: string) => void;
   onSent: () => void;
@@ -60,7 +62,10 @@ export function ThreadComposer({ children, colors, model, thread, available, con
 
   useEffect(() => {
     if ((!chooserOpen && !trayOpen) || !dismissOverlay) return;
-    const dismiss = () => { setMenu(undefined); return true; };
+    const dismiss: ThreadOverlayBack = (commit = true) => {
+      if (commit) setMenu(undefined);
+      return true;
+    };
     dismissOverlay.current = dismiss;
     return () => { if (dismissOverlay.current === dismiss) dismissOverlay.current = undefined; };
   }, [chooserOpen, trayOpen, dismissOverlay]);

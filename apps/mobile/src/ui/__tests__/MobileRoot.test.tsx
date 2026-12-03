@@ -28,6 +28,22 @@ jest.mock('expo-camera', () => ({
   },
   useCameraPermissions: () => [{ granted: true, canAskAgain: true }, jest.fn()],
 }));
+// MobileMotion and ThreadInteractions cover the native layout gate. In this
+// suite the test renderer has no real viewport, so signal its ready frame.
+jest.mock('../Thread', () => {
+  const React = jest.requireActual<typeof import('react')>('react');
+  const { ThreadScreen } = jest.requireActual<typeof import('../Thread')>('../Thread');
+  return { ThreadScreen: (props: Parameters<typeof ThreadScreen>[0]) => {
+    const reported = React.useRef(false);
+    React.useLayoutEffect(() => {
+      if (!reported.current && (!props.thread.loading || props.thread.data)) {
+        reported.current = true;
+        props.onInitialViewportReady?.();
+      }
+    }, [props.onInitialViewportReady, props.thread.data, props.thread.loading]);
+    return <ThreadScreen {...props} onInitialViewportReady={undefined} />;
+  } };
+});
 
 // Native frames belong to MobileMotion.test. Settle them synchronously here so
 // the functional screen tests do not depend on the host runner's frame clock.
@@ -158,10 +174,14 @@ test('removing a recent item confirms a local change and leaves the same target 
     .mockRejectedValueOnce(new Error('本机写入失败')).mockResolvedValue(undefined);
   const model = makeModel({ removeRecent });
   const view = render(<MobileRoot model={model} />);
-  const removeAction = screen.getByRole('button', { name: '从最近对话移除，产品调度，工作电脑' });
-  fireEvent.press(removeAction);
+  const openCloseAction = () => {
+    expect(screen.queryByTestId('recent-close')).toBeNull();
+    fireEvent(screen.getByTestId('recent-desk-p'), 'longPress');
+    fireEvent.press(screen.getByTestId('recent-close'));
+  };
+  openCloseAction();
   expect(alert).toHaveBeenLastCalledWith('从最近对话移除？', expect.stringContaining('从联系人重新打开'),
-    expect.arrayContaining([expect.objectContaining({ text: '取消', style: 'cancel' })]), { cancelable: true });
+    expect.arrayContaining([expect.objectContaining({ text: '取消', style: 'cancel' })]), expect.objectContaining({ cancelable: true }));
   expect(model.openThread).not.toHaveBeenCalled();
   expect(removeRecent).not.toHaveBeenCalled();
 
@@ -171,7 +191,7 @@ test('removing a recent item confirms a local change and leaves the same target 
   expect(alert).toHaveBeenLastCalledWith('无法从最近对话移除', '本机写入失败');
   expect(screen.getByTestId('recent-desk-p')).toBeOnTheScreen();
 
-  fireEvent.press(removeAction);
+  openCloseAction();
   await act(async () => confirm());
   view.rerender(<MobileRoot model={{ ...model, recent: model.recent.filter(ref => ref.hostId !== 'desk') }} />);
   expect(screen.queryByTestId('recent-desk-p')).toBeNull();

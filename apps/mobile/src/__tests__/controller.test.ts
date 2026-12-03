@@ -2,7 +2,7 @@ import type { MobileAction, MobileConversation, MobileSnapshot, MobileThread } f
 import { formatMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { MobileActionError, MobileConnectionError } from '../connection';
 import { MobileController } from '../controller';
-import type { TextSendAttempt } from '../conversationCache';
+import type { RecentConversationState, TextSendAttempt } from '../conversationCache';
 import type { MobileThreadRef } from '../model';
 
 const mockConnect = jest.fn();
@@ -16,8 +16,8 @@ const mockWriteDraft = jest.fn();
 const mockReadTextSendAttempts = jest.fn();
 const mockWriteTextSendAttempts = jest.fn();
 const mockRandomId = jest.fn();
-const mockDismissals = jest.fn();
-const mockSaveDismissals = jest.fn();
+const mockRecentState = jest.fn();
+const mockSaveRecentState = jest.fn();
 const mockForget = jest.fn();
 const mockForgetThread = jest.fn();
 const mockMarkRevoked = jest.fn();
@@ -60,8 +60,8 @@ jest.mock('../conversationCache', () => ({
     writeDraft = mockWriteDraft;
     readTextSendAttempts = mockReadTextSendAttempts;
     writeTextSendAttempts = mockWriteTextSendAttempts;
-    readRecentDismissals = mockDismissals;
-    writeRecentDismissals = mockSaveDismissals;
+    readRecentState = mockRecentState;
+    writeRecentState = mockSaveRecentState;
     forget = mockForget;
     forgetThread = mockForgetThread;
     writeSnapshot = jest.fn().mockResolvedValue(undefined);
@@ -142,8 +142,8 @@ beforeEach(() => {
   mockReadTextSendAttempts.mockResolvedValue([]);
   mockWriteTextSendAttempts.mockResolvedValue(undefined);
   mockRandomId.mockReset().mockReturnValue('a'.repeat(32));
-  mockDismissals.mockResolvedValue(undefined);
-  mockSaveDismissals.mockResolvedValue(undefined);
+  mockRecentState.mockResolvedValue(undefined);
+  mockSaveRecentState.mockResolvedValue(undefined);
   mockForget.mockResolvedValue(undefined);
   mockForgetThread.mockResolvedValue(undefined);
   mockConnect.mockRejectedValue(new MobileConnectionError('设备离线'));
@@ -165,12 +165,12 @@ test('dismisses only the selected host, restores removal on restart, and restore
   const first = new MobileController();
   await first.start();
   await first.getSnapshot().removeRecent(ref);
-  const removed = mockSaveDismissals.mock.calls[0]?.[1];
-  expect(removed).toEqual([[JSON.stringify(['agent', 'work']), 100]]);
+  const removed = mockSaveRecentState.mock.calls[0]?.[1];
+  expect(removed.entries).toEqual([[JSON.stringify(['agent', 'work']), 100]]);
   expect(first.getSnapshot().recent.map(item => item.hostId)).toEqual([otherHost]);
   expect(first.getSnapshot().devices[0]?.agents).toContainEqual(active);
 
-  mockDismissals.mockImplementation(async (scope: { hostId: string }) => scope.hostId === host ? removed : undefined);
+  mockRecentState.mockImplementation(async (scope: { hostId: string }) => scope.hostId === host ? removed : undefined);
   const restarted = new MobileController();
   await restarted.start();
   expect(restarted.getSnapshot().recent.map(item => item.hostId)).toEqual([otherHost]);
@@ -182,11 +182,65 @@ test('dismisses only the selected host, restores removal on restart, and restore
 });
 
 test('retains recent items when dismissal cannot be saved', async () => {
-  mockSaveDismissals.mockRejectedValue(new Error('存储不足'));
+  mockSaveRecentState.mockRejectedValue(new Error('存储不足'));
   const client = new MobileController();
   await client.start();
   await expect(client.getSnapshot().removeRecent(ref)).rejects.toThrow('存储不足');
   expect(client.getSnapshot().recent).toEqual([ref]);
+});
+
+test('keeps pins and unread markers on their own device and conversation across a relaunch', async () => {
+  jest.useFakeTimers();
+  mockSnapshot.mockResolvedValue(undefined);
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  const worker = { ...active, target: { ...active.target, kind: 'worker' as const }, updatedAt: 110 };
+  const workerRef = { ...ref, kind: 'worker' as const };
+  const otherRef = { ...ref, hostId: otherHost };
+  const snapshots = new Map<string, MobileSnapshot>([
+    [host, { ...snapshot({ ...active, preview: '原回复' }), conversations: [worker] }],
+    [otherHost, snapshot({ ...active, updatedAt: 130, preview: '另一台电脑的原回复' })],
+  ]);
+  const stored = new Map<string, RecentConversationState>();
+  mockSaveRecentState.mockImplementation(async (scope: { hostId: string }, state: RecentConversationState) => {
+    stored.set(scope.hostId, state);
+  });
+  mockRecentState.mockImplementation(async (scope: { hostId: string }) => stored.get(scope.hostId));
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    host: record.host, endpoint: record.endpoints[0],
+    connection: { online: true, close: jest.fn(), request: async (action: MobileAction) =>
+      action.type === 'thread' ? thread : snapshots.get(record.host.id) },
+  }));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().recent).toEqual([otherRef, workerRef, ref]);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+
+  await client.getSnapshot().setRecentPinned!(ref, true);
+  expect(client.getSnapshot().recent).toEqual([ref, otherRef, workerRef]);
+  expect(client.getSnapshot().pinnedRecent).toEqual([ref]);
+  await client.getSnapshot().removeRecent(ref);
+  expect(client.getSnapshot().recent).toEqual([otherRef, workerRef]);
+  expect(client.getSnapshot().devices[0].agents).toContainEqual({ ...active, preview: '原回复' });
+
+  snapshots.set(host, { ...snapshot({ ...active, preview: '同一时间戳的新回复' }), conversations: [worker] });
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().recent).toEqual([ref, otherRef, workerRef]);
+  expect(client.getSnapshot().unreadRecent).toEqual([ref]);
+
+  mockSnapshot.mockImplementation(async (scope: { hostId: string }) => snapshots.get(scope.hostId));
+  const restarted = new MobileController();
+  await restarted.start();
+  expect(restarted.getSnapshot().pinnedRecent).toEqual([ref]);
+  expect(restarted.getSnapshot().unreadRecent).toEqual([ref]);
+  await restarted.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(restarted.getSnapshot().unreadRecent).toEqual([]);
+  expect(stored.get(host)?.activity?.find(row => row[0] === JSON.stringify(['agent', 'work']))?.[3]).toBe(false);
+  await restarted.getSnapshot().setRecentPinned!(ref, false);
+  expect(restarted.getSnapshot().recent).toEqual([otherRef, workerRef, ref]);
 });
 
 test('a revoked pairing removes cached history from the model and erases the cache scope', async () => {
@@ -435,6 +489,131 @@ test('retains loaded history in host order when the live window changes across e
   await jest.advanceTimersByTimeAsync(1300);
   expect(client.getSnapshot().thread?.data).toBe(visible);
   client.setForeground(false);
+});
+
+test.each(['cache', 'host'])('reopening merges a cached earlier page when %s responds first', async first => {
+  jest.useFakeTimers();
+  const early = message('previous-page', 100);
+  const overlap = message('streaming', 100, '尚未生成完');
+  const updated = { ...overlap, text: '生成完成' };
+  const latest = message('latest', 90);
+  let finishCache!: (data: MobileThread) => void;
+  let finishLive!: (data: MobileThread) => void;
+  const cached = new Promise<MobileThread>(resolve => { finishCache = resolve; });
+  const live = new Promise<MobileThread>(resolve => { finishLive = resolve; });
+  const history = fakeHistory(historyPage([]), new Map());
+  history.request.mockImplementation(async action => action.type === 'thread' ? live : snapshot());
+  mockThread.mockReturnValue(cached);
+  const client = new MobileController();
+  await client.start();
+  const opening = client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target });
+
+  const cache = () => finishCache(historyPage([early, overlap], 3));
+  const host = () => finishLive(historyPage([updated, latest], 5));
+  (first === 'cache' ? cache : host)();
+  await jest.advanceTimersByTimeAsync(0);
+  (first === 'cache' ? host : cache)();
+  await opening;
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [early, updated, latest], olderThan: 3 });
+  expect(history.request.mock.calls.filter(([action]) => action.type === 'thread')).toHaveLength(1);
+});
+
+test.each([undefined, 4])('reopening a cursorless cache restores verified history and the live cursor %s', async cursor => {
+  jest.useFakeTimers();
+  const earliest = message('verified-prefix', 99);
+  const overlap = message('last-cached', 100);
+  const latest = message('latest', 101);
+  const history = fakeHistory(historyPage([overlap, latest], 7), new Map([[7, historyPage([earliest], cursor)]]));
+  mockThread.mockResolvedValue(historyPage([earliest, overlap]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 7 });
+  expect(client.getSnapshot().thread?.data?.messages).toEqual([earliest, overlap, latest]);
+  expect(client.getSnapshot().thread?.data?.olderThan).toBe(cursor);
+
+  const next = message('another', 102);
+  history.setLatest(historyPage([latest, next], 8));
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data?.messages).toEqual([earliest, overlap, latest, next]);
+  expect(client.getSnapshot().thread?.data?.olderThan).toBe(cursor);
+  client.setForeground(false);
+});
+
+test.each([
+  { label: 'empty', messages: [] },
+  { label: 'replacement', messages: [message('replacement', 101)] },
+])('a live complete reset discards the old cache ($label)', async ({ messages }) => {
+  jest.useFakeTimers();
+  const history = fakeHistory(historyPage(messages), new Map());
+  mockThread.mockResolvedValue(historyPage([message('retired', 100)], 3));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data?.messages).toEqual(messages);
+  expect(client.getSnapshot().thread?.data?.olderThan).toBeUndefined();
+  expect(history.request.mock.calls.filter(([action]) => action.type === 'thread')).toHaveLength(1);
+});
+
+test('a first live page containing the complete cached prefix preserves the live cursor without a backfill', async () => {
+  jest.useFakeTimers();
+  const cached = message('first', 100);
+  const current = { ...cached, text: '更新后的正文' };
+  const history = fakeHistory(historyPage([current], 5), new Map());
+  mockThread.mockResolvedValue(historyPage([cached]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [current], olderThan: 5 });
+  expect(history.request.mock.calls.filter(([action]) => action.type === 'thread')).toHaveLength(1);
+});
+
+test('reconciling a clipped cache stops after the bounded backfill and keeps the remaining live cursor', async () => {
+  jest.useFakeTimers();
+  const old = message('outside-backfill', 1);
+  const head = message('latest', 7);
+  const extra = message('verified-later', 6);
+  const history = fakeHistory(historyPage([head], 9), new Map([
+    [9, historyPage([], 7)], [7, historyPage([], 5)], [5, historyPage([extra], 3)], [3, historyPage([old])],
+  ]));
+  mockThread.mockResolvedValue(historyPage([old, head]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [extra, head], olderThan: 3 });
+  expect(history.request.mock.calls.filter(([action]) => action.type === 'thread')).toHaveLength(4);
+  await client.getSnapshot().loadOlder(ref);
+  expect(client.getSnapshot().thread?.data?.messages).toEqual([old, extra, head]);
+});
+
+test('an old pagination denial cannot erase a different read of the reopened thread', async () => {
+  jest.useFakeTimers();
+  const stale = message('stale', 100);
+  const replacement = message('replacement', 101);
+  let rejectPage!: (error: Error) => void;
+  const blocked = new Promise<MobileThread>((_resolve, reject) => { rejectPage = reject; });
+  const history = fakeHistory(historyPage([stale], 5), new Map([[5, blocked]]));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  const pending = client.getSnapshot().loadOlder(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 5 });
+  client.getSnapshot().closeThread();
+  history.setLatest(historyPage([replacement]));
+  await client.getSnapshot().openThread(ref);
+  rejectPage(new MobileActionError('之前的分页失效', 'not_found'));
+  await pending;
+  expect(mockForgetThread).not.toHaveBeenCalled();
+  expect(client.getSnapshot().thread?.data?.messages).toEqual([replacement]);
 });
 
 test('negotiated polls keep the loaded history and apply composer changes when the latest revision changes', async () => {
