@@ -18,6 +18,7 @@ const mockThread = jest.fn();
 const mockHasThread = jest.fn();
 const mockHasMedia = jest.fn();
 const mockWriteThread = jest.fn();
+const mockCreateThread = jest.fn();
 const mockReadDraft = jest.fn();
 const mockWriteDraft = jest.fn();
 const mockReadAttachmentDraft = jest.fn();
@@ -88,6 +89,7 @@ jest.mock('../conversationCache', () => ({
     forgetThread = mockForgetThread;
     writeSnapshot = mockWriteSnapshot;
     writeThread = mockWriteThread;
+    createThreadIfAbsent = mockCreateThread;
   },
 }));
 
@@ -169,6 +171,7 @@ beforeEach(() => {
   mockHasThread.mockReset().mockReturnValue(false);
   mockHasMedia.mockReset().mockReturnValue(false);
   mockWriteThread.mockResolvedValue(undefined);
+  mockCreateThread.mockReset().mockResolvedValue('committed');
   mockReadDraft.mockResolvedValue(undefined);
   mockWriteDraft.mockResolvedValue(undefined);
   mockReadAttachmentDraft.mockResolvedValue(undefined);
@@ -2053,6 +2056,191 @@ test('locked cold recovery saves new text for previously cached same-ID threads 
   }
   expect(recents.get(host)?.activity).toContainEqual([key, 101, '新正文 a', false]);
   offline.setForeground(false);
+});
+
+test('a locked phone saves the first reply of a known empty contact once its unread observation commits', async () => {
+  jest.useFakeTimers();
+  const proof = { ...empty, hasMessages: true, updatedAt: active.updatedAt, preview: '首次回复' };
+  const backfill = { ...proof, target: { kind: 'agent' as const, id: 'imported-backfill' }, updatedAt: 300 };
+  const previousThread = { ...active, preview: '原有会话的新回复', updatedAt: 101 };
+  const backfillRef = { hostId: host, ...backfill.target };
+  const opened = { hostId: host, ...proof.target };
+  const imageId = 'a'.repeat(32);
+  const latest = { ...thread, ...proof, olderThan: 12,
+    messages: [{ ...message('first-reply', proof.updatedAt, proof.preview), images: [{ id: imageId }] }] };
+  let current = snapshot();
+  let durableSnapshot: MobileSnapshot = current;
+  let durableRecents: RecentConversationState | undefined;
+  let durableThread: CachedMobileThread | undefined;
+  let finishRecent!: () => void;
+  mockSnapshot.mockImplementation(async () => durableSnapshot);
+  mockWriteSnapshot.mockImplementation(async (_, next: MobileSnapshot) => { durableSnapshot = next; });
+  mockRecentState.mockImplementation(async () => durableRecents);
+  mockSaveRecentState.mockImplementation(async (_, next: RecentConversationState) => {
+    if (next.activity?.some(row => row[0] === emptyKey && row[3])) {
+      await new Promise<void>(resolve => { finishRecent = resolve; });
+    }
+    durableRecents = next;
+  });
+  mockHasThread.mockImplementation((_, target: MobileThreadRef) => target.id === ref.id || (target.id === opened.id && !!durableThread));
+  mockThread.mockImplementation(async (_, target: MobileThreadRef) => target.id === opened.id ? durableThread : thread);
+  mockWriteThread.mockResolvedValue('committed');
+  mockCreateThread.mockImplementation(async (_, value: CachedMobileThread) => { durableThread = value; return 'committed'; });
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'snapshot') return current;
+    if (action.type === 'thread' && action.target.id === ref.id) {
+      return { ...thread, ...previousThread, messages: [...thread.messages, message('cached-new', 101, previousThread.preview)] };
+    }
+    return latest;
+  });
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  const locked = new MobileController();
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.map(([action]) => action.type)).toEqual(['snapshot']);
+
+  current = { ...current, agents: [previousThread, proof, backfill] };
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(finishRecent).toEqual(expect.any(Function));
+  expect(request.mock.calls.map(([action]) => action)).toEqual([
+    { type: 'snapshot' }, { type: 'snapshot' }, { type: 'thread', target: active.target },
+  ]);
+  expect(mockWriteThread).toHaveBeenCalledTimes(1);
+  finishRecent();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.map(([action]) => action)).toEqual([
+    { type: 'snapshot' }, { type: 'snapshot' }, { type: 'thread', target: active.target }, { type: 'thread', target: proof.target },
+  ]);
+  expect(mockCreateThread).toHaveBeenCalledTimes(1);
+  expect(mockPrefetchImages).toHaveBeenCalledTimes(1);
+  expect(mockPrefetchImages.mock.calls[0]?.[1]).toEqual({ type: 'image', target: proof.target, messageId: 'first-reply', imageId });
+  expect(locked.getSnapshot().unreadRecent).toEqual(expect.arrayContaining([backfillRef, ref, opened]));
+  expect(locked.getSnapshot().thread).toBeUndefined();
+  locked.setKeepConnected(false);
+
+  const offline = new MobileController();
+  offline.updateNetworkRoute(null);
+  await offline.start();
+  expect(offline.getSnapshot().unreadRecent).toContainEqual(opened);
+  await offline.getSnapshot().openThread(opened);
+  expect(offline.getSnapshot().thread?.data).toMatchObject({ olderThan: 12, messages: latest.messages });
+});
+
+test.each(['snapshot-ahead', 'activity-committed'])('cold headless recovery seeds only the known first unread (%s)', async ordering => {
+  jest.useFakeTimers();
+  const proof = { ...empty, hasMessages: true, updatedAt: 99, preview: '重启前收到的首条消息' };
+  const current = { ...snapshot(), agents: [active, proof] };
+  mockSnapshot.mockResolvedValue({ ...current, observation: 8 });
+  const prior = [JSON.stringify([ref.kind, ref.id]), active.updatedAt, '', false] as const;
+  mockRecentState.mockResolvedValue(ordering === 'snapshot-ahead'
+    ? { entries: [], emptyTargets: [emptyKey], activity: [prior], observation: 7 }
+    : { entries: [], activity: [prior, [emptyKey, proof.updatedAt, proof.preview, true, true]], observation: 8 });
+  const latest = { ...thread, ...proof, messages: [message('first-before-restart', proof.updatedAt, proof.preview)] };
+  const request = jest.fn(async (action: MobileAction) => action.type === 'snapshot' ? current : latest);
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  const locked = new MobileController();
+  await locked.start();
+  expect(locked.getSnapshot().unreadRecent).toEqual([{ hostId: host, ...proof.target }]);
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.map(([action]) => action)).toEqual([{ type: 'snapshot' }, { type: 'thread', target: proof.target }]);
+  expect(mockCreateThread).toHaveBeenCalledWith(expect.objectContaining({ hostId: host }),
+    expect.objectContaining({ target: proof.target, messages: latest.messages }), expect.any(Function));
+  expect(locked.getSnapshot().unreadRecent).toEqual([{ hostId: host, ...proof.target }]);
+  locked.setKeepConnected(false);
+});
+
+test('first import never pulls historical transcripts and only a later observed change seeds a known active target', async () => {
+  jest.useFakeTimers();
+  const previous = { ...active, preview: '以前的正文' };
+  const updated = { ...active, updatedAt: 101, preview: '新正文' };
+  let current = previous;
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  mockSnapshot.mockResolvedValue(undefined);
+  const request = jest.fn(async (id: string, action: MobileAction) => {
+    if (action.type === 'snapshot') return snapshot(id === host ? current : previous);
+    return { ...thread, ...updated, messages: [message('new-after-import', 101, updated.preview)] };
+  });
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    connection: { online: true, close: jest.fn(), request: (action: MobileAction) => request(record.host.id, action) },
+    host: record.host,
+  }));
+  const locked = new MobileController();
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(locked.getSnapshot().unreadRecent).toEqual([]);
+  expect(request.mock.calls.filter(([, action]) => action.type === 'thread')).toEqual([]);
+  expect(mockCreateThread).not.toHaveBeenCalled();
+
+  current = updated;
+  await jest.advanceTimersByTimeAsync(30_000);
+  expect(request.mock.calls.filter(([, action]) => action.type === 'thread')).toEqual([[host, { type: 'thread', target: active.target }]]);
+  expect(mockCreateThread).toHaveBeenCalledTimes(1);
+  expect(locked.getSnapshot().unreadRecent).toEqual([ref]);
+  locked.setKeepConnected(false);
+});
+
+test('a locked open detail leaves the same round for the first unread body in a different conversation', async () => {
+  jest.useFakeTimers();
+  const proof = { ...empty, hasMessages: true, updatedAt: 101, preview: '另一段会话的首条消息' };
+  const latest = { ...thread, ...proof, messages: [message('first-other', 101, proof.preview)] };
+  const request = jest.fn(async (action: MobileAction, id?: string, options?: { passive?: boolean }) => {
+    if (action.type === 'snapshot') return { ...snapshot(), agents: [active, proof] };
+    if (action.type === 'thread' && action.target.id === ref.id) return thread;
+    return latest;
+  });
+  mockHasThread.mockImplementation((_, target: MobileThreadRef) => target.id === ref.id);
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  const locked = new MobileController();
+  locked.updateNetworkRoute(null);
+  await locked.start();
+  await locked.getSnapshot().openThread(ref);
+  locked.setKeepConnected(true);
+  locked.updateNetworkRoute('wifi');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(request.mock.calls.filter(([, , options]) => options?.passive).map(([action]) => action))
+    .toEqual([{ type: 'thread', target: proof.target }]);
+  expect(mockCreateThread).toHaveBeenCalledTimes(1);
+  expect(locked.getSnapshot().thread?.ref).toEqual(ref);
+  expect(locked.getSnapshot().unreadRecent).toEqual([{ hostId: host, ...proof.target }]);
+  locked.setKeepConnected(false);
+});
+
+test.each(['stop', 'open-close', 'hidden', 'host-only', 'stale'] as const)('an unopened thread never seeds its cache from a %s result', async boundary => {
+  jest.useFakeTimers();
+  const header = { ...empty, hasMessages: true, updatedAt: 101, preview: '新消息' };
+  const opened = { hostId: host, ...header.target };
+  const snapshotWithUpdate = { ...snapshot(), agents: [active, header] };
+  mockSnapshot.mockResolvedValue({ ...snapshotWithUpdate, observation: 8 });
+  mockRecentState.mockResolvedValue({ entries: [], emptyTargets: [emptyKey], activity: [], observation: 7 });
+  mockThread.mockResolvedValue(undefined);
+  let finish!: (page: MobileThread) => void;
+  const pending = new Promise<MobileThread>(resolve => { finish = resolve; });
+  const request = jest.fn(async (action: MobileAction) => action.type === 'snapshot' ? snapshotWithUpdate : pending);
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  const locked = new MobileController();
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledWith({ type: 'thread', target: header.target }, undefined, expect.objectContaining({ passive: true }));
+  if (boundary === 'stop') locked.setKeepConnected(false);
+  if (boundary === 'open-close') {
+    const opening = locked.getSnapshot().openThread(opened);
+    locked.getSnapshot().closeThread();
+    await opening;
+  }
+  const body = message('reply', 101, header.preview);
+  if (boundary === 'host-only') body.role = 'system';
+  finish({ ...thread, ...header, updatedAt: boundary === 'stale' ? 100 : 101,
+    olderThan: boundary === 'hidden' ? 20 : undefined,
+    messages: boundary === 'hidden' ? [] : [body] });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockCreateThread).not.toHaveBeenCalled();
+  expect(mockWriteThread).not.toHaveBeenCalled();
+  expect(locked.getSnapshot().unreadRecent).toContainEqual(opened);
+  locked.setKeepConnected(false);
 });
 
 test('a cold locked peer queues only an opaque image from a previously cached body', async () => {

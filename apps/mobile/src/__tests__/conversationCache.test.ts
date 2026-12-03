@@ -4,7 +4,7 @@ import { MOBILE_IMAGE_CHUNK_BYTES, type MobileAction, type MobileConversation, t
 import type { MobileInvite } from '@muster/mobile-protocol/wire';
 import { Directory, Paths } from 'expo-file-system';
 import { MobileController } from '../controller';
-import { ConversationCache, type MobileCacheScope, type ReceivedMediaAction } from '../conversationCache';
+import { ConversationCache, type MobileCacheScope, type RecentActivity, type ReceivedMediaAction } from '../conversationCache';
 import { saveHost } from '../credentials';
 import type { MobileDraftAttachment } from '../model';
 import { ReceivedImages } from '../receivedImages';
@@ -16,6 +16,7 @@ const mockConnect = jest.fn();
 let mockImageName = 0;
 let mockFailMove = false;
 let mockFailKeyDelete = false;
+let mockBlockKeyRead: (() => Promise<void>) | undefined;
 let mockBlockEncryption: (() => Promise<void>) | undefined;
 let mockBlockDecryption: (() => Promise<void>) | undefined;
 let mockBlockMove: (() => Promise<void>) | undefined;
@@ -98,7 +99,10 @@ jest.mock('../attachments', () => ({ attachmentDraftPreviewsAvailable: () => tru
 
 jest.mock('expo-secure-store', () => ({
   WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device-only',
-  getItemAsync: async (key: string) => mockKeys.get(key) ?? null,
+  getItemAsync: async (key: string) => {
+    await mockBlockKeyRead?.();
+    return mockKeys.get(key) ?? null;
+  },
   setItemAsync: async (key: string, value: string) => { mockKeys.set(key, value); },
   deleteItemAsync: async (key: string) => {
     if (mockFailKeyDelete) throw new Error('Key removal failed');
@@ -275,6 +279,7 @@ beforeEach(() => {
   mockKeys.clear();
   mockFailMove = false;
   mockFailKeyDelete = false;
+  mockBlockKeyRead = undefined;
   mockBlockEncryption = undefined;
   mockBlockDecryption = undefined;
   mockBlockMove = undefined;
@@ -633,6 +638,102 @@ test('a queued passive update does not override a newer record from an earlier f
   await expect(cache.readThread(first, old.target, { touch: false })).resolves.toEqual(fresh);
 });
 
+test('guarded first transcript commits encrypted data for only its exact scope and restores after restart', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second, replacement]);
+  const body = thread('new-worker', 'first reply while the screen was off');
+  expect(cache.hasThread(first, body.target)).toBe(false);
+  await expect(cache.writeThread(first, body, () => true)).resolves.toBe('retry');
+  await expect(cache.createThreadIfAbsent(first, body, () => true)).resolves.toBe('committed');
+  expect([...mockFiles.keys()]).toHaveLength(1);
+  expect([...mockFiles.keys()][0]).toMatch(/\.sealed$/);
+  expect(Buffer.from([...mockFiles.values()][0]!).includes(Buffer.from(body.messages[0]!.text))).toBe(false);
+
+  const restarted = new ConversationCache();
+  await restarted.initialize([first, second, replacement]);
+  await expect(restarted.readThread(first, body.target, { touch: false })).resolves.toEqual(body);
+  await expect(restarted.readThread(second, body.target)).resolves.toBeUndefined();
+  await expect(restarted.readThread(replacement, body.target)).resolves.toBeUndefined();
+  await expect(restarted.readThread(first, { ...body.target, kind: 'worker' })).resolves.toBeUndefined();
+});
+
+test('stopping a guarded first transcript during relocation never exposes a cold-restorable record', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const body = thread('new-while-locked', 'not safe to publish after stop');
+  let current = true;
+  let markMoved!: () => void;
+  let resumeMove!: () => void;
+  const moved = new Promise<void>(resolve => { markMoved = resolve; });
+  const paused = new Promise<void>(resolve => { resumeMove = resolve; });
+  mockBlockMove = () => {
+    mockBlockMove = undefined;
+    markMoved();
+    return paused;
+  };
+  const pending = cache.createThreadIfAbsent(first, body, () => current);
+  await moved;
+  current = false;
+  const publishedDuringMove = [...mockFiles.keys()].filter(path => path.endsWith('.sealed'));
+  resumeMove();
+  await expect(pending).resolves.toBe('retry');
+  expect(publishedDuringMove).toEqual([]);
+  expect(mockFiles.size).toBe(0);
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  await expect(restarted.readThread(first, body.target)).resolves.toBeUndefined();
+});
+
+test('revoking a scope while its first transcript waits for a key cannot write under a new generation', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  const body = thread('new-while-revoked', 'obsolete body');
+  let markKeyRead!: () => void;
+  let resumeKeyRead!: () => void;
+  const read = new Promise<void>(resolve => { markKeyRead = resolve; });
+  const paused = new Promise<void>(resolve => { resumeKeyRead = resolve; });
+  mockBlockKeyRead = () => { markKeyRead(); return paused; };
+  const pending = cache.createThreadIfAbsent(first, body, () => true);
+  await read;
+  const revocation = cache.forget(first);
+  cache.allow(first);
+  resumeKeyRead();
+  await expect(pending).resolves.toBe('retry');
+  await revocation;
+  expect(mockKeys.size).toBe(0);
+  expect(mockFiles.size).toBe(0);
+  const restarted = new ConversationCache();
+  await restarted.initialize([first, second]);
+  await expect(restarted.readThread(first, body.target)).resolves.toBeUndefined();
+});
+
+test('guarded first transcript loses to a queued foreground save and cannot overwrite it', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const body = thread('new-after-opened', 'more recent from foreground');
+  const passive = thread(body.target.id, 'older reply fetched when locked');
+  const foreground = cache.writeThread(first, body);
+  const firstCreate = cache.createThreadIfAbsent(first, passive, () => true);
+  await expect(foreground).resolves.toBe('committed');
+  await expect(firstCreate).resolves.toBe('retry');
+  await expect(cache.createThreadIfAbsent(first, passive, () => true)).resolves.toBe('retry');
+  await expect(cache.readThread(first, body.target, { touch: false })).resolves.toEqual(body);
+});
+
+test('guarded first transcript cannot resurrect an absent target queued for removal', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const body = thread('new-then-removed', 'not accessible anymore');
+  await cache.writeDraft(first, body.target, 'draft known without a saved transcript');
+  const forgetting = cache.forgetThread(first, body.target);
+  const pending = cache.createThreadIfAbsent(first, body, () => true);
+  await forgetting;
+  await expect(pending).resolves.toBe('retry');
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  await expect(restarted.readThread(first, body.target)).resolves.toBeUndefined();
+});
+
 test('a body too large for an empty cache record cannot erase durable history', async () => {
   const limits = { totalBytes: 4_000, snapshotBytes: 1_000, threadBytes: 900, totalEntries: 5, threadEntries: 2, messages: 10 };
   const cache = new ConversationCache(limits);
@@ -917,6 +1018,54 @@ test('drops the oldest optional empty targets before recents exceed their existi
   expect(restored).toMatchObject(state);
   expect(restored?.emptyTargets?.length).toBeLessThan(emptyTargets.length);
   expect(restored?.emptyTargets).toEqual(emptyTargets.slice(-(restored?.emptyTargets?.length ?? 0)));
+});
+
+test('retains marked unread activity and legacy rows in the encrypted recents record', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const known = JSON.stringify(['worker', 'known-unread']);
+  const legacyUnread = JSON.stringify(['worker', 'legacy-unread']);
+  const legacyRead = JSON.stringify(['agent', 'legacy-read']);
+  const state = { entries: [[legacyRead, 1]] as const, pinned: [known], activity: [
+    [known, 3, '新回复', true, true], [legacyUnread, 2, '旧未读', true], [legacyRead, 1, '已读', false],
+  ] as const };
+  await cache.writeRecentState(first, state);
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  expect(await restarted.readRecentState(first)).toMatchObject(state);
+
+  for (const invalid of [
+    [known, 3, '新回复', false, true],
+    [known, 3, '新回复', true, false],
+    [known, 3, '新回复', true, true, true],
+  ]) {
+    await expect(restarted.writeRecentState(first, { ...state, activity: [invalid as unknown as RecentActivity] }))
+      .rejects.toThrow('无法保存最近对话设置');
+  }
+  expect(await restarted.readRecentState(first)).toMatchObject(state);
+});
+
+test('near-cap recents drop only the oldest optional unread markers and preserve the original activity', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const visible = Array.from({ length: 256 }, (_, i) => JSON.stringify(['agent', `${'a'.repeat(145)}-${i}`]));
+  const activity = visible.map((key, i) => [key, 256 - i, '你'.repeat(280), true] as const);
+  const base = { entries: [[visible[0]!, 1]] as const, pinned: [visible[1]!], activity, observation: 10 };
+  const marked = activity.map(row => [...row, true] as const);
+  const overflow = Buffer.byteLength(JSON.stringify({ type: 'recents', ...base, activity: marked })) - 256 * 1024;
+  const drop = Math.ceil(overflow / ',true'.length);
+  expect(drop).toBeGreaterThan(0);
+  expect(drop).toBeLessThan(activity.length);
+  await cache.writeRecentState(first, base);
+  await cache.writeRecentState(first, { ...base, activity: marked, emptyTargets: [JSON.stringify(['worker', 'known-empty'])] });
+
+  const reopened = new ConversationCache();
+  await reopened.initialize([first]);
+  expect(await reopened.readRecentState(first)).toEqual({
+    type: 'recents',
+    ...base,
+    activity: [...marked.slice(0, -drop), ...activity.slice(-drop)],
+  });
 });
 
 test('restores received images and avatars offline after the system clears temporary previews', async () => {

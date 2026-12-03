@@ -58,7 +58,8 @@ const LIMITS = {
 };
 
 type RecentDismissals = ReadonlyArray<readonly [string, number]>;
-export type RecentActivity = readonly [key: string, updatedAt: number, preview: string, unread: boolean];
+/** The optional marker records attributable unread activity eligible for a first body download. */
+export type RecentActivity = readonly [key: string, updatedAt: number, preview: string, unread: boolean, bodyObserved?: true];
 export interface RecentConversationState {
   entries: RecentDismissals;
   pinned?: readonly string[];
@@ -85,6 +86,8 @@ export type ReceivedMediaType = typeof MEDIA_TYPES[number];
 export type ReceivedMedia = { mimeType: ReceivedMediaType; bytes: Uint8Array };
 type Entry = { file: File; scope: string; key: string; size: number; touched: number; checksum?: string };
 type RecordOperations = { revision: number; pending: number };
+type ThreadWriteResult = 'committed' | 'skipped' | 'retry';
+type CacheWriteGuard = { stillCurrent: () => boolean; createIfAbsent?: true };
 const idOf = (scope: string, key: string) => `${scope}.${key}`;
 const isMediaKey = (key: string) => key.startsWith('image-') || key.startsWith('avatar-');
 const isDraftKey = (key: string) => key.startsWith('draft-');
@@ -231,7 +234,8 @@ function validRecentState(value: RecentConversationState): boolean {
     targets(pinned) && targets(emptyTargets) &&
     (activity === undefined || (Array.isArray(activity) && activity.length <= RECENT_KEYS &&
       new Set(activity.map(item => item?.[0])).size === activity.length &&
-      activity.every(item => Array.isArray(item) && item.length === 4 && timeAndTarget(item) &&
+      activity.every(item => Array.isArray(item) &&
+        (item.length === 4 || (item.length === 5 && item[3] === true && item[4] === true)) && timeAndTarget(item) &&
         typeof item[2] === 'string' && item[2].length <= 280 && typeof item[3] === 'boolean')));
 }
 
@@ -368,7 +372,8 @@ export class ConversationCache {
   }
 
   writeMedia(scope: MobileCacheScope, action: ReceivedMediaAction, media: ReceivedMedia, stillCurrent?: () => boolean): Promise<void> {
-    return this.write(scope, mediaKey(action), () => encodeMedia(media), stillCurrent ? '无法保存会话图片。' : undefined, false, stillCurrent);
+    return this.write(scope, mediaKey(action), () => encodeMedia(media), stillCurrent ? '无法保存会话图片。' : undefined, false,
+      stillCurrent ? { stillCurrent } : undefined);
   }
 
   forgetThread(scope: MobileCacheScope, target: MobileTarget): Promise<void> {
@@ -396,14 +401,23 @@ export class ConversationCache {
       validObservation(snapshot.observation) ? boundedSnapshot(snapshot, this.limits.snapshotBytes) : undefined);
   }
 
-  async writeThread(scope: MobileCacheScope, thread: CachedMobileThread, stillCurrent?: () => boolean): Promise<'committed' | 'skipped' | 'retry'> {
+  writeThread(scope: MobileCacheScope, thread: CachedMobileThread, stillCurrent?: () => boolean): Promise<ThreadWriteResult> {
+    return this.writeThreadRecord(scope, thread, stillCurrent ? { stillCurrent } : undefined);
+  }
+
+  createThreadIfAbsent(scope: MobileCacheScope, thread: CachedMobileThread, stillCurrent: () => boolean): Promise<ThreadWriteResult> {
+    if (!thread.messages.length) return Promise.resolve('skipped');
+    return this.writeThreadRecord(scope, thread, { stillCurrent, createIfAbsent: true });
+  }
+
+  private async writeThreadRecord(scope: MobileCacheScope, thread: CachedMobileThread, guard?: CacheWriteGuard): Promise<ThreadWriteResult> {
     let skipped = false;
     try {
       await this.write(scope, threadKey(thread.target), () => {
         const data = boundedThread(thread, this.limits.threadBytes, this.limits.messages);
         skipped = data === undefined;
         return data;
-      }, '无法保存会话缓存。', true, stillCurrent);
+      }, '无法保存会话缓存。', true, guard);
       return skipped ? 'skipped' : 'committed';
     } catch { return 'retry'; }
   }
@@ -555,15 +569,28 @@ export class ConversationCache {
       emptyTargets: state.emptyTargets?.slice(-RECENT_KEYS), observation: state.observation };
     return this.write(scope, 'recents', () => {
       if (!validRecentState(record)) return undefined;
-      const encoded = encode(record);
+      let bounded = record;
+      let encoded = encode(bounded);
       const empty = record.emptyTargets;
       let overflow = encoded.length - RECENTS_PER_SCOPE_BYTES;
-      if (!empty?.length || overflow <= 0) return encoded;
-      let dropped = 0;
-      while (overflow > 0 && dropped < empty.length) {
-        overflow -= Buffer.byteLength(JSON.stringify(empty[dropped++])) + 1;
+      if (empty?.length && overflow > 0) {
+        let dropped = 0;
+        while (overflow > 0 && dropped < empty.length) {
+          overflow -= Buffer.byteLength(JSON.stringify(empty[dropped++])) + 1;
+        }
+        bounded = { ...bounded, emptyTargets: dropped === empty.length ? undefined : empty.slice(dropped) };
+        encoded = encode(bounded);
+        overflow = encoded.length - RECENTS_PER_SCOPE_BYTES;
       }
-      return encode({ ...record, emptyTargets: dropped === empty.length ? undefined : empty.slice(dropped) });
+      const activity = bounded.activity;
+      if (activity && overflow > 0) {
+        const oldest = activity.flatMap((row, index) => row[4] ? [{ index, updatedAt: row[1] }] : [])
+          .sort((a, b) => a.updatedAt - b.updatedAt || b.index - a.index);
+        const dropped = new Set(oldest.slice(0, Math.ceil(overflow / ',true'.length)).map(({ index }) => index));
+        if (dropped.size) return encode({ ...bounded, activity: activity.map((row, index) =>
+          dropped.has(index) ? [row[0], row[1], row[2], row[3]] : row) });
+      }
+      return encoded;
     }, '无法保存最近对话设置，请重试。');
   }
 
@@ -625,7 +652,7 @@ export class ConversationCache {
   }
 
   private write(scope: MobileCacheScope, key: string, prepare: () => Uint8Array | undefined, failureMessage?: string,
-    skipWithoutPayload = false, stillCurrent?: () => boolean): Promise<void> {
+    skipWithoutPayload = false, guard?: CacheWriteGuard): Promise<void> {
     const unavailable = () => { if (failureMessage) throw new Error(failureMessage); };
     const scopeToken = scopeId(scope);
     const generation = scopeToken && this.scopes.get(scopeToken);
@@ -633,15 +660,19 @@ export class ConversationCache {
     const id = idOf(scopeToken, key);
     const group = threadGroup(id);
     const media = isMediaKey(key);
-    // Passive transcript refreshes replace an existing record. A passive
-    // image can be new, but must still belong to a saved transcript.
+    // A passive image can be new, but must still belong to a saved transcript.
     const requiredKey = media && group ? group : id;
-    const required = stillCurrent ? this.entries.get(requiredKey) : undefined;
-    const prior = stillCurrent ? this.entries.get(id) : undefined;
+    const required = guard ? this.entries.get(requiredKey) : undefined;
+    const prior = guard ? this.entries.get(id) : undefined;
+    // A queued removal can complete before this write runs. Check its
+    // tombstone at submission as well as while waiting on the filesystem.
+    const mayCreate = guard?.createIfAbsent && prior === undefined && !this.threadWasRemoved(id);
     const task = this.serializeRecord(id, async recordUnchanged => {
+      const matchesGuard = () => !guard || (guard.stillCurrent() && this.entries.get(id) === prior &&
+        !this.threadWasRemoved(requiredKey) && (guard.createIfAbsent ? mayCreate === true :
+          required !== undefined && this.entries.get(requiredKey) === required && required.file.exists));
       const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged() &&
-        (!stillCurrent || (stillCurrent() && required !== undefined && this.entries.get(requiredKey) === required &&
-          this.entries.get(id) === prior && required.file.exists && !this.threadWasRemoved(requiredKey)));
+        matchesGuard();
       if (!unchanged() || !this.clearStale()) return unavailable();
       const data = prepare();
       if (!data && skipWithoutPayload) return;
@@ -667,7 +698,7 @@ export class ConversationCache {
       const temporary = `${id}.${touched}.part`;
       const file = new File(folder, temporary);
       const destination = this.recordFile(id, touched, expectedSize);
-      const stagingName = stillCurrent ? `${id}.${touched}.pending` : undefined;
+      const stagingName = guard ? `${id}.${touched}.pending` : undefined;
       const staged = stagingName ? new File(folder, stagingName) : destination;
       try {
         file.write(bytes);

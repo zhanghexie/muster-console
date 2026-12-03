@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Animated, Clipboard, FlatList, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import type { MobileApproval, MobileConversation, MobileMessage, MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileQuestionReply } from '@muster/mobile-protocol';
+import { conversationTranscript } from '../conversationTranscript';
 import type { MobileDevice, MobileModel, MobileOpenThread, MobileThreadRef } from '../model';
 import { NativeMarkdown, markdownSelectionText } from './NativeMarkdown';
 import { ThreadComposer, type ThreadOverlayBack } from './ThreadComposer';
@@ -19,29 +20,6 @@ type ApprovalResult = 'approved' | 'denied';
 type QuestionResult = 'answered' | 'aborted';
 type PendingOperation = { kind: 'approval' | 'answer'; id: string };
 type ThreadOverlay = { kind: 'menu' | 'selection'; text: string } | { kind: 'image'; image: ImagePreview };
-
-function conversationTranscript(raw: readonly MobileMessage[]): MobileMessage[] {
-  return raw.flatMap(message => {
-    let parts = message.parts;
-    if (!parts?.length) {
-      parts = [];
-      if (message.text) parts.push({ kind: 'text', text: message.text });
-      if (message.approval) parts.push({ kind: 'approval', approval: message.approval });
-      if (message.question) parts.push({ kind: 'question', question: message.question });
-    }
-    const visible = parts.filter(part => {
-      if (part.kind === 'text') return message.role !== 'system' && !!part.text.trim();
-      return part.kind === 'approval' || part.kind === 'question' || part.kind === 'notice';
-    });
-    // A thinking-only turn can carry a host-generated informational notice.
-    // Keep failure details and prompts that need action on the phone.
-    if (parts.some(part => part.kind === 'thinking') && visible.every(part => part.kind === 'notice' && part.tone === 'info')) {
-      visible.length = 0;
-    }
-    const standaloneMedia = message.attachments?.length || message.images?.some(image => !image.source);
-    return visible.length || standaloneMedia ? [{ ...message, parts: visible }] : [];
-  });
-}
 
 function ApprovalCard({ approval, result, hostName, colors, disabled, busy, respond }: {
   approval: MobileApproval; result?: ApprovalResult; hostName: string; colors: MobileColors; disabled: boolean; busy: boolean; respond: (approved: boolean) => void;

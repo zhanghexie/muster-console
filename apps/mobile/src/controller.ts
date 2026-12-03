@@ -14,6 +14,7 @@ import {
   CACHED_THREAD_MESSAGE_LIMIT, ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type CachedMobileSnapshot, type CachedMobileThread, type MobileCacheScope,
   type RecentActivity, type RecentConversationState, type TextSendAttempt
 } from './conversationCache';
+import { conversationTranscript } from './conversationTranscript';
 import { forgetHost, markHostRevoked, readHosts, saveHost, updateHostSignalRoutes } from './credentials';
 import { BACKGROUND_IMAGE_MAX_BYTES, ReceivedImages } from './receivedImages';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDevice, type MobileDraftAttachment, type MobileModel, type MobileOpenThread, type MobileThreadRef } from './model';
@@ -133,6 +134,7 @@ interface BackgroundThread {
   connection: MobileConnection;
   ref: MobileThreadRef;
   summary: MobileConversation;
+  firstCache: boolean;
   attempt: AbortController;
 }
 
@@ -995,6 +997,8 @@ export class MobileController {
       await Promise.all(slots.map(async slot => {
         await this.scan(slot, force, undefined, lease);
         if (round && this.backgroundThreadRound === round && this.backgroundThreadLeaseCurrent(round.lease, round.epoch)) {
+          const pendingRecents = (slot.recent.observation ?? 0) < slot.observation ? slot.recentWrites : undefined;
+          let existingReads: Promise<void> | undefined;
           round.scanned.add(slot);
           connected.delete(slot);
           if (!connected.size) {
@@ -1004,8 +1008,15 @@ export class MobileController {
               void openRead.then(() => this.offerOpenBackgroundImages(round, detail));
             }
             this.readBackgroundImage(round);
-            await this.readBackgroundThreads(round);
+            existingReads = this.readBackgroundThreads(round);
           }
+          // Cached bodies can start immediately. The first body of an unopened
+          // conversation needs the current unread observation to finish saving.
+          await Promise.all([existingReads, pendingRecents?.then(() => {
+            if (!connected.size && this.backgroundThreadRound === round && this.backgroundThreadLeaseCurrent(round.lease, round.epoch)) {
+              return this.readBackgroundThreads(round);
+            }
+          })]);
         }
       }));
     } finally {
@@ -1020,6 +1031,13 @@ export class MobileController {
   private backgroundSummary(slot: DeviceSlot, { kind, id }: MobileTarget): MobileConversation | undefined {
     const row = (kind === 'agent' ? slot.view.agents : slot.view.conversations).find(row => row.target.id === id);
     return row && recentConversation(row) ? row : undefined;
+  }
+
+  private hasObservedUnreadBody(slot: DeviceSlot, summary: MobileConversation): boolean {
+    const key = targetKey(summary.target);
+    const activity = slot.recent.activity.get(key);
+    return activity?.[3] === true && activity[4] === true && activity[1] === summary.updatedAt && activity[2] === recentPreview(summary) &&
+      (slot.recent.dismissed.get(key) ?? -1) < summary.updatedAt;
   }
 
   private offerOpenBackgroundImages(round: BackgroundThreadRound, detail: Detail): void {
@@ -1134,7 +1152,10 @@ export class MobileController {
       const attempted = slot.backgroundActivity.get(key);
       if (attempted && attempted.updatedAt === summary.updatedAt && attempted.preview === recentPreview(summary) &&
           (attempted.retryAt === undefined || attempted.retryAt > Date.now())) continue;
-      if (this.cache.hasThread(slot.scope, ref)) return { slot, connection, ref, summary, attempt: new AbortController() };
+      const firstCache = !this.cache.hasThread(slot.scope, ref);
+      if (!firstCache || this.hasObservedUnreadBody(slot, summary)) {
+        return { slot, connection, ref, summary, firstCache, attempt: new AbortController() };
+      }
     }
     return undefined;
   }
@@ -1161,7 +1182,7 @@ export class MobileController {
   }
 
   private async readBackgroundThread(round: BackgroundThreadRound, job: BackgroundThread): Promise<void> {
-    const { slot, connection, ref, summary, attempt } = job;
+    const { slot, connection, ref, summary, firstCache, attempt } = job;
     const { kind, id, hostId } = ref;
     const target = { kind, id };
     const key = targetKey(target);
@@ -1171,7 +1192,7 @@ export class MobileController {
           slot.snapshotConnection !== connection || !connection.online || slot.deniedThreads.has(key) ||
           (this.detail && sameTarget(this.detail.view.ref, ref))) return false;
       const row = this.backgroundSummary(slot, target);
-      return !!row && sameActivity(row, summary);
+      return !!row && sameActivity(row, summary) && (!firstCache || this.hasObservedUnreadBody(slot, summary));
     };
     const remember = (retry = false) => {
       if (!current()) return;
@@ -1188,10 +1209,11 @@ export class MobileController {
     round.lease.addEventListener('abort', cancel, { once: true });
     try {
       if (!current()) return;
-      const record = await this.cache.readThread(slot.scope, target, { touch: false });
+      if (firstCache && this.cache.hasThread(slot.scope, target)) return;
+      const record = firstCache ? undefined : await this.cache.readThread(slot.scope, target, { touch: false });
       if (!current()) return;
-      if (!record?.messages.length) { remember(!record); return; }
-      if (coversRecentActivity(record, summary.updatedAt, recentPreview(summary))) {
+      if (!firstCache && !record) { remember(true); return; }
+      if (record && coversRecentActivity(record, summary.updatedAt, recentPreview(summary))) {
         if (record.updatedAt === summary.updatedAt) this.offerBackgroundImages(round, slot, summary, record);
         remember();
         return;
@@ -1203,6 +1225,22 @@ export class MobileController {
       const { revision, ...latest } = head;
       if (connection.supportsThreadRevisions && (typeof revision !== 'string' || !MOBILE_THREAD_REVISION.test(revision))) {
         remember(true);
+        return;
+      }
+      if (!record?.messages.length) {
+        const cursor = latest.olderThan;
+        if (!this.hasObservedUnreadBody(slot, summary) || !coversRecentActivity(latest, summary.updatedAt, recentPreview(summary)) ||
+            !conversationTranscript(latest.messages).length || (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor <= 0))) {
+          remember(true);
+          return;
+        }
+        const checkpoints = new Map<string, number>();
+        rememberHistoryCheckpoint(checkpoints, latest);
+        const body = threadForCache(latest, checkpoints);
+        const saved = firstCache ? await this.cache.createThreadIfAbsent(slot.scope, body, current)
+          : await this.cache.writeThread(slot.scope, body, current);
+        if (saved === 'committed' && current()) this.offerBackgroundImages(round, slot, summary, latest);
+        remember(saved === 'retry');
         return;
       }
       const earlierPage = (before: number) => connection.request({ type: 'thread', target, before }, undefined, options);
@@ -1369,7 +1407,9 @@ export class MobileController {
       const arrived = firstVisible || (previous ? advanced : observed && item.updatedAt > newest);
       const reading = this.active && this.detail && sameTarget(this.detail.view.ref, { hostId: slot.view.id, ...item.target }) &&
         coversRecentActivity(this.detail.view.data, item.updatedAt, preview);
-      activity.set(key, [key, item.updatedAt, preview, !reading && (arrived || (previous?.[3] ?? false))]);
+      const unread = !reading && (arrived || (previous?.[3] ?? false));
+      const bodyObserved = unread && (firstVisible || (!!previous && advanced && (observed || recovery === 'ahead')));
+      activity.set(key, bodyObserved ? [key, item.updatedAt, preview, true, true] : [key, item.updatedAt, preview, unread]);
       if (arrived) dismissed.delete(key);
       changed = true;
     }
