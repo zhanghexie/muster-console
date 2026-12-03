@@ -73,6 +73,8 @@ status: in_progress
 
 ## 2026-12-04 验收记录
 
+- 在关闭兼容模式的 Android 16 ARM64、16 KiB 模拟器上，用同一临时 RSA 签名从 `98f46d3` 的 1.0.0 覆盖安装到 `cd074ff` 的 1.0.1。两个版本均通过隔离 HTTPS 源站的暂存、启用和完整验证。手机经设置只下载一次 148,709,120 字节的新版 APK。首次允许此来源安装后取消 Android 确认，手机仍是原版本。关闭两路模拟网络和转发、强停再打开 App，使用原下载完成第二次系统确认。安装后首次安装时间保留，系统 APK 摘要为 `2a26e7ca62dbe3c49e4088ac9467ef69a32b15b6dd00995a5e1cd193f2fed956`。离线冷启动可读原正文和未发送草稿，联网后以原授权收到新回复。
+- Android 安装回调带开发者验证失败信息时，更新面板显示对应错误并保留可安装的包。25 项原生 JVM、26 项组件与桥接测试及手机 TypeScript 检查通过，覆盖该回调、普通取消和过期版本回调。 [Android 安装结果](https://developer.android.com/reference/android/content/pm/PackageInstaller#EXTRA_DEVELOPER_VERIFICATION_FAILURE_REASON)
 - 预览包 `a9e8f8e904115d6c7e40be1c1acb2ca6a10d40faf66e3396251e859276150977` 在同一 Android 16、16 KiB 环境覆盖安装。保留原授权后开启锁屏服务，退出到启动器，并在通知栏按「停止」。常驻通知与服务退出，App PID 保持。断开两路模拟网络和转发后仍可打开缓存，恢复 Wi-Fi 后以原授权接收新回复，锁屏服务保持关闭。
 - 控制器回归让后台握手、列表首屏和正文补页延迟返回，验证停止后取消仅由锁屏服务启动的握手、结束后续分页并保留原缓存。显式操作可以接管已开始的同步。JVM 回归覆盖前台服务启动超时后保留待启动任务，等 Android 完成前台启动再结束。127 项控制器、缓存和组件测试、8 项原生 JVM 测试及手机 TypeScript 检查通过。系统启动回调与协程超时的竞态用 JVM 测试验证。 [Android 服务停止实现](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-16.0.0_r1/services/core/java/com/android/server/am/ActiveServices.java#L6359-L6386)
 - 用 `96b3750e…` 在 Android 16 ARM64、16 KiB 模拟器连续熄屏 266.8 秒。13 次采样均处于强制深度闲置、省电和前台服务运行状态，App PID 保持，PSS 为 145,503–156,080 KiB。重启一台隔离桌面时，另一台维持连接并继续生成回复。重启的桌面就绪后 24.0 秒内沿用原授权重连。切断两路模拟网络和转发 50.1 秒后，恢复模拟蜂窝，从命令发出到两台电脑以原授权恢复约 0.74 秒，期间屏幕保持熄灭。再次断网并强停后，当前会话的新正文和另一会话的已读正文均可打开。两台电脑都退出后，最近对话可显示各自新的锁屏回复摘要。数据走真实 WebRTC，局域网测试地址通过 ADB 映射。 [Android 深度闲置说明](https://developer.android.com/training/monitoring-device-state/doze-standby)
