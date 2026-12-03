@@ -1,3 +1,4 @@
+import { composerObjectReferences } from '../../../shared/composerObjectReferences';
 import { commitDisplayEdit } from './eventBus';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 /**
@@ -207,7 +208,7 @@ export async function sendNow(
   const session = bucket.piSession;
   if (!bucket.workbenchRemoteAssistantId && session?.steer && session.isStreaming !== false) {
     let engineText = content;
-    if (hasWorkerModelMentions(content)) {
+    if (hasWorkerModelMentions(content) || composerObjectReferences(content).length > 0) {
       const context = getSchedulerConnectionContext(session);
       if (!context) throw new Error('Worker model reference: the active turn has no bound workspace source.');
       engineText = await prepareWorkerModelMentions(o.ctx, { workspaceId: wsId, rootId: context.sourceRootId,

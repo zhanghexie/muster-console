@@ -5,7 +5,8 @@ import { parseCompactCommand } from '../../../../shared/compactCommand';
 import { parseWorkbenchCommand } from '../../../../shared/workbenchCommands';
 import type { ChatImageAttachment } from '../../../../shared/types';
 import type { QuickPhrase, TosendItem } from '../../../../shared/composerTools';
-import { HARNESS_COMMAND, RECORD_REQUESTS_COMMAND, isLocalClearCommand, isUnsupportedSlash, type MenuKind } from './composerHelpers';
+import { HARNESS_COMMAND, RECORD_REQUESTS_COMMAND, isLocalClearCommand, isUnsupportedSlash, isDeclaredEngineSlashCommand, type MenuKind } from './composerHelpers';
+import type { ChatEngineSlashCommand } from '../../../../shared/chatSurface';
 import { notifyComposerError } from './composerNotice';
 
 interface Params {
@@ -29,10 +30,15 @@ interface Params {
   setActiveIdx: Dispatch<SetStateAction<number>>;
   applyValue: (next: string) => void;
   applyItem: (idx: number, via?: 'complete' | 'activate') => Promise<void>;
+  cycleMentionFilter?: () => void;
+  canCompletePath: boolean;
   runClear: () => Promise<void>;
   runCompact: (instructions?: string) => Promise<void>;
   toggleModelMenu: () => void;
   openHarness: () => boolean;
+  executeSessionCommand?: (text: string) => boolean;
+  /** Live declarations for this receiving session only; no cached/restored allowlist. */
+  engineSlashCommands?: ReadonlyArray<ChatEngineSlashCommand>;
   enterCmdMode: (kind: 'quickInput') => void;
   onCompact?: import('./composerTypes').Props['onCompact'];
   onRecordRequests?: import('./composerTypes').Props['onRecordRequests'];
@@ -82,10 +88,14 @@ export function useComposerSubmit({
   setActiveIdx,
   applyValue,
   applyItem,
+  cycleMentionFilter,
+  canCompletePath,
   runClear,
   runCompact,
   toggleModelMenu,
   openHarness,
+  executeSessionCommand,
+  engineSlashCommands,
   enterCmdMode,
   onCompact,
   onRecordRequests,
@@ -120,6 +130,11 @@ export function useComposerSubmit({
       return;
     }
     if (text.trim().toLowerCase() === HARNESS_COMMAND && openHarness()) return;
+    if (executeSessionCommand?.(text)) {
+      setMenu(null);
+      applyValue('');
+      return;
+    }
     if (!nativeSlashCommands) {
       if (text.split(/\s/, 1)[0]?.toLowerCase() === RECORD_REQUESTS_COMMAND) {
         const argument = text.slice(RECORD_REQUESTS_COMMAND.length).trim().toLowerCase();
@@ -207,7 +222,8 @@ export function useComposerSubmit({
         await runClear();
         return;
       }
-      if (isUnsupportedSlash(text, !!onCompact, workflowCommands, extensionTask)) {
+      if (isUnsupportedSlash(text, !!onCompact, workflowCommands, extensionTask)
+        && !isDeclaredEngineSlashCommand(text, engineSlashCommands)) {
         notifyComposerError(t('未支持的命令：{{cmd}}（输入 / 查看命令）', { cmd: text.split(/\s/)[0] }));
         return;
       }
@@ -285,21 +301,33 @@ export function useComposerSubmit({
       }
       return;
     }
-    if (menu && itemCount > 0) {
-      if (e.key === 'ArrowDown') {
+    if (menu) {
+      if (e.key === 'Tab' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && cycleMentionFilter) {
+        e.preventDefault();
+        if (!e.repeat) cycleMentionFilter();
+        return;
+      }
+      if (e.key === 'ArrowDown' && itemCount > 0) {
         e.preventDefault();
         setActiveIdx((i) => (i + 1) % itemCount);
         return;
       }
-      if (e.key === 'ArrowUp') {
+      if (e.key === 'ArrowUp' && itemCount > 0) {
         e.preventDefault();
         setActiveIdx((i) => (i - 1 + itemCount) % itemCount);
         return;
       }
-      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         // 连发会在 re-render 前再次 activate：compact() 二次 abort 会掐死第一次摘要
         if (e.repeat) return;
+        if (!itemCount) {
+          // An explicit unsupported host command still reports its existing error. Do not
+          // send empty @ searches, loading skills, or unknown native CLI commands as text.
+          if (menu === 'slash' && !nativeSlashCommands &&
+            isUnsupportedSlash(valueRef.current, !!onCompact, workflowCommands, extensionTask)) void submit();
+          return;
+        }
         void applyItem(activeIdx, 'activate');
         return;
       }
@@ -308,7 +336,7 @@ export function useComposerSubmit({
         setMenu(null);
         return;
       }
-      if (e.key === 'Tab') {
+      if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && itemCount > 0 && (menu !== 'at' || canCompletePath)) {
         e.preventDefault();
         if (e.repeat) return;
         void applyItem(activeIdx, 'complete');

@@ -1,4 +1,5 @@
 import { observedNativeConfigIntent } from '../../shared/nativeSessionConfig';
+import { assertPendingTaskReferencesSupported } from './composerObjectReferences';
 import { deliverAgentMessage, INITIAL_ASSIGNMENT_KEY } from '../messages/deliver';
 import { resumeLegacyGuiAssignment, sendSessionMail } from '../messages/assignment';
 import { holdMailboxWake } from '../messages/wake';
@@ -258,6 +259,7 @@ export async function delegateTask(
 
 async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput): Promise<DelegateTaskResult> {
   const task = input.task?.trim() ?? '';
+  assertPendingTaskReferencesSupported(task);
   if (input.reservedSessionId && !existingHandoverDirectory(app.getPath('userData'), input.reservedSessionId)) {
     throw new Error('交接历史文档不存在，无法创建任务');
   }

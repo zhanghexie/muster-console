@@ -91,4 +91,4 @@
   .worker-routing-item-controls > .worker-routing-buttons { gap: 2px; }
   .worker-routing-item-controls .worker-routing-icon-button { width: 24px; height: 24px; min-height: 24px; }
 }
-.composer-token.is-model .composer-token-label:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; border-radius: var(--radius-small); }
+.composer-token:is(.is-model, .is-object) .composer-token-label:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; border-radius: var(--radius-small); }

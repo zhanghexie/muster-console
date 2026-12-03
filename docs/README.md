@@ -155,7 +155,7 @@
 | [features/client-mode-lease.md](features/client-mode-lease.md) | **clientMode 契约与 task-run 租约**：hello 强校验（`desktop-continuous\|web-remote-replayable` × deliveryProfile 严格配对，六类拒绝码）；owner/lease 词表（acquire/release、stream_mirror_gap/owner_lost）与互斥纯函数（他主未过期拒绝、过期 reclaim）；先立契约不实现全链路 relay |
 | [features/model-providers.md](features/model-providers.md) | **模型服务商配置**：多服务商、Core 官方端点思考档位自动更新、目录未覆盖时的思考映射与方言、调度 Agent `llm.*` 受控读写 |
 | [features/model-parameters.md](features/model-parameters.md) | **通用模型参数**：运行时/模型声明任意档位；显示名称、顺序、合法映射与范围默认配置；会话独立覆盖、忙时冻结、next-turn/reconnect、Pi/Cursor/Codex 与注册 worker 同合同 |
-| [features/worker-routing.md](features/worker-routing.md) | **Worker 自动派活与候选池**：全局默认与工作区覆盖、低／中／高／极高与特殊功能、候选顺序、冷却和受控交接、`/harness` 配置胶囊 |
+| [features/worker-routing.md](features/worker-routing.md) | **Worker 自动派活与候选池**：全局默认与工作区覆盖、低／中／高／极高与特殊功能、候选顺序、冷却和受控交接、`@Harness` 配置胶囊 |
 | [features/capability-management.md](features/capability-management.md) | **能力管理（仅设置）**：Skills/MCP/应用能力/宿主接入四分类与 CLI 基础自动配置；技能发现/关联/同名比较、宿主公共技能只读、折叠诊断；MCP 宿主中转与独立握手；从运行真源投影直接工具/域入口/内部动作，角色与暴露筛选、统一设置控件及窄屏详情 |
 | [features/mcp-settings.md](features/mcp-settings.md) | **MCP 设置**：全局/项目同名覆盖与宿主中转；Claude/Codex SDK、Cursor ACP 与 CLI 原生配置；连接预算、冷却、断线、stderr、结果截断与 SSE 回落 |
 | [features/inbound-mcp.md](features/inbound-mcp.md) | **CLI 入站 stdio MCP**：pty Worker 白名单工具经 MCP 原生发现；启动幂等自动配置、OpenCode V1/V2/JSONC 适配、独立宿主接入页失败告警与重试；HTTP 鉴权查询工具和调用兜底 |
@@ -182,6 +182,7 @@
 
 ## 方案与计划（plans/）
 
+- [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
 - [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
 - [审批迁移到常规 Pi 会话](plans/safety-native-pi-session.md)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)

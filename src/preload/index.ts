@@ -226,6 +226,10 @@ const api = {
     touchUsed: (id: string) => ipcRenderer.send('sessions:touch-used', id),
     archivedTerminalHistory: (id: string): Promise<string> => ipcRenderer.invoke('sessions:archivedTerminalHistory', id),
     deletePreview: (id: string): Promise<import('../shared/sessionLifecycle').SessionDeletePreview> => ipcRenderer.invoke('sessions:deletePreview', id),
+    previewArchiveDelete: (id: string, workspaceId: string): Promise<import('../shared/sessionLifecycle').SessionDeletePreview> =>
+      ipcRenderer.invoke('sessions:previewArchiveDelete', id, workspaceId),
+    archiveAndDelete: (id: string, workspaceId: string, options: import('../shared/sessionLifecycle').SessionDeleteOptions): Promise<void> =>
+      ipcRenderer.invoke('sessions:archiveAndDelete', id, workspaceId, options),
     cleanupArchivedWorktree: (id: string): Promise<{ ok: boolean; message?: string }> => ipcRenderer.invoke('sessions:cleanupArchivedWorktree', id),
     close: (id: string, options?: import('../shared/sessionLifecycle').SessionDeleteOptions) => ipcRenderer.invoke('sessions:close', id, options),
     setConfigurePermissions: (sessionId: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> =>
@@ -886,9 +890,10 @@ const api = {
     listFiles: (
       workspaceId?: string,
       query?: string,
-      requestId?: string
-    ): Promise<{ files: WorkspaceFileEntry[]; } & Partial<WorkspaceQueryResult<WorkspaceListedFile>>> =>
-      ipcRenderer.invoke('workspace:listFiles', workspaceId, query, requestId)
+      requestId?: string,
+      options?: { rootId?: string }
+    ): Promise<{ files: WorkspaceFileEntry[]; directory?: WorkspaceFileEntry } & Partial<WorkspaceQueryResult<WorkspaceListedFile>>> =>
+      ipcRenderer.invoke('workspace:listFiles', workspaceId, query, requestId, options)
   },
   workspaceBookmarks: {
     read: (workspaceId: string): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>

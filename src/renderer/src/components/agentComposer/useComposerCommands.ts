@@ -5,14 +5,20 @@ import type { MenuKind, SlashItem } from './composerHelpers';
 import { notifyComposerError } from './composerNotice';
 import type { InsertTokenSpec } from '../ComposerEditable';
 import type { Props } from './composerTypes';
+import type { ComposerSessionAction } from './useComposerSessionActions';
+import type { ComposerMentionAction, ComposerMentionItem } from './useComposerSlashMenu';
+import { encodeComposerObjectReference } from '../../../../shared/composerObjectReferences';
 
 interface Params {
   menu: MenuKind;
   setMenu: (menu: MenuKind) => void;
   slashItems: SlashItem[];
-  atItems: WorkspaceFileEntry[];
+  mentionItems: ComposerMentionItem[];
   activeIdx: number;
   replaceTrigger: (replacement: string | InsertTokenSpec) => void;
+  completePath: () => boolean;
+  activateMentionAction: (item: ComposerMentionAction) => boolean;
+  executeSessionAction?: (action: ComposerSessionAction) => boolean;
   openHarness: () => boolean;
   applyValue: (next: string) => void;
   enterCmdMode: (kind: 'quickInput') => void;
@@ -24,6 +30,7 @@ interface Params {
   onStop?: () => void;
   skillSelection?: (item: SlashItem) => InsertTokenSpec | null;
   fileSelection?: (file: WorkspaceFileEntry) => InsertTokenSpec | null;
+  durableFiles?: boolean;
 }
 
 /** 斜杠菜单条目执行（applyItem）与两段共用的本地动作：手动清空共舞 runClear、
@@ -32,9 +39,12 @@ export function useComposerCommands({
   menu,
   setMenu,
   slashItems,
-  atItems,
+  mentionItems,
   activeIdx,
   replaceTrigger,
+  completePath,
+  activateMentionAction,
+  executeSessionAction,
   openHarness,
   applyValue,
   enterCmdMode,
@@ -45,7 +55,7 @@ export function useComposerCommands({
   onLocalCommand,
   onStop,
   skillSelection,
-  fileSelection
+  fileSelection, durableFiles = true
 }: Params): {
   clearing: boolean;
   runClear: () => Promise<void>;
@@ -92,6 +102,11 @@ export function useComposerCommands({
     if (menu === 'slash') {
       const item = slashItems[idx];
       if (!item) return;
+      if (item.sessionAction) {
+        if (via === 'complete') replaceTrigger(item.label + ' ');
+        else if (executeSessionAction?.(item.sessionAction)) replaceTrigger('');
+        return;
+      }
       if (item.action === 'harness') {
         openHarness();
         return;
@@ -171,14 +186,40 @@ export function useComposerCommands({
       return;
     }
     if (menu === 'at') {
-      const file = atItems[idx];
-      if (!file) return;
+      if (via === 'complete') {
+        completePath();
+        return;
+      }
+      const item = mentionItems[idx];
+      if (!item) return;
+      if (!('file' in item)) {
+        if (item.id === 'harness') openHarness();
+        else activateMentionAction(item);
+        return;
+      }
+      const { file } = item;
+      if (file.fileRef && durableFiles) {
+        // Preserve the surface's existing engine-facing wire style, while the draft
+        // keeps root identity and object kind for restore/navigation/revalidation.
+        const legacy = fileSelection?.(file);
+        if (fileSelection && !legacy) { notifyComposerError(t('文件完整路径不可用，请完全重启应用后重试')); return; }
+        const reference = { kind: 'file' as const, ...file.fileRef, title: (file.displayPath ?? file.path) + (file.isDirectory ? '/' : ''),
+          directory: !!file.isDirectory, rootsRevision: file.rootsRevision,
+          format: legacy?.serializedText?.startsWith('[File:') ? 'file' as const : 'at' as const };
+        replaceTrigger({ type: 'object', label: '@' + reference.title, serializedText: encodeComposerObjectReference(reference) });
+        return;
+      }
       // 文件引用插成原子胶囊：路径不可劈开编辑（序列化仍为 `@path `）
       if (fileSelection) {
         const replacement = fileSelection(file);
         if (replacement) replaceTrigger(replacement);
         else notifyComposerError(t('文件完整路径不可用，请完全重启应用后重试'));
-      } else replaceTrigger({ type: 'file', path: file.absolutePath ?? file.path, label: `@${file.displayPath ?? file.path}` });
+      } else {
+        const path = file.absolutePath ?? file.path;
+        const displayPath = file.displayPath ?? file.path;
+        replaceTrigger({ type: 'file', path, label: '@' + displayPath + (file.isDirectory ? '/' : ''),
+          ...(file.isDirectory ? { serializedText: '@' + path.replace(/[\\/]?$/, '/') } : {}) });
+      }
     }
   };
 

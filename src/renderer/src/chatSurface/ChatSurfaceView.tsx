@@ -553,6 +553,7 @@ export function ChatSurfaceView(props: {
   const composer = (
     <AgentComposer
       workspaceId={props.workspaceId ?? surface.sessionId}
+      sessionId={gui ? surface.sessionId : undefined}
       workerRoutingScope={props.remindersEnabled === false || isWebGateway() ? undefined : gui
         ? workerRoutingScopeForSession(avatarWorkspace, avatarSession)
         : s.status?.workerRoutingScope ?? workerRoutingScope(avatarWorkspace)}

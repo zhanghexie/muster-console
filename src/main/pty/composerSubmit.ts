@@ -1,3 +1,4 @@
+import { composerObjectReferences } from '../../shared/composerObjectReferences';
 import { desktopTurnGrants } from '../desktop/turnGrant';
 import fs from 'node:fs';
 import type { AppContext } from '../context';
@@ -39,12 +40,12 @@ export function createCliComposerSubmitter(ctx: AppContext, prepareInput?: Prepa
       if (!ctx.sessions.get(sessionId)) return { ok: false, error: t('会话已删除') };
       if (!sessionCanReceive()) return { ok: false, error: t('CLI 会话不可用') };
       const paste = await ctx.sessions.pasteInput(runtime);
-      if (hasWorkerModelMentions(text)) {
+      if (hasWorkerModelMentions(text) || composerObjectReferences(text).length > 0) {
         const binding = ctx.sessions.getCliWorkspaceContext(sessionId);
         const context = binding?.workspaceContext;
         const workspaceId = context?.workspaceId ?? session.workspaceId;
         if (!workspaceId) return { ok: false, error: 'Worker model reference: the terminal has no bound workspace source.' };
-        const checked = await prepareWorkerModelMentions(ctx, { workspaceId, rootId: context?.sourceRootId ?? session.sourceRoot?.rootId,
+        const checked = await prepareWorkerModelMentions(ctx, { sessionId, workspaceId, rootId: context?.sourceRootId ?? session.sourceRoot?.rootId,
           rootsRevision: context?.rootsRevision, cwd: session.sourceRoot?.cwd ?? context?.cwd ?? session.cwd,
           capturedSource: session.sourceRoot }, text, 'worker');
         if (ctx.sessions.getCliWorkspaceContext(sessionId) !== binding)

@@ -1,3 +1,4 @@
+import { composerObjectReferences } from '../../../shared/composerObjectReferences';
 import { isOpen, materializeForExecution } from './lifecycle';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 /**
@@ -223,12 +224,12 @@ async function sendInner(
     // skill 正文装配与首发同源（/skill: + 点名即加载；steer 沿用本回合预算）
     let engineText = trimmed;
     let referenceContext: SessionEntry['turnWorkspaceContext'];
-    if (!opts?.host && !msgSource && !opts?.fromInject && ordinarySteer && hasWorkerModelMentions(trimmed)) {
+    if (!opts?.host && !msgSource && !opts?.fromInject && ordinarySteer && (hasWorkerModelMentions(trimmed) || composerObjectReferences(trimmed).length > 0)) {
       const context = entry.turnWorkspaceContext;
       if (!context) return { ok: false, error: 'Worker model reference: the active turn has no bound workspace source.' };
       try {
         const source = host.ctx.sessions.get(sessionId)?.sourceRoot;
-        engineText = await prepareWorkerModelMentions(host.ctx, { workspaceId: context.workspaceId, rootId: context.sourceRootId,
+        engineText = await prepareWorkerModelMentions(host.ctx, { sessionId, workspaceId: context.workspaceId, rootId: context.sourceRootId,
           rootsRevision: context.rootsRevision, cwd: source?.cwd ?? context.cwd, capturedSource: source }, trimmed, 'worker');
       } catch (error) { return { ok: false, error: errorMessage(error) }; }
       if (entry.busy && entry.turnWorkspaceContext !== context)

@@ -31,7 +31,8 @@ composer-contenteditable-plan。
 | `src/shared/composerSkills.ts` | 技能菜单收录 + `/skill:name` 展开（与 Pi `_expandSkillCommand` 同形态；`test/composer-skills.mjs`） |
 | `src/renderer/src/components/ComposerImageStrip.tsx` | 输入凹槽内待发图片条：缩略图点开 ImageLightbox，× 移除 |
 | `src/shared/composerTokens.ts` | 纯文本→token 分段（草稿/外部写入重建 DOM 时定位 批注N），`test/composer-tokens.mjs` 锁行为 |
-| `src/shared/workerModelMention.ts` · `agentComposer/useComposerModelMention.ts` | 模型引用的可持久化表示、编辑和发送前校验 |
+| `src/shared/workerModelMention.ts` · `agentComposer/useComposerModelMention.ts` | Harness 委派引用的持久表示、编辑和发送前校验 |
+| `src/shared/composerObjectReferences.ts` · `src/main/tasks/composerObjectReferences.ts` | 会话和打开的页签引用的紧凑序列化、实际提交时的校验与展开 |
 | `src/renderer/src/chatSurface/useSessionNotes.ts` | 批注编排：token 进草稿（经重建渲成胶囊）、对账双删、发送展开 |
 | `src/renderer/src/styles/chat.css` | `.composer-editable` 排版（与旧 textarea 逐项对齐）与 data-empty placeholder |
 | `src/renderer/src/styles/float.css` | `.composer-token` 原子胶囊样式（note 绿 / file 蓝 / skill 紫，悬浮 × ） |
@@ -54,15 +55,18 @@ composer-contenteditable-plan。
 - **外部写入**（草稿事件 / composerInsert / 快捷短语 / 清空）：`applyValue` 回写 state，
   并经 handle `setText` 命令式重建——因为 value 可能已是目标串（按键没回写），React
   bail 不会触发 `value` effect。`value` prop ≠ `emittedRef` 时也会重建（草稿回灌）。
-- **GUI/调度发送契约**：serialize 产物是「批注N / `@path ` / `/skill:name `」纯文本；
-  发送前由 `noteAnnotations` 按完整 token 单次展开，避免编号 1 匹配编号 10、或递归替换引文内文字。
+- **GUI/调度发送契约**：草稿序列化为纯文本，保存批注编号、对象引用和 `/skill:name`。
+  发送前由 `noteAnnotations` 按完整 token 单次展开，避免编号 1 匹配编号 10、或递归替换引文内文字。桌面端拾取的文件在宿主校验后展开成路径。
   手动入队先固化正文和 `noteDraft`，取回时恢复批注表并避让编号；队列正文发送不再展开，
-  见 [send-queue-panel.md](send-queue-panel.md)。菜单插引用 = token 节点 + 一个空格文本
-  （保持 `@path ` 形态）；草稿回灌时 @path 不反向 token 化（无法校验路径真伪）。
+  见 [send-queue-panel.md](send-queue-panel.md)。菜单插引用 = token 节点 + 一个空格文本。Web 网关、新建任务和旧草稿沿用已有路径格式。
 
 ## 交互与已知边界
 
-- **多根 @ 引用**：`workspace.listFiles` 按所有登记源根有界查询；候选以 FileRef 为 key，多根标签使用 `根名/相对路径`，副文本显示完整来源路径。胶囊 label 与 `data-token` 分离，发送仍为 `@源根绝对路径 `，同名相对文件不会混淆。80ms 防抖请求带 requestId；查询改变、菜单关闭/卸载和源根版本变化取消旧请求，并丢弃晚到结果。根级失败保留其余候选并提示来源，截断提示缩小范围；多根下拒绝没有 FileRef 的旧候选。队列/草稿仍保留纯文本且不反向 token 化 @ 引用。
+- **多根 @ 引用**。路径搜索返回文件与文件夹，包括空文件夹。候选按 FileRef 区分同名项，显示名称、父目录和有歧义时的源根。Tab 补全当前路径，选定源根后继续在该根内查询。Enter 插入高亮的引用，目录继续保留尾随 `/`。目录进入箭头与 Tab 等价。搜索状态、根级失败和部分结果显示在菜单内，普通 Enter 在等待结果时保留草稿。查询改变、菜单关闭或根版本变化会取消未完成的请求并丢弃晚到结果。桌面端文件引用在现有草稿内保留 FileRef 与对象类型，点击胶囊时校验后打开文件或定位目录。发送前宿主根据接收者范围复核，发给引擎的是绝对路径，CLI 保留自身的文件标记格式。 [文件搜索](files-panel.md#数据流--ipc)
+- **@ 筛选与 Harness**。支持会话和页签引用的输入面将「全部、文件、会话、页签」固定在候选列表上方。已有正文、输入关键词、进入目录、等待查询或没有结果时都能切换。点击筛选或在输入框按 Shift+Tab，沿同一顺序循环，保留当前关键词和其余草稿。文件档内的 Tab 补全与返回上一级保留文件档。「全部」档的裸 `@` 以及 `@harness`、`@委派`、`@codex`、`@deepseek` 等匹配引擎或当前模型的查询，把「选择 Harness…」排在第一项，Enter 可打开，匹配的文件和会话继续出现在列表里。关键词匹配使用已知引擎目录和输入面现有元数据。 [Worker 委派配置](worker-routing.md)
+- **会话操作**。在草稿起始处输入 `/`，连接到真实工作会话的 Composer 可选归档、重命名、置顶和取消置顶。重命名弹窗使用全宽名称输入框，打开时聚焦并选中原名称，可直接键入替换。Enter 保存，取消保留原草稿。`/delete` 预览当前输入框所属会话的删除范围和中断影响，确认后由主进程先归档再永久删除。常用宿主命令在当前会话可用时拥有对应名称与别名，菜单省去同名引擎候选。菜单动作只消费触发段，关闭或切换会话会取消未提交的对话框。 [会话生命周期](session-model.md#81-归档后的会话选择)
+- **会话和页签引用**。`@会话` 与 `@页签` 从当前工作区的可见会话与公开工作面快照中选取。被打开的文件复用文件候选和源根范围。会话与实时页签各保留定位所需的字段，草稿及队列继续使用原有正文存储，恢复时呈现胶囊。实际提交时宿主重新检查接收者、对象及权限，模型可通过现有会话观察或工作面工具按需读取。网页用页签身份、浏览器实例和地址摘要核对导航，地址与页面内容留在浏览器。每条提交至多 40 个对象引用。 [会话观察](scheduler-observe.md) · [工作面页签](right-workspace-tabs.md)
+- **新建任务**。文件和目录仍可搜索、补全并按路径发送。会话、页签与可恢复的文件胶囊需要已存在的接收会话，发送时才能复核接收者实际可读范围。
 
 - 换行的发送/草稿契约统一为 `\n`。Enter 发送/选择候选，Shift+Enter 换行。会话忙时，
   纯文本 Enter 和显示中的发送按钮优先请求现有原生插话；Ctrl+Enter / Cmd+Enter 沿用普通发送
@@ -191,7 +195,7 @@ wrap 宽度（2026-10-10 用户定稿）：`min(阅读上限+2*cover, 100% - 2*d
 
 ## Worker 模型引用
 
-在工作台调度、GUI 会话和受管 CLI 输入区键入 `/harness`。从斜杠菜单点击命令或按 Enter、Tab，打开与新建任务和当前会话模型共用的选择器。上下移动当前列，右键进入下一列，左键返回。最后有效列的 Enter 确认，`/` 聚焦搜索。GUI 与 CLI 分开选型，来源从当前会话或调度的可信工作目录取得。Escape 保留草稿并恢复焦点。IME 合成提交后显示命令候选，`@` 继续搜索工作区文件。
+在工作台调度、GUI 会话和受管 CLI 输入区键入 `@harness`，选择「选择 Harness…」或按 Enter 打开与新建任务和当前会话模型共用的选择器。上下移动当前列，右键进入下一列，左键返回。最后有效列的 Enter 确认，`/` 聚焦搜索。GUI 与 CLI 分开选型，来源从当前会话或调度的可信工作目录取得。Escape 保留草稿并恢复焦点。IME 合成提交后显示候选。精确提交旧的 `/harness` 仍可打开选择器。 [Worker 委派配置](worker-routing.md)
 
 在普通 Core 会话、扩展 AI 侧栏和调度 Agent 输入区，`/record-requests` 在本地启动[请求录制](model-request-viewer.md)并打开面板。点击输入框右上角的「录制中」可重开面板。Tab 可补全命令，再追加 `view` 查看历史。
 

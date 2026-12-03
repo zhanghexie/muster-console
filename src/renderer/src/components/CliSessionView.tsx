@@ -1,8 +1,11 @@
+import { composerObjectReferences, encodeComposerObjectReference } from '../../../shared/composerObjectReferences';
+import { validateComposerObjectReference, navigateComposerObjectReference } from './agentComposer/composerObjectNavigation';
 import { ErrorTip } from './ErrorTip';
 import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SessionMeta } from '../../../shared/types';
-import { useUiStore, useWorkspaceStore } from '../store';
+import { useSessionStore, useUiStore, useWorkspaceStore } from '../store';
+import { useComposerSessionActions } from './agentComposer/useComposerSessionActions';
 import { useSessionNotes } from '../chatSurface/useSessionNotes';
 import { TerminalView, type TerminalScanRequest } from './TerminalView';
 import { ComposerEditable, type ComposerEditableHandle } from './ComposerEditable';
@@ -58,8 +61,9 @@ function ComposerToggleGlyph({ open, charging }: { open: boolean; charging: bool
 /** CLI 保持完整终端尺寸；工作台输入区由可拖动贴边胶囊展开。 */
 export function CliSessionView({ session, visible, style, skillTarget }: Props): React.JSX.Element {
   const { t } = useTranslation();
-  const { flashTip, requestOpenWorkspaceFile } = useUiStore();
+  const { flashTip, requestOpenWorkspaceFile, requestShowWorkspace } = useUiStore();
   const { workspaces } = useWorkspaceStore();
+  const { sessions } = useSessionStore();
   const viewRef = useRef<HTMLDivElement>(null);
   const editableRef = useRef<ComposerEditableHandle>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -106,6 +110,8 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
   const [activeIdx, setActiveIdx] = useState(0);
   const menus = useComposerMenus(undefined);
   const composerActive = open && visible;
+  const sessionActions = useComposerSessionActions({ workspaceId: session.workspaceId ?? null, sessionId: session.id,
+    sessions, enabled: composerActive && !isWebGateway() && !!session.runtime && session.launchKind !== 'shell' });
   const qip = useQuickInputPhrases({ value: draft.value, applyValue: draft.applyValue, setMenu, editableRef, active: composerActive });
   if (!composerActive && menu) setMenu(null);
   if (!composerActive && menus.showPlusMenu) menus.setShowPlusMenu(false);
@@ -114,9 +120,21 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
   const modelMention = useComposerModelMention({ scope: isWebGateway() ? undefined : scope, bucket: draftKey, editableRef, active: visible && open });
   const slash = useComposerSlashMenu({ workspaceId: session.workspaceId ?? null, menu, setMenu, query, setQuery,
     triggerStart, setTriggerStart, activeIdx, setActiveIdx, surfaceKind: 'gui-session', skillTarget: skillTarget ?? `runtime:${session.runtime ?? 'unknown'}`,
-    cliInput: true, sessionId: session.id, editableRef, onOpenHarness: modelMention.available ? modelMention.open : undefined });
-  const cmds = useComposerCommands({ menu, setMenu, slashItems: slash.slashItems, atItems: slash.atItems, activeIdx,
-    replaceTrigger: slash.replaceTrigger, openHarness: () => slash.openHarness('trigger'),
+    cliInput: true, sessionId: session.id, editableRef, onOpenHarness: modelMention.available ? modelMention.open : undefined,
+    sessionItems: sessionActions.items, objectReferences: !isWebGateway() });
+  const cmds = useComposerCommands({ menu, setMenu, slashItems: slash.slashItems, mentionItems: slash.mentionItems, activeIdx,
+    replaceTrigger: slash.replaceTrigger, completePath: slash.completePath, openHarness: () => slash.openHarness('trigger'),
+    activateMentionAction: item => {
+      if (item.id === 'include-archived') { slash.toggleArchived(); return true; }
+      if (item.disabledReason) { setError(t(item.disabledReason)); return true; }
+      const reference = item.object?.reference;
+      if (!reference) return false;
+      if (!validateComposerObjectReference(reference, session.workspaceId ?? null, sessions, workspaces)) { setError(t('引用已失效，请重新选择')); return true; }
+      slash.replaceTrigger({ type: 'object', label: '@' + reference.title, serializedText: encodeComposerObjectReference(reference) });
+      return true;
+    },
+    executeSessionAction: sessionActions.execute,
+    durableFiles: !isWebGateway(),
     applyValue: draft.applyValue, enterCmdMode: qip.enterCmdMode,
     toggleModelMenu: menus.toggleModelMenu, onClear: async () => {},
     skillSelection: item => item.skillFilePath ? { type: 'skill', name: item.id.slice('skill:'.length),
@@ -124,7 +142,8 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
     fileSelection: file => {
       const path = file.absolutePath;
       if (!path) return null;
-      return { type: 'file', path, label: `@${file.displayPath ?? file.path}`, serializedText: composerFileReference(path) };
+      return { type: 'file', path, label: '@' + (file.displayPath ?? file.path) + (file.isDirectory ? '/' : ''),
+        serializedText: composerFileReference(file.isDirectory ? path.replace(/[\\/]?$/, '/') : path) };
     }
   });
   const openForInsert = useCallback(() => setComposerOpen(true), [setComposerOpen]);
@@ -206,6 +225,9 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
 
   const sendToCli = async (text: string, attachments?: ChatImageAttachment[]): Promise<boolean> => {
     setError('');
+    if (composerObjectReferences(text).some(item => (item.reference.kind !== 'file' && isWebGateway()) || !validateComposerObjectReference(item.reference, session.workspaceId ?? null, sessions, workspaces))) {
+      setError(t('引用已失效，请移除或重新选择')); return false;
+    }
     if (!await modelMention.validate(text)) return false;
     try {
       const expanded = notes.expandForSend(text);
@@ -227,8 +249,9 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
   const send = useComposerSubmit({ cmdMode: qip.cmdMode, qipFiltered: qip.qipFiltered, qipActive: qip.qipActive,
     setQipActive: qip.setQipActive, insertPhrase: qip.insertPhrase, exitCmdMode: qip.exitCmdMode,
     valueRef: draft.valueRef, busy: false, clearing: imgs.loading || cmds.clearing, images: imgs.images, setImages: imgs.setImages,
-    menu, setMenu, itemCount: slash.itemCount, activeIdx, setActiveIdx, applyValue: draft.applyValue,
-    applyItem: cmds.applyItem, openHarness: () => slash.openHarness('draft'), runClear: cmds.runClear, runCompact: cmds.runCompact, toggleModelMenu: menus.toggleModelMenu,
+    menu, setMenu, itemCount: slash.itemCount, activeIdx, setActiveIdx: slash.highlight, applyValue: draft.applyValue,
+    applyItem: cmds.applyItem, cycleMentionFilter: slash.cycleMentionFilter, canCompletePath: slash.canCompletePath, openHarness: () => slash.openHarness('draft'),
+    executeSessionCommand: sessionActions.executeText, runClear: cmds.runClear, runCompact: cmds.runCompact, toggleModelMenu: menus.toggleModelMenu,
     enterCmdMode: qip.enterCmdMode, onSend: sendToCli, tosend: [], addTosend: () => {},
     nativeSlashCommands: true, preserveWhitespace: true });
   const [selection, setSelection] = useState<{ messageId: string; index: number } | null>(null);
@@ -281,12 +304,17 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
                 fileInputRef={fileInputRef} onPickFiles={imgs.addImageFiles}/>
               <div className="composer-ta-wrap">
                 <ComposerEditable ref={editableRef} value={draft.value} noteTokens={notes.tokens} disabled={send.submitting}
+                  suggestionListId={menu ? slash.listId : undefined}
+                  activeSuggestionId={menu && slash.itemCount > 0 ? slash.listId + '-' + activeIdx : undefined}
                   placeholder={qip.cmdMode ? t('输入即搜索，↑↓ 选择，Enter 插入') : t('输入内容，Enter 发送到 CLI')}
                   onChange={inserts.onEditorChange} onCaretMove={inserts.onEditorCaretMove}
                   onFocus={() => setLastFocusedDraftBucket(draftKey)}
                   onPasteFiles={imgs.addImageFiles} onPasteNativeFiles={imgs.pasteNativeFiles}
                   onNoteTokenClick={notes.onTokenClick} onNoteTokenDelete={notes.onTokenDelete}
                   onModelTokenClick={modelMention.open}
+                  onObjectTokenClick={reference => { void navigateComposerObjectReference(reference, session.workspaceId ?? null, sessions, {
+                    workspaces, openFile: requestOpenWorkspaceFile, showWorkspace: requestShowWorkspace
+                  }).catch(error => setError(String(error))); }}
                   onKeyDown={event => {
                     if (event.nativeEvent.isComposing) return;
                     send.onKeyDown(event);
@@ -364,8 +392,12 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
     <div ref={popupHostRef} className={`cli-composer-popover${placement.popupBelow ? ' is-below' : ''}`} style={placement.popupStyle}
       aria-hidden={!displayOpen || holdActive || !visible} {...(!displayOpen || holdActive || !visible ? { inert: '' } : {})}>
       {triggerPresence.mounted && triggerSnapshot ? <ComposerTriggerMenu menu={triggerSnapshot} slashItems={slash.slashItems}
-        atItems={slash.atItems} activeIdx={activeIdx} menuRef={slash.menuRef} workspaceId={session.workspaceId ?? null}
-        onHover={setActiveIdx} onApply={index => void cmds.applyItem(index)} presence={triggerPresence}/> : null}
+        mentionItems={slash.mentionItems}
+        pathQuery={slash.pathQuery} fileLoading={slash.fileLoading} fileStatus={slash.fileStatus}
+        activeIdx={activeIdx} menuRef={slash.menuRef} listId={slash.listId} workspaceId={session.workspaceId ?? null}
+        onHover={slash.highlight} onApply={index => void cmds.applyItem(index)} onComplete={slash.completePath} canCompletePath={slash.canCompletePath}
+        onPathBack={slash.pathBack} mentionFilter={slash.mentionFilter} onMentionFilter={slash.selectMentionFilter}
+        presence={triggerPresence}/> : null}
       <ComposerQuickInputPanel presence={qip.qipPresence} qipRef={qip.qipRef} qipEdit={qip.qipEdit}
         setQipEdit={qip.setQipEdit} qipFiltered={qip.qipFiltered} phrasesCount={qip.phrases.length}
         qipActive={qip.qipActive} setActive={qip.setQipActive} qipKeyRef={qip.qipKeyRef} qipValueRef={qip.qipValueRef}
@@ -373,6 +405,7 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
         onDelete={id => qip.setPhrases(previous => removeQuickPhrase(previous, id))}/>
     </div>
     <WorkerTargetDialog mention request={modelMention.request} onClose={modelMention.close} onSelect={modelMention.apply} />
+    {sessionActions.node}
     {notePresence.mounted && noteSnapshot ? <div className="msg-note-bubble mp-pop cli-terminal-note" {...notePresence.spread}
       data-mp-stage={displayOpen ? notePresence.stage : 'out'} aria-hidden={!displayOpen || holdActive || notePresence.stage === 'out'}
       {...(!displayOpen || holdActive || notePresence.stage === 'out' ? { inert: '' } : {})}>

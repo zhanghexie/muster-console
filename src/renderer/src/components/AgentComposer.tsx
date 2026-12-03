@@ -21,10 +21,16 @@ import { useQuickInputPhrases } from './agentComposer/useQuickInputPhrases';
 import { useComposerMenus } from './agentComposer/useComposerMenus';
 import { useComposerSlashMenu } from './agentComposer/useComposerSlashMenu';
 import { useComposerCommands } from './agentComposer/useComposerCommands';
+import { useComposerSessionActions } from './agentComposer/useComposerSessionActions';
+import { useSessionStore, useWorkspaceStore, useUiActionsStore } from '../store';
+import { isWebGateway } from '../webGatewayEnvironment';
 import { useComposerSubmit } from './agentComposer/useComposerSubmit';
 import { useComposerModelMention } from './agentComposer/useComposerModelMention';
 import { WorkerTargetDialog } from './workerRouting/WorkerTargetDialog';
 import { hasWorkerModelMentions, serializeWorkerModelMentions, summarizeWorkerModelMentions } from '../../../shared/workerModelMention';
+import { composerObjectReferences, encodeComposerObjectReference, summarizeComposerObjectReferences } from '../../../shared/composerObjectReferences';
+import { validateComposerObjectReference, navigateComposerObjectReference } from './agentComposer/composerObjectNavigation';
+import { getChatCapabilities, isChatRuntimeId } from '../../../shared/agentRuntimeCapabilities';
 import { useComposerInsertions } from './agentComposer/useComposerInsertions';
 import { ComposerEditable, type ComposerEditableHandle } from './ComposerEditable';
 import { QueueSendPanel } from './QueueSendPanel';
@@ -53,7 +59,7 @@ export { getLastFocusedDraftBucket } from './agentComposer/focusBucket';
 export type { ComposerPreset, ComposerPresetItem } from './agentComposer/composerTypes';
 
 function AgentComposerInner({
-  workspaceId, creation,
+  workspaceId, sessionId, creation,
   workerRoutingScope,
   reminders,
   requestRecordingShortcut,
@@ -113,6 +119,14 @@ function AgentComposerInner({
   chatStatus
 }: Props): React.JSX.Element {
   const { t } = useTranslation();
+  const { sessions } = useSessionStore();
+  const { workspaces } = useWorkspaceStore();
+  const { requestOpenWorkspaceFile, requestShowWorkspace } = useUiActionsStore();
+  const receiverRuntime = sessions.find(s => s.id === sessionId)?.runtime;
+  const objectsAvailable = !creation && !isWebGateway() && (surfaceKind === 'dispatch' || !!receiverRuntime &&
+    (!isChatRuntimeId(receiverRuntime) || getChatCapabilities(receiverRuntime).hostToolsAvailable !== false));
+  const sessionActions = useComposerSessionActions({ workspaceId, sessionId, sessions,
+    enabled: !creation && interactionActive && !disabled && !isWebGateway() && (!!sessionId || surfaceKind === 'dispatch') });
   const draftBucket = creation ? null : draftKey ?? workspaceId;
   const inputPendingQuestion = !!pendingQuestion;
   const backgroundBusy = surfaceKind === 'dispatch' && busy && !!schedulerBackground;
@@ -136,14 +150,26 @@ function AgentComposerInner({
     modelMention.onDraftChange(text);
   } });
   const modelMention = useComposerModelMention({ scope: workerRoutingScope, bucket: draftBucket, editableRef, active: interactionActive && !disabled });
+  const validateObjects = (text: string): boolean => {
+    if (creation && composerObjectReferences(text).length > 0) {
+      notifyComposerError(t('新建任务尚无可校验的接收会话，请重新选择文件引用或在会话创建后引用对象'));
+      return false;
+    }
+    if (composerObjectReferences(text).some(item => (item.reference.kind !== 'file' && !objectsAvailable) || !validateComposerObjectReference(item.reference, workspaceId, sessions, workspaces))) {
+      notifyComposerError(t('引用已失效或接收者无法读取，请移除或重新选择'));
+      return false;
+    }
+    return true;
+  };
   const validateSend = (send: Props['onSend']): Props['onSend'] => (text, images) =>
-    hasWorkerModelMentions(text) ? modelMention.validate(text).then(valid => valid && send(text, images)) : send(text, images);
+    !validateObjects(text) ? Promise.resolve(false) : hasWorkerModelMentions(text) ? modelMention.validate(text).then(valid => valid && send(text, images)) : send(text, images);
   const sendDraft = validateSend(onSend);
   const sendQueued = validateSend(onSendResolved ?? onSend);
   const sendNow = onSendNowResolved ?? onSendNow;
   const steerOnEnter = !!onSendNow && !creation && busy && !backgroundBusy && !inputPendingQuestion && imgs.images.length === 0;
   const sendDraftNow = async (text: string): Promise<boolean> => {
     if (!onSendNow) return false;
+    if (!validateObjects(text)) return false;
     const resolvedText = resolveSendNowText?.(text) ?? text;
     if (hasWorkerModelMentions(text) && !await modelMention.validate(text)) return false;
     const result = await onSendNow(resolvedText).catch(() => 'failed');
@@ -161,7 +187,7 @@ function AgentComposerInner({
     if (fallbackText === null || !onSendNowFallback) return;
     try {
       const text = method === 'mail' ? serializeWorkerModelMentions(fallbackText, 'worker') : fallbackText;
-      const ok = await modelMention.validate(fallbackText) && await onSendNowFallback(text, method);
+      const ok = validateObjects(fallbackText) && await modelMention.validate(fallbackText) && await onSendNowFallback(text, method);
       settleFallback(ok ? 'sent' : 'failed');
     } catch {
       settleFallback('failed');
@@ -187,7 +213,7 @@ function AgentComposerInner({
   const queue = useTosendQueue({
     draftBucket, enabled: !creation,
     editableRef,
-    onSendNow: sendNow ? text => hasWorkerModelMentions(text)
+    onSendNow: sendNow ? text => !validateObjects(text) ? Promise.resolve('failed' as const) : hasWorkerModelMentions(text)
       ? modelMention.validate(text).then(valid => valid ? sendNow(text) : 'failed')
       : sendNow(text) : undefined,
     onSendNowFallback: onSendNowFallback ? async text => await requestFallback(text) === 'sent' ? 'sent' : 'failed' : undefined,
@@ -233,21 +259,37 @@ function AgentComposerInner({
     onCompact,
     requestRecordingAvailable: !!onRecordRequests,
     editableRef,
-    onOpenHarness: modelMention.available ? modelMention.open : undefined
+    onOpenHarness: modelMention.available ? modelMention.open : undefined,
+    harnessTerms: [harnessId, chatStatus?.modelId, chatStatus?.modelLabel, chatStatus?.providerId],
+    objectReferences: objectsAvailable,
+    sessionItems: sessionActions.items
   });
   const cmds = useComposerCommands({
     menu,
     setMenu,
     slashItems: slash.slashItems,
-    atItems: slash.atItems,
+    mentionItems: slash.mentionItems,
     activeIdx,
     replaceTrigger: slash.replaceTrigger,
+    completePath: slash.completePath,
+    activateMentionAction: item => {
+      if (item.id === 'include-archived') { slash.toggleArchived(); return true; }
+      if (item.disabledReason) { notifyComposerError(t(item.disabledReason)); return true; }
+      if (!item.object?.reference) return false;
+      const reference = item.object.reference;
+      if (!validateObjects(encodeComposerObjectReference(reference))) return true;
+      slash.replaceTrigger({ type: 'object', label: '@' + reference.title, serializedText: encodeComposerObjectReference(reference) });
+      return true;
+    },
+    executeSessionAction: sessionActions.execute,
+    durableFiles: !creation && !isWebGateway(),
     skillSelection: creation?.skillFileReference ? item => item.skillFilePath ? {
       type: 'skill', name: item.id.slice(6), title: item.skillFilePath,
       serializedText: composerSkillReference(item.id.slice(6), item.skillFilePath)
     } : null : undefined,
     fileSelection: creation?.cli ? file => file.absolutePath ? { type: 'file', path: file.absolutePath,
-      label: '@' + (file.displayPath ?? file.path), serializedText: composerFileReference(file.absolutePath) } : null : undefined,
+      label: '@' + (file.displayPath ?? file.path) + (file.isDirectory ? '/' : ''),
+      serializedText: composerFileReference(file.isDirectory ? file.absolutePath.replace(/[\\/]?$/, '/') : file.absolutePath) } : null : undefined,
     openHarness: () => slash.openHarness('trigger'),
     applyValue: draft.applyValue,
     enterCmdMode: qip.enterCmdMode,
@@ -275,10 +317,14 @@ function AgentComposerInner({
     setMenu,
     itemCount: slash.itemCount,
     activeIdx,
-    setActiveIdx,
+    setActiveIdx: slash.highlight,
     applyValue: draft.applyValue,
     applyItem: cmds.applyItem,
+    cycleMentionFilter: slash.cycleMentionFilter,
+    canCompletePath: slash.canCompletePath,
     openHarness: () => slash.openHarness('draft'),
+    executeSessionCommand: sessionActions.executeText,
+    engineSlashCommands,
     runClear: cmds.runClear,
     runCompact: cmds.runCompact,
     toggleModelMenu: menus.toggleModelMenu,
@@ -349,12 +395,21 @@ function AgentComposerInner({
         <ComposerTriggerMenu
           menu={menuKind} presence={creation ? trigger.presence : undefined}
           slashItems={slash.slashItems}
-          atItems={slash.atItems}
+          mentionItems={slash.mentionItems}
+          pathQuery={slash.pathQuery}
+          fileLoading={slash.fileLoading}
+          fileStatus={slash.fileStatus}
           activeIdx={activeIdx}
           menuRef={slash.menuRef}
+          listId={slash.listId}
           workspaceId={workspaceId}
-          onHover={setActiveIdx}
+          onHover={slash.highlight}
           onApply={(i) => void cmds.applyItem(i)}
+          onComplete={slash.completePath}
+          canCompletePath={slash.canCompletePath}
+          onPathBack={slash.pathBack}
+          mentionFilter={slash.mentionFilter}
+          onMentionFilter={slash.selectMentionFilter}
         />
       )}
       <ComposerQuickInputPanel
@@ -434,6 +489,8 @@ function AgentComposerInner({
           />
           <div className="composer-ta-wrap">
             <ComposerEditable
+              suggestionListId={menu ? slash.listId : undefined}
+              activeSuggestionId={menu && slash.itemCount > 0 ? slash.listId + '-' + activeIdx : undefined}
               ref={editableRef} ariaLabel={creation?.label} enterNewline={!!creation}
               value={draft.value}
               extensionSkillNames={extensionSkillNames}
@@ -487,6 +544,9 @@ function AgentComposerInner({
               onNoteTokenClick={onNoteTokenClick}
               onNoteTokenDelete={onNoteTokenDelete}
               onModelTokenClick={modelMention.open}
+              onObjectTokenClick={reference => { void navigateComposerObjectReference(reference, workspaceId, sessions, {
+                workspaces, openFile: requestOpenWorkspaceFile, showWorkspace: requestShowWorkspace
+              }).catch(error => notifyComposerError(String(error))); }}
             />
             {ghostReply ? <div className="composer-ghost-suggestion" aria-hidden="true">{ghostReply}</div> : null}
           </div>
@@ -609,12 +669,13 @@ function AgentComposerInner({
       </div>
       </div>
       <SteerFallbackDialog
-        text={fallbackText === null ? null : summarizeWorkerModelMentions(fallbackText)}
+        text={fallbackText === null ? null : summarizeComposerObjectReferences(summarizeWorkerModelMentions(fallbackText))}
         onCancel={() => settleFallback('cancelled')}
         onMail={() => void completeFallback('mail')}
         onInterrupt={() => void completeFallback('interrupt')}
       />
       <WorkerTargetDialog mention request={modelMention.request} onClose={modelMention.close} onSelect={modelMention.apply} />
+      {sessionActions.node}
     </>
   );
 }

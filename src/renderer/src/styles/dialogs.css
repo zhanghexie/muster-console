@@ -365,6 +365,46 @@
   align-items: flex-start;
 }
 
+:is(.session-rename-dialog,.session-delete-confirm) .confirm-modal {
+  width: min(420px, calc(100vw - 32px));
+  min-width: 0;
+}
+
+.session-rename-form {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.session-rename-form label {
+  color: var(--fg-secondary);
+  font-size: var(--font-control);
+}
+
+.session-rename-form input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 8px 10px;
+  background: var(--surface-input);
+  color: var(--input-fg-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  font: inherit;
+  font-size: var(--font-control);
+}
+
+.session-rename-form input:focus-visible {
+  outline: 2px solid var(--input-border-focus);
+  outline-offset: 2px;
+}
+
+.session-rename-form input:disabled {
+  color: var(--fg-disabled);
+}
+
 .confirm-desktop-modal {
   width: min(640px, calc(100vw - 32px));
   min-width: 0;

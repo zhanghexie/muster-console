@@ -1,3 +1,4 @@
+import { composerObjectReferences } from '../../../shared/composerObjectReferences';
 import { SCHEDULER_PUBLIC_MESSAGE_PREFIX } from '../../../shared/schedulerForeground';
 import { commitDisplayEdit } from './eventBus';
 import { publishSchedulerMessage } from './publishMessage';
@@ -274,7 +275,7 @@ async function runTurnOwned(
     }).catch(() => { /* ready never rejects */ });
     if (assistant.aborted || schedulerIsClosing(o)) return;
     let checkedText = engineText;
-    if (!host && !notification && !workbenchRemote && hasWorkerModelMentions(engineText)) {
+    if (!host && !notification && !workbenchRemote && (hasWorkerModelMentions(engineText) || composerObjectReferences(engineText).length > 0)) {
       checkedText = await prepareWorkerModelMentions(o.ctx, { workspaceId: wsId, rootId: workspaceContext.sourceRootId,
         rootsRevision: workspaceContext.rootsRevision, cwd: workspaceContext.cwd }, engineText, 'scheduler');
     }

@@ -36,6 +36,7 @@ export interface ComposerPreset {
 
 export interface Props {
   workspaceId: string | null;
+  sessionId?: string;
   creation?: {
     initialText: string;
     attachments: ControlledComposerAttachments;

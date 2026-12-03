@@ -12,7 +12,8 @@ function referencesIn(text: string) {
 }
 
 export function composerProtectedReferenceRanges(text: string): Array<[number, number]> {
-  return Array.from(referencesIn(text), match => [match.index, match.index + match[0].length]);
+  return [...Array.from(referencesIn(text), match => [match.index, match.index + match[0].length] as [number, number]),
+    ...Array.from(text.matchAll(/\[@object:[^\]\r\n]+\]/g), match => [match.index!, match.index! + match[0].length] as [number, number])].sort((a, b) => a[0] - b[0]);
 }
 
 /** This string is a draft/queue representation. It can be restored without renderer state. */

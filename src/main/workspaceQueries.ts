@@ -7,6 +7,7 @@ import { captureWorkspaceRoots, requireWorkspace, resolveRealPathInsideRoot, wor
 import { pathKey } from './pathKey';
 import { listPathsDetailed, searchTextDetailed, type RgResult } from './workspaceRg';
 import { rankWorkspaceFiles } from '../shared/workspaceQuery';
+import { WorkspacePathIndex } from './workspacePathIndex';
 
 type Config = Pick<AppConfig, 'workspaces' | 'activeWorkspaceId'>;
 type ResolvedRoot = WorkspaceRoot & { physical: string; inode: string; excludeDirs: string[] };
@@ -35,14 +36,22 @@ export class WorkspaceQueries {
   private running = 0;
   private waiting: Waiter[] = [];
   private readonly unsubscribeConfigChanges?: () => void;
+  private readonly pathIndex: WorkspacePathIndex;
+  private rootsSignature: string;
+  private readonly indexedRoots = new Map<string, string>();
 
   constructor(private readonly getConfig: () => Config,
     private readonly rg = { listPathsDetailed, searchTextDetailed },
     subscribeConfigChanges?: SubscribeConfigChanges) {
+    this.pathIndex = new WorkspacePathIndex((root, options) => this.rg.listPathsDetailed(root, options));
+    const rootsSignature = () => JSON.stringify(this.getConfig().workspaces.map(workspace => [workspace.id, workspace.rootsRevision, sourceRootsFor(workspace)]));
+    this.rootsSignature = rootsSignature();
     // Root revisions are changed by ConfigManager events. Keep one listener for
     // the service and abort only queries whose workspace snapshot became stale.
     this.unsubscribeConfigChanges = subscribeConfigChanges?.(() => {
       const config = this.getConfig();
+      const signature = rootsSignature();
+      if (signature !== this.rootsSignature) { this.rootsSignature = signature; this.pathIndex.invalidate(); this.indexedRoots.clear(); }
       for (const query of this.active.values()) {
         if (!workspaceRootsAreCurrent(config, query.token)) query.controller.abort();
       }
@@ -50,9 +59,25 @@ export class WorkspaceQueries {
   }
 
   dispose(): void {
+    this.pathIndex.invalidate();
+    this.indexedRoots.clear();
     this.unsubscribeConfigChanges?.();
     for (const query of this.active.values()) query.controller.abort();
     this.active.clear();
+  }
+
+  invalidatePaths(workspaceId?: string, rootId?: string): void {
+    if (!workspaceId || !rootId) { this.pathIndex.invalidate(); return; }
+    const physical = this.indexedRoots.get(JSON.stringify([workspaceId, rootId]));
+    if (physical) this.pathIndex.invalidate(physical);
+  }
+
+  paths(workspaceId: string, opts: WorkspaceQueryOptions = {}): Promise<WorkspaceQueryResult<WorkspaceListedFile>> {
+    return this.query(workspaceId, opts, 8000, (root, limit, signal) => {
+      this.indexedRoots.set(JSON.stringify([workspaceId, root.id]), root.physical);
+      return this.pathIndex.query(root.physical, root.excludeDirs, opts.query ?? '', limit, signal, opts);
+    }, (item, root) => ({ ...item,
+      fileRef: { workspaceId, rootId: root.id, relativePath: item.path }, absolutePath: path.join(root.path, item.path) }), item => item.path);
   }
 
   cancel(workspaceId: string, requestId: string): boolean {
@@ -63,6 +88,7 @@ export class WorkspaceQueries {
   }
 
   list(workspaceId: string, opts: WorkspaceQueryOptions = {}): Promise<WorkspaceQueryResult<WorkspaceListedFile>> {
+    if (opts.indexed || opts.includeDirectories) return this.paths(workspaceId, opts);
     return this.query(workspaceId, opts, 8000, (root, limit, signal) => this.rg.listPathsDetailed(root.physical, {
       max: limit, signal, excludeDirs: root.excludeDirs, includeHidden: opts.includeHidden, includeIgnored: opts.includeIgnored
     }), (rel, root) => ({ path: rel, fileRef: { workspaceId, rootId: root.id, relativePath: rel }, absolutePath: path.join(root.path, rel) }), value => value)

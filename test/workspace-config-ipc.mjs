@@ -17,8 +17,9 @@ const shim = (name, source) => {
   fs.writeFileSync(path.join(dir, 'index.mjs'), source);
 };
 shim('electron', `
-export const app = { getPath: () => ${JSON.stringify(fixture)}, getAppPath: () => ${JSON.stringify(project)}, getName: () => 'test', on() {} };
-export const ipcMain = { handle() {}, on() {} }; export const dialog = {}; export const clipboard = {};
+import { EventEmitter } from 'node:events';
+export const app = Object.assign(new EventEmitter(), { getPath: () => ${JSON.stringify(fixture)}, getAppPath: () => ${JSON.stringify(project)}, getName: () => 'test' });
+export const ipcMain = { handle() {}, on() {}, removeHandler() {}, removeListener() {} }; export const dialog = {}; export const clipboard = {};
 export const shell = {}; export const protocol = {}; export const session = { defaultSession: {} };
 export const nativeImage = {}; export class BrowserWindow {} export class WebContentsView {} export class Notification {}
 `);
@@ -34,18 +35,20 @@ require('esbuild').buildSync({
   stdin: { contents: `
 export { registerWorkspaceIpc } from './src/main/ipc/workspaces';
 export { registerFsIpc } from './src/main/ipc/fs';
-export { invokeIpcChannel } from './src/main/ipc/handle';
+export { invokeIpcChannel, registerScopedIpc } from './src/main/ipc/handle';
+export { LifecycleScope } from './src/main/runtimeKernel/lifecycleScope';
+export { app } from 'electron';
 export { WorkspaceFsWatcher } from './src/main/workspaceFsWatcher';
 `, resolveDir: project, loader: 'ts' },
   outfile: bundle, platform: 'node', format: 'esm', bundle: true, packages: 'external', logLevel: 'silent'
 });
-const { registerWorkspaceIpc, registerFsIpc, invokeIpcChannel, WorkspaceFsWatcher } = await import(pathToFileURL(bundle));
+const { registerWorkspaceIpc, registerFsIpc, invokeIpcChannel, WorkspaceFsWatcher, registerScopedIpc, LifecycleScope, app } = await import(pathToFileURL(bundle));
 const { WorkspaceService } = await import(pathToFileURL(compile('main/workspaces.ts')));
 const a = path.join(fixture, 'a'); const b = path.join(fixture, 'b'); fs.mkdirSync(a); fs.mkdirSync(b);
 let cfg = { activeWorkspaceId: 'multi', workspace: a, locale: 'zh-CN', workspaces: [{ id: 'multi', name: 'Multi',
   path: a, controlRoot: a, rootsRevision: 3, defaultRootId: 'a', roots: [{ id: 'a', path: a }, { id: 'b', path: b }] }] };
-let writes = 0; let invalidations = 0;
-const config = { get: () => cfg, onChanged: () => () => {}, update: patch => {
+let writes = 0; let invalidations = 0; let configSubscriptions = 0; let configUnsubscribes = 0;
+const config = { get: () => cfg, onChanged: () => { configSubscriptions++; return () => { configSubscriptions--; configUnsubscribes++; }; }, update: patch => {
   if (patch.worktreeStorageRoot && !path.isAbsolute(patch.worktreeStorageRoot)) throw new Error('absolute storage path required');
   writes++; cfg = { ...cfg, ...patch }; return cfg;
 } };
@@ -64,12 +67,23 @@ const ctx = {
 };
 const orchestrator = { invalidatePiSession: () => { invalidations++; } };
 const watcher = new WorkspaceFsWatcher(ctx);
+let pathSubscribers = 0;
+const subscribePathChanges = watcher.subscribeChanged.bind(watcher);
+watcher.subscribeChanged = listener => {
+  pathSubscribers++;
+  const unsubscribe = subscribePathChanges(listener);
+  return () => { pathSubscribers--; unsubscribe(); };
+};
 let watchSyncs = 0;
 registerWorkspaceIpc(ctx, orchestrator, () => {
   watchSyncs++;
   watcher.syncFromConfig();
 });
-registerFsIpc(ctx, orchestrator, watcher);
+const queryScope = new LifecycleScope('workspace-query-fixture');
+const exitListenersBefore = app.listenerCount('before-quit');
+registerScopedIpc('workspace-query-fixture', queryScope, () => registerFsIpc(ctx, orchestrator, watcher));
+assert.equal(pathSubscribers, 1);
+assert.equal(app.listenerCount('before-quit'), exitListenersBefore + 1);
 await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0], {
   id: 'web-test', kind: 'web', isAlive: () => true
 }), /Web IPC permission denied/);
@@ -157,6 +171,13 @@ try {
   assert.equal(fs.existsSync(path.join(c, 'added.txt')), true);
   console.log('ok: source folder edits bind new roots before the first tree read and unbind removed roots');
 } finally {
+  const subscriptionsBefore = configSubscriptions, unsubscribesBefore = configUnsubscribes;
+  await queryScope.dispose();
+  assert.equal(pathSubscribers, 0, 'domain shutdown removes the index watcher subscriber');
+  assert.equal(configSubscriptions, subscriptionsBefore - 1, 'domain shutdown disposes the workspace query owner');
+  assert.equal(app.listenerCount('before-quit'), exitListenersBefore, 'domain shutdown removes the fallback exit listener');
+  await queryScope.dispose(); app.emit('before-quit');
+  assert.equal(configUnsubscribes, unsubscribesBefore + 1, 'repeated shutdown and app quit do not dispose the owner twice');
   await watcher.shutdown();
 }
 console.log('workspace-config-ipc: OK');

@@ -1,5 +1,6 @@
 /** 工作区扫盘时跳过的目录名（文件树 / @ 引用 / rg 排除共用） */
 export const SKIP_DIR_NAMES = new Set([
+  '.muster',
   '.git',
   '.worktrees',
   '.tmp',

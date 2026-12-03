@@ -5,6 +5,7 @@ import { AppConfirmDialog } from './AppConfirmDialog';
 import { IconSpinner } from './icons';
 
 type DeleteFailure = { id: string; fingerprint: string; name: string; message: string; canForce: boolean };
+type DeleteTarget = SessionDeletePreview & { id: string; archiveWorkspaceId?: string };
 
 function deleteFailureDetail(error: unknown): { message: string; native: boolean } {
   const prefix = NATIVE_SESSION_HISTORY_ERROR_NAME + ': ';
@@ -16,25 +17,32 @@ function deleteFailureDetail(error: unknown): { message: string; native: boolean
 
 export function useSessionDeleteFlow(onFailure: (error: unknown, id?: string, intent?: 'delete') => void): {
   requestDelete: (ids: string[]) => void; deleteFlowNode: React.JSX.Element;
+  requestArchiveDelete: (id: string, workspaceId: string) => void;
+  /** Preview, confirmation, mutation or result acknowledgement is still owned by this flow. */
+  active: boolean;
 } {
   const { t } = useTranslation();
-  const [pending, setPending] = useState<Array<SessionDeletePreview & { id: string }> | null>(null);
+  const [pending, setPending] = useState<DeleteTarget[] | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [failure, setFailure] = useState<DeleteFailure | null>(null);
   const [results, setResults] = useState<string[] | null>(null);
   const inFlight = useRef(false);
 
-  const requestDelete = useCallback((ids: string[]): void => {
+  const previewDelete = useCallback((ids: string[], archiveWorkspaceId?: string): void => {
     if (!ids.length || inFlight.current) return;
     inFlight.current = true;
     setPreviewing(true); setPending(null); setFailure(null);
     const preview = async () => {
-      const targets: Array<SessionDeletePreview & { id: string }> = [];
-      for (const id of ids) targets.push({ id, ...await window.api.sessions.deletePreview(id) });
+      const targets: DeleteTarget[] = [];
+      for (const id of ids) {
+        const scope = archiveWorkspaceId ? await window.api.sessions.previewArchiveDelete(id, archiveWorkspaceId)
+          : await window.api.sessions.deletePreview(id);
+        targets.push({ ...scope, id, archiveWorkspaceId });
+      }
       return targets;
     };
-    void preview().then(setPending).catch(error => onFailure(error)).finally(() => {
+    void preview().then(setPending).catch(error => onFailure(archiveWorkspaceId ? new Error(deleteFailureDetail(error).message) : error)).finally(() => {
       setPreviewing(false); inFlight.current = false;
     });
   }, [onFailure]);
@@ -63,10 +71,17 @@ export function useSessionDeleteFlow(onFailure: (error: unknown, id?: string, in
       const report: string[] = [];
       for (const target of targets) {
         try {
-          await window.api.sessions.close(target.id, { fingerprint: target.fingerprint, keepWorktrees });
+          const options = { fingerprint: target.fingerprint, keepWorktrees };
+          if (target.archiveWorkspaceId) await window.api.sessions.archiveAndDelete(target.id, target.archiveWorkspaceId, options);
+          else await window.api.sessions.close(target.id, options);
           report.push(t('已删除「{{name}}」', { name: target.name }));
         } catch (error) {
           const { message, native } = deleteFailureDetail(error);
+          if (target.archiveWorkspaceId) {
+            // Archiving can navigate away from this Composer while the host finishes deletion.
+            onFailure(new Error(message), target.id, 'delete');
+            continue;
+          }
           if (targets.length === 1 && (!keepWorktrees || native)) {
             setPending(null);
             setFailure({ id: target.id, fingerprint: target.fingerprint, name: target.name, message,
@@ -93,7 +108,8 @@ export function useSessionDeleteFlow(onFailure: (error: unknown, id?: string, in
     }
   };
   const detail = pending?.flatMap(target => [
-    t('「{{name}}」，包含 {{n}} 个子会话', { name: target.name, n: target.descendants }),
+    target.archiveWorkspaceId && !target.descendants ? t('「{{name}}」', { name: target.name })
+      : t('「{{name}}」，包含 {{n}} 个子会话', { name: target.name, n: target.descendants }),
     ...(target.active ? [t('将中断 {{n}} 个正在执行的会话。', { n: target.active })] : []),
     ...(target.nativeHistory ?? []).flatMap(scope => [
       scope.permanent
@@ -104,15 +120,17 @@ export function useSessionDeleteFlow(onFailure: (error: unknown, id?: string, in
     ...(target.worktrees ?? []).map(tree => `${tree.path}${tree.branch ? ` (${tree.branch})` : ''} · ${disposition(tree)}`)
   ]).join('\n');
   const hasOwnedTrees = pending?.some(target => (target.worktrees ?? []).some(tree => !tree.borrowed));
+  const archiveFirst = !!pending?.[0]?.archiveWorkspaceId;
   const busyContent = (label: string): React.JSX.Element => (
     <div className="confirm-progress" role="status" aria-live="polite"><IconSpinner size={14} /> <span>{label}</span></div>
   );
 
-  return { requestDelete, deleteFlowNode: <>
+  return { requestDelete: previewDelete, requestArchiveDelete: (id, workspaceId) => previewDelete([id], workspaceId),
+    active: previewing || deleting || !!pending || !!failure || !!results, deleteFlowNode: <>
     <AppConfirmDialog open={previewing} title={t('检查删除范围')} detail={t('正在检查会话、worktree 和分支，请等待检查完成。')}
       confirmLabel={t('检查中')} hideCancel busy content={busyContent(t('正在读取删除范围…'))}
       onCancel={() => {}} onConfirm={() => {}} />
-    <AppConfirmDialog open={!!pending} title={t('永久删除')} confirmLabel={t('永久删除')} className="session-delete-confirm" danger focusCancel
+    <AppConfirmDialog open={!!pending} title={t(archiveFirst ? '删除会话' : '永久删除')} confirmLabel={t(archiveFirst ? '删除会话' : '永久删除')} className="session-delete-confirm" danger focusCancel
       busy={deleting}
       detail={detail && [detail, hasOwnedTrees && t('将安全清理可移除的目录，未合入分支会保留。遇到无法安全清理的目录时，会话保留。'), t('删除后无法恢复会话历史。')].filter(Boolean).join('\n\n')}
       content={deleting ? busyContent(t('正在删除会话并清理 worktree，请等待…')) : undefined}

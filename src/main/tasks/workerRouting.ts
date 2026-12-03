@@ -1,3 +1,4 @@
+import { prepareComposerObjectReferences } from './composerObjectReferences';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { app } from 'electron';
@@ -422,7 +423,8 @@ export function workerRouteReceipt(state: WorkerRouteState): WorkerRouteReceipt 
 }
 
 /** Last-send validation for persisted/queued composer chips. Ordinary input does no catalog IO. */
-export async function prepareWorkerModelMentions(ctx: AppContext, source: SessionTargetInput & { workspaceId: string }, text: string, recipient: WorkerModelMentionRecipient): Promise<string> {
+export async function prepareWorkerModelMentions(ctx: AppContext, source: SessionTargetInput & { workspaceId: string; sessionId?: string }, text: string, recipient: WorkerModelMentionRecipient): Promise<string> {
+  text = await prepareComposerObjectReferences(ctx, source.workspaceId, text, source.sessionId);
   const mentions = workerModelMentions(text);
   if (!mentions.length) return text;
   if (mentions.length > WORKER_ROUTING_LIMITS.mentionsPerMessage) throw new WorkerOptionError(`A message can include at most ${WORKER_ROUTING_LIMITS.mentionsPerMessage} Worker model choices.`);

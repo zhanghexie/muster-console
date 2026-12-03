@@ -135,6 +135,8 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: '开放创建 Worker 工具时，在动态 system 段加入当前工作区的有界档位摘要，包括 ID、类别、名称、适用说明和启用候选数，以及选档和精确引用用法。src/main/agent/providers/workerRoutingExtension.ts。' },
   { id: 'both.turn-prefix.worker-model-reference', target: 'both', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '用户通过 /harness 选择配置后，宿主在实际输入前重验引用并展开委派调用。引用绑定本次委派的配置，沿用现有权限。src/main/tasks/workerRouting.ts + agent/orchestrator/turnExecution.ts + agentSession/host/turn.ts。' },
+  { id: 'both.turn-prefix.composer-object-reference', target: 'both', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '用户插入文件、目录、会话或当前页签引用后，实际发送/队列消费前复核工作区、对象与接收者范围。文件和目录保留 FileRef/类型/根版本，复核真实路径后只发送原有路径文本；会话和页签仅展开最小定位信息和按需读取工具提示，不附加正文。网页使用 URL 摘要绑定导航实例，不发送地址、凭据、查询或片段。src/main/tasks/composerObjectReferences.ts。' },
   {id:'memory.curator.system',target:'both',channel:'system',mode:'conditional',survivesCompact:true,
     note:'按需Pi记忆会话使用封闭工具。按质量整理经验、画像、偏好及约束，保留推断和验证等级，禁用额外资源。src/main/memory/curator/prompt.ts + pi.ts'},
   {id:'memory.curator.candidate',target:'both',channel:'event-wake',mode:'conditional',survivesCompact:false,

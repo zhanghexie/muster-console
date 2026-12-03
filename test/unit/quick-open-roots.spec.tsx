@@ -87,6 +87,18 @@ describe('QuickOpen 多根文件身份与请求生命周期', () => {
     }
   });
 
+  it('输入文件名时查询主进程索引，无需先传回工作区文件清单', async () => {
+    const mock = seed();
+    mock.override('fs.listFiles', async (_workspaceId: string, options: { query?: string }) =>
+      result(options.query === 'later' ? [file('b', 'large/tree/later.ts')] : []));
+    render(tree());
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'later' } });
+    expect(await screen.findByText('Beta/large/tree/later.ts')).toBeTruthy();
+    expect(mock.mockOf('fs.listFiles')).toHaveBeenCalledWith(ws.id, expect.objectContaining({
+      query: 'later', indexed: true, max: 40
+    }));
+  });
+
   it('同名文件显示来源，键盘打开第二根并携带 FileRef', async () => {
     seed(); render(tree());
     expect(await screen.findByText('Alpha/src/same.ts')).toBeTruthy();
@@ -125,8 +137,9 @@ describe('QuickOpen 多根文件身份与请求生命周期', () => {
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(screen.getByText('Beta/src/same.ts').closest('[role="option"]')!.getAttribute('aria-selected')).toBe('true');
     fireEvent.change(input, { target: { value: 'same' } });
-    expect(screen.getByText('Alpha/src/same.ts').closest('[role="option"]')!.getAttribute('aria-selected')).toBe('true');
+    expect((await screen.findByRole('option', { name: /Alpha\/src\/same\.ts/ })).getAttribute('aria-selected')).toBe('true');
     fireEvent.change(input, { target: { value: '' } });
+    await screen.findByRole('option', { name: /Alpha\/src\/same\.ts/ });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(JSON.parse((await screen.findByTestId('opened')).textContent!).fileRef).toEqual(file('a').fileRef);
   });

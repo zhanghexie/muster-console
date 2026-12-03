@@ -8,6 +8,7 @@ import {
 } from '../../../shared/composerTokens';
 import { dataTransferHasPaths } from '../../../shared/fileDropPaths';
 import { isWebGateway } from '../webGatewayEnvironment';
+import { composerObjectReferences, type ComposerObjectReference } from '../../../shared/composerObjectReferences';
 import { workerModelMentions } from '../../../shared/workerModelMention';
 import { serializeComposerDom as serialize, composerOffsetOfPosition as offsetOfPosition, resolveComposerPosition as resolvePosition, composerTokenPositions, type ComposerTokenPosition } from './composerDomText';
 import { ComposerNativeText, deleteComposerLineBoundary, type ComposerInlineEdit } from './composerNativeText';
@@ -43,16 +44,19 @@ export interface SkillTokenSpec {
   title?: string;
 }
 
-export type InsertTokenSpec = FileTokenSpec | SkillTokenSpec | {
-  type: 'model';
+interface ReferenceTokenSpec {
   label: string;
   serializedText: string;
   appendSpace?: boolean;
-};
+}
+
+export type InsertTokenSpec = FileTokenSpec | SkillTokenSpec
+  | (ReferenceTokenSpec & { type: 'model' })
+  | (ReferenceTokenSpec & { type: 'object' });
 
 /** token 的序列化文本（与旧纯文本契约逐字符一致） */
 export function tokenText(spec: InsertTokenSpec): string {
-  if (spec.type === 'model') return spec.serializedText;
+  if (spec.type === 'model' || spec.type === 'object') return spec.serializedText;
   return spec.serializedText ?? (spec.type === 'file' ? `@${spec.path}` : `/skill:${spec.name}`);
 }
 
@@ -80,6 +84,8 @@ interface Props {
   disabled?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  suggestionListId?: string;
+  activeSuggestionId?: string;
   enterNewline?: boolean;
   onChange: (text: string, caret: number, replay?: ComposerEditReplay) => void;
   /** 光标移动（点击/方向键）：触发词菜单刷新 */
@@ -93,6 +99,7 @@ interface Props {
   onNoteTokenClick?: (id: string) => void;
   /** 批注药丸 × 快删（连批注记录一起摘） */
   onNoteTokenDelete?: (id: string) => void;
+  onObjectTokenClick?: (reference: ComposerObjectReference) => void;
   onModelTokenClick?: (start: number, serializedText: string) => void;
 }
 
@@ -339,7 +346,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
       const labelEl = document.createElement('span');
       labelEl.className = 'composer-token-label';
       labelEl.textContent = label;
-      if (cls === 'is-model') {
+      if (cls === 'is-model' || cls === 'is-object') {
         labelEl.tabIndex = 0;
         labelEl.setAttribute('role', 'button');
       }
@@ -353,19 +360,20 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
     }
 
     function syncModelTokens(root: HTMLDivElement, text: string, preserveSelection = true, tokens?: ComposerTokenPosition[]): boolean {
-      const mentions = workerModelMentions(text);
+      const mentions = [...workerModelMentions(text).map(item => ({ ...item, cls: 'is-model', label: item.mention.label })),
+        ...composerObjectReferences(text).map(item => ({ ...item, cls: 'is-object', label: '@' + item.reference.title }))].sort((a, b) => a.start - b.start);
       if (!mentions.length) return false;
-      const existing = new Set((tokens ?? composerTokenPositions(root)).filter(token => token.node.classList.contains('is-model')).map(token => token.start));
+      const existing = new Set((tokens ?? composerTokenPositions(root)).filter(token => (token.node.classList.contains('is-model') || token.node.classList.contains('is-object'))).map(token => token.start));
       if (mentions.every(item => existing.has(item.start))) return false;
       const selection = preserveSelection ? readComposerSelection(root) : null;
-      for (const { start, end, mention } of mentions.reverse()) {
+      for (const { start, end, label, cls } of mentions.reverse()) {
         if (existing.has(start)) continue;
         const from = resolvePosition(root, start), to = resolvePosition(root, end);
         const range = document.createRange();
         range.setStart(from.node, from.offset);
         range.setEnd(to.node, to.offset);
         range.deleteContents();
-        range.insertNode(buildTokenNode('is-model', text.slice(start, end), mention.label, undefined, mention.label));
+        range.insertNode(buildTokenNode(cls, text.slice(start, end), label, undefined, label));
       }
       if (selection) restoreComposerSelection(root, selection);
       return true;
@@ -403,9 +411,9 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
      *  不走 execCommand insertHTML：Chromium 会把光标留在 token 内部，补的空格会插进 token 里 */
     function placeTokenAtRange(r: Range, spec: InsertTokenSpec): void {
       beforeEdit('insertToken');
-      const title = spec.type === 'file' ? spec.path : spec.type === 'model' ? spec.label : spec.title ?? `/skill:${spec.name}`;
+      const title = spec.type === 'file' ? spec.path : (spec.type === 'model' || spec.type === 'object') ? spec.label : spec.title ?? `/skill:${spec.name}`;
       const node = buildTokenNode(`is-${spec.type}`, tokenText(spec), title, undefined,
-        spec.type === 'file' ? spec.label ?? `@${spec.path}` : spec.type === 'model' ? spec.label : `/skill:${spec.name}`);
+        spec.type === 'file' ? spec.label ?? `@${spec.path}` : (spec.type === 'model' || spec.type === 'object') ? spec.label : `/skill:${spec.name}`);
       r.deleteContents();
       r.insertNode(node);
       const space = document.createTextNode(' ');
@@ -440,7 +448,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
 
     function onEditorKeyDown(e: React.KeyboardEvent<HTMLDivElement>): void {
       if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
-      const modelToken = (e.target as HTMLElement).closest<HTMLElement>('.composer-token.is-model');
+      const modelToken = (e.target as HTMLElement).closest<HTMLElement>('.composer-token.is-model, .composer-token.is-object');
       if (modelToken && !propsRef.current.disabled) {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -497,7 +505,9 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
     }
 
     function openModelToken(el: HTMLElement): void {
-      propsRef.current.onModelTokenClick?.(modelTokenOffset(el), tokenSerialized(el));
+      const reference = composerObjectReferences(tokenSerialized(el))[0]?.reference;
+      if (reference) propsRef.current.onObjectTokenClick?.(reference);
+      else propsRef.current.onModelTokenClick?.(modelTokenOffset(el), tokenSerialized(el));
     }
 
     // ── 对外 handle（只经 refs 取状态，挂载后引用恒定） ──
@@ -784,7 +794,7 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
         }
         return;
       }
-      if (tokenEl.classList.contains('is-model')) {
+      if (tokenEl.classList.contains('is-model') || tokenEl.classList.contains('is-object')) {
         openModelToken(tokenEl);
         return;
       }
@@ -815,6 +825,9 @@ export const ComposerEditable = React.forwardRef<ComposerEditableHandle, Props>(
         aria-label={props.ariaLabel}
         aria-placeholder={props.placeholder}
         aria-disabled={props.disabled || undefined}
+        aria-autocomplete={props.suggestionListId ? 'list' : undefined}
+        aria-controls={props.suggestionListId}
+        aria-activedescendant={props.activeSuggestionId}
         data-placeholder={props.placeholder}
         data-empty="true"
         onKeyDown={onEditorKeyDown}

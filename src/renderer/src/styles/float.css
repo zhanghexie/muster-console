@@ -1377,6 +1377,18 @@
   padding: 4px;
 }
 
+.agent-composer-menu.is-mention-menu {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.agent-composer-mention-results {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .agent-composer-menu-empty {
   padding: 8px 10px;
   font-size: var(--font-ui);
@@ -1422,6 +1434,130 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   max-width: 100%;
+}
+
+.agent-composer-menu-item.is-path {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.agent-composer-menu-item.is-path > svg {
+  flex: none;
+  color: var(--fg-secondary);
+}
+
+.agent-composer-path-item-text {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agent-composer-path-item-text .agent-composer-menu-label,
+.agent-composer-menu-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-composer-menu-path,
+.agent-composer-menu-keys,
+.agent-composer-menu-group,
+.agent-composer-menu-intent {
+  padding: 4px 8px;
+  font-size: var(--font-caption);
+  color: var(--fg-secondary);
+}
+
+.agent-composer-menu-intent {
+  flex: none;
+  padding: 0;
+}
+
+.agent-composer-menu-path {
+  flex: none;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.agent-composer-menu-path > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-composer-menu-filters {
+  flex: none;
+  display: flex;
+  gap: 2px;
+  flex-wrap: wrap;
+  padding: 2px 4px 4px;
+}
+
+.agent-composer-menu-filters button,
+.agent-composer-menu-back {
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg-secondary);
+  min-height: 24px;
+  min-width: 24px;
+  font: inherit;
+  font-size: var(--font-caption);
+  cursor: pointer;
+}
+
+.agent-composer-menu-filters button {
+  padding-inline: 8px;
+}
+
+.agent-composer-menu-back {
+  display: grid;
+  place-items: center;
+  min-width: 24px;
+  flex: none;
+  padding: 0;
+}
+
+.agent-composer-menu-back svg {
+  rotate: 180deg;
+}
+
+.agent-composer-menu-filters button:hover,
+.agent-composer-menu-filters button[aria-pressed="true"],
+.agent-composer-menu-back:hover {
+  background: var(--interaction-hover);
+  color: var(--fg-primary);
+}
+
+.agent-composer-menu-keys {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  background: var(--surface-overlay);
+}
+
+.agent-composer-menu-keys kbd {
+  font: inherit;
+  color: var(--fg-primary);
+}
+
+.agent-composer-path-enter {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  border-radius: var(--radius-control);
+}
+
+.agent-composer-path-enter:hover {
+  background: var(--interaction-hover);
 }
 
 /* 待发送消息嵌在输入壳内：平铺两组，各自滚动，共用同一块实底。 */

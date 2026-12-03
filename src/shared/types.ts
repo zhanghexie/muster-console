@@ -1042,6 +1042,8 @@ export interface AgentSkillInfo {
 
 /** 调度 Composer：@ 文件引用条目 */
 export interface WorkspaceFileEntry {
+  /** Legacy entries without this field are files. */
+  isDirectory?: boolean;
   /** 相对所属源根，POSIX 分隔；旧单根条目仍相对工作区。 */
   path: string;
   fileRef?: WorkspaceFileRef;
@@ -1101,6 +1103,9 @@ export interface FsSearchTextOptions {
 
 /** 多根查询使用独立返回形状，禁止丢掉根身份后用裸路径导航。 */
 export interface WorkspaceQueryOptions {
+  /** Shared retained memory inventory; results remain file-only by default. */
+  indexed?: boolean;
+  includeDirectories?: boolean;
   rootIds?: string[];
   max?: number;
   query?: string;

@@ -79,12 +79,43 @@ beforeEach(() => {
 });
 
 describe('Worker model reference', () => {
+  it('ranks the Harness option first for an empty query and engine names even when files match', async () => {
+    const api = mockCatalog();
+    api.override('workspaces.listFiles', async (_workspaceId, query) => {
+      const path = query ? `${query}.md` : 'README.md';
+      return { files: [{ path, absolutePath: `${workspace.path}/${path}`, fileRef: { workspaceId: workspace.id, rootId: scope.rootId, relativePath: path } }] };
+    });
+    const { editor, onSend } = composer();
+    for (const keyword of ['', 'harness', 'codex', 'deepseek', 'Qwen']) {
+      typeInto(editor, `先看 @${keyword}`);
+      await screen.findByRole('option', { name: `@${keyword || 'README'}.md` });
+      const list = within(screen.getByRole('listbox', { name: '引用' }));
+      const harness = list.getByRole('option', { name: /选择 Harness/ });
+      expect(list.getAllByRole('option')[0]).toBe(harness);
+      expect(harness.getAttribute('aria-selected')).toBe('true');
+      expect(editor.getAttribute('aria-activedescendant')).toBe(harness.id);
+    }
+    typeInto(editor, '先看 @readme');
+    expect(await screen.findByRole('option', { name: '@readme.md' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: /选择 Harness/ })).toBeNull();
+    typeInto(editor, '先看 @codex');
+    await screen.findByRole('option', { name: '@codex.md' });
+    fireEvent.keyDown(editor, { key: 'Tab' });
+    expect(editor.textContent).toBe('先看 @codex.md');
+    typeInto(editor, '先看 @deepseek');
+    fireEvent.keyDown(editor, { key: 'Enter' });
+    const dialog = await screen.findByRole('dialog', { name: '插入模型引用' });
+    fireEvent.keyDown(within(dialog).getByRole('searchbox'), { key: 'Escape' });
+    expect(editor.textContent).toBe('先看 @deepseek');
+    expect(document.activeElement).toBe(editor);
+    expect(onSend).not.toHaveBeenCalled();
+  });
   it('关闭选择器后迟到的模型引用不会写入草稿', async () => {
     const api = mockCatalog();
     let finish!: (value: { targetRef: string; config: WorkerTargetConfig }) => void;
     api.override('workerRouting.reference', () => new Promise(resolve => { finish = resolve; }));
     const { editor } = composer();
-    typeInto(editor, '请用 /harness');
+    typeInto(editor, '请用 @harness');
     fireEvent.keyDown(editor, { key: 'Enter' });
     const dialog = await screen.findByRole('dialog', { name: '插入模型引用' });
     fireEvent.click(await within(dialog).findByRole('tab', { name: 'Muster Core' }));
@@ -93,14 +124,14 @@ describe('Worker model reference', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: '插入引用' }));
     fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }));
     await act(async () => finish({ targetRef: ref, config }));
-    expect(editor.textContent).toContain('/harness');
+    expect(editor.textContent).toContain('@harness');
     expect(within(editor).queryByRole('button', { name: label })).toBeNull();
   });
 
   it('moves from Harness to model to parameters and confirms a single reference by keyboard', async () => {
     const api = mockCatalog();
     const { editor, onSend } = composer();
-    typeInto(editor, 'Use /harness');
+    typeInto(editor, 'Use @harness');
     fireEvent.keyDown(editor, { key: 'Enter' });
     const picker = await screen.findByRole('dialog', { name: '插入模型引用' });
     const harness = await within(picker).findByRole('tab', { name: 'Muster Core' });
@@ -133,8 +164,8 @@ describe('Worker model reference', () => {
   it('opens the shared picker, preserves exact provider and parameters, and revalidates a stale editable chip', async () => {
     const api = mockCatalog();
     const { editor, onSend } = composer();
-    typeInto(editor, '请用 /harness');
-    expect(screen.getByRole('option', { name: /\/harness/ })).toBeTruthy();
+    typeInto(editor, '请用 @harness');
+    expect(screen.getByRole('option', { name: /选择 Harness/ })).toBeTruthy();
     fireEvent.keyDown(editor, { key: 'Enter' });
     const dialog = await screen.findByRole('dialog', { name: '插入模型引用' });
     fireEvent.click(await within(dialog).findByRole('tab', { name: 'Muster Core' }));
@@ -145,7 +176,7 @@ describe('Worker model reference', () => {
     expect(api.mockOf('workerRouting.reference')).toHaveBeenLastCalledWith({ scope, config });
     expect(editor.querySelector('.is-model')?.getAttribute('contenteditable')).toBe('false');
     fireEvent.keyDown(editor, { key: 'z', ctrlKey: true });
-    expect(editor.textContent).toBe('请用 /harness');
+    expect(editor.textContent).toBe('请用 @harness');
     expect(screen.queryByRole('dialog', { name: '插入模型引用' })).toBeNull();
     fireEvent.keyDown(editor, { key: 'y', ctrlKey: true });
     const restored = within(editor).getByRole('button', { name: label });
@@ -171,21 +202,22 @@ describe('Worker model reference', () => {
     expect(sent).toContain('请用 ');
   });
 
-  it('reserves the GUI slash command, returns focus on cancel, and opens from the send button', async () => {
+  it('offers Harness in @, returns focus on cancel, and handles the old command on submit', async () => {
     mockCatalog();
     const { editor, onSend } = composer(undefined, 'gui-session');
-    typeInto(editor, '  /harness');
-    const item = screen.getByRole('option', { name: /\/harness/ });
-    expect(item.textContent).toContain('为委派任务选择');
+    typeInto(editor, '  @harness');
+    const item = screen.getByRole('option', { name: /选择 Harness/ });
+    expect(item.textContent).toContain('委派');
     expect(screen.queryByText('Engine harness')).toBeNull();
-    fireEvent.mouseDown(item);
+    fireEvent.click(item);
     const dialog = await screen.findByRole('dialog', { name: '插入模型引用' });
     fireEvent.keyDown(within(dialog).getByRole('searchbox'), { key: 'Escape' });
-    expect(editor.textContent).toBe('  /harness');
+    expect(editor.textContent).toBe('  @harness');
     expect(document.activeElement).toBe(editor);
-    expect(screen.queryByRole('option', { name: /\/harness/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /选择 Harness/ })).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
 
+    typeInto(editor, '  /harness');
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
     const reopened = await screen.findByRole('dialog', { name: '插入模型引用' });
     fireEvent.click(await within(reopened).findByRole('tab', { name: 'Muster Core' }));
@@ -225,21 +257,21 @@ describe('Worker model reference', () => {
     const api = mockCatalog();
     const { editor } = composer();
     fireEvent.compositionStart(editor);
-    typeInto(editor, '/harness');
+    typeInto(editor, '@harness');
     fireEvent.keyDown(editor, { key: 'Enter', isComposing: true });
-    expect(screen.queryByRole('option', { name: /\/harness/ })).toBeNull();
+    expect(screen.queryByRole('option', { name: /选择 Harness/ })).toBeNull();
     expect(screen.queryByRole('dialog', { name: '插入模型引用' })).toBeNull();
     fireEvent.compositionEnd(editor);
-    expect(await screen.findByRole('option', { name: /\/harness/ })).toBeTruthy();
+    expect(await screen.findByRole('option', { name: /选择 Harness/ })).toBeTruthy();
     expect(screen.queryByRole('dialog', { name: '插入模型引用' })).toBeNull();
-    fireEvent.keyDown(editor, { key: 'Tab' });
+    fireEvent.keyDown(editor, { key: 'Enter' });
     expect(await screen.findByRole('dialog', { name: '插入模型引用' })).toBeTruthy();
     fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' });
     expect(api.mockOf('workspaces.listFiles')).not.toHaveBeenCalled();
     typeInto(editor, '@model');
     const file = await screen.findByRole('option', { name: '@model.md' });
     expect(screen.queryByRole('dialog', { name: '插入模型引用' })).toBeNull();
-    fireEvent.mouseDown(file);
+    fireEvent.click(file);
     expect(editor.querySelector('.composer-token.is-file')).toBeTruthy();
     typeInto(editor, '/skill:review');
     await screen.findByRole('option', { name: /skill:review/ });

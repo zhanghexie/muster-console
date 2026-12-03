@@ -608,8 +608,12 @@ export class SessionsService {
   }
 
   deletePreview(id: string): SessionDeletePreview {
+    return this.buildDeletePreview(id);
+  }
+
+  private buildDeletePreview(id: string, allowActive = false): SessionDeletePreview {
     const root = this.peek(id);
-    if (!root?.archived || root.type !== 'terminal') throw new Error(t('会话尚未归档：请先归档再删除（删除仅对已归档会话开放）'));
+    if (!root || (!root.archived && !allowActive) || root.type !== 'terminal') throw new Error(t('会话尚未归档：请先归档再删除（删除仅对已归档会话开放）'));
     const rows = sessionSubtreePostOrder(this.sessions, id);
     const worktrees = rows.flatMap(row => {
       const groups = sessionWorktreeGroups(row);
@@ -619,7 +623,7 @@ export class SessionsService {
       ]) ?? (row.worktreePath ? [{ path: row.worktreePath, branch: row.worktreeBranch, borrowed: false }] : []);
     });
     const active = rows.filter(row => this.isExecuting(row)).map(row => row.id);
-    const nativeTargets = rows.map(row => this.nativeHistoryTarget(row, 'delete'));
+    const nativeTargets = rows.map(row => this.nativeHistoryTarget(row, 'delete') ?? (allowActive ? this.nativeHistoryTarget(row, 'archive') : undefined));
     const providers = new Map<string, { ids: Set<string>; permanent: boolean; deletesNativeChildSessions: boolean }>();
     for (const target of nativeTargets) {
       if (!target) continue;
@@ -637,18 +641,23 @@ export class SessionsService {
   }
 
   async previewPermanentDeletion(id: string): Promise<SessionDeletePreview> {
+    return this.previewDeletionDetails(id);
+  }
+
+  private async previewDeletionDetails(id: string, allowActive = false): Promise<SessionDeletePreview> {
     const root = this.peek(id);
-    if (root?.archived && root.type === 'terminal') {
+    if (root && (root.archived || allowActive) && root.type === 'terminal') {
       const rows = sessionSubtreePostOrder(this.sessions, id);
       for (const row of rows) {
         const history = this.chatBridge?.nativeHistory?.(row);
         const target = row.nativeHistoryDeleteReceipt ? history?.describe(row) : undefined;
         if (history?.prepare && (!target || row.nativeHistoryDeleteReceipt !== this.nativeHistoryReceipt(target))) {
-          await this.prepareNativeHistory(row, history, 'delete');
+          const actions = allowActive ? history.describe(row)?.actions : undefined;
+          await this.prepareNativeHistory(row, history, actions?.includes('archive') && !actions.includes('delete') ? 'archive' : 'delete');
         }
       }
     }
-    const preview = this.deletePreview(id);
+    const preview = this.buildDeletePreview(id, allowActive);
     if (!this.git) return preview;
     for (const row of sessionSubtreePostOrder(this.sessions, id)) {
       const referenced = this.worktreeReferencedByOtherSession(row);
@@ -663,20 +672,56 @@ export class SessionsService {
         }
       }
     }
-    if (preview.fingerprint !== this.deletePreview(id).fingerprint) throw new Error(t('会话状态已变化，请重新扫描。'));
+    if (preview.fingerprint !== this.buildDeletePreview(id, allowActive).fingerprint) throw new Error(t('会话状态已变化，请重新扫描。'));
     return preview;
+  }
+
+  private archiveDeleteTarget(id: string, workspaceId: string): SessionMeta {
+    const row = this.peek(id);
+    if (!workspaceId || this.config.get().activeWorkspaceId !== workspaceId || !row || row.workspaceId !== workspaceId ||
+      row.type !== 'terminal' || row.hidden || row.archived || row.retainedWorktreeOnly || row.worktreeCleanupPending ||
+      this.archiveCleanupPending?.has(id) || this.deletingSessions?.has(id) ||
+      sessionSubtreePostOrder(this.sessions, id).some(child => child.workspaceId !== workspaceId || child.type !== 'terminal')) {
+      throw new Error(t('会话状态已变化，请重新扫描。'));
+    }
+    return row;
+  }
+
+  /** Trusted human route: one preview covers stopping, archiving and permanent deletion. */
+  async previewArchiveDelete(id: string, workspaceId: string): Promise<SessionDeletePreview> {
+    const row = this.archiveDeleteTarget(id, workspaceId);
+    const preview = await this.previewDeletionDetails(id, true);
+    if (this.archiveDeleteTarget(id, workspaceId) !== row) throw new Error(t('会话状态已变化，请重新扫描。'));
+    return preview;
+  }
+
+  async archiveAndDelete(id: string, workspaceId: string, options: SessionDeleteOptions): Promise<void> {
+    const row = this.archiveDeleteTarget(id, workspaceId);
+    if (!options || options.forceWorktrees) throw new Error(t('会话状态已变化，请重新扫描。'));
+    try { await this.deleteSessions([id], 'human', options, workspaceId); }
+    catch (error) {
+      if (!row.archived) throw error;
+      const message = t('已归档，删除失败：{{error}}', { error: errorMessage(error) });
+      if (error instanceof NativeSessionHistoryError) throw new NativeSessionHistoryError(message);
+      throw new Error(message);
+    }
   }
 
   /** The origin is set by the trusted entry point, never by tool arguments. */
   async deletePermanently(ids: string[], initiatedBy: 'human' | 'agent' = 'agent', options?: SessionDeleteOptions): Promise<void> {
+    return this.deleteSessions(ids, initiatedBy, options);
+  }
+
+  private async deleteSessions(ids: string[], initiatedBy: 'human' | 'agent', options?: SessionDeleteOptions, archiveWorkspaceId?: string): Promise<void> {
     const targets = [...new Set(ids)];
+    if (archiveWorkspaceId) this.archiveDeleteTarget(targets[0], archiveWorkspaceId);
     for (const id of targets) {
       const row = this.get(id);
-      if (!row || !row.archived || row.type === 'scheduled') throw new Error('Only archived work sessions can be permanently deleted');
+      if (!row || (!row.archived && !archiveWorkspaceId) || row.type === 'scheduled') throw new Error('Only archived work sessions can be permanently deleted');
     }
     const workspaceId = this.get(targets[0])?.workspaceId;
     if (!workspaceId || targets.some(id => this.get(id)?.workspaceId !== workspaceId)) throw new Error('Deletion must target one workspace');
-    if (options && (initiatedBy !== 'human' || targets.length !== 1 || this.deletePreview(targets[0]).fingerprint !== options.fingerprint)) {
+    if (options && (initiatedBy !== 'human' || targets.length !== 1 || this.buildDeletePreview(targets[0], !!archiveWorkspaceId).fingerprint !== options.fingerprint)) {
       throw new Error(t('会话状态已变化，请重新扫描。'));
     }
     if (initiatedBy !== 'human') {
@@ -709,8 +754,11 @@ export class SessionsService {
       const active = new Set(rows.filter(row => this.isExecuting(row)).map(row => row.id));
       // This scope is presented by the desktop's permanent-delete confirmation.
       const nativeHistory = new Map<SessionMeta, NativeSessionHistoryTarget>();
+      const archiveHistory = new Map<SessionMeta, NativeSessionHistoryTarget>();
       if (initiatedBy === 'human') {
         for (const row of rows) {
+          const archiveTarget = archiveWorkspaceId ? this.nativeHistoryTarget(row, 'archive') : undefined;
+          if (archiveTarget) archiveHistory.set(row, archiveTarget);
           const target = this.nativeHistoryTarget(row, 'delete');
           if (target) {
             if (!options) throw new Error(t('会话状态已变化，请重新扫描。'));
@@ -718,18 +766,20 @@ export class SessionsService {
           }
         }
       }
-      for (const row of rows) { deleting.add(row.id); this.markArchived(row); }
+      for (const row of rows) deleting.add(row.id);
       try {
-        const needsRelease = rows.filter(row => nativeHistory.has(row) || options?.keepWorktrees || active.has(row.id) ||
+        if (archiveWorkspaceId) this.transitionArchiveRows(rows);
+        else for (const row of rows) this.markArchived(row);
+        const needsRelease = rows.filter(row => !!archiveWorkspaceId || nativeHistory.has(row) || archiveHistory.has(row) || options?.keepWorktrees || active.has(row.id) ||
           !!row.worktreePath || usesTaskWorktreeLifecycle(row));
         const releases = await Promise.allSettled(needsRelease.map(row => this.releaseTaskWorktreeSession(row)));
         for (const [i, result] of releases.entries()) {
           if (result.status !== 'rejected') continue;
-          if (nativeHistory.has(needsRelease[i])) throw new NativeSessionHistoryError(errorMessage(result.reason));
+          if (nativeHistory.has(needsRelease[i]) || archiveHistory.has(needsRelease[i])) throw new NativeSessionHistoryError(errorMessage(result.reason));
           if (!options?.forceWorktrees) throw result.reason;
         }
         // Confirm the engine accepts archiving before removing its checkout.
-        for (const [row, target] of nativeHistory) {
+        for (const [row, target] of archiveWorkspaceId ? archiveHistory : nativeHistory) {
           assertSameSubtree();
           if (target.actions.includes('archive')) await this.syncNativeHistory(row, 'archive', target);
         }
@@ -2835,6 +2885,24 @@ export class SessionsService {
       assertTaskWorktreeOperationIdle(this.config, row.id);
     }
     this.assertArchiveAllowed(targets);
+    this.transitionArchiveRows(targets, selectionHint);
+    if (targets.length) this.startArchiveCleanup(targets);
+    // 归档重试：子树过滤后已归档的目标会话不再走 setArchivedOne。任务 worktree 会话首次
+    // 清理可能因脏文件保留树；用户处理完脏状态后再次归档应重跑安全清理收尾，
+    // 而不是静默无操作（回归见 test/e2e/task-worktree-gui-lifecycle.spec.ts）。
+    const self = rows.find(row => row.id === id);
+    if (self?.archived && !targets.includes(self) && (usesTaskWorktreeLifecycle(self) || this.nativeHistoryTarget(self, 'archive') ||
+      this.chatBridge?.nativeHistory?.(self)?.prepare)) {
+      assertTaskWorktreeOperationIdle(this.config, id);
+      if (this.archiveCleanupPending?.has(id)) throw new Error(t('会话正在归档，请等待资源清理完成'));
+      this.startArchiveCleanup([self]);
+    }
+    return this.get(id)!;
+  }
+
+  /** Local transition only; the caller owns the awaited resource-cleanup pipeline. */
+  private transitionArchiveRows(rows: readonly SessionMeta[], selectionHint?: ArchiveSelectionHint): void {
+    const targets = rows.filter(row => !row.archived);
     // Decide before mutating archived/pinned fields: both affect the rail's ordering.
     const selected = targets.find(row => row.id === this.activeId);
     if (selected) {
@@ -2851,18 +2919,6 @@ export class SessionsService {
     }
     for (const row of targets) this.markArchived(row);
     for (const row of targets) this.setArchivedOne(row.id, true);
-    if (targets.length) this.startArchiveCleanup(targets);
-    // 归档重试：子树过滤后已归档的目标会话不再走 setArchivedOne。任务 worktree 会话首次
-    // 清理可能因脏文件保留树；用户处理完脏状态后再次归档应重跑安全清理收尾，
-    // 而不是静默无操作（回归见 test/e2e/task-worktree-gui-lifecycle.spec.ts）。
-    const self = rows.find(row => row.id === id);
-    if (self?.archived && !targets.includes(self) && (usesTaskWorktreeLifecycle(self) || this.nativeHistoryTarget(self, 'archive') ||
-      this.chatBridge?.nativeHistory?.(self)?.prepare)) {
-      assertTaskWorktreeOperationIdle(this.config, id);
-      if (this.archiveCleanupPending?.has(id)) throw new Error(t('会话正在归档，请等待资源清理完成'));
-      this.startArchiveCleanup([self]);
-    }
-    return this.get(id)!;
   }
 
   private setArchivedOne(id: string, archived: boolean): SessionMeta {

@@ -34,7 +34,7 @@ Ctrl+P 打开分类万能搜（页签切换，不是多种互斥浮层）：
 |------|------|
 | `src/shared/commandPalette.ts` | 页签、命中、高亮切片、回车分流、正文预览切片 |
 | `src/renderer/src/components/QuickOpen.tsx` | 浮层 UI、来源标签、公平候选与 Ref 导航 |
-| `src/renderer/src/components/useQuickOpenQueries.ts` | 根版本缓存、在途共享与消费者计数、关闭/切区取消、内容档 280ms 防抖与晚到结果守卫 |
+| `src/renderer/src/components/useQuickOpenQueries.ts` | 按根版本与词条共享在途查询，空查询小缓存，关闭/切区取消，内容档防抖与晚到结果守卫 |
 | `src/renderer/src/store.tsx` | `openCommandPalette(mode)` → 初始页签 |
 | `src/renderer/src/keybindings/KeybindingHost.tsx` | handler 灰色 / 执行 |
 | `src/main/workspaceQueries.ts`、`workspaceRg.ts` | 多根预算/并发/真实路径守卫与流式 `@vscode/ripgrep` |
@@ -53,7 +53,7 @@ openCommandPalette(goto|command|file|content) → 全部 | 命令 | 文件 | 内
 页签 + 查询
         ├─ 工作区 → switchWorkspace
         ├─ 会话 → 必要时先切工作区，再 sessions.select
-        ├─ 文件 → fs.listFiles → requestOpenWorkspaceFile({ path, fileRef })（仅需要时枚举）
+        ├─ 文件 → fs.listFiles({ indexed: true, query, max: 40 }) → requestOpenWorkspaceFile({ path, fileRef })
         ├─ 内容 → fs.searchFiles → requestOpenWorkspaceFile({ path, fileRef, line })（防抖 280ms）
         ├─ 设置项 → 打开设置弹窗并切到对应页（可滚到字段）
         └─ 命令 → runAction（切模式 id 仍走同一层换页签）
@@ -61,7 +61,7 @@ openCommandPalette(goto|command|file|content) → 全部 | 命令 | 文件 | 内
 
 ## 边界
 
-- 全部档空查询不枚举文件；切到文件档或全部档打字才 `fs.listFiles`。同工作区/根版本的在途列表请求共享，最后一个消费者退出才取消；同一浮层内切分类复用已加载版本，关闭重开先显示模块缓存并重新枚举。取消后晚到或根版本不匹配的结果不得进入模块缓存；切区再回来若只有预热缓存仍须重查。关闭、退场、切区或根版本变化取消旧查询，A→B→A 也不接受首个 A 的晚到结果。旧裸路径接口在多根工作区仍拒绝歧义。
+- 全部档空查询只显示工作区和会话。文件档以及全部档输入查询时，主进程从与 Composer 共用的路径索引筛选最多 40 条文件。工作区、根版本和查询词相同的在途请求共享，最后一个消费者退出才取消。模块缓存仅保留空查询预览，最多六份，每份一分钟清理。实际请求关闭、退场、切区或根版本变化后取消，过期结果无法覆盖当前查询或模块缓存。旧裸路径接口在多根工作区仍拒绝歧义。
 - 根级失败/超时保留其他根结果并显示来源，截断提示缩小范围；总体预算、固定根份额及共享 2 个 rg 的边界见 [文件面板](files-panel.md)。失败后关闭重开可重试；不把已截断列表称为全量结果。
 - 方向键与悬停按候选身份保存选择；同一查询内新增会话或结果重排不把已选文件换到另一项。查询、分类、工作区、根版本或打开序号变化时同步复位；原候选消失时选首项。复位不依赖延后的 effect，避免覆盖刚按下的方向键。
 - **内容档不混进「全部」**：正文搜索贵，且会和路径命中抢位置。要从任意页搜正文：Ctrl+Shift+F 或 Tab 到「内容」。
