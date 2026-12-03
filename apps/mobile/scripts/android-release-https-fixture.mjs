@@ -32,6 +32,7 @@ export async function androidReleaseHttpsFixture(directory, t) {
   const certificate = join(directory, 'trusted-fixture.pem');
   await writeFile(certificate, tls.cert);
   const ordinary = new Map();
+  const ordinaryHeaders = new Map();
   const revalidated = new Map();
   const rangeOptions = new Map();
   const rangeRequests = [];
@@ -61,12 +62,14 @@ export async function androidReleaseHttpsFixture(directory, t) {
         return;
       }
     }
-    response.writeHead(200, { ...headers, 'Content-Length': body.length }).end(body);
+    const fullHeaders = useRevalidated ? undefined : ordinaryHeaders.get(request.url);
+    response.writeHead(200, { ...headers, 'Content-Length': body.length, ...fullHeaders }).end(body);
   });
   t.after(async () => {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  return { ordinary, revalidated, rangeOptions, rangeRequests, certificate, url: `https://127.0.0.1:${server.address().port}/android/latest.jws` };
+  return { ordinary, ordinaryHeaders, revalidated, rangeOptions, rangeRequests, certificate,
+    url: `https://127.0.0.1:${server.address().port}/android/latest.jws` };
 }

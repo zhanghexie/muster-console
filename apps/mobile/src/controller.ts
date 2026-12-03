@@ -10,7 +10,10 @@ import {
 } from '@muster/mobile-protocol/wire';
 import { attachmentDraftPreviewsAvailable, uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
-import { ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type MobileCacheScope, type RecentActivity, type RecentConversationState, type TextSendAttempt } from './conversationCache';
+import {
+  ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type CachedMobileSnapshot, type MobileCacheScope,
+  type RecentActivity, type RecentConversationState, type TextSendAttempt
+} from './conversationCache';
 import { forgetHost, markHostRevoked, readHosts, saveHost, updateHostSignalRoutes } from './credentials';
 import { ReceivedImages } from './receivedImages';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDevice, type MobileDraftAttachment, type MobileModel, type MobileOpenThread, type MobileThreadRef } from './model';
@@ -48,6 +51,7 @@ interface RecentState {
   dismissed: Map<string, number>;
   pinned: Set<string>;
   activity: Map<string, RecentActivity>;
+  observation?: number;
 }
 
 interface DeviceSlot {
@@ -60,6 +64,7 @@ interface DeviceSlot {
   recent: RecentState;
   deniedThreads: Set<string>;
   recentWrites: Promise<void>;
+  observation: number;
   snapshotVersion?: string;
   snapshotRevision?: string;
   attempt?: AbortController;
@@ -126,6 +131,7 @@ function restoreRecentState(state?: RecentConversationState): RecentState {
     dismissed: new Map(state?.entries),
     pinned: new Set(state?.pinned),
     activity: new Map(state?.activity?.map(row => [row[0], row])),
+    observation: state?.observation,
   };
 }
 
@@ -206,6 +212,7 @@ function newSlot(invite: MobileInvite): DeviceSlot {
     recent: restoreRecentState(),
     deniedThreads: new Set(),
     recentWrites: Promise.resolve(),
+    observation: 0,
     nextAttempt: 0,
     failures: 0,
     uncertain: new Map(),
@@ -374,6 +381,7 @@ export class MobileController {
           this.cache.readSnapshot(slot.scope), this.cache.readRecentState(slot.scope)
         ]);
         slot.recent = restoreRecentState(recent);
+        slot.observation = Math.max(snapshot?.observation ?? 0, recent?.observation ?? 0);
         if (snapshot) this.setSnapshot(slot, snapshot, false);
       }));
     } catch {
@@ -591,15 +599,27 @@ export class MobileController {
     });
   }
 
-  private setSnapshot(slot: DeviceSlot, snapshot: MobileSnapshot, persist = true): void {
+  private setSnapshot(slot: DeviceSlot, cached: CachedMobileSnapshot, persist = true): void {
+    const { observation: storedObservation, ...snapshot } = cached;
     slot.view = { ...slot.view, agents: snapshot.agents, conversations: snapshot.conversations };
     const version = JSON.stringify(snapshot);
     if (slot.snapshotVersion !== version) {
       const observed = slot.snapshotVersion !== undefined;
       if (persist) {
-        void this.cache.writeSnapshot(slot.scope, snapshot);
-        void this.updateRecent(slot, state => this.observeRecent(slot, state, snapshot, observed)).catch(() => {});
-      } else slot.recent = this.observeRecent(slot, slot.recent, snapshot, false);
+        const observation = ++slot.observation;
+        void this.cache.writeSnapshot(slot.scope, { ...snapshot, observation });
+        void this.updateRecent(slot, state => ({ ...this.observeRecent(slot, state, snapshot, observed), observation })).catch(() => {});
+      } else {
+        const recentObservation = slot.recent.observation;
+        const ahead = storedObservation !== undefined && recentObservation !== undefined
+          ? storedObservation > recentObservation : undefined;
+        // The two files commit independently. Only a newer cached snapshot
+        // can update already recorded activity when both observations are known.
+        if (ahead !== false) {
+          slot.recent = this.observeRecent(slot, slot.recent, snapshot, false, ahead ? 'ahead' : 'legacy');
+          if (storedObservation !== undefined) slot.recent = { ...slot.recent, observation: storedObservation };
+        }
+      }
     }
     slot.snapshotVersion = version;
   }
@@ -898,7 +918,8 @@ export class MobileController {
     }).catch(() => {});
   }
 
-  private observeRecent(slot: DeviceSlot, state: RecentState, snapshot: MobileSnapshot, observed: boolean): RecentState {
+  private observeRecent(slot: DeviceSlot, state: RecentState, snapshot: MobileSnapshot,
+    observed: boolean, recovery?: 'ahead' | 'legacy'): RecentState {
     const rows = [...snapshot.agents, ...snapshot.conversations].filter(recentConversation)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_STATE_LIMIT);
     const newest = Math.max(-1, ...Array.from(state.activity.values(), row => row[1]));
@@ -909,10 +930,11 @@ export class MobileController {
       const key = targetKey(item.target);
       const previous = activity.get(key);
       const preview = recentPreview(item);
-      if (previous && (!observed || (item.updatedAt === previous[1] && preview === previous[2]))) continue;
-      const arrived = observed && (previous ?
-        item.updatedAt > previous[1] || (item.updatedAt === previous[1] && !!preview && preview !== previous[2]) :
-        item.updatedAt > newest);
+      const sameActivity = previous && item.updatedAt === previous[1] && preview === previous[2];
+      const advanced = previous && (item.updatedAt > previous[1] ||
+        (recovery !== 'legacy' && item.updatedAt === previous[1] && !!preview && preview !== previous[2]));
+      if (previous && (sameActivity || (!observed && recovery !== 'ahead' && !advanced))) continue;
+      const arrived = previous ? advanced : observed && item.updatedAt > newest;
       const reading = this.active && this.detail && sameTarget(this.detail.view.ref, { hostId: slot.view.id, ...item.target }) &&
         coversRecentActivity(this.detail.view.data, item.updatedAt, preview);
       activity.set(key, [key, item.updatedAt, preview, !reading && (arrived || (previous?.[3] ?? false))]);
@@ -931,6 +953,7 @@ export class MobileController {
       if (next === slot.recent) return;
       await this.cache.writeRecentState(slot.scope, {
         entries: [...next.dismissed], pinned: [...next.pinned], activity: [...next.activity.values()],
+        observation: next.observation,
       });
       if (!current()) return;
       slot.recent = next;

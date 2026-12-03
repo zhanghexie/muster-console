@@ -595,6 +595,29 @@ test('keeps prior ciphertext through a failed commit and discards orphaned crede
   expect([...mockKeys.keys()].some(key => key.endsWith(idFor(first)))).toBe(false);
 });
 
+test('keeps snapshot and recents observations on bounded records across a failed snapshot commit', async () => {
+  const newest = { ...conversation('latest', '旧摘要'), updatedAt: 2 };
+  const older = { ...conversation('earlier', '更旧的摘要'), updatedAt: 1 };
+  const bounded = { ...snapshot('unused'), agents: [newest], observation: 7 };
+  const limits = { totalBytes: 4_000, snapshotBytes: Buffer.byteLength(JSON.stringify(bounded)) + 1,
+    threadBytes: 800, totalEntries: 4, threadEntries: 1, messages: 5 };
+  const cache = new ConversationCache(limits);
+  await cache.initialize([first]);
+  await cache.writeSnapshot(first, { ...bounded, agents: [older, newest] });
+  mockFailMove = true;
+  await cache.writeSnapshot(first, { ...bounded, agents: [{ ...newest, title: '新摘要' }], observation: 8 });
+  mockFailMove = false;
+  const key = JSON.stringify(['agent', newest.target.id]);
+  const recents = { entries: [[key, newest.updatedAt]] as const, pinned: [key], observation: 8,
+    activity: [[key, newest.updatedAt, '后来已读并关闭的回复', false]] as const };
+  await cache.writeRecentState(first, recents);
+
+  const restarted = new ConversationCache(limits);
+  await restarted.initialize([first]);
+  expect(await restarted.readSnapshot(first)).toEqual(bounded);
+  expect(await restarted.readRecentState(first)).toMatchObject(recents);
+});
+
 test('stores bounded recents preferences separately from cache eviction and rejects failed updates', async () => {
   const limits = { totalBytes: 4_000, snapshotBytes: 1_000, threadBytes: 800, totalEntries: 1, threadEntries: 1, messages: 5 };
   const cache = new ConversationCache(limits);

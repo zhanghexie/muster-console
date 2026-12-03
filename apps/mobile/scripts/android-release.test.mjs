@@ -298,6 +298,33 @@ test('asset and live verification hash the complete APK returned to ordinary cli
   await assert.rejects(edge.verify('live'), /normal HTTPS request.*SHA-256/i);
 });
 
+test('asset and live reject range metadata on an ordinary complete APK response', async t => {
+  const edge = await releaseAtHttpsEdge(t);
+  const { apkPath, bytes } = edge.current;
+  edge.ordinary.set(apkPath, bytes);
+  edge.revalidated.set(apkPath, bytes);
+  const invalid = [
+    ['content-range', { 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` }, /Content-Range/],
+    ['empty content-range', { 'Content-Range': '' }, /Content-Range/],
+    ['multipart content-type', { 'Content-Type': 'MuLtiPart/ByteRanges ; boundary=fixture' }, /multipart\/byteranges/],
+    ['second multipart content-type', {
+      'Content-Type': ['application/vnd.android.package-archive', 'multipart/byteranges; boundary=fixture'],
+    }, /multipart\/byteranges/],
+  ];
+  for (const phase of ['asset', 'live']) {
+    edge.ordinary.set(edge.manifestPath, phase === 'asset' ? edge.previous.manifest : edge.current.manifest);
+    for (const [label, headers, error] of invalid) {
+      await t.test(`${phase} rejects ${label}`, async () => {
+        edge.ordinaryHeaders.set(apkPath, headers);
+        await assert.rejects(edge.verify(phase), failure =>
+          /normal HTTPS request.*CDN cache/i.test(failure.stderr) && error.test(failure.stderr));
+      });
+    }
+    edge.ordinaryHeaders.set(apkPath, { 'Content-Type': 'application/vnd.android.package-archive' });
+    assert.equal((await edge.verify(phase)).resumeVerified, false);
+  }
+});
+
 test('staging only exposes complete immutable bytes and does not activate the channel', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'muster-android-stage-'));
   const origin = join(directory, 'origin');

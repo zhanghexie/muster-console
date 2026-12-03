@@ -327,6 +327,11 @@ function strongApkEtag(response) {
   return tags?.length === 1 && /^"[\x21\x23-\x7e]{0,254}"$/.test(tags[0]) ? tags[0] : undefined;
 }
 
+function isMultipartByteranges(response) {
+  return response.headersDistinct['content-type']?.some(type =>
+    type.split(';', 1)[0].trim().toLowerCase() === 'multipart/byteranges');
+}
+
 async function verifyApkResume(url, release, { etag, tailDigest, start }) {
   const end = release.sizeBytes - 1;
   const length = release.sizeBytes - start;
@@ -343,7 +348,7 @@ async function verifyApkResume(url, release, { etag, tailDigest, start }) {
           range?.trim().toLowerCase() !== `bytes ${start}-${end}/${release.sizeBytes}` ||
           duplicateLength !== undefined || (declaredLength !== undefined && (!/^\d+$/.test(declaredLength) || Number(declaredLength) !== length)) ||
           duplicateEncoding !== undefined || (encoding ?? 'identity').trim().toLowerCase() !== 'identity' ||
-          response.headersDistinct['content-type']?.some(type => /^multipart\/byteranges(?:\s*;|$)/i.test(type.trim()))) return false;
+          isMultipartByteranges(response)) return false;
       const slice = await readLimited(response, length);
       return slice.length === length && sha256(slice) === tailDigest;
     } finally { response.destroy(); }
@@ -358,6 +363,12 @@ async function verifyPublicApk(url, release) {
     const apkUrl = new URL(release.apkPath, url);
     const start = Math.max(1, release.sizeBytes - resumeProbeLimit);
     const probe = await withHttps(apkUrl, 600_000, {}, async response => {
+      if (response.headersDistinct['content-range']?.length) {
+        throw new Error('Remove the Content-Range header from the full HTTP 200 APK response.');
+      }
+      if (isMultipartByteranges(response)) {
+        throw new Error('Serve the full HTTP 200 APK response without the multipart/byteranges media type.');
+      }
       if (response.headers['content-length'] !== undefined && Number(response.headers['content-length']) !== release.sizeBytes) {
         throw new Error('Served APK length differs from the approved release.');
       }

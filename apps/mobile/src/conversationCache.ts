@@ -62,7 +62,9 @@ export interface RecentConversationState {
   entries: RecentDismissals;
   pinned?: readonly string[];
   activity?: readonly RecentActivity[];
+  observation?: number;
 }
+export type CachedMobileSnapshot = MobileSnapshot & { observation?: number };
 type RecentRecord = RecentConversationState & { type: 'recents' };
 type DraftRecord = { type: 'draft'; text: string };
 export type TextSendAttempt = {
@@ -71,7 +73,7 @@ export type TextSendAttempt = {
   cleanup?: { attachmentIds: readonly string[]; textHash?: string };
 };
 type SendRecord = { type: 'sends'; attempts: readonly TextSendAttempt[] };
-type CachedValue = MobileSnapshot | MobileThread | DraftRecord | SendRecord | RecentRecord;
+type CachedValue = CachedMobileSnapshot | MobileThread | DraftRecord | SendRecord | RecentRecord;
 export type ReceivedMediaAction = Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>;
 // The format index is the first byte of the encrypted media payload.
 const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
@@ -141,20 +143,21 @@ function encode(value: CachedValue): Uint8Array {
   return Uint8Array.from(Buffer.from(JSON.stringify(value)));
 }
 
-function boundedSnapshot(snapshot: MobileSnapshot, limit: number): Uint8Array | undefined {
+function boundedSnapshot(snapshot: CachedMobileSnapshot, limit: number): Uint8Array | undefined {
   const bytes = encode(snapshot);
   if (bytes.length <= limit) return bytes;
   const agents: MobileConversation[] = [];
   const conversations: MobileConversation[] = [];
   const ordered = [...snapshot.agents, ...snapshot.conversations].sort((a, b) => b.updatedAt - a.updatedAt);
-  let size = encode({ type: 'snapshot', agents, conversations }).length;
+  const bounded: CachedMobileSnapshot = { type: 'snapshot', agents, conversations, observation: snapshot.observation };
+  let size = encode(bounded).length;
   for (const row of ordered) {
     const cost = Buffer.byteLength(JSON.stringify(row)) + 1;
     if (size + cost > limit) continue;
     (row.target.kind === 'agent' ? agents : conversations).push(row);
     size += cost;
   }
-  return agents.length || conversations.length ? encode({ type: 'snapshot', agents, conversations }) : undefined;
+  return agents.length || conversations.length ? encode(bounded) : undefined;
 }
 
 function boundedThread(thread: MobileThread, limit: number, maximumMessages: number): Uint8Array | undefined {
@@ -191,11 +194,16 @@ function validRecentKey(key: unknown): boolean {
   } catch { return false; }
 }
 
+function validObservation(value: unknown): boolean {
+  return value === undefined || (typeof value === 'number' && value > 0 && Number.isSafeInteger(value));
+}
+
 function validRecentState(value: RecentConversationState): boolean {
   const timeAndTarget = (row: unknown[]) =>
     validRecentKey(row[0]) && typeof row[1] === 'number' && Number.isSafeInteger(row[1]) && row[1] >= 0;
   const { entries, pinned, activity } = value;
-  return Array.isArray(entries) && entries.length <= RECENT_KEYS && new Set(entries.map(item => item?.[0])).size === entries.length &&
+  return validObservation(value.observation) &&
+    Array.isArray(entries) && entries.length <= RECENT_KEYS && new Set(entries.map(item => item?.[0])).size === entries.length &&
     entries.every(item => Array.isArray(item) && item.length === 2 && timeAndTarget(item)) &&
     (pinned === undefined || (Array.isArray(pinned) && pinned.length <= RECENT_KEYS &&
       new Set(pinned).size === pinned.length && pinned.every(validRecentKey))) &&
@@ -302,9 +310,9 @@ export class ConversationCache {
     });
   }
 
-  readSnapshot(scope: MobileCacheScope): Promise<MobileSnapshot | undefined> {
-    return this.readJson(scope, 'snapshot', (data): data is MobileSnapshot =>
-      data.type === 'snapshot' && Array.isArray(data.agents) && Array.isArray(data.conversations));
+  readSnapshot(scope: MobileCacheScope): Promise<CachedMobileSnapshot | undefined> {
+    return this.readJson(scope, 'snapshot', (data): data is CachedMobileSnapshot =>
+      data.type === 'snapshot' && validObservation(data.observation) && Array.isArray(data.agents) && Array.isArray(data.conversations));
   }
 
   readThread(scope: MobileCacheScope, target: MobileTarget): Promise<MobileThread | undefined> {
@@ -340,8 +348,9 @@ export class ConversationCache {
     });
   }
 
-  writeSnapshot(scope: MobileCacheScope, snapshot: MobileSnapshot): Promise<void> {
-    return this.write(scope, 'snapshot', () => boundedSnapshot(snapshot, this.limits.snapshotBytes));
+  writeSnapshot(scope: MobileCacheScope, snapshot: CachedMobileSnapshot): Promise<void> {
+    return this.write(scope, 'snapshot', () =>
+      validObservation(snapshot.observation) ? boundedSnapshot(snapshot, this.limits.snapshotBytes) : undefined);
   }
 
   writeThread(scope: MobileCacheScope, thread: MobileThread): Promise<void> {
@@ -491,7 +500,7 @@ export class ConversationCache {
 
   writeRecentState(scope: MobileCacheScope, state: RecentConversationState): Promise<void> {
     const record: RecentRecord = { type: 'recents', entries: state.entries.slice(-RECENT_KEYS),
-      pinned: state.pinned?.slice(-RECENT_KEYS), activity: state.activity?.slice(-RECENT_KEYS) };
+      pinned: state.pinned?.slice(-RECENT_KEYS), activity: state.activity?.slice(-RECENT_KEYS), observation: state.observation };
     return this.write(scope, 'recents', () => validRecentState(record) ? encode(record) : undefined,
       '无法保存最近对话设置，请重试。');
   }

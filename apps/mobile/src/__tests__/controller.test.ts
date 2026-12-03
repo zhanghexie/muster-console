@@ -13,6 +13,7 @@ const mockSaveHost = jest.fn();
 const mockUpdateHostSignalRoutes = jest.fn();
 const mockInitialize = jest.fn();
 const mockSnapshot = jest.fn();
+const mockWriteSnapshot = jest.fn();
 const mockThread = jest.fn();
 const mockReadDraft = jest.fn();
 const mockWriteDraft = jest.fn();
@@ -77,7 +78,7 @@ jest.mock('../conversationCache', () => ({
     writeRecentState = mockSaveRecentState;
     forget = mockForget;
     forgetThread = mockForgetThread;
-    writeSnapshot = jest.fn().mockResolvedValue(undefined);
+    writeSnapshot = mockWriteSnapshot;
     writeThread = jest.fn().mockResolvedValue(undefined);
   },
 }));
@@ -154,6 +155,7 @@ beforeEach(() => {
   mockUpdateHostSignalRoutes.mockResolvedValue(undefined);
   mockInitialize.mockResolvedValue(undefined);
   mockSnapshot.mockResolvedValue(snapshot());
+  mockWriteSnapshot.mockResolvedValue(undefined);
   mockThread.mockResolvedValue(thread);
   mockReadDraft.mockResolvedValue(undefined);
   mockWriteDraft.mockResolvedValue(undefined);
@@ -549,6 +551,111 @@ test('keeps pins and unread markers on their own device and conversation across 
   restarted.setForeground(false);
 });
 
+test.each([false, true])('recovers an unread reply on relaunch when the snapshot was saved before recents (dismissed=%s)', async dismissed => {
+  const key = JSON.stringify([ref.kind, ref.id]);
+  const newlyListed = { ...active, target: { kind: 'agent' as const, id: 'new' }, updatedAt: active.updatedAt + 1 };
+  const updated = { ...active, preview: '同一时间戳的新回复' };
+  const otherRef = { ...ref, hostId: otherHost };
+  const snapshots = new Map([
+    [host, { ...snapshot(updated), agents: [updated, newlyListed] }],
+    [otherHost, snapshot({ ...active, preview: '另一台电脑的原回复' })],
+  ]);
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  mockSnapshot.mockImplementation(async (scope: { hostId: string }) => ({
+    ...snapshots.get(scope.hostId), observation: scope.hostId === host ? 8 : 5,
+  }));
+  mockRecentState.mockImplementation(async (scope: { hostId: string }) => scope.hostId === host ? {
+    entries: dismissed ? [[key, active.updatedAt]] : [], pinned: [key], observation: 7,
+    activity: [[key, active.updatedAt, '原来已读的摘要', false]],
+  } : undefined);
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    host: record.host, endpoint: record.endpoints[0],
+    connection: { online: true, close: jest.fn(), request: async () => snapshots.get(record.host.id) },
+  }));
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  expect(client.getSnapshot().recent).toEqual([ref, { hostId: host, ...newlyListed.target }, otherRef]);
+  expect(client.getSnapshot().pinnedRecent).toEqual([ref]);
+  expect(client.getSnapshot().unreadRecent).toEqual([ref]);
+  expect(mockSaveRecentState).not.toHaveBeenCalled();
+
+  client.updateNetworkRoute('wifi');
+  await client.getSnapshot().refresh();
+  expect(client.getSnapshot().unreadRecent).toEqual([ref]);
+  expect(client.getSnapshot().pinnedRecent).toEqual([ref]);
+  expect(mockWriteSnapshot).not.toHaveBeenCalled();
+  expect(mockSaveRecentState).not.toHaveBeenCalled();
+});
+
+test('a failed snapshot write cannot revive a dismissed reply at the same timestamp after relaunch', async () => {
+  jest.useFakeTimers();
+  const key = JSON.stringify([ref.kind, ref.id]);
+  const seen = { ...active, preview: '后来已读并关闭的回复' };
+  const latest = snapshot(seen);
+  const oldSnapshot = { ...snapshot({ ...active, preview: '原来的回复' }), observation: 7 };
+  mockSnapshot.mockResolvedValue(oldSnapshot);
+  mockRecentState.mockResolvedValue({ entries: [[key, seen.updatedAt]], pinned: [key], observation: 8,
+    activity: [[key, seen.updatedAt, seen.preview, false]] });
+  mockConnect.mockResolvedValue({
+    host: invite(host).host, endpoint: invite(host).endpoints[0],
+    connection: { online: true, close: jest.fn(), request: async () => latest },
+  });
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  expect(client.getSnapshot().recent).toEqual([]);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+
+  client.updateNetworkRoute('wifi');
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().recent).toEqual([]);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+  const scope = { hostId: host, credentialId: invite(host).credentialId };
+  expect(mockWriteSnapshot).toHaveBeenCalledWith(scope, { ...latest, observation: 9 });
+  expect(mockSaveRecentState).toHaveBeenCalledWith(scope, {
+    entries: [[key, seen.updatedAt]], pinned: [key], observation: 9,
+    activity: [[key, seen.updatedAt, seen.preview, false]],
+  });
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockWriteSnapshot).toHaveBeenCalledTimes(1);
+  expect(mockSaveRecentState).toHaveBeenCalledTimes(1);
+});
+
+test('legacy snapshots preserve equal-time closures and recover only advancing activity', async () => {
+  jest.useFakeTimers();
+  const key = JSON.stringify([ref.kind, ref.id]);
+  const next = { ...active, target: { kind: 'agent' as const, id: 'next' }, updatedAt: active.updatedAt + 1 };
+  const nextKey = JSON.stringify([next.target.kind, next.target.id]);
+  mockSnapshot.mockResolvedValue({ ...snapshot(), agents: [{ ...active, preview: '同一时间戳下无法排序的回复' }, next] });
+  mockRecentState.mockResolvedValue({
+    entries: [[key, active.updatedAt], [nextKey, active.updatedAt]], pinned: [key],
+    activity: [[key, active.updatedAt, '另一份已读摘要', false], [nextKey, active.updatedAt, '已读的旧时间', false]],
+  });
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  const nextRef = { hostId: host, ...next.target };
+  expect(client.getSnapshot().recent).toEqual([nextRef]);
+  expect(client.getSnapshot().unreadRecent).toEqual([nextRef]);
+  expect(mockSaveRecentState).not.toHaveBeenCalled();
+});
+
+test('migrates an older dismissal-only record without marking imported history unread', async () => {
+  const key = JSON.stringify([ref.kind, ref.id]);
+  const visible = { ...active, updatedAt: active.updatedAt + 1, target: { kind: 'agent' as const, id: 'other' } };
+  mockSnapshot.mockResolvedValue({ ...snapshot(), agents: [active, visible] });
+  mockRecentState.mockResolvedValue({ entries: [[key, active.updatedAt]] });
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  expect(client.getSnapshot().recent).toEqual([{ hostId: host, ...visible.target }]);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+  expect(mockSaveRecentState).not.toHaveBeenCalled();
+});
+
 test.each([
   ['no cached history', undefined],
   ['history from before the unread activity', thread],
@@ -633,7 +740,7 @@ test('keeps newer activity unread until the live thread receives its reply', asy
   expect(client.getSnapshot().thread?.data?.messages.at(-1)?.text).toBe(preview);
   expect(client.getSnapshot().unreadRecent).toEqual([]);
   expect(mockSaveRecentState).toHaveBeenLastCalledWith(expect.anything(), {
-    entries: [], pinned: [], activity: [[key, 101, preview, false]],
+    entries: [], pinned: [], observation: 1, activity: [[key, 101, preview, false]],
   });
   client.setForeground(false);
 });
