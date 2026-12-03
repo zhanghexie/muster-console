@@ -60,4 +60,76 @@ describe('Native mobile pairing in desktop settings', () => {
     await user.click(button);
     expect(api.mockOf('mobileRemote.createInvite')).not.toHaveBeenCalled();
   });
+
+  it('saves the signal origin and key via the desktop API and clears the key from the form', async () => {
+    const user = userEvent.setup();
+    const api = currentApiMock();
+    const origin = 'https://pairing.example.test';
+    const key = 'a'.repeat(48);
+    let status: MobileRemoteStatus = { ...STATUS, rendezvousSettings: { source: 'none', hasKey: false } };
+    api.override('mobileRemote.status', async () => status);
+    api.override('mobileRemote.saveRendezvous', async () => {
+      status = { ...STATUS, rendezvousSettings: { source: 'saved', origin, hasKey: true } };
+      return { ok: true, status };
+    });
+    render(<MobileRemoteSettings active />);
+
+    const address = await screen.findByRole('textbox', { name: '公网信令地址' });
+    const secret = screen.getByLabelText('部署密钥');
+    expect(screen.queryByText('请输入部署密钥。')).toBeNull();
+    await user.type(address, origin);
+    await user.click(screen.getByRole('button', { name: '保存公网配置' }));
+    expect(api.mockOf('mobileRemote.saveRendezvous')).not.toHaveBeenCalled();
+    expect(await screen.findByText('请输入部署密钥。')).toBeTruthy();
+    expect(secret.getAttribute('aria-invalid')).toBe('true');
+
+    await user.type(secret, key);
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('公网信令配置已保存。')).toBeTruthy();
+    expect(api.mockOf('mobileRemote.saveRendezvous').mock.calls).toEqual([[{ origin, key }]]);
+    expect(screen.getByLabelText('部署密钥')).toHaveProperty('value', '');
+    expect(address).toHaveProperty('value', origin);
+  });
+
+  it('preserves a saved key only for the same origin and clears the saved configuration explicitly', async () => {
+    const user = userEvent.setup();
+    const api = currentApiMock();
+    const origin = 'https://pairing.example.test';
+    let status: MobileRemoteStatus = { ...STATUS, rendezvousSettings: { source: 'saved', origin, hasKey: true } };
+    api.override('mobileRemote.status', async () => status);
+    api.override('mobileRemote.saveRendezvous', async (change) => {
+      if (change === null) status = { ...STATUS, rendezvousSettings: { source: 'none', hasKey: false } };
+      return { ok: true, status };
+    });
+    render(<MobileRemoteSettings active />);
+
+    const address = await screen.findByRole('textbox', { name: '公网信令地址' });
+    await user.clear(address);
+    await user.type(address, 'https://other.example.test');
+    await user.click(screen.getByRole('button', { name: '保存公网配置' }));
+    expect(api.mockOf('mobileRemote.saveRendezvous')).not.toHaveBeenCalled();
+    expect(await screen.findByText('请输入部署密钥。')).toBeTruthy();
+    await user.clear(address);
+    await user.type(address, `${origin}/`);
+    await user.click(screen.getByRole('button', { name: '保存公网配置' }));
+    expect(await screen.findByText('公网信令配置已保存。')).toBeTruthy();
+    expect(api.mockOf('mobileRemote.saveRendezvous').mock.calls).toEqual([[{ origin: `${origin}/` }]]);
+
+    await user.click(screen.getByRole('button', { name: '移除公网配置' }));
+    expect(await screen.findByText('已移除本机公网信令配置。')).toBeTruthy();
+    expect(api.mockOf('mobileRemote.saveRendezvous').mock.calls.at(-1)).toEqual([null]);
+    expect(address).toHaveProperty('value', '');
+  });
+
+  it('shows environment-managed configuration without an editor or the key', async () => {
+    currentApiMock().override('mobileRemote.status', async () => ({
+      ...STATUS,
+      rendezvousSettings: { source: 'environment', origin: 'https://managed.example.test', hasKey: true }
+    }));
+    render(<MobileRemoteSettings active />);
+    expect(await screen.findByText('由桌面启动环境管理。')).toBeTruthy();
+    expect(screen.getByText('https://managed.example.test')).toBeTruthy();
+    expect(screen.queryByLabelText('部署密钥')).toBeNull();
+    expect(screen.queryByRole('button', { name: '移除公网配置' })).toBeNull();
+  });
 });

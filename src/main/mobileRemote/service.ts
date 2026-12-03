@@ -156,7 +156,7 @@ export class MobileRemoteService {
     private readonly file: string,
     profile: Omit<MobileHost, 'id'>,
     private readonly operations: MobileOperations,
-    private readonly stunUrls: string[] = []
+    private stunUrls: string[] = []
   ) {
     this.stored = readCredentials(file);
     this.host = { ...profile, id: this.stored.hostId };
@@ -164,6 +164,10 @@ export class MobileRemoteService {
 
   list(): PairedMobileDevice[] {
     return this.stored.credentials.map(({ id, name, pairedAt }) => ({ id, name, pairedAt, connected: this.active.has(id) }));
+  }
+
+  setStunUrls(stunUrls: string[]): void {
+    this.stunUrls = stunUrls;
   }
 
   createInvite(endpoints: string[]): { link: string; expiresAt: number } {

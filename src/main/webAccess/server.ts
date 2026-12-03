@@ -7,10 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { MOBILE_CONNECT_PATH } from '../../../packages/mobile-protocol';
 import { mobilePlatform } from '../../../packages/mobile-protocol/wire';
-import type { MobileRemoteStatus } from '../../shared/mobileRemoteAccess';
+import type { MobileRemoteStatus, MobileRendezvousSettings } from '../../shared/mobileRemoteAccess';
+import { credentialCipher } from '../credentialStorage';
 import { mobileSignalEndpoints } from '../mobileRemote/endpoints';
 import { createMobileOperations } from '../mobileRemote/operations';
 import { mobileStunConfig, startMobileRendezvousClient } from '../mobileRemote/rendezvousClient';
+import { MobileRendezvousSettingsStore, type ResolvedMobileRendezvous } from '../mobileRemote/rendezvousSettings';
 import { MobileRemoteService } from '../mobileRemote/service';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -249,7 +251,11 @@ export class WebAccessServer {
   private ctx: AppContext | null = null;
   private httpServer: http.Server | null = null;
   private mobile: MobileRemoteService | null = null;
+  private mobileRendezvousStore?: MobileRendezvousSettingsStore;
   private mobileRendezvous?: ReturnType<typeof startMobileRendezvousClient>;
+  private mobileRendezvousConnection?: ResolvedMobileRendezvous['connection'];
+  private mobileRendezvousGeneration = 0;
+  private mobileRendezvousSettings: MobileRendezvousSettings = { source: 'none', hasKey: false };
   private mobileRendezvousReady = false;
   private mobileRendezvousMessage = '';
   private mobileDisabledReason = '';
@@ -303,6 +309,7 @@ export class WebAccessServer {
       canPair,
       rendezvousReady: this.mobileRendezvousReady,
       rendezvousMessage: this.mobileRendezvousMessage,
+      rendezvousSettings: this.mobileRendezvousSettings,
       disabledReason: running
         ? canPair ? '' : t('当前监听地址不支持手机配对，请检查远程网关的监听地址。')
         : this.mobileDisabledReason || this.disabledReason || t('手机配对服务未启动，请检查桌面远程访问设置。'),
@@ -321,46 +328,76 @@ export class WebAccessServer {
     this.mobile.revoke(id);
   }
 
+  saveMobileRendezvous(change: unknown): MobileRemoteStatus {
+    if (!this.ctx || !this.work.accepting) throw new Error(this.getMobileStatus().disabledReason);
+    const selection = this.rendezvousSettingsStore().save(change, process.env);
+    this.applyMobileRendezvous(selection);
+    return this.getMobileStatus();
+  }
+
+  private rendezvousSettingsStore(): MobileRendezvousSettingsStore {
+    return this.mobileRendezvousStore ??= new MobileRendezvousSettingsStore(
+      userDataStorage(app.getPath('userData')).file('mobile-rendezvous'),
+      credentialCipher('mobile-rendezvous', () => this.ctx?.getWindow() ?? null),
+      process.platform
+    );
+  }
+
   private startMobile(ctx: AppContext, userData: string): void {
     const platform = process.platform;
     if (!mobilePlatform(platform)) {
       this.mobileDisabledReason = t('当前系统不支持手机配对。');
       return;
     }
-    const baseUrl = process.env.MUSTER_MOBILE_RENDEZVOUS_URL?.trim();
-    const key = process.env.MUSTER_MOBILE_RENDEZVOUS_KEY?.trim();
-    const { valid: validStun, urls: stunUrls } = mobileStunConfig(process.env.MUSTER_MOBILE_STUN_URLS, baseUrl, key);
-    let service: MobileRemoteService;
     try {
-      service = new MobileRemoteService(
+      this.mobile = new MobileRemoteService(
         userDataStorage(userData).file('mobile-remote'),
         { name: os.hostname().trim().slice(0, 96) || 'Muster', platform },
-        createMobileOperations(ctx),
-        stunUrls
+        createMobileOperations(ctx)
       );
-      this.mobile = service;
     } catch (error) {
       this.mobileDisabledReason = t('手机配对凭据无法读取，请检查桌面诊断日志后重启。');
       console.error('[mobile-remote] unable to load pairing credentials:', error instanceof Error ? error.name : 'unknown');
       return;
     }
-    if (!baseUrl && !key && validStun) return;
-    if (!validStun || !baseUrl || !key) {
-      this.mobileRendezvousMessage = t('公网信令配置不完整，请检查信令地址、密钥和 STUN 地址。');
-      return;
-    }
+    this.applyMobileRendezvous(this.rendezvousSettingsStore().resolve(process.env));
+  }
+
+  private stopMobileRendezvous(): void {
+    this.mobileRendezvousGeneration++;
+    this.mobileRendezvous?.stop();
+    this.mobileRendezvous = undefined;
+    this.mobileRendezvousConnection = undefined;
+    this.mobileRendezvousReady = false;
+  }
+
+  private applyMobileRendezvous(selection: ResolvedMobileRendezvous): void {
+    this.mobileRendezvousSettings = selection.settings;
+    const { connection, error } = selection;
+    const { valid, urls } = mobileStunConfig(process.env.MUSTER_MOBILE_STUN_URLS, connection?.origin, connection?.key);
+    const service = this.mobile;
+    service?.setStunUrls(urls);
+    const previous = this.mobileRendezvousConnection;
+    if (valid && connection && previous?.origin === connection.origin && previous.key === connection.key) return;
+
+    this.stopMobileRendezvous();
+    this.mobileRendezvousMessage = error || (valid ? '' : t('公网信令的 STUN 地址无效，请检查启动环境。'));
+    if (!service || !connection || !valid || !this.work.accepting) return;
+
+    const generation = this.mobileRendezvousGeneration;
     try {
       this.mobileRendezvous = startMobileRendezvousClient({
-        baseUrl, key, hostId: service.host.id,
+        baseUrl: connection.origin, key: connection.key, hostId: service.host.id,
         exchangeSignal: offer => service.exchangeSignal(offer),
         onStatus: ({ ready, reason }) => {
-          if (this.mobile !== service) return;
+          if (this.mobileRendezvousGeneration !== generation) return;
           this.mobileRendezvousReady = ready;
           this.mobileRendezvousMessage = ready
             ? t('公网信令已连接。')
             : reason === 'connecting' ? t('正在连接公网信令…') : t('公网信令暂时不可达，仍可使用局域网配对。');
         }
       });
+      this.mobileRendezvousConnection = connection;
     } catch {
       this.mobileRendezvousMessage = t('公网信令配置不完整，请检查信令地址、密钥和 STUN 地址。');
     }
@@ -564,6 +601,9 @@ export class WebAccessServer {
 
   private async startListening(ctx: AppContext): Promise<void> {
     this.ctx = ctx;
+    const { settings, error } = this.rendezvousSettingsStore().resolve(process.env, false);
+    this.mobileRendezvousSettings = settings;
+    this.mobileRendezvousMessage = error ?? '';
     if (process.env.MUSTER_WEB === '0') {
       console.log('[web-access] MUSTER_WEB=0，网页访问未启动');
       return;
@@ -625,9 +665,7 @@ export class WebAccessServer {
   private stopping?: Promise<void>;
   stopAdmission(): void {
     this.work.stopAdmission();
-    this.mobileRendezvous?.stop();
-    this.mobileRendezvous = undefined;
-    this.mobileRendezvousReady = false;
+    this.stopMobileRendezvous();
     this.mobile?.stopAdmission();
   }
 

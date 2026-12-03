@@ -1,5 +1,6 @@
 import { _electron, expect, test } from '@playwright/test';
 import { createHmac, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -12,13 +13,14 @@ import {
   revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
   type MobileAction, type MobileConnectAnswer, type MobileConnectOffer, type MobilePayload, type MobileResponse
 } from '../../packages/mobile-protocol';
-import { MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
+import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
 import { guiMessageText } from '../../src/shared/guiWorker';
 
-async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous }: {
+async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous, testCipher = false }: {
   corruptPairing?: boolean;
   modelBaseUrl?: string;
   rendezvous?: { origin: string; key: string };
+  testCipher?: boolean;
 } = {}) {
   const root = path.resolve(__dirname, '../..');
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-native-mobile-'));
@@ -52,12 +54,43 @@ async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous 
     env.MUSTER_MOBILE_RENDEZVOUS_KEY = rendezvous.key;
   }
   try {
-    const app = await _electron.launch({ executablePath: require('electron'), args: [root, '--disable-gpu'], cwd, env });
+    let entry = root;
+    if (testCipher) {
+      entry = path.join(cwd, 'bootstrap.cjs');
+      fs.writeFileSync(entry, `
+const { app, safeStorage } = require('electron');
+app.setPath('userData', ${JSON.stringify(userData)});
+app.setAppPath(${JSON.stringify(root)});
+// Only stub the OS credential cipher, before the production main can read it.
+Object.assign(safeStorage, {
+  isEncryptionAvailable: () => true,
+  getSelectedStorageBackend: () => 'gnome_libsecret',
+  encryptString: text => Buffer.from(text).reverse(),
+  decryptString: data => Buffer.from(data).reverse().toString(),
+});
+require(${JSON.stringify(path.join(root, 'out/main/index.js'))});
+`);
+    }
+    const launch = () => _electron.launch({ executablePath: require('electron'), args: [entry, '--disable-gpu'], cwd, env });
+    let app: Awaited<ReturnType<typeof launch>> | undefined = await launch();
+    async function close() {
+      const current = app;
+      app = undefined;
+      await current?.close();
+    }
     return {
-      app,
+      get app() {
+        if (!app) throw new Error('The isolated desktop is closed');
+        return app;
+      },
       userData,
+      async restart() {
+        await close();
+        app = await launch();
+        return app;
+      },
       async cleanup() {
-        try { await app.close(); }
+        try { await close(); }
         finally { fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }); }
       }
     };
@@ -67,7 +100,7 @@ async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous 
   }
 }
 
-async function invokeViaLegacyGateway(port: number, token: string, channel: string): Promise<unknown> {
+async function invokeViaLegacyGateway(port: number, token: string, channel: string, args: unknown[] = []): Promise<unknown> {
   const socket = new WebSocket(`ws://127.0.0.1:${port}/ws?token=${encodeURIComponent(token)}`);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(() => reject(new Error('Legacy invoke timed out'))), 5000);
@@ -77,7 +110,7 @@ async function invokeViaLegacyGateway(port: number, token: string, channel: stri
       complete();
     };
     socket.addEventListener('error', () => finish(() => reject(new Error('Legacy socket failed'))));
-    socket.addEventListener('open', () => socket.send(JSON.stringify({ t: 'invoke', id: 1, channel, args: [] })));
+    socket.addEventListener('open', () => socket.send(JSON.stringify({ t: 'invoke', id: 1, channel, args })));
     socket.addEventListener('message', ({ data }) => {
       const frame = JSON.parse(String(data));
       if (frame.t === 'result' && frame.id === 1) finish(() => resolve(frame));
@@ -211,6 +244,10 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
       supportsSnapshotPages,
       supportsThreadRevisions,
       close: () => connection.close(),
+      reconnectLink() {
+        if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
+        return formatMobileInvite({ ...invite, secret: pairedSecret });
+      },
       async receivedRevocation(): Promise<boolean> {
         if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
         const sign = (key: string, input: string) => createHmac('sha256', Buffer.from(key, 'hex')).update(input).digest('hex');
@@ -420,6 +457,85 @@ test('two paired desktop hosts isolate workers, models, attachments, and workspa
     await Promise.allSettled(gateways.map(gateway => gateway.cleanup()));
     model.closeAllConnections();
     await new Promise<void>(resolve => model.close(() => resolve()));
+  }
+});
+
+test('desktop rendezvous settings survive restart and clearing them keeps an established phone connected', async () => {
+  test.setTimeout(65_000);
+  const relayModule = '../../scripts/mobile-rendezvous.mjs';
+  const { createMobileRendezvousServer }: {
+    createMobileRendezvousServer: (options: { key: string }) => { server: ReturnType<typeof createServer>; close(): Promise<void> };
+  } = await import(relayModule);
+  const key = randomBytes(32).toString('hex');
+  const relay = createMobileRendezvousServer({ key });
+  let gateway: Awaited<ReturnType<typeof launchGateway>> | undefined;
+  let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+  try {
+    relay.server.listen(0, '127.0.0.1');
+    await once(relay.server, 'listening');
+    const origin = `http://127.0.0.1:${(relay.server.address() as AddressInfo).port}`;
+    const signal = new URL(MOBILE_CONNECT_PATH, origin).href;
+    gateway = await launchGateway({ testCipher: true });
+    let page = await gateway.app.firstWindow();
+    const status = () => page.evaluate(() => window.api.mobileRemote.status());
+    const saved = { source: 'saved', origin, hasKey: true };
+    const readSnapshot = async (client: Awaited<ReturnType<typeof connectPhone>>) => {
+      const snapshot = getPayload(await client.request({ type: 'snapshot' }), 'snapshot');
+      expect(snapshot.agents.some(agent => agent.workspaceId === 'demo-playground')).toBe(true);
+    };
+    await expect(page.locator('.app-shell')).toBeVisible();
+    await expect.poll(status).toMatchObject({ canPair: true, rendezvousSettings: { source: 'none', hasKey: false } });
+
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: '设置', exact: true });
+    await settings.getByRole('button', { name: '远程访问', exact: true }).click();
+    const address = settings.getByLabel('公网信令地址', { exact: true });
+    const deploymentKey = settings.getByLabel('部署密钥', { exact: true });
+    await address.fill(origin);
+    await deploymentKey.fill(key);
+    await settings.getByRole('button', { name: '保存公网配置', exact: true }).click();
+    await expect.poll(status).toMatchObject({ rendezvousReady: true, rendezvousSettings: saved });
+    await expect(deploymentKey).toHaveValue('');
+    expect(JSON.stringify(await status())).not.toContain(key);
+    const legacy = await page.evaluate(() => window.api.webAccess.status());
+    expect(await invokeViaLegacyGateway(legacy.port, legacy.token, 'mobileRemote:saveRendezvous', [null])).toMatchObject({ ok: false });
+    await expect.poll(status).toMatchObject({ rendezvousReady: true, rendezvousSettings: saved });
+
+    const retained = await page.evaluate(url => window.api.mobileRemote.saveRendezvous({ origin: url }), origin);
+    expect(retained).toMatchObject({ ok: true, status: { rendezvousSettings: saved } });
+    expect(JSON.stringify(retained)).not.toContain(key);
+    const changedOrigin = origin.replace('127.0.0.1', 'localhost');
+    const missingKey = await page.evaluate(url => window.api.mobileRemote.saveRendezvous({ origin: url }), changedOrigin);
+    expect(missingKey).toMatchObject({ ok: false });
+    await expect.poll(status).toMatchObject({ rendezvousReady: true, rendezvousSettings: saved });
+
+    const invite = await page.evaluate(() => window.api.mobileRemote.createInvite());
+    if (!invite.ok) throw new Error('The isolated desktop could not generate a rendezvous invitation');
+    phone = await connectPhone(invite.invite.link, signal);
+    await readSnapshot(phone);
+    const reconnectLink = phone.reconnectLink();
+    const pairedId = phone.credentialId;
+    await phone.close();
+    phone = undefined;
+
+    const restarted = await gateway.restart();
+    page = await restarted.firstWindow();
+    await expect(page.locator('.app-shell')).toBeVisible();
+    await expect.poll(status).toMatchObject({ rendezvousReady: true, rendezvousSettings: saved,
+      devices: [expect.objectContaining({ id: pairedId })] });
+    expect(JSON.stringify(await status())).not.toContain(key);
+    phone = await connectPhone(reconnectLink, signal);
+    expect(phone.credentialId).toBe(pairedId);
+
+    const cleared = await page.evaluate(() => window.api.mobileRemote.saveRendezvous(null));
+    expect(cleared).toMatchObject({ ok: true, status: { rendezvousReady: false, rendezvousSettings: { source: 'none', hasKey: false } } });
+    await readSnapshot(phone);
+    const next = await page.evaluate(() => window.api.mobileRemote.createInvite());
+    if (!next.ok) throw new Error('The isolated desktop could not generate a LAN invitation');
+    const web = await page.evaluate(() => window.api.webAccess.status());
+    expect(parseMobileInvite(next.invite.link)?.endpoints).toEqual([`http://127.0.0.1:${web.port}${MOBILE_CONNECT_PATH}`]);
+  } finally {
+    await Promise.allSettled([phone?.close(), gateway?.cleanup(), relay.close()]);
   }
 });
 

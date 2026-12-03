@@ -46,7 +46,7 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 | [共享契约](../../packages/mobile-protocol/index.ts)、[帧校验](../../packages/mobile-protocol/wire.ts) | 区分调度与 Worker 目标、请求结果、配对版本、大小上限与分帧 |
 | [桌面入口](../../src/renderer/src/components/settings/MobileRemoteSettings.tsx)、[宿主服务](../../src/main/mobileRemote/service.ts) | 一次性二维码、手机授权列表、撤销、直连资料认证和受限 RPC |
 | [业务操作](../../src/main/mobileRemote/operations.ts)、[消息投影](../../src/main/mobileRemote/transcript.ts)、[工作区图标](../../src/main/mobileRemote/workspaceAvatars.ts)、[附件暂存](../../src/main/mobileRemote/uploads.ts) | 从工作区、调度与会话域读取结构化内容及受限媒体，提交显式目标的回复、模型变更、附件、审批和问题处理 |
-| [Cloudflare 信令](../../apps/mobile-signaling/README.md)、[自托管 Node 信令](../../scripts/mobile-rendezvous.mjs)、[桌面信令客户端](../../src/main/mobileRemote/rendezvousClient.ts) | 可选的异网协商，注册主机、转发有界的 SDP 请求与响应 |
+| [Cloudflare 信令](../../apps/mobile-signaling/README.md)、[自托管 Node 信令](../../scripts/mobile-rendezvous.mjs)、[桌面信令客户端](../../src/main/mobileRemote/rendezvousClient.ts)、[部署配置](../../src/main/mobileRemote/rendezvousSettings.ts) | 可选的异网协商，保存本机公网配置、注册主机、转发有界的 SDP 请求与响应 |
 
 工作区图标依赖当前配对宿主返回的元数据。开发时用 `npm run dev -- --watch` 可让 Electron 在主进程模块变更时重新加载。重启同一用户配置下的宿主后，手机会沿用已保存的配对。
 
@@ -66,14 +66,18 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 
 局域网通过桌面现有监听端口的 `/mobile/v1/connect` 交换签名的建连元数据。公网可以部署[仓库内的 Cloudflare Worker](../../apps/mobile-signaling/README.md)，也可运行 `node scripts/mobile-rendezvous.mjs` 自托管。手机 App、桌面和信令在同一仓库维护，手机独立打包，信令独立部署。自托管 Node 服务默认绑定 127.0.0.1:7951，公开入口由 HTTPS 反代提供。
 
+桌面安装后在「设置 → 远程访问 → Muster 手机 App → 公网信令」填写部署的 HTTPS 根地址和同一部署的密钥。保存立即尝试注册，显示「公网信令已连接」后即可生成配对码。地址和加密密钥在本机一起持久化，密钥与地址绑定，重启后重新注册。相同地址可以留空沿用原密钥，更换地址需同时填入新地址的密钥。Windows 使用系统账户保护，macOS 使用钥匙串，Linux 需要 Secret Service 或 KWallet。系统凭据存储不可用时会在设置中提示。 [Electron 系统加密接口](https://www.electronjs.org/docs/latest/api/safe-storage)
+
+保存或移除本机配置只改信令注册，已有 WebRTC 通道和配对授权可以继续使用。配对码使用生成时的地址和 STUN。手机已保存的配对地址目前随配对记录保存，更换部署地址后需要用新配对码下发。`mobileRemote:saveRendezvous` 和状态查询只开放给桌面工作台主窗口，状态包含来源、地址和是否已保存密钥。
+
 | 变量 | 设置位置与作用 |
 |---|---|
-| MUSTER_MOBILE_RENDEZVOUS_KEY | 信令环境和桌面使用相同部署密钥，32–128 个 Base64URL 或十六进制字符，从服务端 secret 和桌面运行环境提供 |
+| MUSTER_MOBILE_RENDEZVOUS_KEY | 信令服务端部署密钥，32–128 个 Base64URL 或十六进制字符。桌面也可通过运行环境提供同一密钥 |
 | MUSTER_MOBILE_RENDEZVOUS_URL | 桌面填写信令服务 HTTPS origin；本机测试也接受环回 HTTP |
 | MUSTER_MOBILE_RENDEZVOUS_HOST、MUSTER_MOBILE_RENDEZVOUS_PORT | 可选信令监听覆盖 |
 | MUSTER_MOBILE_STUN_URLS | 可选的逗号分隔 STUN 地址，随新的配对码发给手机。有效的非环回 HTTPS 公网信令未配置覆盖时使用 `stun:stun.cloudflare.com:3478` |
 
-本地开发可以在当前工作树根目录的 `.env.muster-mobile.local` 写入 `MUSTER_MOBILE_RENDEZVOUS_URL`、`MUSTER_MOBILE_RENDEZVOUS_KEY` 和可选的 `MUSTER_MOBILE_STUN_URLS`。`npm run dev` 和 `npm run dev:no-sandbox` 都会加载该文件，后者使用正式数据目录。该文件由 Git 忽略。启动环境显式提供地址或密钥时，需要在同一环境里提供配套的另一项。缺少本机配置时，开发桌面使用局域网配对。正式安装从启动环境获取桌面信令配置。
+本地开发可以在当前工作树根目录的 `.env.muster-mobile.local` 写入 `MUSTER_MOBILE_RENDEZVOUS_URL`、`MUSTER_MOBILE_RENDEZVOUS_KEY` 和可选的 `MUSTER_MOBILE_STUN_URLS`。`npm run dev` 和 `npm run dev:no-sandbox` 都会加载该文件，后者使用正式数据目录。该文件由 Git 忽略。启动环境显式提供地址或密钥时，设置页显示由启动环境管理，需要在同一环境里提供配套的另一项。未提供启动配置时使用桌面设置保存的配置。没有公网配置时可用局域网配对。
 
 公网入口接收手机的 HTTPS `POST /mobile/v1/connect` 和桌面发起的 WSS `/mobile/v1/host`。自托管反向代理保留升级请求的 `Authorization` 和 `X-Muster-Host-Id`。Cloudflare 每台电脑对应一个可休眠的 Durable Object，保留一条供后续建连使用的 WebSocket。同一台电脑上的多部手机共用这条信令注册，每对已配对设备建立自己的加密 WebRTC DataChannel。信令只转发签名的直连协商，采用直连候选地址，聊天、审批、文件和图片均由设备互传。
 

@@ -4599,6 +4599,28 @@ textarea:is(.s-input) {
   overflow-wrap: anywhere;
 }
 
+.mobile-rendezvous {
+  border-block-start: 1px solid var(--border-subtle);
+  padding-block-start: 12px;
+}
+
+.mobile-rendezvous-origin {
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+
+.mobile-rendezvous :is(.s-input:user-invalid, .s-input[aria-invalid='true']) {
+  border-color: var(--status-danger-border);
+}
+
+.mobile-rendezvous .mobile-rendezvous-error {
+  color: var(--status-danger-fg);
+}
+
+.mobile-rendezvous-actions {
+  flex-wrap: wrap;
+}
+
 /* 状态点：跟随 s-tag 文字色 */
 .s-tag-dot {
   width: 5px;

@@ -76,6 +76,15 @@ export function registerAppIpc(ctx: AppContext): void {
     assertMobilePairingFrame(ctx, event);
     return mobileRemoteStatus(ctx);
   });
+  handle('mobileRemote:saveRendezvous', (event, change: unknown): MobileRemoteResult<{ status: MobileRemoteStatus }> => {
+    assertMobilePairingFrame(ctx, event);
+    if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };
+    try {
+      return { ok: true, status: ctx.webAccess.saveMobileRendezvous(change) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : t('无法保存手机公网信令配置。') };
+    }
+  });
   handle('mobileRemote:createInvite', async (event): Promise<MobileRemoteResult<{ invite: MobilePairingInvite }>> => {
     assertMobilePairingFrame(ctx, event);
     if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };

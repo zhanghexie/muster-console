@@ -5,12 +5,24 @@ export interface PairedMobileDevice {
   connected: boolean;
 }
 
+export interface MobileRendezvousSettings {
+  source: 'environment' | 'saved' | 'none';
+  origin?: string;
+  hasKey: boolean;
+}
+
+export interface MobileRendezvousChange {
+  origin: string;
+  key?: string;
+}
+
 export interface MobileRemoteStatus {
   running: boolean;
   canPair: boolean;
   disabledReason: string;
   rendezvousReady?: boolean;
   rendezvousMessage?: string;
+  rendezvousSettings?: MobileRendezvousSettings;
   devices: PairedMobileDevice[];
 }
 

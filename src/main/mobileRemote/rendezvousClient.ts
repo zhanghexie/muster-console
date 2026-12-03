@@ -35,7 +35,7 @@ function loopbackHostname(hostname: string): boolean {
   return hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d+){3}$/.test(hostname);
 }
 
-function rendezvousOrigin(raw: string): URL {
+export function rendezvousOrigin(raw: string): URL {
   let url: URL;
   try { url = new URL(raw); } catch { throw new Error('Invalid MUSTER_MOBILE_RENDEZVOUS_URL'); }
   if (url.username || url.password || url.search || url.hash || url.pathname !== '/' ||
@@ -45,13 +45,17 @@ function rendezvousOrigin(raw: string): URL {
   return url;
 }
 
+export function validRendezvousKey(value: string): boolean {
+  return KEY.test(value);
+}
+
 /** Explicit STUN settings also apply to a LAN-only deployment. */
 export function mobileStunConfig(raw?: string, baseUrl?: string, key?: string): { valid: boolean; urls: string[] } {
   const urls = [...new Set((raw ?? '').split(/[,\s]+/).filter(Boolean))];
   if (urls.length > 4 || urls.some(url => url.length > 160 || !MOBILE_STUN_URL.test(url))) {
     return { valid: false, urls: [] };
   }
-  if (!urls.length && baseUrl && key && KEY.test(key)) {
+  if (!urls.length && baseUrl && key && validRendezvousKey(key)) {
     try {
       const origin = rendezvousOrigin(baseUrl);
       if (!loopbackHostname(origin.hostname)) urls.push(PUBLIC_STUN);
@@ -63,7 +67,7 @@ export function mobileStunConfig(raw?: string, baseUrl?: string, key?: string): 
 /** One outbound control socket. Mobile RPC payloads stay on the paired WebRTC peer. */
 export function startMobileRendezvousClient(options: MobileRendezvousOptions): { connectEndpoint: string; stop(): void } {
   const origin = rendezvousOrigin(options.baseUrl);
-  if (!KEY.test(options.key)) throw new Error('MUSTER_MOBILE_RENDEZVOUS_KEY must be a 32–128 character Base64URL or hex key');
+  if (!validRendezvousKey(options.key)) throw new Error('MUSTER_MOBILE_RENDEZVOUS_KEY must be a 32–128 character Base64URL or hex key');
   if (!MOBILE_CREDENTIAL_ID.test(options.hostId)) throw new Error('Invalid mobile rendezvous host ID');
   const connectEndpoint = new URL(MOBILE_CONNECT_PATH, origin).href;
   const hostEndpoint = new URL(HOST_PATH, origin);

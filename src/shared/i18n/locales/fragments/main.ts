@@ -5,6 +5,23 @@ export const frag: Record<string, string> = {
   'Muster 正在读取或保存消息渠道的登录凭据。': 'Muster is reading or saving sign-in credentials for a messaging channel.',
   'Muster 正在读取或保存邮箱登录凭据。': 'Muster is reading or saving your email sign-in credentials.',
   'Muster 正在读取或保存扩展的图片服务密钥。': 'Muster is reading or saving an image service key for an extension.',
+  'Muster 正在读取或保存手机公网信令密钥。': 'Muster is reading or saving the mobile signaling key.',
+  '公网信令启动配置不完整，请检查环境变量中的信令地址和密钥。': 'The signaling configuration is incomplete. Check the signaling address and key in the launch environment.',
+  '公网信令由启动环境配置，请修改环境变量后重新启动桌面应用。': 'The launch environment configures signaling. Change its variables and restart the desktop app.',
+  '公网信令的 STUN 地址无效，请检查启动环境。': 'The signaling STUN addresses are invalid. Check the launch environment.',
+  '请输入信令服务的 HTTPS 地址，仅包含域名和可选端口。': 'Enter the HTTPS address of the signaling service, including only the hostname and an optional port.',
+  '首次配置或更换信令地址时，请输入该服务的密钥。': 'Enter the signaling service key when setting up or changing its address.',
+  '信令密钥需要 32–128 个字母、数字、下划线或连字符。': 'The signaling key must contain 32–128 letters, numbers, underscores, or hyphens.',
+  '无法清除手机公网信令配置，请检查应用数据目录权限后重试。': 'Could not clear the mobile signaling settings. Check permissions for the app data folder and try again.',
+  '无法读取手机公网信令配置。': 'Could not read the mobile signaling settings.',
+  '无法读取手机公网信令配置，请检查应用数据目录权限。': 'Could not read the mobile signaling settings. Check permissions for the app data folder.',
+  '已保存的手机公网信令配置无法读取，请重新输入地址和密钥。': 'The saved mobile signaling settings could not be read. Enter the address and key again.',
+  '无法保存手机公网信令配置。': 'Could not save the mobile signaling settings.',
+  '无法保存手机公网信令配置，请检查应用数据目录权限后重试。': 'Could not save the mobile signaling settings. Check permissions for the app data folder and try again.',
+  '无法加密手机公网信令密钥，请检查系统凭据存储后重试。': 'Could not encrypt the mobile signaling key. Check your system credential storage and try again.',
+  '已保存的手机公网信令密钥无法解密，请重新输入密钥。': 'The saved mobile signaling key could not be decrypted. Enter the key again.',
+  '系统凭据存储不可用。Windows 请登录当前账户，macOS 请解锁钥匙串，Linux 请启用 Secret Service 或 KWallet 后重试。':
+    'System credential storage is unavailable. On Windows, sign in to your account. On macOS, unlock Keychain. On Linux, enable Secret Service or KWallet.',
   'macOS 可能会询问是否允许访问「Muster Console Safe Storage」。这是 Muster 在钥匙串中的专用条目，里面的密钥用于保护保存在这台 Mac 上的凭据。':
     'macOS may ask to access “Muster Console Safe Storage”. This is Muster’s own Keychain item. It holds a key that protects credentials saved on this Mac.',
   '这项授权只针对这个钥匙串条目。如果系统要求输入密码，请在 macOS 的授权窗口中输入。':
