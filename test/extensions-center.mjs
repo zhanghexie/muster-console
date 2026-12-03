@@ -210,6 +210,35 @@ try {
     sha256: createHash('sha256').update(updateArtifact).digest('hex'),
     screenshots: undefined,
   };
+  const publicCatalogUrl = 'https://raw.githubusercontent.com/zhanghexie/muster-extension-index/main/catalog.json';
+  const publicPackageUrl = `https://raw.githubusercontent.com/zhanghexie/muster-extension-daily-report/${'a'.repeat(40)}/releases/99.0.0.json`;
+  let publicCatalogStatus = 200;
+  let githubCatalogStatus = 403;
+  const publicRequests = [];
+  const anonymousCenter = () => new ExtensionCenterService(remoteRoot, remoteLayout.globalRoot, remoteCatalog, {
+    catalogUrl: DEFAULT_EXTENSION_CENTER_URL, token: '', hostVersion: '0.1.34', bundledRoot,
+    fetchImpl: async (url, options) => {
+      publicRequests.push({ url, authorization: new Headers(options.headers).get('Authorization'), redirect: options.redirect });
+      if (url === publicPackageUrl) return new Response(updateArtifact);
+      const status = url === publicCatalogUrl ? publicCatalogStatus : githubCatalogStatus;
+      if (status === 200) return Response.json({ schemaVersion: 1, releases: [updateItem] });
+      const headers = status === 403 ? { 'x-ratelimit-remaining': '0' } : undefined;
+      return new Response(null, { status, headers });
+    },
+  });
+  const anonymous = anonymousCenter();
+  const publicListing = await anonymous.listCatalog();
+  assert.equal(publicListing.source, 'github');
+  assert.equal(publicListing.releases[0].packageUrl, updateItem.packageUrl, 'the transport does not change the recorded release source');
+  assert.deepEqual(publicRequests, [{ url: publicCatalogUrl, authorization: null, redirect: 'error' }]);
+  publicCatalogStatus = 503;
+  assert.equal((await anonymous.listCatalog({ force: true })).releases[0].packageKey, updateItem.packageKey, 'if both public endpoints fail, keep the last successful catalog');
+  assert.equal((await anonymousCenter().listCatalog()).source, 'bundled', 'a cold public failure falls back without demanding credentials');
+  githubCatalogStatus = 200;
+  assert.equal((await anonymousCenter().listCatalog()).releases[0].packageKey, updateItem.packageKey, 'the Contents API remains available when the raw host fails');
+  publicCatalogStatus = 200;
+  githubCatalogStatus = 403;
+
   const githubCenter = (item, hostVersion = '0.1.34') => new ExtensionCenterService(remoteRoot, remoteLayout.globalRoot, remoteCatalog, {
     catalogUrl: DEFAULT_EXTENSION_CENTER_URL,
     token: 'fixture-token',
@@ -237,7 +266,7 @@ try {
   assert.equal((await githubCenter({ ...futureRelease, icon: 'https://example.test/custom.svg' }).list())[0].icon, undefined, 'an unsupported icon leaves the release visible');
   assert.equal((await githubCenter({ ...updateItem, icon: '🎨' }).list())[0].icon, 'builtin-extension:daily-report', 'the installed icon describes the current local copy');
   const unavailable = new ExtensionCenterService(remoteRoot, remoteLayout.globalRoot, remoteCatalog, {
-    catalogUrl: DEFAULT_EXTENSION_CENTER_URL,
+    catalogUrl: 'https://api.github.com/repos/private-owner/private-index/contents/catalog.json', token: '',
     fetchImpl: async () => new Response(null, { status: 404 }),
   });
   await assert.rejects(unavailable.list(), /MUSTER_EXTENSION_CENTER_GITHUB_TOKEN/);
@@ -251,8 +280,10 @@ try {
   assert.equal((await updater.list())[0].category, 'productivity');
   assert.equal((await githubCenter({ ...updateItem, category: 'unknown-category' }).list())[0].category, undefined);
   await assert.rejects(githubCenter({ ...updateItem, sha256: 'b'.repeat(64) }).install(updateItem.packageKey), /SHA-256 does not match/);
-  const updated = await updater.install('muster/daily-report');
+  publicRequests.length = 0;
+  const updated = await anonymous.install('muster/daily-report');
   assert.equal(updated.updated, true);
+  assert.deepEqual(publicRequests, [{ url: publicPackageUrl, authorization: null, redirect: 'error' }]);
   await remoteCatalog.syncGlobal();
   assert.equal((await updater.list())[0].installedVersion, '99.0.0');
   assert.equal((await updater.install(updateItem.packageKey)).skipped, true);

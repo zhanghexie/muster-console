@@ -28,9 +28,9 @@ status: partially_implemented
 
 ## GitHub 分发与凭据
 
-默认目录使用 [zhanghexie/muster-extension-index](https://github.com/zhanghexie/muster-extension-index) 的 `main/catalog.json`，通过 [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content) 请求原始内容。每个独立扩展仓库包含可安装的同名目录以及 `releases/<版本>.json`。索引的包 URL 使用提交 SHA，下载器要求同一 HTTPS origin，并核对 Contents API 中的 GitHub 所有者。索引中的扩展 ID 唯一，与 profile 的安装目录一一对应。
+默认目录使用 [zhanghexie/muster-extension-index](https://github.com/zhanghexie/muster-extension-index) 的 `main/catalog.json`。每个独立扩展仓库包含可安装的同名目录以及 `releases/<版本>.json`。索引仍以 [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content) 的地址记录固定到提交 SHA 的版本包。下载器要求同一 HTTPS origin，并核对 Contents API 中的 GitHub 所有者。索引中的扩展 ID 唯一，与 profile 的安装目录一一对应。
 
-官方索引和六个扩展仓库公开，Muster 默认匿名读取目录与安装包。自建私有中心可以在应用启动环境中提供 `MUSTER_EXTENSION_CENTER_GITHUB_TOKEN`。凭据仅需覆盖索引与该中心的扩展仓库，权限为 Contents 只读。主进程在启动时消费该变量，Bearer 头只发往索引同所有者的 GitHub Contents API，请求拒绝重定向。
+官方索引和扩展仓库公开。匿名访问优先从 `raw.githubusercontent.com` 读取同一份索引和固定提交的官方版本包，避开 GitHub REST API 的匿名限流。原始文件请求在时限内失败时改用 Contents API。自建私有中心可用 `MUSTER_EXTENSION_CENTER_GITHUB_TOKEN` 通过 Contents API 认证。凭据仅需覆盖索引与该中心的扩展仓库，权限为 Contents 只读。主进程在启动时消费该变量，Bearer 头只发往索引同所有者的 GitHub Contents API，请求拒绝重定向。
 
 `MUSTER_EXTENSION_CENTER_URL` 可以覆盖目录地址，适用于同源静态 HTTPS 或本地 `file:` 测试目录。公开内容可以匿名请求。设置 `MUSTER_EXTENSION_CENTER_LOCAL=1` 使用本地回退。详情页支持展示发布者、仓库、主页、许可、更新说明、README、更新时间和同源截图。
 
@@ -50,7 +50,7 @@ status: partially_implemented
 
 远程 catalog 在宿主进程按中心实例保留 30 秒短 TTL。TTL 内的读取直接复用已校验目录；过期后的并发读取共用一个请求（single-flight），避免切换工作区或重复打开面板时重复下载和解析同一份 JSON。手动刷新、安装后状态同步和卸载后状态同步会显式绕过 TTL。
 
-最近一次成功的远程目录会留在进程内作为失败回退。刷新超时、网络断开或目录校验失败时，若存在这份缓存就继续展示它并重新计算本机安装状态；只有从未成功读取远程目录时才回退到随应用分发的日报目录。缓存不会绕过目录 schema、来源同源和 release 字段校验。
+最近一次成功的远程目录会留在进程内作为失败回退。刷新超时、网络断开或目录校验失败时，若存在这份缓存就继续展示它并重新计算本机安装状态。默认公开目录不可用且没有缓存时，回退到随应用分发的日报目录。自定义 GitHub 目录或使用 Token 的目录返回访问错误且没有缓存时，显示凭据提示。缓存不会绕过目录 schema、来源同源和 release 字段校验。
 
 目录请求使用 5 秒时限。远程安装包从发出请求开始计时，收到响应头或新的数据块时重新计时。连续 30 秒没有进展时取消下载，并提示检查网络后重试。安装包完整下载后才校验并写入扩展目录。
 

@@ -38,6 +38,8 @@ const DOWNLOAD_PROGRESS_INTERVAL_MS = 250;
 export const DEFAULT_EXTENSION_CENTER_URL = 'https://api.github.com/repos/zhanghexie/muster-extension-index/contents/catalog.json?ref=main';
 
 const GITHUB_API_ORIGIN = 'https://api.github.com';
+const GITHUB_RAW_ORIGIN = 'https://raw.githubusercontent.com';
+const DEFAULT_PUBLIC_CATALOG_URL = `${GITHUB_RAW_ORIGIN}/zhanghexie/muster-extension-index/main/catalog.json`;
 const PACKAGE_FINGERPRINT = /^package-extension:[a-f0-9]{64}$/;
 const NUMERIC_VERSION = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 // These published manifests predate the catalog icon field. Match the exact release contents.
@@ -75,6 +77,13 @@ class ExtensionCenterAccessError extends Error {}
 function githubContentsOwner(url: URL): string | undefined {
   if (url.origin !== GITHUB_API_ORIGIN || url.username || url.password) return undefined;
   return /^\/repos\/([\w-]+)\/[\w.-]+\/contents\/.+$/i.exec(url.pathname)?.[1].toLowerCase();
+}
+
+function pinnedPublicPackageUrl(url: URL): string | undefined {
+  const ref = url.searchParams.get('ref');
+  if (!ref || url.searchParams.size !== 1 || url.hash) return undefined;
+  const [, , owner, repository, , ...filePath] = url.pathname.split('/');
+  return `${GITHUB_RAW_ORIGIN}/${owner}/${repository}/${ref}/${filePath.join('/')}`;
 }
 
 /** Static catalog service with scoped authentication for private GitHub repositories. */
@@ -259,7 +268,7 @@ export class ExtensionCenterService {
     if (current && !release.previousFingerprints?.includes(current.fingerprint)) {
       throw new Error('A local extension with the same ID has different contents. Export or move that copy before installing the center release.');
     }
-    const bytes = await this.downloadPackage(release.packageUrl, report);
+    const bytes = await this.downloadPackage(release, report);
     report?.({ phase: 'verifying' });
     if (createHash('sha256').update(bytes).digest('hex') !== release.sha256) throw new Error('Extension package SHA-256 does not match catalog');
     const artifact = parseArtifact(bytes);
@@ -274,7 +283,8 @@ export class ExtensionCenterService {
     await this.recordCenterInstall({ descriptor, manifest, fingerprint: snapshot.fingerprint, files: snapshot.files.map(file => file.path) }, release);
     return { packageKey: release.packageKey, extensionId: release.extensionId, installed: true, skipped: false, updated: !!current };
   }
-  private async downloadPackage(url: string, report?: ReportInstallProgress): Promise<Buffer> {
+  private async downloadPackage(release: ExtensionCenterCatalogRelease, report?: ReportInstallProgress): Promise<Buffer> {
+    const url = release.packageUrl;
     if (url.startsWith('file://')) {
       const response = await readLocalResource(url, PACKAGE_DOWNLOAD_LIMIT);
       if (!response.ok) throw new Error(`Extension package download failed (${response.status})`);
@@ -290,7 +300,8 @@ export class ExtensionCenterService {
     report?.({ phase: 'downloading', receivedBytes: 0 });
     resetIdleTimeout();
     try {
-      const response = await this.fetchResource(url, PACKAGE_DOWNLOAD_LIMIT, controller.signal);
+      const publicUrl = this.isOfficialIndexEntry(release) ? pinnedPublicPackageUrl(new URL(url)) : undefined;
+      const response = await this.fetchResource(url, PACKAGE_DOWNLOAD_LIMIT, controller.signal, publicUrl);
       controller.signal.throwIfAborted();
       if (!response.ok) throw new Error(`Extension package download failed (${response.status})`);
       resetIdleTimeout();
@@ -359,9 +370,11 @@ export class ExtensionCenterService {
     if (!this.catalogUrl) throw new Error('Extension center catalog is not configured');
     const catalogUrl = new URL(this.catalogUrl);
     const githubOwner = githubContentsOwner(catalogUrl);
-    const response = await this.fetchResource(this.catalogUrl, 4 * 1024 * 1024, AbortSignal.timeout(5_000));
+    const isDefaultCatalog = this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL;
+    const response = await this.fetchResource(this.catalogUrl, 4 * 1024 * 1024, AbortSignal.timeout(5_000),
+      isDefaultCatalog ? DEFAULT_PUBLIC_CATALOG_URL : undefined);
     if (!response.ok) {
-      if (githubOwner && [401, 403, 404].includes(response.status)) {
+      if (githubOwner && (!isDefaultCatalog || this.token) && [401, 403, 404].includes(response.status)) {
         throw new ExtensionCenterAccessError(`GitHub extension catalog is inaccessible (${response.status}). Set MUSTER_EXTENSION_CENTER_GITHUB_TOKEN to a GitHub token with Contents read access and restart Muster.`);
       }
       throw new Error(`Extension center catalog request failed (${response.status})`);
@@ -381,13 +394,23 @@ export class ExtensionCenterService {
     });
     return { schemaVersion: 1, releases };
   }
-  private fetchResource(url: string, maxBytes: number, signal: AbortSignal): Promise<Response> {
+  private async fetchResource(url: string, maxBytes: number, signal: AbortSignal, publicUrl?: string): Promise<Response> {
     if (url.startsWith('file://')) return readLocalResource(url, maxBytes);
+    const request: RequestInit = { redirect: 'error', cache: 'no-store', signal };
+    if (publicUrl && !this.token) {
+      // Read the same public bytes without using the Contents API's anonymous quota.
+      try {
+        const response = await this.fetchImpl(publicUrl, { ...request, credentials: 'omit' });
+        if (response.ok) return response;
+        void response.body?.cancel().catch(() => {});
+      } catch { /* The Contents API can still serve the resource if the raw host is unavailable. */ }
+      signal.throwIfAborted();
+    }
     const owner = githubContentsOwner(new URL(url));
     const catalogOwner = this.catalogUrl && githubContentsOwner(new URL(this.catalogUrl));
     const headers = new Headers({ Accept: owner ? 'application/vnd.github.raw+json' : 'application/json' });
     if (owner && owner === catalogOwner && this.token) headers.set('Authorization', `Bearer ${this.token}`);
-    return this.fetchImpl(url, { headers, redirect: 'error', cache: 'no-store', signal });
+    return this.fetchImpl(url, { ...request, headers });
   }
 }
 
