@@ -198,8 +198,10 @@ test('an unverified pairing rejection keeps the desktop, transcript and offline 
 
 test('clears only the unavailable thread when the authenticated host returns not_found', async () => {
   const connection = {
-    online: true, close: jest.fn(), request: jest.fn().mockResolvedValueOnce(snapshot())
-      .mockRejectedValueOnce(new MobileActionError('会话不存在', 'not_found')),
+    online: true, close: jest.fn(), request: jest.fn(async (action: MobileAction) => {
+      if (action.type === 'thread') throw new MobileActionError('会话不存在', 'not_found');
+      return snapshot();
+    }),
   };
   mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
   const client = new MobileController();
@@ -271,6 +273,53 @@ test('commits a negotiated snapshot only when all pages agree and skips unchange
   expect(client.getSnapshot().devices[0]?.agents).toEqual([changed]);
   await client.getSnapshot().refresh();
   expect(client.getSnapshot().devices[0]).toMatchObject({ state: 'online', agents: [changed], conversations: [worker], error: '电脑返回了不受支持的设备资料。' });
+});
+
+test('a desktop with an oversized snapshot keeps its authorized conversation usable and retries the list independently', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  const oversized = '会话列表超过手机同步上限。';
+  const freshThread = historyPage([message('new-answer', 101, '桌面新回复')]);
+  const updated = { ...active, preview: '桌面新回复', updatedAt: 101 };
+  let blocked = true;
+  const connection = {
+    supportsSnapshotPages: true,
+    online: true,
+    close: jest.fn(),
+    request: jest.fn(async (action: MobileAction, _id?: string) => {
+      if (action.type === 'thread') return freshThread;
+      if (action.type === 'send') return { type: 'receipt' };
+      if (blocked) throw new MobileActionError(oversized, 'failed');
+      return { type: 'snapshotPage', revision: 'd'.repeat(64), agents: [updated, empty], conversations: [] };
+    }),
+  };
+  const healthy = { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()) };
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    connection: record.host.id === host ? connection : healthy,
+    host: record.host,
+    endpoint: record.endpoints[0],
+  }));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().refresh();
+
+  expect(client.getSnapshot().devices[0]).toMatchObject({ state: 'online', agents: [active, empty], error: oversized });
+  expect(client.getSnapshot().devices[1]).toMatchObject({ state: 'online', agents: [active, empty] });
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data?.messages).toEqual(freshThread.messages);
+  await expect(client.getSnapshot().send(ref, '从已知会话发送')).resolves.toBeUndefined();
+  expect(connection.request).toHaveBeenCalledWith({ type: 'send', target: active.target, text: '从已知会话发送' }, 'a'.repeat(32));
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().devices[0]?.error).toBe(oversized);
+
+  blocked = false;
+  await client.getSnapshot().retryHost(host);
+  expect(client.getSnapshot().devices[0]).toMatchObject({ state: 'online', agents: [updated, empty], error: undefined });
+  expect(mockConnect).toHaveBeenCalledTimes(2);
+  expect(connection.close).not.toHaveBeenCalled();
+  expect(mockMarkRevoked).not.toHaveBeenCalled();
+  expect(mockForget).not.toHaveBeenCalled();
 });
 
 test('retains loaded history in host order when the live window changes across equal or out-of-order timestamps', async () => {
@@ -619,6 +668,21 @@ test('a network switch while saving a consumed invite reconnects with the new gr
   expect(updated.request).toHaveBeenCalledWith({ type: 'snapshot' });
   expect(client.getSnapshot().devices[0]?.state).toBe('online');
   client.setForeground(false);
+});
+
+test('a fresh invite cannot attach a desktop without a new pairing credential', async () => {
+  mockReadHosts.mockResolvedValueOnce([]);
+  const record = invite(host);
+  const connection = { online: true, close: jest.fn(), request: jest.fn() };
+  mockConnect.mockResolvedValueOnce({
+    connection, host: record.host, endpoint: record.endpoints[0], pairedSecret: record.secret,
+  });
+  const client = new MobileController();
+  await expect(client.getSnapshot().pair(formatMobileInvite(record))).rejects.toThrow('电脑未提供新的授权凭据');
+  expect(connection.close).toHaveBeenCalledTimes(1);
+  expect(connection.request).not.toHaveBeenCalled();
+  expect(mockSaveHost).not.toHaveBeenCalled();
+  expect(client.getSnapshot().devices).toEqual([]);
 });
 
 test('only the explicit Android lease schedules background reconnect work', async () => {

@@ -76,7 +76,9 @@ npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
   --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --phase live
 ```
 
-`stage` 验包并写入不可变下载路径。`verify --phase asset` 从 HTTPS 逐字节核对 APK 和现有清单。首次上线时现有清单应返回 404。`activate` 再次校验 APK，并用发布计划的旧清单作为更新条件，在同一目录中原子替换清单。相同候选可安全重试，发生其他发布后重新生成计划。`live` 核对最终清单和下载。其他对象存储可采用同样的上传、校验、条件更新与线上校验顺序。
+`stage` 验包并写入不可变下载路径。`verify --phase asset` 从 HTTPS 逐字节核对 APK 和现有清单。首次上线时现有清单应返回 404。`activate` 再次校验 APK，并用发布计划的旧清单作为更新条件。脚本先保留该渠道最高已保留版本的签名清单，再原子替换公开清单。相同候选可安全重试，发生其他发布后重新生成计划。`live` 核对最终清单和下载。其他对象存储需要提供同等的版本号保护和条件更新。
+
+备份源站时要保留与公开清单同一目录下的 `.muster-version-*.jws` 和对应的候选审批记录。若公开清单丢失或被旧备份覆盖，使用原审批重新激活已保留的最高版本，再生成新计划。业务回滚使用旧源码构建一个新版本号；已保留的版本号始终对应原安装包。
 
 Caddy 示例采用 `https://updates.example.com/android/latest.jws`，域名和清单路径应与构建计划一致。只公开清单及版本化 APK，源站目录中的临时文件和内部锁不通过 HTTP 提供。
 

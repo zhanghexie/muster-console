@@ -27,6 +27,17 @@ import kotlin.coroutines.coroutineContext
 
 private const val INSTALL_TOKEN = "expo.modules.musterandroidupdater.INSTALL_TOKEN"
 
+internal enum class InstallPhase { PREPARING, AWAITING_CONFIRMATION, HANDED_TO_ANDROID }
+
+internal enum class InstallRequest { START, CONTINUE, REPLACE, WAIT }
+
+internal fun resolveInstallRequest(versionCode: Int, activeVersion: Int?, phase: InstallPhase?): InstallRequest = when {
+  activeVersion == null -> InstallRequest.START
+  activeVersion == versionCode -> InstallRequest.CONTINUE
+  versionCode > activeVersion && phase == InstallPhase.AWAITING_CONFIRMATION -> InstallRequest.REPLACE
+  else -> InstallRequest.WAIT
+}
+
 class UpdateInstallReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     listener?.invoke(intent)
@@ -113,11 +124,7 @@ class MusterAndroidUpdaterModule : Module() {
     work.withLock {
       val installed = requireEnabled()
       clearInterruptedSession()
-      install?.let { pending ->
-        if (pending.versionCode != versionCode) throw UpdateRejected("已有更新在等待系统安装确认。")
-        withContext(Dispatchers.Main) { showConfirmation(pending) }
-        return@withLock "requested"
-      }
+      if (withContext(Dispatchers.Main) { reusePendingInstall(versionCode) }) return@withLock "requested"
       val signed = cache.ready(installed)?.takeIf { it.release.versionCode == versionCode }
         ?: throw UpdateRejected("请先下载安装包。")
       if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
@@ -135,9 +142,37 @@ class MusterAndroidUpdaterModule : Module() {
         cache.discardDownloaded()
         throw error
       }
+      operation.ensureActive()
+      withContext(Dispatchers.Main) { replaceUnconfirmedInstall(versionCode) }
       startInstall(file, signed.release, installed) { operation.ensureActive() }
       "requested"
     }
+  }
+
+  private fun reusePendingInstall(versionCode: Int): Boolean {
+    val pending = install
+    return when (resolveInstallRequest(versionCode, pending?.versionCode, pending?.phase)) {
+      InstallRequest.CONTINUE -> {
+        showConfirmation(checkNotNull(pending))
+        true
+      }
+      InstallRequest.WAIT -> throw UpdateRejected("Android 正在处理另一个版本的安装，请完成或取消后再试。")
+      InstallRequest.START, InstallRequest.REPLACE -> false
+    }
+  }
+
+  private fun replaceUnconfirmedInstall(versionCode: Int) {
+    val pending = install ?: return
+    if (resolveInstallRequest(versionCode, pending.versionCode, pending.phase) != InstallRequest.REPLACE) {
+      throw UpdateRejected("Android 正在处理另一个版本的安装，请完成或取消后再试。")
+    }
+    val installer = context.packageManager.packageInstaller
+    try {
+      installer.abandonSession(pending.id)
+    } catch (failure: SecurityException) {
+      if (installer.getSessionInfo(pending.id) != null) throw failure
+    }
+    endInstall(pending, null)
   }
 
   private fun startInstall(file: File, release: UpdateManifest, installed: InstalledUpdateApp, checkActive: () -> Unit) {
@@ -216,17 +251,18 @@ class MusterAndroidUpdaterModule : Module() {
     }
     try {
       activity.startActivity(confirmation)
+      active.handedToAndroid = true
       active.confirmation = null
       sendInstallStatus(active, "confirmation-opened")
     } catch (_: Exception) { endInstall(active, "failed", abandon = true) }
   }
 
-  private fun endInstall(active: ActiveInstall, state: String, abandon: Boolean = false) {
+  private fun endInstall(active: ActiveInstall, state: String?, abandon: Boolean = false) {
     install = null
     active.callback.cancel()
     cache.forgetSession()
     if (abandon) runCatching { context.packageManager.packageInstaller.abandonSession(active.id) }
-    sendInstallStatus(active, state)
+    if (state != null) sendInstallStatus(active, state)
   }
 
   private fun clearInterruptedSession() {
@@ -269,5 +305,11 @@ class MusterAndroidUpdaterModule : Module() {
 
   private data class ActiveInstall(val id: Int, val versionCode: Int, val token: String, val callback: PendingIntent) {
     var confirmation: Intent? = null
+    var handedToAndroid = false
+    val phase: InstallPhase get() = when {
+      handedToAndroid -> InstallPhase.HANDED_TO_ANDROID
+      confirmation != null -> InstallPhase.AWAITING_CONFIRMATION
+      else -> InstallPhase.PREPARING
+    }
   }
 }

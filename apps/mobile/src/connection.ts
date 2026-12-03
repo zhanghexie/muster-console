@@ -37,6 +37,7 @@ const REQUEST_MS = 13_000;
 const UPLOAD_REQUEST_MS = 30_000;
 const ATTACHMENT_SEND_MS = 180_000;
 const DISCONNECTED_GRACE_MS = 3_500;
+const DIRECT_CONNECTION_FAILURE = '电脑已响应配对，当前网络无法建立直连。';
 type DataChannel = ReturnType<RTCPeerConnection['createDataChannel']>;
 type NativeWebRtcEvent = { data?: unknown };
 type NativeWebRtcListener = (event: NativeWebRtcEvent) => void;
@@ -123,6 +124,25 @@ function scopedTimeout(parent: AbortSignal, duration: number) {
       parent.removeEventListener('abort', abort);
     }
   };
+}
+
+async function waitForNativeStep<T>(operation: () => Promise<T>, deadline: ReturnType<typeof scopedTimeout>,
+  timeoutMessage: string): Promise<T> {
+  const { signal } = deadline;
+  const interrupted = () => new MobileConnectionError(deadline.expired ? timeoutMessage : '连接已取消。');
+  if (signal.aborted) throw interrupted();
+  let onAbort!: () => void;
+  try {
+    const result = await new Promise<T>((resolve, reject) => {
+      onAbort = () => reject(interrupted());
+      signal.addEventListener('abort', onAbort, { once: true });
+      // The native API does not take a signal. Keep both handlers attached
+      // so a callback arriving after the peer closes cannot resume negotiation.
+      void operation().then(resolve, reject);
+    });
+    if (signal.aborted) throw interrupted();
+    return result;
+  } finally { signal.removeEventListener('abort', onAbort); }
 }
 
 type SignalAttempt = { endpoint: string; public: boolean; timeout: number; retry?: boolean };
@@ -296,7 +316,7 @@ export class MobileConnection {
   get supportsSnapshotPages(): boolean { return this.snapshotPages; }
 
   async waitReady(signal: AbortSignal): Promise<string | undefined> {
-    const fail = () => this.close(new MobileConnectionError('电脑已响应配对，当前网络无法建立直连。'));
+    const fail = () => this.close(new MobileConnectionError(DIRECT_CONNECTION_FAILURE));
     signal.addEventListener('abort', fail, { once: true });
     if (signal.aborted) fail();
     try {
@@ -392,7 +412,7 @@ export class MobileConnection {
     if (state === 'failed' || state === 'closed' || ice === 'failed' || ice === 'closed') {
       this.close(new MobileConnectionError(this.opened
         ? '与电脑的直连已中断，请等待重新连接。'
-        : '电脑已响应配对，当前网络无法建立直连。'));
+        : DIRECT_CONNECTION_FAILURE));
       return;
     }
     if (!this.opened || (state !== 'disconnected' && ice !== 'disconnected')) {
@@ -425,14 +445,17 @@ export async function connectMobileHost(invite: MobileInvite, signal: AbortSigna
   let connection: MobileConnection | undefined;
   try {
     if (deadline.signal.aborted) throw new MobileConnectionError('连接已取消。');
-    pc = new RTCPeerConnection({ iceServers: (invite.stunUrls ?? []).map(urls => ({ urls })), bundlePolicy: 'max-bundle' });
-    connection = new MobileConnection(pc, pc.createDataChannel(MOBILE_CHANNEL_LABEL, { ordered: true }));
-    await pc.setLocalDescription(await pc.createOffer());
-    await waitForGathering(pc, deadline.signal);
-    const sdp = pc.localDescription?.sdp ?? '';
+    const peer = new RTCPeerConnection({ iceServers: (invite.stunUrls ?? []).map(urls => ({ urls })), bundlePolicy: 'max-bundle' });
+    pc = peer;
+    connection = new MobileConnection(peer, peer.createDataChannel(MOBILE_CHANNEL_LABEL, { ordered: true }));
+    const preparationTimeout = '连接准备超时，请重试。';
+    const offer = await waitForNativeStep(() => peer.createOffer(), deadline, preparationTimeout);
+    await waitForNativeStep(() => peer.setLocalDescription(offer), deadline, preparationTimeout);
+    await waitForGathering(peer, deadline.signal);
+    const sdp = peer.localDescription?.sdp ?? '';
     assertDirectSdp(sdp);
     const { answer, endpoint } = await signalHost(invite, sdp, attempts, deadline.signal);
-    await pc.setRemoteDescription({ type: 'answer', sdp: answer.sdp });
+    await waitForNativeStep(() => peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp }), deadline, DIRECT_CONNECTION_FAILURE);
     const pairedSecret = await connection.waitReady(deadline.signal);
     return { connection, host: answer.host, endpoint, pairedSecret };
   } catch (error) {

@@ -293,7 +293,8 @@ export async function stageDirectRelease(options) {
 export async function activateDirectRelease(options) {
   const { url, previous, manifest, release } = await approvedRelease(options);
   const manifestPath = await activateAndroidOrigin({ origin: options.origin, pathname: url.pathname, apkPath: release.apkPath,
-    manifest, previous, verify: file => verifyArtifact(createReadStream(file), release) });
+    manifest, previous, versionCode: release.versionCode, readVersionCode: bytes => readSignedRelease(bytes, options.trust).versionCode,
+    verify: file => verifyArtifact(createReadStream(file), release) });
   return { versionCode: release.versionCode, manifestPath, manifestSha256: sha256(manifest) };
 }
 

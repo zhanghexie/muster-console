@@ -9,7 +9,10 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
-private const val DOWNLOAD_LIMIT_MS = 10 * 60_000L
+private const val LOCAL_APK_CHECK_LIMIT_MS = 10 * 60_000L
+private const val MIN_DOWNLOAD_LIMIT_MS = 10 * 60_000L
+private const val MAX_DOWNLOAD_LIMIT_MS = 90 * 60_000L
+private const val DOWNLOAD_BUDGET_BYTES_PER_SECOND = 96 * 1024L
 private const val MANIFEST_LIMIT_MS = 25_000L
 private const val COPY_BUFFER_BYTES = 65_536
 
@@ -33,7 +36,7 @@ internal fun downloadApk(
   val digest = MessageDigest.getInstance("SHA-256")
   var lastProgress = System.nanoTime()
   FileOutputStream(target).use { file ->
-    val count = transfer(input, release.sizeBytes, DOWNLOAD_LIMIT_MS, checkActive) { chunk, size, total ->
+    val count = copyApkResponse(input, release.sizeBytes, checkActive) { chunk, size, total ->
       digest.update(chunk, 0, size)
       file.write(chunk, 0, size)
       val now = System.nanoTime()
@@ -49,11 +52,23 @@ internal fun downloadApk(
   }
 }
 
+internal fun copyApkResponse(
+  input: InputStream,
+  sizeBytes: Long,
+  checkActive: () -> Unit,
+  nanoTime: () -> Long = System::nanoTime,
+  write: (ByteArray, Int, Long) -> Unit,
+): Long {
+  val durationMs = (sizeBytes * 1_000 + DOWNLOAD_BUDGET_BYTES_PER_SECOND - 1) / DOWNLOAD_BUDGET_BYTES_PER_SECOND
+  val limit = durationMs.coerceIn(MIN_DOWNLOAD_LIMIT_MS, MAX_DOWNLOAD_LIMIT_MS)
+  return transfer(input, sizeBytes, limit, checkActive, nanoTime, write)
+}
+
 internal fun verifyApkHash(file: File, release: UpdateManifest, checkActive: () -> Unit) {
   if (!file.isFile || file.length() != release.sizeBytes) throw UpdateRejected("安装包不完整，请重新下载。")
   val digest = MessageDigest.getInstance("SHA-256")
   val count = file.inputStream().use { input ->
-    transfer(input, release.sizeBytes, DOWNLOAD_LIMIT_MS, checkActive) { chunk, size, _ -> digest.update(chunk, 0, size) }
+    transfer(input, release.sizeBytes, LOCAL_APK_CHECK_LIMIT_MS, checkActive) { chunk, size, _ -> digest.update(chunk, 0, size) }
   }
   if (count != release.sizeBytes || digestHex(digest.digest()) != release.sha256) {
     throw UpdateRejected("安装包校验失败，请重新下载。")
@@ -82,15 +97,21 @@ private fun transfer(
   maximum: Long,
   durationMs: Long,
   checkActive: () -> Unit,
+  nanoTime: () -> Long = System::nanoTime,
   write: (ByteArray, Int, Long) -> Unit,
 ): Long {
   val buffer = ByteArray(COPY_BUFFER_BYTES)
-  val started = System.nanoTime()
+  val started = nanoTime()
+  val durationNanos = durationMs * 1_000_000
+  fun checkDeadline() {
+    if (nanoTime() - started > durationNanos) throw UpdateRejected("更新传输超时，请重试。")
+  }
   var total = 0L
   while (true) {
     checkActive()
-    if (System.nanoTime() - started > durationMs * 1_000_000) throw UpdateRejected("更新传输超时，请重试。")
+    checkDeadline()
     val count = input.read(buffer)
+    checkDeadline()
     if (count == -1) return total
     total += count
     if (total > maximum) throw UpdateRejected("更新文件超出大小限制。")

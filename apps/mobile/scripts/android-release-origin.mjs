@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { constants, closeSync, lstatSync, openSync, readSync, renameSync } from 'node:fs';
 import { chmod, copyFile, link, lstat, mkdir, mkdtemp, open, realpath, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -68,16 +69,24 @@ function currentManifest(file) {
   } finally { closeSync(descriptor); }
 }
 
-export async function activateAndroidOrigin({ origin, pathname, apkPath, manifest, previous, verify }) {
+async function writeSyncedManifest(file, manifest, mode) {
+  const output = await open(file, 'wx', mode);
+  try { await output.writeFile(manifest); await output.sync(); }
+  finally { await output.close(); }
+}
+
+export async function activateAndroidOrigin({ origin, pathname, apkPath, manifest, previous, versionCode, readVersionCode, verify }) {
   const { root, destination } = await originPath(origin, pathname);
   const { destination: asset } = await originPath(root, apkPath);
   await verifiedStoredAsset(asset, verify);
+  const channelId = createHash('sha256').update(pathname).digest('hex');
+  const reservation = join(dirname(destination), `.muster-version-${channelId}.jws`);
   const scratch = await mkdtemp(join(dirname(destination), '.muster-activation-'));
   try {
     const temporary = join(scratch, 'latest.jws');
-    const output = await open(temporary, 'wx', 0o644);
-    try { await output.writeFile(manifest); await output.sync(); }
-    finally { await output.close(); }
+    const temporaryReservation = join(scratch, 'version.jws');
+    await writeSyncedManifest(temporary, manifest, 0o644);
+    await writeSyncedManifest(temporaryReservation, manifest, 0o600);
 
     // The OS releases the SQLite write lock if the command is interrupted.
     // Only bounded, synchronous manifest operations run while holding it.
@@ -89,11 +98,22 @@ export async function activateAndroidOrigin({ origin, pathname, apkPath, manifes
     try {
       lock.exec('BEGIN IMMEDIATE');
       const current = currentManifest(destination);
-      if (current?.equals(manifest)) return destination;
-      if ((current === null) !== (previous === null) || (previous && !previous.equals(current))) {
+      const reserved = currentManifest(reservation);
+      const reservedVersion = reserved ? readVersionCode(reserved) : 0;
+      const alreadyLive = current?.equals(manifest);
+      const sameReservation = reserved?.equals(manifest);
+      const restoring = sameReservation && (!current || readVersionCode(current) < versionCode);
+      const previousMatches = previous === null ? current === null : current?.equals(previous);
+      if (!alreadyLive && !restoring && !previousMatches) {
         throw new Error('The current channel has changed. Plan again before activating this release.');
       }
-      renameSync(temporary, destination);
+      if (versionCode < reservedVersion || (versionCode === reservedVersion && !sameReservation)) {
+        throw new Error(`Android version code has already been reserved through ${reservedVersion}. Restore the original approved release before planning again.`);
+      }
+      // Reserve the exact signed bytes first. If the process stops before the
+      // public rename, the same reviewed release can safely finish activation.
+      if (!sameReservation) renameSync(temporaryReservation, reservation);
+      if (!alreadyLive) renameSync(temporary, destination);
     } finally { lock.close(); }
   } finally {
     await rm(scratch, { recursive: true, force: true });

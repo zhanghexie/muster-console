@@ -57,6 +57,7 @@ const secret = 'b'.repeat(64);
 const mockChannelClosed = jest.fn();
 const mockPeerClosed = jest.fn();
 const mockAppliedAnswer = jest.fn();
+const mockNativeStep = jest.fn();
 let mockNonce = 0;
 let mockGatherMs = 0;
 let mockPeer: MockPeer;
@@ -70,9 +71,13 @@ class MockPeer extends MockEvents {
 
   createDataChannel() { return this.channel; }
 
-  async createOffer() { return { type: 'offer', sdp: OFFER }; }
+  async createOffer() {
+    await mockNativeStep('createOffer');
+    return { type: 'offer', sdp: OFFER };
+  }
 
   async setLocalDescription(description: { sdp: string }) {
+    await mockNativeStep('setLocalDescription');
     this.localDescription = description;
     if (mockGatherMs) {
       setTimeout(() => {
@@ -83,6 +88,7 @@ class MockPeer extends MockEvents {
   }
 
   async setRemoteDescription(description: { sdp: string }) {
+    await mockNativeStep('setRemoteDescription');
     mockAppliedAnswer(description);
     this.connectionState = 'connected';
     this.iceConnectionState = 'connected';
@@ -154,6 +160,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockNonce = 0;
   mockGatherMs = 0;
+  mockNativeStep.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -312,4 +319,57 @@ test('cancelling a pending LAN request closes its peer without starting the publ
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN]);
   expect(mockChannelClosed).toHaveBeenCalledTimes(1);
   expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+});
+
+describe.each(['createOffer', 'setLocalDescription', 'setRemoteDescription'])('%s native negotiation', stage => {
+  test.each([
+    ['network cancellation', [LAN, PUBLIC], 0],
+    ['LAN deadline', [LAN], 20_000],
+    ['public deadline', [LAN, PUBLIC], 36_000],
+  ] as const)('%s closes the peer before the native promise settles', async (_label, endpoints, deadlineMs) => {
+    let finishNative!: () => void;
+    let failNative!: (error: Error) => void;
+    const pendingNative = new Promise<void>((resolve, reject) => {
+      finishNative = resolve;
+      failNative = reject;
+    });
+    const earlierStepMs = deadlineMs && stage !== 'createOffer' ? 700 : 0;
+    mockNativeStep.mockImplementation((step: string) => {
+      if (step === stage) return pendingNative;
+      if (step === 'createOffer' && earlierStepMs) {
+        return new Promise<void>(resolve => setTimeout(resolve, earlierStepMs));
+      }
+      return Promise.resolve();
+    });
+    const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+    const cancellation = new AbortController();
+    const settled = jest.fn();
+    void connect(invite([...endpoints]), cancellation.signal).then(settled, settled);
+    await jest.advanceTimersByTimeAsync(earlierStepMs);
+    expect(mockNativeStep).toHaveBeenLastCalledWith(stage);
+    const started = mockNativeStep.mock.calls.length;
+    const fetches = fetcher.mock.calls.length;
+    if (deadlineMs) await jest.advanceTimersByTimeAsync(deadlineMs - earlierStepMs - 1);
+    expect(settled).not.toHaveBeenCalled();
+    expect(mockPeerClosed).not.toHaveBeenCalled();
+
+    if (deadlineMs) await jest.advanceTimersByTimeAsync(1);
+    else {
+      cancellation.abort();
+      await jest.advanceTimersByTimeAsync(0);
+    }
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: 'offline' }));
+    expect(mockChannelClosed).toHaveBeenCalledTimes(1);
+    expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+
+    if (deadlineMs) failNative(new Error('late native rejection'));
+    else finishNative();
+    await jest.advanceTimersByTimeAsync(36_000);
+    expect(mockNativeStep).toHaveBeenCalledTimes(started);
+    expect(fetcher).toHaveBeenCalledTimes(fetches);
+    expect(settled).toHaveBeenCalledTimes(1);
+    expect(mockChannelClosed).toHaveBeenCalledTimes(1);
+    expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+  });
 });

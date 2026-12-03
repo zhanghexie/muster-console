@@ -363,7 +363,7 @@ export class MobileController {
         closePending();
         if (this.slots.get(id) !== slot) return;
         this.publish();
-        await this.connect(slot, true);
+        await this.scan(slot, true);
       };
       if (this.networkEpoch !== epoch || this.networkRoute === null) {
         await resumePairing();
@@ -418,7 +418,7 @@ export class MobileController {
     }
   }
 
-  private attach(slot: DeviceSlot, connection: MobileConnection, snapshot: MobileSnapshot, revision?: string): void {
+  private attach(slot: DeviceSlot, connection: MobileConnection, snapshot?: MobileSnapshot, revision?: string): void {
     slot.connection = connection;
     slot.failures = 0;
     slot.nextAttempt = 0;
@@ -434,7 +434,7 @@ export class MobileController {
     }
     slot.view = { ...slot.view, ...slot.invite.host, state: 'online', error: undefined };
     slot.snapshotRevision = revision;
-    this.setSnapshot(slot, snapshot);
+    if (snapshot) this.setSnapshot(slot, snapshot);
     this.publish();
   }
 
@@ -482,22 +482,18 @@ export class MobileController {
     this.publish();
     const work = (async () => {
       let connection: MobileConnection | undefined;
-      const cancel = () => connection?.close();
       try {
         const result = await connectMobileHost(slot.invite, attempt.signal);
         connection = result.connection;
-        if (attempt.signal.aborted) return;
-        attempt.signal.addEventListener('abort', cancel, { once: true });
-        const { data, revision } = await readDeviceSnapshot(connection, undefined, attempt.signal);
-        if (!data) throw new MobileConnectionError('电脑未返回初始列表。', 'protocol');
         if (attempt.signal.aborted || this.slots.get(slot.invite.host.id) !== slot) return;
         slot.invite = { ...slot.invite, host: result.host, endpoints: preferEndpoint(slot.invite.endpoints, result.endpoint) };
-        this.attach(slot, connection, data, revision);
+        // A verified grant makes known conversations usable independently of
+        // the size or availability of the desktop's workspace list.
+        this.attach(slot, connection);
         connection = undefined;
       } catch (error) {
         if (!attempt.signal.aborted) this.markUnavailable(slot, error);
       } finally {
-        attempt.signal.removeEventListener('abort', cancel);
         connection?.close();
       }
     })();
@@ -511,9 +507,10 @@ export class MobileController {
     return work;
   }
 
-  private scan(slot: DeviceSlot, force: boolean): Promise<void> {
+  private async scan(slot: DeviceSlot, force: boolean): Promise<void> {
+    if (!slot.connection?.online) await this.connect(slot, force);
     const connection = slot.connection;
-    if (!connection?.online) return this.connect(slot, force);
+    if (this.slots.get(slot.invite.host.id) !== slot || !connection?.online) return;
     if (slot.scan) return slot.scan;
     const work = (async () => {
       try {

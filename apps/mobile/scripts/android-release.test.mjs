@@ -270,6 +270,39 @@ test('activation atomically admits one reviewed successor and a retry cannot mov
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
+test('restoring an old public manifest cannot reassign a version that phones have already seen', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'muster-android-restore-'));
+  const origin = join(directory, 'origin');
+  try {
+    const first = await originCandidate(origin, join(directory, 'first'), 1);
+    await first.stage();
+    const { manifestPath } = await first.activate();
+    const previous = first.manifest.toString('ascii');
+    const second = await originCandidate(origin, join(directory, 'second'), 2, previous);
+    await second.stage();
+    await second.activate();
+
+    await writeFile(manifestPath, first.manifest);
+    const replacement = await originCandidate(origin, join(directory, 'replacement'), 2, previous, 10);
+    await replacement.stage();
+    await assert.rejects(replacement.activate(), /version code has already been reserved/i);
+    await assert.rejects(first.activate(), /version code has already been reserved/i);
+    assert.deepEqual(await readFile(manifestPath), first.manifest);
+
+    await second.activate();
+    assert.deepEqual(await readFile(manifestPath), second.manifest);
+    await rm(manifestPath);
+    await assert.rejects(first.activate(), /version code has already been reserved/i);
+    await second.activate();
+    assert.deepEqual(await readFile(manifestPath), second.manifest);
+
+    const third = await originCandidate(origin, join(directory, 'third'), 3, second.manifest.toString('ascii'));
+    await third.stage();
+    await third.activate();
+    assert.deepEqual(await readFile(manifestPath), third.manifest);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 test('staging rejects non-portable paths and symlinked server directories', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'muster-android-path-'));
   const origin = join(directory, 'origin');
