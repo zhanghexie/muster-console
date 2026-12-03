@@ -101,20 +101,26 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch { return
 const emit = event => console.log(JSON.stringify(event));
 setTimeout(() => process.exit(2), 15000).unref();
 let tools = {};
+let sourceResumeAttempts = 0, sourceHistoryReads = 0, sourceForkAttempts = 0;
 rl.on('line', line => {
   const request = JSON.parse(line);
   const { method, params } = request;
   if (request.id == null) return;
   const answer = result => emit({ id: request.id, result });
   const error = (message, code = -32603) => emit({ id: request.id, error: { code, message } });
-  if (method === 'initialize') return answer({ codexHome: process.env.CODEX_HOME });
+  if (method === 'initialize') {
+    fs.writeFileSync('initialize-' + id + '-' + n, JSON.stringify(params));
+    return answer({ codexHome: process.env.CODEX_HOME });
+  }
   if (method === 'permissionProfile/list') return answer({ data: [], nextCursor: null });
   const configure = () => { tools = Object.fromEntries((params.config['mcp_servers.muster'].enabled_tools ?? []).map(name => [name, {}])); };
   if (method === 'thread/start' || method === 'thread/resume') {
     fs.writeFileSync('resume-' + id + '-' + n, params.threadId ?? '<new>');
     if (id === 'external-busy') return error('thread-store conflict: thread ' + threadId + ' already has an active writer');
     if (recovering && params.threadId === threadId) {
-      return error('thread-store conflict: thread ' + threadId + ' already has an active writer', -32600);
+      sourceResumeAttempts++;
+      if (id !== 'writer-recovery-released' || sourceResumeAttempts === 1)
+        return error('thread-store conflict: thread ' + threadId + ' already has an active writer', -32600);
     }
     if (recovering && [continuationId, stagingId].includes(params.threadId)) {
       configure();
@@ -127,8 +133,12 @@ rl.on('line', line => {
     return answer({ thread: { id: threadId }, cwd: params.cwd });
   }
   if (recovering && method === 'thread/turns/list') {
-    const status = id === 'writer-recovery-running' ? 'inProgress' : 'completed';
-    const checkpoint = id === 'writer-recovery-wrong-history' && params.threadId === continuationId ? 'wrong-turn' : 'saved-turn';
+    if (params.threadId === threadId) sourceHistoryReads++;
+    const active = id === 'writer-recovery-running' ||
+      (['writer-recovery-finishes', 'writer-recovery-released'].includes(id) && params.threadId === threadId && sourceHistoryReads === 1);
+    const status = active ? 'inProgress' : 'completed';
+    const checkpoint = id === 'writer-recovery-wrong-history' && params.threadId === continuationId ? 'wrong-turn' :
+      id === 'writer-recovery-racing-checkpoint' && sourceHistoryReads > 1 ? 'terminal-turn' : 'saved-turn';
     return answer({ data: [{ id: checkpoint, status }] });
   }
   if (recovering && method === 'thread/fork') {
@@ -137,6 +147,8 @@ rl.on('line', line => {
       if (id === 'writer-recovery-hidden-attachment-refused') return error('fixture attachment unavailable', -32600);
       return answer({ thread: { id: continuationId, forkedFromId: stagingId, attachedToThreadId: stagingId, ephemeral: false }, cwd: params.cwd });
     }
+    if (id === 'writer-recovery-racing-checkpoint' && ++sourceForkAttempts === 1)
+      return error("lastTurnId 'saved-turn' identifies an in-progress turn", -32600);
     fs.writeFileSync('fork-' + id + '-' + n, JSON.stringify(params));
     configure();
     return answer({ thread: { id: stagingId, forkedFromId: threadId, ephemeral: false,
@@ -516,10 +528,32 @@ while ($null -ne ($command = [Console]::In.ReadLine())) {
     const submitted = JSON.parse(fs.readFileSync(flag(id, 1, 'submitted'), 'utf8'));
     assert.equal(submitted.threadId, target);
     assert.equal(submitted.input[0].text, 'continue here');
+    assert.deepEqual(JSON.parse(fs.readFileSync(flag(id, 1, 'initialize'), 'utf8')).capabilities.optOutNotificationMethods,
+      ['rawResponseItem/completed', 'rawResponse/completed', 'turn/diff/updated']);
     assert.ok(events.some(event => event.type === 'text-delta' && event.delta === 'stream-1'));
     await send(conn, 'follow-up');
     assert.equal(fs.readFileSync(flag(id, 2, 'resume'), 'utf8'), target);
     assert.equal(fs.existsSync(flag(id, 2, 'fork')), false);
+  },
+  async writer_recovery_waits_for_native_turn() {
+    for (const [scenario, expectedCheckpoint] of [['finishes', 'saved-turn'], ['racing-checkpoint', 'terminal-turn'], ['released', null]]) {
+      const id = 'writer-recovery-' + scenario;
+      const source = 'thread-' + id;
+      const { conn } = await realConnection(id);
+      const commits = [];
+      await send(conn, 'new instruction', { async commitNativeContinuation(from, to) { commits.push([from, to]); } });
+      const submitted = JSON.parse(fs.readFileSync(flag(id, 1, 'submitted'), 'utf8'));
+      assert.equal(submitted.input[0].text, 'new instruction');
+      if (expectedCheckpoint) {
+        assert.deepEqual(commits, [[source, source + '-continuation']]);
+        assert.equal(JSON.parse(fs.readFileSync(flag(id, 1, 'fork'), 'utf8')).lastTurnId, expectedCheckpoint);
+        assert.equal(submitted.threadId, source + '-continuation');
+      } else {
+        assert.deepEqual(commits, []);
+        assert.equal(fs.existsSync(flag(id, 1, 'fork')), false);
+        assert.equal(submitted.threadId, source);
+      }
+    }
   },
   async writer_recovery_rejects_unconfirmed_history() {
     for (const name of ['running', 'wrong-history']) {

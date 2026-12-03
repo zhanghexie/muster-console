@@ -1,15 +1,15 @@
-// The native app-server sends MCP image results to the model itself, then may
-// repeat their base64 bytes in an item/completed event. Keep those bytes out of
-// the workbench event stream while retaining a small, bounded event summary.
+// Keep large display payloads out of the workbench event stream while
+// preserving the native item and its status.
 export const MAX_APP_SERVER_FRAME_BYTES = 1024 * 1024;
 export const MAX_APP_SERVER_IMAGE_FRAME_BYTES = MAX_APP_SERVER_FRAME_BYTES + Math.ceil(20 * 1024 * 1024 / 3) * 4 + 4096;
 export const DESKTOP_IMAGE_EVENT_SUMMARY = '[Desktop screenshot image omitted from host event]';
+const COMMAND_OUTPUT_EDGE_CHARS = 16 * 1024;
 
 // Image payloads arrive through several shapes: a bare base64 string (Codex
 // `imageGeneration.result`), a content part (`{type:'image', data}`), or an
 // inline `data:image/...;base64,` URL inside a longer string. Recognizing them
-// by their base64 signature keeps ordinary large text and tool output on the
-// hard limit below, so only real images are projected into a reference.
+// by their base64 signature keeps ordinary text from being projected into an
+// image reference.
 const IMAGE_DATA_URL_PREFIX = 'data:image/';
 const IMAGE_DATA_URL_MARKER = ';base64,';
 const BASE64_ONLY = /^[A-Za-z0-9+/]+={0,2}$/;
@@ -243,7 +243,20 @@ export function projectAppServerOutput(value, frameBytes) {
       // A projection bug must never be reported as an invalid JSON-RPC frame.
       throw new Error(`Codex app-server 输出投影失败：${String(error?.message ?? error).slice(0, 300)}`);
     }
-    if (!state.images) throw new Error('Codex app-server 输出超限');
+    if (state.images && Buffer.byteLength(JSON.stringify(projected)) <= MAX_APP_SERVER_FRAME_BYTES) return projected;
+
+    // The native command summary alone can already be 1 MiB before JSON
+    // encoding. Keep the diagnostic edges without losing the command result.
+    const command = projected.params?.item;
+    const output = command?.aggregatedOutput;
+    if (value.method !== 'item/completed' || command?.type !== 'commandExecution' ||
+        typeof output !== 'string' || output.length <= 2 * COMMAND_OUTPUT_EDGE_CHARS) {
+      throw new Error('Codex app-server 输出超限');
+    }
+    const head = output.slice(0, COMMAND_OUTPUT_EDGE_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+    const tail = output.slice(-COMMAND_OUTPUT_EDGE_CHARS).replace(/^[\uDC00-\uDFFF]/, '');
+    const aggregatedOutput = `${head}\n\n[Command output truncated by Muster]\n\n${tail}`;
+    projected = { ...projected, params: { ...projected.params, item: { ...command, aggregatedOutput } } };
     if (Buffer.byteLength(JSON.stringify(projected)) > MAX_APP_SERVER_FRAME_BYTES) throw new Error('Codex app-server 输出超限');
     return projected;
   }

@@ -60,10 +60,14 @@ input.on('line', line => {
   }
   if (message.type === 'run-app-server' && !started) {
     started = true;
-    if (typeof message.executable !== 'string' || !message.executable || typeof message.cwd !== 'string') {
+    const ignoredMethods = message.ignoredNotificationMethods;
+    if (typeof message.executable !== 'string' || !message.executable || typeof message.cwd !== 'string' ||
+        (ignoredMethods !== undefined && (!Array.isArray(ignoredMethods) || ignoredMethods.length > 32 ||
+          ignoredMethods.some(method => typeof method !== 'string' || !method || method.length > 128)))) {
       send({ type: 'app-error', error: 'Codex app-server 启动参数无效' });
       return;
     }
+    const ignoredNotifications = new Set(ignoredMethods ?? []);
     try {
       appServer = spawn(message.executable, ['app-server'], {
         cwd: message.cwd, env: message.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe']
@@ -97,6 +101,12 @@ input.on('line', line => {
           try {
             parsed = JSON.parse(frame);
           } catch { send({ type: 'app-error', error: 'Codex app-server 输出不是有效 JSON-RPC' }); return; }
+          // Main declares notifications it does not consume. Ignore only parsed
+          // notifications; requests and responses must retain their RPC meaning.
+          // The raw frame cap above still applies before this optional filtering.
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+              typeof parsed.method === 'string' && ignoredNotifications.has(parsed.method) &&
+              !Object.hasOwn(parsed, 'id') && !Object.hasOwn(parsed, 'result') && !Object.hasOwn(parsed, 'error')) continue;
           let value;
           try {
             value = projectAppServerOutput(parsed, frameBytes);
