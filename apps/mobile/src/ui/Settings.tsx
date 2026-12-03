@@ -9,12 +9,15 @@ const appearances = [
   { mode: 'dark', name: '深色', icon: 'moon-outline' },
 ] as const satisfies readonly { mode: MobileAppearance; name: string; icon: IconName }[];
 
-export function SettingsScreen({ colors, close, children }: { colors: MobileColors; close: () => void; children?: ReactNode }) {
+export function SettingsScreen({ colors, close, leading, children }: {
+  colors: MobileColors; close: () => void; leading?: ReactNode; children?: ReactNode;
+}) {
   const appearance = useMobileAppearance();
   return (
     <View testID="mobile-settings" style={[layout.fill, { backgroundColor: colors.surface }]}>
       <DetailHeader title="设置" close={close} colors={colors} />
       <ScrollView style={layout.fill} contentContainerStyle={styles.content} overScrollMode="never" bounces={false}>
+        {leading}
         <View style={styles.section}>
           <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>外观</Text>
           <View accessibilityRole="radiogroup" accessibilityLabel="外观" style={[styles.group, layout.hairline, { backgroundColor: colors.page, borderColor: colors.line }]}>

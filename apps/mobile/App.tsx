@@ -5,7 +5,6 @@ import { getAndroidNetworkRoute, subscribeAndroidNetworkRoute } from './src/andr
 import { getAndroidRemoteConnectionStatus, stopAndroidRemoteConnection, subscribeAndroidRemoteConnection,
   type AndroidRemoteConnectionStatus } from './src/androidRemoteConnection';
 import { MobileController } from './src/controller';
-import { AndroidRemoteSettings } from './src/ui/AndroidRemoteSettings';
 import { AndroidUpdatePanel } from './src/ui/AndroidUpdatePanel';
 import { MobileRoot, type IncomingMobileInvite } from './src/ui/MobileRoot';
 
@@ -64,8 +63,6 @@ export default function App() {
   useEffect(() => {
     if (model.ready && !paired && background.running) void stopAndroidRemoteConnection().catch(() => {});
   }, [model.ready, paired, background.running]);
-  return <MobileRoot model={model} incomingInvite={incomingInvite} additionalSettings={<>
-    <AndroidRemoteSettings status={background} paired={paired} />
-    <AndroidUpdatePanel />
-  </>} />;
+  return <MobileRoot model={model} incomingInvite={incomingInvite} androidConnection={background}
+    additionalSettings={<AndroidUpdatePanel />} />;
 }

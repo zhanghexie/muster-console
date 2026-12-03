@@ -33,6 +33,7 @@ const PUBLIC_CONNECT_MS = 36_000;
 const LOCAL_FETCH_MS = 4_000;
 const LOCAL_HEAD_START_MS = 1_500;
 const PUBLIC_FETCH_MS = 19_000;
+const DIRECT_ROUTE_PROBE_MS = 4_000;
 const MAX_SIGNAL_RESPONSE = 160_000;
 const REQUEST_MS = 13_000;
 const UPLOAD_REQUEST_MS = 30_000;
@@ -107,11 +108,12 @@ function waitForGathering(pc: RTCPeerConnection, signal: AbortSignal): Promise<v
   });
 }
 
-function scopedTimeout(parent: AbortSignal, duration: number) {
+function scopedTimeout(parent: AbortSignal, duration: number, shouldExpire = () => true) {
   const controller = new AbortController();
   const abort = () => controller.abort();
   let expired = false;
   const timer = setTimeout(() => {
+    if (!shouldExpire()) return;
     expired = true;
     abort();
   }, duration);
@@ -147,6 +149,12 @@ async function waitForNativeStep<T>(operation: () => Promise<T>, deadline: Retur
 }
 
 type SignalAttempt = { endpoint: string; public: boolean; timeout: number; retry?: boolean };
+interface SignalPlan {
+  remaining: SignalAttempt[];
+  hasPublic: boolean;
+  localHeadStartExpired: boolean;
+  slowRetry?: SignalAttempt;
+}
 
 function signalAttempts(endpoints: readonly string[]): SignalAttempt[] {
   const routes = endpoints.map(endpoint => {
@@ -176,22 +184,24 @@ async function signalBody(response: Response): Promise<Record<string, unknown> |
   try { return ownObject(JSON.parse(raw)); } catch { return undefined; }
 }
 
-async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly SignalAttempt[], signal: AbortSignal): Promise<{
+async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, signal: AbortSignal): Promise<{
   answer: MobileConnectAnswer;
-  endpoint: string;
+  route: SignalAttempt;
 }> {
-  const hasPublic = attempts.some(route => route.public);
   const revocationKey = prove(invite.secret, revocationKeyInput(invite.host.id, invite.credentialId));
   const revokedSdp = revokedMobileSdp(sdp);
   let localRejected = false;
   let publicRejected = false;
   let publicHostUnavailable = false;
   let publicHostTimedOut = false;
-  let localHeadStartExpired = false;
   let invalidAnswer: MobileConnectionError | undefined;
-  for (const { endpoint, public: publicSignal, timeout, retry } of attempts) {
-    if (signal.aborted) break;
-    if (retry && !localHeadStartExpired) continue;
+  while (!signal.aborted) {
+    const next = plan.remaining.shift();
+    const attempt = next ?? plan.slowRetry;
+    if (!attempt) break;
+    if (!next) plan.slowRetry = undefined;
+    const { endpoint, public: publicSignal, timeout, retry } = attempt;
+    if (retry && !plan.localHeadStartExpired) continue;
     const proposal: Omit<MobileConnectOffer, 'proof' | 'nonce'> = {
       v: MOBILE_PROTOCOL_VERSION,
       hostId: invite.host.id,
@@ -251,7 +261,7 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
       if (!matchesProof(answer.proof, prove(invite.secret, answerProofInput(offer, signed)))) {
         throw new MobileConnectionError('电脑提供的连接证明无法验证，请重新配对。', 'protocol');
       }
-      return { answer: { ...signed, proof: answer.proof }, endpoint };
+      return { answer: { ...signed, proof: answer.proof }, route: attempt };
     } catch (error) {
       if (error instanceof MobileConnectionError) {
         if (error.code === 'pairing') throw error;
@@ -259,21 +269,21 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
       }
       // An unavailable or untrusted route leaves other advertised paths usable.
     } finally {
-      if (timeout === LOCAL_HEAD_START_MS) localHeadStartExpired = request.expired;
+      if (timeout === LOCAL_HEAD_START_MS) plan.localHeadStartExpired = request.expired;
       request.dispose();
     }
   }
   if (!signal.aborted) {
     // An old LAN address can now belong to another desktop. Its response
     // cannot permanently suppress retries to the configured public service.
-    if (publicRejected || (!hasPublic && localRejected)) {
+    if (publicRejected || (!plan.hasPublic && localRejected)) {
       throw new MobileConnectionError('电脑拒绝了配对请求。请检查电脑上的授权，或重新生成配对码。', 'pairing-rejected');
     }
     if (invalidAnswer) throw invalidAnswer;
     if (publicHostTimedOut) throw new MobileConnectionError('公网信令已收到请求，但电脑未及时响应。请检查电脑的网络后重试。');
     if (publicHostUnavailable) throw new MobileConnectionError('公网信令可访问，暂时联系不到这台电脑。请确认 Muster 正在运行，并检查电脑端的公网信令状态。');
   }
-  throw new MobileConnectionError(hasPublic
+  throw new MobileConnectionError(plan.hasPublic
     ? '手机暂时无法访问公网信令。请切换网络后重试。'
     : '找不到这台电脑。请确认 Muster 已打开、手机能访问电脑所在网络，并检查局域网权限。');
 }
@@ -294,6 +304,7 @@ export class MobileConnection {
     this.readyReject = reject;
   });
   private opened = false;
+  private observedChannelOpen = false;
   private hostReady = false;
   private snapshotPages = false;
   private threadRevisions = false;
@@ -308,7 +319,10 @@ export class MobileConnection {
     void this.ready.catch(() => {});
     const data = webRtcEvents(channel);
     data.addEventListener('message', event => this.receive(event.data));
-    data.addEventListener('open', () => this.checkReady());
+    data.addEventListener('open', () => {
+      this.observedChannelOpen = true;
+      this.checkReady();
+    });
     data.addEventListener('close', () => this.close());
     data.addEventListener('error', () => this.close());
     const peer = webRtcEvents(pc);
@@ -317,6 +331,7 @@ export class MobileConnection {
   }
 
   get online(): boolean { return this.opened && !this.closed && this.channel.readyState === 'open'; }
+  get dataChannelOpened(): boolean { return this.observedChannelOpen || this.channel.readyState === 'open'; }
   get supportsSnapshotPages(): boolean { return this.snapshotPages; }
   get supportsThreadRevisions(): boolean { return this.threadRevisions; }
   get signalRoutes(): MobileSignalRoutes | undefined { return this.latestSignalRoutes; }
@@ -353,6 +368,7 @@ export class MobileConnection {
 
   close(error: Error = new MobileConnectionError('已断开和电脑的直连。')): void {
     if (this.closed) return;
+    this.observedChannelOpen = this.dataChannelOpened;
     this.closed = true;
     this.clearDisconnectTimer();
     this.readyReject(error);
@@ -368,6 +384,7 @@ export class MobileConnection {
 
   private receive(raw: unknown): void {
     if (this.closed) return;
+    this.observedChannelOpen = true;
     if (typeof raw !== 'string') { this.close(); return; }
     const frame = this.reader.read(raw);
     if (frame.kind === 'partial') return;
@@ -456,27 +473,60 @@ export async function connectMobileHost(invite: MobileInvite, signal: AbortSigna
   pairedSecret?: string;
 }> {
   const attempts = signalAttempts(invite.endpoints);
-  const deadline = scopedTimeout(signal, attempts.some(route => route.public) ? PUBLIC_CONNECT_MS : CONNECT_MS);
-  let pc: RTCPeerConnection | undefined;
-  let connection: MobileConnection | undefined;
+  const plan: SignalPlan = { remaining: attempts, hasPublic: attempts.some(route => route.public), localHeadStartExpired: false };
+  const deadline = scopedTimeout(signal, plan.hasPublic ? PUBLIC_CONNECT_MS : CONNECT_MS);
+  let earlierTransportFailure: unknown;
   try {
-    if (deadline.signal.aborted) throw new MobileConnectionError('连接已取消。');
-    const peer = new RTCPeerConnection({ iceServers: (invite.stunUrls ?? []).map(urls => ({ urls })), bundlePolicy: 'max-bundle' });
-    pc = peer;
-    connection = new MobileConnection(peer, peer.createDataChannel(MOBILE_CHANNEL_LABEL, { ordered: true }));
-    const preparationTimeout = '连接准备超时，请重试。';
-    const offer = await waitForNativeStep(() => peer.createOffer(), deadline, preparationTimeout);
-    await waitForNativeStep(() => peer.setLocalDescription(offer), deadline, preparationTimeout);
-    await waitForGathering(peer, deadline.signal);
-    const sdp = peer.localDescription?.sdp ?? '';
-    assertDirectSdp(sdp);
-    const { answer, endpoint } = await signalHost(invite, sdp, attempts, deadline.signal);
-    await waitForNativeStep(() => peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp }), deadline, DIRECT_CONNECTION_FAILURE);
-    const pairedSecret = await connection.waitReady(deadline.signal);
-    return { connection, host: answer.host, endpoint, pairedSecret };
-  } catch (error) {
-    if (connection) connection.close();
-    else pc?.close();
-    throw error;
+    while (true) {
+      let pc: RTCPeerConnection | undefined;
+      let connection: MobileConnection | undefined;
+      let probe: ReturnType<typeof scopedTimeout> | undefined;
+      let answeredRoute: SignalAttempt | undefined;
+      let connected = false;
+      try {
+        if (deadline.signal.aborted) throw new MobileConnectionError('连接已取消。');
+        const peer = new RTCPeerConnection({ iceServers: (invite.stunUrls ?? []).map(urls => ({ urls })), bundlePolicy: 'max-bundle' });
+        pc = peer;
+        const current = new MobileConnection(peer, peer.createDataChannel(MOBILE_CHANNEL_LABEL, { ordered: true }));
+        connection = current;
+        const preparationTimeout = '连接准备超时，请重试。';
+        const offer = await waitForNativeStep(() => peer.createOffer(), deadline, preparationTimeout);
+        await waitForNativeStep(() => peer.setLocalDescription(offer), deadline, preparationTimeout);
+        await waitForGathering(peer, deadline.signal);
+        const sdp = peer.localDescription?.sdp ?? '';
+        assertDirectSdp(sdp);
+        const { answer, route } = await signalHost(invite, sdp, plan, deadline.signal);
+        answeredRoute = route;
+        if (plan.remaining.some(route => !route.retry || plan.localHeadStartExpired)) {
+          // An open channel may already have consumed a one-use invite on the
+          // desktop. Give its authenticated ready frame the original deadline.
+          probe = scopedTimeout(deadline.signal, DIRECT_ROUTE_PROBE_MS, () => !current.dataChannelOpened);
+        }
+        const transportDeadline = probe ?? deadline;
+        await waitForNativeStep(() => peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp }), transportDeadline, DIRECT_CONNECTION_FAILURE);
+        const pairedSecret = await current.waitReady(transportDeadline.signal);
+        connected = true;
+        return { connection: current, host: answer.host, endpoint: route.endpoint, pairedSecret };
+      } catch (error) {
+        if (answeredRoute && (probe || plan.slowRetry) && !connection?.dataChannelOpened && !deadline.signal.aborted) {
+          // If the early path was merely slow, a failed alternate signal can
+          // still leave it a full transport attempt within the original budget.
+          if (probe?.expired && !plan.slowRetry) {
+            plan.slowRetry = { endpoint: answeredRoute.endpoint, public: answeredRoute.public,
+              timeout: answeredRoute.public ? PUBLIC_FETCH_MS : LOCAL_FETCH_MS };
+          }
+          earlierTransportFailure = error;
+          continue;
+        }
+        if (answeredRoute || signal.aborted || (error instanceof MobileConnectionError && error.code === 'pairing')) throw error;
+        throw earlierTransportFailure ?? error;
+      } finally {
+        probe?.dispose();
+        if (!connected) {
+          if (connection) connection.close();
+          else pc?.close();
+        }
+      }
+    }
   } finally { deadline.dispose(); }
 }

@@ -330,6 +330,33 @@ test('failed manual pairing keeps the invite and successful retry returns to con
   expect(screen.getByTestId('nav-contacts')).toBeSelected();
 });
 
+test('contacts after pairing exposes the Android lock-screen connection controls and their live state', async () => {
+  const disconnected = { available: true, running: false };
+  const unpaired = makeModel({ devices: [] });
+  const view = render(<MobileRoot model={unpaired} androidConnection={disconnected} />);
+  fireEvent.press(screen.getByTestId('add-first-device'));
+  fireEvent.changeText(screen.getByTestId('pair-paste-input'), 'muster-mobile://pair/example');
+  await act(async () => fireEvent.press(screen.getByTestId('pair-submit')));
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+  expect(screen.queryByTestId('contact-lock-screen-settings')).toBeNull();
+
+  const paired = makeModel();
+  view.rerender(<MobileRoot model={paired} androidConnection={disconnected} />);
+  fireEvent.press(screen.getByRole('button', { name: '锁屏保持连接，未开启' }));
+  const settings = within(screen.getByTestId('mobile-settings'));
+  expect(settings.getByRole('button', { name: '开启锁屏连接' })).toBeEnabled();
+  expect(settings.getAllByRole('header').map(header => header.props.children)).toEqual(['设置', '锁屏保持连接', '外观']);
+
+  view.rerender(<MobileRoot model={paired} androidConnection={{ available: true, running: true }} />);
+  expect(settings.getByRole('button', { name: '停止保持连接' })).toBeEnabled();
+  fireEvent.press(screen.getByTestId('detail-back'));
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+  expect(screen.getByRole('button', { name: '锁屏保持连接，已开启' })).toBeEnabled();
+
+  view.rerender(<MobileRoot model={paired} />);
+  expect(screen.queryByTestId('contact-lock-screen-settings')).toBeNull();
+});
+
 test('phone camera hands the QR payload to the same pairing path', async () => {
   const model = makeModel({ devices: [] });
   render(<MobileRoot model={model} />);

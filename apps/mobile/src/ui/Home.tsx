@@ -264,8 +264,12 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
 
 function ListGap() { return <View style={styles.gap} />; }
 
-export function Contacts({ model, colors, pair, open, deviceDetails }: { model: MobileModel; colors: MobileColors; pair: () => void; open: (ref: MobileThreadRef) => void; deviceDetails: (id: string) => void }) {
+export function Contacts({ model, colors, pair, open, deviceDetails, lockScreen }: {
+  model: MobileModel; colors: MobileColors; pair: () => void; open: (ref: MobileThreadRef) => void; deviceDetails: (id: string) => void;
+  lockScreen?: { running: boolean; open: () => void };
+}) {
   const agentCount = model.devices.reduce((total, device) => total + device.agents.length, 0);
+  const lockScreenStatus = lockScreen?.running ? '已开启' : '未开启';
   return (
     <FlatList
       key="contacts"
@@ -276,8 +280,18 @@ export function Contacts({ model, colors, pair, open, deviceDetails }: { model: 
       data={model.devices}
       keyExtractor={(device) => device.id}
       refreshControl={refreshControl(model, colors)}
-      ListHeaderComponent={<PageHeading colors={colors} title="联系人" detail={model.devices.length ? `${agentCount} 位调度 Agent · ${model.devices.length} 台设备` : '按设备查找调度 Agent'}
-        action={model.devices.length ? <Button colors={colors} kind="secondary" icon="add-outline" label="添加设备" onPress={pair} testID="add-device" /> : undefined} />}
+      ListHeaderComponent={<View>
+        <PageHeading colors={colors} title="联系人" detail={model.devices.length ? `${agentCount} 位调度 Agent · ${model.devices.length} 台设备` : '按设备查找调度 Agent'}
+          action={model.devices.length ? <Button colors={colors} kind="secondary" icon="add-outline" label="添加设备" onPress={pair} testID="add-device" /> : undefined} />
+        {lockScreen ? <Pressable accessibilityRole="button" accessibilityLabel={`锁屏保持连接，${lockScreenStatus}`}
+          testID="contact-lock-screen-settings" onPress={lockScreen.open} style={({ pressed }) => [layout.hairline, styles.lockScreenShortcut,
+            { backgroundColor: pressed ? colors.pressed : colors.page, borderColor: colors.line }]}>
+          <Glyph name="lock-closed-outline" color={colors.secondary} size={19} />
+          <Text style={[styles.rowTitle, styles.rowText, { color: colors.text }]}>锁屏保持连接</Text>
+          <Text style={[styles.rowDetail, { color: colors.muted }]}>{lockScreenStatus}</Text>
+          <Glyph name="chevron-forward" color={colors.muted} size={16} />
+        </Pressable> : null}
+      </View>}
       ListEmptyComponent={<EmptyState colors={colors} icon="desktop-outline" title={model.ready ? '还没有配对的设备' : '正在加载设备'}
         detail={model.ready ? '扫码或粘贴桌面 Muster 生成的配对链接。' : '正在读取此手机的配对记录。'}
         action={model.ready ? <Button colors={colors} label="添加设备" icon="add-outline" onPress={pair} testID="add-device" /> : undefined} />}
@@ -428,6 +442,8 @@ const styles = StyleSheet.create({
   attentionDot: { width: 7, height: 7, borderRadius: 4 },
   deviceCard: { borderRadius: 22, overflow: 'hidden' },
   deviceHeading: { flexDirection: 'row', minHeight: 67, alignItems: 'center', gap: 9, paddingHorizontal: 13, paddingVertical: 10 },
+  lockScreenShortcut: { flexDirection: 'row', minHeight: 52, alignItems: 'center', gap: 9, paddingHorizontal: 13,
+    paddingVertical: 9, marginBottom: 13, borderRadius: 16 },
   deviceIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   emptyDevice: { fontSize: 13, lineHeight: 19, paddingVertical: 14, paddingHorizontal: 14 },
   tabBar: { flexDirection: 'row', justifyContent: 'space-evenly', gap: tabGap, borderWidth: StyleSheet.hairlineWidth, borderRadius: 23, padding: tabPadding, marginHorizontal: 17, marginTop: 3, marginBottom: 7 },

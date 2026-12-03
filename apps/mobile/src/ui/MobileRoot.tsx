@@ -3,8 +3,10 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ActivityIndicator, Alert, Animated, I18nManager, Keyboard, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
 import { AndroidPredictiveBack, type AndroidPredictiveBackEvent } from '../androidPredictiveBack';
+import type { AndroidRemoteConnectionStatus } from '../androidRemoteConnection';
 import { AndroidWindowStyle } from '../androidWindowStyle';
 import type { MobileModel, MobileThreadRef } from '../model';
+import { AndroidRemoteSettings } from './AndroidRemoteSettings';
 import { DeviceScreen, PairScreen } from './Devices';
 import { Board, Contacts, Recent, TabBar, tabOrder, type BoardFilter, type MobileTab } from './Home';
 import { MobileMotionProvider, MotionTab, settlePredictiveDetail, useDetailLoadingIndicator, useMobilePresence, useMobileReducedMotion, useMotionReveal } from './motion';
@@ -15,7 +17,8 @@ import type { ThreadOverlayBack } from './ThreadComposer';
 import { layout, MobileThemeProvider, useMobileTheme, type MobileColors } from './theme';
 
 export interface IncomingMobileInvite { url: string; sequence: number }
-type DetailRoute = { type: 'pair'; incoming?: IncomingMobileInvite } | { type: 'device'; id: string } | { type: 'settings' };
+type DetailRoute = { type: 'pair'; incoming?: IncomingMobileInvite } | { type: 'device'; id: string } |
+  { type: 'settings'; focusLockScreen?: boolean };
 type DetailContent = { key: string; waitsForViewport?: boolean; render: (visible: boolean, viewportReady: () => void) => ReactNode };
 
 function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }: {
@@ -105,13 +108,14 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
   );
 }
 
-type MobileRootProps = { model: MobileModel; incomingInvite?: IncomingMobileInvite; additionalSettings?: ReactNode };
+type MobileRootProps = { model: MobileModel; incomingInvite?: IncomingMobileInvite; androidConnection?: AndroidRemoteConnectionStatus;
+  additionalSettings?: ReactNode };
 
 export function MobileRoot(props: MobileRootProps) {
   return <MobileThemeProvider><MobileMotionProvider><MobileNavigation {...props} /></MobileMotionProvider></MobileThemeProvider>;
 }
 
-function MobileNavigation({ model: source, incomingInvite, additionalSettings }: MobileRootProps) {
+function MobileNavigation({ model: source, incomingInvite, androidConnection, additionalSettings }: MobileRootProps) {
   const { colors, darkMode } = useMobileTheme();
   const devices = useMemo(() => {
     const counts = new Map<string, number>();
@@ -139,6 +143,7 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
   const draftKey = active ? JSON.stringify([active.ref.hostId, active.ref.kind, active.ref.id,
     activeDevice?.mediaVersion, active.draftDenied === true]) : '';
   const selectedDevice = route?.type === 'device' ? model.devices.find((device) => device.id === route.id) : undefined;
+  const paired = model.devices.some(device => device.state !== 'revoked');
   const attention = model.devices.reduce((count, device) =>
     count + [...device.agents, ...device.conversations].filter(item => !item.archived && item.phase === 'needs_you').length, 0);
 
@@ -188,7 +193,12 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
       onInitialViewportReady={viewportReady}
       rememberDraft={(value) => model.rememberDraftText(active.ref, value)} /> };
   } else if (route?.type === 'settings') {
-    detail = { key: 'settings', render: () => <SettingsScreen colors={colors} close={closeRoute}>{additionalSettings}</SettingsScreen> };
+    const lockScreen = androidConnection?.available ? <AndroidRemoteSettings status={androidConnection} paired={paired} /> : null;
+    detail = { key: 'settings', render: () => <SettingsScreen colors={colors} close={closeRoute}
+      leading={route.focusLockScreen ? lockScreen : null}>
+      {route.focusLockScreen ? null : lockScreen}
+      {additionalSettings}
+    </SettingsScreen> };
   } else if (selectedDevice) {
     detail = { key: `device-${selectedDevice.id}`, render: () => <DeviceScreen colors={colors} model={model} device={selectedDevice} pair={pair} close={closeRoute} /> };
   }
@@ -210,7 +220,9 @@ function MobileNavigation({ model: source, incomingInvite, additionalSettings }:
                 settings={() => setRoute({ type: 'settings' })} />
             </MotionTab>
             <MotionTab active={tab === 'contacts'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('contacts') - currentIndex) * direction}>
-              <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })} />
+              <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })}
+                lockScreen={paired && androidConnection?.available ? { running: androidConnection.running,
+                  open: () => setRoute({ type: 'settings', focusLockScreen: true }) } : undefined} />
             </MotionTab>
             <MotionTab active={tab === 'board'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('board') - currentIndex) * direction}>
               <Board model={model} colors={colors} open={open} pair={pair} filter={filter} selectFilter={selectFilter} />

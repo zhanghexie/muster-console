@@ -33,10 +33,10 @@ class MockEvents {
 class MockChannel extends MockEvents {
   readyState = 'connecting';
 
-  open() {
+  open(hostReady = true) {
     this.readyState = 'open';
     if (mockPreReadySignalRoutes) this.receive({ type: 'signalRoutes', routes: mockPreReadySignalRoutes });
-    this.receive({ type: 'ready', threadRevisions: mockThreadRevisions, signalRoutes: mockReadySignalRoutes });
+    if (hostReady) this.receive({ type: 'ready', threadRevisions: mockThreadRevisions, signalRoutes: mockReadySignalRoutes });
     this.emit('open');
   }
 
@@ -54,6 +54,7 @@ class MockChannel extends MockEvents {
 
 const OFFER = 'v=0\r\ns=phone\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n';
 const ANSWER = 'v=0\r\ns=paired-desktop\r\n';
+const LIMITED_ANSWER = 'v=0\r\ns=limited-candidates\r\n';
 const LAN = 'http://192.168.1.30:7331/mobile/v1/connect';
 const SECOND_LAN = 'http://10.1.1.30:7331/mobile/v1/connect';
 const PUBLIC = 'https://connect.example.com/mobile/v1/connect';
@@ -68,6 +69,7 @@ let mockGatherMs = 0;
 let mockThreadRevisions: unknown;
 let mockReadySignalRoutes: unknown;
 let mockPreReadySignalRoutes: unknown;
+let mockDirectState: 'failed' | 'stalled' | 'open-no-ready' | undefined;
 let mockPeer: MockPeer;
 
 class MockPeer extends MockEvents {
@@ -98,6 +100,14 @@ class MockPeer extends MockEvents {
   async setRemoteDescription(description: { sdp: string }) {
     await mockNativeStep('setRemoteDescription');
     mockAppliedAnswer(description);
+    if (description.sdp === LIMITED_ANSWER && mockDirectState) {
+      if (mockDirectState === 'failed') {
+        this.iceConnectionState = 'failed';
+        this.emit('iceconnectionstatechange');
+      }
+      if (mockDirectState === 'open-no-ready') this.channel.open(false);
+      return;
+    }
     this.connectionState = 'connected';
     this.iceConnectionState = 'connected';
     this.channel.open();
@@ -136,9 +146,9 @@ function readOffer(init: RequestInit | undefined): MobileConnectOffer {
   return offer;
 }
 
-function answer(init: RequestInit | undefined, signed = true) {
+function answer(init: RequestInit | undefined, signed = true, sdp = ANSWER) {
   const offer = readOffer(init);
-  const data: Omit<MobileConnectAnswer, 'proof'> = { v: MOBILE_PROTOCOL_VERSION, host, sdp: ANSWER };
+  const data: Omit<MobileConnectAnswer, 'proof'> = { v: MOBILE_PROTOCOL_VERSION, host, sdp };
   return response(200, { ...data, proof: signed ? sign(secret, answerProofInput(offer, data)) : 'd'.repeat(64) });
 }
 
@@ -171,6 +181,7 @@ beforeEach(() => {
   mockThreadRevisions = undefined;
   mockReadySignalRoutes = undefined;
   mockPreReadySignalRoutes = undefined;
+  mockDirectState = undefined;
   mockNativeStep.mockReset().mockResolvedValue(undefined);
 });
 
@@ -374,6 +385,108 @@ test('an invalid local HMAC is never applied while a valid public route remains 
   result.connection.close();
 });
 
+test.each(['failed', 'stalled'] as const)('valid LAN signaling with %s ICE tries the public route through a fresh peer', async state => {
+  mockDirectState = state;
+  let firstPeer: MockPeer | undefined;
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (endpoint, init) => {
+    if (endpoint === LAN) {
+      firstPeer = mockPeer;
+      return answer(init, true, LIMITED_ANSWER);
+    }
+    expect(mockPeer).not.toBe(firstPeer);
+    expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+    return answer(init);
+  });
+  const connected = connect(invite([LAN, PUBLIC]));
+  await jest.advanceTimersByTimeAsync(state === 'stalled' ? 4_000 : 0);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN, PUBLIC]);
+  const result = await connected;
+  expect(result.endpoint).toBe(PUBLIC);
+  expect(result.connection.online).toBe(true);
+  expect(mockAppliedAnswer.mock.calls).toEqual([[{ type: 'answer', sdp: LIMITED_ANSWER }], [{ type: 'answer', sdp: ANSWER }]]);
+  const offers = fetcher.mock.calls.map(([, init]) => readOffer(init));
+  expect(offers[0]!.nonce).not.toBe(offers[1]!.nonce);
+  result.connection.close();
+  expect(mockPeerClosed).toHaveBeenCalledTimes(2);
+  expect(mockChannelClosed).toHaveBeenCalledTimes(2);
+});
+
+test('an open native data channel can finish first-use pairing after the alternate-route probe', async () => {
+  mockDirectState = 'open-no-ready';
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init, true, LIMITED_ANSWER));
+  const connected = connect(invite([LAN, PUBLIC]));
+  await jest.advanceTimersByTimeAsync(5_000);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN]);
+  expect(mockPeerClosed).not.toHaveBeenCalled();
+  const grant = '7'.repeat(64);
+  mockPeer.channel.receive({ type: 'ready', pairedSecret: grant });
+  const result = await connected;
+  expect(result.pairedSecret).toBe(grant);
+  expect(result.endpoint).toBe(LAN);
+  result.connection.close();
+  expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+});
+
+test('an unavailable public signal leaves a full retry for slow LAN ICE', async () => {
+  mockDirectState = 'stalled';
+  let localAttempts = 0;
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation((endpoint, init) => {
+    if (endpoint === PUBLIC) return Promise.resolve(response(503, { error: 'unavailable' }));
+    if (++localAttempts === 1) return Promise.resolve(answer(init, true, LIMITED_ANSWER));
+    return new Promise(resolve => setTimeout(() => resolve(answer(init)), 2_500));
+  });
+  const connected = connect(invite([LAN, PUBLIC]));
+  await jest.advanceTimersByTimeAsync(6_500);
+  const result = await connected;
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN, PUBLIC, LAN]);
+  expect(result.endpoint).toBe(LAN);
+  expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+  result.connection.close();
+  expect(mockPeerClosed).toHaveBeenCalledTimes(2);
+});
+
+test('a verified public revocation stays terminal even after the LAN peer failed ICE', async () => {
+  mockDirectState = 'failed';
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (endpoint, init) =>
+    endpoint === PUBLIC ? refusal(init) : answer(init, true, LIMITED_ANSWER));
+  await expect(connect(invite([LAN, SECOND_LAN, PUBLIC]))).rejects.toMatchObject({ code: 'pairing' });
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN, PUBLIC]);
+  expect(mockAppliedAnswer).toHaveBeenCalledTimes(1);
+  expect(mockPeerClosed).toHaveBeenCalledTimes(2);
+});
+
+test('a second signed but stalled route shares the original 36 second deadline', async () => {
+  mockDirectState = 'stalled';
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init, true, LIMITED_ANSWER));
+  const settled = jest.fn();
+  void connect(invite([LAN, PUBLIC])).then(settled, settled);
+  await jest.advanceTimersByTimeAsync(35_999);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN, PUBLIC]);
+  expect(settled).not.toHaveBeenCalled();
+  expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+
+  await jest.advanceTimersByTimeAsync(1);
+  expect(settled).toHaveBeenCalledWith(expect.objectContaining({ code: 'offline' }));
+  expect(mockPeerClosed).toHaveBeenCalledTimes(2);
+  expect(mockChannelClosed).toHaveBeenCalledTimes(2);
+  expect(jest.getTimerCount()).toBe(0);
+});
+
+test('aborting after a verified LAN answer closes the peer and never starts a public offer', async () => {
+  mockDirectState = 'stalled';
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init, true, LIMITED_ANSWER));
+  const cancellation = new AbortController();
+  const connected = connect(invite([LAN, PUBLIC]), cancellation.signal);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockAppliedAnswer).toHaveBeenCalledTimes(1);
+  cancellation.abort();
+  await expect(connected).rejects.toMatchObject({ code: 'offline' });
+  await jest.advanceTimersByTimeAsync(36_000);
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN]);
+  expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+  expect(mockChannelClosed).toHaveBeenCalledTimes(1);
+});
+
 test('cancelling a pending LAN request closes its peer without starting the public route', async () => {
   const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation((_endpoint, init) => untilAbort(init));
   const cancellation = new AbortController();
@@ -390,7 +503,7 @@ describe.each(['createOffer', 'setLocalDescription', 'setRemoteDescription'])('%
   test.each([
     ['network cancellation', [LAN, PUBLIC], 0],
     ['LAN deadline', [LAN], 20_000],
-    ['public deadline', [LAN, PUBLIC], 36_000],
+    ['public deadline', [PUBLIC], 36_000],
   ] as const)('%s closes the peer before the native promise settles', async (_label, endpoints, deadlineMs) => {
     let finishNative!: () => void;
     let failNative!: (error: Error) => void;

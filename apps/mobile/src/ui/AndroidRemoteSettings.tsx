@@ -43,7 +43,7 @@ export function AndroidRemoteSettings({ status, paired }: { status: AndroidRemot
 
   return (
     <View style={[styles.section, { borderColor: colors.line }]}>
-      <Text style={[styles.title, { color: colors.text }]}>锁屏保持连接</Text>
+      <Text accessibilityRole="header" style={[styles.title, { color: colors.text }]}>锁屏保持连接</Text>
       <Text style={[styles.detail, { color: colors.secondary }]}>{status.running
         ? runningDetail
         : paired ? '开启后，锁屏期间继续尝试连接已配对的电脑。Android 会显示常驻通知。' : '配对一台电脑后即可开启。'}</Text>
