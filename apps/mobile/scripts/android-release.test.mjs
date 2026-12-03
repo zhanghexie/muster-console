@@ -8,6 +8,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { activateDirectRelease, buildDirectRelease, directBuildCommands, directBuildEnvironment, planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
+import { androidReleaseHttpsFixture } from './android-release-https-fixture.mjs';
 import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkRuntime } from './android-release.mjs';
 import { stageAndroidOriginAsset } from './android-release-origin.mjs';
 
@@ -177,13 +178,13 @@ test('the checksum supplied by the approver gates local and deployed verificatio
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const runNode = promisify(execFile);
 
-async function originCandidate(origin, directory, versionCode, previousManifest = null, fill = versionCode) {
+async function originCandidate(origin, directory, versionCode, { previousManifest = null, fill = versionCode, url = channelUrl } = {}) {
   await mkdir(directory);
   const bytes = Buffer.alloc(4_096, fill);
   const apkPath = `/android/muster-${versionCode}-${digest(bytes)}.apk`;
   const release = { ...version, apkPath, sha256: digest(bytes), versionCode };
   const manifest = signedManifest(release);
-  const plan = { format: 1, signerSha256: fingerprint, channelUrl, versionName: release.versionName, versionCode, previousManifest };
+  const plan = { format: 1, signerSha256: fingerprint, channelUrl: url, versionName: release.versionName, versionCode, previousManifest };
   const approval = Buffer.from(JSON.stringify({ format: 1, plan, manifestSha256: digest(manifest) }));
   const approvalFile = join(directory, 'approval.json');
   const source = join(directory, 'source.apk');
@@ -203,8 +204,63 @@ async function originCandidate(origin, directory, versionCode, previousManifest 
     try { await activateDirectRelease({ ...candidate, trust: { key: createPublicKey(publicKey), fingerprint } }); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
   `, JSON.stringify({ ...candidate, fingerprint, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) })]);
-  return { stage, activate, activateFromChild, bytes, manifest, source, apkPath };
+  return { stage, activate, activateFromChild, bytes, manifest, source, apkPath, approvalFile, approvalDigest: candidate.approvalDigest };
 }
+
+async function verifyOverHttps(candidate, certificate, phase) {
+  const { approvalFile, approvalDigest } = candidate;
+  const options = { approvalFile, approvalDigest, fingerprint, phase, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) };
+  const { stdout } = await runNode(process.execPath, ['--input-type=module', '-e', `
+    import { createPublicKey } from 'node:crypto';
+    import { verifyDirectRelease } from ${JSON.stringify(new URL('./android-direct-release.mjs', import.meta.url).href)};
+    const { publicKey, fingerprint, ...candidate } = JSON.parse(process.argv[1]);
+    try { console.log(JSON.stringify(await verifyDirectRelease({ ...candidate, trust: { key: createPublicKey(publicKey), fingerprint } }))); }
+    catch (error) { console.error(error.message); process.exitCode = 1; }
+  `, JSON.stringify(options)], { env: { ...process.env, NODE_EXTRA_CA_CERTS: certificate } });
+  return JSON.parse(stdout);
+}
+
+async function releaseAtHttpsEdge(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'muster-android-edge-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const edge = await androidReleaseHttpsFixture(directory, t);
+  const origin = join(directory, 'origin');
+  const previous = await originCandidate(origin, join(directory, 'previous'), 1, { url: edge.url });
+  const current = await originCandidate(origin, join(directory, 'current'), 2, {
+    url: edge.url, previousManifest: previous.manifest.toString('ascii'),
+  });
+  const manifestPath = new URL(edge.url).pathname;
+  return { ...edge, previous, current, manifestPath,
+    verify: phase => verifyOverHttps(current, edge.certificate, phase) };
+}
+
+test('live verification rejects an old signed manifest still served to ordinary requests', async t => {
+  const edge = await releaseAtHttpsEdge(t);
+  edge.ordinary.set(edge.current.apkPath, edge.current.bytes);
+  edge.ordinary.set(edge.manifestPath, edge.previous.manifest);
+  edge.revalidated.set(edge.manifestPath, edge.current.manifest);
+  await assert.rejects(edge.verify('live'), /normal HTTPS request.*CDN cache/i);
+
+  edge.ordinary.set(edge.manifestPath, edge.current.manifest);
+  assert.equal((await edge.verify('live')).versionCode, 2);
+});
+
+test('asset and live verification hash the complete APK returned to ordinary clients', async t => {
+  const edge = await releaseAtHttpsEdge(t);
+  edge.ordinary.set(edge.manifestPath, edge.previous.manifest);
+  edge.ordinary.set(edge.current.apkPath, Buffer.alloc(edge.current.bytes.length, 9));
+  edge.revalidated.set(edge.current.apkPath, edge.current.bytes);
+  await assert.rejects(edge.verify('asset'), /normal HTTPS request.*SHA-256/i);
+
+  edge.ordinary.set(edge.current.apkPath, edge.current.bytes);
+  assert.equal((await edge.verify('asset')).versionCode, 2);
+  edge.revalidated.set(edge.manifestPath, edge.current.manifest);
+  await assert.rejects(edge.verify('asset'), /current channel has changed/i);
+
+  edge.ordinary.set(edge.manifestPath, edge.current.manifest);
+  edge.ordinary.set(edge.current.apkPath, Buffer.alloc(edge.current.bytes.length, 9));
+  await assert.rejects(edge.verify('live'), /normal HTTPS request.*SHA-256/i);
+});
 
 test('staging only exposes complete immutable bytes and does not activate the channel', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'muster-android-stage-'));
@@ -238,7 +294,7 @@ test('activation atomically admits one reviewed successor and a retry cannot mov
     assert.equal((await first.activate()).manifestPath, manifestPath);
 
     const candidates = await Promise.all([2, 3].map(fill => originCandidate(origin, join(directory, `next-${fill}`),
-      2, first.manifest.toString('ascii'), fill)));
+      2, { previousManifest: first.manifest.toString('ascii'), fill })));
     await Promise.all(candidates.map(candidate => candidate.stage()));
     const { DatabaseSync } = await import('node:sqlite');
     const lock = new DatabaseSync(join(origin, '.muster-activation.sqlite'));
@@ -278,12 +334,12 @@ test('restoring an old public manifest cannot reassign a version that phones hav
     await first.stage();
     const { manifestPath } = await first.activate();
     const previous = first.manifest.toString('ascii');
-    const second = await originCandidate(origin, join(directory, 'second'), 2, previous);
+    const second = await originCandidate(origin, join(directory, 'second'), 2, { previousManifest: previous });
     await second.stage();
     await second.activate();
 
     await writeFile(manifestPath, first.manifest);
-    const replacement = await originCandidate(origin, join(directory, 'replacement'), 2, previous, 10);
+    const replacement = await originCandidate(origin, join(directory, 'replacement'), 2, { previousManifest: previous, fill: 10 });
     await replacement.stage();
     await assert.rejects(replacement.activate(), /version code has already been reserved/i);
     await assert.rejects(first.activate(), /version code has already been reserved/i);
@@ -296,7 +352,7 @@ test('restoring an old public manifest cannot reassign a version that phones hav
     await second.activate();
     assert.deepEqual(await readFile(manifestPath), second.manifest);
 
-    const third = await originCandidate(origin, join(directory, 'third'), 3, second.manifest.toString('ascii'));
+    const third = await originCandidate(origin, join(directory, 'third'), 3, { previousManifest: second.manifest.toString('ascii') });
     await third.stage();
     await third.activate();
     assert.deepEqual(await readFile(manifestPath), third.manifest);

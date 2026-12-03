@@ -80,22 +80,27 @@ async function readLimited(stream, limit) {
   return Buffer.concat(parts, size);
 }
 
-function openHttps(url, timeout) {
+function openHttps(url, timeout, revalidate) {
+  const headers = { 'Accept-Encoding': 'identity', ...(revalidate ? { 'Cache-Control': 'no-cache' } : {}) };
   return new Promise((resolve, reject) => {
     get(url, {
-      headers: { 'Accept-Encoding': 'identity', 'Cache-Control': 'no-cache' },
+      headers,
       rejectUnauthorized: true,
       signal: AbortSignal.timeout(timeout),
     }, resolve).once('error', reject);
   });
 }
 
-async function withHttps(url, timeout, allowMissing, consume) {
-  const response = await openHttps(url, timeout);
+async function withHttps(url, timeout, { allowMissing = false, revalidate = false }, consume) {
+  const response = await openHttps(url, timeout, revalidate);
   try {
     if (allowMissing && response.statusCode === 404) return null;
-    if (response.statusCode !== 200 || (response.headers['content-encoding'] ?? 'identity') !== 'identity') {
-      throw new Error(`Expected HTTP 200 with identity encoding, got ${response.statusCode}. Redirects are refused.`);
+    if (response.statusCode !== 200) {
+      throw new Error(`Expected HTTP 200, got HTTP ${response.statusCode}. Redirects are refused.`);
+    }
+    const encoding = response.headers['content-encoding'] ?? 'identity';
+    if (encoding !== 'identity') {
+      throw new Error(`Expected identity content encoding, got ${encoding}. Disable compression for Android update files.`);
     }
     return await consume(response);
   } finally {
@@ -103,8 +108,8 @@ async function withHttps(url, timeout, allowMissing, consume) {
   }
 }
 
-const fetchManifest = (url, allowMissing = false) =>
-  withHttps(url, 25_000, allowMissing, response => readLimited(response, manifestLimit));
+const fetchManifest = (url, { allowMissing = false, revalidate = true } = {}) =>
+  withHttps(url, 25_000, { allowMissing, revalidate }, response => readLimited(response, manifestLimit));
 
 async function verifyArtifact(stream, release) {
   const hash = createHash('sha256');
@@ -298,6 +303,33 @@ export async function activateDirectRelease(options) {
   return { versionCode: release.versionCode, manifestPath, manifestSha256: sha256(manifest) };
 }
 
+async function verifyPublicManifest(url, expectedDigest) {
+  let manifest;
+  try {
+    manifest = await fetchManifest(url, { revalidate: false });
+  } catch (error) {
+    throw new Error(`Android update manifest failed on a normal HTTPS request. Check the CDN cache and access rules. ${error.message}`,
+      { cause: error });
+  }
+  if (sha256(manifest) !== expectedDigest) {
+    throw new Error('Android update manifest differs from the approved manifest on a normal HTTPS request. Check the CDN cache rules for the manifest.');
+  }
+}
+
+async function verifyPublicApk(url, release) {
+  try {
+    await withHttps(new URL(release.apkPath, url), 600_000, {}, async response => {
+      if (response.headers['content-length'] !== undefined && Number(response.headers['content-length']) !== release.sizeBytes) {
+        throw new Error('Served APK length differs from the approved release.');
+      }
+      return verifyArtifact(response, release);
+    });
+  } catch (error) {
+    throw new Error(`Android APK verification failed on a normal HTTPS request. Check the public APK route and CDN cache. ${error.message}`,
+      { cause: error });
+  }
+}
+
 export async function verifyDirectRelease(options) {
   const { phase } = options;
   if (!['local', 'asset', 'live'].includes(phase)) throw new Error('Use verification phase local, asset or live.');
@@ -305,19 +337,17 @@ export async function verifyDirectRelease(options) {
   const { approval, url, previous, release } = candidate;
   if (phase === 'local') {
     await verifyLocalApk(candidate);
+  } else if (phase === 'asset') {
+    await verifyPublicApk(url, release);
+    const current = await fetchManifest(url, { allowMissing: previous === null });
+    if ((previous === null) !== (current === null) || (previous && !previous.equals(current))) {
+      throw new Error('The current channel has changed. Plan again before activating this release.');
+    }
   } else {
-    await withHttps(new URL(release.apkPath, url), 600_000, false, async response => {
-      if (response.headers['content-length'] !== undefined && Number(response.headers['content-length']) !== release.sizeBytes) {
-        throw new Error('Served APK length differs from the approved release.');
-      }
-      return verifyArtifact(response, release);
-    });
-    if (phase === 'asset') {
-      const current = await fetchManifest(url, previous === null);
-      if ((previous === null) !== (current === null) || (previous && !previous.equals(current))) {
-        throw new Error('The current channel has changed. Plan again before activating this release.');
-      }
-    } else if (sha256(await fetchManifest(url)) !== approval.manifestSha256) {
+    await verifyPublicManifest(url, approval.manifestSha256);
+    await verifyPublicApk(url, release);
+    await verifyPublicManifest(url, approval.manifestSha256);
+    if (sha256(await fetchManifest(url)) !== approval.manifestSha256) {
       throw new Error('The channel changed while verifying the deployed APK.');
     }
   }
