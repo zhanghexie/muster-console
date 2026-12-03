@@ -874,6 +874,7 @@ test('keeps snapshot and recents observations on bounded records across a failed
   mockFailMove = false;
   const key = JSON.stringify(['agent', newest.target.id]);
   const recents = { entries: [[key, newest.updatedAt]] as const, pinned: [key], observation: 8,
+    emptyTargets: [JSON.stringify(['worker', 'previously-empty'])],
     activity: [[key, newest.updatedAt, '后来已读并关闭的回复', false]] as const };
   await cache.writeRecentState(first, recents);
 
@@ -901,6 +902,21 @@ test('stores bounded recents preferences separately from cache eviction and reje
   expect(await relaunched.readSnapshot(first)).toBeUndefined();
   expect(await relaunched.readRecentDismissals(first)).toEqual(entries.slice(-256));
   expect(mockFiles.size).toBe(2);
+});
+
+test('drops the oldest optional empty targets before recents exceed their existing byte budget', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const visible = Array.from({ length: 256 }, (_, i) => JSON.stringify(['agent', `${'a'.repeat(100)}-${i}`]));
+  const emptyTargets = Array.from({ length: 256 }, (_, i) => JSON.stringify(['agent', `${'b'.repeat(100)}-${i}`]));
+  const state = { entries: [[visible[0]!, 1]] as const, pinned: [visible[1]!], observation: 10,
+    activity: visible.map(key => [key, 1, '你'.repeat(280), false] as const) };
+  await cache.writeRecentState(first, state);
+  await expect(cache.writeRecentState(first, { ...state, emptyTargets })).resolves.toBeUndefined();
+  const restored = await cache.readRecentState(first);
+  expect(restored).toMatchObject(state);
+  expect(restored?.emptyTargets?.length).toBeLessThan(emptyTargets.length);
+  expect(restored?.emptyTargets).toEqual(emptyTargets.slice(-(restored?.emptyTargets?.length ?? 0)));
 });
 
 test('restores received images and avatars offline after the system clears temporary previews', async () => {

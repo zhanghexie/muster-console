@@ -180,6 +180,26 @@ test('a measured replacement that fits the viewport clears the shortcut even wit
   expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
 });
 
+test('the last offset in a batch of native scroll events controls the latest-message shortcut', () => {
+  render(<Preview messages={[reply('较早的回复'), reply('最新回复')]} />);
+  measureFeed(1100);
+  readEarlier(1100);
+  const feed = screen.getByTestId('thread-feed');
+  fireEvent(feed, 'scrollBeginDrag');
+  act(() => {
+    scrollFeed(1100, 800);
+    scrollFeed(1100, 40);
+  });
+  expect(screen.getByTestId('thread-jump-latest')).toBeOnTheScreen();
+
+  act(() => {
+    scrollFeed(1100, 800);
+    scrollFeed(1100, 40);
+    scrollFeed(1100, 800);
+  });
+  expect(screen.queryByTestId('thread-jump-latest')).toBeNull();
+});
+
 test('prepending older history or receiving a reply while reading does not force an offset change', async () => {
   jest.spyOn(FlatList.prototype, 'getNativeScrollRef').mockReturnValue(null);
   const scrollToOffset = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});

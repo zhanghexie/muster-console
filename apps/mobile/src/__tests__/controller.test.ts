@@ -102,6 +102,7 @@ const active: MobileConversation = {
   phase: 'idle', updatedAt: 100, hasMessages: true,
 };
 const empty: MobileConversation = { ...active, target: { kind: 'agent', id: 'empty' }, updatedAt: 200, hasMessages: false, phase: 'working' };
+const emptyKey = JSON.stringify([empty.target.kind, empty.target.id]);
 const thread: MobileThread = { ...active, type: 'thread', canSend: true, messages: [{
   id: 'answer', role: 'assistant', text: '保存过的消息', createdAt: 100,
 }] };
@@ -505,6 +506,63 @@ test('retains recent items when dismissal cannot be saved', async () => {
   expect(client.getSnapshot().recent).toEqual([ref]);
 });
 
+test.each([200, 199])('marks the first visible reply to a known empty contact unread at time %i', async activityTime => {
+  jest.useFakeTimers();
+  const previous = { ...active, updatedAt: 200, preview: '已有回复' };
+  const appeared = { ...empty, hasMessages: true, updatedAt: activityTime, preview: '第一条回复' };
+  const imported = { ...appeared, target: { ...appeared.target, id: 'unknown' }, preview: '补发的既有历史' };
+  let current = { ...snapshot(previous), agents: [previous, empty] };
+  mockSnapshot.mockResolvedValue(undefined);
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request: async () => current }, host: invite(host).host });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().recent).toEqual([ref]);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+
+  await client.getSnapshot().refresh();
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+  current = { ...current, agents: [previous, appeared, imported] };
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+  const newRef = { hostId: host, ...appeared.target };
+  expect(client.getSnapshot().recent).toContainEqual(newRef);
+  expect(client.getSnapshot().recent).toContainEqual({ hostId: host, ...imported.target });
+  expect(client.getSnapshot().unreadRecent).toEqual([newRef]);
+});
+
+test('restores a first reply to a known empty contact when only its newer snapshot reached disk', async () => {
+  jest.useFakeTimers();
+  const previous = { ...active, updatedAt: 200, preview: '已有回复' };
+  const appeared = { ...empty, hasMessages: true, updatedAt: 199, preview: '第一条回复' };
+  let current = { ...snapshot(previous), agents: [previous, empty] };
+  let savedSnapshot: MobileSnapshot | undefined;
+  let savedRecents: RecentConversationState | undefined;
+  mockSnapshot.mockImplementation(async () => savedSnapshot);
+  mockRecentState.mockImplementation(async () => savedRecents);
+  mockWriteSnapshot.mockImplementation(async (_, value: MobileSnapshot) => { savedSnapshot = value; });
+  mockSaveRecentState.mockImplementation(async (_, value: RecentConversationState) => { savedRecents = value; });
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request: async () => current }, host: invite(host).host });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+
+  mockSaveRecentState.mockRejectedValueOnce(new Error('recents write interrupted'));
+  current = { ...current, agents: [previous, appeared] };
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+
+  const reopened = new MobileController();
+  reopened.updateNetworkRoute(null);
+  await reopened.start();
+  const newRef = { hostId: host, ...appeared.target };
+  expect(reopened.getSnapshot().recent).toContainEqual(newRef);
+  expect(reopened.getSnapshot().unreadRecent).toEqual([newRef]);
+});
+
 test('keeps pins and unread markers on their own device and conversation across a relaunch', async () => {
   jest.useFakeTimers();
   mockSnapshot.mockResolvedValue(undefined);
@@ -627,7 +685,7 @@ test('a failed snapshot write cannot revive a dismissed reply at the same timest
   const scope = { hostId: host, credentialId: invite(host).credentialId };
   expect(mockWriteSnapshot).toHaveBeenCalledWith(scope, { ...latest, observation: 9 });
   expect(mockSaveRecentState).toHaveBeenCalledWith(scope, {
-    entries: [[key, seen.updatedAt]], pinned: [key], observation: 9,
+    entries: [[key, seen.updatedAt]], pinned: [key], emptyTargets: [emptyKey], observation: 9,
     activity: [[key, seen.updatedAt, seen.preview, false]],
   });
   await client.getSnapshot().refresh();
@@ -718,7 +776,7 @@ test('clears unread while offline when opening displays current cached history',
   expect(client.getSnapshot().pinnedRecent).toEqual([ref]);
   expect(client.getSnapshot().unreadRecent).toEqual([]);
   expect(mockSaveRecentState).toHaveBeenLastCalledWith(expect.anything(), {
-    entries: [], pinned: [key], activity: [[key, 101, preview, false]],
+    entries: [], pinned: [key], activity: [[key, 101, preview, false]], emptyTargets: [emptyKey],
   });
   client.setForeground(false);
 });
@@ -752,7 +810,7 @@ test('keeps newer activity unread until the live thread receives its reply', asy
   expect(client.getSnapshot().thread?.data?.messages.at(-1)?.text).toBe(preview);
   expect(client.getSnapshot().unreadRecent).toEqual([]);
   expect(mockSaveRecentState).toHaveBeenLastCalledWith(expect.anything(), {
-    entries: [], pinned: [], observation: 1, activity: [[key, 101, preview, false]],
+    entries: [], pinned: [], observation: 1, activity: [[key, 101, preview, false]], emptyTargets: [emptyKey],
   });
   client.setForeground(false);
 });

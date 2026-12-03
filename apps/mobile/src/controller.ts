@@ -57,6 +57,7 @@ interface RecentState {
   dismissed: Map<string, number>;
   pinned: Set<string>;
   activity: Map<string, RecentActivity>;
+  emptyTargets: Set<string>;
   observation?: number;
 }
 
@@ -237,6 +238,7 @@ function restoreRecentState(state?: RecentConversationState): RecentState {
     dismissed: new Map(state?.entries),
     pinned: new Set(state?.pinned),
     activity: new Map(state?.activity?.map(row => [row[0], row])),
+    emptyTargets: new Set(state?.emptyTargets),
     observation: state?.observation,
   };
 }
@@ -1338,21 +1340,33 @@ export class MobileController {
 
   private observeRecent(slot: DeviceSlot, state: RecentState, snapshot: MobileSnapshot,
     observed: boolean, recovery?: 'ahead' | 'legacy'): RecentState {
-    const rows = [...snapshot.agents, ...snapshot.conversations].filter(recentConversation)
+    const items = [...snapshot.agents, ...snapshot.conversations];
+    const rows = items.filter(recentConversation)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_STATE_LIMIT);
     const newest = Math.max(-1, ...Array.from(state.activity.values(), row => row[1]));
     const activity = new Map(state.activity);
     const dismissed = new Map(state.dismissed);
+    const emptyTargets = new Set(state.emptyTargets);
     let changed = false;
+    for (const item of items) {
+      if (item.archived || item.hasMessages !== false) continue;
+      const key = targetKey(item.target);
+      if (emptyTargets.has(key)) continue;
+      emptyTargets.add(key);
+      changed = true;
+    }
     for (const item of rows) {
       const key = targetKey(item.target);
       const previous = activity.get(key);
       const preview = recentPreview(item);
+      const wasEmpty = emptyTargets.delete(key);
+      const firstVisible = wasEmpty && (observed || recovery === 'ahead');
       const sameActivity = previous && item.updatedAt === previous[1] && preview === previous[2];
       const advanced = previous && (item.updatedAt > previous[1] ||
         (recovery !== 'legacy' && item.updatedAt === previous[1] && !!preview && preview !== previous[2]));
-      if (previous && (sameActivity || (!observed && recovery !== 'ahead' && !advanced))) continue;
-      const arrived = previous ? advanced : observed && item.updatedAt > newest;
+      if (wasEmpty) changed = true;
+      if (!firstVisible && previous && (sameActivity || (!observed && recovery !== 'ahead' && !advanced))) continue;
+      const arrived = firstVisible || (previous ? advanced : observed && item.updatedAt > newest);
       const reading = this.active && this.detail && sameTarget(this.detail.view.ref, { hostId: slot.view.id, ...item.target }) &&
         coversRecentActivity(this.detail.view.data, item.updatedAt, preview);
       activity.set(key, [key, item.updatedAt, preview, !reading && (arrived || (previous?.[3] ?? false))]);
@@ -1360,7 +1374,8 @@ export class MobileController {
       changed = true;
     }
     if (!changed) return state;
-    return { ...state, dismissed, activity: new Map([...activity].sort((a, b) => b[1][1] - a[1][1]).slice(0, RECENT_STATE_LIMIT)) };
+    return { ...state, dismissed, emptyTargets: new Set([...emptyTargets].slice(-RECENT_STATE_LIMIT)),
+      activity: new Map([...activity].sort((a, b) => b[1][1] - a[1][1]).slice(0, RECENT_STATE_LIMIT)) };
   }
 
   private updateRecent(slot: DeviceSlot, update: (state: RecentState) => RecentState): Promise<void> {
@@ -1371,6 +1386,7 @@ export class MobileController {
       if (next === slot.recent) return;
       await this.cache.writeRecentState(slot.scope, {
         entries: [...next.dismissed], pinned: [...next.pinned], activity: [...next.activity.values()],
+        emptyTargets: next.emptyTargets.size ? [...next.emptyTargets] : undefined,
         observation: next.observation,
       });
       if (!current()) return;

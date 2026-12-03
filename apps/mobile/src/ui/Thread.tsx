@@ -469,7 +469,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     }
     const away = distance >= LATEST_THRESHOLD;
     scrollMode.current = away ? 'reading' : 'follow';
-    if (showLatest !== away) setShowLatest(away);
+    setShowLatest(away);
   }
 
   function jumpToLatest(animated: boolean) {

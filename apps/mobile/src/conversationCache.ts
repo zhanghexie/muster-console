@@ -63,6 +63,7 @@ export interface RecentConversationState {
   entries: RecentDismissals;
   pinned?: readonly string[];
   activity?: readonly RecentActivity[];
+  emptyTargets?: readonly string[];
   observation?: number;
 }
 export type CachedMobileSnapshot = MobileSnapshot & { observation?: number };
@@ -221,12 +222,13 @@ function validObservation(value: unknown): boolean {
 function validRecentState(value: RecentConversationState): boolean {
   const timeAndTarget = (row: unknown[]) =>
     validRecentKey(row[0]) && typeof row[1] === 'number' && Number.isSafeInteger(row[1]) && row[1] >= 0;
-  const { entries, pinned, activity } = value;
+  const targets = (keys: readonly string[] | undefined) => keys === undefined || (Array.isArray(keys) &&
+    keys.length <= RECENT_KEYS && new Set(keys).size === keys.length && keys.every(validRecentKey));
+  const { entries, pinned, activity, emptyTargets } = value;
   return validObservation(value.observation) &&
     Array.isArray(entries) && entries.length <= RECENT_KEYS && new Set(entries.map(item => item?.[0])).size === entries.length &&
     entries.every(item => Array.isArray(item) && item.length === 2 && timeAndTarget(item)) &&
-    (pinned === undefined || (Array.isArray(pinned) && pinned.length <= RECENT_KEYS &&
-      new Set(pinned).size === pinned.length && pinned.every(validRecentKey))) &&
+    targets(pinned) && targets(emptyTargets) &&
     (activity === undefined || (Array.isArray(activity) && activity.length <= RECENT_KEYS &&
       new Set(activity.map(item => item?.[0])).size === activity.length &&
       activity.every(item => Array.isArray(item) && item.length === 4 && timeAndTarget(item) &&
@@ -549,9 +551,20 @@ export class ConversationCache {
 
   writeRecentState(scope: MobileCacheScope, state: RecentConversationState): Promise<void> {
     const record: RecentRecord = { type: 'recents', entries: state.entries.slice(-RECENT_KEYS),
-      pinned: state.pinned?.slice(-RECENT_KEYS), activity: state.activity?.slice(-RECENT_KEYS), observation: state.observation };
-    return this.write(scope, 'recents', () => validRecentState(record) ? encode(record) : undefined,
-      '无法保存最近对话设置，请重试。');
+      pinned: state.pinned?.slice(-RECENT_KEYS), activity: state.activity?.slice(-RECENT_KEYS),
+      emptyTargets: state.emptyTargets?.slice(-RECENT_KEYS), observation: state.observation };
+    return this.write(scope, 'recents', () => {
+      if (!validRecentState(record)) return undefined;
+      const encoded = encode(record);
+      const empty = record.emptyTargets;
+      let overflow = encoded.length - RECENTS_PER_SCOPE_BYTES;
+      if (!empty?.length || overflow <= 0) return encoded;
+      let dropped = 0;
+      while (overflow > 0 && dropped < empty.length) {
+        overflow -= Buffer.byteLength(JSON.stringify(empty[dropped++])) + 1;
+      }
+      return encode({ ...record, emptyTargets: dropped === empty.length ? undefined : empty.slice(dropped) });
+    }, '无法保存最近对话设置，请重试。');
   }
 
   private readJson<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T,
