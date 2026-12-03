@@ -9,6 +9,11 @@ import android.provider.Settings
 import android.util.AtomicFile
 import androidx.annotation.RequiresApi
 import java.io.File
+import kotlin.math.abs
+
+private const val REPLACEMENT_EXIT_SKEW_MS = 30_000L
+private const val REPLACEMENT_MAX_AGE_MS = 120_000L
+private const val RECENT_EXIT_LIMIT = 8
 
 internal data class RemoteConnectionMarker(val token: String, val pid: Int, val bootCount: Int) {
   fun encode(): String = "$token $pid $bootCount"
@@ -26,13 +31,16 @@ internal data class RemoteConnectionMarker(val token: String, val pid: Int, val 
   }
 }
 
+internal data class RemoteConnectionExit(val pid: Int, val reason: Int, val timestamp: Long)
+
 internal class RemoteConnectionRecovery(
   private val read: () -> RemoteConnectionMarker?,
   private val write: (RemoteConnectionMarker) -> Unit,
   private val clear: () -> Boolean,
   private val pid: Int,
   private val bootCount: Int,
-  private val allowsRestart: (Int) -> Boolean,
+  private val previousExit: (Int) -> RemoteConnectionExit?,
+  private val isCurrentPackageReplacement: (RemoteConnectionExit) -> Boolean,
 ) {
   fun arm(token: String) {
     if (bootCount >= 0) write(RemoteConnectionMarker(token, pid, bootCount))
@@ -42,16 +50,41 @@ internal class RemoteConnectionRecovery(
     if (token == null || read()?.token == token) clear()
   }
 
-  // Only the null intent of a system restart may consume a previous lease.
-  fun consume(): String? {
+  // The null intent of an ordinary system restart cannot resume a package replacement.
+  fun consume(): String? = consume(packageReplacement = false)
+
+  // This entry point is reserved for the app's protected MY_PACKAGE_REPLACED receiver.
+  fun consumePackageReplacement(): String? = consume(packageReplacement = true)
+
+  private fun consume(packageReplacement: Boolean): String? {
     val marker = read() ?: return null
-    if (!clear() || marker.bootCount != bootCount || marker.pid == pid || !allowsRestart(marker.pid)) return null
-    return marker.token
+    if (packageReplacement && marker.pid == pid) return null
+    val previousProcess = marker.bootCount == bootCount && marker.pid != pid
+    val exit = if (previousProcess) previousExit(marker.pid) else null
+    val verifiedReplacement = exit?.reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED &&
+      isCurrentPackageReplacement(exit)
+    if (!packageReplacement && verifiedReplacement) return null
+    if (!clear() || !previousProcess) return null
+
+    val eligible = if (packageReplacement) verifiedReplacement else !remoteConnectionExitPreventsRestart(exit?.reason)
+    return marker.token.takeIf { eligible }
   }
 }
 
+internal fun remoteConnectionReplacementIsCurrent(
+  sdk: Int,
+  exit: RemoteConnectionExit,
+  latestExit: RemoteConnectionExit?,
+  updatedAt: Long?,
+  now: Long,
+): Boolean =
+  sdk >= 34 && exit == latestExit && updatedAt != null && updatedAt > 0 && exit.timestamp > 0 &&
+    updatedAt <= now && exit.timestamp <= now && now - updatedAt <= REPLACEMENT_MAX_AGE_MS &&
+    abs(exit.timestamp - updatedAt) <= REPLACEMENT_EXIT_SKEW_MS
+
 internal fun remoteConnectionRecovery(context: Context): RemoteConnectionRecovery {
-  val marker = AtomicFile(File(context.noBackupFilesDir, "muster-remote-connection"))
+  val markerFile = File(context.noBackupFilesDir, "muster-remote-connection")
+  val marker = AtomicFile(markerFile)
   return RemoteConnectionRecovery(
     read = {
       runCatching {
@@ -73,24 +106,35 @@ internal fun remoteConnectionRecovery(context: Context): RemoteConnectionRecover
     clear = {
       runCatching {
         marker.delete()
-        !marker.baseFile.exists()
+        // openRead can otherwise recover a previous copy after the failed deletion.
+        !markerFile.exists() && !File("${markerFile.path}.bak").exists() && !File("${markerFile.path}.new").exists()
       }.getOrDefault(false)
     },
     pid = Process.myPid(),
     bootCount = runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1) }
       .getOrDefault(-1),
-    allowsRestart = { pid -> Build.VERSION.SDK_INT < 30 || !previousExitPreventsRestart(context, pid) },
+    previousExit = { pid -> if (Build.VERSION.SDK_INT >= 30) recentMainProcessExit(context, pid, 1) else null },
+    isCurrentPackageReplacement = { exit ->
+      val sdk = Build.VERSION.SDK_INT
+      if (sdk < 34) false else {
+        val latestExit = recentMainProcessExit(context, 0, RECENT_EXIT_LIMIT)
+        val updatedAt = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }
+          .getOrNull()
+        remoteConnectionReplacementIsCurrent(sdk, exit, latestExit, updatedAt, System.currentTimeMillis())
+      }
+    },
   )
 }
 
 @RequiresApi(30)
-private fun previousExitPreventsRestart(context: Context, pid: Int): Boolean {
-  val reason = runCatching {
+private fun recentMainProcessExit(context: Context, pid: Int, limit: Int): RemoteConnectionExit? =
+  runCatching {
+    val app = context.applicationInfo
     context.getSystemService(ActivityManager::class.java)
-      ?.getHistoricalProcessExitReasons(context.packageName, pid, 1)?.firstOrNull()?.reason
+      ?.getHistoricalProcessExitReasons(context.packageName, pid, limit)
+      ?.firstOrNull { (pid == 0 || it.pid == pid) && it.processName == app.processName && it.packageUid == app.uid }
+      ?.let { RemoteConnectionExit(it.pid, it.reason, it.timestamp) }
   }.getOrNull()
-  return remoteConnectionExitPreventsRestart(reason)
-}
 
 internal fun remoteConnectionExitPreventsRestart(reason: Int?): Boolean =
   when (reason) {

@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -12,9 +13,11 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
 import com.facebook.react.ReactInstanceEventListener
@@ -33,6 +36,27 @@ internal fun remoteNotificationsAllowed(context: Context): Boolean {
   if (Build.VERSION.SDK_INT < 26) return true
   val manager = context.getSystemService(NotificationManager::class.java) ?: return false
   return manager.getNotificationChannel(NOTIFICATION_CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE
+}
+
+internal fun startRemoteConnectionService(context: Context, run: RemoteRun) {
+  val intent = Intent(context, RemoteConnectionService::class.java).setAction(START_ACTION)
+    .putExtra(RUN_ID, run.id).putExtra(LEASE_TOKEN, run.leaseToken)
+  ContextCompat.startForegroundService(context, intent)
+}
+
+class RemoteConnectionPackageReplacedReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED || Build.VERSION.SDK_INT < 34 ||
+      RemoteConnectionRun.active() != null) return
+    val token = remoteConnectionRecovery(context).consumePackageReplacement() ?: return
+    if (!runCatching { remoteNotificationsAllowed(context) }.getOrDefault(false)) return
+    val run = RemoteConnectionRun.create(token, recovering = true)
+    try { startRemoteConnectionService(context, run) }
+    catch (error: Exception) {
+      RemoteConnectionRun.finish(run.id, "error", "Android 无法在更新后恢复锁屏连接，请打开 Muster 后重试。")
+      Log.w("MusterRemoteConnection", "Android denied lock-screen connection recovery after app update.", error)
+    }
+  }
 }
 
 class RemoteConnectionService : Service(), HeadlessJsTaskEventListener {
@@ -65,7 +89,7 @@ class RemoteConnectionService : Service(), HeadlessJsTaskEventListener {
       if (active != null) return START_STICKY
       val token = recovery.consume()
       if (token != null && remoteNotificationsAllowed(this)) {
-        return start(RemoteConnectionRun.create(token), recovering = true)
+        return start(RemoteConnectionRun.create(token, recovering = true))
       }
       stopSelfResult(startId)
       return START_NOT_STICKY
@@ -74,7 +98,7 @@ class RemoteConnectionService : Service(), HeadlessJsTaskEventListener {
     val id = intent.getIntExtra(RUN_ID, 0)
     val token = intent.getStringExtra(LEASE_TOKEN)
     if (intent.action == START_ACTION && active != null && active.id == id && active.leaseToken == token) {
-      return start(active, recovering = false)
+      return start(active)
     }
     if (active != null) return START_STICKY
     if (intent.action == START_ACTION) {
@@ -87,7 +111,7 @@ class RemoteConnectionService : Service(), HeadlessJsTaskEventListener {
     return START_NOT_STICKY
   }
 
-  private fun start(run: RemoteRun, recovering: Boolean): Int {
+  private fun start(run: RemoteRun): Int {
     if (runId == run.id) return START_STICKY
     runId = run.id
     try {
@@ -98,7 +122,7 @@ class RemoteConnectionService : Service(), HeadlessJsTaskEventListener {
         end(reason)
         return START_NOT_STICKY
       }
-      attachReact(run, recovering)
+      attachReact(run, run.recovering)
       return START_STICKY
     } catch (error: Exception) {
       end("error", (error as? RemoteConnectionException)?.message ?: "Android 无法启动锁屏连接，请检查远程连接通知设置后重试。")

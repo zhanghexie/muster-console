@@ -22,7 +22,7 @@ internal data class ConnectionStatus(val running: Boolean, val runId: Int, val r
   else mapOf("running" to running, RUN_ID to runId, "reason" to reason)
 }
 
-internal class RemoteRun(val id: Int, val leaseToken: String) {
+internal class RemoteRun(val id: Int, val leaseToken: String, val recovering: Boolean) {
   val ready = CompletableDeferred<Unit>()
   val ended = CompletableDeferred<Unit>()
   var promoted = false
@@ -43,8 +43,8 @@ internal object RemoteConnectionRun {
 
   fun active(): RemoteRun? = current
 
-  fun create(leaseToken: String = UUID.randomUUID().toString()): RemoteRun =
-    RemoteRun(++sequence, leaseToken).also { current = it }
+  fun create(leaseToken: String = UUID.randomUUID().toString(), recovering: Boolean = false): RemoteRun =
+    RemoteRun(++sequence, leaseToken, recovering).also { current = it }
 
   suspend fun awaitStartup(run: RemoteRun, timeoutMs: Long, stopService: () -> Boolean) {
     try { withTimeout(timeoutMs) { run.ready.await() } }

@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import expo.modules.kotlin.functions.Coroutine
@@ -101,8 +100,7 @@ class MusterRemoteConnectionModule : Module() {
     owner = context to run.id
     if (active == null) {
       try {
-        ContextCompat.startForegroundService(context, serviceIntent(context).setAction(START_ACTION)
-          .putExtra(RUN_ID, run.id).putExtra(LEASE_TOKEN, run.leaseToken))
+        startRemoteConnectionService(context, run)
       } catch (_: Exception) {
         val message = "Android 拒绝启动锁屏连接，请确认 Muster 在前台后重试。"
         RemoteConnectionRun.finish(run.id, "error", message)
