@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 
 const manifestLimit = 16_384;
 const portableName = /^(?!(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$))[\w-]+(?:\.[\w-]+)*$/i;
+const posixModes = process.platform !== 'win32';
 
 async function directory(path) {
   await mkdir(path).catch(error => { if (error.code !== 'EEXIST') throw error; });
@@ -71,8 +72,11 @@ function currentManifest(file) {
 
 async function writeSyncedManifest(file, manifest, mode) {
   const output = await open(file, 'wx', mode);
-  try { await output.writeFile(manifest); await output.sync(); }
-  finally { await output.close(); }
+  try {
+    await output.writeFile(manifest);
+    if (posixModes) await output.chmod(mode);
+    await output.sync();
+  } finally { await output.close(); }
 }
 
 export async function activateAndroidOrigin({ origin, pathname, apkPath, manifest, previous, versionCode, readVersionCode, verify }) {
@@ -113,7 +117,8 @@ export async function activateAndroidOrigin({ origin, pathname, apkPath, manifes
       // Reserve the exact signed bytes first. If the process stops before the
       // public rename, the same reviewed release can safely finish activation.
       if (!sameReservation) renameSync(temporaryReservation, reservation);
-      if (!alreadyLive) renameSync(temporary, destination);
+      const repairPublicMode = alreadyLive && posixModes && (lstatSync(destination).mode & 0o444) !== 0o444;
+      if (!alreadyLive || repairPublicMode) renameSync(temporary, destination);
     } finally { lock.close(); }
   } finally {
     await rm(scratch, { recursive: true, force: true });

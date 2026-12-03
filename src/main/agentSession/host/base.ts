@@ -9,6 +9,7 @@ import type { HostCore, SessionEntry } from './internal';
 import { t } from '../../../shared/i18n';
 import { advanceGuiLiveSequence, advanceGuiMessagesVersion, guiMessagesVersion } from './messagesVersion';
 import { guiReplyLine } from '../../../shared/boardReplyPreview';
+import { workerRecentActivity } from '../../mobileRemote/recentActivity';
 
 const GUI_SYNC_TAIL_SIZE = 120;
 
@@ -158,7 +159,8 @@ export function persistEntry(host: HostCore, entry: SessionEntry, changes: reado
   // A retired entry can still receive a late driver callback after close has
   // removed it from the host. Do not resurrect its event log or checkpoint.
   if (entry.closed && host.entries.get(entry.sessionId) !== entry) return;
-  host.ctx?.sessions?.setBoardReplyPreview?.(entry.sessionId, guiReplyLine(entry.messages));
+  host.ctx?.sessions?.setBoardReplyPreview?.(entry.sessionId, guiReplyLine(entry.messages),
+    workerRecentActivity(entry.messages, entry.runtimeId));
   // Also cover message edits persisted without a UI push (for example hidden lifecycle work).
   advanceGuiMessagesVersion(entry);
   host.store.save(entry.sessionId, changes === 'replace' ? entry.messages : changes.filter((message): message is GuiChatMessage => !!message),

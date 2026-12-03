@@ -1709,12 +1709,17 @@ export class SessionsService {
     return this.get(s.id);
   }
 
-  /** GUI 历史已在内存时更新有界看板预览；值不变时不广播或落盘。 */
-  setBoardReplyPreview(id: string, preview: string): void {
+  /** Refresh summaries when the GUI history is already loaded. */
+  setBoardReplyPreview(id: string, preview: string, mobileActivity?: SessionMeta['mobileActivity']): void {
     const session = this.sessions.find(item => item.id === id);
-    if (!session || (session.boardReplyPreview ?? '') === preview) return;
+    if (!session) return;
+    const previous = session.mobileActivity;
+    const activityChanged = mobileActivity !== undefined && (mobileActivity === null ? previous !== null :
+      mobileActivity.updatedAt !== previous?.updatedAt || mobileActivity.preview !== previous?.preview);
+    if ((session.boardReplyPreview ?? '') === preview && !activityChanged) return;
     if (preview) session.boardReplyPreview = preview;
     else delete session.boardReplyPreview;
+    if (activityChanged) session.mobileActivity = mobileActivity;
     this.persist();
     this.broadcast();
   }

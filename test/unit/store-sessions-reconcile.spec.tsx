@@ -34,6 +34,7 @@ const BASE: Required<SessionMeta> = {
   createdAt: 1000,
   lastUsedAt: 2000,
   boardReplyPreview: '最近回复',
+  mobileActivity: { updatedAt: 2100, preview: '最近手机版消息' },
   launchKind: 'agent',
   shellProfileId: 'powershell',
   runtime: 'pi',

@@ -292,6 +292,83 @@ function completeTurn(response: ServerResponse, text: string): void {
   response.end(chunk({ content: text }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n');
 }
 
+test('a Worker question without prose reaches the mobile recent summary and can be answered', async () => {
+  const question = '要先验证哪个版本？';
+  const reply = '已收到选择。';
+  const model = createServer((request, response) => {
+    if (request.method !== 'POST') { response.end('{}'); return; }
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const { messages } = JSON.parse(body) as { messages: { role: string; tool_call_id?: string }[] };
+      if (messages.some(message => message.role === 'tool' && message.tool_call_id === 'mobile-question')) {
+        completeTurn(response, reply);
+        return;
+      }
+      const choice = { id: 'which', question, options: [{ label: '候选版' }, { label: '正式版' }] };
+      const delta = { tool_calls: [{ index: 0, id: 'mobile-question', type: 'function', function: {
+        name: 'host_ask', arguments: JSON.stringify({ kind: 'choice', questions: [choice] })
+      } }] };
+      const chunk = (value: object, finish_reason: string | null) => `data: ${JSON.stringify({
+        id: 'native-mobile-question', object: 'chat.completion.chunk', choices: [{ index: 0, delta: value, finish_reason }]
+      })}\n\n`;
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.end(chunk(delta, null) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
+  const modelBaseUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`;
+  let gateway: Awaited<ReturnType<typeof launchGateway>> | undefined;
+  let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+  try {
+    gateway = await launchGateway({ modelBaseUrl });
+    const page = await gateway.app.firstWindow();
+    await expect(page.locator('.app-shell')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.api.mobileRemote.status().then(status => status.canPair))).toBe(true);
+    const { target, link } = await page.evaluate(async () => {
+      const { activeWorkspaceId: workspaceId } = await window.api.workspaces.list();
+      if (!workspaceId) throw new Error('Demo workspace did not load');
+      const worker = await window.api.sessions.create({ name: '手机待确认的 Worker', workspaceId, runtime: 'pi', guiMode: 'ask', force: true, activate: false });
+      const result = await window.api.mobileRemote.createInvite();
+      if (!result.ok) throw new Error('Desktop could not generate a mobile invite');
+      return { target: { kind: 'worker' as const, id: worker.id }, link: result.invite.link };
+    });
+    const client = phone = await connectPhone(link);
+    const readRow = async () => {
+      const snapshot = getPayload(await client.request({ type: 'snapshotPage' }), 'snapshotPage');
+      if (snapshot.unchanged) throw new Error('Expected a complete snapshot page');
+      const row = snapshot.conversations.find(item => item.target.id === target.id);
+      if (!row) throw new Error('Worker not projected to mobile');
+      return row;
+    };
+    const empty = await readRow();
+    expect(empty.hasMessages).not.toBe(true);
+    expect(empty.preview).toBeUndefined();
+
+    getPayload(await client.request({ type: 'send', target, text: '开始验收。' }), 'receipt');
+    await expect.poll(readRow, { timeout: 20_000 }).toMatchObject({
+      hasMessages: true, preview: expect.stringContaining(question)
+    });
+    const readCard = async () => getPayload(await client.request({ type: 'thread', target }), 'thread')
+      .messages.find(message => message.question?.text.includes(question));
+    const card = await readCard();
+    expect(card?.text).toBe('');
+    const questionId = card?.question?.id;
+    if (!questionId) throw new Error('Mobile thread is missing the pending question');
+    getPayload(await client.request({ type: 'answer', target, questionId, answer: '候选版' }), 'receipt');
+    await expect.poll(readCard, { timeout: 15_000 }).toMatchObject({
+      text: expect.stringContaining(reply), question: { status: 'answered', answers: [{ id: 'which', selected: ['候选版'] }] }
+    });
+    await expect.poll(readRow).toMatchObject({ preview: expect.stringContaining(reply) });
+  } finally {
+    await phone?.close();
+    await gateway?.cleanup();
+    model.closeAllConnections();
+    await new Promise<void>(resolve => model.close(() => resolve()));
+  }
+});
+
 test('two paired desktop hosts isolate workers, models, attachments, and workspace avatars', async () => {
   test.setTimeout(65_000);
   const input = '原生手机通过直连回复指定 Worker';

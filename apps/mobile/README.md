@@ -63,7 +63,7 @@ npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
 
 ### 使用静态 HTTPS 源站
 
-有可写的本地源站目录时，可将构建候选部署到 Caddy 等静态 HTTPS 服务。下面的 `/srv/muster-updates` 是配置给 HTTPS 服务的本机目录，发布账号应有写权限，服务只需读权限。发布命令使用 Node.js 24、本地文件系统和硬链接。候选目录和签名凭据存放在源站目录以外。
+有可写的本地源站目录时，可将构建候选部署到 Caddy 等静态 HTTPS 服务。下面的 `/srv/muster-updates` 是配置给 HTTPS 服务的本机目录，发布账号应有写权限，服务只需读权限。POSIX 上发布脚本将公开清单写为 `0644`，内部版本记录写为 `0600`。发布命令使用 Node.js 24、本地文件系统和硬链接。候选目录和签名凭据存放在源站目录以外。
 
 ```sh
 npm run --silent release:android -- stage --cert "$ANDROID_PUBLIC_CERT" \

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -254,13 +254,14 @@ async function originCandidate(origin, directory, versionCode,
   } });
   const candidate = { approvalFile, approvalDigest: digest(approval), origin };
   const activate = () => activateDirectRelease({ ...candidate, trust });
-  const activateFromChild = () => execFileAsync(process.execPath, ['--input-type=module', '-e', `
+  const activateFromChild = umask => execFileAsync(process.execPath, ['--input-type=module', '-e', `
     import { createPublicKey } from 'node:crypto';
     import { activateDirectRelease } from ${JSON.stringify(new URL('./android-direct-release.mjs', import.meta.url).href)};
-    const { publicKey, fingerprint, ...candidate } = JSON.parse(process.argv[1]);
+    const { publicKey, fingerprint, umask, ...candidate } = JSON.parse(process.argv[1]);
+    if (umask !== undefined) process.umask(umask);
     try { await activateDirectRelease({ ...candidate, trust: { key: createPublicKey(publicKey), fingerprint } }); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
-  `, JSON.stringify({ ...candidate, fingerprint, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) })]);
+  `, JSON.stringify({ ...candidate, fingerprint, umask, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) })]);
   return { stage, activate, activateFromChild, bytes, manifest, source, apkPath, approvalFile, approvalDigest: candidate.approvalDigest };
 }
 
@@ -401,6 +402,51 @@ test('staging only exposes complete immutable bytes and does not activate the ch
     assert.deepEqual(await readdir(join(origin, 'android')), [candidate.apkPath.split('/').at(-1)]);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test('activation publishes a readable manifest and private reservation despite a restrictive umask',
+  { skip: process.platform === 'win32' }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'muster-android-umask-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const origin = join(directory, 'origin');
+    const channel = join(origin, 'android');
+    const manifestPath = join(channel, 'latest.jws');
+    const first = await originCandidate(origin, join(directory, 'first'), 1);
+    await first.stage();
+    await first.activateFromChild(0o022);
+    assert.equal((await stat(manifestPath)).mode & 0o777, 0o644);
+
+    const second = await originCandidate(origin, join(directory, 'second'), 2, { previousManifest: first.manifest.toString('ascii') });
+    await second.stage();
+    await second.activateFromChild(0o077);
+    assert.deepEqual(await readFile(manifestPath), second.manifest);
+    assert.equal((await stat(manifestPath)).mode & 0o777, 0o644);
+
+    const reservation = (await readdir(channel)).find(name => name.startsWith('.muster-version-'));
+    assert.ok(reservation);
+    assert.equal((await stat(join(channel, reservation))).mode & 0o777, 0o600);
+  });
+
+test('retrying the same release repairs unreadable public bits without following a manifest symlink',
+  { skip: process.platform === 'win32' }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'muster-android-umask-retry-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const origin = join(directory, 'origin');
+    const candidate = await originCandidate(origin, join(directory, 'candidate'), 1);
+    await candidate.stage();
+    const { manifestPath } = await candidate.activate();
+    await chmod(manifestPath, 0o600);
+    await candidate.activateFromChild(0o077);
+    assert.deepEqual(await readFile(manifestPath), candidate.manifest);
+    assert.equal((await stat(manifestPath)).mode & 0o777, 0o644);
+
+    const linkTarget = join(directory, 'private.jws');
+    await writeFile(linkTarget, candidate.manifest);
+    await chmod(linkTarget, 0o600);
+    await rm(manifestPath);
+    await symlink(linkTarget, manifestPath);
+    await assert.rejects(candidate.activate(), /must be a bounded regular file/);
+    assert.equal((await stat(linkTarget)).mode & 0o777, 0o600);
+  });
 
 test('activation atomically admits one reviewed successor and a retry cannot move the channel backwards', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'muster-android-activate-'));

@@ -11,6 +11,7 @@ const Module = require('node:module');
 const originalLoad = Module._load;
 const previousExtension = require.extensions['.ts'];
 let createMobileOperations;
+let persistGuiEntry;
 let mobileSignalEndpoints;
 let isWebIpcAllowed;
 let attachmentDir;
@@ -56,6 +57,7 @@ try {
     return originalLoad.call(this, request, parent, isMain);
   };
   ({ createMobileOperations } = require('../src/main/mobileRemote/operations.ts'));
+  ({ persistEntry: persistGuiEntry } = require('../src/main/agentSession/host/base.ts'));
   ({ mobileSignalEndpoints } = require('../src/main/mobileRemote/endpoints.ts'));
   ({ isWebIpcAllowed } = require('../src/main/ipc/accessPolicy.ts'));
   ({ attachmentDir } = require('../src/main/attachments/service.ts'));
@@ -231,6 +233,120 @@ test('scheduler activity and tool output alone do not mark an untouched contact 
   const after = success(await dispatch({ id: 'after', type: 'snapshot' }), 'snapshot');
   assert.equal(after.agents[0].hasMessages, true);
   assert.equal(after.agents[0].updatedAt, 150);
+});
+
+function guiRecentFixture() {
+  const { ctx, dispatch, guiMessages } = fixtures();
+  const row = ctx.sessions.get('gui');
+  const entry = { sessionId: 'gui', runtimeId: 'pi', messages: guiMessages };
+  ctx.agentSessions.entries.set('gui', entry);
+  ctx.sessions.setBoardReplyPreview = (id, preview, mobileActivity) => {
+    assert.equal(id, 'gui');
+    if (preview) row.boardReplyPreview = preview;
+    else delete row.boardReplyPreview;
+    if (mobileActivity !== undefined) row.mobileActivity = mobileActivity;
+  };
+  function persist(...messages) {
+    guiMessages.push(...messages);
+    persistGuiEntry({ ctx, store: { save() {} } }, entry, messages);
+  }
+  async function recent() {
+    const normalRead = ctx.agentSessions.getHistoryRange;
+    ctx.agentSessions.getHistoryRange = () => assert.fail('snapshot must use the saved Worker activity');
+    try {
+      const snapshot = success(await dispatch({ id: 'gui-recents', type: 'snapshot' }), 'snapshot');
+      return snapshot.conversations.find(item => item.target.id === 'gui');
+    } finally { ctx.agentSessions.getHistoryRange = normalRead; }
+  }
+  guiMessages.length = 0;
+  return { row, dispatch, persist, recent };
+}
+
+test('GUI recents show a no-prose question after a prior answer even with unchanged usage metadata', async () => {
+  const { row, dispatch, persist, recent } = guiRecentFixture();
+  row.lastUsedAt = 100;
+  persist({ id: 'reply', role: 'assistant', ts: 100, parts: [{ kind: 'text', text: 'Earlier answer.' }] });
+  const dismissed = await recent();
+  assert.equal(dismissed.updatedAt, 100);
+  assert.equal(dismissed.preview, 'Earlier answer.');
+  const question = { questionId: 'version-question', status: 'pending', questions: [{ id: 'version', question: 'Which version?' }] };
+  const clarification = { id: 'clarification', role: 'assistant', ts: 102, parts: [], userQuestion: question };
+  persist(clarification);
+  const visible = await recent();
+  assert.equal(visible.hasMessages, true);
+  assert.ok(visible.updatedAt > dismissed.updatedAt, 'an existing recent dismissal must not hide the new question');
+  assert.match(visible.preview, /Which version\?/);
+  assert.equal(row.boardReplyPreview, 'Earlier answer.', 'desktop board remains a prose preview');
+  const thread = success(await dispatch({ id: 'gui-question-thread', type: 'thread', target: guiWorker }), 'thread');
+  assert.equal(thread.updatedAt, visible.updatedAt);
+  assert.equal(thread.preview, visible.preview);
+  assert.equal(thread.messages.at(-1).question.id, question.questionId);
+  clarification.finishedAt = 200;
+  persist();
+  assert.deepEqual(await recent(), visible, 'settling an unchanged turn must not revive a dismissal');
+});
+
+test('GUI recents distinguish a newly inserted question from its identical preceding prose', async () => {
+  const { persist, recent } = guiRecentFixture();
+  const reply = { id: 'question-preface', role: 'assistant', ts: 100, parts: [{ kind: 'text', text: 'Which version?' }] };
+  persist(reply);
+  const before = await recent();
+  reply.userQuestion = { questionId: 'version', status: 'pending', questions: [{ id: 'version', question: 'Which version?' }] };
+  persist();
+  const after = await recent();
+  assert.equal(after.updatedAt, before.updatedAt);
+  assert.notEqual(after.preview, before.preview);
+  assert.match(after.preview, /Which version\?/);
+});
+
+test('GUI recents show prose after an answered question in the same assistant message', async () => {
+  const { persist, recent } = guiRecentFixture();
+  const reply = { id: 'continued-answer', role: 'assistant', ts: 100, parts: [{ kind: 'text', text: 'Earlier prose.' }],
+    userQuestion: { questionId: 'version', status: 'pending', anchorPartIndex: 1, questions: [{ id: 'version', question: 'Which version?' }] } };
+  persist(reply);
+  const pending = await recent();
+  assert.match(pending.preview, /Which version\?/);
+  reply.userQuestion.status = 'answered';
+  persist();
+  assert.deepEqual(await recent(), pending, 'answering the question alone leaves the preview unchanged');
+  reply.parts.push({ kind: 'text', text: 'Version validated.' });
+  persist();
+  const continued = await recent();
+  assert.equal(continued.preview, 'Version validated.');
+  assert.equal(continued.updatedAt, pending.updatedAt);
+});
+
+test('GUI recents distinguish empty or hidden activity from a first image-only reply', async () => {
+  const { row, dispatch, persist, recent } = guiRecentFixture();
+  persist({ id: 'hidden-mail', role: 'user', host: true, ts: 100, parts: [{ kind: 'text', text: 'Hidden host content' }] },
+    { id: 'reasoning', role: 'assistant', ts: 101, parts: [{ kind: 'thinking', text: 'Hidden reasoning' }] });
+  assert.equal((await recent()).hasMessages, false);
+  const images = [{ id: 'worker-image', name: 'diagram.png', data: 'iVBORw0KGgo=', mimeType: 'image/png' }];
+  persist({ id: 'rendered-diagram', role: 'assistant', ts: 102, images, parts: [] });
+  const visible = await recent();
+  assert.equal(visible.hasMessages, true);
+  assert.equal(visible.updatedAt, 102);
+  assert.ok(visible.preview);
+  assert.doesNotMatch(visible.preview, /iVBORw0KGgo/);
+  assert.equal(row.boardReplyPreview, undefined);
+  const thread = success(await dispatch({ id: 'gui-image-thread', type: 'thread', target: guiWorker }), 'thread');
+  assert.equal(thread.messages.at(-1).id, 'rendered-diagram');
+  assert.equal(thread.messages.at(-1).images.length, 1);
+});
+
+test('GUI recents accept the first user message and approvals without exposing host prompts', async () => {
+  const { persist, recent } = guiRecentFixture();
+  persist({ id: 'user-message', role: 'user', ts: 100, parts: [{ kind: 'text', text: 'First user message.' }] });
+  const user = await recent();
+  assert.equal(user.hasMessages, true);
+  assert.equal(user.preview, 'First user message.');
+  persist({ id: 'host-approval', role: 'assistant', host: true, ts: 101, parts: [{ kind: 'text', text: 'Internal host prompt' }],
+    approval: { approvalId: 'approval-1', toolName: 'Run check' } });
+  const approval = await recent();
+  assert.equal(approval.hasMessages, true);
+  assert.equal(approval.updatedAt, 101);
+  assert.match(approval.preview, /Run check/);
+  assert.doesNotMatch(approval.preview, /Internal host prompt/);
 });
 
 test('snapshot and thread keep desktop workspace icons and summarize inline images by alt text', async () => {

@@ -23,6 +23,7 @@ import { messagingTurnIdentity } from '../messaging/sessionAuthority';
 import { collectEnvSecrets, redactSafetyText } from '../safety/redact';
 import { matchesMobileInput, mobileAttachmentData, mobileAttachmentLimits, prepareMobileSchedulerInput, validMobileAttachmentInput } from './composerFiles';
 import { applyMobileModel, readMobileModels } from './models';
+import { mobilePreviewText, workerRecentActivity } from './recentActivity';
 import { richTranscriptParts } from './transcript';
 import { MobileTranscriptMedia, type MobileImageScope } from './transcriptMedia';
 import type { MobileReceivedAttachment } from './uploads';
@@ -76,24 +77,20 @@ function workerPhase(row: SessionMeta, now: number): MobilePhase {
 
 function workerConversation(row: SessionMeta, workspace: WorkspaceInfo | undefined, now: number): MobileConversation {
   const icon = mobileWorkspaceIcon(workspace?.avatar);
+  const activity = row.mobileActivity;
+  const preview = activity === undefined ? row.boardReplyPreview : activity?.preview;
   return {
     target: { kind: 'worker', id: row.id },
     workspaceId: row.workspaceId ?? '',
     workspaceName: clip(workspace?.name ?? (row.workspaceId ? t('已关闭工作区') : t('未归属')), 180),
     title: clip(row.name, 240),
     phase: workerPhase(row, now),
-    updatedAt: row.liveStatus?.ts ?? row.lastUsedAt ?? row.createdAt,
-    ...(row.boardReplyPreview ? { preview: clip(row.boardReplyPreview, 280) } : {}),
+    updatedAt: activity?.updatedAt ?? row.liveStatus?.ts ?? row.lastUsedAt ?? row.createdAt,
+    ...(activity !== undefined ? { hasMessages: activity !== null } : {}),
+    ...(preview ? { preview: clip(preview, 280) } : {}),
     ...(icon ? { icon } : {}),
     ...(row.archived ? { archived: true } : {})
   };
-}
-
-function mobilePreviewText(text: string): string {
-  const imageLabel = t('图片');
-  return text
-    .replace(/!\[([^\]\r\n]{0,160})\]\(<?data:image\/[\w.+-]+;base64,[a-z0-9+/]+={0,2}>?\)/giu, (_, alt: string) => alt.trim() || imageLabel)
-    .replace(/data:image\/[\w.+-]+;base64,[a-z0-9+/]+={0,2}/giu, imageLabel);
 }
 
 function schedulerConversation(ctx: AppContext, workspace: WorkspaceInfo, tail: readonly ChatMessage[]): MobileConversation {
@@ -376,10 +373,21 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
   const row = currentWorker(ctx, target.id);
   if (!row) return unavailable();
   const workspace = workspaces.find(workspace => workspace.id === row.workspaceId);
-  const header = workerConversation(row, workspace, Date.now());
+  const now = Date.now();
   if (ctx.sessions.isChatRuntime(row.runtime)) {
     const page = ctx.agentSessions?.getHistoryRange(row.id, before, PAGE_SIZE);
     if (!page) return failure('busy', t('GUI 会话宿主未就绪'));
+    let header = workerConversation(row, workspace, now);
+    if (before === undefined && row.mobileActivity === undefined) {
+      // Backfill a legacy row only while the authorized thread already has its
+      // newest page loaded. A nonterminal window of hidden rows proves no absence.
+      const activity = workerRecentActivity(page.messages, row.runtime);
+      if (activity || !page.hasEarlier) {
+        const current = ctx.sessions.get(row.id) ?? row;
+        ctx.sessions.setBoardReplyPreview?.(row.id, current.boardReplyPreview ?? '', activity);
+        header = workerConversation({ ...current, mobileActivity: activity }, workspace, now);
+      }
+    }
     const canSend = !row.archived && !!workspace;
     const composer = canSend && before === undefined ? await readComposer(ctx, target, signal) : undefined;
     return success({ type: 'thread', ...header, canSend,
@@ -389,6 +397,7 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
   const raw = row.archived ? ctx.sessions.archivedTerminalHistory(row.id)
     : plainTextFromPtyBuffer(ctx.pty.getBufferTail(row.id, TERMINAL_LIMIT) ?? '').text;
   const text = clipObservationText(redactSafetyText(raw.trim(), collectEnvSecrets(process.env)), TERMINAL_LIMIT, true).text;
+  const header = workerConversation(row, workspace, now);
   return success({ type: 'thread', ...header, canSend: !row.archived && !!workspace,
     messages: text ? [{ id: `terminal:${row.id}`, role: 'system', text, createdAt: header.updatedAt }] : [] });
 }
