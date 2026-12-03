@@ -20,7 +20,7 @@ function devEnvironment(electronExecPath) {
   const env = { ...process.env, ELECTRON_EXEC_PATH: electronExecPath };
   // Treat an origin and its credential as a pair. An explicit origin must
   // never inherit the credential for a different origin from the local file.
-  if (env.MUSTER_NO_SANDBOX === '1' || env.MUSTER_MOBILE_RENDEZVOUS_URL !== undefined || env.MUSTER_MOBILE_RENDEZVOUS_KEY !== undefined) {
+  if (env.MUSTER_MOBILE_RENDEZVOUS_URL !== undefined || env.MUSTER_MOBILE_RENDEZVOUS_KEY !== undefined) {
     return env;
   }
   try {

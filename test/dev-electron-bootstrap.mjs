@@ -18,12 +18,12 @@ function writeFixture(name, content) {
   fs.writeFileSync(file, content);
 }
 
-function runDev(env = {}) {
+function runDev(env = {}, script = 'dev.mjs') {
   const inherited = { ...process.env };
   for (const key of ['MUSTER_NO_SANDBOX', 'MUSTER_MOBILE_RENDEZVOUS_URL', 'MUSTER_MOBILE_RENDEZVOUS_KEY', 'MUSTER_MOBILE_STUN_URLS', 'TEST_MOBILE_UNRELATED']) {
     delete inherited[key];
   }
-  return spawnSync(process.execPath, ['scripts/dev.mjs'], {
+  return spawnSync(process.execPath, [`scripts/${script}`], {
     cwd: root,
     encoding: 'utf8',
     timeout: 10_000,
@@ -37,14 +37,16 @@ function runDev(env = {}) {
   });
 }
 
-function assertMobileEnvironment(electron, { url = '', key = '', stun = '', ...overrides } = {}, expectedWarning) {
-  const result = runDev({ ELECTRON_EXEC_PATH: electron, ...overrides });
+function assertMobileEnvironment(electron, { url = '', key = '', stun = '', noSandbox = false, ...overrides } = {}, expectedWarning) {
+  const script = noSandbox ? 'dev-no-sandbox.mjs' : 'dev.mjs';
+  const result = runDev({ ELECTRON_EXEC_PATH: electron, ...overrides }, script);
   assert.equal(result.status, 0, result.error ?? result.stderr);
   const fields = JSON.parse(result.stdout.split(/\r?\n/).find(line => line.startsWith('{')));
   assert.deepEqual(fields, {
     url,
     keyHash: key ? createHash('sha256').update(key).digest('hex') : '',
     stun,
+    noSandbox,
     unrelated: ''
   });
   if (key) assert.ok(!`${result.stdout}\n${result.stderr}`.includes(key));
@@ -53,7 +55,7 @@ function assertMobileEnvironment(electron, { url = '', key = '', stun = '', ...o
 
 try {
   writeFixture('scripts/free-dev-port.mjs', 'export const rendererDevPort = () => 5188; export const freeDevPorts = () => {};');
-  for (const name of ['dev.mjs', 'run-electron-vite.mjs']) {
+  for (const name of ['dev.mjs', 'dev-no-sandbox.mjs', 'run-electron-vite.mjs']) {
     fs.copyFileSync(new URL(`../scripts/${name}`, import.meta.url), path.join(root, 'scripts', name));
   }
   writeFixture('src/main/runtime/builtins/registry.json', '{"runtimes":[]}');
@@ -92,6 +94,7 @@ try {
       url: process.env.MUSTER_MOBILE_RENDEZVOUS_URL ?? '',
       keyHash: key ? createHash('sha256').update(key).digest('hex') : '',
       stun: process.env.MUSTER_MOBILE_STUN_URLS ?? '',
+      noSandbox: process.env.MUSTER_NO_SANDBOX === '1',
       unrelated: process.env.TEST_MOBILE_UNRELATED ?? ''
     }));
   `);
@@ -129,7 +132,7 @@ try {
   assertMobileEnvironment(customPath, { url: explicitUrl, MUSTER_MOBILE_RENDEZVOUS_URL: explicitUrl });
   assertMobileEnvironment(customPath, { key: explicitKey, MUSTER_MOBILE_RENDEZVOUS_KEY: explicitKey });
   assertMobileEnvironment(customPath, { MUSTER_MOBILE_RENDEZVOUS_URL: '' });
-  assertMobileEnvironment(customPath, { MUSTER_NO_SANDBOX: '1' });
+  assertMobileEnvironment(customPath, { url, key, stun, noSandbox: true });
   writeFixture(mobileEnvFile, `MUSTER_MOBILE_RENDEZVOUS_KEY=${key}\n`);
   assertMobileEnvironment(customPath, {}, /缺少公网信令地址或密钥/);
 
