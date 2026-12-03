@@ -45,7 +45,8 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 
 | 入口 | 职责 |
 |---|---|
-| [App.tsx](../../apps/mobile/App.tsx)、[原生界面](../../apps/mobile/src/ui/MobileRoot.tsx) | 前后台和打开链接，三个入口与原生详情页 |
+| [App.tsx](../../apps/mobile/App.tsx)、[原生界面](../../apps/mobile/src/ui/MobileRoot.tsx) | 注册 Android 后台任务、接收配对链接和渲染原生界面 |
+| [手机运行时](../../apps/mobile/src/mobileRuntime.ts)、[Android 锁屏服务](../../apps/mobile/modules/muster-remote-connection/android/src/main/java/expo/modules/musterremoteconnection/RemoteConnectionService.kt) | 界面和后台任务共用一个连接控制器。系统重建时按本次开机中已确认运行的记录恢复服务，重新核对通知和配对授权 |
 | [连接管理](../../apps/mobile/src/controller.ts)、[传输](../../apps/mobile/src/connection.ts)、[附件](../../apps/mobile/src/attachments.ts)、[会话与草稿缓存](../../apps/mobile/src/conversationCache.ts)、[图片缓存](../../apps/mobile/src/receivedImages.ts)、[凭据](../../apps/mobile/src/credentials.ts) | 按设备维护连接、缓存与重连；SecureStore 保存配对密钥；媒体分块与写操作对账 |
 | [共享契约](../../packages/mobile-protocol/index.ts)、[帧校验](../../packages/mobile-protocol/wire.ts) | 区分调度与 Worker 目标、请求结果、配对版本、大小上限与分帧 |
 | [桌面入口](../../src/renderer/src/components/settings/MobileRemoteSettings.tsx)、[宿主服务](../../src/main/mobileRemote/service.ts) | 一次性二维码、手机授权列表、撤销、直连资料认证和受限 RPC |
