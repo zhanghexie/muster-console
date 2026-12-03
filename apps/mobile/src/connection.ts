@@ -289,10 +289,12 @@ async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, s
 }
 
 interface Pending {
-  timer: ReturnType<typeof setTimeout>;
+  dispose: () => void;
   resolve: (value: MobilePayload) => void;
   reject: (error: Error) => void;
 }
+
+type PassiveRequest = { passive: true; signal?: AbortSignal };
 
 export class MobileConnection {
   private readonly pending = new Map<string, Pending>();
@@ -347,17 +349,33 @@ export class MobileConnection {
     } finally { signal.removeEventListener('abort', fail); }
   }
 
-  async request(action: MobileAction, id = randomHex(16)): Promise<MobilePayload> {
+  async request(action: MobileAction, id = randomHex(16), options?: PassiveRequest): Promise<MobilePayload> {
+    const signal = options?.signal;
+    if (signal?.aborted) throw new MobileConnectionError('同步已取消。');
     if (!this.online) throw new MobileConnectionError('远程连接已关闭，请重新连接。');
     if (this.pending.has(id)) throw new MobileActionError('同一操作正在等待电脑确认。', 'busy');
     const timeout = action.type === 'upload' || action.type === 'image' || action.type === 'workspaceAvatar' ? UPLOAD_REQUEST_MS
       : action.type === 'send' && action.attachmentIds?.length ? ATTACHMENT_SEND_MS : REQUEST_MS;
     return new Promise((resolve, reject) => {
-      const result: Pending = {
-        resolve, reject,
-        timer: setTimeout(() => this.close(new MobileConnectionError('电脑暂时没有回应，已停止等待。')), timeout)
+      const stopWaiting = (error: Error) => {
+        if (this.pending.get(id) !== result) return;
+        this.pending.delete(id);
+        result.dispose();
+        reject(error);
       };
+      const cancel = () => stopWaiting(new MobileConnectionError('同步已取消。'));
+      const timer = setTimeout(() => {
+        const error = new MobileConnectionError('电脑暂时没有回应，已停止等待。');
+        // An optional cache refresh must not reset the connection used for live work.
+        if (options?.passive) stopWaiting(error);
+        else this.close(error);
+      }, timeout);
+      const result: Pending = { resolve, reject, dispose: () => {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+      } };
       this.pending.set(id, result);
+      signal?.addEventListener('abort', cancel, { once: true });
       try {
         for (const frame of packMobileFrames({ ...action, id })) this.channel.send(frame);
       } catch {
@@ -373,7 +391,7 @@ export class MobileConnection {
     this.clearDisconnectTimer();
     this.readyReject(error);
     for (const waiter of this.pending.values()) {
-      clearTimeout(waiter.timer);
+      waiter.dispose();
       waiter.reject(error);
     }
     this.pending.clear();
@@ -420,7 +438,7 @@ export class MobileConnection {
     const waiter = this.pending.get(value.id);
     if (!waiter) return;
     this.pending.delete(value.id);
-    clearTimeout(waiter.timer);
+    waiter.dispose();
     const response = value as unknown as MobileResponse;
     if (response.ok === true && ['snapshot', 'snapshotPage', 'thread', 'threadUnchanged', 'receipt', 'image'].includes(response.data?.type)) {
       waiter.resolve(response.data);

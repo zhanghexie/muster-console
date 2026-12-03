@@ -377,6 +377,44 @@ test('a stale channel closes before a pending request would time out and schedul
   expect(mockPeerClosed).toHaveBeenCalledTimes(1);
 });
 
+test('a passive thread deadline leaves foreground requests on the same authenticated channel', async () => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const { connection } = await connect(invite([LAN]));
+  const onClose = jest.fn();
+  connection.onClose = onClose;
+  try {
+    const target = { kind: 'agent', id: 'demo-playground' } as const;
+    const passive = expect(connection.request({ type: 'thread', target }, 'background-thread', { passive: true }))
+      .rejects.toMatchObject({ code: 'offline' });
+    await jest.advanceTimersByTimeAsync(13_000);
+    await passive;
+    expect(connection.online).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+
+    const data = { type: 'snapshot', agents: [], conversations: [] };
+    const foreground = connection.request({ type: 'snapshot' }, 'foreground-snapshot');
+    mockPeer.channel.receive({ id: 'background-thread', ok: false, error: { code: 'not_found', message: '旧请求' } });
+    mockPeer.channel.receive({ id: 'foreground-snapshot', ok: true, data });
+    await expect(foreground).resolves.toEqual(data);
+  } finally { connection.close(); }
+});
+
+test('stopping a passive read releases its timer without closing the authenticated connection', async () => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const { connection } = await connect(invite([LAN]));
+  try {
+    const controller = new AbortController();
+    const target = { kind: 'agent', id: 'demo-playground' } as const;
+    const request = expect(connection.request({ type: 'thread', target }, 'cancelled-thread', {
+      passive: true, signal: controller.signal,
+    })).rejects.toMatchObject({ message: '同步已取消。' });
+    controller.abort();
+    await request;
+    expect(jest.getTimerCount()).toBe(0);
+    expect(connection.online).toBe(true);
+  } finally { connection.close(); }
+});
+
 test('an invalid local HMAC is never applied while a valid public route remains usable', async () => {
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (endpoint, init) => answer(init, endpoint === PUBLIC));
   const result = await connect(invite([LAN, PUBLIC]));

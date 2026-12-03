@@ -18,6 +18,7 @@ let mockFailMove = false;
 let mockFailKeyDelete = false;
 let mockBlockEncryption: (() => Promise<void>) | undefined;
 let mockBlockDecryption: (() => Promise<void>) | undefined;
+let mockBlockMove: (() => Promise<void>) | undefined;
 let mockCannotDelete: string | undefined;
 
 jest.mock('expo-file-system', () => {
@@ -59,6 +60,10 @@ jest.mock('expo-file-system', () => {
       mockFiles.delete(this.uri);
     }
     async move(destination: File) {
+      this.moveSync(destination);
+      await mockBlockMove?.();
+    }
+    moveSync(destination: File) {
       if (mockFailMove || destination.exists || !this.exists) throw new Error('Move failed');
       mockFiles.set(destination.uri, mockFiles.get(this.uri)!);
       mockFiles.delete(this.uri);
@@ -272,6 +277,7 @@ beforeEach(() => {
   mockFailKeyDelete = false;
   mockBlockEncryption = undefined;
   mockBlockDecryption = undefined;
+  mockBlockMove = undefined;
   mockCannotDelete = undefined;
 });
 
@@ -480,6 +486,151 @@ test('honors persisted least-recent use and retains the latest bounded thread me
   expect(await reopened.readThread(first, one.target)).toEqual(latest);
   expect(await reopened.readThread(first, three.target)).toEqual(three);
   expect(mockFiles.size).toBe(2);
+});
+
+test('passive thread membership and reads keep the exact scope and existing disk recency', async () => {
+  const limits = { totalBytes: 4_000, snapshotBytes: 1_000, threadBytes: 800, totalEntries: 5, threadEntries: 2, messages: 3 };
+  const cache = new ConversationCache(limits);
+  await cache.initialize([first, second, replacement]);
+  const old = thread('same-target', 'earliest cache');
+  const newer = thread('later-target', 'later cache');
+  await cache.writeSnapshot(second, snapshot('Summary with no body'));
+  await cache.writeDraft(second, old.target, 'Draft with no body');
+  await cache.writeThread(first, old);
+  await cache.writeThread(first, newer);
+  const disk = [...mockFiles.keys()];
+
+  expect(cache.hasThread(first, old.target)).toBe(true);
+  expect(cache.hasThread(first, { ...old.target, kind: 'worker' })).toBe(false);
+  expect(cache.hasThread(second, old.target)).toBe(false);
+  expect(cache.hasThread(replacement, old.target)).toBe(false);
+  await expect(cache.readThread(first, old.target, { touch: false })).resolves.toEqual(old);
+  expect([...mockFiles.keys()]).toEqual(disk);
+
+  const restarted = new ConversationCache(limits);
+  await restarted.initialize([first, second, replacement]);
+  await restarted.writeThread(first, thread('newest-target', 'new cache'));
+  expect(restarted.hasThread(first, old.target)).toBe(false);
+  expect(restarted.hasThread(first, newer.target)).toBe(true);
+});
+
+test('invalidating a passive write during disk relocation preserves the original durable record', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const original = thread('during-move', 'saved before passive refresh');
+  const update = thread('during-move', 'obsolete passive refresh');
+  await cache.writeThread(first, original);
+  const [savedPath] = mockFiles.keys();
+  const originalBytes = mockFiles.get(savedPath!)!.slice();
+  let current = true;
+  let enterMove!: () => void;
+  let finishMove!: () => void;
+  const moved = new Promise<void>(resolve => { enterMove = resolve; });
+  const paused = new Promise<void>(resolve => { finishMove = resolve; });
+  mockBlockMove = () => {
+    mockBlockMove = undefined;
+    enterMove();
+    return paused;
+  };
+  const writing = cache.writeThread(first, update, () => current);
+  await moved;
+  current = false;
+  const publishedDuringMove = [...mockFiles.keys()].filter(uri => uri.endsWith('.sealed'));
+  finishMove();
+
+  await expect(writing).resolves.toBe('retry');
+  expect(publishedDuringMove).toEqual([savedPath]);
+  expect([...mockFiles.keys()]).toEqual([savedPath]);
+  expect(mockFiles.get(savedPath!)).toEqual(originalBytes);
+  const restarted = new ConversationCache();
+  await restarted.initialize([first]);
+  await expect(restarted.readThread(first, original.target, { touch: false })).resolves.toEqual(original);
+});
+
+test('passive writes check their guard at queue admission and after encryption', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const old = thread('encrypted', 'earlier body');
+  const update = thread('encrypted', 'passive replacement');
+  await cache.writeThread(first, old);
+  const paths = [...mockFiles.keys()];
+  const blocked = jest.fn<Promise<void>, []>();
+  mockBlockEncryption = blocked;
+  await expect(cache.writeThread(first, update, () => false)).resolves.toBe('retry');
+  expect(blocked).not.toHaveBeenCalled();
+
+  let current = true;
+  let enteredEncryption!: () => void;
+  let completeEncryption!: () => void;
+  const encrypting = new Promise<void>(resolve => { enteredEncryption = resolve; });
+  const paused = new Promise<void>(resolve => { completeEncryption = resolve; });
+  mockBlockEncryption = () => { enteredEncryption(); return paused; };
+  const writing = cache.writeThread(first, update, () => current);
+  await encrypting;
+  current = false;
+  completeEncryption();
+  await expect(writing).resolves.toBe('retry');
+  expect([...mockFiles.keys()]).toEqual(paths);
+  await expect(cache.readThread(first, old.target, { touch: false })).resolves.toEqual(old);
+});
+
+test('a passive write can refresh a present thread but cannot restore a removed one or create an unseen one', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  const old = thread('shared-target', 'prior body');
+  const update = thread('shared-target', 'newer body');
+  const unseen = thread('unseen-target', 'only known from a summary');
+  await cache.writeThread(first, old);
+  await cache.writeThread(second, old);
+  await expect(cache.writeThread(first, update, () => true)).resolves.toBe('committed');
+  await expect(cache.readThread(first, old.target, { touch: false })).resolves.toEqual(update);
+  const removal = cache.forgetThread(first, old.target);
+  expect(cache.hasThread(first, old.target)).toBe(false);
+  const pending = cache.writeThread(first, update, () => true);
+  await removal;
+  await expect(pending).resolves.toBe('retry');
+  await expect(cache.writeThread(first, unseen, () => true)).resolves.toBe('retry');
+  expect(cache.hasThread(first, old.target)).toBe(false);
+  expect(cache.hasThread(first, unseen.target)).toBe(false);
+  await expect(cache.readThread(second, old.target, { touch: false })).resolves.toEqual(old);
+  await expect(cache.writeThread(first, update)).resolves.toBe('committed');
+  expect(cache.hasThread(first, old.target)).toBe(true);
+});
+
+test('passive replacement preserves the cache on both an intentional size skip and a disk error', async () => {
+  const limits = { totalBytes: 4_000, snapshotBytes: 1_000, threadBytes: 900, totalEntries: 5, threadEntries: 2, messages: 10 };
+  const cache = new ConversationCache(limits);
+  await cache.initialize([first]);
+  const original = thread('passive-write-retry', 'existing body');
+  await cache.writeThread(first, original);
+  const paths = [...mockFiles.keys()];
+
+  await expect(cache.writeThread(first, thread(original.target.id, '大'.repeat(1_024)), () => true)).resolves.toBe('skipped');
+  mockFailMove = true;
+  await expect(cache.writeThread(first, thread(original.target.id, 'newer reply'), () => true)).resolves.toBe('retry');
+  expect([...mockFiles.keys()]).toEqual(paths);
+  await expect(cache.readThread(first, original.target, { touch: false })).resolves.toEqual(original);
+});
+
+test('a queued passive update does not override a newer record from an earlier foreground write', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const old = thread('queued-passive', 'previous body');
+  const fresh = thread('queued-passive', 'foreground body');
+  await cache.writeThread(first, old);
+  let markStarted!: () => void;
+  let resumeForeground!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  const paused = new Promise<void>(resolve => { resumeForeground = resolve; });
+  mockBlockEncryption = () => { markStarted(); return paused; };
+  const foreground = cache.writeThread(first, fresh);
+  await started;
+  const passive = cache.writeThread(first, thread(old.target.id, 'older passive copy'), () => true);
+  resumeForeground();
+
+  await expect(foreground).resolves.toBe('committed');
+  await expect(passive).resolves.toBe('retry');
+  await expect(cache.readThread(first, old.target, { touch: false })).resolves.toEqual(fresh);
 });
 
 test('a body too large for an empty cache record cannot erase durable history', async () => {

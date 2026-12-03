@@ -335,13 +335,20 @@ export class ConversationCache {
       data.type === 'snapshot' && validObservation(data.observation) && Array.isArray(data.agents) && Array.isArray(data.conversations));
   }
 
-  readThread(scope: MobileCacheScope, target: MobileTarget): Promise<CachedMobileThread | undefined> {
+  hasThread(scope: MobileCacheScope, target: MobileTarget): boolean {
+    const scopeToken = scopeId(scope);
+    if (!scopeToken || !this.scopes.has(scopeToken)) return false;
+    const id = idOf(scopeToken, threadKey(target));
+    return this.entries.has(id) && !this.blockedThreads.has(id);
+  }
+
+  readThread(scope: MobileCacheScope, target: MobileTarget, options?: { touch?: boolean }): Promise<CachedMobileThread | undefined> {
     return this.readJson(scope, threadKey(target), (data): data is CachedMobileThread => data.type === 'thread' &&
       data.target?.kind === target.kind && data.target?.id === target.id && Array.isArray(data.messages) &&
       (data.historyCheckpoints === undefined || (Array.isArray(data.historyCheckpoints) &&
         data.historyCheckpoints.length <= this.limits.messages && data.historyCheckpoints.every(checkpoint =>
           Array.isArray(checkpoint) && typeof checkpoint[0] === 'string' && checkpoint.length === 2 &&
-          Number.isSafeInteger(checkpoint[1]) && checkpoint[1] > 0))));
+          Number.isSafeInteger(checkpoint[1]) && checkpoint[1] > 0))), undefined, options?.touch);
   }
 
   readMedia(scope: MobileCacheScope, action: ReceivedMediaAction): Promise<ReceivedMedia | undefined> {
@@ -377,14 +384,14 @@ export class ConversationCache {
       validObservation(snapshot.observation) ? boundedSnapshot(snapshot, this.limits.snapshotBytes) : undefined);
   }
 
-  async writeThread(scope: MobileCacheScope, thread: CachedMobileThread): Promise<'committed' | 'skipped' | 'retry'> {
+  async writeThread(scope: MobileCacheScope, thread: CachedMobileThread, stillCurrent?: () => boolean): Promise<'committed' | 'skipped' | 'retry'> {
     let skipped = false;
     try {
       await this.write(scope, threadKey(thread.target), () => {
         const data = boundedThread(thread, this.limits.threadBytes, this.limits.messages);
         skipped = data === undefined;
         return data;
-      }, '无法保存会话缓存。', true);
+      }, '无法保存会话缓存。', true, stillCurrent);
       return skipped ? 'skipped' : 'committed';
     } catch { return 'retry'; }
   }
@@ -538,15 +545,15 @@ export class ConversationCache {
   }
 
   private readJson<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T,
-    failureMessage?: string): Promise<T | undefined> {
+    failureMessage?: string, touch?: boolean): Promise<T | undefined> {
     return this.read(scope, key, plaintext => {
       const data = JSON.parse(Buffer.from(plaintext).toString('utf8')) as CachedValue;
       return data && valid(data) ? data : undefined;
-    }, failureMessage);
+    }, failureMessage, touch);
   }
 
   private read<T>(scope: MobileCacheScope, key: string, decode: (plaintext: Uint8Array) => T | undefined,
-    failureMessage?: string): Promise<T | undefined> {
+    failureMessage?: string, touch = true): Promise<T | undefined> {
     const scopeToken = scopeId(scope);
     const generation = scopeToken && this.scopes.get(scopeToken);
     if (!scopeToken || !generation) return Promise.resolve(undefined);
@@ -571,12 +578,15 @@ export class ConversationCache {
         if (data === undefined) throw new Error('Invalid offline cache record');
       } catch {
         if (failureMessage) throw new Error(failureMessage);
-        this.entries.delete(id);
-        this.remove(entry.file);
+        if (touch) {
+          this.entries.delete(id);
+          this.remove(entry.file);
+        }
         return undefined;
       }
       if (!unchanged()) return undefined;
       if (!isMediaKey(key)) entry.checksum = digest(plaintext);
+      if (!touch) return data;
       // Rename into a fresh slot so LRU order survives a cold launch. It does not
       // rewrite ciphertext, and the authenticated record identity is unchanged.
       const touched = this.nextStamp();
@@ -592,7 +602,7 @@ export class ConversationCache {
   }
 
   private write(scope: MobileCacheScope, key: string, prepare: () => Uint8Array | undefined, failureMessage?: string,
-    skipWithoutPayload = false): Promise<void> {
+    skipWithoutPayload = false, stillCurrent?: () => boolean): Promise<void> {
     const unavailable = () => { if (failureMessage) throw new Error(failureMessage); };
     const scopeToken = scopeId(scope);
     const generation = scopeToken && this.scopes.get(scopeToken);
@@ -600,8 +610,11 @@ export class ConversationCache {
     const id = idOf(scopeToken, key);
     const group = threadGroup(id);
     const media = isMediaKey(key);
+    const prior = stillCurrent ? this.entries.get(id) : undefined;
     const task = this.serializeRecord(id, async recordUnchanged => {
-      const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged();
+      const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged() &&
+        (!stillCurrent || (stillCurrent() && prior !== undefined && this.entries.get(id) === prior &&
+          prior.file.exists && !this.threadWasRemoved(id)));
       if (!unchanged() || !this.clearStale()) return unavailable();
       const data = prepare();
       if (!data && skipWithoutPayload) return;
@@ -627,16 +640,26 @@ export class ConversationCache {
       const temporary = `${id}.${touched}.part`;
       const file = new File(folder, temporary);
       const destination = this.recordFile(id, touched, expectedSize);
+      const stagingName = stillCurrent ? `${id}.${touched}.pending` : undefined;
+      const staged = stagingName ? new File(folder, stagingName) : destination;
       try {
         file.write(bytes);
         if (file.size !== expectedSize) return unavailable();
-        await file.move(destination);
-        if (destination.size !== expectedSize) { this.remove(destination); return unavailable(); }
+        await file.move(staged);
+        if (staged.size !== expectedSize || !unchanged()) {
+          this.remove(staged);
+          return unavailable();
+        }
+        // An interrupted passive relocation must not look like a committed
+        // record when the cache index is rebuilt after a cold start.
+        if (stagingName) staged.moveSync(destination);
       } catch (error) {
         this.remove(destination);
         throw error;
-      } finally { this.remove(new File(folder, temporary)); }
-      if (!unchanged()) { this.remove(destination); return unavailable(); }
+      } finally {
+        this.remove(new File(folder, temporary));
+        if (stagingName) this.remove(new File(folder, stagingName));
+      }
       if (removed && !deleteFile(this.threadMarker(removed))) { this.remove(destination); return unavailable(); }
       if (removed) this.blockedThreads.delete(removed);
       this.entries.set(id, { file: destination, scope: scopeToken, key, size: bytes.length, touched, checksum });

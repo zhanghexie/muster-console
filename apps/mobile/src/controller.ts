@@ -2,7 +2,7 @@ import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
   MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
-  type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileThread
+  type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileTarget, type MobileThread
 } from '@muster/mobile-protocol';
 import {
   MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, formatMobileInvite, parseMobileInvite,
@@ -24,6 +24,8 @@ const BACKGROUND_INTERVAL = 30_000;
 const SAVED_HANDSHAKE_LIMIT = 3;
 const BACKGROUND_HANDSHAKE_LIMIT = 2;
 const BACKGROUND_SNAPSHOT_LIMIT = 2;
+const BACKGROUND_THREAD_LIMIT = 2;
+const BACKGROUND_THREAD_PAGES = 2;
 const MAX_HISTORY_CATCHUP_PAGES = 3;
 const THREAD_CACHE_RETRY_DELAY = 5_000;
 const DRAFT_WRITE_DELAY = 220;
@@ -68,6 +70,8 @@ interface DeviceSlot {
   observation: number;
   snapshotVersion?: string;
   snapshotRevision?: string;
+  snapshotConnection?: MobileConnection;
+  backgroundActivity: Map<string, { updatedAt: number; preview: string; retryAt?: number }>;
   attempt?: AbortController;
   handshake?: QueuedHandshake;
   connection?: MobileConnection;
@@ -112,6 +116,29 @@ interface PendingThreadCache {
   retryAt: number;
 }
 
+interface LoadedHistory {
+  data?: MobileThread;
+  paged: boolean;
+  historyCheckpoints: ReadonlyMap<string, number>;
+  cachedFirstMessageId?: string;
+}
+
+interface BackgroundThread {
+  slot: DeviceSlot;
+  connection: MobileConnection;
+  ref: MobileThreadRef;
+  summary: MobileConversation;
+  attempt: AbortController;
+}
+
+interface BackgroundThreadRound {
+  lease: AbortSignal;
+  epoch: number;
+  jobs: BackgroundThread[];
+  active: number;
+  scanned: Set<DeviceSlot>;
+}
+
 interface Detail {
   view: MobileOpenThread;
   read?: PendingRead;
@@ -134,6 +161,21 @@ function rememberHistoryCheckpoint(checkpoints: Map<string, number>, page: Mobil
   }
 }
 
+function loadedThreadCache(record: CachedMobileThread) {
+  const { historyCheckpoints, ...visible } = record;
+  const data = historyCheckpoints ? visible : record;
+  return { data, historyCheckpoints: new Map(historyCheckpoints), paged: data.olderThan !== undefined,
+    cachedFirstMessageId: data.olderThan === undefined ? data.messages[0]?.id : undefined };
+}
+
+function threadForCache(data: MobileThread, checkpoints: Map<string, number>): CachedMobileThread {
+  if (checkpoints.size) {
+    const cacheableIds = new Set(data.messages.slice(-CACHED_THREAD_MESSAGE_LIMIT).map(message => message.id));
+    for (const id of checkpoints.keys()) if (!cacheableIds.has(id)) checkpoints.delete(id);
+  }
+  return { ...data, historyCheckpoints: checkpoints.size ? [...checkpoints] : undefined };
+}
+
 function sameTarget(a: MobileThreadRef, b: MobileThreadRef): boolean {
   return a.hostId === b.hostId && a.kind === b.kind && a.id === b.id;
 }
@@ -148,6 +190,10 @@ function recentConversation(item: MobileSnapshot['agents'][number]): boolean {
 
 function recentPreview(item: MobileConversation): string {
   return item.preview?.trim().slice(0, 280) ?? '';
+}
+
+function sameActivity(first: MobileConversation, second: MobileConversation): boolean {
+  return first.updatedAt === second.updatedAt && recentPreview(first) === recentPreview(second);
 }
 
 function coversRecentActivity(data: MobileThread | undefined, updatedAt: number, preview: string): boolean {
@@ -240,6 +286,7 @@ function newSlot(invite: MobileInvite): DeviceSlot {
     view: { ...invite.host, mediaVersion: ++mediaVersion, state: 'offline', agents: [], conversations: [] },
     recent: restoreRecentState(),
     deniedThreads: new Set(),
+    backgroundActivity: new Map(),
     recentWrites: Promise.resolve(),
     observation: 0,
     nextAttempt: 0,
@@ -259,6 +306,8 @@ export class MobileController {
   private activeBackgroundHandshakes = 0;
   private readonly scanQueue = new Map<DeviceSlot, QueuedScan>();
   private activeBackgroundScans = 0;
+  private backgroundThreadRound?: BackgroundThreadRound;
+  private backgroundThreadHost = 0;
   private readonly cache = new ConversationCache();
   private readonly images = new ReceivedImages(this.cache);
   private readonly listeners = new Set<() => void>();
@@ -315,6 +364,7 @@ export class MobileController {
   setForeground(active: boolean): void {
     if (this.active === active) return;
     this.active = active;
+    if (active) for (const job of this.backgroundThreadRound?.jobs ?? []) job.attempt.abort();
     this.schedulePolling();
     if (!active) {
       for (const slot of this.slots.values()) for (const draft of slot.textDrafts.values()) this.flushDraft(slot, draft);
@@ -361,6 +411,7 @@ export class MobileController {
     this.networkRoute = route;
     if (initial && route !== null) return;
     this.networkEpoch++;
+    for (const job of this.backgroundThreadRound?.jobs ?? []) job.attempt.abort();
     const lease = this.active ? undefined : this.backgroundLease?.signal;
     const reconnecting = route !== null && this.ready && (this.active || !!lease);
     const visibleHost = this.detail?.view.ref.hostId;
@@ -622,6 +673,7 @@ export class MobileController {
       }
     };
     slot.snapshotRevision = revision;
+    slot.snapshotConnection = snapshot ? connection : undefined;
     if (snapshot) this.setSnapshot(slot, snapshot);
     this.publish();
   }
@@ -861,11 +913,13 @@ export class MobileController {
           const hadError = !!slot.view.error;
           slot.view = { ...slot.view, error: undefined };
           slot.snapshotRevision = revision;
+          slot.snapshotConnection = connection;
           if (data) this.setSnapshot(slot, data);
           if (data || hadError) this.publish();
         }
       } catch (error) {
         if (!lifetime.aborted && connection.online && slot.connection === connection) {
+          slot.snapshotConnection = undefined;
           slot.view = { ...slot.view, error: messageFor(error, '未能刷新电脑会话。') };
           this.publish();
         }
@@ -878,7 +932,136 @@ export class MobileController {
 
   private async pollDevices(force: boolean, lease?: AbortSignal): Promise<void> {
     if (!this.ready || lease?.aborted) return;
-    await Promise.all([...this.slots.values()].map(slot => this.scan(slot, force, undefined, lease)));
+    const epoch = this.networkEpoch;
+    const slots = [...this.slots.values()];
+    const previous = this.backgroundThreadRound;
+    const round: BackgroundThreadRound | undefined = lease && this.backgroundThreadLeaseCurrent(lease, epoch) &&
+      (!previous?.active || previous.lease !== lease || previous.epoch !== epoch)
+      ? { lease, epoch, jobs: [], active: 0, scanned: new Set() } : undefined;
+    if (round) this.backgroundThreadRound = round;
+    // Healthy peers should not wait behind a saved desktop whose handshake is
+    // still trying other routes. When cold, start as soon as a first scan finishes.
+    const connected = new Set(round ? slots.filter(slot => slot.connection?.online) : []);
+    try {
+      await Promise.all(slots.map(async slot => {
+        await this.scan(slot, force, undefined, lease);
+        if (round && this.backgroundThreadRound === round && this.backgroundThreadLeaseCurrent(round.lease, round.epoch)) {
+          round.scanned.add(slot);
+          connected.delete(slot);
+          if (!connected.size) await this.readBackgroundThreads(round);
+        }
+      }));
+    } finally {
+      if (round && this.backgroundThreadRound === round) this.backgroundThreadRound = undefined;
+    }
+  }
+
+  private backgroundThreadLeaseCurrent(lease: AbortSignal, epoch: number): boolean {
+    return !this.active && !lease.aborted && this.backgroundLease?.signal === lease && this.networkEpoch === epoch;
+  }
+
+  private chooseBackgroundThread(slot: DeviceSlot, jobs: readonly BackgroundThread[]): BackgroundThread | undefined {
+    const connection = slot.connection;
+    if (!connection?.online || slot.snapshotConnection !== connection) return undefined;
+    const summaries = [...slot.view.agents, ...slot.view.conversations].filter(recentConversation)
+      .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_STATE_LIMIT);
+    for (const summary of summaries) {
+      const ref = { hostId: slot.view.id, ...summary.target };
+      const key = targetKey(ref);
+      if (slot.deniedThreads.has(key) || (this.detail && sameTarget(this.detail.view.ref, ref)) ||
+          jobs.some(job => sameTarget(job.ref, ref))) continue;
+      const attempted = slot.backgroundActivity.get(key);
+      if (attempted && attempted.updatedAt === summary.updatedAt && attempted.preview === recentPreview(summary) &&
+          (attempted.retryAt === undefined || attempted.retryAt > Date.now())) continue;
+      if (this.cache.hasThread(slot.scope, ref)) return { slot, connection, ref, summary, attempt: new AbortController() };
+    }
+    return undefined;
+  }
+
+  private async readBackgroundThreads(round: BackgroundThreadRound): Promise<void> {
+    if (round.jobs.length >= BACKGROUND_THREAD_LIMIT) return;
+    const slots = [...this.slots.values()];
+    if (!slots.length) return;
+    const batch: BackgroundThread[] = [];
+    let missed = 0;
+    while (round.jobs.length < BACKGROUND_THREAD_LIMIT && missed < slots.length) {
+      const index = this.backgroundThreadHost % slots.length;
+      this.backgroundThreadHost = (index + 1) % slots.length;
+      const slot = slots[index]!;
+      const job = round.scanned.has(slot) ? this.chooseBackgroundThread(slot, round.jobs) : undefined;
+      if (job) {
+        round.jobs.push(job);
+        batch.push(job);
+        missed = 0;
+      } else missed++;
+    }
+    round.active += batch.length;
+    await Promise.all(batch.map(job => this.readBackgroundThread(round, job).finally(() => { round.active--; })));
+  }
+
+  private async readBackgroundThread(round: BackgroundThreadRound, job: BackgroundThread): Promise<void> {
+    const { slot, connection, ref, summary, attempt } = job;
+    const { kind, id, hostId } = ref;
+    const target = { kind, id };
+    const key = targetKey(target);
+    const current = () => {
+      if (attempt.signal.aborted || !this.backgroundThreadLeaseCurrent(round.lease, round.epoch) ||
+          this.slots.get(hostId) !== slot || slot.view.state !== 'online' || slot.connection !== connection ||
+          slot.snapshotConnection !== connection || !connection.online || slot.deniedThreads.has(key) ||
+          (this.detail && sameTarget(this.detail.view.ref, ref))) return false;
+      const row = (kind === 'agent' ? slot.view.agents : slot.view.conversations).find(row => row.target.id === id);
+      return !!row && recentConversation(row) && sameActivity(row, summary);
+    };
+    const remember = (retry = false) => {
+      if (!current()) return;
+      const attempts = slot.backgroundActivity;
+      attempts.delete(key);
+      attempts.set(key, { updatedAt: summary.updatedAt, preview: recentPreview(summary),
+        retryAt: retry ? Date.now() + BACKGROUND_INTERVAL * 2 : undefined });
+      if (attempts.size > RECENT_STATE_LIMIT) attempts.delete(attempts.keys().next().value!);
+    };
+    const options = { passive: true, signal: attempt.signal } as const;
+    const latestRequest = (revision?: string) => connection.request({ type: 'thread', target,
+      ...(revision ? { revision } : {}) }, undefined, options);
+    const cancel = () => attempt.abort();
+    round.lease.addEventListener('abort', cancel, { once: true });
+    try {
+      if (!current()) return;
+      const record = await this.cache.readThread(slot.scope, target, { touch: false });
+      if (!current()) return;
+      if (!record?.messages.length) { remember(!record); return; }
+      if (coversRecentActivity(record, summary.updatedAt, recentPreview(summary))) { remember(); return; }
+
+      const head = await latestRequest();
+      if (!current()) return;
+      if (head.type !== 'thread' || targetKey(head.target) !== key) { remember(true); return; }
+      const { revision, ...latest } = head;
+      if (connection.supportsThreadRevisions && (typeof revision !== 'string' || !MOBILE_THREAD_REVISION.test(revision))) {
+        remember(true);
+        return;
+      }
+      const earlierPage = (before: number) => connection.request({ type: 'thread', target, before }, undefined, options);
+      const history = loadedThreadCache(record);
+      const joined = await this.joinLoadedHistory(() => history, latest, earlierPage, current, undefined, BACKGROUND_THREAD_PAGES);
+      if (!current() || !joined) return;
+      if (!joined.verified) { remember(); return; }
+      if (joined.fetched) {
+        const recheck = await latestRequest(connection.supportsThreadRevisions ? revision : undefined);
+        if (!current()) return;
+        const unchanged = connection.supportsThreadRevisions
+          ? recheck.type === 'threadUnchanged' && recheck.revision === revision
+          : recheck.type === 'thread' && JSON.stringify(recheck) === JSON.stringify(head);
+        if (!unchanged) { remember(true); return; }
+      }
+      if (joined.data.messages.length && joined.data.updatedAt < summary.updatedAt) { remember(true); return; }
+      const saved = await this.cache.writeThread(slot.scope, threadForCache(joined.data, joined.checkpoints), current);
+      remember(saved === 'retry');
+    } catch (error) {
+      if (current() && this.denyThread(slot, ref, error)) return;
+      remember(true);
+    } finally {
+      round.lease.removeEventListener('abort', cancel);
+    }
   }
 
   private async refresh(): Promise<void> {
@@ -904,6 +1087,9 @@ export class MobileController {
     const slot = this.slots.get(ref.hostId);
     if (!slot) throw new Error('这台电脑已移除。');
     if (slot.view.state === 'revoked') throw new Error(slot.view.error ?? '电脑已撤销授权，请重新配对。');
+    for (const job of this.backgroundThreadRound?.jobs ?? []) {
+      if (sameTarget(job.ref, ref)) job.attempt.abort();
+    }
     const key = targetKey(ref);
     const detail: Detail = { view: { ref, hostName: slot.view.name, loading: true, draftSaveError: slot.textDrafts.get(key)?.error,
       draftDenied: slot.deniedThreads.has(key) || undefined, attachmentDraftReady: false }, paged: false, historyCheckpoints: new Map() };
@@ -914,16 +1100,12 @@ export class MobileController {
     const cached = this.cache.readThread(slot.scope, ref).then(record => {
       if (!record || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' ||
           slot.deniedThreads.has(targetKey(ref)) || detail.view.data) return;
-      let data: MobileThread = record;
-      if (record.historyCheckpoints) {
-        const { historyCheckpoints, ...visible } = record;
-        detail.historyCheckpoints = new Map(historyCheckpoints);
-        data = visible;
-      }
+      const { data, historyCheckpoints, paged, cachedFirstMessageId } = loadedThreadCache(record);
+      detail.historyCheckpoints = historyCheckpoints;
       detail.view = { ...detail.view, data, loading: false };
-      detail.paged = data.olderThan !== undefined;
+      detail.paged = paged;
       // A clipped disk record omits its cursor, just like a complete history.
-      detail.cachedFirstMessageId = data.olderThan === undefined ? data.messages[0]?.id : undefined;
+      detail.cachedFirstMessageId = cachedFirstMessageId;
       detail.savedVersion = JSON.stringify(record);
       this.markRecentRead(detail);
       this.publish();
@@ -1035,14 +1217,7 @@ export class MobileController {
   }
 
   private persistThread(slot: DeviceSlot, detail: Detail, data: MobileThread): void {
-    if (detail.historyCheckpoints.size) {
-      const cacheableIds = new Set(data.messages.slice(-CACHED_THREAD_MESSAGE_LIMIT).map(message => message.id));
-      for (const id of detail.historyCheckpoints.keys()) {
-        if (!cacheableIds.has(id)) detail.historyCheckpoints.delete(id);
-      }
-    }
-    const historyCheckpoints = detail.historyCheckpoints.size ? [...detail.historyCheckpoints] : undefined;
-    const cached = { ...data, historyCheckpoints };
+    const cached = threadForCache(data, detail.historyCheckpoints);
     const version = JSON.stringify(cached);
     const pending = detail.pendingCache;
     if (version === (pending?.version ?? detail.savedVersion)) return;
@@ -1068,9 +1243,8 @@ export class MobileController {
     });
   }
 
-  private denyThread(slot: DeviceSlot, detail: Detail, error: unknown): boolean {
+  private denyThread(slot: DeviceSlot, ref: MobileThreadRef, error: unknown): boolean {
     if (!(error instanceof MobileActionError) || error.code !== 'not_found' || this.slots.get(slot.invite.host.id) !== slot) return false;
-    const ref = detail.view.ref;
     const key = targetKey(ref);
     if (!slot.deniedThreads.has(key)) {
       slot.deniedThreads.add(key);
@@ -1083,8 +1257,6 @@ export class MobileController {
     }
     this.images.forgetThread(slot.scope, ref);
     void this.cache.forgetThread(slot.scope, ref).catch(() => {});
-    detail.savedVersion = undefined;
-    detail.pendingCache = undefined;
     if (this.detail && sameTarget(this.detail.view.ref, ref)) {
       this.detail.savedVersion = undefined;
       this.detail.pendingCache = undefined;
@@ -1169,7 +1341,10 @@ export class MobileController {
         const hidden = detail.hiddenHistory;
         const resumeBefore = hidden?.connection === connection && hidden.epoch === epoch && hidden.head === head
           ? hidden.before : undefined;
-        const joined = await this.joinLoadedHistory(detail, connection, latest, currentRead, resumeBefore);
+        const history = () => ({ data: detail.view.data, paged: detail.paged, historyCheckpoints: detail.historyCheckpoints,
+          cachedFirstMessageId: detail.cachedFirstMessageId });
+        const earlierPage = (before: number) => connection!.request({ type: 'thread', target: { id: ref.id, kind: ref.kind }, before });
+        const joined = await this.joinLoadedHistory(history, latest, earlierPage, currentRead, resumeBefore);
         if (!joined || !currentRead()) return;
         const recoveredDrafts = slot.deniedThreads.delete(key) || detail.view.draftDenied;
         const { data: next, checkpoints } = joined;
@@ -1200,7 +1375,7 @@ export class MobileController {
         this.publish();
       } catch (error) {
         if (!currentRead()) return;
-        if (this.denyThread(slot, detail, error)) return;
+        if (this.denyThread(slot, ref, error)) return;
         const text = messageFor(error, '会话未能加载，请检查电脑连接。');
         if (detail.view.error !== text || detail.view.loading) {
           detail.view = { ...detail.view, error: text, loading: false };
@@ -1213,48 +1388,50 @@ export class MobileController {
     return work;
   }
 
-  private async joinLoadedHistory(detail: Detail, connection: MobileConnection, live: MobileThread,
-    currentRead: () => boolean, resumeBefore?: number): Promise<{ data: MobileThread; checkpoints: Map<string, number> } | undefined> {
-    const { id, kind } = detail.view.ref;
+  private async joinLoadedHistory(readHistory: () => LoadedHistory, live: MobileThread, earlierPage: (before: number) => ReturnType<MobileConnection['request']>,
+    currentRead: () => boolean, resumeBefore?: number, maxPages = MAX_HISTORY_CATCHUP_PAGES) {
     const checkpoints = new Map<string, number>();
     rememberHistoryCheckpoint(checkpoints, live);
-    const result = (data: MobileThread, keepCached = false) => ({
-      data, checkpoints: keepCached ? new Map([...detail.historyCheckpoints, ...checkpoints]) : checkpoints,
+    let fetched = 0;
+    const result = (data: MobileThread, verified = false, keepCached = false) => ({
+      data, fetched, verified, checkpoints: keepCached ? new Map([...readHistory().historyCheckpoints, ...checkpoints]) : checkpoints,
     });
     let next = resumeBefore === undefined ? live : { ...live, olderThan: resumeBefore };
-    for (let fetched = 0; ; fetched++) {
+    for (;; fetched++) {
       const before = next.olderThan;
-      if (before === undefined) return result(next);
-      const previous = detail.paged ? detail.view.data : undefined;
+      if (before === undefined) return result(next, true);
+      const history = readHistory();
+      const previous = history.paged ? history.data : undefined;
       if (previous && next.messages.length) {
         const cachedCursor = previous.olderThan ?? 0;
-        const sameBoundary = detail.historyCheckpoints.get(next.messages[0]?.id ?? '') === before;
+        const sameBoundary = history.historyCheckpoints.get(next.messages[0]?.id ?? '') === before;
         if (before < cachedCursor || (before === cachedCursor && !sameBoundary)) return result(next);
         const incomingIds = new Set(next.messages.map(message => message.id));
         const boundary = previous.messages.findIndex(message => incomingIds.has(message.id));
         if (boundary >= 0) {
-          return result({ ...next, olderThan: previous.olderThan, messages: mergeMessages(previous.messages.slice(0, boundary), next.messages) }, true);
+          return result({ ...next, olderThan: previous.olderThan, messages: mergeMessages(previous.messages.slice(0, boundary), next.messages) }, true, true);
         }
-      } else if (detail.cachedFirstMessageId !== undefined) {
+      } else if (history.cachedFirstMessageId !== undefined) {
         // Only a server page can tell us which cursor precedes the cached
         // prefix of an old cursorless record.
-        if (next.messages.some(message => message.id === detail.cachedFirstMessageId)) return result(next);
+        if (next.messages.some(message => message.id === history.cachedFirstMessageId)) return result(next, true);
       } else if (next.messages.length) {
         return result(next);
       }
-      if (fetched >= MAX_HISTORY_CATCHUP_PAGES) {
-        const cached = detail.cachedFirstMessageId ? detail.view.data : undefined;
+      if (fetched >= maxPages) {
+        const cached = history.cachedFirstMessageId ? history.data : undefined;
         const overlap = cached?.messages.findIndex(message => message.id === next.messages[0]?.id) ?? -1;
         // A bounded catch-up needn't reach the very first cached ID to prove
         // that its oldest page belongs to the cached history.
         if (cached && overlap > 0 && overlap <= before) {
-          return result({ ...next, messages: mergeMessages(cached.messages.slice(0, overlap), next.messages) }, true);
+          return result({ ...next, messages: mergeMessages(cached.messages.slice(0, overlap), next.messages) }, true, true);
         }
         return result(next);
       }
-      const earlier = await connection.request({ type: 'thread', target: { kind, id }, before });
+      const earlier = await earlierPage(before);
       if (!currentRead()) return;
-      if (earlier.type !== 'thread' || (earlier.olderThan !== undefined && earlier.olderThan >= before)) {
+      if (earlier.type !== 'thread' || targetKey(earlier.target) !== targetKey(live.target) ||
+          (earlier.olderThan !== undefined && earlier.olderThan >= before)) {
         throw new MobileConnectionError('电脑返回了不支持的会话分页。', 'protocol');
       }
       rememberHistoryCheckpoint(checkpoints, earlier);
@@ -1291,7 +1468,7 @@ export class MobileController {
     })();
     detail.paging = work;
     try { await work; }
-    catch (error) { if (currentRead() && !this.denyThread(slot, detail, error)) throw error; }
+    catch (error) { if (currentRead() && !this.denyThread(slot, ref, error)) throw error; }
     finally { if (detail.paging === work) detail.paging = undefined; }
   }
 
