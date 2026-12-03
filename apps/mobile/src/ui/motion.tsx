@@ -54,9 +54,10 @@ type PresenceOptions = {
   leaveTo?: number | (() => number);
   ready?: boolean;
   appear?: boolean;
+  instant?: boolean;
 };
 
-export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, ready = true, appear = false }: PresenceOptions) {
+export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, ready = true, appear = false, instant = false }: PresenceOptions) {
   const reduced = useContext(MotionPreference);
   const initiallyShown = open && (!appear || reduced);
   const [retained, setRetained] = useState(open);
@@ -68,7 +69,7 @@ export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, r
   useLayoutEffect(() => {
     if (!open && !retained) return;
     const destination = open ? 0 : typeof leaveTo === 'function' ? leaveTo() : leaveTo;
-    if (reduced || (!open && !ready)) {
+    if (reduced || instant || (!open && !ready)) {
       progress.setValue(open ? 1 : 0);
       offset.setValue(destination);
       started.current = open;
@@ -102,9 +103,9 @@ export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, r
       replaced = true;
       animation.stop();
     };
-  }, [from, leaveTo, offset, open, progress, ready, reduced, retained, timing]);
+  }, [from, instant, leaveTo, offset, open, progress, ready, reduced, retained, timing]);
 
-  return { mounted: open || (!reduced && retained), progress, offset };
+  return { mounted: open || (!reduced && !instant && retained), progress, offset };
 }
 
 export function settlePredictiveDetail(offset: Animated.Value) {
@@ -123,14 +124,24 @@ export function useDetailLoadingIndicator(pending: boolean) {
   return pending && visible;
 }
 
-export function MotionTab({ active, from, leaveTo, children }: { active: boolean; from: number; leaveTo: number; children: ReactNode }) {
+export function settleTabSwipe(offset: Animated.Value, destination: number, commit: boolean) {
+  return move(offset, destination, commit ? timings.tab.enter : timings.tab.exit, commit ? motion.enter : motion.leave);
+}
+
+type TabSwipeOffset = Animated.Value | Animated.AnimatedAddition<number>;
+
+export function MotionTab({ active, from, leaveTo, swipeOffset, snapped, children }: {
+  active: boolean; from: number; leaveTo: number; swipeOffset?: TabSwipeOffset; snapped?: boolean; children: ReactNode;
+}) {
   const { progress, offset, mounted } = useMobilePresence(active, {
-    kind: 'tab', from: from * motion.travel.tab, leaveTo: leaveTo * motion.travel.tab,
+    kind: 'tab', from: from * motion.travel.tab, leaveTo: leaveTo * motion.travel.tab, instant: snapped,
   });
-  if (!mounted) return null;
+  if (!mounted && !swipeOffset) return null;
   return <Animated.View pointerEvents={active ? 'auto' : 'none'} accessibilityElementsHidden={!active}
     importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
-    style={[StyleSheet.absoluteFill, active ? styles.active : styles.outgoing, { opacity: progress, transform: [{ translateX: offset }] }]}>
+    style={[StyleSheet.absoluteFill, active ? styles.active : styles.outgoing, {
+      opacity: swipeOffset ? 1 : progress, transform: [{ translateX: swipeOffset ?? offset }],
+    }]}>
     {children}
   </Animated.View>;
 }

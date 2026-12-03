@@ -51,7 +51,7 @@ const config: ExpoConfig = {
     versionCode,
     predictiveBackGestureEnabled: true,
     blockedPermissions: ['android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'],
-    adaptiveIcon: { foregroundImage: icon, backgroundColor: '#F6F6F6' }
+    adaptiveIcon: { foregroundImage: './assets/android-icon-foreground.png', backgroundColor: '#101010' }
   },
   plugins: [
     '@config-plugins/react-native-webrtc',

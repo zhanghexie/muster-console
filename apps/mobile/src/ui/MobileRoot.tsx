@@ -8,8 +8,9 @@ import { AndroidWindowStyle } from '../androidWindowStyle';
 import type { MobileModel, MobileThreadRef } from '../model';
 import { AndroidRemoteSettings } from './AndroidRemoteSettings';
 import { DeviceScreen, PairScreen } from './Devices';
-import { Board, Contacts, Recent, TabBar, tabOrder, type BoardFilter, type MobileTab } from './Home';
-import { MobileMotionProvider, MotionTab, settlePredictiveDetail, useDetailLoadingIndicator, useMobilePresence, useMobileReducedMotion, useMotionReveal } from './motion';
+import { Board, Contacts, Recent, TabBar, type BoardFilter, type MobileTab } from './Home';
+import { HomeTabStage } from './HomeTabStage';
+import { MobileMotionProvider, settlePredictiveDetail, useDetailLoadingIndicator, useMobilePresence, useMobileReducedMotion, useMotionReveal } from './motion';
 import { errorText, Notice } from './Primitives';
 import { SettingsScreen } from './Settings';
 import { ThreadScreen } from './Thread';
@@ -29,16 +30,14 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
   const [presented, setPresented] = useState(false);
   const [preparedKey, setPreparedKey] = useState<string>();
   const previous = useRef(detail);
-  const gestureDestination = useRef<number | undefined>(undefined);
   const dragging = useRef(false);
   const returnAnimation = useRef<Animated.CompositeAnimation | undefined>(undefined);
   const open = !!detail;
   const content = detail ?? previous.current;
-  const from = I18nManager.isRTL ? -width : width;
-  const exitDestination = useCallback(() => gestureDestination.current ?? from, [from]);
+  const offscreenLeft = -width;
   const ready = !content?.waitsForViewport || preparedKey === content.key;
   const { mounted, offset } = useMobilePresence(open, {
-    kind: 'detail', from, leaveTo: exitDestination, ready: presented && ready, appear: true,
+    kind: 'detail', from: offscreenLeft, ready: presented && ready, appear: true,
   });
   const loading = useDetailLoadingIndicator(open && presented && !ready);
   useLayoutEffect(() => {
@@ -52,7 +51,6 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
   useLayoutEffect(() => {
     if (!open) return;
     dragging.current = false;
-    gestureDestination.current = undefined;
     return () => { returnAnimation.current?.stop(); };
   }, [content?.key, open]);
   const replaceStyle = useMotionReveal(content?.key ?? '', 'replace', presented && ready);
@@ -60,7 +58,6 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
   function restoreGesture() {
     if (!dragging.current) return;
     dragging.current = false;
-    gestureDestination.current = undefined;
     returnAnimation.current = settlePredictiveDetail(offset);
   }
 
@@ -72,14 +69,14 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
       return;
     }
     if (event.type === 'cancel') { restoreGesture(); return; }
+    if (reduced) { dragging.current = false; return; }
     if (event.type === 'start') {
-      if (!ready || reduced || !allowsPredictiveMotion()) return;
+      if (!presented || !ready || !allowsPredictiveMotion()) return;
       returnAnimation.current?.stop();
-      gestureDestination.current = event.edge === 'left' ? width : event.edge === 'right' ? -width : from;
       dragging.current = true;
     }
     if (dragging.current && Number.isFinite(event.progress)) {
-      offset.setValue(exitDestination() * Math.min(1, Math.max(0, event.progress)));
+      offset.setValue(offscreenLeft * Math.min(1, Math.max(0, event.progress)));
     }
   }
   if (!mounted || !content) return null;
@@ -203,10 +200,6 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
     detail = { key: `device-${selectedDevice.id}`, render: () => <DeviceScreen colors={colors} model={model} device={selectedDevice} pair={pair} close={closeRoute} /> };
   }
 
-  const direction = I18nManager.isRTL ? -1 : 1;
-  const currentIndex = tabOrder.indexOf(tab);
-  const enterFrom = Math.sign(currentIndex - tabOrder.indexOf(fromTab)) * direction;
-
   return (
     <SafeAreaProvider initialMetrics={initialWindowMetrics}>
       <StatusBar style={darkMode ? 'light' : 'dark'} />
@@ -214,20 +207,14 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
         accessibilityElementsHidden={!!detail} importantForAccessibility={detail ? 'no-hide-descendants' : 'auto'}>
         <View style={layout.screen}>
           {model.error ? <View style={{ paddingHorizontal: 20 }}><Notice text={model.error} colors={colors} error /></View> : null}
-          <View style={styles.tabStage}>
-            <MotionTab active={tab === 'recent'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('recent') - currentIndex) * direction}>
-              <Recent model={model} colors={colors} open={open} pair={pair} contacts={() => selectTab('contacts')}
-                settings={() => setRoute({ type: 'settings' })} />
-            </MotionTab>
-            <MotionTab active={tab === 'contacts'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('contacts') - currentIndex) * direction}>
-              <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })}
-                lockScreen={paired && androidConnection?.available ? { running: androidConnection.running,
-                  open: () => setRoute({ type: 'settings', focusLockScreen: true }) } : undefined} />
-            </MotionTab>
-            <MotionTab active={tab === 'board'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('board') - currentIndex) * direction}>
-              <Board model={model} colors={colors} open={open} pair={pair} filter={filter} selectFilter={selectFilter} />
-            </MotionTab>
-          </View>
+          <HomeTabStage selected={tab} previous={fromTab} enabled={!detail} select={selectTab} pages={{
+            recent: <Recent model={model} colors={colors} open={open} pair={pair} contacts={() => selectTab('contacts')}
+              settings={() => setRoute({ type: 'settings' })} />,
+            contacts: <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })}
+              lockScreen={paired && androidConnection?.available ? { running: androidConnection.running,
+                open: () => setRoute({ type: 'settings', focusLockScreen: true }) } : undefined} />,
+            board: <Board model={model} colors={colors} open={open} pair={pair} filter={filter} selectFilter={selectFilter} />,
+          }} />
           <TabBar selected={tab} select={selectTab} attention={attention} colors={colors} />
         </View>
       </SafeAreaView>
@@ -238,6 +225,5 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
 }
 
 const styles = StyleSheet.create({
-  tabStage: { flex: 1, overflow: 'hidden' },
   detailLoading: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
 });
