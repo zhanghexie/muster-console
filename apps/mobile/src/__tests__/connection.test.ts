@@ -334,10 +334,70 @@ test('a different desktop at the saved LAN address leaves the pairing retryable'
 test.each([
   [503, { error: 'unavailable' }, '公网信令可访问'],
   [504, { error: 'connection' }, '电脑未及时响应'],
-  [502, {}, '手机暂时无法访问公网信令'],
+  [429, { error: 'busy' }, '公网信令繁忙，请稍后重试'],
+  [502, { error: 'connection' }, '公网信令收到电脑的无效应答'],
+  [502, {}, '公网地址已返回 HTTP 502'],
+  [403, { error: 'https://private-proxy.example.test/raw-response' }, '公网地址已返回 HTTP 403'],
 ] as const)('diagnoses public signal failure with HTTP %i', async (status, body, description) => {
   jest.spyOn(globalThis, 'fetch').mockResolvedValue(response(status, body));
-  await expect(connect(invite([PUBLIC]))).rejects.toMatchObject({ code: 'offline', message: expect.stringContaining(description) });
+  const outcome = connect(invite([PUBLIC]));
+  await expect(outcome).rejects.toMatchObject({ code: 'offline', message: expect.stringContaining(description) });
+  await expect(outcome).rejects.not.toThrow(/private-proxy/);
+});
+
+test('distinguishes no public HTTP response from an HTTP error', async () => {
+  jest.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('Network request failed https://hidden.example.test'));
+  const outcome = connect(invite([PUBLIC]));
+  await expect(outcome).rejects.toMatchObject({ code: 'offline', message: expect.stringContaining('未收到公网信令的 HTTP 响应') });
+  await expect(outcome).rejects.not.toThrow(/hidden\.example/);
+});
+
+test.each([
+  ['captive portal', null, '<html>https://hidden-gate.example.test/sign-in</html>'],
+  ['unrelated JSON', null, '{"error":"unrelated endpoint"}'],
+  ['oversized body', '160001', '{"not-an-answer":true}'],
+] as const)('reports a public HTTP 200 %s without asking the phone to pair again', async (_shape, length, body) => {
+  const reply = { ...response(200, {}), headers: { get: () => length }, text: async () => body } as unknown as Response;
+  jest.spyOn(globalThis, 'fetch').mockResolvedValue(reply);
+  const outcome = connect(invite([PUBLIC]));
+  await expect(outcome).rejects.toMatchObject({ code: 'offline', message: expect.stringContaining('公网地址已返回 HTTP 200') });
+  await expect(outcome).rejects.not.toThrow(/hidden-gate|重新配对/);
+  await expect(connect(invite([LAN]))).rejects.toMatchObject({ code: 'protocol' });
+});
+
+test('a known public failure supersedes a stale LAN identity, which still matters on a LAN-only invite', async () => {
+  const stale = { v: MOBILE_PROTOCOL_VERSION, host: { ...host, id: 'd'.repeat(32) }, proof: 'd'.repeat(64), sdp: ANSWER };
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async endpoint =>
+    endpoint === PUBLIC ? response(503, { error: 'unavailable' }) : response(200, stale));
+  await expect(connect(invite([LAN, PUBLIC]))).rejects.toMatchObject({ code: 'offline', message: expect.stringContaining('公网信令可访问') });
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([LAN, PUBLIC]);
+  fetcher.mockImplementation(async endpoint => {
+    if (endpoint === PUBLIC) throw new TypeError('Network request failed');
+    return response(200, stale);
+  });
+  await expect(connect(invite([LAN, PUBLIC]))).rejects.toMatchObject({ code: 'offline', message: expect.stringContaining('未收到公网信令的 HTTP 响应') });
+  await expect(connect(invite([LAN]))).rejects.toMatchObject({ code: 'protocol', message: expect.stringContaining('电脑身份') });
+});
+
+test('a public reply with a bad proof preserves its protocol error over another reachable route', async () => {
+  const alternative = 'https://alternate.example.test/mobile/v1/connect';
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (endpoint, init) =>
+    endpoint === PUBLIC ? answer(init, false) : response(429, { error: 'busy' }));
+  await expect(connect(invite([PUBLIC, alternative]))).rejects.toMatchObject({
+    code: 'protocol', message: expect.stringContaining('连接证明无法验证'),
+  });
+});
+
+test('keeps an observed public diagnosis if another public attempt exhausts the overall deadline', async () => {
+  const slow = ['https://slow-a.example.test/mobile/v1/connect', 'https://slow-b.example.test/mobile/v1/connect'];
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (endpoint, init) =>
+    endpoint === PUBLIC ? response(503, { error: 'unavailable' }) : untilAbort(init));
+  const outcome = expect(connect(invite([PUBLIC, ...slow]))).rejects.toMatchObject({
+    code: 'offline', message: expect.stringContaining('公网信令可访问'),
+  });
+  await jest.advanceTimersByTimeAsync(36_000);
+  await outcome;
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([PUBLIC, ...slow]);
 });
 
 test('an ICE interruption that recovers keeps the same authenticated channel alive', async () => {

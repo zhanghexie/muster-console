@@ -153,7 +153,9 @@ test('caps pending negotiations, releases capacity on timeout, and keeps the reg
   });
   const pending = Array.from({ length: 8 }, () => post(origin));
   await capacityReached;
-  assert.equal((await post(origin)).status, 429);
+  const saturated = await post(origin);
+  assert.equal(saturated.status, 429);
+  assert.deepEqual(await saturated.json(), { error: 'busy' });
   assert.deepEqual((await Promise.all(pending)).map(response => response.status), Array(8).fill(504));
   const response = await exchange(origin, socket, offerFor());
   assert.equal(response.status, 200);

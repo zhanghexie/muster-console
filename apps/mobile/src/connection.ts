@@ -184,17 +184,26 @@ async function signalBody(response: Response): Promise<Record<string, unknown> |
   try { return ownObject(JSON.parse(raw)); } catch { return undefined; }
 }
 
-async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, signal: AbortSignal): Promise<{
+const publicBrokerFailures = [
+  { status: 504, error: 'connection', message: '公网信令已收到请求，但电脑未及时响应。请检查电脑的网络后重试。' },
+  { status: 502, error: 'connection', message: '公网信令收到电脑的无效应答。请在电脑上重启 Muster 后重试。' },
+  { status: 503, error: 'unavailable', message: '公网信令可访问，暂时联系不到这台电脑。请确认 Muster 正在运行，并检查电脑端的公网信令状态。' },
+  { status: 429, error: 'busy', message: '公网信令繁忙，请稍后重试。' },
+] as const;
+
+async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, deadline: ReturnType<typeof scopedTimeout>): Promise<{
   answer: MobileConnectAnswer;
   route: SignalAttempt;
 }> {
+  const { signal } = deadline;
   const revocationKey = prove(invite.secret, revocationKeyInput(invite.host.id, invite.credentialId));
   const revokedSdp = revokedMobileSdp(sdp);
   let localRejected = false;
   let publicRejected = false;
-  let publicHostUnavailable = false;
-  let publicHostTimedOut = false;
-  let invalidAnswer: MobileConnectionError | undefined;
+  let publicHttpStatus: number | undefined;
+  const confirmedBrokerFailures = new Set<number>();
+  let invalidPublicAnswer: MobileConnectionError | undefined;
+  let invalidLocalAnswer: MobileConnectionError | undefined;
   while (!signal.aborted) {
     const next = plan.remaining.shift();
     const attempt = next ?? plan.slowRetry;
@@ -223,6 +232,9 @@ async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, s
         body: JSON.stringify(offer)
       });
       if (request.signal.aborted) continue;
+      if (publicSignal && Number.isInteger(response.status) && response.status >= 200 && response.status <= 599) {
+        publicHttpStatus = response.status;
+      }
       if (response.status === 401) {
         const body = await signalBody(response);
         if (!request.signal.aborted && body?.error === 'pairing') {
@@ -232,17 +244,17 @@ async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, s
         continue;
       }
       if (!response.ok) {
-        if (publicSignal && (response.status === 503 || response.status === 504)) {
+        const failure = publicSignal && publicBrokerFailures.find(failure => failure.status === response.status);
+        if (failure) {
           const body = await signalBody(response);
-          if (request.signal.aborted) continue;
-          if (response.status === 503 && body?.error === 'unavailable') publicHostUnavailable = true;
-          if (response.status === 504 && body?.error === 'connection') publicHostTimedOut = true;
+          if (!request.signal.aborted && body?.error === failure.error) confirmedBrokerFailures.add(failure.status);
         }
         continue;
       }
       const answer = await signalBody(response);
       if (request.signal.aborted) continue;
       const host = ownObject(answer?.host);
+      if (publicSignal && !host && answer?.proof === undefined && answer?.sdp === undefined) continue;
       if (!answer || answer.v !== MOBILE_PROTOCOL_VERSION || host?.id !== invite.host.id ||
           typeof host.name !== 'string' || !host.name.trim() || host.name.length > 96 ||
           !mobilePlatform(host.platform) || typeof answer.proof !== 'string' || typeof answer.sdp !== 'string') {
@@ -265,7 +277,8 @@ async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, s
     } catch (error) {
       if (error instanceof MobileConnectionError) {
         if (error.code === 'pairing') throw error;
-        invalidAnswer = error;
+        if (publicSignal) invalidPublicAnswer = error;
+        else invalidLocalAnswer = error;
       }
       // An unavailable or untrusted route leaves other advertised paths usable.
     } finally {
@@ -273,18 +286,21 @@ async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, s
       request.dispose();
     }
   }
-  if (!signal.aborted) {
-    // An old LAN address can now belong to another desktop. Its response
-    // cannot permanently suppress retries to the configured public service.
-    if (publicRejected || (!plan.hasPublic && localRejected)) {
-      throw new MobileConnectionError('电脑拒绝了配对请求。请检查电脑上的授权，或重新生成配对码。', 'pairing-rejected');
-    }
-    if (invalidAnswer) throw invalidAnswer;
-    if (publicHostTimedOut) throw new MobileConnectionError('公网信令已收到请求，但电脑未及时响应。请检查电脑的网络后重试。');
-    if (publicHostUnavailable) throw new MobileConnectionError('公网信令可访问，暂时联系不到这台电脑。请确认 Muster 正在运行，并检查电脑端的公网信令状态。');
+  if (signal.aborted && !deadline.expired) throw new MobileConnectionError('连接已取消。');
+  // A stale LAN response may belong to a different device. Keep the diagnosis
+  // from the configured public route when it actually responded.
+  if (publicRejected || (!plan.hasPublic && localRejected)) {
+    throw new MobileConnectionError('电脑拒绝了配对请求。请检查电脑上的授权，或重新生成配对码。', 'pairing-rejected');
   }
+  if (invalidPublicAnswer) throw invalidPublicAnswer;
+  const failure = publicBrokerFailures.find(failure => confirmedBrokerFailures.has(failure.status));
+  if (failure) throw new MobileConnectionError(failure.message);
+  if (publicHttpStatus !== undefined) {
+    throw new MobileConnectionError(`公网地址已返回 HTTP ${publicHttpStatus}，但未提供有效的信令应答。请检查手机网络和电脑端的公网信令配置。`);
+  }
+  if (!plan.hasPublic && invalidLocalAnswer) throw invalidLocalAnswer;
   throw new MobileConnectionError(plan.hasPublic
-    ? '手机暂时无法访问公网信令。请切换网络后重试。'
+    ? '手机未收到公网信令的 HTTP 响应。请检查手机网络后重试。'
     : '找不到这台电脑。请确认 Muster 已打开、手机能访问电脑所在网络，并检查局域网权限。');
 }
 
@@ -513,7 +529,7 @@ export async function connectMobileHost(invite: MobileInvite, signal: AbortSigna
         await waitForGathering(peer, deadline.signal);
         const sdp = peer.localDescription?.sdp ?? '';
         assertDirectSdp(sdp);
-        const { answer, route } = await signalHost(invite, sdp, plan, deadline.signal);
+        const { answer, route } = await signalHost(invite, sdp, plan, deadline);
         answeredRoute = route;
         if (plan.remaining.some(route => !route.retry || plan.localHeadStartExpired)) {
           // An open channel may already have consumed a one-use invite on the
