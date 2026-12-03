@@ -1,4 +1,5 @@
 import { Buffer } from 'buffer';
+import { sha256 } from '@noble/hashes/sha2.js';
 import {
   MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
   type MobileAction, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileThread
@@ -6,7 +7,7 @@ import {
 import { MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
-import { ConversationCache, type MobileCacheScope } from './conversationCache';
+import { ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type MobileCacheScope, type TextSendAttempt } from './conversationCache';
 import { forgetHost, markHostRevoked, readHosts, saveHost } from './credentials';
 import { ReceivedImages } from './receivedImages';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDevice, type MobileDraftAttachment, type MobileModel, type MobileOpenThread, type MobileThreadRef } from './model';
@@ -17,6 +18,8 @@ const BACKGROUND_INTERVAL = 30_000;
 const MAX_HISTORY_CATCHUP_PAGES = 3;
 const DRAFT_WRITE_DELAY = 220;
 const DRAFT_MEMORY_ENTRIES = 64;
+const MUTATION_CONNECTION_WAIT_MS = 40_000;
+const DRAFT_CONNECTION_ERROR = '电脑未连接，当前操作已保留。';
 
 interface TextDraft {
   ref: MobileThreadRef;
@@ -46,6 +49,7 @@ interface DeviceSlot {
   failures: number;
   uncertain: Map<string, string>;
   mutations: Map<string, Promise<void>>;
+  sendWrites: Map<string, Promise<unknown>>;
   attachmentDrafts: Map<string, readonly MobileDraftAttachment[]>;
   textDrafts: Map<string, TextDraft>;
 }
@@ -132,6 +136,7 @@ function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
     failures: 0,
     uncertain: new Map(),
     mutations: new Map(),
+    sendWrites: new Map(),
     textDrafts: new Map(),
     attachmentDrafts: previous?.attachmentDrafts ?? new Map()
   };
@@ -219,6 +224,7 @@ export class MobileController {
     this.networkRoute = route;
     if (initial && route !== null) return;
     this.networkEpoch++;
+    const reconnecting = route !== null && this.ready && (this.active || this.keepConnected);
     for (const slot of this.slots.values()) {
       if (slot.view.state === 'revoked') continue;
       this.detach(slot);
@@ -227,14 +233,14 @@ export class MobileController {
       slot.scan = undefined;
       slot.nextAttempt = 0;
       slot.failures = 0;
-      slot.view = { ...slot.view, state: 'offline', error: route === null ? '手机当前未连接网络。' : undefined };
+      slot.view = { ...slot.view, state: reconnecting ? 'connecting' : 'offline', error: route === null ? '手机当前未连接网络。' : undefined };
     }
     if (this.detail) {
       this.detail.read = undefined;
       this.detail.paging = undefined;
     }
     this.publish();
-    if (route !== null && (this.active || this.keepConnected)) {
+    if (reconnecting) {
       void this.pollDevices(false);
       void this.readActiveThread();
     }
@@ -848,6 +854,16 @@ export class MobileController {
     const draft = slot?.textDrafts.get(targetKey(target));
     const sentRevision = draft?.text?.trim() === text.trim() ? draft?.revision : undefined;
     const attachmentIds = attachments.map(file => file.id);
+    const acknowledgeDraft = async (): Promise<boolean> => {
+      if (!slot || !draft || !this.isCurrentDraft(slot, draft)) return true;
+      if (sentRevision !== undefined && draft.revision === sentRevision) this.rememberDraftText(slot, ref, '');
+      // The completed send keeps its retry identity until the older draft can
+      // no longer reappear after a cold launch.
+      const revision = draft.revision;
+      this.flushDraft(slot, draft);
+      for (let pass = 0; pass < 2 && draft.savedRevision < revision && draft.writing; pass++) await draft.writing;
+      return draft.savedRevision >= revision || !this.isCurrentDraft(slot, draft);
+    };
     let uploadConnection: MobileConnection | undefined;
     try {
       await this.mutate(ref, { type: 'send', target, text, ...(attachments.length ? { attachmentIds } : {}) }, attachments.length ? async connection => {
@@ -858,15 +874,12 @@ export class MobileController {
             if (result.type !== 'receipt') throw new Error('电脑未确认收到附件，草稿已保留。');
           });
         }
-      } : undefined);
+      } : undefined, acknowledgeDraft);
     } catch (error) {
       if (uploadConnection?.online) {
         await uploadConnection.request({ type: 'discardUploads', target, attachmentIds }).catch(() => {});
       }
       throw error;
-    }
-    if (slot && draft && sentRevision !== undefined && draft.revision === sentRevision && this.isCurrentDraft(slot, draft)) {
-      this.rememberDraftText(slot, ref, '');
     }
     const key = JSON.stringify([ref.kind, ref.id]);
     const current = this.slots.get(ref.hostId)?.attachmentDrafts.get(key) ?? NO_ATTACHMENTS;
@@ -875,52 +888,134 @@ export class MobileController {
     }
   }
 
-  private async mutate(ref: MobileThreadRef, action: MobileAction, beforeSend?: (connection: MobileConnection) => Promise<void>): Promise<void> {
+  private async mutate(ref: MobileThreadRef, action: MobileAction, beforeSend?: (connection: MobileConnection) => Promise<void>,
+    acknowledgeDraft?: () => Promise<boolean>): Promise<void> {
     this.updateNetworkRoute(this.readNetworkRoute());
     const slot = this.slots.get(ref.hostId);
-    if (!slot) throw new Error('电脑未连接，当前操作已保留。');
+    if (!slot) throw new Error(DRAFT_CONNECTION_ERROR);
     const key = JSON.stringify(action);
     const pending = slot.mutations.get(key);
     if (pending) return pending;
     const work = (async () => {
-      if (!slot.connection?.online && slot.connecting) await slot.connecting;
-      const connection = slot.connection;
-      if (this.slots.get(ref.hostId) !== slot || !connection?.online) throw new Error('电脑未连接，当前操作已保留。');
-      await beforeSend?.(connection);
-      this.updateNetworkRoute(this.readNetworkRoute());
-      if (slot.connection !== connection || !connection.online) throw new Error('网络已切换，当前操作已保留。连接恢复后可重新提交。');
-      await this.sendMutation(slot, connection, ref, action, key);
+      const deadline = Date.now() + MUTATION_CONNECTION_WAIT_MS;
+      let connection = await this.mutationConnection(slot, ref, deadline);
+      if (beforeSend) {
+        await beforeSend(connection);
+        this.updateNetworkRoute(this.readNetworkRoute());
+        if (slot.connection !== connection || !connection.online) throw new Error('网络已切换，当前操作已保留。连接恢复后可重新提交。');
+      }
+      const fingerprint = action.type === 'send' && !action.attachmentIds?.length
+        ? Buffer.from(sha256(Buffer.from(key, 'utf8'))).toString('hex') : undefined;
+      const id = fingerprint ? await this.reserveTextSend(slot, ref, fingerprint) : slot.uncertain.get(key) ?? randomHex(16);
+      if (!beforeSend) {
+        this.updateNetworkRoute(this.readNetworkRoute());
+        while (slot.connection !== connection || !connection.online) {
+          connection = await this.mutationConnection(slot, ref, deadline);
+          this.updateNetworkRoute(this.readNetworkRoute());
+        }
+      }
+      await this.sendMutation(slot, connection, ref, action, key, id, fingerprint, acknowledgeDraft);
     })();
     slot.mutations.set(key, work);
     try { await work; }
     finally { if (slot.mutations.get(key) === work) slot.mutations.delete(key); }
   }
 
-  private async sendMutation(
-    slot: DeviceSlot, connection: MobileConnection, ref: MobileThreadRef, action: MobileAction, key: string
-  ): Promise<void> {
-    const id = slot.uncertain.get(key) ?? randomHex(16);
-    slot.uncertain.set(key, id);
+  private async mutationConnection(slot: DeviceSlot, ref: MobileThreadRef, deadline: number): Promise<MobileConnection> {
+    const current = () => this.slots.get(ref.hostId) === slot && slot.view.state !== 'revoked' && !slot.deniedThreads.has(targetKey(ref));
+    const disconnected = () => new Error(DRAFT_CONNECTION_ERROR);
+    while (current() && Date.now() < deadline) {
+      this.updateNetworkRoute(this.readNetworkRoute());
+      if (!current()) break;
+      if (slot.connection?.online) return slot.connection;
+      const epoch = this.networkEpoch;
+      let unsubscribe: (() => void) | undefined;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const ready = this.networkRoute === null
+        ? new Promise<void>(resolve => { unsubscribe = this.subscribe(() => {
+          if (!current() || this.networkEpoch !== epoch) resolve();
+        }); })
+        : this.connect(slot, true);
+      try {
+        await Promise.race([ready, new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(disconnected()), Math.max(0, deadline - Date.now()));
+        })]);
+      } finally {
+        unsubscribe?.();
+        clearTimeout(timeout);
+      }
+      this.updateNetworkRoute(this.readNetworkRoute());
+      if (current() && slot.connection?.online) return slot.connection;
+      if (this.networkEpoch === epoch) break;
+    }
+    throw disconnected();
+  }
+
+  private reserveTextSend(slot: DeviceSlot, ref: MobileThreadRef, fingerprint: string): Promise<string> {
+    return this.editTextSendAttempts(slot, ref, attempts => {
+      const earlier = attempts.find(attempt => attempt.fingerprint === fingerprint);
+      if (earlier) return { result: earlier.id };
+      if (attempts.length >= TEXT_SEND_ATTEMPT_LIMIT) throw new Error('这个会话有过多未确认发送，请先核对电脑上的记录。');
+      const id = randomHex(16);
+      return { attempts: [...attempts, { fingerprint, id }], result: id };
+    });
+  }
+
+  private clearTextSend(slot: DeviceSlot, ref: MobileThreadRef, fingerprint: string, id: string): Promise<void> {
+    return this.editTextSendAttempts(slot, ref, attempts => ({
+      attempts: attempts.filter(attempt => attempt.fingerprint !== fingerprint || attempt.id !== id),
+      result: undefined,
+    }));
+  }
+
+  private editTextSendAttempts<T>(slot: DeviceSlot, ref: MobileThreadRef,
+    change: (attempts: readonly TextSendAttempt[]) => { attempts?: readonly TextSendAttempt[]; result: T }): Promise<T> {
+    const key = targetKey(ref);
+    const task = (slot.sendWrites.get(key) ?? Promise.resolve()).then(async () => {
+      if (this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' || slot.deniedThreads.has(key)) throw new Error(DRAFT_CONNECTION_ERROR);
+      const old = await this.cache.readTextSendAttempts(slot.scope, ref);
+      if (this.slots.get(ref.hostId) !== slot || (slot.view.state as MobileDevice['state']) === 'revoked' ||
+          slot.deniedThreads.has(key)) throw new Error(DRAFT_CONNECTION_ERROR);
+      const next = change(old);
+      if (next.attempts) await this.cache.writeTextSendAttempts(slot.scope, ref, next.attempts);
+      return next.result;
+    });
+    const settled = task.catch(() => {});
+    slot.sendWrites.set(key, settled);
+    void settled.then(() => {
+      if (slot.sendWrites.get(key) === settled) slot.sendWrites.delete(key);
+    });
+    return task;
+  }
+
+  private async sendMutation(slot: DeviceSlot, connection: MobileConnection, ref: MobileThreadRef, action: MobileAction,
+    key: string, id: string, fingerprint?: string, acknowledgeDraft?: () => Promise<boolean>): Promise<void> {
+    if (!fingerprint) slot.uncertain.set(key, id);
+    const complete = async () => {
+      if (fingerprint) await this.clearTextSend(slot, ref, fingerprint, id).catch(() => {});
+      else slot.uncertain.delete(key);
+    };
     try {
       const result = await connection.request(action, id);
       if (result.type !== 'receipt') throw new Error('等待电脑确认失败，请核对会话记录。');
-      slot.uncertain.delete(key);
-      const detail = this.detail;
-      if (detail && sameTarget(detail.view.ref, ref)) {
-        const data = detail.view.data;
-        if (action.type === 'setModel' && data?.composer) {
-          detail.view = { ...detail.view, data: { ...data, composer: { ...data.composer, modelId: action.modelId } } };
-          this.publish();
-        }
-        void this.readActiveThread();
-      }
-      void this.scan(slot, false);
     } catch (error) {
-      if (error instanceof MobileActionError) {
-        slot.uncertain.delete(key);
+      if (error instanceof MobileActionError && error.code !== 'failed') {
+        await complete();
         throw error;
       }
       throw new Error('未收到电脑确认。请先核对会话，再重新提交同一操作。');
     }
+    const draftSafe = await acknowledgeDraft?.();
+    if (draftSafe !== false) await complete();
+    const detail = this.detail;
+    if (detail && sameTarget(detail.view.ref, ref)) {
+      const data = detail.view.data;
+      if (action.type === 'setModel' && data?.composer) {
+        detail.view = { ...detail.view, data: { ...data, composer: { ...data.composer, modelId: action.modelId } } };
+        this.publish();
+      }
+      void this.readActiveThread();
+    }
+    void this.scan(slot, false);
   }
 }

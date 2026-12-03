@@ -9,7 +9,12 @@ import {
   answerProofInput,
   MOBILE_CHANNEL_LABEL,
   MOBILE_PROTOCOL_VERSION,
+  MOBILE_REVOCATION_CHALLENGE_BYTES,
   offerProofInput,
+  revocationAnswerProofInput,
+  revocationChallengeInput,
+  revocationKeyInput,
+  revokedMobileSdp,
   type MobileAction,
   type MobileConnectAnswer,
   type MobileConnectOffer,
@@ -47,7 +52,7 @@ function webRtcEvents(target: RTCPeerConnection | DataChannel): NativeWebRtcEven
 }
 
 export class MobileConnectionError extends Error {
-  constructor(message: string, readonly code: 'offline' | 'pairing' | 'protocol' = 'offline') {
+  constructor(message: string, readonly code: 'offline' | 'pairing' | 'pairing-rejected' | 'protocol' = 'offline') {
     super(message);
     this.name = 'MobileConnectionError';
   }
@@ -155,6 +160,8 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
   endpoint: string;
 }> {
   const hasPublic = attempts.some(route => route.public);
+  const revocationKey = prove(invite.secret, revocationKeyInput(invite.host.id, invite.credentialId));
+  const revokedSdp = revokedMobileSdp(sdp);
   let localRejected = false;
   let publicRejected = false;
   let publicHostUnavailable = false;
@@ -164,14 +171,18 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
   for (const { endpoint, public: publicSignal, timeout, retry } of attempts) {
     if (signal.aborted) break;
     if (retry && !localHeadStartExpired) continue;
-    const input: Omit<MobileConnectOffer, 'proof'> = {
+    const proposal: Omit<MobileConnectOffer, 'proof' | 'nonce'> = {
       v: MOBILE_PROTOCOL_VERSION,
       hostId: invite.host.id,
       credentialId: invite.credentialId,
       deviceName: Platform.OS === 'ios' ? 'Muster · iOS' : 'Muster · Android',
-      nonce: randomHex(32),
       sdp
     };
+    // The v1 nonce keeps its 32-byte shape. A tag over the fresh prefix opts
+    // into a verified refusal. Old hosts treat the whole value as opaque.
+    const challenge = randomHex(MOBILE_REVOCATION_CHALLENGE_BYTES);
+    const nonce = challenge + prove(revocationKey, revocationChallengeInput(proposal, challenge)).slice(0, challenge.length);
+    const input: Omit<MobileConnectOffer, 'proof'> = { ...proposal, nonce };
     const offer: MobileConnectOffer = { ...input, proof: prove(invite.secret, offerProofInput(input)) };
     const request = scopedTimeout(signal, timeout);
     try {
@@ -206,16 +217,25 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
           !mobilePlatform(host.platform) || typeof answer.proof !== 'string' || typeof answer.sdp !== 'string') {
         throw new MobileConnectionError('电脑身份与配对码不匹配，请重新配对。', 'protocol');
       }
-      assertDirectSdp(answer.sdp);
       const signed: Omit<MobileConnectAnswer, 'proof'> = {
         v: MOBILE_PROTOCOL_VERSION, sdp: answer.sdp, host: { id: host.id, name: host.name, platform: host.platform }
       };
+      if (signed.sdp === revokedSdp) {
+        if (matchesProof(answer.proof, prove(revocationKey, revocationAnswerProofInput(offer, signed)))) {
+          throw new MobileConnectionError('电脑已撤销这台手机的授权，请重新配对。', 'pairing');
+        }
+        throw new MobileConnectionError('电脑提供的连接证明无法验证，请重新配对。', 'protocol');
+      }
+      assertDirectSdp(answer.sdp);
       if (!matchesProof(answer.proof, prove(invite.secret, answerProofInput(offer, signed)))) {
         throw new MobileConnectionError('电脑提供的连接证明无法验证，请重新配对。', 'protocol');
       }
       return { answer: { ...signed, proof: answer.proof }, endpoint };
     } catch (error) {
-      if (error instanceof MobileConnectionError) invalidAnswer = error;
+      if (error instanceof MobileConnectionError) {
+        if (error.code === 'pairing') throw error;
+        invalidAnswer = error;
+      }
       // An unavailable or untrusted route leaves other advertised paths usable.
     } finally {
       if (timeout === LOCAL_HEAD_START_MS) localHeadStartExpired = request.expired;
@@ -226,7 +246,7 @@ async function signalHost(invite: MobileInvite, sdp: string, attempts: readonly 
     // An old LAN address can now belong to another desktop. Its response
     // cannot permanently suppress retries to the configured public service.
     if (publicRejected || (!hasPublic && localRejected)) {
-      throw new MobileConnectionError('配对码已过期，或这台电脑已撤销手机的授权。', 'pairing');
+      throw new MobileConnectionError('电脑拒绝了配对请求。请检查电脑上的授权，或重新生成配对码。', 'pairing-rejected');
     }
     if (invalidAnswer) throw invalidAnswer;
     if (publicHostTimedOut) throw new MobileConnectionError('公网信令已收到请求，但电脑未及时响应。请检查电脑的网络后重试。');

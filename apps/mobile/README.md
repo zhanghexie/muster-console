@@ -120,6 +120,26 @@ HTTPS 端点完整返回 APK 和清单，响应使用原始字节，不跳转。
 
 用包含手机配对功能的桌面工作台打开「设置 → 远程访问 → Muster 手机 App」，生成配对码。手机到「联系人 → 添加设备」扫码或粘贴链接。一台手机可绑定多个独立宿主。
 
+## Android 真机验收记录
+
+用 USB 连接开启了调试的实体手机，在手机上确认授权。准备已安装的候选 APK、桌面端正在运行的完整 Git 提交号和演示会话。从手机工程目录运行以下命令，将 APK 路径和提交号换成实际值。接多部手机时用 `--serial` 选中本次测试设备。ADB 位于自定义目录或使用其他端口时，分别用 `--adb` 或 `--adb-port` 指定。
+
+```sh
+node scripts/android-device-acceptance.mjs --apk "android/app/build/outputs/apk/release/app-release.apk" --desktop-commit 完整提交号 --phase baseline
+```
+
+在同一次验收中按下面的阶段采样；每次输出一行 JSON，保存后可一起交回核对。
+
+| 阶段 | 操作 |
+|---|---|
+| `baseline` | 在 Wi‑Fi 上配对隔离桌面，发送一条演示消息，确认收到本轮生成的新回复后采样。 |
+| `cellular` | 关闭手机 Wi‑Fi 和 VPN，桌面留在另一网络。发送新的演示消息，核对回复后用 `--vpn off` 和 `--reply received` 采样。未收到时用 `--reply missed`。 |
+| `locked`、`recovered` | 开启「锁屏保持连接」，保持屏幕关闭并记录持续时间。锁屏期间由桌面生成新的演示回复。采集锁屏状态，再解锁确认该回复、沿用原配对以及可以继续发送。 |
+| `cold-offline` | 确认收到回复后关闭两路网络，从系统停止 App 再重新打开。确认仍能读到已下载的回复后采样。 |
+| `update-before`、`update-after` | 在直装渠道触发覆盖安装前后各采样。两次分别提供当时安装的候选 APK，另用演示回复确认原配对仍可用。 |
+
+脚本核对手机上已安装的 APK 字节；两边 SHA‑256 不符或无法读取时会退出并给出原因。系统字段只记录默认网络类型、唤醒状态、深度闲置、省电、是否接电、前台连接服务和构建身份；无法识别的字段保持未知。`operatorReported` 记录手工核对的 VPN 和演示回复结果。记录可以用于定位失效阶段，完整验收还需确认实际运营商和手机的电源策略。如果需要验证自然进入深度闲置，可在锁屏期间拔线、记录经过时间并核对新回复，再接回 USB 采集恢复后的状态。 [ADB 官方文档](https://developer.android.com/tools/adb) · [Doze 测试说明](https://developer.android.com/training/monitoring-device-state/doze-standby#testing_doze)
+
 ## 开发检查
 
     npm run typecheck

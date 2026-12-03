@@ -22,7 +22,7 @@ const secureKey = (scope: string) => 'muster.mobile.offline.v1.' + scope;
 const digest = (bytes: Uint8Array) => Buffer.from(sha256(bytes)).toString('hex');
 const threadKey = (target: MobileTarget) => digest(Buffer.from(JSON.stringify([target.kind, target.id])));
 const aad = (scope: string, key: string) => Uint8Array.from(Buffer.from(`${DIRECTORY}:${scope}:${key}`));
-const RECORD = /^([a-f\d]{64})\.(snapshot|recents|(?:draft-)?[a-f\d]{64}|(?:image|avatar)-[a-f\d]{64}-[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
+const RECORD = /^([a-f\d]{64})\.(snapshot|recents|(?:(?:draft|send)-)?[a-f\d]{64}|(?:image|avatar)-[a-f\d]{64}-[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
 const THREAD_MARKER = /^([a-f\d]{64}\.[a-f\d]{64})\.removed$/;
 const KEY_DATA = /^[a-f\d]{64}$/;
 const AES_OVERHEAD = 28;
@@ -33,6 +33,11 @@ const DRAFT_RECORD_BYTES = 80 * 1024;
 const DRAFT_TOTAL_BYTES = 4 * 1024 * 1024;
 const DRAFT_ENTRIES = 64;
 const EMPTY_DRAFT_BYTES = Buffer.byteLength(JSON.stringify({ type: 'draft', text: '' })) + AES_OVERHEAD;
+const EMPTY_SEND_BYTES = Buffer.byteLength(JSON.stringify({ type: 'sends', attempts: [] })) + AES_OVERHEAD;
+export const TEXT_SEND_ATTEMPT_LIMIT = 64;
+const TEXT_SEND_RECORD_BYTES = 8 * 1024;
+const TEXT_SEND_TOTAL_BYTES = 4 * 1024 * 1024;
+const TXT_SEND_FAILURE = '无法保存本机发送状态，草稿已保留。';
 const MEDIA_LIMITS = { bytes: 48 * 1024 * 1024, entries: 96 };
 const LIMITS = {
   totalBytes: 24 * 1024 * 1024,
@@ -45,7 +50,9 @@ const LIMITS = {
 
 type RecentDismissals = ReadonlyArray<readonly [string, number]>;
 type DraftRecord = { type: 'draft'; text: string };
-type CachedValue = MobileSnapshot | MobileThread | DraftRecord | { type: 'recents'; entries: RecentDismissals };
+export type TextSendAttempt = { fingerprint: string; id: string };
+type SendRecord = { type: 'sends'; attempts: readonly TextSendAttempt[] };
+type CachedValue = MobileSnapshot | MobileThread | DraftRecord | SendRecord | { type: 'recents'; entries: RecentDismissals };
 export type ReceivedMediaAction = Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>;
 // The format index is the first byte of the encrypted media payload.
 const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
@@ -57,6 +64,15 @@ const idOf = (scope: string, key: string) => `${scope}.${key}`;
 const isMediaKey = (key: string) => key.startsWith('image-') || key.startsWith('avatar-');
 const isDraftKey = (key: string) => key.startsWith('draft-');
 const draftKey = (target: MobileTarget) => 'draft-' + threadKey(target);
+const isSendKey = (key: string) => key.startsWith('send-');
+const sendKey = (target: MobileTarget) => 'send-' + threadKey(target);
+
+function validTextSendAttempts(attempts: readonly TextSendAttempt[]): boolean {
+  return Array.isArray(attempts) && attempts.length <= TEXT_SEND_ATTEMPT_LIMIT &&
+    attempts.every(item => typeof item?.fingerprint === 'string' && KEY_DATA.test(item.fingerprint) &&
+      typeof item.id === 'string' && /^[a-f\d]{32}$/.test(item.id)) &&
+    new Set(attempts.map(item => item.fingerprint)).size === attempts.length;
+}
 
 function mediaKey(action: ReceivedMediaAction): string {
   const image = action.type === 'image';
@@ -69,6 +85,7 @@ function threadGroup(record: string): string | undefined {
   if (!scope || !key) return undefined;
   if (key.startsWith('image-')) return idOf(scope, key.slice(6, 70));
   if (isDraftKey(key)) return idOf(scope, key.slice(6));
+  if (isSendKey(key)) return idOf(scope, key.slice(5));
   if (KEY_DATA.test(key)) return idOf(scope, key);
   return undefined;
 }
@@ -296,6 +313,17 @@ export class ConversationCache {
       text.length <= MOBILE_DRAFT_TEXT_LIMIT ? encode({ type: 'draft', text }) : undefined, '草稿未能保存到手机。');
   }
 
+  async readTextSendAttempts(scope: MobileCacheScope, target: MobileTarget): Promise<readonly TextSendAttempt[]> {
+    const record = await this.readJson(scope, sendKey(target), (data): data is SendRecord =>
+      data.type === 'sends' && validTextSendAttempts(data.attempts), '无法读取本机发送状态，草稿已保留。');
+    return record?.attempts ?? [];
+  }
+
+  writeTextSendAttempts(scope: MobileCacheScope, target: MobileTarget, attempts: readonly TextSendAttempt[]): Promise<void> {
+    return this.write(scope, sendKey(target), () => validTextSendAttempts(attempts) ? encode({ type: 'sends', attempts }) : undefined,
+      TXT_SEND_FAILURE);
+  }
+
   async readRecentDismissals(scope: MobileCacheScope): Promise<RecentDismissals | undefined> {
     const data = await this.readJson(scope, 'recents', (data): data is Extract<CachedValue, { type: 'recents' }> =>
       data.type === 'recents' && validDismissals(data.entries));
@@ -308,14 +336,16 @@ export class ConversationCache {
       '无法保存最近对话设置，请重试。');
   }
 
-  private readJson<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T): Promise<T | undefined> {
+  private readJson<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T,
+    failureMessage?: string): Promise<T | undefined> {
     return this.read(scope, key, plaintext => {
       const data = JSON.parse(Buffer.from(plaintext).toString('utf8')) as CachedValue;
       return data && valid(data) ? data : undefined;
-    });
+    }, failureMessage);
   }
 
-  private read<T>(scope: MobileCacheScope, key: string, decode: (plaintext: Uint8Array) => T | undefined): Promise<T | undefined> {
+  private read<T>(scope: MobileCacheScope, key: string, decode: (plaintext: Uint8Array) => T | undefined,
+    failureMessage?: string): Promise<T | undefined> {
     const scopeToken = scopeId(scope);
     const generation = scopeToken && this.scopes.get(scopeToken);
     if (!scopeToken || !generation) return Promise.resolve(undefined);
@@ -326,7 +356,11 @@ export class ConversationCache {
       const entry = this.entries.get(id);
       if (!entry || !unchanged() || (group && this.threadWasRemoved(group))) return undefined;
       const encryptionKey = await this.key(scopeToken, generation, false);
-      if (!encryptionKey || !unchanged()) return undefined;
+      if (!unchanged()) return undefined;
+      if (!encryptionKey) {
+        if (failureMessage) throw new Error(failureMessage);
+        return undefined;
+      }
       let data: T | undefined;
       let plaintext: Uint8Array;
       try {
@@ -335,6 +369,7 @@ export class ConversationCache {
         data = decode(plaintext);
         if (data === undefined) throw new Error('Invalid offline cache record');
       } catch {
+        if (failureMessage) throw new Error(failureMessage);
         this.entries.delete(id);
         this.remove(entry.file);
         return undefined;
@@ -349,7 +384,10 @@ export class ConversationCache {
       catch { this.remove(next); }
       entry.touched = touched;
       return unchanged() ? data : undefined;
-    }).catch(() => undefined);
+    }).catch(() => {
+      if (failureMessage) throw new Error(failureMessage);
+      return undefined;
+    });
   }
 
   private write(scope: MobileCacheScope, key: string, prepare: () => Uint8Array | undefined, failureMessage?: string): Promise<void> {
@@ -366,14 +404,15 @@ export class ConversationCache {
       const data = prepare();
       if (!data || data.length > this.recordLimit(key)) return unavailable();
       const removed = group && this.threadWasRemoved(group) ? group : undefined;
-      if (removed && (media || isDraftKey(key) || !this.purgeThreadFiles(removed))) return unavailable();
+      if (removed && (media || isDraftKey(key) || isSendKey(key) || !this.purgeThreadFiles(removed))) return unavailable();
       const checksum = media ? undefined : digest(data);
       const current = this.entries.get(id);
       if (checksum && current?.checksum === checksum && current.file.exists) return;
       const expectedSize = data.length + AES_OVERHEAD;
-      if (isDraftKey(key) && expectedSize === EMPTY_DRAFT_BYTES && !current) return;
+      if ((isDraftKey(key) && expectedSize === EMPTY_DRAFT_BYTES || isSendKey(key) && expectedSize === EMPTY_SEND_BYTES) && !current) return;
       const byteLimit = media ? this.mediaLimits.bytes : isDraftKey(key) ? DRAFT_TOTAL_BYTES : this.limits.totalBytes;
       if (key === 'recents' ? !this.recentSpace(id, expectedSize) : expectedSize > byteLimit) return unavailable();
+      if (isSendKey(key) && !this.sendSpace(id, expectedSize)) return unavailable();
       const encryptionKey = await this.key(scopeToken, generation, true);
       if (!encryptionKey || !unchanged()) return unavailable();
       const sealed = await aesEncryptAsync(data, encryptionKey, { additionalData: aad(scopeToken, key) });
@@ -436,6 +475,7 @@ export class ConversationCache {
   private recordLimit(key: string): number {
     if (key === 'recents') return RECENTS_PER_SCOPE_BYTES;
     if (isDraftKey(key)) return DRAFT_RECORD_BYTES;
+    if (isSendKey(key)) return TEXT_SEND_RECORD_BYTES;
     if (isMediaKey(key)) return MOBILE_IMAGE_MAX_BYTES + 1;
     return key === 'snapshot' ? this.limits.snapshotBytes : this.limits.threadBytes;
   }
@@ -474,18 +514,26 @@ export class ConversationCache {
     return total <= RECENTS_TOTAL_BYTES;
   }
 
+  private sendSpace(id: string, proposed: number): boolean {
+    if (proposed === EMPTY_SEND_BYTES) return true;
+    let total = proposed;
+    for (const [key, entry] of this.entries) if (isSendKey(entry.key) && key !== id) total += entry.size;
+    return total <= TEXT_SEND_TOTAL_BYTES;
+  }
+
   private prune(): void {
     if (this.clearStale()) {
       for (const [id, entry] of this.entries) {
         // Keep the encrypted empty record until all older draft copies have
         // been removed. A restart can then never recover a sent draft.
-        if (isDraftKey(entry.key) && entry.size === EMPTY_DRAFT_BYTES && deleteFile(entry.file)) this.entries.delete(id);
+        const empty = isDraftKey(entry.key) && entry.size === EMPTY_DRAFT_BYTES || isSendKey(entry.key) && entry.size === EMPTY_SEND_BYTES;
+        if (empty && deleteFile(entry.file)) this.entries.delete(id);
       }
     }
     const entries = [...this.entries.entries()].sort(([, a], [, b]) => a.touched - b.touched);
     this.pruneRecords(entries.filter(([, entry]) => isMediaKey(entry.key)), this.mediaLimits.bytes, this.mediaLimits.entries);
     this.pruneRecords(entries.filter(([, entry]) => isDraftKey(entry.key) && entry.size !== EMPTY_DRAFT_BYTES), DRAFT_TOTAL_BYTES, DRAFT_ENTRIES);
-    const oldest = entries.filter(([, entry]) => entry.key !== 'recents' && !isMediaKey(entry.key) && !isDraftKey(entry.key));
+    const oldest = entries.filter(([, entry]) => entry.key !== 'recents' && !isMediaKey(entry.key) && !isDraftKey(entry.key) && !isSendKey(entry.key));
     let bytes = oldest.reduce((total, [, entry]) => total + entry.size, 0);
     let threads = oldest.filter(([, entry]) => entry.key !== 'snapshot').length;
     let count = oldest.length;

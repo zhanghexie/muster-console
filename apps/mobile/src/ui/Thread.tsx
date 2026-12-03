@@ -378,7 +378,8 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   }
 
   return (
-    <ThreadComposer colors={colors} model={model} thread={thread} available={available} initialDraft={initialDraft} rememberDraft={rememberDraft}
+    <ThreadComposer colors={colors} model={model} thread={thread} available={available} connecting={device?.state === 'connecting'}
+      initialDraft={initialDraft} rememberDraft={rememberDraft}
       dismissOverlay={dismissOverlay} error={error} setError={setError} onSent={() => jumpToLatest(false)}>
         <DetailHeader colors={colors} title={detail?.title || (thread.ref.kind === 'agent' ? '调度对话' : 'Worker 会话')}
           detail={detail?.workspaceName ? `${thread.hostName} · ${detail.workspaceName}` : thread.hostName}

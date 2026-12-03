@@ -2,6 +2,7 @@ import type { MobileAction, MobileConversation, MobileSnapshot, MobileThread } f
 import { formatMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { MobileActionError, MobileConnectionError } from '../connection';
 import { MobileController } from '../controller';
+import type { TextSendAttempt } from '../conversationCache';
 import type { MobileThreadRef } from '../model';
 
 const mockConnect = jest.fn();
@@ -12,6 +13,9 @@ const mockSnapshot = jest.fn();
 const mockThread = jest.fn();
 const mockReadDraft = jest.fn();
 const mockWriteDraft = jest.fn();
+const mockReadTextSendAttempts = jest.fn();
+const mockWriteTextSendAttempts = jest.fn();
+const mockRandomId = jest.fn();
 const mockDismissals = jest.fn();
 const mockSaveDismissals = jest.fn();
 const mockForget = jest.fn();
@@ -31,7 +35,7 @@ jest.mock('../connection', () => ({
     constructor(message: string, reason: string) { super(message); this.code = reason; }
   },
   connectMobileHost: (...args: unknown[]) => mockConnect(...args),
-  randomHex: () => 'a'.repeat(32),
+  randomHex: () => mockRandomId(),
 }));
 jest.mock('../credentials', () => ({
   readHosts: () => mockReadHosts(),
@@ -46,6 +50,7 @@ jest.mock('../receivedImages', () => ({ ReceivedImages: class {
   load = mockLoadImages;
 } }));
 jest.mock('../conversationCache', () => ({
+  TEXT_SEND_ATTEMPT_LIMIT: 64,
   ConversationCache: class {
     initialize = mockInitialize;
     allow = jest.fn();
@@ -53,6 +58,8 @@ jest.mock('../conversationCache', () => ({
     readThread = mockThread;
     readDraft = mockReadDraft;
     writeDraft = mockWriteDraft;
+    readTextSendAttempts = mockReadTextSendAttempts;
+    writeTextSendAttempts = mockWriteTextSendAttempts;
     readRecentDismissals = mockDismissals;
     writeRecentDismissals = mockSaveDismissals;
     forget = mockForget;
@@ -110,6 +117,9 @@ beforeEach(() => {
   mockThread.mockResolvedValue(thread);
   mockReadDraft.mockResolvedValue(undefined);
   mockWriteDraft.mockResolvedValue(undefined);
+  mockReadTextSendAttempts.mockResolvedValue([]);
+  mockWriteTextSendAttempts.mockResolvedValue(undefined);
+  mockRandomId.mockReset().mockReturnValue('a'.repeat(32));
   mockDismissals.mockResolvedValue(undefined);
   mockSaveDismissals.mockResolvedValue(undefined);
   mockForget.mockResolvedValue(undefined);
@@ -169,6 +179,21 @@ test('a revoked pairing removes cached history from the model and erases the cac
   expect(mockMarkRevoked).toHaveBeenCalledWith(invite(host));
   expect(mockForgetImages).toHaveBeenCalledWith({ hostId: host, credentialId: invite(host).credentialId });
   expect(mockConnect).toHaveBeenCalledTimes(1);
+});
+
+test('an unverified pairing rejection keeps the desktop, transcript and offline cache retryable', async () => {
+  mockConnect.mockRejectedValue(new MobileConnectionError('电脑未接受配对，请检查桌面端。', 'pairing-rejected'));
+  mockReadDraft.mockResolvedValue('已经保存的草稿');
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await expect(client.getSnapshot().retryHost(host)).rejects.toThrow('电脑未接受配对');
+  expect(client.getSnapshot().devices[0]?.state).toBe('offline');
+  expect(client.getSnapshot().thread?.data?.messages).toEqual(thread.messages);
+  expect(client.getSnapshot().draftText(ref)).toBe('已经保存的草稿');
+  expect(mockMarkRevoked).not.toHaveBeenCalled();
+  expect(mockForget).not.toHaveBeenCalled();
+  expect(mockForgetImages).not.toHaveBeenCalled();
 });
 
 test('clears only the unavailable thread when the authenticated host returns not_found', async () => {
@@ -471,6 +496,68 @@ test('a send pressed before the Android network event uses the new authenticated
   client.updateNetworkRoute(route);
   expect(mockConnect).toHaveBeenCalledTimes(2);
   client.setForeground(false);
+});
+
+test('one admitted text send keeps waiting through no default route and a superseded Android handshake', async () => {
+  jest.useFakeTimers();
+  const initial = { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()) };
+  const onCellular = jest.fn((_invite: MobileInvite, signal: AbortSignal) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new MobileConnectionError('网络变更')), { once: true });
+  }));
+  const final = { online: true, close: jest.fn(), request: jest.fn(async (action: MobileAction) =>
+    action.type === 'send' ? { type: 'receipt' } : snapshot()) };
+  const result = (connection: typeof initial | typeof final) => ({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  mockConnect.mockResolvedValueOnce(result(initial)).mockImplementationOnce(onCellular).mockResolvedValueOnce(result(final));
+  const client = new MobileController();
+  client.updateNetworkRoute('old-wifi');
+  await client.start();
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  client.updateNetworkRoute(null);
+  const sending = client.getSnapshot().send(ref, '连续换网时仍是一次发送');
+  const completed = expect(sending).resolves.toBeUndefined();
+  client.updateNetworkRoute('cellular');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(onCellular).toHaveBeenCalledTimes(1);
+  client.updateNetworkRoute('new-wifi');
+  await completed;
+  expect(final.request.mock.calls.filter(([action]) => action.type === 'send')).toHaveLength(1);
+  expect(mockConnect).toHaveBeenCalledTimes(3);
+  client.setForeground(false);
+});
+
+test('an unconfirmed text send reuses its ID after a phone restart and a confirmed repeat gets a new ID', async () => {
+  const firstId = '1'.repeat(32);
+  const nextId = '2'.repeat(32);
+  mockRandomId.mockReturnValueOnce(firstId).mockReturnValueOnce(nextId);
+  let stored: readonly TextSendAttempt[] = [];
+  mockReadTextSendAttempts.mockImplementation(async () => stored);
+  mockWriteTextSendAttempts.mockImplementation(async (_scope, _target, attempts: readonly TextSendAttempt[]) => { stored = attempts; });
+  const accepted = new Set<string>();
+  const connection = { online: true, close: jest.fn(), request: jest.fn(async (action: MobileAction, id?: string) => {
+    if (action.type !== 'send' || !id) return action.type === 'thread' ? thread : snapshot();
+    expect(stored.some(attempt => attempt.id === id)).toBe(true);
+    const receivedBefore = accepted.has(id);
+    accepted.add(id);
+    if (!receivedBefore && id === firstId) throw new MobileActionError('回执已丢失', 'failed');
+    return { type: 'receipt' };
+  }) };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const start = async () => {
+    const client = new MobileController();
+    await client.start();
+    await client.getSnapshot().retryHost(host);
+    return client;
+  };
+  const first = await start();
+  await expect(first.getSnapshot().send(ref, '同一条正文')).rejects.toThrow('未收到电脑确认');
+  const restarted = await start();
+  await restarted.getSnapshot().send(ref, '同一条正文');
+  expect(accepted).toEqual(new Set([firstId]));
+  expect(stored).toEqual([]);
+  await restarted.getSnapshot().send(ref, '同一条正文');
+  expect(accepted).toEqual(new Set([firstId, nextId]));
+  expect(connection.request.mock.calls.filter(([action]) => action.type === 'send').map(([, id]) => id)).toEqual([firstId, firstId, nextId]);
 });
 
 test('no Android default route pauses retries, preserves offline history, and restoring a route reconnects both hosts', async () => {

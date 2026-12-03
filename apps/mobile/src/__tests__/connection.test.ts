@@ -2,7 +2,9 @@ import { Buffer } from 'buffer';
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  MOBILE_PROTOCOL_VERSION, answerProofInput, offerProofInput, type MobileConnectAnswer, type MobileConnectOffer
+  MOBILE_PROTOCOL_VERSION, MOBILE_REVOCATION_CHALLENGE_BYTES, answerProofInput, offerProofInput,
+  revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
+  type MobileConnectAnswer, type MobileConnectOffer
 } from '@muster/mobile-protocol';
 import { formatMobileInvite, packMobileFrames, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { connectMobileHost } from '../connection';
@@ -45,7 +47,7 @@ class MockChannel extends MockEvents {
   send() {}
 }
 
-const OFFER = 'v=0\r\ns=phone\r\n';
+const OFFER = 'v=0\r\ns=phone\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n';
 const ANSWER = 'v=0\r\ns=paired-desktop\r\n';
 const LAN = 'http://192.168.1.30:7331/mobile/v1/connect';
 const SECOND_LAN = 'http://10.1.1.30:7331/mobile/v1/connect';
@@ -105,13 +107,34 @@ function response(status: number, data: unknown): Response {
     text: async () => JSON.stringify(data) } as unknown as Response;
 }
 
-function answer(init: RequestInit | undefined, signed = true) {
+function sign(key: string, content: string) {
+  return Buffer.from(hmac(sha256, Buffer.from(key, 'hex'), Buffer.from(content))).toString('hex');
+}
+
+function readOffer(init: RequestInit | undefined): MobileConnectOffer {
   const offer = JSON.parse(String(init?.body)) as MobileConnectOffer;
   const { proof, ...input } = offer;
-  const sign = (text: string) => Buffer.from(hmac(sha256, Buffer.from(secret, 'hex'), Buffer.from(text))).toString('hex');
-  expect(proof).toBe(sign(offerProofInput(input)));
+  expect(proof).toBe(sign(secret, offerProofInput(input)));
+  const key = sign(secret, revocationKeyInput(offer.hostId, offer.credentialId));
+  const split = MOBILE_REVOCATION_CHALLENGE_BYTES * 2;
+  const tag = sign(key, revocationChallengeInput(offer, offer.nonce.slice(0, split))).slice(0, split);
+  expect(offer.nonce.slice(split)).toBe(tag);
+  return offer;
+}
+
+function answer(init: RequestInit | undefined, signed = true) {
+  const offer = readOffer(init);
   const data: Omit<MobileConnectAnswer, 'proof'> = { v: MOBILE_PROTOCOL_VERSION, host, sdp: ANSWER };
-  return response(200, { ...data, proof: signed ? sign(answerProofInput(offer, data)) : 'd'.repeat(64) });
+  return response(200, { ...data, proof: signed ? sign(secret, answerProofInput(offer, data)) : 'd'.repeat(64) });
+}
+
+function refusal(init: RequestInit | undefined, valid = true) {
+  const offer = readOffer(init);
+  const key = sign(secret, revocationKeyInput(offer.hostId, offer.credentialId));
+  const sdp = revokedMobileSdp(offer.sdp)!;
+  const data: Omit<MobileConnectAnswer, 'proof'> = { v: MOBILE_PROTOCOL_VERSION, host, sdp };
+  const proof = valid ? sign(key, revocationAnswerProofInput(offer, data)) : sign(secret, answerProofInput(offer, data));
+  return response(200, { ...data, proof });
 }
 
 function untilAbort(init: RequestInit | undefined): Promise<Response> {
@@ -187,13 +210,37 @@ test('public outage leaves a full attempt for a LAN route that outlasted its hea
 test.each([
   ['local rejection with public outage', [LAN, PUBLIC], 503, { error: 'unavailable' }, 'offline'],
   ['generic public HTTP challenge', [PUBLIC], 401, { error: 'unauthorized' }, 'offline'],
-  ['explicit public pairing rejection', [LAN, PUBLIC], 401, { error: 'pairing' }, 'pairing'],
-  ['existing LAN-only pairing rejection', [LAN], 503, { error: 'unavailable' }, 'pairing'],
+  ['unsigned public pairing rejection', [LAN, PUBLIC], 401, { error: 'pairing' }, 'pairing-rejected'],
+  ['unsigned LAN-only pairing rejection', [LAN], 503, { error: 'unavailable' }, 'pairing-rejected'],
 ] as const)('%s yields the appropriate retry state', async (_case, endpoints, publicStatus, publicBody, code) => {
   jest.spyOn(globalThis, 'fetch').mockImplementation(async endpoint =>
     endpoint === PUBLIC ? response(publicStatus, publicBody) : response(401, { error: 'pairing' }));
   await expect(connect(invite([...endpoints]))).rejects.toMatchObject({ code });
   expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+});
+
+test.each([LAN, PUBLIC])('authenticated revocation on %s ends before applying the rejected SDP', async endpoint => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => refusal(init));
+  await expect(connect(invite([endpoint]))).rejects.toMatchObject({ code: 'pairing' });
+  expect(mockAppliedAnswer).not.toHaveBeenCalled();
+  expect(mockPeerClosed).toHaveBeenCalledTimes(1);
+});
+
+test('a previously signed refusal cannot revoke a later connection attempt', async () => {
+  const intercept = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const old = refusal(init);
+    intercept.mockResolvedValue(old);
+    return old;
+  });
+  await expect(connect(invite([LAN]))).rejects.toMatchObject({ code: 'pairing' });
+  await expect(connect(invite([LAN]))).rejects.toMatchObject({ code: 'protocol' });
+  expect(mockAppliedAnswer).not.toHaveBeenCalled();
+});
+
+test('a rejected SDP with the ordinary answer proof cannot purge the pairing', async () => {
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => refusal(init, false));
+  await expect(connect(invite([LAN]))).rejects.toMatchObject({ code: 'protocol' });
+  expect(mockAppliedAnswer).not.toHaveBeenCalled();
 });
 
 test('a different desktop at the saved LAN address leaves the pairing retryable', async () => {

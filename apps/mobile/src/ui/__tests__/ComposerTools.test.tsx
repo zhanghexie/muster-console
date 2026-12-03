@@ -26,18 +26,21 @@ const options = [
   { id: 'vision', label: 'Vision One', provider: '本机', acceptsImages: true },
 ];
 
-function Fixture({ send = async () => {}, setModel = async () => {}, startAttachments = [], messages = [], dismissOverlay }: {
+function Fixture({ send = async () => {}, setModel = async () => {}, startAttachments = [], messages = [], dismissOverlay, state = 'online', allowed = true }: {
   send?: MobileModel['send']; setModel?: NonNullable<MobileModel['setModel']>; startAttachments?: MobileDraftAttachment[]; messages?: MobileMessage[];
   dismissOverlay?: RefObject<(() => boolean) | undefined>;
+  state?: MobileDevice['state'];
+  allowed?: boolean;
 }) {
   const [modelId, writeModel] = useState('default');
   const [attachments, writeAttachments] = useState<readonly MobileDraftAttachment[]>(startAttachments);
   const { colors } = useMobileTheme();
+  const currentDevice = { ...device, state };
   const data: MobileThread = { type: 'thread', target: { kind: target.kind, id: target.id }, phase: 'idle', updatedAt: 0,
-    messages, title: '调度 Agent', workspaceId: 'workspace', workspaceName: '产品', canSend: true,
+    messages, title: '调度 Agent', workspaceId: 'workspace', workspaceName: '产品', canSend: allowed,
     composer: { models: options, modelId, attachments: { maxFiles: 2, maxFileBytes: 1024, maxTotalBytes: 1800 } } };
   const model: MobileModel = {
-    ready: true, refreshing: false, devices: [device], recent: [], refresh: async () => {}, pair: async () => {},
+    ready: true, refreshing: false, devices: [currentDevice], recent: [], refresh: async () => {}, pair: async () => {},
     removeHost: async () => {}, removeRecent: async () => {}, retryHost: async () => {}, openThread: async () => {}, closeThread: () => {},
     loadOlder: async () => {}, approve: async () => {}, answer: async () => {}, draftAttachments: () => attachments,
     draftText: () => undefined, rememberDraftText: () => {},
@@ -45,7 +48,7 @@ function Fixture({ send = async () => {}, setModel = async () => {}, startAttach
     setModel: async (ref, id) => { await setModel(ref, id); writeModel(id); },
     send: async (ref, text, draft) => { await send(ref, text, draft); writeAttachments([]); },
   };
-  return <ThreadScreen model={model} thread={{ ref: target, hostName: device.name, data, loading: false }} device={device}
+  return <ThreadScreen model={model} thread={{ ref: target, hostName: device.name, data, loading: false }} device={currentDevice}
     initialDraft="" rememberDraft={() => {}} colors={colors} close={() => {}} dismissOverlay={dismissOverlay} />;
 }
 
@@ -144,4 +147,56 @@ test('switching to a text model leaves the selected image available to remove or
   expect(screen.getByTestId('composer-add-photo')).toBeDisabled();
   expect(screen.getByTestId('composer-add-file')).toBeEnabled();
   expect(screen.getByTestId('send-message')).toBeEnabled();
+});
+
+test('a text press admitted online reaches the controller if handover begins before release', async () => {
+  const send = jest.fn(async () => {});
+  const view = render(<Fixture send={send} />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), '换网前开始发送');
+  const button = screen.getByTestId('send-message');
+  const event = {
+    currentTarget: { measure: jest.fn() },
+    nativeEvent: { pageX: 10, pageY: 10 },
+    persist: jest.fn(),
+  };
+  expect(button.props.onStartShouldSetResponder()).toBe(true);
+  act(() => { button.props.onResponderGrant(event); });
+
+  view.rerender(<Fixture send={send} state="offline" />);
+  const interrupted = screen.getByTestId('send-message');
+  expect(interrupted).toBeDisabled();
+  expect(interrupted.props.onStartShouldSetResponder()).toBe(false);
+  // Release the native gesture that obtained the responder while enabled.
+  await act(async () => { interrupted.props.onResponderRelease(event); });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith(target, '换网前开始发送', undefined);
+});
+
+test('an authorized text draft is sendable during reconnect and remains busy until confirmation', async () => {
+  let finish!: () => void;
+  const send = jest.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const view = render(<Fixture send={send} />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), '恢复后发送');
+  view.rerender(<Fixture send={send} state="revoked" />);
+  expect(screen.getByTestId('send-message')).toBeDisabled();
+  view.rerender(<Fixture send={send} state="connecting" allowed={false} />);
+  expect(screen.getByTestId('send-message')).toBeDisabled();
+  view.rerender(<Fixture send={send} state="connecting" />);
+  expect(screen.getByTestId('composer-model')).toBeDisabled();
+  expect(screen.getByTestId('composer-add-attachment')).toBeDisabled();
+
+  const button = screen.getByTestId('send-message');
+  expect(button).toBeEnabled();
+  expect(button).toHaveProp('accessibilityHint', '连接恢复后发送');
+  await act(async () => { fireEvent.press(button); });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(send).toHaveBeenCalledWith(target, '恢复后发送', undefined);
+  expect(screen.getByTestId('send-message')).toHaveProp('accessibilityState', { busy: true, disabled: true });
+  await act(async () => { finish(); });
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
+});
+
+test('a reconnecting composer cannot start a send with attachments', () => {
+  render(<Fixture state="connecting" startAttachments={[report]} />);
+  expect(screen.getByTestId('send-message')).toBeDisabled();
 });

@@ -108,6 +108,33 @@ const remoteAvatar = { type: 'workspaceAvatar', target: remoteImage.target, imag
 const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAD0lEQVQImWP4v5ThPwgDABhpBUfMxB5UAAAAAElFTkSuQmCC', 'base64'));
 const media = { mimeType: 'image/png', bytes: png } as const;
 
+test('unconfirmed send identities survive a cold launch but remain scoped to the target and grant', async () => {
+  const target = { kind: 'worker', id: 'send-target' } as const;
+  const attempt = { fingerprint: '3'.repeat(64), id: '4'.repeat(32) };
+  const cache = new ConversationCache();
+  await cache.initialize([first, second, replacement]);
+  await cache.writeTextSendAttempts(first, target, [attempt]);
+  expect([...mockFiles.keys()].every(file => !file.includes(attempt.fingerprint))).toBe(true);
+  const restarted = new ConversationCache();
+  await restarted.initialize([first, second, replacement]);
+  await expect(restarted.readTextSendAttempts(first, target)).resolves.toEqual([attempt]);
+  await expect(restarted.readTextSendAttempts(replacement, target)).resolves.toEqual([]);
+  await expect(restarted.readTextSendAttempts(first, { ...target, kind: 'agent' })).resolves.toEqual([]);
+  await restarted.forgetThread(first, target);
+  await expect(restarted.readTextSendAttempts(first, target)).resolves.toEqual([]);
+});
+
+test('a corrupt unconfirmed-send record refuses to open rather than silently granting a new send identity', async () => {
+  const target = { kind: 'agent', id: 'damaged-send' } as const;
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  await cache.writeTextSendAttempts(first, target, [{ fingerprint: '1'.repeat(64), id: '2'.repeat(32) }]);
+  const file = [...mockFiles.keys()].find(name => name.includes('.send-'))!;
+  mockFiles.get(file)![0] ^= 1;
+  await expect(cache.readTextSendAttempts(first, target)).rejects.toThrow('无法读取本机发送状态');
+  expect(mockFiles.has(file)).toBe(true);
+});
+
 test('cold storage restores encrypted text drafts by exact pairing and thread, including a confirmed clear', async () => {
   const target = { kind: 'agent', id: 'draft-target' } as const;
   const worker = { ...target, kind: 'worker' } as const;

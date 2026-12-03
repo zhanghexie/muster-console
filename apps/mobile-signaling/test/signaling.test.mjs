@@ -84,6 +84,14 @@ test('authenticates upgrade, binds the registration to the routed host, and isol
   await Promise.all([register(a, HOST_A), register(b, HOST_B)]);
   const responses = await Promise.all([exchange(origin, a, offerFor(HOST_A)), exchange(origin, b, offerFor(HOST_B))]);
   assert.deepEqual(await Promise.all(responses.map(response => response.json())), [answerFor(HOST_A), answerFor(HOST_B)]);
+  // A port-zero data-channel answer carries an authenticated refusal for the
+  // handset to verify. The relay keeps the same wire shape and host socket.
+  const rejectedDataChannel = 'v=0\r\no=- 0 0 IN IP4 0.0.0.0\r\ns=-\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\nm=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\n';
+  const refusal = { ...answerFor(HOST_A), sdp: rejectedDataChannel };
+  const rejected = await exchange(origin, a, { ...offerFor(HOST_A), nonce: '1'.repeat(64) }, refusal);
+  assert.equal(rejected.status, 200);
+  assert.deepEqual(await rejected.json(), refusal);
+  assert.deepEqual(await (await exchange(origin, a, offerFor(HOST_A))).json(), answerFor(HOST_A));
   assert.equal((await post(origin, offerFor('0'.repeat(32)))).status, 503);
 });
 

@@ -4,8 +4,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RTCDataChannel, RTCPeerConnection } from 'werift';
 import {
   answerProofInput, MOBILE_CHANNEL_LABEL, MOBILE_PROTOCOL_VERSION, offerProofInput,
-  MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
-  type MobileConnectAnswer, type MobileHost, type MobileRequest, type MobileResponseResult, type MobileSnapshot, type MobileSnapshotPage
+  MOBILE_REVOCATION_CHALLENGE_BYTES, MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
+  revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
+  type MobileConnectAnswer, type MobileConnectOffer, type MobileHost, type MobileRequest, type MobileResponseResult, type MobileSnapshot, type MobileSnapshotPage
 } from '../../../packages/mobile-protocol';
 import {
   formatMobileInvite, MobileFrameReader, MOBILE_CREDENTIAL_ID, MOBILE_MAX_JSON, MOBILE_SECRET,
@@ -21,6 +22,7 @@ const MAX_SIGNAL_BYTES = 160_000;
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const MAX_PENDING_OFFERS = 16;
 const MAX_DEVICES = 128;
+const MAX_REVOKED_DEVICES = 256;
 const SNAPSHOT_LIFETIME_MS = 30_000;
 const SNAPSHOT_RETAINED_BYTES = 2 * MOBILE_SNAPSHOT_MAX_BYTES;
 
@@ -42,10 +44,13 @@ interface Credential {
   pairedAt: number;
 }
 
+type RevokedGrant = { id: string; key: string };
+
 interface StoredMobileCredentials {
   version: 1;
   hostId: string;
   credentials: Credential[];
+  revocations: RevokedGrant[];
 }
 
 export type PairedMobileDevice = Omit<Credential, 'secret'> & { connected: boolean };
@@ -72,13 +77,19 @@ function validCredential(value: unknown): value is Credential {
     typeof obj.pairedAt === 'number' && Number.isFinite(obj.pairedAt);
 }
 
+function validRevocation(value: unknown): value is RevokedGrant {
+  const item = ownObject(value);
+  return !!item && typeof item.id === 'string' && MOBILE_CREDENTIAL_ID.test(item.id) &&
+    typeof item.key === 'string' && MOBILE_SECRET.test(item.key);
+}
+
 function readCredentials(file: string): StoredMobileCredentials {
   let raw: string;
   try {
     raw = readFileSync(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { version: 1, hostId: randomBytes(16).toString('hex'), credentials: [] };
+      return { version: 1, hostId: randomBytes(16).toString('hex'), credentials: [], revocations: [] };
     }
     throw error;
   }
@@ -89,11 +100,20 @@ function readCredentials(file: string): StoredMobileCredentials {
       new Set(parsed.credentials.map(item => item.id)).size !== parsed.credentials.length) {
     throw new Error('手机配对凭据文件损坏，请检查应用诊断日志');
   }
-  return { version: 1, hostId: parsed.hostId, credentials: parsed.credentials };
+  const revocations = parsed.revocations === undefined ? [] : parsed.revocations;
+  if (!Array.isArray(revocations) || revocations.length > MAX_REVOKED_DEVICES || !revocations.every(validRevocation) ||
+      new Set([...parsed.credentials, ...revocations].map(item => item.id)).size !== parsed.credentials.length + revocations.length) {
+    throw new Error('手机配对撤销记录损坏，请检查应用诊断日志');
+  }
+  return { version: 1, hostId: parsed.hostId, credentials: parsed.credentials, revocations };
 }
 
 function computeProof(secret: string, input: string): string {
   return createHmac('sha256', Buffer.from(secret, 'hex')).update(input).digest('hex');
+}
+
+function matchesProof(actual: string, expected: string): boolean {
+  return actual.length === expected.length && timingSafeEqual(Buffer.from(actual, 'hex'), Buffer.from(expected, 'hex'));
 }
 
 function writeSignal(res: ServerResponse, status: number, body: unknown): void {
@@ -168,9 +188,11 @@ export class MobileRemoteService {
   }
 
   revoke(id: string): void {
-    const credentials = this.stored.credentials.filter(entry => entry.id !== id);
-    if (credentials.length === this.stored.credentials.length) return;
-    this.persist(credentials);
+    const grant = this.stored.credentials.find(entry => entry.id === id);
+    if (!grant) return;
+    const key = computeProof(grant.secret, revocationKeyInput(this.host.id, id));
+    const revocations = [...this.stored.revocations.slice(1 - MAX_REVOKED_DEVICES), { id, key }];
+    this.persist(this.stored.credentials.filter(entry => entry.id !== id), revocations);
     for (const peer of this.peers) if (peer.id === id) this.drop(peer);
   }
 
@@ -211,9 +233,8 @@ export class MobileRemoteService {
       for (const [nonce, expiry] of this.seenNonces) if (expiry <= now) this.seenNonces.delete(nonce);
       const nonce = offer.credentialId + ':' + offer.nonce;
       const secret = this.secretFor(offer.credentialId);
-      if (!secret || !timingSafeEqual(Buffer.from(offer.proof, 'hex'), Buffer.from(computeProof(secret, offerProofInput(offer)), 'hex'))) {
-        return rejected(401, 'pairing');
-      }
+      if (!secret) return this.rejectPairing(offer);
+      if (!matchesProof(offer.proof, computeProof(secret, offerProofInput(offer)))) return rejected(401, 'pairing');
       if (this.seenNonces.has(nonce)) return rejected(409, 'nonce');
       if (this.seenNonces.size >= 2048 || this.creating + this.peers.size - this.active.size >= MAX_PENDING_OFFERS) {
         return rejected(429, 'busy');
@@ -223,9 +244,8 @@ export class MobileRemoteService {
       let peer: Peer | undefined;
       try {
         const { RTCPeerConnection } = await import('werift');
-        if (!this.work.accepting || this.secretFor(offer.credentialId) !== secret) {
-          return rejected(401, 'pairing');
-        }
+        if (!this.work.accepting) return rejected(503, 'unavailable');
+        if (this.secretFor(offer.credentialId) !== secret) return this.rejectPairing(offer);
         const pc = new RTCPeerConnection({
           iceServers: this.stunUrls.map(urls => ({ urls })),
           iceUseDefaultStunServer: false,
@@ -244,7 +264,11 @@ export class MobileRemoteService {
         await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
         await pc.setLocalDescription(await pc.createAnswer());
         const sdp = pc.localDescription?.sdp;
-        if (!sdp || !this.peers.has(connection) || this.secretFor(offer.credentialId) !== secret) {
+        if (this.secretFor(offer.credentialId) !== secret) {
+          this.drop(connection);
+          return this.rejectPairing(offer);
+        }
+        if (!sdp || !this.peers.has(connection)) {
           this.drop(connection);
           return rejected(409, 'connection');
         }
@@ -260,6 +284,19 @@ export class MobileRemoteService {
     });
   }
 
+  private rejectPairing(offer: MobileConnectOffer): { status: number; body: unknown } {
+    const declined = { status: 401, body: { error: 'pairing' } };
+    const grant = this.stored.revocations.find(entry => entry.id === offer.credentialId);
+    if (!grant) return declined;
+    const split = MOBILE_REVOCATION_CHALLENGE_BYTES * 2;
+    const tag = computeProof(grant.key, revocationChallengeInput(offer, offer.nonce.slice(0, split))).slice(0, split);
+    if (!matchesProof(offer.nonce.slice(split), tag)) return declined;
+    const sdp = revokedMobileSdp(offer.sdp);
+    if (!sdp) return declined;
+    const answer: Omit<MobileConnectAnswer, 'proof'> = { v: MOBILE_PROTOCOL_VERSION, host: this.host, sdp };
+    return { status: 200, body: { ...answer, proof: computeProof(grant.key, revocationAnswerProofInput(offer, answer)) } };
+  }
+
   private secretFor(id: string): string | undefined {
     const paired = this.stored.credentials.find(entry => entry.id === id);
     if (paired) return paired.secret;
@@ -267,8 +304,8 @@ export class MobileRemoteService {
     return invite && invite.id === id && invite.expiresAt > Date.now() ? invite.secret : undefined;
   }
 
-  private persist(credentials: Credential[]): void {
-    const next: StoredMobileCredentials = { ...this.stored, credentials };
+  private persist(credentials: Credential[], revocations = this.stored.revocations): void {
+    const next: StoredMobileCredentials = { ...this.stored, credentials, revocations };
     writeTextAtomicSync(this.file, JSON.stringify(next), { mode: 0o600 });
     this.stored = next;
   }

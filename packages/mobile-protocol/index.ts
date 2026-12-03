@@ -238,6 +238,35 @@ export interface MobileConnectAnswer {
   proof: string;
 }
 
+export const MOBILE_REVOCATION_CHALLENGE_BYTES = 16;
+
+export function revocationKeyInput(hostId: string, credentialId: string): string {
+  return JSON.stringify(['muster-mobile-revocation-key-v1', hostId, credentialId]);
+}
+
+export function revocationChallengeInput(
+  offer: Pick<MobileConnectOffer, 'v' | 'hostId' | 'credentialId' | 'deviceName' | 'sdp'>, challenge: string
+): string {
+  return JSON.stringify(['muster-mobile-revocation-challenge-v1', offer.v, offer.hostId, offer.credentialId, offer.deviceName, challenge, offer.sdp]);
+}
+
+export function revocationAnswerProofInput(offer: MobileConnectOffer, answer: Omit<MobileConnectAnswer, 'proof'>): string {
+  return JSON.stringify(['muster-mobile-revocation-answer-v1', answerProofInput(offer, answer)]);
+}
+
+/** One rejected application description, without any ICE or DTLS candidate. RFC 8841 §10.3. */
+export function revokedMobileSdp(offerSdp: string): string | undefined {
+  const media = offerSdp.match(/^m=[^\r\n]+/gm);
+  if (media?.length !== 1) return undefined;
+  const application = /^m=application[ \t]+\d{1,5}[ \t]+((?:UDP\/)?DTLS\/SCTP)[ \t]+(webrtc-datachannel|\d{1,5})[ \t]*$/i.exec(media[0]!);
+  if (!application) return undefined;
+  const mid = /^a=mid:([a-zA-Z0-9_\-.]{1,64})\r?$/m.exec(offerSdp)?.[1];
+  return [
+    'v=0', 'o=- 0 0 IN IP4 0.0.0.0', 's=-', 'c=IN IP4 0.0.0.0', 't=0 0',
+    `m=application 0 ${application[1]} ${application[2]}`, ...(mid ? ['a=mid:' + mid] : []), ''
+  ].join('\r\n');
+}
+
 export function offerProofInput(offer: Omit<MobileConnectOffer, 'proof'>): string {
   return JSON.stringify(['muster-mobile-offer', offer.v, offer.hostId, offer.credentialId, offer.deviceName, offer.nonce, offer.sdp]);
 }

@@ -104,6 +104,23 @@ test('production client routes validated negotiation only to the intended host a
   assert.deepEqual(await onB.json(), answer(B));
   assert.deepEqual(calls, [[B, offer(B)]]);
 
+  const revokedHost = '3'.repeat(32);
+  const revokedAnswer = { ...answer(revokedHost), sdp: protocol.revokedMobileSdp(SDP) };
+  assert.ok(revokedAnswer.sdp);
+  const revocationClient = startMobileRendezvousClient({
+    baseUrl: relay.origin, key: KEY, hostId: revokedHost,
+    onStatus: status => states.set('revocation', status),
+    async exchangeSignal() {
+      return { status: 200, body: revokedAnswer };
+    }
+  });
+  t.after(() => revocationClient.stop());
+  await eventually(() => states.get('revocation')?.ready);
+  const refusal = await post(relay.origin, offer(revokedHost, { nonce: '3'.repeat(64) }));
+  assert.equal(refusal.status, 200);
+  assert.deepEqual(await refusal.json(), revokedAnswer);
+  revocationClient.stop();
+
   assert.equal((await post(relay.origin, offer(B, { message: 'private' }))).status, 400);
   assert.equal((await post(relay.origin, offer(B, { sdp: SDP + 'a=candidate:1 1 udp 1 127.0.0.1 9 typ relay\r\n' }))).status, 400);
   assert.equal((await post(relay.origin, { v: 1, hostId: B, type: 'snapshot' })).status, 400);

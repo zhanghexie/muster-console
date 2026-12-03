@@ -7,13 +7,14 @@ import { MobileKeyboardArea } from './MobileKeyboardArea';
 import { Glyph, Notice, errorText } from './Primitives';
 import { inputColors, layout, type MobileColors } from './theme';
 
-export function ThreadComposer({ children, colors, model, thread, available, initialDraft, rememberDraft, dismissOverlay,
+export function ThreadComposer({ children, colors, model, thread, available, connecting, initialDraft, rememberDraft, dismissOverlay,
   error, setError, onSent }: {
   children: ReactNode;
   colors: MobileColors;
   model: MobileModel;
   thread: MobileOpenThread;
   available: boolean;
+  connecting: boolean;
   initialDraft: string;
   rememberDraft: (value: string) => void;
   dismissOverlay?: RefObject<(() => boolean) | undefined>;
@@ -45,8 +46,10 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
   const acceptsImages = selectedModel?.acceptsImages !== false;
   const attachmentError = attachments.length && limits ? attachmentIssue(attachments, limits, acceptsImages) : undefined;
   const composerError = error || thread.draftSaveError || attachmentError;
-  const toolsDisabled = !canSend || sending || picking || !!changingModel;
-  const sendReady = !toolsDisabled && !attachmentError && !!(draft.trim() || attachments.length);
+  const busy = sending || picking || !!changingModel;
+  const toolsDisabled = !canSend || busy;
+  const canWaitToSendText = connecting && !attachments.length && !!thread.data?.canSend;
+  const sendReady = (canSend || canWaitToSendText) && !busy && !attachmentError && !!(draft.trim() || attachments.length);
   const chooserOpen = menu === 'models' && hasModels;
   const trayOpen = menu === 'attachments' && hasAttachments;
 
@@ -123,7 +126,10 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
     const submitted = holdDraft.current;
     const sentDraft = submitted?.text ?? initialDraft;
     const text = sentDraft.trim();
-    if (isSending.current || isPicking.current || isChangingModel.current || !canSend || attachmentError || (!text && !attachments.length)) return;
+    // An enabled Pressable can release after a route change. Let the
+    // controller settle that text send using its bounded handover wait.
+    const canSubmit = attachments.length ? canSend : !!thread.data?.canSend;
+    if (isSending.current || isPicking.current || isChangingModel.current || !canSubmit || attachmentError || (!text && !attachments.length)) return;
     setError('');
     setMenu(undefined);
     isSending.current = true;
@@ -168,6 +174,7 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
                 disabled={!trayOpen && (toolsDisabled || !canAddFiles)}
                 hint={canAddFiles ? undefined : '移除一个待发附件后可以继续添加'} /> : null}
               <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={sending && attachments.length ? '正在发送附件' : '发送消息'}
+                accessibilityHint={canWaitToSendText && sendReady ? '连接恢复后发送' : undefined}
                 accessibilityState={{ disabled: !sendReady, busy: sending }} disabled={!sendReady} onPress={() => { void send(); }}
                 style={({ pressed }) => [styles.send, { backgroundColor: sendReady || sending ? colors.action : colors.raised, opacity: pressed ? 0.83 : 1 }]}>
                 {sending ? <ActivityIndicator color={colors.onAction} size="small" /> : <Glyph name="arrow-up" color={sendReady ? colors.onAction : colors.disabled} size={23} />}

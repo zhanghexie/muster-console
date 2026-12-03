@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -44,11 +44,16 @@ function waitFor(read, reason, timeout = 8_000) {
   });
 }
 
-function makeOffer(invite, sdp) {
+function makeOffer(invite, sdp, revokeProof = false) {
   const input = {
     v: 1, hostId: invite.host.id, credentialId: invite.credentialId, deviceName: 'iOS 模拟客户端',
     nonce: randomBytes(32).toString('hex'), sdp
   };
+  if (revokeProof) {
+    const key = hmac(invite.secret, protocol.revocationKeyInput(invite.host.id, invite.credentialId));
+    const challenge = input.nonce.slice(0, protocol.MOBILE_REVOCATION_CHALLENGE_BYTES * 2);
+    input.nonce = challenge + hmac(key, protocol.revocationChallengeInput(input, challenge)).slice(0, challenge.length);
+  }
   return { ...input, proof: hmac(invite.secret, protocol.offerProofInput(input)) };
 }
 
@@ -113,6 +118,29 @@ test('staged bytes belong to the live pairing connection and remain leased until
   assert.equal(store.take(first, target, [fileId]), undefined);
 });
 
+test('revocation keeps the newest bounded proof records without retaining revoked session keys', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'muster-mobile-revocation-'));
+  try {
+    const file = path.join(dir, 'grants.json');
+    const hostId = 'd'.repeat(32);
+    const grant = { id: 'f'.repeat(32), secret: 'e'.repeat(64), name: 'Phone', pairedAt: 100 };
+    const revocations = Array.from({ length: 256 }, (_, n) => ({ id: n.toString(16).padStart(32, '0'), key: 'a'.repeat(64) }));
+    await writeFile(file, JSON.stringify({ version: 1, hostId, credentials: [grant], revocations }));
+    const service = new MobileRemoteService(file, { platform: 'darwin', name: 'Desktop' }, {
+      async dispatch() { throw new Error('Unexpected dispatch'); },
+    });
+    try {
+      service.revoke(grant.id);
+      const saved = JSON.parse(await readFile(file, 'utf8'));
+      assert.deepEqual(saved.credentials, []);
+      assert.deepEqual(saved.revocations, [
+        ...revocations.slice(1),
+        { id: grant.id, key: hmac(grant.secret, protocol.revocationKeyInput(hostId, grant.id)) },
+      ]);
+    } finally { await service.stop(); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('signed signal connects a real direct DataChannel, persists a scoped grant and revokes it', { timeout: 35_000 }, async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'muster-mobile-channel-'));
   const file = path.join(dir, 'grants.json');
@@ -148,7 +176,7 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     assert.equal(wire.parseMobileInvite(link.replace('127.0.0.1', '198.18.0.1')), null);
     assert.equal(wire.parseMobileInvite(link + '&stun=turn%3Apublic.example.com'), null);
     await client.setLocalDescription(await client.createOffer());
-    const offer = makeOffer(invite, client.localDescription.sdp);
+    const offer = makeOffer(invite, client.localDescription.sdp, true);
     assert.equal((await post(signaling.url, { ...offer, deviceName: 'Different name' })).status, 401);
     const differentHost = { ...invite, host: { ...invite.host, id: '00'.repeat(16) } };
     assert.deepEqual(await post(signaling.url, makeOffer(differentHost, client.localDescription.sdp)),
@@ -257,8 +285,30 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     } finally { await reloaded.stop(); }
     host.revoke(invite.credentialId);
     assert.deepEqual(host.list(), []);
-    assert.equal((await post(signaling.url, makeOffer(paired, offer.sdp))).status, 401);
-    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).credentials, []);
+    assert.equal((await post(signaling.url, makeOffer(paired, offer.sdp))).status, 401, 'the old v1 App still receives its expected denial');
+    const revokedStore = JSON.parse(await readFile(file, 'utf8'));
+    const revocationKey = hmac(paired.secret, protocol.revocationKeyInput(paired.host.id, paired.credentialId));
+    assert.deepEqual(revokedStore.credentials, []);
+    assert.deepEqual(revokedStore.revocations, [{ id: paired.credentialId, key: revocationKey }]);
+    assert(!JSON.stringify(revokedStore).includes(paired.secret), 'the tombstone cannot authenticate a normal data channel');
+
+    const afterRestart = new MobileRemoteService(file, { platform: 'darwin', name: '重新启动的宿主' }, operations);
+    const nextListener = await listener(afterRestart);
+    try {
+      const challenge = makeOffer(paired, offer.sdp, true);
+      assert.deepEqual(await post(nextListener.url, { ...challenge, deviceName: '另一台手机' }), { status: 401, body: { error: 'pairing' } });
+      const refusal = await post(nextListener.url, challenge);
+      assert.equal(refusal.status, 200);
+      assert.deepEqual(Object.keys(refusal.body).sort(), ['host', 'proof', 'sdp', 'v']);
+      assert.match(refusal.body.sdp, /(?:^|\r\n)m=application 0 UDP\/DTLS\/SCTP webrtc-datachannel\r\n/);
+      assert.doesNotMatch(refusal.body.sdp, /^a=(?:candidate|fingerprint|ice-)/m);
+      assert.equal(refusal.body.proof, hmac(revocationKey, protocol.revocationAnswerProofInput(challenge, refusal.body)));
+      assert.notEqual(refusal.body.proof, hmac(revocationKey, protocol.revocationAnswerProofInput(makeOffer(paired, offer.sdp, true), refusal.body)));
+      assert.deepEqual(afterRestart.list(), []);
+    } finally {
+      await nextListener.stop();
+      await afterRestart.stop();
+    }
   } finally {
     await client.close();
     await signaling.stop();
