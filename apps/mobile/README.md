@@ -137,12 +137,12 @@ node scripts/android-device-acceptance.mjs --apk "android/app/build/outputs/apk/
 | 阶段 | 操作 |
 |---|---|
 | `baseline` | 在 Wi‑Fi 上配对隔离桌面，发送一条演示消息，确认收到本轮生成的新回复后采样。 |
-| `cellular` | 关闭手机 Wi‑Fi 和 VPN，桌面留在另一网络。发送新的演示消息，核对回复后用 `--vpn off` 和 `--reply received` 采样。未收到时用 `--reply missed`。 |
+| `cellular` | 关闭手机 Wi‑Fi 和 VPN，桌面接入独立网络，选中的手机应当没有 ADB 反向转发。用 `--vpn off` 记录发送前的样本。发送新的演示消息后再采样，按实际结果用 `--reply received` 或 `--reply missed`。 |
 | `locked`、`recovered` | 开启「锁屏保持连接」，保持屏幕关闭并记录持续时间。锁屏期间由桌面生成新的演示回复。采集锁屏状态，再解锁确认该回复、沿用原配对以及可以继续发送。 |
 | `cold-offline` | 确认收到回复后关闭两路网络，从系统停止 App 再重新打开。确认仍能读到已下载的回复后采样。 |
 | `update-before`、`update-after` | 在直装渠道触发覆盖安装前后各采样。两次分别提供当时安装的候选 APK，另用演示回复确认原配对仍可用。 |
 
-脚本核对手机上已安装的 APK 字节；两边 SHA‑256 不符或无法读取时会退出并给出原因。记录包含系统实际页大小 `pageSizeBytes`，以及默认网络类型、唤醒状态、深度闲置、省电、是否接电、前台连接服务和构建身份。无法识别的字段保持未知。`operatorReported` 记录手工核对的 VPN 和演示回复结果。记录可以用于定位失效阶段，完整验收还需确认实际运营商和手机的电源策略。如果需要验证自然进入深度闲置，可在锁屏期间拔线、记录经过时间并核对新回复，再接回 USB 采集恢复后的状态。 [ADB 官方文档](https://developer.android.com/tools/adb) · [Doze 测试说明](https://developer.android.com/training/monitoring-device-state/doze-standby#testing_doze)
+脚本核对手机上已安装的 APK 字节；两边 SHA‑256 不符或无法读取时会退出并给出原因。记录包含系统实际页大小 `pageSizeBytes`，以及默认网络类型、Wi‑Fi 状态、非蜂窝网络、ADB 反向转发、唤醒状态、深度闲置、省电、是否接电、前台连接服务和构建身份。`cellular` 样本用 `cellularIsolation` 记录设备侧隔离条件。默认路由为蜂窝、Wi‑Fi 关闭、手机上没有活动的其他网络或 ADB 反向转发，且确认关闭 VPN 时，记录为 `met`。观察到条件冲突时记为 `not-met`，证据不足时记为 `unknown`。演示回复结果单独留在 `operatorReported`。完整验收还需核对桌面使用独立网络、实际运营商、收到本轮新回复及手机电源策略。如果需要验证自然进入深度闲置，可在锁屏期间拔线、记录经过时间并核对新回复，再接回 USB 采集恢复后的状态。 [ADB 官方文档](https://developer.android.com/tools/adb) · [Doze 测试说明](https://developer.android.com/training/monitoring-device-state/doze-standby#testing_doze)
 
 ## 开发检查
 

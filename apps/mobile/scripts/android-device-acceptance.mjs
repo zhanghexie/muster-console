@@ -24,20 +24,86 @@ function versionNumber(value) {
   return /^\d+$/.test(value ?? '') && Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
-function defaultTransport(output) {
-  const id = output.match(/^\s*Active default network:[ \t]*(\d+|none)[ \t\r]*$/im)?.[1];
-  if (!id || id === '0') return 'unknown';
-  if (id.toLowerCase() === 'none') return 'offline';
-  const identity = new RegExp(`(?:network\\{${id}\\}| - ${id}\\])`);
-  const agent = output.split('\n').find(line => line.includes('NetworkAgentInfo') && identity.test(line));
-  const field = agent?.match(/\bTransports:[ \t]+([\w|,+]+)/i)?.[1];
-  if (!field) return 'unknown';
-  const transports = new Set(field.toUpperCase().split(/[|,+]/));
-  if (transports.has('VPN')) return 'vpn';
-  if (transports.has('WIFI')) return 'wifi';
-  if (transports.has('CELLULAR')) return 'cellular';
-  if (transports.has('ETHERNET')) return 'ethernet';
+function networkTransports(output) {
+  const field = output?.match(/\bTransports:[ \t]+(\w+(?:[|,+]\w+)*)(?=[ \t\]]|$)/i)?.[1];
+  return field?.toUpperCase().split(/[|,+]/) ?? null;
+}
+
+function defaultTransport(transports) {
+  if (!transports) return 'unknown';
+  if (transports.includes('VPN')) return 'vpn';
+  if (transports.includes('WIFI')) return 'wifi';
+  if (transports.includes('CELLULAR')) return 'cellular';
+  if (transports.includes('ETHERNET')) return 'ethernet';
   return 'other';
+}
+
+function currentNetworkAgents(output) {
+  const lines = output.split(/\r?\n/);
+  const start = lines.findIndex(line => line.trim() === 'Current Networks:');
+  if (start === -1) return null;
+
+  const indent = lines[start].match(/^[ \t]*/)[0];
+  const childIndent = indent + '  ';
+  const remaining = lines.slice(start + 1).filter(line => line.trim());
+  const end = remaining.findIndex(line => !line.startsWith(childIndent));
+  // Require the next ConnectivityService section to distinguish a complete list from a partial dump.
+  if (end === -1 || !remaining[end].startsWith(indent) ||
+      !/^(?:Status for known UIDs:|Restrict background: (?:true|false)|Network Requests:)[ \t]*$/.test(remaining[end].slice(indent.length))) {
+    return null;
+  }
+
+  const agents = [];
+  for (const line of remaining.slice(0, end)) {
+    const directChild = line.slice(childIndent.length);
+    if (/^[ \t]/.test(directChild)) continue;
+    const identity = directChild.match(/^NetworkAgentInfo(?:\{.*?\bnetwork\{(\d+)\}| \[[^\]]+ - (\d+)\])/);
+    const capabilities = directChild.match(/\bnc\{(\[.*\])\}/)?.[1];
+    const transports = networkTransports(capabilities);
+    if (!identity || !transports) return null;
+    agents.push({ id: identity[1] ?? identity[2], transports });
+  }
+  return agents;
+}
+
+function connectivityState(output) {
+  const id = output.match(/^[ \t]*Active default network:[ \t]*(\d+|none)[ \t\r]*$/im)?.[1]?.toLowerCase();
+  const offline = id === 'none';
+  const agents = currentNetworkAgents(output);
+  const active = id !== '0' ? agents?.find(agent => agent.id === id) : undefined;
+  const complete = agents !== null && (offline || Boolean(active));
+  let transports = active?.transports;
+  if (!active && id && !offline && id !== '0') {
+    const identity = new RegExp(`(?:network\\{${id}\\}| - ${id}\\])`);
+    const legacyAgent = output.split('\n').find(line => line.includes('NetworkAgentInfo') && identity.test(line));
+    transports = networkTransports(legacyAgent);
+  }
+  return {
+    defaultTransport: offline ? 'offline' : defaultTransport(transports),
+    vpnNetworkPresent: complete ? agents.some(agent => agent.transports.includes('VPN')) : null,
+    nonCellularNetworkPresent: complete ? agents.some(agent => agent.transports.some(transport => transport !== 'CELLULAR')) : null,
+  };
+}
+
+function wifiEnabled(output) {
+  const status = output.trimStart().split(/\r?\n/, 1)[0].trimEnd();
+  if (status === 'Wifi is enabled') return true;
+  if (status === 'Wifi is disabled') return false;
+  return null;
+}
+
+function adbReversePresent(output) {
+  if (output == null || /^[ \t]*(?:adb:|error:|usage:|unknown command\b|not supported\b|permission deni(?:al|ed)\b)/im.test(output)) return null;
+  return output.trim().length !== 0;
+}
+
+function cellularIsolation(system, reportedVpn) {
+  const alternateRouteSignals = [system.wifiEnabled, system.vpnNetworkPresent,
+    system.nonCellularNetworkPresent, system.adbReversePresent];
+  if ((system.defaultTransport !== 'unknown' && system.defaultTransport !== 'cellular') ||
+      reportedVpn === 'on' || alternateRouteSignals.includes(true)) return 'not-met';
+  if (system.defaultTransport === 'unknown' || reportedVpn !== 'off' || alternateRouteSignals.includes(null)) return 'unknown';
+  return 'met';
 }
 
 function foregroundService(output) {
@@ -48,11 +114,13 @@ function foregroundService(output) {
   return foreground === undefined ? null : foreground === 'true';
 }
 
-function systemState({ connectivity, power, idle, saver, services, battery }) {
+function systemState({ connectivity, wifi, reverse, power, idle, saver, services, battery }) {
   const wakefulness = power.match(/\bmWakefulness=(Awake|Dreaming|Dozing|Asleep)\b/)?.[1];
   const powerInputs = [...battery.matchAll(/^\s*(?:AC|USB|Wireless|Dock) powered: (true|false)\s*$/gm)];
   return {
-    defaultTransport: defaultTransport(connectivity),
+    ...connectivityState(connectivity),
+    wifiEnabled: wifiEnabled(wifi),
+    adbReversePresent: adbReversePresent(reverse),
     wakefulness: wakefulness?.toLowerCase() ?? 'unknown',
     deepIdle: /^(?:ACTIVE|INACTIVE|IDLE_PENDING|SENSING|LOCATING|IDLE|IDLE_MAINTENANCE|QUICK_DOZE_DELAY)$/.test(idle) ? idle : 'unknown',
     batterySaver: saver === '1' ? true : saver === '0' ? false : null,
@@ -92,16 +160,20 @@ export async function collectEvidence({ adb, options, expected, now = () => new 
   const packageDump = await read('dumpsys', '-t', '2', 'package', app);
   const versionCode = versionNumber(packageDump.match(/^\s*versionCode=(\d+)/m)?.[1]);
   const connectivity = await read('dumpsys', '-t', '2', 'connectivity');
+  const wifi = await read('cmd', 'wifi', 'status');
+  const reverse = await adb(['reverse', '--list']);
   const power = await read('dumpsys', '-t', '2', 'power');
   const idle = await read('cmd', 'deviceidle', 'get', 'deep');
   const saver = await read('settings', 'get', 'global', 'low_power');
   const services = await read('dumpsys', '-t', '2', 'activity', 'services', app);
   const battery = await read('dumpsys', '-t', '2', 'battery');
+  const system = systemState({ connectivity, wifi, reverse, power, idle, saver, services, battery });
+  const operatorReported = { freshReply: options.reply ?? 'unchecked', vpn: options.vpn ?? 'unchecked' };
   return {
     format: 1, phase: options.phase, startedAt, finishedAt: now().toISOString(),
     desktopCommit: options['desktop-commit'].toLowerCase(), apk: { ...apk, versionCode }, apiLevel, pageSizeBytes,
-    system: systemState({ connectivity, power, idle, saver, services, battery }),
-    operatorReported: { freshReply: options.reply ?? 'unchecked', vpn: options.vpn ?? 'unchecked' },
+    system, operatorReported,
+    ...(options.phase === 'cellular' ? { cellularIsolation: cellularIsolation(system, operatorReported.vpn) } : {}),
   };
 }
 
