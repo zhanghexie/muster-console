@@ -5,13 +5,13 @@ status: partially_implemented
 
 # 扩展中心与工作区激活
 
-当前实现已接入 profile 级工作区激活存储、运行时激活门、本地扩展目录安装、GitHub 静态扩展索引、安装、更新和安全卸载。
+当前实现已接入 profile 级工作区激活存储、运行时激活门、本地扩展目录安装、Cloudflare 官方扩展中心、安装、更新和安全卸载。
 
 ## 安装来源
 
 扩展只从两个入口进入系统：扩展中心和本地开发入口。
 
-- 扩展中心提供固定到 GitHub 提交的版本包。
+- 扩展中心通过 Cloudflare 分发固定到 GitHub 提交的版本包，GitHub Raw 提供备用下载。
 - 本地开发入口登记本地目录或导入本地包，来源标记为 `local-dev`。
 
 管理页使用一排「全局扩展」「项目扩展」「扩展中心」页签。全局扩展按「下载的扩展」与「本地扩展」显示，内置日报列入本地组。中心安装来源记录在应用 profile 的包登记表中，绑定到当前包指纹，和运行信任独立。缺少来源记录的旧包先归本地，和官方索引精确匹配的版本可在核验时补登记。项目页显示所选项目的扩展及项目选择，源码绑定到该项目。
@@ -20,23 +20,21 @@ status: partially_implemented
 
 ## 审核与运行
 
-官方索引由 Muster 发布者维护。中心安装校验 catalog 字段、下载 SHA-256、包指纹、清单身份、版本、宿主最低版本及声明入口。来自默认索引、固定到提交 SHA 的官方版本在校验后记录到应用的包登记表。运行时重新核对全局安装目录、当前包指纹与宿主兼容性，匹配即可打开，并可在离线时使用已登记的发布记录。正式的发布签名与自动审核是后续目标。
+官方索引由 Muster 发布者维护。中心安装校验 catalog 字段、下载 SHA-256、包指纹、清单身份、版本、宿主最低版本及声明入口。只有官方 Cloudflare 目录中匹配固定发布路径的 `muster` 包，或 GitHub 备用目录中匹配官方仓库和固定提交的包，才可在校验后记录官方发布身份。运行时重新核对全局安装目录、当前包指纹与宿主兼容性，匹配即可打开，并可在离线时使用已登记的发布记录。正式的发布签名与自动审核是后续目标。
 
 宿主可用官方目录核对已安装的同版内容，在联网确认后重新核验磁盘文件，再登记发布记录。内置日报通过应用资源离线验证。自定义包在扩展管理中启用，运行前核对当前目录和整包指纹。工作区启用状态、清单权限、MCP 授权和危险操作确认各有检查入口。
 
 全局页与项目页显示当前工作区的启用状态，源码校验失败列入问题区。创作链单独按清单和整包指纹记录审核状态，没有相应审核记录时创作工具返回待审核。安装及启动内置日报不创建创作审核记录。
 
-## GitHub 分发与凭据
+## 官方分发与凭据
 
-默认目录使用 [zhanghexie/muster-extension-index](https://github.com/zhanghexie/muster-extension-index) 的 `main/catalog.json`。每个独立扩展仓库包含可安装的同名目录以及 `releases/<版本>.json`。索引仍以 [GitHub Contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content) 的地址记录固定到提交 SHA 的版本包。下载器要求同一 HTTPS origin，并核对 Contents API 中的 GitHub 所有者。索引中的扩展 ID 唯一，与 profile 的安装目录一一对应。
+默认读取 [Cloudflare Pages](https://muster-extension-center.pages.dev/catalog.json)。镜像保留 catalog schema v1，安装包使用同域的 `/packages/<发布者>/<扩展>/<版本>/<SHA-256>.json`。`sourcePackageUrl` 记录上游固定提交。原始索引由 [muster-extension-index](https://github.com/zhanghexie/muster-extension-index) 维护。每个独立扩展仓库包含 `releases/<版本>.json`，索引以 GitHub Contents 格式记录该文件的提交 SHA。索引中的扩展 ID 唯一，与 profile 的安装目录一一对应。
 
-官方索引和扩展仓库公开。匿名访问优先从 `raw.githubusercontent.com` 读取同一份索引和固定提交的官方版本包，避开 GitHub REST API 的匿名限流。原始文件请求在时限内失败时改用 Contents API。自建私有中心可用 `MUSTER_EXTENSION_CENTER_GITHUB_TOKEN` 通过 Contents API 认证。凭据仅需覆盖索引与该中心的扩展仓库，权限为 Contents 只读。主进程在启动时消费该变量，Bearer 头只发往索引同所有者的 GitHub Contents API，请求拒绝重定向。
+Cloudflare 目录读取或校验失败时，默认中心改从 `raw.githubusercontent.com` 读取官方索引。Cloudflare 包下载失败时，宿主按已校验的上游提交改用 GitHub Raw 下载同一个包。缺少 `sourcePackageUrl` 的旧镜像可从 GitHub 备用目录查找 `packageKey`、版本、SHA-256 和包指纹均相同的发布记录。所有路径均校验包摘要、指纹和清单，搜索不到相同发布记录时报告下载失败。
 
-`MUSTER_EXTENSION_CENTER_URL` 可以覆盖目录地址，适用于同源静态 HTTPS 或本地 `file:` 测试目录。公开内容可以匿名请求。设置 `MUSTER_EXTENSION_CENTER_LOCAL=1` 使用本地回退。详情页支持展示发布者、仓库、主页、许可、更新说明、README、更新时间和同源截图。
+`MUSTER_EXTENSION_CENTER_URL` 可以覆盖目录地址，适用于同源静态 HTTPS、自建 GitHub 中心或本地 `file:` 测试目录。自建私有中心可用 `MUSTER_EXTENSION_CENTER_GITHUB_TOKEN` 通过 Contents API 认证。主进程在启动时消费该变量，Bearer 头只发往索引同所有者的 GitHub Contents API，Cloudflare 和 GitHub Raw 使用匿名请求。所有远程请求拒绝重定向。设置 `MUSTER_EXTENSION_CENTER_LOCAL=1` 使用内置目录。详情页支持展示发布者、仓库、主页、许可、更新说明、README、更新时间和同源截图。
 
-官方六个版本的 [Cloudflare Pages 镜像](https://muster-extension-center.pages.dev/catalog.json) 已上线。镜像保持目录 schema v1，复制固定到 GitHub 提交的原始包字节，并把包地址映射到 Pages 同域的版本和摘要路径。`scripts/build-extension-center-mirror.mjs` 复核提交、SHA-256 和 Pages 大小上限。客户端可通过上述覆盖地址验收镜像。已安装的公开 GitHub 版本继续按现有 GitHub 来源规则登记，Pages 覆盖地址在旧版界面显示为自定义远程目录。
-
-`extensionCenter:list` IPC 返回目录来源与扩展列表。列表工具栏和扩展详情显示主进程实际选用的来源，区分 GitHub、自定义远程目录、本地文件目录与内置目录。使用上次成功的缓存时保留原目录来源，回退到日报时显示内置目录。
+`extensionCenter:list` IPC 返回目录来源与扩展列表。列表工具栏和扩展详情显示主进程实际选用的来源，区分 Cloudflare、GitHub、自定义远程目录、本地文件目录与内置目录。使用上次成功的缓存时保留原目录来源，回退到日报时显示内置目录。
 
 索引 release 可带 `category`，支持 `creative`、`reading`、`productivity`、`games`。列表按分类分组并在同一内容列中对齐，缺失或未知分类归到「其他」。
 
@@ -50,9 +48,9 @@ status: partially_implemented
 
 远程 catalog 在宿主进程按中心实例保留 30 秒短 TTL。TTL 内的读取直接复用已校验目录；过期后的并发读取共用一个请求（single-flight），避免切换工作区或重复打开面板时重复下载和解析同一份 JSON。手动刷新、安装后状态同步和卸载后状态同步会显式绕过 TTL。
 
-最近一次成功的远程目录会留在进程内作为失败回退。刷新超时、网络断开或目录校验失败时，若存在这份缓存就继续展示它并重新计算本机安装状态。默认公开目录不可用且没有缓存时，回退到随应用分发的日报目录。自定义 GitHub 目录或使用 Token 的目录返回访问错误且没有缓存时，显示凭据提示。缓存不会绕过目录 schema、来源同源和 release 字段校验。
+Cloudflare 和 GitHub Raw 都不可用时，默认中心继续显示进程内最近一次校验通过的目录并重新计算本机安装状态。没有缓存时，回退到随应用分发的日报目录。自建 GitHub 目录返回访问错误且没有缓存时，显示凭据提示。缓存保留原始来源及已校验的发布记录。
 
-目录请求使用 5 秒时限。远程安装包从发出请求开始计时，收到响应头或新的数据块时重新计时。连续 30 秒没有进展时取消下载，并提示检查网络后重试。安装包完整下载后才校验并写入扩展目录。
+每个目录地址各有 5 秒读取时限。远程安装包从发出请求开始计时，收到响应头或新的数据块时重新计时。一次下载连续 30 秒没有进展时取消该次请求，官方镜像下载失败可切到 GitHub Raw。安装包完整下载后才校验并写入扩展目录。
 
 管理页首次挂载只读取已安装扩展。键盘方向键移动页签焦点，按 Enter 或空格选中。用户选中「扩展中心」后才发起目录请求，后续刷新沿用同一缓存合同。
 
@@ -76,6 +74,8 @@ status: partially_implemented
 书房、魔方和媒体创作台的仓库各自锁定依赖，带构建脚本和共享 motion 定义快照。使用它们自己的 `npm ci` 与 `npm run build` 重建 `ui/`。素材、作者署名与第三方许可随扩展保留。
 
 发包用 `node scripts/pack-extension-release.mjs <同名扩展目录> <输出安装包> [官方前版目录 ...]` 生成 JSON artifact 和索引元数据。打包、发现新版和审核通过的投稿均从该版本清单采集 `icon`。索引的 `previousFingerprints` 允许从精确匹配的官方前版更新；首次迁移包含主仓两个已知快照的指纹。SHA 与版本标签先推到扩展仓，再提交索引。
+
+官方版本以索引仓 `main/catalog.json` 为发布入口。索引仓的 [GitHub Actions](https://github.com/zhanghexie/muster-extension-index/actions/workflows/sync-pages.yml) 在目录更新后从固定提交取包，逐个校验 SHA-256 与 Pages 资产大小上限，再上传到 `muster-extension-center` 项目。上传后重新读取线上目录和安装包核对本次构建的字节。发布任务在同一 `cloudflare-pages` 生产环境串行执行，仅允许 `main`，也可从 `main` 手动重跑。修改主仓的构建或校验工具后，使用 `node scripts/sync-extension-center-mirror-tools.mjs --index-root <索引仓路径>` 更新索引仓副本，并用 `--check` 校验一致性。
 
 ## 投稿、审核和试装
 

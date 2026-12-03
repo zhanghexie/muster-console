@@ -6,7 +6,7 @@
 
 旧版顶层清单字段（`views`/`tools`/`background`/`native`/`host`/`capabilities`/`hostTools`/`toolbar`/`schemaVersion`）与旧运行时链（工作区副本同步、coordinator、watch service、replica 事务、native recovery、background runtime）及 `dynamicTools` 域已整体退役，不做旧兼容；详见 [动态工具（退役）](dynamic-tools.md)。
 
-扩展中心和工作区独立激活是安装管理主线。目标合同、迁移顺序和验收矩阵见 [扩展中心与工作区激活](extension-center.md) 及 实施计划。当前已经接入GitHub Contents 扩展索引、离线日报回退、远程包校验、安装、更新和卸载。
+扩展中心和工作区独立激活是安装管理主线。目标合同、迁移顺序和验收矩阵见 [扩展中心与工作区激活](extension-center.md) 及实施计划。公开目录优先从 Cloudflare 分发，GitHub Raw 提供联网回退，内置日报提供离线回退。宿主校验远程包并管理安装、更新和卸载。
 
 工作区激活和中心安装已落地。`<userData>/extension/workspace-activation.json` 保存工作区级开关，管理服务支持单个工作区和全部工作区启用，管理页可以选择本地扩展目录、从中心安装和更新到 profile，工作台与运行时会使用同一份状态。卸载会检查所有工作区引用，关闭扩展运行实例并只删除源码包，工作区数据保持独立。启动时会把早期版本误写成文件的 `extension` 根路径迁移为目录，并保留原文件供恢复。
 

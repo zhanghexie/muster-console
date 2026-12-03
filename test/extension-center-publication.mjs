@@ -27,11 +27,19 @@ const settings = { catalog, destination: path.join(scratch, 'site'), baseUrl: 'h
 
 try {
   const [mirrored] = await buildExtensionCenterMirror(settings);
-  assert.deepEqual({ ...mirrored, packageUrl: source }, entry);
+  assert.deepEqual({ ...mirrored, packageUrl: source }, { ...entry, sourcePackageUrl: source });
   const file = new URL(mirrored.packageUrl).pathname;
   assert.equal(file, `/packages/muster/foo/1.0.0/${sha}.json`);
   assert.deepEqual(await fs.readFile(path.join(settings.destination, file)), verified);
   assert.deepEqual(JSON.parse(await fs.readFile(path.join(settings.destination, 'catalog.json'), 'utf8')), { schemaVersion: 1, releases: [mirrored] });
+
+  const [rawMirrored] = await buildExtensionCenterMirror({ ...settings, preferRaw: true,
+    destination: path.join(scratch, 'raw'), fetchImpl: async (url, init) => {
+      assert.equal(url.href, 'https://raw.githubusercontent.com/zhanghexie/muster-extension-foo/' + known + '/releases/1.0.0.json');
+      assert.equal(init.headers.Authorization, undefined);
+      return new Response(verified);
+    } });
+  assert.equal(rawMirrored.sourcePackageUrl, source);
 
   const community = { ...entry, extensionId: 'outside', packageKey: 'author/outside', publisherId: 'author',
     repositoryUrl: 'https://github.com/author/my-plugin', packageUrl: `https://api.github.com/repos/author/my-plugin/contents/releases/1.0.0.json?ref=${known}` };

@@ -128,7 +128,7 @@
 | [features/guizang-design.md](features/guizang-design.md) | 歸藏设计：扩展技能、工作流草稿、作品库和语气档案 |
 | [features/xiangqi.md](features/xiangqi.md) | **中国象棋**：仿木棋桌、离线人机与同屏对弈、键盘走棋、工作区续局 |
 | [features/extensions.md](features/extensions.md) | **扩展工作台**：单宿主源码布局、package catalog、统一创作审核安装、项目绑定、隔离数据、管理页及运行边界 |
-| [features/extension-center.md](features/extension-center.md) | **扩展中心与工作区激活**：GitHub 独立索引与版本包、日报离线回退、profile 级安装、工作区独立启用、批量启用、安装校验、更新和安全卸载；发布审核、不可变版本目录与回滚仍按目标合同规划 |
+| [features/extension-center.md](features/extension-center.md) | **扩展中心与工作区激活**：Cloudflare 官方目录与安装包、GitHub Raw 回退、索引驱动的镜像发布、日报离线回退、profile 级安装、工作区独立启用、批量启用、安装校验、更新和安全卸载 |
 | [features/extension-icons.md](features/extension-icons.md) | **扩展内置图标**：132 个跨平台预设、扩展中心图标、稳定 ID 和旧文本图标兼容 |
 | [features/daily-report-extension.md](features/daily-report-extension.md) | **工作日报扩展**：日历、日志、日报、待办和派活；面板与 Pi AI 侧边栏共享日报 Domain 工具 |
 | [features/extension-source-layout.md](features/extension-source-layout.md) | **扩展 源码布局**：全局扩展单一源码根、项目扩展管理根和作用域解析 |

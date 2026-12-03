@@ -32,14 +32,13 @@ try {
     fetchImpl: async (url, options) => {
       defaultCatalogRequest = String(url);
       const headers = new Headers(options.headers);
-      assert.equal(headers.get('Accept'), 'application/vnd.github.raw+json');
-      assert.equal(headers.get('Authorization'), 'Bearer fixture-token');
+      assert.equal(headers.get('Authorization'), null);
       assert.equal(options.redirect, 'error');
       return new Response(JSON.stringify({ schemaVersion: 1, releases: [] }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
   });
-  assert.deepEqual(await defaultCenter.listCatalog(), { source: 'github', releases: [] });
-  assert.equal(defaultCatalogRequest, 'https://api.github.com/repos/zhanghexie/muster-extension-index/contents/catalog.json?ref=main');
+  assert.deepEqual(await defaultCenter.listCatalog(), { source: 'cloudflare', releases: [] });
+  assert.equal(defaultCatalogRequest, DEFAULT_EXTENSION_CENTER_URL);
   if (previousCenterUrl === undefined) delete process.env.MUSTER_EXTENSION_CENTER_URL;
   else process.env.MUSTER_EXTENSION_CENTER_URL = previousCenterUrl;
   if (previousCenterLocal === undefined) delete process.env.MUSTER_EXTENSION_CENTER_LOCAL;
@@ -212,6 +211,74 @@ try {
   };
   const publicCatalogUrl = 'https://raw.githubusercontent.com/zhanghexie/muster-extension-index/main/catalog.json';
   const publicPackageUrl = `https://raw.githubusercontent.com/zhanghexie/muster-extension-daily-report/${'a'.repeat(40)}/releases/99.0.0.json`;
+  const mirrorItem = { ...updateItem,
+    packageUrl: `https://muster-extension-center.pages.dev/packages/muster/daily-report/99.0.0/${updateItem.sha256}.json`,
+    sourcePackageUrl: updateItem.packageUrl,
+  };
+  for (const mirrorMode of ['pinned', 'legacy', 'body-error']) {
+    const legacyMirror = mirrorMode === 'legacy';
+    const mirrorRoot = path.join(temp, `mirror-${mirrorMode}`);
+    const mirrorLayout = new ExtensionSourceLayout({ userData: mirrorRoot, globalRoot: path.join(mirrorRoot, 'extensions', 'global') });
+    const mirrorCatalog = new ExtensionPackageCatalog({ layout: mirrorLayout });
+    const requests = [];
+    let unavailable = false;
+    const item = { ...mirrorItem, ...(legacyMirror ? { sourcePackageUrl: undefined } : {}) };
+    const mirrorCenter = new ExtensionCenterService(mirrorRoot, mirrorLayout.globalRoot, mirrorCatalog, {
+      catalogUrl: DEFAULT_EXTENSION_CENTER_URL, token: 'must-not-leak', hostVersion: '0.1.34',
+      fetchImpl: async (url, options) => {
+        requests.push(url);
+        assert.equal(new Headers(options.headers).get('Authorization'), null);
+        assert.equal(options.redirect, 'error');
+        if (unavailable) throw new Error('offline');
+        if (url === DEFAULT_EXTENSION_CENTER_URL) return Response.json({ schemaVersion: 1, releases: [item] });
+        if (url === mirrorItem.packageUrl) return mirrorMode === 'body-error'
+          ? new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1, 2])); controller.error(new Error('connection dropped')); } }))
+          : new Response(null, { status: 503 });
+        if (url === publicCatalogUrl) return Response.json({ schemaVersion: 1, releases: [updateItem] });
+        assert.equal(url, publicPackageUrl);
+        return new Response(updateArtifact);
+      },
+    });
+    assert.equal((await mirrorCenter.listCatalog()).source, 'cloudflare');
+    await mirrorCenter.install(item.packageKey);
+    await mirrorCatalog.syncGlobal();
+    const mirrorSubject = { scope: 'global', extensionId: item.extensionId, directory: mirrorLayout.global(item.extensionId).directory, fingerprint: item.fingerprint };
+    assert.equal(mirrorCenter.isVerifiedRelease(mirrorSubject), true, 'verified mirror bytes acquire official provenance');
+    assert.equal(requests.includes(publicCatalogUrl), legacyMirror, 'only old mirrors need exact identity lookup');
+    assert.ok(requests.includes(publicPackageUrl));
+    unavailable = true;
+    assert.equal((await mirrorCenter.listCatalog({ force: true })).source, 'cloudflare', 'cached provenance retains the actual source');
+  }
+  for (const patch of [
+    { packageUrl: mirrorItem.packageUrl + '?tampered=1' },
+    { sourcePackageUrl: updateItem.packageUrl.replace('a'.repeat(40), 'main') },
+    { sourcePackageUrl: updateItem.packageUrl.replace('/zhanghexie/', '/attacker/') },
+    { publisherId: 'attacker', packageKey: 'attacker/daily-report' },
+  ]) {
+    const requests = [];
+    const invalidMirror = new ExtensionCenterService(remoteRoot, remoteLayout.globalRoot, remoteCatalog, {
+      catalogUrl: DEFAULT_EXTENSION_CENTER_URL, token: '', hostVersion: '0.1.34',
+      fetchImpl: async url => {
+        requests.push(url);
+        return Response.json({ schemaVersion: 1, releases: [url === DEFAULT_EXTENSION_CENTER_URL ? { ...mirrorItem, ...patch } : updateItem] });
+      },
+    });
+    assert.equal((await invalidMirror.listCatalog()).source, 'github', 'invalid mirror provenance must fall back');
+    assert.deepEqual(requests, [DEFAULT_EXTENSION_CENTER_URL, publicCatalogUrl]);
+  }
+  let missingLookupCount = 0;
+  const missingExactFallback = new ExtensionCenterService(remoteRoot, remoteLayout.globalRoot, remoteCatalog, {
+    catalogUrl: DEFAULT_EXTENSION_CENTER_URL, token: '', hostVersion: '0.1.34',
+    fetchImpl: async url => {
+      if (url === DEFAULT_EXTENSION_CENTER_URL) return Response.json({ schemaVersion: 1, releases: [{ ...mirrorItem, sourcePackageUrl: undefined }] });
+      if (url === mirrorItem.packageUrl) return new Response(null, { status: 503 });
+      assert.equal(url, publicCatalogUrl, 'fallback must never call REST');
+      missingLookupCount++;
+      return Response.json({ schemaVersion: 1, releases: [] });
+    },
+  });
+  await assert.rejects(missingExactFallback.install(updateItem.packageKey), /Exact official package fallback is unavailable/);
+  assert.equal(missingLookupCount, 1, 'a failed legacy lookup is never retried by an enclosing catch');
   let publicCatalogStatus = 200;
   let githubCatalogStatus = 403;
   const publicRequests = [];
@@ -230,12 +297,12 @@ try {
   const publicListing = await anonymous.listCatalog();
   assert.equal(publicListing.source, 'github');
   assert.equal(publicListing.releases[0].packageUrl, updateItem.packageUrl, 'the transport does not change the recorded release source');
-  assert.deepEqual(publicRequests, [{ url: publicCatalogUrl, authorization: null, redirect: 'error' }]);
+  assert.deepEqual(publicRequests, [{ url: DEFAULT_EXTENSION_CENTER_URL, authorization: null, redirect: 'error' }, { url: publicCatalogUrl, authorization: null, redirect: 'error' }]);
   publicCatalogStatus = 503;
   assert.equal((await anonymous.listCatalog({ force: true })).releases[0].packageKey, updateItem.packageKey, 'if both public endpoints fail, keep the last successful catalog');
   assert.equal((await anonymousCenter().listCatalog()).source, 'bundled', 'a cold public failure falls back without demanding credentials');
   githubCatalogStatus = 200;
-  assert.equal((await anonymousCenter().listCatalog()).releases[0].packageKey, updateItem.packageKey, 'the Contents API remains available when the raw host fails');
+  assert.equal((await anonymousCenter().listCatalog()).source, 'bundled', 'the default public chain never calls the Contents API');
   publicCatalogStatus = 200;
   githubCatalogStatus = 403;
 
@@ -245,9 +312,8 @@ try {
     hostVersion,
     fetchImpl: async (url, options) => {
       const headers = new Headers(options.headers);
-      assert.equal(headers.get('Accept'), 'application/vnd.github.raw+json');
-      assert.equal(headers.get('Authorization'), 'Bearer fixture-token');
-      return url === DEFAULT_EXTENSION_CENTER_URL ? Response.json({ schemaVersion: 1, releases: [item] }) : new Response(updateArtifact);
+      assert.equal(headers.get('Authorization'), null);
+      return String(url).includes('catalog.json') ? Response.json({ schemaVersion: 1, releases: [item] }) : new Response(updateArtifact);
     },
   });
   const guizang = {
@@ -316,13 +382,15 @@ try {
   const legacySubject = { scope: 'global', extensionId: legacyId, directory: legacyDirectory, fingerprint: legacy.fingerprint };
   const legacyRelease = {
     ...updateItem, extensionId: legacyId, packageKey: `muster/${legacyId}`, fingerprint: legacy.fingerprint,
-    version: legacy.manifest.version, packageUrl: updateItem.packageUrl.replace('muster-extension-daily-report', `muster-extension-${legacyId}`),
+    version: legacy.manifest.version, packageUrl: updateItem.packageUrl.replace('muster-extension-daily-report', `muster-extension-${legacyId}`).replace('/99.0.0.json', `/${legacy.manifest.version}.json`),
   };
   const recognitionCenter = (catalogUrl, item) => new ExtensionCenterService(remoteRoot, remoteLayout.globalRoot, restoredCatalog, {
     catalogUrl, hostVersion: '0.1.34', fetchImpl: async () => Response.json({ schemaVersion: 1, releases: [item] }),
   });
   const custom = recognitionCenter('https://api.github.com/repos/zhanghexie/other-catalog/contents/catalog.json?ref=main', legacyRelease);
   assert.equal(await custom.verifyInstalledRelease(legacySubject), false, 'a custom index cannot authorize execution');
+  const compatibleOfficial = recognitionCenter('https://api.github.com/repos/zhanghexie/muster-extension-index/contents/catalog.json?ref=main', legacyRelease);
+  assert.equal(await compatibleOfficial.verifyInstalledRelease(legacySubject), true, 'the previous exact default API URL retains official provenance');
   const mutable = recognitionCenter(DEFAULT_EXTENSION_CENTER_URL, { ...legacyRelease, packageUrl: legacyRelease.packageUrl.replace('a'.repeat(40), 'main') });
   assert.equal(await mutable.verifyInstalledRelease(legacySubject), false, 'a branch reference cannot authorize execution');
   const official = recognitionCenter(DEFAULT_EXTENSION_CENTER_URL, legacyRelease);

@@ -205,6 +205,7 @@ export const frag: Record<string, string> = {
   '下载的扩展': 'Downloaded extensions',
   '本地扩展': 'Local extensions',
   'GitHub 扩展中心': 'GitHub extension center',
+  'Cloudflare 扩展中心': 'Cloudflare extension center',
   '自定义远程扩展目录': 'Custom remote extension catalog',
   '本地扩展目录': 'Local extension catalog',
   '内置扩展目录': 'Built-in extension catalog',

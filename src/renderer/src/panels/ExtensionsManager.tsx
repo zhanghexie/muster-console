@@ -192,6 +192,7 @@ export function ExtensionsManager({ workspaceId, sourceRootId, projectLabel, pro
   const selectedCenterRelease = centerReleases?.find(release => release.packageKey === selectedCenterPackageKey) ?? null;
   const centerDetail = usePresenceValue(centerCatalog && selectedCenterRelease ? { release: selectedCenterRelease, source: centerCatalog.source } : null);
   const centerSourceLabels = {
+    cloudflare: t('Cloudflare 扩展中心'),
     github: t('GitHub 扩展中心'),
     remote: t('自定义远程扩展目录'),
     file: t('本地扩展目录'),
