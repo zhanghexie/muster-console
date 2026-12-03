@@ -252,14 +252,27 @@ test('snapshot and thread keep desktop workspace icons and summarize inline imag
 
 test('paging and worker details expose plain user-facing history without activating desktop state', async () => {
   const { dispatch, schedulerMessages, calls } = fixtures();
-  schedulerMessages.a = Array.from({ length: 31 }, (_, i) => ({ id: `msg${i}`, role: 'user', content: `message ${i}`, createdAt: i }));
-  const tail = success(await dispatch({ id: 'tail', type: 'thread', target: target('agent', 'a') }), 'thread');
+  const threadTarget = target('agent', 'a');
+  const messages = Array.from({ length: 31 }, (_, i) => ({ id: `msg${i}`, role: 'user', content: `message ${i}`, createdAt: i }));
+  schedulerMessages.a = messages;
+  const tail = success(await dispatch({ id: 'tail', type: 'thread', target: threadTarget }), 'thread');
+  assert.match(tail.revision, /^[a-f0-9]{64}$/);
   assert.equal(tail.olderThan, 7);
   assert.equal(tail.messages[0].text, 'message 7');
-  const early = success(await dispatch({ id: 'earlier', type: 'thread', target: target('agent', 'a'), before: tail.olderThan }), 'thread');
+  const repeat = success(await dispatch({ id: 'repeat', type: 'thread', target: threadTarget, revision: tail.revision }), 'threadUnchanged');
+  assert.deepEqual(repeat, { type: 'threadUnchanged', revision: tail.revision });
+  const oldPhone = success(await dispatch({ id: 'old-phone', type: 'thread', target: threadTarget }), 'thread');
+  assert.deepEqual(oldPhone, tail);
+  const early = success(await dispatch({ id: 'earlier', type: 'thread', target: threadTarget, before: tail.olderThan }), 'thread');
   assert.equal(early.messages.length, 7);
   assert.equal(early.olderThan, undefined);
+  assert.equal(early.revision, undefined);
   assert.equal(early.preview, tail.preview);
+  messages.unshift({ id: 'new-earlier', role: 'user', content: 'Older content', createdAt: 0 });
+  const changedCursor = success(await dispatch({ id: 'cursor-changed', type: 'thread', target: threadTarget, revision: tail.revision }), 'thread');
+  assert.deepEqual(changedCursor.messages, tail.messages);
+  assert.equal(changedCursor.olderThan, 8);
+  assert.notEqual(changedCursor.revision, tail.revision);
   const gui = success(await dispatch({ id: 'gui', type: 'thread', target: guiWorker }), 'thread');
   assert.deepEqual(gui.messages.map(m => m.text), ['Ready for review.']);
   assert.equal(gui.messages[0].approval.canApprove, true);
@@ -270,6 +283,63 @@ test('paging and worker details expose plain user-facing history without activat
   assert.equal(archived.messages[0].text, 'Archived build log');
   for (const id of ['hidden', 'child', 'shell', 'closed']) failed(await dispatch({ id, type: 'thread', target: target('worker', id) }), 'not_found');
   assert.deepEqual(calls, []);
+});
+
+test('thread revisions are accepted only on unpaged reads and require a valid digest', () => {
+  const simple = { id: 'thread', type: 'thread', target: agent };
+  const revision = 'a1'.repeat(32);
+  assert.deepEqual(parseMobileRequest({ ...simple, revision }), { ...simple, revision });
+  assert.deepEqual(parseMobileRequest({ ...simple, before: 24 }), { ...simple, before: 24 });
+  for (const bad of [{ revision, before: 24 }, { revision: revision.toUpperCase() }, { revision: revision.slice(1) },
+    { revision: null }, { before: -1 }, { before: 0.5 }]) {
+    assert.equal(parseMobileRequest({ ...simple, ...bad }), null);
+  }
+});
+
+test('latest thread revisions change with projected content, media, questions, and composer or busy state', async () => {
+  const { ctx, scheduler, schedulerMessages, dispatch } = fixtures();
+  const assistant = schedulerMessages.b[1];
+  const user = schedulerMessages.b[0];
+  const read = revision => dispatch({ id: 'read', type: 'thread', target: agent, revision });
+  let thread = success(await read(), 'thread');
+  const initialIds = thread.messages.map(message => message.id);
+  const refresh = async () => {
+    const next = success(await read(thread.revision), 'thread');
+    assert.match(next.revision, /^[a-f0-9]{64}$/);
+    assert.notEqual(next.revision, thread.revision);
+    assert.deepEqual(next.messages.map(message => message.id), initialIds);
+    thread = next;
+    return thread;
+  };
+
+  assistant.content = '现场增量正文。'.repeat(900);
+  assert.match((await refresh()).messages[1].text, /^现场增量正文。/);
+  const unchanged = success(await read(thread.revision), 'threadUnchanged');
+  assert.ok(Buffer.byteLength(JSON.stringify(unchanged)) < 120);
+  assert.ok(Buffer.byteLength(JSON.stringify(thread)) > 10_000);
+
+  user.content += '\n\n[Attachment metadata]\n' + JSON.stringify({
+    name: 'notes.txt', processing: 'text', sourcePath: `/fixture/conversation-attachments/${'a'.repeat(20)}/${'b'.repeat(12)}-notes.txt`
+  });
+  assert.deepEqual((await refresh()).messages[0].attachments, ['notes.txt']);
+  const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+  const inline = Buffer.concat([pngSignature, Buffer.from('first')]).toString('base64');
+  const changedInline = Buffer.concat([pngSignature, Buffer.from('other')]).toString('base64');
+  assistant.content += `\n\n![Chart](data:image/png;base64,${inline})`;
+  const firstImage = (await refresh()).messages[1].images[0].id;
+  assistant.content = assistant.content.replace(inline, changedInline);
+  assert.notEqual((await refresh()).messages[1].images[0].id, firstImage);
+
+  success(await dispatch({ id: 'answer', type: 'answer', target: agent, questionId: 'question-1',
+    answers: [{ id: 'color', selected: ['Blue'] }, { id: 'note', selected: [], custom: 'Ready' }] }), 'receipt');
+  assert.equal((await refresh()).messages[2].question.status, 'answered');
+  scheduler.isBusy = () => true;
+  assert.equal((await refresh()).phase, 'working');
+  const selected = thread.composer.models.find(model => model.label === 'Text');
+  success(await dispatch({ id: 'set-model', type: 'setModel', target: agent, modelId: selected.id }), 'receipt');
+  assert.equal((await refresh()).composer.modelId, selected.id);
+  ctx.workspaces.list = () => [];
+  failed(await read(thread.revision), 'not_found');
 });
 
 test('rich history keeps the desktop part order and shows previous answers without stale approval actions', async () => {

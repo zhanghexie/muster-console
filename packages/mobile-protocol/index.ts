@@ -163,6 +163,13 @@ export interface MobileThread extends MobileConversation {
   canSend: boolean;
   olderThan?: number;
   composer?: MobileComposer;
+  /** Digest of the projected latest page. Older history pages omit it. */
+  revision?: string;
+}
+
+export interface MobileThreadUnchanged {
+  type: 'threadUnchanged';
+  revision: string;
 }
 
 export interface MobileUploadAction {
@@ -179,7 +186,7 @@ export interface MobileUploadAction {
 export type MobileAction =
   | { type: 'snapshot' }
   | ({ type: 'snapshotPage' } & ({ revision?: string; cursor?: never } | { cursor: string; revision?: never }))
-  | { type: 'thread'; target: MobileTarget; before?: number }
+  | ({ type: 'thread'; target: MobileTarget } & ({ revision?: string; before?: never } | { before: number; revision?: never }))
   | { type: 'image'; target: MobileTarget; messageId: string; imageId: string; offset?: number; revision?: string }
   | { type: 'workspaceAvatar'; target: { kind: 'agent'; id: string }; imageId: string; offset?: number; revision?: string }
   | { type: 'send'; target: MobileTarget; text: string; attachmentIds?: string[] }
@@ -208,7 +215,7 @@ export interface MobileImageChunk {
   revision?: string;
 }
 
-export type MobilePayload = MobileSnapshot | MobileSnapshotPage | MobileThread | MobileReceipt | MobileImageChunk;
+export type MobilePayload = MobileSnapshot | MobileSnapshotPage | MobileThread | MobileThreadUnchanged | MobileReceipt | MobileImageChunk;
 
 export interface MobileError {
   code: 'bad_request' | 'not_found' | 'denied' | 'busy' | 'failed';

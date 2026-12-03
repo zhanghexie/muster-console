@@ -35,7 +35,7 @@ class MockChannel extends MockEvents {
 
   open() {
     this.readyState = 'open';
-    for (const data of packMobileFrames({ type: 'ready' })) this.emit('message', { data });
+    for (const data of packMobileFrames({ type: 'ready', threadRevisions: mockThreadRevisions })) this.emit('message', { data });
     this.emit('open');
   }
 
@@ -60,6 +60,7 @@ const mockAppliedAnswer = jest.fn();
 const mockNativeStep = jest.fn();
 let mockNonce = 0;
 let mockGatherMs = 0;
+let mockThreadRevisions: unknown;
 let mockPeer: MockPeer;
 
 class MockPeer extends MockEvents {
@@ -160,12 +161,30 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockNonce = 0;
   mockGatherMs = 0;
+  mockThreadRevisions = undefined;
   mockNativeStep.mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
   jest.restoreAllMocks();
   jest.useRealTimers();
+});
+
+test.each([undefined, true, 'true'])('negotiates conditional thread reads only for an explicit boolean capability (%s)', async capability => {
+  mockThreadRevisions = capability;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const { connection } = await connect(invite([LAN]));
+  try {
+    expect(connection.supportsThreadRevisions).toBe(capability === true);
+    if (capability !== true) return;
+    const revision = 'e'.repeat(64);
+    const id = 'conditional-thread';
+    const action = { type: 'thread' as const, target: { kind: 'agent' as const, id: 'demo-playground' }, revision };
+    const request = connection.request(action, id);
+    const data = { type: 'threadUnchanged', revision };
+    for (const frame of packMobileFrames({ id, ok: true, data })) mockPeer.channel.emit('message', { data: frame });
+    await expect(request).resolves.toEqual(data);
+  } finally { connection.close(); }
 });
 
 test('an existing LAN-only invite keeps its route order and full LAN answer budget', async () => {

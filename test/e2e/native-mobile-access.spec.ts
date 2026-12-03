@@ -12,7 +12,7 @@ import {
   revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
   type MobileAction, type MobileConnectAnswer, type MobileConnectOffer, type MobilePayload, type MobileResponse
 } from '../../packages/mobile-protocol';
-import { MOBILE_SNAPSHOT_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
+import { MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
 import { guiMessageText } from '../../src/shared/guiWorker';
 
 async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous }: {
@@ -155,23 +155,38 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
   });
   const channel = connection.createDataChannel(MOBILE_CHANNEL_LABEL, { ordered: true });
   const reader = new MobileFrameReader();
-  const responses = new Map<string, MobileResponse>();
+  const responses = new Map<string, { reply: MobileResponse; bytes: number }>();
   let ready = false;
   let pairedSecret: string | undefined;
   let supportsSnapshotPages = false;
+  let supportsThreadRevisions = false;
   let seq = 0;
+  let receivedBytes = 0;
   channel.onMessage.subscribe(raw => {
     if (typeof raw !== 'string') return;
+    receivedBytes += Buffer.byteLength(raw);
     const frame = reader.read(raw);
-    if (frame.kind !== 'complete') return;
+    if (frame.kind === 'partial') return;
+    const bytes = receivedBytes;
+    receivedBytes = 0;
+    if (frame.kind === 'invalid') return;
     const message = ownObject(frame.value);
     if (message?.type === 'ready') {
       ready = true;
       supportsSnapshotPages = message.snapshotPages === true;
+      supportsThreadRevisions = message.threadRevisions === true;
       if (typeof message.pairedSecret === 'string') pairedSecret = message.pairedSecret;
     }
-    if (typeof message?.id === 'string') responses.set(message.id, frame.value as MobileResponse);
+    if (typeof message?.id === 'string') responses.set(message.id, { reply: frame.value as MobileResponse, bytes });
   });
+  async function requestMeasured(action: MobileAction) {
+    const id = `mobile-e2e-${++seq}`;
+    for (const frame of packMobileFrames({ ...action, id })) channel.send(frame);
+    await expect.poll(() => responses.has(id), { timeout: 5000 }).toBe(true);
+    const response = responses.get(id)!;
+    responses.delete(id);
+    return response;
+  }
   try {
     await connection.setLocalDescription(await connection.createOffer());
     const unsigned: Omit<MobileConnectOffer, 'proof'> = {
@@ -194,6 +209,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
       hostId: invite.host.id,
       credentialId: invite.credentialId,
       supportsSnapshotPages,
+      supportsThreadRevisions,
       close: () => connection.close(),
       async receivedRevocation(): Promise<boolean> {
         if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
@@ -213,14 +229,8 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
         return refusal.host?.id === invite.host.id && refusal.sdp === revokedMobileSdp(unsigned.sdp) &&
           refusal.proof === sign(revocationKey, revocationAnswerProofInput(request, refusal));
       },
-      async request(action: MobileAction): Promise<MobileResponse> {
-        const id = `mobile-e2e-${++seq}`;
-        for (const frame of packMobileFrames({ ...action, id })) channel.send(frame);
-        await expect.poll(() => responses.has(id), { timeout: 5000 }).toBe(true);
-        const reply = responses.get(id)!;
-        responses.delete(id);
-        return reply;
-      }
+      requestMeasured,
+      async request(action: MobileAction): Promise<MobileResponse> { return (await requestMeasured(action)).reply; }
     };
   } catch (error) {
     await connection.close();
@@ -245,7 +255,7 @@ function completeTurn(response: ServerResponse, text: string): void {
 test('two paired desktop hosts isolate workers, models, attachments, and workspace avatars', async () => {
   test.setTimeout(65_000);
   const input = '原生手机通过直连回复指定 Worker';
-  const output = '指定 Worker 已收到，处理完成。';
+  const output = '指定 Worker 已收到，处理完成。\n\n' + '这段验收正文用于测量同一会话的重复传输。'.repeat(250);
   const fileText = '手机上传的文档字节见证标记';
   const picture = await sharp({ create: { width: 48, height: 32, channels: 3, background: '#235c45' } }).png().toBuffer();
   const richOutput = '图片和文档已收到。\n\n| 类型 | 数量 |\n|---|---:|\n| 附件 | 2 |\n\n```mermaid\nflowchart LR\n手机 --> 宿主\n```';
@@ -347,16 +357,37 @@ test('two paired desktop hosts isolate workers, models, attachments, and workspa
     expect(desktopHistory.unrelated.some(message => guiMessageText(message).includes(input))).toBe(false);
     expect(getPayload(await second.phone.request({ type: 'thread', target: second.target }), 'thread').messages).toEqual([]);
 
-    const worker = await first.phone.request({ type: 'thread', target: first.target });
-    const composer = getPayload(worker, 'thread').composer;
+    expect(first.phone.supportsThreadRevisions).toBe(true);
+    const latest = { type: 'thread' as const, target: first.target };
+    const complete = getPayload(await first.phone.request(latest), 'thread');
+    const revision = complete.revision;
+    if (!revision) throw new Error('Desktop did not return a thread revision');
+    expect(revision).toMatch(MOBILE_THREAD_REVISION);
+    const baseline: number[] = [];
+    const conditional: number[] = [];
+    for (let round = 0; round < 3; round++) {
+      const full = await first.phone.requestMeasured(latest);
+      expect(getPayload(full.reply, 'thread')).toEqual(complete);
+      const stable = await first.phone.requestMeasured({ ...latest, revision });
+      expect(getPayload(stable.reply, 'threadUnchanged')).toEqual({ type: 'threadUnchanged', revision });
+      expect(full.bytes).toBeGreaterThan(12_000);
+      expect(stable.bytes).toBeLessThan(240);
+      baseline.push(full.bytes);
+      conditional.push(stable.bytes);
+    }
+    console.info(`Stable thread DataChannel response bytes over three reads, full ${baseline.join(', ')} and conditional ${conditional.join(', ')}`);
+    expect(await second.phone.request({ ...latest, revision })).toMatchObject({ ok: false, error: { code: 'not_found' } });
+    const composer = complete.composer;
     expect(composer?.attachments?.maxFiles).toBeGreaterThanOrEqual(2);
     const selected = composer?.models.find(option => option.label === 'Mock Vision');
     expect(selected).toMatchObject({ acceptsImages: true });
     if (!selected) throw new Error('Host did not expose the configured image model');
     expect(await second.phone.request({ type: 'setModel', target: first.target, modelId: selected.id })).toMatchObject({ ok: false });
     getPayload(await first.phone.request({ type: 'setModel', target: first.target, modelId: selected.id }), 'receipt');
-    const changed = getPayload(await first.phone.request({ type: 'thread', target: first.target }), 'thread');
+    const changed = getPayload(await first.phone.request({ ...latest, revision }), 'thread');
     expect(changed.composer?.modelId).toBe(selected.id);
+    expect(changed.revision).not.toBe(revision);
+    expect(changed.messages).toEqual(complete.messages);
 
     const uploads = [
       { name: '验证.png', mimeType: 'image/png', bytes: picture },
@@ -373,7 +404,9 @@ test('two paired desktop hosts isolate workers, models, attachments, and workspa
     await expect.poll(() => richInputs, { timeout: 8000 }).toEqual([{ model: 'mock-vision', hasImage: true }]);
     await expect.poll(async () => getPayload(await first.phone.request({ type: 'thread', target: first.target }), 'thread').messages.at(-1)?.text,
       { timeout: 8000 }).toBe(richOutput);
-    const messages = getPayload(await first.phone.request({ type: 'thread', target: first.target }), 'thread').messages;
+    const withAttachments = getPayload(await first.phone.request({ ...latest, revision: changed.revision }), 'thread');
+    expect(withAttachments.revision).not.toBe(changed.revision);
+    const { messages } = withAttachments;
     expect(messages.at(-1)?.parts).toMatchObject([{ kind: 'text', text: richOutput }]);
     const media = messages.find(message => message.attachments?.length);
     expect(media?.attachments).toEqual(['验证.png', '笔记.txt']);

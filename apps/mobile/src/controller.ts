@@ -4,7 +4,7 @@ import {
   MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
   type MobileAction, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileThread
 } from '@muster/mobile-protocol';
-import { MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
+import { MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
 import { ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type MobileCacheScope, type TextSendAttempt } from './conversationCache';
@@ -15,6 +15,9 @@ import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDevice, type MobileDraftAttachment,
 const SNAPSHOT_INTERVAL = 6_000;
 const THREAD_INTERVAL = 1_300;
 const BACKGROUND_INTERVAL = 30_000;
+const SAVED_HANDSHAKE_LIMIT = 3;
+const BACKGROUND_HANDSHAKE_LIMIT = 2;
+const BACKGROUND_SNAPSHOT_LIMIT = 2;
 const MAX_HISTORY_CATCHUP_PAGES = 3;
 const DRAFT_WRITE_DELAY = 220;
 const DRAFT_MEMORY_ENTRIES = 64;
@@ -54,12 +57,26 @@ interface DeviceSlot {
   textDrafts: Map<string, TextDraft>;
 }
 
+interface QueuedHandshake {
+  slot: DeviceSlot;
+  attempt: AbortController;
+  priority: boolean;
+  finish: () => void;
+}
+
+interface QueuedScan {
+  connection: MobileConnection;
+  work: Promise<void>;
+  finish: () => void;
+}
+
 interface Detail {
   view: MobileOpenThread;
   read?: Promise<void>;
   paging?: Promise<void>;
   paged: boolean;
   latestPageVersion?: string;
+  latestPageRevision?: { connection: MobileConnection; value: string };
   savedVersion?: string;
 }
 
@@ -144,6 +161,11 @@ function newSlot(invite: MobileInvite, previous?: DeviceSlot): DeviceSlot {
 
 export class MobileController {
   private readonly slots = new Map<string, DeviceSlot>();
+  private readonly handshakeQueue = new Map<DeviceSlot, QueuedHandshake>();
+  private activeHandshakes = 0;
+  private activeBackgroundHandshakes = 0;
+  private readonly scanQueue = new Map<DeviceSlot, QueuedScan>();
+  private activeBackgroundScans = 0;
   private readonly cache = new ConversationCache();
   private readonly images = new ReceivedImages(this.cache);
   private readonly listeners = new Set<() => void>();
@@ -225,6 +247,7 @@ export class MobileController {
     if (initial && route !== null) return;
     this.networkEpoch++;
     const reconnecting = route !== null && this.ready && (this.active || this.keepConnected);
+    const visibleHost = this.detail?.view.ref.hostId;
     for (const slot of this.slots.values()) {
       if (slot.view.state === 'revoked') continue;
       this.detach(slot);
@@ -233,7 +256,11 @@ export class MobileController {
       slot.scan = undefined;
       slot.nextAttempt = 0;
       slot.failures = 0;
-      slot.view = { ...slot.view, state: reconnecting ? 'connecting' : 'offline', error: route === null ? '手机当前未连接网络。' : undefined };
+      slot.view = {
+        ...slot.view,
+        state: reconnecting && slot.invite.host.id === visibleHost ? 'connecting' : 'offline',
+        error: route === null ? '手机当前未连接网络。' : undefined,
+      };
     }
     if (this.detail) {
       this.detail.read = undefined;
@@ -254,6 +281,18 @@ export class MobileController {
         void this.pollDevices(false);
         if (!this.active) void this.readActiveThread();
       }, this.active ? SNAPSHOT_INTERVAL : BACKGROUND_INTERVAL);
+    } else {
+      for (const slot of this.scanQueue.keys()) this.cancelQueuedScan(slot);
+      let changed = false;
+      for (const { slot, priority } of this.handshakeQueue.values()) {
+        if (priority) continue;
+        this.cancelQueuedHandshake(slot);
+        if (slot.view.state === 'connecting') {
+          slot.view = { ...slot.view, state: 'offline' };
+          changed = true;
+        }
+      }
+      if (changed) this.publish();
     }
     if (this.active) {
       this.threadTimer = setInterval(() => void this.readActiveThread(), THREAD_INTERVAL);
@@ -363,7 +402,7 @@ export class MobileController {
         closePending();
         if (this.slots.get(id) !== slot) return;
         this.publish();
-        await this.scan(slot, true);
+        await this.scan(slot, true, true);
       };
       if (this.networkEpoch !== epoch || this.networkRoute === null) {
         await resumePairing();
@@ -410,6 +449,8 @@ export class MobileController {
   }
 
   private detach(slot: DeviceSlot): void {
+    this.cancelQueuedHandshake(slot);
+    this.cancelQueuedScan(slot);
     slot.attempt?.abort();
     if (slot.connection) {
       slot.connection.onClose = undefined;
@@ -471,47 +512,140 @@ export class MobileController {
     this.publish();
   }
 
-  private connect(slot: DeviceSlot, force: boolean): Promise<void> {
-    if (this.networkRoute === null || slot.view.state === 'revoked') return Promise.resolve();
+  private connect(slot: DeviceSlot, force: boolean, priority = true): Promise<void> {
+    if (this.networkRoute === null || this.slots.get(slot.invite.host.id) !== slot || slot.view.state === 'revoked') return Promise.resolve();
     if (slot.connection?.online) return Promise.resolve();
-    if (slot.connecting) return slot.connecting;
+    const existing = slot.connecting;
+    if (existing) {
+      const pending = this.handshakeQueue.get(slot);
+      if (pending && priority && !pending.priority) {
+        pending.priority = true;
+        this.drainHandshakes();
+        if (this.handshakeQueue.has(slot)) this.showConnecting(slot);
+      }
+      return existing;
+    }
+    if (slot.attempt && this.pairing.has(slot.invite.host.id)) return Promise.resolve();
     if (!force && Date.now() < slot.nextAttempt) return Promise.resolve();
     const attempt = new AbortController();
+    let finish!: () => void;
+    const work = new Promise<void>(resolve => { finish = resolve; });
     slot.attempt = attempt;
+    slot.connecting = work;
+    this.handshakeQueue.set(slot, { slot, attempt, priority, finish });
+    this.drainHandshakes();
+    if (priority && this.handshakeQueue.has(slot)) this.showConnecting(slot);
+    return work;
+  }
+
+  private showConnecting(slot: DeviceSlot): void {
+    if (slot.view.state === 'connecting' && !slot.view.error) return;
     slot.view = { ...slot.view, state: 'connecting', error: undefined };
     this.publish();
-    const work = (async () => {
-      let connection: MobileConnection | undefined;
-      try {
-        const result = await connectMobileHost(slot.invite, attempt.signal);
-        connection = result.connection;
-        if (attempt.signal.aborted || this.slots.get(slot.invite.host.id) !== slot) return;
-        slot.invite = { ...slot.invite, host: result.host, endpoints: preferEndpoint(slot.invite.endpoints, result.endpoint) };
-        // A verified grant makes known conversations usable independently of
-        // the size or availability of the desktop's workspace list.
-        this.attach(slot, connection);
-        connection = undefined;
-      } catch (error) {
-        if (!attempt.signal.aborted) this.markUnavailable(slot, error);
-      } finally {
-        connection?.close();
+  }
+
+  private cancelQueuedHandshake(slot: DeviceSlot): void {
+    const queued = this.handshakeQueue.get(slot);
+    if (!queued) return;
+    this.handshakeQueue.delete(slot);
+    queued.attempt.abort();
+    slot.attempt = undefined;
+    slot.connecting = undefined;
+    queued.finish();
+  }
+
+  private drainHandshakes(): void {
+    while (this.activeHandshakes < SAVED_HANDSHAKE_LIMIT) {
+      let next: QueuedHandshake | undefined;
+      for (const queued of this.handshakeQueue.values()) {
+        if (queued.priority) {
+          next = queued;
+          break;
+        }
+        if (!next && this.activeBackgroundHandshakes < BACKGROUND_HANDSHAKE_LIMIT) next = queued;
       }
-    })();
-    slot.connecting = work;
-    void work.finally(() => {
+      if (!next) return;
+      this.handshakeQueue.delete(next.slot);
+      this.activeHandshakes++;
+      if (!next.priority) this.activeBackgroundHandshakes++;
+      void this.runHandshake(next);
+    }
+  }
+
+  private async runHandshake({ slot, attempt, priority, finish }: QueuedHandshake): Promise<void> {
+    let connection: MobileConnection | undefined;
+    try {
+      this.showConnecting(slot);
+      if (attempt.signal.aborted) return;
+      const result = await connectMobileHost(slot.invite, attempt.signal);
+      connection = result.connection;
+      if (attempt.signal.aborted || this.slots.get(slot.invite.host.id) !== slot) return;
+      slot.invite = { ...slot.invite, host: result.host, endpoints: preferEndpoint(slot.invite.endpoints, result.endpoint) };
+      // A verified grant makes known conversations usable independently of
+      // the size or availability of the desktop's workspace list.
+      this.attach(slot, connection);
+      connection = undefined;
+    } catch (error) {
+      if (!attempt.signal.aborted) this.markUnavailable(slot, error);
+    } finally {
+      connection?.close();
       if (slot.attempt === attempt) {
         slot.attempt = undefined;
         slot.connecting = undefined;
       }
-    });
+      this.activeHandshakes--;
+      if (!priority) this.activeBackgroundHandshakes--;
+      finish();
+      this.drainHandshakes();
+    }
+  }
+
+  private async scan(slot: DeviceSlot, force: boolean, priority = this.detail?.view.ref.hostId === slot.invite.host.id): Promise<void> {
+    const epoch = this.networkEpoch;
+    if (!slot.connection?.online) await this.connect(slot, force, priority);
+    const connection = slot.connection;
+    if (this.networkEpoch !== epoch || this.slots.get(slot.invite.host.id) !== slot || !connection?.online) return;
+    if (slot.scan) return slot.scan;
+    const queued = this.scanQueue.get(slot);
+    if (priority) {
+      this.scanQueue.delete(slot);
+      const work = this.syncDeviceSnapshot(slot, connection);
+      if (queued) void work.finally(queued.finish);
+      return work;
+    }
+    if (queued) return queued.work;
+    let finish!: () => void;
+    const work = new Promise<void>(resolve => { finish = resolve; });
+    this.scanQueue.set(slot, { connection, work, finish });
+    this.drainScans();
     return work;
   }
 
-  private async scan(slot: DeviceSlot, force: boolean): Promise<void> {
-    if (!slot.connection?.online) await this.connect(slot, force);
-    const connection = slot.connection;
-    if (this.slots.get(slot.invite.host.id) !== slot || !connection?.online) return;
-    if (slot.scan) return slot.scan;
+  private cancelQueuedScan(slot: DeviceSlot): void {
+    const queued = this.scanQueue.get(slot);
+    if (!queued) return;
+    this.scanQueue.delete(slot);
+    queued.finish();
+  }
+
+  private drainScans(): void {
+    for (const [slot, { connection, finish }] of this.scanQueue) {
+      if (this.activeBackgroundScans >= BACKGROUND_SNAPSHOT_LIMIT) return;
+      this.scanQueue.delete(slot);
+      if (slot.connection !== connection || !connection.online) {
+        finish();
+        continue;
+      }
+      this.activeBackgroundScans++;
+      void this.syncDeviceSnapshot(slot, connection).finally(() => {
+        this.activeBackgroundScans--;
+        finish();
+        this.drainScans();
+      });
+    }
+  }
+
+  private syncDeviceSnapshot(slot: DeviceSlot, connection: MobileConnection): Promise<void> {
     const work = (async () => {
       try {
         const { data, revision } = await readDeviceSnapshot(connection, slot.snapshotRevision);
@@ -554,7 +688,7 @@ export class MobileController {
     const slot = this.slots.get(id);
     if (!slot) throw new Error('这台电脑已移除。');
     if (this.networkRoute === null && slot.view.state !== 'revoked') throw new Error('手机当前未连接网络。');
-    await this.scan(slot, true);
+    await this.scan(slot, true, true);
     if (!slot.connection?.online) throw new Error(slot.view.error ?? '电脑暂时无法连接。');
   }
 
@@ -631,6 +765,7 @@ export class MobileController {
     if (this.detail && sameTarget(this.detail.view.ref, ref)) {
       this.detail.savedVersion = undefined;
       this.detail.latestPageVersion = undefined;
+      this.detail.latestPageRevision = undefined;
       this.detail.paged = false;
       this.detail.view = { ...this.detail.view, data: undefined, draftDenied: true, draftSaveError: undefined, error: error.message, loading: false };
     }
@@ -658,15 +793,32 @@ export class MobileController {
         if (this.detail !== detail || this.networkEpoch !== epoch) return;
         const connection = slot.connection;
         if (!connection?.online) throw new Error(slot.view.error ?? '请等待电脑重新上线。');
-        const data = await connection.request({ type: 'thread', target: { id: ref.id, kind: ref.kind } });
-        if (this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection) return;
+        const supportsRevisions = connection.supportsThreadRevisions;
+        const knownRevision = supportsRevisions && detail.latestPageRevision?.connection === connection
+          ? detail.latestPageRevision.value : undefined;
+        const data = await connection.request({
+          type: 'thread', target: { id: ref.id, kind: ref.kind }, ...(knownRevision ? { revision: knownRevision } : {}),
+        });
+        if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection) return;
+        const invalidRevision = () => new MobileConnectionError('电脑返回了不支持的会话版本。', 'protocol');
+        if (data.type === 'threadUnchanged') {
+          if (!knownRevision || knownRevision !== data.revision || !detail.view.data) throw invalidRevision();
+          if (detail.view.error || detail.view.loading) {
+            detail.view = { ...detail.view, loading: false, error: undefined };
+            this.publish();
+          }
+          return;
+        }
         if (data.type !== 'thread') throw new Error('电脑没有返回对应的会话。');
+        const { revision, ...latest } = data;
+        if (supportsRevisions && (typeof revision !== 'string' || !MOBILE_THREAD_REVISION.test(revision))) throw invalidRevision();
         slot.deniedThreads.delete(targetKey(ref));
-        const version = JSON.stringify(data);
-        if (detail.latestPageVersion === version && detail.view.data && !detail.view.error) return;
-        const next = await this.joinLoadedHistory(detail, slot, connection, data);
-        if (!next || this.detail !== detail || slot.connection !== connection) return;
+        const version = supportsRevisions ? undefined : JSON.stringify(latest);
+        if (version !== undefined && detail.latestPageVersion === version && detail.view.data && !detail.view.error) return;
+        const next = await this.joinLoadedHistory(detail, slot, connection, latest);
+        if (!next || this.networkEpoch !== epoch || this.detail !== detail || slot.connection !== connection) return;
         detail.latestPageVersion = version;
+        detail.latestPageRevision = supportsRevisions && revision !== undefined ? { connection, value: revision } : undefined;
         detail.view = { ...detail.view, data: next, draftDenied: undefined, loading: false, error: undefined };
         this.persistThread(slot, detail, next);
         this.publish();
@@ -709,7 +861,9 @@ export class MobileController {
       if (fetched >= MAX_HISTORY_CATCHUP_PAGES) return next;
       const earlier = await connection.request({ type: 'thread', target: { kind, id }, before });
       if (this.detail !== detail || this.slots.get(detail.view.ref.hostId) !== slot || slot.connection !== connection) return;
-      if (earlier.type !== 'thread' || (earlier.olderThan !== undefined && earlier.olderThan >= before)) return next;
+      if (earlier.type !== 'thread' || (earlier.olderThan !== undefined && earlier.olderThan >= before)) {
+        throw new MobileConnectionError('电脑返回了不支持的会话分页。', 'protocol');
+      }
       next = { ...next, olderThan: earlier.olderThan, messages: mergeMessages(earlier.messages, next.messages) };
     }
   }

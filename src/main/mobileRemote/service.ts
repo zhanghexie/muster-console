@@ -346,7 +346,7 @@ export class MobileRemoteService {
       clearTimeout(peer.timer);
       peer.ready = true;
       this.active.set(peer.id, peer);
-      this.send(peer, { type: 'ready', pairedSecret, snapshotPages: true });
+      this.send(peer, { type: 'ready', pairedSecret, snapshotPages: true, threadRevisions: true });
     };
     channel.stateChanged.subscribe(state => {
       if (state === 'open') onOpen();

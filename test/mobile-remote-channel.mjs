@@ -191,6 +191,7 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     await client.setRemoteDescription({ type: 'answer', sdp: accepted.body.sdp });
     const ready = await waitFor(() => received.find(item => item.type === 'ready'), 'DataChannel did not become ready');
     assert.equal(ready.snapshotPages, true);
+    assert.equal(ready.threadRevisions, true);
     const paired = { ...invite, secret: ready.pairedSecret };
     assert.match(paired.secret, wire.MOBILE_SECRET);
     assert.notEqual(paired.secret, invite.secret);

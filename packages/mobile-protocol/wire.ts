@@ -21,6 +21,7 @@ const MAX_FRAME = PART_SIZE * 6 + 240;
 export const MOBILE_CREDENTIAL_ID = /^[a-f0-9]{32}$/;
 export const MOBILE_SECRET = /^[a-f0-9]{64}$/;
 export const MOBILE_SNAPSHOT_REVISION = /^[a-f0-9]{64}$/;
+export const MOBILE_THREAD_REVISION = /^[a-f0-9]{64}$/;
 export const MOBILE_STUN_URL = /^stun:(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[1-9]\d{0,4})?$/i;
 const MAX_ENCODED_CHUNK = 4 * Math.ceil(MOBILE_ATTACHMENT_CHUNK_BYTES / 3);
 
@@ -155,8 +156,13 @@ export function parseMobileRequest(value: unknown): MobileRequest | null {
       (msg.revision === undefined || typeof msg.revision === 'string' && MOBILE_CREDENTIAL_ID.test(msg.revision))) {
     return { id, type, target: { kind: 'agent', id: target.id }, imageId: msg.imageId, offset: msg.offset, revision: msg.revision };
   }
-  if (type === 'thread' && (msg.before === undefined || typeof msg.before === 'number' && Number.isSafeInteger(msg.before) && msg.before >= 0)) {
-    return { id, type, target, before: msg.before };
+  if (type === 'thread') {
+    const { before, revision } = msg;
+    if (before !== undefined) {
+      return validInteger(before, 0, Number.MAX_SAFE_INTEGER) && revision === undefined ? { id, type, target, before } : null;
+    }
+    return revision === undefined || (typeof revision === 'string' && MOBILE_THREAD_REVISION.test(revision))
+      ? { id, type, target, revision } : null;
   }
   if (type === 'image' && shortText(msg.messageId, 256) && typeof msg.imageId === 'string' && MOBILE_CREDENTIAL_ID.test(msg.imageId) &&
       (msg.offset === undefined || (validInteger(msg.offset, 0, MOBILE_IMAGE_MAX_BYTES - 1) && msg.offset % MOBILE_IMAGE_CHUNK_BYTES === 0)) &&

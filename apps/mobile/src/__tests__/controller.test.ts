@@ -108,6 +108,28 @@ function fakeHistory(initial: MobileThread, older: Map<number, MobileThread | Pr
   return { request, setLatest: (value: MobileThread) => { latest = value; } };
 }
 
+function holdHandshakes() {
+  const attempts: { hostId: string; signal: AbortSignal; close: jest.Mock; finish: () => void }[] = [];
+  let running = 0;
+  let peak = 0;
+  mockConnect.mockImplementation((record: MobileInvite, signal: AbortSignal) => new Promise(resolve => {
+    peak = Math.max(peak, ++running);
+    const close = jest.fn();
+    const request = jest.fn(async (action: MobileAction) => {
+      if (action.type === 'thread') return thread;
+      if (action.type === 'send') return { type: 'receipt' };
+      return snapshot();
+    });
+    attempts.push({ hostId: record.host.id, signal, close, finish: () => {
+      running--;
+      resolve({ connection: { online: true, close, request }, host: record.host, endpoint: record.endpoints[0] });
+    } });
+  }));
+  return { attempts, peak: () => peak };
+}
+
+const savedDevices = (count: number) => Array.from({ length: count }, (_, index) => invite((index + 1).toString(16).padStart(32, '0')));
+
 beforeEach(() => {
   jest.clearAllMocks();
   mockReadHosts.mockResolvedValue([invite(host)]);
@@ -322,6 +344,74 @@ test('a desktop with an oversized snapshot keeps its authorized conversation usa
   expect(mockForget).not.toHaveBeenCalled();
 });
 
+test('connected desktops share two automatic snapshot reads while conversation traffic and a manual retry stay responsive', async () => {
+  jest.useFakeTimers();
+  const records = savedDevices(12);
+  const ids = records.map(record => record.host.id);
+  const revision = 'd'.repeat(64);
+  const cursor = 'c'.repeat(32);
+  const requests: { id: string; cursor?: string; finish: (next?: string) => void }[] = [];
+  const sent: string[] = [];
+  const page = (next?: string) => ({
+    type: 'snapshotPage', revision, agents: [active], conversations: [], cursor: next,
+  });
+  let holdSnapshots = false;
+  mockReadHosts.mockResolvedValue(records);
+  mockConnect.mockImplementation(async (record: MobileInvite) => ({
+    host: record.host, endpoint: record.endpoints[0], connection: {
+      online: true, close: jest.fn(), supportsSnapshotPages: true,
+      request: async (action: MobileAction) => {
+        if (action.type === 'thread') return thread;
+        if (action.type === 'send') {
+          sent.push(record.host.id);
+          return { type: 'receipt' };
+        }
+        if (action.type !== 'snapshotPage') throw new Error('Unexpected test request');
+        if (!holdSnapshots) return page();
+        return new Promise(resolve => requests.push({
+          id: record.host.id, cursor: action.cursor, finish: next => resolve(page(next)),
+        }));
+      },
+    },
+  }));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().refresh();
+  expect(client.getSnapshot().devices.every(device => device.state === 'online')).toBe(true);
+
+  holdSnapshots = true;
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(6000);
+  expect(requests.map(item => item.id)).toEqual(ids.slice(0, 2));
+
+  const activeRef = { ...ref, hostId: ids[11]! };
+  await client.getSnapshot().openThread(activeRef);
+  await client.getSnapshot().send(activeRef, '列表正在同步时发送');
+  expect(client.getSnapshot().thread?.data?.messages).toEqual(thread.messages);
+  expect(sent).toEqual([ids[11]]);
+  const retry = client.getSnapshot().retryHost(ids[10]!);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(requests.map(item => item.id)).toEqual([ids[0], ids[1], ids[11], ids[10]]);
+
+  requests[0]!.finish(cursor);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(requests[4]).toMatchObject({ id: ids[0], cursor });
+  expect(requests).toHaveLength(5);
+  requests[4]!.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(requests[5]?.id).toBe(ids[2]);
+
+  await client.getSnapshot().removeHost(ids[3]!);
+  requests[1]!.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(requests[6]?.id).toBe(ids[4]);
+  client.setForeground(false);
+  for (const index of [2, 3, 5, 6]) requests[index]!.finish();
+  await retry;
+  await jest.advanceTimersByTimeAsync(0);
+  expect(requests).toHaveLength(7);
+});
+
 test('retains loaded history in host order when the live window changes across equal or out-of-order timestamps', async () => {
   jest.useFakeTimers();
   const backlog = [message('old-a', 110), message('old-b', 100)];
@@ -344,6 +434,134 @@ test('retains loaded history in host order when the live window changes across e
 
   await jest.advanceTimersByTimeAsync(1300);
   expect(client.getSnapshot().thread?.data).toBe(visible);
+  client.setForeground(false);
+});
+
+test('negotiated polls keep the loaded history and apply composer changes when the latest revision changes', async () => {
+  jest.useFakeTimers();
+  mockThread.mockResolvedValue(undefined);
+  const firstRevision = 'a'.repeat(64);
+  const nextRevision = 'b'.repeat(64);
+  const backlog = message('earlier', 110);
+  const overlap = message('overlap', 100);
+  const models = [{ id: 'fast', label: '快速' }, { id: 'deep', label: '深入' }];
+  const initial = { ...historyPage([overlap], 5), revision: firstRevision, composer: { models, modelId: 'fast' } };
+  const changed = { ...initial, revision: nextRevision, composer: { models, modelId: 'deep' } };
+  let reply: unknown = initial;
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'thread') return action.before === undefined ? reply : historyPage([backlog], 3);
+    return snapshot();
+  });
+  const connection = { online: true, close: jest.fn(), supportsThreadRevisions: true, request };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await client.getSnapshot().loadOlder(ref);
+  expect(request).toHaveBeenCalledWith({ type: 'thread', target: active.target });
+  expect(request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 5 });
+  const visible = client.getSnapshot().thread?.data;
+  expect(visible).toMatchObject({ messages: [backlog, overlap], olderThan: 3, composer: { modelId: 'fast' } });
+
+  reply = { type: 'threadUnchanged', revision: firstRevision };
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledWith({ type: 'thread', target: active.target, revision: firstRevision });
+  expect(client.getSnapshot().thread?.data).toBe(visible);
+
+  reply = changed;
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [backlog, overlap], olderThan: 3, composer: { modelId: 'deep' } });
+  reply = { type: 'threadUnchanged', revision: nextRevision };
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(request).toHaveBeenLastCalledWith({ type: 'thread', target: active.target, revision: nextRevision });
+  expect(client.getSnapshot().thread?.error).toBeUndefined();
+  client.setForeground(false);
+});
+
+test('invalid negotiated revisions preserve the last good page and a replacement route fetches a fresh page', async () => {
+  jest.useFakeTimers();
+  mockThread.mockResolvedValue(undefined);
+  const trustedRevision = 'a'.repeat(64);
+  const trustedMessage = message('trusted', 7);
+  const newMessage = message('new-route', 9);
+  let reply: unknown = { ...historyPage([trustedMessage]), revision: trustedRevision };
+  const before = {
+    online: true, close: jest.fn(), supportsThreadRevisions: true,
+    request: jest.fn(async (action: MobileAction) => action.type === 'thread' ? reply : snapshot()),
+  };
+  const after = {
+    online: true, close: jest.fn(), supportsThreadRevisions: true,
+    request: jest.fn(async (action: MobileAction) =>
+      action.type === 'thread' ? { ...historyPage([newMessage]), revision: 'b'.repeat(64) } : snapshot()),
+  };
+  const result = (connection: typeof before | typeof after) => ({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  mockConnect.mockResolvedValueOnce(result(before)).mockResolvedValueOnce(result(after));
+  const client = new MobileController();
+  await client.start();
+  client.updateNetworkRoute('wifi');
+  await client.getSnapshot().openThread(ref);
+  const visible = client.getSnapshot().thread?.data;
+  expect(visible?.messages).toEqual([trustedMessage]);
+
+  reply = { type: 'threadUnchanged', revision: 'c'.repeat(64) };
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.error).toBe('电脑返回了不支持的会话版本。');
+  expect(client.getSnapshot().thread?.data).toBe(visible);
+
+  reply = { ...historyPage([newMessage]), revision: 'A'.repeat(64) };
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(client.getSnapshot().thread?.error).toBe('电脑返回了不支持的会话版本。');
+  expect(client.getSnapshot().thread?.data).toBe(visible);
+  reply = { type: 'threadUnchanged', revision: trustedRevision };
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(client.getSnapshot().thread?.data).toBe(visible);
+  expect(client.getSnapshot().thread?.error).toBeUndefined();
+
+  client.updateNetworkRoute('cellular');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(after.request).toHaveBeenCalledWith({ type: 'thread', target: active.target });
+  expect(after.request).not.toHaveBeenCalledWith({ type: 'thread', target: active.target, revision: trustedRevision });
+  expect(client.getSnapshot().thread?.data?.messages).toEqual([newMessage]);
+  client.setForeground(false);
+});
+
+test('a rejected history backfill cannot advance the negotiated latest revision', async () => {
+  jest.useFakeTimers();
+  mockThread.mockResolvedValue(undefined);
+  const firstRevision = 'a'.repeat(64);
+  const nextRevision = 'b'.repeat(64);
+  const old = message('old', 1);
+  const anchor = message('anchor', 2);
+  const latest = message('latest', 3);
+  let head = { ...historyPage([anchor], 5), revision: firstRevision };
+  let older: unknown = { type: 'threadUnchanged', revision: nextRevision };
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type !== 'thread') return snapshot();
+    if (action.before === undefined) return head;
+    return action.before === 5 ? historyPage([old], 3) : older;
+  });
+  const connection = { online: true, close: jest.fn(), supportsThreadRevisions: true, request };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await client.getSnapshot().loadOlder(ref);
+  const visible = client.getSnapshot().thread?.data;
+  head = { ...historyPage([latest], 9), revision: nextRevision };
+  client.setForeground(true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.error).toBe('电脑返回了不支持的会话分页。');
+  expect(client.getSnapshot().thread?.data).toBe(visible);
+
+  request.mockClear();
+  older = historyPage([anchor], 5);
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(request).toHaveBeenCalledWith({ type: 'thread', target: active.target, revision: firstRevision });
+  expect(request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 9 });
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: [old, anchor, latest], olderThan: 3 });
+  expect(client.getSnapshot().thread?.error).toBeUndefined();
   client.setForeground(false);
 });
 
@@ -441,6 +659,114 @@ test('returning from lock retries an offline device immediately instead of waiti
   await jest.advanceTimersByTimeAsync(0);
   expect(mockConnect).toHaveBeenCalledTimes(2);
   client.setForeground(false);
+});
+
+test('many background reconnects reserve a lane for the open conversation, sending and a manual device retry', async () => {
+  jest.useFakeTimers();
+  const records = savedDevices(12);
+  mockReadHosts.mockResolvedValue(records);
+  const { attempts, peak } = holdHandshakes();
+  const client = new MobileController();
+  await client.start();
+  client.updateNetworkRoute('wifi');
+  client.setForeground(true);
+  const ids = records.map(record => record.host.id);
+  expect(attempts.map(item => item.hostId)).toEqual(ids.slice(0, 2));
+  await jest.advanceTimersByTimeAsync(6000);
+  expect(attempts).toHaveLength(2);
+
+  const opening = client.getSnapshot().openThread({ ...ref, hostId: ids[11]! });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(attempts.map(item => item.hostId)).toEqual([ids[0], ids[1], ids[11]]);
+  const sending = client.getSnapshot().send({ ...ref, hostId: ids[8]! }, '优先送达');
+  const retrying = client.getSnapshot().retryHost(ids[9]!);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(attempts).toHaveLength(3);
+
+  attempts[0]!.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(attempts[3]?.hostId).toBe(ids[8]);
+  attempts[1]!.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(attempts[4]?.hostId).toBe(ids[9]);
+  expect(peak()).toBe(3);
+
+  client.setForeground(false);
+  for (const attempt of attempts.slice(2)) attempt.finish();
+  await Promise.all([opening, sending, retrying]);
+  expect(attempts).toHaveLength(5);
+});
+
+test('a fresh pairing can authenticate while the saved-device handshake queue is full', async () => {
+  jest.useFakeTimers();
+  const records = savedDevices(4);
+  const { attempts, peak } = holdHandshakes();
+  const handshake = mockConnect.getMockImplementation()!;
+  const freshInvite = invite(otherHost);
+  const freshSecret = 'e'.repeat(64);
+  mockReadHosts.mockResolvedValue(records);
+  mockConnect.mockImplementation((record: MobileInvite, signal: AbortSignal) => {
+    if (record.host.id !== freshInvite.host.id) return handshake(record, signal);
+    return Promise.resolve({
+      connection: { online: true, close: jest.fn(), request: jest.fn().mockResolvedValue(snapshot()) },
+      host: record.host, endpoint: record.endpoints[0], pairedSecret: freshSecret,
+    });
+  });
+  const client = new MobileController();
+  await client.start();
+  client.setForeground(true);
+  const urgent = client.getSnapshot().retryHost(records[3]!.host.id);
+  expect(attempts).toHaveLength(3);
+
+  await client.getSnapshot().pair(formatMobileInvite(freshInvite));
+  expect(mockSaveHost).toHaveBeenCalledWith(expect.objectContaining({ ...freshInvite, secret: freshSecret }));
+  expect(client.getSnapshot().devices.find(device => device.id === freshInvite.host.id)?.state).toBe('online');
+  expect(peak()).toBe(3);
+  expect(attempts).toHaveLength(3);
+
+  client.setForeground(false);
+  for (const attempt of attempts) attempt.finish();
+  await urgent;
+});
+
+test('a route change drops old queued reconnects, closes a late old peer and skips a removed queued desktop', async () => {
+  jest.useFakeTimers();
+  const records = savedDevices(5);
+  mockReadHosts.mockResolvedValue(records);
+  const { attempts, peak } = holdHandshakes();
+  const client = new MobileController();
+  await client.start();
+  client.updateNetworkRoute('wifi');
+  client.setForeground(true);
+  const ids = records.map(record => record.host.id);
+  expect(attempts.map(item => item.hostId)).toEqual(ids.slice(0, 2));
+
+  client.updateNetworkRoute(null);
+  expect(attempts.every(item => item.signal.aborted)).toBe(true);
+  client.updateNetworkRoute('cellular');
+  expect(attempts).toHaveLength(2);
+  await client.getSnapshot().removeHost(ids[2]!);
+  attempts[1]!.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(attempts[1]!.close).toHaveBeenCalledTimes(1);
+  expect(attempts[2]?.hostId).toBe(ids[0]);
+  expect(attempts[2]?.signal.aborted).toBe(false);
+  attempts[0]!.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(attempts[0]!.close).toHaveBeenCalledTimes(1);
+  expect(attempts[3]?.hostId).toBe(ids[1]);
+  expect(attempts.slice(2).every(item => !item.signal.aborted)).toBe(true);
+
+  attempts[2]!.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(attempts[4]?.hostId).toBe(ids[3]);
+  expect(peak()).toBe(2);
+  client.setForeground(false);
+  attempts[3]!.finish();
+  attempts[4]!.finish();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(attempts).toHaveLength(5);
+  expect(client.getSnapshot().devices.find(device => device.id === ids[0])?.state).toBe('online');
 });
 
 test('draft edits are coalesced and a stopped foreground flushes the latest offline text', async () => {

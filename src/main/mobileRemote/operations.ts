@@ -577,7 +577,15 @@ export function createMobileOperations(ctx: AppContext) {
     if (signal?.aborted) return failure('denied', 'The connection was closed.');
     try {
       if (request.type === 'snapshot') return readSnapshot(ctx);
-      if (request.type === 'thread') return await readThread(ctx, request.target, request.before, signal);
+      if (request.type === 'thread') {
+        const result = await readThread(ctx, request.target, request.before, signal);
+        if (!result.ok || result.data.type !== 'thread' || request.before !== undefined) return result;
+        // Hash the visible projection, including the cursor and composer. A
+        // message can change while streaming without acquiring a new ID.
+        const revision = createHash('sha256').update(JSON.stringify(result.data)).digest('hex');
+        return request.revision === revision ? success({ type: 'threadUnchanged', revision })
+          : success({ ...result.data, revision });
+      }
       if (request.type === 'image') return await readMobileImage(ctx, request, signal);
       if (request.type === 'workspaceAvatar') {
         const workspace = openWorkspace(ctx, request.target.id);

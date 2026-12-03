@@ -295,6 +295,7 @@ export class MobileConnection {
   private opened = false;
   private hostReady = false;
   private snapshotPages = false;
+  private threadRevisions = false;
   private pairedSecret?: string;
   private closed = false;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
@@ -314,6 +315,7 @@ export class MobileConnection {
 
   get online(): boolean { return this.opened && !this.closed && this.channel.readyState === 'open'; }
   get supportsSnapshotPages(): boolean { return this.snapshotPages; }
+  get supportsThreadRevisions(): boolean { return this.threadRevisions; }
 
   async waitReady(signal: AbortSignal): Promise<string | undefined> {
     const fail = () => this.close(new MobileConnectionError(DIRECT_CONNECTION_FAILURE));
@@ -375,6 +377,7 @@ export class MobileConnection {
       }
       this.pairedSecret = value.pairedSecret;
       this.snapshotPages = value.snapshotPages === true;
+      this.threadRevisions = value.threadRevisions === true;
       this.hostReady = true;
       this.checkReady();
       return;
@@ -389,7 +392,7 @@ export class MobileConnection {
     this.pending.delete(value.id);
     clearTimeout(waiter.timer);
     const response = value as unknown as MobileResponse;
-    if (response.ok === true && ['snapshot', 'snapshotPage', 'thread', 'receipt', 'image'].includes(response.data?.type)) {
+    if (response.ok === true && ['snapshot', 'snapshotPage', 'thread', 'threadUnchanged', 'receipt', 'image'].includes(response.data?.type)) {
       waiter.resolve(response.data);
     } else if (response.ok === false && typeof response.error?.message === 'string') {
       waiter.reject(new MobileActionError(response.error.message, response.error.code));
