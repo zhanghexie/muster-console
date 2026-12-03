@@ -25,8 +25,9 @@ type Timing = {
 };
 
 const model = {
-  ready: true, refreshing: false, devices: [],
+  ready: true, refreshing: false, devices: [], recent: [],
   refresh: jest.fn(async () => {}), pair: jest.fn(async () => {}), removeHost: jest.fn(async () => {}),
+  removeRecent: jest.fn(async () => {}),
   retryHost: jest.fn(async () => {}), openThread: jest.fn(async () => {}), closeThread: jest.fn(),
   loadOlder: jest.fn(async () => {}), send: jest.fn(async () => {}), approve: jest.fn(async () => {}), answer: jest.fn(async () => {}),
 } satisfies MobileModel;

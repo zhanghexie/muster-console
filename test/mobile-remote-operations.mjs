@@ -205,11 +205,32 @@ test('snapshots combine actual scheduler contacts with visible top-level board s
   const snapshot = success(await dispatch({ id: 'all', type: 'snapshot' }), 'snapshot');
   assert.deepEqual(snapshot.agents.map(c => [c.workspaceId, c.icon, c.phase]), [['a', '⚒️', 'idle'], ['b', undefined, 'needs_you']]);
   assert.equal(snapshot.agents[0].updatedAt, 0);
+  assert.equal(snapshot.agents[0].hasMessages, false);
+  assert.equal(snapshot.agents[1].hasMessages, true);
   assert.equal(snapshot.agents[1].preview, 'Deployment is ready.');
   assert.deepEqual(snapshot.conversations.map(c => [c.target.id, c.phase, c.archived ?? false]), [
     ['gui', 'needs_you', false], ['pty', 'idle', false], ['archive', 'done', true], ['unassigned', 'idle', false]
   ]);
   assert.equal(snapshot.conversations[0].preview, 'Need approval');
+});
+
+test('scheduler activity and tool output alone do not mark an untouched contact as a recent conversation', async () => {
+  const { dispatch, scheduler, schedulerMessages } = fixtures();
+  scheduler.isBusy = id => id === 'a';
+  schedulerMessages.a.push(
+    { id: 'host', role: 'user', host: true, content: 'Host-owned status', createdAt: 120 },
+    { id: 'local', role: 'assistant', local: true, content: 'Local status', createdAt: 130 },
+    { id: 'command', role: 'assistant', content: '', thinking: 'Internal only', createdAt: 140 },
+  );
+  const before = success(await dispatch({ id: 'before', type: 'snapshot' }), 'snapshot');
+  assert.equal(before.agents[0].phase, 'working');
+  assert.equal(before.agents[0].hasMessages, false);
+  assert.equal(before.agents[0].preview, undefined);
+
+  schedulerMessages.a.push({ id: 'image', role: 'user', content: '', images: [{}], createdAt: 150 });
+  const after = success(await dispatch({ id: 'after', type: 'snapshot' }), 'snapshot');
+  assert.equal(after.agents[0].hasMessages, true);
+  assert.equal(after.agents[0].updatedAt, 150);
 });
 
 test('snapshot and thread keep desktop workspace icons and summarize inline images by alt text', async () => {

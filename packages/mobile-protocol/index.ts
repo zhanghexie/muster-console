@@ -44,6 +44,8 @@ export interface MobileConversation {
   phase: MobilePhase;
   updatedAt: number;
   preview?: string;
+  /** The host has observed a user-facing exchange, even if there is no text preview. */
+  hasMessages?: boolean;
   /** A built-in workspace icon token, an uploaded avatar reference, or an older emoji. */
   icon?: string;
   archived?: boolean;

@@ -34,7 +34,7 @@ function renderFormula(source: string, block: boolean): { xml: string; width: nu
 export const NativeMath = memo(function NativeMath({ source, color, block = false }: { source: string; color: string; block?: boolean }) {
   const expression = useMemo(() => renderFormula(source, block), [source, block]);
   const window = useWindowDimensions();
-  const fallback = <Text selectable style={[styles.source, { color }]}>{source}</Text>;
+  const fallback = <Text style={[styles.source, { color }]}>{source}</Text>;
   if (!expression) return fallback;
   const em = Math.max(13, Math.min(30, 15 * window.fontScale));
   const ex = 0.442 * em;
@@ -45,7 +45,7 @@ export const NativeMath = memo(function NativeMath({ source, color, block = fals
   const label = `公式 ${source}`;
   const svg = <SvgXml xml={expression.xml} width={width} height={height} color={color} fallback={fallback} />;
   // Inline views in native Text require an explicit pixel size on both axes.
-  return block ? <ScrollView horizontal nestedScrollEnabled style={styles.block}
+  return block ? <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} style={styles.block}
     contentContainerStyle={styles.blockContent} accessibilityLabel={label}>
     {svg}
   </ScrollView> : <View style={{ width, height }} accessibilityRole="image" accessibilityLabel={label}>{svg}</View>;

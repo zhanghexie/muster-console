@@ -183,6 +183,7 @@
 
 ## 方案与计划（plans/）
 
+- [Muster 安卓发布验收](plans/mobile-android-release-readiness.md)
 - [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
 - [审批迁移到常规 Pi 会话](plans/safety-native-pi-session.md)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)

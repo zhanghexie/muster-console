@@ -14,6 +14,10 @@ const motion = {
 
 const MotionPreference = createContext(false);
 
+export function useMobileReducedMotion() {
+  return useContext(MotionPreference);
+}
+
 export function MobileMotionProvider({ children }: { children: ReactNode }) {
   const [reduced, setReduced] = useState(false);
   useEffect(() => {

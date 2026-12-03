@@ -72,7 +72,7 @@ export function PairScreen({ colors, close, pair, initialInvite, visible = true 
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={Platform.OS === 'android' ? top : 0} style={layout.fill}>
       <DetailHeader title="添加设备" colors={colors} close={dismiss} />
-      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.content}>
+      <ScrollView overScrollMode="never" bounces={false} keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.content}>
         <View style={styles.intro}>
           <Text accessibilityRole="header" style={[styles.heading, { color: colors.text }]}>连接你的电脑</Text>
           <Text style={[styles.detail, { color: colors.muted }]}>在桌面 Muster 的「设置 → 远程访问」生成手机配对码。</Text>
@@ -166,7 +166,7 @@ export function DeviceScreen({ colors, close, device, model, pair }: { colors: M
   return (
     <View style={layout.fill}>
       <DetailHeader title="设备详情" colors={colors} close={dismiss} />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView overScrollMode="never" bounces={false} contentContainerStyle={styles.content}>
         <View style={[styles.card, { borderColor: colors.line, backgroundColor: colors.page }]}>
           <View style={styles.scanIntro}>
             <Identity title={device.name} kind="device" colors={colors} />

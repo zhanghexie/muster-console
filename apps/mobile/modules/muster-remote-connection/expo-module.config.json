@@ -1,0 +1,9 @@
+{
+  "platforms": ["android"],
+  "android": {
+    "modules": [
+      "expo.modules.musterremoteconnection.MusterRemoteConnectionModule",
+      "expo.modules.musterremoteconnection.MusterAndroidWindowStyleModule"
+    ]
+  }
+}

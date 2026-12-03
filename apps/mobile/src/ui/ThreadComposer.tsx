@@ -148,7 +148,7 @@ export function ThreadComposer({ children, colors, model, thread, available, ini
         {children}
         <View style={[styles.area, { backgroundColor: colors.surface }]}>
           {error || attachmentError ? <Notice colors={colors} text={error || attachmentError || ''} error /> : null}
-          <View testID="composer-shell" style={[styles.shell, layout.hairline, { backgroundColor: colors.page, borderColor: colors.line }]}>
+          <View testID="composer-shell" style={[styles.shell, layout.hairline, layout.floating, { backgroundColor: colors.page, borderColor: colors.line }]}>
             <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => {
               setError('');
               model.rememberDraftAttachments?.(thread.ref, attachments.filter(file => file.id !== id));

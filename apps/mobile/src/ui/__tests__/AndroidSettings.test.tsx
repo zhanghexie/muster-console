@@ -1,0 +1,54 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { startAndroidRemoteConnection, stopAndroidRemoteConnection } from '../../androidRemoteConnection';
+import {
+  checkAndroidUpdate, downloadAndroidUpdate, getAndroidUpdateStatus, requestAndroidUpdateInstall,
+} from '../../update/androidUpdate';
+import { AndroidRemoteSettings } from '../AndroidRemoteSettings';
+import { AndroidUpdatePanel } from '../AndroidUpdatePanel';
+
+jest.mock('@expo/vector-icons/Ionicons', () => () => null);
+jest.mock('../../androidRemoteConnection', () => ({ startAndroidRemoteConnection: jest.fn(), stopAndroidRemoteConnection: jest.fn() }));
+jest.mock('../../update/androidUpdate', () => ({
+  addAndroidUpdateInstallListener: () => () => {}, addAndroidUpdateProgressListener: () => () => {},
+  checkAndroidUpdate: jest.fn(), downloadAndroidUpdate: jest.fn(), getAndroidUpdateStatus: jest.fn(),
+  requestAndroidUpdateInstall: jest.fn(), openAndroidUpdatePermissionSettings: jest.fn(),
+}));
+
+const release = { versionCode: 2, versionName: '0.1.2', sizeBytes: 1048576 };
+const installed = { enabled: true, versionCode: 1, versionName: '0.1.1', downloaded: null };
+
+beforeEach(() => jest.resetAllMocks());
+
+test('Android background connection only starts on explicit action and can be stopped', async () => {
+  const mounted = render(<AndroidRemoteSettings status={{ available: true, running: false }} paired />);
+  expect(startAndroidRemoteConnection).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole('button', { name: '开启锁屏连接' }));
+  await waitFor(() => expect(startAndroidRemoteConnection).toHaveBeenCalledTimes(1));
+  mounted.rerender(<AndroidRemoteSettings status={{ available: true, running: true }} paired />);
+  fireEvent.press(screen.getByRole('button', { name: '停止保持连接' }));
+  await waitFor(() => expect(stopAndroidRemoteConnection).toHaveBeenCalledTimes(1));
+});
+
+test('updates require a separate install action after the verified download', async () => {
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValue(installed);
+  jest.mocked(checkAndroidUpdate).mockResolvedValue(release);
+  jest.mocked(downloadAndroidUpdate).mockResolvedValue(release);
+  jest.mocked(requestAndroidUpdateInstall).mockResolvedValue('permission-required');
+  render(<AndroidUpdatePanel />);
+  fireEvent.press(await screen.findByRole('button', { name: '检查更新' }));
+  fireEvent.press(await screen.findByRole('button', { name: '下载更新' }));
+  expect(requestAndroidUpdateInstall).not.toHaveBeenCalled();
+  fireEvent.press(await screen.findByRole('button', { name: '安装更新' }));
+  expect(await screen.findByRole('button', { name: '打开安装权限设置' })).toBeTruthy();
+  expect(requestAndroidUpdateInstall).toHaveBeenCalledWith(release.versionCode);
+});
+
+test('recovers to downloading on the same settings page when the native verifier clears an invalid saved APK', async () => {
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce({ ...installed, downloaded: release }).mockResolvedValue(installed);
+  jest.mocked(requestAndroidUpdateInstall).mockRejectedValue(new Error('安装包校验失败，请重新下载。'));
+  render(<AndroidUpdatePanel />);
+  fireEvent.press(await screen.findByRole('button', { name: '安装更新' }));
+  expect(await screen.findByText('安装包校验失败，请重新下载。')).toBeTruthy();
+  expect(await screen.findByRole('button', { name: '下载更新' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '安装更新' })).toBeNull();
+});

@@ -1,11 +1,77 @@
-import { Platform, StyleSheet, useColorScheme } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
+import { createContext, createElement, type ReactNode, useContext, useEffect, useRef, useState } from 'react';
+import { Appearance, Platform, StyleSheet, useColorScheme } from 'react-native';
+
+export type MobileAppearance = 'system' | 'light' | 'dark';
+
+type AppearancePreference = {
+  mode: MobileAppearance;
+  saving: boolean;
+  error?: string;
+  select: (mode: MobileAppearance) => void;
+};
+
+const APPEARANCE_KEY = 'muster.mobile.appearance.v1';
+const AppearancePreference = createContext<AppearancePreference>({ mode: 'system', saving: false, select: () => {} });
+
+function applyNativeAppearance(mode: MobileAppearance) {
+  // Keep native dialogs, input controls and system-owned styles in sync with
+  // the app. Unspecified removes the override and restores system changes.
+  Appearance.setColorScheme(mode === 'system' ? 'unspecified' : mode);
+}
+
+export function MobileThemeProvider({ children }: { children: ReactNode }) {
+  const [mode, setMode] = useState<MobileAppearance>('system');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
+  const mounted = useRef(false);
+  const pending = useRef(false);
+  const initialRead = useRef(Promise.resolve());
+
+  useEffect(() => {
+    mounted.current = true;
+    let active = true;
+    initialRead.current = SecureStore.getItemAsync(APPEARANCE_KEY).then(stored => {
+      if (!active || (stored !== 'light' && stored !== 'dark')) return;
+      applyNativeAppearance(stored);
+      setMode(stored);
+    }).catch(() => { if (active) setError('无法读取已保存的外观。'); });
+    return () => { active = false; mounted.current = false; };
+  }, []);
+
+  async function update(next: MobileAppearance) {
+    if (pending.current || next === mode) return;
+    pending.current = true;
+    setError(undefined);
+    setSaving(true);
+    try {
+      await initialRead.current;
+      await SecureStore.setItemAsync(APPEARANCE_KEY, next);
+      if (mounted.current) {
+        applyNativeAppearance(next);
+        setMode(next);
+      }
+    } catch {
+      if (mounted.current) setError('外观未能保存，请重试。');
+    } finally {
+      pending.current = false;
+      if (mounted.current) setSaving(false);
+    }
+  }
+
+  return createElement(AppearancePreference.Provider, { value: { mode, saving, error, select: next => { void update(next); } } }, children);
+}
+
+export function useMobileAppearance() {
+  return useContext(AppearancePreference);
+}
 
 const light = {
   surface: '#F6F6F6',
   page: '#FFFFFF',
-  raised: '#F0F0F0',
+  raised: '#EEEEEE',
   pressed: '#E3E3E3',
-  line: '#DFDFDF',
+  line: '#D8D8D8',
   text: '#171717',
   secondary: '#454545',
   muted: '#626262',
@@ -19,10 +85,10 @@ const light = {
 
 const dark: typeof light = {
   surface: '#141414',
-  page: '#1C1C1C',
-  raised: '#282828',
+  page: '#202020',
+  raised: '#2B2B2B',
   pressed: '#373737',
-  line: '#3E3E3E',
+  line: '#474747',
   text: '#F5F5F5',
   secondary: '#D4D4D4',
   muted: '#B0B0B0',
@@ -37,7 +103,9 @@ const dark: typeof light = {
 export type MobileColors = typeof light;
 
 export function useMobileTheme(): { colors: MobileColors; darkMode: boolean } {
-  const darkMode = useColorScheme() === 'dark';
+  const { mode } = useMobileAppearance();
+  const systemMode = useColorScheme();
+  const darkMode = mode === 'system' ? systemMode === 'dark' : mode === 'dark';
   return { colors: darkMode ? dark : light, darkMode };
 }
 
@@ -52,4 +120,6 @@ export const layout = StyleSheet.create({
   screen: { width: '100%', maxWidth: 610, alignSelf: 'center', flex: 1 },
   screenPadding: { paddingHorizontal: 20 },
   hairline: { borderWidth: StyleSheet.hairlineWidth },
+  navigation: { shadowColor: '#000000', shadowOffset: { width: 0, height: 1 }, shadowOpacity: 0.09, shadowRadius: 4, elevation: 1 },
+  floating: { shadowColor: '#000000', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.12, shadowRadius: 8, elevation: 3 },
 });

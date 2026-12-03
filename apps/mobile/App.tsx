@@ -1,7 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { AppState, Linking } from 'react-native';
 import { parseMobileInvite } from '@muster/mobile-protocol/wire';
+import { getAndroidRemoteConnectionStatus, stopAndroidRemoteConnection, subscribeAndroidRemoteConnection,
+  type AndroidRemoteConnectionStatus } from './src/androidRemoteConnection';
 import { MobileController } from './src/controller';
+import { AndroidRemoteSettings } from './src/ui/AndroidRemoteSettings';
+import { AndroidUpdatePanel } from './src/ui/AndroidUpdatePanel';
 import { MobileRoot, type IncomingMobileInvite } from './src/ui/MobileRoot';
 
 const controller = new MobileController();
@@ -9,24 +13,53 @@ const controller = new MobileController();
 export default function App() {
   const model = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
   const [incomingInvite, setIncomingInvite] = useState<IncomingMobileInvite>();
+  const [background, setBackground] = useState<AndroidRemoteConnectionStatus>({ available: false, running: false });
+  const paired = model.devices.some(device => device.state !== 'revoked');
   useEffect(() => {
     let mounted = true;
+    let revision = 0;
     const openInvite = (url: string | null) => {
       if (mounted && url && parseMobileInvite(url)) {
         setIncomingInvite(previous => ({ url, sequence: (previous?.sequence ?? 0) + 1 }));
       }
     };
-    controller.setForeground(AppState.currentState !== 'background');
+    function applyBackground(status: AndroidRemoteConnectionStatus) {
+      if (!mounted) return;
+      controller.setKeepConnected(status.running);
+      setBackground(status);
+    }
+    function syncBackground() {
+      const check = ++revision;
+      void getAndroidRemoteConnectionStatus().then(status => {
+        if (check === revision) applyBackground(status);
+      }).catch(() => {});
+    }
+    const removeRemoteConnection = subscribeAndroidRemoteConnection(event => {
+      revision += 1;
+      applyBackground({ available: true, running: event.running });
+    });
+    controller.setForeground(AppState.currentState === null || AppState.currentState === 'active');
+    syncBackground();
     void controller.start();
-    const subscription = AppState.addEventListener('change', state => controller.setForeground(state !== 'background'));
+    const subscription = AppState.addEventListener('change', state => {
+      controller.setForeground(state === 'active');
+      if (state === 'active') syncBackground();
+    });
     const linking = Linking.addEventListener('url', event => openInvite(event.url));
     void Linking.getInitialURL().then(openInvite).catch(() => {});
     return () => {
       mounted = false;
       subscription.remove();
       linking.remove();
+      removeRemoteConnection();
       controller.setForeground(false);
     };
   }, []);
-  return <MobileRoot model={model} incomingInvite={incomingInvite} />;
+  useEffect(() => {
+    if (model.ready && !paired && background.running) void stopAndroidRemoteConnection().catch(() => {});
+  }, [model.ready, paired, background.running]);
+  return <MobileRoot model={model} incomingInvite={incomingInvite} additionalSettings={<>
+    <AndroidRemoteSettings status={background} paired={paired} />
+    <AndroidUpdatePanel />
+  </>} />;
 }

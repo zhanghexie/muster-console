@@ -1,0 +1,413 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { Buffer } from 'buffer';
+import { aesDecryptAsync, aesEncryptAsync, AESEncryptionKey, AESKeySize, AESSealedData } from 'expo-crypto';
+import { Directory, File, Paths } from 'expo-file-system';
+import * as SecureStore from 'expo-secure-store';
+import type { MobileConversation, MobileMessage, MobileSnapshot, MobileTarget, MobileThread } from '@muster/mobile-protocol';
+
+export interface MobileCacheScope {
+  hostId: string;
+  credentialId: string;
+}
+
+const DIRECTORY = 'muster-offline-v1';
+const SECURE_OPTIONS: SecureStore.SecureStoreOptions = {
+  keychainService: 'com.muster.mobile.offline-cache',
+  keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
+};
+const scopeId = ({ hostId, credentialId }: MobileCacheScope): string | undefined =>
+  /^[a-f\d]{32}$/.test(hostId) && /^[a-f\d]{32}$/.test(credentialId) ? hostId + credentialId : undefined;
+const secureKey = (scope: string) => 'muster.mobile.offline.v1.' + scope;
+const digest = (bytes: Uint8Array) => Buffer.from(sha256(bytes)).toString('hex');
+const threadKey = (target: MobileTarget) => digest(Buffer.from(JSON.stringify([target.kind, target.id])));
+const aad = (scope: string, key: string) => Uint8Array.from(Buffer.from(`${DIRECTORY}:${scope}:${key}`));
+const RECORD = /^([a-f\d]{64})\.(snapshot|recents|[a-f\d]{64})\.(\d{1,16})\.(\d{1,8})\.sealed$/;
+const THREAD_MARKER = /^([a-f\d]{64}\.[a-f\d]{64})\.removed$/;
+const KEY_DATA = /^[a-f\d]{64}$/;
+const AES_OVERHEAD = 28;
+const RECENT_KEYS = 256;
+const RECENTS_PER_SCOPE_BYTES = 256 * 1024;
+const RECENTS_TOTAL_BYTES = 4 * 1024 * 1024;
+const LIMITS = {
+  totalBytes: 24 * 1024 * 1024,
+  snapshotBytes: 2 * 1024 * 1024,
+  threadBytes: 1024 * 1024,
+  totalEntries: 128,
+  threadEntries: 96,
+  messages: 120
+};
+
+type RecentDismissals = ReadonlyArray<readonly [string, number]>;
+type CachedValue = MobileSnapshot | MobileThread | { type: 'recents'; entries: RecentDismissals };
+type Entry = { file: File; scope: string; key: string; size: number; touched: number; checksum?: string };
+type RecordOperations = { revision: number; pending: number };
+const idOf = (scope: string, key: string) => `${scope}.${key}`;
+
+function encode(value: CachedValue): Uint8Array {
+  return Uint8Array.from(Buffer.from(JSON.stringify(value)));
+}
+
+function boundedSnapshot(snapshot: MobileSnapshot, limit: number): Uint8Array | undefined {
+  const bytes = encode(snapshot);
+  if (bytes.length <= limit) return bytes;
+  const agents: MobileConversation[] = [];
+  const conversations: MobileConversation[] = [];
+  const ordered = [...snapshot.agents, ...snapshot.conversations].sort((a, b) => b.updatedAt - a.updatedAt);
+  let size = encode({ type: 'snapshot', agents, conversations }).length;
+  for (const row of ordered) {
+    const cost = Buffer.byteLength(JSON.stringify(row)) + 1;
+    if (size + cost > limit) continue;
+    (row.target.kind === 'agent' ? agents : conversations).push(row);
+    size += cost;
+  }
+  return agents.length || conversations.length ? encode({ type: 'snapshot', agents, conversations }) : undefined;
+}
+
+function boundedThread(thread: MobileThread, limit: number, maximumMessages: number): Uint8Array | undefined {
+  const { messages, olderThan, ...view } = thread;
+  const latest: MobileMessage[] = [];
+  let size = encode({ ...view, messages: [] }).length;
+  if (size > limit) return undefined;
+  for (const message of messages.slice(-maximumMessages).reverse()) {
+    const cost = Buffer.byteLength(JSON.stringify(message)) + 1;
+    if (size + cost > limit) break;
+    latest.push(message);
+    size += cost;
+  }
+  // Pagination cursors belong to the network page behind the complete prefix.
+  // A clipped cached page waits for a live response to acquire a new cursor.
+  const bytes = encode({ ...view, messages: latest.reverse(), ...(latest.length === messages.length ? { olderThan } : {}) });
+  return bytes.length <= limit ? bytes : undefined;
+}
+
+function deleteFile(file: File): boolean {
+  try {
+    if (file.exists) file.delete();
+    return true;
+  } catch { return false; }
+}
+
+function validDismissals(value: unknown): value is RecentDismissals {
+  return Array.isArray(value) && value.length <= RECENT_KEYS && new Set(value.map(item => item?.[0])).size === value.length &&
+    value.every(item => {
+      if (!Array.isArray(item) || item.length !== 2 || typeof item[0] !== 'string' || item[0].length > 1600 ||
+        !Number.isSafeInteger(item[1]) || item[1] < 0) return false;
+      try {
+        const target = JSON.parse(item[0]);
+        return Array.isArray(target) && target.length === 2 && (target[0] === 'agent' || target[0] === 'worker') &&
+          typeof target[1] === 'string' && target[1].trim().length > 0 && target[1].length <= 256 &&
+          JSON.stringify(target) === item[0];
+      } catch { return false; }
+    });
+}
+
+async function eraseKey(scope: string): Promise<void> {
+  try { await SecureStore.deleteItemAsync(secureKey(scope), SECURE_OPTIONS); }
+  catch { await SecureStore.setItemAsync(secureKey(scope), 'revoked', SECURE_OPTIONS); }
+}
+
+/** Device-only encrypted projection of received conversations. Never stores phone grants or outgoing drafts. */
+export class ConversationCache {
+  private readonly entries = new Map<string, Entry>();
+  private readonly scopes = new Map<string, symbol>();
+  private readonly keys = new Map<string, AESEncryptionKey>();
+  private readonly stale = new Set<File>();
+  private readonly operations = new Map<string, RecordOperations>();
+  private readonly blockedThreads = new Set<string>();
+  private tail: Promise<unknown> = Promise.resolve();
+  private startup?: Promise<void>;
+  private stamp = 0;
+
+  constructor(private readonly limits = LIMITS) {}
+
+  initialize(scopes: readonly MobileCacheScope[]): Promise<void> {
+    return this.startup ??= this.start(scopes);
+  }
+
+  private start(scopes: readonly MobileCacheScope[]): Promise<void> {
+    for (const scope of scopes) this.allow(scope);
+    return this.serialize(async () => {
+      const folder = this.directory();
+      if (!folder.exists) return;
+      const orphanScopes = new Set<string>();
+      const files = folder.list().filter((file): file is File => file instanceof File);
+      const markers = new Map<string, File>();
+      const incomplete = new Set<string>();
+      for (const file of files) {
+        const removal = THREAD_MARKER.exec(file.name);
+        if (removal) markers.set(removal[1]!, file);
+      }
+      for (const file of files) {
+        if (THREAD_MARKER.test(file.name)) continue;
+        const match = RECORD.exec(file.name);
+        if (!match) { this.remove(file); continue; }
+        const [, scope, key, age, expectedSize] = match;
+        const record = idOf(scope!, key!);
+        const allowed = this.scopes.has(scope!);
+        if (!allowed) orphanScopes.add(scope!);
+        if (markers.has(record)) {
+          if (!deleteFile(file)) incomplete.add(record);
+          continue;
+        }
+        if (!allowed) { this.remove(file); continue; }
+        const size = file.size;
+        const touched = Number(age);
+        if (!Number.isSafeInteger(touched) || size !== Number(expectedSize) || size < AES_OVERHEAD ||
+          size > this.recordLimit(key!) + AES_OVERHEAD) {
+          this.remove(file);
+          continue;
+        }
+        this.stamp = Math.max(this.stamp, touched);
+        const prior = this.entries.get(record);
+        if (prior && prior.touched >= touched) { this.remove(file); continue; }
+        this.entries.set(record, { file, scope: scope!, key: key!, size, touched });
+        if (prior) this.remove(prior.file);
+      }
+      await Promise.allSettled([...orphanScopes].map(eraseKey));
+      for (const [id, marker] of markers) if (!incomplete.has(id)) deleteFile(marker);
+      this.prune();
+    }).catch(() => {});
+  }
+
+  allow(scope: MobileCacheScope): void {
+    const id = scopeId(scope);
+    if (id && !this.scopes.has(id)) this.scopes.set(id, Symbol());
+  }
+
+  forget(scope: MobileCacheScope): Promise<void> {
+    const id = scopeId(scope);
+    if (!id) return Promise.resolve();
+    // Invalidate access immediately, including reads already decrypting data.
+    this.scopes.delete(id);
+    this.keys.delete(id);
+    return this.serialize(async () => {
+      try { await eraseKey(id); }
+      finally {
+        for (const [record, entry] of this.entries) {
+          if (entry.scope !== id) continue;
+          this.entries.delete(record);
+          this.remove(entry.file);
+        }
+        for (const record of this.blockedThreads) if (record.startsWith(`${id}.`)) this.blockedThreads.delete(record);
+        this.clearStale();
+      }
+    });
+  }
+
+  readSnapshot(scope: MobileCacheScope): Promise<MobileSnapshot | undefined> {
+    return this.read(scope, 'snapshot', (data): data is MobileSnapshot =>
+      data.type === 'snapshot' && Array.isArray(data.agents) && Array.isArray(data.conversations));
+  }
+
+  readThread(scope: MobileCacheScope, target: MobileTarget): Promise<MobileThread | undefined> {
+    return this.read(scope, threadKey(target), (data): data is MobileThread => data.type === 'thread' &&
+      data.target?.kind === target.kind && data.target?.id === target.id && Array.isArray(data.messages));
+  }
+
+  forgetThread(scope: MobileCacheScope, target: MobileTarget): Promise<void> {
+    const scopeToken = scopeId(scope);
+    if (!scopeToken || !this.scopes.has(scopeToken)) return Promise.resolve();
+    const id = idOf(scopeToken, threadKey(target));
+    const operation = this.operations.get(id);
+    if (operation) operation.revision += 1;
+    this.blockedThreads.add(id);
+    const marker = this.threadMarker(id);
+    // A zero-length marker makes the removal durable even if the process dies
+    // during encryption, an awaited rename, or before the queued purge runs.
+    try { if (this.directory().exists && !marker.exists) marker.create(); } catch { /* Try the purge below. */ }
+    return this.serialize(async () => {
+      if (this.purgeThreadFiles(id)) {
+        deleteFile(marker);
+        this.blockedThreads.delete(id);
+      } else if (marker.exists) this.blockedThreads.delete(id);
+      else throw new Error('无法清除本地会话记录。');
+    });
+  }
+
+  writeSnapshot(scope: MobileCacheScope, snapshot: MobileSnapshot): Promise<void> {
+    return this.write(scope, 'snapshot', () => boundedSnapshot(snapshot, this.limits.snapshotBytes));
+  }
+
+  writeThread(scope: MobileCacheScope, thread: MobileThread): Promise<void> {
+    return this.write(scope, threadKey(thread.target), () => boundedThread(thread, this.limits.threadBytes, this.limits.messages));
+  }
+
+  async readRecentDismissals(scope: MobileCacheScope): Promise<RecentDismissals | undefined> {
+    const data = await this.read(scope, 'recents', (data): data is Extract<CachedValue, { type: 'recents' }> =>
+      data.type === 'recents' && validDismissals(data.entries));
+    return data?.entries;
+  }
+
+  writeRecentDismissals(scope: MobileCacheScope, entries: RecentDismissals): Promise<void> {
+    const latest = entries.slice(-RECENT_KEYS).map(([key, timestamp]) => [key, timestamp] as const);
+    return this.write(scope, 'recents', () => validDismissals(latest) ? encode({ type: 'recents', entries: latest }) : undefined, true);
+  }
+
+  private read<T extends CachedValue>(scope: MobileCacheScope, key: string, valid: (data: CachedValue) => data is T): Promise<T | undefined> {
+    const scopeToken = scopeId(scope);
+    const generation = scopeToken && this.scopes.get(scopeToken);
+    if (!scopeToken || !generation) return Promise.resolve(undefined);
+    const id = idOf(scopeToken, key);
+    return this.serializeRecord(id, async recordUnchanged => {
+      const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged();
+      const entry = this.entries.get(id);
+      if (!entry || !unchanged() || this.blockedThreads.has(id)) return undefined;
+      const encryptionKey = await this.key(scopeToken, generation, false);
+      if (!encryptionKey || !unchanged()) return undefined;
+      let data: CachedValue;
+      let plaintext: Uint8Array;
+      try {
+        if (entry.file.size !== entry.size) throw new Error('Offline cache file changed');
+        plaintext = await aesDecryptAsync(AESSealedData.fromCombined(await entry.file.bytes()), encryptionKey, { additionalData: aad(scopeToken, key) });
+        data = JSON.parse(Buffer.from(plaintext).toString('utf8')) as CachedValue;
+        if (!data || !valid(data)) throw new Error('Invalid cached conversation');
+      } catch {
+        this.entries.delete(id);
+        this.remove(entry.file);
+        return undefined;
+      }
+      if (!unchanged()) return undefined;
+      entry.checksum = digest(plaintext);
+      // Rename into a fresh slot so LRU order survives a cold launch. It does not
+      // rewrite ciphertext, and the authenticated record identity is unchanged.
+      const touched = this.nextStamp();
+      const next = this.recordFile(id, touched, entry.size);
+      try { await entry.file.move(next); entry.file = next; }
+      catch { this.remove(next); }
+      entry.touched = touched;
+      return unchanged() ? data as T : undefined;
+    }).catch(() => undefined);
+  }
+
+  private write(scope: MobileCacheScope, key: string, prepare: () => Uint8Array | undefined, important = false): Promise<void> {
+    const unavailable = () => { if (important) throw new Error('无法保存最近对话设置，请重试。'); };
+    const scopeToken = scopeId(scope);
+    const generation = scopeToken && this.scopes.get(scopeToken);
+    if (!scopeToken || !generation) return Promise.resolve().then(unavailable);
+    const id = idOf(scopeToken, key);
+    const task = this.serializeRecord(id, async recordUnchanged => {
+      const unchanged = () => this.scopes.get(scopeToken) === generation && recordUnchanged();
+      if (!unchanged() || !this.clearStale()) return unavailable();
+      const data = prepare();
+      if (!data || data.length > this.recordLimit(key)) return unavailable();
+      const marker = key === 'recents' || key === 'snapshot' ? undefined : this.threadMarker(id);
+      const removed = marker && (marker.exists || this.blockedThreads.has(id));
+      if (removed && !this.purgeThreadFiles(id)) return unavailable();
+      const checksum = digest(data);
+      const current = this.entries.get(id);
+      if (current?.checksum === checksum && current.file.exists) return;
+      const expectedSize = data.length + AES_OVERHEAD;
+      if (key === 'recents' ? !this.recentSpace(id, expectedSize) : expectedSize > this.limits.totalBytes) return unavailable();
+      const encryptionKey = await this.key(scopeToken, generation, true);
+      if (!encryptionKey || !unchanged()) return unavailable();
+      const sealed = await aesEncryptAsync(data, encryptionKey, { additionalData: aad(scopeToken, key) });
+      const bytes = await sealed.combined();
+      if (bytes.length !== expectedSize || !unchanged()) return unavailable();
+      const touched = this.nextStamp();
+      const folder = this.directory();
+      folder.create({ idempotent: true, intermediates: true });
+      const temporary = `${id}.${touched}.part`;
+      const file = new File(folder, temporary);
+      const destination = this.recordFile(id, touched, expectedSize);
+      try {
+        file.write(bytes);
+        if (file.size !== expectedSize) return unavailable();
+        await file.move(destination);
+        if (destination.size !== expectedSize) { this.remove(destination); return unavailable(); }
+      } catch (error) {
+        this.remove(destination);
+        throw error;
+      } finally { this.remove(new File(folder, temporary)); }
+      if (!unchanged()) { this.remove(destination); return unavailable(); }
+      if (removed && !deleteFile(marker)) { this.remove(destination); return unavailable(); }
+      this.blockedThreads.delete(id);
+      this.entries.set(id, { file: destination, scope: scopeToken, key, size: bytes.length, touched, checksum });
+      if (current) this.remove(current.file);
+      this.prune();
+    });
+    return task.catch(unavailable);
+  }
+
+  private async key(scope: string, generation: symbol, create: boolean): Promise<AESEncryptionKey | undefined> {
+    const cached = this.keys.get(scope);
+    if (cached) return cached;
+    const value = await SecureStore.getItemAsync(secureKey(scope), SECURE_OPTIONS);
+    if (this.scopes.get(scope) !== generation) return undefined;
+    const usable = value && KEY_DATA.test(value);
+    if (!usable && !create) return undefined;
+    const key = usable ? await AESEncryptionKey.import(value, 'hex') : await AESEncryptionKey.generate(AESKeySize.AES256);
+    if (this.scopes.get(scope) !== generation) return undefined;
+    if (!usable) await SecureStore.setItemAsync(secureKey(scope), await key.encoded('hex'), SECURE_OPTIONS);
+    if (this.scopes.get(scope) !== generation) return undefined;
+    this.keys.set(scope, key);
+    return key;
+  }
+
+  private directory(): Directory { return new Directory(Paths.document, DIRECTORY); }
+  private recordFile(id: string, stamp: number, size: number): File { return new File(this.directory(), `${id}.${stamp}.${size}.sealed`); }
+  private threadMarker(id: string): File { return new File(this.directory(), `${id}.removed`); }
+
+  private purgeThreadFiles(id: string): boolean {
+    this.entries.delete(id);
+    try {
+      const folder = this.directory();
+      const matches = folder.exists ? folder.list().filter((file): file is File =>
+        file instanceof File && file.name.startsWith(`${id}.`) && !THREAD_MARKER.test(file.name)) : [];
+      return matches.map(deleteFile).every(Boolean);
+    } catch { return false; }
+  }
+  private recordLimit(key: string): number {
+    if (key === 'recents') return RECENTS_PER_SCOPE_BYTES;
+    return key === 'snapshot' ? this.limits.snapshotBytes : this.limits.threadBytes;
+  }
+
+  private nextStamp(): number { return this.stamp = Math.max(Date.now(), this.stamp + 1); }
+
+  private serialize<T>(job: () => Promise<T>): Promise<T> {
+    const task = this.tail.then(job);
+    this.tail = task.catch(() => {});
+    return task;
+  }
+
+  private serializeRecord<T>(id: string, job: (unchanged: () => boolean) => Promise<T>): Promise<T> {
+    const record = this.operations.get(id) ?? { revision: 0, pending: 0 };
+    this.operations.set(id, record);
+    const version = record.revision;
+    record.pending += 1;
+    return this.serialize(() => job(() => record.revision === version)).finally(() => {
+      record.pending -= 1;
+      if (!record.pending) this.operations.delete(id);
+    });
+  }
+
+  private remove(file: File): void {
+    if (!deleteFile(file)) this.stale.add(file);
+  }
+
+  private clearStale(): boolean {
+    for (const file of this.stale) if (deleteFile(file)) this.stale.delete(file);
+    return this.stale.size === 0;
+  }
+
+  private recentSpace(id: string, proposed: number): boolean {
+    let total = proposed;
+    for (const [key, entry] of this.entries) if (entry.key === 'recents' && key !== id) total += entry.size;
+    return total <= RECENTS_TOTAL_BYTES;
+  }
+
+  private prune(): void {
+    const oldest = [...this.entries.entries()].filter(([, entry]) => entry.key !== 'recents').sort(([, a], [, b]) => a.touched - b.touched);
+    let bytes = oldest.reduce((total, [, entry]) => total + entry.size, 0);
+    let threads = oldest.filter(([, entry]) => entry.key !== 'snapshot').length;
+    let count = oldest.length;
+    for (const [id, entry] of oldest) {
+      if (bytes <= this.limits.totalBytes && count <= this.limits.totalEntries &&
+        (entry.key === 'snapshot' || threads <= this.limits.threadEntries)) continue;
+      this.entries.delete(id);
+      count -= 1;
+      if (entry.key !== 'snapshot') threads -= 1;
+      bytes -= entry.size;
+      this.remove(entry.file);
+    }
+  }
+}

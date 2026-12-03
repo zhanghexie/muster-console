@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, within } from '@testing-library/react-native';
-import { Linking, Text } from 'react-native';
+import { Clipboard, Linking, Text } from 'react-native';
 import { NativeMarkdown } from '../NativeMarkdown';
 import { renderNativeMermaid } from '../NativeMermaid';
 import { useMobileTheme } from '../theme';
+
+jest.mock('@expo/vector-icons/Ionicons', () => () => null);
 
 jest.mock('react-native-svg/css', () => ({
   SvgCss: ({ xml }: { xml: string }) => {
@@ -28,11 +30,29 @@ function Preview({ text, renderImage }: {
 it('paints a real horizontally scrolling GFM table with preserved alignment and formatted cells', () => {
   render(<Preview text={'| 场景 | 数据 | 状态 |\n| --- | ---: | :---: |\n| 上传 | **128** | ~~未提交~~ |'} />);
   expect(screen.getByLabelText('Markdown 表格')).toHaveProp('horizontal', true);
+  expect(screen.getByLabelText('Markdown 表格')).toHaveProp('overScrollMode', 'never');
   expect(screen.getByTestId('markdown-table')).toBeVisible();
   expect(screen.getByRole('header', { name: '场景' })).toBeVisible();
   expect(screen.getByText('数据')).toHaveStyle({ textAlign: 'right' });
   expect(screen.getByText('128')).toHaveStyle({ fontWeight: '700' });
   expect(screen.getByText('未提交')).toHaveStyle({ textDecorationLine: 'line-through' });
+});
+
+it('uses a deliberate code copy action instead of long-press text selection', () => {
+  const copy = jest.spyOn(Clipboard, 'setString').mockImplementation(() => {});
+  try {
+    render(<Preview text={'可阅读的正文。\n\n```ts\nconst x = 1;\n```'} />);
+    const prose = screen.getByText('可阅读的正文。');
+    const code = screen.getByText('const x = 1;');
+    expect(prose).not.toHaveProp('selectable', true);
+    expect(code).not.toHaveProp('selectable', true);
+    fireEvent(prose, 'longPress');
+    fireEvent(code, 'longPress');
+    expect(copy).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByRole('button', { name: '复制代码' }));
+    expect(copy).toHaveBeenCalledWith('const x = 1;');
+    expect(screen.getByRole('button', { name: '已复制' })).toBeOnTheScreen();
+  } finally { copy.mockRestore(); }
 });
 
 it('handles the shared CJK emphasis rules, checklists and code fences', () => {

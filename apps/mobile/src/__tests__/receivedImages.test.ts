@@ -7,6 +7,7 @@ const mockWriteBytes = jest.fn((bytes: Uint8Array) => {
 });
 const mockClose = jest.fn();
 const mockDelete = jest.fn();
+let mockSequence = 0;
 
 jest.mock('expo-file-system', () => ({
   Paths: { cache: 'file:///app-cache/' },
@@ -16,13 +17,14 @@ jest.mock('expo-file-system', () => ({
   },
   File: class {
     exists = true;
-    uri = 'file:///app-cache/muster-received-images/image.png';
+    readonly uri: string;
+    constructor(_directory: unknown, name: string) { this.uri = `file:///app-cache/muster-received-images/${name}`; }
     create() {}
     open() { return { writeBytes: mockWriteBytes, close: mockClose }; }
-    delete() { mockDelete(); this.exists = false; }
+    delete() { mockDelete(this.uri); this.exists = false; }
   },
 }));
-jest.mock('../connection', () => ({ randomHex: () => 'a'.repeat(32) }));
+jest.mock('../connection', () => ({ randomHex: () => (++mockSequence).toString(16).padStart(32, '0') }));
 
 const action = {
   type: 'image', target: { kind: 'worker', id: 'worker' }, messageId: 'message', imageId: 'image',
@@ -50,4 +52,41 @@ test('writes genuine native typed arrays across chunks and reuses the cached ima
   expect(mockDelete).not.toHaveBeenCalled();
   await expect(images.load('host/worker/message/image', action, request)).resolves.toBe(await first);
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+test('revocation deletes cached and partially downloaded images for exactly the old credential', async () => {
+  const images = new ReceivedImages();
+  const revoked = { hostId: 'a'.repeat(32), credentialId: '1'.repeat(32) };
+  const replacement = { hostId: revoked.hostId, credentialId: '2'.repeat(32) };
+  const key = (scope: typeof revoked, image: ImageAction) => JSON.stringify([scope.hostId, scope.credentialId, image]);
+  const complete = jest.fn(async (image: ImageAction): Promise<MobilePayload> => ({
+    type: 'image', id: image.imageId, revision: 'fixture', mimeType: 'image/png', offset: 0, size: 1, data: 'Kg==',
+  }));
+  const removed = await images.load(key(revoked, action), action, complete);
+  const kept = await images.load(key(replacement, action), action, complete);
+  const partial = { ...action, imageId: 'incomplete' };
+  let markSecondPart!: () => void;
+  let returnSecondPart!: (part: MobilePayload) => void;
+  const writing = new Promise<void>(resolve => { markSecondPart = resolve; });
+  const delayed = new Promise<MobilePayload>(resolve => { returnSecondPart = resolve; });
+  const load = (image: ImageAction) => images.load(key(revoked, image), image, async ({ offset = 0 }) => {
+    if (offset) { markSecondPart(); return delayed; }
+    return { type: 'image', id: image.imageId, revision: 'fixture', mimeType: 'image/png', offset,
+      size: MOBILE_IMAGE_CHUNK_BYTES + 1, data: Buffer.alloc(MOBILE_IMAGE_CHUNK_BYTES, 42).toString('base64') };
+  });
+  const rejection = expect(load(partial)).rejects.toThrow('此配对已断开');
+  await writing;
+  images.forgetScope(revoked);
+  // Both files are gone even while the desktop's second response is pending.
+  expect(mockDelete).toHaveBeenCalledTimes(2);
+  expect(mockDelete).toHaveBeenCalledWith(removed);
+  expect(mockDelete).not.toHaveBeenCalledWith(kept);
+  await rejection;
+  returnSecondPart({ type: 'image', id: partial.imageId, revision: 'fixture', mimeType: 'image/png',
+    offset: MOBILE_IMAGE_CHUNK_BYTES, size: MOBILE_IMAGE_CHUNK_BYTES + 1, data: 'Kg==' });
+
+  await expect(images.load(key(replacement, action), action, complete)).resolves.toBe(kept);
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect(mockWriteBytes).toHaveBeenCalledTimes(3);
+  expect(mockClose).toHaveBeenCalledTimes(3);
 });

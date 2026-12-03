@@ -54,7 +54,7 @@ export function DraftAttachments({ attachments, disabled, remove, colors }: {
 }) {
   if (!attachments.length) return null;
   return (
-    <ScrollView horizontal style={styles.drafts} contentContainerStyle={styles.draftContent} keyboardShouldPersistTaps="handled"
+    <ScrollView horizontal overScrollMode="never" bounces={false} style={styles.drafts} contentContainerStyle={styles.draftContent} keyboardShouldPersistTaps="handled"
       showsHorizontalScrollIndicator={false}>
       {attachments.map(file => (
         <View key={file.id} style={[styles.draftFile, layout.hairline, { backgroundColor: colors.page, borderColor: colors.line }]}>
@@ -89,7 +89,7 @@ export function ModelChooser({ open, close, select, options, selectedId, changin
           <IconButton colors={colors} label="关闭模型选择" icon="close" onPress={close} flat testID="composer-model-close" />
         </View>
         {error ? <Notice text={error} colors={colors} error /> : null}
-        <ScrollView accessibilityRole="radiogroup" style={styles.optionList} keyboardShouldPersistTaps="handled">
+        <ScrollView accessibilityRole="radiogroup" overScrollMode="never" bounces={false} style={styles.optionList} keyboardShouldPersistTaps="handled">
           {options.map(option => {
             const selected = option.id === selectedId;
             const busy = option.id === changing;

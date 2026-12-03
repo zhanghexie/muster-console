@@ -1,0 +1,317 @@
+import { Buffer } from 'buffer';
+import { sha256 } from '@noble/hashes/sha2.js';
+import type { MobileConversation, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
+import { ConversationCache, type MobileCacheScope } from '../conversationCache';
+
+const mockFiles = new Map<string, Uint8Array>();
+const mockDirectories = new Set<string>();
+const mockKeys = new Map<string, string>();
+let mockFailMove = false;
+let mockFailKeyDelete = false;
+let mockBlockEncryption: (() => Promise<void>) | undefined;
+let mockBlockDecryption: (() => Promise<void>) | undefined;
+let mockCannotDelete: string | undefined;
+
+jest.mock('expo-file-system', () => {
+  class File {
+    uri: string;
+    constructor(directory: Directory, name: string) { this.uri = `${directory.uri}/${name}`; }
+    get name() { return this.uri.split('/').at(-1)!; }
+    get exists() { return mockFiles.has(this.uri); }
+    get size() { return mockFiles.get(this.uri)?.length ?? 0; }
+    async bytes() { return mockFiles.get(this.uri)!.slice(); }
+    create() { mockFiles.set(this.uri, new Uint8Array()); }
+    write(bytes: Uint8Array) { mockFiles.set(this.uri, bytes.slice()); }
+    delete() {
+      if (this.uri === mockCannotDelete) throw new Error('File deletion failed');
+      mockFiles.delete(this.uri);
+    }
+    async move(destination: File) {
+      if (mockFailMove || destination.exists || !this.exists) throw new Error('Move failed');
+      mockFiles.set(destination.uri, mockFiles.get(this.uri)!);
+      mockFiles.delete(this.uri);
+      this.uri = destination.uri;
+    }
+  }
+  class Directory {
+    readonly uri: string;
+    constructor(parent: string, name: string) { this.uri = `${parent}/${name}`; }
+    get exists() { return mockDirectories.has(this.uri); }
+    create() { mockDirectories.add(this.uri); }
+    list() {
+      const prefix = this.uri + '/';
+      return [...mockFiles.keys()].filter(uri => uri.startsWith(prefix)).map(uri => new File(this, uri.slice(prefix.length)));
+    }
+  }
+  return { Directory, File, Paths: { document: 'file:///app/documents' } };
+});
+
+jest.mock('expo-secure-store', () => ({
+  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'device-only',
+  getItemAsync: async (key: string) => mockKeys.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => { mockKeys.set(key, value); },
+  deleteItemAsync: async (key: string) => {
+    if (mockFailKeyDelete) throw new Error('Key removal failed');
+    mockKeys.delete(key);
+  }
+}));
+
+// Jest has no native Expo bridge. Use Node's AES-GCM to exercise the same
+// authenticated file and key lifecycle including tamper and scope checks.
+jest.mock('expo-crypto', () => {
+  const crypto = jest.requireActual('node:crypto');
+  const { Buffer } = jest.requireActual<typeof import('buffer')>('buffer');
+  class Key {
+    readonly bytes: Uint8Array;
+    constructor(bytes: Uint8Array) { this.bytes = bytes; }
+    static async generate() { return new Key(crypto.randomBytes(32)); }
+    static async import(value: string) { return new Key(Buffer.from(value, 'hex')); }
+    async encoded() { return Buffer.from(this.bytes).toString('hex'); }
+  }
+  return {
+    AESKeySize: { AES256: 256 },
+    AESEncryptionKey: Key,
+    AESSealedData: { fromCombined: (bytes: Uint8Array) => bytes },
+    async aesEncryptAsync(data: Uint8Array, key: Key, { additionalData }: { additionalData: Uint8Array }) {
+      await mockBlockEncryption?.();
+      const nonce = crypto.randomBytes(12);
+      const cipher = crypto.createCipheriv('aes-256-gcm', key.bytes, nonce);
+      cipher.setAAD(additionalData);
+      const sealed = Buffer.concat([nonce, cipher.update(data), cipher.final(), cipher.getAuthTag()]);
+      return { combined: async () => new Uint8Array(sealed) };
+    },
+    async aesDecryptAsync(sealed: Uint8Array, key: Key, { additionalData }: { additionalData: Uint8Array }) {
+      await mockBlockDecryption?.();
+      const cipher = crypto.createDecipheriv('aes-256-gcm', key.bytes, sealed.subarray(0, 12));
+      cipher.setAAD(additionalData);
+      cipher.setAuthTag(sealed.subarray(-16));
+      return new Uint8Array(Buffer.concat([cipher.update(sealed.subarray(12, -16)), cipher.final()]));
+    }
+  };
+});
+
+const scope = (host: string, key: string): MobileCacheScope => ({ hostId: host.repeat(32), credentialId: key.repeat(32) });
+const first = scope('a', '1');
+const second = scope('b', '1');
+const replacement = scope('a', '2');
+const idFor = (scope: MobileCacheScope) => scope.hostId + scope.credentialId;
+
+function conversation(id: string, title = id): MobileConversation {
+  return { target: { kind: 'agent', id }, workspaceId: id, workspaceName: title, title, updatedAt: 1, phase: 'idle' };
+}
+
+function thread(id: string, content: string, count = 1): MobileThread {
+  return {
+    ...conversation(id), type: 'thread', canSend: true, olderThan: 5,
+    messages: Array.from({ length: count }, (_, index) => ({ id: String(index), role: 'user', text: content, createdAt: index }))
+  };
+}
+
+function snapshot(title: string): MobileSnapshot {
+  return { type: 'snapshot', agents: [conversation('same-target', title)], conversations: [] };
+}
+
+beforeEach(() => {
+  mockFiles.clear();
+  mockDirectories.clear();
+  mockKeys.clear();
+  mockFailMove = false;
+  mockFailKeyDelete = false;
+  mockBlockEncryption = undefined;
+  mockBlockDecryption = undefined;
+  mockCannotDelete = undefined;
+});
+
+test('encrypts summaries and history across cold launch, isolated by both device and credential', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  const content = thread('same-target', '只应该在授权设备上显示');
+  await cache.writeSnapshot(first, snapshot('私密工作区'));
+  await cache.writeSnapshot(second, snapshot('其他设备'));
+  await cache.writeThread(first, content);
+  await cache.writeThread(second, thread('same-target', '另一台宿主的记录'));
+  expect(mockKeys.size).toBe(2);
+  const immediatePaths = [...mockFiles.keys()];
+  await cache.writeThread(first, content);
+  expect([...mockFiles.keys()]).toEqual(immediatePaths);
+  for (const [path, data] of mockFiles) {
+    expect(path).not.toContain('same-target');
+    expect(Buffer.from(data).toString('utf8')).not.toMatch(/私密工作区|只应该在授权设备上显示|另一台宿主的记录/);
+  }
+
+  const relaunched = new ConversationCache();
+  await relaunched.initialize([first, second]);
+  expect(await relaunched.readSnapshot(first)).toEqual(snapshot('私密工作区'));
+  expect(await relaunched.readSnapshot(second)).toEqual(snapshot('其他设备'));
+  expect(await relaunched.readThread(first, content.target)).toEqual(content);
+  expect((await relaunched.readThread(second, content.target))?.messages[0].text).toBe('另一台宿主的记录');
+  relaunched.allow(replacement);
+  expect(await relaunched.readThread(replacement, content.target)).toBeUndefined();
+  expect(await relaunched.readThread(first, { kind: 'worker', id: 'same-target' })).toBeUndefined();
+});
+
+test('honors persisted least-recent use and retains the latest bounded thread messages', async () => {
+  const limits = { totalBytes: 4_000, snapshotBytes: 1_000, threadBytes: 800, totalEntries: 5, threadEntries: 2, messages: 3 };
+  const cache = new ConversationCache(limits);
+  await cache.initialize([first]);
+  const one = thread('one', 'message', 6);
+  const two = thread('two', 'later');
+  const three = thread('three', 'newest');
+  await cache.writeThread(first, one);
+  await cache.writeThread(first, two);
+  const latest = await cache.readThread(first, one.target);
+  expect(latest?.messages.map(message => message.id)).toEqual(['3', '4', '5']);
+  expect(latest?.olderThan).toBeUndefined();
+
+  const reopened = new ConversationCache(limits);
+  await reopened.initialize([first]);
+  await reopened.writeThread(first, three);
+  expect(await reopened.readThread(first, two.target)).toBeUndefined();
+  expect(await reopened.readThread(first, one.target)).toEqual(latest);
+  expect(await reopened.readThread(first, three.target)).toEqual(three);
+  expect(mockFiles.size).toBe(2);
+});
+
+test('a forgotten thread cannot finish an in-flight read or reappear after process death before cleanup', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  const removed = thread('removed', 'conversation deleted on the desktop');
+  const sameTargetOtherDevice = thread('removed', 'same target on another computer');
+  const retained = thread('retained', 'same computer');
+  await cache.writeThread(first, removed);
+  mockCannotDelete = [...mockFiles.keys()][0];
+  await cache.writeThread(first, retained);
+  await cache.writeThread(second, sameTargetOtherDevice);
+
+  let markReading!: () => void;
+  let resumeReading!: () => void;
+  const reading = new Promise<void>(resolve => { markReading = resolve; });
+  const blocked = new Promise<void>(resolve => { resumeReading = resolve; });
+  mockBlockDecryption = () => { markReading(); return blocked; };
+  const oldRead = cache.readThread(first, removed.target);
+  await reading;
+  const forgetting = cache.forgetThread(first, removed.target);
+  // The original JavaScript runtime has not reached its queued removal yet.
+  const relaunched = new ConversationCache();
+  await relaunched.initialize([first, second]);
+  expect([...mockFiles.keys()].filter(path => path.endsWith('.removed'))).toHaveLength(1);
+  expect(await relaunched.readThread(first, removed.target)).toBeUndefined();
+  resumeReading();
+  await forgetting;
+  expect(await oldRead).toBeUndefined();
+  expect(await relaunched.readThread(first, retained.target)).toEqual(retained);
+  expect(await relaunched.readThread(second, removed.target)).toEqual(sameTargetOtherDevice);
+
+  mockCannotDelete = undefined;
+  const authenticated = thread('removed', 'authenticated thread recreated on desktop');
+  await relaunched.writeThread(first, authenticated);
+  const reopenedAgain = new ConversationCache();
+  await reopenedAgain.initialize([first, second]);
+  expect(await reopenedAgain.readThread(first, removed.target)).toEqual(authenticated);
+  expect([...mockFiles.keys()].some(path => path.endsWith('.removed'))).toBe(false);
+});
+
+test('only a fresh write can restore a thread invalidated while encryption was in flight', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const old = thread('one', 'prior version');
+  const stale = thread('one', 'response started before desktop deletion');
+  await cache.writeThread(first, old);
+  let markWriting!: () => void;
+  let resumeWriting!: () => void;
+  const writing = new Promise<void>(resolve => { markWriting = resolve; });
+  const blocked = new Promise<void>(resolve => { resumeWriting = resolve; });
+  mockBlockEncryption = () => { markWriting(); return blocked; };
+  const inFlight = cache.writeThread(first, stale);
+  await writing;
+  const forgetting = cache.forgetThread(first, old.target);
+  const removed = cache.readThread(first, old.target);
+  const authenticated = thread('one', 'fresh authenticated version');
+  const writingFresh = cache.writeThread(first, authenticated);
+  resumeWriting();
+  await Promise.all([inFlight, forgetting, writingFresh]);
+  expect(await removed).toBeUndefined();
+  expect(await cache.readThread(first, old.target)).toEqual(authenticated);
+  expect(mockFiles.size).toBe(1);
+});
+
+test('rejects tampering and moving a sealed conversation to a different target', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first]);
+  const original = thread('actual', 'sensitive plaintext');
+  await cache.writeThread(first, original);
+  const [[path, encrypted]] = [...mockFiles];
+  const forgedTarget = { kind: 'agent', id: 'forged' } as const;
+  const forgedKey = Buffer.from(sha256(Buffer.from(JSON.stringify([forgedTarget.kind, forgedTarget.id])))).toString('hex');
+  mockFiles.set(path.replace(/\.[a-f\d]{64}\./, `.${forgedKey}.`), encrypted.slice());
+  encrypted[encrypted.length - 1] ^= 1;
+
+  const relaunched = new ConversationCache();
+  await relaunched.initialize([first]);
+  expect(await relaunched.readThread(first, original.target)).toBeUndefined();
+  expect(await relaunched.readThread(first, forgedTarget)).toBeUndefined();
+  expect(mockFiles.size).toBe(0);
+});
+
+test('invalidates an in-flight store on removal, erases the key and preserves a separately paired computer', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  await cache.writeSnapshot(first, snapshot('before removal'));
+  await cache.writeSnapshot(second, snapshot('other device'));
+  await cache.writeRecentDismissals(first, [[JSON.stringify(['agent', 'target']), 1]]);
+  let began!: () => void;
+  let resume!: () => void;
+  const entered = new Promise<void>(resolve => { began = resolve; });
+  const suspended = new Promise<void>(resolve => { resume = resolve; });
+  mockBlockEncryption = () => { began(); return suspended; };
+  const saving = cache.writeSnapshot(first, snapshot('queued before removal'));
+  await entered;
+  mockFailKeyDelete = true;
+  const removing = cache.forget(first);
+  resume();
+  await Promise.all([saving, removing]);
+  expect(await cache.readSnapshot(first)).toBeUndefined();
+  expect(await cache.readRecentDismissals(first)).toBeUndefined();
+  expect(await cache.readSnapshot(second)).toEqual(snapshot('other device'));
+  expect([...mockFiles.keys()].some(path => path.includes(idFor(first)))).toBe(false);
+  expect([...mockKeys.entries()].find(([key]) => key.endsWith(idFor(first)))?.[1]).toBe('revoked');
+  await expect(cache.writeRecentDismissals(first, [])).rejects.toThrow('无法保存最近对话设置');
+});
+
+test('keeps prior ciphertext through a failed commit and discards orphaned credentials at startup', async () => {
+  const cache = new ConversationCache();
+  await cache.initialize([first, second]);
+  await cache.writeSnapshot(first, snapshot('persisted'));
+  await cache.writeSnapshot(second, snapshot('preserved'));
+  mockFailMove = true;
+  await cache.writeSnapshot(first, snapshot('failed rename'));
+  expect([...mockFiles.keys()].some(path => path.endsWith('.part'))).toBe(false);
+  mockFailMove = false;
+  expect(await cache.readSnapshot(first)).toEqual(snapshot('persisted'));
+  const relaunched = new ConversationCache();
+  await relaunched.initialize([replacement, second]);
+  expect(await relaunched.readSnapshot(replacement)).toBeUndefined();
+  expect(await relaunched.readSnapshot(second)).toEqual(snapshot('preserved'));
+  expect([...mockFiles.keys()].some(path => path.includes(idFor(first)))).toBe(false);
+  expect([...mockKeys.keys()].some(key => key.endsWith(idFor(first)))).toBe(false);
+});
+
+test('stores bounded recents preferences separately from cache eviction and rejects failed updates', async () => {
+  const limits = { totalBytes: 4_000, snapshotBytes: 1_000, threadBytes: 800, totalEntries: 1, threadEntries: 1, messages: 5 };
+  const cache = new ConversationCache(limits);
+  await cache.initialize([first]);
+  const entries = Array.from({ length: 265 }, (_, i) => [JSON.stringify(['agent', `target-${i}`]), i] as const);
+  await cache.writeRecentDismissals(first, entries);
+  await cache.writeSnapshot(first, snapshot('test cache budget'));
+  await cache.writeThread(first, thread('one', 'latest one'));
+  await cache.writeThread(first, thread('two', 'latest two'));
+  mockFailMove = true;
+  await expect(cache.writeRecentDismissals(first, [])).rejects.toThrow('无法保存最近对话设置');
+  mockFailMove = false;
+
+  const relaunched = new ConversationCache(limits);
+  await relaunched.initialize([first]);
+  expect(await relaunched.readSnapshot(first)).toBeUndefined();
+  expect(await relaunched.readRecentDismissals(first)).toEqual(entries.slice(-256));
+  expect(mockFiles.size).toBe(2);
+});

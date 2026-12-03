@@ -101,12 +101,16 @@ function schedulerConversation(ctx: AppContext, workspace: WorkspaceInfo, tail: 
   const state = ctx.schedulerStatus.get(workspace.id);
   const wait = orchestrator?.getHumanWait(workspace.id);
   const busy = orchestrator?.isBusy(workspace.id);
-  const last = tail.at(-1);
+  const activity = tail.filter(message => !message.host && !message.local && (
+    !!message.content.trim() || !!message.images?.length || !!message.userQuestion ||
+    message.parts?.some(part => part.kind === 'text' && !!part.text.trim())
+  ));
+  const last = activity.at(-1);
   const phase = wait || state?.phase === 'needs_you' ? 'needs_you'
     : busy ? 'working' : last?.error ? 'error' : state?.phase === 'done' ? 'done' : 'idle';
   const latest = last?.role === 'user' ? attachmentDisplay(last.content) : undefined;
   const fallback = latest ? latest.text || latest.attachments.map(file => file.name).join(' · ') : last?.content;
-  const preview = schedulerReplyLine(tail, mobilePreviewText) || (fallback ? tailSummary(mobilePreviewText(fallback)) : undefined);
+  const preview = schedulerReplyLine(activity, mobilePreviewText) || (fallback ? tailSummary(mobilePreviewText(fallback)) : undefined);
   const icon = mobileWorkspaceIcon(workspace.avatar);
   return {
     target: { kind: 'agent', id: workspace.id },
@@ -115,6 +119,7 @@ function schedulerConversation(ctx: AppContext, workspace: WorkspaceInfo, tail: 
     title: clip(workspace.name, 240),
     phase,
     updatedAt: Math.max(last?.createdAt ?? 0, last?.finishedAt ?? 0, wait?.since ?? 0),
+    hasMessages: !!last,
     ...(preview ? { preview } : {}),
     ...(icon ? { icon } : {})
   };

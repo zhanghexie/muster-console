@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
-import type { ComponentProps, ReactNode } from 'react';
-import { Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType, type StyleProp, type ViewStyle } from 'react-native';
+import { useState, type ComponentProps, type ReactNode } from 'react';
+import { Alert, Clipboard, Image, Pressable, StyleSheet, Text, View, type ImageSourcePropType, type StyleProp, type ViewStyle } from 'react-native';
 import type { MobilePhase, MobilePlatform } from '@muster/mobile-protocol';
 import type { MobileDevice } from '../model';
 import { layout, type MobileColors } from './theme';
@@ -22,7 +22,7 @@ export const phasePresentation = {
   working: { label: '进行中', tone: 'active', icon: 'pulse-outline' },
   error: { label: '失败', tone: 'attention', icon: 'warning-outline' },
   done: { label: '已完成', tone: 'active', icon: 'checkmark-circle-outline' },
-  idle: { label: '待处理', tone: 'plain', icon: 'time-outline' },
+  idle: { label: '空闲', tone: 'plain', icon: 'time-outline' },
 } satisfies Record<MobilePhase, { label: string; tone: Tone; icon: IconName }>;
 
 export const connectionPresentation = {
@@ -101,8 +101,21 @@ export function IconButton({ label, icon, onPress, colors, testID, flat }: {
 }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} testID={testID}
-      style={({ pressed }) => [styles.iconButton, { backgroundColor: pressed ? colors.pressed : flat ? 'transparent' : colors.page }]}>
+      style={({ pressed }) => [styles.iconButton, !flat && layout.hairline, { borderColor: colors.line,
+        backgroundColor: pressed ? colors.pressed : flat ? 'transparent' : colors.page }]}>
       <Glyph name={icon} color={colors.text} size={23} />
+    </Pressable>
+  );
+}
+
+export function CopyButton({ value, label, colors }: { value: string; label: string; colors: MobileColors }) {
+  const [copied, setCopied] = useState<string>();
+  return (
+    <Pressable accessibilityRole="button" accessibilityLabel={copied === value ? '已复制' : label} onPress={() => {
+      try { Clipboard.setString(value); setCopied(value); }
+      catch { Alert.alert('无法复制', '请稍后重试。'); }
+    }} style={({ pressed }) => [styles.copy, { backgroundColor: pressed ? colors.pressed : 'transparent' }]}>
+      <Glyph name={copied === value ? 'checkmark' : 'copy-outline'} size={17} color={colors.secondary} />
     </Pressable>
   );
 }
@@ -132,12 +145,12 @@ export function DetailHeader({ title, detail, colors, close, action }: { title: 
   );
 }
 
-export function EmptyState({ colors, icon, title, detail, action }: { colors: MobileColors; icon: IconName; title: string; detail: string; action?: ReactNode }) {
+export function EmptyState({ colors, icon, title, detail, action }: { colors: MobileColors; icon: IconName; title: string; detail?: string; action?: ReactNode }) {
   return (
     <View style={[styles.empty, layout.hairline, { backgroundColor: colors.page, borderColor: colors.line }]}>
       <View style={[styles.emptyIcon, { backgroundColor: colors.tint }]}><Glyph name={icon} size={26} color={colors.accent} /></View>
       <Text style={[styles.emptyTitle, { color: colors.text }]}>{title}</Text>
-      <Text style={[styles.emptyMessage, { color: colors.muted }]}>{detail}</Text>
+      {detail ? <Text style={[styles.emptyMessage, { color: colors.muted }]}>{detail}</Text> : null}
       {action ? <View style={styles.emptyAction}>{action}</View> : null}
     </View>
   );
@@ -167,9 +180,10 @@ const styles = StyleSheet.create({
   button: { minHeight: 46, paddingHorizontal: 15, paddingVertical: 10, borderWidth: StyleSheet.hairlineWidth, borderRadius: 14, justifyContent: 'center', alignItems: 'center', flexDirection: 'row', gap: 7 },
   buttonText: { fontSize: 15, lineHeight: 20, fontWeight: '600', flexShrink: 1, textAlign: 'center' },
   iconButton: { width: 46, height: 46, borderRadius: 15, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  copy: { minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
   pageHeading: { flexDirection: 'row', gap: 12, alignItems: 'flex-end', paddingTop: 10, paddingBottom: 20 },
   headingText: { flex: 1, minWidth: 0, gap: 6 },
-  pageTitle: { fontSize: 37, lineHeight: 45, fontWeight: '700', letterSpacing: -1.25 },
+  pageTitle: { fontSize: 34, lineHeight: 42, fontWeight: '800', letterSpacing: -0.6 },
   pageDetail: { fontSize: 14, lineHeight: 20, fontWeight: '500' },
   detailHeader: { paddingHorizontal: 12, paddingVertical: 8, gap: 7, flexDirection: 'row', alignItems: 'center', minHeight: 65, borderBottomWidth: StyleSheet.hairlineWidth },
   detailTitle: { fontSize: 17, lineHeight: 22, fontWeight: '700' },

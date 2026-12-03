@@ -2,16 +2,18 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Alert, Animated, I18nManager, Keyboard, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
+import { AndroidWindowStyle } from '../androidWindowStyle';
 import type { MobileModel, MobileThreadRef } from '../model';
 import { DeviceScreen, PairScreen } from './Devices';
 import { Board, Contacts, Recent, TabBar, tabOrder, type BoardFilter, type MobileTab } from './Home';
 import { MobileMotionProvider, MotionTab, useMobilePresence, useMotionReveal } from './motion';
 import { errorText, Notice } from './Primitives';
+import { SettingsScreen } from './Settings';
 import { ThreadScreen } from './Thread';
-import { layout, useMobileTheme, type MobileColors } from './theme';
+import { layout, MobileThemeProvider, useMobileTheme, type MobileColors } from './theme';
 
 export interface IncomingMobileInvite { url: string; sequence: number }
-type DetailRoute = { type: 'pair'; incoming?: IncomingMobileInvite } | { type: 'device'; id: string };
+type DetailRoute = { type: 'pair'; incoming?: IncomingMobileInvite } | { type: 'device'; id: string } | { type: 'settings' };
 type DetailContent = { key: string; render: (visible: boolean) => ReactNode };
 
 function DetailModal({ detail, close, colors, darkMode }: {
@@ -41,6 +43,7 @@ function DetailModal({ detail, close, colors, darkMode }: {
         <Animated.View pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open} accessibilityViewIsModal={open}
           importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
           style={[layout.fill, { backgroundColor: colors.surface, transform: [{ translateX: offset }] }]}>
+          <AndroidWindowStyle dark={darkMode} />
           <SafeAreaView edges={['top', 'right', 'bottom', 'left']} style={layout.fill}>
             <Animated.View key={content.key} style={[layout.screen, replaceStyle]}>
               {content.render(open)}
@@ -52,13 +55,13 @@ function DetailModal({ detail, close, colors, darkMode }: {
   );
 }
 
-type MobileRootProps = { model: MobileModel; incomingInvite?: IncomingMobileInvite };
+type MobileRootProps = { model: MobileModel; incomingInvite?: IncomingMobileInvite; additionalSettings?: ReactNode };
 
 export function MobileRoot(props: MobileRootProps) {
-  return <MobileMotionProvider><MobileNavigation {...props} /></MobileMotionProvider>;
+  return <MobileThemeProvider><MobileMotionProvider><MobileNavigation {...props} /></MobileMotionProvider></MobileThemeProvider>;
 }
 
-function MobileNavigation({ model: source, incomingInvite }: MobileRootProps) {
+function MobileNavigation({ model: source, incomingInvite, additionalSettings }: MobileRootProps) {
   const { colors, darkMode } = useMobileTheme();
   const devices = useMemo(() => {
     const counts = new Map<string, number>();
@@ -129,6 +132,8 @@ function MobileNavigation({ model: source, incomingInvite }: MobileRootProps) {
   } else if (route?.type === 'pair') {
     detail = { key: `pair-${route.incoming?.sequence ?? 0}`, render: (visible) => <PairScreen colors={colors} pair={model.pair}
       close={closeRoute} initialInvite={route.incoming?.url} visible={visible} /> };
+  } else if (route?.type === 'settings') {
+    detail = { key: 'settings', render: () => <SettingsScreen colors={colors} close={closeRoute}>{additionalSettings}</SettingsScreen> };
   } else if (selectedDevice) {
     detail = { key: `device-${selectedDevice.id}`, render: () => <DeviceScreen colors={colors} model={model} device={selectedDevice} pair={pair} close={closeRoute} /> };
   }
@@ -146,7 +151,8 @@ function MobileNavigation({ model: source, incomingInvite }: MobileRootProps) {
           {model.error ? <View style={{ paddingHorizontal: 20 }}><Notice text={model.error} colors={colors} error /></View> : null}
           <View style={styles.tabStage}>
             <MotionTab active={tab === 'recent'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('recent') - currentIndex) * direction}>
-              <Recent model={model} colors={colors} open={open} pair={pair} contacts={() => selectTab('contacts')} />
+              <Recent model={model} colors={colors} open={open} pair={pair} contacts={() => selectTab('contacts')}
+                settings={() => setRoute({ type: 'settings' })} />
             </MotionTab>
             <MotionTab active={tab === 'contacts'} from={enterFrom} leaveTo={Math.sign(tabOrder.indexOf('contacts') - currentIndex) * direction}>
               <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })} />

@@ -71,7 +71,7 @@ export const NativeMermaid = memo(function NativeMermaid({ source, colors, fallb
   return (
     <View style={[styles.frame, { borderColor: colors.line, backgroundColor: colors.page }]}
       onLayout={event => setMeasured(event.nativeEvent.layout.width)}>
-      <ScrollView testID="markdown-mermaid" horizontal nestedScrollEnabled showsHorizontalScrollIndicator
+      <ScrollView testID="markdown-mermaid" horizontal nestedScrollEnabled overScrollMode="never" bounces={false} showsHorizontalScrollIndicator
         accessibilityLabel="Mermaid 图表" keyboardShouldPersistTaps="handled" style={styles.scroll}
         contentContainerStyle={styles.content}>
         <SvgCss xml={picture.xml} width={Math.ceil(picture.width * scale)} height={Math.ceil(picture.height * scale)} fallback={fallback} />

@@ -1,0 +1,105 @@
+import { requireOptionalNativeModule } from 'expo';
+import { Platform } from 'react-native';
+
+export interface AndroidUpdateRelease {
+  versionCode: number;
+  versionName: string;
+  sizeBytes: number;
+}
+
+export interface AndroidUpdateStatus {
+  enabled: boolean;
+  versionCode: number;
+  versionName: string;
+  downloaded: AndroidUpdateRelease | null;
+}
+
+export interface AndroidUpdateProgress {
+  versionCode: number;
+  receivedBytes: number;
+  sizeBytes: number;
+}
+
+export type AndroidUpdateInstallResult = 'requested' | 'permission-required';
+
+export interface AndroidUpdateInstallEvent {
+  versionCode: number;
+  state: 'confirmation-ready' | 'confirmation-opened' | 'cancelled' | 'failed' | 'installed';
+}
+
+type UpdateEvents = {
+  onDownloadProgress: (event: AndroidUpdateProgress) => void;
+  onInstallStatus: (event: AndroidUpdateInstallEvent) => void;
+};
+
+interface UpdateModule {
+  addListener<K extends keyof UpdateEvents>(event: K, listener: UpdateEvents[K]): { remove(): void };
+  getStatus(): Promise<AndroidUpdateStatus>;
+  check(): Promise<AndroidUpdateRelease | null>;
+  download(versionCode: number): Promise<AndroidUpdateRelease>;
+  install(versionCode: number): Promise<AndroidUpdateInstallResult>;
+  openPermissionSettings(): Promise<void>;
+}
+
+const disabled: AndroidUpdateStatus = { enabled: false, versionCode: 0, versionName: '', downloaded: null };
+
+function optionalUpdater(): UpdateModule | null {
+  return Platform.OS === 'android' ? requireOptionalNativeModule<UpdateModule>('MusterAndroidUpdater') : null;
+}
+
+function updater(): UpdateModule {
+  const module = optionalUpdater();
+  if (!module) throw new Error('此安装渠道不提供应用内更新。');
+  return module;
+}
+
+function validVersionCode(versionCode: number): number {
+  if (!Number.isSafeInteger(versionCode) || versionCode < 1 || versionCode > 2_100_000_000) {
+    throw new Error('更新版本号无效。');
+  }
+  return versionCode;
+}
+
+async function nativeRequest<T>(request: Promise<T>, fallback: string): Promise<T> {
+  try {
+    return await request;
+  } catch (failure) {
+    if (failure instanceof Error && 'code' in failure && failure.code === 'ERR_UPDATE_REJECTED') {
+      // Expo attaches a function name before the updater's display message.
+      const message = failure.message.split('\n→ Caused by: ').at(-1);
+      if (message) throw new Error(message);
+    }
+    throw new Error(fallback);
+  }
+}
+
+export async function getAndroidUpdateStatus(): Promise<AndroidUpdateStatus> {
+  return optionalUpdater()?.getStatus() ?? disabled;
+}
+
+export async function checkAndroidUpdate(): Promise<AndroidUpdateRelease | null> {
+  const module = optionalUpdater();
+  return module ? nativeRequest(module.check(), '无法检查更新，请稍后重试。') : null;
+}
+
+export async function downloadAndroidUpdate(versionCode: number): Promise<AndroidUpdateRelease> {
+  return nativeRequest(updater().download(validVersionCode(versionCode)), '无法下载更新，请稍后重试。');
+}
+
+export async function requestAndroidUpdateInstall(versionCode: number): Promise<AndroidUpdateInstallResult> {
+  return nativeRequest(updater().install(validVersionCode(versionCode)), '无法打开 Android 安装确认，请重试。');
+}
+
+export async function openAndroidUpdatePermissionSettings(): Promise<void> {
+  return nativeRequest(updater().openPermissionSettings(), '无法打开 Android 安装权限设置。');
+}
+
+export function addAndroidUpdateProgressListener(listener: UpdateEvents['onDownloadProgress']): () => void {
+  const subscription = optionalUpdater()?.addListener('onDownloadProgress', listener);
+  return () => subscription?.remove();
+}
+
+export function addAndroidUpdateInstallListener(listener: UpdateEvents['onInstallStatus']): () => void {
+  const subscription = optionalUpdater()?.addListener('onInstallStatus', listener);
+  return () => subscription?.remove();
+}

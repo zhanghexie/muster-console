@@ -30,12 +30,14 @@ export interface MobileModel {
   refreshing: boolean;
   error?: string;
   devices: readonly MobileDevice[];
+  recent: readonly MobileThreadRef[];
   thread?: MobileOpenThread;
   refresh(): Promise<void>;
   pair(invite: string): Promise<void>;
   removeHost(id: string): Promise<void>;
   retryHost(id: string): Promise<void>;
   openThread(ref: MobileThreadRef): Promise<void>;
+  removeRecent(ref: MobileThreadRef): Promise<void>;
   closeThread(): void;
   loadOlder(ref: MobileThreadRef): Promise<void>;
   loadImage?(ref: MobileThreadRef, messageId: string, imageId: string): Promise<string>;

@@ -9,7 +9,9 @@
     "ios": "expo run:ios",
     "android": "expo run:android",
     "typecheck": "tsc --noEmit",
-    "test": "jest --runInBand"
+    "test": "jest --runInBand",
+    "test:update-release": "node --test scripts/android-release.test.mjs",
+    "manifest:android": "node scripts/android-release.mjs"
   },
   "dependencies": {
     "@config-plugins/react-native-webrtc": "15.0.2",

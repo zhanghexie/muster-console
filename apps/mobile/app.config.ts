@@ -2,13 +2,33 @@ import type { ExpoConfig } from 'expo/config';
 
 const applicationId = 'com.muster.mobile';
 const icon = '../../build/icon.png';
+const androidReleaseUrl = process.env.MUSTER_ANDROID_UPDATE_URL?.trim() ?? '';
+const androidVersion = process.env.MUSTER_ANDROID_VERSION_CODE?.trim() ?? '1';
+const versionCode = Number(androidVersion);
+const versionName = process.env.MUSTER_MOBILE_VERSION_NAME?.trim() ?? '0.1.0';
+
+if (!/^[1-9]\d{0,9}$/.test(androidVersion) || versionCode > 2_100_000_000) {
+  throw new Error('MUSTER_ANDROID_VERSION_CODE must be a positive Android version code.');
+}
+
+if (versionName.length > 64 || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9][A-Za-z0-9.-]{0,31})?$/.test(versionName)) {
+  throw new Error('MUSTER_MOBILE_VERSION_NAME must be a valid app release version.');
+}
+
+if (androidReleaseUrl) {
+  const url = new URL(androidReleaseUrl);
+  if (androidReleaseUrl.length > 512 || url.protocol !== 'https:' || !url.hostname || url.username || url.password ||
+      url.search || url.hash || !url.pathname.endsWith('.jws')) {
+    throw new Error('MUSTER_ANDROID_UPDATE_URL must be an HTTPS release manifest URL ending in .jws.');
+  }
+}
 const cameraPermission = '允许 Muster 扫描配对二维码，或拍摄要发送到已配对电脑的照片。';
 const localRanges = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '::1'];
 
 const config: ExpoConfig = {
   name: 'Muster',
   slug: 'muster-mobile',
-  version: '0.1.0',
+  version: versionName,
   platforms: ['ios', 'android'],
   scheme: 'muster-mobile',
   icon,
@@ -28,6 +48,7 @@ const config: ExpoConfig = {
   },
   android: {
     package: applicationId,
+    versionCode,
     blockedPermissions: ['android.permission.RECORD_AUDIO', 'android.permission.MODIFY_AUDIO_SETTINGS'],
     adaptiveIcon: { foregroundImage: icon, backgroundColor: '#F6F6F6' }
   },
@@ -41,6 +62,7 @@ const config: ExpoConfig = {
     }],
     ['expo-camera', { cameraPermission, recordAudioAndroid: false }],
     ['expo-build-properties', { android: { usesCleartextTraffic: true } }],
+    ['./plugins/withAndroidUpdater', androidReleaseUrl],
     ['expo-splash-screen', { image: icon, imageWidth: 112, backgroundColor: '#F6F6F6', dark: { backgroundColor: '#141414' } }]
   ]
 };

@@ -1,0 +1,100 @@
+package expo.modules.musterremoteconnection
+
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import expo.modules.kotlin.functions.Coroutine
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+
+private const val START_TIMEOUT_MS = 6_000L
+private const val STOP_TIMEOUT_MS = 6_000L
+
+class MusterRemoteConnectionModule : Module() {
+  private var owner: Pair<Context, Int>? = null
+  private val listener: (ConnectionStatus) -> Unit = { sendEvent(STATUS_EVENT, it.payload()) }
+
+  override fun definition() = ModuleDefinition {
+    Name("MusterRemoteConnection")
+    Events(STATUS_EVENT)
+
+    OnCreate { RemoteConnectionRun.observe(listener) }
+    OnDestroy {
+      RemoteConnectionRun.unobserve(listener)
+      val previous = owner
+      owner = null
+      if (previous != null) Handler(Looper.getMainLooper()).post {
+        val run = RemoteConnectionRun.active()?.takeIf { it.id == previous.second }
+        if (run != null) requestStop(previous.first, run, "system")
+      }
+    }
+
+    Function("isRunning") { RemoteConnectionRun.running }
+    AsyncFunction("start") Coroutine { -> startConnection() }
+    AsyncFunction("stop") Coroutine { -> stopConnection() }
+    AsyncFunction("headlessReady") Coroutine { id: Int ->
+      withContext(Dispatchers.Main.immediate) { RemoteConnectionRun.acknowledge(id) }
+    }
+  }
+
+  private suspend fun startConnection() = withContext(Dispatchers.Main.immediate) {
+    val activity = appContext.currentActivity
+    if (activity == null || activity.isFinishing || activity.isDestroyed ||
+      (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) != true) {
+      throw RemoteConnectionException("请返回 Muster 后启用锁屏连接。")
+    }
+    val context = activity.applicationContext
+    if (!remoteNotificationsAllowed(context)) {
+      throw RemoteConnectionException("请在系统设置中允许 Muster 远程连接通知。")
+    }
+    val active = RemoteConnectionRun.active()
+    val run = active ?: RemoteConnectionRun.create()
+    if (run.stopReason != null) throw RemoteConnectionException("正在停止后台连接，请稍后重试。")
+    owner = context to run.id
+    if (active == null) {
+      try {
+        ContextCompat.startForegroundService(context, serviceIntent(context).setAction(START_ACTION).putExtra(RUN_ID, run.id))
+      } catch (_: Exception) {
+        val message = "Android 拒绝启动锁屏连接，请确认 Muster 在前台后重试。"
+        RemoteConnectionRun.finish(run.id, "error", message)
+        throw RemoteConnectionException(message)
+      }
+    }
+    try { withTimeout(START_TIMEOUT_MS) { run.ready.await() } }
+    catch (_: TimeoutCancellationException) {
+      val message = "锁屏连接启动超时，请返回 Muster 后重试。"
+      if (RemoteConnectionRun.active() === run) {
+        run.stopReason = "error"
+        context.stopService(serviceIntent(context))
+        RemoteConnectionRun.finish(run.id, "error", message)
+      }
+      throw RemoteConnectionException(message)
+    }
+  }
+
+  private suspend fun stopConnection() = withContext(Dispatchers.Main.immediate) {
+    val run = RemoteConnectionRun.active() ?: return@withContext
+    val context = appContext.reactContext?.applicationContext ?: owner?.first
+      ?: throw RemoteConnectionException("暂时无法停止锁屏连接，请从通知停止。")
+    requestStop(context, run, "app")
+    try { withTimeout(STOP_TIMEOUT_MS) { run.ended.await() } }
+    catch (_: TimeoutCancellationException) { throw RemoteConnectionException("后台连接仍在停止，请稍后重试。") }
+  }
+
+  private fun requestStop(context: Context, run: RemoteRun, reason: String) {
+    run.stopReason = reason
+    // A pending startForegroundService must be promoted once before it is
+    // stopped. onStartCommand handles a stop requested before promotion.
+    if (run.promoted && !context.stopService(serviceIntent(context))) RemoteConnectionRun.finish(run.id, reason)
+  }
+
+  private fun serviceIntent(context: Context) = Intent(context, RemoteConnectionService::class.java)
+}

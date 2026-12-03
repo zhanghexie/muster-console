@@ -10,7 +10,10 @@ import { useMobileTheme } from '../theme';
 
 jest.mock('@expo/vector-icons/Ionicons', () => () => null);
 jest.mock('react-native-safe-area-context', () => jest.requireActual('react-native-safe-area-context/jest/mock').default);
-jest.mock('../motion', () => ({ MotionPanel: ({ open, children }: { open: boolean; children: ReactNode }) => open ? children : null }));
+jest.mock('../motion', () => ({
+  ...jest.requireActual('../motion'),
+  MotionPanel: ({ open, children }: { open: boolean; children: ReactNode }) => open ? children : null,
+}));
 jest.mock('../../attachments', () => ({ ...jest.requireActual('../../attachments'), pickAttachments: jest.fn() }));
 
 const target = { hostId: 'workstation-b', kind: 'agent', id: 'workspace' } as const;
@@ -34,8 +37,8 @@ function Fixture({ send = async () => {}, setModel = async () => {}, startAttach
     messages, title: '调度 Agent', workspaceId: 'workspace', workspaceName: '产品', canSend: true,
     composer: { models: options, modelId, attachments: { maxFiles: 2, maxFileBytes: 1024, maxTotalBytes: 1800 } } };
   const model: MobileModel = {
-    ready: true, refreshing: false, devices: [device], refresh: async () => {}, pair: async () => {},
-    removeHost: async () => {}, retryHost: async () => {}, openThread: async () => {}, closeThread: () => {},
+    ready: true, refreshing: false, devices: [device], recent: [], refresh: async () => {}, pair: async () => {},
+    removeHost: async () => {}, removeRecent: async () => {}, retryHost: async () => {}, openThread: async () => {}, closeThread: () => {},
     loadOlder: async () => {}, approve: async () => {}, answer: async () => {}, draftAttachments: () => attachments,
     rememberDraftAttachments: (_, draft) => writeAttachments(draft),
     setModel: async (ref, id) => { await setModel(ref, id); writeModel(id); },

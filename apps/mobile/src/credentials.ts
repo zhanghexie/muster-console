@@ -7,6 +7,7 @@ const OPTIONS: SecureStore.SecureStoreOptions = {
   keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY
 };
 const keyFor = (id: string) => 'muster.mobile.host.' + id;
+const revokedKeyFor = (id: string) => 'muster.mobile.revoked.' + id;
 
 async function hostIds(): Promise<string[]> {
   const raw = await SecureStore.getItemAsync(INDEX, OPTIONS);
@@ -28,11 +29,19 @@ function serialize(work: () => Promise<void>): Promise<void> {
 export async function readHosts(): Promise<MobileInvite[]> {
   const ids = await hostIds();
   const results = await Promise.all(ids.map(async id => {
-    const value = await SecureStore.getItemAsync(keyFor(id), OPTIONS);
+    const [value, revoked] = await Promise.all([
+      SecureStore.getItemAsync(keyFor(id), OPTIONS), SecureStore.getItemAsync(revokedKeyFor(id), OPTIONS)
+    ]);
     const invite = value && parseMobileInvite(value);
-    return invite && invite.host.id === id ? invite : undefined;
+    return invite && invite.host.id === id && invite.credentialId !== revoked ? invite : undefined;
   }));
   return results.filter((item): item is MobileInvite => !!item);
+}
+
+export function markHostRevoked(invite: MobileInvite): void {
+  // Write before async cache cleanup. The marker is keyed by host and its
+  // value belongs to this credential, so a concurrent re-pair stays valid.
+  SecureStore.setItem(revokedKeyFor(invite.host.id), invite.credentialId, OPTIONS);
 }
 
 export function saveHost(invite: MobileInvite): Promise<void> {
@@ -44,10 +53,15 @@ export function saveHost(invite: MobileInvite): Promise<void> {
   });
 }
 
-export function forgetHost(id: string): Promise<void> {
+export function forgetHost(id: string, expectedCredentialId?: string): Promise<void> {
   return serialize(async () => {
     const ids = await hostIds();
+    if (expectedCredentialId) {
+      const value = await SecureStore.getItemAsync(keyFor(id), OPTIONS);
+      if (!value || parseMobileInvite(value)?.credentialId !== expectedCredentialId) return;
+    }
     await SecureStore.deleteItemAsync(keyFor(id), OPTIONS);
     await SecureStore.setItemAsync(INDEX, JSON.stringify(ids.filter(other => other !== id)), OPTIONS);
+    await SecureStore.deleteItemAsync(revokedKeyFor(id), OPTIONS).catch(() => {});
   });
 }

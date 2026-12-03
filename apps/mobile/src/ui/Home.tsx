@@ -3,13 +3,13 @@ import { Alert, Animated, FlatList, I18nManager, Pressable, RefreshControl, Scro
 import type { MobileConversation, MobilePhase } from '@muster/mobile-protocol';
 import type { MobileDevice, MobileModel, MobileThreadRef } from '../model';
 import { useMotionPosition, useMotionReveal } from './motion';
-import { Button, EmptyState, Glyph, PageHeading, Pill, connectionPresentation, errorText, phasePresentation, platforms, toneColors, type IconName } from './Primitives';
+import { Button, EmptyState, Glyph, IconButton, PageHeading, Pill, connectionPresentation, errorText, phasePresentation, platforms, toneColors, type IconName } from './Primitives';
 import { WorkspaceIdentity } from './RemoteImages';
 import { layout, type MobileColors } from './theme';
 
 export type MobileTab = 'recent' | 'contacts' | 'board';
 type OwnedConversation = { device: MobileDevice; conversation: MobileConversation };
-type BoardGroup = MobilePhase | 'archived';
+type BoardGroup = Exclude<MobilePhase, 'idle'> | 'archived';
 export type BoardFilter = BoardGroup | 'all';
 
 const tabs = [
@@ -22,17 +22,17 @@ const tabGap = 7;
 const tabPadding = 5;
 const tabInset = tabPadding + StyleSheet.hairlineWidth;
 
-const boardGroups = ['needs_you', 'working', 'idle', 'done', 'error', 'archived'] as const satisfies readonly BoardGroup[];
+const boardGroups = ['needs_you', 'working', 'done', 'error', 'archived'] as const satisfies readonly BoardGroup[];
 const archivedPresentation = { label: '已归档', tone: 'plain', icon: 'archive-outline' } as const;
 const filters = ['all', ...boardGroups] as const;
 
-function boardPresentation(group: BoardGroup) {
+function boardPresentation(group: MobilePhase | 'archived') {
   return group === 'archived' ? archivedPresentation : phasePresentation[group];
 }
 
-function orderedConversations(devices: readonly MobileDevice[], field: 'agents' | 'conversations'): OwnedConversation[] {
-  return devices.flatMap((device) => device[field].map((conversation) => ({ device, conversation })))
-    .sort(compareConversations);
+function boardGroupOf(conversation: MobileConversation): BoardGroup {
+  if (conversation.archived) return 'archived';
+  return conversation.phase === 'idle' ? 'working' : conversation.phase;
 }
 
 function compareConversations(a: OwnedConversation, b: OwnedConversation): number {
@@ -80,7 +80,7 @@ export function TabBar({ selected, select, attention, colors }: { selected: Mobi
   const step = (pillWidth + tabGap) * (I18nManager.isRTL ? -1 : 1);
   const translateX = useMemo(() => position.interpolate({ inputRange: [0, 1], outputRange: [0, step] }), [position, step]);
   return (
-    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={[styles.tabBar, { backgroundColor: colors.page, borderColor: colors.line }]}>
+    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={[styles.tabBar, layout.navigation, { backgroundColor: colors.page, borderColor: colors.line }]}>
       {pillWidth > 0 ? <Animated.View pointerEvents="none" accessible={false} importantForAccessibility="no"
         style={[styles.tabPill, { width: pillWidth, backgroundColor: colors.tint, transform: [{ translateX }] }]} /> : null}
       {tabs.map((tab) => {
@@ -102,15 +102,20 @@ export function TabBar({ selected, select, attention, colors }: { selected: Mobi
   );
 }
 
-function ConversationRow({ item, colors, variant, open, loadAvatar }: { item: OwnedConversation; colors: MobileColors; variant: 'recent' | 'contact'; open: () => void; loadAvatar?: MobileModel['loadWorkspaceAvatar'] }) {
+function ConversationRow({ item, colors, variant, open, loadAvatar, remove }: {
+  item: OwnedConversation; colors: MobileColors; variant: 'recent' | 'contact'; open: () => void;
+  loadAvatar?: MobileModel['loadWorkspaceAvatar']; remove?: () => void;
+}) {
   const { conversation, device } = item;
   const time = formatConversationTime(conversation.updatedAt);
   const preview = conversation.preview?.trim().replace(/\s+/g, ' ');
   const title = conversation.title || conversation.workspaceName;
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={`${title}，${device.name}${device.state === 'online' ? '' : `，${connectionPresentation[device.state].label}`}`}
+  const target = `${title}，${device.name}`;
+  const conversationButton = (
+    <Pressable accessibilityRole="button" accessibilityLabel={`${target}${device.state === 'online' ? '' : `，${connectionPresentation[device.state].label}`}`}
       testID={`${variant}-${device.id}-${conversation.target.id}`} onPress={open}
-      style={({ pressed }) => [styles.conversation, variant === 'contact' && styles.contactRow, { backgroundColor: pressed ? colors.pressed : colors.page }]}
+      style={({ pressed }) => [styles.conversation, variant === 'contact' && styles.contactRow, remove && styles.recentContent,
+        { backgroundColor: pressed ? colors.pressed : colors.page }]}
     >
       <WorkspaceIdentity title={conversation.workspaceName || title} glyph={conversation.icon} kind="agent" colors={colors}
         hostId={device.id} workspaceId={conversation.workspaceId} online={device.state === 'online'} loadAvatar={loadAvatar} />
@@ -130,20 +135,58 @@ function ConversationRow({ item, colors, variant, open, loadAvatar }: { item: Ow
       {conversation.phase === 'needs_you' ? <View style={[styles.attentionDot, { backgroundColor: colors.accent }]} /> : null}
     </Pressable>
   );
+  return remove ? (
+    <View style={[styles.recentCard, layout.hairline, { backgroundColor: colors.page, borderColor: colors.line }]}>
+      {conversationButton}
+      <Pressable testID={`remove-recent-${device.id}-${conversation.target.id}`} accessibilityRole="button"
+        accessibilityLabel={`从最近对话移除，${target}`} onPress={remove}
+        style={({ pressed }) => [styles.recentAction, { backgroundColor: pressed ? colors.pressed : colors.page }]}>
+        <Glyph name="remove-circle-outline" size={21} color={colors.secondary} />
+      </Pressable>
+    </View>
+  ) : conversationButton;
 }
 
-export function Recent({ model, colors, open, pair, contacts }: { model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void; contacts: () => void }) {
-  const recent = useMemo(() => orderedConversations(model.devices, 'agents').filter(({ conversation }) => activeSchedulerConversation(conversation)), [model.devices]);
+export function Recent({ model, colors, open, pair, contacts, settings }: {
+  model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void; contacts: () => void; settings: () => void;
+}) {
+  const recent = useMemo(() => {
+    const devices = new Map(model.devices.map(device => [device.id, device]));
+    return model.recent.flatMap(ref => {
+      const device = devices.get(ref.hostId);
+      const conversations = ref.kind === 'agent' ? device?.agents : device?.conversations;
+      const conversation = conversations?.find(item => item.target.id === ref.id);
+      return device && conversation ? [{ device, conversation }] : [];
+    });
+  }, [model.devices, model.recent]);
   const onlineCount = model.devices.filter((device) => device.state === 'online').length;
+
+  function confirmRemove(item: OwnedConversation) {
+    const { conversation, device } = item;
+    const title = conversation.title || conversation.workspaceName;
+    const location = conversation.target.kind === 'agent' ? '联系人' : '全局看板';
+    Alert.alert('从最近对话移除？', `「${title}」 · ${device.name}\n你可以随时从${location}重新打开。`, [
+      { text: '取消', style: 'cancel' },
+      { text: '移除', onPress: () => {
+        void model.removeRecent(openTarget(item)).catch((error: unknown) => {
+          Alert.alert('无法从最近对话移除', errorText(error, '请稍后重试。'));
+        });
+      } },
+    ], { cancelable: true });
+  }
+
   return (
     <FlatList
       key="recent"
+      testID="recent-feed"
+      overScrollMode="never"
       style={layout.fill}
       contentContainerStyle={styles.content}
       data={recent}
       keyExtractor={rowKey}
       refreshControl={refreshControl(model, colors)}
-      ListHeaderComponent={<PageHeading colors={colors} title="最近对话" detail={model.devices.length ? `调度 Agent · ${onlineCount} 台在线` : '跨设备的调度对话'} />}
+      ListHeaderComponent={<PageHeading colors={colors} title="最近对话" detail={model.devices.length ? `调度 Agent · ${onlineCount} 台在线` : '跨设备的调度对话'}
+        action={<IconButton colors={colors} label="设置" icon="settings-outline" testID="open-settings" onPress={settings} />} />}
       ListEmptyComponent={<EmptyState
         colors={colors} icon="chatbubbles-outline"
         title={model.ready ? (model.devices.length ? '还没有最近对话' : '添加第一台设备') : '正在加载设备'}
@@ -151,7 +194,8 @@ export function Recent({ model, colors, open, pair, contacts }: { model: MobileM
         action={model.ready ? <Button colors={colors} icon={model.devices.length ? 'people-outline' : 'add-outline'}
           label={model.devices.length ? '打开联系人' : '添加设备'} onPress={model.devices.length ? contacts : pair} testID={model.devices.length ? 'open-contacts' : 'add-first-device'} /> : undefined}
       />}
-      renderItem={({ item }) => <ConversationRow colors={colors} item={item} variant="recent" open={() => open(openTarget(item))} loadAvatar={model.loadWorkspaceAvatar} />}
+      renderItem={({ item }) => <ConversationRow colors={colors} item={item} variant="recent" open={() => open(openTarget(item))}
+        loadAvatar={model.loadWorkspaceAvatar} remove={() => confirmRemove(item)} />}
       ItemSeparatorComponent={ListGap}
     />
   );
@@ -164,6 +208,8 @@ export function Contacts({ model, colors, pair, open, deviceDetails }: { model: 
   return (
     <FlatList
       key="contacts"
+      testID="contacts-feed"
+      overScrollMode="never"
       style={layout.fill}
       contentContainerStyle={styles.content}
       data={model.devices}
@@ -233,7 +279,7 @@ export function Board({ model, colors, open, pair, filter, selectFilter }: { mod
   ].map(conversation => ({ device, conversation }))).sort(compareConversations), [model.devices]);
   const byGroup = useMemo(() => {
     const grouped = new Map<BoardGroup, OwnedConversation[]>(boardGroups.map((group) => [group, []]));
-    for (const item of all) grouped.get(item.conversation.archived ? 'archived' : item.conversation.phase)?.push(item);
+    for (const item of all) grouped.get(boardGroupOf(item.conversation))?.push(item);
     return grouped;
   }, [all]);
   const sections = boardGroups.flatMap((group) => {
@@ -243,6 +289,8 @@ export function Board({ model, colors, open, pair, filter, selectFilter }: { mod
   return (
     <SectionList
       key="board"
+      testID="board-feed"
+      overScrollMode="never"
       style={layout.fill}
       contentContainerStyle={styles.content}
       sections={sections}
@@ -252,7 +300,7 @@ export function Board({ model, colors, open, pair, filter, selectFilter }: { mod
       ListHeaderComponent={
         <View>
           <PageHeading colors={colors} title="全局看板" detail={model.devices.length ? `${all.length} 个会话 · ${model.devices.length} 台设备` : '汇总配对设备的会话'} />
-          {all.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+          {all.length ? <ScrollView horizontal overScrollMode="never" bounces={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
             {filters.filter((group) => group !== 'archived' || filter === 'archived' || byGroup.get('archived')?.length).map((group) => {
               const active = group === filter;
               const name = group === 'all' ? '全部' : boardPresentation(group).label;
@@ -301,6 +349,9 @@ const styles = StyleSheet.create({
   gap: { height: 7 },
   deviceGap: { height: 13 },
   conversation: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 84, borderRadius: 17, paddingHorizontal: 13, paddingVertical: 11 },
+  recentCard: { flexDirection: 'row', alignItems: 'center', borderRadius: 17, overflow: 'hidden' },
+  recentContent: { flex: 1, borderRadius: 0, paddingEnd: 2 },
+  recentAction: { width: 48, minHeight: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center', marginEnd: 3 },
   contactRow: { minHeight: 69, borderRadius: 0, paddingVertical: 9 },
   rowText: { flex: 1, minWidth: 0, gap: 4 },
   rowTitleLine: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },

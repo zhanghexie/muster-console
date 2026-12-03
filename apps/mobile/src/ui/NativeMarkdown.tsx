@@ -9,6 +9,7 @@ import { remarkStripCjkEmphasisZwsp, softenCjkMarkdownEmphasis } from '../../../
 import { guardInlineMathCurrency } from '../../../../src/shared/markdownMathGuard';
 import { NativeMath } from './NativeMath';
 import { NativeMermaid } from './NativeMermaid';
+import { CopyButton } from './Primitives';
 import type { MobileColors } from './theme';
 
 interface NativeMarkdownProps {
@@ -82,7 +83,7 @@ function RichText({ nodes, style, ctx, heading }: {
   const items: ReactNode[] = [];
   const flush = () => {
     if (!line.length) return;
-    items.push(<Text key={items.length} selectable accessibilityRole={heading ? 'header' : undefined}
+    items.push(<Text key={items.length} accessibilityRole={heading ? 'header' : undefined}
       style={[styles.text, { color: ctx.foreground }, style]}>{line}</Text>);
     line = [];
   };
@@ -112,7 +113,7 @@ function MarkdownTable({ node, ctx }: { node: Table; ctx: RenderContext }) {
     return Math.min(216, Math.max(102, greatest * 8 + 26));
   });
   return (
-    <ScrollView horizontal nestedScrollEnabled accessibilityLabel="Markdown 表格"
+    <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} accessibilityLabel="Markdown 表格"
       showsHorizontalScrollIndicator style={styles.scroll} keyboardShouldPersistTaps="handled">
       <View testID="markdown-table" style={[styles.table, { borderColor: ctx.colors.line }]}>
         {node.children.map((row, index) => (
@@ -137,9 +138,12 @@ function MarkdownTable({ node, ctx }: { node: Table; ctx: RenderContext }) {
 function CodeBlock({ value, lang, colors }: { value: string; lang?: string | null; colors: MobileColors }) {
   return (
     <View testID="markdown-code" style={[styles.code, { backgroundColor: colors.raised, borderColor: colors.line }]}>
-      {lang ? <Text style={[styles.codeLabel, { color: colors.muted }]}>{lang}</Text> : null}
-      <ScrollView horizontal nestedScrollEnabled keyboardShouldPersistTaps="handled" style={styles.scroll}>
-        <Text selectable style={[styles.codeText, { color: colors.text }]}>{value}</Text>
+      <View style={styles.codeActions}>
+        {lang ? <Text style={[styles.codeLabel, { color: colors.muted }]}>{lang}</Text> : null}
+        <CopyButton label="复制代码" value={value} colors={colors} />
+      </View>
+      <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} keyboardShouldPersistTaps="handled" style={styles.scroll}>
+        <Text style={[styles.codeText, { color: colors.text }]}>{value}</Text>
       </ScrollView>
     </View>
   );
@@ -172,11 +176,11 @@ function blocks(nodes: RootContent[], ctx: RenderContext): ReactNode[] {
         })}</View>;
       case 'footnoteDefinition':
         return <View key={key} style={styles.listItem}>
-          <Text selectable style={[styles.footnoteMarker, { color: ctx.colors.muted }]}>{`[${ctx.footnotes.get(node.identifier) ?? node.label}]`}</Text>
+          <Text style={[styles.footnoteMarker, { color: ctx.colors.muted }]}>{`[${ctx.footnotes.get(node.identifier) ?? node.label}]`}</Text>
           <View style={styles.itemBody}>{blocks(node.children, ctx)}</View>
         </View>;
       case 'thematicBreak': return <View key={key} style={[styles.rule, { backgroundColor: ctx.colors.line }]} />;
-      case 'html': return <Text key={key} selectable style={[styles.text, { color: ctx.foreground }]}>{node.value}</Text>;
+      case 'html': return <Text key={key} style={[styles.text, { color: ctx.foreground }]}>{node.value}</Text>;
       case 'definition': return null;
     }
   });
@@ -197,7 +201,7 @@ export const NativeMarkdown = memo(function NativeMarkdown({ text, colors, foreg
     if (tree) collect(tree.children);
     return { definitions, footnotes };
   }, [tree]);
-  if (!tree) return <Text selectable style={[styles.text, { color: foreground }]}>{text}</Text>;
+  if (!tree) return <Text style={[styles.text, { color: foreground }]}>{text}</Text>;
   return <View testID="native-markdown" style={styles.body}>{blocks(tree.children, { colors, foreground, definitions, footnotes, renderImage })}</View>;
 });
 
@@ -210,8 +214,9 @@ const styles = StyleSheet.create({
   link: { textDecorationLine: 'underline' },
   inlineCode: { fontFamily: mono, fontSize: 13 },
   footnoteMarker: { fontSize: 12, fontWeight: '600' },
-  code: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, padding: 10, minWidth: 0 },
-  codeLabel: { fontSize: 11, fontWeight: '600', marginBottom: 5 },
+  code: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 12, paddingHorizontal: 10, paddingBottom: 10, minWidth: 0 },
+  codeActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end' },
+  codeLabel: { flex: 1, fontSize: 11, fontWeight: '600' },
   codeText: { fontFamily: mono, fontSize: 13, lineHeight: 20 },
   scroll: { maxWidth: '100%', flexGrow: 0 },
   table: { borderWidth: StyleSheet.hairlineWidth, borderRadius: 10, overflow: 'hidden' },
