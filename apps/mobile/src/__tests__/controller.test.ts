@@ -1,5 +1,5 @@
 import type { MobileAction, MobileConversation, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
-import { formatMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
+import { formatMobileInvite, type MobileInvite, type MobileSignalRoutes } from '@muster/mobile-protocol/wire';
 import { MobileActionError, MobileConnectionError } from '../connection';
 import { MobileController } from '../controller';
 import type { RecentConversationState, TextSendAttempt } from '../conversationCache';
@@ -8,6 +8,7 @@ import type { MobileThreadRef } from '../model';
 const mockConnect = jest.fn();
 const mockReadHosts = jest.fn();
 const mockSaveHost = jest.fn();
+const mockUpdateHostSignalRoutes = jest.fn();
 const mockInitialize = jest.fn();
 const mockSnapshot = jest.fn();
 const mockThread = jest.fn();
@@ -40,6 +41,7 @@ jest.mock('../connection', () => ({
 jest.mock('../credentials', () => ({
   readHosts: () => mockReadHosts(),
   saveHost: (...args: unknown[]) => mockSaveHost(...args),
+  updateHostSignalRoutes: (...args: unknown[]) => mockUpdateHostSignalRoutes(...args),
   forgetHost: () => Promise.resolve(),
   markHostRevoked: (...args: unknown[]) => mockMarkRevoked(...args),
 }));
@@ -134,6 +136,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockReadHosts.mockResolvedValue([invite(host)]);
   mockSaveHost.mockResolvedValue(undefined);
+  mockUpdateHostSignalRoutes.mockResolvedValue(undefined);
   mockInitialize.mockResolvedValue(undefined);
   mockSnapshot.mockResolvedValue(snapshot());
   mockThread.mockResolvedValue(thread);
@@ -158,6 +161,93 @@ test('restores conversation text and contacts while offline and omits untouched 
   expect(client.getSnapshot().recent).toEqual([ref]);
   await client.getSnapshot().openThread(ref);
   expect(client.getSnapshot().thread?.data?.messages[0]?.text).toBe('保存过的消息');
+});
+
+test('remembers current authenticated dialing routes across disconnect and relaunch without replacing the grant', async () => {
+  jest.useFakeTimers();
+  const local = 'http://192.168.1.30:7331/mobile/v1/connect';
+  const first = { endpoints: [local, 'https://first.example.test/mobile/v1/connect'], stunUrls: ['stun:stun.example.test:3478'] };
+  const next = { endpoints: [local, 'https://next.example.test/mobile/v1/connect'], stunUrls: first.stunUrls };
+  const cleared = { endpoints: [local], stunUrls: [] };
+  const record = { ...invite(host), ...cleared };
+  let stored: MobileInvite = record;
+  let finishWrites!: () => void;
+  const held = new Promise<void>(resolve => { finishWrites = resolve; });
+  mockReadHosts.mockImplementation(async () => [stored]);
+  mockUpdateHostSignalRoutes.mockImplementation(async (updated: MobileInvite) => {
+    await held;
+    stored = { ...updated, stunUrls: updated.stunUrls ?? [] };
+  });
+  mockReadDraft.mockResolvedValue('现有草稿');
+  const peers = Array.from({ length: 3 }, (): {
+    online: boolean;
+    signalRoutes?: MobileSignalRoutes;
+    onSignalRoutes?: (routes: MobileSignalRoutes) => void;
+    close: jest.Mock;
+    request: jest.Mock;
+  } => ({ online: true, close: jest.fn(), request: jest.fn(async (action: MobileAction) =>
+    action.type === 'thread' ? thread : snapshot()) }));
+  mockConnect.mockImplementation(async (saved: MobileInvite) => ({
+    host: saved.host, endpoint: saved.endpoints[0], connection: peers[mockConnect.mock.calls.length - 1],
+  }));
+  const client = new MobileController();
+  client.updateNetworkRoute('wifi');
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().openThread(ref);
+  const staleListener = peers[0]!.onSignalRoutes;
+  staleListener?.(first);
+  staleListener?.(next);
+  staleListener?.(next);
+  expect(mockUpdateHostSignalRoutes.mock.calls).toEqual([[{ ...record, ...first }], [{ ...record, ...next }]]);
+  expect(peers[0]!.close).not.toHaveBeenCalled();
+  expect(client.getSnapshot().thread?.data).toEqual(thread);
+  expect(client.getSnapshot().draftText(ref)).toBe('现有草稿');
+
+  client.updateNetworkRoute('cellular');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockConnect).toHaveBeenNthCalledWith(2, { ...record, ...next }, expect.anything());
+  staleListener?.(first);
+  expect(mockUpdateHostSignalRoutes).toHaveBeenCalledTimes(2);
+  finishWrites();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(stored).toEqual({ ...record, ...next });
+
+  client.setForeground(false);
+  const restarted = new MobileController();
+  await restarted.start();
+  await restarted.getSnapshot().refresh();
+  expect(mockConnect).toHaveBeenNthCalledWith(3, { ...record, ...next }, expect.anything());
+  peers[2]!.onSignalRoutes?.(cleared);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(stored).toEqual(record);
+  expect(peers[2]!.close).not.toHaveBeenCalled();
+  expect(mockReadDraft).toHaveBeenCalledWith({ hostId: host, credentialId: record.credentialId }, ref);
+  expect(mockSaveHost).not.toHaveBeenCalled();
+  expect(mockForget).not.toHaveBeenCalled();
+});
+
+test('uses the last working path without re-saving the same advertised routes on each reconnect', async () => {
+  jest.useFakeTimers();
+  const local = 'http://192.168.1.30:7331/mobile/v1/connect';
+  const alternate = 'http://10.1.1.30:7331/mobile/v1/connect';
+  const advertised = { endpoints: [local, alternate], stunUrls: [] };
+  const record = { ...invite(host), ...advertised };
+  mockReadHosts.mockResolvedValue([record]);
+  mockConnect.mockImplementation(async () => ({
+    host: record.host, endpoint: alternate,
+    connection: { online: true, signalRoutes: advertised, close: jest.fn(), request: jest.fn(async () => snapshot()) },
+  }));
+  const client = new MobileController();
+  client.updateNetworkRoute('wifi');
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().refresh();
+  client.updateNetworkRoute('cellular');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockConnect).toHaveBeenNthCalledWith(2, { ...record, endpoints: [alternate, local] }, expect.anything());
+  expect(mockUpdateHostSignalRoutes).not.toHaveBeenCalled();
+  client.setForeground(false);
 });
 
 test('dismisses only the selected host, restores removal on restart, and restores a row after new activity', async () => {
@@ -1267,7 +1357,8 @@ test('a network switch while saving a consumed invite reconnects with the new gr
   mockReadHosts.mockResolvedValue([]);
   let persist!: () => void;
   mockSaveHost.mockImplementationOnce(() => new Promise<void>(resolve => { persist = resolve; }));
-  const initial = { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()) };
+  const initial = { online: true, signalRoutes: undefined as MobileSignalRoutes | undefined,
+    close: jest.fn(), request: jest.fn(async () => snapshot()) };
   const updated = { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()) };
   const record = { ...invite(host), stunUrls: [] };
   const resolvedHost = { host: record.host, endpoint: record.endpoints[0] };
@@ -1281,13 +1372,15 @@ test('a network switch while saving a consumed invite reconnects with the new gr
   const pairing = client.getSnapshot().pair(formatMobileInvite(record));
   await jest.advanceTimersByTimeAsync(0);
   expect(mockSaveHost).toHaveBeenCalledWith({ ...record, secret: grant });
+  const routes = { endpoints: ['https://new.example.test/mobile/v1/connect'], stunUrls: [] };
+  initial.signalRoutes = routes;
   client.updateNetworkRoute('cellular');
   persist();
   await pairing;
 
   expect(initial.close).toHaveBeenCalledTimes(1);
   expect(initial.request).not.toHaveBeenCalled();
-  expect(mockConnect).toHaveBeenNthCalledWith(2, { ...record, secret: grant }, expect.anything());
+  expect(mockConnect).toHaveBeenNthCalledWith(2, { ...record, secret: grant, ...routes }, expect.anything());
   expect(updated.request).toHaveBeenCalledWith({ type: 'snapshot' });
   expect(client.getSnapshot().devices[0]?.state).toBe('online');
   client.setForeground(false);
@@ -1306,6 +1399,37 @@ test('a fresh invite cannot attach a desktop without a new pairing credential', 
   expect(connection.request).not.toHaveBeenCalled();
   expect(mockSaveHost).not.toHaveBeenCalled();
   expect(client.getSnapshot().devices).toEqual([]);
+});
+
+test('a route update during the first paired snapshot is available before the network handoff starts', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValue([]);
+  const record = invite(host);
+  const grant = 'e'.repeat(64);
+  const learned = { endpoints: ['https://new.example.test/mobile/v1/connect'], stunUrls: [] };
+  let finishSnapshot!: (value: MobileSnapshot) => void;
+  const reply = new Promise<MobileSnapshot>(resolve => { finishSnapshot = resolve; });
+  const initial = { online: true, signalRoutes: undefined as MobileSignalRoutes | undefined,
+    close: jest.fn(() => finishSnapshot(snapshot())), request: jest.fn(() => reply) };
+  mockConnect.mockResolvedValueOnce({ connection: initial, host: record.host, endpoint: record.endpoints[0], pairedSecret: grant })
+    .mockResolvedValueOnce({
+      connection: { online: true, close: jest.fn(), request: jest.fn(async () => snapshot()) },
+      host: record.host, endpoint: learned.endpoints[0],
+    });
+  const client = new MobileController();
+  client.updateNetworkRoute('wifi');
+  await client.start();
+  client.setForeground(true);
+  const pairing = client.getSnapshot().pair(formatMobileInvite(record));
+  await jest.advanceTimersByTimeAsync(0);
+  expect(initial.request).toHaveBeenCalledWith({ type: 'snapshot' });
+  initial.signalRoutes = learned;
+  client.updateNetworkRoute('cellular');
+  await pairing;
+  expect(mockConnect).toHaveBeenNthCalledWith(2, { ...record, ...learned, secret: grant }, expect.anything());
+  expect(mockUpdateHostSignalRoutes).toHaveBeenCalledWith({ ...record, ...learned, secret: grant });
+  expect(client.getSnapshot().devices[0]?.state).toBe('online');
+  client.setForeground(false);
 });
 
 test('only the explicit Android lease schedules background reconnect work', async () => {

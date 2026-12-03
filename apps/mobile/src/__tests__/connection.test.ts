@@ -35,8 +35,13 @@ class MockChannel extends MockEvents {
 
   open() {
     this.readyState = 'open';
-    for (const data of packMobileFrames({ type: 'ready', threadRevisions: mockThreadRevisions })) this.emit('message', { data });
+    if (mockPreReadySignalRoutes) this.receive({ type: 'signalRoutes', routes: mockPreReadySignalRoutes });
+    this.receive({ type: 'ready', threadRevisions: mockThreadRevisions, signalRoutes: mockReadySignalRoutes });
     this.emit('open');
+  }
+
+  receive(value: unknown) {
+    for (const data of packMobileFrames(value)) this.emit('message', { data });
   }
 
   close() {
@@ -61,6 +66,8 @@ const mockNativeStep = jest.fn();
 let mockNonce = 0;
 let mockGatherMs = 0;
 let mockThreadRevisions: unknown;
+let mockReadySignalRoutes: unknown;
+let mockPreReadySignalRoutes: unknown;
 let mockPeer: MockPeer;
 
 class MockPeer extends MockEvents {
@@ -162,6 +169,8 @@ beforeEach(() => {
   mockNonce = 0;
   mockGatherMs = 0;
   mockThreadRevisions = undefined;
+  mockReadySignalRoutes = undefined;
+  mockPreReadySignalRoutes = undefined;
   mockNativeStep.mockReset().mockResolvedValue(undefined);
 });
 
@@ -184,6 +193,43 @@ test.each([undefined, true, 'true'])('negotiates conditional thread reads only f
     const data = { type: 'threadUnchanged', revision };
     for (const frame of packMobileFrames({ id, ok: true, data })) mockPeer.channel.emit('message', { data: frame });
     await expect(request).resolves.toEqual(data);
+  } finally { connection.close(); }
+});
+
+test('buffers authenticated routes and delivers later valid control frames on the same connection', async () => {
+  const initial = { endpoints: [LAN, PUBLIC], stunUrls: ['stun:stun.example.test:3478'] };
+  const current = { endpoints: [SECOND_LAN, PUBLIC], stunUrls: [] };
+  const next = { endpoints: [SECOND_LAN], stunUrls: [] };
+  mockReadySignalRoutes = initial;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const { connection } = await connect(invite([LAN]));
+  try {
+    expect(connection.signalRoutes).toEqual(initial);
+    mockPeer.channel.receive({ type: 'signalRoutes', routes: current });
+    expect(connection.signalRoutes).toEqual(current);
+
+    const notify = jest.fn();
+    connection.onSignalRoutes = notify;
+    mockPeer.channel.receive({ type: 'signalRoutes', routes: { endpoints: ['http://public.example.test/mobile/v1/connect'], stunUrls: [] } });
+    mockPeer.channel.receive({ type: 'signalRoutes', routes: next });
+    expect(connection.online).toBe(true);
+    expect(connection.signalRoutes).toEqual(next);
+    expect(notify.mock.calls).toEqual([[next]]);
+
+    connection.close();
+    mockPeer.channel.receive({ type: 'signalRoutes', routes: initial });
+    expect(notify).toHaveBeenCalledTimes(1);
+  } finally { connection.close(); }
+});
+
+test('ignores control frames before host readiness and unsupported optional route metadata', async () => {
+  mockPreReadySignalRoutes = { endpoints: [PUBLIC], stunUrls: [] };
+  mockReadySignalRoutes = { endpoints: [PUBLIC], stunUrls: ['turn:relay.example.test:3478'] };
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const { connection } = await connect(invite([LAN]));
+  try {
+    expect(connection.online).toBe(true);
+    expect(connection.signalRoutes).toBeUndefined();
   } finally { connection.close(); }
 });
 

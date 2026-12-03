@@ -23,6 +23,7 @@ export const MOBILE_SECRET = /^[a-f0-9]{64}$/;
 export const MOBILE_SNAPSHOT_REVISION = /^[a-f0-9]{64}$/;
 export const MOBILE_THREAD_REVISION = /^[a-f0-9]{64}$/;
 export const MOBILE_STUN_URL = /^stun:(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[1-9]\d{0,4})?$/i;
+const MAX_SIGNAL_ENDPOINT_LENGTH = 2048 + MOBILE_CONNECT_PATH.length;
 const MAX_ENCODED_CHUNK = 4 * Math.ceil(MOBILE_ATTACHMENT_CHUNK_BYTES / 3);
 
 export interface MobileInvite {
@@ -31,6 +32,11 @@ export interface MobileInvite {
   secret: string;
   endpoints: string[];
   stunUrls?: string[];
+}
+
+export interface MobileSignalRoutes {
+  endpoints: string[];
+  stunUrls: string[];
 }
 
 export function mobilePlatform(value: unknown): value is MobileHost['platform'] {
@@ -54,6 +60,26 @@ export function parseSignalEndpoint(raw: string): string | null {
     if (url.protocol === 'https:' || (url.protocol === 'http:' && localSignalHostname(url.hostname))) return url.href;
   } catch { /* Invalid input. */ }
   return null;
+}
+
+export function parseMobileSignalRoutes(value: unknown): MobileSignalRoutes | null {
+  const data = ownObject(value);
+  if (!data || Object.keys(data).length !== 2 || !Array.isArray(data.endpoints) ||
+      !data.endpoints.length || data.endpoints.length > 8 || !Array.isArray(data.stunUrls) || data.stunUrls.length > 4) return null;
+
+  const endpoints = new Set<string>();
+  for (const address of data.endpoints) {
+    if (typeof address !== 'string' || address.length > MAX_SIGNAL_ENDPOINT_LENGTH) return null;
+    const endpoint = parseSignalEndpoint(address);
+    if (!endpoint || endpoint.length > MAX_SIGNAL_ENDPOINT_LENGTH) return null;
+    endpoints.add(endpoint);
+  }
+  const stunUrls = new Set<string>();
+  for (const address of data.stunUrls) {
+    if (typeof address !== 'string' || address.length > 160 || !MOBILE_STUN_URL.test(address)) return null;
+    stunUrls.add(address);
+  }
+  return { endpoints: [...endpoints], stunUrls: [...stunUrls] };
 }
 
 export function formatMobileInvite(invite: MobileInvite): string {

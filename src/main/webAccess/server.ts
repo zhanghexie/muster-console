@@ -292,12 +292,15 @@ export class WebAccessServer {
     };
   }
 
-  private mobileEndpoints(): string[] {
+  private mobileEndpoints(publicRoute: 'ready' | 'configured' = 'ready'): string[] {
     const bound = this.httpServer?.address();
     const local = bound && typeof bound !== 'string'
       ? mobileSignalEndpoints(bound.address, bound.port, this.collectHosts())
       : [];
-    const publicEndpoint = this.mobileRendezvousReady ? this.mobileRendezvous?.connectEndpoint : undefined;
+    const origin = this.mobileRendezvousConnection?.origin;
+    const publicEndpoint = publicRoute === 'configured'
+      ? origin && new URL(MOBILE_CONNECT_PATH, origin).href
+      : this.mobileRendezvousReady ? this.mobileRendezvous?.connectEndpoint : undefined;
     return publicEndpoint ? [...new Set([...local.slice(0, 2), publicEndpoint, ...local.slice(2)])].slice(0, 8) : local;
   }
 
@@ -353,7 +356,8 @@ export class WebAccessServer {
       this.mobile = new MobileRemoteService(
         userDataStorage(userData).file('mobile-remote'),
         { name: os.hostname().trim().slice(0, 96) || 'Muster', platform },
-        createMobileOperations(ctx)
+        createMobileOperations(ctx),
+        () => this.mobileEndpoints('configured')
       );
     } catch (error) {
       this.mobileDisabledReason = t('手机配对凭据无法读取，请检查桌面诊断日志后重启。');
@@ -378,12 +382,17 @@ export class WebAccessServer {
     const service = this.mobile;
     service?.setStunUrls(urls);
     const previous = this.mobileRendezvousConnection;
-    if (valid && connection && previous?.origin === connection.origin && previous.key === connection.key) return;
+    if (!this.mobileRendezvous || !valid || !connection || previous?.origin !== connection.origin || previous.key !== connection.key) {
+      this.stopMobileRendezvous();
+      this.mobileRendezvousMessage = error || (valid ? '' : t('公网信令的 STUN 地址无效，请检查启动环境。'));
+      if (service && connection && valid && this.work.accepting) this.startMobileRendezvous(service, connection);
+    }
+    service?.refreshSignalRoutes();
+  }
 
-    this.stopMobileRendezvous();
-    this.mobileRendezvousMessage = error || (valid ? '' : t('公网信令的 STUN 地址无效，请检查启动环境。'));
-    if (!service || !connection || !valid || !this.work.accepting) return;
-
+  private startMobileRendezvous(service: MobileRemoteService, connection: NonNullable<ResolvedMobileRendezvous['connection']>): void {
+    // Phones with a live direct channel can save the configured endpoint while its registration is pending.
+    this.mobileRendezvousConnection = connection;
     const generation = this.mobileRendezvousGeneration;
     try {
       this.mobileRendezvous = startMobileRendezvousClient({
@@ -397,7 +406,6 @@ export class WebAccessServer {
             : reason === 'connecting' ? t('正在连接公网信令…') : t('公网信令暂时不可达，仍可使用局域网配对。');
         }
       });
-      this.mobileRendezvousConnection = connection;
     } catch {
       this.mobileRendezvousMessage = t('公网信令配置不完整，请检查信令地址、密钥和 STUN 地址。');
     }

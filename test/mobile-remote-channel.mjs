@@ -95,6 +95,29 @@ test('mobile framing preserves Unicode and rejects malformed, reordered or overs
   assert.equal(wire.parseMobileRequest({ id: 'next', type: 'snapshotPage', cursor: 'wrong' }), null);
 });
 
+test('authenticated dialing routes normalize valid endpoints and reject malformed or oversized payloads', () => {
+  const endpoint = 'https://signal.example.test/mobile/v1/connect';
+  const local = 'http://192.168.2.40:7950/mobile/v1/connect';
+  const stun = 'stun:stun.example.test:3478';
+  assert.deepEqual(wire.parseMobileSignalRoutes({
+    endpoints: [local, 'HTTPS://SIGNAL.EXAMPLE.TEST:443/mobile/v1/connect', endpoint],
+    stunUrls: [stun, stun],
+  }), { endpoints: [local, endpoint], stunUrls: [stun] });
+  for (const invalid of [
+    null, { endpoints: [endpoint] }, { endpoints: [endpoint], stunUrls: [], extra: true },
+    { endpoints: [], stunUrls: [] }, { endpoints: Array(9).fill(endpoint), stunUrls: [] },
+    { endpoints: [endpoint], stunUrls: Array(5).fill(stun) },
+    { endpoints: [endpoint, false], stunUrls: [] }, { endpoints: [endpoint], stunUrls: [false] },
+    { endpoints: [endpoint.replace('https:', 'http:')], stunUrls: [] },
+    { endpoints: [endpoint.replace('https://', 'https://secret:token@')], stunUrls: [] },
+    { endpoints: [endpoint + '?debug=1'], stunUrls: [] }, { endpoints: [endpoint + '#debug'], stunUrls: [] },
+    { endpoints: [endpoint + '/extra'], stunUrls: [] },
+    { endpoints: [`https://${'a'.repeat(2051)}.example.test/mobile/v1/connect`], stunUrls: [] },
+    { endpoints: [endpoint], stunUrls: [stun.replace('stun:', 'turn:')] },
+    { endpoints: [endpoint], stunUrls: [`stun:${'a'.repeat(160)}`] },
+  ]) assert.equal(wire.parseMobileSignalRoutes(invalid), null);
+});
+
 test('staged bytes belong to the live pairing connection and remain leased until dispatch finishes', () => {
   const store = new MobileUploads();
   const first = {}, other = {};
@@ -159,7 +182,8 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
       return { ok: true, data: { type: 'receipt' } };
     }
   };
-  const host = new MobileRemoteService(file, { platform: 'darwin', name: '隔离宿主' }, operations);
+  let dialingEndpoints = [];
+  const host = new MobileRemoteService(file, { platform: 'darwin', name: '隔离宿主' }, operations, () => dialingEndpoints);
   const signaling = await listener(host);
   const client = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', iceAdditionalHostAddresses: ['127.0.0.1'] });
   const channel = client.createDataChannel(protocol.MOBILE_CHANNEL_LABEL, { ordered: true });
@@ -173,6 +197,7 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     const { link } = host.createInvite([signaling.url]);
     const invite = wire.parseMobileInvite(link);
     assert(invite);
+    dialingEndpoints = [signaling.url, 'https://old.example.test/mobile/v1/connect'];
     assert.equal(wire.parseMobileInvite(link.replace('127.0.0.1', '198.18.0.1')), null);
     assert.equal(wire.parseMobileInvite(link + '&stun=turn%3Apublic.example.com'), null);
     await client.setLocalDescription(await client.createOffer());
@@ -188,10 +213,13 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     assert.equal(accepted.body.proof, hmac(invite.secret, protocol.answerProofInput(offer, accepted.body)));
     assert.equal(host.list().length, 0, 'signaling alone never admits a paired grant');
     assert.equal((await post(signaling.url, offer)).status, 409, 'nonce cannot be reused');
+    // The ready frame must read the latest host routes, even after SDP is answered.
+    dialingEndpoints = [signaling.url, 'https://current.example.test/mobile/v1/connect'];
     await client.setRemoteDescription({ type: 'answer', sdp: accepted.body.sdp });
     const ready = await waitFor(() => received.find(item => item.type === 'ready'), 'DataChannel did not become ready');
     assert.equal(ready.snapshotPages, true);
     assert.equal(ready.threadRevisions, true);
+    assert.deepEqual(ready.signalRoutes, { endpoints: dialingEndpoints, stunUrls: [] });
     const paired = { ...invite, secret: ready.pairedSecret };
     assert.match(paired.secret, wire.MOBILE_SECRET);
     assert.notEqual(paired.secret, invite.secret);
@@ -201,9 +229,31 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     const stored = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(stored.hostId, invite.host.id);
     assert.equal(stored.credentials[0].secret, paired.secret);
+
+    const liveRoutes = () => received.filter(item => item.type === 'signalRoutes');
+    assert.equal(liveRoutes().length, 0, 'ready is the first authenticated route message');
+    dialingEndpoints = [signaling.url, 'https://next.example.test/mobile/v1/connect'];
+    host.setStunUrls(['stun:127.0.0.1:9']);
+    const desktopChannel = host.active.get(invite.credentialId).channel;
+    const simulatedBacklog = 4 * 1024 * 1024 + 1;
+    // Exercise the real Werift buffer threshold without allocating or sending a large payload.
+    desktopChannel.addBufferedAmount(simulatedBacklog);
+    host.refreshSignalRoutes();
+    assert.equal(host.list()[0].connected, true, 'route metadata must not drop a congested direct connection');
+    assert.equal(liveRoutes().length, 0);
+    desktopChannel.addBufferedAmount(-simulatedBacklog);
+    const migrated = await waitFor(() => liveRoutes()[0], 'live deployment route did not reach an authenticated phone');
+    assert.deepEqual(migrated, { type: 'signalRoutes', routes: { endpoints: dialingEndpoints, stunUrls: ['stun:127.0.0.1:9'] } });
+    host.refreshSignalRoutes();
+    dialingEndpoints = [signaling.url];
+    host.setStunUrls([]);
+    host.refreshSignalRoutes();
+
     for (const frame of wire.packMobileFrames({ id: 'read-1', type: 'snapshot' })) channel.send(frame);
     const snapshot = await waitFor(() => received.find(item => item.id === 'read-1'), 'no snapshot over DataChannel');
     assert.equal(snapshot.data.conversations[0].preview, longPreview);
+    assert.deepEqual(liveRoutes().slice(1), [{ type: 'signalRoutes', routes: { endpoints: dialingEndpoints, stunUrls: [] } }]);
+    assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), stored, 'route refresh must not replace the pairing grant');
     for (const frame of wire.packMobileFrames({ id: 'reply-2', type: 'send', target: { kind: 'agent', id: 'same' }, text: '回复' })) {
       channel.send(frame);
     }

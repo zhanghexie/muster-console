@@ -10,7 +10,7 @@ import {
 } from '../../../packages/mobile-protocol';
 import {
   formatMobileInvite, MobileFrameReader, MOBILE_CREDENTIAL_ID, MOBILE_MAX_JSON, MOBILE_SECRET,
-  ownObject, packMobileFrames, parseMobileOffer, parseMobileRequest
+  ownObject, packMobileFrames, parseMobileOffer, parseMobileRequest, parseMobileSignalRoutes, type MobileSignalRoutes
 } from '../../../packages/mobile-protocol/wire';
 import { writeTextAtomicSync } from '../atomicJson';
 import { AcceptedWork } from '../net/acceptedWork';
@@ -20,6 +20,7 @@ const INVITE_LIFETIME_MS = 10 * 60_000;
 const OPEN_TIMEOUT_MS = 22_000;
 const MAX_SIGNAL_BYTES = 160_000;
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
+const SIGNAL_ROUTE_BUFFER_THRESHOLD = MAX_BUFFERED_BYTES - 64 * 1024;
 const MAX_PENDING_OFFERS = 16;
 const MAX_DEVICES = 128;
 const MAX_REVOKED_DEVICES = 256;
@@ -66,6 +67,7 @@ interface Peer {
   controller: AbortController;
   requests: number;
   ready: boolean;
+  signalRoutes?: MobileSignalRoutes;
   snapshot?: PagedSnapshot;
 }
 
@@ -149,6 +151,8 @@ export class MobileRemoteService {
   private readonly closing = new Set<Promise<void>>();
   private readonly work = new AcceptedWork();
   private readonly uploads = new MobileUploads();
+  private stunUrls: string[] = [];
+  private signalRoutes?: MobileSignalRoutes;
   private snapshotBytes = 0;
   private creating = 0;
 
@@ -156,7 +160,7 @@ export class MobileRemoteService {
     private readonly file: string,
     profile: Omit<MobileHost, 'id'>,
     private readonly operations: MobileOperations,
-    private stunUrls: string[] = []
+    private readonly readSignalEndpoints?: () => string[]
   ) {
     this.stored = readCredentials(file);
     this.host = { ...profile, id: this.stored.hostId };
@@ -168,6 +172,24 @@ export class MobileRemoteService {
 
   setStunUrls(stunUrls: string[]): void {
     this.stunUrls = stunUrls;
+  }
+
+  refreshSignalRoutes(): MobileSignalRoutes | undefined {
+    const endpoints = this.readSignalEndpoints?.();
+    const routes = endpoints && parseMobileSignalRoutes({ endpoints, stunUrls: this.stunUrls });
+    if (!routes) {
+      this.signalRoutes = undefined;
+      return;
+    }
+
+    const previous = this.signalRoutes;
+    if (previous && previous.endpoints.length === routes.endpoints.length && previous.stunUrls.length === routes.stunUrls.length &&
+        previous.endpoints.every((value, index) => value === routes.endpoints[index]) &&
+        previous.stunUrls.every((value, index) => value === routes.stunUrls[index])) return previous;
+
+    this.signalRoutes = routes;
+    for (const peer of this.active.values()) this.sendSignalRoutes(peer);
+    return routes;
   }
 
   createInvite(endpoints: string[]): { link: string; expiresAt: number } {
@@ -347,15 +369,19 @@ export class MobileRemoteService {
       }
       const previous = this.active.get(peer.id);
       if (previous && previous !== peer) this.drop(previous);
+      const signalRoutes = this.refreshSignalRoutes();
       clearTimeout(peer.timer);
       peer.ready = true;
+      peer.signalRoutes = signalRoutes;
       this.active.set(peer.id, peer);
-      this.send(peer, { type: 'ready', pairedSecret, snapshotPages: true, threadRevisions: true });
+      this.send(peer, { type: 'ready', pairedSecret, snapshotPages: true, threadRevisions: true, signalRoutes });
     };
     channel.stateChanged.subscribe(state => {
       if (state === 'open') onOpen();
       if (state === 'closing' || state === 'closed') this.drop(peer);
     });
+    channel.bufferedAmountLowThreshold = SIGNAL_ROUTE_BUFFER_THRESHOLD;
+    channel.bufferedAmountLow.subscribe(() => queueMicrotask(() => this.sendSignalRoutes(peer)));
     channel.onMessage.subscribe(raw => {
       if (!peer.ready || !this.work.accepting || this.active.get(peer.id) !== peer) return;
       if (typeof raw !== 'string') { this.drop(peer); return; }
@@ -487,6 +513,15 @@ export class MobileRemoteService {
         channel.send(frame);
       }
     } catch { this.drop(peer); }
+  }
+
+  private sendSignalRoutes(peer: Peer): void {
+    const routes = this.signalRoutes;
+    const channel = peer.channel;
+    if (!routes || peer.signalRoutes === routes || this.active.get(peer.id) !== peer || channel?.readyState !== 'open' ||
+        channel.bufferedAmount > SIGNAL_ROUTE_BUFFER_THRESHOLD) return;
+    peer.signalRoutes = routes;
+    this.send(peer, { type: 'signalRoutes', routes });
   }
 
   private drop(peer: Peer): void {

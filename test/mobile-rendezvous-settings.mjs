@@ -197,15 +197,22 @@ test('an unchanged deployment retains its registration and late callbacks cannot
   const existing = [{ id: 'previous-grant', name: 'Test Phone', pairedAt: 1, connected: true }];
   const host = { id: 'a'.repeat(32) };
   let stun = [];
+  let signalRoutes;
   const mobile = {
     host, list: () => existing,
     setStunUrls: urls => { stun = urls; },
+    refreshSignalRoutes: () => { signalRoutes = { endpoints: server.mobileEndpoints('configured'), stunUrls: stun }; },
     createInvite: endpoints => ({ endpoints, stun }),
     stopAdmission() { assert.fail('changing signaling should not stop direct mobile connections'); },
   };
   server.mobile = mobile;
+  const lan = 'http://127.0.0.1:7950/mobile/v1/connect';
+  const firstPublic = `${firstOrigin}/mobile/v1/connect`;
+  const secondPublic = `${nextOrigin}/mobile/v1/connect`;
 
   assert.equal(server.saveMobileRendezvous({ origin: firstOrigin, key: firstKey }).rendezvousReady, false);
+  assert.deepEqual(signalRoutes.endpoints, [lan, firstPublic], 'paired phones should learn the pending configured endpoint');
+  assert.deepEqual(server.createMobileInvite().endpoints, [lan]);
   const first = registrations[0];
   first.options.onStatus({ ready: true });
   assert.ok(server.createMobileInvite().endpoints.includes(`${firstOrigin}/mobile/v1/connect`));
@@ -217,12 +224,18 @@ test('an unchanged deployment retains its registration and late callbacks cannot
   assert.equal(registrations[1].options.hostId, host.id);
   first.options.onStatus({ ready: true });
   assert.equal(server.getMobileStatus().rendezvousReady, false);
-  assert.deepEqual(server.createMobileInvite().endpoints, ['http://127.0.0.1:7950/mobile/v1/connect']);
+  assert.deepEqual(server.createMobileInvite().endpoints, [lan]);
+  assert.deepEqual(signalRoutes.endpoints, [lan, secondPublic]);
 
   registrations[1].options.onStatus({ ready: true });
   first.options.onStatus({ ready: false, reason: 'unavailable' });
   assert.equal(server.getMobileStatus().rendezvousReady, true);
-  assert.ok(server.createMobileInvite().endpoints.includes(`${nextOrigin}/mobile/v1/connect`));
+  assert.ok(server.createMobileInvite().endpoints.includes(secondPublic));
+  const advertised = signalRoutes;
+  registrations[1].options.onStatus({ ready: false, reason: 'unavailable' });
+  assert.deepEqual(server.createMobileInvite().endpoints, [lan]);
+  assert.equal(signalRoutes, advertised, 'transient WSS status must not announce that the configuration was cleared');
+  assert.deepEqual(server.mobileEndpoints('configured'), [lan, secondPublic]);
   assert.deepEqual(stun, ['stun:stun.cloudflare.com:3478']);
   assert.equal(server.mobile, mobile);
   assert.deepEqual(server.getMobileStatus().devices, existing);
@@ -232,4 +245,5 @@ test('an unchanged deployment retains its registration and late callbacks cannot
   registrations[1].options.onStatus({ ready: true });
   assert.equal(server.getMobileStatus().rendezvousReady, false);
   assert.deepEqual(stun, []);
+  assert.deepEqual(signalRoutes, { endpoints: [lan], stunUrls: [] });
 });

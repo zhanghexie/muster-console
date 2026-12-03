@@ -23,7 +23,8 @@ import {
   type MobileResponse
 } from '@muster/mobile-protocol';
 import {
-  MOBILE_SECRET, MobileFrameReader, localSignalHostname, mobilePlatform, ownObject, packMobileFrames, type MobileInvite
+  MOBILE_SECRET, MobileFrameReader, localSignalHostname, mobilePlatform, ownObject, packMobileFrames, parseMobileSignalRoutes,
+  type MobileInvite, type MobileSignalRoutes
 } from '@muster/mobile-protocol/wire';
 
 const GATHER_MS = 5_000;
@@ -297,9 +298,11 @@ export class MobileConnection {
   private snapshotPages = false;
   private threadRevisions = false;
   private pairedSecret?: string;
+  private latestSignalRoutes?: MobileSignalRoutes;
   private closed = false;
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   onClose?: (error: Error) => void;
+  onSignalRoutes?: (routes: MobileSignalRoutes) => void;
 
   constructor(private readonly pc: RTCPeerConnection, private readonly channel: DataChannel) {
     void this.ready.catch(() => {});
@@ -316,6 +319,7 @@ export class MobileConnection {
   get online(): boolean { return this.opened && !this.closed && this.channel.readyState === 'open'; }
   get supportsSnapshotPages(): boolean { return this.snapshotPages; }
   get supportsThreadRevisions(): boolean { return this.threadRevisions; }
+  get signalRoutes(): MobileSignalRoutes | undefined { return this.latestSignalRoutes; }
 
   async waitReady(signal: AbortSignal): Promise<string | undefined> {
     const fail = () => this.close(new MobileConnectionError(DIRECT_CONNECTION_FAILURE));
@@ -378,8 +382,17 @@ export class MobileConnection {
       this.pairedSecret = value.pairedSecret;
       this.snapshotPages = value.snapshotPages === true;
       this.threadRevisions = value.threadRevisions === true;
+      this.latestSignalRoutes = parseMobileSignalRoutes(value.signalRoutes) ?? undefined;
       this.hostReady = true;
       this.checkReady();
+      return;
+    }
+    if (value?.type === 'signalRoutes') {
+      if (!this.hostReady) return;
+      const routes = parseMobileSignalRoutes(value.routes);
+      if (!routes) return;
+      this.latestSignalRoutes = routes;
+      if (this.online) this.onSignalRoutes?.(routes);
       return;
     }
     if (value?.type === 'connectionError' && typeof value.message === 'string') {

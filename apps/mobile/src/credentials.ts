@@ -53,6 +53,21 @@ export function saveHost(invite: MobileInvite): Promise<void> {
   });
 }
 
+export function updateHostSignalRoutes(invite: MobileInvite): Promise<void> {
+  return serialize(async () => {
+    const id = invite.host.id;
+    if (!(await hostIds()).includes(id)) return;
+    const key = keyFor(id);
+    const raw = await SecureStore.getItemAsync(key, OPTIONS);
+    const stored = raw && parseMobileInvite(raw);
+    if (!stored || stored.host.id !== id || stored.credentialId !== invite.credentialId || stored.secret !== invite.secret) return;
+    const updated = formatMobileInvite({ ...stored, endpoints: invite.endpoints, stunUrls: invite.stunUrls });
+    if (updated === raw || !parseMobileInvite(updated)) return;
+    if (await SecureStore.getItemAsync(revokedKeyFor(id), OPTIONS) === stored.credentialId) return;
+    await SecureStore.setItemAsync(key, updated, OPTIONS);
+  });
+}
+
 export function forgetHost(id: string, expectedCredentialId?: string): Promise<void> {
   return serialize(async () => {
     const ids = await hostIds();

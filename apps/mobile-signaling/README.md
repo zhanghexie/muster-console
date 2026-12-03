@@ -26,7 +26,7 @@ npx wrangler login
 npm run deploy -- --secrets-file .dev.vars.production
 ```
 
-在桌面「设置 → 远程访问 → Muster 手机 App → 公网信令」输入这个 HTTPS 根地址和同一个部署密钥。部署托管的桌面也可以使用成对的 `MUSTER_MOBILE_RENDEZVOUS_URL`、`MUSTER_MOBILE_RENDEZVOUS_KEY` 启动环境。桌面通过 `GET /mobile/v1/host` 升级，附带 Bearer 凭据及 `X-Muster-Host-Id`。启用公网后重新生成邀请可把信令地址及所选 STUN 发给手机。可用 Cloudflare 公共 STUN `stun:stun.cloudflare.com:3478`，也可以用 `MUSTER_MOBILE_STUN_URLS` 指向自己的 STUN。
+在桌面「设置 → 远程访问 → Muster 手机 App → 公网信令」输入这个 HTTPS 根地址和同一个部署密钥。部署托管的桌面也可以使用成对的 `MUSTER_MOBILE_RENDEZVOUS_URL`、`MUSTER_MOBILE_RENDEZVOUS_KEY` 启动环境。桌面通过 `GET /mobile/v1/host` 升级，附带 Bearer 凭据及 `X-Muster-Host-Id`。新邀请包含信令地址和所选 STUN。支持地址同步的已配对手机在线时，会通过原有直连接收新的地址。可用 Cloudflare 公共 STUN `stun:stun.cloudflare.com:3478`，也可以用 `MUSTER_MOBILE_STUN_URLS` 指向自己的 STUN。
 
 本机开发可以把这两个变量写入工作树根目录的 `.env.muster-mobile.local`，然后在该目录运行 `npm run dev` 或 `npm run dev:no-sandbox`。桌面设置显示「公网信令已连接」后，再生成配对码。
 

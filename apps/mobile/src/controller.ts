@@ -4,11 +4,14 @@ import {
   MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
   type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileThread
 } from '@muster/mobile-protocol';
-import { MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
+import {
+  MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, formatMobileInvite, parseMobileInvite,
+  type MobileInvite, type MobileSignalRoutes
+} from '@muster/mobile-protocol/wire';
 import { uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
 import { ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type MobileCacheScope, type RecentActivity, type RecentConversationState, type TextSendAttempt } from './conversationCache';
-import { forgetHost, markHostRevoked, readHosts, saveHost } from './credentials';
+import { forgetHost, markHostRevoked, readHosts, saveHost, updateHostSignalRoutes } from './credentials';
 import { ReceivedImages } from './receivedImages';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileDevice, type MobileDraftAttachment, type MobileModel, type MobileOpenThread, type MobileThreadRef } from './model';
 
@@ -44,6 +47,9 @@ interface RecentState {
 
 interface DeviceSlot {
   invite: MobileInvite;
+  preferredEndpoint?: string;
+  pendingSignalRoutes?: MobileInvite;
+  writingSignalRoutes?: MobileInvite;
   scope: MobileCacheScope;
   view: MobileDevice;
   recent: RecentState;
@@ -120,6 +126,18 @@ function restoreRecentState(state?: RecentConversationState): RecentState {
 
 function preferEndpoint(endpoints: string[], connected: string): string[] {
   return endpoints[0] === connected ? endpoints : [connected, ...endpoints.filter(endpoint => endpoint !== connected)];
+}
+
+function matchingRouteList(current: readonly string[], updated: readonly string[]): boolean {
+  return current.length === updated.length && current.every((value, index) => value === updated[index]);
+}
+
+function withSignalRoutes(invite: MobileInvite, routes?: MobileSignalRoutes): MobileInvite {
+  if (!routes || (matchingRouteList(invite.endpoints, routes.endpoints) &&
+      matchingRouteList(invite.stunUrls ?? [], routes.stunUrls))) return invite;
+  const next = { ...invite, endpoints: routes.endpoints, stunUrls: routes.stunUrls };
+  // The updated addresses must fit the same version-1 credential on disk.
+  return parseMobileInvite(formatMobileInvite(next)) ? next : invite;
 }
 
 function messageFor(error: unknown, fallback: string): string {
@@ -258,7 +276,10 @@ export class MobileController {
       return;
     }
     for (const slot of this.slots.values()) {
-      if (slot.view.state !== 'revoked') slot.nextAttempt = 0;
+      if (slot.view.state !== 'revoked') {
+        slot.nextAttempt = 0;
+        this.persistSignalRoutes(slot);
+      }
     }
     if (this.detail) this.markRecentRead(this.detail);
     void this.pollDevices(false);
@@ -412,10 +433,13 @@ export class MobileController {
     const epoch = this.networkEpoch;
     this.pairing.set(id, attempt);
     let connection: MobileConnection | undefined;
+    let preservePendingRoutes: ((routes: MobileSignalRoutes | undefined) => void) | undefined;
     const closePending = () => {
       const pending = connection;
       connection = undefined;
-      pending?.close();
+      if (!pending) return;
+      preservePendingRoutes?.(pending.signalRoutes);
+      pending.close();
     };
     try {
       const result = await connectMobileHost(invite, attempt.signal);
@@ -423,10 +447,10 @@ export class MobileController {
       if (!result.pairedSecret || result.pairedSecret === invite.secret) {
         throw new MobileConnectionError('电脑未提供新的授权凭据，请更新电脑端并重新生成配对码。', 'protocol');
       }
-      const saved = {
+      const saved = withSignalRoutes({
         ...invite, host: result.host, secret: result.pairedSecret,
         endpoints: preferEndpoint(invite.endpoints, result.endpoint)
-      };
+      }, connection.signalRoutes);
       await saveHost(saved);
       const previous = this.slots.get(id);
       if (previous) {
@@ -437,8 +461,13 @@ export class MobileController {
         if (this.detail?.view.ref.hostId === id) this.detail = undefined;
       }
       const slot = newSlot(saved, previous);
+      slot.preferredEndpoint = result.endpoint;
       this.cache.allow(slot.scope);
       this.slots.set(id, slot);
+      this.applySignalRoutes(slot, connection.signalRoutes);
+      preservePendingRoutes = routes => {
+        if (!slot.connection) this.applySignalRoutes(slot, routes);
+      };
       if (previous) this.publish();
       const resumePairing = async () => {
         closePending();
@@ -496,6 +525,7 @@ export class MobileController {
     slot.attempt?.abort();
     if (slot.connection) {
       slot.connection.onClose = undefined;
+      slot.connection.onSignalRoutes = undefined;
       slot.connection.close();
       slot.connection = undefined;
     }
@@ -507,18 +537,49 @@ export class MobileController {
     slot.nextAttempt = 0;
     const lost = (error: Error) => {
       if (slot.connection !== connection) return;
+      connection.onSignalRoutes = undefined;
       slot.connection = undefined;
       this.markUnavailable(slot, error);
     };
     connection.onClose = lost;
+    this.applySignalRoutes(slot, connection.signalRoutes);
     if (!connection.online) {
       lost(new MobileConnectionError('电脑已断开，请重新连接。'));
       return;
     }
     slot.view = { ...slot.view, ...slot.invite.host, state: 'online', error: undefined };
+    connection.onSignalRoutes = routes => {
+      if (this.slots.get(slot.invite.host.id) === slot && slot.connection === connection && connection.online) {
+        this.applySignalRoutes(slot, routes);
+      }
+    };
     slot.snapshotRevision = revision;
     if (snapshot) this.setSnapshot(slot, snapshot);
     this.publish();
+  }
+
+  private applySignalRoutes(slot: DeviceSlot, routes?: MobileSignalRoutes): void {
+    if (this.slots.get(slot.invite.host.id) !== slot || slot.view.state === 'revoked') return;
+    const invite = withSignalRoutes(slot.invite, routes);
+    if (invite !== slot.invite) {
+      slot.invite = invite;
+      slot.pendingSignalRoutes = invite;
+    }
+    this.persistSignalRoutes(slot);
+  }
+
+  private persistSignalRoutes(slot: DeviceSlot): void {
+    const invite = slot.pendingSignalRoutes;
+    if (!invite || slot.writingSignalRoutes === invite) return;
+    slot.writingSignalRoutes = invite;
+    void updateHostSignalRoutes(invite).then(() => {
+      if (slot.pendingSignalRoutes === invite) slot.pendingSignalRoutes = undefined;
+    }).catch(() => {
+      // Secure Store may be locked during background work. Keep using the
+      // newest authenticated addresses and retry on attach or foreground.
+    }).finally(() => {
+      if (slot.writingSignalRoutes === invite) slot.writingSignalRoutes = undefined;
+    });
   }
 
   private setSnapshot(slot: DeviceSlot, snapshot: MobileSnapshot, persist = true): void {
@@ -625,10 +686,15 @@ export class MobileController {
     try {
       this.showConnecting(slot);
       if (attempt.signal.aborted) return;
-      const result = await connectMobileHost(slot.invite, attempt.signal);
+      const { invite, preferredEndpoint } = slot;
+      const dialing = preferredEndpoint && invite.endpoints.includes(preferredEndpoint)
+        ? { ...invite, endpoints: preferEndpoint(invite.endpoints, preferredEndpoint) }
+        : invite;
+      const result = await connectMobileHost(dialing, attempt.signal);
       connection = result.connection;
       if (attempt.signal.aborted || this.slots.get(slot.invite.host.id) !== slot) return;
-      slot.invite = { ...slot.invite, host: result.host, endpoints: preferEndpoint(slot.invite.endpoints, result.endpoint) };
+      slot.invite = { ...slot.invite, host: result.host };
+      slot.preferredEndpoint = result.endpoint;
       // A verified grant makes known conversations usable independently of
       // the size or availability of the desktop's workspace list.
       this.attach(slot, connection);

@@ -13,7 +13,7 @@ import {
   revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
   type MobileAction, type MobileConnectAnswer, type MobileConnectOffer, type MobilePayload, type MobileResponse
 } from '../../packages/mobile-protocol';
-import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite } from '../../packages/mobile-protocol/wire';
+import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite, parseMobileSignalRoutes, type MobileSignalRoutes } from '../../packages/mobile-protocol/wire';
 import { guiMessageText } from '../../src/shared/guiWorker';
 
 async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous, testCipher = false }: {
@@ -193,6 +193,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
   let pairedSecret: string | undefined;
   let supportsSnapshotPages = false;
   let supportsThreadRevisions = false;
+  let signalRoutes: MobileSignalRoutes | null = null;
   let seq = 0;
   let receivedBytes = 0;
   channel.onMessage.subscribe(raw => {
@@ -208,8 +209,10 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
       ready = true;
       supportsSnapshotPages = message.snapshotPages === true;
       supportsThreadRevisions = message.threadRevisions === true;
+      signalRoutes = parseMobileSignalRoutes(message.signalRoutes);
       if (typeof message.pairedSecret === 'string') pairedSecret = message.pairedSecret;
     }
+    if (ready && message?.type === 'signalRoutes') signalRoutes = parseMobileSignalRoutes(message.routes) ?? signalRoutes;
     if (typeof message?.id === 'string') responses.set(message.id, { reply: frame.value as MobileResponse, bytes });
   });
   async function requestMeasured(action: MobileAction) {
@@ -243,6 +246,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
       credentialId: invite.credentialId,
       supportsSnapshotPages,
       supportsThreadRevisions,
+      signalRoutes: () => signalRoutes,
       close: () => connection.close(),
       reconnectLink() {
         if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
@@ -460,21 +464,27 @@ test('two paired desktop hosts isolate workers, models, attachments, and workspa
   }
 });
 
-test('desktop rendezvous settings survive restart and clearing them keeps an established phone connected', async () => {
-  test.setTimeout(65_000);
+async function startLoopbackSignal() {
   const relayModule = '../../scripts/mobile-rendezvous.mjs';
   const { createMobileRendezvousServer }: {
     createMobileRendezvousServer: (options: { key: string }) => { server: ReturnType<typeof createServer>; close(): Promise<void> };
   } = await import(relayModule);
   const key = randomBytes(32).toString('hex');
   const relay = createMobileRendezvousServer({ key });
+  relay.server.listen(0, '127.0.0.1');
+  await once(relay.server, 'listening');
+  const origin = `http://127.0.0.1:${(relay.server.address() as AddressInfo).port}`;
+  let closing: Promise<void> | undefined;
+  return { origin, key, signal: new URL(MOBILE_CONNECT_PATH, origin).href, close: () => closing ??= relay.close() };
+}
+
+test('desktop rendezvous settings survive restart and clearing them keeps an established phone connected', async () => {
+  test.setTimeout(65_000);
+  const relay = await startLoopbackSignal();
+  const { origin, key, signal } = relay;
   let gateway: Awaited<ReturnType<typeof launchGateway>> | undefined;
   let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
   try {
-    relay.server.listen(0, '127.0.0.1');
-    await once(relay.server, 'listening');
-    const origin = `http://127.0.0.1:${(relay.server.address() as AddressInfo).port}`;
-    const signal = new URL(MOBILE_CONNECT_PATH, origin).href;
     gateway = await launchGateway({ testCipher: true });
     let page = await gateway.app.firstWindow();
     const status = () => page.evaluate(() => window.api.mobileRemote.status());
@@ -536,6 +546,55 @@ test('desktop rendezvous settings survive restart and clearing them keeps an est
     expect(parseMobileInvite(next.invite.link)?.endpoints).toEqual([`http://127.0.0.1:${web.port}${MOBILE_CONNECT_PATH}`]);
   } finally {
     await Promise.allSettled([phone?.close(), gateway?.cleanup(), relay.close()]);
+  }
+});
+
+test('a LAN-paired phone learns new signaling routes over its authorized channel and reconnects through them', async () => {
+  test.setTimeout(65_000);
+  let first: Awaited<ReturnType<typeof startLoopbackSignal>> | undefined;
+  let second: Awaited<ReturnType<typeof startLoopbackSignal>> | undefined;
+  let gateway: Awaited<ReturnType<typeof launchGateway>> | undefined;
+  let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+  try {
+    first = await startLoopbackSignal();
+    second = await startLoopbackSignal();
+    gateway = await launchGateway({ testCipher: true });
+    const page = await gateway.app.firstWindow();
+    const status = () => page.evaluate(() => window.api.mobileRemote.status());
+    await expect(page.locator('.app-shell')).toBeVisible();
+    await expect.poll(status).toMatchObject({ canPair: true, rendezvousReady: false });
+    const initial = await page.evaluate(() => window.api.mobileRemote.createInvite());
+    if (!initial.ok) throw new Error('LAN invitation is unavailable');
+    const endpoints = parseMobileInvite(initial.invite.link)?.endpoints;
+    expect(endpoints).toHaveLength(1);
+    phone = await connectPhone(initial.invite.link);
+    expect(phone.signalRoutes()?.endpoints).toEqual(endpoints);
+    const grant = parseMobileInvite(phone.reconnectLink());
+    if (!grant) throw new Error('No authorized phone grant');
+
+    for (const relay of [first, second]) {
+      const saved = await page.evaluate(config => window.api.mobileRemote.saveRendezvous(config), { origin: relay.origin, key: relay.key });
+      expect(saved).toMatchObject({ ok: true });
+      await expect.poll(status).toMatchObject({ rendezvousReady: true, devices: [expect.objectContaining({ id: grant.credentialId })] });
+      await expect.poll(() => phone?.signalRoutes()?.endpoints).toEqual([...(endpoints ?? []), relay.signal]);
+      expect(getPayload(await phone.request({ type: 'snapshot' }), 'snapshot').agents.length).toBeGreaterThan(0);
+      const learned = phone.signalRoutes();
+      if (!learned) throw new Error('The phone did not receive the new routes');
+      await phone.close();
+      phone = await connectPhone(formatMobileInvite({ ...grant, ...learned }), relay.signal);
+      expect(phone.credentialId).toBe(grant.credentialId);
+      expect(getPayload(await phone.request({ type: 'snapshot' }), 'snapshot').agents.length).toBeGreaterThan(0);
+    }
+
+    await second.close();
+    await expect.poll(status).toMatchObject({ rendezvousReady: false });
+    expect(phone.signalRoutes()?.endpoints).toContain(second.signal);
+    const cleared = await page.evaluate(() => window.api.mobileRemote.saveRendezvous(null));
+    expect(cleared).toMatchObject({ ok: true });
+    await expect.poll(() => phone?.signalRoutes()?.endpoints).toEqual(endpoints);
+    expect(getPayload(await phone.request({ type: 'snapshot' }), 'snapshot').agents.length).toBeGreaterThan(0);
+  } finally {
+    await Promise.allSettled([phone?.close(), gateway?.cleanup(), first?.close(), second?.close()]);
   }
 });
 
