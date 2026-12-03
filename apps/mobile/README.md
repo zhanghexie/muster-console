@@ -54,7 +54,7 @@ npm run --silent release:android -- build --cert "$ANDROID_PUBLIC_CERT" --plan r
 
 构建使用所选提交的临时 Git 工作树和锁文件，版本、版本码与清单地址取自发布计划。构建完成后清理临时工作树。如果 npm、Expo 模板和 Gradle 依赖均已缓存，命令可加 `--offline`。已有签名包可用 `prepare --apk <APK>` 接入同一验包流程。
 
-脚本核对应用 ID、证书、版本、清单地址、安装权限和私有接收组件。直装包包含独立 JavaScript bundle，以及 arm64、armv7、x64 和 x86 的运行库，并通过原生库 16 KiB APK 对齐检查。候选目录包含 APK、签名清单和 `approval.json`。构建入口在审核记录中保存源码提交，下载路径包含版本码和完整 SHA-256。审核这三个文件后，单独记录脚本输出的 `approvalSha256`，并用该值完成本地验证。
+脚本核对应用 ID、证书、版本、清单地址、安装权限和私有接收组件。直装包包含独立 JavaScript bundle，以及 arm64、armv7、x64 和 x86 的运行库，并通过原生库 16 KiB ZIP 对齐及 arm64-v8a、x86_64 ELF 加载段检查。候选目录包含 APK、签名清单和 `approval.json`。构建入口在审核记录中保存源码提交，下载路径包含版本码和完整 SHA-256。审核这三个文件后，单独记录脚本输出的 `approvalSha256`，并用该值完成本地验证。
 
 ```sh
 npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
@@ -140,11 +140,11 @@ node scripts/android-device-acceptance.mjs --apk "android/app/build/outputs/apk/
 | `cold-offline` | 确认收到回复后关闭两路网络，从系统停止 App 再重新打开。确认仍能读到已下载的回复后采样。 |
 | `update-before`、`update-after` | 在直装渠道触发覆盖安装前后各采样。两次分别提供当时安装的候选 APK，另用演示回复确认原配对仍可用。 |
 
-脚本核对手机上已安装的 APK 字节；两边 SHA‑256 不符或无法读取时会退出并给出原因。系统字段只记录默认网络类型、唤醒状态、深度闲置、省电、是否接电、前台连接服务和构建身份；无法识别的字段保持未知。`operatorReported` 记录手工核对的 VPN 和演示回复结果。记录可以用于定位失效阶段，完整验收还需确认实际运营商和手机的电源策略。如果需要验证自然进入深度闲置，可在锁屏期间拔线、记录经过时间并核对新回复，再接回 USB 采集恢复后的状态。 [ADB 官方文档](https://developer.android.com/tools/adb) · [Doze 测试说明](https://developer.android.com/training/monitoring-device-state/doze-standby#testing_doze)
+脚本核对手机上已安装的 APK 字节；两边 SHA‑256 不符或无法读取时会退出并给出原因。记录包含系统实际页大小 `pageSizeBytes`，以及默认网络类型、唤醒状态、深度闲置、省电、是否接电、前台连接服务和构建身份。无法识别的字段保持未知。`operatorReported` 记录手工核对的 VPN 和演示回复结果。记录可以用于定位失效阶段，完整验收还需确认实际运营商和手机的电源策略。如果需要验证自然进入深度闲置，可在锁屏期间拔线、记录经过时间并核对新回复，再接回 USB 采集恢复后的状态。 [ADB 官方文档](https://developer.android.com/tools/adb) · [Doze 测试说明](https://developer.android.com/training/monitoring-device-state/doze-standby#testing_doze)
 
 ## 开发检查
 
     npm run typecheck
     npm test -- --watch=false
 
-需要检查工作台真实链路时，在仓库根运行 npm run test:e2e -- test/e2e/native-mobile-access.spec.ts。
+直装发布检查的回归用 `npm run test:update-release`，其中 ELF 检查使用 JDK 17。需要检查工作台真实链路时，在仓库根运行 npm run test:e2e -- test/e2e/native-mobile-access.spec.ts。

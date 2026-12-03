@@ -47,13 +47,14 @@ const ATTACHMENT_READ_FAILURE = '无法读取已保存的附件草稿，请重�
 const ATTACHMENT_CACHE_FULL = '手机附件草稿空间已满，请先发送或移除其他会话的附件。';
 const ATTACHMENT_LIMITS = { bytes: 96 * 1024 * 1024, entries: 64 };
 const MEDIA_LIMITS = { bytes: 48 * 1024 * 1024, entries: 96 };
+export const CACHED_THREAD_MESSAGE_LIMIT = 120;
 const LIMITS = {
   totalBytes: 24 * 1024 * 1024,
   snapshotBytes: 2 * 1024 * 1024,
   threadBytes: 1024 * 1024,
   totalEntries: 128,
   threadEntries: 96,
-  messages: 120
+  messages: CACHED_THREAD_MESSAGE_LIMIT
 };
 
 type RecentDismissals = ReadonlyArray<readonly [string, number]>;
@@ -65,6 +66,8 @@ export interface RecentConversationState {
   observation?: number;
 }
 export type CachedMobileSnapshot = MobileSnapshot & { observation?: number };
+export type MobileHistoryCheckpoint = readonly [firstMessageId: string, olderThan: number];
+export type CachedMobileThread = MobileThread & { historyCheckpoints?: readonly MobileHistoryCheckpoint[] };
 type RecentRecord = RecentConversationState & { type: 'recents' };
 type DraftRecord = { type: 'draft'; text: string };
 export type TextSendAttempt = {
@@ -73,7 +76,7 @@ export type TextSendAttempt = {
   cleanup?: { attachmentIds: readonly string[]; textHash?: string };
 };
 type SendRecord = { type: 'sends'; attempts: readonly TextSendAttempt[] };
-type CachedValue = CachedMobileSnapshot | MobileThread | DraftRecord | SendRecord | RecentRecord;
+type CachedValue = CachedMobileSnapshot | CachedMobileThread | DraftRecord | SendRecord | RecentRecord;
 export type ReceivedMediaAction = Extract<MobileAction, { type: 'image' | 'workspaceAvatar' }>;
 // The format index is the first byte of the encrypted media payload.
 const MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const;
@@ -160,20 +163,36 @@ function boundedSnapshot(snapshot: CachedMobileSnapshot, limit: number): Uint8Ar
   return agents.length || conversations.length ? encode(bounded) : undefined;
 }
 
-function boundedThread(thread: MobileThread, limit: number, maximumMessages: number): Uint8Array | undefined {
-  const { messages, olderThan, ...view } = thread;
+function boundedThread(thread: CachedMobileThread, limit: number, maximumMessages: number): Uint8Array | undefined {
+  const { messages, olderThan, historyCheckpoints, ...view } = thread;
+  const checkpoints = new Map(historyCheckpoints);
+  const retainedCheckpoints: MobileHistoryCheckpoint[] = [];
   const latest: MobileMessage[] = [];
-  let size = encode({ ...view, messages: [] }).length;
-  if (size > limit) return undefined;
+  let messageBytes = encode({ ...view, messages: [] }).length;
+  let checkpointBytes = 0;
+  if (messageBytes > limit) return undefined;
   for (const message of messages.slice(-maximumMessages).reverse()) {
     const cost = Buffer.byteLength(JSON.stringify(message)) + 1;
-    if (size + cost > limit) break;
+    const boundary = checkpoints.get(message.id);
+    const checkpoint: MobileHistoryCheckpoint | undefined = boundary === undefined ? undefined : [message.id, boundary];
+    const metadataCost = checkpoint
+      ? Buffer.byteLength(JSON.stringify(checkpoint)) + (retainedCheckpoints.length ? 1 : Buffer.byteLength(',"historyCheckpoints":[]'))
+      : 0;
+    const cursor = latest.length + 1 === messages.length ? olderThan : boundary ?? retainedCheckpoints.at(-1)?.[1];
+    const cursorBytes = cursor === undefined ? 0 : Buffer.byteLength(`,"olderThan":${cursor}`);
+    if (messageBytes + cost + checkpointBytes + metadataCost + cursorBytes > limit) break;
+    messageBytes += cost;
+    checkpointBytes += metadataCost;
     latest.push(message);
-    size += cost;
+    if (checkpoint) retainedCheckpoints.push(checkpoint);
   }
-  // Pagination cursors belong to the network page behind the complete prefix.
-  // A clipped cached page waits for a live response to acquire a new cursor.
-  const bytes = encode({ ...view, messages: latest.reverse(), ...(latest.length === messages.length ? { olderThan } : {}) });
+  // Keep the previous durable record if even the newest body cannot fit.
+  if (messages.length && !latest.length) return undefined;
+  // The nearest retained page can overlap the visible suffix without
+  // skipping any earlier history.
+  const cursor = latest.length === messages.length ? olderThan : retainedCheckpoints.at(-1)?.[1];
+  const bytes = encode({ ...view, messages: latest.reverse(), olderThan: cursor,
+    ...(retainedCheckpoints.length ? { historyCheckpoints: retainedCheckpoints.reverse() } : {}) });
   return bytes.length <= limit ? bytes : undefined;
 }
 
@@ -315,9 +334,13 @@ export class ConversationCache {
       data.type === 'snapshot' && validObservation(data.observation) && Array.isArray(data.agents) && Array.isArray(data.conversations));
   }
 
-  readThread(scope: MobileCacheScope, target: MobileTarget): Promise<MobileThread | undefined> {
-    return this.readJson(scope, threadKey(target), (data): data is MobileThread => data.type === 'thread' &&
-      data.target?.kind === target.kind && data.target?.id === target.id && Array.isArray(data.messages));
+  readThread(scope: MobileCacheScope, target: MobileTarget): Promise<CachedMobileThread | undefined> {
+    return this.readJson(scope, threadKey(target), (data): data is CachedMobileThread => data.type === 'thread' &&
+      data.target?.kind === target.kind && data.target?.id === target.id && Array.isArray(data.messages) &&
+      (data.historyCheckpoints === undefined || (Array.isArray(data.historyCheckpoints) &&
+        data.historyCheckpoints.length <= this.limits.messages && data.historyCheckpoints.every(checkpoint =>
+          Array.isArray(checkpoint) && typeof checkpoint[0] === 'string' && checkpoint.length === 2 &&
+          Number.isSafeInteger(checkpoint[1]) && checkpoint[1] > 0))));
   }
 
   readMedia(scope: MobileCacheScope, action: ReceivedMediaAction): Promise<ReceivedMedia | undefined> {
@@ -353,7 +376,7 @@ export class ConversationCache {
       validObservation(snapshot.observation) ? boundedSnapshot(snapshot, this.limits.snapshotBytes) : undefined);
   }
 
-  writeThread(scope: MobileCacheScope, thread: MobileThread): Promise<void> {
+  writeThread(scope: MobileCacheScope, thread: CachedMobileThread): Promise<void> {
     return this.write(scope, threadKey(thread.target), () => boundedThread(thread, this.limits.threadBytes, this.limits.messages));
   }
 

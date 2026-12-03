@@ -15,6 +15,7 @@ const mockInitialize = jest.fn();
 const mockSnapshot = jest.fn();
 const mockWriteSnapshot = jest.fn();
 const mockThread = jest.fn();
+const mockWriteThread = jest.fn();
 const mockReadDraft = jest.fn();
 const mockWriteDraft = jest.fn();
 const mockReadAttachmentDraft = jest.fn();
@@ -62,6 +63,7 @@ jest.mock('../receivedImages', () => ({ ReceivedImages: class {
   load = mockLoadImages;
 } }));
 jest.mock('../conversationCache', () => ({
+  CACHED_THREAD_MESSAGE_LIMIT: 120,
   TEXT_SEND_ATTEMPT_LIMIT: 64,
   ConversationCache: class {
     initialize = mockInitialize;
@@ -79,7 +81,7 @@ jest.mock('../conversationCache', () => ({
     forget = mockForget;
     forgetThread = mockForgetThread;
     writeSnapshot = mockWriteSnapshot;
-    writeThread = jest.fn().mockResolvedValue(undefined);
+    writeThread = mockWriteThread;
   },
 }));
 
@@ -157,6 +159,7 @@ beforeEach(() => {
   mockSnapshot.mockResolvedValue(snapshot());
   mockWriteSnapshot.mockResolvedValue(undefined);
   mockThread.mockResolvedValue(thread);
+  mockWriteThread.mockResolvedValue(undefined);
   mockReadDraft.mockResolvedValue(undefined);
   mockWriteDraft.mockResolvedValue(undefined);
   mockReadAttachmentDraft.mockResolvedValue(undefined);
@@ -1119,6 +1122,53 @@ test('reconciling a clipped cache stops after the bounded backfill and keeps the
   expect(history.request.mock.calls.filter(([action]) => action.type === 'thread')).toHaveLength(4);
   await client.getSnapshot().loadOlder(ref);
   expect(client.getSnapshot().thread?.data?.messages).toEqual([old, extra, head]);
+});
+
+test('a legacy cache at 120 messages retains its older visible prefix without repeated backfill when reopening', async () => {
+  jest.useFakeTimers();
+  const rows = Array.from({ length: 144 }, (_, index) => message(`turn-${index + 1}`, index + 1));
+  const retained = rows.slice(-120);
+  const head = historyPage(rows.slice(-24), 120);
+  const older = new Map([120, 96, 72].map(before => [before, historyPage(rows.slice(before - 24, before), before - 24)]));
+  const history = fakeHistory(head, older);
+  mockThread.mockResolvedValue(historyPage(retained));
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: retained, olderThan: 48 });
+  expect(history.request.mock.calls.filter(([action]) => action.type === 'thread')).toHaveLength(4);
+  const saved = mockWriteThread.mock.lastCall?.[1];
+  expect(saved?.messages).toEqual(retained);
+  expect(saved?.historyCheckpoints).toContainEqual([rows[48]!.id, 48]);
+
+  mockThread.mockResolvedValue(saved);
+  history.request.mockClear();
+  client.getSnapshot().closeThread();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: retained, olderThan: 48 });
+  expect(history.request.mock.calls.filter(([action]) => action.type === 'thread')).toHaveLength(1);
+});
+
+test('loading an overlap for a checkpoint within a cached page leaves already visible rows in host order', async () => {
+  jest.useFakeTimers();
+  const rows = Array.from({ length: 8 }, (_, index) => message(`turn-${index + 1}`, index + 1));
+  const history = fakeHistory(historyPage(rows.slice(6), 6), new Map([
+    [6, historyPage(rows.slice(4, 6), 4)],
+    [4, historyPage(rows.slice(2, 4))],
+  ]));
+  mockThread.mockResolvedValue({ ...historyPage(rows, 6), historyCheckpoints: [[rows[6]!.id, 6]] });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data?.messages).toEqual(rows);
+  await client.getSnapshot().loadOlder(ref);
+  expect(history.request).toHaveBeenCalledWith({ type: 'thread', target: active.target, before: 6 });
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: rows, olderThan: 4 });
+  await client.getSnapshot().loadOlder(ref);
+  expect(client.getSnapshot().thread?.data).toMatchObject({ messages: rows.slice(2), olderThan: undefined });
 });
 
 test('an old pagination denial cannot erase a different read of the reopened thread', async () => {

@@ -16,6 +16,7 @@ const fixture = new Map([
   ['shell getprop ro.kernel.qemu', ''],
   ['shell getprop ro.boot.qemu', ''],
   ['shell getprop ro.build.version.sdk', '35'],
+  ['shell getconf PAGE_SIZE', '16384'],
   ['shell pm path com.muster.mobile', 'package:' + apkPath],
   ['shell sha256sum ' + apkPath, expected + '  ' + apkPath],
   ['shell dumpsys -t 2 package com.muster.mobile', '  versionCode=3 minSdk=26 targetSdk=36\n  installerPackageName=private-installer'],
@@ -54,7 +55,7 @@ test('collects exact verified APK and locked cellular evidence without exposing 
   const report = await collectEvidence({ adb, options, expected, now: () => new Date(at) });
   assert.deepEqual(report, {
     format: 1, phase: 'locked', startedAt: at, finishedAt: at, desktopCommit: '3'.repeat(40),
-    apk: { expected, installed: expected, matches: true, versionCode: 3 }, apiLevel: 35,
+    apk: { expected, installed: expected, matches: true, versionCode: 3 }, apiLevel: 35, pageSizeBytes: 16384,
     system: { defaultTransport: 'cellular', wakefulness: 'asleep', deepIdle: 'IDLE', batterySaver: true,
       externalPower: true, remoteServiceForeground: true },
     operatorReported: { freshReply: 'received', vpn: 'off' },
@@ -68,6 +69,7 @@ test('collects exact verified APK and locked cellular evidence without exposing 
 
 test('treats unrecognized diagnostics and an unobserved reply as unknown', async () => {
   const { adb } = fakeAdb({
+    'shell getconf PAGE_SIZE': 'unavailable',
     'shell dumpsys -t 2 connectivity': 'unknown OEM text with private details',
     'shell dumpsys -t 2 power': undefined,
     'shell cmd deviceidle get deep': 'Unknown command',
@@ -79,6 +81,13 @@ test('treats unrecognized diagnostics and an unobserved reply as unknown', async
   assert.deepEqual(result.system, { defaultTransport: 'unknown', wakefulness: 'unknown', deepIdle: 'unknown',
     batterySaver: null, externalPower: null, remoteServiceForeground: false });
   assert.equal(result.operatorReported.freshReply, 'unchecked');
+  assert.equal(result.pageSizeBytes, null);
+});
+
+test('records the measured 4 KiB page size when reported by the device', async () => {
+  const { adb } = fakeAdb({ 'shell getconf PAGE_SIZE': '4096' });
+  const result = await collectEvidence({ adb, options, expected });
+  assert.equal(result.pageSizeBytes, 4096);
 });
 
 test('distinguishes a confirmed offline default network from a VPN transport', async () => {

@@ -10,6 +10,7 @@ export const minApkBytes = 1024;
 export const maxApkBytes = 500 * 1024 * 1024;
 export const manifestHeader = Buffer.from('{"alg":"RS256","typ":"MUSTER-ANDROID-UPDATE"}').toString('base64url');
 const signerSource = fileURLToPath(new URL('./SignAndroidUpdateManifest.java', import.meta.url));
+const elfVerifierSource = fileURLToPath(new URL('./VerifyAndroidElfAlignment.java', import.meta.url));
 const optionNames = new Set(['apk', 'apk-path', 'previous-version-code', 'output']);
 const directArmAndIntelAbi = ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'];
 const requiredNativeLibraries = ['libhermesvm.so', 'libreactnative.so', 'libjingle_peerconnection_so.so'];
@@ -132,6 +133,14 @@ export function verifyApkRuntime(badging, tree, paths) {
   if (missing.length) throw new Error(`APK is missing the Android JavaScript or WebRTC runtime for ${missing.join(', ')}.`);
 }
 
+export function verifyApkElfAlignment(apk, java) {
+  const result = spawnSync(java, [elfVerifierSource, apk], { encoding: 'utf8', timeout: 120_000, maxBuffer: 1024 * 1024 });
+  const count = result.stdout?.trim();
+  if (result.status === 0 && /^[1-9]\d*$/.test(count ?? '')) return Number(count);
+  const detail = result.stderr?.split(/\r?\n/).find(line => line.startsWith('APK ELF verification: '));
+  throw new Error(detail ?? 'Unable to verify APK ELF alignment. Check that JAVA_HOME points to JDK 17 or later.');
+}
+
 export async function inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl }) {
   const { aapt, apksigner, java, zipalign } = androidTools();
   const signedFile = resolve(apk);
@@ -151,6 +160,7 @@ export async function inspectAndroidReleaseApk({ apk, previousVersionCode, chann
     const paths = execute(aapt, ['list', signedFile], 'Unable to read the APK file list.');
     verifyApkRuntime(badging, tree, paths);
     execute(zipalign, ['-c', '-P', '16', '4', signedFile], 'APK does not have 16 KiB native-library ZIP alignment.');
+    verifyApkElfAlignment(signedFile, java);
   }
   const hash = createHash('sha256');
   let bytes = 0;

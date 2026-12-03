@@ -11,7 +11,7 @@ import {
 import { attachmentDraftPreviewsAvailable, uploadAttachment } from './attachments';
 import { connectMobileHost, MobileActionError, MobileConnection, MobileConnectionError, randomHex } from './connection';
 import {
-  ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type CachedMobileSnapshot, type MobileCacheScope,
+  CACHED_THREAD_MESSAGE_LIMIT, ConversationCache, TEXT_SEND_ATTEMPT_LIMIT, type CachedMobileSnapshot, type MobileCacheScope,
   type RecentActivity, type RecentConversationState, type TextSendAttempt
 } from './conversationCache';
 import { forgetHost, markHostRevoked, readHosts, saveHost, updateHostSignalRoutes } from './credentials';
@@ -99,10 +99,18 @@ interface Detail {
   paging?: Promise<void>;
   cacheRead?: Promise<void>;
   cachedFirstMessageId?: string;
+  historyCheckpoints: Map<string, number>;
   paged: boolean;
   latestPageVersion?: string;
   latestPageRevision?: { connection: MobileConnection; value: string };
   savedVersion?: string;
+}
+
+function rememberHistoryCheckpoint(checkpoints: Map<string, number>, page: MobileThread): void {
+  const first = page.messages[0]?.id;
+  if (first && page.olderThan !== undefined && Number.isSafeInteger(page.olderThan) && page.olderThan > 0) {
+    checkpoints.set(first, page.olderThan);
+  }
 }
 
 function sameTarget(a: MobileThreadRef, b: MobileThreadRef): boolean {
@@ -841,19 +849,25 @@ export class MobileController {
     if (slot.view.state === 'revoked') throw new Error(slot.view.error ?? '电脑已撤销授权，请重新配对。');
     const key = targetKey(ref);
     const detail: Detail = { view: { ref, hostName: slot.view.name, loading: true, draftSaveError: slot.textDrafts.get(key)?.error,
-      draftDenied: slot.deniedThreads.has(key) || undefined, attachmentDraftReady: false }, paged: false };
+      draftDenied: slot.deniedThreads.has(key) || undefined, attachmentDraftReady: false }, paged: false, historyCheckpoints: new Map() };
     this.flushActiveDraft();
     this.detail = detail;
     const draft = this.restoreComposerDrafts(slot, detail);
     this.publish();
-    const cached = this.cache.readThread(slot.scope, ref).then(data => {
-      if (!data || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' ||
+    const cached = this.cache.readThread(slot.scope, ref).then(record => {
+      if (!record || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.view.state === 'revoked' ||
           slot.deniedThreads.has(targetKey(ref)) || detail.view.data) return;
+      let data: MobileThread = record;
+      if (record.historyCheckpoints) {
+        const { historyCheckpoints, ...visible } = record;
+        detail.historyCheckpoints = new Map(historyCheckpoints);
+        data = visible;
+      }
       detail.view = { ...detail.view, data, loading: false };
       detail.paged = data.olderThan !== undefined;
       // A clipped disk record omits its cursor, just like a complete history.
       detail.cachedFirstMessageId = data.olderThan === undefined ? data.messages[0]?.id : undefined;
-      detail.savedVersion = JSON.stringify(data);
+      detail.savedVersion = JSON.stringify(record);
       this.markRecentRead(detail);
       this.publish();
     });
@@ -964,10 +978,18 @@ export class MobileController {
   }
 
   private persistThread(slot: DeviceSlot, detail: Detail, data: MobileThread): void {
-    const version = JSON.stringify(data);
+    if (detail.historyCheckpoints.size) {
+      const cacheableIds = new Set(data.messages.slice(-CACHED_THREAD_MESSAGE_LIMIT).map(message => message.id));
+      for (const id of detail.historyCheckpoints.keys()) {
+        if (!cacheableIds.has(id)) detail.historyCheckpoints.delete(id);
+      }
+    }
+    const historyCheckpoints = detail.historyCheckpoints.size ? [...detail.historyCheckpoints] : undefined;
+    const cached = { ...data, historyCheckpoints };
+    const version = JSON.stringify(cached);
     if (version === detail.savedVersion) return;
     detail.savedVersion = version;
-    void this.cache.writeThread(slot.scope, data);
+    void this.cache.writeThread(slot.scope, cached);
   }
 
   private denyThread(slot: DeviceSlot, detail: Detail, error: unknown): boolean {
@@ -991,6 +1013,7 @@ export class MobileController {
       this.detail.latestPageVersion = undefined;
       this.detail.latestPageRevision = undefined;
       this.detail.cachedFirstMessageId = undefined;
+      this.detail.historyCheckpoints.clear();
       this.detail.paged = false;
       this.detail.view = { ...this.detail.view, data: undefined, draftDenied: true, draftSaveError: undefined,
         attachmentDraftReady: false, attachmentDraftError: undefined, error: error.message, loading: false };
@@ -1052,8 +1075,10 @@ export class MobileController {
           this.markRecentRead(detail, activityBeforeRequest);
           return;
         }
-        const next = await this.joinLoadedHistory(detail, slot, connection, latest);
-        if (!next || this.networkEpoch !== epoch || this.detail !== detail || slot.connection !== connection) return;
+        const joined = await this.joinLoadedHistory(detail, slot, connection, latest);
+        if (!joined || this.networkEpoch !== epoch || this.detail !== detail || slot.connection !== connection) return;
+        const { data: next, checkpoints } = joined;
+        detail.historyCheckpoints = checkpoints;
         detail.paged ||= next.olderThan !== latest.olderThan;
         detail.cachedFirstMessageId = undefined;
         detail.latestPageVersion = version;
@@ -1080,35 +1105,50 @@ export class MobileController {
   }
 
   private async joinLoadedHistory(detail: Detail, slot: DeviceSlot, connection: MobileConnection,
-    live: MobileThread): Promise<MobileThread | undefined> {
+    live: MobileThread): Promise<{ data: MobileThread; checkpoints: Map<string, number> } | undefined> {
     const { id, kind } = detail.view.ref;
+    const checkpoints = new Map<string, number>();
+    rememberHistoryCheckpoint(checkpoints, live);
+    const result = (data: MobileThread, keepCached = false) => ({
+      data, checkpoints: keepCached ? new Map([...detail.historyCheckpoints, ...checkpoints]) : checkpoints,
+    });
     let next = live;
     for (let fetched = 0; ; fetched++) {
       const before = next.olderThan;
-      if (before === undefined) return next;
+      if (before === undefined) return result(next);
       const previous = detail.paged ? detail.view.data : undefined;
       if (previous) {
-        if (before <= (previous.olderThan ?? 0)) return next;
+        const cachedCursor = previous.olderThan ?? 0;
+        const sameBoundary = detail.historyCheckpoints.get(next.messages[0]?.id ?? '') === before;
+        if (before < cachedCursor || (before === cachedCursor && !sameBoundary)) return result(next);
         const incomingIds = new Set(next.messages.map(message => message.id));
         const boundary = previous.messages.findIndex(message => incomingIds.has(message.id));
         if (boundary >= 0) {
-          return { ...next, olderThan: previous.olderThan, messages: mergeMessages(previous.messages.slice(0, boundary), next.messages) };
+          return result({ ...next, olderThan: previous.olderThan, messages: mergeMessages(previous.messages.slice(0, boundary), next.messages) }, true);
         }
       } else if (detail.cachedFirstMessageId !== undefined) {
         // Only a server page can tell us which cursor precedes the cached
-        // prefix. Reuse the usual bounded catch-up to find that boundary.
-        if (next.messages.some(message => message.id === detail.cachedFirstMessageId)) return next;
+        // prefix of an old cursorless record.
+        if (next.messages.some(message => message.id === detail.cachedFirstMessageId)) return result(next);
       } else if (next.messages.length) {
-        return next;
+        return result(next);
       }
-      // If the windows don't overlap, fetch the missing pages before reusing
-      // the older cursor. On a large gap keep only the contiguous new window.
-      if (fetched >= MAX_HISTORY_CATCHUP_PAGES) return next;
+      if (fetched >= MAX_HISTORY_CATCHUP_PAGES) {
+        const cached = detail.cachedFirstMessageId ? detail.view.data : undefined;
+        const overlap = cached?.messages.findIndex(message => message.id === next.messages[0]?.id) ?? -1;
+        // A bounded catch-up needn't reach the very first cached ID to prove
+        // that its oldest page belongs to the cached history.
+        if (cached && overlap > 0 && overlap <= before) {
+          return result({ ...next, messages: mergeMessages(cached.messages.slice(0, overlap), next.messages) }, true);
+        }
+        return result(next);
+      }
       const earlier = await connection.request({ type: 'thread', target: { kind, id }, before });
       if (this.detail !== detail || this.slots.get(detail.view.ref.hostId) !== slot || slot.connection !== connection) return;
       if (earlier.type !== 'thread' || (earlier.olderThan !== undefined && earlier.olderThan >= before)) {
         throw new MobileConnectionError('电脑返回了不支持的会话分页。', 'protocol');
       }
+      rememberHistoryCheckpoint(checkpoints, earlier);
       next = { ...next, olderThan: earlier.olderThan, messages: mergeMessages(earlier.messages, next.messages) };
     }
   }
@@ -1129,7 +1169,11 @@ export class MobileController {
       const current = detail.view.data;
       if (!currentRead() || !current || data.type !== 'thread' || (data.olderThan !== undefined && data.olderThan >= before)) return;
       detail.paged = true;
-      const next = { ...current, olderThan: data.olderThan, messages: mergeMessages(data.messages, current.messages) };
+      rememberHistoryCheckpoint(detail.historyCheckpoints, data);
+      const overlap = current.messages.findIndex(message => message.id === data.messages[0]?.id);
+      const prefix = overlap > 0 && data.olderThan !== undefined ? current.messages.slice(0, overlap) : [];
+      const retained = overlap > 0 && data.olderThan === undefined ? current.messages.slice(overlap) : current.messages;
+      const next = { ...current, olderThan: data.olderThan, messages: mergeMessages([...prefix, ...data.messages], retained) };
       detail.view = {
         ...detail.view, data: next
       };

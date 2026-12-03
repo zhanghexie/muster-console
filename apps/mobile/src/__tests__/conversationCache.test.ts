@@ -471,6 +471,37 @@ test('honors persisted least-recent use and retains the latest bounded thread me
   expect(mockFiles.size).toBe(2);
 });
 
+test('a body too large for an empty cache record cannot erase durable history', async () => {
+  const limits = { totalBytes: 4_000, snapshotBytes: 1_000, threadBytes: 900, totalEntries: 5, threadEntries: 2, messages: 10 };
+  const cache = new ConversationCache(limits);
+  await cache.initialize([first]);
+  const original = thread('long', 'previous readable body', 4);
+  await cache.writeThread(first, original);
+  const large = { id: 'large', role: 'assistant' as const, text: '大'.repeat(1_024), createdAt: 5 };
+  await cache.writeThread(first, { ...original, messages: [...original.messages, large] });
+
+  const reopened = new ConversationCache(limits);
+  await reopened.initialize([first]);
+  expect(await reopened.readThread(first, original.target)).toEqual(original);
+  const cleared = { ...original, messages: [], olderThan: undefined };
+  await reopened.writeThread(first, cleared);
+  expect(await reopened.readThread(first, original.target)).toEqual(cleared);
+});
+
+test('a byte-clipped thread retains the nearest valid checkpoint without using the discarded prefix cursor', async () => {
+  const original = thread('long', '长正文'.repeat(16), 6);
+  const checkpoint = [original.messages[4]!.id, 43] as const;
+  const base = { ...original, olderThan: 43, messages: original.messages.slice(-3), historyCheckpoints: [checkpoint] };
+  const limits = { totalBytes: 4_000, snapshotBytes: 1_000, threadBytes: Buffer.byteLength(JSON.stringify(base)) + 50,
+    totalEntries: 5, threadEntries: 2, messages: 120 };
+  const cache = new ConversationCache(limits);
+  await cache.initialize([first]);
+  await cache.writeThread(first, { ...original, historyCheckpoints: [[original.messages[0]!.id, 5], checkpoint] });
+  const reopened = new ConversationCache(limits);
+  await reopened.initialize([first]);
+  expect(await reopened.readThread(first, original.target)).toEqual(base);
+});
+
 test('a forgotten thread cannot finish an in-flight read or reappear after process death before cleanup', async () => {
   const cache = new ConversationCache();
   await cache.initialize([first, second]);

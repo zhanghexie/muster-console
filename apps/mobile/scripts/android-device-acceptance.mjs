@@ -88,6 +88,7 @@ export async function collectEvidence({ adb, options, expected, now = () => new 
   if (!apk.matches) throw new Error('The installed APK differs from the supplied candidate APK.');
 
   const read = async (...args) => await adb(['shell', ...args]) ?? '';
+  const pageSizeBytes = versionNumber(await read('getconf', 'PAGE_SIZE'));
   const packageDump = await read('dumpsys', '-t', '2', 'package', app);
   const versionCode = versionNumber(packageDump.match(/^\s*versionCode=(\d+)/m)?.[1]);
   const connectivity = await read('dumpsys', '-t', '2', 'connectivity');
@@ -98,7 +99,7 @@ export async function collectEvidence({ adb, options, expected, now = () => new 
   const battery = await read('dumpsys', '-t', '2', 'battery');
   return {
     format: 1, phase: options.phase, startedAt, finishedAt: now().toISOString(),
-    desktopCommit: options['desktop-commit'].toLowerCase(), apk: { ...apk, versionCode }, apiLevel,
+    desktopCommit: options['desktop-commit'].toLowerCase(), apk: { ...apk, versionCode }, apiLevel, pageSizeBytes,
     system: systemState({ connectivity, power, idle, saver, services, battery }),
     operatorReported: { freshReply: options.reply ?? 'unchecked', vpn: options.vpn ?? 'unchecked' },
   };

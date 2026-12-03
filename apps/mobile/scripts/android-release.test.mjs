@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { activateDirectRelease, buildDirectRelease, directBuildCommands, directBuildEnvironment, planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
 import { androidReleaseHttpsFixture } from './android-release-https-fixture.mjs';
-import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkRuntime } from './android-release.mjs';
+import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkElfAlignment, verifyApkRuntime } from './android-release.mjs';
 import { stageAndroidOriginAsset } from './android-release-origin.mjs';
 
 const fingerprint = 'ab'.repeat(32);
@@ -176,7 +176,63 @@ test('the checksum supplied by the approver gates local and deployed verificatio
 });
 
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const runNode = promisify(execFile);
+const execFileAsync = promisify(execFile);
+
+function elfLibrary(abi, { alignment = 16_384n, address = 16_384n, fileSize = 120n, segmentType = 1 } = {}) {
+  const elf = Buffer.alloc(120);
+  Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1]).copy(elf); // ELF64, little-endian, version 1
+  elf.writeUInt16LE(3, 16); // ET_DYN
+  elf.writeUInt16LE(abi === 'arm64-v8a' ? 183 : 62, 18);
+  elf.writeUInt32LE(1, 20);
+  elf.writeBigUInt64LE(64n, 32);
+  elf.writeUInt16LE(64, 52);
+  elf.writeUInt16LE(56, 54);
+  elf.writeUInt16LE(1, 56);
+  elf.writeUInt32LE(segmentType, 64);
+  elf.writeBigUInt64LE(address, 80);
+  elf.writeBigUInt64LE(fileSize, 96);
+  elf.writeBigUInt64LE(fileSize, 104);
+  elf.writeBigUInt64LE(alignment, 112);
+  return elf;
+}
+
+test('APK ELF inspection validates load segments on both 64-bit ABIs', async t => {
+  const temporary = await mkdtemp(join(tmpdir(), 'muster-android-elf-'));
+  t.after(() => rm(temporary, { recursive: true, force: true }));
+  const jdkTool = name => {
+    const binary = process.platform === 'win32' ? name + '.exe' : name;
+    return process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', binary) : binary;
+  };
+  const apk = join(temporary, 'fixture with spaces.apk');
+  const entries = join(temporary, 'entries');
+  const arm64 = 'arm64-v8a';
+  const x64 = 'x86_64';
+  const armLibrary = join(entries, 'lib', arm64, 'libfixture.so');
+  const x64Library = join(entries, 'lib', x64, 'libfixture.so');
+  const arm32Library = join(entries, 'lib', 'armeabi-v7a', 'libfixture.so');
+  await Promise.all([arm64, x64, 'armeabi-v7a'].map(abi => mkdir(join(entries, 'lib', abi), { recursive: true })));
+  await writeFile(arm32Library, Buffer.alloc(1));
+  const inspect = async (arm, intel) => {
+    await Promise.all([writeFile(armLibrary, arm), writeFile(x64Library, intel)]);
+    await execFileAsync(jdkTool('jar'), ['--create', '--no-manifest', '--file', apk, '-C', entries, '.']);
+    return verifyApkElfAlignment(apk, jdkTool('java'));
+  };
+  const goodArm = elfLibrary(arm64);
+  const goodIntel = elfLibrary(x64, { alignment: 65_536n, address: 65_536n });
+  assert.equal(await inspect(goodArm, goodIntel), 2);
+  const invalid = [
+    ['arm64 4 KiB segment', elfLibrary(arm64, { alignment: 4096n }), goodIntel, /arm64-v8a.*16 KiB/],
+    ['x64 incongruent segment', goodArm, elfLibrary(x64, { address: 4096n }), /x86_64.*16 KiB/],
+    ['non-power-of-two p_align', elfLibrary(arm64, { alignment: 24_576n }), goodIntel, /arm64-v8a.*16 KiB/],
+    ['wrong ABI', goodArm, goodArm, /x86_64.*shared library for this ABI/],
+    ['truncated program header', goodArm.subarray(0, -1), goodIntel, /arm64-v8a.*truncated.*header table/],
+    ['segment outside entry', goodArm, elfLibrary(x64, { fileSize: 121n }), /x86_64.*truncated file range/],
+    ['no load segment', elfLibrary(arm64, { segmentType: 2 }), goodIntel, /arm64-v8a.*no PT_LOAD/],
+  ];
+  for (const [label, arm, intel, error] of invalid) {
+    await t.test(label, () => assert.rejects(inspect(arm, intel), error));
+  }
+});
 
 async function originCandidate(origin, directory, versionCode,
   { previousManifest = null, fill = versionCode, url = channelUrl, sizeBytes = 4_096 } = {}) {
@@ -198,7 +254,7 @@ async function originCandidate(origin, directory, versionCode,
   } });
   const candidate = { approvalFile, approvalDigest: digest(approval), origin };
   const activate = () => activateDirectRelease({ ...candidate, trust });
-  const activateFromChild = () => runNode(process.execPath, ['--input-type=module', '-e', `
+  const activateFromChild = () => execFileAsync(process.execPath, ['--input-type=module', '-e', `
     import { createPublicKey } from 'node:crypto';
     import { activateDirectRelease } from ${JSON.stringify(new URL('./android-direct-release.mjs', import.meta.url).href)};
     const { publicKey, fingerprint, ...candidate } = JSON.parse(process.argv[1]);
@@ -211,7 +267,7 @@ async function originCandidate(origin, directory, versionCode,
 async function verifyOverHttps(candidate, certificate, phase) {
   const { approvalFile, approvalDigest } = candidate;
   const options = { approvalFile, approvalDigest, fingerprint, phase, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) };
-  const { stdout } = await runNode(process.execPath, ['--input-type=module', '-e', `
+  const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', `
     import { createPublicKey } from 'node:crypto';
     import { verifyDirectRelease } from ${JSON.stringify(new URL('./android-direct-release.mjs', import.meta.url).href)};
     const { publicKey, fingerprint, ...candidate } = JSON.parse(process.argv[1]);
