@@ -105,22 +105,33 @@ class UpdateManifestTest {
       fun parse(envelope: String) = parseVerifiedManifest(envelope, trusted.public, fingerprint, packageName)
       val envelope = sign()
       val cache = UpdateCache(preferences, directory)
-      cache.remember(SignedUpdate(parse(envelope), envelope))
+      val endpoint = releaseOrigin("https://updates.example.test/android/latest.jws")
+      val release = parse(envelope)
+      val identity = ApkDownloadIdentity(release, verifiedApkUrl(endpoint, release.apkPath))
+      cache.remember(SignedUpdate(release, envelope), endpoint)
       val restored = written["offer"] as String
       assertEquals(parse(envelope), parse(restored))
       assertEquals(8, written["highest"])
       assertEquals(expectedHash, written["digest"])
-      cache.beginDownload()
-      cache.partial.writeBytes(byteArrayOf(1, 2, 3))
+      cache.partial.begin(identity)
+      cache.partial.file.writeBytes(byteArrayOf(1, 2, 3))
 
       val replacement = UpdateCache(preferences, directory)
-      replacement.beginDownload()
-      assertFalse(replacement.partial.exists())
-      replacement.remember(SignedUpdate(parse(restored), restored))
+      replacement.partial.begin(identity)
+      assertFalse(replacement.partial.file.exists())
+      replacement.partial.beginFull(identity, "\"original\"")
+      replacement.partial.file.writeBytes(byteArrayOf(1, 2, 3))
+      replacement.remember(SignedUpdate(parse(restored), restored), endpoint)
+      assertEquals(ApkResume(3L, "\"original\""), replacement.partial.begin(identity))
       val rollback = sign(payload().put("versionCode", 7))
-      assertThrows(UpdateRejected::class.java) { replacement.remember(SignedUpdate(parse(rollback), rollback)) }
+      assertThrows(UpdateRejected::class.java) { replacement.remember(SignedUpdate(parse(rollback), rollback), endpoint) }
+      assertEquals(ApkResume(3L, "\"original\""), replacement.partial.begin(identity))
       assertEquals(envelope, written["offer"])
       assertEquals(1, commits)
+      val newer = sign(payload().put("versionCode", 9))
+      replacement.remember(SignedUpdate(parse(newer), newer), endpoint)
+      assertFalse(replacement.partial.file.exists())
+      assertEquals(2, commits)
     } finally { directory.deleteRecursively() }
   }
 

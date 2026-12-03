@@ -18,6 +18,8 @@ const hexDigest = /^[a-f0-9]{64}$/;
 const commitDigest = /^[a-f0-9]{40}$/;
 const manifestLimit = 16_384;
 const recordLimit = 32_768;
+const resumeProbeLimit = 65_536;
+const resumeProbeTimeout = 15_000;
 const checkoutRoot = fileURLToPath(new URL('../../../', import.meta.url));
 
 function channelUrl(value) {
@@ -80,8 +82,8 @@ async function readLimited(stream, limit) {
   return Buffer.concat(parts, size);
 }
 
-function openHttps(url, timeout, revalidate) {
-  const headers = { 'Accept-Encoding': 'identity', ...(revalidate ? { 'Cache-Control': 'no-cache' } : {}) };
+function openHttps(url, timeout, revalidate, additionalHeaders = {}) {
+  const headers = { ...additionalHeaders, 'Accept-Encoding': 'identity', ...(revalidate ? { 'Cache-Control': 'no-cache' } : {}) };
   return new Promise((resolve, reject) => {
     get(url, {
       headers,
@@ -111,17 +113,21 @@ async function withHttps(url, timeout, { allowMissing = false, revalidate = fals
 const fetchManifest = (url, { allowMissing = false, revalidate = true } = {}) =>
   withHttps(url, 25_000, { allowMissing, revalidate }, response => readLimited(response, manifestLimit));
 
-async function verifyArtifact(stream, release) {
+async function verifyArtifact(stream, release, tailOffset) {
   const hash = createHash('sha256');
+  const tail = tailOffset === undefined ? undefined : createHash('sha256');
   let size = 0;
   for await (const chunk of stream) {
+    const start = size;
     size += chunk.length;
     if (size > release.sizeBytes) throw new Error('APK length differs from the approved release.');
     hash.update(chunk);
+    if (tail && size > tailOffset) tail.update(chunk.subarray(Math.max(0, tailOffset - start)));
   }
   if (size !== release.sizeBytes || hash.digest('hex') !== release.sha256) {
     throw new Error('APK length or SHA-256 differs from the approved release.');
   }
+  return tail?.digest('hex');
 }
 
 function validatePlan(plan, trust) {
@@ -316,14 +322,50 @@ async function verifyPublicManifest(url, expectedDigest) {
   }
 }
 
+function strongApkEtag(response) {
+  const tags = response.headersDistinct.etag;
+  return tags?.length === 1 && /^"[\x21\x23-\x7e]{0,254}"$/.test(tags[0]) ? tags[0] : undefined;
+}
+
+async function verifyApkResume(url, release, { etag, tailDigest, start }) {
+  const end = release.sizeBytes - 1;
+  const length = release.sizeBytes - start;
+  try {
+    const response = await openHttps(url, resumeProbeTimeout, false, {
+      Range: `bytes=${start}-`,
+      'If-Range': etag,
+    });
+    try {
+      const [range, duplicateRange] = response.headersDistinct['content-range'] ?? [];
+      const [declaredLength, duplicateLength] = response.headersDistinct['content-length'] ?? [];
+      const [encoding, duplicateEncoding] = response.headersDistinct['content-encoding'] ?? [];
+      if (response.statusCode !== 206 || strongApkEtag(response) !== etag || duplicateRange !== undefined ||
+          range?.trim().toLowerCase() !== `bytes ${start}-${end}/${release.sizeBytes}` ||
+          duplicateLength !== undefined || (declaredLength !== undefined && (!/^\d+$/.test(declaredLength) || Number(declaredLength) !== length)) ||
+          duplicateEncoding !== undefined || (encoding ?? 'identity').trim().toLowerCase() !== 'identity' ||
+          response.headersDistinct['content-type']?.some(type => /^multipart\/byteranges(?:\s*;|$)/i.test(type.trim()))) return false;
+      const slice = await readLimited(response, length);
+      return slice.length === length && sha256(slice) === tailDigest;
+    } finally { response.destroy(); }
+  } catch {
+    // A valid full download is publishable even when the edge cannot resume it.
+    return false;
+  }
+}
+
 async function verifyPublicApk(url, release) {
   try {
-    await withHttps(new URL(release.apkPath, url), 600_000, {}, async response => {
+    const apkUrl = new URL(release.apkPath, url);
+    const start = Math.max(1, release.sizeBytes - resumeProbeLimit);
+    const probe = await withHttps(apkUrl, 600_000, {}, async response => {
       if (response.headers['content-length'] !== undefined && Number(response.headers['content-length']) !== release.sizeBytes) {
         throw new Error('Served APK length differs from the approved release.');
       }
-      return verifyArtifact(response, release);
+      const etag = strongApkEtag(response);
+      const tailDigest = await verifyArtifact(response, release, etag ? start : undefined);
+      return etag && { etag, tailDigest, start };
     });
+    return probe ? await verifyApkResume(apkUrl, release, probe) : false;
   } catch (error) {
     throw new Error(`Android APK verification failed on a normal HTTPS request. Check the public APK route and CDN cache. ${error.message}`,
       { cause: error });
@@ -335,23 +377,25 @@ export async function verifyDirectRelease(options) {
   if (!['local', 'asset', 'live'].includes(phase)) throw new Error('Use verification phase local, asset or live.');
   const candidate = await approvedRelease(options, phase === 'live');
   const { approval, url, previous, release } = candidate;
+  let resumeVerified;
   if (phase === 'local') {
     await verifyLocalApk(candidate);
   } else if (phase === 'asset') {
-    await verifyPublicApk(url, release);
+    resumeVerified = await verifyPublicApk(url, release);
     const current = await fetchManifest(url, { allowMissing: previous === null });
     if ((previous === null) !== (current === null) || (previous && !previous.equals(current))) {
       throw new Error('The current channel has changed. Plan again before activating this release.');
     }
   } else {
     await verifyPublicManifest(url, approval.manifestSha256);
-    await verifyPublicApk(url, release);
+    resumeVerified = await verifyPublicApk(url, release);
     await verifyPublicManifest(url, approval.manifestSha256);
     if (sha256(await fetchManifest(url)) !== approval.manifestSha256) {
       throw new Error('The channel changed while verifying the deployed APK.');
     }
   }
-  return { ...release, ...(approval.sourceCommit ? { sourceCommit: approval.sourceCommit } : {}) };
+  return { ...release, ...(approval.sourceCommit ? { sourceCommit: approval.sourceCommit } : {}),
+    ...(resumeVerified === undefined ? {} : { resumeVerified }) };
 }
 
 const optionTypes = {

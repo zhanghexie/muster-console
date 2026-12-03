@@ -114,7 +114,7 @@ updates.example.com {
 }
 ```
 
-HTTPS 端点完整返回 APK 和清单，响应使用原始字节，不跳转。内容寻址的 APK 可长期缓存，`latest.jws` 应提供重新验证缓存的机制。主机和 CDN 都应禁止覆盖已发布的 APK 对象。手机使用已安装应用的证书核对清单和新安装包，Android 系统会要求用户确认安装。开发签名的旧测试包切换到正式签名时需要重新安装和配对。
+HTTPS 端点支持完整下载 APK 和清单，响应使用原始字节，不跳转。内容寻址的 APK 可长期缓存，`latest.jws` 应提供重新验证缓存的机制。主机和 CDN 都应禁止覆盖已发布的 APK 对象。提供断点续传时，完整响应和分段响应使用相同强 ETag，响应 `Range` 和 `If-Range` 并准确返回 `Content-Range`。`asset` 和 `live` 在校验整个包后验证真实尾段，通过时输出 `resumeVerified: true`。探测不通过时，手机仍可完整下载。手机使用已安装应用的证书核对清单和新安装包，Android 系统会要求用户确认安装。开发签名的旧测试包切换到正式签名时需要重新安装和配对。 [HTTP Range 语义](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
 
 域名与 TLS 配置见 [Caddy HTTPS 文档](https://caddyserver.com/docs/quick-starts/https)。
 

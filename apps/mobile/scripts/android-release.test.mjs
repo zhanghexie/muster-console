@@ -178,11 +178,12 @@ test('the checksum supplied by the approver gates local and deployed verificatio
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const runNode = promisify(execFile);
 
-async function originCandidate(origin, directory, versionCode, { previousManifest = null, fill = versionCode, url = channelUrl } = {}) {
+async function originCandidate(origin, directory, versionCode,
+  { previousManifest = null, fill = versionCode, url = channelUrl, sizeBytes = 4_096 } = {}) {
   await mkdir(directory);
-  const bytes = Buffer.alloc(4_096, fill);
+  const bytes = Buffer.alloc(sizeBytes, fill);
   const apkPath = `/android/muster-${versionCode}-${digest(bytes)}.apk`;
-  const release = { ...version, apkPath, sha256: digest(bytes), versionCode };
+  const release = { ...version, apkPath, sha256: digest(bytes), sizeBytes, versionCode };
   const manifest = signedManifest(release);
   const plan = { format: 1, signerSha256: fingerprint, channelUrl: url, versionName: release.versionName, versionCode, previousManifest };
   const approval = Buffer.from(JSON.stringify({ format: 1, plan, manifestSha256: digest(manifest) }));
@@ -220,19 +221,54 @@ async function verifyOverHttps(candidate, certificate, phase) {
   return JSON.parse(stdout);
 }
 
-async function releaseAtHttpsEdge(t) {
+async function releaseAtHttpsEdge(t, { sizeBytes } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'muster-android-edge-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const edge = await androidReleaseHttpsFixture(directory, t);
   const origin = join(directory, 'origin');
   const previous = await originCandidate(origin, join(directory, 'previous'), 1, { url: edge.url });
   const current = await originCandidate(origin, join(directory, 'current'), 2, {
-    url: edge.url, previousManifest: previous.manifest.toString('ascii'),
+    url: edge.url, sizeBytes, previousManifest: previous.manifest.toString('ascii'),
   });
   const manifestPath = new URL(edge.url).pathname;
   return { ...edge, previous, current, manifestPath,
     verify: phase => verifyOverHttps(current, edge.certificate, phase) };
 }
+
+test('asset and live report verified resume from a bounded identity If-Range request', async t => {
+  const sizeBytes = 150 * 1024 + 17;
+  const edge = await releaseAtHttpsEdge(t, { sizeBytes });
+  const etag = '"immutable-apk"';
+  edge.ordinary.set(edge.current.apkPath, edge.current.bytes);
+  edge.ordinary.set(edge.manifestPath, edge.previous.manifest);
+  edge.rangeOptions.set(edge.current.apkPath, { etag });
+  assert.equal((await edge.verify('asset')).resumeVerified, true);
+  edge.ordinary.set(edge.manifestPath, edge.current.manifest);
+  assert.equal((await edge.verify('live')).resumeVerified, true);
+  const probe = { range: `bytes=${sizeBytes - 64 * 1024}-`, ifRange: etag, encoding: 'identity' };
+  assert.deepEqual(edge.rangeRequests, [probe, probe]);
+});
+
+test('valid complete APKs remain verifiable when the range is ignored, lies, or has no strong ETag', async t => {
+  const edge = await releaseAtHttpsEdge(t);
+  edge.ordinary.set(edge.current.apkPath, edge.current.bytes);
+  edge.ordinary.set(edge.manifestPath, edge.previous.manifest);
+  const etag = '"immutable-apk"';
+
+  const unsuitable = ['ignore', 'wrong-slice', 'wrong-total', 'wrong-etag', 'unavailable'];
+  for (const mode of unsuitable) {
+    edge.rangeOptions.set(edge.current.apkPath, { etag, mode });
+    const result = await edge.verify('asset');
+    assert.equal(result.versionCode, 2);
+    assert.equal(result.resumeVerified, false, mode);
+  }
+  assert.deepEqual(edge.rangeRequests, Array(unsuitable.length).fill({ range: 'bytes=1-', ifRange: etag, encoding: 'identity' }));
+  edge.rangeOptions.set(edge.current.apkPath, { etag: `W/${etag}` });
+  assert.equal((await edge.verify('asset')).resumeVerified, false);
+  edge.rangeOptions.delete(edge.current.apkPath);
+  assert.equal((await edge.verify('asset')).resumeVerified, false);
+  assert.equal(edge.rangeRequests.length, unsuitable.length);
+});
 
 test('live verification rejects an old signed manifest still served to ordinary requests', async t => {
   const edge = await releaseAtHttpsEdge(t);

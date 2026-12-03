@@ -74,7 +74,7 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
   private val record = File(directory, "verified.jws")
   private val nextRecord = File(directory, "verified.tmp")
   private val apk = File(directory, "verified.apk")
-  val partial = File(directory, "partial.apk")
+  val partial = PartialApkStore(directory)
 
   fun parse(envelope: String, installed: InstalledUpdateApp): SignedUpdate {
     val certificate = installed.certificate ?: throw UpdateRejected("此安装渠道不提供应用内更新。")
@@ -83,18 +83,18 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
     return SignedUpdate(release, envelope)
   }
 
-  fun remember(signed: SignedUpdate) {
+  fun remember(signed: SignedUpdate, manifestUrl: URI) {
     val highest = preferences.getInt("highest", 0)
     val digest = preferences.getString("digest", null)
     enforceMonotonicRelease(signed.release, highest, digest)
-    if (preferences.getString("offer", null) == signed.envelope) return
-    if (!preferences.edit()
+    if (preferences.getString("offer", null) != signed.envelope && !preferences.edit()
         .putInt("highest", signed.release.versionCode)
         .putString("digest", signed.release.sha256)
         .putString("offer", signed.envelope)
         .commit()) {
       throw UpdateRejected("无法保存更新状态，请重试。")
     }
+    partial.discardIfDifferent(ApkDownloadIdentity(signed.release, verifiedApkUrl(manifestUrl, signed.release.apkPath)))
   }
 
   fun offered(installed: InstalledUpdateApp): SignedUpdate? {
@@ -122,9 +122,11 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
     } catch (_: Exception) { null }
   }
 
-  fun beginDownload() {
-    if (!directory.isDirectory && !directory.mkdirs()) throw UpdateRejected("无法创建更新缓存。")
-    if (partial.exists() && !partial.delete()) throw UpdateRejected("无法清理未完成的下载。")
+  fun discardStalePartial(installed: InstalledUpdateApp, offered: SignedUpdate?) {
+    val endpoint = installed.manifestUrl
+    partial.discardIfDifferent(if (offered != null && endpoint != null) {
+      ApkDownloadIdentity(offered.release, verifiedApkUrl(endpoint, offered.release.apkPath))
+    } else null)
   }
 
   fun saveDownloaded(signed: SignedUpdate) {
@@ -133,7 +135,7 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
         it.write(signed.envelope.toByteArray(Charsets.US_ASCII))
         it.fd.sync()
       }
-      if (!partial.renameTo(apk) || !nextRecord.renameTo(record)) throw UpdateRejected("无法保存已验证的安装包。")
+      if (!partial.file.renameTo(apk) || !nextRecord.renameTo(record)) throw UpdateRejected("无法保存已验证的安装包。")
     } finally { nextRecord.delete() }
   }
 

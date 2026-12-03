@@ -33,17 +33,40 @@ export async function androidReleaseHttpsFixture(directory, t) {
   await writeFile(certificate, tls.cert);
   const ordinary = new Map();
   const revalidated = new Map();
+  const rangeOptions = new Map();
+  const rangeRequests = [];
   const server = createServer(tls, (request, response) => {
     const useRevalidated = request.headers['cache-control'] === 'no-cache' && revalidated.has(request.url);
     const view = useRevalidated ? revalidated : ordinary;
     const body = view.get(request.url);
     if (!body) { response.writeHead(404).end(); return; }
-    response.writeHead(200, { 'Content-Length': body.length }).end(body);
+    const options = rangeOptions.get(request.url);
+    const headers = options?.etag ? { ETag: options.etag } : {};
+    const range = request.headers.range;
+    if (range) {
+      rangeRequests.push({ range, ifRange: request.headers['if-range'], encoding: request.headers['accept-encoding'] });
+      const parsed = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (parsed && options?.etag && request.headers['if-range'] === options.etag && options.mode !== 'ignore') {
+        if (options.mode === 'unavailable') { response.destroy(); return; }
+        const start = Number(parsed[1]);
+        const end = parsed[2] ? Number(parsed[2]) : body.length - 1;
+        const slice = Buffer.from(body.subarray(start, end + 1));
+        if (options.mode === 'wrong-slice') slice[0] ^= 255;
+        response.writeHead(206, {
+          ...headers,
+          ...(options.mode === 'wrong-etag' ? { ETag: '"different-apk"' } : {}),
+          'Content-Range': `bytes ${start}-${end}/${body.length + (options.mode === 'wrong-total' ? 1 : 0)}`,
+          'Content-Length': slice.length,
+        }).end(slice);
+        return;
+      }
+    }
+    response.writeHead(200, { ...headers, 'Content-Length': body.length }).end(body);
   });
   t.after(async () => {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   });
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  return { ordinary, revalidated, certificate, url: `https://127.0.0.1:${server.address().port}/android/latest.jws` };
+  return { ordinary, revalidated, rangeOptions, rangeRequests, certificate, url: `https://127.0.0.1:${server.address().port}/android/latest.jws` };
 }

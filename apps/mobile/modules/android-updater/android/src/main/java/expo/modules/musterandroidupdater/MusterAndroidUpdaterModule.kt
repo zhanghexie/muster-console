@@ -23,9 +23,11 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.CancellationException
 import kotlin.coroutines.coroutineContext
 
 private const val INSTALL_TOKEN = "expo.modules.musterandroidupdater.INSTALL_TOKEN"
+private val updateWork = Mutex()
 
 internal enum class InstallPhase { PREPARING, AWAITING_CONFIRMATION, HANDED_TO_ANDROID }
 
@@ -49,7 +51,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
 }
 
 class MusterAndroidUpdaterModule : Module() {
-  private val work = Mutex()
+  private val work = updateWork
   private val context get() = appContext.reactContext?.applicationContext ?: throw UpdateRejected("更新服务尚未启动。")
   private val cache by lazy { UpdateCache(context) }
   private val installListener: (Intent) -> Unit = ::installStatus
@@ -75,11 +77,13 @@ class MusterAndroidUpdaterModule : Module() {
     work.withLock {
       val installed = installedUpdateApp(context)
       clearInterruptedSession()
+      val offer = cache.offered(installed)
+      cache.discardStalePartial(installed, offer)
       mapOf(
         "enabled" to installed.enabled,
         "versionCode" to installed.versionCode.toDouble(),
         "versionName" to installed.versionName,
-        "available" to cache.offered(installed)?.release?.display(),
+        "available" to offer?.release?.display(),
         "downloaded" to cache.ready(installed)?.release?.display(),
       )
     }
@@ -92,9 +96,12 @@ class MusterAndroidUpdaterModule : Module() {
       if (!installed.enabled || endpoint == null) return@withLock null
       val operation = coroutineContext
       val signed = networkFailure { cache.parse(readManifest(endpoint) { operation.ensureActive() }, installed) }
-      cache.remember(signed)
+      cache.remember(signed, endpoint)
       val release = signed.release
-      if (release.versionCode <= installed.versionCode) return@withLock null
+      if (release.versionCode <= installed.versionCode) {
+        cache.discardStalePartial(installed, null)
+        return@withLock null
+      }
       release.display()
     }
   }
@@ -109,14 +116,18 @@ class MusterAndroidUpdaterModule : Module() {
       val release = signed.release
       val url = verifiedApkUrl(checkNotNull(installed.manifestUrl), release.apkPath)
       val operation = coroutineContext
-      cache.beginDownload()
+      networkFailure { downloadApk(url, cache.partial, release, { operation.ensureActive() }) { sendProgress(release, it) } }
+      var retain = false
       try {
-        sendProgress(release, 0)
-        networkFailure { downloadApk(url, cache.partial, release, { operation.ensureActive() }) { sendProgress(release, it) } }
-        verifyArchive(context, cache.partial, release, installed)
+        operation.ensureActive()
+        verifyArchive(context, cache.partial.file, release, installed)
+        operation.ensureActive()
         cache.saveDownloaded(signed)
         release.display()
-      } finally { cache.partial.delete() }
+      } catch (cancelled: CancellationException) {
+        retain = true
+        throw cancelled
+      } finally { cache.partial.finish(ApkDownloadIdentity(release, url), retain) }
     }
   }
 

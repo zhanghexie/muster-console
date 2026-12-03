@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { AndroidRemoteNotificationsError, openAndroidRemoteNotificationSettings, startAndroidRemoteConnection,
   stopAndroidRemoteConnection } from '../../androidRemoteConnection';
 import {
-  checkAndroidUpdate, downloadAndroidUpdate, getAndroidUpdateStatus, requestAndroidUpdateInstall,
+  addAndroidUpdateInstallListener, checkAndroidUpdate, downloadAndroidUpdate, getAndroidUpdateStatus, requestAndroidUpdateInstall,
 } from '../../update/androidUpdate';
 import { AndroidRemoteSettings } from '../AndroidRemoteSettings';
 import { AndroidUpdatePanel } from '../AndroidUpdatePanel';
@@ -14,7 +14,7 @@ jest.mock('../../androidRemoteConnection', () => ({
   startAndroidRemoteConnection: jest.fn(), stopAndroidRemoteConnection: jest.fn(),
 }));
 jest.mock('../../update/androidUpdate', () => ({
-  addAndroidUpdateInstallListener: () => () => {}, addAndroidUpdateProgressListener: () => () => {},
+  addAndroidUpdateInstallListener: jest.fn(), addAndroidUpdateProgressListener: () => () => {},
   checkAndroidUpdate: jest.fn(), downloadAndroidUpdate: jest.fn(), getAndroidUpdateStatus: jest.fn(),
   requestAndroidUpdateInstall: jest.fn(), openAndroidUpdatePermissionSettings: jest.fn(),
 }));
@@ -22,7 +22,10 @@ jest.mock('../../update/androidUpdate', () => ({
 const release = { versionCode: 2, versionName: '0.1.2', sizeBytes: 1048576 };
 const installed = { enabled: true, versionCode: 1, versionName: '0.1.1', available: null, downloaded: null };
 
-beforeEach(() => jest.resetAllMocks());
+beforeEach(() => {
+  jest.resetAllMocks();
+  jest.mocked(addAndroidUpdateInstallListener).mockReturnValue(() => {});
+});
 
 test('Android background connection only starts on explicit action and can be stopped', async () => {
   const mounted = render(<AndroidRemoteSettings status={{ available: true, running: false }} paired />);
@@ -108,4 +111,25 @@ test('reopened settings can retry a checked release after an interrupted downloa
   expect(await screen.findByRole('button', { name: '安装更新' })).toBeTruthy();
   expect(jest.mocked(downloadAndroidUpdate).mock.calls).toEqual([[release.versionCode], [release.versionCode]]);
   expect(requestAndroidUpdateInstall).not.toHaveBeenCalled();
+});
+
+test('an older Android installation callback cannot display a notice for the new update', async () => {
+  const next = { ...release, versionCode: 3, versionName: '0.1.3' };
+  jest.mocked(getAndroidUpdateStatus)
+    .mockResolvedValueOnce({ ...installed, available: release, downloaded: release })
+    .mockResolvedValue({ ...installed, available: next });
+  jest.mocked(checkAndroidUpdate).mockResolvedValue(next);
+  render(<AndroidUpdatePanel />);
+  await screen.findByRole('button', { name: '安装更新' });
+  const [[report]] = jest.mocked(addAndroidUpdateInstallListener).mock.calls;
+  fireEvent.press(screen.getByRole('button', { name: '检查更新' }));
+  expect(await screen.findByText('新版本 0.1.3 · 1 MB')).toBeTruthy();
+
+  act(() => report({ state: 'cancelled', versionCode: release.versionCode }));
+  expect(screen.queryByText('已取消安装，可以稍后继续。')).toBeNull();
+  act(() => report({ state: 'failed', versionCode: release.versionCode }));
+  expect(screen.queryByText('Android 未能安装更新，请重新检查。')).toBeNull();
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(2);
+  act(() => report({ state: 'confirmation-ready', versionCode: next.versionCode }));
+  expect(screen.getByText('请点「安装更新」，打开 Android 安装确认。')).toBeTruthy();
 });

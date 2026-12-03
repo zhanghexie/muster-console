@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import {
   addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate, downloadAndroidUpdate,
@@ -13,9 +13,13 @@ export function AndroidUpdatePanel() {
   const [status, setStatus] = useState<AndroidUpdateStatus>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const [installNotice, setInstallNotice] = useState<{ versionCode: number; text: string; error?: boolean }>();
   const [progress, setProgress] = useState<number>();
   const [action, setAction] = useState<'check' | 'download' | 'install'>();
   const [permission, setPermission] = useState(false);
+  const release = status?.available ?? status?.downloaded;
+  const visibleVersion = useRef<number | undefined>(undefined);
+  useLayoutEffect(() => { visibleVersion.current = release?.versionCode; }, [release?.versionCode]);
 
   useEffect(() => {
     let active = true;
@@ -24,29 +28,33 @@ export function AndroidUpdatePanel() {
       setStatus(value);
     }).catch(() => {});
     const removeProgress = addAndroidUpdateProgressListener(event => {
-      if (active && event.sizeBytes > 0) setProgress(Math.min(100, Math.floor(event.receivedBytes * 100 / event.sizeBytes)));
+      if (active && event.versionCode === visibleVersion.current && event.sizeBytes > 0) {
+        setProgress(Math.min(100, Math.floor(event.receivedBytes * 100 / event.sizeBytes)));
+      }
     });
-    const removeInstall = addAndroidUpdateInstallListener(({ state }) => {
-      if (!active) return;
-      if (state === 'confirmation-ready') setMessage('请点「安装更新」，打开 Android 安装确认。');
-      if (state === 'confirmation-opened') setMessage('请在 Android 安装界面确认。');
-      if (state === 'cancelled') setMessage('已取消安装，可以稍后继续。');
+    const removeInstall = addAndroidUpdateInstallListener(({ state, versionCode }) => {
+      if (!active || versionCode !== visibleVersion.current) return;
+      if (state === 'confirmation-ready') setInstallNotice({ versionCode, text: '请点「安装更新」，打开 Android 安装确认。' });
+      if (state === 'confirmation-opened') setInstallNotice({ versionCode, text: '请在 Android 安装界面确认。' });
+      if (state === 'cancelled') setInstallNotice({ versionCode, text: '已取消安装，可以稍后继续。' });
       if (state === 'failed') {
-        setError('Android 未能安装更新，请重新检查。');
-        void getAndroidUpdateStatus().then(value => { if (active) setStatus(value); }).catch(() => {});
+        setInstallNotice({ versionCode, text: 'Android 未能安装更新，请重新检查。', error: true });
+        void getAndroidUpdateStatus().then(value => {
+          if (active && versionCode === visibleVersion.current) setStatus(value);
+        }).catch(() => {});
       }
     });
     return () => { active = false; removeProgress(); removeInstall(); };
   }, []);
 
   if (!status?.enabled) return null;
-  const release = status.available ?? status.downloaded;
 
   async function run(next: typeof action) {
     if (!next || action) return;
     setAction(next);
     setMessage('');
     setError('');
+    setInstallNotice(undefined);
     setPermission(false);
     try {
       if (next === 'check') {
@@ -75,6 +83,8 @@ export function AndroidUpdatePanel() {
   }
 
   const downloaded = !!release && status.downloaded?.versionCode === release.versionCode;
+  const currentNotice = installNotice?.versionCode === release?.versionCode ? installNotice : undefined;
+  const feedback = error || currentNotice?.text || message;
   return (
     <View style={[styles.section, { borderColor: colors.line }]}>
       <Text style={[styles.title, { color: colors.text }]}>应用更新</Text>
@@ -83,7 +93,7 @@ export function AndroidUpdatePanel() {
         新版本 {release.versionName} · {Math.ceil(release.sizeBytes / 1_048_576)} MB
       </Text> : null}
       {action === 'download' && progress !== undefined ? <Notice text={`正在下载 ${progress}%`} colors={colors} /> : null}
-      {error || message ? <Notice text={error || message} colors={colors} error={!!error} /> : null}
+      {feedback ? <Notice text={feedback} colors={colors} error={!!error || currentNotice?.error} /> : null}
       <View style={styles.actions}>
         <Button colors={colors} kind="secondary" label="检查更新" disabled={!!action} busy={action === 'check'} onPress={() => void run('check')} />
         {release ? <Button colors={colors} label={downloaded ? '安装更新' : '下载更新'} disabled={!!action} busy={action === 'download' || action === 'install'}
