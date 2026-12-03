@@ -73,4 +73,29 @@ class RemoteConnectionRunTest {
     assertSame(current, RemoteConnectionRun.active())
     assertNull(current.stopReason)
   }
+
+  @Test fun onlyThePromotedCurrentRunCanArmRecoveryAndDoesSoBeforePublishing() {
+    val first = RemoteConnectionRun.create()
+    val armed = mutableListOf<String>()
+    val arm: (RemoteRun) -> Unit = { run ->
+      assertFalse(RemoteConnectionRun.running)
+      armed.add(run.leaseToken)
+    }
+    assertFalse(RemoteConnectionRun.acknowledge(first.id, arm))
+    assertTrue(armed.isEmpty())
+    first.promoted = true
+    assertTrue(RemoteConnectionRun.acknowledge(first.id, arm))
+    assertTrue(RemoteConnectionRun.acknowledge(first.id, arm))
+    assertEquals(listOf(first.leaseToken), armed)
+    RemoteConnectionRun.finish(first.id, "system")
+
+    val recovered = RemoteConnectionRun.create(first.leaseToken)
+    recovered.promoted = true
+    assertNotEquals(first.id, recovered.id)
+    assertFalse(RemoteConnectionRun.acknowledge(first.id, arm))
+    assertTrue(RemoteConnectionRun.acknowledge(recovered.id, arm))
+    assertEquals(listOf(first.leaseToken, recovered.leaseToken), armed)
+    RemoteConnectionRun.finish(recovered.id, "app")
+    assertNotEquals(first.leaseToken, RemoteConnectionRun.create().leaseToken)
+  }
 }

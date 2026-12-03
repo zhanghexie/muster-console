@@ -19,6 +19,7 @@ jest.mock('react-native', () => ({
     RESULTS: { GRANTED: 'granted' },
   },
   Platform: mockPlatform,
+  TurboModuleRegistry: { get: () => null },
 }));
 
 type Bridge = typeof import('../androidRemoteConnection');
@@ -102,6 +103,7 @@ test('opens notification settings without restarting the service and makes a sys
 test.each(['ios', 'android'])('handles an unavailable native bridge on %s', async (os) => {
   mockPlatform.OS = os;
   const bridge = loadBridge();
+  bridge.registerAndroidRemoteHeadlessTask(jest.fn(), jest.fn());
   expect(await bridge.getAndroidRemoteConnectionStatus()).toEqual({ available: false, running: false });
   await expect(bridge.startAndroidRemoteConnection()).rejects.toThrow('此安装版本不支持');
   await expect(bridge.stopAndroidRemoteConnection()).resolves.toBeUndefined();
@@ -133,17 +135,39 @@ test('reports the actual service status and tears down the native notification l
 test('leaves an acknowledged native lease active and releases unrecognized tasks', async () => {
   const { module } = mockModule();
   module.headlessReady.mockResolvedValueOnce(false);
-  loadBridge();
+  const bridge = loadBridge();
+  const prepare = jest.fn(async () => true);
+  const activate = jest.fn(async () => true);
+  expect(mockRegisterHeadlessTask).not.toHaveBeenCalled();
+  bridge.registerAndroidRemoteHeadlessTask(prepare, activate);
   const [taskName, getTask] = mockRegisterHeadlessTask.mock.calls[0]!;
   const task: (data: { runId: unknown }) => Promise<void> = getTask();
   const released = jest.fn();
 
   expect(taskName).toBe('MusterRemoteConnection');
   await expect(task({ runId: 'invalid' })).resolves.toBeUndefined();
+  expect(prepare).not.toHaveBeenCalled();
   expect(module.headlessReady).not.toHaveBeenCalled();
   await expect(task({ runId: 1 })).resolves.toBeUndefined();
+  expect(activate).not.toHaveBeenCalled();
   void task({ runId: 3 }).then(released);
   await Promise.resolve();
+  await Promise.resolve();
   expect(module.headlessReady.mock.calls).toEqual([[1], [3]]);
+  expect(activate).toHaveBeenCalledTimes(1);
   expect(released).not.toHaveBeenCalled();
+});
+
+test('does not acknowledge or stop another run when startup finds no readable grant', async () => {
+  const { module } = mockModule();
+  const prepare = jest.fn<Promise<boolean>, []>().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error('unreadable'));
+  const activate = jest.fn();
+  loadBridge().registerAndroidRemoteHeadlessTask(prepare, activate);
+  const [, getTask] = mockRegisterHeadlessTask.mock.calls[0]!;
+  const task = getTask();
+  await expect(task({ runId: 4 })).resolves.toBeUndefined();
+  await expect(task({ runId: 5 })).resolves.toBeUndefined();
+  expect(module.headlessReady).not.toHaveBeenCalled();
+  expect(module.stop).not.toHaveBeenCalled();
+  expect(activate).not.toHaveBeenCalled();
 });

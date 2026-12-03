@@ -4,6 +4,7 @@ import expo.modules.kotlin.exception.CodedException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 
 internal const val REMOTE_TASK = "MusterRemoteConnection"
@@ -11,6 +12,8 @@ internal const val STATUS_EVENT = "onStatusChanged"
 internal const val START_ACTION = "expo.modules.musterremoteconnection.START"
 internal const val STOP_ACTION = "expo.modules.musterremoteconnection.STOP"
 internal const val RUN_ID = "runId"
+internal const val LEASE_TOKEN = "leaseToken"
+internal const val STOP_LEASE_SCHEME = "muster-remote-lease"
 
 internal class RemoteConnectionException(message: String) : CodedException(message)
 
@@ -19,7 +22,7 @@ internal data class ConnectionStatus(val running: Boolean, val runId: Int, val r
   else mapOf("running" to running, RUN_ID to runId, "reason" to reason)
 }
 
-internal class RemoteRun(val id: Int) {
+internal class RemoteRun(val id: Int, val leaseToken: String) {
   val ready = CompletableDeferred<Unit>()
   val ended = CompletableDeferred<Unit>()
   var promoted = false
@@ -40,7 +43,8 @@ internal object RemoteConnectionRun {
 
   fun active(): RemoteRun? = current
 
-  fun create(): RemoteRun = RemoteRun(++sequence).also { current = it }
+  fun create(leaseToken: String = UUID.randomUUID().toString()): RemoteRun =
+    RemoteRun(++sequence, leaseToken).also { current = it }
 
   suspend fun awaitStartup(run: RemoteRun, timeoutMs: Long, stopService: () -> Boolean) {
     try { withTimeout(timeoutMs) { run.ready.await() } }
@@ -60,9 +64,10 @@ internal object RemoteConnectionRun {
     if (run.promoted && !stopService()) finish(run.id, stopReason)
   }
 
-  fun acknowledge(id: Int): Boolean {
+  fun acknowledge(id: Int, armRecovery: (RemoteRun) -> Unit = {}): Boolean {
     val run = current?.takeIf { it.id == id && it.promoted && it.stopReason == null } ?: return false
     if (!running) {
+      armRecovery(run)
       running = true
       run.ready.complete(Unit)
       publish(ConnectionStatus(true, id))

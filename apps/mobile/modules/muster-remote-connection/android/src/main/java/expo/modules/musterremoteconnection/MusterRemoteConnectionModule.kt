@@ -62,7 +62,14 @@ class MusterRemoteConnectionModule : Module() {
     AsyncFunction("start") Coroutine { -> startConnection() }
     AsyncFunction("stop") Coroutine { -> stopConnection() }
     AsyncFunction("headlessReady") Coroutine { id: Int ->
-      withContext(Dispatchers.Main.immediate) { RemoteConnectionRun.acknowledge(id) }
+      withContext(Dispatchers.Main.immediate) {
+        val context = appContext.reactContext?.applicationContext ?: return@withContext false
+        val accepted = RemoteConnectionRun.acknowledge(id) { run ->
+          remoteConnectionRecovery(context).arm(run.leaseToken)
+        }
+        if (accepted) owner = context to id
+        accepted
+      }
     }
   }
 
@@ -89,19 +96,20 @@ class MusterRemoteConnectionModule : Module() {
       throw RemoteConnectionException("请在系统设置中允许 Muster 远程连接通知。")
     }
     val active = RemoteConnectionRun.active()
-    val run = active ?: RemoteConnectionRun.create()
+    val run = active ?: RemoteConnectionRun.create().also { remoteConnectionRecovery(context).stop() }
     if (run.stopReason != null) throw RemoteConnectionException("正在停止后台连接，请稍后重试。")
     owner = context to run.id
     if (active == null) {
       try {
-        ContextCompat.startForegroundService(context, serviceIntent(context).setAction(START_ACTION).putExtra(RUN_ID, run.id))
+        ContextCompat.startForegroundService(context, serviceIntent(context).setAction(START_ACTION)
+          .putExtra(RUN_ID, run.id).putExtra(LEASE_TOKEN, run.leaseToken))
       } catch (_: Exception) {
         val message = "Android 拒绝启动锁屏连接，请确认 Muster 在前台后重试。"
         RemoteConnectionRun.finish(run.id, "error", message)
         throw RemoteConnectionException(message)
       }
     }
-    RemoteConnectionRun.awaitStartup(run, START_TIMEOUT_MS) { context.stopService(serviceIntent(context)) }
+    RemoteConnectionRun.awaitStartup(run, START_TIMEOUT_MS) { stopService(context, run) }
   }
 
   private suspend fun stopConnection() = withContext(Dispatchers.Main.immediate) {
@@ -114,7 +122,12 @@ class MusterRemoteConnectionModule : Module() {
   }
 
   private fun requestStop(context: Context, run: RemoteRun, reason: String) {
-    RemoteConnectionRun.requestStop(run, reason) { context.stopService(serviceIntent(context)) }
+    RemoteConnectionRun.requestStop(run, reason) { stopService(context, run) }
+  }
+
+  private fun stopService(context: Context, run: RemoteRun): Boolean {
+    remoteConnectionRecovery(context).stop(run.leaseToken)
+    return context.stopService(serviceIntent(context))
   }
 
   private fun serviceIntent(context: Context) = Intent(context, RemoteConnectionService::class.java)

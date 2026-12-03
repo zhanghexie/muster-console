@@ -1907,6 +1907,19 @@ test('only the explicit Android lease schedules background reconnect work', asyn
   expect(mockConnect).toHaveBeenCalledTimes(1);
 });
 
+test('an acknowledged cold Android lease reconnects restored hosts without a mounted surface', async () => {
+  jest.useFakeTimers();
+  mockReadHosts.mockResolvedValue([invite(host), invite(otherHost)]);
+  const client = new MobileController();
+  await client.start();
+  expect(mockConnect).not.toHaveBeenCalled();
+
+  client.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(mockConnect.mock.calls.map(([record]) => record.host.id)).toEqual([host, otherHost]);
+  client.setKeepConnected(false);
+});
+
 test('stopping the Android lease aborts a passive handshake and rejects its late connection', async () => {
   jest.useFakeTimers();
   const { attempts } = holdHandshakes();

@@ -32,14 +32,19 @@ function nativeConnection(): ConnectionModule | null {
   return Platform.OS === 'android' ? requireOptionalNativeModule<ConnectionModule>(MODULE) : null;
 }
 
-if (Platform.OS === 'android') {
-  AppRegistry.registerHeadlessTask(MODULE, () => data => new Promise<void>(resolve => {
+export function registerAndroidRemoteHeadlessTask(prepare: () => Promise<boolean>, activate: () => Promise<boolean>): void {
+  if (Platform.OS !== 'android') return;
+  AppRegistry.registerHeadlessTask(MODULE, () => async data => {
     const module = nativeConnection();
-    if (!module || !Number.isSafeInteger(data?.runId)) { resolve(); return; }
+    if (!module || !Number.isSafeInteger(data?.runId) || data.runId < 1) return;
+    try {
+      if (!await prepare() || !await module.headlessReady(data.runId)) return;
+      if (!await activate()) return;
+    } catch { return; }
     // After acknowledgement the native service owns this task's lifetime and
     // calls HeadlessJsTaskContext.finishTask when its foreground work ends.
-    void module.headlessReady(data.runId).then(accepted => { if (!accepted) resolve(); }, resolve);
-  }));
+    await new Promise<void>(() => {});
+  });
 }
 
 export async function getAndroidRemoteConnectionStatus(): Promise<AndroidRemoteConnectionStatus> {

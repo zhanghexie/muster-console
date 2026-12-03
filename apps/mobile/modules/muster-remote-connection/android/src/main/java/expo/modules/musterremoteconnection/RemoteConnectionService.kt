@@ -7,12 +7,17 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import com.facebook.react.ReactApplication
+import com.facebook.react.ReactHost
+import com.facebook.react.ReactInstanceEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.jstasks.HeadlessJsTaskConfig
@@ -21,6 +26,7 @@ import com.facebook.react.jstasks.HeadlessJsTaskEventListener
 
 private const val NOTIFICATION_ID = 0x4D75
 private const val NOTIFICATION_CHANNEL = "muster-remote-connection"
+private const val RECOVERY_TIMEOUT_MS = 20_000L
 
 internal fun remoteNotificationsAllowed(context: Context): Boolean {
   if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
@@ -30,53 +36,122 @@ internal fun remoteNotificationsAllowed(context: Context): Boolean {
 }
 
 class RemoteConnectionService : Service(), HeadlessJsTaskEventListener {
+  private val handler = Handler(Looper.getMainLooper())
+  private val recovery by lazy { remoteConnectionRecovery(this) }
   private var runId = 0
   private var reactContext: ReactContext? = null
   private var taskId: Int? = null
+  private var reactInitialization: Pair<ReactHost, ReactInstanceEventListener>? = null
+  private var recoveryTimeout: Runnable? = null
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-    val id = intent?.getIntExtra(RUN_ID, 0) ?: 0
+    val active = RemoteConnectionRun.active()
     if (intent?.action == STOP_ACTION) {
-      if (runId == id && id != 0) end("notification")
-      else if (runId == 0) stopSelfResult(startId)
+      val token = intent.data?.takeIf { it.scheme == STOP_LEASE_SCHEME }?.schemeSpecificPart
+      if (active != null) {
+        if (token != active.leaseToken) return START_STICKY
+        if (runId == active.id) end("notification")
+        else RemoteConnectionRun.requestStop(active, "notification") { stopSelfResult(startId) }
+      } else {
+        if (token != null) recovery.stop(token)
+        stopSelfResult(startId)
+      }
       return START_NOT_STICKY
     }
-    val run = RemoteConnectionRun.active()
-    if (intent?.action != START_ACTION || run?.id != id) {
-      if (runId == 0) stopSelfResult(startId)
+
+    if (intent == null) {
+      if (active != null) return START_STICKY
+      val token = recovery.consume()
+      if (token != null && remoteNotificationsAllowed(this)) {
+        return start(RemoteConnectionRun.create(token), recovering = true)
+      }
+      stopSelfResult(startId)
       return START_NOT_STICKY
     }
-    if (runId == id) return START_NOT_STICKY
-    if (runId != 0) finish("system")
-    runId = id
+
+    val id = intent.getIntExtra(RUN_ID, 0)
+    val token = intent.getStringExtra(LEASE_TOKEN)
+    if (intent.action == START_ACTION && active != null && active.id == id && active.leaseToken == token) {
+      return start(active, recovering = false)
+    }
+    if (active != null) return START_STICKY
+    if (intent.action == START_ACTION) {
+      // A pending explicit request can be delivered after its process died.
+      // Satisfy the foreground service deadline without reinstating that request.
+      runCatching { promote(token.orEmpty()) }
+      ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+    stopSelfResult(startId)
+    return START_NOT_STICKY
+  }
+
+  private fun start(run: RemoteRun, recovering: Boolean): Int {
+    if (runId == run.id) return START_STICKY
+    runId = run.id
     try {
-      promote(run.id)
+      promote(run.leaseToken)
       run.promoted = true
       if (!remoteNotificationsAllowed(this)) throw RemoteConnectionException("请在系统设置中允许 Muster 远程连接通知。")
       run.stopReason?.let { reason ->
         end(reason)
         return START_NOT_STICKY
       }
-      val context = (application as? ReactApplication)?.reactHost?.currentReactContext
-      if (context == null || !context.hasActiveReactInstance()) {
-        throw RemoteConnectionException("请打开 Muster 后重新启用锁屏连接。")
-      }
-      reactContext = context
-      val tasks = HeadlessJsTaskContext.getInstance(context)
-      tasks.addTaskEventListener(this)
-      val arguments = Arguments.createMap().apply { putInt(RUN_ID, id) }
-      // Use the existing app runtime so React Native can continue its network
-      // timers while paused. A new runtime or a wake lock is never requested.
-      taskId = tasks.startTask(HeadlessJsTaskConfig(REMOTE_TASK, arguments, 0, true))
+      attachReact(run, recovering)
+      return START_STICKY
     } catch (error: Exception) {
       end("error", (error as? RemoteConnectionException)?.message ?: "Android 无法启动锁屏连接，请检查远程连接通知设置后重试。")
+      return START_NOT_STICKY
     }
-    return START_NOT_STICKY
   }
 
-  private fun promote(id: Int) {
+  private fun attachReact(run: RemoteRun, recovering: Boolean) {
+    val host = (application as? ReactApplication)?.reactHost
+      ?: throw RemoteConnectionException("请打开 Muster 后重新启用锁屏连接。")
+    if (recovering) {
+      val timeout = Runnable {
+        if (RemoteConnectionRun.active() === run && !RemoteConnectionRun.running) {
+          end("error", "恢复锁屏连接超时，请打开 Muster 后重试。")
+        }
+      }
+      recoveryTimeout = timeout
+      handler.postDelayed(timeout, RECOVERY_TIMEOUT_MS)
+    }
+    val existing = host.currentReactContext?.takeIf { it.hasActiveReactInstance() }
+    if (existing != null) {
+      startTask(run, existing)
+      return
+    }
+    if (!recovering) throw RemoteConnectionException("请打开 Muster 后重新启用锁屏连接。")
+    val listener = object : ReactInstanceEventListener {
+      override fun onReactContextInitialized(context: ReactContext) {
+        if (RemoteConnectionRun.active() !== run || run.stopReason != null || runId != run.id) return
+        removeReactInitializationListener()
+        try { startTask(run, context) }
+        catch (_: Exception) { end("error", "无法恢复锁屏连接，请打开 Muster 后重试。") }
+      }
+    }
+    reactInitialization = host to listener
+    host.addReactInstanceEventListener(listener)
+    host.start()
+  }
+
+  private fun startTask(run: RemoteRun, context: ReactContext) {
+    reactContext = context
+    val tasks = HeadlessJsTaskContext.getInstance(context)
+    tasks.addTaskEventListener(this)
+    val arguments = Arguments.createMap().apply { putInt(RUN_ID, run.id) }
+    taskId = tasks.startTask(HeadlessJsTaskConfig(REMOTE_TASK, arguments, 0, true))
+  }
+
+  private fun removeReactInitializationListener() {
+    val previous = reactInitialization
+    reactInitialization = null
+    previous?.let { (host, listener) -> host.removeReactInstanceEventListener(listener) }
+  }
+
+  private fun promote(token: String) {
     if (Build.VERSION.SDK_INT >= 26) {
       val manager = getSystemService(NotificationManager::class.java)
         ?: throw RemoteConnectionException("Android 通知服务不可用，请稍后重试。")
@@ -84,8 +159,9 @@ class RemoteConnectionService : Service(), HeadlessJsTaskEventListener {
         NOTIFICATION_CHANNEL, getString(R.string.muster_remote_connection_channel), NotificationManager.IMPORTANCE_LOW
       ))
     }
-    val stop = Intent(this, RemoteConnectionService::class.java).setAction(STOP_ACTION).putExtra(RUN_ID, id)
-    val stopAction = PendingIntent.getService(this, id, stop, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
+    val stop = Intent(this, RemoteConnectionService::class.java).setAction(STOP_ACTION)
+      .setData(Uri.fromParts(STOP_LEASE_SCHEME, token, null))
+    val stopAction = PendingIntent.getService(this, NOTIFICATION_ID, stop, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
     val notification = NotificationCompat.Builder(this, NOTIFICATION_CHANNEL)
       .setSmallIcon(R.drawable.muster_remote_notification)
       .setContentTitle(getString(R.string.muster_remote_connection_title))
@@ -125,6 +201,10 @@ class RemoteConnectionService : Service(), HeadlessJsTaskEventListener {
     val id = runId
     runId = 0
     if (id == 0) return
+    RemoteConnectionRun.active()?.takeIf { it.id == id }?.let { recovery.stop(it.leaseToken) }
+    recoveryTimeout?.let(handler::removeCallbacks)
+    recoveryTimeout = null
+    removeReactInitializationListener()
     val task = taskId
     taskId = null
     val tasks = reactContext?.let { HeadlessJsTaskContext.getInstance(it) }

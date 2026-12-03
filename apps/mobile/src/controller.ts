@@ -331,7 +331,7 @@ export class MobileController {
     void this.readActiveThread();
   }
 
-  setKeepConnected(enabled: boolean): void {
+  setKeepConnected(enabled: boolean, refreshOnStart = false): void {
     const previous = this.backgroundLease;
     if (Boolean(previous) === enabled) return;
     this.backgroundLease = enabled ? new AbortController() : undefined;
@@ -352,6 +352,7 @@ export class MobileController {
       if (changed) this.publish();
     }
     this.schedulePolling(false);
+    if (refreshOnStart && !this.active && this.backgroundLease) void this.pollDevices(false, this.backgroundLease.signal);
   }
 
   updateNetworkRoute(route: string | null | undefined): void {
