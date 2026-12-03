@@ -235,7 +235,7 @@ test('APK ELF inspection validates load segments on both 64-bit ABIs', async t =
 });
 
 async function originCandidate(origin, directory, versionCode,
-  { previousManifest = null, fill = versionCode, url = channelUrl, sizeBytes = 4_096 } = {}) {
+  { previousManifest = null, fill = versionCode, url = channelUrl, sizeBytes = 4_096, certificate } = {}) {
   await mkdir(directory);
   const bytes = Buffer.alloc(sizeBytes, fill);
   const apkPath = `/android/muster-${versionCode}-${digest(bytes)}.apk`;
@@ -253,15 +253,16 @@ async function originCandidate(origin, directory, versionCode,
     if (digest(stored) !== release.sha256) throw new Error('APK digest mismatch');
   } });
   const candidate = { approvalFile, approvalDigest: digest(approval), origin };
-  const activate = () => activateDirectRelease({ ...candidate, trust });
   const activateFromChild = umask => execFileAsync(process.execPath, ['--input-type=module', '-e', `
     import { createPublicKey } from 'node:crypto';
     import { activateDirectRelease } from ${JSON.stringify(new URL('./android-direct-release.mjs', import.meta.url).href)};
     const { publicKey, fingerprint, umask, ...candidate } = JSON.parse(process.argv[1]);
     if (umask !== undefined) process.umask(umask);
-    try { await activateDirectRelease({ ...candidate, trust: { key: createPublicKey(publicKey), fingerprint } }); }
+    try { console.log(JSON.stringify(await activateDirectRelease({ ...candidate, trust: { key: createPublicKey(publicKey), fingerprint } }))); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
-  `, JSON.stringify({ ...candidate, fingerprint, umask, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) })]);
+  `, JSON.stringify({ ...candidate, fingerprint, umask, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) })],
+  certificate && { env: { ...process.env, NODE_EXTRA_CA_CERTS: certificate } }).then(({ stdout }) => JSON.parse(stdout));
+  const activate = () => certificate ? activateFromChild() : activateDirectRelease({ ...candidate, trust });
   return { stage, activate, activateFromChild, bytes, manifest, source, apkPath, approvalFile, approvalDigest: candidate.approvalDigest };
 }
 
@@ -283,12 +284,13 @@ async function releaseAtHttpsEdge(t, { sizeBytes } = {}) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   const edge = await androidReleaseHttpsFixture(directory, t);
   const origin = join(directory, 'origin');
-  const previous = await originCandidate(origin, join(directory, 'previous'), 1, { url: edge.url });
+  const connection = { url: edge.url, certificate: edge.certificate };
+  const previous = await originCandidate(origin, join(directory, 'previous'), 1, connection);
   const current = await originCandidate(origin, join(directory, 'current'), 2, {
-    url: edge.url, sizeBytes, previousManifest: previous.manifest.toString('ascii'),
+    ...connection, sizeBytes, previousManifest: previous.manifest.toString('ascii'),
   });
   const manifestPath = new URL(edge.url).pathname;
-  return { ...edge, previous, current, manifestPath,
+  return { ...edge, origin, previous, current, manifestPath,
     verify: phase => verifyOverHttps(current, edge.certificate, phase) };
 }
 
@@ -304,6 +306,51 @@ test('asset and live report verified resume from a bounded identity If-Range req
   assert.equal((await edge.verify('live')).resumeVerified, true);
   const probe = { range: `bytes=${sizeBytes - 64 * 1024}-`, ifRange: etag, encoding: 'identity' };
   assert.deepEqual(edge.rangeRequests, [probe, probe]);
+});
+
+test('activation validates the public APK before moving the channel', async t => {
+  const edge = await releaseAtHttpsEdge(t);
+  const publicManifest = join(edge.origin, 'android', 'latest.jws');
+  const reservation = join(edge.origin, 'android', `.muster-version-${digest(edge.manifestPath)}.jws`);
+  const unavailable = /APK verification failed on a normal HTTPS request.*HTTP 404/;
+  const assertActivationFailure = (candidate, reason) =>
+    assert.rejects(candidate.activate(), error => reason.test(error.stderr));
+
+  await edge.previous.stage();
+  await assertActivationFailure(edge.previous, unavailable);
+  await assert.rejects(readFile(publicManifest), { code: 'ENOENT' });
+  await assert.rejects(readFile(reservation), { code: 'ENOENT' });
+
+  edge.ordinary.set(edge.previous.apkPath, edge.previous.bytes);
+  await edge.previous.activate();
+  const unchanged = async () => {
+    assert.deepEqual(await readFile(publicManifest), edge.previous.manifest);
+    assert.deepEqual(await readFile(reservation), edge.previous.manifest);
+  };
+  await unchanged();
+
+  await edge.current.stage();
+  await assertActivationFailure(edge.current, unavailable);
+  await unchanged();
+
+  edge.ordinary.set(edge.current.apkPath, Buffer.alloc(edge.current.bytes.length, 23));
+  edge.revalidated.set(edge.current.apkPath, edge.current.bytes);
+  await assertActivationFailure(edge.current, /APK verification failed on a normal HTTPS request.*SHA-256/);
+  await unchanged();
+
+  const etag = '"fixture-signed-release"';
+  edge.ordinary.set(edge.current.apkPath, edge.current.bytes);
+  edge.rangeOptions.set(edge.current.apkPath, { etag, mode: 'ignore' });
+  await edge.current.activate();
+  assert.deepEqual(await readFile(publicManifest), edge.current.manifest);
+  assert.deepEqual(await readFile(reservation), edge.current.manifest);
+  assert.deepEqual(edge.rangeRequests, [{ range: 'bytes=1-', ifRange: etag, encoding: 'identity' }]);
+  edge.rangeOptions.delete(edge.current.apkPath);
+  await edge.current.activate();
+  await rm(publicManifest);
+  await edge.current.activate();
+  assert.deepEqual(await readFile(publicManifest), edge.current.manifest);
+  assert.deepEqual(await readFile(reservation), edge.current.manifest);
 });
 
 test('valid complete APKs remain verifiable when the range is ignored, lies, or has no strong ETag', async t => {
@@ -407,13 +454,14 @@ test('staging and activation allow traversal of new origin directories under a r
   { skip: process.platform === 'win32' }, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'muster-android-origin-directories-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
+    const edge = await androidReleaseHttpsFixture(directory, t);
     const origin = join(directory, 'origin');
     const existing = join(origin, 'updates');
     await mkdir(existing, { recursive: true });
     await chmod(origin, 0o750);
     await chmod(existing, 0o710);
     const candidate = await originCandidate(origin, join(directory, 'candidate'), 1, {
-      url: 'https://android.test/updates/beta/latest.jws',
+      url: new URL('/updates/beta/latest.jws', edge.url).href, certificate: edge.certificate,
     });
 
     const payload = { origin, pathname: candidate.apkPath, source: candidate.source, sha256: digest(candidate.bytes) };
@@ -427,6 +475,7 @@ test('staging and activation allow traversal of new origin directories under a r
         if (createHash('sha256').update(await readFile(file)).digest('hex') !== sha256) throw new Error('APK digest mismatch');
       } });
     `, JSON.stringify(payload)]);
+    edge.ordinary.set(candidate.apkPath, candidate.bytes);
     await candidate.activateFromChild(0o077);
 
     const mode = async path => (await stat(path)).mode & 0o777;
@@ -440,16 +489,22 @@ test('activation publishes a readable manifest and private reservation despite a
   { skip: process.platform === 'win32' }, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'muster-android-umask-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
+    const edge = await androidReleaseHttpsFixture(directory, t);
+    const connection = { url: edge.url, certificate: edge.certificate };
     const origin = join(directory, 'origin');
     const channel = join(origin, 'android');
     const manifestPath = join(channel, 'latest.jws');
-    const first = await originCandidate(origin, join(directory, 'first'), 1);
+    const first = await originCandidate(origin, join(directory, 'first'), 1, connection);
     await first.stage();
+    edge.ordinary.set(first.apkPath, first.bytes);
     await first.activateFromChild(0o022);
     assert.equal((await stat(manifestPath)).mode & 0o777, 0o644);
 
-    const second = await originCandidate(origin, join(directory, 'second'), 2, { previousManifest: first.manifest.toString('ascii') });
+    const second = await originCandidate(origin, join(directory, 'second'), 2, {
+      ...connection, previousManifest: first.manifest.toString('ascii'),
+    });
     await second.stage();
+    edge.ordinary.set(second.apkPath, second.bytes);
     await second.activateFromChild(0o077);
     assert.deepEqual(await readFile(manifestPath), second.manifest);
     assert.equal((await stat(manifestPath)).mode & 0o777, 0o644);
@@ -463,9 +518,11 @@ test('retrying the same release repairs unreadable public bits without following
   { skip: process.platform === 'win32' }, async t => {
     const directory = await mkdtemp(join(tmpdir(), 'muster-android-umask-retry-'));
     t.after(() => rm(directory, { recursive: true, force: true }));
+    const edge = await androidReleaseHttpsFixture(directory, t);
     const origin = join(directory, 'origin');
-    const candidate = await originCandidate(origin, join(directory, 'candidate'), 1);
+    const candidate = await originCandidate(origin, join(directory, 'candidate'), 1, { url: edge.url, certificate: edge.certificate });
     await candidate.stage();
+    edge.ordinary.set(candidate.apkPath, candidate.bytes);
     const { manifestPath } = await candidate.activate();
     await chmod(manifestPath, 0o600);
     await candidate.activateFromChild(0o077);
@@ -481,19 +538,23 @@ test('retrying the same release repairs unreadable public bits without following
     assert.equal((await stat(linkTarget)).mode & 0o777, 0o600);
   });
 
-test('activation atomically admits one reviewed successor and a retry cannot move the channel backwards', async () => {
+test('activation atomically admits one reviewed successor and a retry cannot move the channel backwards', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'muster-android-activate-'));
+  const edge = await androidReleaseHttpsFixture(directory, t);
+  const connection = { url: edge.url, certificate: edge.certificate };
   const origin = join(directory, 'origin');
   try {
-    const first = await originCandidate(origin, join(directory, 'first'), 1);
+    const first = await originCandidate(origin, join(directory, 'first'), 1, connection);
     await first.stage();
+    edge.ordinary.set(first.apkPath, first.bytes);
     const { manifestPath } = await first.activate();
     assert.deepEqual(await readFile(manifestPath), first.manifest);
     assert.equal((await first.activate()).manifestPath, manifestPath);
 
     const candidates = await Promise.all([2, 3].map(fill => originCandidate(origin, join(directory, `next-${fill}`),
-      2, { previousManifest: first.manifest.toString('ascii'), fill })));
+      2, { ...connection, previousManifest: first.manifest.toString('ascii'), fill })));
     await Promise.all(candidates.map(candidate => candidate.stage()));
+    for (const candidate of candidates) edge.ordinary.set(candidate.apkPath, candidate.bytes);
     const { DatabaseSync } = await import('node:sqlite');
     const lock = new DatabaseSync(join(origin, '.muster-activation.sqlite'));
     lock.exec('BEGIN IMMEDIATE');
@@ -524,21 +585,26 @@ test('activation atomically admits one reviewed successor and a retry cannot mov
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
-test('restoring an old public manifest cannot reassign a version that phones have already seen', async () => {
+test('restoring an old public manifest cannot reassign a version that phones have already seen', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'muster-android-restore-'));
+  const edge = await androidReleaseHttpsFixture(directory, t);
+  const connection = { url: edge.url, certificate: edge.certificate };
   const origin = join(directory, 'origin');
   try {
-    const first = await originCandidate(origin, join(directory, 'first'), 1);
+    const first = await originCandidate(origin, join(directory, 'first'), 1, connection);
     await first.stage();
+    edge.ordinary.set(first.apkPath, first.bytes);
     const { manifestPath } = await first.activate();
     const previous = first.manifest.toString('ascii');
-    const second = await originCandidate(origin, join(directory, 'second'), 2, { previousManifest: previous });
+    const second = await originCandidate(origin, join(directory, 'second'), 2, { ...connection, previousManifest: previous });
     await second.stage();
+    edge.ordinary.set(second.apkPath, second.bytes);
     await second.activate();
 
     await writeFile(manifestPath, first.manifest);
-    const replacement = await originCandidate(origin, join(directory, 'replacement'), 2, { previousManifest: previous, fill: 10 });
+    const replacement = await originCandidate(origin, join(directory, 'replacement'), 2, { ...connection, previousManifest: previous, fill: 10 });
     await replacement.stage();
+    edge.ordinary.set(replacement.apkPath, replacement.bytes);
     await assert.rejects(replacement.activate(), /version code has already been reserved/i);
     await assert.rejects(first.activate(), /version code has already been reserved/i);
     assert.deepEqual(await readFile(manifestPath), first.manifest);
@@ -550,8 +616,11 @@ test('restoring an old public manifest cannot reassign a version that phones hav
     await second.activate();
     assert.deepEqual(await readFile(manifestPath), second.manifest);
 
-    const third = await originCandidate(origin, join(directory, 'third'), 3, { previousManifest: second.manifest.toString('ascii') });
+    const third = await originCandidate(origin, join(directory, 'third'), 3, {
+      ...connection, previousManifest: second.manifest.toString('ascii'),
+    });
     await third.stage();
+    edge.ordinary.set(third.apkPath, third.bytes);
     await third.activate();
     assert.deepEqual(await readFile(manifestPath), third.manifest);
   } finally { await rm(directory, { recursive: true, force: true }); }

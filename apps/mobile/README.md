@@ -67,16 +67,16 @@ npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
 
 ```sh
 npm run --silent release:android -- stage --cert "$ANDROID_PUBLIC_CERT" \
-  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --origin-dir /srv/muster-updates
+  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --origin-dir /srv/muster-updates &&
 npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
-  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --phase asset
+  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --phase asset &&
 npm run --silent release:android -- activate --cert "$ANDROID_PUBLIC_CERT" \
-  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --origin-dir /srv/muster-updates
+  --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --origin-dir /srv/muster-updates &&
 npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
   --approval release-candidate/approval.json --approval-sha256 "$ANDROID_APPROVAL_SHA256" --phase live
 ```
 
-`stage` 验包并写入不可变下载路径。`verify --phase asset` 使用普通 HTTPS GET 完整核对 APK，同时请求重新验证现有清单。首次上线时现有清单应返回 404。`activate` 再次校验 APK，并用发布计划的旧清单作为更新条件。脚本先保留该渠道最高已保留版本的签名清单，再原子替换公开清单。相同候选可安全重试，发生其他发布后重新生成计划。`live` 在完整下载并校验 APK 前后都核对普通 GET 返回的清单，也检查重新验证后的清单。CDN 只对重新验证请求给出新清单时，此步骤会失败。其他对象存储需要提供同等的版本号保护和条件更新。
+`stage` 验包并写入不可变下载路径。`verify --phase asset` 使用普通 HTTPS GET 完整核对 APK，同时请求重新验证现有清单。首次上线时现有清单应返回 404。`activate` 自行验证本地暂存 APK 和同一地址普通 HTTPS GET 返回的完整 APK。公网请求失败或内容校验失败时，命令在写入版本记录或公开清单之前退出。校验通过后，脚本用发布计划的旧清单作为更新条件，先保留最高版本的签名清单，再原子替换公开清单。相同候选可安全重试，发生其他发布后重新生成计划。`live` 在完整下载并校验 APK 前后都核对普通 GET 返回的清单，也检查重新验证后的清单。CDN 只对重新验证请求给出新清单时，此步骤会失败。其他对象存储需要提供同等的版本号保护和条件更新。
 
 备份源站时要保留与公开清单同一目录下的 `.muster-version-*.jws` 和对应的候选审批记录。若公开清单丢失或被旧备份覆盖，使用原审批重新激活已保留的最高版本，再生成新计划。业务回滚使用旧源码构建一个新版本号；已保留的版本号始终对应原安装包。
 
