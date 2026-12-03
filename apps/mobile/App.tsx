@@ -35,10 +35,7 @@ export default function App() {
         if (check === revision) applyBackground(status);
       }).catch(() => {});
     }
-    const removeRemoteConnection = subscribeAndroidRemoteConnection(event => {
-      revision += 1;
-      applyBackground({ available: true, running: event.running });
-    });
+    const removeRemoteConnection = subscribeAndroidRemoteConnection(syncBackground);
     const removeNetworkRoute = subscribeAndroidNetworkRoute(route => {
       if (!mounted) return;
       const current = getAndroidNetworkRoute();

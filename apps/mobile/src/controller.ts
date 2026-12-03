@@ -2,7 +2,7 @@ import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
   MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
-  type MobileAction, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileThread
+  type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileThread
 } from '@muster/mobile-protocol';
 import { MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, parseMobileInvite, type MobileInvite } from '@muster/mobile-protocol/wire';
 import { uploadAttachment } from './attachments';
@@ -99,6 +99,15 @@ function targetKey(ref: Pick<MobileThreadRef, 'kind' | 'id'>): string {
 
 function recentConversation(item: MobileSnapshot['agents'][number]): boolean {
   return !item.archived && (item.hasMessages ?? Boolean(item.preview?.trim()));
+}
+
+function recentPreview(item: MobileConversation): string {
+  return item.preview?.trim().slice(0, 280) ?? '';
+}
+
+function coversRecentActivity(data: MobileThread | undefined, updatedAt: number, preview: string): boolean {
+  return !!data?.messages.length && (data.updatedAt > updatedAt ||
+    (data.updatedAt === updatedAt && recentPreview(data) === preview));
 }
 
 function restoreRecentState(state?: RecentConversationState): RecentState {
@@ -251,6 +260,7 @@ export class MobileController {
     for (const slot of this.slots.values()) {
       if (slot.view.state !== 'revoked') slot.nextAttempt = 0;
     }
+    if (this.detail) this.markRecentRead(this.detail);
     void this.pollDevices(false);
     void this.readActiveThread();
   }
@@ -748,17 +758,15 @@ export class MobileController {
       // A clipped disk record omits its cursor, just like a complete history.
       detail.cachedFirstMessageId = data.olderThan === undefined ? data.messages[0]?.id : undefined;
       detail.savedVersion = JSON.stringify(data);
+      this.markRecentRead(detail);
       this.publish();
     });
     detail.cacheRead = cached;
     void this.updateRecent(slot, state => {
-      const current = state.activity.get(key);
-      if (!state.dismissed.has(key) && !current?.[3]) return state;
+      if (!state.dismissed.has(key)) return state;
       const dismissed = new Map(state.dismissed);
-      const activity = new Map(state.activity);
       dismissed.delete(key);
-      if (current?.[3]) activity.set(key, [key, current[1], current[2], false]);
-      return { ...state, dismissed, activity };
+      return { ...state, dismissed };
     }).catch(() => {});
     const live = this.readActiveThread(true);
     await Promise.all([cached, draft]);
@@ -795,6 +803,25 @@ export class MobileController {
     });
   }
 
+  private markRecentRead(detail: Detail, activityBeforeRequest?: RecentActivity): void {
+    const { ref, data } = detail.view;
+    if (!this.active || !data?.messages.length) return;
+    const slot = this.slots.get(ref.hostId);
+    if (!slot) return;
+    const key = targetKey(ref);
+    void this.updateRecent(slot, state => {
+      const current = state.activity.get(key);
+      if (!current?.[3]) return state;
+      // Hosts can summarize the list and transcript from different history
+      // windows. A fresh read can cover the activity already known at dispatch.
+      const verified = current === activityBeforeRequest && data.updatedAt === current[1];
+      if (!verified && !coversRecentActivity(data, current[1], current[2])) return state;
+      const activity = new Map(state.activity);
+      activity.set(key, [key, current[1], current[2], false]);
+      return { ...state, activity };
+    }).catch(() => {});
+  }
+
   private observeRecent(slot: DeviceSlot, state: RecentState, snapshot: MobileSnapshot, observed: boolean): RecentState {
     const rows = [...snapshot.agents, ...snapshot.conversations].filter(recentConversation)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_STATE_LIMIT);
@@ -805,12 +832,13 @@ export class MobileController {
     for (const item of rows) {
       const key = targetKey(item.target);
       const previous = activity.get(key);
-      const preview = item.preview?.trim().slice(0, 280) ?? '';
+      const preview = recentPreview(item);
       if (previous && (!observed || (item.updatedAt === previous[1] && preview === previous[2]))) continue;
       const arrived = observed && (previous ?
         item.updatedAt > previous[1] || (item.updatedAt === previous[1] && !!preview && preview !== previous[2]) :
         item.updatedAt > newest);
-      const reading = this.active && this.detail && sameTarget(this.detail.view.ref, { hostId: slot.view.id, ...item.target });
+      const reading = this.active && this.detail && sameTarget(this.detail.view.ref, { hostId: slot.view.id, ...item.target }) &&
+        coversRecentActivity(this.detail.view.data, item.updatedAt, preview);
       activity.set(key, [key, item.updatedAt, preview, !reading && (arrived || (previous?.[3] ?? false))]);
       if (arrived) dismissed.delete(key);
       changed = true;
@@ -895,6 +923,8 @@ export class MobileController {
         const supportsRevisions = connection.supportsThreadRevisions;
         const knownRevision = supportsRevisions && detail.latestPageRevision?.connection === connection
           ? detail.latestPageRevision.value : undefined;
+        const key = targetKey(ref);
+        const activityBeforeRequest = slot.recent.activity.get(key);
         const data = await connection.request({
           type: 'thread', target: { id: ref.id, kind: ref.kind }, ...(knownRevision ? { revision: knownRevision } : {}),
         });
@@ -906,6 +936,7 @@ export class MobileController {
             detail.view = { ...detail.view, loading: false, error: undefined };
             this.publish();
           }
+          this.markRecentRead(detail, activityBeforeRequest);
           return;
         }
         if (data.type !== 'thread') throw new Error('电脑没有返回对应的会话。');
@@ -915,9 +946,12 @@ export class MobileController {
         // can contribute. A fast host must not overwrite the cached prefix.
         if (detail.cacheRead) await detail.cacheRead;
         if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(ref.hostId) !== slot || slot.connection !== connection) return;
-        slot.deniedThreads.delete(targetKey(ref));
+        slot.deniedThreads.delete(key);
         const version = supportsRevisions ? undefined : JSON.stringify(latest);
-        if (version !== undefined && detail.latestPageVersion === version && detail.view.data && !detail.view.error) return;
+        if (version !== undefined && detail.latestPageVersion === version && detail.view.data && !detail.view.error) {
+          this.markRecentRead(detail, activityBeforeRequest);
+          return;
+        }
         const next = await this.joinLoadedHistory(detail, slot, connection, latest);
         if (!next || this.networkEpoch !== epoch || this.detail !== detail || slot.connection !== connection) return;
         detail.paged ||= next.olderThan !== latest.olderThan;
@@ -926,6 +960,7 @@ export class MobileController {
         detail.latestPageRevision = supportsRevisions && revision !== undefined ? { connection, value: revision } : undefined;
         detail.view = { ...detail.view, data: next, draftDenied: undefined, loading: false, error: undefined };
         this.persistThread(slot, detail, next);
+        this.markRecentRead(detail, activityBeforeRequest);
         this.publish();
       } catch (error) {
         if (this.networkEpoch !== epoch || this.detail !== detail || this.slots.get(ref.hostId) !== slot ||

@@ -201,6 +201,7 @@ test('keeps pins and unread markers on their own device and conversation across 
     [otherHost, snapshot({ ...active, updatedAt: 130, preview: '另一台电脑的原回复' })],
   ]);
   const stored = new Map<string, RecentConversationState>();
+  const reply = '同一时间戳的新回复';
   mockSaveRecentState.mockImplementation(async (scope: { hostId: string }, state: RecentConversationState) => {
     stored.set(scope.hostId, state);
   });
@@ -208,7 +209,7 @@ test('keeps pins and unread markers on their own device and conversation across 
   mockConnect.mockImplementation(async (record: MobileInvite) => ({
     host: record.host, endpoint: record.endpoints[0],
     connection: { online: true, close: jest.fn(), request: async (action: MobileAction) =>
-      action.type === 'thread' ? thread : snapshots.get(record.host.id) },
+      action.type === 'thread' ? { ...thread, preview: reply, messages: [message('answer', 100, reply)] } : snapshots.get(record.host.id) },
   }));
   const client = new MobileController();
   await client.start();
@@ -224,7 +225,7 @@ test('keeps pins and unread markers on their own device and conversation across 
   expect(client.getSnapshot().recent).toEqual([otherRef, workerRef]);
   expect(client.getSnapshot().devices[0].agents).toContainEqual({ ...active, preview: '原回复' });
 
-  snapshots.set(host, { ...snapshot({ ...active, preview: '同一时间戳的新回复' }), conversations: [worker] });
+  snapshots.set(host, { ...snapshot({ ...active, preview: reply }), conversations: [worker] });
   await client.getSnapshot().refresh();
   await jest.advanceTimersByTimeAsync(0);
   expect(client.getSnapshot().recent).toEqual([ref, otherRef, workerRef]);
@@ -235,12 +236,129 @@ test('keeps pins and unread markers on their own device and conversation across 
   await restarted.start();
   expect(restarted.getSnapshot().pinnedRecent).toEqual([ref]);
   expect(restarted.getSnapshot().unreadRecent).toEqual([ref]);
+  restarted.setForeground(true);
   await restarted.getSnapshot().openThread(ref);
   await jest.advanceTimersByTimeAsync(0);
+  expect(restarted.getSnapshot().thread?.data?.messages.at(-1)?.text).toBe(reply);
   expect(restarted.getSnapshot().unreadRecent).toEqual([]);
   expect(stored.get(host)?.activity?.find(row => row[0] === JSON.stringify(['agent', 'work']))?.[3]).toBe(false);
   await restarted.getSnapshot().setRecentPinned!(ref, false);
   expect(restarted.getSnapshot().recent).toEqual([otherRef, workerRef, ref]);
+  restarted.setForeground(false);
+});
+
+test.each([
+  ['no cached history', undefined],
+  ['history from before the unread activity', thread],
+  ['older history with the same timestamp as the unread activity', { ...thread, updatedAt: 101, preview: '旧回复' }],
+  ['cached metadata with no readable history', { ...thread, updatedAt: 101, preview: '还没有读到的回复', messages: [] }],
+] as const)('keeps an unread recent badge offline with %s', async (_scenario, cached) => {
+  jest.useFakeTimers();
+  const key = JSON.stringify(['agent', 'work']);
+  const updated = { ...active, updatedAt: 101, preview: '还没有读到的回复' };
+  mockSnapshot.mockResolvedValue(snapshot(updated));
+  mockRecentState.mockResolvedValue({ entries: [], pinned: [key], activity: [[key, 101, updated.preview, true]] });
+  mockThread.mockResolvedValue(cached);
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  client.setForeground(true);
+  expect(client.getSnapshot().unreadRecent).toEqual([ref]);
+
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toBe(cached);
+  if (!cached) expect(client.getSnapshot().thread?.error).toBeTruthy();
+  client.getSnapshot().closeThread();
+  expect(client.getSnapshot().pinnedRecent).toEqual([ref]);
+  expect(client.getSnapshot().unreadRecent).toEqual([ref]);
+  expect(mockSaveRecentState).not.toHaveBeenCalled();
+  client.setForeground(false);
+});
+
+test('clears unread while offline when opening displays current cached history', async () => {
+  jest.useFakeTimers();
+  const key = JSON.stringify(['agent', 'work']);
+  const preview = '缓存中的新回复';
+  const updated = { ...active, updatedAt: 101, preview };
+  const cached = { ...thread, ...updated, messages: [message('latest', 101, preview)] };
+  mockSnapshot.mockResolvedValue(snapshot(updated));
+  mockRecentState.mockResolvedValue({ entries: [[key, 101]], pinned: [key], activity: [[key, 101, preview, true]] });
+  mockThread.mockResolvedValue(cached);
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  client.setForeground(true);
+  expect(client.getSnapshot().recent).toEqual([]);
+
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data?.messages.at(-1)?.text).toBe(preview);
+  expect(client.getSnapshot().pinnedRecent).toEqual([ref]);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+  expect(mockSaveRecentState).toHaveBeenLastCalledWith(expect.anything(), {
+    entries: [], pinned: [key], activity: [[key, 101, preview, false]],
+  });
+  client.setForeground(false);
+});
+
+test('keeps newer activity unread until the live thread receives its reply', async () => {
+  jest.useFakeTimers();
+  const key = JSON.stringify(['agent', 'work']);
+  const preview = '连线后收到的回复';
+  const updated = { ...active, updatedAt: 101, preview };
+  let finishThread!: (value: MobileThread) => void;
+  const live = new Promise<MobileThread>(resolve => { finishThread = resolve; });
+  const request = jest.fn(async (action: MobileAction) => action.type === 'thread' ? live : snapshot(updated));
+  mockConnect.mockResolvedValue({
+    connection: { online: true, close: jest.fn(), request }, host: invite(host).host, endpoint: invite(host).endpoints[0],
+  });
+  const client = new MobileController();
+  client.updateNetworkRoute(null);
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toBe(thread);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+
+  client.updateNetworkRoute('wifi');
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data).toBe(thread);
+  expect(client.getSnapshot().unreadRecent).toEqual([ref]);
+  finishThread({ ...thread, ...updated, messages: [message('latest', 101, preview)] });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data?.messages.at(-1)?.text).toBe(preview);
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+  expect(mockSaveRecentState).toHaveBeenLastCalledWith(expect.anything(), {
+    entries: [], pinned: [], activity: [[key, 101, preview, false]],
+  });
+  client.setForeground(false);
+});
+
+test('clears known unread activity from a fresh host thread with a differently summarized preview', async () => {
+  jest.useFakeTimers();
+  const key = JSON.stringify(['agent', 'work']);
+  const preview = '快照较短的历史窗口生成的摘要';
+  const updated = { ...active, updatedAt: 101, preview };
+  const live = { ...thread, ...updated, preview: '会话较长的历史窗口生成的摘要', messages: [message('latest', 101)] };
+  mockSnapshot.mockResolvedValue(snapshot(updated));
+  mockRecentState.mockResolvedValue({ entries: [], pinned: [], activity: [[key, 101, preview, true]] });
+  mockThread.mockResolvedValue(undefined);
+  mockConnect.mockResolvedValue({
+    connection: { online: true, close: jest.fn(), request: async (action: MobileAction) =>
+      action.type === 'thread' ? live : snapshot(updated) },
+    host: invite(host).host, endpoint: invite(host).endpoints[0],
+  });
+  const client = new MobileController();
+  await client.start();
+  client.setForeground(true);
+  expect(client.getSnapshot().unreadRecent).toEqual([ref]);
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data?.messages.at(-1)?.id).toBe('latest');
+  expect(client.getSnapshot().unreadRecent).toEqual([]);
+  client.setForeground(false);
 });
 
 test('a revoked pairing removes cached history from the model and erases the cache scope', async () => {

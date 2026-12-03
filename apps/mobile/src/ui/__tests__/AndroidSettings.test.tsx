@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
-import { startAndroidRemoteConnection, stopAndroidRemoteConnection } from '../../androidRemoteConnection';
+import { AndroidRemoteNotificationsError, openAndroidRemoteNotificationSettings, startAndroidRemoteConnection,
+  stopAndroidRemoteConnection } from '../../androidRemoteConnection';
 import {
   checkAndroidUpdate, downloadAndroidUpdate, getAndroidUpdateStatus, requestAndroidUpdateInstall,
 } from '../../update/androidUpdate';
@@ -7,7 +8,11 @@ import { AndroidRemoteSettings } from '../AndroidRemoteSettings';
 import { AndroidUpdatePanel } from '../AndroidUpdatePanel';
 
 jest.mock('@expo/vector-icons/Ionicons', () => () => null);
-jest.mock('../../androidRemoteConnection', () => ({ startAndroidRemoteConnection: jest.fn(), stopAndroidRemoteConnection: jest.fn() }));
+jest.mock('../../androidRemoteConnection', () => ({
+  AndroidRemoteNotificationsError: class extends Error {},
+  openAndroidRemoteNotificationSettings: jest.fn(),
+  startAndroidRemoteConnection: jest.fn(), stopAndroidRemoteConnection: jest.fn(),
+}));
 jest.mock('../../update/androidUpdate', () => ({
   addAndroidUpdateInstallListener: () => () => {}, addAndroidUpdateProgressListener: () => () => {},
   checkAndroidUpdate: jest.fn(), downloadAndroidUpdate: jest.fn(), getAndroidUpdateStatus: jest.fn(),
@@ -27,6 +32,38 @@ test('Android background connection only starts on explicit action and can be st
   mounted.rerender(<AndroidRemoteSettings status={{ available: true, running: true }} paired />);
   fireEvent.press(screen.getByRole('button', { name: '停止保持连接' }));
   await waitFor(() => expect(stopAndroidRemoteConnection).toHaveBeenCalledTimes(1));
+});
+
+test('offers a route to notification settings when Android denies the lock-screen connection', async () => {
+  jest.mocked(startAndroidRemoteConnection).mockRejectedValueOnce(new AndroidRemoteNotificationsError('请允许通知。'));
+  jest.mocked(openAndroidRemoteNotificationSettings).mockResolvedValue(undefined);
+  const mounted = render(<AndroidRemoteSettings status={{ available: true, running: false, notificationsAllowed: false }} paired />);
+  fireEvent.press(screen.getByRole('button', { name: '开启锁屏连接' }));
+  await screen.findByText('请允许通知。');
+  fireEvent.press(screen.getByRole('button', { name: '打开通知设置' }));
+  await waitFor(() => expect(openAndroidRemoteNotificationSettings).toHaveBeenCalledTimes(1));
+  expect(startAndroidRemoteConnection).toHaveBeenCalledTimes(1);
+  mounted.rerender(<AndroidRemoteSettings status={{ available: true, running: false, notificationsAllowed: true }} paired />);
+  expect(screen.queryByRole('button', { name: '打开通知设置' })).toBeNull();
+  expect(screen.queryByText('请允许通知。')).toBeNull();
+});
+
+test('a running connection can be stopped inside Muster after the system hides its notification', async () => {
+  render(<AndroidRemoteSettings status={{ available: true, running: true, notificationsAllowed: false }} paired />);
+  expect(screen.getByText('远程连接仍在运行。系统通知已关闭，可以在这里停止。')).toBeTruthy();
+  expect(screen.getByRole('button', { name: '打开通知设置' })).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: '停止保持连接' }));
+  await waitFor(() => expect(stopAndroidRemoteConnection).toHaveBeenCalledTimes(1));
+});
+
+test('a successful retry clears the previous Settings launch failure', async () => {
+  jest.mocked(openAndroidRemoteNotificationSettings).mockRejectedValueOnce(new Error('系统设置暂时打不开。'))
+    .mockResolvedValueOnce(undefined);
+  render(<AndroidRemoteSettings status={{ available: true, running: true, notificationsAllowed: false }} paired />);
+  fireEvent.press(screen.getByRole('button', { name: '打开通知设置' }));
+  await screen.findByText('系统设置暂时打不开。');
+  fireEvent.press(screen.getByRole('button', { name: '打开通知设置' }));
+  await waitFor(() => expect(screen.queryByText('系统设置暂时打不开。')).toBeNull());
 });
 
 test('updates require a separate install action after the verified download', async () => {

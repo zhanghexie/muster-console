@@ -1,9 +1,13 @@
 package expo.modules.musterremoteconnection
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -51,11 +55,27 @@ class MusterRemoteConnectionModule : Module() {
       routes.read(context)
     }
     Function("isRunning") { RemoteConnectionRun.running }
+    Function("notificationsAllowed") { appContext.reactContext?.applicationContext?.let(::remoteNotificationsAllowed) }
+    AsyncFunction("openNotificationSettings") Coroutine { ->
+      withContext(Dispatchers.Main.immediate) { openNotificationSettings() }
+    }
     AsyncFunction("start") Coroutine { -> startConnection() }
     AsyncFunction("stop") Coroutine { -> stopConnection() }
     AsyncFunction("headlessReady") Coroutine { id: Int ->
       withContext(Dispatchers.Main.immediate) { RemoteConnectionRun.acknowledge(id) }
     }
+  }
+
+  private fun openNotificationSettings() {
+    val activity = appContext.currentActivity ?: throw RemoteConnectionException("请返回 Muster 后打开通知设置。")
+    if (Build.VERSION.SDK_INT >= 26) {
+      try {
+        activity.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+          .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
+        return
+      } catch (_: ActivityNotFoundException) { /* Open the app's settings on Android builds without this screen. */ }
+    }
+    activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
   }
 
   private suspend fun startConnection() = withContext(Dispatchers.Main.immediate) {

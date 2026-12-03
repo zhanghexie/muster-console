@@ -4,7 +4,10 @@ import { AppRegistry, AppState, PermissionsAndroid, Platform } from 'react-nativ
 export interface AndroidRemoteConnectionStatus {
   available: boolean;
   running: boolean;
+  notificationsAllowed?: boolean;
 }
+
+export class AndroidRemoteNotificationsError extends Error {}
 
 export interface AndroidRemoteConnectionEvent {
   running: boolean;
@@ -14,6 +17,8 @@ export interface AndroidRemoteConnectionEvent {
 type NativeEvent = AndroidRemoteConnectionEvent & { runId: number };
 interface ConnectionModule {
   isRunning(): boolean;
+  notificationsAllowed(): boolean | null;
+  openNotificationSettings(): Promise<void>;
   start(): Promise<void>;
   stop(): Promise<void>;
   headlessReady(runId: number): Promise<boolean>;
@@ -39,7 +44,8 @@ if (Platform.OS === 'android') {
 
 export async function getAndroidRemoteConnectionStatus(): Promise<AndroidRemoteConnectionStatus> {
   const module = nativeConnection();
-  return { available: !!module, running: module?.isRunning() ?? false };
+  if (!module) return { available: false, running: false };
+  return { available: true, running: module.isRunning(), notificationsAllowed: module.notificationsAllowed() ?? undefined };
 }
 
 export async function startAndroidRemoteConnection(): Promise<void> {
@@ -49,10 +55,23 @@ export async function startAndroidRemoteConnection(): Promise<void> {
   if (Number(Platform.Version) >= 33) {
     const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
     if (!await PermissionsAndroid.check(permission) && await PermissionsAndroid.request(permission) !== PermissionsAndroid.RESULTS.GRANTED) {
-      throw new Error('锁屏连接需要显示状态通知。请在系统设置中允许 Muster 发送通知。');
+      throw new AndroidRemoteNotificationsError('锁屏连接需要显示状态通知。请在系统设置中允许 Muster 发送通知。');
     }
   }
-  await module.start();
+  try { await module.start(); }
+  catch (error) {
+    if (module.notificationsAllowed() === false) {
+      throw new AndroidRemoteNotificationsError('请在系统设置中允许 Muster 远程连接通知。');
+    }
+    throw error;
+  }
+}
+
+export async function openAndroidRemoteNotificationSettings(): Promise<void> {
+  const module = nativeConnection();
+  if (!module) throw new Error('此安装版本不支持 Android 锁屏连接。');
+  try { await module.openNotificationSettings(); }
+  catch { throw new Error('无法打开通知设置。请在系统设置的应用列表中打开 Muster 的通知设置。'); }
 }
 
 export async function stopAndroidRemoteConnection(): Promise<void> {

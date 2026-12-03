@@ -34,6 +34,8 @@ function mockModule() {
   const remove = jest.fn();
   const module = {
     isRunning: jest.fn(() => false),
+    notificationsAllowed: jest.fn(() => true),
+    openNotificationSettings: jest.fn<Promise<void>, []>(async () => undefined),
     start: jest.fn<Promise<void>, []>(async () => undefined),
     stop: jest.fn(async () => undefined),
     headlessReady: jest.fn(async (_id: number) => true),
@@ -57,14 +59,14 @@ test('starts only after a visible Android app has permission to post the stop no
   const { module } = mockModule();
   mockCheckPermission.mockResolvedValue(false);
   mockRequestPermission.mockResolvedValueOnce('denied');
-  const { startAndroidRemoteConnection } = loadBridge();
+  const { AndroidRemoteNotificationsError, startAndroidRemoteConnection } = loadBridge();
 
   mockAppState.currentState = 'background';
   await expect(startAndroidRemoteConnection()).rejects.toThrow('请返回 Muster');
   expect(mockCheckPermission).not.toHaveBeenCalled();
 
   mockAppState.currentState = 'active';
-  await expect(startAndroidRemoteConnection()).rejects.toThrow('允许 Muster 发送通知');
+  await expect(startAndroidRemoteConnection()).rejects.toBeInstanceOf(AndroidRemoteNotificationsError);
   expect(mockRequestPermission).toHaveBeenCalledWith(notificationPermission);
   expect(module.start).not.toHaveBeenCalled();
 
@@ -73,16 +75,28 @@ test('starts only after a visible Android app has permission to post the stop no
   expect(module.start).toHaveBeenCalledTimes(1);
 });
 
-test('returns the native error when the service cannot start and keeps status off', async () => {
+test('reports blocked notification channels as recoverable and keeps the service off', async () => {
   const { module } = mockModule();
   mockPlatform.Version = 32;
+  module.notificationsAllowed.mockReturnValue(false);
   module.start.mockRejectedValueOnce(new Error('请在系统设置中允许 Muster 远程连接通知。'));
-  const { getAndroidRemoteConnectionStatus, startAndroidRemoteConnection } = loadBridge();
+  const { AndroidRemoteNotificationsError, getAndroidRemoteConnectionStatus, startAndroidRemoteConnection } = loadBridge();
 
-  await expect(startAndroidRemoteConnection()).rejects.toThrow('系统设置');
+  await expect(startAndroidRemoteConnection()).rejects.toBeInstanceOf(AndroidRemoteNotificationsError);
   expect(mockCheckPermission).not.toHaveBeenCalled();
   expect(mockRequestPermission).not.toHaveBeenCalled();
-  expect(await getAndroidRemoteConnectionStatus()).toEqual({ available: true, running: false });
+  expect(await getAndroidRemoteConnectionStatus()).toEqual({ available: true, running: false, notificationsAllowed: false });
+});
+
+test('opens notification settings without restarting the service and makes a system failure actionable', async () => {
+  const { module } = mockModule();
+  const { openAndroidRemoteNotificationSettings } = loadBridge();
+
+  await openAndroidRemoteNotificationSettings();
+  expect(module.openNotificationSettings).toHaveBeenCalledTimes(1);
+  expect(module.start).not.toHaveBeenCalled();
+  module.openNotificationSettings.mockRejectedValueOnce(new Error('no activity'));
+  await expect(openAndroidRemoteNotificationSettings()).rejects.toThrow('应用列表中打开 Muster 的通知设置');
 });
 
 test.each(['ios', 'android'])('handles an unavailable native bridge on %s', async (os) => {
@@ -107,7 +121,7 @@ test('reports the actual service status and tears down the native notification l
   const [event, listen] = module.addListener.mock.calls[0]!;
 
   expect(event).toBe('onStatusChanged');
-  expect(await bridge.getAndroidRemoteConnectionStatus()).toEqual({ available: true, running: true });
+  expect(await bridge.getAndroidRemoteConnectionStatus()).toEqual({ available: true, running: true, notificationsAllowed: true });
   listen({ running: false, runId: 2, reason: 'notification' });
   expect(onStatus).toHaveBeenCalledWith({ running: false, reason: 'notification' });
   unsubscribe();
