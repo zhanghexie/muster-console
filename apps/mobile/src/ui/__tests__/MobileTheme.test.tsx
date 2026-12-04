@@ -39,7 +39,7 @@ test.each(['light', 'dark'] as const)('keeps %s glass controls readable over hig
   const { colors } = result.current;
   const farthestBackground = scheme === 'dark' ? 255 : 0;
   const background = frostedMaterial(colors);
-  for (const fill of [background.fill, background.fallback]) {
+  for (const fill of [background.fill, background.fallback, background.navigation]) {
     const [r, g, b, alpha] = fill.slice(5, -1).split(',').map(Number);
     expect(r).toBe(g);
     expect(g).toBe(b);
@@ -48,4 +48,6 @@ test.each(['light', 'dark'] as const)('keeps %s glass controls readable over hig
     const [dark, light] = [luminance(colors.secondary), luminance(`#${composite.toString(16).padStart(2, '0')}`)].sort((a, b) => a - b);
     expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(4.5);
   }
+  const navigationAlpha = Number(background.navigation.slice(5, -1).split(',')[3]);
+  expect(Math.ceil(255 * (1 - navigationAlpha))).toBeLessThanOrEqual(8);
 });

@@ -131,7 +131,6 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
   const [filter, selectFilter] = useState<BoardFilter>('all');
   const [route, setRoute] = useState<DetailRoute>();
   const [homeBottomClearance, setHomeBottomClearance] = useState(initialNavigationHeight);
-  const homeBackdrop = useRef<View>(null);
   const dismissThreadOverlay = useRef<ThreadOverlayBack | undefined>(undefined);
   const active = model.thread;
   const pairing = route?.type === 'pair' && (!active || route.incoming) ? route : undefined;
@@ -208,11 +207,10 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
         accessibilityElementsHidden={!!detail} importantForAccessibility={detail ? 'no-hide-descendants' : 'auto'}>
         <View style={layout.screen}>
           {model.error ? <View style={{ paddingHorizontal: 20 }}><Notice text={model.error} colors={colors} error /></View> : null}
-          <HomeTabStage selected={tab} enabled={!detail} select={selectTab} backdropRef={homeBackdrop}
-            renderNavigation={(position, choose, blurSuspended) => <View testID="home-navigation-dock" pointerEvents="box-none" style={styles.navigationDock}
+          <HomeTabStage selected={tab} enabled={!detail} select={selectTab}
+            renderNavigation={(position, choose) => <View testID="home-navigation-dock" pointerEvents="box-none" style={styles.navigationDock}
               onLayout={event => setHomeBottomClearance(Math.ceil(event.nativeEvent.layout.height))}>
-              <TabBar selected={tab} select={choose} position={position} attention={attention} colors={colors} backdrop={homeBackdrop}
-                blurSuspended={blurSuspended} />
+              <TabBar selected={tab} select={choose} position={position} attention={attention} colors={colors} />
             </View>}
             pages={{
               recent: <Recent model={model} colors={colors} open={open} pair={pair} active={tab === 'recent' && !detail} contacts={() => selectTab('contacts')}

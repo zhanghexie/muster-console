@@ -12,8 +12,6 @@ const motion = {
   travel: { menu: 10, filter: 8, replace: 18 },
 } as const;
 
-export const mobilePagerSettleFallbackMs = motion.panel + motion.exit;
-
 const MotionPreference = createContext(false);
 
 export function useMobileReducedMotion() {

@@ -1,4 +1,4 @@
-import { useMemo, useState, type RefObject } from 'react';
+import { useMemo, useState } from 'react';
 import { Alert, Animated, FlatList, I18nManager, Modal, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import type { MobileConversation, MobilePhase } from '@muster/mobile-protocol';
 import type { MobileDevice, MobileModel, MobileThreadRef } from '../model';
@@ -85,10 +85,8 @@ function refreshControl(model: MobileModel, colors: MobileColors) {
   }} />;
 }
 
-export function TabBar({ selected, select, position, attention, colors, backdrop, blurSuspended }: {
+export function TabBar({ selected, select, position, attention, colors }: {
   selected: MobileTab; select: (tab: MobileTab) => void; position: Animated.AnimatedInterpolation<number>; attention: number; colors: MobileColors;
-  backdrop: RefObject<View | null>;
-  blurSuspended: boolean;
 }) {
   const [width, setWidth] = useState(0);
   const pillWidth = Math.max(0, (width - tabInset * 2 - tabGap * (tabs.length - 1)) / tabs.length);
@@ -97,7 +95,7 @@ export function TabBar({ selected, select, position, attention, colors, backdrop
   return (
     <View testID="home-tab-bar" pointerEvents="box-none" onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
       style={[styles.tabBar, layout.navigation, { borderColor: colors.line }]}>
-      <FrostedSurface backdrop={backdrop} colors={colors} radius={tabRadius} blurSuspended={blurSuspended} />
+      <FrostedSurface testID="home-tab-material" colors={colors} radius={tabRadius} />
       {pillWidth > 0 ? <Animated.View testID="home-tab-indicator" pointerEvents="none" accessible={false} importantForAccessibility="no"
         style={[styles.tabPill, { width: pillWidth, backgroundColor: colors.tint, transform: [{ translateX }] }]} /> : null}
       {tabs.map((tab) => {

@@ -1,9 +1,8 @@
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { BlurView } from 'expo-blur';
-import { AccessibilityInfo, Animated, I18nManager, ScrollView, StyleSheet } from 'react-native';
+import { AccessibilityInfo, Animated, I18nManager, Platform, ScrollView, StyleSheet } from 'react-native';
 import type { MobileModel } from '../../model';
 import { MobileRoot } from '../MobileRoot';
-import { mobilePagerSettleFallbackMs } from '../motion';
 
 jest.mock('@expo/vector-icons/Ionicons', () => () => null);
 jest.mock('expo-status-bar', () => ({ StatusBar: () => null }));
@@ -104,32 +103,38 @@ test('a swipe that returns to its starting page also restores the indicator', as
   expect(screen.queryByTestId('contacts-feed')).toBeNull();
 });
 
-test('horizontal paging pauses only the live blur until native settling or a fallback', async () => {
+test.each(['android', 'ios'] as const)('keeps the %s bottom bar material during drag, rollback and tab changes', async os => {
+  jest.replaceProperty(Platform, 'OS', os);
+  if (os === 'android') jest.spyOn(Platform, 'Version', 'get').mockReturnValue(36);
   render(<MobileRoot model={model} />);
   await act(async () => {});
   measureHome();
   const blur = () => screen.UNSAFE_queryByType(BlurView);
-  expect(blur()).not.toBeNull();
+  const idleMaterial = blur();
+  if (os === 'android') expect(idleMaterial).toBeNull();
+  else expect(idleMaterial).not.toBeNull();
+  const material = () => screen.getByTestId('home-tab-material', { includeHiddenElements: true });
+  const idleFill = material();
+  const idleColor = StyleSheet.flatten(idleFill.props.style).backgroundColor;
+  const checkMaterial = () => {
+    expect(blur()).toBe(idleMaterial);
+    expect(material()).toBe(idleFill);
+    expect(StyleSheet.flatten(material().props.style).backgroundColor).toBe(idleColor);
+  };
 
   scrollEvent('scrollBeginDrag', 0);
   scrollEvent('scroll', 35);
-  expect(blur()).toBeNull();
+  checkMaterial();
   expect(pillX()).toBeGreaterThan(0);
   expect(screen.getByTestId('nav-recent')).toBeSelected();
   scrollEvent('scrollEndDrag', 35);
-  scrollEvent('momentumScrollEnd', width);
-  expect(blur()).toBeNull();
   scrollEvent('momentumScrollEnd', 0);
-  expect(blur()).not.toBeNull();
+  checkMaterial();
 
   fireEvent.press(screen.getByTestId('nav-contacts'));
-  expect(blur()).toBeNull();
-  act(() => jest.advanceTimersByTime(mobilePagerSettleFallbackMs - 1));
+  checkMaterial();
   fireEvent.press(screen.getByTestId('nav-board'));
-  act(() => jest.advanceTimersByTime(1));
-  expect(blur()).toBeNull();
-  act(() => jest.advanceTimersByTime(mobilePagerSettleFallbackMs));
-  expect(blur()).not.toBeNull();
+  checkMaterial();
 });
 
 test('a deliberate drag under half a page still advances when released', async () => {

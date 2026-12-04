@@ -1,21 +1,19 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Animated, AppState, I18nManager, Platform, ScrollView, StyleSheet, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { FrostedBackdrop, supportsFrostedBlur } from './FrostedSurface';
 import { tabOrder, type MobileTab } from './Home';
-import { mobilePagerSettleFallbackMs, useMobileReducedMotion } from './motion';
+import { useMobileReducedMotion } from './motion';
 
 const reversedTabOrder = [...tabOrder].reverse();
 const lastIndex = tabOrder.length - 1;
 
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
-type Navigation = (position: Animated.AnimatedInterpolation<number>, select: (tab: MobileTab) => void, blurSuspended: boolean) => ReactNode;
+type Navigation = (position: Animated.AnimatedInterpolation<number>, select: (tab: MobileTab) => void) => ReactNode;
 
-export function HomeTabStage({ selected, enabled, select, pages, backdropRef, renderNavigation }: {
+export function HomeTabStage({ selected, enabled, select, pages, renderNavigation }: {
   selected: MobileTab;
   enabled: boolean;
   select: (tab: MobileTab) => void;
   pages: Record<MobileTab, ReactNode>;
-  backdropRef?: RefObject<View | null>;
   renderNavigation: Navigation;
 }) {
   const { width: windowWidth } = useWindowDimensions();
@@ -28,10 +26,7 @@ export function HomeTabStage({ selected, enabled, select, pages, backdropRef, re
   const pager = useRef<ScrollView>(null);
   const [contentOffset] = useState(() => ({ x: width * index, y: 0 }));
   const [offset] = useState(() => new Animated.Value(contentOffset.x));
-  const [blurSuspended, setBlurSuspended] = useState(false);
-  const canBlur = supportsFrostedBlur();
   const dragging = useRef(false);
-  const settle = useRef<{ x: number; timeout: ReturnType<typeof setTimeout> } | undefined>(undefined);
   const anchor = useRef({ width, index, enabled, reduced });
 
   // Scroll events feed the indicator entirely on the native animation graph.
@@ -40,32 +35,14 @@ export function HomeTabStage({ selected, enabled, select, pages, backdropRef, re
   const position = useMemo(() => offset.interpolate({ inputRange: [0, width * lastIndex],
     outputRange: rtl ? [lastIndex, 0] : [0, lastIndex], extrapolate: 'clamp' }), [offset, rtl, width]);
 
-  const clearSettle = useCallback(() => {
-    if (settle.current) clearTimeout(settle.current.timeout);
-    settle.current = undefined;
-  }, []);
-
-  useLayoutEffect(() => clearSettle, [clearSettle]);
-
   const goTo = useCallback((nextIndex: number, animated: boolean) => {
     const x = nextIndex * width;
-    clearSettle();
-    if (canBlur && animated) {
-      setBlurSuspended(true);
-      // Some native scrollTo paths don't emit a momentum event (for example, a drag aligned to a page).
-      const timeout = setTimeout(() => {
-        if (settle.current?.timeout !== timeout) return;
-        settle.current = undefined;
-        setBlurSuspended(false);
-      }, mobilePagerSettleFallbackMs);
-      settle.current = { x, timeout };
-    } else setBlurSuspended(false);
     if (!animated) offset.setValue(x);
     pager.current?.scrollTo({ x, animated });
-  }, [canBlur, clearSettle, offset, width]);
+  }, [offset, width]);
 
   useLayoutEffect(() => {
-    if (!blurSuspended) return;
+    if (!enabled) return;
     const reset = () => {
       dragging.current = false;
       goTo(index, false);
@@ -73,7 +50,7 @@ export function HomeTabStage({ selected, enabled, select, pages, backdropRef, re
     const change = AppState.addEventListener('change', state => { if (state !== 'active') reset(); });
     const blur = Platform.OS === 'android' ? AppState.addEventListener('blur', reset) : undefined;
     return () => { change.remove(); blur?.remove(); };
-  }, [blurSuspended, goTo, index]);
+  }, [enabled, goTo, index]);
 
   useLayoutEffect(() => {
     const previous = anchor.current;
@@ -87,19 +64,6 @@ export function HomeTabStage({ selected, enabled, select, pages, backdropRef, re
     if (tab === selected && dragging.current) goTo(index, !reduced);
     dragging.current = false;
     select(tab);
-  }
-
-  function beginDrag() {
-    if (!enabled) return;
-    dragging.current = true;
-    clearSettle();
-    if (canBlur) setBlurSuspended(true);
-  }
-
-  function endMomentum({ nativeEvent }: ScrollEvent) {
-    if (dragging.current || !settle.current || Math.abs(nativeEvent.contentOffset.x - settle.current.x) >= 1) return;
-    clearSettle();
-    setBlurSuspended(false);
   }
 
   function cancelDrag() {
@@ -120,22 +84,20 @@ export function HomeTabStage({ selected, enabled, select, pages, backdropRef, re
     else select(order[next]);
   }
 
-  return <View style={styles.stage}>
-    <FrostedBackdrop ref={backdropRef} style={styles.stage} onLayout={event => setMeasuredWidth(event.nativeEvent.layout.width)} testID="home-tab-stage">
-      <Animated.ScrollView ref={pager} testID="home-tab-pager" horizontal pagingEnabled directionalLockEnabled nestedScrollEnabled
-        scrollEnabled={enabled} bounces={false} overScrollMode="never" showsHorizontalScrollIndicator={false}
-        automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never" scrollsToTop={false}
-        scrollEventThrottle={16} onScroll={handleScroll} contentOffset={contentOffset}
-        onScrollBeginDrag={beginDrag} onScrollEndDrag={endDrag} onMomentumScrollEnd={endMomentum}
-        onTouchCancel={Platform.OS === 'ios' ? cancelDrag : undefined} style={styles.pager}>
-        {order.map(tab => <View key={tab} pointerEvents={tab === selected ? 'auto' : 'none'}
-          accessibilityElementsHidden={tab !== selected} importantForAccessibility={tab === selected ? 'auto' : 'no-hide-descendants'}
-          style={{ width, direction: rtl ? 'rtl' : 'ltr' }}>
-          {pages[tab]}
-        </View>)}
-      </Animated.ScrollView>
-    </FrostedBackdrop>
-    {renderNavigation(position, choose, blurSuspended)}
+  return <View style={styles.stage} onLayout={event => setMeasuredWidth(event.nativeEvent.layout.width)} testID="home-tab-stage">
+    <Animated.ScrollView ref={pager} testID="home-tab-pager" horizontal pagingEnabled directionalLockEnabled nestedScrollEnabled
+      scrollEnabled={enabled} bounces={false} overScrollMode="never" showsHorizontalScrollIndicator={false}
+      automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never" scrollsToTop={false}
+      scrollEventThrottle={16} onScroll={handleScroll} contentOffset={contentOffset}
+      onScrollBeginDrag={() => { dragging.current = enabled; }} onScrollEndDrag={endDrag}
+      onTouchCancel={Platform.OS === 'ios' ? cancelDrag : undefined} style={styles.pager}>
+      {order.map(tab => <View key={tab} pointerEvents={tab === selected ? 'auto' : 'none'}
+        accessibilityElementsHidden={tab !== selected} importantForAccessibility={tab === selected ? 'auto' : 'no-hide-descendants'}
+        style={{ width, direction: rtl ? 'rtl' : 'ltr' }}>
+        {pages[tab]}
+      </View>)}
+    </Animated.ScrollView>
+    {renderNavigation(position, choose)}
   </View>;
 }
 
