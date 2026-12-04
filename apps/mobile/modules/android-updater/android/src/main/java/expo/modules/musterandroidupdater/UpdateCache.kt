@@ -13,6 +13,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 
 internal const val RELEASE_URL_METADATA = "expo.modules.musterandroidupdater.RELEASE_URL"
+internal const val BETA_RELEASE_URL_METADATA = "expo.modules.musterandroidupdater.BETA_RELEASE_URL"
 private val DEBUG_SUBJECT = Regex("(^|,)CN=Android Debug(,|$)", RegexOption.IGNORE_CASE)
 
 internal data class InstalledUpdateApp(
@@ -21,9 +22,17 @@ internal data class InstalledUpdateApp(
   val versionName: String,
   val certificate: X509Certificate?,
   val manifestUrl: URI?,
+  val betaManifestUrl: URI? = null,
+  val channel: UpdateChannel = UpdateChannel.STABLE,
 ) {
   val enabled: Boolean get() = certificate != null && manifestUrl != null
+  val canSwitchChannel: Boolean get() = enabled && betaManifestUrl != null
   val signer: String get() = sha256(checkNotNull(certificate).encoded)
+
+  fun feeds(): List<ManifestFeed> = buildList {
+    if (manifestUrl != null) add(ManifestFeed(UpdateChannel.STABLE, manifestUrl))
+    if (channel == UpdateChannel.BETA && betaManifestUrl != null) add(ManifestFeed(UpdateChannel.BETA, betaManifestUrl))
+  }
 }
 
 internal data class SignedUpdate(val release: UpdateManifest, val envelope: String)
@@ -36,9 +45,10 @@ internal fun installedUpdateApp(context: Context): InstalledUpdateApp {
   val info = pm.getPackageInfo(name, signingFlags())
   val rawUrl = app.metaData?.getString(RELEASE_URL_METADATA)
   val url = rawUrl?.let(::releaseOrigin)
+  val beta = app.metaData?.getString(BETA_RELEASE_URL_METADATA)?.let { raw -> url?.let { configuredBetaManifest(it, raw) } }
   val signer = if (url != null && app.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) certificate(info) else null
   val trusted = signer?.takeIf { validPermanentKey(it.publicKey) && !DEBUG_SUBJECT.containsMatchIn(it.subjectX500Principal.name) }
-  return InstalledUpdateApp(name, version(info), info.versionName.orEmpty(), trusted, url)
+  return InstalledUpdateApp(name, version(info), info.versionName.orEmpty(), trusted, url, beta)
 }
 
 @Suppress("DEPRECATION")
@@ -76,6 +86,20 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
   private val apk = File(directory, "verified.apk")
   val partial = PartialApkStore(directory)
 
+  fun selected(installed: InstalledUpdateApp): InstalledUpdateApp {
+    if (!installed.canSwitchChannel) return installed
+    val saved = UpdateChannel.fromId(preferences.getString("channel", null))
+    return installed.copy(channel = saved ?: defaultUpdateChannel(installed.versionName, betaConfigured = true))
+  }
+
+  fun selectChannel(channel: UpdateChannel) {
+    if (!preferences.edit().putString("channel", channel.id).remove("offer").remove("offerFeed").commit()) {
+      throw UpdateRejected("无法保存更新渠道，请重试。")
+    }
+    discardDownloaded()
+    partial.discard()
+  }
+
   fun parse(envelope: String, installed: InstalledUpdateApp): SignedUpdate {
     val certificate = installed.certificate ?: throw UpdateRejected("此安装渠道不提供应用内更新。")
     val release = parseVerifiedManifest(envelope, certificate.publicKey, installed.signer, installed.packageName)
@@ -83,31 +107,42 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
     return SignedUpdate(release, envelope)
   }
 
-  fun remember(signed: SignedUpdate, manifestUrl: URI) {
-    val highest = preferences.getInt("highest", 0)
-    val digest = preferences.getString("digest", null)
-    enforceMonotonicRelease(signed.release, highest, digest)
-    if (preferences.getString("offer", null) != signed.envelope && !preferences.edit()
-        .putInt("highest", signed.release.versionCode)
-        .putString("digest", signed.release.sha256)
-        .putString("offer", signed.envelope)
-        .commit()) {
-      throw UpdateRejected("无法保存更新状态，请重试。")
+  fun remember(offers: List<FeedOffer>, manifestUrl: URI): SignedUpdate {
+    val selected = newestChannelOffer(offers)
+    offers.forEach { (feed, signed) -> enforceKnownRelease(signed.release, feed) }
+    val signed = selected.signed
+    val editor = preferences.edit()
+    var changed = false
+    for ((feed, candidate) in offers) {
+      if (candidate.release.versionCode != highest(feed)) {
+        editor.putInt(feed.preference("highest"), candidate.release.versionCode)
+          .putString(feed.preference("digest"), candidate.release.sha256)
+        changed = true
+      }
     }
+    if (preferences.getString("offer", null) != signed.envelope || offerFeed() != selected.channel) {
+      editor.putString("offer", signed.envelope).putString("offerFeed", selected.channel.id)
+      changed = true
+    }
+    if (changed && !editor.commit()) throw UpdateRejected("无法保存更新状态，请重试。")
     partial.discardIfDifferent(ApkDownloadIdentity(signed.release, verifiedApkUrl(manifestUrl, signed.release.apkPath)))
+    return signed
   }
 
   fun offered(installed: InstalledUpdateApp): SignedUpdate? {
     if (!installed.enabled) return null
     val envelope = preferences.getString("offer", null) ?: return null
+    val feed = offerFeed()
+    if (feed == UpdateChannel.BETA && installed.channel != UpdateChannel.BETA) return null
     return try {
       val signed = parse(envelope, installed)
-      enforceMonotonicRelease(signed.release, preferences.getInt("highest", 0), preferences.getString("digest", null))
+      requireReleaseInFeed(signed.release, feed, installed.canSwitchChannel)
+      enforceKnownRelease(signed.release, feed)
       signed.takeIf { it.release.versionCode > installed.versionCode }
     } catch (_: UpdateRejected) { null }
   }
 
-  fun ready(installed: InstalledUpdateApp): SignedUpdate? {
+  fun ready(installed: InstalledUpdateApp, offered: SignedUpdate?): SignedUpdate? {
     if (!installed.enabled || !record.isFile || record.length() !in 1L..MAX_MANIFEST_BYTES.toLong()) return null
     return try {
       val signed = parse(record.readText(Charsets.US_ASCII), installed)
@@ -116,7 +151,10 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
         apk.delete()
         null
       } else {
-        enforceMonotonicRelease(signed.release, preferences.getInt("highest", 0), preferences.getString("digest", null))
+        // A channel switch clears the committed offer before removing cache files. Even if
+        // cleanup is interrupted, a dual-channel build cannot expose the previous download.
+        if (installed.canSwitchChannel && signed.release != offered?.release) return null
+        enforceKnownRelease(signed.release, offerFeed())
         signed.takeIf { apk.isFile && apk.length() == it.release.sizeBytes }
       }
     } catch (_: Exception) { null }
@@ -144,6 +182,19 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
   fun discardDownloaded() {
     record.delete()
     apk.delete()
+  }
+
+  private fun UpdateChannel.preference(key: String): String = if (this == UpdateChannel.STABLE) key else "$key.beta"
+  private fun highest(channel: UpdateChannel): Int = preferences.getInt(channel.preference("highest"), 0)
+  private fun digest(channel: UpdateChannel): String? = preferences.getString(channel.preference("digest"), null)
+  private fun offerFeed(): UpdateChannel = UpdateChannel.fromId(preferences.getString("offerFeed", null)) ?: UpdateChannel.STABLE
+
+  private fun enforceKnownRelease(release: UpdateManifest, feed: UpdateChannel) {
+    enforceMonotonicRelease(release, highest(feed), digest(feed))
+    val peer = if (feed == UpdateChannel.STABLE) UpdateChannel.BETA else UpdateChannel.STABLE
+    if (highest(peer) == release.versionCode && digest(peer) != release.sha256) {
+      throw UpdateRejected("不同更新渠道的同一版本指向不同安装包。")
+    }
   }
 
   fun orphanSession(): Int = preferences.getInt("installSession", -1)

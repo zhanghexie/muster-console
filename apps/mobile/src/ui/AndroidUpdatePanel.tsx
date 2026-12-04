@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { AppState, StyleSheet, Text, View } from 'react-native';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import {
   addAndroidUpdateDownloadListener, addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate, downloadAndroidUpdate,
-  getAndroidUpdateStatus, openAndroidUpdatePermissionSettings, requestAndroidUpdateInstall,
-  type AndroidUpdateDownloadEvent, type AndroidUpdateProgress, type AndroidUpdateRelease, type AndroidUpdateStatus,
+  getAndroidUpdateStatus, openAndroidUpdatePermissionSettings, requestAndroidUpdateInstall, setAndroidUpdateChannel,
+  type AndroidUpdateChannel, type AndroidUpdateDownloadEvent, type AndroidUpdateProgress, type AndroidUpdateRelease, type AndroidUpdateStatus,
 } from '../update/androidUpdate';
-import { Button, Notice, errorText } from './Primitives';
+import { Button, Glyph, Notice, errorText } from './Primitives';
 import { useMobileTheme } from './theme';
 
-type UpdateAction = 'check' | 'download' | 'install';
+type UpdateAction = 'check' | 'download' | 'install' | 'channel';
 interface DownloadAttempt {
   versionCode: number;
   panelStarted: boolean;
@@ -18,13 +18,17 @@ interface DownloadAttempt {
 
 const downloadFailure = '无法下载更新，请检查网络后重试。';
 const initialStatusRetryDelayMs = 500;
+const channels = [
+  { id: 'stable', label: '正式版' },
+  { id: 'beta', label: 'Beta' },
+] as const satisfies readonly { id: AndroidUpdateChannel; label: string }[];
 
 export function AndroidUpdatePanel() {
   const { colors } = useMobileTheme();
   const [status, setStatus] = useState<AndroidUpdateStatus>();
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
-  const [installNotice, setInstallNotice] = useState<{ versionCode: number; text: string; error?: boolean }>();
+  const [installNotice, setInstallNotice] = useState<{ versionCode: number; text: string; error?: boolean; pending?: boolean }>();
   const [downloadNotice, setDownloadNotice] = useState<AndroidUpdateDownloadEvent>();
   const [progress, setProgress] = useState<AndroidUpdateProgress>();
   const [reconciling, setReconciling] = useState(false);
@@ -131,7 +135,7 @@ export function AndroidUpdatePanel() {
       else if (!wasForeground) readInitialStatus();
     });
     const removeProgress = addAndroidUpdateProgressListener(event => {
-      if (!mounted.current || event.sizeBytes <= 0) return;
+      if (!mounted.current || currentAction.current === 'channel' || event.sizeBytes <= 0) return;
       const active = download.current;
       if (!active && !currentStatus.current) {
         earlyProgress.current = event;
@@ -143,27 +147,27 @@ export function AndroidUpdatePanel() {
       }
     });
     const removeDownload = addAndroidUpdateDownloadListener(event => {
-      if (!mounted.current) return;
+      if (!mounted.current || currentAction.current === 'channel') return;
       const active = download.current;
       const version = visibleVersion();
       // A download started here uses its own promise, which also identifies a
       // same-version retry if a native callback from the previous try is late.
       if (active?.panelStarted || (active && active.versionCode !== event.versionCode) ||
-          (!active && version !== undefined && version !== event.versionCode)) return;
+          (!active && currentStatus.current && version !== event.versionCode)) return;
       const attempt = active ?? { versionCode: event.versionCode, panelStarted: false };
       download.current = attempt;
       void settleDownload(attempt, event);
     });
     const removeInstall = addAndroidUpdateInstallListener(({ state, versionCode }) => {
-      if (!mounted.current || versionCode !== visibleVersion()) return;
-      if (state === 'confirmation-ready') setInstallNotice({ versionCode, text: '请点「安装更新」，打开 Android 安装确认。' });
-      if (state === 'confirmation-opened') setInstallNotice({ versionCode, text: '请在 Android 安装界面确认。' });
-      if (state === 'cancelled') setInstallNotice({ versionCode, text: '已取消安装，可以稍后继续。' });
+      if (!mounted.current || currentAction.current === 'channel' || versionCode !== visibleVersion()) return;
+      if (state === 'confirmation-ready') setInstallNotice({ versionCode, text: '请点「安装更新」，打开 Android 安装确认。', pending: true });
+      if (state === 'confirmation-opened') setInstallNotice({ versionCode, text: '请在 Android 安装界面确认。', pending: true });
+      if (state === 'cancelled') setInstallNotice({ versionCode, text: '已取消安装，可以稍后继续。', pending: false });
       if (state === 'verification-failed') {
-        setInstallNotice({ versionCode, text: 'Android 无法完成开发者验证，请检查网络。若重试仍失败，请联系发布方。', error: true });
+        setInstallNotice({ versionCode, text: 'Android 无法完成开发者验证，请检查网络。若重试仍失败，请联系发布方。', error: true, pending: false });
       }
       if (state === 'failed') {
-        setInstallNotice({ versionCode, text: 'Android 未能安装更新，请重新检查。', error: true });
+        setInstallNotice({ versionCode, text: 'Android 未能安装更新，请重新检查。', error: true, pending: false });
         void refreshStatus().catch(() => {});
       }
     });
@@ -183,9 +187,10 @@ export function AndroidUpdatePanel() {
 
   if (!status?.enabled) return null;
 
-  async function run(next: UpdateAction) {
+  async function run(next: UpdateAction, channel?: AndroidUpdateChannel) {
     const active = download.current;
     if (!mounted.current || currentAction.current || (active && (!active.settled || active.reconciling))) return;
+    if (next === 'channel' && (!channel || !status?.canSwitchChannel || channel === status.channel || channelBusy)) return;
     currentAction.current = next;
     setAction(next);
     setMessage('');
@@ -193,11 +198,22 @@ export function AndroidUpdatePanel() {
     setInstallNotice(undefined);
     setPermission(false);
     try {
-      if (next === 'check') {
+      if (next === 'channel' && channel) {
+        statusRevision.current++;
+        const updated = await setAndroidUpdateChannel(channel);
+        if (!mounted.current) return;
+        download.current = undefined;
+        earlyProgress.current = undefined;
+        setDownloadNotice(undefined);
+        setProgress(undefined);
+        applyStatus(updated);
+      } else if (next === 'check') {
         const found = await checkAndroidUpdate();
         if (!mounted.current) return;
         await refreshStatus();
-        if (!found && mounted.current) setMessage('当前已是最新版本。');
+        if (!found && mounted.current) {
+          setMessage(currentStatus.current?.canSwitchChannel ? '当前渠道暂无可安装的新版本。' : '当前已是最新版本。');
+        }
       } else if (next === 'download' && release) {
         const attempt = { versionCode: release.versionCode, panelStarted: true };
         download.current = attempt;
@@ -219,7 +235,7 @@ export function AndroidUpdatePanel() {
     } catch (failure) {
       if (!mounted.current) return;
       setError(errorText(failure, '更新未完成，请稍后再试。'));
-      if (next === 'install') await refreshStatus().catch(() => {});
+      if (next === 'install' || next === 'channel') await refreshStatus().catch(() => {});
     } finally {
       currentAction.current = undefined;
       if (mounted.current) setAction(undefined);
@@ -231,6 +247,7 @@ export function AndroidUpdatePanel() {
   const matchingDownload = downloadNotice?.versionCode === release?.versionCode ? downloadNotice : undefined;
   const downloading = !!progress || reconciling;
   const busy = !!action || downloading;
+  const channelBusy = busy || (currentNotice?.pending ?? status.installing ?? false);
   const matchingFailure = status.downloadFailure?.versionCode === release?.versionCode ? status.downloadFailure?.message : undefined;
   const failedDownload = !downloading && !downloaded && (matchingDownload?.state === 'failed'
     ? matchingDownload.message || downloadFailure : matchingFailure);
@@ -242,6 +259,21 @@ export function AndroidUpdatePanel() {
     <View style={[styles.section, { borderColor: colors.line }]}>
       <Text style={[styles.title, { color: colors.text }]}>应用更新</Text>
       <Text style={[styles.detail, { color: colors.secondary }]}>当前版本 {status.versionName}</Text>
+      {status.canSwitchChannel && status.channel ? <>
+        <Text style={[styles.channelLabel, { color: colors.text }]}>更新渠道</Text>
+        <View accessibilityRole="radiogroup" accessibilityLabel="更新渠道" style={[styles.channelGroup, { borderColor: colors.line }]}>
+          {channels.map(({ id, label }) => {
+            const selected = status.channel === id;
+            return <Pressable key={id} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: channelBusy }}
+              disabled={channelBusy} onPress={() => void run('channel', id)}
+              style={({ pressed }) => [styles.channelOption, { backgroundColor: selected ? colors.raised : pressed ? colors.pressed : colors.page }]}>
+              <Text style={[styles.channelLabel, { color: channelBusy ? colors.disabled : colors.text }]}>{label}</Text>
+              {selected ? <Glyph name="checkmark-circle" size={18} color={colors.accent} /> : null}
+            </Pressable>;
+          })}
+        </View>
+        <Text style={[styles.detail, { color: colors.secondary }]}>只会安装比当前版本更新的版本。</Text>
+      </> : null}
       {release ? <Text style={[styles.detail, { color: colors.secondary }]}>
         新版本 {release.versionName} · {Math.ceil(release.sizeBytes / 1_048_576)} MB
       </Text> : null}
@@ -265,5 +297,9 @@ const styles = StyleSheet.create({
   section: { paddingVertical: 18, gap: 8, borderTopWidth: StyleSheet.hairlineWidth },
   title: { fontSize: 17, fontWeight: '700' },
   detail: { fontSize: 14, lineHeight: 21 },
+  channelLabel: { fontSize: 14, lineHeight: 20, fontWeight: '600' },
+  channelGroup: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, padding: 4, borderRadius: 14, borderWidth: StyleSheet.hairlineWidth },
+  channelOption: { flexGrow: 1, flexBasis: 90, minHeight: 44, borderRadius: 10, flexDirection: 'row', alignItems: 'center',
+    justifyContent: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 8 },
   actions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 4 },
 });

@@ -41,17 +41,26 @@ Android 端在配置 JDK 17 和 Android SDK 路径后，从手机目录执行 `n
 | 变量 | 用途 |
 |---|---|
 | `ANDROID_PUBLIC_CERT` | 供发布命令使用的固定签名证书 PEM 或 DER 文件路径 |
-| `MUSTER_ANDROID_UPDATE_URL` | 直装渠道固定的 HTTPS `.jws` 清单地址，APK 与清单使用同一 origin |
+| `MUSTER_ANDROID_UPDATE_URL` | 正式渠道固定的 HTTPS `.jws` 清单地址，APK 与清单使用同一 origin |
+| `MUSTER_ANDROID_BETA_UPDATE_URL` | 可选的 Beta 清单地址，与正式清单同源且路径不同。两条地址同时打入 APK 后，设置中可选择更新渠道 |
 | `MUSTER_ANDROID_KEYSTORE`、`MUSTER_ANDROID_KEYSTORE_PASSWORD`、`MUSTER_ANDROID_KEY_ALIAS` | 持续使用的 RSA 发布密钥库、密码与别名 |
 | `MUSTER_ANDROID_KEY_PASSWORD` | 密钥密码与密钥库密码不同时设置 |
 
-从手机工程目录生成发布计划。脚本使用固定证书验证当前渠道清单，将其中的版本码加一。首次建立渠道时显式传入 `--first-release`。离线准备时，可从上一次已批准发布保留的 `.jws` 生成计划，使用 `--previous-manifest`。
+从手机工程目录生成发布计划。脚本使用固定证书验证当前渠道清单，将其中的版本码加一。首次建立单渠道时显式传入 `--first-release`。离线准备时，可从上一次已批准发布保留的 `.jws` 生成计划，使用 `--previous-manifest`。
 
 ```sh
 npm run --silent release:android -- plan --cert "$ANDROID_PUBLIC_CERT" \
   --channel-url "$MUSTER_ANDROID_UPDATE_URL" --version-name 0.1.1 > release-plan.json
 npm run --silent release:android -- build --cert "$ANDROID_PUBLIC_CERT" --plan release-plan.json \
   --commit "$(git rev-parse HEAD)" --output-dir release-candidate
+```
+
+配置正式版和 Beta 时，发布计划读取并验证两份清单，取较大的版本码再加一。两个渠道共用安卓签名和版本码序列。`--channel stable` 发布无后缀的正式版本，`--channel beta` 发布 `X.Y.Z-beta.N`（也可用 `X.Y.Z-beta`）。两份清单都还未发布时使用 `--first-release`。离线计划用 `--previous-manifest` 和 `--previous-beta-manifest` 分别提供正式与 Beta 清单文件，参数值 `-` 表示对应渠道尚无清单。
+
+```sh
+npm run --silent release:android -- plan --cert "$ANDROID_PUBLIC_CERT" \
+  --channel-url "$MUSTER_ANDROID_UPDATE_URL" --beta-channel-url "$MUSTER_ANDROID_BETA_UPDATE_URL" \
+  --channel beta --version-name 0.1.2-beta.1 > release-plan.json
 ```
 
 构建使用所选提交的临时 Git 工作树和锁文件，版本、版本码与清单地址取自发布计划。构建完成后清理临时工作树。如果 npm、Expo 模板和 Gradle 依赖均已缓存，命令可加 `--offline`。已有签名包可用 `prepare --apk <APK>` 接入同一验包流程。
@@ -82,14 +91,14 @@ npm run --silent release:android -- verify --cert "$ANDROID_PUBLIC_CERT" \
 
 备份源站时要保留与公开清单同一目录下的 `.muster-version-*.jws` 和对应的候选审批记录。若公开清单丢失或被旧备份覆盖，使用原审批重新激活已保留的最高版本，再生成新计划。业务回滚使用旧源码构建一个新版本号；已保留的版本号始终对应原安装包。
 
-Caddy 示例采用 `https://updates.example.com/android/latest.jws`，域名和清单路径应与构建计划一致。只公开清单及版本化 APK，源站目录中的临时文件和内部锁不通过 HTTP 提供。
+Caddy 示例采用 `https://updates.example.com/android/latest.jws` 和 `https://updates.example.com/android/beta.jws`。单渠道时只发布 `latest.jws`。域名和清单路径应与构建计划一致。只公开清单及版本化 APK，源站目录中的临时文件和内部锁不通过 HTTP 提供。
 
 ```caddyfile
 updates.example.com {
 	root * /srv/muster-updates
 	@manifest {
 		method GET HEAD
-		path /android/latest.jws
+		path /android/latest.jws /android/beta.jws
 	}
 	handle @manifest {
 		header Cache-Control "no-store"
@@ -117,6 +126,8 @@ updates.example.com {
 ```
 
 HTTPS 端点支持完整下载 APK 和清单，响应直接提供原始字节。完整 APK 的 HTTP 200 响应不得带 Content-Range 或采用 multipart/byteranges 类型。内容寻址的 APK 可长期缓存，`latest.jws` 应提供重新验证缓存的机制。主机和 CDN 都应禁止覆盖已发布的 APK 对象。提供断点续传时，完整响应和分段响应使用相同强 ETag，响应 `Range` 和 `If-Range` 并准确返回 `Content-Range`。`asset` 和 `live` 在校验整个包后验证真实尾段，通过时输出 `resumeVerified: true`。探测不通过时，手机仍可完整下载。手机使用已安装应用的证书核对清单和新安装包，Android 系统会要求用户确认安装。开发签名的旧测试包切换到正式签名时需要重新安装和配对。 [HTTP Range 语义](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
+
+GitHub Releases 可供用户手动下载 APK。若用它提供应用内更新，需要适配 GitHub 的发布发现和资产下载跳转。现有手机更新器按构建配置读取固定的同源 HTTPS 清单，请求要求源站直接返回文件。桌面端的 GitHub 更新实现见[自动更新](../../docs/features/auto-update.md)。 [GitHub 发布资产下载](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
 
 域名与 TLS 配置见 [Caddy HTTPS 文档](https://caddyserver.com/docs/quick-starts/https)。
 

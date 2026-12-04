@@ -4,7 +4,7 @@ import { AndroidRemoteNotificationsError, openAndroidRemoteNotificationSettings,
   stopAndroidRemoteConnection } from '../../androidRemoteConnection';
 import {
   addAndroidUpdateDownloadListener, addAndroidUpdateInstallListener, addAndroidUpdateProgressListener, checkAndroidUpdate,
-  downloadAndroidUpdate, getAndroidUpdateStatus, requestAndroidUpdateInstall, type AndroidUpdateStatus,
+  downloadAndroidUpdate, getAndroidUpdateStatus, requestAndroidUpdateInstall, setAndroidUpdateChannel, type AndroidUpdateStatus,
 } from '../../update/androidUpdate';
 import { AndroidRemoteSettings } from '../AndroidRemoteSettings';
 import { AndroidUpdatePanel } from '../AndroidUpdatePanel';
@@ -18,7 +18,7 @@ jest.mock('../../androidRemoteConnection', () => ({
 jest.mock('../../update/androidUpdate', () => ({
   addAndroidUpdateInstallListener: jest.fn(), addAndroidUpdateProgressListener: jest.fn(), addAndroidUpdateDownloadListener: jest.fn(),
   checkAndroidUpdate: jest.fn(), downloadAndroidUpdate: jest.fn(), getAndroidUpdateStatus: jest.fn(),
-  requestAndroidUpdateInstall: jest.fn(), openAndroidUpdatePermissionSettings: jest.fn(),
+  requestAndroidUpdateInstall: jest.fn(), openAndroidUpdatePermissionSettings: jest.fn(), setAndroidUpdateChannel: jest.fn(),
 }));
 
 const release = { versionCode: 2, versionName: '0.1.2', sizeBytes: 1048576 };
@@ -96,6 +96,85 @@ test('updates require a separate install action after the verified download', as
   fireEvent.press(await screen.findByRole('button', { name: '安装更新' }));
   expect(await screen.findByRole('button', { name: '打开安装权限设置' })).toBeTruthy();
   expect(requestAndroidUpdateInstall).toHaveBeenCalledWith(release.versionCode);
+});
+
+test('switching update channels clears the previous offer and keeps the selected channel on reopening Settings', async () => {
+  const stable = { ...installed, channel: 'stable', canSwitchChannel: true, available: release, downloaded: release } as const;
+  const beta = { ...installed, channel: 'beta', canSwitchChannel: true } as const;
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce(stable).mockResolvedValue(beta);
+  let switchToBeta!: (status: AndroidUpdateStatus) => void;
+  jest.mocked(setAndroidUpdateChannel).mockImplementation(() => new Promise(resolve => { switchToBeta = resolve; }));
+  const first = render(<AndroidUpdatePanel />);
+  await screen.findByRole('button', { name: '安装更新' });
+  expect(screen.getByRole('radio', { name: '正式版', checked: true })).toBeEnabled();
+  fireEvent.press(screen.getByRole('radio', { name: 'Beta' }));
+  expect(setAndroidUpdateChannel).toHaveBeenCalledWith('beta');
+  expect(screen.getByRole('radio', { name: 'Beta' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '安装更新' })).toBeDisabled();
+
+  await act(async () => switchToBeta(beta));
+  expect(screen.getByRole('radio', { name: 'Beta', checked: true })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: '安装更新' })).toBeNull();
+  const [[progress]] = jest.mocked(addAndroidUpdateProgressListener).mock.calls;
+  const [[terminal]] = jest.mocked(addAndroidUpdateDownloadListener).mock.calls;
+  const [[installEvent]] = jest.mocked(addAndroidUpdateInstallListener).mock.calls;
+  await act(async () => {
+    progress({ versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: 262_144 });
+    terminal({ versionCode: release.versionCode, state: 'failed', message: '旧渠道的失败' });
+    installEvent({ versionCode: release.versionCode, state: 'verification-failed' });
+  });
+  expect(screen.queryByText('正在下载 25%')).toBeNull();
+  expect(screen.queryByText('旧渠道的失败')).toBeNull();
+  expect(screen.queryByText(verificationFailure)).toBeNull();
+  expect(getAndroidUpdateStatus).toHaveBeenCalledTimes(1);
+
+  first.unmount();
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByRole('radio', { name: 'Beta', checked: true })).toBeEnabled();
+  expect(screen.getByRole('button', { name: '检查更新' })).toBeEnabled();
+});
+
+test('disables update channel selection during a native download', async () => {
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValue({ ...installed, channel: 'stable', canSwitchChannel: true, available: release,
+    downloading: { versionCode: release.versionCode, sizeBytes: release.sizeBytes, receivedBytes: 0 } });
+  render(<AndroidUpdatePanel />);
+  const beta = await screen.findByRole('radio', { name: 'Beta' });
+  expect(beta).toBeDisabled();
+  fireEvent.press(beta);
+  expect(setAndroidUpdateChannel).not.toHaveBeenCalled();
+});
+
+test('waits for an Android install session before allowing a channel switch', async () => {
+  const beta = { ...installed, channel: 'beta', canSwitchChannel: true, available: release, downloaded: release, installing: true } as const;
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValue(beta);
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByRole('radio', { name: '正式版' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '安装更新' })).toBeEnabled();
+  const [[installEvent]] = jest.mocked(addAndroidUpdateInstallListener).mock.calls;
+  act(() => installEvent({ versionCode: release.versionCode, state: 'cancelled' }));
+  expect(screen.getByRole('radio', { name: '正式版' })).toBeEnabled();
+});
+
+test('a Beta installation can wait in the stable channel for a newer release', async () => {
+  const beta = { ...installed, versionName: '0.1.1-beta.1', channel: 'beta', canSwitchChannel: true } as const;
+  const stable = { ...beta, channel: 'stable' } as const;
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValueOnce(beta).mockResolvedValue(stable);
+  jest.mocked(setAndroidUpdateChannel).mockResolvedValue(stable);
+  jest.mocked(checkAndroidUpdate).mockResolvedValue(null);
+  render(<AndroidUpdatePanel />);
+  fireEvent.press(await screen.findByRole('radio', { name: '正式版' }));
+  await screen.findByRole('radio', { name: '正式版', checked: true });
+  expect(screen.getByText('当前版本 0.1.1-beta.1')).toBeTruthy();
+  fireEvent.press(screen.getByRole('button', { name: '检查更新' }));
+  expect(await screen.findByText('当前渠道暂无可安装的新版本。')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: '下载更新' })).toBeNull();
+});
+
+test('keeps a configured legacy update source usable without a channel picker', async () => {
+  jest.mocked(getAndroidUpdateStatus).mockResolvedValue(installed);
+  render(<AndroidUpdatePanel />);
+  expect(await screen.findByRole('button', { name: '检查更新' })).toBeEnabled();
+  expect(screen.queryByRole('radiogroup', { name: '更新渠道' })).toBeNull();
 });
 
 test('a transient first update status failure recovers without leaving Settings', async () => {

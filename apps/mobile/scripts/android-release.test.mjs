@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { activateDirectRelease, buildDirectRelease, directBuildCommands, directBuildEnvironment, planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
 import { androidReleaseHttpsFixture } from './android-release-https-fixture.mjs';
-import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkElfAlignment, verifyApkRuntime } from './android-release.mjs';
+import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkElfAlignment, verifyApkRuntime, verifyApkUpdateChannels } from './android-release.mjs';
 import { stageAndroidOriginAsset } from './android-release-origin.mjs';
 
 const fingerprint = 'ab'.repeat(32);
@@ -48,6 +48,7 @@ test('manifest assets must use fixed HTTPS paths and explicit previous versions'
 });
 
 const channelUrl = 'https://android.test/android/latest.jws';
+const betaChannelUrl = 'https://android.test/android/beta.jws';
 const androidUpdateMetadata = (indent = '') => [
   `${indent}      E: meta-data (line=95)`,
   `${indent}        A: android:name(0x01010003)="expo.modules.musterandroidupdater.RELEASE_URL"`,
@@ -60,6 +61,17 @@ test('direct release accepts only a unique application-level update endpoint in 
   assert.equal(readApkUpdateChannel(app + activity + androidUpdateMetadata('  ')), null);
   assert.equal(readApkUpdateChannel(app + androidUpdateMetadata()), channelUrl);
   assert.equal(readApkUpdateChannel(app + androidUpdateMetadata() + '\n' + androidUpdateMetadata()), null);
+});
+
+test('two-channel builds require the signed APK to embed the exact stable and Beta endpoints', () => {
+  const stable = '    E: application (line=80)\n' + androidUpdateMetadata();
+  const beta = '\n' + androidUpdateMetadata().replace('updater.RELEASE_URL', 'updater.BETA_RELEASE_URL').replace(channelUrl, betaChannelUrl);
+  assert.doesNotThrow(() => verifyApkUpdateChannels(stable, channelUrl));
+  assert.doesNotThrow(() => verifyApkUpdateChannels(stable + beta, channelUrl, betaChannelUrl));
+  assert.throws(() => verifyApkUpdateChannels(stable + beta, channelUrl), /planned direct update URLs/);
+  assert.throws(() => verifyApkUpdateChannels(stable, channelUrl, betaChannelUrl), /planned direct update URLs/);
+  assert.throws(() => verifyApkUpdateChannels(stable + beta + beta, channelUrl, betaChannelUrl), /planned direct update URLs/);
+  assert.throws(() => verifyApkUpdateChannels(stable + beta, channelUrl, channelUrl), /planned direct update URLs/);
 });
 
 test('direct release rejects development APKs and APKs missing the native runtime or private installer', () => {
@@ -117,6 +129,41 @@ test('release planning derives the next version only from the authenticated prio
   }
 });
 
+test('offline two-channel planning uses one version sequence across stable and Beta', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muster-android-channel-plan-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const previousFile = join(directory, 'stable.jws');
+  const previousBetaFile = join(directory, 'beta.jws');
+  const stableHead = signedManifest(version);
+  const betaRelease = { ...version, versionName: '0.2.2-beta.2', versionCode: 33, sha256: 'dd'.repeat(32) };
+  const betaHead = signedManifest(betaRelease);
+  await Promise.all([writeFile(previousFile, stableHead), writeFile(previousBetaFile, betaHead)]);
+  const options = { url: channelUrl, betaUrl: betaChannelUrl, trust, previousFile, previousBetaFile };
+  const stable = await planDirectRelease({ ...options, versionName: '0.2.2' });
+  const beta = await planDirectRelease({ ...options, channel: 'beta', versionName: '0.2.2-beta.3' });
+  assert.equal(stable.versionCode, 34);
+  assert.equal(beta.versionCode, stable.versionCode);
+  assert.equal(stable.channelUrl, channelUrl);
+  assert.equal(beta.channelUrl, betaChannelUrl);
+  assert.equal(stable.previousManifest, stableHead.toString('ascii'));
+  assert.equal(stable.feeds.previousSiblingManifest, betaHead.toString('ascii'));
+  assert.equal(beta.previousManifest, betaHead.toString('ascii'));
+  assert.equal(beta.feeds.previousSiblingManifest, stableHead.toString('ascii'));
+  const firstBeta = await planDirectRelease({ ...options, channel: 'beta', versionName: '0.2.2-beta.3', previousBetaFile: '-' });
+  assert.equal(firstBeta.versionCode, 30);
+  assert.equal(firstBeta.previousManifest, null);
+  assert.equal((await planDirectRelease({ url: channelUrl, betaUrl: betaChannelUrl, trust, first: true, versionName: '1.0.0' })).versionCode, 1);
+  await assert.rejects(planDirectRelease({ ...options, previousBetaFile: undefined, versionName: '0.2.2' }), /both previous Android manifests/);
+  await assert.rejects(planDirectRelease({ ...options, versionName: '0.2.2-beta.3' }), /stable release channel/);
+  await assert.rejects(planDirectRelease({ ...options, channel: 'beta', versionName: '0.2.2-beta.03' }), /beta release channel/);
+  await assert.rejects(planDirectRelease({ ...options, betaUrl: channelUrl, versionName: '0.2.2' }), /distinct.*same HTTPS origin/);
+  await assert.rejects(planDirectRelease({ ...options, betaUrl: 'https://other.test/android/beta.jws', versionName: '0.2.2' }), /distinct.*same HTTPS origin/);
+  await writeFile(previousBetaFile, stableHead);
+  await assert.rejects(planDirectRelease({ ...options, versionName: '0.2.2' }), /different channel than beta/);
+  await writeFile(previousBetaFile, signedManifest({ ...betaRelease, versionCode: version.versionCode }));
+  await assert.rejects(planDirectRelease({ ...options, versionName: '0.2.2' }), /reuse a version code for different APKs/);
+});
+
 test('release verification rejects unauthentic, externally directed and noncanonical manifests', () => {
   assert.deepEqual(readSignedRelease(signedManifest(version), trust), version);
   const wrongSigner = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -130,6 +177,7 @@ test('isolated build uses the authenticated plan and ignores stale build-version
   const plan = await planDirectRelease({ url: channelUrl, trust, versionName: '0.2.0', first: true });
   const env = {
     MUSTER_ANDROID_UPDATE_URL: 'https://old.test/latest.jws',
+    MUSTER_ANDROID_BETA_UPDATE_URL: 'https://old.test/beta.jws',
     MUSTER_ANDROID_VERSION_CODE: '33',
     MUSTER_MOBILE_VERSION_NAME: '2.0.0',
     MUSTER_ANDROID_KEYSTORE: 'release-fixture.p12',
@@ -138,6 +186,7 @@ test('isolated build uses the authenticated plan and ignores stale build-version
   };
   const buildEnv = directBuildEnvironment(plan, trust, env, true);
   assert.equal(buildEnv.MUSTER_ANDROID_UPDATE_URL, channelUrl);
+  assert.equal(buildEnv.MUSTER_ANDROID_BETA_UPDATE_URL, '');
   assert.equal(buildEnv.MUSTER_ANDROID_VERSION_CODE, '1');
   assert.equal(buildEnv.MUSTER_MOBILE_VERSION_NAME, '0.2.0');
   assert.equal(buildEnv.EXPO_NO_DOTENV, '1');
@@ -145,6 +194,10 @@ test('isolated build uses the authenticated plan and ignores stale build-version
   assert.equal(env.MUSTER_ANDROID_VERSION_CODE, '33');
   assert.throws(() => directBuildEnvironment({ ...plan, versionCode: 33 }, trust, env, false), /follow the signed channel/);
   assert.throws(() => directBuildEnvironment(plan, trust, { ...env, MUSTER_ANDROID_KEYSTORE: '' }, false), /keystore/);
+  const beta = await planDirectRelease({ url: channelUrl, betaUrl: betaChannelUrl, trust, channel: 'beta', versionName: '0.2.0-beta.1', first: true });
+  const betaEnv = directBuildEnvironment(beta, trust, env, false);
+  assert.equal(betaEnv.MUSTER_ANDROID_UPDATE_URL, channelUrl);
+  assert.equal(betaEnv.MUSTER_ANDROID_BETA_UPDATE_URL, betaChannelUrl);
   await assert.rejects(buildDirectRelease({ plan, trust, sourceCommit: 'HEAD' }), /full Android source commit SHA/);
 });
 
@@ -235,13 +288,14 @@ test('APK ELF inspection validates load segments on both 64-bit ABIs', async t =
 });
 
 async function originCandidate(origin, directory, versionCode,
-  { previousManifest = null, fill = versionCode, url = channelUrl, sizeBytes = 4_096, certificate } = {}) {
+  { previousManifest = null, fill = versionCode, url = channelUrl, sizeBytes = 4_096, certificate, feeds, versionName = version.versionName } = {}) {
   await mkdir(directory);
   const bytes = Buffer.alloc(sizeBytes, fill);
   const apkPath = `/android/muster-${versionCode}-${digest(bytes)}.apk`;
-  const release = { ...version, apkPath, sha256: digest(bytes), sizeBytes, versionCode };
+  const release = { ...version, apkPath, sha256: digest(bytes), sizeBytes, versionCode, versionName };
   const manifest = signedManifest(release);
-  const plan = { format: 1, signerSha256: fingerprint, channelUrl: url, versionName: release.versionName, versionCode, previousManifest };
+  const plan = { format: 1, signerSha256: fingerprint, channelUrl: url, versionName: release.versionName, versionCode, previousManifest,
+    ...(feeds ? { feeds } : {}) };
   const approval = Buffer.from(JSON.stringify({ format: 1, plan, manifestSha256: digest(manifest) }));
   const approvalFile = join(directory, 'approval.json');
   const source = join(directory, 'source.apk');
@@ -293,6 +347,60 @@ async function releaseAtHttpsEdge(t, { sizeBytes } = {}) {
   return { ...edge, origin, previous, current, manifestPath,
     verify: phase => verifyOverHttps(current, edge.certificate, phase) };
 }
+
+test('online two-channel planning reads each signed head and tolerates an unpublished sibling', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muster-android-channel-edge-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const edge = await androidReleaseHttpsFixture(directory, t);
+  const betaUrl = new URL('beta.jws', edge.url);
+  const options = { url: edge.url, betaUrl: betaUrl.href, versionName: '0.3.0-beta.1', channel: 'beta',
+    fingerprint, publicKey: trust.key.export({ format: 'pem', type: 'spki' }) };
+  const plan = async () => {
+    const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', `
+      import { createPublicKey } from 'node:crypto';
+      import { planDirectRelease } from ${JSON.stringify(new URL('./android-direct-release.mjs', import.meta.url).href)};
+      const { publicKey, fingerprint, ...options } = JSON.parse(process.argv[1]);
+      console.log(JSON.stringify(await planDirectRelease({ ...options, trust: { key: createPublicKey(publicKey), fingerprint } })));
+    `, JSON.stringify(options)], { env: { ...process.env, NODE_EXTRA_CA_CERTS: edge.certificate } });
+    return JSON.parse(stdout);
+  };
+  await assert.rejects(plan(), /Both Android feeds are empty/);
+  const stableHead = signedManifest(version);
+  edge.ordinary.set(new URL(edge.url).pathname, stableHead);
+  const firstBeta = await plan();
+  assert.equal(firstBeta.versionCode, version.versionCode + 1);
+  assert.equal(firstBeta.previousManifest, null);
+  assert.equal(firstBeta.feeds.previousSiblingManifest, stableHead.toString('ascii'));
+  edge.ordinary.set(betaUrl.pathname, signedManifest({ ...version, versionName: '0.2.2-beta.1', versionCode: 33 }));
+  assert.equal((await plan()).versionCode, 34);
+});
+
+test('stable and Beta cannot activate separate APKs with the same version code, even after a missing head', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'muster-android-dual-activation-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const edge = await androidReleaseHttpsFixture(directory, t);
+  const origin = join(directory, 'origin');
+  const stableUrl = new URL(edge.url);
+  const betaUrl = new URL('beta.jws', stableUrl);
+  const channels = { certificate: edge.certificate, feeds: { stableUrl: stableUrl.href, betaUrl: betaUrl.href, previousSiblingManifest: null } };
+  const stable = await originCandidate(origin, join(directory, 'stable'), 1, { ...channels, url: stableUrl.href });
+  const beta = await originCandidate(origin, join(directory, 'beta'), 1,
+    { ...channels, url: betaUrl.href, fill: 2, versionName: '0.3.0-beta.1' });
+  for (const candidate of [stable, beta]) edge.ordinary.set(candidate.apkPath, candidate.bytes);
+  await Promise.all([stable.stage(), beta.stage()]);
+  const outcomes = await Promise.allSettled([stable.activate(), beta.activate()]);
+  const winner = outcomes.findIndex(outcome => outcome.status === 'fulfilled');
+  assert.notEqual(winner, -1);
+  assert.equal(outcomes.filter(outcome => outcome.status === 'fulfilled').length, 1);
+  assert.match(outcomes[1 - winner].reason.stderr, /sibling Android channel has changed/);
+  const candidates = [stable, beta];
+  const winnerPath = join(origin, [stableUrl, betaUrl][winner].pathname.slice(1));
+  assert.deepEqual(await readFile(winnerPath), candidates[winner].manifest);
+  await rm(winnerPath);
+  await assert.rejects(candidates[1 - winner].activate(), /sibling Android channel already reserved/);
+  await candidates[winner].activate();
+  assert.deepEqual(await readFile(winnerPath), candidates[winner].manifest);
+});
 
 test('asset and live report verified resume from a bounded identity If-Range request', async t => {
   const sizeBytes = 150 * 1024 + 17;

@@ -7,6 +7,7 @@ import {
   downloadAndroidUpdate,
   getAndroidUpdateStatus,
   requestAndroidUpdateInstall,
+  setAndroidUpdateChannel,
 } from './androidUpdate';
 
 const mockRequire = jest.fn();
@@ -38,6 +39,20 @@ test('installs only the offered version through the permission-aware native brid
   await expect(requestAndroidUpdateInstall(-1)).rejects.toThrow('更新版本号无效');
   expect(module.install).toHaveBeenCalledTimes(1);
   expect(module.install).toHaveBeenCalledWith(22);
+});
+
+test('uses the selected update channel snapshot from native and reports rejected changes', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android');
+  const status = { enabled: true, versionCode: 1, versionName: '0.1.0', available: null, downloaded: null, channel: 'beta', canSwitchChannel: true };
+  const setChannel = jest.fn().mockResolvedValueOnce(status).mockRejectedValueOnce(Object.assign(new Error(
+    "Call to function 'MusterAndroidUpdater.setChannel' has been rejected.\n→ Caused by: 更新进行中，请稍后切换。",
+  ), { code: 'ERR_UPDATE_REJECTED' }));
+  mockRequire.mockReturnValue({ setChannel });
+  expect(await setAndroidUpdateChannel('beta')).toEqual(status);
+  expect(setChannel).toHaveBeenCalledWith('beta');
+  await expect(setAndroidUpdateChannel('stable')).rejects.toMatchObject({ message: '更新进行中，请稍后切换。' });
+  mockRequire.mockReturnValue({});
+  await expect(setAndroidUpdateChannel('stable')).rejects.toThrow('此安装渠道不提供更新渠道切换。');
 });
 
 test('shows a single localized rejection and keeps unexpected native diagnostics out of the UI', async () => {

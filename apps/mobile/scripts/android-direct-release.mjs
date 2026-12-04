@@ -17,7 +17,7 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const hexDigest = /^[a-f0-9]{64}$/;
 const commitDigest = /^[a-f0-9]{40}$/;
 const manifestLimit = 16_384;
-const recordLimit = 32_768;
+const recordLimit = 65_536;
 const resumeProbeLimit = 65_536;
 const resumeProbeTimeout = 15_000;
 const checkoutRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -29,6 +29,38 @@ function channelUrl(value) {
     throw new Error('Use the canonical HTTPS .jws URL embedded in the direct APK.');
   }
   return url;
+}
+
+function distinctAndroidFeeds(stableValue, betaValue) {
+  const stable = channelUrl(stableValue);
+  const beta = channelUrl(betaValue);
+  if (stable.origin !== beta.origin || stable.href === beta.href) {
+    throw new Error('Use distinct stable and Beta Android update URLs on the same HTTPS origin.');
+  }
+  return { stable, beta };
+}
+
+function releaseMatchesChannel(versionName, channel) {
+  return channel === 'beta' ? /^\d+\.\d+\.\d+-beta(?:\.[1-9][0-9]*)?$/.test(versionName)
+    : /^\d+\.\d+\.\d+$/.test(versionName);
+}
+
+function signedHead(bytes, trust, channel) {
+  if (!bytes) return null;
+  const release = readSignedRelease(bytes, trust);
+  if (channel && !releaseMatchesChannel(release.versionName, channel)) {
+    throw new Error(`The signed Android manifest describes a release from a different channel than ${channel}.`);
+  }
+  return release;
+}
+
+function lastChannelVersion(stablePrevious, betaPrevious, trust) {
+  const stable = signedHead(stablePrevious, trust, 'stable');
+  const beta = signedHead(betaPrevious, trust, 'beta');
+  if (stable && beta && stable.versionCode === beta.versionCode && stable.sha256 !== beta.sha256) {
+    throw new Error('The Android channel manifests reuse a version code for different APKs.');
+  }
+  return Math.max(stable?.versionCode ?? 0, beta?.versionCode ?? 0);
 }
 
 function immutableApkPath({ versionCode, sha256: digest }) {
@@ -137,21 +169,68 @@ function validatePlan(plan, trust) {
   }
   const url = channelUrl(plan.channelUrl);
   const previous = plan.previousManifest === null ? null : Buffer.from(plan.previousManifest);
-  const previousRelease = previous ? readSignedRelease(previous, trust) : null;
-  const previousVersionCode = previousRelease?.versionCode ?? 0;
-  if (plan.versionCode !== previousVersionCode + 1 || plan.versionCode > maxVersionCode) {
-    throw new Error('The next Android version code must follow the signed channel manifest.');
+  let stableUrl = url;
+  let betaUrl;
+  let sibling;
+  let previousVersionCode;
+  if (plan.feeds === undefined) {
+    previousVersionCode = signedHead(previous, trust)?.versionCode ?? 0;
+  } else {
+    if (!plan.feeds || (plan.feeds.previousSiblingManifest !== null && typeof plan.feeds.previousSiblingManifest !== 'string')) {
+      throw new Error('The Android release plan must include the signed sibling channel head or record it as absent.');
+    }
+    const { stable, beta } = distinctAndroidFeeds(plan.feeds.stableUrl, plan.feeds.betaUrl);
+    const channel = url.href === stable.href ? 'stable' : url.href === beta.href ? 'beta' : undefined;
+    if (!channel) throw new Error('The Android release plan must publish to one of its configured channels.');
+    if (!releaseMatchesChannel(plan.versionName, channel)) throw new Error(`The Android version name must match the ${channel} release channel.`);
+    stableUrl = stable;
+    betaUrl = beta;
+    sibling = {
+      url: channel === 'stable' ? beta : stable,
+      previous: plan.feeds.previousSiblingManifest === null ? null : Buffer.from(plan.feeds.previousSiblingManifest),
+    };
+    previousVersionCode = channel === 'stable' ? lastChannelVersion(previous, sibling.previous, trust)
+      : lastChannelVersion(sibling.previous, previous, trust);
   }
-  return { url, previous, previousVersionCode };
+  if (plan.versionCode !== previousVersionCode + 1 || plan.versionCode > maxVersionCode) {
+    throw new Error('The next Android version code must follow the signed channel manifests.');
+  }
+  return { url, stableUrl, betaUrl, previous, sibling, previousVersionCode };
 }
 
-export async function planDirectRelease({ url, trust, versionName, previousFile, first }) {
-  const channel = channelUrl(url);
-  if (!validReleaseName(versionName) || (previousFile && first)) throw new Error('Invalid version name or ambiguous initial release.');
-  const previous = first ? null : previousFile ? await limitedFile(previousFile, manifestLimit) : await fetchManifest(channel);
-  const previousCode = previous ? readSignedRelease(previous, trust).versionCode : 0;
+const offlineManifest = file => file === '-' ? null : limitedFile(file, manifestLimit);
+
+export async function planDirectRelease({ url, betaUrl, channel = 'stable', trust, versionName, previousFile, previousBetaFile, first }) {
+  if (!validReleaseName(versionName) || ((previousFile || previousBetaFile) && first)) {
+    throw new Error('Invalid version name or ambiguous initial release.');
+  }
+  if (channel !== 'stable' && channel !== 'beta') throw new Error('Use Android release channel stable or beta.');
+  let endpoint;
+  let previous;
+  let previousCode;
+  let feeds;
+  if (betaUrl === undefined) {
+    if (channel === 'beta' || previousBetaFile || previousFile === '-') throw new Error('Configure a Beta update URL to plan two Android channels.');
+    endpoint = channelUrl(url);
+    previous = first ? null : previousFile ? await limitedFile(previousFile, manifestLimit) : await fetchManifest(endpoint);
+    previousCode = signedHead(previous, trust)?.versionCode ?? 0;
+  } else {
+    const { stable, beta } = distinctAndroidFeeds(url, betaUrl);
+    if (!releaseMatchesChannel(versionName, channel)) throw new Error(`The Android version name must match the ${channel} release channel.`);
+    if (!!previousFile !== !!previousBetaFile) throw new Error('Offline planning requires both previous Android manifests. Use - for an absent channel.');
+    const [stablePrevious, betaPrevious] = first ? [null, null] : previousFile
+      ? await Promise.all([offlineManifest(previousFile), offlineManifest(previousBetaFile)])
+      : await Promise.all([fetchManifest(stable, { allowMissing: true }), fetchManifest(beta, { allowMissing: true })]);
+    if (!first && !stablePrevious && !betaPrevious) throw new Error('Both Android feeds are empty. Use --first-release to initialize them.');
+    endpoint = channel === 'stable' ? stable : beta;
+    previous = channel === 'stable' ? stablePrevious : betaPrevious;
+    const previousSibling = channel === 'stable' ? betaPrevious : stablePrevious;
+    previousCode = lastChannelVersion(stablePrevious, betaPrevious, trust);
+    feeds = { stableUrl: stable.href, betaUrl: beta.href, previousSiblingManifest: previousSibling?.toString('ascii') ?? null };
+  }
   const plan = {
-    format: 1, channelUrl: channel.href, signerSha256: trust.fingerprint, previousManifest: previous?.toString('ascii') ?? null,
+    format: 1, channelUrl: endpoint.href, signerSha256: trust.fingerprint, previousManifest: previous?.toString('ascii') ?? null,
+    ...(feeds ? { feeds } : {}),
     versionName, versionCode: previousCode + 1,
   };
   validatePlan(plan, trust);
@@ -160,8 +239,8 @@ export async function planDirectRelease({ url, trust, versionName, previousFile,
 
 export async function prepareDirectRelease({ plan, trust, apk, directory, sourceCommit, signingEnv }) {
   if (sourceCommit !== undefined && !commitDigest.test(sourceCommit)) throw new Error('Use a full Android source commit SHA.');
-  const { url, previousVersionCode } = validatePlan(plan, trust);
-  const inspected = await inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl: url.href });
+  const { stableUrl, betaUrl, previousVersionCode } = validatePlan(plan, trust);
+  const inspected = await inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl: stableUrl.href, betaChannelUrl: betaUrl?.href });
   if (inspected.versionCode !== plan.versionCode || inspected.versionName !== plan.versionName ||
       inspected.signerSha256 !== trust.fingerprint) {
     throw new Error('APK version or signer does not match the reviewed Android release plan.');
@@ -213,14 +292,15 @@ export function directBuildCommands(android, npmCli, offline, platform = process
 }
 
 export function directBuildEnvironment(plan, trust, env, offline) {
-  const { url } = validatePlan(plan, trust);
+  const { stableUrl, betaUrl } = validatePlan(plan, trust);
   if (!env.MUSTER_ANDROID_KEYSTORE || !env.MUSTER_ANDROID_KEYSTORE_PASSWORD || !env.MUSTER_ANDROID_KEY_ALIAS) {
     throw new Error('Configure the Android release keystore, password and alias before starting the build.');
   }
   return {
     ...env, EXPO_NO_DOTENV: '1',
     ...(offline ? { EXPO_OFFLINE: '1' } : {}),
-    MUSTER_ANDROID_UPDATE_URL: url.href,
+    MUSTER_ANDROID_UPDATE_URL: stableUrl.href,
+    MUSTER_ANDROID_BETA_UPDATE_URL: betaUrl?.href ?? '',
     MUSTER_ANDROID_VERSION_CODE: String(plan.versionCode),
     MUSTER_MOBILE_VERSION_NAME: plan.versionName,
     MUSTER_ANDROID_KEYSTORE: resolve(env.MUSTER_ANDROID_KEYSTORE),
@@ -272,7 +352,8 @@ async function approvedRelease({ approvalFile, approvalDigest, trust }, live = f
       (approval.sourceCommit !== undefined && (typeof approval.sourceCommit !== 'string' || !commitDigest.test(approval.sourceCommit)))) {
     throw new Error('Invalid Android release approval record.');
   }
-  const { url, previous, previousVersionCode } = validatePlan(approval.plan, trust);
+  const feeds = validatePlan(approval.plan, trust);
+  const { url } = feeds;
   const directory = dirname(approvalFile);
   const manifest = live ? await fetchManifest(url) : await limitedFile(join(directory, 'latest.jws'), manifestLimit);
   if (sha256(manifest) !== approval.manifestSha256) throw new Error('Manifest bytes differ from the approved manifest.');
@@ -281,11 +362,11 @@ async function approvedRelease({ approvalFile, approvalDigest, trust }, live = f
       release.apkPath !== immutableApkPath(release)) {
     throw new Error('Manifest version or immutable APK path differs from the approved plan.');
   }
-  return { approval, url, previous, previousVersionCode, manifest, release, apk: join(directory, basename(release.apkPath)) };
+  return { approval, ...feeds, manifest, release, apk: join(directory, basename(release.apkPath)) };
 }
 
-async function verifyLocalApk({ apk, release, url, previousVersionCode }) {
-  const inspected = await inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl: url.href });
+async function verifyLocalApk({ apk, release, stableUrl, betaUrl, previousVersionCode }) {
+  const inspected = await inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl: stableUrl.href, betaChannelUrl: betaUrl?.href });
   if (inspected.signerSha256 !== release.signerSha256 || inspected.versionCode !== release.versionCode ||
       inspected.versionName !== release.versionName || inspected.sha256 !== release.sha256 || inspected.sizeBytes !== release.sizeBytes) {
     throw new Error('Local signed APK differs from the approved manifest.');
@@ -302,9 +383,10 @@ export async function stageDirectRelease(options) {
 }
 
 export async function activateDirectRelease(options) {
-  const { url, previous, manifest, release } = await approvedRelease(options);
+  const { url, previous, sibling, manifest, release } = await approvedRelease(options);
   const manifestPath = await activateAndroidOrigin({ origin: options.origin, pathname: url.pathname, apkPath: release.apkPath,
     manifest, previous, versionCode: release.versionCode, readVersionCode: bytes => readSignedRelease(bytes, options.trust).versionCode,
+    sibling: sibling && { pathname: sibling.url.pathname, previous: sibling.previous },
     verify: async file => {
       await verifyArtifact(createReadStream(file), release);
       await verifyPublicApk(url, release);
@@ -390,16 +472,20 @@ export async function verifyDirectRelease(options) {
   const { phase } = options;
   if (!['local', 'asset', 'live'].includes(phase)) throw new Error('Use verification phase local, asset or live.');
   const candidate = await approvedRelease(options, phase === 'live');
-  const { approval, url, previous, release } = candidate;
+  const { approval, url, previous, sibling, release } = candidate;
   let resumeVerified;
   if (phase === 'local') {
     await verifyLocalApk(candidate);
   } else if (phase === 'asset') {
     resumeVerified = await verifyPublicApk(url, release);
-    const current = await fetchManifest(url, { allowMissing: previous === null });
-    if ((previous === null) !== (current === null) || (previous && !previous.equals(current))) {
-      throw new Error('The current channel has changed. Plan again before activating this release.');
-    }
+    const feeds = sibling ? [{ url, previous }, sibling] : [{ url, previous }];
+    await Promise.all(feeds.map(async ({ url: endpoint, previous: approved }) => {
+      const current = await fetchManifest(endpoint, { allowMissing: approved === null });
+      if (approved === null ? current !== null : !approved.equals(current)) {
+        const feed = endpoint === url ? 'current' : 'sibling Android';
+        throw new Error(`The ${feed} channel has changed. Plan again before activating this release.`);
+      }
+    }));
   } else {
     await verifyPublicManifest(url, approval.manifestSha256);
     resumeVerified = await verifyPublicApk(url, release);
@@ -414,11 +500,12 @@ export async function verifyDirectRelease(options) {
 
 const optionTypes = {
   cert: 'string', 'channel-url': 'string', 'version-name': 'string', 'previous-manifest': 'string', 'first-release': 'boolean',
+  'beta-channel-url': 'string', channel: 'string', 'previous-beta-manifest': 'string',
   plan: 'string', apk: 'string', 'output-dir': 'string', approval: 'string', 'approval-sha256': 'string', phase: 'string',
   commit: 'string', offline: 'boolean', 'origin-dir': 'string',
 };
 const commandOptions = {
-  plan: [['cert', 'channel-url', 'version-name'], ['previous-manifest', 'first-release']],
+  plan: [['cert', 'channel-url', 'version-name'], ['beta-channel-url', 'channel', 'previous-manifest', 'previous-beta-manifest', 'first-release']],
   prepare: [['cert', 'plan', 'apk', 'output-dir'], []],
   build: [['cert', 'plan', 'commit', 'output-dir'], ['offline']],
   stage: [['cert', 'approval', 'approval-sha256', 'origin-dir'], []],
@@ -437,7 +524,8 @@ async function main([command, ...args]) {
   const trust = parseCertificate(await limitedFile(values.cert, manifestLimit));
   if (command === 'plan') {
     return planDirectRelease({ url: values['channel-url'], trust, versionName: values['version-name'],
-      previousFile: values['previous-manifest'], first: values['first-release'] });
+      betaUrl: values['beta-channel-url'], channel: values.channel,
+      previousFile: values['previous-manifest'], previousBetaFile: values['previous-beta-manifest'], first: values['first-release'] });
   }
   if (command === 'prepare' || command === 'build') {
     const plan = JSON.parse((await limitedFile(values.plan, recordLimit)).toString('utf8'));

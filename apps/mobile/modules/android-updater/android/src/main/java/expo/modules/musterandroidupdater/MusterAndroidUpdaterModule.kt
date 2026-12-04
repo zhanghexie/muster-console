@@ -77,6 +77,7 @@ class MusterAndroidUpdaterModule : Module() {
 
     AsyncFunction("getStatus") Coroutine { -> status() }
     AsyncFunction("check") Coroutine { -> checkUpdate() }
+    AsyncFunction("setChannel") Coroutine { channel: String -> setChannel(channel) }
     AsyncFunction("download") Coroutine { versionCode: Int -> download(versionCode) }
     AsyncFunction("install") Coroutine { versionCode: Int -> requestInstall(versionCode) }
     AsyncFunction("openPermissionSettings") Coroutine { -> openPermissionSettings() }
@@ -86,14 +87,28 @@ class MusterAndroidUpdaterModule : Module() {
     updateStatus.read { statusLocked(housekeeping = true) }.display()
   }
 
-  private fun statusLocked(installed: InstalledUpdateApp = installedUpdateApp(context), housekeeping: Boolean = false): UpdateStatusSnapshot {
+  private fun statusLocked(installed: InstalledUpdateApp = cache.selected(installedUpdateApp(context)), housekeeping: Boolean = false): UpdateStatusSnapshot {
     if (housekeeping) clearInterruptedSession()
     val offer = cache.offered(installed)
     if (housekeeping) cache.discardStalePartial(installed, offer)
-    return UpdateStatusSnapshot(installed, offer, cache.ready(installed))
+    return UpdateStatusSnapshot(installed, offer, cache.ready(installed, offer), installing = install != null)
   }
 
   private fun loadStatus(): UpdateStatusSnapshot = updateStatus.load { statusLocked(housekeeping = true) }
+
+  private suspend fun setChannel(raw: String): Map<String, Any?> = withContext(Dispatchers.IO) {
+    val channel = UpdateChannel.fromId(raw) ?: throw UpdateRejected("更新渠道无效。")
+    if (!work.tryLock()) throw UpdateRejected("正在处理应用更新，请稍后切换渠道。")
+    try {
+      val snapshot = loadStatus()
+      val installed = snapshot.installed
+      if (!installed.canSwitchChannel) throw UpdateRejected("此安装包不支持切换更新渠道。")
+      if (installed.channel == channel) return@withContext snapshot.display()
+      if (install != null) throw UpdateRejected("请完成或取消 Android 安装后再切换渠道。")
+      cache.selectChannel(channel)
+      loadStatus().display()
+    } finally { work.unlock() }
+  }
 
   private suspend fun checkUpdate(): Map<String, Any>? = withContext(Dispatchers.IO) {
     work.withLock {
@@ -101,8 +116,12 @@ class MusterAndroidUpdaterModule : Module() {
       val endpoint = installed.manifestUrl
       if (!installed.enabled || endpoint == null) return@withLock null
       val operation = coroutineContext
-      val signed = networkFailure { cache.parse(readManifest(endpoint) { operation.ensureActive() }, installed) }
-      cache.remember(signed, endpoint)
+      val offers = readChannelOffers(installed.feeds()) { feed ->
+        val signed = cache.parse(readManifest(feed.url) { operation.ensureActive() }, installed)
+        requireReleaseInFeed(signed.release, feed.channel, installed.canSwitchChannel)
+        signed
+      }
+      val signed = cache.remember(offers, endpoint)
       val release = signed.release
       if (release.versionCode <= installed.versionCode) {
         cache.discardStalePartial(installed, null)

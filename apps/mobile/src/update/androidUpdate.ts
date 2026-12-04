@@ -7,6 +7,8 @@ export interface AndroidUpdateRelease {
   sizeBytes: number;
 }
 
+export type AndroidUpdateChannel = 'stable' | 'beta';
+
 export interface AndroidUpdateStatus {
   enabled: boolean;
   versionCode: number;
@@ -15,6 +17,9 @@ export interface AndroidUpdateStatus {
   downloaded: AndroidUpdateRelease | null;
   downloading?: AndroidUpdateProgress | null;
   downloadFailure?: { versionCode: number; message: string } | null;
+  channel?: AndroidUpdateChannel;
+  canSwitchChannel?: boolean;
+  installing?: boolean;
 }
 
 export interface AndroidUpdateProgress {
@@ -45,6 +50,7 @@ type UpdateEvents = {
 interface UpdateModule {
   addListener<K extends keyof UpdateEvents>(event: K, listener: UpdateEvents[K]): { remove(): void };
   getStatus(): Promise<AndroidUpdateStatus>;
+  setChannel?(channel: AndroidUpdateChannel): Promise<AndroidUpdateStatus>;
   check(): Promise<AndroidUpdateRelease | null>;
   download(versionCode: number): Promise<AndroidUpdateRelease>;
   install(versionCode: number): Promise<AndroidUpdateInstallResult>;
@@ -85,6 +91,12 @@ async function nativeRequest<T>(request: Promise<T>, fallback: string): Promise<
 
 export async function getAndroidUpdateStatus(): Promise<AndroidUpdateStatus> {
   return optionalUpdater()?.getStatus() ?? disabled;
+}
+
+export async function setAndroidUpdateChannel(channel: AndroidUpdateChannel): Promise<AndroidUpdateStatus> {
+  const module = updater();
+  if (!module.setChannel) throw new Error('此安装渠道不提供更新渠道切换。');
+  return nativeRequest(module.setChannel(channel), '无法切换更新渠道，请稍后再试。');
 }
 
 export async function checkAndroidUpdate(): Promise<AndroidUpdateRelease | null> {

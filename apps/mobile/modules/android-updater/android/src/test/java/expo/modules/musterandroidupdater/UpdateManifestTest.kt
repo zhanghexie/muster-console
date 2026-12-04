@@ -4,8 +4,10 @@ import android.content.SharedPreferences
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.IOException
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import java.security.KeyPairGenerator
@@ -85,22 +87,7 @@ class UpdateManifestTest {
     val directory = Files.createTempDirectory("muster-apk-offer-test-").toFile()
     val written = mutableMapOf<String, Any?>("highest" to 8, "digest" to expectedHash)
     var commits = 0
-    val preferences = interfaceMock(SharedPreferences::class.java) { _, method, args ->
-      when (method) {
-        "getInt", "getString" -> written[args[0] as String] ?: args[1]
-        "edit" -> {
-          val pending = mutableMapOf<String, Any?>()
-          interfaceMock(SharedPreferences.Editor::class.java) { editor, action, arguments ->
-            when (action) {
-              "putInt", "putString" -> editor.also { pending[arguments[0] as String] = arguments[1] }
-              "commit" -> true.also { commits++; written.putAll(pending) }
-              else -> error("Unexpected editor method: $action")
-            }
-          }
-        }
-        else -> error("Unexpected preferences method: $method")
-      }
-    }
+    val preferences = memoryPreferences(written) { commits++ }
     try {
       fun parse(envelope: String) = parseVerifiedManifest(envelope, trusted.public, fingerprint, packageName)
       val envelope = sign()
@@ -108,7 +95,7 @@ class UpdateManifestTest {
       val endpoint = releaseOrigin("https://updates.example.test/android/latest.jws")
       val release = parse(envelope)
       val identity = ApkDownloadIdentity(release, verifiedApkUrl(endpoint, release.apkPath))
-      cache.remember(SignedUpdate(release, envelope), endpoint)
+      cache.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(release, envelope))), endpoint)
       val restored = written["offer"] as String
       assertEquals(parse(envelope), parse(restored))
       assertEquals(8, written["highest"])
@@ -121,17 +108,114 @@ class UpdateManifestTest {
       assertFalse(replacement.partial.file.exists())
       replacement.partial.beginFull(identity, "\"original\"")
       replacement.partial.file.writeBytes(byteArrayOf(1, 2, 3))
-      replacement.remember(SignedUpdate(parse(restored), restored), endpoint)
+      replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(restored), restored))), endpoint)
       assertEquals(ApkResume(3L, "\"original\""), replacement.partial.begin(identity))
       val rollback = sign(payload().put("versionCode", 7))
-      assertThrows(UpdateRejected::class.java) { replacement.remember(SignedUpdate(parse(rollback), rollback), endpoint) }
+      assertThrows(UpdateRejected::class.java) {
+        replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(rollback), rollback))), endpoint)
+      }
       assertEquals(ApkResume(3L, "\"original\""), replacement.partial.begin(identity))
       assertEquals(envelope, written["offer"])
       assertEquals(1, commits)
       val newer = sign(payload().put("versionCode", 9))
-      replacement.remember(SignedUpdate(parse(newer), newer), endpoint)
+      replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(newer), newer))), endpoint)
       assertFalse(replacement.partial.file.exists())
       assertEquals(2, commits)
+    } finally { directory.deleteRecursively() }
+  }
+
+  @Test fun acceptsOnlyDistinctFeedsOnTheSameOriginAndKeepsLegacyDefaults() {
+    val stable = releaseOrigin("https://updates.example.test/android/latest.jws")
+    val beta = "https://UPDATES.example.test:443/android/beta.jws"
+    assertEquals(beta, configuredBetaManifest(stable, beta).toString())
+    for (url in listOf("https://updates.example.test/android/./latest.jws", "https://updates.example.test:8443/beta.jws",
+      "https://other.example.test/beta.jws", "http://updates.example.test/beta.jws")) {
+      assertThrows(UpdateRejected::class.java) { configuredBetaManifest(stable, url) }
+    }
+    assertEquals(UpdateChannel.STABLE, defaultUpdateChannel("0.1.0-beta.2", betaConfigured = false))
+    assertEquals(UpdateChannel.STABLE, defaultUpdateChannel("0.1.0", betaConfigured = true))
+    assertEquals(UpdateChannel.BETA, defaultUpdateChannel("0.1.0-beta.2", betaConfigured = true))
+    assertEquals(UpdateChannel.BETA, defaultUpdateChannel("0.1.0-beta", betaConfigured = true))
+  }
+
+  @Test fun separatesPrereleaseAndStableFeedsForDualChannelBuilds() {
+    val stable = channelOffer(UpdateChannel.STABLE, 9, "0.1.9").signed.release
+    val beta = channelOffer(UpdateChannel.BETA, 10, "0.1.10-beta.1").signed.release
+    requireReleaseInFeed(stable, UpdateChannel.STABLE, dualChannel = true)
+    requireReleaseInFeed(beta, UpdateChannel.BETA, dualChannel = true)
+    requireReleaseInFeed(beta, UpdateChannel.STABLE, dualChannel = false)
+    assertThrows(UpdateRejected::class.java) { requireReleaseInFeed(beta, UpdateChannel.STABLE, dualChannel = true) }
+    assertThrows(UpdateRejected::class.java) { requireReleaseInFeed(stable, UpdateChannel.BETA, dualChannel = true) }
+  }
+
+  @Test fun betaPicksTheNewerReleaseAndRejectsAConflictingVersionCode() {
+    val stable = channelOffer(UpdateChannel.STABLE, 12, "0.1.12")
+    val beta = channelOffer(UpdateChannel.BETA, 11, "0.1.12-beta.1")
+    assertEquals(stable, newestChannelOffer(listOf(stable, beta)))
+    val nextBeta = channelOffer(UpdateChannel.BETA, 13, "0.1.13-beta.1")
+    assertEquals(nextBeta, newestChannelOffer(listOf(stable, nextBeta)))
+    val conflicting = channelOffer(UpdateChannel.BETA, 12, "0.1.12-beta.2", "54".repeat(32))
+    assertThrows(UpdateRejected::class.java) { newestChannelOffer(listOf(stable, conflicting)) }
+  }
+
+  @Test fun onlyUnavailableFeedsCanFallBackToASignedSibling() {
+    val stable = ManifestFeed(UpdateChannel.STABLE, releaseOrigin("https://updates.test/latest.jws"))
+    val beta = ManifestFeed(UpdateChannel.BETA, releaseOrigin("https://updates.test/beta.jws"))
+    val signed = channelOffer(UpdateChannel.STABLE, 12, "0.1.12").signed
+    for (failure in listOf(ManifestNotPublished(), IOException("Network unavailable"))) {
+      assertEquals(listOf(FeedOffer(UpdateChannel.STABLE, signed)), readChannelOffers(listOf(stable, beta)) {
+        if (it == beta) throw failure
+        signed
+      })
+    }
+    val notPublished = assertThrows(UpdateRejected::class.java) {
+      readChannelOffers(listOf(stable, beta)) { throw ManifestNotPublished() }
+    }
+    val network = assertThrows(UpdateRejected::class.java) {
+      readChannelOffers(listOf(stable, beta)) { if (it == beta) throw IOException() else throw ManifestNotPublished() }
+    }
+    assertFalse(notPublished.message == network.message)
+    assertThrows(UpdateRejected::class.java) {
+      readChannelOffers(listOf(stable, beta)) { if (it == beta) throw UpdateRejected("无效签名") else signed }
+    }
+  }
+
+  @Test fun switchingChannelsClearsTheOldCandidateAndPreservesSeparateVersionFloors() {
+    val directory = Files.createTempDirectory("muster-apk-channels-test-").toFile()
+    val written = mutableMapOf<String, Any?>()
+    val preferences = memoryPreferences(written)
+    val endpoint = releaseOrigin("https://updates.example.test/android/latest.jws")
+    val stable = channelOffer(UpdateChannel.STABLE, 9, "0.1.9")
+    val beta = channelOffer(UpdateChannel.BETA, 12, "0.1.12-beta.1", "34".repeat(32))
+    try {
+      val cache = UpdateCache(preferences, directory)
+      assertEquals(beta.signed, cache.remember(listOf(stable, beta), endpoint))
+      assertEquals(9, written["highest"])
+      assertEquals(12, written["highest.beta"])
+      assertEquals("beta", written["offerFeed"])
+
+      val identity = ApkDownloadIdentity(beta.signed.release, verifiedApkUrl(endpoint, beta.signed.release.apkPath))
+      cache.partial.begin(identity)
+      cache.partial.file.writeBytes(ByteArray(2048))
+      cache.saveDownloaded(beta.signed)
+      cache.partial.beginFull(identity, "\"candidate\"")
+      cache.partial.file.writeBytes(ByteArray(321))
+
+      cache.selectChannel(UpdateChannel.STABLE)
+      assertEquals("stable", written["channel"])
+      assertNull(written["offer"])
+      assertNull(written["offerFeed"])
+      assertFalse(cache.file().exists())
+      assertFalse(cache.partial.file.exists())
+
+      val restored = UpdateCache(preferences, directory)
+      val stableBelowBeta = channelOffer(UpdateChannel.STABLE, 11, "0.1.11")
+      assertEquals(stableBelowBeta.signed, restored.remember(listOf(stableBelowBeta), endpoint))
+      assertThrows(UpdateRejected::class.java) { restored.remember(listOf(stable), endpoint) }
+      assertThrows(UpdateRejected::class.java) {
+        restored.remember(listOf(channelOffer(UpdateChannel.STABLE, 12, "0.1.12")), endpoint)
+      }
+      assertEquals(12, written["highest.beta"])
     } finally { directory.deleteRecursively() }
   }
 
@@ -166,4 +250,32 @@ class UpdateManifestTest {
     requireNotNull(type.cast(Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { self, method, args ->
       handle(self, method.name, args ?: emptyArray())
     }))
+
+  private fun channelOffer(feed: UpdateChannel, code: Int, name: String, hash: String = expectedHash): FeedOffer {
+    val envelope = sign(payload().put("versionCode", code).put("versionName", name).put("sha256", hash))
+    val release = parseVerifiedManifest(envelope, trusted.public, fingerprint, packageName)
+    return FeedOffer(feed, SignedUpdate(release, envelope))
+  }
+
+  private fun memoryPreferences(written: MutableMap<String, Any?>, committed: () -> Unit = {}): SharedPreferences =
+    interfaceMock(SharedPreferences::class.java) { _, method, args ->
+      when (method) {
+        "getInt", "getString" -> written[args[0] as String] ?: args[1]
+        "edit" -> {
+          val pending = mutableMapOf<String, Any?>()
+          interfaceMock(SharedPreferences.Editor::class.java) { editor, action, arguments ->
+            when (action) {
+              "putInt", "putString" -> editor.also { pending[arguments[0] as String] = arguments[1] }
+              "remove" -> editor.also { pending[arguments[0] as String] = null }
+              "commit" -> true.also {
+                pending.forEach { (key, value) -> if (value == null) written.remove(key) else written[key] = value }
+                committed()
+              }
+              else -> error("Unexpected editor method: $action")
+            }
+          }
+        }
+        else -> error("Unexpected preferences method: $method")
+      }
+    }
 }

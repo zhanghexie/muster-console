@@ -90,12 +90,20 @@ async function writeSyncedManifest(file, manifest, mode) {
   } finally { await output.close(); }
 }
 
-export async function activateAndroidOrigin({ origin, pathname, apkPath, manifest, previous, versionCode, readVersionCode, verify }) {
+const reservationPath = (destination, pathname) =>
+  join(dirname(destination), `.muster-version-${createHash('sha256').update(pathname).digest('hex')}.jws`);
+
+function matchesPrevious(current, previous) {
+  return previous === null ? current === null : current?.equals(previous);
+}
+
+export async function activateAndroidOrigin({ origin, pathname, apkPath, manifest, previous, versionCode, readVersionCode, verify, sibling }) {
   const { root, destination } = await originPath(origin, pathname);
   const { destination: asset } = await originPath(root, apkPath);
+  const siblingFile = sibling && (await originPath(root, sibling.pathname)).destination;
+  if (siblingFile === destination) throw new Error('Android channel paths must use different manifests.');
   await verifiedStoredAsset(asset, verify);
-  const channelId = createHash('sha256').update(pathname).digest('hex');
-  const reservation = join(dirname(destination), `.muster-version-${channelId}.jws`);
+  const reservation = reservationPath(destination, pathname);
   const scratch = await mkdtemp(join(dirname(destination), '.muster-activation-'));
   try {
     const temporary = join(scratch, 'latest.jws');
@@ -118,12 +126,21 @@ export async function activateAndroidOrigin({ origin, pathname, apkPath, manifes
       const alreadyLive = current?.equals(manifest);
       const sameReservation = reserved?.equals(manifest);
       const restoring = sameReservation && (!current || readVersionCode(current) < versionCode);
-      const previousMatches = previous === null ? current === null : current?.equals(previous);
-      if (!alreadyLive && !restoring && !previousMatches) {
+      if (!alreadyLive && !restoring && !matchesPrevious(current, previous)) {
         throw new Error('The current channel has changed. Plan again before activating this release.');
       }
       if (versionCode < reservedVersion || (versionCode === reservedVersion && !sameReservation)) {
         throw new Error(`Android version code has already been reserved through ${reservedVersion}. Restore the original approved release before planning again.`);
+      }
+      if (siblingFile && !alreadyLive && !restoring) {
+        const siblingHead = currentManifest(siblingFile);
+        if (!matchesPrevious(siblingHead, sibling.previous)) {
+          throw new Error('The sibling Android channel has changed. Plan again before activating this release.');
+        }
+        const siblingReserved = currentManifest(reservationPath(siblingFile, sibling.pathname));
+        if (siblingReserved && versionCode <= readVersionCode(siblingReserved)) {
+          throw new Error('The sibling Android channel already reserved this version code. Restore its approved release before planning again.');
+        }
       }
       // Reserve the exact signed bytes first. If the process stops before the
       // public rename, the same reviewed release can safely finish activation.

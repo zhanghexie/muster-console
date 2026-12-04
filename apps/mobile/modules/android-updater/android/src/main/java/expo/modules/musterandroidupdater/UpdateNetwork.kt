@@ -26,7 +26,10 @@ private val RETRYABLE_APK_STATUSES = setOf(408, 429, 500, 502, 503, 504)
 private class ApkDownloadInterrupted(message: String) : Exception(message)
 
 internal fun readManifest(url: URI, checkActive: () -> Unit): String = connection(url, ::httpsConnection) { request ->
-  if (request.responseCode != 200 || !identityEncoding(request.contentEncoding)) throw UpdateRejected(UNAVAILABLE)
+  val status = request.responseCode
+  if (status == 404) throw ManifestNotPublished()
+  if (status in RETRYABLE_APK_STATUSES) throw IOException(UNAVAILABLE)
+  if (status != 200 || !identityEncoding(request.contentEncoding)) throw UpdateRejected(UNAVAILABLE)
   if (request.contentLengthLong > MAX_MANIFEST_BYTES) throw UpdateRejected("更新清单超出大小限制。")
   request.inputStream.use { input ->
     val output = ByteArrayOutputStream()

@@ -23,11 +23,15 @@ internal data class UpdateStatusSnapshot(
   val downloaded: SignedUpdate?,
   val downloading: UpdateDownloadProgress? = null,
   val downloadFailure: UpdateDownloadFailure? = null,
+  val installing: Boolean = false,
 ) {
   fun display(): Map<String, Any?> = mapOf(
     "enabled" to installed.enabled,
     "versionCode" to installed.versionCode.toDouble(),
     "versionName" to installed.versionName,
+    "channel" to installed.channel.id,
+    "canSwitchChannel" to installed.canSwitchChannel,
+    "installing" to installing,
     "available" to offered?.release?.display(),
     "downloaded" to downloaded?.release?.display(),
     "downloading" to downloading?.display(),
