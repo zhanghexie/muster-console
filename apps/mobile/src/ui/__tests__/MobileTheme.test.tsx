@@ -1,6 +1,6 @@
 import { renderHook } from '@testing-library/react-native';
 import { toneColors } from '../Primitives';
-import { useMobileTheme } from '../theme';
+import { frostedMaterial, useMobileTheme } from '../theme';
 
 let mockColorScheme: 'light' | 'dark';
 jest.mock('@expo/vector-icons/Ionicons', () => () => null);
@@ -29,6 +29,23 @@ test.each(['light', 'dark'] as const)('keeps %s app colors neutral and primary t
   ];
   for (const { text, fill } of textPairs) {
     const [dark, light] = [luminance(text), luminance(fill)].sort((a, b) => a - b);
+    expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(4.5);
+  }
+});
+
+test.each(['light', 'dark'] as const)('keeps %s glass controls readable over high-contrast content', scheme => {
+  mockColorScheme = scheme;
+  const { result } = renderHook(useMobileTheme);
+  const { colors } = result.current;
+  const farthestBackground = scheme === 'dark' ? 255 : 0;
+  const background = frostedMaterial(colors);
+  for (const fill of [background.fill, background.fallback]) {
+    const [r, g, b, alpha] = fill.slice(5, -1).split(',').map(Number);
+    expect(r).toBe(g);
+    expect(g).toBe(b);
+    expect(alpha).toBeLessThan(1);
+    const composite = Math.round(r * alpha + farthestBackground * (1 - alpha));
+    const [dark, light] = [luminance(colors.secondary), luminance(`#${composite.toString(16).padStart(2, '0')}`)].sort((a, b) => a - b);
     expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(4.5);
   }
 });

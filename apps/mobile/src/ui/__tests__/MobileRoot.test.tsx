@@ -89,7 +89,7 @@ function opened(hostId: string, kind: 'agent' | 'worker' = 'worker', messages: M
     data: { ...conversation, type: 'thread', messages, canSend: true } };
 }
 
-test('recent conversations are schedulers, contacts are grouped by device, and board filters all conversations', () => {
+test('recent conversations are schedulers, workspaces are grouped by device, and board filters all conversations', () => {
   const model = makeModel();
   render(<MobileRoot model={model} />);
   expect(screen.getByTestId('nav-recent')).toBeSelected();
@@ -99,6 +99,7 @@ test('recent conversations are schedulers, contacts are grouped by device, and b
   expect(screen.queryByText('排查连接')).toBeNull();
 
   fireEvent.press(screen.getByTestId('nav-contacts'));
+  expect(screen.getByRole('tab', { name: '工作区' })).toBeSelected();
   expect(screen.getByTestId('contacts-feed')).toHaveProp('overScrollMode', 'never');
   expect(screen.getByText('从未对话')).toBeOnTheScreen();
   expect(screen.getByText('离线')).toBeOnTheScreen();
@@ -118,6 +119,70 @@ test('recent conversations are schedulers, contacts are grouped by device, and b
   expect(screen.queryByText('排查连接')).toBeNull();
   fireEvent.press(screen.getByTestId('worker-remote-shared'));
   expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'worker', id: 'shared' });
+});
+
+test('recent and board message previews flatten line breaks and truncate after one line', () => {
+  const preview = '  第一行\n\n第二行\t第三行  ';
+  const model = makeModel({ devices: [{ ...hosts[0], agents: [{ ...recent, preview }] }] });
+  render(<MobileRoot model={model} />);
+  expect(within(screen.getByTestId('recent-desk-p')).getByText('第一行 第二行 第三行')).toHaveProp('numberOfLines', 1);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  expect(within(screen.getByTestId('board-agent-desk-p')).getByText('第一行 第二行 第三行')).toHaveProp('numberOfLines', 1);
+});
+
+test('board combines device, workspace and status filters without merging equal workspace IDs across hosts', () => {
+  const model = makeModel({ devices: [{
+    ...hosts[0], conversations: [work, { ...work, target: { kind: 'worker', id: 'elsewhere' }, workspaceId: 'elsewhere',
+      workspaceName: '另一个工作区', title: '另一个工作区的会话' }],
+  }, hosts[1]] });
+  render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  const remoteProduct = screen.getByRole('checkbox', { name: '产品，家里电脑' });
+  expect(remoteProduct).not.toBeChecked();
+  fireEvent.press(remoteProduct);
+  expect(screen.getByRole('checkbox', { name: '产品，家里电脑' })).toBeChecked();
+  fireEvent.press(screen.getByTestId('board-scope-close'));
+  expect(screen.queryByTestId('board-agent-desk-p')).toBeNull();
+  expect(screen.getByTestId('board-agent-remote-p')).toBeOnTheScreen();
+
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  fireEvent.press(screen.getByLabelText('工作电脑'));
+  expect(screen.queryByRole('checkbox', { name: '产品，家里电脑' })).toBeNull();
+  fireEvent.press(screen.getByRole('checkbox', { name: '产品，工作电脑' }));
+  fireEvent.press(screen.getByTestId('board-scope-close'));
+  expect(screen.getByTestId('board-agent-desk-p')).toBeOnTheScreen();
+  expect(screen.queryByTestId('board-agent-remote-p')).toBeNull();
+  expect(screen.queryByTestId('worker-desk-elsewhere')).toBeNull();
+
+  fireEvent.press(screen.getByTestId('board-filter-needs_you'));
+  expect(screen.queryByTestId('board-agent-desk-p')).toBeNull();
+  expect(screen.getByTestId('worker-desk-shared')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  fireEvent.press(screen.getByTestId('board-scope-reset'));
+  expect(screen.getByLabelText('工作电脑')).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '产品，工作电脑' })).not.toBeChecked();
+  fireEvent.press(screen.getByTestId('board-scope-close'));
+  expect(screen.getByTestId('board-filter-needs_you')).toBeSelected();
+  expect(screen.getByTestId('worker-desk-elsewhere')).toBeOnTheScreen();
+});
+
+test('board clears workspace and device choices removed by a full device refresh', () => {
+  const model = makeModel();
+  const view = render(<MobileRoot model={model} />);
+  fireEvent.press(screen.getByTestId('nav-board'));
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  fireEvent.press(screen.getByLabelText('工作电脑'));
+  fireEvent.press(screen.getByRole('checkbox', { name: '产品，工作电脑' }));
+  fireEvent.press(screen.getByTestId('board-scope-close'));
+  view.rerender(<MobileRoot model={{ ...model, devices: [hosts[1]] }} />);
+  expect(screen.getByTestId('board-agent-remote-p')).toBeOnTheScreen();
+  view.rerender(<MobileRoot model={model} />);
+  expect(screen.getByTestId('board-agent-remote-p')).toBeOnTheScreen();
+  expect(screen.getByTestId('board-agent-desk-p')).toBeOnTheScreen();
+  fireEvent.press(screen.getByTestId('board-scope-open'));
+  expect(screen.getByLabelText('工作电脑')).not.toBeChecked();
+  expect(screen.getByRole('checkbox', { name: '产品，工作电脑' })).not.toBeChecked();
 });
 
 test('the Settings entry persists explicit appearance and resumes live system appearance', async () => {
@@ -180,7 +245,7 @@ test('removing a recent item confirms a local change and leaves the same target 
     fireEvent.press(screen.getByTestId('recent-close'));
   };
   openCloseAction();
-  expect(alert).toHaveBeenLastCalledWith('从最近对话移除？', expect.stringContaining('从联系人重新打开'),
+  expect(alert).toHaveBeenLastCalledWith('从最近对话移除？', expect.stringContaining('从工作区重新打开'),
     expect.arrayContaining([expect.objectContaining({ text: '取消', style: 'cancel' })]), expect.objectContaining({ cancelable: true }));
   expect(model.openThread).not.toHaveBeenCalled();
   expect(removeRecent).not.toHaveBeenCalled();
@@ -219,7 +284,7 @@ test('primary tabs have their own headings and contacts show built-in and host w
   expect(screen.queryByText(/^Muster$/i)).toBeNull();
 
   fireEvent.press(screen.getByTestId('nav-contacts'));
-  expect(screen.getByRole('header', { name: '联系人' })).toBeOnTheScreen();
+  expect(screen.getByRole('header', { name: '工作区' })).toBeOnTheScreen();
   expect(screen.queryByText(/^Muster$/i)).toBeNull();
   const bundled = within(screen.getByTestId('contact-desk-p')).getByTestId('workspace-avatar', { includeHiddenElements: true });
   expect(bundled).toHaveProp('source', mobileWorkspaceIconSource(builtin));

@@ -102,6 +102,15 @@ const dark: typeof light = {
 
 export type MobileColors = typeof light;
 
+const frosted = {
+  light: { tint: 'systemUltraThinMaterialLight', fill: 'rgba(255,255,255,0.74)', fallback: 'rgba(255,255,255,0.95)' },
+  dark: { tint: 'systemUltraThinMaterialDark', fill: 'rgba(32,32,32,0.82)', fallback: 'rgba(32,32,32,0.96)' },
+} as const;
+
+export function frostedMaterial(colors: MobileColors) {
+  return colors.surface === dark.surface ? frosted.dark : frosted.light;
+}
+
 export function useMobileTheme(): { colors: MobileColors; darkMode: boolean } {
   const { mode } = useMobileAppearance();
   const systemMode = useColorScheme();

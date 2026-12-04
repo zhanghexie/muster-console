@@ -477,6 +477,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     <ThreadComposer colors={colors} model={model} thread={thread} available={available} connecting={device?.state === 'connecting'}
       initialDraft={initialDraft} rememberDraft={rememberDraft}
       dismissOverlay={dismissComposer} error={error} setError={setError} onSent={() => jumpToLatest(false)}>
+      {bottomClearance => <>
         <DetailHeader colors={colors} title={detail?.title || (thread.ref.kind === 'agent' ? '调度对话' : 'Worker 会话')}
           detail={detail?.workspaceName ? `${thread.hostName} · ${detail.workspaceName}` : thread.hostName}
           close={close} action={<Pill label={status.label} tone={status.tone} colors={colors} />} />
@@ -494,7 +495,8 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
               data={messages}
               style={layout.fill}
               keyExtractor={(message, index) => message.id || String(index)}
-              contentContainerStyle={styles.feed}
+              contentContainerStyle={[styles.feed, { paddingBottom: feedPadding + bottomClearance }]}
+              scrollIndicatorInsets={{ bottom: bottomClearance }}
               keyboardDismissMode="on-drag"
               keyboardShouldPersistTaps="handled"
               onScroll={trackScroll}
@@ -538,7 +540,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
                 openImage={openImage} openMessageMenu={openMessageMenu}
                 approve={(id, value) => { void reply({ kind: 'approval', id }, value); }} answer={(id, value) => { void reply({ kind: 'answer', id }, value); }} />}
             />
-            <MotionPanel open={showLatest && !!messages.length} style={styles.latestPosition}>
+            <MotionPanel open={showLatest && !!messages.length} style={[styles.latestPosition, { bottom: bottomClearance + 8 }]}>
               <Pressable testID="thread-jump-latest" accessibilityRole="button" accessibilityLabel="返回最新消息"
                 style={({ pressed }) => [styles.latestButton, layout.hairline, layout.floating, { backgroundColor: pressed ? colors.raised : colors.page, borderColor: colors.line }]}
                 onPress={() => jumpToLatest(!reducedMotion)}>
@@ -548,6 +550,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
             </MotionPanel>
           </View>
         )}
+      </>}
     </ThreadComposer>
   );
 
@@ -564,9 +567,10 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
 }
 
 const mono = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
+const feedPadding = 16;
 const styles = StyleSheet.create({
   noticeWrap: { paddingHorizontal: 14, paddingTop: 8 },
-  feed: { paddingHorizontal: 14, paddingVertical: 16, gap: 11 },
+  feed: { paddingHorizontal: 14, paddingTop: feedPadding, gap: 11 },
   timestamp: { textAlign: 'center', fontSize: 12, lineHeight: 16, marginBottom: 3, fontVariant: ['tabular-nums'] },
   messageRow: { gap: 7 },
   author: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 1 },
@@ -594,7 +598,7 @@ const styles = StyleSheet.create({
   answerInput: { minHeight: 53, paddingHorizontal: 10, paddingVertical: 9, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth, fontSize: 15, lineHeight: 22, textAlignVertical: 'top' },
   older: { alignSelf: 'center', marginBottom: 7 },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
-  latestPosition: { position: 'absolute', end: 14, bottom: 8 },
+  latestPosition: { position: 'absolute', end: 14 },
   latestButton: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 13, gap: 5, borderRadius: 24 },
   latestText: { fontSize: 13, fontWeight: '600', lineHeight: 18 },
   overlay: { zIndex: 2, justifyContent: 'flex-end' },

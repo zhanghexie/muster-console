@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { AccessibilityInfo, Animated, Easing, StyleSheet, type StyleProp, type ViewStyle } from 'react-native';
+import { AccessibilityInfo, Animated, Easing, type StyleProp, type ViewStyle } from 'react-native';
 
 // The native equivalents of the desktop panel, exit, menu and micro tokens.
 const motion = {
@@ -9,8 +9,10 @@ const motion = {
   micro: 120,
   enter: Easing.bezier(0.16, 1, 0.3, 1),
   leave: Easing.bezier(0.4, 0, 0.2, 1),
-  travel: { tab: 24, menu: 10, filter: 8, replace: 18 },
+  travel: { menu: 10, filter: 8, replace: 18 },
 } as const;
+
+export const mobilePagerSettleFallbackMs = motion.panel + motion.exit;
 
 const MotionPreference = createContext(false);
 
@@ -39,7 +41,6 @@ export function MobileMotionProvider({ children }: { children: ReactNode }) {
 }
 
 const timings = {
-  tab: { enter: motion.panel, exit: motion.micro },
   detail: { enter: motion.panel, exit: motion.exit },
   menu: { enter: motion.menu, exit: motion.micro },
 } as const;
@@ -51,13 +52,11 @@ function move(value: Animated.Value, toValue: number, duration: number, easing =
 type PresenceOptions = {
   kind: keyof typeof timings;
   from: number;
-  leaveTo?: number | (() => number);
   ready?: boolean;
   appear?: boolean;
-  instant?: boolean;
 };
 
-export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, ready = true, appear = false, instant = false }: PresenceOptions) {
+export function useMobilePresence(open: boolean, { kind, from, ready = true, appear = false }: PresenceOptions) {
   const reduced = useContext(MotionPreference);
   const initiallyShown = open && (!appear || reduced);
   const [retained, setRetained] = useState(open);
@@ -68,8 +67,8 @@ export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, r
 
   useLayoutEffect(() => {
     if (!open && !retained) return;
-    const destination = open ? 0 : typeof leaveTo === 'function' ? leaveTo() : leaveTo;
-    if (reduced || instant || (!open && !ready)) {
+    const destination = open ? 0 : from;
+    if (reduced || (!open && !ready)) {
       progress.setValue(open ? 1 : 0);
       offset.setValue(destination);
       started.current = open;
@@ -103,9 +102,9 @@ export function useMobilePresence(open: boolean, { kind, from, leaveTo = from, r
       replaced = true;
       animation.stop();
     };
-  }, [from, instant, leaveTo, offset, open, progress, ready, reduced, retained, timing]);
+  }, [from, offset, open, progress, ready, reduced, retained, timing]);
 
-  return { mounted: open || (!reduced && !instant && retained), progress, offset };
+  return { mounted: open || (!reduced && retained), progress, offset };
 }
 
 export function settlePredictiveDetail(offset: Animated.Value) {
@@ -124,28 +123,6 @@ export function useDetailLoadingIndicator(pending: boolean) {
   return pending && visible;
 }
 
-export function settleTabSwipe(offset: Animated.Value, destination: number, commit: boolean) {
-  return move(offset, destination, commit ? timings.tab.enter : timings.tab.exit, commit ? motion.enter : motion.leave);
-}
-
-type TabSwipeOffset = Animated.Value | Animated.AnimatedAddition<number>;
-
-export function MotionTab({ active, from, leaveTo, swipeOffset, snapped, children }: {
-  active: boolean; from: number; leaveTo: number; swipeOffset?: TabSwipeOffset; snapped?: boolean; children: ReactNode;
-}) {
-  const { progress, offset, mounted } = useMobilePresence(active, {
-    kind: 'tab', from: from * motion.travel.tab, leaveTo: leaveTo * motion.travel.tab, instant: snapped,
-  });
-  if (!mounted && !swipeOffset) return null;
-  return <Animated.View pointerEvents={active ? 'auto' : 'none'} accessibilityElementsHidden={!active}
-    importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
-    style={[StyleSheet.absoluteFill, active ? styles.active : styles.outgoing, {
-      opacity: swipeOffset ? 1 : progress, transform: [{ translateX: swipeOffset ?? offset }],
-    }]}>
-    {children}
-  </Animated.View>;
-}
-
 export function MotionPanel({ open, children, style }: { open: boolean; children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const { progress, offset, mounted } = useMobilePresence(open, { kind: 'menu', from: motion.travel.menu, appear: true });
   if (!mounted) return null;
@@ -154,21 +131,6 @@ export function MotionPanel({ open, children, style }: { open: boolean; children
     style={[style, { opacity: progress, transform: [{ translateY: offset }] }]}>
     {children}
   </Animated.View>;
-}
-
-export function useMotionPosition(target: number, measured: boolean) {
-  const reduced = useContext(MotionPreference);
-  const [position] = useState(() => new Animated.Value(target));
-  useLayoutEffect(() => {
-    if (reduced || !measured) {
-      position.setValue(target);
-      return;
-    }
-    const animation = move(position, target, motion.panel);
-    animation.start();
-    return () => animation.stop();
-  }, [measured, position, reduced, target]);
-  return position;
 }
 
 // The header and filter controls remain stationary while the filtered rows change.
@@ -199,5 +161,3 @@ export function useMotionReveal(identity: string, kind: 'filter' | 'replace', en
     return { opacity: progress, transform: kind === 'filter' ? [{ translateY: offset }] : [{ translateX: offset }] };
   }, [kind, progress]);
 }
-
-const styles = StyleSheet.create({ active: { zIndex: 1 }, outgoing: { zIndex: 0 } });

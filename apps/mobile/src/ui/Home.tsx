@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type RefObject } from 'react';
 import { Alert, Animated, FlatList, I18nManager, Modal, Pressable, RefreshControl, ScrollView, SectionList, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import type { MobileConversation, MobilePhase } from '@muster/mobile-protocol';
 import type { MobileDevice, MobileModel, MobileThreadRef } from '../model';
-import { useMobilePresence, useMotionPosition, useMotionReveal } from './motion';
+import { BoardScopeButton, BoardScopeDialog, boardScopeOptions, boardWorkspaceKey, emptyBoardScope, reconcileBoardScope } from './BoardScopeFilter';
+import { FrostedSurface } from './FrostedSurface';
+import { useMobilePresence, useMotionReveal } from './motion';
 import { Button, EmptyState, Glyph, IconButton, PageHeading, Pill, connectionPresentation, errorText, phasePresentation, platforms, toneColors, type IconName } from './Primitives';
 import { WorkspaceIdentity } from './RemoteImages';
 import { layout, type MobileColors } from './theme';
@@ -14,13 +16,15 @@ export type BoardFilter = BoardGroup | 'all';
 
 const tabs = [
   { key: 'recent', label: '最近对话', icon: 'chatbubbles-outline', selectedIcon: 'chatbubbles' },
-  { key: 'contacts', label: '联系人', icon: 'people-outline', selectedIcon: 'people' },
+  { key: 'contacts', label: '工作区', icon: 'folder-outline', selectedIcon: 'folder' },
   { key: 'board', label: '全局看板', icon: 'grid-outline', selectedIcon: 'grid' },
 ] as const satisfies readonly { key: MobileTab; label: string; icon: IconName; selectedIcon: IconName }[];
 export const tabOrder = tabs.map(({ key }) => key);
 const tabGap = 7;
 const tabPadding = 5;
 const tabInset = tabPadding + StyleSheet.hairlineWidth;
+const contentPaddingBottom = 20;
+const tabRadius = 23;
 
 const boardGroups = ['needs_you', 'working', 'done', 'error', 'archived'] as const satisfies readonly BoardGroup[];
 const archivedPresentation = { label: '已归档', tone: 'plain', icon: 'archive-outline' } as const;
@@ -41,6 +45,10 @@ function compareConversations(a: OwnedConversation, b: OwnedConversation): numbe
 
 function activeSchedulerConversation(conversation: MobileConversation): boolean {
   return conversation.updatedAt > 0 || !!conversation.preview || conversation.phase !== 'idle';
+}
+
+function oneLinePreview(conversation: MobileConversation): string | undefined {
+  return conversation.preview?.trim().replace(/\s+/g, ' ');
 }
 
 function openTarget({ device, conversation }: OwnedConversation): MobileThreadRef {
@@ -77,19 +85,24 @@ function refreshControl(model: MobileModel, colors: MobileColors) {
   }} />;
 }
 
-export function TabBar({ selected, select, attention, colors }: { selected: MobileTab; select: (tab: MobileTab) => void; attention: number; colors: MobileColors }) {
+export function TabBar({ selected, select, position, attention, colors, backdrop, blurSuspended }: {
+  selected: MobileTab; select: (tab: MobileTab) => void; position: Animated.AnimatedInterpolation<number>; attention: number; colors: MobileColors;
+  backdrop: RefObject<View | null>;
+  blurSuspended: boolean;
+}) {
   const [width, setWidth] = useState(0);
   const pillWidth = Math.max(0, (width - tabInset * 2 - tabGap * (tabs.length - 1)) / tabs.length);
-  const position = useMotionPosition(tabOrder.indexOf(selected), pillWidth > 0);
   const step = (pillWidth + tabGap) * (I18nManager.isRTL ? -1 : 1);
   const translateX = useMemo(() => position.interpolate({ inputRange: [0, 1], outputRange: [0, step] }), [position, step]);
   return (
-    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)} style={[styles.tabBar, layout.navigation, { backgroundColor: colors.page, borderColor: colors.line }]}>
-      {pillWidth > 0 ? <Animated.View pointerEvents="none" accessible={false} importantForAccessibility="no"
+    <View testID="home-tab-bar" pointerEvents="box-none" onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+      style={[styles.tabBar, layout.navigation, { borderColor: colors.line }]}>
+      <FrostedSurface backdrop={backdrop} colors={colors} radius={tabRadius} blurSuspended={blurSuspended} />
+      {pillWidth > 0 ? <Animated.View testID="home-tab-indicator" pointerEvents="none" accessible={false} importantForAccessibility="no"
         style={[styles.tabPill, { width: pillWidth, backgroundColor: colors.tint, transform: [{ translateX }] }]} /> : null}
       {tabs.map((tab) => {
         const active = tab.key === selected;
-        const tint = active ? colors.accent : colors.muted;
+        const tint = active ? colors.accent : colors.secondary;
         return (
           <Pressable testID={`nav-${tab.key}`} key={tab.key} accessibilityRole="tab" accessibilityState={{ selected: active }}
             accessibilityLabel={tab.key === 'board' && attention ? `${tab.label}，${attention} 项需要你` : tab.label}
@@ -112,7 +125,7 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, actions, pin
 }) {
   const { conversation, device } = item;
   const time = formatConversationTime(conversation.updatedAt);
-  const preview = conversation.preview?.trim().replace(/\s+/g, ' ');
+  const preview = oneLinePreview(conversation);
   const title = conversation.title || conversation.workspaceName;
   const deviceStatus = device.state === 'online' ? '' : connectionPresentation[device.state].label;
   const metadata = stackMetadata ? [time, deviceStatus].filter(Boolean).join(' · ') : time;
@@ -142,7 +155,7 @@ function ConversationRow({ item, colors, variant, open, loadAvatar, actions, pin
             style={[styles.meta, { color: colors.muted }]}>{metadata}</Text> : null}
           {variant === 'contact' ? <Glyph name="chevron-forward" color={colors.muted} size={17} /> : null}
         </View>
-        <Text style={[styles.rowDetail, { color: colors.muted }]} numberOfLines={variant === 'recent' ? 2 : 1}>
+        <Text style={[styles.rowDetail, { color: colors.muted }]} numberOfLines={1} ellipsizeMode="tail">
           {variant === 'recent'
             ? preview || (conversation.phase === 'working' ? '调度 Agent 正在处理' : '打开对话')
             : conversation.workspaceName !== title ? conversation.workspaceName : '调度 Agent'}
@@ -182,12 +195,14 @@ function RecentActions({ open, item, pinned, togglePin, requestClose, dismiss, c
   );
 }
 
-export function Recent({ model, colors, open, pair, contacts, settings }: {
+export function Recent({ model, colors, open, pair, contacts, settings, active = true, bottomClearance = 0 }: {
   model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void; contacts: () => void; settings: () => void;
+  active?: boolean; bottomClearance?: number;
 }) {
   const { width, fontScale } = useWindowDimensions();
   const stackMetadata = width <= 420 && fontScale >= 1.4;
   const [menu, setMenu] = useState<{ open: boolean; item: OwnedConversation }>();
+  if (!active && menu?.open) setMenu({ ...menu, open: false });
   const pinned = useMemo(() => new Set(model.pinnedRecent?.map(recentKey)), [model.pinnedRecent]);
   const unread = useMemo(() => new Set(model.unreadRecent?.map(recentKey)), [model.unreadRecent]);
   const recent = useMemo(() => {
@@ -204,7 +219,7 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
   }, [model.devices, model.recent]);
   const onlineCount = model.devices.filter((device) => device.state === 'online').length;
   const menuPinned = !!menu && pinned.has(rowKey(menu.item));
-  const menuOpen = !!menu?.open && recent.some(item => rowKey(item) === rowKey(menu.item));
+  const menuOpen = active && !!menu?.open && recent.some(item => rowKey(item) === rowKey(menu.item));
 
   function dismissMenu() {
     setMenu(current => current ? { ...current, open: false } : current);
@@ -213,7 +228,7 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
   function confirmRemove(item: OwnedConversation) {
     const { conversation, device } = item;
     const title = conversation.title || conversation.workspaceName;
-    const location = conversation.target.kind === 'agent' ? '联系人' : '全局看板';
+    const location = conversation.target.kind === 'agent' ? '工作区' : '全局看板';
     Alert.alert('从最近对话移除？', `「${title}」 · ${device.name}\n你可以随时从${location}重新打开。`, [
       { text: '取消', style: 'cancel', onPress: dismissMenu },
       { text: '移除', onPress: () => {
@@ -232,7 +247,8 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
       testID="recent-feed"
       overScrollMode="never"
       style={layout.fill}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingBottom: contentPaddingBottom + bottomClearance }]}
+      scrollIndicatorInsets={{ bottom: bottomClearance }}
       data={recent}
       keyExtractor={rowKey}
       refreshControl={refreshControl(model, colors)}
@@ -241,9 +257,9 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
       ListEmptyComponent={<EmptyState
         colors={colors} icon="chatbubbles-outline"
         title={model.ready ? (model.devices.length ? '还没有最近对话' : '添加第一台设备') : '正在加载设备'}
-        detail={model.ready ? (model.devices.length ? '从联系人打开一位调度 Agent，开始对话。' : '在桌面 Muster 的远程访问设置中生成配对链接。') : '正在读取此手机的配对记录。'}
-        action={model.ready ? <Button colors={colors} icon={model.devices.length ? 'people-outline' : 'add-outline'}
-          label={model.devices.length ? '打开联系人' : '添加设备'} onPress={model.devices.length ? contacts : pair} testID={model.devices.length ? 'open-contacts' : 'add-first-device'} /> : undefined}
+        detail={model.ready ? (model.devices.length ? '从工作区打开调度 Agent，开始对话。' : '在桌面 Muster 的远程访问设置中生成配对链接。') : '正在读取此手机的配对记录。'}
+        action={model.ready ? <Button colors={colors} icon={model.devices.length ? 'folder-outline' : 'add-outline'}
+          label={model.devices.length ? '打开工作区' : '添加设备'} onPress={model.devices.length ? contacts : pair} testID={model.devices.length ? 'open-contacts' : 'add-first-device'} /> : undefined}
       />}
       renderItem={({ item }) => <ConversationRow colors={colors} item={item} variant="recent" open={() => open(openTarget(item))}
         loadAvatar={model.loadWorkspaceAvatar} actions={() => setMenu({ item, open: true })}
@@ -264,9 +280,10 @@ export function Recent({ model, colors, open, pair, contacts, settings }: {
 
 function ListGap() { return <View style={styles.gap} />; }
 
-export function Contacts({ model, colors, pair, open, deviceDetails, lockScreen }: {
+export function Contacts({ model, colors, pair, open, deviceDetails, lockScreen, bottomClearance = 0 }: {
   model: MobileModel; colors: MobileColors; pair: () => void; open: (ref: MobileThreadRef) => void; deviceDetails: (id: string) => void;
   lockScreen?: { running: boolean; open: () => void };
+  bottomClearance?: number;
 }) {
   const agentCount = model.devices.reduce((total, device) => total + device.agents.length, 0);
   const lockScreenStatus = lockScreen?.running ? '已开启' : '未开启';
@@ -276,12 +293,13 @@ export function Contacts({ model, colors, pair, open, deviceDetails, lockScreen 
       testID="contacts-feed"
       overScrollMode="never"
       style={layout.fill}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingBottom: contentPaddingBottom + bottomClearance }]}
+      scrollIndicatorInsets={{ bottom: bottomClearance }}
       data={model.devices}
       keyExtractor={(device) => device.id}
       refreshControl={refreshControl(model, colors)}
       ListHeaderComponent={<View>
-        <PageHeading colors={colors} title="联系人" detail={model.devices.length ? `${agentCount} 位调度 Agent · ${model.devices.length} 台设备` : '按设备查找调度 Agent'}
+        <PageHeading colors={colors} title="工作区" detail={model.devices.length ? `${agentCount} 位调度 Agent · ${model.devices.length} 台设备` : '按设备查看工作区'}
           action={model.devices.length ? <Button colors={colors} kind="secondary" icon="add-outline" label="添加设备" onPress={pair} testID="add-device" /> : undefined} />
         {lockScreen ? <Pressable accessibilityRole="button" accessibilityLabel={`锁屏保持连接，${lockScreenStatus}`}
           testID="contact-lock-screen-settings" onPress={lockScreen.open} style={({ pressed }) => [layout.hairline, styles.lockScreenShortcut,
@@ -329,6 +347,7 @@ function BoardCard({ item, colors, open }: { item: OwnedConversation; colors: Mo
   const { conversation, device } = item;
   const status = boardPresentation(conversation.archived ? 'archived' : conversation.phase);
   const time = formatConversationTime(conversation.updatedAt);
+  const preview = oneLinePreview(conversation);
   return (
     <Pressable testID={(conversation.target.kind === 'agent' ? 'board-agent-' : 'worker-') + device.id + '-' + conversation.target.id} accessibilityRole="button" onPress={open}
       accessibilityLabel={`${conversation.title}，${status.label}，${device.name}`}
@@ -337,7 +356,7 @@ function BoardCard({ item, colors, open }: { item: OwnedConversation; colors: Mo
         <Text style={[styles.rowTitle, { color: colors.text }]} numberOfLines={2}>{conversation.title}</Text>
         <Glyph name="chevron-forward" color={colors.muted} size={17} />
       </View>
-      {conversation.preview?.trim() ? <Text style={[styles.boardPreview, { color: colors.secondary }]} numberOfLines={2}>{conversation.preview}</Text> : null}
+      {preview ? <Text style={[styles.boardPreview, { color: colors.secondary }]} numberOfLines={1} ellipsizeMode="tail">{preview}</Text> : null}
       <View style={styles.boardMeta}>
         <Glyph name="desktop-outline" color={colors.muted} size={14} />
         <Text style={[styles.rowDetail, styles.flexText, { color: colors.muted }]} ellipsizeMode="middle" numberOfLines={1}>{device.name} · {conversation.workspaceName}{device.state === 'online' ? '' : ` · ${connectionPresentation[device.state].label}`}</Text>
@@ -347,80 +366,111 @@ function BoardCard({ item, colors, open }: { item: OwnedConversation; colors: Mo
   );
 }
 
-export function Board({ model, colors, open, pair, filter, selectFilter }: { model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void; filter: BoardFilter; selectFilter: (phase: BoardFilter) => void }) {
-  const filterMotion = useMotionReveal(filter, 'filter');
+export function Board({ model, colors, open, pair, filter, selectFilter, active = true, bottomClearance = 0 }: {
+  model: MobileModel; colors: MobileColors; open: (ref: MobileThreadRef) => void; pair: () => void;
+  filter: BoardFilter; selectFilter: (phase: BoardFilter) => void; active?: boolean; bottomClearance?: number;
+}) {
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [selection, setSelection] = useState(emptyBoardScope);
+  const options = useMemo(() => boardScopeOptions(model.devices), [model.devices]);
+  const scope = useMemo(() => reconcileBoardScope(selection, options), [selection, options]);
+  if (scope !== selection) setSelection(scope);
+  if (!active && scopeOpen) setScopeOpen(false);
+  const scopeCount = scope.deviceIds.length + scope.workspaceKeys.length;
+  const deviceCount = useMemo(() => {
+    if (!scope.workspaceKeys.length) return scope.deviceIds.length || model.devices.length;
+    const selected = new Set(scope.workspaceKeys);
+    return new Set(options.workspaces.filter(option => selected.has(option.id)).map(option => option.deviceId)).size;
+  }, [scope, options, model.devices.length]);
+  const filterMotion = useMotionReveal(JSON.stringify([filter, scope]), 'filter', active);
   const all = useMemo(() => model.devices.flatMap(device => [
     ...device.agents.filter(activeSchedulerConversation), ...device.conversations
   ].map(conversation => ({ device, conversation }))).sort(compareConversations), [model.devices]);
+  const scoped = useMemo(() => {
+    if (!scopeCount) return all;
+    const devices = new Set(scope.deviceIds);
+    const workspaces = new Set(scope.workspaceKeys);
+    return all.filter(({ device, conversation }) => (!devices.size || devices.has(device.id)) &&
+      (!workspaces.size || workspaces.has(boardWorkspaceKey(device.id, conversation.workspaceId))));
+  }, [all, scope, scopeCount]);
   const byGroup = useMemo(() => {
     const grouped = new Map<BoardGroup, OwnedConversation[]>(boardGroups.map((group) => [group, []]));
-    for (const item of all) grouped.get(boardGroupOf(item.conversation))?.push(item);
+    for (const item of scoped) grouped.get(boardGroupOf(item.conversation))?.push(item);
     return grouped;
-  }, [all]);
+  }, [scoped]);
   const sections = boardGroups.flatMap((group) => {
     const data = byGroup.get(group) ?? [];
     return data.length && (filter === 'all' || filter === group) ? [{ group, key: group, data }] : [];
   });
   return (
-    <SectionList
-      key="board"
-      testID="board-feed"
-      overScrollMode="never"
-      style={layout.fill}
-      contentContainerStyle={styles.content}
-      sections={sections}
-      keyExtractor={rowKey}
-      stickySectionHeadersEnabled={false}
-      refreshControl={refreshControl(model, colors)}
-      ListHeaderComponent={
-        <View>
-          <PageHeading colors={colors} title="全局看板" detail={model.devices.length ? `${all.length} 个会话 · ${model.devices.length} 台设备` : '汇总配对设备的会话'} />
-          {all.length ? <ScrollView horizontal overScrollMode="never" bounces={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
-            {filters.filter((group) => group !== 'archived' || filter === 'archived' || byGroup.get('archived')?.length).map((group) => {
-              const active = group === filter;
-              const name = group === 'all' ? '全部' : boardPresentation(group).label;
-              const count = group === 'all' ? all.length : byGroup.get(group)?.length ?? 0;
-              return (
-                <Pressable key={group} testID={`board-filter-${group}`} onPress={() => selectFilter(group)} accessibilityRole="button"
-                  accessibilityState={{ selected: active }} accessibilityLabel={`${name}，${count} 个会话`}
-                  style={({ pressed }) => [styles.filter, { backgroundColor: active ? colors.tint : pressed ? colors.pressed : colors.raised }]}
-                >
-                  <Text style={[styles.filterText, { color: active ? colors.accent : colors.secondary }]}>{name}</Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView> : null}
-        </View>
-      }
-      ListEmptyComponent={<Animated.View style={filterMotion}>
-        <EmptyState colors={colors} icon="grid-outline"
-          title={model.ready ? (model.devices.length ? '没有匹配的会话' : '先连接一台设备') : '正在加载会话'}
-          detail={model.ready ? (model.devices.length ? (filter === 'all' ? '有活动的调度对话和工作会话会出现在这里。' : '切换状态查看其他会话。') : '配对后就可以查看设备上的对话和会话。') : '正在读取此手机的配对记录。'}
-          action={model.ready && !model.devices.length ? <Button colors={colors} label="添加设备" icon="add-outline" onPress={pair} /> : undefined} />
-      </Animated.View>}
-      renderSectionHeader={({ section: { group, data } }) => {
-        const state = boardPresentation(group);
-        const palette = toneColors(colors, state.tone);
-        return (
-          <Animated.View style={[styles.sectionHeading, filterMotion]}>
-            <View style={[styles.sectionIcon, { backgroundColor: palette.fill }]}>
-              <Glyph name={state.icon} size={17} color={palette.text} />
-            </View>
-            <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>{state.label}</Text>
-            <Text style={[styles.sectionCount, { color: colors.muted }]}>{data.length}</Text>
-          </Animated.View>
-        );
-      }}
-      renderItem={({ item }) => <Animated.View style={filterMotion}>
-        <BoardCard item={item} colors={colors} open={() => open(openTarget(item))} />
-      </Animated.View>}
-      ItemSeparatorComponent={ListGap}
-    />
+    <View style={layout.fill}>
+      <SectionList
+        key="board"
+        testID="board-feed"
+        overScrollMode="never"
+        style={layout.fill}
+        contentContainerStyle={[styles.content, { paddingBottom: contentPaddingBottom + bottomClearance }]}
+        scrollIndicatorInsets={{ bottom: bottomClearance }}
+        sections={sections}
+        keyExtractor={rowKey}
+        stickySectionHeadersEnabled={false}
+        refreshControl={refreshControl(model, colors)}
+        ListHeaderComponent={
+          <View>
+            <PageHeading colors={colors} title="全局看板" detail={model.devices.length
+              ? `${scoped.length} 个会话 · ${deviceCount} 台设备` : '汇总配对设备的会话'}
+              action={options.devices.length ? <BoardScopeButton colors={colors} count={scopeCount} open={() => setScopeOpen(true)} /> : undefined} />
+            {all.length ? <ScrollView horizontal nestedScrollEnabled overScrollMode="never" bounces={false} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filters}>
+              {filters.filter((group) => group !== 'archived' || filter === 'archived' || byGroup.get('archived')?.length).map((group) => {
+                const active = group === filter;
+                const name = group === 'all' ? '全部' : boardPresentation(group).label;
+                const count = group === 'all' ? scoped.length : byGroup.get(group)?.length ?? 0;
+                return (
+                  <Pressable key={group} testID={`board-filter-${group}`} onPress={() => selectFilter(group)} accessibilityRole="button"
+                    accessibilityState={{ selected: active }} accessibilityLabel={`${name}，${count} 个会话`}
+                    style={({ pressed }) => [styles.filter, { backgroundColor: active ? colors.tint : pressed ? colors.pressed : colors.raised }]}
+                  >
+                    <Text style={[styles.filterText, { color: active ? colors.accent : colors.secondary }]}>{name}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView> : null}
+          </View>
+        }
+        ListEmptyComponent={<Animated.View style={filterMotion}>
+          <EmptyState colors={colors} icon="grid-outline"
+            title={model.ready ? (model.devices.length ? '没有匹配的会话' : '先连接一台设备') : '正在加载会话'}
+            detail={model.ready ? (model.devices.length ? (scopeCount ? '调整设备、工作区或状态筛选，查看其他会话。'
+              : filter === 'all' ? '有活动的调度对话和工作会话会出现在这里。' : '切换状态查看其他会话。')
+              : '配对后就可以查看设备上的对话和会话。') : '正在读取此手机的配对记录。'}
+            action={model.ready && !model.devices.length ? <Button colors={colors} label="添加设备" icon="add-outline" onPress={pair} /> : undefined} />
+        </Animated.View>}
+        renderSectionHeader={({ section: { group, data } }) => {
+          const state = boardPresentation(group);
+          const palette = toneColors(colors, state.tone);
+          return (
+            <Animated.View style={[styles.sectionHeading, filterMotion]}>
+              <View style={[styles.sectionIcon, { backgroundColor: palette.fill }]}>
+                <Glyph name={state.icon} size={17} color={palette.text} />
+              </View>
+              <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text }]}>{state.label}</Text>
+              <Text style={[styles.sectionCount, { color: colors.muted }]}>{data.length}</Text>
+            </Animated.View>
+          );
+        }}
+        renderItem={({ item }) => <Animated.View style={filterMotion}>
+          <BoardCard item={item} colors={colors} open={() => open(openTarget(item))} />
+        </Animated.View>}
+        ItemSeparatorComponent={ListGap}
+      />
+      <BoardScopeDialog open={active && scopeOpen} dismiss={() => setScopeOpen(false)} options={options}
+        scope={scope} choose={next => setSelection(reconcileBoardScope(next, options))} colors={colors} />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  content: { paddingHorizontal: 20, paddingBottom: 20, flexGrow: 1 },
+  content: { paddingHorizontal: 20, flexGrow: 1 },
   gap: { height: 7 },
   deviceGap: { height: 13 },
   conversation: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 84, borderRadius: 17, paddingHorizontal: 13, paddingVertical: 11 },
@@ -446,7 +496,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9, marginBottom: 13, borderRadius: 16 },
   deviceIcon: { width: 38, height: 38, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   emptyDevice: { fontSize: 13, lineHeight: 19, paddingVertical: 14, paddingHorizontal: 14 },
-  tabBar: { flexDirection: 'row', justifyContent: 'space-evenly', gap: tabGap, borderWidth: StyleSheet.hairlineWidth, borderRadius: 23, padding: tabPadding, marginHorizontal: 17, marginTop: 3, marginBottom: 7 },
+  tabBar: { flexDirection: 'row', justifyContent: 'space-evenly', gap: tabGap, borderWidth: StyleSheet.hairlineWidth, borderRadius: tabRadius, padding: tabPadding, marginHorizontal: 17, marginTop: 3, marginBottom: 7 },
   tabPill: { position: 'absolute', top: tabInset, bottom: tabInset, start: tabInset, borderRadius: 18 },
   tab: { minHeight: 50, flex: 1, gap: 3, justifyContent: 'center', alignItems: 'center', borderRadius: 18, paddingVertical: 5, paddingHorizontal: 2 },
   tabIcon: { position: 'relative' },

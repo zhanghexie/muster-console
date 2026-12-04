@@ -1,6 +1,6 @@
 import { StatusBar } from 'expo-status-bar';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ActivityIndicator, Alert, Animated, I18nManager, Keyboard, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, Alert, Animated, Keyboard, Modal, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, initialWindowMetrics } from 'react-native-safe-area-context';
 import { AndroidPredictiveBack, type AndroidPredictiveBackEvent } from '../androidPredictiveBack';
 import type { AndroidRemoteConnectionStatus } from '../androidRemoteConnection';
@@ -108,6 +108,8 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
 type MobileRootProps = { model: MobileModel; incomingInvite?: IncomingMobileInvite; androidConnection?: AndroidRemoteConnectionStatus;
   additionalSettings?: ReactNode };
 
+const initialNavigationHeight = 71;
+
 export function MobileRoot(props: MobileRootProps) {
   return <MobileThemeProvider><MobileMotionProvider><MobileNavigation {...props} /></MobileMotionProvider></MobileThemeProvider>;
 }
@@ -125,12 +127,11 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
       : device);
   }, [source.devices]);
   const model = { ...source, devices };
-  const [{ active: tab, previous: fromTab }, setTab] = useState<{ active: MobileTab; previous: MobileTab }>({ active: 'recent', previous: 'recent' });
-  const selectTab = useCallback((next: MobileTab) => {
-    setTab((current) => current.active === next ? current : { active: next, previous: current.active });
-  }, []);
+  const [tab, selectTab] = useState<MobileTab>('recent');
   const [filter, selectFilter] = useState<BoardFilter>('all');
   const [route, setRoute] = useState<DetailRoute>();
+  const [homeBottomClearance, setHomeBottomClearance] = useState(initialNavigationHeight);
+  const homeBackdrop = useRef<View>(null);
   const dismissThreadOverlay = useRef<ThreadOverlayBack | undefined>(undefined);
   const active = model.thread;
   const pairing = route?.type === 'pair' && (!active || route.incoming) ? route : undefined;
@@ -207,15 +208,21 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
         accessibilityElementsHidden={!!detail} importantForAccessibility={detail ? 'no-hide-descendants' : 'auto'}>
         <View style={layout.screen}>
           {model.error ? <View style={{ paddingHorizontal: 20 }}><Notice text={model.error} colors={colors} error /></View> : null}
-          <HomeTabStage selected={tab} previous={fromTab} enabled={!detail} select={selectTab} pages={{
-            recent: <Recent model={model} colors={colors} open={open} pair={pair} contacts={() => selectTab('contacts')}
-              settings={() => setRoute({ type: 'settings' })} />,
-            contacts: <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })}
-              lockScreen={paired && androidConnection?.available ? { running: androidConnection.running,
-                open: () => setRoute({ type: 'settings', focusLockScreen: true }) } : undefined} />,
-            board: <Board model={model} colors={colors} open={open} pair={pair} filter={filter} selectFilter={selectFilter} />,
-          }} />
-          <TabBar selected={tab} select={selectTab} attention={attention} colors={colors} />
+          <HomeTabStage selected={tab} enabled={!detail} select={selectTab} backdropRef={homeBackdrop}
+            renderNavigation={(position, choose, blurSuspended) => <View testID="home-navigation-dock" pointerEvents="box-none" style={styles.navigationDock}
+              onLayout={event => setHomeBottomClearance(Math.ceil(event.nativeEvent.layout.height))}>
+              <TabBar selected={tab} select={choose} position={position} attention={attention} colors={colors} backdrop={homeBackdrop}
+                blurSuspended={blurSuspended} />
+            </View>}
+            pages={{
+              recent: <Recent model={model} colors={colors} open={open} pair={pair} active={tab === 'recent' && !detail} contacts={() => selectTab('contacts')}
+                bottomClearance={homeBottomClearance} settings={() => setRoute({ type: 'settings' })} />,
+              contacts: <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })}
+                bottomClearance={homeBottomClearance} lockScreen={paired && androidConnection?.available ? { running: androidConnection.running,
+                  open: () => setRoute({ type: 'settings', focusLockScreen: true }) } : undefined} />,
+              board: <Board model={model} colors={colors} open={open} pair={pair} active={tab === 'board' && !detail} filter={filter} selectFilter={selectFilter}
+                bottomClearance={homeBottomClearance} />,
+            }} />
         </View>
       </SafeAreaView>
       <DetailModal detail={detail} close={requestDetailClose} allowsPredictiveMotion={() => !!pairing || !dismissThreadOverlay.current?.(false)}
@@ -225,5 +232,6 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
 }
 
 const styles = StyleSheet.create({
+  navigationDock: { position: 'absolute', bottom: 0, left: 0, right: 0 },
   detailLoading: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
 });

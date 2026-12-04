@@ -67,7 +67,7 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-test('tab navigation keeps the outgoing list only for its animation and interrupts a rapid reversal', () => {
+test('tab taps change the visible list while preserving offscreen pages and using native scrolling', () => {
   render(<MobileRoot model={model} />);
   const before = timings.length;
   fireEvent.press(screen.getByTestId('nav-contacts'));
@@ -76,19 +76,12 @@ test('tab navigation keeps the outgoing list only for its animation and interrup
   expect(screen.queryByTestId('add-first-device')).toBeNull();
   expect(screen.getByTestId('add-first-device', { includeHiddenElements: true })).toBeOnTheScreen();
 
-  const recentExit = timings.slice(before).filter(({ config }) => config.toValue === -24 || (config.toValue === 0 && config.duration === 120));
-  expect(recentExit).toHaveLength(2);
-  expect(recentExit.every(({ config }) => config.useNativeDriver)).toBe(true);
-
   fireEvent.press(screen.getByTestId('nav-recent'));
-  expect(recentExit.every(({ stop }) => stop.mock.calls.length > 0)).toBe(true);
-  act(() => recentExit.forEach(({ finish }) => finish()));
   expect(screen.getByTestId('nav-recent')).toBeSelected();
   expect(screen.getByTestId('add-first-device')).toBeOnTheScreen();
-
-  const contactsExit = timings.slice(-2);
-  act(() => contactsExit.forEach(({ finish }) => finish()));
-  expect(screen.queryByTestId('add-device', { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryByTestId('add-device')).toBeNull();
+  expect(screen.getByTestId('add-device', { includeHiddenElements: true })).toBeOnTheScreen();
+  expect(timings).toHaveLength(before);
 });
 
 test('detail slides in from the right on native show and returns to the right when closed', () => {

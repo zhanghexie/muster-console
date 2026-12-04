@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
-import { Animated, Clipboard, FlatList, Image } from 'react-native';
+import { Animated, Clipboard, FlatList, Image, StyleSheet } from 'react-native';
 import type { MobileMessage } from '@muster/mobile-protocol';
 import type { MobileModel, MobileOpenThread } from '../../model';
 import { ThreadScreen } from '../Thread';
@@ -141,6 +141,32 @@ test('reports initial viewport readiness once the measured long conversation rea
   scroll(0);
   scroll(800);
   expect(ready).toHaveBeenCalledTimes(1);
+});
+
+test('a growing floating composer leaves the latest message and jump control accessible', () => {
+  render(<Preview message={reply('最后一条消息')} />);
+  const feed = screen.getByTestId('thread-feed');
+  const dock = screen.getByTestId('composer-dock');
+  expect(dock).toHaveProp('pointerEvents', 'box-none');
+  expect(dock).toHaveStyle({ position: 'absolute', bottom: 0 });
+
+  measureFeed(1100);
+  readEarlier(1100);
+  fireEvent(dock, 'layout', { nativeEvent: { layout: { width: 380, height: 157.2 } } });
+  expect(StyleSheet.flatten(feed.props.contentContainerStyle).paddingBottom).toBe(174);
+  expect(feed).toHaveProp('scrollIndicatorInsets', { bottom: 158 });
+  function jumpOffsets() {
+    const offsets: unknown[] = [];
+    for (let element = screen.getByTestId('thread-jump-latest').parent; element; element = element.parent) {
+      offsets.push(StyleSheet.flatten(element.props.style)?.bottom);
+    }
+    return offsets;
+  }
+  expect(jumpOffsets()).toContain(166);
+
+  fireEvent(dock, 'layout', { nativeEvent: { layout: { width: 380, height: 65 } } });
+  expect(StyleSheet.flatten(feed.props.contentContainerStyle).paddingBottom).toBe(81);
+  expect(jumpOffsets()).toContain(73);
 });
 
 test('waits through loading and exposes the empty conversation after a real viewport layout', () => {

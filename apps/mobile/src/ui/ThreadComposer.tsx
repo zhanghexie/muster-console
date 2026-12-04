@@ -3,15 +3,19 @@ import { ActivityIndicator, Keyboard, Pressable, StyleSheet, TextInput, View } f
 import { attachmentIssue, pickAttachments, type AttachmentSource } from '../attachments';
 import { MOBILE_DRAFT_TEXT_LIMIT, type MobileModel, type MobileOpenThread } from '../model';
 import { AttachmentTray, ComposerAction, DraftAttachments, ModelChooser } from './ComposerTools';
+import { FrostedBackdrop, FrostedSurface } from './FrostedSurface';
 import { MobileKeyboardArea } from './MobileKeyboardArea';
 import { Glyph, Notice, errorText } from './Primitives';
 import { inputColors, layout, type MobileColors } from './theme';
 
 export type ThreadOverlayBack = (commit?: boolean) => boolean;
 
+const composerRadius = 22;
+const initialComposerHeight = 65;
+
 export function ThreadComposer({ children, colors, model, thread, available, connecting, initialDraft, rememberDraft, dismissOverlay,
   error, setError, onSent }: {
-  children: ReactNode;
+  children: (bottomClearance: number) => ReactNode;
   colors: MobileColors;
   model: MobileModel;
   thread: MobileOpenThread;
@@ -32,6 +36,8 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   const [menu, setMenu] = useState<'models' | 'attachments'>();
   const [changingModel, setChangingModel] = useState<string>();
   const [modelError, setModelError] = useState('');
+  const [bottomClearance, setBottomClearance] = useState(initialComposerHeight);
+  const backdrop = useRef<View>(null);
   const holdDraft = useRef<{ text: string } | undefined>(undefined);
   const attached = useRef(true);
   const isSending = useRef(false);
@@ -181,35 +187,42 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   return (
     <View style={layout.fill}>
       <MobileKeyboardArea accessibilityElementsHidden={chooserOpen} importantForAccessibility={chooserOpen ? 'no-hide-descendants' : 'auto'}>
-        {children}
-        <View style={[styles.area, { backgroundColor: colors.surface }]}>
-          {composerError ? <Notice colors={colors} text={composerError} error /> : null}
-          <View testID="composer-shell" style={[styles.shell, layout.hairline, layout.floating, { backgroundColor: colors.page, borderColor: colors.line }]}>
-            <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => { void removeAttachment(id); }} />
-            <View style={styles.inputRow}>
-              {hasModels ? <ComposerAction colors={colors} label={`切换模型，${selectedModel?.label ?? '默认模型'}`} icon="hardware-chip-outline"
-                testID="composer-model" onPress={showModels} disabled={toolsDisabled} expanded={chooserOpen} /> : null}
-              <TextInput testID="composer-input" accessibilityLabel="消息" value={draft} onChangeText={updateDraft} maxLength={MOBILE_DRAFT_TEXT_LIMIT}
-                {...inputColors(colors)}
-                onFocus={() => { if (trayOpen) setMenu(undefined); }}
-                placeholder={available ? (thread.data && !canSend ? '只读会话' : '输入消息') : '连接设备后发送'} placeholderTextColor={colors.muted}
-                multiline scrollEnabled editable={canSend && draftReady} autoCorrect={false} autoCapitalize="sentences"
-                style={[styles.input, { color: colors.text }]} />
-              {hasAttachments ? <ComposerAction colors={colors} label={trayOpen ? '关闭附件' : '添加附件'} icon={trayOpen ? 'close' : 'add'}
-                testID="composer-add-attachment" onPress={toggleTray} expanded={trayOpen}
-                disabled={!trayOpen && (!draftReady || toolsDisabled || !canAddFiles)}
-                hint={canAddFiles ? undefined : '移除一个待发附件后可以继续添加'} /> : null}
-              <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={sending && attachments.length ? '正在发送附件' : '发送消息'}
-                accessibilityHint={canWaitToSendText && sendReady ? '连接恢复后发送' : undefined}
-                accessibilityState={{ disabled: !sendReady, busy: sending }} disabled={!sendReady} onPress={() => { void send(); }}
-                style={({ pressed }) => [styles.send, { backgroundColor: sendReady || sending ? colors.action : colors.raised, opacity: pressed ? 0.83 : 1 }]}>
-                {sending ? <ActivityIndicator color={colors.onAction} size="small" /> : <Glyph name="arrow-up" color={sendReady ? colors.onAction : colors.disabled} size={23} />}
-              </Pressable>
+        <View style={layout.fill}>
+          <FrostedBackdrop ref={backdrop} style={layout.fill}>
+            {children(bottomClearance)}
+          </FrostedBackdrop>
+          <View testID="composer-dock" pointerEvents="box-none" style={styles.area}
+            onLayout={event => setBottomClearance(Math.ceil(event.nativeEvent.layout.height))}>
+            {composerError ? <Notice colors={colors} text={composerError} error /> : null}
+            <View testID="composer-shell" pointerEvents="box-none"
+              style={[styles.shell, layout.hairline, layout.navigation, { borderColor: colors.line }]}>
+              <FrostedSurface backdrop={backdrop} colors={colors} radius={composerRadius} />
+              <DraftAttachments colors={colors} attachments={attachments} disabled={sending || picking} remove={id => { void removeAttachment(id); }} />
+              <View style={styles.inputRow}>
+                {hasModels ? <ComposerAction colors={colors} label={`切换模型，${selectedModel?.label ?? '默认模型'}`} icon="hardware-chip-outline"
+                  testID="composer-model" onPress={showModels} disabled={toolsDisabled} expanded={chooserOpen} /> : null}
+                <TextInput testID="composer-input" accessibilityLabel="消息" value={draft} onChangeText={updateDraft} maxLength={MOBILE_DRAFT_TEXT_LIMIT}
+                  {...inputColors(colors)}
+                  onFocus={() => { if (trayOpen) setMenu(undefined); }}
+                  placeholder={available ? (thread.data && !canSend ? '只读会话' : '输入消息') : '连接设备后发送'} placeholderTextColor={colors.secondary}
+                  multiline scrollEnabled editable={canSend && draftReady} autoCorrect={false} autoCapitalize="sentences"
+                  style={[styles.input, { color: colors.text }]} />
+                {hasAttachments ? <ComposerAction colors={colors} label={trayOpen ? '关闭附件' : '添加附件'} icon={trayOpen ? 'close' : 'add'}
+                  testID="composer-add-attachment" onPress={toggleTray} expanded={trayOpen}
+                  disabled={!trayOpen && (!draftReady || toolsDisabled || !canAddFiles)}
+                  hint={canAddFiles ? undefined : '移除一个待发附件后可以继续添加'} /> : null}
+                <Pressable testID="send-message" accessibilityRole="button" accessibilityLabel={sending && attachments.length ? '正在发送附件' : '发送消息'}
+                  accessibilityHint={canWaitToSendText && sendReady ? '连接恢复后发送' : undefined}
+                  accessibilityState={{ disabled: !sendReady, busy: sending }} disabled={!sendReady} onPress={() => { void send(); }}
+                  style={({ pressed }) => [styles.send, { backgroundColor: sendReady || sending ? colors.action : colors.raised, opacity: pressed ? 0.83 : 1 }]}>
+                  {sending ? <ActivityIndicator color={colors.onAction} size="small" /> : <Glyph name="arrow-up" color={sendReady ? colors.onAction : colors.disabled} size={23} />}
+                </Pressable>
+              </View>
             </View>
+            <AttachmentTray open={trayOpen} canAddFiles={draftReady && canAddFiles && !toolsDisabled}
+              canAddImages={draftReady && canAddFiles && acceptsImages && !toolsDisabled}
+              pick={source => { void pick(source); }} colors={colors} />
           </View>
-          <AttachmentTray open={trayOpen} canAddFiles={draftReady && canAddFiles && !toolsDisabled}
-            canAddImages={draftReady && canAddFiles && acceptsImages && !toolsDisabled}
-            pick={source => { void pick(source); }} colors={colors} />
         </View>
       </MobileKeyboardArea>
       <ModelChooser open={chooserOpen} close={() => setMenu(undefined)} select={id => { void changeModel(id); }} colors={colors}
@@ -219,8 +232,8 @@ export function ThreadComposer({ children, colors, model, thread, available, con
 }
 
 const styles = StyleSheet.create({
-  area: { paddingHorizontal: 11, paddingTop: 5, paddingBottom: 5, gap: 6 },
-  shell: { borderRadius: 22, padding: 5, gap: 3 },
+  area: { position: 'absolute', bottom: 0, left: 0, right: 0, paddingHorizontal: 11, paddingVertical: 5, gap: 6 },
+  shell: { borderRadius: composerRadius, padding: 5, gap: 3 },
   inputRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 2 },
   input: { flex: 1, minWidth: 0, minHeight: 44, maxHeight: 134, paddingHorizontal: 8, paddingVertical: 10, fontSize: 16, lineHeight: 23, textAlignVertical: 'top' },
   send: { width: 44, height: 44, borderRadius: 16, justifyContent: 'center', alignItems: 'center' },
