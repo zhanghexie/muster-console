@@ -307,7 +307,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'event-wake',
     mode: 'conditional',
     survivesCompact: false,
-    note: "会话提问、答复和普通业务通信统一保存邮箱，空闲时提示读信；requestIntegrate 保留合入审批控制流程。通知与实际已读、处理、交付分别表达。src/main/messages/deliver.ts + wake.ts + capabilities/hosts/sessions.ts"
+    note: "会话提问、答复和普通业务通信统一保存邮箱，空闲时提示读信；requestIntegrate 把交付送给当前工作区调度，由调度决定是否合入。通知与实际已读、处理、交付分别表达。src/main/messages/deliver.ts + wake.ts + capabilities/hosts/sessions.ts"
   },
   // ── 调度面：工具结果 ──
   {

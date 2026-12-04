@@ -868,8 +868,6 @@ const api = {
     replyCloseFinish: (requestId: string, payload: { ok: true } | { ok: false; error: string }) => ipcRenderer.send(`workspace:close-finish:${requestId}`, payload),
     getWorktreePreparation: (workspaceId: string): Promise<import('../shared/worktreePreparation').WorktreePreparationSnapshot> => ipcRenderer.invoke('workspaces:getWorktreePreparation', workspaceId),
     saveWorktreePreparation: (input: import('../shared/worktreePreparation').WorktreePreparationUpdate): Promise<import('../shared/worktreePreparation').WorktreePreparationSnapshot> => ipcRenderer.invoke('workspaces:saveWorktreePreparation', input),
-    getAutoMerge: (workspaceId: string): Promise<import('../shared/workspaceAutoMerge').WorkspaceAutoMergeSnapshot> => ipcRenderer.invoke('workspaces:getAutoMerge', workspaceId),
-    setAutoMerge: (workspaceId: string, enabled: boolean, revision: number): Promise<import('../shared/workspaceAutoMerge').WorkspaceAutoMergeSnapshot> => ipcRenderer.invoke('workspaces:setAutoMerge', workspaceId, enabled, revision),
     list: (): Promise<{ workspaces: WorkspaceInfo[]; activeWorkspaceId: string; recommendedRoot: string; recommendedName: string; }> =>
       ipcRenderer.invoke('workspaces:list'),
     pickDir: (multiple?: boolean): Promise<{ ok: boolean; path?: string; paths?: string[]; message?: string; }> =>

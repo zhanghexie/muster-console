@@ -51,6 +51,9 @@ it('实际编辑工作区入口懒加载配置，整段多行命令独立保存�
   const onSave = vi.fn(), onClose = vi.fn();
   render(<CreateWorkspaceModal mode="edit" initial={snapshot.workspace} onSave={onSave} onClose={onClose} />);
   expect(currentApiMock().mockOf('workspaces.getWorktreePreparation')).not.toHaveBeenCalled(); expand();
+  expect(screen.queryByRole('checkbox', { name: '自动合入' })).toBeNull();
+  expect(screen.queryByRole('list', { name: '最近合入记录' })).toBeNull();
+  expect(document.querySelector('.workspace-auto-merge')).toBeNull();
   await waitFor(() => expect(globalCommand().value).toBe(snapshot.commands[0]));
   expect(currentApiMock().mockOf('git.listRepoLocations')).toHaveBeenCalledWith(false, 'ws');
   expect(currentApiMock().mockOf('git.listReposDetailed')).not.toHaveBeenCalled();

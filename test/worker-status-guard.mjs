@@ -52,7 +52,8 @@ const {
   const msg = dirtyTreeRemindMessage(['a.ts', 'b.ts']);
   assert.match(msg, /P11/);
   assert.match(msg, /a.ts/);
-  assert.match(msg, /不会替你决定/);
+  assert.match(msg, /填写提交说明/);
+  assert.match(msg, /交付就绪后调用 requestIntegrate，由调度决定是否合入/);
   assert.ok(fallbackCommitMessage().includes(HOST_FALLBACK_COMMIT_MARK));
   console.log('ok: dirtyTreeAction / remind');
 }

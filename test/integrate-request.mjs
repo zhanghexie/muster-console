@@ -32,7 +32,8 @@ const { buildIntegrateRequestMessage } = await import(pathToFileURL(out).href);
   assert.match(msg, /【请合入隔离 worktree】/);
   assert.match(msg, /修登录（45342b0f-aaaa）/);
   assert.match(msg, /ao\/45342b0f/);
-  assert.match(msg, /sessions_integrate/);
+  assert.match(msg, /调度核对交付后决定是否调用 host\.sessions\.integrate/);
+  assert.match(msg, /Git 预检/);
   assert.doesNotMatch(msg, /备注：/);
 }
 

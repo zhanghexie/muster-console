@@ -203,7 +203,7 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 
 ## 类型检查（scripts/typecheck.mjs）
 
-自动合入按工作区开关决定是否逐单确认，并执行 Git 提交身份校验和预检。合入后的 `npm install` 与 typecheck 遵循合入参数及仓库设置。定向用例为 `auto-merge-policy.mjs`、`integrate-approval.mjs`、`review-approval.mjs` 和 `task-worktree-integrate.mjs`。`test/unit/workspace-auto-merge.spec.tsx` 验证开关即时保存和近期合入状态。`test/e2e/workspace-auto-merge.spec.ts` 验证桌面开关默认开启、关闭后重启仍保持关闭。
+合入回归覆盖真实 Git 合入及候选和目标提交变化（`test/scheduler-integration.mjs`）、调度身份与维度门（`test/review-approval.mjs`）、逐仓冲突（`test/integrate-conflict-report.mjs`）、桌面结果通知（`test/integration-notifications.mjs`）。`test/e2e/worktree-workspace-settings.spec.ts` 通过真实 Electron 验证工作区设置可编辑隔离准备命令，并检查旧的合入开关和 IPC 已移除。
 
 `npm run typecheck` 用最多 2 个进程执行四套 `tsc --noEmit`，均开 `incremental`（buildinfo 在 `.tmp/tsbuildinfo/`）；与其他测试入口共用 checkout 互斥：
 

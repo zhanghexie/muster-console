@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { app, shell } from 'electron';
-import { handle, ownIpcResource } from './handle';
+import { handle } from './handle';
 import { readWaitingTips } from '../waitingTips';
 import type { AppContext } from '../context';
 import {closeMemoryCurator,refreshMemoryCurators,restoreMemoryCurators} from '../memory/curatorBindings';
@@ -330,13 +330,6 @@ export function registerWorkspaceIpc(
   }));
   handle('workspaces:getWorktreePreparation', (_e, workspaceId: string) => readWorktreePreparation(ctx.config.get(), workspaceId));
   handle('workspaces:saveWorktreePreparation', (_e, input: import('../../shared/worktreePreparation').WorktreePreparationUpdate) => saveWorktreePreparation(ctx.config.get(), input));
-  handle('workspaces:getAutoMerge', (_e, workspaceId: string) => ctx.sessions.autoMergeSnapshot(workspaceId));
-  handle('workspaces:setAutoMerge', (event, workspaceId: string, enabled: boolean, revision: number) => {
-    const owner = ctx.getWindow()?.webContents;
-    if (!owner || owner !== event?.sender || event.senderFrame !== owner.mainFrame) throw new Error('Auto-merge consent requires the desktop workbench');
-    return ctx.sessions.setAutoMergeEnabled(workspaceId, enabled, revision);
-  });
-  ownIpcResource(ctx.sessions.onAutoMergeChanged(snapshot => ctx.getWindow()?.webContents.send('workspace:autoMergeChanged', snapshot)));
   handle('workspaces:pickDir', async (_e, multiple?: boolean) => ctx.workspaces.pickDirectory(multiple === true));
   handle('workspaces:open', async (_e, arg?: string | WorkspaceOpenOptions) => {
     if (openingWorkspace || closingWorkspaces.size) return { ok: false, message: 'Workspace transition is pending' };

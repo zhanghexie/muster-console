@@ -210,13 +210,12 @@ const integrate = require(path.join(root, 'src/main/git/worktreeIntegrate.ts'));
   assert.equal(ops.describeNestedKeep('error'), '清理失败：未知');
 }
 
-// ---------- acceptanceNoteFor：approval=auto 的验收账本备注 ----------
+// ---------- scheduler acceptance ledger ----------
 {
-  assert.deepEqual(integrate.acceptanceNoteFor({ approval: 'auto', confirmNote: '  已验  ' }), {
-    acceptanceNote: '已验'
-  });
-  assert.deepEqual(integrate.acceptanceNoteFor({ approval: 'auto', confirmNote: '   ' }), {});
-  assert.deepEqual(integrate.acceptanceNoteFor({ approval: 'auto' }), {});
+  assert.deepEqual(integrate.acceptanceNoteFor({ initiatedBy: 'scheduler', acceptanceNote: '  已验  ' }), { acceptanceNote: 'source=scheduler · 已验' });
+  assert.deepEqual(integrate.acceptanceNoteFor({ initiatedBy: 'scheduler' }), { acceptanceNote: 'source=scheduler' });
+  assert.deepEqual(integrate.acceptanceNoteFor({ initiatedBy: 'human', acceptanceNote: '  已验  ' }), { acceptanceNote: '已验' });
+  assert.deepEqual(integrate.acceptanceNoteFor({ initiatedBy: 'human' }), {});
 }
 
 // ---------- 常量：重试节奏与归档延时（时序合同） ----------

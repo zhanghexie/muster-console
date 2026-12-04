@@ -41,7 +41,7 @@ export interface DimensionGatesSnapshot {
 /** 单维度问题行上限（防长 diff 刷屏；超出截断提示） */
 export const DIMENSION_PROBLEMS_MAX = 20;
 
-/** 验收账本 override 留痕前缀（协议标记，人/Agent 重启可查；同 approval=auto 先例） */
+/** 验收账本中的维度门误报标记，重启后仍可查。 */
 export const DIMENSION_GATE_OVERRIDE_PREFIX = 'dimension-gate-override';
 
 export function dimensionGateOverrideNote(detail: string): string {

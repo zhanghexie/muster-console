@@ -22,12 +22,9 @@ export function compileApprovalMethods(file, className, names, bindings) {
     redactSecrets: value => value,
     currentAgentWorkspaceId: () => undefined,
     taskWorktreeOwnership: JSON.stringify,
-    shouldSkipIntegrateConfirm: () => false,
-    shouldNotifyUserOnIntegrateFail: () => false,
     bindApprovedIntegration: (_git, assertCurrent) => ({ assertCurrent }),
     usesTaskWorktreeLifecycle: () => false,
     beginTaskWorktreeOperation: () => ({ release() {} }),
-    AUTO_MERGE_POLICY_VERSION: 1,
     ...bindings
   };
   new Function('exports', ...Object.keys(scope), code)(exports, ...Object.values(scope));

@@ -58,7 +58,6 @@ export type IpcEventMap = {
   /** 显式聚焦会话：关中栏工具/扩展面板，并切回终端工作页 */
   'sessions:reveal': { sessionId: string };
   'workspaces:changed': { workspaces: WorkspaceInfo[]; activeWorkspaceId: string; workspaceAccentDefault?: import('./workspaceAccent').WorkspaceAccentDefault };
-  'workspace:autoMergeChanged': import('./workspaceAutoMerge').WorkspaceAutoMergeSnapshot;
   'agent:message': ChatMessage & { workspaceId?: string; eventSeq?: number };
   'agent:token': AgentTokenEvent;
   'agent:thinking': AgentThinkingEvent;
@@ -207,7 +206,6 @@ export const IPC_EVENT_CHANNELS = [
   'sessions:handover',
   'sessions:reveal',
   'workspaces:changed',
-  'workspace:autoMergeChanged',
   'agent:message',
   'agent:token',
   'agent:thinking',

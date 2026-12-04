@@ -369,15 +369,10 @@ export const frag: Record<string, string> = {
   'phase 必须是 needs_you 或 done，空闲由宿主判断': 'phase must be needs_you or done. The host determines when the session is idle.',
   'phase 与 note 至少传一个': 'pass at least one of phase or note',
   '等验收': 'Awaiting your review',
-  '已通知调度合入。确认框会在调度调用 sessions.integrate 时弹出。':
-    'Dispatcher notified to merge. The confirm dialog appears when it calls sessions.integrate.',
-  '已通知调度合入。调度会按策略决定是否弹确认（缺省弹）。':
-    'Dispatcher notified to merge. It decides whether to show a confirm dialog (shown by default).',
-  '免审批合入': 'Merged without confirmation',
-  '调度免审批合入「{{name}}」→ {{target}}':
-    'Dispatcher auto-merged "{{name}}" into {{target}} without confirmation',
-  '调度免审批合入「{{name}}」→ {{target}}（{{note}}）':
-    'Dispatcher auto-merged "{{name}}" into {{target}} without confirmation ({{note}})',
+  '调度合入': 'Scheduler merge',
+  '调度已合入「{{name}}」→ {{target}}': 'Scheduler merged "{{name}}" into {{target}}',
+  '调度已合入「{{name}}」': 'Scheduler merged "{{name}}"',
+  '{{message}}（{{note}}）': '{{message}} ({{note}})',
   '合入失败': 'Merge failed',
   '合入「{{name}}」失败：{{reason}}': 'Failed to merge "{{name}}": {{reason}}',
   '未知原因': 'unknown reason',
@@ -413,9 +408,6 @@ export const frag: Record<string, string> = {
   'Worker': 'Worker',
   '{{workspace}} · {{role}}': '{{workspace}} · {{role}}',
   '{{role}} · {{tool}}': '{{role}} · {{tool}}',
-  '把「{{name}}」合入 {{target}}': 'Merge "{{name}}" into {{target}}',
-  '把会话 {{id}} 合入 {{target}}': 'Merge session {{id}} into {{target}}',
-  '合入到 {{target}}': 'Merge into {{target}}',
   '确认合入': 'Confirm merge',
   '确认{{action}}': 'Confirm {{action}}',
   '该会话': 'this session',

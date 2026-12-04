@@ -62,7 +62,7 @@ const agentSessions = {
 const workspaces = new WorkspaceService(config); workspaces.setRootRemovalGuard(() => 'running task uses b');
 let extensionRefreshes = 0;
 const ctx = {
-  config, workspaces, agentSessions, sessions: { list: () => [], onAutoMergeChanged: () => () => {} }, getWindow: () => null,
+  config, workspaces, agentSessions, sessions: { list: () => [] }, getWindow: () => null,
   extensionSystem: { refresh: () => { extensionRefreshes++; } }
 };
 const orchestrator = { invalidatePiSession: () => { invalidations++; } };
@@ -84,10 +84,10 @@ const exitListenersBefore = app.listenerCount('before-quit');
 registerScopedIpc('workspace-query-fixture', queryScope, () => registerFsIpc(ctx, orchestrator, watcher));
 assert.equal(pathSubscribers, 1);
 assert.equal(app.listenerCount('before-quit'), exitListenersBefore + 1);
-await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0], {
-  id: 'web-test', kind: 'web', isAlive: () => true
-}), /Web IPC permission denied/);
-await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0]), /requires the desktop workbench/);
+for (const channel of ['workspaces:getAutoMerge', 'workspaces:setAutoMerge']) {
+  await assert.rejects(invokeIpcChannel(channel, ['multi', true, 0]), /无此通道/,
+    'retired automatic-integration settings must not register an IPC handler');
+}
 const original = structuredClone(cfg);
 const patches = [
   { workspaces: [{ ...cfg.workspaces[0], roots: [{ id: 'a', path: a }] }] },

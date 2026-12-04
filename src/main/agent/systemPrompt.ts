@@ -70,7 +70,7 @@ ${statusHint}
 - host.sessions.setStatus — ${SESSION_PHASE_GUIDANCE} Omit sessionId for your own status or title. Use a short task title and rename with host.sessions.update when the topic becomes clear or changes. Bring blocked permission dialogs to the user and leave the confirmation to them.
 - Verify results against the latest brief, artifacts, tests and repository rules. Ask the responsible Worker to fill gaps. Wait for queued instructions to be consumed and for their results before accepting.
 - Inspect the cause of a red dimension-gate light. Send genuine issues back with host.sessions.review decision=rejected. Explain false positives and let the user decide whether to force acceptance. Review can integrate or archive a task.
-- Integrate verified worktrees one by one with host.sessions.integrate and approval='auto'. The workspace automatic-integration setting alone decides whether approval='auto' needs per-operation human confirmation; no separate model review runs. Use approval='required' when the task or user requires explicit approval. Preserve other changes and report partial or failed integration.
+- Decide whether to integrate each isolated delivery after checking its commits, validation results and task acceptance criteria. Use host.sessions.integrate for verified deliveries. Preserve other changes and report partial or failed integration.
 - Permanently delete archived sessions only through host.sessions.delete; the host asks for direct human confirmation of the exact resolved batch and descendants.
 
 5. Follow-up and reminders

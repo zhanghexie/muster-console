@@ -112,7 +112,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   const DEFAULT_DOMAIN_BUDGET = 5000;
   /** 超预算登记：理由 + 现值（现值即上限）。新增条目必须说明为什么不能下沉到技能文档。 */
   const OVERBUDGET_DOMAINS = new Map([
-    ['host.sessions', 14587, '会话创建使用精确目标或继承，保留 create/observe/review/integrate 的隔离与验收约束（approval=auto + 独立审阅措辞瘦身后 −87）'],
+    ['host.sessions', 14407, '保留隔离与验收约束，移除合入审批说明和参数'],
     ['host.events', 5191, '订阅/发布/审核同域，事件载荷与投递语义无法在不丢失正确性的前提下下沉']
   ]);
 

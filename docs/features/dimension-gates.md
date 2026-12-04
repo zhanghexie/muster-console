@@ -15,7 +15,7 @@ Worker 报 `needs_you`（交验）时，宿主先对**本次交付的改动**跑
 - **人是终审不变**：手工会话（未收编 orchestrated）不进门，人验即终局（与 R-08 授权方向一致）；只有编排会话（`orchestrated=true`）的 needs_you 触发。
 - **混合执行者**：机械脚本管 i18n/动画这类可静态判定的维度；常规维度（编译/测试/规约）靠调度教学自查（§5），不设机械门。
 
-调度在安排 `sessions.integrate` 前仍应处理已知的维度门红灯。工作区自动合入授权只决定是否需要逐单人工确认，`sessions.review` 的红灯阻断和人工强制验收继续沿用此处合同。[隔离 worktree](isolate-worktree.md)
+调度在安排 `sessions.integrate` 前仍应处理已知的维度门红灯。调度自主决定是否调用合入，宿主不再提供工作区自动合入开关、权限档或逐单确认；`sessions.review` 的红灯阻断和人工强制验收继续沿用此处合同。[隔离 worktree](isolate-worktree.md)
 
 ## 2. 维度注册表
 
@@ -56,7 +56,7 @@ Worker POST phase=needs_you（编排会话）
 
 ## 5. 调度语义教学（软机制）
 
-`src/main/agent/systemPrompt.ts` 调度正文加「交验前置门」段（对齐合入审批教学风格）：
+`src/main/agent/systemPrompt.ts` 的调度提示说明如何处理交验前的维度门结果。
 
 - 收到【维度门红灯】编排事件 → 先自查并建议打回（`sessions_review rejected`，红灯详情会附上），Worker 修复重报后门会重跑；确属误报才提醒用户在全局看板右键「强制验收」，不要自己长期搁置。
 - 通知用户验收前先自查常规维度：编译/测试过没过、是否守仓库规约（AGENTS.md 与 docs/features 惯例），确认无碍再提醒验收。

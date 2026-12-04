@@ -19,7 +19,6 @@ const {
   pickConfirmNote,
   humanizeConfirmArgs,
   firstSentence,
-  integrateConfirmSummary,
   collectSessionRefs,
   confirmActionLabel,
   formatConfirmSessionContext,
@@ -91,10 +90,6 @@ assert.ok(!human.includes('sk-secret'), '摘要不得泄漏 apiKey');
 assert.ok(!human.includes('export async function'), '摘要不得倾倒 scriptSource');
 
 assert.equal(firstSentence('把隔离 worktree 合入主分支。不要自己 merge。'), '把隔离 worktree 合入主分支。');
-assert.equal(
-  integrateConfirmSummary({ sessionId: '43e7b2bd-1111', target: 'main' }),
-  '把会话 43e7b2bd-1111 合入 main'
-);
 
 assert.deepEqual(collectSessionRefs({ sessionId: 'abc', worktreePath: 'E:/wt', ids: ['x', ''], confirmNote: 'hide' }), [
   'abc',
@@ -137,15 +132,6 @@ assert.match(batchText, /将永久删除 2 个已归档会话/);
 assert.match(batchText, /优化危险工具确认门/);
 assert.match(batchText, /外观页头像/);
 assert.ok(!batchText.includes(snap.id), '批量确认应显示会话名而不是裸 UUID');
-
-const integrateHuman = buildDangerousConfirmSummary({
-  toolName: 'sessions.integrate',
-  args: { sessionId: snap.id, target: 'main' },
-  catalogSummary: '把会话 43e7b2bd-1111 合入 main',
-  sessions: [{ ref: snap.id, session: snap }]
-});
-assert.match(integrateHuman, /把「优化危险工具确认门」合入 main/);
-assert.match(integrateHuman, /cwd:/);
 
 const reviewSnap = {
   ...snap,

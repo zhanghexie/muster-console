@@ -1,7 +1,6 @@
-/** sessions 组·验收编排与跨会话协作（review…integrate）（catalog 拆分：数据自原 catalog.ts 原样搬移，勿在此改动行为） */
+/** sessions 组的验收与跨会话协作能力 */
 import type { ToolDef } from './types';
 import { sessionIdProp } from './types';
-import { integrateConfirmSummary, reviewConfirmSummary } from '../../../shared/confirmDialog';
 import { ESCALATE_BUDGET_LIMIT } from '../../../shared/escalateBudget';
 import { SESSION_PHASE_GUIDANCE, SESSION_PHASE_LABELS } from '../../../shared/workerGuidance';
 import { MODEL_STATUS_PHASES } from '../../../shared/setStatus';
@@ -11,9 +10,8 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.review',
     summary: "Accept, send back, defer or process",
     description:
-      "Review acceptance. passed integrates isolated worktrees through the host integration confirmation; other outcomes do not add a confirmation dialog. processed clears dimension gates. A red dimension gate blocks passed: send back first; override only a verified false positive. Overrides are recorded.",
+      "Review delivery. For isolated worktrees, passed merges under the task workspace scheduler. processed clears dimension gates. A red dimension gate blocks passed: send back first; override only a verified false positive. Overrides are recorded.",
     dangerous: true,
-    confirmSummary: (args) => reviewConfirmSummary(args),
     parameters: {
       type: 'object',
       properties: {
@@ -115,7 +113,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.requestIntegrate',
     schedulerHidden: true,
     description:
-      'Sends the scheduler a request to review and integrate the committed isolated task tree. Use when the delivery is ready and any explicit task acceptance conditions are met. The scheduler requests approval=auto and the host enforces the workspace policy.',
+      'Ask the scheduler to evaluate and merge the committed isolated task tree once the delivery meets the task acceptance conditions.',
     dangerous: false,
     parameters: {
       type: 'object',
@@ -188,10 +186,8 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'sessions.integrate',
     description:
-      "Reviews and integrates the committed isolated task tree into its target branch. Request approval=auto for ready Worker deliveries. The workspace automatic-integration setting decides whether approval=auto needs human confirmation; there is no separate model review. Dirty task trees and overlapping target changes block. Existing post-merge npm/typecheck gates apply. Multi-repo: any preflight conflict rejects all; execution failures may leave partial results.",
+      "Merge a verified, committed isolated task tree into its target branch. Only its workspace scheduler can call this. Dirty task trees and overlapping target changes block. Post-merge npm/typecheck gates apply. Multi-repo preflight conflicts block all repositories; execution failures may leave partial results.",
     dangerous: true,
-    confirmAction: '合入',
-    confirmSummary: (args) => integrateConfirmSummary(args),
     parameters: {
       type: 'object',
       properties: {
@@ -226,12 +222,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
           enum: ['warn', 'abort'],
           description: "Verification failure: warn (default) keeps merge; abort rolls it back."
         },
-        approval: {
-          type: 'string',
-          enum: ['auto', 'required'],
-          description:
-            "Use auto for ready Worker deliveries. With workspace automatic integration enabled, auto can merge without a dialog. With the setting off, auto behaves as required. required (default) always asks for human confirmation."
-        }
+        note: { type: 'string', description: "Optional acceptance note to record with the merge." }
       }
     }
   },

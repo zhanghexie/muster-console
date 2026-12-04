@@ -389,7 +389,7 @@ Muster Core connect 用工作台 `resolveLlmConfigWithReload` 解析服务商和
 
 从新建任务直接启动时，`AgentSessionHost.send` 投递 automatic 派活块和块外的完整任务文本，沿用聊天转写和引擎投递路径。GUI 定时任务同样在首条消息前加契约；空会话及旧首信恢复不追加。已注册轮次文件登记工具时，GUI 首条宿主说明提醒 Worker 在审阅可能漏检的文件改动前后登记准确路径，用法见 [轮次文件改动](turn-checkpoint.md)。
 
-调度直接或经父 Worker 派活时，调度有权调整范围、验收口径及实现细节，任务疑问通过 `host.mail.send` 发给调度或父会话，无需向用户确认这些调整。合入、推送、发布、凭据修改、数据删除和对外发送仍需用户明确批准；现有用户指令和工具权限不因契约改变，隔离树 `requestIntegrate` 仍在用户明确批准后调用。契约以调度派活为条件，因为桌面用户也可直接创建任务；详情见 [Worker 创建与任务投递](worker-inject.md#调度权威与不可逆动作边界)。
+调度直接或经父 Worker 派活时，调度有权调整范围、验收口径及实现细节。任务疑问通过 `host.mail.send` 发给调度或父会话。隔离树交付就绪后调用 `requestIntegrate`，由工作区调度决定是否合入。推送、发布、凭据修改、数据删除和对外发送仍需明确授权。详情见 [Worker 创建与任务投递](worker-inject.md#调度权威与不可逆动作边界)。
 
 已注册 `host.sessions.create` 时，首条宿主说明提示 Worker 可把独立子任务交给子代理，传 `asSubagent: true`、`task` 和显式 `isolation`。可用 `inherit: true` 沿用父会话启动设置，也可传 `target: {targetRef}` 选择具体 Harness 和模型。「完全访问」的 Muster Core 父会话可在当前来源使用精确引用启动跨 Harness 子代理。完整创建用法见 [Worker 创建与任务投递](worker-inject.md)。
 
