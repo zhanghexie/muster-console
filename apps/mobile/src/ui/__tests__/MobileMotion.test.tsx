@@ -91,7 +91,7 @@ test('tab navigation keeps the outgoing list only for its animation and interrup
   expect(screen.queryByTestId('add-device', { includeHiddenElements: true })).toBeNull();
 });
 
-test('detail animation starts on the native show event and keeps its visual exit noninteractive', () => {
+test('detail slides in from the right on native show and returns to the right when closed', () => {
   const setOffset = jest.spyOn(Animated.Value.prototype, 'setValue');
   render(<MobileRoot model={model} />);
   fireEvent.press(screen.getByTestId('add-first-device'));
@@ -100,15 +100,15 @@ test('detail animation starts on the native show event and keeps its visual exit
   expect(screen.getByTestId('pair-paste-input')).toBeOnTheScreen();
   const before = timings.length;
   fireEvent(dialog, 'show');
-  expect(setOffset).toHaveBeenCalledWith(-Dimensions.get('window').width);
-  expect(timings.slice(before).map(({ config }) => [config.duration, config.useNativeDriver])).toEqual([[280, true], [280, true]]);
+  expect(setOffset).toHaveBeenCalledWith(Dimensions.get('window').width);
+  expect(timings.slice(before).map(({ config }) => [config.toValue, config.duration, config.useNativeDriver])).toEqual([[1, 280, true], [0, 280, true]]);
 
   fireEvent.press(screen.getByTestId('detail-back'));
   expect(screen.queryByTestId('pair-paste-input')).toBeNull();
   expect(screen.getByTestId('pair-paste-input', { includeHiddenElements: true })).toBeOnTheScreen();
   const exit = timings.slice(-2);
   expect(exit.map(({ config }) => config.duration)).toEqual([200, 200]);
-  expect(exit.at(-1)?.config.toValue).toBe(-Dimensions.get('window').width);
+  expect(exit.at(-1)?.config.toValue).toBe(Dimensions.get('window').width);
   act(() => exit.forEach(({ finish }) => finish()));
   expect(screen.queryByTestId('pair-paste-input', { includeHiddenElements: true })).toBeNull();
   expect(screen.getByTestId('nav-contacts')).toBeSelected();
@@ -140,7 +140,7 @@ test('a conversation waits for its first measured viewport before sliding into v
   const back = screen.getByTestId('detail-native-back', { includeHiddenElements: true });
   fireEvent(back, 'back', { type: 'start', edge: 'left', progress: 0 });
   fireEvent(back, 'back', { type: 'progress', edge: 'left', progress: 0.5 });
-  expect(setOffset).toHaveBeenCalledWith(-Dimensions.get('window').width / 2);
+  expect(setOffset).toHaveBeenCalledWith(Dimensions.get('window').width / 2);
   fireEvent(back, 'back', { type: 'cancel' });
 
   fireEvent(screen.getByText('已定位的正文'), 'longPress');
@@ -148,12 +148,12 @@ test('a conversation waits for its first measured viewport before sliding into v
   setOffset.mockClear();
   fireEvent(back, 'back', { type: 'start', edge: 'left', progress: 0 });
   fireEvent(back, 'back', { type: 'progress', edge: 'left', progress: 0.5 });
-  expect(setOffset).not.toHaveBeenCalledWith(-Dimensions.get('window').width / 2);
+  expect(setOffset).not.toHaveBeenCalledWith(Dimensions.get('window').width / 2);
   fireEvent(back, 'back', { type: 'invoke' });
   expect(model.closeThread).not.toHaveBeenCalled();
 });
 
-test.each(['left', 'right'] as const)('Android back from the %s edge uses the same left exit and supports cancellation', edge => {
+test.each(['left', 'right'] as const)('Android back from the %s edge uses the same right exit and supports cancellation', edge => {
   const setOffset = jest.spyOn(Animated.Value.prototype, 'setValue');
   render(<MobileRoot model={model} />);
   fireEvent.press(screen.getByTestId('add-first-device'));
@@ -162,7 +162,7 @@ test.each(['left', 'right'] as const)('Android back from the %s edge uses the sa
   const width = Dimensions.get('window').width;
   sendBack({ type: 'start', edge, progress: 0 });
   sendBack({ type: 'progress', edge, progress: 0.5 });
-  expect(setOffset).toHaveBeenCalledWith(-width / 2);
+  expect(setOffset).toHaveBeenCalledWith(width / 2);
   sendBack({ type: 'cancel' });
   expect(screen.getByTestId('pair-paste-input')).toBeOnTheScreen();
   expect(timings.at(-1)?.config).toMatchObject({ toValue: 0, duration: 200, useNativeDriver: true });
@@ -171,7 +171,7 @@ test.each(['left', 'right'] as const)('Android back from the %s edge uses the sa
   sendBack({ type: 'progress', edge, progress: 0.5 });
   sendBack({ type: 'invoke' });
   expect(screen.queryByTestId('pair-paste-input')).toBeNull();
-  expect(timings.at(-1)?.config).toMatchObject({ toValue: -width, duration: 200, useNativeDriver: true });
+  expect(timings.at(-1)?.config).toMatchObject({ toValue: width, duration: 200, useNativeDriver: true });
 });
 
 test('hardware back closes the camera immediately and ignores a barcode delivered during the detail exit', async () => {

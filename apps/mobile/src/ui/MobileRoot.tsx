@@ -34,10 +34,10 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
   const returnAnimation = useRef<Animated.CompositeAnimation | undefined>(undefined);
   const open = !!detail;
   const content = detail ?? previous.current;
-  const offscreenLeft = -width;
+  const offscreenRight = width;
   const ready = !content?.waitsForViewport || preparedKey === content.key;
   const { mounted, offset } = useMobilePresence(open, {
-    kind: 'detail', from: offscreenLeft, ready: presented && ready, appear: true,
+    kind: 'detail', from: offscreenRight, ready: presented && ready, appear: true,
   });
   const loading = useDetailLoadingIndicator(open && presented && !ready);
   useLayoutEffect(() => {
@@ -76,7 +76,7 @@ function DetailModal({ detail, close, allowsPredictiveMotion, colors, darkMode }
       dragging.current = true;
     }
     if (dragging.current && Number.isFinite(event.progress)) {
-      offset.setValue(offscreenLeft * Math.min(1, Math.max(0, event.progress)));
+      offset.setValue(offscreenRight * Math.min(1, Math.max(0, event.progress)));
     }
   }
   if (!mounted || !content) return null;
