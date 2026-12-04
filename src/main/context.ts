@@ -40,10 +40,9 @@ export interface AppContext {
   workspaces: WorkspaceService;
   notify: NotifyStore;
   ui: UiBridge;
-  /** Extension services are attached after safety and application dependencies are ready. */
+  /** Extension services are attached after application dependencies are ready. */
   extensionSystem?: import('./extensions/extensionAppSystem').ExtensionAppSystem;
   agentApps?: import('./agentApps/serviceClient').AgentAppsServiceClient;
-  safety?: import('../shared/safety').SafetyService;
   themes: ThemeService;
   /** 使用统计：会话/调度/能力调用/无头运行的计数埋点 */
   usage: UsageStatsService;

@@ -897,7 +897,6 @@ export const frag: Record<string, string> = {
   '回放工具与消息不匹配': 'The replayed tool does not match the message.',
   '回放文字位置无效': 'The replay text position is invalid.',
   '本次人工审批已结束': 'This manual approval has ended.',
-  '审批会话已停止': 'The approval session has stopped.',
   '无效录制窗口': 'Invalid recording window.',
   '录制窗口与记录不匹配。': 'The recording does not belong to this window.',
   '没有可播放的记录。请用 demo-build --record 录制整窗操作，再用 demo-run --list 查看。': 'No replay is available. Record the window with demo-build --record, then list recordings with demo-run --list.',

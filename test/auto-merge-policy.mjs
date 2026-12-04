@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,11 +12,8 @@ import { createSharedCompiler } from './helpers/shared-compile.mjs';
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-merge-policy-'));
 const compile = createSharedCompiler(process.cwd(), path.join(directory, 'compiled'));
 const load = file => import(pathToFileURL(compile(file)).href);
-let service;
 try {
-  const { WorkspaceAutoMergeStore } = await load('main/safety/autoMergeStore.ts');
-  const { createSafetyService } = await load('main/safety/service.ts');
-  const { createSafetyGitEvidenceCollector, createSafetyGitEvidenceView } = await load('main/safety/evidence.ts');
+  const { WorkspaceAutoMergeStore } = await load('main/git/autoMergeStore.ts');
   const { bindApprovedIntegration } = await load('main/git/approvedIntegration.ts');
   const { shouldSkipIntegrateConfirm } = await load('shared/integrateApproval.ts');
   const { mergeIsolateBranch, resolveDefaultBranch } = await load('main/git/mergeIsolate.ts');
@@ -25,7 +21,7 @@ try {
   const { pathKey } = await load('main/pathKey.ts');
   const { t } = await load('shared/i18n/index.ts');
   const { errorMessage } = await load('shared/errors.ts');
-  const { redactSafetyText } = await load('main/safety/redact.ts');
+  const { redactSecrets } = await load('main/redactSecrets.ts');
 
   const main = path.join(directory, 'main'), tree = path.join(directory, 'task'), branch = 'ao/fixture';
   fs.mkdirSync(main);
@@ -50,8 +46,8 @@ try {
     worktreePath: tree, worktreeBranch: branch, worktreeBaseBranch: 'main', worktreeSource: { mainRepo: main, commonDir: path.join(main, '.git') } };
   let atWrite, callerWorkspace;
   const Gate = compileApprovalMethods('src/main/sessions.ts', 'SessionsService',
-    ['integrateWorktree', 'approvalSnapshot', 'approvalChanges', 'assertAutoMergeWorkspace'], {
-      t, fs, path, pathKey, errorMessage, randomUUID, createSafetyGitEvidenceCollector, redactSafetyText,
+    ['integrateWorktree', 'captureIntegrationRefs', 'assertAutoMergeWorkspace'], {
+      t, fs, path, pathKey, errorMessage, randomUUID, redactSecrets,
       taskWorktreeOwnership, resolveDefaultBranch, shouldSkipIntegrateConfirm, bindApprovedIntegration,
       currentAgentWorkspaceId: () => callerWorkspace,
       integrateSessionWorktree: async (_ctx, _id, options) => {
@@ -62,7 +58,7 @@ try {
       },
       WorktreeIntegrationError: class extends Error {}
     });
-  const Probe = compileApprovalMethods('src/main/git/service.ts', 'GitService', ['approvalEvidence'], { fs: fsp, path });
+  const Probe = compileApprovalMethods('src/main/git/service.ts', 'GitService', ['integrationRefs'], {});
   const probe = new Probe();
   probe.assertAllowed = async root => root;
   probe.client = simpleGit;
@@ -74,28 +70,48 @@ try {
   const storeFile = path.join(directory, 'automatic-integration.json');
   const store = gate.autoMerge = new WorkspaceAutoMergeStore(storeFile);
   gate.sessions = [row];
-  gate.get = () => row;
+  gate.get = () => structuredClone(row);
+  gate.peek = () => row;
   gate.integrateCtx = () => ({});
   gate.config = { get: () => ({ workspaces: [{ id: row.workspaceId }] }) };
   gate.git = probe;
-  let beforeDecision, humanCalls = 0, reviews = 0, humanAccepts = true;
+  let beforeConfirm, beforeCaptureReturns, humanCalls = 0, humanAccepts = true;
+  gate.operationConfirmation = async (title, body, signal) => {
+    humanCalls++;
+    assert.equal(title, '合入隔离任务');
+    assert.match(body, /Fixture/);
+    assert.match(body, /main/);
+    assert.equal(signal.aborted, false);
+    await beforeConfirm?.();
+    return humanAccepts;
+  };
+  const capture = gate.captureIntegrationRefs.bind(gate);
+  gate.captureIntegrationRefs = async (...args) => {
+    const refs = await capture(...args);
+    await beforeCaptureReturns?.();
+    return refs;
+  };
   const request = () => gate.integrateWorktree(row.id, { approval: 'auto' });
   const latest = () => store.snapshot(row.workspaceId).recent[0];
-  service = createSafetyService({ userDataPath: directory, reviewer: async request => {
-    reviews++;
-    const view = createSafetyGitEvidenceView(request.gitEvidence);
-    const task = request.gitEvidence.repositories.find(repo => repo.role === 'task');
-    const page = view.query({ action: 'read', repositoryId: task.id, fileId: 0 });
-    page.confirmRead();
-    assert.ok(page.contentRead && view.allTaskDiffsRead());
-    assert.match(page.result.text, /export const result/);
-    assert.doesNotMatch(request.gitEvidence.contents[task.content.diff], /target-only\.txt/);
-    await beforeDecision?.();
-    return { requestId: request.requestId, fingerprint: request.fingerprint, generation: request.generation,
-      verdict: 'allow', reason: 'Candidate patch inspected.' };
-  }, humanConfirm: async () => { humanCalls++; return humanAccepts; } });
-  gate.businessApproval = (workspaceId, action, args, _snapshot, gitEvidence, control) =>
-    service.authorize({ workspaceId, action, args, gitEvidence, source: 'catalog', ...control });
+
+  // Only consent is imported from the old location; retired review records stay untouched.
+  const legacyFile = path.join(directory, 'legacy-settings.json');
+  const migratedFile = path.join(directory, 'migrated-settings.json');
+  const legacyText = JSON.stringify({ version: 1, workspaces: [{ workspaceId: row.workspaceId,
+    changes: [{ enabled: false, revision: 7, changedAt: 1 }],
+    recent: [{ id: 'old-review', status: 'reviewing', review: { verdict: 'allow' } }]
+  }] });
+  fs.writeFileSync(legacyFile, legacyText);
+  const migrating = new WorkspaceAutoMergeStore(migratedFile, legacyFile);
+  assert.deepEqual(migrating.snapshot(row.workspaceId), { workspaceId: row.workspaceId,
+    policy: { enabled: false, revision: 7, changedAt: 1 }, recent: [] });
+  assert.equal(fs.existsSync(migratedFile), false, 'reading legacy consent does not write or alter storage');
+  migrating.setEnabled(row.workspaceId, true, 7);
+  assert.equal(new WorkspaceAutoMergeStore(migratedFile).policy(row.workspaceId).revision, 8);
+  assert.equal(fs.readFileSync(legacyFile, 'utf8'), legacyText, 'legacy review history is left untouched');
+  fs.writeFileSync(migratedFile, '{invalid');
+  assert.throws(() => new WorkspaceAutoMergeStore(migratedFile, legacyFile).policy(row.workspaceId), /无法读取/,
+    'a corrupt current file cannot silently restore stale legacy consent');
 
   const initial = store.snapshot(row.workspaceId);
   assert.equal(fs.existsSync(storeFile), false, 'reading the default does not save a policy change');
@@ -103,12 +119,11 @@ try {
   await assert.rejects(request, /caller’s workspace/);
   assert.equal(latest(), undefined, 'requests outside the caller scope cannot write another workspace audit');
   callerWorkspace = row.workspaceId;
-  assert.equal((await request()).approval, 'auto', 'a passing review can merge without a saved policy');
+  assert.equal((await request()).approval, 'auto', 'default enabled policy merges without model or human review');
   assert.deepEqual(initial.policy, { enabled: true, revision: 0 });
   assert.equal(humanCalls, 0);
   assert.equal(latest().status, 'merged');
   assert.equal(latest().policyRevision, 0);
-  assert.equal(latest().review.verdict, 'allow');
   assert.equal(latest().repositories[0].commit, head(tree));
   assert.equal(fs.existsSync(path.join(main, 'target-only.txt')), true);
   assert.deepEqual(new WorkspaceAutoMergeStore(storeFile).snapshot(row.workspaceId).policy, initial.policy);
@@ -125,53 +140,51 @@ try {
   assert.equal(humanCalls, 1);
   assert.equal(latest().status, 'manual-merged');
   assert.equal(latest().policyRevision, 1);
-  assert.equal(latest().review.verdict, 'allow');
 
   const candidate = change(tree, 'code.ts', 'export const result = 3;');
   store.setEnabled(row.workspaceId, true, 1);
   assert.equal(new WorkspaceAutoMergeStore(storeFile).policy(row.workspaceId).enabled, true);
   row.liveStatus = { summary: '测试通过' };
   assert.equal((await request()).approval, 'auto');
-  assert.equal(humanCalls, 1, 'passing read-only review does not ask after re-enabling');
+  assert.equal(humanCalls, 1, 're-enabled automatic integration does not ask for confirmation');
   assert.equal(latest().status, 'merged');
   assert.equal(latest().policyRevision, 2);
   assert.equal(latest().repositories[0].commit, candidate);
-  console.log('PASS default on → review + auto, off → review + human, re-enabled → review + auto; persisted revisions and audit');
+  console.log('PASS default on → automatic, off → human, re-enabled → automatic; persisted revisions and outcomes');
 
   change(tree, 'code.ts', 'export const result = 4;');
   const unmodifiedTarget = head(main);
+  store.setEnabled(row.workspaceId, false, 2);
   humanAccepts = false;
-  row.liveStatus = { summary: 'npm run build failed with exit code 1' };
-  await assert.rejects(request, /approval denied/);
+  await assert.rejects(request, /未确认合入/);
   assert.equal(humanCalls, 2);
   assert.equal(head(main), unmodifiedTarget);
-  assert.equal(latest().review.verdict, 'concern');
-  assert.match(latest().review.reason, /交付报告明确说明/);
+  assert.equal(latest().status, 'failed');
 
-  row.liveStatus = undefined;
-  beforeDecision = () => { change(tree, 'code.ts', 'export const result = 5;'); };
-  await assert.rejects(request, /changed during approval/);
-  beforeDecision = undefined;
+  humanAccepts = true;
+  beforeConfirm = () => { change(tree, 'code.ts', 'export const result = 5;'); };
+  await assert.rejects(request, /candidate or target changed/);
+  beforeConfirm = undefined;
   assert.equal(head(main), unmodifiedTarget);
 
+  store.setEnabled(row.workspaceId, true, 3);
   let driftedTarget;
   atWrite = stage => {
     if (stage === 'merge') driftedTarget = change(main, 'later-target.txt', 'target moved after preflight');
   };
-  await assert.rejects(request, /target changed after review/);
+  await assert.rejects(request, /candidate or target changed/);
   assert.equal(head(main), driftedTarget, 'only the simulated external target commit reached main');
   atWrite = undefined;
 
-  beforeDecision = () => { store.setEnabled(row.workspaceId, false, 2); };
+  beforeCaptureReturns = () => { store.setEnabled(row.workspaceId, false, 4); };
   await assert.rejects(request, /自动合入设置已变化/);
   assert.equal(head(main), driftedTarget);
-  assert.equal(humanCalls, 2);
-  assert.equal(reviews, 7);
+  assert.equal(humanCalls, 3);
   assert.equal(latest().status, 'failed');
   assert.match(latest().reason, /设置已变化/);
   assert.equal(store.snapshot(row.workspaceId).recent.length, 7);
-  console.log('PASS clear failure hands off; candidate and late target drift revoke approval; disabling during review prevents writes');
+  console.log('PASS human refusal, candidate and late target drift, and policy revision changes prevent merge writes');
+
 } finally {
-  service?.dispose();
   fs.rmSync(directory, { recursive: true, force: true });
 }

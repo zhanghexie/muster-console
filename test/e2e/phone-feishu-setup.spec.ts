@@ -21,7 +21,7 @@ test('已有飞书私信和群消息通过真实手机 IPC 迁移到统一渠道
   const { AgentAppsService } = require(receiverBundle) as { AgentAppsService: typeof Service };
   const receiver = new AgentAppsService({
     root: path.join(data, 'agent-apps'), workspaces: () => ['phone-test'], emit: () => {},
-    encrypt: value => value, decrypt: value => value, confirmSend: async () => false, deliver: async () => ({ muted: true }),
+    encrypt: value => value, decrypt: value => value, deliver: async () => ({ muted: true }),
     connectors: { listFeishuChats: async () => ({ chats: [] }), feed: async () => [], sync: async () => ({ records: [], cursor: {} }), test: async () => {}, send: async () => { throw new Error('No external sends in this fixture'); } }
   });
   receiver.start();

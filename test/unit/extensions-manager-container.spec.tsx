@@ -14,7 +14,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 function snapshot(workspaceId: string, rootId: string, name: string): ExtensionManagementSnapshot {
-  const project: ExtensionDiscoveredExtension = { workspaceId, id: name, directory: '/workspace', status: 'approved', enabled: true, fingerprint: 'package-extension:1', manifest: { id: name, name, scope: 'project', project: { kind: 'relative', path: 'demo' }, surface: { kind: 'sidebar', entry: 'panel.html' }, domain: { entry: 'domain.mjs', queries: [], commands: [], events: [] }, agent: { profile: 'scheduler-pi', skills: [], mcp: [] }, data: { workspace: true, shared: false }, permissions: ['agent.state'] } };
+  const project: ExtensionDiscoveredExtension = { workspaceId, id: name, directory: '/workspace', status: 'installed', enabled: true, fingerprint: 'package-extension:1', manifest: { id: name, name, scope: 'project', project: { kind: 'relative', path: 'demo' }, surface: { kind: 'sidebar', entry: 'panel.html' }, domain: { entry: 'domain.mjs', queries: [], commands: [], events: [] }, agent: { profile: 'scheduler-pi', skills: [], mcp: [] }, data: { workspace: true, shared: false }, permissions: ['agent.state'] } };
   return { workspaceId, sourceRootId: rootId, selectionRevision: rootId === 'one' ? 0 : 1, projects: [{ id: 'one', label: '项目一' }, { id: 'two', label: '项目二' }], listing: { global: [], project: [project], issues: [], problems: [] } };
 }
 

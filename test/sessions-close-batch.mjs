@@ -1,4 +1,3 @@
-import ts from 'typescript';
 /**
  * sessions.delete：Catalog 门 + handler（空 ids / 未归档整批拒删 / 全归档才删）。
  * 自查：把 aborted 短路去掉或允许未归档 close，本文件应转红。
@@ -9,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { compileApprovalMethods } from './helpers/approval-fixture.mjs';
 import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,7 +24,7 @@ assert.ok(def, '应有 sessions.delete');
 assert.equal(def.dangerous, true);
 assert.equal(def.confirmAction, '删除');
 assert.deepEqual(def.parameters.required, ['sessionIds']);
-assert.match(def.description, /one business approval/);
+assert.match(def.description, /one direct human confirmation/);
 assert.match(def.description, /archived targets and their descendants/);
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.delete'), false);
 assert.equal(isWorkerAllowedTool('sessions.delete'), false);
@@ -37,13 +37,11 @@ fs.writeFileSync(compile('main/capabilities/hosts/creation.ts'), "export async f
 const { sessionsHost } = await import(pathToFileURL(sessionsEntry).href);
 const { sessionSubtreePostOrder } = await import(pathToFileURL(compile('shared/sessionTree.ts')).href);
 // Keep the actual asynchronous service batch/deduplication method behind the handler fixture.
-const serviceSource = ts.createSourceFile('sessions.ts', fs.readFileSync(path.join(root,'src/main/sessions.ts'),'utf8'), ts.ScriptTarget.Latest, true);
-const declaration = serviceSource.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionsService');
-const method = declaration.members.find(member => member.name?.getText(serviceSource) === 'deletePermanently');
-const archiveGuard = declaration.members.find(member => member.name?.getText(serviceSource) === 'assertArchiveAllowed');
-const execution = declaration.members.find(member => member.name?.getText(serviceSource) === 'isExecuting');
-const emitted = ts.transpileModule(`class Gate { ${archiveGuard.getText(serviceSource)} ${execution.getText(serviceSource)} ${method.getText(serviceSource)} }; exports.Gate=Gate;`,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-const fixtureExports={};new Function('exports','sessionSubtreePostOrder','createSafetyGitEvidenceCollector','assertTaskWorktreeOperationIdle','usesTaskWorktreeLifecycle','assertSingleWorktreeGroup',emitted)(fixtureExports,sessionSubtreePostOrder,()=>({capture(){},finish:()=>({}),clear(){}}),()=>{},()=>false,()=>{});
+const Gate = compileApprovalMethods('src/main/sessions.ts', 'SessionsService', [
+  'deletePermanently', 'deleteSessions', 'buildDeletePreview', 'assertArchiveAllowed', 'isExecuting'
+], { sessionSubtreePostOrder, sessionWorktreeGroups: () => undefined, path,
+  assertTaskWorktreeOperationIdle() {}, assertSingleWorktreeGroup() {} });
+
 
 
 const archivedA = {
@@ -80,15 +78,16 @@ function mockCtx(rows, allowed = true) {
   const approvals = [];
   const context = {
     closed, approvals,
-    sessions: Object.assign(new fixtureExports.Gate(), {
+    sessions: Object.assign(new Gate(), {
       get sessions() { return [...store.values()]; },
-      businessApproval: async (workspaceId, action, args, evidence) => {
-        approvals.push({ workspaceId, action, args, evidence });
-        return { allowed };
+      operationConfirmation: async (title, body) => {
+        approvals.push({ title, body });
+        return allowed;
       },
+      nativeHistoryTarget: () => undefined,
+      peek: id => store.get(id),
       markArchived: row => { row.archived = true; },
       broadcast() {},
-      approvalSnapshot: async () => JSON.stringify([...store.values()]),
       list: () => [...store.values()],
       get: (id) => store.get(id),
       resolveSessionRef: ({ sessionId }) => {
@@ -148,15 +147,13 @@ function mockCtx(rows, allowed = true) {
   );
   assert.deepEqual(ctx.closed, [archivedA.id, archivedB.id]);
   assert.ok(ctx.sessions.get(liveC.id), '未点名的会话不受影响');
-  assert.deepEqual(ctx.approvals, [{ workspaceId: 'ws', action: 'sessions.delete',
-    args: { sessionIds: [archivedA.id, archivedB.id] },
-    evidence: JSON.stringify([archivedA, archivedB, liveC].map(row => ({ workspaceId: 'ws', ...row }))) }]);
+  assert.deepEqual(ctx.approvals, [{ title: '永久删除会话', body: `已归档 A (${archivedA.id})\n已归档 B (${archivedB.id})` }]);
 }
 
 {
   const ctx = mockCtx([archivedA, archivedB], false);
   await assert.rejects(sessionsHost['sessions.delete'](ctx, { sessionIds: [archivedA.id, archivedB.id] }),
-    /Permanent deletion approval denied or unavailable/);
+    /未确认永久删除/);
   assert.deepEqual(ctx.closed, []);
   assert.equal(ctx.approvals.length, 1);
   assert.deepEqual(ctx.sessions.list().map(row => row.id), [archivedA.id, archivedB.id]);

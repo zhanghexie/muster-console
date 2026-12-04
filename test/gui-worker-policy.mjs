@@ -36,7 +36,7 @@ assert.equal(decide('default', 'read', { pathInsideRoot: false }), 'auto', 'read
 assert.equal(decide('default', 'edit', { pathInsideRoot: true }), 'auto', '区内 edit 自动');
 assert.equal(decide('default', 'edit', { pathInsideRoot: false }), 'prompt', '区外 edit 审批');
 assert.equal(decide('default', 'edit', {}), 'prompt', '无路径判定的 edit 审批（fail closed）');
-assert.equal(decide('default', 'shell', { shellCommand: 'rm -rf /' }), 'auto', 'native execution uses engine permissions, not safety review');
+assert.equal(decide('default', 'shell', { shellCommand: 'rm -rf /' }), 'auto', 'native execution follows the engine permission policy');
 assert.equal(decide('default', 'status'), 'auto', '宿主状态工具自动');
 assert.equal(decide('default', 'browser'), 'auto', 'browser 动作类放行（2026-09-11 撤审批）');
 assert.equal(decide('default', 'mcp', { mcpReadOnly: true }), 'auto', 'MCP 只读自动');

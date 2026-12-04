@@ -71,7 +71,7 @@ export const SESSIONS_RUN_DOMAIN: RunToolDomain = buildRunToolDomain({
   skillPath: '',
   include: ['select', 'recoverInterrupted', 'restartConversation', 'setModel', 'setThinking', 'setOrchestrated', 'setPinned']
 }, [...SESSIONS_CORE_TOOL_DEFS, ...SESSIONS_OPS_TOOL_DEFS]);
-SESSIONS_RUN_DOMAIN.def.description = 'Manage session selection, recovery and configuration. restartConversation requires safety review; refusal or cancellation makes no change.';
+SESSIONS_RUN_DOMAIN.def.description = 'Manage session selection, recovery and configuration. restartConversation discards the current continuation context.';
 SESSIONS_RUN_DOMAIN.def.parameters = {
   type: 'object',
   properties: {

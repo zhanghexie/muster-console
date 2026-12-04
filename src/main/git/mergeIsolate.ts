@@ -373,7 +373,7 @@ export async function assertApprovedMergeRefs(approval: import('./approvedIntegr
   const [checkedOut, checkedOutRef] = checkout.split(/\r?\n/);
   if (target.startsWith('-') || head !== refs.sourceCommit || actualBranch !== `refs/heads/${branch}` || targetCommit !== refs.targetCommit ||
       (requireTargetCheckout && (checkedOut !== refs.targetCommit || checkedOutRef !== targetRef))) {
-    throw new Error('Integration candidate or target changed after review. Submit for a new review.');
+    throw new Error('Integration candidate or target changed. Submit the merge again.');
   }
   return refs;
 }
@@ -400,8 +400,8 @@ export async function mergeIsolateBranch(opts: MergeIsolateBranchOpts): Promise<
     (await resolveDefaultBranch(mainRepo))
   ).trim();
   const approved = opts.approvedIntegration;
-  const reviewed = approved && await assertApprovedMergeRefs(approved, worktreePath, mainRepo, branch, target);
-  const source = reviewed?.sourceCommit ?? opts.sourceCommit ?? branch;
+  const pinned = approved && await assertApprovedMergeRefs(approved, worktreePath, mainRepo, branch, target);
+  const source = pinned?.sourceCommit ?? opts.sourceCommit ?? branch;
   const exactObjects = approved ? ['--no-replace-objects'] : [];
   const beforeWrite = async (stage: 'checkout' | 'stash' | 'merge') => {
     await opts.beforeWrite?.(stage);
@@ -441,7 +441,7 @@ export async function mergeIsolateBranch(opts: MergeIsolateBranchOpts): Promise<
   // 输出同一形态（stripQuotes 只剥引号、不解八进制转义，非 ASCII 路径两侧才能对上）
   const dirtyOut = await gitRaw(mainRepo, ['status', '--porcelain', '-z']);
   const dirtyPaths = parsePorcelainPaths(dirtyOut);
-  const overlap = await filterTaskGitlinkOverlaps(mainRepo, reviewed?.sourceCommit ?? opts.sourceCommit ?? `refs/heads/${branch}`,
+  const overlap = await filterTaskGitlinkOverlaps(mainRepo, pinned?.sourceCommit ?? opts.sourceCommit ?? `refs/heads/${branch}`,
     intersectPaths(dirtyPaths, mergeFiles), opts.sourceGitlinks);
 
   let snapshot = '';

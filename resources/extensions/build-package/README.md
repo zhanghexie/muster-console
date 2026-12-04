@@ -6,7 +6,7 @@
 
 1. 在以本仓库为管理根的 Muster 项目会话中，用 `host.extensions.run` 执行 `inspect`，确认项目绑定为 `{ "kind": "relative", "path": "." }`。
 2. 用 `create` 创建 `{ "id": "build-package", "scope": "project" }` 草稿。若已装项目副本，先 `list` 获取该副本的指纹，再把它作为 `expectedFingerprint` 传给 `create`。
-3. 用 `write` 将 `resources/extensions/build-package/` 下的 `extension.json`、`command.mjs` 和 `README.md` 逐个写入草稿。用 `submit` 提交整包审核，返回 `published` 后即可在「扩展管理 → 项目扩展」里找到它。
+3. 用 `write` 将 `resources/extensions/build-package/` 下的 `extension.json`、`command.mjs` 和 `README.md` 逐个写入草稿。用 `submit` 校验并发布到本机，返回 `published` 后即可在「扩展管理 → 项目扩展」里找到它。
 4. 选择本项目，确认「一键打包」处于启用状态，再点击顶栏按钮。如果宿主要求开发信任，检查扩展源码后选择「信任并运行」。授权对该目录长期有效，宿主会继续本次操作。
 
 ## 从按钮到终端

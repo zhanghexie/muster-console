@@ -18,9 +18,9 @@ try {
   buildSync({ entryPoints: [path.join(root, 'src/shared/agentApps.ts')], outfile: contractFile, bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent' });
   const { defineRecordApp } = createRequire(import.meta.url)(contractFile), sharp = createRequire(path.join(root, 'package.json'))('sharp');
   const events = [], deliveries = [];
-  let sent = 0, reviews = 0;
+  let sent = 0;
   const options = { root: path.join(folder, 'agent-apps'), workspaces: () => ['one', 'two'], emit: (kind, value) => events.push({ kind, value }),
-    encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString(), confirmSend: async ws => (await client.snapshot(ws)).connections.some(connection => connection.id === 'mailbox'), authorizeDefinition: async () => { reviews++; return true; },
+    encrypt: value => Buffer.from(value).toString('base64'), decrypt: value => Buffer.from(value, 'base64').toString(),
     deliver: async (ws, event) => { deliveries.push({ ws, event }); return { messageId: event.id }; },
     connectors: { feed: async () => [{ title: 'News', externalId: 'article' }], sync: async () => ({ records: [], cursor: {} }), send: async () => { sent++; return { messageId: 'fake-send' }; }, test: async () => {}, listFeishuChats: async () => ({ chats: [] }) } };
   client = new AgentAppsServiceClient(worker, options);
@@ -28,12 +28,9 @@ try {
   assert.equal((await client.snapshot('one')).apps.length, 4);
   const album = (await client.listLibrary('one')).find(item => item.catalogId === 'template:photo-album');
   await client.installFromLibrary('one', album.catalogId, undefined, 'human');
-  assert.equal(reviews, 0, 'human identity crosses the worker boundary without review');
   await client.installFromLibrary('two', album.catalogId);
-  assert.equal(reviews, 0, 'an agent installation of the exact bundled template also skips review');
-  const custom = defineRecordApp({ id: 'worker-custom-review', name: 'Custom', fields: [{ id: 'title', label: 'Title', type: 'text', required: true }], titleField: 'title' });
+  const custom = defineRecordApp({ id: 'worker-custom', name: 'Custom', fields: [{ id: 'title', label: 'Title', type: 'text', required: true }], titleField: 'title' });
   await client.install('two', custom);
-  assert.equal(reviews, 1, 'an AI-created app still goes through review across the worker boundary');
   const actor = { kind: 'human', runId: 'test' };
   const result = await client.execute('one', { appId: 'tasks', commandId: 'create', params: { values: { title: 'Worker task' } } }, actor);
   assert.equal((await client.query('one', { appId: 'tasks', id: result.record.id })).record.values.title, 'Worker task');
@@ -90,7 +87,7 @@ try {
   const draft = (await client.execute('one', { appId: 'mail', commandId: 'create', params: { values: { subject: 'Test', to: 'b@example.com', body: 'Fake', accountId: 'mailbox' } } }, actor)).record;
   const send = { appId: 'mail', commandId: 'send', params: { id: draft.id, expectedRevision: draft.revision }, requestId: 'same-send' };
   await client.execute('one', send, actor); await client.execute('one', send, actor);
-  assert.equal(sent, 1, 'the worker can re-enter for authorization without resending a stable request');
+  assert.equal(sent, 1, 'the worker sends once for a stable request without a separate confirmation round trip');
   const feed = (await client.execute('one', { appId: 'rss', commandId: 'subscribe', params: { values: { title: 'Slow feed', url: 'https://example.com/feed' } } }, actor)).record;
   options.connectors.feed = async () => ({ records: [{ title: '无标题', externalId: 'untitled' }, { title: '无标题', externalId: 'real-title' }], placeholderFields: [{ title: 'rss-no-title' }, null] });
   await client.execute('one', { appId: 'rss', commandId: 'sync', params: { id: feed.id } }, actor);

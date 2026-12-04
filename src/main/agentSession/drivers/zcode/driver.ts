@@ -2,7 +2,7 @@ import { appendGuiHostContext, firstGuiUserMessageContext } from '../../prompt';
 import { randomUUID } from 'node:crypto';
 import { ConnectionCleanupError } from '../../host/retirement';
 import { GuiDeliveryError } from '../../types';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import type { GuiDriverConnectInput, GuiDriverStreamEvent, GuiRuntimeConnection, GuiRuntimeDriver, GuiRuntimeProbeResult, GuiSendImage } from '../../types';
 import { evaluateNativeToolBoundary } from '../../tools/policy';
 import { nativeOptionAccepts, type NativeApprovalChoice, type NativeConfigState, type NativeConfigValue } from '../../../../shared/nativeSessionConfig';
@@ -26,7 +26,7 @@ const MAX_BUFFERED_TURNS = 8;
 const MAX_BUFFERED_EVENTS = 512;
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 const MAX_TRACKED_EVENT_IDS = 32_768;
-const clean = (message: string): string => redactSafetyText(message, collectEnvSecrets(process.env)).slice(0, 800);
+const clean = (message: string): string => redactSecrets(message, collectEnvSecrets(process.env)).slice(0, 800);
 
 /** One ZCode process and one host MCP credential are scoped to one turn. */
 export class ZCodeRuntimeDriver implements GuiRuntimeDriver {
@@ -212,7 +212,7 @@ export class ZCodeRuntimeDriver implements GuiRuntimeDriver {
     let mcp: Awaited<ReturnType<typeof startMuseHostMcp>> | undefined;
     let hostToolsListed = false;
     let turnAuthority: (MuseTurnAuthority & { controller: AbortController }) | undefined;
-    const diagnostic = (message: string): string => redactSafetyText(clean(message), mcp ? [mcp.token] : []);
+    const diagnostic = (message: string): string => redactSecrets(clean(message), mcp ? [mcp.token] : []);
     const retireAuthority = (): void => {
       const authority = turnAuthority;
       turnAuthority = undefined;

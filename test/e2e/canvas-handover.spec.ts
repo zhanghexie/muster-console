@@ -70,11 +70,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     app = await _electron.launch({ executablePath: requireNode('electron'), args: [repoRoot, '--disable-gpu', '--in-process-gpu'], cwd, env, timeout: 60000 });
     const win = await app.firstWindow();
     await win.locator('.app-shell').waitFor({ timeout: 60000 });
-    await win.addLocatorHandler(win.getByTestId('confirm-mask'), async modal => {
-      const text = await modal.innerText();
-      if (!text.includes('审核扩展：工作日报') || !text.includes('缺少可用模型或凭据')) throw new Error(`Unexpected fixture dialog: ${text}`);
-      await modal.getByRole('button', { name: '取消', exact: true }).click();
-    }, { times: 1 });
+    await expect(win.getByTestId('confirm-mask')).toHaveCount(0);
     const cancelled = await win.evaluate(id => window.api.sessions.canvasHandover(id), sourceId);
     const text = cancelled.lockedTask;
     const historyText = fs.readFileSync(cancelled.documentPath, 'utf8');
@@ -151,7 +147,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     expect(promptText()).toContain('先检查测试');
     expect(promptText()).toContain(documentPath);
     expect(fs.readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(1);
-    await win.evaluate(async id => { await window.api.sessions.setArchived(id, true); await window.api.sessions.close(id); }, targetId);
+    await win.evaluate(id => window.api.sessions.setArchived(id, true), targetId);
+    await expect.poll(async () => {
+      try {
+        await win.evaluate(id => window.api.sessions.close(id), targetId);
+        return true;
+      } catch (error) {
+        if (!String(error).includes('会话正在归档，请等待资源清理完成')) throw error;
+        return false;
+      }
+    }, { timeout: 15_000 }).toBe(true);
     await expect.poll(() => fs.existsSync(path.dirname(documentPath)), { timeout: 30000 }).toBe(false);
   } catch (error) {
     if (app) await (await app.firstWindow()).screenshot({ path: info.outputPath('failure.png') }).catch(() => {});

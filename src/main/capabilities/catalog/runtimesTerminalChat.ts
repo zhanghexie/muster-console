@@ -48,7 +48,7 @@ export const RUNTIMES_TERMINAL_CHAT_TOOL_DEFS: ToolDef[] = [
   {
     name: 'runtimes.update',
     description:
-      'Change a runtime label or enabled state. Built-in script runtimes also accept scriptSource and extraArgs. Material code or permission changes require business approval. A changed script must export allocate and resolveLaunch; optional hooks must use agentHookCommand from _helpers.mjs',
+      'Change a runtime label or enabled state. Built-in script runtimes also accept scriptSource and extraArgs. A changed script must export allocate and resolveLaunch; optional hooks must use agentHookCommand from _helpers.mjs',
     dangerous: true,
     confirmAction: '更新',
     confirmSummary: (args) => runtimeConfirmSummary('update', args),

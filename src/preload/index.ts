@@ -127,13 +127,6 @@ const api = {
     copyIssueBody: (id: string, revision: number): Promise<void> => ipcRenderer.invoke('feedback:copyIssueBody', id, revision),
     reconcile: (id: string, revision: number, returnToDraft?: boolean): Promise<import('../shared/feedback').FeedbackSnapshot> => ipcRenderer.invoke('feedback:reconcile', id, revision, returnToDraft)
   },
-  safety: {
-    snapshot: (workspaceId: string): Promise<import('../shared/safety').SafetySnapshot> => ipcRenderer.invoke('safety:snapshot', workspaceId),
-    send: (workspaceId: string, text: string, requestId?: string): Promise<import('../shared/safety').SafetySnapshot> => ipcRenderer.invoke('safety:send', workspaceId, text, requestId),
-    stop: (workspaceId: string): Promise<void> => ipcRenderer.invoke('safety:stop', workspaceId),
-    clear: (workspaceId: string): Promise<import('../shared/safety').SafetySnapshot> => ipcRenderer.invoke('safety:clear', workspaceId),
-    setRuleEnabled: (workspaceId: string, ruleId: string, enabled: boolean, revision: number): Promise<import('../shared/safety').SafetySnapshot> => ipcRenderer.invoke('safety:setRuleEnabled', workspaceId, ruleId, enabled, revision)
-  },
   agentApps: {
     snapshot: (workspaceId: string): Promise<AppSnapshot> => ipcRenderer.invoke('agentApps:snapshot', workspaceId),
     query: (workspaceId: string, query: AppQuery): Promise<AppCallResult> => ipcRenderer.invoke('agentApps:query', workspaceId, query),

@@ -7,7 +7,7 @@ import { spawnOwnedProcess } from '../../process/owner';
 import { boundedAcpRequest } from '../../processReclamation';
 import { ConnectionCleanupError } from '../../host/retirement';
 import { genericWorkerEnvironment } from '../../process/workerEnvironment';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { challengeCodexWorker, codexWorkerAsset, type CodexWorkerLimits } from './workerProcess';
 import { CodexProcessSupervisor } from './processSupervisor';
 
@@ -41,7 +41,7 @@ export async function withCodexNativeRpc<T>(
 ): Promise<T> {
   let reader: ReadlineInterface | undefined;
   const secrets = collectEnvSecrets(env);
-  const clean = (value: unknown): string => redactSafetyText(value instanceof Error ? value.message : String(value), secrets).slice(0, 1600);
+  const clean = (value: unknown): string => redactSecrets(value instanceof Error ? value.message : String(value), secrets).slice(0, 1600);
   const owner = spawnOwnedProcess<ChildProcessWithoutNullStreams>({
     command: process.execPath, args: [codexWorkerAsset('native-worker.mjs', options.workerPath)],
     spawnOptions: { env: genericWorkerEnvironment({ ELECTRON_RUN_AS_NODE: '1' }), stdio: 'pipe' },

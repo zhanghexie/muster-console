@@ -19,7 +19,6 @@ import { registerAppIpc } from './ipc/app';
 import { registerDesktopSetupIpc } from './ipc/desktopSetup';
 import { registerExtensionsExtensionIpc } from './ipc/extensions';
 import { registerAgentAppsIpc } from './ipc/agentApps';
-import { registerSafetyIpc } from './ipc/safety';
 import { registerMessagingIpc } from './ipc/messaging';
 import { registerMailPresentationIpc } from './messages/presentation';
 import { registerThemeIpc } from './ipc/themes';
@@ -92,7 +91,6 @@ export function registerIpc(
     ['registerAgentAppsIpc', () => registerAgentAppsIpc(ctx)],
     ['registerMessagingIpc', () => registerMessagingIpc(ctx)],
     ['registerMailPresentationIpc', () => registerMailPresentationIpc(ctx)],
-    ['registerSafetyIpc', () => registerSafetyIpc(ctx)],
     ['registerThemeIpc', () => registerThemeIpc(ctx)],
     ['registerUsageIpc', () => registerUsageIpc(ctx)],
     ['registerEvidenceIpc', () => registerEvidenceIpc(ctx)],

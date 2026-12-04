@@ -12,7 +12,6 @@ try {
   const { RuntimeHost } = await load('runtime/host.ts');
   const { EvidenceCollector } = await load('sessions/evidence.ts');
   const { HarnessModelSelectionStore } = await load('agentSession/harnessModelSelectionStore.ts');
-  const { createSafetyService } = await load('safety/service.ts');
   const { setAlwaysRulesUserDataDir } = await load('capabilities/alwaysRules.ts');
   const mail = await load('metaAgent/messageStore.ts');
   const root = path.join(temp, 'current');
@@ -26,7 +25,6 @@ try {
     () => new RuntimeHost({ userDataDir: old, builtinsDir: 'unused' }),
     () => new EvidenceCollector({ userDataDir: old, getPtyTail: () => undefined, isBrowserShotEnabled: () => false }),
     () => new HarnessModelSelectionStore(old),
-    () => createSafetyService({ userDataPath: old, reviewer: async () => { throw new Error('must not review'); } }),
     () => setAlwaysRulesUserDataDir(old),
     () => { mail.setAgentMessagesUserDataDir(old); return mail.agentMessagesFilePath('workspace'); }
   ]) assert.throws(action, /legacy product storage/);

@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { GitOperationScope } from '../../shared/gitOperations';
-import type { GitEvidenceContents } from '../safety/evidence';
+import type { IntegrationRepositoryRefs } from './approvedIntegration';
 import { type SimpleGit, type StatusResult, type PushResult } from 'simple-git';
 import type { ConfigManager } from '../config';
 import type {
@@ -811,50 +810,13 @@ export class GitService {
     return { ok: true, path: resolved };
   }
 
-  /** Host-owned approval material; full hashes bind bounded previews to the actual bytes. */
-  async approvalEvidence(repoPath: string, targetRef = 'HEAD', sourceRef = 'HEAD', capture?: (contents: GitEvidenceContents) => void, taskDiff = false) {
-    const root = await this.assertAllowed(repoPath), git = this.client(root);
-    const raw = (args: string[]) => git.raw(['--no-replace-objects', ...args]);
-    const source = (await raw(['rev-parse', '--verify', `${sourceRef}^{commit}`])).trim();
-    const target = (await raw(['rev-parse', '--verify', `${targetRef}^{commit}`])).trim();
-    // Review what the candidate brings to the merge. Target-only commits are not task changes.
-    const base = taskDiff ? (await raw(['merge-base', '--all', target, source])).trim() : target;
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base)) throw new Error('Cannot isolate task changes: expected one merge base');
-    const diffArgs = ['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--no-relative', '--ignore-submodules=none'];
-    const [diff, workingDiff, stagedDiff, status, commits, head] = await Promise.all([
-      raw([...diffArgs, '--patch', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '--submodule=short', base, source, '--']),
-      raw([...diffArgs, '--']), raw([...diffArgs, '--cached', '--']),
-      this.status(root, true), raw(['log', '--format=%H %s', '-n', '100', `${target}..${source}`, '--']),
-      raw(['rev-parse', '--verify', 'HEAD^{commit}'])
-    ]);
-    const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-    const untracked = await git.raw(['ls-files', '--others', '--exclude-standard', '-z']);
-    const untrackedFiles: Array<{ path: string; type: 'file' | 'symlink'; sha256: string }> = [];
-    // Serial reads bound open descriptors; never follow an untracked link into private files/devices.
-    for (const relative of untracked.split('\0').filter(Boolean)) {
-      const full = path.resolve(root, relative), rel = path.relative(root, full);
-      if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('Untracked file escaped repository');
-      const stat = await fs.lstat(full);
-      if (stat.isSymbolicLink()) {
-        untrackedFiles.push({ path: relative, type: 'symlink', sha256: hash(await fs.readlink(full)) });
-        continue;
-      }
-      if (!stat.isFile()) throw new Error(`Approval evidence unavailable: untracked non-regular file ${relative}`);
-      const realRoot = await fs.realpath(root), real = await fs.realpath(full), realRelative = path.relative(realRoot, real);
-      if (realRelative.startsWith('..') || path.isAbsolute(realRelative)) throw new Error('Untracked file resolves outside repository');
-      const handle = await fs.open(full, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0));
-      try {
-        const opened = await handle.stat();
-        if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) throw new Error('Untracked file changed during evidence read');
-        const digest = createHash('sha256');
-        for await (const chunk of handle.createReadStream({ autoClose: false })) digest.update(chunk);
-        untrackedFiles.push({ path: relative, type: 'file', sha256: digest.digest('hex') });
-      } finally { await handle.close(); }
-    }
-    const preview = (value: string) => ({ text: value.slice(0, 48000), truncated: value.length > 48000, sha256: hash(value) });
-    capture?.({ diff, workingDiff, stagedDiff, commits });
-    return { root, sourceRef, targetRef, source, target, head: head.trim(), status, diff: preview(diff), workingDiff: preview(workingDiff),
-      stagedDiff: preview(stagedDiff), untrackedFiles, commits: preview(commits) };
+  async integrationRefs(repoPath: string, mainRepo: string, branch: string, targetBranch: string): Promise<IntegrationRepositoryRefs> {
+    const [root, main] = await Promise.all([this.assertAllowed(repoPath), this.assertAllowed(mainRepo)]);
+    const sourceRef = `refs/heads/${branch}`, targetRef = `refs/heads/${targetBranch}`;
+    const commit = async (path: string, ref: string) =>
+      (await this.client(path).raw(['--no-replace-objects', 'rev-parse', '--verify', `${ref}^{commit}`])).trim();
+    const [source, target, head] = await Promise.all([commit(root, sourceRef), commit(main, targetRef), commit(root, 'HEAD')]);
+    return { root, sourceRef, targetRef, source, target, head };
   }
 
   async status(repoPath: string, fresh = false): Promise<GitRepoStatus> {

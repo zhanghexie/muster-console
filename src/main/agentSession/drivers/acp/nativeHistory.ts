@@ -4,7 +4,7 @@ import path from 'node:path';
 import { t } from '../../../../shared/i18n';
 import type { NativeSessionHistoryAction, NativeSessionHistoryTarget } from '../../../../shared/sessionLifecycle';
 import type { SessionMeta } from '../../../../shared/types';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { ConnectionCleanupError } from '../../host/retirement';
 import { createControlledChild } from '../../process/controlledChild';
 import { boundedAcpRequest } from '../../processReclamation';
@@ -257,7 +257,7 @@ export class AcpNativeHistory implements NonNullable<GuiRuntimeDriver['nativeHis
     const timeout = this.options.timeout ?? 15_000;
     const cwd = this.launchCwd(target);
     const transport = (this.options.spawn ?? spawnAcpHistoryAgent)({ ...target.launch, cwd, env: target.env });
-    const clean = (error: unknown) => redactSafetyText(error instanceof Error ? error.message : String(error),
+    const clean = (error: unknown) => redactSecrets(error instanceof Error ? error.message : String(error),
       collectEnvSecrets(target.env)).slice(0, 800);
     try {
       if (transport.waitReady) await boundedAcpRequest(transport.waitReady(), timeout, 'ACP 历史进程启动');

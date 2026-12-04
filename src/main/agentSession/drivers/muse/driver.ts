@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createPromptAuthorityScope } from '../../../agent/turnScope';
 import { genericWorkerEnvironment } from '../../process/workerEnvironment';
 import { spawnOwnedProcess, type OwnedProcess } from '../../process/owner';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { normalizeContextUsage } from '../../../../shared/guiContextUsage';
 import type { GuiDriverConnectInput, GuiDriverStreamEvent, GuiRuntimeConnection, GuiRuntimeDriver, GuiSendImage } from '../../types';
 import { GuiDeliveryError } from '../../types';
@@ -178,7 +178,7 @@ export class MuseRuntimeDriver implements GuiRuntimeDriver {
     const modelId = input.modelOverride?.providerId === 'muse-gui' || input.modelOverride?.providerId === 'muse'
       ? input.modelOverride.modelId?.trim() : undefined;
     const secrets = collectEnvSecrets(process.env);
-    const diagnostic = (error: unknown, t?: ActiveTurn): string => redactSafetyText(error instanceof Error ? error.message : String(error), [...secrets, ...(t?.mcp ? [t.mcp.token] : [])]).slice(0, 1200);
+    const diagnostic = (error: unknown, t?: ActiveTurn): string => redactSecrets(error instanceof Error ? error.message : String(error), [...secrets, ...(t?.mcp ? [t.mcp.token] : [])]).slice(0, 1200);
     const live = (t: ActiveTurn): boolean => !closed && active === t && !t.signal.aborted && input.getTurnId?.() === t.hostTurnId;
     const assertLive = (t: ActiveTurn): void => { if (!live(t)) throw new Error('Muse 回合已结束或取消'); };
     const applyMode = async (t: ActiveTurn, mode: string) => {

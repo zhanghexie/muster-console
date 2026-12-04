@@ -22,23 +22,19 @@ try {
   const createService = options => { const service = new AgentAppsService(options); services.push(service); return service; };
   const actions = AGENT_APP_TOOL_DEFS[0].parameters.properties.action.enum;
   assert.ok(actions.includes('saveMailbox') && actions.includes('testMailbox'), 'actions must be discoverable');
-  let tests = 0, sends = 0, confirms = 0, testedSecret, failedTest = false;
+  let tests = 0, sends = 0, testedSecret, failedTest = false;
   const options = {
     root: path.join(folder, 'data'), workspaces: () => ['one', 'two'], emit() {},
     encrypt: value => `cipher:${Buffer.from(value).toString('base64')}`,
     decrypt: value => Buffer.from(value.slice(7), 'base64').toString(),
-    confirmSend: async () => { confirms++; return false; }, deliver: async () => ({}),
+    deliver: async () => ({}),
     connectors: {
       test: async (connection, secret) => { tests++; testedSecret = secret; assert.equal(connection.kind, 'imap-smtp'); if (failedTest) throw Error('IMAP authentication failed'); },
       send: async () => { sends++; throw Error('unexpected send'); }
     }
   };
   let service = createService(options);
-  let reviewAllowed = true, reviewed = [], duringReview;
-  const safety = { authorize: async operation => { reviewed.push(operation); if (duringReview) { const run = duringReview; duringReview = undefined; run(); } return { allowed: reviewAllowed, requestId: 'test-review', risk: 'high', reason: reviewAllowed ? 'allowed' : 'denied' }; } };
-  let confirmation;
-  const ui = { confirm: async (...args) => { confirmation = args; return { confirmed: false }; } };
-  const invoke = (args, ws = 'one') => runAsAgentWorkspace(ws, () => runAsSchedulerTool(async () => agentAppsHost['apps.run']({ agentApps: service, safety, ui }, args)));
+  const invoke = (args, ws = 'one') => runAsAgentWorkspace(ws, () => runAsSchedulerTool(async () => agentAppsHost['apps.run']({ agentApps: service }, args)));
   const save = params => invoke({ action: 'saveMailbox', params });
   const base = { id: 'ai-mail', address: 'ai@example.com', imapHost: 'imap.example.com', smtpHost: 'smtp.example.com', password: 'fixture-imap-secret' };
   assert.throws(() => agentAppsHost['apps.run']({ agentApps: service }, { action: 'saveMailbox', params: base }), /bound scheduler/);
@@ -54,24 +50,7 @@ try {
   await assert.rejects(save({ ...base, enabled: 'false' }), /boolean/);
   await assert.rejects(save({ ...base, grants: { mail: ['messages.send'] } }), /mail.read/);
   await assert.rejects(save({ ...base, grants: { tasks: ['mail.read'] } }), /Invalid account grant/);
-  reviewAllowed = false;
-  const reviewsBeforeDenied = reviewed.length;
-  await assert.rejects(save(base), /denied/);
-  assert.equal(reviewed.length, reviewsBeforeDenied + 1);
-  assert.equal(service.snapshot('one').connections.length, 0, 'denied configuration has no connection or jobs');
-  assert.equal(service.store.read('one').jobs.length, 0);
-  reviewAllowed = true;
-  const beforeCreateReview = reviewed.length;
   const created = await save(base);
-  assert.equal(reviewed.length, beforeCreateReview + 1);
-  assert.equal(reviewed.at(-1).action, 'apps.saveMailbox');
-  assert.equal(reviewed.at(-1).dangerous, true);
-  const signal = new AbortController().signal;
-  applyLocaleSetting('en');
-  try {
-    assert.equal(await reviewed.at(-1).humanConfirm('审批代理需要人工确认：原始理由', signal), false);
-    assert.deepEqual(confirmation, ['Configure mailbox connection', 'The approval agent requires human confirmation: 原始理由', { dangerous: true, signal }]);
-  } finally { applyLocaleSetting('zh-CN'); }
   assert.equal(created.revision, 1);
   assert.equal(created.name, base.address); assert.equal(created.user, base.address);
   assert.equal(created.imapPort, 993); assert.equal(created.smtpPort, 465);
@@ -86,22 +65,19 @@ try {
   await assert.rejects(save({ id: base.id, expectedRevision: 2, name: 'stale' }), /changed/);
   await assert.rejects(save({ id: base.id, expectedRevision: 1, user: 'another@example.com' }), /连接目标不能更换/);
   await assert.rejects(save({ id: 'deleted-mail', expectedRevision: 1 }), /not found/);
-  const beforeGrantReview = reviewed.length;
   const changed = await save({ id: base.id, expectedRevision: 1, smtpPassword: 'fixture-smtp-secret', smtpTls: 'starttls', smtpPort: 587, grants: { mail: ['mail.read', 'mail.send'] } });
-  assert.equal(reviewed.length, beforeGrantReview + 1, 'one combined credential and grant change is reviewed once');
   assert.equal(changed.revision, 2); assert.equal(changed.imapHost, base.imapHost);
   await invoke({ action: 'testMailbox', params: { id: base.id } });
   assert.deepEqual(testedSecret, { password: base.password, smtpPassword: 'fixture-smtp-secret' }, 'SMTP-only credential update preserves IMAP');
   await save({ id: base.id, expectedRevision: 2, password: 'replacement-imap-secret' });
   await invoke({ action: 'testMailbox', params: { id: base.id } });
   assert.deepEqual(testedSecret, { password: 'replacement-imap-secret', smtpPassword: 'fixture-smtp-secret' }, 'IMAP update preserves a separate SMTP password');
-  // Compatibility safety callback fixture denies this send; account grants never replace the send gate.
+  // Aborted sends never reach the connector despite valid account grants.
   const draft = await invoke({ action: 'call', appId: 'mail', commandId: 'create', params: { values: { accountId: base.id, to: 'other@example.com', subject: 'test', body: 'test' } } });
-  await assert.rejects(invoke({ action: 'call', appId: 'mail', commandId: 'send', params: { id: draft.record.id, expectedRevision: draft.record.revision }, requestId: 'mailbox-tool-test' }), /cancelled/);
-  assert.equal(confirms, 1); assert.equal(sends, 0);
-  const beforePreferenceChange = reviewed.length;
+  const sendCancelled = new AbortController(); sendCancelled.abort();
+  await assert.rejects(service.execute('one', { appId: 'mail', commandId: 'send', params: { id: draft.record.id, expectedRevision: draft.record.revision }, requestId: 'mailbox-tool-test' }, { kind: 'agent', signal: sendCancelled.signal }), /abort/i);
+  assert.equal(sends, 0);
   const disabled = await save({ id: base.id, expectedRevision: 3, enabled: false, notify: 'mute' });
-  assert.equal(reviewed.length, beforePreferenceChange, 'routine disable/notification preference does not invoke reviewer');
   assert.deepEqual(disabled.grants, changed.grants); assert.equal(disabled.revision, 4);
   assert.equal(service.store.read('one').jobs[0].enabled, false);
   service = createService(options);
@@ -117,21 +93,18 @@ try {
   service.saveConnection('one', { kind: 'feishu', id: 'chat', name: 'chat', chatId: 'oc_fixture', identity: 'user', enabled: false, grants: {} });
   await assert.rejects(save({ id: 'chat', expectedRevision: 1 }), /not an IMAP/);
   await assert.rejects(invoke({ action: 'testMailbox', params: { id: 'chat' } }), /not found/);
-  // The reviewed target cannot change while the independent reviewer runs.
+  // Normal revision checks still reject stale writes without a reviewer wait.
   const raceBase = { ...base, id: 'raced-mail' };
-  duringReview = () => service.saveConnection('one', prepareMailboxConnection(raceBase, service.snapshot('one').connections));
-  await assert.rejects(save(raceBase), /changed during safety review/);
-  const raceExisting = service.snapshot('one').connections.find(c => c.id === 'raced-mail');
-  assert.equal(raceExisting.revision, 1, 'new-id race does not overwrite another creator');
-  duringReview = () => service.saveConnection('one', prepareMailboxConnection({ id: raceBase.id, expectedRevision: 1, name: 'Concurrent rename' }, service.snapshot('one').connections));
-  await assert.rejects(save({ id: raceBase.id, expectedRevision: 1, password: 'another-secret' }), /changed during safety review/);
+  await save(raceBase);
+  await save({ id: raceBase.id, expectedRevision: 1, name: 'Concurrent rename' });
+  await assert.rejects(save({ id: raceBase.id, expectedRevision: 1, password: 'another-secret' }), /changed/);
   assert.equal(service.snapshot('one').connections.find(c => c.id === raceBase.id).name, 'Concurrent rename');
-  duringReview = () => service.store.transact('one', state => {
+  service.store.transact('one', state => {
     const connection = state.connections.find(c => c.id === raceBase.id);
     connection.lastSyncAt = Date.now(); connection.lastError = 'Temporary network failure';
   });
-  const afterBackgroundSync = await save({ id: raceBase.id, expectedRevision: 2, password: 'reviewed-secret' });
-  assert.equal(afterBackgroundSync.revision, 3, 'unrelated background synchronization status does not invalidate reviewed configuration');
+  const afterBackgroundSync = await save({ id: raceBase.id, expectedRevision: 2, password: 'updated-secret' });
+  assert.equal(afterBackgroundSync.revision, 3, 'background synchronization status does not invalidate configuration revisions');
   // Environment references work on every platform and keep the secret out of tool arguments.
   const envParams = { ...base, password: undefined, passwordEnv: 'APP_TEST_MAIL_PASSWORD', smtpTls: 'starttls', imapTls: 'starttls' };
   const prepared = prepareMailboxConnection(envParams, [], { APP_TEST_MAIL_PASSWORD: 'env-fixture-secret' });

@@ -358,7 +358,7 @@ export const sessionsHost = {
     return ctx.sessions.get(id)?.archived ? ctx.sessions.continueArchived(id) : ctx.sessions.select(id);
   },
 
-  'sessions.delete': async (ctx: AppContext, args: { sessionIds: string[] }) => {
+  'sessions.delete': async (ctx: AppContext, args: { sessionIds: string[] }, invocation?: { signal?: AbortSignal }) => {
     const ids = normalizeCloseBatchIds(args);
     if (!ids.length) throw new Error(t('ids 不能为空'));
     const plan = planCloseBatch(ctx.sessions.list(), ids);
@@ -366,7 +366,7 @@ export const sessionsHost = {
       return { closed: [], failed: plan.failed, count: 0, aborted: true };
     }
     const closed: Array<{ id: string; name?: string }> = [];
-    await ctx.sessions.deletePermanently(plan.targets.map(target => target.id));
+    await ctx.sessions.deletePermanently(plan.targets.map(target => target.id), 'agent', undefined, invocation?.signal);
     for (const target of plan.targets) closed.push({ id: target.id, name: target.name });
     return { closed, failed: [], count: closed.length, aborted: false };
   },
@@ -519,7 +519,7 @@ export const sessionsHost = {
       if (s.worktreePath && s.worktreeBranch) {
         const merge = await ctx.sessions.integrateWorktree(s.id, {
           notifyUserOnFail: shouldNotifyUserOnIntegrateFail('sessions.review')
-        }, options?.initiatedBy);
+        }, options?.initiatedBy, options?.signal);
         // 强制验收留痕（approval=auto 先例：重启可查）；integrate 自带的 passed 痕照记
         if (overrideNote) {
           ctx.sessions.recordAcceptance(s.id, { at: Date.now(), decision: 'passed', note: overrideNote });

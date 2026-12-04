@@ -105,7 +105,7 @@ assert.ok(mailParams.bodyOffset && !mailParams.offset, 'single-message schema us
 assert.match(ext, /host\.mail\.read \{[^}]*messageId\?,bodyOffset\?/);
 assert.match(ext, /messageId\+bodyOffset\/length/);
 assert.doesNotMatch(ext, /messageId\+offset\/length/);
-assert.match(ext, /Read-class actions need no approval; operation-class actions may require permission approval, and non-empty upload also receives safety review\./);
+assert.match(ext, /Read-class actions need no approval; operation-class actions may require permission approval, and non-empty upload requires explicit human confirmation of the files and destination\./);
 assert.doesNotMatch(ext, /Actions execute directly without approval/);
 assert.doesNotMatch(ext, /waitMs|watchSessionIds/, '已删除的等待参数不得继续出现');
 console.log('ok  3) 扩展协议（HOST-EXT.md）承载全部下放内容');
@@ -137,7 +137,7 @@ console.log('ok  5) fresh workspace scaffold omits retired protocol copies');
 
 // extension contract is checked against the generated protocol, never the user's local .muster.
 assert.match(ext, /extensions\.run/);
-assert.match(ext, /immediate review/);
+assert.match(ext, /local validation and publication/);
 assert.doesNotMatch(ext, /\/v1\/ext-tool|First execution of an action/);
 console.log('ok  6) generated protocol describes extension');
 

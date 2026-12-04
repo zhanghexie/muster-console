@@ -94,7 +94,7 @@ try {
   }
   // extensions.run 信封：聚合只见信封；命令动作已退役，不再有同名内化原 def
   const envelope = TOOL_DEFS.find(def => def.name === 'extensions.run');
-  assert.deepEqual([...envelope.parameters.properties.action.enum].sort(), ['bindProject', 'create', 'inspect', 'list', 'removeFile', 'retryReview', 'submit', 'write']);
+  assert.deepEqual([...envelope.parameters.properties.action.enum].sort(), ['bindProject', 'create', 'inspect', 'list', 'removeFile', 'submit', 'write']);
   assert.equal(internalizedRunToolDefOf('extensions.run'), undefined, 'no self-collision after the command action retirement');
   assert.equal(internalizedRunToolDefOf('browser.run'), undefined, 'no phantom internalized defs for non-colliding entries');
 
@@ -117,14 +117,13 @@ try {
   // ---------- 2) 调度可达：executeTool 直调 run 入口 → 展开真实目标 handler（替身记录） ----------
   const usageCalls = [];
   const confirmCalls = [];
-  let confirmDecision = { confirmed: true };
   const ctx = {
     resolveBubbleWorkspaceId: () => 'ws-1',
     config: { get: () => ({ workspaces: [{ id: 'ws-1', path: tmp }] }) },
     workspaces: { list: () => [{ id: 'ws-1', name: 'Fixture', path: tmp }] },
     sessions: { get: id => (id === 'se-1' ? { workspaceId: 'ws-1', name: 'Worker-1' } : undefined) },
     usage: { recordToolCall: (name, ok) => usageCalls.push([name, ok]) },
-    ui: { confirm: async (title, body, opts) => { confirmCalls.push({ title, body, opts }); return confirmDecision; } }
+    ui: { confirm: async (title, body, opts) => { confirmCalls.push({ title, body, opts }); return { confirmed: false, cancelledBy: 'button' }; } }
   };
   // R5：调度面直调 executeTool('X.run')，executor 内展开真实目标（原 tools.call 路由已退役）
   const { executeTool } = await read('main/capabilities/executor.ts');
@@ -153,7 +152,7 @@ try {
   const extResult = await callRun('extensions.run', 'create', { id: 'ext-1', scope: 'global' });
   assert.equal(extResult.ok, true);
   assert.deepEqual(allCalls().at(-1), { tool: 'extensions.create', args: { id: 'ext-1', scope: 'global' } }, 'action "create" reaches the extension authoring executor');
-  assert.equal(confirmCalls.length, 0, 'authoring actions own their code review; no extra confirm gate');
+  assert.equal(confirmCalls.length, 0, 'authoring actions run without an extra confirmation gate');
   // Policy must evaluate the resolved authoring action, not try to parse its
   // parameters as a new envelope.
   const { decideToolCallPermission } = await read('main/agentSession/tools/policy.ts');
@@ -167,9 +166,8 @@ try {
   assert.doesNotMatch(restricted.ruleReason ?? '', /requires a string "action"/);
   const rewritten = extPolicy('default', 'create', { id: 'ext-1', scope: 'global' }, [{ tool: 'extensions.create', action: 'rewrite', rewrite: { id: 'ext-2' } }]);
   assert.equal(rewritten.updatedInput.params.id, 'ext-2', 'action-level rewrites return to the envelope');
-  // Package review, stale-candidate rejection and review deduplication are exercised
-  // against the real extension coordinator in extensions-review.mjs. Here, verify
-  // that authoring actions reach their respective hosts with the full parameters.
+  // Actual publication and stale candidates are covered by extensions-unified-publish.mjs.
+  // Verify that authoring actions reach the host with the full parameters.
   for (const [action, params] of [
     ['create', { id: 'ext-1', scope: 'global' }],
     ['write', { draftId: 'draft-1', path: 'extension.json', text: '{}' }],
@@ -207,11 +205,9 @@ try {
     { action: 'setPinned', params: { sessionId: 'se-1' } }));
   await assert.rejects(() => validateDiscoveredArguments('sessions.run', sessionDef.parameters,
     { action: 'setThinking', params: { sessionId: 'se-1', level: 'invalid' } }));
+  assert.equal((await callRun('sessions.run', 'restartConversation', { sessionId: 'se-1' })).ok, true);
+  assert.deepEqual(recorderModules[0].calls.at(-1), { tool: 'sessions.restartConversation', args: { sessionId: 'se-1' } });
   const sessionCallsBefore = callCount();
-  confirmDecision = { confirmed: false, cancelledBy: 'button' };
-  assert.equal((await callRun('sessions.run', 'restartConversation', { sessionId: 'se-1' })).ok, false);
-  assert.equal(callCount(), sessionCallsBefore, 'cancelled restart cannot reach its handler');
-  confirmDecision = { confirmed: true };
   assert.equal((await callRun('sessions.run', 'setPinned', { sessionId: 'se-1' })).ok, false);
   assert.equal((await callRun('sessions.run', 'delete', { sessionIds: ['se-1'] })).ok, false);
   assert.equal(callCount(), sessionCallsBefore, 'bad params and non-management actions cannot execute');

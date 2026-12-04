@@ -12,7 +12,7 @@ import { loadClaudeSdk, resolveClaudeExecutable, resolveUserClaudeExecutable } f
 import { scrubClaudeSpawnEnv } from './env';
 import { ModelCatalogRefreshOrder } from '../../modelCatalogRefreshOrder';
 import { ModelCatalogCache } from '../../modelCatalogCache';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 
 export interface ClaudeModelItem {
   id: string;
@@ -143,7 +143,7 @@ export async function listClaudeModels(input: ClaudeModelDiscovery): Promise<Cla
     closing = true;
     try { await getOwner()?.reclaim(); }
     catch (error) {
-      const detail = redactSafetyText(error instanceof Error ? error.message : String(error), collectEnvSecrets(process.env)).slice(0, 800);
+      const detail = redactSecrets(error instanceof Error ? error.message : String(error), collectEnvSecrets(process.env)).slice(0, 800);
       result = { ok: false, cleanupFailed: true, error: `${t('Claude 模型发现进程回收未确认，请检查相关进程后重试')}: ${detail}` };
     }
     endFeed();

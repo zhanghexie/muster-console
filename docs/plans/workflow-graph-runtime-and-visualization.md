@@ -72,7 +72,7 @@ Team 角色是职责合同，会话是执行载体，节点是工作单元；三
 
 ## 复用宿主能力
 
-现状入口见 [图工作流](../features/workflow-graphs.md)、[Worker 创建](../features/worker-inject.md)、[运行时状态](../features/runtime-status.md) 和 [编排事件](../features/orchestrator-events.md)。执行图复用 WorkflowRuntime、delegateBridge、Worker 路由和队列、隔离 worktree、安全审核、事件与会话记录。定时、事件触发、命令、工具、文件、等待、子流程和决策均由图定义声明。
+现状入口见 [图工作流](../features/workflow-graphs.md)、[Worker 创建](../features/worker-inject.md)、[运行时状态](../features/runtime-status.md) 和 [编排事件](../features/orchestrator-events.md)。执行图复用 WorkflowRuntime、delegateBridge、Worker 路由和队列、隔离 worktree、人工版本信任、事件与会话记录。定时、事件触发、命令、工具、文件、等待、子流程和决策均由图定义声明。
 
 宿主预检与自愈直接走确定性代码、诊断日志和编排事件，不消耗模型回合；只有 Worker 能修复的任务问题才交给它。新增上下文注入必须先登记 injection-registry；真正变更能力参数时同步全局对应技能，长协议落盘，提示词只指路径。当前提案不修改工具合同。
 

@@ -1,6 +1,6 @@
 # 隔离 worktree（派活 isolate + 验收合入）
 
-> 状态：支持按工作区配置的自动合入、审批前后候选快照与逐仓写入前校验，以及物理路径归属核对、多组预检、逐仓冲突报告和安全清理。自动合入默认开启，见 §3。
+> 状态：支持按工作区配置的自动合入、确认前后候选快照与逐仓写入前校验，以及物理路径归属核对、多组预检、逐仓冲突报告和安全清理。自动合入默认开启，见 §3。
 > 代码：创建 `src/main/sessions/createTerminal.ts` isolate 分支（2026-09-26 自 sessions.ts 拆出，sessions.ts 保留委托）+ `src/main/git/worktree.ts`；收尾/自愈 `src/main/git/worktreeSessionOps.ts`；合入 `src/main/git/worktreeIntegrate.ts` 与 `src/main/git/mergeIsolate.ts`；多仓组 `src/main/git/nestedRepos.ts`；Worker `sessions.requestIntegrate` → 调度 `sessions.integrate`
 > 关联：看板归档清理见 [board-status.md](board-status.md)；派活见 [worker-inject.md](worker-inject.md)；设计定稿见 ../plans/archive/collab-retro-plan.md（已归档）链四
 
@@ -31,7 +31,7 @@ Codex GUI 和 Codex CLI 在启动前由 `workspaceExecutionContext.ts` 从登记
 |------|--------|
 | Worker（CLI / GUI） | 在任务树修改、验证和提交，跨仓使用任务树绝对路径。交付就绪且满足任务明确的验收条件后调用 `sessions.requestIntegrate` |
 | 调度 | 核对交付后调用 `sessions.integrate`，Worker 交付默认传 `approval=auto` |
-| 宿主 | 在主仓 `git merge` → 停会话 → 删 worktree → `git branch -d`；AI 发起的合入先经业务审核，人工看板验收直接进入 Git 预检 |
+| 宿主 | 在主仓 `git merge` → 停会话 → 删 worktree → `git branch -d`；AI 发起的合入遵循工作区自动合入设置或逐单人工确认，人工看板验收沿用 Git 预检 |
 
 ---
 
@@ -59,7 +59,7 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 
 ## 3. 调度：`sessions.integrate`
 
-此入口仅向调度开放，`sessionId` 必填。会话服务提交独立代码审核，然后按当前工作区策略及当次裁决取得许可。看板人工点击「通过并合入」沿用原确认框及 Git 预检。
+此入口仅向调度开放，`sessionId` 必填。会话服务根据工作区自动合入设置及本次请求的 `approval` 决定是否直接执行或逐单人工确认。看板人工点击「通过并合入」沿用原确认框及 Git 预检。
 
 | 参数 | 说明 |
 |------|------|
@@ -70,10 +70,10 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 | `stashMain` | 主仓脏文件与待合入重叠时先将**重叠文件**存为私有 Git 快照再合、成功后按固定 ref 恢复（不读写共享 stash 栈）；默认 false。**仅 `sessions.integrate` 透传**；`sessions.review`（看板「通过并合入」）不带此参数，重叠会拒绝并弹失败 toast |
 | `skipNpmInstall` / `skipTypecheck` | 关闭合入后依赖回灌 / typecheck 闸 |
 | `onGateFail` | `warn`（默认：合入成功、闸失败只告警）或 `abort`（回滚 merge） |
-| `approval` | 缺省 `required`，审核后逐单确认。`auto` 在工作区策略开启且当次审核通过时直接合入。策略关闭时按 `required` 处理 |
+| `approval` | 缺省 `required`，逐单人工确认。`auto` 在工作区策略开启时直接合入；策略关闭时按 `required` 处理 |
 | `confirmNote` / `reason` | 可选交付说明。自动合入成功时写入桌面通知与验收账本 |
 
-「编辑工作区 → 更多设置 → 自动合入」在没有开关记录时默认开启，有记录时读取最后保存的值。开关即时保存，变更会记录修订并撤销尚待执行的自动合入许可。审核只读本次任务仓的提交 diff。明确的严重疑点、失败报告或不可审的材料会打开本次人工确认。[审核口径](safety-system.md#合入证据分账与分级)
+「编辑工作区 → 更多设置 → 自动合入」在没有开关记录时默认开启，已有明确保存的旧设置迁移后继续生效。开关即时保存，变更记录修订并撤销尚待执行的自动合入许可。许可绑定本次任务树、参数、候选 HEAD 与目标 SHA，实际写入前重查权限、策略修订和 Git 状态。
 
 合入失败可见性（操作者 vs 调度）：
 
@@ -82,7 +82,7 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 
 ### 3.1 调度合入留痕
 
-`sessions.integrate({ sessionId, approval: 'auto' })` 的 `approval` 回执表示实际授权方式。真正自动完成时发桌面通知，并为 `acceptanceLog.note` 加上 `approval=auto` 前缀。`autoMergeStore.ts` 在宿主 `userData/safety/automatic-integration.json` 按工作区保存策略版本、开关修订及变更时间，并为最近请求记录各仓候选和目标 SHA、审核裁决与理由及最终结果。调度 `sessions.review` 的通过动作在有隔离树时调用同一审批服务并要求逐单确认。
+`sessions.integrate({ sessionId, approval: 'auto' })` 的 `approval` 回执表示实际授权方式。真正自动完成时发桌面通知，并为 `acceptanceLog.note` 加上 `approval=auto` 前缀。`git/autoMergeStore.ts` 在宿主受管 automatic-integration 设置中按工作区保存开关修订、变更时间与最近请求结果，并从旧自动合入设置迁移显式值。最近请求记录候选、目标 SHA 及最终结果。调度 `sessions.review` 的通过动作在有隔离树时使用同一合入入口并要求逐单确认。
 
 宿主步骤：
 
@@ -155,7 +155,7 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 - **删除会话也收尾**：人工永久删除先看子树和 Git 预览。旧单组与新版任务在正常删除时等待安全清理，受阻保留记录。显式选择「删除会话，保留 worktree」会先释放运行时，再持久化仅用于本机存储管理的 worktree 所有权，之后移除会话和历史。保留目录操作没有 Git 删除副作用。
 - 遗留徽标 `meta.orphanWorktree`：`dirty`（未提交改动）/ `unmerged`（分支未合入）/ `locked`（删除失败，目录锁等）；旧数据 `'1'` 渲染层按 dirty 处理。归档卡片右键「清理 worktree」→ `discardWorktree`（force 删树，已合入分支一并删、未合入保留并说明）。
 - **丢失处理**（`healMissingWorktree`）在 respawn 或选中 GUI 会话时检查 worktree。采用来源 cwd 格式的任务和旧 Codex 单树会话均保留隔离登记并阻止继续执行。其他旧单树会话沿用主仓恢复及「worktree 丢失」通知。
-- 左栏和看板的永久删除面向已归档会话。调度通过 `sessions.delete` 删除时先走业务审核并复核目标，整批须为同工作区的已归档工作会话。设置「本机存储」提供单独的人工确认，允许停止并清理普通工作会话。Shell 退出和关闭工作区等宿主入口可以传 `allowUnarchived`。
+- 左栏和看板的永久删除面向已归档会话。调度通过 `sessions.delete` 删除时直接请求人工确认并复核具体目标，整批须为同工作区的已归档工作会话。设置「本机存储」提供单独的人工确认，允许停止并清理普通工作会话。Shell 退出和关闭工作区等宿主入口可以传 `allowUnarchived`。
 - **归档分流**：左栏和看板依据实际执行状态与 worktree 影响确认。运行中的会话及后代先提示停止，隔离工作树按 Git 状态清理，与手动完成标记无关。清理顺序先子会话后父会话。
 - 主仓 `.git/info/exclude` 追加 `/.worktrees/`；`worktreeAdd` 拒绝空 `dirName`（IPC 与 service 双层守卫）。
 
@@ -382,7 +382,7 @@ UE 类工程的真实形态：主仓 + `Plugins/` 下每插件一个**嵌套独�
 | `src/main/capabilities/hosts/sessions.ts` | `requestIntegrate` 入队调度回合 |
 | `src/main/capabilities/catalog/sessionsOps.ts` | `sessions.requestIntegrate`（Worker）/ `sessions.integrate`（调度） |
 | `src/main/agent/systemPrompt.ts` | Worker 交付就绪后调度请求 `approval=auto`，宿主按工作区授权和审核结论执行 |
-| `src/main/safety/autoMergeStore.ts` | 工作区策略、修订及最近自动合入申请的审计 |
+| `src/main/git/autoMergeStore.ts` | 工作区策略、修订及最近自动合入申请的记录 |
 | `src/main/git/approvedIntegration.ts` | 绑定已批准的任务仓、候选与目标，供各 Git 写入路径核对 |
 
 测试：`test/integrate-approval.mjs`（approval 缺省/跳过确认/留痕合同 + 手动失败弹 toast / 调度 auto 不弹 + 调度提示词）；`test/git-worktree.mjs`（目录名纯 id8 / 非法字符免疫 / 与分支 id8 对应 + 存量长名 porcelain 共存 + 真 git 合入 + 冲突结构化报告 + stashMain 重叠让路）；`test/merge-hook-gate.mjs`（真 git：pre-merge-commit 拒绝 → `gate-failed` + abort 无残留、未跟踪文件无损；放行照常合入）；`test/multi-repo-worktree.mjs`
@@ -417,17 +417,17 @@ UE 类工程的真实形态：主仓 + `Plugins/` 下每插件一个**嵌套独�
 
 父子会话的归档/删除由 SessionsService 对后代整枝执行，清理顺序为叶子到父；已有逐会话/逐仓组的释放及残留保留守卫仍有效。删除时若后代还有脏树、未合入提交或异步清理，父记录保留以维持关系；后代确实移除后由移除监听继续删父。真实 Git 回归见 test/session-task-worktree-cleanup.mjs 的 cascade 场景。
 
-## 低频业务审批入口
+## 合入许可与删除确认入口
 
-`SessionsService.integrateWorktree` 采集当次任务的主仓、嵌套仓和多组 worktree 及实际目标分支。审核材料绑定参数、候选 HEAD、目标 SHA 和由 merge base 到候选的 diff。返回后重新采集快照，单仓、嵌套仓和跨组写入前再检查已批准的候选、目标与仍生效的许可。漂移使当前许可失效，下次提交重新审核。`deletePermanently` 继续核对归档及工作区范围并审批精确整枝目标。
+`SessionsService.integrateWorktree` 绑定当次任务的主仓、嵌套仓和多组 worktree、参数、候选 HEAD、实际目标分支与目标 SHA。人工确认返回后重新核对快照；单仓、嵌套仓和跨组写入前再检查候选、目标、权限、策略修订与仍生效的许可。漂移使当前许可失效，下次请求重新确认。`deletePermanently` 核对归档及工作区范围，AI 调用直接请求人工确认精确整枝目标，并在删除前复核目标未变。
 
-`test/auto-merge-policy.mjs` 通过临时 Git 仓覆盖默认开启、显式关闭后逐单确认、重开、设置修订、候选及目标漂移和审核中撤销。`test/session-business-approval.mjs` 覆盖会话删除及人工来源，`test/task-worktree-integrate.mjs` 覆盖多仓预检和部分成功。
+`test/auto-merge-policy.mjs` 使用临时 Git 仓覆盖默认开启、显式关闭后逐单确认、重开、设置修订及候选与目标漂移。`test/session-business-approval.mjs` 覆盖会话删除及人工来源，`test/task-worktree-integrate.mjs` 覆盖多仓预检和部分成功。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 
 > 依据 campaign-intent-drafts/D03.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
 - 为谁/什么场景：并行派活互不踩共享检出——Worker 在任务树改文件/测试/提交，收尾由宿主合入回主仓；多仓组覆盖「主仓+Plugins 嵌套独立仓」的 UE 工程形态。
-- 为什么这样设计：Worker 在任务树交付和提交，宿主在目标检出合入及清理。调度申请合入后由宿主审核并判定工作区授权。主仓重叠文件使用独立 Git 快照，多仓先全部预检再逐仓合入并记结果，归档前核对未合入提交。
+- 为什么这样设计：Worker 在任务树交付和提交，宿主在目标检出合入及清理。调度申请合入后由宿主核对工作区授权和本次 Git 身份。主仓重叠文件使用独立 Git 快照，多仓先全部预检再逐仓合入并记结果，归档前核对未合入提交。
 - 明确不做：真合失败不自动回滚已合仓（误 reset 比残留更危险，人工裁定重试幂等）；不迁移旧目录布局/持久化映射；不自动拼装完整 UE 依赖工程（准备配方是任务显式责任）；新树不复制源 dirty。
 - 歧义点：①noFf 缺省 false（允许快进；文档自己标注「是否改默认待产品决策」）——A=保持 false／B=改默认 no-ff（验收合入点留 merge commit 可追溯）。推荐 A 保持现状（acceptanceLog 已留验收痕，改默认波及全部既有调用与测试）。②嵌套 repoSet 默认范围：模型入口必填无默认，但桌面 UI defaultAll=true 首次全勾——保持全勾（结构即真实工程，防「隔离树缺插件目录、Worker 跑出去改共享检出」）还是保守化默认仅主仓？推荐保持全勾。

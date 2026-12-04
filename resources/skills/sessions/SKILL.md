@@ -63,10 +63,10 @@ A `targetRef` is bound to the workspace source, expires when superseded, and mus
 - Session detail can include `delivery` for the current assignment. `mail.messageId` identifies the saved handoff, `workflowOutput` identifies a published workflow result, and `turn` identifies the latest observed turn outcome. The recipient can read the handoff by passing its message ID and mailbox workspace to `host.mail.read`.
 - `host.sessions.update` — change `pinned`, `orchestrated`, `model`, `thinking`, `archived` or `name` on a running session. This is the **only** place a post-launch model or thinking change belongs.
 - `host.sessions.isolate` — preview or append isolated repos to an existing session.
-- `host.sessions.review` / `integrate` — acceptance and integration; state-changing, not read-only.
+- `host.sessions.review` / `integrate` — acceptance and integration. Use `approval=auto` for a ready delivery. The workspace automatic integration switch controls whether the merge needs confirmation.
 - `host.sessions.search` — find sessions by text.
 - `host.sessions.setStatus` — report `phase: "needs_you"` for required user action and say what is needed. Report `phase: "done"` when an explicit task is delivered, verified and needs no user action. End ordinary conversation naturally. The host determines idle from turn activity. An optional `note` of up to 10 Unicode characters updates the capsule.
-- `host.sessions.interrupt` / `delete` / `select` / `recover` / `restart` — lifecycle operations; all require explicit session ids.
+- `host.sessions.interrupt` / `delete` / `select` / `recover` / `restart` — lifecycle operations; all require explicit session IDs. Permanent deletion requires one direct user confirmation for the exact archived targets and descendants. Restart discards CLI continuation context.
 
 ## Reading session mail
 

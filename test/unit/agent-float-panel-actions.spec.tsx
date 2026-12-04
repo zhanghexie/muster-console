@@ -75,21 +75,42 @@ describe('AgentFloat 顶栏重置/收起，无定时任务侧栏', () => {
     expect(mock.mockOf('chat.send')).not.toHaveBeenCalled();
   });
 
-  it('安全与手机入口随语言切换无障碍名称', async () => {
+  it('记忆与手机入口随语言切换，独立安全审核入口已移除', async () => {
     await openPanel();
     try {
-      act(() => { applyLocaleSetting('en'); });
-      expect(await screen.findByRole('button', { name: 'Open safety subsystem' })).toBeTruthy();
+      await act(async () => { applyLocaleSetting('en'); });
+      expect(await screen.findByRole('button', { name: 'Open memory subsystem' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Open safety subsystem' })).toBeNull();
+      expect(document.querySelector('.agent-safety-toggle,.agent-safety-sheet')).toBeNull();
       expect(screen.getByRole('button', { name: 'Open phone apps' })).toBeTruthy();
-    } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
+    } finally { await act(async () => { applyLocaleSetting('zh-CN'); }); }
   });
   it('打开后面板有重置与收起，没有定时任务侧钮/抽屉', async () => {
     await openPanel();
     expect(screen.getByRole('button', { name: '重置' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '打开记忆子系统' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '打开安全子系统' })).toBeNull();
     expect(screen.getAllByRole('button', { name: '收起' }).length).toBeGreaterThanOrEqual(1);
     expect(screen.queryByRole('button', { name: '定时任务' })).toBeNull();
     expect(document.querySelector('.agent-history-drawer')).toBeNull();
     expect(screen.queryByText('定时任务会话')).toBeNull();
+  });
+
+  it('保留记忆入口的开合和手机互斥，关闭后恢复调度交互', async () => {
+    await openPanel();
+    const memory = screen.getByRole('button', { name: '打开记忆子系统' });
+    const dispatch = document.querySelector('[data-agent-purpose="dispatch"]')!;
+    fireEvent.click(memory);
+    expect(await screen.findByRole('dialog', { name: '记忆子系统' })).toBeTruthy();
+    expect(memory.getAttribute('aria-expanded')).toBe('true');
+    expect(dispatch.getAttribute('aria-hidden')).toBe('true');
+    expect(dispatch.hasAttribute('inert')).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '打开手机应用' }));
+    expect(await screen.findByRole('region', { name: 'Alpha的手机' })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: '记忆子系统' })).toBeNull());
+    await waitFor(() => expect(dispatch.getAttribute('aria-hidden')).toBe('false'));
+    expect(dispatch.hasAttribute('inert')).toBe(false);
+    expect(screen.queryByRole('button', { name: '打开安全子系统' })).toBeNull();
   });
 
   it('手机入口在右侧收起按钮前，手动开合正常', async () => {

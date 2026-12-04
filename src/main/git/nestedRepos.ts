@@ -721,7 +721,7 @@ export async function integrateRepoGroup(opts: IntegrateRepoGroupOpts): Promise<
   ];
   const explicitTarget = opts.merge?.targetBranch?.trim() || '';
   const approval = opts.approvedIntegration;
-  const reviewedTargets = new Map<GroupItem, string>();
+  const pinnedTargets = new Map<GroupItem, string>();
   const statusByRepo = new Map<string, GitRepoIntegrateEntry>();
   const entryOf = (it: GroupItem): GitRepoIntegrateEntry => {
     const cur = statusByRepo.get(it.label);
@@ -747,7 +747,7 @@ export async function integrateRepoGroup(opts: IntegrateRepoGroupOpts): Promise<
     if (approval) {
       const target = explicitTarget || item.baseBranch?.trim() || await resolveDefaultBranch(item.repoMain);
       await assertApprovedMergeRefs(approval, item.worktree, item.repoMain, item.branch, target);
-      reviewedTargets.set(item, target);
+      pinnedTargets.set(item, target);
     }
   }
 
@@ -781,7 +781,7 @@ export async function integrateRepoGroup(opts: IntegrateRepoGroupOpts): Promise<
   const prechecked: Prechecked[] = [];
   const preflightFailures: Extract<RepoMergePrecheck, { ok: false }>[] = [];
   for (const it of toMerge) {
-    let target = reviewedTargets.get(it) || explicitTarget;
+    let target = pinnedTargets.get(it) || explicitTarget;
     if (!target) {
       target = it.baseBranch?.trim() || '';
       if (!target) {
@@ -833,7 +833,7 @@ export async function integrateRepoGroup(opts: IntegrateRepoGroupOpts): Promise<
       }
     }
     // RED-PROBE 移除（验证记录见 docs/journal/2026-09-21.md）
-    const reviewed = approval?.refsFor(it.worktree, it.branch, target);
+    const pinned = approval?.refsFor(it.worktree, it.branch, target);
     const pre: RepoMergePrecheck = await precheckRepoMerge({
       repoMain: it.repoMain,
       worktreePath: it.worktree,
@@ -841,8 +841,8 @@ export async function integrateRepoGroup(opts: IntegrateRepoGroupOpts): Promise<
       target,
       label: it.label,
       stashMain: opts.merge?.stashMain,
-      sourceCommit: reviewed?.sourceCommit,
-      targetCommit: reviewed?.targetCommit
+      sourceCommit: pinned?.sourceCommit,
+      targetCommit: pinned?.targetCommit
     });
     if (!pre.ok) {
       statusByRepo.set(it.label, { repo: it.label, branch: it.branch, target, status: 'failed',
@@ -860,11 +860,11 @@ export async function integrateRepoGroup(opts: IntegrateRepoGroupOpts): Promise<
   }
 
   // 3) 逐仓真合：嵌套先、主仓后
-  const assertReviewedTargets = async () => {
+  const assertPinnedTargets = async () => {
     if (!approval) return;
-    for (const [item, target] of reviewedTargets) await assertApprovedMergeRefs(approval, item.worktree, item.repoMain, item.branch, target);
+    for (const [item, target] of pinnedTargets) await assertApprovedMergeRefs(approval, item.worktree, item.repoMain, item.branch, target);
   };
-  await assertReviewedTargets();
+  await assertPinnedTargets();
   const mergedLabels: string[] = [];
   for (const p of prechecked) {
     const isMain = p.it.label === MAIN_REPO_LABEL;
@@ -892,7 +892,7 @@ export async function integrateRepoGroup(opts: IntegrateRepoGroupOpts): Promise<
       skipTypecheck: isMain ? opts.merge?.skipTypecheck : true,
       onGateFail: opts.merge?.onGateFail,
       approvedIntegration: approval,
-      beforeWrite: approval ? assertReviewedTargets : undefined
+      beforeWrite: approval ? assertPinnedTargets : undefined
     }).catch((error: unknown): GitMergeIsolateResult => {
       if (!approval) throw error;
       return { ok: false, message: errMessage(error) };
@@ -935,7 +935,7 @@ export async function integrateRepoGroup(opts: IntegrateRepoGroupOpts): Promise<
         )
       };
     }
-    reviewedTargets.delete(p.it);
+    pinnedTargets.delete(p.it);
     mergedLabels.push(p.it.label);
     statusByRepo.set(p.it.label, {
       repo: p.it.label,

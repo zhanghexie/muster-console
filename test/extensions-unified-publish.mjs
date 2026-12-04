@@ -1,5 +1,5 @@
 /**
- * Regression for the single-host convergence: authoring → review → installation
+ * Regression for the single-host convergence: authoring → validation → installation
  * must accept the current manifest contract (surface/domain/agent/permissions,
  * no schemaVersion) and register the published package in the source-layout
  * catalog. Reverting validateExtensionPackage to the retired validator (which
@@ -31,8 +31,7 @@ try {
   const catalog = new ExtensionPackageCatalog({ layout, file: path.join(userData, 'registry.json') });
   const workspace = { id: 'ws', name: 'WS', path: project, controlRoot: project, rootsRevision: 0, defaultRootId: 'root', openedAt: 0, roots: [{ id: 'root', path: project, label: 'Root' }] };
   let changed = 0;
-  let review = async () => ({ approved: true });
-  const services = new ExtensionAuthoringServices({ userData, catalog, sourceLayout: layout, workspaces: () => [workspace], review: request => review(request), changed: () => { changed++; } });
+  const services = new ExtensionAuthoringServices({ userData, catalog, sourceLayout: layout, workspaces: () => [workspace], changed: () => { changed++; } });
 
   const newManifest = {
     id: 'newpkg', name: 'New Package', scope: 'global',
@@ -61,15 +60,15 @@ try {
   assert.ok(fs.existsSync(path.join(installed, 'extension.json')), 'package must be installed into the source layout the catalog scans');
   assert.ok(fs.existsSync(path.join(installed, 'domain.mjs')));
   const listing = await services.list('ws', 'root');
-  assert.ok(listing.global.some(item => item.id === 'newpkg' && item.status === 'approved'), 'listing must surface the installed package');
+  assert.ok(listing.global.some(item => item.id === 'newpkg' && item.status === 'installed'), 'listing must surface the installed package');
 
-  // A valid package installed outside the authoring flow has no review record.
+  // Valid local source changes stay installed without a local review record.
   const installedPanel = path.join(installed, 'ui', 'panel.html');
   const originalPanel = await fs.promises.readFile(installedPanel);
   await fs.promises.writeFile(installedPanel, '<!doctype html><p>updated locally</p>');
   const unreviewed = (await services.list('ws', 'root')).global.find(item => item.id === 'newpkg');
   const managed = (await services.list('ws', 'root', 'installed')).global.find(item => item.id === 'newpkg');
-  assert.equal(unreviewed.status, 'pending');
+  assert.equal(unreviewed.status, 'installed');
   assert.equal(managed.status, 'installed');
   assert.equal(managed.sourceKind, 'local');
   assert.equal(managed.fingerprint, unreviewed.fingerprint);
@@ -85,6 +84,15 @@ try {
   await services.writeDraft('ws', oldDraft.draftId, 'panel.html', Buffer.from('<p>old</p>'), 'tester');
   await assert.rejects(() => services.submitDraft('ws', oldDraft.draftId, 'tester'), /未知字段|已移除/, 'old-shape package must not publish');
   assert.equal(catalog.get('global', 'oldpkg'), undefined, 'rejected package must not enter the catalog');
+
+  // No reviewer is configured: submission still rejects malformed JavaScript before installation.
+  const broken = await services.createDraft({ workspaceId: 'ws', sourceRootId: 'root', extensionId: 'broken', scope: 'global', owner: 'tester' });
+  await services.writeDraft('ws', broken.draftId, 'extension.json', Buffer.from(JSON.stringify({ ...newManifest, id: 'broken' })), 'tester');
+  await services.writeDraft('ws', broken.draftId, 'ui/panel.html', Buffer.from('<p>broken</p>'), 'tester');
+  await services.writeDraft('ws', broken.draftId, 'domain.mjs', Buffer.from('export const = ;'), 'tester');
+  await assert.rejects(services.submitDraft('ws', broken.draftId, 'tester'), /syntax error/i);
+  assert.equal(catalog.get('global', 'broken'), undefined);
+  assert.equal(fs.existsSync(layout.resolve({ scope: 'global', extensionId: 'broken' }).directory), false);
 
   // Edit exactly the version advertised by list; preserve unrelated on-disk edits.
   const input = { workspaceId: 'ws', sourceRootId: 'root', extensionId: 'newpkg', scope: 'global', owner: 'tester' };
@@ -132,6 +140,21 @@ try {
   assert.deepEqual(concurrent.map(result => result.status).sort(), ['published', 'stale']);
   assert.equal(captureExtensionPackage(installed).fingerprint, concurrent.find(result => result.status === 'published').fingerprint);
 
+  const beforeDraftEdit = captureExtensionPackage(installed).fingerprint;
+  const mutableDraft = await services.createDraft({ ...input, expectedFingerprint: beforeDraftEdit });
+  const captureDraft = services.drafts.captureAsync.bind(services.drafts);
+  services.drafts.captureAsync = async (...args) => {
+    const captured = await captureDraft(...args);
+    await services.writeDraft('ws', mutableDraft.draftId, 'ui/panel.html', Buffer.from('edit after capture'), 'tester');
+    return captured;
+  };
+  try {
+    assert.equal((await services.submitDraft('ws', mutableDraft.draftId, 'tester')).status, 'stale');
+    assert.equal(captureExtensionPackage(installed).fingerprint, beforeDraftEdit);
+  } finally { services.drafts.captureAsync = captureDraft; }
+  assert.equal((await services.submitDraft('ws', mutableDraft.draftId, 'tester')).status, 'published');
+  assert.equal(fs.readFileSync(installedPanel, 'utf8'), 'edit after capture');
+
   const { ExtensionAuthoringService } = await import(pathToFileURL(compile('main/extensions/extensionAuthoring.ts')));
   const author = new ExtensionAuthoringService(services, () => [workspace]);
   const rootCaller = { workspaceId: 'ws', sourceRootId: 'root', actor: 'tester' };
@@ -152,32 +175,14 @@ try {
   assert.ok(catalog.get('project', 'sidepkg', second));
   assert.deepEqual((await services.list('ws', 'root')).project.map(item => item.id), ['newpkg']);
   assert.deepEqual((await services.list('ws', 'side')).project.map(item => item.id), ['sidepkg']);
-  await assert.rejects(author.execute(rootCaller, { action: 'retryReview', params: { id: 'newpkg' } }), /scope/);
   const projectFile = path.join(layout.project(project, 'newpkg').directory, 'ui', 'panel.html');
   fs.writeFileSync(projectFile, 'manually changed project');
-  assert.equal((await services.list('ws', 'root')).project[0].status, 'pending');
-  review = async () => ({ approved: false, reason: 'missing documentation' });
-  const rejected = await author.execute(rootCaller, { action: 'retryReview', params: { id: 'newpkg', scope: 'project' } });
-  assert.equal(rejected.status, 'rejected');
-  const reviewed = await services.list('ws', 'root');
-  assert.equal(reviewed.project[0].reason, 'missing documentation');
-  assert.equal(reviewed.project[0].status, 'rejected');
-  assert.equal(reviewed.global[0].status, 'approved');
-
-  const started = Promise.withResolvers(), finish = Promise.withResolvers();
-  let reviewSignal;
-  review = async request => { reviewSignal = request.signal; started.resolve(); await finish.promise; return { approved: true }; };
-  const outstanding = services.retryReview('ws', 'root', 'newpkg', undefined, 'project');
-  await started.promise;
-  let stopped = false;
-  const stopping = services.stop().then(() => { stopped = true; });
-  assert.equal(reviewSignal.aborted, true);
-  assert.equal((await outstanding).status, 'stale');
-  assert.equal(stopped, false, 'shutdown waits for the accepted reviewer');
-  await assert.rejects(services.retryReview('ws', 'root', 'newpkg'), /stopped/);
-  finish.resolve();
-  await stopping;
-  assert.equal(stopped, true);
-
+  assert.equal((await services.list('ws', 'root')).project[0].status, 'installed');
+  const cancelled = new AbortController(); cancelled.abort();
+  await assert.rejects(services.submitDraft('ws', draft.draftId, 'tester', cancelled.signal), /abort/i);
+  await services.stop();
+  await assert.rejects(services.submitDraft('ws', draft.draftId, 'tester'), /stopped/);
+  assert.equal(fs.readdirSync(userData, { recursive: true }).some(name => path.basename(String(name)) === 'reviews.json'), false, 'publication needs no review store');
+  assert.equal(fs.existsSync(path.join(userData, 'extension', 'packages')), false, 'publication needs no review snapshot archive');
   console.log('extensions-unified-publish: ok');
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }

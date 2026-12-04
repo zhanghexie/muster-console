@@ -9,7 +9,7 @@ import { AgentAppsSqliteStateStore } from './sqliteStateStore';
 import { phoneFeishuProfile, type PhoneFeishuAccounts, type PhoneFeishuConversation } from './feishuAccounts';
 import { appNotification, channelNoticeAction, channelNotification, notificationRecords } from './notifications';
 import { getNextRunAt } from '../tasks/schedule';
-import { AgentAppLibrary, appDefinitionFingerprint, isBundledAppDefinition } from './library';
+import { AgentAppLibrary, appDefinitionFingerprint } from './library';
 import { runChannelApp, type AppChannelHost } from './appChannels';
 import type { LogicalChannelDraftInput, LogicalChannelLegacyAccess, LogicalChannelLegacyMessageQuery, LogicalChannelMessage, LogicalChannelMessageStateInput, LogicalChannelReplyInput, LogicalChannelSendInput } from '../../shared/messagingChannels';
 import { filterLegacyMessages, legacyMessageId, legacyRecordsForSource, legacySourceId, legacySources, projectLegacyMessage, LEGACY_FEISHU_HISTORY, LEGACY_MAIL_HISTORY } from './legacyChannelRecords';
@@ -42,8 +42,6 @@ export interface AgentAppsOptions {
   deliver(workspaceId: string, event: AppOutboxEvent): Promise<{ messageId?: string; muted?: boolean }>;
   connectors: AppConnectors;
   encrypt(secret: string): string; decrypt(secret: string): string;
-  confirmSend(workspaceId: string, app: string, values: AppValues, signal?: AbortSignal): Promise<boolean>;
-  authorizeDefinition?(workspaceId: string, action: string, definition: AgentAppDefinition, signal?: AbortSignal): Promise<boolean>;
   resolveManagedImage?(workspaceId: string, source: string): Promise<string>;
   feishuAccounts?: PhoneFeishuAccounts;
   channels?: AppChannelHost;
@@ -379,11 +377,8 @@ export class AgentAppsService {
     if (previous && installOptions.library && previous.library?.catalogId !== installOptions.library.catalogId) throw new Error('App id conflict with an already installed app');
     const before = fingerprint(previous);
     if (previous && definition.version <= previous.definition.version) throw new Error('An update needs a higher version');
-    const behavior = (app: AgentAppDefinition) => { const { version: _version, name: _name, ...definition } = app; return fingerprint(definition); };
-    const needsApproval = !previous || behavior(previous.definition) !== behavior(definition);
-    if (needsApproval && initiatedBy !== 'human' && !isBundledAppDefinition(definition) && (!this.options.authorizeDefinition || !await this.options.authorizeDefinition(workspaceId, previous ? 'apps.update' : 'apps.install', structuredClone(definition)))) throw new Error('App definition approval denied or unavailable');
     this.scope(workspaceId);
-    if (fingerprint(this.store.read(workspaceId).installations.find(x => x.definition.id === definition.id)) !== before) throw new Error('App changed during approval');
+    if (fingerprint(this.store.read(workspaceId).installations.find(x => x.definition.id === definition.id)) !== before) throw new Error('App changed during operation');
     this.store.transact(workspaceId, state => {
       const old = state.installations.find(x => x.definition.id === definition.id);
       if (old) {
@@ -533,10 +528,8 @@ export class AgentAppsService {
     if (!previous) throw new Error('App not installed');
     if (previous.enabled === enabled) return;
     const before = fingerprint(previous);
-    const trusted = !previous.approvedDefinition || previous.approvedDefinition === fingerprint(previous.definition) || isBundledAppDefinition(previous.definition);
-    if (enabled && !trusted && initiatedBy !== 'human' && (!this.options.authorizeDefinition || !await this.options.authorizeDefinition(workspaceId, 'apps.enable', structuredClone(previous.definition)))) throw new Error('App enable approval denied or unavailable');
     this.scope(workspaceId);
-    if (fingerprint(this.store.read(workspaceId).installations.find(a => a.definition.id === appId)) !== before) throw new Error('App changed during approval');
+    if (fingerprint(this.store.read(workspaceId).installations.find(a => a.definition.id === appId)) !== before) throw new Error('App changed during operation');
 
     this.store.transact(workspaceId, state => {
       const app = state.installations.find(a => a.definition.id === appId); if (!app) throw new Error('App not installed');
@@ -885,7 +878,7 @@ export class AgentAppsService {
     const connection = this.connection(ws, app, values.accountId, permission);
     if (!mail && values.replyTo && !(this.store.read(ws).records[app.id] ?? []).some(r => r.origin?.connectionId === connection.id && r.origin.messageId === values.replyTo)) throw new Error('Reply target must be a host-synced message in this authorized conversation');
     if (actor.kind === 'background') throw new Error('Background jobs cannot send external messages');
-    if (actor.kind === 'agent' && !await this.options.confirmSend(ws, app.name, values, actor.signal)) throw new Error('Sending cancelled; no message submitted');
+    actor.signal?.throwIfAborted();
     if (actor.kind === 'agent') await this.legacyCommandAccess(ws, app, command, p, actor);
     this.guard(ws, app.id, actor);
     if (this.connection(ws, app, connection.id, permission).revision !== connection.revision) throw new Error('Connection changed before sending');

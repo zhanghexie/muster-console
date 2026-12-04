@@ -67,7 +67,7 @@ const graphFile = path.join(wfDir, 'graph.json');
 fs.writeFileSync(graphFile, JSON.stringify(definition));
 const active = [];
 function setup() {
-  state = { sessions: [], calls: [], reviews: [], confirms: 0, delegateInputs: [] };
+  state = { sessions: [], calls: [], confirms: 0, delegateInputs: [] };
   const config = { workspaces: [{ id: 'ws', path: dir }], extensionTrust: {}, defaultRuntime: 'pi' };
   const ctx = { config: { get: () => config, update: patch => Object.assign(config, patch) }, sessions: {
     isChatRuntime: id => id === 'pi', listByWorkspace: () => state.sessions, get: id => state.sessions.find(s => s.id === id),
@@ -76,7 +76,6 @@ function setup() {
   }, pty: { isRunning: () => false, write: () => true, getBufferTail: () => "" },
     agentSessions: { observeTurnOutcome: () => ({ status: 'running' }), abort: async () => {}, isBusy: () => false },
     extensions: { setActionTrust: (key, fingerprint) => config.extensionTrust.ws = { [key]: fingerprint } },
-    safety: { authorize: async input => { state.reviews.push(input); return { allowed: true, reason: 'reviewed' }; } },
     ui: { confirm: async () => { state.confirms++; return { confirmed: true }; }, notify() {} }, getWindow: () => null };
   state.ctx = ctx;
   const item = createWorkflowRuntime(ctx, { enqueueWorkflow() {}, addTap: () => () => {} });
@@ -86,7 +85,6 @@ try {
   const confirmRuntime = setup();
   let shown;
   state.ctx.ui.confirm = async (...args) => { shown = args; return { confirmed: false }; };
-  state.ctx.safety.authorize = async input => ({ allowed: await input.humanConfirm('审批代理需要人工确认：原始理由', new AbortController().signal), reason: 'denied' });
   try {
     applyLocaleSetting('en');
     assert.equal(await confirmRuntime.trust('ws', 'probe'), false);
@@ -96,9 +94,9 @@ try {
   } finally { applyLocaleSetting('zh-CN'); await active.pop().dispose(); }
   const trustRuntime = setup();
   assert.equal(await trustRuntime.trust('ws', 'probe'), true);
-  assert.equal(state.reviews.length, 1); assert.equal(state.confirms, 0);
-  assert.match(state.reviews[0].evidence, /graph.v1/);
-  assert.match(state.reviews[0].evidence, /isolate/);
+  assert.equal(state.confirms, 1, 'agent trust must ask the user directly without a model service');
+  assert.equal(await trustRuntime.trust('ws', 'probe'), true);
+  assert.equal(state.confirms, 1, 'the unchanged trusted fingerprint reuses the user decision');
   await active.pop().dispose();
   const humanTrust = setup();
   const approvedFingerprint = humanTrust.definitionDetails('ws', 'probe').definition.fingerprint;
@@ -108,7 +106,7 @@ try {
   assert.deepEqual(state.ctx.config.get().extensionTrust, {});
   fs.writeFileSync(graphFile, JSON.stringify(definition));
   assert.equal(await humanTrust.trust('ws', 'probe', 'human', approvedFingerprint), true);
-  assert.equal(state.reviews.length, 0);
+  assert.equal(state.confirms, 0, 'the version-confirmed definition page needs no second confirmation');
   assert.ok(state.ctx.config.get().extensionTrust.ws);
   await active.pop().dispose();
 
@@ -138,7 +136,6 @@ try {
   state.ctx.ui.confirm = async () => { state.confirms++; return { confirmed: false }; };
   assert.equal(await humanStart.startDefinition('ws', 'probe', {}, exact), null);
   assert.equal(state.confirms, 1);
-  assert.equal(state.reviews.length, 0);
   assert.deepEqual(state.ctx.config.get().extensionTrust, {});
   assert.equal(state.delegateInputs.length, 0);
   state.ctx.ui.confirm = async () => {
@@ -155,9 +152,9 @@ try {
   assert.equal(state.confirms, 2);
   await active.pop().dispose();
   const changed = setup();
-  state.ctx.safety.authorize = async () => {
+  state.ctx.ui.confirm = async () => {
     fs.writeFileSync(graphFile, JSON.stringify({ ...definition, name: 'changed during review' }));
-    return { allowed: true, reason: 'stale version' };
+    return { confirmed: true };
   };
   assert.equal(await changed.trust('ws', 'probe'), false);
   assert.deepEqual(state.ctx.config.get().extensionTrust, {});

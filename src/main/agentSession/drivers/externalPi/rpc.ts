@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { spawnOwnedProcess, type OwnedProcess } from '../../process/owner';
 
 type Frame = Record<string, unknown>;
@@ -53,7 +53,7 @@ export class ExternalPiRpc {
     this.secrets = [...collectEnvSecrets(options.env, name => /BRIDGE/i.test(name)), ...(options.secrets ?? [])];
     this.child.stderr.setEncoding('utf8');
     this.child.stderr.on('data', (chunk: string) => {
-      const text = redactSafetyText(chunk, this.secrets).trim();
+      const text = redactSecrets(chunk, this.secrets).trim();
       if (text) options.log(text.slice(0, 800));
     });
   }
@@ -84,7 +84,7 @@ export class ExternalPiRpc {
     this.write(frame);
   }
 
-  sanitize(value: string): string { return redactSafetyText(value, this.secrets).slice(0, 800); }
+  sanitize(value: string): string { return redactSecrets(value, this.secrets).slice(0, 800); }
 
   async close(): Promise<void> {
     this.closed = true;
@@ -165,7 +165,7 @@ export class ExternalPiRpc {
       const pending = this.pending.get(frame.id);
       if (pending) {
         clearTimeout(pending.timer); this.pending.delete(frame.id);
-        if (frame.success === false) pending.reject(new Error(typeof frame.error === 'string' ? redactSafetyText(frame.error, this.secrets).slice(0, 800) : '外部 Pi RPC 请求失败'));
+        if (frame.success === false) pending.reject(new Error(typeof frame.error === 'string' ? redactSecrets(frame.error, this.secrets).slice(0, 800) : '外部 Pi RPC 请求失败'));
         else if (frame.success === true) pending.resolve(frame);
         else pending.reject(new Error('外部 Pi RPC 未确认请求结果'));
         return;

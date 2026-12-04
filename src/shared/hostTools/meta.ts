@@ -220,7 +220,7 @@ const BROWSER: HostToolMeta[] = [
 // internal so project identity is never supplied by model arguments.
 const EXTENSIONS: HostToolMeta[] = [
   ...['extensions.inspect', 'extensions.list', 'extensions.tools'].map(id => def(id, 'extensions', 'read', NO_PRESETS, ACTOR)),
-  ...['extensions.bindProject', 'extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.submit', 'extensions.retryReview'].map(id => def(id, 'extensions', 'edit', NO_PRESETS, ACTOR)),
+  ...['extensions.bindProject', 'extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.submit'].map(id => def(id, 'extensions', 'edit', NO_PRESETS, ACTOR)),
   def('extensions.invokeTool', 'extensions', 'shell', NO_PRESETS, ACTOR),
   def('extensions.run', 'extensions', 'shell', ALL_PRESETS, ACTOR)
 ];

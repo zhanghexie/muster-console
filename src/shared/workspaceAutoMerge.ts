@@ -6,12 +6,6 @@ export interface AutoMergePolicyChange {
   changedAt: number;
 }
 
-export interface IntegrationReviewVerdict {
-  requestId: string;
-  verdict: 'allow' | 'concern' | 'unavailable';
-  reason: string;
-}
-
 export interface AutoMergeAttempt {
   id: string;
   sessionId: string;
@@ -19,9 +13,8 @@ export interface AutoMergeAttempt {
   startedAt: number;
   policyVersion: number;
   policyRevision: number;
-  status: 'reviewing' | 'manual' | 'merged' | 'manual-merged' | 'failed' | 'partial';
+  status: 'pending' | 'manual' | 'merged' | 'manual-merged' | 'failed' | 'partial';
   repositories: Array<{ root: string; commit?: string; target?: string; targetCommit?: string }>;
-  review?: IntegrationReviewVerdict;
   reason?: string;
 }
 

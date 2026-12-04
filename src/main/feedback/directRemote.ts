@@ -2,7 +2,7 @@ import type { FeedbackTarget } from '../../shared/feedback';
 import { createHash } from 'node:crypto';
 import { normalizedTitle, titleSimilarity } from './format';
 import { FeedbackRemoteError, normalizeFeedbackTarget, type FeedbackRemote, type RemoteIssue } from './remote';
-import { collectEnvSecrets, redactSafetyText } from '../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../redactSecrets';
 
 function apiBase(target: FeedbackTarget): string {
   const url = new URL(target.repository), parts = url.pathname.split('/').filter(Boolean);
@@ -105,7 +105,7 @@ export function createDirectFeedbackRemote(fetcher: typeof fetch, requestedTarge
         for (const value of data) {
           if (target.provider === 'github' && value && typeof value === 'object' && 'pull_request' in value) continue;
           const item = parseIssue(value, target);
-          const clean = (value: string) => redactSafetyText(value, [...secrets])
+          const clean = (value: string) => redactSecrets(value, [...secrets])
             .replace(/\bglpat-[A-Za-z0-9_-]{16,}\b/g, '***REDACTED***')
             .replace(/<!--\s*muster-feedback:[^>]*-->/gi, '[内部标记已移除]');
           const body = clean(item.body);
@@ -121,7 +121,7 @@ export function createDirectFeedbackRemote(fetcher: typeof fetch, requestedTarge
       const { headers: auth, token } = await authorization();
       const item = parseIssue(await request(`${apiBase(target)}/${id}`, { headers: auth }), target);
       if (item.id !== id) throw new FeedbackRemoteError('反馈服务返回的信息不完整');
-      const body = redactSafetyText(item.body, [...collectEnvSecrets(process.env), ...(token ? [token] : [])])
+      const body = redactSecrets(item.body, [...collectEnvSecrets(process.env), ...(token ? [token] : [])])
         .replace(/\bglpat-[A-Za-z0-9_-]{16,}\b/g, '***REDACTED***')
         .replace(/<!--\s*muster-feedback:[^>]*-->/gi, '[内部标记已移除]');
       return { ...item, body, bodyHash: createHash('sha256').update(body).digest('hex') };

@@ -23,7 +23,7 @@ try {
   let startedFeed;
   const started = new Promise(resolve => { startedFeed = resolve; });
   const options = { root: path.join(folder, 'data'), workspaces: () => workspaces, emit() {}, encrypt: value => value, decrypt: value => value,
-    confirmSend: async () => true, deliver: async () => ({}), connectors: {
+    deliver: async () => ({}), connectors: {
       feed: () => new Promise(resolve => { releaseFeed = resolve; startedFeed(); }), sync: async () => ({ records: [], cursor: {} }),
       send: async () => ({ messageId: 'unused' }), test: async () => {}, listFeishuChats: async () => ({ chats: [] })
     } };

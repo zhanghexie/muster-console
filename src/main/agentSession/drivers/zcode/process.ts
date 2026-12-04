@@ -9,7 +9,7 @@ import { spawnOwnedProcess } from '../../process/owner';
 import { createControlledChild } from '../../process/controlledChild';
 import { NdjsonRpc } from '../acp/jsonRpc';
 import { winCmdLaunchArgs } from '../../../encoding/winUtf8';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { resolveExecutableOverride } from '../executableOverride';
 import { ModelCatalogRefreshOrder } from '../../modelCatalogRefreshOrder';
 import { ModelCatalogCache } from '../../modelCatalogCache';
@@ -23,7 +23,7 @@ export const asZCodeRecord = (value: unknown): ZCodeRecord =>
   value && typeof value === 'object' && !Array.isArray(value) ? value as ZCodeRecord : {};
 export const zcodeString = (value: unknown): string => typeof value === 'string' ? value : '';
 
-const modelError = (error: unknown): string => redactSafetyText((error as Error).message || String(error), collectEnvSecrets(process.env)).slice(0, 800);
+const modelError = (error: unknown): string => redactSecrets((error as Error).message || String(error), collectEnvSecrets(process.env)).slice(0, 800);
 
 type ZCodeLaunch = { executable: string; command: string; args: string[]; env?: NodeJS.ProcessEnv };
 

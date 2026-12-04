@@ -15,7 +15,7 @@ import { boundedAcpRequest } from '../../processReclamation';
 import { genericWorkerEnvironment } from '../../process/workerEnvironment';
 import { AsyncEventQueue } from '../eventQueue';
 import { evaluateNativeToolBoundary } from '../../tools/policy';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { CodexAppServerEventMapper } from './appServerEvents';
 import { normalizeContextUsage } from '../../../../shared/guiContextUsage';
 import type { CodexDesktopDelivery } from './desktopDelivery';
@@ -149,7 +149,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
   const workerPath = codexWorkerAsset('native-worker.mjs', limits.workerPath);
   const mcpEnv = obj(obj(obj(options.hostMcpConfig.mcp_servers).muster).env);
   const secrets = [...collectEnvSecrets(options.env), ...collectEnvSecrets(mcpEnv)];
-  const clean = (value: unknown): string => redactSafetyText(value instanceof Error ? value.message : String(value), secrets).slice(0, 1600);
+  const clean = (value: unknown): string => redactSecrets(value instanceof Error ? value.message : String(value), secrets).slice(0, 1600);
   const thread = (initialId: string | null, settings: CodexThreadOptions = {}): CodexThreadHandle => {
     let boundId = initialId;
     let supervisor: CodexProcessSupervisor | undefined;

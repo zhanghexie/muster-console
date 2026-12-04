@@ -21,7 +21,7 @@ export function isExtensionHostTool(name: string): boolean {
   return EXTENSION_HOST_TOOLS.some(tool => tool === name || tool.replace(/\./g, '_') === name);
 }
 
-export type ExtensionStatus = 'installed' | 'reviewing' | 'approved' | 'rejected' | 'pending' | 'conflict' | 'error';
+export type ExtensionStatus = 'installed' | 'conflict' | 'error';
 export interface ExtensionDiscoveredExtension {
   workspaceId: string;
   id: string;

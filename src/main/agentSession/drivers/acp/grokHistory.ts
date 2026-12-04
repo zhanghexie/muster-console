@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/i18n';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { ConnectionCleanupError } from '../../host/retirement';
 import { createControlledChild } from '../../process/controlledChild';
 import { boundedAcpRequest } from '../../processReclamation';
@@ -30,7 +30,7 @@ async function runGrokHistory(input: GrokHistoryInput, argument: string): Promis
   try {
     await boundedAcpRequest(owner.ready, 15_000, 'Grok Build 历史进程启动');
     const code = await boundedAcpRequest(completed, 15_000, 'Grok Build 历史操作');
-    const detail = redactSafetyText(stderr.trim(), collectEnvSecrets(input.env)).slice(0, 600);
+    const detail = redactSecrets(stderr.trim(), collectEnvSecrets(input.env)).slice(0, 600);
     if (code !== 0 && detail) throw new Error(detail);
     return { code, stdout: oversized ? '' : stdout.trim() };
   } finally {

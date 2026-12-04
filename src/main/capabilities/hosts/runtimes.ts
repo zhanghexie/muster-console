@@ -3,14 +3,14 @@ import type { AppContext } from '../../context';
 import { t } from '../../../shared/i18n';
 import { preflightAllRuntimes, preflightRuntime } from '../../runtime/preflight';
 import { isConfirmed } from '../../../shared/confirmDialog';
-import { collectEnvSecrets, redactSafetyText, safetySecrets } from '../../safety/redact';
+import { collectEnvSecrets, redactSecrets, collectCredentialValues } from '../../redactSecrets';
 
 export async function confirmRuntimeRegistration(ctx: AppContext, raw: unknown, signal?: AbortSignal) {
   if (signal?.aborted) return null;
-  const secrets = [...collectEnvSecrets(process.env), ...safetySecrets(ctx.config.get())];
+  const secrets = [...collectEnvSecrets(process.env), ...collectCredentialValues(ctx.config.get())];
   const checkReviewText = (detail: string): void => {
     if (detail.length > 8000) throw new Error('Runtime Manifest is too large to review');
-    if (redactSafetyText(detail, secrets) !== detail) {
+    if (redactSecrets(detail, secrets) !== detail) {
       throw new Error('Remove credentials and sensitive values from the Runtime Manifest before registering it');
     }
   };

@@ -4,7 +4,7 @@ import { spawnOwnedProcess } from '../../process/owner';
 import { ConnectionCleanupError } from '../../host/retirement';
 import { externalPiLaunchArgs } from '../externalPi/executable';
 import { boundedAcpRequest } from '../../processReclamation';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 
 const MAX_RESPONSE = 16 * 1024 * 1024;
 export type OpenCodeServerInput = { executable: string; cwd: string; env: NodeJS.ProcessEnv };
@@ -54,7 +54,7 @@ export async function withOpenCodeServer<T>(
   owner.child.stdout.on('error', rejectEndpoint);
   owner.child.on('error', rejectEndpoint);
   owner.child.stderr.setEncoding('utf8');
-  owner.child.stderr.on('data', (chunk: string) => { stderr = (stderr + redactSafetyText(chunk, secrets)).slice(-1200); });
+  owner.child.stderr.on('data', (chunk: string) => { stderr = (stderr + redactSecrets(chunk, secrets)).slice(-1200); });
   void owner.exited.then(() => rejectEndpoint(new Error(`OpenCode 本地服务提前退出${stderr.trim() ? `：${stderr.trim()}` : ''}`)));
   try {
     await boundedAcpRequest(owner.ready, 30_000, 'OpenCode 本地服务启动');

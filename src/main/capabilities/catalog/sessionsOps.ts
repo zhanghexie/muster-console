@@ -11,7 +11,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.review',
     summary: "Accept, send back, defer or process",
     description:
-      "Review acceptance. passed/processed require confirmation (no approval=auto); rejected/deferred do not. processed clears dimension gates. A red dimension gate blocks passed: send back first; override only a verified false positive. Overrides are recorded.",
+      "Review acceptance. passed integrates isolated worktrees through the host integration confirmation; other outcomes do not add a confirmation dialog. processed clears dimension gates. A red dimension gate blocks passed: send back first; override only a verified false positive. Overrides are recorded.",
     dangerous: true,
     confirmSummary: (args) => reviewConfirmSummary(args),
     parameters: {
@@ -188,7 +188,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'sessions.integrate',
     description:
-      "Reviews and integrates the committed isolated task tree into its target branch. Request approval=auto for ready Worker deliveries. Workspace policy and the independent read-only review decide whether human confirmation is required. Dirty task trees and overlapping target changes block. Existing post-merge npm/typecheck gates apply. Multi-repo: any preflight conflict rejects all; execution failures may leave partial results.",
+      "Reviews and integrates the committed isolated task tree into its target branch. Request approval=auto for ready Worker deliveries. The workspace automatic-integration setting decides whether approval=auto needs human confirmation; there is no separate model review. Dirty task trees and overlapping target changes block. Existing post-merge npm/typecheck gates apply. Multi-repo: any preflight conflict rejects all; execution failures may leave partial results.",
     dangerous: true,
     confirmAction: '合入',
     confirmSummary: (args) => integrateConfirmSummary(args),
@@ -230,7 +230,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
           type: 'string',
           enum: ['auto', 'required'],
           description:
-            "Use auto for ready Worker deliveries. With workspace automatic integration enabled, a passing review can merge without a dialog. With the setting off, auto behaves as required. required (default) always asks for human confirmation."
+            "Use auto for ready Worker deliveries. With workspace automatic integration enabled, auto can merge without a dialog. With the setting off, auto behaves as required. required (default) always asks for human confirmation."
         }
       }
     }

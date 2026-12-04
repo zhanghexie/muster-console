@@ -1,7 +1,7 @@
 /**
  * sessions.integrate 审批策略（纯函数，无 process）。
  * 缺省 required：弹确认，老调用不传参数行为不变。
- * 仅字面 'auto' 加工作区长期授权可免逐单确认。两种模式均先经过安全审核。
+ * 仅字面 'auto' 加工作区长期授权可免逐单确认。所有合入都执行 Git 预检。
  *
  * 合入失败可见性：人手动确认过（required / review / requestIntegrate）必须桌面 toast；
  * 调度 approval=auto 免确认失败只走编排事件，不重复弹给操作者。

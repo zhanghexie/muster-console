@@ -20,7 +20,6 @@ import {
 import { useWorkspaceSidebarCollapsed } from '../sidebarPreferences';
 import { MailEnvelopeViewport } from '../components/MailEnvelopeViewport';
 import { MemoryCuratorView } from '../components/MemoryCuratorView';
-import { SafetyIcon, SafetyPanel } from '../components/SafetyPanel';
 import { AgentPhone, PhoneIcon } from '../agentApps/AgentPhone';
 import { useAgentPhone } from '../agentApps/useAgentPhone';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -516,15 +515,7 @@ function AgentFloatInner({
   const memoryTriggerRef = useRef<HTMLButtonElement>(null), memorySheetRef = useRef<HTMLElement>(null);
   const memorySheetOpen = Boolean(shownChatId && memoryOpenByWorkspace[shownChatId] && panelReady);
   const memoryPresence = usePresence(memorySheetOpen);
-  const [safetyOpenWorkspace, setSafetyOpenWorkspace] = useScopedState<string | null>([shownChatId], null);
-  const safetyTriggerRef = useRef<HTMLButtonElement>(null);
-  const safetySheetOpen = Boolean(shownChatId && safetyOpenWorkspace === shownChatId && panelReady);
-  const safetyPresence = usePresence(safetySheetOpen);
-  const subsystemMounted = memoryPresence.mounted || safetyPresence.mounted;
-  const closeSafetySheet = useCallback((restoreFocus = false): void => {
-    setSafetyOpenWorkspace(null);
-    if (restoreFocus) safetyTriggerRef.current?.focus({ preventScroll: true });
-  }, []);
+  const subsystemMounted = memoryPresence.mounted;
   const memoryOpenRef = useRef(memorySheetOpen);
   const [dismissMemoryClick] = useScopedState([panelReady, shownChatId], () => ({ current: false }));
   memoryOpenRef.current = memorySheetOpen;
@@ -539,7 +530,6 @@ function AgentFloatInner({
   const toggleMemorySheet = (): void => {
     if (!shownChatId) return;
     if (memorySheetOpen) { closeMemorySheet(true); return; }
-    closeSafetySheet();
     phone.controller.close();
     setMemoryVisited(previous => ({ ...previous, [shownChatId]: true }));
     setMemoryOpenByWorkspace(previous => ({ ...previous, [shownChatId]: true }));
@@ -547,7 +537,6 @@ function AgentFloatInner({
   useExternalEvent<void>(phone.controller.subscribeOpen, () => {
     if (!phoneWorkspaceId || overviewPresence.mounted) return;
     closeMemorySheet();
-    closeSafetySheet();
     if (!chatWorkspaceIdRef.current) void setChatWorkspaceIdAndLoad(phoneWorkspaceId);
     // Only a new opening may reveal the scheduler. Closing its parent must not reopen it.
   });
@@ -556,7 +545,7 @@ function AgentFloatInner({
     phone.controller.close();
     if (restoreFocus) phoneTriggerRef.current?.focus({ preventScroll: true });
   });
-  const isMemoryInside = (target: EventTarget | null): boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-safety-toggle,.agent-safety-sheet,.agent-ws-overview-btn'));
+  const isMemoryInside = (target: EventTarget | null): boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-ws-overview-btn'));
   const consumeMemoryDismiss = (event: Event): void => { event.preventDefault(); event.stopPropagation(); };
   useDomEvent(panelReady ? document : null, 'pointerdown', (event: PointerEvent) => {
     dismissMemoryClick.current = false;
@@ -726,7 +715,6 @@ function AgentFloatInner({
     [setChatWorkspaceIdAndLoad]
   );
   const openScheduler = useCallback((id: string): void => {
-    setSafetyOpenWorkspace(null);
     setMemoryOpenByWorkspace(previous => ({ ...previous, [id]: false }));
     void ensureChatOpen(id);
   }, [ensureChatOpen]);
@@ -741,7 +729,6 @@ function AgentFloatInner({
     agentPanelNonceSeenRef.current = request.nonce;
     const purpose = request.purpose ?? 'dispatch';
     if (purpose === 'memory') closeOverview();
-    setSafetyOpenWorkspace(null);
     phone.controller.close();
     setMemoryOpenByWorkspace(previous => ({ ...previous, [request.workspaceId]: purpose === 'memory' }));
     if (purpose === 'memory') setMemoryVisited(previous => ({ ...previous, [request.workspaceId]: true }));
@@ -794,7 +781,7 @@ function AgentFloatInner({
 
   // 开面板或换区后，在下一帧聚焦当前显示的输入区域。
   useNextAnimationFrame(panelReady ? [shownChatId] : null, () => {
-    const el = safetyOpenWorkspace === shownChatId ? panelRef.current?.querySelector<HTMLElement>('[data-agent-purpose="safety"]') : memoryOpenRef.current ? memorySheetRef.current : panelRef.current?.querySelector(
+    const el = memoryOpenRef.current ? memorySheetRef.current : panelRef.current?.querySelector(
       '[data-agent-purpose="dispatch"] textarea, [data-agent-purpose="dispatch"] [contenteditable="true"]'
     ) as HTMLElement | null;
     el?.focus({ preventScroll: true });
@@ -1135,14 +1122,10 @@ function AgentFloatInner({
                       <path d="M6.2 4A3 3 0 0 1 7 7m-4.2 2.3A3 3 0 0 1 6 10m-2.7 6.8A3 3 0 0 0 7 15m1.5 5.3A3 3 0 0 1 9 17m8.8-13A3 3 0 0 0 17 7m4.2 2.3A3 3 0 0 0 18 10m2.7 6.8A3 3 0 0 1 17 15m-1.5 5.3A3 3 0 0 0 15 17" />
                     </svg>
                   </button>
-                  <button type="button" ref={safetyTriggerRef} className="agent-chat-clear-btn agent-memory-toggle agent-safety-toggle"
-                    aria-label={safetySheetOpen ? t('收起安全子系统') : t('打开安全子系统')} title={t('安全子系统')} aria-expanded={safetySheetOpen}
-                    aria-controls={`agent-safety-sheet-${shownChatId}`} disabled={!panelReady}
-                    onClick={() => { if (safetySheetOpen) closeSafetySheet(true); else { closeMemorySheet(); phone.controller.close(); setSafetyOpenWorkspace(shownChatId); } }}><SafetyIcon/></button>
                   </div>
                   <SchedulerIdentity workspace={shownWs} />
                   <div className="agent-panel-tools-right">
-                  <button type="button" ref={phoneTriggerRef} className="agent-chat-clear-btn agent-phone-toggle" aria-label={phone.state.open ? t('收起手机应用') : t('打开手机应用')} title={t('调度的手机')} aria-expanded={phone.state.open} disabled={!panelReady} onClick={() => { closeMemorySheet(); closeSafetySheet(); if (phone.state.open) phone.controller.close(); else phone.controller.open(); }}><PhoneIcon/></button>
+                  <button type="button" ref={phoneTriggerRef} className="agent-chat-clear-btn agent-phone-toggle" aria-label={phone.state.open ? t('收起手机应用') : t('打开手机应用')} title={t('调度的手机')} aria-expanded={phone.state.open} disabled={!panelReady} onClick={() => { closeMemorySheet(); if (phone.state.open) phone.controller.close(); else phone.controller.open(); }}><PhoneIcon/></button>
                   <button
                     type="button"
                     className="agent-chat-clear-btn agent-panel-side-right agent-panel-icon-btn"
@@ -1190,8 +1173,6 @@ function AgentFloatInner({
                   disabled={!panelReady || !memorySheetOpen} />
                 </section>
               </div> : null}
-              <SafetyPanel key={`safety:${shownChatId}`} workspaceId={shownChatId} open={safetySheetOpen}
-                presence={safetyPresence} triggerRef={safetyTriggerRef} onClose={closeSafetySheet}/>
               </div>
             </div>
           </aside>

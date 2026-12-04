@@ -6,7 +6,7 @@ import type { ExtensionAuthoringServices } from './extensionAuthoringServices';
 
 /** Supplied by the authenticated tool entrypoint, never read from model arguments. */
 export interface ExtensionAuthoringCaller { workspaceId: string; actor: string; sourceRootId?: string; signal?: AbortSignal }
-export interface ExtensionAuthoringRequest { action: 'inspect' | 'list' | 'bindProject' | 'create' | 'write' | 'removeFile' | 'submit' | 'retryReview'; params?: Record<string, unknown> }
+export interface ExtensionAuthoringRequest { action: 'inspect' | 'list' | 'bindProject' | 'create' | 'write' | 'removeFile' | 'submit'; params?: Record<string, unknown> }
 function text(value: unknown, label: string): string { if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} is required`); return value.trim(); }
 function object(value: unknown): Record<string, unknown> { if (value === undefined) return {}; if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Extension action parameters must be an object'); return value as Record<string, unknown>; }
 
@@ -76,16 +76,8 @@ export class ExtensionAuthoringService {
         const draft = draftInProject(params.draftId), file = text(params.path, 'File path');
         this.host.removeDraftFile(workspace.id, draft, file, caller.actor); return { draftId: draft, path: file };
       }
-      case 'submit': {
-        if (params.retryRejected !== undefined && typeof params.retryRejected !== 'boolean') throw new Error('retryRejected must be a boolean');
-        return this.host.submitDraft(workspace.id, draftInProject(params.draftId), caller.actor, caller.signal, params.retryRejected === true);
-      }
-      case 'retryReview': {
-        const id = text(params.id, 'Extension ID');
-        const scope = params.scope;
-        if (scope !== undefined && scope !== 'global' && scope !== 'project') throw new Error('Invalid extension scope');
-        return this.host.retryReview(workspace.id, root.id, id, caller.signal, scope);
-      }
+      case 'submit':
+        return this.host.submitDraft(workspace.id, draftInProject(params.draftId), caller.actor, caller.signal);
       default: throw new Error('Unknown extension action');
     }
   }

@@ -1,5 +1,4 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { authorizeSafetyOperation } from '../safety/bindings';
 import { readWorkflowGraph } from './store';
 /**
  * 图工作流运行时装配，根据 AppContext 实现 WorkflowRuntimeDeps。
@@ -20,7 +19,6 @@ import { isConfirmed } from '../../shared/confirmDialog';
 import { WORKFLOW_TRUST_PREFIX, workflowDefinitionTrustOperations } from '../../shared/workflow';
 import type { WorkerTargetSelection } from '../../shared/workerRouting';
 import { t } from '../../shared/i18n';
-import { localizeSafetyReason } from '../../shared/safetyReason';
 import { WorkflowRuntime, type WorkflowDelegateResult } from './runtime';
 import { createQueuedDelegateBridge } from './delegateBridge';
 import { resolveLaunchConfiguration } from '../../shared/guiInheritMeta';
@@ -264,24 +262,17 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
       });
       const automatic = wf.def?.schedule || wf.def?.on ? `\n\n${t('启用已配置的定时或事件触发后，此版本可由宿主自动启动。')}` : '';
       const operationsDetail = operations.length ? `\n\n${t('定义中声明的命令、工具和子工作流')}\n${operations.join('\n')}` : '';
-      const humanConfirm = async (reason: string, signal?: AbortSignal) => isConfirmed(await ctx.ui.confirm(
+      const humanConfirm = async (signal?: AbortSignal) => isConfirmed(await ctx.ui.confirm(
         changed ? t('工作流已修改，确认运行：{{name}}', { name: wf.name }) : t('首次运行工作流：{{name}}', { name: wf.name }),
-        (reason ? `${localizeSafetyReason(reason)}\n` : '') + t(
+        t(
           '{{description}}\n\n定义：{{path}}\n版本：{{fingerprint}}\n\n这个工作流可在当前工作区派发 Worker，并执行定义中的命令、工具和其他步骤。确认只对这个版本生效。',
           { description: wf.def?.description ?? '', path: wf.graphPath, fingerprint: wf.fingerprint }
         ) + automatic + operationsDetail,
         { dangerous: true, signal }
       ));
-      if (initiatedBy === 'human-start') {
-        if (!await humanConfirm('', signal) || signal?.aborted) return false;
-      } else if (initiatedBy !== 'human') {
-        const decision = await authorizeSafetyOperation(ctx, {
-          signal,
-          workspaceId: ws, source: 'catalog', action: 'workflow.trust', args: { name: wf.name }, dangerous: true,
-          targetFingerprint: wf.fingerprint, evidence: JSON.stringify(definition), humanConfirm
-        });
-        if (!decision.allowed || signal?.aborted) return false;
-      }
+      // The definition page already confirms this exact version. Every other
+      // entry point asks the user directly before granting version trust.
+      if (initiatedBy !== 'human' && (!await humanConfirm(signal) || signal?.aborted)) return false;
       if (currentFingerprint() !== wf.fingerprint) return false;
 
       const trust = { ...(ctx.config.get().extensionTrust ?? {}) };

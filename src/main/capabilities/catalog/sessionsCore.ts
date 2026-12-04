@@ -120,7 +120,7 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.delete',
     summary: "Delete archived sessions and descendants",
     description:
-      "Permanently delete archived targets and their descendants after one business approval for the exact batch. Any explicit target missing/unarchived/scheduled rejects the batch; overlapping parent/child targets deduplicate. Blocked worktree cleanup preserves records and changes. Scheduled targets use automations.run(action=delete).",
+      "Permanently delete archived targets and their descendants after one direct human confirmation for the exact batch. Any explicit target missing/unarchived/scheduled rejects the batch; overlapping parent/child targets deduplicate. Blocked worktree cleanup preserves records and changes. Scheduled targets use automations.run(action=delete).",
     dangerous: true,
     confirmAction: '删除',
     parameters: {

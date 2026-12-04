@@ -6,10 +6,10 @@ import { sessionRemindersHost } from './hosts/sessionReminders';
 import { workerOptionsHost } from './hosts/workerOptions';
 import type { AppContext } from '../context';
 import { errorMessage } from '../../shared/errors';
+import { pickConfirmNote } from '../../shared/confirmDialog';
 import { modelToolResult } from '../../shared/modelToolResult';
 import { RESULT_MAX_CHARS } from '../../shared/toolResultBudget';
 import { t } from '../../shared/i18n';
-import { localizeSafetyReason } from '../../shared/safetyReason';
 import { getToolDef } from './catalog';
 import { internalizedRunToolDefOf, runToolDomainOf } from './catalog/runTools';
 import { resolveRunToolCall } from './catalog/runFactory';
@@ -45,30 +45,8 @@ import { agentAppsHost } from './hosts/agentApps';
 import { uiWidgetsHost } from './hosts/uiWidgets';
 import { suggestedRepliesHost } from './hosts/suggestedReplies';
 import { splitCaptureDisplay } from '../../shared/terminalCapture';
-import {
-  buildDangerousConfirmSummary,
-  collectSessionRefs,
-  confirmActionLabel,
-  firstSentence,
-  humanizeConfirmArgs,
-  isConfirmed,
-  pickConfirmNote,
-  reviewConfirmAction,
-  reviewConfirmIntent,
-  shouldSkipReviewConfirm,
-  type ConfirmCancelledBy,
-  type ConfirmSessionSnapshot,
-  type LookedUpSession
-} from '../../shared/confirmDialog';
-import {
-  normalizeCloseBatchIds,
-  planCloseBatch,
-  sessionToConfirmSnapshot
-} from '../../shared/sessionCloseBatch';
+import type { ConfirmCancelledBy } from '../../shared/confirmDialog';
 import { buildIntegrateAutoApprovalTrace } from '../../shared/integrateApproval';
-import { previewFromToolArgs } from '../../shared/permissionOption';
-import { authorizeSafetyOperation } from '../safety/bindings';
-import { safetyRisk } from '../safety/policy';
 
 type ToolHandler = (ctx: AppContext, args: any, options?: { signal?: AbortSignal; assertCurrent?: () => void; onConfirming?: () => void }) => unknown | Promise<unknown>;
 
@@ -121,133 +99,12 @@ export interface ExecuteResult {
 
 export { RESULT_MAX_CHARS };
 
-function actorConfirmContext(
-  ctx: AppContext,
-  dotName: string
-): { title: string; subtitle: string } {
-  let wsName = t('工作区');
-  try {
-    const wsId = ctx.resolveBubbleWorkspaceId();
-    wsName = ctx.workspaces.list().find((w) => w.id === wsId)?.name?.trim() || wsName;
-  } catch {
-    /* 无绑定工作区 */
-  }
-  let role = t('Worker');
-  try {
-    const wsId = ctx.resolveBubbleWorkspaceId();
-    if (ctx.isOrchestratorBusy(wsId)) role = t('调度');
-  } catch {
-    /* ignore */
-  }
-  return {
-    title: t('{{workspace}} · {{role}}', { workspace: wsName, role }),
-    subtitle: t('{{role}} · {{tool}}', { role, tool: dotName })
-  };
-}
-
-function lookupConfirmSession(ctx: AppContext, ref: string): LookedUpSession {
-  try {
-    const { id } = ctx.sessions.resolveSessionRef({ sessionId: ref });
-    const sess = ctx.sessions.get(id);
-    return { ref, session: sess ? sessionToConfirmSnapshot(sess) : undefined };
-  } catch {
-    return { ref };
-  }
-}
-
-function lookupServiceName(ctx: AppContext, args: Record<string, unknown>): string | undefined {
-  const id = typeof args.automationId === 'string' ? args.automationId.trim() : '';
-  if (!id) return undefined;
-  try {
-    const name = ctx.tasks.get(id)?.name?.trim();
-    return name || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function lookupThemeName(ctx: AppContext, args: Record<string, unknown>): string | undefined {
-  const id = typeof args.id === 'string' ? args.id.trim() : '';
-  if (!id) return undefined;
-  try {
-    return ctx.themes.list().find((x) => x.id === id)?.name?.trim() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function firstLookedUpSession(sessions: LookedUpSession[]): ConfirmSessionSnapshot | undefined {
-  return sessions.find((x) => x.session)?.session;
-}
-
-function resolveConfirmAction(
-  def: { name: string; confirmAction?: string },
-  args: Record<string, unknown>,
-  session?: ConfirmSessionSnapshot
-): string | undefined {
-  if (def.name === 'automations.setEnabled') return args.enabled === false ? t('停用') : t('启用');
-  if (def.name === 'sessions.review') return reviewConfirmAction(args, session);
-  return def.confirmAction;
-}
-
-function dangerousConfirmOpts(
-  ctx: AppContext,
-  def: { name: string; description: string; summary?: string; confirmAction?: string; confirmSummary?: (args: Record<string, unknown>) => string },
-  args: Record<string, unknown>
-): import('../../shared/confirmDialog').ConfirmDialogFields {
-  const { subtitle } = actorConfirmContext(ctx, def.name);
-  let catalogSummary = '';
-  try {
-    catalogSummary = def.confirmSummary?.(args)?.trim() ?? '';
-  } catch {
-    catalogSummary = '';
-  }
-  const refs = collectSessionRefs(args);
-  const sessions = refs.map((ref) => lookupConfirmSession(ctx, ref));
-  const closeBatchPlan =
-    def.name === 'sessions.delete' ? planCloseBatch(ctx.sessions.list(), normalizeCloseBatchIds(args)) : undefined;
-  const summary = buildDangerousConfirmSummary({
-    toolName: def.name,
-    args,
-    catalogSummary,
-    sessions,
-    closeBatchPlan,
-    serviceName: lookupServiceName(ctx, args),
-    themeName: def.name === 'themes.remove' ? lookupThemeName(ctx, args) : undefined
-  });
-  const reviewSession = def.name === 'sessions.review' ? firstLookedUpSession(sessions) : undefined;
-  const intent =
-    def.name === 'sessions.review'
-      ? reviewConfirmIntent(args, reviewSession)
-      : (def.summary || firstSentence(def.description) || def.name).trim();
-  // D1：文件类工具（含 ApplyPatch files[]）在确认门展示 filePaths + add/update 预览
-  const preview = previewFromToolArgs(args);
-  return {
-    dangerous: true,
-    subtitle,
-    intent,
-    summary,
-    confirmNote: pickConfirmNote(args) || undefined,
-    toolDescription: def.description,
-    confirmLabel: confirmActionLabel(resolveConfirmAction(def, args, reviewSession)),
-    cancelLabel: t('取消'),
-    ...(preview
-      ? {
-          permission: {
-            preview,
-            kinds: ['allowOnce', 'deny', 'custom'] as const
-          }
-        }
-      : {})
-  };
-}
-
 /**
  * 能力执行器：Agent tool-call 的唯一落地入口。
  * - 未知工具 / 参数解析失败 → 明确报错（回填给模型，不假成功）
- * - dangerous 工具 → 独立安全审核，疑点才 ui.confirm，拒绝无副作用
- * - sessions.review 的 rejected/deferred 免确认；passed/processed 保持确认。
- * - approval=auto 与 always 规则不越过安全审核；合入成功仍留痕
+ * - 业务处理器保留各自的权限及明确人工确认门
+ * - sessions.review 的合入由服务确认；其他验收状态沿处理器执行。
+ * - 合入成功按既有回执留痕
  */
 export async function executeTool(
   ctx: AppContext,
@@ -372,25 +229,6 @@ async function executeToolInner(
     return { ok: false, error: t('未知工具: {{name}}', { name: dotName }) };
   }
 
-  const ownsCodeReview = ['extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.submit', 'extensions.retryReview', 'sessions.integrateWorktree', 'sessions.integrate', 'sessions.delete', 'apps.install', 'apps.setEnabled'].includes(dotName);
-  if (safetyRisk({ action: dotName, args, source: 'catalog', workspaceId: '' }) === 'high' && !ownsCodeReview && !shouldSkipReviewConfirm(dotName, args)) {
-    opts.onConfirming?.();
-    const gateOpts = dangerousConfirmOpts(ctx, def, args);
-    const humanConfirm = async (reason: string, signal?: AbortSignal) => {
-      const displayedReason = localizeSafetyReason(reason);
-      return isConfirmed(await ctx.ui.confirm(
-        actorConfirmContext(ctx, dotName).title, `${displayedReason}\n\n${humanizeConfirmArgs(args)}`,
-        { ...gateOpts, signal, confirmNote: displayedReason }
-      ));
-    };
-    const decision = await authorizeSafetyOperation(ctx, {
-      action: dotName, args, source: 'catalog', dangerous: true,
-      summary: def.description,
-      signal: opts.signal,
-      humanConfirm
-    });
-    if (!decision.allowed) return { ok: false, cancelled: !!decision.cancelled || !!decision.escalated, error: decision.reason };
-  }
   try {
     if (opts.signal?.aborted) {
       return { ok: false, cancelled: true, error: t('已取消') };

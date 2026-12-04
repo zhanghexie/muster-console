@@ -62,7 +62,7 @@ import { CLAUDE_APPROVAL_TIMEOUT_MS, createClaudeCanUseTool } from './canUseTool
 import { additionalExecutionDirectories } from '../../../workspaceExecutionContext';
 import { createControlledChild, type ControlledChild } from '../../process/controlledChild';
 import { ConnectionCleanupError } from '../../host/retirement';
-import { redactSafetyText } from '../../../safety/redact';
+import { redactSecrets } from '../../../redactSecrets';
 import { claudeModelEnvironmentVersion, listClaudeModels, selectClaudeModel } from './models';
 import { createClaudeReviewHooks } from './reviewCapture';
 import type { TurnChangeTracker } from '../../../turnChanges/service';
@@ -211,7 +211,7 @@ export class ClaudeRuntimeDriver implements GuiRuntimeDriver {
   async describeNativeConfig() { return claudeNativeConfig(); }
 
   async connect(input: GuiDriverConnectInput): Promise<GuiRuntimeConnection> {
-    const clean = (text: string): string => redactSafetyText(text);
+    const clean = (text: string): string => redactSecrets(text);
     const log: GuiDriverConnectInput['log'] = (level, message) => input.log(level, clean(message));
     const loadSdk = this.deps.loadSdk ?? loadClaudeSdk;
     let turnActive = false;

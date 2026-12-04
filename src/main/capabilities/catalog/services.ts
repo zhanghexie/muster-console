@@ -27,7 +27,7 @@ export const SERVICES_TOOL_DEFS: ToolDef[] = [
     name: 'automations.create',
     summary: 'Register a time-scheduled task (launches a visible Worker; runtime required)',
     description:
-      'Register a time-scheduled prompt task after business approval (enabled at creation). When due it launches a visible Worker to execute the prompt; runtime is required (run runtimes.list first). For event notifications use events.subscribe. Set configurePermissions to true to use explicit guiMode, nativeConfig, or CLI permission options.\n' +
+      'Register a time-scheduled prompt task (enabled at creation). When due it launches a visible Worker to execute the prompt; runtime is required (run runtimes.list first). For event notifications use events.subscribe. Set configurePermissions to true to use explicit guiMode, nativeConfig, or CLI permission options.\n' +
       'Schedule phrasing:\n' +
       '- "do X in N minutes/hours" must use delayMinutes (relative delay in minutes) — never encode it as interval/daily; the host converts the trigger point from the real clock and lands it as a one-shot (once) task.\n' +
       '- "run once at a given time" (e.g. tomorrow 9am) uses schedule {"kind":"once","at":"<ISODateTime>"} or an equivalent delayMinutes; once auto-disables after one successful firing.\n' +
@@ -113,7 +113,7 @@ export const SERVICES_TOOL_DEFS: ToolDef[] = [
   {
     name: 'automations.update',
     description:
-      'Modify a time-scheduled task\'s name, runtime, prompt, session model/thinking level, schedule, or missed policy. Material changes require business approval; a name-only update reuses existing authorization. Use delayMinutes for "in N minutes/hours" (never encode as interval/daily), once or delayMinutes for "run once at a time", and delayMinutes/schedule are mutually exclusive.',
+      'Modify a time-scheduled task\'s name, runtime, prompt, session model/thinking level, schedule, or missed policy. Use delayMinutes for "in N minutes/hours" (never encode as interval/daily), once or delayMinutes for "run once at a time", and delayMinutes/schedule are mutually exclusive.',
     dangerous: true,
     confirmAction: '修改',
     confirmSummary: (args) => scheduledServiceConfirmSummary('update', args),

@@ -102,11 +102,6 @@ const SENSITIVE_ARG_KEYS = new Set(['apiKey', 'token', 'password', 'secret', 'sc
 export const SESSION_REF_ARG_KEYS = new Set(['sessionId', 'worktreePath', 'ids', 'sessionIds']);
 export type ReviewDecision = 'passed' | 'rejected' | 'deferred' | 'processed';
 
-/** Reversible review outcomes do not mutate source code or integrate a branch. */
-export function shouldSkipReviewConfirm(toolName: string, args: Record<string, unknown> | null | undefined): boolean {
-  return toolName === 'sessions.review' && (args?.decision === 'rejected' || args?.decision === 'deferred');
-}
-
 export function isReviewDecision(v: unknown): v is ReviewDecision {
   return v === 'passed' || v === 'rejected' || v === 'deferred' || v === 'processed';
 }

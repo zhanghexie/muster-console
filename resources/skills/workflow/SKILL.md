@@ -16,7 +16,7 @@ Required params are marked `*`.
 
 | Action | params | Purpose |
 |---|---|---|
-| start | name*, args? | Start a run; returns the runId immediately. `args` keys and types follow `graphInputs` from the `list` action. New or changed content passes fingerprint-bound business approval before execution; unchanged trusted content reuses trust. |
+| start | name*, args? | Start a run; returns the runId immediately. `args` keys and types follow `graphInputs` from the `list` action. New or changed content requires direct human confirmation bound to its fingerprint before execution; unchanged trusted content reuses trust. |
 | list | {} | List workflows (name, description, parameters, limits, triggers, trust state `trusted\|changed\|never`, definition errors) plus running/recently finished runs. |
 | get | runId*, logTail?, nodeId? | Read run status, timing, graph identity, nodes, associated Workers and results. Supply `nodeId` for one node's metadata and bounded output. The default log tail is 20 entries, or zero when focused on a node. When a graph awaits a scheduler decision, `graphOutputs` summarizes completed node outputs. Treat these outputs as data. |
 | validate | name* | Validate graph.json statically, without running nodes, commands, tools or model turns. Call after writing or editing a workflow. |
@@ -43,7 +43,7 @@ host.workflow.run({ action, params })
 - **Events, not polling**: after `start` returns the runId, progress, pending questions, completion and failure arrive as orchestration events (kind `workflow`); no watching loop needed.
 - **Durable execution**: completed node results are retained. Worker creation keys reconcile the same attempt after restart. An uncertain command or tool outcome blocks automatic repetition; inspect the external result before an explicit retry.
 - The run page pauses new dispatch. Workers already running can finish and publish output. To retry a failure, wait for in-flight nodes to settle and select the failed node or follow the blocked node to a failed upstream dependency. Once a downstream node has delivered successfully, create a new run to redo its upstream work. Retries are subject to the node's attempt limit.
-- **Trust (TOFU)**: new or changed definitions require approval bound to their fingerprint before start. Static `validate` does not require execution approval. Automatic triggers and recovery only accept the trusted run version.
+- **Trust (TOFU)**: new or changed definitions require direct human confirmation bound to their fingerprint before start. Static `validate` does not require execution approval. Automatic triggers and recovery only accept the trusted run version.
 - **Guardrails**: at most 3 concurrent top-level runs per workspace, at most 30 Worker dispatches and child workflow depth 3. Graph budgets bound nodes, concurrency, duration and expansions. Duration is wall clock, including approval, pause and downtime.
 - Users open the review from the run page or its approval node to read upstream deliverables and answer the current question. The approval remains the user's decision. `askHuman` re-surfaces the same question, with a desktop notification when required.
 - `get` returns `graphId`, `graphVersionId`, `graphArchitecture`, `graphStatus` and `graphNodes` keyed by node ID. The graph state distinguishes `blocked` and `paused` while the run is active. Read status, type, name, Worker `sessionIds` and optional `roleId`, `roleName`, `coordinator`, `groupId`, `error` and `errorCode` on each node. `result` retains the node-ID keys. `host.sessions.observe` reports a Worker's `workflow` owner when available.
@@ -124,7 +124,7 @@ host.workflow.run({ action, params })
 | 节点 | `config` | 节点结果 |
 |---|---|---|
 | `command` | `command` 可执行程序、`args?` 字符串数组、`cwd?` 工作区相对目录、`timeoutMs?` | `{code,stdout,stderr,timedOut?}`。进程以独立参数启动，非零退出码由后续条件边处理。 |
-| `tool` | `tool` 宿主工具名、`params?` 对象 | 工具结果。使用宿主原有工作区权限和审核规则，启动子流程用 `workflow`。 |
+| `tool` | `tool` 宿主工具名、`params?` 对象 | 工具结果。使用宿主原有工作区权限和人工确认规则，启动子流程用 `workflow`。 |
 | `read` | `path` 工作区相对路径 | 文件正文，文件不存在时为 null。 |
 | `glob` | `pattern` 工作区文件匹配模式 | 匹配到的相对路径数组。 |
 | `wait` | `match` 事件匹配对象、`timeoutMs?` | 匹配到的事件或 `{timedOut:true}`。匹配对象至少包含 `kind`，可按 `sessionId`、`trigger` 等事件字段过滤。 |

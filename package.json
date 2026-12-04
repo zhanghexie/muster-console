@@ -12,7 +12,7 @@
     "electron_builder_binaries_mirror": "https://npmmirror.com/mirrors/electron-builder-binaries/"
   },
   "scripts": {
-    "postinstall": "node scripts/patch-pi-skill-discovery.mjs && node scripts/patch-pi-context-range.mjs && node scripts/patch-pi-safety-transcript.mjs",
+    "postinstall": "node scripts/patch-pi-skill-discovery.mjs && node scripts/patch-pi-context-range.mjs",
     "desktop-driver:check": "node scripts/desktop-driver/build.mjs --check-host",
     "desktop-driver:sbom": "node scripts/desktop-driver/sbom.mjs --write .tmp/desktop-driver/sbom.cdx.json",
     "desktop-driver:sbom:check": "node scripts/desktop-driver/sbom.mjs --check .tmp/desktop-driver/sbom.cdx.json",

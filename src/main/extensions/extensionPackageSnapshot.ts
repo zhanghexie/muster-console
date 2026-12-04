@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { createExtensionAtomicRenamer, ExtensionAtomicRenameError } from './extensionAtomicRename';
+import { createExtensionAtomicRenamer } from './extensionAtomicRename';
 import { validateExtensionManifest } from '../../shared/extensionManifest';
 import type { ExtensionManifest } from '../../shared/extensionManifest';
 import type { ExtensionCenterPackageArtifact } from '../../shared/extensionCenter';
@@ -9,8 +9,6 @@ import type { ExtensionCenterPackageArtifact } from '../../shared/extensionCente
 const EXCLUDED_ROOT_NAMES = new Set(['data', 'cache', '.git']);
 const MAX_FILES = 20_000;
 const MAX_BYTES = 256 * 1024 * 1024;
-const MAX_EVIDENCE_BYTES = 50 * 1024 * 1024;
-const ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export interface ExtensionPackageFile { path: string; bytes: Buffer; executable: boolean }
 export interface ExtensionPackageSnapshot {
@@ -201,17 +199,6 @@ export async function captureExtensionPackageAsync(dir: string): Promise<Extensi
   return snapshot;
 }
 
-/** Complete review evidence. Oversized packages need an explicit human fallback. */
-export function extensionSafetyEvidence(snapshot: ExtensionPackageSnapshot): string {
-  if (fingerprintExtensionSnapshot(snapshot) !== snapshot.fingerprint) throw new Error('Extension snapshot changed before review');
-  if (snapshot.files.reduce((total, file) => total + file.bytes.length, 0) > MAX_EVIDENCE_BYTES) throw new Error('Extension exceeds the 50 MiB limit for complete automatic safety review');
-  const files = snapshot.files.map(file => {
-    const decoded = file.bytes.includes(0) ? undefined : file.bytes.toString('utf8');
-    return { path: file.path, executable: file.executable, content: decoded === undefined || !Buffer.from(decoded, 'utf8').equals(file.bytes) ? `base64:${file.bytes.toString('base64')}` : decoded };
-  });
-  return JSON.stringify({ fingerprint: snapshot.fingerprint, directories: snapshot.directories, files });
-}
-
 /** Validate identity and every declared entry against the same captured bytes. */
 export function validateExtensionPackage(snapshot: ExtensionPackageSnapshot, id: string): ExtensionManifest {
   if (fingerprintExtensionSnapshot(snapshot) !== snapshot.fingerprint) throw new Error('Extension snapshot was modified');
@@ -249,7 +236,7 @@ export function writeExtensionPackageDirectory(destination: string, snapshot: Ex
       fs.writeFileSync(dest, file.bytes, { flag: 'wx', mode: file.executable ? 0o755 : 0o644 });
       if (process.platform !== 'win32') fs.chmodSync(dest, file.executable ? 0o755 : 0o644);
     }
-    if (captureExtensionPackage(destination).fingerprint !== snapshot.fingerprint) throw new Error('Staged extension snapshot does not match review');
+    if (captureExtensionPackage(destination).fingerprint !== snapshot.fingerprint) throw new Error('Staged extension snapshot does not match the captured package');
   } catch (error) {
     if (created && fs.existsSync(destination)) fs.rmSync(destination, { recursive: true, force: true });
     throw error;
@@ -268,77 +255,10 @@ export async function writeExtensionPackageDirectoryAsync(destination: string, s
       await fs.promises.writeFile(dest, file.bytes, { flag: 'wx', mode: file.executable ? 0o755 : 0o644 });
       if (process.platform !== 'win32') await fs.promises.chmod(dest, file.executable ? 0o755 : 0o644);
     }
-    if ((await captureExtensionPackageAsync(destination)).fingerprint !== snapshot.fingerprint) throw new Error('Staged extension snapshot does not match review');
+    if ((await captureExtensionPackageAsync(destination)).fingerprint !== snapshot.fingerprint) throw new Error('Staged extension snapshot does not match the captured package');
   } catch (error) {
     if (created) await fs.promises.rm(destination, { recursive: true, force: true });
     throw error;
-  }
-}
-
-const snapshotWrites = new Map<string, Promise<string>>();
-
-/**
- * Write an immutable, content-addressed distribution snapshot. The snapshot is
- * a distribution source only; runtime paths must still refer to the workspace copy.
- */
-export async function saveExtensionPackageSnapshot(store: string, id: string, snapshot: ExtensionPackageSnapshot, options: {
-  rename?: (from: string, to: string) => void;
-  wait?: (milliseconds: number) => Promise<void>;
-} = {}): Promise<string> {
-  if (!ID.test(id) || !/^package-extension:[a-f0-9]{64}$/.test(snapshot.fingerprint)) throw new Error('Invalid extension snapshot identity');
-  if (fingerprintExtensionSnapshot(snapshot) !== snapshot.fingerprint) throw new Error('Extension snapshot was modified');
-  const fingerprint = snapshot.fingerprint;
-  const parent = path.join(store, id);
-  const target = path.join(parent, fingerprint.slice('package-extension:'.length));
-  const pending = snapshotWrites.get(target);
-  if (pending) return pending;
-  const write = saveSnapshot();
-  snapshotWrites.set(target, write);
-  try { return await write; } finally { if (snapshotWrites.get(target) === write) snapshotWrites.delete(target); }
-
-  async function saveSnapshot(): Promise<string> {
-  await fs.promises.mkdir(parent, { recursive: true });
-  const exists = async (file: string): Promise<boolean> => {
-    try { await fs.promises.lstat(file); return true; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
-  };
-  const verifyExisting = async (): Promise<string> => {
-    const existing = await captureExtensionPackageAsync(target);
-    if (existing.fingerprint !== fingerprint || existing.excluded.length) throw new Error('Stored extension snapshot is corrupt');
-    return target;
-  };
-  if (await exists(target)) {
-    try { return await verifyExisting(); }
-    catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code && code !== 'ENOENT') throw error;
-      // Preserve corrupt bytes for inspection; never merge or delete them.
-      if (await exists(target)) {
-        const preserved = path.join(parent, `.corrupt-${randomUUID()}`);
-        (options.rename ?? createExtensionAtomicRenamer())(target, preserved);
-        console.warn(`[extension] corrupt approved snapshot preserved: ${preserved}`);
-      }
-    }
-  }
-  const temp = path.join(parent, `.stage-${randomUUID()}`);
-  try {
-    await writeExtensionPackageDirectoryAsync(temp, snapshot);
-    const rename = options.rename ?? createExtensionAtomicRenamer();
-    const wait = options.wait ?? ((milliseconds: number) => new Promise<void>(resolve => setTimeout(resolve, milliseconds)));
-    const delays = [25, 75, 150];
-    for (let attempt = 0; ; attempt++) {
-      try { rename(temp, target); break; }
-      catch (error) {
-        if (await exists(target)) return await verifyExisting();
-        const retryable = error instanceof ExtensionAtomicRenameError && error.errorNumber !== undefined &&
-          (error.platform === 'win32' ? [5, 32, 33].includes(error.errorNumber)
-            : (error.platform === 'darwin' || error.platform === 'linux') && [1, 13, 16, 26].includes(error.errorNumber));
-        if (!retryable || attempt >= delays.length) throw error;
-        await wait(delays[attempt]);
-      }
-    }
-    return await verifyExisting();
-  } finally { await fs.promises.rm(temp, { recursive: true, force: true }); }
   }
 }
 

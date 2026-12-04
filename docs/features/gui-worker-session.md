@@ -676,7 +676,7 @@ GUI会话外壳 `.agent-chat-view` 顶部保留4px内边距（agent-chat.css）�
 
 `host/approvals.ts` 将外部原生交互与发起它的连接及回合绑定。Core 审批和工作区工具规则、宿主目录校验、真实业务动作审批按各自入口执行。
 
-离线用例 `test/gui-worker-safety-gates.mjs`、`test/scheduler-native-safety-gates.mjs` 覆盖日常 Shell 模型调用零次、人审零次、只读拒绝与目录权限保留。第三方 CLI/SDK 和操作系统原生授权仍由原系统负责；不宣称外部 CLI 壳里的合入已被业务门覆盖。
+目录范围、只读权限、工作区工具规则及外部引擎的原生授权继续各自生效。第三方 CLI/SDK 和操作系统原生授权仍由原系统负责。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

@@ -88,7 +88,7 @@ React 18 尚未识别富内容 select 的 DOM 嵌套：公共组件只通过 DOM
 
 ## 原生 title 密集区（即「还在用原生」清单）
 
-精简后约 200 处（2026-08-29 删 35 处冗余/自明标注，见总体结论「内容准则」）。存量集中在：GitPanel、LeftPanel、AgentFloat、ModelProviderPane、FileEditor、ExtensionReviewBody、AgentComposer。三类用途：
+精简后约 200 处（2026-08-29 删 35 处冗余/自明标注，见总体结论「内容准则」）。存量集中在：GitPanel、LeftPanel、AgentFloat、ModelProviderPane、FileEditor、AgentComposer。三类用途：
 1. **动作提示**：icon 按钮说明（工具栏/面板头/编辑器/设置；通用图标已删，语义图与快捷键类保留）；
 2. **信息提示**：时间戳、绝对路径、图表数值（UsageStatsPanel）、徽章解释（ExtensionsManagerPanel）、状态胶囊 summary；
 3. **多行说明**：`\n` 拼接（如 AgentFloat 会话 title、ChromeBar 沙箱徽章）。

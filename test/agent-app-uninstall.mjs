@@ -15,7 +15,7 @@ try {
   buildSync({ stdin: { contents: "export { AgentAppsService } from './src/main/agentApps/service'; export { defineRecordApp } from './src/shared/agentApps'; export { agentAppsHost } from './src/main/capabilities/hosts/agentApps'; export { runAsAgentWorkspace, runAsSchedulerTool } from './src/main/agent/agentScope';", resolveDir: root, sourcefile: 'uninstall-fixture.ts' }, outfile: bundle, bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent' });
   const { AgentAppsService, defineRecordApp, agentAppsHost, runAsAgentWorkspace, runAsSchedulerTool } = createRequire(import.meta.url)(bundle);
   const createService = options => { const service = new AgentAppsService(options); services.push(service); return service; };
-  const options = { root: path.join(folder, 'data'), workspaces: () => ['one', 'two'], emit() {}, encrypt: x => x, decrypt: x => x, confirmSend: async () => true, authorizeDefinition: async () => true, deliver: async () => ({ muted: true }), connectors: { feed: async () => [], sync: async () => ({ records: [], cursor: {} }), send: async () => ({ messageId: 'unused' }), test: async () => {} } };
+  const options = { root: path.join(folder, 'data'), workspaces: () => ['one', 'two'], emit() {}, encrypt: x => x, decrypt: x => x, deliver: async () => ({ muted: true }), connectors: { feed: async () => [], sync: async () => ({ records: [], cursor: {} }), send: async () => ({ messageId: 'unused' }), test: async () => {} } };
   let service = createService(options);
   const app = defineRecordApp({ id: 'notes', name: 'Notes', fields: [{ id: 'title', label: 'Title', type: 'text', required: true }], titleField: 'title' });
   app.permissions = ['mail.read'];

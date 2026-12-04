@@ -33,7 +33,7 @@ test('the worker keeps the stored legacy IMAP target exclusive and disable waits
   const arbiter = new ImapConsumerArbiter();
   const owner = (ws, target) => legacyImapOwner(ws, target.id);
   const saved = { root: path.join(folder, 'agent-apps'), workspaces: () => ['ws', 'other'], emit() {}, encrypt: value => Buffer.from(value).toString('base64'),
-    decrypt: value => Buffer.from(value, 'base64').toString(), confirmSend: async () => false, deliver: async () => ({ muted: true }),
+    decrypt: value => Buffer.from(value, 'base64').toString(), deliver: async () => ({ muted: true }),
     claimImapConsumer: (ws, target) => arbiter.claim(target, owner(ws, target)),
     connectors: { feed: async () => [], listFeishuChats: async () => ({ chats: [] }), send: async () => ({ messageId: 'unused' }),
       test: async (target, _secret, ws) => { const release = arbiter.claim(target, owner(ws, target)); release(); },

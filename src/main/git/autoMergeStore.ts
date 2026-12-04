@@ -16,12 +16,24 @@ export class WorkspaceAutoMergeStore {
   private workspaces?: WorkspaceEntry[];
   private readonly listeners = new Set<(snapshot: WorkspaceAutoMergeSnapshot) => void>();
 
-  constructor(private readonly file: string) {}
+  constructor(private readonly file: string, private readonly previousSettings?: string) {}
+
+  private readFile(): { version: number; workspaces: WorkspaceEntry[] } {
+    try { return JSON.parse(fs.readFileSync(this.file, 'utf8')); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || !this.previousSettings) throw error;
+      const legacy = JSON.parse(fs.readFileSync(this.previousSettings, 'utf8'));
+      if (Array.isArray(legacy.workspaces)) {
+        legacy.workspaces = legacy.workspaces.map(({ workspaceId, changes }: WorkspaceEntry) => ({ workspaceId, changes, recent: [] }));
+      }
+      return legacy;
+    }
+  }
 
   private read(): WorkspaceEntry[] {
     if (this.workspaces) return this.workspaces;
     try {
-      const { version, workspaces } = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      const { version, workspaces } = this.readFile();
       if (version !== AUTO_MERGE_POLICY_VERSION || !Array.isArray(workspaces)) throw new Error('Invalid automation state');
       const seen = new Set<string>();
       this.workspaces = workspaces.map((entry: WorkspaceEntry) => {
@@ -34,7 +46,7 @@ export class WorkspaceAutoMergeStore {
         seen.add(entry.workspaceId);
         return { ...entry, recent: entry.recent.map(attempt => {
           if (!attempt?.id || !Array.isArray(attempt.repositories)) throw new Error('Invalid integration history');
-          return ['reviewing', 'manual'].includes(attempt.status)
+          return ['pending', 'manual'].includes(attempt.status)
             ? { ...attempt, status: 'failed' as const, reason: t('宿主重启，合入结果待核实。') }
             : attempt;
         }) };

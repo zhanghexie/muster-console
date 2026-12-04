@@ -1,4 +1,3 @@
-import { safetyRisk } from '../safety/policy';
 import type { ProjectedHostDefinition } from './catalog/hostProjection';
 import type { ExecuteResult } from './executor';
 import { executeProjectedHostCall } from './projectedExecution';
@@ -33,9 +32,6 @@ export async function executeProjectedPty(entries: readonly ProjectedHostDefinit
   return executeProjectedHostCall(entries, { kind: 'worker', sessionId: deps.sessionId }, name, args, target, {
     isCurrent,
     async authorize(request) {
-      if (name === 'host.sessions.update' && safetyRisk({ action: request.target, args: { ...request.args }, source: 'catalog', workspaceId: '' }) !== 'routine') {
-        throw new Error('Session update requires multi-operation approval');
-      }
       return isCurrent;
     },
     async dispatch(action, actionArgs) {

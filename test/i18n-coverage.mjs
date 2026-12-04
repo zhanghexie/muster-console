@@ -46,7 +46,6 @@ const { HOME_SEARCH_PRESETS } = await import(pathToFileURL(gateCompile('renderer
 const { INJECTION_REGISTRY } = await import(pathToFileURL(gateCompile('main/agent/injection-registry.ts')).href);
 const { TURN_CHANGE_TEXT_KEYS, TURN_CHANGE_TEXT_TEMPLATES } = await import(pathToFileURL(gateCompile('renderer/src/turnChangeDisplay.ts')).href);
 const { KNOWLEDGE_UI_ERROR_KEYS, KNOWLEDGE_UI_ERROR_TEMPLATES } = await import(pathToFileURL(gateCompile('main/memory/knowledgeUserErrors.ts')).href);
-const { SAFETY_REASON_KEYS, SAFETY_REASON_TEMPLATES, SAFETY_UI_ERROR_KEYS } = await import(pathToFileURL(gateCompile('shared/safetyReason.ts')).href);
 const { APP_UI_ERROR_KEYS, APP_STATUS_ERROR_KEYS, APP_UI_ERROR_TEMPLATES } = await import(pathToFileURL(gateCompile('shared/appUserErrors.ts')).href);
 const { APP_RECORD_PLACEHOLDERS } = await import(pathToFileURL(gateCompile('shared/appRecordPlaceholders.ts')).href);
 const { APP_CONNECTION_NAME_PLACEHOLDERS } = await import(pathToFileURL(gateCompile('shared/appConnectionName.ts')).href);
@@ -124,9 +123,6 @@ const knowledgeDisplayLiterals = [...KNOWLEDGE_DISPLAY_KEYS, ...KNOWLEDGE_DISPLA
 // exact patterns are projected in the human-facing memory failure display.
 const draftDiagnosticLiterals = [': 必须提供非空文本（最多1500字符）', ': 必须为', '非空', '文本，最多1500字符', ': 必须提供字符串数组', '（无已知例外时使用[]）', ': 必须为字符串数组，最多12项', ': 最多12项', ']: 必须为非空文本，最多300字符', ': 必须为文本，最多', '字符；实际写入范围仍由宿主绑定', '必须提供非空文本（最多1500字符）', '必须为非空文本，最多1500字符', '必须为文本，最多1500字符', '必须提供字符串数组', '必须提供字符串数组（无已知例外时使用[]）', '必须为字符串数组，最多12项', '最多12项', '必须为非空文本，最多300字符'];
 const evidenceDiagnosticLiterals = [']: 记忆证据必须由宿主提供可追溯事件对象', ': 必须为', '非空', '宿主来源文本，最多1000字符', ': 必须为有限数值事件时间', ': 必须为宿主绑定的unverified/test/integration/runtime/user_stated/user_confirmed等级', ': 证据身份不能重复', ': 证据内容签名必须为64位小写十六进制哈希', ': 证据摘录必须为文本，最多4000字符', ': 宿主观察类型仅允许tool_output或user_input', '记忆证据必须由宿主提供可追溯事件对象', '必须为非空宿主来源文本，最多1000字符', '必须为宿主来源文本，最多1000字符', '必须为有限数值事件时间', '必须为宿主绑定的unverified/test/integration/runtime/user_stated/user_confirmed等级', '证据身份不能重复', '证据内容签名必须为64位小写十六进制哈希', '证据摘录必须为文本，最多4000字符', '宿主观察类型仅允许tool_output或user_input'];
-const missingSafetyReasons = [...SAFETY_REASON_KEYS, ...SAFETY_UI_ERROR_KEYS, ...SAFETY_REASON_TEMPLATES.map(item => item.key)].filter(key => !enKeys.has(key));
-if (missingSafetyReasons.length) console.error(`[i18n] 安全审批原因缺少英文词条：${missingSafetyReasons.join('、')}`);
-const safetyReasonLiterals = [...SAFETY_REASON_KEYS, ...SAFETY_UI_ERROR_KEYS, ...SAFETY_REASON_TEMPLATES.flatMap(item => [item.prefix, item.key, ...(item.suffix ? [item.suffix] : [])])];
 const missingAppErrors = [...APP_UI_ERROR_KEYS, ...APP_STATUS_ERROR_KEYS, ...APP_UI_ERROR_TEMPLATES.map(item => item.key)].filter(key => !enKeys.has(key));
 if (missingAppErrors.length) console.error(`[i18n] 手机应用错误缺少英文词条：${missingAppErrors.join('、')}`);
 const appErrorLiterals = [...APP_UI_ERROR_KEYS, ...APP_STATUS_ERROR_KEYS, ...APP_UI_ERROR_TEMPLATES.flatMap(item => [item.prefix, item.key])];
@@ -165,8 +161,8 @@ const ownedProcessLabels = ['后台任务终端', '后台任务进程', '终端�
 if (ownedProcessLabels.some(key => !enKeys.has(key))) throw new Error('Owned process labels are missing English translations');
 const missingExtensionReasons = extensionReasonLocaleKeys.filter(key => !enKeys.has(key));
 if (missingExtensionReasons.length) console.error(`[i18n] 扩展状态原因缺少词条：${missingExtensionReasons.join('、')}`);
-const extensionDisplayDataFiles = new Set(['src/main/extensions/extensionCoordinator.ts', 'src/main/extensions/extensionGlobalState.ts', 'src/main/extensions/extensionSafety.ts', 'src/main/extensions/extensionAppSystem.ts', 'src/main/extensions/extensionHost.ts',
-  'src/main/extensions/extensionReplicaTransaction.ts', 'src/main/extensions/extensionWatchService.ts', 'src/main/extensions/extensionNavigation.ts', 'src/main/extensions/extensionNativeRecovery.ts', 'src/main/extensions/extensionStartupDiscovery.ts', 'src/main/extensions/extensionManagement.ts', 'src/main/extensions/extensionReview.ts', 'src/main/extensions/extensionCenter.ts', 'src/shared/extension.ts', 'src/shared/extensionManifest.ts', 'src/shared/extensionReason.ts']);
+const extensionDisplayDataFiles = new Set(['src/main/extensions/extensionCoordinator.ts', 'src/main/extensions/extensionGlobalState.ts', 'src/main/extensions/extensionAppSystem.ts', 'src/main/extensions/extensionHost.ts',
+  'src/main/extensions/extensionReplicaTransaction.ts', 'src/main/extensions/extensionWatchService.ts', 'src/main/extensions/extensionNavigation.ts', 'src/main/extensions/extensionNativeRecovery.ts', 'src/main/extensions/extensionStartupDiscovery.ts', 'src/main/extensions/extensionManagement.ts', 'src/main/extensions/extensionCenter.ts', 'src/shared/extension.ts', 'src/shared/extensionManifest.ts', 'src/shared/extensionReason.ts']);
 const extensionDisplayLiterals = [...extensionReasonLocaleKeys, ...EXTENSION_REASON_TEMPLATES.map(([prefix]) => prefix), ...EXTENSION_MANIFEST_REASON_TEMPLATES.map(([suffix]) => suffix), ' 已有无法确认归属的同名扩展，保留原文件',
   '扩展导航配置损坏，已保留至 ', '；已重建默认导航。原因：', '原生扩展恢复记录损坏，已保留：', '；导航暂不可保存。',
   '无法读取扩展导航：', '扩展导航路径不是普通文件：', '扩展导航配置损坏，无法保留原文件 ',
@@ -488,19 +484,6 @@ for (const dir of SRC_DIRS) {
       raw = maskProtocolFunctionsPreservingLines(raw, original, ['aggregateOrchEvents'], file);
     }
     if (['src/main/turnChanges/service.ts', 'src/main/turnChanges/tracker.ts', 'src/main/turnChanges/pathCapture.ts', 'src/main/turnChanges/files.ts', 'src/main/agent/orchestrator/buckets.ts', 'src/main/agent/orchestrator/turnExecution.ts', 'src/main/agentSession/host/fileChanges.ts', 'src/shared/guiWorker.ts', 'src/shared/turnChanges.ts', 'src/renderer/src/turnChangeDisplay.ts'].includes(rel)) raw = maskKnownLiteralsPreservingLines(raw, turnChangeLiterals, file, original);
-    if (['src/main/safety/service.ts', 'src/main/safety/bindings.ts', 'src/main/safety/pi.ts', 'src/shared/safetyReason.ts'].includes(rel)) raw = maskKnownLiteralsPreservingLines(raw, safetyReasonLiterals, file, original);
-    // Approval audit strings stay stable for the model and persisted history;
-    // the verified host suffixes are projected by localizeSafetyReason in UI.
-    if (['src/shared/safetyReason.ts', 'src/main/safety/bindings.ts'].includes(rel)) raw = maskKnownLiteralsPreservingLines(raw, ['；人工确认通道不可用，未授权', '；审批记录暂不可保存'], file, original);
-    if (rel === 'src/main/safety/service.ts') raw = maskVerifiedTemplatesPreservingLines(raw, [['', '；人工确认通道不可用，未授权']], file, original);
-    if (rel === 'src/main/safety/service.ts') raw = maskVerifiedTemplatesPreservingLines(raw, [['审批模型取消清理失败：', '']], file, original);
-    if (rel === 'src/shared/safetyReason.ts') raw = maskKnownLiteralsPreservingLines(raw, ['审批模型取消清理失败：'], file, original);
-    // The approval record keeps the host-generated mailbox summary intact;
-    // SafetyPanel and safetyMessageDisplay translate it only for this action.
-    if (['src/main/capabilities/hosts/agentApps.ts', 'src/shared/safetyReason.ts'].includes(rel)) raw = maskKnownLiteralsPreservingLines(raw, ['配置邮箱连接'], file, original);
-    // Routine App sends return before audit records or messages are created;
-    // app-send-safety guards that this internal summary is never displayed.
-    if (rel === 'src/main/agentApps/sendAuthorization.ts') raw = maskKnownLiteralsPreservingLines(raw, [' · 发送'], file, original);
     // The persisted fallback values are displayed through checked provenance;
     // every possible source key is required to have an English resource above.
     if (rel === 'src/shared/appRecordPlaceholders.ts') raw = maskKnownLiteralsPreservingLines(raw, appRecordPlaceholderSources, file, original);
@@ -688,17 +671,6 @@ for (const dir of SRC_DIRS) {
     if (rel === 'src/renderer/src/panels/PrReviewPanel.tsx') {
       raw = maskDisplayDataPreservingLines(raw, original, { variables: ['CHECK_LABELS', 'DECISIONS', 'REVIEW_EVENTS'] }, file);
     }
-    if (rel === 'src/renderer/src/chatSurface/safetyMessageDisplay.ts') raw = maskDisplayDataPreservingLines(raw, original, { variables: ['STATUS_LABELS'] }, file);
-    if (rel === 'src/renderer/src/chatSurface/safetyMessageDisplay.ts') raw = maskKnownLiteralsPreservingLines(raw, [
-      ...safetyReasonLiterals, '通过', '本次审批已由人工确认弹窗接管。聊天消息不会批准操作，请在弹窗中确认或拒绝。',
-      '。已转交人工确认弹窗，请在弹窗决定本次操作。', '。人工确认通道不可用，本次操作未授权；请恢复确认通道后重新提交。'
-    ], file, original);
-    if (rel === 'src/main/safety/service.ts') raw = maskKnownLiteralsPreservingLines(raw, [
-      '审批请求：', '用户在人工确认弹窗中', '批准', '拒绝', '本次操作：', '通过',
-      '已转交人工确认弹窗，请在弹窗决定本次操作。', '人工确认通道不可用，本次操作未授权；请恢复确认通道后重新提交。',
-      '本次审批已由人工确认弹窗接管。聊天消息不会批准操作，请在弹窗中确认或拒绝。',
-      '本次审批状态：', '。聊天消息不会重新审批；需要重试时请从原操作入口重新提交。'
-    ], file, original);
     // The curator SDK sends these specific tool diagnostics to its model. User-facing
     // knowledge-center IPC and unrelated strings in the same file remain checked.
     if (rel === 'src/main/memory/knowledgeStore.ts') raw = maskModelDiagnosticsPreservingLines(raw, { className: 'KnowledgeStore', methodName: 'commitCuratorDecision' }, file, original);
@@ -774,4 +746,4 @@ if (jsxViolations.length > 0) {
 console.log(
   `[i18n-coverage] 原文扫描范围：${auditHost ? '全部源码（含模型协议与持久数据）' : '渲染层（主进程请另行审计）'} / t() 字面量 key ${used.size} 个 / 词条 ${enKeys.size} 条 / 缺失 ${missing.length} / 未引用 ${unused.length} / 裸中文 ${violations.length} 行 / JSX ${jsxViolations.length} 处`
 );
-if (missing.length > 0 || missingExtensionReasons.length > 0 || missingBookmarkLabels.length > 0 || missingOtherLabels.length > 0 || missingInjectionNotes.length > 0 || missingTurnChangeText.length > 0 || missingKnowledgeErrors.length > 0 || missingKnowledgeDisplay.length > 0 || missingSafetyReasons.length > 0 || missingAppErrors.length > 0 || missingGuiHostErrors.length > 0 || missingUiWidgetHostErrors.length > 0 || missingSkillConsolidationErrors.length > 0 || dormantReferences.length > 0 || newProtocolConsumers.length > 0 || violations.length > 0 || jsxViolations.length > 0 || duplicates.length > 0) process.exit(1);
+if (missing.length > 0 || missingExtensionReasons.length > 0 || missingBookmarkLabels.length > 0 || missingOtherLabels.length > 0 || missingInjectionNotes.length > 0 || missingTurnChangeText.length > 0 || missingKnowledgeErrors.length > 0 || missingKnowledgeDisplay.length > 0 || missingAppErrors.length > 0 || missingGuiHostErrors.length > 0 || missingUiWidgetHostErrors.length > 0 || missingSkillConsolidationErrors.length > 0 || dormantReferences.length > 0 || newProtocolConsumers.length > 0 || violations.length > 0 || jsxViolations.length > 0 || duplicates.length > 0) process.exit(1);

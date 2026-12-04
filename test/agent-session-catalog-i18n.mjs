@@ -50,7 +50,7 @@ const mocks = {
   } },
   '../agentSession/harnessModelSelectionStore': { HarnessModelSelectionStore: class {} },
   '../../shared/harnessCatalog': { HARNESS_CATALOG: [] },
-  '../safety/redact': { collectEnvSecrets: () => [], redactSafetyText: value => value }
+  '../redactSecrets': { collectEnvSecrets: () => [], redactSecrets: value => value }
 };
 const { registerAgentSessionIpc } = compile('src/main/ipc/agentSession.ts', mocks);
 registerAgentSessionIpc({

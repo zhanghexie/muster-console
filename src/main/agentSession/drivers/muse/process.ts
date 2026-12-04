@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { winCmdLaunchArgs } from '../../../encoding/winUtf8';
 import { genericWorkerEnvironment } from '../../process/workerEnvironment';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { lookOnPath } from '../acp/agents';
 import { NdjsonRpc } from '../acp/jsonRpc';
 import type { AcpModelListResult } from '../acp/models';
@@ -54,7 +54,7 @@ export async function listMuseModels(options: { cwd: string; executableOverride?
   let rpc: NdjsonRpc | undefined;
   let result: AcpModelListResult;
   const secrets = collectEnvSecrets(process.env);
-  const diagnostic = (error: unknown): string => redactSafetyText(error instanceof Error ? error.message : String(error), secrets).slice(0, 800);
+  const diagnostic = (error: unknown): string => redactSecrets(error instanceof Error ? error.message : String(error), secrets).slice(0, 800);
   try {
     const cmd = museLaunch(executable, ['serve']);
     owner = spawnOwnedProcess<ChildProcessWithoutNullStreams>({

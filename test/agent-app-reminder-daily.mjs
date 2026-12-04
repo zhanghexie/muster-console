@@ -21,8 +21,7 @@ try {
   const deliveries = [];
   const options = {
     root: path.join(folder, 'data'), workspaces: () => ['one'], now: () => now,
-    emit() {}, encrypt: value => value, decrypt: value => value, confirmSend: async () => true,
-    connectors: { feed: async () => [], sync: async () => ({ records: [], cursor: {} }), send: async () => ({ messageId: 'unused' }), test: async () => {} },
+    emit() {}, encrypt: value => value, decrypt: value => value, connectors: { feed: async () => [], sync: async () => ({ records: [], cursor: {} }), send: async () => ({ messageId: 'unused' }), test: async () => {} },
     deliver: async (_workspace, event) => { deliveries.push(event); return { messageId: event.id }; }
   };
   let service = createService(options);

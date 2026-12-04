@@ -22,7 +22,7 @@ function stringParam(value: unknown, label: string, max = 512, empty = false): s
 }
 const preview = ({ attachments: _attachments, ...message }: LogicalChannelMessage): LogicalChannelMessage => ({ ...message, text: message.text.slice(0, 600) });
 
-export async function runChannelApp(options: Pick<AgentAppsOptions, 'channels' | 'confirmSend'>, workspaceId: string, command: string, params: Record<string, unknown>, requestId: string | undefined, actor: AppActor): Promise<AppCallResult> {
+export async function runChannelApp(options: Pick<AgentAppsOptions, 'channels'>, workspaceId: string, command: string, params: Record<string, unknown>, requestId: string | undefined, actor: AppActor): Promise<AppCallResult> {
   actor.signal?.throwIfAborted();
   const host = options.channels;
   if (!host) throw new Error('Channel service is unavailable');
@@ -89,7 +89,6 @@ export async function runChannelApp(options: Pick<AgentAppsOptions, 'channels' |
     const recipient = params.recipient === undefined ? undefined : stringParam(params.recipient, 'recipient', 1000);
     const subject = params.subject === undefined ? undefined : stringParam(params.subject, 'subject', 1000, true);
     const draftId = params.draftId === undefined ? undefined : stringParam(params.draftId, 'draft id');
-    if (actor.kind === 'agent' && !await options.confirmSend(workspaceId, 'Channel', { accountId: sourceId.replace(/^legacy:/, ''), body: text, to: original?.senderLabel ?? recipient ?? sourceId, subject: original?.subject ?? subject ?? '' }, actor.signal)) throw new Error('Sending cancelled; no message submitted');
     actor.signal?.throwIfAborted();
     return { channelMessage: reply
       ? await host.reply({ workspaceId, channelId, messageId: messageId!, text, requestId: sendId }, actor.signal)

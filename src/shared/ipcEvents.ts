@@ -31,7 +31,6 @@ export type IpcEventMap = {
   'agentApps:changed': import('./agentApps').AppChanged;
   'agentApps:feishuStatus': import('./agentApps').AppFeishuStatus;
   'memoryCurator:changed': import('./memoryCurator').MemoryCuratorSnapshot;
-  'safety:changed': import('./safety').SafetySnapshot;
   'uiWidget:changed': import('./uiWidgetProtocol').UiWidgetSnapshot;
   'uiWidget:updated': { path: string; artifactVersion: number };
   'uiWidget:present': { sessionId: string; tabId: string };
@@ -193,7 +192,6 @@ export const IPC_EVENT_CHANNELS = [
   'feedback:changed',
   'agentApps:operation', 'agentApps:changed', 'agentApps:feishuStatus',
   'memoryCurator:changed',
-  'safety:changed',
   'uiWidget:changed',
   'uiWidget:updated',
   'uiWidget:present',

@@ -29,8 +29,7 @@ try {
   let now = Date.now(), articles = [];
   const actor = { kind: 'agent', runId: 'test' };
   const options = { root: path.join(tmp, 'apps'), workspaces: () => ['one', 'two'], now: () => now,
-    emit() {}, encrypt: x => x, decrypt: x => x, confirmSend: async () => true,
-    deliver: async () => ({ messageId: 'durable' }),
+    emit() {}, encrypt: x => x, decrypt: x => x, deliver: async () => ({ messageId: 'durable' }),
     connectors: { feed: async () => articles, test: async () => {}, sync: async () => ({ records: [], cursor: {} }) } };
   let service = createService(options);
   const ctx = { agentApps: service, workspaces: { list: () => [{ id: 'one', path: tmp }, { id: 'two', path: tmp }] },

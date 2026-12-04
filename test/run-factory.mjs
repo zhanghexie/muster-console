@@ -48,7 +48,7 @@ try {
     'automations.run': ['create', 'update', 'delete', 'list', 'runNow', 'setEnabled'],
     'themes.run': ['list', 'get', 'create', 'update', 'activate', 'remove'],
     'llm.run': ['listProviders', 'upsertProvider', 'setDefault', 'testConnection'],
-    'extensions.run': ['inspect', 'list', 'bindProject', 'create', 'write', 'removeFile', 'submit', 'retryReview'],
+    'extensions.run': ['inspect', 'list', 'bindProject', 'create', 'write', 'removeFile', 'submit'],
     'dispatch.run': ['delegate', 'get', 'progress', 'ask', 'deliver', 'fail'],
     'desktop.run': ['list', 'look', 'act', 'focus', 'launch'],
     'panel.run': ['list', 'open', 'split', 'focus', 'close'],

@@ -1,5 +1,13 @@
 import { pathKey } from '../pathKey';
-import type { SafetyGitEvidence } from '../../shared/safety';
+
+export interface IntegrationRepositoryRefs {
+  root: string;
+  sourceRef: string;
+  targetRef: string;
+  source: string;
+  target: string;
+  head: string;
+}
 
 export interface ApprovedMergeRefs {
   sourceCommit: string;
@@ -12,10 +20,9 @@ export interface ApprovedIntegration {
   refsFor(worktree: string, branch: string, target: string): ApprovedMergeRefs;
 }
 
-export function bindApprovedIntegration(evidence: SafetyGitEvidence, assertCurrent: () => void): ApprovedIntegration {
-  const tasks = evidence.repositories.filter(repo => repo.role === 'task' && !repo.roleUnknown);
-  const byPath = new Map(tasks.map(repo => [pathKey(repo.root), repo]));
-  if (byPath.size !== tasks.length) throw new Error('Ambiguous task repository identity in integration review');
+export function bindApprovedIntegration({ repositories }: { repositories: readonly IntegrationRepositoryRefs[] }, assertCurrent: () => void): ApprovedIntegration {
+  const byPath = new Map(repositories.map(repo => [pathKey(repo.root), repo]));
+  if (byPath.size !== repositories.length) throw new Error('Ambiguous task repository identity');
   return {
     assertCurrent,
     refsFor(worktree, branch, target) {
@@ -23,7 +30,7 @@ export function bindApprovedIntegration(evidence: SafetyGitEvidence, assertCurre
       const repo = byPath.get(pathKey(worktree));
       if (!repo?.source || !repo.target || repo.source !== repo.head ||
           repo.sourceRef !== `refs/heads/${branch}` || repo.targetRef !== `refs/heads/${target}`) {
-        throw new Error('Integration repository or branch differs from the reviewed candidate. Submit for a new review.');
+        throw new Error('Integration repository or branch changed. Submit the merge again.');
       }
       return { sourceCommit: repo.source, targetCommit: repo.target };
     }

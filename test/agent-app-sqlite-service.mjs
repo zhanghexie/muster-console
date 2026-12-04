@@ -18,8 +18,7 @@ try {
   const { AgentAppsService, AgentAppsSqliteStateStore, defineRecordApp } = createRequire(import.meta.url)(bundle);
   let now = Date.parse('2026-10-31T01:00:00.000Z');
   const deliveries = [];
-  const options = { root: path.join(folder, 'agent-apps'), storeFactory: (root, seed) => new AgentAppsSqliteStateStore(root, seed), workspaces: () => ['one', 'two'], now: () => now, emit() {}, encrypt: x => x, decrypt: x => x, confirmSend: async () => true, authorizeDefinition: async () => true,
-    deliver: async (ws, event) => { deliveries.push({ ws, event, notification: service.notification(ws, event.id) }); return { messageId: event.id }; },
+  const options = { root: path.join(folder, 'agent-apps'), storeFactory: (root, seed) => new AgentAppsSqliteStateStore(root, seed), workspaces: () => ['one', 'two'], now: () => now, emit() {}, encrypt: x => x, decrypt: x => x, deliver: async (ws, event) => { deliveries.push({ ws, event, notification: service.notification(ws, event.id) }); return { messageId: event.id }; },
     connectors: { feed: async () => [{ title: 'News', externalId: 'article-1' }], sync: async () => ({ records: [], cursor: {} }), send: async () => ({ messageId: 'unused' }), test: async () => {} } };
   service = new AgentAppsService(options);
   const actor = { kind: 'human', runId: 'test' };

@@ -29,7 +29,6 @@ try {
         'memory/knowledgeTools':'export function noteKnowledge(){throw Error("unused")} export function rememberKnowledge(){throw Error("unused")} export function correctKnowledge(){throw Error("unused")}',
         'git/identity':'export async function readGitIdentity(){return null}',
         'browser/turnShotCapture':'export function recordBrowserToolUse(){}',
-        'safety/bindings':'export function authorizeSafetyOperation(){throw Error("unused")}',
         'extensions/safetyEvidence':'export function extensionSafetyEvidence(){throw Error("unused")}'
       };
       b.onResolve({filter:/memory\/curatorBindings$|memory\/knowledgeTools$|git\/identity$|browser\/turnShotCapture$|safety\/bindings$|extensions\/safetyEvidence$/},args=>{

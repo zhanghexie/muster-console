@@ -23,7 +23,6 @@
 - **聊天与调度**：[Core 上下文压缩](features/core-context-compression.md) · [ChatSurface 统一合同](features/chat-surface.md) · [聊天转写渲染层](features/chat-transcript.md) · [调度会话存储](features/scheduler-session-storage.md) · [会话内查找](features/chat-find.md) · [会话消息头像](features/chat-message-avatar.md) · [Markdown CJK 强调](features/markdown-cjk-emphasis.md) · [Markdown 数学公式](features/markdown-math.md) · [智能界面（生成式交互 UI）](features/intelligent-ui.md) · [GUI Worker 会话](features/gui-worker-session.md) · [GUI Harness 目录与接入](features/gui-harness-integration.md) · [Runtime Kernel](features/runtime-kernel.md) · [内置 Runtime 与 Harness 接入](features/agent-runtime-registration.md) · [Qwen Code 接入](features/qwen-code.md) · [ACP 通用 driver](features/acp-gui-driver.md) · [Pi 创造模式](features/pi-modes.md) · [后台任务](features/background-tasks.md) · [模型请求窗口](features/model-request-viewer.md) · [Harness 透明模式](features/trajectory-view.md) · [轮次改动与回退](features/turn-checkpoint.md) · [Composer 富输入](features/composer-rich-input.md) · [建议胶囊](features/suggestion-capsules.md) · [排队面板](features/send-queue-panel.md) · [多模态输入](features/multimodal-input.md) · [全局行为规约](features/agent-rules.md) · [触发任务](features/prompt-tasks.md) · [调度事件与守卫](features/orchestrator-events.md) · [调度订阅策略](features/subscription-policy.md) · [宿主→调度上行消息面](features/orchestrator-uplink-messages.md) · [会话互感与调度观测](features/scheduler-observe.md) · [调度长期记忆](features/scheduler-memory.md) · [调度提示词与注入面](features/scheduler-prompt-injection.md)
 - **调度手机应用**：[AI 应用平台](features/agent-apps.md)（待办、提醒、Channel 收件、RSS；兼容旧邮箱和飞书记录，工具与手机共用业务）
 - **用户提醒**：[用户待办提醒](features/session-reminders.md)（调度/GUI/CLI 输入框底栏入口，AI 添加、双方完成，按会话持久隔离）
-- **安全子系统**：[独立安全审核](features/safety-system.md)（低频业务审批、持续对话与用户规则，日常命令不逐条送审）
 - **内置浏览器**：[原生 webview 与后台 DOM 工具](features/builtin-browser.md)（多 AI 分页并行、同页工具修改排队；用户直接使用原生网页）
 - **扩展与记忆**：[代码动画扩展](features/code-animation.md) · [扩展工作台](features/extensions.md) · [扩展中心与工作区激活](features/extension-center.md) · [扩展内置图标](features/extension-icons.md) · [扩展创作接口](features/extension-authoring.md) · [扩展 Agent 资源](features/extension-agent-resources.md) · [扩展模型与媒体](features/extension-model-media.md) · [媒体创作台](features/dsh-media-desk.md) · [歸藏设计](features/guizang-design.md) · [中国象棋](features/xiangqi.md) · [五子棋](features/gomoku.md) · [魔方练习室](features/rubiks-cube.md) · [书房阅读器](features/library-reader.md) · [动态工具 ext.*（已退役）](features/dynamic-tools.md) · [Skills](features/skills.md) · [记忆系统](features/memory-system.md) · [记忆中心面板](features/memory-panel.md)
 - **远程与互联**：[外部 Agent CLI](features/cli.md) · [网页访问网关](features/web-access.md) · [手机表面](features/mobile-surface.md) · [多渠道消息接入](features/multi-channel-messaging.md) · [飞书桥退役与 Channel 接入](features/feishu-remote-bridge.md) · [clientMode 契约与租约](features/client-mode-lease.md)
@@ -62,7 +61,7 @@
 | [features/board-free-view.md](features/board-free-view.md) | **全局看板 · 自由视图**：会话画布——平移缩放/节点拖拽对齐吸附/四缘圆点按拖放位置连线/框选打组/卡片按内容撑高；自动布局按实测高度堆叠、间距固定；工作区凸包分区（实时、不持久）；过滤不丢节点位置；拉线空白建会话见下 |
 | [features/free-canvas-create.md](features/free-canvas-create.md) | **自由画布 · 连线建会话联动**：拉线空白菜单（fork / 交接 / 思路便签）、会话专属交接历史文档与任务确认、连线标签和新建任务 |
 | [features/board-status.md](features/board-status.md) | **看板状态**：模型主动报「需要你」或「完成」，普通对话结束由宿主判空闲；列归属、进度胶囊与终端读屏兜底 |
-| [features/scheduler-panel-entry.md](features/scheduler-panel-entry.md) | **调度入口与并排对话**：工作区行打开单窗，栈头展开全部工作区对话，同屏居中或横向滚动；未读回复按工作区显示正文预览；单窗接入手机、记忆与安全子系统 |
+| [features/scheduler-panel-entry.md](features/scheduler-panel-entry.md) | **调度入口与并排对话**：工作区行打开单窗，栈头展开全部工作区对话，同屏居中或横向滚动；未读回复按工作区显示正文预览；单窗接入手机与记忆子系统 |
 | [features/runtime-status.md](features/runtime-status.md) | **运行时状态流与事件订阅**：sessions.observe 查询现态，share.set 发布摘要；events 覆盖事实及注册来源，SQLite 保留 72 小时、按订阅位点重放与分页读取，支持邮箱通知和事件任务；自定义事件仍须审核 |
 | [features/evidence.md](features/evidence.md) | **证据归集器**：phase 翻转 pty 切片 + bgTasks 构建/测试摘要 + browser 截图（默认关）按会话落 userData/evidence/；索引 json + 7 天滚动清理；会话详情「证据」页时间线回看（T4.5） |
 | [features/worker-inject.md](features/worker-inject.md) | **Worker 拉起与简报**：首条引擎输入附加宿主说明；CLI 状态上报和工具发现；工作区旧宿主文档迁移 |
@@ -103,7 +102,6 @@
 | [features/acp-gui-driver.md](features/acp-gui-driver.md) | **ACP 通用 GUI driver（T5.2）**：JSON-RPC NDJSON over stdio 子集；OpenCode/Gemini 预设；五事件合同；mcpServers 注入宿主工具 |
 | [features/pi-modes.md](features/pi-modes.md) | **Pi 创造模式（自定义模式）**：pi 会话 22 个可定制维度全量开放（persona/工具面/思考档/钉模型/硬守卫/回合注入/输入变换/上下文瘦身/自定义扩展/模型循环/piSettings 透传）；内置 creator + modes.* 创作工具落盘即可选；空白期锁语义 |
 | [features/agent-apps.md](features/agent-apps.md) | **调度手机应用**：Channel 收发及旧邮箱与飞书迁移、黄色 Lumia/WP UI、工具与人工共用业务、后台通知、应用 SDK 与自制页面 |
-| [features/safety-system.md](features/safety-system.md) | **安全子系统**：按工作区持续审核 AI 发起的低频业务操作；审核面板直接复用 AgentComposer/ChatTranscript，文本和工具事件流式可见；可信界面人工操作和可核实的自带资源免审核，规则/记录由后端保留 |
 | [features/background-tasks.md](features/background-tasks.md) | **后台任务**：pi 派后台子代理/后台终端/定时唤醒（bgtasks.* 工具）；输入框胶囊 + 上弹面板（子代理视图与主聊天同构无输入条、终端真 xterm 可介入）；完成通知路由（唤醒/引擎前缀摘要） |
 | [features/node-repl.md](features/node-repl.md) | **node-repl 持久代码执行（S2.2/T2）**：每会话持久执行内核跑在独立 worker_threads Worker（跨调用 globalThis）；generation 单调防 ABA；超时/取消由主进程 terminate 硬杀并重建上下文（不静默，同步/异步死循环均可杀）；会话关闭/退出释放；工具面 node_repl.js（用户语言 title） |
 | [features/core-context-compression.md](features/core-context-compression.md) | **Core 上下文压缩**：已消费结果的原位摘录、跨代检查点和当前分支证据取回 |
@@ -127,7 +125,7 @@
 | [features/code-animation.md](features/code-animation.md) | **代码动画扩展**：341 种高密度风格挑选、静帧参考、作品库与内置浏览器确定性 WebM 渲染 |
 | [features/guizang-design.md](features/guizang-design.md) | 歸藏设计：扩展技能、工作流草稿、作品库和语气档案 |
 | [features/xiangqi.md](features/xiangqi.md) | **中国象棋**：仿木棋桌、离线人机与同屏对弈、键盘走棋、工作区续局 |
-| [features/extensions.md](features/extensions.md) | **扩展工作台**：单宿主源码布局、package catalog、统一创作审核安装、项目绑定、隔离数据、管理页及运行边界 |
+| [features/extensions.md](features/extensions.md) | **扩展工作台**：单宿主源码布局、package catalog、本机创作、校验与安装、项目绑定、隔离数据、管理页及运行边界 |
 | [features/extension-center.md](features/extension-center.md) | **扩展中心与工作区激活**：Cloudflare 官方目录与安装包、GitHub Raw 回退、索引驱动的镜像发布、日报离线回退、profile 级安装、工作区独立启用、批量启用、安装校验、更新和安全卸载 |
 | [features/extension-icons.md](features/extension-icons.md) | **扩展内置图标**：132 个跨平台预设、扩展中心图标、稳定 ID 和旧文本图标兼容 |
 | [features/daily-report-extension.md](features/daily-report-extension.md) | **工作日报扩展**：日历、日志、日报、待办和派活；面板与 Pi AI 侧边栏共享日报 Domain 工具 |
@@ -143,7 +141,7 @@
 | [features/extension-host.md](features/extension-host.md) | **扩展 Host 与面板实例**：package catalog 到 Pi Agent Session、DomainRuntime 和面板调用的主进程接线 |
 | [features/extension-development-trust.md](features/extension-development-trust.md) | **扩展激活与运行校验**：内置包来源、启用本地包、开发重载和旧记录兼容 |
 | [features/center-split.md](features/center-split.md) | **中央区分屏与 Snap**：默认隐藏 ⋯、真实内容浮起、Windows 式顶部五预设最多三格；所有分屏内容支持网页式整屏显示与恢复；逻辑引用与物理顺序分离、保留所有现有引用、单目标 frost 预览/松手提交、空格 Assist、窄屏槽位切换；原生来源与方向菜单兼容、异步主选中/iframe 保活及工作区比例偏好 |
-| [features/extension-authoring.md](features/extension-authoring.md) | **扩展创作接口**：作用范围、源码与数据位置、草稿/审核、项目重绑定及 SDK |
+| [features/extension-authoring.md](features/extension-authoring.md) | **扩展创作接口**：作用范围、源码与数据位置、草稿/校验、项目重绑定及 SDK |
 | [features/dynamic-tools.md](features/dynamic-tools.md) | **动态工具 ext.*（已退役）**：dynamicTools 域与旧清单 tools 声明已移除，替代路径索引 |
 | [features/skills.md](features/skills.md) | **Skills**：原文件与多来源发现、逐 CLI 管理链接、GUI/调度具体策略；SDK 菜单/点名/派活加载、同名限定选择、预算与审计 |
 | [features/memory-panel.md](features/memory-panel.md) | **记忆中心与记忆对话**：五入口、无人工审批；来源/可选修订/删除与旧route兼容，真实自动事件及profile注入chars/800；调度内底部记忆子系统直接复用 AgentComposer/ChatTranscript，模型跟随 workspace 调度并从输入框切换 |
@@ -184,7 +182,6 @@
 
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
 - [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
-- [审批迁移到常规 Pi 会话](plans/safety-native-pi-session.md)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
 
 计划状态和生命周期见[计划索引](plans/README.md)：活跃方案留在 `plans/` 根目录；已有实现证据的方案移入 `plans/implemented/`；待验收、部分实施与待决策方案仍留在活跃区；被取代或取消的方案进入 `plans/archive/`。

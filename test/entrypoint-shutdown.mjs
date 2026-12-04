@@ -41,20 +41,19 @@ try {
 
   const { AgentAppsServiceClient } = await load('main/agentApps/serviceClient.ts');
   const workerFile = path.join(folder, 'host-worker.cjs');
-  fs.writeFileSync(workerFile, `const {parentPort}=require('node:worker_threads'); parentPort.on('message',m=>{ if(m.kind==='request'){ parentPort.postMessage({kind:'result',id:m.id,result:null}); if(m.method==='start')parentPort.postMessage({kind:'host-call',id:99,method:'confirmSend',args:['one','mail',{}]}); }});`);
+  fs.writeFileSync(workerFile, `const {parentPort}=require('node:worker_threads'); parentPort.on('message',m=>{ if(m.kind==='request'){ parentPort.postMessage({kind:'result',id:m.id,result:null}); if(m.method==='start')parentPort.postMessage({kind:'host-call',id:99,method:'connectors.test',args:[{},null,null]}); }});`);
   const host = deferred(), entered = deferred(); let signal;
-  const client = new AgentAppsServiceClient(workerFile, { root: folder, workspaces: () => [], emit() {}, connectors: { async closeImap() {} },
-    confirmSend: async (_ws, _app, _values, source) => { signal = source; entered.resolve(); await host.promise; return false; } });
+  const client = new AgentAppsServiceClient(workerFile, { root: folder, workspaces: () => [], emit() {}, connectors: { async closeImap() {}, async test(_connection, _secret, _profile, source) { signal = source; entered.resolve(); await host.promise; } } });
   try {
     await client.start(); await entered.promise;
     let complete = false;
     const stop = client.stop().then(() => { complete = true; });
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(signal.aborted, true, 'worker stop cancels actual host UI request');
+    assert.equal(signal.aborted, true, 'worker stop cancels the active host connector request');
     assert.equal(complete, false, 'worker termination is not host callback completion');
     host.resolve(); await stop;
   } finally { host.resolve(); await client.stop(); }
-  const retryClient = new AgentAppsServiceClient(workerFile, { root: folder, workspaces: () => [], emit() {}, connectors: { async closeImap() {} }, confirmSend: async () => false });
+  const retryClient = new AgentAppsServiceClient(workerFile, { root: folder, workspaces: () => [], emit() {}, connectors: { async closeImap() {} } });
   await retryClient.start();
   const terminate = retryClient.worker.terminate.bind(retryClient.worker);
   retryClient.worker.terminate = async () => { throw Error('fixture terminate denied'); };

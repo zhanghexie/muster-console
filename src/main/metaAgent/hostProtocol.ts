@@ -137,7 +137,7 @@ curl -s -X POST "$MUSTER_TOOL_URL" \\
   --data-binary '{"name":"host.browser.run","arguments":{"action":"open","params":{"url":"http://localhost:5173"}}}'
 \`\`\`
 
-\`host.browser.run\` is the single entry for every browser action: \`tabs\` lists tabs → \`snapshot\` returns the accessibility tree (elements carry [ref=eN]) → \`click\`/\`fill\` act by ref (CSS selectors also accepted). Parameter semantics and recipes: read \`~/.muster/skills/browser/SKILL.md\`. Read-class actions need no approval; operation-class actions may require permission approval, and non-empty upload also receives safety review.
+\`host.browser.run\` is the single entry for every browser action: \`tabs\` lists tabs → \`snapshot\` returns the accessibility tree (elements carry [ref=eN]) → \`click\`/\`fill\` act by ref (CSS selectors also accepted). Parameter semantics and recipes: read \`~/.muster/skills/browser/SKILL.md\`. Read-class actions need no approval; operation-class actions may require permission approval, and non-empty upload requires explicit human confirmation of the files and destination.
 
 ## Interactive widgets (smart UI)
 
@@ -177,8 +177,8 @@ Choose your own status text, up to 10 Unicode characters. There is no preset voc
 
 ## Extensions (top-bar actions / HTML panels)
 
-Read \`~/.muster/skills/muster-extensions/SKILL.md\` for the authoring contract and SDK guidance. Use \`host.extensions.run\` to inspect the bound project, create an extension draft, write files, and submit the complete package for immediate review.
-The current extension catalog keeps one global source copy in the application profile (extensions/global/<id>); a workspace stores only an instance binding and runtime data. Project extensions are bound to one project. The bound source root is the operation target. Review, conflicts, and Git status are visible in extension management. Never store secrets or runtime data in source code.
+Read \`~/.muster/skills/muster-extensions/SKILL.md\` for the authoring contract and SDK guidance. Use \`host.extensions.run\` to inspect the bound project, create an extension draft, write files, and submit the complete package for local validation and publication.
+The current extension catalog keeps one global source copy in the application profile (extensions/global/<id>); a workspace stores only an instance binding and runtime data. Project extensions are bound to one project. The bound source root is the operation target. Installation, activation, and validation problems are visible in extension management. Never store secrets or runtime data in source code.
 
 ## Session creation, observation and communication
 

@@ -7,7 +7,7 @@ import { t } from '../../shared/i18n';
 import { workspaceRootLabel } from '../../shared/workspaceRoots';
 import type { AppContext } from '../context';
 import { readRuntimeAvailability } from '../runtime/availability';
-import { collectEnvSecrets, redactSafetyText } from '../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../redactSecrets';
 import { assertSessionTargetCurrent, resolveSessionTarget, type SessionTarget } from '../sessions/targets';
 import { requireWorkspace, sourceRootsFor } from '../workspacePaths';
 import { listAcpModels } from './drivers/acp/models';
@@ -92,7 +92,7 @@ export async function refreshHarnessCatalogs(ctx: AppContext, userDataDir: strin
   }));
   const secrets = [...collectEnvSecrets(process.env), ...(cfg.llm?.providers ?? []).map(provider => provider.apiKey)]
     .filter((value): value is string => typeof value === 'string' && value.length >= 4);
-  const safe = (error: unknown): string => redactSafetyText(error instanceof Error ? error.message : String(error), secrets).slice(0, 600);
+  const safe = (error: unknown): string => redactSecrets(error instanceof Error ? error.message : String(error), secrets).slice(0, 600);
   observers.catalogs(workspace.name, rows);
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(2, jobs.length) }, async () => {
