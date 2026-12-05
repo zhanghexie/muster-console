@@ -60,6 +60,7 @@
   },
   "jest": {
     "preset": "jest-expo",
+    "modulePaths": ["<rootDir>/node_modules"],
     "roots": [
       "<rootDir>/src"
     ],

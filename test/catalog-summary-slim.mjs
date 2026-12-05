@@ -112,7 +112,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
   const DEFAULT_DOMAIN_BUDGET = 5000;
   /** 超预算登记：理由 + 现值（现值即上限）。新增条目必须说明为什么不能下沉到技能文档。 */
   const OVERBUDGET_DOMAINS = new Map([
-    ['host.sessions', 14564, '会话创建使用精确目标或继承，保留工作流筛选、交付回执与合入的隔离和确认约束'],
+    ['host.sessions', 14560, '会话创建使用精确目标或继承，保留工作流筛选、交付回执与合入的隔离和确认约束'],
     ['host.events', 5191, '订阅/发布/审核同域，事件载荷与投递语义无法在不丢失正确性的前提下下沉']
   ]);
 
@@ -147,7 +147,7 @@ const { buildCatalogAppendix, buildMetaAgentAppendPrompt } = systemPrompt;
     assert.equal(chars, limit, `${group}: baseline ${limit} is stale (current ${chars}); update OVERBUDGET_DOMAINS with a reason`);
   }
   // 总量 ratchet：分域预算管单域，这一条管「每个域各涨一点」。改善总量后请下调该常量。
-  const TOTAL_RATCHET = 55293;
+  const TOTAL_RATCHET = 55289;
   assert.ok(total <= TOTAL_RATCHET, `scheduler total ${total} exceeds ratchet ${TOTAL_RATCHET}; lower the constant when the catalog shrinks`);
 }
 

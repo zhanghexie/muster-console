@@ -285,7 +285,7 @@ PR 和 `main` 推送先由 `scripts/ci-test-scope.mjs` 比对 PR 合并基线或
 | 共享 Markdown 代码、工作区图标或 `build/icon.png` | 桌面和手机 |
 | `packages/mobile-protocol/` 或共用 CI 范围配置 | 桌面、手机和信令 |
 
-首推或基线不可用时，CI 启动三组检查，桌面使用有界冒烟。手动运行的 `Run quality checks only` 会检查三组，手动桌面打包和发布沿用桌面质量门禁。Android 工具回归使用 JDK 17，覆盖更新、启动图标和真机验收脚本夹具。系统手势、安装和连接体验仍由真机验收覆盖。
+首推或基线不可用时，CI 启动三组检查，桌面使用有界冒烟。手动运行的 `Run quality checks only` 会检查三组，手动桌面打包和发布沿用桌面质量门禁。手机 CI 只安装 `apps/mobile` 的依赖。Jest 在转换共享协议时也从这个目录解析 Babel 运行时。Android 工具回归使用 JDK 17，覆盖更新、启动图标和真机验收脚本夹具。系统手势、安装和连接体验仍由真机验收覆盖。
 
 选中桌面后，日常测试继续用同一基线按依赖取样。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 420 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
 

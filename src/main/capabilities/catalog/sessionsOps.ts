@@ -188,7 +188,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'sessions.integrate',
     description:
-      "Integrate committed isolated worktrees into their target branches. Dirty trees and overlapping changes block. Post-merge npm/typecheck gates apply. Multi-repo conflicts reject the batch at preflight. Execution can partially succeed.",
+      "Integrate committed isolated worktrees into their target branches. Dirty trees and overlapping changes block. Post-merge npm/typecheck gates apply. Multi-repo: any preflight conflict rejects all. Execution can partially succeed.",
     dangerous: true,
     confirmAction: '合入',
     confirmSummary: (args) => integrateConfirmSummary(args),
