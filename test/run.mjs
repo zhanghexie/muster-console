@@ -39,6 +39,7 @@ import { suiteBudgetMs, testCaseBudgetMs, testJobs, testDeadline } from './helpe
 import { dailySelection, dailyUnitPlan, SMOKE_SPECS, testProfile } from './helpers/profiles.mjs';
 import { execute } from './helpers/execute.mjs';
 import { acquireTestLease } from './helpers/lease.mjs';
+import { pathsChangedBetween } from '../scripts/ci-test-scope.mjs';
 
 const suiteStarted = Date.now();
 
@@ -141,19 +142,12 @@ const allFiles = fs
 
 /** 读 git status 的改动清单（已暂存/未暂存/未跟踪） */
 function workingTreeChanges() {
-  // porcelain -z 的 rename/copy 旧路径是紧随其后的独立 token（无状态前缀），
-  // 取新路径后跳过旧路径——否则旧路径被截成残片，不匹配 src//test/ 前缀就把裁剪静默打成全跑
-  const raw = execFileSync('git', ['status', '--porcelain', '-z'], { cwd: repoRoot })
+  // Keep both product paths when a file moves between packages.
+  return execFileSync('git', ['status', '--porcelain', '--no-renames', '-z'], { cwd: repoRoot })
     .toString()
     .split('\0')
-    .filter(Boolean);
-  const changed = [];
-  for (let i = 0; i < raw.length; i++) {
-    const status = raw[i].slice(0, 2);
-    changed.push(raw[i].slice(3));
-    if (status.includes('R') || status.includes('C')) i++;
-  }
-  return changed;
+    .filter(Boolean)
+    .map(entry => entry.slice(3));
 }
 
 function changedFiles() {
@@ -161,10 +155,7 @@ function changedFiles() {
   const base = process.env.MUSTER_CI_TEST_BASE ?? '';
   if (/^[0-9a-f]{40}$/i.test(base) && !/^0+$/.test(base)) {
     try {
-      const files = execFileSync('git', ['diff', '--name-only', '--no-renames', '-z', base, 'HEAD', '--'], {
-        cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
-      }).split('\0').filter(Boolean);
-      if (files.length > 0) return files;
+      return pathsChangedBetween(repoRoot, base, 'HEAD');
     } catch (error) {
       if (error.status !== 128) throw error;
       console.log('CI: 基线提交不可用，运行有界冒烟。');

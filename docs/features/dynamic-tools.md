@@ -14,6 +14,6 @@
 
 - 侧栏扩展用 `surface.kind=sidebar` + `domain`（DomainRuntime）+ `agent`，领域命令经 `domain.commands` 声明，由 Pi Agent 与面板共用同一 DomainRuntime 实例。
 - 工具栏扩展用 `surface.kind=toolbar` + `commands` + `commandEntry`，命令在宿主拥有的独立进程执行。
-- 创作、审核与安装统一走 `host.extensions.run` 的 inspect/create/write/submit/retryReview，审核通过后发布到源码布局并由 package catalog 登记。
+- 创作和本机发布走 `host.extensions.run` 的 inspect/create/write/submit，校验通过后写入源码布局并由 package catalog 登记。
 
-作用范围、数据与审核见 [扩展工作台](extensions.md)；创作接口见 [扩展创作接口](extension-authoring.md)；工具面形态见 [宿主工具面](tool-discovery.md)。
+作用范围、数据与发布见 [扩展工作台](extensions.md)；创作接口见 [扩展创作接口](extension-authoring.md)；工具面形态见 [宿主工具面](tool-discovery.md)。

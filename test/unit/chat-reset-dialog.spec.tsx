@@ -25,8 +25,7 @@ function setup(purpose: ChatResetTarget['purpose'] = 'dispatch', busy = false) {
 
 it.each([
   ['dispatch', 'Reset dispatcher conversation?'],
-  ['memory', 'Reset memory conversation?'],
-  ['safety', 'Reset approval conversation?']
+  ['memory', 'Reset memory conversation?']
 ] as const)('%s 重置确认框随语言切换且不会自动执行', async (purpose, title) => {
   const { clear, send } = setup(purpose);
   try {
@@ -34,7 +33,7 @@ it.each([
     expect(await screen.findByRole('dialog', { name: title })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Confirm reset' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
-    if (purpose !== 'safety') expect(screen.getByRole('button', { name: 'Fill memory prompt' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Fill memory prompt' })).toBeTruthy();
     expect(clear).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
   } finally { act(() => { applyLocaleSetting('zh-CN'); }); }
 });
@@ -78,15 +77,16 @@ it('重置失败保留确认框并显示实际错误', async () => {
   expect(screen.getByRole('dialog')).toBeTruthy();
 });
 
-it('审批重置说明取消待办并保留规则记录，处理中也只能确认后重置一次', async () => {
-  const { send, clear } = setup('safety', true);
-  expect(screen.getByRole('dialog', { name: '重置审批会话？' })).toBeTruthy();
-  expect(screen.getByText(/取消尚未完成的审批/)).toBeTruthy();
-  expect(screen.getByText(/保留放行规则和审批事项记录/)).toBeTruthy();
-  expect(screen.queryByRole('button', { name: '填入记忆提示词' })).toBeNull();
-  expect(clear).not.toHaveBeenCalled();
+it.each(['dispatch', 'memory'] as const)('%s 处理中禁止重置或填入提示词，取消仍可关闭', async purpose => {
+  const { send, clear } = setup(purpose, true);
+  expect(screen.getByText('模型正在处理，请等待完成后再操作。')).toBeTruthy();
   const confirm = screen.getByRole('button', { name: '确认重置' });
-  fireEvent.click(confirm); fireEvent.click(confirm);
+  const remember = screen.getByRole('button', { name: '填入记忆提示词' });
+  expect((confirm as HTMLButtonElement).disabled).toBe(true);
+  expect((remember as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(confirm); fireEvent.click(remember);
+  expect(clear).not.toHaveBeenCalled(); expect(send).not.toHaveBeenCalled();
+  expect(getDraft('one')).toBe('');
+  fireEvent.click(screen.getByRole('button', { name: '取消' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
-  expect(clear).toHaveBeenCalledTimes(1); expect(send).not.toHaveBeenCalled();
 });

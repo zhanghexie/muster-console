@@ -15,7 +15,7 @@ test('相册通过真实手机界面导入、显示和重启恢复', async () =>
   const bundle = path.join(fixture, 'seed.cjs');
   buildSync({ entryPoints: [path.join(appRoot, 'src/main/agentApps/service.ts')], outfile: bundle, bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent' });
   const { AgentAppsService } = require(bundle);
-  const seed = new AgentAppsService({ root: path.join(data, 'agent-apps'), workspaces: () => ['phone-test'], emit() {}, encrypt: (x: string) => x, decrypt: (x: string) => x, confirmSend: async () => false, authorizeDefinition: async () => true, deliver: async () => ({ muted: true }), connectors: { feed: async () => [], sync: async () => ({ records: [], cursor: {} }), send: async () => { throw new Error('No external send in fixture'); }, test: async () => {}, listFeishuChats: async () => ({ chats: [] }) } });
+  const seed = new AgentAppsService({ root: path.join(data, 'agent-apps'), workspaces: () => ['phone-test'], emit() {}, encrypt: (x: string) => x, decrypt: (x: string) => x, deliver: async () => ({ muted: true }), connectors: { feed: async () => [], sync: async () => ({ records: [], cursor: {} }), send: async () => { throw new Error('No external send in fixture'); }, test: async () => {}, listFeishuChats: async () => ({ chats: [] }) } });
   const album = await seed.installFromLibrary('phone-test', 'template:photo-album');
   await seed.install('phone-test', { ...album, version: album.version + 1, views: [...album.views, { id: 'sandbox-preview', title: '沙箱预览', kind: 'custom', collection: 'items', commands: ['create', 'update', 'remove'], html: `<img id="preview" alt="沙箱图片"><script>let old;app.onPresent(async()=>{const r=await app.query({limit:1});if(!r.records?.length)return;if(old)app.releaseAsset(old);old=await app.asset(r.records[0].values.image,true);document.getElementById('preview').src=old});</script>` }] });
   seed.store.close();
@@ -39,7 +39,7 @@ test('相册通过真实手机界面导入、显示和重启恢复', async () =>
     expect(boot.ok, JSON.stringify(boot)).toBe(true);
     await expect.poll(async () => (await win.evaluate(() => window.api.workspaces.list())).activeWorkspaceId).toBe('phone-test');
     await expect.poll(async () => (await win.evaluate(() => window.api.extensions.snapshot('phone-test')))
-      .listing.global.find(item => item.id === 'daily-report')?.status, { timeout: 30_000 }).toBe('approved');
+      .listing.global.find(item => item.id === 'daily-report'), { timeout: 30_000 }).toMatchObject({ status: 'installed', enabled: true });
     await expect(win.getByTestId('confirm-mask')).toHaveCount(0);
     const installed = await win.evaluate(() => window.api.agentApps.snapshot('phone-test'));
     expect(installed.apps.some(item => item.definition.id === 'example-photo-album')).toBe(true);

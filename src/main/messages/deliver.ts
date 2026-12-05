@@ -7,7 +7,7 @@ import { isSchedulerInvocation } from '../agent/agentScope';
 import { AGENT_MESSAGE_TEXT_MAX, initialAssignmentStatus, isAgentMessageId, isPendingInitialAssignment, publicMailWakeReceipt,
   type AgentMessageKind, type AgentMessageMeta, type AgentMessageLedger, type MailSendWakeReceipt } from '../../shared/agentMessage';
 import { canonicalMailboxId, projectMailActivity } from '../../shared/mailActivity';
-import { agentMessagesFilePath, appendAgentMessageToStore, hasAgentMessageInStore, readAgentMessageLedger, listAgentMessageWorkspaceIds } from '../metaAgent/messageStore';
+import { agentMessagesFilePath, appendAgentMessageToStore, hasAgentMessageInStore, readAgentMessageEntry, readAgentMessageLedger, listAgentMessageWorkspaceIds } from '../metaAgent/messageStore';
 import { storeMailAtDeparture } from './departure';
 import { requestMailboxWake } from './wake';
 
@@ -106,10 +106,15 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
     ? agentMailIdForKey(from, to, input.idempotencyKey)
     : `mail-${randomUUID()}`;
   const fromName = sender?.name ?? (from.startsWith('orchestrator:') ? '调度' : from);
+  const handoffDigest = input.kind === 'handoff' && ctx.workerDelivery && to === `orchestrator:${wsId}`
+    ? (() => {
+      const existing = input.idempotencyKey ? readAgentMessageEntry(wsId, id) : undefined;
+      return existing ? existing.meta?.digest : ctx.workerDelivery?.shouldFoldHandoff(sender, wsId, to);
+    })() : false;
   const save = () => appendAgentMessageToStore(root, wsId, {
     ...(sender ? { sourceAgent: { sessionId: sender.id, name: sender.name, characterId: sender.subagentCharacterId } } : {}),
     id, from, to, kind: input.kind ?? 'notice', ...anchor,
-    meta: { ...input.meta, ...(input.initialAssignment ? { initialAssignment: true as const } : {}),
+    meta: { ...input.meta, ...(handoffDigest ? { digest: true as const } : {}), ...(input.initialAssignment ? { initialAssignment: true as const } : {}),
       ...(input.interrupt ? { interrupt: true } : {}), ...(anchor.replyAskId ? { replyAskId: anchor.replyAskId } : {}) },
     ...(input.interrupt ? { interruption: 'pending' as const } : {}),
     text, ts: Date.now(), receipt: 'stored', subject: input.subject,

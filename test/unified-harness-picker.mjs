@@ -40,6 +40,7 @@ try {
   const { commitPickerModelConfiguration } = load('main/agentSession/host/settings.ts');
   const { readHarnessPickerCatalog, setPickerModelConfiguration, listHarnessPickerChoices } = load('main/agentSession/harnessPickerCatalog.ts');
   const dispatch = load('main/agent/orchestrator/contextStatus.ts');
+  const { pickSchedulerModelTarget } = load('main/agent/agentModelSelection.ts');
   const { primePiCatalogSnapshot } = load('main/agent/piConfigSync.ts');
   const storage = userDataStorage(profile);
   const legacyModel = { providerId: 'legacy-provider', modelId: 'legacy-model' };
@@ -61,7 +62,7 @@ try {
     roots: [{ id: 'root', path: source }], defaultRootId: 'root', rootsRevision: 2 }], modelParameterProfiles: [],
     llm: { activeProviderId: 'fixture-provider', activeModelId: 'dispatch-one', providers: [{ id: 'fixture-provider', name: 'Fixture',
       baseUrl: 'https://example.invalid/v1', apiKey: 'fixture', thinking: { levels: { high: 'high' } }, models: [
-        { id: 'dispatch-one', name: 'Dispatch one' }, { id: 'dispatch-two', name: 'Dispatch two', reasoning: true }
+        { id: 'dispatch-one', name: 'Dispatch one', multimodal: false }, { id: 'dispatch-two', name: 'Dispatch two', reasoning: true, multimodal: true }
       ] }] } };
   const row = { id: 'gui-worker', name: 'Worker', runtime: 'claude', type: 'terminal', createdAt: 1, cwd: worktree,
     worktreePath: worktree, worktreeSource: { mainRepo: source }, modelOverride: model('default-test'), modelParameters: { reasoning: 'low' } };
@@ -176,6 +177,11 @@ try {
   assert.equal(restartedStore.loadAgentThinking().fixture, 'high');
   assert.deepEqual(restartedStore.loadAgentModels().other, legacyModel);
   assert.equal(restartedStore.loadAgentThinking().other, 'low');
+  const cold = { ...orchestration, buckets: new Map(), models: restartedStore.loadAgentModels() };
+  cold.schedulerModelFor = wsId => pickSchedulerModelTarget(cold.buckets.get(wsId), cold.models[wsId]);
+  const images = [{ id: 'fixture-photo', mimeType: 'image/png', data: 'AAAA' }];
+  assert.equal(dispatch.checkSendImages(cold, 'fixture', images).ok, true, 'cold workspace retains its vision model before its first send');
+  assert.equal(dispatch.checkSendImages(cold, 'unconfigured', images).ok, false, 'another workspace still uses the text-only default');
   console.log('Unified Harness picker: persisted source, exact generations, strict session commit, and atomic scheduler settings passed');
 } finally {
   Module._load = originalLoad;

@@ -7,7 +7,7 @@ import { createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-wait-runtime-'));
 const originalNow = Date.now;
-let log, detach, workerEpochRuntime, schedulerEpochRuntime, resetMessageStore;
+let log, detach, workerEpochRuntime, schedulerEpochRuntime, resetMessageStore, clearWorkflowRuntime;
 try {
   const compile = createSharedCompiler(process.cwd(), path.join(tmp, 'compiled'));
   const load = p => import(pathToFileURL(compile(p)).href);
@@ -17,6 +17,10 @@ try {
   resetMessageStore = mailStore.resetMessageStoreChainsForTest;
   const { ResumeWaitStore } = await load('main/resumeWait/store.ts');
   const { attachResumeWait, refreshResumeWait } = await load('main/resumeWait/runtime.ts');
+  const { bindWorkflowRuntime } = await load('main/workflow/runtimeRef.ts');
+  const workflowAdmissions = [];
+  bindWorkflowRuntime({ resumeWorkerWait: (...args) => workflowAdmissions.push(args) });
+  clearWorkflowRuntime = () => bindWorkflowRuntime(null);
   const { WorkerDesktopEpochRuntime } = await load('main/desktop/workerEpochRuntime.ts');
   const { SchedulerDesktopEpochRuntime } = await load('main/desktop/schedulerEpochRuntime.ts');
   const dir = path.join(tmp, 'data'); mailStore.setAgentMessagesUserDataDir(dir);
@@ -43,7 +47,11 @@ try {
       captureManagedInterruptSnapshot: async (_id, _now, progress) => ({ brief: `managed work snapshot\n${progress}` }) },
     agentSessions: { entries: new Map(), isBusy: () => busy, isOpen: () => true,
       getDriver: () => driverAvailable ? { ...(guiCapabilities ? { deliveryCapabilities: guiCapabilities } : {}) } : undefined,
-      async send(_id, text, _images, opts) { sends.push({ text, id: opts.messageId, desktopContinuation: opts.desktopContinuation }); return { ok: true }; },
+      async send(_id, text, _images, opts) {
+        sends.push({ text, id: opts.messageId, desktopContinuation: opts.desktopContinuation });
+        this.entries.set(_id, { ...this.entries.get(_id), lastTurnInput: { userMessageId: opts.messageId, assistantMessageId: `assistant-${opts.messageId}` } });
+        return { ok: true };
+      },
       async abort(id) { aborts++; busy = false; this.entries.get(id).busy = false; },
       observe: () => ({ busy, updatedAt: 1, lastReply: null }) },
     orchestrator: { isBusy: () => orchBusy, getHumanWait: () => humanWaiting ? {} : null, onEvent: () => () => {},
@@ -98,6 +106,8 @@ try {
   for (const fn of lifecycle) fn(worker, 'working', 'idle');
   refreshResumeWait(ctx);
   await spin(() => sends.length === 1);
+  assert.deepEqual(workflowAdmissions.at(-1), ['ws', 'worker', [wait.id], `assistant-${sends[0].id}`],
+    'workflow continuation admission uses the actual accepted input and assistant, not session idle or an unrelated turn');
   assert.equal(guiCapabilities, undefined, 'a GUI driver without deliveryCapabilities can arm and use the ordinary host send channel');
   assert.equal(ctx.resumeWait.store.get(wait.id).state, 'delivering', 'host admission is not consumption');
   assert.match(sends[0].text, /keep this\n  exactly/);
@@ -274,5 +284,5 @@ try {
     assert.deepEqual(respawns, ['cli-cold'], 'unavailable targets must not be relaunched');
   }
   orchBusy = false;
-} finally { detach?.(); schedulerEpochRuntime?.close(); workerEpochRuntime?.close(); resetMessageStore?.(); log?.close(); Date.now = originalNow; fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); }
+} finally { detach?.(); clearWorkflowRuntime?.(); schedulerEpochRuntime?.close(); workerEpochRuntime?.close(); resetMessageStore?.(); log?.close(); Date.now = originalNow; fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); }
 console.log('resume-wait-runtime: ok');

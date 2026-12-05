@@ -90,7 +90,7 @@ try {
   assert.deepEqual(await connectors.sync(account, secret, {}), { records: [], cursor: { validity: '123', uid: 0 } }, 'a valid empty mailbox is still successful');
   service = new AgentAppsService({ root: path.join(folder, 'data'), workspaces: () => ['one'], emit() {}, connectors,
     encrypt: text => Buffer.from(text).toString('base64'), decrypt: text => Buffer.from(text, 'base64').toString(),
-    confirmSend: async () => false, deliver: async () => ({ muted: true }) });
+    deliver: async () => ({ muted: true }) });
   service.saveConnection('one', { ...account, password: secret.password });
   const sync = () => service.execute('one', { appId: 'mail', commandId: 'sync', params: { accountId: account.id } }, { kind: 'agent', runId: 'fixture' });
   mode = 'messages'; assert.equal((await sync()).count, 2);

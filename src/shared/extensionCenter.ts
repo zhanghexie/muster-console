@@ -2,7 +2,7 @@ export const EXTENSION_CENTER_CATEGORIES = ['creative', 'reading', 'productivity
 export type ExtensionCenterCategory = typeof EXTENSION_CENTER_CATEGORIES[number];
 
 export interface ExtensionCenterListing {
-  source: 'github' | 'remote' | 'file' | 'bundled';
+  source: 'cloudflare' | 'github' | 'remote' | 'file' | 'bundled';
   releases: ExtensionCenterRelease[];
   installProgress?: ExtensionCenterInstallSnapshot;
 }
@@ -31,6 +31,7 @@ export interface ExtensionCenterRelease {
   installed: boolean;
   installedVersion?: string;
   packageUrl?: string;
+  sourcePackageUrl?: string;
   sha256?: string;
   minHostVersion?: string;
   publisherName?: string;
@@ -62,6 +63,8 @@ export interface ExtensionCenterCatalogRelease {
   /** Exact official package contents authorized as update baselines. */
   previousFingerprints?: string[];
   packageUrl: string;
+  /** Immutable original official GitHub Contents URL for mirror fallback. */
+  sourcePackageUrl?: string;
   sha256: string;
   minHostVersion?: string;
   publisherName?: string;

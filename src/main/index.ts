@@ -79,6 +79,7 @@ import { resolveRuntimeBuiltinsDir, RuntimeHost } from './runtime/host';
 import { configureModelCatalogStorage } from './agentSession/modelCatalogCache';
 import { setSkillAuditSink, makeSkillAuditSink } from './agent/skillInject';
 import { attachResumeWait } from './resumeWait/runtime';
+import { WorkerDeliveryService } from './tasks/workerDelivery';
 import { UsageStatsService } from './usage/service';
 import {
   registerMetaAgentWsProtocol,
@@ -132,8 +133,7 @@ import { WebAccessServer } from './webAccess/server';
 import { setSchedulerCaptureUserData } from './agent/schedulerWorkspaceContext';
 import { createAgentAppsService, createLogicalChannelLegacyAdapter } from './agentApps/wiring';
 import { createFeedbackService, onFeedbackSchedulerIdle, requestFeedbackAiCheck } from './feedback/wiring';
-import { createSafetyServiceForContext, authorizeSafetyOperation } from './safety/bindings';
-import { confirmSessionOperation } from './safety/humanConfirmation';
+import { isConfirmed } from '../shared/confirmDialog';
 import { createExtensionAppSystem, type ExtensionAppSystem } from './extensions/extensionAppSystem';
 import { collectStartupSchemes } from './extensions/startupSchemes';
 import { configureBrowserCdpAtBoot } from './browser/cdpBoot';
@@ -295,7 +295,6 @@ let eventRouterRef: EventRouter | null = null;
 let webAccessRef: WebAccessServer | null = null;
 let cliStopAdmission: (() => void) | null = null;
 let extensionSystemRef: ExtensionAppSystem | null = null;
-let safetyRef: import('../shared/safety').SafetyService | null = null;
 let memoryRef: MemoryService | null = null;
 let stallScannerRef: PipelineStallScanner | null = null;
 /** X7-F06：实例心跳周期刷新（分钟级，unref 不阻退出）；before-quit 清理 */
@@ -701,7 +700,6 @@ app.whenReady().then(async () => {
     catch (error) { console.error('[desktop] Worker epoch shutdown failed', error); }
     try { desktopSchedulerEpochs?.close(); desktopSchedulerEpochs = undefined; }
     catch (error) { console.error('[desktop] scheduler epoch shutdown failed', error); }
-    safetyRef?.dispose();
     removeInstanceHeartbeat(appInstance.id);
     if (updateRestart) {
       event.preventDefault();
@@ -1050,19 +1048,8 @@ app.whenReady().then(async () => {
           receivedAt: flip.ts, summary: `${flip.sessionName}: ${flip.trigger}`, payload: JSON.stringify(flip) });
       });
 
-      ctx.safety = createSafetyServiceForContext(ctx, {
-        userDataPath: app.getPath('userData'),
-        onChanged: snapshot => {
-          const win = ctx.getWindow();
-          if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('safety:changed', snapshot);
-        }
-      });
-      safetyRef = ctx.safety;
-      sessions.setBusinessApproval((workspaceId, action, args, evidence, gitEvidence, control) => authorizeSafetyOperation(ctx, {
-        workspaceId, action, args, evidence: gitEvidence ? undefined : evidence, gitEvidence, source: 'catalog',
-        ...control,
-        humanConfirm: (reason, signal) => confirmSessionOperation(ctx, action, args, reason, signal)
-      }));
+      sessions.setOperationConfirmation((title, body, signal) =>
+        ui.confirm(title, body, { dangerous: true, signal }).then(isConfirmed));
       ctx.agentApps = createAgentAppsService(ctx);
       try { ctx.feedback = createFeedbackService(ctx); }
       catch (error) { ctx.feedbackError = errorMessage(error); console.error('[feedback] startup failed:', error); }
@@ -1129,6 +1116,7 @@ app.whenReady().then(async () => {
         });
         agentSessions.onPush((p) => {
           if (p.kind !== 'busy' || p.busy !== false) return;
+          ctx.workerDelivery?.observeGuiTurn(p.sessionId, () => agentSessions.observe(p.sessionId)?.lastReply);
           if (p.outcome === 'network_error') {
             orchEventPump?.onTurnFailed(p.sessionId, {
               error: p.error,
@@ -1308,6 +1296,9 @@ app.whenReady().then(async () => {
       bindOrchestratorEventPump(orchPump);
       // 轻量动态工作流（W1）：waitFor 挂泵旁听点，进度以 workflow 事件进泵；
       // 未结束的 run 稍后续跑（等派活/会话等装配完成）
+      const workerDelivery = new WorkerDeliveryService(ctx);
+      ctx.workerDelivery = workerDelivery;
+      runtimeKernel.scope.add(workerDelivery.attach());
       const workflowWiring = createWorkflowRuntime(ctx, orchPump);
       bindWorkflowRuntime(workflowWiring.runtime);
       workflowRuntimeRef = workflowWiring.runtime;

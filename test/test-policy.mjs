@@ -203,13 +203,16 @@ try {
   fs.mkdirSync(fixtureTests, { recursive: true });
   fs.copyFileSync(path.join(root, 'test/run.mjs'), path.join(fixtureTests, 'run.mjs'));
   fs.cpSync(path.join(root, 'test/helpers'), path.join(fixtureTests, 'helpers'), { recursive: true });
+  fs.mkdirSync(path.join(runnerRoot, 'scripts'));
+  fs.copyFileSync(path.join(root, 'scripts/ci-test-scope.mjs'), path.join(runnerRoot, 'scripts/ci-test-scope.mjs'));
   fs.writeFileSync(path.join(fixtureTests, 'synthetic-failure.mjs'),
     "console.log('x'.repeat(512 * 1024) + '\\nfixture-final-diagnostic'); process.exitCode = 1;");
   const noisyFailure = await execute(process.execPath, [path.join(fixtureTests, 'run.mjs'), 'synthetic-failure'], {
     cwd: runnerRoot, env: { ...process.env, NODE_PATH: moduleRoot, TEST_LEASE_TOKEN: '', TEST_DEADLINE: '', TEST_BUDGET_MS: '' }, timeoutMs: 15_000
   });
   assert.equal(noisyFailure.code, 1);
-  assert.ok(noisyFailure.out.includes('fixture-final-diagnostic'), 'the last buffered failure diagnostic reaches the CI pipe');
+  assert.ok(noisyFailure.out.includes('fixture-final-diagnostic'),
+    `the last buffered failure diagnostic reaches the CI pipe\n${noisyFailure.out.slice(-2000)}`);
   assert.ok(noisyFailure.out.includes('1/1 failed'), 'the suite summary reaches the CI pipe');
 
   const fixtureUnit = path.join(fixtureTests, 'unit');

@@ -4,6 +4,8 @@
 
 调度派新任务时通过 `target: {tierId}` 选择工作区档位，或把用户通过 `/harness` 选定的 `target: {targetRef}` 原样转交宿主。Worker 为自己创建指定配置的子代理时同时传 `asSubagent: true`。档位可用成员由宿主按用户设置选择，精确引用校验完整配置与来源版本。已有会话可以继续通过邮箱接收任务。preflight 用于运行时诊断。完整目录通过只读 `host.workers.options` 获取。可在设置的 Agent / Harness 区添加候选。
 
+调度用 `sessions.create` 派出有任务的顶层 Worker 时默认期待完成回执，后台任务可传 `notifyOnCompletion: false`。已经保存的 `handoff` 邮件可直接作为回执。Worker 报「完成」并成功结束对应回合时，宿主按本次派活 ID 保存一条待验收通知。稍后寄来的同一任务交付邮件保留正文，随其他通知批次处理。工作流可选的回执随已发布的节点产物生成。邮件保存与回合失败、超时或取消分别记录。[会话邮箱](session-mailbox.md)
+
 ## 管线
 
 Shell HTTP 工具网关由 Runtime Kernel 的 `host-entrypoints` 域启动。退出时先停止新请求受理并取消活动请求的源 signal，再在会话退休后等待 HTTP close 与已受理 handler 完成；`ShellApiServer.stop()` 是完整异步屏障，不能以发出 `server.close()` 代替宿主工具执行结束。

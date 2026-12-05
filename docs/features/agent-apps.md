@@ -4,7 +4,7 @@
 
 手机通过 Channel 应用从全局目录选择本工作区使用的 Channel。绑定后，当前调度 Agent 和手机可以阅读、搜索和发送获授权来源的消息。原短信与邮箱的持久记录、连接及后台任务由兼容层读取。[消息接入](multi-channel-messaging.md) 统一 Channel 产品与验收账本
 
-模型出口对 `host.apps.run` 的直接 install 成功结果返回安装后的 sdkVersion、id、name、version、homeView、permissions 及其他告警/证据，省略调用者刚提交的 collections、commands、views、icon、description 和 notificationHint。installFromLibrary 的调用者只提交库 ID，因此回执保留完整 collections、commands（含固定 patch 和宿主补全的 presentation）及不含 html 的 views，提供选择命令、参数字段和页面入口所需的定义；只去 icon、description、notificationHint 和页面 HTML。不能依赖 describe 补齐这些基本合同：它返回完整安装对象，额外的 HTML、审核指纹和库元数据可能使最终信封超过 12k。describe 仍显式读取完整定义，query/call、图像资产路径和外发回执不套用安装投影；安装回执不证明页面已渲染。命令或字段定义本身特别大时仍受既有总预算限制，本轮没有新增分页。服务、手机 IPC 和持久化保留原始定义，见逐动作回执审计。
+模型出口对 `host.apps.run` 的直接 install 成功结果返回安装后的 sdkVersion、id、name、version、homeView、permissions 及其他告警/证据，省略调用者刚提交的 collections、commands、views、icon、description 和 notificationHint。installFromLibrary 的调用者只提交库 ID，因此回执保留完整 collections、commands（含固定 patch 和宿主补全的 presentation）及不含 html 的 views，提供选择命令、参数字段和页面入口所需的定义；只去 icon、description、notificationHint 和页面 HTML。不能依赖 describe 补齐这些基本合同：它返回完整安装对象，额外的 HTML、定义指纹和库元数据可能使最终信封超过 12k。describe 仍显式读取完整定义，query/call、图像资产路径和外发回执不套用安装投影；安装回执不证明页面已渲染。命令或字段定义本身特别大时仍受既有总预算限制，本轮没有新增分页。服务、手机 IPC 和持久化保留原始定义，见逐动作回执审计。
 
 应用和数据归属工作区。人在调度面板点击手机可操作同一份持久数据。手机以约 310px 宽的透明外层覆盖在调度面板上方，调度输出和输入仍保持可用。再次点手机按钮、按 Escape 或在主页按返回可收起。默认磁贴包括待办、提醒、Channel 和 RSS/Atom 阅读器。黄色 Lumia 930 外壳、WP 排版和三键导航沿用原型，工作台和原型共用一份机身图片。[机身素材说明](../prototypes/agent-apps-metro/assets/README.md)
 
@@ -27,7 +27,7 @@
 | Channel | `src/renderer/src/agentApps/ChannelAppView.tsx`、`src/main/agentApps/appChannels.ts`、`legacyChannelRecords.ts` | 手机 Channel 页面、工具命令、作用域检查和旧记录投影 |
 | 持久事务 | `src/main/agentApps/sqliteRepository.ts`、`sqliteStateStore.ts`、`store.ts` | 工作区 SQLite、增量记录、原子提交、游标/待投递事件、发送回执和恢复。`store.ts` 定义事务状态与关联提醒的级联停用 |
 | 本机共享库 | `src/main/agentApps/library.ts` | 本机应用定义和版本快照、私有可见性、冲突检测；不保存工作区业务数据 |
-| 后台服务 | `src/main/agentApps/serviceWorker.ts`、`serviceClient.ts` | 在 worker 线程运行完整手机服务和数据库，代理主进程专属的凭据、网络、审批和通知能力 |
+| 后台服务 | `src/main/agentApps/serviceWorker.ts`、`serviceClient.ts` | 在 worker 线程运行完整手机服务和数据库，代理主进程专属的凭据、网络和通知能力 |
 | 图片资产 | `src/main/agentApps/images.ts`、`managedImageSource.ts` | 工作区/App 资产归属、原图/缩略图、附件来源校验与回收 |
 | 业务与后台 | `src/main/agentApps/service.ts` | 统一命令执行、CAS、权限、后台轮询、到期提醒、取消与退避 |
 | 外部适配 | `src/main/agentApps/connectors.ts` | IMAPFlow、Nodemailer、RSS/Atom、既有 lark-cli 运行器 |
@@ -54,7 +54,7 @@ SQLite 状态按工作区缓存，单条记录和图片资产变更只更新受�
 
 绑定和解除绑定在同一手机场景内串行执行；返回后若场景仍保留，在途请求继续占用操作状态，完成时释放对应按钮并重新读取目录。离开期间的旧成功或错误提示不会在重新进入后显示，切换工作区或卸载后的回执不更新新场景。
 
-本机应用库位于 `userData/agent-app-library/catalog.json`，自制 App 默认登记共享，也可设为私有；启动和列库时登记现有自制定义。相同 ID 的不同定义作为冲突条目保留，安装时不覆盖其他身份。共享版本只包含声明式定义，不携带记录、连接或授权；目标工作区自行安装，AI 发起自制定义安装时审核，人从界面安装直接执行。完整定义与随应用分发的内置 App 或相册模板一致时，AI 首次安装、更新和重新启用也免审核；修改过的定义不因同名而免审。版本更新需显式执行。人工来源由 IPC 固定并跨 worker 线程传递，模型参数不能指定来源。工作区本地有未发布修改时拒绝直接更新，发布时也校验基线，避免并发覆盖。不同 `userData` 或设备不会同步。
+本机应用库位于 `userData/agent-app-library/catalog.json`，自制 App 默认登记共享，也可设为私有；启动和列库时登记现有自制定义。相同 ID 的不同定义作为冲突条目保留，安装时不覆盖其他身份。共享版本只包含声明式定义，不携带记录、连接或授权；目标工作区自行安装，AI 和人工入口均执行相同的定义、版本、权限声明与兼容性校验。版本更新需显式执行。人工来源由 IPC 固定并跨 worker 线程传递，模型参数不能指定来源。工作区本地有未发布修改时拒绝直接更新，发布时也校验基线，避免并发覆盖。不同 `userData` 或设备不会同步。
 
 ```text
 工具调用 / 人工命令 → AgentAppsServiceClient → 服务 worker / 事务 / 连接器 → 实际结果
@@ -176,7 +176,7 @@ RSS 请求验证目标 URL 和 DNS 结果；直连固定已校验的连接地址
 
 命令按钮按视图声明顺序呈现。`commandPresentation` 根据 handler、固定 patch 与记录状态统一选择 SVG 图标：删除垃圾桶、取消提醒划线时钟、编辑铅笔、保存磁盘、取消叉号、恢复撤回箭头、回复弯箭头、发送纸飞机、收藏星形等；保留 WP 圆框和文字标签，内置及自制应用共用，不要求模型指定图标或操作 UI。已满足的固定 patch 不再显示重复操作（例如待办完成/恢复、已读/收藏）；提醒详情显示编辑/取消/删除，停用后显示重新设置/删除。时间使用本地可读格式，启用状态和重复周期直接可见。设置提醒总会启用，表单不再提供会被后端忽略的启用复选框。删除成功回到列表，自动展示事件清除已删除实体引用，失败保留详情和重试入口。
 
-`defineRecordApp` 生成任意身份的 CRUD、标准页面和展示绑定；JSON 作者可以组合固定 patch、提醒/RSS/邮件/短信 primitives。安装和启用共用 `AgentAppsService` 业务校验；AI 操作自制定义按既有策略进入异步审批门，人工操作和确认属于自带资源的完整定义免审。需要审核时拒绝或服务不可用不提交安装，审核后复核原安装指纹，变更拒绝；既有已启用 App 不自动停用或批量重审，普通 CRUD 和发送不逐次送审。安装检查字段、版本、权限声明、视图和实体引用，缺少专用页时生成 operation 页；损坏的显式绑定拒绝。升级必须保留现有数据和活动后台任务，执行中升级拒绝，避免旧异步结果落入新 schema。
+`defineRecordApp` 生成任意身份的 CRUD、标准页面和展示绑定；JSON 作者可以组合固定 patch、提醒/RSS/邮件/短信 primitives。安装和启用共用 `AgentAppsService` 业务校验；安装、更新和启用直接使用业务校验与并发版本保护。既有已启用 App 不自动停用；账户授权和外发权限继续独立检查。安装检查字段、版本、权限声明、视图和实体引用，缺少专用页时生成 operation 页；损坏的显式绑定拒绝。升级必须保留现有数据和活动后台任务，执行中升级拒绝，避免旧异步结果落入新 schema。
 
 自定义内容使用已有 ma-* 公共组件实现，运行于 `sandbox=allow-scripts` 的独立 iframe，禁止网络、Node、父 DOM 与凭据访问。接口为只读 `app.query`、强制 `app.onPresent`、`app.select`；图片页面可通过 `app.asset`/`app.releaseAsset` 使用宿主受控资源。`maUi` 状态仅是页面临时状态；`ma-text` 等组件沿用公共运行时的文本绑定和诊断，组件错误显示于组件内并随语言切换。业务写操作保留在宿主命令按钮，不允许页面加载/展示回调重放业务。共享颜色/动效 token 随主题更新；静态检查拒绝硬编码颜色/时长和外部样式/嵌入。页面异常或未就绪显示真实错误及标准页回退。
 
@@ -198,11 +198,11 @@ RSS 请求验证目标 URL 和 DNS 结果；直连固定已校验的连接地址
 
 - `test/agent-apps-imap.mjs`：163/126/yeah 使用工作台 ID、TLS/STARTTLS 与只读打开、EXAMINE 拒绝/false、STATUS 补齐或实际 UID 搜索回退、缺失 UIDVALIDITY/SEARCH false 不计空结果、最近 50 封与后续增量、合法空邮箱、连接资源释放、失败操作和连接错误回显、游标保留及恢复清错。2026-10-24 在重启后的 Windows 用户工作台，经原 IPC 测试 163 IMAP/SMTP 成功，4 封带服务器 origin 的收件箱记录持久化，重复同步 count=0、lastError 清空，草稿重启前后完全一致；未发送邮件。
 - `test/agent-apps-rss-network.mjs`：显式系统代理、DIRECT + fake-IP TUN、无代理拒绝、DNS 固定、逐跳重定向/内网元数据拦截、2 MB 上限、取消 DNS 等待、隔离会话与跨平台网卡形态。2026-10-24 在本机实际 Mihomo TUN（DNS=198.18.1.101，系统代理=DIRECT）用新连接器获取 `https://openai.com/news/rss.xml` 成功，802420 bytes，解析 200 条；不修改用户订阅数据。显式代理与 macOS/Linux 为模拟验证，未作真机验收。
-- `test/agent-apps-mailbox-tools.mjs`：真实工具 handler/调度身份作用域 → 保存/测试服务，覆盖默认值、字段白名单、跨区隔离、CAS、独立 SMTP 密码更新、停用与重启、凭据引用/公开结果无密码、认证失败回显、邮箱配置高危审核的通过/拒绝/并发变更保护，以及普通偏好修改免审核。使用离线连接器夹具，不代表真实邮箱认证或收发验收。
+- `test/agent-apps-mailbox-tools.mjs`：真实工具 handler/调度身份作用域 → 保存/测试服务，覆盖默认值、字段白名单、跨区隔离、CAS、独立 SMTP 密码更新、停用与重启、凭据引用/公开结果无密码、认证失败回显、邮箱配置校验与并发变更保护，以及普通偏好修改。使用离线连接器夹具，不代表真实邮箱认证或收发验收。
 - `test/agent-apps.mjs`：持久化/重启、工作区隔离、CAS、取消/删除及待投递失效、删除停止循环任务/重启不再投递、关联目标删除后取消、内置旧版本升级保留数据与偏好、独立同步游标、慢网络不挡提醒、发送去重/不确定恢复、权限/撤销、会话回复来源、升级保护、公共 RSS 地址、CLI 参数/错误；Windows/macOS/Linux 凭据策略模拟。
 - `test/unit/agent-app-actions.spec.tsx`：提醒取消与删除的区别、专用图标、最新记录版本、删除失败保留详情、完成/恢复按状态切换、提醒表单取消不写入。
 - `test/unit/phone-feishu-setup.spec.tsx`：一个机器人接入入口、不生成绑定码/不选会话、已有通知偏好可编辑、独立扫码及工作区隔离、晚到状态不覆盖已连接事件、错误重试/取消、对话自动出现在列表、正文发送固定当前对话。按用户要求，本次只更新用例并类型检查，UI 留给用户验收。
-- `test/phone-feishu-accounts.mjs`、`test/lark-cli-run.mjs`、`test/agent-apps.mjs`：已通过本次定向回归，覆盖无任何会话时启动监听、普通私信直接入库、精确 @机器人过滤、重复事件、重连期间已接收消息保留、停用/权限撤销保留、工作区隔离、重启持久化和 CLI 名称/身份参数；普通单条外发零 reviewer、零人工确认由 app-send-safety 单独覆盖。旧显式绑定接口的兼容测试继续保留。
+- `test/phone-feishu-accounts.mjs`、`test/lark-cli-run.mjs`、`test/agent-apps.mjs`：已通过本次定向回归，覆盖无任何会话时启动监听、普通私信直接入库、精确 @机器人过滤、重复事件、重连期间已接收消息保留、停用/权限撤销保留、工作区隔离、重启持久化和 CLI 名称/身份参数；普通单条外发无需逐条人工确认由 app-send-authorization 单独覆盖。旧显式绑定接口的兼容测试继续保留。
 - `test/e2e/phone-feishu-setup.spec.ts`：生产接收服务用事件夹具自动保存私信/@群目标及消息，再由 Electron/原生 IPC 读回并显示对话，编辑通知后核对持久目标；扫码/远端事件是夹具，不发送消息。本次同步更新但依用户要求未运行，原截图不代表新流程验收。
 - `test/unit/agent-phone.spec.tsx`、`agent-phone-panel.spec.tsx`：未知 App 自动打开、打开观察不暂停/连续事件与旧回执不中断展示节拍、真实记录/错误显示、编辑草稿保护及自动恢复、翻转层保留和快速反转、无背景/无工具栏、调度正文可交互、310px覆盖定位与视口边界、全局浮层栈下收起与焦点恢复；机身三键无重复图标且返回/Home/搜索可操作；保留收起/切区/后续回合、总开关、连接表单、查询乱序、邮箱分栏、短信导航、有界展示队列。
 - `test/e2e/agent-apps.spec.ts`：真实 Electron/生产工具执行器/IPC/存储/组件，仅模型服务为确定性测试服务。通过模型工具安装未知“观察笔记”、调用后自动定位、iframe 读回、人工编辑再由模型读回，并切到待办详情展示实际新记录；提醒真实点击取消/删除、工具删除后返回列表、深浅主题/窄布局操作栏及表单图标。检查机身图片三键位置的实际命中区域、正常/悬停/按下透明样式、搜索鼠标/键盘激活及返回；手机覆盖调度面板、无背景/工具栏、调度输入继续可用、隐藏滚动条但滚轮可用、滑入滑出及旧磁贴翻转的中间帧、减少动态效果。
@@ -219,19 +219,19 @@ RSS v4、邮箱 v2、短信 v2 增加删除本地记录及 unread/unprocessed，
 
 删除清理所有请求回执中的该记录正文；发送回执保留防重试事实。sending/uncertain 记录拒绝删除，必须先核对远端结果。同步和飞书事件接收共同检查工作区内按 App、连接/来源隔离的 SHA-256 删除标记。最多保留最近 10,000 个身份哈希，不保存正文；超出上限被淘汰的历史身份在来源重放时可能重新导入。这是有界去重保留策略，不承诺无限历史屏蔽。
 
-此前生命周期专项的 6 项 Apps 后端回归通过：agent-apps、agent-apps-lifecycle、agent-apps-mailbox-tools、agent-apps-imap、agent-apps-rss-network、app-send-safety。覆盖删除重启与来源重放、混合通知批次、10,000 标记上限、状态恢复与定义迁移、普通单条发送零 reviewer/零人工确认，以及邮箱凭据/权限高危审核和审核后 CAS。其证据为离线连接器/宿主夹具；当时未运行组件用例或重启工作台。人工路径：手机分别进入文章、邮箱草稿/收件/已发、短信详情删除；重开手机并刷新来源；逐项切换已读/未读、已处理/未处理、收藏/取消收藏；停用提醒再设置，确认已投递通知不重放。
+此前生命周期专项的 6 项 Apps 后端回归通过：agent-apps、agent-apps-lifecycle、agent-apps-mailbox-tools、agent-apps-imap、agent-apps-rss-network、app-send-authorization。覆盖删除重启与来源重放、混合通知批次、10,000 标记上限、状态恢复与定义迁移、普通单条发送无需逐条人工确认，以及邮箱凭据、权限检查和 CAS。其证据为离线连接器/宿主夹具；当时未运行组件用例或重启工作台。人工路径：手机分别进入文章、邮箱草稿/收件/已发、短信详情删除；重开手机并刷新来源；逐项切换已读/未读、已处理/未处理、收藏/取消收藏；停用提醒再设置，确认已投递通知不重放。
 
 Fixed multi-field boolean patches require a reachable command reversing the entire vector, or a genuinely usable editor. Arbitrary text/number patches require an editor because another fixed value does not restore prior input. Mail draft-only editing cannot substitute for reversing received/sent record status.
 
 Local removal, linked-reminder cancellation and unsubscribe remove only matching record identities from pending batches; unrelated batch members retain delivery. Re-enabling a cancelled overdue reminder requires an explicit dueAt instead of implicitly replaying its previous occurrence. A future dueAt can be retained when re-enabling.
 
-Model saveMailbox validates the prepared connection and CAS before authorization. New accounts, credential changes, grant changes, re-enabling and server/identity/TLS changes pass independent high-risk safety review; ordinary rename, notify/hint or disabling edits retain routine execution. After review the host rechecks the previous connection configuration and revision (excluding background lastSyncAt/lastError); an intervening edit or another creator of the same id requires reload. Safety approval never replaces account permission validation.
+saveMailbox validates the prepared connection, account grants and CAS before saving. After preparation the host rechecks the previous connection configuration and revision (excluding background lastSyncAt/lastError); an intervening edit or another creator of the same id requires reload. Account permission validation remains required for new accounts, credentials, grants, re-enabling and server/identity/TLS changes.
 
 ## 设计初衷（2026-10-26 与用户定稿）
 
 > 依据 campaign-intent-drafts/D10-D14.md 草案定稿（用户 2026-10-26「不抽查直接定稿」）；歧义点处置：22 项卡片决策＋长尾按草案推荐，明细见专项账本「意图定稿决策」节。
 
 - 为谁/什么场景：调度 AI 的手机应用（待办/提醒/IMAP 邮箱/RSS/飞书短信），人与 AI 操作同一份持久数据；host.apps.run 为调度专用，Worker 不开放；已有手机飞书连接保留独立 profile，通过统一 Channel 读取和授权。
-- 为什么这样设计：持久事务+CAS+outbox 三态独立（同步/通知/已读/已处理分别记账）；发送 requestId 幂等、uncertain 不自动重发需核对远端；外部内容一律非可信 data 不扩权限；安装/启用/邮箱凭据高危改动走安全审批门且审批后 CAS 复核；凭据 safeStorage 加密、后端不可用拒存绝不降明文。
+- 为什么这样设计：持久事务+CAS+outbox 三态独立（同步/通知/已读/已处理分别记账）；发送 requestId 幂等、uncertain 不自动重发需核对远端；外部内容一律非可信 data 不扩权限；安装/启用/邮箱配置继续验证定义、账户权限及 CAS；凭据 safeStorage 加密、后端不可用拒存绝不降明文。
 - 明确不做：短信不是运营商 SMS；不建第二份日历数据；宿主关闭期间消息不承诺补收；无离线云执行承诺；附件下载/发送、完整邮件线程、邮箱 OAuth 等扩展项已记录在实施计划（路线图，非歧义）。
 - 歧义点：自定义 App 能力边界——sandbox iframe 禁网络/无任意后端 JS/无原生能力，完整权限程序归受信任扩展——A=长期锁定（受控 App 永不获得网络与任意后端，静态样式检查只管视觉不放开 JS）／B=未来开放分级权限。推荐 A——「业务写操作保留在宿主命令按钮」的信任模型依赖此边界，放开需重设计权限面。

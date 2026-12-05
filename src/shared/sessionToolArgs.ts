@@ -1,14 +1,20 @@
-/** Explicit modes are strict; omitted modes retain the legacy target-based behavior. */
+/** Explicit modes and run filters are strict; other calls retain legacy target-based behavior. */
 export function validateObserveMode(args: Record<string, unknown>): void {
-  if (args.mode === undefined) return;
-  if (args.mode !== 'directory' && args.mode !== 'detail') throw new Error('mode must be directory or detail.');
+  const workflowRunId = args.workflowRunId;
+  if (workflowRunId !== undefined && (typeof workflowRunId !== 'string' || !workflowRunId.trim())) {
+    throw new Error('workflowRunId must be a non-empty string.');
+  }
+  if (args.mode === undefined && workflowRunId === undefined) return;
   const target = Boolean(String(args.sessionId ?? '').trim() || String(args.externalSessionId ?? '').trim());
-  if (args.mode === 'detail' && !target) throw new Error('detail requires sessionId or externalSessionId.');
-  const incompatible = args.mode === 'directory'
+  const inferredMode = target ? 'detail' : 'directory';
+  const mode = args.mode === undefined ? inferredMode : args.mode;
+  if (mode !== 'directory' && mode !== 'detail') throw new Error('mode must be directory or detail.');
+  if (mode === 'detail' && !target) throw new Error('detail requires sessionId or externalSessionId.');
+  const incompatible = mode === 'directory'
     ? ['sessionId', 'externalSessionId', 'includeGit', 'includeHistory', 'historyLimit', 'facts']
-    : ['includeArchived', 'includeShell', 'archivedOnly', 'lastUsedBefore', 'nameContains', 'shortId', 'worktreePath', 'limit', 'offset'];
+    : ['includeArchived', 'includeShell', 'archivedOnly', 'lastUsedBefore', 'nameContains', 'shortId', 'worktreePath', 'workflowRunId', 'limit', 'offset'];
   const keys = incompatible.filter(key => args[key] !== undefined);
-  if (keys.length) throw new Error(`${args.mode} does not accept: ${keys.join(', ')}.`);
+  if (keys.length) throw new Error(`${mode} does not accept: ${keys.join(', ')}.`);
 }
 
 /** Translate unambiguous model-facing offsets into the existing mailbox contract. */

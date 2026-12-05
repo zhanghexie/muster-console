@@ -17,7 +17,7 @@
 - **面板工具**：模型面只有 `host.panel.run`（action = list/open/split/focus/close）。`host.panel.open` 的 `kind` 判别仍保留在内部真源，`run` 的 `params` 按真实 action 用 `assertToolArguments` 校验完整分支；`split` 与 `close` 支持按右侧标签 ID 布局、按格位收起和解散分屏，`list` 返回右侧分屏快照。参数说明见 `~/.muster/skills/panel/SKILL.md`。
 - **GitHub 工具**：`host.github.run` 在调度及 GUI、ACP、PTY preset 注册。动作按实际的读取或编辑档执行，使用调用方工作区与 GitHub App 授权，确认后才能开 PR 或发评审。见 [GitHub PR 创建与审查](pr-loop.md#agent-调用)。
 - **MCP 中转**：第三方 MCP server 经常驻 `host.mcp.search` / `host.mcp.call` 两工具走宿主中转（McpHub 唯一出口）。搜索默认给摘要，按需请求参数 schema。调用可传 `resultPaths`，在进入模型上下文前筛选 JSON 结果字段。见 [MCP 设置](mcp-settings.md#连接与诊断)。
-- **执行路由**：run 入口按 action 展开真实目标再执行——GUI 面在 `agentSession/tools/catalogHostTools.ts`、Shell API 在 `protocol/shellApi.ts`、调度面（piProvider 直调 `executeTool`）在 `capabilities/executor.ts` 内展开（同一 `runRouter`/`runFactory` 机制）。身份绑定、dangerous 独立安全审核门、取消信号、使用统计（按真实 action 记录）都落在真实目标上。
+- **执行路由**：run 入口按 action 展开真实目标再执行——GUI 面在 `agentSession/tools/catalogHostTools.ts`、Shell API 在 `protocol/shellApi.ts`、调度面（piProvider 直调 `executeTool`）在 `capabilities/executor.ts` 内展开（同一 `runRouter`/`runFactory` 机制）。身份绑定、权限与直接人工确认、取消信号、使用统计（按真实 action 记录）都落在真实目标上。
 - **权限**：`agentSession/tools/policy.ts` 先展开 run 入口，再按真实目标校验。Core 与内置调度应用自己的权限档。外部 Harness 的原生审批由引擎协议提供，宿主保留工具身份、范围、显式规则和业务授权。未知 action 与无效参数返回可纠正的错误。
 - **GUI 统一网关**：`tools/identity.ts` 和 `tools/gateway.ts` 将实际工具快照绑定到主进程的会话与目录，检查名称冲突、公开 schema、权限和审批后的状态/回合；catalog 结果按 `ok` 投影，不把失败标为成功。内置 Pi、Claude、Cursor、ACP/Codex MCP 和 Muse MCP 复用，原生工具是否经宿主审批仍由引擎能力决定。
 - GUI网关将可信请求ID与宿主turn放入toolInvocation异步作用域，调度Pi传SDK原始tool ID。合并动作继承原调用因果，模型参数不能覆盖；后台脱离调用链时清除来源，语义日志保留来源且不把它混入邮件去重集合。
@@ -101,15 +101,13 @@ GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目�
 
 Worker 用 `asSubagent:true` 绑定父会话，可选 `inherit:true` 复用兼容的启动设置。选择不同 Harness 的子代理时传精确 `targetRef`，宿主复核 Muster Core 父会话处于「完全访问」，目标采用其常规启动权限。同源同 Harness 的外部 GUI 使用父会话最新已确认且可传递的原生设置，CLI 使用自身原生配置。创建复用跨平台宿主服务，见 [Worker 自动派活](worker-routing.md)。
 
-## 安全审核执行门
+## 权限与人工确认执行门
 
-`executor.ts` 在 X.run 展开后把真实 action、完整参数和调用取消信号交给 `safety/bindings.ts`。普通能力沿用既有授权，高危动作先走独立审核，疑点/失败才调用原确认 UI。`approval=auto`、模型参数和历史 always 规则不能跳过本次审核；readonly、目录范围和账户权限检查仍由原执行面拒绝。
+`executor.ts` 在 X.run 展开后按真实 action 执行身份、只读、目录范围、工作区工具规则及取消检查。各业务入口执行自己的人工确认和参数复核。
 
-扩展创作首信任与 dangerous 调用共用一次审核。`extensions.create/write/submit` 的代码信任由 host 在写入与语法验证后审核准确包内容，审核通过才发布到源码布局。完整证据超预算时说明原因并转原有人审，返回后仍重新校验精确指纹。
+工作流首次或变更版本要求人工确认准确指纹。未知扩展在清单和语法校验后直接请求整包人工确认，确认后复核指纹再发布。合入按工作区自动合入设置或逐单人工确认执行，写入前核对候选与目标 SHA；永久删除确认绑定具体目标；非空浏览器上传确认绑定读取范围、文件快照和页面目标。App 定义与邮箱配置沿用业务校验、账户权限和并发版本保护。
 
-定向回归：`test/capability-safety-gates.mjs`、`test/gui-worker-safety-gates.mjs`。本轮子代理只编写用例，统一执行结果由根代理提供；未宣称真实模型或任何平台真机通过。
-
-调度 Pi 原生文件/Shell 的 `directoryExtension` 是独立于 Catalog 的可信入口，审核调用显式包 `runAsSchedulerTool`。安全绑定因此捕获调度桶、Pi 会话与 streamingAssistant；审核后再次检查同一生命周期和目录快照，stop/clear/换轮后的 allow 不可执行。`test/scheduler-native-safety-gates.mjs` 用真实安全服务与生命周期捕获验证正常通过、stop、clear、替换 assistant 四条路径，独立 reviewer 为离线 fixture，待根代理统一运行。
+调度 Pi 原生文件/Shell 与 Catalog 各自保留身份和生命周期校验；stop、clear、换轮或目录快照失效不能复用旧操作。
 
 `memory.search` / `memory.list` 返回有界摘要，`memory.get`按ID与版本分段读取详情和证据；`memory.journal`记录工作、`memory.journalGet`读取原日志，`memory.correct`和`memory.correctionStatus`处理纠错。`memory.confirm`仅在可信交互轮次验证用户原话后确认现有版本。GUI与PTY按已有宿主身份调用读、note、日志及纠错工具，确认与显式记住只开放可信 GUI（含 ACP）及交互调度回合；不创建 memory.run。用法统一指向`~/.muster/skills/memory/SKILL.md`。
 

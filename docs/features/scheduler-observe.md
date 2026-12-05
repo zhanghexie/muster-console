@@ -6,6 +6,10 @@ sessions.observe 支持显式 mode=directory/detail：directory 只接受列表�
 
 工作流派发的 Worker 在目录和详情中带 `workflow`。`runId` 是实际所属运行，`graphId` 是定义 ID，`nodeId`、`roleId`、`attemptId` 表示派活时的节点、角色和尝试。有界重复的新会话带每轮的尝试 ID。早期会话可能只保存了 `runId`，单会话详情可从保留的图快照补齐可核实的定义、节点和角色。普通子代理仍用 `parentSessionId` 表达会话父子关系。用 `host.workflow.run` 的 `get` 动作查询关联运行及节点产物。显式配置了档位或模型的工作流 Worker 也返回既有 `routing` 回执。[图工作流](workflow-graphs.md)
 
+`host.sessions.observe({ mode: "directory", workflowRunId: assignment.runId })` 分页列出实际归属该运行的会话。按完整运行 ID 精确匹配，兼容只保存旧工作流运行标识的会话，并继续应用工作区及归档筛选。调用者可按节点 ID 查找队友的会话 ID，按尝试 ID 核对重试记录，读取共享摘要了解进展。翻页时保留原筛选并传入 `offset: nextOffset`。
+
+单会话详情可通过 `delivery` 查询本次派活的交付证据。已保存的交付邮件有邮件 ID、工作区和保存时间，已发布的工作流产物有运行、节点与尝试 ID，回合状态单独记录结束时间、回复 ID 与完成、失败、超时或取消。收件人可按邮件 ID 读取正文。配置了路由的 Worker 详情还提供 `routing.candidateDiagnostics` 和最近的 `routeAttempts`，目录提供路由概况。[派活回执](worker-inject.md)
+
 `lastReply.text` 仅投影正文。工具或思考片段前后的正文保持段落边界，不泄露被跳过的内容；连续相邻正文片段仍按流式文本原样拼接，已有段落换行不会重复补齐。GUI 与调度使用同一观察格式，截断及 `totalChars` 按最终投影文本计算；不改变引擎输入、聊天转写或全局复制文本的拼接规则。回归见 `test/sessions-observe.mjs`。
 
 调度详情的最近回复通过每页 120 条范围从尾部查找，不创建执行桶、不调用 `Store.loadChat`。保持最近已结束回复优先于更新但无结束证据的旧片段；没有已结束回复时回退最近可用旧片段。首尾时间单独读取必要范围；若历史一直没有已结束回复，查找可能遍历全部页，但只保留当前页和一个候选回复。只查 busy、不请求回复的冷会话不读正文。

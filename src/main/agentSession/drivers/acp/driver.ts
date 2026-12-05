@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { normalizeContextUsage } from '../../../../shared/guiContextUsage';
 import { ConnectionCleanupError } from '../../host/retirement';
 import { spawnOwnedProcess } from '../../process/owner';
@@ -421,7 +421,7 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
     const rpc = transport.rpc;
     const secrets = collectEnvSecrets(process.env);
     if (gateway?.token) secrets.push(gateway.token);
-    const diagnostic = (message: string): string => redactSafetyText(message, secrets).slice(0, 800);
+    const diagnostic = (message: string): string => redactSecrets(message, secrets).slice(0, 800);
     rpc.on('stderr', (t: string) => log('warn', `acp stderr: ${diagnostic(t).slice(0, 400)}`));
 
     // 禁止用 resumeToken 冒充本进程已建立的 session：agent 未声明 loadSession

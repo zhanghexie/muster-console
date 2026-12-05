@@ -127,13 +127,6 @@ const api = {
     copyIssueBody: (id: string, revision: number): Promise<void> => ipcRenderer.invoke('feedback:copyIssueBody', id, revision),
     reconcile: (id: string, revision: number, returnToDraft?: boolean): Promise<import('../shared/feedback').FeedbackSnapshot> => ipcRenderer.invoke('feedback:reconcile', id, revision, returnToDraft)
   },
-  safety: {
-    snapshot: (workspaceId: string): Promise<import('../shared/safety').SafetySnapshot> => ipcRenderer.invoke('safety:snapshot', workspaceId),
-    send: (workspaceId: string, text: string, requestId?: string): Promise<import('../shared/safety').SafetySnapshot> => ipcRenderer.invoke('safety:send', workspaceId, text, requestId),
-    stop: (workspaceId: string): Promise<void> => ipcRenderer.invoke('safety:stop', workspaceId),
-    clear: (workspaceId: string): Promise<import('../shared/safety').SafetySnapshot> => ipcRenderer.invoke('safety:clear', workspaceId),
-    setRuleEnabled: (workspaceId: string, ruleId: string, enabled: boolean, revision: number): Promise<import('../shared/safety').SafetySnapshot> => ipcRenderer.invoke('safety:setRuleEnabled', workspaceId, ruleId, enabled, revision)
-  },
   agentApps: {
     snapshot: (workspaceId: string): Promise<AppSnapshot> => ipcRenderer.invoke('agentApps:snapshot', workspaceId),
     query: (workspaceId: string, query: AppQuery): Promise<AppCallResult> => ipcRenderer.invoke('agentApps:query', workspaceId, query),
@@ -225,6 +218,8 @@ const api = {
     deselect: (id: string): Promise<boolean> => ipcRenderer.invoke('sessions:deselect', id),
     touchUsed: (id: string) => ipcRenderer.send('sessions:touch-used', id),
     archivedTerminalHistory: (id: string): Promise<string> => ipcRenderer.invoke('sessions:archivedTerminalHistory', id),
+    readWorkerDeliveryReport: (sessionId: string, messageId: string): Promise<{ subject?: string; text: string }> =>
+      ipcRenderer.invoke('sessions:readWorkerDeliveryReport', sessionId, messageId),
     deletePreview: (id: string): Promise<import('../shared/sessionLifecycle').SessionDeletePreview> => ipcRenderer.invoke('sessions:deletePreview', id),
     previewArchiveDelete: (id: string, workspaceId: string): Promise<import('../shared/sessionLifecycle').SessionDeletePreview> =>
       ipcRenderer.invoke('sessions:previewArchiveDelete', id, workspaceId),
@@ -793,6 +788,16 @@ const api = {
   inboundMcp: {
     status: (): Promise<import('../shared/inboundMcp').InboundMcpSetupStatus> => ipcRenderer.invoke('inboundMcp:status'),
     install: (): Promise<import('../shared/inboundMcp').InboundMcpSetupStatus> => ipcRenderer.invoke('inboundMcp:install')
+  },
+  mobileRemote: {
+    status: (): Promise<import('../shared/mobileRemoteAccess').MobileRemoteStatus> =>
+      ipcRenderer.invoke('mobileRemote:status'),
+    saveRendezvous: (change: import('../shared/mobileRemoteAccess').MobileRendezvousChange | null): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:saveRendezvous', change),
+    createInvite: (): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ invite: import('../shared/mobileRemoteAccess').MobilePairingInvite }>> =>
+      ipcRenderer.invoke('mobileRemote:createInvite'),
+    revoke: (id: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:revoke', id)
   },
   webAccess: {
     status: (): Promise<import('../shared/webAccess').WebAccessStatusInfo> =>

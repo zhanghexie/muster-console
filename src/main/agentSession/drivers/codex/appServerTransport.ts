@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { GuiDriverConnectInput, GuiUserQuestionRequest } from '../../types';
 import type { CodexClientHandle, CodexInput, CodexThreadHandle, CodexThreadOptions, CodexTurnOptions } from './protocol';
@@ -14,7 +15,7 @@ import { boundedAcpRequest } from '../../processReclamation';
 import { genericWorkerEnvironment } from '../../process/workerEnvironment';
 import { AsyncEventQueue } from '../eventQueue';
 import { evaluateNativeToolBoundary } from '../../tools/policy';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { CodexAppServerEventMapper } from './appServerEvents';
 import { normalizeContextUsage } from '../../../../shared/guiContextUsage';
 import type { CodexDesktopDelivery } from './desktopDelivery';
@@ -35,6 +36,14 @@ const str = (v: unknown): string => typeof v === 'string' ? v : '';
 const keyOf = (id: RpcId): string => `${typeof id}:${String(id)}`;
 const maxFrame = 1024 * 1024;
 const maxPending = 64;
+const ignoredNotificationMethods = ['rawResponseItem/completed', 'rawResponse/completed', 'turn/diff/updated'];
+const resumeWaitsMs = [0, 500, 1000, 2000, 3000];
+
+class CodexContinuationPending extends Error {
+  constructor() {
+    super(t('Codex 正在处理原会话的回合。请等这轮结束后在集序重试。'));
+  }
+}
 
 export interface CodexAppServerClientOptions {
   executable: string;
@@ -55,19 +64,25 @@ export interface CodexAppServerClientOptions {
 async function forkLockedThread(request: CodexRpcRequest, sourceId: string, settings: Obj,
   created: (threadId: string) => void, warn: (error: unknown) => void): Promise<{ result: Obj; stagingId?: string }> {
   const latestTurn = async (threadId: string): Promise<Obj> => {
-    const result = obj(await request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }));
+    const result = obj(await request('thread/turns/list', { threadId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' }, 5000));
     return Array.isArray(result.data) ? obj(result.data[0]) : {};
   };
   const savedTurn = await latestTurn(sourceId);
-  if (savedTurn.status === 'inProgress') {
-    throw new Error(t('Codex 正在处理原会话的回合。请等这轮结束后在集序重试。'));
-  }
+  if (savedTurn.status === 'inProgress') throw new CodexContinuationPending();
   const historyError = () => new Error(t('Codex 无法确认续聊线程的历史。请在集序重试。'));
   const lastTurnId = str(savedTurn.id);
   if (!lastTurnId || !['completed', 'failed', 'interrupted'].includes(str(savedTurn.status))) throw historyError();
-  const result = obj(await request('thread/fork', {
-    ...settings, threadId: sourceId, lastTurnId, excludeTurns: true, deferGoalContinuation: true
-  }));
+  let result: Obj;
+  try {
+    result = obj(await request('thread/fork', {
+      ...settings, threadId: sourceId, lastTurnId, excludeTurns: true, deferGoalContinuation: true
+    }));
+  } catch (error) {
+    if (error instanceof CodexRpcError && error.message === `lastTurnId '${lastTurnId}' identifies an in-progress turn`) {
+      throw new CodexContinuationPending();
+    }
+    throw error;
+  }
   const fork = obj(result.thread);
   const forkId = str(fork.id);
   if (!forkId || forkId === sourceId || fork.forkedFromId !== sourceId || fork.ephemeral !== false) throw historyError();
@@ -134,7 +149,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
   const workerPath = codexWorkerAsset('native-worker.mjs', limits.workerPath);
   const mcpEnv = obj(obj(obj(options.hostMcpConfig.mcp_servers).muster).env);
   const secrets = [...collectEnvSecrets(options.env), ...collectEnvSecrets(mcpEnv)];
-  const clean = (value: unknown): string => redactSafetyText(value instanceof Error ? value.message : String(value), secrets).slice(0, 1600);
+  const clean = (value: unknown): string => redactSecrets(value instanceof Error ? value.message : String(value), secrets).slice(0, 1600);
   const thread = (initialId: string | null, settings: CodexThreadOptions = {}): CodexThreadHandle => {
     let boundId = initialId;
     let supervisor: CodexProcessSupervisor | undefined;
@@ -345,7 +360,10 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
               if (id && p.threadId === id) observeSettings(obj(p.threadSettings));
               return;
             }
-            if (!turnId && submitted && (/^(turn|item|mcpServer|serverRequest)\//.test(method) || method === 'thread/tokenUsage/updated')) {
+            // A native error can arrive before the start reply binds the turn.
+            // Buffer it with preceding item events so delivery settles in wire order.
+            if (!turnId && submitted && (method === 'error' ||
+                /^(turn|item|mcpServer|serverRequest)\//.test(method) || method === 'thread/tokenUsage/updated')) {
               const size = Buffer.byteLength(JSON.stringify(message));
               if (early.length >= 512 || earlyBytes + size > 4 * maxFrame) throw new Error('Codex 回合关联缓冲超限');
               early.push(message); earlyBytes += size; return;
@@ -445,10 +463,11 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
             await owner.ready;
             if (turn.signal?.aborted || owner.state !== 'ready') throw new Error('Codex 工作进程已停止');
             assertWorktreeExecutionCurrent(isolated);
-            child.stdin.write(JSON.stringify({ type: 'run-app-server', executable: options.executable, cwd: settings.workingDirectory, env: options.env }) + '\n');
+            child.stdin.write(JSON.stringify({ type: 'run-app-server', executable: options.executable, cwd: settings.workingDirectory,
+              env: options.env, ignoredNotificationMethods }) + '\n');
             bootstrap = (async () => {
               const init = obj(await request('initialize', { clientInfo: { name: 'muster_workbench', title: 'muster Workbench', version: '0.1.31' },
-                capabilities: { experimentalApi: true } }));
+                capabilities: { experimentalApi: true, optOutNotificationMethods: ignoredNotificationMethods } }));
               if (!sameCodexHome(init.codexHome, options.env)) throw new Error('Codex 会话存储位置不一致，无法安全恢复');
               write({ method: 'initialized', params: {} });
               const fragment = options.hostMcpConfig, servers = obj(fragment.mcp_servers), muster = obj(servers.muster);
@@ -461,21 +480,32 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
                 ...(settings.model ? { model: settings.model } : {}) };
               const sourceId = id;
               const commitRecovery = options.onThreadRecovered;
-              let threadResult: Obj;
               let stagingId: string | undefined;
-              try {
-                threadResult = obj(await request(sourceId ? 'thread/resume' : 'thread/start', sourceId ? { ...base, threadId: sourceId, excludeTurns: true }
-                  : { ...base, ...(options.ephemeral ? { ephemeral: true } : {}) }));
-              } catch (error) {
-                if (!sourceId || !commitRecovery || !(error instanceof CodexRpcError) || error.code !== -32600 ||
-                    !error.message.endsWith(`thread ${sourceId} already has an active writer`)) throw error;
-                const recovery = await forkLockedThread(request, sourceId, base,
-                  threadId => unboundForks.push(threadId),
-                  error => options.host.log('warn', `Codex continuation visibility could not be confirmed: ${clean(error)}`));
-                threadResult = recovery.result;
-                stagingId = recovery.stagingId;
-                unboundSource = sourceId;
-              }
+              const openThread = async (): Promise<Obj> => {
+                if (!sourceId) return obj(await request('thread/start', { ...base, ...(options.ephemeral ? { ephemeral: true } : {}) }));
+                for (const waitMs of resumeWaitsMs) {
+                  if (waitMs) await delay(waitMs, undefined, { signal: turn.signal });
+                  try {
+                    return obj(await request('thread/resume', { ...base, threadId: sourceId, excludeTurns: true }, waitMs ? 5000 : undefined));
+                  } catch (error) {
+                    if (!commitRecovery || !(error instanceof CodexRpcError) || error.code !== -32600 ||
+                        !error.message.endsWith(`thread ${sourceId} already has an active writer`)) throw error;
+                  }
+                  try {
+                    const recovery = await forkLockedThread(request, sourceId, base,
+                      threadId => unboundForks.push(threadId),
+                      error => options.host.log('warn', `Codex continuation visibility could not be confirmed: ${clean(error)}`));
+                    stagingId = recovery.stagingId;
+                    unboundSource = sourceId;
+                    return recovery.result;
+                  } catch (error) {
+                    if (!(error instanceof CodexContinuationPending)) throw error;
+                    if (!waitMs) options.host.log('info', 'Waiting for the original Codex turn before continuing.');
+                  }
+                }
+                throw new CodexContinuationPending();
+              };
+              const threadResult = await openThread();
               const remote = str(obj(threadResult.thread).id);
               if (!remote || (sourceId && remote !== sourceId && !unboundSource)) throw new Error('Codex 恢复返回了不匹配的会话标识');
               assertIsolatedCwd(threadResult.cwd);

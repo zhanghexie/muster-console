@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { LogicalChannel, LogicalChannelSource } from '../../src/shared/messagingChannels';
 import { ChannelsSettingsPanel } from '../../src/renderer/src/components/settings/ChannelsSettingsPanel';
 import { ChannelRemoteInput } from '../../src/renderer/src/components/settings/ChannelRemoteInput';
@@ -47,7 +47,6 @@ function fixtures() {
         grant.remote = { ready: false, boundUsers: [], binding: { code: '123456', expiresAt: Date.now() + 60_000 } }; value = grant.remote; break;
       }
       case 'remote.status': value = selected!.sources.find(grant => grant.sourceId === payload.sourceId)!.remote; break;
-      case 'diagnostics': value = { received: 1, remoteHandled: 0, sent: 0, failed: 1, unknown: 0, stages: { receive: 1, authorized: 0, routed: 0, reply: 0, failure: 1 }, lastStage: { stage: 'failure', at: 1, reason: 'sender-not-authorized' } }; break;
       default: throw Error(`Unmocked ${method}`);
     }
     return { ok: true as const, value: structuredClone(value) };
@@ -91,14 +90,17 @@ it('changes per-source permissions and removes only the selected source', async 
   expect(calls.some(call => call.method === 'remove')).toBe(false);
 });
 
-it('authorizes global remote input without a fixed workspace or target and exposes actual diagnostic failures', async () => {
+it('keeps remote input focused on operator authorization', async () => {
   const { calls } = fixtures();
   render(<ChannelRemoteInput />);
   await screen.findByText('全局工作台');
   expect(screen.queryByRole('button', { name: '输入发送到' })).toBeNull();
   expect(screen.queryByText('模型与思考强度')).toBeNull();
-  expect(screen.getByText('/ws')).toBeTruthy();
-  expect(screen.getByText('/bind')).toBeTruthy();
+  for (const text of [
+    '授权后可远程切换所有工作区和绑定会话；无需先为工作区绑定 Channel。',
+    '使用目标会话的模型、思考强度和上下文。',
+    '/ws', '/s', '/bind', '/unbind', '收发诊断'
+  ]) expect(screen.queryByText(text)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '启用并验证操作人' }));
   await screen.findByText('123456');
   const update = calls.findIndex(call => call.method === 'sources.update');
@@ -107,12 +109,10 @@ it('authorizes global remote input without a fixed workspace or target and expos
   expect(calls[update].payload).toEqual({ channelId: 'project', sourceId: 'wx', remoteTarget: { kind: 'workbench' } });
   expect(calls[begin].payload).toEqual({ channelId: 'project', sourceId: 'wx' });
   expect(calls.some(call => call.method === 'targets.list' || call.method.startsWith('bindings.'))).toBe(false);
-  fireEvent.click(screen.getByText('收发诊断'));
-  expect(await screen.findByText('处理说明：此操作人尚未授权，请在当前对话完成验证码验证。')).toBeTruthy();
-  expect(within(screen.getByText('回复已送达').parentElement!).getByText('0')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: '停用远程输入' }));
   await screen.findByText('远程输入已停用，Channel 收件继续可用。');
   expect(calls.some(call => call.method === 'sources.remove')).toBe(false);
+  expect(calls.some(call => call.method === 'diagnostics')).toBe(false);
 });
 
 it('keeps the global catalog and unfinished name when the desktop switches workspaces', async () => {

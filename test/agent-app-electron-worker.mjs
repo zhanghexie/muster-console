@@ -18,7 +18,7 @@ try {
     const {AgentAppsServiceClient}=require(${JSON.stringify(client)});
     (async()=>{
       assert.ok(process.versions.electron);
-      const service=new AgentAppsServiceClient(${JSON.stringify(worker)},{root:path.join(${JSON.stringify(folder)},'data'),workspaces:()=>['fixture'],emit:()=>{},encrypt:v=>v,decrypt:v=>v,confirmSend:async()=>false,deliver:async()=>({muted:true}),connectors:{feed:async()=>[],sync:async()=>({records:[],cursor:{}}),send:async()=>({messageId:'fake'}),test:async()=>{},listFeishuChats:async()=>({chats:[]})}});
+      const service=new AgentAppsServiceClient(${JSON.stringify(worker)},{root:path.join(${JSON.stringify(folder)},'data'),workspaces:()=>['fixture'],emit:()=>{},encrypt:v=>v,decrypt:v=>v,deliver:async()=>({muted:true}),connectors:{feed:async()=>[],sync:async()=>({records:[],cursor:{}}),send:async()=>({messageId:'fake'}),test:async()=>{},listFeishuChats:async()=>({chats:[]})}});
       try {await service.start();assert.equal((await service.snapshot('fixture')).apps.length,4);await service.execute('fixture',{appId:'tasks',commandId:'create',params:{values:{title:'fixture'}}},{kind:'human',runId:'fixture'});assert.equal((await service.query('fixture',{appId:'tasks'})).total,1);} finally {await service.stop();}
       console.log('electron worker SQLite passed');
     })().catch(error=>{console.error(error);process.exitCode=1});

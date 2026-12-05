@@ -12,6 +12,7 @@ import { assertSessionTargetCurrent, legacySessionSourceRoot, resolveSessionTarg
 import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
 import { optionObject, optionText, readTargetConfig, readWorkerNativeCatalog, validateWorkerConfig, WorkerOptionError } from './workerRoutingCatalog';
 import { cooldownFor, publishWorkerRoutingChanged, resetWorkerCooldown } from './workerRoutingPolicy';
+import { workerSettingsCandidateError } from './workerCandidateDiagnostics';
 import { serializeWorkerModelMentions, workerModelMentions, type WorkerModelMentionRecipient } from '../../shared/workerModelMention';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 
@@ -272,32 +273,35 @@ export async function saveWorkerRoutingSettings(ctx: AppContext, target: Session
   const config = parseWorkerRoutingConfig(input.config, previous.config.tiers);
   if (previous.config.revision !== config.revision) throw staleSettings();
   const members = config.tiers.flatMap(tier => tier.members);
-  if (layer === 'global' && members.some(member => member.crossHarness)) {
-    throw new WorkerOptionError('Cross-Harness permission approval is available only in workspace routing settings.');
-  }
   const previousMembers = new Map(previous.config.tiers.flatMap(tier => tier.members).map(member => [member.id, member]));
   for (const member of members) {
-    const existing = previousMembers.get(member.id);
-    const unchanged = !!existing && JSON.stringify(existing.config) === JSON.stringify(member.config);
-    const pendingConsent = member.crossHarness && !member.crossHarness.binding ? member.crossHarness : undefined;
-    if (member.crossHarness?.binding && (!unchanged || JSON.stringify(member.crossHarness) !== JSON.stringify(existing?.crossHarness))) {
-      throw new WorkerOptionError('The Worker candidate or its permissions changed. Confirm its native permissions again.');
-    }
-    if (!unchanged || (member.enabled && !existing?.enabled) || pendingConsent) {
-      const model = member.config.surface === 'gui' ? member.config.model?.modelId : member.config.cliLaunchOptions?.model;
-      if (!model) throw new WorkerOptionError('Choose a concrete model from the Harness catalog before saving the pool member.');
-      const validated = await validateWorkerConfig(ctx, target, member.config, true);
-      member.config = validated.config;
-      if (pendingConsent) {
-        if (member.config.surface !== 'gui' || member.config.runtimeId !== 'codex-gui' || !ctx.agentSessions) {
-          throw new WorkerOptionError('This Harness cannot verify its native permissions for a running Worker handoff.');
-        }
-        const nativeConfig = pendingConsent.nativeConfig;
-        const snapshot = await ctx.agentSessions.captureWorkerPermission({ runtime: member.config.runtimeId, cwd: target.sourceRoot.cwd,
-          workspaceId: target.workspaceId, sourceRoot: target.sourceRoot }, nativeConfig);
-        if (!/^[0-9a-f]{64}$/.test(snapshot)) throw new WorkerOptionError('The Harness did not confirm a native permission snapshot.');
-        member.crossHarness = { nativeConfig, binding: crossHarnessBinding(target, member.id, validated.fingerprint, nativeConfig, snapshot) };
+    const tier = config.tiers.find(item => item.members.includes(member))!;
+    try {
+      if (layer === 'global' && member.crossHarness) throw new WorkerOptionError('Cross-Harness permission approval is available only in workspace routing settings.');
+      const existing = previousMembers.get(member.id);
+      const unchanged = !!existing && JSON.stringify(existing.config) === JSON.stringify(member.config);
+      const pendingConsent = member.crossHarness && !member.crossHarness.binding ? member.crossHarness : undefined;
+      if (member.crossHarness?.binding && (!unchanged || JSON.stringify(member.crossHarness) !== JSON.stringify(existing?.crossHarness))) {
+        throw new WorkerOptionError('The Worker candidate or its permissions changed. Confirm its native permissions again.');
       }
+      if (!unchanged || (member.enabled && !existing?.enabled) || pendingConsent) {
+        const model = member.config.surface === 'gui' ? member.config.model?.modelId : member.config.cliLaunchOptions?.model;
+        if (!model) throw new WorkerOptionError('Choose a concrete model from the Harness catalog before saving the pool member.');
+        const validated = await validateWorkerConfig(ctx, target, member.config, true);
+        member.config = validated.config;
+        if (pendingConsent) {
+          if (member.config.surface !== 'gui' || member.config.runtimeId !== 'codex-gui' || !ctx.agentSessions) {
+            throw new WorkerOptionError('This Harness cannot verify its native permissions for a running Worker handoff.');
+          }
+          const nativeConfig = pendingConsent.nativeConfig;
+          const snapshot = await ctx.agentSessions.captureWorkerPermission({ runtime: member.config.runtimeId, cwd: target.sourceRoot.cwd,
+            workspaceId: target.workspaceId, sourceRoot: target.sourceRoot }, nativeConfig);
+          if (!/^[0-9a-f]{64}$/.test(snapshot)) throw new WorkerOptionError('The Harness did not confirm a native permission snapshot.');
+          member.crossHarness = { nativeConfig, binding: crossHarnessBinding(target, member.id, validated.fingerprint, nativeConfig, snapshot) };
+        }
+      }
+    } catch (error) {
+      throw workerSettingsCandidateError(error, tier, tier.members.indexOf(member) + 1, member);
     }
   }
   assertSettingsCurrent(ctx, target, layer, expectedVersion);
@@ -413,13 +417,14 @@ export function assertWorkerRouteCurrent(ctx: AppContext, target: SessionTarget,
   }
 }
 
-export function workerRouteReceipt(state: WorkerRouteState): WorkerRouteReceipt {
+export function workerRouteReceipt(state: WorkerRouteState, includeDiagnostics = true): WorkerRouteReceipt {
   const current = state.attempts.at(-1);
   const lastFailure = state.attempts.slice().reverse().find(attempt => attempt.state === 'failed');
   const resolved: WorkerRouteCandidate | undefined = current && { tierId: current.tierId, tierName: current.tierName, memberId: current.memberId, config: current.config };
   return { requested: 'tierId' in state.plan.requested ? { tierId: state.plan.requested.tierId } : { exact: true },
     state: state.phase, ...(resolved ? { resolved } : {}), attempt: current?.attempt, reason: state.reason ?? current?.reason ?? lastFailure?.reason,
-    nativeConfirmed: current?.nativeConfirmed };
+    nativeConfirmed: current?.nativeConfirmed,
+    ...(includeDiagnostics && state.candidateDiagnostics?.length ? { candidateDiagnostics: state.candidateDiagnostics } : {}) };
 }
 
 /** Last-send validation for persisted/queued composer chips. Ordinary input does no catalog IO. */

@@ -227,7 +227,8 @@ try {
       const guide = fs.readFileSync(path.join(target, skill, 'SKILL.md'), 'utf8');
       assert.doesNotMatch(guide, /^\| `(?:run|tools|invokeTool)` \|/m);
       assert.match(guide, /expectedFingerprint/);
-      assert.match(guide, /retryReview.*scope/);
+      assert.match(guide, /`submit`.*draftId/);
+      assert.doesNotMatch(guide, /retryReview/);
       assert.match(guide, /ma\.tool/);
     }
     for (const dir of domains) {

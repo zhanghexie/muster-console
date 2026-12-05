@@ -43,7 +43,7 @@ try {
   const { resolveLlmConfig, resolveLlmConfigWithReload } = await load('main/config.ts');
   const configFunctions = { resolveLlmConfig, resolveLlmConfigWithReload };
 
-  const names = ['sessionDeliveries', 'sessionRequestCaptures', 'sessionLlmIdentities', 'sessionReasoning', 'reasoningKey', 'activeTurnAborts', 'SETTLE_DRAIN_MS',
+  const names = ['sessionDeliveries', 'sessionRequestCaptures', 'sessionModeTools', 'sessionLlmIdentities', 'sessionReasoning', 'reasoningKey', 'activeTurnAborts', 'SETTLE_DRAIN_MS',
     'turnAbortKey', 'abortPiTurn', 'disposePiSessionResources', 'sessionModelReasoning', 'runPiTurn',
     'createPiSession', 'assertLlmConnectionCurrent', 'runPiProvider', 'runScopedPiProvider',
     'compactOrchestratorSession', 'compactScopedOrchestratorSession'];
@@ -97,6 +97,7 @@ try {
       loadPi: async () => { await hooks.load?.(); return pi; },
       app: { getPath: () => tmp }, userDataStorage: dir => ({ resolve: (_scope, purpose) => path.join(dir, purpose) }),
       bindSchedulerSessionContext: (_config, _manager, context) => context,
+      persistSchedulerConversation() {},
       captureSchedulerWorkspaceContext: () => workspace, beginSchedulerWorkspaceContext: () => () => {},
       assertWorkspaceExecutionContextCurrent() {}, getSchedulerConnectionContext: value => contexts.get(value),
       rememberSchedulerConnectionContext: (value, context) => contexts.set(value, context),

@@ -230,6 +230,7 @@ export interface SessionMeta {
   retainedWorktreeOnly?: boolean;
   worktreeCleanupPending?: boolean;
   workerRouting?: import('./workerRouting').WorkerRouteState;
+  workerDelivery?: import('./workerDelivery').WorkerDeliveryState;
   id: string;
   type: SessionType;
   name: string;
@@ -243,6 +244,8 @@ export interface SessionMeta {
   lastUsedAt?: number;
   /** 最近助手正文的有界预览；正常打开历史时可补齐或刷新。 */
   boardReplyPreview?: string;
+  /** Latest mobile-visible GUI activity. Null records a history with no visible messages. */
+  mobileActivity?: { updatedAt: number; preview: string } | null;
   /** terminal：agent（CLI）或 shell；缺省 agent */
   launchKind?: SessionLaunchKind;
   /** shell 会话：配置档 id */

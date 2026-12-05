@@ -1,5 +1,4 @@
 import { isToolDefHidden, type TurnHiddenTools } from '../../shared/turnVisibility';
-import { safetyRisk } from '../safety/policy';
 import type { ProjectedHostDefinition } from './catalog/hostProjection';
 import type { ExecuteResult } from './executor';
 import { executeProjectedHostCall } from './projectedExecution';
@@ -27,11 +26,6 @@ export async function executeProjectedScheduler(entries: readonly ProjectedHostD
     async authorize(request) {
       if (hidden && (isToolDefHidden({ name: request.source }, hidden) || isToolDefHidden({ name: request.target }, hidden))) {
         throw new Error(`Host tool ${request.target} is hidden for the current turn`);
-      }
-      // All current session setters are routine. If that policy changes, fail before
-      // any field is modified until a multi-operation approval receipt is available.
-      if (name === 'host.sessions.update' && safetyRisk({ action: request.target, args: { ...request.args }, source: 'catalog', workspaceId: '' }) !== 'routine') {
-        throw new Error('Session update requires multi-operation approval');
       }
       return isCurrent;
     },

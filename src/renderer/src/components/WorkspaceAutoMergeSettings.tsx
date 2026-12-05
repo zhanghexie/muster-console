@@ -37,7 +37,7 @@ export function WorkspaceAutoMergeSettings({ workspaceId, active = true, busy }:
     finally { setSaving(false); }
   };
   const labels = {
-    reviewing: t('审核中'),
+    pending: t('准备合入'),
     manual: t('等待人工确认'),
     merged: t('已自动合入'),
     'manual-merged': t('人工确认后合入'),
@@ -45,7 +45,7 @@ export function WorkspaceAutoMergeSettings({ workspaceId, active = true, busy }:
     partial: t('部分仓库已合入')
   };
   return <section className="workspace-auto-merge">
-    <SettingRow title={t('自动合入')} desc={t('允许审核通过的隔离任务自动合入。设置即时生效，关闭后每次合入都需确认。')}>
+    <SettingRow title={t('自动合入')} desc={t('允许调度自动合入已交付的隔离任务。设置即时生效，关闭后每次合入都需确认。')}>
       <Switch label={t('自动合入')} checked={policy?.enabled ?? false} disabled={!active || !policy || saving || busy}
         onChange={next => void save(next)} />
     </SettingRow>

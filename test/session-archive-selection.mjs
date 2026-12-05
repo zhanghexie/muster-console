@@ -192,12 +192,7 @@ try {
     const captured = { workspaceId: 'w', cwd: tmp, roots: [], controlPhysicalPath: sourcePathKey(tmp),
       readableDirectories: [{ path: tmp, physicalPath: sourcePathKey(tmp) }] };
     const ctx = { sessions: service, config: service.config, agentSessions: { entries: new Map(), getWorkspaceContext: () => captured } };
-    const { captureSafetyContext } = require(path.join(root, 'src/main/safety/bindings.ts'));
-    const safetyCurrent = captureSafetyContext(ctx, { actorId: 'worker', workspaceId: 'w' });
-    assert.equal(safetyCurrent(), true);
     ctx.agentSessions.entries.set('worker', { workspaceId: 'w', execution: { id: 'turn' }, activeTurnStartedAt: 1 });
-    const guiSafetyCurrent = captureSafetyContext(ctx, { actorId: 'worker', workspaceId: 'w' });
-    assert.equal(guiSafetyCurrent(), true);
     await runAsAgentSession('worker', async () => {
       const oldScope = uploadScope(ctx);
       const original = service.sessionScopeToken('worker');
@@ -206,15 +201,10 @@ try {
       await Promise.resolve();
       service.setArchived('worker', false);
       assert.notEqual(service.sessionScopeToken('worker'), original);
-      assert.equal(safetyCurrent(), false, 'archive and restore must not revive an earlier safety approval');
-      assert.equal(guiSafetyCurrent(), false, 'the same applies while an agent host entry remains present');
-      assert.equal(captureSafetyContext(ctx, { actorId: 'worker', workspaceId: 'w' })(), true);
       assert.throws(() => oldScope.assertCurrent(), /no longer current/);
       assert.doesNotThrow(() => uploadScope(ctx).assertCurrent());
     });
     service.sessions = [];
-    assert.throws(() => captureSafetyContext(ctx, { actorId: 'worker', workspaceId: 'w' }), /会话不存在/,
-      'a leftover GUI host entry cannot replace the registered session');
   }
   {
     // 真实顺序为 newest → current → next → oldest；内部数组的首行恰好是末尾。

@@ -1,11 +1,11 @@
 import type { FeedbackDraft, FeedbackEntry, FeedbackKind, ManualFeedbackInput } from '../../shared/feedback';
 import { feedbackReadableBody } from '../../shared/feedbackFormatting';
-import { collectEnvSecrets, redactSafetyText } from '../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../redactSecrets';
 
 const FIELDS = ['title', 'area', 'context', 'actual', 'expected', 'steps', 'impact', 'evidence', 'suggestion'] as const;
 
 function cleanField(text: string, secrets: string[]): string {
-  return redactSafetyText(text.trim(), [...secrets])
+  return redactSecrets(text.trim(), [...secrets])
     .replace(/\bglpat-[A-Za-z0-9_-]{16,}\b/g, '***REDACTED***')
     .replace(/<!--\s*muster-feedback:[^>]*-->/gi, '[内部标记已移除]');
 }
@@ -50,7 +50,7 @@ export function cleanManualFeedbackDraft(input: unknown): ManualFeedbackInput {
 export function cleanFeedbackText(input: unknown): { title: string; body: string } {
   if (typeof input !== 'string') throw new Error('反馈内容必须为文字');
   if (input.length > 40_000) throw new Error('反馈内容不能超过 40000 个字符');
-  const text = redactSafetyText(input.replace(/\r\n?/g, '\n'), collectEnvSecrets(process.env))
+  const text = redactSecrets(input.replace(/\r\n?/g, '\n'), collectEnvSecrets(process.env))
     .replace(/\bglpat-[A-Za-z0-9_-]{16,}\b/g, '***REDACTED***')
     .replace(/<!--\s*muster-feedback:[^>]*-->/gi, '[内部标记已移除]').trim();
   const lineEnd = text.indexOf('\n');

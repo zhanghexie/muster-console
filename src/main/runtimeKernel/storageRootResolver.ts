@@ -44,7 +44,7 @@ export type StoragePurpose =
   | 'extension'
   | 'capability-management'
   | 'capability-home'
-  | 'safety'
+  | 'automatic-integration'
   | 'agent-runtimes'
   | 'agent-messages'
   | 'feishu-qr'
@@ -93,7 +93,7 @@ const PURPOSE_SEGMENT: Record<StoragePurpose, string> = {
   'extension': 'extension',
   'capability-management': 'capability-management',
   'capability-home': 'capability-home',
-  'safety': 'safety',
+  'automatic-integration': 'automatic-integration',
   'agent-runtimes': 'agent-runtimes',
   'agent-messages': 'agent-messages',
   'feishu-qr': 'feishu-qr',
@@ -114,6 +114,8 @@ const PURPOSE_SEGMENT: Record<StoragePurpose, string> = {
 const FILE_SEGMENT = {
   "shell-api": "shell-api.json",
   "web-access": "web-access.json",
+  "mobile-remote": "mobile-remote.json",
+  "mobile-rendezvous": "mobile-rendezvous.json",
   "bg-tasks": "bg-tasks.json",
   "session-ended": "session-ended.json",
   "prompt-tasks": "prompt-tasks.json",

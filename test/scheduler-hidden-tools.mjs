@@ -21,8 +21,11 @@ try {
   fs.mkdirSync(electronDir, { recursive: true });
   fs.appendFileSync(path.join(electronDir, 'index.cjs'), `module.exports.app.getPath = () => ${JSON.stringify(tmp)};\n`);
   const catalog = await load('main/capabilities/catalog.ts');
-  assert.deepEqual([...catalog.SCHEDULER_HIDDEN_TOOL_NAMES], ['sessions.requestIntegrate']);
-  assert.equal(catalog.getCatalogInfo().tools.find(t => t.name === 'host.sessions.requestIntegrate').workerVisible, true);
+  const workerOnly = ['sessions.requestIntegrate', 'workflow.submitOutput', 'workflow.readOutput'];
+  assert.deepEqual(new Set(catalog.SCHEDULER_HIDDEN_TOOL_NAMES), new Set(workerOnly));
+  for (const name of workerOnly) {
+    assert.equal(catalog.getCatalogInfo().tools.find(tool => tool.name === `host.${name}`)?.workerVisible, true, name);
+  }
   for (const name of ['sessions.create', 'sessions.observe', 'sessions.message', 'mcp.search', 'mcp.call']) {
     assert.ok(!catalog.getToolDef(name).schedulerHidden);
   }

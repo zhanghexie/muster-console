@@ -13,6 +13,8 @@ export interface ResumeWaitEnvironment {
   /** Optional host-owned source record; a failure must not block the wait or text. */
   recordDesktopSource?(wait: ResumeWait): void | Promise<void>;
   cleanupDesktopSources?(): void;
+  /** Persist trusted workflow turn association before consuming its wait receipt. */
+  beforeAcknowledge?(owner: string, deliveryId: string): void;
 }
 
 export function normalizeWaitCondition(value: unknown): WaitCondition {
@@ -69,6 +71,7 @@ export class ResumeWaitService {
 
   /** Driver receipts must name the exact input message and its bound owner. */
   acknowledge(owner: string, deliveryId: string): boolean {
+    this.env.beforeAcknowledge?.(owner, deliveryId);
     return this.store.confirm(deliveryId, this.env.now(), owner);
   }
 

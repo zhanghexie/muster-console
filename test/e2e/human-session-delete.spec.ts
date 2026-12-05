@@ -4,7 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { execFileSync } from 'node:child_process';
 
-test('自带扩展已启用，人工删除已归档会话需要确认并且不进入业务审核', async ({}, info) => {
+test('自带扩展已启用，人工删除已归档会话需要确认并且不暴露独立安全审核', async ({}, info) => {
   test.setTimeout(90_000);
   const project = path.resolve(__dirname, '../..');
   const root = path.join(info.outputDir, 'workspace');
@@ -29,8 +29,15 @@ test('自带扩展已启用，人工删除已归档会话需要确认并且不�
     await expect.poll(async () => (await page.evaluate(() => window.api.extensionCatalog.catalog()))
       .packages.find(item => item.extensionId === 'daily-report')?.enabled, { timeout: 30_000 }).toBe(true);
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    const initialSafety = await page.evaluate(() => window.api.safety.snapshot('delete-ws'));
-    expect(initialSafety.records.filter(record => record.action === 'extensions.trust')).toHaveLength(0);
+    expect(await page.evaluate(() => 'safety' in window.api)).toBe(false);
+    const dispatchToggle = page.locator('.agent-ws-stack:not(.agent-ws-stack-ghost) .agent-notify-chat').first();
+    await dispatchToggle.click();
+    const toolbar = page.locator('.agent-float-panel .agent-header');
+    await expect(toolbar.getByRole('button', { name: '打开记忆子系统' })).toBeVisible();
+    await expect(toolbar.getByRole('button', { name: '打开手机应用' })).toBeVisible();
+    await expect(toolbar.getByRole('button', { name: '打开安全子系统' })).toHaveCount(0);
+    await toolbar.screenshot({ path: info.outputPath('dispatcher-actions.png'), animations: 'disabled' });
+    await dispatchToggle.click();
     const id = await page.evaluate(async cwd => {
       const options = { cwd, workspaceId: 'delete-ws', runtime: 'pi', name: '人工删除回归', force: true };
       return (await window.api.sessions.create(options)).id;
@@ -92,8 +99,6 @@ test('自带扩展已启用，人工删除已归档会话需要确认并且不�
     await expect(page.locator('.archived-session-actions')).toHaveCount(0);
     await expect(page.getByText('暂无归档会话')).toBeVisible();
     await expect(page.getByRole('button', { name: '返回工作会话' })).toBeVisible();
-    const snapshot = await page.evaluate(() => window.api.safety.snapshot('delete-ws'));
-    expect(snapshot.records.filter(record => record.action === 'sessions.delete')).toHaveLength(0);
     await page.screenshot({ path: info.outputPath('after-delete.png') });
     await page.getByRole('button', { name: '返回工作会话' }).click();
     await expect(page.getByText('暂无归档会话')).toHaveCount(0);

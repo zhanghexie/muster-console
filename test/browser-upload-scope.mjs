@@ -12,7 +12,6 @@ try {
   const { sourcePathKey } = await import(pathToFileURL(compile('main/workspacePaths.ts')));
   const { uploadScope } = await import(pathToFileURL(compile('main/browser/uploadScope.ts')));
   const { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } = await import(pathToFileURL(compile('main/agent/agentScope.ts')));
-  const { safetyRisk, operationFingerprint } = await import(pathToFileURL(compile('main/safety/policy.ts')));
   const allowed = path.join(temp, 'allowed'), outside = path.join(temp, 'outside');
   fs.mkdirSync(allowed); fs.mkdirSync(outside);
   fs.writeFileSync(path.join(allowed, 'a.txt'), 'allowed');
@@ -86,12 +85,6 @@ try {
   assert.equal(snapshot.paths.length, 2);
   assert.equal(snapshot.objects[0].size, 7);
   assert.match(snapshot.objects[0].sha256, /^[a-f0-9]{64}$/);
-  const operation = { action: 'browser.fileAssignment', workspaceId: 'w', source: 'catalog', dangerous: true,
-    args: { tabId: 'b', target: '#file', documentUrl: 'https://site/', frameUrl: 'https://frame/', files: snapshot.objects } };
-  assert.equal(safetyRisk(operation), 'high');
-  assert.notEqual(operationFingerprint(operation), operationFingerprint({ ...operation, args: { ...operation.args, frameUrl: 'https://other/' } }));
-  assert.notEqual(operationFingerprint(operation), operationFingerprint({ ...operation, args: { ...operation.args,
-    files: [{ ...snapshot.objects[0], sha256: 'different' }] } }));
   assert.equal(path.basename(snapshot.paths[0]), 'a.txt');
   fs.writeFileSync(path.join(allowed, 'a.txt'), 'changed later');
   assert.equal(fs.readFileSync(snapshot.paths[0], 'utf8'), 'allowed');

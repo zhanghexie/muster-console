@@ -149,21 +149,12 @@ test('未知应用由模型工具安装、执行、自动展示；手动编辑�
     await win.locator('.agent-phone-toggle').click();
     await expect(phone.getByRole('heading', { name: '我的应用' })).toBeVisible();
     await expect(phone.getByRole('button', { name: /继续跟随/ })).toHaveCount(0);
-    const tool = async (args: Record<string, unknown>, approveAppName?: string): Promise<unknown> => {
+    const tool = async (args: Record<string, unknown>): Promise<unknown> => {
       const turn: ToolTurn = { marker: randomUUID(), callId: `call_${randomUUID().replaceAll('-', '')}`, args };
       nextTool = turn;
       const context = `${appsToolName} ${String(args.action)}${args.commandId ? `/${String(args.commandId)}` : ''}`;
       const accepted = await win.evaluate(({ ws, marker }) => window.api.chat.send(`执行应用验收 ${marker}`, ws), { ws: ws!, marker: turn.marker });
       expect(accepted.accepted, accepted.error).toBe(true);
-      if (approveAppName) {
-        const approval = win.getByRole('dialog', { name: 'App 审批需要人工处理' });
-        await expect.poll(async () => turn.error || turn.receipt !== undefined || await approval.isVisible(),
-          { timeout: 25_000, message: `${context} awaiting approval or tool result` }).toBeTruthy();
-        if (await approval.isVisible()) {
-          await expect(approval).toContainText(approveAppName);
-          await approval.getByRole('button', { name: '确认执行', exact: true }).click();
-        }
-      }
       await expect.poll(() => turn.error || turn.receipt !== undefined, { timeout: 25_000, message: `${context} waiting for ${turn.callId}` }).toBeTruthy();
       expect(turn.error, context).toBeUndefined();
       let receipt: { ok?: boolean; result?: unknown; error?: string };
@@ -191,7 +182,7 @@ test('未知应用由模型工具安装、执行、自动展示；手动编辑�
     await expect(phone.getByRole('button', { name: 'Channel', exact: true })).toBeVisible();
     const definition = defineRecordApp({ id: 'field-notebook', name: '观察笔记', fields: [{ id: 'title', label: '标题', type: 'text', required: true }], titleField: 'title' });
     definition.views[0] = { ...definition.views[0], kind: 'custom', html: `<ma-text variant="heading" text="现场观察"></ma-text><ma-text name="record-title" bind="recordTitle" text="等待记录"></ma-text><script>app.onPresent(async p=>{const r=await app.query(p.entityId?{id:p.entityId}:{});maUi.set('recordTitle',r.record?.values.title||r.records?.[0]?.values.title||'还没有记录')});</script>` };
-    expect(await tool({ action: 'install', definition }, definition.name)).toMatchObject({ id: definition.id });
+    expect(await tool({ action: 'install', definition })).toMatchObject({ id: definition.id });
     const apps = await win.evaluate(ws => window.api.agentApps.snapshot(ws), ws!); expect(apps.apps.some(a => a.definition.id === definition.id)).toBe(true);
     expect(await tool({ action: 'call', appId: definition.id, commandId: 'create', params: { values: { title: '第一条持久记录' } }, requestId: 'create-note-1' }))
       .toMatchObject({ record: { values: { title: '第一条持久记录' } } });
@@ -255,7 +246,7 @@ test('未知应用由模型工具安装、执行、自动展示；手动编辑�
     for (const [index, name] of ['项目摘录', '会议纪要', '资源登记'].entries()) {
       const extra = defineRecordApp({ id: `scroll-fixture-${index + 1}`, name,
         fields: [{ id: 'title', label: '标题', type: 'text', required: true }], titleField: 'title' });
-      expect(await tool({ action: 'install', definition: extra }, extra.name)).toMatchObject({ id: extra.id });
+      expect(await tool({ action: 'install', definition: extra })).toMatchObject({ id: extra.id });
     }
     // Product minimum window width remains 1100; narrow the real scheduler panel.
     await win.keyboard.press('Escape');

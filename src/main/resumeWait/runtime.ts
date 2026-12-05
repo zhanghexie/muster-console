@@ -17,10 +17,24 @@ import { parseRuntimeDeliveryResult } from '../../shared/runtimeCommunication';
 import { ResumeWaitStore, type ResumeWait } from './store';
 import { ResumeWaitService } from './service';
 import { bindDesktopContinuationDelivery, DesktopContinuationSources } from './desktopSources';
+import { getWorkflowRuntime } from '../workflow/runtimeRef';
 
 const boundaryOnly: DeliveryCapabilities = { interject: false, snapshot: false };
 const refreshers = new WeakMap<AppContext, () => void>();
 export function refreshResumeWait(ctx: AppContext): void { refreshers.get(ctx)?.(); }
+
+function continuationAssistant(ctx: AppContext, owner: string, deliveryId: string): string | undefined {
+  const entry = ctx.agentSessions?.entries.get(owner);
+  if (entry?.lastTurnInput?.userMessageId === deliveryId) return entry.lastTurnInput.assistantMessageId;
+  // A zero-output successful turn may already have released lastTurnInput.
+  const messages = entry?.messages ?? [];
+  const index = messages.findIndex(message => message.id === deliveryId && message.role === 'user' && message.host);
+  if (index < 0) return;
+  for (const message of messages.slice(index + 1)) {
+    if (message.role === 'user') return;
+    if (message.role === 'assistant') return message.id;
+  }
+}
 
 function preemptionCapabilities(ctx: AppContext, owner: string): DeliveryCapabilities {
   if (owner.startsWith('orchestrator:')) return { interject: !!ctx.orchestrator, snapshot: false };
@@ -81,6 +95,14 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
   let service!: ResumeWaitService;
   const env = {
     now: () => Date.now(),
+    beforeAcknowledge: (owner: string, deliveryId: string) => {
+      const assistantMessageId = continuationAssistant(ctx, owner, deliveryId);
+      if (!assistantMessageId) return;
+      const waits = store.pending(owner).filter(wait => wait.deliveryId === deliveryId ||
+        store.history(wait.id).some(item => item.deliveryId === deliveryId && ['attempted', 'redelivered'].includes(item.status)));
+      const workspaceId = waits[0]?.workspaceId;
+      if (workspaceId) getWorkflowRuntime()?.resumeWorkerWait(workspaceId, owner, waits.map(wait => wait.id), assistantMessageId);
+    },
     desktopEpoch: (owner: string) => {
       if (!ctx.desktopEpochs) throw new Error('Host desktop epoch service unavailable');
       return ctx.desktopEpochs.currentBinding(owner);
@@ -158,12 +180,18 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
         accepted: () => {},
         started: () => { service.acknowledge(wait.owner, deliveryId); }
       };
+      const admitWorkflowTurn = (assistantMessageId?: string) => {
+        getWorkflowRuntime()?.resumeWorkerWait(wait.workspaceId, wait.owner, batch.map(item => item.id), assistantMessageId);
+      };
       const wake = async (text: string): Promise<DeliveryAttempt> => {
         if (scheduler) {
           const accepted = await sendMailboxWake(ctx, wait.owner, wait.workspaceId, '', deliveryId, stillNeeded, delivery);
           return accepted ? { status: 'submitted' } : { status: 'deferred', reason: '调度暂未空闲或未获准入' };
         }
         if (!gui) {
+          // Pin the boundary before transport submission, so a fast native Stop
+          // cannot be mistaken for the preceding parked turn's Stop hook.
+          admitWorkflowTurn();
           const result = await deliverMailboxNotice(ctx, wait.owner, wait.workspaceId, text, deliveryId,
             stillNeeded, { intent: 'normal' });
           // CLI acknowledgement is transport acceptance, including a native queue.
@@ -177,6 +205,10 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
         if (!stillNeeded()) return { status: 'deferred', reason: '续接已由其他回执确认' };
         const result = await host.send(wait.owner, text, undefined,
           { host: true, messageId: deliveryId, requireIdle: true, desktopContinuation });
+        if (result.ok) {
+          const assistantMessageId = continuationAssistant(ctx, wait.owner, deliveryId);
+          if (assistantMessageId) admitWorkflowTurn(assistantMessageId);
+        }
         return result.ok ? { status: 'submitted' } : { status: 'deferred', reason: result.error || '会话暂未接受输入' };
       };
       return deliverSession({
@@ -205,6 +237,7 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
             if (entry.activeApproval || entry.activeUserQuestion || entry.forkSettlement)
               return { status: 'deferred', reason: '会话正在处理用户决策或分叉' };
             const turn = entry.activeExecutionTurnId;
+            const workflowAssistant = entry.assistant?.id;
             entry.nativeDeliveryInFlight = (entry.nativeDeliveryInFlight ?? 0) + 1;
             try {
               intersectDesktop(wait.owner, entry.activeDesktopTurnId, wait.workspaceId, desktopContinuation);
@@ -212,12 +245,14 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
               // host channel; it must not pass user-input skill expansion.
               const result = parseRuntimeDeliveryResult(await connection.receiveMessage({ intent: 'interrupt',
                 text: content, messageId: deliveryId, hostNotification: true }));
+              if (result.status === 'accepted') admitWorkflowTurn(workflowAssistant);
               if (entry.connection !== connection || entry.activeExecutionTurnId !== turn)
                 return { status: 'uncertain', reason: '插话期间会话或回合已变化' };
               return result.status === 'accepted' ? result.method === 'steered'
                 ? { status: 'confirmed' } : { status: 'submitted' } : result;
             } finally { entry.nativeDeliveryInFlight = Math.max(0, (entry.nativeDeliveryInFlight ?? 1) - 1); }
           }
+          admitWorkflowTurn();
           const result = await deliverMailboxNotice(ctx, wait.owner, wait.workspaceId, content, deliveryId,
             stillNeeded, { intent: 'interrupt', nativeOnly: true });
           if (result.status === 'accepted') return result.method === 'steered' || result.method === 'sent'

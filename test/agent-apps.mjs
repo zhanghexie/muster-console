@@ -22,12 +22,12 @@ try {
   }
   assert.throws(() => assertCredentialStorage(true, 'linux', 'basic_text'), /密码未保存/);
   assert.doesNotThrow(() => assertCredentialStorage(true, 'linux', 'kwallet6'));
-  let now = Date.now(), confirm = true, sent = 0, failSend = false, releaseSend;
+  let now = Date.now(), sent = 0, failSend = false, releaseSend;
   const delivered = new Set(), emitted = [];
-  const options = { authorizeDefinition: async () => true, root: path.join(folder, 'data'), workspaces: () => ['one', 'two'], now: () => now,
+  const options = { root: path.join(folder, 'data'), workspaces: () => ['one', 'two'], now: () => now,
     storeFactory: (storeRoot, seed) => { const store = new SqliteStore(storeRoot, seed); sqliteStores.push(store); return store; },
     emit: (_kind, event) => emitted.push(event), encrypt: text => Buffer.from(text).toString('base64'), decrypt: text => Buffer.from(text, 'base64').toString(),
-    confirmSend: async () => confirm, deliver: async (ws, event) => { delivered.add(`${ws}:${event.id}`); return { messageId: event.id }; },
+    deliver: async (ws, event) => { delivered.add(`${ws}:${event.id}`); return { messageId: event.id }; },
     connectors: { feed: async () => [{ title: '文章', externalId: 'first', content: '正文' }], test: async () => {}, sync: async (_c, _s, cursor) => ({ records: [{ subject: '来信', body: '外部消息', messageId: 'm1', uid: '1:1', folder: 'inbox', from: 'author@example.com' }], cursor: { n: Number(cursor.n ?? 0) + 1 } }),
       send: async () => { sent++; if (releaseSend) await new Promise(resolve => { releaseSend = resolve; }); if (failSend) throw Error('timeout'); return { messageId: 'sent-1' }; } }
   };
@@ -35,20 +35,10 @@ try {
   const actor = { kind: 'agent', runId: 'turn1' }, call = (appId, commandId, params = {}, requestId) => service.execute('one', { appId, commandId, params, requestId }, actor);
   assert.equal(service.snapshot('one').apps.length, 4);
   const custom = defineRecordApp({ id: 'research-notes', name: '研究记录', fields: [{ id: 'title', label: '标题', type: 'text', required: true }], titleField: 'title' });
-  let releaseApproval;
-  options.authorizeDefinition = async () => new Promise(resolve => { releaseApproval = resolve; });
-  const installing = service.install('one', custom);
-  assert.equal(service.snapshot('one').apps.some(app => app.definition.id === custom.id), false, 'no installation before approval');
-  releaseApproval(false);
-  await assert.rejects(installing, /approval denied/);
-  assert.equal(service.snapshot('one').apps.some(app => app.definition.id === custom.id), false);
-  options.authorizeDefinition = async () => true;
   await service.install('one', custom);
-  let repeatedReviews = 0;
-  options.authorizeDefinition = async () => { repeatedReviews++; return true; };
+  assert.equal(service.snapshot('one').apps.some(app => app.definition.id === custom.id), true, 'validated definitions install without a model approval');
   await service.setEnabled('one', custom.id, false);
   await service.setEnabled('one', custom.id, true);
-  assert.equal(repeatedReviews, 0, 'same approved App definition can be re-enabled without review');
 
   await assert.rejects(() => service.install('one', { ...custom, commands: custom.commands.map((c, i) => i ? c : { ...c, presentation: { viewId: 'missing' } }) }), /Presentation/);
   assert.throws(() => validateAppDefinition({ ...custom, views: [{ id: 'main', title: '坏页面', kind: 'custom', html: '<p>没有 SDK</p>' }] }), /onPresent/);
@@ -128,10 +118,7 @@ try {
   assert.deepEqual(upgraded.installations.find(a => a.definition.id === custom.id), beforeUpgrade.installations.find(a => a.definition.id === custom.id));
   service = new AgentAppsService(options);
   assert.ok(service.snapshot('one').apps.find(a => a.definition.id === 'reminders').definition.views[0].commands.includes('remove'));
-  const reviewerBeforeBuiltinEnable = options.authorizeDefinition;
-  options.authorizeDefinition = async () => { throw new Error('built-in upgrade unexpectedly reviewed'); };
   await service.setEnabled('one', 'reminders', true);
-  options.authorizeDefinition = reviewerBeforeBuiltinEnable;
   let deliveryFails = true, attempts = 0;
   const pendingOptions = { ...options, root: path.join(folder, 'pending'), deliver: async () => { attempts++; if (deliveryFails) throw Error('mailbox temporarily unavailable'); return { messageId: 'stored-notice' }; } };
   let pendingService = new AgentAppsService(pendingOptions);
@@ -203,8 +190,10 @@ try {
   const reply = (await call('mail', 'reply', { id: received.id })).record; assert.equal(reply.values.replyTo, 'm1');
   const draft = (await call('mail', 'create', { values: { subject: '测试', to: 'person@example.com', body: '内容', accountId: 'personal' } })).record;
   const sendParams = { id: draft.id, expectedRevision: draft.revision };
-  confirm = false; await assert.rejects(call('mail', 'send', sendParams, 'send1'), /cancelled/); assert.equal(sent, 0);
-  confirm = true; releaseSend = true;
+  const cancelSend = new AbortController(); cancelSend.abort();
+  await assert.rejects(service.execute('one', { appId: 'mail', commandId: 'send', params: sendParams, requestId: 'cancelled-send' }, { ...actor, signal: cancelSend.signal }), /abort/i);
+  assert.equal(sent, 0);
+  releaseSend = true;
   const sending = call('mail', 'send', sendParams, 'send1'); await Promise.resolve(); await Promise.resolve();
   const duplicate = call('mail', 'send', sendParams, 'send1');
   await assert.rejects(call('mail', 'send', { ...sendParams, id: 'other' }, 'send1'), /different arguments/);
@@ -370,7 +359,6 @@ try {
   let automaticStarts = 0, automaticSends = 0;
   const autoOptions = { ...options, root: path.join(folder, 'automatic-conversations'),
     feishuAccounts: { get: async () => ({ appBound: true }), ensureReceiving: async () => { automaticStarts++; }, stop() {} },
-    confirmSend: async () => false,
     connectors: { ...options.connectors, send: async () => { automaticSends++; return { messageId: 'sent' }; } }
   };
   const automatic = new AgentAppsService(autoOptions); automatic.start();
@@ -390,16 +378,19 @@ try {
   const automaticPrivate = automatic.snapshot('one').connections.find(c => c.chatId === firstPrivate.chatId);
   assert.equal(automaticPrivate.name, '小王'); assert.equal(automaticPrivate.profile, phoneProfile);
   assert.deepEqual(automaticPrivate.grants, { messages: ['messages.read', 'messages.send'] }, 'new targets only grant the built-in SMS app');
-  await assert.rejects(automatic.execute('one', { appId: 'messages', commandId: 'send', requestId: 'automatic-confirmation', params: { accountId: automaticPrivate.id, values: { body: '需要确认' } } }, actor), /取消|cancel|declined/i);
-  assert.equal(automaticSends, 0, 'automatic discovery does not bypass the send confirmation');
+  await automatic.execute('one', { appId: 'messages', commandId: 'send', requestId: 'automatic-send', params: { accountId: automaticPrivate.id, values: { body: '获授权消息' } } }, actor);
+  assert.equal(automaticSends, 1, 'authorized ordinary sends need no additional confirmation');
+  assert.equal(automatic.query('one', { appId: 'messages' }).total, 3, 'the successful outgoing send adds its own persisted message record');
   automatic.saveConnection('one', { ...automaticPrivate, expectedRevision: automaticPrivate.revision, notify: 'mute', grants: { messages: ['messages.read'] } });
   automatic.receiveFeishuMessage('one', { ...firstPrivate, messageId: 'om_next_private' }, { type: 'p2p', name: '不可覆盖手工名称' });
   const privatePreferences = automatic.snapshot('one').connections.find(c => c.id === automaticPrivate.id);
   assert.equal(privatePreferences.name, '小王'); assert.equal(privatePreferences.notify, 'mute');
   assert.deepEqual(privatePreferences.grants.messages, ['messages.read']);
   automatic.saveConnection('one', { ...privatePreferences, expectedRevision: privatePreferences.revision, enabled: false });
+  const beforeDisabledReceive = automatic.query('one', { appId: 'messages' }).total;
+  assert.equal(beforeDisabledReceive, 4, 'three incoming messages and one outgoing message are retained');
   automatic.receiveFeishuMessage('one', { ...firstPrivate, messageId: 'om_revoked' }, { type: 'p2p' });
-  assert.equal(automatic.query('one', { appId: 'messages' }).total, 3, 'incoming messages never reactivate a disabled target');
+  assert.equal(automatic.query('one', { appId: 'messages' }).total, beforeDisabledReceive, 'incoming messages never reactivate a disabled target');
   await automatic.setEnabled('one', 'messages', false);
   automatic.receiveFeishuMessage('one', { ...incoming, chatId: 'oc_disabled_app', messageId: 'om_disabled_app' }, { type: 'p2p' });
   assert.equal(automatic.snapshot('one').connections.length, 2, 'a disabled SMS app does not discover or grant new targets');
@@ -408,7 +399,7 @@ try {
   assert.equal(automatic.snapshot('one').connections.length, 3, 'verified phone events from a former bridge chat use the same inbox');
   automatic.stop();
   const automaticRestart = new AgentAppsService(autoOptions);
-  assert.equal(automaticRestart.query('one', { appId: 'messages' }).total, 4);
+  assert.equal(automaticRestart.query('one', { appId: 'messages' }).total, 5, 'restart retains four incoming messages and the successful outgoing send');
   assert.equal(automaticRestart.snapshot('one').connections.find(c => c.chatId === firstPrivate.chatId).id, automaticPrivate.id, 'history retains its original delivery target');
   const metadataCalls = [];
   const metadataConnector = createAppConnectors(async (args, opts) => { metadataCalls.push({ args, opts }); return { code: 0, stderr: '', stdout: JSON.stringify({ ok: true, data: args.includes('/open-apis/bot/v3/info') ? { open_id: 'ou_phone' } : args.includes('+messages-mget') ? { messages: [{ sender: { name: '小王' } }] } : { name: '讨论群' } }) }; });

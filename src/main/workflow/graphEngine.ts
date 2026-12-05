@@ -22,6 +22,8 @@ export interface WorkflowGraphEngineDependencies {
   executeOperation?(node: WorkflowGraphNode, context: WorkflowGraphExecutionContext): Promise<unknown>;
   expand?(node: WorkflowGraphNode, context: WorkflowGraphExecutionContext): Promise<WorkflowGraphExpansion>;
   cancelAgent?(node: WorkflowGraphNode, context: WorkflowGraphExecutionContext): Promise<void>;
+  /** Called only after durable success; the receiver must deduplicate replay by attempt. */
+  onNodeSucceeded?(node: WorkflowGraphNode, state: WorkflowGraphNodeInstance): Promise<void>;
   now?(): number;
 }
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -58,6 +60,11 @@ export class WorkflowGraphEngine {
     if (this.detached || this.cancelled() || this.state.nodes[nodeId]?.status !== 'running' ||
         context?.attemptId !== attemptId || context.signal.aborted) return undefined;
     return context;
+  }
+  async recordWorkerWaiting(nodeId: string): Promise<void> {
+    if (this.detached || this.state.nodes[nodeId]?.status !== 'running') return;
+    this.event('node.waiting-continuation', nodeId);
+    await this.checkpoint();
   }
   private dispatchStopped(): boolean { return this.detached || ['paused', 'cancelled'].includes(this.state.status); }
   private cancelled(): boolean { return this.state.status === 'cancelled'; }
@@ -200,6 +207,9 @@ export class WorkflowGraphEngine {
     return ready.map(node => isWorker(node) ? workers[worker++] : node);
   }
   private async drive(): Promise<WorkflowGraphSnapshot> {
+    for (const node of this.state.definition.nodes) {
+      if (this.state.nodes[node.id].status === 'succeeded') await this.deliverSucceeded(node, this.state.nodes[node.id]);
+    }
     if (['succeeded', 'failed', 'cancelled', 'paused'].includes(this.state.status)) return this.snapshot;
     this.state.status = 'running'; await this.checkpoint();
     while (!this.detached && (this.state.status === 'running' || this.state.status === 'waiting-input')) {
@@ -215,6 +225,8 @@ export class WorkflowGraphEngine {
         if (readiness === 'skip' || readiness === 'blocked') {
           const error = readiness === 'blocked' ? new WorkflowGraphError('dependency_unsatisfied') : undefined;
           this.setNode(node.id, readiness === 'skip' ? 'skipped' : 'blocked', error?.message, error?.code);
+          if (readiness === 'blocked') this.event('node.dependency-blocked', node.id,
+            this.state.definition.edges.filter(edge => edge.to === node.id).map(edge => `${edge.from}=${this.state.nodes[edge.from].status}`).join(', '));
           changed = true; continue;
         }
         if (readiness === 'ready') {
@@ -236,7 +248,7 @@ export class WorkflowGraphEngine {
         const last = state.attempts.at(-1);
         const resuming = last?.status === 'running';
         const attempt = resuming ? last : { id: `${node.id}:${state.attempts.length + 1}`, creationKey: `${this.state.runId}:${node.id}:${state.attempts.length + 1}`, startedAt: this.now(), status: 'running' as const };
-        if (!resuming) state.attempts.push(attempt);
+        if (!resuming) { this.event('node.ready', node.id); state.attempts.push(attempt); }
         state.startedAt ??= this.now(); this.setNode(node.id, ['approval', 'decision'].includes(node.type) ? 'waiting-input' : 'running');
         const context: WorkflowGraphExecutionContext = { runId: this.state.runId, nodeId: node.id, attemptId: attempt.id, creationKey: attempt.creationKey, input: this.state.input, revision: this.state.revision,
           outputs: Object.fromEntries(Object.values(this.state.nodes).filter(s => s.status === 'succeeded').map(s => [s.id, s.output])), signal: controller.signal, resuming,
@@ -275,7 +287,9 @@ export class WorkflowGraphEngine {
       const unhandledFailure = states.some(state => state.status === 'failed' && !this.failureHandled(state.id));
       this.state.status = states.some(s => s.status === 'blocked') ? 'blocked' : unhandledFailure ? 'failed'
         : states.every(s => isGraphNodeTerminal(s.status)) ? 'succeeded' : 'blocked';
-      this.event(`run.${this.state.status}`); await this.checkpoint(); break;
+      this.event(`run.${this.state.status}`, undefined, this.state.status === 'blocked'
+        ? states.filter(state => !isGraphNodeTerminal(state.status) || state.status === 'blocked').map(state => `${state.id}=${state.status}`).join(', ')
+        : undefined); await this.checkpoint(); break;
     }
     return this.snapshot;
   }
@@ -298,6 +312,7 @@ export class WorkflowGraphEngine {
       }
       else if (node.type === 'approval') {
         const answer = await this.deps.ask(node, context);
+        this.event('approval.answered', node.id, answer === true ? 'approved' : answer === false ? 'rejected' : 'answered');
         if (node.config?.expiresAfterMs && this.now() - state.attempts.at(-1)!.startedAt >= node.config.expiresAfterMs) throw new WorkflowGraphError('approval_expired');
         output = answer;
         if (answer === false || (answer && typeof answer === 'object' && (answer as { approved?: boolean }).approved === false)) {
@@ -341,6 +356,7 @@ export class WorkflowGraphEngine {
       if (context.signal.aborted || this.cancelled() || state.status === 'cancelled') return;
       state.output = output; const attempt = state.attempts.at(-1)!; attempt.output = output; attempt.status = 'succeeded'; attempt.endedAt = this.now();
       this.setNode(node.id, 'succeeded'); await this.checkpoint();
+      await this.deliverSucceeded(node, state);
     } catch (error) {
       if (this.storageError) throw this.storageError;
       if (context.signal.aborted || this.state.status === 'cancelled' || state.status === 'cancelled') return;
@@ -349,6 +365,15 @@ export class WorkflowGraphEngine {
       const attempt = state.attempts.at(-1)!; attempt.status = 'failed'; attempt.error = message; attempt.endedAt = this.now();
       if (errorCode) attempt.errorCode = errorCode;
       this.setNode(node.id, 'failed', message, errorCode); await this.checkpoint();
+    }
+  }
+  private async deliverSucceeded(node: WorkflowGraphNode, state: WorkflowGraphNodeInstance): Promise<void> {
+    if (!isWorker(node) || node.notifyOnCompletion !== true || !this.deps.onNodeSucceeded || this.detached) return;
+    try { await this.deps.onNodeSucceeded(node, copy(state)); }
+    catch (error) {
+      // Delivery failure cannot undo an already committed graph result.
+      this.event('node.notification-failed', node.id, error instanceof Error ? error.message : String(error));
+      await this.checkpoint();
     }
   }
   async commitExpansion(parent: WorkflowGraphNode, expansion: WorkflowGraphExpansion): Promise<void> {
@@ -361,6 +386,7 @@ export class WorkflowGraphEngine {
     const existing = Object.prototype.hasOwnProperty.call(this.state.expansions, expansion.key) ? this.state.expansions[expansion.key] : undefined;
     if (existing) { if (existing.fingerprint !== fingerprint) throw new WorkflowGraphError('expansion_key_conflict'); return; }
     if (expansion.nodes.some(node => node.routing !== undefined)) throw new WorkflowGraphError('expansion_routing_override');
+    if (expansion.nodes.some(node => node.notifyOnCompletion !== undefined)) throw new WorkflowGraphError('expansion_invalid_definition', 'Untrusted expansion cannot introduce completion notification overrides');
     if (expansion.expectedRevision !== this.state.revision) throw new WorkflowGraphError('expansion_revision_conflict');
     if (Object.keys(this.state.expansions).length >= this.state.definition.budget.maxExpansions || expansion.nodes.length > (parent.config?.maxNodes ?? 0)) throw new WorkflowGraphError('expansion_budget_exceeded');
     const depth = (this.state.nodes[parent.id]?.expansionDepth ?? 0) + 1;

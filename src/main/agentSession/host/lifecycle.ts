@@ -23,6 +23,7 @@ import {getMemoryService,resolveMemoryWorkspaceRoot} from '../../memory/runtime'
 import { retireConnection, retirePendingConnection, retirementBarrier, drainRetirements, assertMaterializationReady, retireSessionWriter, hasMaterializationRetirement } from './retirement';
 import { GuiSessionDataCleanupError } from '../cleanupError';
 import { guiReplyLine } from '../../../shared/boardReplyPreview';
+import { workerRecentActivity } from '../../mobileRemote/recentActivity';
 
 const shutdowns = new WeakMap<HostCore, Promise<void>>();
 
@@ -57,7 +58,8 @@ export function materializeForExecution(host:HostCore,sessionId:string):SessionE
   host.store.retain(session.id);
   const snapshot = host.store.loadSnapshot(session.id);
   if (snapshot.messages.length) {
-    host.ctx.sessions.setBoardReplyPreview?.(session.id, guiReplyLine(snapshot.messages));
+    host.ctx.sessions.setBoardReplyPreview?.(session.id, guiReplyLine(snapshot.messages),
+      workerRecentActivity(snapshot.messages, session.runtime));
   }
   let pendingFork: ReturnType<typeof host.store.loadPendingFork> = null;
   let forkPendingError: string | undefined;

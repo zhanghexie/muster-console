@@ -31,7 +31,7 @@ test('old drafts and receipt metadata survive while real App worker and Channel 
   let inboundMail = [{ uid: '7:31', messageId: '<incoming@example.test>', subject: 'Original mail', body: 'Imported text', from: 'peer@example.test', folder: 'inbox', status: 'received' }];
   const options = {
     root: path.join(folder, 'agent-apps'), workspaces: () => ['one', 'two'], emit: () => {}, encrypt: value => Buffer.from(value).toString('base64'),
-    decrypt: value => Buffer.from(value, 'base64').toString(), confirmSend: async () => true, deliver: async () => ({ muted: true }),
+    decrypt: value => Buffer.from(value, 'base64').toString(), deliver: async () => ({ muted: true }),
     connectors: { test: async () => {}, feed: async () => [], listFeishuChats: async () => ({ chats: [] }),
       sync: async () => ({ cursor: { uid: 31, validity: 7 }, records: inboundMail }),
       send: async (conn, secret, values, requestId) => { mailSends.push({ conn, secret, values, requestId }); return { messageId: '<fake-send@example.test>' }; }

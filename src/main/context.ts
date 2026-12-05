@@ -40,10 +40,9 @@ export interface AppContext {
   workspaces: WorkspaceService;
   notify: NotifyStore;
   ui: UiBridge;
-  /** Extension services are attached after safety and application dependencies are ready. */
+  /** Extension services are attached after application dependencies are ready. */
   extensionSystem?: import('./extensions/extensionAppSystem').ExtensionAppSystem;
   agentApps?: import('./agentApps/serviceClient').AgentAppsServiceClient;
-  safety?: import('../shared/safety').SafetyService;
   themes: ThemeService;
   /** 使用统计：会话/调度/能力调用/无头运行的计数埋点 */
   usage: UsageStatsService;
@@ -62,6 +61,7 @@ export interface AppContext {
   awareness: import('./awareness/store').RuntimeAwarenessStore;
   eventRouter?: import('./awareness/eventRouter').EventRouter;
   resumeWait?: import('./resumeWait/service').ResumeWaitService;
+  workerDelivery?: import('./tasks/workerDelivery').WorkerDeliveryService;
   /** Host-owned desktop task identity; not model-provided. Desktop actions remain unavailable until attached. */
   desktopEpochs?: { currentBinding(owner: string): { epoch: string; anchor: string; generation: number } | null;
     /** Optional host-private identity readback; it never supplies a desktop permission. */

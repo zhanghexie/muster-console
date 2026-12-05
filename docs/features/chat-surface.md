@@ -1,7 +1,7 @@
 # ChatSurface 统一会话合同
 
-> 调度 Agent、GUI Worker、记忆会话与安全审核会话共用
-> **一份渲染层合同 + 各用途适配器 + 一个转写视图**。调度、Worker、记忆和审核都使用同一套 AgentComposer/ChatTranscript；用途差异只由 surface caps 和后端适配器控制。方案与决策记录见
+> 调度 Agent、GUI Worker 与记忆会话共用
+> **一份渲染层合同 + 各用途适配器 + 一个转写视图**。调度、Worker 与记忆使用同一套 AgentComposer/ChatTranscript；用途差异只由 surface caps 和后端适配器控制。方案与决策记录见
 > docs/plans/implemented/chat-surface-plan.md（2026-09-06 实施）。
 
 ## 架构
@@ -23,7 +23,7 @@ AgentFloat / SchedulerOverview（单窗与并排行）            AgentChatView�
  orchestratorSurface            agentSessionSurface       memoryCuratorSurface
  （chat:* IPC + agent:* 事件流）  （agentSession:* 事件流 + getHistory）
  模块级单例 store               每会话实例 store
-（含 delta 合批，共享 deltaBatcher）      safetySurface / memoryCuratorSurface
+（含 delta 合批，共享 deltaBatcher）      memoryCuratorSurface
                                            （专用后端事件投影到 GuiChatMessage）
 ```
 
@@ -79,8 +79,6 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 | `src/renderer/src/chatSurface/onFileLink.ts` | 路径/localhost 链接 → 文件面板（两表面同款，含 localhost 映射） |
 | `src/renderer/src/chatSurface/memoryCuratorSurface.ts` | 独立记忆适配器；workspace/purpose草稿与快照、generation转写身份；state只读加载，send/暂停/清空只调用专用IPC，丢弃旧代/旧时间戳与已删除工作区的迟到结果 |
 | `src/renderer/src/components/MemoryCuratorView.tsx` | 专用壳与读取失败重试；直接复用标准 AgentComposer/ChatTranscript，关闭技能、附件、提醒和工程动作，模型状态/切换委托调度 surface |
-| `src/renderer/src/components/SafetyChatView.tsx` / `src/renderer/src/components/SafetyPanel.tsx` | 审核专用壳直接复用标准 AgentComposer/ChatTranscript；审核事件的文本增量、工具开始/结果和错误投影为统一消息片段，面板只保留一条连续会话 |
-| `src/renderer/src/chatSurface/safetySurface.ts` | 将安全快照的结构化 `GuiChatMessage.parts` 保持为统一转写片段，并把模型状态/切换委托到调度 workspace surface |
 | `src/renderer/src/chatSurface/ChatFindBar.tsx` | 会话查找浮条（Ctrl+F；两表面经 ChatSurfaceView 接入，见 [chat-find.md](chat-find.md)） |
 | `test/surface-parity.mjs` | 双表面等价护栏（进 npm test） |
 
@@ -121,7 +119,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 同工作区两个视图以 xfade/inert 保活，各自保留输入和阅读位置；隐藏视图停止交互与前台动画，后台是否运行由宿主决定。切工作区重新 attach 只读快照，工作区删除 dispose 并逐出；epoch、generation和updatedAt共同拒绝迟到结果。调度 busy 与记忆 running/paused/pending/failed 分离，读历史失败有独立重读动作。
 
-真实 `GuiChatMessage` 文本和工具输入/结果复用现有转写，私有 thinking 被过滤。暂停调专用 setPaused，清空只清记忆转录并换代，不删除知识。输入框沿用 AgentComposer 的草稿、发送失败保稿、输入法回车和模型按钮行为；记忆/审核 surface 的模型动作都转发到当前 workspace 的 `chat.switchModel`。审核后端把模型文本增量、工具开始/结果和错误作为结构化 parts 推送，因而工具卡在流式期间可见。此处能力限制只是前端交互面；真实五工具白名单和空资源加载器在主进程 `memory/curator/`、`safety/` 强制执行。回归：`test/unit/memory-curator-panel.spec.tsx`、`test/unit/safety-panel.spec.tsx` 与 `test/safety-service.mjs`，后端范围见 [记忆系统](memory-system.md)。
+真实 `GuiChatMessage` 文本和工具输入/结果复用现有转写，私有 thinking 被过滤。暂停调专用 setPaused，清空只清记忆转录并换代，不删除知识。输入框沿用 AgentComposer 的草稿、发送失败保稿、输入法回车和模型按钮行为；记忆 surface 的模型动作转发到当前 workspace 的 `chat.switchModel`。真实五工具白名单和空资源加载器在主进程 `memory/curator/` 强制执行。回归见 `test/unit/memory-curator-panel.spec.tsx`，后端范围见 [记忆系统](memory-system.md)。
 
 ## 消息分叉入口
 

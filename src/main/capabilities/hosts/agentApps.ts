@@ -4,10 +4,6 @@ import { CHANNEL_APP_ID, isLegacyChannelApp, type AppQuery } from '../../../shar
 import { currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
 import { currentMemoryTurn } from '../../agent/turnScope';
 import { prepareMailboxConnection } from '../../agentApps/mailboxConfiguration';
-import { authorizeSafetyOperation } from '../../safety/bindings';
-import { isConfirmed } from '../../../shared/confirmDialog';
-import { t } from '../../../shared/i18n';
-import { localizeSafetyReason } from '../../../shared/safetyReason';
 
 export const agentAppsHost = {
   'apps.run': (ctx: AppContext, args: { action: string; appId?: string; commandId?: string; params?: Record<string, unknown>; requestId?: string; definition?: unknown; enabled?: boolean }, options?: { signal?: AbortSignal }) => {
@@ -27,23 +23,8 @@ export const agentAppsHost = {
     if (args.action === 'saveMailbox') return (async () => {
       const connections = (await service.snapshot(workspaceId)).connections;
       const prepared = prepareMailboxConnection(args.params!, connections);
-      const old = connections.find(connection => connection.id === prepared.id);
       await service.saveConnection(workspaceId, prepared, true);
-      const canonicalGrants = (grants: typeof prepared.grants) => JSON.stringify(Object.entries(grants).sort(([a], [b]) => a.localeCompare(b)).map(([id, permissions]) => [id, [...permissions].sort()]));
-      const sensitive = !old || prepared.password !== undefined || prepared.smtpPassword !== undefined || canonicalGrants(prepared.grants) !== canonicalGrants(old.grants) || !old.enabled && prepared.enabled || ['address', 'user', 'imapHost', 'smtpHost', 'mailbox', 'imapPort', 'smtpPort', 'imapTls', 'smtpTls'].some(key => prepared[key as keyof typeof prepared] !== old[key as keyof typeof old]);
-      const configurationFingerprint = (connection: typeof old) => {
-        if (!connection) return undefined;
-        const { lastSyncAt: _lastSyncAt, lastError: _lastError, ...configuration } = connection;
-        return JSON.stringify(configuration);
-      };
-      const before = configurationFingerprint(old);
-      if (sensitive) {
-        const decision = await authorizeSafetyOperation(ctx, { source: 'app', action: 'apps.saveMailbox', dangerous: true, args: { ...prepared }, summary: '配置邮箱连接', signal: options?.signal,
-          humanConfirm: async (reason, signal) => isConfirmed(await ctx.ui.confirm(t('配置邮箱连接'), localizeSafetyReason(reason), { dangerous: true, signal })) });
-        if (!decision.allowed) throw new Error(decision.reason || 'Mailbox configuration was denied');
-      }
       options?.signal?.throwIfAborted();
-      if (configurationFingerprint((await service.snapshot(workspaceId)).connections.find(connection => connection.id === prepared.id)) !== before) throw new Error('Connection changed during safety review; reload before saving');
       return service.saveConnection(workspaceId, prepared);
     })();
     if (args.action === 'testMailbox') return (async () => {

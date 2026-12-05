@@ -1,5 +1,4 @@
 import { t } from './i18n';
-import { localizeSafetyReason } from './safetyReason';
 
 /** Stored extension reasons are stable data. Translate only known host messages at display time. */
 export const EXTENSION_REASON_KEYS = [
@@ -8,7 +7,7 @@ export const EXTENSION_REASON_KEYS = [
   '内置日报的上一个可信副本不可用，等待工作区恢复', '旧版内置日报包含目录，保留现场并等待处理', '日报新版本尚未成为全局版本',
   '导航文件为空或超过大小限制', '标记文件名无效', '标记文件不可读取', '标记身份无效',
   '扩展目录包含符号链接或不是目录', '扩展上次启动异常，已进入安全模式',
-  '扩展或其所属项目在审核期间发生变化', '审核未通过', '原生扩展上次运行异常，请先禁用再重新启用以确认重试',
+  '原生扩展上次运行异常，请先禁用再重新启用以确认重试',
   'extension.json 必须是对象', '包含未知字段或已移除的扩展接口',
   '扩展 ID 与目录名必须一致', '扩展名称或描述不合法', 'scope 必须是 global 或 project',
   '项目扩展必须绑定项目，全局扩展不能绑定项目', 'data 声明不合法', '只有全局扩展可以声明共享数据',
@@ -20,11 +19,10 @@ export const EXTENSION_REASON_KEYS = [
   'toolbar 需要命令或菜单（二选一）', 'toolbar 引用了未声明的命令', 'commands 需要后台或原生业务入口',
   '原生命令需要 native.entry', '扩展没有可用能力',
   '工作区管理根不是目录', '扩展管理路径包含符号链接或不是目录', '扩展目录监听已停止，将自动重试',
-  '人工审核未通过', '安全审核未通过',
-  '扩展开关改变，审核结果已失效', '工作区副本不可用', '等待同步已审核的全局版本',
+  '工作区副本不可用', '等待同步已审核的全局版本',
   '未知的同 ID 副本，不能自动覆盖或作为更新', '存在多个不同的更新候选', '工作区副本有独立修改',
   '扩展同步事务需要处理', '工作区没有此扩展副本', '与全局扩展的 ID 冲突', '副本无法校验',
-  '当前版本没有本机审核记录', '同步未完成', '工作区副本尚不可用', '目标扩展或工作区已改变',
+  '同步未完成', '工作区副本尚不可用', '目标扩展或工作区已改变',
   '全局版本或草稿已改变', '工作区或全局版本已改变', '旧版内置文件已改变或不再由宿主管理',
   '全局版本已改变', '管理根不是目录', '多个工作区共用同一管理根', '扩展目录不能通过符号链接访问',
   '审核快照内容不一致', '审核后的工作区源码已改变', '审核快照不是全局扩展',
@@ -105,8 +103,7 @@ export const EXTENSION_REASON_TEMPLATES = [
   ['扩展启动状态不可用：', '扩展启动状态不可用：{{error}}'],
   ['无法清理启动标记：', '无法清理启动标记：{{error}}'],
   ['启动标记清理失败：', '启动标记清理失败：{{error}}'],
-  ['扩展目录不可读取：', '扩展目录不可读取：{{error}}'],
-  ['审核快照不可用：', '审核快照不可用：{{error}}']
+  ['扩展目录不可读取：', '扩展目录不可读取：{{error}}']
 ] as const;
 
 export function localizeExtensionReason(reason: string): string {
@@ -166,5 +163,5 @@ export function localizeExtensionReason(reason: string): string {
   const namedCleanup = /^([\s\S]+?): ((?:无法清理启动标记：|启动标记清理失败：)[\s\S]*)$/.exec(reason);
   if (namedCleanup) return `${namedCleanup[1]}: ${localizeExtensionReason(namedCleanup[2])}`;
   const template = EXTENSION_REASON_TEMPLATES.find(([prefix]) => reason.startsWith(prefix));
-  return template ? t(template[1], { error: localizeExtensionReason(reason.slice(template[0].length)) }) : localizeSafetyReason(reason);
+  return template ? t(template[1], { error: localizeExtensionReason(reason.slice(template[0].length)) }) : reason;
 }

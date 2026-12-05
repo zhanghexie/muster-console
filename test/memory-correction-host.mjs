@@ -34,7 +34,6 @@ try{
         'turnChanges/runtime':'export function turnChanges(){throw Error("unused")}',
         'git/identity':'export async function readGitIdentity(root){return {root,branch:"main"}}',
         'browser/turnShotCapture':'export function recordBrowserToolUse(){}',
-        'safety/bindings':'export function authorizeSafetyOperation(){throw Error("unused")}',
         'extensions/safetyEvidence':'export function extensionSafetyEvidence(){throw Error("unused")}'
       };
       b.onResolve({filter:/curator\/pi$|^\.\/pi$|turnChanges\/runtime$|git\/identity$|browser\/turnShotCapture$|safety\/bindings$|extensions\/safetyEvidence$/},args=>{

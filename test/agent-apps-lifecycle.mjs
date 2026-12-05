@@ -22,7 +22,7 @@ try {
   const fixed = { ...app, commands: [...app.commands.filter(c => c.id !== 'update'), { id: 'complete', title: 'Complete', collection: 'items', handler: 'records.update', patch: { done: true } }], views: [{ ...app.views[0], commands: ['create', 'complete', 'remove'] }] };
   assert.throws(() => validateAppDefinition(fixed), /complete.*reverse.*done/);
   let articles = [{ title: 'old', content: 'deleted-body', externalId: 'old' }];
-  const options = { root: path.join(folder, 'data'), workspaces: () => ['one'], emit: () => {}, encrypt: x => x, decrypt: x => x, confirmSend: async () => true, deliver: async () => ({ muted: true }), connectors: { feed: async () => articles, sync: async () => ({ records: [], cursor: {} }), send: async () => ({ messageId: 'sent' }), test: async () => {} } };
+  const options = { root: path.join(folder, 'data'), workspaces: () => ['one'], emit: () => {}, encrypt: x => x, decrypt: x => x, deliver: async () => ({ muted: true }), connectors: { feed: async () => articles, sync: async () => ({ records: [], cursor: {} }), send: async () => ({ messageId: 'sent' }), test: async () => {} } };
   let service = createService(options);
   const call = (appId, commandId, params = {}, requestId) => service.execute('one', { appId, commandId, params, requestId }, { kind: 'human' });
   const feed = (await call('rss', 'subscribe', { values: { title: 'Feed', url: 'https://example.com/feed' } })).record;

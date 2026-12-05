@@ -56,7 +56,7 @@ Permission configuration is opt-in. With `configurePermissions` omitted or false
 
 Pass the JSON below as `params.manifest` with `action: "register"`. Set `terminal`, `chat`, or both. Commands must be installed program names or absolute executable paths. Review shows the resolved executable and arguments. Optional `installUrl` is a public HTTPS URL. Optional `capabilities` applies to the terminal and declares model (`--model`), permissions, modes and reasoning. `permissionFlags` and `modeFlags` map conflicting flags to booleans indicating whether the flag takes a value. The terminal uses the declared runtime ID. ACP chat uses `runtime: "acp"` and `piModeId` equal to the manifest ID.
 
-Use optional `chat.mcpPermissionMetadata` for ACP agents that omit the standard programmatic tool name from permission requests. `toolNameKey` names the MCP tool identity field in `toolCall._meta`. `requireApprovalKeys` optionally lists `_meta` keys whose truthy values require a human decision. Keys must be namespaced in the form `vendor.example/key`. The engine supplies its own approval options. Host tool execution applies the host identity, directory, tool rule, and business approval checks.
+Use optional `chat.mcpPermissionMetadata` for ACP agents that omit the standard programmatic tool name from permission requests. `toolNameKey` names the MCP tool identity field in `toolCall._meta`. `requireApprovalKeys` optionally lists `_meta` keys whose truthy values require a human decision. Keys must be namespaced in the form `vendor.example/key`. The engine supplies its own approval options. Host tool execution applies the host identity, directory, tool rule, and direct human-confirmation checks.
 
 ```json
 {
@@ -90,6 +90,6 @@ Built-in and registered declarations share the same integration metadata. The JS
 ## Notes
 
 - **Scheduler-side domain.**
-- Material built-in runtime/code/permission changes pass low-frequency business approval before taking effect; a reviewer failure provides a human-handling path. `dangerous` metadata does not itself require a model call or human dialog.
+- Built-in runtime, code and permission changes use the runtime configuration validators and existing host permissions directly. `dangerous` metadata does not itself require a model call or human dialog.
 - **Worker status reporting**: launch hooks report `activity` only (`active`, `idle`, `waiting_input`, `blocked`). The Worker receives phase and capsule instructions in its initial brief. A CLI without native MCP can GET `MUSTER_TOOL_URL` with `Authorization: Bearer MUSTER_SESSION_TOKEN` for tool names and input schemas, then POST calls to the same URL.
 - A missing hook is legal; invalid config, trust refusal, or launch failure is reported explicitly — never assumed.

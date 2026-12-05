@@ -41,7 +41,7 @@
 - **后台自动化**：`browser.*` 使用显式 `tabId` 或可信调用身份的私有选择定位页面，观察沿用 Playwright `ariaSnapshot(ai)` 和 `[ref=eN]`（iframe 内或帧重建后为 `f{seq}e{N}` 帧前缀形式，定位时同样包成 `aria-ref=` 由选择器引擎跳帧解析）。支持 DOM 按钮和键盘事件、填写表单、滚动容器和 guest 内指针移动。
 - **前台选择独立**：AI 的 open/activate 不选择用户内容标签、切换工作面或请求原生输入焦点。用户通过内容标签、地址栏或浏览器 IPC 显式选择前台页。
 - `host.panel.open` 的浏览器面板桥接检查已分配且归属明确的标签；默认只返回已投影到当前工作区的现有标签。显式 `focus:true` 时，当前调用会话可以把自己拥有的 HTTP(S) 后台标签（包括扩展隐藏会话的标签）提升为工作区共享展示，再复用右侧工作面状态机露出。宿主和 Renderer 分别核对 workspace、session、browserId、URL 和唯一已有标签，不允许借此展示另一会话的隐藏页；`file:`、`muster-ext:` 仍默认脱敏。查询不触发恢复、默认页创建、guest 挂载或导航；工作区、标签归属或 URL 改变时拒绝或报告结果不确定。网页仅支持右侧，请求中栏会明确拒绝，也不实现关闭浏览器标签。网页中栏探索发现重建 webview 会丢失页面状态；将来可考虑固定父节点并用 CSS 锚定位置，但该方案尚未实施或验证。
-- **状态与证据**：`browser:agentState` 展示工具活动；可选回合截图按实际使用标签归集。读取类动作无需审批，操作类按权限档可能触发审批，非空上传还需安全审核；不靠自动切前台展示动作。
+- **状态与证据**：`browser:agentState` 展示工具活动；可选回合截图按实际使用标签归集。读取类动作无需审批，操作类按权限档可能触发审批，非空上传还需直接人工范围确认；不靠自动切前台展示动作。
 
 ## 架构
 
@@ -125,7 +125,7 @@ snapshot、wait、console/network 读取和 JS 弹窗处理可在动作等待时
 - **selectOption**：选择原生 `<select>` 中匹配 value 或文本的可用 option，并发送合成 input/change。
 - **scroll**：省略 `target` 时滚动主文档。传入容器的 CSS 选择器或快照 ref 可直接滚动该元素。
 - **movePointer**：宿主对已绑定 guest 发送固定的 `Input.dispatchMouseEvent(mouseMoved)`，传入 `target:"x,y"` 使用视口 CSS 像素。按钮掩码固定为零，可触发 Chromium 指针事件和 CSS `:hover`，不授予用户激活。系统鼠标位置由人工输入决定。原有 `hover` 工具用于按 ref 或选择器派发合成 JS 事件。
-- **upload**：按可信调用者的读取目录快照校验文件及 realpath，复制成临时快照后按内容摘要、目标主页面及实际 iframe 地址经安全审核；审核后重验目录、guest 与元素，再向该元素赋值。调用者会话一旦归档，旧范围立即失效，之后取消归档也不会复活旧范围。用字节载荷保证页面文件内容不依赖临时快照存续，当前 Playwright 传输限制文件总量小于 50 MiB；超限明确报错。空数组清空文件输入。赋值回执不证明服务端上传成功；派发结果未知时需先检查页面，不能自动重放。
+- **upload**：按可信调用者的读取目录快照校验文件及 realpath，复制成临时快照后按内容摘要、目标主页面及实际 iframe 地址经直接人工范围确认；确认后重验目录、guest 与元素，再向该元素赋值。调用者会话一旦归档，旧范围立即失效，之后取消归档也不会复活旧范围。用字节载荷保证页面文件内容不依赖临时快照存续，当前 Playwright 传输限制文件总量小于 50 MiB；超限明确报错。空数组清空文件输入。赋值回执不证明服务端上传成功；派发结果未知时需先检查页面，不能自动重放。
 
 DOM 动作响应为 `mode:'semantic', trusted:false`，`movePointer` 响应为 `mode:'pointer', trusted:true`。后者的信任标记表示 Chromium 生成了页面移动事件。HTML 控件默认激活也可能另发可信 input/change。用户激活仍取决于浏览器的手势判定。
 
@@ -146,7 +146,7 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 | 录屏 | recording start/stop/status/cancel；只对已可见网页启动，隐藏页返回 `capability_unsupported`，不自动显页；CDP JPEG 采集 → WebCodecs VP8 → WebM，关页/换代清理 |
 | 用法文档 | 公开面使用 `host.browser.run` 单入口；参数细节在 `~/.muster/skills/browser/SKILL.md`，`browserHelp.ts` 保留作参考数据 |
 
-工具仍由调度 executor、GUI Worker Catalog tools、CLI Shell API 三条既有通路开放。观测类沿用 read 档，动作类沿用 browser 档；非空文件赋值另走安全审核。GUI Worker 使用当前宿主回合范围，CLI Worker 使用其进程启动时冻结的目录租约，不用 GUI 备用路径重算；进程换代、退出或 GUI 回合换代时旧操作失效。权限不足或调用身份不明时拒绝上传。
+工具仍由调度 executor、GUI Worker Catalog tools、CLI Shell API 三条既有通路开放。观测类沿用 read 档，动作类沿用 browser 档；非空文件赋值另走直接人工范围确认。GUI Worker 使用当前宿主回合范围，CLI Worker 使用其进程启动时冻结的目录租约，不用 GUI 备用路径重算；进程换代、退出或 GUI 回合换代时旧操作失效。权限不足或调用身份不明时拒绝上传。
 
 ## 保留能力与交互
 

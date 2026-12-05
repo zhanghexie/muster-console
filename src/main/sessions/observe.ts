@@ -10,6 +10,7 @@ import type { SessionMeta } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { workerRouteReceipt } from '../tasks/workerRouting';
 import { getWorkflowRuntime } from '../workflow/runtimeRef';
+import { currentWorkerDelivery } from '../../shared/workerDelivery';
 
 export interface ObserveSessionsArgs {
   mode?: 'directory' | 'detail';
@@ -27,8 +28,13 @@ export interface ObserveSessionsArgs {
   nameContains?: string;
   shortId?: string;
   worktreePath?: string;
+  workflowRunId?: string;
   limit?: number;
   offset?: number;
+}
+
+function sessionWorkflowRunId(session: SessionMeta): string | undefined {
+  return session.meta?.workflowRunId || session.meta?.workflowGraphRunId;
 }
 
 /** One common read path for all harnesses. Directory reads never load transcripts or run Git. */
@@ -65,7 +71,7 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
       ...(includeReply ? { transcript: 'structured', lastReply: detail.lastReply } : {}) };
   };
   if (scheduler) return schedulerSnapshot(true);
-  const snapshot = (s: NonNullable<typeof target>) => {
+  const snapshot = (s: NonNullable<typeof target>, includeRoutingDiagnostics = false) => {
     const chat = ctx.sessions.isChatRuntime(s.runtime ?? '');
     const busy = s.archived || s.runtimePresence === 'dormant' || s.lifecycle === 'exited' ? false : chat
       ? ctx.agentSessions?.isBusy(s.id) ?? null
@@ -77,7 +83,7 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     const turn = activeTurnMetrics({ now: Date.now(), turnStartedAt,
       slowTurnMs: normalizePipelineSlowTurnMs(explicitState ? ctx.config.get().pipeline?.slowTurnMs : undefined) });
     const meta = s.meta;
-    const runId = meta?.workflowRunId || meta?.workflowGraphRunId;
+    const runId = sessionWorkflowRunId(s);
     const workflow = runId ? { runId,
       ...(meta?.workflowGraphId ? { graphId: meta.workflowGraphId } : {}),
       ...(meta?.workflowNodeId ? { nodeId: meta.workflowNodeId } : {}),
@@ -86,15 +92,17 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     } : undefined;
     return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy), activeTurnMs: turn.activeTurnMs,
       ...(workflow ? { workflow } : {}),
-      ...(s.workerRouting ? { routing: workerRouteReceipt(s.workerRouting) } : {}),
+      ...(s.workerRouting ? { routing: workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) } : {}),
       ...(explicitState ? { slowTurn: turn.slowTurn } : {}) };
   };
   if (target) {
-    const observed = snapshot(target);
+    const observed = snapshot(target, true);
+    const delivery = currentWorkerDelivery(target);
     const owner = observed.workflow;
     const retainedOrigin = owner && (!owner.graphId || !owner.nodeId)
       ? getWorkflowRuntime()?.workflowSessionOrigin(workspaceId, owner.runId, target.id) : undefined;
     const base = { ...observed, ...(retainedOrigin ? { workflow: { ...owner!, ...retainedOrigin } } : {}),
+      ...(delivery ? { delivery } : {}),
       ...(target.workerRouting ? { routeAttempts: target.workerRouting.attempts.slice(-8).map(attempt => ({
       attempt: attempt.attempt, tierId: attempt.tierId, harnessId: attempt.config.harnessId, state: attempt.state, reason: attempt.reason
     })), routeAttemptCount: target.workerRouting.attempts.length } : {}) };
@@ -116,15 +124,18 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     ? Math.min(20, Math.max(1, Math.floor(args.limit))) : 12;
   const offset = typeof args.offset === 'number' && Number.isFinite(args.offset) ? Math.max(0, Math.floor(args.offset)) : 0;
   const allWorkspaces = workspaceId === '*' || workspaceId === 'all';
+  const workflowRunId = args.workflowRunId?.trim();
   let rows = ctx.sessions.list().filter(s => !s.hidden && (allWorkspaces || s.workspaceId === workspaceId) && s.type === 'terminal' &&
-    (args.includeShell || s.launchKind !== 'shell') && (args.archivedOnly ? s.archived : args.includeArchived === true || !s.archived));
+    (args.includeShell || s.launchKind !== 'shell') && (args.archivedOnly ? s.archived : args.includeArchived === true || !s.archived) &&
+    (workflowRunId === undefined || sessionWorkflowRunId(s) === workflowRunId));
   if (args.nameContains?.trim() || args.shortId?.trim() || args.worktreePath?.trim()) {
     rows = findSessions(rows, { name: args.nameContains, shortId: args.shortId, worktreePath: args.worktreePath }).matches;
   }
   if (typeof args.lastUsedBefore === 'number') rows = rows.filter(s => sessionUsedAt(s) < args.lastUsedBefore!);
   rows.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
   // Synthetic scheduler identity is discoverable without loading its transcript.
-  const filtered = args.archivedOnly || args.nameContains || args.shortId || args.worktreePath || args.lastUsedBefore !== undefined;
+  const filtered = workflowRunId !== undefined || args.archivedOnly || args.nameContains || args.shortId ||
+    args.worktreePath || args.lastUsedBefore !== undefined;
   const schedulerWorkspaces = ctx.orchestrator && !filtered
     ? allWorkspaces ? ctx.workspaces.list().map(w => w.id) : [workspaceId] : [];
   const total = rows.length + schedulerWorkspaces.length;

@@ -60,7 +60,7 @@ async function writeAsset(destination, name, bytes) {
   await fs.writeFile(file, bytes, { flag: 'wx' });
 }
 
-export async function buildExtensionCenterMirror({ catalog, communityCatalog, destination, baseUrl, fetchImpl = fetch, token }) {
+export async function buildExtensionCenterMirror({ catalog, communityCatalog, destination, baseUrl, fetchImpl = fetch, token, preferRaw = false }) {
   const base = new URL(baseUrl);
   if (base.protocol !== 'https:' || base.href !== `${base.origin}/`) throw new Error('Mirror base URL must be an HTTPS origin');
   if (catalog?.schemaVersion !== 1 || !Array.isArray(catalog.releases) || !catalog.releases.length) {
@@ -87,13 +87,16 @@ export async function buildExtensionCenterMirror({ catalog, communityCatalog, de
   try {
     const releases = [];
     for (const { release, sourceUrl, community } of sources) {
-      const bytes = await readPinnedGithubAsset(sourceUrl, fetchImpl, community ? undefined : token);
+      const rawUrl = new URL(sourceUrl.pathname.replace(/^\/repos\//, '').replace('/contents/', '/' + sourceUrl.searchParams.get('ref') + '/'), 'https://raw.githubusercontent.com/');
+      const bytes = preferRaw && !token
+        ? await readPinnedGithubAsset(sourceUrl, (_url, init) => fetchImpl(rawUrl, init))
+        : await readPinnedGithubAsset(sourceUrl, fetchImpl, community ? undefined : token);
       if (createHash('sha256').update(bytes).digest('hex') !== release.sha256) {
         throw new Error(`SHA-256 mismatch: ${release.packageKey}@${release.version}`);
       }
       const name = `packages/${release.publisherId}/${release.extensionId}/${release.version}/${release.sha256}.json`;
       await writeAsset(stage, name, bytes);
-      releases.push({ ...release, packageUrl: new URL(name, base).href });
+      releases.push({ ...release, packageUrl: new URL(name, base).href, sourcePackageUrl: release.packageUrl });
     }
     await writeAsset(stage, 'catalog.json', `${JSON.stringify({ schemaVersion: 1, releases }, null, 2)}\n`);
     await writeAsset(stage, '_headers', '/catalog.json\n  Cache-Control: public, max-age=60\n/packages/*\n  Cache-Control: public, max-age=31536000, immutable\n/*\n  X-Content-Type-Options: nosniff\n');
@@ -113,6 +116,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     destination: values.output,
     baseUrl: values.origin,
     token: process.env.GITHUB_TOKEN,
+    preferRaw: true,
   });
   console.log(`Prepared a static mirror of ${releases.length} pinned extension packages`);
 }

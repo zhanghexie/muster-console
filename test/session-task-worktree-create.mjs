@@ -98,23 +98,23 @@ fs.appendFileSync(${JSON.stringify(preparationTrace)},JSON.stringify({tag:proces
     recordAcceptance: (_id, record) => acceptances.push(record),
     setArchived() {}, archiveReleaseThenCleanup() {}
   });
-  const approvalRequests = [];
+  const confirmations = [];
   service.git = gitService;
-  service.get = id => rows.find(row => row.id === id);
-  service.approvalSnapshot = SessionsService.prototype.approvalSnapshot;
-  service.businessApproval = async (workspaceId, action, args, evidence, gitEvidence) => {
-    approvalRequests.push({workspaceId,action,args,evidence});
-    assert.equal(workspaceId,'ws');assert.equal(action,'sessions.integrateWorktree');
-    assert.equal(args.sessionId,session.id);assert.match(evidence,/integrated-/);
-    assert.equal(gitEvidence.kind,'git');assert.equal(gitEvidence.incomplete,false,JSON.stringify(gitEvidence.repositories.map(({root,unavailable,content})=>({root,unavailable,parts:Object.keys(content)}))));
-    assert.ok(gitEvidence.repositories.length>=4,'all task worktrees and their target repositories are captured');
-    assert.match(Object.values(gitEvidence.contents).join('\n'),/integrated-a/);
-    assert.match(Object.values(gitEvidence.contents).join('\n'),/integrated-b/);
-    // Same decision shape the real safety binding returns: allowed + human receipt.
-    return { allowed: true, humanDecision: true, requestId: 'fixture-integration-approval' };
+  service.get = id => structuredClone(rows.find(row => row.id === id));
+  service.peek = id => rows.find(row => row.id === id);
+  service.captureIntegrationRefs = SessionsService.prototype.captureIntegrationRefs;
+  service.operationConfirmation = async (title, body, signal) => {
+    confirmations.push({ title, body });
+    assert.equal(title, '合入隔离任务');
+    assert.equal(signal.aborted, false);
+    for (const group of session.worktreeGroups.groups) {
+      assert.ok(body.includes(group.path));
+      assert.ok(body.includes(git(group.path, 'rev-parse', 'HEAD')));
+    }
+    return true;
   };
   const integrated = await SessionsService.prototype.integrateWorktree.call(service, session.id, { skipNpmInstall: true, skipTypecheck: true });
-  assert.equal(approvalRequests.length,1,'production integration obtains exactly one business approval before all-group merge');
+  assert.equal(confirmations.length, 1, 'all-group integration asks for exactly one human confirmation');
   assert.equal(integrated.merged, true); assert.equal(integrated.groups.length, 2); assert.equal(integrated.cleanup, 'scheduled');
   assert.equal(phases.length, 1); assert.equal(acceptances.length, 1);
   for (const group of session.worktreeGroups.groups) {

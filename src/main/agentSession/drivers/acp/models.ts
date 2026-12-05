@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { t } from '../../../../shared/i18n';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import { getAcpPresets, resolveAcpLaunch } from './agents';
 import { NdjsonRpc, NdjsonRpcResponseError } from './jsonRpc';
 import { acpModelSelection, parseAcpModelList, parseAcpReasoningOption, type AcpModelItem, type AcpReasoningOption } from './modelOptions';
@@ -58,7 +58,7 @@ export function acpLoginHint(agentId: string, error: unknown): string | undefine
 function diagnostic(error: unknown): string {
   const secrets = collectEnvSecrets(process.env);
   const raw = error instanceof Error ? error.message : String(error);
-  return redactSafetyText(raw, secrets).slice(0, 800);
+  return redactSecrets(raw, secrets).slice(0, 800);
 }
 
 function modelDiscoveryError(agentId: string, error: unknown): string {

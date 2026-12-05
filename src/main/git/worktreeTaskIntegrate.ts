@@ -140,9 +140,9 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
       const [head, target, branch] = (await git(item.tree, ['rev-parse', 'HEAD',
         `refs/heads/${item.entry.target}^{commit}`, '--symbolic-full-name', 'HEAD'])).split(/\r?\n/);
       if (branch !== `refs/heads/${item.branch}`) throw new Error('worktree task branch changed');
-      const reviewed = opts.approvedIntegration?.refsFor(item.tree, item.branch, item.entry.target);
-      if (reviewed && (head !== reviewed.sourceCommit || target !== reviewed.targetCommit)) {
-        throw new Error('Integration candidate or target changed after review. Submit for a new review.');
+      const pinned = opts.approvedIntegration?.refsFor(item.tree, item.branch, item.entry.target);
+      if (pinned && (head !== pinned.sourceCommit || target !== pinned.targetCommit)) {
+        throw new Error('Integration candidate or target changed. Submit the merge again.');
       }
       item.headCommit = head;
       item.entry.headCommit = head;

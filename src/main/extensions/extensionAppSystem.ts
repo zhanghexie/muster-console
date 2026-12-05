@@ -7,7 +7,6 @@ import { ExtensionManagementService } from './extensionManagement';
 import { ExtensionWorkbench } from './extensionWorkbench';
 import { ExtensionAuthoringService } from './extensionAuthoring';
 import { ExtensionAuthoringServices } from './extensionAuthoringServices';
-import { createExtensionSafetyReviewer } from './extensionSafety';
 import { ExtensionSourceLayout } from './extensionSourceLayout';
 import { ExtensionPackageCatalog } from './extensionPackageCatalog';
 import { ExtensionCenterService, type ExtensionCenterListOptions } from './extensionCenter';
@@ -113,7 +112,7 @@ export function createExtensionAppSystem(ctx: AppContext) {
   };
   const management = new ExtensionManagementService(catalog, () => ctx.config.get().workspaces, publish, () => workbench?.navigation.recoveryWarning ?? null, () => null, activation, developmentTrust);
   workbench = new ExtensionWorkbench(ctx, management, catalog, extensionHost);
-  const authoringServices = new ExtensionAuthoringServices({ userData, catalog, sourceLayout, workspaces: () => ctx.config.get().workspaces, review: createExtensionSafetyReviewer(ctx), changed: publish, enabled: input => management.isRunnable(input.workspaceId, input.scope, input.extensionId, input.controlRoot), enabledInAnyWorkspace: id => management.isGlobalEnabledAnywhere(id) });
+  const authoringServices = new ExtensionAuthoringServices({ userData, catalog, sourceLayout, workspaces: () => ctx.config.get().workspaces, changed: publish, enabled: input => management.isRunnable(input.workspaceId, input.scope, input.extensionId, input.controlRoot), enabledInAnyWorkspace: id => management.isGlobalEnabledAnywhere(id) });
   const authoring = new ExtensionAuthoringService(authoringServices, () => ctx.config.get().workspaces);
   const developmentSamples = new Map<string, string>();
   if (development) extensionHost.setReloadPreparation(async (id, installed) => {

@@ -105,8 +105,6 @@ export class AgentAppsServiceClient {
         case 'connectors.listFeishuChats': result = await this.options.connectors.listFeishuChats(args[0] as 'bot' | 'user', args[1] as string | undefined, args[2] as string); break;
         case 'connectors.feishuBotId': result = await this.options.connectors.feishuBotId?.(args[0] as string); break;
         case 'connectors.feishuConversationName': result = await this.options.connectors.feishuConversationName?.(args[0] as string, args[1] as string, args[2] as 'p2p' | 'group', args[3] as string); break;
-        case 'confirmSend': result = await this.options.confirmSend(args[0] as string, args[1] as string, args[2] as AppValues, controller.signal); break;
-        case 'authorizeDefinition': result = await this.options.authorizeDefinition?.(args[0] as string, args[1] as string, args[2] as AgentAppDefinition, controller.signal) ?? false; break;
         case 'deliver': result = await this.options.deliver(args[0] as string, args[1] as Parameters<AgentAppsOptions['deliver']>[1]); break;
         case 'feishu.get': result = await this.options.feishuAccounts?.get(args[0] as string); break;
         case 'feishu.start': result = await this.options.feishuAccounts?.start(args[0] as string); break;

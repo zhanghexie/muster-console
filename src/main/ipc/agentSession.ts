@@ -29,7 +29,7 @@ import { listMuseModels } from '../agentSession/drivers/muse/process';
 import { captureSessionHarnessModelExpected, sameSessionHarnessModelExpected, type SessionHarnessModelExpected } from '../agentSession/harnessModelIdentity';
 import { assertSessionTargetCurrent, resolveSessionTarget, type SessionTargetInput } from '../sessions/targets';
 import { registerTurnChangesIpc } from '../turnChanges/ipc';
-import { collectEnvSecrets, redactSafetyText } from '../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../redactSecrets';
 import { sourcePathKey, sourceRootsFor } from '../workspacePaths';
 import { isPathInsideWorkspace } from '../git/scan';
 import { HarnessModelSelectionStore } from '../agentSession/harnessModelSelectionStore';
@@ -65,7 +65,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
       HARNESS_CATALOG.some(entry => entry.runtimeId === runtimeId &&
         entry.cliRuntimeId === cliRuntimeId && (runtimeId !== 'acp' || entry.acpPresetId === agentId)));
   };
-  const safeModelError = (message: string): string => redactSafetyText(message, collectEnvSecrets(process.env)).slice(0, 800);
+  const safeModelError = (message: string): string => redactSecrets(message, collectEnvSecrets(process.env)).slice(0, 800);
   type CatalogTarget = { workspaceId: string; cwd: string; sourceRoot: { rootId: string } };
   const notifyModelCatalogUpdated = (runtimeId: string, target: CatalogTarget, agentId?: string, requestId?: string): void => {
     try {

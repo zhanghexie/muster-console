@@ -103,7 +103,7 @@ try {
   const driftApproval = reviewed(drift);
   commit(drift.groups[2].source.mainRepo, 'late target commit');
   const driftHeads = heads(drift);
-  await assert.rejects(integrateSessionWorktree(drift.ctx, drift.owner.id, { ...mergeOpts, approvedIntegration: driftApproval }), /target changed after review/);
+  await assert.rejects(integrateSessionWorktree(drift.ctx, drift.owner.id, { ...mergeOpts, approvedIntegration: driftApproval }), /candidate or target changed/);
   assert.deepEqual(heads(drift), driftHeads, 'target drift in the last group blocks every reviewed merge');
 
   const busy = setup('busy'); const busyHeads = heads(busy);

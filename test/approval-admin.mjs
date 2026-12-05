@@ -24,7 +24,6 @@ const ctx = {
     changed: () => calls.push(['changed'])
   },
   config: { get: () => config, update: patch => (config = { ...config, ...patch }) },
-  safety: { authorize: async () => { throw new Error('human action unexpectedly reviewed'); } },
   getWindow: () => null
 };
 function handler(name) {

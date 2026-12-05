@@ -73,7 +73,10 @@ try {
       hostArm(note, opts.priority));
   const armScheduler = (turnId, note) => runAsAgentWorkspace('ws', () => runAsSchedulerTool(() => runWithSchedulerDesktopTurnSource(
     () => ({ sessionId: 'orchestrator:ws', desktopTurnId: turnId, isDesktopCurrent: () => true }),
-    () => runAsCapturedSchedulerDesktopTurn(async () => hostArm(note)))));
+    () => runAsCapturedSchedulerDesktopTurn(async () => {
+      const result = resumeWaitHost.waitFor(ctx, { condition, note });
+      return ctx.resumeWait.store.get(result.id);
+    }))));
   async function fire(...waits) {
     for (const wait of waits) assert.equal(ctx.resumeWait.store.fire(wait.id, `fixture:${wait.id}`, '{}'), true);
     await ctx.resumeWait.tick();
@@ -142,6 +145,7 @@ try {
   turns.noteUserInstruction('orchestrator:ws', 'scheduler-user');
   beginSchedulerDesktopTurn({ ctx }, bucket, 'ws', 'scheduler-user');
   const schedulerWait = await armScheduler(bucket.desktopTurnId, 'scheduler wait');
+  assert.equal(schedulerWait.owner, 'orchestrator:ws');
   await ctx.resumeWait.awaitDesktopSources([schedulerWait]);
   schedulerBusy = false; bucket.busy = false;
   await fire(schedulerWait);

@@ -15,7 +15,7 @@ Worker 报 `needs_you`（交验）时，宿主先对**本次交付的改动**跑
 - **人是终审不变**：手工会话（未收编 orchestrated）不进门，人验即终局（与 R-08 授权方向一致）；只有编排会话（`orchestrated=true`）的 needs_you 触发。
 - **混合执行者**：机械脚本管 i18n/动画这类可静态判定的维度；常规维度（编译/测试/规约）靠调度教学自查（§5），不设机械门。
 
-调度在安排 `sessions.integrate` 前仍应处理已知的维度门红灯。工作区自动合入授权只改变安全审核通过后的逐单确认，`sessions.review` 的红灯阻断和人工强制验收继续沿用此处合同。[隔离 worktree](isolate-worktree.md)
+调度在安排 `sessions.integrate` 前仍应处理已知的维度门红灯。工作区自动合入授权只决定是否需要逐单人工确认，`sessions.review` 的红灯阻断和人工强制验收继续沿用此处合同。[隔离 worktree](isolate-worktree.md)
 
 ## 2. 维度注册表
 

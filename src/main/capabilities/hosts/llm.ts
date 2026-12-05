@@ -209,7 +209,7 @@ function upsertProviderInto(
 /**
  * llm.*（模型服务商配置的 agent 受控读写通道）：
  * - 读恒脱敏（apiKey 掩码）；写走 ctx.config.update（自动同步 Pi 配置 + 失效会话）。
- * - 写操作在 catalog 标 dangerous，executor 强制 ui.confirm——headless 链路 120s
+ * - 写操作保留 catalog dangerous 元数据；执行遵循各业务处理器的权限校验
  *   超时自动拒绝，即无人值守改不了配置，这是刻意约束。
  */
 export const llmHost = {

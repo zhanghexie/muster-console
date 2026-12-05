@@ -29,7 +29,6 @@ const effectOwnerEntries = [
   ['src/renderer/src/chatSurface/agentSessionSurface.tsx', 1, 'native agent session store and shared listener lifetime'],
   ['src/renderer/src/chatSurface/memoryCuratorSurface.ts', 2, 'native curator stores, subscriptions and eviction'],
   ['src/renderer/src/chatSurface/orchestratorFeedback.ts', 1, 'orchestrator notification sink registration and restoration'],
-  ['src/renderer/src/chatSurface/safetySurface.ts', 1, 'native safety-review session subscription'],
   ['src/renderer/src/chatSurface/useChatFindRegistration.ts', 2, 'chat find DOM target registration and committed metadata'],
   ['src/renderer/src/chatSurface/useChatHistorySearch.ts', 1, 'debounced native history searches and cancellation'],
   ['src/renderer/src/chatSurface/useInterruptedDecision.ts', 1, 'pending interrupted-turn confirmation promise'],

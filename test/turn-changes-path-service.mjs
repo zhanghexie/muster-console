@@ -34,6 +34,20 @@ try {
   assert.match(service.diff(shellSummary.id, 'gui:a', 'm2', 'a'), /\+shell output/);
   assert.equal((await service.revert(shellSummary.id, 'gui:a', 'm2', [work])).restored.length, 0);
 
+  const graphPath = '.muster/workflows/review-check/graph.json';
+  fs.mkdirSync(path.dirname(path.join(work, graphPath)), { recursive: true });
+  write(graphPath, '{"version":1}\n');
+  const graph = begin('gui:workflow', 'graph-turn', work, [work]);
+  const graphBatch = await graph.beginFiles([graphPath]);
+  write(graphPath, '{"version":2}\n'); await graph.completeFiles(graphBatch, [graphPath]);
+  const graphSummary = await graph.finish();
+  assert.equal(graphSummary.files[0].path, graphPath);
+  assert.equal(graphSummary.files[0].revertible, false, 'workflow graph registration remains review-only');
+  assert.match(service.diff(graphSummary.id, 'gui:workflow', 'graph-turn', graphPath), /\+\{"version":2\}/);
+  assert.throws(() => service.diff(graphSummary.id, 'gui:other', 'graph-turn', graphPath), /不属于|不匹配|身份|快照/);
+  assert.equal((await service.revert(graphSummary.id, 'gui:workflow', 'graph-turn', [work])).restored.length, 0);
+  assert.equal(fs.readFileSync(path.join(work, graphPath), 'utf8'), '{"version":2}\n');
+
   const turn2 = begin('gui:a', 'm3', work, [work]);
   await turn2.toolStart('write', 'write', { path: 'a', content: 'tool output' }, undefined, true);
   write('a', 'tool output'); await turn2.toolEnd('write', true, undefined, true);

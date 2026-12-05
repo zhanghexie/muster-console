@@ -1,5 +1,4 @@
 import { t } from './i18n';
-import { localizeSafetyReason } from './safetyReason';
 
 /** Stable service errors are translated only when returned to the phone UI. */
 export const APP_UI_ERROR_KEYS = [
@@ -43,7 +42,7 @@ export function localizeAppUserErrorText(message: string): string {
   if (message === 'imap-mailbox-close-unconfirmed') return t('IMAP 连接尚未确认关闭，请等待原连接关闭后重试。');
   if (keys.has(message)) return t(message);
   const template = APP_UI_ERROR_TEMPLATES.find(item => message.startsWith(item.prefix));
-  if (!template) return localizeSafetyReason(message);
+  if (!template) return message;
   const detail = message.slice(template.prefix.length);
   return t(template.key, { detail, error: detail });
 }

@@ -18,7 +18,7 @@ import type { GuiDriverConnectInput, GuiDriverStreamEvent, GuiRuntimeConnection,
 import { AsyncEventQueue } from '../eventQueue';
 import { toUnpackedAsarPath } from '../../../asarPaths';
 import { HIDE_CONSOLE_PRELOAD, resolveConsolePreloadFile, withWin32HiddenConsole } from '../win32/harnessEnv';
-import { redactSafetyText } from '../../../safety/redact';
+import { redactSecrets } from '../../../redactSecrets';
 import type { GuiContextUsage } from '../../types';
 import type { ModelParameterValues } from '../../../../shared/modelParameters';
 import type { RuntimeMessage } from '../../../../shared/runtimeCommunication';
@@ -249,7 +249,7 @@ export async function createPiWorkerConnection(input: GuiDriverConnectInput, opt
   const isHostTurnCurrent = (): boolean => !!hostTurnId && input.getTurnId?.() === hostTurnId;
   const readyTimer = setTimeout(() => readyReject(new Error('内置引擎 worker 启动超时')), 15_000);
   readyTimer.unref?.();
-  const redact = (value: string): string => redactSafetyText(value, [...options.secrets]).slice(0, 3000);
+  const redact = (value: string): string => redactSecrets(value, [...options.secrets]).slice(0, 3000);
   const desktopDelivery = new GuiPiDesktopDelivery(() => input.getTurnId?.(),
     () => !closed && child.connected && lease.state === 'active' && owner.state === 'ready',
     reason => input.log('warn', `内置引擎桌面动作送达未确认，请检查未决动作：${reason}`), 5000, options.globalDelivery);

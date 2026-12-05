@@ -29,6 +29,7 @@ export interface WorkflowGraphNodeConfig {
 }
 export interface WorkflowGraphNode {
   id: string; type: WorkflowGraphNodeType; name: string; task?: string; roleId?: string; groupId?: string; isolate?: boolean;
+  notifyOnCompletion?: boolean;
   routing?: WorkflowGraphWorkerRouting;
   config?: WorkflowGraphNodeConfig;
 }
@@ -243,6 +244,10 @@ function validateWorkflowGraphUnchecked(value: unknown, previousExpansionNodes?:
     if (node.config?.maxAttempts !== undefined && (!Number.isInteger(node.config.maxAttempts) || node.config.maxAttempts < 1 || node.config.maxAttempts > 10)) errors.push(`Invalid attempt limit: ${node.id}`);
     if (node.roleId !== undefined && (typeof node.roleId !== 'string' || !roles.has(node.roleId))) errors.push(`Unknown role: ${node.roleId}`);
     if (node.groupId !== undefined && !validNodeGroup(node.groupId)) errors.push(`Invalid node group: ${node.id}`);
+    if (node.notifyOnCompletion !== undefined &&
+      (typeof node.notifyOnCompletion !== 'boolean' || (node.type !== 'agent' && node.type !== 'repeat'))) {
+      errors.push(`Invalid node notifyOnCompletion: ${node.id}`);
+    }
     if (node.routing !== undefined && !previousExpansionNodes?.[node.id]?.expansionDepth) {
       if (node.type !== 'agent' && node.type !== 'repeat') errors.push(`Worker routing requires an agent or repeat node: ${node.id}`);
       else if (!validWorkerRouting(node.routing)) errors.push(`Invalid node routing: ${node.id}`);

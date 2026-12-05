@@ -4,8 +4,8 @@ import { t } from '../shared/i18n';
 import { writeTextAtomicSync } from './atomicJson';
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
 
-type CredentialFeature = 'github' | 'messaging' | 'mail' | 'extension-image';
-type Cipher = Pick<Electron.SafeStorage, 'isEncryptionAvailable' | 'encryptString' | 'decryptString' | 'getSelectedStorageBackend'>;
+type CredentialFeature = 'github' | 'messaging' | 'mail' | 'extension-image' | 'mobile-rendezvous';
+export type CredentialCipher = Pick<Electron.SafeStorage, 'isEncryptionAvailable' | 'encryptString' | 'decryptString' | 'getSelectedStorageBackend'>;
 
 const noticeFile = 'mac-keychain-notice-v1';
 let noticeHandled = false;
@@ -22,7 +22,8 @@ function explainKeychainAccess(feature: CredentialFeature, getWindow: () => Brow
       github: t('Muster 正在读取或保存 GitHub 登录凭据。'),
       messaging: t('Muster 正在读取或保存消息渠道的登录凭据。'),
       mail: t('Muster 正在读取或保存邮箱登录凭据。'),
-      'extension-image': t('Muster 正在读取或保存扩展的图片服务密钥。')
+      'extension-image': t('Muster 正在读取或保存扩展的图片服务密钥。'),
+      'mobile-rendezvous': t('Muster 正在读取或保存手机公网信令密钥。')
     };
     const options: Electron.MessageBoxOptions = {
       type: 'info',
@@ -44,7 +45,7 @@ function explainKeychainAccess(feature: CredentialFeature, getWindow: () => Brow
 }
 
 /** Electron may access the macOS Keychain even during the availability check. */
-export function credentialCipher(feature: CredentialFeature, getWindow: () => BrowserWindow | null): Cipher {
+export function credentialCipher(feature: CredentialFeature, getWindow: () => BrowserWindow | null): CredentialCipher {
   if (process.platform !== 'darwin' || !app.isPackaged) return safeStorage;
   const explain = () => explainKeychainAccess(feature, getWindow);
   return {

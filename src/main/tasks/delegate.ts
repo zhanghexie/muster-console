@@ -43,6 +43,7 @@ import { holdPendingSource } from '../workspaceRootUses';
 import { captureWorkspaceExecutionContext } from '../workspaceExecutionContext';
 import { captureWorktreeSelectionSources, assertWorktreeSelectionSources } from '../git/worktreeSelectionSources';
 import { waitForSessionLaunch } from './delegateLaunch';
+import { noteWorkerCandidate, workerCandidateFailureCode, workerCandidateSummary } from './workerCandidateDiagnostics';
 import { app } from 'electron';
 import { prepareGuiInput } from '../attachments/guiInput';
 import { clearAttachments, prepareAttachments } from '../attachments/service';
@@ -455,20 +456,20 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
         throw error;
       }
     }
-    const candidates = plan.candidates.filter(candidate => !outputIssue(candidate.config.runtimeId));
-    if (!candidates.length && outputIssues.size) throw new WorkerOptionError([...new Set(outputIssues.values())].join(' '));
+    const candidates = plan.candidates;
     const permissionOwnerId = parent?.id ?? input.routingCallerSessionId;
-    const routing: WorkerRouteState = { plan: candidates.length === plan.candidates.length ? plan : { ...plan, candidates }, attempts: [], phase: 'starting',
+    const routing: WorkerRouteState = { plan, attempts: [], phase: 'starting',
       ...(parent || input.routingCallerSessionId || input.configurePermissions === true ? { crossHarnessRestricted: true } : {}) };
     const attempted = new Set<string>();
     for (const candidate of candidates) {
       if (input.isCancelled?.()) throw new WorkerOptionError('Worker task was cancelled before launch.');
       assertWorkerRouteCurrent(ctx, target, plan);
       const key = JSON.stringify(candidate.config);
-      if (attempted.has(key)) continue;
+      if (outputIssue(candidate.config.runtimeId)) { noteWorkerCandidate(routing, candidate, 'skipped', 'output-contract'); continue; }
+      if (attempted.has(key)) { noteWorkerCandidate(routing, candidate, 'skipped', 'duplicate'); continue; }
       attempted.add(key);
       const cooldown = cooldownFor(ctx, target, candidate.config);
-      if (cooldown) { routing.reason = cooldown.reason; continue; }
+      if (cooldown) { routing.reason = cooldown.reason; noteWorkerCandidate(routing, candidate, 'skipped', 'cooldown'); continue; }
       const { crossHarness: _consent, ...launchCandidate } = candidate;
       const attempt: WorkerRouteAttempt = { ...launchCandidate, attempt: routing.attempts.length + 1, startedAt: Date.now(), state: 'starting' };
       routing.attempts.push(attempt);
@@ -520,13 +521,17 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
           cfg.defaultRuntime, id => ctx.sessions.isChatRuntime(id));
         const cli = config.runtimeId === 'kimi-cli' && config.modelParameters?.reasoning
           ? { ...config.cliLaunchOptions, reasoning: config.modelParameters.reasoning } : config.cliLaunchOptions;
+        noteWorkerCandidate(routing, candidate, 'selected', 'selected');
         const session = await create(selected.runtime, selected.inheritMeta, cli, routing, assertCallerPermissions);
         return { session, isolate };
       } catch (error) {
+        noteWorkerCandidate(routing, candidate, 'failed', workerCandidateFailureCode(error));
         if (routeSessionId && ctx.sessions.get(routeSessionId)) throw Object.assign(error instanceof Error ? error : new Error(String(error)), { sessionId: routeSessionId });
         const failure = classifyWorkerRuntimeFailure(error) ?? (error instanceof WorkerOptionError
           ? { reason: error.availability === 'unavailable' ? 'engine-unavailable' as const : 'invalid-choice' as const } : undefined);
-        if (!failure || 'targetRef' in plan.requested || input.isCancelled?.()) throw error;
+        if (!failure || 'targetRef' in plan.requested || input.isCancelled?.()) {
+          throw Object.assign(error instanceof Error ? error : new Error(String(error)), { candidateDiagnostics: routing.candidateDiagnostics });
+        }
         attempt.state = 'failed'; attempt.reason = failure.reason; routing.reason = failure.reason;
         recordWorkerCooldown(ctx, target, candidate.config, failure);
       }
@@ -536,9 +541,10 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
       ctx.eventRouter?.publish({ source: 'fact', type: 'worker.route.exhausted', scope: routeSessionId!, workspaceId,
         deliveryId: `worker-route:${routeSessionId}:exhausted`, receivedAt: Date.now(), summary: `Worker route exhausted (${reason})`,
         payload: JSON.stringify({ tierId: 'tierId' in plan.requested ? plan.requested.tierId : undefined,
-          attempts: routing.attempts.map(attempt => ({ attempt: attempt.attempt, harnessId: attempt.config.harnessId, reason: attempt.reason })) }) });
+          attempts: routing.attempts.map(attempt => ({ attempt: attempt.attempt, harnessId: attempt.config.harnessId, reason: attempt.reason })), candidateDiagnostics: routing.candidateDiagnostics }) });
     } catch (error) { console.warn('[worker-routing] exhaustion event could not be saved:', error); }
-    throw new WorkerOptionError(`Worker route exhausted (${reason}). Check enabled models and cooldowns in ${WORKER_ROUTING_SETTINGS_LOCATION}.`);
+    throw Object.assign(new WorkerOptionError(`Worker route exhausted (${reason}). Check enabled models and cooldowns in ${WORKER_ROUTING_SETTINGS_LOCATION}.\n${workerCandidateSummary(routing)}`),
+      { candidateDiagnostics: routing.candidateDiagnostics });
   };
   const staged = creationChain.then(
     () => decideIsolateAndCreate(),

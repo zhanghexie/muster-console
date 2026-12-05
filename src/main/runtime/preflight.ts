@@ -13,7 +13,7 @@ import type { GuiDriverConnectInput, GuiRuntimeProbeResult } from '../agentSessi
 import type { AppConfig } from '../../shared/types';
 import { runtimeSurface } from '../../shared/types';
 import { acpAgentEnabled } from '../../shared/acpAgentSettings';
-import { collectEnvSecrets, redactSafetyText, safetySecrets } from '../safety/redact';
+import { collectEnvSecrets, redactSecrets, collectCredentialValues } from '../redactSecrets';
 import {
   classifyPtyPreflight,
   cliInstallHint,
@@ -29,10 +29,10 @@ const PROBE_SESSION_ID = '__muster_preflight__';
 /** Redact known secrets and remove URL credentials/parameters before showing custom-driver hints. */
 function safeProbeProblems(problems: RuntimePreflightProblem[], config: AppConfig): RuntimePreflightProblem[] {
   const secrets = [
-    ...safetySecrets(config),
+    ...collectCredentialValues(config),
     ...collectEnvSecrets(process.env)
   ];
-  const redact = (value: string): string => redactSafetyText(value, secrets).slice(0, 2048);
+  const redact = (value: string): string => redactSecrets(value, secrets).slice(0, 2048);
   const hint = (value: string): string => redact(value.replace(/https?:\/\/[^\s<>"']+/gi, candidate => {
     try {
       const url = new URL(candidate);

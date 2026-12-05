@@ -131,13 +131,14 @@ assert.equal(partProjected.params.item.content[0].type, 'text');
 assert.match(partProjected.params.item.content[0].text, /Image omitted from host event: image\/png/);
 assert.equal(partProjected.params.item.text, 'look');
 
-// Non-image oversized frames stay controlled.
+// Unrelated large text and bare base64 still fail the frame limit.
 const bigText = { method: 'item/completed', params: { threadId: 'thread', turnId: 'turn', item: {
-  id: 'exec-2', type: 'commandExecution', status: 'completed', aggregatedOutput: 'x'.repeat(1_500_000)
+  id: 'msg-2', type: 'agentMessage', text: 'x'.repeat(1_500_000)
 } } };
 assert.throws(() => projectAppServerOutput(bigText, Buffer.byteLength(JSON.stringify(bigText))), /超限/);
 const bigBase64 = { method: 'item/completed', params: { threadId: 'thread', turnId: 'turn', item: {
-  id: 'exec-3', type: 'commandExecution', status: 'completed', aggregatedOutput: 'A'.repeat(1_500_000)
+  id: 'mcp-2', type: 'mcpToolCall', server: 'fixture', tool: 'read', status: 'completed',
+  result: { content: [{ type: 'text', text: 'A'.repeat(1_500_000) }] }
 } } };
 assert.throws(() => projectAppServerOutput(bigBase64, Buffer.byteLength(JSON.stringify(bigBase64))), /超限/);
 

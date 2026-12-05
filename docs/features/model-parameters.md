@@ -8,6 +8,8 @@
 
 参数列按引擎描述逐组展示，权限仍在任务表单独立设置。Codex 和 Claude CLI 使用原生逐模型档位，Kimi CLI 使用 ACP 描述并在启动时核验。三个入口使用 `agentSession:readHarnessPickerCatalog`，共享 `userData/harness-model-catalogs.json` 中上次成功的原生目录。只在用户显式刷新时启动外部发现，成功后以 `agentSession:modelCatalogUpdated` 广播来源和适配器。隔离会话读取原始注册源，项目子目录有自己的快照。Claude GUI 隔离配置与 CLI 用户配置分别读取。缓存继续沿用适配器现有配置、程序和账号目录身份。引擎内部账号或配置发生变化时，用户可手动刷新。
 
+手机 App 的调度与 GUI 会话读取桌面端已有模型目录，通过同一提交入口切换目标会话的模型或恢复跟随默认。切换到不同模型后使用该模型的参数默认值。外部 Harness 目录需要刷新时在桌面完成。调度发图读取工作区的实际模型，工作区尚未打开对话时也会读取已保存的模型选择。[手机远控](muster-mobile-app.md)
+
 任务表单在目录确认后计算有效参数，并由表单持有者清除当前模型不支持的值；目录不可用时保留原值。独立字段视图在提示节点提交后交付同一清理结果，避免渲染期间修改上级表单。
 
 设置「Harness 接入」右上角「刷新」先检测引擎，再按当前工作区的注册源目录刷新可用外部 Harness 的模型和思考档。ACP 在同一个空会话中逐模型读取思考档，进度弹窗显示已处理数量和未确认档位。部分成功时保留仍有效的上次结果，未取得的参数继续标记为未知。
@@ -29,6 +31,7 @@
 | `host/turn.ts` / `host/connection.ts` | 每轮固定 canonical values，按描述符的 reconnect 参数重建连接 |
 | `src/main/config.ts` / `sessions.ts` / `tasks/manager.ts` | 配置及会话/定时任务持久化；创建、委派、恢复和 fork 透传 |
 | `src/main/agentSession/harnessPickerCatalog.ts` / `src/main/ipc/agentSession.ts` / `src/preload/index.ts` | 统一选择器目录、参数预览、来源校验与组合提交 |
+| `src/main/mobileRemote/models.ts` | 手机目录投影、目标会话模型选择及原有提交校验 |
 | `src/shared/webApiPacking.ts` | 浏览器网关多位置参数与桌面单对象 IPC 保持一致 |
 | `src/renderer/src/components/settings/ModelParametersPanel.tsx` | 通用配置编辑器；按 scope 保存及清除 |
 | `components/ModelPickerLayout.tsx` / `agentComposer/ComposerModelCluster.tsx` / `chatSurface/agentSessionSurface.tsx` | 创建和会话共用的分列与参数选项、选中态、设置反馈、主进程推送与异步查询保护 |

@@ -78,12 +78,11 @@ function ExtensionRow({ entry, scope, setEnabled, setEnabledAll, uninstallGlobal
   const [confirmUninstall, setConfirmUninstall] = useState(false);
   const presence = usePresence(expanded);
   const name = entry.manifest?.name ?? entry.id;
-  const installed = entry.status === 'installed' || entry.status === 'approved';
+  const installed = entry.status === 'installed';
   const enabledAnywhere = entry.enabledInAnyWorkspace ?? entry.enabled;
   const canUninstall = scope === 'global' && uninstallGlobal && !entry.bundled && Boolean(entry.fingerprint);
   const status = installed ? (entry.enabled ? t('已启用') : t('已禁用'))
-    : entry.status === 'reviewing' ? t('审核中') : entry.status === 'rejected' ? t('审核未通过')
-    : entry.status === 'pending' ? t('待审核') : entry.status === 'conflict' ? t('有冲突') : t('校验失败');
+    : entry.status === 'conflict' ? t('有冲突') : t('校验失败');
   const toggle = async (): Promise<void> => {
     setBusy(true); setError('');
     try { await setEnabled(scope, entry.id, !entry.enabled); }
@@ -108,7 +107,7 @@ function ExtensionRow({ entry, scope, setEnabled, setEnabledAll, uninstallGlobal
     <div className="ext-manager-row-main">
       <ExtensionIcon className="ext-manager-icon" value={entry.manifest?.icon} size={22} fallback={name.slice(0, 1)} />
       <button type="button" className="ext-extension-summary" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
-        <span className="ext-manager-name-line"><span className="ext-manager-name">{name}</span><span className={`ext-status ${installed ? (entry.enabled ? 'on' : 'off') : ['reviewing', 'pending', 'conflict'].includes(entry.status) ? 'warning' : 'error'}`}>{status}</span></span>
+        <span className="ext-manager-name-line"><span className="ext-manager-name">{name}</span><span className={`ext-status ${installed ? (entry.enabled ? 'on' : 'off') : entry.status === 'conflict' ? 'warning' : 'error'}`}>{status}</span></span>
         {entry.manifest && <span className="ext-manager-desc">{entry.manifest.surface.kind}{entry.manifest.version ? ` · v${entry.manifest.version}` : ''}</span>}
         {entry.manifest?.description && <span className="ext-manager-desc">{entry.manifest.description}</span>}
         {submission?.status === 'changes' && submission.reason && <span className="ext-manager-desc">{submission.reason}</span>}
@@ -192,6 +191,7 @@ export function ExtensionsManager({ workspaceId, sourceRootId, projectLabel, pro
   const selectedCenterRelease = centerReleases?.find(release => release.packageKey === selectedCenterPackageKey) ?? null;
   const centerDetail = usePresenceValue(centerCatalog && selectedCenterRelease ? { release: selectedCenterRelease, source: centerCatalog.source } : null);
   const centerSourceLabels = {
+    cloudflare: t('Cloudflare 扩展中心'),
     github: t('GitHub 扩展中心'),
     remote: t('自定义远程扩展目录'),
     file: t('本地扩展目录'),

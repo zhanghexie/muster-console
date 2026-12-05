@@ -1,6 +1,4 @@
-import { authorizeSafetyOperation } from '../safety/bindings';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
-import { confirmAppDefinition } from '../safety/humanConfirmation';
 import path from 'node:path';
 import { app } from 'electron';
 import { credentialCipher } from '../credentialStorage';
@@ -18,7 +16,6 @@ import { decidePolicyAction, matchPolicyRule } from '../../shared/subscriptionPo
 import { controlRootFor } from '../workspacePaths';
 import { assertCredentialStorage } from './credentialPolicy';
 import { createSystemFeedProxy } from './feedProxy';
-import { authorizeAppSend } from './sendAuthorization';
 import type { LogicalChannelLegacyAdapter } from '../../shared/messagingChannels';
 import { isLegacyChannelApp } from '../../shared/agentApps';
 import { buildSendBotImageArgs, captureImageRelPath } from '../../shared/terminalCapture';
@@ -65,12 +62,6 @@ export function createAgentAppsService(ctx: AppContext): AgentAppsServiceClient 
       reply: (input, signal) => channels().reply(input, signal), send: (input, signal) => channels().send(input, signal),
       setMessageState: input => channels().setMessageState(input), saveDraft: (input, signal) => channels().saveDraft(input, signal)
     },
-    authorizeDefinition: async (workspaceId, action, definition, signal) => (await authorizeSafetyOperation(ctx, {
-      signal,
-      workspaceId, action, args: { definition }, source: 'app', summary: `App ${definition.id}`,
-      evidence: JSON.stringify(definition),
-      humanConfirm: (reason, signal) => confirmAppDefinition(ctx, action, definition, reason, signal)
-    })).allowed,
     feishuAccounts: new PhoneFeishuAccounts({
       available: () => !!resolveCliExe(), probe: profile => phoneFeishuAppBound(runCli, profile),
       start: (profile, onUrl) => startConfigInitNew(onUrl, profile), qr: makeQrDataUrl,
@@ -102,7 +93,6 @@ export function createAgentAppsService(ctx: AppContext): AgentAppsServiceClient 
       emit: status => { const win = ctx.getWindow(); if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('agentApps:feishuStatus', status); }
     }),
     resolveManagedImage: (ws, source) => managedImageSource(attachmentDir(app.getPath('userData'), `scheduler:${ws}`), source),
-    confirmSend: (ws, appName, values, signal) => authorizeAppSend(ctx, ws, appName, values, signal),
     deliver: (workspaceId, event) => runOutsideAgentScope(async () => {
       const workspace = ctx.workspaces.list().find(w => w.id === workspaceId);
       if (!workspace) throw new Error('Workspace no longer exists');

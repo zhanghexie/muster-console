@@ -40,7 +40,7 @@ export type IntegrateWorktreeOpts = {
   confirmNote?: string;
   /** 人手动触发（确认门 / review）失败时弹桌面 toast；调度 auto 免批不传 */
   notifyUserOnFail?: boolean;
-  /** Only the session approval service can bind reviewed repositories. */
+  /** Host binding for the exact repositories, commits and current merge authorization. */
   approvedIntegration?: ApprovedIntegration;
 } & MergeIsolateOptions;
 

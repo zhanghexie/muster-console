@@ -62,8 +62,34 @@ concurrency:
   cancel-in-progress: ${{ !inputs.publish_release }}
 
 jobs:
+  scope:
+    name: quality / changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      desktop: ${{ steps.scope.outputs.desktop }}
+      mobile: ${{ steps.scope.outputs.mobile }}
+      signaling: ${{ steps.scope.outputs.signaling }}
+      test_base: ${{ steps.scope.outputs.test_base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Select affected test suites
+        id: scope
+        run: node scripts/ci-test-scope.mjs
+      - name: Test scope selection
+        run: node --test scripts/ci-test-scope.test.mjs
+
   quality:
     name: quality / ${{ matrix.name }}
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.desktop == 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -77,6 +103,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
+      # Preserve failures on existing required desktop checks if scope selection failed.
+      - name: Require a successful scope check
+        if: needs.scope.result != 'success'
+        run: exit 1
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -103,7 +133,7 @@ jobs:
       - name: Run quality tests
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}npm test
         env:
-          MUSTER_CI_TEST_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          MUSTER_CI_TEST_BASE: ${{ needs.scope.outputs.test_base }}
           TEST_JOBS: 4
       - run: npm run typecheck
         env:
@@ -119,6 +149,55 @@ jobs:
             **/*.log
             ${{ runner.temp }}/muster-*
           if-no-files-found: ignore
+
+  mobile:
+    name: quality / mobile
+    needs: scope
+    if: needs.scope.outputs.mobile == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm run test:update-release
+
+  signaling:
+    name: quality / mobile signaling
+    needs: scope
+    if: needs.scope.outputs.signaling == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/mobile-signaling
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/mobile-signaling/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run check
 
   package:
     name: package / ${{ matrix.name }}

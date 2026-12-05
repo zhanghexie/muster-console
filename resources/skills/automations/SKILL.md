@@ -39,7 +39,7 @@ host.automations.run({ action, params })
 
 - **Scheduler-side domain.**
 - `host.automations.run` manages only time schedules. Use `host.events.subscribe` for event notifications.
-- Creating a task and materially changing its prompt, schedule, runtime, model or execution settings pass low-frequency business approval before taking effect. A rename or ordinary enable/disable, delete, list and run-now operation does not automatically invoke this approval agent. `dangerous` metadata is not a per-action confirmation requirement; reviewer failures provide a human-handling path.
+- Creating or updating a task validates its prompt, schedule, runtime, model and execution settings directly. Existing permissions, workspace ownership and cancellation checks still apply; list, enable/disable, delete and run-now retain their own contracts.
 - **Schedule phrasing** (the classic trap):
   - "do X in N minutes/hours" must use `delayMinutes` — never encode it as interval/daily; the host converts it to a one-shot (`once`) from the real clock.
   - "run once at a given time" uses `schedule {kind:"once", at}` or `delayMinutes`; `once` auto-disables after one successful firing.

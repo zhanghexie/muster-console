@@ -1,4 +1,5 @@
 import { test, expect } from './fixtures/electron';
+import type { Page } from '@playwright/test';
 import { hasExtensionTestCenter } from './fixtures/centerExtension';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -6,14 +7,21 @@ import path from 'node:path';
 test.use({ isolatedSandbox: true });
 
 test.skip(!hasExtensionTestCenter || Boolean(process.env.MUSTER_EXTENSION_CENTER_URL?.trim())
-  || process.env.MUSTER_EXTENSION_CENTER_LOCAL === '1', 'Requires the public GitHub extension center');
+  || process.env.MUSTER_EXTENSION_CENTER_LOCAL === '1', 'Requires the public Cloudflare extension center');
 
-test('shows the source of the live GitHub catalog in the list and release details', async ({ appCtx }, testInfo) => {
-  const { win } = appCtx;
-  const tools = win.getByRole('button', { name: '展开实用工具' });
-  if (await tools.isVisible()) await tools.click();
-  await win.getByRole('listitem').filter({ hasText: '扩展管理' }).click();
+async function openExtensionManager(win: Page) {
   const tabs = win.getByRole('tablist', { name: '扩展管理' });
+  if (!await tabs.isVisible()) {
+    const tools = win.getByRole('button', { name: '展开实用工具' });
+    if (await tools.isVisible()) await tools.click();
+    await win.getByRole('listitem').filter({ hasText: '扩展管理' }).click();
+  }
+  return tabs;
+}
+
+test('shows the source of the live Cloudflare catalog in the list and release details', async ({ appCtx }, testInfo) => {
+  const { win } = appCtx;
+  const tabs = await openExtensionManager(win);
   await expect(tabs.getByRole('tab')).toHaveText([/^全局扩展/, /^项目扩展/, '扩展中心']);
   const tabsTop = () => tabs.evaluate(element => (element as HTMLElement).offsetTop);
   const initialTop = await tabsTop();
@@ -40,7 +48,7 @@ test('shows the source of the live GitHub catalog in the list and release detail
   await expect(release).toBeVisible({ timeout: 15_000 });
   await toolbar.getByRole('button', { name: '刷新' }).click();
   await expect(release).toBeVisible({ timeout: 15_000 });
-  await expect(toolbar.getByText('GitHub 扩展中心', { exact: true })).toBeVisible();
+  await expect(toolbar.getByText('Cloudflare 扩展中心', { exact: true })).toBeVisible();
   await expect(center.getByRole('heading', { level: 2 })).toHaveText(['创作', '阅读', '游戏']);
   const rows = center.locator('.ext-extension-center-list article');
   for (const id of ['code-animation', 'dsh-media-desk', 'guizang-design', 'library', 'gomoku', 'rubiks-cube']) {
@@ -50,14 +58,14 @@ test('shows the source of the live GitHub catalog in the list and release detail
   }
   const rowWidths = () => rows.evaluateAll(items => [...new Set(items.map(item => Math.round(item.getBoundingClientRect().width)))]);
   expect(await rowWidths()).toHaveLength(1);
-  await center.screenshot({ path: testInfo.outputPath('github-center-list.png') });
+  await center.screenshot({ path: testInfo.outputPath('cloudflare-center-list.png') });
 
   await release.click();
   const detail = center.getByRole('article', { name: '五子棋' });
   await expect(detail.locator('.ext-manager-icon [aria-hidden="true"]')).toHaveCSS('mask-image', /^url\(/);
-  await expect(detail.getByText('GitHub 扩展中心', { exact: true })).toBeVisible();
+  await expect(detail.getByText('Cloudflare 扩展中心', { exact: true })).toBeVisible();
   await expect(detail.getByRole('link', { name: '查看仓库' })).toHaveAttribute('href', 'https://github.com/zhanghexie/muster-extension-gomoku');
-  await detail.screenshot({ path: testInfo.outputPath('github-center-detail.png') });
+  await detail.screenshot({ path: testInfo.outputPath('cloudflare-center-detail.png') });
 
   await detail.getByRole('button', { name: '返回扩展中心' }).click();
   await expect(release).toBeVisible();
@@ -68,18 +76,13 @@ test('shows the source of the live GitHub catalog in the list and release detail
   expect(await center.locator('.ext-extension-center-list-view').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
   const tabTops = await tabs.getByRole('tab').evaluateAll(elements => [...new Set(elements.map(element => element.getBoundingClientRect().top))]);
   expect(tabTops).toHaveLength(1);
-  await win.locator('.ext-extension-manager').screenshot({ path: testInfo.outputPath('github-center-narrow.png') });
+  await win.locator('.ext-extension-manager').screenshot({ path: testInfo.outputPath('cloudflare-center-narrow.png') });
 });
 
 test('opens a verified download without trusting a development directory', async ({ appCtx }, testInfo) => {
   const { win, app } = appCtx;
-  const centerTab = win.getByRole('tab', { name: '扩展中心', exact: true });
-  if (!await centerTab.isVisible()) {
-    const tools = win.getByRole('button', { name: '展开实用工具' });
-    if (await tools.isVisible()) await tools.click();
-    await win.getByRole('listitem').filter({ hasText: '扩展管理' }).click();
-  }
-  await centerTab.click();
+  const tabs = await openExtensionManager(win);
+  await tabs.getByRole('tab', { name: '扩展中心', exact: true }).click();
   const center = win.getByRole('tabpanel', { name: '扩展中心', exact: true });
   const card = center.getByRole('article').filter({ hasText: 'muster/gomoku' });
   await card.getByRole('button', { name: '安装', exact: true }).click();

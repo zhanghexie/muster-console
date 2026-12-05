@@ -42,7 +42,6 @@ import { frag as capabilitySkillsFrag } from './fragments/capability-skills';
 import { frag as splitFrag } from './fragments/split';
 import { frag as uiWidgetsFrag } from './fragments/ui-widgets';
 import { frag as gitSafetyFrag } from './fragments/git-safety';
-import { frag as safetyFrag } from './fragments/safety';
 import { frag as handoverFrag } from './fragments/handover';
 import { frag as agentAppsBuiltinsFrag } from './fragments/agent-apps-builtins';
 import { frag as subagentCharactersFrag } from './fragments/subagent-characters';
@@ -141,7 +140,6 @@ export const en: Record<string, string> = {
   '沙箱目录不存在': 'The sandbox directory does not exist.',
   '无法打开新建任务窗口': 'Could not open the new task window.',
   '正在准备交接，请稍候': 'Preparing the handover. Please wait.',
-  '自动审核': 'Automatic review',
   '孙代理': 'Grandchild agent',
   '第{{n}}层子代理': 'Subagent at level {{n}}',
   '当前引擎不支持此权限模式。': 'The current engine does not support this permission mode.',
@@ -223,19 +221,14 @@ export const en: Record<string, string> = {
   '当前模型配置禁止混合媒体，请分开发送不同类型的附件': 'Mixed media is disabled for this model. Send different attachment types separately.',
   '自定义页面未完成展示接入，请使用标准视图': 'The custom page did not finish connecting. Please use the standard view.',
   '打开标准视图': 'Open standard view',
-  '收起安全子系统': 'Close safety subsystem',
-  '打开安全子系统': 'Open safety subsystem',
   '收起手机应用': 'Close phone apps',
   '打开手机应用': 'Open phone apps',
   '调度的手机': 'Dispatcher phone',
   '系统快捷键发送失败': 'Failed to send system shortcut',
   '来信': 'Letter',
   '已读取正文片段 · 第 {{start}}–{{end}} 字符': 'Message excerpt · characters {{start}}–{{end}}',
-  '重置审批会话？': 'Reset approval conversation?',
   '重置记忆会话？': 'Reset memory conversation?',
   '重置调度会话？': 'Reset dispatcher conversation?',
-  '重置会停止当前工作区的审批处理，取消尚未完成的审批，清空对话并开始新会话。': 'Resetting stops approval processing in this workspace, cancels unfinished approvals, clears the conversation and starts a new one.',
-  '保留放行规则和审批事项记录。需要继续的事项须从原操作入口重新提交。': 'Approval rules and records are retained. Resubmit any unfinished operation from its original entry point.',
   '重置会清空当前对话并开始新会话，不会删除已保存的记忆。': 'Resetting clears this conversation and starts a new one. Saved memories are kept.',
   '重置前，可以先让模型把本次对话中有价值的信息记录到记忆里。点击“填入记忆提示词”只会把提示词放入输入框，保留已有草稿，由你检查后发送。不会自动重置。': 'Before resetting, you can ask the model to save useful information from this conversation. “Fill memory prompt” adds the prompt to your existing draft for you to review and send. It does not reset the conversation automatically.',
   '模型正在处理，请等待完成后再操作。': 'The model is working. Wait for it to finish before continuing.',
@@ -1573,8 +1566,12 @@ export const en: Record<string, string> = {
   ...capabilitySkillsFrag,
   ...splitFrag,
   ...uiWidgetsFrag,
+  '用户连接已断开': 'The user connection has closed.',
+  '正在读取…': 'Loading…',
+  '审核中': 'Reviewing',
+  '未确认永久删除会话。': 'Permanent session deletion was not confirmed.',
+  '永久删除会话': 'Permanently delete sessions',
   ...gitSafetyFrag,
-  ...safetyFrag,
   ...handoverFrag,
   ...agentAppsBuiltinsFrag,
   ...subagentCharactersFrag,
@@ -1598,7 +1595,6 @@ export const en: Record<string, string> = {
   '加载更多失败详情': 'Load more failure details',
   '宿主事件尚未进入上下文，已保留在待投递队列': 'The host event has not entered the context and remains in the delivery queue',
   '任务已被终止（{{who}}）': 'Task terminated ({{who}})',
-  '审核期间扩展包已改变或操作已取消，请重新审查': 'The extension package changed or the operation was cancelled during review. Review it again.',
   '扩展信任已撤销': 'Extension trust was revoked',
   '已开续作会话并将中断简报保存到邮箱（worktree 归属已移交）。': 'A continuation session was created and the interruption brief saved to its mailbox (worktree ownership transferred).',
   '交互内容的会话 id 无效': 'Invalid session ID for interactive content',

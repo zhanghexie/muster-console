@@ -11,8 +11,7 @@ describe('thinking display host boundary', () => {
   it('stores the scheduler display projection while preserving runtime state and api', () => {
     const display = [{ id: 'a', role: 'assistant', thinking: 'thought', parts: [{ kind: 'thinking', text: 'thought' }, { kind: 'text', text: 'reply' }] }];
     const api = [{ runtime: 'unchanged' }];
-    // 落盘责任已从 ctx.store.saveChat 迁到 bucket.schedulerSession：
-    // 元数据只收 api + 指针，thinking 由 recordMessage 按 liveThinkingOnly 单独处理。
+    // 元数据保存 API 与指针，当前展示消息交给会话存储生成持久投影。
     const persistMetadata = vi.fn();
     const recordMessage = vi.fn();
     const bucket: any = { display, api, piSessionFile: 'runtime.jsonl',
@@ -23,10 +22,8 @@ describe('thinking display host boundary', () => {
     expect(JSON.stringify(persistMetadata.mock.calls)).not.toContain('thought');
     expect(display[0].parts).toHaveLength(2);
     bucket.streamingAssistant = display[0];
-    host.ctx.config.get = () => ({ liveThinkingOnly: false });
     persistBucket(host, 'w');
-    expect(recordMessage).toHaveBeenCalledOnce();
-    expect(recordMessage.mock.calls[0][1]).toBe(false);
+    expect(recordMessage).toHaveBeenCalledExactlyOnceWith(display[0]);
   });
   it('does not mix identified Cursor nested thinking into persisted tool output', () => {
     const output = { id: 'tool', status: 'running', output: '' };

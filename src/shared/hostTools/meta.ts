@@ -118,7 +118,7 @@ const OBSERVE: HostToolMeta[] = [
   def('desktop.list', 'observe', 'read', NO_PRESETS, ACTOR),
   def('desktop.look', 'observe', 'read', NO_PRESETS, ACTOR),
   ...['desktop.act', 'desktop.focus', 'desktop.launch'].map(id => def(id, 'observe', 'edit', NO_PRESETS, ACTOR)),
-  def('sessions.observe', 'observe', 'read', ALL_PRESETS, { argsHint: 'sessionId? workspaceId? includeArchived? limit? offset?' }),
+  def('sessions.observe', 'observe', 'read', ALL_PRESETS, { argsHint: 'sessionId? workspaceId? workflowRunId? includeArchived? limit? offset?' }),
   def('attachments.convert', 'observe', 'read', ALL_PRESETS, ACTOR),
   def('sessions.search', 'observe', 'read', ALL_PRESETS, {
     argsHint: 'path? commit? q? workspaceId? limit?'
@@ -220,7 +220,7 @@ const BROWSER: HostToolMeta[] = [
 // internal so project identity is never supplied by model arguments.
 const EXTENSIONS: HostToolMeta[] = [
   ...['extensions.inspect', 'extensions.list', 'extensions.tools'].map(id => def(id, 'extensions', 'read', NO_PRESETS, ACTOR)),
-  ...['extensions.bindProject', 'extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.submit', 'extensions.retryReview'].map(id => def(id, 'extensions', 'edit', NO_PRESETS, ACTOR)),
+  ...['extensions.bindProject', 'extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.submit'].map(id => def(id, 'extensions', 'edit', NO_PRESETS, ACTOR)),
   def('extensions.invokeTool', 'extensions', 'shell', NO_PRESETS, ACTOR),
   def('extensions.run', 'extensions', 'shell', ALL_PRESETS, ACTOR)
 ];

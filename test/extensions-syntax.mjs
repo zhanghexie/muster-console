@@ -9,9 +9,8 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'extension-syntax-'));
 try {
   const compile = createSharedCompiler(repo, path.join(temp, 'compiled'));
-  const { captureExtensionPackage } = await import(pathToFileURL(compile('main/extensions/extensionPackageSnapshot.ts')));
+  const { captureExtensionPackage, validateExtensionPackage } = await import(pathToFileURL(compile('main/extensions/extensionPackageSnapshot.ts')));
   const { checkExtensionPackageSyntax } = await import(pathToFileURL(compile('main/extensions/extensionSyntax.ts')));
-  const { ExtensionReviewStore, ExtensionReviewCoordinator } = await import(pathToFileURL(compile('main/extensions/extensionReview.ts')));
   const dir = path.join(temp, 'demo'), marker = path.join(temp, 'should-not-exist');
   const manifest = entry => ({ id: 'demo', name: 'Demo', scope: 'global', surface: { kind: 'toolbar', command: 'run' }, commandEntry: entry, commands: [{ id: 'run', title: 'Run', handler: 'run' }], data: { workspace: true, shared: false }, permissions: ['data'] });
   fs.mkdirSync(path.join(dir, 'nested'), { recursive: true });
@@ -35,23 +34,18 @@ try {
   fs.writeFileSync(path.join(dir, 'extension.json'), JSON.stringify(manifest('main.mjs')));
 
   fs.writeFileSync(path.join(dir, 'nested', 'helper.js'), 'export const result = ;');
-  let reviews = 0;
-  const review = new ExtensionReviewCoordinator(new ExtensionReviewStore(path.join(temp, 'review.json')), path.join(temp, 'packages'), async () => { reviews++; return { approved: true }; });
-  await assert.rejects(review.submit({ workspaceId: 'a', id: 'demo', directory: dir }), /syntax error.*nested\/helper\.js/i);
-  assert.equal(reviews, 0, 'invalid code must not reach safety review');
+  await assert.rejects(checkExtensionPackageSyntax(captureExtensionPackage(dir)), /syntax error.*nested\/helper\.js/i);
   assert.equal(fs.existsSync(marker), false);
 
   fs.writeFileSync(path.join(dir, 'nested', 'helper.js'), 'export const result = 1;');
-  assert.equal((await review.submit({ workspaceId: 'a', id: 'demo', directory: dir })).status, 'approved');
-  assert.equal(reviews, 1);
-  assert.equal(fs.existsSync(marker), false, 'reviewing must not execute package code');
+  await checkExtensionPackageSyntax(captureExtensionPackage(dir));
+  assert.equal(fs.existsSync(marker), false, 'validation must not execute package code');
 
-  // A manifest carrying a removed interface field is rejected before safety review.
+  // A manifest carrying a removed interface field is rejected before package publication.
   const malformed = JSON.parse(fs.readFileSync(path.join(dir, 'extension.json'), 'utf8'));
   malformed.background = { entry: 'main.mjs' };
   fs.writeFileSync(path.join(dir, 'extension.json'), JSON.stringify(malformed));
-  await assert.rejects(review.submit({ workspaceId: 'a', id: 'demo', directory: dir }), /未知字段|已移除/);
-  assert.equal(reviews, 1, 'a malformed manifest must not reach review');
+  assert.throws(() => validateExtensionPackage(captureExtensionPackage(dir), 'demo'), /未知字段|已移除/);
   fs.writeFileSync(path.join(dir, 'extension.json'), JSON.stringify(manifest('main.mjs')));
 
   fs.writeFileSync(path.join(dir, 'legacy.cjs'), 'const = ;');

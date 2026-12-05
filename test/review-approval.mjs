@@ -1,4 +1,4 @@
-/** Production executor + review handler: ordinary outcomes avoid dialogs; merges use the shared host gate. */
+/** Production executor + review handler: ordinary outcomes avoid dialogs; merges use the manual confirmation. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,27 +18,23 @@ try {
   fs.writeFileSync(path.join(temp, 'main/capabilities/hosts/creation.mjs'), "export async function createSessionWithTask() { throw new Error('not used in this test'); }\n");
   fs.writeFileSync(compile('main/messages/assignment.ts'), "export const sendSessionMail = async (ctx,args) => {ctx.injected.push(args);return {stored:true};};");
   const { executeTool } = await import(pathToFileURL(entry).href);
-  const { shouldSkipReviewConfirm } = await import(pathToFileURL(compile('shared/confirmDialog.ts')).href);
-  for (const decision of ['passed', 'processed', 'rejected', 'deferred', 'invalid', undefined]) {
-    assert.equal(shouldSkipReviewConfirm('sessions.review', { decision }), ['rejected', 'deferred'].includes(decision));
-    assert.equal(shouldSkipReviewConfirm('sessions.delete', { decision }), false);
-  }
   const session = { id: 'review', name: 'Review', type: 'terminal', phase: {value:'needs_you'}, worktreePath:'tree', worktreeBranch:'ao/review' };
-  const confirmations = [], acceptances = [], injected = [], merged = [], businessReviews = [], processed = [];
+  const confirmations = [], acceptances = [], injected = [], merged = [], operationConfirms = [], processed = [];
   let allowMerge = false;
   const Gate = compileApprovalMethods('src/main/sessions.ts', 'SessionsService', ['integrateWorktree'], {
     integrateSessionWorktree: async () => { merged.push(true); return {merged:true}; },
-    createSafetyGitEvidenceCollector: () => ({ capture() {}, finish: () => ({}), clear() {} })
+    WorktreeIntegrationError: class extends Error {}
   });
   const ctx = { injected, resolveBubbleWorkspaceId: () => 'ws', isOrchestratorBusy: () => true,
     workspaces: {list: () => [{id:'ws',name:'Workspace'}]},
     ui: {confirm: async (...args) => { confirmations.push(args); return {confirmed:false,cancelledBy:'timeout'}; }},
-    sessions: {get: () => session, list: () => [session], resolveSessionRef: () => ({id:session.id}),
+    sessions: {get: () => session, peek: () => session, list: () => [session], resolveSessionRef: () => ({id:session.id}),
       recordAcceptance: (_id, value) => acceptances.push(value), setReviewDeferred: (_id, value) => {session.reviewDeferred=value;},
       clearDimensionGates: () => {}, markProcessed: id => processed.push(id),
       integrateWorktree: Gate.prototype.integrateWorktree, integrateCtx: () => ({}),
-      approvalSnapshot: async () => 'bound repository evidence', resolveWorkspaceId: () => 'ws',
-      businessApproval: async (...args) => {businessReviews.push(args);return {allowed:allowMerge,humanDecision:allowMerge};} }
+      autoMerge: { policy: () => ({ enabled: false, revision: 1 }), record() {} },
+      captureIntegrationRefs: async () => [], resolveWorkspaceId: () => 'ws',
+      operationConfirmation: async (...args) => {operationConfirms.push(args);return allowMerge;} }
   };
   for (const decision of ['rejected','deferred']) {
     const r = await executeTool(ctx, 'sessions.review', JSON.stringify({sessionId:session.id,decision,note:'review evidence'}));
@@ -48,23 +44,23 @@ try {
   assert.equal(injected.length, 1, 'reject still reaches the actual continuation handler');
   assert.equal(session.reviewDeferred, true); assert.deepEqual(acceptances.map(x=>x.decision), ['rejected','deferred']);
   const passed = await executeTool(ctx,'sessions.review',JSON.stringify({sessionId:session.id,decision:'passed',approval:'auto'}));
-  assert.equal(passed.ok,false);assert.match(passed.error,/approval denied/);assert.equal(merged.length,0,'service denial prevents review from merging');
-  assert.equal(businessReviews.length,1,'passed review delegates to shared host business gate');
+  assert.equal(passed.ok,false);assert.match(passed.error,/未确认合入/);assert.equal(merged.length,0,'service denial prevents review from merging');
+  assert.equal(operationConfirms.length,1,'passed review delegates to manual confirmation');
   const processedResult=await executeTool(ctx,'sessions.review',JSON.stringify({sessionId:session.id,decision:'processed'}));
-  assert.equal(processedResult.ok,true);assert.equal(processed.length,1,'ordinary processed state executes without model or human review');assert.equal(businessReviews.length,1);
+  assert.equal(processedResult.ok,true);assert.equal(processed.length,1,'ordinary processed state executes without model or human review');assert.equal(operationConfirms.length,1);
   const normalIntegrate=await executeTool(ctx,'sessions.integrate',JSON.stringify({sessionId:session.id}));
-  assert.equal(normalIntegrate.ok,false);assert.equal(businessReviews.length,2,'direct integration uses the same service approval');assert.equal(merged.length,0);
+  assert.equal(normalIntegrate.ok,false);assert.equal(operationConfirms.length,2,'direct integration uses the same service confirmation');assert.equal(merged.length,0);
   allowMerge=true;
   assert.equal((await executeTool(ctx,'sessions.review',JSON.stringify({sessionId:session.id,decision:'passed'}))).ok,true);
-  assert.equal(merged.length,1,'approved review merges exactly once');assert.equal(businessReviews.length,3);
+  assert.equal(merged.length,1,'approved review merges exactly once');assert.equal(operationConfirms.length,3);
   const { sessionsHost } = await import(pathToFileURL(compile('main/capabilities/hosts/sessions.ts')).href);
   allowMerge=false;
   assert.equal((await sessionsHost['sessions.review'](ctx,{sessionId:session.id,decision:'passed'},{initiatedBy:'human'})).ok,true);
   assert.equal(merged.length,2,'the trusted human review entry merges without a second review');
-  assert.equal(businessReviews.length,3);
+  assert.equal(operationConfirms.length,3);
   const forged=await executeTool(ctx,'sessions.review',JSON.stringify({sessionId:session.id,decision:'passed',initiatedBy:'human'}));
   assert.equal(forged.ok,false,'tool arguments cannot impersonate the human IPC entry');
-  assert.equal(merged.length,2); assert.equal(businessReviews.length,4);
+  assert.equal(merged.length,2); assert.equal(operationConfirms.length,4);
   assert.equal(confirmations.length,0,'ordinary outcomes and structured denial never add a routine confirmation dialog');
-  console.log('ok: review outcomes avoid routine dialogs and merges require shared host approval');
+  console.log('ok: review outcomes avoid routine dialogs and merges require operation confirmation');
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }

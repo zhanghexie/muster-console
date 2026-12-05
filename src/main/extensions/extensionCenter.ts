@@ -35,9 +35,13 @@ const PACKAGE_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 const PACKAGE_DOWNLOAD_LIMIT = 256 * 1024 * 1024;
 const DOWNLOAD_PROGRESS_INTERVAL_MS = 250;
 
-export const DEFAULT_EXTENSION_CENTER_URL = 'https://api.github.com/repos/zhanghexie/muster-extension-index/contents/catalog.json?ref=main';
+export const DEFAULT_EXTENSION_CENTER_URL = 'https://muster-extension-center.pages.dev/catalog.json';
+const OFFICIAL_GITHUB_CATALOG_URL = 'https://api.github.com/repos/zhanghexie/muster-extension-index/contents/catalog.json?ref=main';
+const OFFICIAL_PAGES_ORIGIN = 'https://muster-extension-center.pages.dev';
 
 const GITHUB_API_ORIGIN = 'https://api.github.com';
+const GITHUB_RAW_ORIGIN = 'https://raw.githubusercontent.com';
+const DEFAULT_PUBLIC_CATALOG_URL = `${GITHUB_RAW_ORIGIN}/zhanghexie/muster-extension-index/main/catalog.json`;
 const PACKAGE_FINGERPRINT = /^package-extension:[a-f0-9]{64}$/;
 const NUMERIC_VERSION = /^(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})\.(?:0|[1-9]\d{0,8})$/;
 // These published manifests predate the catalog icon field. Match the exact release contents.
@@ -77,6 +81,13 @@ function githubContentsOwner(url: URL): string | undefined {
   return /^\/repos\/([\w-]+)\/[\w.-]+\/contents\/.+$/i.exec(url.pathname)?.[1].toLowerCase();
 }
 
+function pinnedPublicPackageUrl(url: URL): string | undefined {
+  const ref = url.searchParams.get('ref');
+  if (!ref || url.searchParams.size !== 1 || url.hash) return undefined;
+  const [, , owner, repository, , ...filePath] = url.pathname.split('/');
+  return `${GITHUB_RAW_ORIGIN}/${owner}/${repository}/${ref}/${filePath.join('/')}`;
+}
+
 /** Static catalog service with scoped authentication for private GitHub repositories. */
 export class ExtensionCenterService {
   private readonly catalogUrl: string | undefined;
@@ -88,7 +99,7 @@ export class ExtensionCenterService {
   private readonly bundledRoot?: string;
   private readonly bundledFingerprints = new Map<string, string>();
   private community?: ExtensionCenterService;
-  private remoteCache?: { catalog: ExtensionCenterCatalog; loadedAt: number };
+  private remoteCache?: { catalog: ExtensionCenterCatalog; loadedAt: number; source: ExtensionCenterListing['source'] };
   private remoteFlight?: Promise<ExtensionCenterCatalog>;
   constructor(private readonly userData: string, private readonly globalRoot: string, private readonly catalog: ExtensionPackageCatalog, options: ExtensionCenterServiceOptions = {}) {
     this.catalogUrl = options.catalogUrl === null ? undefined : options.catalogUrl ?? (process.env.MUSTER_EXTENSION_CENTER_LOCAL === '1' ? undefined : process.env.MUSTER_EXTENSION_CENTER_URL?.trim() || DEFAULT_EXTENSION_CENTER_URL);
@@ -101,7 +112,7 @@ export class ExtensionCenterService {
     this.setCommunityCatalogUrl(options.communityCatalogUrl);
   }
   setCommunityCatalogUrl(url?: string): void {
-    if (this.catalogUrl !== DEFAULT_EXTENSION_CENTER_URL) return;
+    if (!this.isOfficialCatalog()) return;
     this.community = url ? new ExtensionCenterService(this.userData, this.globalRoot, this.catalog, {
       catalogUrl: url, token: '', hostVersion: this.hostVersion, fetchImpl: this.fetchImpl, catalogTtlMs: this.catalogTtlMs, now: this.now,
     }) : undefined;
@@ -130,7 +141,7 @@ export class ExtensionCenterService {
       this.bundledFingerprints.set(subject.extensionId, bundled.fingerprint);
       return this.isVerifiedRelease(subject);
     }
-    if (this.catalogUrl !== DEFAULT_EXTENSION_CENTER_URL) return false;
+    if (!this.isOfficialCatalog()) return false;
     let index: ExtensionCenterCatalog;
     try { index = await this.readRemoteCatalogSingleFlight(false); }
     catch { return false; }
@@ -143,12 +154,17 @@ export class ExtensionCenterService {
     return this.isVerifiedRelease(subject);
   }
 
+  private isOfficialCatalog(): boolean {
+    return this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL || this.catalogUrl === OFFICIAL_GITHUB_CATALOG_URL;
+  }
+
   private supportsHost(minHostVersion?: string): boolean {
     return !minHostVersion || !!this.hostVersion && compareVersions(this.hostVersion, minHostVersion) >= 0;
   }
 
   private isOfficialIndexEntry(release: ExtensionCenterCatalogRelease): boolean {
-    if (this.catalogUrl !== DEFAULT_EXTENSION_CENTER_URL || release.publisherId !== 'muster') return false;
+    if (!this.isOfficialCatalog() || release.publisherId !== 'muster') return false;
+    if (this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL && isOfficialMirrorRelease(release)) return true;
     const url = new URL(release.packageUrl);
     return githubContentsOwner(url) === 'zhanghexie'
       && url.pathname.startsWith(`/repos/zhanghexie/muster-extension-${release.extensionId}/contents/releases/`)
@@ -187,8 +203,7 @@ export class ExtensionCenterService {
       console.warn(`[extension-center] remote catalog unavailable, using cached catalog: ${error instanceof Error ? error.message : String(error)}`);
       catalog = cached.catalog;
     }
-    const url = new URL(this.catalogUrl);
-    const source = url.protocol === 'file:' ? 'file' : githubContentsOwner(url) ? 'github' : 'remote';
+    const source = catalog === cached?.catalog ? cached.source : this.remoteCache!.source;
     return { source, releases: catalog.releases.map(release => this.decorate(release)) };
   }
   async install(packageKey: string, report?: ReportInstallProgress): Promise<ExtensionCenterInstallResult> {
@@ -259,7 +274,7 @@ export class ExtensionCenterService {
     if (current && !release.previousFingerprints?.includes(current.fingerprint)) {
       throw new Error('A local extension with the same ID has different contents. Export or move that copy before installing the center release.');
     }
-    const bytes = await this.downloadPackage(release.packageUrl, report);
+    const bytes = await this.downloadPackage(release, report);
     report?.({ phase: 'verifying' });
     if (createHash('sha256').update(bytes).digest('hex') !== release.sha256) throw new Error('Extension package SHA-256 does not match catalog');
     const artifact = parseArtifact(bytes);
@@ -274,7 +289,28 @@ export class ExtensionCenterService {
     await this.recordCenterInstall({ descriptor, manifest, fingerprint: snapshot.fingerprint, files: snapshot.files.map(file => file.path) }, release);
     return { packageKey: release.packageKey, extensionId: release.extensionId, installed: true, skipped: false, updated: !!current };
   }
-  private async downloadPackage(url: string, report?: ReportInstallProgress): Promise<Buffer> {
+  private async mirrorFallbackRelease(release: ExtensionCenterCatalogRelease): Promise<ExtensionCenterCatalogRelease> {
+    let original = release.sourcePackageUrl;
+    if (!original) {
+      const catalog = await this.readCatalogAt(OFFICIAL_GITHUB_CATALOG_URL);
+      original = catalog.releases.find(item => item.packageKey === release.packageKey && item.version === release.version
+        && item.sha256 === release.sha256 && item.fingerprint === release.fingerprint && isPinnedOfficialPackage(item))?.packageUrl;
+    }
+    if (!original) throw new Error('Exact official package fallback is unavailable');
+    return { ...release, packageUrl: original, sourcePackageUrl: undefined };
+  }
+  private async downloadPackage(release: ExtensionCenterCatalogRelease, report?: ReportInstallProgress): Promise<Buffer> {
+    if (this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL && isOfficialMirrorRelease(release)) {
+      try { return await this.downloadPackageAt(release.packageUrl, report, true); }
+      catch { /* One fallback lookup and one Raw download, outside the primary catch. */ }
+      const fallback = await this.mirrorFallbackRelease(release);
+      return this.downloadPackageAt(pinnedPublicPackageUrl(new URL(fallback.packageUrl))!, report);
+    }
+    const publicUrl = this.isOfficialIndexEntry(release) ? pinnedPublicPackageUrl(new URL(release.packageUrl)) : undefined;
+    return this.downloadPackageAt(publicUrl && this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL ? publicUrl : release.packageUrl,
+      report, false, this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL ? undefined : publicUrl);
+  }
+  private async downloadPackageAt(url: string, report?: ReportInstallProgress, headerDeadline = false, publicUrl?: string): Promise<Buffer> {
     if (url.startsWith('file://')) {
       const response = await readLocalResource(url, PACKAGE_DOWNLOAD_LIMIT);
       if (!response.ok) throw new Error(`Extension package download failed (${response.status})`);
@@ -290,7 +326,13 @@ export class ExtensionCenterService {
     report?.({ phase: 'downloading', receivedBytes: 0 });
     resetIdleTimeout();
     try {
-      const response = await this.fetchResource(url, PACKAGE_DOWNLOAD_LIMIT, controller.signal);
+      const headersController = new AbortController();
+      const headersTimer = headerDeadline ? setTimeout(() => headersController.abort(), 5_000).unref() : undefined;
+      let response: Response;
+      try {
+        response = await this.fetchResource(url, PACKAGE_DOWNLOAD_LIMIT,
+          headerDeadline ? AbortSignal.any([controller.signal, headersController.signal]) : controller.signal, publicUrl);
+      } finally { clearTimeout(headersTimer); }
       controller.signal.throwIfAborted();
       if (!response.ok) throw new Error(`Extension package download failed (${response.status})`);
       resetIdleTimeout();
@@ -345,23 +387,39 @@ export class ExtensionCenterService {
     const cached = this.remoteCache;
     if (!force && cached && this.now() - cached.loadedAt < this.catalogTtlMs) return cached.catalog;
     if (this.remoteFlight) return this.remoteFlight;
-    const request = this.readRemoteCatalog();
+    const request = this.readRemoteCatalog().then(remote => {
+      this.remoteCache = { ...remote, loadedAt: this.now() };
+      return remote.catalog;
+    });
     this.remoteFlight = request;
     try {
       const remote = await request;
-      this.remoteCache = { catalog: remote, loadedAt: this.now() };
       return remote;
     } finally {
       if (this.remoteFlight === request) this.remoteFlight = undefined;
     }
   }
-  private async readRemoteCatalog(): Promise<ExtensionCenterCatalog> {
+  private async readRemoteCatalog(): Promise<{ catalog: ExtensionCenterCatalog; source: ExtensionCenterListing['source'] }> {
+    if (this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL) {
+      try {
+        const catalog = await this.readCatalogAt(DEFAULT_EXTENSION_CENTER_URL, true);
+        return { catalog, source: 'cloudflare' };
+      } catch { /* Independently bounded GitHub fallback also covers invalid provenance. */ }
+      const catalog = await this.readCatalogAt(OFFICIAL_GITHUB_CATALOG_URL);
+      return { catalog, source: 'github' };
+    }
+    const catalog = await this.readCatalogAt(this.catalogUrl!);
+    const url = new URL(this.catalogUrl!);
+    return { catalog, source: url.protocol === 'file:' ? 'file' : githubContentsOwner(url) ? 'github' : 'remote' };
+  }
+  private async readCatalogAt(address: string, mirror = false): Promise<ExtensionCenterCatalog> {
     if (!this.catalogUrl) throw new Error('Extension center catalog is not configured');
-    const catalogUrl = new URL(this.catalogUrl);
+    const catalogUrl = new URL(address);
     const githubOwner = githubContentsOwner(catalogUrl);
-    const response = await this.fetchResource(this.catalogUrl, 4 * 1024 * 1024, AbortSignal.timeout(5_000));
+    const isDefaultCatalog = address === OFFICIAL_GITHUB_CATALOG_URL;
+    const response = await this.fetchResource(isDefaultCatalog && this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL ? DEFAULT_PUBLIC_CATALOG_URL : address, 4 * 1024 * 1024, AbortSignal.timeout(5_000));
     if (!response.ok) {
-      if (githubOwner && [401, 403, 404].includes(response.status)) {
+      if (githubOwner && (!isDefaultCatalog || this.token) && [401, 403, 404].includes(response.status)) {
         throw new ExtensionCenterAccessError(`GitHub extension catalog is inaccessible (${response.status}). Set MUSTER_EXTENSION_CENTER_GITHUB_TOKEN to a GitHub token with Contents read access and restart Muster.`);
       }
       throw new Error(`Extension center catalog request failed (${response.status})`);
@@ -371,6 +429,8 @@ export class ExtensionCenterService {
     if (!raw || typeof raw !== 'object' || (raw as { schemaVersion?: unknown }).schemaVersion !== 1 || !Array.isArray((raw as { releases?: unknown }).releases)) throw new Error('Extension center catalog schema is invalid');
     const extensionIds = new Set<string>();
     const releases = (raw as { releases: unknown[] }).releases.map(validateRelease).map(release => {
+      if (mirror && !isOfficialMirrorRelease(release)) throw new Error('Official mirror release provenance is invalid');
+      if (isDefaultCatalog && this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL && !isPinnedOfficialPackage(release)) throw new Error('Official Raw release provenance is invalid');
       const packageUrl = new URL(release.packageUrl);
       if (packageUrl.origin !== catalogUrl.origin) throw new Error('Extension package URL must use the catalog origin');
       if (githubOwner && githubContentsOwner(packageUrl) !== githubOwner) throw new Error('Extension package URL must use the catalog GitHub owner and Contents API');
@@ -381,14 +441,38 @@ export class ExtensionCenterService {
     });
     return { schemaVersion: 1, releases };
   }
-  private fetchResource(url: string, maxBytes: number, signal: AbortSignal): Promise<Response> {
+  private async fetchResource(url: string, maxBytes: number, signal: AbortSignal, publicUrl?: string): Promise<Response> {
     if (url.startsWith('file://')) return readLocalResource(url, maxBytes);
+    const request: RequestInit = { redirect: 'error', cache: 'no-store', signal };
+    if (publicUrl && (!this.token || this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL)) {
+      // Read the same public bytes without using the Contents API's anonymous quota.
+      try {
+        const response = await this.fetchImpl(publicUrl, { ...request, credentials: 'omit' });
+        if (response.ok) return response;
+        void response.body?.cancel().catch(() => {});
+      } catch { /* The Contents API can still serve the resource if the raw host is unavailable. */ }
+      signal.throwIfAborted();
+    }
     const owner = githubContentsOwner(new URL(url));
-    const catalogOwner = this.catalogUrl && githubContentsOwner(new URL(this.catalogUrl));
+    const catalogOwner = this.catalogUrl === DEFAULT_EXTENSION_CENTER_URL ? 'zhanghexie' : this.catalogUrl && githubContentsOwner(new URL(this.catalogUrl));
     const headers = new Headers({ Accept: owner ? 'application/vnd.github.raw+json' : 'application/json' });
     if (owner && owner === catalogOwner && this.token) headers.set('Authorization', `Bearer ${this.token}`);
-    return this.fetchImpl(url, { headers, redirect: 'error', cache: 'no-store', signal });
+    return this.fetchImpl(url, { ...request, headers, credentials: 'omit' });
   }
+}
+
+function isPinnedOfficialPackage(release: ExtensionCenterCatalogRelease): boolean {
+  const url = new URL(release.packageUrl);
+  return release.publisherId === 'muster' && githubContentsOwner(url) === 'zhanghexie'
+    && url.pathname === `/repos/zhanghexie/muster-extension-${release.extensionId}/contents/releases/${release.version}.json`
+    && /^[a-f0-9]{40}$/.test(url.searchParams.get('ref') ?? '') && url.searchParams.size === 1 && !url.hash;
+}
+
+function isOfficialMirrorRelease(release: ExtensionCenterCatalogRelease): boolean {
+  if (release.publisherId !== 'muster' || !NUMERIC_VERSION.test(release.version)) return false;
+  const expected = `${OFFICIAL_PAGES_ORIGIN}/packages/${release.publisherId}/${release.extensionId}/${release.version}/${release.sha256}.json`;
+  if (release.packageUrl !== expected) return false;
+  return !release.sourcePackageUrl || isPinnedOfficialPackage({ ...release, packageUrl: release.sourcePackageUrl });
 }
 
 function validateRelease(value: unknown): ExtensionCenterCatalogRelease {
@@ -446,6 +530,7 @@ function validateRelease(value: unknown): ExtensionCenterCatalogRelease {
     fingerprint,
     ...(previousFingerprints ? { previousFingerprints } : {}),
     packageUrl,
+    ...(input.sourcePackageUrl === undefined ? {} : { sourcePackageUrl: text('sourcePackageUrl', 4096) }),
     sha256,
     ...(minHostVersion ? { minHostVersion } : {}),
     ...(publisherName ? { publisherName } : {}),

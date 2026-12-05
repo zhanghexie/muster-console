@@ -54,6 +54,9 @@ function eventLabel(type: string, nodeType?: string): string {
     if (label !== status) return label;
   }
   switch (type) {
+    case 'approval.answered': return t('审批答复已保存');
+    case 'node.ready': return t('节点就绪');
+    case 'node.waiting-continuation': return t('等待续接');
     case 'node.session-associated': return t('已关联会话');
     case 'node.retry-requested': return t('重试节点');
     case 'run.cancel-requested': return t('取消运行');

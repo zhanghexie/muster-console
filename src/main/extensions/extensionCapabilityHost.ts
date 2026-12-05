@@ -20,6 +20,5 @@ export const extensionHost = {
   'extensions.create': extensionAction('create'),
   'extensions.write': extensionAction('write'),
   'extensions.removeFile': extensionAction('removeFile'),
-  'extensions.submit': extensionAction('submit'),
-  'extensions.retryReview': extensionAction('retryReview')
+  'extensions.submit': extensionAction('submit')
 };

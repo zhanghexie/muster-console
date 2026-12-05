@@ -409,6 +409,7 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   const reviewWorkflow = YAML.parse(fs.readFileSync(path.join(root, '.github', 'workflows', 'github-pr-review-draft.yml'), 'utf8'));
   const node24ActionMajors = new Map([
     ['actions/checkout', 5],
+    ['actions/setup-java', 5],
     ['actions/setup-node', 5],
     ['actions/upload-artifact', 6],
     ['actions/download-artifact', 7],
@@ -428,7 +429,7 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
     }
   }
   assert.deepEqual(definition.on.push?.branches, ['main'], 'PRs provide quality checks for work branches');
-  assert.ok(Object.hasOwn(definition.on, 'pull_request'), 'PRs must trigger the quality matrix');
+  assert.equal(definition.on.pull_request, null, 'PRs must report a check even when an individual suite is skipped');
   assert.deepEqual(definition.on.workflow_dispatch?.inputs?.quality_only, {
     description: 'Run quality checks only', type: 'boolean', default: false
   });
@@ -441,13 +442,42 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.equal(definition.on.workflow_dispatch?.inputs?.mac_signing?.default, 'self-signed');
   assert.deepEqual(definition.on.workflow_dispatch?.inputs?.mac_signing?.options, ['self-signed', 'developer-id']);
   const jobs = definition.jobs;
+  const scope = jobs.scope;
+  assert.equal(scope.steps.find(step => step.uses?.startsWith('actions/checkout@'))?.with?.['fetch-depth'], 0);
+  assert.equal(scope.steps.find(step => step.id === 'scope')?.run, 'node scripts/ci-test-scope.mjs');
+  assert.ok(scope.steps.some(step => step.run === 'node --test scripts/ci-test-scope.test.mjs'));
+  for (const [jobName, output] of [['quality', 'desktop'], ['mobile', 'mobile'], ['signaling', 'signaling']]) {
+    assert.equal(jobs[jobName].needs, 'scope', `${jobName} must wait for change selection`);
+    assert.equal(scope.outputs[output], `\${{ steps.scope.outputs.${output} }}`);
+  }
+  assert.equal(jobs.quality.if, "\${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.desktop == 'true') }}");
+  assert.deepEqual(jobs.quality.steps[0], {
+    name: 'Require a successful scope check', if: "needs.scope.result != 'success'", run: 'exit 1'
+  });
+  assert.equal(jobs.mobile.if, "needs.scope.outputs.mobile == 'true'");
+  assert.equal(jobs.signaling.if, "needs.scope.outputs.signaling == 'true'");
+  for (const [jobName, directory, check] of [
+    ['mobile', 'apps/mobile', 'npm run typecheck'],
+    ['signaling', 'apps/mobile-signaling', 'npm run check'],
+  ]) {
+    const job = jobs[jobName];
+    assert.equal(job.defaults?.run?.['working-directory'], directory);
+    assert.equal(job.steps.find(step => step.uses?.startsWith('actions/setup-node@'))?.with?.['cache-dependency-path'],
+      `${directory}/package-lock.json`);
+    assert.deepEqual(job.steps.filter(step => step.run).map(step => step.run),
+      ['npm ci', 'npm test', check, ...(jobName === 'mobile' ? ['npm run test:update-release'] : [])]);
+  }
+  const javaSetupIndex = jobs.mobile.steps.findIndex(step => step.uses?.startsWith('actions/setup-java@'));
+  const androidTestIndex = jobs.mobile.steps.findIndex(step => step.run === 'npm run test:update-release');
+  assert.ok(javaSetupIndex >= 0 && javaSetupIndex < androidTestIndex, 'Android update tests need the JDK');
+  assert.equal(jobs.mobile.steps[javaSetupIndex].with?.['java-version'], '17');
   const qualitySteps = jobs.quality.steps;
   const dependenciesIndex = qualitySteps.findIndex(step => step.run === 'npm ci');
   const testIndex = qualitySteps.findIndex(step => step.name === 'Run quality tests');
   assert.ok(dependenciesIndex >= 0 && dependenciesIndex < testIndex, 'quality must install npm dependencies before testing');
   assert.equal(qualitySteps.find(step => step.uses?.startsWith('actions/checkout@'))?.with?.['fetch-depth'], 0);
-  assert.equal(qualitySteps[testIndex]?.env?.MUSTER_CI_TEST_BASE,
-    '${{ github.event.pull_request.base.sha || github.event.before }}');
+  assert.equal(scope.outputs.test_base, '${{ steps.scope.outputs.test_base }}');
+  assert.equal(qualitySteps[testIndex]?.env?.MUSTER_CI_TEST_BASE, '${{ needs.scope.outputs.test_base }}');
   assert.equal(qualitySteps[testIndex]?.run,
     "${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}npm test",
     'Linux quality tests need a display when the changed selection includes native Electron fixtures');
@@ -463,6 +493,7 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   const typecheck = qualitySteps.find(step => step.run === 'npm run typecheck');
   assert.equal(typecheck?.env?.NODE_OPTIONS, '--max-old-space-size=4096', 'cold CI typecheck needs more than the runner default heap');
   const packageJob = jobs.package;
+  assert.equal(packageJob.needs, 'quality', 'packaging must follow successful desktop quality checks');
   assert.equal(packageJob.if,
     "(github.event_name == 'workflow_dispatch' && !inputs.quality_only) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private)",
     'package installers for private main pushes and manual packaging runs');

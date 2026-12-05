@@ -46,23 +46,33 @@ it('uses one tab row and groups global extensions by their install source', () =
   expect(screen.getByRole('tabpanel', { name: '扩展中心' })).toBeTruthy();
 });
 
-it('shows the global package once with its current review decision and source details', () => {
+it('shows a package validation failure and source details without local review states', () => {
   const directory = 'C:/user/extensions/global/bookshelf';
   render(<ExtensionsManager workspaceId="ws" sourceRootId="root" projectLabel="项目"
-    listing={{ global: [{ id: 'bookshelf', workspaceId: 'ws', directory, fingerprint: 'package-extension:abc', status: 'rejected', reason: 'fixture review decision' }], project: [], problems: [], issues: [] }}
+    listing={{ global: [{ id: 'bookshelf', workspaceId: 'ws', directory, fingerprint: 'package-extension:abc', status: 'error', reason: 'fixture validation error' }], project: [], problems: [], issues: [] }}
     setEnabled={async () => {}} />);
-  fireEvent.click(screen.getByRole('button', { name: /bookshelf.*审核未通过/ }));
+  fireEvent.click(screen.getByRole('button', { name: /bookshelf.*校验失败/ }));
   expect(screen.getAllByText(directory)).toHaveLength(1);
   expect(screen.getByText('package-extension:abc')).toBeTruthy();
-  expect(screen.queryByText(/fixture review decision/)).toBeNull();
+  for (const label of ['待审核', '审核中', '审核未通过']) expect(screen.queryByText(label)).toBeNull();
+  expect(screen.queryByText(/fixture validation error/)).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
-  expect(getTipSnapshot()?.text).toBe('fixture review decision');
+  expect(getTipSnapshot()?.text).toBe('fixture validation error');
+});
+
+it('keeps package conflicts as validation warnings', () => {
+  render(<ExtensionsManager workspaceId="ws" sourceRootId="root" projectLabel="项目"
+    listing={{ global: [{ id: 'conflicting-package', workspaceId: 'ws', directory: '/extensions/package', status: 'conflict' }], project: [], problems: [], issues: [] }}
+    setEnabled={async () => {}} />);
+  const summary = screen.getByRole('button', { name: /conflicting-package.*有冲突/ });
+  expect(summary.querySelector('.ext-status')?.className).toContain('warning');
+  expect(screen.queryByText('待审核')).toBeNull();
 });
 
 it('offers a global workspace-wide activation action', async () => {
   const setEnabledAll = vi.fn(async () => {});
   render(<ExtensionsManager workspaceId="ws" sourceRootId="root" projectLabel="项目"
-    listing={{ global: [{ id: 'bookshelf', workspaceId: 'ws', directory: '/extensions/bookshelf', status: 'approved', enabled: false, fingerprint: 'package-extension:abc' }], project: [], problems: [], issues: [] }}
+    listing={{ global: [{ id: 'bookshelf', workspaceId: 'ws', directory: '/extensions/bookshelf', status: 'installed', enabled: false, fingerprint: 'package-extension:abc' }], project: [], problems: [], issues: [] }}
     setEnabled={async () => {}} setEnabledAll={setEnabledAll} />);
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: '全部工作区启用 bookshelf' })); });
   expect(setEnabledAll).toHaveBeenCalledWith('bookshelf', true);
@@ -136,20 +146,26 @@ it('offers uninstall for an installed center release', async () => {
   expect(uninstallCenter).toHaveBeenCalledWith('muster/bookshelf');
 });
 
-it('opens a VS Code style center detail view and returns to the catalog', async () => {
+it.each([
+  ['cloudflare', 'Cloudflare 扩展中心'],
+  ['github', 'GitHub 扩展中心'],
+  ['remote', '自定义远程扩展目录'],
+  ['file', '本地扩展目录'],
+  ['bundled', '内置扩展目录'],
+] as const)('shows the %s source in the list and detail view and returns to the catalog', async (source, sourceLabel) => {
   render(<ExtensionsManager workspaceId="ws" sourceRootId="root" projectLabel="项目"
     listing={{ global: [], project: [], problems: [], issues: [] }} setEnabled={async () => {}}
-    centerCatalog={{ source: 'github', releases: [{ packageKey: 'muster/bookshelf', publisherId: 'muster', publisherName: 'Muster', extensionId: 'bookshelf', name: '图书馆', icon: 'builtin-extension:library', version: '1.2.0', fingerprint: 'package-extension:abc', sha256: 'a'.repeat(64), sourceKind: 'center', installed: false, description: '本地阅读器', category: 'reading', releaseNotes: '首发版本', readme: '# 图书馆\n\n阅读本地书籍。' }] }}
+    centerCatalog={{ source, releases: [{ packageKey: 'muster/bookshelf', publisherId: 'muster', publisherName: 'Muster', extensionId: 'bookshelf', name: '图书馆', icon: 'builtin-extension:library', version: '1.2.0', fingerprint: 'package-extension:abc', sha256: 'a'.repeat(64), sourceKind: 'center', installed: false, description: '本地阅读器', category: 'reading', releaseNotes: '首发版本', readme: '# 图书馆\n\n阅读本地书籍。' }] }}
     installCenter={async () => {}} />);
   fireEvent.click(screen.getByRole('tab', { name: '扩展中心' }));
-  expect(screen.getByText('GitHub 扩展中心')).toBeTruthy();
+  expect(screen.getByText(sourceLabel)).toBeTruthy();
   expect(screen.getByRole('heading', { name: '阅读' })).toBeTruthy();
   const release = screen.getByRole('button', { name: '查看扩展详情 图书馆' });
   expect(release.closest('article')?.querySelector('.ext-manager-icon [aria-hidden="true"]')?.getAttribute('style')).toContain('library.svg');
   fireEvent.click(release);
   const detail = screen.getByRole('article', { name: '图书馆' });
   expect(detail.querySelector('.ext-manager-icon [aria-hidden="true"]')?.getAttribute('style')).toContain('library.svg');
-  expect(screen.getAllByText('GitHub 扩展中心')).toHaveLength(2);
+  expect(screen.getAllByText(sourceLabel)).toHaveLength(2);
   expect(screen.getByText('package-extension:abc')).toBeTruthy();
   expect(screen.getByText('首发版本')).toBeTruthy();
   expect(screen.getByText(/# 图书馆/)).toBeTruthy();

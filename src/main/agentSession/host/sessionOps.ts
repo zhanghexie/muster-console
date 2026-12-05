@@ -278,7 +278,7 @@ export async function clear(host: HostCore, sessionId: string): Promise<void> {
     await host.store.clearDataStrict(sessionId, validateClear);
     validateClear();
     publishModelRequestRecording(host.ctx, sessionId, false);
-    host.ctx.sessions.setBoardReplyPreview?.(sessionId, '');
+    host.ctx.sessions.setBoardReplyPreview?.(sessionId, '', null);
     // GUI /new keeps the host session ID while discarding the old conversation.
     // Clear its reminders before removing the durable clearing marker.
     purgeSessionReminders(sessionId);

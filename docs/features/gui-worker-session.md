@@ -547,9 +547,9 @@ test/e2e/codex-model-menu.spec.ts     Electron/preload/IPC/app-server 全链路
 
 支持附属线程的 paginated 历史在确认无原生目标后，集序用 `attachToSource` 把续聊线程附到自己刚创建的临时分叉，并核对父子标识。官方默认列表隐藏附属线程。集序归档临时父线程，原线程仍留在默认列表。附属线程可按 ID 恢复，继续使用当前 Codex 登录和配置。旧历史格式、不支持附属线程、有原生目标或未确认成功创建附属线程时继续使用可用的原生分叉，因此默认列表可能多出一条。归档未确认时使用已确认的附属线程并记录原因。 [Codex 附属线程协议](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/v2/thread.rs)
 
-完成权限和 MCP 检查后，宿主将新原生标识严格写入同一个集序会话，再发送 `turn/start`。读取到原线程仍有进行中回合时，集序提示该回合结束后重试。原生接口拒绝初始分叉、历史核验失败、会话切换或严格写入失败时，消息保持未提交。绑定提交前，集序仍指向原线程。若在提交绑定前取消或失败，集序回收本轮进程后尝试归档已核验来源的临时分叉，并记录未能归档的原因。`turn/start` 之后沿用已有的投递状态判断。旧消息的原生分叉截点在当前线程中核验，附属线程隐藏的旧截点按原记录的线程 ID 复核。原记录已归档或缺失时沿用转写回退。
+完成权限和 MCP 检查后，宿主将新原生标识严格写入同一个集序会话，再发送 `turn/start`。若历史列表或 `thread/fork` 明确报告截点仍在进行，集序在提交本条新消息前做有限次复查。每次先尝试恢复原线程，仍有写入冲突才重新读取历史，选取已确认的终态截点。等待可取消，持续占用时提示该回合结束后重试。原生接口以其他原因拒绝分叉、历史核验失败、会话切换或严格写入失败时，消息保持未提交。绑定提交前，集序仍指向原线程。若在提交绑定前取消或失败，集序回收本轮进程后尝试归档已核验来源的临时分叉，并记录未能归档的原因。`turn/start` 之后沿用已有的投递状态判断。旧消息的原生分叉截点在当前线程中核验，附属线程隐藏的旧截点按原记录的线程 ID 复核。原记录已归档或缺失时沿用转写回退。
 
-`test/codex-driver-lifecycle.mjs` 覆盖占用时自动续聊、附属线程与归档失败回退、下一轮恢复新标识、待完成回合，以及历史校验失败、提交绑定时取消、注册表写入失败时保留原绑定并归档临时分叉。`test/e2e/codex-execution-lifecycle.spec.ts` 用真实 Electron 和协议夹具验证继续使用同一聊天，在归档临时父线程并持久化新标识后再发送。macOS 随附 Codex `0.171.0-alpha.13.2` 使用真实 app-server 和回环模型验证了分页历史的默认列表只留原会话，原线程持续被占用时仍能续聊、继承原上下文并在重新启动后恢复。Windows、Linux 真机及官方客户端侧栏刷新待验证。
+`test/codex-driver-lifecycle.mjs` 覆盖占用时自动续聊、原线程释放后优先原地恢复、截点由在途转终态、分叉时的截点竞态、持续占用不提交，以及附属线程、历史校验和持久绑定。`test/e2e/codex-execution-lifecycle.spec.ts` 用真实 Electron 和协议夹具验证继续使用同一聊天，在归档临时父线程并持久化新标识后再发送。macOS 随附 Codex `0.171.0-alpha.13.2` 使用真实 app-server 和回环模型验证了分页历史的默认列表只留原会话，原线程持续被占用时仍能续聊、继承原上下文并在重新启动后恢复。Windows、Linux 真机及官方客户端侧栏刷新待验证。
 
 工作台直接启动选中的 Codex app-server 并执行 RPC，校验 `codexHome`、线程标识和实际权限。测试中的陌生版本与缺失 `userAgent` 响应都可继续发送，原生请求失败时显示其错误。此前在 Windows 使用实际 Codex `0.167.1`，经工作台受管传输完成了真实握手、权限生效确认和两轮发送。第二轮恢复原生线程并携带首轮上下文。测试使用隔离 Codex home、回环模型和 MCP 替身。远端模型、安装包及 macOS/Linux 真机待验。 [OpenAI Docs](https://learn.chatgpt.com/docs/app-server#message-schema)
 
@@ -561,15 +561,19 @@ app-server 档暂不支持 MCP elicitation 或密文原生问卷，这类请求�
 
 ### 输出帧限额与图片投影
 
-worker 与传输层对单帧设 1 MiB 上限（`MAX_APP_SERVER_FRAME_BYTES` / `MAX_APP_SERVER_IMAGE_FRAME_BYTES`），超限帧会让整轮 app-error 收口，Host 随即按「投递状态未知」停止自动重发，因此限额必须只拒绝真正的协议异常，不能把正常图片输出当成故障。
+worker 要求转发给工作台的原生 JSON-RPC 帧不超过 1 MiB（`MAX_APP_SERVER_FRAME_BYTES`），解析前还受原始帧上限约束（`MAX_APP_SERVER_IMAGE_FRAME_BYTES`）。超限帧无法可靠缩减时以 app-error 收口，Host 按「投递状态未知」停止自动重发。
 
-`worker/appServerOutput.mjs` 的 `projectAppServerOutput` 在超过 1 MiB 时投影图片字节，投影是 copy-on-write，不改动原生消息：
+工作台在握手中通过 `optOutNotificationMethods` 关闭未消费的 `rawResponseItem/completed`、`rawResponse/completed` 和回合级汇总 `turn/diff/updated`。同一清单交给 worker，在原始帧上限内忽略仍被发来的对应 JSON-RPC 通知。单项变更、审批请求、RPC 回执及回合结束事件正常处理。 [Codex App Server 通知订阅](https://learn.chatgpt.com/docs/app-server#notification-opt-out)
+
+Codex 0.167.1 可把约 1 MiB 的命令 stdout/stderr 附在 `item/completed` 的 `commandExecution.aggregatedOutput` 中，JSON 封装可使整帧超限。遇到这种完成事件，worker 保留该字段的首尾各最多 16 Ki 个 UTF-16 代码单元并加截断说明，保留命令、退出码、状态和回合归属。小帧以及正常的 `item/commandExecution/outputDelta` 按原协议转发。缩减后仍超限的帧继续报错。`test/codex-worker-image-frame.mjs` 验证大命令结束事件保留失败状态，同时允许后续回合完成事件通过。
+
+`worker/appServerOutput.mjs` 的 `projectAppServerOutput` 用 copy-on-write 缩减图片负载，保留原生消息：
 
 - 截图：`mcpToolCall` 且 server=`muster`、tool=`host_desktop_look` 的成功或预览结果换成 `[Desktop screenshot image omitted from host event]`，保留 `ok` 等文本项；失败或被篡改的事件仍走严格校验。
 - 图片生成：`item.type=Extension`（`kind`/`extension.kind` 为 `image_gen.generation`）或 `item.imageGeneration`，其 `result` 里的 base64 换成 `[Image omitted from host event: image/png, N KB]`，`savedPath`、`revisedPrompt`、`generationId`、`failure`、`status` 全部保留。
 - 其他来源：assistant/工具结果中的 `type: image` / `input_image` 条目整体换成文本摘要；声明为图片的条目按 `mimeType` 定摘要 mime，不以字节签名反推，因此 avif/svg 或签名被截断、mime 不在白名单的非 muster MCP 图片同样只留摘要；声明为图片的条目里 `result`/`data`/`url`/`image_url`/`b64_json`/`base64`/`image` 字段（≥64 KiB 纯 base64）也按图片摘要。内嵌 `data:` URL 与裸 base64（5 种图片签名，≥64 KiB 才判定为图片，内嵌 data URL ≥4 KiB）就地摘要，普通短字符串不动。
 
-投影只对超限帧启用，且只在确实投影到图片时才放行：没有识别到图片的 >1 MiB 帧、投影后仍 >1 MiB 的帧继续报「Codex app-server 输出超限」。图生图输入、失败/中断的图片生成、被截断的结果都不伪装成功——`status`、`failure` 与错误文本原样保留，`savedPath` 是可打开的文件引用。`null`/数字/布尔原语原样通过（item 普遍带 `failure: null`）；投影自身的异常报文是「输出投影失败：<原因>」，不会退回成协议错误。
+通用图片投影只在超限且识别到图片时缩减帧。图生图输入、失败/中断的图片生成、被截断的结果保留原有 `status`、`failure` 与错误文本，`savedPath` 继续作为文件引用。`null`、数字和布尔原语原样通过（item 普遍带 `failure: null`），投影自身的异常报文是「输出投影失败：<原因>」。
 
 worker 的错误分类必须分开（`native-worker.mjs`）：`JSON.parse` 失败才是「Codex app-server 输出不是有效 JSON-RPC」；投影抛错报「Codex app-server 输出投影失败：…」；只有识别出的超限帧才报「输出超限」。三者都按 app-error 收口整回合，所以分类失真的代价是用户看到错误的「协议坏帧」而真实原因（图片投影 bug）无从查起——2026-11-30 的事故就是这样：真实生图帧 `{type:'Extension', kind:'image_gen.generation', result:'<2.8 MB PNG base64>', failure:null, savedPath}` 在投影里对 `failure:null` 取 `.length` 抛 TypeError，catch-all 把它报成 JSON-RPC 协议错误，回合失败且图片未显示。`test/codex-image-frame.mjs` 锁投影形状（事故帧、非 muster MCP 图片、小图原样通过、真坏帧仍超限），`test/codex-worker-image-frame.mjs` 用同形状帧驱动真实 worker 进程锁这三类错误文案。
 
@@ -672,7 +676,7 @@ GUI会话外壳 `.agent-chat-view` 顶部保留4px内边距（agent-chat.css）�
 
 `host/approvals.ts` 将外部原生交互与发起它的连接及回合绑定。Core 审批和工作区工具规则、宿主目录校验、真实业务动作审批按各自入口执行。
 
-离线用例 `test/gui-worker-safety-gates.mjs`、`test/scheduler-native-safety-gates.mjs` 覆盖日常 Shell 模型调用零次、人审零次、只读拒绝与目录权限保留。第三方 CLI/SDK 和操作系统原生授权仍由原系统负责；不宣称外部 CLI 壳里的合入已被业务门覆盖。
+目录范围、只读权限、工作区工具规则及外部引擎的原生授权继续各自生效。第三方 CLI/SDK 和操作系统原生授权仍由原系统负责。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

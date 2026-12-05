@@ -79,8 +79,6 @@ const service = new AgentAppsService({
   storeFactory: (root, seed) => (store = new AgentAppsSqliteStateStore(root, seed)),
   emit: (kind, value) => port.postMessage({ kind: 'emit', eventKind: kind, value }),
   encrypt: value => syncHost('encrypt', [value]), decrypt: value => syncHost('decrypt', [value]),
-  confirmSend: (workspaceId, app, values, signal) => host('confirmSend', [workspaceId, app, values], signal),
-  authorizeDefinition: (workspaceId, action, definition) => host('authorizeDefinition', [workspaceId, action, definition]),
   claimImapConsumer: workerData.claimImapConsumer ? (workspaceId, connection) => {
     const token = syncHost<number>('imap.claim', [workspaceId, connection]);
     return () => syncHost('imap.release', [token]);

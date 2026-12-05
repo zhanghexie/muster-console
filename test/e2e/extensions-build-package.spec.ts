@@ -1,11 +1,11 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { expect, repoRoot, test } from './fixtures/electron';
 
 test.use({ isolatedSandbox: true });
 
-test('启用一键打包后可直接从项目顶栏启动，并在绑定项目的终端运行 npm', async ({ appCtx }, info) => {
+test('一键打包草稿直接发布，启用后从项目顶栏在绑定终端运行 npm', async ({ appCtx }, info) => {
   const platform = {
     darwin: { label: 'macOS', script: 'build:mac', shellProfileId: 'zsh' },
     win32: { label: 'Windows', script: 'build:win', shellProfileId: 'powershell' },
@@ -28,21 +28,45 @@ test('启用一键打包后可直接从项目顶栏启动，并在绑定项目�
   }));`);
 
   const directory = path.join(repoRoot, 'resources', 'extensions', 'build-package');
-  const installed = path.join(project, '.muster', 'extensions', 'build-package');
-  await mkdir(path.dirname(installed), { recursive: true });
-  await cp(directory, installed, { recursive: true });
-  const { enabledBefore, enabledAfter } = await win.evaluate(async projectRoot => {
+  const token = await win.evaluate(async projectRoot => {
     const { ok, activeWorkspaceId: workspaceId, message } = await window.api.workspaces.open(projectRoot);
     if (!ok || !workspaceId) throw new Error(message || '未能打开打包测试项目');
-    const { sourceRootId, selectionRevision, listing } = await window.api.extensions.snapshot(workspaceId);
-    const extension = listing.project.find(item => item.id === 'build-package');
-    if (!extension) throw new Error('未发现项目版一键打包');
-    const input = { scope: 'project' as const, workspaceId, sourceRootId, extensionId: extension.id };
-    const enabled = await window.api.extensions.setEnabled({ ...input, selectionRevision, enabled: true });
-    return { enabledBefore: extension.enabled, enabledAfter: enabled.listing.project.find(item => item.id === extension.id)?.enabled };
+    const worker = await window.api.sessions.create({ cwd: projectRoot, workspaceId, runtime: 'pi', force: true, name: '扩展创作回归' });
+    if (!worker.statusToken) throw new Error('扩展创作会话缺少宿主工具凭据');
+    return worker.statusToken;
   }, project);
-  expect(enabledBefore).toBe(false);
-  expect(enabledAfter).toBe(true);
+  const userData = await app.evaluate(({ app }) => app.getPath('userData'));
+  const { toolUrl } = JSON.parse(await readFile(path.join(userData, 'shell-api.json'), 'utf8')) as { toolUrl: string };
+  const author = async (action: string, params: Record<string, unknown>) => {
+    const response = await fetch(toolUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ name: 'host.extensions.run', arguments: { action, params } }), signal: AbortSignal.timeout(15_000) });
+    const receipt = await response.json() as { ok: boolean; result?: Record<string, unknown>; error?: string };
+    if (!response.ok || !receipt.ok || !receipt.result) throw new Error(receipt.error || `Extension action failed (${response.status})`);
+    return receipt.result;
+  };
+  const draft = await author('create', { id: 'build-package', scope: 'project' });
+  expect(draft.draftId).toEqual(expect.any(String));
+  for (const file of ['extension.json', 'command.mjs', 'README.md']) {
+    await author('write', { draftId: draft.draftId, path: file, text: await readFile(path.join(directory, file), 'utf8') });
+  }
+  expect(await author('submit', { draftId: draft.draftId })).toMatchObject({ status: 'published', fingerprint: expect.any(String) });
+  await expect(win.getByTestId('confirm-mask')).toHaveCount(0);
+  await win.evaluate(async () => {
+    await window.api.config.update({ locale: 'zh-CN' });
+    await window.api.themes.activate('dark');
+  });
+  await win.getByRole('listitem').filter({ hasText: '扩展管理' }).click();
+  await win.getByRole('tab', { name: /^项目扩展/ }).click();
+  const manager = win.locator('.ext-extension-manager');
+  const row = manager.getByRole('article').filter({ hasText: '一键打包' });
+  const activation = row.getByRole('switch', { name: '启用 一键打包' });
+  await expect(row.getByText('已禁用', { exact: true })).toBeVisible();
+  await expect(activation).not.toBeChecked();
+  await expect(row.getByText(/待审核|审核中|审核未通过/)).toHaveCount(0);
+  await manager.screenshot({ path: info.outputPath('local-extension-disabled-dark.png'), animations: 'disabled' });
+  await activation.click();
+  await expect(activation).toBeChecked();
+  await expect(win.getByTestId('confirm-mask')).toHaveCount(0);
 
   const toolbar = win.getByRole('button', { name: '一键打包', exact: true });
   const trustDialog = win.getByRole('dialog', { name: '允许运行「一键打包」？' });
@@ -54,10 +78,6 @@ test('启用一键打包后可直接从项目顶栏启动，并在绑定项目�
     await expect(dialog.getByText('选择目标平台', { exact: true })).toBeVisible();
   };
 
-  await win.evaluate(async () => {
-    await window.api.config.update({ locale: 'zh-CN' });
-    await window.api.themes.activate('dark');
-  });
   await expect(win.locator('html')).toHaveAttribute('data-theme', 'dark');
   const before = await win.evaluate(() => window.api.sessions.list());
   await toolbar.click();
@@ -74,6 +94,8 @@ test('启用一键打包后可直接从项目顶栏启动，并在绑定项目�
   await win.evaluate(() => window.api.themes.activate('light'));
   await expect(win.locator('html')).toHaveAttribute('data-theme', 'light');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.setSize(1100, 720));
+  await expect(row.getByText('已启用', { exact: true })).toBeVisible();
+  await manager.screenshot({ path: info.outputPath('local-extension-enabled-light.png'), animations: 'disabled' });
   await toolbar.click();
   await openPlatform();
   await expect(trustDialog).toHaveCount(0);

@@ -2,7 +2,7 @@
 
 宿主协议指向安装的 `~/.muster/skills/muster-extensions/SKILL.md`。新工作区只创建扩展目录，已有工作区初始化时会清理仍与已知生成模板一致的旧说明。
 
-使用 host.extensions.run({ action, params }) 管理扩展草稿、审核和运行。宿主绑定当前工作区、项目、源码根和草稿所有者，扩展不能伪造这些身份。
+使用 host.extensions.run({ action, params }) 管理扩展草稿与本机发布。宿主绑定当前工作区、项目、源码根和草稿所有者，扩展不能伪造这些身份。
 
 ## 清单
 
@@ -26,17 +26,19 @@ DomainRuntime 和 toolbar command 在宿主管理的独立进程中执行。代�
 
 命令 worker 的 cwd 是扩展包目录，包内相对路径可以继续按原方式使用。读取项目文件时用 `context.sourceRoot` 拼出绝对路径，例如 `path.join(context.sourceRoot, 'package.json')`。
 
-「一键打包」是绑定仓库根目录的项目扩展。它通过 `surface.command` 声明单个顶栏按钮，使用 `host.ask` 收集版本、目标平台和执行确认，再向绑定项目的可见终端提交命令。通过 `host.extensions.run` 创建项目草稿并审核发布，安装副本位于项目的 `.muster/extensions/build-package`。[一键打包使用说明](../../resources/extensions/build-package/README.md)
+「一键打包」是绑定仓库根目录的项目扩展。它通过 `surface.command` 声明单个顶栏按钮，使用 `host.ask` 收集版本、目标平台和执行确认，再向绑定项目的可见终端提交命令。通过 `host.extensions.run` 创建项目草稿并校验发布，安装副本位于项目的 `.muster/extensions/build-package`。[一键打包使用说明](../../resources/extensions/build-package/README.md)
 
-## 草稿、审核和运行
+## 草稿、发布和运行
 
-依次调用 inspect、create、多次 write、submit。更新已有包时传入 list 返回的 expectedFingerprint；新建要求该 ID 在目标作用域下不存在。list 按当前字节指纹返回 pending、approved 或 rejected，拒绝时包含原因。submit 对草稿整包立即审核，审核通过并核对安装基线后发布到源码布局（全局包 `extensions/global/<id>`，项目包 `.muster/extensions/<id>`，保留 `data/`、`cache/`、`.git/`），再由 package catalog 扫描登记；rejected/stale 透传原因。retryReview 对已安装的包按 id 和可选 scope 重审，同 ID 跨作用域时必须指定 scope。旧合同的 `run` / `tools` / `invokeTool` 动作已退役。用户从顶栏按钮或菜单运行 toolbar 命令，领域命令经 DomainRuntime 执行。
+创作技能要求先确认权限、数据来源和外发去向。提交前检查包内文件和资源入口，并用测试数据验证安装后的主流程及一个相关的拒绝场景。
+
+依次调用 `inspect`、`create`、多次 `write`、`submit`。更新已有包时，将 `list` 返回的指纹作为 `expectedFingerprint`；新建要求该 ID 在目标作用域下不存在。`submit` 校验清单、声明入口和代码语法后直接原子发布目标目录（全局包 `extensions/global/<id>`，项目包 `.muster/extensions/<id>`，保留 `data/`、`cache/`、`.git/`），再由 package catalog 扫描登记。成功返回 `published` 和指纹，基线变化返回 `stale` 和原因。工作区从扩展管理启用所需版本。用户从顶栏运行 toolbar 命令，领域命令经 DomainRuntime 执行。
 
 ## 扩展中心与本地开发的分工
 
-扩展中心当前使用官方 GitHub 索引与固定到提交的版本包，客户端校验摘要、包指纹、清单身份和宿主兼容性。发布审核与签名属于后续的发布流程。现行运行信任见 [扩展中心与工作区激活](extension-center.md)。开发态源码变化通过指纹重新验证和 reload 生效。
+扩展中心通过 Cloudflare 分发官方 GitHub 索引与固定到提交的版本包，GitHub Raw 提供联网回退。客户端校验摘要、包指纹、清单身份和宿主兼容性。官方分发和运行授权见 [扩展中心与工作区激活](extension-center.md)。开发态源码变化通过指纹重新验证和 reload 生效。
 
-创作接口管理草稿与本机审核。安装管理负责中心安装、本地安装、更新、卸载和工作区激活。配置发布服务的桌面端可从全局本地扩展选择「提交到扩展中心」，走 GitHub 授权、上传和候选登记。发布身份、试装和审批由 [扩展中心发布服务](extension-center.md#投稿审核和试装) 管理。
+创作接口管理草稿与本机发布。安装管理负责中心安装、本地安装、更新、卸载和工作区激活。配置发布服务的桌面端可从全局本地扩展选择「提交到扩展中心」，走 GitHub 授权、上传和候选登记。发布身份、试装和审批由 [扩展中心发布服务](extension-center.md#投稿审核和试装) 管理。
 
 声明 agent 的面板底栏提供 AI 开关。隐藏侧栏后同一会话可在后台继续运行。Skill、system prompt 和 MCP descriptor 由 manifest 声明并按扩展实例挂载。省略 agent 的面板仍可调用 ma.agent.domain 和权限允许的模型及数据接口。
 

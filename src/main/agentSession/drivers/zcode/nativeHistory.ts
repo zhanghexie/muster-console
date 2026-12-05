@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { t } from '../../../../shared/i18n';
-import { collectEnvSecrets, redactSafetyText } from '../../../safety/redact';
+import { collectEnvSecrets, redactSecrets } from '../../../redactSecrets';
 import type { SessionMeta } from '../../../../shared/types';
 import type { NativeSessionHistoryAction, NativeSessionHistoryTarget } from '../../../../shared/sessionLifecycle';
 import { ConnectionCleanupError } from '../../host/retirement';
@@ -95,7 +95,7 @@ export class ZCodeNativeHistory implements NonNullable<GuiRuntimeDriver['nativeH
       await boundedAcpRequest(native.waitReady(), 15_000, 'ZCode 历史进程启动');
       return await run((method, params) => boundedAcpRequest(native.rpc.request(method, params), 15_000, `ZCode ${method}`));
     } catch (error) {
-      throw new Error(redactSafetyText(error instanceof Error ? error.message : String(error), collectEnvSecrets(process.env)).slice(0, 800));
+      throw new Error(redactSecrets(error instanceof Error ? error.message : String(error), collectEnvSecrets(process.env)).slice(0, 800));
     } finally {
       try { await native.close(); }
       catch (error) { throw new ConnectionCleanupError(`ZCode 历史进程回收失败：${(error as Error).message}`); }

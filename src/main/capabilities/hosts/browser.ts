@@ -4,7 +4,7 @@ import { t } from '../../../shared/i18n';
 import { BrowserAgentTools, type BrowserActor } from '../../browser/agentTools';
 import { snapshotUploadFiles } from '../../browser/uploadFiles';
 import { uploadScope } from '../../browser/uploadScope';
-import { authorizeSafetyOperation } from '../../safety/bindings';
+import { isConfirmed } from '../../../shared/confirmDialog';
 
 /**
  * browser.*：内置浏览器操控（虚拟屏侧栏「浏览器」页的标签）。
@@ -139,12 +139,12 @@ export const browserHost: Record<string, (ctx: AppContext, args: any, options?: 
         async destination => {
           options?.signal?.throwIfAborted();
           if (!snapshot.objects.length) return;
-          const decision = await authorizeSafetyOperation(ctx, {
-            action: 'browser.fileAssignment', source: 'catalog', dangerous: true, signal: options?.signal, workspaceId: scope.workspaceId,
-            summary: 'Assign these exact local files to the target web page; the page may upload them immediately.',
-            args: { tabId: String(args?.tabId ?? ''), target: String(args?.target ?? ''), ...destination, files: snapshot.objects }
-          });
-          if (!decision.allowed) throw new Error(`File assignment was not authorized: ${decision.reason}`);
+          const confirmed = isConfirmed(await ctx.ui.confirm(
+            t('确认'),
+            'Assign these exact files to this page. The page may upload them immediately.\n\n' + JSON.stringify({ tabId: String(args?.tabId ?? ''), target: String(args?.target ?? ''), ...destination, files: snapshot.objects }, null, 2),
+            { dangerous: true, signal: options?.signal }
+          ));
+          if (!confirmed) throw new Error('File assignment was not authorized');
           options?.signal?.throwIfAborted();
         });
     } finally {

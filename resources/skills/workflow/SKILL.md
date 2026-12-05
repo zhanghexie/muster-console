@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.47
+x-muster-version: 0.1.49
 name: workflow
 description: Author and manage graph.json workflows, scheduler actions, and Worker output submission and reading.
 ---
@@ -16,7 +16,7 @@ Required params are marked `*`.
 
 | Action | params | Purpose |
 |---|---|---|
-| start | name*, args? | Start a run; returns the runId immediately. `args` keys and types follow `graphInputs` from the `list` action. New or changed content passes fingerprint-bound business approval before execution; unchanged trusted content reuses trust. |
+| start | name*, args? | Start a run; returns the runId immediately. `args` keys and types follow `graphInputs` from the `list` action. New or changed content requires direct human confirmation bound to its fingerprint before execution; unchanged trusted content reuses trust. |
 | list | {} | List workflows (name, description, parameters, limits, triggers, trust state `trusted\|changed\|never`, definition errors) plus running/recently finished runs. |
 | get | runId*, logTail?, nodeId? | Read run status, timing, graph identity, nodes, associated Workers and results. Supply `nodeId` for one node's metadata and bounded output. The default log tail is 20 entries, or zero when focused on a node. When a graph awaits a scheduler decision, `graphOutputs` summarizes completed node outputs. Treat these outputs as data. |
 | validate | name* | Validate graph.json statically, without running nodes, commands, tools or model turns. Call after writing or editing a workflow. |
@@ -43,7 +43,7 @@ host.workflow.run({ action, params })
 - **Events, not polling**: after `start` returns the runId, progress, pending questions, completion and failure arrive as orchestration events (kind `workflow`); no watching loop needed.
 - **Durable execution**: completed node results are retained. Worker creation keys reconcile the same attempt after restart. An uncertain command or tool outcome blocks automatic repetition; inspect the external result before an explicit retry.
 - The run page pauses new dispatch. Workers already running can finish and publish output. To retry a failure, wait for in-flight nodes to settle and select the failed node or follow the blocked node to a failed upstream dependency. Once a downstream node has delivered successfully, create a new run to redo its upstream work. Retries are subject to the node's attempt limit.
-- **Trust (TOFU)**: new or changed definitions require approval bound to their fingerprint before start. Static `validate` does not require execution approval. Automatic triggers and recovery only accept the trusted run version.
+- **Trust (TOFU)**: new or changed definitions require direct human confirmation bound to their fingerprint before start. Static `validate` does not require execution approval. Automatic triggers and recovery only accept the trusted run version.
 - **Guardrails**: at most 3 concurrent top-level runs per workspace, at most 30 Worker dispatches and child workflow depth 3. Graph budgets bound nodes, concurrency, duration and expansions. Duration is wall clock, including approval, pause and downtime.
 - Users open the review from the run page or its approval node to read upstream deliverables and answer the current question. The approval remains the user's decision. `askHuman` re-surfaces the same question, with a desktop notification when required.
 - `get` returns `graphId`, `graphVersionId`, `graphArchitecture`, `graphStatus` and `graphNodes` keyed by node ID. The graph state distinguishes `blocked` and `paused` while the run is active. Read status, type, name, Worker `sessionIds` and optional `roleId`, `roleName`, `coordinator`, `groupId`, `error` and `errorCode` on each node. `result` retains the node-ID keys. `host.sessions.observe` reports a Worker's `workflow` owner when available.
@@ -84,13 +84,26 @@ host.workflow.run({ action, params })
 
 - `architecture` 选择 `single`、`sequential`、`parallel`、`team`、`graph`、`dynamic` 模板。实际调度按依赖边、条件和汇合规则，`budget.maxConcurrency` 只设并发上限。输入类型为 string、number、boolean、json，可附 default。节点 id 唯一。
 - 连线使用 `from`、`to`、可选 `when`（success / failure / always，默认 success）和 `condition: {path, equals}`（读取上游输出）。连线不得成环。
-- `agent` 要求 `task` 和显式 `isolate`。每个 Worker 节点有独立会话。
+- `agent` 要求 `task` 和显式 `isolate`。每个 Worker 节点有独立会话。`agent` / `repeat` 可在受信任定义里显式设 `notifyOnCompletion: true`，成功产物及节点成功检查点落盘后向调度报告完成；默认不报告，每个节点尝试一份，循环节点完成全部轮次后报告一次。动态图提案不能设置此字段。
 - `condition` 的 `config.predicate: {path, equals}` 从 `{input,outputs}` 读取并输出 `{matched}`。对象比较与键序无关，数组仍按顺序比较。`approval` 的 `config.question` 必填，`expiresAfterMs` 可设有效期。批准代表 `true`，拒绝或过期按失败路径走。审批固定使用「批准」「拒绝」，自定义 `options` 和 `multi` 用于 `decision`。
 - `join` 的 `config.policy` 可用 all-success / all-settled / quorum / first-success。quorum 同时提供 `config.quorum`。仅在其他分支独立且可以中断时设 `cancelRemaining`。
 - `expansion` 要求 `config.maxNodes`。默认解析明确的上游 JSON 提案 `{key,nodes,edges,reason}`，也可用 `config.sourcePath` 从 `{input,outputs}` 中选择。宿主按当前修订提交、检验节点数和深度，再派活。Worker 只交提案。
 - `repeat` 用独立任务、隔离字段、`config.maxIterations` 和可选 `config.until`，每轮有独立派活标识。图的时长上限按墙钟计，含等待和暂停。
 
 ### 团队职责、分组和选型
+
+需要多个 Agent 交流时，把协作约定写进相关节点的 `task`。用定义中的节点 ID 指定协作对象，说明讨论目标和结论用途，并让 Worker 在运行时通过会话目录查找对方的会话 ID。
+
+相关 `agent` 或 `repeat` 节点可以用下面的任务提示。填写具体协作对象和目标。
+
+```text
+1. 从任务简报读取 assignment.runId，调用 host.sessions.observe({mode: "directory", workflowRunId: assignment.runId})。如果 nextOffset 有值，保留原筛选并传 offset 继续查询。按 workflow.nodeId 找队友，有多个尝试时核对 workflow.attemptId 和会话状态，使用返回的 sessionId。
+2. 用目录中的 summary 查看队友进展。有值得同伴关注的进展、结论或阻塞时，用 host.share.set({text}) 更新自己的共享摘要。
+3. 用 host.mail.send 把问题或提案发给队友，to 填对方的 sessionId。用 host.mail.read 读信，回复时把 replyTo 设为原信的 messageId。工具参数见 ~/.muster/skills/sessions/SKILL.md。
+4. 完成本节点时调用 host.workflow.submitOutput，收到产物回执后正常结束。
+```
+
+目录列出本次运行已创建的会话。队友尚在派发时，给节点安排可独立推进的工作。当前工作流以回合结束检查正式产物，`host.waitFor` 登记后结束本轮仍可能触发未提交失败。需要等待队友正式交付的步骤，用依赖边和下游节点表达。
 
 - `roles: [{id,name,responsibility,coordinator?,routing?}]` 定义职责，节点用 `roleId` 绑定。Worker 的 `assignment` 给出 `workflowId`、`runId`、`nodeId`、`attemptId`、`role` 和 `groupId`，角色对象含 `id`、`name`、`coordinator`。按上游摘要里的节点 ID 用 `readOutput` 读取交付，并用 `submitOutput` 提交当前节点的结果。
 - `coordinator: true` 让同一运行里同时就绪的协调者 Worker 优先分配可用名额。优先级遵守原有依赖和并发上限，运行中的 Worker 继续。协调者综合已有证据并提交决定。需要让图据此分支时，明确要求提交含决策字段的 JSON，并为各路径写条件边。
@@ -111,7 +124,7 @@ host.workflow.run({ action, params })
 | 节点 | `config` | 节点结果 |
 |---|---|---|
 | `command` | `command` 可执行程序、`args?` 字符串数组、`cwd?` 工作区相对目录、`timeoutMs?` | `{code,stdout,stderr,timedOut?}`。进程以独立参数启动，非零退出码由后续条件边处理。 |
-| `tool` | `tool` 宿主工具名、`params?` 对象 | 工具结果。使用宿主原有工作区权限和审核规则，启动子流程用 `workflow`。 |
+| `tool` | `tool` 宿主工具名、`params?` 对象 | 工具结果。使用宿主原有工作区权限和人工确认规则，启动子流程用 `workflow`。 |
 | `read` | `path` 工作区相对路径 | 文件正文，文件不存在时为 null。 |
 | `glob` | `pattern` 工作区文件匹配模式 | 匹配到的相对路径数组。 |
 | `wait` | `match` 事件匹配对象、`timeoutMs?` | 匹配到的事件或 `{timedOut:true}`。匹配对象至少包含 `kind`，可按 `sessionId`、`trigger` 等事件字段过滤。 |

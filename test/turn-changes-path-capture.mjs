@@ -10,6 +10,7 @@ fs.mkdirSync(path.join(root, '.tmp'), { recursive: true });
 const tmp = fs.mkdtempSync(path.join(root, '.tmp', 'turn-path-capture-'));
 const compile = createSharedCompiler(root, path.join(tmp, 'compiled'));
 const { PathCapture } = await import(pathToFileURL(compile('main/turnChanges/pathCapture.ts')).href);
+const { checkedPath, readImage, captureImage, MAX_FILE } = await import(pathToFileURL(compile('main/turnChanges/files.ts')).href);
 const work = path.join(tmp, 'work'); fs.mkdirSync(work);
 const warnings = [], touched = [];
 const make = () => new PathCapture(work, [{ path: work, physical: fs.realpathSync.native(work) }], x => warnings.push(x), x => touched.push(x));
@@ -96,6 +97,47 @@ try {
   explicit.finish();
   const shell = explicit.files.get(file('shell'));
   assert.equal(shell.before.text, 'before'); assert.equal(shell.after.text, 'shell result'); assert.equal(shell.safe, false);
+
+  // Versioned workflow graphs are workspace source, while all sibling host data stays excluded.
+  const graphPath = '.muster/workflows/review-check/graph.json';
+  fs.mkdirSync(path.dirname(file(graphPath)), { recursive: true });
+  write(graphPath, '{"version":1}\n');
+  const graphCapture = make();
+  const graphBatch = await graphCapture.begin([graphPath]);
+  write(graphPath, '{"version":2}\n');
+  await graphCapture.complete(graphBatch, [graphPath]); graphCapture.finish();
+  assert.equal(graphCapture.files.get(file(graphPath)).before.text, '{"version":1}\n');
+  assert.equal(graphCapture.files.get(file(graphPath)).after.text, '{"version":2}\n');
+  assert.equal(graphCapture.files.get(file(graphPath)).safe, false, 'explicit workflow graph capture grants review, not ownership');
+  const graphRoots = [{ path: work, physical: fs.realpathSync.native(work) }];
+  assert.equal(checkedPath(graphRoots, file('.muster/workflows/dist/graph.json')), true, 'valid workflow names are not excluded by unrelated source-directory skip names');
+  for (const excluded of ['.muster/runtime.json', '.muster/local/state.json', '.muster/memory/private.json',
+    '.muster/workflow-runs/review-check.json', '.muster/workflows/review-check/run.json',
+    '.muster/workflows/Invalid/graph.json', '.muster/workflows/-invalid/graph.json',
+    '.muster/workflows/review-check/graph.json/child', '.muster/workflows/namespace/review-check/graph.json',
+    'nested/.muster/workflows/review-check/graph.json']) {
+    assert.equal(checkedPath(graphRoots, file(excluded)), false, `private or noncanonical path remains excluded: ${excluded}`);
+    await assert.rejects(make().begin([excluded]), /可写范围|链接/);
+  }
+  assert.equal(checkedPath(graphRoots, path.join(tmp, '.muster/workflows/review-check/graph.json')), false, 'graph exception does not grant another root');
+  // A legal namespace never bypasses file or ancestor link checks on any platform.
+  const linkTarget = path.join(tmp, 'graph-link-target'); fs.mkdirSync(linkTarget);
+  fs.writeFileSync(path.join(linkTarget, 'graph.json'), 'linked private text');
+  fs.symlinkSync(linkTarget, file('.muster/workflows/linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  const linkedGraph = file('.muster/workflows/linked/graph.json');
+  assert.equal(checkedPath(graphRoots, linkedGraph), false);
+  assert.equal(await captureImage(graphRoots, linkedGraph), undefined);
+  await assert.rejects(make().begin(['.muster/workflows/linked/graph.json']), /可写范围|链接/);
+  const hardGraph = '.muster/workflows/hard-link/graph.json';
+  fs.mkdirSync(path.dirname(file(hardGraph)), { recursive: true });
+  fs.linkSync(path.join(linkTarget, 'graph.json'), file(hardGraph));
+  assert.equal(readImage(graphRoots, file(hardGraph)), undefined);
+  assert.equal(await captureImage(graphRoots, file(hardGraph)), undefined);
+  await assert.rejects(make().begin([hardGraph]), /无法读取|二进制|超限|链接|不可读/);
+  write(graphPath, 'x'.repeat(MAX_FILE + 1));
+  assert.equal(readImage(graphRoots, file(graphPath)), undefined);
+  const largeGraph = await captureImage(graphRoots, file(graphPath));
+  assert.equal(largeGraph.oversized, true); assert.equal(largeGraph.text, undefined, 'graph exception retains content size limits');
 
   write('mixed', 'start');
   const mixed = make(); const batch = await mixed.begin(['mixed']);
