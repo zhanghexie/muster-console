@@ -83,7 +83,19 @@ jobs:
           npm run prebuild -- --platform android
           cd android
           printf '\nandroid.buildTypes.release.signingConfig = null\n' >> app/build.gradle
-          ./gradlew :app:assembleRelease --no-daemon --console=plain
+
+          for attempt in 1 2 3; do
+            build_log="$RUNNER_TEMP/muster-android-gradle.log"
+            if ./gradlew :app:assembleRelease --no-daemon --console=plain 2>&1 | tee "$build_log"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]] ||
+               ! grep -Eq 'Plugin Repositories \(could not resolve|Could not (GET|HEAD|resolve|download)' "$build_log"; then
+              exit 1
+            fi
+            echo "Dependency resolution failed on attempt $attempt. Retrying this build on the same runner."
+            sleep "$((attempt * 5))"
+          done
       - name: Sign with the approved repository certificate
         env:
           MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
