@@ -160,4 +160,4 @@ node scripts/android-device-acceptance.mjs --apk "android/app/build/outputs/apk/
     npm run typecheck
     npm test -- --watch=false
 
-直装发布检查的回归用 `npm run test:update-release`，其中 ELF 检查使用 JDK 17。需要检查工作台真实链路时，在仓库根运行 npm run test:e2e -- test/e2e/native-mobile-access.spec.ts。
+用 `npm run test:update-release` 验证直装更新、启动图标和真机验收脚本，ELF 检查使用 JDK 17。需要检查工作台真实链路时，在仓库根运行 `npm run test:e2e -- test/e2e/native-mobile-access.spec.ts`。

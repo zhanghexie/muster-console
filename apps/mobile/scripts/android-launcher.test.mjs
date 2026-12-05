@@ -1,18 +1,15 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-import sharp from 'sharp';
-import config from '../apps/mobile/app.config.ts';
+import { PNG } from 'pngjs';
+import config from '../app.config.ts';
 
-const mobileDirectory = new URL('../apps/mobile/', import.meta.url);
-
-test('Android adaptive foreground keeps the full orbit and nodes in the launcher safe circle', async () => {
+test('Android adaptive foreground keeps the full orbit and nodes in the launcher safe circle', () => {
   const { foregroundImage, backgroundColor } = config.android.adaptiveIcon;
-  const foreground = fileURLToPath(new URL(foregroundImage, mobileDirectory));
-  const { data, info } = await sharp(foreground).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  const { width, height, channels } = info;
+  const foreground = new URL(foregroundImage, new URL('../', import.meta.url));
+  const { data, width, height } = PNG.sync.read(readFileSync(foreground));
   assert.equal(width, height);
-  assert.equal(channels, 4);
+  const channels = 4;
 
   let furthest = 0;
   let minX = width;

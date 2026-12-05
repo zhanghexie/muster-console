@@ -47,7 +47,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 - i18n 日常守卫核对全仓 `t()` 字面量和重复键，按 TypeScript 语法树检查渲染层裸中文、JSX 文本/属性及已登记的数据驱动文案；只遮盖翻译调用、正则与已验证的数据键。主进程和共享层的原文字面量由显式 `node test/i18n-coverage.mjs --audit` 检查；该扫描同时包含模型协议和持久数据，需要结合实际展示路径判断。日常门禁不会证明所有主进程错误都已翻译，已知用户可见错误通过对应字典与 IPC/组件回归核对。共享模块渲染安全守卫区分类型与运行时导入，也检查 Node 内置模块和真实 `process` 引用。
 - 真实 Git 进程测试与 Chromium 测试仍不进默认抽样（但被直接修改时会跑，见「无论档位」条）；长耗时集成专项可能吃满日常 55s 预算，预算耗尽按既有语义记 failed 而非静默跳过，完整验证用 `test:integration` / `test:visual` / `test:audit` 显式执行。专项数量和入口在输出中可见，`--list` 可查看每档实际清单与并入明细。
 - 组件日常档保留确认框与 presence 冒烟，优先直接修改的 spec，再按源码文件名/读文件补边挑选有限相关 spec。它是抽样验证，不等同于 Vitest 模块图的完整相关集合。完整组件覆盖通过 `test:unit` 或强制全量执行。
-- 文档改动只执行渲染层 Effect 边界守卫。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
+- 纯文档和手机、信令专属改动只执行渲染层 Effect 边界守卫。混合改动仍按桌面文件选取，手机单测可从 `apps/mobile` 显式运行。`test/run.mjs --changed-files <清单>` 读取一行一个相对路径，供手动暂存区门禁和定向验证使用。
 - `test/helpers/runScope.mjs` 让 AI 的 `--all` 和未过滤的 Vitest 请求降级日常档。现已识别 `CODEX_THREAD_ID` / `CODEX_SESSION_ID`，以及 Cursor、Claude、MetaAgent、Gemini、OpenCode 标记。`--full` / `TEST_FULL=1` 能显式执行完整覆盖，并使用全量预算。
 - `test/design-lint.mjs` 用 PostCSS 按完整值检查圆角；当前分屏短标记只允许指定的隐藏态和对应焦点态，工作区短竖线只允许在切区按钮持有 `aria-current="true"` 的行上显示。内置日报检查读取 `resources/extensions/daily-report/ui/panel.html` 发布源码，不读取工作区安装副本。
 
@@ -274,7 +274,19 @@ PR 和 `main` 推送自动运行质量检查。工作分支通过 PR 触发质�
 
 Actions 结果用于确认对应 runner 已执行，GPU、真实用户桌面、硬件驱动和系统输入法仍需在发布记录中单独标记。
 
-CI 的日常测试以 PR 基线或推送前的提交与检出的 HEAD 做差异选取。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 420 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。首推、手动运行或基线不可用时使用有界冒烟。本地日常测试继续按工作区改动取样，显式传入的 `--changed-files` 按清单执行。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
+PR 和 `main` 推送先由 `scripts/ci-test-scope.mjs` 比对 PR 合并基线或推送前的提交与检出的 HEAD，再按下表启动检查。删除会计入原路径，改名会计入两条路径。只有说明文档改动时，工作流只运行轻量的范围判断。
+
+| 变更 | 触发的检查 |
+| --- | --- |
+| 桌面源码、根依赖、桌面构建或测试 | Windows、macOS、Linux 的有界测试、类型检查和构建 |
+| `apps/mobile/` 的代码、依赖、测试或资产 | 手机 Jest、类型检查和 Android 工具回归 |
+| `apps/mobile-signaling/` 的代码、依赖或测试 | 信令单测和类型检查 |
+| 共享 Markdown 代码、工作区图标或 `build/icon.png` | 桌面和手机 |
+| `packages/mobile-protocol/` 或共用 CI 范围配置 | 桌面、手机和信令 |
+
+首推或基线不可用时，CI 启动三组检查，桌面使用有界冒烟。手动运行的 `Run quality checks only` 会检查三组，手动桌面打包和发布沿用桌面质量门禁。Android 工具回归使用 JDK 17，覆盖更新、启动图标和真机验收脚本夹具。系统手势、安装和连接体验仍由真机验收覆盖。
+
+选中桌面后，日常测试继续用同一基线按依赖取样。超过 6 个组件 spec 直接改动时，GitHub Actions 为离线阶段分配 420 秒，再按每批最多 64 个 spec 的顺序运行已选中的组件测试，每批 175 秒。任一批失败或超时会使检查失败。直接改动的视觉测试会并入日常测试，所以质量检查在 `npm ci` 之后、`npm test` 之前安装当前 Playwright 版本对应的 Chromium Headless Shell。Linux 安装浏览器所需的系统依赖，并在 Xvfb 下运行测试以提供 Electron 夹具所需的显示服务。
 
 质量检查、打包、冒烟、清单和 PR 审查草稿均通过 `setup-node` 配置 Node.js 24。工作流引用的 checkout、setup-node 和工件 Actions 也声明 Node.js 24 运行时。打包应用启动时使用 Electron 自带的运行时。`test/packaging-file-filters.mjs` 检查 CI 的 Node.js 版本、Actions 兼容版本，以及浏览器安装步骤的顺序和平台条件。
 

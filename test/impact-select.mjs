@@ -120,6 +120,18 @@ const { deps, alwaysRun } = graph;
   console.log('ok: 纯文档改动不触发用例');
 }
 
+// An app-only edit (including a deletion) must not widen desktop coverage.
+{
+  const phone = ['apps/mobile/src/removed.ts', 'apps/mobile-signaling/src/index.ts'];
+  assert.deepEqual(selectAffected(root, files, phone, graph), { selected: [], reason: 'no-desktop-changes' });
+  const desktop = ['src/main/git/adopt.ts'];
+  assert.deepEqual(selectAffected(root, files, [...phone, ...desktop], graph), selectAffected(root, files, desktop, graph));
+  const protocol = selectAffected(root, files, ['packages/mobile-protocol/wire.ts'], graph);
+  assert.ok(protocol.selected.includes('mobile-remote-channel.mjs'), '共享协议改动要跑桌面远控回归');
+  assert.ok(!protocol.selected.includes('git-hunk-adopt.mjs'), '共享协议改动不应拉入无关的 Git 回归');
+  console.log('ok: 手机与信令专属文件不触发桌面冒烟');
+}
+
 // ---------- 6) 渲染层改动要带上 Vitest ----------
 {
   // 组件 spec 用 mock 的 window.api 隔离主进程，只吃 renderer 与 shared。
