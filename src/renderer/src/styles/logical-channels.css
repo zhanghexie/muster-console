@@ -38,9 +38,6 @@
 .logical-channel-code { display: grid; gap: 8px; padding: 12px 0; }
 .logical-channel-code p { margin: 0; }
 .logical-channel-code code { font-size: var(--font-ui); letter-spacing: .12em; user-select: text; }
-.logical-channel-diagnostics { display: grid; gap: 8px; margin: 0; }
-.logical-channel-diagnostics > div { display: flex; justify-content: space-between; gap: 16px; }
-.logical-channel-diagnostics dd { margin: 0; font-variant-numeric: tabular-nums; }
 .logical-channel-remote-form p { overflow-wrap: anywhere; }
 @container logical-channels (max-width: 560px) {
   .logical-channel-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }

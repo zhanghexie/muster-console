@@ -4505,6 +4505,19 @@ textarea:is(.s-input) {
   min-width: 0;
 }
 
+.webaccess-hero-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.webaccess-hero-header .btn {
+  margin-inline-start: auto;
+  max-width: 100%;
+  white-space: normal;
+}
+
 .webaccess-hero-title {
   color: var(--fg-primary);
   font-size: var(--font-control);

@@ -9,7 +9,7 @@
  * window.api 由 setup.ts 的 api-mock 提供。
  */
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { HookAccessSection, RemoteAccessSettings } from '../../src/renderer/src/components/settings/RemoteAccessSettings';
 import { currentApiMock } from './helpers/api-mock';
@@ -37,7 +37,7 @@ function install(initial: WebAccessStatusInfo): void {
   currentApiMock().override('webAccess.status', () => Promise.resolve(initial));
 }
 
-it('offers Channel remote input without the retired Feishu connection section', async () => {
+it('places the browser connection directly below the phone app and before Channel remote input', async () => {
   const mock = currentApiMock();
   install(status());
   mock.override('messaging.call', async () => ({ ok: true, value: [] }));
@@ -47,10 +47,37 @@ it('offers Channel remote input without the retired Feishu connection section', 
   expect(screen.queryByText('旧版飞书连接')).toBeNull();
   expect(document.querySelector('[data-settings-item="feishu-main"]')).toBeNull();
   expect(mock.mockOf('feishu.get')).not.toHaveBeenCalled();
-  expect(screen.getByRole('heading', { name: '远程输入' })).toBeTruthy();
-  expect(screen.getByRole('heading', { name: 'Webhook' })).toBeTruthy();
+  const app = screen.getByRole('heading', { name: 'Muster 手机 App' }).closest('[data-settings-item]');
+  const browser = screen.getByRole('heading', { name: '用网址打开' }).closest('[data-settings-item]');
+  expect(app?.nextElementSibling).toBe(browser);
+  expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual([
+    'Muster 手机 App', '用网址打开', '远程输入', 'Webhook'
+  ]);
   await userEvent.setup().click(screen.getByRole('button', { name: '管理 Channels' }));
   expect(openChannels).toHaveBeenCalledOnce();
+});
+
+it('regenerates the URL and QR code from the browser connection card', async () => {
+  const mock = currentApiMock();
+  const original = status({ qrDataUrl: 'data:image/png;base64,b2xk' });
+  const rotated = status({
+    token: 'new-web-token',
+    urls: ['http://127.0.0.1:7950/?token=new-web-token'],
+    qrDataUrl: 'data:image/png;base64,bmV3'
+  });
+  install(original);
+  mock.override('webAccess.rotate', async () => ({ ok: true, status: rotated }));
+  render(<RemoteAccessSettings />);
+
+  const card = within(await screen.findByRole('region', { name: '用网址打开' }));
+  const rotate = card.getByRole('button', { name: '重新生成 Token' });
+  expect(rotate.getAttribute('aria-describedby')).toBe(card.getByText('重置后旧网址立即失效，已连接的设备会断开。').id);
+  expect(card.getByRole('img', { name: '网页访问二维码' }).getAttribute('src')).toBe(original.qrDataUrl);
+  await userEvent.setup().click(rotate);
+  await card.findByText(rotated.urls[0]);
+  expect(card.queryByText(original.urls[0])).toBeNull();
+  expect(card.getByRole('img', { name: '网页访问二维码' }).getAttribute('src')).toBe(rotated.qrDataUrl);
+  expect(mock.mockOf('webAccess.rotate')).toHaveBeenCalledOnce();
 });
 
 describe('HookAccessSection Webhook 触发（T3.2）', () => {

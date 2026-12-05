@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { WebAccessStatusInfo } from '../../../../shared/webAccess';
 import { isWebGateway } from '../../webGatewayEnvironment';
-import { AdvancedDetails, FieldRow, SettingRow, SettingsRows, SettingsSection } from './shared';
+import { AdvancedDetails, FieldRow, SettingRow, SettingsSection } from './shared';
 import { ChannelRemoteInput } from './ChannelRemoteInput';
 import { MobileRemoteSettings } from './MobileRemoteSettings';
 
@@ -17,6 +17,7 @@ function UrlAccessSection(): React.JSX.Element {
   const [busy, setBusy] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState('');
   const [msg, setMsg] = useState('');
+  const resetDescriptionId = React.useId();
 
 
   const copy = (url: string): void => {
@@ -59,69 +60,58 @@ function UrlAccessSection(): React.JSX.Element {
   const others = web.urls.filter((u) => u !== primary);
 
   return (
-    <>
-      <SettingsSection
-        title={t('用网址打开')}
-        item="webaccess-url"
-        side={
-          <>
-            {web.running ? (
-              <span className="s-tag ok">{t('服务运行中')}</span>
+    <SettingsSection
+      title={t('用网址打开')}
+      item="webaccess-url"
+      side={web.running
+        ? <span className="s-tag ok">{t('服务运行中')}</span>
+        : <span className="s-tag">{t('未启动')}</span>}
+    >
+      {!web.running ? (
+        <p className="s-sec-desc" style={{ margin: '0 0 4px' }}>
+          {web.disabledReason || t('网页访问未启动（可用环境变量 MUSTER_WEB=0 关闭，或启动失败）')}
+        </p>
+      ) : (
+        <>
+          <div className="webaccess-hero">
+            {web.qrDataUrl ? (
+              <img className="webaccess-qr" src={web.qrDataUrl} alt={t('网页访问二维码')} />
             ) : (
-              <span className="s-tag">{t('未启动')}</span>
+              <p className="empty-hint">{t('二维码生成中…')}</p>
             )}
-          </>
-        }
-      >
-        {!web.running ? (
-          <p className="s-sec-desc" style={{ margin: '0 0 4px' }}>
-            {web.disabledReason || t('网页访问未启动（可用环境变量 MUSTER_WEB=0 关闭，或启动失败）')}
-          </p>
-        ) : (
-          <>
-            <div className="webaccess-hero">
-              {web.qrDataUrl ? (
-                <img className="webaccess-qr" src={web.qrDataUrl} alt={t('网页访问二维码')} />
-              ) : (
-                <p className="empty-hint">{t('二维码生成中…')}</p>
-              )}
-              <div className="webaccess-hero-body">
+            <div className="webaccess-hero-body">
+              <div className="webaccess-hero-header">
                 <div className="webaccess-hero-title">{t('手机扫码，或复制网址到浏览器')}</div>
-                {primary ? urlRow(primary) : null}
-                <ol className="webaccess-steps">
-                  <li>{t('手机和电脑在同一个网络（跨网可用 Tailscale / ZeroTier 等组网工具）')}</li>
-                  <li>{t('这个网址等于工作台的全部权限，别发给别人')}</li>
-                  <li>{t('重启后网址不变，可以收藏成书签')}</li>
-                </ol>
+                <button
+                  type="button"
+                  className="btn danger tiny"
+                  aria-describedby={resetDescriptionId}
+                  disabled={busy}
+                  onClick={() => void rotate()}
+                >
+                  {t('重新生成 Token')}
+                </button>
               </div>
+              {primary ? urlRow(primary) : null}
+              <ol className="webaccess-steps">
+                <li>{t('手机和电脑在同一个网络（跨网可用 Tailscale / ZeroTier 等组网工具）')}</li>
+                <li>{t('这个网址等于工作台的全部权限，别发给别人')}</li>
+                <li>{t('重启后网址不变，可以收藏成书签')}</li>
+                <li id={resetDescriptionId}>{t('重置后旧网址立即失效，已连接的设备会断开。')}</li>
+              </ol>
             </div>
-            {others.length ? (
-              <AdvancedDetails summary={t('其他网址（{{n}} 个）', { n: others.length })}>
-                <div className="webaccess-urls">
-                  {others.map((url) => urlRow(url, url.includes('127.0.0.1') ? t('本机') : undefined))}
-                </div>
-              </AdvancedDetails>
-            ) : null}
-          </>
-        )}
-        <ErrorTip message={msg} />
-      </SettingsSection>
-
-      {web.running ? (
-        <SettingsSection title={t('安全')}>
-          <SettingsRows>
-            <SettingRow
-              title={t('重置访问密钥')}
-              desc={t('怀疑网址泄露时用。旧网址立即失效，已连接的设备会被断开')}
-            >
-              <button type="button" className="btn danger tiny" disabled={busy} onClick={() => void rotate()}>
-                {t('重新生成 Token')}
-              </button>
-            </SettingRow>
-          </SettingsRows>
-        </SettingsSection>
-      ) : null}
-    </>
+          </div>
+          {others.length ? (
+            <AdvancedDetails summary={t('其他网址（{{n}} 个）', { n: others.length })}>
+              <div className="webaccess-urls">
+                {others.map((url) => urlRow(url, url.includes('127.0.0.1') ? t('本机') : undefined))}
+              </div>
+            </AdvancedDetails>
+          ) : null}
+        </>
+      )}
+      <ErrorTip message={msg} />
+    </SettingsSection>
   );
 }
 
@@ -252,7 +242,7 @@ export function HookAccessSection(): React.JSX.Element {
   );
 }
 
-/** 设置「远程访问」页：全局 Channel 远程输入、网址连接与 Webhook。 */
+/** 设置「远程访问」页：手机 App、网址连接、Channel 远程输入和 Webhook。 */
 export function RemoteAccessSettings({ active = true, onOpenChannels }: {
   active?: boolean; onOpenChannels?: () => void;
 } = {}): React.JSX.Element {
@@ -260,8 +250,8 @@ export function RemoteAccessSettings({ active = true, onOpenChannels }: {
   return (
     <div className="settings-section">
       {!isWebGateway() && <MobileRemoteSettings active={active} />}
-      {!isWebGateway() && <ChannelRemoteInput active={active} onOpenChannels={onOpenChannels} />}
       <UrlAccessSection />
+      {!isWebGateway() && <ChannelRemoteInput active={active} onOpenChannels={onOpenChannels} />}
       <SettingsSection title={t('Webhook')} desc={t('允许 GitHub、GitLab 等服务通过 Webhook 触发任务。')}>
         <HookAccessSection />
       </SettingsSection>
