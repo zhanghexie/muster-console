@@ -94,7 +94,7 @@ test('已有飞书私信和群消息通过真实手机 IPC 迁移到统一渠道
     await phone.getByRole('button', { name: '返回', exact: true }).click();
     await phone.getByRole('button', { name: /行业信息/ }).click();
     await phone.getByRole('button', { name: /@手机 第一条群消息/ }).click();
-    await expect(phone.getByText('@手机 第一条群消息', { exact: true })).toBeVisible();
+    await expect(phone.getByRole('article').getByText('@手机 第一条群消息', { exact: true })).toBeVisible();
     await phone.getByRole('button', { name: '标为已处理' }).click();
     await expect(phone.getByRole('button', { name: '标为未处理' })).toBeVisible();
     await expect(phone.getByRole('button', { name: '标为已读' })).toBeVisible();

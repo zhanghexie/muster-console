@@ -360,7 +360,10 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
               if (id && p.threadId === id) observeSettings(obj(p.threadSettings));
               return;
             }
-            if (!turnId && submitted && (/^(turn|item|mcpServer|serverRequest)\//.test(method) || method === 'thread/tokenUsage/updated')) {
+            // A native error can arrive before the start reply binds the turn.
+            // Buffer it with preceding item events so delivery settles in wire order.
+            if (!turnId && submitted && (method === 'error' ||
+                /^(turn|item|mcpServer|serverRequest)\//.test(method) || method === 'thread/tokenUsage/updated')) {
               const size = Buffer.byteLength(JSON.stringify(message));
               if (early.length >= 512 || earlyBytes + size > 4 * maxFrame) throw new Error('Codex 回合关联缓冲超限');
               early.push(message); earlyBytes += size; return;
