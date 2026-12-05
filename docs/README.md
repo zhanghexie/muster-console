@@ -25,7 +25,7 @@
 - **用户提醒**：[用户待办提醒](features/session-reminders.md)（调度/GUI/CLI 输入框底栏入口，AI 添加、双方完成，按会话持久隔离）
 - **内置浏览器**：[原生 webview 与后台 DOM 工具](features/builtin-browser.md)（多 AI 分页并行、同页工具修改排队；用户直接使用原生网页）
 - **扩展与记忆**：[代码动画扩展](features/code-animation.md) · [扩展工作台](features/extensions.md) · [扩展中心与工作区激活](features/extension-center.md) · [扩展内置图标](features/extension-icons.md) · [扩展创作接口](features/extension-authoring.md) · [扩展 Agent 资源](features/extension-agent-resources.md) · [扩展模型与媒体](features/extension-model-media.md) · [媒体创作台](features/dsh-media-desk.md) · [歸藏设计](features/guizang-design.md) · [中国象棋](features/xiangqi.md) · [五子棋](features/gomoku.md) · [魔方练习室](features/rubiks-cube.md) · [书房阅读器](features/library-reader.md) · [动态工具 ext.*（已退役）](features/dynamic-tools.md) · [Skills](features/skills.md) · [记忆系统](features/memory-system.md) · [记忆中心面板](features/memory-panel.md)
-- **远程与互联**：[外部 Agent CLI](features/cli.md) · [网页访问网关](features/web-access.md) · [手机表面](features/mobile-surface.md) · [多渠道消息接入](features/multi-channel-messaging.md) · [飞书桥退役与 Channel 接入](features/feishu-remote-bridge.md) · [clientMode 契约与租约](features/client-mode-lease.md)
+- **远程与互联**：[Muster 手机 App](features/muster-mobile-app.md) · [外部 Agent CLI](features/cli.md) · [网页访问网关](features/web-access.md) · [手机表面](features/mobile-surface.md) · [多渠道消息接入](features/multi-channel-messaging.md) · [飞书桥退役与 Channel 接入](features/feishu-remote-bridge.md) · [clientMode 契约与租约](features/client-mode-lease.md)
 - **模型与设置**：[能力管理](features/capability-management.md) · [模型服务商](features/model-providers.md) · [通用模型参数](features/model-parameters.md) · [Worker 自动派活与候选池](features/worker-routing.md) · [MCP 设置](features/mcp-settings.md) · [CLI 入站 MCP](features/inbound-mcp.md) · [文本工具](features/text-tools.md) · [使用统计](features/usage-stats.md) · [设置页](features/settings.md) · [本机存储](features/local-storage.md) · [表面悬浮层级](features/surface-elevation.md) · [主题系统](features/theme-system.md) · [窗口背景](features/frame-backdrop.md) · [多语言中/英](features/i18n.md)
 - **工程基建**：[动画系统](features/animation-system.md) · [产品身份与命名](features/product-identity.md)（身份名纯 ASCII、中文名只做界面展示的硬规矩） · [性能架构](features/performance.md) · [崩溃观测](features/crash-observability.md) · [测试体系](features/testing.md) · [本机产物生命周期](features/tmp-lifecycle.md) · [UI 截图采集](features/ui-capture.md) · [打包](features/packaging.md) · [发版手册](features/release-process.md) · [自动更新](features/auto-update.md) · [IPC 通道与返回值合同](features/ipc-contract.md)
 
@@ -147,7 +147,8 @@
 | [features/memory-panel.md](features/memory-panel.md) | **记忆中心与记忆对话**：五入口、无人工审批；来源/可选修订/删除与旧route兼容，真实自动事件及profile注入chars/800；调度内底部记忆子系统直接复用 AgentComposer/ChatTranscript，模型跟随 workspace 调度并从输入框切换 |
 | [features/memory-system.md](features/memory-system.md) | **按需Pi记忆系统**：可信候选→空资源五工具会话→自动事务准入，冲突暂停/取代、删除同义禁用、800ms已有向量比较、异步召回版本重检；历史ledger-only；当前目录单源，已移除旧库迁移；用户修订直接生效、停用/恢复/撤销及版本保护 |
 | [features/web-access.md](features/web-access.md) | **网页访问**：主进程 HTTP+WS 网关（静态页/`/media` 字节路由/token 鉴权）+ 渲染层 `window.api` web shim；浏览器远程会话（终端/GUI 聊天）。心跳半开重连、可靠 send 重发、caps 事件过滤、token 只认 query/Cookie；设置「远程访问」页展示网址/二维码/重新生成 |
-| [features/mobile-surface.md](features/mobile-surface.md) | **手机端表面**：Web Access 手机版三级页面栈；needs_you 深链与推送；文本回复统一邮箱存信、GUI 审批卡、PTY 仅回复；文件抽屉 |
+| [features/mobile-surface.md](features/mobile-surface.md) | **手机端表面** Web Access 手机版三级页面栈、needs_you 深链与推送、GUI 用户消息与排队、审批卡、PTY 邮箱回复、文件抽屉 |
+| [features/muster-mobile-app.md](features/muster-mobile-app.md) | **Muster 手机 App**：跨设备联系人、原生富会话、独立配对、加密直连、可选 Cloudflare 或自托管公网信令 |
 | [features/multi-channel-messaging.md](features/multi-channel-messaging.md) | **多渠道消息接入**：工作区 Channels、共享平台来源、手机收发、独立工作台远程授权及 Office 任务；真账号证据分列 |
 | [features/feishu-remote-bridge.md](features/feishu-remote-bridge.md) | **旧飞书桥退役**：已移除独立桥、IPC、绑定与推送；飞书统一走 Channel，保留旧手机来源适配及重新接入说明 |
 | [features/client-mode-lease.md](features/client-mode-lease.md) | **clientMode 契约与 task-run 租约**：hello 强校验（`desktop-continuous\|web-remote-replayable` × deliveryProfile 严格配对，六类拒绝码）；owner/lease 词表（acquire/release、stream_mirror_gap/owner_lost）与互斥纯函数（他主未过期拒绝、过期 reclaim）；先立契约不实现全链路 relay |
@@ -181,6 +182,7 @@
 ## 方案与计划（plans/）
 
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
+- [Muster 安卓发布验收](plans/mobile-android-release-readiness.md)
 - [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
 
@@ -195,6 +197,7 @@
 
 `research/` 只保存外部项目、工具、模型或方案的调研；目录清单见[调研索引](research/README.md)。
 
+- [T3 Code 远程控制与 Muster 多设备方案（2026-12-02）](research/t3-code-remote-access-2026-12-02.md) — 一台手机控制多台宿主的主要缺口、原生 App 传输选型与公网直连验证。
 - [Open Artifact 的作品编辑与会话协作（2026-11-30）](research/open-artifact-2026-11-30.md) — 本地作品库、九种编辑器、批注回投与 Agent 宿主接入。
 - [个人助理如何跨周接续对话、主动跟进与提出建议（2026-11-30）](research/personal-assistant-context-compaction-2026-11-30.md) — OpenClaw、Hermes 与 Letta Code 的记忆更新、历史取证、唤醒时机和建议去重。
 - [开源工具的 GitHub PR 审查接入（2026-11-24）](research/github-pr-review-integrations-2026-11-24.md) — T3 Code、DeepSeek Harness、VS Code 和 PR Agent 的认证、PR 评审与事件触发。

@@ -1,0 +1,6 @@
+<resources>
+    <string name="muster_remote_connection_channel">Muster 远程连接</string>
+    <string name="muster_remote_connection_title">Muster 远程连接</string>
+    <string name="muster_remote_connection_text">保持已配对电脑的会话在后台可用</string>
+    <string name="muster_remote_connection_stop">停止</string>
+</resources>

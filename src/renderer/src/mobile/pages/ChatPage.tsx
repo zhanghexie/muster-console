@@ -1,6 +1,6 @@
 import { useOrchestratorPanelScope } from '../../hooks/useOrchestratorPanelScope';
 /**
- * 手机端 L3 对话页（mobile-remote-interaction-plan）：调度 Agent 与 GUI Worker
+ * 手机端 L3 对话页：调度 Agent 与 GUI Worker
  * 会话共用。会话流/输入框 100% 复用 ChatSurfaceView（ChatSurface 合同）——手机端
  * 的差异只允许出现在壳层（顶栏/操作菜单/转场），视图与输入条与桌面同一份代码
  * （输入框加新功能手机端自动跟进）。会话协议只存在于适配器层，本文件是壳，
@@ -8,13 +8,13 @@ import { useOrchestratorPanelScope } from '../../hooks/useOrchestratorPanelScope
  *
  * 调度 Agent 按 plan 只保留对话 + 清空 + 文件列表抽屉入口；派活/看板/终端不进
  * 手机端。会话里的文件链接经 ChatSurfaceView → UiStore 槽由 MobileApp 接进文件
- * 抽屉（本文件不参与链接解析）。T5.6：GUI 文本回复走邮箱存信；pty 会话仅
- * MobilePtyReply（无终端、无审批）。
+ * 抽屉（本文件不参与链接解析）。GUI 回复由共享会话适配器发送，PTY 会话使用
+ * MobilePtyReply。
  */
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { runtimeSurface } from '../../../../shared/types';
-import type { ChatImageAttachment, SessionMeta } from '../../../../shared/types';
+import type { SessionMeta } from '../../../../shared/types';
 import { formatHelpText } from '../../../../shared/workbenchCommands';
 import {
   useOrchestratorSurface
@@ -120,16 +120,6 @@ export function ChatPage(props: {
     [dispatchSurface, t]
   );
 
-  const onGuiSend = useCallback(
-    async (text: string, images?: ChatImageAttachment[]) => {
-      if (!sessionId) return;
-      if (images?.length) return guiSurface.actions.send(text, images);
-      const res = await window.api.sessions.sendMessage({ sessionId, text });
-      if (!res.ok) throw new Error(res.message);
-    },
-    [guiSurface, sessionId]
-  );
-
   const dispatchHeader = useMemo(() => {
     if (!dispatchSurface || snap.messages.length > 0) return null;
     return (
@@ -199,7 +189,7 @@ export function ChatPage(props: {
             interactionActive={props.interactionActive}
             header={isDispatch ? dispatchHeader : guiHeader}
             onLocalCommand={isDispatch ? onLocalCommand : undefined}
-            onSend={sessionId && !isDispatch ? onGuiSend : undefined}
+            preferSteerOnBusy={isDispatch}
           />
         ) : (
           <div className="ma-empty">{t('会话不可用，请返回重试')}</div>

@@ -1,0 +1,33 @@
+import java.security.KeyStore
+import java.security.interfaces.RSAPublicKey
+
+String keyStorePath = System.getenv('MUSTER_ANDROID_KEYSTORE')
+String keyStorePassword = System.getenv('MUSTER_ANDROID_KEYSTORE_PASSWORD')
+String signingAlias = System.getenv('MUSTER_ANDROID_KEY_ALIAS')
+String signingPassword = System.getenv('MUSTER_ANDROID_KEY_PASSWORD') ?: keyStorePassword
+if ([keyStorePath, keyStorePassword, signingAlias, signingPassword].any { !it }) {
+    throw new GradleException('Direct Android distribution requires the permanent APK signing keystore and its credentials.')
+}
+
+File keyStoreFile = rootProject.file(keyStorePath)
+KeyStore releaseStore
+try {
+    releaseStore = KeyStore.getInstance(keyStoreFile, keyStorePassword.toCharArray())
+} catch (Exception ignored) {
+    throw new GradleException('Unable to open the Android release signing keystore.')
+}
+def signerCertificate = releaseStore.getCertificate(signingAlias)
+if (!releaseStore.isKeyEntry(signingAlias) || !(signerCertificate?.publicKey instanceof RSAPublicKey) ||
+        signerCertificate.publicKey.modulus.bitLength() < 2048 ||
+        signerCertificate.subjectX500Principal.name =~ /(^|,)CN=Android Debug(,|$)/) {
+    throw new GradleException('Direct Android distribution requires a non-debug RSA APK signer with at least 2048 bits.')
+}
+
+android.signingConfigs.create('musterDirectRelease') {
+    storeFile keyStoreFile
+    storeType releaseStore.type
+    storePassword keyStorePassword
+    keyAlias signingAlias
+    keyPassword signingPassword
+}
+android.buildTypes.release.signingConfig = android.signingConfigs.musterDirectRelease

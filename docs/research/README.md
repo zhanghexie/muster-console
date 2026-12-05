@@ -2,6 +2,8 @@
 
 这些文章记录公开项目、工具和方案的对比，以及对 Muster Console 的设计启发。实现现状见[文档总索引](../README.md)。
 
+- [T3 Code 远程控制与 Muster 多设备方案（2026-12-02）](t3-code-remote-access-2026-12-02.md) — 主机目录、独立授权、原生 App 的公网直连与锁屏通知。
+
 - [Open Artifact 的作品编辑与会话协作（2026-11-30）](open-artifact-2026-11-30.md) — 九种作品的源文件、专用编辑器、批注回投与 Agent 宿主接入。
 
 - [个人助理如何跨周接续对话、主动跟进与提出建议（2026-11-30）](personal-assistant-context-compaction-2026-11-30.md) — 对照 OpenClaw、Hermes 与 Letta Code 的记忆、历史取证、定时和条件跟进，以及用户可以拒绝的建议。压缩专项在附录。

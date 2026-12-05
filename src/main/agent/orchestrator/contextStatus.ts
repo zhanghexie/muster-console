@@ -259,11 +259,7 @@ export function checkSendImages(
   images?: ChatImageAttachment[]
 ): { ok: true } | { ok: false; error: string } {
   if (!images?.length) return { ok: true };
-  const b = o.buckets.get(wsId);
-  const resolved = resolveLlmConfig(o.ctx.config.get(), {
-    providerId: b?.providerId,
-    modelId: b?.modelId
-  });
+  const resolved = resolveLlmConfig(o.ctx.config.get(), o.schedulerModelFor(wsId));
   return rejectImagesIfModelLacksSupport({
     images,
     modelId: resolved.model.id,

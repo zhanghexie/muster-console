@@ -1,0 +1,19 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+android {
+  namespace 'expo.modules.musterremoteconnection'
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+dependencies {
+  implementation 'androidx.activity:activity:1.11.0'
+  implementation 'com.facebook.react:react-android'
+  implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2'
+  testImplementation 'junit:junit:4.13.2'
+}

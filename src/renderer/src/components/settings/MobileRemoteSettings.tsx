@@ -1,0 +1,263 @@
+import React, { useId, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { MobilePairingInvite, MobileRemoteStatus, MobileRendezvousChange, MobileRendezvousSettings } from '../../../../shared/mobileRemoteAccess';
+import { useDomEvent } from '../../hooks/useDomEvent';
+import { usePollingQuery } from '../../hooks/usePollingQuery';
+import { useTimeoutAfter, useTimeoutAt } from '../../hooks/useTimeoutAfter';
+import { usePresenceValue } from '../motion';
+import { SettingRow, SettingsSection } from './shared';
+
+const POLL_MS = 2500;
+const COPY_FEEDBACK_MS = 2200;
+const INVITE_COMMAND = '--copy-mobile-invite';
+type InvokerCommand = Event & { command?: string; source?: HTMLElement };
+
+function RendezvousForm({ settings, pending, onSave }: {
+  settings: MobileRendezvousSettings;
+  pending: boolean;
+  onSave: (change: MobileRendezvousChange | null) => Promise<boolean>;
+}): React.JSX.Element {
+  const { t } = useTranslation();
+  const id = useId();
+  const [draftOrigin, setDraftOrigin] = useState<string | null>(null);
+  const [invalidOrigin, setInvalidOrigin] = useState(false);
+  const [keyError, setKeyError] = useState('');
+  const origin = draftOrigin ?? settings.origin ?? '';
+  const canKeepKey = settings.hasKey && URL.canParse(origin) && new URL(origin).origin === settings.origin;
+
+  if (settings.source === 'environment') return (
+    <div className="mobile-rendezvous settings-subgroup">
+      <div className="settings-subgroup-heading"><h3>{t('公网信令')}</h3></div>
+      <p className="s-sec-desc">{t('由桌面启动环境管理。')}</p>
+      {settings.origin && <p className="s-sec-desc mobile-rendezvous-origin">{settings.origin}</p>}
+    </div>
+  );
+
+  async function submit(form: HTMLFormElement, clear: boolean): Promise<void> {
+    if (pending) return;
+    const data = new FormData(form);
+    const key = String(data.get('key') ?? '').trim();
+    const change = clear ? null : { origin: origin.trim(), ...(key ? { key } : {}) };
+    if (!await onSave(change)) return;
+    form.reset();
+    setDraftOrigin(null);
+    setInvalidOrigin(false);
+    setKeyError('');
+  }
+
+  return (
+    <form method="post" className="mobile-rendezvous settings-subgroup" aria-labelledby={`${id}-title`}
+      onSubmit={event => { event.preventDefault(); void submit(event.currentTarget, false); }}>
+      <div className="settings-subgroup-heading"><h3 id={`${id}-title`}>{t('公网信令')}</h3></div>
+      <div className="s-frow">
+        <label className="s-frow-label" htmlFor={`${id}-origin`}>{t('公网信令地址')}</label>
+        <p className="s-sec-desc" id={`${id}-origin-help`}>{t('填写部署的 HTTPS 根地址，例如 https://signals.example.com。')}</p>
+        <input id={`${id}-origin`} name="origin" type="url" className="s-input" value={origin} required
+          autoCorrect="off" autoCapitalize="none" spellCheck={false} readOnly={pending}
+          aria-invalid={invalidOrigin} aria-describedby={`${id}-origin-help${invalidOrigin ? ` ${id}-origin-error` : ''}`}
+          onInvalid={() => setInvalidOrigin(true)}
+          onChange={event => {
+            setDraftOrigin(event.currentTarget.value);
+            if (event.currentTarget.validity.valid) setInvalidOrigin(false);
+            setKeyError('');
+          }} />
+        {invalidOrigin && <p className="s-sec-desc mobile-rendezvous-error" id={`${id}-origin-error`}>{t('请输入有效的信令地址。')}</p>}
+      </div>
+      <div className="s-frow">
+        <label className="s-frow-label" htmlFor={`${id}-key`}>{t('部署密钥')}</label>
+        <p className="s-sec-desc" id={`${id}-key-help`}>{canKeepKey
+          ? t('已保存密钥。保留原地址时可以留空。')
+          : t('输入与地址对应的 32–128 位密钥。')}</p>
+        <input id={`${id}-key`} name="key" type="password" className="s-input" required={!canKeepKey}
+          maxLength={128} pattern="[A-Za-z0-9_\-]{32,128}" autoComplete="off" readOnly={pending}
+          aria-invalid={Boolean(keyError)} aria-describedby={`${id}-key-help${keyError ? ` ${id}-key-error` : ''}`}
+          onInvalid={event => setKeyError(event.currentTarget.validity.valueMissing
+            ? t('请输入部署密钥。') : t('密钥应为 32–128 位字母、数字、下划线或连字符。'))}
+          onChange={event => { if (event.currentTarget.validity.valid) setKeyError(''); }} />
+        {keyError && <p className="s-sec-desc mobile-rendezvous-error" id={`${id}-key-error`}>{keyError}</p>}
+      </div>
+      <div className="s-sec-actions mobile-rendezvous-actions">
+        {settings.source === 'saved' && <button type="button" className="btn tiny" disabled={pending}
+          onClick={event => { if (event.currentTarget.form) void submit(event.currentTarget.form, true); }}>
+          {t('移除公网配置')}
+        </button>}
+        <button type="submit" className="btn tiny" disabled={pending}>{t('保存公网配置')}</button>
+      </div>
+    </form>
+  );
+}
+
+export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX.Element {
+  const { t, i18n } = useTranslation();
+  const [refresh, setRefresh] = useState<{ status?: MobileRemoteStatus }>({});
+  const [pending, setPending] = useState(false);
+  const [invite, setInvite] = useState<MobilePairingInvite | null>(null);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [copyFeedback, setCopyFeedback] = useState<{ message: string } | null>(null);
+  const pairButton = useRef<HTMLButtonElement>(null);
+  const copyButton = useRef<HTMLButtonElement>(null);
+  const inviteInput = useId();
+  const canUseCommands = 'CommandEvent' in window;
+  const query = usePollingQuery(active ? [refresh] : null, () => window.api.mobileRemote.status(), () => POLL_MS);
+  const status = query.data ?? (active && !query.error ? refresh.status : undefined);
+  const inviteId = invite && new URL(invite.link).searchParams.get('id');
+  const paired = status?.devices.some(device => device.id === inviteId);
+  if (invite && paired) {
+    setInvite(null);
+    setCopyFeedback(null);
+    setNotice(t('手机配对完成。'));
+  }
+  const { presence, value: shownInvite } = usePresenceValue(active && !paired ? invite : null);
+  const inviteVisible = !!(active && invite && !paired);
+  useTimeoutAt(invite?.expiresAt ?? null, () => {
+    if (document.activeElement === copyButton.current) pairButton.current?.focus();
+    setInvite(null);
+    setCopyFeedback(null);
+    setNotice(t('配对码已过期，请重新生成。'));
+  });
+  useTimeoutAfter(copyFeedback ? COPY_FEEDBACK_MS : null, () => setCopyFeedback(null), copyFeedback);
+
+  async function copy(): Promise<void> {
+    if (!inviteVisible || !invite) return;
+    try {
+      await navigator.clipboard.writeText(invite.link);
+      setCopyFeedback({ message: t('已复制配对链接。') });
+    } catch {
+      setCopyFeedback({ message: t('复制失败，请手动选择链接复制。') });
+    }
+  }
+  useDomEvent(canUseCommands && inviteVisible ? document : null, 'command', event => {
+    const command = event as InvokerCommand;
+    if (command.command === INVITE_COMMAND && command.source === copyButton.current) {
+      void copy();
+    }
+  }, true);
+
+  async function createInvite(): Promise<void> {
+    setPending(true);
+    setError('');
+    setNotice('');
+    setCopyFeedback(null);
+    try {
+      const result = await window.api.mobileRemote.createInvite();
+      if (result.ok) setInvite(result.invite);
+      else setError(result.error);
+    } catch {
+      setError(t('无法生成手机配对链接。'));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function revoke(id: string): Promise<void> {
+    setPending(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await window.api.mobileRemote.revoke(id);
+      if (result.ok) {
+        pairButton.current?.focus();
+        setRefresh({ status: result.status });
+        setNotice(t('已撤销手机授权。'));
+      } else setError(result.error);
+    } catch {
+      setError(t('无法撤销手机授权，请检查桌面诊断日志。'));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function saveRendezvous(change: MobileRendezvousChange | null): Promise<boolean> {
+    setPending(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await window.api.mobileRemote.saveRendezvous(change);
+      if (!result.ok) {
+        setError(result.error);
+        return false;
+      }
+      setInvite(null);
+      setCopyFeedback(null);
+      setRefresh({ status: result.status });
+      setNotice(change ? t('公网信令配置已保存。') : t('已移除本机公网信令配置。'));
+      return true;
+    } catch {
+      setError(t('无法保存公网信令配置。'));
+      return false;
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const statusError = query.error ? t('无法读取手机配对状态。') : '';
+  return (
+    <SettingsSection
+      title={t('Muster 手机 App')}
+      desc={status?.rendezvousReady
+        ? t('在手机 App 的「添加设备」中扫码，App 会尝试直连电脑。')
+        : t('手机与电脑连到同一个局域网，或同一个 Tailscale 网络。在手机 App 的「添加设备」中扫码。')}
+      item="mobile-remote"
+      side={<button
+        type="button"
+        className="btn tiny"
+        ref={pairButton}
+        aria-disabled={pending || !(status?.canPair || statusError)}
+        onClick={() => {
+          if (pending) return;
+          if (statusError) setRefresh({});
+          else if (status?.canPair) void createInvite();
+        }}
+      >
+        {statusError ? t('重试') : inviteVisible ? t('重新生成配对码') : t('生成配对码')}
+      </button>}
+    >
+      {status?.disabledReason && <p className="s-sec-desc">{status.disabledReason}</p>}
+      {status?.rendezvousMessage && <p className="s-sec-desc">{status.rendezvousMessage}</p>}
+      <div className="mobile-remote-feedback" role="status">{error || statusError || copyFeedback?.message || notice}</div>
+      {presence.mounted && shownInvite && (
+        <div className="webaccess-hero mobile-remote-invite mp-panel" {...presence.spread}
+          aria-hidden={!inviteVisible || undefined} {...(!inviteVisible ? { inert: '' } : {})}>
+          {shownInvite.qrDataUrl && <img className="webaccess-qr" src={shownInvite.qrDataUrl} alt={t('手机 App 配对二维码')} />}
+          <div className="webaccess-hero-body">
+            <p className="s-sec-desc">
+              {t('一次性配对码，有效期至 {{time}}。请仅向自己的手机出示。', {
+                time: new Date(shownInvite.expiresAt).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' })
+              })}
+            </p>
+            <label htmlFor={inviteInput} className="s-row-d">{t('手机配对链接')}</label>
+            <input id={inviteInput} className="s-input mobile-remote-link" value={shownInvite.link} readOnly />
+            <button
+              type="button"
+              className="btn tiny mobile-remote-copy"
+              ref={copyButton}
+              {...{ command: INVITE_COMMAND, commandfor: inviteInput }}
+              onClick={canUseCommands ? undefined : () => void copy()}
+            >
+              {t('复制配对链接')}
+            </button>
+          </div>
+        </div>
+      )}
+      {status?.rendezvousSettings && <RendezvousForm settings={status.rendezvousSettings} pending={pending} onSave={saveRendezvous} />}
+      {status?.running && (status.devices.length > 0 ? (
+        <ul className="s-rows mobile-remote-devices" role="list">
+          {status.devices.map(device => (
+            <li key={device.id}>
+              <SettingRow
+                title={t('手机 · {{name}}', { name: device.name })}
+                desc={new Date(device.pairedAt).toLocaleString(i18n.language)}
+                tag={<span className={device.connected ? 's-tag ok' : 's-tag'}>{device.connected ? t('已连接') : t('离线')}</span>}
+              >
+                <button type="button" className="btn danger tiny" disabled={pending}
+                  aria-label={t('撤销授权 · {{name}}', { name: device.name })}
+                  onClick={() => void revoke(device.id)}>{t('撤销授权')}</button>
+              </SettingRow>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="s-sec-desc">{t('还没有配对的手机。')}</p>)}
+    </SettingsSection>
+  );
+}

@@ -5,6 +5,7 @@ release/
 *.log
 .tmp/
 .DS_Store
+/.env.muster-mobile.local
 
 # Playwright E2E 产物（trace/失败截图/报告）
 test-results/

@@ -15,6 +15,16 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 - 本机动效档位与系统减少动态效果共同决定有效模式，CSS 与在场/滚动控制器即时响应；
 - 五类场景骨架类：面板弹窗（`mp-panel`）、菜单浮层（`mp-pop`）、遮罩（`mp-scrim`）、视图叠放「先出后入」（`xfade`/`xfade-stack`，高频切换用 `xfade-instant` 瞬切）、手风琴（`acc`）。
 
+## 原生手机 App
+
+[手机动画基础层](../../apps/mobile/src/ui/motion.tsx) 使用 React Native 的原生动画驱动，将面板、退场、菜单和微交互档的时长与曲线映射到 `Animated`。[首页分页容器](../../apps/mobile/src/ui/HomeTabStage.tsx) 保留三个列表和各自滚动位置，横滑和回弹由原生水平滚动处理。底栏选中指示器直接读取同一个原生滚动位置，手指拖动、回弹和点按页签滑动时持续同步。松手时根据位移确定当前页，只有当前页接收点击和无障碍焦点。看板切换过滤条件时仅列表内容浮现。
+
+会话、设备和添加设备沿用原生 `Modal` 的独立窗口和键盘避让。会话页从原生显示回调和首屏布局完成后启动横滑。长会话先定位到底部，准备中的详情不可点击或触达。等待超过一段面板入场时长才显示加载提示。退出保留最后一个页面到滑动结束。模型选择、图片预览、消息操作菜单和输入框的附件托盘使用同一套在场控制。托盘展开前收起键盘，输入框重新聚焦时收起托盘，退场中的托盘不接收点击。系统「减少动态效果」在切换过程中打开时，动画结束于当前目标状态，退场内容立即释放。
+
+详情窗口从右侧滑入，关闭时向右滑出。Android 14 及以上的详情窗口通过原生返回分发器接收左右边缘的手势进度，两侧均推动页面向右退出。取消时回到原位，提交后从当前位置完成退场。手势先交给当前输入法或详情内打开的菜单、图片与文本预览。
+
+原生组件回归见 [MobileMotion.test.tsx](../../apps/mobile/src/ui/__tests__/MobileMotion.test.tsx)。桌面渲染器仍使用本页的 CSS token 和 presence。
+
 ## 浏览器自有 picker 的限定例外
 
 `CustomSelect` 的现代路径使用 `appearance: base-select`；`::picker(select)` 属于浏览器，React 无法挂载其伪元素或通过 `usePresence` 延迟卸载。它使用 `@starting-style` + 可反向 transition，视觉属性仅 opacity/transform；display/overlay 的 `allow-discrete` 只保留绘制与顶层身份，不做尺寸动画。入场使用 `--dur-menu`/`--ease-standard`，退场使用 `--dur-micro`/`--ease-exit`，缩放沿用 mp-pop 的 0.98/0.985。subtle 取消缩放，用户 reduced 或系统 prefers-reduced-motion 关闭过渡。该例外不适用于普通 React 弹层；旧浏览器 `CustomSelectFallback` 继续用 usePresence/mp-pop。

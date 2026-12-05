@@ -1,0 +1,82 @@
+/// <reference types="jest" />
+
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { Alert, Animated, Modal } from 'react-native';
+import type { MobileModel, MobileThreadRef } from '../../model';
+import { Recent } from '../Home';
+import { useMobileTheme } from '../theme';
+
+jest.mock('@expo/vector-icons/Ionicons', () => () => null);
+
+const desk: MobileThreadRef = { hostId: 'desk', kind: 'agent', id: 'shared' };
+const other: MobileThreadRef = { ...desk, hostId: 'other' };
+const conversation = { target: { kind: 'agent' as const, id: 'shared' }, workspaceId: 'shared',
+  workspaceName: '调度', title: '同名会话', phase: 'idle' as const, updatedAt: 100, hasMessages: true };
+
+function makeModel() {
+  return {
+    ready: true, refreshing: false, recent: [desk, other], pinnedRecent: [desk], unreadRecent: [other],
+    devices: [
+      { id: 'desk', name: '工作电脑', platform: 'darwin', state: 'online', agents: [conversation], conversations: [] },
+      { id: 'other', name: '家里电脑', platform: 'darwin', state: 'online', agents: [conversation], conversations: [] },
+    ],
+    openThread: jest.fn(async () => {}), removeRecent: jest.fn(async () => {}), setRecentPinned: jest.fn(async () => {}),
+    refresh: jest.fn(async () => {}), pair: jest.fn(async () => {}), removeHost: jest.fn(async () => {}),
+    retryHost: jest.fn(async () => {}), closeThread: jest.fn(), loadOlder: jest.fn(async () => {}),
+    send: jest.fn(async () => {}), approve: jest.fn(async () => {}), answer: jest.fn(async () => {}),
+    draftText: () => undefined, rememberDraftText: () => {},
+  } satisfies MobileModel;
+}
+
+function Scenario({ model }: { model: MobileModel }) {
+  const { colors } = useMobileTheme();
+  return <Recent model={model} colors={colors} open={model.openThread} pair={() => {}} contacts={() => {}} settings={() => {}} />;
+}
+
+beforeEach(() => {
+  jest.spyOn(Animated, 'timing').mockImplementation(() => ({
+    start: complete => complete?.({ finished: true }), stop: () => {}, reset: () => {},
+  }));
+});
+afterEach(() => jest.restoreAllMocks());
+
+test('opens actionable long-press menus with host-scoped pin and unread labels', async () => {
+  const model = makeModel();
+  render(<Scenario model={model} />);
+  expect(screen.getByTestId('unread-other-agent-shared')).toBeOnTheScreen();
+  expect(screen.queryByTestId('unread-desk-agent-shared')).toBeNull();
+  expect(screen.getByLabelText('同名会话，工作电脑，已置顶')).toBeOnTheScreen();
+  expect(screen.getByLabelText('同名会话，家里电脑，未读')).toBeOnTheScreen();
+  expect(screen.queryByTestId('recent-close')).toBeNull();
+
+  fireEvent(screen.getByTestId('recent-other-shared'), 'longPress');
+  expect(screen.getByTestId('recent-actions')).toBeOnTheScreen();
+  expect(model.openThread).not.toHaveBeenCalled();
+  await act(async () => fireEvent.press(screen.getByRole('button', { name: '置顶' })));
+  expect(model.setRecentPinned).toHaveBeenCalledWith(other, true);
+  expect(screen.queryByTestId('recent-actions')).toBeNull();
+
+  fireEvent(screen.getByTestId('recent-desk-shared'), 'accessibilityAction', { nativeEvent: { actionName: 'longpress' } });
+  await act(async () => fireEvent.press(screen.getByRole('button', { name: '取消置顶' })));
+  expect(model.setRecentPinned).toHaveBeenLastCalledWith(desk, false);
+});
+
+test('close confirms for the exact conversation and hardware back dismisses the menu', async () => {
+  const model = makeModel();
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  render(<Scenario model={model} />);
+  fireEvent(screen.getByTestId('recent-other-shared'), 'longPress');
+  fireEvent(screen.UNSAFE_getByType(Modal), 'requestClose');
+  expect(screen.queryByTestId('recent-actions')).toBeNull();
+  expect(model.removeRecent).not.toHaveBeenCalled();
+
+  fireEvent(screen.getByTestId('recent-other-shared'), 'longPress');
+  fireEvent.press(screen.getByTestId('recent-close'));
+  expect(alert).toHaveBeenCalledWith('从最近对话移除？', expect.stringContaining('家里电脑'),
+    expect.arrayContaining([expect.objectContaining({ text: '取消' }), expect.objectContaining({ text: '移除' })]),
+    expect.objectContaining({ cancelable: true }));
+  expect(model.removeRecent).not.toHaveBeenCalled();
+  await act(async () => alert.mock.calls[0][2]?.find(button => button.text === '移除')?.onPress?.());
+  expect(model.removeRecent).toHaveBeenCalledWith(other);
+  expect(screen.queryByTestId('recent-actions')).toBeNull();
+});
