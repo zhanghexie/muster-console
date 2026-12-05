@@ -66,6 +66,7 @@ export class Orchestrator implements OrchestratorHost {
   readonly models: Record<string, AgentModelSelection> = {};
   /** 每 ws 的调度思考档（agent-thinking.json 持久化；未写入=跟随默认） */
   readonly thinkings: Record<string, string> = {};
+  readonly harnesses: OrchestratorHost['harnesses'];
   /** 每 ws 的回合级自动重试定时器（瞬态失败后延时重发；stop() 可取消待触发的） */
   readonly autoRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 每 ws 连续瞬态失败的已自动重试次数（任一回合成功即清零） */
@@ -105,6 +106,7 @@ export class Orchestrator implements OrchestratorHost {
     }
     this.models = normalizeAgentModelSelections(ctx.store.loadAgentModels());
     this.thinkings = normalizeAgentThinkings(ctx.store.loadAgentThinking());
+    this.harnesses = ctx.store.loadSchedulerHarnesses?.() ?? {};
     try {
       const cfg = ctx.config.get();
       syncPiConfigFromApp(cfg, userDataStorage(app.getPath('userData')).resolve('app', 'muster-core'));
@@ -319,6 +321,11 @@ export class Orchestrator implements OrchestratorHost {
    */
   switchModel(workspaceId = this.workspaceId, model: { providerId: string; modelId: string }): { thinkingReset: boolean; thinkingUnknown: boolean } {
     return contextStatus.switchModel(this, workspaceId, model);
+  }
+
+  commitExternalHarness(workspaceId: string, selection: import('../../shared/harnessPicker').SchedulerHarnessSelection,
+    assertCurrent: () => void): Promise<void> {
+    return contextStatus.commitExternalHarness(this, workspaceId, selection, assertCurrent);
   }
 
   getPickerConfiguration(...args: Parameters<typeof contextStatus.getPickerConfiguration> extends [OrchestratorHost, ...infer Rest] ? Rest : never) {

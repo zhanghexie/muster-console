@@ -1,3 +1,4 @@
+import { useModalFocus } from '../hooks/useModalFocus';
 import { useDeferredTaskEditorFocus } from '../hooks/useDeferredTaskEditorFocus';
 import { useRequestOwner } from '../hooks/useRequestOwner';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
@@ -80,6 +81,27 @@ export function writeLastTaskRuntime(id: string, acpAgent?: string): void {
   }
 }
 
+function launchModelFields({ harness, model, nativeLaunchModel, parameters }: PickerSelection, cliOptions: CliLaunchOptions = {}) {
+  const gui = harness.surface === 'gui';
+  const kimi = harness.runtimeId === 'kimi-cli';
+  const { model: _model, reasoning: _reasoning, ...remaining } = cliOptions;
+  return {
+    modelKey: gui && model ? `${model.providerId}|${model.modelId}` : '',
+    modelParameters: (gui || kimi) && Object.keys(parameters).length ? parameters : undefined,
+    cliOptions: gui ? {} : { ...remaining, model: nativeLaunchModel, reasoning: kimi ? undefined : parameters.reasoning }
+  };
+}
+
+export function validateLaunchPickerSelection({ harness, nativeLaunchModel, parameters }: PickerSelection, runtimes: AgentRuntimeEntry[]) {
+  if (harness.surface !== 'cli') return;
+  try {
+    normalizeCliLaunchOptions(harness.runtimeId, { model: nativeLaunchModel, reasoning: parameters.reasoning },
+      runtimes.find(entry => entry.id === harness.runtimeId)?.manifest);
+  } catch (error) {
+    return localizeCliLaunchError((error as Error).message);
+  }
+}
+
 /**
  * 共用聊天编辑器。对话框持有本次启动的环境、Harness 及创建前才能设置的选项。
  */
@@ -91,12 +113,14 @@ export function NewTaskDialog({
   onBlankSession,
   onOpenWorkerSettings,
   onSessionCreated,
+  returnFocus,
   initialTask,
   extensionSkillNames,
   initialName,
   extensionSource: initialExtensionSource,
   initialSource,
   lockedTask,
+  lockedTarget,
   workspace,
   todo,
   onTodoSaved,
@@ -112,6 +136,7 @@ export function NewTaskDialog({
   onOpenWorkerSettings?: () => void;
   /** A session is ready to show. Queued tasks and failed launches stay in the form. */
   onSessionCreated?: () => void;
+  returnFocus?: HTMLElement;
   /** 打开时预填任务框（便签「发起任务」）；缺省空 */
   initialTask?: string;
   extensionSkillNames?: readonly string[];
@@ -120,6 +145,8 @@ export function NewTaskDialog({
   extensionSource?: import('../../../shared/boardTodo').ExtensionTaskSource;
   initialSource?: { rootId: string; path: string };
   lockedTask?: string;
+  /** Target already confirmed in the source session's Harness picker. */
+  lockedTarget?: PickerSelection;
   /** Edit a scheduled task without creating a session. */
   scheduledEdit?: {
     runtime: string;
@@ -140,10 +167,12 @@ export function NewTaskDialog({
     isolationGroups?: NewTaskIsolation['isolationGroups'];
   }) => Promise<TaskDelegateResult>;
   /** 「先开空会话（稍后派活）」 */
-  onBlankSession: (runtime: string, name: string, advanced: NewTaskAdvanced, source: TaskSourceTarget, isolation?: NewTaskIsolation) => Promise<void>;
+  onBlankSession?: (runtime: string, name: string, advanced: NewTaskAdvanced, source: TaskSourceTarget, isolation?: NewTaskIsolation) => Promise<void>;
 }): React.JSX.Element | null {
   const { t } = useTranslation();
   const extensionSource = initialExtensionSource ?? todo?.advanced.extensionSource;
+  const dialogTitleId = React.useId();
+  const dialogClose = useRef<HTMLButtonElement>(null);
   const [task, setTask] = useState('');
   const [attachments, setAttachments] = useState<ChatImageAttachment[]>([]);
   const [readingAttachments, setReadingAttachments] = useState(false);
@@ -301,6 +330,7 @@ export function NewTaskDialog({
     (acpCatalogKey === `acp\0${catalogAgent}\0${source.requestKey}` && !acpModelsLoading);
   const parameterState = useTaskModelParameterState({ runtime: catalogRuntime, modelKey: catalogModelKey, piMode: catalogAgent,
     cwd: source.root?.path, source: source.target, values: modelParameters, catalogRevision,
+    preserveOverrides: !!lockedTarget,
     enabled: open && (isChat || usesKimiParameters) && !!source.target && !!catalogRuntime && acpParameterDiscoveryReady && runtimeReady });
   if (parameterState.normalizedValues) setModelParameters(parameterState.normalizedValues);
 
@@ -324,15 +354,18 @@ export function NewTaskDialog({
       setPrecheck(undefined);
       setShowPicker(false);
       const saved = todo ?? scheduledEdit;
-      setSurface(todo?.surface ?? (scheduledEdit ? runtimeSurface(runtimes.find(entry => entry.id === scheduledEdit.runtime)) : 'chat'));
-      setRuntime(saved?.runtime ?? '');
+      const target = lockedTarget?.harness;
+      const modelFields = lockedTarget && launchModelFields(lockedTarget);
+      setSurface(target ? target.surface === 'gui' ? 'chat' : 'pty'
+        : todo?.surface ?? (scheduledEdit ? runtimeSurface(runtimes.find(entry => entry.id === scheduledEdit.runtime)) : 'chat'));
+      setRuntime(target?.runtimeId ?? saved?.runtime ?? '');
       setGuiMode(saved?.advanced.guiMode ?? '');
       setConfigurePermissions(saved?.advanced.configurePermissions === true);
       setNativeConfig(saved?.advanced.nativeConfig);
-      setPiMode(saved?.advanced.piModeId ?? '');
-      setModelKey(saved?.advanced.model ? `${saved.advanced.model.providerId}|${saved.advanced.model.modelId}` : '');
-      setCliOptions(saved?.advanced.cliLaunchOptions ?? {});
-      setModelParameters(saved?.advanced.modelParameters);
+      setPiMode(target?.acpPresetId ?? saved?.advanced.piModeId ?? '');
+      setModelKey(modelFields?.modelKey ?? (saved?.advanced.model ? `${saved.advanced.model.providerId}|${saved.advanced.model.modelId}` : ''));
+      setCliOptions(modelFields?.cliOptions ?? saved?.advanced.cliLaunchOptions ?? {});
+      setModelParameters(modelFields?.modelParameters ?? saved?.advanced.modelParameters);
       setRepoDirty(null);
       setPiModes(null);
       setProviders([]);
@@ -349,7 +382,7 @@ export function NewTaskDialog({
     const restoringTodo = !!todo && source.root?.id === todo.source?.rootId && source.root?.path === todo.source?.path;
     if (!restoringTodo) setIsolate(false);
     setRepoDirty(null);
-    if (!restoringTodo && (!scheduledEdit || (source.target && source.target.rootId !== initialSource?.rootId))) {
+    if (!lockedTarget && !restoringTodo && (!scheduledEdit || (source.target && source.target.rootId !== initialSource?.rootId))) {
       setModelKey('');
       setModelParameters(undefined);
       setCliOptions(previous => ({ ...previous, model: undefined, reasoning: undefined }));
@@ -488,6 +521,8 @@ export function NewTaskDialog({
 
   // presence 进出场（mp-panel/mp-scrim 可打断）；退场期间表单内容保留
   const presence = usePresence(open);
+  useModalFocus(open && presence.mounted && !!returnFocus, returnFocus?.closest<HTMLElement>('#root') ?? null,
+    dialogClose, returnFocus ?? null);
   useOverlayDismiss(open && presence.stage !== 'out', () => { if (!busy) onClose(); });
   useOverlayDismiss(open && showPicker, closePicker);
 
@@ -582,7 +617,7 @@ export function NewTaskDialog({
   };
 
   const blank = async (): Promise<void> => {
-    if (disabled || cliOptionError || cliParameterPending || !runtimeReady || !permissionReady || !selectedModelAllowed || !source.target || !repositories.ready) return;
+    if (!onBlankSession || disabled || cliOptionError || cliParameterPending || !runtimeReady || !permissionReady || !selectedModelAllowed || !source.target || !repositories.ready) return;
     const generation = operationOwner.begin();
     setBusy(true); setError('');
     try {
@@ -694,8 +729,8 @@ export function NewTaskDialog({
     runtime: choices.find(choice => choice.value === runtimeOption)?.name ?? effEntry?.label ?? effectiveRuntime
   });
   const activeHarness = isChat ? choices.find(choice => choice.value === runtimeOption) : undefined;
-  const harnessLabel = activeHarness?.name ?? effEntry?.label ?? effectiveRuntime;
-  const harnessIcon = activeHarness?.iconId ?? cliHarness?.id ?? effectiveRuntime;
+  const harnessLabel = lockedTarget?.harnessLabel || activeHarness?.name || effEntry?.label || effectiveRuntime;
+  const harnessIcon = lockedTarget?.harness.harnessId ?? activeHarness?.iconId ?? cliHarness?.id ?? effectiveRuntime;
   const activeModel = isChat ? modelOptions.find(option => option.value === modelKey)?.label ?? parseModelKey(modelKey)?.modelId ?? modelFollowLabel
     : cliModels.find(option => option.value === cliOptions.model)?.label ?? cliOptions.model ?? t('跟随 CLI 配置');
   const allIncluded = repositories.choices.length > 0 && repositories.choices.every(choice => repositories.selected.some(selected => selected.key === choice.key));
@@ -706,27 +741,24 @@ export function NewTaskDialog({
   const effortSummary = reasoningControls.flatMap(control => control.override
     ? control.descriptor.options.find(option => option.value === control.override)?.label ?? [] : []).join(' · ');
   const kimiPreparedSession = usesKimiParameters && !!parameterState.snapshot?.values.reasoning;
-  const targetSummary = [isChat ? 'GUI' : 'CLI', harnessLabel || t('选择 Harness'), activeModel,
-    isChat || usesKimiParameters ? effortSummary : cliOptions.reasoning].filter(Boolean).join(' · ');
-  const confirmPicker = ({ harness, model, nativeLaunchModel, parameters }: PickerSelection) => {
+  const parameterSummary = lockedTarget ? Object.entries(lockedTarget.parameters).map(([id, value]) =>
+    lockedTarget.catalog.parameters?.find(control => control.descriptor.id === id)?.descriptor.options.find(option => option.value === value)?.label ?? value
+  ).join(' · ') : isChat || usesKimiParameters ? effortSummary : cliOptions.reasoning;
+  const targetSummary = [isChat ? 'GUI' : 'CLI', harnessLabel || t('选择 Harness'), lockedTarget?.model?.label ?? activeModel,
+    parameterSummary].filter(Boolean).join(' · ');
+  const confirmPicker = (selection: PickerSelection) => {
+    const { harness } = selection;
     const nextIsChat = harness.surface === 'gui';
     const changedHarness = isChat !== nextIsChat || harness.runtimeId !== effectiveRuntime || (harness.acpPresetId ?? '') !== (effectiveRuntime === 'acp' ? effectivePiMode : '');
+    const fields = launchModelFields(selection, changedHarness ? {} : cliOptions);
     setSurface(nextIsChat ? 'chat' : 'pty');
     setRuntime(harness.runtimeId);
     if (changedHarness) {
-      setGuiMode(''); setNativeConfig(undefined); setPiMode(''); setModelKey(''); setCliOptions({});
+      setGuiMode(''); setNativeConfig(undefined); setPiMode(harness.acpPresetId ?? '');
     }
-    if (nextIsChat) {
-      if (changedHarness) setPiMode(harness.acpPresetId ?? '');
-      setModelKey(model ? `${model.providerId}|${model.modelId}` : '');
-      setModelParameters(Object.keys(parameters).length ? parameters : undefined);
-    } else {
-      const options = changedHarness ? {} : cliOptions;
-      const { model: _oldModel, reasoning: _oldReasoning, ...remaining } = options;
-      setCliOptions({ ...remaining, ...(nativeLaunchModel ? { model: nativeLaunchModel } : {}),
-        ...(parameters.reasoning && harness.runtimeId !== 'kimi-cli' ? { reasoning: parameters.reasoning } : {}) });
-      setModelParameters(harness.runtimeId === 'kimi-cli' && Object.keys(parameters).length ? parameters : undefined);
-    }
+    setModelKey(fields.modelKey);
+    setModelParameters(fields.modelParameters);
+    setCliOptions(fields.cliOptions);
     closePicker();
     return { ok: true };
   };
@@ -774,11 +806,11 @@ export function NewTaskDialog({
         role="dialog"
         data-overlay-root=""
         aria-modal="true"
-        aria-labelledby="new-task-title"
+        aria-labelledby={dialogTitleId}
       >
         <div className="new-task-head">
-          <div className="new-task-title" id="new-task-title">{todo ? t('编辑代办') : scheduledEdit ? t('编辑任务') : t('新建任务')}</div>
-          <button type="button" className="modal-close" disabled={busy} aria-label={t('关闭新建任务')} onClick={onClose}>×</button>
+          <div className="new-task-title" id={dialogTitleId}>{todo ? t('编辑代办') : scheduledEdit ? t('编辑任务') : t('新建任务')}</div>
+          <button ref={dialogClose} type="button" className="modal-close" disabled={busy} aria-label={t('关闭新建任务')} onClick={onClose}>×</button>
         </div>
         <div className="new-task-content">
         <div className="new-task-row new-task-environment">
@@ -826,7 +858,12 @@ export function NewTaskDialog({
               submitDisabled: !!cliOptionError || cliParameterPending || (!!scheduledEdit && !name.trim()) ||
                 (!runtimeReady && !preservedScheduledSelection) || !permissionReady || !selectedModelAllowed ||
                 !source.target || !precheckReady || !repositories.ready,
-              targetButton: (
+              targetButton: lockedTarget ? (
+                <span className="new-task-harness-trigger new-task-harness-summary" title={targetSummary}>
+                  <HarnessIcon harnessId={harnessIcon} size={18} />
+                  <span className="c-select-value">{targetSummary}</span>
+                </span>
+              ) : (
                 <button ref={pickerTrigger} type="button" className="c-select-trigger new-task-harness-trigger"
                   style={{ anchorName: pickerAnchor } as React.CSSProperties} aria-controls={showPicker ? pickerId : undefined}
                   aria-label={t('选择 Harness 和模型')} aria-haspopup="dialog" aria-expanded={showPicker} aria-description={targetSummary} title={targetSummary}
@@ -892,7 +929,7 @@ export function NewTaskDialog({
             title={t('保存到全局看板，双击继续编辑')} onClick={() => void saveTodo()}>
             {todo ? t('保存代办') : t('添加代办')}
           </button> : null}
-          {!lockedTask && !scheduledEdit && !todo ? <button
+          {onBlankSession && !lockedTask && !scheduledEdit && !todo ? <button
             type="button"
             className="git-btn"
             disabled={disabled || !!cliOptionError || cliParameterPending || !runtimeReady || !permissionReady || !selectedModelAllowed || !source.target || !repositories.ready}
@@ -924,12 +961,7 @@ export function NewTaskDialog({
             parameters: isChat || usesKimiParameters ? modelParameters : cliOptions.reasoning ? { reasoning: cliOptions.reasoning } : undefined }}
           surfaceSelection={{ cliDisabledReason: extensionSource ? t('扩展创作需要支持宿主工具的 GUI Harness') : undefined }}
           manualModel={harness => harness.surface === 'cli' && !scheduledEdit && !!cliCapabilities(harness.runtimeId, runtimes.find(entry => entry.id === harness.runtimeId)?.manifest).model}
-          validate={({ harness, nativeLaunchModel, parameters }) => {
-            if (harness.surface !== 'cli') return;
-            try { normalizeCliLaunchOptions(harness.runtimeId, { model: nativeLaunchModel, reasoning: parameters.reasoning },
-              runtimes.find(entry => entry.id === harness.runtimeId)?.manifest); }
-            catch (error) { return localizeCliLaunchError((error as Error).message); }
-          }}
+          validate={selection => validateLaunchPickerSelection(selection, runtimes)}
           confirmLabel={t('确认配置')} onCancel={closePicker} onConfirm={confirmPicker} />
       </div>
     </ComposerFlyout>}

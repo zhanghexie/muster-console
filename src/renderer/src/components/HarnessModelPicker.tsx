@@ -21,7 +21,7 @@ import { pickerModelGroups, pickerModelRows, pickerModelSelectionLabel, pickerMo
 export { pickerModelRows } from '../../../shared/harnessModelPresentation';
 
 type Source = Extract<HarnessPickerRequest, { source: unknown }>['source'];
-export type PickerBoundTarget = { sessionId: string } | { dispatch: { workspaceId: string } };
+export type PickerBoundTarget = { sessionId: string } | { dispatch: { workspaceId: string; selectHarness?: true } };
 
 export interface PickerInitialSelection {
   harness?: HarnessPickerIdentity;
@@ -51,7 +51,7 @@ interface Props {
   exact?: boolean;
   disabled?: boolean;
   active?: boolean;
-  confirmLabel: string;
+  confirmLabel: string | ((selection: PickerSelection) => string);
   defaultLabel?: string;
   manualModel?: (harness: HarnessPickerIdentity) => boolean;
   validate?: (selection: PickerSelection) => string | undefined;
@@ -65,15 +65,16 @@ export function HarnessModelPicker(props: Props): React.JSX.Element {
   if (active && !opening.current.active) opening.current.generation++;
   opening.current.active = active;
   const key = JSON.stringify([props.target, opening.current.generation]);
-  if (props.surfaceSelection && 'source' in props.target) {
-    return <LaunchPicker key={key} {...props} target={props.target} />;
+  if (props.surfaceSelection && !('dispatch' in props.target)) {
+    return <LaunchPicker key={key} {...props} />;
   }
   return <HarnessPickerDraft key={key} {...props} />;
 }
 
-function LaunchPicker(props: Props & { target: { source: Source; surface: HarnessPickerIdentity['surface'] } }) {
+function LaunchPicker(props: Props) {
   const { t } = useTranslation();
-  const [surface, setSurface] = useState(props.target.surface);
+  const initialSurface = 'source' in props.target ? props.target.surface : 'gui';
+  const [surface, setSurface] = useState(initialSurface);
   const panelId = React.useId();
   const locked = props.surfaceSelection?.cliDisabledReason;
   return <>
@@ -93,16 +94,20 @@ function LaunchPicker(props: Props & { target: { source: Source; surface: Harnes
     </div>
     {surface === 'gui' && locked ? <span className="new-task-note">{locked}</span> : null}
     <div className="launch-picker-panel" id={panelId} role="tabpanel" aria-labelledby={panelId + surface}>
-      <HarnessPickerDraft key={surface} {...props} target={{ ...props.target, surface }}
-        initial={surface === props.target.surface ? props.initial : undefined} />
+      <HarnessPickerDraft key={surface} {...props} target={'source' in props.target ? { ...props.target, surface } : props.target}
+        sessionSurface={'sessionId' in props.target ? surface : undefined} initial={surface === initialSurface ? props.initial : undefined} />
     </div>
   </>;
 }
 
-function HarnessPickerDraft({ target, initial, exact, disabled, active = true, confirmLabel, defaultLabel, manualModel, validate, onCancel, onConfirm }: Props) {
+function HarnessPickerDraft({ target, initial, exact, disabled, active = true, confirmLabel, defaultLabel, manualModel, validate, onCancel, onConfirm, sessionSurface }:
+  Props & { sessionSurface?: HarnessPickerIdentity['surface'] }) {
   const { t } = useTranslation();
   const groupLabelPrefix = React.useId();
   const sourceTarget = 'source' in target ? target : undefined;
+  const dispatchTarget = 'dispatch' in target && target.dispatch.selectHarness ? target.dispatch.workspaceId : undefined;
+  const sessionId = 'sessionId' in target && sessionSurface ? target.sessionId : undefined;
+  const chooseHarness = !!sourceTarget || !!dispatchTarget || !!sessionId;
   const [draft, setDraft] = useState<PickerInitialSelection>(() => initial ?? {});
   const [selectionRevision, setSelectionRevision] = useState(0);
   const [query, setQuery] = useState('');
@@ -112,11 +117,11 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   const committed = useRef(false);
   const confirmOwner = useRequestOwner(active);
 
-  const sourceKey = sourceTarget && JSON.stringify(sourceTarget.source);
-  const surface = sourceTarget?.surface;
+  const sourceKey = dispatchTarget ?? sessionId ?? (sourceTarget && JSON.stringify(sourceTarget.source));
+  const surface = dispatchTarget ? 'gui' : sessionSurface ?? sourceTarget?.surface;
   const [availabilityRevision, setAvailabilityRevision] = useState(0);
   const [availability, setAvailability] = useScopedState<{ choices: HarnessPickerChoice[]; error?: string } | undefined>([sourceKey, surface], undefined);
-  const choicesQuery = useAsyncQuery(active && sourceTarget ? [sourceKey, surface, availabilityRevision] : null,
+  const choicesQuery = useAsyncQuery(active && chooseHarness ? [sourceKey, surface, availabilityRevision] : null,
     () => window.api.agentSession.listHarnessPickerChoices());
   const [seenChoices, setSeenChoices] = useState(choicesQuery.data);
   if (!choicesQuery.loading && choicesQuery.data && choicesQuery.data !== seenChoices) {
@@ -127,17 +132,20 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
     setSeenChoiceError(choicesQuery.error);
     setAvailability(previous => ({ choices: previous?.choices ?? [], error: String(choicesQuery.error) }));
   }
-  useIpcEvent('runtimes:changed', active && sourceTarget ? () => setAvailabilityRevision(value => value + 1) : null);
-  useIpcEvent('runtimes:availabilityChanged', active && sourceTarget ? () => setAvailabilityRevision(value => value + 1) : null);
+  useIpcEvent('runtimes:changed', active && chooseHarness ? () => setAvailabilityRevision(value => value + 1) : null);
+  useIpcEvent('runtimes:availabilityChanged', active && chooseHarness ? () => setAvailabilityRevision(value => value + 1) : null);
 
   const choices = availability?.choices.filter(choice => choice.surface === surface) ?? [];
   const requestedHarness = draft.harness ?? initial?.harness;
-  const selected = choices.find(choice => choice.available && (!requestedHarness || identityKey(choice) === identityKey(requestedHarness)));
-  const harnessKey = identityKey(selected);
+  const selected = choices.find(choice => choice.available && (requestedHarness ? identityKey(choice) === identityKey(requestedHarness) : !sessionId));
   if (selected && !requestedHarness) setDraft(previous => ({ ...previous, harness: selected }));
-  const readTarget = 'source' in target ? selected && { source: target.source, harness: {
+  const identity = selected && {
     harnessId: selected.harnessId, runtimeId: selected.runtimeId, surface: selected.surface, acpPresetId: selected.acpPresetId
-  } } : target;
+  };
+  const readTarget = sourceTarget ? identity && { source: sourceTarget.source, harness: identity }
+    : dispatchTarget ? identity && { dispatch: { workspaceId: dispatchTarget }, harness: identity }
+      : sessionId ? identity ? { sessionId, harness: identity } : !requestedHarness && surface === 'gui' ? { sessionId } : undefined
+      : 'source' in target ? undefined : target;
   const targetKey = readTarget && JSON.stringify(readTarget);
   const currentModelKey = modelKey(draft.model);
   const readKey = targetKey ? `${targetKey}\0${currentModelKey}` : '';
@@ -152,11 +160,13 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   const catalog = displayed?.catalog;
   const loading = !!targetKey && (!displayed || displayed.loading || displayed.modelKey !== currentModelKey);
   const runtimeReady = !!catalog && displayed?.dataKey === currentModelKey;
-  const fixedHarness = !sourceTarget ? catalog?.harness : undefined;
-  const installedHarness = selected ?? fixedHarness;
-  const harnessLabel = selected?.label || HARNESS_CATALOG.find(entry => entry.id === fixedHarness?.harnessId)?.name || fixedHarness?.harnessId || '';
+  const fixedHarness = !chooseHarness ? catalog?.harness : undefined;
+  const installedHarness = selected ?? fixedHarness ?? (sessionId ? catalog?.harness : undefined);
+  const harnessKey = identityKey(installedHarness);
+  const harnessLabel = selected?.label || choices.find(choice => identityKey(choice) === harnessKey)?.label ||
+    HARNESS_CATALOG.find(entry => entry.id === installedHarness?.harnessId)?.name || installedHarness?.harnessId || '';
   const parameterReady = !loading && runtimeReady && catalog?.parameterState === 'ready';
-  const stampChanged = !sourceTarget && !!initialStamp.current && initialStamp.current !== catalog?.sessionStamp;
+  const stampChanged = !sourceTarget && !!catalog && !!initialStamp.current && initialStamp.current !== catalog.sessionStamp;
 
   useIpcEvent('agentSession:modelCatalogUpdated', (!active || !catalog) ? null : event => {
     if (request.current?.refresh || event.requestId === request.current?.id && !!event.requestId ||
@@ -177,7 +187,8 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   const chosenModel = models.find(row => modelKey(row) === currentModelKey || draft.nativeLaunchModel && row.nativeLaunchModel === draft.nativeLaunchModel);
   const manual = !!installedHarness && !!manualModel?.(installedHarness);
   const nativeLaunchModel = draft.nativeLaunchModel ?? chosenModel?.nativeLaunchModel;
-  const follows = defaultLabel ?? t(installedHarness?.surface === 'cli' ? '跟随 CLI 配置' : '跟随引擎默认');
+  const follows = defaultLabel ?? t(installedHarness?.surface === 'cli' ? '跟随 CLI 配置'
+    : dispatchTarget && installedHarness?.runtimeId === 'pi' ? '跟随全局' : '跟随引擎默认');
   const defaultAllowed = !!catalog && (!exact || !!catalog.defaultModel || catalog.state === 'unsupported');
   const modelEditable = catalog?.canSetModel !== false;
   const defaultVisible = defaultAllowed && modelEditable && catalog.state !== 'unsupported' && matches(follows, harnessLabel);
@@ -232,7 +243,7 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   const optionsLocked = !active || disabled || committing;
   const error = availability?.error || displayed?.error || validationError || confirmError || (stampChanged ? t('会话配置已变化，请重新读取') : '');
   const columns: React.ComponentProps<typeof ModelPickerLayout>['columns'] = [];
-  if (sourceTarget) columns.push({ id: 'harness', label: t('Harness'), selectable: !optionsLocked && visibleHarnesses.some(choice => choice.available),
+  if (chooseHarness) columns.push({ id: 'harness', label: t('Harness'), selectable: !optionsLocked && visibleHarnesses.some(choice => choice.available),
     content: <div role="tablist" aria-label={t('Harness')} aria-orientation="vertical">
       {visibleHarnesses.map(choice => <button key={identityKey(choice)} type="button" role="tab" data-picker-choice={identityKey(choice)}
         className="harness-picker-option" aria-selected={harnessKey === identityKey(choice)} disabled={optionsLocked || !choice.available}
@@ -245,7 +256,7 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
     </div>
   });
   const showModels = modelEditable && catalog?.state !== 'unsupported';
-  if (!sourceTarget && (showModels || !visibleControls.length) || !!selected && showModels || manual) columns.push({
+  if (!chooseHarness && (showModels || !visibleControls.length) || !!targetKey && chooseHarness && showModels || manual) columns.push({
     id: 'models', label: t('模型'), selectable: !optionsLocked && showModels && (defaultVisible || visibleModels.length > 0),
     content: <>
       {fixedHarness ? <div className="model-picker-heading"><HarnessIcon harnessId={fixedHarness.harnessId} size={18} /><strong>{harnessLabel}</strong></div> : null}
@@ -271,7 +282,7 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
       {loading && !catalog ? <p role="status">{t('正在读取模型目录…')}</p> : search && !visibleModels.length && !defaultVisible ? <p>{t('没有匹配的已读取模型')}</p> : null}
       {!sourceTarget && !loading && modelEditable && draft.model && !chosenModel ? <p role="status">{t('当前模型 {{model}} 不在可选目录中。', { model: draft.model.modelId })}</p> : null}
       {catalog?.warning ? <p role="status">{localizeGuiHostError(catalog.warning)}</p> : null}
-      {catalog?.parameterWarning ? <p role="status">{localizeGuiHostError(catalog.parameterWarning)}</p> : null}
+      {catalog?.parameterWarning && catalog.parameterWarning !== catalog.warning ? <p role="status">{localizeGuiHostError(catalog.parameterWarning)}</p> : null}
       {catalog?.canRefresh ? <OperationButton className="btn tiny harness-picker-refresh" type="button" disabled={optionsLocked}
         onAction={() => { cancelRead(); return load(true); }}>{t('刷新模型目录')}</OperationButton> : null}
       {displayed?.error && !catalog ? <button type="button" className="btn tiny" onClick={() => void load(false)}>{t('重新读取会话设置')}</button> : null}
@@ -295,7 +306,7 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
       });
     }} /></>
   });
-  return <ModelPickerLayout columns={columns} query={query} onQuery={setQuery} searchLabel={t(sourceTarget ? '搜索 Harness 或已读取的模型' : '搜索模型')}
+  return <ModelPickerLayout columns={columns} query={query} onQuery={setQuery} searchLabel={t(chooseHarness ? '搜索 Harness 或已读取的模型' : '搜索模型')}
     onConfirm={() => void confirm()} canConfirm={canConfirm} selectionKey={`${targetKey}\0${selectionRevision}`}
     narrowSummary={[harnessLabel, chosenModel ? pickerModelSelectionLabel(chosenModel) : fixedModel?.label || nativeLaunchModel || (draft.model === null ? follows : draft.model?.modelId)].filter(Boolean).join(' · ')}
     pendingColumn={loading ? displayed?.catalog ? 'parameters' : 'models' : undefined}>
@@ -309,7 +320,9 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
     </p>}
     <div className="harness-picker-actions">
       <button type="button" className="btn" onClick={onCancel}>{t('取消')}</button>
-      <button type="button" className="btn primary" disabled={!canConfirm} onClick={() => void confirm()}>{confirmLabel}</button>
+      <button type="button" className="btn primary" disabled={!canConfirm} onClick={() => void confirm()}>
+        {typeof confirmLabel === 'string' ? confirmLabel : selection ? confirmLabel(selection) : t('确认配置')}
+      </button>
     </div>
   </ModelPickerLayout>;
 }

@@ -25,6 +25,7 @@ export type DispatcherPromptOpts = {
    */
   hiddenTools?: TurnHiddenTools;
   workspaceContext?: WorkspaceExecutionContext;
+  externalHarness?: boolean;
   /** Preview-only error; execution rejects the invalid directory scope before creating a session. */
   workspaceContextError?: string;
 };
@@ -135,7 +136,9 @@ export function buildMetaAgentAppendPrompt(
     [body, rulesSection, REPLY_LANGUAGE_GUIDANCE].filter(Boolean).join('\n\n'),
     buildCatalogAppendix(opts?.hiddenTools),
     ...(opts?.workspaceContext ? [renderWorkspaceExecutionContext(opts.workspaceContext,
-      'The scheduler Pi native file tools validate directories against this turn\'s snapshot; bash, external MCP, and executable extensions do not constitute an OS filesystem sandbox. Directory changes refresh only on the next turn; the current cwd and management root stay fixed.')] :
+      opts.externalHarness
+        ? 'Host tools use the captured directory scope below. The selected Harness applies its own native filesystem permissions.'
+        : 'The scheduler Pi native file tools validate directories against this turn\'s snapshot; bash, external MCP, and executable extensions do not constitute an OS filesystem sandbox. Directory changes refresh only on the next turn; the current cwd and management root stay fixed.')] :
       opts?.workspaceContextError ? [`Workspace directory scope is currently unavailable: ${opts.workspaceContextError}`] : [])
   ];
 }

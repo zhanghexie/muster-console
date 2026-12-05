@@ -88,7 +88,7 @@
 | [features/chat-surface.md](features/chat-surface.md) | **ChatSurface 统一合同**：调度、GUI Worker、记忆与安全各自适配，共用转写和 AgentComposer；记忆/安全通过 caps 禁用工程能力与额外页签 |
 | [features/session-reminders.md](features/session-reminders.md) | **用户待办提醒**：调度/GUI/CLI 输入框底栏入口、身份绑定、按会话 SQLite 持久化与原消息定位边界 |
 | [features/chat-transcript.md](features/chat-transcript.md) | **聊天转写渲染层（R-23 一期）**：时间衰减（24h 旧回合归档只读不可展开，缺 ts 回落近期）+ 长转录窗口裁剪（>500 条只挂尾部窗口 + 「加载更早」回填 + 停靠点 reveal 跳转；完整虚拟化留二期）+ contain 登记表（锚点 88px/子块 100px 与回滚开关）+ 流式弹簧揭示与滚动跟随（字符预算/工具整行排队/活目标弹簧贴底，2026-10-30） |
-| [features/scheduler-session-storage.md](features/scheduler-session-storage.md) | **调度会话存储**：SQLite 聊天记录与分页、fork active pointer、Pi 重启续聊。交互调度的两处常规存储均省略思考和工具载荷 |
+| [features/scheduler-session-storage.md](features/scheduler-session-storage.md) | **调度会话存储**：SQLite 聊天与分页、活动分支、按工作区切换 Harness、跨引擎历史接续和原生重启恢复 |
 | [features/chat-find.md](features/chat-find.md) | **会话内查找**：Ctrl+F 居中浮条搜当前/全部会话 text part；高亮+滚动；与 SearchBar 同视觉 |
 | [features/markdown-cjk-emphasis.md](features/markdown-cjk-emphasis.md) | **Markdown CJK 强调兼容**：CommonMark flanking 导致「。**汉字」不加粗；MarkdownBody 解析前定点插 ZWSP、跳过代码、解析后剥净；斜体/删除线一并兼容 |
 | [features/markdown-math.md](features/markdown-math.md) | **Markdown 数学公式**：$…$ / $$…$$ 经 remark-math + rehype-katex 渲染；货币误报守卫（首尾空白配对转义）、单行 $$ 按行内、KaTeX 字体随 vite 打包 |

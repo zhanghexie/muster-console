@@ -429,6 +429,7 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
     let acpSessionId: string | null = null;
     let lastResume: string | null = null;
     let acceptsImages = false;
+    let nativeResumeMethod: string | undefined;
     let turnActive = false;
     let finalized = true;
     let closed = false;
@@ -744,12 +745,12 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
       // B2：session/new.mcpServers 只装宿主自家 stdio shim——用户 MCP 不再按
       // `acp:<presetId>` 过滤注入，initialize 的 mcpCapabilities 协商随之退役
       mcpServers = hostServer ? [hostServer] : [];
+      const resumeCapability = asRecord(caps.sessionCapabilities).resume;
+      nativeResumeMethod = resumeCapability === true || (resumeCapability && typeof resumeCapability === 'object')
+        ? 'session/resume' : caps.loadSession === true ? 'session/load' : undefined;
       const resume = rawResume ? decodeAcpResumeToken(agentId, rawResume) : '';
       if (resume) {
-        const resumeCapability = asRecord(caps.sessionCapabilities).resume;
-        const method = resumeCapability === true || (resumeCapability && typeof resumeCapability === 'object')
-          ? 'session/resume'
-          : caps.loadSession === true ? 'session/load' : '';
+        const method = nativeResumeMethod;
         if (!method) throw new Error('该 ACP 引擎未声明会话恢复能力；请保留历史并新建会话');
         try {
           await withTimeout(
@@ -867,6 +868,7 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
 
     return {
       events: queue,
+      nativeResumeSupported: !!nativeResumeMethod,
       getNativeConfig: () => nativeState,
       setNativeConfig,
       refreshPermissionStrategy,

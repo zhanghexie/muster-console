@@ -209,8 +209,8 @@ const api = {
     }) => ipcRenderer.invoke('sessions:create', opts),
     canvasFork: (sourceId: string): Promise<{ session: SessionMeta; }> =>
       ipcRenderer.invoke('sessions:canvasFork', sourceId),
-    canvasHandover: (sourceId: string): Promise<import('../shared/canvasHandover').CanvasHandoverDraft> =>
-      ipcRenderer.invoke('sessions:canvasHandover', sourceId),
+    canvasHandover: (sourceId: string, purpose?: 'switch-harness'): Promise<import('../shared/canvasHandover').CanvasHandoverDraft> =>
+      ipcRenderer.invoke('sessions:canvasHandover', sourceId, purpose),
     canvasHandoverCancel: (jobId: string): Promise<{ ok: boolean; }> =>
       ipcRenderer.invoke('sessions:canvasHandoverCancel', jobId),
     select: (id: string) => ipcRenderer.invoke('sessions:select', id),

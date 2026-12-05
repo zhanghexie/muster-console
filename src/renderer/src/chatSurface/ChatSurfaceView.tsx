@@ -55,6 +55,7 @@ import { TurnSnapshotVisibilityProvider } from './TurnSnapshotVisibility';
 import { SessionReminders } from '../components/SessionReminders';
 import { workerRoutingScope, workerRoutingScopeForSession } from '../components/workerRouting/workerRoutingScope';
 import { isWebGateway } from '../webGatewayEnvironment';
+import { useSessionHarnessHandover } from './sessionHarnessHandover';
 import { ModelRequestsDialog } from '../agentChat/ModelRequestsDialog';
 import { ModelRequestRecordingShortcut, useModelRequestViewer } from '../agentChat/ModelRequestRecording';
 
@@ -112,6 +113,11 @@ export function ChatSurfaceView(props: {
   const interrupted = useInterruptedTurnGuard(surface, props.live !== false && props.interactionActive !== false && !props.disabled);
   const avatarWorkspace = props.workspaceId ? workspaces.find((w) => w.id === props.workspaceId) : undefined;
   const avatarSession = sessions.find((session) => session.id === surface.sessionId);
+  const handover = useSessionHarnessHandover({
+    session: gui && !replaying && !isWebGateway() && props.remindersEnabled !== false ? avatarSession : undefined,
+    active: props.live !== false && props.interactionActive !== false && !props.disabled,
+    busy: s.busy, workspace: avatarWorkspace, runtimes
+  });
   const encodedSkillNames = avatarSession?.meta?.extensionSkillNames;
   const extensionSkillNames = useMemo(() => extensionSkillNamesFromMeta(encodedSkillNames), [encodedSkillNames]);
   const avatarRuntime = avatarSession?.runtime ? runtimes.find((runtime) => runtime.id === avatarSession.runtime) : undefined;
@@ -136,7 +142,8 @@ export function ChatSurfaceView(props: {
     setSurfaceNode(el);
   }, []);
   const composerWrapRef = useRef<HTMLDivElement>(null);
-  const requestSessionId = replaying ? undefined : props.modelRequestSessionId;
+  const nativeScheduler = !gui && !!s.status?.harness && s.status.harness.runtimeId !== 'pi';
+  const requestSessionId = replaying || nativeScheduler ? undefined : props.modelRequestSessionId;
   const recordingActive = props.interactionActive !== false && props.live !== false && !props.disabled;
   const requestViewer = useModelRequestViewer(recordingActive ? requestSessionId : undefined);
   const recordingVisible = requestViewer.recording.enabled === true;
@@ -293,6 +300,8 @@ export function ChatSurfaceView(props: {
             modelPinned: status.modelPinned,
             modelPickerTarget: onModelConfiguration ? caps.modelPickerTarget ?? (gui ? { sessionId: surface.sessionId } : { dispatch: { workspaceId: props.workspaceId ?? surface.sessionId } }) : undefined,
             onModelConfiguration,
+            pickerHarness: status.harness,
+            harnessHandover: handover.action,
             codexModelCatalog: status.codexModelCatalog,
             harnessModelCatalog: status.harnessModelCatalog,
             harnessModelSelection: status.harnessModelSelection,
@@ -316,6 +325,8 @@ export function ChatSurfaceView(props: {
       status?.modelId,
       status?.modelPinned,
       onModelConfiguration,
+      handover.action,
+      status?.harness,
       gui,
       surface.sessionId,
       props.workspaceId,
@@ -425,7 +436,7 @@ export function ChatSurfaceView(props: {
     (instructions?: string) => compactAction!(instructions),
     [compactAction]
   );
-  const planAction = surface.actions.planAction;
+  const planAction = nativeScheduler ? undefined : surface.actions.planAction;
   const onPlanAction = useCallback(
     (action: 'execute' | 'abandon' | 'revise', feedback?: string) => {
       planAction?.(action, feedback);
@@ -567,9 +578,9 @@ export function ChatSurfaceView(props: {
         ? avatarSession.runtime === 'pi' ? 'muster-core'
           : avatarSession.runtime === 'acp' ? s.status?.harnessModelCatalog?.agentId || avatarSession.piModeId || 'acp'
             : avatarSession.runtime
-        : undefined}
+        : status?.harness?.harnessId}
       skillTarget={caps.surfaceKind === 'dispatch' ? 'pi-dispatcher' : guiSkillTargetForRuntime(avatarContext.runtimeId, runtimes)}
-      allowImages={caps.images !== false}
+      allowImages={caps.images !== false && (!nativeScheduler || status?.supportsImages !== false)}
       plusMenu={caps.plusMenu}
       busy={s.busy}
       schedulerBackground={s.schedulerBackground}
@@ -589,8 +600,8 @@ export function ChatSurfaceView(props: {
       bgTasks={bgTasks}
       chatStatus={chatStatus}
       preset={preset}
-      mode={nativeSettings ? undefined : gui && !permissionConfiguration.enabled ? 'auto' : s.mode ?? undefined}
-      onModeChange={!nativeSettings && (!gui || permissionConfiguration.enabled) && setModeAction ? onModeChange : undefined}
+      mode={nativeSettings || nativeScheduler ? undefined : gui && !permissionConfiguration.enabled ? 'auto' : s.mode ?? undefined}
+      onModeChange={!nativeSettings && !nativeScheduler && (!gui || permissionConfiguration.enabled) && setModeAction ? onModeChange : undefined}
       modeOrder={permissionView.order}
       modeChipLabels={permissionView.labels as Partial<Record<ChatSurfaceMode, string>> | undefined}
       modeDescriptions={permissionView.descriptions}
@@ -601,7 +612,7 @@ export function ChatSurfaceView(props: {
       onSend={onComposerSend}
       onStop={surface.actions.stop}
       onClear={surface.actions.clear}
-      onCompact={caps.manualCompact && compactAction ? onCompact : undefined}
+      onCompact={!nativeScheduler && caps.manualCompact && compactAction ? onCompact : undefined}
       onRecordRequests={recordingActive && requestSessionId ? requestViewer.open : undefined}
       onLocalCommand={props.onLocalCommand}
       onValueChange={props.notesHost?.onValueChange}
@@ -714,6 +725,7 @@ export function ChatSurfaceView(props: {
         </TurnSnapshotVisibilityProvider>
       </ChatLinkBoundary>
       {interrupted.dialog}
+      {handover.node}
       {requestSessionId && <ModelRequestsDialog key={requestSessionId} sessionId={requestSessionId} open={requestViewer.isOpen}
         onClose={requestViewer.close} compact={caps.manualCompact ? compactAction : undefined}
         recording={requestViewer.recording} focusComposer={focusComposer} />}

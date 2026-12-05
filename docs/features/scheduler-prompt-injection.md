@@ -2,6 +2,8 @@
 
 当前工具发现、提示词分段、注入登记、压缩和轮级可见性。设计历史见 zcode-adoption-plan；当前宿主工具契约见 [tool-discovery.md](tool-discovery.md)。
 
+交互调度选用外部 Harness 时注册同一组可执行调度工具，通过原生适配器接收调度指引、工作区事实和回合前缀。历史切换使用登记在注入清单的 `scheduler.turn-prefix.harness-handover` 和 `scheduler.tool-schema.handover-history`。交接文档按需读取，近轮正文提供简短的接续线索。调度工具权限及工作区身份仍由宿主执行器校验，引擎的文件和命令权限由原生协议处理。见 [调度会话存储](scheduler-session-storage.md#交互调度切换-harness)。
+
 ## 后台回合的可见性
 
 桌面调度沿用同一 Pi 会话。宿主发起的回合在**回合前缀**（`composeReadPathTurnText` 的 host 分支，与跨日提醒、transcript 指针同一条路）收到可见性说明，常规协调留在后台。需要告知用户时，模型调用 `scheduler_publish({text})`，宿主把指定文字作为一条独立、可持久化的前台消息立即显示，工具收到消息 ID。需要用户回答时沿用 `host.ask`。后台回复中的计划草稿不会改写前台待确认的计划卡。发布绑定当前工作区及活动回合，前台回合使用正常回复。原生分支保存独立的来源元数据，导入时同时核对发布调用和成功回执。

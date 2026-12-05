@@ -1,7 +1,8 @@
 import { useEffect, useMemo } from 'react';
 import type { ChatSurface, ChatSurfaceSnapshot } from '../../../shared/chatSurface';
 import type { MemoryCuratorApi, MemoryCuratorSnapshot } from '../../../shared/memoryCurator';
-import { getResolvedLocale, subscribeLocale } from '../../../shared/i18n';
+import { CORE_DISPATCH_HARNESS } from '../../../shared/harnessPicker';
+import { getResolvedLocale, subscribeLocale, t } from '../../../shared/i18n';
 import { localizeKnowledgeProgress } from '../../../shared/knowledgeDisplayText';
 import { getOrchestratorSurface } from './orchestratorSurface';
 
@@ -59,12 +60,20 @@ export function createMemoryCuratorSurface(
         return changed ? { ...message, parts } : message;
       });
     }
+    const dispatchStatus = modelSurface.getSnapshot().status;
+    const model = snapshot?.model;
+    const status = dispatchStatus?.harness && dispatchStatus.harness.runtimeId !== 'pi' ? {
+      harness: CORE_DISPATCH_HARNESS,
+      modelLabel: model?.name || model?.modelId || t('跟随全局'),
+      providerId: model?.providerId,
+      modelId: model?.modelId
+    } : dispatchStatus;
     chat = {
       messages: projectedMessages,
       busy: snapshot?.running ?? false,
       queuedCount: 0,
       queuedItems: [],
-      status: modelSurface.getSnapshot().status,
+      status,
       mode: null,
       preset: null,
       historyLoading: view.loading && !snapshot,
@@ -208,7 +217,13 @@ export function createMemoryCuratorSurface(
       cancelQueued() { /* The curator's queue is governed by the host, not a composer queue. */ },
       setThinking: level => modelSurface.actions.setThinking?.(level) ?? Promise.resolve({ ok: false, error: 'Thinking levels are unavailable' }),
       setModel: model => modelSurface.actions.setModel?.(model),
-      setModelConfiguration: input => modelSurface.actions.setModelConfiguration?.(input) ?? Promise.resolve({ ok: false, error: 'Model configuration is unavailable' })
+      async setModelConfiguration(input) {
+        const result = await modelSurface.actions.setModelConfiguration?.(input);
+        if (!result) return { ok: false, error: 'Model configuration is unavailable' };
+        const harness = modelSurface.getSnapshot().status?.harness;
+        if (result.ok && harness && harness.runtimeId !== 'pi') void refresh();
+        return result;
+      }
     }
   };
   return surface;

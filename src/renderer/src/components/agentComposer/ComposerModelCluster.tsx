@@ -3,10 +3,11 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { MutableRefObject } from 'react';
 import { HARNESS_CATALOG } from '../../../../shared/harnessCatalog';
+import { sameHarness } from '../../../../shared/harnessPicker';
 import { HarnessIcon } from '../HarnessIcon';
 import { IconCube } from '../icons';
 import type { Presence } from '../motion';
-import { HarnessModelPicker } from '../HarnessModelPicker';
+import { HarnessModelPicker, type PickerSelection } from '../HarnessModelPicker';
 import { pageForOverlay, useDismissOnPagePeek } from '../../hooks/useDismissOnPagePeek';
 import type { Props as ComposerProps } from './composerTypes';
 
@@ -95,6 +96,9 @@ export function ComposerModelCluster({ interactionActive, statusModel, harnessId
     modelMenuRef.current?.querySelector<HTMLButtonElement>('.agent-composer-model-trigger')?.focus({ preventScroll: true });
   };
   const active = showModelMenu && interactionActive;
+  const selectHarness = 'dispatch' in target && target.dispatch.selectHarness;
+  const handover = 'sessionId' in target ? chatStatus?.harnessHandover : undefined;
+  const isHandover = ({ catalog, harness }: PickerSelection) => !!catalog.currentHarness && !sameHarness(catalog.currentHarness, harness);
   const key = `${JSON.stringify(target)}\0${opening.current.generation}`;
   livePicker.current = active ? key : '';
   const parameterSummary = chatStatus?.modelParameters?.map(control => {
@@ -116,12 +120,25 @@ export function ComposerModelCluster({ interactionActive, statusModel, harnessId
             if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
             event.preventDefault(); event.stopPropagation(); close();
           }}>
-          <HarnessModelPicker key={key} target={target} active={active} confirmLabel={t('确认配置')} onCancel={close}
-            defaultLabel={harnessId === 'codex' ? t('跟随 Codex 配置') : 'dispatch' in target ? t('跟随全局') : undefined}
-            onConfirm={async ({ catalog, model, parameters }) => {
+          <HarnessModelPicker key={key} target={target} active={active} onCancel={close}
+            surfaceSelection={handover ? {} : undefined} manualModel={handover?.manualModel}
+            confirmLabel={selection => t(isHandover(selection) ? '继续交接' : '确认配置')}
+            validate={selection => isHandover(selection) ? handover?.validate(selection) : undefined}
+            initial={selectHarness ? { harness: chatStatus?.pickerHarness } : undefined}
+            defaultLabel={selectHarness || handover ? undefined : harnessId === 'codex' ? t('跟随 Codex 配置') : 'dispatch' in target ? t('跟随全局') : undefined}
+            onConfirm={async selection => {
+              if (handover && isHandover(selection)) {
+                return handover.prepare(selection, modelMenuRef.current?.querySelector<HTMLButtonElement>('.agent-composer-model-trigger') ?? undefined, () => {
+                  if (livePicker.current !== key) return false;
+                  close();
+                  return true;
+                });
+              }
+              const { catalog, model, parameters } = selection;
               const expected = catalog.commitStamp ?? catalog.sessionStamp;
               if (!expected) return { ok: false, error: t('会话配置已变化，请重新读取') };
-              const result = await commit({ expected, model: model && { providerId: model.providerId, modelId: model.modelId }, parameters });
+              const result = await commit({ expected, model: model && { providerId: model.providerId, modelId: model.modelId }, parameters,
+                ...(selectHarness ? { harness: catalog.harness } : {}) });
               if (result.ok && livePicker.current === key) close();
               return result;
             }} />

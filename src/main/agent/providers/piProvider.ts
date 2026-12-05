@@ -1,4 +1,4 @@
-import { runWithToolInvocation } from '../../runtimeKernel/toolInvocation';
+import { executeSchedulerCatalogTool } from './schedulerCatalogTool';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 import { desktopEngineDeliveryFromContext } from '../../desktop/globalEngineDelivery';
 import type { HostNotificationDelivery } from '../../../shared/hostNotification';
@@ -16,7 +16,7 @@ import { requireShellApi } from '../../context';
 import type { AgentMode, AgentSessionSummary, ChatImageAttachment, ChatMessage, ToolCallRecord } from '../../../shared/types';
 import { GUI_THINKING_LEVELS, resolveThinkingLevel } from '../../../shared/thinkingLevels';
 import { pickSessionTitle } from '../../../shared/sessionTitle';
-import type { OrchestratorForkSeed } from '../../../shared/orchestratorFork';
+import { forkSeedAppendPayloads, type OrchestratorForkSeed } from '../../../shared/orchestratorFork';
 import { lastAssistantOutcome, safeCompactSession, safeSetThinkingLevel } from '../../../shared/piEvents';
 import type { PiAgentEvent, PiCompactResult, PiSessionHandle } from '../../../shared/piEvents';
 import { subscribePiReview } from './reviewEvents';
@@ -30,9 +30,8 @@ import {
   getToolDef,
   type ToolDef
 } from '../../capabilities/catalog';
-import { executeTool, serializeModelToolResult, type ExecuteResult } from '../../capabilities/executor';
+import { serializeModelToolResult, type ExecuteResult } from '../../capabilities/executor';
 import { schedulerProjectedCatalog } from '../../capabilities/catalog/projectedCatalog';
-import { executeProjectedScheduler } from '../../capabilities/projectedScheduler';
 import { isSchedulerRegisterableTool } from '../../../shared/toolDiscovery';
 import { rememberCapturePreview, takeCapturePreview } from '../../capabilities/capturePreview';
 import { buildMetaAgentAppendPrompt } from '../systemPrompt';
@@ -64,8 +63,7 @@ import { assertWorkspaceExecutionContextCurrent } from '../../workspaceExecution
 import type { WorkspaceExecutionContext } from '../../../shared/workspaceExecutionContext';
 import type { SessionMeta } from '../../../shared/types';
 import { executeSchedulerPiTool, SchedulerPiDelivery } from '../schedulerPiDelivery';
-import { runAsSchedulerTool, runOutsideSchedulerDesktopTurn } from '../agentScope';
-import { runAsExtensionSchedulerCaller } from '../../extensions/extensionToolCaller';
+import { runOutsideSchedulerDesktopTurn } from '../agentScope';
 import { runAsHeadlessTurn, runAsNonUserTurn, runWithTurnUserText } from '../turnScope';
 import { isStickySessionError } from '../turnRetry';
 import {
@@ -180,6 +178,7 @@ export interface PiRunArgs {
   forceNewSession?: boolean;
   /** 指定则续用该文件；明确 forceNewSession 时开始新对话，不读取旧文件。 */
   openSessionFile?: string;
+  handoverSeeds?: readonly OrchestratorForkSeed[];
   /** 会话创建/打开后回调落盘文件路径（桶内持久化当前会话指针） */
   onSessionCreated?: (sessionFile?: string) => void;
   /** 本轮 Agent 发起时所在工作区；气泡/错误都落到它，不随当前 active 漂移 */
@@ -275,26 +274,10 @@ async function registerToolsFactory(
           afterExecute: result => {
             if (result.display?.imagePath) rememberCapturePreview(String(_id), result.display.imagePath);
           },
-          execute: async resolvedArgs => {
-            // 调度身份同样适用于无头任务；用户 UI 和 GUI Worker 不经过此路径。
-            const activeSignal = activeTurnAborts.get(abortKey)?.signal ?? signal;
-            return runWithToolInvocation({ sessionId: `orchestrator:${opts.workspaceContext.workspaceId}`, toolCallId: _id }, () => runAsExtensionSchedulerCaller(opts.workspaceContext, opts.callerId, () => runAsSchedulerTool(async () => {
-              if (!projectedNames.has(def.name)) return executeTool(ctx, def.name, JSON.stringify(resolvedArgs ?? {}), { signal: activeSignal });
-              try {
-                const value = await executeProjectedScheduler(projected, def.name, (resolvedArgs ?? {}) as Record<string, unknown>, {
-                  isCurrent: () => !activeSignal?.aborted,
-                  resolveSession: ref => { try { return ctx.sessions.get(ctx.sessions.resolveSessionRef({ sessionId: ref }).id); } catch { return undefined; } },
-                  sessionIdentity: id => ctx.sessions.peek(id),
-                  execute: (target, args) => executeTool(ctx, target, JSON.stringify(args), { signal: activeSignal })
-                }, hidden);
-                if (def.name === 'host.sessions.update') {
-                  if ((value as { ok: boolean }).ok) return { ok: true, result: value };
-                  return { ok: false, result: value, error: (value as { failed?: { error: string } }).failed?.error };
-                }
-                return value as ExecuteResult;
-              } catch (error) { return { ok: false, error: errorMessage(error) }; }
-            })));
-          }
+          execute: resolvedArgs => executeSchedulerCatalogTool(ctx, projected, def.name, resolvedArgs, {
+            workspace: opts.workspaceContext, callerId: opts.callerId, callId: _id,
+            signal: activeTurnAborts.get(abortKey)?.signal ?? signal, hidden
+          })
         });
       }
     });
@@ -528,6 +511,7 @@ async function createPiSession(
     };
     /** 指定则打开该既有会话文件续聊（优先于 forceNew/continueRecent） */
     openSessionFile?: string;
+    handoverSeeds?: readonly OrchestratorForkSeed[];
     getThinkingLevel?: () => string | null;
     coreReasoning?: CoreReasoningBinding | null;
   }
@@ -574,6 +558,11 @@ async function createPiSession(
     ? getConfiguredCoreReasoning(ctx.coreReasoningCatalog?.snapshot, provider, resolvedModel) : args.coreReasoning;
   const reasoning = binding ? configurePiReasoning(modelRuntime, registeredModel, binding) : undefined;
   const model = reasoning?.model ?? registeredModel;
+  if (args.handoverSeeds?.length) {
+    for (const entry of forkSeedAppendPayloads([...args.handoverSeeds], { api: model.api, provider: providerId, model: modelId })) {
+      sessionManager.appendMessage(entry as Parameters<typeof sessionManager.appendMessage>[0]);
+    }
+  }
   const authOk = await modelRuntime.checkAuth(providerId);
   assertLlmCurrent();
   if (!authOk) {
@@ -799,6 +788,7 @@ async function runScopedPiProvider(args: PiRunArgs, workspaceContext: WorkspaceE
       wsId,
       forceNewSession,
       openSessionFile: forceNewSession ? undefined : sessionFile,
+      handoverSeeds: args.handoverSeeds,
       fullConfig: fullCfg,
       llmIdentity,
       targetModel: args.targetModel,

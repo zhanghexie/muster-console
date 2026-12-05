@@ -1,3 +1,4 @@
+import { setDispatchHarnessConfiguration } from '../agentSession/harnessPickerCatalog';
 import { handle, ipcCaller, ownIpcResource } from './handle';
 import { registerHistorySearchIpc } from './chatSearch';
 import { app, clipboard } from 'electron';
@@ -249,6 +250,7 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       await primePiCatalogSnapshot();
       if (modelSwitches.get(wsId) !== request) return { ok: false };
       modelSwitches.delete(wsId);
+      if (options?.harness !== undefined) return setDispatchHarnessConfiguration(orchestrator.ctx, wsId, model, options);
       if (options !== undefined) return orchestrator.setPickerConfiguration(wsId, model, options);
       if (!model) return { ok: false, error: t('模型信息不完整') };
       const result = orchestrator.switchModel(wsId, model);

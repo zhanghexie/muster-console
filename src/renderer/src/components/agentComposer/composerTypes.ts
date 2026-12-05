@@ -196,7 +196,9 @@ export interface Props {
     onModelSwitched?: () => void;
     modelPinned?: boolean;
     modelPickerTarget?: PickerBoundTarget;
-    onModelConfiguration?: (input: Omit<SetModelConfigurationInput, 'sessionId'>) => Promise<SetModelConfigurationResult>;
+    pickerHarness?: import('../../../../shared/harnessPicker').HarnessPickerIdentity;
+    harnessHandover?: import('../../chatSurface/sessionHarnessHandover').SessionHarnessHandover;
+    onModelConfiguration?: (input: Omit<SetModelConfigurationInput, 'sessionId'> & { harness?: import('../../../../shared/harnessPicker').HarnessPickerIdentity }) => Promise<SetModelConfigurationResult>;
     onModelChange?: (model: {
       providerId: string;
       modelId: string;

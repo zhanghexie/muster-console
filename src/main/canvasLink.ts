@@ -69,11 +69,11 @@ export function registerCanvasLinkIpc(ctx: AppContext): void {
     throw new Error(t('该类型暂不支持'));
   });
 
-  handle('sessions:canvasHandover', async (_event, sourceId: string) => {
+  handle('sessions:canvasHandover', async (_event, sourceId: string, purpose?: 'switch-harness') => {
     const source = ctx.sessions.get(String(sourceId ?? ''));
     if (!source || source.hidden) throw new Error(t('会话不存在: {{id}}', { id: sourceId }));
     if (supportOf(ctx, source) === 'none') throw new Error(t('该类型暂不支持'));
-    return localizeSessionUserOperation(() => prepareCanvasHandover(ctx, source, app.getPath('userData')));
+    return localizeSessionUserOperation(() => prepareCanvasHandover(ctx, source, app.getPath('userData'), { allowEmptyGui: purpose === 'switch-harness' }));
   });
 
   handle('sessions:canvasHandoverCancel', async (_event, draftId: string) => {

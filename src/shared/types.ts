@@ -1513,6 +1513,7 @@ export interface InjectionSegmentMetric {
 
 /** 调度 Agent 会话框底部：当前模型 + 上下文占用 */
 export interface AgentContextStatus {
+  harness?: import('./harnessPicker').HarnessPickerIdentity;
   workerRoutingScope?: import('./workerRouting').WorkerRoutingScope;
   modelId: string;
   modelName: string;

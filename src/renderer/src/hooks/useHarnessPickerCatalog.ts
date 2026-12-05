@@ -5,8 +5,8 @@ import type { PickerInitialSelection } from '../components/HarnessModelPicker';
 
 type ReadTarget =
   | Pick<Extract<HarnessPickerRequest, { source: unknown }>, 'source' | 'harness'>
-  | Pick<Extract<HarnessPickerRequest, { sessionId: string }>, 'sessionId'>
-  | Pick<Extract<HarnessPickerRequest, { dispatch: unknown }>, 'dispatch'>;
+  | Pick<Extract<HarnessPickerRequest, { sessionId: string }>, 'sessionId' | 'harness'>
+  | Pick<Extract<HarnessPickerRequest, { dispatch: unknown }>, 'dispatch' | 'harness'>;
 
 const identityKey = (harness?: HarnessPickerIdentity): string => harness
   ? JSON.stringify([harness.surface, harness.harnessId, harness.runtimeId, harness.acpPresetId ?? '']) : '';
@@ -46,7 +46,7 @@ export function useHarnessPickerCatalog({ active, readTarget, targetKey, readKey
       known.current.set(identityKey(next.harness), next.models);
       setRead({ targetKey, modelKey: currentModelKey, dataKey: currentModelKey, catalog: next, loading: false });
       if (!isSource && draft.model === undefined) {
-        setDraft({ model: next.selectedModel ?? null, parameters: next.selectedParameters ?? {} });
+        setDraft(previous => ({ ...previous, model: next.selectedModel ?? null, parameters: next.selectedParameters ?? {} }));
       } else if (isSource && draft.model === undefined) {
         const native = next.models.find(row => row.nativeLaunchModel === draft.nativeLaunchModel && !!draft.nativeLaunchModel);
         const first = exact && !next.defaultModel && next.state === 'ready' ? next.models[0] : undefined;

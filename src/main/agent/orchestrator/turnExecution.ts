@@ -13,7 +13,8 @@ import { desktopTurnGrants } from '../../desktop/turnGrant';
 import { randomUUID } from 'node:crypto';
 import { formatNotifyText, type ChatImageAttachment, type ChatMessage } from '../../../shared/types';
 import { t } from '../../../shared/i18n';
-import { abortPiTurn, runPiProvider } from '../providers/piProvider';
+import { coreHandoverSeeds, runExternalHarness } from './nativeHarness';
+import { abortPiTurn, runPiProvider, type PiRunArgs } from '../providers/piProvider';
 import { classifyContextOverflowMessage, feedBreakerTurnCompleted } from '../../../shared/compactBreaker';
 import {
   findRetrySourceMessage,
@@ -133,7 +134,7 @@ export function retry(o: OrchestratorHost, wsId: string): { accepted: boolean; e
   commitDisplayEdit(o, wsId, { removeIds: [display[failedIdx].id], upsert: [{ message: assistant, index: failedIdx }] });
   bucket.streamingAssistant = assistant;
 
-  void runTurn(o, bucket, wsId, text, assistant, images, background).catch((e) =>
+  void runTurn(o, bucket, wsId, text, assistant, images, background, undefined, undefined, source?.id).catch((e) =>
     console.error('[orchestrator] retry turn failed', e)
   );
   return { accepted: true };
@@ -236,7 +237,10 @@ async function runTurnOwned(
   o.ctx.usage.recordSessionActivity(`scheduler:${wsId}`, { name: '调度 Agent', runtime: 'scheduler', workspaceId: wsId });
   o.ctx.usage.recordDispatchTurn();
 
-  const forceNewSession = bucket.resetPiOnNextSend;
+  const external = o.harnesses?.[wsId];
+  const initialReset = bucket.resetPiOnNextSend;
+  let returningToCore = false;
+  let handedOverPiFile: string | undefined;
   bucket.resetPiOnNextSend = false;
   // R-12 调度记忆前缀 + B5 读路径（trigger/Lane2）：桶建立/clearHistory/compact 后的
   // 首个回合、或记忆版本变化时把内容作为**回合文本前缀**注入（进 LLM 上下文；display
@@ -249,8 +253,12 @@ async function runTurnOwned(
   let fileChanges: TurnChangeTracker | undefined;
   try {
     if (workbenchRemote?.signal.aborted) { assistant.aborted = true; return; }
+    if (bucket.harnessCleanupFailed) throw new Error(bucket.harnessCleanupFailed);
+    returningToCore = !external && !!bucket.schedulerSession?.getHarnessCheckpoint();
+    const forceNewSession = initialReset || returningToCore;
+    if (returningToCore || external) bucket.memoryInjectionDue = true;
     if (!workbenchRemote) beginSchedulerDesktopTurn(o, bucket, wsId, !host && !notification ? desktopInstructionId : undefined, notification?.desktopContinuation);
-    const workspaceContext = captureSchedulerWorkspaceContext(o.ctx.config.get(), wsId, bucket.piSession, bucket.piSessionFile, !!forceNewSession);
+    const workspaceContext = captureSchedulerWorkspaceContext(o.ctx.config.get(), wsId, bucket.piSession, bucket.piSessionFile, !!initialReset);
     if(forceNewSession||bucket.piSession&&JSON.stringify(getSchedulerConnectionContext(bucket.piSession))!==JSON.stringify(workspaceContext))clearRecall(bucket);
     releaseWorkspaceContext = beginSchedulerWorkspaceContext(o.ctx.config, workspaceContext);
     assistant.turnChanges = { id: '', state: 'collecting', files: [], warnings: [] };
@@ -284,7 +292,7 @@ async function runTurnOwned(
     if (assistant.aborted || schedulerIsClosing(o)) return;
     // A fresh human turn supersedes its previous report. Background wakes preserve it.
     if (!host && !notification) o.ctx.schedulerStatus?.remove(wsId);
-    bindModeController(o, wsId);
+    if (!external) bindModeController(o, wsId);
     if (!assistant.schedulerBackground) o.ctx.ui.setBubble(t('处理中…'), 'thinking', wsId);
     try { fileChanges?.markExecutionStarted?.(); }
     catch (error) { console.error('[orchestrator] review execution boundary failed', error); }
@@ -293,7 +301,8 @@ async function runTurnOwned(
       const id = bucket.desktopTurnId;
       return id ? { sessionId: `orchestrator:${wsId}`, desktopTurnId: id,
         isDesktopCurrent: () => bucket.busy && bucket.desktopTurnId === id } : undefined;
-    }, () => runPiProvider({
+    }, () => {
+      const args: PiRunArgs = {
         ctx: o.ctx,
         text: turnText,
         notification,
@@ -319,8 +328,10 @@ async function runTurnOwned(
         fileChanges,
         forceNewSession,
         openSessionFile: bucket.piSessionFile,
+        handoverSeeds: returningToCore ? coreHandoverSeeds(bucket.display, assistant.id, causationId) : undefined,
         onSessionCreated: (file) => {
-          bucket.piSessionFile = file;
+          if (returningToCore) handedOverPiFile = file;
+          else bucket.piSessionFile = file;
         },
         workspaceId: wsId,
         workspaceContext,
@@ -337,8 +348,8 @@ async function runTurnOwned(
           if (assistant.schedulerBackground && c === 'ui:bubble') return;
           if (p && typeof p === 'object') {
             const status = c === 'agent:context' ? o.getContextStatus(wsId) : undefined;
-            const extra = status ? { thinking: status.thinking, injection: status.injection } : {};
-            o.emit(c, { ...(p as object), ...extra, workspaceId: wsId });
+            const extra = status ? { thinking: status.thinking, injection: status.injection, harness: status.harness } : {};
+            o.emit(c, { ...(p as object), ...(external && status ? status : extra), workspaceId: wsId });
           } else {
             o.emit(c, p);
           }
@@ -351,15 +362,22 @@ async function runTurnOwned(
         // 插话切分（queueOps.sendNow steer）换 bucket.streamingAssistant 后，
         // provider 的流式 delta/终态章都落新占位；未切分时回落本回合占位
         getAssistant: () => bucket.streamingAssistant ?? assistant
-      }))
-    );
+      };
+      return external ? runExternalHarness(o, bucket, external, { ...args, workspaceContext, inputId: causationId })
+        : runPiProvider(args);
+    }));
+    if (returningToCore && !assistant.error && !assistant.aborted) {
+      if (!handedOverPiFile) throw new Error(t('未能保存调度的交接历史'));
+      bucket.schedulerSession?.persistMetadata(bucket.api, handedOverPiFile, true);
+      bucket.piSessionFile = handedOverPiFile;
+    }
     finishRecall(bucket,bucket.piSession,piRecallEpoch(bucket.piSession),assistant.id,!assistant.aborted&&!assistant.error&&bucket.streamingAssistant===assistant);
   } catch (e) {
     finishRecall(bucket,bucket.piSession,piRecallEpoch(bucket.piSession),assistant.id,false);
     const msg = (e as Error).message;
     // 插话切分后错误章落当前占位（终态可见），未切分即本回合占位
     (bucket.streamingAssistant ?? assistant).error = msg;
-    if (forceNewSession) bucket.resetPiOnNextSend = true;
+    if (initialReset) bucket.resetPiOnNextSend = true;
     o.invalidatePiSession(wsId);
     // B2 spike：超窗错误面可结构化识别（classifyContextOverflowMessage，模式移植
     // 自 pi-ai overflow.js）。pi 已在回合内自动做过一次 compact+重试（agent-session
@@ -387,6 +405,7 @@ async function runTurnOwned(
       try { endSchedulerDesktopTurn(o, bucket, wsId); }
       catch (error) { console.error('[orchestrator] desktop turn cleanup failed', error); }
     }
+    if (returningToCore && (assistant.aborted || assistant.error)) o.invalidatePiSession(wsId);
     if (fileChanges) {
       assistant.turnChanges = { ...fileChanges.summary, finalizing: true };
       o.emit('agent:message', { ...assistant, workspaceId: wsId });
@@ -434,7 +453,7 @@ async function runTurnOwned(
       toolCallCount: finalAssistant.toolCalls?.length ?? 0
     });
     if (assistant.turnChanges?.state === 'error' && !fileChanges) plan.retryDelayMs = null;
-    if (workbenchRemote) plan.retryDelayMs = null;
+    if (workbenchRemote || external) plan.retryDelayMs = null;
     if (finalAssistant.hostEvent === 'pending') plan.retryDelayMs = null; // Durable queue owns pre-consumption retry/backoff.
     if (assistant.schedulerBackground && bucket.queue.some(item => !item.host)) {
       plan.drainQueue = true;
@@ -582,7 +601,10 @@ export function stop(o: OrchestratorHost, workspaceId: string): { stopped: boole
   const assistantId = b.streamingAssistant?.id;
   // Stop remains synchronous and independent of audit I/O. This records the
   // request; only a terminal aborted projection proves cancellation settled.
-  abortPiTurn(workspaceId, b.piSession);
+  if (b.harnessAbort || o.harnesses?.[workspaceId]) {
+    if (b.streamingAssistant) b.streamingAssistant.aborted = true;
+    b.harnessAbort?.();
+  } else abortPiTurn(workspaceId, b.piSession);
   if (assistantId) void Promise.resolve().then(() => semanticOperationsFor(o.ctx, `orchestrator:${workspaceId}`, app.getPath('userData'), o.ctx.sessionLogs)
     .fact('scheduler.cancel-requested', assistantId, [assistantId], { requested: true }))
     .catch(error => console.error('[scheduler] cancellation request fact failed', workspaceId, error));

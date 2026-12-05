@@ -108,6 +108,7 @@ export interface OrchestratorHost {
   readonly models: Record<string, AgentModelSelection>;
   /** 每 ws 的调度思考档（agent-thinking.json 持久化；未写入=跟随默认） */
   readonly thinkings: Record<string, string>;
+  readonly harnesses: Record<string, import('../../../shared/harnessPicker').SchedulerHarnessSelection>;
   /** 每 ws 的回合级自动重试定时器（瞬态失败后延时重发；stop() 可取消待触发的） */
   readonly autoRetryTimers: Map<string, ReturnType<typeof setTimeout>>;
   /** 每 ws 连续瞬态失败的已自动重试次数（任一回合成功即清零） */

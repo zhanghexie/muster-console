@@ -431,6 +431,8 @@ export interface GuiSendImage {
 }
 
 export interface GuiRuntimeConnection {
+  /** A negotiated false lets a host prepare a fresh handover without attempting an unsupported resume. */
+  nativeResumeSupported?: boolean;
   events: AsyncIterable<GuiDriverStreamEvent>;
   getNativeConfig?(): NativeConfigState;
   refreshPermissionStrategy?(): Promise<void>;

@@ -7,6 +7,13 @@ import { resolveChatHistoryBounds } from '../../shared/chatHistory';
 import { isLegacyMailboxReply, isSchedulerBackgroundMessage, projectSchedulerForegroundMessage, schedulerConversationMessage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
 import type { ArchivedToolCallSummary, ChatDisplayPart, ChatMessage, ToolCallRecord } from '../../shared/types';
 
+export interface SchedulerHarnessCheckpoint {
+  key: string;
+  token?: string;
+  assistantId?: string;
+  handoverId?: string;
+}
+
 export type SchedulerSqliteSnapshot = {
   display: ChatMessage[];
   api: unknown[];
@@ -346,11 +353,35 @@ export class SchedulerSqliteStore {
     });
   }
 
-  writeMetadata(api: readonly unknown[], piSessionFile?: string): number {
+  readHarnessCheckpoint(): SchedulerHarnessCheckpoint | undefined {
+    const row = this.db.prepare("SELECT value FROM scheduler_meta WHERE key='harness_checkpoint'").get() as { value?: string } | undefined;
+    if (!row?.value) return undefined;
+    const value = JSON.parse(row.value) as SchedulerHarnessCheckpoint;
+    if (typeof value?.key !== 'string' || ['token', 'assistantId', 'handoverId'].some(key =>
+      Object.hasOwn(value, key) && typeof value[key as keyof SchedulerHarnessCheckpoint] !== 'string')) {
+      throw new Error('Invalid scheduler Harness checkpoint');
+    }
+    return value;
+  }
+
+  writeHarnessCheckpoint(checkpoint: SchedulerHarnessCheckpoint | undefined): number {
+    return this.transaction(() => {
+      this.setHarnessCheckpoint(checkpoint);
+      return this.bumpRevision(true);
+    });
+  }
+
+  private setHarnessCheckpoint(checkpoint: SchedulerHarnessCheckpoint | undefined): void {
+    if (checkpoint) this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('harness_checkpoint',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(json(checkpoint));
+    else this.db.prepare("DELETE FROM scheduler_meta WHERE key='harness_checkpoint'").run();
+  }
+
+  writeMetadata(api: readonly unknown[], piSessionFile?: string, discardHarnessCheckpoint = false): number {
     return this.transaction(() => {
       this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('api_json',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(json(api));
       if (piSessionFile === undefined) this.db.prepare("DELETE FROM scheduler_meta WHERE key='pi_session_file'").run();
       else this.db.prepare("INSERT INTO scheduler_meta(key,value) VALUES('pi_session_file',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(piSessionFile);
+      if (discardHarnessCheckpoint) this.setHarnessCheckpoint(undefined);
       return this.bumpRevision(true);
     });
   }

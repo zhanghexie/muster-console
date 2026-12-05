@@ -1,4 +1,7 @@
 import { t } from '../../shared/i18n';
+import { sameHarness } from '../../shared/harnessPicker';
+import { dispatchHarness, schedulerDriverIdentity } from '../agent/orchestrator/harnessIdentity';
+import { preflightRuntime } from '../runtime/preflight';
 import { createHmac, randomBytes } from 'node:crypto';
 import { app } from 'electron';
 import type { HarnessPickerAvailability, HarnessPickerCatalog, HarnessPickerIdentity, HarnessPickerModelIdentity, HarnessPickerRequest, SetModelConfigurationInput, SetModelConfigurationResult } from '../../shared/harnessPicker';
@@ -58,7 +61,7 @@ function sessionPickerIdentity(ctx: AppContext, session: SessionMeta): HarnessPi
   }
   const acpPresetId = runtimeId === 'acp' ? defaultAcpAgentId(session.piModeId, getAcpPresets(app.getPath('userData'))) : undefined;
   const match = listWorkerHarnesses(ctx).find(choice => choice.surface === 'gui' && choice.runtimeId === runtimeId && choice.acpPresetId === acpPresetId);
-  if (!match?.enabled) throw new Error(t('会话 Harness 已停用或配置已变化。'));
+  if (!match) throw new Error(t('会话 Harness 已停用或配置已变化。'));
   return { harnessId: match.harnessId, runtimeId, surface: 'gui', ...(acpPresetId ? { acpPresetId } : {}) };
 }
 
@@ -131,16 +134,22 @@ export async function readHarnessPickerCatalog(ctx: AppContext, request: Harness
   if ('dispatch' in request) await primePiCatalogSnapshot();
   const dispatch = 'dispatch' in request ? ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId) : undefined;
   if ('dispatch' in request && !dispatch) throw new Error(t('调度模型配置不可用。'));
-  const source = session?.source ?? await resolveLaunchModelSource(ctx.config.get(), dispatch?.source ?? ('source' in request ? request.source : {}));
-  const harness = session?.harness ?? (dispatch ? { harnessId: 'muster-core', runtimeId: 'pi', surface: 'gui' as const }
-    : readTargetConfig('harness' in request ? request.harness : undefined));
-  const environment = workerCatalogEnvironment(ctx, harness, !!dispatch);
+  const requestedHarness = 'harness' in request ? request.harness : undefined;
+  const harness = dispatch ? dispatchHarness(ctx, requestedHarness)
+    : session && requestedHarness === undefined ? session.harness : readTargetConfig(requestedHarness);
+  const current = session && sameHarness(session.harness, harness) ? session : undefined;
+  // A handover launches from the registered root, even if the source session works in a subdirectory.
+  const source = current?.source ?? await resolveLaunchModelSource(ctx.config.get(), session
+    ? { workspaceId: session.source.workspaceId, rootId: session.source.sourceRoot.rootId, rootsRevision: session.source.rootsRevision }
+    : dispatch?.source ?? ('source' in request ? request.source : {}));
+  const coreDispatch = !!dispatch && harness.runtimeId === 'pi';
+  const environment = workerCatalogEnvironment(ctx, harness, coreDispatch);
   let revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
   const physicalCwd = modelCatalogDirectory(source.sourceRoot.cwd);
   const assertCurrent = () => {
     signal.throwIfAborted();
     assertModelCatalogSourceCurrent(ctx.config.get(), source, physicalCwd);
-    if (workerCatalogEnvironment(ctx, harness, !!dispatch) !== environment || workerCatalogRevision(ctx, harness, source.sourceRoot.cwd) !== revision) throw new Error(t('模型目录已变化，请重新读取。'));
+    if (workerCatalogEnvironment(ctx, harness, coreDispatch) !== environment || workerCatalogRevision(ctx, harness, source.sourceRoot.cwd) !== revision) throw new Error(t('模型目录已变化，请重新读取。'));
     session?.assertCurrent();
     if (dispatch && 'dispatch' in request && ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId).expected !== dispatch.expected) {
       throw new Error(t('调度模型或工作区配置已变化，请重新读取。'));
@@ -148,23 +157,70 @@ export async function readHarnessPickerCatalog(ctx: AppContext, request: Harness
   };
   assertCurrent();
   const native = await readWorkerNativeCatalog(ctx, harness, source, { refresh: request.refresh === true, signal,
-    modelId: model?.modelId ?? session?.session.modelOverride?.modelId, dispatch: !!dispatch });
+    modelId: model?.modelId ?? current?.session.modelOverride?.modelId, dispatch: coreDispatch });
   if (request.refresh) revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
   assertCurrent();
-  const preview = model === undefined ? undefined : dispatch && 'dispatch' in request
-    ? ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId, model) : await pickerParameters(ctx, harness, source, native, model, session?.session);
+  const preview = model === undefined ? undefined : coreDispatch && 'dispatch' in request
+    ? ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId, model) : await pickerParameters(ctx, harness, source, native, model, current?.session);
+  const external = dispatch?.external && sameHarness(dispatch.external.harness, harness) ? dispatch.external : undefined;
   assertCurrent();
   return { catalog: { harness, source: modelCatalogScope(source), models: modelRows(native), defaultModel: identity(native.defaultRow),
     state: native.state === 'unknown' ? 'missing' : native.state, warning: native.warning ?? native.reason,
     parameterState: preview ? preview.warning ? 'unknown' : 'ready' : 'not-requested', parameters: preview?.parameters, parameterWarning: preview?.warning,
     canRefresh: !!native.catalogRuntime && native.catalogRuntime !== 'pi',
-    canSetModel: session ? (ctx.agentSessions?.getDriver(harness.runtimeId)?.modelOverridePolicy ?? getChatCapabilities(harness.runtimeId).modelOverridePolicy) !== 'unsupported'
+    canSetModel: current ? (ctx.agentSessions?.getDriver(harness.runtimeId)?.modelOverridePolicy ?? getChatCapabilities(harness.runtimeId).modelOverridePolicy) !== 'unsupported'
       : native.state !== 'unsupported',
-    ...(session ? { selectedModel: identity(session.session.modelOverride), selectedParameters: session.session.modelParameters ?? {},
-      sessionStamp: session.expected, commitStamp: stamp([session.expected, environment, revision]) } : {}),
-    ...(dispatch ? { selectedModel: dispatch.selectedModel, selectedParameters: dispatch.selectedParameters, sessionStamp: dispatch.expected, commitStamp: dispatch.expected } : {}) },
+    ...(session ? { currentHarness: session.harness, selectedModel: identity(current?.session.modelOverride),
+      selectedParameters: current?.session.modelParameters ?? {}, sessionStamp: session.expected } : {}),
+    ...(current ? { commitStamp: stamp([current.expected, environment, revision]) } : {}),
+    ...(dispatch ? { selectedModel: coreDispatch ? dispatch.selectedModel : external?.model ?? null,
+      selectedParameters: coreDispatch ? dispatch.selectedParameters : external?.parameters ?? {},
+      sessionStamp: dispatch.expected, commitStamp: coreDispatch ? dispatch.expected : stamp([dispatch.expected, harness, environment, revision]) } : {}) },
     ...(native.refreshed && native.catalogRuntime ? { updated: { runtimeId: native.catalogRuntime, agentId: native.catalogPreset } } : {}),
     ...(native.cleanupFailed ? { cleanupFailed: true } : {}) };
+}
+
+export async function setDispatchHarnessConfiguration(ctx: AppContext, workspaceId: string, modelInput: unknown,
+  options: import('../../shared/harnessPicker').SetDispatchModelConfigurationOptions): Promise<SetModelConfigurationResult> {
+  const orchestrator = ctx.orchestrator;
+  if (!orchestrator) return { ok: false, error: t('调度模型配置不可用。') };
+  try {
+    const harness = dispatchHarness(ctx, options.harness);
+    const model = parseModel(modelInput);
+    const parameters = parsePickerParameters(options.parameters);
+    if (harness.runtimeId === 'pi') return orchestrator.setPickerConfiguration(workspaceId, model, options);
+    const dispatch = orchestrator.getPickerConfiguration(workspaceId);
+    const source = await resolveLaunchModelSource(ctx.config.get(), dispatch.source);
+    const cwd = source.sourceRoot.cwd;
+    const environment = workerCatalogEnvironment(ctx, harness);
+    const revision = workerCatalogRevision(ctx, harness, cwd);
+    const physicalCwd = modelCatalogDirectory(cwd);
+    const assertCurrent = () => {
+      assertModelCatalogSourceCurrent(ctx.config.get(), source, physicalCwd);
+      dispatchHarness(ctx, harness);
+      const current = orchestrator.getPickerConfiguration(workspaceId);
+      if (stamp([current.expected, harness, workerCatalogEnvironment(ctx, harness), workerCatalogRevision(ctx, harness, cwd)]) !== options.expected) {
+        throw new Error(t('调度模型或工作区配置已变化，请重新选择。'));
+      }
+    };
+    if (stamp([dispatch.expected, harness, environment, revision]) !== options.expected) {
+      throw new Error(t('调度模型或工作区配置已变化，请重新选择。'));
+    }
+    const availability = await preflightRuntime(ctx, harness.runtimeId, { piModeId: harness.acpPresetId, modelOverride: model ?? undefined });
+    if (!availability.ok) throw new Error(availability.problems.map(item => item.message).join('；') || t('运行时不可用'));
+    const native = await readWorkerNativeCatalog(ctx, harness, source);
+    const preview = await pickerParameters(ctx, harness, source, native, model);
+    if (preview.requiresDescription) throw new Error(preview.warning);
+    for (const [id, value] of Object.entries(parameters)) {
+      if (!preview.parameters.some(control => control.descriptor.id === id && control.descriptor.options.some(option => option.value === value))) {
+        throw new Error(preview.warning ?? t('该模型不支持所选参数 {{id}}。', { id }));
+      }
+    }
+    const { runtimeId, piModeId } = schedulerDriverIdentity(ctx, harness);
+    await ctx.agentSessions?.validateLaunchModel(runtimeId, cwd, model ?? undefined, piModeId);
+    await orchestrator.commitExternalHarness(workspaceId, { harness, model, parameters }, assertCurrent);
+    return { ok: true, applied: 'immediate' };
+  } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
 }
 
 export async function setPickerModelConfiguration(ctx: AppContext, request: SetModelConfigurationInput): Promise<SetModelConfigurationResult> {

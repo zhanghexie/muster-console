@@ -2,6 +2,8 @@
 
 正式中心由 `KnowledgeCenter` / `KnowledgePanel` 提供，沿用左栏记忆入口；记忆子系统会话位于调度 `AgentFloat` 的正文底部面板中。两处职责分别是知识浏览/来源/删除与按需后台整理的可见转录。存储与自动决策见 [记忆系统](memory-system.md)，实施边界见 优化方案。
 
+调度切换到外部 Harness 后，记忆对话的模型菜单继续使用本工作区的 Core 配置。调度引擎选择与接续规则见 [调度会话存储](scheduler-session-storage.md#交互调度切换-harness)。
+
 ## 中心五个入口
 
 | 入口 | 内容 |

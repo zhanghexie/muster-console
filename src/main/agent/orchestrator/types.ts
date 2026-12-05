@@ -45,6 +45,9 @@ export interface WsAgentBucket {
   questionVisibilityRevision?: number;
   api: unknown[];
   piSession: PiSessionHandle | null;
+  harnessAbort?: () => void;
+  harnessCleanupFailed?: string;
+  harnessUsage?: import('../../agentSession/types').GuiContextUsage | null;
   /**
    * 当前回合流式 assistant 占位的引用：startTurn/retry 置位、收口 finally 清空、
    * 插话切分（queueOps.sendNow）换新。piProvider 经 getAssistant 间接层取它落

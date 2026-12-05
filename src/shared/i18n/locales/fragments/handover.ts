@@ -1,5 +1,16 @@
 /** User-facing handover errors; the generated handover document remains protocol data. */
 export const frag: Record<string, string> = {
+  '当前调度 Harness 暂不支持手动压缩': 'Manual compaction is unavailable for the current scheduler Harness.',
+  '当前 Harness 不支持图片输入': 'The current Harness does not support image input.',
+  '请切回 Muster Core 后继续此计划': 'Switch to Muster Core to continue this plan.',
+  '请在模型与参数中设置当前 Harness 的思考强度': 'Use Model and parameters to set reasoning for the current Harness.',
+  '未能保存调度的交接历史': 'The scheduler handover history could not be saved.',
+  '调度 Harness 请求权限': 'Scheduler Harness permission request',
+  '调度 Harness 连接结束，未确认回合完成。': 'The scheduler Harness disconnected before confirming turn completion.',
+  '调度 Harness 回收失败，请重启工作台后重试：{{message}}': 'The scheduler Harness could not close. Restart the workbench and try again. {{message}}',
+  '调度 Harness 配置无效。': 'Invalid scheduler Harness configuration.',
+  '继续交接': 'Continue handover',
+  '交接任务已排队': 'The handover is queued',
   '源会话附件包含链接或特殊文件，无法安全复制': 'Source session attachments contain links or special files and cannot be copied safely.',
   '源会话附件清单无效：{{name}}': 'Invalid source session attachment manifest: {{name}}',
   '第 {{n}} 条消息的图片数据不可用，无法完整生成交接文档': 'Image data for message {{n}} is unavailable; the handover document cannot be generated completely.',

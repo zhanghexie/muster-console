@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { attachmentDir } from '../../../src/main/attachments/service';
-import { beginHandoverSubmission, discardHandoverDraft, finishHandoverSubmission, prepareCanvasHandover, renderGuiHandover } from '../../../src/main/handover/documents';
+import { beginHandoverSubmission, discardHandoverDraft, finishHandoverSubmission, prepareCanvasHandover, prepareSchedulerHandover, renderGuiHandover, schedulerHandoverMessages } from '../../../src/main/handover/documents';
 import { applyLocaleSetting } from '../../../src/shared/i18n';
 import { deleteSessionHandover, existingHandoverDirectory, sweepOrphanHandovers, withHandoverReadAccess } from '../../../src/main/handover/paths';
 import { additionalExecutionDirectories, captureWorkspaceExecutionContext } from '../../../src/main/workspaceExecutionContext';
@@ -267,4 +267,34 @@ it('Claude CLI 读取原生记录，损坏或缺失时明确失败', async () =>
     fs.unlinkSync(file);
     await expect(prepareCanvasHandover(f.ctx, source, f.userData)).rejects.toThrow(/无法读取/);
   } finally { if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = original; }
+});
+
+it('prepares a switch for an empty GUI source without changing the canvas requirement', async () => {
+  const f = fixture();
+  const draft = await prepareCanvasHandover(f.ctx, f.source, f.userData, { allowEmptyGui: true });
+  expect(draft.lockedTask).toContain('共 0 轮');
+  expect(fs.existsSync(draft.documentPath)).toBe(true);
+  await discardHandoverDraft(f.userData, draft.id);
+  expect(fs.existsSync(draft.documentPath)).toBe(false);
+});
+
+it('shares only earlier visible scheduler messages in a handover to a new engine', async () => {
+  const f = fixture();
+  const messages = [
+    { id: 'u', content: 'Prior instruction', role: 'user' as const, createdAt: 1 },
+    { id: 'host', content: 'Host private activity', role: 'assistant' as const, createdAt: 2, schedulerBackground: true as const },
+    { id: 'q', content: 'Queued instruction', role: 'user' as const, createdAt: 3, queued: true },
+    { id: 'a', content: 'Prior response', role: 'assistant' as const, createdAt: 4 },
+    { id: 'current', content: 'Current instruction', role: 'user' as const, createdAt: 5 },
+    { id: 'answer', content: '', role: 'assistant' as const, createdAt: 6 }
+  ];
+  const history = schedulerHandoverMessages(messages, 'answer', 'current');
+  expect(history.map(message => message.id)).toEqual(['u', 'a']);
+  const snapshot = await prepareSchedulerHandover(f.userData, f.source, history);
+  const contents = fs.readFileSync(snapshot.overview.documentPath, 'utf8');
+  expect(contents).toContain('Prior instruction');
+  expect(contents).toContain('Prior response');
+  expect(contents).not.toMatch(/Host private activity|Queued instruction|Current instruction/);
+  expect(schedulerHandoverMessages(messages, 'answer', 'notification-without-user-bubble').map(message => message.id))
+    .toEqual(['u', 'a', 'current']);
 });

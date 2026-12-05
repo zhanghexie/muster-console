@@ -66,6 +66,7 @@ export interface ChatHarnessModelCatalog {
  * 视图读出后喂给 Composer 的 chatStatus prop；动作走 ChatSurface 对应方法。
  */
 export interface ChatStatusInfo {
+  harness?: import('./harnessPicker').HarnessPickerIdentity;
   /** Trusted source scope for delegation references created by the dispatcher composer. */
   workerRoutingScope?: import('./workerRouting').WorkerRoutingScope;
   /** 展示名；空串 = 不显示模型按钮 */
@@ -143,7 +144,7 @@ export interface ChatSurfaceCaps {
   /** 手动压缩上下文（/compact）：Composer 才列命令、才拦截输入 */
   manualCompact?: boolean;
   /** Override the model picker scope when a purpose surface delegates model changes to a workspace. */
-  modelPickerTarget?: { dispatch: { workspaceId: string } } | { sessionId: string };
+  modelPickerTarget?: { dispatch: { workspaceId: string; selectHarness?: true } } | { sessionId: string };
 }
 
 export interface ChatEngineSlashCommand {
@@ -320,7 +321,7 @@ export interface ChatSurfaceActions {
   setThinking?(level: string | null): Promise<{ ok: boolean; error?: string }>;
   setModelParameter?(id: string, value: string | null): Promise<{ ok: boolean; error?: string }>;
   setModel?(model: ChatModelSelection | null): void;
-  setModelConfiguration?(input: Omit<SetModelConfigurationInput, 'sessionId'>): Promise<SetModelConfigurationResult>;
+  setModelConfiguration?(input: Omit<SetModelConfigurationInput, 'sessionId'> & { harness?: import('./harnessPicker').HarnessPickerIdentity }): Promise<SetModelConfigurationResult>;
   /** 切模成功后的回调（清用量/刷新显示） */
   onModelSwitched?(): void;
   reloadCodexCatalog?(): Promise<void>;

@@ -27,21 +27,32 @@ test('交接快照绑定新会话，取消草稿和删除会话分别清理文�
 const fs = require('node:fs');
 const readline = require('node:readline');
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
+const qwen = process.argv[2] === 'qwen';
+const availableModels = [{ modelId:'fixture-default', name:'Fixture default' }, { modelId:'fixture-next', name:'Fixture Qwen Next' }];
+let currentModelId = 'fixture-default';
 readline.createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line); if (msg.id == null) return;
   if (msg.method === 'initialize') return send({ jsonrpc:'2.0', id:msg.id, result:{ protocolVersion:1, agentCapabilities:{loadSession:false}, authMethods:[] } });
-  if (msg.method === 'session/new') return send({ jsonrpc:'2.0', id:msg.id, result:{ sessionId:'fake-' + process.pid } });
+  if (msg.method === 'session/new') return send({ jsonrpc:'2.0', id:msg.id, result:{ sessionId:'fake-' + process.pid,
+    ...(qwen ? { models:{currentModelId, availableModels} } : {}) } });
+  if (qwen && msg.method === 'session/set_model') {
+    currentModelId = msg.params.modelId;
+    return send({ jsonrpc:'2.0', id:msg.id, result:{} });
+  }
   if (msg.method === 'session/prompt') {
     fs.appendFileSync(process.env.HANDOVER_TEST_LEDGER, JSON.stringify(msg.params.prompt) + '\n');
-    send({ jsonrpc:'2.0', method:'session/update', params:{ sessionId:msg.params.sessionId, update:{ sessionUpdate:'agent_message_chunk', content:{type:'text',text:'ready'} } } });
+    send({ jsonrpc:'2.0', method:'session/update', params:{ sessionId:msg.params.sessionId, update:{ sessionUpdate:'agent_message_chunk',
+      content:{type:'text',text:qwen ? 'ready: ' + currentModelId : 'ready'} } } });
     return send({ jsonrpc:'2.0', id:msg.id, result:{stopReason:'end_turn'} });
   }
   send({ jsonrpc:'2.0', id:msg.id, error:{code:-32601,message:'unsupported'} });
 });
 `);
-  fs.writeFileSync(path.join(bin, process.platform === 'win32' ? 'dsh.cmd' : 'dsh'), process.platform === 'win32'
-    ? `@echo off\r\n"${process.execPath}" "${agent}" %*\r\n`
-    : `#!/bin/sh\nexec "${process.execPath}" "${agent}" "$@"\n`, { mode: 0o755 });
+  for (const name of ['dsh', 'qwen']) {
+    fs.writeFileSync(path.join(bin, process.platform === 'win32' ? `${name}.cmd` : name), process.platform === 'win32'
+      ? `@echo off\r\n"${process.execPath}" "${agent}" ${name} %*\r\n`
+      : `#!/bin/sh\nexec "${process.execPath}" "${agent}" ${name} "$@"\n`, { mode: 0o755 });
+  }
   const registry = JSON.parse(fs.readFileSync(path.join(repoRoot, 'src/main/runtime/builtins/registry.json'), 'utf8'));
   for (const entry of registry.runtimes) entry.enabled = entry.id === 'acp';
   fs.writeFileSync(path.join(userData, 'agent-runtimes/registry.json'), JSON.stringify(registry));
@@ -158,6 +169,61 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       }
     }, { timeout: 15_000 }).toBe(true);
     await expect.poll(() => fs.existsSync(path.dirname(documentPath)), { timeout: 30000 }).toBe(false);
+    await win.keyboard.press('Escape');
+    await expect(win.getByRole('dialog', { name: '全局看板' })).toHaveCount(0);
+    await win.evaluate(id => window.api.sessions.select(id), sourceId);
+    const chat = win.locator(`.agent-chat-view[data-session-id="${sourceId}"]`);
+    const modelTrigger = chat.getByRole('button', { name: '模型与参数' });
+    const sessionPicker = win.getByRole('dialog', { name: '模型与参数' });
+    const dialog = win.getByRole('dialog', { name: '新建任务' });
+    const selectQwen = async (refresh = false) => {
+      await modelTrigger.click();
+      await expect(sessionPicker.getByRole('tab', { name: 'DeepSeek', exact: true })).toHaveAttribute('aria-selected', 'true');
+      await sessionPicker.getByRole('tab', { name: 'Qwen Code', exact: true }).click();
+      const modelStage = sessionPicker.getByRole('button', { name: '模型', exact: true });
+      if (await modelStage.isVisible()) await modelStage.click();
+      const model = sessionPicker.getByRole('option', { name: 'Fixture Qwen Next' });
+      if (refresh) await sessionPicker.getByRole('button', { name: '刷新模型目录' }).click();
+      await model.click();
+      await expect(model).toHaveAttribute('aria-selected', 'true');
+      await expect(sessionPicker.getByRole('searchbox')).toBeInViewport({ ratio: 0.9 });
+    };
+    await selectQwen(true);
+    await win.screenshot({ path: info.outputPath('session-shared-harness-picker.png'), animations: 'disabled' });
+    await sessionPicker.getByRole('button', { name: '继续交接' }).click();
+    await expect(dialog.getByRole('textbox', { name: '本次任务' })).toBeVisible();
+    await expect(dialog.getByText('GUI · Qwen Code · Fixture Qwen Next')).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '选择 Harness 和模型' })).toHaveCount(0);
+    await expect(dialog.getByRole('button', { name: '关闭新建任务' })).toBeFocused();
+    await expect(dialog).toHaveAttribute('data-mp-stage', 'in');
+    await win.screenshot({ path: info.outputPath('session-harness-handover.png'), animations: 'disabled' });
+    await dialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(modelTrigger).toBeFocused();
+    await expect.poll(() => fs.readdirSync(handoverRoot)).toEqual([]);
+    await expect(chat.locator('[data-mid="old-assistant-2"]')).toBeVisible();
+
+    await win.evaluate(() => window.api.themes.activate('light'));
+    await expect(win.locator('html')).toHaveAttribute('data-theme', 'light');
+    await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      window.setMinimumSize(480, 620);
+      window.setSize(480, 760);
+    });
+    await selectQwen();
+    await win.screenshot({ path: info.outputPath('session-shared-harness-picker-light-narrow.png'), animations: 'disabled' });
+    await sessionPicker.getByRole('button', { name: '继续交接' }).click();
+    await expect(dialog.getByText('GUI · Qwen Code · Fixture Qwen Next')).toBeVisible();
+    await win.screenshot({ path: info.outputPath('session-harness-handover-light-narrow.png'), animations: 'disabled' });
+    await dialog.getByRole('button', { name: '开始任务' }).click();
+    const sessionList = () => win.evaluate(async () => (await window.api.sessions.list()).sessions);
+    await expect.poll(async () => (await sessionList()).find(session => session.piModeId === 'qwen')).toMatchObject({
+      runtime: 'acp', piModeId: 'qwen', modelOverride: { providerId: 'acp', modelId: 'fixture-next' }
+    });
+    const resumedId = (await sessionList()).find(session => session.piModeId === 'qwen')!.id;
+    const resumedChat = win.locator(`.agent-chat-view[data-session-id="${resumedId}"]`);
+    await expect(resumedChat.getByText('ready: fixture-next')).toBeVisible({ timeout: 30000 });
+    expect((await sessionList()).find(session => session.id === sourceId)?.piModeId).toBe('deepseek');
   } catch (error) {
     if (app) await (await app.firstWindow()).screenshot({ path: info.outputPath('failure.png') }).catch(() => {});
     throw error;

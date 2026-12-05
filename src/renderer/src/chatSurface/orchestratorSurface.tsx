@@ -1075,12 +1075,14 @@ export class OrchestratorChatStore {
     if (!wsId || !this.wsGen.has(wsId)) return; // dead key 不重建（U3）
     const { workspaceId: _w, thinking, ...status } = p;
     const previous = this.context.get(wsId);
-    if (thinking || (previous && (previous.provider !== status.provider || previous.modelId !== status.modelId))) {
+    if (thinking || (previous && (previous.provider !== status.provider || previous.modelId !== status.modelId ||
+        previous.harness?.harnessId !== status.harness?.harnessId))) {
       this.contextSeq.set(wsId, (this.contextSeq.get(wsId) ?? 0) + 1);
     }
     this.context.set(wsId, status);
     // 用量快照可能不带 thinking：保留已装载的档，避免 chip 被回合推送抹掉
-    if (thinking) this.thinking.set(wsId, thinking);
+    if (status.harness && status.harness.runtimeId !== 'pi') this.thinking.delete(wsId);
+    else if (thinking) this.thinking.set(wsId, thinking);
     this.notify();
   };
 }
@@ -1122,6 +1124,7 @@ function statusOf(
   if (!modelLabel && !c.workerRoutingScope) return null;
   return {
     modelLabel,
+    harness: c.harness,
     ...(c.workerRoutingScope ? { workerRoutingScope: c.workerRoutingScope } : {}),
     ...(c.provider ? { providerId: c.provider } : {}),
     modelId: c.modelId,
@@ -1214,7 +1217,8 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
     notes: true,
     presets: false,
     localCommands: true,
-    manualCompact: true
+    manualCompact: true,
+    modelPickerTarget: { dispatch: { workspaceId: wsId, selectHarness: true } }
   };
   const surface: ChatSurface = {
     sessionId: wsId,
@@ -1343,8 +1347,8 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
           return r;
         });
       },
-      setModelConfiguration: async ({ model, expected, parameters }) => {
-        const result = await window.api.chat.switchModel(model, wsId, { expected, parameters });
+      setModelConfiguration: async ({ model, expected, parameters, harness }) => {
+        const result = await window.api.chat.switchModel(model, wsId, { expected, parameters, ...(harness ? { harness } : {}) });
         if (!result.ok || !result.applied) return { ok: false, error: result.error || t('模型切换失败') };
         store.refreshContext(wsId);
         if (result.applied === 'next-turn') reportOrchestratorFeedback(t('下一轮生效'));
