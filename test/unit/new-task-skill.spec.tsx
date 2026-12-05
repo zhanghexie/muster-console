@@ -26,7 +26,7 @@ it.each([false, true])('在选定根查找技能并按启动目标插入技能�
   enterTask(box, '/skill:art');
   const option = await screen.findByRole('option', { name: /article/ });
   expect(currentApiMock().mockOf('agent.listSkills')).toHaveBeenCalledWith('ws', path ? 'qwen-cli' : 'pi-gui', undefined, 'selected');
-  if (path) fireEvent.mouseDown(option);
+  if (path) fireEvent.click(option);
   else fireEvent.keyDown(box, { key: 'Enter' });
   expect(box.querySelector('.composer-token-label')?.textContent).toBe('/skill:article');
   fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true });
@@ -63,7 +63,7 @@ it('从浮动命令菜单打开快捷短语，并返回同一输入框', async (
   renderTask(<TaskField save={vi.fn()}/>);
   const editor = screen.getByRole('textbox', { name: '任务' });
   enterTask(editor, '/quickInput');
-  fireEvent.mouseDown(await screen.findByRole('option', { name: /quickInput/ }));
+  fireEvent.click(await screen.findByRole('option', { name: /quickInput/ }));
   const phrases = await screen.findByRole('dialog', { name: '快捷短语' });
   expect(phrases.closest('.agent-composer')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '取消命令' }));

@@ -34,8 +34,8 @@ async function mount(runtime: 'pi' | 'acp') {
 it('Core keeps its entry visible and puts the switch inside the permission panel', async () => {
   const user = userEvent.setup();
   const { api, id } = await mount('pi');
-  const entry = screen.getByRole('button', { name: '权限模式' });
-  expect(entry.textContent).toContain('完全访问');
+  const entry = screen.getByRole<HTMLButtonElement>('button', { name: '权限模式' });
+  expect(entry.title || entry.textContent).toContain('完全访问');
   expect(screen.queryByRole('switch')).toBeNull();
   await user.click(entry);
   const panel = screen.getByRole('dialog', { name: '权限模式' });
@@ -52,7 +52,7 @@ it('Core keeps its entry visible and puts the switch inside the permission panel
   await user.click(entry);
   await user.click(screen.getByRole('switch', { name: '配置权限' }));
   expect(screen.queryByRole('menuitemradio')).toBeNull();
-  expect(entry.textContent).toContain('完全访问');
+  expect(entry.title || entry.textContent).toContain('完全访问');
   await user.keyboard('{Escape}');
   expect(screen.queryByRole('switch')).toBeNull();
   expect(entry.isConnected).toBe(true);

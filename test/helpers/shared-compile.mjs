@@ -68,6 +68,14 @@ module.exports.WebSocketServer = ws.WebSocketServer;
   fs.writeFileSync(path.join(ajvDir, 'package.json'), JSON.stringify({ name: 'ajv', main: 'index.cjs' }));
   fs.writeFileSync(path.join(ajvDir, 'index.cjs'), `module.exports = require(${JSON.stringify(require.resolve('ajv'))});\n`);
 
+  // Fixtures outside the checkout still use the real parser and archive packages.
+  for (const name of ['jsonc-parser', 'smol-toml', 'yaml', 'fflate']) {
+    const directory = path.join(tmpDir, 'node_modules', name);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(path.join(directory, 'package.json'), JSON.stringify({ exports: './index.mjs' }));
+    fs.writeFileSync(path.join(directory, 'index.mjs'), `export * from ${JSON.stringify(import.meta.resolve(name))};\n`);
+  }
+
   // Extension snapshot publishing uses the same native no-overwrite primitive.
   const koffiDir = path.join(tmpDir, 'node_modules', 'koffi');
   fs.mkdirSync(koffiDir, { recursive: true });

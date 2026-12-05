@@ -36,6 +36,7 @@ npm run test:audit                # 全仓扫描、CSS/架构/打包静态守卫
 node test/i18n-coverage.mjs --audit # 扩展扫描主进程/共享层中文，需人工区分用途
 npm run test:unit -- confirm-dialog # 指定组件 spec
 node test/run.mjs codex-driver    # 按文件名过滤离线专项
+npm run build                     # 干净检出先生成全量夹具所需的 Electron 产物
 npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + 组件全套
 ```
 
@@ -279,7 +280,7 @@ PR 和 `main` 推送先由 `scripts/ci-test-scope.mjs` 比对 PR 合并基线或
 | 变更 | 触发的检查 |
 | --- | --- |
 | 桌面源码、根依赖、桌面构建或测试 | Windows、macOS、Linux 的有界测试、类型检查和构建 |
-| `apps/mobile/` 的代码、依赖、测试或资产 | 手机 Jest、类型检查和 Android 工具回归 |
+| `apps/mobile/` 的代码、依赖、测试或资产 | 手机 Jest、类型检查和 Android 工具回归。Jest 使用 React Native 测试环境的 `fetch` |
 | `apps/mobile-signaling/` 的代码、依赖或测试 | 信令单测和类型检查 |
 | 共享 Markdown 代码、工作区图标或 `build/icon.png` | 桌面和手机 |
 | `packages/mobile-protocol/` 或共用 CI 范围配置 | 桌面、手机和信令 |

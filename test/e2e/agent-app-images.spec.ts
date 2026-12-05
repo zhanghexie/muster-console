@@ -39,7 +39,7 @@ test('相册通过真实手机界面导入、显示和重启恢复', async () =>
     expect(boot.ok, JSON.stringify(boot)).toBe(true);
     await expect.poll(async () => (await win.evaluate(() => window.api.workspaces.list())).activeWorkspaceId).toBe('phone-test');
     await expect.poll(async () => (await win.evaluate(() => window.api.extensions.snapshot('phone-test')))
-      .listing.global.find(item => item.id === 'daily-report')?.status, { timeout: 30_000 }).toBe('approved');
+      .listing.global.find(item => item.id === 'daily-report'), { timeout: 30_000 }).toMatchObject({ status: 'installed', enabled: true });
     await expect(win.getByTestId('confirm-mask')).toHaveCount(0);
     const installed = await win.evaluate(() => window.api.agentApps.snapshot('phone-test'));
     expect(installed.apps.some(item => item.definition.id === 'example-photo-album')).toBe(true);

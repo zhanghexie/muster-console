@@ -9,7 +9,7 @@
     "ios": "expo run:ios",
     "android": "expo run:android",
     "typecheck": "tsc --noEmit",
-    "test": "jest --runInBand",
+    "test": "node scripts/run-tests.mjs",
     "test:update-release": "node --test scripts/android-release.test.mjs scripts/android-launcher.test.mjs scripts/android-device-acceptance.test.mjs",
     "manifest:android": "node scripts/android-release.mjs",
     "release:android": "node scripts/android-direct-release.mjs"

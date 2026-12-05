@@ -197,6 +197,9 @@ try {
   const appModule = { exports: {} };
   const overrides = {
     electron: { app: {}, dialog: {} },
+    'node:path': path,
+    'node:url': { pathToFileURL },
+    '../../../packages/mobile-protocol/wire': {},
     '../systemShortcuts': { sendSystemShortcut: () => {} },
     '../frameBackdropFiles': {},
     '../../shared/frameBackdrop': {},

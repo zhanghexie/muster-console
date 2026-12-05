@@ -22,7 +22,7 @@ const boundaries = [
   [/agentSession[\\/]host[\\/]modelParameters\.ts$/, `export const parameterSnapshot=async()=>({values:{}});`],
   [/agentSession[\\/]host[\\/]readStateTrack\.ts$/, `export const takeReadStateHint=()=>null;`],
   [/agent[\\/]skillInject\.ts$/, `export const prepareEngineSkillText=async(text,options)=>{globalThis.__routingRequests.push({text,...options});return {text:'expanded:'+options.target, injectedIds:[]}}; export const skillTurnBook=()=>({beginTurn:()=>({}),current:()=>({}),injectedOf:()=>[],noteInjected:()=>{},endTurn:()=>{}});`],
-  [/workspaceExecutionContext\.ts$/, `export const captureWorkspaceExecutionContext=()=>({roots:[],mappings:[]}); export const assertWorkspaceExecutionContextCurrent=()=>{};`],
+  [/workspaceExecutionContext\.ts$/, `export const captureWorkspaceExecutionContext=()=>({roots:[],mappings:[]}); export const assertWorkspaceExecutionContextCurrent=()=>{}; export const pathInExecutionDirectories=()=>false;`],
   [/git[\\/]worktreeTaskOperation\.ts$/, `export const assertTaskWorktreeOperationIdle=()=>{};`],
   [/memory[\\/]runtime\.ts$/, `export const flushBeforeCompaction=async()=>{}; export const getMemoryService=()=>undefined,resolveMemoryWorkspaceRoot=()=>undefined;`],
   [/agentSession[\\/]host[\\/]fileChanges\.ts$/, `export const beginFileChanges=async()=>{},finishFileChanges=()=>{},markFileChangeExecution=()=>{},liveTurnRepository=()=>undefined;`],

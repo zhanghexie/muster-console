@@ -174,7 +174,7 @@ describe('中栏层级路径面包屑', () => {
 
     const current = document.querySelector('.center-pane-crumb.is-current');
     expect(current).toBeTruthy();
-    expect(current?.getAttribute('aria-current')).toBe('true');
+    expect(current?.getAttribute('aria-current')).toBe('page');
     // 末级不是按钮（无回跳动作）
     expect(current?.tagName).toBe('SPAN');
 

@@ -12,7 +12,7 @@ const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'skill-opera
 const electron = path.join(temp, 'node_modules/electron'); fs.mkdirSync(electron, { recursive: true });
 fs.writeFileSync(path.join(electron, 'package.json'), JSON.stringify({ type: 'module', main: 'index.mjs' }));
 fs.writeFileSync(path.join(electron, 'index.mjs'), `
-export const ipcMain = {handle() {}, on() {}}; export const app = {getPath: () => ${JSON.stringify(temp)}};
+export const ipcMain = {handle() {}, on() {}}; export const app = {getPath: () => ${JSON.stringify(temp)}, once() {}};
 export const dialog = {}; export const shell = {}; export const nativeImage = {}; export const clipboard = {};
 export class BrowserWindow {} export class WebContentsView {} export class Notification {}
 `);
