@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: muster-android-beta-publication
   cancel-in-progress: false
@@ -43,7 +47,24 @@ jobs:
           distribution: temurin
           java-version: '21'
       - name: Install the pinned Android build tools
-        run: sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+        run: |
+          sdk_root="$ANDROID_HOME"
+          if [[ -z "$sdk_root" || ! -x "$sdk_root/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdk_root="$RUNNER_TEMP/muster-android-sdk"
+            unpacked=$(mktemp -d "$RUNNER_TEMP/android-tools.XXXXXX")
+            curl --fail --silent --show-error --location --retry 3 \
+              https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip \
+              --output "$unpacked/commandlinetools.zip"
+            printf '%s  %s\n' 4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583 \
+              "$unpacked/commandlinetools.zip" | sha256sum --check --status
+            unzip -q "$unpacked/commandlinetools.zip" -d "$unpacked"
+            mkdir -p "$sdk_root/cmdline-tools" "$sdk_root/licenses"
+            mv "$unpacked/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+            printf '%s\n' 24333f8a63b6825ea9c5514f83c2829b004d1fee > "$sdk_root/licenses/android-sdk-license"
+          fi
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --install \
+            'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1' </dev/null
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
       - name: Check Android and mobile code
         working-directory: apps/mobile
         run: |
