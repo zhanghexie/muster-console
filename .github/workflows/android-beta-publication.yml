@@ -1,0 +1,149 @@
+name: Android Beta publication
+run-name: Publish Android 0.1.0-beta.1
+
+on:
+  push:
+    branches:
+      - codex/android-beta-0.1.0-beta.1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: muster-android-beta-publication
+  cancel-in-progress: false
+
+env:
+  SOURCE_COMMIT: cbe7e2491dc9eecff3b820ca0c75f4fb79693882
+  MUSTER_MOBILE_VERSION_NAME: 0.1.0-beta.1
+  MUSTER_ANDROID_VERSION_CODE: '1'
+  ANDROID_RELEASE_TAG: android-v0.1.0-beta.1
+  ANDROID_SIGNER_SHA256: 5e56ee19a83069a961beb3dc04b8b01f3b1d40698efe37f845c0b4199910cd7a
+
+jobs:
+  package:
+    name: Build and verify the signed APK
+    if: github.repository == 'zhanghexie/muster-console'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      apk_sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install the pinned Android build tools
+        run: sdkmanager --install 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1'
+      - name: Check Android and mobile code
+        working-directory: apps/mobile
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run test:update-release
+          npm test
+      - name: Build the APK from the desktop release source
+        working-directory: apps/mobile
+        env:
+          EXPO_NO_DOTENV: '1'
+          MUSTER_ANDROID_UPDATE_URL: ''
+          MUSTER_ANDROID_BETA_UPDATE_URL: ''
+        run: |
+          npm run prebuild -- --platform android
+          cd android
+          printf '\nandroid.buildTypes.release.signingConfig = null\n' >> app/build.gradle
+          ./gradlew :app:assembleRelease --no-daemon --console=plain
+      - name: Sign with the approved repository certificate
+        env:
+          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+        run: |
+          test -n "$MAC_CSC_LINK" && test -n "$MAC_CSC_KEY_PASSWORD"
+          umask 077
+          signer_dir=$(mktemp -d "$RUNNER_TEMP/muster-android-signer.XXXXXX")
+          trap 'rm -f "$signer_dir/release.p12"; rmdir "$signer_dir"' EXIT
+          printf '%s' "$MAC_CSC_LINK" | tr -d '[:space:]' | base64 --decode > "$signer_dir/release.p12"
+          unset MAC_CSC_LINK
+          mkdir -p "$RUNNER_TEMP/android-release"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$signer_dir/release.p12" --ks-type PKCS12 \
+            --ks-pass env:MAC_CSC_KEY_PASSWORD \
+            --v4-signing-enabled false \
+            --out "$RUNNER_TEMP/android-release/Muster-Android-$MUSTER_MOBILE_VERSION_NAME.apk" \
+            apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+      - name: Verify signature, package identity, runtime and alignment
+        id: verify
+        run: |
+          apk="$RUNNER_TEMP/android-release/Muster-Android-$MUSTER_MOBILE_VERSION_NAME.apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          java apps/mobile/scripts/VerifyAndroidElfAlignment.java "$apk"
+          "$tools/aapt" list "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+          grep -Fx assets/index.android.bundle "$RUNNER_TEMP/apk-entries.txt"
+          grep -Fx classes.dex "$RUNNER_TEMP/apk-entries.txt"
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            for lib in libhermesvm.so libreactnative.so libjingle_peerconnection_so.so; do
+              grep -Fx "lib/$abi/$lib" "$RUNNER_TEMP/apk-entries.txt"
+            done
+          done
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          "$tools/aapt" dump permissions "$apk" > "$RUNNER_TEMP/apk-permissions.txt"
+          if grep -Eq '^application-debuggable|^application-testOnly' "$RUNNER_TEMP/apk-badging.txt" ||
+             grep -Fq android.permission.REQUEST_INSTALL_PACKAGES "$RUNNER_TEMP/apk-permissions.txt"; then
+            echo 'Unexpected debug mode, test mode, or APK installation permission.'
+            exit 1
+          fi
+          APK_PATH="$apk" node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { appendFileSync } from 'node:fs';
+          import { inspectAndroidReleaseApk } from './apps/mobile/scripts/android-release.mjs';
+
+          const result = await inspectAndroidReleaseApk({ apk: process.env.APK_PATH, previousVersionCode: 0 });
+          assert.equal(result.versionName, process.env.MUSTER_MOBILE_VERSION_NAME);
+          assert.equal(result.versionCode, Number(process.env.MUSTER_ANDROID_VERSION_CODE));
+          assert.equal(result.signerSha256, process.env.ANDROID_SIGNER_SHA256);
+          appendFileSync(process.env.GITHUB_OUTPUT, 'sha256=' + result.sha256 + '\n');
+          console.log(JSON.stringify(result));
+          JS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: muster-android-beta
+          path: ${{ runner.temp }}/android-release/*.apk
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish the verified Android Beta
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: muster-android-beta
+          path: ${{ runner.temp }}/android-release
+      - name: Upload, verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_APK_SHA256: ${{ needs.package.outputs.apk_sha256 }}
+        run: node scripts/publish-android-beta.mjs "$RUNNER_TEMP/android-release/Muster-Android-$MUSTER_MOBILE_VERSION_NAME.apk"
