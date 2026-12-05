@@ -48,13 +48,13 @@ function tool(id: string, result: string, status: ToolCallRecord['status'] = 'ok
   return { id, name: 'sessions.list', arguments: '{"workspace":"demo"}', result, status };
 }
 
-it('keeps the native Harness checkpoint across reopen and replaces it atomically with a Core pointer', () => {
+it.each([{}, { promptDigest: 'confirmed-scheduler-guidance' }])('keeps the native Harness checkpoint across reopen and replaces it atomically with a Core pointer (%j)', guidance => {
   const dir = root();
   const empty = { display: [], api: [] };
   const active = open(dir, 'handoff', empty);
   active.recordMessage(message('prior', 'Native response'));
   active.persistMetadata([], 'old.pi');
-  const checkpoint = { key: 'engine-selection', token: 'native-session', assistantId: 'prior' };
+  const checkpoint = { key: 'engine-selection', token: 'native-session', assistantId: 'prior', ...guidance };
   active.setHarnessCheckpoint(checkpoint);
   active.close();
   const resumed = open(dir, 'handoff', empty);

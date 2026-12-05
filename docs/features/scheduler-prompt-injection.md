@@ -2,7 +2,7 @@
 
 当前工具发现、提示词分段、注入登记、压缩和轮级可见性。设计历史见 zcode-adoption-plan；当前宿主工具契约见 [tool-discovery.md](tool-discovery.md)。
 
-交互调度选用外部 Harness 时注册同一组可执行调度工具，通过原生适配器接收调度指引、工作区事实和回合前缀。历史切换使用登记在注入清单的 `scheduler.turn-prefix.harness-handover` 和 `scheduler.tool-schema.handover-history`。交接文档按需读取，近轮正文提供简短的接续线索。调度工具权限及工作区身份仍由宿主执行器校验，引擎的文件和命令权限由原生协议处理。见 [调度会话存储](scheduler-session-storage.md#交互调度切换-harness)。
+交互调度选用外部 Harness 时注册同一组可执行调度工具。调度角色、规约、工具索引和目录事实使用 `scheduler.turn-prefix.harness-context`，在新原生会话或说明变化时通过 `<muster_host_context source="automatic">` 附在当轮输入后。宿主核对实际发出的文本，成功结算后随原生会话标识保存说明摘要。同一原生会话续聊沿用该回执，回合专属事件、提醒和读信前缀按各自条件投递。历史切换使用 `scheduler.turn-prefix.harness-handover` 和 `scheduler.tool-schema.handover-history`。交接文档按需读取，近轮正文提供接续线索。调度工具权限及工作区身份由宿主执行器校验，引擎的文件和命令权限由原生协议处理。见 [调度会话存储](scheduler-session-storage.md#交互调度切换-harness)。
 
 ## 后台回合的可见性
 

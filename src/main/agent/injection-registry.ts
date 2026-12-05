@@ -103,6 +103,8 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: 'host.apps.run 提供调度自身应用的查询、命令与声明式安装；使用说明仅指向 ~/.muster/skills/apps/SKILL.md。身份来自可信工具作用域，无 UI 参数。src/main/capabilities/catalog/agentApps.ts。' },
   { id: 'apps.notification', target: 'scheduler', channel: 'event-wake', mode: 'conditional', survivesCompact: false,
     note: '应用记录与 outbox 同事务保存，复用持久投递账本和空闲准入；PI 原生 custom message 直接提供有界内容、处理提示及可调用参数。会话仅显示数量提示；外部正文是数据，处理提示不能扩大权限。投递前重验来源/授权/已处理状态。src/main/agentApps/notifications.ts + messages/hostNotifications.ts。' },
+  { id: 'scheduler.turn-prefix.harness-context', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '外部调度 Harness 在建立原生会话或调度说明变更时，将角色、行为规约、工具索引与目录范围附在本轮输入后。宿主核对实际发送文本和成功回执，在原生续聊绑定内登记说明摘要。src/main/agent/orchestrator/nativeHarness.ts。' },
   { id: 'scheduler.turn-prefix.harness-handover', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '外部 Harness 首次接续时读取程序生成的调度交接历史，提示提供文件索引和按行读取工具。只交接前台已发送正文，由登记的调度角色继续当前任务。src/main/handover/documents.ts + agent/orchestrator/nativeHarness.ts。' },
   { id: 'scheduler.tool-schema.handover-history', target: 'scheduler', channel: 'tool-schema', mode: 'conditional', survivesCompact: false,

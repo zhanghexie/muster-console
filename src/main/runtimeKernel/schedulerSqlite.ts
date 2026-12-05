@@ -12,6 +12,8 @@ export interface SchedulerHarnessCheckpoint {
   token?: string;
   assistantId?: string;
   handoverId?: string;
+  /** Hash of the scheduler guidance confirmed in this native conversation. */
+  promptDigest?: string;
 }
 
 export type SchedulerSqliteSnapshot = {
@@ -357,8 +359,8 @@ export class SchedulerSqliteStore {
     const row = this.db.prepare("SELECT value FROM scheduler_meta WHERE key='harness_checkpoint'").get() as { value?: string } | undefined;
     if (!row?.value) return undefined;
     const value = JSON.parse(row.value) as SchedulerHarnessCheckpoint;
-    if (typeof value?.key !== 'string' || ['token', 'assistantId', 'handoverId'].some(key =>
-      Object.hasOwn(value, key) && typeof value[key as keyof SchedulerHarnessCheckpoint] !== 'string')) {
+    const optionalFields = ['token', 'assistantId', 'handoverId', 'promptDigest'] as const;
+    if (typeof value?.key !== 'string' || optionalFields.some(key => Object.hasOwn(value, key) && typeof value[key] !== 'string')) {
       throw new Error('Invalid scheduler Harness checkpoint');
     }
     return value;

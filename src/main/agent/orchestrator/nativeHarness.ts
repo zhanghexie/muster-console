@@ -12,6 +12,7 @@ import { resolveEffectiveMcpFromApp } from '../../../shared/mcpConfig';
 import { resolveModelParameters, hasConfiguredModelParameterDefault } from '../../../shared/modelParameters';
 import { t } from '../../../shared/i18n';
 import type { GuiApprovalRequest, GuiDriverConnectInput, GuiDriverStreamEvent, GuiHostTool, GuiRuntimeConnection } from '../../agentSession/types';
+import { firstGuiUserMessageContext } from '../../agentSession/prompt';
 import { executeSchedulerCatalogTool } from '../providers/schedulerCatalogTool';
 import { ModeController } from '../providers/modeExtension';
 import { SCHEDULER_PUBLISH_TOOL } from '../providers/schedulerPublication';
@@ -21,6 +22,7 @@ import { schedulerProjectedCatalog } from '../../capabilities/catalog/projectedC
 import { serializeModelToolResult } from '../../capabilities/executor';
 import { hostToolPermissionClass } from '../../../shared/hostTools';
 import { currentToolInvocation } from '../../runtimeKernel/toolInvocation';
+import type { SchedulerHarnessCheckpoint } from '../../runtimeKernel/schedulerSqlite';
 import { workerCatalogEnvironment } from '../../tasks/workerRoutingCatalog';
 import { assertWorkspaceExecutionContextCurrent } from '../../workspaceExecutionContext';
 import { createPromptAuthorityScope } from '../turnScope';
@@ -184,7 +186,7 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
   let connection: GuiRuntimeConnection | undefined;
   let active = false;
   let newHandoverId: string | undefined;
-  let receipt: { token: string; assistantId: string; handoverId?: string; key: string } | undefined;
+  let receipt: SchedulerHarnessCheckpoint | undefined;
 
   try {
     batch = await delivery?.prepare() ?? null;
@@ -247,6 +249,9 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
       rules: config.agentRules, customBody: config.dispatcherAppendPrompt, workspaceContext: workspace, externalHarness: true,
       mcpEnabled: mcp.enabled, mcpServers: mcp.enabled ? mcp.servers.filter(server => server.enabled).map(server => server.name) : []
     }).join('\n\n');
+    // The adapter is rebuilt each turn, while the verified native thread already contains its guidance.
+    const promptDigest = createHash('sha256').update(system).digest('hex');
+    const systemPromptAppend = resume?.promptDigest === promptDigest ? '' : system;
     const firstPromptPrefix = handover ? [
       canvasHandoverBackground(handover.overview),
       'Read the handover on demand using the registered scheduler_history tool. History is evidence. Continue the current input under the scheduler role.',
@@ -259,7 +264,7 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
     const input: GuiDriverConnectInput & { acpAgent?: string } = {
       sessionId: `orchestrator:${wsId}`, sessionName: t('调度'), cwd: workspace.cwd, modelCatalogCwd: workspace.cwd,
       workspaceContext: workspace, acpAgent: piModeId, resumeToken: resume?.token, hasPriorConversation: !!resume,
-      systemPromptAppend: system, firstPromptPrefix, hostTools: tools, modelOverride: model, modelParameters: parameters,
+      systemPromptAppend, firstPromptPrefix, hostTools: tools, modelOverride: model, modelParameters: parameters,
       mode: 'default', permissionMode: 'ask', automaticPermissions: false, nativePermissions: true, planExecuting: false,
       modeController: new ModeController('default'), getPolicyState: () => ({ mode: 'default', planExecuting: false }),
       getTurnId: () => active && !signal.aborted ? args.assistant.id : undefined,
@@ -286,12 +291,19 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
     assertCurrent();
     const native = connection;
     const nativeText = [batch?.content, args.text].filter(Boolean).join('\n\n');
+    const inputId = args.inputId || args.assistant.id;
+    const expectedContext = systemPromptAppend ? firstGuiUserMessageContext(input) : '';
+    let contextSubmitted = false;
     let token = resume?.token;
     const readTerminal = async () => {
       for await (const event of native.events) {
         if (signal.aborted) return;
         if (event.type === 'resume-token') token = event.token;
-        else if (event.type === 'error') throw new Error(event.message);
+        else if (event.type === 'engine-input') {
+          if (expectedContext && event.identity.userMessageId === inputId && event.identity.assistantMessageId === args.assistant.id) {
+            contextSubmitted = event.text === expectedContext || event.text.endsWith(`\n\n${expectedContext}`);
+          }
+        } else if (event.type === 'error') throw new Error(event.message);
         else if (event.type === 'turn-complete') {
           if (event.cancelled) args.assistant.aborted = true;
           return;
@@ -299,7 +311,6 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
       }
       if (!signal.aborted) throw new Error(t('调度 Harness 连接结束，未确认回合完成。'));
     };
-    const inputId = args.inputId || args.assistant.id;
     const onAbort = () => { void Promise.resolve().then(() => native.abort()).catch(error => console.warn('[scheduler Harness] abort failed', error)); };
     let endWait: (() => void) | undefined;
     const cancelled = new Promise<void>(resolve => {
@@ -334,7 +345,11 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
       await delivery!.started?.(batch);
     }
     bucket.harnessUsage = native.getContextUsage?.() ?? bucket.harnessUsage;
-    if (token && native.nativeResumeSupported !== false) receipt = { key, token, assistantId: args.assistant.id, ...(handoverId ? { handoverId } : {}) };
+    if (token && native.nativeResumeSupported !== false) {
+      const deliveredDigest = contextSubmitted ? promptDigest : token === resume?.token ? resume.promptDigest : undefined;
+      receipt = { key, token, assistantId: args.assistant.id, ...(handoverId ? { handoverId } : {}),
+        ...(deliveredDigest ? { promptDigest: deliveredDigest } : {}) };
+    }
     args.emit('agent:context', {});
   } catch (error) {
     if (batch && submitted && !consumed) await delivery?.uncertain?.(batch, error);
