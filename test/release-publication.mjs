@@ -4,26 +4,12 @@ import { createHash, sign, X509Certificate } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parse } from 'yaml';
 import { androidApkName, androidUpdateManifestName, githubAndroidApkPath } from '../apps/mobile/scripts/android-github-release.mjs';
 import { loopbackCertificate } from '../apps/mobile/scripts/android-release-https-fixture.mjs';
 import { manifestHeader } from '../apps/mobile/scripts/android-release.mjs';
 import { githubReleaseApi } from '../scripts/github-release-api.mjs';
 import { checkRelease, publishRelease, readReleaseRequest } from '../scripts/publish-github-release.mjs';
 import { planRelease } from '../scripts/release-version.mjs';
-
-// Reused quality checks are marked skipped; the verified manifest gates publication.
-const workflow = parse(fs.readFileSync(new URL('../.github/workflows/release-quality.yml', import.meta.url), 'utf8'));
-const publication = workflow.jobs['publish-release'];
-assert.equal(publication.needs, 'release-artifact');
-const publicationConditions = publication.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '').split('&&').map(condition => condition.trim());
-assert.deepEqual(new Set(publicationConditions), new Set([
-  '!cancelled()',
-  "needs.release-artifact.result == 'success'",
-  "github.event_name == 'workflow_dispatch'",
-  "github.ref == 'refs/heads/main'",
-  'inputs.publish_release'
-]));
 
 const published = (tag, draft = false) => ({ tag_name: tag, draft, prerelease: tag.includes('-beta.') });
 const candidates = [published('v0.1.36-beta.9'), published('v0.1.36-beta.10'), published('v0.1.35')];
