@@ -4,6 +4,7 @@ const applicationId = 'com.muster.mobile';
 const icon = '../../build/icon.png';
 const androidReleaseUrl = process.env.MUSTER_ANDROID_UPDATE_URL?.trim() ?? '';
 const androidBetaReleaseUrl = process.env.MUSTER_ANDROID_BETA_UPDATE_URL?.trim() ?? '';
+const githubUpdateRepository = process.env.MUSTER_ANDROID_UPDATE_GITHUB_REPOSITORY?.trim() ?? '';
 const androidVersion = process.env.MUSTER_ANDROID_VERSION_CODE?.trim() ?? '1';
 const versionCode = Number(androidVersion);
 const versionName = process.env.MUSTER_MOBILE_VERSION_NAME?.trim() ?? '0.1.0';
@@ -29,6 +30,10 @@ const stableUpdateUrl = validateAndroidUpdateUrl(androidReleaseUrl, 'MUSTER_ANDR
 const betaUpdateUrl = validateAndroidUpdateUrl(androidBetaReleaseUrl, 'MUSTER_ANDROID_BETA_UPDATE_URL');
 if (betaUpdateUrl && (!stableUpdateUrl || betaUpdateUrl.origin !== stableUpdateUrl.origin || betaUpdateUrl.href === stableUpdateUrl.href)) {
   throw new Error('The stable and Beta Android update manifests must have distinct URLs on the same HTTPS origin.');
+}
+if (githubUpdateRepository && (!/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(githubUpdateRepository) ||
+    stableUpdateUrl || betaUpdateUrl)) {
+  throw new Error('Set one Android update source. The GitHub repository must be in owner/repository form.');
 }
 const cameraPermission = '允许 Muster 扫描配对二维码，或拍摄要发送到已配对电脑的照片。';
 const localRanges = ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '::1'];
@@ -71,7 +76,7 @@ const config: ExpoConfig = {
     }],
     ['expo-camera', { cameraPermission, recordAudioAndroid: false }],
     ['expo-build-properties', { android: { usesCleartextTraffic: true } }],
-    ['./plugins/withAndroidUpdater', { releaseUrl: androidReleaseUrl, betaReleaseUrl: androidBetaReleaseUrl }],
+    ['./plugins/withAndroidUpdater', { releaseUrl: androidReleaseUrl, betaReleaseUrl: androidBetaReleaseUrl, githubUpdateRepository }],
     ['expo-splash-screen', { image: icon, imageWidth: 112, backgroundColor: '#F6F6F6', dark: { backgroundColor: '#141414' } }]
   ]
 };

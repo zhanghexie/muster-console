@@ -95,7 +95,7 @@ class UpdateManifestTest {
       val endpoint = releaseOrigin("https://updates.example.test/android/latest.jws")
       val release = parse(envelope)
       val identity = ApkDownloadIdentity(release, verifiedApkUrl(endpoint, release.apkPath))
-      cache.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(release, envelope))), endpoint)
+      cache.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(release, envelope)))) { verifiedApkUrl(endpoint, it.apkPath) }
       val restored = written["offer"] as String
       assertEquals(parse(envelope), parse(restored))
       assertEquals(8, written["highest"])
@@ -108,17 +108,17 @@ class UpdateManifestTest {
       assertFalse(replacement.partial.file.exists())
       replacement.partial.beginFull(identity, "\"original\"")
       replacement.partial.file.writeBytes(byteArrayOf(1, 2, 3))
-      replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(restored), restored))), endpoint)
+      replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(restored), restored)))) { verifiedApkUrl(endpoint, it.apkPath) }
       assertEquals(ApkResume(3L, "\"original\""), replacement.partial.begin(identity))
       val rollback = sign(payload().put("versionCode", 7))
       assertThrows(UpdateRejected::class.java) {
-        replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(rollback), rollback))), endpoint)
+        replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(rollback), rollback)))) { verifiedApkUrl(endpoint, it.apkPath) }
       }
       assertEquals(ApkResume(3L, "\"original\""), replacement.partial.begin(identity))
       assertEquals(envelope, written["offer"])
       assertEquals(1, commits)
       val newer = sign(payload().put("versionCode", 9))
-      replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(newer), newer))), endpoint)
+      replacement.remember(listOf(FeedOffer(UpdateChannel.STABLE, SignedUpdate(parse(newer), newer)))) { verifiedApkUrl(endpoint, it.apkPath) }
       assertFalse(replacement.partial.file.exists())
       assertEquals(2, commits)
     } finally { directory.deleteRecursively() }
@@ -189,7 +189,7 @@ class UpdateManifestTest {
     val beta = channelOffer(UpdateChannel.BETA, 12, "0.1.12-beta.1", "34".repeat(32))
     try {
       val cache = UpdateCache(preferences, directory)
-      assertEquals(beta.signed, cache.remember(listOf(stable, beta), endpoint))
+      assertEquals(beta.signed, cache.remember(listOf(stable, beta)) { verifiedApkUrl(endpoint, it.apkPath) })
       assertEquals(9, written["highest"])
       assertEquals(12, written["highest.beta"])
       assertEquals("beta", written["offerFeed"])
@@ -210,10 +210,10 @@ class UpdateManifestTest {
 
       val restored = UpdateCache(preferences, directory)
       val stableBelowBeta = channelOffer(UpdateChannel.STABLE, 11, "0.1.11")
-      assertEquals(stableBelowBeta.signed, restored.remember(listOf(stableBelowBeta), endpoint))
-      assertThrows(UpdateRejected::class.java) { restored.remember(listOf(stable), endpoint) }
+      assertEquals(stableBelowBeta.signed, restored.remember(listOf(stableBelowBeta)) { verifiedApkUrl(endpoint, it.apkPath) })
+      assertThrows(UpdateRejected::class.java) { restored.remember(listOf(stable)) { verifiedApkUrl(endpoint, it.apkPath) } }
       assertThrows(UpdateRejected::class.java) {
-        restored.remember(listOf(channelOffer(UpdateChannel.STABLE, 12, "0.1.12")), endpoint)
+        restored.remember(listOf(channelOffer(UpdateChannel.STABLE, 12, "0.1.12"))) { verifiedApkUrl(endpoint, it.apkPath) }
       }
       assertEquals(12, written["highest.beta"])
     } finally { directory.deleteRecursively() }

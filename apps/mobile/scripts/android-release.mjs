@@ -16,6 +16,7 @@ const directArmAndIntelAbi = ['armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64'];
 const requiredNativeLibraries = ['libhermesvm.so', 'libreactnative.so', 'libjingle_peerconnection_so.so'];
 const updateReceiver = 'expo.modules.musterandroidupdater.UpdateInstallReceiver';
 const stableUpdateMetadata = 'expo.modules.musterandroidupdater.RELEASE_URL';
+const githubUpdateMetadata = 'expo.modules.musterandroidupdater.GITHUB_REPOSITORY';
 const betaUpdateMetadata = 'expo.modules.musterandroidupdater.BETA_RELEASE_URL';
 
 export function validReleaseName(name) {
@@ -124,9 +125,17 @@ export function verifyApkUpdateChannels(tree, channelUrl, betaChannelUrl) {
   const elements = applicationElements(tree);
   const [stable, ...duplicateStable] = updateMetadataValues(elements, stableUpdateMetadata);
   const beta = updateMetadataValues(elements, betaUpdateMetadata);
-  if (stable !== channelUrl || duplicateStable.length ||
+  if (stable !== channelUrl || duplicateStable.length || (channelUrl && updateMetadataValues(elements, githubUpdateMetadata).length) ||
       (betaChannelUrl ? beta.length !== 1 || beta[0] !== betaChannelUrl : beta.length !== 0)) {
     throw new Error('APK must embed the planned direct update URLs.');
+  }
+}
+
+export function verifyApkGitHubRepository(tree, githubRepository) {
+  verifyApkUpdateChannels(tree);
+  const repositories = updateMetadataValues(applicationElements(tree), githubUpdateMetadata);
+  if (repositories.length !== 1 || repositories[0] !== githubRepository) {
+    throw new Error('APK must embed the planned GitHub update repository.');
   }
 }
 
@@ -156,7 +165,7 @@ export function verifyApkElfAlignment(apk, java) {
   throw new Error(detail ?? 'Unable to verify APK ELF alignment. Check that JAVA_HOME points to JDK 17 or later.');
 }
 
-export async function inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl, betaChannelUrl }) {
+export async function inspectAndroidReleaseApk({ apk, previousVersionCode, channelUrl, betaChannelUrl, githubRepository }) {
   const { aapt, apksigner, java, zipalign } = androidTools();
   const signedFile = resolve(apk);
   const apkBefore = statSync(signedFile);
@@ -165,10 +174,12 @@ export async function inspectAndroidReleaseApk({ apk, previousVersionCode, chann
   const verification = execute(java, ['-jar', apksigner, 'verify', '--min-sdk-version', '24', '--verbose', '--print-certs', signedFile],
     'Android APK signature verification failed.');
   const release = readVerifiedApkInfo(badging, verification, previousVersionCode);
-  if (channelUrl) {
+  if (channelUrl || githubRepository) {
+    if (channelUrl && githubRepository) throw new Error('Verify a single Android update source.');
     const tree = execute(aapt, ['dump', 'xmltree', signedFile, 'AndroidManifest.xml'], 'Unable to read the APK application metadata.');
     const permissions = execute(aapt, ['dump', 'permissions', signedFile], 'Unable to read the APK installation permissions.');
-    verifyApkUpdateChannels(tree, channelUrl, betaChannelUrl);
+    if (githubRepository) verifyApkGitHubRepository(tree, githubRepository);
+    else verifyApkUpdateChannels(tree, channelUrl, betaChannelUrl);
     if (!/^uses-permission: name='android\.permission\.REQUEST_INSTALL_PACKAGES'\r?$/m.test(permissions)) {
       throw new Error('APK must embed the Android install permission.');
     }

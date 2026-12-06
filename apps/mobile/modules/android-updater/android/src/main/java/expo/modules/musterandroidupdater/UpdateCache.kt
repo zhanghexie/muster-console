@@ -14,6 +14,7 @@ import java.security.cert.X509Certificate
 
 internal const val RELEASE_URL_METADATA = "expo.modules.musterandroidupdater.RELEASE_URL"
 internal const val BETA_RELEASE_URL_METADATA = "expo.modules.musterandroidupdater.BETA_RELEASE_URL"
+private const val GITHUB_REPOSITORY_METADATA = "expo.modules.musterandroidupdater.GITHUB_REPOSITORY"
 private val DEBUG_SUBJECT = Regex("(^|,)CN=Android Debug(,|$)", RegexOption.IGNORE_CASE)
 
 internal data class InstalledUpdateApp(
@@ -24,10 +25,14 @@ internal data class InstalledUpdateApp(
   val manifestUrl: URI?,
   val betaManifestUrl: URI? = null,
   val channel: UpdateChannel = UpdateChannel.STABLE,
+  val github: GitHubUpdateRepository? = null,
 ) {
-  val enabled: Boolean get() = certificate != null && manifestUrl != null
-  val canSwitchChannel: Boolean get() = enabled && betaManifestUrl != null
+  val enabled: Boolean get() = certificate != null && (manifestUrl != null || github != null)
+  val canSwitchChannel: Boolean get() = enabled && (betaManifestUrl != null || github != null)
   val signer: String get() = sha256(checkNotNull(certificate).encoded)
+
+  fun apkUrl(release: UpdateManifest): URI =
+    github?.apkUrl(release) ?: verifiedApkUrl(checkNotNull(manifestUrl), release.apkPath)
 
   fun feeds(): List<ManifestFeed> = buildList {
     if (manifestUrl != null) add(ManifestFeed(UpdateChannel.STABLE, manifestUrl))
@@ -46,9 +51,11 @@ internal fun installedUpdateApp(context: Context): InstalledUpdateApp {
   val rawUrl = app.metaData?.getString(RELEASE_URL_METADATA)
   val url = rawUrl?.let(::releaseOrigin)
   val beta = app.metaData?.getString(BETA_RELEASE_URL_METADATA)?.let { raw -> url?.let { configuredBetaManifest(it, raw) } }
-  val signer = if (url != null && app.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) certificate(info) else null
+  val github = app.metaData?.getString(GITHUB_REPOSITORY_METADATA)?.let(::GitHubUpdateRepository)
+  if (url != null && github != null) throw UpdateRejected("同一安装包只能使用一种更新源。")
+  val signer = if ((url != null || github != null) && app.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) certificate(info) else null
   val trusted = signer?.takeIf { validPermanentKey(it.publicKey) && !DEBUG_SUBJECT.containsMatchIn(it.subjectX500Principal.name) }
-  return InstalledUpdateApp(name, version(info), info.versionName.orEmpty(), trusted, url, beta)
+  return InstalledUpdateApp(name, version(info), info.versionName.orEmpty(), trusted, url, beta, github = github)
 }
 
 @Suppress("DEPRECATION")
@@ -103,14 +110,15 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
   fun parse(envelope: String, installed: InstalledUpdateApp): SignedUpdate {
     val certificate = installed.certificate ?: throw UpdateRejected("此安装渠道不提供应用内更新。")
     val release = parseVerifiedManifest(envelope, certificate.publicKey, installed.signer, installed.packageName)
-    verifiedApkUrl(checkNotNull(installed.manifestUrl), release.apkPath)
+    installed.apkUrl(release)
     return SignedUpdate(release, envelope)
   }
 
-  fun remember(offers: List<FeedOffer>, manifestUrl: URI): SignedUpdate {
+  fun remember(offers: List<FeedOffer>, apkUrl: (UpdateManifest) -> URI): SignedUpdate {
     val selected = newestChannelOffer(offers)
     offers.forEach { (feed, signed) -> enforceKnownRelease(signed.release, feed) }
     val signed = selected.signed
+    val identity = ApkDownloadIdentity(signed.release, apkUrl(signed.release))
     val editor = preferences.edit()
     var changed = false
     for ((feed, candidate) in offers) {
@@ -125,7 +133,7 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
       changed = true
     }
     if (changed && !editor.commit()) throw UpdateRejected("无法保存更新状态，请重试。")
-    partial.discardIfDifferent(ApkDownloadIdentity(signed.release, verifiedApkUrl(manifestUrl, signed.release.apkPath)))
+    partial.discardIfDifferent(identity)
     return signed
   }
 
@@ -161,10 +169,7 @@ internal class UpdateCache(private val preferences: SharedPreferences, cacheDir:
   }
 
   fun discardStalePartial(installed: InstalledUpdateApp, offered: SignedUpdate?) {
-    val endpoint = installed.manifestUrl
-    partial.discardIfDifferent(if (offered != null && endpoint != null) {
-      ApkDownloadIdentity(offered.release, verifiedApkUrl(endpoint, offered.release.apkPath))
-    } else null)
+    partial.discardIfDifferent(offered?.let { ApkDownloadIdentity(it.release, installed.apkUrl(it.release)) })
   }
 
   fun saveDownloaded(signed: SignedUpdate) {
