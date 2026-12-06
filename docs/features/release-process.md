@@ -116,7 +116,7 @@ gh run watch "$release_run_id" --repo "$GITHUB_REPOSITORY" --exit-status
 2. 桌面质量检查通过后，Windows NSIS、macOS Intel 和 Apple Silicon、Linux x64 AppImage 和 deb 各走一条打包路径。每条路径单独上传包含展开应用的 `smoke-app-*` 归档和包含安装包、blockmap、更新元数据的 `release-input-*`。冒烟只取对应架构的应用归档，Linux 分别跑 X11 和 Wayland。macOS 双架构和 Linux 两种包型的升级夹具与打包并行，Windows 冒烟启动已打包的应用。
 3. 联合发布的 `package-android` 在移动端检查通过后从同一提交构建 APK，与桌面检查和打包并行。它执行原生更新测试，核对签名、应用 ID、版本码、GitHub 仓库配置、四种 ABI 和 16 KiB 对齐。Android 版本码为此工作流的运行序号加一，已发布的手动安装版占用版本码 1。Release 记录 Android 版本码，发布校验拒绝旧运行覆盖新版本。系统授权和网络等真机验证按实际结果记录。
 4. `release-artifact` 等待桌面打包、冒烟、升级检查和选中的移动端结果。它下载各平台的 `release-input-*` 和已选 Android 更新资产，分别核对安装包和更新元数据，生成 SHA-256 的 `release-manifest.json`。发布任务接收清单内的安装包、blockmap、三个 `latest*.yml` 和 `android-update.jws`。桌面紧急发布选择 `desktop_only` 后，发布清单只列桌面文件。
-5. `publish-release` 在 GitHub 上创建草稿并上传文件，逐个核对 GitHub 回报的大小与 SHA-256。资产齐全后，创建或核对指向构建 SHA 的标签，再公开草稿。Beta 作为预发布，正式版设为 GitHub 的 Latest Release。公开写权限只在这个 job 使用。 [工作流](../../.github/workflows/release-quality.yml) · [桌面平台任务](../../.github/workflows/release-desktop-target.yml) · [上传脚本](../../scripts/publish-github-release.mjs)
+5. `publish-release` 以本次运行的发布清单验收成功为门禁，兼容上游已复用的质量检查。在 GitHub 上创建草稿并上传文件，逐个核对 GitHub 回报的大小与 SHA-256。资产齐全后，创建或核对指向构建 SHA 的标签，再公开草稿。Beta 作为预发布，正式版设为 GitHub 的 Latest Release。公开写权限只在这个 job 使用。 [工作流](../../.github/workflows/release-quality.yml) · [桌面平台任务](../../.github/workflows/release-desktop-target.yml) · [上传脚本](../../scripts/publish-github-release.mjs)
 
 确认整个 run 成功后核对 GitHub。确认 Release 公开、发布类型正确、标签指向这次 `main` SHA，发布说明与资产齐全。联合发布有 16 个公开文件，桌面单独发布有 14 个。正式版查询仓库的 `releases/latest`，应返回新正式标签。Beta 发布后核对稳定渠道，已有正式版时应返回原正式标签，首次 Beta 时该接口应返回无正式版。回报版本、发布链接、运行链接、验收范围和仍待真机验证的项目。首个支持 GitHub 更新的 Android 包需要从 GitHub 手动覆盖安装一次，之后从 App 的「应用更新」检查新版。
 

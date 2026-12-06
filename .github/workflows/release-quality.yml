@@ -457,7 +457,10 @@ jobs:
   publish-release:
     name: Publish verified GitHub Release
     needs: release-artifact
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release
+    # Quality checks reused from main can be skipped upstream of a successful manifest.
+    if: >-
+      !cancelled() && needs.release-artifact.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

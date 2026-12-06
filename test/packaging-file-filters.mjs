@@ -615,7 +615,13 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.equal(releaseInputs.release_channel.default, 'beta');
   assert.deepEqual(definition.permissions, { contents: 'read' });
   assert.equal(publish.needs, 'release-artifact');
-  assert.equal(publish.if, "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_release");
+  assert.equal(publish.if, [
+    '!cancelled()',
+    "needs.release-artifact.result == 'success'",
+    "github.event_name == 'workflow_dispatch'",
+    "github.ref == 'refs/heads/main'",
+    'inputs.publish_release'
+  ].join(' && '), 'publish after a verified manifest even when upstream quality checks were reused');
   assert.deepEqual(publish.permissions, { contents: 'write' });
   const bundleUpload = manifestSteps.find(step => step.with?.name === 'release-bundle');
   assert.equal(bundleUpload?.if, 'inputs.publish_release');
