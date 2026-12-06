@@ -224,6 +224,10 @@ export interface TaskDelegateResult {
 }
 
 export interface SessionMeta {
+  /** Set only by the host's expert-friend creation path. */
+  expertFriend?: import('./expertFriends').ExpertFriendProfile;
+  /** A scheduler now owns replies addressed to the previous expert parent. */
+  expertTakenOverFrom?: string;
   /** Archived CLI output, stored locally and omitted from the session list projection. */
   archiveTerminalText?: string;
   /** Registry owner kept solely so a detached worktree remains discoverable and cleanable. */
@@ -530,6 +534,8 @@ export type TaskSchedule =
 export type PromptTaskMode = 'headless' | 'terminal';
 
 export interface PromptTask {
+  /** Trusted owner of an expert's timer. Normal workspace timers omit this field. */
+  expertSessionId?: string;
   id: string;
   name: string;
   workspaceId: string;

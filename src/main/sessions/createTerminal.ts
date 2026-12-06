@@ -59,6 +59,8 @@ export type SessionServiceAgentSessions = {
 };
 
 export interface CreateTerminalOptions {
+  /** Internal expert creation. Public session creation never supplies this profile. */
+  expertFriend?: SessionMeta['expertFriend'];
   /** Host-owned route attempt and source recheck, outside the public IPC schema. */
   workerRouting?: SessionMeta['workerRouting'];
   assertRoutingCurrent?: () => void;
@@ -324,6 +326,7 @@ export async function createAgentTerminalSession(
     if (!opts.parentSessionId) return;
     const parent = ctx.sessions.find(s => s.id === opts.parentSessionId);
     if (!parent || parent.archived) throw new Error('父会话已归档或删除，不能创建子代理');
+    if (parent.expertFriend && parent.expertFriend.state !== 'active') throw new Error('The expert friend is paused or archived.');
     if (parent.workspaceId !== target.workspaceId) throw new Error('子代理必须与父会话位于同一工作区');
   };
   assertParentCurrent();
@@ -513,7 +516,7 @@ export async function createAgentTerminalSession(
     meta: opts.meta,
     hidden: opts.hidden
   });
-  const persistRoutedSession = !opts.hidden && opts.workerRouting ? ctx.persistStrict : undefined;
+  const persistBeforePublish = !opts.hidden && (opts.workerRouting || opts.expertFriend) ? ctx.persistStrict : undefined;
   const assertCreationCurrent = (): void => {
     assertParentCurrent();
     assertSessionTargetCurrent(ctx.config.get(), target);
@@ -540,12 +543,13 @@ export async function createAgentTerminalSession(
     if (configurePermissions !== undefined) session.configurePermissions = configurePermissions;
     if (cliLaunchOptions) session.cliLaunchOptions = { ...cliLaunchOptions };
     if (opts.workerRouting) session.workerRouting = structuredClone(opts.workerRouting);
+    if (opts.expertFriend) session.expertFriend = structuredClone(opts.expertFriend);
     if (opts.prepareGuiSession) {
       if (!ctx.isChatRuntime(runtime) || !opts.sourceSessionId) throw new Error('GUI fork preparation requires a source session');
       await opts.prepareGuiSession(session);
     }
     const register = () => { ctx.sessions.push(session); };
-    if (persistRoutedSession) await persistRoutedSession(assertCreationCurrent, rows => [...rows, session], register);
+    if (persistBeforePublish) await persistBeforePublish(assertCreationCurrent, rows => [...rows, session], register);
     else register();
   } catch (error) {
     if (taskCreation) {
@@ -568,7 +572,7 @@ export async function createAgentTerminalSession(
   }
   ctx.applySelectDisplay(session, opts.activate);
   if (!opts.hidden) {
-    if (!persistRoutedSession) ctx.persist();
+    if (!persistBeforePublish) ctx.persist();
     ctx.broadcast();
     ctx.usageStats?.recordSessionCreated('agent', runtime);
   }

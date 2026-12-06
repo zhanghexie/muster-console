@@ -18,7 +18,8 @@ export function createSchedulerDirectoryExtension(ctx: AppContext, context: Work
       const decision = decideToolCallPermission({ mode: 'default', planExecuting: false,
         engineToolName: event.toolName, input: event.input as Record<string, unknown>, cwd: context.cwd,
         workspaceContext: context, resolveFilePath: candidate => resolvePiToolPath(event.toolName, candidate, context.cwd),
-        allowSkillRead: candidate => canReadDiscoveredSkill(candidate, getSkills?.() ?? []),
+        allowSkillRead: candidate => canReadDiscoveredSkill(candidate, getSkills?.() ?? []) ||
+          ctx.cliInstructionReadAllowed?.(context.workspaceId, candidate) === true,
         hostToolIds: [], hostClassOf: () => 'edit' });
       if (decision.decision === 'deny') return { block: true, reason: decision.ruleReason ?? t('用户拒绝了本次工具调用') };
       if (decision.decision === 'prompt') {

@@ -126,6 +126,12 @@ async function sendInner(
    * 空闲开新回合/忙时 steer/steer 失败入队，三种路径都不产生 GuiChatMessage。
    */
   const messagingSession = host.ctx.sessions.get(sessionId);
+  if (messagingSession?.expertFriend) {
+    if (messagingSession.expertFriend.state !== 'active') return { ok: false, error: 'The expert friend is paused or archived.' };
+    if (!opts?.host && !opts?.fromInject && !opts?.nativeMessage) {
+      return { ok: false, error: 'Send assignment instructions through the workspace scheduler.' };
+    }
+  }
   if (opts?.workflowAssistantMessageId && (!opts.requireIdle || !opts.workerTask || !opts.fromInject ||
       !opts.messageId || messagingSession?.meta?.workflowAssistantMessageId !== opts.workflowAssistantMessageId)) {
     return { ok: false, error: 'Workflow continuation has no current host assignment.' };

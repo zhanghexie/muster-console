@@ -1,5 +1,11 @@
 /** 轨迹/聊天视图区词条（key = 中文原文） */
 export const frag: Record<string, string> = {
+  '专家朋友': 'Expert Friends',
+  '切换专家朋友': 'Switch expert friend',
+  '暂无专家朋友，可在调度对话中创建。': 'Ask the scheduler to create an expert friend.',
+  '关闭专家详情': 'Close expert details',
+  '关联会话与定时任务': 'Related sessions and timers',
+  '专家朋友从调度面板打开': 'Open Expert Friends from the scheduler panel',
   '空文本': 'Empty text',
   '空白文本': 'Whitespace only',
   '输入选项作答，或发送新消息': 'Enter an option to answer, or send a new message',

@@ -95,7 +95,7 @@ const SCHEDULER_RESIDENT_TOOL_IDS: readonly string[] = [
   'events.review', 'intent',
   // Run entries (actions enumerated in each entry's schema; usage detail lives in the domain skill)
   'browser.run', 'workflow.run', 'runtimes.run', 'automations.run', 'themes.run', 'dispatch.run',
-  'llm.run', 'extensions.run',
+  'llm.run', 'extensions.run', 'experts.run',
   // MCP relay
   ...MCP_RELAY_TOOL_IDS
 ];

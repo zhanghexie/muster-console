@@ -2,7 +2,7 @@ import { validateObserveMode } from '../../shared/sessionToolArgs';
 import { queryRuntimeState } from '../capabilities/hosts/awareness';
 import { readSessionHistory } from './history';
 import type { AppContext } from '../context';
-import { currentAgentSessionId } from '../agent/agentScope';
+import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../agent/agentScope';
 import { findSessions, matchFlexibleSessionId, sessionUsedAt } from '../../shared/sessionQuery';
 import { activeTurnMetrics, normalizePipelineSlowTurnMs } from '../../shared/pipelineStatus';
 import { clipObservationText, OBSERVE_TERMINAL_CHARS, sessionObservation } from '../../shared/sessionObservation';
@@ -43,16 +43,24 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   const sessionId = args.sessionId?.trim() || args.externalSessionId?.trim();
   const scheduler = sessionId === 'scheduler' || sessionId?.startsWith('orchestrator:');
   const schedulerWorkspaceId = sessionId?.startsWith('orchestrator:') ? sessionId.slice('orchestrator:'.length) : undefined;
+  const actor = currentAgentSessionId();
+  const expertWorkspaceId = !actor && isSchedulerInvocation() ? currentAgentWorkspaceId() : undefined;
+  const roster = () => [
+    ...ctx.sessions.list(),
+    ...(expertWorkspaceId ? ctx.sessions.listExpertFriends?.(expertWorkspaceId) ?? [] : [])
+  ];
   let target = sessionId && !scheduler ? ctx.sessions.get(sessionId) : undefined;
   if (sessionId && !scheduler && !target) {
-    const found = matchFlexibleSessionId(ctx.sessions.list(), sessionId);
+    const found = matchFlexibleSessionId(roster(), sessionId);
     if (found.kind === 'many') throw new Error(`会话定位不唯一：${sessionId}`);
     if (found.kind === 'one') target = ctx.sessions.get(found.id);
   }
+  if (target?.expertFriend && target.workspaceId !== expertWorkspaceId && actor !== target.id) {
+    throw new Error('The expert friend is outside the caller’s session directory.');
+  }
   if (sessionId && !target && !scheduler) throw new Error(`会话不存在: ${sessionId}`);
-  const actor = currentAgentSessionId();
   const workspaceId = args.workspaceId?.trim() || target?.workspaceId || schedulerWorkspaceId ||
-    (actor ? ctx.sessions.get(actor)?.workspaceId : undefined) || ctx.resolveBubbleWorkspaceId();
+    (actor ? ctx.sessions.get(actor)?.workspaceId : expertWorkspaceId) || ctx.resolveBubbleWorkspaceId();
   if (target && target.workspaceId !== workspaceId) throw new Error('目标会话不属于指定工作区');
   if (schedulerWorkspaceId !== undefined && schedulerWorkspaceId !== workspaceId) throw new Error('调度会话不属于指定工作区');
   const schedulerSnapshot = (includeReply: boolean, wsId = workspaceId) => {
@@ -91,7 +99,10 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
       ...(meta?.workflowAttemptId ? { attemptId: meta.workflowAttemptId } : {})
     } : undefined;
     const routing = s.workerRouting ? workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) : subagentLaunchReceipt(s, chat);
-    return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy), activeTurnMs: turn.activeTurnMs,
+    const expert = s.expertFriend;
+    return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy),
+      ...(expert ? { expertFriend: { specialty: expert.specialty, state: expert.state }, archived: expert.state === 'archived' } : {}),
+      activeTurnMs: turn.activeTurnMs,
       ...(workflow ? { workflow } : {}),
       ...(routing ? { routing } : {}),
       ...(explicitState ? { slowTurn: turn.slowTurn } : {}) };
@@ -127,9 +138,12 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   const offset = typeof args.offset === 'number' && Number.isFinite(args.offset) ? Math.max(0, Math.floor(args.offset)) : 0;
   const allWorkspaces = workspaceId === '*' || workspaceId === 'all';
   const workflowRunId = args.workflowRunId?.trim();
-  let rows = ctx.sessions.list().filter(s => !s.hidden && (allWorkspaces || s.workspaceId === workspaceId) && s.type === 'terminal' &&
-    (args.includeShell || s.launchKind !== 'shell') && (args.archivedOnly ? s.archived : args.includeArchived === true || !s.archived) &&
-    (workflowRunId === undefined || sessionWorkflowRunId(s) === workflowRunId));
+  let rows = roster().filter(s => {
+    const archived = s.expertFriend ? s.expertFriend.state === 'archived' : s.archived;
+    return !s.hidden && (allWorkspaces || s.workspaceId === workspaceId) && s.type === 'terminal' &&
+      (args.includeShell || s.launchKind !== 'shell') && (args.archivedOnly ? archived : args.includeArchived === true || !archived) &&
+      (workflowRunId === undefined || sessionWorkflowRunId(s) === workflowRunId);
+  });
   if (args.nameContains?.trim() || args.shortId?.trim() || args.worktreePath?.trim()) {
     rows = findSessions(rows, { name: args.nameContains, shortId: args.shortId, worktreePath: args.worktreePath }).matches;
   }

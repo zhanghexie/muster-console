@@ -88,6 +88,8 @@ export function ChatSurfaceView(props: {
   header?: React.ReactNode;
   /** Test/host-only replacement hook; purpose surfaces use the standard composer. */
   composerOverride?: React.ReactNode;
+  /** Viewing a dedicated host conversation retains its approval cards and omits input controls. */
+  viewOnly?: boolean;
   className?: string;
   /** false = 冻结最后一份实况（面板退出动画期间不再跟流） */
   live?: boolean;
@@ -786,12 +788,12 @@ export function ChatSurfaceView(props: {
           truncated={find.truncated}
         />
       ) : null}
-      <div className="agent-chat-composer-wrap" ref={composerWrapRef} {...(replaying ? { inert: '' } : {})}>
+      {!props.viewOnly && <div className="agent-chat-composer-wrap" ref={composerWrapRef} {...(replaying ? { inert: '' } : {})}>
         {!replaying && props.live !== false ? <ComposerInteractions key={surface.sessionId}
           scope={surface.sessionId} messages={s.messages as readonly (GuiChatMessage | ChatMessage)[]}
           scheduler={caps.surfaceKind === 'dispatch'} disabled={props.disabled} /> : null}
         {props.composerOverride ?? composer}
-      </div>
+      </div>}
     </div>
   );
 }

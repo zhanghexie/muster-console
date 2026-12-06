@@ -20,6 +20,7 @@ import {
 import { useWorkspaceSidebarCollapsed } from '../sidebarPreferences';
 import { MailEnvelopeViewport } from '../components/MailEnvelopeViewport';
 import { MemoryCuratorView } from '../components/MemoryCuratorView';
+import { ExpertFriendsPicker, ExpertFriendSheet, useExpertFriends } from './ExpertFriends';
 import { AgentPhone, PhoneIcon } from '../agentApps/AgentPhone';
 import { useAgentPhone } from '../agentApps/useAgentPhone';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
@@ -515,7 +516,8 @@ function AgentFloatInner({
   const memoryTriggerRef = useRef<HTMLButtonElement>(null), memorySheetRef = useRef<HTMLElement>(null);
   const memorySheetOpen = Boolean(shownChatId && memoryOpenByWorkspace[shownChatId] && panelReady);
   const memoryPresence = usePresence(memorySheetOpen);
-  const subsystemMounted = memoryPresence.mounted;
+  const expertView = useExpertFriends(shownChatId, panelReady);
+  const subsystemMounted = memoryPresence.mounted || expertView.sheet.presence.mounted;
   const memoryOpenRef = useRef(memorySheetOpen);
   const [dismissMemoryClick] = useScopedState([panelReady, shownChatId], () => ({ current: false }));
   memoryOpenRef.current = memorySheetOpen;
@@ -530,6 +532,7 @@ function AgentFloatInner({
   const toggleMemorySheet = (): void => {
     if (!shownChatId) return;
     if (memorySheetOpen) { closeMemorySheet(true); return; }
+    expertView.close();
     phone.controller.close();
     setMemoryVisited(previous => ({ ...previous, [shownChatId]: true }));
     setMemoryOpenByWorkspace(previous => ({ ...previous, [shownChatId]: true }));
@@ -537,6 +540,7 @@ function AgentFloatInner({
   useExternalEvent<void>(phone.controller.subscribeOpen, () => {
     if (!phoneWorkspaceId || overviewPresence.mounted) return;
     closeMemorySheet();
+    expertView.close();
     if (!chatWorkspaceIdRef.current) void setChatWorkspaceIdAndLoad(phoneWorkspaceId);
     // Only a new opening may reveal the scheduler. Closing its parent must not reopen it.
   });
@@ -545,7 +549,7 @@ function AgentFloatInner({
     phone.controller.close();
     if (restoreFocus) phoneTriggerRef.current?.focus({ preventScroll: true });
   });
-  const isMemoryInside = (target: EventTarget | null): boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-ws-overview-btn'));
+  const isMemoryInside = (target: EventTarget | null): boolean => target instanceof Node && Boolean(memorySheetRef.current?.contains(target) || memoryTriggerRef.current?.contains(target) || target instanceof Element && target.closest('.agent-phone-toggle,.agent-phone-panel,.agent-ws-overview-btn,.expert-friends-picker'));
   const consumeMemoryDismiss = (event: Event): void => { event.preventDefault(); event.stopPropagation(); };
   useDomEvent(panelReady ? document : null, 'pointerdown', (event: PointerEvent) => {
     dismissMemoryClick.current = false;
@@ -1122,10 +1126,15 @@ function AgentFloatInner({
                       <path d="M6.2 4A3 3 0 0 1 7 7m-4.2 2.3A3 3 0 0 1 6 10m-2.7 6.8A3 3 0 0 0 7 15m1.5 5.3A3 3 0 0 1 9 17m8.8-13A3 3 0 0 0 17 7m4.2 2.3A3 3 0 0 0 18 10m2.7 6.8A3 3 0 0 1 17 15m-1.5 5.3A3 3 0 0 0 15 17" />
                     </svg>
                   </button>
+                  <ExpertFriendsPicker view={expertView} onSelect={id => {
+                    closeMemorySheet();
+                    phone.controller.close();
+                    expertView.select(id);
+                  }} />
                   </div>
                   <SchedulerIdentity workspace={shownWs} />
                   <div className="agent-panel-tools-right">
-                  <button type="button" ref={phoneTriggerRef} className="agent-chat-clear-btn agent-phone-toggle" aria-label={phone.state.open ? t('收起手机应用') : t('打开手机应用')} title={t('调度的手机')} aria-expanded={phone.state.open} disabled={!panelReady} onClick={() => { closeMemorySheet(); if (phone.state.open) phone.controller.close(); else phone.controller.open(); }}><PhoneIcon/></button>
+                  <button type="button" ref={phoneTriggerRef} className="agent-chat-clear-btn agent-phone-toggle" aria-label={phone.state.open ? t('收起手机应用') : t('打开手机应用')} title={t('调度的手机')} aria-expanded={phone.state.open} disabled={!panelReady} onClick={() => { closeMemorySheet(); expertView.close(); if (phone.state.open) phone.controller.close(); else phone.controller.open(); }}><PhoneIcon/></button>
                   <button
                     type="button"
                     className="agent-chat-clear-btn agent-panel-side-right agent-panel-icon-btn"
@@ -1173,6 +1182,7 @@ function AgentFloatInner({
                   disabled={!panelReady || !memorySheetOpen} />
                 </section>
               </div> : null}
+              <ExpertFriendSheet view={expertView} />
               </div>
             </div>
           </aside>

@@ -31,6 +31,7 @@ import { UI_APP_EXTENSIONS_TOOL_DEFS } from './uiAppExtensions';
 import { DESKTOP_TOOL_DEFS } from './desktop';
 import { HOST_PANEL_DEFS } from './hostPanel';
 import { GITHUB_TOOL_DEFS } from './github';
+import { EXPERT_FRIENDS_RUN_DOMAIN } from './experts';
 import {
   buildRunToolDomain,
   RUN_TOOL_DOMAIN_SPECS,
@@ -116,6 +117,7 @@ export const RUN_TOOL_DOMAINS: readonly RunToolDomain[] = [
   DESKTOP_RUN_DOMAIN,
   PANEL_RUN_DOMAIN,
   GITHUB_RUN_DOMAIN,
+  EXPERT_FRIENDS_RUN_DOMAIN,
   SESSIONS_RUN_DOMAIN
 ];
 

@@ -119,6 +119,7 @@ export class MailboxWakes {
     // Plain shell terminals host no model; their letters can never be woken here.
     // Record the definite non-delivery instead of stranding them silently.
     const shellTarget = recipient.startsWith('orchestrator:') ? undefined : this.ctx.sessions.get(recipient);
+    if (shellTarget?.expertFriend?.state === 'paused') return;
     if (shellTarget && !shellTarget.archived && shellTarget.launchKind === 'shell') {
       const stranded = readAgentMessageLedger(root, workspaceId).messages.filter(m =>
         (m.to === recipient || m.to === 'scheduler' && recipient === `orchestrator:${workspaceId}`) &&
@@ -133,7 +134,8 @@ export class MailboxWakes {
       if (this.disposed || this.holds.has(JSON.stringify([recipient, workspaceId])) || !this.ctx.workspaces.list().some(w => w.id === workspaceId)) return false;
       if (recipient.startsWith('orchestrator:')) return true;
       const s = this.ctx.sessions.get(recipient);
-      return !!s && !s.archived && s.launchKind !== 'shell';
+      return !!s && !s.archived && s.launchKind !== 'shell' &&
+        (!s.expertFriend || s.expertFriend.state === 'active');
     };
     if (!eligible()) {
       // X2-F01: 投递后才归档/删除的目标永远不会被唤醒，信件若静默停格则寄件方
@@ -141,7 +143,7 @@ export class MailboxWakes {
       // 确定性 wakeError（transient 的 disposed/hold 状态不写，等真正的边沿再判）。
       if (!recipient.startsWith('orchestrator:') && !this.disposed && !this.holds.has(JSON.stringify([recipient, workspaceId]))) {
         const s = this.ctx.sessions.get(recipient);
-        const reason = s ? (s.archived ? '会话已归档，不再唤醒' : undefined) : '会话已删除，不再唤醒';
+        const reason = s ? (s.archived || s.expertFriend?.state === 'archived' ? '会话已归档，不再唤醒' : undefined) : '会话已删除，不再唤醒';
         if (reason) {
           const stranded = readAgentMessageLedger(root, workspaceId).messages.filter(m =>
             m.to === recipient && m.receipt === 'stored' && !m.read && !m.notifiedAt && !m.wakeError);

@@ -80,6 +80,15 @@ const SELF = { bind: 'self' } as const;
 const ACTOR = { bind: 'actor' } as const;
 
 const STATUS: HostToolMeta[] = [
+  // Only the expert connection projects automations.run. The actions retain permission classes.
+  def('automations.list', 'observe', 'read', NO_PRESETS),
+  def('automations.create', 'status', 'status', NO_PRESETS),
+  def('automations.update', 'status', 'status', NO_PRESETS),
+  def('automations.setEnabled', 'status', 'status', NO_PRESETS),
+  def('automations.delete', 'status', 'status', NO_PRESETS),
+  def('automations.runNow', 'status', 'status', NO_PRESETS),
+  def('experts.status', 'status', 'status', NO_PRESETS),
+  def('experts.workers', 'status', 'status', NO_PRESETS),
   def('sessions.setStatus', 'status', 'status', ALL_PRESETS, SELF),
   def('sessions.rename', 'status', 'status', ALL_PRESETS, SELF),
   def('sessions.requestIntegrate', 'status', 'status', ALL_PRESETS, SELF),

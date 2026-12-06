@@ -1262,6 +1262,42 @@ export class SessionsService {
     );
   }
 
+  listExpertFriends(workspaceId: string): SessionMeta[] {
+    return this.sessions.filter(session => session.workspaceId === workspaceId && session.expertFriend)
+      .map(session => this.project(session));
+  }
+
+  async updateExpertFriend(id: string, expected: NonNullable<SessionMeta['expertFriend']>,
+    profile: NonNullable<SessionMeta['expertFriend']>, name?: string): Promise<SessionMeta> {
+    const session = this.peek(id);
+    const validate = () => {
+      if (!session || this.peek(id) !== session || session.expertFriend !== expected) {
+        throw new Error('The expert friend changed. Read its current state and try again.');
+      }
+    };
+    await this.persister.flushStrict(validate, rows => rows.map(row => row === session
+      ? { ...row, expertFriend: profile, ...(name === undefined ? {} : { name }) } : row), () => {
+      session!.expertFriend = profile;
+      if (name !== undefined) session!.name = name;
+    });
+    this.broadcast();
+    return this.get(id)!;
+  }
+
+  async takeOverExpertWorker(expertId: string, workerId: string, workspaceId: string): Promise<SessionMeta> {
+    const worker = this.peek(workerId);
+    const validate = () => {
+      if (!worker || this.peek(workerId) !== worker || worker.parentSessionId !== expertId || worker.workspaceId !== workspaceId) {
+        throw new Error('The Worker is no longer assigned to this expert friend.');
+      }
+    };
+    const changes = { parentSessionId: undefined, orchestrated: true, expertTakenOverFrom: expertId };
+    await this.persister.flushStrict(validate, rows => rows.map(row => row === worker ? { ...row, ...changes } : row),
+      () => { Object.assign(worker!, changes); });
+    this.broadcast();
+    return this.get(workerId)!;
+  }
+
   /** Catalog / 扩展派活轮询：该区 terminal 列表 + 若 global active 不在区内则 null */
   listForAgent(workspaceId: string): { sessions: SessionMeta[]; activeId: string | null } {
     const sessions = this.listByWorkspace(workspaceId);
@@ -1747,7 +1783,7 @@ export class SessionsService {
 
   list(): SessionMeta[] {
     const closed = new Set(this.config.get().closedWorkspaces?.map(workspace => workspace.id));
-    return this.sessions.filter(s => !s.hidden && !s.retainedWorktreeOnly && (!s.workspaceId || !closed.has(s.workspaceId))).map(s => this.project(s));
+    return this.sessions.filter(s => !s.hidden && !s.expertFriend && !s.retainedWorktreeOnly && (!s.workspaceId || !closed.has(s.workspaceId))).map(s => this.project(s));
   }
 
   /** Hidden handoff sessions and their projected runtime status also own source folders. */
@@ -1922,6 +1958,7 @@ export class SessionsService {
     const s = this.peek(id);
     if (!s) throw new Error(t('会话不存在: {{id}}', { id }));
     if (s.hidden) throw new Error(t('临时会话不可选中'));
+    if (s.expertFriend) throw new Error(t('专家朋友从调度面板打开'));
     if (s.workspaceId && this.config.get().closedWorkspaces?.some(w => w.id === s.workspaceId)) throw new Error(t('工作区不存在'));
     if (s.archived) {
       if (this.applySelectDisplay(s, true) === 'show') {

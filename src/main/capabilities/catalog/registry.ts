@@ -23,6 +23,7 @@ import { DESKTOP_TOOL_DEFS } from './desktop';
 import { HOST_PANEL_DEFS } from './hostPanel';
 import { TURN_CHANGES_TOOL_DEFS } from './turnChanges';
 import { GITHUB_TOOL_DEFS } from './github';
+import { EXPERT_TOOL_DEFS } from './experts';
 
 /**
  * R3b extensions.run 同名冲突：入口名与域内原工具同名时，聚合里同名原 def 让位给 run
@@ -54,6 +55,7 @@ export const TOOL_DEFS: ToolDef[] = withoutInternalizedRunCollisions([
   ...THEMES_TOOL_DEFS,
   ...BROWSER_TOOL_DEFS,
   ...GITHUB_TOOL_DEFS,
+  ...EXPERT_TOOL_DEFS,
   ...RUN_TOOL_DEFS,
   ...CLI_RUN_TOOL_DEFS,
   ...TOOLS_MEMORY_INTENT_TOOL_DEFS,

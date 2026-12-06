@@ -20,6 +20,8 @@ import type { SessionMeta } from '../../src/shared/types';
 
 /** 全字段就位的会话：Required 编译期强制——SessionMeta 新增字段时本文件 typecheck 报错 */
 const BASE: Required<SessionMeta> = {
+  expertFriend: { specialty: '界面交互', functions: ['调度面板'], references: [], avatarId: 'pixel', state: 'active' },
+  expertTakenOverFrom: 'expert-1',
   archiveTerminalText: 'Archived output',
   retainedWorktreeOnly: false,
   worktreeCleanupPending: false,

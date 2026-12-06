@@ -405,6 +405,12 @@ const api = {
     diff: (target: import('../shared/turnChanges').TurnChangeTarget, file: string): Promise<{ ok: boolean; diff?: string; error?: string }> => ipcRenderer.invoke('turnChanges:diff', { target, file }),
     revert: (target: import('../shared/turnChanges').TurnChangeTarget): Promise<import('../shared/turnChanges').TurnRevertResult> => ipcRenderer.invoke('turnChanges:revert', target)
   },
+  expertFriends: {
+    list: (workspaceId: string): Promise<import('../shared/expertFriends').ExpertFriendSummary[]> =>
+      ipcRenderer.invoke('expertFriends:list', workspaceId),
+    detail: (workspaceId: string, expertId: string): Promise<import('../shared/expertFriends').ExpertFriendDetails> =>
+      ipcRenderer.invoke('expertFriends:detail', workspaceId, expertId)
+  },
   agentSession: {
     describeNativeConfig: (args: { runtimeId: string; presetId?: string; source: { workspaceId: string; rootId: string; rootsRevision?: number; cwd?: string }; refresh?: boolean }):
       Promise<import('../shared/nativeSessionConfig').NativeConfigSnapshot | null> => ipcRenderer.invoke('agentSession:describeNativeConfig', args),

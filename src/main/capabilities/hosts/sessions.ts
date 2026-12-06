@@ -51,6 +51,7 @@ import {
 } from '../../../shared/agentMessage';
 import { deliverAgentMessage } from '../../messages/deliver';
 import { sendInterruptMail } from '../../messages/interrupt';
+import { withExpertWorkerMailbox } from '../../expertFriends';
 import { ESCALATE_BUDGET_LIMIT, escalateBudgetKey } from '../../../shared/escalateBudget';
 import { ACTOR_SESSION_ID_ARG } from './actors';
 import { resolveLaunchConfiguration } from '../../../shared/guiInheritMeta';
@@ -840,9 +841,9 @@ export const sessionsHost = {
     } & Record<string, unknown>
     , options?: { signal?: AbortSignal }
   ) => {
-    let to = typeof args?.to === 'string' ? args.to.trim() : '';
+    const requestedTo = typeof args?.to === 'string' ? args.to.trim() : '';
     const text = typeof args?.text === 'string' ? args.text.trim() : '';
-    if (!to || !text) throw new Error(t('需要 to（目标宿主会话 id）与 text（留言正文）'));
+    if (!requestedTo || !text) throw new Error(t('需要 to（目标宿主会话 id）与 text（留言正文）'));
     if (text.length > AGENT_MESSAGE_TEXT_MAX) {
       throw new Error(t('text 过长（≤{{max}} 字符，当前 {{n}}）', { max: AGENT_MESSAGE_TEXT_MAX, n: text.length }));
     }
@@ -855,28 +856,41 @@ export const sessionsHost = {
       typeof (args as Record<string, unknown>)?.[ACTOR_SESSION_ID_ARG] === 'string'
         ? String((args as Record<string, unknown>)[ACTOR_SESSION_ID_ARG]).trim()
         : '';
-    const from = fromId ? ctx.sessions.get(fromId) : undefined;
-    if (fromId && !from) throw new Error(`sender session does not exist: ${fromId}`);
-    if (to === 'parent') {
-      if (!from?.parentSessionId) throw new Error('the calling session has no parent session');
-      to = from.parentSessionId;
-    }
     if (args.interrupt !== undefined && typeof args.interrupt !== 'boolean') throw new Error('interrupt must be a boolean');
-    const workspaceId = from?.workspaceId?.trim() || ctx.resolveBubbleWorkspaceId();
-    const fromSessionId = from?.id ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
-    const input = { from: fromSessionId, to, kind, text, workspaceId,
-      ...(replyTo ? { replyToHandle: replyTo } : {}),
-      ...(typeof args.subject === 'string' ? { subject: args.subject } : {}),
-      ...(typeof args.idempotencyKey === 'string' ? { idempotencyKey: args.idempotencyKey } : {}) };
-    const result = args.interrupt === true ? await sendInterruptMail(ctx, input, options?.signal) : await deliverAgentMessage(ctx, input);
-    return {
-      ok: true, ...result, stored: true, delivered: false, audited: false,
-      from: fromSessionId,
-      to,
-      kind,
-      ...(replyTo ? { replyTo } : {}),
-      message: '邮件已保存到收件箱；不代表对方已读或处理。对方空闲时由宿主合并提醒，正文须主动读取。'
+    const send = async (from: SessionMeta | undefined) => {
+      if (fromId && !from) throw new Error(`sender session does not exist: ${fromId}`);
+      let to = requestedTo;
+      if (to === 'parent') {
+        if (!from?.parentSessionId && !from?.expertTakenOverFrom) throw new Error('the calling session has no parent session');
+        to = from.parentSessionId ?? 'scheduler';
+      } else if (to === from?.expertTakenOverFrom) {
+        to = 'scheduler';
+      }
+      const workspaceId = from?.workspaceId?.trim() || ctx.resolveBubbleWorkspaceId();
+      const parent = from?.parentSessionId ? ctx.sessions.peek?.(from.parentSessionId) : undefined;
+      if (parent?.expertFriend && parent.workspaceId === workspaceId && (to === 'scheduler' || to === `orchestrator:${workspaceId}`)) {
+        to = parent.id;
+      }
+      const fromSessionId = from?.id ?? (isSchedulerInvocation() ? `orchestrator:${workspaceId}` : 'host');
+      const input = { from: fromSessionId, to, kind, text, workspaceId,
+        ...(replyTo ? { replyToHandle: replyTo } : {}),
+        ...(typeof args.subject === 'string' ? { subject: args.subject } : {}),
+        ...(typeof args.idempotencyKey === 'string' ? { idempotencyKey: args.idempotencyKey } : {}) };
+      const result = args.interrupt === true ? await sendInterruptMail(ctx, input, options?.signal) : await deliverAgentMessage(ctx, input);
+      return {
+        ok: true, ...result, stored: true, delivered: false, audited: false,
+        from: fromSessionId,
+        to,
+        kind,
+        ...(replyTo ? { replyTo } : {}),
+        message: '邮件已保存到收件箱；不代表对方已读或处理。对方空闲时由宿主合并提醒，正文须主动读取。'
+      };
     };
+    const from = fromId ? ctx.sessions.get(fromId) : undefined;
+    const expertParent = from?.parentSessionId && ctx.sessions.peek?.(from.parentSessionId)?.expertFriend;
+    return expertParent || from?.expertTakenOverFrom
+      ? withExpertWorkerMailbox(ctx, fromId, () => send(ctx.sessions.get(fromId)))
+      : send(from);
   },
 
   'sessions.recoverInterrupted': async (

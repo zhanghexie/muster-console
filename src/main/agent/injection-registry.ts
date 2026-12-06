@@ -51,6 +51,12 @@ export interface InjectionSource {
 }
 
 export const INJECTION_REGISTRY: readonly InjectionSource[] = [
+  { id: 'both.tool-schema.expert-friends', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
+    note: '主调度与专家朋友使用各自的专家工具目录。调用说明指向 ~/.muster/skills/experts/SKILL.md，专家工具依可信会话身份确定范围。src/main/capabilities/catalog/experts.ts。' },
+  { id: 'worker.turn-prefix.expert-friend-assignment', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '专家朋友的委派信提供该专家的专长、功能归属、事项和完成条件，长资料仅给路径。恢复未完成委派时经同一会话邮箱投递继续办理。src/main/expertFriends.ts。' },
+  { id: 'worker.turn-prefix.expert-friend-timer', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '专家名下定时任务派出的 Worker 在任务正文末尾收到向所属专家回信的简短说明。宿主重验任务归属后登记父会话。src/main/tasks/manager.ts。' },
   { id: 'scheduler.turn-prefix.background-visibility', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '宿主发起的后台回合在回合前缀收到可见性说明：普通回复与工具活动不进用户聊天，兑现约定提醒、报告交付或会影响用户决定时用 scheduler_publish，需要回答时用 host.ask，内部复查可静默。普通用户回合不注入；不改 system prompt（保 provider 前缀缓存），不写用户转写，压缩后即失。src/shared/schedulerBackgroundTurn.ts + src/main/agent/orchestrator/memoryInjection.ts composeReadPathTurnText。' },
   { id: 'scheduler.tool-schema.publish', target: 'scheduler', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,

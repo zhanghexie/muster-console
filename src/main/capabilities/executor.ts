@@ -47,10 +47,14 @@ import { suggestedRepliesHost } from './hosts/suggestedReplies';
 import { splitCaptureDisplay } from '../../shared/terminalCapture';
 import type { ConfirmCancelledBy } from '../../shared/confirmDialog';
 import { buildIntegrateAutoApprovalTrace } from '../../shared/integrateApproval';
+import { expertsHost } from './hosts/experts';
+import { authorizeExpertTool } from '../expertFriendPolicy';
+import { assertToolArguments } from './schemaValidation';
 
 type ToolHandler = (ctx: AppContext, args: any, options?: { signal?: AbortSignal; assertCurrent?: () => void; onConfirming?: () => void }) => unknown | Promise<unknown>;
 
 const HANDLERS: Record<string, ToolHandler> = {
+  ...expertsHost,
   ...turnChangesHost,
   ...sessionRemindersHost,
   ...workerOptionsHost,
@@ -234,6 +238,8 @@ async function executeToolInner(
       return { ok: false, cancelled: true, error: t('已取消') };
     }
     opts.assertCurrent?.();
+    if (dotName.startsWith('experts.')) assertToolArguments(def.parameters, args, dotName);
+    authorizeExpertTool(ctx, dotName, args);
     const raw = await (handler as ToolHandler)(ctx, args, opts);
     // These handlers return an authoritative GitHub receipt once the write has completed.
     if (opts.signal?.aborted && dotName !== 'github.create' && dotName !== 'github.publish') {

@@ -33,7 +33,7 @@ const GUI_CATALOG_EXCLUSIONS = new Set([
 export const CATALOG_HOST_TOOL_IDS: readonly string[] = residentHostToolIds('worker')
   .filter((id) => !GUI_CATALOG_EXCLUSIONS.has(id));
 
-function catalogHostTool(ctx: AppContext, dotName: string): GuiHostTool {
+export function catalogHostTool(ctx: AppContext, dotName: string): GuiHostTool {
   const def = getToolDef(dotName);
   if (!def) throw new Error(t('catalog 缺少工具定义: {{name}}', { name: dotName }));
   return {
