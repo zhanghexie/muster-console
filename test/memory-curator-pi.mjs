@@ -43,6 +43,12 @@ let mode = 'main', step = 0;
 const server = http.createServer(async (req, res) => {
   const chunks = []; for await (const chunk of req) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString('utf8')); requests.push(body);
+  if (mode !== 'developer-compatible' && body.messages.some(message => message.role === 'developer')) {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { code: 'invalid_parameter_error', type: 'invalid_request_error',
+      message: "developer is not one of ['system', 'assistant', 'user', 'tool', 'function']" } }));
+    return;
+  }
   const tools = body.tools?.map(t => t.function.name).sort(); assert.deepEqual(tools, [...MEMORY_CURATOR_TOOL_NAMES].sort());
   assert.equal(JSON.stringify(body).includes(marker), false, 'unrelated resources must not reach the provider');
   const index = step++;
@@ -54,7 +60,7 @@ const server = http.createServer(async (req, res) => {
     ['memory_commit', { candidateId: candidate.id, decision: 'save', draft: lesson, reason: '方法和适用条件明确，保留待验证的经验', deletionComparisons: [] }]
   ][index] : undefined;
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-  const write = (delta, finishReason = null) => res.write(`data: ${JSON.stringify({ id: `chat-${requests.length}`, object: 'chat.completion.chunk', created: 1, model: 'curator-fixture', choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`);
+  const write = (delta, finishReason = null) => res.write(`data: ${JSON.stringify({ id: `chat-${requests.length}`, object: 'chat.completion.chunk', created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: finishReason }] })}\n\n`);
   write({ role: 'assistant', content: '' });
   if (call) {
     write({ tool_calls: [{ index: 0, id: `tool-${requests.length}`, type: 'function', function: { name: call[0], arguments: JSON.stringify(call[1]) } }] });
@@ -64,7 +70,9 @@ const server = http.createServer(async (req, res) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const port = server.address().port;
-const config = { llm: { activeProviderId: 'curator-controlled', activeModelId: 'curator-fixture', providers: [{ id: 'curator-controlled', name: 'Controlled local fixture', baseUrl: `http://127.0.0.1:${port}`, apiKey: 'fixture-only', api: 'openai-completions', models: [{ id: 'curator-fixture', contextWindow: 32000, maxTokens: 2048 }] }] } };
+const provider = { id: 'curator-controlled', name: 'Controlled local fixture', baseUrl: `http://127.0.0.1:${port}`,
+  apiKey: 'fixture-only', api: 'openai-completions', models: [{ id: 'qwen4-max-preview', reasoning: true, contextWindow: 32000, maxTokens: 2048 }] };
+const config = { llm: { activeProviderId: provider.id, activeModelId: provider.models[0].id, providers: [provider] } };
 const store = new KnowledgeStore(path.join(temp, 'knowledge'));
 const tools = createCuratorTools({ candidates: [candidate], policyVersion: 'fixture', assertCurrent() {}, references: () => ({ records: [], deleted: [] }), readEvidence: () => ({ status: 'available', text: candidate.sourceText }), defer() {}, commit(c, decision) {
   const receipt = store.commitCuratorDecision(decision, c); receipts.push(receipt); return receipt;
@@ -78,6 +86,7 @@ try {
   const id = session.id, file = session.file;
   await session.run({ kind: 'candidate', text: '请处理本轮宿主候选，仅使用记忆工具。' }, new AbortController().signal);
   assert.equal(receipts.length, 1); assert.equal(requests.length, 6);
+  assert.equal(requests[0].messages[0].role, 'system', 'a reasoning model on an unverified endpoint uses system by default');
   assert.equal(receipts[0].disposition, 'active', 'the SDK can submit a quote-free lesson to the real ledger');
   assert.equal(store.list().records[0].evidence[0].verification, 'unverified');
   const queue = new CuratorQueue(temp, path.join(temp, 'queue'));
@@ -88,11 +97,20 @@ try {
   assert.equal(JSON.stringify(events).includes('PRIVATE_THINKING_MUST_NOT_APPEAR'), false);
   assert.equal(events.filter(e => e.type === 'model-start').length, 6);
   session.dispose(); mode = 'final'; step = 0;
+  provider.compat = { supportsDeveloperRole: false };
   session = await factory({ root: temp, directory: path.join(temp, 'curator'), sessionFile: file, tools, onEvent: event => events.push(event), maxModelRequests: 8 });
   assert.equal(session.id, id, 'SessionManager reopens the durable dedicated session');
   await session.run({ kind: 'user', text: '查一下现有记忆，不执行无关工作。' }, new AbortController().signal);
+  assert.equal(requests.at(-1).messages[0].role, 'system', 'an explicit system role also applies to memory chat');
   assert.equal(requests.at(-1).messages.some(m => m.role === 'assistant' && String(m.content).includes('记忆处理已完成')), true, 'prior conversation is restored');
   session.dispose(); session = undefined;
+  mode = 'developer-compatible';
+  provider.compat = { supportsDeveloperRole: true };
+  session = await factory({ root: temp, directory: path.join(temp, 'developer-role'), tools, onEvent() {} });
+  await session.run({ kind: 'user', text: 'Check explicitly supported developer instructions.' }, new AbortController().signal);
+  assert.equal(requests.at(-1).messages[0].role, 'developer', 'the configured endpoint can opt in explicitly');
+  session.dispose(); session = undefined;
+  delete provider.compat;
   mode = 'loop'; step = 0; const before = requests.length;
   session = await factory({ root: temp, directory: path.join(temp, 'budget'), tools, onEvent() {}, maxModelRequests: 2 });
   await assert.rejects(() => session.run({ kind: 'candidate', text: '循环预算测试' }, new AbortController().signal), error=>error instanceof CuratorBudgetError&&error.kind==='requests');
