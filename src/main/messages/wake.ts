@@ -4,7 +4,7 @@ import { semanticOperationsFor, type SemanticOperations } from '../runtimeKernel
 import { createHash, randomUUID } from 'node:crypto';
 import type { AppContext } from '../context';
 import { runOutsideAgentScope } from '../agent/agentScope';
-import { agentMessagesFilePath, listAgentMessageWorkspaceIds, readAgentMessageLedger, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
+import { agentMessagesFilePath, listAgentMessageWorkspaceIds, readAgentMessageLedger, recordAgentMessageWakeFailureInStore, updateAgentMessageWakeInStore } from '../metaAgent/messageStore';
 import { deliverMailboxNotice } from './communication';
 import type { RuntimeDeliveryResult } from '../../shared/runtimeCommunication';
 import { isHostNotification } from '../../shared/hostNotification';
@@ -21,6 +21,8 @@ import { isPendingInitialAssignment } from '../../shared/agentMessage';
 type WakeSender = (...args: Parameters<typeof deliverMailboxNotice>) => Promise<boolean | RuntimeDeliveryResult>;
 const services = new WeakMap<AppContext, MailboxWakes>();
 const closedContexts = new WeakSet<AppContext>();
+const WAKE_RETRY_DELAYS = [500, 1500, 4000, 30000] as const;
+const MAX_WAKE_FAILURES = WAKE_RETRY_DELAYS.length + 1;
 export type MailboxWakeOwner = (() => void) & { drain(): Promise<void> };
 
 export class MailboxWakes {
@@ -36,7 +38,7 @@ export class MailboxWakes {
   private retryDelay = new Map<string, number>();
   private assignmentKicks = new Set<string>();
   constructor(private ctx: AppContext, private send: WakeSender = deliverMailboxNotice,
-    private retryDelays: readonly number[] = [500, 1500, 4000, 30000]) {}
+    private retryDelays: readonly number[] = WAKE_RETRY_DELAYS) {}
 
   request(recipient: string, workspaceId: string, subscriptionEvent = false): void {
     if (this.disposed) return;
@@ -84,6 +86,13 @@ export class MailboxWakes {
     });
     this.running.set(key, job);
     return job;
+  }
+
+  private retry(key: string, maxDelay = Infinity): void {
+    const attempt = Math.min(this.retries.get(key) ?? 0, this.retryDelays.length - 1);
+    this.retries.set(key, attempt + 1);
+    this.retryDelay.set(key, Math.min(this.retryDelays[attempt] ?? 30000, maxDelay));
+    this.rerun.add(key);
   }
 
   private async deliver(recipient: string, workspaceId: string): Promise<void> {
@@ -293,6 +302,17 @@ export class MailboxWakes {
       notification.prepare = async () => await prepare() ?? (pending().some(m => letters.some(letter => letter.id === m.id))
         ? { ids: [], summary: `收到 ${letters.length} 封代理来信`, content: text } : null);
     }
+    const key = JSON.stringify([recipient, workspaceId]);
+    const recordFailedWake = async (reason: string, error?: unknown): Promise<void> => {
+      if (!eligible()) return;
+      const failure = await recordAgentMessageWakeFailureInStore(workspaceId, ids, reason, MAX_WAKE_FAILURES);
+      if (failure.changed) this.ctx.sessions.broadcastMessagesChanged();
+      if (failure.expired) console.warn('[mailbox] 收信提醒重试耗尽，已删除信件', recipient, failure.expired, reason);
+      else if (failure.changed && error) console.warn('[mailbox] 收信提醒失败，信件已保留', recipient, error);
+      if (pending().some(message => reserved.has(message.id))) this.retry(key);
+      else this.retries.delete(key);
+    };
+    let transportRejected = false;
     try {
       if (nativeInterrupts.length) {
         if (nativeInterrupts.some(m => {
@@ -300,15 +320,21 @@ export class MailboxWakes {
         })) throw new Error('打断权限或目标已变化，打断类通知未重试');
         await updateAgentMessageWakeInStore(root, workspaceId, nativeInterrupts.map(m => m.id), { interruption: 'delivering' });
       }
-      const result = await journal.run('mailbox.wake', id, ids, () => this.send(this.ctx, recipient, workspaceId, text, id,
-        () => eligible() && readAgentMessageLedger(root, workspaceId).messages.some(m =>
-          reserved.has(m.id) && !m.read && !m.notifiedAt && !m.wakeUncertain),
-        { signal: this.admission.signal, ...(nativeInterrupts.length ? { intent: 'interrupt' as const, nativeOnly: true } : {}), ...(notification ? { notification } : {}) }),
-        result => result === true || typeof result === 'object' && result.status === 'accepted');
+      const result = await journal.run('mailbox.wake', id, ids, async () => {
+        try {
+          return await this.send(this.ctx, recipient, workspaceId, text, id,
+            () => eligible() && readAgentMessageLedger(root, workspaceId).messages.some(m =>
+              reserved.has(m.id) && !m.read && !m.notifiedAt && !m.wakeUncertain),
+            { signal: this.admission.signal, ...(nativeInterrupts.length ? { intent: 'interrupt' as const, nativeOnly: true } : {}), ...(notification ? { notification } : {}) });
+        } catch (error) {
+          transportRejected = true;
+          throw error;
+        }
+      }, result => result === true || typeof result === 'object' && result.status === 'accepted');
       const accepted = result === true || typeof result === 'object' && result.status === 'accepted';
       if (accepted) {
         if (hostMessages.some(m => m.meta?.subscriptionEvent)) console.info('[mailbox] event subscription delivery: idle-wake', workspaceId);
-        this.retries.delete(JSON.stringify([recipient, workspaceId]));
+        this.retries.delete(key);
         await updateAgentMessageWakeInStore(root, workspaceId, letters.map(m => m.id), { notifiedAt: Date.now(),
           ...(typeof result === 'object' && result.status === 'accepted' ? { deliveryMethod: result.method } : {}) });
         if (nativeInterrupts.length) await updateAgentMessageWakeInStore(root, workspaceId,
@@ -321,35 +347,33 @@ export class MailboxWakes {
           nativeInterrupts.map(m => m.id), { interruption: 'pending' });
         const unread = pending().filter(m => reserved.has(m.id));
         if (!unread.length) return;
-        const key = JSON.stringify([recipient, workspaceId]);
-        const attempt = this.retries.get(key) ?? 0;
         const failure = typeof result === 'object' && result.status === 'unsupported';
         const reason = typeof result === 'object' && result.status !== 'accepted' ? result.reason : '当前接入暂未受理';
+        if (failure && !nativeInterrupts.length) return await recordFailedWake(reason);
         const reportIds = unread.filter(m => (failure ? m.wakeError : m.wakeDeferred) !== reason).map(m => m.id);
         if (reportIds.length) {
           await updateAgentMessageWakeInStore(root, workspaceId, reportIds, failure ? { error: reason } : { deferred: reason });
           this.ctx.sessions.broadcastMessagesChanged();
         }
-        // A late MCP handshake / long native turn need not produce a host idle edge.
-        // Cap the polling rate, not the lifetime of a definitely unsubmitted notice.
-        // Uncertain delivery is excluded by pending(), never retried here.
-        const index = Math.min(attempt, this.retryDelays.length - 1);
-        this.retries.set(key, index + 1);
-        this.retryDelay.set(key, Math.min(this.retryDelays[index] ?? 30000, eventDelay > 0 ? eventDelay : Infinity));
-        this.rerun.add(key);
+        // Waiting for idle or a native handshake does not use a letter's failure budget.
+        this.retry(key, eventDelay > 0 ? eventDelay : Infinity);
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       const uncertain = (error as { deliveryUncertain?: boolean })?.deliveryUncertain === true;
+      // Native notifications have their own consumption receipts. Journal and
+      // mailbox write failures do not prove the transport rejected the notice.
+      if (transportRejected && !uncertain && !notification && !nativeInterrupts.length) {
+        await recordFailedWake(reason, error);
+        return;
+      }
       // The same failing reason must not rewrite the ledger on every retry attempt.
       if (batch.some(m => (uncertain ? !m.wakeUncertain : m.wakeError !== reason))) {
         await updateAgentMessageWakeInStore(root, workspaceId, ids, { error: reason, ...(uncertain ? { uncertain: true as const } : {}) });
         this.ctx.sessions.broadcastMessagesChanged();
       }
       if (!uncertain && pending().some(message => reserved.has(message.id))) {
-        const key = JSON.stringify([recipient, workspaceId]);
-        const attempt = Math.min(this.retries.get(key) ?? 0, this.retryDelays.length - 1);
-        this.retries.set(key, attempt + 1); this.retryDelay.set(key, this.retryDelays[attempt] ?? 30000); this.rerun.add(key);
+        this.retry(key);
       }
       throw error;
     }

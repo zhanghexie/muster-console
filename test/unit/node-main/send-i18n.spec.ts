@@ -42,6 +42,8 @@ it('localizes mailbox failures at the human IPC boundary without changing agent 
   expect(raw.message).toBe('text 不能为空');
   sendSessionMail.mockRejectedValueOnce(new Error('邮箱索引读取失败，已保留原文件：邮箱包含无效或重复条目，需要修复原文件'));
   expect(await send(null, { sessionId: 'session', text: 'message' })).toEqual({ ok: false, message: 'Could not read the mailbox index; the original file was retained: The mailbox contains invalid or duplicate entries; repair the original file.' });
+  sendSessionMail.mockRejectedValueOnce(new Error('信件因收信提醒重试耗尽已删除，重新寄信请使用新的标识'));
+  expect(await send(null, { sessionId: 'session', text: 'message' })).toEqual({ ok: false, message: 'The message was deleted after its delivery reminder ran out of retries. Use a new ID to send it again.' });
   sendSessionMail.mockRejectedValueOnce(new Error('外部原始错误'));
   expect(await send(null, { sessionId: 'session', text: 'message' })).toEqual({ ok: false, message: '外部原始错误' });
   sendSessionMail.mockRejectedValueOnce('外部异常值');

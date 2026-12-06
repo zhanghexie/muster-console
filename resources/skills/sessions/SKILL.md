@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.9
+x-muster-version: 0.1.10
 name: sessions
 description: Reference for host.sessions.create routing, session management, and host.mail.read pagination.
 ---
@@ -80,6 +80,8 @@ For `delivery-unknown`, inspect the last reply and existing tool results before 
 `host.mail.read()` opens a batch of unread bodies. Process the returned messages and save `nextCursor` as a checkpoint. Continue with `{ cursor: nextCursor }` while `hasMore` is `true`. Stop at `hasMore: false`, `reason: "empty"`, or an unchanged cursor. On an older host without `hasMore`, use the empty-page and cursor checks. Set a call limit for scripted reads.
 
 For a single letter, pass `messageId` and follow `nextOffset` with `bodyOffset` until it is `null`. Use `host.waitFor` to wait for new mail.
+
+A stored receipt confirms the initial save. An unread ordinary letter can be deleted after five confirmed wake failures. A fresh send after this deletion uses a new idempotency key.
 
 ## Waiting for a continuation
 

@@ -7,6 +7,7 @@ export const frag: Record<string, string> = {
   '已被新消息取代': 'Superseded by a new message',
   '寄信标识最多 200 字符': 'A message ID cannot exceed 200 characters.',
   '相同寄信标识对应不同内容，请使用新的标识': 'The same message ID was used for different content. Use a new ID.',
+  '信件因收信提醒重试耗尽已删除，重新寄信请使用新的标识': 'The message was deleted after its delivery reminder ran out of retries. Use a new ID to send it again.',
   '邮箱包含无效或重复条目，需要修复原文件': 'The mailbox contains invalid or duplicate entries; repair the original file.',
   '邮箱收件位置无效，需要修复原文件': 'The mailbox receive position is invalid; repair the original file.',
   '旧邮箱读取失败，迁移未完成：{{detail}}': 'Could not read the old mailbox; migration was not completed: {{detail}}',
