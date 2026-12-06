@@ -4,7 +4,7 @@
 
 chat surface runtime `acp`（注册表 **ACP**）。用 [Agent Client Protocol](https://agentclientprotocol.com/) 的 **JSON-RPC NDJSON over stdio** 子集接 OpenCode / Gemini 等 ACP agent，中栏仍是 `AgentChatView`，**不拉 pty**。
 
-内置目录和 Runtime Manifest 提供 Cursor、OpenCode、Gemini、Kimi、Antigravity、Grok、DeepSeek、Command Code、Cline、Kilo、GitHub Copilot、Devin、Hermes、MiMo Code、Qwen Code 和 CodeBuddy Code 的启动预设。程序探测、协议兼容、登录和模型推理分别验证。大多数引擎使用自己的登录。Grok 自动认证只采用已声明的 `cached_token`，缺失时提示用户先登录 CLI。Windows `.cmd/.bat` 经 `cmd.exe` 包装，含 `%` 的命令或参数明确拒绝以避免环境变量展开。宿主 MCP shim 的 spawn 计划来自 `inboundMcp/launch.ts`。
+内置目录和 Runtime Manifest 提供 Cursor、OpenCode、Gemini、Kimi、Antigravity、Grok、DeepSeek、Command Code、Cline、Kilo、GitHub Copilot、Devin、Hermes、MiMo Code、MiniMax Code、Qwen Code 和 CodeBuddy Code 的启动预设。程序探测、协议兼容、登录和模型推理分别验证。大多数引擎使用自己的登录。Grok 自动认证只采用已声明的 `cached_token`，缺失时提示用户先登录 CLI。Windows `.cmd/.bat` 经 `cmd.exe` 包装，含 `%` 的命令或参数明确拒绝以避免环境变量展开。宿主 MCP shim 的 spawn 计划来自 `inboundMcp/launch.ts`。
 
 聊天、模型发现和 Kimi 终端的 ACP 准备按 `initialize` 实际返回的字段继续发起请求。工作台发送自身支持的协议号，后续按原生会话标识、已声明能力和操作回执判断可用性。协议请求失败显示对应错误。
 
@@ -88,6 +88,14 @@ Cursor 预设启动 `cursor-agent acp`，使用 CLI 登录或 `CURSOR_API_KEY`�
 `cursor/ask_question` 映射到工作台提问卡并保留选项 ID；`cursor/create_plan` 显示完整计划并等待用户批准或拒绝。取消、超时和旧回合作答返回取消；其他未知请求返回协议错误。Cursor 的通知扩展当前没有专门可视化。需要重连时使用其声明的 `session/load`，失败明确提示并保留聊天历史，不以空会话冒充续聊。旧 SDK 会话不迁移或恢复。
 
 Windows 本机 CLI 的 initialize、新会话、模型目录、三种模式协商及宿主 MCP 进程启动已探测；账号返回升级订阅提示，成功推理和原生会话恢复尚未验证。模拟回归见 `test/cursor-acp-integration.mjs`，macOS/Linux 尚无真机验证。
+
+### MiniMax Code
+
+「Harness 接入」检测已安装的 `mcode`。macOS 和 Linux 先查 PATH 和常用 npm 目录，再查 `~/.minimax-code/bin/mcode`。Windows 补查 `%APPDATA%\npm` 和 `%USERPROFILE%\.minimax-code\mcode.cmd`，通过既有批处理适配层启动。自定义安装目录可在工作台继承的环境中设置绝对 `MCODE_INSTALL_DIR`，也可将启动器加入 PATH。Alpine 等使用 musl 的 Linux 发行版请查看官方 npm 安装要求，官方一键安装脚本暂未支持这些发行版。[官方安装文档](https://code.minimax.io/docs/cli/quick-start#install)
+
+选择 MiniMax Code 的聊天入口时使用 `mcode acp`。模型、参数和会话恢复以原生 ACP 回应为准。终端入口启动 `mcode` 并继承该终端的附加参数，原生会话可以在 TUI 内用 `/sessions` 选择。首次使用可在终端运行 `mcode login`，国际账号使用 `mcode login --region global`。查看账号和网页登录额度时，在 `mcode` 内运行 `/status`。套餐 API Key 可在原生 CLI 中配置并选用，工作台通过 [用量统计的额度页](usage-stats.md) 查询同一 Key 的官方额度。[官方使用文档](https://code.minimax.io/docs/cli/quick-start#sign-in)
+
+`test/minimax-code.mjs` 使用隔离数据和模拟响应覆盖三平台路径、Windows `.cmd` 参数、ACP 与终端注册、设置去重及额度查询。Windows、macOS 和 Linux 的真实 CLI 登录、服务器返回和 ACP 会话尚未实测。
 
 ## 已知边界
 

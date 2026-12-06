@@ -151,7 +151,7 @@ const UTILITY_ITEMS: {
   title: string;
 }[] = [
   { id: 'tasks', label: '定时任务', title: '定时执行提示词任务' },
-  { id: 'usage', label: '使用统计', title: '会话 / 无头运行 / 能力调用 / 扩展 LLM 统计' },
+  { id: 'usage', label: '使用统计', title: '会话、能力调用、扩展 LLM 与 Harness 额度' },
   { id: 'memory', label: '记忆整理', title: '记忆中心：知识与经验、任务历史、待确认、归档与主动提醒' },
   { id: 'ext-manager', label: '扩展管理', title: '管理本工作区扩展（.muster/extensions/）' }
 ];

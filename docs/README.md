@@ -160,7 +160,7 @@
 | [features/inbound-mcp.md](features/inbound-mcp.md) | **CLI 入站 stdio MCP**：pty Worker 白名单工具经 MCP 原生发现；启动幂等自动配置、OpenCode V1/V2/JSONC 适配、独立宿主接入页失败告警与重试；HTTP 鉴权查询工具和调用兜底 |
 | [features/cli.md](features/cli.md) | **外部 Agent CLI**：安装器注册命令、本机身份／任务闭环、GUI 与终端派活、显式结果、帮助／Schema 与 Skill |
 | [features/text-tools.md](features/text-tools.md) | **文本工具**：划词浮条的自定义 AI 功能（内置翻译 + 提示词自定义）；每功能选模型、功能组默认模型、AI 帮写提示词；`textTools:run` IPC |
-| [features/usage-stats.md](features/usage-stats.md) | **使用统计**：全局日期范围；新建/活跃会话、能力调用与扩展 LLM 四卡手动下钻；活跃范围跨日去重；能力失败原因与取消详情；计数永久、失败及 LLM 明细各30天/1000条 |
+| [features/usage-stats.md](features/usage-stats.md) | **使用统计** · 按日期下钻会话、能力调用和扩展 LLM，活跃会话跨日去重。已安装且启用的 Harness 可单独刷新额度。计数永久保留，两类明细各保留 30 天、最多 1000 条。 |
 | [features/settings.md](features/settings.md) | **设置页（整窗）**：框上分组导航（常用 / AI / 连接 / 其他）+ 内容页；行式原语（分区卡片 / 开关 / 分段 / 高级折叠）；页内搜索 Ctrl K 跳转与定位标记；底部未保存条（撤销 / 保存 Ctrl S，即时生效键不计入）、离开前确认 |
 | [features/local-storage.md](features/local-storage.md) | **本机存储**：有界统计、依赖清理和可选建议。其他数据支持按组确认并在启动时清理缓存、统计、采集和提醒等受管资源 |
 | [features/theme-system.md](features/theme-system.md) | **主题系统 v2**：色彩主题（内置深/浅 + 自定义），色盘编辑实时预览（JSON 底座）+ 调度 Agent 主题工具 |
@@ -199,6 +199,8 @@
 
 `research/` 只保存外部项目、工具、模型或方案的调研；目录清单见[调研索引](research/README.md)。
 
+- [跨 Harness 账户额度调研（2026-12-06）](research/harness-account-quota-2026-12-06.md) — 各家套餐的真实额度来源、开源复用方案、会话计费账号匹配与验收范围。
+- [T3 Code、Orca、CC Switch 的 Harness 模型、配置与额度（2026-12-06）](research/harness-models-config-quota-2026-12-06.md) — 模型发现、Codex 速度设置、订阅额度采集与 Muster 实施顺序。
 - [T3 Code 远程控制与 Muster 多设备方案（2026-12-02）](research/t3-code-remote-access-2026-12-02.md) — 一台手机控制多台宿主的主要缺口、原生 App 传输选型与公网直连验证。
 - [Open Artifact 的作品编辑与会话协作（2026-11-30）](research/open-artifact-2026-11-30.md) — 本地作品库、九种编辑器、批注回投与 Agent 宿主接入。
 - [个人助理如何跨周接续对话、主动跟进与提出建议（2026-11-30）](research/personal-assistant-context-compaction-2026-11-30.md) — OpenClaw、Hermes 与 Letta Code 的记忆更新、历史取证、唤醒时机和建议去重。

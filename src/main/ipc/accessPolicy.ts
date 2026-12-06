@@ -3,7 +3,7 @@ const WEB_DENIED = new Set([
   'workspaces:pickDir', 'app:quit', 'app:pickWallpaper',
   'workspaces:getAutoMerge', 'workspaces:setAutoMerge',
   'shell:openPath', 'fs:openBrowserPreview',
-  'usage:summary', 'usage:llm-call'
+  'usage:summary', 'usage:llm-call', 'usage:harness-quotas'
 ]);
 const WEB_DENIED_PREFIXES = ['browser:', 'desktopIndicator:', 'desktopSetup:', 'messaging:', 'mailPresentation:', 'extensionPublishing:', 'mobileRemote:'];
 

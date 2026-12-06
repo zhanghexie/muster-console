@@ -1,5 +1,7 @@
 import type { AppContext } from '../context';
+import { app } from 'electron';
 import { handle } from './handle';
+import { createHarnessQuotaReader } from '../usage/harnessQuotas';
 import {
   MAX_USAGE_RANGE_DAYS,
   USAGE_LLM_PAGE_MAX,
@@ -83,11 +85,14 @@ function buildUsageSummary(ctx: AppContext, query?: UsageSummaryQuery): UsageSum
 }
 
 export function registerUsageIpc(ctx: AppContext): void {
-  // X4-F07：改走统一 handle() 封装——失败有 `[ipc] <channel> failed` 日志、进通道
-  // 注册表（重复注册守卫）。web 网关侧对两通道显式拒绝（见 webAccess/server.ts
-  // INVOKE_DENYLIST）：usage-stats F-03 的权限分级诉求按现状归档备案，不随本改动放开。
+  const harnessQuotas = createHarnessQuotaReader(ctx, app.getPath('userData'));
+  // 使用统计与账号额度通道统一注册，Web 网关按 accessPolicy 拒绝访问。
   handle('usage:summary', (_e, query?: UsageSummaryQuery) => buildUsageSummary(ctx, query));
   handle('usage:llm-call', (_e, id?: string) =>
     typeof id === 'string' ? ctx.usage.getLlmCall(id) : null
   );
+  handle('usage:harness-quotas', (_e, refresh?: boolean, rowId?: unknown) => {
+    if (rowId !== undefined && typeof rowId !== 'string') throw new TypeError('Invalid Harness quota row ID');
+    return harnessQuotas(refresh === true, rowId);
+  });
 }

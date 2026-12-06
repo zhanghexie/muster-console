@@ -173,7 +173,7 @@ export class RuntimeAvailabilityReader {
     }
     for (const entry of HARNESS_CATALOG) {
       const id = entry.cliRuntimeId;
-      if (!id || !entries.some(runtime => runtime.id === id)) continue;
+      if (!id || cliPrograms[id] || !entries.some(runtime => runtime.id === id)) continue;
       const names = cliInstallHint(id).cli;
       if (!names.length) continue;
       if (id === 'codex' && resolveUserCodexExecutable({ lookupOnPath: () => [] })) {

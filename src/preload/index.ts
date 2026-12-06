@@ -729,7 +729,9 @@ const api = {
     llmCall: (
       id: string
     ): Promise<import('../shared/usageStats').UsageLlmCall | null> =>
-      ipcRenderer.invoke('usage:llm-call', id)
+      ipcRenderer.invoke('usage:llm-call', id),
+    harnessQuotas: (refresh = false, rowId?: string): Promise<import('../shared/harnessQuota').HarnessQuotaSnapshot> =>
+      ipcRenderer.invoke('usage:harness-quotas', refresh, rowId)
   },
   evidence: {
     /** 会话证据索引（时间线数据源；无归档返回 null） */

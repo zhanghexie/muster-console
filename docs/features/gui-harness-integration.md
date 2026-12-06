@@ -14,11 +14,12 @@
 | Pi、Oh My Pi | `pi-external` / `omp`，`drivers/externalPi/` | 用户安装的 RPC 程序、凭据、模型及配置，与内置 Pi 分开；支持手动绝对路径或自动发现；临时扩展桥接宿主工具。外部 Pi 的 GUI 会话和模型目录发现暂不自动加载扩展，保留显式宿主桥接；部分 Pi 版本的内置 MCP 等扩展也受影响。GUI 活跃回合消息使用宿主队列 |
 | Claude Code | `claude`，Claude Agent SDK | 使用本机 Claude 登录和配置，不消费工作台全局模型；模型及思考强度依 SDK 实际目录选择，切换后经原生会话恢复；宿主工具走进程内 MCP，原生权限只覆盖 SDK 实际回调，真实运行待用户验收 |
 | MiMo Code | `acp` + `mimo-code` 预设，原生 `mimo acp` | MiMo Desktop 的核心引擎，直接使用 MiMo Code 自己的配置和登录，不经 Claude Code。先运行 `mimo` 完成配置；不保证桌面账号与独立 CLI 自动共用 |
+| MiniMax Code | `acp` + `minimax-code` 预设，原生 `mcode acp` | 使用 CLI 自己的账户、配置和 ACP 模型目录。独立终端入口 `minimax-code-cli` 允许启动原生 TUI，安装与认证见 [ACP driver](acp-gui-driver.md#minimax-code) |
 | Codex | `codex-gui`，受管 worker 与原生 app-server | 启动、原生设置和分叉使用 app-server 的 RPC，校验会话和权限回执。写入冲突时在原集序聊天续聊，支持附属线程且无原生目标时让 Codex 默认列表只保留原线程。聊天和原生终端共用 [本机 Codex CLI 发现](gui-worker-session.md#打包)，可以从受支持的桌面安装找到随附 CLI。 |
 | Cursor | `acp`，预设 `cursor`，启动 `cursor-agent acp` | 使用 Cursor CLI 登录与原生配置；协商模型和 agent/plan/ask 模式，权限和恢复取决于 CLI 实际实现 |
 | Antigravity | `acp`，预设 `antigravity`，优先启动官方 `agy acp` | 使用 Antigravity CLI 登录与原生配置。安装后可从 GUI Harness 选择器使用。查找顺序、旧服务兼容和登录方法见 [ACP driver](acp-gui-driver.md#antigravity) |
 | CodeBuddy Code | `acp` + `codebuddy-cli`，由 Manifest 声明 `codebuddy --acp` | 与原生终端共用产品。Windows 本机 2.182.0 通过 ACP v1 握手和空会话，返回 17 个模型。Windows 非沙盒已验真实读取、写入审批及关闭配置后继续；其他平台真机待验 |
-| ACP 家族 | `acp` + 预设 ID；OpenCode、Kimi、Grok Build、DeepSeek、Command Code、Cline、Kilo、GitHub Copilot CLI、Devin、Hermes、MiMo Code，另含 Gemini | ACP 模型与预设分别保存；实际声明与用户授权见 [ACP driver](acp-gui-driver.md) |
+| ACP 家族 | `acp` + 预设 ID；OpenCode、Kimi、Grok Build、DeepSeek、Command Code、Cline、Kilo、GitHub Copilot CLI、Devin、Hermes、MiMo Code、MiniMax Code，另含 Gemini | ACP 模型与预设分别保存。实际声明与用户授权见 [ACP driver](acp-gui-driver.md) |
 | Muse Code | `muse-gui`，`drivers/muse/` | `muse serve` 的 MSP；每回合独立进程及 Streamable HTTP MCP 网关；支持原生提问；单次文本与图片帧上限 7 MiB；原生插话暂不支持，使用队列 |
 | ZCode | `zcode-gui`，`drivers/zcode/` | `zcode app-server` 的 `session/*` 兼容协议；支持自身模型、会话、按回合确认归属后的流式输出、宿主 MCP 工具和普通原生问卷。扩展域投影、计划审批和 MCP elicitation 暂未接入；原生 MCP 列表不会自动继承，实际运行待验收 |
 
@@ -59,7 +60,7 @@ MiMo Code 的 `mimo-code` 预设使用独立 ACP 身份。先查 PATH 与常用 
 - ZCode 桌面包以 Node 模式启动 CLI 时，凭据模块可能只存在于同包 `app.asar`。Muster 使用同包 Electron 的模块解析支持，在正常解析失败时加载包内 `@napi-rs/keyring`。Windows 已验证 CLI 能通过该模块使用系统凭据库完成浏览器授权。安装包内 CLI 0.17.1 的 `app-server` 仍由桌面 Host 同步账号服务商，单独执行 CLI 登录后也可能返回空目录。macOS 和 Linux 共用解析逻辑，尚无真机验证。
 - GLM Coding Plan / MiMo Token Plan 的 Claude 服务预设、专用密钥设置及 IPC 已移除。Claude Code 使用用户自己的原生配置；ZCode 仍是独立引擎。升级移除旧 `glm` / `mimo` 注册条目，不删除用户历史或旧密钥文件，也不将旧会话改绑 ZCode 或原生 MiMo。旧会话身份保持原样：主进程历史加载和中栏只读身份映射仍按聊天处理，旧消息可以继续查看；这些历史身份不进入设置目录或新建列表，不声明 Claude 执行能力。再次发送任务时因缺少执行 driver 明确报错，用户可保留历史另开会话。
 - 外部模型目录与参数仅通过手动刷新发现。主进程将成功结果按 Harness、预设、注册源目录和配置来源保存至 `userData/harness-model-catalogs.json`，配置来源用摘要索引。启动、打开菜单、切换模型和白名单校验只读快照，隔离会话与创建入口共用其记录的源目录。刷新成功后广播 `agentSession:modelCatalogUpdated`，失败保留上次成功结果。ACP 手动刷新可读取所选模型档位；尚未读取与已确认无档位分别表示。会话切模仍以主进程捕获的预设、连接和工作区身份校验。ZCode、外部 Pi/OMP 的模型保留带版本的 provider/model 二元身份，旧外部 Pi 模型标识只有在目录中唯一匹配时可使用。
-- 全新安装中，工作台原有的 Claude、Codex、Cursor、OpenCode、Gemini 五种 CLI 会话入口默认关闭；可在设置中分别开启，旧用户 registry 的 `enabled` 不被新种子覆盖，历史记录无法区分用户主动开启与旧默认开启。目录检查这五个命令是否已安装，Codex 同时检查系统安装位置。入口关闭时继续显示程序已发现、未发现或未知；不验证启动脚本、登录或推理。其他新接入的 Harness 尚无预置的工作台 CLI 会话入口，本次没有新增这些终端 runtime。普通 Shell、已存在的终端会话与用户安装的 CLI 程序不因该开关而删除。
+- CLI 会话入口随内置 Runtime 种子登记，可在设置中分别启用。内置种子升级保留用户已经保存的开关。入口关闭时设置继续显示程序检测结果。程序检测只验证本机启动依赖，登录和推理由原生引擎验证。关闭入口会保留普通 Shell、已有终端会话和用户安装的 CLI 程序。
 - 移动端新建入口目前仍按 runtime 显示一个 ACP 选项，并选择首个可用预设；逐个 ACP provider 选择是桌面入口的能力，移动端尚未对齐。
 
 ## 模型列表的显示与身份
