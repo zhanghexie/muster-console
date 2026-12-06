@@ -23,6 +23,28 @@ function picker(models: HarnessPickerModel[]) {
   return { ...view, api, confirm };
 }
 
+it('keeps the selected model while the user rereads a stale catalog', async () => {
+  const api = currentApiMock();
+  const selected = { providerId: 'a', modelId: 'same' };
+  let unavailable = false;
+  const confirm = vi.fn(async () => ({ ok: true }));
+  api.override('agentSession.readHarnessPickerCatalog', async request => unavailable
+    ? { ok: false, error: '模型目录已变化，请重新读取。' }
+    : pickerCatalog(request, { models: coreModels, current: selected, commitStamp: 'latest' }));
+  render(<HarnessModelPicker target={{ sessionId: 'fixture' }} onCancel={vi.fn()} onConfirm={confirm} confirmLabel="确认配置" />);
+  const confirmButton = screen.getByRole('button', { name: '确认配置' }) as HTMLButtonElement;
+  await waitFor(() => expect(confirmButton.disabled).toBe(false));
+  unavailable = true;
+  act(() => api.emit('agentSession:modelCatalogUpdated', { runtimeId: 'pi', workspaceId: 'fixture', rootId: 'root', cwd: 'E:/fixture' }));
+  const reload = await screen.findByRole('button', { name: '重新读取会话设置' });
+  expect(confirmButton.disabled).toBe(true);
+  unavailable = false;
+  await userEvent.click(reload);
+  await waitFor(() => expect(confirmButton.disabled).toBe(false));
+  await userEvent.click(confirmButton);
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ model: expect.objectContaining(selected) }));
+});
+
 it('groups Core models, searches the provider and submits the original identity', async () => {
   const { confirm } = picker(coreModels);
   const account = await screen.findByRole('group', { name: 'Account b' });

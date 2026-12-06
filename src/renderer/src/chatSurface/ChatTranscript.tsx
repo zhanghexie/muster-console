@@ -257,9 +257,9 @@ function ChatTranscriptInner<
   onPendingCancel?: () => void;
   onFork?: (messageId: string) => void;
   onEditAborted?: (messageId: string) => void;
-  onRetry?: () => void;
+  onRetry?: (messageId?: string) => void;
   onCancelQueued?: (messageId: string) => void;
-  onPlanAction?: (action: 'execute' | 'abandon' | 'revise', feedback?: string) => void;
+  onPlanAction?: (action: 'execute' | 'abandon' | 'revise', feedback?: string, messageId?: string) => void;
   planActionDisabled?: boolean;
   /** 会话当前模式：非 plan 档计划卡转只读 */
   mode?: string | null;

@@ -351,6 +351,29 @@ export class RuntimeHost {
     return path.join(this.root, 'scripts', e.script);
   }
 
+  /** Repair a missing factory script at launch without replacing registry settings or an existing file. */
+  repairMissingBuiltinScript(id: string): boolean {
+    const entry = this.get(id);
+    if (!entry?.builtin || !entry.enabled || (entry.surface ?? 'pty') !== 'pty' || !entry.script || entry.manifest?.terminal) return false;
+    const dest = this.scriptPath(id);
+    try { fs.lstatSync(dest); return false; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    const { runtimes } = JSON.parse(fs.readFileSync(path.join(this.builtinsDir, 'registry.json'), 'utf8')) as { runtimes: AgentRuntimeEntry[] };
+    const seed = runtimes.find(runtime => runtime.id === id && runtime.builtin && (runtime.surface ?? 'pty') === 'pty');
+    if (seed?.script !== entry.script || entry.script !== path.basename(entry.script) || !/\.(?:mjs|js)$/.test(entry.script)) return false;
+    const dir = path.dirname(dest);
+    fs.mkdirSync(dir, { recursive: true });
+    if (path.relative(fs.realpathSync.native(this.root), fs.realpathSync.native(dir)) !== 'scripts') return false;
+    try {
+      fs.copyFileSync(path.join(this.builtinsDir, 'scripts', seed.script), dest, fs.constants.COPYFILE_EXCL);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (!fs.lstatSync(dest).isFile()) return false;
+    }
+    this.moduleCache.delete(id);
+    return true;
+  }
+
   /** chat surface runtime 无拉起脚本；误走 pty 路径（allocate/resolveLaunch/脚本加载）时明确报错 */
   private assertPtySurface(e: AgentRuntimeEntry): void {
     if ((e.surface ?? 'pty') === 'chat') {

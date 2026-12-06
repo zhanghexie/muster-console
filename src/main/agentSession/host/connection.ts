@@ -97,23 +97,26 @@ export function resolveConnectionModel(opts: {
   return { effModel, modelKey };
 }
 
-export function ensureConnection(host: HostCore, entry: SessionEntry): Promise<GuiRuntimeConnection> {
+export function ensureConnection(host: HostCore, entry: SessionEntry, requiredResumeToken?: string): Promise<GuiRuntimeConnection> {
   if (entry.connecting) return entry.connecting;
   let pending: Promise<GuiRuntimeConnection>;
-  pending = prepareConnection(host, entry).finally(() => {
+  pending = prepareConnection(host, entry, requiredResumeToken).finally(() => {
     if (entry.connecting === pending) entry.connecting = null;
   });
   entry.connecting = pending;
   return pending;
 }
 
-async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<GuiRuntimeConnection> {
+async function prepareConnection(host: HostCore, entry: SessionEntry, requiredResumeToken?: string): Promise<GuiRuntimeConnection> {
   if (entry.permissionStrategySwitch) throw new Error('Harness 正在切换权限策略，请稍后重试');
   // Keep the session editable so an incompatible imported/created mode can be repaired.
   if (entry.runtimeId === 'pi' && !supportsGuiPermissionMode(entry.runtimeId, entry.mode)) {
     return Promise.reject(new Error(t('当前引擎不支持此权限档，请更换权限档后重试')));
   }
   const session = host.ctx.sessions.get(entry.sessionId);
+  if (requiredResumeToken && session?.runtimeResumeToken !== requiredResumeToken) {
+    throw new Error(t('恢复期间会话已变化，请重新发起压缩。'));
+  }
   const registrySession = host.ctx.sessions.peek?.(entry.sessionId);
   // 会话选定的引擎侧模式（Pi 自定义模式）：经 driver 合同解析，宿主不感知引擎细节
   const resolvedMode = session?.piModeId
@@ -425,7 +428,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
         modeController: entry.modeController,
         resumeToken: session?.runtimeResumeToken,
         ...(handoff ? { nativeConversationId: handoff.id } : {}),
-        hasPriorConversation: !entry.workerRouteHandoff && (!handoff || !includeHostIntro) && (
+        hasPriorConversation: !!requiredResumeToken || !entry.workerRouteHandoff && (!handoff || !includeHostIntro) && (
           entry.messages.some((message) => message.role === 'assistant' && message.id !== entry.assistant?.id) ||
           entry.messages.filter((message) => message.role === 'user' && !message.queued).length > 1),
         forkTranscriptPending: !!(entry.forkTranscriptSource || entry.forkTranscript),

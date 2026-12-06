@@ -15,10 +15,12 @@ import { primePiCatalogSnapshot } from '../agent/piConfigSync';
 import type { SessionTarget } from '../sessions/targets';
 import { listWorkerHarnesses, optionObject, optionText, readTargetConfig, readWorkerNativeCatalog, workerCatalogEnvironment, workerCatalogRevision } from '../tasks/workerRoutingCatalog';
 import { defaultAcpAgentId, getAcpPresets } from './drivers/acp/agents';
-import { assertModelCatalogSourceCurrent, assertModelPickerSessionAvailable, modelCatalogDirectory, modelCatalogScope, resolveLaunchModelSource, resolveSessionModelSource } from './harnessCatalogSource';
+import { assertModelCatalogSourceCurrent, modelCatalogDirectory, modelCatalogScope, resolveLaunchModelSource, resolveSessionModelSource } from './harnessCatalogSource';
+import { assertGuiSessionAvailable } from './sessionAvailability';
 import { pickerModelRows } from '../../shared/harnessModelPresentation';
 
 type NativeCatalog = Awaited<ReturnType<typeof readWorkerNativeCatalog>>;
+class PickerCatalogRevisionChanged extends Error {}
 const stampKey = randomBytes(32);
 const stamp = (parts: unknown): string => createHmac('sha256', stampKey).update(JSON.stringify(parts)).digest('base64url');
 const identity = (model?: HarnessPickerModelIdentity | null): HarnessPickerModelIdentity | null => model ? { providerId: model.providerId, modelId: model.modelId } : null;
@@ -82,18 +84,18 @@ function sessionSelectionState(session: SessionMeta | undefined): string {
 
 async function pickerSession(ctx: AppContext, sessionId: string) {
   const session = ctx.sessions.get(sessionId);
-  assertModelPickerSessionAvailable(session);
+  assertGuiSessionAvailable(session);
   const before = sessionSelectionState(session);
   const harness = sessionPickerIdentity(ctx, session);
   const source = await resolveSessionModelSource(ctx.config.get(), session);
   const resolvedSession = ctx.sessions.get(sessionId);
-  assertModelPickerSessionAvailable(resolvedSession);
+  assertGuiSessionAvailable(resolvedSession);
   if (before !== sessionSelectionState(resolvedSession)) throw new Error(t('会话配置已变化，请重新读取。'));
   const physicalCwd = modelCatalogDirectory(source.sourceRoot.cwd);
   const expected = currentSessionStamp(ctx, session, source, physicalCwd);
   const assertCurrent = (): void => {
     const current = ctx.sessions.get(sessionId);
-    assertModelPickerSessionAvailable(current);
+    assertGuiSessionAvailable(current);
     assertModelCatalogSourceCurrent(ctx.config.get(), source, physicalCwd);
     if (currentSessionStamp(ctx, current, source, physicalCwd) !== expected) throw new Error(t('会话、模型或目录来源已变化，请重新选择。'));
   };
@@ -148,24 +150,34 @@ export async function readHarnessPickerCatalog(ctx: AppContext, request: Harness
   const environment = workerCatalogEnvironment(ctx, harness, coreDispatch);
   let revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
   const physicalCwd = modelCatalogDirectory(source.sourceRoot.cwd);
-  const assertCurrent = () => {
+  const assertCurrent = (checkRevision = true) => {
     signal.throwIfAborted();
     assertModelCatalogSourceCurrent(ctx.config.get(), source, physicalCwd);
-    if (workerCatalogEnvironment(ctx, harness, coreDispatch) !== environment || workerCatalogRevision(ctx, harness, source.sourceRoot.cwd) !== revision) throw new Error(t('模型目录已变化，请重新读取。'));
+    if (workerCatalogEnvironment(ctx, harness, coreDispatch) !== environment) throw new Error(t('模型目录已变化，请重新读取。'));
     session?.assertCurrent();
     if (dispatch && 'dispatch' in request && ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId).expected !== dispatch.expected) {
       throw new Error(t('调度模型或工作区配置已变化，请重新读取。'));
     }
+    if (checkRevision && workerCatalogRevision(ctx, harness, source.sourceRoot.cwd) !== revision) throw new PickerCatalogRevisionChanged(t('模型目录已变化，请重新读取。'));
   };
-  assertCurrent();
-  const native = await readWorkerNativeCatalog(ctx, harness, source, { refresh: request.refresh === true, signal,
-    modelId: model?.modelId ?? current?.session.modelOverride?.modelId, dispatch: coreDispatch });
-  if (request.refresh) revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
-  assertCurrent();
-  const preview = model === undefined ? undefined : coreDispatch && 'dispatch' in request
-    ? ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId, model) : await pickerParameters(ctx, harness, source, native, model, current?.session);
+  const read = async (refresh: boolean) => {
+    assertCurrent();
+    const native = await readWorkerNativeCatalog(ctx, harness, source, { refresh, signal,
+      modelId: model?.modelId ?? current?.session.modelOverride?.modelId, dispatch: coreDispatch });
+    if (refresh && !native.cleanupFailed) revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
+    if (native.cleanupFailed) { assertCurrent(false); return { native, preview: undefined }; }
+    assertCurrent();
+    const preview = model === undefined ? undefined : coreDispatch && 'dispatch' in request
+      ? ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId, model) : await pickerParameters(ctx, harness, source, native, model, current?.session);
+    assertCurrent();
+    return { native, preview };
+  };
+  const { native, preview } = await read(request.refresh === true).catch(error => {
+    if (!(error instanceof PickerCatalogRevisionChanged)) throw error;
+    revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
+    return read(false);
+  });
   const external = dispatch?.external && sameHarness(dispatch.external.harness, harness) ? dispatch.external : undefined;
-  assertCurrent();
   return { catalog: { harness, source: modelCatalogScope(source), models: modelRows(native), defaultModel: identity(native.defaultRow),
     state: native.state === 'unknown' ? 'missing' : native.state, warning: native.warning ?? native.reason,
     parameterState: preview ? preview.warning ? 'unknown' : 'ready' : 'not-requested', parameters: preview?.parameters, parameterWarning: preview?.warning,

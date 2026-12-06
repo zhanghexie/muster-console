@@ -61,7 +61,7 @@
 
 文件身份为 `WorkspaceFileRef { workspaceId, rootId, relativePath }`。FilesPanel 按稳定 rootId 渲染独立 FileTree，共用外层滚动区。右侧资源树不再为每个源根重复名称和绝对路径；「文件」标题行只有一个刷新，点一次通过已挂载树的命令登记让全部源根重读目录并 `fs.refreshWatch`；树节点卸载时注销命令，跨根键盘导航共用该登记。树行仍显示根文件夹名，悬停可见路径。树的展开各自维护，选中与 reveal 只交给对应根。多个源根在同一列表里上下相接，看起来像同一个目录下的两个文件夹；上下键走到一棵树的第一行或最后一行时，进入相邻源根，键盘高亮同时只有一行。源根行的路径编号是空字符串，左右键仍按普通文件夹开合（右展开、左折叠）。方向键选中只改变行底色，不画焦点框。目录/文本/保存/删除/stat 使用 Ref API，根版本变化后丢弃旧异步结果；目录读取失败等待手动刷新，避免反复自动请求离线目录。旧独立 FilesPanel 夹具仍是每棵树自带标题和刷新。
 
-跨面板打开经 UiStore `openWorkspaceFile` nonce 槽（SideToolsPanel 消费 → `filesRef.openPath`），可携 FileRef；等待懒挂载期间切区或变更根版本会取消旧请求。旧字符串先经 `fs.resolveRef` 在主进程解析：绝对路径定位更具体的源根，多根下无来源相对路径拒绝。`requestOpenWorkspaceFile` 会请求切到 Git 虚拟屏；若虚拟屏关闭，App 先打开虚拟屏再切页，避免文件开在宽度为 0 的 Git 页里。
+跨面板打开经 UiStore `openWorkspaceFile` 交给 SideToolsPanel，文件面板就绪后用原 FileRef 和行号调用 `openPath`。等待期间切区、切换会话或变更源根版本时取消旧请求。面板长时间未就绪时保留本次路由，显示「重新打开文件」。旧字符串先经 `fs.resolveRef` 在主进程定位实际来源，多根下要求相对路径有明确来源。`requestOpenWorkspaceFile` 会请求切到 Git 虚拟屏，虚拟屏关闭时先打开再切页。
 
 `fs.listFiles/searchFiles` 返回带 FileRef 的条目、rootsRevision、根级 error/timedOut/truncated 与整体 cancelled。列表总预算最多 8000、内容命中最多 200，按在线物理根平均分配后交错输出；未使用份额暂不回收。跨请求共享最多 2 个 rg 子进程，排队也计入 45s/25s 总时限，活动请求最多 32 个。物理别名去重，父根排除已选子根，显式登记到跳过目录中的源根仍可独立查询。结果检查 realpath，查询前后检查根位置/目录身份；`ConfigManager.onChanged` 事件按 workspace rootsRevision 取消过期查询（无每请求轮询），根版本更新、关闭和 `fs.cancelQuery` 取消子进程，显式取消或版本过期清空结果。
 
@@ -97,7 +97,7 @@ HTML 图片、CSS 与脚本等相对资源按文件所在源根/目录解析；�
 
 主进程 WorkspaceFsWatcher 按 realpath 归一、父子覆盖与物理目录身份共享句柄；根内跳过规则仍先过滤，显式登记的跳过目录单独监听。保存源文件夹变更后，新增根的首次目录读取使用新的监听绑定，解除关联会释放已无其他根使用的物理句柄。事件携 `workspaceId/rootId/rootsRevision`，每根独立 200ms 防抖、最多 1000 个路径，超限折为该根的 `''`。分发前校验真实路径，跨界 Junction 不送自动化；移除/版本变更/关闭后丢弃旧批次。源目录同路径重建时更换旧句柄，关闭一个工作区不关闭其他区仍使用的物理范围。
 
-监听失败通过根级 `error` 事件及目录 API 的 `watchError` 返回，树通过窗口 tip 提示错误，用户可手动刷新。点该根「刷新」经 `fs.refreshWatch` 重试离线/失效句柄；隐藏树重新显示时补读展开目录和监听状态。file 自动化现固定服务定义的 sourceRoot，并只消费同工作区/同根事件；同名文件不跨根触发，见 [定时服务](prompt-tasks.md)。
+文件监听暂时断开时，主进程限次退避，在登记路径、版本和已知物理目录身份相符后重建句柄。恢复回执驱动文件树补读已展开目录，文件自动化只接收真实文件变更。持续失败通过根级错误和目录 API 的 `watchError` 返回，权限错误提示检查权限后点刷新。源根被移除或指向新目录时，旧自动恢复失效。手动刷新经 `fs.refreshWatch` 重新校验当前登记，隐藏树重新显示时补读目录和监听状态。 [定时服务](prompt-tasks.md)
 
 打开的文件/目录通过 `useFileRootUse` 向主进程登记，桌面切到 Git/浏览器或隐藏文件面板仍阻止解除该源根；换文件、清空与卸载释放，网页断线按连接释放。重连重新登记前编辑只读，登记失败显示错误。保存失败/冲突时 `FileEditorHandle.flush` 拒绝，FilesPanel 保留原文件与未保存正文、显示错误，不继续导航到其他文件或外部预览。主进程写入/删除另外保留在途根登记，直到磁盘操作完成，详见 [工作区管理](workspaces.md#源文件夹移除依赖)。
 

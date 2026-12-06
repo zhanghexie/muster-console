@@ -112,6 +112,22 @@ try {
   assert.equal(busyResult.ok, false); assert.match(busyResult.message, /index.lock/);
   assert.deepEqual(heads(busy), busyHeads, 'a later locked index stops every group before any merge');
 
+  const transient = setup('transient-index-lock');
+  const lock = path.join(transient.groups[1].source.mainRepo, '.git', 'index.lock');
+  fs.writeFileSync(lock, 'short external operation');
+  let unlock;
+  const exists = fs.existsSync;
+  fs.existsSync = filename => {
+    const found = exists(filename);
+    if (found && filename === lock && !unlock) unlock = setTimeout(() => fs.unlinkSync(lock), 80);
+    return found;
+  };
+  try {
+    const recovered = await integrateTaskWorktrees(transient.ctx, transient.owner, mergeOpts);
+    assert.equal(recovered.ok, true, recovered.message);
+    assert.deepEqual(statuses(transient), [['merged'], ['merged'], ['merged']]);
+  } finally { fs.existsSync = exists; clearTimeout(unlock); }
+
   const occupied = setup('occupied'); const occupiedHeads = heads(occupied);
   git(occupied.groups[1].source.mainRepo, 'branch', 'release');
   git(occupied.groups[1].source.mainRepo, 'worktree', 'add', '-q', path.join(fixture, 'occupied-release'), 'release');

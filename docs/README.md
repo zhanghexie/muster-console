@@ -190,6 +190,7 @@
 
 ## 内部审查（audits/）
 
+- [用户操作可恢复错误审计](audits/recoverable-errors-2026-12-06.md)
 - [桌面客户端的百倍优化空间](audits/desktop-performance-headroom-2026-12-02.md)
 - [渲染层 useEffect 审查](audits/use-effect-review.md)
 

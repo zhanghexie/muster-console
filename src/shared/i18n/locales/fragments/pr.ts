@@ -72,6 +72,8 @@ export const frag: Record<string, string> = {
   '无法确认 GitHub 登录账号': 'Could not verify the GitHub account',
   '请先连接 GitHub': 'Connect GitHub first',
   'GitHub 登录已失效，请重新连接': 'GitHub authorization expired. Connect again.',
+  '无法刷新 GitHub 登录，请重新连接。': 'Could not refresh your GitHub login. Connect again.',
+  '重新连接 GitHub': 'Reconnect GitHub',
   'GitHub 连接已变化，请重试': 'Your GitHub connection changed. Try again.',
   'GitHub 连接失败，请检查网络后重试': 'Could not reach GitHub. Check your connection and try again.',
   'GitHub 返回了无法读取的数据': 'GitHub returned unreadable data',

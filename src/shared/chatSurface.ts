@@ -295,6 +295,7 @@ export interface ChatSurfaceActions {
   clear(): Promise<void>;
   /** Load an older history range when the surface has a server-side cursor. */
   loadEarlier?(): Promise<void>;
+  retryHistory?(): void;
   /** Ensure a message is loaded before explicit history/reveal navigation. */
   ensureMessageLoaded?(messageId: string): Promise<boolean>;
   /** Evict page metadata outside the mounted virtual window. */
@@ -303,7 +304,7 @@ export interface ChatSurfaceActions {
   messageIndex?(messageId: string): number | undefined;
   /** 手动压缩上下文（caps.manualCompact 声明时可用）；结果反馈由实现方自行呈现 */
   compact?(instructions?: string): Promise<{ ok: boolean; error?: string }>;
-  retry(): void;
+  retry(messageId?: string): void;
   /**
    * 重新编辑已终止回合的用户消息：从历史移除该轮用户消息与已终止助手回复，
    * 返回原文本与随文图片供填入输入框编辑。
@@ -316,7 +317,7 @@ export interface ChatSurfaceActions {
   }>;
   cancelQueued(messageId: string): void;
   /** revise = 计划卡「提出修改」：feedback 为修改意见，由实现方转发消息通道 */
-  planAction?(action: 'execute' | 'abandon' | 'revise', feedback?: string): void;
+  planAction?(action: 'execute' | 'abandon' | 'revise', feedback?: string, messageId?: string): void;
   setMode?(mode: GuiWorkerMode): void;
   setThinking?(level: string | null): Promise<{ ok: boolean; error?: string }>;
   setModelParameter?(id: string, value: string | null): Promise<{ ok: boolean; error?: string }>;

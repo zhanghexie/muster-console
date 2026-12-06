@@ -137,6 +137,17 @@ describe('多根文件树与导航身份', () => {
     await waitFor(() => expect(within(view.container).queryByText('文件监听失败：watch offline')).toBeNull());
     expect(api.mockOf('fs.refreshWatch')).toHaveBeenCalledWith('ws', 'b');
   });
+  it('rereads the recovered root when the host restores its watcher', async () => {
+    const view = render(<FilesPanel {...props} />);
+    await screen.findAllByText('src');
+    api.mockOf('fs.listTreeDirRef').mockClear();
+    act(() => api.emit('fs:changed', { workspaceId: 'ws', rootId: 'b', rootsRevision: 0, relativePaths: [], error: 'watch offline' }));
+    expect(await screen.findByText('文件监听失败：watch offline')).not.toBeNull();
+    act(() => api.emit('fs:changed', { workspaceId: 'ws', rootId: 'b', rootsRevision: 0, relativePaths: [], watchRecovered: true }));
+    await waitFor(() => expect(within(view.container).queryByText('文件监听失败：watch offline')).toBeNull());
+    expect(api.mockOf('fs.listTreeDirRef')).toHaveBeenCalledWith(expect.objectContaining({ rootId: 'b' }));
+    expect(api.mockOf('fs.listTreeDirRef')).not.toHaveBeenCalledWith(expect.objectContaining({ rootId: 'a' }));
+  });
   it('切换工作区立即清空独立文件详情，返回时不恢复旧文件', async () => {
     const handle = createRef<FilesPanelHandle>();
     const view = render(<FilesPanel {...props} ref={handle} />);

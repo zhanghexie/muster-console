@@ -891,6 +891,7 @@ export const en: Record<string, string> = {
   '可用': 'Ready',
   '未配置': 'Not configured',
   '脚本缺失': 'Script missing',
+  '无法恢复内置启动文件，请检查应用安装或尝试重新安装。': 'Could not restore the built-in launcher. Check the application installation or reinstall it.',
   '· {{message}}': '· {{message}}',
   '修复：': 'Fix: ',
   'runtime 已禁用': 'runtime is disabled',

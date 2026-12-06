@@ -1151,6 +1151,8 @@ export interface FsChangedPayload {
   rootsRevision?: number;
   /** 根级监听失败；不代表文件已变更，不触发自动化。 */
   error?: string;
+  /** A restored watcher asks the file tree to read its open folders. */
+  watchRecovered?: true;
   workspaceId: string;
   /** 相对对应源根的 POSIX 路径；旧单根事件相对 workspace.path；空字符串表示根或未知 */
   relativePaths: string[];
@@ -1705,6 +1707,17 @@ export interface GitDiffResult {
   path: string;
 }
 
+export interface GitPublishBranch {
+  branch: string;
+  remotes: Array<{ name: string; destination: string; stamp: string }>;
+}
+
+export interface GitPublishBranchRequest {
+  branch: string;
+  remote: string;
+  stamp: string;
+}
+
 export interface GitActionResult {
   ok: boolean;
   message?: string;
@@ -1713,6 +1726,7 @@ export interface GitActionResult {
   stashRef?: string;
   conflicts?: string[];
   remote?: { completedAt: number; destination?: string; targets?: string[]; unchanged?: boolean };
+  publishBranch?: GitPublishBranch;
 }
 
 // ---------- Worktree（P3.5 轻量版）----------

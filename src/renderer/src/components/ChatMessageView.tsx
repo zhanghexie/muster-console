@@ -1152,11 +1152,11 @@ function ChatMessageViewInner({
   streaming?: boolean;
   /** 消息时间标签（悬浮显示） */
   timeLabel?: string;
-  onRetry?: () => void;
+  onRetry?: (messageId?: string) => void;
   /** 撤回排队中的用户消息 */
   onCancelQueued?: (messageId: string) => void;
   /** 计划卡操作：execute 执行 / abandon 放弃 / revise 提出修改（feedback 走发消息通道） */
-  onPlanAction?: (action: 'execute' | 'abandon' | 'revise', feedback?: string) => void;
+  onPlanAction?: (action: 'execute' | 'abandon' | 'revise', feedback?: string, messageId?: string) => void;
   /** 计划卡按钮在 Agent busy 时禁用 */
   planActionDisabled?: boolean;
   /** 会话当前模式：非 plan 档计划卡转只读（执行/修改承诺只在计划档成立） */
@@ -1581,7 +1581,7 @@ function ChatMessageViewInner({
             mode={planMode}
             cwd={cwd}
             onFileLink={onFileLink}
-            onAction={onPlanAction}
+            onAction={onPlanAction && ((action, feedback) => onPlanAction(action, feedback, message.id))}
           />
         ) : null}
         {message.outputNotice && !streaming && <div className="retry-hint" role="note">
@@ -1593,7 +1593,7 @@ function ChatMessageViewInner({
           <div className="ui-row">
             <ErrorTipDetails message={localizeKnowledgeHostText(localizeGuiHostError(message.error))} />
             {onRetry ? (
-              <button type="button" className="ui-btn tiny" onClick={onRetry}>
+              <button type="button" className="ui-btn tiny" onClick={() => onRetry(message.id)}>
                 {t('重试')}
               </button>
             ) : null}

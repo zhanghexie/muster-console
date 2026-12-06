@@ -24,6 +24,8 @@ import { retireConnection, retirePendingConnection, retirementBarrier, drainReti
 import { GuiSessionDataCleanupError } from '../cleanupError';
 import { guiReplyLine } from '../../../shared/boardReplyPreview';
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
+import { assertGuiSessionAvailable } from '../sessionAvailability';
+import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation';
 
 const shutdowns = new WeakMap<HostCore, Promise<void>>();
 
@@ -37,6 +39,15 @@ export function open(host: HostCore, session: SessionMeta): void {
   host.openedSessionIds.add(session.id);
   host.ctx.sessions.setQueuedInjects?.(session.id,0);
   host.ctx.sessions.applyActivitySignal(session.id,'idle','gui-open');
+}
+
+/** Desktop actions may start from a visible history page before its lifecycle is registered. */
+export function openForUserAction(host: HostCore, sessionId: string): void {
+  const session = host.ctx.sessions.get(sessionId);
+  assertGuiSessionAvailable(session);
+  if (!isChatRuntimeId(session.runtime ?? '')) throw new Error(t('请选择一个 GUI 聊天会话'));
+  assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
+  open(host, session);
 }
 
 /** Explicit execution boundary. Never expose a half-restored entry. */

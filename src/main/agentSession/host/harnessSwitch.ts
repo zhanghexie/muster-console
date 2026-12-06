@@ -7,7 +7,7 @@ import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation
 import { prepareGuiHarnessHandoff } from '../../handover/documents';
 import { deleteSessionHandover } from '../../handover/paths';
 import { MESSAGING_SESSION_OWNER } from '../../messaging/sessionAuthority';
-import { assertModelPickerSessionAvailable } from '../harnessCatalogSource';
+import { assertGuiSessionAvailable } from '../sessionAvailability';
 import { getDriver, log, persistEntry, push } from './base';
 import { initialGuiWorkerMode, type HostCore } from './internal';
 import { materializeForExecution, open } from './lifecycle';
@@ -17,12 +17,12 @@ import { retireConnection, retirementBarrier } from './retirement';
 export async function switchGuiHarness(host: HostCore, sessionId: string, harness: HarnessPickerIdentity,
   model: HarnessPickerModelIdentity | null, parameters: ModelParameterValues, assertCatalogCurrent: () => void): Promise<SetModelConfigurationResult> {
   const session = host.ctx.sessions.peek(sessionId);
-  assertModelPickerSessionAvailable(session);
+  assertGuiSessionAvailable(session);
   if (!host.ctx.sessions.isChatRuntime(session.runtime) || !host.ctx.sessions.isChatRuntime(harness.runtimeId) ||
       !getDriver(host, harness.runtimeId) || session.meta?.[MESSAGING_SESSION_OWNER]) throw new Error(t('会话不可用'));
   const assertSourceCurrent = () => {
     const current = host.ctx.sessions.get(sessionId);
-    assertModelPickerSessionAvailable(current);
+    assertGuiSessionAvailable(current);
     if (host.ctx.sessions.peek(sessionId) !== session) throw new Error(t('会话、模型或目录来源已变化，请重新选择。'));
     assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
     assertCatalogCurrent();

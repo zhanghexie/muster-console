@@ -84,7 +84,8 @@ export class GitHubPrService {
     if (!origin) throw new GitHubPrError('repo', t('当前仓库的 origin 未指向 GitHub.com'));
     const pushRepository = repositoryFromGitRemote(git.pushUrl);
     const credential = await this.auth.credentials();
-    const client = new GitHubPrClient(this.fetcher, credential.token, credential.login);
+    const client = new GitHubPrClient(this.fetcher, credential.token, credential.login,
+      token => this.auth.refreshRejectedAccess(token, credential.login, credential.generation));
     try {
       const head = await client.repository(origin);
       const base = head.parent ? await client.repository(head.parent) : head;

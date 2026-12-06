@@ -107,6 +107,22 @@ try {
   const read = (query) => readHarnessPickerCatalog(ctx, { requestId: `fixture-${++requests}`, ...query }, new AbortController().signal);
   const readSession = async (args = {}) => (await read({ sessionId: row.id, ...args })).catalog;
   const readLaunch = async (args = {}) => (await read({ source: scope, harness, ...args })).catalog;
+  const normalRead = claude.listClaudeModels;
+  let scopeReads = 0;
+  claude.listClaudeModels = async input => {
+    const result = await normalRead(input);
+    if (++scopeReads === 1) cache.set(key(source), [...seed, native('published-during-read', ['low'])]);
+    return result;
+  };
+  try {
+    const refreshedCatalog = await readSession({ model: model('default-test') });
+    assert.equal(scopeReads, 2, 'a superseded catalog is read once more for the same target');
+    assert(refreshedCatalog.models.some(item => item.modelId === 'published-during-read'));
+    assert(refreshedCatalog.models.some(item => item.modelId === 'default-test'));
+  } finally {
+    claude.listClaudeModels = normalRead;
+    cache.set(key(source), seed);
+  }
   const launch = await readLaunch();
   const current = await readSession({ model: model('default-test') });
   const reference = await readLaunch({ model: model('default-test') });

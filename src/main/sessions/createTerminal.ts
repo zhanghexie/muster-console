@@ -37,7 +37,7 @@ import type { NotifyStore } from '../notify/store';
 import type { RuntimeHost } from '../runtime/host';
 import { shellProfileLabel } from '../shell/profiles';
 import type { UsageStatsService } from '../usage/service';
-import { preflightRuntime } from '../runtime/preflight';
+import { preflightRuntimeForLaunch } from '../runtime/preflight';
 import { RuntimePreflightError } from '../../shared/runtimePreflight';
 import { assertSessionTargetCurrent, type SessionTarget } from './targets';
 import { sourcePathKey } from '../workspacePaths';
@@ -392,7 +392,7 @@ export async function createAgentTerminalSession(
   // 逃生门：force=true 强创（预检报错里会提示）。脚本加载失败/probe 异常落 unknown，同样按不可用拒绝；仅预检流程自身意外抛错才放行。
   if (!opts.force) {
     try {
-      const pre = await preflightRuntime(
+      const pre = await preflightRuntimeForLaunch(
         {
           runtimes: ctx.runtimes,
           config: ctx.config,

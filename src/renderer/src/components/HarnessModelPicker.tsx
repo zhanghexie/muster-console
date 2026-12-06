@@ -210,7 +210,7 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   const selection = catalog && choiceValid ? { harness: catalog.harness, harnessLabel, model: chosenModel ?? fixedModel, parameters: overrides,
     ...(nativeLaunchModel?.trim() ? { nativeLaunchModel: nativeLaunchModel.trim() } : {}), catalog } : undefined;
   const validationError = selection && validate?.(selection);
-  const canConfirm = active && !disabled && !committing && !loading && runtimeReady && !!selection && parametersValid && !stampChanged && !validationError;
+  const canConfirm = active && !disabled && !committing && !loading && runtimeReady && !!selection && parametersValid && !stampChanged && !validationError && !displayed?.error;
 
   const selectHarness = (choice: HarnessPickerChoice): void => {
     if (identityKey(choice) === harnessKey) return;
@@ -288,7 +288,9 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
       {catalog?.parameterWarning && catalog.parameterWarning !== catalog.warning ? <p role="status">{localizeGuiHostError(catalog.parameterWarning)}</p> : null}
       {catalog?.canRefresh ? <OperationButton className="btn tiny harness-picker-refresh" type="button" disabled={optionsLocked}
         onAction={() => { cancelRead(); return load(true); }}>{t('刷新模型目录')}</OperationButton> : null}
-      {displayed?.error && !catalog ? <button type="button" className="btn tiny" onClick={() => void load(false)}>{t('重新读取会话设置')}</button> : null}
+      {!loading && (displayed?.error || stampChanged) ? <button type="button" className="btn tiny" onClick={() => {
+        cancelRead(); initialStamp.current = undefined; setConfirmError(''); void load(false);
+      }}>{t('重新读取会话设置')}</button> : null}
       {refreshing ? <button type="button" className="btn tiny" onClick={() => {
         cancelRead(); setRefreshing(false); setRead(previous => previous && { ...previous, loading: false });
       }}>{t('取消读取')}</button> : null}

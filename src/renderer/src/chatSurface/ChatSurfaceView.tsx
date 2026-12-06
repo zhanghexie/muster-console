@@ -437,8 +437,8 @@ export function ChatSurfaceView(props: {
   );
   const planAction = nativeScheduler ? undefined : surface.actions.planAction;
   const onPlanAction = useCallback(
-    (action: 'execute' | 'abandon' | 'revise', feedback?: string) => {
-      planAction?.(action, feedback);
+    (action: 'execute' | 'abandon' | 'revise', feedback?: string, messageId?: string) => {
+      planAction?.(action, feedback, messageId);
     },
     [planAction]
   );
@@ -714,7 +714,10 @@ export function ChatSurfaceView(props: {
       ref={setSurfaceNodeRef}
       className={`chat-surface-view${props.className ? ` ${props.className}` : ''}`}
     >
-      {s.historyLoading ? <BrandLoading>{t('正在读取历史消息…')}</BrandLoading> : s.historyError ? <p role="alert">{localizeKnowledgeHostText(localizeGuiHostError(s.historyError))}</p> : null}
+      {s.historyLoading ? <BrandLoading>{t('正在读取历史消息…')}</BrandLoading> : s.historyError ? <div>
+        <p role="alert">{localizeKnowledgeHostText(localizeGuiHostError(s.historyError))}</p>
+        {surface.actions.retryHistory && <button type="button" className="ui-btn tiny" onClick={surface.actions.retryHistory}>{t('重新读取历史')}</button>}
+      </div> : null}
       <ChatLinkBoundary cwd={props.cwd} workspaceId={props.workspaceId} sessionId={gui ? surface.sessionId : activeId ?? undefined}
         active={props.interactionActive !== false && props.live !== false && !props.disabled}
         onFileLink={onFileLink} flashTip={flashTip} showWorkspace={store.requestShowWorkspace}>

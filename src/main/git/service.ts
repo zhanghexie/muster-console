@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
+import { createHmac, randomBytes } from 'node:crypto';
 import type { GitOperationScope } from '../../shared/gitOperations';
 import type { IntegrationRepositoryRefs } from './approvedIntegration';
 import { type SimpleGit, type StatusResult, type PushResult } from 'simple-git';
@@ -21,6 +22,8 @@ import type {
   GitGraphCommit,
   GitLogPage,
   GitRepoStatus,
+  GitPublishBranch,
+  GitPublishBranchRequest,
   GitRepoSummary,
   GitRepoListResult,
   GitRepoLocationListResult,
@@ -92,6 +95,15 @@ export function setMergeBlockedListener(fn: MergeBlockedListener | null): void {
 }
 
 const execFileAsync = promisify(execFile);
+const publishKey = randomBytes(32);
+
+function gitDestination(remote: string): string {
+  try {
+    const url = new URL(remote);
+    url.username = ''; url.password = ''; url.search = ''; url.hash = '';
+    return url.href;
+  } catch { return remote.replace(/^[^@/\\\s]+@(?=[^\s]+:)/, ''); }
+}
 
 function gitErrMessage(err: unknown): string {
   if (err && typeof err === 'object') {
@@ -1251,8 +1263,82 @@ export class GitService {
     return this.remoteOp(repoPath, (g) => g.pull());
   }
 
-  async push(repoPath: string): Promise<GitActionResult> {
-    return this.remoteOp(repoPath, (g) => g.push(), 'push');
+  async push(repoPath: string, publish?: GitPublishBranchRequest): Promise<GitActionResult> {
+    if (publish !== undefined) return this.publishCurrentBranch(repoPath, publish);
+    const result = await this.remoteOp(repoPath, (g) => g.push(), 'push');
+    if (result.ok || !/(?:^fatal: .* has no upstream branch\.?$|^\s+git push --set-upstream )/mi.test(result.message ?? '')) return result;
+    try {
+      const root = await this.assertAllowed(repoPath);
+      const target = await this.branchToPublish(root, this.client(root));
+      if (!target) return result;
+      const remotes = (await this.client(root).raw(['remote'])).split(/\r?\n/).filter(Boolean);
+      const choices: GitPublishBranch['remotes'] = [];
+      for (const name of remotes) {
+        const remote = await this.publishRemote(this.client(root), name);
+        if (remote) choices.push({ name, destination: gitDestination(remote.pushUrl), stamp: this.publishStamp(target, remote) });
+      }
+      if (choices.length) return { ok: false, message: t('当前分支尚未发布，请选择远端。'), publishBranch: { branch: target.branch, remotes: choices } };
+    } catch { /* Keep the original Git result if the branch or its scope changed. */ }
+    return result;
+  }
+
+  private async branchToPublish(root: string, git: SimpleGit) {
+    const status = await git.status();
+    if (status.detached || !status.current || status.tracking) return undefined;
+    const head = (await git.revparse(['HEAD'])).trim();
+    if (!/^[a-f\d]{40}(?:[a-f\d]{24})?$/i.test(head)) return undefined;
+    const real = await fs.realpath(root), file = await fs.stat(real, { bigint: true });
+    this.assertOperationScope();
+    return { root: real, identity: `${file.dev}:${file.ino}`, branch: status.current, head };
+  }
+
+  private async publishRemote(git: SimpleGit, name: string) {
+    if (!name || name.startsWith('-') || /[\s\u0000]/u.test(name)) return undefined;
+    const pushUrls = (await git.raw(['remote', 'get-url', '--push', '--all', name])).trim().split(/\r?\n/);
+    if (pushUrls.length !== 1 || !pushUrls[0] || /[\u0000-\u001f]/u.test(pushUrls[0])) return undefined;
+    const fetchUrl = (await git.raw(['remote', 'get-url', name])).trim();
+    return { name, pushUrl: pushUrls[0], fetchUrl };
+  }
+
+  private publishStamp(target: NonNullable<Awaited<ReturnType<GitService['branchToPublish']>>>, remote: NonNullable<Awaited<ReturnType<GitService['publishRemote']>>>): string {
+    const scope = this.assertOperationScope();
+    return createHmac('sha256', publishKey).update(JSON.stringify([scope?.workspace.id, scope?.rootsKey, target, remote])).digest('base64url');
+  }
+
+  private async publishCurrentBranch(repoPath: string, input: GitPublishBranchRequest): Promise<GitActionResult> {
+    const changed = () => ({ ok: false, message: t('分支、提交或远端已变化，请重新发起推送。') });
+    if (!input || typeof input.branch !== 'string' || typeof input.remote !== 'string' || typeof input.stamp !== 'string') return changed();
+    let pushed: GitActionResult['remote'];
+    let destinations: string[] = [];
+    const root = await this.assertAllowed(repoPath);
+    const git = this.client(root);
+    try {
+      const target = await this.branchToPublish(root, git);
+      const remote = await this.publishRemote(git, input.remote);
+      if (!target || !remote || target.branch !== input.branch || this.publishStamp(target, remote) !== input.stamp) return changed();
+      // Freeze both the commit and the resolved URL passed to Git.
+      const ref = `refs/heads/${target.branch}`;
+      destinations = [remote.pushUrl, remote.fetchUrl].filter(Boolean);
+      await git.raw(['push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no', '--', remote.pushUrl, `${target.head}:${ref}`]);
+      pushed = { completedAt: Date.now(), destination: gitDestination(remote.pushUrl), targets: [`${target.branch} → ${remote.name}/${target.branch}`] };
+      const assertTrackingTarget = async () => {
+        const current = await this.branchToPublish(root, git);
+        const liveRemote = await this.publishRemote(git, remote.name);
+        if (!current || !liveRemote || this.publishStamp(current, liveRemote) !== input.stamp) throw new Error(changed().message);
+      };
+      await assertTrackingTarget();
+      await git.raw(['fetch', '--no-tags', '--no-recurse-submodules', '--', remote.name, ref]);
+      await assertTrackingTarget();
+      await git.raw(['branch', `--set-upstream-to=${remote.name}/${target.branch}`, '--', target.branch]);
+      return { ok: true, remote: pushed };
+    } catch (error) {
+      const detail = destinations.reduce((message, url) => message.split(url).join(gitDestination(url)), gitErrMessage(error));
+      return pushed ? { ok: false, warning: true, remote: pushed,
+        message: t('分支已发布，但未能设置上游。{{reason}}', { reason: detail }) }
+        : { ok: false, message: detail };
+    } finally {
+      this.invalidateSummary(root);
+    }
   }
 
   /** 推送指定分支并建立上游：开 PR 用（隔离 worktree 分支通常无 upstream，裸 push 会失败） */

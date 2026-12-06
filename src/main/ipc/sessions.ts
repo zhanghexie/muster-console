@@ -27,6 +27,9 @@ import { beginHandoverSubmission, finishHandoverSubmission } from '../handover/d
 import { canvasHandoverTask } from '../../shared/canvasHandover';
 import { localizeSessionUserOperation } from '../sessions/userErrors';
 import { localizeMailboxUserText } from '../../shared/mailboxUserErrors';
+import { openForUserAction } from '../agentSession/host/lifecycle';
+import { isChatRuntimeId } from '../../shared/agentRuntimeCapabilities';
+import { errorMessage } from '../../shared/errors';
 
 export function registerSessionIpc(ctx: AppContext): void {
   const extensionLaunchMeta = (source: import('../../shared/boardTodo').ExtensionTaskSource, workspaceId?: string, rootId?: string, runtime?: string) => {
@@ -35,8 +38,12 @@ export function registerSessionIpc(ctx: AppContext): void {
   };
   handle('sessions:setConfigurePermissions', async (_event, sessionId: string, enabled: boolean) => {
     if (typeof sessionId !== 'string' || typeof enabled !== 'boolean') return { ok: false, error: 'Invalid permission configuration.' };
-    if (ctx.agentSessions) return ctx.agentSessions.setConfigurePermissions(sessionId, enabled);
-    return { ok: false, error: t('GUI 会话宿主未就绪') };
+    const host = ctx.agentSessions;
+    if (!host) return { ok: false, error: t('GUI 会话宿主未就绪') };
+    try {
+      if (isChatRuntimeId(ctx.sessions.get(sessionId)?.runtime ?? '')) openForUserAction(host, sessionId);
+    } catch (error) { return { ok: false, error: errorMessage(error) }; }
+    return host.setConfigurePermissions(sessionId, enabled);
   });
   handle('sessions:list', () => ({
     sessions: ctx.sessions.list(),

@@ -424,8 +424,8 @@ const api = {
       ipcRenderer.invoke('agentSession:send', { sessionId, text, images, ...opts }),
     abort: (sessionId: string, opts?: { holdQueue?: boolean }): Promise<void> =>
       ipcRenderer.invoke('agentSession:abort', opts?.holdQueue ? { sessionId, holdQueue: true } : sessionId),
-    retry: (sessionId: string): Promise<{ ok: boolean; error?: string; }> =>
-      ipcRenderer.invoke('agentSession:retry', sessionId),
+    retry: (sessionId: string, messageId?: string): Promise<{ ok: boolean; error?: string; }> =>
+      ipcRenderer.invoke('agentSession:retry', sessionId, messageId),
     recallAborted: (
       sessionId: string,
       messageId?: string
@@ -517,9 +517,11 @@ const api = {
       ipcRenderer.invoke('agentSession:setThinking', { sessionId, level }),
     planAction: (
       sessionId: string,
-      action: 'execute' | 'abandon'
+      action: 'execute' | 'abandon' | 'revise',
+      messageId?: string,
+      feedback?: string
     ): Promise<{ ok: boolean; error?: string; }> =>
-      ipcRenderer.invoke('agentSession:planAction', { sessionId, action }),
+      ipcRenderer.invoke('agentSession:planAction', { sessionId, action, messageId, feedback }),
     search: (sessionId: string, query: string, name: string, requestId: string): Promise<import('../shared/chatSearch').ChatSearchOutcome<import('../shared/chatSearch').ChatSearchHit[]>> =>
       ipcRenderer.invoke('agentSession:search', sessionId, query, name, requestId),
     searchCancel: (requestId: string): Promise<void> => ipcRenderer.invoke('agentSession:searchCancel', requestId),
@@ -1071,8 +1073,8 @@ const api = {
       ipcRenderer.invoke('git:fetch', repoPath),
     pull: (repoPath: string): Promise<GitActionResult> =>
       ipcRenderer.invoke('git:pull', repoPath),
-    push: (repoPath: string): Promise<GitActionResult> =>
-      ipcRenderer.invoke('git:push', repoPath),
+    push: (repoPath: string, publish?: import('../shared/types').GitPublishBranchRequest): Promise<GitActionResult> =>
+      ipcRenderer.invoke('git:push', repoPath, ...(publish ? [publish] : [])),
     /** 推送指定分支并建上游（开 PR 专用；worktree 分支通常无 upstream） */
     pushBranch: (repoPath: string, branch: string): Promise<GitActionResult> =>
       ipcRenderer.invoke('git:pushBranch', repoPath, branch),

@@ -51,6 +51,10 @@ export async function setConfigurePermissions(host: HostCore, sessionId: string,
   if ((session.configurePermissions === true) === enabled) return { ok: true };
 
   const validate = () => {
+    const latest = host.ctx.sessions.get(sessionId);
+    if (!latest || latest.runtime !== session.runtime || latest.cwd !== session.cwd || latest.piModeId !== session.piModeId) {
+      throw new Error(t('当前会话无法更改权限配置，请稍后重试'));
+    }
     const current = host.entries.get(sessionId);
     if ((entry && (current !== entry || entry.closed)) || current?.clearing || current?.workerSwitch || session.workerRouting?.attempts.at(-1)?.crossHarness) {
       throw new Error(t('当前会话无法更改权限配置，请稍后重试'));
@@ -406,7 +410,9 @@ export async function commitPickerModelConfiguration(host: HostCore, sessionId: 
 export async function planAction(
   host: HostCore,
   sessionId: string,
-  action: 'execute' | 'abandon'
+  action: 'execute' | 'abandon' | 'revise',
+  messageId?: string,
+  feedback?: string
 ): Promise<{ ok: boolean; error?: string }> {
   const entry = materializeForExecution(host,sessionId);
   if (!entry) return { ok: false, error: t('GUI 会话未打开') };
@@ -414,6 +420,9 @@ export async function planAction(
     return { ok: false, error: t('当前回合进行中，请稍后再修改计划状态') };
   }
   const planMsg = entry.messages.find((m) => m.id === entry.planMessageId);
+  if (messageId && (planMsg?.id !== messageId || planMsg.plan?.status !== 'pending' || planMsg.plan.active === false)) {
+    return { ok: false, error: t('计划已更新，请在当前计划卡上操作。') };
+  }
   if (action === 'abandon') {
     entry.modeController.abandonPlan();
     entry.planExecuting = false;
@@ -423,6 +432,10 @@ export async function planAction(
     return { ok: true };
   }
   if (entry.busy) return { ok: false, error: t('当前回合进行中，请稍后再执行计划') };
+  if (action === 'revise') {
+    if (!feedback?.trim()) return { ok: false };
+    return send(host, sessionId, feedback, undefined, { steerOnBusy: false });
+  }
   const prompt = entry.modeController.executePlan();
   if (!prompt) return { ok: false, error: t('没有可执行的已批准计划') };
   entry.planExecuting = true;

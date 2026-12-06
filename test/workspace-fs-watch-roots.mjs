@@ -101,11 +101,17 @@ try {
   restoredB.emit('error', new Error('expected runtime watch failure'));
   assert.equal(restoredB.closed, true);
   assert.match(watcher.errorForRoot('ws', 'b'), /runtime watch failure/);
-  assert.equal(watcher.refreshRoot('ws', 'b'), undefined);
+  await settle();
+  assert.equal(watcher.errorForRoot('ws', 'b'), undefined, 'the same physical directory reconnects without a user refresh');
+  assert(events.some(event => event.rootId === 'b' && event.watchRecovered));
+  assert.equal(automated.length, 0, 'recovery asks the file view to catch up without firing file automation');
   const beforeReplace = calls.filter(w => w.root === b).at(-1);
-  beforeReplace.callback('change', 'src/same.txt');
+  beforeReplace.emit('error', Object.assign(new Error('offline'), { code: 'ENOENT' }));
   fs.renameSync(b, path.join(temp, 'old-b'));
   fs.mkdirSync(path.join(b, 'src'), { recursive: true }); fs.writeFileSync(path.join(b, 'src/same.txt'), 'new B');
+  await settle();
+  assert.match(watcher.errorForRoot('ws', 'b'), /不同的目录/, 'background recovery cannot bind a different directory');
+  assert.equal(calls.filter(w => w.root === b).at(-1), beforeReplace);
   assert.equal(watcher.refreshRoot('ws', 'b'), undefined);
   assert.equal(beforeReplace.closed, true, 'same pathname with a replaced directory must remount its watch');
   events.length = 0; automated.length = 0;
@@ -137,7 +143,8 @@ try {
   config = { workspaces: [{ ...config.workspaces[0], rootsRevision: 1, roots: [...config.workspaces[0].roots, { id: 'offline', path: missing }] }, second] };
   native.syncFromConfig(); assert.match(native.errorForRoot('ws', 'offline'), /ENOENT/);
   fs.mkdirSync(missing); fs.writeFileSync(path.join(missing, 'returned.txt'), 'restored');
-  assert.equal(native.refreshRoot('ws', 'offline'), undefined);
+  await settle();
+  assert.equal(native.errorForRoot('ws', 'offline'), undefined);
   assert.equal(calls.length, 2, 'restored child reuses its parent watch');
 } finally {
   await native.shutdown(); fs.watch = originalWatch;

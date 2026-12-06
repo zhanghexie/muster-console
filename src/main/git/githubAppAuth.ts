@@ -117,10 +117,11 @@ export class GitHubAppAuth {
     return current ? { state: 'connected', login: current.login } : { state: 'signedOut' };
   }
 
-  async authorize(): Promise<GitHubConnection> {
+  async authorize(reconnect = false): Promise<GitHubConnection> {
     const app = this.appSetup().active;
-    if (!app || this.pending || this.current()) return this.connection();
+    if (!app || this.pending || (!reconnect && this.current())) return this.connection();
     this.options.assertStorage();
+    if (reconnect && this.current()) this.disconnect();
     if (!this.starting) {
       const starting = this.start(app.clientId, this.generation).finally(() => { if (this.starting === starting) this.starting = null; });
       this.starting = starting;
@@ -188,14 +189,33 @@ export class GitHubAppAuth {
     let current = this.current();
     if (!current) throw new GitHubPrError('auth', t('请先连接 GitHub'));
     if (current.expiresAt !== null && current.expiresAt <= this.now() + 60_000) {
-      if (!this.refreshing) {
-        const refreshing = this.refresh(current, generation).finally(() => { if (this.refreshing === refreshing) this.refreshing = null; });
-        this.refreshing = refreshing;
-      }
-      current = await this.refreshing;
+      current = await this.refreshOnce(current, generation);
     }
     this.assertCurrent(generation);
     return { token: current.access, login: current.login, generation };
+  }
+
+  async refreshRejectedAccess(rejectedToken: string, login: string, generation: number): Promise<string> {
+    this.assertCurrent(generation);
+    const current = this.current();
+    if (!current || current.login !== login) throw new GitHubPrError('auth', t('GitHub 登录已失效，请重新连接'));
+    if (current.access !== rejectedToken) return current.access;
+    try {
+      const renewed = await this.refreshOnce(current, generation);
+      this.assertCurrent(generation);
+      return renewed.access;
+    } catch (error) {
+      if (error instanceof GitHubPrError && error.kind !== 'network') throw error;
+      throw new GitHubPrError('auth', t('无法刷新 GitHub 登录，请重新连接。'));
+    }
+  }
+
+  private refreshOnce(current: GitHubSession, generation: number): Promise<GitHubSession> {
+    if (!this.refreshing) {
+      const refreshing = this.refresh(current, generation).finally(() => { if (this.refreshing === refreshing) this.refreshing = null; });
+      this.refreshing = refreshing;
+    }
+    return this.refreshing;
   }
 
   private async refresh(current: GitHubSession, generation: number): Promise<GitHubSession> {

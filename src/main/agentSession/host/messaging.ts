@@ -1,5 +1,6 @@
 import { composerObjectReferences } from '../../../shared/composerObjectReferences';
 import { isOpen, materializeForExecution } from './lifecycle';
+import { ensureConnection } from './connection';
 import { desktopTurnGrants } from '../../desktop/turnGrant';
 /**
  * AgentSessionHost 消息入口：send（含忙时 steer/排队）、失败回合重试、中止、
@@ -391,7 +392,7 @@ async function sendInner(
  * 定位走 locateRetryableTurn，跳过垫在失败回合后的排队消息；新 assistant
  * 插回原位。
  */
-export function retry(host: HostCore, sessionId: string): { ok: boolean; error?: string } {
+export function retry(host: HostCore, sessionId: string, messageId?: string): { ok: boolean; error?: string } {
   const entry = materializeForExecution(host,sessionId);
   if (!entry) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
   if (entry.closed) throw new Error(t('会话已关闭'));
@@ -403,7 +404,7 @@ export function retry(host: HostCore, sessionId: string): { ok: boolean; error?:
   if (entry.busy) return { ok: false, error: t('该工作区 Agent 正忙，请等当前回合结束') };
 
   const failedIdx = locateRetryableTurn(entry.messages);
-  if (failedIdx < 0) {
+  if (failedIdx < 0 || (messageId && entry.messages[failedIdx]?.id !== messageId)) {
     return { ok: false, error: t('没有可重试的失败回合') };
   }
 
@@ -607,9 +608,20 @@ export async function refresh(host: HostCore, sessionId: string): Promise<void> 
 export async function compactSession(
   host: HostCore,
   sessionId: string,
-  instructions?: string
+  instructions?: string,
+  resume = false
 ): Promise<GuiCompactResult> {
-  const entry = host.entries.get(sessionId);
+  let entry = host.entries.get(sessionId);
+  const session = resume ? host.ctx.sessions.get(sessionId) : undefined;
+  if (session && !getChatCapabilities(session.runtime ?? '').manualCompact) {
+    return { ok: false, error: t('当前引擎不支持手动压缩') };
+  }
+  const resumeToken = session?.runtimeResumeToken;
+  if (resume && !entry?.connection && !resumeToken) {
+    const hasHistory = (entry?.messages.length ?? host.store.loadRangeSnapshot(sessionId, undefined, 1).total) > 0;
+    return { ok: false, error: t(hasHistory ? '没有可恢复的引擎上下文，请在继续对话后再压缩。' : '暂无可压缩的内容。') };
+  }
+  if (!entry && resume && resumeToken) entry = materializeForExecution(host, sessionId);
   if(!entry&&isOpen(host,sessionId))return {ok:false,error:t('会话还没建立引擎连接，先发一条消息再压缩')};
   if (!entry || entry.closed) return { ok: false, error: t('会话未打开或已关闭') };
   if (entry.workerSwitch) return { ok: false, error: t('会话正在执行其他操作，请稍后再试') };
@@ -621,14 +633,11 @@ export async function compactSession(
   if (entry.forkResumeGuard) {
     return { ok: false, error: '当前分叉会话暂不支持压缩：引擎未提供可关联的压缩完成事件' };
   }
-  if (entry.busy) return { ok: false, error: t('Agent 正忙，请等当前回合结束后再压缩') };
-  if (!entry.connection) {
-    return { ok: false, error: t('会话还没建立引擎连接，先发一条消息再压缩') };
+  if (entry.busy || entry.pendingSends || (!entry.connection && entry.connecting)) {
+    return { ok: false, error: t('Agent 正忙，请等当前回合结束后再压缩') };
   }
-  const connection = entry.connection;
-  const compact = connection.compact;
-  if (typeof compact !== 'function') {
-    return { ok: false, error: t('当前引擎不支持手动压缩') };
+  if (!entry.connection && !resumeToken) {
+    return { ok: false, error: t('会话还没建立引擎连接，先发一条消息再压缩') };
   }
   const compactOperation = Symbol('compact');
   try {
@@ -638,6 +647,13 @@ export async function compactSession(
     entry.busy = true;
     entry.compactOperation = compactOperation;
     try {
+      const connection = entry.connection ?? await ensureConnection(host, entry, resumeToken);
+      if (entry.compactOperation !== compactOperation || entry.closed || entry.clearing || entry.abortPreparing ||
+          entry.connection !== connection || (resumeToken && host.ctx.sessions.get(sessionId)?.runtimeResumeToken !== resumeToken)) {
+        return { ok: false, error: t('恢复期间会话已变化，请重新发起压缩。') };
+      }
+      const compact = connection.compact;
+      if (typeof compact !== 'function') return { ok: false, error: t('当前引擎不支持手动压缩') };
       const r = await compact.call(connection, instructions?.trim() || undefined);
       if (entry.compactOperation !== compactOperation) return { ok: false, error: '压缩操作已结束或被替换，结果无法确认' };
       // 压缩后用量立即刷新（tokens 多半变 null=未知，等下回合恢复），别等下一轮

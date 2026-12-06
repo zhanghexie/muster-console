@@ -1,5 +1,14 @@
 /** User-facing handover errors; the generated handover document remains protocol data. */
 export const frag: Record<string, string> = {
+  '会话仍在准备，请重试发送。': 'The conversation is still getting ready. Try sending again.',
+  '已取消发送，原消息仍在输入框。': 'Sending was cancelled. Your message is still in the composer.',
+  '会话或模型已变化，请重新发送。': 'The conversation or model changed. Send your message again.',
+  '计划已更新，请在当前计划卡上操作。': 'The plan has changed. Use the current plan card.',
+  '没有可恢复的引擎上下文，请在继续对话后再压缩。': 'There is no engine context to resume. Continue the conversation before compacting it.',
+  '暂无可压缩的内容。': 'There is no context to compact yet.',
+  '恢复期间会话已变化，请重新发起压缩。': 'The conversation changed while reconnecting. Try compacting again.',
+  '历史消息暂时无法读取。': 'History is temporarily unavailable.',
+  '重新读取历史': 'Read history again',
   '当前调度 Harness 暂不支持手动压缩': 'Manual compaction is unavailable for the current scheduler Harness.',
   '当前 Harness 不支持图片输入': 'The current Harness does not support image input.',
   '请切回 Muster Core 后继续此计划': 'Switch to Muster Core to continue this plan.',

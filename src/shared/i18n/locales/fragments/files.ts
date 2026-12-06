@@ -1,5 +1,9 @@
 /** 文件与终端区词条 */
 export const frag: Record<string, string> = {
+  '文件面板加载超时。': 'The file panel took too long to load.',
+  '重新打开文件': 'Open file again',
+  '源文件夹指向了不同的目录，请检查工作区设置。': 'The source folder points to a different directory. Check the workspace settings.',
+  '无法监听源文件夹。请检查目录权限后刷新。': 'Could not watch the source folder. Check folder permissions and refresh.',
   '浏览器预览': 'Browser preview',
   '在右侧浏览器中预览磁盘上已保存的 HTML': 'Preview the HTML saved on disk in the right-side browser',
   '无法打开浏览器预览': 'Could not open browser preview',

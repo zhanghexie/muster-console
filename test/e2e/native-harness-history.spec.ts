@@ -62,14 +62,16 @@ test('external Harness history loads without a Core mode through real IPC', asyn
     expect(corePage.mode).toBe('auto');
     const coreChat = win.locator(`.agent-chat-view[data-session-id="${coreId}"]`);
     const coreMode = coreChat.getByRole('button', { name: '权限模式', exact: true });
+    const expectCoreMode = (label: string) => expect.poll(() => coreMode.evaluate(button =>
+      button.querySelector('.agent-mode-chip-label')?.textContent ?? button.getAttribute('title'))).toBe(label);
     await expect(coreChat.getByRole('switch')).toHaveCount(0);
-    await expect(coreMode).toContainText('完全访问');
+    await expectCoreMode('完全访问');
     await coreMode.click();
     await coreChat.getByRole('switch', { name: '配置权限' }).click();
     await expect(coreChat.getByRole('switch', { name: '配置权限' })).toHaveAttribute('aria-checked', 'true');
     const configuredPage = await win.evaluate(id => window.api.agentSession.historyRange(id), coreId);
     expect(configuredPage?.mode).toBe('ask');
-    await expect(coreMode).toContainText('旧权限：只读问答');
+    await expectCoreMode('旧权限：只读问答');
     await coreChat.getByRole('menuitemradio', { name: '标准', exact: true }).click();
     await expect.poll(() => win.evaluate(async id => (await window.api.agentSession.historyRange(id))?.mode, coreId)).toBe('standard');
     const coreToggle = coreChat.getByRole('switch', { name: '配置权限' });
@@ -77,10 +79,10 @@ test('external Harness history loads without a Core mode through real IPC', asyn
     await coreToggle.click();
     await expect(coreToggle).toHaveAttribute('aria-checked', 'false');
     await expect.poll(() => win.evaluate(async id => (await window.api.agentSession.historyRange(id))?.mode, coreId)).toBe('auto');
-    await expect(coreMode).toContainText('完全访问');
+    await expectCoreMode('完全访问');
     await coreToggle.click();
     await expect(coreToggle).toHaveAttribute('aria-checked', 'true');
-    await expect(coreMode).toContainText('标准');
+    await expectCoreMode('标准');
     await expect.poll(() => win.evaluate(async id => (await window.api.agentSession.historyRange(id))?.mode, coreId)).toBe('standard');
     await expect(win.locator(`[data-mid="${coreId}-0"]`)).toBeVisible();
     await win.evaluate(id => window.api.sessions.select(id), nativeId);
@@ -88,13 +90,13 @@ test('external Harness history loads without a Core mode through real IPC', asyn
     await win.evaluate(id => window.api.sessions.select(id), coreId);
     if (await coreMode.getAttribute('aria-expanded') !== 'true') await coreMode.click();
     await expect(coreToggle).toHaveAttribute('aria-checked', 'true');
-    await expect(coreMode).toContainText('标准');
+    await expectCoreMode('标准');
     await win.reload();
     await win.locator('.app-shell').waitFor();
     await win.evaluate(id => window.api.sessions.select(id), coreId);
     await coreMode.click();
     await expect(coreToggle).toHaveAttribute('aria-checked', 'true');
-    await expect(coreMode).toContainText('标准');
+    await expectCoreMode('标准');
     await win.screenshot({ path: path.join(cwd, 'core-permission-restored.png') });
     await win.evaluate(id => window.api.sessions.select(id), nativeId);
     await expect(chat.locator('[data-mid]').first()).toBeVisible();

@@ -388,8 +388,8 @@ export class AgentSessionHost implements HostCore {
    * 失败回合重试：丢掉失败 assistant（连同错误展示），复用对应的用户消息重跑。
    * 不追加用户消息副本（渲染层不得再走 send(原文)）。
    */
-  retry(sessionId: string): { ok: boolean; error?: string } {
-    return messaging.retry(this, sessionId);
+  retry(sessionId: string, messageId?: string): { ok: boolean; error?: string } {
+    return messaging.retry(this, sessionId, messageId);
   }
 
   /**
@@ -413,8 +413,8 @@ export class AgentSessionHost implements HostCore {
    * 手动上下文压缩（/compact，空闲期）：空闲会话直接调 driver.compact；
    * 忙时拒绝；连接未建时提示先发一条消息。
    */
-  async compactSession(sessionId: string, instructions?: string): Promise<GuiCompactResult> {
-    return messaging.compactSession(this, sessionId, instructions);
+  async compactSession(sessionId: string, instructions?: string, resume = false): Promise<GuiCompactResult> {
+    return messaging.compactSession(this, sessionId, instructions, resume);
   }
 
   // ---------- 工具执行人机门（approvals.ts） ----------
@@ -612,9 +612,11 @@ export class AgentSessionHost implements HostCore {
   /** 计划卡操作：execute 恢复工具并发起执行回合；abandon 丢弃计划回到探索态 */
   async planAction(
     sessionId: string,
-    action: 'execute' | 'abandon'
+    action: 'execute' | 'abandon' | 'revise',
+    messageId?: string,
+    feedback?: string
   ): Promise<{ ok: boolean; error?: string }> {
-    return settings.planAction(this, sessionId, action);
+    return settings.planAction(this, sessionId, action, messageId, feedback);
   }
 
   getHistory(

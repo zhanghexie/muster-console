@@ -914,6 +914,9 @@ export type GuiWorkerHistoryResponse = GuiWorkerHistory | (
 );
 
 /** Tail page returned by the GUI Worker history range protocol. */
+/** Survives IPC serialization of errors without depending on translated text. */
+export const GUI_HISTORY_BUSY = 'GUI_HISTORY_BUSY';
+
 export interface GuiWorkerHistoryPage extends Omit<GuiWorkerHistory, 'messages' | 'messagesUnchanged' | 'injections'> {
   injections?: GuiInjectionView[];
   metadataStatus?: GuiHistoryMetadataStatus;

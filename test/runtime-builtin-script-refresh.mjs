@@ -13,6 +13,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-builtin-refresh-'));
 const compile = createSharedCompiler(root, tmp);
 const { RuntimeHost } = await import(pathToFileURL(compile('main/runtime/host.ts')).href);
+const { preflightRuntime, preflightRuntimeForLaunch } = await import(pathToFileURL(compile('main/runtime/preflight.ts')).href);
 
 // 构造最小内置源：1 个 builtin pty runtime + 1 个 chat runtime + 内置脚本目录
 const builtins = path.join(tmp, 'builtins');
@@ -58,6 +59,21 @@ assert.equal(fs.readFileSync(path.join(customDir, 'user-custom.mjs'), 'utf-8'), 
 fs.rmSync(path.join(scripts, 'fake.mjs'));
 await host.ensureSeeded();
 assert.equal(fs.readFileSync(dest, 'utf-8'), 'export const v = 2;\n', '内置脚本源缺失时保持现有副本');
+
+const launcher = `export function resolveLaunch() { return { command: ${JSON.stringify(process.execPath)}, args: [] }; }\n`;
+fs.writeFileSync(path.join(scripts, 'fake.mjs'), launcher);
+await host.update('fake', { extraArgs: ['--preserve-user-settings'] });
+fs.rmSync(dest);
+const deps = { runtimes: host, config: { get: () => ({ workspace: tmp }) }, agentSessions: null };
+assert.equal((await preflightRuntime(deps, 'fake')).status, 'script_missing');
+assert.equal(fs.existsSync(dest), false, 'settings probe remains read-only');
+const repaired = await preflightRuntimeForLaunch(deps, 'fake');
+assert.equal(repaired.status, 'available', JSON.stringify(repaired));
+assert.equal(fs.readFileSync(dest, 'utf-8'), launcher);
+assert.deepEqual(host.get('fake').extraArgs, ['--preserve-user-settings']);
+fs.rmSync(path.join(customDir, 'user-custom.mjs'));
+assert.equal((await preflightRuntimeForLaunch(deps, 'user-custom')).ok, false);
+assert.equal(fs.existsSync(path.join(customDir, 'user-custom.mjs')), false);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('ok: builtin runtime 脚本随内置源刷新（传播/幂等/不碰自定义/缺源降级）');
