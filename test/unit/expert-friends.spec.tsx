@@ -40,11 +40,11 @@ it('opens on hover without reading the transcript, switches by avatar, and close
   fireEvent.keyDown(first, { key: 'ArrowRight' });
   expect(document.activeElement).toBe(second);
   await act(async () => { fireEvent.click(first); });
-  expect(screen.getByRole('dialog', { name: '前端' })).toBeTruthy();
+  expect(within(screen.getByRole('dialog', { name: '前端' })).getByRole('textbox').getAttribute('contenteditable')).toBe('true');
   await act(async () => { fireEvent.click(second); });
   const sheet = screen.getByRole('dialog', { name: '验收' });
   expect(within(sheet).getByText('已暂停')).toBeTruthy();
-  expect(within(sheet).queryByRole('textbox')).toBeNull();
+  expect(within(sheet).getByRole('textbox').getAttribute('aria-disabled')).toBe('true');
   expect(mock.mockOf('expertFriends.detail')).toHaveBeenLastCalledWith('alpha', 'test-1');
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
@@ -52,6 +52,46 @@ it('opens on hover without reading the transcript, switches by avatar, and close
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(screen.queryByRole('dialog', { name: '验收' })).toBeNull();
   expect(mock.mockOf('agentSession.send')).not.toHaveBeenCalled();
+});
+
+it('loads the selected conversation, isolates its draft, and sends only to that expert', async () => {
+  const mock = currentApiMock();
+  const roster = friends.map(friend => ({ ...friend, state: 'active' }));
+  mock.override('expertFriends.list', async () => roster);
+  mock.override('expertFriends.detail', async (_workspaceId, id) => ({
+    expert: roster.find(item => item.id === id), workers: [], automations: []
+  }));
+  mock.override('agentSession.historyRange', async id => ({
+    messages: [{ id: `${id}-old`, role: 'assistant', parts: [{ kind: 'text', text: `保存的回复 ${id}` }], ts: 100 }],
+    before: 0, total: 1, hasEarlier: false, busy: false, mode: 'standard'
+  }));
+  mock.override('agentSession.send', async () => ({ ok: true }));
+  render(workbench('alpha'));
+  const trigger = screen.getByRole('button', { name: '专家朋友' });
+  async function open(name: RegExp) {
+    fireEvent.pointerEnter(trigger, { pointerType: 'mouse' });
+    const avatar = await screen.findByRole('button', { name });
+    await act(async () => { fireEvent.click(avatar); });
+    return within(screen.getByRole('dialog', { name }));
+  }
+  let ui = await open(/^前端/);
+  expect(await ui.findByText('保存的回复 ui-1')).toBeTruthy();
+  const editor = ui.getByRole('textbox');
+  editor.textContent = '帮我看一下调度面板';
+  fireEvent.input(editor, { inputType: 'insertText' });
+  fireEvent.keyDown(editor, { key: 'Enter', isComposing: true });
+  expect(mock.mockOf('agentSession.send')).not.toHaveBeenCalled();
+
+  const qa = await open(/^验收/);
+  expect(await qa.findByText('保存的回复 test-1')).toBeTruthy();
+  expect(qa.queryByText('保存的回复 ui-1')).toBeNull();
+  expect(qa.getByRole('textbox').textContent).toBe('');
+  ui = await open(/^前端/);
+  const restored = ui.getByRole('textbox');
+  await waitFor(() => expect(restored.textContent).toBe('帮我看一下调度面板'));
+  fireEvent.keyDown(restored, { key: 'Enter' });
+  await waitFor(() => expect(mock.mockOf('agentSession.send')).toHaveBeenCalledExactlyOnceWith('ui-1', '帮我看一下调度面板', undefined, { steerOnBusy: false }));
+  expect(mock.mockOf('chat.send')).not.toHaveBeenCalled();
 });
 
 it('drops a late roster after the workspace changes and opens the empty state by click', async () => {

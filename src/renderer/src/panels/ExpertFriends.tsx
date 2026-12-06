@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { ExpertFriendSummary } from '../../../shared/expertFriends';
@@ -178,10 +178,19 @@ export function ExpertFriendsPicker({ view, onSelect }: {
   </div>;
 }
 
-function ExpertTranscript({ expert, live }: { expert: ExpertFriendSummary; live: boolean }) {
+function ExpertConversation({ expert, live }: { expert: ExpertFriendSummary; live: boolean }) {
+  const { t } = useTranslation();
   const surface = useAgentSessionSurface({ sessionId: expert.id, visible: live, runtimeId: expert.runtimeId, variant: 'extension' });
-  return <ChatSurfaceView surface={surface} cwd={expert.cwd} workspaceId={expert.workspaceId} live={live} viewOnly
-    interactionActive={live} disabled={!live} remindersEnabled={false} findEnabled={live} />;
+  const empty = useSyncExternalStore(surface.subscribe, () => {
+    const snapshot = surface.getSnapshot();
+    return !snapshot.historyLoading && !snapshot.historyError && snapshot.messages.length === 0;
+  });
+  const paused = expert.state === 'paused';
+  return <ChatSurfaceView surface={surface} cwd={expert.cwd} workspaceId={expert.workspaceId} live={live}
+    interactionActive={live} disabled={!live || paused} remindersEnabled={false} findEnabled={live}
+    header={paused || empty ? <div className="empty-hint memory-curator-welcome">
+      <p className="hint-muted">{paused ? t('这位专家朋友已暂停，请通过调度恢复后再发消息。') : t('会话还没有消息，直接发消息即可')}</p>
+    </div> : undefined} />;
 }
 
 export function ExpertFriendSheet({ view }: { view: ReturnType<typeof useExpertFriends> }) {
@@ -228,7 +237,7 @@ export function ExpertFriendSheet({ view }: { view: ReturnType<typeof useExpertF
         </AnimatedDetails> : null}
         {details.error && !displayed ? <button className="btn" type="button" onClick={view.refresh}>{t('重新读取')}</button> : null}
       </div>
-      <ExpertTranscript key={expert.id} expert={expert} live={view.open} />
+      <ExpertConversation key={expert.id} expert={expert} live={view.open} />
     </section>
   </div>;
 }

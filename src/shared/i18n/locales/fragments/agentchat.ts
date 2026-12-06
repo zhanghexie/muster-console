@@ -6,6 +6,8 @@ export const frag: Record<string, string> = {
   '关闭专家详情': 'Close expert details',
   '关联会话与定时任务': 'Related sessions and timers',
   '专家朋友从调度面板打开': 'Open Expert Friends from the scheduler panel',
+  '这位专家朋友已暂停，请通过调度恢复后再发消息。': 'This expert friend is paused. Ask the scheduler to resume it before sending a message.',
+  '这位专家朋友已归档。': 'This expert friend is archived.',
   '空文本': 'Empty text',
   '空白文本': 'Whitespace only',
   '输入选项作答，或发送新消息': 'Enter an option to answer, or send a new message',

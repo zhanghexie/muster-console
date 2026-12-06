@@ -17,7 +17,9 @@
 
 ## 桌面入口
 
-单窗调度在记忆图标旁显示叠放的专家头像，并排列在当前列标题栏显示同一入口。悬停或点开后横排头像，聚焦或悬停显示专长及状态，点击头像打开同一正文区域内的详情。读详情和切换头像只读取资料和会话，审批卡保持可操作。关闭详情回到原调度。 [调度面板](scheduler-panel-entry.md)
+单窗调度在记忆图标旁显示叠放的专家头像，并排列在当前列标题栏显示同一入口。悬停或点开后横排头像，聚焦或悬停显示专长及状态，点击头像打开对应专家的独立对话。面板复用工作台的消息历史、输入框、排队发送和审批卡，用户可以直接向专家提问或补充工作要求。草稿和阅读位置按专家会话保存。打开、阅读和切换头像只读取已有数据，空会话显示开始对话的提示。暂停时仍能读历史，输入框提示先请调度恢复。关闭面板回到原调度。 [调度面板](scheduler-panel-entry.md)
+
+用户直接发送走标准 `agentSession:send`，按选中的专家会话记录消息及回执，并以同一会话权限启动模型。宿主在面向模型的回合中附上当前的专家资料，用户的转写保留消息原文。专家的调度委派和用户对话共享同一份历史。
 
 ## 关键入口
 
@@ -26,7 +28,8 @@
 | `src/main/expertFriends.ts`、`expertFriendPolicy.ts` | 专家资料、委派、汇报、执行范围和关系校验 |
 | `src/main/capabilities/catalog/experts.ts`、`hosts/experts.ts` | 主调度及专家的工具合同 |
 | `src/main/tasks/manager.ts`、`capabilities/hosts/services.ts` | 任务所有者、暂停与执行校验 |
-| `src/main/ipc/expertFriends.ts`、`src/renderer/src/panels/ExpertFriends.tsx` | 按工作区读取名册、查看详情及头像切换 |
+| `src/main/ipc/expertFriends.ts`、`src/renderer/src/panels/ExpertFriends.tsx` | 按工作区读取名册、切换头像和专家对话 |
+| `src/main/ipc/agentSession.ts`、`src/main/agentSession/host/turn.ts` | 用户直发、会话历史及专家资料的引擎上下文 |
 | `resources/skills/experts/SKILL.md` | 调度与专家的工具用法，由宿主安装 |
 
-验证入口为 `test/unit/node-main/expert-friends.spec.ts`、`test/unit/expert-friends.spec.tsx` 和 `test/e2e/expert-friends.spec.ts`。分别验证身份与权限、头像交互以及真实 Electron 下的调度委派与定时 Worker 归属。
+验证入口为 `test/unit/node-main/expert-friends.spec.ts`、`test/unit/expert-friends.spec.tsx` 和 `test/e2e/expert-friends.spec.ts`。覆盖身份与权限、头像和草稿隔离，以及 Electron 中用户对话、历史回填、调度委派和定时 Worker 归属。

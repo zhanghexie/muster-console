@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-test('a scheduler delegates to an expert, switches read-only views, and takes over an expert timer Worker', async ({}, info) => {
+test('people chat with the selected expert while work stays in its own session', async ({}, info) => {
   const project = path.resolve(__dirname, '../..');
   const workspaceId = 'expert-test';
   const workspace = path.join(info.outputDir, 'workspace');
@@ -15,9 +15,16 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
   let delegated = false;
   let expertStep = 0;
   let expertId = '';
+  let otherExpertId = '';
+  const directQuestions = new Map([
+    ['菜单按钮怎么分组？', { name: '界面专家', specialty: '菜单和表头', reply: '建议把相关的菜单操作放在同一组。' }],
+    ['验收时先检查什么？', { name: '验收专家', specialty: '兼容性验收', reply: '建议先检查键盘和鼠标的基本操作。' }]
+  ]);
+  const recognizedProfiles = new Set<string>();
   let workerAskedToReply = false;
   let workerSessionIdFromRunNow: string | undefined;
   let takeoverRequested = false;
+  let pauseRequested = false;
   const flavor: Record<string, string[]> = {};
   const server = http.createServer(async (req, res) => {
     if (!req.url?.endsWith('/chat/completions')) { res.writeHead(404).end(); return; }
@@ -51,10 +58,17 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
         tool = { name: 'host_experts_run', args: { action: 'takeOver', params: {
           expertId, target: 'worker', id: workerSessionIdFromRunNow
         } } };
+      } else if (latest.includes('PAUSE_SECOND_EXPERT') && otherExpertId && !pauseRequested) {
+        pauseRequested = true;
+        tool = { name: 'host_experts_run', args: { action: 'setState', params: { expertId: otherExpertId, state: 'paused' } } };
       }
     } else if (tools.includes('host_experts_status')) {
       flavor.expert = tools;
-      switch (++expertStep) {
+      const chat = [...directQuestions].find(([text]) => latest.includes(text))?.[1];
+      if (chat) {
+        if (latest.includes(chat.name) && latest.includes(chat.specialty)) recognizedProfiles.add(chat.name);
+        reply = chat.reply;
+      } else switch (++expertStep) {
         case 1: case 5: tool = { name: 'host_mail_read', args: {} }; break;
         case 2:
           tool = { name: 'host_automations_run', args: { action: 'create', params: {
@@ -113,20 +127,50 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
     await expect.poll(() => page.evaluate(async ws => (await window.api.chat.state(ws)).busy, workspaceId)).toBe(false);
     const experts = await roster();
     expertId = experts[0].id;
+    otherExpertId = experts[1].id;
     expect(experts[1].avatarId).not.toBe(experts[0].avatarId);
     await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
     const trigger = page.getByRole('button', { name: '专家朋友' });
     const requestsBeforeViewing = calls;
     await trigger.hover();
     await page.getByRole('button', { name: /验收专家 · 兼容性验收/ }).click();
-    await expect(page.getByRole('dialog', { name: '验收专家' })).toBeVisible();
+    const qa = page.getByRole('dialog', { name: '验收专家' });
+    await expect(qa.getByRole('textbox')).toBeEditable();
     await page.getByRole('button', { name: /界面专家 · 菜单和表头/ }).click();
-    await expect(page.getByRole('dialog', { name: '界面专家' })).toBeVisible();
-    await page.locator('.agent-float-panel').filter({ has: trigger }).screenshot({
-      path: info.outputPath('expert-friends-dark.png'), animations: 'disabled'
-    });
-    await expect(page.locator('[data-expert-friend-sheet] [contenteditable=true]')).toHaveCount(0);
+    const ui = page.getByRole('dialog', { name: '界面专家' });
+    const editor = ui.getByRole('textbox');
+    await expect(editor).toBeEditable();
+    await expect(ui.getByText('会话还没有消息，直接发消息即可')).toBeVisible();
     expect(calls).toBe(requestsBeforeViewing);
+    await editor.fill('菜单按钮怎么分组？');
+    await editor.press('Enter');
+    await expect(ui.locator('.chat-list').getByText('菜单按钮怎么分组？', { exact: true })).toBeVisible();
+    await expect(editor).toHaveText('');
+    await expect(ui.getByText('建议把相关的菜单操作放在同一组。', { exact: true })).toBeVisible();
+    await expect(ui.getByText(/Expert profile:/)).toHaveCount(0);
+    await page.locator('.agent-float-panel').filter({ has: trigger }).screenshot({
+      path: info.outputPath('expert-chat-dark.png'), animations: 'disabled'
+    });
+    await ui.getByRole('button', { name: '关闭专家详情' }).click();
+    await trigger.hover();
+    await page.getByRole('button', { name: /验收专家 · 兼容性验收/ }).click();
+    await expect(qa.getByText('菜单按钮怎么分组？', { exact: true })).toHaveCount(0);
+    const qaEditor = qa.getByRole('textbox');
+    await qaEditor.fill('验收时先检查什么？');
+    await qaEditor.press('Enter');
+    await expect(qa.getByText('建议先检查键盘和鼠标的基本操作。', { exact: true })).toBeVisible();
+    expect(recognizedProfiles).toEqual(new Set(['界面专家', '验收专家']));
+
+    await page.evaluate(ws => window.api.chat.send('PAUSE_SECOND_EXPERT', ws), workspaceId);
+    await expect(qaEditor).toBeDisabled();
+    await expect(qa.getByText('建议先检查键盘和鼠标的基本操作。', { exact: true })).toBeVisible();
+    const refused = await page.evaluate(id => window.api.agentSession.send(id, '应该保留这个草稿'), otherExpertId);
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('已暂停') });
+    await expect.poll(() => page.evaluate(async ws => (await window.api.chat.state(ws)).busy, workspaceId)).toBe(false);
+    await trigger.hover();
+    await page.getByRole('button', { name: /界面专家 · 菜单和表头/ }).click();
+    await expect(ui.getByText('建议把相关的菜单操作放在同一组。', { exact: true })).toBeVisible();
+    await expect(ui.getByText('验收时先检查什么？', { exact: true })).toHaveCount(0);
     await page.evaluate(ws => window.api.chat.send('DELEGATE_EXPERT', ws), workspaceId);
     await expect.poll(async () => (await roster())[0]?.assignment?.phase, { timeout: 45_000 }).toBe('completed');
     const details = await page.evaluate(({ ws, id }) => window.api.expertFriends.detail(ws, id), { ws: workspaceId, id: expertId });
@@ -145,9 +189,9 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(680);
     await page.evaluate(() => window.api.themes.activate('light'));
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await trigger.hover();
-    await expect(page.getByRole('toolbar', { name: '切换专家朋友' })).toBeVisible();
-    await page.screenshot({ path: info.outputPath('expert-friends-light-narrow.png'), animations: 'disabled' });
+    await editor.fill('继续帮我看看这个对话。');
+    await expect(editor).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('expert-chat-light-narrow.png'), animations: 'disabled' });
     await expect.poll(() => page.evaluate(async ws => (await window.api.chat.state(ws)).busy, workspaceId)).toBe(false);
     await page.evaluate(ws => window.api.chat.send('TAKE_OVER_EXPERT_WORKER', ws), workspaceId);
     await expect.poll(() => page.evaluate(async id => {
