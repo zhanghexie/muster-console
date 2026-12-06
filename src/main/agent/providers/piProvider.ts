@@ -39,7 +39,7 @@ import { createSkillSourceLoader, workspaceSkillPaths } from '../skillSources';
 import { useProviderOutputDefaults } from '../piOutputLimit';
 import { getConfiguredCoreReasoning, syncPiConfigFromApp, primePiCatalogSnapshot } from '../piConfigSync';
 import type { CoreReasoningBinding } from '../coreReasoningCatalog';
-import { configurePiReasoning } from '../piReasoning';
+import { configurePiDefaultReasoning, configurePiReasoning } from '../piReasoning';
 import { userDataStorage } from '../../runtimeKernel/storageRootResolver';
 import { resolveEffectiveMcpFromApp } from '../../../shared/mcpConfig';
 import { resolveLlmConfig, resolveLlmConfigWithReload } from '../../config';
@@ -558,6 +558,7 @@ async function createPiSession(
     ? getConfiguredCoreReasoning(ctx.coreReasoningCatalog?.snapshot, provider, resolvedModel) : args.coreReasoning;
   const reasoning = binding ? configurePiReasoning(modelRuntime, registeredModel, binding) : undefined;
   const model = reasoning?.model ?? registeredModel;
+  if (!reasoning) configurePiDefaultReasoning(modelRuntime, model);
   if (args.handoverSeeds?.length) {
     for (const entry of forkSeedAppendPayloads([...args.handoverSeeds], { api: model.api, provider: providerId, model: modelId })) {
       sessionManager.appendMessage(entry as Parameters<typeof sessionManager.appendMessage>[0]);

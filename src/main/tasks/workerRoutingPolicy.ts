@@ -2,10 +2,19 @@ import { createHash } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { AppContext } from '../context';
 import type { SessionTarget } from '../sessions/targets';
-import type { WorkerRouteReason, WorkerRoutingChanged, WorkerTargetConfig } from '../../shared/workerRouting';
+import type { WorkerProviderError, WorkerRouteReason, WorkerRoutingChanged, WorkerTargetConfig } from '../../shared/workerRouting';
 import { RuntimePreflightError } from '../../shared/runtimePreflight';
 
-export type WorkerRuntimeFailure = { reason: WorkerRouteReason; retryAfterMs?: number; scope?: 'account' };
+export type WorkerRuntimeFailure = { reason: WorkerRouteReason; retryAfterMs?: number; scope?: 'account'; providerError?: WorkerProviderError };
+
+export function workerProviderError(status: number, body: unknown): WorkerProviderError {
+  const object = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : undefined;
+  const root = object(body);
+  const error = object(root?.error) ?? root;
+  const code = error?.code ?? error?.type;
+  const message = typeof error?.message === 'string' ? error.message.replace(/\s+/g, ' ').trim().slice(0, 400) : '';
+  return { status, ...(typeof code === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(code) ? { code } : {}), ...(message ? { message } : {}) };
+}
 
 const nativeCodes = new Map<string, WorkerRouteReason>([
   ['insufficient_quota', 'quota'], ['quota_exceeded', 'quota'], ['credits_exhausted', 'quota'],
@@ -43,6 +52,7 @@ export function classifyWorkerRuntimeFailure(error: unknown): WorkerRuntimeFailu
     if (status === 429) generic ??= { reason: 'rate-limit', retryAfterMs };
     if (status === 503) generic ??= { reason: 'temporary-service', retryAfterMs };
     if (status === 401) generic ??= { reason: 'authentication' };
+    if (status === 400) generic ??= { reason: 'invalid-choice' };
     for (const child of [value.error, value.data, value.cause, value.codexErrorInfo]) if (child && typeof child === 'object') chain.push(child);
   }
   return generic;

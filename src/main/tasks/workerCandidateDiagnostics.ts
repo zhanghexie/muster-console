@@ -10,6 +10,7 @@ const details: Record<string, string> = {
   'invalid-choice': 'Candidate model or launch settings failed validation. Choose it again in Settings.',
   'invalid-model': 'The selected model is missing or disabled in the current catalog.',
   'invalid-parameters': 'The selected model parameters are no longer supported. Choose them again in Settings.',
+  'request-rejected': 'The provider rejected the model request after launch validation.',
   permission: 'Candidate cannot preserve the required Harness permissions.',
   'engine-unavailable': 'The Harness is disabled, unavailable, or not configured.',
   'catalog-unavailable': 'The native model catalog or parameter catalog could not be confirmed. Refresh it in Settings.',

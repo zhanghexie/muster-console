@@ -27,7 +27,7 @@
 背景缺口：Worker 运行中路由进入 `blocked`（`delivery-unknown` 等）时，会话停在「交付不确定」，但心跳守卫只覆盖 working/quiet，`isSessionStallEligible`/`sessionHasStalled` 明确排除 idle/blocked，于是调度永远收不到信号，只能等 15 分钟 heartbeat 或人工发现（一次 Git 颜色 Worker 就这样静默卡住）。修法不是放宽守卫把 blocked 伪装成停滞——那会污染心跳语义和去重状态——而是新增一条专属事件。
 
 - 入口唯一：`sessions.noteWorkerRoute()` 落库 `blocked` 后发一次；`workerRoute.ts` 的交付不确定、路由耗尽、`handlePtyExit` 三入口都走该漏斗，别处不得重复发。
-- 内容：会话 ID/名称、attempt、reason，以及一句说明（心跳守卫不覆盖 blocked，需调度确认重新派活/换档）。
+- 内容包含会话 ID、名称、attempt 和 reason。有已确认的服务商错误时带脱敏的 HTTP 状态、错误码和消息。可重试的 Core 原任务首轮拒绝附设置修正及 `host.sessions.recover({sessionId, retryInitialDelivery:true})` 入口。
 - 去重键：`worker_route_blocked:<ws>:<sid>:<attempt>`。同一 attempt 后到覆盖先到，重复 `noteWorkerRoute`/轮询不刷屏；新 attempt 天然重新武装；恢复成功进 running/idle 不再报；`sessionEventAllowed` 白名单拦掉隐藏、归档、非编排与 phase=done 会话（不再对已收口会话告警）。
 - 策略：`builtin.default` 已让它默认 wake，同时在 `POLICY_FLOOR` 显式登记——用户规则写 mute 也会被底线升级为 wake（`floorOverride`），与维度门红灯同档。
 - 该事件不刷新心跳活动（`enqueue` 的 touchActivity 缺省只对 phase/turn_end 生效），因此不会把「停在交付不确定」伪装成活跃会话。

@@ -221,13 +221,15 @@ export async function setThinkingLevel(
   if (level !== null && !GUI_THINKING_LEVELS.includes(level)) {
     return { ok: false, error: t('未知思考档: {{level}}', { level }) };
   }
-  if (session?.modelParameters !== undefined) {
+  if (session?.modelParameters !== undefined || runtimeId === 'pi' && level !== null && driver?.describeModelParameters) {
     const context = await describeParameters(host, { runtimeId }, session);
     const reasoning = context.parameters.find(c => c.semantic === 'reasoning');
-    if (!reasoning) return { ok: false, error: t('该会话类型不支持会话级思考档（Cursor 请用模型参数）') };
-    const mapped = level === null ? null : modelParameterOptions(context, host.ctx.config.get().modelParameterProfiles ?? [], reasoning.id).find(o => o.mappedValue === level)?.value;
-    if (mapped === undefined) return { ok: false, error: t('未知思考档: {{level}}', { level: level ?? '' }) };
-    return setModelParameters(host, sessionId, { [reasoning.id]: mapped });
+    if (session?.modelParameters !== undefined || context.coreReasoning) {
+      if (!reasoning) return { ok: false, error: t('该会话类型不支持会话级思考档（Cursor 请用模型参数）') };
+      const mapped = level === null ? null : modelParameterOptions(context, host.ctx.config.get().modelParameterProfiles ?? [], reasoning.id).find(o => o.mappedValue === level)?.value;
+      if (mapped === undefined) return { ok: false, error: t('未知思考档: {{level}}', { level: level ?? '' }) };
+      return setModelParameters(host, sessionId, { [reasoning.id]: mapped });
+    }
   }
   if (entry) entry.thinkingLevel = level;
   host.ctx.sessions.updateThinkingLevel(sessionId, level);

@@ -10,8 +10,10 @@ import { getChatCapabilities } from '../../shared/agentRuntimeCapabilities';
 import { hasConfiguredModelParameterDefault, normalizeModelParameterValues, resolveModelParameters, type ModelParameterState, type ModelParameterValues } from '../../shared/modelParameters';
 import type { SessionMeta } from '../../shared/types';
 import type { AppContext } from '../context';
+import { resolveLlmConfig } from '../config';
 import { readRuntimeAvailability } from '../runtime/availability';
-import { primePiCatalogSnapshot } from '../agent/piConfigSync';
+import { getConfiguredCoreReasoning, getPiProviderReasoningTarget, primePiCatalogSnapshot } from '../agent/piConfigSync';
+import { discoverProviderReasoningEffort } from '../agent/providerReasoningDiscovery';
 import type { SessionTarget } from '../sessions/targets';
 import { listWorkerHarnesses, optionObject, optionText, readTargetConfig, readWorkerNativeCatalog, workerCatalogEnvironment, workerCatalogRevision } from '../tasks/workerRoutingCatalog';
 import { defaultAcpAgentId, getAcpPresets } from './drivers/acp/agents';
@@ -133,6 +135,15 @@ async function pickerParameters(ctx: AppContext, harness: HarnessPickerIdentity,
   return { parameters: resolveModelParameters(context, ctx.config.get().modelParameterProfiles ?? [], current ? session.modelParameters : undefined).controls };
 }
 
+function reasoningDiscoveryTarget(ctx: AppContext, native: NativeCatalog, model?: HarnessPickerModelIdentity | null) {
+  if (!ctx.coreReasoningCatalog || native.catalogRuntime !== 'pi' || !model || !native.items.some(row => sameModel(row, model))) return;
+  const { provider, model: configured } = resolveLlmConfig(ctx.config.get(), model);
+  if (provider.id !== model.providerId || configured.id !== model.modelId) return;
+  const binding = getConfiguredCoreReasoning(ctx.coreReasoningCatalog.snapshot, provider, configured);
+  if (binding && ('native' in binding ? !!binding.native.thinkingLevelMap : binding.reasoning.format !== 'provider-effort')) return;
+  return getPiProviderReasoningTarget(provider, configured.id);
+}
+
 export async function readHarnessPickerCatalog(ctx: AppContext, request: HarnessPickerRequest, signal: AbortSignal): Promise<{
   catalog: HarnessPickerCatalog; updated?: { runtimeId: string; agentId?: string }; cleanupFailed?: true;
 }> {
@@ -155,8 +166,11 @@ export async function readHarnessPickerCatalog(ctx: AppContext, request: Harness
     assertModelCatalogSourceCurrent(ctx.config.get(), source, physicalCwd);
     if (workerCatalogEnvironment(ctx, harness, coreDispatch) !== environment) throw new Error(t('模型目录已变化，请重新读取。'));
     session?.assertCurrent();
-    if (dispatch && 'dispatch' in request && ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId).expected !== dispatch.expected) {
-      throw new Error(t('调度模型或工作区配置已变化，请重新读取。'));
+    if (dispatch && 'dispatch' in request) {
+      const latest = ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId);
+      if (latest?.sessionStamp !== dispatch.sessionStamp || (!coreDispatch && latest?.expected !== dispatch.expected)) {
+        throw new Error(t('调度模型或工作区配置已变化，请重新读取。'));
+      }
     }
     if (checkRevision && workerCatalogRevision(ctx, harness, source.sourceRoot.cwd) !== revision) throw new PickerCatalogRevisionChanged(t('模型目录已变化，请重新读取。'));
   };
@@ -172,15 +186,35 @@ export async function readHarnessPickerCatalog(ctx: AppContext, request: Harness
     assertCurrent();
     return { native, preview };
   };
-  const { native, preview } = await read(request.refresh === true).catch(error => {
+  const readCurrent = (refresh: boolean) => read(refresh).catch(error => {
     if (!(error instanceof PickerCatalogRevisionChanged)) throw error;
     revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
     return read(false);
   });
+  let { native, preview } = await readCurrent(request.refresh === true);
+  let discoveryTarget = reasoningDiscoveryTarget(ctx, native, model);
+  let reasoningDiscoveryWarning: string | undefined;
+  if (request.discoverReasoning === true) {
+    if (!discoveryTarget || !ctx.coreReasoningCatalog) throw new Error(t('当前模型无法检测思考档位，请重新选择。'));
+    const discovery = await discoverProviderReasoningEffort(discoveryTarget, signal);
+    assertCurrent(false);
+    reasoningDiscoveryWarning = discovery.warning;
+    if (discovery.effort) {
+      try { ctx.coreReasoningCatalog.rememberProviderEfforts(discoveryTarget, [{ id: discoveryTarget.modelId, reasoningEffort: discovery.effort }]); }
+      catch { reasoningDiscoveryWarning = t('无法保存检测到的思考档位，请重试。'); }
+    }
+    revision = workerCatalogRevision(ctx, harness, source.sourceRoot.cwd);
+    ({ native, preview } = await readCurrent(false));
+    discoveryTarget = reasoningDiscoveryTarget(ctx, native, model);
+  }
   const external = dispatch?.external && sameHarness(dispatch.external.harness, harness) ? dispatch.external : undefined;
+  const dispatchStamp = coreDispatch && 'dispatch' in request ? ctx.orchestrator?.getPickerConfiguration(request.dispatch.workspaceId).expected : dispatch?.expected;
+  const parameterWarning = preview?.warning ?? (discoveryTarget && !preview?.parameters?.some(control => control.descriptor.semantic === 'reasoning')
+    ? t('当前模型的思考档位尚未确认。') : undefined);
   return { catalog: { harness, source: modelCatalogScope(source), models: modelRows(native), defaultModel: identity(native.defaultRow),
     state: native.state === 'unknown' ? 'missing' : native.state, warning: native.warning ?? native.reason,
-    parameterState: preview ? preview.warning ? 'unknown' : 'ready' : 'not-requested', parameters: preview?.parameters, parameterWarning: preview?.warning,
+    parameterState: preview ? parameterWarning ? 'unknown' : 'ready' : 'not-requested', parameters: preview?.parameters, parameterWarning,
+    ...(discoveryTarget ? { canDiscoverReasoning: true } : {}), ...(reasoningDiscoveryWarning ? { reasoningDiscoveryWarning } : {}),
     canRefresh: !!native.catalogRuntime && native.catalogRuntime !== 'pi',
     canSetModel: current ? (ctx.agentSessions?.getDriver(harness.runtimeId)?.modelOverridePolicy ?? getChatCapabilities(harness.runtimeId).modelOverridePolicy) !== 'unsupported'
       : native.state !== 'unsupported',
@@ -190,7 +224,7 @@ export async function readHarnessPickerCatalog(ctx: AppContext, request: Harness
     ...(dispatch ? { currentHarness: dispatch.external?.harness ?? CORE_DISPATCH_HARNESS,
       selectedModel: coreDispatch ? dispatch.selectedModel : external?.model ?? null,
       selectedParameters: coreDispatch ? dispatch.selectedParameters : external?.parameters ?? {},
-      sessionStamp: dispatch.expected, commitStamp: coreDispatch ? dispatch.expected : stamp([dispatch.expected, harness, environment, revision]) } : {}) },
+      sessionStamp: dispatch.sessionStamp, commitStamp: coreDispatch ? dispatchStamp : stamp([dispatch.expected, harness, environment, revision]) } : {}) },
     ...(native.refreshed && native.catalogRuntime ? { updated: { runtimeId: native.catalogRuntime, agentId: native.catalogPreset } } : {}),
     ...(native.cleanupFailed ? { cleanupFailed: true } : {}) };
 }

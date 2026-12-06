@@ -41,7 +41,7 @@ export type HarnessPickerRequest = (
   { source: Pick<HarnessPickerSource, 'workspaceId' | 'rootId'> & Partial<Pick<HarnessPickerSource, 'rootsRevision' | 'cwd'>>; harness: HarnessPickerIdentity }
   | { sessionId: string; harness?: HarnessPickerIdentity }
   | { dispatch: { workspaceId: string }; harness?: HarnessPickerIdentity }
-) & { requestId: string; refresh?: boolean; model?: HarnessPickerModelIdentity | null };
+) & { requestId: string; refresh?: boolean; discoverReasoning?: true; model?: HarnessPickerModelIdentity | null };
 
 export interface HarnessPickerCatalog {
   harness: HarnessPickerIdentity;
@@ -53,6 +53,8 @@ export interface HarnessPickerCatalog {
   parameterState: 'not-requested' | 'ready' | 'unknown';
   parameters?: ModelParameterState[];
   parameterWarning?: string;
+  canDiscoverReasoning?: boolean;
+  reasoningDiscoveryWarning?: string;
   selectedModel?: HarnessPickerModelIdentity | null;
   selectedParameters?: ModelParameterValues;
   /** Active session or scheduler Harness, even when previewing a different target. */

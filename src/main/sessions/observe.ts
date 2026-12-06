@@ -104,7 +104,8 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     const base = { ...observed, ...(retainedOrigin ? { workflow: { ...owner!, ...retainedOrigin } } : {}),
       ...(delivery ? { delivery } : {}),
       ...(target.workerRouting ? { routeAttempts: target.workerRouting.attempts.slice(-8).map(attempt => ({
-      attempt: attempt.attempt, tierId: attempt.tierId, harnessId: attempt.config.harnessId, state: attempt.state, reason: attempt.reason
+      attempt: attempt.attempt, tierId: attempt.tierId, harnessId: attempt.config.harnessId, state: attempt.state, reason: attempt.reason,
+      ...(attempt.providerError ? { providerError: attempt.providerError } : {})
     })), routeAttemptCount: target.workerRouting.attempts.length } : {}) };
     if (ctx.sessions.isChatRuntime(target.runtime ?? '')) {
       const detail = ctx.agentSessions?.observe(target.id);

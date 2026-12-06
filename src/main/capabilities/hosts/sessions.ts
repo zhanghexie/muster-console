@@ -11,7 +11,7 @@ import { buildIntegrateRequestMessage } from '../../../shared/integrateRequest';
 import { captureWorktreeSelectionSources } from '../../git/worktreeSelectionSources';
 import { holdPendingSource } from '../../workspaceRootUses';
 import type { GuiWorkerMode, SessionMeta } from '../../../shared/types';
-import { currentAgentSessionId, isSchedulerInvocation } from '../../agent/agentScope';
+import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
 import { executeSessionUpdate, planSessionUpdate, type SessionUpdateInput } from '../sessionUpdate';
 import { capsuleForSetStatus, normalizeSetStatus } from '../../../shared/setStatus';
 import { phaseWriteBlocked } from '../../../shared/boardStatus';
@@ -711,7 +711,7 @@ export const sessionsHost = {
     if (!ctx.agentSessions) throw new Error(t('GUI 会话宿主未就绪'));
     const r = await ctx.agentSessions.setThinkingLevel(id, level);
     if (!r.ok) throw new Error(r.error || t('设置思考档失败'));
-    return { ok: true, applied: r.applied, thinkingLevel: ctx.sessions.get(id)?.thinkingLevel ?? null };
+    return { ok: true, applied: r.applied, thinkingLevel: level };
   },
 
   'sessions.integrate': async (
@@ -878,9 +878,17 @@ export const sessionsHost = {
 
   'sessions.recoverInterrupted': async (
     ctx: AppContext,
-    args: { sessionId?: string; select?: boolean }
+    args: { sessionId?: string; select?: boolean; retryInitialDelivery?: true }
   ) => {
     const sessionId = resolveHostSessionId(ctx, String(args?.sessionId ?? '').trim());
+    if (args?.retryInitialDelivery === true) {
+      if (!isSchedulerInvocation() || currentAgentSessionId()) throw new Error('Only the scheduler can retry initial Worker delivery.');
+      const workspaceId = currentAgentWorkspaceId() ?? ctx.resolveBubbleWorkspaceId();
+      if (ctx.sessions.get(sessionId)?.workspaceId !== workspaceId) throw new Error('The Worker is outside the scheduler workspace.');
+      if (args.select === true) throw new Error('Initial Worker delivery retry runs in the background. Omit select.');
+      if (!ctx.agentSessions) throw new Error('GUI Worker host is unavailable.');
+      return ctx.agentSessions.retryInitialWorkerDelivery(sessionId);
+    }
     const r = await ctx.sessions.resumeInterrupted(sessionId, {
       activate: args?.select === true
     });

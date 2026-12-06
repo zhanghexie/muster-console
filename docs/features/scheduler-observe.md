@@ -8,7 +8,7 @@ sessions.observe 支持显式 mode=directory/detail：directory 只接受列表�
 
 `host.sessions.observe({ mode: "directory", workflowRunId: assignment.runId })` 分页列出实际归属该运行的会话。按完整运行 ID 精确匹配，兼容只保存旧工作流运行标识的会话，并继续应用工作区及归档筛选。调用者可按节点 ID 查找队友的会话 ID，按尝试 ID 核对重试记录，读取共享摘要了解进展。翻页时保留原筛选并传入 `offset: nextOffset`。
 
-单会话详情可通过 `delivery` 查询本次派活的交付证据。已保存的交付邮件有邮件 ID、工作区和保存时间，已发布的工作流产物有运行、节点与尝试 ID，回合状态单独记录结束时间、回复 ID 与完成、失败、超时或取消。收件人可按邮件 ID 读取正文。配置了路由的 Worker 详情还提供 `routing.candidateDiagnostics` 和最近的 `routeAttempts`，目录提供路由概况。[派活回执](worker-inject.md)
+单会话详情可通过 `delivery` 查询本次派活的交付证据。已保存的交付邮件有邮件 ID、工作区和保存时间，已发布的工作流产物有运行、节点与尝试 ID，回合状态单独记录结束时间、回复 ID 与完成、失败、超时或取消。收件人可按邮件 ID 读取正文。配置了路由的 Worker 详情还提供 `routing.candidateDiagnostics` 和最近的 `routeAttempts`，目录提供路由概况。Core 供应商的结构化拒绝可带 `providerError`；`routing.retryInitialDelivery` 表示调度可修正配置后在原会话重试首轮。 [Worker 路由与恢复](worker-routing.md#运行与交接)
 
 `lastReply.text` 仅投影正文。工具或思考片段前后的正文保持段落边界，不泄露被跳过的内容；连续相邻正文片段仍按流式文本原样拼接，已有段落换行不会重复补齐。GUI 与调度使用同一观察格式，截断及 `totalChars` 按最终投影文本计算；不改变引擎输入、聊天转写或全局复制文本的拼接规则。回归见 `test/sessions-observe.mjs`。
 

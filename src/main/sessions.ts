@@ -61,7 +61,8 @@ import { projectSessionFacts, type SessionFactInput } from '../shared/runtimeFac
 import { sweepHandoverFiles } from './persistenceSweeps';
 import { deleteSessionHandover, sweepOrphanHandovers } from './handover/paths';
 import { purgeEndedSessionReminders, purgeSessionReminders } from './sessionReminders/service';
-import { recoverWorkerRouteAfterRestart } from '../shared/workerRouting';
+import { recoverWorkerRouteAfterRestart, type WorkerRouteFailureDetails } from '../shared/workerRouting';
+import { noteWorkerCandidate } from './tasks/workerCandidateDiagnostics';
 import { currentWorkerDelivery, workerDeliveryAssignmentId, type WorkerDeliveryState } from '../shared/workerDelivery';
 import { releaseThenCleanup } from './sessions/releaseThenCleanup';
 import { GuiSessionDataCleanupError } from './agentSession/cleanupError';
@@ -2452,18 +2453,22 @@ export class SessionsService {
   }
 
   noteWorkerRoute(id: string, attemptNumber: number, phase: 'running' | 'idle' | 'blocked' | 'cancelled',
-    reason?: import('../shared/workerRouting').WorkerRouteReason, nativeModel?: string): void {
+    reason?: import('../shared/workerRouting').WorkerRouteReason, nativeModel?: string, failure?: WorkerRouteFailureDetails): void {
     const session = this.peek(id);
     const route = session?.workerRouting;
     const attempt = route?.attempts.at(-1);
     if (!session || session.archived || !route || attempt?.attempt !== attemptNumber || route.phase === 'completed' || route.phase === 'cancelled') return;
     if (phase === 'running' && route.phase === 'switching' || phase === 'idle' && route.phase !== 'running' && route.phase !== 'starting') return;
-    if (route.phase === phase && route.reason === reason && (!nativeModel || attempt.nativeConfirmed?.modelId === nativeModel)) return;
+    if (route.phase === phase && route.reason === reason && !failure && (!nativeModel || attempt.nativeConfirmed?.modelId === nativeModel)) return;
     route.phase = phase;
     route.reason = reason;
     attempt.state = phase;
     if (reason) attempt.reason = reason;
     if (nativeModel) attempt.nativeConfirmed = { modelId: nativeModel };
+    if (failure?.providerError) attempt.providerError = failure.providerError;
+    if (failure?.retryInitialDelivery) attempt.retryInitialDelivery = true;
+    else delete attempt.retryInitialDelivery;
+    if (phase === 'blocked' && failure?.providerError?.status === 400) noteWorkerCandidate(route, attempt, 'failed', 'request-rejected');
     this.persist(); this.broadcast();
     // 路由交付被挡（blocked）：心跳守卫只覆盖 working/quiet，blocked 永远不会被报，
     // 所以在这里发一条调度可唤醒事件。去重键=attempt（同 attempt 只报一次，
@@ -2471,12 +2476,16 @@ export class SessionsService {
     if (phase === 'blocked') {
       const workspaceId = session.workspaceId?.trim();
       if (workspaceId) {
+        const error = failure?.providerError;
+        const detail = error ? `HTTP ${error.status}${error.code ? ` (${error.code})` : ''}${error.message ? ` ${error.message}` : ''}` : undefined;
         noteWorkerRouteBlocked({
           workspaceId,
           sessionId: session.id,
           sessionName: session.name,
           attempt: attemptNumber,
-          reason: reason ?? 'delivery-unknown'
+          reason: reason ?? 'delivery-unknown',
+          detail,
+          retryInitialDelivery: failure?.retryInitialDelivery
         });
       }
     }

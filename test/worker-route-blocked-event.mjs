@@ -129,7 +129,7 @@ const orchSession = (over = {}) => ({
   assert.equal(q[0].sessionName, 'Git 颜色');
   assert.match(q[0].detail ?? '', /attempt 1/, '证据要带 attempt');
   assert.match(q[0].detail ?? '', /delivery-unknown/, '证据要带 reason');
-  assert.match(q[0].detail ?? '', /心跳守卫不覆盖 blocked/, '要说清与 heartbeat 的关系');
+  assert.match(q[0].detail ?? '', /请检查上次尝试/, '未知交付应指向核对');
 
   // 同一 attempt 重复调用（轮询 / 多次 noteWorkerRoute）不刷屏
   noteWorkerRouteBlocked({ workspaceId: 'ws1', sessionId: 's-orch', attempt: 1, reason: 'delivery-unknown' });
@@ -137,10 +137,13 @@ const orchSession = (over = {}) => ({
   assert.equal(pump.peek('ws1').length, 1, '同 attempt 只留一条');
 
   // 新 attempt 重新武装
-  noteWorkerRouteBlocked({ workspaceId: 'ws1', sessionId: 's-orch', attempt: 2, reason: 'delivery-unknown' });
+  noteWorkerRouteBlocked({ workspaceId: 'ws1', sessionId: 's-orch', attempt: 2, reason: 'invalid-choice', retryInitialDelivery: true,
+    detail: "HTTP 400 (invalid_parameter_error) 'reasoning_effort' must be one of: 'low', 'high', 'max'" });
   q = pump.peek('ws1');
   assert.equal(q.length, 2, '新 attempt 必须再报');
   assert.match(q[1].detail ?? '', /attempt 2/);
+  assert.match(q[1].detail ?? '', /retryInitialDelivery:true/);
+  assert.match(q[1].detail ?? '', /HTTP 400.*reasoning_effort/);
   bindOrchestratorEventPump(null);
   console.log('ok: 泵入队 + attempt 去重 + 新 attempt 重报');
 }

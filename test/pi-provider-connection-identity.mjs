@@ -35,7 +35,7 @@ try {
   const { llmConnectionIdentity } = await load('main/agent/llmConnectionIdentity.ts');
   const { resolveThinkingLevel, GUI_THINKING_LEVELS } = await load('shared/thinkingLevels.ts');
   const { getConfiguredCoreReasoning } = await load('main/agent/piConfigSync.ts');
-  const { configurePiReasoning } = await load('main/agent/piReasoning.ts');
+  const { configurePiDefaultReasoning, configurePiReasoning } = await load('main/agent/piReasoning.ts');
   const { safeCompactSession, safeSetThinkingLevel } = await load('shared/piEvents.ts');
   const { SCHEDULER_PUBLISH_TOOL, schedulerPublicationExtension, withSchedulerPublication } =
     await load('main/agent/providers/schedulerPublication.ts');
@@ -91,7 +91,7 @@ try {
     const ctx = { config: { get: () => config, reloadFromDisk() { throw new Error('fixture must not read disk'); } },
       store: { getPiSessionDir: () => path.join(tmp, 'sessions') } };
     const deps = {
-      ...configFunctions, llmConnectionIdentity, resolveThinkingLevel, GUI_THINKING_LEVELS, getConfiguredCoreReasoning, configurePiReasoning,
+      ...configFunctions, llmConnectionIdentity, resolveThinkingLevel, GUI_THINKING_LEVELS, getConfiguredCoreReasoning, configurePiDefaultReasoning, configurePiReasoning,
       safeCompactSession, safeSetThinkingLevel, t,
       console: { log() {}, warn() {}, error() {} }, pathJoin: path.join,
       loadPi: async () => { await hooks.load?.(); return pi; },

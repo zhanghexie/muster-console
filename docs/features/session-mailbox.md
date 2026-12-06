@@ -126,6 +126,8 @@ Claude TUI 的用户中断不会触发厂商 Stop hook。兼容停止可由当�
 
 `deliveryMethod` 区分 `sent`（宿主回合受理）、`steered`（原生插话受理）、`queued`（原生队列受理）、`stopped-and-sent`（接入停止后投递）和 `written`（写入通道或终端）。`notifiedAt` 记录提醒受理。未读的摘要和正文查询可显示当前唤醒回执，首次存信可返回 `wake: pending`，寄件方可查询 sent 取得更新。邮件已读后，各查询仅呈现 `read/readAt` 作为当前收信状态。账本保留已有唤醒记录，已知的旧版暂缓文案会按暂缓解释。
 
+路由暂停的 Worker 仍可收信。Core 首轮明确因参数被拒时，`wakeError` 指向 `host.sessions.recover({sessionId, retryInitialDelivery:true})`。调度修正配置后用它重试原任务；此前保存的未读提醒在 Worker 再次空闲时沿正常路径投递。[Worker 自动派活与候选池](worker-routing.md#运行与交接)
+
 原生最终回复保留在原会话，由 observe 读取。需要向别人交付时由模型显式寄信。对登记了完成回执的调度派活，宿主复用该 Worker 已保存的交付信，或保存一封带会话引用的待验收通知。同一派活已有宿主回执时，稍后保存的交付信作为摘要随其他通知发出。普通回合、进度、恢复、已读回执留在各自的查询入口。多个正常寄信保留独立正文和回复链。[Worker 创建与任务投递](worker-inject.md)
 
 ### 内置接入的实际路由

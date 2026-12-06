@@ -89,12 +89,17 @@ export const SESSIONS_CORE_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.recoverInterrupted',
     summary: "Resume an interrupted session",
     description:
-      "Create a session from interruptSnapshot, transfer cwd/worktree ownership and inject a resume brief. Consumes snapshot; errors if absent. No focus by default.",
+      "Recover an interrupted session. Scheduler: use retryInitialDelivery after correcting a rejected first Core request. See ~/.muster/skills/sessions/SKILL.md.",
     dangerous: false,
     parameters: {
       type: 'object',
       properties: {
         ...sessionIdProp,
+        retryInitialDelivery: {
+          type: 'boolean',
+          const: true,
+          description: 'Retry the original task in the same Core Worker session after a confirmed first-request parameter rejection.'
+        },
         select: {
           type: 'boolean',
           description: "Select the new session; default false."

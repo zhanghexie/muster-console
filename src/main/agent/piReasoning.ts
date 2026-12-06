@@ -34,6 +34,11 @@ export function applyCoreReasoning(payload: unknown, binding: PublishedCoreReaso
   const off = selected === 'off' && binding.reasoning.canDisable;
   const effort = selected && binding.reasoning.effort.includes(selected) ? selected : undefined;
   const budget = selected?.startsWith('budget-') ? Number(selected.slice(7)) : undefined;
+  if (binding.reasoning.format === 'provider-effort') {
+    if (effort) next.reasoning_effort = effort;
+    else delete next.reasoning_effort;
+    return next;
+  }
   if (binding.reasoning.format === 'openai') {
     const { effort: _sdkEffort, ...rest } = next.reasoning as Record<string, unknown> | undefined ?? {};
     if (off) { next.reasoning = { effort: 'none' }; }
@@ -59,6 +64,26 @@ export function applyCoreReasoning(payload: unknown, binding: PublishedCoreReaso
   if (effort && !off) next.reasoning_effort = effort;
   if (budget !== undefined && !off) next.thinking_budget = budget;
   return next;
+}
+
+/** For a Chat Completions model with no declared levels, leave the default effort to its endpoint. */
+export function configurePiDefaultReasoning(runtime: Pick<ModelRuntime, 'streamSimple'>, model: Model<Api>) {
+  if (model.api !== 'openai-completions' || !model.reasoning || model.thinkingLevelMap) return;
+  let useProviderDefault = true;
+  const stream = runtime.streamSimple.bind(runtime);
+  runtime.streamSimple = (current, context, options) => {
+    if (!useProviderDefault || current.provider !== model.provider || current.id !== model.id ||
+        current.api !== model.api || current.baseUrl !== model.baseUrl) return stream(current, context, options);
+    return stream(current, context, { ...options, onPayload: async (payload, actual) => {
+      let adjusted = payload;
+      if (payload && typeof payload === 'object' && Object.hasOwn(payload, 'reasoning_effort')) {
+        const { reasoning_effort: _inferredEffort, ...rest } = payload as Record<string, unknown>;
+        adjusted = rest;
+      }
+      return await options?.onPayload?.(adjusted, actual) ?? adjusted;
+    } });
+  };
+  return (requested?: string | null) => { useProviderDefault = requested == null; };
 }
 
 /**
@@ -104,7 +129,7 @@ export function configurePiReasoning(runtime: Pick<ModelRuntime, 'streamSimple'>
   };
   const thinkingFormat = format === 'siliconflow' ? 'qwen' : format === 'openai-chat' ? 'openai' : format;
   const configured = { ...model, reasoning: true, thinkingLevelMap: map,
-    ...(format === 'openai' ? {} : { compat: { ...model.compat, thinkingFormat, supportsReasoningEffort: true,
+    ...(format === 'openai' || format === 'provider-effort' ? {} : { compat: { ...model.compat, thinkingFormat, supportsReasoningEffort: true,
       ...(format === 'deepseek' ? { requiresReasoningContentOnAssistantMessages: true } : {}) } }) };
   return {
     model: configured,

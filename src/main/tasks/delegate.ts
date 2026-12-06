@@ -13,6 +13,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { effectiveCliLaunchOptions } from '../../shared/cliLaunchOptions';
 import { buildWorkerTaskMessage } from '../../shared/workerBrief';
+import { workerTaskMessageId } from '../../shared/workerDelivery';
 import { validateCliModelReasoning } from '../agentSession/cliModelReasoning';
 import { initialGuiWorkerMode } from '../agentSession/host/internal';
 import type { AppContext } from '../context';
@@ -571,7 +572,7 @@ async function delegateTaskWithSource(ctx: AppContext, input: DelegateTaskInput)
     if (input.isCancelled?.()) throw new Error('Worker task was cancelled before assignment.');
     const legacy = task && isGuiRuntime && reusedSession ? resumeLegacyGuiAssignment(ctx, session, workspaceId) : undefined;
     if (hasTask && isGuiRuntime && !legacy) {
-      const messageId = `worker-task-${session.id}`;
+      const messageId = workerTaskMessageId(session.id);
       const submit = async (): Promise<DelegateTaskResult['inject']> => {
         if (input.isCancelled?.()) throw new Error('Worker task was cancelled before assignment.');
         if (completed) return;

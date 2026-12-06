@@ -20,21 +20,22 @@ export function useHarnessPickerCatalog({ active, readTarget, targetKey, readKey
 }) {
   const [read, setRead] = useState<{ targetKey: string; modelKey: string; dataKey?: string; catalog?: HarnessPickerCatalog; error?: string; loading: boolean }>();
   const [refreshing, setRefreshing] = useState(false);
-  const request = useRef<{ id: string; key: string; refresh: boolean }>();
+  const request = useRef<{ id: string; key: string; refresh: boolean; discoverReasoning?: true }>();
   const initialStamp = useRef<string>();
   const known = useRef(new Map<string, readonly HarnessPickerModel[]>());
 
-  const load = async (refresh: boolean): Promise<void> => {
+  const load = async (refresh: boolean, discoverReasoning?: true): Promise<void> => {
     if (!active || !readTarget || !targetKey) return;
     const id = randomUuid();
-    const operation = { id, key: readKey, refresh };
+    const operation = { id, key: readKey, refresh, discoverReasoning };
     request.current = operation;
-    setRefreshing(refresh);
+    setRefreshing(refresh || discoverReasoning === true);
     const carry = (previous: typeof read) => previous?.targetKey === targetKey ? { catalog: previous.catalog, dataKey: previous.dataKey } : {};
     setRead(previous => ({ targetKey, modelKey: currentModelKey, loading: true, ...carry(previous) }));
     const current = (): boolean => request.current === operation;
     try {
       const result = await window.api.agentSession.readHarnessPickerCatalog({ ...readTarget, requestId: id, refresh,
+        ...(discoverReasoning ? { discoverReasoning } : {}),
         ...(draft.model === undefined ? {} : { model: draft.model && { providerId: draft.model.providerId, modelId: draft.model.modelId } }) });
       if (!current()) return;
       if (!result.ok) {

@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.7
+x-muster-version: 0.1.8
 name: sessions
 description: Reference for host.sessions.create routing, session management, and host.mail.read pagination.
 ---
@@ -8,7 +8,7 @@ description: Reference for host.sessions.create routing, session management, and
 
 ## Creating a Worker
 
-`host.sessions.create({ task, isolation, target | inherit, ... })` starts the Worker immediately. Everything that decides **how** it starts is fixed at launch and cannot be changed afterwards.
+`host.sessions.create({ task, isolation, target | inherit, ... })` starts the Worker with the selected launch configuration. Use `host.sessions.update` for later model and thinking changes.
 
 Parameters:
 
@@ -67,6 +67,12 @@ A `targetRef` is bound to the workspace source, expires when superseded, and mus
 - `host.sessions.search` — find sessions by text.
 - `host.sessions.setStatus` — report `phase: "needs_you"` for required user action and say what is needed. Report `phase: "done"` when an explicit task is delivered, verified and needs no user action. End ordinary conversation naturally. The host determines idle from turn activity. An optional `note` of up to 10 Unicode characters updates the capsule.
 - `host.sessions.interrupt` / `delete` / `select` / `recover` / `restart` — lifecycle operations; all require explicit session IDs. Permanent deletion requires one direct user confirmation for the exact archived targets and descendants. Restart discards CLI continuation context.
+
+## Retrying a rejected first Core request
+
+`host.sessions.observe({ sessionId })` shows the provider's HTTP status, code and message in `routing.providerError` when available. A blocked Core Worker with `routing.retryInitialDelivery: true` can retry its original task in the same session. Correct the setting with `host.sessions.update({ sessionId, thinking: 'high' })`, then call `host.sessions.recover({ sessionId, retryInitialDelivery: true })`. This form is available to the scheduler in the Worker's workspace. It keeps the previous failure in `routeAttempts` and returns `state: 'starting'` when the new attempt is accepted. Mail saved during the block can wake the Worker when it is idle again. The old Token Plan GLM-5.4 error can also be recovered when the saved first reply contains the exact HTTP rejection and has no recorded progress.
+
+For `delivery-unknown`, inspect the last reply and existing tool results before any replay. A disconnect or unfinished tool call can leave work in progress. The ordinary `host.sessions.recover({ sessionId, select? })` uses an interruption snapshot to create a continuation session and transfer its worktree.
 
 ## Reading session mail
 

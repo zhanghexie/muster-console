@@ -35,6 +35,7 @@ import { switchGuiHarness } from './harnessSwitch';
 import * as lifecycle from './lifecycle';
 import * as sessionOps from './sessionOps';
 import * as messaging from './messaging';
+import { retryInitialWorkerDelivery } from './workerRoute';
 import { acceptMessagingInput, type MessagingInput } from './messagingInput';
 import { MESSAGING_SESSION_OWNER } from '../../messaging/sessionAuthority';
 import * as approvals from './approvals';
@@ -390,6 +391,10 @@ export class AgentSessionHost implements HostCore {
    */
   retry(sessionId: string, messageId?: string): { ok: boolean; error?: string } {
     return messaging.retry(this, sessionId, messageId);
+  }
+
+  retryInitialWorkerDelivery(sessionId: string) {
+    return retryInitialWorkerDelivery(this, sessionId);
   }
 
   /**

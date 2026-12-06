@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createGuiUserMessage, guiMessageText } from '../../../shared/guiWorker';
-import type { WorkerRouteReason } from '../../../shared/workerRouting';
+import { workerTaskMessageId } from '../../../shared/workerDelivery';
+import type { WorkerProviderError, WorkerRouteFailureDetails, WorkerRouteReason, WorkerRouteState } from '../../../shared/workerRouting';
 import { guiPermissionOptions, supportsGuiPermissionMode } from '../../../shared/guiPermissionOptions';
 import { resolveSessionTarget } from '../../sessions/targets';
 import { assertWorkerRouteCurrent, workerCrossHarnessSnapshot } from '../../tasks/workerRouting';
 import { validateWorkerConfig } from '../../tasks/workerRoutingCatalog';
-import { cooldownFor, recordWorkerCooldown, type WorkerRuntimeFailure } from '../../tasks/workerRoutingPolicy';
+import { cooldownFor, recordWorkerCooldown, workerProviderError, type WorkerRuntimeFailure } from '../../tasks/workerRoutingPolicy';
 import { readAgentMessageBody, readAgentMessageLedger } from '../../metaAgent/messageStore';
 import { isPendingInitialAssignment } from '../../../shared/agentMessage';
 import { preflightRuntime } from '../../runtime/preflight';
@@ -17,6 +18,10 @@ import { finishTurn, startTurn } from './turn';
 import { nativeConfigIdentity } from './nativeConfigState';
 import { sameNativeConfigIdentity } from '../../../shared/nativeSessionConfig';
 import { noteWorkerCandidate, workerCandidateFailureCode } from '../../tasks/workerCandidateDiagnostics';
+import { materializeForExecution, open } from './lifecycle';
+import { runOutsideAgentScope } from '../../agent/agentScope';
+import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation';
+import { parameterSnapshot } from './modelParameters';
 
 export type WorkerFailureBoundary = 'settled' | 'not-submitted' | 'unknown';
 
@@ -37,6 +42,112 @@ function routeSource(host: HostCore, entry: SessionEntry) {
   const session = host.ctx.sessions.get(entry.sessionId);
   const route = session?.workerRouting;
   return route && { route, session, attempt: route.attempts.at(-1)! };
+}
+
+const retryInitialDeliveryHint = 'Correct the model settings, then call host.sessions.recover({sessionId, retryInitialDelivery:true}) to retry the original task.';
+
+function initialTask(entry: SessionEntry) {
+  const messages = entry.messages.filter(message => !message.queued);
+  const [task, ...replies] = messages;
+  if (task?.role !== 'user' || !task.workerTask || task.id !== workerTaskMessageId(entry.sessionId) ||
+      !replies.length || replies.some((reply, index) => reply.role !== 'assistant' || reply.parts.length || reply.aborted ||
+        (index < replies.length - 1 && (!reply.error || !reply.finishedAt)))) return;
+  return { task, replies };
+}
+
+/** Old Core versions stored this specific HTTP rejection only in the failed reply. */
+function legacyInitialRejection(message: string | undefined): WorkerProviderError | undefined {
+  if (!message?.startsWith('400: ') || message.length > 2000) return;
+  try {
+    const body = JSON.parse(message.slice(5));
+    const error = workerProviderError(400, body);
+    if (body?.type === 'invalid_request_error' && error.code === 'invalid_parameter_error' &&
+        error.message === "'reasoning_effort' must be one of: 'low', 'high', 'max'") return error;
+  } catch { /* A prose, partial, or ambiguous error is no evidence for retry. */ }
+}
+
+function rejectedInitialDelivery(entry: SessionEntry, route: WorkerRouteState) {
+  if (entry.runtimeId !== 'pi' || route.phase !== 'blocked' || entry.forkPendingError || entry.forkDeliveryState || entry.forkResumeGuard) return;
+  const attempt = route.attempts.at(-1);
+  if (!attempt) return;
+  const legacy = !attempt.providerError && route.reason === 'delivery-unknown' && route.attempts.length === 1 &&
+    attempt.config.model?.providerId === 'qwen-token-plan-cn' && attempt.config.model.modelId === 'glm-5.4';
+  if (!attempt.retryInitialDelivery && !legacy) return;
+  const transcript = initialTask(entry);
+  const reply = transcript?.replies.at(-1);
+  if (!transcript || !reply?.finishedAt || !reply.error) return;
+  if (attempt.retryInitialDelivery && attempt.providerError) return { task: transcript.task, error: attempt.providerError };
+  if (!legacy || transcript.replies.length !== 1) return;
+  const error = legacyInitialRejection(reply.error);
+  if (error) return { task: transcript.task, error };
+}
+
+export function workerDeliveryPausedMessage(entry: SessionEntry, route: WorkerRouteState): string {
+  return rejectedInitialDelivery(entry, route)
+    ? `Worker delivery is paused. ${retryInitialDeliveryHint}`
+    : 'Worker delivery is paused. Review the previous attempt before sending a new instruction.';
+}
+
+/** Explicit retry of a rejected first Core request. Keep the logical session and the failed reply. */
+export async function retryInitialWorkerDelivery(host: HostCore, sessionId: string): Promise<{ ok: true; sessionId: string; attempt: number; state: 'starting' }> {
+  const session = host.ctx.sessions.get(sessionId);
+  const route = session?.workerRouting;
+  const attempt = route?.attempts.at(-1);
+  if (!session || session.archived || session.hidden || session.runtime !== 'pi' || session.phase?.value === 'done' || route?.phase !== 'blocked' || !attempt) {
+    throw new Error('Only a blocked Core Worker with a rejected first request can retry its initial delivery.');
+  }
+  assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
+  open(host, session);
+  const entry = materializeForExecution(host, sessionId);
+  const available = (): boolean => !entry.busy && !entry.pendingSends && !entry.closed && !entry.clearing && !entry.forking &&
+    !entry.nativeDeliveryInFlight && !entry.activeWorkerHostTools && !entry.openWorkerNativeTools?.size;
+  if (entry.workerSwitch || !available()) throw new Error('Worker is busy. Wait for the current operation to finish before retrying delivery.');
+  const rejected = rejectedInitialDelivery(entry, route);
+  if (!rejected) throw new Error('The first request was not confirmed rejected. Inspect the previous attempt before continuing.');
+  const text = guiMessageText(rejected.task);
+  const images = rejected.task.images?.map(({ data, mimeType, name }) => ({ data, mimeType, name }));
+  if (!text.trim() && !images?.length) throw new Error('The original Worker task is unavailable.');
+
+  const owner = Symbol('worker-initial-retry');
+  entry.workerSwitch = owner;
+  const assertCurrent = () => {
+    const current = host.ctx.sessions.get(sessionId);
+    if (entry.workerSwitch !== owner || !available() || !current || current.archived || current.runtime !== 'pi' ||
+        current.phase?.value === 'done' || host.entries.get(sessionId) !== entry) throw new Error('Worker changed before retry.');
+  };
+  const nextAttempt = attempt.attempt + 1;
+  try {
+    const target = await resolveSessionTarget(host.ctx.config.get(), route.plan.scope);
+    const parameters = await parameterSnapshot(host, sessionId);
+    if (parameters.unavailable) throw new Error(parameters.warning ?? 'Worker model settings are unavailable. Refresh the model catalog and retry.');
+    const next = structuredClone(route);
+    next.phase = 'starting';
+    delete next.reason;
+    const failed = next.attempts.at(-1)!;
+    failed.state = 'failed';
+    failed.reason = 'invalid-choice';
+    failed.providerError = rejected.error;
+    delete failed.retryInitialDelivery;
+    if (!attempt.providerError) noteWorkerCandidate(next, attempt, 'failed', 'request-rejected');
+    const { tierId, tierName, memberId, config } = attempt;
+    const model = { providerId: parameters.providerId, modelId: parameters.modelId };
+    const modelParameters = Object.keys(parameters.values).length ? parameters.values : undefined;
+    next.attempts.push({ tierId, tierName, memberId, config: { ...config, model, modelParameters },
+      attempt: nextAttempt, startedAt: Date.now(), state: 'starting' });
+    await host.ctx.sessions.commitWorkerRoute(sessionId, attempt.attempt, next, undefined, () => {
+      assertCurrent();
+      assertWorkerRouteCurrent(host.ctx, target, route.plan);
+      assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
+    });
+    assertCurrent();
+    entry.workerSwitch = undefined;
+    host.ctx.sessions.touchUsed(sessionId);
+    void runOutsideAgentScope(() => startTurn(host, entry, { text, images, userMessageId: rejected.task.id, retryInitialDelivery: true }))
+      .catch(error => log(host, entry, 'error', `Initial Worker delivery retry could not start: ${String(error)}`));
+    return { ok: true, sessionId, attempt: nextAttempt, state: 'starting' };
+  } finally {
+    if (entry.workerSwitch === owner) entry.workerSwitch = undefined;
+  }
 }
 
 export function noteWorkerNativeStart(host: HostCore, entry: SessionEntry): void {
@@ -107,26 +218,35 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
     (entry.execution !== undefined && entry.execution.process !== 'released');
   const reason = uncertain ? 'delivery-unknown' : failure?.reason ?? 'invalid-choice';
   const observedProgress = entry.assistant?.parts.some(part => part.kind === 'tool' || part.kind === 'text' || part.kind === 'thinking');
+  const providerError = failure?.providerError;
+  const originalInputId = entry.lastTurnInput?.userMessageId;
+  const retryInitialDelivery = !uncertain && boundary === 'settled' && !entry.assignmentDelivery && reason === 'invalid-choice' &&
+    providerError?.status === 400 && providerError.code === 'invalid_parameter_error' && entry.runtimeId === 'pi' &&
+    !entry.forkDeliveryState && !entry.forkResumeGuard && !!originalInputId && initialTask(entry)?.task.id === originalInputId;
+  const failureDetails: WorkerRouteFailureDetails | undefined = providerError ? { providerError, ...(retryInitialDelivery ? { retryInitialDelivery: true } : {}) } : undefined;
   const releaseAssignment = boundary === 'not-submitted' ? rejectWorkerAssignment(host, entry) : Promise.resolve();
-  const block = (why: WorkerRouteReason, detail: string): void => {
+  const block = (why: WorkerRouteReason, detail: string, failure?: WorkerRouteFailureDetails): void => {
     const latestAttempt = host.ctx.sessions.get(entry.sessionId)?.workerRouting?.attempts.at(-1)?.attempt ?? attempt.attempt;
-    host.ctx.sessions.noteWorkerRoute?.(entry.sessionId, latestAttempt, 'blocked', why);
+    host.ctx.sessions.noteWorkerRoute?.(entry.sessionId, latestAttempt, 'blocked', why, undefined, failure);
     host.ctx.sessions.applyActivitySignal(entry.sessionId, 'blocked', `worker-route:${why}`);
     log(host, entry, 'warn', `Worker route paused: ${why}. ${detail}`);
     try {
       host.ctx.eventRouter?.publish({ source: 'fact', type: 'worker.route.blocked', scope: entry.sessionId, workspaceId: state.session?.workspaceId,
         deliveryId: `worker-route:${entry.sessionId}:${attempt.attempt}:${why}`, receivedAt: Date.now(), summary: `Worker route paused (${why})`,
-        payload: JSON.stringify({ sessionId: entry.sessionId, attempt: attempt.attempt, reason: why }) });
+        payload: JSON.stringify({ sessionId: entry.sessionId, attempt: attempt.attempt, reason: why, ...failure }) });
     } catch (error) { log(host, entry, 'warn', `Worker route event could not be saved: ${String(error)}`); }
     push(host, { kind: 'error', sessionId: entry.sessionId, message: detail });
   };
   if (entry.assistant) entry.assistant.error = message;
-  if (uncertain || !failure || !('tierId' in route.plan.requested) || entry.forkDeliveryState || entry.forkResumeGuard) {
+  const rejectedRequest = reason === 'invalid-choice' && providerError?.status === 400;
+  if (uncertain || !failure || rejectedRequest || !('tierId' in route.plan.requested) || entry.forkDeliveryState || entry.forkResumeGuard) {
     if (!uncertain && failure) void resolveSessionTarget(host.ctx.config.get(), route.plan.scope).then(target => {
       assertWorkerRouteCurrent(host.ctx, target, route.plan);
       recordWorkerCooldown(host.ctx, target, attempt.config, failure);
     }).catch(error => log(host, entry, 'warn', `Worker cooldown source unavailable: ${String(error)}`));
-    block(reason, uncertain ? `${message} Delivery or tool settlement is uncertain. Check existing results before continuing.` : message);
+    const hint = uncertain ? ' Delivery or tool settlement is uncertain. Check existing results before continuing.' :
+      retryInitialDelivery ? ` ${retryInitialDeliveryHint}` : '';
+    block(reason, `${message}${hint}`, failureDetails);
     finishTurn(host, entry, { holdQueue: true });
     return true;
   }
@@ -158,6 +278,7 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
     const switching = structuredClone(route);
     switching.phase = 'switching'; switching.reason = failure.reason;
     Object.assign(switching.attempts.at(-1)!, { state: 'failed', reason: failure.reason });
+    if (providerError) switching.attempts.at(-1)!.providerError = providerError;
     noteWorkerCandidate(switching, attempt, 'failed', failure.reason);
     await host.ctx.sessions.commitWorkerRoute(entry.sessionId, attempt.attempt, switching, undefined, assertCurrent);
     await retirementBarrier(host, entry.sessionId);
@@ -232,7 +353,7 @@ export function handleWorkerRouteFailure(host: HostCore, entry: SessionEntry, me
     }
     if (current()) {
       await host.ctx.sessions.commitWorkerRoute(entry.sessionId, attempt.attempt, switching, undefined, assertCurrent);
-      block(failure.reason, 'Worker route exhausted. Check model cooldowns and compatible Harness permissions in Settings before continuing.');
+      block(failure.reason, 'Worker route exhausted. Check model cooldowns and compatible Harness permissions in Settings before continuing.', failureDetails);
     }
   })().catch(error => {
     const session = host.ctx.sessions.get(entry.sessionId);

@@ -112,7 +112,8 @@ export async function startTurn(
   host: HostCore,
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
-    desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string }
+    desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string;
+    retryInitialDelivery?: true }
 ): Promise<void> {
   if (entry.closed || entry.busy || entry.clearing || entry.forking || entry.workerSwitch) return;
   if (entry.forkPendingError || entry.forkDeliveryState === 'unknown') {
@@ -189,7 +190,7 @@ export async function startTurn(
     const routeTarget = route && route.phase === 'starting' ? await resolveSessionTarget(host.ctx.config.get(), route.plan.scope) : undefined;
     if (route && routeTarget) {
       assertWorkerRouteCurrent(host.ctx, routeTarget, route.plan);
-      if ('targetRef' in route.plan.requested) await validateWorkerReference(host.ctx, routeTarget, route.plan.requested.targetRef);
+      if ('targetRef' in route.plan.requested && !input.retryInitialDelivery) await validateWorkerReference(host.ctx, routeTarget, route.plan.requested.targetRef);
     }
     if (originalUserText !== undefined && !source?.workspaceId && hasWorkerModelMentions(input.text)) throw new Error('Worker model references need a registered source folder.');
     const preparedText = originalUserText !== undefined && source?.workspaceId ? await prepareWorkerModelMentions(host.ctx,

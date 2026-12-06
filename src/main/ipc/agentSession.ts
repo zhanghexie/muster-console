@@ -496,13 +496,14 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
     const id = request?.requestId;
     const scopes = request && [Object.hasOwn(request, 'sessionId'), Object.hasOwn(request, 'dispatch'), Object.hasOwn(request, 'source')].filter(Boolean).length;
     if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id) || scopes !== 1) return { ok: false, error: t('模型发现请求缺少会话来源或引擎') };
+    if (request.discoverReasoning === true && !caller.id.startsWith('desktop:')) return { ok: false, error: t('请在桌面会话中检测思考档位。') };
     const prefix = `${caller.id}\0`, key = `${prefix}${id}`;
     if (harnessModelRequests.has(key) || [...harnessModelRequests.keys()].filter(candidate => candidate.startsWith(prefix)).length >= 4) {
       return { ok: false, error: t('模型发现请求过多，请稍后重试') };
     }
     const controller = new AbortController();
     harnessModelRequests.set(key, controller);
-    const timeout = setTimeout(() => controller.abort(), request.refresh ? 30_000 : 10_000);
+    const timeout = setTimeout(() => controller.abort(), request.refresh || request.discoverReasoning ? 30_000 : 10_000);
     const alive = setInterval(() => { if (!caller.isAlive()) controller.abort(); }, 1000);
     timeout.unref?.(); alive.unref?.();
     try {

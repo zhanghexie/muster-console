@@ -175,7 +175,12 @@ export function registerWorkspaceIpc(
     try {
       if (!provider || typeof provider.id !== 'string' || typeof provider.baseUrl !== 'string' || typeof provider.apiKey !== 'string'
         || (provider.api !== undefined && typeof provider.api !== 'string')) throw new Error(t('模型目录请求无效'));
-      return { ok: true, snapshot: refresh === true ? await providerCatalogs.refresh(provider) : providerCatalogs.read(provider) };
+      const snapshot = refresh === true ? await providerCatalogs.refresh(provider) : providerCatalogs.read(provider);
+      if (refresh === true && snapshot) {
+        try { ctx.coreReasoningCatalog?.rememberProviderEfforts(provider, snapshot.models); }
+        catch { console.warn('[provider reasoning] cannot save capabilities'); }
+      }
+      return { ok: true, snapshot };
     } catch (error) { return { ok: false, error: errorMessage(error) }; }
   });
   handle('catalog:get', () => catalogWithSettingsPaths(getCatalogInfo(), SKILL_ROOT, resolveHostSkillRootDir()));

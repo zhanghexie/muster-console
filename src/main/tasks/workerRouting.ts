@@ -419,11 +419,14 @@ export function assertWorkerRouteCurrent(ctx: AppContext, target: SessionTarget,
 
 export function workerRouteReceipt(state: WorkerRouteState, includeDiagnostics = true): WorkerRouteReceipt {
   const current = state.attempts.at(-1);
-  const lastFailure = state.attempts.slice().reverse().find(attempt => attempt.state === 'failed');
+  const lastFailure = 'tierId' in state.plan.requested && state.phase !== 'idle'
+    ? state.attempts.slice().reverse().find(attempt => attempt.state === 'failed') : undefined;
   const resolved: WorkerRouteCandidate | undefined = current && { tierId: current.tierId, tierName: current.tierName, memberId: current.memberId, config: current.config };
   return { requested: 'tierId' in state.plan.requested ? { tierId: state.plan.requested.tierId } : { exact: true },
     state: state.phase, ...(resolved ? { resolved } : {}), attempt: current?.attempt, reason: state.reason ?? current?.reason ?? lastFailure?.reason,
     nativeConfirmed: current?.nativeConfirmed,
+    ...(state.phase === 'blocked' && current?.providerError ? { providerError: current.providerError } : {}),
+    ...(state.phase === 'blocked' && current?.retryInitialDelivery ? { retryInitialDelivery: current.retryInitialDelivery } : {}),
     ...(includeDiagnostics && state.candidateDiagnostics?.length ? { candidateDiagnostics: state.candidateDiagnostics } : {}) };
 }
 

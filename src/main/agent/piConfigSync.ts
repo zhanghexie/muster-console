@@ -4,7 +4,8 @@ import { GUI_THINKING_LEVELS, type GuiThinkingLevel } from '../../shared/thinkin
 import type { AppConfig, LlmConfig, LlmModelConfig, LlmProviderConfig, OpenAIConfig } from '../../shared/types';
 import { detectGitBashPath } from '../shell/profiles';
 import { writeTextAtomicSync } from '../atomicJson';
-import { coreReasoningMatchesEndpoint, findCoreReasoning, findPublishedReasoning, localOllamaUrl, type CoreReasoningBinding, type CoreReasoningCatalog } from './coreReasoningCatalog';
+import { coreReasoningMatchesEndpoint, findCoreReasoning, findProviderReasoning, findPublishedReasoning, localOllamaUrl,
+  providerReasoningBaseUrl, type CoreReasoningBinding, type CoreReasoningCatalog, type ProviderReasoningTarget } from './coreReasoningCatalog';
 import { piDefaultThinkingLevel, piThinkingLevels, projectPiReasoningModel, type PiReasoningModel } from './piReasoningCatalog';
 
 export const PROVIDER_ID = 'muster';
@@ -290,6 +291,15 @@ function configuredPiModelRoute(provider: LlmProviderConfig, modelId: string) {
   }
 }
 
+export function getPiProviderReasoningTarget(provider: LlmProviderConfig, modelId: string,
+  route = configuredPiModelRoute(provider, modelId)): ProviderReasoningTarget | undefined {
+  if (provider.enabled === false || !/^\S{1,512}$/.test(modelId) || provider.thinking?.reasoningEffortField === false || userPiThinkingMap(provider)) return;
+  const api = route?.api ?? provider.api ?? 'openai-completions';
+  if (api !== 'openai-completions') return;
+  const baseUrl = providerReasoningBaseUrl(route?.baseUrl ?? provider.baseUrl);
+  if (baseUrl) return { id: provider.id, baseUrl, api, apiKey: provider.apiKey?.trim() ?? '', modelId };
+}
+
 export async function piReasoningSources(getConfig: () => AppConfig) {
   await primePiCatalogSnapshot();
   const ids = new Set<string>();
@@ -320,6 +330,9 @@ export function getConfiguredCoreReasoning(catalog: CoreReasoningCatalog | undef
   if (local) return local;
   const extra = findPublishedReasoning(catalog?.extra, { id: provider.id, baseUrl }, protocol, model.id);
   if (extra) return extra;
+  const target = getPiProviderReasoningTarget(provider, model.id, route);
+  const learned = target && findProviderReasoning(catalog, target);
+  if (learned) return learned;
 
   const match = (candidate: PiReasoningModel | undefined, id: string) => candidate &&
     ((route?.account && route.id === id && candidate.api === protocol) ||

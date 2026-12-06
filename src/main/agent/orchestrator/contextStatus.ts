@@ -152,8 +152,9 @@ export function getPickerConfiguration(o: OrchestratorHost, wsId: string, model?
   const bucket = o.buckets.get(wsId);
   const current = resolveLlmConfig(config, bucket ? { providerId: bucket.providerId, modelId: bucket.modelId } : selectedModel ?? undefined);
   const level = o.getThinkingLevel(wsId);
-  const expected = createHmac('sha256', pickerKey).update(JSON.stringify([source, modelCatalogDirectory(source.cwd), selectedModel,
-    current.provider.id, current.model.id, level, config.llm, o.ctx.coreReasoningCatalog?.version, external])).digest('base64url');
+  const sessionStamp = createHmac('sha256', pickerKey).update(JSON.stringify([source, modelCatalogDirectory(source.cwd), selectedModel,
+    current.provider.id, current.model.id, level, config.llm, external])).digest('base64url');
+  const expected = createHmac('sha256', pickerKey).update(JSON.stringify([sessionStamp, o.ctx.coreReasoningCatalog?.version])).digest('base64url');
   const selectedParameters: ModelParameterValues = level ? { reasoning: level } : {};
   const resolved = model === undefined ? current : resolveLlmConfig(config, model ?? undefined);
   if (model && (resolved.provider.id !== model.providerId || resolved.model.id !== model.modelId || resolved.provider.enabled === false)) {
@@ -168,7 +169,7 @@ export function getPickerConfiguration(o: OrchestratorHost, wsId: string, model?
   const override = sameModel && level && descriptor?.options.some(option => option.value === level) ? level : null;
   const parameters: ModelParameterState[] = descriptor?.options.length ? [{ descriptor, override, effectiveValue: override ?? descriptor.defaultValue ?? null,
     source: override ? 'session' : 'engine' }] : [];
-  return { source, selectedModel, selectedParameters, expected, parameters, external,
+  return { source, selectedModel, selectedParameters, sessionStamp, expected, parameters, external,
     ...(!binding && levels === undefined ? { warning: t('当前模型的思考档位尚未确认。') } : {}) };
 }
 

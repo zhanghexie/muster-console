@@ -40,7 +40,7 @@ import { isMessagingUserMessageId, MESSAGING_SESSION_OWNER } from '../../messagi
 import { acceptMessagingInput } from './messagingInput';
 import { cancelTurnRetry, splitSteeredTurn, startTurn, stopBeforeDispatch } from './turn';
 import { retirePendingConnection } from './retirement';
-import { cancelWorkerHandoff } from './workerRoute';
+import { cancelWorkerHandoff, workerDeliveryPausedMessage } from './workerRoute';
 import { hasWorkerModelMentions } from '../../../shared/workerModelMention';
 import { prepareWorkerModelMentions } from '../../tasks/workerRouting';
 
@@ -147,7 +147,9 @@ async function sendInner(
   if (entry.closed) throw new Error(t('会话已关闭'));
   if (entry.workerSwitch) return { ok: false, error: 'The Worker is switching Harness. Send again when the replacement is ready.' };
   const route = host.ctx.sessions.get(sessionId)?.workerRouting;
-  if (route && ['blocked', 'cancelled'].includes(route.phase) && (opts?.host || opts?.fromInject || opts?.source)) return { ok: false, error: 'Worker delivery is paused. Review the previous attempt before sending a new instruction.' };
+  if (route && ['blocked', 'cancelled'].includes(route.phase) && (opts?.host || opts?.fromInject || opts?.source)) {
+    return { ok: false, error: workerDeliveryPausedMessage(entry, route) };
+  }
   if (entry.forking) return { ok: false, error: '会话正在分叉，请稍后再发' };
   entry.pendingSends = (entry.pendingSends ?? 0) + 1;
   let externalDeliveryStarted = false;

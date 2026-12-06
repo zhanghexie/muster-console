@@ -176,7 +176,9 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
     if (event.error) setRead(previous => previous && { ...previous, error: event.error });
     else setRefreshRevision(value => value + 1);
   });
-  useIpcEvent('agentSession:coreReasoningCatalogUpdated', (!active || !targetKey || (installedHarness && installedHarness.runtimeId !== 'pi')) ? null : () => setRefreshRevision(value => value + 1));
+  useIpcEvent('agentSession:coreReasoningCatalogUpdated', (!active || !targetKey || (installedHarness && installedHarness.runtimeId !== 'pi')) ? null : () => {
+    if (!request.current?.discoverReasoning) setRefreshRevision(value => value + 1);
+  });
 
   const search = query.trim().toLocaleLowerCase();
   const matches = (...parts: Array<string | undefined>): boolean => !search || parts.some(value => value?.toLocaleLowerCase().includes(search));
@@ -200,6 +202,9 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   // The carried catalog is already scoped to this Harness and source. Its controls
   // preserve the column during a preview, but only the current controls are actionable.
   const visibleControls = loading ? catalogControls : controls;
+  const canDiscoverReasoning = runtimeReady && !!catalog?.canDiscoverReasoning;
+  const detectingReasoning = refreshing && request.current?.discoverReasoning === true;
+  const discoveryHelpId = React.useId();
   const overrides = draft.parameters ?? {};
   const supportedParameters = Object.fromEntries(Object.entries(overrides).filter(([id, value]) =>
     controls.some(control => control.descriptor.id === id && control.descriptor.options.some(option => option.value === value))));
@@ -244,6 +249,9 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   };
 
   const optionsLocked = !active || disabled || committing;
+  const cancelLookup = () => {
+    cancelRead(); setRefreshing(false); setRead(previous => previous && { ...previous, loading: false });
+  };
   const error = availability?.error || displayed?.error || validationError || confirmError || (stampChanged ? t('会话配置已变化，请重新读取') : '');
   const columns: React.ComponentProps<typeof ModelPickerLayout>['columns'] = [];
   if (chooseHarness) columns.push({ id: 'harness', label: t('Harness'), selectable: !optionsLocked && visibleHarnesses.some(choice => choice.available),
@@ -285,22 +293,20 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
       {loading && !catalog ? <p role="status">{t('正在读取模型目录…')}</p> : search && !visibleModels.length && !defaultVisible ? <p>{t('没有匹配的已读取模型')}</p> : null}
       {!sourceTarget && !loading && modelEditable && draft.model && !chosenModel ? <p role="status">{t('当前模型 {{model}} 不在可选目录中。', { model: draft.model.modelId })}</p> : null}
       {catalog?.warning ? <p role="status">{localizeGuiHostError(catalog.warning)}</p> : null}
-      {catalog?.parameterWarning && catalog.parameterWarning !== catalog.warning ? <p role="status">{localizeGuiHostError(catalog.parameterWarning)}</p> : null}
+      {!canDiscoverReasoning && catalog?.parameterWarning && catalog.parameterWarning !== catalog.warning ? <p role="status">{localizeGuiHostError(catalog.parameterWarning)}</p> : null}
       {catalog?.canRefresh ? <OperationButton className="btn tiny harness-picker-refresh" type="button" disabled={optionsLocked}
         onAction={() => { cancelRead(); return load(true); }}>{t('刷新模型目录')}</OperationButton> : null}
       {!loading && (displayed?.error || stampChanged) ? <button type="button" className="btn tiny" onClick={() => {
         cancelRead(); initialStamp.current = undefined; setConfirmError(''); void load(false);
       }}>{t('重新读取会话设置')}</button> : null}
-      {refreshing ? <button type="button" className="btn tiny" onClick={() => {
-        cancelRead(); setRefreshing(false); setRead(previous => previous && { ...previous, loading: false });
-      }}>{t('取消读取')}</button> : null}
+      {refreshing && !detectingReasoning ? <button type="button" className="btn tiny" onClick={cancelLookup}>{t('取消读取')}</button> : null}
       {manual ? <label className="harness-picker-manual">{t('模型 ID')}
         <input className="s-input mono" value={nativeLaunchModel ?? ''} disabled={optionsLocked} maxLength={256}
           onChange={event => { const value = event.target.value; setDraft(previous => ({ ...previous, model: null, nativeLaunchModel: value, parameters: {} })); }} />
       </label> : null}
     </>
   });
-  if (visibleControls.length) columns.push({ id: 'parameters', label: t('模型参数'), selectable: !optionsLocked && parameterReady, pending: loading,
+  if (visibleControls.length || canDiscoverReasoning) columns.push({ id: 'parameters', label: t('模型参数'), selectable: !optionsLocked && !loading && (parameterReady || canDiscoverReasoning), pending: loading,
     content: <>{fixedHarness && !showModels ? <div className="model-picker-heading"><HarnessIcon harnessId={fixedHarness.harnessId} size={18} /><strong>{harnessLabel}</strong></div> : null}
     <ModelPickerParameterFields controls={visibleControls} disabled={optionsLocked} pending={loading} onChange={(id, value) => {
       setConfirmError('');
@@ -309,7 +315,15 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
         if (value === null) delete parameters[id]; else parameters[id] = value;
         return { ...previous, parameters };
       });
-    }} /></>
+    }} />
+    {canDiscoverReasoning ? <>
+      {!visibleControls.some(control => control.descriptor.semantic === 'reasoning') ? <div className="model-picker-heading">{t('思考强度')}</div> : null}
+      <p role="status">{detectingReasoning ? t('正在向服务商检测思考档位…') : catalog?.reasoningDiscoveryWarning || catalog?.parameterWarning}</p>
+      <p id={discoveryHelpId}>{t('先查询模型列表，必要时发送一次简短测试请求，可能计入服务商用量。')}</p>
+      <OperationButton className="btn tiny harness-picker-refresh" type="button" disabled={optionsLocked || loading}
+        aria-describedby={discoveryHelpId} onAction={() => { cancelRead(); return load(false, true); }}>{t('检测思考档位')}</OperationButton>
+      {detectingReasoning ? <button type="button" className="btn tiny" onClick={cancelLookup}>{t('取消读取')}</button> : null}
+    </> : null}</>
   });
   return <ModelPickerLayout columns={columns} query={query} onQuery={setQuery} searchLabel={t(chooseHarness ? '搜索 Harness 或已读取的模型' : '搜索模型')}
     onConfirm={() => void confirm()} canConfirm={canConfirm} selectionKey={`${targetKey}\0${selectionRevision}`}

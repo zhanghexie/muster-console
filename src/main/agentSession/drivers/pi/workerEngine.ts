@@ -18,7 +18,7 @@ import { applyInputTransforms, createPiModeHooksExtension } from './modeHooksExt
 import { createPiApprovalExtension } from './approvalExtension';
 import { createModeExtensionFactory } from '../../../agent/providers/modeExtension';
 import { installAttachmentPayload } from '../../../attachments/piExtension';
-import { configurePiReasoning } from '../../../agent/piReasoning';
+import { configurePiDefaultReasoning, configurePiReasoning } from '../../../agent/piReasoning';
 import type { PiShellEnv } from './shellEnv';
 import { PiCallMetrics } from './callMetrics';
 import { useProviderOutputDefaults } from '../../../agent/piOutputLimit';
@@ -172,6 +172,7 @@ export class PiWorkerEngine {
     }
     const reasoning = input.coreReasoning ? configurePiReasoning(modelRuntime, registeredModel, input.coreReasoning) : undefined;
     const model = reasoning?.model ?? registeredModel;
+    const setDefaultReasoning = reasoning ? undefined : configurePiDefaultReasoning(modelRuntime, model);
     const authOk = await modelRuntime.checkAuth(resolved.provider.id);
     if (!authOk) {
       throw new Error(`Pi 模型 ${resolved.provider.id}/${resolved.model.id} 无可用凭证`);
@@ -355,6 +356,7 @@ export class PiWorkerEngine {
     const resolveThinking = (parameters?: ModelParameterValues): import('@earendil-works/pi-ai').ModelThinkingLevel => {
       const requested = parameters !== undefined ? parameters.reasoning : input.modelParameters?.reasoning ?? input.getThinkingLevel?.();
       if (reasoning) return reasoning.setLevel(requested, input.thinkingLevel);
+      setDefaultReasoning?.(requested ?? input.thinkingLevel);
       return (requested as import('@earendil-works/pi-ai').ModelThinkingLevel | null | undefined) ??
         input.thinkingLevel ?? (model.reasoning ? 'medium' : 'off');
     };
