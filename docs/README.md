@@ -205,6 +205,7 @@
 
 - [跨 Harness 账户额度调研（2026-12-06）](research/harness-account-quota-2026-12-06.md) — 各家套餐的真实额度来源、开源复用方案、会话计费账号匹配与验收范围。
 - [T3 Code、Orca、CC Switch 的 Harness 模型、配置与额度（2026-12-06）](research/harness-models-config-quota-2026-12-06.md) — 模型发现、Codex 速度设置、订阅额度采集与 Muster 实施顺序。
+- [Pi 1.8.0 升级与插话调研（2026-12-03）](research/pi-upgrade-steering-2026-12-03.md) — 上游版本变化、1.4.0 与 1.8.0 插话对照和升级兼容性。
 - [T3 Code 远程控制与 Muster 多设备方案（2026-12-02）](research/t3-code-remote-access-2026-12-02.md) — 一台手机控制多台宿主的主要缺口、原生 App 传输选型与公网直连验证。
 - [Open Artifact 的作品编辑与会话协作（2026-11-30）](research/open-artifact-2026-11-30.md) — 本地作品库、九种编辑器、批注回投与 Agent 宿主接入。
 - [个人助理如何跨周接续对话、主动跟进与提出建议（2026-11-30）](research/personal-assistant-context-compaction-2026-11-30.md) — OpenClaw、Hermes 与 Letta Code 的记忆更新、历史取证、唤醒时机和建议去重。

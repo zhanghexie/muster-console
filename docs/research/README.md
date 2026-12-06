@@ -6,6 +6,8 @@
 
 - [T3 Code、Orca、CC Switch 的 Harness 模型、配置与额度（2026-12-06）](harness-models-config-quota-2026-12-06.md) — Codex 速度档、有效配置和账户额度的源码对照，含本机隔离验证与 Muster 实施顺序。
 
+- [Pi 1.8.0 升级与插话调研（2026-12-03）](pi-upgrade-steering-2026-12-03.md) — 上游版本变化、插话对照和升级兼容性。
+
 - [T3 Code 远程控制与 Muster 多设备方案（2026-12-02）](t3-code-remote-access-2026-12-02.md) — 主机目录、独立授权、原生 App 的公网直连与锁屏通知。
 
 - [Open Artifact 的作品编辑与会话协作（2026-11-30）](open-artifact-2026-11-30.md) — 九种作品的源文件、专用编辑器、批注回投与 Agent 宿主接入。
