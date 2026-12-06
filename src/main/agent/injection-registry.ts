@@ -121,6 +121,8 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: '声明式图派发节点任务、角色职责、尝试身份及有界的上游产物引用。新运行通过宿主工具按需读产物并显式提交，协调者按条件字段提交决定。输入、上游摘要和产物均作为数据。旧运行保留原交付提示。src/main/workflow/graphWorker.ts。' },
   { id: 'worker.turn-prefix.route-handoff', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '确认前一引擎回合结束后，宿主提供有界的聊天、工具结果和邮件线索。原任务消息通过 host.workers.context 按需读取，旧版首信仍在邮箱。src/main/agentSession/host/workerRoute.ts + capabilities/hosts/workerOptions.ts。' },
+  { id: 'worker.turn-prefix.session-harness-handoff', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '桌面用户在当前会话切换 Harness 时，宿主为新的原生会话准备交接文档与有界近期对话。交接信息随下一条适用输入投递，并按原生回执登记。src/main/handover/documents.ts + src/main/agentSession/host/connection.ts。' },
   { id: 'scheduler.system.delegation', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
     note: '交互调度按本轮工具面接收分工说明。问答、初查、验收和合入由调度处理，实施派 Worker；用户明确亲自执行仅对该轮生效，只读/计划阶段继续遵守范围。src/main/agent/providers/modeExtension.ts。' },
   { id: 'scheduler.system.worker-routing', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,

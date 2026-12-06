@@ -66,6 +66,7 @@ export function materializeForExecution(host:HostCore,sessionId:string):SessionE
   let forkResumeGuard = false;
   try {
     pendingFork = host.store.loadPendingFork(session.id);
+    if (session.guiHarnessHandoff && pendingFork?.state === 'delivered') pendingFork = null;
     if (pendingFork?.state === 'clearing') {
       forkPendingError = '上次清空会话未确认完成，已停止续写；请检查本地历史并重新清空';
     }
@@ -325,6 +326,7 @@ export async function purgeEngine(host: HostCore, sessionId: string, meta?: Sess
   try {
     await driver.purge({
       sessionId,
+      ...(meta.guiHarnessHandoff ? { nativeConversationId: meta.guiHarnessHandoff.id } : {}),
       externalSessionId: meta.externalSessionId,
       runtimeResumeToken: meta.runtimeResumeToken
     });

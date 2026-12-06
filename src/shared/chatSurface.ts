@@ -144,7 +144,7 @@ export interface ChatSurfaceCaps {
   /** 手动压缩上下文（/compact）：Composer 才列命令、才拦截输入 */
   manualCompact?: boolean;
   /** Override the model picker scope when a purpose surface delegates model changes to a workspace. */
-  modelPickerTarget?: { dispatch: { workspaceId: string; selectHarness?: true } } | { sessionId: string };
+  modelPickerTarget?: { dispatch: { workspaceId: string; selectHarness?: true } } | { sessionId: string; selectHarness?: true };
 }
 
 export interface ChatEngineSlashCommand {
@@ -321,7 +321,7 @@ export interface ChatSurfaceActions {
   setThinking?(level: string | null): Promise<{ ok: boolean; error?: string }>;
   setModelParameter?(id: string, value: string | null): Promise<{ ok: boolean; error?: string }>;
   setModel?(model: ChatModelSelection | null): void;
-  setModelConfiguration?(input: Omit<SetModelConfigurationInput, 'sessionId'> & { harness?: import('./harnessPicker').HarnessPickerIdentity }): Promise<SetModelConfigurationResult>;
+  setModelConfiguration?(input: Omit<SetModelConfigurationInput, 'sessionId'>): Promise<SetModelConfigurationResult>;
   /** 切模成功后的回调（清用量/刷新显示） */
   onModelSwitched?(): void;
   reloadCodexCatalog?(): Promise<void>;

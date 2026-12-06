@@ -483,7 +483,8 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
       if (harnessModelRequests.get(key) === controller) harnessModelRequests.delete(key);
     }
   });
-  handle('agentSession:setModelConfiguration', async (_event, request: SetModelConfigurationInput): Promise<SetModelConfigurationResult> => {
+  handle('agentSession:setModelConfiguration', async (event, request: SetModelConfigurationInput): Promise<SetModelConfigurationResult> => {
+    if (request?.harness !== undefined && !ipcCaller(event).id.startsWith('desktop:')) return { ok: false, error: t('请在桌面会话中切换 Harness') };
     try { return await setPickerModelConfiguration(ctx, request); }
     catch (error) { return { ok: false, error: safeModelError((error as Error).message || String(error)) }; }
   });

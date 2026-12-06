@@ -395,6 +395,7 @@ export function retry(host: HostCore, sessionId: string): { ok: boolean; error?:
   const entry = materializeForExecution(host,sessionId);
   if (!entry) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
   if (entry.closed) throw new Error(t('会话已关闭'));
+  if (entry.workerSwitch) return { ok: false, error: t('会话正在执行其他操作，请稍后再试') };
   if (entry.forking) return { ok: false, error: '会话正在分叉，请稍后再试' };
   if (entry.forkPendingError) return { ok: false, error: entry.forkPendingError };
   if (entry.forkDeliveryState === 'unknown') return { ok: false, error: '分叉上下文的上次投递状态未知，请检查引擎历史后新建会话' };
@@ -457,6 +458,7 @@ export function recallAborted(
   const entry = materializeForExecution(host,sessionId);
   if (!entry) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
   if (entry.closed) throw new Error(t('会话已关闭'));
+  if (entry.workerSwitch) return { ok: false, error: t('会话正在执行其他操作，请稍后再试') };
   if (entry.forking) return { ok: false, error: '会话正在分叉，请稍后再试' };
   if (entry.clearing) return { ok: false, error: t('会话正在清空，请稍后再发') };
   if (entry.busy) return { ok: false, error: t('该工作区 Agent 正忙，请等当前回合结束') };
@@ -610,6 +612,7 @@ export async function compactSession(
   const entry = host.entries.get(sessionId);
   if(!entry&&isOpen(host,sessionId))return {ok:false,error:t('会话还没建立引擎连接，先发一条消息再压缩')};
   if (!entry || entry.closed) return { ok: false, error: t('会话未打开或已关闭') };
+  if (entry.workerSwitch) return { ok: false, error: t('会话正在执行其他操作，请稍后再试') };
   if (entry.forking) return { ok: false, error: '会话正在分叉，请稍后再压缩' };
   if (entry.clearing) return { ok: false, error: '会话正在清空，请稍后再压缩' };
   if (entry.forkPendingError || entry.forkDeliveryState) {

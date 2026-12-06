@@ -50,6 +50,7 @@ export interface PendingGuiFork {
 export interface GuiHostIntroDelivery {
   /** Worker routing starts a fresh native conversation for each replacement attempt. */
   attempt: number;
+  harnessGeneration?: string;
   delivered: boolean;
 }
 
@@ -90,8 +91,8 @@ import { withAttachmentReadAccess } from '../attachments/access';
 import type { WorkspaceExecutionContext } from '../../shared/workspaceExecutionContext';
 
 export class GuiSessionStore {
-  withAttachmentReadAccess(sessionId: string, context: WorkspaceExecutionContext | undefined): WorkspaceExecutionContext | undefined {
-    return withAttachmentReadAccess(context, path.dirname(this.dir), sessionId);
+  withAttachmentReadAccess(sessionId: string, context: WorkspaceExecutionContext | undefined, handoffId?: string): WorkspaceExecutionContext | undefined {
+    return withAttachmentReadAccess(context, path.dirname(this.dir), sessionId, handoffId);
   }
   private dir: string;
   private forkDir: string;
@@ -163,7 +164,8 @@ export class GuiSessionStore {
       const raw: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (raw && typeof raw === 'object' && 'attempt' in raw && typeof raw.attempt === 'number' &&
           Number.isSafeInteger(raw.attempt) && raw.attempt >= 0 && 'delivered' in raw && typeof raw.delivered === 'boolean') {
-        return { attempt: raw.attempt, delivered: raw.delivered };
+        return { attempt: raw.attempt, delivered: raw.delivered,
+          ...('harnessGeneration' in raw && typeof raw.harnessGeneration === 'string' ? { harnessGeneration: raw.harnessGeneration } : {}) };
       }
       throw new Error('Invalid GUI host intro delivery record');
     } catch (error) {

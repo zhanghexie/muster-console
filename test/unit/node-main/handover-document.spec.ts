@@ -3,7 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { attachmentDir } from '../../../src/main/attachments/service';
-import { beginHandoverSubmission, discardHandoverDraft, finishHandoverSubmission, prepareCanvasHandover, prepareSchedulerHandover, renderGuiHandover, schedulerHandoverMessages } from '../../../src/main/handover/documents';
+import { beginHandoverSubmission, discardHandoverDraft, finishHandoverSubmission, prepareCanvasHandover, prepareGuiHarnessHandoff,
+  prepareSchedulerHandover, readGuiHarnessHandoffContext, renderGuiHandover, schedulerHandoverMessages } from '../../../src/main/handover/documents';
 import { applyLocaleSetting } from '../../../src/shared/i18n';
 import { deleteSessionHandover, existingHandoverDirectory, sweepOrphanHandovers, withHandoverReadAccess } from '../../../src/main/handover/paths';
 import { additionalExecutionDirectories, captureWorkspaceExecutionContext } from '../../../src/main/workspaceExecutionContext';
@@ -269,13 +270,32 @@ it('Claude CLI 读取原生记录，损坏或缺失时明确失败', async () =>
   } finally { if (original === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = original; }
 });
 
-it('prepares a switch for an empty GUI source without changing the canvas requirement', async () => {
+it('assigns a new engine generation to an empty chat without writing a handover', async () => {
   const f = fixture();
-  const draft = await prepareCanvasHandover(f.ctx, f.source, f.userData, { allowEmptyGui: true });
-  expect(draft.lockedTask).toContain('共 0 轮');
-  expect(fs.existsSync(draft.documentPath)).toBe(true);
-  await discardHandoverDraft(f.userData, draft.id);
-  expect(fs.existsSync(draft.documentPath)).toBe(false);
+  const handoff = await prepareGuiHarnessHandoff(f.userData, f.source, []);
+  expect(handoff.id).not.toBe(f.source.id);
+  expect(handoff.hasHistory).toBeUndefined();
+  expect(existingHandoverDirectory(f.userData, handoff.id)).toBeUndefined();
+  await expect(prepareCanvasHandover(f.ctx, f.source, f.userData)).rejects.toThrow('源会话没有可交接的聊天记录');
+});
+
+it('keeps the full sent history in the switch document and only bounded excerpts in the first-turn brief', async () => {
+  const f = fixture();
+  const previous = `开头${'x'.repeat(1000)}过长消息的中部${'y'.repeat(1000)}结尾`;
+  f.messages.push({ id: 'a', role: 'assistant', ts: 1, parts: [{ kind: 'text', text: previous }] },
+    { id: 'q', role: 'user', ts: 2, queued: true, parts: [{ kind: 'text', text: '尚未发送的内容' }] });
+  const handoff = await prepareGuiHarnessHandoff(f.userData, f.source, f.messages);
+  const directory = existingHandoverDirectory(f.userData, handoff.id)!;
+  const document = fs.readFileSync(path.join(directory, 'history.md'), 'utf8');
+  const brief = await readGuiHarnessHandoffContext(f.userData, handoff.id);
+  expect(handoff.hasHistory).toBe(true);
+  expect(document).toContain(previous);
+  expect(brief).toContain(path.join(directory, 'history.md'));
+  expect(brief).toContain('开头');
+  expect(brief).toContain('结尾');
+  expect(brief).not.toContain('过长消息的中部');
+  expect(document).not.toContain('尚未发送的内容');
+  expect(brief).not.toContain('尚未发送的内容');
 });
 
 it('shares only earlier visible scheduler messages in a handover to a new engine', async () => {

@@ -29,7 +29,7 @@ export function pickerCatalog(request: HarnessPickerRequest, options: {
     models, defaultModel: models[0] ? { providerId: models[0].providerId, modelId: models[0].modelId } : null,
     state: options.state ?? 'ready', warning: options.warning, canRefresh: options.canRefresh ?? false, canSetModel: options.canSetModel,
     parameterState: request.model === undefined ? 'not-requested' : 'ready', parameters: options.controls,
-    ...('sessionId' in request ? { currentHarness: harness } : {}),
+    ...('source' in request ? {} : { currentHarness: harness }),
     ...('source' in request ? {} : { selectedModel: options.current ?? null, selectedParameters: options.currentParameters ?? {}, sessionStamp: options.expected ?? 'test-stamp', commitStamp: options.commitStamp })
   } };
 }

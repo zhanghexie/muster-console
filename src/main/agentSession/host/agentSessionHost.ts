@@ -31,6 +31,7 @@ import { resolveLlmConfig } from '../../config';
 import { t } from '../../../shared/i18n';
 import type { HostCore, SessionEntry } from './internal';
 import * as base from './base';
+import { switchGuiHarness } from './harnessSwitch';
 import * as lifecycle from './lifecycle';
 import * as sessionOps from './sessionOps';
 import * as messaging from './messaging';
@@ -146,8 +147,10 @@ export class AgentSessionHost implements HostCore {
     const captured = this.entries.get(sessionId)?.turnWorkspaceContext;
     if (captured) return captured;
     const session = this.ctx.sessions.get(sessionId);
+    const handoff = session?.guiHarnessHandoff;
     return session ? this.store.withAttachmentReadAccess(sessionId,
-      captureWorkspaceExecutionContext(this.ctx.config.get(), session, this.ctx.sessions.rootDependencyRoster?.() ?? this.ctx.sessions.list?.())) : undefined;
+      captureWorkspaceExecutionContext(this.ctx.config.get(), session, this.ctx.sessions.rootDependencyRoster?.() ?? this.ctx.sessions.list?.()),
+      handoff?.hasHistory ? handoff.id : undefined) : undefined;
   }
 
   /** chat runtime 可用性预检：交给 driver.probe（未实现按 unknown；异常不打断批量预检） */
@@ -492,6 +495,10 @@ export class AgentSessionHost implements HostCore {
   }
   commitPickerModelConfiguration(...args: Parameters<typeof settings.commitPickerModelConfiguration> extends [HostCore, ...infer Rest] ? Rest : never) {
     return settings.commitPickerModelConfiguration(this, ...args);
+  }
+
+  switchGuiHarness(...args: Parameters<typeof switchGuiHarness> extends [HostCore, ...infer Rest] ? Rest : never) {
+    return switchGuiHarness(this, ...args);
   }
   setModelParameters(sessionId: string, changes: unknown) { return modelParameters.setModelParameters(this, sessionId, changes); }
   saveParameterProfiles(profiles: unknown) { return modelParameters.saveParameterProfiles(this, profiles); }

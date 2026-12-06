@@ -852,7 +852,8 @@ export class SessionsService {
     // 同处启动清扫交接临时文档（X2-F07）：runHandover 三路清理之外，宿主崩溃/断电
     // 残留在 %TMP%/muster-handover 的文档只能等这里兜底（>2h 同口径）
     sweepHandoverFiles();
-    void sweepOrphanHandovers(app.getPath('userData'), new Set(this.sessions.map(session => session.id)))
+    void sweepOrphanHandovers(app.getPath('userData'), new Set(this.sessions.flatMap(session =>
+      session.guiHarnessHandoff?.hasHistory ? [session.id, session.guiHarnessHandoff.id] : [session.id])))
       .catch(error => console.warn('[handover] 清理遗留交接文档失败', error));
     ptyMgr.onReclamationError = (sessionId, error) => {
       const row = this.sessions.find(session => session.id === sessionId);
@@ -1758,13 +1759,14 @@ export class SessionsService {
    * 不走 project（运行状态无关，只要落盘去留判据）。
    */
   engineSweepRoster(): Array<
-    Pick<SessionMeta, 'id' | 'runtime' | 'externalSessionId' | 'runtimeResumeToken'>
+    Pick<SessionMeta, 'id' | 'runtime' | 'externalSessionId' | 'runtimeResumeToken' | 'guiHarnessHandoff'>
   > {
     return this.sessions.filter(s => !s.retainedWorktreeOnly).map((s) => ({
       id: s.id,
       runtime: s.runtime,
       externalSessionId: s.externalSessionId,
-      runtimeResumeToken: s.runtimeResumeToken
+      runtimeResumeToken: s.runtimeResumeToken,
+      ...(s.guiHarnessHandoff ? { guiHarnessHandoff: s.guiHarnessHandoff } : {})
     }));
   }
 
@@ -2411,7 +2413,9 @@ export class SessionsService {
         text: t('会话已从列表移除，但部分数据清理失败：{{error}}', { error: errorMessage(error) }) });
     }).finally(releaseSource)
       .finally(() => {
-        void deleteSessionHandover(app.getPath('userData'), id).catch(error => {
+        const handoff = s.guiHarnessHandoff;
+        const ids = handoff?.hasHistory ? [id, handoff.id] : [id];
+        void Promise.all(ids.map(handoverId => deleteSessionHandover(app.getPath('userData'), handoverId))).catch(error => {
           console.error('[handover] 删除会话交接文档失败', id, error);
           this.notify.push({ workspaceId: s.workspaceId || this.config.get().activeWorkspaceId || 'app', sessionId: id,
             sessionName: s.name || id, kind: 'error', toast: true,
@@ -2617,6 +2621,7 @@ export class SessionsService {
       delete s.nativeHistoryCwd;
       delete s.nativeHistoryDeleteReceipt;
       delete s.codexContinuationHistory;
+      delete s.guiHarnessHandoff;
       await this.persister.flushStrict(() => {
         validate?.();
         if (!this.sessions.includes(s) || s.externalSessionId || s.runtimeResumeToken) {
@@ -2663,6 +2668,26 @@ export class SessionsService {
       Object.assign(session, changes);
       committed();
     });
+  }
+
+  async commitGuiHarnessSwitch(id: string, replacement: Pick<SessionMeta, 'runtime' | 'piModeId' | 'modelOverride' | 'modelParameters' | 'guiMode' | 'guiHarnessHandoff'>,
+    validate: () => void, committed: (session: SessionMeta) => void): Promise<void> {
+    const session = this.peek(id);
+    if (!session || !this.isChatRuntime(session.runtime) || !this.isChatRuntime(replacement.runtime)) throw new Error(t('会话不可用'));
+    const changes: Partial<SessionMeta> = { ...replacement, thinkingLevel: undefined, permissionMode: undefined,
+      runtimeResumeToken: undefined, externalSessionId: undefined, nativeHistoryStorageKey: undefined, nativeHistoryCwd: undefined,
+      nativeHistoryDeleteReceipt: undefined, codexContinuationHistory: undefined, cliLaunchOptions: undefined,
+      nativeConfig: undefined, nativePermissionRestore: undefined, workerRouting: undefined };
+    await this.persister.flushStrict(() => {
+      if (this.peek(id) !== session || session.hidden || session.archived || this.archiveCleanupPending?.has(id) || this.deletingSessions?.has(id))
+        throw new Error(t('会话不可用'));
+      assertTaskWorktreeOperationIdle(this.config, id);
+      validate();
+    }, rows => rows.map(row => row === session ? { ...row, ...changes } : row), () => {
+      Object.assign(session, changes);
+      committed(session);
+    });
+    this.broadcast();
   }
 
   /** Pi GUI 会话：自定义模式持久化（空串=标准无模式；空白期可改，产生内容后 Host 侧拦截） */

@@ -48,22 +48,32 @@ export function AppConfirmDialog({
 }): React.JSX.Element | null {
   const { t } = useTranslation();
   const titleId = useId();
+  const detailId = useId();
   // 缺省按钮文案在渲染时翻译（参数缺省值不随语言切换重算，故移到组件体内取值）
   const effConfirmLabel = confirmLabel ?? t('确认');
   const effCancelLabel = cancelLabel ?? t('取消');
   const presence = usePresence(open);
+  const maskRef = useRef<HTMLDivElement>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const manageFocus = !!formId || containFocus;
   useLayoutEffect(() => {
     if (!manageFocus || !open || !presence.mounted) return;
     const trigger = document.activeElement;
+    const mask = maskRef.current;
     const workbench = document.getElementById('root');
     const previousInert = workbench?.inert ?? false;
     if (workbench) workbench.inert = true;
     return () => {
       if (workbench) workbench.inert = previousInert;
-      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus({ preventScroll: true });
+      // React can restore the old focused element during the closing commit.
+      queueMicrotask(() => {
+        if (mask?.isConnected && mask.getAttribute('aria-hidden') !== 'true') return;
+        const focused = document.activeElement;
+        if (trigger instanceof HTMLElement && trigger.isConnected && (focused === document.body || mask?.contains(focused))) {
+          trigger.focus({ preventScroll: true });
+        }
+      });
     };
   }, [manageFocus, open, presence.mounted]);
   useLayoutEffect(() => {
@@ -112,12 +122,14 @@ export function AppConfirmDialog({
   if (!presence.mounted) return null;
   return createPortal(
     <div
+      ref={maskRef}
       className={`modal-mask app-confirm-mask mp-scrim${className ? ` ${className}` : ''}`}
       data-overlay-root
       data-mp-stage={presence.stage}
       {...(p.manageFocus && !open ? { 'aria-hidden': true, inert: '' } : {})}
       onClick={p.manageFocus ? event => event.stopPropagation() : undefined}
       onMouseDown={(e) => {
+        if (p.manageFocus) e.stopPropagation();
         if (e.target === e.currentTarget && !p.busy) p.onCancel();
       }}
     >
@@ -127,6 +139,7 @@ export function AppConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
+        aria-describedby={p.detail ? detailId : undefined}
         onKeyDown={p.manageFocus ? event => {
           if (event.key !== 'Tab') return;
           const fields = event.currentTarget.querySelectorAll<HTMLElement>(
@@ -143,7 +156,7 @@ export function AppConfirmDialog({
             ×
           </button>
         </div>
-        {p.detail ? <pre className="confirm-detail">{p.detail}</pre> : null}
+        {p.detail ? <pre id={detailId} className="confirm-detail">{p.detail}</pre> : null}
         {p.content}
         <div className="modal-actions">
           {!p.hideCancel && <button type="button" className="btn" disabled={p.busy} ref={cancelButton} onClick={p.onCancel}>

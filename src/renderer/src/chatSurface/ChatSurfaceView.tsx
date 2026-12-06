@@ -55,7 +55,6 @@ import { TurnSnapshotVisibilityProvider } from './TurnSnapshotVisibility';
 import { SessionReminders } from '../components/SessionReminders';
 import { workerRoutingScope, workerRoutingScopeForSession } from '../components/workerRouting/workerRoutingScope';
 import { isWebGateway } from '../webGatewayEnvironment';
-import { useSessionHarnessHandover } from './sessionHarnessHandover';
 import { ModelRequestsDialog } from '../agentChat/ModelRequestsDialog';
 import { ModelRequestRecordingShortcut, useModelRequestViewer } from '../agentChat/ModelRequestRecording';
 
@@ -113,11 +112,8 @@ export function ChatSurfaceView(props: {
   const interrupted = useInterruptedTurnGuard(surface, props.live !== false && props.interactionActive !== false && !props.disabled);
   const avatarWorkspace = props.workspaceId ? workspaces.find((w) => w.id === props.workspaceId) : undefined;
   const avatarSession = sessions.find((session) => session.id === surface.sessionId);
-  const handover = useSessionHarnessHandover({
-    session: gui && !replaying && !isWebGateway() && props.remindersEnabled !== false ? avatarSession : undefined,
-    active: props.live !== false && props.interactionActive !== false && !props.disabled,
-    busy: s.busy, workspace: avatarWorkspace, runtimes
-  });
+  const canSwitchHarness = gui && !replaying && !isWebGateway() && props.remindersEnabled !== false &&
+    !!avatarWorkspace && !!avatarSession && !avatarSession.archived && !avatarSession.hidden;
   const encodedSkillNames = avatarSession?.meta?.extensionSkillNames;
   const extensionSkillNames = useMemo(() => extensionSkillNamesFromMeta(encodedSkillNames), [encodedSkillNames]);
   const avatarRuntime = avatarSession?.runtime ? runtimes.find((runtime) => runtime.id === avatarSession.runtime) : undefined;
@@ -292,25 +288,27 @@ export function ChatSurfaceView(props: {
   /** Composer 状态条数据面（模型按钮/用量环/思考档）——动作接线到 surface */
   const chatStatus = useMemo(
     () =>
-      status
+      status || (canSwitchHarness && onModelConfiguration)
         ? {
-            modelLabel: status.modelLabel,
-            providerId: status.providerId,
-            modelId: status.modelId,
-            modelPinned: status.modelPinned,
-            modelPickerTarget: onModelConfiguration ? caps.modelPickerTarget ?? (gui ? { sessionId: surface.sessionId } : { dispatch: { workspaceId: props.workspaceId ?? surface.sessionId } }) : undefined,
+            modelLabel: status?.modelLabel,
+            providerId: status?.providerId,
+            modelId: status?.modelId,
+            modelPinned: status?.modelPinned,
+            modelPickerTarget: onModelConfiguration ? caps.modelPickerTarget ?? (gui
+              ? { sessionId: surface.sessionId, ...(canSwitchHarness ? { selectHarness: true as const } : {}) }
+              : { dispatch: { workspaceId: props.workspaceId ?? surface.sessionId } }) : undefined,
             onModelConfiguration,
-            pickerHarness: status.harness,
-            harnessHandover: handover.action,
-            codexModelCatalog: status.codexModelCatalog,
-            harnessModelCatalog: status.harnessModelCatalog,
-            harnessModelSelection: status.harnessModelSelection,
-            modelCatalogWarning: status.modelCatalogWarning,
-            modelParams: status.modelParams,
-            modelParameters: status.modelParameters,
+            pickerHarness: status?.harness,
+            harnessSwitchBusy: s.busy,
+            codexModelCatalog: status?.codexModelCatalog,
+            harnessModelCatalog: status?.harnessModelCatalog,
+            harnessModelSelection: status?.harnessModelSelection,
+            modelCatalogWarning: status?.modelCatalogWarning,
+            modelParams: status?.modelParams,
+            modelParameters: status?.modelParameters,
             onModelParameterChange,
-            usage: status.usage,
-            title: status.usageTitle,
+            usage: status?.usage,
+            title: status?.usageTitle,
             thinkingLevel,
             onModelChange,
             onModelSwitched: onModelSwitchedCb,
@@ -325,7 +323,8 @@ export function ChatSurfaceView(props: {
       status?.modelId,
       status?.modelPinned,
       onModelConfiguration,
-      handover.action,
+      canSwitchHarness,
+      s.busy,
       status?.harness,
       gui,
       surface.sessionId,
@@ -725,7 +724,6 @@ export function ChatSurfaceView(props: {
         </TurnSnapshotVisibilityProvider>
       </ChatLinkBoundary>
       {interrupted.dialog}
-      {handover.node}
       {requestSessionId && <ModelRequestsDialog key={requestSessionId} sessionId={requestSessionId} open={requestViewer.isOpen}
         onClose={requestViewer.close} compact={caps.manualCompact ? compactAction : undefined}
         recording={requestViewer.recording} focusComposer={focusComposer} />}
