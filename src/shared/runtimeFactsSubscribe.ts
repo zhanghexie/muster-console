@@ -46,6 +46,7 @@ export interface FactSubscription {
   subscriberSessionId: string;
   query: FactQuery;
   createdAt: number;
+  startCursor?: number;
 }
 
 export interface SubscribeRateLedger {
@@ -60,8 +61,16 @@ export function emptySubscribeLedger(): SubscribeRateLedger {
 }
 
 export function normalizeSubscribeQuery(raw: Record<string, unknown> | undefined): FactQuery {
-  const q = normalizeFactQuery(raw ?? {});
-  const rawKinds = raw?.kinds ?? raw?.type ?? raw?.types;
+  let rawKinds = raw?.kinds ?? raw?.type ?? raw?.types;
+  // Some tool clients send a JSON-encoded array for string-or-array arguments.
+  // Decode only this explicit shape and continue with the same strict validation.
+  if (typeof rawKinds === 'string' && rawKinds.trimStart().startsWith('[')) {
+    try {
+      const decoded: unknown = JSON.parse(rawKinds);
+      if (Array.isArray(decoded)) rawKinds = decoded;
+    } catch { /* The malformed value is rejected by the same kind validator. */ }
+  }
+  const q = normalizeFactQuery({ ...raw, kinds: rawKinds });
   if (rawKinds !== undefined && rawKinds !== null && rawKinds !== '') {
     const list = Array.isArray(rawKinds) ? rawKinds : [rawKinds];
     if (!list.length || q.kinds?.length !== list.length) throw new Error('事件种类无效；请选择内置变化或已批准的 event.<id>');

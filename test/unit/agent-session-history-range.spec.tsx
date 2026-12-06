@@ -1,11 +1,12 @@
 /** GUI Worker history range is used for initial tail loading and older-page prepend. */
 import React from 'react';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { useAgentSessionSurface } from '../../src/renderer/src/chatSurface/agentSessionSurface';
+import { ChatSurfaceView } from '../../src/renderer/src/chatSurface/ChatSurfaceView';
 import type { ChatSurface } from '../../src/shared/chatSurface';
-import type { GuiChatMessage, GuiWorkerHistoryPage } from '../../src/shared/guiWorker';
+import { GUI_HISTORY_BUSY, type GuiChatMessage, type GuiWorkerHistoryPage } from '../../src/shared/guiWorker';
 import { currentApiMock } from './helpers/api-mock';
 
 function message(id: string, ts: number): GuiChatMessage {
@@ -103,6 +104,24 @@ describe('agentSessionSurface GUI history range', () => {
     expect(surfaceRef.current?.getSnapshot().messages).toHaveLength(0);
     expect(api.mockOf('agentSession.getHistory')).not.toHaveBeenCalled();
     expect(range).toHaveBeenCalledTimes(1);
+  });
+
+  it('automatically rereads a busy page once and offers a local action if it stays busy', async () => {
+    const range = currentApiMock().mockOf('agentSession.historyRange');
+    const page = { messages: [message('restored-message', 1)], busy: false, before: 0, total: 1, hasEarlier: false };
+    range.mockRejectedValueOnce(new Error(GUI_HISTORY_BUSY)).mockRejectedValueOnce(new Error(GUI_HISTORY_BUSY)).mockResolvedValue(page);
+    function Harness() {
+      const surface = useAgentSessionSurface({ sessionId: 'gui-history-retry', visible: true, runtimeId: 'pi' });
+      return <ChatSurfaceView surface={surface} findEnabled={false} />;
+    }
+    render(<StoreProvider><Harness /></StoreProvider>);
+    const retry = await screen.findByRole('button', { name: '重新读取历史' });
+    expect(range).toHaveBeenCalledTimes(2);
+    expect(range).toHaveBeenNthCalledWith(2, 'gui-history-retry', undefined, 120);
+    fireEvent.click(retry);
+    await screen.findByText('restored-message');
+    expect(range).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole('button', { name: '重新读取历史' })).toBeNull();
   });
 
   it('rejects a delayed older page after a newer authoritative sync removes its IDs',async()=>{

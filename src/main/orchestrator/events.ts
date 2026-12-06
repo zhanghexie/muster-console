@@ -131,7 +131,7 @@ export function noteDimensionGateRed(opts: {
   });
 }
 
-/** 路由交付状态不确定（blocked）：心跳守卫只覆盖 working/quiet，blocked/idle 不报，
+/** 路由暂停（blocked）：心跳守卫只覆盖 working/quiet，blocked/idle 不报，
  *  故这里直接给调度一条可唤醒事件；去重维度是 attempt（同一 attempt 只报一次，新 attempt 重新武装）。 */
 export function noteWorkerRouteBlocked(opts: {
   workspaceId: string;
@@ -140,6 +140,7 @@ export function noteWorkerRouteBlocked(opts: {
   attempt: number;
   reason: string;
   detail?: string;
+  retryInitialDelivery?: boolean;
 }): void {
   const reason = opts.reason?.trim() || 'delivery-unknown';
   pumpRef?.enqueue({
@@ -149,7 +150,9 @@ export function noteWorkerRouteBlocked(opts: {
     sessionName: opts.sessionName,
     extraKey: String(opts.attempt),
     detail: clipOrchDetail(
-      `路由交付不确定（attempt ${opts.attempt}，reason=${reason}）${opts.detail ? `：${opts.detail}` : ''}。心跳守卫不覆盖 blocked，需调度确认是否重新派活/换档`
+      `Worker 投递暂停（attempt ${opts.attempt}，reason=${reason}）。` +
+      (opts.retryInitialDelivery ? '修正配置后调用 host.sessions.recover({sessionId, retryInitialDelivery:true}) 重试原任务。' : '请检查上次尝试后再决定如何继续。') +
+      (opts.detail ? ` 服务商错误 ${opts.detail}` : '')
     ),
     view: { trigger: reason, orchestrated: true }
   });

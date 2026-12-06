@@ -403,7 +403,7 @@ export function MobileApp(): React.JSX.Element {
     <MobileNavContext.Provider value={nav}>
       <div
         className="ma-root"
-        style={vv ? { height: vv.h, top: vv.top } : undefined}
+        style={vv ? { height: vv.h, top: vv.top, '--mobile-request-max-height': `${vv.h * 0.4}px` } as React.CSSProperties : undefined}
       >
         {pages.map((page, i) => (
           <MobilePageFrame

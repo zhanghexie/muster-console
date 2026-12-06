@@ -65,6 +65,12 @@ try {
     ...operations, trash: async () => { throw new Error('system trash unavailable'); },
   }), /检查回收站和目录权限/);
   assert.deepEqual(events.splice(0), ['close']);
+  const cancelled = new AbortController();
+  await assert.rejects(removal.uninstallGlobal('a', 'dev', fingerprint, {
+    ...operations, signal: cancelled.signal,
+    close: async () => { events.push('close'); cancelled.abort(); },
+  }), /aborted/i);
+  assert.deepEqual(events.splice(0), ['close'], 'cancellation before the filesystem change leaves the package installed');
   await removal.uninstallGlobal('a', 'dev', fingerprint, operations);
   assert.deepEqual(events, ['close', 'trash', 'sync', 'a']);
   console.log('extensions-management: ok');

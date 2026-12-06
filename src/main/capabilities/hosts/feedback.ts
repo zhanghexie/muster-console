@@ -32,5 +32,9 @@ export const feedbackHost = {
     const { service, owner } = caller(ctx, args);
     await service.assess(owner, args.checkId, args.decisions);
     return { message: '已记录 AI 查重判断；尚未提交 Issue。' };
+  },
+  'feedback.withdraw': (ctx: AppContext, args: { id: string; revision: number; __actorSessionId?: string }) => {
+    const { service, owner } = caller(ctx, args);
+    return service.withdraw(owner, args.id, args.revision);
   }
 };

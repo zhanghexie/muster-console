@@ -2,7 +2,7 @@
  * GUI（chat surface）Worker 会话 IPC：与调度 agent:* 频道分开。
  * 审批响应只经 respondApproval 送达主进程；渲染层不改本地消息状态。
  */
-import { handle, ipcCaller, type IpcCaller } from './handle';
+import { handle, ipcCaller, ownIpcResource, type IpcCaller } from './handle';
 import { registerHistorySearchIpc } from './chatSearch';
 import { pagedSearchCursor } from '../chatHistorySearch';
 import { listModelRequests, readModelRequest, readCompressionTrace, recordingToken, setModelRequestRecording } from '../agentSession/modelRequestStore';
@@ -39,9 +39,27 @@ import type { HarnessCatalogRefreshResult } from '../../shared/harnessCatalogRef
 import type { HarnessPickerRequest, HarnessPickerResult, SetModelConfigurationInput, SetModelConfigurationResult } from '../../shared/harnessPicker';
 import { listHarnessPickerChoices, readHarnessPickerCatalog, setPickerModelConfiguration } from '../agentSession/harnessPickerCatalog';
 import { modelCatalogDirectory, assertModelCatalogSourceCurrent, resolveSessionModelSource } from '../agentSession/harnessCatalogSource';
+import { openForUserAction } from '../agentSession/host/lifecycle';
+import { waitForMaterialization } from '../agentSession/host/retirement';
+import { assertGuiSessionAvailable } from '../agentSession/sessionAvailability';
+import { errorMessage } from '../../shared/errors';
+import type { SessionMeta } from '../../shared/types';
+import { GUI_HISTORY_BUSY } from '../../shared/guiWorker';
 
 export function registerAgentSessionIpc(ctx: AppContext): void {
   registerTurnChangesIpc(ctx);
+  const preparingSends = new Map<string, Set<AbortController>>();
+  const cancelPreparingSends = (id: string) => {
+    for (const controller of preparingSends.get(id) ?? []) controller.abort(new Error(t('已取消发送，原消息仍在输入框。')));
+  };
+  ownIpcResource(() => { for (const id of preparingSends.keys()) cancelPreparingSends(id); });
+  const withUserSession = <T>(id: string, run: (host: NonNullable<AppContext['agentSessions']>) => T) => {
+    const host = ctx.agentSessions;
+    if (!host) return { ok: false as const, error: t('GUI 会话宿主未就绪') };
+    try { openForUserAction(host, id); }
+    catch (error) { return { ok: false as const, error: errorMessage(error) }; }
+    return run(host);
+  };
   // Only this IPC's own deadline is localized; an identical upstream error is data.
   const boundedCatalogRequest = async <T>(promise: Promise<T>, label: string, signal: AbortSignal): Promise<T> => {
     try { return await boundedAcpRequest(promise, 5000, label, signal); }
@@ -98,7 +116,7 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
   handle(
     'agentSession:send',
     async (
-      _e,
+      event,
       args: {
         sessionId: string;
         text: string;
@@ -107,72 +125,93 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
         steerOnBusy?: boolean;
       }
     ) => {
-      if (!ctx.agentSessions) return { ok: false, error: t('GUI 会话宿主未就绪') };
-      const session = ctx.sessions.get(String(args?.sessionId ?? ''));
-      if (!session) return { ok: false, error: t('会话不存在') };
+      const host = ctx.agentSessions;
+      if (!host) return { ok: false, error: t('GUI 会话宿主未就绪') };
+      const id = String(args?.sessionId ?? '');
+      const session = ctx.sessions.get(id);
+      try { assertGuiSessionAvailable(session); }
+      catch (error) { return { ok: false, error: errorMessage(error) }; }
+      const caller = ipcCaller(event);
+      const lease = ctx.sessions.sessionScopeToken?.(id);
+      const binding = (value: SessionMeta) => JSON.stringify([value.runtime, value.cwd, value.workspaceId, value.sourceRoot,
+        value.worktreePath, value.piModeId, value.modelOverride, value.guiHarnessHandoff?.id, value.configurePermissions,
+        ctx.config.get().workspaces.find(workspace => workspace.id === value.workspaceId)?.rootsRevision ?? 0]);
+      const expected = binding(session);
+      const controller = new AbortController();
+      let preparing = preparingSends.get(id);
+      if (!preparing) preparingSends.set(id, preparing = new Set());
+      preparing.add(controller);
+      const assertCurrent = () => {
+        controller.signal.throwIfAborted();
+        const current = ctx.sessions.get(id);
+        assertGuiSessionAvailable(current);
+        if (!caller.isAlive() || ctx.agentSessions !== host || ctx.sessions.sessionScopeToken?.(id) !== lease || binding(current) !== expected) {
+          throw new Error(t('会话或模型已变化，请重新发送。'));
+        }
+      };
       // Record user acceptance before attachment processing can yield. A stop
       // during conversion must not turn the older message into a new instruction.
       const desktopMessageId = ctx.desktopTurns ? randomUUID() : undefined;
-      if (desktopMessageId) ctx.desktopTurns!().noteUserInstruction(session.id, desktopMessageId);
-      // 自动命名用用户原文（附件处理会改写 text，名字该反映用户敲的字）
       const rawInputText = String(args?.text ?? '');
+      let discard: (() => void) | undefined;
+      let dispatched = false;
       try {
-        const prepared = await prepareGuiInput(ctx, session, rawInputText, args.images);
-        args = { ...args, text: prepared.text, images: prepared.images };
-      } catch (error) { return { ok: false, error: (error as Error).message }; }
-      const currentSession = ctx.sessions.get(session.id);
-      if (!currentSession) return { ok: false, error: t('会话已删除') };
-      // A visible chat surface may still be cold after browsing, or its host
-      // lifecycle marker may have been released during a view transition.
-      // Re-open at the user-send boundary before materializing execution state.
-      try { ctx.agentSessions.open(currentSession); }
-      catch (error) { return { ok: false, error: (error as Error).message || String(error) }; }
-      const activitySession = ctx.sessions.get(String(args?.sessionId ?? ''));
-      if (activitySession) ctx.usage.recordSessionActivity(activitySession.id, {
-        name: activitySession.name || activitySession.id,
-        runtime: activitySession.runtime || 'unknown', workspaceId: activitySession.workspaceId || '' });
-      ctx.usage.recordGuiWorkerSend();
-      // 图片按 driver 能力拦截（supportsImages；形状在 Host 校验）
-      const result = await ctx.agentSessions.send(
-        String(args?.sessionId ?? ''),
-        String(args?.text ?? ''),
-        args?.images,
-        { steerOnBusy: args?.steerOnBusy !== false,
+        if (desktopMessageId) ctx.desktopTurns!().noteUserInstruction(id, desktopMessageId);
+        const pending = waitForMaterialization(host, id, controller.signal);
+        if (pending) await pending;
+        assertCurrent();
+        const prepared = await prepareGuiInput(ctx, session, rawInputText, args?.images, { registerDiscard: cleanup => { discard = cleanup; } });
+        const lateRetirement = waitForMaterialization(host, id, controller.signal);
+        if (lateRetirement) {
+          const llm = session.runtime === 'pi' && args?.images?.length ? ctx.config.get().llm : undefined;
+          await lateRetirement;
+          if (llm && ctx.config.get().llm !== llm) throw new Error(t('附件处理期间模型配置已变化，请重新发送'));
+        }
+        assertCurrent();
+        openForUserAction(host, id);
+        ctx.usage.recordSessionActivity(id, { name: session.name || id, runtime: session.runtime || 'unknown', workspaceId: session.workspaceId || '' });
+        ctx.usage.recordGuiWorkerSend();
+        preparing.delete(controller);
+        dispatched = true;
+        const result = await host.send(id, prepared.text, prepared.images, { steerOnBusy: args?.steerOnBusy !== false,
           ...(desktopMessageId ? { messageId: desktopMessageId, desktopPreaccepted: true } : {}) }
-      );
-      // 默认名空会话：首条用户指令受理即自动命名（排队/插话受理同属首条指令）
-      if (result?.ok && !result.steerUnsupported) ctx.sessions.autoNameFromInstruction(session.id, rawInputText);
-      return result;
+        );
+        if (result?.ok && !result.steerUnsupported) ctx.sessions.autoNameFromInstruction(id, rawInputText);
+        return result;
+      } catch (error) { return { ok: false, error: errorMessage(error) }; }
+      finally {
+        preparing.delete(controller);
+        if (!preparing.size && preparingSends.get(id) === preparing) preparingSends.delete(id);
+        if (!dispatched && discard) {
+          try { discard(); } catch (error) { console.warn('[agentSession] abandoned attachment cleanup failed:', error); }
+        }
+      }
     }
   );
   handle('agentSession:abort', (_e, raw: string | { sessionId?: string; holdQueue?: boolean }) => {
     if (!ctx.agentSessions) return;
     const args = typeof raw === 'string' ? { sessionId: raw } : (raw ?? {});
-    return ctx.agentSessions.abort(String(args.sessionId ?? ''), { holdQueue: args.holdQueue === true });
+    const id = String(args.sessionId ?? '');
+    cancelPreparingSends(id);
+    return ctx.agentSessions.abort(id, { holdQueue: args.holdQueue === true });
   });
-  handle('agentSession:retry', (_e, sessionId: string) => {
-    if (!ctx.agentSessions) return { ok: false, error: t('GUI 会话宿主未就绪') };
-    return ctx.agentSessions.retry(String(sessionId ?? ''));
+  handle('agentSession:retry', (_e, sessionId: string, messageId?: string) => {
+    const id = String(sessionId ?? '');
+    return withUserSession(id, host => host.retry(id, typeof messageId === 'string' ? messageId : undefined));
   });
   handle(
     'agentSession:recallAborted',
     (_e, args: { sessionId: string; messageId?: string }) => {
-      if (!ctx.agentSessions) return { ok: false, error: t('GUI 会话宿主未就绪') };
-      return ctx.agentSessions.recallAborted(
-        String(args?.sessionId ?? ''),
-        args?.messageId ? String(args.messageId) : undefined
-      );
+      const id = String(args?.sessionId ?? '');
+      return withUserSession(id, host => host.recallAborted(id, args?.messageId ? String(args.messageId) : undefined));
     }
   );
   handle(
     'agentSession:compact',
-    (_e, args: { sessionId: string; instructions?: string }) =>
-      ctx.agentSessions
-        ? ctx.agentSessions.compactSession(
-            String(args?.sessionId ?? ''),
-            args?.instructions ? String(args.instructions) : undefined
-          )
-        : Promise.resolve({ ok: false, error: t('GUI 会话宿主未就绪') })
+    (_e, args: { sessionId: string; instructions?: string }) => {
+      const id = String(args?.sessionId ?? '');
+      return withUserSession(id, host => host.compactSession(id, args?.instructions ? String(args.instructions) : undefined, true));
+    }
   );
   handle(
     'agentSession:respondApproval',
@@ -209,10 +248,10 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
   );
   handle(
     'agentSession:setMode',
-    (_e, args: { sessionId: string; mode: import('../../shared/types').GuiWorkerMode }) =>
-      ctx.agentSessions
-        ? ctx.agentSessions.setMode(String(args?.sessionId ?? ''), args?.mode)
-        : { ok: false, error: t('GUI 会话宿主未就绪') }
+    (_e, args: { sessionId: string; mode: import('../../shared/types').GuiWorkerMode }) => {
+      const id = String(args?.sessionId ?? '');
+      return withUserSession(id, host => host.setMode(id, args?.mode));
+    }
   );
   handle('agentSession:listPiModes', () =>
     ctx.agentSessions ? ctx.agentSessions.listPiModes() : null
@@ -457,13 +496,14 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
     const id = request?.requestId;
     const scopes = request && [Object.hasOwn(request, 'sessionId'), Object.hasOwn(request, 'dispatch'), Object.hasOwn(request, 'source')].filter(Boolean).length;
     if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(id) || scopes !== 1) return { ok: false, error: t('模型发现请求缺少会话来源或引擎') };
+    if (request.discoverReasoning === true && !caller.id.startsWith('desktop:')) return { ok: false, error: t('请在桌面会话中检测思考档位。') };
     const prefix = `${caller.id}\0`, key = `${prefix}${id}`;
     if (harnessModelRequests.has(key) || [...harnessModelRequests.keys()].filter(candidate => candidate.startsWith(prefix)).length >= 4) {
       return { ok: false, error: t('模型发现请求过多，请稍后重试') };
     }
     const controller = new AbortController();
     harnessModelRequests.set(key, controller);
-    const timeout = setTimeout(() => controller.abort(), request.refresh ? 30_000 : 10_000);
+    const timeout = setTimeout(() => controller.abort(), request.refresh || request.discoverReasoning ? 30_000 : 10_000);
     const alive = setInterval(() => { if (!caller.isAlive()) controller.abort(); }, 1000);
     timeout.unref?.(); alive.unref?.();
     try {
@@ -483,7 +523,8 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
       if (harnessModelRequests.get(key) === controller) harnessModelRequests.delete(key);
     }
   });
-  handle('agentSession:setModelConfiguration', async (_event, request: SetModelConfigurationInput): Promise<SetModelConfigurationResult> => {
+  handle('agentSession:setModelConfiguration', async (event, request: SetModelConfigurationInput): Promise<SetModelConfigurationResult> => {
+    if (request?.harness !== undefined && !ipcCaller(event).id.startsWith('desktop:')) return { ok: false, error: t('请在桌面会话中切换 Harness') };
     try { return await setPickerModelConfiguration(ctx, request); }
     catch (error) { return { ok: false, error: safeModelError((error as Error).message || String(error)) }; }
   });
@@ -548,10 +589,11 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
   );
   handle(
     'agentSession:planAction',
-    (_e, args: { sessionId: string; action: 'execute' | 'abandon' }) =>
-      ctx.agentSessions
-        ? ctx.agentSessions.planAction(String(args?.sessionId ?? ''), args?.action ?? 'execute')
-        : Promise.resolve({ ok: false, error: t('GUI 会话宿主未就绪') })
+    (_e, args: { sessionId: string; action: 'execute' | 'abandon' | 'revise'; messageId?: string; feedback?: string }) => {
+      const id = String(args?.sessionId ?? '');
+      return withUserSession(id, host => host.planAction(id, args?.action ?? 'execute',
+        typeof args?.messageId === 'string' ? args.messageId : undefined, typeof args?.feedback === 'string' ? args.feedback : undefined));
+    }
   );
   registerHistorySearchIpc('agentSession', id => pagedSearchCursor((before, limit) => ctx.agentSessions?.getHistoryRange(id, before, limit) ?? null));
   const requestSession = (id: string): boolean => {
@@ -616,11 +658,17 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
     if (!session || !isChatRuntimeId(session.runtime ?? '') || !ctx.agentSessions) throw new Error(t('请选择一个 GUI 聊天会话'));
     return ctx.agentSessions.store.replayMaterial(session.id, beforeMessageIds);
   });
-  handle('agentSession:getHistoryRange', (_e, sessionId: string, before?: number, limit?: number, targetMessageId?: string) =>
-    ctx.agentSessions
-      ? ctx.agentSessions.getHistoryRange(String(sessionId ?? ''), before, limit, targetMessageId)
-      : null
-  );
+  handle('agentSession:getHistoryRange', (_e, sessionId: string, before?: number, limit?: number, targetMessageId?: string) => {
+    try { return ctx.agentSessions?.getHistoryRange(String(sessionId ?? ''), before, limit, targetMessageId) ?? null; }
+    catch (error) {
+      const { code, errcode } = (error ?? {}) as NodeJS.ErrnoException & { errcode?: number };
+      if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED' ||
+          (code === 'ERR_SQLITE_ERROR' && errcode !== undefined && [5, 6].includes(errcode & 0xff))) {
+        throw new Error(GUI_HISTORY_BUSY, { cause: error });
+      }
+      throw error;
+    }
+  });
   handle('agentSession:getModelParameters', (_e, sessionId: string) => ctx.agentSessions?.getModelParameters(String(sessionId)) ?? null);
   handle('agentSession:getNativeConfig', (_e, sessionId: string) => ctx.agentSessions?.getNativeConfig(String(sessionId)) ?? null);
   handle('agentSession:describeNativeConfig', async (event, args: { runtimeId: string; presetId?: string; source: SessionTargetInput; refresh?: boolean }) => {
@@ -710,11 +758,11 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
   });
   handle('agentSession:setModelParameters', (_e, args: { sessionId: string; changes: unknown }) => ctx.agentSessions?.setModelParameters(String(args?.sessionId), args?.changes) ?? { ok: false, error: 'Session host unavailable' });
   handle('agentSession:saveParameterProfiles', (_e, profiles: unknown) => ctx.agentSessions?.saveParameterProfiles(profiles) ?? { ok: false, error: 'Session host unavailable' });
-  handle('agentSession:clear', (_e, sessionId: string) =>
-    ctx.agentSessions
-      ? ctx.agentSessions.clear(String(sessionId ?? '')).then(() => ({ ok: true }))
-      : Promise.resolve({ ok: false })
-  );
+  handle('agentSession:clear', (_e, sessionId: string) => {
+    const id = String(sessionId ?? '');
+    cancelPreparingSends(id);
+    return ctx.agentSessions?.clear(id).then(() => ({ ok: true })) ?? Promise.resolve({ ok: false });
+  });
   // X4-F04：排队三通道改 {ok,error?} 合同——宿主未就绪带 error 文案（对齐同文件守护模式），
   // 不再返回裸 false（三义混淆：未就绪/消息不在队/被拒不可区分）。
   // host 侧 false（消息已不在队/顺序未变等）不带 error：渲染层经 busy 推送自然收敛，不算失败。
@@ -748,12 +796,9 @@ export function registerAgentSessionIpc(ctx: AppContext): void {
   );
   handle(
     'agentSession:fork',
-    (_e, args: { sessionId: string; uptoMessageId?: string }) =>
-      ctx.agentSessions
-        ? ctx.agentSessions.forkSession(
-            String(args?.sessionId ?? ''),
-            args?.uptoMessageId ? String(args.uptoMessageId) : undefined
-          )
-        : Promise.resolve({ ok: false, error: t('GUI 会话宿主未就绪') })
+    (_e, args: { sessionId: string; uptoMessageId?: string }) => {
+      const id = String(args?.sessionId ?? '');
+      return withUserSession(id, host => host.forkSession(id, args?.uptoMessageId ? String(args.uptoMessageId) : undefined));
+    }
   );
 }

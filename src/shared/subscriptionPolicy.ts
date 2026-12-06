@@ -374,7 +374,7 @@ export function parseSubscriptionPolicy(raw: unknown): PolicyParseResult {
         let id = typeof r.id === 'string' ? r.id.trim().slice(0, POLICY_ID_MAX) : '';
         if (!id) id = `rule-${i + 1}`;
         if (id.startsWith(BUILTIN_ID_PREFIX)) {
-          warnings.push(`${where}.id「${id}」使用了保留前缀 builtin.，已改名`);
+          warnings.push(`${where}.id「${id}」使用了保留前缀 builtin.，请改用 user.${id.slice(BUILTIN_ID_PREFIX.length)}`);
           id = `user.${id.slice(BUILTIN_ID_PREFIX.length)}`;
         }
         let uniq = id;

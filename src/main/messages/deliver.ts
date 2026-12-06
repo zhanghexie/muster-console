@@ -79,7 +79,7 @@ export async function deliverAgentMessage(ctx: AppContext, input: DeliverAgentMe
     if (!target) throw new Error(`收信会话不存在：${to}`);
     to = target.id; name = target.name || target.id;
     wsId = target.workspaceId?.trim() || wsId;
-    ended = !live || live.archived === true || !ctx.workspaces.list().some(w => w.id === wsId);
+    ended = !live || live.archived === true || live.expertFriend?.state === 'archived' || !ctx.workspaces.list().some(w => w.id === wsId);
   }
   const root = ctx.workspaces.list().find(w => w.id === wsId)?.path ?? '';
   let anchor: { replyTo?: string; replyAskId?: string } = {};

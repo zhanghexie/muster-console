@@ -150,7 +150,7 @@ export function useWorkspaceTreeDirectories({ workspaceId, rootId, revision, act
     if (rootId !== undefined && eventRoot !== undefined && eventRoot !== rootId) return;
     if (payload.error) { setWatchError(payload.error); return; }
     setWatchError(null);
-    const dirs = dirsToReload(payload.relativePaths ?? [], expanded);
+    const dirs = payload.watchRecovered ? expanded : dirsToReload(payload.relativePaths ?? [], expanded);
     for (const dir of dirs) {
       void loadDir(dir, true);
     }

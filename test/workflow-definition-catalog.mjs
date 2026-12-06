@@ -20,7 +20,7 @@ try {
   const runtime = new WorkflowRuntime({
     workspaceIds: () => [...workspaceRoots.keys()], workspaceRoot: ws => workspaceRoots.get(ws),
     emit() {}, delegate: async () => { throw Error('fixture uses no Worker'); }, executeTool: async () => ({}),
-    ensureTrusted: async (_ws, wf) => { trust.set(wf.name, wf.fingerprint); return true; },
+    ensureTrusted: async (_ws, wf) => { trust.set(wf.name, wf.fingerprint); return { source: 'user-confirmed', fingerprint: wf.fingerprint, approvalId: 'fixture-trust' }; },
     trustState: (_ws, name, fingerprint) => trust.get(name) === fingerprint ? 'trusted' : trust.has(name) ? 'changed' : 'never',
     onChange: ws => changed.push(ws),
   });

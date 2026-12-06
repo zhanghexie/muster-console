@@ -7,7 +7,7 @@ import { cloneOrchestratorForkMessage } from '../../shared/orchestratorFork';
 import { schedulerConversationMessage } from '../../shared/schedulerForeground';
 import { STALE_TURN_MS } from '../../shared/chatStaleTurn';
 import { safeScopedKey, userDataStorage } from './storageRootResolver';
-import { SchedulerSqliteStore, schedulerSqlitePath, type SchedulerSqliteSnapshot } from './schedulerSqlite';
+import { SchedulerSqliteStore, schedulerSqlitePath, type SchedulerSqliteSnapshot, type SchedulerHarnessCheckpoint } from './schedulerSqlite';
 import type { SearchCursor } from '../chatHistorySearch';
 import { CHAT_HISTORY_PAGE_SIZE } from '../../shared/chatHistory';
 import type { SessionLogFactory } from './sessionManager';
@@ -179,9 +179,15 @@ export class SchedulerSessionAdapter {
 
   persist(next: SchedulerSessionSnapshot): void { this.replaceState(next); }
 
-  persistMetadata(api: unknown[], piSessionFile?: string): void {
-    if (JSON.stringify(api) === JSON.stringify(this.state.api) && piSessionFile === this.state.piSessionFile) return;
-    this.store.writeMetadata(api, piSessionFile);
+  getHarnessCheckpoint(): SchedulerHarnessCheckpoint | undefined { return this.store.readHarnessCheckpoint(); }
+
+  setHarnessCheckpoint(value: SchedulerHarnessCheckpoint | undefined): void {
+    this.store.writeHarnessCheckpoint(value);
+  }
+
+  persistMetadata(api: unknown[], piSessionFile?: string, discardHarnessCheckpoint = false): void {
+    if (!discardHarnessCheckpoint && JSON.stringify(api) === JSON.stringify(this.state.api) && piSessionFile === this.state.piSessionFile) return;
+    this.store.writeMetadata(api, piSessionFile, discardHarnessCheckpoint);
     this.state.api = structuredClone(api);
     this.state.piSessionFile = piSessionFile;
   }

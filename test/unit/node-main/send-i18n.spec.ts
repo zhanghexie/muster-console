@@ -5,6 +5,8 @@ import path from 'node:path';
 import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { applyLocaleSetting, t } from '../../../src/shared/i18n';
+import { errorMessage } from '../../../src/shared/errors';
+import { assertGuiSessionAvailable } from '../../../src/main/agentSession/sessionAvailability';
 import { unixShortcutCommand } from '../../../src/main/systemShortcutCommand';
 import { createSystemShortcutSender, shortcutScript } from '../../../src/main/systemShortcuts';
 import { localizeSessionUserOperation } from '../../../src/main/sessions/userErrors';
@@ -42,6 +44,8 @@ it('localizes mailbox failures at the human IPC boundary without changing agent 
   expect(raw.message).toBe('text 不能为空');
   sendSessionMail.mockRejectedValueOnce(new Error('邮箱索引读取失败，已保留原文件：邮箱包含无效或重复条目，需要修复原文件'));
   expect(await send(null, { sessionId: 'session', text: 'message' })).toEqual({ ok: false, message: 'Could not read the mailbox index; the original file was retained: The mailbox contains invalid or duplicate entries; repair the original file.' });
+  sendSessionMail.mockRejectedValueOnce(new Error('信件因收信提醒重试耗尽已删除，重新寄信请使用新的标识'));
+  expect(await send(null, { sessionId: 'session', text: 'message' })).toEqual({ ok: false, message: 'The message was deleted after its delivery reminder ran out of retries. Use a new ID to send it again.' });
   sendSessionMail.mockRejectedValueOnce(new Error('外部原始错误'));
   expect(await send(null, { sessionId: 'session', text: 'message' })).toEqual({ ok: false, message: '外部原始错误' });
   sendSessionMail.mockRejectedValueOnce('外部异常值');
@@ -67,16 +71,23 @@ it('localizes GUI send failures and still rejects a changed model before sending
   applyLocaleSetting('en');
   const send = vi.fn();
   const session = { id: 'session', runtime: 'pi' };
-  const ctx: any = { agentSessions: { send }, sessions: { get: () => session }, config: { get: () => ({}) } };
+  const ctx: any = { agentSessions: { send }, sessions: { get: () => session }, config: { get: () => ({ workspaces: [] }) } };
   let calls = 0;
   vi.mocked(resolveLlmConfig).mockImplementation(() => ({ model: { id: ++calls === 1 ? 'before' : 'after' },
     provider: { id: 'fixture', name: 'Fixture', api: 'openai-completions', models: [], apiKey: '', baseUrl: '' },
     openai: { model: 'fixture', baseUrl: '', apiKey: '' } }));
-  const guiSend = handler('src/main/ipc/agentSession.ts', 'agentSession:send', { ctx, t, prepareGuiInput });
+  const guiSend = handler('src/main/ipc/agentSession.ts', 'agentSession:send', {
+    ctx, t, prepareGuiInput, errorMessage, assertGuiSessionAvailable,
+    ipcCaller: () => ({ isAlive: () => true }), preparingSends: new Map(),
+    waitForMaterialization: () => undefined,
+    openForUserAction: () => { throw new Error('stale inputs must not open a conversation'); }
+  });
   expect(await guiSend(null, { sessionId: 'session', text: 'hello' })).toEqual({ ok: false, error: 'The model configuration changed while processing attachments. Send the message again.' });
   expect(send).not.toHaveBeenCalled();
   ctx.sessions.get = () => undefined;
-  expect(await guiSend(null, { sessionId: 'missing', text: 'hello' })).toEqual({ ok: false, error: 'Session not found' });
+  expect(await guiSend(null, { sessionId: 'missing', text: 'hello' })).toEqual({
+    ok: false, error: 'This conversation is unavailable. Open another conversation from the Work sessions list.'
+  });
 });
 
 it('localizes scheduler attachment races without dispatching the message', async () => {

@@ -127,13 +127,15 @@ export async function receiveMailbox(ctx: AppContext, args: ReadMailboxArgs,
           check();
           await markAgentMessagesReadInStore(opened[0]!.root, ws, opened.map(e => e.message.id), signal);
           check();
-          const updated = readAgentMessageLedger(opened[0]!.root, ws).messages;
+          const updated = new Map(readAgentMessageLedger(opened[0]!.root, ws).messages.map(message => [message.id, message]));
           for (const e of all.filter(e => e.workspaceId === ws)) {
-            const m = updated.find(m => m.id === e.message.id)!;
+            // Unopened letters can expire while the selected receipts are written.
+            const m = updated.get(e.message.id);
+            if (!m) continue;
             e.message.read = m.read; e.message.readAt = m.readAt;
           }
           for (const page of messages.filter(m => m.mailboxWorkspaceId === ws)) {
-            const m = updated.find(m => m.id === page.id)!;
+            const m = updated.get(page.id)!;
             page.read = m.read; page.readAt = m.readAt ?? null;
             if (page.read) {
               delete page.notifiedAt;

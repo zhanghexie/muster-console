@@ -113,15 +113,21 @@ class MusterAndroidUpdaterModule : Module() {
   private suspend fun checkUpdate(): Map<String, Any>? = withContext(Dispatchers.IO) {
     work.withLock {
       val installed = loadStatus().installed
-      val endpoint = installed.manifestUrl
-      if (!installed.enabled || endpoint == null) return@withLock null
+      if (!installed.enabled) return@withLock null
       val operation = coroutineContext
-      val offers = readChannelOffers(installed.feeds()) { feed ->
-        val signed = cache.parse(readManifest(feed.url) { operation.ensureActive() }, installed)
+      val feeds = installed.github?.let { github ->
+        networkFailure { github.feeds(installed.channel) { readGitHubReleaseList(it) { operation.ensureActive() } } }
+      } ?: installed.feeds()
+      val offers = readChannelOffers(feeds) { feed ->
+        val githubVersion = feed.githubVersionName
+        val signed = cache.parse(readManifest(feed.url, githubAsset = githubVersion != null) { operation.ensureActive() }, installed)
         requireReleaseInFeed(signed.release, feed.channel, installed.canSwitchChannel)
+        if (githubVersion != null && signed.release.versionName != githubVersion) {
+          throw UpdateRejected("GitHub 的版本标签与已签名清单不一致。")
+        }
         signed
       }
-      val signed = cache.remember(offers, endpoint)
+      val signed = cache.remember(offers, installed::apkUrl)
       val release = signed.release
       if (release.versionCode <= installed.versionCode) {
         cache.discardStalePartial(installed, null)
@@ -171,8 +177,8 @@ class MusterAndroidUpdaterModule : Module() {
 
   private fun downloadVerified(installed: InstalledUpdateApp, signed: SignedUpdate, checkActive: () -> Unit) {
     val release = signed.release
-    val url = verifiedApkUrl(checkNotNull(installed.manifestUrl), release.apkPath)
-    networkFailure { downloadApk(url, cache.partial, release, checkActive) { bytes ->
+    val url = installed.apkUrl(release)
+    networkFailure { downloadApk(url, cache.partial, release, checkActive, githubAsset = installed.github != null) { bytes ->
       sendProgress(UpdateDownloadProgress(release.versionCode, bytes, release.sizeBytes))
     } }
     var retain = false

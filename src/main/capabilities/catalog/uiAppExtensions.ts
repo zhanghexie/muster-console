@@ -23,7 +23,7 @@ export const UI_APP_EXTENSIONS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'ui.notify',
     description:
-      "Add a history/desktop notification. Provide text or label/lifecycle; target via sessionId or workspaceId+sessionName. Bound Workers may send text only. update=true replaces the prior entry with the same updateKey.",
+      "Add a history/desktop notification. Provide nonblank text, a label, or a lifecycle. Target via sessionId or workspaceId+sessionName; bound Workers can omit the target. Returns the notification text and updated=true when it replaced an existing entry.",
     dangerous: false,
     parameters: {
       type: 'object',

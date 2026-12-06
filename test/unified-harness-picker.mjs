@@ -67,10 +67,11 @@ try {
   const row = { id: 'gui-worker', name: 'Worker', runtime: 'claude', type: 'terminal', createdAt: 1, cwd: worktree,
     worktreePath: worktree, worktreeSource: { mainRepo: source }, modelOverride: model('default-test'), modelParameters: { reasoning: 'low' } };
   const runtimes = [{ id: 'claude', label: 'Claude', surface: 'chat', enabled: true }, { id: 'codex-gui', label: 'Codex', surface: 'chat', enabled: true },
+    { id: 'claude-code', label: 'Claude Code CLI', surface: 'pty', enabled: true },
     { id: 'pi', label: 'Core', surface: 'chat', enabled: false }];
   const driver = { runtimeId: 'claude', modelOverridePolicy: 'reconnect', connectionVersion: 'fixture-version' };
   const ctx = { config: { get: () => cfg }, store, getWindow: () => null, sessions: { get: id => id === row.id ? row : undefined,
-    isChatRuntime: runtime => runtimes.some(item => item.id === runtime) }, runtimes: { rootDir: path.join(profile, 'runtimes'),
+    isChatRuntime: runtime => runtimes.some(item => item.id === runtime && item.surface === 'chat') }, runtimes: { rootDir: path.join(profile, 'runtimes'),
     list: () => runtimes, get: id => runtimes.find(item => item.id === id) } };
   const host = { ctx, entries: new Map(), drivers: new Map([[driver.runtimeId, driver]]) };
   const registryAst = ts.createSourceFile('sessions.ts', fs.readFileSync(path.join(root, 'src/main/sessions.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
@@ -106,6 +107,22 @@ try {
   const read = (query) => readHarnessPickerCatalog(ctx, { requestId: `fixture-${++requests}`, ...query }, new AbortController().signal);
   const readSession = async (args = {}) => (await read({ sessionId: row.id, ...args })).catalog;
   const readLaunch = async (args = {}) => (await read({ source: scope, harness, ...args })).catalog;
+  const normalRead = claude.listClaudeModels;
+  let scopeReads = 0;
+  claude.listClaudeModels = async input => {
+    const result = await normalRead(input);
+    if (++scopeReads === 1) cache.set(key(source), [...seed, native('published-during-read', ['low'])]);
+    return result;
+  };
+  try {
+    const refreshedCatalog = await readSession({ model: model('default-test') });
+    assert.equal(scopeReads, 2, 'a superseded catalog is read once more for the same target');
+    assert(refreshedCatalog.models.some(item => item.modelId === 'published-during-read'));
+    assert(refreshedCatalog.models.some(item => item.modelId === 'default-test'));
+  } finally {
+    claude.listClaudeModels = normalRead;
+    cache.set(key(source), seed);
+  }
   const launch = await readLaunch();
   const current = await readSession({ model: model('default-test') });
   const reference = await readLaunch({ model: model('default-test') });
@@ -116,6 +133,15 @@ try {
   assert.deepEqual(current.models.map(item => item.modelId), ['default-test', 'backup-test'], 'identical identities dedupe');
   assert.notEqual(current.models[0].detail, current.models[1].detail, 'aliases with identical display labels stay distinguishable');
   assert.equal(current.parameters[0].override, 'low');
+  const terminalHarness = { harnessId: 'claude', runtimeId: 'claude-code', surface: 'cli' };
+  const handover = await readSession({ harness: terminalHarness, model: model('backup-test') });
+  assert.deepEqual(handover.currentHarness, harness);
+  assert.deepEqual(handover.harness, terminalHarness);
+  assert.equal(handover.sessionStamp, current.sessionStamp);
+  assert.equal(handover.commitStamp, undefined);
+  assert.equal(handover.selectedModel, null);
+  assert.deepEqual(handover.selectedParameters, {});
+  assert.equal(handover.models.find(option => option.modelId === 'backup-test')?.nativeLaunchModel, 'backup-test');
   assert.equal((await readLaunch({ source: { ...scope, cwd: nested } })).state, 'missing', 'nested source never reads the parent directory cache');
   const availability = await listHarnessPickerChoices(ctx);
   assert.ok(availability.choices.some(choice => choice.runtimeId === 'claude' && choice.available));

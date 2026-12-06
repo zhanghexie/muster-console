@@ -57,7 +57,7 @@ export const WORKFLOW_TOOL_DEFS: ToolDef[] = [
     name: 'workflow.validate',
     summary: 'Statically validate a graph workflow definition',
     description:
-      `Validate graph.json statically without executing nodes, importing user code, or calling a model. Read the authoring contract at ${WORKFLOW_SKILL_PATH}. Scheduler only`,
+      `Validate graph.json statically and report the definition fingerprint and trust state. Read the authoring contract at ${WORKFLOW_SKILL_PATH}. Scheduler only`,
     dangerous: false,
     parameters: {
       type: 'object',
@@ -69,7 +69,7 @@ export const WORKFLOW_TOOL_DEFS: ToolDef[] = [
     name: 'workflow.start',
     summary: 'Start a workflow (new or changed content needs fingerprint-bound human trust confirmation)',
     description:
-      'Start a workflow run; it returns the runId immediately and needs no watching afterwards: progress, pending questions, completion, and failure arrive as orchestration events (kind "workflow"). New or changed content requires fingerprint-bound human trust confirmation before execution; unchanged trusted content reuses trust. At most 3 concurrent runs per workspace. Scheduler only',
+      'Start a workflow run and return its runId and fingerprint-bound authorization. New or changed content requires human confirmation; unchanged trusted content reuses trust. Progress, questions, completion, and failure arrive as workflow orchestration events. At most 3 concurrent runs per workspace. Scheduler only',
     dangerous: false,
     parameters: {
       type: 'object',

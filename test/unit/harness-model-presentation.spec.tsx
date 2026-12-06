@@ -23,6 +23,28 @@ function picker(models: HarnessPickerModel[]) {
   return { ...view, api, confirm };
 }
 
+it('keeps the selected model while the user rereads a stale catalog', async () => {
+  const api = currentApiMock();
+  const selected = { providerId: 'a', modelId: 'same' };
+  let unavailable = false;
+  const confirm = vi.fn(async () => ({ ok: true }));
+  api.override('agentSession.readHarnessPickerCatalog', async request => unavailable
+    ? { ok: false, error: '模型目录已变化，请重新读取。' }
+    : pickerCatalog(request, { models: coreModels, current: selected, commitStamp: 'latest' }));
+  render(<HarnessModelPicker target={{ sessionId: 'fixture' }} onCancel={vi.fn()} onConfirm={confirm} confirmLabel="确认配置" />);
+  const confirmButton = screen.getByRole('button', { name: '确认配置' }) as HTMLButtonElement;
+  await waitFor(() => expect(confirmButton.disabled).toBe(false));
+  unavailable = true;
+  act(() => api.emit('agentSession:modelCatalogUpdated', { runtimeId: 'pi', workspaceId: 'fixture', rootId: 'root', cwd: 'E:/fixture' }));
+  const reload = await screen.findByRole('button', { name: '重新读取会话设置' });
+  expect(confirmButton.disabled).toBe(true);
+  unavailable = false;
+  await userEvent.click(reload);
+  await waitFor(() => expect(confirmButton.disabled).toBe(false));
+  await userEvent.click(confirmButton);
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ model: expect.objectContaining(selected) }));
+});
+
 it('groups Core models, searches the provider and submits the original identity', async () => {
   const { confirm } = picker(coreModels);
   const account = await screen.findByRole('group', { name: 'Account b' });
@@ -102,6 +124,41 @@ it('switches the visible Token Plan thinking options when the model changes', as
   expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
     model: expect.objectContaining({ providerId, modelId: previewId }), parameters: { reasoning: 'medium' }
   }));
+});
+
+it('lets a new Core model discover thinking levels and commit one without reopening the picker', async () => {
+  const api = currentApiMock();
+  const model = { providerId: 'gateway', modelId: 'new-model', label: 'New model' };
+  let levels: string[] = [];
+  let complete: (levels: string[]) => void = () => {};
+  api.override('agentSession.readHarnessPickerCatalog', async request => {
+    if (request.discoverReasoning) {
+      levels = await new Promise<string[]>(resolve => { complete = resolve; });
+      api.emit('agentSession:coreReasoningCatalogUpdated', {});
+    }
+    const result = pickerCatalog(request, { models: [model], commitStamp: levels.length ? 'learned' : 'before',
+      controls: levels.length ? [{ descriptor: { id: 'reasoning', semantic: 'reasoning', label: '思考强度', supportsDefault: true,
+        apply: 'next-turn', options: levels.map(value => ({ value, label: value })) }, effectiveValue: null, override: null, source: 'engine' }] : [] });
+    if (!result.ok) return result;
+    return { ok: true, catalog: { ...result.catalog, canDiscoverReasoning: !!request.model,
+      ...(request.model && levels.length === 0 ? { parameterState: 'unknown', parameterWarning: '当前模型的思考档位尚未确认。' } : {}) } };
+  });
+  const confirm = vi.fn(async () => ({ ok: true }));
+  render(<HarnessModelPicker target={{ dispatch: { workspaceId: 'fixture' } }} onConfirm={confirm} onCancel={vi.fn()} confirmLabel="确认配置" />);
+  await userEvent.click(await screen.findByRole('option', { name: 'New model' }));
+  expect(screen.queryByRole('radiogroup', { name: '思考强度' })).toBeNull();
+  await userEvent.click(await screen.findByRole('button', { name: '检测思考档位' }));
+  expect(api.mockOf('agentSession.readHarnessPickerCatalog')).toHaveBeenLastCalledWith(expect.objectContaining({
+    model: { providerId: model.providerId, modelId: model.modelId }, discoverReasoning: true
+  }));
+  expect((screen.getByRole('button', { name: '确认配置' }) as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => complete(['small', 'turbo']));
+  const group = await screen.findByRole('radiogroup', { name: '思考强度' });
+  expect(within(group).getAllByRole('radio').map(option => option.textContent)).toEqual(['跟随默认', 'small', 'turbo']);
+  await userEvent.click(within(group).getByRole('radio', { name: 'turbo' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认配置' }));
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ model, parameters: { reasoning: 'turbo' },
+    catalog: expect.objectContaining({ commitStamp: 'learned' }) }));
 });
 
 it('keeps Claude aliases distinct, including when search leaves a single match', async () => {

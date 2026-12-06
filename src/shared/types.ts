@@ -224,6 +224,10 @@ export interface TaskDelegateResult {
 }
 
 export interface SessionMeta {
+  /** Set only by the host's expert-friend creation path. */
+  expertFriend?: import('./expertFriends').ExpertFriendProfile;
+  /** A scheduler now owns replies addressed to the previous expert parent. */
+  expertTakenOverFrom?: string;
   /** Archived CLI output, stored locally and omitted from the session list projection. */
   archiveTerminalText?: string;
   /** Registry owner kept solely so a detached worktree remains discoverable and cleanable. */
@@ -351,6 +355,8 @@ export interface SessionMeta {
   nativeConfig?: import('./nativeSessionConfig').NativeConfigIntent;
   /** GUI 会话续聊令牌（Pi session id；禁止存绝对路径） */
   runtimeResumeToken?: string;
+  /** Native conversation generation after a user-selected Harness change in this chat. */
+  guiHarnessHandoff?: { id: string; hasHistory?: true };
   /** Storage profile that issued the current native GUI history handle. */
   nativeHistoryStorageKey?: string;
   /** Directory supplied to the engine when it issued the history handle. */
@@ -528,6 +534,8 @@ export type TaskSchedule =
 export type PromptTaskMode = 'headless' | 'terminal';
 
 export interface PromptTask {
+  /** Trusted owner of an expert's timer. Normal workspace timers omit this field. */
+  expertSessionId?: string;
   id: string;
   name: string;
   workspaceId: string;
@@ -665,8 +673,12 @@ export interface ChatUserQuestionItem {
 export interface ChatUserQuestionView {
   questionId: string;
   questions: ChatUserQuestionItem[];
-  status: 'pending' | 'answered' | 'aborted';
+  status: 'pending' | 'answered' | 'aborted' | 'timedOut';
   abortReason?: 'superseded';
+  deadlineAt?: number;
+  /** An approval expressed through the same question response channel. */
+  approval?: true;
+  localOnly?: true;
   answers?: Array<{ id: string; selected: string[]; custom?: string; }>;
   anchorPartIndex?: number;
 }
@@ -722,6 +734,7 @@ export interface ChatMessage {
   sourceAgent?: import('./subagentCharacters').SourceAgentIdentity;
   /** 调度 askQuestion 提问卡（挂在所属 assistant；GUI 会话走 GuiChatMessage.userQuestion） */
   userQuestion?: ChatUserQuestionView;
+  interactionHistory?: import('./humanInteraction').HumanInteraction[];
   /**
    * 当前 assistant 的建议回复（≤3）：空输入框内预览，Tab 才写入草稿。
    * 调度由 ui.suggestReplies 写入；问答待答期间隐藏并清理旧建议。
@@ -1149,6 +1162,8 @@ export interface FsChangedPayload {
   rootsRevision?: number;
   /** 根级监听失败；不代表文件已变更，不触发自动化。 */
   error?: string;
+  /** A restored watcher asks the file tree to read its open folders. */
+  watchRecovered?: true;
   workspaceId: string;
   /** 相对对应源根的 POSIX 路径；旧单根事件相对 workspace.path；空字符串表示根或未知 */
   relativePaths: string[];
@@ -1513,6 +1528,7 @@ export interface InjectionSegmentMetric {
 
 /** 调度 Agent 会话框底部：当前模型 + 上下文占用 */
 export interface AgentContextStatus {
+  harness?: import('./harnessPicker').HarnessPickerIdentity;
   workerRoutingScope?: import('./workerRouting').WorkerRoutingScope;
   modelId: string;
   modelName: string;
@@ -1702,6 +1718,17 @@ export interface GitDiffResult {
   path: string;
 }
 
+export interface GitPublishBranch {
+  branch: string;
+  remotes: Array<{ name: string; destination: string; stamp: string }>;
+}
+
+export interface GitPublishBranchRequest {
+  branch: string;
+  remote: string;
+  stamp: string;
+}
+
 export interface GitActionResult {
   ok: boolean;
   message?: string;
@@ -1710,6 +1737,7 @@ export interface GitActionResult {
   stashRef?: string;
   conflicts?: string[];
   remote?: { completedAt: number; destination?: string; targets?: string[]; unchanged?: boolean };
+  publishBranch?: GitPublishBranch;
 }
 
 // ---------- Worktree（P3.5 轻量版）----------

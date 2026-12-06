@@ -20,6 +20,10 @@ export function schedulerConversationMessage(message: ChatMessage): ChatMessage 
   if (visible.userQuestion?.anchorPartIndex !== undefined) {
     visible.userQuestion = { ...visible.userQuestion, anchorPartIndex: anchor(visible.userQuestion.anchorPartIndex) };
   }
+  if (visible.interactionHistory?.length) {
+    visible.interactionHistory = visible.interactionHistory.map(item => item.card.anchorPartIndex === undefined ? item :
+      { ...item, card: { ...item.card, anchorPartIndex: anchor(item.card.anchorPartIndex) } } as typeof item);
+  }
   if (visible.displayItems?.length) {
     visible.displayItems = visible.displayItems.map(item => ({ ...item, anchorPartIndex: anchor(item.anchorPartIndex) }));
   }
@@ -62,6 +66,9 @@ export function projectSchedulerForegroundMessage(message: ChatMessage, previous
     id: message.id, role: message.role, content: '', createdAt: message.createdAt,
     ...(message.finishedAt !== undefined ? { finishedAt: message.finishedAt } : {}),
     ...(message.userQuestion ? { userQuestion: { ...message.userQuestion, anchorPartIndex: 0 } } : {}),
+    ...(message.interactionHistory?.length ? {
+      interactionHistory: message.interactionHistory.map(item => ({ ...item, card: { ...item.card, anchorPartIndex: 0 } } as typeof item))
+    } : {}),
     ...(message.plan ? { plan: message.plan } : {})
   };
 }

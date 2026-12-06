@@ -15,7 +15,6 @@ import { delegateTask, type DelegateTaskResult } from '../tasks/delegate';
 import { captureWorkerRoute, decodeWorkerReference, mintWorkerReference, workerReferenceSource } from '../tasks/workerRouting';
 import { resolveSessionTarget, type SessionTargetInput } from '../sessions/targets';
 import type { OrchestratorEventPump } from '../orchestrator/events';
-import { isConfirmed } from '../../shared/confirmDialog';
 import { WORKFLOW_TRUST_PREFIX, workflowDefinitionTrustOperations } from '../../shared/workflow';
 import type { WorkerTargetSelection } from '../../shared/workerRouting';
 import { t } from '../../shared/i18n';
@@ -243,15 +242,17 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
       changeTimer.unref?.();
     },
     ensureTrusted: async (ws, wf, initiatedBy = 'agent', signal) => {
-      if (signal?.aborted || !wf.graph) return false;
+      if (signal?.aborted || !wf.graph) return;
       const key = `${WORKFLOW_TRUST_PREFIX}${wf.name}`;
-      if (ctx.config.get().extensionTrust?.[ws]?.[key] === wf.fingerprint) return true;
+      if (ctx.config.get().extensionTrust?.[ws]?.[key] === wf.fingerprint) return { source: 'existing-trust', fingerprint: wf.fingerprint };
       const changed = !!ctx.config.get().extensionTrust?.[ws]?.[key];
+      const root = rootOf(ws);
       const currentFingerprint = (): string | undefined => {
+        if (!root || rootOf(ws) !== root) return;
         try { return readWorkflowGraph(wf.graphPath, wf.name).versionId; }
         catch { return undefined; }
       };
-      if (currentFingerprint() !== wf.fingerprint) return false;
+      if (currentFingerprint() !== wf.fingerprint) return;
       const definition = wf.graph.definition;
       const operations = workflowDefinitionTrustOperations(definition.nodes).map(operation => {
         const target = operation.type === 'command'
@@ -262,23 +263,24 @@ export function createWorkflowRuntime(ctx: AppContext, pump: OrchestratorEventPu
       });
       const automatic = wf.def?.schedule || wf.def?.on ? `\n\n${t('启用已配置的定时或事件触发后，此版本可由宿主自动启动。')}` : '';
       const operationsDetail = operations.length ? `\n\n${t('定义中声明的命令、工具和子工作流')}\n${operations.join('\n')}` : '';
-      const humanConfirm = async (signal?: AbortSignal) => isConfirmed(await ctx.ui.confirm(
+      const humanConfirm = () => ctx.ui.confirmWithReceipt(
         changed ? t('工作流已修改，确认运行：{{name}}', { name: wf.name }) : t('首次运行工作流：{{name}}', { name: wf.name }),
         t(
           '{{description}}\n\n定义：{{path}}\n版本：{{fingerprint}}\n\n这个工作流可在当前工作区派发 Worker，并执行定义中的命令、工具和其他步骤。确认只对这个版本生效。',
           { description: wf.def?.description ?? '', path: wf.graphPath, fingerprint: wf.fingerprint }
         ) + automatic + operationsDetail,
         { dangerous: true, signal }
-      ));
+      );
       // The definition page already confirms this exact version. Every other
       // entry point asks the user directly before granting version trust.
-      if (initiatedBy !== 'human' && (!await humanConfirm(signal) || signal?.aborted)) return false;
-      if (currentFingerprint() !== wf.fingerprint) return false;
+      const approvalId = initiatedBy === 'human' ? undefined : (await humanConfirm()).approvalId;
+      if ((initiatedBy !== 'human' && !approvalId) || signal?.aborted || currentFingerprint() !== wf.fingerprint) return;
 
       const trust = { ...(ctx.config.get().extensionTrust ?? {}) };
       trust[ws] = { ...(trust[ws] ?? {}), [key]: wf.fingerprint };
       ctx.config.update({ extensionTrust: trust });
-      return true;
+      return approvalId ? { source: 'user-confirmed', fingerprint: wf.fingerprint, approvalId }
+        : { source: 'definition-page', fingerprint: wf.fingerprint };
     }
   });
 

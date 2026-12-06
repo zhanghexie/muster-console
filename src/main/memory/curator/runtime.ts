@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type {DatabaseSync} from 'node:sqlite';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
-import type { MemoryCuratorCandidate, MemoryCuratorReceipt, MemoryCuratorSnapshot } from '../../../shared/memoryCurator';
+import type { MemoryCuratorCandidate, MemoryCuratorReceipt, MemoryCuratorSnapshot, MemoryNoteStatus } from '../../../shared/memoryCurator';
 import { runOutsideAgentScope } from '../../agent/agentScope';
 import { runAsNonUserTurn } from '../../agent/turnScope';
 import { redactCredentialShapes } from '../redact';
@@ -79,6 +79,14 @@ export class MemoryCuratorRuntime {
   }
   correctionStatus(requestId:string,requesterSessionId:string):import('../../../shared/memoryCurator').MemoryCorrectionStatus {
     return this.queue.correctionStatus(requestId,requesterSessionId);
+  }
+  noteStatus(candidateId: string, requester: string): MemoryNoteStatus {
+    return this.queue.noteStatus(candidateId, requester);
+  }
+  withdrawNote(candidateId: string, requester: string): MemoryNoteStatus {
+    const status = this.queue.withdrawNote(candidateId, requester);
+    this.publish();
+    return status;
   }
   setArchived(candidateId:string,archived:boolean):{changed:boolean} {
     const changed=this.queue.setArchived(candidateId,archived);this.publish();return {changed};

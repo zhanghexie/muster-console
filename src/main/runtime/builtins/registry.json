@@ -484,6 +484,22 @@
       }
     },
     {
+      "id": "minimax-code-cli",
+      "label": "MiniMax Code CLI",
+      "script": "",
+      "builtin": true,
+      "enabled": true,
+      "surface": "pty",
+      "extraArgs": [],
+      "updatedAt": 0,
+      "manifest": {
+        "id": "minimax-code-cli",
+        "label": "MiniMax Code CLI",
+        "installUrl": "https://code.minimax.io/docs/cli/quick-start",
+        "terminal": { "command": "mcode", "args": [] }
+      }
+    },
+    {
       "id": "qwen-cli",
       "label": "Qwen Code CLI",
       "script": "qwen-cli.mjs",

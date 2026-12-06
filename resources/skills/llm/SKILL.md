@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.33
+x-muster-version: 0.1.34
 name: llm
 description: Parameter reference for host.llm.run — model provider configurations (list providers, upsert, set default, test connection with thinking probes). Read this before passing params to any host.llm.run action.
 ---
@@ -25,7 +25,7 @@ Required params are marked `*`.
 ```
 host.llm.run({ action, params })
 ```
-`params` follows the chosen action's original schema; pass `{}` for no-arg actions.
+`params` follows the chosen action’s schema. Unknown fields are rejected before execution, including fields in models, thinking levels and probes. Pass `{}` for no-argument actions.
 
 - Inspect first: `host.llm.run({ action: "listProviders", params: {} })`
 - Draft-test then persist:

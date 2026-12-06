@@ -25,6 +25,7 @@ test('外部 CLI 经真实调度派 GUI/PTY、问答、显式交付、取消及�
     return [value, ...Object.values(value).flatMap(deep)];
   };
   const eventDeliveries = new Set<string>();
+  const guideTitle = 'External CLI task coordination';
   const observedToolsets: Map<string, any>[] = [];
   const observingRun = new Map<string, string>();
   const parsedCall = (fn: any) => {
@@ -46,8 +47,14 @@ test('外部 CLI 经真实调度派 GUI/PTY、问答、显式交付、取消及�
       // R3b：runs.* 直调名从模型面退役，mock 模型改发 host.dispatch.run 信封；
       // R5：host.dispatch.run 已是调度常驻，直接以 dispatch_run 下划线形态调用（无 tools.call 代理）
       const dispatch = (action: string, params: any) => ({ name: 'host.dispatch.run', args: { action, params } });
-      if (last.role !== 'tool' && text.includes('External CLI task:')) {
-        call = dispatch('get', { runId: /External CLI task: ([a-f0-9-]+)/.exec(text)?.[1] });
+      const notifiedRunId = /External CLI task: ([a-f0-9-]+)/.exec(text)?.[1];
+      const guidePath = /Read scheduler instructions: ([^\n]+)/.exec(text)?.[1];
+      const taskPath = /Read original task: ([^\n]+)/.exec(text)?.[1];
+      const inputPath = /Read current input: ([^\n]+)/.exec(text)?.[1];
+      if (last.role !== 'tool' && notifiedRunId && guidePath) {
+        call = { name: 'read', args: { path: guidePath } };
+      } else if (last.role !== 'tool' && text.includes('CLI-E2E-GUI-WORKER')) {
+        call = { name: 'host.sessions.setStatus', args: { phase: 'needs_you', note: 'GUI done', reason: 'Controlled fixture work is complete; awaiting explicit run delivery.' } };
       } else if (last.role !== 'tool' && text.includes('宿主收信提醒')) {
         call = { name: 'host.mail.read', args: {} };
       } else if (last.role === 'tool' && previousCall?.name === 'host.mail.read') {
@@ -76,17 +83,16 @@ test('外部 CLI 经真实调度派 GUI/PTY、问答、显式交付、取消及�
           await new Promise(resolve => setTimeout(resolve, 100));
           call = { name: 'host.sessions.observe', args: previousCall.args };
         }
-      } else if (text.includes('External CLI task:') && last.role === 'tool' && previousCall?.name === 'host.dispatch.run' && previousCall.args?.action === 'get') {
-        // R3b 迁移坑位：旧代码以 previousCall.name==='runs.get' 区分「get 之后读任务」；
-        // 九域收敛后所有域调用同名 host.dispatch.run，必须以 action==='get' 判别，否则
-        // deliver 成功后的工具结果仍命中本分支，对已交付 run 无限重发 deliver。
-        const runId = previousCall.args.params.runId;
-        const taskPath = /Read original task: ([^\n]+)/.exec(text)?.[1]!;
-        const inputPath = /Read current input: ([^\n]+)/.exec(text)?.[1]!;
-        const task = fs.readFileSync(taskPath, 'utf8');
+      } else if (notifiedRunId && last.role === 'tool' && previousCall?.name === 'read' && previousCall.args.path === guidePath) {
+        if (textOf(last).includes(guideTitle)) call = dispatch('get', { runId: notifiedRunId });
+      } else if (notifiedRunId && inputPath && last.role === 'tool' && previousCall?.name === 'host.dispatch.run' && previousCall.args?.action === 'get') {
+        call = { name: 'read', args: { path: inputPath } };
+      } else if (notifiedRunId && last.role === 'tool' && previousCall?.name === 'read' && previousCall.args.path === inputPath) {
+        const runId = notifiedRunId;
+        const task = textOf(last).trim();
         if (task === 'ask' && inputPath === taskPath) call = dispatch('ask', { runId, question: 'Which option?' });
         else if (['gui', 'tty', 'cancel', 'bad-delegate'].includes(task) && inputPath === taskPath) call = dispatch('delegate', { runId, task: `${task === 'gui' ? 'CLI-E2E-GUI-WORKER' : 'CLI-E2E-TTY-WORKER'} RUN_ID=${runId} RUN_KIND=${task}`, runtime: task === 'bad-delegate' ? 'nonexistent-runtime' : task === 'gui' ? 'pi' : 'fixture-cli', isolation: 'shared', ...(task === 'gui' ? { guiMode: 'auto' } : {}) });
-        else if (task !== 'bad') call = dispatch('deliver', { runId, summary: `Delivered ${task}: ${runId}`, artifacts: [], verification: 'Isolated Electron, mock model and fixture workers only.' });
+        else if (task === 'direct' || task === 'A') call = dispatch('deliver', { runId, summary: `Delivered ${task}: ${runId}`, artifacts: [], verification: 'Isolated Electron, native read, mock model and fixture workers only.' });
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
       const chunk = (delta: unknown, finish: string | null) => res.write(`data: ${JSON.stringify({ id: 'cli-e2e', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);

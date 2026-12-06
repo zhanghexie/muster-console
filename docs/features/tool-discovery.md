@@ -22,12 +22,12 @@
 - **GUI 统一网关**：`tools/identity.ts` 和 `tools/gateway.ts` 将实际工具快照绑定到主进程的会话与目录，检查名称冲突、公开 schema、权限和审批后的状态/回合；catalog 结果按 `ok` 投影，不把失败标为成功。内置 Pi、Claude、Cursor、ACP/Codex MCP 和 Muse MCP 复用，原生工具是否经宿主审批仍由引擎能力决定。
 - GUI网关将可信请求ID与宿主turn放入toolInvocation异步作用域，调度Pi传SDK原始tool ID。合并动作继承原调用因果，模型参数不能覆盖；后台脱离调用链时清除来源，语义日志保留来源且不把它混入邮件去重集合。
 - GUI 网关提供单次使用的预检回执，合并调用在执行前逐项检查权限，并在执行时重新核对回合与策略。`tools/projectedGuiTools.ts` 将公开工具连接到原网关与可信会话身份。
-- `tools/ptyHostQuestion.ts` 复用宿主单选、多选和文本框承接 PTY 提问，标题标明 Worker；取消不返回作答。当前对话框队列不能主动关闭已显示的对话框，调用中止后虽不接受回答，界面可能保留至用户关闭或超时；真实界面验收尚待完成。
+- `host.ask` 的调度、GUI 和 Shell API 调用使用同一套问答入参和模型回执，各自绑定发起会话。PTY 的问答经 `agentSession/ptyHostQuestions.ts` 在输入区处理。扩展面板可使用宿主对话框。 [会话提问与审批](human-interactions.md)
 - **schema 边界**：`capabilities/schemaValidation.ts` 用 JSON Schema draft-07 处理 GUI 公开参数和 `X.run` action 参数，`oneOf` 必须恰好命中一支，`not` 按标准执行；未知 schema 关键字明确失败。Claude 的 Zod 投影无法表示的约束仍由主进程网关校验。GUI 不因常驻清单整理而新增开放旧投影中未提供的 `terminal.create` 和 `intent`。
 
 `catalog/hostProjection.ts`、`capabilities/projectedHostRoute.ts` 和 `projectedSessionUpdate.ts` 按原工具来源收窄合并 schema、检测 API 名冲突并保留原权限来源；合并会话更新先逐项预检权限，并在状态变化时返回部分执行结果。批量 `review(processed)` 先全量预检，再逐个清除维度门并归档，审批沿用原 review；执行阶段异常会报告部分结果。迁移要求见 实施计划。
 
-`projectedExecution.ts`、`projectedScheduler.ts` 和 `projectedPty.ts` 分别连接 GUI、调度与 PTY；实际入口提供身份、审批和原动作执行函数。调度字段更新如遇提升为高风险的动作会在变更前拒绝，直到提供批量审批回执。PTY 合并更新校验自身及直接子会话。精确 API 名解析基于公开目录，避免把 `node_repl` 中的下划线误判为点号。
+`projectedExecution.ts`、`projectedScheduler.ts` 和 `projectedPty.ts` 分别连接 GUI、调度与 PTY。实际入口提供身份、审批和原动作执行函数。调度字段更新如遇提升为高风险的动作会在变更前拒绝，直到提供批量审批回执。Worker 可改自己的名称，或使用直接子会话 ID 更新归档状态。精确 API 名解析基于公开目录，避免把 `node_repl` 中的下划线误判为点号。
 
 GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目标：原始会话行只作为宿主内部生命周期令牌，再复核父子、工作区、Harness 和来源绑定，不比较 `SessionsService.get()` 每次生成的展示对象引用。名称、置顶、模型、思考等本次可修改字段不参与绑定，避免前一个字段成功后误拒后续字段；目标删除、同 ID 换代或归属变化则停止并保留已完成结果。令牌不进入工具输出，调用者回合和权限仍由原网关逐项重验。回归见 `host-projected-scheduler.mjs`、`host-projected-pty.mjs` 与 `gui-projected-host-tools.mjs`，夹具复用真实 get/project/peek 方法。
 
@@ -59,6 +59,7 @@ GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目�
 
 - **Worker 常驻项**按 preset 求交：会话通信、状态、intent、观察与事件、记忆、智能界面、摘要共享、后台任务、持久执行、`host.browser.run` 和 MCP 中转。`host.ui.suggestReplies` 为 GUI/ACP 当前活动回合及存活的 PTY Agent 会话提供建议草稿，身份绑定可信调用者；ACP 提供宿主记忆工具，智能界面仍由各 preset 区分。可用提问通道由 `host.ask` 表达。
 - **调度常驻项**包含核心协作、问卷/验收/合入/终端、会话编排与状态、观察与事件、记忆、智能界面、建议回复、策略、UI 问询、网关、应用、事件审核、intent、域级 run 入口及 MCP 中转。
+- **专家朋友**由调度的 `host.experts.run` 管理。专家的可信 GUI 会话可调用 `host.experts.status`、`host.experts.workers` 和受所有权约束的 `host.automations.run`。实际动作继续由宿主按会话和工作区核验。 [专家朋友](expert-friends.md#调度与权限)
 - 常驻清单只改变披露，仍与当前角色、模式和回合允许范围取交集。**不变量（test/tool-discovery.mjs 守卫）：preset 可见面 ⊆ Worker 常驻清单；调度清单每一项都有 catalog 定义且非 schedulerHidden**——新增工具必须同时进清单，否则不可达。
 - **调度应用**：`host.apps.run` 管理内置与自制 App 的登记、查询及命令调用，使用独立共享 App 合同，不经 runFactory 动作展开；用法位于 `~/.muster/skills/apps/SKILL.md`，该技能纳入宿主供给清单。见 [调度手机应用](agent-apps.md)。
 - **轮次审阅登记**：`host.turnChanges.trackFiles` 对交互式调度和 GUI/ACP Worker 投递；调用者身份由宿主绑定，`begin`/`complete` 只采集当前回合的授权文件，不授予写权限。完整用法在 `~/.muster/skills/turn-changes/SKILL.md`；纯 PTY 无轮次 tracker，不投递。见 [轮次文件改动](turn-checkpoint.md)。
@@ -105,7 +106,7 @@ Worker 用 `asSubagent:true` 绑定父会话，可选 `inherit:true` 复用兼�
 
 `executor.ts` 在 X.run 展开后按真实 action 执行身份、只读、目录范围、工作区工具规则及取消检查。各业务入口执行自己的人工确认和参数复核。
 
-工作流首次或变更版本要求人工确认准确指纹。未知扩展在清单和语法校验后直接请求整包人工确认，确认后复核指纹再发布。合入按工作区自动合入设置或逐单人工确认执行，写入前核对候选与目标 SHA；永久删除确认绑定具体目标；非空浏览器上传确认绑定读取范围、文件快照和页面目标。App 定义与邮箱配置沿用业务校验、账户权限和并发版本保护。
+工作流首次或变更版本要求人工确认准确指纹。全局扩展首次发布和更新在清单和语法校验后请求桌面人工确认，确认后复核指纹再发布。合入按工作区自动合入设置或逐单人工确认执行，写入前核对候选与目标 SHA；永久删除确认绑定具体目标；非空浏览器上传确认绑定读取范围、文件快照和页面目标。App 定义与邮箱配置沿用业务校验、账户权限和并发版本保护。
 
 调度 Pi 原生文件/Shell 与 Catalog 各自保留身份和生命周期校验；stop、clear、换轮或目录快照失效不能复用旧操作。
 

@@ -1,0 +1,199 @@
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../src/main/messages/deliver', () => ({ deliverAgentMessage: vi.fn(), readAgentLedgerFor: vi.fn() }));
+vi.mock('../../../src/main/messages/wake', () => ({ requestMailboxWake: vi.fn() }));
+vi.mock('../../../src/main/metaAgent/messageStore', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../src/main/metaAgent/messageStore')>(),
+  readAgentMessageBody: vi.fn()
+}));
+
+import { assignExpertFriend, createExpertFriend, getExpertFriend, requireExpertScheduler, reportExpertStatus,
+  setExpertFriendState, takeOverExpertWorker } from '../../../src/main/expertFriends';
+import { authorizeExpertTool } from '../../../src/main/expertFriendPolicy';
+import { servicesHost } from '../../../src/main/capabilities/hosts/services';
+import { sessionsHost } from '../../../src/main/capabilities/hosts/sessions';
+import { ACTOR_SESSION_ID_ARG } from '../../../src/main/capabilities/hosts/actors';
+import { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } from '../../../src/main/agent/agentScope';
+import { deliverAgentMessage, readAgentLedgerFor } from '../../../src/main/messages/deliver';
+import { requestMailboxWake } from '../../../src/main/messages/wake';
+import { readAgentMessageBody } from '../../../src/main/metaAgent/messageStore';
+import { observeSessions } from '../../../src/main/sessions/observe';
+import type { AppContext } from '../../../src/main/context';
+import type { SessionMeta } from '../../../src/shared/types';
+
+const root = { rootId: 'ws-root', path: '/example/workspace', cwd: '/example/workspace' };
+
+function fixture() {
+  const rows: SessionMeta[] = [];
+  const ctx = {
+    resolveBubbleWorkspaceId: () => 'alpha',
+    store: { loadSchedulerHarnesses: () => ({}), loadAgentModels: () => ({}) },
+    runtimes: { get: () => ({ enabled: true }) },
+    sessions: {
+      peek: (id: string) => rows.find(row => row.id === id),
+      get: (id: string) => rows.find(row => row.id === id),
+      listExpertFriends: (workspaceId: string) => rows.filter(row => row.workspaceId === workspaceId && row.expertFriend),
+      list: () => rows.filter(row => !row.expertFriend),
+      listByWorkspace: (workspaceId: string) => rows.filter(row => row.workspaceId === workspaceId && !row.expertFriend),
+      isChatRuntime: () => true,
+      takeOverExpertWorker: vi.fn(),
+      createTerminal: async (options: Partial<SessionMeta>) => {
+        const row = { ...options, id: String(rows.length + 1), name: options.name!, type: 'terminal', createdAt: Date.now(), sourceRoot: root } as SessionMeta;
+        rows.push(row);
+        return row;
+      },
+      updateExpertFriend: async (id: string, expected: SessionMeta['expertFriend'], next: SessionMeta['expertFriend']) => {
+        const current = rows.find(row => row.id === id)!;
+        if (current.expertFriend !== expected) throw new Error('stale profile');
+        current.expertFriend = next;
+        return current;
+      }
+    },
+    tasks: {
+      list: vi.fn(() => []), refreshExpertTasks: vi.fn(),
+      get: vi.fn((id: string) => ({ id, workspaceId: 'alpha', expertSessionId: id === 'mine' ? '1' : '2' })),
+      create: vi.fn(), delete: vi.fn(), runNowWithReceipt: vi.fn(async () => ({ run: { id: 'timer-run', sessionId: 'worker-for-this-run' } }))
+    }
+  } as unknown as AppContext;
+  return { ctx, rows };
+}
+
+describe('Expert Friends host boundaries', () => {
+  it('serializes creation, caps each workspace at seven and assigns different persisted avatars', async () => {
+    const { ctx } = fixture();
+    const requests = Array.from({ length: 8 }, (_, index) => createExpertFriend(ctx, 'alpha', {
+      name: 'Friend ' + index, specialty: 'Fixture'
+    }));
+    const results = await Promise.allSettled(requests);
+    const created = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+    expect(created).toHaveLength(7);
+    expect(new Set(created.map(expert => expert.avatarId)).size).toBe(7);
+    expect(results[7]).toMatchObject({ status: 'rejected' });
+    await expect(createExpertFriend(ctx, 'beta', { name: 'Other workspace', specialty: 'Fixture' })).resolves.toMatchObject({ workspaceId: 'beta' });
+    await setExpertFriendState(ctx, getExpertFriend(ctx, 'alpha', created[0].id), 'archived');
+    await expect(createExpertFriend(ctx, 'alpha', { name: 'Replacement', specialty: 'Fixture' })).resolves.toMatchObject({ name: 'Replacement', state: 'active' });
+  });
+
+  it('deduplicates an assignment retry and reports verified completion with the same semantic receipt', async () => {
+    const { ctx } = fixture();
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '验收', specialty: '回归' });
+    vi.mocked(deliverAgentMessage).mockClear();
+    vi.mocked(deliverAgentMessage).mockResolvedValue({ receipt: 'stored', messageId: 'mail-one',
+      target: expert.id, mailboxWorkspaceId: 'alpha', read: false });
+    const session = getExpertFriend(ctx, 'alpha', expert.id);
+    const assignment = { goal: '确认验收', acceptance: '结果可核对', instructions: '检查输出' };
+    const first = await assignExpertFriend(ctx, session, assignment);
+    const retry = await assignExpertFriend(ctx, session, assignment);
+    expect(retry).toEqual(first);
+    expect(vi.mocked(deliverAgentMessage).mock.calls[0][1].idempotencyKey)
+      .toBe(vi.mocked(deliverAgentMessage).mock.calls[1][1].idempotencyKey);
+    await expect(assignExpertFriend(ctx, session, { ...assignment, goal: '新的事项' })).rejects.toThrow('open assignment');
+    await reportExpertStatus(ctx, session, 'completed', '验证通过');
+    expect(session.expertFriend.assignment).toMatchObject({ phase: 'completed', report: { text: '验证通过' } });
+    expect(vi.mocked(deliverAgentMessage).mock.lastCall?.[1]).toMatchObject({
+      from: expert.id, to: 'orchestrator:alpha', subject: '验收 · 验收结论', text: '验证通过'
+    });
+  });
+
+  it('gives experts scoped dispatch and timers without scheduler identity or cross-owner operations', async () => {
+    const { ctx } = fixture();
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '前端', specialty: '工单' });
+    await runAsAgentWorkspace('alpha', () => runAsSchedulerTool(async () => expect(requireExpertScheduler()).toBe('alpha')));
+    await runAsAgentSession(expert.id, async () => {
+      expect(() => requireExpertScheduler()).toThrow('Only the workspace scheduler');
+      expect(() => authorizeExpertTool(ctx, 'experts.create', {})).toThrow('outside');
+      expect(() => authorizeExpertTool(ctx, 'sessions.integrate', {})).toThrow('outside');
+      expect(() => authorizeExpertTool(ctx, 'sessions.create', { asSubagent: true, rootId: 'other-root' })).toThrow('authorized source');
+      const args = { asSubagent: true, task: '检查工具栏' };
+      authorizeExpertTool(ctx, 'sessions.create', args);
+      expect(args).toMatchObject({ workspaceId: 'alpha', rootId: 'ws-root', select: false });
+      await expect(servicesHost['automations.delete'](ctx, { automationId: 'theirs' })).rejects.toThrow('ownership');
+      await servicesHost['automations.create'](ctx, { name: '复查', prompt: '检查', runtime: 'pi', delayMinutes: 30 });
+      expect(ctx.tasks.create).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'alpha', rootId: 'ws-root' }), expert.id);
+      await expect(servicesHost['automations.runNow'](ctx, { automationId: 'mine' })).resolves.toEqual({
+        triggered: true, automationId: 'mine', runId: 'timer-run', workerSessionId: 'worker-for-this-run'
+      });
+      await servicesHost['automations.delete'](ctx, { automationId: 'mine' });
+      expect(ctx.tasks.delete).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('finds an expert by name only from its workspace scheduler directory', async () => {
+    const { ctx } = fixture();
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '名字过滤验收', specialty: '界面' });
+    ctx.resolveBubbleWorkspaceId = () => 'beta';
+    const args = { mode: 'directory', nameContains: '名字过滤' } as const;
+    expect(observeSessions(ctx, args)).toMatchObject({ count: 0 });
+    await runAsAgentWorkspace('alpha', () => runAsSchedulerTool(async () => {
+      expect(observeSessions(ctx, args)).toMatchObject({
+        count: 1, sessions: [{ sessionId: expert.id, expertFriend: { specialty: '界面', state: 'active' } }]
+      });
+    }));
+    await runAsAgentWorkspace('beta', () => runAsSchedulerTool(async () => {
+      expect(observeSessions(ctx, { ...args, workspaceId: 'alpha' })).toMatchObject({ count: 0 });
+      expect(() => observeSessions(ctx, { sessionId: expert.id })).toThrow('outside');
+    }));
+  });
+
+  it('forwards the full unread Worker report and routes mail racing a transfer to the scheduler', async () => {
+    const { ctx, rows } = fixture();
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '交接验收', specialty: '汇报' });
+    const worker: SessionMeta = { id: 'worker', name: 'Worker', type: 'terminal', createdAt: 0, workspaceId: 'alpha', parentSessionId: expert.id };
+    rows.push(worker);
+    const fullText = '完整运行证据'.repeat(120);
+    const report = { id: 'report', from: worker.id, to: expert.id, subject: '验收报告', text: fullText.slice(0, 240),
+      kind: 'handoff', receipt: 'stored', bodyChars: fullText.length, read: false, ts: 1 } as const;
+    vi.mocked(readAgentLedgerFor).mockReturnValue({ schemaVersion: 1, seq: 2,
+      messages: [report, { ...report, id: 'already-read', read: true }] });
+    vi.mocked(readAgentMessageBody).mockReturnValue(fullText);
+    vi.mocked(deliverAgentMessage).mockClear();
+    const receipt = { receipt: 'stored', messageId: 'forwarded',
+      target: 'orchestrator:alpha', mailboxWorkspaceId: 'alpha', read: false } as const;
+    let startForward!: () => void;
+    let finishForward!: () => void;
+    const forwardStarted = new Promise<void>(resolve => { startForward = resolve; });
+    const forwardMayFinish = new Promise<void>(resolve => { finishForward = resolve; });
+    vi.mocked(deliverAgentMessage).mockResolvedValue(receipt).mockImplementationOnce(async () => {
+      startForward();
+      await forwardMayFinish;
+      return receipt;
+    });
+    vi.mocked(ctx.sessions.takeOverExpertWorker).mockImplementationOnce(async () => {
+      worker.parentSessionId = undefined;
+      worker.expertTakenOverFrom = expert.id;
+      return worker;
+    });
+    const transition = takeOverExpertWorker(ctx, getExpertFriend(ctx, 'alpha', expert.id), worker.id);
+    await forwardStarted;
+    const lateReply = sessionsHost['sessions.message'](ctx, {
+      to: expert.id, text: '接管期间的更新', [ACTOR_SESSION_ID_ARG]: worker.id
+    });
+    expect(deliverAgentMessage).toHaveBeenCalledTimes(1);
+    finishForward();
+    const [result, routedReply] = await Promise.all([transition, lateReply]);
+    expect(result).toMatchObject({ workerId: worker.id, owner: 'scheduler', unreadCount: 1 });
+    expect(deliverAgentMessage).toHaveBeenNthCalledWith(1, ctx, expect.objectContaining({
+      to: 'orchestrator:alpha', subject: report.subject, text: fullText, idempotencyKey: 'expert-transfer:report'
+    }));
+    expect(deliverAgentMessage).toHaveBeenNthCalledWith(2, ctx, expect.objectContaining({
+      from: worker.id, to: 'scheduler', text: '接管期间的更新'
+    }));
+    expect(routedReply.target).toBe('orchestrator:alpha');
+    expect(ctx.sessions.takeOverExpertWorker).toHaveBeenCalledWith(expert.id, worker.id, 'alpha');
+    expect(vi.mocked(deliverAgentMessage).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(ctx.sessions.takeOverExpertWorker).mock.invocationCallOrder[0]);
+  });
+
+  it('saves a continuation before resuming a paused assignment and wakes the mailbox afterwards', async () => {
+    const { ctx } = fixture();
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '巡检', specialty: '定时任务' });
+    const session = getExpertFriend(ctx, 'alpha', expert.id);
+    await assignExpertFriend(ctx, session, { goal: '重复巡检', acceptance: '读到回信', instructions: '' });
+    await setExpertFriendState(ctx, session, 'paused');
+    vi.mocked(requestMailboxWake).mockClear();
+    const idempotencyKey = `expert-resume:${session.expertFriend.assignment!.id}:${session.expertFriend.pausedAt}`;
+    await expect(setExpertFriendState(ctx, session, 'active')).resolves.toMatchObject({ state: 'active' });
+    expect(vi.mocked(deliverAgentMessage).mock.lastCall?.[1]).toMatchObject({ to: expert.id, idempotencyKey });
+    expect(requestMailboxWake).toHaveBeenCalledWith(ctx, expert.id, 'alpha');
+  });
+});

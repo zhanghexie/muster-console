@@ -72,6 +72,12 @@ try {
   stopped.svc.touchUsed('s');
   assert.equal(stopped.s.activity, undefined, 'actual user input revokes old Stop');
   assert.equal(stopped.s.lifecycle, 'working');
+  const awaitingReview = setup({ phase: { value: 'needs_you', source: 'model', ts: now },
+    liveStatus: { label: '等待验收', ts: now }, reviewDeferred: true });
+  awaitingReview.svc.touchUsed('s');
+  assert.equal(awaitingReview.s.phase, undefined);
+  assert.equal(awaitingReview.s.liveStatus, undefined, 'the old review capsule clears with its phase');
+  assert.equal(awaitingReview.s.reviewDeferred, undefined);
   stopped.svc.applyActivitySignal('s', 'waiting_input', 'permission');
   onData('s', 'permission repaint');
   assert.equal(stopped.s.activity.kind, 'waiting_input');

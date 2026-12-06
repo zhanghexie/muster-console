@@ -36,7 +36,7 @@
 - 凭据只发给配置的端点，拒绝重定向，不自动改用其他厂商服务器。HTTP 401/403 等错误直接展示；404/405/501 提示服务商没有列表接口并允许手动添加。Azure deployment、Bedrock、Vertex 等不同模型发现协议暂不支持此刷新入口，明确提示手动添加，保持已有聊天协议支持范围。Token/Coding Plan 网关也必须实际提供模型列表接口，不能保证兼容聊天就支持列举。
 - 按服务商 ID、端点、协议、凭据的 SHA-256 身份缓存至当前实例 `userData/provider-model-catalogs.json`，路径由 `userDataStorage(...).file('provider-model-catalogs')` 解析；保留最近 64 份完整快照。缓存不保存 Key 明文，刷新成功原子写入，重开设置及重启可复用。不同 Key 的权限结果不互用；相同身份的在途请求去重。缓存读写失败用窗口 tip 提示，目录保留上次快照。
 - 目录候选在「从目录添加」按钮旁的非模态 dialog 锚定浮层中显示，不插入详情正文或撑高模型列表。打开后自动聚焦「搜索模型」输入框，单击候选即添加并关闭；Esc 关闭后将焦点还给触发按钮，点击外部关闭时保留点击目标的焦点。开合使用 `usePresence` + `mp-pop`，关闭时立即 inert/aria-hidden。刷新期间禁用按钮、显示品牌加载；更改端点/Key/协议、切换服务商或卸载后，旧异步结果不进入当前页面。已知模型继续使用内置能力。远端候选可携带实际返回的名称、上下文、输出上限、输入类型及 `reasoning` 标记。刷新失败时，内置服务商回退到 Pi 内置目录；自定义服务商回退到该端点上次成功的远端目录。只有明确返回成功的空列表才会显示为空，已添加和默认模型照常保留。
-- 列表接口的 `effort.supported_levels` 用于识别 `reasoning: true`。Core 按[端点思考档位目录](#core-官方端点思考档位目录)显示选项，供应商列表刷新负责查找可添加的模型。目录未覆盖的自定义供应商可以在模型编辑器声明「深度思考模型」，再用「高级 · 思考强度映射」配置档位。
+- 列表接口的 `effort.supported_levels` 保留服务商声明的原生档位和顺序，`effort.default_level` 只有属于该列表时才作为显示默认。刷新 OpenAI Chat Completions 服务商的模型列表也会登记确认的档位。同一模型后续可直接在 Core 选择器配置思考强度。自定义供应商仍可在模型编辑器声明「深度思考模型」，再用「高级 · 思考强度映射」明确指定档位。[DeepSeek 模型列表](https://api-docs.deepseek.com/api/list-models/)
 - 回归：`test/provider-model-catalog.mjs`（当前 pi-ai 内置目录中全部可刷新协议的服务商逐一走本地 HTTP、原生目录协议提取、认证、分页/超时、失败保留、空列表替换、缓存隔离与重开）、`test/unit/provider-model-catalog.spec.tsx`（交互、内置目录失败回退、自定义目录失败保留、状态、旧请求隔离、开合及新增模型）、`test/unit/model-provider-catalog.spec.tsx`（父页原生协议接线）、`test/e2e/provider-model-catalog.spec.ts`（隔离 Electron + 真实 preload/IPC + 本地 HTTP）。生产组件夹具已检查深/浅主题、1000px/390px 的刷新与失败保留状态，长模型 ID 在窄容器换行。服务商官方协议参考：[OpenAI](https://developers.openai.com/api/reference/resources/models/methods/list)、[Anthropic](https://platform.claude.com/docs/en/api/models/list)、[Gemini](https://aistudio.google.com/api-reference/models/list-models)。当前验证在 Windows 完成，代码共用 Node fetch/存储解析，无平台专有分支；macOS/Linux 真机与用户实际服务商在线请求尚未验收。
 
 ```
@@ -103,7 +103,13 @@ Core 使用安装包内置的 Pi 目录及按供应商发布的 Pi 公开分片�
 
 `coreReasoningCatalog.ts` 启动和每四小时条件刷新两个公开目录及配置过的 Pi 分片。Electron 请求只带公开目录所需的头。校验成功后原子保存，HTTP 304 沿用快照，超时、无效响应和网络失败保留上次有效目录。`agentSession:coreReasoningCatalogUpdated` 通知设置页重新读取 `config:piCatalog`，Core 会话用 `config:coreModelInput` 读取当前图片能力。选中模型的有效线上窗口或图片标记改变时，下一轮重建其 SDK 连接。Ollama 的已配置回环地址另外读取 `/api/show` 的 `thinking.values` 和 `thinking.default`，模型探测不发对话、不传凭据、不跟重定向。旧版 Ollama 缺少元数据时保持未确认。 [Ollama 能力发现](https://docs.ollama.com/capabilities/thinking#discover-a-models-thinking-controls)
 
+OpenAI Chat Completions 模型可使用供应商自己的档位声明。核验目录和已有显式映射保留优先权。有匹配的账号声明时，Core 使用其原生值替代 SDK 兜底档位。对于尚无确切档位的模型，桌面选择器的「检测思考档位」先读取 `GET /models`（沿用服务商列表路由）。缺少列表接口或精确模型的枚举时，向同一模型的 `/chat/completions` 发一次独立验证请求，使用固定短输入与一个输出 token 上限。只有 HTTP 400 中明确列出的 `reasoning_effort` 枚举才用于补齐选项；成功但忽略字段、其他参数报错和鉴权失败都无法证明某个档位可用。打开选择器和任务自愈不会触发此验证请求。
+
+已确认的枚举和有效默认值以服务商 ID、实际端点、协议、凭据和精确模型 ID 的摘要为键，最多保留 256 项，原子写入当前实例的 `cache/provider-reasoning-effort-v1.json`。缓存内容不含凭据明文、验证请求或错误正文。切换账号、端点或模型使用各自的档位。检测失败保留上次成功结果。SDK 只用枚举设置显式 `reasoning_effort`，沿用该模型已有的协议开关，跟随默认时省略该字段。
+
 `getConfiguredCoreReasoning` 用已配置端点、协议和模型 ID 查找能力。适用时依次使用 v1 核验条目、已有自定义映射、Ollama 实测、Models.dev 补充、Pi 公开分片和内置 Pi。模式保存的旧 `reasoning: false` 不会遮住匹配到的档位。SDK 同步与档位解析共用账号端点规则。Pi 快照提供原生序列化及 SDK 默认。补充条目选择枚举、布尔开关或范围内的三个透明预算值，使用对应的 `thinking.type`、`enable_thinking`、`reasoning_effort`、`reasoning.effort` 或 `thinking_budget`。不支持强度时沿用厂商默认行为。
+
+较旧的 v1 线上目录缺少某个模型时，仍可命中安装包中较新的核验条目。北京 Token Plan 的 Chat Completions `glm-5.4` 只声明 `low`、`high`、`max`。跟随默认时省略 `reasoning_effort`，手动选择按原值下发。端点隔离、旧目录覆盖和实际请求体由 `test/core-reasoning-catalog.mjs` 验证。 [Token Plan 模型清单](https://help.aliyun.com/zh/model-studio/token-plan-personal-overview)
 
 ## 目录未覆盖时的思考强度映射
 
@@ -111,7 +117,7 @@ OpenAI completions 的指令角色能力由 `LlmProviderConfig.compat.supportsDe
 
 `test/llm-role-compat.mjs` 通过隔离配置、真实 Pi ModelRuntime 和 SDK 请求构造器核对最终角色，覆盖未知端点、同名反代、目录能力继承、显式覆盖、非推理模型、其他协议及保存/重读/工具更新；请求在网络发送前截获。连接探针仍是极小连通性请求，不代表已验证完整聊天的工具、指令角色或推理参数；真实服务商接受情况须用对应会话验收。
 
-目录未覆盖的自定义端点可以继续使用手工映射，配置入口沿用关闭、低、中、高、最高五档。清除覆盖后，Pi 根据模型能力选择默认档，推理模型从 medium 计算，其他模型使用 off。请求由以下配置生成。
+目录未覆盖的自定义端点可以继续使用手工映射，配置入口沿用关闭、低、中、高、最高五档。GUI Core 和调度的 Chat Completions 模型缺少档位声明或手工映射时，跟随默认会省略 SDK 推断的 `reasoning_effort`。Pi 内部继续按模型能力选择思考状态，显式会话档位、模式档位、自定义映射及协议思考开关沿各自原有设置。`test/pi-provider-errors.mjs` 和 `test/e2e/core-provider-reasoning.spec.ts` 用真实 SDK 和本地 HTTP 核对默认请求与显式档位。请求由以下配置生成。
 
 1. **值映射** `thinking.levels`：五档 → 服务商载荷值字符串（留空=该档不可用，可重复映射），
    经 piConfigSync 落成 pi 模型定义的 `thinkingLevelMap`。空值下发为 `null`（请求时跳过）。
@@ -132,6 +138,8 @@ openrouter → `reasoning.effort`、zai/deepseek → `thinking:{type}`(+可选 e
 qwen → `enable_thinking`、string-thinking → `thinking:"值"`。
 
 ## Agent 工具面（capabilities）
+
+公开入口 `host.llm.run({action,params})` 按动作校验字段。未知字段在执行及确认前被拒绝，服务商模型、思考映射和探针的子字段也参与验证。Worker 只开放 `quota`。
 
 | 工具 | 危险 | 说明 |
 |---|---|---|

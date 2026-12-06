@@ -14,7 +14,7 @@ const composerRadius = 22;
 const initialComposerHeight = 65;
 
 export function ThreadComposer({ children, colors, model, thread, available, connecting, initialDraft, rememberDraft, dismissOverlay,
-  error, setError, onSent }: {
+  error, setError, onSent, requests }: {
   children: (bottomClearance: number) => ReactNode;
   colors: MobileColors;
   model: MobileModel;
@@ -27,6 +27,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   error: string;
   setError: (value: string) => void;
   onSent: () => void;
+  requests?: (availableHeight: number) => ReactNode;
 }) {
   const [editedDraft, setDraft] = useState<string>();
   const draftReady = thread.attachmentDraftReady !== false;
@@ -37,6 +38,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   const [changingModel, setChangingModel] = useState<string>();
   const [modelError, setModelError] = useState('');
   const [bottomClearance, setBottomClearance] = useState(initialComposerHeight);
+  const [availableHeight, setAvailableHeight] = useState(0);
   const backdrop = useRef<View>(null);
   const holdDraft = useRef<{ text: string } | undefined>(undefined);
   const attached = useRef(true);
@@ -187,13 +189,14 @@ export function ThreadComposer({ children, colors, model, thread, available, con
   return (
     <View style={layout.fill}>
       <MobileKeyboardArea accessibilityElementsHidden={chooserOpen} importantForAccessibility={chooserOpen ? 'no-hide-descendants' : 'auto'}>
-        <View style={layout.fill}>
+        <View style={layout.fill} onLayout={event => setAvailableHeight(event.nativeEvent.layout.height)}>
           <FrostedBackdrop ref={backdrop} style={layout.fill}>
             {children(bottomClearance)}
           </FrostedBackdrop>
           <View testID="composer-dock" pointerEvents="box-none" style={styles.area}
             onLayout={event => setBottomClearance(Math.ceil(event.nativeEvent.layout.height))}>
             {composerError ? <Notice colors={colors} text={composerError} error /> : null}
+            {requests?.(availableHeight)}
             <View testID="composer-shell" pointerEvents="box-none"
               style={[styles.shell, layout.hairline, layout.navigation, { borderColor: colors.line }]}>
               <FrostedSurface backdrop={backdrop} colors={colors} radius={composerRadius} />

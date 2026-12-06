@@ -48,6 +48,26 @@ function tool(id: string, result: string, status: ToolCallRecord['status'] = 'ok
   return { id, name: 'sessions.list', arguments: '{"workspace":"demo"}', result, status };
 }
 
+it.each([{}, { promptDigest: 'confirmed-scheduler-guidance' }])('keeps the native Harness checkpoint across reopen and replaces it atomically with a Core pointer (%j)', guidance => {
+  const dir = root();
+  const empty = { display: [], api: [] };
+  const active = open(dir, 'handoff', empty);
+  active.recordMessage(message('prior', 'Native response'));
+  active.persistMetadata([], 'old.pi');
+  const checkpoint = { key: 'engine-selection', token: 'native-session', assistantId: 'prior', ...guidance };
+  active.setHarnessCheckpoint(checkpoint);
+  active.close();
+  const resumed = open(dir, 'handoff', empty);
+  expect(resumed.getHarnessCheckpoint()).toEqual(checkpoint);
+  expect(resumed.snapshot().piSessionFile).toBe('old.pi');
+  resumed.persistMetadata([], 'new.pi', true);
+  resumed.close();
+  const core = open(dir, 'handoff', empty);
+  expect(core.getHarnessCheckpoint()).toBeUndefined();
+  expect(core.snapshot().piSessionFile).toBe('new.pi');
+  expect(core.snapshot().display[0].content).toBe('Native response');
+});
+
 describe('SchedulerSessionAdapter SQLite projection', () => {
   it('restores one post-archive snapshot and respects empty, metadata-only and populated stores', () => {
     const dir = root(), empty = { display: [], api: [] };

@@ -85,6 +85,7 @@ export class ExtensionDraftStore {
 
   isCurrent(info: ExtensionDraftInfo): boolean {
     try {
+      if (!fs.existsSync(this.folder(info.draftId))) return false;
       const workspace = this.workspace(info.workspaceId);
       if (workspace.rootsRevision !== info.rootsRevision || !this.samePath(fs.realpathSync(controlRootFor(workspace)), info.controlRoot)) return false;
       const source = requireSourceRoot(workspace, info.sourceRootId);
@@ -141,6 +142,17 @@ export class ExtensionDraftStore {
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Draft target is not a file');
     fs.unlinkSync(file);
+  }
+
+  async discard(draftId: string, workspaceId: string, owner?: string): Promise<void> {
+    this.get(draftId, workspaceId, owner);
+    const pending = path.join(this.root, `.discard-${draftId}`);
+    // Invalidate publication and edits immediately, even while removing large drafts.
+    fs.renameSync(this.folder(draftId), pending);
+    try { await fs.promises.rm(pending, { recursive: true, force: true, maxRetries: 3 }); }
+    catch (error) {
+      throw new Error('Draft was closed but its files could not be removed', { cause: error });
+    }
   }
 
   capture(draftId: string, workspaceId: string, owner?: string): { info: ExtensionDraftInfo; snapshot: ExtensionPackageSnapshot; manifest: ExtensionManifest; directory: string } {

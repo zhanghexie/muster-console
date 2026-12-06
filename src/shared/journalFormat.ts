@@ -26,27 +26,67 @@ export const JOURNAL_STATUSES: readonly JournalStatus[] = ['进行中', '已完�
 const ENTRY_HEAD_RE = new RegExp(`^##\\s*\\[(.+?)\\]\\s*(${JOURNAL_STATUSES.join('|')})\\s*$`);
 const PROBLEM_RE = /^-\s*问题：\s*(.*)$/;
 const POINT_RE = /^-\s*要点：\s*(.*)$/;
+const ENTRY_MARKER_RE = /^<!-- muster-journal:([a-f0-9-]{36}):([1-9]\d*) -->$/;
 
 /** 逐行解析一段 markdown 里的全部条目；无法归类的行忽略。
  *  嵌套子行（`- 要点：` 之后缩进的子列表/续行）并入上一条要点的文本——
  *  它们是 journal 语料（BM25 检索）的一部分，不能只索引行首一层。 */
 export function parseJournalEntries(md: string): JournalEntry[] {
-  const out: JournalEntry[] = [];
+  return parseLocatedJournalEntries(md).map(item => item.entry);
+}
+
+interface LocatedJournalEntry {
+  entry: JournalEntry;
+  entryOffset: number;
+  entryId?: string;
+  revision?: number;
+}
+type JournalMarker = { entryId: string; revision: number };
+
+/** UTF-16 positions refer to the original day; only paired host markers supply a stable entry ID. */
+export function parseLocatedJournalEntries(md: string): LocatedJournalEntry[] {
+  const out: LocatedJournalEntry[] = [];
   let cur: JournalEntry | null = null;
+  let position = 0;
+  let entryOffset = 0;
+  let pendingMarker: JournalMarker | undefined;
+  let openMarker: JournalMarker | undefined;
+  let closedMarker: JournalMarker | undefined;
   let canContinue = false; // 上一行是 `- 要点：`（可吸收缩进续行）
   const flush = (): void => {
-    if (cur && cur.problem) out.push(cur);
+    if (cur && cur.problem) out.push({ entry: cur, entryOffset, ...closedMarker });
     cur = null;
+    openMarker = undefined;
+    closedMarker = undefined;
   };
-  for (const line of (md ?? '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+  for (const rawLine of (md ?? '').split('\n')) {
+    const lineOffset = position;
+    position += rawLine.length + 1;
+    const line = (lineOffset === 0 ? rawLine.replace(/^\uFEFF/, '') : rawLine).replace(/\r$/, '');
+    const start = line.match(ENTRY_MARKER_RE);
+    if (start && Number.isSafeInteger(Number(start[2]))) {
+      pendingMarker = { entryId: start[1]!, revision: Number(start[2]) };
+      canContinue = false;
+      continue;
+    }
     const head = line.match(ENTRY_HEAD_RE);
     if (head) {
       flush();
       cur = { topic: head[1].trim(), status: head[2] as JournalStatus, problem: '', points: [] };
+      entryOffset = lineOffset;
+      openMarker = pendingMarker;
+      pendingMarker = undefined;
       canContinue = false;
       continue;
     }
+    pendingMarker = undefined;
     if (!cur) continue;
+    if (openMarker && line === `<!-- /muster-journal:${openMarker.entryId} -->`) {
+      closedMarker = openMarker;
+      openMarker = undefined;
+      canContinue = false;
+      continue;
+    }
     const topicId = line.match(/^<!-- muster-topic:([^\s]+) -->$/);
     if (topicId) {
       try { cur.topicId = decodeURIComponent(topicId[1]); } catch { /* Ignore malformed legacy metadata. */ }

@@ -1,0 +1,282 @@
+name: Desktop release target
+
+on:
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      os:
+        type: string
+        required: true
+      args:
+        type: string
+        required: true
+      app_dir:
+        type: string
+        required: true
+      driver_cache:
+        type: string
+        required: true
+      verification_args:
+        type: string
+      signed_release:
+        type: boolean
+        required: true
+      windows_signing:
+        type: string
+        required: true
+      mac_signing:
+        type: string
+        required: true
+    secrets:
+      WIN_CSC_LINK:
+        required: false
+      WIN_CSC_KEY_PASSWORD:
+        required: false
+      MAC_CSC_LINK:
+        required: false
+      MAC_CSC_KEY_PASSWORD:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: package
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: node scripts/release-build-retry.mjs npm-ci
+      - run: npm run rebuild
+      - run: npm run build
+        env:
+          MUSTER_GITHUB_APP_CLIENT_ID: ${{ vars.MUSTER_GITHUB_APP_CLIENT_ID }}
+          MUSTER_GITHUB_APP_SLUG: ${{ vars.MUSTER_GITHUB_APP_SLUG }}
+      - name: Prepare pinned desktop driver
+        run: |
+          node -e "require('node:fs').mkdirSync('.tmp/desktop-driver', { recursive: true })"
+          node scripts/desktop-driver/prepare.mjs --prepare --output "${{ github.workspace }}/.tmp/desktop-driver/${{ inputs.driver_cache }}"
+      - name: Prepare protected release signing
+        if: >-
+          inputs.signed_release &&
+          (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned'))
+        env:
+          WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          MAC_CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
+          MAC_CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          MAC_SIGNING_MODE: ${{ inputs.mac_signing }}
+          MAC_SELF_SIGNED_SHA1: ${{ vars.MAC_SELF_SIGNED_SHA1 }}
+          APPLE_ID: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_TEAM_ID || '' }}
+        run: node scripts/verify-release-signing-env.mjs --prepare
+      - name: Build self-signed macOS installers
+        if: inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'self-signed'
+        env:
+          MUSTER_RELEASE_MAC_APP: release/${{ inputs.app_dir }}/Muster Console.app
+        run: node scripts/build-mac.mjs ${{ inputs.args }}
+      - name: Build installers
+        if: runner.os != 'macOS' || !inputs.signed_release || inputs.mac_signing != 'self-signed'
+        env:
+          MUSTER_RELEASE_MAC_APP: ${{ runner.os == 'macOS' && format('release/{0}/Muster Console.app', inputs.app_dir) || '' }}
+          APPLE_ID: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_TEAM_ID || '' }}
+        run: >-
+          ${{ runner.os == 'macOS' && 'node scripts/release-build-retry.mjs mac' || 'npx electron-builder' }}
+          ${{ inputs.args }} --publish never
+          "-c.forceCodeSigning=${{ inputs.signed_release && (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned')) && 'true' || 'false' }}"
+          ${{ inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && '"-c.win.signExecutable=false" "-c.win.verifyUpdateCodeSignature=false"' || '' }}
+          ${{ !inputs.signed_release && inputs.verification_args || '' }}
+      - name: Verify unsigned Windows release
+        if: inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned'
+        shell: pwsh
+        run: |
+          $installer = @(Get-ChildItem -LiteralPath 'release' -Filter '*-Setup.exe' -File)
+          if ($installer.Count -ne 1) { throw 'Expected exactly one Windows NSIS installer.' }
+          $signature = Get-AuthenticodeSignature -LiteralPath $installer[0].FullName
+          if ($signature.Status -ne 'NotSigned') { throw "Expected an unsigned Windows installer. Status: $($signature.Status)" }
+
+          $updateConfig = 'release/win-unpacked/resources/app-update.yml'
+          if (!(Test-Path -LiteralPath $updateConfig -PathType Leaf)) { throw 'Missing Windows update configuration.' }
+          if (Select-String -LiteralPath $updateConfig -Pattern '^\s*publisherName\s*:' -Quiet) {
+            throw 'An unsigned Windows release must omit publisherName from its update configuration.'
+          }
+      - name: Verify macOS notarization
+        if: inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id'
+        run: |
+          app=$(find release -type d -name 'Muster Console.app' -print -quit)
+          test -n "$app"
+          xcrun stapler validate "$app"
+      - name: Archive the packaged application for smoke
+        run: tar -cf "${{ runner.temp }}/smoke-app-${{ inputs.target }}.tar" -C release "${{ inputs.app_dir }}"
+      - name: Upload smoke application
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-app-${{ inputs.target }}
+          path: ${{ runner.temp }}/smoke-app-${{ inputs.target }}.tar
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Upload installer files for release verification
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-input-${{ inputs.target }}
+          path: |
+            release/*.exe
+            release/*.exe.blockmap
+            release/*.dmg
+            release/*.zip
+            release/*.zip.blockmap
+            release/*.AppImage
+            release/*.deb
+            release/latest.yml
+            release/latest-mac.yml
+            release/latest-linux.yml
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+      - name: Upload package diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-diagnostics-${{ inputs.target }}-${{ github.run_id }}
+          path: |
+            release/
+            **/*.log
+            ${{ runner.temp }}/muster-*
+          if-no-files-found: ignore
+
+  upgrade:
+    name: packaged upgrade
+    if: inputs.target != 'windows'
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: node scripts/release-build-retry.mjs npm-ci
+      - name: Prepare protected release signing
+        if: inputs.signed_release && runner.os == 'macOS'
+        env:
+          MAC_CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
+          MAC_CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          MAC_SIGNING_MODE: ${{ inputs.mac_signing }}
+          MAC_SELF_SIGNED_SHA1: ${{ vars.MAC_SELF_SIGNED_SHA1 }}
+          APPLE_ID: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_TEAM_ID || '' }}
+        run: node scripts/verify-release-signing-env.mjs --prepare
+      - name: Verify macOS upgrade
+        if: inputs.signed_release && runner.os == 'macOS'
+        run: node scripts/test-packaged-upgrade.mjs mac
+      - name: Verify macOS upgrade with a test signature
+        if: runner.os == 'macOS' && !inputs.signed_release
+        run: node scripts/test-packaged-upgrade.mjs mac --self-signed-test
+      - name: Prepare Linux upgrade fixtures
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+      - name: Verify Linux AppImage and deb upgrades
+        if: runner.os == 'Linux'
+        env:
+          XDG_SESSION_TYPE: x11
+          MUSTER_UPGRADE_DISPOSABLE_VM: '1'
+        run: |
+          xvfb-run --auto-servernum node scripts/test-packaged-upgrade.mjs appimage
+          xvfb-run --auto-servernum node scripts/test-packaged-upgrade.mjs deb
+      - name: Upload upgrade diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: upgrade-diagnostics-${{ inputs.target }}-${{ github.run_id }}
+          path: |
+            test-results/
+            ${{ runner.temp }}/muster-upgrade-*/upgrade.jsonl
+          if-no-files-found: ignore
+
+  packaged-smoke:
+    name: packaged smoke / ${{ matrix.name }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.target == 'linux' &&
+            '[{"name":"linux-x11","display":"x11"},{"name":"linux-wayland","display":"wayland"}]' ||
+            format('[{{"name":"{0}","display":""}}]', inputs.target)) }}
+    runs-on: ${{ inputs.target == 'windows' && 'windows-latest' || inputs.os }}
+    timeout-minutes: 25
+    env:
+      MUSTER_PACKAGED_KEEP_PROFILE: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: node scripts/release-build-retry.mjs npm-ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: smoke-app-${{ inputs.target }}
+          path: release
+      - name: Restore executable modes and links
+        run: tar -xf "release/smoke-app-${{ inputs.target }}.tar" -C release
+      - name: Install Linux display dependencies
+        if: startsWith(matrix.name, 'linux-')
+        run: sudo apt-get update && sudo apt-get install --yes weston xvfb
+      - name: Run packaged smoke on X11
+        if: matrix.display == 'x11'
+        env:
+          XDG_SESSION_TYPE: x11
+          MUSTER_PACKAGED_PROFILE_DIR: ${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}
+        run: xvfb-run --auto-servernum node scripts/test-packaged-smoke.mjs
+      - name: Run packaged smoke on Wayland
+        if: matrix.display == 'wayland'
+        env:
+          XDG_SESSION_TYPE: wayland
+          MUSTER_PACKAGED_PROFILE_DIR: ${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}
+        shell: bash
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/muster-wayland"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --socket=wayland-1 --idle-time=0 >"$RUNNER_TEMP/muster-weston.log" 2>&1 &
+          WESTON_PID=$!
+          trap 'kill "$WESTON_PID" || true' EXIT
+          for i in {1..30}; do test -S "$XDG_RUNTIME_DIR/wayland-1" && break; sleep 1; done
+          test -S "$XDG_RUNTIME_DIR/wayland-1"
+          WAYLAND_DISPLAY=wayland-1 node scripts/test-packaged-smoke.mjs
+      - name: Run packaged smoke on macOS and Windows
+        if: matrix.display == ''
+        env:
+          MUSTER_PACKAGED_PROFILE_DIR: ${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}
+        run: node scripts/test-packaged-smoke.mjs
+      - name: Upload packaged smoke diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: packaged-smoke-diagnostics-${{ matrix.name }}-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}/
+            ${{ runner.temp }}/muster-weston.log
+            release/
+            **/*.log
+          if-no-files-found: ignore

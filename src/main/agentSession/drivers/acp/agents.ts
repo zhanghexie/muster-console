@@ -75,7 +75,7 @@ export function lookOnPath(names: string[]): string | null {
 
 /** Probe common per-user launcher locations when the app inherited an older PATH. */
 function findPresetExecutable(preset: AcpAgentPreset, commands: string[]): string | null {
-  if (preset.manifest) return manifestExecutable(commands[0]);
+  if (preset.manifest || (preset.id === 'minimax-code' && ACP_AGENT_PRESETS.includes(preset))) return manifestExecutable(commands[0]);
   const found = lookOnPath(commands);
   // A user override is trusted as a complete launch configuration. Do not substitute
   // a different executable merely because it shares a builtin id.
@@ -174,7 +174,7 @@ export function resolveAcpLaunch(
     };
   }
   const args = overrides?.args ?? launch.args;
-  if (preset.manifest) {
+  if (preset.manifest || preset.id === 'minimax-code') {
     try { return { ...manifestLaunch(launch.executable, args), executable: launch.executable }; }
     catch (error) { return { error: (error as Error).message }; }
   }
@@ -203,9 +203,8 @@ export function wrapCmdShimIfNeeded(
 export function defaultAcpAgentId(preferred?: string, presets?: AcpAgentPreset[]): AcpAgentId {
   const available = presets ?? [...ACP_AGENT_PRESETS];
   if (preferred) return preferred;
-  // Cursor has a dedicated product entry; do not silently rebind existing
-  // generic ACP sessions (including their resume tokens) to the new preset.
-  for (const p of available.filter(item => item.id !== 'cursor' && !item.manifest)) {
+  // These products are selected explicitly. Keep saved generic ACP sessions on their existing engines.
+  for (const p of available.filter(item => item.id !== 'cursor' && item.id !== 'minimax-code' && !item.manifest)) {
     if (findPresetLaunch(p)) return p.id;
   }
   return 'opencode';

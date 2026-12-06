@@ -14,6 +14,7 @@ import { useUiActionsStore } from '../store';
 import { SchedulerConversation, SchedulerIdentity, schedulerMessageRole, useSchedulerActionStyle } from './SchedulerConversation';
 import { SchedulerOverviewResize, type SchedulerOverviewSize } from './SchedulerOverviewResize';
 import { SchedulerOverviewFilter, SchedulerStatusPicker } from './SchedulerOverviewStatus';
+import { ExpertFriendsPicker, ExpertFriendSheet, useExpertFriends } from './ExpertFriends';
 import { assignedOverviewStatus, UNMARKED_STATUS, useSchedulerOverviewStatuses, type SchedulerOverviewStatus } from './schedulerOverviewStatuses';
 import type { SchedulerReplySnapshot } from './SchedulerReplyBubble';
 import { panelOriginY } from './agentFloatGeom';
@@ -107,6 +108,8 @@ const SchedulerOverviewCard = React.memo(function SchedulerOverviewCard({
   const surface = getOrchestratorSurface(workspace.id);
   const busy = useSyncExternalStore(surface.subscribe, () => surface.getSnapshot().busy);
   const background = useSyncExternalStore(surface.subscribe, () => !!surface.getSnapshot().schedulerBackground);
+  const expertView = useExpertFriends(workspace.id, active);
+  const viewingExpert = expertView.sheet.presence.mounted;
   const actionStyle = useSchedulerActionStyle(workspace.id);
   const viewRef = useRef<HTMLDivElement>(null);
   const getMessageRole = useCallback((messageId: string) => schedulerMessageRole(surface, messageId), [surface]);
@@ -127,6 +130,7 @@ const SchedulerOverviewCard = React.memo(function SchedulerOverviewCard({
         <header className="agent-header">
           <SchedulerIdentity workspace={workspace} />
           <div className="scheduler-overview-card-actions">
+            <ExpertFriendsPicker view={expertView} onSelect={expertView.select} />
             <SchedulerStatusPicker active={active} status={status} kinds={statusKinds}
               onChoose={statusId => onChooseStatus(workspace.id, statusId)} />
             <button type="button" className="agent-chat-clear-btn agent-panel-icon-btn" disabled={!active || busy}
@@ -138,11 +142,13 @@ const SchedulerOverviewCard = React.memo(function SchedulerOverviewCard({
         </header>
         <div className="agent-panel-surfaces">
           <div ref={sharedNotes?.viewRef ?? viewRef} data-agent-purpose="dispatch"
-            className="agent-panel-purpose-view agent-panel-dispatch-view">
+            className="agent-panel-purpose-view agent-panel-dispatch-view"
+            aria-hidden={viewingExpert || undefined} {...(viewingExpert ? { inert: '' } : {})}>
             <SchedulerConversation surface={surface} workspace={workspace}
-              live={active} interactionActive={active} disabled={!active}
-              notesHost={sharedNotes?.host ?? notesHost} findEnabled={active} />
+              live={active} interactionActive={active && !viewingExpert} disabled={!active || viewingExpert}
+              notesHost={sharedNotes?.host ?? notesHost} findEnabled={active && !viewingExpert} />
           </div>
+          <ExpertFriendSheet view={expertView} />
         </div>
       </div>
     </section>

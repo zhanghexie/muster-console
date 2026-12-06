@@ -253,6 +253,10 @@ export function parseInjectionSnapshots(raw: unknown): GuiInjectionSnapshot[] {
  */
 export interface GuiApprovalView {
   approvalId: string;
+  status?: 'pending' | 'approved' | 'denied' | 'aborted' | 'timedOut';
+  deadlineAt?: number;
+  chosenNativeId?: string;
+  decisionReason?: string;
   nativeChoices?: import('./nativeSessionConfig').NativeApprovalChoice[];
   nativeSource?: string;
   toolCallId: string;
@@ -275,15 +279,7 @@ export interface GuiUserQuestionItem {
 }
 
 /** 用户提问卡（挂在所属 assistant 消息上；一次一张）——ask_user_question / 计划审阅 */
-export interface GuiUserQuestionView {
-  questionId: string;
-  questions: GuiUserQuestionItem[];
-  /** answered 后保留答案回显；aborted = 用户取消作答 */
-  status: 'pending' | 'answered' | 'aborted';
-  answers?: Array<{ id: string; selected: string[]; custom?: string }>;
-  /** 同 GuiApprovalView.anchorPartIndex：卡按提问发生的位置插入 parts 流 */
-  anchorPartIndex?: number;
-}
+export type GuiUserQuestionView = import('./types').ChatUserQuestionView;
 
 /**
  * 消息内容片段：按到达顺序交错（思考 → 工具 → 文本 → 思考 → …）。
@@ -318,6 +314,7 @@ export interface GuiChatMessage {
   engineInputRef?: string;
   approval?: GuiApprovalView;
   userQuestion?: GuiUserQuestionView;
+  interactionHistory?: import('./humanInteraction').HumanInteraction[];
   /** plan 模式提取的计划卡（挂在提取到计划的 assistant 消息上；执行进度原地更新） */
   plan?: PlanCard;
   error?: string;
@@ -479,6 +476,8 @@ export function guiChatMessageEqual(a: GuiChatMessage, b: GuiChatMessage): boole
   if (JSON.stringify(a.plan) !== JSON.stringify(b.plan)) return false;
   if (JSON.stringify(a.approval) !== JSON.stringify(b.approval)) return false;
   if (JSON.stringify(a.userQuestion) !== JSON.stringify(b.userQuestion)) return false;
+  if (a.interactionHistory !== b.interactionHistory &&
+      JSON.stringify(a.interactionHistory) !== JSON.stringify(b.interactionHistory)) return false;
   if (a.parts.length !== b.parts.length) return false;
   for (let i = 0; i < a.parts.length; i++) {
     const pa = a.parts[i]!;
@@ -665,9 +664,11 @@ function sanitizeRestoredMessageRows(messages:GuiChatMessage[],preservePositions
       next = { ...next, retryHint: undefined };
       delete next.retryHint;
     }
-    if (m.approval) {
+    if (m.approval && (m.approval.status === 'pending' || m.approval.status === undefined)) {
       next = { ...next, approval: undefined };
-      delete next.approval;
+      if (m.approval.deadlineAt) {
+        next.approval = { ...m.approval, status: 'aborted' };
+      } else delete next.approval;
     }
     if (m.userQuestion?.status === 'pending') {
       next = { ...next, userQuestion: { ...m.userQuestion, status: 'aborted' } };
@@ -696,7 +697,7 @@ function sanitizeRestoredMessageRows(messages:GuiChatMessage[],preservePositions
       !next.aborted &&
       !next.plan &&
       !next.turnChanges &&
-      !next.userQuestion;
+      !next.userQuestion && !next.approval && !next.interactionHistory?.length;
     if (isEmptyShell && !preservePositions) {
       changed = true;
       continue;
@@ -734,6 +735,7 @@ export function migrateGuiChatMessage(m: LegacyGuiChatMessage): GuiChatMessage {
     'images',
     'approval',
     'userQuestion',
+    'interactionHistory',
     'plan',
     'error',
     'aborted',
@@ -914,6 +916,9 @@ export type GuiWorkerHistoryResponse = GuiWorkerHistory | (
 );
 
 /** Tail page returned by the GUI Worker history range protocol. */
+/** Survives IPC serialization of errors without depending on translated text. */
+export const GUI_HISTORY_BUSY = 'GUI_HISTORY_BUSY';
+
 export interface GuiWorkerHistoryPage extends Omit<GuiWorkerHistory, 'messages' | 'messagesUnchanged' | 'injections'> {
   injections?: GuiInjectionView[];
   metadataStatus?: GuiHistoryMetadataStatus;

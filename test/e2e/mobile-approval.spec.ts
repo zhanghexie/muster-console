@@ -7,12 +7,13 @@
 import { test, expect } from './fixtures/electron';
 
 test.describe.configure({ mode: 'serial' });
+test.use({ isolatedSandbox: true, isolateUserHome: true });
 
 test('GUI 会话审批卡可见且 respondApproval 通道可用', async ({ appCtx }) => {
   const { app, win } = appCtx;
 
   const created = await win.evaluate(async () => {
-    const meta = await (window as any).api.sessions.create({ runtime: 'pi', name: 'e2e手机审批' });
+    const meta = await (window as any).api.sessions.create({ runtime: 'pi', name: 'e2e手机审批', force: true });
     await (window as any).api.sessions.select(meta.id);
     return { sessionId: meta.id as string };
   });
@@ -39,7 +40,9 @@ test('GUI 会话审批卡可见且 respondApproval 通道可用', async ({ appCt
             approvalId: 'e2e-ap-1',
             toolCallId: 'e2e-tc-1',
             toolName: 'Bash',
-            input: { command: 'echo e2e' }
+            input: { command: 'echo e2e' },
+            deadlineAt: Date.now() + 60_000,
+            status: 'pending'
           },
           ts: Date.now()
         }
@@ -47,9 +50,12 @@ test('GUI 会话审批卡可见且 respondApproval 通道可用', async ({ appCt
     }
   );
 
-  const allow = win.locator('.ac-approval-allow');
+  const composer = win.locator('.agent-chat-composer-wrap');
+  const allow = composer.locator('.ac-approval-allow');
   await allow.waitFor({ state: 'visible', timeout: 15_000 });
-  await expect(win.locator('.ac-approval code')).toHaveText('Bash');
+  await expect(composer.locator('.ac-approval code')).toHaveText('Bash');
+  await expect(composer.getByRole('timer')).toBeVisible();
+  await expect(win.locator('.chat-list .ac-approval')).toHaveCount(0);
   await allow.click();
 
   const ipc = await win.evaluate(async (sid) => {

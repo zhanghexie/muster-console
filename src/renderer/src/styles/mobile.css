@@ -839,6 +839,17 @@ html.is-mobile .chat-surface-view .chat-input-row {
   padding: 0;
 }
 
+html.is-mobile .composer-requests :is(button, input) { min-height: 44px; }
+html.is-mobile .composer-request-content {
+  max-height: min(40dvh, var(--mobile-request-max-height, 40dvh), 20rem);
+}
+html.is-mobile .composer-request-content :is(input, textarea) { font-size: max(16px, var(--font-control)); }
+html.is-mobile .composer-request-content .ac-uq-actions {
+  position: sticky;
+  bottom: 0;
+  background: var(--surface-canvas);
+}
+
 html.is-mobile .chat-input-row {
   padding: 8px 6px;
   gap: 6px;

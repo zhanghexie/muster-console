@@ -44,6 +44,18 @@ const temp = fixture.path;
     sessions: { peek: id => id === 'worker' ? session : undefined, sessionScopeToken: () => token, isChatRuntime: () => true },
     agentSessions: { getWorkspaceContext: () => scope }, desktopMetadata: () => runtime };
   await assert.rejects(listDesktop(ctx), /authenticated workspace/);
+  const noDesktopInstruction = { ...ctx, desktopWindowList: async () => {
+    assert.fail('invalid observation parameters must not list windows');
+  }, desktopTurns: () => {
+    assert.fail('read-only metadata must not acquire a desktop activity');
+  } };
+  await runAsAgentSession('worker', async () => {
+    assert.equal((await listDesktop(noDesktopInstruction, { view: 'metadata' })).windows.ok, true);
+    await assert.rejects(desktopHost['desktop.look'](noDesktopInstruction, {}), /surfaceId.*action=list/);
+  });
+  await runAsAgentWorkspace('workspace', () => runAsSchedulerTool(async () => {
+    assert.equal((await listDesktop(noDesktopInstruction)).windows.ok, true);
+  }));
   await runAsAgentSession('worker', async () => {
     const listed = await listDesktop(ctx);
     if (process.platform === 'win32') {

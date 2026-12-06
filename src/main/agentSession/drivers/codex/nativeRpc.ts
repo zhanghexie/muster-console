@@ -14,7 +14,7 @@ import { CodexProcessSupervisor } from './processSupervisor';
 type Obj = Record<string, unknown>;
 const obj = (value: unknown): Obj => value && typeof value === 'object' && !Array.isArray(value) ? value as Obj : {};
 
-type Request = (method: string, params: Obj) => Promise<unknown>;
+type Request = (method: string, params?: Obj) => Promise<unknown>;
 
 export class CodexRpcError extends Error {
   constructor(message: string, readonly code: number | undefined) { super(message); }
@@ -77,7 +77,7 @@ export async function withCodexNativeRpc<T>(
     else request.resolve(message.result);
   };
   const onClose = (): void => fail('Codex 原生会话进程提前退出，结果可能未知');
-  const request = (method: string, params: Obj): Promise<unknown> => {
+  const request = (method: string, params?: Obj): Promise<unknown> => {
     const id = ++sequence;
     const result = new Promise<unknown>((resolve, reject) => {
       pending.set(id, { resolve, reject });

@@ -27,7 +27,7 @@
 背景缺口：Worker 运行中路由进入 `blocked`（`delivery-unknown` 等）时，会话停在「交付不确定」，但心跳守卫只覆盖 working/quiet，`isSessionStallEligible`/`sessionHasStalled` 明确排除 idle/blocked，于是调度永远收不到信号，只能等 15 分钟 heartbeat 或人工发现（一次 Git 颜色 Worker 就这样静默卡住）。修法不是放宽守卫把 blocked 伪装成停滞——那会污染心跳语义和去重状态——而是新增一条专属事件。
 
 - 入口唯一：`sessions.noteWorkerRoute()` 落库 `blocked` 后发一次；`workerRoute.ts` 的交付不确定、路由耗尽、`handlePtyExit` 三入口都走该漏斗，别处不得重复发。
-- 内容：会话 ID/名称、attempt、reason，以及一句说明（心跳守卫不覆盖 blocked，需调度确认重新派活/换档）。
+- 内容包含会话 ID、名称、attempt 和 reason。有已确认的服务商错误时带脱敏的 HTTP 状态、错误码和消息。可重试的 Core 原任务首轮拒绝附设置修正及 `host.sessions.recover({sessionId, retryInitialDelivery:true})` 入口。
 - 去重键：`worker_route_blocked:<ws>:<sid>:<attempt>`。同一 attempt 后到覆盖先到，重复 `noteWorkerRoute`/轮询不刷屏；新 attempt 天然重新武装；恢复成功进 running/idle 不再报；`sessionEventAllowed` 白名单拦掉隐藏、归档、非编排与 phase=done 会话（不再对已收口会话告警）。
 - 策略：`builtin.default` 已让它默认 wake，同时在 `POLICY_FLOOR` 显式登记——用户规则写 mute 也会被底线升级为 wake（`floorOverride`），与维度门红灯同档。
 - 该事件不刷新心跳活动（`enqueue` 的 touchActivity 缺省只对 phase/turn_end 生效），因此不会把「停在交付不确定」伪装成活跃会话。
@@ -57,6 +57,8 @@ awareness/dispatch.ts 匹配内置事实和已批准的自定义事件。默认�
 调度缺省订 pipeline.verdict 和 session.phase=needs_you；Worker 默认无订阅。默认集只播种一次，退订后不自动复活。调度事实订阅仍过 scheduler.policy：编排会话相位由 phase 事件覆盖，避免重复；手工会话相位可按用户规则静音。digest 通知存信但不单独唤醒，mute 不寄信。
 
 模型面订阅写入回执只返回本次新增的 `subscription`（含 ID 和归一化条件）或退订的 `id`，不附带整份订阅清单；可用 `host.events.list` 查询当前获授权的订阅。列表是查询时的当前状态，不是写入时的快照。跨会话订阅即使获批也不授予 Worker 读取目标其他订阅的权限。宿主内部调用仍保留原始结果。
+
+`events.list({subscriptionId})` 接受 `kinds` 和 `source` 创建的订阅 ID。它在已有事件日志上分页，保持订阅的工作区、来源、种类、路径和关键词过滤，也排除自己的发射。新 `kinds` 订阅记录起始序列，旧记录用订阅创建时间作为下界。读取单条内容使用列表返回的事件 ID，同样检查订阅有效范围。回溯只读，通知仍由原投递路径生成。
 
 自定义来源的 events.register/review/emit 保留 pending 审核、合法发射者和订阅资格。发现目录只说明可用入口，不提供审核权。旧 schedulerFactSink/enqueueFact 第二投递路径已删除。
 

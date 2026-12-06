@@ -31,10 +31,14 @@ export function assertToolArguments(
     validators.set(schema, validate);
   }
   if (!validate(value)) {
-    const details = ajv.errorsText((validate.errors ?? []).slice(0, 8), {
-      dataVar: 'params',
-      separator: '; '
-    });
+    const details = (validate.errors ?? []).slice(0, 8).map(error => {
+      const message = ajv.errorsText([error], { dataVar: 'params' });
+      if (error.keyword !== 'additionalProperties') return message;
+      const properties = error.instancePath === '' && schema.properties && typeof schema.properties === 'object'
+        ? Object.keys(schema.properties) : undefined;
+      const allowed = properties ? ` Valid fields: ${properties.join(', ') || '(none)'}.` : '';
+      return `${message} (unexpected field ${JSON.stringify(error.params.additionalProperty)}).${allowed}`;
+    }).join('; ');
     throw new Error(`Invalid parameters for ${toolName}: ${details}`);
   }
 }

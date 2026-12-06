@@ -1,8 +1,8 @@
-// Bundled offline snapshot from the published v1 reasoning catalog.
+// Bundled v1 reasoning catalog with verified entries for offline use.
 export default {
   "schemaVersion": 1,
-  "revision": "2026-11-19.1",
-  "updatedAt": "2026-11-19",
+  "revision": "2026-12-06.1",
+  "updatedAt": "2026-12-06",
   "models": [
     {
       "providerId": "deepseek",
@@ -99,6 +99,21 @@ export default {
         "https://help.aliyun.com/zh/model-studio/deepseek-api",
         "https://help.aliyun.com/zh/model-studio/token-plan-product-updates",
         "https://pi.dev/models/qwen-token-plan-cn/deepseek-v4-1-flash-1017"
+      ]
+    },
+    {
+      "providerId": "qwen-token-plan-cn",
+      "baseUrl": "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+      "protocol": "openai-completions",
+      "modelId": "glm-5.4",
+      "reasoning": {
+        "format": "qwen",
+        "effort": ["low", "high", "max"],
+        "canDisable": false
+      },
+      "sources": [
+        "https://help.aliyun.com/zh/model-studio/token-plan-personal-overview",
+        "https://help.aliyun.com/zh/model-studio/glm-zhipu"
       ]
     }
   ]

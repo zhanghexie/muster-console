@@ -41,7 +41,7 @@ function inlineKey({ path, line, side }: PrInlineDraft) {
   return JSON.stringify([path, line, side]);
 }
 
-export function PrReviewPanel({ scope, repository, number, login, active, markSeen, onClose }: {
+export function PrReviewPanel({ scope, repository, number, login, active, markSeen, onClose, onReconnect, reconnecting }: {
   scope: PrRepoScope;
   repository: string;
   number: number;
@@ -49,10 +49,12 @@ export function PrReviewPanel({ scope, repository, number, login, active, markSe
   active: boolean;
   markSeen: (pr: PrSummary) => void;
   onClose: () => void;
+  onReconnect?: () => void;
+  reconnecting?: boolean;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
-  const { detail, setDetail, loading, readFailed, error, setError, installUrl, setInstallUrl, pageBusy, setRefresh, activeRef, paginate } =
+  const { detail, setDetail, loading, readFailed, authFailed, error, setError, installUrl, setInstallUrl, pageBusy, setRefresh, activeRef, paginate } =
     usePrDetailResource(active, scope, number, busy, markSeen, t);
   const [notice, setNotice] = useState('');
   const [selected, setSelected] = useState<string[]>([]);
@@ -170,6 +172,7 @@ export function PrReviewPanel({ scope, repository, number, login, active, markSe
     </div>
     {error && <ErrorTip active={active} message={error} />}
     {error && installUrl && <button type="button" className="git-btn" onClick={() => link(installUrl)}>{t('在 GitHub 授权仓库')}</button>}
+    {error && authFailed && onReconnect && <button type="button" className="git-btn" onClick={onReconnect} disabled={reconnecting}>{t('重新连接 GitHub')}</button>}
     {notice && <p role="status" className="pr-notice">{notice}</p>}
     {!detail && loading && <p className="empty-hint" role="status">{t('正在读取 PR…')}</p>}
     {detail && <div className="pr-review-scroll">

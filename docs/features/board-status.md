@@ -61,7 +61,7 @@
 - **`done` 只属于模型（或 LLM 兜底），且盖过工具链 hook active**：Cursor 每条 shell / `preToolUse` 都会报 `active`；若 active 盖过 done，Worker 刚 `POST phase=done` 就会被 `afterShellExecution` 打回「工作中」。hook 的 idle **不覆盖** 已完成（否则 Claude Stop 会把看板「已完成」打回空闲）。新一轮用户提问（`user-prompt-submit` / `gui-turn-start`）或显式启动新的任务回合（`clearDonePhase`）才清掉 `done`。
 - **用户手动标记（source=user）最高权威**：普通模型/LLM 状态信号不能覆盖用户完成标记。用户可右键取消；实际新回合会撤销完成标记并保留验收账本。
 - 输出启发式保留：750ms 内恢复输出进入 working；无执行事实且 working 静默满 30s 降为 quiet。明确 idle/stop 才判空闲。GUI 宿主回合与 `shell-start/end` 在途工具不按 5 分钟过期；无 id 的旧 shell hook 使用配对计数，Stop 清空执行事实。重启清执行事实，并用 runtimeStartedAt 重新计算无信号宽限。
-- 新回合清掉所有旧 `done`，以及非 `user` 来源的旧 `idle` / `needs_you`。工具噪声保留 `done`。activity、phase、lifecycle 一次性发布，连续同 lifecycle 的信号也广播。
+- 用户开启新回合时清掉所有旧 `done`，以及非 `user` 来源的旧 `idle` / `needs_you`。人工输入提前解除模型的 `needs_you` 时一并清理旧胶囊和验收延后标记。GUI 宿主收信提醒只更新时间和执行状态，保留看板阶段和胶囊。activity、phase、lifecycle 一次性发布，连续同 lifecycle 的信号也广播。
 
 ---
 

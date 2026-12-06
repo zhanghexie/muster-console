@@ -10,6 +10,7 @@ import type { WorkflowRuntime, WorkflowWorkerOutputOwner } from '../../workflow/
 import { buildHumanAskMapped, describeWorkflowRun, humanAnswerFromOutcome } from '../../../shared/workflow';
 import { hasWorkflowOutputProtocol } from '../../../shared/workflowOutputTools';
 import { t } from '../../../shared/i18n';
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../shared/humanInteraction';
 import { resolveToolActor } from './actors';
 
 function requireWorkflowRuntime(): WorkflowRuntime {
@@ -71,10 +72,10 @@ export const workflowHost = {
   'workflow.validate': (ctx: AppContext, args: { name?: string; workspaceId?: string }) =>
     requireScheduler().validate(wsOf(ctx, args?.workspaceId), str(args?.name)),
 
-  'workflow.start': async (ctx: AppContext, args: { name?: string; args?: unknown; workspaceId?: string }) => {
+  'workflow.start': async (ctx: AppContext, args: { name?: string; args?: unknown; workspaceId?: string }, opts?: { signal?: AbortSignal }) => {
     const rt = requireScheduler();
     const params = args?.args && typeof args.args === 'object' && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};
-    const rec = await rt.startRun(wsOf(ctx, args?.workspaceId), str(args?.name), params);
+    const rec = await rt.startRun(wsOf(ctx, args?.workspaceId), str(args?.name), params, { signal: opts?.signal });
     return { ...describeWorkflowRun(rec, Date.now(), { logTail: 0 }), note: t('已启动；进度与待答问题会以编排事件送来，不必轮询') };
   },
 
@@ -101,6 +102,7 @@ export const workflowHost = {
     const { name, ask } = rt.pendingHumanAsk(ws, runId);
     if (!ctx.orchestrator) throw new Error(t('调度会话未就绪'));
     const outcome = await ctx.orchestrator.requestUserQuestion(buildHumanAskMapped(name, ask), ws);
+    if (outcome.kind === 'timedOut') throw new Error(HUMAN_RESPONSE_TIMEOUT_MESSAGE);
     const r = humanAnswerFromOutcome(outcome, ask);
     if (!r.ok) {
       return { ok: false, runId, note: t('用户没有作答（卡片被取消、空提交或回合结束），问题仍挂着，之后可再调 workflow.askHuman') };

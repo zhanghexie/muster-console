@@ -1,6 +1,6 @@
 # Muster Console 发版手册
 
-适用仓库是 `zhanghexie/muster-console`。公开安装包和更新元数据由 [GitHub Releases](https://github.com/zhanghexie/muster-console/releases) 提供。`release-quality` 在 Actions 内完成构建、校验、上传和公开发布。安装包在 GitHub runner 和 GitHub 服务之间流转。
+适用仓库是 `zhanghexie/muster-console`。公开安装包和更新元数据由 [GitHub Releases](https://github.com/zhanghexie/muster-console/releases) 提供。`release-quality` 在 Actions 内完成构建、校验、上传和公开发布。安装包在 GitHub runner 和 GitHub 服务之间流转。常规发布把 Windows、macOS、Linux 和 Android 安装包放在同一个 Release。桌面端紧急修复可显式启用 `desktop_only`。
 
 ## Agent 如何执行用户指令
 
@@ -69,7 +69,7 @@ Beta 以之前已公开、离本轮最近的版本为对比基线。正式版以
 
 ## 3. 启动同一次构建和公开发布
 
-前置条件是下面的工作流已合入远端 `main` 且当前帐号能触发它。现行发布配置用 Windows `unsigned`、macOS `self-signed`。获得并配置 Windows 证书后才按实际发布请求改用 `signed`。两种 Mac 架构继续使用现有发布证书。Linux 同时构建 AppImage 和 deb。 [签名配置与迁移](auto-update.md#macos-发布签名)
+前置条件是下面的工作流已合入远端 `main` 且当前帐号能触发它。现行发布配置用 Windows `unsigned`、macOS `self-signed`。获得并配置 Windows 证书后才按实际发布请求改用 `signed`。两种 Mac 架构继续使用现有发布证书。Linux 同时构建 AppImage 和 deb。Android APK 和更新清单使用已公开 Android Beta 的 RSA 证书。Actions 可配置同一身份的 `ANDROID_CSC_LINK` 和 `ANDROID_CSC_KEY_PASSWORD`，分别保存 Base64 PKCS#12 与密码。两项均未设置时沿用现有 macOS 签名凭据。Android 使用仓库中的公钥证书核验实际签名。 [签名配置与迁移](auto-update.md#macos-发布签名)
 
 把示例里的版本、渠道和说明文件替换成本次实际值。默认 Beta 用 `beta`，正式版用 `stable`。`RELEASE_SOURCE_BETA` 仅在用户明确给了 Beta 标签时填写。默认晋升使用 workflow 检查时最新公开的 Beta。
 
@@ -90,6 +90,7 @@ node --input-type=module -e '
     windows_signing: "unsigned",
     mac_signing: "self-signed",
     publish_release: true,
+    desktop_only: false,
     release_channel: env.RELEASE_CHANNEL,
     release_tag: env.RELEASE_TAG,
     release_commit: env.RELEASE_COMMIT,
@@ -111,12 +112,13 @@ gh run watch "$release_run_id" --repo "$GITHUB_REPOSITORY" --exit-status
 
 ## 4. Actions 发布链路和验收
 
-1. `quality` 验证 `main` 的 SHA、包版本、发布说明、版本顺序，以及正式版的 Beta 来源。三平台常规检查和类型检查通过后，`package` 构建 Windows NSIS、macOS Intel 和 Apple Silicon、Linux x64 AppImage 和 deb。
-2. 构建沿用原有安装包冒烟、签名和两版本升级检查。Windows 跑安装包冒烟，macOS 双架构和 Linux 两种包型跑真实升级夹具。系统授权界面、不同真机和其它未被 runner 覆盖的环境按改动内容单独说明。
-3. `release-artifact` 校验四路产物的 SHA-512，合成更新元数据，生成 SHA-256 的 `release-manifest.json`。仅把清单列出的安装包、blockmap、三个 `latest*.yml` 和清单本身送给发布任务。展开的应用、诊断日志和分架构的原始元数据留在 Actions。
-4. `publish-release` 在 GitHub 上创建草稿并上传文件，逐个核对 GitHub 回报的大小与 SHA-256。资产齐全后，创建或核对指向构建 SHA 的标签，再公开草稿。Beta 作为预发布，正式版设为 GitHub 的 Latest Release。公开写权限只在这个 job 使用。 [工作流](../../.github/workflows/release-quality.yml) · [上传脚本](../../scripts/publish-github-release.mjs)
+1. 质量范围任务先验证发布请求中的 `main` SHA、包版本、发布说明、版本顺序和正式版的 Beta 来源。它查找该 SHA 的 `main` 推送检查，以该次检查记录的比较基线选测试。仍在运行的相关检查最多等待四分钟，随后复用已成功的 job 并补跑缺项。缺少基线记录时，从最近一个已公开且在本次提交历史中的桌面版本比较，首次发布可从上一提交比较。验证分支使用与 `dev` 或 `main` 的共同祖先。Actions 摘要列出基线、已有检查的运行和本次计划执行的检查。PR 上的三平台必需检查先构建应用，再运行会读取 `out/` 的 Electron 回归和其他质量测试。
+2. 桌面质量检查通过后，Windows NSIS、macOS Intel 和 Apple Silicon、Linux x64 AppImage 和 deb 各走一条打包路径。每条路径单独上传包含展开应用的 `smoke-app-*` 归档和包含安装包、blockmap、更新元数据的 `release-input-*`。冒烟只取对应架构的应用归档，Linux 分别跑 X11 和 Wayland。macOS 双架构和 Linux 两种包型的升级夹具与打包并行，Windows 冒烟启动已打包的应用。
+3. 联合发布的 `package-android` 在移动端检查通过后从同一提交构建 APK，与桌面检查和打包并行。它执行原生更新测试，核对签名、应用 ID、版本码、GitHub 仓库配置、四种 ABI 和 16 KiB 对齐。Android 版本码为此工作流的运行序号加一，已发布的手动安装版占用版本码 1。Release 记录 Android 版本码，发布校验拒绝旧运行覆盖新版本。系统授权和网络等真机验证按实际结果记录。
+4. `release-artifact` 等待桌面打包、冒烟、升级检查和选中的移动端结果。它下载各平台的 `release-input-*` 和已选 Android 更新资产，分别核对安装包和更新元数据，生成 SHA-256 的 `release-manifest.json`。发布任务接收清单内的安装包、blockmap、三个 `latest*.yml` 和 `android-update.jws`。桌面紧急发布选择 `desktop_only` 后，发布清单只列桌面文件。
+5. `publish-release` 在 GitHub 上创建草稿并上传文件，逐个核对 GitHub 回报的大小与 SHA-256。资产齐全后，创建或核对指向构建 SHA 的标签，再公开草稿。Beta 作为预发布，正式版设为 GitHub 的 Latest Release。公开写权限只在这个 job 使用。 [工作流](../../.github/workflows/release-quality.yml) · [桌面平台任务](../../.github/workflows/release-desktop-target.yml) · [上传脚本](../../scripts/publish-github-release.mjs)
 
-确认整个 run 成功后核对 GitHub。确认 Release 公开、发布类型正确、标签指向这次 `main` SHA，发布说明与资产齐全。当前清单有 14 个公开文件。正式版查询仓库的 `releases/latest`，应返回新正式标签。Beta 发布后核对稳定渠道，已有正式版时应返回原正式标签，首次 Beta 时该接口应返回无正式版。回报版本、发布链接、运行链接、验收范围和仍待真机验证的项目。
+确认整个 run 成功后核对 GitHub。确认 Release 公开、发布类型正确、标签指向这次 `main` SHA，发布说明与资产齐全。联合发布有 16 个公开文件，桌面单独发布有 14 个。正式版查询仓库的 `releases/latest`，应返回新正式标签。Beta 发布后核对稳定渠道，已有正式版时应返回原正式标签，首次 Beta 时该接口应返回无正式版。回报版本、发布链接、运行链接、验收范围和仍待真机验证的项目。首个支持 GitHub 更新的 Android 包需要从 GitHub 手动覆盖安装一次，之后从 App 的「应用更新」检查新版。
 
 ```sh
 gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
@@ -128,8 +130,11 @@ gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name
 ## 5. 失败和重试
 
 - **本地检查、合并或 CI 质量检查失败**时先诊断，定向修改并复跑。本次发布预期的 SHA 改变时，重新计算或核对标签和说明，触发带新 SHA 的运行。
+- **下载遇到临时网络故障**时，发布 Action 的 `npm ci` 和固定驱动下载会按错误码暂停 4 秒和 12 秒，最多再尝试两次。固定驱动每次用独立临时文件，最终文件仍须通过长度、SHA-256 和来源校验。包缺失、校验失败或安装脚本错误直接报错。
+- **DMG 卸载卷忙**时，Action 再校验本次已构建应用的代码签名，暂停 5 秒，然后用 `--prepackaged` 再尝试一次生成安装包及更新 ZIP。构建、签名和其它 DMG 错误直接报错。
+- **某个平台打包或冒烟失败**时重跑失败的 job，由同一运行继续使用成功任务保留的产物。Android 和桌面各自有独立构建任务。`publish_release=false` 可跑验证构建。若同时关闭 `signed_release`，Android 会使用临时测试签名验证整条打包链路。
 - **仅发布 job 失败**时，先用 `gh run view "$release_run_id" --log-failed` 和相同标签的 Release 确认状态。如果资产的原 Actions bundle 仍可用，执行 `gh run rerun "$release_run_id" --failed`，继续等待同一个运行。它识别由该运行创建的草稿，跳过已校验一致的上传文件，并重传 GitHub 的失败占位资产。
 - **标签指向别的提交、草稿属于其它运行、已上传文件校验不一致**时，核对实际归属和发布状态。原运行可重跑就从原运行恢复。原运行的产物已过期或新构建字节不一致时，用新的 Beta 序号重新出包。正式版的重建需要先解决旧草稿或标签的占用。公开版本作为不可变记录，用更高版本交付修复。
 - **发布请求返回失败但 Release 已经公开**时，先核对标签、资产和渠道。满足全部验收项即可报告已发布。任何需要清理或修正 GitHub 已公开记录的操作都按明确的用户指令处理。
 
-本地验证发布逻辑可运行 `node test/run.mjs release-publication release-artifacts release-signing-env packaging-file-filters`。测试使用隔离 Git 仓库和 GitHub API 模拟，不创建公开 Release。平台安装路径、升级验证及签名边界见 [自动更新](auto-update.md)。
+本地验证运行 `node --test scripts/ci-test-scope.test.mjs` 和 `node test/run.mjs release-publication release-artifacts release-signing-env release-build-retry desktop-driver-preparation packaging-file-filters`。测试使用隔离 Git 仓库和 GitHub API 模拟。验证 Actions 打包时在目标分支手动运行 `release-quality`，同时关闭 `signed_release` 与 `publish_release`。保留 `quality_only=false` 可执行安装包、升级夹具和冒烟，保留 `desktop_only=false` 可验证 Android 合发。平台安装路径、升级验证及签名边界见 [自动更新](auto-update.md)。

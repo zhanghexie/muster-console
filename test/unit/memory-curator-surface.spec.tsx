@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createMemoryCuratorSurface } from '../../src/renderer/src/chatSurface/memoryCuratorSurface';
 import type { MemoryCuratorApi, MemoryCuratorSnapshot } from '../../src/shared/memoryCurator';
 import { applyLocaleSetting } from '../../src/shared/i18n';
+import { ensureOrchestratorHistory } from '../../src/renderer/src/chatSurface/orchestratorSurface';
+import { currentApiMock } from './helpers/api-mock';
+import { waitFor } from '@testing-library/react';
 
 function snapshot(patch: Partial<MemoryCuratorSnapshot> = {}): MemoryCuratorSnapshot {
   return { workspaceId: 'curator-a', sessionId: 'curator-session', generation: 1, status: 'idle', paused: false,
@@ -144,4 +147,21 @@ describe('专用记忆会话适配器', () => {
     expect(surface.getSnapshot().historyError).toBeUndefined();
     detach();
   });
+});
+
+it('keeps the curator model label and picker on Core when the scheduler uses an external Harness', async () => {
+  currentApiMock().override('chat.context', async () => ({
+    modelName: 'External model', modelId: 'external', tokens: null, percent: null, contextWindow: null,
+    harness: { harnessId: 'deepseek', runtimeId: 'acp', acpPresetId: 'deepseek', surface: 'gui' }
+  }));
+  const { api, surface } = fixture();
+  vi.mocked(api.state).mockResolvedValue(snapshot({ model: { providerId: 'local', modelId: 'curator-core', name: 'Core model' } }));
+  ensureOrchestratorHistory('curator-a');
+  const detach = surface.attach();
+  try {
+    await waitFor(() => expect(surface.getSnapshot().status).toMatchObject({
+      harness: { runtimeId: 'pi' }, modelId: 'curator-core', modelLabel: 'Core model'
+    }));
+    expect(surface.caps.modelPickerTarget).toEqual({ dispatch: { workspaceId: 'curator-a' } });
+  } finally { detach(); surface.dispose(); }
 });

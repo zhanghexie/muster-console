@@ -8,7 +8,7 @@ const questionProperties = CURSOR_ASK_QUESTION_SCHEMA.properties as Record<strin
 /** Staged definitions only. Register atomically with the global host.* migration. */
 export const HOST_ASK_DEF: ToolDef = {
   name: 'host.ask', dangerous: false,
-  description: 'Ask for a confirmation, text or structured choice. Cancellation and refusal are not consent.',
+  description: 'Ask for a confirmation, text or structured choice. The user responds in the session composer. A missed request returns a timeout error within 15 minutes.',
   parameters: {
     type: 'object',
     properties: { kind: { type: 'string', enum: ['confirm', 'text', 'choice'] }, title: { type: 'string' },

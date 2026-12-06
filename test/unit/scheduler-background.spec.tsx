@@ -40,7 +40,9 @@ describe('调度后台活动', () => {
     </StoreProvider>);
     await screen.findByText(previous.content);
     act(() => api.emit('agent:message', { workspaceId, ...message }));
-    expect(await screen.findByText('处理中…')).not.toBeNull();
+    const waitingBubble = (await screen.findByText('处理中…')).closest('.is-scheduler-reply .chat-text');
+    expect(waitingBubble).not.toBeNull();
+    expect(waitingBubble?.classList.contains('is-streaming')).toBe(false);
     expect(container.querySelector('.chat-surface-view .tool-call-group, .chat-surface-view .turn-fold')).toBeNull();
     expect(container.querySelector('section .tool-call-group')).not.toBeNull();
     expect(container.querySelector('section .is-scheduler-reply')).toBeNull();
@@ -48,7 +50,7 @@ describe('调度后台活动', () => {
       ...message.parts, { kind: 'text' as const, text: '你好，已安排。' }
     ] };
     act(() => api.emit('agent:done', { workspaceId, message: reply }));
-    expect((await screen.findByText(reply.content)).closest('.is-scheduler-reply .chat-text')).not.toBeNull();
+    expect((await screen.findByText(reply.content)).closest('.is-scheduler-reply .chat-text')).toBe(waitingBubble);
     expect(screen.queryByText('处理中…')).toBeNull();
     expect(container.querySelector('.chat-surface-view .tool-call-group, .chat-surface-view .turn-fold')).toBeNull();
   });
@@ -71,10 +73,12 @@ describe('调度后台活动', () => {
     const second = '已经核对完了。';
     const start: ChatMessage = { id: 'joined-live', role: 'assistant', content: '', createdAt: 3 };
     act(() => api.emit('agent:message', { workspaceId, ...start }));
+    const waitingBubble = screen.getByText('处理中…').closest('.chat-text');
     now += STREAM_REMAP_THROTTLE_MS;
     act(() => api.emit('agent:token', { workspaceId, messageId: start.id, token: first, partIndex: 0 }));
     const bubble = (await screen.findByText(first)).closest('.chat-text');
-    expect(bubble).not.toBeNull();
+    expect(bubble).toBe(waitingBubble);
+    expect(screen.queryByText('处理中…')).toBeNull();
     // The foreground event stream omits the call but retains both text part indices.
     now += STREAM_REMAP_THROTTLE_MS;
     act(() => api.emit('agent:token', { workspaceId, messageId: start.id, token: second, partIndex: 1 }));
@@ -130,7 +134,10 @@ describe('调度后台活动', () => {
     const stop = await screen.findByRole('button', { name: '停止后台处理' });
     expect(stop.title).toContain('排队');
     expect(stop.title).toContain('Enter 加入自动队列');
-    expect(view.container.querySelector('.composer-scheduler-activity')).toBeNull();
+    const status = view.container.querySelector('.chat-list .scheduler-background-turn');
+    expect(status?.textContent ?? '').toContain('调度正在后台处理');
+    expect(status?.textContent ?? '').toContain('新消息会排队');
+    expect(view.container.querySelector('.agent-composer .scheduler-background-turn')).toBeNull();
     const editor = screen.getByRole('textbox');
     expect(editor.getAttribute('aria-placeholder')).toMatch(/后台.*排队/);
     expect(editor.getAttribute('data-placeholder')).toBe(editor.getAttribute('aria-placeholder'));
@@ -138,6 +145,7 @@ describe('调度后台活动', () => {
     expect(api.mockOf('chat.stop')).toHaveBeenCalledWith(workspaceId);
     editor.textContent = '我还没发送的草稿';
     fireEvent.input(editor);
+    expect(status?.textContent).toContain('新消息会排队');
     await waitFor(() => expect(screen.getByTestId('preview').textContent).toBe(previous.content));
     const msg = { ...previous, id: 'public', content: '需要确认下一阶段', createdAt: 3, finishedAt: 4 };
     act(() => api.emit('agent:message', { workspaceId, ...msg }));
@@ -157,6 +165,44 @@ describe('调度后台活动', () => {
     fireEvent.click(foregroundStop);
     expect(api.mockOf('chat.stop')).toHaveBeenCalledTimes(2);
     expect(api.mockOf('chat.stop')).toHaveBeenLastCalledWith(workspaceId);
+  });
+
+  it('在聊天流中按需展开当前后台轮，复用普通会话工具卡，旧回合随即消失', async ({ onTestFinished }) => {
+    setInteractionPreferences({ motion: 'reduced' });
+    onTestFinished(() => act(() => setInteractionPreferences({ motion: 'system' })));
+    const workspaceId = 'scheduler-activity-details';
+    const api = currentApiMock();
+    const surface = getOrchestratorSurface(workspaceId);
+    api.override('chat.state', async (_workspaceId, turnId) => ({
+      busy: true, schedulerBackground: true, schedulerBackgroundTurnId: 'first',
+      ...(turnId === 'first' ? { backgroundMessage: {
+        id: turnId, role: 'assistant', createdAt: 3, content: '后台回合的正文',
+        parts: [{ kind: 'tool', toolCall: { id: 'read', name: 'read', status: 'ok', arguments: '{"path":"docs/first.md"}', result: '文件正文' } },
+          { kind: 'text', text: '后台回合的正文' }]
+      } } : {})
+    }));
+    ensureOrchestratorHistory(workspaceId);
+    const { container } = render(<StoreProvider><ChatSurfaceView surface={surface} workspaceId={workspaceId} findEnabled={false} /></StoreProvider>);
+    const label = await screen.findByText('调度正在后台处理');
+    const firstTurn = label.closest('details');
+    expect(firstTurn?.open).toBe(false);
+    expect(api.mockOf('chat.state')).not.toHaveBeenCalledWith(workspaceId, 'first');
+    expect(screen.queryByText('后台回合的正文')).toBeNull();
+    fireEvent.click(label);
+    expect(await screen.findByText('后台回合的正文')).not.toBeNull();
+    fireEvent.click(firstTurn!.querySelector('.tool-call-group-details > summary')!);
+    expect(firstTurn?.querySelector('.tool-call-group .tool-card.tool-lite')).not.toBeNull();
+    expect(api.mockOf('chat.state')).toHaveBeenCalledWith(workspaceId, 'first');
+    act(() => {
+      api.emit('agent:schedulerBackground', { workspaceId, schedulerBackground: false });
+      api.emit('agent:schedulerBackground', { workspaceId, schedulerBackground: true, turnId: 'second' });
+    });
+    expect(firstTurn?.isConnected).toBe(false);
+    expect(container.querySelector<HTMLDetailsElement>('.scheduler-background-turn')?.open).toBe(false);
+    expect(screen.queryByText('后台回合的正文')).toBeNull();
+    expect(api.mockOf('chat.state')).not.toHaveBeenCalledWith(workspaceId, 'second');
+    act(() => api.emit('agent:schedulerBackground', { workspaceId, schedulerBackground: false }));
+    expect(screen.queryByText('调度正在后台处理')).toBeNull();
   });
 
   it('后台保留提问、自定义占位和禁用输入的语义', async () => {

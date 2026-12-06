@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { activateDirectRelease, buildDirectRelease, directBuildCommands, directBuildEnvironment, planDirectRelease, readSignedRelease, verifyDirectRelease } from './android-direct-release.mjs';
 import { androidReleaseHttpsFixture } from './android-release-https-fixture.mjs';
-import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkElfAlignment, verifyApkRuntime, verifyApkUpdateChannels } from './android-release.mjs';
+import { manifestHeader, parseReleaseOptions, readApkUpdateChannel, readVerifiedApkInfo, verifyApkElfAlignment, verifyApkRuntime, verifyApkGitHubRepository, verifyApkUpdateChannels } from './android-release.mjs';
 import { stageAndroidOriginAsset } from './android-release-origin.mjs';
 
 const fingerprint = 'ab'.repeat(32);
@@ -72,6 +72,17 @@ test('two-channel builds require the signed APK to embed the exact stable and Be
   assert.throws(() => verifyApkUpdateChannels(stable, channelUrl, betaChannelUrl), /planned direct update URLs/);
   assert.throws(() => verifyApkUpdateChannels(stable + beta + beta, channelUrl, betaChannelUrl), /planned direct update URLs/);
   assert.throws(() => verifyApkUpdateChannels(stable + beta, channelUrl, channelUrl), /planned direct update URLs/);
+});
+
+test('GitHub APK metadata identifies only the configured repository', () => {
+  const app = '    E: application (line=80)\n';
+  const repository = 'zhanghexie/muster-console';
+  const github = androidUpdateMetadata().replace('updater.RELEASE_URL', 'updater.GITHUB_REPOSITORY').replace(channelUrl, repository);
+  assert.doesNotThrow(() => verifyApkGitHubRepository(app + github, repository));
+  assert.throws(() => verifyApkGitHubRepository(app, repository), /planned GitHub/);
+  assert.throws(() => verifyApkGitHubRepository(app + github, 'other/muster-console'), /planned GitHub/);
+  assert.throws(() => verifyApkGitHubRepository(app + github + '\n' + github, repository), /planned GitHub/);
+  assert.throws(() => verifyApkGitHubRepository(app + github + '\n' + androidUpdateMetadata(), repository), /direct update URLs/);
 });
 
 test('direct release rejects development APKs and APKs missing the native runtime or private installer', () => {
@@ -176,6 +187,7 @@ test('release verification rejects unauthentic, externally directed and noncanon
 test('isolated build uses the authenticated plan and ignores stale build-version and channel environment', async () => {
   const plan = await planDirectRelease({ url: channelUrl, trust, versionName: '0.2.0', first: true });
   const env = {
+    MUSTER_ANDROID_UPDATE_GITHUB_REPOSITORY: 'another/app',
     MUSTER_ANDROID_UPDATE_URL: 'https://old.test/latest.jws',
     MUSTER_ANDROID_BETA_UPDATE_URL: 'https://old.test/beta.jws',
     MUSTER_ANDROID_VERSION_CODE: '33',
@@ -185,6 +197,7 @@ test('isolated build uses the authenticated plan and ignores stale build-version
     MUSTER_ANDROID_KEY_ALIAS: 'test-alias',
   };
   const buildEnv = directBuildEnvironment(plan, trust, env, true);
+  assert.equal(buildEnv.MUSTER_ANDROID_UPDATE_GITHUB_REPOSITORY, '');
   assert.equal(buildEnv.MUSTER_ANDROID_UPDATE_URL, channelUrl);
   assert.equal(buildEnv.MUSTER_ANDROID_BETA_UPDATE_URL, '');
   assert.equal(buildEnv.MUSTER_ANDROID_VERSION_CODE, '1');

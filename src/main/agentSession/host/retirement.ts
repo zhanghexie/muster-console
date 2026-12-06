@@ -1,6 +1,7 @@
 import type { GuiRuntimeConnection } from '../types';
 import type { HostCore, SessionEntry } from './internal';
 import { publishNativeConfig } from './nativeConfigState';
+import { t } from '../../../shared/i18n';
 
 type Retirement = { ok: true } | { ok: false; error: string };
 
@@ -111,6 +112,25 @@ export function assertMaterializationReady(host:HostCore,sessionId:string):void 
   throw new ConnectionCleanupError(state.pending
     ? '上次会话的资源仍在清理，请稍后重试'
     : `上次会话的资源清理失败，已停止重新恢复；请检查诊断并重启工作台：${state.error}`);
+}
+
+/** An admitted foreground send may wait for the existing owner without releasing its barrier. */
+export function waitForMaterialization(host: HostCore, sessionId: string, signal: AbortSignal): Promise<void> | undefined {
+  const writer = projections.get(host)?.get(sessionId);
+  const auxiliary = auxiliaryByHost.get(host)?.get(sessionId);
+  if (writer && !writer.pending) assertMaterializationReady(host, sessionId);
+  if (!writer && !auxiliary) return undefined;
+  const deadline = AbortSignal.timeout(4000);
+  const waiting = AbortSignal.any([signal, deadline]);
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.aborted ? signal.reason : new Error(t('会话仍在准备，请重试发送。')));
+    if (waiting.aborted) { cancel(); return; }
+    waiting.addEventListener('abort', cancel, { once: true });
+    void retirementBarrier(host, sessionId).then(() => {
+      waiting.throwIfAborted();
+      assertMaterializationReady(host, sessionId);
+    }).then(resolve, reject).finally(() => waiting.removeEventListener('abort', cancel));
+  });
 }
 
 /** Capture this before creating a new connecting promise to avoid a self-wait. */

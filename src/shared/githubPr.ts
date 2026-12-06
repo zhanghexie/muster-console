@@ -161,7 +161,7 @@ export interface PrApi {
   appSetup(): Promise<PrResult<GitHubAppSetup>>;
   configureApp(input: GitHubAppInput | null): Promise<PrResult<GitHubConnection>>;
   connection(): Promise<PrResult<GitHubConnection>>;
-  authorize(): Promise<PrResult<GitHubConnection>>;
+  authorize(reconnect?: boolean): Promise<PrResult<GitHubConnection>>;
   disconnect(): Promise<PrResult<GitHubConnection>>;
   repository(scope: PrRepoScope): Promise<PrResult<PrRepository>>;
   list(scope: PrRepoScope, filter: PrFilter, cursor?: string): Promise<PrResult<{ prs: PrSummary[]; cursor: string | null }>>;

@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { t } from '../../shared/i18n';
 import { normalizePiBaseUrl } from '../../shared/piCatalog';
-import type { ProviderModelCatalogRequest, ProviderModelCatalogSnapshot } from '../../shared/providerModelCatalog';
+import { parseProviderReasoningEffort, type ProviderModelCatalogRequest, type ProviderModelCatalogSnapshot } from '../../shared/providerModelCatalog';
 import { writeJsonAtomicSync } from '../atomicJson';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
+import { readCatalogBody, readCatalogText } from './coreReasoningCatalog';
 
 const TIMEOUT_MS = 12_000;
 const MAX_PAGES = 100;
@@ -12,6 +13,10 @@ const MAX_MODELS = 20_000;
 type Row = Record<string, unknown>;
 const record = (value: unknown): Row | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Row : null;
 const positive = (value: unknown): number | undefined => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+
+export class ProviderModelCatalogHttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
 
 function endpoint(args: ProviderModelCatalogRequest): { url: URL; headers: Record<string, string>; google: boolean } {
   const base = args.baseUrl.trim().replace(/\/+$/, '');
@@ -45,22 +50,26 @@ function endpoint(args: ProviderModelCatalogRequest): { url: URL; headers: Recor
 }
 
 /** Read-only server request; only a complete, validated listing may replace a cache. */
-export async function fetchProviderModelCatalog(args: ProviderModelCatalogRequest): Promise<ProviderModelCatalogSnapshot> {
+export async function fetchProviderModelCatalog(args: ProviderModelCatalogRequest, signal?: AbortSignal, request = fetch): Promise<ProviderModelCatalogSnapshot> {
   const { url, headers, google } = endpoint(args);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const models = new Map<string, ProviderModelCatalogSnapshot['models'][number]>();
   const cursors = new Set<string>();
   try {
     for (let page = 0; page < MAX_PAGES; page++) {
-      const response = await fetch(url, { headers, signal: controller.signal, redirect: 'error', cache: 'no-store' });
+      const response = await request(url, { headers, signal: requestSignal, credentials: 'omit', redirect: 'error', cache: 'no-store' });
       if (!response.ok) {
-        if ([404, 405, 501].includes(response.status)) throw new Error(t('服务商未提供模型列表接口（HTTP {{status}}），请手动添加模型。', { status: response.status }));
-        const body = (await response.text()).slice(0, 300);
-        const safeBody = args.apiKey.trim() ? body.split(args.apiKey.trim()).join('***') : body;
-        throw new Error(`HTTP ${response.status}: ${safeBody || response.statusText}`);
+        if ([404, 405, 501].includes(response.status)) {
+          void response.body?.cancel().catch(() => {});
+          throw new ProviderModelCatalogHttpError(response.status, t('服务商未提供模型列表接口（HTTP {{status}}），请手动添加模型。', { status: response.status }));
+        }
+        const body = await readCatalogText(response, 16 * 1024).catch(() => '');
+        const safeBody = (args.apiKey.trim() ? body.split(args.apiKey.trim()).join('***') : body).slice(0, 300);
+        throw new ProviderModelCatalogHttpError(response.status, `HTTP ${response.status}: ${safeBody || response.statusText}`);
       }
-      const data = record(await response.json());
+      const data = record(await readCatalogBody(response, 8 * 1024 * 1024));
       const rows = data?.[google ? 'models' : 'data'];
       // Google's REST JSON omits empty repeated fields. An empty object is a valid empty list.
       if (!data || (!Array.isArray(rows) && !(google && rows === undefined && !data.error))) throw new Error(t('服务商返回的模型列表格式无效，已保留原目录。'));
@@ -77,10 +86,10 @@ export async function fetchProviderModelCatalog(args: ProviderModelCatalogReques
           ? row.input_modalities.filter(value => value === 'text' || value === 'image') as ('text' | 'image')[]
           : undefined;
         const effort = record(row.effort);
-        const reasoning = Array.isArray(effort?.supported_levels) && effort.supported_levels.length > 0;
+        const reasoningEffort = parseProviderReasoningEffort(effort?.supported_levels, effort?.default_level);
         models.set(id, { id, ...(typeof name === 'string' && name !== rawId ? { name } : {}),
           ...(contextWindow ? { contextWindow } : {}), ...(maxTokens ? { maxTokens } : {}),
-          ...(input?.length ? { input } : {}), ...(reasoning ? { reasoning } : {}) });
+          ...(input?.length ? { input } : {}), ...(reasoningEffort ? { reasoning: true, reasoningEffort } : {}) });
         if (models.size > MAX_MODELS) throw new Error(t('模型目录过大或分页异常，已保留原目录。'));
       }
       const cursor = google ? data.nextPageToken : data.has_more === true ? data.last_id : undefined;

@@ -19,6 +19,10 @@ export interface WorkerDeliveryState {
   workflowOutput?: { runId: string; nodeId: string; attemptId: string };
 }
 
+export function workerTaskMessageId(sessionId: string): string {
+  return `worker-task-${sessionId}`;
+}
+
 export function workflowWorkerDeliveryId(runId: string, attemptId: string): string {
   return `workflow:${runId}:${attemptId}`;
 }

@@ -121,12 +121,14 @@ export function useDetailLoadingIndicator(pending: boolean) {
   return pending && visible;
 }
 
-export function MotionPanel({ open, children, style }: { open: boolean; children: ReactNode; style?: StyleProp<ViewStyle> }) {
+export function MotionPanel({ open, children, style, keepMounted = false }: {
+  open: boolean; children: ReactNode; style?: StyleProp<ViewStyle>; keepMounted?: boolean;
+}) {
   const { progress, offset, mounted } = useMobilePresence(open, { kind: 'menu', from: motion.travel.menu, appear: true });
-  if (!mounted) return null;
+  if (!mounted && !keepMounted) return null;
   return <Animated.View pointerEvents={open ? 'auto' : 'none'} accessibilityElementsHidden={!open}
     importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
-    style={[style, { opacity: progress, transform: [{ translateY: offset }] }]}>
+    style={[style, { opacity: progress, transform: [{ translateY: offset }] }, !mounted && { display: 'none' }]}>
     {children}
   </Animated.View>;
 }

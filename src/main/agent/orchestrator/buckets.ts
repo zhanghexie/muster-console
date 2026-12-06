@@ -114,6 +114,8 @@ export function clearHistory(o: OrchestratorHost, wsId: string): void {
   b.memoryInjectionDue = true;
   o.persistBucket(wsId);
   replaceDisplay(o, wsId, 'reset');
+  if (b.schedulerSession?.getHarnessCheckpoint()) b.schedulerSession.setHarnessCheckpoint(undefined);
+  b.harnessUsage = undefined;
   o.emitContextStatus(wsId);
 }
 

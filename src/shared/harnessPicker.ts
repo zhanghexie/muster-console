@@ -39,9 +39,9 @@ export interface HarnessPickerAvailability { choices: HarnessPickerChoice[]; che
 
 export type HarnessPickerRequest = (
   { source: Pick<HarnessPickerSource, 'workspaceId' | 'rootId'> & Partial<Pick<HarnessPickerSource, 'rootsRevision' | 'cwd'>>; harness: HarnessPickerIdentity }
-  | { sessionId: string }
-  | { dispatch: { workspaceId: string } }
-) & { requestId: string; refresh?: boolean; model?: HarnessPickerModelIdentity | null };
+  | { sessionId: string; harness?: HarnessPickerIdentity }
+  | { dispatch: { workspaceId: string }; harness?: HarnessPickerIdentity }
+) & { requestId: string; refresh?: boolean; discoverReasoning?: true; model?: HarnessPickerModelIdentity | null };
 
 export interface HarnessPickerCatalog {
   harness: HarnessPickerIdentity;
@@ -53,8 +53,12 @@ export interface HarnessPickerCatalog {
   parameterState: 'not-requested' | 'ready' | 'unknown';
   parameters?: ModelParameterState[];
   parameterWarning?: string;
+  canDiscoverReasoning?: boolean;
+  reasoningDiscoveryWarning?: string;
   selectedModel?: HarnessPickerModelIdentity | null;
   selectedParameters?: ModelParameterValues;
+  /** Active session or scheduler Harness, even when previewing a different target. */
+  currentHarness?: HarnessPickerIdentity;
   sessionStamp?: string;
   /** Includes the current directory generation; use for a configuration commit. */
   commitStamp?: string;
@@ -67,10 +71,25 @@ export type HarnessPickerResult = { ok: true; catalog: HarnessPickerCatalog } | 
 export interface SetModelConfigurationInput {
   sessionId: string;
   expected: string;
+  harness?: HarnessPickerIdentity;
   model: HarnessPickerModelIdentity | null;
   /** Complete set of explicit overrides for the chosen model. An empty set follows defaults. */
   parameters: ModelParameterValues;
 }
 
 export type SetModelConfigurationResult = { ok: true; applied: SessionChangeApplied; warning?: string } | { ok: false; error: string };
-export type SetDispatchModelConfigurationOptions = Pick<SetModelConfigurationInput, 'expected' | 'parameters'>;
+export const CORE_DISPATCH_HARNESS: HarnessPickerIdentity = { harnessId: 'muster-core', runtimeId: 'pi', surface: 'gui' };
+
+export interface SchedulerHarnessSelection {
+  harness: HarnessPickerIdentity;
+  model: HarnessPickerModelIdentity | null;
+  parameters: ModelParameterValues;
+}
+
+export function sameHarness(a: HarnessPickerIdentity, b: HarnessPickerIdentity): boolean {
+  return a.harnessId === b.harnessId && a.runtimeId === b.runtimeId && a.surface === b.surface && a.acpPresetId === b.acpPresetId;
+}
+
+export type SetDispatchModelConfigurationOptions = Pick<SetModelConfigurationInput, 'expected' | 'parameters'> & {
+  harness?: HarnessPickerIdentity;
+};

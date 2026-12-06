@@ -12,6 +12,7 @@
 - **工具入口**：[宿主工具面：常驻直调+域级 run](features/tool-discovery.md)（常驻清单与域级技能文档） · [GitHub Agent 工具](features/pr-loop.md#agent-调用) · [桌面控制基础设施（开发中）](features/desktop-control.md) · [反馈收集与逐条审核](features/feedback.md)
 - **会话通信**：[邮箱与宿主唤醒](features/session-mailbox.md)（持久寄信、批量正文、游标续收、打断读信与已读回执） · [会话续接与抢占投递](features/resume-wait.md)（一次性条件、回合边界、抢占与至少一次重投）
 - **子代理**：[职业角色与头像](features/subagent-characters.md)（24 个内置头像、宿主轮选、汇报身份）
+- **专家朋友**：[专家朋友](features/expert-friends.md)（按专长委派、所辖 Worker 和定时任务、头像切换）
 - **首次使用与工作区**：[首次设置](features/first-run.md)（本机工具、模型、首个工作区和会话、工作台导览） · [工作区管理](features/workspaces.md)（推荐目录、关闭到零工作区、多文件夹） · [分类图标](features/workspace-icons.md)（36 个软件/游戏透明预设）
 
 - **布局与工作台**：[虚拟屏](features/virtual-screen.md) · [专注模式](features/focus-mode.md) · [中央区分屏](features/center-split.md)（Windows 式 Snap、最多三格、网页式整屏显示、扩展 iframe） · [会话栏折叠](features/sessions-dock.md) · [面板栈](features/panel-history.md) · [UI 状态持久化](features/ui-state-persistence.md) · [命令面板](features/command-palette.md) · [统一搜索条](features/search-bar.md) · [快捷键](features/keybindings.md) · [菜单与悬浮提示](features/menus-and-tooltips.md) · [系统托盘](features/tray.md)
@@ -21,6 +22,7 @@
 - **加载反馈**：[品牌加载动效](features/brand-loading.md)
 - **运行诊断**：[运行监视器](features/process-monitor.md)（Electron/受管进程树、紧凑列表、CPU 条形图与手动 CPU/堆快照）
 - **聊天与调度**：[Core 上下文压缩](features/core-context-compression.md) · [ChatSurface 统一合同](features/chat-surface.md) · [聊天转写渲染层](features/chat-transcript.md) · [调度会话存储](features/scheduler-session-storage.md) · [会话内查找](features/chat-find.md) · [会话消息头像](features/chat-message-avatar.md) · [Markdown CJK 强调](features/markdown-cjk-emphasis.md) · [Markdown 数学公式](features/markdown-math.md) · [智能界面（生成式交互 UI）](features/intelligent-ui.md) · [GUI Worker 会话](features/gui-worker-session.md) · [GUI Harness 目录与接入](features/gui-harness-integration.md) · [Runtime Kernel](features/runtime-kernel.md) · [内置 Runtime 与 Harness 接入](features/agent-runtime-registration.md) · [Qwen Code 接入](features/qwen-code.md) · [ACP 通用 driver](features/acp-gui-driver.md) · [Pi 创造模式](features/pi-modes.md) · [后台任务](features/background-tasks.md) · [模型请求窗口](features/model-request-viewer.md) · [Harness 透明模式](features/trajectory-view.md) · [轮次改动与回退](features/turn-checkpoint.md) · [Composer 富输入](features/composer-rich-input.md) · [建议胶囊](features/suggestion-capsules.md) · [排队面板](features/send-queue-panel.md) · [多模态输入](features/multimodal-input.md) · [全局行为规约](features/agent-rules.md) · [触发任务](features/prompt-tasks.md) · [调度事件与守卫](features/orchestrator-events.md) · [调度订阅策略](features/subscription-policy.md) · [宿主→调度上行消息面](features/orchestrator-uplink-messages.md) · [会话互感与调度观测](features/scheduler-observe.md) · [调度长期记忆](features/scheduler-memory.md) · [调度提示词与注入面](features/scheduler-prompt-injection.md)
+- **会话提问与审批**：[输入区请求、倒计时和历史结果](features/human-interactions.md)（桌面、Web 手机和原生 App）
 - **调度手机应用**：[AI 应用平台](features/agent-apps.md)（待办、提醒、Channel 收件、RSS；兼容旧邮箱和飞书记录，工具与手机共用业务）
 - **用户提醒**：[用户待办提醒](features/session-reminders.md)（调度/GUI/CLI 输入框底栏入口，AI 添加、双方完成，按会话持久隔离）
 - **内置浏览器**：[原生 webview 与后台 DOM 工具](features/builtin-browser.md)（多 AI 分页并行、同页工具修改排队；用户直接使用原生网页）
@@ -87,14 +89,16 @@
 | [features/git-operations.md](features/git-operations.md) | **Git 操作与同步反馈**：分区丢弃、错误/未知状态、Stash 恢复警告、紧凑推送回执与远端检查时间/自动检查 |
 | [features/chat-surface.md](features/chat-surface.md) | **ChatSurface 统一合同**：调度、GUI Worker、记忆与安全各自适配，共用转写和 AgentComposer；记忆/安全通过 caps 禁用工程能力与额外页签 |
 | [features/session-reminders.md](features/session-reminders.md) | **用户待办提醒**：调度/GUI/CLI 输入框底栏入口、身份绑定、按会话 SQLite 持久化与原消息定位边界 |
+| [features/human-interactions.md](features/human-interactions.md) | **会话提问与审批**：输入区待办卡、宿主截止时间、可回看答复和审批结果、手机投影 |
 | [features/chat-transcript.md](features/chat-transcript.md) | **聊天转写渲染层（R-23 一期）**：时间衰减（24h 旧回合归档只读不可展开，缺 ts 回落近期）+ 长转录窗口裁剪（>500 条只挂尾部窗口 + 「加载更早」回填 + 停靠点 reveal 跳转；完整虚拟化留二期）+ contain 登记表（锚点 88px/子块 100px 与回滚开关）+ 流式弹簧揭示与滚动跟随（字符预算/工具整行排队/活目标弹簧贴底，2026-10-30） |
-| [features/scheduler-session-storage.md](features/scheduler-session-storage.md) | **调度会话存储**：SQLite 聊天记录与分页、fork active pointer、Pi 重启续聊。交互调度的两处常规存储均省略思考和工具载荷 |
+| [features/scheduler-session-storage.md](features/scheduler-session-storage.md) | **调度会话存储**：SQLite 聊天与分页、活动分支、按工作区切换 Harness、跨引擎历史接续和原生重启恢复 |
 | [features/chat-find.md](features/chat-find.md) | **会话内查找**：Ctrl+F 居中浮条搜当前/全部会话 text part；高亮+滚动；与 SearchBar 同视觉 |
 | [features/markdown-cjk-emphasis.md](features/markdown-cjk-emphasis.md) | **Markdown CJK 强调兼容**：CommonMark flanking 导致「。**汉字」不加粗；MarkdownBody 解析前定点插 ZWSP、跳过代码、解析后剥净；斜体/删除线一并兼容 |
 | [features/markdown-math.md](features/markdown-math.md) | **Markdown 数学公式**：$…$ / $$…$$ 经 remark-math + rehype-katex 渲染；货币误报守卫（首尾空白配对转义）、单行 $$ 按行内、KaTeX 字体随 vite 打包 |
 | [features/intelligent-ui.md](features/intelligent-ui.md) | **智能界面（生成式交互 UI）**：统一 `ui.render` HTML 创作入口与 20 个公共组件；离线 D3/Three.js（含 OrbitControls）；声明式计算与定位诊断、分页/虚拟表、日期/级联/树/本地文件导入、步骤/清单、分段选择；GUI 自然高度/主动折叠、CLI 自动打开会话专属 UI 聚合页、共享状态与受控动作、模型公开选择、主题字体同步；旧九型模板已移除 |
 | [features/chat-message-avatar.md](features/chat-message-avatar.md) | **会话消息头像**：调度回复使用工作区图标，用户使用自选头像，宿主用方印，跨会话代理用职业头像。支持连续省略和悬浮发送者名 |
 | [features/subagent-characters.md](features/subagent-characters.md) | **子代理职业角色**：24 张内置头像与名字、宿主轮选分配、创建命名、职业身份及旧汇报历史快照；新通信走宿主邮箱 |
+| [features/expert-friends.md](features/expert-friends.md) | **专家朋友**：独立会话、功能归属与委派，所辖 Worker 和定时任务，单窗及并排列头像切换 |
 | [features/gui-worker-session.md](features/gui-worker-session.md) | **GUI Worker 会话**：chat surface runtime（Pi/Claude/**Codex（GUI）**/**ACP**，Cursor 走 ACP；DSH 已移除）；AgentSessionHost + driver 合同、权限与审批、路径点击、打包及鉴权探测；Codex 输出帧限额与图片投影（`image_generation` 的 `savedPath` 在工具卡内联缩略图 + 点击大图；主进程只放行 `generated_images` 根内 realpath 归一的真实图片） |
 | [features/agent-runtime-registration.md](features/agent-runtime-registration.md) | **内置 Runtime 与 Harness 接入**：产品目录、内置 CLI 脚本、GUI Driver、ACP 预设与预检 |
 | [features/qwen-code.md](features/qwen-code.md) | **Qwen Code 接入**：Qwen CLI/ACP、模型与审批选项、Skills 目录和 `~/.qwen/settings.json` MCP 管理 |
@@ -160,7 +164,7 @@
 | [features/inbound-mcp.md](features/inbound-mcp.md) | **CLI 入站 stdio MCP**：pty Worker 白名单工具经 MCP 原生发现；启动幂等自动配置、OpenCode V1/V2/JSONC 适配、独立宿主接入页失败告警与重试；HTTP 鉴权查询工具和调用兜底 |
 | [features/cli.md](features/cli.md) | **外部 Agent CLI**：安装器注册命令、本机身份／任务闭环、GUI 与终端派活、显式结果、帮助／Schema 与 Skill |
 | [features/text-tools.md](features/text-tools.md) | **文本工具**：划词浮条的自定义 AI 功能（内置翻译 + 提示词自定义）；每功能选模型、功能组默认模型、AI 帮写提示词；`textTools:run` IPC |
-| [features/usage-stats.md](features/usage-stats.md) | **使用统计**：全局日期范围；新建/活跃会话、能力调用与扩展 LLM 四卡手动下钻；活跃范围跨日去重；能力失败原因与取消详情；计数永久、失败及 LLM 明细各30天/1000条 |
+| [features/usage-stats.md](features/usage-stats.md) | **使用统计** · 按日期下钻会话、能力调用和扩展 LLM，活跃会话跨日去重。已安装且启用的 Harness 可单独刷新额度。计数永久保留，两类明细各保留 30 天、最多 1000 条。 |
 | [features/settings.md](features/settings.md) | **设置页（整窗）**：框上分组导航（常用 / AI / 连接 / 其他）+ 内容页；行式原语（分区卡片 / 开关 / 分段 / 高级折叠）；页内搜索 Ctrl K 跳转与定位标记；底部未保存条（撤销 / 保存 Ctrl S，即时生效键不计入）、离开前确认 |
 | [features/local-storage.md](features/local-storage.md) | **本机存储**：有界统计、依赖清理和可选建议。其他数据支持按组确认并在启动时清理缓存、统计、采集和提醒等受管资源 |
 | [features/theme-system.md](features/theme-system.md) | **主题系统 v2**：色彩主题（内置深/浅 + 自定义），色盘编辑实时预览（JSON 底座）+ 调度 Agent 主题工具 |
@@ -190,6 +194,8 @@
 
 ## 内部审查（audits/）
 
+- [宿主模型工具易用性反馈核对](audits/host-tool-usability-feedback-2026-12-06.md)
+- [用户操作可恢复错误审计](audits/recoverable-errors-2026-12-06.md)
 - [桌面客户端的百倍优化空间](audits/desktop-performance-headroom-2026-12-02.md)
 - [渲染层 useEffect 审查](audits/use-effect-review.md)
 
@@ -197,6 +203,9 @@
 
 `research/` 只保存外部项目、工具、模型或方案的调研；目录清单见[调研索引](research/README.md)。
 
+- [跨 Harness 账户额度调研（2026-12-06）](research/harness-account-quota-2026-12-06.md) — 各家套餐的真实额度来源、开源复用方案、会话计费账号匹配与验收范围。
+- [T3 Code、Orca、CC Switch 的 Harness 模型、配置与额度（2026-12-06）](research/harness-models-config-quota-2026-12-06.md) — 模型发现、Codex 速度设置、订阅额度采集与 Muster 实施顺序。
+- [Pi 1.8.0 升级与插话调研（2026-12-03）](research/pi-upgrade-steering-2026-12-03.md) — 上游版本变化、1.4.0 与 1.8.0 插话对照和升级兼容性。
 - [T3 Code 远程控制与 Muster 多设备方案（2026-12-02）](research/t3-code-remote-access-2026-12-02.md) — 一台手机控制多台宿主的主要缺口、原生 App 传输选型与公网直连验证。
 - [Open Artifact 的作品编辑与会话协作（2026-11-30）](research/open-artifact-2026-11-30.md) — 本地作品库、九种编辑器、批注回投与 Agent 宿主接入。
 - [个人助理如何跨周接续对话、主动跟进与提出建议（2026-11-30）](research/personal-assistant-context-compaction-2026-11-30.md) — OpenClaw、Hermes 与 Letta Code 的记忆更新、历史取证、唤醒时机和建议去重。

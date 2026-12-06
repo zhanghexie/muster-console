@@ -85,7 +85,9 @@ try {
   const deadline = arm({ kind: 'mail' }, { deadlineMs: 3000 });
   now += 3000; await service.tick();
   assert.equal(store.get(deadline.id).triggerId, 'deadline');
+  assert.equal(store.get(deadline.id).observedAt, now);
   assert.match(delivered.at(-1).content, /续接-超时/);
+  assert.match(delivered.at(-1).content, new RegExp(`"firedBy":"deadline","observedAt":${now}`));
   const beforeDeadline = arm({ kind: 'time', at: new Date(now + 2000).toISOString() }, { deadlineMs: 5000 });
   const afterDeadline = arm({ kind: 'time', at: new Date(now + 5000).toISOString() }, { deadlineMs: 2000 });
   const equalDeadline = arm({ kind: 'time', at: new Date(now + 2000).toISOString() }, { deadlineMs: 2000 });

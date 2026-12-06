@@ -64,6 +64,8 @@ export interface QueuedItem {
 export interface ActiveApproval {
   approvalId: string;
   toolCallId: string;
+  message?: GuiChatMessage;
+  deadlineAt?: number;
   nativeChoices?: import('../../../shared/nativeSessionConfig').NativeApprovalChoice[];
   isCurrent?: () => boolean;
   resolve: (d: GuiApprovalDecision) => void;
@@ -72,6 +74,7 @@ export interface ActiveApproval {
 export interface ActiveSubagentApproval {
   cardId: string;
   sessionId: string;
+  deadlineAt: number;
   nativeChoices?: ActiveApproval['nativeChoices'];
   isCurrent: () => boolean;
   resolve: ActiveApproval['resolve'];
@@ -79,6 +82,8 @@ export interface ActiveSubagentApproval {
 
 export interface ActiveUserQuestion {
   questionId: string;
+  message?: GuiChatMessage;
+  deadlineAt?: number;
   resolve: (r: GuiUserQuestionOutcome) => void;
 }
 

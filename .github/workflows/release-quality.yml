@@ -50,6 +50,10 @@ on:
       release_notes:
         description: Public Markdown release notes (required for publication)
         type: string
+      desktop_only:
+        description: Skip Android for an urgent desktop-only release
+        type: boolean
+        default: false
       promote_beta_tag:
         description: Explicit stable source Beta (blank uses the latest published Beta)
         type: string
@@ -65,9 +69,13 @@ jobs:
   scope:
     name: quality / changed paths
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
     outputs:
       desktop: ${{ steps.scope.outputs.desktop }}
+      desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
       mobile: ${{ steps.scope.outputs.mobile }}
       signaling: ${{ steps.scope.outputs.signaling }}
       test_base: ${{ steps.scope.outputs.test_base }}
@@ -80,10 +88,20 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Validate release inputs
+        if: inputs.signed_release && (inputs.quality_only || github.ref != 'refs/heads/main')
+        run: node -e "throw new Error('Release builds must run from main with quality_only disabled')"
+      - name: Verify the release request
+        if: inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/publish-github-release.mjs check
       - name: Select affected test suites
         id: scope
+        env:
+          GH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.token || '' }}
         run: node scripts/ci-test-scope.mjs
-      - name: Test scope selection
+      - name: Test scope selection (${{ steps.scope.outputs.test_base || 'no baseline' }})
         run: node --test scripts/ci-test-scope.test.mjs
 
   quality:
@@ -93,14 +111,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: windows
-            os: windows-latest
-          - name: macos
-            os: macos-15
-          - name: linux
-            os: ubuntu-24.04
-    runs-on: ${{ matrix.os }}
+        name: ${{ fromJSON(needs.scope.result == 'success' && needs.scope.outputs.desktop_matrix || '["windows","macos","linux"]') }}
+    runs-on: ${{ matrix.name == 'windows' && 'windows-latest' || matrix.name == 'macos' && 'macos-15' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       # Preserve failures on existing required desktop checks if scope selection failed.
@@ -115,21 +127,14 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Validate release inputs
-        if: inputs.signed_release && (inputs.quality_only || github.ref != 'refs/heads/main')
-        run: node -e "throw new Error('Release builds must run from main with quality_only disabled')"
-      - name: Verify the release request
-        if: inputs.publish_release && matrix.name == 'linux'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node scripts/publish-github-release.mjs check
-      - run: npm ci
+      - run: node scripts/release-build-retry.mjs npm-ci
       - name: Install Playwright Chromium and system dependencies
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps --only-shell chromium
       - name: Install Playwright Chromium
         if: runner.os != 'Linux'
         run: npx playwright install --only-shell chromium
+      - run: npm run build
       - name: Run quality tests
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}npm test
         env:
@@ -138,7 +143,6 @@ jobs:
       - run: npm run typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-      - run: npm run build
       - name: Upload quality diagnostics
         if: failure()
         uses: actions/upload-artifact@v7
@@ -168,7 +172,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/mobile/package-lock.json
-      - run: npm ci
+      - run: node ../../scripts/release-build-retry.mjs npm-ci
       - run: npm test
       - run: npm run typecheck
       - uses: actions/setup-java@v6
@@ -195,17 +199,20 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/mobile-signaling/package-lock.json
-      - run: npm ci
+      - run: node ../../scripts/release-build-retry.mjs npm-ci
       - run: npm test
       - run: npm run check
 
-  package:
-    name: package / ${{ matrix.name }}
-    needs: quality
+  desktop:
+    name: desktop / ${{ matrix.name }}
+    needs: [scope, quality]
     # Artifacts in a public repository can be downloaded by signed-in readers.
     if: >-
-      (github.event_name == 'workflow_dispatch' && !inputs.quality_only) ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private)
+      !cancelled() && needs.scope.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && !inputs.quality_only &&
+        (needs.quality.result == 'success' || (needs.quality.result == 'skipped' && needs.scope.outputs.desktop == 'false'))) ||
+       (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private &&
+        needs.quality.result == 'success'))
     strategy:
       fail-fast: false
       matrix:
@@ -214,207 +221,182 @@ jobs:
             # The pinned Electron node-gyp recognizes Visual Studio 2022.
             os: windows-2022
             args: --win nsis
+            app_dir: win-unpacked
             driver_cache: win-x64
           - name: macos-x64
             os: macos-15-intel
             args: --mac dmg zip --x64
+            app_dir: mac
             driver_cache: mac-x64
             verification_args: -c.mac.identity=- -c.mac.hardenedRuntime=false
           - name: macos-arm64
             os: macos-15
             args: --mac dmg zip --arm64
+            app_dir: mac-arm64
             driver_cache: mac-arm64
             verification_args: -c.mac.identity=- -c.mac.hardenedRuntime=false
           - name: linux
             os: ubuntu-24.04
             args: --linux AppImage deb
+            app_dir: linux-unpacked
             driver_cache: linux-x64
-    runs-on: ${{ matrix.os }}
+    uses: ./.github/workflows/release-desktop-target.yml
+    with:
+      target: ${{ matrix.name }}
+      os: ${{ matrix.os }}
+      args: ${{ matrix.args }}
+      app_dir: ${{ matrix.app_dir }}
+      driver_cache: ${{ matrix.driver_cache }}
+      verification_args: ${{ matrix.verification_args || '' }}
+      signed_release: ${{ inputs.signed_release == true }}
+      windows_signing: ${{ inputs.windows_signing || 'signed' }}
+      mac_signing: ${{ inputs.mac_signing || 'self-signed' }}
+    secrets:
+      WIN_CSC_LINK: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.WIN_CSC_LINK || '' }}
+      WIN_CSC_KEY_PASSWORD: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+      MAC_CSC_LINK: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.MAC_CSC_LINK || '' }}
+      MAC_CSC_KEY_PASSWORD: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+      APPLE_ID: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.APPLE_ID || '' }}
+      APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+      APPLE_TEAM_ID: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.APPLE_TEAM_ID || '' }}
+
+  package-android:
+    name: package / android
+    needs: [scope, mobile]
+    if: >-
+      !cancelled() && needs.scope.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && !inputs.quality_only && !inputs.desktop_only &&
+      (needs.mobile.result == 'success' || (needs.mobile.result == 'skipped' && needs.scope.outputs.mobile == 'false'))
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version_code: ${{ steps.version.outputs.code }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
-      - run: npm run rebuild
-      - run: npm run build
-        env:
-          MUSTER_GITHUB_APP_CLIENT_ID: ${{ vars.MUSTER_GITHUB_APP_CLIENT_ID }}
-          MUSTER_GITHUB_APP_SLUG: ${{ vars.MUSTER_GITHUB_APP_SLUG }}
-      - name: Prepare pinned desktop driver
+          cache-dependency-path: apps/mobile/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Read the Android version for this run
+        id: version
         run: |
-          node -e "require('node:fs').mkdirSync('.tmp/desktop-driver', { recursive: true })"
-          node scripts/desktop-driver/prepare.mjs --prepare --output "${{ github.workspace }}/.tmp/desktop-driver/${{ matrix.driver_cache }}"
-      - name: Prepare protected release signing
-        if: >-
-          inputs.signed_release &&
-          (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned'))
-        env:
-          WIN_CSC_LINK: ${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}
-          WIN_CSC_KEY_PASSWORD: ${{ runner.os == 'Windows' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
-          MAC_CSC_LINK: ${{ runner.os == 'macOS' && secrets.MAC_CSC_LINK || '' }}
-          MAC_CSC_KEY_PASSWORD: ${{ runner.os == 'macOS' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
-          MAC_SIGNING_MODE: ${{ inputs.mac_signing }}
-          MAC_SELF_SIGNED_SHA1: ${{ vars.MAC_SELF_SIGNED_SHA1 }}
-          APPLE_ID: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_TEAM_ID || '' }}
-        run: node scripts/verify-release-signing-env.mjs --prepare
-      - name: Build self-signed macOS installers
-        if: inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'self-signed'
-        run: node scripts/build-mac.mjs ${{ matrix.args }}
-      - name: Build installers
-        if: runner.os != 'macOS' || !inputs.signed_release || inputs.mac_signing != 'self-signed'
-        env:
-          APPLE_ID: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id' && secrets.APPLE_TEAM_ID || '' }}
-        run: >-
-          npx electron-builder ${{ matrix.args }} --publish never
-          "-c.forceCodeSigning=${{ inputs.signed_release && (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned')) && 'true' || 'false' }}"
-          ${{ inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && '"-c.win.signExecutable=false" "-c.win.verifyUpdateCodeSignature=false"' || '' }}
-          ${{ !inputs.signed_release && matrix.verification_args || '' }}
-      - name: Verify unsigned Windows release
-        if: inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned'
-        shell: pwsh
+          version=$(node -p "require('./package.json').version")
+          code=$(node --input-type=module -e 'import { githubAndroidVersionCode } from "./apps/mobile/scripts/android-github-release.mjs"; console.log(githubAndroidVersionCode(process.env.GITHUB_RUN_NUMBER))')
+          printf 'code=%s\n' "$code" >> "$GITHUB_OUTPUT"
+          printf 'MUSTER_MOBILE_VERSION_NAME=%s\nMUSTER_ANDROID_VERSION_CODE=%s\n' "$version" "$code" >> "$GITHUB_ENV"
+      - name: Install the pinned Android build tools
         run: |
-          $installer = @(Get-ChildItem -LiteralPath 'release' -Filter '*-Setup.exe' -File)
-          if ($installer.Count -ne 1) { throw 'Expected exactly one Windows NSIS installer.' }
-          $signature = Get-AuthenticodeSignature -LiteralPath $installer[0].FullName
-          if ($signature.Status -ne 'NotSigned') { throw "Expected an unsigned Windows installer. Status: $($signature.Status)" }
-
-          $updateConfig = 'release/win-unpacked/resources/app-update.yml'
-          if (!(Test-Path -LiteralPath $updateConfig -PathType Leaf)) { throw 'Missing Windows update configuration.' }
-          if (Select-String -LiteralPath $updateConfig -Pattern '^\s*publisherName\s*:' -Quiet) {
-            throw 'An unsigned Windows release must omit publisherName from its update configuration.'
-          }
-      - name: Verify macOS notarization
-        if: inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id'
-        run: |
-          app=$(find release -type d -name 'Muster Console.app' -print -quit)
-          test -n "$app"
-          xcrun stapler validate "$app"
-      - name: Verify macOS upgrade
-        if: inputs.signed_release && runner.os == 'macOS'
-        run: node scripts/test-packaged-upgrade.mjs mac
-      - name: Verify macOS upgrade with a test signature
-        if: runner.os == 'macOS' && !inputs.signed_release
-        run: node scripts/test-packaged-upgrade.mjs mac --self-signed-test
-      - name: Prepare Linux upgrade fixtures
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
-      - name: Verify Linux AppImage and deb upgrades
-        if: runner.os == 'Linux'
+          sdk_root="$ANDROID_HOME"
+          if [[ -z "$sdk_root" || ! -x "$sdk_root/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdk_root="$RUNNER_TEMP/muster-android-sdk"
+            unpacked=$(mktemp -d "$RUNNER_TEMP/android-tools.XXXXXX")
+            curl --fail --silent --show-error --location --retry 3 \
+              https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip \
+              --output "$unpacked/commandlinetools.zip"
+            printf '%s  %s\n' 4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583 \
+              "$unpacked/commandlinetools.zip" | sha256sum --check --status
+            unzip -q "$unpacked/commandlinetools.zip" -d "$unpacked"
+            mkdir -p "$sdk_root/cmdline-tools" "$sdk_root/licenses"
+            mv "$unpacked/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+            printf '%s\n' 24333f8a63b6825ea9c5514f83c2829b004d1fee > "$sdk_root/licenses/android-sdk-license"
+          fi
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --install \
+            'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1' </dev/null
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
+      - name: Build and test the Android update package
+        working-directory: apps/mobile
         env:
-          XDG_SESSION_TYPE: x11
-          MUSTER_UPGRADE_DISPOSABLE_VM: '1'
+          EXPO_NO_DOTENV: '1'
+          MUSTER_ANDROID_UPDATE_GITHUB_REPOSITORY: ${{ github.repository }}
+          MUSTER_ANDROID_UPDATE_URL: ''
+          MUSTER_ANDROID_BETA_UPDATE_URL: ''
         run: |
-          xvfb-run --auto-servernum node scripts/test-packaged-upgrade.mjs appimage
-          xvfb-run --auto-servernum node scripts/test-packaged-upgrade.mjs deb
-      - name: Archive installers and packaged applications
-        run: tar -cf "${{ runner.temp }}/packaged-${{ matrix.name }}.tar" -C release .
+          node ../../scripts/release-build-retry.mjs npm-ci --no-audit --no-fund
+          npm run prebuild -- --platform android
+          cd android
+          printf '\nandroid.buildTypes.release.signingConfig = null\n' >> app/build.gradle
+          for attempt in 1 2 3; do
+            build_log="$RUNNER_TEMP/muster-android-gradle.log"
+            if ./gradlew :android-updater:testReleaseUnitTest :app:assembleRelease --no-daemon --console=plain 2>&1 | tee "$build_log"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]] ||
+               ! grep -Eq 'Plugin Repositories \(could not resolve|Could not (GET|HEAD|resolve|download)' "$build_log"; then
+              exit 1
+            fi
+            sleep "$((attempt * 5))"
+          done
+      - name: Sign and verify the APK and GitHub update manifest
+        env:
+          SIGNED_RELEASE: ${{ inputs.signed_release }}
+          ANDROID_CSC_LINK: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.ANDROID_CSC_LINK || '' }}
+          ANDROID_CSC_KEY_PASSWORD: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.ANDROID_CSC_KEY_PASSWORD || '' }}
+          MAC_CSC_LINK: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.MAC_CSC_LINK || '' }}
+          MAC_CSC_KEY_PASSWORD: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+        run: |
+          umask 077
+          signer_dir=$(mktemp -d "$RUNNER_TEMP/muster-android-signer.XXXXXX")
+          trap 'rm -f "$signer_dir/release.p12"; rmdir "$signer_dir"' EXIT
+          export MUSTER_ANDROID_KEYSTORE="$signer_dir/release.p12"
+          release_dir="$RUNNER_TEMP/android-release"
+          mkdir -p "$release_dir"
+          args=()
+          if [[ "$SIGNED_RELEASE" == true ]]; then
+            if [[ -n "$ANDROID_CSC_LINK" || -n "$ANDROID_CSC_KEY_PASSWORD" ]]; then
+              : "${ANDROID_CSC_LINK:?Configure the Android signing key}" "${ANDROID_CSC_KEY_PASSWORD:?Configure the Android signing password}"
+              encoded="$ANDROID_CSC_LINK"
+              export MUSTER_ANDROID_KEYSTORE_PASSWORD="$ANDROID_CSC_KEY_PASSWORD"
+            else
+              : "${MAC_CSC_LINK:?Configure the existing macOS signing key}" "${MAC_CSC_KEY_PASSWORD:?Configure the existing macOS signing password}"
+              encoded="$MAC_CSC_LINK"
+              export MUSTER_ANDROID_KEYSTORE_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            fi
+            printf '%s' "$encoded" | tr -d '[:space:]' | base64 --decode > "$MUSTER_ANDROID_KEYSTORE"
+            unset encoded ANDROID_CSC_LINK ANDROID_CSC_KEY_PASSWORD MAC_CSC_LINK MAC_CSC_KEY_PASSWORD
+          else
+            export MUSTER_ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            export MUSTER_ANDROID_KEY_ALIAS=muster-ci
+            keytool -genkeypair -keystore "$MUSTER_ANDROID_KEYSTORE" -storetype PKCS12 \
+              -storepass:env MUSTER_ANDROID_KEYSTORE_PASSWORD -alias "$MUSTER_ANDROID_KEY_ALIAS" \
+              -dname 'CN=Muster Android CI Fixture' -keyalg RSA -keysize 2048 -validity 2
+            keytool -exportcert -rfc -keystore "$MUSTER_ANDROID_KEYSTORE" \
+              -storepass:env MUSTER_ANDROID_KEYSTORE_PASSWORD -alias "$MUSTER_ANDROID_KEY_ALIAS" \
+              -file "$release_dir/ci-test-certificate.pem"
+            args=("$release_dir/ci-test-certificate.pem")
+          fi
+          apk="$release_dir/Muster-Android-$MUSTER_MOBILE_VERSION_NAME.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$MUSTER_ANDROID_KEYSTORE" --ks-type PKCS12 \
+            --ks-pass env:MUSTER_ANDROID_KEYSTORE_PASSWORD --v4-signing-enabled false \
+            --out "$apk" apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          node apps/mobile/scripts/android-github-release.mjs "$apk" "${args[@]}"
       - uses: actions/upload-artifact@v7
         with:
-          name: packaged-${{ inputs.signed_release && (runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && 'unsigned' || 'signed') || 'verification' }}-${{ matrix.name }}
-          path: ${{ runner.temp }}/packaged-${{ matrix.name }}.tar
+          name: android-release-package
+          path: ${{ runner.temp }}/android-release/
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
-      - name: Upload package diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: package-diagnostics-${{ matrix.name }}-${{ github.run_id }}
-          path: |
-            release/
-            **/*.log
-            ${{ runner.temp }}/muster-*
-          if-no-files-found: ignore
-
-  packaged-smoke:
-    name: packaged smoke / ${{ matrix.name }}
-    needs: package
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows
-            os: windows-latest
-          - name: macos-x64
-            os: macos-15-intel
-          - name: macos-arm64
-            os: macos-15
-          - name: linux-x11
-            os: ubuntu-24.04
-            display: x11
-            package: linux
-          - name: linux-wayland
-            os: ubuntu-24.04
-            display: wayland
-            package: linux
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    env:
-      MUSTER_PACKAGED_KEEP_PROFILE: '1'
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@v8
-        with:
-          name: packaged-${{ inputs.signed_release && (runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && 'unsigned' || 'signed') || 'verification' }}-${{ matrix.package || matrix.name }}
-          path: release
-      - name: Restore executable modes and links
-        run: tar -xf "release/packaged-${{ matrix.package || matrix.name }}.tar" -C release
-      - name: Install Linux display dependencies
-        if: startsWith(matrix.name, 'linux-')
-        run: sudo apt-get update && sudo apt-get install --yes weston xvfb
-      - name: Run packaged smoke on X11
-        if: matrix.display == 'x11'
-        env:
-          XDG_SESSION_TYPE: x11
-          MUSTER_PACKAGED_PROFILE_DIR: ${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}
-        run: xvfb-run --auto-servernum node scripts/test-packaged-smoke.mjs
-      - name: Run packaged smoke on Wayland
-        if: matrix.display == 'wayland'
-        env:
-          XDG_SESSION_TYPE: wayland
-          MUSTER_PACKAGED_PROFILE_DIR: ${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}
-        shell: bash
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/muster-wayland"
-          mkdir -p "$XDG_RUNTIME_DIR"
-          chmod 700 "$XDG_RUNTIME_DIR"
-          weston --backend=headless-backend.so --socket=wayland-1 --idle-time=0 >"$RUNNER_TEMP/muster-weston.log" 2>&1 &
-          WESTON_PID=$!
-          trap 'kill "$WESTON_PID" || true' EXIT
-          for i in {1..30}; do test -S "$XDG_RUNTIME_DIR/wayland-1" && break; sleep 1; done
-          test -S "$XDG_RUNTIME_DIR/wayland-1"
-          WAYLAND_DISPLAY=wayland-1 node scripts/test-packaged-smoke.mjs
-      - name: Run packaged smoke on macOS and Windows
-        if: matrix.display == ''
-        env:
-          MUSTER_PACKAGED_PROFILE_DIR: ${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}
-        run: node scripts/test-packaged-smoke.mjs
-      - name: Upload packaged smoke diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: packaged-smoke-diagnostics-${{ matrix.name }}-${{ github.run_id }}
-          path: |
-            ${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}/
-            ${{ runner.temp }}/muster-weston.log
-            release/
-            **/*.log
-          if-no-files-found: ignore
+          overwrite: true
 
   release-artifact:
     name: ${{ inputs.signed_release && 'release' || 'verification' }} / manifest
-    needs: [package, packaged-smoke]
+    needs: [desktop, package-android, signaling]
+    if: >-
+      !cancelled() && needs.desktop.result == 'success' &&
+      (needs.signaling.result == 'success' || needs.signaling.result == 'skipped') &&
+      (needs.package-android.result == 'success' ||
+       (needs.package-android.result == 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.desktop_only)))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -423,24 +405,31 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - run: node scripts/release-build-retry.mjs npm-ci
       - uses: actions/download-artifact@v8
         with:
-          pattern: packaged-*
+          pattern: release-input-*
           path: artifacts
-          merge-multiple: true
-      - name: Extract each target before assembling the update feed
+      - name: Stage installer files by target
         run: |
-          for archive in artifacts/packaged-*.tar; do
-            target="$(basename "$archive" .tar)"
-            destination="release/${target#packaged-}"
-            mkdir -p "$destination"
-            tar -xf "$archive" -C "$destination"
+          mkdir -p release
+          for target in windows macos-x64 macos-arm64 linux; do
+            mv "artifacts/release-input-$target" "release/$target"
           done
+      - uses: actions/download-artifact@v8
+        if: needs.package-android.result == 'success'
+        with:
+          name: android-release-package
+          path: release/android
       - name: Verify update metadata and stage publication assets
         env:
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          SIGNED_RELEASE: ${{ inputs.signed_release }}
+          MUSTER_ANDROID_VERSION_CODE: ${{ needs.package-android.outputs.version_code }}
         run: |
+          if [[ -n "$MUSTER_ANDROID_VERSION_CODE" && "$SIGNED_RELEASE" != true ]]; then
+            export MUSTER_ANDROID_VERIFICATION_CERTIFICATE="$PWD/release/android/ci-test-certificate.pem"
+          fi
           if [[ "$PUBLISH_RELEASE" == true ]]; then
             node scripts/verify-release-artifacts.mjs release --matrix --bundle "$RUNNER_TEMP/release-bundle"
           else

@@ -14,7 +14,7 @@
 
 图的 `agent` 和 `repeat` 节点可以继承角色默认 `routing`，也可在节点上完整覆盖。`tier` 和 `targetRef` 走现有选档和引用，显式 `model: {providerId, modelId}` 解析为 Muster Core 精确选择。工作流配置页复用 Worker 候选选择器，选中的 Harness、GUI/CLI、具体模型和可用参数以 `routing.target` 保存，派发时对当前默认源重新校验。精确路由失败会报告原因。档位列表使用 `workerRouting:tiers` 返回工作区有效配置摘要。[图工作流](workflow-graphs.md)
 
-Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动设置。指定子代理的 Harness 或型号时，传 `asSubagent:true,target:{targetRef}`。处于「完全访问」的 Muster Core 父会话可以创建跨 Harness 子代理。宿主核对同一工作区和来源目录，在预检和会话持久化前复核父会话的生效权限。目标使用自己的常规启动权限，父子关系、隔离范围和首条任务沿用统一创建管线。受限 Core 和外部 Harness 的权限继承限兼容运行时及 ACP preset。改 preset 或模型后清除不兼容的旧参数，Pi persona 单独选择。
+Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动设置，调用时省略 `target`。宿主使用经认证的 Worker 绑定确定父会话。继承创建后的回执及 `sessions.observe` 提供子会话的 `routing.resolved.config`，包括运行时与可确认的模型设置。指定子代理的 Harness 或型号时，传 `asSubagent:true,target:{targetRef}`。处于「完全访问」的 Muster Core 父会话可以创建跨 Harness 子代理。宿主核对同一工作区和来源目录，在预检和会话持久化前复核父会话的生效权限。目标使用自己的常规启动权限，父子关系、隔离范围和首条任务沿用统一创建管线。受限 Core 和外部 Harness 的权限继承限兼容运行时及 ACP preset。改 preset 或模型后清除不兼容的旧参数，Pi persona 单独选择。
 
 宿主分别解析精确引用和权限。调度用引用或档位创建顶层 Worker，以及获准的新建跨 Harness 子代理，按目标适配器采用常规自动权限策略。Core 取 `auto`，Claude 取 `bypassPermissions`，ACP 从原生目录选择已知免审批档并保留引擎的 `plan`。同 Harness 委派使用调用者的权限设置，外部原生设置须来自同源会话的可传递确认值。
 
@@ -34,13 +34,17 @@ GUI 运行中切换要求原生终态、宿主与原生工具结果均结算，�
 
 工作区覆盖中的 Codex GUI 候选可以在设置中显式授权接替其他 Harness 的顶层任务。用户选择内建权限方案、审批策略和审批者，默认关闭。保存通过不发送模型回合的临时 Codex 线程确认生效权限，并把授权绑定到具体工作区、候选、源目录和版本。全局候选禁止携带此授权。实际接替与之后的恢复回合在 `turn/start` 前重验目标目录、有效沙箱、工作区根和审批设置。目标只接受自身工作目录对应的写根，检测到额外目录、权限或配置变化就暂停。进入已授权的 Codex 后，后续更换候选也需要新候选自己的授权。设置中的授权由用户操作，模型只能读取能力摘要。由 Worker 发起的任务和显式选择启动权限的任务继续约束运行时交接。其他引擎目前缺少完整的目标权限确认，运行中跨 Harness 接替停在可检查状态。
 
-Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Messages 非成功 HTTP 响应中读取有界结构，ACP 保留明确 JSON-RPC 终态错误数据，Codex 保留终态结构化错误字段。只报告文本、未确认终态或工具结果不全的引擎保留阻塞事实。传统 CLI 支持启动前预检选择，执行中的终端输出缺少通用可验证的终态和工具结算证据；退出时保留原会话供用户检查。不同表面的权限不能确认相容时也停在原会话。在线账号配额与 macOS、Linux 真机待验收。
+Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Messages 非成功 HTTP 响应中读取有界结构，ACP 保留明确 JSON-RPC 终态错误数据，Codex 保留终态结构化错误字段。Core 已结算的 HTTP 400 参数拒绝标为 `invalid-choice`，保存脱敏后的 `providerError`，候选诊断追加 `request-rejected`。未确认终态或工具结果不全仍按 `delivery-unknown` 暂停，同时保留已取得的 HTTP 证据。传统 CLI 支持启动前预检选择，执行中的终端输出缺少通用可验证的终态和工具结算证据；退出时保留原会话供用户检查。不同表面的权限不能确认相容时也停在原会话。
+
+原任务首轮明确因参数被拒且没有模型或工具进展时，路由回执给出 `retryInitialDelivery: true`。调度先用 `host.sessions.update` 保存档位等修正，再调用 `host.sessions.recover({sessionId, retryInitialDelivery:true})`。宿主在同一会话登记新 attempt，复用原任务消息及附件，保留失败回复、工作目录、权限和邮箱。`state: 'starting'` 表示开始重试，随后可通过 `sessions.observe` 核对。上次执行不确定时须核对现有结果。升级前只有错误转写的 Token Plan `glm-5.4` 首次尝试，只有完整匹配该 HTTP 400 且转写未记录进展时可走同一入口。
+
+`test/e2e/worker-initial-delivery-recovery.spec.ts` 用隔离 Electron 和本地 HTTP 服务验证精确 Token Plan `glm-5.4` 目标的默认档、`high` 和 `max`，以及启动前校验、路由诊断、同会话改档重试和积压邮件唤醒。GLM 用例保留真实端点身份到序列化完成，再将 HTTP 请求转给本地服务。`test/gui-host-lifecycle.mjs` 覆盖旧版转写的冷恢复、并发重试互斥和工具未结算仍拦截。
 
 ## 观测面与唤醒面
 
 路由状态有两个不同的消费面，别混为一谈：
 
-- 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts` 保留所选模型、档位、尝试与故障原因，供人或调度主动诊断。全局看板卡片不展示模型路由摘要或尝试详情折叠块，状态与自由视图均聚焦任务和会话状态。读取到「交付不确定」不代表有人被叫醒。
+- 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts` 保留所选模型、档位、尝试与故障原因，供人或调度主动诊断。可用时 `providerError` 提供 HTTP 状态、错误码与脱敏消息。全局看板卡片不展示模型路由摘要或尝试详情折叠块，状态与自由视图均聚焦任务和会话状态。读取到「交付不确定」不代表有人被叫醒。
 - `routing.candidateDiagnostics` 按声明候选顺序给出 `rank`、候选身份与 `skipped`／`failed`／`selected` 阶段，区分重复配置、冷却、模型或参数无效、目录不可确认、Harness 不可用、权限及工作流交付能力不兼容。详细说明使用宿主固定文案，不复制可能含凭据的外部错误。记录有界保留最近 192 项；`selected` 表示已通过启动校验并选择尝试启动，之后仍可能有启动失败记录。启动前所有候选耗尽时，错误正文也带逐候选摘要，并附结构化诊断；即使没有创建会话，工作流失败节点沿既有错误详情即可查看。配置保存与实际启动复用 `validateWorkerConfig`，启动仍重新核对当前目录。诊断不改变明确后继档、提交前切换或未知交付不重试的边界。
 - 唤醒面（推）：`blocked` 落库后由 `sessions.noteWorkerRoute` 发一条 `worker_route_blocked` 编排事件（去重键 = attempt），默认唤醒调度。
 

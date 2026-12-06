@@ -23,7 +23,8 @@ function uiRenderReceipt(value: Record<string, unknown>): unknown {
       typeof value.receipt.visible !== 'boolean' || typeof value.receipt.updatedAt !== 'number' ||
       !knownDiagnostics(value.diagnostics) || !knownDiagnostics(value.receipt.diagnostics) ||
       (value.warnings !== undefined && (!Array.isArray(value.warnings) || !value.warnings.every(item => typeof item === 'string'))) ||
-      (value.presentation !== undefined && (!object(value.presentation) || typeof value.presentation.opened !== 'boolean' || typeof value.presentation.url !== 'string')))
+      (value.presentation !== undefined && (!object(value.presentation) || typeof value.presentation.opened !== 'boolean' ||
+        (value.presentation.url !== undefined && typeof value.presentation.url !== 'string'))))
     return value;
   const envelopeLength = (result: unknown) => JSON.stringify({ ok: true, result }).length;
   try {

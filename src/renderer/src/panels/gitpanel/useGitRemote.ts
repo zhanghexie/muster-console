@@ -1,5 +1,5 @@
 import { useCallback, useRef } from 'react';
-import type { GitRepoStatus } from '../../../../shared/types';
+import type { GitPublishBranchRequest, GitRepoStatus } from '../../../../shared/types';
 import { pathKey } from '../../../../shared/pathKey';
 import { useScopedGit } from './GitWorkspaceScope';
 import { useRequestOwner } from '../../hooks/useRequestOwner';
@@ -20,14 +20,14 @@ export function useGitRemote({ scopeKey, repoPath, active, busy, status, refresh
   const current = useRef({ key, active, busy, status, refreshStatus });
   current.current = { key, active, busy, status, refreshStatus };
   const owner = useRequestOwner(key);
-  const run = useCallback(async (kind: RemoteKind, automatic = false) => {
+  const run = useCallback(async (kind: RemoteKind, automatic = false, publish?: GitPublishBranchRequest) => {
     const context = current.current;
-    if (!repoPath || context.key !== key || context.busy) return;
+    if (!repoPath || context.key !== key || context.busy || (publish && (!context.active || context.status?.branch !== publish.branch || context.status?.tracking))) return;
     const operation = { kind, branch: context.status?.branch ?? 'HEAD', tracking: context.status?.tracking ?? null, startedAt: Date.now(), automatic };
     if (!beginRemote(key, operation)) return;
     const token = owner.begin();
     try {
-      const result = await git[kind](repoPath);
+      const result = await (kind === 'push' && publish ? git.push(repoPath, publish) : git[kind](repoPath));
       finishRemote(key, operation, result);
     } catch (error) {
       finishRemote(key, operation, { ok: false, message: String(error) });

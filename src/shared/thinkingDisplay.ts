@@ -1,5 +1,7 @@
 /** Projection for workbench UI history; never mutate the runtime's context. */
-export function withoutDisplayThinking<T extends { role: string; parts?: Array<{ kind: string }>; thinking?: string; approval?: { anchorPartIndex?: number }; userQuestion?: { anchorPartIndex?: number }; displayItems?: Array<{ anchorPartIndex: number }> }>(messages: T[]): T[] {
+import type { HumanInteraction } from './humanInteraction';
+
+export function withoutDisplayThinking<T extends { role: string; parts?: Array<{ kind: string }>; thinking?: string; approval?: { anchorPartIndex?: number }; userQuestion?: { anchorPartIndex?: number }; interactionHistory?: HumanInteraction[]; displayItems?: Array<{ anchorPartIndex: number }> }>(messages: T[]): T[] {
   return messages.map(message => {
     if (message.role !== 'assistant') return message;
     const parts = message.parts;
@@ -12,6 +14,7 @@ export function withoutDisplayThinking<T extends { role: string; parts?: Array<{
     return { ...rest, ...(parts ? { parts: parts.filter(part => part.kind !== 'thinking') } : {}),
       ...(message.approval ? { approval: anchor(message.approval) } : {}),
       ...(message.userQuestion ? { userQuestion: anchor(message.userQuestion) } : {}),
+      ...(message.interactionHistory ? { interactionHistory: message.interactionHistory.map(item => ({ ...item, card: anchor(item.card) })) } : {}),
       ...(message.displayItems ? { displayItems: message.displayItems.map(item => anchor(item)!) } : {}) } as T;
   });
 }

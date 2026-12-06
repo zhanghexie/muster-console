@@ -78,8 +78,13 @@ try {
   task(first.id).sourceRoot.rootId = 'a'; assert.equal(task(first.id).sourceRoot.rootId, 'b');
   workspace.defaultRootId = 'b'; workspace.path = b; workspace.rootsRevision++;
   config.activeWorkspaceId = 'multi'; gate.release();
-  await until(() => spawns.length === 1); assert.equal(spawns[0].cwd, b); exit(first.id); await Promise.resolve();
+  await until(() => spawns.length === 1); assert.equal(spawns[0].cwd, b);
+  assert.equal(spawns[0].launch.env.GIT_PAGER, 'cat');
+  shellOutput = '  * main\r\n- unchanged\r\n\r\n\r\n';
+  exit(first.id); await Promise.resolve();
   assert.equal(task(first.id).status, 'done');
+  assert.equal(task(first.id).summary, '  * main\n- unchanged\n\n\n');
+  shellOutput = 'output';
   console.log('ok: dispatch metadata/cwd stay pinned across defaults and active workspace changes');
 
   gate = holdProfiles(); const removed = manager.spawnShell('parent', b, 'echo removed', undefined, true);

@@ -108,6 +108,9 @@ export const MAX_RUNS_PER_TASK = 50;
  */
 const DECISION_GATE_RETRY_MS = 30_000;
 
+// Node clamps larger timeout values to 1 ms. Long delays must be armed in chunks.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /** once 任务执行失败后的自动重试延迟（只重试一次；再失败才消费槽位自停） */
 export const ONCE_FAILURE_RETRY_MS = 5 * 60 * 1000;
 
@@ -149,7 +152,7 @@ export interface GuiPromptSender {
 export class PromptTasksManager {
   private tasks: PromptTask[];
   private terminalInFlight = new Set<PromptTask>();
-  private readonly activeRuns = new Set<Promise<void>>();
+  private readonly activeRuns = new Set<Promise<TaskRun | undefined>>();
   private paused = false;
   private closing = false;
   private readonly cleanupErrors = new Map<string, unknown>();
@@ -447,7 +450,7 @@ export class PromptTasksManager {
     return resolveMissedPolicy(policy);
   }
 
-  create(options: CreatePromptTaskOptions): PromptTask {
+  create(options: CreatePromptTaskOptions, expertSessionId?: string): PromptTask {
     assertTaskOptions(options);
     if (!options.name.trim()) throw new Error(t('任务名称不能为空'));
     if (!options.prompt.trim()) throw new Error(t('提示词不能为空'));
@@ -475,6 +478,7 @@ export class PromptTasksManager {
     const modelParameters = buildGuiInheritMeta({ modelParameters: options.modelParameters })?.modelParameters;
     const task: PromptTask = {
       id: this.newId(),
+      ...(expertSessionId ? { expertSessionId } : {}),
       name: options.name.trim(),
       workspaceId,
       sourceRoot,
@@ -498,6 +502,7 @@ export class PromptTasksManager {
       enabled: options.enabled ?? false,
       createdAt: Date.now()
     };
+    this.assertExpertTaskCurrent(task);
     task.nextRunAt = task.enabled ? getNextRunAt(task.schedule) : undefined;
     this.tasks.push(task);
     this.persist();
@@ -606,6 +611,7 @@ export class PromptTasksManager {
 
   enable(taskId: string): PromptTask {
     const task = this.get(taskId);
+    this.assertExpertTaskCurrent(task);
     assertPromptTaskSource(this.config.get(), task);
     // 用户重新启用 = 给全新机会：清掉失败重试标记，否则 once 任务 enable 后
     // arm 会因 lastResult 仍是 error 且已重试过而立即消费槽位再次停用
@@ -642,14 +648,47 @@ export class PromptTasksManager {
   }
 
   async runNow(taskId: string): Promise<PromptTask> {
+    return (await this.runNowWithReceipt(taskId)).task;
+  }
+
+  async runNowWithReceipt(taskId: string): Promise<{ task: PromptTask; run?: TaskRun }> {
     const task = this.get(taskId);
+    this.assertExpertTaskCurrent(task);
     task.missedPendingConfirm = undefined;
     try {
-      await this.run(task);
+      const run = await this.run(task);
+      return { task, run };
     } finally {
       // run() 重写了 nextRunAt，定时器必须重挂，否则到旧时间点会再触发一次
       this.arm(task);
     }
+  }
+
+  private expertTaskCanRun(task: PromptTask): boolean {
+    if (!task.expertSessionId) return true;
+    const expert = this.sessions.peek(task.expertSessionId);
+    return !!expert?.expertFriend && expert.expertFriend.state === 'active' && !expert.archived &&
+      expert.workspaceId === task.workspaceId && !!expert.sourceRoot && expert.sourceRoot.rootId === task.sourceRoot?.rootId;
+  }
+
+  private assertExpertTaskCurrent(task: PromptTask): void {
+    if (!this.expertTaskCanRun(task)) throw new Error('The expert friend is unavailable or the timer’s source authorization changed.');
+  }
+
+  refreshExpertTasks(expertSessionId: string): void {
+    for (const task of this.tasks) if (task.expertSessionId === expertSessionId) this.arm(task);
+  }
+
+  takeOverExpertTask(id: string, expertSessionId: string, workspaceId: string): PromptTask {
+    const task = this.get(id);
+    if (task.expertSessionId !== expertSessionId || task.workspaceId !== workspaceId) {
+      throw new Error('The automation does not belong to this expert friend.');
+    }
+    delete task.expertSessionId;
+    try { this.persist(); }
+    catch (error) { task.expertSessionId = expertSessionId; throw error; }
+    this.sessions.updateScheduledTaskSession(task);
+    this.arm(task);
     return task;
   }
 
@@ -741,7 +780,7 @@ export class PromptTasksManager {
     const want = shouldKeepAwake({
       enabled,
       inFlightCount: this.headlessInFlight.size,
-      nextRunAts: this.tasks.filter((t) => t.enabled).map((t) => t.nextRunAt),
+      nextRunAts: this.tasks.filter(task => task.enabled && this.expertTaskCanRun(task)).map(task => task.nextRunAt),
       now: Date.now()
     });
     if (want) {
@@ -809,7 +848,7 @@ export class PromptTasksManager {
     if (this.paused || this.closing) return;
     this.disarm(task.id);
     if (!this.tasks.includes(task)) return;
-    if (!task.enabled) {
+    if (!task.enabled || !this.expertTaskCanRun(task)) {
       this.syncKeepAwake();
       return;
     }
@@ -935,8 +974,18 @@ export class PromptTasksManager {
         // 周期任务 fall-through 到尾部 setTimeout
       }
     }
-    const delay = Math.max(0, task.nextRunAt - Date.now());
+    this.armTimer(task);
+  }
+
+  private armTimer(task: PromptTask): void {
+    const delay = Math.max(0, (task.nextRunAt ?? 0) - Date.now());
     const timer = setTimeout(() => {
+      if (this.timers.get(task.id) !== timer) return;
+      this.timers.delete(task.id);
+      if ((task.nextRunAt ?? 0) > Date.now()) {
+        this.armTimer(task);
+        return;
+      }
       // O12 决策门：调度域（headless）定时触发撞上调度 needs_you → 本次跳过、
       // 保持 due 下轮再试（重试定时器仍挂 this.timers，disarm/stop 照常可清）
       if (this.deferForDecisionGate(task)) return;
@@ -944,7 +993,7 @@ export class PromptTasksManager {
       this.run(task, true)
         .catch((error) => console.error(`[tasks] 定时任务「${task.name}」执行失败`, error))
         .finally(() => this.arm(task));
-    }, delay);
+    }, Math.min(delay, MAX_TIMER_DELAY_MS));
     this.timers.set(task.id, timer);
     this.syncKeepAwake();
   }
@@ -1014,17 +1063,21 @@ export class PromptTasksManager {
     }
   }
 
-  private run(task: PromptTask, scheduled = false): Promise<void> {
+  private run(task: PromptTask, scheduled = false): Promise<TaskRun | undefined> {
     if (this.paused || this.closing) return Promise.reject(new Error('Prompt task service is not accepting runs'));
     const pending = Promise.resolve().then(() => {
       if (this.paused || this.closing) throw new Error('Prompt task service is not accepting runs');
+      this.assertExpertTaskCurrent(task);
+      if (task.expertSessionId && [...this.terminalInFlight].some(run => run.id === task.id)) {
+        throw new Error('This expert timer is already starting a Worker.');
+      }
       return this.runInner(task, scheduled);
     }); this.activeRuns.add(pending);
     void pending.then(() => this.activeRuns.delete(pending), () => this.activeRuns.delete(pending));
     return pending;
   }
 
-  private async runInner(task: PromptTask, scheduled = false): Promise<void> {
+  private async runInner(task: PromptTask, scheduled = false): Promise<TaskRun | undefined> {
     if (scheduled) {
       const at = Date.now();
       if (this.timeEventSink) this.timeEventSink(task, at);
@@ -1062,7 +1115,9 @@ export class PromptTasksManager {
       const inheritMeta = inheritMetaFromPromptTask(snapshot, (note) => {
         inheritDegradedNote = note;
       });
-      const runPrompt = snapshot.prompt;
+      const runPrompt = snapshot.expertSessionId
+        ? `${snapshot.prompt}\n\nSend findings, blockers and verified delivery to your expert parent via host.mail.send with to: "parent".`
+        : snapshot.prompt;
       assertPendingTaskReferencesSupported(runPrompt);
       const isGuiRuntime = this.sessions.isChatRuntime(snapshot.runtime);
       const initialPrompt = isGuiRuntime ? runPrompt : buildTaskBriefText(runPrompt, { rules: config.agentRules });
@@ -1074,6 +1129,15 @@ export class PromptTasksManager {
         cwd: source.cwd,
         capturedSource: source,
         initialPrompt,
+        ...(snapshot.expertSessionId ? {
+          parentSessionId: snapshot.expertSessionId, activate: false,
+          assertRoutingCurrent: () => {
+            if (!this.tasks.includes(task) || task.expertSessionId !== snapshot.expertSessionId) {
+              throw new Error('The automation’s owner changed before Worker creation.');
+            }
+            this.assertExpertTaskCurrent(task);
+          }
+        } : {}),
         cliLaunchOptions: snapshot.cliLaunchOptions,
         meta: { taskId: task.id },
         ...(inheritMeta ? { inheritMeta } : {})
@@ -1110,6 +1174,7 @@ export class PromptTasksManager {
       run.durationMs = run.finishedAt - run.startedAt;
       if (inheritDegradedNote) run.error = inheritDegradedNote;
       this.recordRun(run);
+      return { ...run };
     } catch (error) {
       task.lastResult = 'error';
       task.lastError = error instanceof Error ? error.message : String(error);

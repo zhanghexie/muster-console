@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { sqliteFilePath } from '../../sqliteFilePath';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
-import type { MemoryCuratorCandidate, MemoryCuratorReceipt, MemoryCorrectionStatus } from '../../../shared/memoryCurator';
+import type { MemoryCuratorCandidate, MemoryCuratorReceipt, MemoryCorrectionStatus, MemoryNoteStatus } from '../../../shared/memoryCurator';
 import type {CuratorDecisionReceipt} from './storageTypes';
 import { assertKnowledgeDirectory } from '../layout';
 import { redactCredentialShapes } from '../redact';
@@ -14,9 +14,16 @@ import {t} from '../../../shared/i18n';
 export interface CuratorClaim { candidate: MemoryCuratorCandidate; token: string; attempts: number; kind: 'candidate' | 'user' }
 export interface CuratorQueueState { generation:number;version:number;sessionId?:string;sessionFile?:string;contextCharacters:number;error?:string;messages:GuiChatMessage[] }
 interface QueueRow { id: string; payload: string; claim: string; attempts: number; kind: 'candidate' | 'user'; defer_single:number }
+interface NoteRow { payload: string; state: string; error: string | null; result: string | null; claimed_once: number }
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const DONE_VISIBLE_MS=7*24*60*60*1000;
 const ARCHIVED_SQL="(archived_at IS NOT NULL OR (state='done' AND COALESCE(visible_since,completed_at,created_at)<=?))";
+function noteOwner(candidate: MemoryCuratorCandidate, requester?: string): string | undefined {
+  if (candidate.explicit || candidate.correction || !candidate.eventId.startsWith('note:')) return;
+  const source = candidate.evidence.find(item => item.source === 'memory.note');
+  if (source) return candidate.requesterSessionId ?? source.sessionId ??
+    (candidate.namespace === 'scheduler' && requester?.startsWith('scheduler:') ? requester : undefined);
+}
 /** Preserve source changes while removing only host-generated tool-call labels. */
 export function curatorSourceInformation(candidate: MemoryCuratorCandidate): string {
   let source = candidate.sourceText;
@@ -39,7 +46,7 @@ function informationKey(candidate: MemoryCuratorCandidate, kind: 'candidate' | '
   return digest(JSON.stringify({ version: 1, policyIdentity, namespace: candidate.namespace, origin: candidate.origin,
     repoKey: knowledgeRepoKey(candidate.repoKey), branch: candidate.branch, text: candidate.text,searchKeys:candidate.searchKeys,environment:candidate.environment,
     source: candidate.hostInformationHash ?? curatorSourceInformation(candidate), evidence: [...new Set(evidence)],
-    correction:candidate.correction,requesterSessionId:candidate.correction?candidate.requesterSessionId:undefined }));
+    correction:candidate.correction,requesterSessionId:candidate.correction?candidate.requesterSessionId:noteOwner(candidate) }));
 }
 export class CuratorQueue {
   readonly db: DatabaseSync;
@@ -60,7 +67,9 @@ export class CuratorQueue {
       CREATE TABLE IF NOT EXISTS candidate_information(information_key TEXT PRIMARY KEY,candidate_id TEXT NOT NULL);`);
     this.transaction(()=>{
       const columns=new Set((this.db.prepare('PRAGMA table_info(candidates)').all() as Array<{name:string}>).map(column=>column.name));
-      for(const [name,type] of [['completed_at','INTEGER'],['archived_at','INTEGER'],['visible_since','INTEGER'],['defer_single','INTEGER NOT NULL DEFAULT 0']]){
+      // Older rows might have returned to pending after a claim. Treat their claim history as
+      // unknown and limit cancellation to newly enqueued rows with a provably unused claim.
+      for(const [name,type] of [['completed_at','INTEGER'],['archived_at','INTEGER'],['visible_since','INTEGER'],['defer_single','INTEGER NOT NULL DEFAULT 0'],['claimed_once','INTEGER NOT NULL DEFAULT 1']]){
         if(!columns.has(name))this.db.exec(`ALTER TABLE candidates ADD COLUMN ${name} ${type}`);
       }
       // Historical receipts provide completion time when available. Never restart their
@@ -148,7 +157,7 @@ export class CuratorQueue {
         this.db.prepare(`DELETE FROM candidate_information WHERE information_key=?
           AND NOT EXISTS(SELECT 1 FROM candidates WHERE id=candidate_information.candidate_id)`).run(key);
       }
-      this.db.prepare("INSERT INTO candidates(id,event_id,hash,payload,state,created_at,available_at,kind) VALUES(?,?,?,?,'pending',?,?,?)")
+      this.db.prepare("INSERT INTO candidates(id,event_id,hash,payload,state,created_at,available_at,kind,claimed_once) VALUES(?,?,?,?,'pending',?,?,?,0)")
         .run(candidate.id, candidate.eventId, hash, payload, this.now(), this.now(), kind);
       if (key) this.db.prepare('INSERT INTO candidate_information VALUES(?,?)').run(key, candidate.id);
       return { queued: true, candidateId: candidate.id, reason: '候选已可靠入队，尚未作为长期知识生效' };
@@ -173,7 +182,7 @@ export class CuratorQueue {
       const selected = rows[0]?.kind === 'user'||rows[0]?.defer_single ? rows.slice(0, 1) : rows.filter(row => row.kind === 'candidate'&&!row.defer_single);
       return selected.map(row => {
         const token = randomUUID();
-        this.db.prepare("UPDATE candidates SET state='running',claim=?,lease_until=?,attempts=attempts+1,error=NULL WHERE id=?")
+        this.db.prepare("UPDATE candidates SET state='running',claim=?,lease_until=?,attempts=attempts+1,error=NULL,claimed_once=1 WHERE id=?")
           .run(token, this.now() + leaseMs, row.id);
         return { candidate: JSON.parse(row.payload) as MemoryCuratorCandidate, token, attempts: row.attempts + 1, kind: row.kind };
       });
@@ -212,6 +221,54 @@ export class CuratorQueue {
   nextWakeAt(): number | undefined {
     const row = this.db.prepare("SELECT MIN(CASE WHEN state='running' THEN lease_until ELSE available_at END) next FROM candidates WHERE (state IN ('pending','deferred') AND attempts<3) OR state='running'").get() as { next: number | null };
     return row.next ?? undefined;
+  }
+  private ownedNote(candidateId: string, requester: string): { row: NoteRow; candidate: MemoryCuratorCandidate } {
+    const row = this.db.prepare("SELECT payload,state,error,result,claimed_once FROM candidates WHERE id=? AND kind='candidate'").get(candidateId) as NoteRow | undefined;
+    if (!row) throw new Error('记忆候选不存在或不属于当前会话');
+    const candidate = JSON.parse(row.payload) as MemoryCuratorCandidate;
+    if (noteOwner(candidate, requester) !== requester) throw new Error('记忆候选不存在或不属于当前会话');
+    return { row, candidate };
+  }
+  noteStatus(candidateId: string, requester: string): MemoryNoteStatus {
+    const { row, candidate } = this.ownedNote(candidateId, requester);
+    const base = { candidateId, ...(candidate.environment ? { environment: candidate.environment } : {}) };
+    if (row.state !== 'done') {
+      if (row.state !== 'pending' && row.state !== 'running' && row.state !== 'deferred' && row.state !== 'failed') throw new Error('记忆候选状态损坏');
+      return { ...base, status: row.state, completed: false, withdrawable: row.state === 'pending' && row.claimed_once === 0,
+        reason: redactCredentialShapes(row.error ?? '候选尚未完成整理').text.slice(0, 1000) };
+    }
+    const result = row.result ? JSON.parse(row.result) as (Omit<CuratorDecisionReceipt, 'disposition'> & { disposition: MemoryNoteStatus['status'] }) : undefined;
+    if (result?.candidateId !== candidateId || typeof result.reason !== 'string' ||
+        !['active', 'duplicate', 'retained_ephemeral', 'discarded', 'suspended', 'superseded', 'rejected', 'withdrawn'].includes(result.disposition)) {
+      throw new Error('记忆候选持久回执无效');
+    }
+    return { ...base, status: result.disposition, completed: true, withdrawable: false,
+      reason: redactCredentialShapes(result.reason).text.slice(0, 1000),
+      ...(result.record ? { recordId: result.record.id, recordRevision: result.record.revision } : {}) };
+  }
+  withdrawNote(candidateId: string, requester: string): MemoryNoteStatus {
+    return this.transaction(() => {
+      const status = this.noteStatus(candidateId, requester);
+      if (status.status === 'withdrawn') return status;
+      if (!status.withdrawable) {
+        if (status.completed) {
+          let next = '如需补充，请提交修订后的候选。';
+          if (status.status === 'retained_ephemeral') next = '可用 host.memory.search({mode:"history",query}) 查询保留的任务历史。';
+          else if (status.recordId) next = `如有误，请核对记忆 ${status.recordId} 后使用 host.memory.correct。`;
+          throw new Error(`候选整理已结束（${status.status}），无法撤回。${next}`);
+        }
+        if (status.status === 'failed') throw new Error('候选处理失败（failed），无法撤回。可在记忆中心检查失败原因和重试。');
+        if (status.status === 'pending') throw new Error('候选待处理（pending），已被领取过或缺少可靠的历史领取记录，无法撤回。');
+        throw new Error(`候选已开始整理（${status.status}），无法撤回。`);
+      }
+      const reason = '候选已由提交会话撤回，整理未开始';
+      const at = this.now();
+      const changed = this.db.prepare(`UPDATE candidates SET state='done', result=?, completed_at=?
+        WHERE id=? AND state='pending' AND claimed_once=0`)
+        .run(JSON.stringify({ candidateId, disposition: 'withdrawn', reason, at }), at, candidateId);
+      if (!changed.changes) throw new Error('候选处理状态已变化，撤回未生效');
+      return { ...status, status: 'withdrawn', completed: true, withdrawable: false, reason };
+    });
   }
   /** Read-only, session-owned receipt lookup. Never starts Pi or returns source payloads. */
   correctionStatus(requestId:string,requesterSessionId:string):MemoryCorrectionStatus {

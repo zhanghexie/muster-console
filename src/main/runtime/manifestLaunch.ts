@@ -5,6 +5,14 @@ import { findOnPath } from '../../shared/runtimePreflight';
 import { winCmdLaunchArgs } from '../encoding/winUtf8';
 import type { RuntimeManifest } from '../../shared/runtimeManifest';
 
+/** Official MiniMax Code installers place POSIX launchers under bin and Windows shims at the root. */
+export function miniMaxCodeInstallDirectories(platform: NodeJS.Platform, home: string, customRoot?: string): string[] {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const root = customRoot?.trim();
+  const directories = [...(root && paths.isAbsolute(root) ? [root] : []), paths.join(home, '.minimax-code')];
+  return [...new Set(directories.map(directory => platform === 'win32' ? directory : paths.join(directory, 'bin')))];
+}
+
 export function manifestExecutable(command: string): string | null {
   const executable = (file: string): boolean => {
     try {
@@ -19,9 +27,11 @@ export function manifestExecutable(command: string): string | null {
   const fallback = process.platform === 'win32'
     ? [process.env.APPDATA && path.join(process.env.APPDATA, 'npm')]
     : [path.join(home, '.local', 'bin'), path.join(home, '.npm-global', 'bin'), '/usr/local/bin', '/opt/homebrew/bin'];
-  const directories = [...(process.env.PATH ?? '').split(path.delimiter), ...fallback]
+  const nativeDirectories = command === 'mcode' ? miniMaxCodeInstallDirectories(process.platform, home, process.env.MCODE_INSTALL_DIR) : [];
+  const directories = [...(process.env.PATH ?? '').split(path.delimiter), ...fallback, ...nativeDirectories]
     .filter((dir): dir is string => !!dir).map(dir => dir.trim().replace(/^"(.*)"$/, '$1')).filter(dir => path.isAbsolute(dir));
-  return findOnPath([command], { pathEnv: directories.join(path.delimiter), exists: executable, join: path.join });
+  const pathExt = command === 'mcode' && process.platform === 'win32' ? '.EXE;.CMD;.BAT' : undefined;
+  return findOnPath([command], { pathEnv: directories.join(path.delimiter), pathExt, exists: executable, join: path.join });
 }
 
 export function manifestLaunch(command: string, args: string[], platform: NodeJS.Platform = process.platform) {

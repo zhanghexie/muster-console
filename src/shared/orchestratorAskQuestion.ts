@@ -4,11 +4,12 @@ import { SCHEDULER_PUBLIC_MESSAGE_PREFIX } from './schedulerForeground';
  * 零运行时依赖，供 Orchestrator 与离线测试共用。
  */
 import { containsNoteAnnotation } from './noteAnnotations';
-import type { ChatMessage, ChatUserQuestionView } from './types';
-import type { CursorAskQuestionMapped } from './cursorAskQuestion';
+import { rememberInteraction } from './humanInteraction';
+import type { ChatMessage, ChatUserQuestionItem, ChatUserQuestionView } from './types';
 
 export type OrchestratorAskOutcome =
   | { kind: 'answered'; answers: Array<{ id: string; selected: string[]; custom?: string }> }
+  | { kind: 'timedOut' }
   | { kind: 'aborted'; reason?: 'superseded' };
 
 /**
@@ -24,7 +25,7 @@ export type OrchestratorHumanWait = {
 
 export function buildAskQuestionCard(
   questionId: string,
-  mapped: CursorAskQuestionMapped,
+  mapped: { questions: ChatUserQuestionItem[] },
   anchorPartIndex?: number
 ): ChatUserQuestionView {
   return {
@@ -40,6 +41,9 @@ export function attachAskQuestionCard(
   assistant: ChatMessage,
   card: ChatUserQuestionView
 ): ChatMessage {
+  if (assistant.userQuestion && assistant.userQuestion.status !== 'pending') {
+    rememberInteraction(assistant, { kind: 'question', card: assistant.userQuestion });
+  }
   assistant.userQuestion = card;
   delete assistant.suggestedReplies;
   return assistant;
@@ -54,7 +58,9 @@ export function settleAskQuestionCard(
   message.userQuestion =
     outcome.kind === 'answered'
       ? { ...message.userQuestion, status: 'answered', answers: outcome.answers }
-      : { ...message.userQuestion, status: 'aborted', abortReason: outcome.reason };
+      : outcome.kind === 'timedOut'
+        ? { ...message.userQuestion, status: 'timedOut' }
+        : { ...message.userQuestion, status: 'aborted', abortReason: outcome.reason };
   // 清除旧版本随卡产生的建议。
   delete message.suggestedReplies;
   return message;
@@ -78,11 +84,11 @@ export function sanitizeRestoredAskQuestions(messages: ChatMessage[]): ChatMessa
  * 自定义回答只通过卡内输入提交，不从聊天输入推断用户意图。
  */
 export function answerFromText(
-  card: Pick<ChatUserQuestionView, 'questions'>,
+  card: Pick<ChatUserQuestionView, 'questions' | 'approval'>,
   text: string
 ): Array<{ id: string; selected: string[]; custom?: string }> | null {
   const qs = card.questions;
-  if (qs.length !== 1) return null;
+  if (card.approval || qs.length !== 1) return null;
   const trimmed = text.trim();
   if (!trimmed || /[\r\n]/.test(trimmed) || trimmed.startsWith('>') || containsNoteAnnotation(trimmed)) return null;
   const q = qs[0]!;

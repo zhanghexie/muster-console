@@ -369,6 +369,7 @@ export const frag: Record<string, string> = {
     'No terminal session under workspace {{wsId}}; provide sessionId or run sessions.create first',
   'name 不能为空': 'name cannot be empty',
   'model 需同时提供 providerId 与 modelId': 'model requires both providerId and modelId',
+  'ui.notify 需要非空 text、label 或 lifecycle': 'ui.notify requires nonblank text, a label, or a lifecycle',
   'ui.notify 缺少：{{fields}}（可传 sessionId 直达，或 workspaceId + sessionName）':
     'ui.notify missing: {{fields}} (pass sessionId, or workspaceId + sessionName)',
   'ui.notify 缺少：{{fields}}（可传 sessionId 直达，或 workspaceId + sessionName；或带 Authorization: Bearer $MUSTER_SESSION_TOKEN 由宿主补全）':
@@ -800,6 +801,10 @@ export const frag: Record<string, string> = {
   '本会话订阅数已达上限（{{max}}）':
     'This session already has the maximum number of subscriptions ({{max}})',
   '订阅不存在：{{id}}': 'Subscription not found: {{id}}',
+  '订阅不存在、已过期或当前会话不可访问。请用 events.list 刷新自己的订阅 ID':
+    'The subscription is missing, expired, or unavailable to this session. Call events.list to refresh your subscription IDs.',
+  'after 必须是从 {{start}} 起的整数游标，请使用 events.list 返回的 nextCursor':
+    'after must be an integer cursor at or above {{start}}. Use nextCursor from events.list.',
   '不能改其他会话的订阅': "Cannot change another session's subscription",
   '事件未批准，不能订阅：{{id}}': 'Event is not approved; cannot subscribe: {{id}}',
   '自定义事件「{{id}}」待审核：{{description}}':
@@ -825,6 +830,18 @@ export const frag: Record<string, string> = {
   '需要 id（events.review）': 'id is required (events.review)',
   '事件不存在：{{id}}': 'Event not found: {{id}}',
   '事件已关闭或已审过：{{id}}': 'Event is already closed or reviewed: {{id}}',
+  '需要合法事件 id（events.retire）': 'A valid event id is required (events.retire)',
+  'Worker 只能撤回本人待审事件；已批准事件请由调度退役': 'Workers can withdraw their own pending events. Ask the scheduler to retire an approved event.',
+  '清理留存事实需要事件日志和人工确认': 'Clearing retained facts requires the event log and human confirmation',
+  '清理自定义事件留存事实': 'Clear retained custom event facts',
+  '清理': 'Clear',
+  '退役事件 {{id}} 并清理该工作区已发射的事实和载荷，已经投递的邮件仍保留。': 'Retire event {{id}} and clear its emitted facts and payloads in this workspace. Delivered mail is kept.',
+  '未确认清理自定义事件事实': 'Clearing custom event facts was not confirmed',
+  '事实订阅排除自己发射的事件，请指定其他会话作为来源': 'Fact subscriptions exclude events emitted by the subscriber. Choose a different source session.',
+  'events.read 需要 events.list 的事件 id 或 events.emit 的 retainedEventId': 'For events.read, use the event ID from events.list or retainedEventId from events.emit.',
+  '事实订阅排除自己发射的事件，请通过其他会话的订阅读取': 'Fact subscriptions exclude events emitted by the subscriber. Use a subscription in another session.',
+  '事件注册已变化，请重新检查': 'The event registration changed. Check it again.',
+  '事件已退役，不能发射：{{id}}': 'The event was retired and cannot be emitted: {{id}}',
   'Worker 不能审核自己注册的事件': 'A worker cannot review an event it registered',
   'Worker 不能审核自定义事件（人或调度审）':
     'A worker cannot review custom events (human or scheduler must review)',

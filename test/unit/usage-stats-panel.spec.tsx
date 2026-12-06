@@ -1,10 +1,11 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { UsageStatsPanel } from '../../src/renderer/src/components/UsageStatsPanel';
 import { emptyUsageDay, usageDayKey, type UsageSummary } from '../../src/shared/usageStats';
 import { currentApiMock } from './helpers/api-mock';
 import { applyLocaleSetting } from '../../src/shared/i18n';
+import type { HarnessQuotaSnapshot } from '../../src/shared/harnessQuota';
 
 function summary(): UsageSummary {
   const today = usageDayKey(Date.now());
@@ -26,6 +27,100 @@ async function mount(value = summary()) {
   await waitFor(() => expect(result.container.querySelectorAll('button.usage-card')).toHaveLength(4));
   return result;
 }
+
+describe('使用统计额度页', () => {
+  it('切换时读取清单，只有手动刷新查询额度，并区分零额度和未知状态', async () => {
+    const snapshot: HarnessQuotaSnapshot = { workspaceId: '', rows: [
+      { id: 'codex', name: 'Codex', readings: [{ id: 'native', status: 'unchecked' }] },
+      { id: 'muse', name: 'Muse Code', readings: [{ id: 'native', status: 'not-installed' }] },
+      { id: 'opencode', name: 'OpenCode', readings: [{ id: 'native', status: 'disabled' }] },
+      { id: 'cline', name: 'Cline', readings: [{ id: 'native', status: 'unsupported' }] }
+    ] };
+    const read = vi.fn((refresh: boolean): HarnessQuotaSnapshot => refresh ? {
+      ...snapshot, rows: [{ id: 'codex', name: 'Codex', readings: [{ id: 'native', status: 'ready',
+        windows: [{ period: 'five-hour', remainingPercent: 0 }, { period: 'week', remainingPercent: undefined }] }] }, ...snapshot.rows.slice(1)]
+    } : snapshot);
+    currentApiMock().override('usage.harnessQuotas', read);
+    await mount();
+    expect(read).not.toHaveBeenCalled();
+    const overview = screen.getByRole('tab', { name: '统计概览' });
+    overview.focus();
+    await act(async () => { fireEvent.keyDown(overview, { key: 'ArrowRight' }); });
+    const quota = screen.getByRole('tab', { name: '额度' });
+    expect(document.activeElement).toBe(quota);
+    expect(quota.getAttribute('aria-selected')).toBe('true');
+    expect(await screen.findByText('Codex')).toBeTruthy();
+    expect(read.mock.calls).toEqual([[false]]);
+    expect(screen.queryByText('Muse Code')).toBeNull();
+    expect(screen.queryByText('OpenCode')).toBeNull();
+    expect(screen.getByText('暂无额度来源')).toBeTruthy();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '刷新全部额度' })); });
+    expect(await screen.findByText('剩余 0%')).toBeTruthy();
+    expect(screen.getByText('剩余未知')).toBeTruthy();
+    expect(screen.getByRole('meter').getAttribute('value')).toBe('0');
+    expect(read.mock.calls).toEqual([[false], [true]]);
+    await act(async () => { fireEvent.keyDown(quota, { key: 'Home' }); });
+    expect(document.activeElement).toBe(overview);
+    expect(screen.getByRole('tabpanel', { name: '统计概览' })).toBeTruthy();
+  });
+
+  it('Harness 停用后重新读取安装清单，不触发额度查询', async () => {
+    const initial: HarnessQuotaSnapshot = { workspaceId: '', rows: [
+      { id: 'codex', name: 'Codex', readings: [{ id: 'codex', status: 'unchecked' }] }
+    ] };
+    const read = vi.fn().mockReturnValueOnce(initial).mockReturnValue({ ...initial, rows: [] });
+    const mock = currentApiMock();
+    mock.override('usage.harnessQuotas', read);
+    await mount();
+    fireEvent.click(screen.getByRole('tab', { name: '额度' }));
+    expect(await screen.findByRole('heading', { name: 'Codex' })).toBeTruthy();
+    await act(async () => mock.emit('runtimes:availabilityChanged', {}));
+    expect(screen.queryByRole('heading', { name: 'Codex' })).toBeNull();
+    expect(screen.getByText('未检测到已安装且启用的 Harness')).toBeTruthy();
+    expect(read.mock.calls).toEqual([[false], [false]]);
+  });
+
+  it('按行并行刷新，原额度留在对应条目，失败可重试且结果为无安装时移除该条目', async () => {
+    const row = (id: string, name: string, remainingPercent: number): HarnessQuotaSnapshot['rows'][number] => ({
+      id, name, readings: [{ id, status: 'ready', windows: [{ period: 'week', remainingPercent }] }]
+    });
+    const snapshot: HarnessQuotaSnapshot = { workspaceId: '', rows: [row('codex', 'Codex', 60), row('claude', 'Claude Code', 40)] };
+    const callbacks = new Map<string, { resolve: (result: HarnessQuotaSnapshot) => void; reject: (error: Error) => void }>();
+    const read = vi.fn((_refresh: boolean, id?: string) => id
+      ? new Promise<HarnessQuotaSnapshot>((resolve, reject) => callbacks.set(id, { resolve, reject })) : snapshot);
+    currentApiMock().override('usage.harnessQuotas', read);
+    await mount();
+    fireEvent.click(screen.getByRole('tab', { name: '额度' }));
+    const codexButton = await screen.findByRole('button', { name: '刷新 Codex 额度' });
+    const claudeButton = screen.getByRole('button', { name: '刷新 Claude Code 额度' });
+    const codex = within(codexButton.closest('li')!);
+    const claude = within(claudeButton.closest('li')!);
+    expect(claude.getByRole('heading', { name: 'Claude Code' })).toBeTruthy();
+    expect(claudeButton.closest('li')?.querySelector('img.quota-row-icon')?.getAttribute('alt')).toBe('');
+    codexButton.focus();
+    fireEvent.click(codexButton);
+    expect(document.activeElement).toBe(codexButton);
+    expect(codexButton.getAttribute('aria-disabled')).toBe('true');
+    expect(claudeButton.hasAttribute('aria-disabled')).toBe(false);
+    fireEvent.click(codexButton);
+    fireEvent.click(claudeButton);
+    expect(read.mock.calls).toEqual([[false], [true, 'codex'], [true, 'claude']]);
+    expect(codex.getByText('剩余 60%')).toBeTruthy();
+
+    await act(async () => callbacks.get('claude')?.resolve({ workspaceId: '', rows: [row('claude', 'Claude Code', 22)] }));
+    expect(claude.getByText('剩余 22%')).toBeTruthy();
+    expect(codex.getByText('剩余 60%')).toBeTruthy();
+    await act(async () => callbacks.get('codex')?.reject(new Error('fixture failure')));
+    expect(codex.getByRole('status').textContent).toBe('额度读取失败，请重新刷新。');
+    expect(codex.getByText('剩余 60%')).toBeTruthy();
+    fireEvent.click(codexButton);
+    await act(async () => callbacks.get('codex')?.resolve({ workspaceId: '', rows: [] }));
+    expect(screen.queryByRole('heading', { name: 'Codex' })).toBeNull();
+    expect(claude.getByText('剩余 22%')).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole('tabpanel', { name: '额度' }));
+  });
+});
+
 describe('使用统计手动下钻', () => {
   it('移除退役入口，活跃数来自实际活动而非新建数，并展示会话来源', async () => {
     const app = await mount();

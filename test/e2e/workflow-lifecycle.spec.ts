@@ -34,7 +34,7 @@ test('cancel during child trust and reject revoked recovery through real app', a
     return createHash('sha256').update('graph.v1').update('\0').update(stableStringify(graph)).digest('hex').slice(0,16);
   };
   const fingerprint = definition(parent);
-  definition(child);
+  const childFingerprint = definition(child);
   const runFile = path.join(workspace,'.muster/scheduler/workflow-runs/wf-parent.json');
   fs.mkdirSync(path.dirname(runFile),{recursive:true});
   const seed = () => {
@@ -74,10 +74,17 @@ test('cancel during child trust and reject revoked recovery through real app', a
     configure(true);
     seed();
     const win = await launch();
+    const dialog = win.locator('.confirm-modal');
+    const manualStart = win.evaluate(fingerprint => window.api.workflow.start('workflow-test', 'child', {}, fingerprint), childFingerprint);
+    await expect(dialog).toContainText('首次运行工作流：child');
+    await expect(dialog).toContainText(childFingerprint);
+    expect(fs.existsSync(marker)).toBe(false);
+    await dialog.locator('.modal-actions .btn:not(.danger)').first().click();
+    expect(await manualStart).toBeNull();
+    await dialog.waitFor({state:'hidden'});
     await expect.poll(async () => (await win.evaluate(() => window.api.workflow.overview('workflow-test'))).active[0]?.pendingAsk?.question).toBe('continue');
     const overview = await win.evaluate(() => window.api.workflow.overview('workflow-test'));
     await win.evaluate(async askId => window.api.workflow.answer('workflow-test','wf-parent',askId,'批准'),overview.active[0].pendingAsk!.askId);
-    const dialog = win.locator('.confirm-modal');
     await expect(dialog).toContainText('首次运行工作流：child');
     await win.evaluate(() => window.api.workflow.graphControl('workflow-test','wf-parent','cancel'));
     // Parent cancellation aborts the pending child trust gate; no stale approval is actionable.

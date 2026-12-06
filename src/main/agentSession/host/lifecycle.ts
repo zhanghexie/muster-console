@@ -14,7 +14,7 @@ import { ModeController } from '../../agent/providers/modeExtension';
 import type { HostCore, SessionEntry } from './internal';
 import { initialGuiWorkerMode } from './internal';
 import { applyInjectQueueChange, cancelStreamingPersist, persistEntry, push } from './base';
-import { rejectSubagentApprovalsFor, resolveUserQuestionInternal } from './approvals';
+import { rejectSubagentApprovalsFor, resolveApprovalInternal, resolveUserQuestionInternal } from './approvals';
 import { disposeNodeReplSession } from '../tools/nodeRepl';
 import { skillTurnBook } from '../../agent/skillInject';
 import { endWorkspaceContext } from './workspaceContext';
@@ -24,6 +24,8 @@ import { retireConnection, retirePendingConnection, retirementBarrier, drainReti
 import { GuiSessionDataCleanupError } from '../cleanupError';
 import { guiReplyLine } from '../../../shared/boardReplyPreview';
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
+import { assertGuiSessionAvailable } from '../sessionAvailability';
+import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation';
 
 const shutdowns = new WeakMap<HostCore, Promise<void>>();
 
@@ -37,6 +39,15 @@ export function open(host: HostCore, session: SessionMeta): void {
   host.openedSessionIds.add(session.id);
   host.ctx.sessions.setQueuedInjects?.(session.id,0);
   host.ctx.sessions.applyActivitySignal(session.id,'idle','gui-open');
+}
+
+/** Desktop actions may start from a visible history page before its lifecycle is registered. */
+export function openForUserAction(host: HostCore, sessionId: string): void {
+  const session = host.ctx.sessions.get(sessionId);
+  assertGuiSessionAvailable(session);
+  if (!isChatRuntimeId(session.runtime ?? '')) throw new Error(t('请选择一个 GUI 聊天会话'));
+  assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
+  open(host, session);
 }
 
 /** Explicit execution boundary. Never expose a half-restored entry. */
@@ -66,6 +77,7 @@ export function materializeForExecution(host:HostCore,sessionId:string):SessionE
   let forkResumeGuard = false;
   try {
     pendingFork = host.store.loadPendingFork(session.id);
+    if (session.guiHarnessHandoff && pendingFork?.state === 'delivered') pendingFork = null;
     if (pendingFork?.state === 'clearing') {
       forkPendingError = '上次清空会话未确认完成，已停止续写；请检查本地历史并重新清空';
     }
@@ -245,8 +257,7 @@ export async function close(
   cancelStreamingPersist(host, sessionId);
   const wasBusy = entry.busy;
   if (entry.activeApproval) {
-    entry.activeApproval.resolve({ approved: false, reason: t('会话已关闭') });
-    entry.activeApproval = null;
+    resolveApprovalInternal(host, entry, entry.activeApproval.approvalId, { approved: false, reason: t('会话已关闭') }, true);
   }
   if (entry.activeUserQuestion) {
     resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, { kind: 'aborted' });
@@ -325,6 +336,7 @@ export async function purgeEngine(host: HostCore, sessionId: string, meta?: Sess
   try {
     await driver.purge({
       sessionId,
+      ...(meta.guiHarnessHandoff ? { nativeConversationId: meta.guiHarnessHandoff.id } : {}),
       externalSessionId: meta.externalSessionId,
       runtimeResumeToken: meta.runtimeResumeToken
     });

@@ -32,8 +32,9 @@ try {
   assert.equal(facts.ok, true);
   assert.equal(events.ok, true);
   assert.equal(facts.subscription.query.kinds[0], 'session.phase');
+  assert.equal(facts.selfDelivery, 'excluded');
   assert.equal(events.subscription.source, 'file');
-  assert.deepEqual(Object.keys(facts).sort(), ['ok', 'subscription']);
+  assert.deepEqual(Object.keys(facts).sort(), ['ok', 'selfDelivery', 'subscription']);
   assert.deepEqual(Object.keys(events).sort(), ['ok', 'subscription']);
   assert.ok(Array.isArray(factsRaw.subscriptions), 'the original host contract is not mutated');
   assert.ok(Array.isArray(eventsRaw.subscriptions), 'the original host contract is not mutated');

@@ -91,7 +91,7 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   const trackAgentOpen = usePendingAgentRightOpens(model, requestScopeRef.current);
   useAgentCenterFileSurface(modelRef, panelReadRef, dispatch);
   useRightPanelPublication(model, workspaceId);
-  const filesRef = useRef<FilesPanelHandle>(null);
+  const filesRef = useRef<FilesPanelHandle | null>(null);
   const flushers = useRef(new Map<string, () => Promise<void>>());
   useRightWorkspaceFileClose(modelRef, flushers, dispatch);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
@@ -270,7 +270,7 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   const dockedTabs = projectRightTabs(model).filter(tab => tab.content.kind === 'session' || tab.content.kind === 'utility');
   useKeybinding('sideTools.back', () => navigate(-1), active);
   useKeybinding('sideTools.forward', () => navigate(1), active);
-  useRightWorkspaceFileRequest(openWorkspaceFile, clearOpenWorkspaceFile, filesRef, requestScopeRef, workspaceId, flashTip, gitEverActive);
+  const fileRequest = useRightWorkspaceFileRequest(openWorkspaceFile, clearOpenWorkspaceFile, filesRef, requestScopeRef, workspaceId, flashTip);
   const split = useRightWorkspaceSplit(scopeIdentity, tabs, current?.id, full, selectRightTab);
   rightSplitRef.current = split.snapshot;
   const paneStyles = split.styles;
@@ -355,9 +355,13 @@ function SideToolsPanelInner({ active, pageVisible = true, gitEverActive, transi
   });
   const content = <div className="right-workspace-main" {...(operationBusy ? { inert: '' } : {})}>
     {!split.visible && current?.content.kind !== 'extension' && <RightWorkspaceContentToolbar toolbarRef={setToolbar} locationRef={setLocation}/>}
+    {fileRequest.timedOut && <div className="ui-row">
+      <span role="alert">{t('文件面板加载超时。')}</span>
+      <button type="button" className="ui-btn tiny" onClick={fileRequest.retry}>{t('重新打开文件')}</button>
+    </div>}
     <div ref={attachSplitBody} className={`right-workspace-content${split.visible ? ' is-split' : ''}`}>
     {gitEverActive ? <Suspense fallback={<div className="right-empty"><BrandLoading>{t('加载中…')}</BrandLoading></div>}>
-      <FilesPanel ref={filesRef} active={contentActive} sideTab={resources.panel} onSideTab={selectResource}/>
+      <FilesPanel ref={fileRequest.attachFiles} active={contentActive} sideTab={resources.panel} onSideTab={selectResource}/>
       {projectRightTabs(model).filter(tab => !tab.suspended && (tab.content.kind === 'git' || tab.content.kind === 'diff' || tab.content.kind === 'review')).map(tab => {
         // Git and review descendants keep their original tab-specific toolbar
         // contract while the shared tab model remains authoritative.

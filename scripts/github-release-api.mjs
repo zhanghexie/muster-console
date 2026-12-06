@@ -56,6 +56,13 @@ export function githubReleaseApi(repository, token, fetchResponse = fetch) {
     tagCommit,
     createTag: (tag, sha) => api('git/refs', { method: 'POST', json: { ref: `refs/tags/${tag}`, sha } }),
     releases: () => list('releases'),
+    async mainPushRuns(sha) {
+      const query = new URLSearchParams({ event: 'push', branch: 'main', head_sha: sha });
+      return (await api(`actions/workflows/release-quality.yml/runs?${query}`)).workflow_runs;
+    },
+    async latestRunJobs(id) {
+      return (await api(`actions/runs/${id}/jobs?filter=latest&per_page=100`)).jobs;
+    },
     assets: id => list(`releases/${id}/assets`),
     draft: body => api('releases', { method: 'POST', json: body }),
     publish: (id, body) => api(`releases/${id}`, { method: 'PATCH', json: body }),

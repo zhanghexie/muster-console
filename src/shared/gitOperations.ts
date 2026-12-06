@@ -2,7 +2,7 @@ import type {
   GitActionResult, GitAddRepoResult, GitAdoptHunkKey, GitAdoptHunksResult,
   GitAdoptPreviewResult, GitBranchList, GitCheckoutRequest, GitCommitDiffResult,
   GitCommitFilesResult, GitDiffResult, GitLogPage, GitRepoStatus, GitRepoListResult,
-  GitWorktreeAddResult, GitWorktreeInfo, GitDiscardMode
+  GitWorktreeAddResult, GitWorktreeInfo, GitDiscardMode, GitPublishBranchRequest
 } from './types';
 
 /** A Git request belongs to the workspace that initiated it, even after UI navigation. */
@@ -26,7 +26,7 @@ export interface GitScopedOperations {
   commit(repoPath: string, message: string): Promise<GitActionResult>;
   fetch(repoPath: string): Promise<GitActionResult>;
   pull(repoPath: string): Promise<GitActionResult>;
-  push(repoPath: string): Promise<GitActionResult>;
+  push(repoPath: string, publish?: GitPublishBranchRequest): Promise<GitActionResult>;
   pushBranch(repoPath: string, branch: string): Promise<GitActionResult>;
   initRepo(dirPath?: string): Promise<GitAddRepoResult>;
   workspaceRoot(): Promise<{ path: string; workspaceId: string }>;

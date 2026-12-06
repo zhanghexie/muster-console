@@ -8,7 +8,7 @@ import { ptyProjectedCatalog } from '../capabilities/catalog/projectedCatalog';
 import { resolveProjectedHostApiName, routeProjectedHostCall } from '../capabilities/projectedHostRoute';
 import { executeProjectedPty } from '../capabilities/projectedPty';
 import { executeWorkerHostAsk } from '../agentSession/tools/workerHostAsk';
-import { requestPtyHostQuestion } from '../agentSession/tools/ptyHostQuestion';
+import { PtyHostQuestions } from '../agentSession/ptyHostQuestions';
 import type { LiveStatus, SessionPhase } from '../../shared/types';
 import { capsuleForSetStatus } from '../../shared/setStatus';
 import { ESCALATE_REFUSED_MESSAGE, escalateBudgetKey } from '../../shared/escalateBudget';
@@ -92,7 +92,11 @@ export class ShellApiServer {
   private stopping?: Promise<void>;
   private starting?: Promise<void>;
 
-  constructor(private ctx: AppContext) {}
+  readonly questions: PtyHostQuestions;
+
+  constructor(private ctx: AppContext) {
+    this.questions = new PtyHostQuestions(ctx);
+  }
 
   get baseUrl(): string {
     return this.port ? `http://127.0.0.1:${this.port}` : '';
@@ -439,7 +443,7 @@ export class ShellApiServer {
               resolveSession: ref => { try { return this.ctx.sessions.get(this.ctx.sessions.resolveSessionRef({ sessionId: ref }).id); } catch { return undefined; } },
               sessionIdentity: id => this.ctx.sessions.peek(id),
               execute: invokeSource,
-              ask: args => executeWorkerHostAsk(args, (question, signal) => requestPtyHostQuestion(this.ctx.ui, session!.name, question, signal), request.signal)
+              ask: args => executeWorkerHostAsk(args, question => this.questions.request(caller.id, question, request.signal, current), request.signal)
             });
             value = desktopRequest && ptyDesktopTurn ? await runAsPtyDesktopTurn(ptyDesktopTurn, run)
               : ['host.memory.note', 'host.memory.correct'].includes(publicName) ? await runWithExternalMemoryCandidate(caller.id, run) : await run();

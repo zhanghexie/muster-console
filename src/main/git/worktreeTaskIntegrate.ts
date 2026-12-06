@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { SessionMeta, SessionWorktreeGroup, SessionWorktreeGroupIntegrationResult, SessionWorktreeRepoResult } from '../../shared/types';
 import { projectPrimaryWorktree, sessionWorktreeGroups } from '../../shared/sessionWorktrees';
 import { t } from '../../shared/i18n';
@@ -35,9 +36,14 @@ function inside(candidate: string, root: string): boolean {
   return !relative || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
 }
 
-function assertGitAvailable(gitDir: string): void {
-  for (const marker of ['index.lock', 'HEAD.lock', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']) {
-    if (fs.existsSync(path.join(gitDir, marker))) throw new Error(`repository has an active Git operation: ${marker}`);
+class TemporaryGitLock extends Error {}
+
+function assertGitAvailable(gitDir: string, repo: string): void {
+  for (const marker of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']) {
+    if (fs.existsSync(path.join(gitDir, marker))) throw new Error(t('仓库 {{repo}} 有未结束的 Git 操作（{{marker}}），请先完成或取消后再合入。', { repo, marker }));
+  }
+  for (const marker of ['index.lock', 'HEAD.lock']) {
+    if (fs.existsSync(path.join(gitDir, marker))) throw new TemporaryGitLock(t('仓库 {{repo}} 正被 Git 占用（{{marker}}），操作结束后可重试合入。', { repo, marker }));
   }
 }
 
@@ -105,6 +111,31 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
     const scope = captureWorkspaceExecutionContext(ctx.config.get(), session);
     if (!scope) throw new Error('worktree task workspace identity is missing');
     const assertScope = () => { assertOwner(); assertWorkspaceExecutionContextCurrent(ctx.config.get(), scope); };
+    let lockDeadline: number | undefined;
+    const waitForPreflight = async (check: () => void | Promise<void>): Promise<void> => {
+      for (;;) {
+        assertScope();
+        opts.approvedIntegration?.assertCurrent();
+        try { await check(); return; }
+        catch (error) {
+          if (!(error instanceof TemporaryGitLock)) throw error;
+          lockDeadline ??= Date.now() + 1800;
+          const remaining = lockDeadline - Date.now();
+          if (remaining <= 0) throw error;
+          await delay(Math.min(150, remaining));
+        }
+      }
+    };
+    const assertIdentity = (item: Item) => {
+      assertScope();
+      const source = readGitDirectories(item.main), tree = readGitDirectories(item.tree);
+      if (physical(item.main) !== item.mainPhysical || physical(item.tree) !== item.treePhysical || !source || !tree ||
+        physical(source.commonDir) !== item.common || physical(tree.commonDir) !== item.common ||
+        physical(source.gitDir) !== item.sourceGitDir || physical(tree.gitDir) !== item.gitDir ||
+        pathKey(tree.gitDir) === pathKey(tree.commonDir)) throw new Error('worktree repository identity changed');
+      assertGitAvailable(item.gitDir!, item.tree);
+      assertGitAvailable(item.sourceGitDir!, item.main);
+    };
     for (const group of groups.groups) {
       const previous = group.integration ?? [];
       for (const repo of [...sortNestedPaths(group.repos, true), { path: '', branch: group.branch!, baseBranch: group.baseBranch, baseCommit: group.baseCommit }]) {
@@ -134,7 +165,7 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
       item.common = physical(identity.commonDir);
       item.gitDir = physical(readGitDirectories(item.tree)!.gitDir);
       item.sourceGitDir = physical(source.gitDir);
-      assertGitAvailable(item.gitDir); assertGitAvailable(item.sourceGitDir);
+      await waitForPreflight(() => assertIdentity(item));
       operation.holdRepository(item.common);
       item.entry.target ||= await resolveDefaultBranch(item.main);
       const [head, target, branch] = (await git(item.tree, ['rev-parse', 'HEAD',
@@ -166,15 +197,6 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
       if (treeEntry.startsWith('160000 commit ')) child.gitlinkParent = parent;
       assertScope();
     }
-    const assertIdentity = (item: Item) => {
-      assertScope();
-      const source = readGitDirectories(item.main), tree = readGitDirectories(item.tree);
-      if (physical(item.main) !== item.mainPhysical || physical(item.tree) !== item.treePhysical || !source || !tree ||
-        physical(source.commonDir) !== item.common || physical(tree.commonDir) !== item.common ||
-        physical(source.gitDir) !== item.sourceGitDir || physical(tree.gitDir) !== item.gitDir ||
-        pathKey(tree.gitDir) === pathKey(tree.commonDir)) throw new Error('worktree repository identity changed');
-      assertGitAvailable(item.gitDir!); assertGitAvailable(item.sourceGitDir!);
-    };
     const assertItem = async (item: Item, targetUnchanged: boolean) => {
       assertIdentity(item);
       // One Git read returns task HEAD, target commit and symbolic branch in the same repository.
@@ -195,7 +217,7 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
     // Read-only merge rehearsal across the whole task, before any checkout/stash/merge.
     for (const item of items) {
       current = item;
-      await assertItem(item, true);
+      await waitForPreflight(() => assertItem(item, true));
       const pre = await precheckRepoMerge({ repoMain: item.main, worktreePath: item.tree, branch: item.branch,
         target: item.entry.target!, label: `${item.group.sourceRoot!.rootId}/${item.repo || '.'}`, stashMain: opts.stashMain,
         sourceCommit: item.headCommit, targetCommit: item.targetCommit, sourceGitlinks: sourceGitlinks(item) });
@@ -221,7 +243,7 @@ export async function integrateTaskWorktrees(ctx: SessionWorktreeCtx, session: S
         { reports: preflightFailures.join('\n\n') }));
     }
     // Catch ref changes during a later group's rehearsal before the first Git mutation.
-    for (const item of items) { current = item; await assertItem(item, true); }
+    for (const item of items) { current = item; await waitForPreflight(() => assertItem(item, true)); }
     save();
     for (const item of items) {
       current = item;

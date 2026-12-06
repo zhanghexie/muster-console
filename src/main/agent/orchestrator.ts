@@ -30,7 +30,6 @@ import { normalizeAgentThinkings } from './agentThinking';
 import { syncPiConfigFromApp } from './piConfigSync';
 import type { PiCompactResult } from '../../shared/piEvents';
 import { interjectHostNotification } from '../agentSession/piInterject';
-import type { CursorAskQuestionMapped } from '../../shared/cursorAskQuestion';
 import type { OrchestratorAskOutcome, OrchestratorHumanWait } from '../../shared/orchestratorAskQuestion';
 import * as buckets from './orchestrator/buckets';
 import * as eventBus from './orchestrator/eventBus';
@@ -66,6 +65,7 @@ export class Orchestrator implements OrchestratorHost {
   readonly models: Record<string, AgentModelSelection> = {};
   /** 每 ws 的调度思考档（agent-thinking.json 持久化；未写入=跟随默认） */
   readonly thinkings: Record<string, string> = {};
+  readonly harnesses: OrchestratorHost['harnesses'];
   /** 每 ws 的回合级自动重试定时器（瞬态失败后延时重发；stop() 可取消待触发的） */
   readonly autoRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** 每 ws 连续瞬态失败的已自动重试次数（任一回合成功即清零） */
@@ -105,6 +105,7 @@ export class Orchestrator implements OrchestratorHost {
     }
     this.models = normalizeAgentModelSelections(ctx.store.loadAgentModels());
     this.thinkings = normalizeAgentThinkings(ctx.store.loadAgentThinking());
+    this.harnesses = ctx.store.loadSchedulerHarnesses?.() ?? {};
     try {
       const cfg = ctx.config.get();
       syncPiConfigFromApp(cfg, userDataStorage(app.getPath('userData')).resolve('app', 'muster-core'));
@@ -122,9 +123,9 @@ export class Orchestrator implements OrchestratorHost {
     return this.buckets.get(workspaceId)?.busy === true;
   }
 
-  isBackgroundBusy(workspaceId: string): boolean {
+  backgroundTurn(workspaceId: string): ChatMessage | undefined {
     const bucket = this.buckets.get(workspaceId);
-    return !!bucket?.busy && bucket.streamingAssistant?.schedulerBackground === true;
+    return bucket?.busy && bucket.streamingAssistant?.schedulerBackground ? bucket.streamingAssistant : undefined;
   }
 
   async interjectHostNotification(workspaceId: string, delivery: import('../../shared/hostNotification').HostNotificationDelivery): Promise<boolean> {
@@ -321,6 +322,11 @@ export class Orchestrator implements OrchestratorHost {
     return contextStatus.switchModel(this, workspaceId, model);
   }
 
+  commitExternalHarness(workspaceId: string, selection: import('../../shared/harnessPicker').SchedulerHarnessSelection,
+    assertCurrent: () => void): Promise<void> {
+    return contextStatus.commitExternalHarness(this, workspaceId, selection, assertCurrent);
+  }
+
   getPickerConfiguration(...args: Parameters<typeof contextStatus.getPickerConfiguration> extends [OrchestratorHost, ...infer Rest] ? Rest : never) {
     return contextStatus.getPickerConfiguration(this, ...args);
   }
@@ -400,8 +406,8 @@ export class Orchestrator implements OrchestratorHost {
   }
 
   /** 调度 askQuestion：挂提问卡等用户作答；第二张到达先取消旧卡（见 askQuestions.ts） */
-  requestUserQuestion(mapped: CursorAskQuestionMapped, workspaceId?: string): Promise<OrchestratorAskOutcome> {
-    return askQuestions.requestUserQuestion(this, mapped, workspaceId);
+  requestUserQuestion(mapped: Parameters<typeof askQuestions.requestUserQuestion>[1], workspaceId?: string, signal?: AbortSignal): Promise<OrchestratorAskOutcome> {
+    return askQuestions.requestUserQuestion(this, mapped, workspaceId, signal);
   }
 
   /** Suggestions belong to the active assistant in the calling workspace. */
@@ -438,9 +444,10 @@ export class Orchestrator implements OrchestratorHost {
   /** 渲染层作答/取消（IPC chat:respondUserQuestion） */
   respondUserQuestion(
     workspaceId: string, questionId: string, action: 'answer' | 'abort',
-    answers?: Array<{ id: string; selected: string[]; custom?: string }>
+    answers?: Array<{ id: string; selected: string[]; custom?: string }>,
+    local = false
   ): boolean {
-    return askQuestions.respondUserQuestion(this, workspaceId, questionId, action, answers);
+    return askQuestions.respondUserQuestion(this, workspaceId, questionId, action, answers, local);
   }
 
   /** 另一单 needs_you 通道可读的当前等待态；无挂起卡则 null */

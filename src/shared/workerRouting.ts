@@ -172,6 +172,17 @@ export interface WorkerRoutePlan {
 
 export type WorkerRouteReason = 'quota' | 'rate-limit' | 'engine-unavailable' | 'authentication' | 'temporary-service' | 'invalid-choice' | 'delivery-unknown' | 'source-changed';
 
+export interface WorkerProviderError {
+  status: number;
+  code?: string;
+  message?: string;
+}
+
+export interface WorkerRouteFailureDetails {
+  providerError?: WorkerProviderError;
+  retryInitialDelivery?: true;
+}
+
 /** Host-authored, bounded diagnostics. Never include raw adapter errors or credentials. */
 export interface WorkerCandidateDiagnostic {
   rank: number;
@@ -187,7 +198,7 @@ export interface WorkerCandidateDiagnostic {
   detail: string;
 }
 
-export interface WorkerRouteAttempt extends WorkerRouteCandidate {
+export interface WorkerRouteAttempt extends WorkerRouteCandidate, WorkerRouteFailureDetails {
   attempt: number;
   startedAt: number;
   state: 'starting' | 'running' | 'idle' | 'failed' | 'blocked' | 'completed' | 'cancelled';
@@ -205,7 +216,7 @@ export interface WorkerRouteState {
   crossHarnessRestricted?: true;
 }
 
-export interface WorkerRouteReceipt {
+export interface WorkerRouteReceipt extends WorkerRouteFailureDetails {
   requested: { tierId: string } | { exact: true };
   state: WorkerRouteState['phase'] | 'queued';
   resolved?: WorkerRouteCandidate;
@@ -222,6 +233,10 @@ export function recoverWorkerRouteAfterRestart(route: WorkerRouteState): WorkerR
   recovered.phase = 'blocked';
   recovered.reason = 'delivery-unknown';
   const attempt = recovered.attempts.at(-1);
-  if (attempt && attempt.state !== 'failed') { attempt.state = 'blocked'; attempt.reason = 'delivery-unknown'; }
+  if (attempt && attempt.state !== 'failed') {
+    attempt.state = 'blocked';
+    attempt.reason = 'delivery-unknown';
+    delete attempt.retryInitialDelivery;
+  }
   return recovered;
 }

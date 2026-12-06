@@ -24,6 +24,8 @@ const { emptySubscriptionPolicy } = await import(
   pathToFileURL(compile('shared/subscriptionPolicy.ts')).href
 );
 const { en } = await import(pathToFileURL(compile('shared/i18n/locales/en.ts')).href);
+const { subscriptionPolicyHost } = await import(pathToFileURL(compile('main/capabilities/hosts/subscriptionPolicy.ts')).href);
+const { runAsSchedulerTool, runAsAgentWorkspace } = await import(pathToFileURL(compile('main/agent/agentScope.ts')).href);
 
 const store = new SubscriptionPolicyStore();
 function newWs(name) {
@@ -86,11 +88,28 @@ function testHostNotifyWiring() {
   assert.ok(host.includes('（变更历史记录失败：{{error}}，回滚材料缺失）'), '失败信号以 i18n 词条拼进通知文案');
 }
 
+function testPolicySetReceipt() {
+  const workspace = { id: 'ws', path: newWs('tool-policy') };
+  const ctx = { config: { get: () => ({ activeWorkspaceId: workspace.id, workspaces: [workspace] }) },
+    notify: { push() {} } };
+  const set = rules => runAsAgentWorkspace(workspace.id, () => runAsSchedulerTool(() =>
+    subscriptionPolicyHost['scheduler.policy.set'](ctx, { rules, reason: 'test receipt' })));
+  assert.throws(() => set(policyWithRule('builtin.mine').rules), error =>
+    /策略未写入.*请改用 user.mine/.test(error.message) && !/已改名/.test(error.message));
+  assert.equal(fs.existsSync(store.filePath(workspace.path)), false);
+  const rules = policyWithRule('user.mine').rules;
+  const receipt = set(rules);
+  assert.equal(receipt.rules, 1);
+  assert.deepEqual(receipt.userRules, rules);
+  assert.equal(receipt.userRulesTruncated, false);
+}
+
 const tests = [
   ['history 超 256KB 滚动 .old 再追加（X3-F05）', testHistoryRotation],
   ['history 失败信号 historyError 进返回值，本体不受影响（F-02）', testHistoryErrorSignal],
   ['失败转述词条已入 en 词条表（F-02/i18n）', testI18nHistoryErrorKey],
-  ['通知层转述 historyError 接线（F-02）', testHostNotifyWiring]
+  ['通知层转述 historyError 接线（F-02）', testHostNotifyWiring],
+  ['策略写入回执反映写入结果，保留名拒绝时没有修改', testPolicySetReceipt]
 ];
 
 let failed = 0;

@@ -4,6 +4,8 @@
  * 纯函数，零依赖。
  */
 
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from './humanInteraction';
+
 export const CURSOR_ASK_QUESTION_NAME = 'askQuestion';
 
 /** 与 Cursor IDE AskQuestion 接近的入参，方便模型按熟悉形状调用 */
@@ -120,9 +122,10 @@ export function mapCursorAskQuestionArgs(args: Record<string, unknown> | undefin
 }
 
 export function formatCursorAskQuestionResult(outcome: {
-  kind: 'answered' | 'aborted';
+  kind: 'answered' | 'aborted' | 'timedOut';
   answers?: Array<{ id: string; selected: string[]; custom?: string }>;
 }): { ok: boolean; text: string } {
+  if (outcome.kind === 'timedOut') return { ok: false, text: HUMAN_RESPONSE_TIMEOUT_MESSAGE };
   if (outcome.kind === 'aborted') {
     return { ok: false, text: 'askQuestion was aborted before the user answered' };
   }

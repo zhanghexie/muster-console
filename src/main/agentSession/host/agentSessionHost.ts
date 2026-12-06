@@ -31,9 +31,11 @@ import { resolveLlmConfig } from '../../config';
 import { t } from '../../../shared/i18n';
 import type { HostCore, SessionEntry } from './internal';
 import * as base from './base';
+import { switchGuiHarness } from './harnessSwitch';
 import * as lifecycle from './lifecycle';
 import * as sessionOps from './sessionOps';
 import * as messaging from './messaging';
+import { retryInitialWorkerDelivery } from './workerRoute';
 import { acceptMessagingInput, type MessagingInput } from './messagingInput';
 import { MESSAGING_SESSION_OWNER } from '../../messaging/sessionAuthority';
 import * as approvals from './approvals';
@@ -146,8 +148,10 @@ export class AgentSessionHost implements HostCore {
     const captured = this.entries.get(sessionId)?.turnWorkspaceContext;
     if (captured) return captured;
     const session = this.ctx.sessions.get(sessionId);
+    const handoff = session?.guiHarnessHandoff;
     return session ? this.store.withAttachmentReadAccess(sessionId,
-      captureWorkspaceExecutionContext(this.ctx.config.get(), session, this.ctx.sessions.rootDependencyRoster?.() ?? this.ctx.sessions.list?.())) : undefined;
+      captureWorkspaceExecutionContext(this.ctx.config.get(), session, this.ctx.sessions.rootDependencyRoster?.() ?? this.ctx.sessions.list?.()),
+      handoff?.hasHistory ? handoff.id : undefined) : undefined;
   }
 
   /** chat runtime 可用性预检：交给 driver.probe（未实现按 unknown；异常不打断批量预检） */
@@ -385,8 +389,12 @@ export class AgentSessionHost implements HostCore {
    * 失败回合重试：丢掉失败 assistant（连同错误展示），复用对应的用户消息重跑。
    * 不追加用户消息副本（渲染层不得再走 send(原文)）。
    */
-  retry(sessionId: string): { ok: boolean; error?: string } {
-    return messaging.retry(this, sessionId);
+  retry(sessionId: string, messageId?: string): { ok: boolean; error?: string } {
+    return messaging.retry(this, sessionId, messageId);
+  }
+
+  retryInitialWorkerDelivery(sessionId: string) {
+    return retryInitialWorkerDelivery(this, sessionId);
   }
 
   /**
@@ -410,8 +418,8 @@ export class AgentSessionHost implements HostCore {
    * 手动上下文压缩（/compact，空闲期）：空闲会话直接调 driver.compact；
    * 忙时拒绝；连接未建时提示先发一条消息。
    */
-  async compactSession(sessionId: string, instructions?: string): Promise<GuiCompactResult> {
-    return messaging.compactSession(this, sessionId, instructions);
+  async compactSession(sessionId: string, instructions?: string, resume = false): Promise<GuiCompactResult> {
+    return messaging.compactSession(this, sessionId, instructions, resume);
   }
 
   // ---------- 工具执行人机门（approvals.ts） ----------
@@ -492,6 +500,10 @@ export class AgentSessionHost implements HostCore {
   }
   commitPickerModelConfiguration(...args: Parameters<typeof settings.commitPickerModelConfiguration> extends [HostCore, ...infer Rest] ? Rest : never) {
     return settings.commitPickerModelConfiguration(this, ...args);
+  }
+
+  switchGuiHarness(...args: Parameters<typeof switchGuiHarness> extends [HostCore, ...infer Rest] ? Rest : never) {
+    return switchGuiHarness(this, ...args);
   }
   setModelParameters(sessionId: string, changes: unknown) { return modelParameters.setModelParameters(this, sessionId, changes); }
   saveParameterProfiles(profiles: unknown) { return modelParameters.saveParameterProfiles(this, profiles); }
@@ -605,9 +617,11 @@ export class AgentSessionHost implements HostCore {
   /** 计划卡操作：execute 恢复工具并发起执行回合；abandon 丢弃计划回到探索态 */
   async planAction(
     sessionId: string,
-    action: 'execute' | 'abandon'
+    action: 'execute' | 'abandon' | 'revise',
+    messageId?: string,
+    feedback?: string
   ): Promise<{ ok: boolean; error?: string }> {
-    return settings.planAction(this, sessionId, action);
+    return settings.planAction(this, sessionId, action, messageId, feedback);
   }
 
   getHistory(

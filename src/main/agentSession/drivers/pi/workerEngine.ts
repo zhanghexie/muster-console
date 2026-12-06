@@ -18,7 +18,7 @@ import { applyInputTransforms, createPiModeHooksExtension } from './modeHooksExt
 import { createPiApprovalExtension } from './approvalExtension';
 import { createModeExtensionFactory } from '../../../agent/providers/modeExtension';
 import { installAttachmentPayload } from '../../../attachments/piExtension';
-import { configurePiReasoning } from '../../../agent/piReasoning';
+import { configurePiDefaultReasoning, configurePiReasoning } from '../../../agent/piReasoning';
 import type { PiShellEnv } from './shellEnv';
 import { PiCallMetrics } from './callMetrics';
 import { useProviderOutputDefaults } from '../../../agent/piOutputLimit';
@@ -172,6 +172,7 @@ export class PiWorkerEngine {
     }
     const reasoning = input.coreReasoning ? configurePiReasoning(modelRuntime, registeredModel, input.coreReasoning) : undefined;
     const model = reasoning?.model ?? registeredModel;
+    const setDefaultReasoning = reasoning ? undefined : configurePiDefaultReasoning(modelRuntime, model);
     const authOk = await modelRuntime.checkAuth(resolved.provider.id);
     if (!authOk) {
       throw new Error(`Pi 模型 ${resolved.provider.id}/${resolved.model.id} 无可用凭证`);
@@ -355,6 +356,7 @@ export class PiWorkerEngine {
     const resolveThinking = (parameters?: ModelParameterValues): import('@earendil-works/pi-ai').ModelThinkingLevel => {
       const requested = parameters !== undefined ? parameters.reasoning : input.modelParameters?.reasoning ?? input.getThinkingLevel?.();
       if (reasoning) return reasoning.setLevel(requested, input.thinkingLevel);
+      setDefaultReasoning?.(requested ?? input.thinkingLevel);
       return (requested as import('@earendil-works/pi-ai').ModelThinkingLevel | null | undefined) ??
         input.thinkingLevel ?? (model.reasoning ? 'medium' : 'off');
     };
@@ -844,9 +846,10 @@ export class PiWorkerEngine {
     model: { id: string; name?: string; api: string; provider: string },
     log: GuiDriverConnectInput['log']
   ) {
+    const nativeId = input.nativeConversationId ?? input.sessionId;
     if (!input.resumeToken && input.hasPriorConversation && !input.seedSource?.descriptor.count && !input.forkTranscriptPending) {
-      const oldFile = resolveResumeTokenSessionFile(input.sessionId, sessionDir);
-      if (oldFile) return openVerifiedSession(pi, oldFile, sessionDir, input.cwd, input.sessionId, true);
+      const oldFile = resolveResumeTokenSessionFile(nativeId, sessionDir);
+      if (oldFile) return openVerifiedSession(pi, oldFile, sessionDir, input.cwd, nativeId, true);
       throw new Error('原有会话缺少内置引擎上下文，无法恢复；工作台可见历史仍保留，请新建会话继续');
     }
     if (!input.resumeToken) {
@@ -884,7 +887,7 @@ export class PiWorkerEngine {
           catch (e) { throw new Error(`内置引擎 fork 暂存目录清理失败：${(e as Error).message}`); }
         }
       }
-      return pi.SessionManager.create(input.cwd, sessionDir, { id: input.sessionId });
+      return pi.SessionManager.create(input.cwd, sessionDir, { id: nativeId });
     }
     const file = resolveResumeTokenSessionFile(input.resumeToken, sessionDir);
     if (file) {
@@ -895,6 +898,6 @@ export class PiWorkerEngine {
     }
     // Pi 懒落盘：首条 assistant 消息前不写文件，token 找不到文件时降级同 id 新建（勿 brick）
     log('warn', `pi resume token 无对应会话文件，同 id 新建：${input.resumeToken}`);
-    return pi.SessionManager.create(input.cwd, sessionDir, { id: input.sessionId });
+    return pi.SessionManager.create(input.cwd, sessionDir, { id: nativeId });
   }
 }

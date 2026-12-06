@@ -17,6 +17,7 @@ import { resolvePathCandidate } from '../../../shared/terminalSelectionText';
 
 interface Props {
   text: string;
+  emptyContent?: React.ReactNode;
   className?: string;
   streaming?: boolean;
   /** 会话 cwd：相对路径候选 stat 与点击路由同源解析 */
@@ -117,13 +118,14 @@ function usePathLinkifiedText(text: string, cwd: string | undefined, streaming: 
 
 function ChatMarkdownBodyInner({
   text,
+  emptyContent,
   className,
   streaming,
   cwd,
   onFileLink
 }: Props): React.JSX.Element {
   const display = usePathLinkifiedText(text, cwd, streaming === true);
-  return <MarkdownBody className={className} text={display} onFileLink={onFileLink} localImages imageCwd={cwd} />;
+  return <MarkdownBody className={className} text={display} emptyContent={emptyContent} onFileLink={onFileLink} localImages imageCwd={cwd} />;
 }
 
 export const ChatMarkdownBody = React.memo(ChatMarkdownBodyInner);

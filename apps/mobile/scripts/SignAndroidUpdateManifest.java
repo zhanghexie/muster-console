@@ -18,7 +18,17 @@ class SignAndroidUpdateManifest {
       String configuredKeyPassword = System.getenv("MUSTER_ANDROID_KEY_PASSWORD");
       keyPassword = configuredKeyPassword == null ? storePassword.clone() : configuredKeyPassword.toCharArray();
       KeyStore store = KeyStore.getInstance(new File(required("MUSTER_ANDROID_KEYSTORE")), storePassword);
-      String alias = required("MUSTER_ANDROID_KEY_ALIAS");
+      String alias = System.getenv("MUSTER_ANDROID_KEY_ALIAS");
+      if (alias == null || alias.isEmpty()) {
+        var aliases = store.aliases();
+        while (aliases.hasMoreElements()) {
+          String candidate = aliases.nextElement();
+          if (!store.entryInstanceOf(candidate, KeyStore.PrivateKeyEntry.class)) continue;
+          if (alias != null && !alias.isEmpty()) throw new IllegalArgumentException("Select an explicit signing alias");
+          alias = candidate;
+        }
+        if (alias == null || alias.isEmpty()) throw new IllegalArgumentException("APK signing key is missing");
+      }
       X509Certificate cert = (X509Certificate) store.getCertificate(alias);
       if (cert == null || !(cert.getPublicKey() instanceof RSAPublicKey rsa) || rsa.getModulus().bitLength() < 2048 ||
           cert.getSubjectX500Principal().getName().matches("(?i)(.*,)?CN=Android Debug(,.*)?")) {

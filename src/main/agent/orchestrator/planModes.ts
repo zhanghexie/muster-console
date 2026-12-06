@@ -13,6 +13,7 @@ import { normalizeAgentMode } from './types';
 
 /** 切换 Agent 模式（default/ask/plan）；已有会话时即时生效（IPC 边界，接受宽松 string） */
 export function setAgentMode(o: OrchestratorHost, mode: string, wsId: string): AgentMode {
+  if (o.harnesses?.[wsId]) return 'default';
   const m = normalizeAgentMode(mode);
   const b = o.buckets.get(wsId);
   if (b) b.mode = m;
@@ -28,6 +29,7 @@ export async function planAction(
   action: 'execute' | 'abandon',
   wsId: string
 ): Promise<{ ok: boolean; error?: string }> {
+  if (o.harnesses?.[wsId]) return { ok: false, error: t('请切回 Muster Core 后继续此计划') };
   const c = getModeController(wsId);
   if (!c) return { ok: false, error: t('尚无 Agent 会话（先和 Agent 对话出计划）') };
   if (action === 'abandon') {

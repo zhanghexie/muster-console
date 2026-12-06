@@ -11,6 +11,7 @@ import { attachmentDir, forkAttachments } from '../../attachments/service';
 import type { GuiChatMessage } from '../../../shared/guiWorker';
 import type { GuiSeedMessage } from '../types';
 import { t } from '../../../shared/i18n';
+import { deleteSessionHandover } from '../../handover/paths';
 import {controlRootFor,requireWorkspace} from '../../workspacePaths';
 import { maybeWriteExitSummary } from '../../metaAgent/journalExitSummary';
 import type { HostCore, QueuedItem } from './internal';
@@ -54,7 +55,7 @@ export async function forkSession(
   const src=host.ctx.sessions.get(sessionId);
   if(!src?.runtime)return {ok:false,error:t('GUI 会话未打开')};
   if(opts?.messagingOwner && src.meta?.musterMessagingOwner!==opts.messagingOwner)return {ok:false,error:'Messaging Session ownership changed.'};
-  if(entry&&(entry.forking||entry.clearing||entry.closed||entry.busy||entry.pendingSends))return {ok:false,error:'会话正在执行其他操作，请稍后再试'};
+  if(entry&&(entry.forking||entry.clearing||entry.closed||entry.busy||entry.pendingSends||entry.workerSwitch))return {ok:false,error:t('会话正在执行其他操作，请稍后再试')};
   let unlock:()=>void=()=>{};
   let nativeCreatedToken:string|undefined;
   try {
@@ -136,7 +137,7 @@ export async function forkSession(
           function* messages():IterableIterator<GuiChatMessage>{
             for(const message of prefix()){
               const clone=structuredClone(message);
-              delete clone.turnChanges;delete clone.queued;delete clone.approval;delete clone.plan;delete clone.userQuestion;delete clone.retryHint;delete clone.suggestedReplies;
+              delete clone.turnChanges;delete clone.queued;delete clone.approval;delete clone.plan;delete clone.userQuestion;delete clone.interactionHistory;delete clone.retryHint;delete clone.suggestedReplies;
               delete clone.engineInputRef;
               for(const part of clone.parts)if(part.kind==='text')part.text=remap(part.text);
               if(native?.preservesPointIds){const p=host.store.loadForkPoint(sessionId,message.id);if(p&&p.sessionToken===sourceToken)host.store.saveForkPoint(session.id,message.id,{...p,sessionToken:native.token});}
@@ -219,6 +220,7 @@ async function releaseOwned(host:HostCore,sessionId:string):Promise<void>{
 export async function clear(host: HostCore, sessionId: string): Promise<void> {
   const entry = materializeForExecution(host,sessionId);
   if (!entry || entry.closed) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
+  if (entry.workerSwitch) throw new Error(t('会话正在执行其他操作，请稍后再试'));
   if (entry.forking) throw new Error('会话正在分叉，请稍后再清空');
   if (entry.clearing) throw new Error('会话正在清空，请稍后再试');
   // clearing 标志：abort 后事件泵 finally 的兜底 finishTurn 可能抢在清空动作之前
@@ -292,6 +294,11 @@ export async function clear(host: HostCore, sessionId: string): Promise<void> {
     const clearedMeta = host.ctx.sessions.get(sessionId);
     if (!clearedMeta || clearedMeta.externalSessionId || clearedMeta.runtimeResumeToken) {
       throw new Error('会话清空期间引擎标识发生变化');
+    }
+    const handoff = metaSnapshot?.guiHarnessHandoff;
+    if (handoff?.hasHistory) {
+      void deleteSessionHandover(app.getPath('userData'), handoff.id).catch(error =>
+        log(host, entry, 'warn', `Harness handoff cleanup failed: ${String(error)}`));
     }
     // clearDataStrict retires the old writer as well as its files. The live
     // execution entry survives /new, so bind it to a new, genuinely empty

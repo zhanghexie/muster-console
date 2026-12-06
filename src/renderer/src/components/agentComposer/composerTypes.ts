@@ -196,6 +196,8 @@ export interface Props {
     onModelSwitched?: () => void;
     modelPinned?: boolean;
     modelPickerTarget?: PickerBoundTarget;
+    pickerHarness?: import('../../../../shared/harnessPicker').HarnessPickerIdentity;
+    harnessSwitchBusy?: boolean;
     onModelConfiguration?: (input: Omit<SetModelConfigurationInput, 'sessionId'>) => Promise<SetModelConfigurationResult>;
     onModelChange?: (model: {
       providerId: string;

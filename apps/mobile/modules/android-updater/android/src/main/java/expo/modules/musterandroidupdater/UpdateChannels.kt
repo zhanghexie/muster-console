@@ -11,7 +11,7 @@ internal enum class UpdateChannel(val id: String) {
   }
 }
 
-internal data class ManifestFeed(val channel: UpdateChannel, val url: URI)
+internal data class ManifestFeed(val channel: UpdateChannel, val url: URI, val githubVersionName: String? = null)
 internal data class FeedOffer(val channel: UpdateChannel, val signed: SignedUpdate)
 
 internal class ManifestNotPublished : IOException()

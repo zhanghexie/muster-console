@@ -8,7 +8,8 @@ import { captureProjectedSessionTarget } from './projectedSessionTarget';
 export async function executeProjectedScheduler(entries: readonly ProjectedHostDefinition[], name: string, raw: Record<string, unknown>,
   deps: { resolveSession(ref: string): { id: string; parentSessionId?: string } | undefined;
     sessionIdentity(id: string): object | undefined;
-    isCurrent(): boolean; execute(target: string, args: Record<string, unknown>): Promise<ExecuteResult> },
+    isCurrent(): boolean; execute(target: string, args: Record<string, unknown>): Promise<ExecuteResult>;
+    ask?(): Promise<ExecuteResult> },
   hidden?: TurnHiddenTools): Promise<unknown> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Host tool parameters must be an object');
   let args = structuredClone(raw);
@@ -37,6 +38,6 @@ export async function executeProjectedScheduler(entries: readonly ProjectedHostD
           (Array.isArray((value as { failed?: unknown }).failed) && (value as { failed: unknown[] }).failed.length))) return value;
       return result;
     },
-    async ask(route) { return deps.execute(route.tool, route.args); }
+    async ask(route) { return deps.ask ? deps.ask() : deps.execute(route.tool, route.args); }
   });
 }

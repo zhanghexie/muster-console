@@ -73,7 +73,9 @@ export interface MobileApproval {
   id: string;
   title: string;
   detail?: string;
-  state?: 'pending' | 'approved' | 'denied' | 'resolved';
+  state?: 'pending' | 'approved' | 'denied' | 'resolved' | 'aborted' | 'timedOut';
+  deadlineAt?: number;
+  decision?: string;
   canApprove?: boolean;
   canDeny?: boolean;
 }
@@ -108,7 +110,10 @@ export interface MobileQuestion {
   text: string;
   options?: MobileQuestionOption[];
   items?: MobileQuestionItem[];
-  status?: 'pending' | 'answered' | 'aborted';
+  status?: 'pending' | 'answered' | 'aborted' | 'timedOut';
+  deadlineAt?: number;
+  approval?: true;
+  localOnly?: true;
   answered?: boolean;
   answers?: MobileQuestionAnswer[];
   abortReason?: 'superseded';

@@ -1131,6 +1131,7 @@ function ChatMessageViewInner({
   approvalAnchor,
   inlineUserQuestion,
   questionAnchor,
+  inlineInteractions,
   collapsedTurn,
   activityOnly,
   transcriptKey,
@@ -1152,11 +1153,11 @@ function ChatMessageViewInner({
   streaming?: boolean;
   /** 消息时间标签（悬浮显示） */
   timeLabel?: string;
-  onRetry?: () => void;
+  onRetry?: (messageId?: string) => void;
   /** 撤回排队中的用户消息 */
   onCancelQueued?: (messageId: string) => void;
   /** 计划卡操作：execute 执行 / abandon 放弃 / revise 提出修改（feedback 走发消息通道） */
-  onPlanAction?: (action: 'execute' | 'abandon' | 'revise', feedback?: string) => void;
+  onPlanAction?: (action: 'execute' | 'abandon' | 'revise', feedback?: string, messageId?: string) => void;
   /** 计划卡按钮在 Agent busy 时禁用 */
   planActionDisabled?: boolean;
   /** 会话当前模式：非 plan 档计划卡转只读（执行/修改承诺只在计划档成立） */
@@ -1190,6 +1191,7 @@ function ChatMessageViewInner({
   /** 提问卡：同上 */
   inlineUserQuestion?: React.ReactNode;
   questionAnchor?: number;
+  inlineInteractions?: ReadonlyArray<{ anchor?: number; node: React.ReactNode }>;
   /** 历史轮：工具/思考聚合成折叠头，折叠态真卸载（只保留最后一段正文） */
   collapsedTurn?: boolean;
   activityOnly?: boolean;
@@ -1310,6 +1312,9 @@ function ChatMessageViewInner({
   // 按真实顺序显示）；同消息两张卡（防御路径）按下标排序依次插入
   const shiftAnchor = (index: number): number => index + thinkingInsertions.filter(before => before <= index).length;
   const inlineCards: Array<{ idx: number; node: React.ReactNode }> = [];
+  for (const item of inlineInteractions ?? []) {
+    inlineCards.push({ idx: item.anchor === undefined ? bodyMessage.parts?.length ?? 0 : shiftAnchor(item.anchor), node: item.node });
+  }
   if (inlineApproval) {
     inlineCards.push({ idx: approvalAnchor === undefined ? bodyMessage.parts?.length ?? 0 : shiftAnchor(approvalAnchor), node: inlineApproval });
   }
@@ -1330,6 +1335,11 @@ function ChatMessageViewInner({
     if (pages.length && hasParts) inlineCards.push({ idx: shiftAnchor(item.anchorPartIndex), node: <ReadMailCards pages={pages} /> });
   }
   inlineCards.sort((a, b) => a.idx - b.idx);
+  const plainSchedulerReply = isSchedulerReply && inlineCards.length === 0;
+  const schedulerText = plainSchedulerReply ? bodyMessage.parts?.flatMap(part =>
+    part.kind === 'text' && part.text ? [part.text] : []).join('\n\n') ?? bodyMessage.content : '';
+  const schedulerWaiting = plainSchedulerReply && streaming && !schedulerText.trim() &&
+    !message.plan && !message.error && !message.aborted && message.userQuestion?.status !== 'pending';
   const retainedToolIndices = activityOnly && bodyMessage.parts && thinkingSlots.size
     ? toolsSharingThinkingSlots(bodyMessage.parts, thinkingSlots, new Set(inlineCards.map(card => card.idx))) : undefined;
   const partsSegments: React.JSX.Element[] = [];
@@ -1432,6 +1442,17 @@ function ChatMessageViewInner({
             </div>
             <pre aria-label={t('发送给 Harness 的完整文本')} tabIndex={0}>{visibleEngineInput}</pre>
           </div>
+        ) : plainSchedulerReply ? (
+          <>
+            {(schedulerText || schedulerWaiting) && <UiArtifactSuppressionContext.Provider value={suppressedArtifacts}>
+              <ChatMarkdownBody className={`chat-text${streaming && !schedulerWaiting ? ' is-streaming' : ''}`} text={schedulerWaiting ? '' : schedulerText}
+                streaming={streaming} cwd={cwd} onFileLink={onFileLink}
+                emptyContent={schedulerWaiting ? <div className="chat-pending-lite waiting-tip" role="status">
+                  <WaitingActivityIcon />{t('处理中…')}
+                </div> : undefined} />
+            </UiArtifactSuppressionContext.Provider>}
+            {message.retryHint ? <div className="retry-hint">{message.retryHint}</div> : null}
+          </>
         ) : hasParts ? (
           <>
             {inlineCards.length > 0 ? (
@@ -1581,7 +1602,7 @@ function ChatMessageViewInner({
             mode={planMode}
             cwd={cwd}
             onFileLink={onFileLink}
-            onAction={onPlanAction}
+            onAction={onPlanAction && ((action, feedback) => onPlanAction(action, feedback, message.id))}
           />
         ) : null}
         {message.outputNotice && !streaming && <div className="retry-hint" role="note">
@@ -1593,17 +1614,13 @@ function ChatMessageViewInner({
           <div className="ui-row">
             <ErrorTipDetails message={localizeKnowledgeHostText(localizeGuiHostError(message.error))} />
             {onRetry ? (
-              <button type="button" className="ui-btn tiny" onClick={onRetry}>
+              <button type="button" className="ui-btn tiny" onClick={() => onRetry(message.id)}>
                 {t('重试')}
               </button>
             ) : null}
           </div>
         )}
-        {empty && streaming && (isSchedulerReply
-          ? message.userQuestion?.status !== 'pending' && <div className="chat-pending-lite waiting-tip" role="status">
-              <WaitingActivityIcon />{t('处理中…')}
-            </div>
-          : <WaitingTip />)}
+        {empty && streaming && !isSchedulerReply && <WaitingTip />}
       </div>
       {quiet ? (
         <ChatHoverbar

@@ -145,6 +145,7 @@ export const frag: Record<string, string> = {
   '存储项目选择无效。': 'The storage selection is invalid.',
   '会话状态已变化，请重新扫描。': 'The conversation state changed. Rescan and try again.',
   '主题已变化，请重新扫描。': 'The theme changed. Rescan and try again.',
+  '主题内容已变化，请重新确认删除。': 'The theme changed. Confirm deletion again.',
   '删除主题失败。': 'Could not delete the theme.',
   '应用状态已变化，请重新扫描。': 'The app state changed. Rescan and try again.',
   '应用已卸载，但图片清理失败：{{error}}': 'The app was uninstalled, but image cleanup failed: {{error}}',

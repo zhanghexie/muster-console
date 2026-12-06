@@ -1,4 +1,4 @@
-import type { UiJsonValue, UiWidgetSnapshot } from '../shared/uiWidgetProtocol';
+import { uiWidgetPresentationPending, type UiJsonValue, type UiWidgetSnapshot } from '../shared/uiWidgetProtocol';
 import { publicUiWidgetSnapshot } from './uiWidgetContext';
 
 export interface UiInspectQuery { link?: string; pointer?: string; offset?: number; limit?: number; }
@@ -14,7 +14,7 @@ export function inspectUiWidgets(snapshots: UiWidgetSnapshot[], query: UiInspect
   const widgets = selected.map(snapshot => {
     const summary = publicUiWidgetSnapshot(snapshot);
     const diagnostics = summary.receipt.diagnostics?.slice(0, 3).map(detail => ({ ...detail, message: detail.message.slice(0, 300), expression: detail.expression?.slice(0, 160) }));
-    return { ...summary, title: summary.title.slice(0, 200), receipt: { ...summary.receipt, ...(diagnostics ? { diagnostics } : {}), ...(summary.receipt.error ? { error: summary.receipt.error.slice(0, 500) } : {}) },
+    return { ...summary, pending: uiWidgetPresentationPending(summary.receipt), title: summary.title.slice(0, 200), receipt: { ...summary.receipt, ...(diagnostics ? { diagnostics } : {}), ...(summary.receipt.error ? { error: summary.receipt.error.slice(0, 500) } : {}) },
       modelContent: size(summary.modelContent) <= 1800 ? summary.modelContent : null, requiresInspect: size(summary.modelContent) > 1800 };
   });
   let content: Record<string, unknown> | undefined;
@@ -22,12 +22,15 @@ export function inspectUiWidgets(snapshots: UiWidgetSnapshot[], query: UiInspect
     const pointer = query.pointer ?? '';
     if (typeof pointer !== 'string' || pointer.length > 2048 || pointer !== '' && !pointer.startsWith('/') || /~(?![01])/g.test(pointer)) throw new Error('pointer 须为有效 JSON Pointer');
     let value: UiJsonValue | undefined = snapshots[0].state.modelContent;
-    if (pointer) for (const token of pointer.slice(1).split('/')) {
+    const awaitingContent = value === null && uiWidgetPresentationPending(snapshots[0].receipt);
+    if (pointer && !awaitingContent) for (const token of pointer.slice(1).split('/')) {
       const key = token.replace(/~1/g, '/').replace(/~0/g, '~');
       if (['__proto__', 'constructor', 'prototype'].includes(key) || value === null || typeof value !== 'object' || !Object.prototype.hasOwnProperty.call(value, key)) throw new Error('公开参数路径不存在');
       value = (value as Record<string, UiJsonValue>)[key];
     }
-    if (typeof value === 'string') {
+    if (awaitingContent) {
+      content = { pointer, kind: 'pending' };
+    } else if (typeof value === 'string') {
       let text = value.slice(offset, offset + Math.min(query.limit ?? 2048, 4096));
       while (size(text) > 5000) text = text.slice(0, Math.max(1, Math.floor(text.length * 0.8)));
       content = { pointer, kind: 'string', total: value.length, offset, value: text, ...(offset + text.length < value.length ? { nextOffset: offset + text.length } : {}) };

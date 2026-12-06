@@ -70,8 +70,8 @@ export const BROWSER_TOOL_DEFS: ToolDef[] = [
         tabId: { type: 'string' },
         selector: { type: 'string', description: 'Optional: capture only the given subtree (CSS selector like "main"/"#app" or a snapshot ref)' },
         interactiveOnly: { type: 'boolean', description: 'Optional: true keeps only interactive elements with [ref=] plus key headings/landmarks' },
-        offset: { type: 'number', description: 'Optional: start character offset for paging (default 0; continue with the returned nextOffset)' },
-        maxChars: { type: 'number', description: 'Optional: max characters returned per call (default 9000, range 500-10000)' }
+        offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER, description: 'Start character offset (default 0). Continue with nextOffset. Offsets past totalChars fail.' },
+        maxChars: { type: 'integer', minimum: 500, maximum: 10_000, description: 'Maximum snapshot characters in this page, default 9000. The tool result budget may shorten the page further.' }
       },
       required: ['tabId']
     }
@@ -163,8 +163,8 @@ export const BROWSER_TOOL_DEFS: ToolDef[] = [
       type: 'object',
       properties: {
         tabId: { type: 'string' },
-        direction: { type: 'string', description: 'up | down (default down)' },
-        amount: { type: 'number', description: 'Pixels, 50-4000, default 600' },
+        direction: { type: 'string', enum: ['up', 'down'], description: 'Vertical direction (default down)' },
+        amount: { type: 'number', minimum: 50, maximum: 4000, description: 'Pixels (default 600)' },
         target: { type: 'string', description: 'Ref or CSS selector for the scroll container' }
       },
       required: ['tabId']
@@ -173,7 +173,7 @@ export const BROWSER_TOOL_DEFS: ToolDef[] = [
   {
     name: 'browser.waitFor',
     description:
-      'Conditionally wait for the page: selector appears / text visible / url matches (supports /regex/ or globs) / hiddenSelector disappears / state load state (load|domcontentloaded|networkidle); with none given, wait timeMs milliseconds. Waiting does not occupy the same-page operation queue.',
+      'Conditionally wait for a visible selector or text, matching URL, hidden selector, or load state. With no condition, wait timeMs milliseconds. A missed condition returns code=timeout and a result with timedOut, condition, and the effective timeoutMs. Waiting does not occupy the same-page operation queue.',
     dangerous: false,
     parameters: {
       type: 'object',

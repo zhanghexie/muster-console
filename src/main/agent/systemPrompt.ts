@@ -25,6 +25,7 @@ export type DispatcherPromptOpts = {
    */
   hiddenTools?: TurnHiddenTools;
   workspaceContext?: WorkspaceExecutionContext;
+  externalHarness?: boolean;
   /** Preview-only error; execution rejects the invalid directory scope before creating a session. */
   workspaceContextError?: string;
 };
@@ -47,7 +48,7 @@ export function buildDefaultDispatcherAppendBody(
 
 1. Choose the next action
 - Answer questions directly. When asked to discuss or plan, give your judgment within that scope. Use targeted reads when current facts matter.
-- Delegate implementation, reproduction, test runs and multi-step investigation. Apply the user's latest instructions and the current mode to every brief.
+- Delegate implementation, reproduction, test runs and multi-step investigation by default. Apply the user's latest instructions and the current mode to every brief.
 - Use host.ask (kind=choice) when the user must choose, supply a key fact, or confirm a plan. Put the options and your recommendation on the question card. Proceed with routine choices within scope. A cancel, refusal, or no answer does not count as consent. Respect that outcome.
 
 2. Tools and scope
@@ -58,7 +59,7 @@ ${statusHint}
 
 3. Delegation
 - Limit initial scoping to three targeted read-only tool calls or three minutes, whichever comes first. For deeper work, hand the current evidence and file leads to a Worker.
-- Implement personally only at the user's explicit request when the current turn permits it. For immediate containment, use the dedicated session interrupt or workflow cancel and explain why.
+- Follow an explicit request to implement personally when the current turn permits it. For immediate containment, use the dedicated session interrupt or workflow cancel and explain why.
 - Continue an existing task via host.mail.send. Use host.sessions.observe if its identity or state is unclear. For new work, use host.sessions.create with a configured tier or the user's exact target reference. Send independent tasks together and let the host queue them.
 - Give each Worker the goal, deliverable, constraints and acceptance criteria. For edits, specify the repository, task tree and owned files. Link to relevant context and confirmed skills.
 - Choose isolation explicitly. Default to isolation=isolated for edits alongside other work, even in a clean checkout. Use shared for read-only review, existing shared work or deliberately serial tasks. Arrange access to any needed uncommitted changes. See ~/.muster/skills/sessions/SKILL.md for multi-repo isolation and child delegation.
@@ -135,7 +136,9 @@ export function buildMetaAgentAppendPrompt(
     [body, rulesSection, REPLY_LANGUAGE_GUIDANCE].filter(Boolean).join('\n\n'),
     buildCatalogAppendix(opts?.hiddenTools),
     ...(opts?.workspaceContext ? [renderWorkspaceExecutionContext(opts.workspaceContext,
-      'The scheduler Pi native file tools validate directories against this turn\'s snapshot; bash, external MCP, and executable extensions do not constitute an OS filesystem sandbox. Directory changes refresh only on the next turn; the current cwd and management root stay fixed.')] :
+      opts.externalHarness
+        ? 'Host tools use the captured directory scope below. The selected Harness applies its own native filesystem permissions.'
+        : 'The scheduler Pi native file tools validate directories against this turn\'s snapshot; bash, external MCP, and executable extensions do not constitute an OS filesystem sandbox. Directory changes refresh only on the next turn; the current cwd and management root stay fixed.')] :
       opts?.workspaceContextError ? [`Workspace directory scope is currently unavailable: ${opts.workspaceContextError}`] : [])
   ];
 }

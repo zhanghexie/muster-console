@@ -2,19 +2,19 @@
 name: ui-widget-design
 description: 使用 host.ui.render 生成会话内交互内容：可组合 ma-* 基础组件、共享状态/动作、离线 D3/Three.js，统一 HTML 创作入口。需要筛选、选择、计算、探索或继续操作时使用。
 x-muster-skill: ui-widget-design
-x-muster-version: 0.1.34
+x-muster-version: 0.1.35
 ---
 
 # ui-widget-design：智能部件创作指南
 
-`host.ui.render({title, html, mode?, note?, update?})` 返回 `{markdown, link, version, receipt, presentation?}`。GUI 会话把 **markdown 字段原样**放进回答正文。CLI 会话由宿主自动打开右侧浏览器的本会话「交互 UI」页，多次调用共用一页，按顺序排列 GUI 同款交互卡片，只展示 UI；无需逐组件另开网页。`presentation.opened=true` 时提示用户去右侧浏览器查看和操作；为 false 时明确告知自动打开失败，并提供返回的 markdown 入口。打开页签不等于渲染成功，按需用 `host.ui.inspect` 核对。每个部件一次调用；一轮可多次、按叙述顺序。普通文字不必改成控件；当用户要筛选、选择、调参、探索或继续操作时用交互内容。
+`host.ui.render({title, html, mode?, note?, update?})` 返回 `{markdown, link, version, receipt, presentation, pending}`。GUI 会话把 **markdown 字段原样**放进回答正文。CLI 会话由宿主自动打开右侧浏览器的本会话「交互 UI」页，多次调用共用一页，按顺序排列 GUI 同款交互卡片，只展示 UI；无需逐组件另开网页。`presentation.surface` 区分会话内联（`conversation`）、点击会话卡片后在浏览器打开（`browser-card`）和 CLI 自动聚合页（`browser-session`）。CLI 自动页的 `opened=true` 表示已登记页签，失败时提供返回的 markdown 入口。打开页签不等于渲染成功，按需用 `host.ui.inspect` 核对。每个部件一次调用；一轮可多次、按叙述顺序。普通文字不必改成控件；当用户要筛选、选择、调参、探索或继续操作时用交互内容。
 
 - `mode`：`inline`（缺省，自然高度铺在会话里，普通滚轮滚会话）｜`browser`（独立工作视图，如地图/3D）。长表也可 inline，只允许必要的横向滚动。
 - `html` 必填：用公共组件组成片段。表格、图表的数据放入 JSON script，由 source 引用；不传 preset/data。
 - 表达式读取同一份 JSON 用 `source('script-id')`，如 `count(source('demo-data').rows)`、`sum(source('demo-data').values)`、`source('demo-data').rows.length`；JS 对应 `maUi.source(id)`。与组件 source 共用解析缓存，结果深层只读，源文本/id/type变化自动刷新。不会自动把顶层键注册成变量，也不写进状态或模型上下文。每源最多2MiB/100000容器节点；组件 `.data=...` 是该组件的显式覆盖，不会替换公共 JSON 源。只给需要保留的小型计算结果命名，不要把整源命名后复制进状态。
 - `note`：部件脚注（一行结论/出处）
 - `update`：本会话已有 `link`，原位更新并增加版本，保持展示方式；保留有相同 name/id 的状态。不要为小修改不断生成新卡。
-- `host.ui.inspect({link?,pointer?,offset?,limit?})` 读取公开选择、容量与回执；无 link 为部件列表分页（默认4项）；有 link 时 pointer 为 modelContent 内的 JSON Pointer（如 `/selected/name`，默认根），offset/limit 分段读取数组、对象条目或字符串。跟随 `nextOffset`，大型条目使用返回的 pointer 下钻，私有字段不可读取。生成成功只是 generated，不能代替 rendered。
+- `host.ui.inspect({link?,pointer?,offset?,limit?})` 读取公开选择、容量与回执；无 link 为部件列表分页（默认4项）；有 link 时 pointer 为 modelContent 内的 JSON Pointer（如 `/selected/name`，默认根），offset/limit 分段读取数组、对象条目或字符串。跟随 `nextOffset`，大型条目使用返回的 pointer 下钻，私有字段不可读取。`pending:true` 表示还在等待展示或渲染确认，`content.kind=pending` 表示尚无可读取的公开状态。HTML 语法恢复告警在 warnings 中标注源片段位置。
 
 ## 20 个公共组件（运行时 v2）
 

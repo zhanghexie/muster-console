@@ -7,7 +7,8 @@ import type { AppContext } from '../../context';
 import { getChatCapabilities } from '../../../shared/agentRuntimeCapabilities';
 import type { GuiHostTool } from '../types';
 import type { GuiToolPermissionClass } from '../../../shared/guiWorkerPolicy';
-import { buildCatalogHostTools } from './catalogHostTools';
+import { buildCatalogHostTools, catalogHostTool } from './catalogHostTools';
+import { EXPERT_GUI_TOOLS, EXPERT_ONLY_TOOLS } from '../../expertFriendPolicy';
 import { buildBgTaskTools } from './backgroundTasks';
 import { buildNodeReplTools } from './nodeRepl';
 import { hostToolPermissionClass, getHostToolMeta, listHostToolIds } from '../../../shared/hostTools';
@@ -62,7 +63,12 @@ export function buildSessionToolset(
   const classById = new Map(hostTools.map((t) => [t.id, t.permissionClass]));
   const preset = caps.transport === 'acp-agent' ? 'acp-subset' : 'gui-full';
   const available = new Set(listHostToolIds(preset));
-  const exposed = filterResidentHostTools(hostTools.filter(tool => !getHostToolMeta(tool.id) || available.has(tool.id)));
+  let exposed = filterResidentHostTools(hostTools.filter(tool => !getHostToolMeta(tool.id) || available.has(tool.id)));
+  if (opts.sessionIdentity && ctx.sessions.peek(opts.sessionIdentity.sessionId)?.expertFriend) {
+    exposed = [...exposed.filter(tool => EXPERT_GUI_TOOLS.has(tool.id)),
+      ...EXPERT_ONLY_TOOLS.map(id => catalogHostTool(ctx, id)).filter(notDenied)];
+    for (const tool of exposed) classById.set(tool.id, tool.permissionClass);
+  }
   return {
     runtimeId: opts.runtimeId,
     hostTools: bindSessionHostTools(exposed, opts.sessionIdentity),

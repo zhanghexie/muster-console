@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.43
+x-muster-version: 0.1.46
 name: browser
 description: Parameter reference and recipes for host.browser.run — driving the built-in browser (open tabs, navigate, click, fill, snapshot, screenshot). Read this before passing params to any host.browser.run action.
 ---
@@ -19,15 +19,15 @@ Required params are marked `*`. `tabId` is always the stable id returned by `tab
 | activate | tabId*, foreground? | Make the tab your active target. Default stays background; `foreground:true` also brings it to the browser foreground (for recording / human collaboration). |
 | navigate | tabId*, input* | Navigate the tab to a URL or search phrase. |
 | tabs | {} | List every tab (id/title/url/loading/canGoBack/...). |
-| snapshot | tabId*, selector?, interactiveOnly?, offset?, maxChars? | Accessibility-tree snapshot (YAML) with `[ref=eN]` refs; page through with `offset`/`maxChars` (default 9000, range 500-10000). |
+| snapshot | tabId*, selector?, interactiveOnly?, offset?, maxChars? | Accessibility-tree snapshot (YAML) with `[ref=eN]` refs. `maxChars` accepts integers 500–10000 (default 9000). Retain the same filters and pass `nextOffset` while it exists. `truncated:true` means more content follows, and `limitedBy` identifies the character budget or serialized result limit. An offset beyond `totalChars` returns `offset_out_of_range`; equality returns an empty final page. A changing page may shift offsets. |
 | click | tabId*, target* | Click a snapshot ref (e.g. `e12`, `f3e13`), CSS selector, or viewport point `"x,y"`. For canvas, coordinates send synthetic pointer, mouse, and click events. |
 | fill | tabId*, target*, text* | Background DOM-semantic text fill into input/textarea/contenteditable (plain-text replacement for contenteditable). |
 | selectOption | tabId*, target*, value* | Select a native `<select>` option by value or visible text (synthetic input/change). |
-| pressKey | tabId*, key*, target? | Synthetic keydown/keypress/keyup (Enter in an input also submits). Key names: Enter / Escape / ArrowDown / Control+a ... |
+| pressKey | tabId*, key*, target? | Send synthetic key events. Use one character or a standard key such as Enter, Escape, Space, ArrowDown, or F1–F24. Combine Control, Alt, Shift, or Meta with one key, for example Control+a. |
 | hover | tabId*, target* | Send synthetic JS hover events to the element. Use `movePointer` for CSS `:hover`. |
 | movePointer | tabId*, target* (`"x,y"`) | Move the guest pointer to viewport CSS pixels with no buttons pressed. Updates CSS `:hover` and sends browser pointer/mouse move events without granting user activation. |
-| scroll | tabId*, target?, direction? (up\|down, default down), amount? (px 50-4000, default 600) | Scroll a container by ref or CSS selector. With no target, scroll the main document. |
-| waitFor | tabId*, selector? \| text? \| url? \| hiddenSelector? \| state? (load\|domcontentloaded\|networkidle), timeoutMs? (default 10000), timeMs? | Conditional wait; with no condition given, wait `timeMs` milliseconds. |
+| scroll | tabId*, target?, direction? (up\|down, default down), amount? (px 50-4000, default 600) | Scroll a container by ref or CSS selector. With no target, scroll the main document. Check the signed requestedDelta, appliedDelta, ending scrollTop, and clamped flag to see how far it actually moved. |
+| waitFor | tabId*, selector? \| text? \| url? \| hiddenSelector? \| state? (load\|domcontentloaded\|networkidle), timeoutMs? (default 10000), timeMs? | Conditional wait; with no condition given, wait `timeMs` milliseconds. A missed condition returns `ok:false`, `code:"timeout"` and `result:{timedOut:true,condition,timeoutMs}`, using the effective timeout. Invalid selectors and unavailable pages remain separate failures. |
 | screenshot | tabId*, selector?, fullPage? | Save PNG and return its absolute path. `selector` captures an element. `fullPage:true` captures the main document through its scroll extent, then restores its position. |
 | evaluate | tabId*, expression* | Evaluate a JS expression in the page main frame (userGesture forced false, focus/blur side effects blocked); returns the serialized result. |
 | upload | tabId*, target*, files*, workspaceId? | Assign caller-readable local files to a file input; nonempty assignments require direct human confirmation of the readable scope, captured files and actual page/frame destination. The host rechecks the snapshot and target before assignment. Total files must be under 50 MiB for the current Playwright transport. Assignment does not prove server-side upload: verify it separately. Empty `files` clears the input. |
@@ -64,6 +64,7 @@ host.browser.run({ action, params })
 - **Visibility & permission tiers**: available to Worker sessions on all presets (GUI / PTY / ACP). Read-class actions (`tabs`, `snapshot`, `console`, `network`, `downloads`) pass automatically; all other (operation-class) actions route through the browser permission tier and may pop an approval card depending on the session's permission tier.
 - **tabId semantics**: every action addresses a tab by its stable `tabId` (from `tabs`/`open`), resolved via the authoritative guest binding — never by URL, never by the user's foreground tab. Your active tab (last `open`/`activate`) is private to your caller identity; the user switching tabs does not interfere.
 - **Refs** are `e12` or frame-prefixed, e.g. `f3e13`. Pass them verbatim to click, fill, selectOption, hover, and targeted scroll. For cross-origin frames, use refs to operate on elements.
+- **Selectors** should identify one element. If an element will appear after a transition or a load, use `waitFor` before the action. On a selector error, get a fresh snapshot or adjust the selector.
 - **Queuing** is per tab. Mutations and screenshots run FIFO. Dialog handling, snapshot, and waitFor can run while an action is waiting. Unanswered manual dialogs expire after 120 seconds.
 - **Input** uses synthetic button and key events. `movePointer` sends only button-free browser pointer motion. Browser controls that require activation, and editors needing trusted presses, need manual operation.
 - **Full-page captures** cover the document size at capture start. Scroll handlers may run during capture and fixed or sticky elements can appear in multiple segments. For pages over 40 million output pixels or a 32,767-pixel dimension, capture a viewport or a specific element.

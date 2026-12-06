@@ -99,15 +99,22 @@ function checkContext(raw: unknown): PrCheck | null {
 export interface RepoInfo { name: string; branch: string; parent: string | null; source: string | null }
 
 export class GitHubPrClient {
-  constructor(private readonly fetcher: typeof fetch, private readonly token: string, readonly viewer: string) {}
+  constructor(private readonly fetcher: typeof fetch, private token: string, readonly viewer: string,
+    private readonly refreshAccess?: (rejectedToken: string) => Promise<string>) {}
 
-  private async request(path: string, body?: unknown): Promise<{ data: unknown; response: Response }> {
-    const response = await githubFetch(this.fetcher, `${API}${path}`, {
+  private async request(path: string, body?: unknown, readOnly = body === undefined): Promise<{ data: unknown; response: Response }> {
+    const send = (access: string) => githubFetch(this.fetcher, `${API}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
-      headers: { 'User-Agent': 'Muster', Authorization: `Bearer ${this.token}`, Accept: 'application/vnd.github+json',
+      headers: { 'User-Agent': 'Muster', Authorization: `Bearer ${access}`, Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2026-03-10', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) })
     });
+    const token = this.token;
+    let response = await send(token);
+    if (response.status === 401 && readOnly && this.refreshAccess) {
+      this.token = await this.refreshAccess(token);
+      response = await send(this.token);
+    }
     if (!response.ok) throw githubStatusError(response);
     try { return { data: await response.json() as unknown, response }; }
     catch { throw new GitHubPrError('failed', t('GitHub 返回了无法读取的数据')); }
@@ -116,7 +123,7 @@ export class GitHubPrClient {
   async rest(path: string, body?: unknown): Promise<unknown> { return (await this.request(path, body)).data; }
 
   private async graph(query: string, variables: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const result = object(await this.rest('/graphql', { query, variables }));
+    const result = object((await this.request('/graphql', { query, variables }, true)).data);
     const errors = array(result.errors).map(object);
     if (errors.length) {
       if (errors.some(err => err.type === 'RATE_LIMITED')) throw new GitHubPrError('rateLimit', t('GitHub 请求达到限额，请稍后重试'));

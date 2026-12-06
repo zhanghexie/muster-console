@@ -1,5 +1,7 @@
 import type { BrowserWindow } from 'electron';
 import { IPC_EVENT_CHANNELS } from '../../shared/ipcEvents';
+import type { AgentHistoryEvent, ChatMessage } from '../../shared/types';
+import { remoteSchedulerMessage } from '../../shared/humanInteraction';
 
 type BroadcastFn = (channel: string, payload: unknown) => void;
 
@@ -21,6 +23,15 @@ function broadcast(channel: string, payload: unknown): void {
   if (channel === 'ui:confirm' && payload && typeof payload === 'object' &&
       (payload as { localOnly?: unknown }).localOnly === true) return;
   if (!(IPC_EVENT_CHANNELS as readonly string[]).includes(channel)) return;
+  if (channel === 'agent:message') payload = remoteSchedulerMessage(payload as ChatMessage);
+  if (channel === 'agent:done' && payload && typeof payload === 'object' && 'message' in payload && payload.message) {
+    payload = { ...payload, message: remoteSchedulerMessage(payload.message as ChatMessage) };
+  }
+  if (channel === 'agent:history') {
+    const history = payload as AgentHistoryEvent | ChatMessage[];
+    payload = Array.isArray(history) ? history.map(remoteSchedulerMessage) :
+      { ...history, messages: history.messages.map(remoteSchedulerMessage) };
+  }
   for (const fn of listeners) {
     try {
       fn(channel, payload);

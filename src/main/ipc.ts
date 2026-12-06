@@ -37,6 +37,7 @@ import { registerLocalStorageIpc } from './ipc/localStorage';
 import { registerSessionRemindersIpc } from './ipc/sessionReminders';
 import { registerProcessMonitorIpc } from './processMonitor';
 import { registerBoardTodosIpc } from './ipc/boardTodos';
+import { registerExpertFriendsIpc } from './ipc/expertFriends';
 
 /**
  * 渲染层直连 IPC（用户在 UI 上的直接操作，不经过 Agent）。
@@ -78,6 +79,7 @@ export function registerIpc(
     ['registerSessionIpc', () => registerSessionIpc(ctx)],
     ['registerCanvasLinkIpc', () => registerCanvasLinkIpc(ctx)],
     ['registerAgentSessionIpc', () => registerAgentSessionIpc(ctx)],
+    ['registerExpertFriendsIpc', () => registerExpertFriendsIpc(ctx)],
     ['registerWorkerRoutingIpc', () => registerWorkerRoutingIpc(ctx)],
     ['registerBgTasksIpc', () => registerBgTasksIpc(ctx)],
     ['registerWorkflowIpc', () => registerWorkflowIpc(ctx)],

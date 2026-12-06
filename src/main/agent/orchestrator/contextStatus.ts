@@ -1,4 +1,8 @@
 import { getColdSessionFile } from './buckets';
+import { CORE_DISPATCH_HARNESS } from '../../../shared/harnessPicker';
+import { HARNESS_CATALOG } from '../../../shared/harnessCatalog';
+import { schedulerDriverIdentity } from './harnessIdentity';
+import { stop } from './turnExecution';
 /**
  * 调度面的模型/思考档/上下文占用状态：会话级覆盖 → 工作区持久选择 → 全局默认。
  * （自 orchestrator.ts 拆分；`this.` 改经 OrchestratorHost 协作面，逻辑逐字保留。）
@@ -19,7 +23,7 @@ import { schedulerWorkspacePromptScope } from '../schedulerWorkspaceContext';
 import { getConfiguredCoreReasoning, getConfiguredPiThinkingLevels } from '../piConfigSync';
 import { describeCoreReasoning } from '../piReasoning';
 import { createHmac, randomBytes } from 'node:crypto';
-import type { HarnessPickerModelIdentity, SetDispatchModelConfigurationOptions, SetModelConfigurationResult } from '../../../shared/harnessPicker';
+import type { HarnessPickerModelIdentity, SchedulerHarnessSelection, SetDispatchModelConfigurationOptions, SetModelConfigurationResult } from '../../../shared/harnessPicker';
 import type { ModelParameterDescriptor, ModelParameterState, ModelParameterValues } from '../../../shared/modelParameters';
 import { modelCatalogDirectory } from '../../agentSession/harnessCatalogSource';
 
@@ -39,6 +43,7 @@ export function getContextStatus(o: OrchestratorHost, workspaceId?: string): Age
   // ②（A3 收敛）MCP 面改按工作区 resolveEffectiveMcpFromApp 解析，与注入链路
   //   （piProvider 同函数）同源，多工作区 MCP 配置下不再有全局/按区偏差；
   // ③shellApi 未就绪时 baseUrl 为空，默认正文少 statusHint 行，字节数略有低估。
+  const external = o.harnesses?.[wsId];
   const effMcp = resolveEffectiveMcpFromApp(fullCfg, wsId, 'pi-dispatcher');
   const promptScope = getWorkspacePromptScope(o, wsId);
   const source = promptScope.workspaceContext;
@@ -50,9 +55,19 @@ export function getContextStatus(o: OrchestratorHost, workspaceId?: string): Age
       mcpServers: effMcp.enabled ? effMcp.servers.filter((s) => s.enabled).map((s) => s.name) : [],
       customBody: fullCfg.dispatcherAppendPrompt,
       rules: fullCfg.agentRules,
+      externalHarness: !!external,
       ...promptScope
     })
   );
+  if (external) {
+    const { runtimeId } = schedulerDriverIdentity(o.ctx, external.harness);
+    const usage = b?.harnessUsage;
+    const modelId = external.model?.modelId ?? '';
+    const modelName = modelId || HARNESS_CATALOG.find(item => item.id === external.harness.harnessId)?.name || external.harness.harnessId;
+    return { modelId, modelName, provider: external.model?.providerId, harness: external.harness,
+      tokens: usage?.tokens ?? null, contextWindow: usage?.contextWindow || null, percent: null, injection, workerRoutingScope,
+      supportsImages: o.ctx.agentSessions?.getDriver(runtimeId)?.supportsImages === true };
+  }
   const resolved = resolveLlmConfig(fullCfg, b ? {providerId:b.providerId,modelId:b.modelId} : o.models[wsId]);
   const fallback = resolved.model.id;
   if (b?.piSession) {
@@ -68,6 +83,7 @@ export function getContextStatus(o: OrchestratorHost, workspaceId?: string): Age
       percent,
       provider: snap.provider || resolved.provider.id,
       modelName: resolved.model.name || snap.modelName,
+      harness: CORE_DISPATCH_HARNESS,
       supportsImages: !!resolved.model.multimodal,
       thinking: thinkingStatus(o, wsId, resolved),
       workerRoutingScope,
@@ -81,6 +97,7 @@ export function getContextStatus(o: OrchestratorHost, workspaceId?: string): Age
     tokens: null,
     contextWindow: resolved.model.contextWindow ?? DEFAULT_CORE_CONTEXT_WINDOW,
     percent: null,
+    harness: CORE_DISPATCH_HARNESS,
     supportsImages: !!resolved.model.multimodal,
     thinking: thinkingStatus(o, wsId, resolved),
     workerRoutingScope,
@@ -131,11 +148,13 @@ export function getPickerConfiguration(o: OrchestratorHost, wsId: string, model?
   if (!context || context.workspaceId !== wsId) throw new Error(t('调度缺少可确认的工作区来源。'));
   const source = { workspaceId: wsId, rootId: context.sourceRootId, rootsRevision: context.rootsRevision, cwd: context.cwd };
   const selectedModel = o.models[wsId] ?? null;
+  const external = o.harnesses?.[wsId];
   const bucket = o.buckets.get(wsId);
   const current = resolveLlmConfig(config, bucket ? { providerId: bucket.providerId, modelId: bucket.modelId } : selectedModel ?? undefined);
   const level = o.getThinkingLevel(wsId);
-  const expected = createHmac('sha256', pickerKey).update(JSON.stringify([source, modelCatalogDirectory(source.cwd), selectedModel,
-    current.provider.id, current.model.id, level, config.llm, o.ctx.coreReasoningCatalog?.version])).digest('base64url');
+  const sessionStamp = createHmac('sha256', pickerKey).update(JSON.stringify([source, modelCatalogDirectory(source.cwd), selectedModel,
+    current.provider.id, current.model.id, level, config.llm, external])).digest('base64url');
+  const expected = createHmac('sha256', pickerKey).update(JSON.stringify([sessionStamp, o.ctx.coreReasoningCatalog?.version])).digest('base64url');
   const selectedParameters: ModelParameterValues = level ? { reasoning: level } : {};
   const resolved = model === undefined ? current : resolveLlmConfig(config, model ?? undefined);
   if (model && (resolved.provider.id !== model.providerId || resolved.model.id !== model.modelId || resolved.provider.enabled === false)) {
@@ -150,7 +169,7 @@ export function getPickerConfiguration(o: OrchestratorHost, wsId: string, model?
   const override = sameModel && level && descriptor?.options.some(option => option.value === level) ? level : null;
   const parameters: ModelParameterState[] = descriptor?.options.length ? [{ descriptor, override, effectiveValue: override ?? descriptor.defaultValue ?? null,
     source: override ? 'session' : 'engine' }] : [];
-  return { source, selectedModel, selectedParameters, expected, parameters,
+  return { source, selectedModel, selectedParameters, sessionStamp, expected, parameters, external,
     ...(!binding && levels === undefined ? { warning: t('当前模型的思考档位尚未确认。') } : {}) };
 }
 
@@ -165,17 +184,22 @@ export async function setPickerConfiguration(o: OrchestratorHost, wsId: string, 
     const level = requested === undefined ? null : normalizeAgentThinking(requested);
     if (requested !== undefined && !level) throw new Error(t('当前模型不支持该思考档'));
     let changedModel = false;
+    const switchToCore = options.harness?.runtimeId === 'pi';
     await o.ctx.store.saveAgentModelConfigurationStrict(() => {
       const choice = getPickerConfiguration(o, wsId, model);
       if (choice.expected !== options.expected) throw new Error(t('调度模型或工作区配置已变化，请重新选择。'));
       if (level && !choice.parameters[0]?.descriptor.options.some(option => option.value === level)) throw new Error(t('当前模型不支持该思考档'));
+      if (switchToCore && choice.external && o.isBusy(wsId)) throw new Error(t('Agent 正忙，请等当前回合结束后再切换会话'));
       changedModel = choice.selectedModel?.providerId !== model?.providerId || choice.selectedModel?.modelId !== model?.modelId;
       const models = { ...o.models }, thinking = { ...o.thinkings };
       if (model) models[wsId] = model; else delete models[wsId];
       if (level) thinking[wsId] = level; else delete thinking[wsId];
-      return { models, thinking };
+      const harnesses = { ...o.harnesses };
+      if (switchToCore) delete harnesses[wsId];
+      return { models, thinking, ...(Object.keys(harnesses).length ? { harnesses } : {}) };
     }, () => {
       const bucket = o.buckets.get(wsId);
+      if (switchToCore && o.harnesses?.[wsId]) delete o.harnesses[wsId];
       if (model) o.models[wsId] = model; else delete o.models[wsId];
       if (level) o.thinkings[wsId] = level; else delete o.thinkings[wsId];
       if (bucket) {
@@ -184,12 +208,31 @@ export async function setPickerConfiguration(o: OrchestratorHost, wsId: string, 
         bucket.thinkingLevel = level ?? undefined;
       }
       try {
-        if (changedModel) o.invalidatePiSession(wsId);
+        if (changedModel && !o.isBusy(wsId)) o.invalidatePiSession(wsId);
         o.emitContextStatus(wsId);
       } catch (error) { console.warn('[orchestrator] model configuration notification failed:', error); }
     });
     return { ok: true, applied: o.isBusy(wsId) ? 'next-turn' : 'immediate' };
   } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+}
+
+export async function commitExternalHarness(o: OrchestratorHost, wsId: string, selection: SchedulerHarnessSelection,
+  assertCurrent: () => void): Promise<void> {
+  await o.ctx.store.saveAgentModelConfigurationStrict(() => {
+    assertCurrent();
+    if (o.isBusy(wsId)) throw new Error(t('Agent 正忙，请等当前回合结束后再切换会话'));
+    return { models: o.models, thinking: o.thinkings, harnesses: { ...o.harnesses, [wsId]: selection } };
+  }, () => {
+    o.harnesses[wsId] = selection;
+    const bucket = o.buckets.get(wsId);
+    if (bucket) bucket.harnessUsage = undefined;
+    try {
+      stop(o, wsId);
+      o.autoRetryAttempts.delete(wsId);
+      o.invalidatePiSession(wsId);
+      o.emitContextStatus(wsId);
+    } catch (error) { console.warn('[orchestrator] Harness configuration notification failed:', error); }
+  });
 }
 
 /**
@@ -201,6 +244,7 @@ export function setThinking(
   level: string | null,
   wsId: string
 ): { ok: boolean; error?: string; thinkingLevel: string | null; available: boolean } {
+  if (o.harnesses?.[wsId]) return { ok: false, error: t('请在模型与参数中设置当前 Harness 的思考强度'), thinkingLevel: null, available: false };
   if (level !== null && !normalizeAgentThinking(level)) {
     const st = o.getContextStatus(wsId);
     return {
@@ -259,6 +303,9 @@ export function checkSendImages(
   images?: ChatImageAttachment[]
 ): { ok: true } | { ok: false; error: string } {
   if (!images?.length) return { ok: true };
+  const external = o.harnesses?.[wsId];
+  if (external) return o.ctx.agentSessions?.getDriver(schedulerDriverIdentity(o.ctx, external.harness).runtimeId)?.supportsImages
+    ? { ok: true } : { ok: false, error: t('当前 Harness 不支持图片输入') };
   const resolved = resolveLlmConfig(o.ctx.config.get(), o.schedulerModelFor(wsId));
   return rejectImagesIfModelLacksSupport({
     images,

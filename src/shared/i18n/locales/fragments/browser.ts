@@ -359,9 +359,23 @@ export const frag: Record<string, string> = {
     'Page load timed out ({{url}}): ERR_CONNECTION_TIMED_OUT',
   '页面加载失败（{{url}}）：{{reason}}':
     'Page load failed ({{url}}): {{reason}}',
-  '快照全文共 {{total}} 字符，本次返回 [{{start}}..{{end}}) 段以避免超出 12KB 上限；可传 selector（如 "main"/"#app"）缩小范围、传 interactiveOnly:true 仅看交互元素，或传 offset:{{next}} 分页续读':
-    'Full snapshot is {{total}} chars; returning slice [{{start}}..{{end}}) to stay within the 12KB limit. Pass selector (e.g. "main"/"#app") to narrow scope, interactiveOnly:true for interactive elements only, or offset:{{next}} to read the next page',
+  '快照全文共 {{total}} 字符，本次按 {{reason}} 返回 [{{start}}..{{end}}) 段。可用 selector 或 interactiveOnly 缩小范围，或传 offset:{{next}} 续读':
+    'The full snapshot is {{total}} characters. This page covers [{{start}}..{{end}}) due to {{reason}}. Narrow the scope with selector or interactiveOnly, or pass offset:{{next}} to continue.',
+  '工具回执的序列化长度上限': 'the serialized tool result limit',
+  'maxChars={{maxChars}}': 'maxChars={{maxChars}}',
+  '快照 offset 必须为非负整数': 'Snapshot offset must be a nonnegative integer',
+  '快照 maxChars 必须为 {{min}}–{{max}} 之间的整数': 'Snapshot maxChars must be an integer from {{min}} to {{max}}',
+  '快照 offset {{offset}} 超出全文长度 {{total}}，请从有效偏移续读或从 0 刷新快照':
+    'Snapshot offset {{offset}} exceeds the full length {{total}}. Use a valid offset or restart at 0.',
   'key 不能为空': 'key is required',
+  'key 无效。请使用单个字符或 Enter、Escape、Space、ArrowDown、F1 等标准键名': 'Invalid key. Use one character or a standard key name such as Enter, Escape, Space, ArrowDown, or F1.',
+  'key 组合的修饰键无效。可使用 Control、Alt、Shift、Meta，例如 Control+a': 'Invalid key modifier. Use Control, Alt, Shift, or Meta, for example Control+a.',
+  'direction 必须为 up 或 down': 'direction must be up or down',
+  'amount 必须为 50 到 4000 像素': 'amount must be between 50 and 4000 pixels',
+  '等待目标选择器 {{selector}} 超时。请用 browser.snapshot 核对当前元素，或先用 browser.waitFor 等待它出现': 'Timed out locating {{selector}}. Use browser.snapshot to inspect current elements or use browser.waitFor to wait for the element.',
+  '等待网页条件 {{condition}} 超时（{{ms}} 毫秒）。请检查当前页面或调整等待条件': 'The {{condition}} condition was not met within {{ms}} ms. Inspect the page or adjust the wait condition.',
+  '选择器 {{selector}} 匹配多个元素。请使用唯一的 CSS 选择器或最新快照 ref': 'Selector {{selector}} matches multiple elements. Use a unique CSS selector or a fresh snapshot ref.',
+  '选择器 {{selector}} 语法无效。请修改 CSS 选择器或使用最新快照 ref': 'Selector {{selector}} has invalid syntax. Fix the CSS selector or use a fresh snapshot ref.',
   '截图已保存至 {{path}}（界面可见；支持读图的模型可直接读取 path 查看画面）':
     'Screenshot saved to {{path}} (visible in the UI; vision-capable models can read path directly)',
   'expression 不能为空': 'expression is required',

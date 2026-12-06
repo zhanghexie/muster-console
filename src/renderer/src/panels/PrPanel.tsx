@@ -51,18 +51,22 @@ export function PrPanel({ repoPath, active, createdPr }: { repoPath: string; act
 
   usePrPanelFocus(active, connection?.state === 'pending', selected, presence.mounted, authorizeButton, list, returnFocus);
 
-  const accountAction = async (kind: 'authorize' | 'disconnect') => {
+  const accountAction = async (kind: 'authorize' | 'disconnect' | 'reconnect') => {
     if (!activeRef.current || action) return;
     setAction(true);
+    if (kind === 'reconnect') listOwner.current = {};
     try {
-      const result = await window.api.pr[kind]();
+      const result = await (kind === 'reconnect' ? window.api.pr.authorize(true) : window.api.pr[kind]());
       if (!result.ok) { setFailure(result); return; }
       setFailure(undefined);
       setConnection(result.value);
       if (kind === 'disconnect') { listIdentity.current = undefined; setRepository(undefined); setSelected(null); setPrs([]); }
-      activeList.current?.();
+      if (kind !== 'reconnect') activeList.current?.();
     } catch { setFailure({ ok: false, kind: 'failed', message: t('GitHub 操作失败，请重试') }); }
-    finally { setAction(false); }
+    finally {
+      if (kind === 'reconnect') setAccountRevision(value => value + 1);
+      setAction(false);
+    }
   };
 
 
@@ -153,6 +157,8 @@ export function PrPanel({ repoPath, active, createdPr }: { repoPath: string; act
     {!(repository && connected) && toolbar}
     {failure && <div className="pr-feedback">
       <ErrorTip active={active} message={failure.message} />
+      {failure.kind === 'auth' && connection?.state !== 'pending' && <button type="button" className="git-btn" disabled={action}
+        onClick={() => void accountAction('reconnect')}>{t('重新连接 GitHub')}</button>}
       {failure.installUrl && <button type="button" className="git-btn" onClick={() => void openExternal(failure.installUrl!)}>{t('在 GitHub 授权仓库')}</button>}
     </div>}
     {connected && (access?.state === 'install' || access?.state === 'permissions') && <div className="pr-guide">
@@ -225,6 +231,7 @@ export function PrPanel({ repoPath, active, createdPr }: { repoPath: string; act
       {presence.mounted && detail !== null && (
         <div className="pr-detail-layer mp-panel" data-mp-stage={presence.stage} {...(selected === null ? { inert: '', 'aria-hidden': true } : {})}>
           <PrReviewPanel key={`${seenKey}:${detail}`} scope={scope} repository={repository.name} number={detail} login={connection.login} markSeen={markSeen}
+            onReconnect={() => void accountAction('reconnect')} reconnecting={action}
             active={active && selected !== null}
             onClose={() => setSelected(null)} />
         </div>

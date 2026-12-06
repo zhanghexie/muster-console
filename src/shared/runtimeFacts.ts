@@ -88,7 +88,8 @@ export function parseFactKinds(raw: unknown): RuntimeFactKind[] | undefined {
   if (raw === undefined || raw === null || raw === '') return undefined;
   const list = Array.isArray(raw) ? raw : [raw];
   const kinds: RuntimeFactKind[] = [];
-  for (const item of list) {
+  for (const rawItem of list) {
+    const item = typeof rawItem === 'string' ? rawItem.trim() : rawItem;
     if (isRuntimeFactKind(item)) {
       kinds.push(item);
       continue;

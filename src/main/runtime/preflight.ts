@@ -55,6 +55,19 @@ export interface PreflightDeps {
   agentSessions: { probeRuntime(id: string, piModeId?: string, modelOverride?: GuiDriverConnectInput['modelOverride']): Promise<GuiRuntimeProbeResult> } | null;
 }
 
+export async function preflightRuntimeForLaunch(deps: PreflightDeps, id: string, opts: Parameters<typeof preflightRuntime>[2]) {
+  const pre = await preflightRuntime(deps, id, opts);
+  if (pre.status !== 'script_missing') return pre;
+  try {
+    if (deps.runtimes.repairMissingBuiltinScript(id)) return await preflightRuntime(deps, id, opts);
+  } catch (error) {
+    console.warn('[sessions] builtin launcher repair failed', id, error);
+    return { ...pre, problems: pre.problems.map(problem => problem.code === 'script_missing'
+      ? { ...problem, fix: t('无法恢复内置启动文件，请检查应用安装或尝试重新安装。') } : problem) };
+  }
+  return pre;
+}
+
 export async function preflightRuntime(
   deps: PreflightDeps,
   id: string,

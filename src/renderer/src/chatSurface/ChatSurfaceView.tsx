@@ -32,6 +32,7 @@ import {
   guiTranscriptBinding
 } from './guiMessageView';
 import { ChatTranscript, type TranscriptHarness } from './ChatTranscript';
+import { ComposerInteractions } from './ComposerInteractions';
 import { syncChatSurfaceLayout } from './chatSurfaceLayout';
 import { useSmoothComposerHeight } from './smoothComposerHeight';
 import { useChatSendMotion } from './useChatSendMotion';
@@ -57,6 +58,27 @@ import { workerRoutingScope, workerRoutingScopeForSession } from '../components/
 import { isWebGateway } from '../webGatewayEnvironment';
 import { ModelRequestsDialog } from '../agentChat/ModelRequestsDialog';
 import { ModelRequestRecordingShortcut, useModelRequestViewer } from '../agentChat/ModelRequestRecording';
+import { AnimatedDetails } from '../components/AnimatedDetails';
+import { ChatMessageView } from '../components/ChatMessageView';
+import { ToolActivityIcon } from '../components/ActivityIcons';
+import { IconChevronDown } from '../components/icons';
+import { usePollingQuery } from '../hooks/usePollingQuery';
+
+function BackgroundTurnDetails({ turnId, read, active, cwd, onFileLink }: {
+  turnId: string;
+  read: (turnId: string) => Promise<ChatMessage | undefined>;
+  active: boolean;
+  cwd?: string;
+  onFileLink: (href: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { data: message, error } = usePollingQuery(active ? [read, turnId] : null,
+    () => read(turnId), current => current ? 750 : null);
+  if (!message) return <div className="tool-detail chat-pending-lite">
+    {error ? t('当前回合暂不可用') : t('处理中…')}
+  </div>;
+  return <ChatMessageView message={message} streaming quiet cwd={cwd} onFileLink={onFileLink} />;
+}
 
 export function ChatSurfaceView(props: {
   surface: ChatSurface;
@@ -66,6 +88,8 @@ export function ChatSurfaceView(props: {
   header?: React.ReactNode;
   /** Test/host-only replacement hook; purpose surfaces use the standard composer. */
   composerOverride?: React.ReactNode;
+  /** Viewing a dedicated host conversation retains its approval cards and omits input controls. */
+  viewOnly?: boolean;
   className?: string;
   /** false = 冻结最后一份实况（面板退出动画期间不再跟流） */
   live?: boolean;
@@ -112,6 +136,8 @@ export function ChatSurfaceView(props: {
   const interrupted = useInterruptedTurnGuard(surface, props.live !== false && props.interactionActive !== false && !props.disabled);
   const avatarWorkspace = props.workspaceId ? workspaces.find((w) => w.id === props.workspaceId) : undefined;
   const avatarSession = sessions.find((session) => session.id === surface.sessionId);
+  const canSwitchHarness = gui && !replaying && !isWebGateway() && props.remindersEnabled !== false &&
+    !!avatarWorkspace && !!avatarSession && !avatarSession.archived && !avatarSession.hidden;
   const encodedSkillNames = avatarSession?.meta?.extensionSkillNames;
   const extensionSkillNames = useMemo(() => extensionSkillNamesFromMeta(encodedSkillNames), [encodedSkillNames]);
   const avatarRuntime = avatarSession?.runtime ? runtimes.find((runtime) => runtime.id === avatarSession.runtime) : undefined;
@@ -136,7 +162,8 @@ export function ChatSurfaceView(props: {
     setSurfaceNode(el);
   }, []);
   const composerWrapRef = useRef<HTMLDivElement>(null);
-  const requestSessionId = replaying ? undefined : props.modelRequestSessionId;
+  const nativeScheduler = !gui && !!s.status?.harness && s.status.harness.runtimeId !== 'pi';
+  const requestSessionId = replaying || nativeScheduler ? undefined : props.modelRequestSessionId;
   const recordingActive = props.interactionActive !== false && props.live !== false && !props.disabled;
   const requestViewer = useModelRequestViewer(recordingActive ? requestSessionId : undefined);
   const recordingVisible = requestViewer.recording.enabled === true;
@@ -285,23 +312,27 @@ export function ChatSurfaceView(props: {
   /** Composer 状态条数据面（模型按钮/用量环/思考档）——动作接线到 surface */
   const chatStatus = useMemo(
     () =>
-      status
+      status || (canSwitchHarness && onModelConfiguration)
         ? {
-            modelLabel: status.modelLabel,
-            providerId: status.providerId,
-            modelId: status.modelId,
-            modelPinned: status.modelPinned,
-            modelPickerTarget: onModelConfiguration ? caps.modelPickerTarget ?? (gui ? { sessionId: surface.sessionId } : { dispatch: { workspaceId: props.workspaceId ?? surface.sessionId } }) : undefined,
+            modelLabel: status?.modelLabel,
+            providerId: status?.providerId,
+            modelId: status?.modelId,
+            modelPinned: status?.modelPinned,
+            modelPickerTarget: onModelConfiguration ? caps.modelPickerTarget ?? (gui
+              ? { sessionId: surface.sessionId, ...(canSwitchHarness ? { selectHarness: true as const } : {}) }
+              : { dispatch: { workspaceId: props.workspaceId ?? surface.sessionId } }) : undefined,
             onModelConfiguration,
-            codexModelCatalog: status.codexModelCatalog,
-            harnessModelCatalog: status.harnessModelCatalog,
-            harnessModelSelection: status.harnessModelSelection,
-            modelCatalogWarning: status.modelCatalogWarning,
-            modelParams: status.modelParams,
-            modelParameters: status.modelParameters,
+            pickerHarness: status?.harness,
+            harnessSwitchBusy: s.busy,
+            codexModelCatalog: status?.codexModelCatalog,
+            harnessModelCatalog: status?.harnessModelCatalog,
+            harnessModelSelection: status?.harnessModelSelection,
+            modelCatalogWarning: status?.modelCatalogWarning,
+            modelParams: status?.modelParams,
+            modelParameters: status?.modelParameters,
             onModelParameterChange,
-            usage: status.usage,
-            title: status.usageTitle,
+            usage: status?.usage,
+            title: status?.usageTitle,
             thinkingLevel,
             onModelChange,
             onModelSwitched: onModelSwitchedCb,
@@ -316,6 +347,9 @@ export function ChatSurfaceView(props: {
       status?.modelId,
       status?.modelPinned,
       onModelConfiguration,
+      canSwitchHarness,
+      s.busy,
+      status?.harness,
       gui,
       surface.sessionId,
       props.workspaceId,
@@ -425,10 +459,10 @@ export function ChatSurfaceView(props: {
     (instructions?: string) => compactAction!(instructions),
     [compactAction]
   );
-  const planAction = surface.actions.planAction;
+  const planAction = nativeScheduler ? undefined : surface.actions.planAction;
   const onPlanAction = useCallback(
-    (action: 'execute' | 'abandon' | 'revise', feedback?: string) => {
-      planAction?.(action, feedback);
+    (action: 'execute' | 'abandon' | 'revise', feedback?: string, messageId?: string) => {
+      planAction?.(action, feedback, messageId);
     },
     [planAction]
   );
@@ -498,7 +532,7 @@ export function ChatSurfaceView(props: {
   const pendingSingleQuestion = useMemo(() => {
     if (caps.surfaceKind !== 'dispatch') return false;
     const question = findAskQuestionAnchor(s.messages as readonly ChatMessage[])?.userQuestion;
-    return question?.status === 'pending' && question.questions.length === 1;
+    return question?.status === 'pending' && !question.approval && question.questions.length === 1;
   }, [caps.surfaceKind, s.messages]);
   const nativeSettings = gui && !!avatarSession?.runtime && avatarSession.runtime !== 'pi';
   const permissionConfiguration = useSessionPermissionConfiguration(gui ? surface.sessionId : undefined, avatarSession?.configurePermissions);
@@ -567,9 +601,9 @@ export function ChatSurfaceView(props: {
         ? avatarSession.runtime === 'pi' ? 'muster-core'
           : avatarSession.runtime === 'acp' ? s.status?.harnessModelCatalog?.agentId || avatarSession.piModeId || 'acp'
             : avatarSession.runtime
-        : undefined}
+        : status?.harness?.harnessId}
       skillTarget={caps.surfaceKind === 'dispatch' ? 'pi-dispatcher' : guiSkillTargetForRuntime(avatarContext.runtimeId, runtimes)}
-      allowImages={caps.images !== false}
+      allowImages={caps.images !== false && (!nativeScheduler || status?.supportsImages !== false)}
       plusMenu={caps.plusMenu}
       busy={s.busy}
       schedulerBackground={s.schedulerBackground}
@@ -589,8 +623,8 @@ export function ChatSurfaceView(props: {
       bgTasks={bgTasks}
       chatStatus={chatStatus}
       preset={preset}
-      mode={nativeSettings ? undefined : gui && !permissionConfiguration.enabled ? 'auto' : s.mode ?? undefined}
-      onModeChange={!nativeSettings && (!gui || permissionConfiguration.enabled) && setModeAction ? onModeChange : undefined}
+      mode={nativeSettings || nativeScheduler ? undefined : gui && !permissionConfiguration.enabled ? 'auto' : s.mode ?? undefined}
+      onModeChange={!nativeSettings && !nativeScheduler && (!gui || permissionConfiguration.enabled) && setModeAction ? onModeChange : undefined}
       modeOrder={permissionView.order}
       modeChipLabels={permissionView.labels as Partial<Record<ChatSurfaceMode, string>> | undefined}
       modeDescriptions={permissionView.descriptions}
@@ -601,7 +635,7 @@ export function ChatSurfaceView(props: {
       onSend={onComposerSend}
       onStop={surface.actions.stop}
       onClear={surface.actions.clear}
-      onCompact={caps.manualCompact && compactAction ? onCompact : undefined}
+      onCompact={!nativeScheduler && caps.manualCompact && compactAction ? onCompact : undefined}
       onRecordRequests={recordingActive && requestSessionId ? requestViewer.open : undefined}
       onLocalCommand={props.onLocalCommand}
       onValueChange={props.notesHost?.onValueChange}
@@ -633,6 +667,19 @@ export function ChatSurfaceView(props: {
           onPendingCancel: notesHost.onPendingCancel
         }
       : {};
+  let background: React.ReactNode = null;
+  if (!gui && snap.busy && snap.schedulerBackground) {
+    const read = surface.actions.readBackgroundTurn;
+    const turnId = snap.schedulerBackgroundTurnId;
+    const summary = <><ToolActivityIcon active />
+      <strong>{t('调度正在后台处理')}</strong><span className="tool-lite-detail">{t('新消息会排队')}</span>
+    </>;
+    background = turnId && read ? <AnimatedDetails key={turnId} className="tool-card tool-lite is-live scheduler-background-turn"
+      summary={<>{summary}<IconChevronDown size={14} /></>}>
+      <BackgroundTurnDetails turnId={turnId} read={read} cwd={props.cwd} onFileLink={onFileLink}
+        active={props.interactionActive !== false && props.live !== false && !props.disabled} />
+    </AnimatedDetails> : <div className="scheduler-background-turn">{summary}</div>;
+  }
   const transcript = (isGui: boolean): React.JSX.Element =>
     isGui ? (
       <ChatTranscript<GuiChatMessage>
@@ -684,6 +731,7 @@ export function ChatSurfaceView(props: {
         workspaceId={props.workspaceId}
         avatarContext={avatarContext}
         header={props.header}
+        footer={background}
         selArea={selArea}
         onRetry={s.busy ? undefined : surface.actions.retry}
         onCancelQueued={surface.actions.cancelQueued}
@@ -704,7 +752,10 @@ export function ChatSurfaceView(props: {
       ref={setSurfaceNodeRef}
       className={`chat-surface-view${props.className ? ` ${props.className}` : ''}`}
     >
-      {s.historyLoading ? <BrandLoading>{t('正在读取历史消息…')}</BrandLoading> : s.historyError ? <p role="alert">{localizeKnowledgeHostText(localizeGuiHostError(s.historyError))}</p> : null}
+      {s.historyLoading ? <BrandLoading>{t('正在读取历史消息…')}</BrandLoading> : s.historyError ? <div>
+        <p role="alert">{localizeKnowledgeHostText(localizeGuiHostError(s.historyError))}</p>
+        {surface.actions.retryHistory && <button type="button" className="ui-btn tiny" onClick={surface.actions.retryHistory}>{t('重新读取历史')}</button>}
+      </div> : null}
       <ChatLinkBoundary cwd={props.cwd} workspaceId={props.workspaceId} sessionId={gui ? surface.sessionId : activeId ?? undefined}
         active={props.interactionActive !== false && props.live !== false && !props.disabled}
         onFileLink={onFileLink} flashTip={flashTip} showWorkspace={store.requestShowWorkspace}>
@@ -737,9 +788,12 @@ export function ChatSurfaceView(props: {
           truncated={find.truncated}
         />
       ) : null}
-      <div className="agent-chat-composer-wrap" ref={composerWrapRef} {...(replaying ? { inert: '' } : {})}>
+      {!props.viewOnly && <div className="agent-chat-composer-wrap" ref={composerWrapRef} {...(replaying ? { inert: '' } : {})}>
+        {!replaying && props.live !== false ? <ComposerInteractions key={surface.sessionId}
+          scope={surface.sessionId} messages={s.messages as readonly (GuiChatMessage | ChatMessage)[]}
+          scheduler={caps.surfaceKind === 'dispatch'} disabled={props.disabled} /> : null}
         {props.composerOverride ?? composer}
-      </div>
+      </div>}
     </div>
   );
 }

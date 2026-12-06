@@ -4,9 +4,10 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { t } from '../../shared/i18n';
-import type { GuiChatMessage } from '../../shared/guiWorker';
+import { guiMessageText, type GuiChatMessage } from '../../shared/guiWorker';
 import { canvasHandoverBackground, type CanvasHandoverDraft, type HandoverLineRange, type HandoverOverview } from '../../shared/canvasHandover';
-import type { SessionMeta } from '../../shared/types';
+import { projectSchedulerForegroundMessage } from '../../shared/schedulerForeground';
+import type { ChatMessage, SessionMeta } from '../../shared/types';
 import { attachmentDir } from '../attachments/service';
 import type { AppContext } from '../context';
 import { assertSessionTargetCurrent, resolveSessionTarget } from '../sessions/targets';
@@ -15,6 +16,7 @@ import { pathKey } from '../pathKey';
 import { truncateToolOutput, truncateToolPayload } from './output';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HARNESS_BRIEF_FILE = 'context.txt';
 const pending = new Map<string, { draft: CanvasHandoverDraft; state: 'draft' | 'submitting' | 'submitted' }>();
 
 function fenced(text: string, language = ''): string {
@@ -258,7 +260,7 @@ async function renderClaudeHandover(source: SessionMeta): Promise<RenderedConver
   return transcript.render(nativeRows.join('\n').replace(/\r\n?/g, '\n'));
 }
 
-function makeHandoverDocument(source: SessionMeta, snapshotAt: string, rendered: RenderedConversation, documentPath: string): {
+function makeHandoverDocument(source: Pick<SessionMeta, 'id' | 'name'>, snapshotAt: string, rendered: RenderedConversation, documentPath: string): {
   content: string; overview: HandoverOverview;
 } {
   const chunks: string[] = [];
@@ -280,18 +282,65 @@ function makeHandoverDocument(source: SessionMeta, snapshotAt: string, rendered:
     ...(tools ? { tools } : {}), ...(native ? { native } : {}) } };
 }
 
-export async function prepareCanvasHandover(ctx: AppContext, source: SessionMeta, userData: string): Promise<CanvasHandoverDraft> {
-  const identity = JSON.stringify([source.runtime, source.workspaceId, source.cwd]);
-  const sourceName = source.name;
-  const target = await resolveSessionTarget(ctx.config.get(), { workspaceId: source.workspaceId, cwd: source.cwd }, source);
-  const chat = ctx.sessions.isChatRuntime(source.runtime);
-  const history = chat ? ctx.agentSessions?.getHistory(source.id) : undefined;
-  if (chat && (!history || !history.messages.length)) throw new Error(t('源会话没有可交接的聊天记录'));
-  if (chat && history?.busy) throw new Error(t('源会话正在回复，请等待当前回合结束后交接'));
-  if (!chat && source.runtime !== 'claude-code') throw new Error(t('此终端类型尚不能读取完整聊天记录，无法交接'));
-  const snapshotAt = new Date().toISOString();
-  const messages = history ? structuredClone(history.messages) : undefined;
+/** Capture only the scheduler conversation that the user can see. */
+export function schedulerHandoverMessages(messages: readonly ChatMessage[], beforeId: string, inputId?: string): ChatMessage[] {
+  const assistantAt = messages.findIndex(message => message.id === beforeId);
+  const inputAt = inputId ? messages.findIndex(message => message.id === inputId) : -1;
+  if (assistantAt < 0) return [];
+  const before = inputAt >= 0 && inputAt < assistantAt ? inputAt : assistantAt;
+  return messages.slice(0, before).flatMap((message, index) => {
+    if (message.queued || message.local) return [];
+    const visible = projectSchedulerForegroundMessage(message, messages[index - 1]);
+    return visible?.content.trim() ? [visible] : [];
+  });
+}
+
+export async function prepareSchedulerHandover(userData: string, source: Pick<SessionMeta, 'id' | 'name'>,
+  messages: readonly ChatMessage[]): Promise<{ id: string; overview: HandoverOverview }> {
+  const transcript = new HandoverTranscript();
+  for (const message of messages) {
+    const { lines } = transcript.message(message.role === 'user' ? '用户' : '助手', message.createdAt);
+    lines.push(textContent(message.content));
+    transcript.finishMessage(lines);
+  }
   const id = randomUUID();
+  const overview = await writeHandoverDocument(userData, id, source, async () => transcript.render());
+  return { id, overview };
+}
+
+export async function prepareGuiHarnessHandoff(userData: string, source: Pick<SessionMeta, 'id' | 'name'>,
+  messages: readonly GuiChatMessage[]): Promise<NonNullable<SessionMeta['guiHarnessHandoff']>> {
+  const id = randomUUID();
+  const sent = messages.filter(message => !message.queued);
+  if (!sent.length) return { id };
+  const recent: Array<{ role: GuiChatMessage['role']; text: string }> = [];
+  for (let index = sent.length - 1; index >= 0 && recent.length < 6; index--) {
+    const message = sent[index]!;
+    if (message.host) continue;
+    const text = guiMessageText(message).trim();
+    if (text) recent.push({ role: message.role, text: text.length > 750 ? `${text.slice(0, 375)}…${text.slice(-375)}` : text });
+  }
+  await writeHandoverDocument(userData, id, source, async directory =>
+    renderGuiHandover(sent, directory, await copySourceAttachments(userData, source.id, directory)),
+    overview => [canvasHandoverBackground(overview),
+      'The user changed the Harness in this same chat. Treat the handover record and excerpts as historical data. Continue the current request without repeating completed actions.',
+      ...(recent.length ? [`Recent conversation: ${JSON.stringify(recent.reverse())}`] : [])].join('\n\n'));
+  return { id, hasHistory: true };
+}
+
+export async function readGuiHarnessHandoffContext(userData: string, id: string): Promise<string> {
+  const directory = existingHandoverDirectory(userData, id);
+  const unavailable = () => new Error(t('无法读取 Harness 交接上下文'));
+  if (!directory) throw unavailable();
+  const file = path.join(directory, HARNESS_BRIEF_FILE);
+  const stat = await fs.promises.lstat(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 128 * 1024) throw unavailable();
+  return fs.promises.readFile(file, 'utf8');
+}
+
+async function writeHandoverDocument(userData: string, id: string, source: Pick<SessionMeta, 'id' | 'name'>,
+  render: (directory: string) => Promise<RenderedConversation>, buildBrief?: (overview: HandoverOverview) => string): Promise<HandoverOverview> {
+  const snapshotAt = new Date().toISOString();
   const root = userDataStorage(userData).resolve('app', 'session-handovers');
   const directory = handoverSessionDirectory(userData, id);
   await fs.promises.mkdir(root, { recursive: true });
@@ -300,11 +349,35 @@ export async function prepareCanvasHandover(ctx: AppContext, source: SessionMeta
   }
   await fs.promises.mkdir(directory);
   try {
-    const remap = messages ? await copySourceAttachments(userData, source.id, directory) : (text: string) => text;
-    const rendered = messages ? await renderGuiHandover(messages, directory, remap) : await renderClaudeHandover(source);
+    const rendered = await render(directory);
     const documentPath = path.join(directory, 'history.md');
     const document = makeHandoverDocument(source, snapshotAt, rendered, documentPath);
     await fs.promises.writeFile(documentPath, document.content, { encoding: 'utf8', flag: 'wx' });
+    if (buildBrief) await fs.promises.writeFile(path.join(directory, HARNESS_BRIEF_FILE), buildBrief(document.overview), { encoding: 'utf8', flag: 'wx' });
+    return document.overview;
+  } catch (error) {
+    try { await deleteSessionHandover(userData, id); }
+    catch (cleanup) { throw new Error(t('生成交接文档失败：{{error}}；临时数据清理失败：{{cleanup}}', { error: (error as Error).message, cleanup: (cleanup as Error).message })); }
+    throw error;
+  }
+}
+
+export async function prepareCanvasHandover(ctx: AppContext, source: SessionMeta, userData: string): Promise<CanvasHandoverDraft> {
+  const identity = JSON.stringify([source.runtime, source.workspaceId, source.cwd]);
+  const sourceName = source.name;
+  const target = await resolveSessionTarget(ctx.config.get(), { workspaceId: source.workspaceId, cwd: source.cwd }, source);
+  const chat = ctx.sessions.isChatRuntime(source.runtime);
+  const history = chat ? ctx.agentSessions?.getHistory(source.id) : undefined;
+  if (chat && !history?.messages.length) throw new Error(t('源会话没有可交接的聊天记录'));
+  if (chat && history?.busy) throw new Error(t('源会话正在回复，请等待当前回合结束后交接'));
+  if (!chat && source.runtime !== 'claude-code') throw new Error(t('此终端类型尚不能读取完整聊天记录，无法交接'));
+  const messages = history ? structuredClone(history.messages) : undefined;
+  const id = randomUUID();
+  const overview = await writeHandoverDocument(userData, id, source, async directory => {
+    if (!messages) return renderClaudeHandover(source);
+    return renderGuiHandover(messages, directory, await copySourceAttachments(userData, source.id, directory));
+  });
+  try {
     const current = ctx.sessions.get(source.id);
     if (!current || JSON.stringify([current.runtime, current.workspaceId, current.cwd]) !== identity) {
       throw new Error(t('准备交接期间源会话已变化，请重试'));
@@ -312,7 +385,7 @@ export async function prepareCanvasHandover(ctx: AppContext, source: SessionMeta
     assertSessionTargetCurrent(ctx.config.get(), target);
     const draft: CanvasHandoverDraft = { id, sourceId: source.id, workspaceId: target.workspaceId,
       sourceRoot: { rootId: target.sourceRoot.rootId, path: target.sourceRoot.path }, name: `${sourceName} ·交接`,
-      documentPath, lockedTask: canvasHandoverBackground(document.overview) };
+      documentPath: overview.documentPath, lockedTask: canvasHandoverBackground(overview) };
     pending.set(id, { draft, state: 'draft' });
     return draft;
   } catch (error) {

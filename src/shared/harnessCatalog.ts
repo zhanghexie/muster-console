@@ -46,6 +46,7 @@ export const HARNESS_CATALOG: readonly HarnessCatalogEntry[] = [
   { id: 'muse', name: 'Muse Code', transport: 'msp', cliRuntimeId: 'muse-cli', runtimeId: 'muse-gui', commands: ['muse'], args: ['serve'], installUrl: 'https://dev.meta.ai/docs/muse-code', kind: 'engine', integration: 'builtin' },
   { id: 'zcode', name: 'ZCode', transport: 'zcode', cliRuntimeId: 'zcode-cli', runtimeId: 'zcode-gui', commands: ['zcode'], args: ['app-server'], installUrl: 'https://github.com/zai-org/ZCode', kind: 'engine', integration: 'builtin' },
   { id: 'mimo-code', name: 'MiMo Code', transport: 'acp', cliRuntimeId: 'mimo-code-cli', runtimeId: 'acp', acpPresetId: 'mimo-code', commands: ['mimo'], args: ['acp'], installUrl: 'https://github.com/XiaomiMiMo/MiMo-Code', kind: 'engine', integration: 'builtin' },
+  { id: 'minimax-code', name: 'MiniMax Code', transport: 'acp', cliRuntimeId: 'minimax-code-cli', runtimeId: 'acp', acpPresetId: 'minimax-code', commands: ['mcode'], args: ['acp'], installUrl: 'https://code.minimax.io/docs/cli/quick-start', kind: 'engine', integration: 'builtin' },
   { id: 'qwen-code', name: 'Qwen Code', transport: 'acp', cliRuntimeId: 'qwen-cli', runtimeId: 'acp', acpPresetId: 'qwen', commands: ['qwen'], args: ['--acp'], installUrl: 'https://github.com/QwenLM/qwen-code', kind: 'engine', integration: 'builtin' }
 ];
 

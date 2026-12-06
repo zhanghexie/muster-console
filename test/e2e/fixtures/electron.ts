@@ -70,10 +70,11 @@ async function stopApp(app: ElectronApplication): Promise<void> {
   }
 }
 
-export const test = base.extend<{}, { appCtx: AppContext; mockLlm: MockLlm; isolatedSandbox: boolean }>({
+export const test = base.extend<{}, { appCtx: AppContext; mockLlm: MockLlm; isolatedSandbox: boolean; isolateUserHome: boolean }>({
   isolatedSandbox: [false, { option: true, scope: 'worker' }],
+  isolateUserHome: [false, { option: true, scope: 'worker' }],
   appCtx: [
-    async ({ isolatedSandbox }, use) => {
+    async ({ isolatedSandbox, isolateUserHome }, use) => {
       // Extension update tests modify installed packages. Use a disposable
       // profile and let the real app seed it without resetting the shared demo.
       const cwd = isolatedSandbox ? fs.mkdtempSync(path.join(os.tmpdir(), 'muster-e2e-')) : repoRoot;
@@ -90,6 +91,13 @@ export const test = base.extend<{}, { appCtx: AppContext; mockLlm: MockLlm; isol
       delete env.MUSTER_NO_SANDBOX;
       env.MUSTER_SANDBOX = '1';
       env.MUSTER_INSTANCE_ID = `e2e-${process.pid}`;
+      if (isolateUserHome) {
+        if (!isolatedSandbox) throw new Error('Home isolation requires an isolated Electron sandbox');
+        const profile = path.join(cwd, 'fixture-home');
+        fs.mkdirSync(profile);
+        // Provisioning resolves the child process home through node:os.
+        env[process.platform === 'win32' ? 'USERPROFILE' : 'HOME'] = profile;
+      }
 
       // 注：electron.launch 不支持 slowMo（playwright 1.63 静默忽略）。
       // 演示用旋钮是 PW_CONFIRM_PAUSE_MS（确认框点击前驻留，见 chat-guard）与

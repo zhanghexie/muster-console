@@ -67,7 +67,9 @@
 
 `createTerminal` 在 runtime 启用检查之后执行预检；`ok=false` 时抛 `RuntimePreflightError`——报错逐条列问题 + 修复命令/指引，并提示 `force:true` 可跳过预检强创（用户/调度逃生门，别焊死）。注意：**结论为 `unknown` 也按不可用拒绝创建**——脚本加载/`resolveLaunch` 失败、driver probe 异常、GUI 宿主未绑定等都会带原因落到 `unknown`，报错同样附原因与 force 提示（偏严但可接受：探测不出结果的 runtime 与确认坏掉的 runtime 对调用方而言没有区别）；仅预检流程自身意外抛错（极端情况）才放行创建并 console.warn，预检不应把能跑的创建卡死。
 
-覆盖入口：capability `sessions.create`（新增 `force` 参数）、IPC `sessions:create`（同）、`sessions_create`（delegateTask → createTerminal，无 force——派活默认受预检保护）。
+实际创建通过 `preflightRuntimeForLaunch` 预检。已启用的内置终端脚本副本缺失时，从内置种子只补齐对应脚本，刷新该模块缓存后再预检一次。设置页的普通检测仍只读。恢复路径校验种子与当前登记一致，保留启用状态和自定义参数。内置文件不可读或无法写入时，启动仍由预检阻断并附安装故障指引。
+
+入口包括 capability `sessions.create`、IPC `sessions:create`，以及 `sessions_create` 调用的 delegateTask。前两个入口可显式使用 `force`，派活受预检保护。
 
 ## 空转回合守卫（宿主 bug 修复）
 

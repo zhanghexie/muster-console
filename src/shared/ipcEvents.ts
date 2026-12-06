@@ -37,6 +37,7 @@ export type IpcEventMap = {
   'uiWidget:draft': { sessionId: string; text: string };
   'pty:data': PtyDataEvent;
   'pty:exit': PtyExitEvent;
+  'pty:hostQuestions': { sessionId: string; records: Array<{ createdAt: number; userQuestion: import('./types').ChatUserQuestionView }> };
   'pty:respawn': { sessionId: string };
   'sessions:changed': { sessions: SessionMeta[]; activeId: string | null };
   /** 邮箱索引/回执变化，不触发收发动画。 */
@@ -66,7 +67,7 @@ export type IpcEventMap = {
   'agent:done': AgentDoneEvent;
   'agent:history': AgentHistoryEvent | ChatMessage[];
   'agent:context': AgentContextEvent;
-  'agent:schedulerBackground': { workspaceId: string; schedulerBackground: boolean };
+  'agent:schedulerBackground': { workspaceId: string; schedulerBackground: boolean; turnId?: string };
   'ui:bubble': { text: string; status: AgentStatus; workspaceId?: string };
   'ui:desktopSetup': import('./desktopSetup').DesktopSetupStatus;
   'ui:confirm': {
@@ -198,6 +199,7 @@ export const IPC_EVENT_CHANNELS = [
   'uiWidget:draft',
   'pty:data',
   'pty:exit',
+  'pty:hostQuestions',
   'pty:respawn',
   'sessions:changed',
   'messages:changed',

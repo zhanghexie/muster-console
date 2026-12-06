@@ -556,6 +556,10 @@ assert.equal(shellTaskRec.status, 'error', 'stub 派发失败落 error');
   const fg = bg.formatShellRunResult({ kind: 'foreground', exitCode: 0, summary: '编译通过', outputPath: '/tmp/out.log' });
   assert.ok(fg.includes('foreground'), 'foreground 标记');
   assert.ok(fg.includes('/tmp/out.log'), '含 outputPath 指针');
+  const sample = '  * main\n- second\n\n';
+  const lines = bg.formatShellRunResult({ kind: 'foreground', exitCode: 0, summary: sample }).split('\n');
+  assert.equal(lines.length, 2);
+  assert.equal(JSON.parse(lines[1].split('：')[1]), sample);
   const bgd = bg.formatShellRunResult({ kind: 'backgrounded', taskId: 't-1', reason: '超时 5000ms 自动转后台' });
   assert.equal(bgd, 'backgrounded: t-1（超时 5000ms 自动转后台）', '只确认已转后台及任务 ID，静默 shell 不能承诺唤醒');
 }

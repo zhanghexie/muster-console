@@ -1227,6 +1227,16 @@
   margin-top: 2px;
 }
 
+.scheduler-background-turn > summary,
+div.scheduler-background-turn {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-block-size: 28px;
+}
+.scheduler-background-turn[open] > summary > svg:last-child { transform: rotate(180deg); }
+
 /* 智能界面双轨：ui.render 工具卡展开态直挂部件（详情首格，先于参数/结果） */
 .tool-ui-widget {
   margin: 6px 0 8px;

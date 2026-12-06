@@ -3,8 +3,9 @@ import { useScopedState } from '../../hooks/useScopedState';
 import { ErrorTip } from '../../components/ErrorTip';
 import React, { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { GitRepoStatus } from '../../../../shared/types';
+import type { GitPublishBranch, GitRepoStatus } from '../../../../shared/types';
 import { AppConfirmDialog } from '../../components/AppConfirmDialog';
+import { CustomSelect } from '../../components/CustomSelect';
 import { BrandLoader } from '../../components/BrandLoader';
 import { IconDownload, IconFetch, IconInfo, IconUpload, IconWarn } from '../../components/icons';
 import type { GitRemoteApi } from './useGitRemote';
@@ -18,6 +19,19 @@ export function GitRemoteFeedback({ remote, repoPath, status, active, busy = fal
   const detailsButton = useRef<HTMLButtonElement>(null);
   const details = active && detailKey === remote.key;
   const { snapshot } = remote;
+  const plan = snapshot.notice?.result?.publishBranch;
+  const availablePlan = active && !status?.tracking && status?.branch === plan?.branch ? plan : undefined;
+  const [publication, setPublication] = useScopedState<{ plan: GitPublishBranch; remote: string } | null>([active, remote.key, availablePlan], null);
+  const destination = publication?.plan.remotes.find(candidate => candidate.name === publication.remote);
+  const publishing = !!publication && publication.plan === availablePlan;
+  const openPublish = () => {
+    if (availablePlan) setPublication({ plan: availablePlan, remote: availablePlan.remotes.length === 1 ? availablePlan.remotes[0]!.name : '' });
+  };
+  const publish = () => {
+    if (!publishing || !destination || !publication || remote.pending || busy) return;
+    setPublication(null);
+    void remote.run('push', false, { branch: publication.plan.branch, remote: destination.name, stamp: destination.stamp });
+  };
   const now = useClock(active ? (details && snapshot.running ? 1_000 : 30_000) : null);
   const closeDetails = () => {
     setDetailKey(null);
@@ -25,7 +39,8 @@ export function GitRemoteFeedback({ remote, repoPath, status, active, busy = fal
   };
   const label = (op: RemoteOperation): string => {
     if (!op.result) return op.kind === 'push' ? t('正在推送') : op.kind === 'pull' ? t('正在拉取') : t('正在检查远端');
-    if (!op.result.ok) return op.kind === 'push' ? t('推送失败') : op.kind === 'pull' ? t('拉取失败') : t('远端检查失败');
+    if (!op.result.ok) return op.result.publishBranch ? t('待发布分支') : op.result.warning && op.kind === 'push' ? t('分支已发布')
+      : op.kind === 'push' ? t('推送失败') : op.kind === 'pull' ? t('拉取失败') : t('远端检查失败');
     return op.kind === 'push' ? op.result.remote?.unchanged ? t('无需推送') : t('推送成功') : op.kind === 'pull' ? t('拉取成功') : t('远端检查完成');
   };
   const check = remote.check;
@@ -38,7 +53,7 @@ export function GitRemoteFeedback({ remote, repoPath, status, active, busy = fal
   const unavailable = status ? t('未设置上游') : t('同步状态未知');
   const counts = trackedStatus ? t('待推 {{ahead}} · 待拉 {{behind}}', { ahead: trackedStatus.ahead, behind: trackedStatus.behind }) : unavailable;
   const description = [counts, freshness, operation].filter(Boolean).join(' · ');
-  const tone = snapshot.notice?.result?.ok === false ? 'danger' : check?.error ? 'warning'
+  const tone = snapshot.notice?.result?.ok === false ? plan || snapshot.notice.result.warning ? 'warning' : 'danger' : check?.error ? 'warning'
     : snapshot.notice?.result?.ok ? 'success' : undefined;
   const DetailIcon = tone === 'warning' || tone === 'danger' ? IconWarn : IconInfo;
   const buttons: { kind: RemoteKind; name: string; hint: string; description: string; count?: number; Icon: typeof IconFetch }[] = [
@@ -74,9 +89,20 @@ export function GitRemoteFeedback({ remote, repoPath, status, active, busy = fal
       </button>
       <span className="git-remote-announcement" role="status">{active ? operation : ''}</span>
     </div>
-    <ErrorTip active={active} message={snapshot.notice?.result?.ok === false ? snapshot.notice.result.message ?? label(snapshot.notice) : null} />
+    {availablePlan ? <button type="button" className="ui-btn tiny" aria-haspopup="dialog" disabled={busy || remote.pending}
+      onClick={openPublish}>{t('发布分支')}</button>
+      : <ErrorTip active={active} message={snapshot.notice?.result?.ok === false ? snapshot.notice.result.message ?? label(snapshot.notice) : null} />}
     <AppConfirmDialog key={remote.key} open={details} title={t('Git 操作详情')} detail={detail} confirmLabel={t('关闭')}
       focusCancel alternate={snapshot.notice && !snapshot.running ? { label: t('关闭操作回执'), onClick: () => { remote.dismiss(); closeDetails(); } } : undefined}
       onConfirm={closeDetails} onCancel={closeDetails} />
+    <AppConfirmDialog open={publishing} title={t('发布分支')} focusCancel containFocus
+      detail={destination && publication ? t('将 {{branch}} 发布到 {{remote}} 并设置为上游。\n{{destination}}', {
+        branch: publication.plan.branch, remote: destination.name, destination: destination.destination
+      }) : t('请选择要发布到的远端。')}
+      content={publication && publication.plan.remotes.length > 1 ? <CustomSelect value={publication.remote}
+        options={publication.plan.remotes.map(candidate => ({ value: candidate.name, label: candidate.name, description: candidate.destination }))}
+        ariaLabel={t('选择远端')} placeholder={t('选择远端')} menuEnabled={publishing}
+        onChange={name => setPublication({ ...publication, remote: name })} /> : undefined}
+      confirmLabel={t('发布分支')} confirmDisabled={!destination || busy || remote.pending} onConfirm={publish} onCancel={() => setPublication(null)} />
   </>;
 }

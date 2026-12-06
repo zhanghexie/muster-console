@@ -96,6 +96,27 @@ function openExecution(host, meta) {
   return host.materializeForExecution(meta.id);
 }
 
+function makeGuiSendIpc(ctx, prepareGuiInput, randomUUID) {
+  const ipcFile = path.join(root, 'src/main/ipc/agentSession.ts');
+  const ast = ts.createSourceFile(ipcFile, fs.readFileSync(ipcFile, 'utf8'), ts.ScriptTarget.Latest, true);
+  let callback;
+  function visit(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(ast) === 'handle' && node.arguments[0]?.text === 'agentSession:send') callback = node.arguments[1].getText(ast);
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  const dependencies = {
+    ctx, prepareGuiInput, randomUUID, preparingSends: new Map(), ipcCaller: () => ({ isAlive: () => true }),
+    ...require(path.join(root, 'src/main/agentSession/sessionAvailability.ts')),
+    ...require(path.join(root, 'src/shared/errors.ts')),
+    t: require(path.join(root, 'src/shared/i18n/index.ts')).t,
+    openForUserAction: require(path.join(root, 'src/main/agentSession/host/lifecycle.ts')).openForUserAction,
+    waitForMaterialization: require(path.join(root, 'src/main/agentSession/host/retirement.ts')).waitForMaterialization
+  };
+  const { outputText } = ts.transpileModule(`return (${callback});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+  return new Function(...Object.keys(dependencies), outputText)(...Object.values(dependencies));
+}
+
 // 真 IPC send 回调 → 真 GUI Host → SessionsService 信号写入体；SDK/存储仍用夹具。
 async function testBoardExecutionSignals() {
   const { boardStatusOfSession, activityClearsDonePhase } = require(path.join(root, 'src/shared/boardStatus.ts'));
@@ -107,13 +128,6 @@ async function testBoardExecutionSignals() {
   const Apply = new Function('boardStatusOfSession', 'activityClearsDonePhase', 'nextSessionActivity',
     ts.transpileModule(`return class { ${method} }`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText
   )(boardStatusOfSession, activityClearsDonePhase, nextSessionActivity);
-  const ipcAst = ts.createSourceFile('ipc.ts', fs.readFileSync(path.join(root, 'src/main/ipc/agentSession.ts'), 'utf8'), ts.ScriptTarget.Latest, true);
-  let callback;
-  function visit(n) {
-    if (ts.isCallExpression(n) && n.expression.getText(ipcAst) === 'handle' && n.arguments[0]?.text === 'agentSession:send') callback = n.arguments[1].getText(ipcAst);
-    ts.forEachChild(n, visit);
-  }
-  visit(ipcAst);
   for (const previous of ['idle', 'done']) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gui-board-'));
     const { host, ctx } = makeHost(tmp);
@@ -132,10 +146,7 @@ async function testBoardExecutionSignals() {
     ctx.agentSessions = host;
     const activities = [];
     ctx.usage = { recordSessionActivity(id, info) { activities.push({ id, ...info }); }, recordGuiWorkerSend() {} };
-    // 提取的真实回调需要显式提供其模块依赖；附件 Worker 本身不在此夹具中启动。
-    const send = new Function('ctx', 'prepareGuiInput',
-      ts.transpileModule(`return (${callback});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(
-      ctx, async (_ctx, _session, text, images) => ({ text, images }));
+    const send = makeGuiSendIpc(ctx, async (_ctx, _session, text, images) => ({ text, images }));
     const pending = send(null, { sessionId: s.id, text: 'run long command' });
     await sleep(25);
     state.resolveConnect(); await pending;
@@ -145,8 +156,23 @@ async function testBoardExecutionSignals() {
     assert.equal(activities[0].id, s.id);
     assert.equal(activities[0].runtime, s.runtime);
     assert.equal(boardStatusOfSession(s, Date.now() + 600_000), 'working', 'actual GUI send clears old phase and survives silence');
+    await waitUntil('user turn submission', () => state.sends.length === 1);
     state.queue.push({ type: 'turn-complete' }); await sleep(40);
     assert.equal(boardStatusOfSession(s), 'idle', 'actual completion clears execution fact');
+    if (previous === 'done') {
+      const { sendMailboxWake } = require(path.join(root, 'src/main/messages/transport.ts'));
+      s.phase = { value: 'done', source: 'model', ts: Date.now() };
+      s.liveStatus = { label: '结果已交付', ts: Date.now() };
+      assert.equal(await sendMailboxWake(ctx, s.id, s.workspaceId, 'Read the new mail', 'mail-wake', () => true), true);
+      assert.equal(s.lifecycle, 'working', 'the reminder still begins a real turn');
+      assert.equal(s.phase.value, 'done', 'a host mail reminder preserves the declared phase');
+      assert.equal(s.liveStatus.label, '结果已交付');
+      await waitUntil('mail wake submission', () => state.sends.length === 2);
+      state.queue.push({ type: 'turn-complete' });
+      await waitUntil('mail wake completion', () => s.lifecycle === 'idle');
+      assert.equal(s.phase.value, 'done');
+      assert.equal(s.liveStatus.label, '结果已交付');
+    }
     await host.close(s.id);
   }
 }
@@ -679,17 +705,7 @@ async function testDesktopAttachmentAcceptedBeforeStopCannotResume() {
   let attachmentEntered, finishAttachment;
   const entered = new Promise(resolve => { attachmentEntered = resolve; });
   const delayed = new Promise(resolve => { finishAttachment = resolve; });
-  const ipcFile = path.join(root, 'src/main/ipc/agentSession.ts');
-  const ipcAst = ts.createSourceFile(ipcFile, fs.readFileSync(ipcFile, 'utf8'), ts.ScriptTarget.Latest, true);
-  let callback;
-  function visit(node) {
-    if (ts.isCallExpression(node) && node.expression.getText(ipcAst) === 'handle' && node.arguments[0]?.text === 'agentSession:send') callback = node.arguments[1].getText(ipcAst);
-    ts.forEachChild(node, visit);
-  }
-  visit(ipcAst);
-  const send = new Function('ctx', 'prepareGuiInput', 'randomUUID',
-    ts.transpileModule(`return (${callback});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(
-    ctx, async (_ctx, _session, text) => { attachmentEntered(); await delayed; return { text, images: [] }; },
+  const send = makeGuiSendIpc(ctx, async (_ctx, _session, text) => { attachmentEntered(); await delayed; return { text, images: [] }; },
     () => 'host-message-id');
   const result = send(null, { sessionId: 's1', text: 'message accepted before stop', images: [{ data: 'x', mimeType: 'text/plain' }] });
   await Promise.race([entered, result.then(receipt => assert.fail(`send settled before input preparation: ${JSON.stringify(receipt)}`))]);
@@ -902,7 +918,7 @@ async function testApprovalAnchorAndErrorSettle() {
   await sleep(60);
   hist = host.getHistory('s1');
   const settled = hist.messages[hist.messages.length - 1];
-  assert.equal(settled.approval, undefined, 'error 收口后审批卡被清除');
+  assert.equal(settled.approval?.status, 'aborted', 'error 收口后保留已取消的审批记录');
   assert.equal(settled.error, '引擎崩了', '错误落在消息上');
   assert.equal(host.isBusy('s1'), false, '回合收口');
   const decision = await Promise.race([decisionP, sleep(200).then(() => 'timeout')]);
@@ -1670,11 +1686,7 @@ async function testAutomaticPlanApproval() {
   let callbacks;
   const original = driver.connect.bind(driver);
   driver.connect = input => { callbacks = input; return original(input); };
-  let confirms = 0;
-  ctx.ui = { confirm: async (_title, _detail, options) => {
-    confirms++;
-    return new Promise(resolve => options.signal.addEventListener('abort', () => resolve({ confirmed: false }), { once: true }));
-  } };
+  ctx.ui = { confirm: async () => assert.fail('plan approval belongs in the conversation') };
   const row = session('permission-plan', { configurePermissions: true, guiMode: 'plan' });
   openExecution(host, row);
   const send = host.send(row.id, 'plan this');
@@ -1689,14 +1701,17 @@ async function testAutomaticPlanApproval() {
     }
   };
   const waiting = callbacks.requestApproval(request);
-  await waitUntil('plan confirmation', () => confirms === 1);
+  await waitUntil('plan confirmation', () => !!host.entries.get(row.id).activeUserQuestion);
+  const question = host.getHistory(row.id).messages.at(-1).userQuestion;
+  assert.equal(question?.approval, true);
+  assert.equal(question?.status, 'pending');
   assert.equal((await host.setConfigurePermissions(row.id, false)).ok, true);
   const decision = await waiting;
   assert.equal(decision.approved, true);
   assert.match(decision.feedback, /Approved Plan/);
   assert.deepEqual(decision.allowedPrompts, ['npm test']);
   assert.equal((await callbacks.requestApproval({ ...request, toolCallId: 'second-plan' })).approved, true);
-  assert.equal(confirms, 1);
+  assert.equal(host.entries.get(row.id).activeUserQuestion, null);
   await host.close(row.id);
 }
 
@@ -3190,14 +3205,15 @@ async function testInitialAssignmentNativeReceipt() {
 
 function installWorkerRouteSessionProjection(ctx) {
   const { noteWorkerRouteBlocked } = require(path.join(root, 'src/main/orchestrator/events.ts'));
+  const { noteWorkerCandidate } = require(path.join(root, 'src/main/tasks/workerCandidateDiagnostics.ts'));
   const source = fs.readFileSync(path.join(root, 'src/main/sessions.ts'), 'utf8');
   const ast = ts.createSourceFile('sessions.ts', source, ts.ScriptTarget.Latest, true);
   const klass = ast.statements.find(node => ts.isClassDeclaration(node) && node.name?.text === 'SessionsService');
   const methods = ['commitWorkerRoute', 'noteWorkerRoute'].map(name =>
     klass.members.find(node => node.name?.getText(ast) === name).getText(ast));
-  const Projection = new Function('noteWorkerRouteBlocked', ts.transpileModule(`return class { ${methods.join('\n')} }`, {
+  const Projection = new Function('noteWorkerRouteBlocked', 'noteWorkerCandidate', ts.transpileModule(`return class { ${methods.join('\n')} }`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 }
-  }).outputText)(noteWorkerRouteBlocked);
+  }).outputText)(noteWorkerRouteBlocked, noteWorkerCandidate);
   const projection = new Projection();
   Object.assign(projection, {
     peek: ctx.sessions.get,
@@ -3242,12 +3258,14 @@ async function testWorkerRouteNativeHandoff(scenario) {
       ...(consentGiven ? { model: { providerId: 'codex-gui', modelId: 'codex-fixture' } } : {}) }
       : { ...core, model: { providerId: 'backup', modelId: 'fixture' } } }
   ];
+  const usesLegacyGlm = scenario === 'legacy-400';
+  if (usesLegacyGlm) members[0].config.model = { providerId: 'qwen-token-plan-cn', modelId: 'glm-5.4' };
   if (scenario === 'authorized-next-unbound') members.push({ id: 'another', enabled: true,
     config: { harnessId: 'codex', surface: 'gui', runtimeId: 'codex-gui', model: { providerId: 'codex-gui', modelId: 'codex-second' } } });
   if (nativeOrigin) members.reverse();
   const { host, ctx } = makeHost(tmp, { workspaces: [workspace], activeWorkspaceId: workspace.id,
-    llm: { activeProviderId: 'primary', activeModelId: 'fixture', providers: ['primary', 'backup'].map(id => ({
-      id, name: id, baseUrl: 'http://127.0.0.1:1/v1', apiKey: `fixture-${id}`, models: [{ id: 'fixture', name: 'Fixture model' }]
+    llm: { activeProviderId: 'primary', activeModelId: 'fixture', providers: ['primary', 'backup', ...(usesLegacyGlm ? ['qwen-token-plan-cn'] : [])].map(id => ({
+      id, name: id, baseUrl: 'http://127.0.0.1:1/v1', apiKey: `fixture-${id}`, models: [{ id: id === 'qwen-token-plan-cn' ? 'glm-5.4' : 'fixture', name: 'Fixture model' }]
     })) },
     workerRoutingByWorkspace: { [workspace.id]: { revision: 1, tiers: [
       { id: 'deep', name: 'Deep', description: 'Multi-stage work', members, fallbackTierIds: [] }
@@ -3316,6 +3334,71 @@ async function testWorkerRouteNativeHandoff(scenario) {
     await waitUntil('old native turn completion', () => !host.isBusy(row.id));
   };
   try {
+    if (['initial-400', 'legacy-400', 'initial-400-open-tool'].includes(scenario)) {
+      old.driver.describeModelParameters = async ({ legacyThinkingLevel, modelOverride }) => ({
+        runtimeId: 'pi', ...modelOverride, legacyValues: { reasoning: legacyThinkingLevel },
+        parameters: [{ id: 'reasoning', label: 'Reasoning', semantic: 'reasoning', apply: 'next-turn', supportsDefault: true,
+          options: ['low', 'high', 'max'].map(value => ({ value, label: value })) }]
+      });
+      const userMessageId = `worker-task-${row.id}`;
+      const text = 'Verify the original brief. Leave files untouched.';
+      await host.send(row.id, text, undefined, { messageId: userMessageId, workerTask: true, fromInject: true, source: 'scheduler' });
+      await connectOld();
+      const providerError = { status: 400, code: 'invalid_parameter_error', message: "'reasoning_effort' must be one of: 'low', 'high', 'max'" };
+      const message = `400: ${JSON.stringify({ code: providerError.code, param: null, message: providerError.message, type: 'invalid_request_error' })}`;
+      const legacy = scenario === 'legacy-400';
+      const openTool = scenario === 'initial-400-open-tool';
+      if (openTool) old.state.queue.push({ type: 'tool-start', toolCallId: 'pending-write', toolName: 'write', input: {} });
+      old.state.queue.push({ type: 'error', message, ...(legacy ? {} : { workerFailure: { providerError, reason: 'invalid-choice', boundary: 'settled' } }) });
+      await waitUntil('first model request has failed and settled', () => row.workerRouting.phase === 'blocked' && !host.isBusy(row.id));
+      assert.equal(row.workerRouting.reason, legacy || openTool ? 'delivery-unknown' : 'invalid-choice');
+      if (!legacy) {
+        assert.deepEqual(row.workerRouting.attempts[0].providerError, providerError);
+        assert.equal(row.workerRouting.attempts[0].retryInitialDelivery, openTool ? undefined : true);
+      }
+      const failedMessageId = host.observe(row.id).lastReply.messageId;
+      assert.equal(host.observe(row.id).lastReply.error, message);
+      const wake = await host.send(row.id, 'Mailbox waiting', undefined, { host: true, fromInject: true });
+      assert.equal(wake.ok, false);
+      if (openTool) {
+        assert.doesNotMatch(wake.error, /retryInitialDelivery/);
+        await assert.rejects(host.retryInitialWorkerDelivery(row.id), /busy|not confirmed rejected/);
+        assert.equal(old.state.sends.length, 1);
+        return;
+      }
+      assert.match(wake.error, /retryInitialDelivery/);
+      if (legacy) {
+        await host.release(row.id);
+        assert.equal(host.entries.has(row.id), false, 'legacy recovery can start from persisted history');
+      }
+      assert.equal((await host.setThinkingLevel(row.id, 'high')).ok, true);
+      assert.equal(row.workerRouting.phase, 'blocked', 'setting an effort issues no model call');
+      const [retried, concurrent] = await Promise.allSettled([host.retryInitialWorkerDelivery(row.id), host.retryInitialWorkerDelivery(row.id)]);
+      assert.deepEqual(retried.value, { ok: true, sessionId: row.id, attempt: 2, state: 'starting' });
+      assert.equal(concurrent.status, 'rejected');
+      const retryDriver = legacy ? replacement.state : old.state;
+      if (legacy) {
+        await waitUntil('original Core session reconnects', () => retryDriver.resolveConnect);
+        assert.equal(retryDriver.inputs[0].resumeToken, 'old-pi-native-token');
+        retryDriver.resolveConnect();
+      }
+      await waitUntil('original Core session receives the task', () => retryDriver.sends.length === (legacy ? 1 : 2));
+      assert.equal(retryDriver.sends.at(-1), old.state.sends[0]);
+      assert.equal(retryDriver.sentParameters.at(-1).reasoning, 'high');
+      assert.equal(row.workerRouting.attempts[1].config.modelParameters.reasoning, 'high');
+      assert.equal(row.runtimeResumeToken, 'old-pi-native-token');
+      assert.equal(row.worktreePath, worktreePath);
+      retryDriver.queue.push({ type: 'text-delta', delta: 'Original task resumed.' });
+      retryDriver.queue.push({ type: 'turn-complete' });
+      await waitUntil('retried attempt settles', () => !host.isBusy(row.id));
+      assert.equal(row.workerRouting.phase, 'idle');
+      assert.deepEqual(row.workerRouting.attempts[0].providerError, providerError);
+      const history = host.entries.get(row.id).messages;
+      assert.equal(history.filter(item => item.id === userMessageId).length, 1);
+      assert.equal(history.find(item => item.id === failedMessageId).error, message);
+      await assert.rejects(host.retryInitialWorkerDelivery(row.id), /Only a blocked Core Worker/);
+      return;
+    }
     if (crossProduct) {
       if (scenario === 'restricted-core') { row.guiMode = 'accept-edits'; host.entries.get(row.id).mode = 'accept-edits'; }
       await host.send(row.id, 'Work under the current permission policy.');
@@ -4064,6 +4147,9 @@ const tests = [
   ['邮箱宿主唤醒：忙时拒绝排队/插话、固定身份去重与恢复',testMailboxWakeAdmission],
   ['GUI 首信正文、匹配的原生回执与独立已读', testInitialAssignmentNativeReceipt],
   ['Worker 跨 Harness 交接：已结算额度失败、同任务与全文续页', () => testWorkerRouteNativeHandoff('settled')],
+  ['Worker 首轮参数 400：同会话显式重试、保留历史及并发互斥', () => testWorkerRouteNativeHandoff('initial-400')],
+  ['Worker 首轮参数 400：恢复旧版只存转写的证据', () => testWorkerRouteNativeHandoff('legacy-400')],
+  ['Worker 首轮参数 400：工具未结算仍锁定投递', () => testWorkerRouteNativeHandoff('initial-400-open-tool')],
   ['Worker 跨 Harness 交接：提交结果未知的 429 停止切换', () => testWorkerRouteNativeHandoff('unknown')],
   ['Worker 跨 Harness 交接：未结算的工具阻止切换', () => testWorkerRouteNativeHandoff('open-tool')],
   ['Worker 跨 Harness 交接：回收期间用户停止后不启动替换', () => testWorkerRouteNativeHandoff('cancel')],

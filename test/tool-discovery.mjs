@@ -38,7 +38,8 @@ try {
   const scheduler = discovery.residentHostToolIds('scheduler'), worker = discovery.residentHostToolIds('worker');
   // 数量为当前实现快照：域壳化后 panel/desktop 各由 5 项并为 1 项（-8，两角色各减）。
   // 若增减工具，请同时确认 preset ⊆ 常驻不变量与本断言一致。
-  assert.equal(worker.length, 57); assert.equal(scheduler.length, 73);
+  assert.equal(worker.length, 60); assert.equal(scheduler.length, 77);
+  assert.ok(scheduler.includes('apps.run') && !worker.includes('apps.run'), 'apps.run is scheduler-only');
   assert.equal(new Set(scheduler).size, scheduler.length, '调度清单无重复');
   assert.equal(new Set(worker).size, worker.length, 'Worker 清单无重复');
   assert.ok(worker.includes('turnChanges.trackFiles') && scheduler.includes('turnChanges.trackFiles'));
@@ -70,8 +71,13 @@ try {
     for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) assert.ok(listHostToolIds(preset).includes(id));
   }
   for (const id of ['events.list', 'events.read']) assert.ok(worker.includes(id) && scheduler.includes(id));
+  for (const id of ['events.retire', 'memory.candidate']) {
+    assert.ok(worker.includes(id) && scheduler.includes(id));
+    assert.equal(getHostToolMeta(id)?.bind, 'actor');
+    for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) assert.ok(listHostToolIds(preset).includes(id));
+  }
   assert.ok(scheduler.includes('events.resolveLaunch') && !worker.includes('events.resolveLaunch'));
-  for (const id of ['feedback.propose', 'feedback.history', 'feedback.assess']) {
+  for (const id of ['feedback.propose', 'feedback.history', 'feedback.assess', 'feedback.withdraw']) {
     assert.ok(worker.includes(id) && scheduler.includes(id));
     for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) assert.ok(listHostToolIds(preset).includes(id));
   }

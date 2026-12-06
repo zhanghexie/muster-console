@@ -27,7 +27,7 @@ import type {
 } from '../../../shared/chatSurface';
 import type { GuiChatMessage, GuiMessagePart, GuiWorkerHistoryPage, GuiWorkerPush } from '../../../shared/guiWorker';
 import type { GuiInjectionView } from '../../../shared/guiHistoryMetadata';
-import { applyGuiMessageDelta, applyGuiMessagePart, guiChatMessageEqual, guiMessageText, isExtensionDomainNudge } from '../../../shared/guiWorker';
+import { applyGuiMessageDelta, applyGuiMessagePart, GUI_HISTORY_BUSY, guiChatMessageEqual, guiMessageText, isExtensionDomainNudge } from '../../../shared/guiWorker';
 import { locateAbortedTurn } from '../../../shared/chatTurnRail';
 import type { HarnessViewState } from '../../../shared/chatSurface';
 import type { SetModelConfigurationInput, SetModelConfigurationResult } from '../../../shared/harnessPicker';
@@ -283,6 +283,7 @@ export class AgentSessionSurfaceStore {
   private liveRecoveryMaxSeq: number | undefined;
   private liveRecoveryPageSeq: number | undefined;
   private historyError = '';
+  private failedHistoryRead?: { epoch: number; clearSeq: number; retry: () => void };
   private historyRefetch = false;
   /** 逐消息本地变更时钟（r1-3）：id → 该消息最后一次被推送（delta/part/sync）应用时的
  *  msgClock。迟到快照合并时：touched > capture 时钟 ⇒ 本地领先（含快照后增量），
@@ -303,7 +304,7 @@ export class AgentSessionSurfaceStore {
 
   constructor(
     readonly sessionId: string,
-    private readonly runtime: {
+    private runtime: {
       id: string;
       pi: boolean;
       claude: boolean;
@@ -313,6 +314,25 @@ export class AgentSessionSurfaceStore {
   ) {}
 
   get runtimeId(): string { return this.runtime.id; }
+
+  setRuntime(runtime: AgentSessionSurfaceStore['runtime']): void {
+    if (this.runtimeId === runtime.id) return;
+    this.runtime = runtime;
+    this.piModeId = '';
+    this.sessionModel = null;
+    this.modelInfo = null;
+    this.modelParameters = [];
+    this.parameterModelInfo = null;
+    this.codexCatalog = [];
+    this.codexDefaultModel = '';
+    this.codexCatalogWarning = '';
+    this.usage = null;
+    this.slashCommands = [];
+    this.engineMode = null;
+    this.execution = undefined;
+    this.snap = null;
+    this.notify();
+  }
 
   /** Inspection hook for range and payload-retention tests. */
   getPageMapSnapshot(): PageMapSnapshot<GuiChatMessage> {
@@ -943,7 +963,33 @@ export class AgentSessionSurfaceStore {
    *  防并发 range 乱序互相覆盖，也避免 desync 兑底请求被静默吞掉后卡死。
    *  settle 按发请求时的 epoch 校验：换代后（dispose/重挂）旧 settle 不再碰单飞状态
    *  （r1-2）——旧请求悬挂时重挂能立即发新请求，也不会被旧 settle 误触发追拉。 */
-  private fetchHistory(): void {
+  retryHistory(): void {
+    const failed = this.failedHistoryRead;
+    if (!this.alive || !failed || failed.epoch !== this.epoch || failed.clearSeq !== this.clearSeq) return;
+    this.failedHistoryRead = undefined;
+    failed.retry();
+  }
+
+  private async readHistoryPage(before: number | undefined, messageId: string | undefined, current: () => boolean) {
+    const read = () => messageId
+      ? window.api.agentSession.historyRange(this.sessionId, before, GUI_HISTORY_PAGE_SIZE, messageId)
+      : window.api.agentSession.historyRange(this.sessionId, before, GUI_HISTORY_PAGE_SIZE);
+    try { return await read(); }
+    catch (error) {
+      if (!String(error).includes(GUI_HISTORY_BUSY) || !current()) throw error;
+      await new Promise<void>(resolve => setTimeout(resolve, 160));
+      if (!current()) throw error;
+      return read();
+    }
+  }
+
+  private reportHistoryError(error: unknown, retry: () => void): string {
+    const detail = String(error);
+    this.failedHistoryRead = { epoch: this.epoch, clearSeq: this.clearSeq, retry };
+    return this.historyError = detail.includes(GUI_HISTORY_BUSY) ? t('历史消息暂时无法读取。') : detail;
+  }
+
+  private fetchHistory(retryAnchor?: string): void {
     if (this.historyPending) {
       this.historyRefetch = true;
       return;
@@ -957,6 +1003,7 @@ export class AgentSessionSurfaceStore {
       this.pageMap.finishLoad(pageLoad, error);
     };
     this.historyError = '';
+    this.failedHistoryRead = undefined;
     this.snap = null; this.notify();
     const cap: HistoryCapture = {
       epoch: this.epoch,
@@ -986,13 +1033,8 @@ export class AgentSessionSurfaceStore {
     };
     const readingWindow=this.navigationWindow??this.retainedWindow;
     const anchorIndex=this.navigationWindow?.index??this.retainedWindow?.anchorIndex??readingWindow?.start;
-    const anchorId=anchorIndex===undefined?undefined:this.pageMap.loadedSlots().find(slot=>slot.index>=anchorIndex&&slot.index<(readingWindow?.end??Infinity))?.messageId;
-    // Recovery uses the same bounded source as initial attach. A failed or
-    // malformed page remains an error; it never switches to a complete snapshot.
-    let request:Promise<GuiWorkerHistoryPage|null>;
-    try{request=Promise.resolve(anchorId?window.api.agentSession.historyRange(this.sessionId,undefined,GUI_HISTORY_PAGE_SIZE,anchorId):window.api.agentSession.historyRange(this.sessionId,undefined,GUI_HISTORY_PAGE_SIZE));}
-    catch(error){request=Promise.reject(error);}
-    void request.then(page=>{
+    const anchorId=retryAnchor ?? (anchorIndex===undefined?undefined:this.pageMap.loadedSlots().find(slot=>slot.index>=anchorIndex&&slot.index<(readingWindow?.end??Infinity))?.messageId);
+    void this.readHistoryPage(undefined, anchorId, () => this.alive && this.epoch === cap.epoch && this.clearSeq === cap.clearSeq).then(page=>{
         if(this.epoch!==cap.epoch||this.clearSeq!==cap.clearSeq){finishPageLoad('stale history response');settle();return;}
         if(!isGuiHistoryPage(page))throw new Error('Invalid GUI history range response');
         this.applyHistory(page,cap);
@@ -1013,7 +1055,7 @@ export class AgentSessionSurfaceStore {
       }).catch(error=>{
         if(this.epoch!==cap.epoch)return;
         if(this.clearSeq!==cap.clearSeq){finishPageLoad('stale history response');settle();return;}
-        this.historyError=String(error);finishPageLoad(String(error));settle();
+        finishPageLoad(this.reportHistoryError(error, () => this.fetchHistory(anchorId)));settle();
       });
   }
 
@@ -1117,8 +1159,7 @@ export class AgentSessionSurfaceStore {
   }
 
   private async fetchPage(before?: number, targetMessageId?: string): Promise<void> {
-    const rangeApi = window.api.agentSession.historyRange;
-    if (typeof rangeApi !== 'function') return;
+    if (typeof window.api.agentSession.historyRange !== 'function') return;
     const epoch = this.epoch;
     const clearSeq = this.clearSeq;
     const capSyncSeq = this.syncSeq;
@@ -1133,9 +1174,8 @@ export class AgentSessionSurfaceStore {
     this.snap = null;
     this.notify();
     try {
-      const page = targetMessageId
-        ? await rangeApi(this.sessionId, before, GUI_HISTORY_PAGE_SIZE, targetMessageId)
-        : await rangeApi(this.sessionId, before, GUI_HISTORY_PAGE_SIZE);
+      const page = await this.readHistoryPage(before, targetMessageId, () => this.alive && this.epoch === epoch &&
+        this.clearSeq === clearSeq && this.syncSeq === capSyncSeq);
       if (this.epoch !== epoch || this.clearSeq !== clearSeq || this.syncSeq !== capSyncSeq || !isGuiHistoryPage(page)) {
         finishPageLoad('stale or invalid history page');
         if (this.epoch === epoch && this.clearSeq === clearSeq) {
@@ -1180,18 +1220,18 @@ export class AgentSessionSurfaceStore {
       this.recordGuiHistoryPage(page, pageLoad.generation);
       finishPageLoad();
       this.historyError = '';
+      this.failedHistoryRead = undefined;
       if (typeof page.liveSeq === 'number' && Number.isSafeInteger(page.liveSeq)) {
         this.liveMessageSeq = Math.max(this.liveMessageSeq ?? 0, page.liveSeq);
       }
       this.snap = null;
       this.notify();
     } catch (error) {
-      finishPageLoad(String(error));
-      if (this.epoch === epoch && this.clearSeq === clearSeq) {
-        this.historyError = String(error);
+      if (this.epoch === epoch && this.clearSeq === clearSeq && this.syncSeq === capSyncSeq) {
+        finishPageLoad(this.reportHistoryError(error, () => { void this.loadPage(before, targetMessageId); }));
         this.snap = null;
         this.notify();
-      }
+      } else finishPageLoad(String(error));
     } finally {
       if (this.epoch === epoch && this.clearSeq === clearSeq) {
         this.snap = null;
@@ -1440,8 +1480,8 @@ export class AgentSessionSurfaceStore {
   }
 
   /** 失败回合重试：走 Host.retry——复用原用户消息、替换失败 assistant，不追加副本 */
-  retry(): void {
-    void window.api.agentSession.retry(this.sessionId).then((r) => {
+  retry(messageId?: string): void {
+    void window.api.agentSession.retry(this.sessionId, messageId).then((r) => {
       if (r && !r.ok && r.error) this.deps?.flashTip(r.error);
     }).catch((e) => {
       this.deps?.flashTip((e as Error).message);
@@ -1585,14 +1625,9 @@ export class AgentSessionSurfaceStore {
     }
   }
 
-  planAction(action: 'execute' | 'abandon' | 'revise', feedback?: string): void {
-    // 修改意见走发消息通道：模式保持 plan，修订回合结束后 Host 自动挂新版计划卡
-    if (action === 'revise') {
-      if (feedback) void this.send(feedback);
-      return;
-    }
+  planAction(action: 'execute' | 'abandon' | 'revise', feedback?: string, messageId?: string): void {
     void window.api.agentSession
-      .planAction(this.sessionId, action)
+      .planAction(this.sessionId, action, messageId, feedback)
       .then((res) => {
         if (!res?.ok && res?.error) this.deps?.flashTip(res.error);
       })
@@ -1650,8 +1685,21 @@ export class AgentSessionSurfaceStore {
     const operation = this.modelChain.then(async (): Promise<SetModelConfigurationResult> => {
       if (!this.alive || epoch !== this.epoch) return stale();
       const result = await window.api.agentSession.setModelConfiguration({ ...input, sessionId: this.sessionId });
-      if (!this.alive || epoch !== this.epoch) return stale();
+      if (!this.alive || epoch !== this.epoch) return input.harness && result.ok ? result : stale();
       if (!result.ok) return result;
+      if (input.harness && input.harness.runtimeId !== this.runtimeId) return result;
+      const changedPreset = input.harness?.runtimeId === this.runtimeId && this.acp && this.piModeId !== (input.harness.acpPresetId ?? '');
+      if (changedPreset) {
+        this.piModeId = input.harness?.acpPresetId ?? '';
+        this.presetClock++;
+        this.resetHarnessCatalog();
+        this.slashCommands = [];
+        this.engineMode = null;
+        this.usage = null;
+        this.usageClock++;
+        this.modelParameters = [];
+        this.parameterModelInfo = null;
+      }
       const changed = this.sessionModel?.providerId !== input.model?.providerId || this.sessionModel?.modelId !== input.model?.modelId;
       this.sessionModel = input.model;
       this.modelClock++;
@@ -1667,7 +1715,8 @@ export class AgentSessionSurfaceStore {
       if (result.applied === 'next-turn') this.deps?.flashTip(t('下一轮生效'));
       this.snap = null;
       this.notify();
-      this.refreshModelInfo();
+      if (changedPreset) void this.refreshHarnessModelState().then(() => this.loadHarnessCatalog(false));
+      else this.refreshModelInfo();
       return result;
     });
     this.modelChain = operation.then(() => undefined, () => undefined);
@@ -2071,20 +2120,21 @@ export function useAgentSessionSurface(args: {
   const flashTipRef = useRef(flashTip);
   flashTipRef.current = flashTip;
   const storeRef = useRef<AgentSessionSurfaceStore | null>(null);
-  if (!storeRef.current || storeRef.current.sessionId !== sessionId || storeRef.current.runtimeId !== (runtimeId ?? '')) {
+  const runtime = {
+    id: runtimeId ?? '',
+    pi: runtimeId === 'pi',
+    claude: runtimeId === 'claude',
+    acp: runtimeId === 'acp',
+    codex: runtimeId === 'codex-gui'
+  };
+  if (!storeRef.current || storeRef.current.sessionId !== sessionId) {
     storeRef.current?.dispose();
-    storeRef.current = new AgentSessionSurfaceStore(sessionId, {
-      id: runtimeId ?? '',
-      pi: runtimeId === 'pi',
-      claude: runtimeId === 'claude',
-      acp: runtimeId === 'acp',
-      // Claude、Codex、ACP 使用自己的模型目录，不吃全局 llm.providers。
-      codex: runtimeId === 'codex-gui'
-    });
+    storeRef.current = new AgentSessionSurfaceStore(sessionId, runtime);
   }
   const store = storeRef.current;
 
   useEffect(() => {
+    store.setRuntime(runtime);
     if (!visible) return;
     store.attach(runtimeId, {
       flashTip: (text) => flashTipRef.current(text),
@@ -2119,13 +2169,14 @@ export function useAgentSessionSurface(args: {
         compact: (instructions) => store.compact(instructions),
         clear: () => store.clear(),
         loadEarlier: () => store.loadEarlier(),
+        retryHistory: () => store.retryHistory(),
         ensureMessageLoaded: (messageId) => store.ensureMessageLoaded(messageId),
         retainPageWindow: (window) => store.retainPageWindow(window),
         messageIndex: (messageId) => store.messageIndex(messageId),
-        retry: () => store.retry(),
+        retry: (id) => store.retry(id),
         recallAborted: (id) => store.recallAborted(id),
         cancelQueued: (id) => store.cancelQueued(id),
-        planAction: (a, feedback) => store.planAction(a, feedback),
+        planAction: (a, feedback, id) => store.planAction(a, feedback, id),
         setMode: (m) => void store.setMode(m as GuiWorkerMode),
         setModelParameter: (id, value) => store.setModelParameter(id, value),
         setModelConfiguration: (input) => store.setModelConfiguration(input),

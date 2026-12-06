@@ -1,34 +1,80 @@
-import { useEffect, useRef, type RefObject } from 'react';
-import { useTranslation } from 'react-i18next';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { FilesPanelHandle } from '../panels/FilesPanel';
 import type { useUiStore } from '../store';
 
-/** Acknowledge file routes and own their bounded wait for the matching file surface. */
-export function useRightWorkspaceFileRequest(request: ReturnType<typeof useUiStore>['openWorkspaceFile'], clear: () => void,
-  files: RefObject<FilesPanelHandle | null>, scope: RefObject<string>, workspaceId: string, flashTip: (message: string) => void, gitEverActive: boolean): void {
-  const { t } = useTranslation();
-  const jobs = useRef(new Set<{ live: boolean; timer?: ReturnType<typeof setTimeout> }>());
-  useEffect(() => () => {
-    for (const job of jobs.current) { job.live = false; clearTimeout(job.timer); }
-    jobs.current.clear();
+type FileRequest = NonNullable<ReturnType<typeof useUiStore>['openWorkspaceFile']>;
+type PendingRequest = { request: FileRequest; owner: string; timer?: ReturnType<typeof setTimeout> };
+const PANEL_MOUNT_TIMEOUT_MS = 12_000;
+
+/** Keep a consumed route until its FilePanel commits a handle or the owner changes. */
+export function useRightWorkspaceFileRequest(request: FileRequest | null, clear: () => void,
+  files: MutableRefObject<FilesPanelHandle | null>, scope: MutableRefObject<string>, workspaceId: string, flashTip: (message: string) => void) {
+  const scopeKey = scope.current;
+  const pending = useRef(new Map<number, PendingRequest>());
+  const consumed = useRef<number>();
+  const mounted = useRef(true);
+  const [expired, setExpired] = useState<PendingRequest[]>([]);
+  const current = useRef({ scope, flashTip });
+  current.current = { scope, flashTip };
+
+  const openPending = useCallback(() => {
+    const panel = files.current;
+    if (!mounted.current || !panel) return;
+    for (const [nonce, job] of pending.current) {
+      clearTimeout(job.timer);
+      pending.current.delete(nonce);
+      if (current.current.scope.current !== job.owner) continue;
+      const { request: target } = job;
+      void panel.openPath(target.fileRef ?? target.path, target.line, target.source ?? 'keep', target.replacePreview, target.scope, target.ownerSessionId)
+        .catch(error => { if (mounted.current && current.current.scope.current === job.owner) current.current.flashTip(String(error)); });
+    }
+  }, [files]);
+
+  const attachFiles = useCallback((panel: FilesPanelHandle | null) => {
+    files.current = panel;
+    if (panel) queueMicrotask(openPending);
+  }, [files, openPending]);
+
+  const enqueue = useCallback((job: PendingRequest) => {
+    const nonce = job.request.nonce;
+    if (pending.current.has(nonce)) return;
+    pending.current.set(nonce, job);
+    job.timer = setTimeout(() => {
+      if (pending.current.get(nonce) !== job) return;
+      pending.current.delete(nonce);
+      if (current.current.scope.current === job.owner) setExpired(previous => [...previous, job]);
+    }, PANEL_MOUNT_TIMEOUT_MS);
+    openPending();
+  }, [openPending]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      for (const [nonce, job] of pending.current) {
+        clearTimeout(job.timer);
+        if (nonce === consumed.current) consumed.current = undefined;
+      }
+      pending.current.clear();
+    };
   }, []);
   useEffect(() => {
-    if (!request) return;
-    const owner = scope.current;
-    const job: { live: boolean; timer?: ReturnType<typeof setTimeout> } = { live: true };
-    jobs.current.add(job);
-    let attempts = 0;
+    for (const [nonce, job] of pending.current) {
+      if (job.owner === scopeKey) continue;
+      clearTimeout(job.timer);
+      pending.current.delete(nonce);
+    }
+    setExpired(previous => previous.every(job => job.owner === scopeKey) ? previous : previous.filter(job => job.owner === scopeKey));
+    if (!request || consumed.current === request.nonce) return;
+    consumed.current = request.nonce;
     clear();
-    if (request.ownerWorkspaceId && request.ownerWorkspaceId !== workspaceId) { jobs.current.delete(job); return; }
-    const finish = () => { job.live = false; jobs.current.delete(job); };
-    const poll = (): void => {
-      if (!job.live || scope.current !== owner) { finish(); return; }
-      if (files.current) {
-        void files.current.openPath(request.fileRef ?? request.path, request.line, request.source ?? 'keep', request.replacePreview, request.scope, request.ownerSessionId)
-          .catch(error => { if (job.live && scope.current === owner) flashTip(String(error)); }).finally(finish);
-      } else if (attempts++ < 40) job.timer = setTimeout(poll, 50);
-      else { flashTip(String(new Error(t('文件面板尚未就绪')))); finish(); }
-    };
-    poll();
-  }, [request, clear, flashTip, gitEverActive, t, files, scope, workspaceId]);
+    if (request.ownerWorkspaceId && request.ownerWorkspaceId !== workspaceId) return;
+    enqueue({ request, owner: scopeKey });
+  }, [request, clear, enqueue, scopeKey, workspaceId]);
+
+  const retry = () => {
+    setExpired([]);
+    for (const job of expired) if (job.owner === scope.current) enqueue(job);
+  };
+  return { attachFiles, timedOut: expired.some(job => job.owner === scopeKey), retry };
 }

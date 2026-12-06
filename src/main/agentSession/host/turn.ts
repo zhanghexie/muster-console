@@ -24,7 +24,7 @@ import type { HostCore, SessionEntry } from './internal';
 import {FORK_TRANSCRIPT_MAX} from './internal';
 import { applyInjectQueueChange, applySignal, cancelStreamingPersist, log, persistEntry, push, syncEntry } from './base';
 import { pushContext } from './usage';
-import { cancelPlanApproval, resolveUserQuestionInternal, takePlanApprovedFeedback } from './approvals';
+import { cancelPlanApproval, resolveApprovalInternal, resolveUserQuestionInternal, takePlanApprovedFeedback } from './approvals';
 import { updatePlanAfterTurn } from './plan';
 import { assertConnectionConfigurationCurrent, ensureConnection } from './connection';
 import { parameterSnapshot } from './modelParameters';
@@ -112,7 +112,9 @@ export async function startTurn(
   host: HostCore,
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
-    desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string }
+    hostInput?: boolean;
+    desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string;
+    retryInitialDelivery?: true }
 ): Promise<void> {
   if (entry.closed || entry.busy || entry.clearing || entry.forking || entry.workerSwitch) return;
   if (entry.forkPendingError || entry.forkDeliveryState === 'unknown') {
@@ -121,6 +123,7 @@ export async function startTurn(
   }
   const messagingInput = isMessagingUserMessageId(input.userMessageId);
   const originalUserText = messagingInput ? undefined : input.userText;
+  const userMessage = entry.messages.find(message => message.id === input.userMessageId);
   if (originalUserText !== undefined || messagingInput) desktopTurnGrants.nextUserMessage(entry.sessionId);
   const assistant: GuiChatMessage = {
     id: input.workflowAssistantMessageId ?? input.messagingAssistantId ?? randomUUID(),
@@ -171,8 +174,8 @@ export async function startTurn(
     }
     entry.turnStartedAt = Date.now();
     entry.activeTurnStartedAt = entry.turnStartedAt;
-    applySignal(host, entry, 'active', 'gui-turn-start');
-    persistEntry(host, entry, insertAt != null && insertAt < entry.messages.length - 1 ? 'replace' : [entry.messages.find(message => message.id === input.userMessageId), assistant]);
+    applySignal(host, entry, 'active', input.hostInput || userMessage?.host ? 'gui-host-turn-start' : 'gui-turn-start');
+    persistEntry(host, entry, insertAt != null && insertAt < entry.messages.length - 1 ? 'replace' : [userMessage, assistant]);
     syncEntry(host, entry);
     push(host, { kind: 'busy', sessionId: entry.sessionId, busy: true, queued: entry.queue.length });
     // Review registration is synchronous and never delays the connection;
@@ -189,7 +192,7 @@ export async function startTurn(
     const routeTarget = route && route.phase === 'starting' ? await resolveSessionTarget(host.ctx.config.get(), route.plan.scope) : undefined;
     if (route && routeTarget) {
       assertWorkerRouteCurrent(host.ctx, routeTarget, route.plan);
-      if ('targetRef' in route.plan.requested) await validateWorkerReference(host.ctx, routeTarget, route.plan.requested.targetRef);
+      if ('targetRef' in route.plan.requested && !input.retryInitialDelivery) await validateWorkerReference(host.ctx, routeTarget, route.plan.requested.targetRef);
     }
     if (originalUserText !== undefined && !source?.workspaceId && hasWorkerModelMentions(input.text)) throw new Error('Worker model references need a registered source folder.');
     const preparedText = originalUserText !== undefined && source?.workspaceId ? await prepareWorkerModelMentions(host.ctx,
@@ -614,10 +617,8 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   // 僵尸卡，看板也停在 blocked（finishTurn 的 idle 信号被 active 卡拦住）
   cancelPlanApproval(entry);
   if (entry.activeApproval) {
-    const ap = entry.activeApproval;
-    entry.activeApproval = null;
-    if (entry.assistant) entry.assistant.approval = undefined;
-    ap.resolve({ approved: false, reason: t('回合已结束，审批自动取消') });
+    resolveApprovalInternal(host, entry, entry.activeApproval.approvalId,
+      { approved: false, reason: t('回合已结束，审批自动取消') }, true);
   }
   if (entry.activeUserQuestion) {
     resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, {

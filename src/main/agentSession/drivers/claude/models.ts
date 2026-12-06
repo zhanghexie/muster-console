@@ -24,6 +24,9 @@ export type ClaudeModelCatalog =
   | { ok: true; items: ClaudeModelItem[] }
   | { ok: false; error: string; cleanupFailed?: true };
 
+type ClaudeDiscoveryResult<T> = { ok: true; value: T } | Extract<ClaudeModelCatalog, { ok: false }>;
+type ClaudeDiscoveryQuery = ReturnType<Awaited<ReturnType<typeof loadClaudeSdk>>['query']>;
+
 export interface ClaudeModelDiscovery {
   cwd: string;
   userDataDir: string;
@@ -100,17 +103,28 @@ export async function listClaudeModels(input: ClaudeModelDiscovery): Promise<Cla
     ? { ok: true, items: structuredClone(cached) }
     : { ok: false, error: t('尚未读取模型目录，请手动刷新') };
   const isCurrentRefresh = refreshOrder.begin(key);
+  const result = await readClaudeWithoutPrompt(input, async query => normalizeModels(await query.supportedModels()));
+  if (!result.ok) return result;
+  if (!isCurrentRefresh()) return { ok: false, error: t('模型目录已被较新的刷新替代，请重新读取') };
+  if (!input.signal?.aborted) cache.set(key, structuredClone(result.value));
+  return { ok: true, items: result.value };
+}
+
+/** Reuse the owned, tool-free SDK probe for read-only account and model data. */
+export async function readClaudeWithoutPrompt<T>(input: ClaudeModelDiscovery,
+  read: (query: ClaudeDiscoveryQuery) => Promise<T>
+): Promise<ClaudeDiscoveryResult<T>> {
   try { if (!fs.statSync(input.cwd).isDirectory()) return { ok: false, error: t('模型发现工作目录不存在') }; }
   catch { return { ok: false, error: t('模型发现工作目录不存在或无法访问') }; }
   const version = claudeModelEnvironmentVersion(input.userDataDir, input.isolateConfig);
   let owner: ControlledChild | undefined;
   const getOwner = (): ControlledChild | undefined => owner;
-  let handle: ReturnType<Awaited<ReturnType<typeof loadClaudeSdk>>['query']> | undefined;
+  let handle: ClaudeDiscoveryQuery | undefined;
   let closing = false;
   let endFeed!: () => void;
   const ended = new Promise<void>(resolve => { endFeed = resolve; });
   async function* idlePrompt(): AsyncGenerator<SDKUserMessage> { await ended; }
-  let result: ClaudeModelCatalog = { ok: false, error: t('Claude 模型目录读取失败') };
+  let result: ClaudeDiscoveryResult<T> = { ok: false, error: t('Claude 模型目录读取失败') };
   try {
     if (input.signal?.aborted) throw new Error('Claude 模型发现已取消');
     const [sdk, executable] = await Promise.all([loadClaudeSdk(), resolveClaudeExecutable()]);
@@ -130,13 +144,13 @@ export async function listClaudeModels(input: ClaudeModelDiscovery): Promise<Cla
       }
     };
     handle = sdk.query({ prompt: idlePrompt(), options });
-    const rows = await boundedAcpRequest(handle.supportedModels(), 15_000, 'Claude 模型发现', input.signal);
+    const value = await boundedAcpRequest(read(handle), 15_000, 'Claude 模型发现', input.signal);
     const started = getOwner();
     if (!started) throw new Error('Claude 模型发现进程身份未确认');
     await boundedAcpRequest(started.ready, 5_000, 'Claude 进程身份确认', input.signal);
     if (input.signal?.aborted) throw new Error('Claude 模型发现已取消');
     if (version !== claudeModelEnvironmentVersion(input.userDataDir, input.isolateConfig)) throw new Error('Claude 配置在读取期间变化，请重试');
-    result = { ok: true, items: normalizeModels(rows) };
+    result = { ok: true, value };
   } catch (error) {
     result = { ok: false, error: discoveryError(error, input.signal) };
   } finally {
@@ -149,10 +163,6 @@ export async function listClaudeModels(input: ClaudeModelDiscovery): Promise<Cla
     endFeed();
     try { await boundedAcpRequest(Promise.resolve(handle?.close()), 5_000, 'Claude 模型发现关闭'); }
     catch { result = { ok: false, cleanupFailed: true, error: t('Claude 模型发现关闭未确认，请检查相关进程后重试') }; }
-  }
-  if (result.ok && !isCurrentRefresh()) return { ok: false, error: t('模型目录已被较新的刷新替代，请重新读取') };
-  if (result.ok && !input.signal?.aborted) {
-    cache.set(key, structuredClone(result.items));
   }
   return result;
 }

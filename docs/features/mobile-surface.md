@@ -28,7 +28,7 @@ needs_you 一键处置（T5.6，支持 GUI 用户消息与审批卡、PTY 邮箱
 | `src/renderer/src/mobile/MobileFiles.tsx` | 文件抽屉：右侧 90% 宽侧栏（mp-panel 自右滑入）；源文件夹选择、listDirRef 懒加载、携 FileRef 的只读详情与 Markdown 内链、禁脚本 HTML 来源预览、媒体根身份 URL、严格区外只读闸口 |
 | `src/renderer/src/mobile/MobileTurnReview.tsx` | 消费聊天文件卡的审阅请求，复用文件抽屉与生产 TurnReviewPanel，按需读取轮次 Diff、安全回退；切页面/会话/工作区关闭旧现场 |
 | `src/renderer/src/mobile/MobileSheet.tsx` | 底部抽屉（mp-panel + .msheet 自底向上；新建/操作菜单/needs_you 共用） |
-| `src/renderer/src/mobile/MobilePtyReply.tsx` | T5.6 pty 处置面：回复框 → `sessions.sendMessage`（存信，无终端、无审批卡） |
+| `src/renderer/src/mobile/MobilePtyReply.tsx` | PTY 邮箱回复、输入区的宿主提问与确认、终端会话问答记录 |
 | `src/renderer/src/mobile/MobileToast.tsx` | toast 底座：纯提示 / 带动作尾巴可点（session-status 推送 needs_you 的深链出口） |
 | `src/renderer/src/mobile/useSessionStatusPush.ts` | 订阅服务端 session-status 推送帧（无 shim 时 no-op）；isViewingSession 过滤正看的会话 |
 | `src/renderer/src/mobile/useHashDeepLink.ts` | `#/session/<id>` 深链（飞书卡片「打开」/toast「查看」）：挂载即 apply + hashchange + 会话表到位后重试（`appliedHashRef` 去重） |
@@ -102,9 +102,11 @@ needs_you（以及任意已打开的 Worker）在手机 L3 可操作，不必回
 
 | 会话面 | 回复 | 审批 |
 |---|---|---|
-| GUI（chat runtime） | 输入条 → `agentSession.send`（文本和带图均为用户消息，忙时排队） | 消息流内 `ApprovalCard` → `agentSession.respondApproval`（网页 shim 同通道） |
-| pty | `MobilePtyReply` → `sessions.sendMessage`（存信并等待空闲提醒） | 不提供；桌面 `ui:confirm` 仍可在手机以全局 ConfirmDialog 出现 |
-| 调度 Agent | 原 ChatSurfaceView send，按原用户输入通道提交 | 提问卡走统一 `UserQuestionCard`（`chat.respondUserQuestion`）；无工具审批卡 |
+| GUI（chat runtime） | 输入条 → `agentSession.send`（文本和带图均为用户消息，忙时排队） | 输入区 `ComposerInteractions` → `agentSession.respondApproval` 或 `agentSession.respondUserQuestion` |
+| pty | `MobilePtyReply` → `sessions.sendMessage`（存信并等待空闲提醒） | `host.ask` 待办经输入区 `pty:answerHostQuestion` 提交，结果留在终端会话记录 |
+| 调度 Agent | 原 ChatSurfaceView send，按原用户输入通道提交 | 输入区提问与审批共用 `chat.respondUserQuestion`。本地专用审批由宿主处理 |
+
+输入区卡片共享宿主截止时间，软键盘弹起后摘要仍可见，长详情独立滚动。已处理和超时结果按原位置展示。 [会话提问与审批](human-interactions.md)
 
 手机 GUI 回复通过共享会话适配器发送。按 Enter 提交时，输入条传入
 `steerOnBusy: false`，空闲直接提交，忙时按[排队规则](send-queue-panel.md)进入自动队列并显示排队提示。手动确认泳道已有条目时，
@@ -139,7 +141,7 @@ L2 PTY 会话行可进入 L3 查看邮箱回复框。
 - 不进手机端（刻意）：设置页、命令面板、划词菜单/文本工具/批注宿主、Tooltip 宿主
   （hover 体系）、轨迹页签、派活/看板/终端/Git。桌面调度面 2026-09-20 已接批注，
   手机 `ChatPage` 仍不注入 `notesHost`（`selArea` 保持 agent-chat）。
-- CLI/pty 会话可进 L3，但只有回复框（无终端画面）；工具审批仍在桌面。
+- CLI/pty 会话可进 L3，支持回复框、宿主问答与记录。终端原始画面在宿主电脑查看。
 - 文件抽屉只读：文本/md/html/图片/音视频/PDF 可预览（文本带行号与链接目标行
   高亮跳转、md 相对链接按当前文件目录解析后可继续下钻）；office/归档等重格式
   出「请在电脑端预览」提示卡；编辑、外部目录浏览仍归电脑端。抽屉内部导航
@@ -165,5 +167,5 @@ L2 PTY 会话行可进入 L3 查看邮箱回复框。
 
 - 为谁/什么场景：手机浏览器的三级页面栈专属表面（工作区列表→详情→对话）：浏览/新建 GUI 会话/对话/清空/needs_you 一键处置/审批卡/文件抽屉/看板翻转推送 toast。
 - 为什么这样设计：表面判定页面加载时锁定（防两棵树整卸整挂闪切）；推送帧只做「提示+入口」、徽标随 store 刷新（推送不承担状态）；连接层默认丢 terminal/stream 保弱网；needs_you 深链整栈退场直落 L3；RootLayout 双 lazy 分流保首屏 1.91MB。
-- 明确不做（刻意）：派活/看板/终端画面/Git/设置页/命令面板/划词工具/批注不进手机端；pty 会话只有回复框无审批卡（审批仍在桌面）；桌面窄窗口走抽屉不进手机面。
+- 手机端范围包括会话与文件浏览。派活、看板、终端画面、Git、设置页、命令面板、划词工具和批注在桌面工作台处理。桌面窄窗口使用抽屉布局。
 - 歧义点：手机端能力面长期收窄（手机=移动处置与观察面）还是逐步扩展（看板/终端搬上手机）？A=长期收窄、扩展按真实移动需求逐项立项（review 不把缺看板/终端当缺陷）／B=对齐桌面全能力是目标。推荐 A——「刻意」清单明确，且桌面树依赖（xterm/面板栈）与手机首屏体积目标矛盾。

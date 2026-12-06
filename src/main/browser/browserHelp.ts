@@ -76,8 +76,8 @@ export const BROWSER_HELP: Record<string, HelpEntry> = {
     example: '{"target":"#results","direction":"down","amount":480}'
   },
   'browser.waitFor': {
-    summary: 'Conditional wait: selector appears / text visible / url matches (globs supported) / hiddenSelector disappears / state load state; with none given, wait timeMs. Waiting does not occupy the same-page operation queue — a later action can satisfy the condition',
-    params: '{tabId: string, selector?: string, text?: string, url?: string, hiddenSelector?: string, state?: "load"|"domcontentloaded"|"networkidle"|"visible"|"hidden", timeoutMs?: number, timeMs?: number}',
+    summary: 'Wait for a condition or sleep for timeMs. A missed condition returns code=timeout with the condition and effective timeoutMs. A later page operation can satisfy the wait.',
+    params: '{tabId: string, selector?: string, text?: string, url?: string, hiddenSelector?: string, state?: "load"|"domcontentloaded"|"networkidle", timeoutMs?: number, timeMs?: number}',
     example: '{"selector": "#result", "timeoutMs": 8000}'
   },
   'browser.upload': {
