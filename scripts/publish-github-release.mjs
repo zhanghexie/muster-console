@@ -3,12 +3,16 @@ import { appendFile, lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import {
+  androidApkName, androidUpdateManifestName, githubAndroidVersionCode, verifyGitHubAndroidAssets,
+} from '../apps/mobile/scripts/android-github-release.mjs';
 import { githubReleaseApi } from './github-release-api.mjs';
 import { hashFile } from './release-file-hash.mjs';
 import { assertNewerRelease, parseReleaseTag, planRelease } from './release-version.mjs';
 
 const commitPattern = /^[a-f0-9]{40}$/;
 const manifestName = 'release-manifest.json';
+const androidVersionMarker = /^<!-- muster-console-android-version-code ([1-9]\d{0,9}) -->$/gm;
 const updateFiles = ['latest.yml', 'latest-mac.yml', 'latest-linux.yml'];
 const installerTypes = {
   windows: ['.exe', '.exe.blockmap'],
@@ -61,9 +65,15 @@ export function readReleaseRequest(env, inputs, git = gitCommand) {
     throw new Error('promote_beta_tag must be a Beta tag and is only used for stable releases.');
   }
   const { pkg } = packageFiles(git, sha, candidate.version);
+  if (notes.includes('<!-- muster-console-android-version-code')) {
+    throw new Error('Release notes cannot set the Android version code marker.');
+  }
+  const androidVersionCode = enabled('desktop_only') ? null : githubAndroidVersionCode(env.GITHUB_RUN_NUMBER);
+  const androidMarker = androidVersionCode === null ? '' :
+    '\n<!-- muster-console-android-version-code ' + androidVersionCode + ' -->';
   return {
-    candidate, sha, channel, sourceBeta, product: pkg.name,
-    body: `${notes}\n\n<!-- muster-console-release ${env.GITHUB_RUN_ID} ${sha} -->`
+    candidate, sha, channel, sourceBeta, product: pkg.name, androidVersionCode, repository: env.GITHUB_REPOSITORY,
+    body: `${notes}\n\n<!-- muster-console-release ${env.GITHUB_RUN_ID} ${sha} -->${androidMarker}`
   };
 }
 
@@ -81,6 +91,21 @@ function verifyBetaSource(git, request, source, sourceSha) {
   )) {
     const evidence = changedSources.length ? changedSources.slice(0, 8).join(', ') : 'package or dependency configuration';
     throw new Error(`The stable candidate differs from ${source.tag}: ${evidence}. Publish these changes as a Beta first.`);
+  }
+}
+
+function checkAndroidVersion(request, releases) {
+  if (request.androidVersionCode == null) return;
+  for (const release of releases) {
+    if (release.draft) continue;
+    const codes = [...(release.body ?? '').matchAll(androidVersionMarker)].map(match => Number(match[1]));
+    const hasManifest = release.assets?.some(asset => asset.name === androidUpdateManifestName);
+    if ((hasManifest && !codes.length) || codes.length > 1) {
+      throw new Error('Cannot establish the Android version code for ' + release.tag_name + '.');
+    }
+    if (codes.some(code => code >= request.androidVersionCode)) {
+      throw new Error('The Android version code must be above ' + release.tag_name + '. Start a new release run.');
+    }
   }
 }
 
@@ -102,6 +127,7 @@ export async function checkRelease(request, github, git = gitCommand) {
   if (existing?.draft === false) return existing;
 
   assertNewerRelease(candidate, releases);
+  checkAndroidVersion(request, releases);
   if (channel === 'stable') {
     const plan = planRelease({ releases, channel, target: sourceBeta });
     if (candidate.tag !== plan.tag) {
@@ -121,7 +147,7 @@ function assetSlot(file) {
   if (type) return `${platform}/${type}`;
 }
 
-async function readBundle(bundle, { candidate, product }) {
+async function readBundle(bundle, { candidate, product, repository, androidVersionCode }, certificate) {
   const manifestPath = path.join(bundle, manifestName);
   const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
   if (manifest.version !== candidate.version || manifest.product !== product || !Array.isArray(manifest.artifacts)) {
@@ -129,9 +155,12 @@ async function readBundle(bundle, { candidate, product }) {
   }
   const required = new Set([...updateFiles, ...Object.entries(installerTypes)
     .flatMap(([platform, types]) => types.map(type => `${platform}/${type}`))]);
+  const androidFiles = androidVersionCode == null ? [] :
+    ['android/' + androidApkName(candidate.version), 'android/' + androidUpdateManifestName];
+  androidFiles.forEach(file => required.add(file));
   const assets = new Map();
   for (const { file, bytes, sha256 } of manifest.artifacts) {
-    const slot = typeof file === 'string' && assetSlot(file);
+    const slot = typeof file === 'string' && (androidFiles.includes(file) ? file : assetSlot(file));
     if (!required.delete(slot) || !Number.isSafeInteger(bytes) || bytes <= 0 || !/^[a-f0-9]{64}$/.test(sha256)) {
       throw new Error(`Unexpected or duplicate file in the release manifest: ${file}`);
     }
@@ -145,6 +174,9 @@ async function readBundle(bundle, { candidate, product }) {
     assets.set(name, { name, absolute, bytes, sha256 });
   }
   if (required.size) throw new Error(`Release bundle is missing ${[...required].join(', ')}.`);
+  if (androidFiles.length) await verifyGitHubAndroidAssets({
+    directory: path.join(bundle, 'android'), repository, version: candidate.version, versionCode: androidVersionCode, certificate
+  });
   assets.set(manifestName, {
     name: manifestName, absolute: manifestPath, bytes: (await lstat(manifestPath)).size,
     sha256: await hashFile(manifestPath, 'sha256', 'hex')
@@ -167,8 +199,8 @@ function verifyUploadedAssets(expected, uploaded, allowIncomplete = false) {
   return found;
 }
 
-export async function publishRelease(request, github, bundle, git = gitCommand) {
-  const expected = await readBundle(bundle, request);
+export async function publishRelease(request, github, bundle, git = gitCommand, androidCertificate) {
+  const expected = await readBundle(bundle, request, androidCertificate);
   const { candidate, sha, channel, body } = request;
   const prerelease = channel === 'beta';
   const existing = await checkRelease(request, github, git);

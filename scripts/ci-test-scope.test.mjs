@@ -91,8 +91,10 @@ test('push and pull request scopes follow the checked out Git comparison', t => 
   });
 });
 
-test('manual quality runs cover all targets and desktop releases retain the desktop checks', () => {
-  const select = quality_only => selectCiTestScope({ eventName: 'workflow_dispatch', event: { inputs: { quality_only } } });
-  assert.deepEqual(select('true'), { desktop: true, mobile: true, signaling: true, test_base: '' });
-  assert.deepEqual(select('false'), { desktop: true, mobile: false, signaling: false, test_base: '' });
+test('manual checks cover all targets and release dispatches check the requested platforms', () => {
+  const select = inputs => selectCiTestScope({ eventName: 'workflow_dispatch', event: { inputs } });
+  assert.deepEqual(select({ quality_only: 'true', desktop_only: 'true' }),
+    { desktop: true, mobile: true, signaling: true, test_base: '' });
+  assert.deepEqual(select({}), { desktop: true, mobile: true, signaling: false, test_base: '' });
+  assert.deepEqual(select({ desktop_only: 'true' }), { desktop: true, mobile: false, signaling: false, test_base: '' });
 });

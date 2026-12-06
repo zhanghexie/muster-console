@@ -16,27 +16,49 @@ private const val MIN_DOWNLOAD_LIMIT_MS = 10 * 60_000L
 private const val MAX_DOWNLOAD_LIMIT_MS = 90 * 60_000L
 private const val DOWNLOAD_BUDGET_BYTES_PER_SECOND = 96 * 1024L
 private const val MANIFEST_LIMIT_MS = 25_000L
+private const val MAX_GITHUB_LIST_BYTES = 4 * 1024 * 1024
+private const val MAX_GITHUB_REDIRECTS = 2
 private const val COPY_BUFFER_BYTES = 65_536
 private const val UNAVAILABLE = "更新服务没有返回可用的文件，请稍后重试。"
 private const val TRANSFER_TIMEOUT = "更新传输超时，请重试。"
 private const val TRANSFER_INTERRUPTED = "安装包下载中断，请检查网络后重试。"
 private const val BAD_APK_LENGTH = "安装包大小与更新清单不一致。"
+private val GITHUB_REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 private val RETRYABLE_APK_STATUSES = setOf(408, 429, 500, 502, 503, 504)
 
 private class ApkDownloadInterrupted(message: String) : Exception(message)
 
-internal fun readManifest(url: URI, checkActive: () -> Unit): String = connection(url, ::httpsConnection) { request ->
-  val status = request.responseCode
-  if (status == 404) throw ManifestNotPublished()
-  if (status in RETRYABLE_APK_STATUSES) throw IOException(UNAVAILABLE)
-  if (status != 200 || !identityEncoding(request.contentEncoding)) throw UpdateRejected(UNAVAILABLE)
-  if (request.contentLengthLong > MAX_MANIFEST_BYTES) throw UpdateRejected("更新清单超出大小限制。")
-  request.inputStream.use { input ->
-    val output = ByteArrayOutputStream()
-    transfer(input, MAX_MANIFEST_BYTES.toLong(), deadline(MANIFEST_LIMIT_MS, checkActive)) { bytes, count, _ ->
-      output.write(bytes, 0, count)
+internal fun readManifest(url: URI, githubAsset: Boolean = false, checkActive: () -> Unit): String =
+  readUpdateText(url, MAX_MANIFEST_BYTES, Charsets.US_ASCII, githubAsset, null, checkActive).trim()
+
+internal fun readGitHubReleaseList(url: URI, checkActive: () -> Unit): String =
+  readUpdateText(url, MAX_GITHUB_LIST_BYTES, Charsets.UTF_8, false, "application/vnd.github+json", checkActive)
+
+private fun readUpdateText(
+  url: URI,
+  limit: Int,
+  charset: java.nio.charset.Charset,
+  githubAsset: Boolean,
+  accept: String?,
+  checkActive: () -> Unit,
+): String {
+  val check = deadline(MANIFEST_LIMIT_MS, checkActive)
+  return connection(url, ::httpsConnection, githubAsset, configure = { request ->
+    check()
+    if (accept != null) {
+      request.setRequestProperty("Accept", accept)
+      request.setRequestProperty("User-Agent", "Muster-Android-Updater")
     }
-    output.toString(StandardCharsets.US_ASCII.name()).trim()
+  }) { request, status ->
+    if (status == 404 && accept == null) throw ManifestNotPublished()
+    if (status in RETRYABLE_APK_STATUSES || (accept != null && (status == 403 || status == 404))) throw IOException(UNAVAILABLE)
+    if (status != 200 || !identityEncoding(request.contentEncoding)) throw UpdateRejected(UNAVAILABLE)
+    if (request.contentLengthLong > limit) throw UpdateRejected("更新服务返回的内容超出大小限制。")
+    request.inputStream.use { input ->
+      val output = ByteArrayOutputStream()
+      transfer(input, limit.toLong(), check) { bytes, count, _ -> output.write(bytes, 0, count) }
+      output.toString(charset.name())
+    }
   }
 }
 
@@ -47,6 +69,7 @@ internal fun downloadApk(
   checkActive: () -> Unit,
   connect: (URI) -> HttpsURLConnection = ::httpsConnection,
   nanoTime: () -> Long = System::nanoTime,
+  githubAsset: Boolean = false,
   report: (Long) -> Unit,
 ) {
   val identity = ApkDownloadIdentity(release, url)
@@ -56,11 +79,11 @@ internal fun downloadApk(
   try {
     val partial = target.begin(identity)
     if (partial?.offset != release.sizeBytes) {
-      val downloaded = fetchApk(url, target, identity, partial, budget, connect, nanoTime, report)
+      val downloaded = fetchApk(url, target, identity, partial, budget, connect, nanoTime, githubAsset, report)
       if (!downloaded) {
         target.beginFull(identity, null)
         // An invalid range reply is never consumed. Reuse the existing deadline.
-        if (!fetchApk(url, target, identity, null, budget, connect, nanoTime, report)) throw UpdateRejected(UNAVAILABLE)
+        if (!fetchApk(url, target, identity, null, budget, connect, nanoTime, githubAsset, report)) throw UpdateRejected(UNAVAILABLE)
       }
     }
     verifyApkHash(target.file, release, budget)
@@ -85,15 +108,17 @@ private fun fetchApk(
   check: () -> Unit,
   connect: (URI) -> HttpsURLConnection,
   nanoTime: () -> Long,
+  githubAsset: Boolean,
   report: (Long) -> Unit,
 ): Boolean {
   check()
-  return connection(url, { uri -> interrupted { connect(uri) } }) { request ->
+  return connection(url, { uri -> interrupted { connect(uri) } }, githubAsset, configure = { request ->
+    check()
     if (partial != null) {
       request.setRequestProperty("Range", "bytes=${partial.offset}-")
       request.setRequestProperty("If-Range", partial.etag)
     }
-    val status = interrupted { request.responseCode }
+  }, responseCode = { request -> interrupted { request.responseCode } }) { request, status ->
     check()
     // A temporary server error supplies no APK bytes or new validator.
     if (partial != null && status in RETRYABLE_APK_STATUSES) throw ApkDownloadInterrupted(UNAVAILABLE)
@@ -188,18 +213,47 @@ internal fun verifyApkHash(file: File, release: UpdateManifest, checkActive: () 
 
 private fun httpsConnection(uri: URI): HttpsURLConnection = uri.toURL().openConnection() as HttpsURLConnection
 
-private fun <T> connection(uri: URI, create: (URI) -> HttpsURLConnection, use: (HttpsURLConnection) -> T): T {
-  val connection = create(uri)
-  try {
-    connection.instanceFollowRedirects = false
-    connection.useCaches = false
-    connection.connectTimeout = 10_000
-    connection.readTimeout = 15_000
-    connection.setRequestProperty("Accept-Encoding", "identity")
-    return use(connection)
-  } finally {
-    connection.disconnect()
+private fun <T> connection(
+  uri: URI,
+  create: (URI) -> HttpsURLConnection,
+  githubAsset: Boolean = false,
+  configure: (HttpsURLConnection) -> Unit,
+  responseCode: (HttpsURLConnection) -> Int = { it.responseCode },
+  use: (HttpsURLConnection, Int) -> T,
+): T {
+  if (githubAsset && !uri.isHttpsHost("github.com")) throw UpdateRejected("GitHub 更新文件地址无效。")
+  var url = uri
+  repeat(if (githubAsset) MAX_GITHUB_REDIRECTS + 1 else 1) {
+    val request = create(url)
+    try {
+      request.instanceFollowRedirects = false
+      request.useCaches = false
+      request.connectTimeout = 10_000
+      request.readTimeout = 15_000
+      request.setRequestProperty("Accept-Encoding", "identity")
+      configure(request)
+      val status = responseCode(request)
+      if (githubAsset && status in GITHUB_REDIRECT_STATUSES) {
+        url = gitHubAssetRedirect(request.singleHeader("Location"))
+      } else {
+        return use(request, status)
+      }
+    } finally {
+      request.disconnect()
+    }
   }
+  throw UpdateRejected("GitHub 更新文件跳转次数过多。")
+}
+
+private fun URI.isHttpsHost(expected: String): Boolean = scheme.equals("https", ignoreCase = true) &&
+  host.equals(expected, ignoreCase = true) && (port == -1 || port == 443) && rawUserInfo == null && rawFragment == null
+
+private fun gitHubAssetRedirect(location: String?): URI {
+  val uri = location?.let { runCatching { URI(it) }.getOrNull() }
+  if (uri == null || !(uri.isHttpsHost("release-assets.githubusercontent.com") || uri.isHttpsHost("objects.githubusercontent.com"))) {
+    throw UpdateRejected("GitHub 更新文件跳转到了无效地址。")
+  }
+  return uri
 }
 
 private fun deadline(

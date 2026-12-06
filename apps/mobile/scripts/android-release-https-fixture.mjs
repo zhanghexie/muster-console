@@ -13,7 +13,7 @@ function der(tag, ...values) {
 const sequence = (...values) => der(0x30, ...values);
 const hex = value => Buffer.from(value, 'hex');
 
-function loopbackCertificate() {
+export function loopbackCertificate() {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const algorithm = hex('300d06092a864886f70d01010b0500'); // sha256WithRSAEncryption
   const name = sequence(der(0x31, sequence(hex('0603550403'), der(0x0c, Buffer.from('Android release test')))));

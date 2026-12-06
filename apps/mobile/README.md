@@ -34,9 +34,13 @@ Android 端在配置 JDK 17 和 Android SDK 路径后，从手机目录执行 `n
 
 在 Android 模拟器验收预测性返回时，先在系统设置里验证触屏边缘返回。若模拟器以硬件导航键启动，可在该 AVD 的 `config.ini` 中设置 `hw.mainKeys=no` 并冷启动，然后启用手势导航。返回键事件只能验证关闭页面，预测动画需用连续的触屏手势。
 
+## Android 的 GitHub 更新
+
+联合发布把 Android APK 和 `android-update.jws` 放在与桌面安装包相同的 GitHub Release 中。`MUSTER_ANDROID_UPDATE_GITHUB_REPOSITORY` 接受 `owner/repository`，由发布工作流在打包时写入。正式版渠道只读取正式发布，Beta 渠道会同时考虑正式和 Beta 发布。手机从 GitHub 获取签名清单及 APK，验签后交给 Android 确认安装。已安装 `0.1.0-beta.1` 手动安装包的用户可下载同签名、更高版本码的新 APK 覆盖安装一次。 [发版手册](../../docs/features/release-process.md)
+
 ## Android 直装更新
 
-本机测试构建和应用商店构建默认关闭应用内 APK 安装。直装渠道使用一份长期保管的非调试 RSA 签名证书和固定 HTTPS 更新地址。保存证书公钥文件供发布核验使用，密钥库和密码从 CI 或本机凭据管理提供。按目标地区和设备适用的 Android 开发者验证流程登记正式包名和签名证书。 [Android 开发者验证](https://developer.android.com/developer-verification/guides/faq#package-name-registration-and-signing-keys)
+本机测试构建和应用商店构建默认关闭应用内 APK 安装。使用自托管静态更新源时，GitHub 仓库配置留空。直装渠道使用一份长期保管的非调试 RSA 签名证书和固定 HTTPS 更新地址。保存证书公钥文件供发布核验使用，密钥库和密码从 CI 或本机凭据管理提供。按目标地区和设备适用的 Android 开发者验证流程登记正式包名和签名证书。 [Android 开发者验证](https://developer.android.com/developer-verification/guides/faq#package-name-registration-and-signing-keys)
 
 | 变量 | 用途 |
 |---|---|
@@ -127,7 +131,7 @@ updates.example.com {
 
 HTTPS 端点支持完整下载 APK 和清单，响应直接提供原始字节。完整 APK 的 HTTP 200 响应不得带 Content-Range 或采用 multipart/byteranges 类型。内容寻址的 APK 可长期缓存，`latest.jws` 应提供重新验证缓存的机制。主机和 CDN 都应禁止覆盖已发布的 APK 对象。提供断点续传时，完整响应和分段响应使用相同强 ETag，响应 `Range` 和 `If-Range` 并准确返回 `Content-Range`。`asset` 和 `live` 在校验整个包后验证真实尾段，通过时输出 `resumeVerified: true`。探测不通过时，手机仍可完整下载。手机使用已安装应用的证书核对清单和新安装包，Android 系统会要求用户确认安装。开发签名的旧测试包切换到正式签名时需要重新安装和配对。 [HTTP Range 语义](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.5)
 
-GitHub Releases 可供用户手动下载 APK。若用它提供应用内更新，需要适配 GitHub 的发布发现和资产下载跳转。现有手机更新器按构建配置读取固定的同源 HTTPS 清单，请求要求源站直接返回文件。桌面端的 GitHub 更新实现见[自动更新](../../docs/features/auto-update.md)。 [GitHub 发布资产下载](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
+静态更新器按构建配置读取固定的同源 HTTPS 清单，源站直接返回文件。GitHub 更新使用独立的仓库配置，通过发布列表发现清单，资产请求只跟随受限的 GitHub HTTPS 下载跳转。 [桌面自动更新](../../docs/features/auto-update.md) [GitHub 发布资产下载](https://docs.github.com/en/rest/releases/assets#get-a-release-asset)
 
 域名与 TLS 配置见 [Caddy HTTPS 文档](https://caddyserver.com/docs/quick-starts/https)。
 
@@ -160,4 +164,4 @@ node scripts/android-device-acceptance.mjs --apk "android/app/build/outputs/apk/
     npm run typecheck
     npm test -- --watch=false
 
-用 `npm run test:update-release` 验证直装更新、启动图标和真机验收脚本，ELF 检查使用 JDK 17。需要检查工作台真实链路时，在仓库根运行 `npm run test:e2e -- test/e2e/native-mobile-access.spec.ts`。
+用 `npm run test:update-release` 验证直装更新、启动图标和真机验收脚本，ELF 检查使用 JDK 17 或更高版本。Expo 生成 Android 工程后，用 `./gradlew :android-updater:testReleaseUnitTest` 验证原生更新，Windows 使用 `gradlew.bat`。需要检查工作台真实链路时，在仓库根运行 `npm run test:e2e -- test/e2e/native-mobile-access.spec.ts`。

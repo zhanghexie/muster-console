@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, sign, X509Certificate } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { androidApkName, androidUpdateManifestName, githubAndroidApkPath } from '../apps/mobile/scripts/android-github-release.mjs';
+import { loopbackCertificate } from '../apps/mobile/scripts/android-release-https-fixture.mjs';
+import { manifestHeader } from '../apps/mobile/scripts/android-release.mjs';
 import { githubReleaseApi } from '../scripts/github-release-api.mjs';
 import { checkRelease, publishRelease, readReleaseRequest } from '../scripts/publish-github-release.mjs';
 import { planRelease } from '../scripts/release-version.mjs';
@@ -63,7 +66,31 @@ function makeBundle(version) {
   return bundle;
 }
 
-function githubFixture(betaSha) {
+function addAndroidBundle(bundle, request) {
+  const { cert, key } = loopbackCertificate();
+  const { candidate: { version }, androidVersionCode: versionCode, repository: githubRepository } = request;
+  const certificate = path.join(temp, 'verification-certificate.pem');
+  fs.writeFileSync(certificate, cert);
+  const apk = Buffer.alloc(2048, 3);
+  const payload = {
+    format: 1, packageName: 'com.muster.mobile', versionName: version, versionCode,
+    signerSha256: hash(new X509Certificate(cert).raw),
+    sizeBytes: apk.length, sha256: hash(apk), apkPath: githubAndroidApkPath(githubRepository, version)
+  };
+  const body = manifestHeader + '.' + Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const envelope = Buffer.from(body + '.' + sign('RSA-SHA256', Buffer.from(body), key).toString('base64url') + '\n');
+  const manifestPath = path.join(bundle, 'release-manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  fs.mkdirSync(path.join(bundle, 'android'));
+  for (const [file, contents] of [['android/' + androidApkName(version), apk], ['android/' + androidUpdateManifestName, envelope]]) {
+    fs.writeFileSync(path.join(bundle, file), contents);
+    manifest.artifacts.push({ file, bytes: contents.length, sha256: hash(contents) });
+  }
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  return certificate;
+}
+
+function githubFixture(betaSha, expectedAssets = 14) {
   const releases = candidates.map(release => ({ ...release }));
   const tags = new Map([['v0.1.36-beta.10', betaSha]]);
   const assets = new Map();
@@ -119,14 +146,14 @@ function githubFixture(betaSha) {
       return new Response(null, { status: 204 });
     }
     if (method === 'POST' && resource === 'git/refs') {
-      assert.equal(assets.size, 14);
+      assert.equal(assets.size, expectedAssets);
       tags.set(body.ref.split('/').at(-1), body.sha);
       writes.push('create tag');
       return Response.json({});
     }
     if (method === 'PATCH' && resource === 'releases/100') {
       assert.equal(tags.get(releases.at(-1).tag_name), releases.at(-1).target_commitish);
-      assert.equal(assets.size, 14);
+      assert.equal(assets.size, expectedAssets);
       writes.push('publish');
       state.publishOptions = body;
       Object.assign(releases.at(-1), body);
@@ -140,9 +167,9 @@ function githubFixture(betaSha) {
 function request(sha, version, channel, options = {}) {
   return readReleaseRequest({
     GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main',
-    GITHUB_SHA: sha, GITHUB_RUN_ID: '42', ...options.env
+    GITHUB_SHA: sha, GITHUB_RUN_ID: '42', GITHUB_RUN_NUMBER: '54', GITHUB_REPOSITORY: 'fixture/muster-console', ...options.env
   }, {
-    publish_release: 'true', signed_release: 'true', release_channel: channel,
+    publish_release: 'true', signed_release: 'true', desktop_only: 'true', release_channel: channel,
     release_commit: sha, release_tag: `v${version}`, release_notes: '## 修复\n\n- 一个修复。', ...options.inputs
   }, git);
 }
@@ -167,6 +194,26 @@ try {
   assert.equal(await checkRelease(stable, remote.api, git), undefined);
   assert.deepEqual(remote.writes, []);
   const stableBundle = makeBundle('0.1.36');
+  const joint = request(stableSha, '0.1.36', 'stable', { inputs: { desktop_only: 'false' } });
+  assert.equal(joint.androidVersionCode, 55);
+  assert.match(joint.body, /<!-- muster-console-android-version-code 55 -->$/);
+  assert.equal(stable.androidVersionCode, null);
+  assert.ok(!stable.body.includes('muster-console-android-version-code'));
+  assert.equal(await checkRelease(joint, remote.api, git), undefined);
+  await assert.rejects(publishRelease(joint, remote.api, stableBundle, git),
+    /missing android\/Muster-Android-0\.1\.36\.apk, android\/android-update\.jws/);
+  assert.deepEqual(remote.writes, []);
+  const previousAndroid = githubFixture(betaSha);
+  previousAndroid.releases[1].assets = [{ name: 'android-update.jws' }];
+  previousAndroid.releases[1].body = '<!-- muster-console-android-version-code 56 -->';
+  await assert.rejects(checkRelease(joint, previousAndroid.api, git), /Android version code must be above/);
+  assert.equal(await checkRelease(stable, previousAndroid.api, git), undefined);
+  previousAndroid.releases[1].body = '';
+  await assert.rejects(checkRelease(joint, previousAndroid.api, git), /Cannot establish the Android version code/);
+  assert.deepEqual(previousAndroid.writes, []);
+  assert.throws(() => request(stableSha, '0.1.36', 'stable', {
+    inputs: { desktop_only: 'false', release_notes: '<!-- muster-console-android-version-code 90 -->' }
+  }), /cannot set the Android version code marker/);
   const installer = path.join(stableBundle, 'linux/Muster.deb');
   const installerBytes = fs.readFileSync(installer);
   fs.writeFileSync(installer, Buffer.alloc(installerBytes.length));
@@ -205,11 +252,29 @@ try {
   await assert.rejects(checkRelease(changed, fresh.api, git), /already points at/);
   assert.deepEqual(fresh.writes, []);
 
-  const nextBeta = request(commit('0.1.37-beta.1'), '0.1.37-beta.1', undefined);
+  const nextBetaSha = commit('0.1.37-beta.1');
+  const nextBeta = request(nextBetaSha, '0.1.37-beta.1', undefined);
   const preview = githubFixture(betaSha);
   await publishRelease(nextBeta, preview.api, makeBundle('0.1.37-beta.1'), git);
   assert.deepEqual(preview.state.publishOptions, { draft: false, prerelease: true, make_latest: 'false' });
-  console.log('release-publication: version planning, artifact integrity, and resumable GitHub publishing passed');
+  const together = request(nextBetaSha, '0.1.37-beta.1', 'beta', { inputs: { desktop_only: 'false' } });
+  const jointBundle = makeBundle('0.1.37-beta.1');
+  const certificate = addAndroidBundle(jointBundle, together);
+  const joined = githubFixture(betaSha, 16);
+  await assert.rejects(publishRelease(nextBeta, joined.api, jointBundle, git), /Unexpected or duplicate.*android/);
+  await assert.rejects(publishRelease(together, joined.api, jointBundle, git), /Cannot authenticate the Android release manifest/);
+  assert.deepEqual(joined.writes, []);
+  joined.state.interrupt = androidApkName('0.1.37-beta.1');
+  await assert.rejects(publishRelease(together, joined.api, jointBundle, git, certificate), /\(502\)/);
+  assert.equal(joined.releases.at(-1).draft, true);
+  assert.equal(joined.tags.has('v0.1.37-beta.1'), false);
+  joined.state.interrupt = undefined;
+  const released = await publishRelease(together, joined.api, jointBundle, git, certificate);
+  assert.equal(released.draft, false);
+  assert.equal(joined.assets.size, 16);
+  assert.ok(joined.assets.has(androidUpdateManifestName));
+  assert.ok(joined.assets.has(androidApkName('0.1.37-beta.1')));
+  console.log('release-publication: desktop-only and joint publication, asset integrity, and resumable uploads passed');
 } finally {
   fs.rmSync(temp, { recursive: true, force: true });
 }

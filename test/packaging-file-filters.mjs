@@ -544,8 +544,20 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   }
   const restoreIndex = smokeJob.steps.findIndex(step => step.run?.includes('tar -xf'));
   assert.ok(restoreIndex >= 0 && restoreIndex < smokeJob.steps.indexOf(smokeSteps[0]), 'packaged smoke must unpack the tar before launching the executable');
-  const manifestSteps = jobs['release-artifact'].steps;
-  assert.deepEqual(jobs['release-artifact'].needs, ['package', 'packaged-smoke']);
+  const androidJob = jobs['package-android'];
+  assert.deepEqual(androidJob.needs, ['quality', 'mobile']);
+  assert.match(androidJob.if, /!inputs\.desktop_only/);
+  assert.match(androidJob.steps.find(step => step.name === 'Build and test the Android update package').run,
+    /:android-updater:testReleaseUnitTest :app:assembleRelease/);
+  const androidSign = androidJob.steps.find(step => step.name === 'Sign and verify the APK and GitHub update manifest');
+  assert.match(androidSign.env.ANDROID_CSC_LINK, /inputs.signed_release && github.ref == 'refs\/heads\/main'/);
+  assert.match(androidSign.run, /android-github-release\.mjs/);
+  const manifest = jobs['release-artifact'];
+  const manifestSteps = manifest.steps;
+  assert.deepEqual(manifest.needs, ['package', 'packaged-smoke', 'package-android']);
+  assert.match(manifest.if, /needs\.package-android\.result == 'skipped'.*inputs\.desktop_only/);
+  assert.equal(manifestSteps.find(step => step.with?.name === 'android-release-package').if,
+    "needs.package-android.result == 'success'");
   assert.ok(manifestSteps.some(step => step.run === 'npm ci'), 'the manifest job uses the locked YAML parser');
   const extractManifestIndex = manifestSteps.findIndex(step => step.run?.includes('tar -xf'));
   assert.ok(extractManifestIndex >= 0 && extractManifestIndex < manifestSteps.findIndex(step => step.run?.includes('verify-release-artifacts.mjs')), 'release manifest must hash the extracted installers');
@@ -554,6 +566,7 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   const publish = jobs['publish-release'];
   const releaseInputs = definition.on.workflow_dispatch.inputs;
   assert.equal(releaseInputs.publish_release.default, false);
+  assert.equal(releaseInputs.desktop_only.default, false);
   assert.equal(releaseInputs.release_channel.default, 'beta');
   assert.deepEqual(definition.permissions, { contents: 'read' });
   assert.equal(publish.needs, 'release-artifact');

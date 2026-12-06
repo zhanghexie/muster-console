@@ -50,6 +50,10 @@ on:
       release_notes:
         description: Public Markdown release notes (required for publication)
         type: string
+      desktop_only:
+        description: Skip Android for an urgent desktop-only release
+        type: boolean
+        default: false
       promote_beta_tag:
         description: Explicit stable source Beta (blank uses the latest published Beta)
         type: string
@@ -412,9 +416,139 @@ jobs:
             **/*.log
           if-no-files-found: ignore
 
+  package-android:
+    name: package / android
+    needs: [quality, mobile]
+    if: github.event_name == 'workflow_dispatch' && !inputs.quality_only && !inputs.desktop_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version_code: ${{ steps.version.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/mobile/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Read the Android version for this run
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          code=$(node --input-type=module -e 'import { githubAndroidVersionCode } from "./apps/mobile/scripts/android-github-release.mjs"; console.log(githubAndroidVersionCode(process.env.GITHUB_RUN_NUMBER))')
+          printf 'code=%s\n' "$code" >> "$GITHUB_OUTPUT"
+          printf 'MUSTER_MOBILE_VERSION_NAME=%s\nMUSTER_ANDROID_VERSION_CODE=%s\n' "$version" "$code" >> "$GITHUB_ENV"
+      - name: Install the pinned Android build tools
+        run: |
+          sdk_root="$ANDROID_HOME"
+          if [[ -z "$sdk_root" || ! -x "$sdk_root/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            sdk_root="$RUNNER_TEMP/muster-android-sdk"
+            unpacked=$(mktemp -d "$RUNNER_TEMP/android-tools.XXXXXX")
+            curl --fail --silent --show-error --location --retry 3 \
+              https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip \
+              --output "$unpacked/commandlinetools.zip"
+            printf '%s  %s\n' 4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583 \
+              "$unpacked/commandlinetools.zip" | sha256sum --check --status
+            unzip -q "$unpacked/commandlinetools.zip" -d "$unpacked"
+            mkdir -p "$sdk_root/cmdline-tools" "$sdk_root/licenses"
+            mv "$unpacked/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+            printf '%s\n' 24333f8a63b6825ea9c5514f83c2829b004d1fee > "$sdk_root/licenses/android-sdk-license"
+          fi
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --install \
+            'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.1.12297006' 'cmake;3.22.1' </dev/null
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_root" "$sdk_root" >> "$GITHUB_ENV"
+      - name: Build and test the Android update package
+        working-directory: apps/mobile
+        env:
+          EXPO_NO_DOTENV: '1'
+          MUSTER_ANDROID_UPDATE_GITHUB_REPOSITORY: ${{ github.repository }}
+          MUSTER_ANDROID_UPDATE_URL: ''
+          MUSTER_ANDROID_BETA_UPDATE_URL: ''
+        run: |
+          npm ci --no-audit --no-fund
+          npm run prebuild -- --platform android
+          cd android
+          printf '\nandroid.buildTypes.release.signingConfig = null\n' >> app/build.gradle
+          for attempt in 1 2 3; do
+            build_log="$RUNNER_TEMP/muster-android-gradle.log"
+            if ./gradlew :android-updater:testReleaseUnitTest :app:assembleRelease --no-daemon --console=plain 2>&1 | tee "$build_log"; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]] ||
+               ! grep -Eq 'Plugin Repositories \(could not resolve|Could not (GET|HEAD|resolve|download)' "$build_log"; then
+              exit 1
+            fi
+            sleep "$((attempt * 5))"
+          done
+      - name: Sign and verify the APK and GitHub update manifest
+        env:
+          SIGNED_RELEASE: ${{ inputs.signed_release }}
+          ANDROID_CSC_LINK: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.ANDROID_CSC_LINK || '' }}
+          ANDROID_CSC_KEY_PASSWORD: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.ANDROID_CSC_KEY_PASSWORD || '' }}
+          MAC_CSC_LINK: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.MAC_CSC_LINK || '' }}
+          MAC_CSC_KEY_PASSWORD: ${{ inputs.signed_release && github.ref == 'refs/heads/main' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+        run: |
+          umask 077
+          signer_dir=$(mktemp -d "$RUNNER_TEMP/muster-android-signer.XXXXXX")
+          trap 'rm -f "$signer_dir/release.p12"; rmdir "$signer_dir"' EXIT
+          export MUSTER_ANDROID_KEYSTORE="$signer_dir/release.p12"
+          release_dir="$RUNNER_TEMP/android-release"
+          mkdir -p "$release_dir"
+          args=()
+          if [[ "$SIGNED_RELEASE" == true ]]; then
+            if [[ -n "$ANDROID_CSC_LINK" || -n "$ANDROID_CSC_KEY_PASSWORD" ]]; then
+              : "${ANDROID_CSC_LINK:?Configure the Android signing key}" "${ANDROID_CSC_KEY_PASSWORD:?Configure the Android signing password}"
+              encoded="$ANDROID_CSC_LINK"
+              export MUSTER_ANDROID_KEYSTORE_PASSWORD="$ANDROID_CSC_KEY_PASSWORD"
+            else
+              : "${MAC_CSC_LINK:?Configure the existing macOS signing key}" "${MAC_CSC_KEY_PASSWORD:?Configure the existing macOS signing password}"
+              encoded="$MAC_CSC_LINK"
+              export MUSTER_ANDROID_KEYSTORE_PASSWORD="$MAC_CSC_KEY_PASSWORD"
+            fi
+            printf '%s' "$encoded" | tr -d '[:space:]' | base64 --decode > "$MUSTER_ANDROID_KEYSTORE"
+            unset encoded ANDROID_CSC_LINK ANDROID_CSC_KEY_PASSWORD MAC_CSC_LINK MAC_CSC_KEY_PASSWORD
+          else
+            export MUSTER_ANDROID_KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+            export MUSTER_ANDROID_KEY_ALIAS=muster-ci
+            keytool -genkeypair -keystore "$MUSTER_ANDROID_KEYSTORE" -storetype PKCS12 \
+              -storepass:env MUSTER_ANDROID_KEYSTORE_PASSWORD -alias "$MUSTER_ANDROID_KEY_ALIAS" \
+              -dname 'CN=Muster Android CI Fixture' -keyalg RSA -keysize 2048 -validity 2
+            keytool -exportcert -rfc -keystore "$MUSTER_ANDROID_KEYSTORE" \
+              -storepass:env MUSTER_ANDROID_KEYSTORE_PASSWORD -alias "$MUSTER_ANDROID_KEY_ALIAS" \
+              -file "$release_dir/ci-test-certificate.pem"
+            args=("$release_dir/ci-test-certificate.pem")
+          fi
+          apk="$release_dir/Muster-Android-$MUSTER_MOBILE_VERSION_NAME.apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks "$MUSTER_ANDROID_KEYSTORE" --ks-type PKCS12 \
+            --ks-pass env:MUSTER_ANDROID_KEYSTORE_PASSWORD --v4-signing-enabled false \
+            --out "$apk" apps/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          node apps/mobile/scripts/android-github-release.mjs "$apk" "${args[@]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-release-package
+          path: ${{ runner.temp }}/android-release/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
   release-artifact:
     name: ${{ inputs.signed_release && 'release' || 'verification' }} / manifest
-    needs: [package, packaged-smoke]
+    needs: [package, packaged-smoke, package-android]
+    if: >-
+      !cancelled() && needs.package.result == 'success' && needs.packaged-smoke.result == 'success' &&
+      (needs.package-android.result == 'success' ||
+       (needs.package-android.result == 'skipped' && (github.event_name != 'workflow_dispatch' || inputs.desktop_only)))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -437,10 +571,20 @@ jobs:
             mkdir -p "$destination"
             tar -xf "$archive" -C "$destination"
           done
+      - uses: actions/download-artifact@v8
+        if: needs.package-android.result == 'success'
+        with:
+          name: android-release-package
+          path: release/android
       - name: Verify update metadata and stage publication assets
         env:
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          SIGNED_RELEASE: ${{ inputs.signed_release }}
+          MUSTER_ANDROID_VERSION_CODE: ${{ needs.package-android.outputs.version_code }}
         run: |
+          if [[ -n "$MUSTER_ANDROID_VERSION_CODE" && "$SIGNED_RELEASE" != true ]]; then
+            export MUSTER_ANDROID_VERIFICATION_CERTIFICATE="$PWD/release/android/ci-test-certificate.pem"
+          fi
           if [[ "$PUBLISH_RELEASE" == true ]]; then
             node scripts/verify-release-artifacts.mjs release --matrix --bundle "$RUNNER_TEMP/release-bundle"
           else

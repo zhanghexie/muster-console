@@ -47,7 +47,9 @@ function scopeOutputs(scopes, base = '') {
 
 export function selectCiTestScope({ eventName, event, head, cwd }) {
   if (eventName === 'workflow_dispatch') {
-    return scopeOutputs(event.inputs?.quality_only === 'true' ? all : ['desktop']);
+    const inputs = event.inputs ?? {};
+    if (inputs.quality_only === 'true') return scopeOutputs(all);
+    return scopeOutputs(inputs.desktop_only === 'true' ? ['desktop'] : ['desktop', 'mobile']);
   }
 
   const base = eventName === 'pull_request' ? event.pull_request?.base?.sha : event.before;

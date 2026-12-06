@@ -206,6 +206,49 @@ class UpdateNetworkTest {
     }
   }
 
+  @Test fun githubRedirectPreservesResumeHeadersAndVerifiesTheCompleteApk() = fixture { _, store ->
+    val github = URI("https://github.com/owner/repo/releases/download/v0.1.8/Muster-Android-0.1.8.apk")
+    val cdn = URI("https://release-assets.githubusercontent.com/releases/signed?token=fixture")
+    val redirected = DownloadResponse(302, mapOf("Location" to listOf(cdn.toString())), ByteArray(0))
+    val content = suffix(731)
+    val githubIdentity = ApkDownloadIdentity(release, github)
+    store.beginFull(githubIdentity, originalTag)
+    store.file.writeBytes(apk.copyOf(731))
+    val routes = mutableListOf<URI>()
+    downloadApk(github, store, release, {}, connect = { uri ->
+      routes.add(uri)
+      if (uri == github) redirected else content
+    }, githubAsset = true) {}
+    assertEquals(listOf(github, cdn), routes)
+    assertEquals(0, redirected.bodyReads)
+    for (request in listOf(redirected, content)) {
+      assertEquals("bytes=731-", request.getRequestProperty("Range"))
+      assertEquals(originalTag, request.getRequestProperty("If-Range"))
+      assertFalse(request.instanceFollowRedirects)
+    }
+    assertArrayEquals(apk, store.file.readBytes())
+  }
+
+  @Test fun rejectsOffHostDowngradeAndLegacyRedirectsBeforeMakingASecondRequest() = fixture { _, store ->
+    val github = URI("https://github.com/owner/repo/releases/download/v0.1.8/Muster-Android-0.1.8.apk")
+    for (location in listOf("https://release-assets.githubusercontent.com.attacker.test/apk",
+      "http://release-assets.githubusercontent.com/apk", "https://release-assets.githubusercontent.com:444/apk",
+      "https://name@release-assets.githubusercontent.com/apk", "/relative", "https://github.com/other/apk")) {
+      var requests = 0
+      val redirect = DownloadResponse(302, mapOf("Location" to listOf(location)), ByteArray(0))
+      assertThrows(UpdateRejected::class.java) {
+        downloadApk(github, store, release, {}, connect = { requests++; redirect }, githubAsset = true) {}
+      }
+      assertEquals(1, requests)
+      assertEquals(0, redirect.bodyReads)
+    }
+    val legacyRedirect = DownloadResponse(302,
+      mapOf("Location" to listOf("https://release-assets.githubusercontent.com/apk")), ByteArray(0))
+    var requests = 0
+    assertThrows(UpdateRejected::class.java) { downloadApk(url, store, release, {}, { requests++; legacyRedirect }) {} }
+    assertEquals(1, requests)
+  }
+
   private fun seed(store: PartialApkStore, offset: Int, tag: String, bytes: ByteArray = apk.copyOf(offset)) {
     store.begin(identity)
     store.beginFull(identity, tag)

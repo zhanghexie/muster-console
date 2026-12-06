@@ -67,7 +67,7 @@ function immutableApkPath({ versionCode, sha256: digest }) {
   return `/android/muster-${versionCode}-${digest}.apk`;
 }
 
-function parseCertificate(bytes) {
+export function parseCertificate(bytes) {
   const cert = new X509Certificate(bytes);
   if (cert.publicKey.asymmetricKeyType !== 'rsa' || cert.publicKey.asymmetricKeyDetails.modulusLength < 2048 ||
       /^CN=Android Debug$/mi.test(cert.subject)) {
@@ -299,6 +299,7 @@ export function directBuildEnvironment(plan, trust, env, offline) {
   return {
     ...env, EXPO_NO_DOTENV: '1',
     ...(offline ? { EXPO_OFFLINE: '1' } : {}),
+    MUSTER_ANDROID_UPDATE_GITHUB_REPOSITORY: '',
     MUSTER_ANDROID_UPDATE_URL: stableUrl.href,
     MUSTER_ANDROID_BETA_UPDATE_URL: betaUrl?.href ?? '',
     MUSTER_ANDROID_VERSION_CODE: String(plan.versionCode),
