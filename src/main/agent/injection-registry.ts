@@ -124,7 +124,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'worker.turn-prefix.session-harness-handoff', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '桌面用户在当前会话切换 Harness 时，宿主为新的原生会话准备交接文档与有界近期对话。交接信息随下一条适用输入投递，并按原生回执登记。src/main/handover/documents.ts + src/main/agentSession/host/connection.ts。' },
   { id: 'scheduler.system.delegation', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
-    note: '交互调度按本轮工具面接收分工说明。问答、初查、验收和合入由调度处理，实施派 Worker；用户明确亲自执行仅对该轮生效，只读/计划阶段继续遵守范围。src/main/agent/providers/modeExtension.ts。' },
+    note: '交互调度每轮接收优先派 Worker 的说明，自定义正文同样生效。普通模式使用已注册工具，明确要求亲自执行时切换本轮指导；只读和计划模式按各自范围调用工具。src/main/agent/providers/modeExtension.ts。' },
   { id: 'scheduler.system.worker-routing', target: 'scheduler', channel: 'system', mode: 'conditional', survivesCompact: true,
     note: '开放创建 Worker 工具时，在动态 system 段加入当前工作区的有界档位摘要，包括 ID、类别、名称、适用说明和启用候选数，以及选档和精确引用用法。src/main/agent/providers/workerRoutingExtension.ts。' },
   { id: 'both.turn-prefix.worker-model-reference', target: 'both', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,

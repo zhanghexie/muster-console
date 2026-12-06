@@ -32,7 +32,7 @@ export function isSchedulerImplementationAction(tool: string, input: Record<stri
 }
 
 export const DELEGATION_GUIDANCE =
-  'Answer questions directly. Use brief targeted reads to scope work. Delegate implementation, reproduction, test runs and multi-step investigation with host.sessions.create; send follow-ups to the existing Worker via host.mail.send. Report dispatched or queued only after a receipt. Review evidence and integrate with the host tools. For immediate containment, use the dedicated interrupt or cancel action. A desktop user can request direct implementation for one turn with “亲自执行：<task>” or “Execute personally: <task>”.';
+  'Answer questions directly. Use brief targeted reads to scope work. Delegate implementation, reproduction, test runs and multi-step investigation by default with host.sessions.create; send follow-ups to the existing Worker via host.mail.send. Report dispatched or queued only after a receipt. Review evidence and integrate with the host tools. For immediate containment, use the dedicated interrupt or cancel action. A desktop user can request direct implementation for one turn with “亲自执行：<task>” or “Execute personally: <task>”.';
 
 export const DIRECT_EXECUTION_GUIDANCE =
   'The desktop user explicitly requested that you personally carry out this turn’s task. Use the tools needed for that task and respect its scope.';

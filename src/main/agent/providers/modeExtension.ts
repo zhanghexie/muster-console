@@ -103,7 +103,7 @@ export class ModeController {
     this.applyTools?.();
   }
 
-  /** 开始执行计划：置 executing、恢复工具集，返回执行 prompt（走 orchestrator.send） */
+  /** 开始执行计划：置 executing、刷新工具集，返回执行 prompt（走 orchestrator.send） */
   executePlan(): string | null {
     if (this.mode !== 'plan' || this.executing || this.planSteps.length === 0) return null;
     this.executing = true;
@@ -165,14 +165,15 @@ export function createModeExtensionFactory(
     /** ask / plan（非执行态）都进入只读工具集：禁 edit/write */
     const readonlyActive = (): boolean =>
       controller.mode === 'ask' || (controller.mode === 'plan' && !controller.executing);
-    const delegationActive = (): boolean => role === 'scheduler' && (!directRequest || readonlyActive());
+    const restrictImplementation = (): boolean =>
+      role === 'scheduler' && controller.mode !== 'default' && (!directRequest || readonlyActive());
 
     const applyTools = (): void => {
       const active = api.getActiveTools();
       const availableNames = new Set([...active, ...filteredTools]);
       const available = [...new Set([...orderBeforeFiltering.filter(name => availableNames.has(name)), ...availableNames])];
       const hidden = (name: string): boolean => (readonlyActive() && READONLY_DISABLED_TOOLS.has(name)) ||
-        (delegationActive() && isSchedulerImplementationTool(name));
+        (restrictImplementation() && isSchedulerImplementationTool(name));
       filteredTools = available.filter(hidden);
       orderBeforeFiltering = filteredTools.length ? available : [];
       const selected = available.filter(name => !hidden(name));
@@ -188,7 +189,7 @@ export function createModeExtensionFactory(
 
     // 会话建立/恢复时若已在只读类模式（ask/plan），立即收掉写工具
     api.on('session_start', () => {
-      if (readonlyActive() || delegationActive()) applyTools();
+      if (readonlyActive() || restrictImplementation()) applyTools();
     });
 
     // 只读类模式：bash 仅放行只读白名单（powershell 同判——无 Git Bash 时 driver 会
@@ -196,11 +197,11 @@ export function createModeExtensionFactory(
     api.on('tool_call', async (raw: never) => {
       const event = raw as ToolCallEvent;
       const tool = String(event.toolName ?? '');
-      if (delegationActive() && (isSchedulerImplementationTool(tool) ||
+      if (restrictImplementation() && (isSchedulerImplementationTool(tool) ||
           isSchedulerImplementationAction(tool, event.input))) {
         return { block: true, reason: 'Delegate this implementation to a Worker with host.sessions.create, or send the follow-up using host.mail.send.' };
       }
-      if ((readonlyActive() || delegationActive()) && (tool === 'bash' || tool === 'powershell')) {
+      if ((readonlyActive() || restrictImplementation()) && (tool === 'bash' || tool === 'powershell')) {
         const command = String(event.input?.command ?? '');
         if (!isReadOnlyShellCommand(command)) {
           return {
@@ -251,7 +252,7 @@ export function createModeExtensionFactory(
         const result: BeforeAgentStartResult = {
           message: {
             customType: 'agent-mode-context',
-            content: delegationActive()
+            content: restrictImplementation()
               ? `[EXECUTING PLAN]\n剩余步骤：\n${remaining}\n将实施步骤派给 Worker，收到并核实交付后用 [DONE:n] 标记。`
               : `[EXECUTING PLAN - 已授权完整工具]\n剩余步骤：\n${remaining}\n按顺序执行，完成后用 [DONE:n] 标记。`,
             display: false
