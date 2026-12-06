@@ -18,7 +18,8 @@ const testInfrastructure = [
   '.github/workflows/release-quality.yml',
   'scripts/ci-test-scope.mjs',
   'scripts/ci-test-scope.test.mjs',
-  'scripts/github-release-api.mjs'
+  'scripts/github-release-api.mjs',
+  'scripts/release-build-retry.mjs'
 ];
 
 export function testScopesForPath(file) {

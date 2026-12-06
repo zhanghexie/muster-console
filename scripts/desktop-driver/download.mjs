@@ -1,5 +1,7 @@
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { retryDownload } from '../release-build-retry.mjs';
 
 const DOWNLOAD_HOSTS = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 
@@ -26,7 +28,9 @@ export async function downloadPinned(asset, target, fetchImpl = globalThis.fetch
       await response.body?.cancel();
       url = new URL(location, url);
     }
-    if (response.status !== 200 || !response.body) throw new Error(`Driver download failed with HTTP ${response.status}`);
+    if (response.status !== 200 || !response.body) {
+      throw Object.assign(new Error(`Driver download failed with HTTP ${response.status}`), { status: response.status });
+    }
     const header = response.headers.get('content-length');
     if (header !== null && (!/^\d+$/.test(header) || Number(header) !== asset.size)) throw new Error('Driver download length does not match the pinned release');
     const hash = createHash('sha256');
@@ -43,10 +47,20 @@ export async function downloadPinned(asset, target, fetchImpl = globalThis.fetch
     } finally { fs.closeSync(output); }
     if (size !== asset.size || hash.digest('hex') !== asset.sha256) throw new Error('Driver download does not match the pinned SHA-256');
   } catch (error) {
-    if (controller.signal.aborted) throw new Error('Driver download timed out', { cause: error });
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error('Driver download timed out', { cause: error }), { code: 'ETIMEDOUT' });
+    }
     throw error;
   } finally {
     clearTimeout(timer);
     try { await response?.body?.cancel(); } catch { /* A consumed body is already closed. */ }
   }
+}
+
+export function downloadDriverInScratch(asset, scratch, { download = downloadPinned, pause } = {}) {
+  return retryDownload(async attempt => {
+    const archive = path.join(scratch, `${attempt}-${asset.name}`);
+    await download(asset, archive);
+    return archive;
+  }, 'pinned desktop driver', pause);
 }

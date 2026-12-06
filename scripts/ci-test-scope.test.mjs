@@ -24,6 +24,7 @@ test('each target follows its code, dependencies, and test inputs', () => {
     'src/renderer/src/assets/workspaces/development.webp': ['desktop', 'mobile'],
     'packages/mobile-protocol/wire.ts': ['desktop', 'mobile', 'signaling'],
     '.github/workflows/release-desktop-target.yml': ['desktop', 'mobile', 'signaling'],
+    'scripts/release-build-retry.mjs': ['desktop', 'mobile', 'signaling'],
     '.github/workflows/release-quality.yml': ['desktop', 'mobile', 'signaling'],
     'docs/features/testing.md': [],
     'apps/mobile/README.md': [],

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DRIVER_COMMIT, DRIVER_VERSION, resolveAsset, supportedTargets } from './catalog.mjs';
 import { extractVerifiedArchive, verifyBundle, hashFile } from './archive.mjs';
-import { downloadPinned } from './download.mjs';
+import { downloadDriverInScratch } from './download.mjs';
 import { assertUnlinkedDirectory, outputLocation, directoryIdentity, cleanupOwnedScratch, publishContents } from './cache.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -85,14 +85,15 @@ export async function prepareDriver({ output, platform = process.platform, arch 
   catch (error) { throw new Error(`Cannot identify new scratch directory; preserved at ${scratch}: ${error.message}`, { cause: error }); }
   let published = false, failure;
   try {
-    const archive = path.join(scratch, asset.name), contents = path.join(scratch, 'contents');
+    let archive = path.join(scratch, asset.name);
+    const contents = path.join(scratch, 'contents');
     fs.mkdirSync(contents, { mode: 0o700 });
     if (archivePath !== undefined) {
       if (typeof archivePath !== 'string' || !path.isAbsolute(archivePath)) throw new Error('Archive must be an absolute file path');
       const stat = fs.lstatSync(archivePath);
       if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Archive must be a regular file, not a link');
       fs.copyFileSync(archivePath, archive, fs.constants.COPYFILE_EXCL);
-    } else await downloadPinned(asset, archive);
+    } else archive = await downloadDriverInScratch(asset, scratch);
     await extractVerifiedArchive(archive, path.join(contents, 'driver'), asset, path.join(scratch, 'unpacked.tar'));
     copyNotices(path.join(contents, 'notices'));
     await verifyNotices(path.join(contents, 'notices'));

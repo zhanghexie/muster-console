@@ -127,7 +127,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - run: node scripts/release-build-retry.mjs npm-ci
       - name: Install Playwright Chromium and system dependencies
         if: runner.os == 'Linux'
         run: npx playwright install --with-deps --only-shell chromium
@@ -172,7 +172,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/mobile/package-lock.json
-      - run: npm ci
+      - run: node ../../scripts/release-build-retry.mjs npm-ci
       - run: npm test
       - run: npm run typecheck
       - uses: actions/setup-java@v6
@@ -199,7 +199,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: apps/mobile-signaling/package-lock.json
-      - run: npm ci
+      - run: node ../../scripts/release-build-retry.mjs npm-ci
       - run: npm test
       - run: npm run check
 
@@ -221,26 +221,31 @@ jobs:
             # The pinned Electron node-gyp recognizes Visual Studio 2022.
             os: windows-2022
             args: --win nsis
+            app_dir: win-unpacked
             driver_cache: win-x64
           - name: macos-x64
             os: macos-15-intel
             args: --mac dmg zip --x64
+            app_dir: mac
             driver_cache: mac-x64
             verification_args: -c.mac.identity=- -c.mac.hardenedRuntime=false
           - name: macos-arm64
             os: macos-15
             args: --mac dmg zip --arm64
+            app_dir: mac-arm64
             driver_cache: mac-arm64
             verification_args: -c.mac.identity=- -c.mac.hardenedRuntime=false
           - name: linux
             os: ubuntu-24.04
             args: --linux AppImage deb
+            app_dir: linux-unpacked
             driver_cache: linux-x64
     uses: ./.github/workflows/release-desktop-target.yml
     with:
       target: ${{ matrix.name }}
       os: ${{ matrix.os }}
       args: ${{ matrix.args }}
+      app_dir: ${{ matrix.app_dir }}
       driver_cache: ${{ matrix.driver_cache }}
       verification_args: ${{ matrix.verification_args || '' }}
       signed_release: ${{ inputs.signed_release == true }}
@@ -316,7 +321,7 @@ jobs:
           MUSTER_ANDROID_UPDATE_URL: ''
           MUSTER_ANDROID_BETA_UPDATE_URL: ''
         run: |
-          npm ci --no-audit --no-fund
+          node ../../scripts/release-build-retry.mjs npm-ci --no-audit --no-fund
           npm run prebuild -- --platform android
           cd android
           printf '\nandroid.buildTypes.release.signingConfig = null\n' >> app/build.gradle
@@ -400,19 +405,16 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - run: node scripts/release-build-retry.mjs npm-ci
       - uses: actions/download-artifact@v8
         with:
-          pattern: packaged-*
+          pattern: release-input-*
           path: artifacts
-          merge-multiple: true
-      - name: Extract each target before assembling the update feed
+      - name: Stage installer files by target
         run: |
-          for archive in artifacts/packaged-*.tar; do
-            target="$(basename "$archive" .tar)"
-            destination="release/${target#packaged-}"
-            mkdir -p "$destination"
-            tar -xf "$archive" -C "$destination"
+          mkdir -p release
+          for target in windows macos-x64 macos-arm64 linux; do
+            mv "artifacts/release-input-$target" "release/$target"
           done
       - uses: actions/download-artifact@v8
         if: needs.package-android.result == 'success'

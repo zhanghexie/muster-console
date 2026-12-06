@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { buildMacReleaseInstallers } from './release-build-retry.mjs';
 
 const developerIdPrefix = 'Developer ID Application: ';
 const certificateHash = /^[A-Fa-f0-9]{40}$/;
@@ -233,7 +234,7 @@ export default async function verifyLocalMacSigning({ appOutDir, packager }) {
   }
 }
 
-function buildMac(args) {
+async function buildMac(args) {
   if (process.platform !== 'darwin') throw new Error('Local macOS packaging requires macOS.');
   const signing = selectMacSigning(process.env, keychain => execFileSync('/usr/bin/security',
     ['find-identity', '-v', '-p', 'codesigning', ...(keychain ? [keychain] : [])], { encoding: 'utf8', timeout: 10_000 }));
@@ -248,11 +249,17 @@ function buildMac(args) {
   const signingEnv = macSigningEnvironment(process.env);
   const cleanup = prepareSelfSignedKeychain(signingEnv);
   try {
-    const result = spawnSync(process.execPath, [require.resolve('electron-builder/cli.js'), ...targets, '--publish', 'never',
+    const builderArgs = [require.resolve('electron-builder/cli.js'), ...targets, '--publish', 'never',
       '-c.forceCodeSigning=true', '-c.mac.type=distribution', '-c.mac.notarize=false', '-c.afterSign=./scripts/build-mac.mjs',
       '-c.mac.sign=./scripts/build-mac.mjs',
       ...(signing.identity ? [`-c.mac.identity=${signing.identity}`] : []),
-      `-c.mac.hardenedRuntime=${signing.mode !== 'ad-hoc'}`], { env: signingEnv, stdio: 'inherit' });
+      `-c.mac.hardenedRuntime=${signing.mode !== 'ad-hoc'}`];
+    const app = process.env.MUSTER_RELEASE_MAC_APP;
+    if (app) {
+      process.exitCode = await buildMacReleaseInstallers(builderArgs, { env: signingEnv, app });
+      return;
+    }
+    const result = spawnSync(process.execPath, builderArgs, { env: signingEnv, stdio: 'inherit' });
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
   } finally {
@@ -261,6 +268,6 @@ function buildMac(args) {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  try { buildMac(process.argv.slice(2)); }
+  try { await buildMac(process.argv.slice(2)); }
   catch (error) { console.error(`[mac package] ${error.message}`); process.exitCode = 1; }
 }
