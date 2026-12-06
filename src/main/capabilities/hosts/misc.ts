@@ -34,14 +34,6 @@ async function askScheduler(ctx: AppContext, args: unknown): Promise<unknown> {
   });
 }
 
-function resolveNotifyText(args: UiNotifyArgs): string {
-  if (args.text?.trim()) return args.text.trim();
-  const name = args.sessionName?.trim() || t('会话');
-  if (args.lifecycle) return formatNotifyText(name, args.lifecycle);
-  if (args.label?.trim()) return formatNotifyText(name, args.label.trim());
-  return name;
-}
-
 function resolveUpdateKey(args: UiNotifyArgs, sessionId: string): string | undefined {
   if (args.updateKey?.trim()) return args.updateKey.trim();
   if (!args.update) return undefined;
@@ -54,6 +46,9 @@ export const uiHost = {
   // Internal scheduler implementation; Worker questioning binds to its own channel.
   'host.ask': askScheduler,
   'ui.notify': (ctx: AppContext, args: UiNotifyArgs) => {
+    const label = args.label?.trim();
+    const text = args.text?.trim();
+    if (!text && !label && !args.lifecycle) throw new Error(t('ui.notify 需要非空 text、label 或 lifecycle'));
     let sessionId = args.sessionId?.trim() || '';
     let filled: UiNotifyLocate = { ...args, sessionId };
     if (sessionId) {
@@ -86,20 +81,19 @@ export const uiHost = {
     }
     const merged: UiNotifyArgs = { ...args, workspaceId, sessionName, sessionId };
     const updateKey = resolveUpdateKey(merged, sessionId);
-    const text = resolveNotifyText(merged);
-    const item = ctx.notify.push({
+    const { item, updated } = ctx.notify.pushWithReceipt({
       workspaceId,
       sessionId,
       sessionName,
       lifecycle: args.lifecycle,
-      label: args.label?.trim() || undefined,
-      text,
+      label: label || undefined,
+      text: text || formatNotifyText(sessionName, args.lifecycle ?? label!),
       update: !!args.update && !!updateKey,
       updateKey,
       // Agent 主动通知 = 人需要知晓：弹桌面（emit 单路负责，不在这里二次弹）
       toast: true
     });
-    return { notified: true, id: item.id, updated: !!args.update && !!updateKey };
+    return { notified: true, id: item.id, updated, text: item.text };
   },
 
   'ui.confirm': async (ctx: AppContext, args: { title: string; detail?: string }) => {

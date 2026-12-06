@@ -26,7 +26,7 @@ export const EVENT_TEXT_MAX = 500;
 
 export { CUSTOM_EVENT_KIND_PREFIX, isCustomEventKind };
 
-export type EventRegStatus = 'pending' | 'approved' | 'rejected';
+export type EventRegStatus = 'pending' | 'approved' | 'rejected' | 'retired';
 
 export type EventReviewerRole = 'human' | 'scheduler';
 
@@ -44,6 +44,8 @@ export interface EventRegistration {
   reviewedAt?: number;
   reviewedBy?: EventReviewerRole;
   reviewerSessionId?: string;
+  retiredAt?: number;
+  retiredBy?: string;
   workspaceId?: string;
 }
 
@@ -65,7 +67,7 @@ export type EventEmitAuth =
 
 export type EventEmitSkipReason = 'debounce' | 'emitter_limit';
 
-export function customEventKind(id: string): string {
+export function customEventKind(id: string): `event.${string}` {
   return `${CUSTOM_EVENT_KIND_PREFIX}${id}`;
 }
 
@@ -231,7 +233,7 @@ export function isEventRegistrationShape(v: unknown): v is EventRegistration {
     typeof e.id === 'string' &&
     typeof e.description === 'string' &&
     typeof e.why === 'string' &&
-    (e.status === 'pending' || e.status === 'approved' || e.status === 'rejected') &&
+    (e.status === 'pending' || e.status === 'approved' || e.status === 'rejected' || e.status === 'retired') &&
     typeof e.proposerSessionId === 'string' &&
     Array.isArray(e.emitters) &&
     typeof e.createdAt === 'number'

@@ -377,6 +377,7 @@ async function sendInner(
   // finishTurn），await 它不传错误、只剩拖住回执一个效果（队列派发同款 void）。
   void startTurn(host, entry, { text: trimmed, images: imgs, userText: userMsg && !userMsg.host && !userMsg.source ? trimmed : undefined,
     desktopUserInstruction: !opts?.fromInject && !!userMsg && !userMsg.host && !userMsg.source, userMessageId: userMsg?.id ?? (opts?.host ? opts.messageId : undefined),
+    hostInput: opts?.host === true,
     ...(opts?.workflowAssistantMessageId ? { workflowAssistantMessageId: opts.workflowAssistantMessageId } : {}),
     ...(opts?.host && opts.desktopContinuation ? { desktopContinuation: opts.desktopContinuation } : {}) }).catch(() => {});
   return { ok: true };

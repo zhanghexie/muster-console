@@ -41,4 +41,12 @@ export const FEEDBACK_TOOL_DEFS: ToolDef[] = [{
       required: ['kind', 'title']
     } } }, required: ['checkId', 'items']
   }
+}, {
+  name: 'feedback.withdraw',
+  summary: 'Withdraw your own pending feedback draft',
+  description: 'Withdraw a local draft created by the calling session if it is still pending and has not entered human review. Use the id and revision returned by feedback.propose or feedback.history. Cannot delete an Issue.',
+  dangerous: false,
+  parameters: { type: 'object', additionalProperties: false, properties: {
+    id: { type: 'string', minLength: 1 }, revision: { type: 'integer', minimum: 1 }
+  }, required: ['id', 'revision'] }
 }];

@@ -2,7 +2,7 @@
 name: muster-extensions
 description: Product and runtime guide for inspecting, authoring, publishing, and invoking current workbench extensions.
 x-muster-skill: extensions
-x-muster-version: 0.2.11
+x-muster-version: 0.2.13
 ---
 
 
@@ -15,12 +15,14 @@ Use `host.extensions.run({ action, params })` for extension operations. The host
 | action | params | purpose |
 |---|---|---|
 | `inspect` | `{}` | Inspect the current workspace, project, source root, management root, and project binding |
-| `list` | `{}` | List extensions, scopes, activation state and fingerprints |
+| `list` | `{id?, scope?, offset?, limit?}` | List compact extension summaries with activation and fingerprints. `limit` defaults to 20 and accepts 1–50. Follow `nextOffset` with the same filters. |
 | `bindProject` | `{mappingKey, expectedRootId?}` | Bind a local mapping key to the selected source root |
 | `create` | `{id, scope, mappingKey?, expectedFingerprint?}` | Create a draft owned by the current caller; `scope` is `global` or `project` |
 | `write` | `{draftId, path, text}` or `{draftId, path, base64}` | Write one file into a draft |
 | `removeFile` | `{draftId, path}` | Remove one draft file |
-| `submit` | `{draftId}` | Validate and publish a complete draft locally |
+| `discardDraft` | `{draftId}` | Remove this caller's draft files. |
+| `submit` | `{draftId}` | Validate and publish a complete draft locally. A global package or update requires confirmation of its fingerprint in the desktop app. |
+| `uninstall` | `{id, expectedFingerprint}` | Request desktop confirmation to move an inactive local global package to the system trash. Use `list` to obtain the fingerprint. |
 
 Call `inspect` before creating or binding a project extension. When updating an existing extension, obtain its current fingerprint from `list` and use the host's expected fingerprint field. Global extensions are visible across workspaces but their data remains workspace-scoped; project extensions are visible only for the bound project.
 
@@ -34,11 +36,30 @@ Call `inspect` before creating or binding a project extension. When updating an 
 
 The normal publishing sequence is `create` → repeated `write` → `submit` → check for `status: published` and the installed fingerprint. Toolbar commands are launched from the toolbar. Use the sidebar DomainRuntime for domain commands. If publication returns `stale`, reopen from the latest listed fingerprint and reapply the edit. Write the complete manifest, panel, domain entry, and runtime files before submitting. Include Agent resources when declared.
 
-The host validates the manifest, declared entrypoints and source syntax, then publishes the captured package using its fingerprint and installation baseline. Correct validation errors in the draft before submitting again. Keep workspace activation and declared permissions in place, and use the draft actions for edits.
+The host validates the manifest, declared entrypoints and source syntax, then applies the installation baseline. The desktop user confirms the exact package fingerprint for global installations and updates. `cancelled` keeps the draft available for edits. Use `discardDraft` for abandoned edits or after publishing to reclaim draft space. Turn a local global extension off in every workspace before `uninstall`. Use Extension Center to uninstall its releases.
+
+Check `scope`, `fingerprint` and `confirmation` in the `submit` receipt. `user-confirmed` and `approvalId` identify the desktop approval for that exact global package, including in automatic Worker permission mode. Project packages return `not-required`. A cancelled global submission returns `not-obtained`. An early stale global submission can return `not-requested`.
 
 Before `submit`, check the complete file list and each declared entrypoint. Include required runtime assets. Leave out local `.env` files, real credentials, personal data, and debug dumps. Host validation checks the package contract and JavaScript syntax. Verify the installed extension's main flow and one relevant refusal path using test data, such as canceling a file selection or rejecting a path outside the bound project. Confirm that the refused action sends no request and changes no data.
 
 The manifest `version` is a package release marker. It is not a runtime API switch. Use the current contract and do not add old SDK fallbacks, legacy manifest branches, or parallel “new/old” host protocols.
+
+## Package manifest
+
+Put `extension.json` in the package root. The `id` must match the draft's package ID. This example declares a minimal global sidebar. Supply both referenced files in the draft.
+
+```json
+{
+  "id": "example-panel",
+  "name": "Example Panel",
+  "scope": "global",
+  "surface": { "kind": "sidebar", "entry": "ui/panel.html" },
+  "domain": { "entry": "domain.mjs", "queries": [], "commands": [], "events": [] },
+  "permissions": []
+}
+```
+
+For `scope: "project"`, set `project` to the binding returned by `create` (`{ "kind": "relative", "path": "." }` for the project root or `{ "kind": "mapped", "key": "my-project" }` for a local mapping). A toolbar uses `surface: { "kind": "toolbar", "command": "open" }`, `commands: [{ "id": "open", "title": "Open", "handler": "open" }]` and `commandEntry: "commands.mjs"`. Declare `domain` and `agent` on sidebar packages only. Entry paths are package-relative.
 
 ## Panel and domain rules
 

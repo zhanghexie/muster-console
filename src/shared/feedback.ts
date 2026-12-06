@@ -45,7 +45,7 @@ export interface FeedbackCredentialStatus { configured: boolean }
 
 export interface FeedbackMatch { id: string; title: string; status: string; url?: string; exact: boolean; source: 'local' | 'remote' }
 export interface FeedbackReview { reviewId: string; revision: number; matches: FeedbackMatch[]; body: string; copyBody?: boolean }
-export interface FeedbackProposalResult { id: string; title: string; disposition: 'created' | 'existing'; matches: FeedbackMatch[] }
+export interface FeedbackProposalResult { id: string; revision: number; title: string; disposition: 'created' | 'existing'; matches: FeedbackMatch[] }
 export interface FeedbackHistoryItem {
   id: string;
   source: 'local' | 'remote';
@@ -61,6 +61,7 @@ export interface FeedbackHistoryPage {
   checkId: string;
   items: FeedbackHistoryItem[];
   hasMore: boolean;
+  exhausted: boolean;
   remoteAvailable: boolean;
   remoteError?: string;
 }

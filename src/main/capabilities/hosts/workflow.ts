@@ -71,10 +71,10 @@ export const workflowHost = {
   'workflow.validate': (ctx: AppContext, args: { name?: string; workspaceId?: string }) =>
     requireScheduler().validate(wsOf(ctx, args?.workspaceId), str(args?.name)),
 
-  'workflow.start': async (ctx: AppContext, args: { name?: string; args?: unknown; workspaceId?: string }) => {
+  'workflow.start': async (ctx: AppContext, args: { name?: string; args?: unknown; workspaceId?: string }, opts?: { signal?: AbortSignal }) => {
     const rt = requireScheduler();
     const params = args?.args && typeof args.args === 'object' && !Array.isArray(args.args) ? (args.args as Record<string, unknown>) : {};
-    const rec = await rt.startRun(wsOf(ctx, args?.workspaceId), str(args?.name), params);
+    const rec = await rt.startRun(wsOf(ctx, args?.workspaceId), str(args?.name), params, { signal: opts?.signal });
     return { ...describeWorkflowRun(rec, Date.now(), { logTail: 0 }), note: t('已启动；进度与待答问题会以编排事件送来，不必轮询') };
   },
 

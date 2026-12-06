@@ -44,6 +44,8 @@ Worker 协议里的 `ui.setBubble` 已废弃（shellApi 返回 400 并指向 pha
 - `toast`（默认 false）：弹桌面系统 toast。标题=`工区名 · 会话名`（构造时注入 workspace 查找回调，复用 `resolveDesktopNotifyPayload`，emoji 头像进标题、data: 头像进 icon）。**这是唯一的可见出口**——没带 `toast` 的 push 只记账（供去重与 `notify:list` 调试），用户看不到。
 - `update` + `updateKey`：同键原地替换账本条目（状态翻转不堆历史），替换后照常按 `toast` 旗标弹。
 
+`host.ui.notify` 要求非空 `text`、`label` 或 `lifecycle`。用标签或生命周期生成的实际通知文案随 `text` 回传。仅替换了既有同键条目时返回 `updated:true`。
+
 `notify:list` IPC（preload `api.notify.list`）保留为只读调试口（e2e 用它验证去重/同键条目）；`notify:clear` 已随「清空」按钮移除。
 
 `notify:toast` IPC（preload `api.notify.toast`，2026-10-20 起）：渲染层失败/被拒提示的入口——输入框上方 hint 条移除后，输入区（composer，`composerNotice.ts`）的错误/被拒/回落统一从这里弹 toast，成功确认不再提示。入参 `{ text, workspaceId?, label? }`；composer 侧**不传** workspaceId（其 `workspaceId` prop 可能是会话 id 兜底），主进程按 `activeWorkspaceId` 归组，合成 `sessionId=notify:composer:<workspaceId>`（`notify:` 前缀=点击只切工作区不选会话）。

@@ -4,31 +4,34 @@ import type { AppContext } from '../context';
 import { runOutsideAgentScope } from '../agent/agentScope';
 import { deliverAgentMessage, readAgentLedgerFor } from '../messages/deliver';
 import { isAgentMessageTargetEnded } from '../../shared/agentMessage';
-import { isOrchestratorSessionId, listAliveAwarenessSessionIds, parseOrchestratorWorkspaceId, type RuntimeFact } from '../../shared/runtimeFacts';
+import { isCustomEventKind, isOrchestratorSessionId, listAliveAwarenessSessionIds, parseOrchestratorWorkspaceId, type RuntimeFact } from '../../shared/runtimeFacts';
 import { decideSubscribeDelivery, isSuppressedFactKind, matchSubscriptions } from '../../shared/runtimeFactsSubscribe';
 import { decidePolicyAction } from '../../shared/subscriptionPolicy';
 import { getSubscriptionPolicyStore } from '../orchestrator/subscriptionPolicyStore';
 import { controlRootFor } from '../workspacePaths';
 
-export interface FactDispatchResult { delivered: number; skipped: number; }
+export interface FactDispatchResult { delivered: number; skipped: number; retainedEventIds?: Map<string, string>; }
 const chains = new WeakMap<AppContext, Promise<unknown>>();
 export function dispatchRuntimeFacts(ctx: AppContext, facts: RuntimeFact[], opts?: { now?: number; debounceMs?: number; hourlyLimit?: number }): Promise<FactDispatchResult> {
   // 事件面收敛（noticeScope 防回声窗已废除）：activity/lifecycle 常规翻转只进查询面，
   // 不再对订阅方保存事件邮件；「需要你 / 停滞」等有意义事件照常投递。
   const filtered = facts.filter(f => !isSuppressedFactKind(f.kind));
+  const retainedEventIds = new Map<string, string>();
   for (const fact of filtered) {
     if (!ctx.eventRouter || !fact.workspaceId) continue;
     const payload = JSON.stringify(fact);
     // liveFactId is stable for the current field. The event log needs a stable
     // id for the exact occurrence so a changed field becomes a new event.
     const occurrenceId = createHash('sha256').update(payload).digest('hex');
-    ctx.eventRouter.publish({ source: 'fact', deliveryId: `${fact.workspaceId}:${fact.id}:${occurrenceId}`, type: fact.kind, scope: fact.sessionId ?? '',
+    const published = ctx.eventRouter.publish({ source: 'fact', deliveryId: `${fact.workspaceId}:${fact.id}:${occurrenceId}`, type: fact.kind, scope: fact.sessionId ?? '',
       workspaceId: fact.workspaceId, receivedAt: fact.ts, summary: fact.summary.slice(0, 1000), payload });
+    if (isCustomEventKind(fact.kind)) retainedEventIds.set(fact.id, published.event.id);
   }
   const prior = chains.get(ctx) ?? Promise.resolve();
   const job = prior.catch(() => {}).then(() => deliverFacts(ctx, filtered, opts));
   chains.set(ctx, job); void job.finally(() => { if (chains.get(ctx) === job) chains.delete(ctx); }).catch(() => {});
-  return job;
+  if (!retainedEventIds.size) return job;
+  return job.then(delivery => ({ ...delivery, retainedEventIds }));
 }
 
 async function deliverFacts(ctx: AppContext, facts: RuntimeFact[], opts?: { now?: number; debounceMs?: number; hourlyLimit?: number }): Promise<FactDispatchResult> {

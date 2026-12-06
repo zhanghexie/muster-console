@@ -92,7 +92,8 @@ const STATUS: HostToolMeta[] = [
 const FEEDBACK: HostToolMeta[] = [
   def('feedback.propose', 'feedback', 'status', ALL_PRESETS, ACTOR),
   def('feedback.history', 'feedback', 'read', ALL_PRESETS, ACTOR),
-  def('feedback.assess', 'feedback', 'status', ALL_PRESETS, ACTOR)
+  def('feedback.assess', 'feedback', 'status', ALL_PRESETS, ACTOR),
+  def('feedback.withdraw', 'feedback', 'status', ALL_PRESETS, ACTOR)
 ];
 
 const OBSERVE: HostToolMeta[] = [
@@ -140,6 +141,7 @@ const OBSERVE: HostToolMeta[] = [
     argsHint: 'id, description, why',
     ...ACTOR
   }),
+  def('events.retire', 'observe', 'edit', ALL_PRESETS, ACTOR),
   def('events.emit', 'observe', 'status', ALL_PRESETS, {
     argsHint: 'id, summary?, data?, paths?',
     ...ACTOR
@@ -220,7 +222,7 @@ const BROWSER: HostToolMeta[] = [
 // internal so project identity is never supplied by model arguments.
 const EXTENSIONS: HostToolMeta[] = [
   ...['extensions.inspect', 'extensions.list', 'extensions.tools'].map(id => def(id, 'extensions', 'read', NO_PRESETS, ACTOR)),
-  ...['extensions.bindProject', 'extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.submit'].map(id => def(id, 'extensions', 'edit', NO_PRESETS, ACTOR)),
+  ...['extensions.bindProject', 'extensions.create', 'extensions.write', 'extensions.removeFile', 'extensions.discardDraft', 'extensions.submit', 'extensions.uninstall'].map(id => def(id, 'extensions', 'edit', NO_PRESETS, ACTOR)),
   def('extensions.invokeTool', 'extensions', 'shell', NO_PRESETS, ACTOR),
   def('extensions.run', 'extensions', 'shell', ALL_PRESETS, ACTOR)
 ];
@@ -287,7 +289,7 @@ const BGTASKS: HostToolMeta[] = [
 // Typed memory tools: the host binds workspace authority to the authenticated session.
 const MEMORY: HostToolMeta[] = [
   def('memory.journal','memory','edit',ALL_PRESETS,{argsHint:'topic, topicId?, status, problem, points, entryId?, revision?',bind:'actor'}),
-  def('memory.journalGet','memory','read',ALL_PRESETS,{argsHint:'date, offset?, maxChars?',bind:'actor'}),
+  def('memory.journalGet','memory','read',ALL_PRESETS,{argsHint:'date or entryId, revision?, offset?, maxChars?',bind:'actor'}),
   def('memory.search', 'memory', 'read', ALL_PRESETS, {
     argsHint: 'query, mode?, limit?, offset?', bind:'actor'
   }),
@@ -295,6 +297,7 @@ const MEMORY: HostToolMeta[] = [
   def('memory.get','memory','read',ALL_PRESETS,{argsHint:'id, namespace?, revision?, section?, offset?, maxChars?',bind:'actor'}),
   def('memory.confirm','memory','edit',GUI_AND_ACP,{argsHint:'id, revision',bind:'actor'}),
   def('memory.note','memory','edit',ALL_PRESETS,{argsHint:'text, searchKeys, environmentKeys?',bind:'actor'}),
+  def('memory.candidate','memory','edit',ALL_PRESETS,{argsHint:'candidateId, action?',bind:'actor'}),
   def('memory.correct','memory','edit',ALL_PRESETS,{argsHint:'memoryId, revision, problem, evidence, suggestion?',bind:'actor'}),
   def('memory.correctionStatus','memory','read',ALL_PRESETS,{argsHint:'requestId',bind:'actor'}),
   def('memory.remember','memory','edit',GUI_AND_ACP,{argsHint:'text, searchKeys',bind:'actor'})

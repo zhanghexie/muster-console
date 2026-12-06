@@ -17,6 +17,7 @@ try {
   resetMessageStore = mailStore.resetMessageStoreChainsForTest;
   const { ResumeWaitStore } = await load('main/resumeWait/store.ts');
   const { attachResumeWait, refreshResumeWait } = await load('main/resumeWait/runtime.ts');
+  const { resumeWaitHost } = await load('main/capabilities/hosts/resumeWait.ts');
   const { bindWorkflowRuntime } = await load('main/workflow/runtimeRef.ts');
   const workflowAdmissions = [];
   bindWorkflowRuntime({ resumeWorkerWait: (...args) => workflowAdmissions.push(args) });
@@ -55,6 +56,7 @@ try {
       async abort(id) { aborts++; busy = false; this.entries.get(id).busy = false; },
       observe: () => ({ busy, updatedAt: 1, lastReply: null }) },
     orchestrator: { isBusy: () => orchBusy, getHumanWait: () => humanWaiting ? {} : null, onEvent: () => () => {},
+      buckets: new Map([['ws', { desktopTurnId: 'scheduler-turn' }]]),
       async interjectHostNotification(_ws, delivery) { const batch = await delivery.prepare(); interjects.push(batch); await delivery.accepted(batch); return true; } },
     notify: { push(entry) { notifications.push(entry); } }, pty: { getBufferTail() {}, isRunning: id => running.has(id),
       captureWriter: () => ({ write(id, data) { writes.push({ id, data }); return running.has(id); } }) } };
@@ -283,6 +285,42 @@ try {
     assert.deepEqual([writes.length, relaunches.length, nativeMessages.length], acceptedCounts);
     assert.deepEqual(respawns, ['cli-cold'], 'unavailable targets must not be relaunched');
   }
+  const peer = addCli('finished-peer');
+  const currentTurn = ctx.agentSessions.entries.get(worker.id);
+  busy = true;
+  worker.lifecycle = 'working';
+  currentTurn.busy = true;
+  currentTurn.activeExecutionTurnId = 'arming-turn';
+  const satisfied = resumeWaitHost.waitFor(ctx, { __actorSessionId: worker.id,
+    condition: { kind: 'session', sessionId: peer.id, phase: 'idle' }, note: 'inspect the peer' });
+  assert.equal(satisfied.state, 'ready', 'the session condition is evaluated before returning the arm receipt');
+  assert.equal(satisfied.firedBy, 'session');
+  assert.equal(satisfied.observedAt, now);
+  assert.match(ctx.resumeWait.store.get(satisfied.id).trigger, /"archived":false/);
+  peer.archived = true;
+  peer.lifecycle = 'exited';
+
+  let wrongTurnInterjections = 0;
+  ctx.agentSessions.getDriver = () => ({ deliveryCapabilities: { interject: true, snapshot: true } });
+  currentTurn.connection = { async receiveMessage() { wrongTurnInterjections++; return { status: 'accepted', method: 'steered' }; } };
+  const delayed = resumeWaitHost.waitFor(ctx, { __actorSessionId: worker.id, condition: { kind: 'time', at: new Date(now + 100).toISOString() },
+    priority: 'preempt', note: 'defer to a new turn' });
+  assert.equal(delayed.scheduledAt, now + 100);
+  currentTurn.activeExecutionTurnId = 'successor-turn';
+  now += 100;
+  const beforeDelivery = sends.length;
+  await ctx.resumeWait.tick();
+  assert.equal(wrongTurnInterjections, 0, 'a wait cannot interrupt a successor turn');
+  assert.equal(sends.length, beforeDelivery);
+  busy = false;
+  worker.lifecycle = 'idle';
+  currentTurn.busy = false;
+  await ctx.resumeWait.tick();
+  const delivered = sends.slice(beforeDelivery);
+  assert.equal(delivered.length, 2);
+  const snapshotText = delivered.find(item => item.text.includes('inspect the peer')).text;
+  assert.match(snapshotText, /"firedBy":"session"/);
+  assert.match(snapshotText, /触发时内容[\s\S]*"archived":false[\s\S]*投递时会话快照[\s\S]*"archived":true/);
   orchBusy = false;
 } finally { detach?.(); clearWorkflowRuntime?.(); schedulerEpochRuntime?.close(); workerEpochRuntime?.close(); resetMessageStore?.(); log?.close(); Date.now = originalNow; fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); }
 console.log('resume-wait-runtime: ok');

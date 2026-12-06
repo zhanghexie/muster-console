@@ -5,6 +5,8 @@ import { createExtensionAtomicRenamer } from './extensionAtomicRename';
 import { validateExtensionManifest } from '../../shared/extensionManifest';
 import type { ExtensionManifest } from '../../shared/extensionManifest';
 import type { ExtensionCenterPackageArtifact } from '../../shared/extensionCenter';
+import { localizeExtensionReason } from '../../shared/extensionReason';
+import { t } from '../../shared/i18n';
 
 const EXCLUDED_ROOT_NAMES = new Set(['data', 'cache', '.git']);
 const MAX_FILES = 20_000;
@@ -153,7 +155,7 @@ export function captureExtensionPackage(dir: string): ExtensionPackageSnapshot {
     if (!after.isDirectory() || after.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs) throw new Error('Extension directory changed during capture');
   };
   walk('');
-  if (!files.some(file => file.path === 'extension.json')) throw new Error('Extension manifest is missing');
+  if (!files.some(file => file.path === 'extension.json')) throw new Error('扩展包根目录缺少 extension.json');
   const snapshot = { directories, files, excluded, fingerprint: '' };
   snapshot.fingerprint = fingerprintExtensionSnapshot(snapshot);
   return snapshot;
@@ -193,7 +195,7 @@ export async function captureExtensionPackageAsync(dir: string): Promise<Extensi
     if (!after.isDirectory() || after.isSymbolicLink() || before.dev !== after.dev || before.ino !== after.ino || before.mtimeMs !== after.mtimeMs) throw new Error('Extension directory changed during capture');
   };
   await walk('');
-  if (!files.some(file => file.path === 'extension.json')) throw new Error('Extension manifest is missing');
+  if (!files.some(file => file.path === 'extension.json')) throw new Error('扩展包根目录缺少 extension.json');
   const snapshot = { directories, files, excluded, fingerprint: '' };
   snapshot.fingerprint = await fingerprintExtensionSnapshotAsync(snapshot);
   return snapshot;
@@ -203,23 +205,29 @@ export async function captureExtensionPackageAsync(dir: string): Promise<Extensi
 export function validateExtensionPackage(snapshot: ExtensionPackageSnapshot, id: string): ExtensionManifest {
   if (fingerprintExtensionSnapshot(snapshot) !== snapshot.fingerprint) throw new Error('Extension snapshot was modified');
   const source = snapshot.files.find(file => file.path === 'extension.json');
-  if (!source || source.bytes.length > 64 * 1024) throw new Error('Extension manifest is missing or too large');
+  if (!source) throw new Error('扩展包根目录缺少 extension.json');
+  if (source.bytes.length > 64 * 1024) throw new Error('extension.json 超过 64 KiB');
   let raw: unknown;
   try { raw = JSON.parse(source.bytes.toString('utf8').replace(/^\uFEFF/, '')); }
-  catch { throw new Error('Extension manifest is not valid JSON'); }
+  catch { throw new Error('extension.json 不是有效的 JSON'); }
   const validated = validateExtensionManifest(raw, id);
-  if (!validated.ok) throw new Error(validated.error);
+  if (!validated.ok) {
+    const reason = localizeExtensionReason(validated.error);
+    throw new Error(reason.startsWith('extension.json') ? reason : t('extension.json 校验失败（{{error}}）', { error: reason }));
+  }
   const manifest = validated.manifest;
   const entries = [
-    manifest.surface.entry,
-    manifest.domain?.entry,
-    manifest.commandEntry,
-    manifest.agent?.systemPrompt,
-    ...(manifest.agent?.skills ?? []),
-    ...(manifest.agent?.mcp ?? [])
-  ].filter((value): value is string => !!value);
+    ['surface.entry', manifest.surface.entry],
+    ['domain.entry', manifest.domain?.entry],
+    ['commandEntry', manifest.commandEntry],
+    ['agent.systemPrompt', manifest.agent?.systemPrompt],
+    ...(manifest.agent?.skills ?? []).map((file, index) => [`agent.skills[${index}]`, file]),
+    ...(manifest.agent?.mcp ?? []).map((file, index) => [`agent.mcp[${index}]`, file])
+  ];
   const files = new Set(snapshot.files.map(file => file.path));
-  for (const entry of entries) if (!files.has(entry)) throw new Error(`Extension entry is missing from package: ${entry}`);
+  for (const [field, file] of entries) {
+    if (field && file && !files.has(file)) throw new Error(t('extension.json 的 {{field}} 指向不存在的包内文件 {{file}}', { field, file }));
+  }
   return manifest;
 }
 

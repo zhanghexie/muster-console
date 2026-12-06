@@ -147,7 +147,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'waitFor',
     summary: 'Arm a one-shot continuation without stopping the current turn',
-    description: "Arm a mail/event/session/time wait and keep working. Continuations use the session's ordinary input. Normal waits for the turn boundary; preempt tries available interruption and otherwise also waits for idle. If the turn ends first, the session parks until the fire or deadlineMs timeout. The note (≤2000 chars) returns verbatim: include the wait, next action and relevant paths/IDs. Finish other work before parking; this is the only waiting primitive, never poll an inbox. Ignore an already handled fireInstanceId.",
+    description: "Arm a one-shot mail, event, session or time wait and keep working. A matching session state is ready immediately. Normal delivers at idle; preempt can interrupt only the turn that armed it, if supported. A later turn always keeps its boundary. The continuation includes firedBy, observedAt, fireInstanceId and your note verbatim. Ignore an already handled fireInstanceId. See ~/.muster/skills/sessions/SKILL.md.",
     dangerous: false,
     parameters: {
       type: 'object',

@@ -48,7 +48,7 @@ export function boundedTextPage(record:KnowledgeRecord, section:'details'|'evide
 }
 
 export function boundedRawTextPage(content:string, identity:Record<string,unknown>, offset:number, maxChars:number) {
-  if(offset>content.length)throw new Error('offset 超出内容长度');
+  if(offset>content.length)throw new Error(`offset 超出内容长度，最大可用 offset 为 ${content.length}（totalChars=${content.length}）`);
   const base={...identity,offset,totalChars:content.length};
   let lo=0,hi=Math.min(maxChars,content.length-offset);
   while(lo<hi){

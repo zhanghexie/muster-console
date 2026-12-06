@@ -1,6 +1,7 @@
 import { validateExtensionProjectBinding } from './extension';
 import { EXTENSION_ID_RE, isSafeRelPath } from './extensions';
 import { isValidExtensionIcon } from './extensionIcons';
+import { t } from './i18n';
 
 export type ExtensionScope = 'global' | 'project';
 export type ExtensionSurfaceKind = 'toolbar' | 'sidebar';
@@ -133,6 +134,13 @@ function onlyKeys(value: Record<string, unknown>, keys: readonly string[]): bool
   return Object.keys(value).every(key => keys.includes(key));
 }
 
+function unknownManifestFields(value: Record<string, unknown>, allowed: readonly string[], path?: string): string | undefined {
+  const unknown = Object.keys(value).filter(key => !allowed.includes(key));
+  if (!unknown.length) return;
+  const fields = unknown.slice(0, 8).map(key => JSON.stringify(path ? `${path}.${key.slice(0, 128)}` : key.slice(0, 128))).join(', ');
+  return t('extension.json 包含未知字段 {{fields}}', { fields });
+}
+
 function optionalText(value: unknown, max: number): value is string | undefined {
   return value === undefined || (typeof value === 'string' && !!value.trim() && value.length <= max);
 }
@@ -171,7 +179,9 @@ function validateCommands(value: unknown): ExtensionCommandDef[] | string {
 }
 
 function validateSurface(value: unknown): ExtensionSurface | string {
-  if (!record(value) || !onlyKeys(value, ['kind', 'entry', 'title', 'icon', 'command', 'menu'])) return 'surface 不合法';
+  if (!record(value)) return 'surface 不合法';
+  const unknown = unknownManifestFields(value, ['kind', 'entry', 'title', 'icon', 'command', 'menu'], 'surface');
+  if (unknown) return unknown;
   if (value.kind !== 'toolbar' && value.kind !== 'sidebar') return 'surface.kind 必须是 toolbar 或 sidebar';
   if (value.entry !== undefined && !sourcePath(value.entry, '.html')) return 'surface.entry 必须是扩展包内 .html 相对路径';
   if (!optionalText(value.title, 64) || (value.icon !== undefined && !isValidExtensionIcon(value.icon))) return 'surface 标题或图标不合法';
@@ -213,7 +223,10 @@ function validateOperationDefs(value: unknown, operationNames: string[], label: 
 }
 
 function validateDomain(value: unknown): ExtensionDomainDef | string {
-  if (!record(value) || !onlyKeys(value, ['entry', 'snapshot', 'queries', 'commands', 'events', 'queryDefs', 'commandDefs']) || !sourcePath(value.entry, '.mjs')) return 'domain.entry 必须是扩展包内 .mjs';
+  if (!record(value)) return 'domain.entry 必须是扩展包内 .mjs';
+  const unknown = unknownManifestFields(value, ['entry', 'snapshot', 'queries', 'commands', 'events', 'queryDefs', 'commandDefs'], 'domain');
+  if (unknown) return unknown;
+  if (!sourcePath(value.entry, '.mjs')) return 'domain.entry 必须是扩展包内 .mjs';
   if (value.snapshot !== undefined && (typeof value.snapshot !== 'string' || !HANDLER.test(value.snapshot))) return 'domain.snapshot 不合法';
   const queries = validateOperationList(value.queries, 'domain.queries');
   const commands = validateOperationList(value.commands, 'domain.commands');
@@ -229,7 +242,10 @@ function validateDomain(value: unknown): ExtensionDomainDef | string {
 }
 
 function validateAgent(value: unknown): ExtensionAgentDef | string {
-  if (!record(value) || !onlyKeys(value, ['profile', 'systemPrompt', 'skills', 'mcp']) || value.profile !== 'scheduler-pi') return 'agent.profile 必须是 scheduler-pi';
+  if (!record(value)) return 'agent.profile 必须是 scheduler-pi';
+  const unknown = unknownManifestFields(value, ['profile', 'systemPrompt', 'skills', 'mcp'], 'agent');
+  if (unknown) return unknown;
+  if (value.profile !== 'scheduler-pi') return 'agent.profile 必须是 scheduler-pi';
   if (value.systemPrompt !== undefined && !sourcePath(value.systemPrompt, '.md')) return 'agent.systemPrompt 必须是扩展包内 .md';
   const skills = value.skills === undefined ? [] : value.skills;
   const mcp = value.mcp === undefined ? [] : value.mcp;
@@ -254,7 +270,8 @@ function validateTheme(value: unknown): ExtensionThemeDef | string {
 export function validateExtensionManifest(raw: unknown, dirName: string): ExtensionManifestValidation {
   const fail = (error: string): ExtensionManifestValidation => ({ ok: false, error });
   if (!record(raw)) return fail('extension.json 必须是对象');
-  if (!onlyKeys(raw, ['id', 'name', 'version', 'description', 'icon', 'scope', 'project', 'surface', 'domain', 'agent', 'commands', 'commandEntry', 'data', 'permissions', 'theme'])) return fail('包含未知字段或已移除的扩展接口');
+  const unknown = unknownManifestFields(raw, ['id', 'name', 'version', 'description', 'icon', 'scope', 'project', 'surface', 'domain', 'agent', 'commands', 'commandEntry', 'data', 'permissions', 'theme']);
+  if (unknown) return fail(unknown);
   if (!EXTENSION_ID_RE.test(dirName) || dirName.startsWith('__') || raw.id !== dirName) return fail('扩展 ID 与目录名必须一致');
   if (typeof raw.name !== 'string' || !raw.name.trim() || raw.name.length > 64 || !optionalText(raw.version, 32) || !optionalText(raw.description, 500) || (raw.icon !== undefined && !isValidExtensionIcon(raw.icon))) return fail('扩展名称或描述不合法');
   if (raw.scope !== 'global' && raw.scope !== 'project') return fail('scope 必须是 global 或 project');

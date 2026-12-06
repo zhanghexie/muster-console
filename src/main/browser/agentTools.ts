@@ -19,7 +19,8 @@ import type { BrowserWindow } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { chromium, type Browser, type CDPSession, type Locator, type Page } from 'playwright-core';
+import { stripVTControlCharacters } from 'node:util';
+import { chromium, errors, type Browser, type CDPSession, type Locator, type Page } from 'playwright-core';
 import { BrowserTabService, normalizeUrlInput } from './tabs';
 import { DEFAULT_RENDER_DURATION_MS, DEFAULT_RENDER_FPS, DEFAULT_RENDER_HEIGHT, DEFAULT_RENDER_WIDTH } from './browserRecording';
 import { startCdpTypeProxy, type CdpTypeProxy } from './cdpTypeProxy';
@@ -28,6 +29,7 @@ import {
   BrowserCapabilityUnsupportedError,
   buildProtectedEvaluateScript,
   formatSemanticTargetError,
+  normalizeSemanticKey,
   parseCoordinatePair,
   performSemanticCoordinateClick,
   performSemanticDrag,
@@ -36,6 +38,7 @@ import {
   semanticElementAction
 } from './semanticActions';
 import { t } from '../../shared/i18n';
+import { RESULT_MAX_CHARS } from '../../shared/toolResultBudget';
 
 const CLICK_TIMEOUT_MS = 8000;
 const DEFAULT_SNAPSHOT_MAX_CHARS = 9000;
@@ -84,34 +87,35 @@ export function filterInteractiveSnapshot(snap: string): string {
 }
 
 /** 按预算安全截取快照文本（优先在换行处截断，避免截断 [ref=eN] 标记） */
-export function sliceSnapshotWithinBudget(
+function sliceSnapshotWithinBudget(
   snap: string,
-  offset = 0,
-  maxChars = DEFAULT_SNAPSHOT_MAX_CHARS
-): { slice: string; offset: number; nextOffset?: number; totalChars: number; truncated: boolean } {
+  offset: number,
+  maxChars: number,
+  jsonBudget: number
+) {
   const totalChars = snap.length;
-  const safeOffset = Math.max(0, Math.min(totalChars, Math.floor(Number(offset) || 0)));
-  const budget = Math.max(
-    MIN_SNAPSHOT_MAX_CHARS,
-    Math.min(MAX_SNAPSHOT_MAX_CHARS, Math.floor(Number(maxChars) || DEFAULT_SNAPSHOT_MAX_CHARS))
-  );
-  if (safeOffset === 0 && totalChars <= budget) {
-    return { slice: snap, offset: 0, totalChars, truncated: false };
+  let end = Math.min(totalChars, offset + maxChars);
+  const limitedByWire = JSON.stringify(snap.slice(offset, end)).length > jsonBudget;
+  if (limitedByWire) {
+    let low = offset, high = end;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (JSON.stringify(snap.slice(offset, mid)).length <= jsonBudget) low = mid;
+      else high = mid - 1;
+    }
+    end = low;
   }
-  let end = Math.min(totalChars, safeOffset + budget);
+  if (end > offset && end < totalChars && /[\uD800-\uDBFF]/.test(snap[end - 1]!)) end--;
   if (end < totalChars) {
-    const nl = snap.lastIndexOf('\n', end);
-    if (nl > safeOffset + Math.floor(budget * 0.5)) {
+    const nl = snap.lastIndexOf('\n', end - 1);
+    if (end > offset && nl > offset + Math.floor((end - offset) * 0.5)) {
       end = nl + 1;
     }
   }
-  const slice = snap.slice(safeOffset, end);
   return {
-    slice,
-    offset: safeOffset,
-    ...(end < totalChars ? { nextOffset: end } : {}),
-    totalChars,
-    truncated: end < totalChars || safeOffset > 0
+    snapshot: snap.slice(offset, end),
+    nextOffset: end < totalChars ? end : null,
+    ...(end < totalChars ? { limitedBy: limitedByWire ? 'resultBudget' : 'maxChars' } : {})
   };
 }
 
@@ -475,6 +479,11 @@ export class BrowserAgentTools {
       offset?: number;
     }
   ): Promise<unknown> {
+    const offset = opts?.offset ?? 0, maxChars = opts?.maxChars ?? DEFAULT_SNAPSHOT_MAX_CHARS;
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error(t('快照 offset 必须为非负整数'));
+    if (!Number.isSafeInteger(maxChars) || maxChars < MIN_SNAPSHOT_MAX_CHARS || maxChars > MAX_SNAPSHOT_MAX_CHARS) {
+      throw new Error(t('快照 maxChars 必须为 {{min}}–{{max}} 之间的整数', { min: MIN_SNAPSHOT_MAX_CHARS, max: MAX_SNAPSHOT_MAX_CHARS }));
+    }
     // 有待处理弹窗时页面 JS 被 sendSync 阻塞（ariaSnapshot 拿不到），直接引导先处理弹窗
     const dialogs = this.tabs.pendingDialogs(tabId);
     if (dialogs.length) {
@@ -513,8 +522,15 @@ export class BrowserAgentTools {
       if (opts?.interactiveOnly) {
         snap = filterInteractiveSnapshot(snap);
       }
+      if (offset > snap.length) {
+        return { ok: false, action: 'snapshot', code: 'offset_out_of_range', offset, totalChars: snap.length,
+          message: t('快照 offset {{offset}} 超出全文长度 {{total}}，请从有效偏移续读或从 0 刷新快照', { offset, total: snap.length }) };
+      }
       const hasRefs = snap.includes('[ref=');
-      const sliced = sliceSnapshotWithinBudget(snap, opts?.offset, opts?.maxChars);
+      const url = page.url(), returnedUrl = url.slice(0, 1400);
+      // Reserve room for the JSON envelope, counters, and bounded host notes.
+      const snapshotBudget = RESULT_MAX_CHARS - 1300 - JSON.stringify(returnedUrl).length;
+      const sliced = sliceSnapshotWithinBudget(snap, offset, maxChars, snapshotBudget);
       const notes: string[] = [];
       const blockedNotice = this.tabs.fileChooserNotice(tabId);
       if (blockedNotice) notes.push(blockedNotice);
@@ -523,28 +539,29 @@ export class BrowserAgentTools {
           t('该页面的元素引用（ref）尚未就绪（新页面常见，需等待约一两分钟）；本次快照无 ref，target 可改用 CSS 选择器，或稍后重试 browser.snapshot')
         );
       }
-      if (sliced.truncated) {
+      if (sliced.nextOffset !== null) {
+        const reason = sliced.limitedBy === 'resultBudget'
+          ? t('工具回执的序列化长度上限')
+          : t('maxChars={{maxChars}}', { maxChars });
         notes.push(
-          t('快照全文共 {{total}} 字符，本次返回 [{{start}}..{{end}}) 段以避免超出 12KB 上限；可传 selector（如 "main"/"#app"）缩小范围、传 interactiveOnly:true 仅看交互元素，或传 offset:{{next}} 分页续读', {
-            total: sliced.totalChars,
-            start: sliced.offset,
-            end: sliced.offset + sliced.slice.length,
-            next: sliced.nextOffset ?? sliced.totalChars
+          t('快照全文共 {{total}} 字符，本次按 {{reason}} 返回 [{{start}}..{{end}}) 段。可用 selector 或 interactiveOnly 缩小范围，或传 offset:{{next}} 续读', {
+            total: snap.length,
+            reason,
+            start: offset,
+            end: sliced.nextOffset,
+            next: sliced.nextOffset
           })
         );
       }
       const consoleErrors = this.tabs.consoleEntries(tabId).filter((e) => e.level === 'error').length;
       return {
-        snapshot: sliced.slice,
-        url: page.url(),
-        ...(sliced.truncated
-          ? {
-              truncated: true,
-              totalChars: sliced.totalChars,
-              offset: sliced.offset,
-              ...(sliced.nextOffset != null ? { nextOffset: sliced.nextOffset } : {})
-            }
-          : {}),
+        ...sliced,
+        url: returnedUrl,
+        ...(returnedUrl.length < url.length ? { urlTruncated: true } : {}),
+        truncated: sliced.nextOffset !== null,
+        totalChars: snap.length,
+        offset,
+        maxChars,
         ...(dialogs.length ? { pendingDialogs: dialogs } : {}),
         ...(consoleErrors ? { consoleErrors } : {}),
         ...(notes.length ? { note: notes.join('；') } : {})
@@ -584,8 +601,7 @@ export class BrowserAgentTools {
   }
 
   async pressKey(tabId: string, key: string, target?: string): Promise<unknown> {
-    const k = String(key ?? '').trim();
-    if (!k) throw new Error(t('key 不能为空'));
+    const k = normalizeSemanticKey(key);
     return this.withAct(tabId, 'pressKey', async (page) => {
       if (target && String(target).trim()) {
         await semanticElementAction(this.locatorFor(page, target), { action: 'pressKey', key: k }, CLICK_TIMEOUT_MS, target);
@@ -623,15 +639,17 @@ export class BrowserAgentTools {
   }
 
   async scroll(tabId: string, direction: 'up' | 'down', amount?: number, target?: string): Promise<unknown> {
+    if (direction !== 'up' && direction !== 'down') throw new Error(t('direction 必须为 up 或 down'));
+    if (amount !== undefined && (!Number.isFinite(amount) || amount < 50 || amount > 4000)) {
+      throw new Error(t('amount 必须为 50 到 4000 像素'));
+    }
+    const delta = Math.round(amount ?? 600);
+    const signedDelta = direction === 'up' ? -delta : delta;
     return this.withAct(tabId, 'scroll', async (page) => {
-      const delta = Math.max(50, Math.min(4000, Math.round(Number(amount) || 600)));
-      const signedDelta = direction === 'up' ? -delta : delta;
-      if (target !== undefined) {
-        await semanticElementAction(this.locatorFor(page, target), { action: 'scroll', delta: signedDelta }, CLICK_TIMEOUT_MS, target);
-      } else {
-        await page.evaluate(performSemanticScroll, signedDelta);
-      }
-      return { ok: true, mode: 'semantic', trusted: false };
+      const scroll = target === undefined
+        ? await page.evaluate(performSemanticScroll, signedDelta)
+        : (await semanticElementAction(this.locatorFor(page, target), { action: 'scroll', delta: signedDelta }, CLICK_TIMEOUT_MS, target)).scroll;
+      return { ok: true, mode: 'semantic', trusted: false, ...scroll };
     });
   }
 
@@ -647,46 +665,53 @@ export class BrowserAgentTools {
       timeMs?: number;
     }
   ): Promise<unknown> {
-    const hasCondition = Boolean(
-      opts?.selector || opts?.hiddenSelector || opts?.text || opts?.url || opts?.state
-    );
+    const condition = (['selector', 'hiddenSelector', 'text', 'url', 'state'] as const).find(key => opts?.[key]);
     // 纯时间等待（timeMs）不依赖页面挂载或加载就绪：导航在途或站点慢响应时仍可正常等待
-    if (!hasCondition) {
+    if (!condition) {
       this.requireTab(tabId);
       const ms = Math.max(100, Math.min(30_000, Number(opts?.timeMs) || 1000));
       await new Promise((r) => setTimeout(r, ms));
       return { ok: true, met: 'time' };
     }
-    return this.withAct(tabId, 'wait', async (page) => {
+    return this.withAct(tabId, 'wait', async (page, assertGuestCurrent, signal) => {
       const timeout = Math.max(500, Math.min(30_000, Number(opts?.timeoutMs) || 10_000));
-      if (opts?.selector) {
-        await page.waitForSelector(String(opts.selector), { timeout, state: 'visible' });
-        return { ok: true, met: 'selector' };
+      try {
+        switch (condition) {
+          case 'selector':
+          case 'hiddenSelector':
+            await page.waitForSelector(String(opts[condition]), {
+              timeout, state: condition === 'selector' ? 'visible' : 'hidden'
+            });
+            break;
+          case 'text':
+            await page.getByText(String(opts.text)).first().waitFor({ state: 'visible', timeout });
+            break;
+          case 'url': {
+            const raw = String(opts.url);
+            const regex = /^\/(.+)\/([gimsu]*)$/.exec(raw);
+            await page.waitForURL(regex ? new RegExp(regex[1], regex[2]) : raw, { timeout });
+            break;
+          }
+          case 'state':
+            await page.waitForLoadState(opts.state, { timeout });
+            break;
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        assertGuestCurrent();
+        if (error instanceof errors.TimeoutError) {
+          return { ok: false, action: 'waitFor', code: 'timeout', timedOut: true, condition, timeoutMs: timeout,
+            message: t('等待网页条件 {{condition}} 超时（{{ms}} 毫秒）。请检查当前页面或调整等待条件', { condition, ms: timeout }) };
+        }
+        const failure = condition === 'selector' || condition === 'hiddenSelector'
+          ? formatSemanticTargetError(opts[condition], error) : error;
+        const message = failure instanceof Error ? failure.message : String(failure);
+        const clean = stripVTControlCharacters(message);
+        throw clean === message ? failure : new Error(clean, { cause: failure });
       }
-      if (opts?.hiddenSelector) {
-        await page.waitForSelector(String(opts.hiddenSelector), { timeout, state: 'hidden' });
-        return { ok: true, met: 'hiddenSelector' };
-      }
-      if (opts?.text) {
-        await page
-          .getByText(String(opts.text))
-          .first()
-          .waitFor({ state: 'visible', timeout });
-        return { ok: true, met: 'text' };
-      }
-      if (opts?.url) {
-        const raw = String(opts.url);
-        const regex = /^\/(.+)\/([gimsu]*)$/.exec(raw);
-        await page.waitForURL(regex ? new RegExp(regex[1], regex[2]) : raw, { timeout });
-        return { ok: true, met: 'url', url: page.url() };
-      }
-      if (opts?.state) {
-        await page.waitForLoadState(opts.state, { timeout });
-        return { ok: true, met: 'state', state: opts.state };
-      }
-      const ms = Math.max(100, Math.min(30_000, Number(opts?.timeMs) || 1000));
-      await page.waitForTimeout(ms);
-      return { ok: true, met: 'time' };
+      assertGuestCurrent();
+      return { ok: true, met: condition, ...(condition === 'url' ? { url: page.url() } : {}),
+        ...(condition === 'state' ? { state: opts.state } : {}) };
     });
   }
 

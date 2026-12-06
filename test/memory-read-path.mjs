@@ -808,11 +808,11 @@ function mkdirWs(name) {
     hostToolsMod.PTY_HOST_TOOL_ALLOWLIST.includes('memory.search'),
     'PTY/Shell API 白名单含 memory.search'
   );
-  // 当前记忆入口包含日志和纠错；remember 投影至 GUI/ACP，PTY 不投影。
+  // 当前记忆入口包含日志、候选和纠错；remember 投影至 GUI/ACP，PTY 不投影。
   assert.deepEqual(
     hostToolsMod.HOST_MEMORY_TOOL_IDS,
     ['memory.journal', 'memory.journalGet', 'memory.search', 'memory.list', 'memory.get',
-      'memory.confirm', 'memory.note', 'memory.correct', 'memory.correctionStatus', 'memory.remember'],
+      'memory.confirm', 'memory.note', 'memory.candidate', 'memory.correct', 'memory.correctionStatus', 'memory.remember'],
     'memory 组工具清单'
   );
   const meta = hostToolsMod.getHostToolMeta('memory.search');

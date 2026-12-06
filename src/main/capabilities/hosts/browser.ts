@@ -74,7 +74,7 @@ export const browserHost: Record<string, (ctx: AppContext, args: any, options?: 
   'browser.pressKey': async (ctx, args: { tabId: string; key: string; target?: string }) =>
     toolsFor(ctx).pressKey(
       String(args?.tabId ?? ''),
-      String(args?.key ?? 'Enter'),
+      String(args?.key ?? ''),
       args?.target ? String(args.target) : undefined
     ),
   'browser.hover': async (ctx, args: { tabId: string; target: string }) =>
@@ -87,7 +87,7 @@ export const browserHost: Record<string, (ctx: AppContext, args: any, options?: 
   ) =>
     toolsFor(ctx).scroll(
       String(args?.tabId ?? ''),
-      args?.direction === 'up' ? 'up' : 'down',
+      args?.direction ?? 'down',
       args?.amount,
       args?.target
     ),

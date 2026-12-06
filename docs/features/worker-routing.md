@@ -14,7 +14,7 @@
 
 图的 `agent` 和 `repeat` 节点可以继承角色默认 `routing`，也可在节点上完整覆盖。`tier` 和 `targetRef` 走现有选档和引用，显式 `model: {providerId, modelId}` 解析为 Muster Core 精确选择。工作流配置页复用 Worker 候选选择器，选中的 Harness、GUI/CLI、具体模型和可用参数以 `routing.target` 保存，派发时对当前默认源重新校验。精确路由失败会报告原因。档位列表使用 `workerRouting:tiers` 返回工作区有效配置摘要。[图工作流](workflow-graphs.md)
 
-Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动设置。指定子代理的 Harness 或型号时，传 `asSubagent:true,target:{targetRef}`。处于「完全访问」的 Muster Core 父会话可以创建跨 Harness 子代理。宿主核对同一工作区和来源目录，在预检和会话持久化前复核父会话的生效权限。目标使用自己的常规启动权限，父子关系、隔离范围和首条任务沿用统一创建管线。受限 Core 和外部 Harness 的权限继承限兼容运行时及 ACP preset。改 preset 或模型后清除不兼容的旧参数，Pi persona 单独选择。
+Worker 用 `asSubagent:true,inherit:true` 继承可信父会话的兼容启动设置，调用时省略 `target`。宿主使用经认证的 Worker 绑定确定父会话。继承创建后的回执及 `sessions.observe` 提供子会话的 `routing.resolved.config`，包括运行时与可确认的模型设置。指定子代理的 Harness 或型号时，传 `asSubagent:true,target:{targetRef}`。处于「完全访问」的 Muster Core 父会话可以创建跨 Harness 子代理。宿主核对同一工作区和来源目录，在预检和会话持久化前复核父会话的生效权限。目标使用自己的常规启动权限，父子关系、隔离范围和首条任务沿用统一创建管线。受限 Core 和外部 Harness 的权限继承限兼容运行时及 ACP preset。改 preset 或模型后清除不兼容的旧参数，Pi persona 单独选择。
 
 宿主分别解析精确引用和权限。调度用引用或档位创建顶层 Worker，以及获准的新建跨 Harness 子代理，按目标适配器采用常规自动权限策略。Core 取 `auto`，Claude 取 `bypassPermissions`，ACP 从原生目录选择已知免审批档并保留引擎的 `plan`。同 Harness 委派使用调用者的权限设置，外部原生设置须来自同源会话的可传递确认值。
 

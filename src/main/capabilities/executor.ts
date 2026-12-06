@@ -249,7 +249,7 @@ async function executeToolInner(
       const issue = desktopSetupIssue(result, process.platform);
       if (issue) ctx.ui.showDesktopSetup(issue);
     }
-    if (dotName.startsWith('desktop.') && result && typeof result === 'object' &&
+    if ((dotName.startsWith('desktop.') || dotName === 'browser.waitFor' || dotName === 'browser.snapshot') && result && typeof result === 'object' &&
         'ok' in result && result.ok === false && 'action' in result && typeof result.action === 'string' &&
         'code' in result && typeof result.code === 'string') {
       return { ok: false, code: result.code, result,

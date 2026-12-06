@@ -250,6 +250,22 @@ export const frag: Record<string, string> = {
   '上代检查点': 'Previous checkpoint',
   '本次发送': 'Sent in this request',
   '此次请求未检测到 Core 压缩内容': 'No Core compression was detected in this request.',
+  'core_context read 需要历史条目 id。请使用 search 或 sources 返回的 ID。':
+    'core_context read requires a history entry id. Use an ID returned by search or sources.',
+  'core_context {{action}} 需要检查点 id。请先用 core_context status 查看 checkpoints。':
+    'core_context {{action}} requires a checkpoint id. Run core_context status and see checkpoints.',
+  '当前分支找不到此 ID。请用 core_context status 查看 checkpoints。':
+    'Could not find this ID on the current branch. Run core_context status and see checkpoints.',
+  '此 ID 指向普通历史条目。请从 core_context status 的 checkpoints 取用检查点 ID。':
+    'This ID identifies an ordinary history entry. Use a checkpoint ID from core_context status.',
+  '此 Core 检查点已不在活动上下文中。请用 sources 或 read 查阅原始内容。':
+    'This Core checkpoint is no longer active. Use sources or read to inspect the original content.',
+  '上一级 Core 检查点无法恢复。请用 sources 或 read 查阅仍保留的原始内容。':
+    'The preceding Core checkpoint is unavailable. Use sources or read to inspect retained content.',
+  '当前分支找不到此历史条目。请重新用 search 或 sources 查询。':
+    'Could not find this history entry on the current branch. Run search or sources again.',
+  '同一轮工具调用只能提交一个历史变更。请将 fold 或 expand 单独重试。':
+    'Submit only one history change per tool round. Retry fold or expand on its own.',
   '这条记录没有可核对的压缩来源': 'Compression provenance is unavailable for this record.',
   '该调用的来源原文已不可用': 'The original source for this request is unavailable.',
   '原始请求体': 'Raw request body',

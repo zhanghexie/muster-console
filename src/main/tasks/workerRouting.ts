@@ -430,6 +430,24 @@ export function workerRouteReceipt(state: WorkerRouteState, includeDiagnostics =
     ...(includeDiagnostics && state.candidateDiagnostics?.length ? { candidateDiagnostics: state.candidateDiagnostics } : {}) };
 }
 
+/** A child may be launched from compatible parent settings without a tier or an exact reference. */
+export function subagentLaunchReceipt(session: import('../../shared/types').SessionMeta, isChat: boolean) {
+  if (!session.parentSessionId || !session.runtime) return undefined;
+  const cli = session.cliLaunchOptions;
+  return {
+    parentSessionId: session.parentSessionId,
+    resolved: { config: {
+      runtimeId: session.runtime,
+      surface: isChat ? 'gui' as const : 'cli' as const,
+      ...(session.runtime === 'acp' && session.piModeId ? { acpPresetId: session.piModeId } : {}),
+      ...(session.modelOverride ? { model: session.modelOverride } : {}),
+      ...(session.modelParameters ? { modelParameters: session.modelParameters } : {}),
+      ...(session.thinkingLevel ? { thinking: session.thinkingLevel } : {}),
+      ...(cli?.model || cli?.reasoning ? { cliLaunchOptions: { model: cli.model, reasoning: cli.reasoning } } : {})
+    } }
+  };
+}
+
 /** Last-send validation for persisted/queued composer chips. Ordinary input does no catalog IO. */
 export async function prepareWorkerModelMentions(ctx: AppContext, source: SessionTargetInput & { workspaceId: string; sessionId?: string }, text: string, recipient: WorkerModelMentionRecipient): Promise<string> {
   text = await prepareComposerObjectReferences(ctx, source.workspaceId, text, source.sessionId);

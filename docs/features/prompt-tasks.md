@@ -44,14 +44,14 @@ CLI 定时任务的模型、原生权限与沙箱等启动选项由 `cliLaunchOp
 
 ## 定时与事件的边界
 
-`automations` 提供 list/create/update/setEnabled/delete/runNow；`schedule` 支持 once、daily、weekly、interval，`delayMinutes` 与 `schedule` 互斥。事件订阅和 Webhook 接收独立于定时任务，见 [runtime-status.md](runtime-status.md) 和 [web-access.md](web-access.md)。启动时清理旧事件任务与关联订阅，普通事件订阅保留；旧定时任务正常恢复。回归见 `test/event-task-retirement.mjs`、`test/automation-time-only.mjs`。
+`automations` 提供 list/create/update/setEnabled/delete/runNow。`schedule` 支持 once、daily、weekly、interval，`delayMinutes` 与 `schedule` 互斥。`create` 经宿主权限、工作区和定义校验后启用任务，采用当前直接执行合同。`update` 保留启用状态，一次性任务执行完后改约须先写入新的未来时刻，再用 `setEnabled` 启用。`runNow` 可手动运行停用的任务（含等待确认补跑），成功运行计入 `maxRuns`，并消耗 once 的槽位。已启用的 interval 任务从这次成功运行重算下一次。事件订阅和 Webhook 独立运行，见 [runtime-status.md](runtime-status.md) 和 [web-access.md](web-access.md)。启动时清理旧事件任务与关联订阅，保留普通事件订阅及原定时任务。回归见 `test/event-task-retirement.mjs`、`test/automation-time-only.mjs`。
 
 ## 数据流
 
 - 任务与运行记录持久化在 userData：`prompt-tasks.json`、`task-runs.json`（及 `.bak.json` 备份）。`Store.savePromptTasks/saveTaskRuns` **同步原子写**（P9，不走 PersistQueue 200ms 防抖），避免崩溃/强退后 `automations.list` 变空。主文件 JSON 损坏时 `loadRegistryJson` 回退备份并写回主文件。
 - 每个任务投影一个 `type: 'scheduled'` 会话（`sessions.createScheduledTaskSession`），启动时对账增删。`PromptTasksManager` 构造结束会再 persist 一次，把 `nextRunAt` 落盘；enabled 任务 `arm()` 重挂定时器。
 - 回归：`test/prompt-tasks-persist.mjs`（写盘 → 新建 manager → 仍在且 enabled+armed；主文件损坏从 bak 恢复）。
-- 定时器：`arm()` 按内存 `nextRunAt` 挂 `setTimeout`；触发 → `run()`；完成后（timer 回调 `finally`）重新 `arm()`。应用启动时构造函数逐任务 `arm()`，并对 `nextRunAt` 已过期的判定是否 missed。
+- `arm()` 按 `nextRunAt` 安排 `setTimeout`，每段最多 `2_147_483_647` 毫秒。长计划分段等待，回调再次对照当前时钟，到点才由 `run()` 启动 Worker；提前到达的回调继续等待。完成后重新挂表。应用启动和唤醒时判断过期槽位是否错过。`test/prompt-tasks-manager.mjs` 用 26 天后的 once 和提前 1 毫秒的回调验证只在计划时刻执行一次。`test/e2e/automation-future-once.spec.ts` 通过隔离 Electron 和调度工具确认远期任务创建后保持待运行，再删除夹具任务。
 - **决策门（O12，wmux hasPendingDecision 原型；headless 已退役，仅存留历史代码路径）**：time 定时触发若任务是 headless 模式（目标=调度会话——跑调度提示词 + 调度工具面，等于从旁开调度回合）且该工作区调度 `needs_you`（scheduler-status.json）：**本次跳过、`nextRunAt` 保持 due，30s 后再试**（重试定时器仍挂任务定时器表，disable/stop 照常可清）；不进错过策略（不是「错过」是「暂缓」，错过策略不动）。**暂缓 × 唤醒/重启**：暂缓中任务不进 keep-awake，系统睡眠唤醒（`evaluateMissedOnWake → arm`）或重挂时会看到 `nextRunAt` 已过期——arm 判错过前先识别暂缓链（内存暂缓标记 `decisionGateDeferred`，或 headless 任务此刻调度仍 `needs_you`，后者兜底重启后内存标记丢失）：暂缓中的 due 只重挂 30s 重试、`nextRunAt` 保持，不记 missed / 不绕门补跑 / 不弹确认；无暂缓的普通过期任务照旧进错过窗口。**后果须知**：应用停机期间真过期、重启时调度仍 needs_you 的 headless 任务也会被按暂缓处理（不记 missed、门开后补跑一次）——该场景下用户选的 skip/confirm 偏好不生效，属「宁可晚跑不静默丢」的有意取舍。标记在门放行（重试放行或 `run` 真正执行）或任务停用/删除/修改（update）时清。调度相位移出 needs_you 后自然放行；`runNow` 手动触发与 terminal 模式（拉独立 Worker 会话不碰调度）不受门限制；状态读失败当不挡（fail-open）。**2026-09-22 起新建/存量 headless 任务均已退役，本门不再有生产入口，整链代码暂留（历史 run 记录与离线测试仍引用）。**
 - headless 串行链（已退役，代码暂留）：所有无头运行排在同一条 promise 链上（`headlessChain`），同任务在途（`headlessInFlight`）则跳过本轮。
 - **terminal 模式命中 GUI（chat surface）runtime**：`createTerminal` 忽略 `initialPrompt`，manager 在建会话后经 `bindGuiHost` 绑定的 `AgentSessionHost.send` 投递 automatic 派活块和块外的任务原文，和 `delegateTask` 共用显示规则，见 [Worker 创建与任务投递](worker-inject.md)。`send` 派发即返回，回合异步推进。`send` 返回 `ok:false` 或宿主未绑定时，记录本轮 `lastError` 并发送失败通知。

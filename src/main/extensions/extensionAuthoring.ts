@@ -1,14 +1,48 @@
 import { controlRootFor, defaultRootFor, requireSourceRoot, sourceRootsFor } from '../../shared/workspaceRoots';
 import type { WorkspaceInfo } from '../../shared/types';
-import type { ExtensionProjectBinding } from '../../shared/extension';
+import type { ExtensionDiscoveredExtension, ExtensionListing, ExtensionProjectBinding } from '../../shared/extension';
+import { localizeExtensionReason } from '../../shared/extensionReason';
+import { RESULT_MAX_CHARS } from '../../shared/toolResultBudget';
 import { createExtensionProjectBinding } from './extensionProjectBinding';
 import type { ExtensionAuthoringServices } from './extensionAuthoringServices';
 
 /** Supplied by the authenticated tool entrypoint, never read from model arguments. */
 export interface ExtensionAuthoringCaller { workspaceId: string; actor: string; sourceRootId?: string; signal?: AbortSignal }
-export interface ExtensionAuthoringRequest { action: 'inspect' | 'list' | 'bindProject' | 'create' | 'write' | 'removeFile' | 'submit'; params?: Record<string, unknown> }
+export interface ExtensionAuthoringRequest { action: 'inspect' | 'list' | 'bindProject' | 'create' | 'write' | 'removeFile' | 'discardDraft' | 'submit' | 'uninstall'; params?: Record<string, unknown> }
 function text(value: unknown, label: string): string { if (typeof value !== 'string' || !value.trim()) throw new Error(`${label} is required`); return value.trim(); }
 function object(value: unknown): Record<string, unknown> { if (value === undefined) return {}; if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Extension action parameters must be an object'); return value as Record<string, unknown>; }
+
+function listSummary(entry: ExtensionDiscoveredExtension) {
+  const { id, status, enabled, enabledInAnyWorkspace, fingerprint, manifest, reason, bundled, sourceKind } = entry;
+  return { id, status, enabled, enabledInAnyWorkspace, fingerprint, bundled, sourceKind,
+    name: manifest?.name, version: manifest?.version, surfaceKind: manifest?.surface.kind,
+    ...(reason ? { reason: localizeExtensionReason(reason).slice(0, 512) } : {}) };
+}
+
+function listPage(listing: ExtensionListing, params: Record<string, unknown>) {
+  const { id, offset = 0, limit = 20 } = params;
+  if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 ||
+    typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 50) throw new Error('Use a nonnegative offset and a limit from 1 to 50');
+  const sections = ['global', 'project', 'problems'] as const;
+  const rows = sections.flatMap(section => listing[section]
+    .filter(entry => id === undefined || entry.id === id)
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .map(entry => ({ section, entry })));
+  type Row = ReturnType<typeof listSummary>;
+  const page = { global: [] as Row[], project: [] as Row[], problems: [] as Row[], offset, total: rows.length, nextOffset: null as number | null, hasMore: false };
+  let next = offset;
+  for (const { section, entry } of rows.slice(offset, offset + limit)) {
+    page[section].push(listSummary(entry));
+    if (JSON.stringify(page).length > RESULT_MAX_CHARS - 512) {
+      page[section].pop();
+      break;
+    }
+    next++;
+  }
+  page.hasMore = next < rows.length;
+  page.nextOffset = page.hasMore ? next : null;
+  return page;
+}
 
 /** Controlled authoring operations; no action writes arbitrary workspace paths. */
 export class ExtensionAuthoringService {
@@ -32,7 +66,11 @@ export class ExtensionAuthoringService {
     switch (request.action) {
       case 'inspect': return { workspaceId: workspace.id, workspaceName: workspace.name, controlRoot: controlRootFor(workspace), sourceRootId: root.id, sourceRoot: root.path,
         roots: sourceRootsFor(workspace).map(item => ({ id: item.id, path: item.path, label: item.label })), projectBinding: createExtensionProjectBinding(workspace, root.id), projectMappings: this.host.mappings.list().filter(item => item.workspaceId === workspace.id) };
-      case 'list': return await this.host.list(workspace.id, root.id);
+      case 'list': {
+        const { scope } = params;
+        if (scope !== undefined && scope !== 'global' && scope !== 'project') throw new Error('Choose global or project scope');
+        return listPage(await this.host.list(workspace.id, root.id, 'authoring', scope), params);
+      }
       case 'bindProject': {
         const key = text(params.mappingKey, 'Project mapping key');
         const expectedRootId = params.expectedRootId === undefined ? undefined : text(params.expectedRootId, 'Expected project root');
@@ -76,8 +114,18 @@ export class ExtensionAuthoringService {
         const draft = draftInProject(params.draftId), file = text(params.path, 'File path');
         this.host.removeDraftFile(workspace.id, draft, file, caller.actor); return { draftId: draft, path: file };
       }
+      case 'discardDraft': {
+        const draftId = draftInProject(params.draftId);
+        await this.host.discardDraft(workspace.id, draftId, caller.actor, caller.signal);
+        return { draftId, discarded: true };
+      }
       case 'submit':
         return this.host.submitDraft(workspace.id, draftInProject(params.draftId), caller.actor, caller.signal);
+      case 'uninstall': {
+        const id = text(params.id, 'Extension ID'), fingerprint = text(params.expectedFingerprint, 'Expected fingerprint');
+        const removed = await this.host.uninstallGlobal(workspace.id, id, fingerprint, caller.signal);
+        return { id, fingerprint, status: removed ? 'uninstalled' : 'cancelled' };
+      }
       default: throw new Error('Unknown extension action');
     }
   }

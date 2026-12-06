@@ -40,6 +40,8 @@ GitHub HTTP 和现有 Git 推送接口在 Windows、macOS、Linux 通用。Git �
 
 调度和接入宿主工具的 GUI、ACP、PTY Worker 通过 `host.github.run` 使用同一套 GitHub App 登录与仓库授权。`repository` 检查安装和仓库权限。`list`、`detail`、`files`、`threads` 读取 PR、CI、Diff 和讨论，结果分页回传并登记为外部资料。`detail` 提供包含 base/head SHA 的版本对象，用于后续读补丁、讨论和写评审。用法见 `~/.muster/skills/github/SKILL.md`。
 
+宿主检查调用方工作区和本地仓库后才请求 GitHub。根目录无 Git、仓库未登记、缺少 `origin`、`origin` 指向其他站点及在途工作区变更分别返回对应错误。
+
 宿主从可信调用身份取工作区及根修订号，以会话当前检出或显式 `repoPath` 解析 GitHub 远端。调度默认使用工作区默认源目录。工作目录没有检出时，唯一已发现仓库可作为默认值，多个候选需要明确路径。创建和发布评审受 Worker 编辑权限及逐次确认约束，确认显示 GitHub 账号、仓库、提交和用户将看到的文本。确认后核对工作区、授权与版本。Agent 开 PR 推送固定 SHA。无头定时轮可读取，写入需要交互式会话。
 
 ## 自动审查草稿

@@ -62,6 +62,10 @@ export interface UiWidgetReceipt {
   updatedAt: number;
 }
 
+export function uiWidgetPresentationPending(receipt: UiWidgetReceipt): boolean {
+  return receipt.status === 'generated' || receipt.status === 'mounted';
+}
+
 export interface UiWidgetDiagnostic {
   code: string; message: string;
   component?: string; id?: string; name?: string; attribute?: string;

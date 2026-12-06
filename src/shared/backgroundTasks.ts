@@ -344,7 +344,8 @@ export function claimNotification(task: Pick<BgTaskRecord, 'notified'>): boolean
 /** 超时转后台结果文案（工具层拼装返回值用） */
 export function formatShellRunResult(r: BgShellRunResult): string {
   if (r.kind === 'foreground') {
-    const parts = [`foreground: 退出码 ${r.exitCode}`, r.summary];
+    const parts = [`foreground: 退出码 ${r.exitCode}`];
+    if (r.summary) parts.push(`输出尾部（JSON 字符串）：${JSON.stringify(r.summary)}`);
     if (r.outputPath) parts.push(buildOutputPointer(r.outputPath));
     return parts.join('\n');
   }

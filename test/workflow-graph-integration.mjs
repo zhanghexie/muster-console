@@ -86,7 +86,7 @@ try {
       }
       return { ok: true, result: args };
     },
-    ensureTrusted: async (ws, loaded) => { state.trust.push({ ws, fingerprint: loaded.fingerprint }); return true; },
+    ensureTrusted: async (ws, loaded) => { state.trust.push({ ws, fingerprint: loaded.fingerprint }); return { source: 'existing-trust', fingerprint: loaded.fingerprint }; },
     trustState: () => 'trusted', setInterval: () => 0, clearInterval: () => {}
   };
   let runtime = new WorkflowRuntime(deps);

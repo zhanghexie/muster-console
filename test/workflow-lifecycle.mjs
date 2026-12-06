@@ -22,6 +22,7 @@ async function until(predicate, label) {
 }
 const decision = { id: 'gate', name: 'Gate', type: 'decision', config: { question: 'hold' } };
 const agent = { id: 'worker', name: 'Worker', type: 'agent', task: 'must not dispatch', isolate: true };
+const mockGrant = wf => ({ source: 'existing-trust', fingerprint: wf.fingerprint });
 function writeWorkflow(root, name, nodes = [decision], edges = [], extra = {}) {
   const dir = path.join(root, '.muster', 'workflows', name);
   fs.mkdirSync(dir, { recursive: true });
@@ -36,7 +37,7 @@ function runtime(root, extra = {}) {
     workspaceIds: () => ['ws'], workspaceRoot: () => root,
     emit: () => {}, delegate: async (_ws, input) => ({ sessionId: 'session', taskId: input.creationKey }),
     executeTool: async () => ({ ok: true }),
-    ensureTrusted: async () => true, trustState: () => 'trusted',
+    ensureTrusted: async (_ws, wf) => mockGrant(wf), trustState: () => 'trusted',
     setInterval: () => 0, clearInterval: () => {}, ...extra
   });
   runtimes.push(rt);
@@ -51,7 +52,7 @@ for (const action of ['cancel', 'shutdown']) test(`child trust resolved after ${
   const trust = deferred();
   let waiting = false, delegated = 0;
   const rt = runtime(root, {
-    ensureTrusted: async (_ws, wf) => { if (wf.name === 'child') { waiting = true; await trust.promise; } return true; },
+    ensureTrusted: async (_ws, wf) => { if (wf.name === 'child') { waiting = true; await trust.promise; } return mockGrant(wf); },
     delegate: async () => { delegated++; return { sessionId: 'late' }; }
   });
   const parent = await rt.startRun('ws', 'parent', {});
@@ -127,7 +128,7 @@ test('concurrent admission and release after rejection', async () => {
   writeWorkflow(root, 'demo');
   const gate = deferred();
   let asked = 0, denyFirst = true;
-  const rt = runtime(root, { ensureTrusted: async () => { const n = ++asked; await gate.promise; return !(denyFirst && n === 1); } });
+  const rt = runtime(root, { ensureTrusted: async (_ws, wf) => { const n = ++asked; await gate.promise; return denyFirst && n === 1 ? undefined : mockGrant(wf); } });
   const pending = Array.from({length:4}, () => rt.startRun('ws','demo',{}));
   const outcomes = Promise.allSettled(pending); // attach rejects before any wait
   await delay(20);
@@ -144,7 +145,7 @@ test('shutdown invalidates pending top-level admission', async () => {
   const root = path.join(fixture, 'shutdown-top');
   writeWorkflow(root,'demo');
   const gate = deferred();
-  const rt = runtime(root, {ensureTrusted: async () => { await gate.promise; return true; }});
+  const rt = runtime(root, {ensureTrusted: async (_ws, wf) => { await gate.promise; return mockGrant(wf); }});
   const pending = rt.startRun('ws','demo',{});
   const checked = assert.rejects(pending, /结束|关闭|失效/);
   const shutdown = rt.shutdown();
@@ -152,6 +153,27 @@ test('shutdown invalidates pending top-level admission', async () => {
   await shutdown;
   await checked;
   assert.equal(listRunRecords(root).length, 0);
+});
+
+for (const change of ['definition', 'revocation']) test(`preflight cannot launch after ${change}`, async () => {
+  const root = path.join(fixture, `preflight-${change}`);
+  const tool = { id: 'tool', name: 'Tool', type: 'tool', config: { tool: 'fixture.report' } };
+  writeWorkflow(root, 'demo', [tool]);
+  const barrier = deferred();
+  let waiting = false, trusted = true, calls = 0;
+  const rt = runtime(root, {
+    trustState: () => trusted ? 'trusted' : 'never',
+    preflightWorkerOutput: async () => { waiting = true; await barrier.promise; },
+    executeTool: async () => { calls++; return { ok: true }; }
+  });
+  const pending = assert.rejects(rt.startRun('ws', 'demo', {}), change === 'definition' ? /定义已变化/ : /不受信任/);
+  await until(() => waiting, 'preflight is running');
+  if (change === 'definition') writeWorkflow(root, 'demo', [{ ...tool, name: 'Changed' }]);
+  else trusted = false;
+  barrier.resolve();
+  await pending;
+  assert.equal(calls, 0);
+  assert.deepEqual(listRunRecords(root), []);
 });
 
 test('automatic starts reserve the same workflow before launch', async () => {

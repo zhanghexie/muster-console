@@ -42,7 +42,7 @@ try {
   const pendingHost = new Promise(resolve => { releaseHost = resolve; });
   const deps = {
     workspaceIds: () => ['one'], workspaceRoot: () => workspace, emit: (_workspaceId, event) => events.push(event),
-    ensureTrusted: async () => true, trustState: () => 'trusted', delegate: async () => ({}),
+    ensureTrusted: async (_ws, wf) => ({ source: 'existing-trust', fingerprint: wf.fingerprint }), trustState: () => 'trusted', delegate: async () => ({}),
     executeTool: async (_workspaceId, name, _params, signal) => {
       assert.equal(name, 'fixture.accepted');
       hostAccepted = true; hostCalls++;

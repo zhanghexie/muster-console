@@ -4,7 +4,7 @@
 
 ## 工具
 
-`ui.render({title, html, mode?, note?, update?}) → {markdown, link, version, receipt, presentation?, warnings?, diagnostics?}`
+`ui.render({title, html, mode?, note?, update?}) → {markdown, link, version, receipt, presentation, pending, warnings?, diagnostics?}`
 
 - `title`、`html`：必填非空字符串。html 为由公共组件和原生语义标签组成的片段，不含外围 html/body，无需加载运行器。
 - `mode`：inline（默认，按自然高度铺在会话内）或 browser（独立网页区）。

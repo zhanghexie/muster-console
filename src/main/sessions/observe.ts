@@ -8,7 +8,7 @@ import { activeTurnMetrics, normalizePipelineSlowTurnMs } from '../../shared/pip
 import { clipObservationText, OBSERVE_TERMINAL_CHARS, sessionObservation } from '../../shared/sessionObservation';
 import type { SessionMeta } from '../../shared/types';
 import { t } from '../../shared/i18n';
-import { workerRouteReceipt } from '../tasks/workerRouting';
+import { subagentLaunchReceipt, workerRouteReceipt } from '../tasks/workerRouting';
 import { getWorkflowRuntime } from '../workflow/runtimeRef';
 import { currentWorkerDelivery } from '../../shared/workerDelivery';
 
@@ -90,9 +90,10 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
       ...(meta?.workflowRoleId ? { roleId: meta.workflowRoleId } : {}),
       ...(meta?.workflowAttemptId ? { attemptId: meta.workflowAttemptId } : {})
     } : undefined;
+    const routing = s.workerRouting ? workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) : subagentLaunchReceipt(s, chat);
     return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy), activeTurnMs: turn.activeTurnMs,
       ...(workflow ? { workflow } : {}),
-      ...(s.workerRouting ? { routing: workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) } : {}),
+      ...(routing ? { routing } : {}),
       ...(explicitState ? { slowTurn: turn.slowTurn } : {}) };
   };
   if (target) {

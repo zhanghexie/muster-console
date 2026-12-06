@@ -12,11 +12,10 @@ import path from 'node:path';
 import type { AppContext } from '../../context';
 import { t } from '../../../shared/i18n';
 import { stripAnsiForDisplay as ansiStrip } from '../../detect/stripAnsi';
-import { terminalTextTail } from '../../../shared/terminalCapture';
 import {
   BG_OUTPUT_FILE_THRESHOLD,
   resolveShellTimeoutAction,
-  truncateBgTextTail
+  BG_TASK_SUMMARY_MAX
 } from '../../../shared/backgroundTasks';
 import { bgCommandLaunch, bgPtyId, pickBgShellProfile } from '../../shell/bgLaunch';
 import { listShellProfilesAsync } from '../../shell/profiles';
@@ -25,7 +24,8 @@ import type { BgTaskLaunchGuard } from './source';
 export { bgPtyId };
 
 function summarizeShellOutput(cleanOutput: string): string {
-  return truncateBgTextTail(terminalTextTail(cleanOutput, 2000));
+  return cleanOutput.length > BG_TASK_SUMMARY_MAX
+    ? `…${cleanOutput.slice(-BG_TASK_SUMMARY_MAX)}` : cleanOutput;
 }
 
 /** Read the task's retained PTY tail without waiting for the process to exit. */
@@ -83,6 +83,8 @@ export async function startBgShell(
     return { kill: () => {} };
   }
   const launch = bgCommandLaunch(profile, command);
+  // A Git pager on a PTY can rewrite the stream and wait indefinitely for keyboard input.
+  launch.env = { ...launch.env, GIT_PAGER: 'cat' };
   const ptyId = bgPtyId(taskId);
   let settled = false;
   let timeoutTimer: NodeJS.Timeout | undefined;

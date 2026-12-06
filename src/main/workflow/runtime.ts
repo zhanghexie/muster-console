@@ -14,6 +14,7 @@ import {
   isWorkflowRunActive,
   matchWaitEvent,
   parseWaitMatch,
+  parseWorkflowExecutionAuthorization,
   phaseSnapshotSatisfies,
   selectWorkflowRunsToPrune,
   stableStringify,
@@ -38,6 +39,7 @@ import {
   type WorkflowDelegateRequest,
   type WorkflowRunRecord,
   type WorkflowRunTrigger,
+  type WorkflowExecutionAuthorization,
   type WorkflowTriggerEntry,
   type WorkflowTriggerState,
   type WorkflowTrustState
@@ -130,6 +132,8 @@ interface StoredWorkerContinuation {
 }
 const workerContinuationKey = (creationKey: string) => `graph:worker-continuation:${creationKey}`;
 
+type WorkflowTrustGrant = WorkflowExecutionAuthorization | { source: 'definition-page'; fingerprint: string };
+
 export interface WorkflowRuntimeDeps {
   now?: () => number;
   workspaceIds: () => string[];
@@ -158,7 +162,7 @@ export interface WorkflowRuntimeDeps {
   preflightWorkerOutput?: (workspaceId: string, definition: WorkflowGraphDefinition, signal?: AbortSignal, reuseScheduledSessions?: boolean) => Promise<void>;
   stopGraphWorker?: (workspaceId: string, sessionId: string, assistantMessageId?: string) => Promise<void>;
   /** The origin is supplied by the host entry point, not workflow parameters. */
-  ensureTrusted: (workspaceId: string, wf: LoadedWorkflow, initiatedBy?: 'human' | 'human-start' | 'agent', signal?: AbortSignal) => Promise<boolean>;
+  ensureTrusted: (workspaceId: string, wf: LoadedWorkflow, initiatedBy?: 'human' | 'agent', signal?: AbortSignal) => Promise<WorkflowTrustGrant | undefined>;
   deleteSessionAsHuman?: (workspaceId: string, sessionId: string) => Promise<void>;
   /** 不弹窗的信任查询（触发用）：当前指纹已信任 / 信任过旧版本 / 从未信任 */
   trustState: (workspaceId: string, name: string, fingerprint: string) => WorkflowTrustState;
@@ -656,9 +660,10 @@ export class WorkflowRuntime {
     const wf = loadWorkflow(this.root(ws), name);
     if (wf.errors.length || !wf.def) throw new WorkflowError(`工作流 ${name} 不可用：${wf.errors.join('；')}`);
     if (initiatedBy === 'human' && wf.fingerprint !== expectedFingerprint) throw new WorkflowError(t('工作流定义已变化，请刷新后重试'));
-    const ok = await this.deps.ensureTrusted(ws, wf, initiatedBy, this.admission.signal);
+    const grant = await this.deps.ensureTrusted(ws, wf, initiatedBy, this.admission.signal);
     this.deps.onChange?.(ws);
-    return ok;
+    return grant?.fingerprint === wf.fingerprint && (grant.source === 'definition-page'
+      ? initiatedBy === 'human' : !!parseWorkflowExecutionAuthorization(grant, wf.fingerprint));
   }
 
   revokeTrust(ws: string, name: string): void {
@@ -729,23 +734,24 @@ export class WorkflowRuntime {
   /**
    * 图工作流执行前按定义指纹检查信任。
    * - interactive=true（手动启动）：已信任直接放行，否则走确认（ensureTrusted），
-   *   拒绝/取消返回 {ok:false, reason:'declined'}；确认即记入信任表
+   *   返回本次批准或已有信任的实际来源；拒绝/取消不产生授权凭据
    * - interactive=false（触发 / 重启恢复）：只认已信任的当前指纹，不弹窗；
    *   never/撤销 → 'revoked'，内容已改未确认 → 'changed'
    */
   private async confirmExecutionTrust(
     ws: string,
     wf: LoadedWorkflow,
-    opts: { interactive: boolean; expectedFingerprint?: string; signal?: AbortSignal }
-  ): Promise<{ ok: boolean; reason?: 'declined' | 'revoked' | 'changed' }> {
+    opts: { interactive: boolean; signal?: AbortSignal }
+  ): Promise<{ authorization: WorkflowExecutionAuthorization } | { reason: 'declined' | 'revoked' | 'changed' }> {
     if (!opts.interactive) {
       const state = this.deps.trustState(ws, wf.name, wf.fingerprint);
-      if (state === 'trusted') return { ok: true };
-      return { ok: false, reason: state === 'changed' ? 'changed' : 'revoked' };
+      if (state === 'trusted') return { authorization: { source: 'existing-trust', fingerprint: wf.fingerprint } };
+      return { reason: state === 'changed' ? 'changed' : 'revoked' };
     }
     const signal = opts.signal ? AbortSignal.any([this.admission.signal, opts.signal]) : this.admission.signal;
-    if (await this.deps.ensureTrusted(ws, wf, opts.expectedFingerprint ? 'human-start' : undefined, signal)) return { ok: true };
-    return { ok: false, reason: 'declined' };
+    const grant = await this.deps.ensureTrusted(ws, wf, 'agent', signal);
+    const authorization = parseWorkflowExecutionAuthorization(grant, wf.fingerprint);
+    return authorization ? { authorization } : { reason: 'declined' };
   }
 
   /** Bind the confirmed fingerprint to a definition reread after the trust gate. */
@@ -753,19 +759,22 @@ export class WorkflowRuntime {
     ws: string,
     wf: LoadedWorkflow,
     opts: { interactive: boolean; check: () => void; expectedFingerprint?: string; signal?: AbortSignal }
-  ): Promise<LoadedWorkflow> {
+  ): Promise<{ workflow: LoadedWorkflow; authorization: WorkflowExecutionAuthorization }> {
     let current = wf;
     for (let attempt = 0; attempt < 5; attempt++) {
       opts.check();
       const gate = await this.confirmExecutionTrust(ws, current, opts);
       opts.check();
       const reloaded = loadWorkflow(this.root(ws), wf.name);
-      if (opts.expectedFingerprint && reloaded.fingerprint !== opts.expectedFingerprint) throw new WorkflowError('工作流定义已变化，请刷新后重试');
-      if (!gate.ok) {
+      if ((opts.expectedFingerprint && reloaded.fingerprint !== opts.expectedFingerprint) ||
+          (opts.interactive && 'reason' in gate && reloaded.fingerprint !== current.fingerprint)) {
+        throw new WorkflowError('工作流定义已变化，请刷新后重试');
+      }
+      if ('reason' in gate) {
         if (opts.interactive) throw new WorkflowTrustDeclined(`用户未确认运行工作流 ${wf.name}（定义版本 ${current.fingerprint}）`);
         throw new WorkflowError(`工作流 ${wf.name} ${gate.reason === 'changed' ? '内容已修改、尚未确认' : '当前内容未确认'}，触发不运行`);
       }
-      if (reloaded.graph && reloaded.fingerprint === current.fingerprint) return reloaded;
+      if (reloaded.graph && reloaded.fingerprint === current.fingerprint) return { workflow: reloaded, authorization: gate.authorization };
       if (!opts.interactive) throw new WorkflowError(`工作流 ${wf.name} 内容已修改、尚未确认，触发不运行`);
       if (!reloaded.graph) throw new WorkflowError(`工作流 ${wf.name} 内容在确认期间变化：${reloaded.errors.join('；')}`);
       current = reloaded;
@@ -778,7 +787,7 @@ export class WorkflowRuntime {
       const wf = loadWorkflow(this.root(ws), name);
       return {
         ok: !!wf.graph, name, fingerprint: wf.fingerprint,
-        ...(wf.graph ? { kind: 'graph.v1', args: wf.def?.args ?? [] } : { errors: wf.errors }),
+        ...(wf.graph ? { kind: 'graph.v1', args: wf.def?.args ?? [], trust: this.deps.trustState(ws, wf.name, wf.fingerprint) } : { errors: wf.errors }),
         ...(wf.warnings.length ? { warnings: wf.warnings } : {})
       };
     });
@@ -1007,7 +1016,7 @@ export class WorkflowRuntime {
     const reservation = { ws, name, trigger };
     if (!parent) this.pendingStarts.add(reservation);
     try {
-      const wf = await this.confirmExecutionTrustBound(ws, requested, { interactive: trigger === 'manual', check,
+      const { workflow: wf, authorization } = await this.confirmExecutionTrustBound(ws, requested, { interactive: trigger === 'manual', check,
         signal: opts.signal, expectedFingerprint: opts.expectedFingerprint });
       if (!wf.graph || !wf.def) throw new WorkflowError(`工作流 ${name} 不可用`);
       args = workflowGraphInputs(wf.graph.definition, args);
@@ -1018,6 +1027,12 @@ export class WorkflowRuntime {
         : trigger === 'schedule' ? { workflowName: name, callPath: [], reuse: wf.graph.definition.triggers?.scheduleSessionMode === 'reuse' } : undefined;
       await this.deps.preflightWorkerOutput?.(ws, wf.graph.definition, opts.signal, schedule?.reuse);
       check();
+      if (this.root(ws) !== root || loadWorkflow(root, name).fingerprint !== wf.fingerprint) {
+        throw new WorkflowError(t('工作流定义已变化，请刷新后重试'));
+      }
+      if (this.deps.trustState(ws, wf.name, authorization.fingerprint) !== 'trusted') {
+        throw new WorkflowTrustDeclined(t('运行版本已不受信任'));
+      }
       const now = this.now();
       const rec: WorkflowRunRecord = {
         version: 1,
@@ -1030,6 +1045,7 @@ export class WorkflowRuntime {
         args,
         workerOutputProtocol: 'explicit-v1',
         fingerprint: wf.fingerprint,
+        authorization,
         maxDelegates: wf.def.maxDelegates,
         maxHours: wf.def.maxHours,
         startedAt: now,

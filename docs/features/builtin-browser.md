@@ -123,7 +123,9 @@ snapshot、wait、console/network 读取和 JS 弹窗处理可在动作等待时
 - **click**：ref 或选择器使用 HTML 元素的 DOM click。坐标形式 `target:"x,y"` 用视口 CSS 像素命中页面元素，可向 Canvas 派发合成 pointerdown/up、mousedown/up 和 click。直接点击文件输入需改用受控上传或人工选择。跨源 iframe 内的元素操作使用帧 ref。
 - **fill**：通过目标原生 input/textarea 的 value setter 替换文本，并发出合成编辑通知；不移动光标或切换焦点。只接受已支持的原生文本控件，contenteditable/专有编辑器及依赖可信输入的页面不能假设兼容。
 - **selectOption**：选择原生 `<select>` 中匹配 value 或文本的可用 option，并发送合成 input/change。
-- **scroll**：省略 `target` 时滚动主文档。传入容器的 CSS 选择器或快照 ref 可直接滚动该元素。
+- **pressKey**：目标和无目标的路径共用宿主按键校验。接受单个字符、常用标准键名和 Control、Alt、Shift、Meta 组合。未知键名、未知修饰键、重复修饰键在派发前报错。
+- **scroll**：省略 `target` 时滚动主文档。传入容器的 CSS 选择器或快照 ref 可滚动该元素。距离允许 50–4000 CSS 像素，返回带方向的 `requestedDelta`、`appliedDelta`、结束位置 `scrollTop`。边界或页面滚动规则使实际位移与请求相差超过一像素时，`clamped:true`。
+- DOM 动作最多等待 CSS 选择器定位 1.5 秒。超时、语法无效和匹配多个元素分别给出修正方向。等待延迟出现的元素可先调用 `waitFor`。失效 ref 提示重新获取快照。
 - **movePointer**：宿主对已绑定 guest 发送固定的 `Input.dispatchMouseEvent(mouseMoved)`，传入 `target:"x,y"` 使用视口 CSS 像素。按钮掩码固定为零，可触发 Chromium 指针事件和 CSS `:hover`，不授予用户激活。系统鼠标位置由人工输入决定。原有 `hover` 工具用于按 ref 或选择器派发合成 JS 事件。
 - **upload**：按可信调用者的读取目录快照校验文件及 realpath，复制成临时快照后按内容摘要、目标主页面及实际 iframe 地址经直接人工范围确认；确认后重验目录、guest 与元素，再向该元素赋值。调用者会话一旦归档，旧范围立即失效，之后取消归档也不会复活旧范围。用字节载荷保证页面文件内容不依赖临时快照存续，当前 Playwright 传输限制文件总量小于 50 MiB；超限明确报错。空数组清空文件输入。赋值回执不证明服务端上传成功；派发结果未知时需先检查页面，不能自动重放。
 
@@ -135,10 +137,14 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 
 ## 工具面
 
+`snapshot` 每页返回 `snapshot`、`totalChars`、`offset`、`maxChars`、`truncated` 和可空的 `nextOffset`。沿用原筛选参数，按 `nextOffset` 续读至 `null`。只有后面还有内容时 `truncated` 才为真，`limitedBy` 说明本页受字符预算或序列化回执上限影响。宿主校验 `maxChars` 的 500–10000 整数范围。等于全文长度的 `offset` 表示读尽，超出长度时回传 `offset_out_of_range` 和当前全文长度。续读期间网页变化可能影响快照位置。
+
+`waitFor` 的条件等满时，公开工具回执包含 `ok:false` 和 `code:"timeout"`。同时以 `result.timedOut` 标记超时，回传 `result.condition` 及实际等待预算 `result.timeoutMs`。选择器错误和标签关闭等情况有各自的错误回执。纯定时等待和已满足条件仍返回 `met`。
+
 | 分类 | 工具与行为 |
 | --- | --- |
 | 标签与导航 | tabs/open/close/activate/navigate；AI open/activate 默认保持后台，activate 传 `foreground:true` 时切到浏览器前台；主文档导航带 25s 超时与 `did-fail-load` 终态错误上报 |
-| 页面观察 | snapshot（支持 `selector`/`interactiveOnly`/`offset`/`maxChars`，超长自动按 9000 字符分段避免 12KB 拒收；附 consoleErrors、pendingDialogs）、waitFor（纯 `timeMs` 等待不依赖页面就绪）、screenshot（同时返回 `path` 供多模态模型直接读图与 `previewPath` 供 UI 展示）、console、network、downloads |
+| 页面观察 | snapshot（支持 `selector`/`interactiveOnly`/`offset`/`maxChars`，按请求字符预算及实际回执长度分段，附 consoleErrors、pendingDialogs）、waitFor（纯 `timeMs` 等待不依赖页面就绪）、screenshot（同时返回 `path` 供多模态模型直接读图与 `previewPath` 供 UI 展示）、console、network、downloads |
 | 后台修改与执行 | click（ref、选择器或小数坐标）、fill、selectOption、upload、scroll（支持容器）、hover、movePointer（坐标）、pressKey、drag（支持 ref、选择器或小数坐标）、evaluate（`userGesture:false` 及焦点保护）；等待中的动作可在检测到 JS 弹窗时返回 `pendingDialogs` |
 | 视口 | setViewport（reset:true 重置）；Emulation override，尺寸按既有 320–3840×320–2160 范围处理；只清本工具的 override，guest 换代重应用 |
 | 弹窗 | dialog list/accept/dismiss/policy；由 preload 同步桥处理 Electron JS 弹窗 |

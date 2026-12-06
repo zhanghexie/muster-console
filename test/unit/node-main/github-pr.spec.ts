@@ -4,6 +4,7 @@ import type { AppContext } from '../../../src/main/context';
 import { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } from '../../../src/main/agent/agentScope';
 import { githubHost } from '../../../src/main/capabilities/hosts/github';
 import { GitHubPrService } from '../../../src/main/git/githubPrService';
+import { GitRepositoryScopeError } from '../../../src/main/git/service';
 import type { GitHubAppAuth } from '../../../src/main/git/githubAppAuth';
 import { reviewVersionKey, type AutoReviewTarget, type GitHubPrStorage } from '../../../src/main/git/githubPrStorage';
 import { sendSessionMail } from '../../../src/main/messages/assignment';
@@ -38,7 +39,7 @@ function fixture() {
   const checkoutForCwd = vi.fn(async (_cwd: string) => scope.repoPath);
   let lease = {};
   const ctx = { git: { withWorkspace, checkoutForCwd, githubPrContext: async (repoPath: string) => {
-    if (repoPath !== scope.repoPath) throw new Error('unregistered checkout in the caller workspace');
+    if (repoPath !== scope.repoPath) throw new GitRepositoryScopeError('unregistered', 'unregistered checkout in the caller workspace');
     return context;
   }, pushBranch: push },
   sessions: { listByWorkspace: () => [worker], get: (id: string) => id === worker.id ? worker : undefined,
@@ -112,6 +113,22 @@ function fixture() {
 
 describe('GitHub Agent actions', () => {
   const asWorker = <T>(run: () => Promise<T>) => runAsAgentSession('worker', run);
+
+  it('distinguishes missing origin, non-Git paths, and out-of-scope repositories before calling GitHub', async () => {
+    const { service, ctx, context, trace } = fixture();
+    context.origin = '';
+    for (const run of [() => service.repository(scope), () => service.list(scope, 'authored'), () => service.detail(scope, 7)]) {
+      await expect(run()).rejects.toThrow(/未配置 origin|no origin remote/);
+    }
+    context.origin = 'git@gitlab.example:developer/repo.git';
+    await expect(service.repository(scope)).rejects.toThrow(/未指向 GitHub.com|does not point to GitHub.com/);
+    for (const reason of ['not-repository', 'unregistered'] as const) {
+      vi.spyOn(ctx.git, 'githubPrContext').mockRejectedValueOnce(new GitRepositoryScopeError(reason, 'internal diagnostic'));
+      await expect(service.repository(scope)).rejects.toThrow(reason === 'not-repository'
+        ? /不是 Git 仓库根目录|not a Git repository root/ : /未在调用方工作区登记|not registered/);
+    }
+    expect(trace).toHaveLength(0);
+  });
 
   it('uses the trusted checkout for Worker and scheduler reads, and rejects an unregistered repository', async () => {
     const { ctx, trace, checkoutForCwd } = fixture();

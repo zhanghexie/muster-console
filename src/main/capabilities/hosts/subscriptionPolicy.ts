@@ -9,6 +9,7 @@ import { currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agen
 import { getSubscriptionPolicyStore } from '../../orchestrator/subscriptionPolicyStore';
 import { controlRootFor, requireWorkspace } from '../../workspacePaths';
 import { t } from '../../../shared/i18n';
+import { RESULT_MAX_CHARS } from '../../../shared/toolResultBudget';
 import {
   describeSubscriptionPolicy,
   effectivePolicyGuards,
@@ -77,12 +78,19 @@ export const subscriptionPolicyHost = {
     } catch {
       /* 留痕失败不影响已写入的策略 */
     }
-    return {
+    const receipt = {
       ok: true,
       ...written,
       rules: policy.rules.length,
       effective: { timing: effectivePolicyTiming(policy), guards: effectivePolicyGuards(policy) },
       ...(notices.length ? { notices } : {})
     };
+    const userRules: typeof policy.rules = [];
+    for (const rule of policy.rules) {
+      const preview = [...userRules, rule];
+      if (JSON.stringify({ ok: true, result: { ...receipt, userRules: preview, userRulesTruncated: true } }).length > RESULT_MAX_CHARS) break;
+      userRules.push(rule);
+    }
+    return { ...receipt, userRules, userRulesTruncated: userRules.length < policy.rules.length };
   }
 };

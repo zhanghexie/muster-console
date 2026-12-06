@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.36
+x-muster-version: 0.1.37
 name: automations
 description: Parameter reference for host.automations.run — creating and managing scheduled prompt tasks (time schedules, execution policy, enable/disable). Read this before passing params to any host.automations.run action.
 ---
@@ -20,7 +20,7 @@ Required params are marked `*`.
 | update | automationId*, name?, runtime?, prompt?, schedule? \| delayMinutes?, rootId?, rootsRevision?, maxRuns?, missedPolicy?, configurePermissions?, guiMode?, nativeConfig?, cliLaunchOptions?, piModeId?, thinking?, model? | Modify a task. The schedule rules match create. Pass `nativeConfig: null` or `cliLaunchOptions: null` to clear saved choices. Only `configurePermissions: true` applies explicit permission settings. |
 | delete | automationId* | Delete the task. |
 | list | {} | List time-scheduled tasks with runtime, execution policy, and status. |
-| runNow | automationId* | Fire once immediately (launches a visible Worker) without affecting later schedules. |
+| runNow | automationId* | Launch immediately, including for a disabled task. A successful run counts toward `maxRuns` and consumes a once task. An enabled interval task schedules its next interval from this run. |
 | setEnabled | automationId*, enabled* | Enable (`true`) or disable (`false`); content unchanged. |
 
 ## Calling pattern
@@ -39,7 +39,8 @@ host.automations.run({ action, params })
 
 - **Scheduler-side domain.**
 - `host.automations.run` manages only time schedules. Use `host.events.subscribe` for event notifications.
-- Creating or updating a task validates its prompt, schedule, runtime, model and execution settings directly. Existing permissions, workspace ownership and cancellation checks still apply; list, enable/disable, delete and run-now retain their own contracts.
+- Create validates the task and enables it immediately. Update validates the new definition and preserves the current enabled state. To schedule a completed once task again, update its schedule to a future time and call `setEnabled` with `enabled: true`.
+- Create and update use direct validation and the host's permission and workspace checks.
 - **Schedule phrasing** (the classic trap):
   - "do X in N minutes/hours" must use `delayMinutes` — never encode it as interval/daily; the host converts it to a one-shot (`once`) from the real clock.
   - "run once at a given time" uses `schedule {kind:"once", at}` or `delayMinutes`; `once` auto-disables after one successful firing.

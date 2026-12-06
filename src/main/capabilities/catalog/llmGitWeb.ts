@@ -1,6 +1,7 @@
 /** llm / git / web 组（保持原目录序：llm → git.refreshRepos → web.fetch）（catalog 拆分：数据自原 catalog.ts 原样搬移，勿在此改动行为） */
 import type { ToolDef } from './types';
 import { llmSetActiveConfirmSummary, llmUpsertProviderConfirmSummary } from '../../../shared/confirmDialog';
+import { GUI_THINKING_LEVELS } from '../../../shared/thinkingLevels';
 
 export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
   // ---------- llm（模型服务商配置） ----------
@@ -10,7 +11,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
     description:
       'List model providers configured in the app (baseUrl/API protocol/model list/thinking mapping and per-field thinkingEffect validity; apiKey is always masked, never plaintext) and the current default provider/model. Call this first when debugging model connectivity or thinking levels not taking effect',
     dangerous: false,
-    parameters: { type: 'object', properties: {} }
+    parameters: { type: 'object', additionalProperties: false, properties: {} }
   },
   {
     name: 'llm.upsertProvider',
@@ -21,6 +22,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
     confirmSummary: (args) => llmUpsertProviderConfirmSummary(args),
     parameters: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         id: { type: 'string', description: 'Provider id, e.g. zhipu; updates when it exists' },
         name: { type: 'string', description: 'Display name (optional)' },
@@ -36,6 +38,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
           description: 'Model list (replaced wholesale when provided)',
           items: {
             type: 'object',
+            additionalProperties: false,
             properties: {
               id: { type: 'string' },
               name: { type: 'string' },
@@ -67,11 +70,15 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
         },
         thinking: {
           type: 'object',
+          additionalProperties: false,
           description: 'Thinking config (optional). levels: five-level mapping object; reasoningEffortField: boolean; thinkingFormat: thinking dialect string (openai/openrouter/deepseek/together/zai/qwen/qwen-chat-template/chat-template/string-thinking/ant-ling) or null=auto; disableAtOff: boolean, truly disables at off (DeepSeek-style completions only)',
           properties: {
-            levels: { type: 'object', description: '{off/low/medium/high/max: payload value strings}' },
+            levels: {
+              type: 'object', additionalProperties: false,
+              properties: Object.fromEntries(GUI_THINKING_LEVELS.map(level => [level, { type: ['string', 'null'] }]))
+            },
             reasoningEffortField: { type: 'boolean' },
-            thinkingFormat: { type: 'string' },
+            thinkingFormat: { type: ['string', 'null'] },
             disableAtOff: { type: 'boolean' }
           }
         }
@@ -88,6 +95,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
     confirmSummary: (args) => llmSetActiveConfirmSummary(args),
     parameters: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         providerId: { type: 'string', description: 'Provider id' },
         modelId: { type: 'string', description: 'Model id; defaults to the provider\'s first model' }
@@ -102,6 +110,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
     dangerous: false,
     parameters: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         providerId: { type: 'string', description: 'Test against a stored config (mutually exclusive with baseUrl)' },
         baseUrl: { type: 'string', description: 'API base URL (draft test)' },
@@ -110,6 +119,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
         model: { type: 'string', description: 'Model id; defaults to the current default model' },
         thinkingProbe: {
           type: 'object',
+          additionalProperties: false,
           description: 'Thinking probe (optional): {effort: level value, thinking: enabled/disabled, prompt: custom prompt}',
           properties: {
             effort: { type: 'string', description: 'Thinking level value, e.g. low/max' },
@@ -128,6 +138,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
     dangerous: false,
     parameters: {
       type: 'object',
+      additionalProperties: false,
       properties: {
         providerId: { type: 'string', description: "Default: current provider." }
       }

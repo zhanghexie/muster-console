@@ -209,7 +209,7 @@ export const SERVICES_TOOL_DEFS: ToolDef[] = [
   {
     name: 'automations.runNow',
     description:
-      'Run a prompt task once immediately (launches a visible Worker) without affecting later schedules',
+      'Run a prompt task immediately, including when disabled. A successful manual run counts toward maxRuns, consumes a once task, and resets the next interval from this run without changing the schedule definition.',
     dangerous: true,
     confirmAction: '执行',
     confirmSummary: (args) => scheduledServiceConfirmSummary('runNow', args),

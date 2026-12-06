@@ -200,6 +200,17 @@ export class RuntimeAwarenessStore {
     return fact;
   }
 
+  purgeCustomFacts(workspaceId: string, kind: `event.${string}`): number {
+    const current = this.data.facts;
+    const next = current.filter(fact => fact.workspaceId !== workspaceId || fact.kind !== kind);
+    const removed = current.length - next.length;
+    if (removed) {
+      this.data.facts = next;
+      try { this.persist(); } catch (error) { this.data.facts = current; throw error; }
+    }
+    return removed;
+  }
+
   recordIntegrate(ev: IntegrateEventInput): RuntimeFact {
     return this.recordFact(projectIntegrateFact(ev));
   }
@@ -219,6 +230,7 @@ export class RuntimeAwarenessStore {
     query: FactSubscription['query'];
     id?: string;
     createdAt?: number;
+    startCursor?: number;
   }): FactSubscription | { ok: false; code: 'limit' } {
     const mine = this.listSubscriptions(input.subscriberSessionId);
     if (mine.length >= FACT_SUBSCRIBE_MAX_PER_SESSION) return { ok: false, code: 'limit' };
@@ -226,7 +238,8 @@ export class RuntimeAwarenessStore {
       id: input.id ?? `sub-${randomUUID()}`,
       subscriberSessionId: input.subscriberSessionId,
       query: input.query,
-      createdAt: input.createdAt ?? Date.now()
+      createdAt: input.createdAt ?? Date.now(),
+      ...(input.startCursor === undefined ? {} : { startCursor: input.startCursor })
     };
     this.data.subscriptions[entry.id] = entry;
     this.persist();
@@ -357,6 +370,7 @@ function isSubscriptionShape(v: unknown): v is FactSubscription {
     typeof s.subscriberSessionId === 'string' &&
     !!s.query &&
     typeof s.query === 'object' &&
-    typeof s.createdAt === 'number'
+    Number.isFinite(s.createdAt) &&
+    (s.startCursor === undefined || (Number.isSafeInteger(s.startCursor) && s.startCursor >= 0))
   );
 }

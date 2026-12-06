@@ -24,7 +24,7 @@ function fixture() {
   const wake = vi.fn();
   const details = vi.fn(async (id: string) => detailRows.get(id)!);
   const service = new FeedbackService({ file: path.join(root, 'queue.json'), appVersion: 'test', remote: { history: lookup, find: lookup, details, create }, needsAiCheck: wake });
-  return { service, rows, detailRows, wake, create, offline: () => { online = false; }, online: () => { online = true; } };
+  return { service, rows, detailRows, lookup, wake, create, offline: () => { online = false; }, online: () => { online = true; } };
 }
 
 it('lets the AI read all local drafts and issue descriptions, regardless of title similarity', async () => {
@@ -66,6 +66,51 @@ it('prevents two AIs from simultaneously writing against the same local history 
   expect(f.service.snapshot().entries).toHaveLength(1);
   const rejected = results.find(result => result.status === 'rejected');
   expect(rejected && rejected.status === 'rejected' ? rejected.reason.message : '').toContain('历史已变化');
+});
+
+it('distinguishes an empty history, a consumed snapshot, and replacement by its owner', async () => {
+  const { service } = fixture();
+  const first = await service.history('worker:a');
+  expect(first).toMatchObject({ items: [], hasMore: false, exhausted: false });
+  await expect(service.history('worker:a', first.checkId)).resolves.toMatchObject({
+    checkId: first.checkId, items: [], hasMore: false, exhausted: true
+  });
+  const next = await service.history('worker:a');
+  expect(next.checkId).not.toBe(first.checkId);
+  await expect(service.history('worker:a', first.checkId)).rejects.toThrow('替换');
+  await expect(service.history('worker:b', first.checkId)).rejects.toThrow('过期');
+  await expect(service.proposeChecked([draft('新问题')], 'a', 'worker:a', next.checkId)).resolves.toHaveLength(1);
+});
+
+it('allows withdrawal only for an untouched pending draft owned by the caller', async () => {
+  const { service } = fixture();
+  const first = await service.history('worker:a');
+  const [created] = await service.proposeChecked([draft('可撤回')], 'a', 'worker:a', first.checkId);
+  expect(created?.revision).toBe(1);
+  expect(JSON.stringify(service.snapshot())).not.toContain('proposalOwner');
+  expect(() => service.withdraw('worker:b', created!.id, 1)).toThrow('当前会话');
+  expect(() => service.withdraw('worker:a', created!.id, 99)).toThrow('反馈已变化');
+  expect(service.withdraw('worker:a', created!.id, 1)).toEqual({ id: created!.id, withdrawn: true });
+  expect(service.snapshot().entries).toHaveLength(0);
+
+  const next = await service.history('worker:a');
+  const [edited] = await service.proposeChecked([draft('用户已编辑')], 'a', 'worker:a', next.checkId);
+  service.update(edited!.id, 1, draft('用户已编辑'));
+  expect(() => service.withdraw('worker:a', edited!.id, 2)).toThrow('当前会话');
+});
+
+it('keeps the newer history valid when an older lookup completes later', async () => {
+  const { service, lookup } = fixture();
+  let release!: () => void;
+  lookup.mockImplementationOnce(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { target, issues: [] };
+  });
+  const old = service.history('worker:a');
+  const latest = await service.history('worker:a');
+  release();
+  await expect(old).rejects.toThrow('新请求替换');
+  await expect(service.history('worker:a', latest.checkId)).resolves.toMatchObject({ exhausted: true });
 });
 
 it('keeps every history page within the tool-result budget, including JSON escapes', async () => {

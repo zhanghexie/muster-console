@@ -3667,6 +3667,8 @@ export class SessionsService {
     }
     if (stickyNeed) {
       delete s.phase;
+      delete s.liveStatus;
+      delete s.reviewDeferred;
     }
     if (s.lifecycle === 'blocked' || s.lifecycle === 'idle' && stickyActivity) {
       this.applyLifecycle(s, 'working', { notify: true });

@@ -28,7 +28,7 @@ export function isSchedulerImplementationAction(tool: string, input: Record<stri
   const result = resolveToolCallArgs(input);
   if (!result.ok || !result.args || typeof result.args !== 'object' || !('action' in result.args)) return false;
   const action = result.args.action;
-  return tool === 'host_extensions_run' ? ['create', 'write', 'removeFile'].includes(String(action)) : action === 'evaluate';
+  return tool === 'host_extensions_run' ? ['create', 'write', 'removeFile', 'discardDraft'].includes(String(action)) : action === 'evaluate';
 }
 
 export const DELEGATION_GUIDANCE =

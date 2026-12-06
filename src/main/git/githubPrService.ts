@@ -14,6 +14,7 @@ import type { GitHubAppAuth } from './githubAppAuth';
 import { GitHubPrError, object, safeGitHubUrl, string, array } from './githubHttp';
 import { GitHubPrClient, githubPullUrl, validSha } from './githubPrClient';
 import { githubRepositoryName, repositoryFromGitRemote, sameRepository } from './githubRepository';
+import { GitRepositoryScopeError } from './service';
 import { reviewVersionKey, type AutoReviewTarget, type GitHubPrStorage } from './githubPrStorage';
 import { sendSessionMail } from '../messages/assignment';
 import { notePrOpenSnapshot } from '../orchestrator/prMergedWatch';
@@ -74,12 +75,18 @@ export class GitHubPrService {
     try { return await this.ctx.git.withWorkspace(scope, run); }
     catch (error) {
       if (error instanceof GitHubPrError) throw error;
+      if (error instanceof GitRepositoryScopeError) {
+        throw new GitHubPrError('repo', error.reason === 'not-repository'
+          ? t('repoPath 不是 Git 仓库根目录，请提供当前工作区内的仓库根目录')
+          : t('此 Git 仓库未在调用方工作区登记，请检查工作区来源或刷新仓库列表'));
+      }
       throw new GitHubPrError('repo', t('工作区或仓库已变化，请刷新后重试'));
     }
   }
 
   private async context(scope: PrRepoScope, branch?: string): Promise<Context> {
     const git = await this.ctx.git.githubPrContext(scope.repoPath, branch);
+    if (!git.origin) throw new GitHubPrError('repo', t('当前仓库未配置 origin 远端，请先检查 Git 远端配置'));
     const origin = repositoryFromGitRemote(git.origin);
     if (!origin) throw new GitHubPrError('repo', t('当前仓库的 origin 未指向 GitHub.com'));
     const pushRepository = repositoryFromGitRemote(git.pushUrl);

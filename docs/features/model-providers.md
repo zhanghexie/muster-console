@@ -139,6 +139,8 @@ qwen → `enable_thinking`、string-thinking → `thinking:"值"`。
 
 ## Agent 工具面（capabilities）
 
+公开入口 `host.llm.run({action,params})` 按动作校验字段。未知字段在执行及确认前被拒绝，服务商模型、思考映射和探针的子字段也参与验证。Worker 只开放 `quota`。
+
 | 工具 | 危险 | 说明 |
 |---|---|---|
 | `llm.listProviders` | 否 | 全量服务商列表 + 当前默认；**apiKey 恒为掩码 `***configured***`** |

@@ -185,6 +185,21 @@ export class EventLog {
     return row ? this.envelope(row) : undefined;
   }
 
+  latestCursor(): number {
+    return Number((this.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS n FROM events').get() as { n: number }).n);
+  }
+
+  factDetails(id: string): { paths?: string[]; summary: string; data: Record<string, unknown> } | undefined {
+    const row = this.db.prepare("SELECT payload FROM events WHERE id = ? AND source = 'fact'").get(id) as { payload: string } | undefined;
+    if (!row) return;
+    try {
+      const fact = JSON.parse(row.payload);
+      if (typeof fact?.summary !== 'string' || !fact.data || typeof fact.data !== 'object' || Array.isArray(fact.data)) return;
+      const paths = Array.isArray(fact.paths) ? fact.paths.filter((item: unknown): item is string => typeof item === 'string') : undefined;
+      return { summary: fact.summary, data: fact.data, paths };
+    } catch { return; }
+  }
+
   latestSequence(source: string, workspaceId: string, scope: string): number | null {
     if (source === 'phase') {
       const latest = this.db.prepare('SELECT event_sequence FROM phase_latest WHERE workspace_id = ? AND scope = ?').get(workspaceId, scope) as { event_sequence: number } | undefined;
@@ -197,7 +212,7 @@ export class EventLog {
 
   subscribe(input: Omit<EventSubscription, 'id' | 'cursor' | 'startCursor' | 'rateLimit'> & { rateLimit?: number }): EventSubscription {
     const id = `sub-${randomUUID()}`;
-    const cursor = Number((this.db.prepare('SELECT COALESCE(MAX(sequence), 0) AS n FROM events').get() as { n: number }).n);
+    const cursor = this.latestCursor();
     const rateLimit = input.rateLimit ?? 20;
     if (!Number.isSafeInteger(rateLimit) || rateLimit < 1 || rateLimit > 20) throw new Error('Invalid subscription rate limit');
     this.db.prepare(`INSERT INTO subscriptions (id, subject, workspace_id, source, types, scope, mode, rate_limit, created_at, expires_at, start_cursor, cursor, launch_task_id, config_key, path_pattern)
@@ -313,6 +328,10 @@ export class EventLog {
     if (!row) return undefined;
     const text = row.payload.slice(offset, offset + length);
     return { text, nextOffset: offset + text.length < row.payload.length ? offset + text.length : null };
+  }
+
+  purgeCustomFacts(workspaceId: string, kind: `event.${string}`): number {
+    return Number(this.db.prepare("DELETE FROM events WHERE source = 'fact' AND workspace_id = ? AND type = ?").run(workspaceId, kind).changes);
   }
 
   prune(now = Date.now()): number {

@@ -12,10 +12,14 @@ function definition(name: string, description: string, properties: Record<string
 /** Extension action schemas; these become the single source for the extensions.run domain. */
 export const EXTENSION_EXTENSION_TOOL_DEFS: ToolDef[] = [
   definition('extensions.inspect', 'Inspect the caller workspace, management root and bound project before authoring.', {}),
-  definition('extensions.list', 'List registered global and caller-project extensions, their activation status and fingerprints.', {}),
+  definition('extensions.list', 'List compact extension summaries with activation and fingerprints. Pass the returned nextOffset with the same filters to continue.', {
+    id, scope, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum items per page; default 20.' }
+  }),
   definition('extensions.bindProject', 'Bind a mapped project key to the caller project; replacing a binding requires its current root ID.', { mappingKey: { type: 'string' }, expectedRootId: { type: 'string' } }, ['mappingKey'], true),
   definition('extensions.create', 'Create an owned extension draft; choose global for reusable code or project for this project only.', { id, scope, mappingKey: { type: 'string', description: 'Explicit local binding for a project that has no portable relative path.' }, expectedFingerprint: fingerprint }, ['id', 'scope'], true),
   definition('extensions.write', 'Write one file into this caller’s extension draft; supply text or base64.', { draftId, path: filePath, text: { type: 'string' }, base64: { type: 'string' } }, ['draftId', 'path'], true),
   definition('extensions.removeFile', 'Remove one file from this caller’s extension draft.', { draftId, path: filePath }, ['draftId', 'path'], true),
-  definition('extensions.submit', 'Validate a complete draft and publish it to the local package catalog.', { draftId }, ['draftId'], true)
+  definition('extensions.discardDraft', 'Delete this caller’s draft and its files; the installed package is unaffected.', { draftId }, ['draftId'], true),
+  definition('extensions.submit', 'Validate a complete draft and publish it locally. Global packages require direct desktop confirmation of the fingerprint. The receipt reports scope and confirmation, with an approvalId for user-confirmed content.', { draftId }, ['draftId'], true),
+  definition('extensions.uninstall', 'Request desktop confirmation to remove an inactive local global extension. Supply its current fingerprint from list.', { id, expectedFingerprint: fingerprint }, ['id', 'expectedFingerprint'], true)
 ];

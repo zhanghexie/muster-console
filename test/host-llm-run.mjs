@@ -17,6 +17,19 @@ try {
   assert.ok(scheduler.actions.some(action => action.action === 'upsertProvider'));
   assert.deepEqual(resolveRunToolCall(worker, { action: 'quota', params: { providerId: 'p' } }),
     { action: 'quota', targetTool: 'llm.quota', args: { providerId: 'p' } });
+  for (const domain of [worker, scheduler]) {
+    assert.throws(() => resolveRunToolCall(domain, { action: 'quota', params: { action: 'listProviders' } }),
+      /quota.*additional properties.*"action".*providerId/);
+  }
+  for (const [action, params] of [
+    ['listProviders', { providerId: 'p' }],
+    ['setDefault', { providerId: 'p', model: 'ignored' }],
+    ['upsertProvider', { id: 'p', models: [{ id: 'm', reasonning: true }] }],
+    ['upsertProvider', { id: 'p', thinking: { levels: { hgh: 'high' } } }],
+    ['testConnection', { providerId: 'p', thinkingProbe: { effrot: 'high' } }]
+  ]) assert.throws(() => resolveRunToolCall(scheduler, { action, params }), /additional properties/);
+  const params = { id: 'p', thinking: { levels: { high: 'high', off: null }, thinkingFormat: null } };
+  assert.deepEqual(resolveRunToolCall(scheduler, { action: 'upsertProvider', params }).args, params);
   assert.throws(() => resolveRunToolCall(worker, { action: 'upsertProvider', params: {} }), /Unknown action/);
   let called = false;
   await assert.rejects(executeRunToolCall(worker, { action: 'quota', params: {} }, {}, {

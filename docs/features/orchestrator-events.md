@@ -58,6 +58,8 @@ awareness/dispatch.ts 匹配内置事实和已批准的自定义事件。默认�
 
 模型面订阅写入回执只返回本次新增的 `subscription`（含 ID 和归一化条件）或退订的 `id`，不附带整份订阅清单；可用 `host.events.list` 查询当前获授权的订阅。列表是查询时的当前状态，不是写入时的快照。跨会话订阅即使获批也不授予 Worker 读取目标其他订阅的权限。宿主内部调用仍保留原始结果。
 
+`events.list({subscriptionId})` 接受 `kinds` 和 `source` 创建的订阅 ID。它在已有事件日志上分页，保持订阅的工作区、来源、种类、路径和关键词过滤，也排除自己的发射。新 `kinds` 订阅记录起始序列，旧记录用订阅创建时间作为下界。读取单条内容使用列表返回的事件 ID，同样检查订阅有效范围。回溯只读，通知仍由原投递路径生成。
+
 自定义来源的 events.register/review/emit 保留 pending 审核、合法发射者和订阅资格。发现目录只说明可用入口，不提供审核权。旧 schedulerFactSink/enqueueFact 第二投递路径已删除。
 
 事实事件写入持久日志时，投递 ID 由事实字段 ID 和完整 payload 摘要共同组成。同一事实的完全重复写入保持幂等，字段值变化会产生新的事件记录，避免复用稳定字段 ID 触发 `Conflicting event delivery ID`。

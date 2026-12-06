@@ -69,7 +69,14 @@ try {
   assert.throws(() => call('events.list', { subscriptionId: timeSub.id, since: now, until: now - 1 }), /Invalid event page/);
   assert.throws(() => awarenessHost['events.read'](ctx, { __actorSessionId: 'b', id: mine.id, subject: 'a' }), /another session/);
   getEventRegistry().register(rootW, { id: 'ready', description: 'ready', why: 'test', status: 'approved', proposerSessionId: 'a', emitters: ['a'], createdAt: Date.now() });
-  assert.ok(call('events.subscribe', { source: 'fact', types: ['event.ready'] }).subscription);
+  assert.deepEqual(call('events.subscribe', { source: 'fact', types: ['ready'] }).subscription.types, ['event.ready']);
+  for (const kind of ['ready', 'event.ready', ' event.ready ']) {
+    const legacy = call('events.subscribe', { kinds: [kind], path: 'docs/' }).subscription;
+    assert.deepEqual(legacy.query.kinds, ['event.ready']);
+    assert.equal(legacy.query.path, 'docs/');
+  }
+  assert.throws(() => call('events.subscribe', { kinds: ['event.invalid.kind'] }), /可用种类：.*session\.phase.*event\.ready/);
+  assert.throws(() => call('events.subscribe', { kinds: ['ready'], workspaceId: 'other' }), /未批准/, 'explicit source workspace must approve the custom kind too');
   await runAsAgentWorkspace('w', () => runAsSchedulerTool(async () => {
     assert.throws(() => awarenessHost['events.subscribe'](ctx, { source: 'fact', types: ['event.ready'], subject: 'b' }), /未批准/, 'approval is checked in the subscriber workspace');
     const delegated = awarenessHost['events.subscribe'](ctx, { source: 'gitlab', subject: 'b' });
@@ -82,9 +89,40 @@ try {
     const { assertToolArguments } = await load('main/capabilities/schemaValidation.ts');
     const schema = FACTS_SHARE_EVENTS_TOOL_DEFS.find(def => def.name === 'events.subscribe').parameters;
     assertToolArguments(schema, { source: 'gitlab', projectId: 6528 }, 'events.subscribe');
+    for (const kind of ['ready', 'event.ready']) {
+      assertToolArguments(schema, { kinds: [kind] }, 'events.subscribe');
+      assert.deepEqual(awarenessHost['events.subscribe'](ctx, { kinds: [kind] }).subscription.query.kinds, ['event.ready']);
+    }
     assert.throws(() => assertToolArguments(schema, { source: 'gitlab', launch: 'worker', automationId: 'task1' }, 'events.subscribe'), /Invalid parameters/);
-
   }));
+  const scheduler = fn => runAsAgentWorkspace('w', () => runAsSchedulerTool(fn));
+  await assert.rejects(() => call('events.retire', { id: 'ready' }), /只能撤回/);
+  ctx.ui = undefined;
+  const proposed = await call('events.register', { id: 'pending-retire', description: 'pending', why: 'test' });
+  assert.equal(proposed.event.status, 'pending');
+  await assert.rejects(() => awarenessHost['events.retire'](ctx, { __actorSessionId: 'b', id: 'pending-retire' }), /不存在/);
+  const withdrawn = await call('events.retire', { id: 'pending-retire' });
+  assert.equal(withdrawn.event.status, 'retired');
+  assert.equal((await call('events.retire', { id: 'pending-retire' })).event.status, 'retired');
+  assert.equal((await call('events.register', { id: 'pending-retire', description: 'pending', why: 'test' })).existed, true);
+
+  const retained = log.append({ source: 'fact', type: 'event.ready', scope: 'sender', workspaceId: 'w', receivedAt: now, summary: 'soon', payload: '{}' }).event;
+  const otherRetained = log.append({ source: 'fact', type: 'event.ready', scope: 'sender', workspaceId: 'other', receivedAt: now, summary: 'other', payload: '{}' }).event;
+  for (const item of [retained, otherRetained]) ctx.awareness.recordFact({ id: item.id, kind: item.type, workspaceId: item.workspaceId, source: 'event', ts: now, summary: item.summary, data: {} });
+  ctx.ui = { confirm: async () => ({ confirmed: false, cancelledBy: 'button' }) };
+  await assert.rejects(() => scheduler(() => awarenessHost['events.retire'](ctx, { id: 'ready', purgeRetained: true })), /未确认清理/);
+  assert.equal(getEventRegistry().get(rootW, 'ready').status, 'approved');
+  assert.ok(log.get(retained.id));
+  ctx.ui = { confirm: async () => ({ confirmed: true }) };
+  const retired = await scheduler(() => awarenessHost['events.retire'](ctx, { id: 'ready', purgeRetained: true }));
+  assert.equal(retired.event.status, 'retired');
+  assert.equal(retired.retainedEventsRemoved, 1);
+  assert.equal(retired.observedFactsRemoved, 1);
+  assert.equal(log.get(retained.id), undefined);
+  assert.ok(log.get(otherRetained.id));
+  assert.ok(ctx.awareness.listFacts().some(fact => fact.id === otherRetained.id));
+  assert.throws(() => call('events.subscribe', { kinds: ['ready'] }), /未批准/);
+  await assert.rejects(() => call('events.emit', { id: 'ready' }), /已退役/);
   router.stop(); log.close(); log = undefined;
 } finally { log?.close(); fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 }); }
 console.log('event-subscription-permissions: ok');

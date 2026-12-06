@@ -61,6 +61,64 @@ const notifyPushes = [];
 const notifyStub = { push: (input) => notifyPushes.push(input) };
 
 const mgr = new PromptTasksManager(store, config, sessions, runtimes, notifyStub);
+
+// A date 26 days ahead exceeds Node's signed timeout range. A chunk or an
+// early callback must rearm without changing the visible schedule or firing.
+{
+  const nativeNow = Date.now;
+  const nativeSetTimeout = globalThis.setTimeout;
+  const nativeClearTimeout = globalThis.clearTimeout;
+  const armed = new Set();
+  let now = Date.parse('2026-12-06T09:00:00+08:00');
+  const at = '2027-01-01T09:00:00+08:00';
+  Date.now = () => now;
+  globalThis.setTimeout = (callback, delay) => {
+    const timer = { callback, delay };
+    armed.add(timer);
+    return timer;
+  };
+  globalThis.clearTimeout = timer => armed.delete(timer);
+  const fire = elapsed => {
+    const timer = armed.values().next().value;
+    now += elapsed;
+    armed.delete(timer);
+    timer.callback();
+  };
+  let task;
+  try {
+    task = mgr.create({ name: 'future-once', runtime: 'cursor-cli', prompt: 'scheduled work', enabled: true, schedule: { kind: 'once', at } });
+    const first = armed.values().next().value;
+    assert.equal(first.delay, 2_147_483_647);
+    fire(first.delay);
+    assert.equal(task.nextRunAt, Date.parse(at));
+    assert.equal(mgr.listRuns(task.id).length, 0);
+    assert.equal(task.enabled, true);
+    const final = armed.values().next().value;
+    assert.equal(final.delay, Date.parse(at) - now);
+    fire(final.delay - 1);
+    assert.equal(armed.values().next().value.delay, 1);
+    assert.equal(mgr.listRuns(task.id).length, 0);
+    fire(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(task.runCount, 1);
+    assert.equal(task.enabled, false);
+    assert.equal(mgr.listRuns(task.id)[0].startedAt, Date.parse(at));
+    assert.equal(armed.size, 0);
+
+    mgr.update(task.id, { schedule: { kind: 'once', at: new Date(now + 60_000).toISOString() } });
+    assert.equal(task.enabled, false, 'editing a consumed one-shot does not enable it');
+    assert.equal(armed.size, 0);
+    await mgr.runNow(task.id);
+    assert.equal(task.runCount, 2, 'a manual run of a disabled task is counted');
+    assert.equal(task.enabled, false);
+  } finally {
+    if (task) mgr.delete(task.id);
+    Date.now = nativeNow;
+    globalThis.setTimeout = nativeSetTimeout;
+    globalThis.clearTimeout = nativeClearTimeout;
+  }
+}
+
 const created = mgr.create({
   name: 't1',
   runtime: 'cursor-cli',

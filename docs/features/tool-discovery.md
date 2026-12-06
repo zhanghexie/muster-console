@@ -27,7 +27,7 @@
 
 `catalog/hostProjection.ts`、`capabilities/projectedHostRoute.ts` 和 `projectedSessionUpdate.ts` 按原工具来源收窄合并 schema、检测 API 名冲突并保留原权限来源；合并会话更新先逐项预检权限，并在状态变化时返回部分执行结果。批量 `review(processed)` 先全量预检，再逐个清除维度门并归档，审批沿用原 review；执行阶段异常会报告部分结果。迁移要求见 实施计划。
 
-`projectedExecution.ts`、`projectedScheduler.ts` 和 `projectedPty.ts` 分别连接 GUI、调度与 PTY；实际入口提供身份、审批和原动作执行函数。调度字段更新如遇提升为高风险的动作会在变更前拒绝，直到提供批量审批回执。PTY 合并更新校验自身及直接子会话。精确 API 名解析基于公开目录，避免把 `node_repl` 中的下划线误判为点号。
+`projectedExecution.ts`、`projectedScheduler.ts` 和 `projectedPty.ts` 分别连接 GUI、调度与 PTY。实际入口提供身份、审批和原动作执行函数。调度字段更新如遇提升为高风险的动作会在变更前拒绝，直到提供批量审批回执。Worker 可改自己的名称，或使用直接子会话 ID 更新归档状态。精确 API 名解析基于公开目录，避免把 `node_repl` 中的下划线误判为点号。
 
 GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目标：原始会话行只作为宿主内部生命周期令牌，再复核父子、工作区、Harness 和来源绑定，不比较 `SessionsService.get()` 每次生成的展示对象引用。名称、置顶、模型、思考等本次可修改字段不参与绑定，避免前一个字段成功后误拒后续字段；目标删除、同 ID 换代或归属变化则停止并保留已完成结果。令牌不进入工具输出，调用者回合和权限仍由原网关逐项重验。回归见 `host-projected-scheduler.mjs`、`host-projected-pty.mjs` 与 `gui-projected-host-tools.mjs`，夹具复用真实 get/project/peek 方法。
 
@@ -105,7 +105,7 @@ Worker 用 `asSubagent:true` 绑定父会话，可选 `inherit:true` 复用兼�
 
 `executor.ts` 在 X.run 展开后按真实 action 执行身份、只读、目录范围、工作区工具规则及取消检查。各业务入口执行自己的人工确认和参数复核。
 
-工作流首次或变更版本要求人工确认准确指纹。未知扩展在清单和语法校验后直接请求整包人工确认，确认后复核指纹再发布。合入按工作区自动合入设置或逐单人工确认执行，写入前核对候选与目标 SHA；永久删除确认绑定具体目标；非空浏览器上传确认绑定读取范围、文件快照和页面目标。App 定义与邮箱配置沿用业务校验、账户权限和并发版本保护。
+工作流首次或变更版本要求人工确认准确指纹。全局扩展首次发布和更新在清单和语法校验后请求桌面人工确认，确认后复核指纹再发布。合入按工作区自动合入设置或逐单人工确认执行，写入前核对候选与目标 SHA；永久删除确认绑定具体目标；非空浏览器上传确认绑定读取范围、文件快照和页面目标。App 定义与邮箱配置沿用业务校验、账户权限和并发版本保护。
 
 调度 Pi 原生文件/Shell 与 Catalog 各自保留身份和生命周期校验；stop、clear、换轮或目录快照失效不能复用旧操作。
 

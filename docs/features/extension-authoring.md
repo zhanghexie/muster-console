@@ -6,7 +6,7 @@
 
 ## 清单
 
-扩展清单使用 当前 manifest 合同。全局包位于应用 profile 的 extensions/global/<id>，只保留一份源码；项目包位于当前项目的 .muster/extensions/<id>。
+扩展清单是包根目录的 `extension.json`。必填 `id`、`name`、`scope`、`surface`、`permissions`。`id` 与草稿 ID 对应的包名一致。项目包用创作接口返回的 `project` 绑定。全局包位于应用 profile 的 `extensions/global/<id>`，项目包位于当前项目的 `.muster/extensions/<id>`。清单示例和完整创作步骤见 [muster-extensions 技能](../../resources/skills/muster-extensions/SKILL.md#package-manifest)。
 
 `icon` 和 `surface.icon` 可以使用 `builtin-extension:<id>` 选择宿主内置的 128 个系统风格图标，例如 `builtin-extension:calendar`、`builtin-extension:terminal`。完整目录见 [扩展内置图标](extension-icons.md)。旧版 emoji 或不超过 4 个字符的短字仍可读取，新增扩展应优先使用内置 ID。
 
@@ -32,7 +32,13 @@ DomainRuntime 和 toolbar command 在宿主管理的独立进程中执行。代�
 
 创作技能要求先确认权限、数据来源和外发去向。提交前检查包内文件和资源入口，并用测试数据验证安装后的主流程及一个相关的拒绝场景。
 
-依次调用 `inspect`、`create`、多次 `write`、`submit`。更新已有包时，将 `list` 返回的指纹作为 `expectedFingerprint`；新建要求该 ID 在目标作用域下不存在。`submit` 校验清单、声明入口和代码语法后直接原子发布目标目录（全局包 `extensions/global/<id>`，项目包 `.muster/extensions/<id>`，保留 `data/`、`cache/`、`.git/`），再由 package catalog 扫描登记。成功返回 `published` 和指纹，基线变化返回 `stale` 和原因。工作区从扩展管理启用所需版本。用户从顶栏运行 toolbar 命令，领域命令经 DomainRuntime 执行。
+依次调用 `inspect`、`create`、多次 `write`、`submit`。更新已有包时，将 `list` 返回的指纹作为 `expectedFingerprint`。`list` 返回全局、项目和问题的有界摘要，支持按 `id`、`scope` 筛选，以及按 `nextOffset` 续读。管理页面仍读取完整清单。
+
+`submit` 校验清单、声明入口和代码语法。全局包首次发布及更新都要在桌面确认整包指纹，Worker 自动权限模式同样适用。确认后复核草稿指纹、项目绑定和安装基线。宿主原子发布目标目录并保留 `data/`、`cache/`、`.git/`，再由 package catalog 扫描登记。工作区从扩展管理启用所需版本。用户从顶栏运行 toolbar 命令，领域命令经 DomainRuntime 执行。
+
+回执包含 `status`、`scope`、`fingerprint` 和 `confirmation`。全局包取得确认时标记 `user-confirmed`，带对应的 `approvalId`。拒绝或确认不可用时返回 `cancelled` 与 `not-obtained`，草稿可以继续编辑。确认前发现草稿已失效时，回执为 `stale` 与 `not-requested`。项目包的确认状态为 `not-required`。`test/e2e/host-business-confirmations.spec.ts` 核对 GUI Worker 自动权限和手动「标准」模式下的桌面确认、回执与实际文件。
+
+`discardDraft` 清理调用者拥有的草稿，安装包独立管理。`uninstall` 接受全局本地包的 `id` 和 `expectedFingerprint`，在桌面确认后复核当前包和所有工作区的运行状态，将停用的包移到系统回收站。先通过扩展管理停用活跃包。中心版本通过扩展中心卸载。
 
 ## 扩展中心与本地开发的分工
 

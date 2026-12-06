@@ -95,6 +95,14 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
   let service!: ResumeWaitService;
   const env = {
     now: () => Date.now(),
+    currentSessionState: (sessionId: string) => watchedSession(ctx, sessionId),
+    activeTurnId: (owner: string) => {
+      if (!isBusy(ctx, owner)) return undefined;
+      if (owner.startsWith('orchestrator:')) return ctx.orchestrator?.buckets?.get(owner.slice('orchestrator:'.length))?.desktopTurnId;
+      return ctx.sessions.isChatRuntime(ctx.sessions.get(owner)?.runtime)
+        ? ctx.agentSessions?.entries.get(owner)?.activeExecutionTurnId
+        : ctx.sessions.getPtyWorkingSince?.(owner);
+    },
     beforeAcknowledge: (owner: string, deliveryId: string) => {
       const assistantMessageId = continuationAssistant(ctx, owner, deliveryId);
       if (!assistantMessageId) return;
@@ -212,15 +220,17 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
         return result.ok ? { status: 'submitted' } : { status: 'deferred', reason: result.error || '会话暂未接受输入' };
       };
       return deliverSession({
-        capabilities: preemptionCapabilities(ctx, wait.owner),
+        capabilities: service.canPreempt(wait) ? preemptionCapabilities(ctx, wait.owner) : boundaryOnly,
         isBusy: () => isBusy(ctx, wait.owner),
         wake: async text => wake(text),
         interject: async () => {
           if (scheduler) {
             if (!ctx.orchestrator) return { status: 'unsupported', reason: '调度宿主不可用' };
             if (isSchedulerWaitingOnHuman(ctx, wait.workspaceId)) return { status: 'deferred', reason: '调度正等待用户处理审批或提问' };
+            const guard = new AbortController();
             const accepted = await ctx.orchestrator.interjectHostNotification(wait.workspaceId, {
-              ...delivery, beforeSubmit: () => {
+              ...delivery, signal: guard.signal, prepare: () => service.canPreempt(wait) ? delivery.prepare() : null, beforeSubmit: () => {
+                if (!stillNeeded() || !service.canPreempt(wait)) { guard.abort(); return; }
                 let turn: string | undefined;
                 try { turn = ctx.orchestrator?.buckets?.get(wait.workspaceId)?.desktopTurnId; }
                 catch (error) { console.error('[resume-wait] desktop turn lookup failed; cancelling desktop turn:', error); }
@@ -232,7 +242,7 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
           if (gui) {
             const entry = ctx.agentSessions?.entries.get(wait.owner);
             const connection = entry?.connection;
-            if (!stillNeeded() || !entry?.busy || !connection?.receiveMessage)
+            if (!stillNeeded() || !service.canPreempt(wait) || !entry?.busy || !connection?.receiveMessage)
               return { status: 'unsupported', reason: '会话没有可用的原生插话通道' };
             if (entry.activeApproval || entry.activeUserQuestion || entry.forkSettlement)
               return { status: 'deferred', reason: '会话正在处理用户决策或分叉' };
@@ -254,7 +264,7 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
           }
           admitWorkflowTurn();
           const result = await deliverMailboxNotice(ctx, wait.owner, wait.workspaceId, content, deliveryId,
-            stillNeeded, { intent: 'interrupt', nativeOnly: true });
+            () => stillNeeded() && service.canPreempt(wait), { intent: 'interrupt', nativeOnly: true });
           if (result.status === 'accepted') return result.method === 'steered' || result.method === 'sent'
             ? { status: 'confirmed' } : { status: 'submitted' };
           return result;
@@ -271,7 +281,7 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
         },
         interrupt: async () => {
           const host = ctx.agentSessions, entry = host?.entries.get(wait.owner);
-          if (!stillNeeded() || !host || !entry || !entry.busy || entry.activeExecutionTurnId !== stoppedTurn)
+          if (!stillNeeded() || !service.canPreempt(wait) || !host || !entry || !entry.busy || entry.activeExecutionTurnId !== stoppedTurn)
             return { status: 'deferred', reason: '捕获快照后回合已变化，未发送中断' };
           if (entry.activeApproval || entry.activeUserQuestion)
             return { status: 'deferred', reason: '会话正在等待用户处理审批或提问，未发送中断' };
@@ -281,7 +291,7 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
         },
         // The ready wait itself is the durable queue; no second queue can lose it.
         queue: async () => {}
-      }, content, { priority: wait.failures >= 2 ? 'preempt' : wait.priority, deliveryId });
+      }, content, { priority: wait.priority, deliveryId });
     }
   };
   service = new ResumeWaitService(store, env);
@@ -310,11 +320,13 @@ export function attachResumeWait(ctx: AppContext, userDataDir: string): () => vo
     });
   };
   const scanSessions = () => {
+    const observed = new Set<string>();
     for (const wait of store.pending()) {
       if (wait.state !== 'armed' || wait.condition.kind !== 'session') continue;
-      const state = watchedSession(ctx, wait.condition.sessionId);
-      if (wait.condition.phase === 'needs_you' && state.phase === 'needs_you') service.session(state.sessionId, 'needs_you', state);
-      if (wait.condition.phase === 'idle' && !state.missing && state.busy === false && state.lifecycle === 'idle') service.session(state.sessionId, 'idle', state);
+      const id = wait.condition.sessionId;
+      if (observed.has(id)) continue;
+      observed.add(id);
+      service.observeSession(watchedSession(ctx, id));
     }
   };
   const scanMail = () => {

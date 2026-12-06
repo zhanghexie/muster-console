@@ -69,6 +69,15 @@ try {
   const list = await runDesktop(desktopCtx, { action: 'list', params: { view: 'applications' } });
   assert.equal(list.ok, false);
   assert.equal(list.code, 'capability_unsupported');
+  const metadata = await runDesktop({ ...desktopCtx,
+    desktopTurns: () => assert.fail('metadata must not start desktop activity'),
+    desktopMetadata: () => ({ list: async () => ({
+      displays: { surfaces: [{ surfaceId: 'display', title: 'Fixture display' }], omitted: 0 },
+      windows: { ok: false, error: 'Fixture window list unavailable' }
+    }) })
+  }, { action: 'list', params: {} });
+  assert.equal(metadata.ok, true);
+  assert.equal(metadata.result.displays.surfaces[0].surfaceId, 'display');
   if (process.platform === 'darwin') {
     const macContext = { ...desktopCtx, desktopMetadata: () => assert.fail('must not read metadata for a blocked screenshot'),
       desktopScreen: () => assert.fail('must not capture when permissions are missing'),

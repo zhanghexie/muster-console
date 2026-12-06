@@ -187,6 +187,12 @@ interface GitOperationContext {
   checkedRepos: Set<string>;
 }
 
+export class GitRepositoryScopeError extends Error {
+  constructor(readonly reason: 'not-repository' | 'unregistered', message: string) {
+    super(message);
+  }
+}
+
 export class GitService {
   private preparedWorktreeGroups = new WeakMap<PreparedWorktreeGroup, string>();
   private operationScope = new AsyncLocalStorage<GitOperationContext>();
@@ -379,7 +385,7 @@ export class GitService {
     const resolved = path.resolve(repoPath);
     const ctx = this.unknownRepoContext(resolved);
     if (!(await this.hasGitRoot(resolved))) {
-      throw new Error(
+      throw new GitRepositoryScopeError('not-repository',
         t('不是 git 仓库: {{resolved}}（当前活动工作区 {{active}}、目标 {{target}}）', {
           resolved,
           active: ctx.active,
@@ -396,7 +402,7 @@ export class GitService {
       this.assertOperationScope()?.checkedRepos.add(linked.mainRepo);
       return resolved;
     }
-    throw new Error(
+    throw new GitRepositoryScopeError('unregistered',
       t(
         '未知仓库（未登记或索引未刷新）: {{resolved}}（当前活动工作区 {{active}}、目标 {{target}}）。可调用 git.refreshRepos() 刷新。',
         { resolved, active: ctx.active, target: ctx.target }

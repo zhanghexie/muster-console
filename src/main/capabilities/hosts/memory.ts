@@ -10,7 +10,7 @@ import {knowledgeRepoKey} from '../../memory/knowledgePolicy';
 import {readGitIdentity} from '../../git/identity';
 import {bindMemoryCurator,memoryCurator} from '../../memory/curatorBindings';
 import type {MemoryCorrectionInput} from '../../../shared/memoryCurator';
-import {writeJournal,searchJournal,readJournalDay,type JournalInput} from '../../memory/journal';
+import {writeJournal,searchJournal,readJournalDay,findJournalEntryDate,readJournalEntry,type JournalInput} from '../../memory/journal';
 import {boundedPage,boundedTextPage,boundedRawTextPage,compactKnowledge,pageInteger} from '../../memory/readProjection';
 import type {KnowledgeNamespace,KnowledgeRecord} from '../../../shared/knowledge';
 import {currentMemoryTurn,currentTurnUserText,isCurrentTurnNetworkTainted,isHeadlessTurn} from '../../agent/turnScope';
@@ -28,12 +28,18 @@ function context(ctx:AppContext,args:{workspaceId?:string;__actorSessionId?:stri
   const workspace=requireWorkspace(ctx.config.get(),workspaceId);
   return {svc,workspace,root:controlRootFor(workspace),sourceRoot:actor?.cwd||defaultCwdFor(workspace),namespace:isSchedulerInvocation()?'scheduler' as const:'worker' as const};
 }
+
+function assertKnowledgeId(id:string):void {
+  if(id.startsWith('note:'))throw new Error('note: 前缀用于候选 ID。请用 host.memory.candidate({candidateId}) 查询状态和结果记忆 ID');
+}
+
 export const memoryHost={
   'memory.correct':async(ctx:AppContext,args:MemoryCorrectionInput)=>{
     const {svc,root,sourceRoot,namespace,workspace}=context(ctx,{});
     const requester=isSchedulerInvocation()?`scheduler:${workspace.id}`:currentAgentSessionId();
     if(!requester)throw new Error('纠错仅接受宿主绑定的会话身份');
     if(typeof args.memoryId!=='string'||!args.memoryId.trim()||args.memoryId.length>200||!Number.isSafeInteger(args.revision)||args.revision<1)throw new Error('纠错需要精确memoryId和revision');
+    assertKnowledgeId(args.memoryId);
     const repository=await readGitIdentity(sourceRoot);
     const targets=([namespace,'profile'] as const).flatMap(ns=>{
       const store=svc.knowledge(root,ns);
@@ -42,7 +48,10 @@ export const memoryHost={
         &&(!record.repoKey||record.repoKey===knowledgeRepoKey(repository?.root??sourceRoot))
         &&(!record.branch||record.branch===repository?.branch));
     });
-    if(targets.length!==1)throw new Error('当前会话范围不存在可纠正的目标知识');
+    if(targets.length!==1){
+      if(findJournalEntryDate(root,args.memoryId))throw new Error('这是当前工作区的日志条目 ID。请通过 host.memory.journalRead({entryId}) 核对内容，本人条目可用 host.memory.journal 更新');
+      throw new Error('当前会话范围不存在可纠正的目标知识，请用 host.memory.search 确认 ID 和 revision');
+    }
     const target=targets[0];
     if(target.revision!==args.revision)throw new Error('目标知识版本已变化，请重新检索');
     return correctKnowledge(svc,root,args,target,requester);
@@ -61,9 +70,14 @@ export const memoryHost={
     return writeJournal(root,actor,args);
   },
   'memory.search':async(ctx:AppContext,args:{query?:string;mode?:'task'|'history'|'journal';date?:string;fromDate?:string;toDate?:string;cursor?:string;topicId?:string;limit?:number;offset?:number;workspaceId?:string})=>{
-    const {svc,root,sourceRoot,namespace}=context(ctx,args),query=args.query?.trim()??'';if(!query&&!(args.mode==='journal'&&args.topicId))throw new Error('query 或日志 topicId 不能为空');
+    const {svc,root,sourceRoot,namespace}=context(ctx,args),query=args.query?.trim()??'';
+    if(!query&&!(args.mode==='journal'&&args.topicId))throw new Error('query 或日志 topicId 不能为空');
     const offset=pageInteger(args.offset,0,60),limit=Math.max(1,pageInteger(args.limit,5,10));
-    if(args.mode==='journal')return searchJournal(root,query,limit,args.date,{fromDate:args.fromDate,toDate:args.toDate,cursor:args.cursor,topicId:args.topicId});
+    const journalOptions={fromDate:args.fromDate,toDate:args.toDate,cursor:args.cursor,topicId:args.topicId};
+    if(args.mode==='journal'){
+      if(offset)throw new Error('日志搜索请使用 nextCursor 返回的游标续读');
+      return searchJournal(root,query,limit,args.date,journalOptions);
+    }
     const repository=await readGitIdentity(sourceRoot);
     const local=await svc.queryKnowledge(root,{query,namespace,mode:args.mode==='history'?'history':'task',repoKey:repository?.root??sourceRoot,branch:repository?.branch??undefined,limit:20});
     const profile=args.mode==='history'?[]:await svc.queryKnowledge(root,{query,namespace:'profile',mode:'task',limit:20});
@@ -73,8 +87,7 @@ export const memoryHost={
     const hits=Array.from({length:Math.max(...sources.map(items=>items.length))},(_,i)=>sources.map(items=>items[i])).flat().filter((hit):hit is NonNullable<typeof hit>=>!!hit);
     const integrityIssues=([namespace,...(args.mode==='history'?[]:['profile' as const,'host' as const])] as const).flatMap(ns=>svc.knowledge(root,ns).integrityIssues().map(issue=>({...issue,namespace:ns})));
     const projected=hits.map(h=>compactKnowledge(h.record,knowledgeBranchNotice(h.record,repository?.branch),h.reason));
-    const journalResult=args.mode==='history'?searchJournal(root,query,1,args.date):undefined;
-    const journal=journalResult?{...journalResult,hits:journalResult.hits.map(({day,topic,topicId,status})=>({day,topic,topicId,status,entryTruncated:true}))}:undefined;
+    const journal=args.mode==='history'?searchJournal(root,query,limit,args.date,{...journalOptions,preview:true}):undefined;
     const page=boundedPage(projected,offset,limit,{scope:[namespace,...(args.mode==='history'?[]:['profile','host'])],
       queryLimitReached:local.length>=20||profile.length>=20||host.length>=20,
       ...(journal?{journal}:{}),
@@ -100,10 +113,15 @@ export const memoryHost={
     if(typeof args.id!=='string'||!args.id.trim()||args.id.length>200)throw new Error('id 不能为空且不能超过200字符');
     const scopes:KnowledgeNamespace[]=[namespace,'profile','host'];
     if(args.namespace&&!scopes.includes(args.namespace))throw new Error('该记忆范围对当前会话不可见');
+    assertKnowledgeId(args.id);
     const repository=await readGitIdentity(sourceRoot),found:KnowledgeRecord[]=[];
     for(const ns of args.namespace?[args.namespace]:scopes){const store=svc.knowledge(root,ns);
       found.push(...store.list().records.filter(r=>r.id===args.id&&store.policyAllows(r)&&knowledgeVisible(r,{query:'',namespace:ns,mode:'history',repoKey:repository?.root??sourceRoot,branch:repository?.branch??undefined})));}
-    if(found.length!==1)throw new Error('当前会话范围不存在可读取的记忆，请检查 ID 和范围');
+    if(found.length!==1){
+      const journalDate=findJournalEntryDate(root,args.id);
+      if(journalDate)throw new Error(`这是 ${journalDate} 的日志条目 ID。请用 host.memory.journalRead({entryId}) 读取`);
+      throw new Error('当前会话范围不存在可读取的记忆，请用 host.memory.search 或 host.memory.list 核对 ID 和范围');
+    }
     const record=found[0]!;
     if(args.revision!==undefined&&args.revision!==record.revision)throw new Error('记忆版本已变化，请重新查询');
     const section=args.section??'details';if(section!=='details'&&section!=='evidence')throw new Error('未知详情类型');
@@ -111,9 +129,17 @@ export const memoryHost={
     if(offset>0&&args.revision===undefined)throw new Error('继续读取详情时必须指定首次返回的 revision');
     return boundedTextPage(record,section,offset,maxChars);
   },
-  'memory.journalGet':async(ctx:AppContext,args:{date?:string;offset?:number;maxChars?:number})=>{
-    const {root}=context(ctx,{});if(typeof args.date!=='string')throw new Error('需要日志日期');
+  'memory.journalGet':async(ctx:AppContext,args:{date?:string;entryId?:string;revision?:number;offset?:number;maxChars?:number})=>{
+    const {root}=context(ctx,{});
     const offset=pageInteger(args.offset,0,3000000),maxChars=Math.max(1,pageInteger(args.maxChars,4000,5000));
+    if(typeof args.entryId==='string'){
+      if(args.date!==undefined)throw new Error('date 和 entryId 只能选择一个');
+      if(offset>0&&args.revision===undefined)throw new Error('继续读取日志条目请传首次返回的 revision');
+      const {content,...identity}=readJournalEntry(root,args.entryId,args.revision);
+      return boundedRawTextPage(content,identity,offset,maxChars);
+    }
+    if(typeof args.date!=='string')throw new Error('需要日志日期 date 或日志条目 entryId');
+    if(args.revision!==undefined)throw new Error('revision 仅用于按 entryId 读取单条日志');
     return boundedRawTextPage(readJournalDay(root,args.date).content,{date:args.date},offset,maxChars);
   },
   'memory.confirm':async(ctx:AppContext,args:{id?:string;revision?:number})=>{
@@ -136,6 +162,16 @@ export const memoryHost={
     const {svc,root,sourceRoot}=context(ctx,args);if(!args.text?.trim()||args.text.length>4000)throw new Error('候选需为1到4000字符');
     const repo=await readGitIdentity(sourceRoot);
     return noteKnowledge(svc,root,args.text,{repoKey:repo?.root??sourceRoot,branch:repo?.branch??undefined},args.searchKeys,args.environmentKeys);
+  },
+  'memory.candidate':async(ctx:AppContext,args:{candidateId?:string;action?:'status'|'withdraw'})=>{
+    const {workspace}=context(ctx,{});
+    const requester=isSchedulerInvocation()?`scheduler:${workspace.id}`:currentAgentSessionId();
+    if(!requester)throw new Error('候选操作仅接受宿主绑定的会话身份');
+    if(typeof args.candidateId!=='string'||!args.candidateId.trim()||args.candidateId.length>300)throw new Error('candidateId 不能为空且不能超过300字符');
+    const action=args.action??'status';
+    if(action!=='status'&&action!=='withdraw')throw new Error('候选 action 须为 status 或 withdraw');
+    const curator=memoryCurator(ctx,workspace.id);
+    return action==='withdraw'?curator.withdrawNote(args.candidateId,requester):curator.noteStatus(args.candidateId,requester);
   },
   'memory.remember':async(ctx:AppContext,args:{text?:string;searchKeys?:unknown;workspaceId?:string})=>{
     const {svc,root,sourceRoot}=context(ctx,args);if(!args.text?.trim())throw new Error('text 不能为空');

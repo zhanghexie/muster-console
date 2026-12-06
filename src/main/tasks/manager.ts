@@ -108,6 +108,9 @@ export const MAX_RUNS_PER_TASK = 50;
  */
 const DECISION_GATE_RETRY_MS = 30_000;
 
+// Node clamps larger timeout values to 1 ms. Long delays must be armed in chunks.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /** once 任务执行失败后的自动重试延迟（只重试一次；再失败才消费槽位自停） */
 export const ONCE_FAILURE_RETRY_MS = 5 * 60 * 1000;
 
@@ -935,8 +938,18 @@ export class PromptTasksManager {
         // 周期任务 fall-through 到尾部 setTimeout
       }
     }
-    const delay = Math.max(0, task.nextRunAt - Date.now());
+    this.armTimer(task);
+  }
+
+  private armTimer(task: PromptTask): void {
+    const delay = Math.max(0, (task.nextRunAt ?? 0) - Date.now());
     const timer = setTimeout(() => {
+      if (this.timers.get(task.id) !== timer) return;
+      this.timers.delete(task.id);
+      if ((task.nextRunAt ?? 0) > Date.now()) {
+        this.armTimer(task);
+        return;
+      }
       // O12 决策门：调度域（headless）定时触发撞上调度 needs_you → 本次跳过、
       // 保持 due 下轮再试（重试定时器仍挂 this.timers，disarm/stop 照常可清）
       if (this.deferForDecisionGate(task)) return;
@@ -944,7 +957,7 @@ export class PromptTasksManager {
       this.run(task, true)
         .catch((error) => console.error(`[tasks] 定时任务「${task.name}」执行失败`, error))
         .finally(() => this.arm(task));
-    }, delay);
+    }, Math.min(delay, MAX_TIMER_DELAY_MS));
     this.timers.set(task.id, timer);
     this.syncKeepAwake();
   }

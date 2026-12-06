@@ -9,6 +9,7 @@ import { SKILL_ROOT } from '../capabilities/catalog/runFactory';
 /** 宿主记忆规约技能（memory 批引入；原硬编码于 hostDomainSkills 派生处，收口为正式声明） */
 export const MEMORY_SKILL_PATH = `${SKILL_ROOT}/memory/SKILL.md`;
 export const FEEDBACK_SKILL_PATH = `${SKILL_ROOT}/feedback/SKILL.md`;
+export const EVENTS_SKILL_PATH = `${SKILL_ROOT}/events/SKILL.md`;
 export const DESKTOP_SKILL_PATH = `${SKILL_ROOT}/desktop/SKILL.md`;
 export const PANEL_SKILL_PATH = `${SKILL_ROOT}/panel/SKILL.md`;
 /** sessions 不是 run 域（手工 def），但 create 的配置面收归引用后必须有技能文档承载。 */

@@ -1,4 +1,6 @@
+import { stripVTControlCharacters } from 'node:util';
 import type { Locator } from 'playwright-core';
+import { t } from '../../shared/i18n';
 
 // Only the operations used by the serialized callback are described here. Do not
 // import lib.dom into the main process: it changes unrelated Node timer/globals.
@@ -37,6 +39,7 @@ interface SemanticHTMLElement extends SemanticElement {
   click(): void;
   clientHeight: number;
   scrollHeight: number;
+  scrollTop: number;
   scrollBy(options: { top: number; behavior: 'instant' }): void;
 }
 interface SemanticTextControl extends SemanticHTMLElement {
@@ -82,7 +85,7 @@ export type SemanticElementAction =
   | { action: 'click' }
   | { action: 'hover' }
   | { action: 'scroll'; delta: number }
-  | { action: 'pressKey'; key: string }
+  | { action: 'pressKey'; key: SemanticKey }
   | { action: 'fill'; text: string }
   | { action: 'select'; value: string }
   | { action: 'markDragTarget'; token: string }
@@ -93,7 +96,50 @@ export type SemanticActionSuccess = {
   ok: true;
   targetHit?: boolean;
   dragData?: Record<string, string>;
+  scroll?: SemanticScrollResult;
 };
+
+type SemanticScrollResult = { requestedDelta: number; appliedDelta: number; scrollTop: number; clamped: boolean };
+interface SemanticKey {
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+  printable: boolean;
+}
+
+const namedKeys = new Set([
+  'Alt', 'AltGraph', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'Backspace', 'CapsLock',
+  'ContextMenu', 'Control', 'Delete', 'End', 'Enter', 'Escape', 'Home', 'Insert', 'Meta',
+  'NumLock', 'PageDown', 'PageUp', 'Pause', 'PrintScreen', 'ScrollLock', 'Shift', 'Tab'
+]);
+const keyModifiers = new Map<string, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>([
+  ['ctrl', 'ctrlKey'], ['control', 'ctrlKey'], ['shift', 'shiftKey'],
+  ['alt', 'altKey'], ['option', 'altKey'], ['meta', 'metaKey'], ['cmd', 'metaKey'], ['command', 'metaKey']
+] as const);
+
+export function normalizeSemanticKey(input: string): SemanticKey {
+  const raw = input === ' ' ? 'Space' : input?.trim();
+  if (!raw) throw new Error(t('key 不能为空'));
+  const parts = raw === '+' ? ['+'] : raw.endsWith('++') ? [...raw.slice(0, -2).split('+'), '+'] : raw.split('+');
+  const name = parts.pop()!.trim();
+  const key = name === 'Space' || name === 'Spacebar' ? ' ' : name === 'Esc' ? 'Escape' : name;
+  const printable = [...key].length === 1 && !/[\p{Cc}\p{Cs}]/u.test(key);
+  if (!printable && !namedKeys.has(key) && !/^F(?:[1-9]|1\d|2[0-4])$/.test(key)) {
+    throw new Error(t('key 无效。请使用单个字符或 Enter、Escape、Space、ArrowDown、F1 等标准键名'));
+  }
+  const modifiers = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+  for (const part of parts) {
+    const modifier = keyModifiers.get(part.trim().toLowerCase());
+    if (!modifier || modifiers[modifier]) throw new Error(t('key 组合的修饰键无效。可使用 Control、Alt、Shift、Meta，例如 Control+a'));
+    modifiers[modifier] = true;
+  }
+  const code = /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}`
+    : /^\d$/.test(key) ? `Digit${key}` : key === ' ' ? 'Space' : key;
+  return { key, code, ...modifiers, printable };
+}
 
 export type SemanticActionResult =
   | SemanticActionSuccess
@@ -132,14 +178,24 @@ export function parseCoordinatePair(raw: unknown): { x: number; y: number } | nu
  */
 export function formatSemanticTargetError(target: string | undefined, err: unknown): Error {
   if (err instanceof BrowserCapabilityUnsupportedError) return err;
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = stripVTControlCharacters(err instanceof Error ? err.message : String(err));
   const ref = String(target ?? '').trim();
-  if (/^(?:f\d+)?e\d+$/.test(ref) && !msg.startsWith('semantic_action_failed:')) {
+  const timeout = err instanceof Error && err.name === 'TimeoutError' || /Timeout \d+ms exceeded/i.test(msg);
+  if (/^(?:f\d+)?e\d+$/.test(ref) && (timeout || /(?:aria-ref|frame).*(?:not found|stale|detached)/i.test(msg))) {
     const isFrameRef = /^f\d+e\d+$/.test(ref);
     const prefix = isFrameRef
       ? `元素引用 ref "${ref}" 已失效（iframe 或页面帧已重建，帧前缀可能已变更为新序号或主帧 eN），请重新调用 browser.snapshot 获取最新 ref`
       : `元素引用 ref "${ref}" 已失效或不在当前页面（DOM 已更新），请重新调用 browser.snapshot 获取最新 ref`;
-    return new Error(`${prefix}（${msg}）`);
+    return new Error(prefix);
+  }
+  if (ref && timeout) {
+    return new Error(t('等待目标选择器 {{selector}} 超时。请用 browser.snapshot 核对当前元素，或先用 browser.waitFor 等待它出现', { selector: JSON.stringify(ref) }));
+  }
+  if (ref && /strict mode violation/i.test(msg)) {
+    return new Error(t('选择器 {{selector}} 匹配多个元素。请使用唯一的 CSS 选择器或最新快照 ref', { selector: JSON.stringify(ref) }));
+  }
+  if (ref && /invalid selector|unexpected token.*selector|(?:parsing|parse).*selector|unknown engine/i.test(msg)) {
+    return new Error(t('选择器 {{selector}} 语法无效。请修改 CSS 选择器或使用最新快照 ref', { selector: JSON.stringify(ref) }));
   }
   return err instanceof Error ? err : new Error(msg);
 }
@@ -162,8 +218,11 @@ export function performSemanticElementAction(element: SemanticElement, request: 
         (element !== element.ownerDocument.scrollingElement && !['auto', 'scroll', 'hidden'].includes(overflowY))) {
       return failed('目标元素没有可滚动的垂直内容');
     }
+    const before = element.scrollTop;
     element.scrollBy({ top: request.delta, behavior: 'instant' });
-    return { ok: true };
+    const scrollTop = element.scrollTop;
+    const appliedDelta = scrollTop - before;
+    return { ok: true, scroll: { requestedDelta: request.delta, appliedDelta, scrollTop, clamped: Math.abs(appliedDelta - request.delta) > 1 } };
   }
   if (element.localName === 'canvas') return unsupported('canvas 需要坐标或可信指针输入，请手动操作');
   if (element.matches(':disabled')) return failed('目标元素已禁用');
@@ -507,29 +566,15 @@ export function performSemanticElementAction(element: SemanticElement, request: 
   }
 
   if (request.action === 'pressKey') {
-    const rawKey = String(request.key ?? '').trim();
-    if (!rawKey) return failed('key 不能为空');
-    const parts = rawKey.split('+').filter(Boolean);
-    let ctrlKey = false, shiftKey = false, altKey = false, metaKey = false;
-    const mainKey = parts[parts.length - 1] ?? rawKey;
-    for (let i = 0; i < parts.length - 1; i++) {
-      const mod = parts[i].toLowerCase();
-      if (mod === 'control' || mod === 'ctrl') ctrlKey = true;
-      else if (mod === 'shift') shiftKey = true;
-      else if (mod === 'alt' || mod === 'option') altKey = true;
-      else if (mod === 'meta' || mod === 'cmd' || mod === 'command') metaKey = true;
-    }
-    const code = mainKey.length === 1
-      ? (/^[a-z]$/i.test(mainKey) ? `Key${mainKey.toUpperCase()}` : /^[0-9]$/.test(mainKey) ? `Digit${mainKey}` : mainKey)
-      : mainKey;
+    const { printable, ...key } = request.key;
     const KeyEv = realm.KeyboardEvent ?? realm.Event;
-    const init = { key: mainKey, code, ctrlKey, shiftKey, altKey, metaKey, bubbles: true, cancelable: true, composed: true };
+    const init = { ...key, bubbles: true, cancelable: true, composed: true };
     const downProceeded = element.dispatchEvent(new KeyEv('keydown', init));
-    if (mainKey.length === 1 || mainKey === 'Enter') {
+    if (printable || key.key === 'Enter') {
       element.dispatchEvent(new KeyEv('keypress', init));
     }
     element.dispatchEvent(new KeyEv('keyup', init));
-    if (downProceeded && !ctrlKey && !altKey && !metaKey && mainKey === 'Enter') {
+    if (downProceeded && !key.ctrlKey && !key.altKey && !key.metaKey && key.key === 'Enter') {
       if (element instanceof realm.HTMLInputElement && element.form) {
         if (typeof element.form.requestSubmit === 'function') element.form.requestSubmit();
         else element.form.dispatchEvent(new realm.Event('submit', { bubbles: true, cancelable: true }));
@@ -602,9 +647,11 @@ export async function semanticElementAction(
 ): Promise<SemanticActionSuccess> {
   let timer: NodeJS.Timeout | undefined;
   let result: SemanticActionResult;
+  // Use waitFor explicitly for content that is expected to arrive later.
+  const selectorTimeout = targetHint && !/^(?:f\d+)?e\d+$/.test(targetHint.trim()) ? Math.min(timeout, 1500) : timeout;
   try {
     result = await Promise.race([
-      locator.evaluate(performSemanticElementAction, request, { timeout }),
+      locator.evaluate(performSemanticElementAction, request, { timeout: selectorTimeout }),
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
           () => reject(new Error(`Timeout ${timeout}ms exceeded during semantic ${request.action}`)),
@@ -627,7 +674,7 @@ export async function semanticElementAction(
  * 页面内语义按键（无显式元素定位器时作用于 document.activeElement 或 document.body）：
  * 此函数经 page.evaluate 序列化到浏览器上下文执行，必须完全自包含，不得引用任何模块级外部标识符！
  */
-export function performSemanticPageKey(key: string): SemanticActionResult {
+export function performSemanticPageKey(request: SemanticKey): SemanticActionResult {
   const g = globalThis as unknown as {
     document?: { activeElement?: SemanticElement | null; body?: SemanticHTMLElement | null };
   };
@@ -657,29 +704,15 @@ export function performSemanticPageKey(key: string): SemanticActionResult {
   if (target.matches(':disabled')) {
     return { ok: false, code: 'semantic_action_failed', error: '目标元素已禁用' };
   }
-  const rawKey = String(key ?? '').trim();
-  if (!rawKey) return { ok: false, code: 'semantic_action_failed', error: 'key 不能为空' };
-  const parts = rawKey.split('+').filter(Boolean);
-  let ctrlKey = false, shiftKey = false, altKey = false, metaKey = false;
-  const mainKey = parts[parts.length - 1] ?? rawKey;
-  for (let i = 0; i < parts.length - 1; i++) {
-    const mod = parts[i].toLowerCase();
-    if (mod === 'control' || mod === 'ctrl') ctrlKey = true;
-    else if (mod === 'shift') shiftKey = true;
-    else if (mod === 'alt' || mod === 'option') altKey = true;
-    else if (mod === 'meta' || mod === 'cmd' || mod === 'command') metaKey = true;
-  }
-  const code = mainKey.length === 1
-    ? (/^[a-z]$/i.test(mainKey) ? `Key${mainKey.toUpperCase()}` : /^[0-9]$/.test(mainKey) ? `Digit${mainKey}` : mainKey)
-    : mainKey;
+  const { printable, ...key } = request;
   const KeyEv = realm.KeyboardEvent ?? realm.Event;
-  const init = { key: mainKey, code, ctrlKey, shiftKey, altKey, metaKey, bubbles: true, cancelable: true, composed: true };
+  const init = { ...key, bubbles: true, cancelable: true, composed: true };
   const downProceeded = target.dispatchEvent(new KeyEv('keydown', init));
-  if (mainKey.length === 1 || mainKey === 'Enter') {
+  if (printable || key.key === 'Enter') {
     target.dispatchEvent(new KeyEv('keypress', init));
   }
   target.dispatchEvent(new KeyEv('keyup', init));
-  if (downProceeded && !ctrlKey && !altKey && !metaKey && mainKey === 'Enter') {
+  if (downProceeded && !key.ctrlKey && !key.altKey && !key.metaKey && key.key === 'Enter') {
     if (target instanceof realm.HTMLInputElement && target.form) {
       if (typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
       else target.form.dispatchEvent(new realm.Event('submit', { bubbles: true, cancelable: true }));
@@ -1027,13 +1060,17 @@ export function performSemanticCoordinateClick(point: { x: number; y: number }):
 }
 
 /** Fixed main-frame scroll, evaluated through the same non-user-gesture proxy. */
-export function performSemanticScroll(delta: number): void {
+export function performSemanticScroll(delta: number): SemanticScrollResult {
   const scroller = (globalThis as unknown as { document: {
-    scrollingElement: { scrollBy(options: { top: number; left: number; behavior: string }): void } | null;
+    scrollingElement: { scrollTop: number; scrollBy(options: { top: number; left: number; behavior: string }): void } | null;
   } }).document.scrollingElement;
   if (!scroller) throw new Error('semantic_action_failed: 页面没有可滚动的根节点');
   // Avoid CSS smooth scrolling extending a queued action after it has returned.
+  const before = scroller.scrollTop;
   scroller.scrollBy({ top: delta, left: 0, behavior: 'instant' });
+  const scrollTop = scroller.scrollTop;
+  const appliedDelta = scrollTop - before;
+  return { requestedDelta: delta, appliedDelta, scrollTop, clamped: Math.abs(appliedDelta - delta) > 1 };
 }
 
 /**

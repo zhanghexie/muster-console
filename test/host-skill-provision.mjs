@@ -30,7 +30,7 @@ const { hostSkillDomainDirs } = await import(
 );
 
 const domains = [...hostSkillDomainDirs()];
-assert.equal(domains.length, 19, '宿主声明域技能数量');
+assert.equal(domains.length, 20, '宿主声明域技能数量');
 assert.ok(domains.includes('core-context'));
 assert.ok(domains.includes('muster-extensions'));
 assert.ok(domains.includes('ui-widget-design'));

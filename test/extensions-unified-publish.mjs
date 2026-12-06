@@ -31,7 +31,11 @@ try {
   const catalog = new ExtensionPackageCatalog({ layout, file: path.join(userData, 'registry.json') });
   const workspace = { id: 'ws', name: 'WS', path: project, controlRoot: project, rootsRevision: 0, defaultRootId: 'root', openedAt: 0, roots: [{ id: 'root', path: project, label: 'Root' }] };
   let changed = 0;
-  const services = new ExtensionAuthoringServices({ userData, catalog, sourceLayout: layout, workspaces: () => [workspace], changed: () => { changed++; } });
+  const approve = async ({ fingerprint }) => ({ fingerprint, approvalId: 'fixture-approval' });
+  let decision = approve;
+  const confirmations = [];
+  const services = new ExtensionAuthoringServices({ userData, catalog, sourceLayout: layout, workspaces: () => [workspace], changed: () => { changed++; },
+    confirmPublish: async (input, signal) => { confirmations.push(input); return decision(input, signal); } });
 
   const newManifest = {
     id: 'newpkg', name: 'New Package', scope: 'global',
@@ -46,9 +50,24 @@ try {
   await services.writeDraft('ws', draft.draftId, 'extension.json', Buffer.from(JSON.stringify(newManifest)), 'tester');
   await services.writeDraft('ws', draft.draftId, 'ui/panel.html', Buffer.from('<!doctype html><p>panel</p>'), 'tester');
   await services.writeDraft('ws', draft.draftId, 'domain.mjs', Buffer.from('export function createDomainRuntime() { return { getSnapshot: async () => ({ version: 1, state: {}, availableCommands: [], capturedAt: new Date().toISOString() }) }; }'), 'tester');
+  decision = async () => undefined;
+  const denied = await services.submitDraft('ws', draft.draftId, 'tester');
+  assert.equal(denied.status, 'cancelled');
+  assert.equal(denied.scope, 'global');
+  assert.equal(denied.confirmation, 'not-obtained');
+  assert.equal(denied.approvalId, undefined);
+  assert.equal(catalog.get('global', 'newpkg'), undefined);
+  assert.equal(changed, 0);
+  assert.equal(fs.existsSync(layout.resolve({ scope: 'global', extensionId: 'newpkg' }).directory), false);
+  decision = approve;
   const result = await services.submitDraft('ws', draft.draftId, 'tester');
   assert.equal(result.status, 'published', `current-contract package must publish, got ${JSON.stringify(result)}`);
   assert.match(result.fingerprint, /^package-extension:[a-f0-9]{64}$/);
+  assert.equal(result.fingerprint, denied.fingerprint);
+  assert.equal(result.confirmation, 'user-confirmed');
+  assert.equal(result.approvalId, 'fixture-approval');
+  assert.equal(confirmations[1].fingerprint, result.fingerprint);
+  assert.deepEqual(confirmations[1].manifest.permissions, ['agent.state']);
   assert.ok(changed > 0, 'publishing must notify listeners');
 
   const record = catalog.get('global', 'newpkg');
@@ -80,10 +99,18 @@ try {
   assert.equal(validateExtensionManifest({ ...newManifest, background: { entry: 'domain.mjs' } }, 'newpkg').ok, false, 'removed background field must be rejected');
 
   const oldDraft = await services.createDraft({ workspaceId: 'ws', sourceRootId: 'root', extensionId: 'oldpkg', scope: 'global', owner: 'tester' });
+  await assert.rejects(services.submitDraft('ws', oldDraft.draftId, 'tester'), /缺少 extension\.json/);
   await services.writeDraft('ws', oldDraft.draftId, 'extension.json', Buffer.from(JSON.stringify(oldShape)), 'tester');
   await services.writeDraft('ws', oldDraft.draftId, 'panel.html', Buffer.from('<p>old</p>'), 'tester');
-  await assert.rejects(() => services.submitDraft('ws', oldDraft.draftId, 'tester'), /未知字段|已移除/, 'old-shape package must not publish');
+  await assert.rejects(() => services.submitDraft('ws', oldDraft.draftId, 'tester'), /extension\.json.*未知字段.*schemaVersion.*views.*tools/, 'old-shape package identifies unknown fields');
   assert.equal(catalog.get('global', 'oldpkg'), undefined, 'rejected package must not enter the catalog');
+  const invalidSurface = { ...newManifest, id: 'oldpkg', surface: { kind: 'sidebar', entry: 'panel.html', typo: true } };
+  await services.writeDraft('ws', oldDraft.draftId, 'extension.json', Buffer.from(JSON.stringify(invalidSurface)), 'tester');
+  await assert.rejects(services.submitDraft('ws', oldDraft.draftId, 'tester'), /extension\.json.*surface\.typo/);
+  delete invalidSurface.surface.typo;
+  await services.writeDraft('ws', oldDraft.draftId, 'extension.json', Buffer.from(JSON.stringify(invalidSurface)), 'tester');
+  await assert.rejects(services.submitDraft('ws', oldDraft.draftId, 'tester'), /extension\.json.*domain\.entry.*domain\.mjs/);
+  assert.equal(confirmations.length, 2, 'validation errors do not open a confirmation');
 
   // No reviewer is configured: submission still rejects malformed JavaScript before installation.
   const broken = await services.createDraft({ workspaceId: 'ws', sourceRootId: 'root', extensionId: 'broken', scope: 'global', owner: 'tester' });
@@ -100,6 +127,12 @@ try {
   assert.equal(listed.fingerprint, result.fingerprint);
   const update = await services.createDraft({ ...input, expectedFingerprint: listed.fingerprint });
   await services.writeDraft('ws', update.draftId, 'ui/panel.html', Buffer.from('revision two'), 'tester');
+  decision = async () => ({ fingerprint: listed.fingerprint, approvalId: 'different-version' });
+  const wrongVersion = await services.submitDraft('ws', update.draftId, 'tester');
+  assert.equal(wrongVersion.status, 'cancelled');
+  assert.equal(wrongVersion.confirmation, 'not-obtained');
+  assert.deepEqual(await fs.promises.readFile(installedPanel), originalPanel);
+  decision = approve;
   const external = path.join(installed, 'external.txt');
   fs.writeFileSync(external, 'concurrent edit');
   assert.equal((await services.submitDraft('ws', update.draftId, 'tester')).status, 'stale');
@@ -158,6 +191,19 @@ try {
   const { ExtensionAuthoringService } = await import(pathToFileURL(compile('main/extensions/extensionAuthoring.ts')));
   const author = new ExtensionAuthoringService(services, () => [workspace]);
   const rootCaller = { workspaceId: 'ws', sourceRootId: 'root', actor: 'tester' };
+  const disposable = await services.createDraft({ ...input, expectedFingerprint: captureExtensionPackage(installed).fingerprint });
+  await services.writeDraft('ws', disposable.draftId, 'ui/panel.html', Buffer.from('unapproved'), 'tester');
+  const discard = { action: 'discardDraft', params: { draftId: disposable.draftId } };
+  await assert.rejects(author.execute({ ...rootCaller, actor: 'someone-else' }, discard), /owner/);
+  const previousFingerprint = captureExtensionPackage(installed).fingerprint;
+  decision = async input => {
+    assert.deepEqual(await author.execute(rootCaller, discard), { discarded: true, draftId: disposable.draftId });
+    return approve(input);
+  };
+  assert.equal((await services.submitDraft('ws', disposable.draftId, 'tester')).status, 'stale');
+  assert.equal(captureExtensionPackage(installed).fingerprint, previousFingerprint);
+  await assert.rejects(services.writeDraft('ws', disposable.draftId, 'ui/panel.html', Buffer.from('closed'), 'tester'));
+  decision = approve;
   async function createProject(caller, id) {
     const info = await author.execute(caller, { action: 'inspect' });
     const draft = await author.execute(caller, { action: 'create', params: { id, scope: 'project' } });
@@ -167,7 +213,11 @@ try {
     }
     return author.execute(caller, { action: 'submit', params: { draftId: draft.draftId } });
   }
-  assert.equal((await createProject(rootCaller, 'newpkg')).status, 'published', 'host-generated dot binding');
+  const projectResult = await createProject(rootCaller, 'newpkg');
+  assert.equal(projectResult.status, 'published', 'host-generated dot binding');
+  assert.equal(projectResult.scope, 'project');
+  assert.equal(projectResult.confirmation, 'not-required');
+  assert.equal(projectResult.approvalId, undefined);
   const second = path.join(project, 'side');
   fs.mkdirSync(second);
   workspace.roots.push({ id: 'side', path: second, label: 'Side' });
@@ -178,6 +228,36 @@ try {
   const projectFile = path.join(layout.project(project, 'newpkg').directory, 'ui', 'panel.html');
   fs.writeFileSync(projectFile, 'manually changed project');
   assert.equal((await services.list('ws', 'root')).project[0].status, 'installed');
+
+  // The desktop still receives full manifests. The tool can enumerate every
+  // package in sorted pages that fit the final model JSON budget.
+  for (let index = 0; index < 55; index++) {
+    const id = `listed-${String(index).padStart(2, '0')}`;
+    const target = layout.resolve({ scope: 'global', extensionId: id }).directory;
+    fs.mkdirSync(path.join(target, 'ui'), { recursive: true });
+    fs.writeFileSync(path.join(target, 'extension.json'), JSON.stringify({ ...newManifest, id, description: 'x'.repeat(500) }));
+    fs.writeFileSync(path.join(target, 'ui', 'panel.html'), '<p>listing fixture</p>');
+    fs.writeFileSync(path.join(target, 'domain.mjs'), 'export default {}');
+  }
+  const readPage = params => author.execute(rootCaller, { action: 'list', params });
+  const ids = [];
+  let offset = 0;
+  do {
+    const page = await readPage({ scope: 'global', offset, limit: 50 });
+    assert.ok(JSON.stringify({ ok: true, result: page }).length < 12000);
+    assert.equal(page.total, 56);
+    assert.deepEqual(page.project, []);
+    ids.push(...page.global.map(item => item.id));
+    assert.ok(page.nextOffset === null || page.nextOffset > offset);
+    offset = page.nextOffset;
+  } while (offset !== null);
+  assert.equal(new Set(ids).size, 56);
+  assert.deepEqual(ids, [...ids].sort());
+  const exact = await readPage({ id: 'newpkg', scope: 'project' });
+  assert.equal(exact.total, 1);
+  assert.equal(exact.project[0].id, 'newpkg');
+  assert.equal(exact.hasMore, false);
+
   const cancelled = new AbortController(); cancelled.abort();
   await assert.rejects(services.submitDraft('ws', draft.draftId, 'tester', cancelled.signal), /abort/i);
   await services.stop();

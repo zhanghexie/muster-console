@@ -100,12 +100,26 @@ try {
   assert.equal(tool(before).tool_call_id, tool(after).tool_call_id);
   assert.ok(!manager.getBranch().some(e => e.type === 'compaction'));
 
-  const coreCall = async (args, prompt = 'Inspect.') => {
-    choices.push(call(CORE_CONTEXT_TOOL, args));
+  const coreCalls = async (args, prompt = 'Inspect.') => {
+    choices.push({ tool_calls: args.map((item, index) => ({ ...call(CORE_CONTEXT_TOOL, item).tool_calls[0], index })) });
     await session.prompt(prompt);
-    const msg = requests.at(-1).messages.filter(m => m.role === 'tool').at(-1);
-    return msg.content;
+    return requests.at(-1).messages.filter(m => m.role === 'tool').slice(-args.length).map(message => message.content);
   };
+  const coreCall = async (args, prompt) => (await coreCalls([args], prompt))[0];
+  const invalidExpands = await coreCalls([
+    { action: 'expand' }, { action: 'expand', id: 'zzzz9999' }, { action: 'expand', id: source.id }
+  ]);
+  assert.match(invalidExpands[0], /需要检查点 id|requires a checkpoint id/i);
+  assert.match(invalidExpands[1], /当前分支找不到此 ID|could not find this ID on the current branch/i);
+  assert.match(invalidExpands[2], /此 ID 指向普通历史条目|this ID identifies an ordinary history entry/i);
+  assert.equal(manager.getBranch().filter(entry => entry.type === 'compaction').length, 0);
+  assert.match(await coreCall({ action: 'sources' }), /需要检查点 id|requires a checkpoint id/i);
+  assert.match(await coreCall({ action: 'sources', id: 'zzzz9999' }), /当前分支找不到此 ID|could not find this ID on the current branch/i);
+  assert.match(await coreCall({ action: 'sources', id: source.id }), /此 ID 指向普通历史条目|this ID identifies an ordinary history entry/i);
+  const modelSchema = requests.at(-1).tools.find(tool => tool.function?.name === CORE_CONTEXT_TOOL).function.parameters;
+  assert.ok(modelSchema.if.properties.action.enum.includes('expand'));
+  assert.ok(modelSchema.if.properties.action.enum.includes('sources'));
+  assert.deepEqual(modelSchema.then.required, ['id']);
   const hit = JSON.parse(await coreCall({ action: 'search', query: 'needle-639-original' })).hits.find(h => h.id === source.id);
   assert.ok(hit);
   const miss = JSON.parse(await coreCall({ action: 'search', query: 'missing-98231-not-in-evidence' }));
@@ -214,6 +228,10 @@ try {
     }
     console.log('billion-context and Core: the same fixture evidence resolves through three summary generations.');
   }
+  const separateChanges = await coreCalls([{ action: 'expand', id: newest.id }, { action: 'expand', id: newest.id }]);
+  for (const response of separateChanges) assert.match(response, /同一轮工具调用只能提交一个历史变更|only one history change per tool round/i);
+  assert.equal(manager.getBranch().filter(e => e.type === 'compaction').at(-1).id, newest.id);
+  assert.match(await coreCall({ action: 'expand', id: first.id }), /此 Core 检查点已不在活动上下文|this Core checkpoint is no longer active/i);
   await coreCall({ action: 'expand', id: newest.id });
   const restored = manager.getBranch().filter(e => e.type === 'compaction').at(-1);
   assert.equal(restored.summary, blocks[1].summary);

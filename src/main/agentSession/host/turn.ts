@@ -112,6 +112,7 @@ export async function startTurn(
   host: HostCore,
   entry: SessionEntry,
   input: { text: string; images?: GuiSendImage[]; insertAt?: number; userText?: string; userMessageId?: string; desktopUserInstruction?: boolean;
+    hostInput?: boolean;
     desktopContinuation?: import('../../../shared/hostNotification').HostDesktopContinuation; messagingAssistantId?: string; workflowAssistantMessageId?: string;
     retryInitialDelivery?: true }
 ): Promise<void> {
@@ -122,6 +123,7 @@ export async function startTurn(
   }
   const messagingInput = isMessagingUserMessageId(input.userMessageId);
   const originalUserText = messagingInput ? undefined : input.userText;
+  const userMessage = entry.messages.find(message => message.id === input.userMessageId);
   if (originalUserText !== undefined || messagingInput) desktopTurnGrants.nextUserMessage(entry.sessionId);
   const assistant: GuiChatMessage = {
     id: input.workflowAssistantMessageId ?? input.messagingAssistantId ?? randomUUID(),
@@ -172,8 +174,8 @@ export async function startTurn(
     }
     entry.turnStartedAt = Date.now();
     entry.activeTurnStartedAt = entry.turnStartedAt;
-    applySignal(host, entry, 'active', 'gui-turn-start');
-    persistEntry(host, entry, insertAt != null && insertAt < entry.messages.length - 1 ? 'replace' : [entry.messages.find(message => message.id === input.userMessageId), assistant]);
+    applySignal(host, entry, 'active', input.hostInput || userMessage?.host ? 'gui-host-turn-start' : 'gui-turn-start');
+    persistEntry(host, entry, insertAt != null && insertAt < entry.messages.length - 1 ? 'replace' : [userMessage, assistant]);
     syncEntry(host, entry);
     push(host, { kind: 'busy', sessionId: entry.sessionId, busy: true, queued: entry.queue.length });
     // Review registration is synchronous and never delays the connection;

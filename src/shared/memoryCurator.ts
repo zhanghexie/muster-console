@@ -63,6 +63,17 @@ export interface MemoryCuratorReceipt {
   candidateId: string;
   reason: string;
 }
+export interface MemoryNoteStatus {
+  candidateId: string;
+  status: 'pending' | 'running' | 'deferred' | 'failed' | 'withdrawn' | 'active' | 'duplicate' |
+    'retained_ephemeral' | 'discarded' | 'suspended' | 'superseded' | 'rejected';
+  completed: boolean;
+  withdrawable: boolean;
+  reason: string;
+  environment?: KnowledgeEnvironmentDependency[];
+  recordId?: string;
+  recordRevision?: number;
+}
 export type MemoryCuratorQueueState = 'pending' | 'running' | 'deferred' | 'failed' | 'done';
 export interface MemoryCuratorQueueQuery {
   state?: MemoryCuratorQueueState | 'all' | 'queued' | 'attention';

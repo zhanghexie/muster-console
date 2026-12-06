@@ -156,8 +156,23 @@ async function testBoardExecutionSignals() {
     assert.equal(activities[0].id, s.id);
     assert.equal(activities[0].runtime, s.runtime);
     assert.equal(boardStatusOfSession(s, Date.now() + 600_000), 'working', 'actual GUI send clears old phase and survives silence');
+    await waitUntil('user turn submission', () => state.sends.length === 1);
     state.queue.push({ type: 'turn-complete' }); await sleep(40);
     assert.equal(boardStatusOfSession(s), 'idle', 'actual completion clears execution fact');
+    if (previous === 'done') {
+      const { sendMailboxWake } = require(path.join(root, 'src/main/messages/transport.ts'));
+      s.phase = { value: 'done', source: 'model', ts: Date.now() };
+      s.liveStatus = { label: '结果已交付', ts: Date.now() };
+      assert.equal(await sendMailboxWake(ctx, s.id, s.workspaceId, 'Read the new mail', 'mail-wake', () => true), true);
+      assert.equal(s.lifecycle, 'working', 'the reminder still begins a real turn');
+      assert.equal(s.phase.value, 'done', 'a host mail reminder preserves the declared phase');
+      assert.equal(s.liveStatus.label, '结果已交付');
+      await waitUntil('mail wake submission', () => state.sends.length === 2);
+      state.queue.push({ type: 'turn-complete' });
+      await waitUntil('mail wake completion', () => s.lifecycle === 'idle');
+      assert.equal(s.phase.value, 'done');
+      assert.equal(s.liveStatus.label, '结果已交付');
+    }
     await host.close(s.id);
   }
 }

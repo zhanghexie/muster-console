@@ -54,6 +54,7 @@ import { sendInterruptMail } from '../../messages/interrupt';
 import { ESCALATE_BUDGET_LIMIT, escalateBudgetKey } from '../../../shared/escalateBudget';
 import { ACTOR_SESSION_ID_ARG } from './actors';
 import { resolveLaunchConfiguration } from '../../../shared/guiInheritMeta';
+import { subagentLaunchReceipt } from '../../tasks/workerRouting';
 import { resolveQueryIds } from '../../../shared/sessionQuery';
 import {
   buildSessionHaystack,
@@ -293,8 +294,10 @@ export const sessionsHost = {
     if (args?.task?.trim() || args?.asSubagent === true || args.target !== undefined || args.inherit !== undefined) {
       if (args.shellProfileId) throw new Error('shell sessions do not support tasks or subagents');
       const result = await createSessionWithTask(ctx, args);
-      if (!result.routing) return result;
-      return { sessionId: result.session?.id, status: result.routing.state, routing: result.routing,
+      const routing = result.routing ?? (result.session?.parentSessionId &&
+        subagentLaunchReceipt(result.session, ctx.sessions.isChatRuntime(result.session.runtime)));
+      if (!routing) return result;
+      return { sessionId: result.session?.id, status: result.routing?.state ?? result.status, routing,
         ...(result.queueId ? { queueId: result.queueId, queuePosition: result.queuePosition } : {}),
         ...(result.inject?.messageId ? { assignment: { receipt: 'stored' as const, messageId: result.inject.messageId } } : {}),
         isolate: result.isolate, warning: result.repoNote };

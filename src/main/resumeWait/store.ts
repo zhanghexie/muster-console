@@ -29,6 +29,7 @@ export interface ResumeWait {
   state: 'armed' | 'ready' | 'delivering' | 'uncertain' | 'consumed' | 'cancelled';
   trigger: string | null;
   triggerId: string | null;
+  observedAt: number | null;
   fireInstanceId: string | null;
   deliveryId: string | null;
   attempts: number;
@@ -53,7 +54,7 @@ export class ResumeWaitStore {
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, workspace_id TEXT NOT NULL,
         condition_json TEXT NOT NULL, note TEXT NOT NULL, priority TEXT NOT NULL,
         created_at INTEGER NOT NULL, deadline_at INTEGER, event_cursor INTEGER NOT NULL,
-        state TEXT NOT NULL, trigger TEXT, trigger_id TEXT, fire_instance_id TEXT, delivery_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
+        state TEXT NOT NULL, trigger TEXT, trigger_id TEXT, observed_at INTEGER, fire_instance_id TEXT, delivery_id TEXT, attempts INTEGER NOT NULL DEFAULT 0, failures INTEGER NOT NULL DEFAULT 0,
         last_attempt_at INTEGER, uncertain_at INTEGER, waiting_boundary INTEGER NOT NULL DEFAULT 0, error TEXT, consumed_at INTEGER, snapshot TEXT, desktop_epoch TEXT,
         desktop_epoch_unknown INTEGER NOT NULL DEFAULT 0, desktop_epoch_generation INTEGER
       );
@@ -74,6 +75,7 @@ export class ResumeWaitStore {
     if (!columns.some(column => column.name === 'desktop_epoch')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN desktop_epoch TEXT');
     if (!columns.some(column => column.name === 'desktop_epoch_unknown')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN desktop_epoch_unknown INTEGER NOT NULL DEFAULT 0');
     if (!columns.some(column => column.name === 'desktop_epoch_generation')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN desktop_epoch_generation INTEGER');
+    if (!columns.some(column => column.name === 'observed_at')) this.db.exec('ALTER TABLE resume_waits ADD COLUMN observed_at INTEGER');
     this.db.exec("UPDATE resume_waits SET fire_instance_id = 'fire-' || id WHERE state <> 'armed' AND fire_instance_id IS NULL");
     this.db.exec("UPDATE resume_waits SET delivery_id = id WHERE state = 'uncertain' AND delivery_id IS NULL");
     const restartedAt = Date.now();
@@ -140,9 +142,9 @@ export class ResumeWaitStore {
   }
 
   /** A conditional update makes competing event, deadline and replay triggers one-shot. */
-  fire(id: string, triggerId: string, trigger: string): boolean {
-    return Number(this.db.prepare("UPDATE resume_waits SET state = 'ready', trigger_id = ?, trigger = ?, fire_instance_id = ? WHERE id = ? AND state = 'armed'")
-      .run(triggerId, trigger, `fire-${randomUUID()}`, id).changes) === 1;
+  fire(id: string, triggerId: string, trigger: string, observedAt = Date.now()): boolean {
+    return Number(this.db.prepare("UPDATE resume_waits SET state = 'ready', trigger_id = ?, trigger = ?, observed_at = ?, fire_instance_id = ? WHERE id = ? AND state = 'armed'")
+      .run(triggerId, trigger, observedAt, `fire-${randomUUID()}`, id).changes) === 1;
   }
 
   advanceEventCursor(id: string, from: number, to: number): boolean {
@@ -266,6 +268,7 @@ export class ResumeWaitStore {
       priority: row.priority as DeliveryPriority, createdAt: Number(row.created_at),
       deadlineAt: row.deadline_at === null ? null : Number(row.deadline_at), eventCursor: Number(row.event_cursor),
       state: row.state as ResumeWait['state'], trigger: row.trigger === null ? null : String(row.trigger),
+      observedAt: row.observed_at === null ? null : Number(row.observed_at),
       triggerId: row.trigger_id === null ? null : String(row.trigger_id), fireInstanceId: row.fire_instance_id === null ? null : String(row.fire_instance_id),
       deliveryId: row.delivery_id === null ? null : String(row.delivery_id),
       attempts: Number(row.attempts), failures: Number(row.failures), waitingForBoundary: Number(row.waiting_boundary) === 1,

@@ -33,6 +33,7 @@ try {
       const runtime = createDesktopMetadataRuntime(${JSON.stringify(userData)}, ${JSON.stringify(path.join(root, 'out/main'))}, screen, powerMonitor);
       ctx.desktopMetadata = () => runtime;
       ctx.desktopScreen = () => ({}); ctx.desktopControl = () => ({});
+      ctx.desktopTurns = () => { throw new Error('Read-only metadata started a visible desktop activity'); };
       const result = await runAsAgentWorkspace('fixture', () => runAsSchedulerTool(() => listDesktop(ctx)));
       if (process.platform === 'win32' && (!result.capabilities.capture.available || !result.capabilities.foregroundInput.available || !result.capabilities.activate.available || result.capabilities.semanticRead.available || result.capabilities.backgroundInput.available)) throw new Error('Wrong Windows capability matrix');
       if (!Array.isArray(result.displays.surfaces) || !result.displays.surfaces.length) throw new Error('No display metadata');
