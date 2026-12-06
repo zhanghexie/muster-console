@@ -49,7 +49,9 @@ const ctx = {
 const router = new EventRouter(log, (sub, event) => deliverSubscriptionEvent(ctx, sub, event));
 ctx.eventRouter = router;
 fixture.defer(() => router.shutdown());
-ownMailboxWakes(fixture, ctx, attachMailboxWakes);
+// This fixture checks retained events and mailbox persistence without starting an agent.
+const stopMailboxWakes = ownMailboxWakes(fixture, ctx, attachMailboxWakes);
+await stopMailboxWakes();
 
 const projected = schedulerProjectedCatalog();
 const scheduler = async (action, args) => {
@@ -151,4 +153,5 @@ const outside = log.append({
 assert.deepEqual((await worker('list', { subscriptionId: old.id })).result.events.map(event => event.id), [retained]);
 assert.equal((await worker('read', { id: outside.id })).ok, false);
 assert.equal((await worker('unsubscribe', { id: old.id })).ok, true);
+await fixture[Symbol.asyncDispose]();
 console.log('event-subscription-public: scheduler, Worker, retained payload IDs and self-delivery exclusion passed');

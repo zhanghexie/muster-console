@@ -6,7 +6,8 @@ import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
 
-const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'workspace-watch-roots-'));
+const systemTemp = fs.realpathSync.native(os.tmpdir());
+const temp = fs.mkdtempSync(path.join(systemTemp, 'workspace-watch-roots-'));
 const a = path.join(temp, 'a'), b = path.join(temp, 'b'), nested = path.join(a, 'src');
 const task = path.join(a, '.worktrees', 'task'), alias = path.join(temp, 'alias-b');
 for (const dir of [nested, path.join(b, 'src'), task]) fs.mkdirSync(dir, { recursive: true });
@@ -17,6 +18,10 @@ const outside = path.join(temp, 'outside'); fs.mkdirSync(outside); fs.writeFileS
 fs.symlinkSync(outside, path.join(a, 'escape'), 'junction');
 const compile = createSharedCompiler(process.cwd(), path.join(temp, 'compiled'));
 const { WorkspaceFsWatcher } = await import(pathToFileURL(compile('main/workspaceFsWatcher.ts')).href);
+const { pathKey } = await import(pathToFileURL(compile('main/pathKey.ts')).href);
+const rootA = pathKey(fs.realpathSync.native(a));
+const rootB = pathKey(fs.realpathSync.native(b));
+const taskRoot = pathKey(fs.realpathSync.native(task));
 const workspace = { id: 'ws', path: a, controlRoot: a, defaultRootId: 'a', rootsRevision: 0,
   roots: [{ id: 'a', path: a }, { id: 'b', path: b }, { id: 'nested', path: nested }, { id: 'task', path: task }] };
 const second = { id: 'shared', path: alias, controlRoot: alias, defaultRootId: 'alias', rootsRevision: 0, roots: [{ id: 'alias', path: alias }] };
@@ -29,7 +34,7 @@ const originalWatch = fs.watch;
 let failB = false;
 fs.watch = (root, options, callback) => {
   assert.equal(options.recursive, true);
-  if (root === b && failB) throw new Error('expected watch permission failure');
+  if (pathKey(root) === rootB && failB) throw new Error('expected watch permission failure');
   const watcher = new EventEmitter();
   Object.assign(watcher, { root, callback, closed: false, close() { this.closed = true; this.emit('close'); } });
   calls.push(watcher); return watcher;
@@ -39,8 +44,9 @@ watcher.onChanged = (workspaceId, paths, rootId) => automated.push({ workspaceId
 try {
   watcher.syncFromConfig();
   assert.equal(calls.length, 3, 'parent/child and cross-workspace Junction aliases share physical watches; explicit skipped task root has its own');
-  assert.equal([...watcher.bindingsByPhysical.values()].find(bucket => bucket.some(binding => binding.physical === path.resolve(b))).length, 2, 'logical roots sharing one physical directory must share one prefix-index bucket');
-  const watchA = calls.find(w => w.root === a), watchB = calls.find(w => w.root === b), watchTask = calls.find(w => w.root === task);
+  assert.equal(watcher.bindingsByPhysical.get(rootB)?.length, 2, 'logical roots sharing one physical directory must share one prefix-index bucket');
+  const watchA = calls.find(w => pathKey(w.root) === rootA), watchB = calls.find(w => pathKey(w.root) === rootB),
+    watchTask = calls.find(w => pathKey(w.root) === taskRoot);
   watchA.callback('change', 'src/same.txt'); watchB.callback('change', 'src/same.txt');
   watchA.callback('change', '.git/index'); watchA.callback('change', '.worktrees/task/inside.txt');
   watchA.callback('change', 'escape/secret.txt'); watchA.callback('change', '../b/src/same.txt');
@@ -79,7 +85,7 @@ try {
   const enteredStat = new Promise(resolve => { enterStat = resolve; });
   const heldStat = new Promise((_resolve, reject) => { rejectStat = reject; });
   fs.promises.stat = async (...args) => {
-    if (args[0] === a) { enterStat(); return heldStat; }
+    if (typeof args[0] === 'string' && pathKey(args[0]) === rootA) { enterStat(); return heldStat; }
     return originalStat(...args);
   };
   try {
@@ -97,7 +103,7 @@ try {
   assert.match(watcher.errorForRoot('ws', 'b'), /permission failure/);
   assert(events.some(e => e.rootId === 'b' && e.error && !e.relativePaths.length));
   failB = false; assert.equal(watcher.refreshRoot('ws', 'b'), undefined);
-  const restoredB = calls.filter(w => w.root === b).at(-1);
+  const restoredB = calls.filter(w => pathKey(w.root) === rootB).at(-1);
   restoredB.emit('error', new Error('expected runtime watch failure'));
   assert.equal(restoredB.closed, true);
   assert.match(watcher.errorForRoot('ws', 'b'), /runtime watch failure/);
@@ -105,17 +111,17 @@ try {
   assert.equal(watcher.errorForRoot('ws', 'b'), undefined, 'the same physical directory reconnects without a user refresh');
   assert(events.some(event => event.rootId === 'b' && event.watchRecovered));
   assert.equal(automated.length, 0, 'recovery asks the file view to catch up without firing file automation');
-  const beforeReplace = calls.filter(w => w.root === b).at(-1);
+  const beforeReplace = calls.filter(w => pathKey(w.root) === rootB).at(-1);
   beforeReplace.emit('error', Object.assign(new Error('offline'), { code: 'ENOENT' }));
   fs.renameSync(b, path.join(temp, 'old-b'));
   fs.mkdirSync(path.join(b, 'src'), { recursive: true }); fs.writeFileSync(path.join(b, 'src/same.txt'), 'new B');
   await settle();
   assert.match(watcher.errorForRoot('ws', 'b'), /不同的目录/, 'background recovery cannot bind a different directory');
-  assert.equal(calls.filter(w => w.root === b).at(-1), beforeReplace);
+  assert.equal(calls.filter(w => pathKey(w.root) === rootB).at(-1), beforeReplace);
   assert.equal(watcher.refreshRoot('ws', 'b'), undefined);
   assert.equal(beforeReplace.closed, true, 'same pathname with a replaced directory must remount its watch');
   events.length = 0; automated.length = 0;
-  calls.filter(w => w.root === b).at(-1).callback('change', 'src/same.txt');
+  calls.filter(w => pathKey(w.root) === rootB).at(-1).callback('change', 'src/same.txt');
   watcher.stopAll(); await settle(); assert.equal(events.length, 0); assert.equal(automated.length, 0);
 } finally { await watcher.shutdown(); fs.watch = originalWatch; }
 
@@ -152,7 +158,7 @@ try {
   assert.equal(calls.length, 2, 'restored child reuses its parent watch');
 } finally {
   await native.shutdown(); fs.watch = originalWatch;
-  assert.equal(path.dirname(temp), fs.realpathSync(os.tmpdir()));
+  assert.equal(path.dirname(temp), systemTemp);
   fs.rmSync(temp, { recursive: true, force: true });
 }
 console.log('workspace-fs-watch-roots: OK (physical sharing, logical fanout, revision, storm, errors/retry, native events)');

@@ -116,15 +116,19 @@ try {
   const lock = path.join(transient.groups[1].source.mainRepo, '.git', 'index.lock');
   fs.writeFileSync(lock, 'short external operation');
   let unlock;
+  const lockKey = sourcePathKey(lock);
   const exists = fs.existsSync;
   fs.existsSync = filename => {
     const found = exists(filename);
-    if (found && filename === lock && !unlock) unlock = setTimeout(() => fs.unlinkSync(lock), 80);
+    if (found && !unlock && typeof filename === 'string' && sourcePathKey(filename) === lockKey) {
+      unlock = setTimeout(() => fs.unlinkSync(lock), 80);
+    }
     return found;
   };
   try {
     const recovered = await integrateTaskWorktrees(transient.ctx, transient.owner, mergeOpts);
     assert.equal(recovered.ok, true, recovered.message);
+    assert.ok(unlock, 'the fixture releases the lock only after integration observes it');
     assert.deepEqual(statuses(transient), [['merged'], ['merged'], ['merged']]);
   } finally { fs.existsSync = exists; clearTimeout(unlock); }
 

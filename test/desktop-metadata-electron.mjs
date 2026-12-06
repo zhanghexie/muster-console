@@ -49,7 +49,9 @@ try {
   `);
   const electron = createRequire(import.meta.url)('electron');
   const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
-  const output = execFileSync(electron, [script], { encoding: 'utf8', timeout: 30_000, env });
+  // The hosted Linux runner has no configured Chromium sandbox helper. This fixture loads only local code.
+  const args = process.platform === 'linux' && env.GITHUB_ACTIONS === 'true' ? ['--no-sandbox', script] : [script];
+  const output = execFileSync(electron, args, { encoding: 'utf8', timeout: 30_000, env });
   assert.match(output, /live display and isolated audited inventory passed/);
   console.log(output.trim());
 } finally { fs.rmSync(temp, { recursive: true, force: true }); }
