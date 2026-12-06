@@ -362,6 +362,7 @@ export const frag: Record<string, string> = {
   '快照全文共 {{total}} 字符，本次按 {{reason}} 返回 [{{start}}..{{end}}) 段。可用 selector 或 interactiveOnly 缩小范围，或传 offset:{{next}} 续读':
     'The full snapshot is {{total}} characters. This page covers [{{start}}..{{end}}) due to {{reason}}. Narrow the scope with selector or interactiveOnly, or pass offset:{{next}} to continue.',
   '工具回执的序列化长度上限': 'the serialized tool result limit',
+  'maxChars={{maxChars}}': 'maxChars={{maxChars}}',
   '快照 offset 必须为非负整数': 'Snapshot offset must be a nonnegative integer',
   '快照 maxChars 必须为 {{min}}–{{max}} 之间的整数': 'Snapshot maxChars must be an integer from {{min}} to {{max}}',
   '快照 offset {{offset}} 超出全文长度 {{total}}，请从有效偏移续读或从 0 刷新快照':

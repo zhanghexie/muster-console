@@ -918,7 +918,7 @@ async function testApprovalAnchorAndErrorSettle() {
   await sleep(60);
   hist = host.getHistory('s1');
   const settled = hist.messages[hist.messages.length - 1];
-  assert.equal(settled.approval, undefined, 'error 收口后审批卡被清除');
+  assert.equal(settled.approval?.status, 'aborted', 'error 收口后保留已取消的审批记录');
   assert.equal(settled.error, '引擎崩了', '错误落在消息上');
   assert.equal(host.isBusy('s1'), false, '回合收口');
   const decision = await Promise.race([decisionP, sleep(200).then(() => 'timeout')]);
@@ -1686,11 +1686,7 @@ async function testAutomaticPlanApproval() {
   let callbacks;
   const original = driver.connect.bind(driver);
   driver.connect = input => { callbacks = input; return original(input); };
-  let confirms = 0;
-  ctx.ui = { confirm: async (_title, _detail, options) => {
-    confirms++;
-    return new Promise(resolve => options.signal.addEventListener('abort', () => resolve({ confirmed: false }), { once: true }));
-  } };
+  ctx.ui = { confirm: async () => assert.fail('plan approval belongs in the conversation') };
   const row = session('permission-plan', { configurePermissions: true, guiMode: 'plan' });
   openExecution(host, row);
   const send = host.send(row.id, 'plan this');
@@ -1705,14 +1701,17 @@ async function testAutomaticPlanApproval() {
     }
   };
   const waiting = callbacks.requestApproval(request);
-  await waitUntil('plan confirmation', () => confirms === 1);
+  await waitUntil('plan confirmation', () => !!host.entries.get(row.id).activeUserQuestion);
+  const question = host.getHistory(row.id).messages.at(-1).userQuestion;
+  assert.equal(question?.approval, true);
+  assert.equal(question?.status, 'pending');
   assert.equal((await host.setConfigurePermissions(row.id, false)).ok, true);
   const decision = await waiting;
   assert.equal(decision.approved, true);
   assert.match(decision.feedback, /Approved Plan/);
   assert.deepEqual(decision.allowedPrompts, ['npm test']);
   assert.equal((await callbacks.requestApproval({ ...request, toolCallId: 'second-plan' })).approved, true);
-  assert.equal(confirms, 1);
+  assert.equal(host.entries.get(row.id).activeUserQuestion, null);
   await host.close(row.id);
 }
 

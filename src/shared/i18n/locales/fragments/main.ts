@@ -834,6 +834,7 @@ export const frag: Record<string, string> = {
   'Worker 只能撤回本人待审事件；已批准事件请由调度退役': 'Workers can withdraw their own pending events. Ask the scheduler to retire an approved event.',
   '清理留存事实需要事件日志和人工确认': 'Clearing retained facts requires the event log and human confirmation',
   '清理自定义事件留存事实': 'Clear retained custom event facts',
+  '清理': 'Clear',
   '退役事件 {{id}} 并清理该工作区已发射的事实和载荷，已经投递的邮件仍保留。': 'Retire event {{id}} and clear its emitted facts and payloads in this workspace. Delivered mail is kept.',
   '未确认清理自定义事件事实': 'Clearing custom event facts was not confirmed',
   '事实订阅排除自己发射的事件，请指定其他会话作为来源': 'Fact subscriptions exclude events emitted by the subscriber. Choose a different source session.',

@@ -134,6 +134,7 @@ jobs:
       - name: Install Playwright Chromium
         if: runner.os != 'Linux'
         run: npx playwright install --only-shell chromium
+      - run: npm run build
       - name: Run quality tests
         run: ${{ runner.os == 'Linux' && 'xvfb-run --auto-servernum ' || '' }}npm test
         env:
@@ -142,7 +143,6 @@ jobs:
       - run: npm run typecheck
         env:
           NODE_OPTIONS: --max-old-space-size=4096
-      - run: npm run build
       - name: Upload quality diagnostics
         if: failure()
         uses: actions/upload-artifact@v7

@@ -5,6 +5,8 @@ import path from 'node:path';
 import ts from 'typescript';
 import { afterEach, expect, it, vi } from 'vitest';
 import { applyLocaleSetting, t } from '../../../src/shared/i18n';
+import { errorMessage } from '../../../src/shared/errors';
+import { assertGuiSessionAvailable } from '../../../src/main/agentSession/sessionAvailability';
 import { unixShortcutCommand } from '../../../src/main/systemShortcutCommand';
 import { createSystemShortcutSender, shortcutScript } from '../../../src/main/systemShortcuts';
 import { localizeSessionUserOperation } from '../../../src/main/sessions/userErrors';
@@ -69,16 +71,23 @@ it('localizes GUI send failures and still rejects a changed model before sending
   applyLocaleSetting('en');
   const send = vi.fn();
   const session = { id: 'session', runtime: 'pi' };
-  const ctx: any = { agentSessions: { send }, sessions: { get: () => session }, config: { get: () => ({}) } };
+  const ctx: any = { agentSessions: { send }, sessions: { get: () => session }, config: { get: () => ({ workspaces: [] }) } };
   let calls = 0;
   vi.mocked(resolveLlmConfig).mockImplementation(() => ({ model: { id: ++calls === 1 ? 'before' : 'after' },
     provider: { id: 'fixture', name: 'Fixture', api: 'openai-completions', models: [], apiKey: '', baseUrl: '' },
     openai: { model: 'fixture', baseUrl: '', apiKey: '' } }));
-  const guiSend = handler('src/main/ipc/agentSession.ts', 'agentSession:send', { ctx, t, prepareGuiInput });
+  const guiSend = handler('src/main/ipc/agentSession.ts', 'agentSession:send', {
+    ctx, t, prepareGuiInput, errorMessage, assertGuiSessionAvailable,
+    ipcCaller: () => ({ isAlive: () => true }), preparingSends: new Map(),
+    waitForMaterialization: () => undefined,
+    openForUserAction: () => { throw new Error('stale inputs must not open a conversation'); }
+  });
   expect(await guiSend(null, { sessionId: 'session', text: 'hello' })).toEqual({ ok: false, error: 'The model configuration changed while processing attachments. Send the message again.' });
   expect(send).not.toHaveBeenCalled();
   ctx.sessions.get = () => undefined;
-  expect(await guiSend(null, { sessionId: 'missing', text: 'hello' })).toEqual({ ok: false, error: 'Session not found' });
+  expect(await guiSend(null, { sessionId: 'missing', text: 'hello' })).toEqual({
+    ok: false, error: 'This conversation is unavailable. Open another conversation from the Work sessions list.'
+  });
 });
 
 it('localizes scheduler attachment races without dispatching the message', async () => {

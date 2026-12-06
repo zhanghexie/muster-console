@@ -122,7 +122,11 @@ try {
 // Native watcher: two source roots, overlapping root and shared Junction alias.
 config = { workspaces: [{ ...workspace, roots: workspace.roots.filter(r => r.id !== 'task') }, second] };
 events.length = 0; calls.length = 0;
-fs.watch = (...args) => { calls.push(args[0]); return originalWatch(...args); };
+fs.watch = (...args) => {
+  // Linux implements recursive watch with one non-recursive handle per directory.
+  if (args[1]?.recursive === true) calls.push(args[0]);
+  return originalWatch(...args);
+};
 const native = new WorkspaceFsWatcher(ctx);
 try {
   native.syncFromConfig();

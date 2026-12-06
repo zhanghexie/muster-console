@@ -159,9 +159,11 @@ it('confirms the selected scheduler Harness and leaves drafts with the current H
   await user.click(await screen.findByRole('button', { name: '模型与参数' }));
   await user.click(await screen.findByRole('tab', { name: 'DeepSeek' }));
   expect(api.mockOf('chat.switchModel')).not.toHaveBeenCalled();
-  const confirm = await screen.findByRole<HTMLButtonElement>('button', { name: '确认配置' });
-  await waitFor(() => expect(confirm.disabled).toBe(false));
-  await user.click(confirm);
+  const switchHarness = await screen.findByRole<HTMLButtonElement>('button', { name: '切换 Harness' });
+  await waitFor(() => expect(switchHarness.disabled).toBe(false));
+  await user.click(switchHarness);
+  expect(api.mockOf('chat.switchModel')).not.toHaveBeenCalled();
+  await user.click(await screen.findByRole('button', { name: '继续切换' }));
   await waitFor(() => expect(api.mockOf('chat.switchModel')).toHaveBeenCalledWith(null, workspaceId, {
     expected: 'checked-harness', parameters: {}, harness: external
   }));
