@@ -402,10 +402,12 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
 // The release workflow must retain unpacked app directories for packaged smoke.
 {
   const workflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'release-quality.yml'), 'utf8');
-  assert.match(workflow, /electron-builder \$\{\{ matrix\.args \}\} --publish never/, 'CI package targets must build installers without publishing them');
-  assert.match(workflow, /Upload packaged smoke diagnostics/, 'packaged smoke must upload failure diagnostics');
-  assert.match(workflow, /MUSTER_PACKAGED_KEEP_PROFILE: '1'/, 'packaged smoke workflow must preserve failed userData');
+  const desktopWorkflow = fs.readFileSync(path.join(root, '.github', 'workflows', 'release-desktop-target.yml'), 'utf8');
+  assert.match(desktopWorkflow, /electron-builder \$\{\{ inputs\.args \}\} --publish never/, 'CI package targets must build installers without publishing them');
+  assert.match(desktopWorkflow, /Upload packaged smoke diagnostics/, 'packaged smoke must upload failure diagnostics');
+  assert.match(desktopWorkflow, /MUSTER_PACKAGED_KEEP_PROFILE: '1'/, 'packaged smoke workflow must preserve failed userData');
   const definition = YAML.parse(workflow);
+  const desktopDefinition = YAML.parse(desktopWorkflow);
   const reviewWorkflow = YAML.parse(fs.readFileSync(path.join(root, '.github', 'workflows', 'github-pr-review-draft.yml'), 'utf8'));
   const node24ActionMajors = new Map([
     ['actions/checkout', 5],
@@ -414,8 +416,9 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
     ['actions/upload-artifact', 6],
     ['actions/download-artifact', 7],
   ]);
-  for (const workflowDefinition of [definition, reviewWorkflow]) {
+  for (const workflowDefinition of [definition, desktopDefinition, reviewWorkflow]) {
     for (const job of Object.values(workflowDefinition.jobs)) {
+      if (job.uses) continue;
       const setupNode = job.steps.find(step => step.uses?.startsWith('actions/setup-node@'));
       assert.equal(setupNode?.with?.['node-version'], 24, `${workflowDefinition.name}: CI scripts must run on Node.js 24`);
       for (const step of job.steps) {
@@ -488,27 +491,44 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
     { if: "runner.os == 'Linux'", run: 'npx playwright install --with-deps --only-shell chromium' },
     { if: "runner.os != 'Linux'", run: 'npx playwright install --only-shell chromium' },
   ], 'quality must provision Chromium after npm ci and before visual tests can run');
-  assert.equal(qualitySteps.find(step => step.name === 'Validate release inputs')?.if,
+  assert.equal(scope.steps.find(step => step.name === 'Validate release inputs')?.if,
     "inputs.signed_release && (inputs.quality_only || github.ref != 'refs/heads/main')");
+  const preflightIndex = scope.steps.findIndex(step => step.run === 'node scripts/publish-github-release.mjs check');
+  assert.ok(preflightIndex >= 0 && preflightIndex < scope.steps.findIndex(step => step.id === 'scope'),
+    'reject invalid publication requests before scheduling any build or quality job');
+  assert.equal(scope.steps[preflightIndex].if, 'inputs.publish_release');
+  assert.deepEqual(scope.permissions, { actions: 'read', contents: 'read' });
+  assert.equal(scope.steps.find(step => step.run === 'node --test scripts/ci-test-scope.test.mjs').name,
+    "Test scope selection (${{ steps.scope.outputs.test_base || 'no baseline' }})");
+  assert.match(jobs.quality.strategy.matrix.name, /fromJSON\(needs\.scope\.result == 'success' && needs\.scope\.outputs\.desktop_matrix/);
+  assert.match(jobs.quality.name, /^quality \/ /);
   const typecheck = qualitySteps.find(step => step.run === 'npm run typecheck');
   assert.equal(typecheck?.env?.NODE_OPTIONS, '--max-old-space-size=4096', 'cold CI typecheck needs more than the runner default heap');
-  const packageJob = jobs.package;
-  assert.equal(packageJob.needs, 'quality', 'packaging must follow successful desktop quality checks');
-  assert.equal(packageJob.if,
-    "(github.event_name == 'workflow_dispatch' && !inputs.quality_only) || (github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private)",
-    'package installers for private main pushes and manual packaging runs');
-  assert.equal(packageJob.strategy.matrix.include.find(target => target.name === 'windows')?.os, 'windows-2022', 'the pinned node-gyp recognizes Visual Studio 2022');
-  assert.deepEqual(packageJob.strategy.matrix.include.map(target => target.driver_cache), ['win-x64', 'mac-x64', 'mac-arm64', 'linux-x64']);
+  const desktop = jobs.desktop;
+  const packageJob = desktopDefinition.jobs.package;
+  assert.deepEqual(desktop.needs, ['scope', 'quality'], 'desktop packaging requires an approved CI plan');
+  assert.match(desktop.if, /needs\.scope\.result == 'success'/);
+  assert.match(desktop.if, /needs\.quality\.result == 'skipped' && needs\.scope\.outputs\.desktop == 'false'/,
+    'only reuse a skipped desktop matrix when its checks were already confirmed');
+  assert.match(desktop.if, /github\.event\.repository\.private.*needs\.quality\.result == 'success'/s,
+    'private main pushes still need successful desktop quality checks');
+  assert.equal(desktop.uses, './.github/workflows/release-desktop-target.yml');
+  assert.deepEqual(desktopDefinition.permissions, { contents: 'read' });
+  assert.ok(Object.values(desktop.secrets).every(value => value.includes("github.ref == 'refs/heads/main'")),
+    'verification branches must not pass production credentials to a packaging target');
+  assert.equal(desktop.strategy.matrix.include.find(target => target.name === 'windows')?.os, 'windows-2022',
+    'the pinned node-gyp recognizes Visual Studio 2022');
+  assert.deepEqual(desktop.strategy.matrix.include.map(target => target.driver_cache), ['win-x64', 'mac-x64', 'mac-arm64', 'linux-x64']);
   const prepareIndex = packageJob.steps.findIndex(step => step.run?.includes('desktop-driver/prepare.mjs --prepare'));
   const buildIndex = packageJob.steps.findIndex(step => step.run?.includes('npx electron-builder'));
   const archiveIndex = packageJob.steps.findIndex(step => step.run?.includes('tar -cf'));
   const uploadIndex = packageJob.steps.findIndex(step => step.with?.name?.startsWith('packaged-'));
   assert.ok(prepareIndex >= 0 && prepareIndex < buildIndex, 'each clean package runner must prepare its pinned Cua bundle before packaging');
-  assert.match(packageJob.steps[prepareIndex].run, /--output "\$\{\{ github\.workspace \}\}\/\.tmp\/desktop-driver\/\$\{\{ matrix\.driver_cache \}\}"/);
+  assert.match(packageJob.steps[prepareIndex].run, /--output "\$\{\{ github\.workspace \}\}\/\.tmp\/desktop-driver\/\$\{\{ inputs\.driver_cache \}\}"/);
   assert.ok(buildIndex < archiveIndex && archiveIndex < uploadIndex, 'package output must be archived before upload to preserve Unix modes and links');
   assert.match(packageJob.steps[uploadIndex].with.path, /packaged-.*\.tar$/);
   const artifactPrefix = "packaged-${{ inputs.signed_release && (runner.os == 'Windows' && inputs.windows_signing == 'unsigned' && 'unsigned' || 'signed') || 'verification' }}-";
-  assert.equal(packageJob.steps[uploadIndex].with.name, artifactPrefix + '${{ matrix.name }}');
+  assert.equal(packageJob.steps[uploadIndex].with.name, artifactPrefix + '${{ inputs.target }}');
   const signing = packageJob.steps.find(step => step.name === 'Prepare protected release signing');
   const requiresSigning = "inputs.signed_release && (runner.os == 'macOS' || (runner.os == 'Windows' && inputs.windows_signing != 'unsigned'))";
   const unsignedWindows = "inputs.signed_release && runner.os == 'Windows' && inputs.windows_signing == 'unsigned'";
@@ -528,14 +548,14 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   const selfSignedBuild = packageJob.steps.findIndex(step => step.name === 'Build self-signed macOS installers');
   assert.ok(selfSignedBuild > prepareIndex && selfSignedBuild < archiveIndex, 'sign and verify the macOS app before upload');
   assert.equal(packageJob.steps[selfSignedBuild]?.if, "inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'self-signed'");
-  assert.equal(packageJob.steps[selfSignedBuild]?.run, 'node scripts/build-mac.mjs ${{ matrix.args }}');
+  assert.equal(packageJob.steps[selfSignedBuild]?.run, 'node scripts/build-mac.mjs ${{ inputs.args }}');
   assert.equal(packageJob.steps[buildIndex]?.if, "runner.os != 'macOS' || !inputs.signed_release || inputs.mac_signing != 'self-signed'");
   assert.equal(packageJob.steps.find(step => step.name === 'Verify macOS notarization')?.if,
     "inputs.signed_release && runner.os == 'macOS' && inputs.mac_signing == 'developer-id'");
-  const smokeJob = jobs['packaged-smoke'];
+  const smokeJob = desktopDefinition.jobs['packaged-smoke'];
   assert.equal(smokeJob.needs, 'package', 'installer smoke should follow the package job');
   assert.equal(smokeJob.steps.find(step => step.uses?.startsWith('actions/download-artifact@'))?.with.name,
-    artifactPrefix + '${{ matrix.package || matrix.name }}', 'smoke must download the Windows package for the selected signing mode');
+    artifactPrefix + '${{ inputs.target }}', 'smoke must download the Windows package for the selected signing mode');
   assert.doesNotMatch(JSON.stringify(smokeJob.env ?? {}), /\brunner\s*\./, 'GitHub Actions cannot resolve runner context in job-level env');
   const smokeSteps = smokeJob.steps.filter(step => step.run?.includes('node scripts/test-packaged-smoke.mjs'));
   assert.equal(smokeSteps.length, 3, 'packaged smoke must run on X11, Wayland, and macOS/Windows');
@@ -545,8 +565,9 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   const restoreIndex = smokeJob.steps.findIndex(step => step.run?.includes('tar -xf'));
   assert.ok(restoreIndex >= 0 && restoreIndex < smokeJob.steps.indexOf(smokeSteps[0]), 'packaged smoke must unpack the tar before launching the executable');
   const androidJob = jobs['package-android'];
-  assert.deepEqual(androidJob.needs, ['quality', 'mobile']);
+  assert.deepEqual(androidJob.needs, ['scope', 'mobile'], 'Android builds alongside desktop after mobile quality');
   assert.match(androidJob.if, /!inputs\.desktop_only/);
+  assert.match(androidJob.if, /needs\.mobile\.result == 'skipped' && needs\.scope\.outputs\.mobile == 'false'/);
   assert.match(androidJob.steps.find(step => step.name === 'Build and test the Android update package').run,
     /:android-updater:testReleaseUnitTest :app:assembleRelease/);
   const androidSign = androidJob.steps.find(step => step.name === 'Sign and verify the APK and GitHub update manifest');
@@ -554,7 +575,9 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.match(androidSign.run, /android-github-release\.mjs/);
   const manifest = jobs['release-artifact'];
   const manifestSteps = manifest.steps;
-  assert.deepEqual(manifest.needs, ['package', 'packaged-smoke', 'package-android']);
+  assert.deepEqual(manifest.needs, ['desktop', 'package-android', 'signaling']);
+  assert.match(manifest.if, /needs\.desktop\.result == 'success'/,
+    'all desktop calls must pass their package, smoke and upgrade jobs before release assembly');
   assert.match(manifest.if, /needs\.package-android\.result == 'skipped'.*inputs\.desktop_only/);
   assert.equal(manifestSteps.find(step => step.with?.name === 'android-release-package').if,
     "needs.package-android.result == 'success'");
@@ -576,21 +599,24 @@ assert.ok((config.asarUnpack ?? []).includes('out/main/extensions/sdk/extension-
   assert.equal(bundleUpload?.if, 'inputs.publish_release');
   assert.equal(publish.steps.find(step => step.uses?.startsWith('actions/download-artifact@'))?.with.name, bundleUpload.with.name);
   for (const name of ['macos-x64', 'macos-arm64']) {
-    assert.match(packageJob.strategy.matrix.include.find(target => target.name === name).args, /--mac dmg zip/);
+    assert.match(desktop.strategy.matrix.include.find(target => target.name === name).args, /--mac dmg zip/);
   }
-  const macUpgrade = packageJob.steps.findIndex(step => step.run?.includes('test-packaged-upgrade.mjs mac'));
-  assert.ok(macUpgrade > buildIndex && macUpgrade < archiveIndex, 'verify the signed updater before uploading macOS packages');
-  assert.equal(packageJob.steps[macUpgrade]?.if, "inputs.signed_release && runner.os == 'macOS'");
-  const testSignedUpgrade = packageJob.steps.findIndex(step => step.run?.includes('test-packaged-upgrade.mjs mac --self-signed-test'));
-  assert.ok(testSignedUpgrade > buildIndex && testSignedUpgrade < archiveIndex, 'exercise both architectures without release credentials in verification mode');
-  assert.equal(packageJob.steps[testSignedUpgrade]?.if, "runner.os == 'macOS' && !inputs.signed_release");
-  const linuxUpgrade = packageJob.steps.findIndex(step => step.run?.includes('test-packaged-upgrade.mjs deb'));
-  assert.ok(linuxUpgrade > buildIndex && linuxUpgrade < archiveIndex, 'verify Linux upgrades before uploading packages');
-  assert.match(packageJob.steps[linuxUpgrade].run, /test-packaged-upgrade\.mjs appimage/);
+  const upgradeJob = desktopDefinition.jobs.upgrade;
+  assert.equal(upgradeJob.needs, undefined, 'independent upgrade fixtures must start alongside the package job');
+  assert.equal(upgradeJob.if, "inputs.target != 'windows'");
+  assert.ok(!packageJob.steps.some(step => step.run?.includes('test-packaged-upgrade.mjs')));
+  assert.equal(upgradeJob.steps.find(step => step.run === 'node scripts/test-packaged-upgrade.mjs mac')?.if,
+    "inputs.signed_release && runner.os == 'macOS'");
+  assert.equal(upgradeJob.steps.find(step => step.run === 'node scripts/test-packaged-upgrade.mjs mac --self-signed-test')?.if,
+    "runner.os == 'macOS' && !inputs.signed_release");
+  assert.match(upgradeJob.steps.find(step => step.run?.includes('test-packaged-upgrade.mjs deb'))?.run,
+    /test-packaged-upgrade\.mjs appimage/);
+  assert.match(smokeJob.strategy.matrix.include, /linux-x11.*linux-wayland/);
+  assert.match(smokeJob['runs-on'], /windows-latest/);
   for (const step of smokeSteps) {
     assert.equal(step.env?.MUSTER_PACKAGED_PROFILE_DIR, '${{ runner.temp }}/muster-packaged-smoke-${{ matrix.name }}', step.name);
   }
-  assert.match(workflow, /verify-release-signing-env\.mjs --prepare/, 'protected release package must fail closed before unsigned signing');
+  assert.match(desktopWorkflow, /verify-release-signing-env\.mjs --prepare/, 'protected release package must fail closed before unsigned signing');
   assert.equal(signing?.env?.WIN_CSC_LINK, "${{ runner.os == 'Windows' && secrets.WIN_CSC_LINK || '' }}");
   assert.equal(signing?.env?.MAC_SELF_SIGNED_SHA1, "${{ vars.MAC_SELF_SIGNED_SHA1 }}");
   assert.match(signing?.env?.APPLE_APP_SPECIFIC_PASSWORD, /inputs\.mac_signing == 'developer-id' && secrets\.APPLE_APP_SPECIFIC_PASSWORD/);

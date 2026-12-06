@@ -22,6 +22,7 @@ const installerTypes = {
 };
 const releaseOnlyFiles = new Set([
   'AGENTS.md', 'package.json', 'package-lock.json',
+  'scripts/ci-test-scope.mjs', 'scripts/ci-test-scope.test.mjs',
   'scripts/github-release-api.mjs', 'scripts/prepare-release-update-feed.mjs',
   'scripts/publish-github-release.mjs', 'scripts/release-file-hash.mjs',
   'scripts/release-version.mjs', 'scripts/verify-release-artifacts.mjs'
