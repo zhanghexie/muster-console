@@ -1,8 +1,15 @@
 import fs from 'node:fs';
 import type { HarnessPickerSource } from '../../shared/harnessPicker';
 import type { AppConfig, SessionMeta } from '../../shared/types';
+import { t } from '../../shared/i18n';
 import { assertSessionTargetCurrent, legacySessionSourceRoot, legacySessionWorkspaceId, resolveSessionTarget, type SessionTarget, type SessionTargetInput } from '../sessions/targets';
 import { sourcePathKey } from '../workspacePaths';
+
+export function assertModelPickerSessionAvailable(session: SessionMeta | undefined): asserts session is SessionMeta {
+  if (!session || session.hidden) throw new Error(t('这条会话已不可用，请从工作会话列表打开其他会话。'));
+  if (session.worktreeCleanupPending) throw new Error(t('这条会话正在清理，请等当前操作完成后再试。'));
+  if (session.archived) throw new Error(t('这条会话已归档，请在归档列表中恢复后再试。'));
+}
 
 /** Read the original source for isolated sessions, including uniquely recoverable legacy rows. */
 export function sessionModelSourceCwd(config: AppConfig, session: SessionMeta): string | undefined {

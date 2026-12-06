@@ -15,7 +15,7 @@ import { primePiCatalogSnapshot } from '../agent/piConfigSync';
 import type { SessionTarget } from '../sessions/targets';
 import { listWorkerHarnesses, optionObject, optionText, readTargetConfig, readWorkerNativeCatalog, workerCatalogEnvironment, workerCatalogRevision } from '../tasks/workerRoutingCatalog';
 import { defaultAcpAgentId, getAcpPresets } from './drivers/acp/agents';
-import { assertModelCatalogSourceCurrent, modelCatalogDirectory, modelCatalogScope, resolveLaunchModelSource, resolveSessionModelSource } from './harnessCatalogSource';
+import { assertModelCatalogSourceCurrent, assertModelPickerSessionAvailable, modelCatalogDirectory, modelCatalogScope, resolveLaunchModelSource, resolveSessionModelSource } from './harnessCatalogSource';
 import { pickerModelRows } from '../../shared/harnessModelPresentation';
 
 type NativeCatalog = Awaited<ReturnType<typeof readWorkerNativeCatalog>>;
@@ -58,7 +58,7 @@ export async function listHarnessPickerChoices(ctx: AppContext): Promise<Harness
 
 function sessionPickerIdentity(ctx: AppContext, session: SessionMeta): HarnessPickerIdentity {
   const runtimeId = session.runtime;
-  if (!runtimeId || session.archived || session.launchKind === 'shell' || !ctx.sessions.isChatRuntime(runtimeId) || !ctx.agentSessions?.getDriver(runtimeId)) {
+  if (!runtimeId || session.launchKind === 'shell' || !ctx.sessions.isChatRuntime(runtimeId) || !ctx.agentSessions?.getDriver(runtimeId)) {
     throw new Error(t('会话不存在或不支持模型选择。'));
   }
   const acpPresetId = runtimeId === 'acp' ? defaultAcpAgentId(session.piModeId, getAcpPresets(app.getPath('userData'))) : undefined;
@@ -82,17 +82,20 @@ function sessionSelectionState(session: SessionMeta | undefined): string {
 
 async function pickerSession(ctx: AppContext, sessionId: string) {
   const session = ctx.sessions.get(sessionId);
-  if (!session) throw new Error(t('会话不存在。'));
+  assertModelPickerSessionAvailable(session);
   const before = sessionSelectionState(session);
   const harness = sessionPickerIdentity(ctx, session);
   const source = await resolveSessionModelSource(ctx.config.get(), session);
-  if (before !== sessionSelectionState(ctx.sessions.get(sessionId))) throw new Error(t('会话配置已变化，请重新读取。'));
+  const resolvedSession = ctx.sessions.get(sessionId);
+  assertModelPickerSessionAvailable(resolvedSession);
+  if (before !== sessionSelectionState(resolvedSession)) throw new Error(t('会话配置已变化，请重新读取。'));
   const physicalCwd = modelCatalogDirectory(source.sourceRoot.cwd);
   const expected = currentSessionStamp(ctx, session, source, physicalCwd);
   const assertCurrent = (): void => {
-    assertModelCatalogSourceCurrent(ctx.config.get(), source, physicalCwd);
     const current = ctx.sessions.get(sessionId);
-    if (!current || currentSessionStamp(ctx, current, source, physicalCwd) !== expected) throw new Error(t('会话、模型或目录来源已变化，请重新选择。'));
+    assertModelPickerSessionAvailable(current);
+    assertModelCatalogSourceCurrent(ctx.config.get(), source, physicalCwd);
+    if (currentSessionStamp(ctx, current, source, physicalCwd) !== expected) throw new Error(t('会话、模型或目录来源已变化，请重新选择。'));
   };
   return { harness, source, session, expected, assertCurrent };
 }

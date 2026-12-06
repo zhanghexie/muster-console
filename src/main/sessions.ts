@@ -2679,10 +2679,10 @@ export class SessionsService {
       nativeHistoryDeleteReceipt: undefined, codexContinuationHistory: undefined, cliLaunchOptions: undefined,
       nativeConfig: undefined, nativePermissionRestore: undefined, workerRouting: undefined };
     await this.persister.flushStrict(() => {
+      validate();
       if (this.peek(id) !== session || session.hidden || session.archived || this.archiveCleanupPending?.has(id) || this.deletingSessions?.has(id))
         throw new Error(t('会话不可用'));
       assertTaskWorktreeOperationIdle(this.config, id);
-      validate();
     }, rows => rows.map(row => row === session ? { ...row, ...changes } : row), () => {
       Object.assign(session, changes);
       committed(session);

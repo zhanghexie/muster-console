@@ -314,7 +314,7 @@ rl.on('line', line => {
       expect((await schedule(restarted, 'Codex scheduler after policy acknowledgement')).text).not.toContain(hostContextTag);
     });
 
-    await test.step('Core Worker creates an isolated Codex child with the selected model and effort', async () => {
+    await test.step('Core resumes a cold Codex chat and creates an isolated Codex child', async () => {
       const git = (...args: string[]) => execFileSync(path.join(gitDirectory, gitName), [
         '-c', `core.hooksPath=${path.join(cwd, 'hooks')}`, '-c', 'commit.gpgsign=false',
         '-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', ...args
@@ -324,12 +324,18 @@ rl.on('line', line => {
       git('commit', '-m', 'Codex app-server fixture');
 
       const task = 'Return the model selected for this child.';
+      const continuation = 'Continue this restored Codex chat in Core.';
+      const continuationRequests: string[] = [];
       const model = createServer(async (request, response) => {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
-        const last = JSON.parse(Buffer.concat(chunks).toString('utf8')).messages.at(-1);
+        const body = Buffer.concat(chunks).toString('utf8');
+        const last = JSON.parse(body).messages.at(-1);
+        const continuing = last?.role === 'user' && JSON.stringify(last.content)?.includes(continuation);
         let call: { id: string; name: string; args: object } | undefined;
-        if (last?.role === 'user') {
+        if (continuing) {
+          continuationRequests.push(body);
+        } else if (last?.role === 'user') {
           call = { id: 'lookup', name: 'host_workers_options', args: { mode: 'models', harnessId: 'codex', surface: 'gui',
             modelId: 'chosen', providerId: 'codex-gui', modelParameters: { reasoning: 'max' } } };
         } else if (last?.role === 'tool' && last.tool_call_id === 'lookup') {
@@ -345,7 +351,7 @@ rl.on('line', line => {
           chunk({ tool_calls: [{ index: 0, id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
           chunk({}, 'tool_calls');
         } else {
-          chunk({ content: 'Delegation fixture finished.' }, null);
+          chunk({ content: continuing ? 'Core continued the Codex chat.' : 'Delegation fixture finished.' }, null);
           chunk({}, 'stop');
         }
         response.end('data: [DONE]\n\n');
@@ -356,6 +362,39 @@ rl.on('line', line => {
         const enabled = await restarted.evaluate(() => window.api.runtimes.update({ id: 'pi', enabled: true }));
         expect(enabled.ok, enabled.error).toBe(true);
         await restarted.evaluate(baseUrl => window.api.config.update({ openai: { baseUrl, apiKey: 'fixture-key', model: 'core-fixture' } }), baseUrl);
+
+        await test.step('Cold Codex chat switches through the desktop IPC without selecting the session first', async () => {
+          const history = () => restarted.evaluate(id => window.api.agentSession.historyRange(id), session.id);
+          const oldMessage = (await history())?.messages.find(message => message.parts.some(part =>
+            part.kind === 'text' && part.text === 'Reply with the selected model'));
+          expect(oldMessage?.id).toBeTruthy();
+          const codexLedgerBefore = fs.readFileSync(ledger, 'utf8');
+          const result = await restarted.evaluate(async id => {
+            const harness = { harnessId: 'muster-core', runtimeId: 'pi', surface: 'gui' } as const;
+            const preview = await window.api.agentSession.readHarnessPickerCatalog({ sessionId: id, harness, model: null,
+              requestId: 'cold-codex-core-switch' });
+            if (!preview.ok) return preview;
+            if (!preview.catalog.commitStamp) throw new Error('The Core preview is missing its commit stamp');
+            return window.api.agentSession.setModelConfiguration({ sessionId: id, harness, expected: preview.catalog.commitStamp,
+              model: null, parameters: {} });
+          }, session.id);
+          expect(result.ok, 'error' in result ? result.error : undefined).toBe(true);
+          const sessions = (await restarted.evaluate(() => window.api.sessions.list())).sessions;
+          expect(sessions).toHaveLength(1);
+          expect(sessions[0]).toMatchObject({ id: session.id, runtime: 'pi', guiHarnessHandoff: { hasHistory: true } });
+          expect((await history())?.messages.some(message => message.id === oldMessage?.id)).toBe(true);
+          expect(continuationRequests).toHaveLength(0);
+          expect(fs.readFileSync(ledger, 'utf8')).toBe(codexLedgerBefore);
+
+          const sent = await restarted.evaluate(({ id, text }) => window.api.agentSession.send(id, text), { id: session.id, text: continuation });
+          expect(sent.ok, sent.error).toBe(true);
+          await expect.poll(async () => (await history())?.messages.at(-1)?.parts, { timeout: 15000 })
+            .toContainEqual({ kind: 'text', text: 'Core continued the Codex chat.' });
+          expect(continuationRequests).toHaveLength(1);
+          expect(continuationRequests[0]).toContain('【交接背景】');
+          expect(continuationRequests[0]).toContain('model:chosen');
+        });
+
         const parent = await restarted.evaluate(() => window.api.sessions.create({ runtime: 'pi', workspaceId: 'codex-test',
           rootId: 'main', name: 'Core parent', configurePermissions: false }));
         const sent = await restarted.evaluate(id => window.api.agentSession.send(id, 'Delegate to the chosen Codex model.'), parent.id);

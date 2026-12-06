@@ -7,17 +7,34 @@ import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation
 import { prepareGuiHarnessHandoff } from '../../handover/documents';
 import { deleteSessionHandover } from '../../handover/paths';
 import { MESSAGING_SESSION_OWNER } from '../../messaging/sessionAuthority';
+import { assertModelPickerSessionAvailable } from '../harnessCatalogSource';
 import { getDriver, log, persistEntry, push } from './base';
 import { initialGuiWorkerMode, type HostCore } from './internal';
-import { materializeForExecution } from './lifecycle';
+import { materializeForExecution, open } from './lifecycle';
 import { retireConnection, retirementBarrier } from './retirement';
 
 /** Retire only the native runtime. The desktop chat and its worktree keep their identity. */
 export async function switchGuiHarness(host: HostCore, sessionId: string, harness: HarnessPickerIdentity,
   model: HarnessPickerModelIdentity | null, parameters: ModelParameterValues, assertCatalogCurrent: () => void): Promise<SetModelConfigurationResult> {
   const session = host.ctx.sessions.peek(sessionId);
-  if (!session || session.hidden || session.archived || !host.ctx.sessions.isChatRuntime(harness.runtimeId) ||
+  assertModelPickerSessionAvailable(session);
+  if (!host.ctx.sessions.isChatRuntime(session.runtime) || !host.ctx.sessions.isChatRuntime(harness.runtimeId) ||
       !getDriver(host, harness.runtimeId) || session.meta?.[MESSAGING_SESSION_OWNER]) throw new Error(t('会话不可用'));
+  const assertSourceCurrent = () => {
+    const current = host.ctx.sessions.get(sessionId);
+    assertModelPickerSessionAvailable(current);
+    if (host.ctx.sessions.peek(sessionId) !== session) throw new Error(t('会话、模型或目录来源已变化，请重新选择。'));
+    assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
+    assertCatalogCurrent();
+    return current;
+  };
+  let source = assertSourceCurrent();
+  if (!host.entries.has(sessionId)) {
+    await retirementBarrier(host, sessionId);
+    source = assertSourceCurrent();
+  }
+  // A restored view can read history before the host has registered the chat.
+  open(host, source);
   const entry = materializeForExecution(host, sessionId);
   const owner = Symbol('harness switch');
   const assertIdle = (): void => {
@@ -36,18 +53,16 @@ export async function switchGuiHarness(host: HostCore, sessionId: string, harnes
         (route && route.phase !== 'idle' && route.phase !== 'completed')) {
       throw new Error(t('请先结算当前计划或交接，再切换 Harness'));
     }
-    assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
   };
   const settingsIdentity = () => JSON.stringify([session.configurePermissions, session.nativeConfig, session.guiMode, session.workerRouting]);
   const oldIdentity = settingsIdentity();
   assertIdle();
-  assertCatalogCurrent();
   const assertCurrent = (): void => {
+    assertSourceCurrent();
     assertIdle();
-    if (entry.workerSwitch !== owner || host.ctx.sessions.peek(sessionId) !== session || session.archived || oldIdentity !== settingsIdentity()) {
+    if (entry.workerSwitch !== owner || oldIdentity !== settingsIdentity()) {
       throw new Error(t('准备交接期间源会话已变化，请重试'));
     }
-    assertCatalogCurrent();
   };
   const previousHandoff = session.guiHarnessHandoff;
   const userData = app.getPath('userData');
