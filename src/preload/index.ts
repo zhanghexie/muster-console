@@ -670,8 +670,10 @@ const api = {
       targetMessageId?: string
     ): Promise<import('../shared/chatSurface').ChatHistoryPage> =>
       ipcRenderer.invoke('chat:historyRange', workspaceId, before, limit, targetMessageId),
-    state: (workspaceId?: string): Promise<{ busy: boolean; schedulerBackground: boolean }> =>
-      ipcRenderer.invoke('chat:state', workspaceId),
+    state: (workspaceId?: string, backgroundTurnId?: string): Promise<{
+      busy: boolean; schedulerBackground: boolean; schedulerBackgroundTurnId?: string;
+      backgroundMessage?: import('../shared/types').ChatMessage;
+    }> => ipcRenderer.invoke('chat:state', workspaceId, backgroundTurnId),
     sessionsList: (
       workspaceId?: string
     ): Promise<import('../shared/types').AgentSessionSummary[]> =>

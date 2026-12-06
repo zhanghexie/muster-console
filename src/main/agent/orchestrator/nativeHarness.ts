@@ -151,6 +151,7 @@ async function projectEvent(bucket: WsAgentBucket, args: NativeRunArgs, event: G
         const tool = { id: event.toolCallId, name: event.toolName, arguments: JSON.stringify(event.displayInput ?? event.input),
           status: 'running' as const };
         (assistant.toolCalls ??= []).push(tool);
+        if (assistant.schedulerBackground) (assistant.parts ??= []).push({ kind: 'tool', toolCall: tool });
       }
       break;
     }

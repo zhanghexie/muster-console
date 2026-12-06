@@ -1335,6 +1335,11 @@ function ChatMessageViewInner({
     if (pages.length && hasParts) inlineCards.push({ idx: shiftAnchor(item.anchorPartIndex), node: <ReadMailCards pages={pages} /> });
   }
   inlineCards.sort((a, b) => a.idx - b.idx);
+  const plainSchedulerReply = isSchedulerReply && inlineCards.length === 0;
+  const schedulerText = plainSchedulerReply ? bodyMessage.parts?.flatMap(part =>
+    part.kind === 'text' && part.text ? [part.text] : []).join('\n\n') ?? bodyMessage.content : '';
+  const schedulerWaiting = plainSchedulerReply && streaming && !schedulerText.trim() &&
+    !message.plan && !message.error && !message.aborted && message.userQuestion?.status !== 'pending';
   const retainedToolIndices = activityOnly && bodyMessage.parts && thinkingSlots.size
     ? toolsSharingThinkingSlots(bodyMessage.parts, thinkingSlots, new Set(inlineCards.map(card => card.idx))) : undefined;
   const partsSegments: React.JSX.Element[] = [];
@@ -1437,6 +1442,17 @@ function ChatMessageViewInner({
             </div>
             <pre aria-label={t('发送给 Harness 的完整文本')} tabIndex={0}>{visibleEngineInput}</pre>
           </div>
+        ) : plainSchedulerReply ? (
+          <>
+            {(schedulerText || schedulerWaiting) && <UiArtifactSuppressionContext.Provider value={suppressedArtifacts}>
+              <ChatMarkdownBody className={`chat-text${streaming && !schedulerWaiting ? ' is-streaming' : ''}`} text={schedulerWaiting ? '' : schedulerText}
+                streaming={streaming} cwd={cwd} onFileLink={onFileLink}
+                emptyContent={schedulerWaiting ? <div className="chat-pending-lite waiting-tip" role="status">
+                  <WaitingActivityIcon />{t('处理中…')}
+                </div> : undefined} />
+            </UiArtifactSuppressionContext.Provider>}
+            {message.retryHint ? <div className="retry-hint">{message.retryHint}</div> : null}
+          </>
         ) : hasParts ? (
           <>
             {inlineCards.length > 0 ? (
@@ -1604,11 +1620,7 @@ function ChatMessageViewInner({
             ) : null}
           </div>
         )}
-        {empty && streaming && (isSchedulerReply
-          ? message.userQuestion?.status !== 'pending' && <div className="chat-pending-lite waiting-tip" role="status">
-              <WaitingActivityIcon />{t('处理中…')}
-            </div>
-          : <WaitingTip />)}
+        {empty && streaming && !isSchedulerReply && <WaitingTip />}
       </div>
       {quiet ? (
         <ChatHoverbar

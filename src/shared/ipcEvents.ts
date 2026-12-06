@@ -67,7 +67,7 @@ export type IpcEventMap = {
   'agent:done': AgentDoneEvent;
   'agent:history': AgentHistoryEvent | ChatMessage[];
   'agent:context': AgentContextEvent;
-  'agent:schedulerBackground': { workspaceId: string; schedulerBackground: boolean };
+  'agent:schedulerBackground': { workspaceId: string; schedulerBackground: boolean; turnId?: string };
   'ui:bubble': { text: string; status: AgentStatus; workspaceId?: string };
   'ui:desktopSetup': import('./desktopSetup').DesktopSetupStatus;
   'ui:confirm': {

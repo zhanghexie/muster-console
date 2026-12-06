@@ -123,9 +123,9 @@ export class Orchestrator implements OrchestratorHost {
     return this.buckets.get(workspaceId)?.busy === true;
   }
 
-  isBackgroundBusy(workspaceId: string): boolean {
+  backgroundTurn(workspaceId: string): ChatMessage | undefined {
     const bucket = this.buckets.get(workspaceId);
-    return !!bucket?.busy && bucket.streamingAssistant?.schedulerBackground === true;
+    return bucket?.busy && bucket.streamingAssistant?.schedulerBackground ? bucket.streamingAssistant : undefined;
   }
 
   async interjectHostNotification(workspaceId: string, delivery: import('../../shared/hostNotification').HostNotificationDelivery): Promise<boolean> {

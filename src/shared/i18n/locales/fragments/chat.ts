@@ -510,6 +510,9 @@ export const frag: Record<string, string> = {
 
   // ── 输入区：输入框 / 发送 / 停止 ──
   '后台处理中，发送后将排队…': 'Working in the background. New messages will be queued…',
+  '调度正在后台处理': 'Scheduler is working in the background',
+  '新消息会排队': 'New messages will be queued',
+  '当前回合暂不可用': 'This turn is currently unavailable',
   'Agent 正在工作，Enter 插话…': 'Agent is working. Press Enter to interject…',
   'Agent 正在工作，输入内容发送后将排队…': 'Agent is working; what you send will be queued…',
   '对 Agent 说点什么（可粘贴/选择图片，/ 快捷指令，Enter 发送）':

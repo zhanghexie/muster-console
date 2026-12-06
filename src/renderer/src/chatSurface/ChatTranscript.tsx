@@ -242,6 +242,7 @@ function ChatTranscriptInner<
   model: TranscriptModelBinding<T>;
   /** 消息列表上方常驻内容（空态欢迎语等） */
   header?: React.ReactNode;
+  footer?: React.ReactNode;
   className?: string;
   /** 划词区标识（gui-chat=带批注动作；agent-chat=通用内容菜单） */
   selArea?: string;
@@ -492,6 +493,7 @@ function ChatTranscriptInner<
   const hasRunningCompaction = (props.compactions ?? EMPTY_COMPACTION_MARKERS).some(
     (m) => m.status === 'running'
   );
+  const hasFooter = !!props.footer;
 
   // 流式自动贴底（用户上翻则不贴）；新用户消息到达时重新贴底。
   // 不能只看「末条是否 user」：宿主侧用户消息与 assistant 占位常被
@@ -606,7 +608,7 @@ function ChatTranscriptInner<
     scrollController.followBottom(firstPosition || firstContent || newTurn);
     setShowJump(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- waitStateOf 由宿主保证引用稳定
-  }, [messages, busy, hasRunningCompaction, sessionId, props.interactionActive, props.page?.generation]);
+  }, [messages, busy, hasRunningCompaction, hasFooter, sessionId, props.interactionActive, props.page?.generation]);
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -1989,6 +1991,7 @@ function ChatTranscriptInner<
               aria-hidden="true"
             />
           ) : null}
+          {props.footer}
         </div>
       </div>
       {jumpPresence.mounted ? (

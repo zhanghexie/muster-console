@@ -249,6 +249,7 @@ export interface ChatSurfaceSnapshot {
   busy: boolean;
   /** The scheduler is occupied by an autonomous turn while the foreground transcript is idle. */
   schedulerBackground?: boolean;
+  schedulerBackgroundTurnId?: string;
   queuedCount: number;
   /** 排队中消息（自动发送顺序）；统一排队面板「排队自动发送」泳道数据源 */
   queuedItems: ReadonlyArray<ChatQueuedItem>;
@@ -270,6 +271,8 @@ export interface ChatSurfaceSnapshot {
 
 /** 会话动作（视图层接线用；可选 = caps 未声明时视图不得调用） */
 export interface ChatSurfaceActions {
+  /** Desktop-only, on-demand access to the currently running scheduler reply. */
+  readBackgroundTurn?(turnId: string): Promise<ChatMessage | undefined>;
   /** 返回是否受理（false 时 Composer 保留草稿不丢稿） */
   send(text: string, images?: ChatImageAttachment[]): Promise<boolean>;
   /**

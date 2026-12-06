@@ -57,9 +57,15 @@ unreadReplyIds + WorkspaceStackItem（工作区行 DOM）
 
 单窗由 `AgentFloat` 管理，使用 `usePresenceValue(chatWorkspaceId)` 驱动可打断的开合。顶栏的记忆子系统覆盖当前对话正文，手机入口打开当前工作区的应用。记忆视图复用 `ChatSurface` 转写和纯文本输入，按 workspace/purpose/generation 隔离草稿与阅读位置。
 
-单窗、并排对话与手机调度聊天都将调度回复显示为左侧工作区头像和气泡，气泡底色与普通会话阅读面一致。连续回复共用首条消息的头像。前台等待正文时显示「处理中…」，用户提问卡、计划卡、轮次交付和失败反馈照常显示。旧记录与新对话都省略思考、工具明细和折叠入口。详情见 [调度会话存储](scheduler-session-storage.md)。
+单窗、并排对话与手机调度聊天都将调度回复显示为左侧工作区头像和气泡，气泡底色与普通会话阅读面一致。连续回复共用首条消息的头像。前台等待正文时在调度的回复气泡内显示「处理中…」，首段正文在同一气泡接续。提问卡、计划卡、轮次交付和失败反馈显示在对话内。详情见 [调度会话存储](scheduler-session-storage.md)。
 
 重置继续使用 `ChatResetDialog`、`usePresenceValue`、`mp-panel/mp-scrim`；确认后才清空当前调度对话，记忆提示词只追加到草稿，不自动发送。
+
+### 后台回合
+
+- 单窗和并排对话在消息流末尾显示「调度正在后台处理」和排队提示。后台回合结束时移除这条提示，下一轮默认收起。关闭再打开窗口时，`chat:state` 恢复该工作区的当前回合状态。
+- 展开复用 `AnimatedDetails`、`ChatMessageView` 和普通会话的工具卡、来信卡。桌面端展开期间，`orchestratorSurface` 通过 `chat:state(workspaceId, turnId)` 读取还在运行的原始 assistant 消息。按工作区及回合身份匹配，收起后结束读取。这条临时内容属于当前转写视图，聊天历史、查找和未读预览继续使用前台消息。
+- 组件回归见 `test/unit/scheduler-background.spec.tsx`，Electron 的唤醒、展开、排队和回合结束清除见 `test/e2e/scheduler-background.spec.ts`。
 
 ### 并排对话
 

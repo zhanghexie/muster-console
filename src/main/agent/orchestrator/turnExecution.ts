@@ -217,7 +217,7 @@ async function runTurnOwned(
   workbenchRemote?: SchedulerWorkbenchRemoteTurn
 ): Promise<void> {
   bucket.busy = true;
-  if (assistant.schedulerBackground) o.emit('agent:schedulerBackground', { workspaceId: wsId, schedulerBackground: true });
+  if (assistant.schedulerBackground) o.emit('agent:schedulerBackground', { workspaceId: wsId, schedulerBackground: true, turnId: assistant.id });
   bucket.workbenchRemoteAssistantId = workbenchRemote?.assistantId;
   const cause = causationId ?? desktopInstructionId ?? assistant.id;
   void Promise.resolve().then(() => semanticOperationsFor(o.ctx, `orchestrator:${wsId}`, app.getPath('userData'), o.ctx.sessionLogs)

@@ -58,6 +58,27 @@ import { workerRoutingScope, workerRoutingScopeForSession } from '../components/
 import { isWebGateway } from '../webGatewayEnvironment';
 import { ModelRequestsDialog } from '../agentChat/ModelRequestsDialog';
 import { ModelRequestRecordingShortcut, useModelRequestViewer } from '../agentChat/ModelRequestRecording';
+import { AnimatedDetails } from '../components/AnimatedDetails';
+import { ChatMessageView } from '../components/ChatMessageView';
+import { ToolActivityIcon } from '../components/ActivityIcons';
+import { IconChevronDown } from '../components/icons';
+import { usePollingQuery } from '../hooks/usePollingQuery';
+
+function BackgroundTurnDetails({ turnId, read, active, cwd, onFileLink }: {
+  turnId: string;
+  read: (turnId: string) => Promise<ChatMessage | undefined>;
+  active: boolean;
+  cwd?: string;
+  onFileLink: (href: string) => void;
+}) {
+  const { t } = useTranslation();
+  const { data: message, error } = usePollingQuery(active ? [read, turnId] : null,
+    () => read(turnId), current => current ? 750 : null);
+  if (!message) return <div className="tool-detail chat-pending-lite">
+    {error ? t('当前回合暂不可用') : t('处理中…')}
+  </div>;
+  return <ChatMessageView message={message} streaming quiet cwd={cwd} onFileLink={onFileLink} />;
+}
 
 export function ChatSurfaceView(props: {
   surface: ChatSurface;
@@ -644,6 +665,19 @@ export function ChatSurfaceView(props: {
           onPendingCancel: notesHost.onPendingCancel
         }
       : {};
+  let background: React.ReactNode = null;
+  if (!gui && snap.busy && snap.schedulerBackground) {
+    const read = surface.actions.readBackgroundTurn;
+    const turnId = snap.schedulerBackgroundTurnId;
+    const summary = <><ToolActivityIcon active />
+      <strong>{t('调度正在后台处理')}</strong><span className="tool-lite-detail">{t('新消息会排队')}</span>
+    </>;
+    background = turnId && read ? <AnimatedDetails key={turnId} className="tool-card tool-lite is-live scheduler-background-turn"
+      summary={<>{summary}<IconChevronDown size={14} /></>}>
+      <BackgroundTurnDetails turnId={turnId} read={read} cwd={props.cwd} onFileLink={onFileLink}
+        active={props.interactionActive !== false && props.live !== false && !props.disabled} />
+    </AnimatedDetails> : <div className="scheduler-background-turn">{summary}</div>;
+  }
   const transcript = (isGui: boolean): React.JSX.Element =>
     isGui ? (
       <ChatTranscript<GuiChatMessage>
@@ -695,6 +729,7 @@ export function ChatSurfaceView(props: {
         workspaceId={props.workspaceId}
         avatarContext={avatarContext}
         header={props.header}
+        footer={background}
         selArea={selArea}
         onRetry={s.busy ? undefined : surface.actions.retry}
         onCancelQueued={surface.actions.cancelQueued}

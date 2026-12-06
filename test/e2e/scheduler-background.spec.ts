@@ -17,7 +17,7 @@ function messageLayout(message: Locator, side: 'left' | 'right') {
   }, side);
 }
 
-test('scheduler chat shows replies without persisting execution traces and keeps Worker mail private until publication', async ({}, info) => {
+test('scheduler chat shows waiting in the reply bubble and reveals background activity on demand', async ({}, info) => {
   const ws = 'background-test';
   const project = path.resolve(__dirname, '../..');
   const workspace = path.join(info.outputDir, 'workspace');
@@ -27,8 +27,10 @@ test('scheduler chat shows replies without persisting execution traces and keeps
   let backgroundRequests = 0;
   let foregroundRequests = 0;
   let release!: () => void;
+  let releaseMailRead!: () => void;
   let releaseForeground!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
+  const mailReadGate = new Promise<void>(resolve => { releaseMailRead = resolve; });
   const foregroundGate = new Promise<void>(resolve => { releaseForeground = resolve; });
   const privateText = '内部收信记录 581';
   const announcement = 'Worker 已交付检验结果。';
@@ -47,6 +49,7 @@ test('scheduler chat shows replies without persisting execution traces and keeps
     if (background) {
       const step = ++backgroundRequests;
       if (step === 1) await gate;
+      if (step === 2) await mailReadGate;
       const tool = step === 1 ? ['host_mail_read', {}] : step === 2 ? ['scheduler_publish', { text: announcement }] : undefined;
       if (tool) {
         delta = { tool_calls: [{ index: 0, id: 'bg-' + step, type: 'function',
@@ -86,14 +89,19 @@ test('scheduler chat shows replies without persisting execution traces and keeps
     }), { ws, workspace });
     await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
     const panel = page.locator('.agent-float-anchor > .agent-float-panel');
-    expect((await page.evaluate(ws => window.api.chat.send('给我一个回答。', ws), ws)).accepted).toBe(true);
+    const editor = panel.getByRole('textbox');
+    await editor.fill('给我一个回答。');
+    await editor.press('Enter');
     await expect.poll(() => foregroundRequests, { timeout: 30_000 }).toBe(2);
-    await expect(panel.locator('.chat-list').getByText('处理中…', { exact: true })).toBeVisible();
+    const pending = panel.locator('.is-scheduler-reply .chat-text').filter({ hasText: '处理中…' });
+    await expect(pending).toBeVisible();
+    const pendingBubble = await pending.elementHandle();
     await expect(panel.locator('.tool-call-group, .turn-fold, .thinking-indicator')).toHaveCount(0);
     await panel.screenshot({ path: info.outputPath('scheduler-waiting.png') });
     releaseForeground();
     await expect(panel.getByText(original, { exact: true })).toBeVisible();
     await expect(panel.locator('.is-scheduler-reply .chat-text', { hasText: original })).toHaveCount(1);
+    expect(await pendingBubble!.evaluate(node => node.isConnected && node.textContent?.includes('正在阅读的答案'))).toBe(true);
     const reply = panel.locator('.chat-msg.is-scheduler-reply', { hasText: original });
     const avatar = reply.locator('.chat-msg-avatar[data-avatar-sender="scheduler"]');
     await expect(avatar).toHaveAttribute('title', '调度 Agent');
@@ -109,30 +117,61 @@ test('scheduler chat shows replies without persisting execution traces and keeps
     const shell = JSON.parse(fs.readFileSync(path.join(userData, 'shell-api.json'), 'utf8')).baseUrl;
     const receipt = await fetch(shell + '/v1/tool', { method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + sender.statusToken },
-      body: JSON.stringify({ name: 'host.mail.send', arguments: { to: 'scheduler', text: privateText } }) });
+      body: JSON.stringify({ name: 'host.mail.send', arguments: { to: 'scheduler', subject: '交付检查', text: privateText } }) });
     expect((await receipt.json()).ok).toBe(true);
     await expect.poll(() => backgroundRequests, { timeout: 35_000 }).toBe(1);
     await expect(panel.getByText(original, { exact: true })).toBeVisible();
     expect(await reading!.evaluate(node => node.isConnected)).toBe(true);
     const stop = panel.getByRole('button', { name: '停止后台处理', exact: true });
-    const editor = panel.getByRole('textbox');
+    const activity = panel.locator('.chat-list .scheduler-background-turn');
     await expect(stop).toBeVisible();
     await expect(stop).toHaveAttribute('title', /排队.*Enter 加入自动队列/);
-    await expect(panel.locator('.composer-scheduler-activity')).toHaveCount(0);
-    await expect(editor).toHaveAttribute('data-placeholder', /后台.*排队/);
-    expect((await page.evaluate(ws => window.api.chat.state(ws), ws)).busy).toBe(true);
+    await expect(activity.getByText('调度正在后台处理')).toBeVisible();
+    await expect(activity.getByText('新消息会排队')).toBeVisible();
+    await expect(panel.locator('.agent-composer .scheduler-background-turn')).toHaveCount(0);
+    await expect(activity).not.toHaveAttribute('open');
+    const state = await page.evaluate(ws => window.api.chat.state(ws), ws);
+    expect(state.busy).toBe(true);
+    expect(state.backgroundMessage).toBeUndefined();
+    expect(state.schedulerBackgroundTurnId).toBeTruthy();
     await expect(panel.getByText(privateText, { exact: true })).toHaveCount(0);
-    await panel.screenshot({ path: info.outputPath('reading-during-worker-mail.png') });
     await editor.fill('换个问题。');
     await expect(editor).toHaveText('换个问题。');
     await expect(editor).toHaveAttribute('data-empty', 'false');
+    await expect(activity.getByText('新消息会排队')).toBeVisible();
+    await panel.screenshot({ path: info.outputPath('reading-during-worker-mail.png') });
+    await activity.locator(':scope > summary').press('Enter');
+    await expect(activity).toHaveAttribute('open', '');
     await editor.press('Enter');
     await expect.poll(() => page.evaluate(async ws => (await window.api.chat.historyRange(ws)).messages
       .some(m => m.queued && m.content === '换个问题。'), ws)).toBe(true);
+    await panel.getByRole('button', { name: '收起排队面板' }).click();
     release();
+    await expect.poll(() => backgroundRequests).toBe(2);
+    await expect(activity.locator('.tool-call-group')).toBeVisible();
+    await expect(activity.getByText(/验收 Worker.*交付检查/)).toBeVisible();
+    await expect(activity.getByText(privateText, { exact: true })).toBeVisible();
+    await expect(panel.locator('.chat-list [data-mid]').getByText(privateText, { exact: true })).toHaveCount(0);
+    await panel.screenshot({ path: info.outputPath('scheduler-activity-dark.png') });
+    expect((await page.evaluate(() => window.api.themes.activate('light'))).ok).toBe(true);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(480, 750));
+    await expect(activity.getByText(privateText, { exact: true })).toBeVisible();
+    expect(await activity.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    await panel.screenshot({ path: info.outputPath('scheduler-activity-light-narrow.png'), animations: 'disabled' });
+    await activity.locator(':scope > summary').press('Space');
+    await expect(activity).not.toHaveAttribute('open');
+    await expect(panel.getByText(privateText, { exact: true })).toHaveCount(0);
+    await activity.locator(':scope > summary').click();
+    await expect(activity.getByText(privateText, { exact: true })).toBeVisible();
+    releaseMailRead();
     await expect(panel.getByText(announcement, { exact: true })).toHaveCount(1, { timeout: 30_000 });
     await expect(panel.getByText('已回答新的问题。', { exact: true })).toBeVisible();
     await expect(stop).toHaveCount(0);
+    await expect(activity).toHaveCount(0);
+    const terminalState = await page.evaluate(({ ws, turnId }) => window.api.chat.state(ws, turnId),
+      { ws, turnId: state.schedulerBackgroundTurnId });
+    expect(terminalState.backgroundMessage).toBeUndefined();
     await expect(editor).not.toHaveAttribute('data-placeholder', /后台/);
     const history = await page.evaluate(ws => window.api.chat.historyRange(ws), ws);
     expect(history.messages.map(m => m.content)).toContain(announcement);
@@ -143,9 +182,6 @@ test('scheduler chat shows replies without persisting execution traces and keeps
       .map(file => fs.readFileSync(path.join(userData, file), 'utf8')).find(contents => contents.includes(original));
     expect(native).toContain(announcement);
     expect(native).not.toMatch(/foreground-tool-fixture|"type":"toolCall"|"role":"toolResult"/);
-    expect((await page.evaluate(() => window.api.themes.activate('light'))).ok).toBe(true);
-    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(480, 750));
     const table = panel.locator('.is-scheduler-reply table');
     await expect(table).toBeVisible();
     const followUp = panel.locator('.chat-msg.user', { hasText: '换个问题。' });
@@ -154,6 +190,7 @@ test('scheduler chat shows replies without persisting execution traces and keeps
     await panel.screenshot({ path: info.outputPath('scheduler-light-narrow.png'), animations: 'disabled' });
   } finally {
     release();
+    releaseMailRead();
     releaseForeground();
     if (app) {
       await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 0); }).catch(() => {});

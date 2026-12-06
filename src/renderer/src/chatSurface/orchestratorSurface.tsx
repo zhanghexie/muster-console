@@ -41,6 +41,7 @@ import { reportOrchestratorFeedback, useOrchestratorFeedback } from './orchestra
 import { t } from '../../../shared/i18n';
 import { clearAttachmentDraft } from '../composerAttachmentDrafts';
 import { useUiStore } from '../store';
+import { isWebGateway } from '../webGatewayEnvironment';
 import {
   beginCompaction,
   compactionAnchorAt,
@@ -111,7 +112,7 @@ export class OrchestratorChatStore {
   /** Shadow absolute page projection; messages[] remains the row contract. */
   private pageMaps = new Map<WsId, PageMapCoordinator<ChatMessage>>();
   private busy = new Map<WsId, boolean>();
-  private background = new Set<WsId>();
+  private background = new Map<WsId, string | undefined>();
   private busyRevision = new Map<WsId, object>();
   private context = new Map<WsId, AgentContextStatus>();
   private contextSeq = new Map<WsId, number>();
@@ -387,6 +388,7 @@ export class OrchestratorChatStore {
       page: this.pageState(wsId),
       busy: !!this.busy.get(wsId),
       schedulerBackground: this.background.has(wsId),
+      schedulerBackgroundTurnId: this.background.get(wsId),
       queuedCount: list.reduce((n, m) => (m.queued ? n + 1 : n), 0),
       queuedItems: this.queuedItemsOf(wsId, msgs),
       status: statusOf(wsId, this.context.get(wsId), this.thinking.get(wsId)),
@@ -446,12 +448,12 @@ export class OrchestratorChatStore {
     return m?.images;
   }
 
-  setBusy(wsId: WsId, v: boolean, background = v && this.background.has(wsId)): void {
+  setBusy(wsId: WsId, v: boolean, background = v && this.background.has(wsId), turnId = background ? this.background.get(wsId) : undefined): void {
     if (!this.wsGen.has(wsId)) return; // dead key 不重建（U3）
     // 即使仍为 false，done 边沿也必须阻止迟到的 busy=true 快照覆盖。
     this.busyRevision.set(wsId, {});
-    if (!!this.busy.get(wsId) === v && this.background.has(wsId) === background) return;
-    if (background) this.background.add(wsId);
+    if (!!this.busy.get(wsId) === v && this.background.has(wsId) === background && this.background.get(wsId) === turnId) return;
+    if (background) this.background.set(wsId, turnId);
     else this.background.delete(wsId);
     this.busy.set(wsId, v);
     this.notify();
@@ -483,7 +485,7 @@ export class OrchestratorChatStore {
     this.busyRevision.set(wsId, busyRevision);
     const stateRequest = window.api.chat.state(wsId).then((state) => {
       if (this.busyRevision.get(wsId) === busyRevision && this.loaded.has(wsId)) {
-        this.setBusy(wsId, state.busy, state.busy && !!state.schedulerBackground);
+        this.setBusy(wsId, state.busy, state.busy && !!state.schedulerBackground, state.schedulerBackgroundTurnId);
       }
     }).catch((error: unknown) => { console.warn('[chat] initial execution state unavailable', error); });
     try {
@@ -672,7 +674,7 @@ export class OrchestratorChatStore {
     const dead = (wsId: WsId): boolean => !live.has(wsId);
     for (const wsId of [...this.messages.keys()]) if (dead(wsId)) this.messages.delete(wsId);
     for (const wsId of [...this.busy.keys()]) if (dead(wsId)) this.busy.delete(wsId);
-    for (const wsId of this.background) if (dead(wsId)) this.background.delete(wsId);
+    for (const wsId of this.background.keys()) if (dead(wsId)) this.background.delete(wsId);
     for (const wsId of [...this.busyRevision.keys()]) if (dead(wsId)) this.busyRevision.delete(wsId);
     for (const wsId of [...this.context.keys()]) if (dead(wsId)) this.context.delete(wsId);
     for (const wsId of [...this.contextSeq.keys()]) if (dead(wsId)) this.contextSeq.delete(wsId);
@@ -1166,8 +1168,8 @@ function ensureListeners(): void {
   window.api.on('agent:thinking', store.handleThinking);
   window.api.on('agent:tool', store.handleTool);
   window.api.on('agent:done', store.handleDone);
-  window.api.on('agent:schedulerBackground', ({ workspaceId, schedulerBackground }) =>
-    store.setBusy(workspaceId, schedulerBackground, schedulerBackground));
+  window.api.on('agent:schedulerBackground', ({ workspaceId, schedulerBackground, turnId }) =>
+    store.setBusy(workspaceId, schedulerBackground, schedulerBackground, turnId));
   window.api.on('agent:context', store.handleContext);
   // A2-5-1：工作区关闭/移除后逐出对应缓存（见 store.evictDeadWorkspaces）
   window.api.on('workspaces:changed', (payload) => store.evictDeadWorkspaces(payload));
@@ -1226,6 +1228,9 @@ export function getOrchestratorSurface(wsId: WsId): ChatSurface {
     subscribe: store.subscribe,
     getSnapshot: () => store.snapshot(wsId),
     actions: {
+      ...(isWebGateway() ? {} : {
+        readBackgroundTurn: async (turnId: string) => (await window.api.chat.state(wsId, turnId)).backgroundMessage
+      }),
       send: async (text: string, images?: ChatImageAttachment[]): Promise<boolean> => {
         const trimmed = text.trim();
         if ((!trimmed && !images?.length) || !wsId) return true;

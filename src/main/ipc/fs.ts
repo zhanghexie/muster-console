@@ -214,9 +214,14 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
     return ipcRunContext()?.caller.kind === 'web'
       ? { ...page, messages: (page.messages as ChatMessage[]).map(remoteSchedulerMessage) } : page;
   });
-  handle('chat:state', (_e, workspaceId?: string) => {
+  handle('chat:state', (_e, workspaceId?: string, backgroundTurnId?: string) => {
     const ws = workspaceId?.trim() || orchestrator.activeWorkspaceId;
-    return { busy: orchestrator.isBusy(ws), schedulerBackground: orchestrator.isBackgroundBusy(ws) };
+    const background = orchestrator.backgroundTurn(ws);
+    return {
+      busy: orchestrator.isBusy(ws), schedulerBackground: !!background, schedulerBackgroundTurnId: background?.id,
+      ...(background && background.id === backgroundTurnId && ipcRunContext()?.caller.kind === 'desktop'
+        ? { backgroundMessage: background } : {})
+    };
   });
   handle('chat:sessions:list', (_e, workspaceId?: string) =>
     orchestrator.listSessions(workspaceId?.trim() || undefined)
