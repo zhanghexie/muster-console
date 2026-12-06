@@ -2,8 +2,6 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { githubReleaseApi } from './github-release-api.mjs';
-import { compareReleaseTags, parseReleaseTag } from './release-version.mjs';
 
 const all = ['desktop', 'mobile', 'signaling'];
 const desktopPlatforms = ['windows', 'macos', 'linux'];
@@ -121,6 +119,7 @@ async function verifiedPush({ github, repository, head, cwd, event }, pause) {
 
 async function manualComparisonBase({ github, ref, head, cwd }) {
   if (ref === 'refs/heads/main') {
+    const { compareReleaseTags, parseReleaseTag } = await import('./release-version.mjs');
     const published = (await github.releases())
       .filter(release => release.draft === false)
       .map(release => parseReleaseTag(release.tag_name))
@@ -160,6 +159,11 @@ export async function planCiChecks(context, github, pause = delay) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const env = process.env;
+  let github;
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_REF === 'refs/heads/main') {
+    const { githubReleaseApi } = await import('./github-release-api.mjs');
+    github = githubReleaseApi(env.GITHUB_REPOSITORY, env.GH_TOKEN);
+  }
   const scope = await planCiChecks({
     eventName: env.GITHUB_EVENT_NAME,
     event: JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')),
@@ -167,7 +171,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     ref: env.GITHUB_REF,
     repository: env.GITHUB_REPOSITORY,
     cwd: process.cwd()
-  }, githubReleaseApi(env.GITHUB_REPOSITORY, env.GH_TOKEN));
+  }, github);
   const outputs = Object.entries(scope).map(([name, value]) => `${name}=${value}`).join('\n') + '\n';
   appendFileSync(process.env.GITHUB_OUTPUT, outputs);
   process.stdout.write(outputs);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -52,6 +52,19 @@ function createRepo(t) {
   git('config', 'core.hooksPath', '.git/disabled-hooks');
   return { cwd, git, write, commit };
 }
+
+test('offline runner can import the comparison helpers without release-only modules', t => {
+  const { cwd, git, write, commit } = createRepo(t);
+  write('README.md');
+  const base = commit('Initial');
+  write('src/main/changed.ts');
+  const head = commit('Changed');
+  copyFileSync(new URL('./ci-test-scope.mjs', import.meta.url), path.join(cwd, 'ci-test-scope.mjs'));
+  const changed = execFileSync(process.execPath, ['--input-type=module', '-e',
+    "import { pathsChangedBetween } from './ci-test-scope.mjs'; console.log(JSON.stringify(pathsChangedBetween(process.cwd(), process.argv[1], process.argv[2])));",
+    base, head], { cwd, encoding: 'utf8' });
+  assert.deepEqual(JSON.parse(changed), ['src/main/changed.ts']);
+});
 
 test('push and pull request scopes follow the checked out Git comparison', t => {
   const { cwd, git, write, commit } = createRepo(t);
