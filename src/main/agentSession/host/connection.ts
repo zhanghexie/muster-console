@@ -3,6 +3,7 @@
  * 会话工具集物化、记忆注入、政策层提示词材料化、driver.connect、
  * 注入快照入信封与事件泵挂载。切模型/流死亡都经这里重建（历史经 resume token 续聊）。
  */
+import { app } from 'electron';
 import { nativeConfigIdentity, publishNativeConfig } from './nativeConfigState';
 import { sameNativeConfigIdentity, type NativeConfigIntent } from '../../../shared/nativeSessionConfig';
 import type { SessionMeta } from '../../../shared/types';
@@ -35,6 +36,7 @@ import { assertWorkerRouteCurrent, workerCrossHarnessSnapshot } from '../../task
 import { validateWorkerConfig } from '../../tasks/workerRoutingCatalog';
 import { sessionModelSourceCwd } from '../harnessCatalogSource';
 import { hasConfiguredModelParameterDefault } from '../../../shared/modelParameters';
+import { readGuiHarnessHandoffContext } from '../../handover/documents';
 
 /** resolveMode 的解析产物（引擎侧模式合同） */
 type ResolvedEngineMode = Exclude<ReturnType<NonNullable<GuiRuntimeDriver['resolveMode']>>, null>;
@@ -132,7 +134,9 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
   const catalogCwd = session && sessionModelSourceCwd(cfg, session);
   const llmNow = resolveLlmConfig(cfg);
   const capturedContext = entry.turnWorkspaceContext ?? (session ? captureWorkspaceExecutionContext(cfg, session, host.ctx.sessions.rootDependencyRoster?.() ?? host.ctx.sessions.list?.()) : undefined);
-  const workspaceContext = host.store?.withAttachmentReadAccess?.(entry.sessionId, capturedContext) ?? capturedContext;
+  const handoff = session?.guiHarnessHandoff;
+  const workspaceContext = entry.turnWorkspaceContext ??
+    (host.store?.withAttachmentReadAccess?.(entry.sessionId, capturedContext, handoff?.hasHistory ? handoff.id : undefined) ?? capturedContext);
   const executionCwd = workspaceContext?.cwd ?? session?.cwd ?? entry.cwd;
   const workspaceKey = JSON.stringify(workspaceContext ?? null);
   const resolved = resolveConnectionModel({ runtimeId: entry.runtimeId, session, llmNow, resolvedMode });
@@ -306,7 +310,9 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
     ) : undefined;
     const extensionPrompt = taskResources?.prompt ?? extensionAgent?.extensionPromptForSession(entry.sessionId);
     const isExtensionAgentSession = !taskResources && !!extensionPrompt;
-    const workerIntro = workerPrompt?.text ?? '';
+    const handoffContext = includeHostIntro && handoff?.hasHistory
+      ? await readGuiHarnessHandoffContext(app.getPath('userData'), handoff.id) : '';
+    const workerIntro = [workerPrompt?.text, handoffContext].filter(Boolean).join('\n\n');
     const systemPromptAppend = [persona, extensionPrompt].filter(Boolean).join('\n\n');
     let conn: GuiRuntimeConnection;
     const configIdentity = session && entry.runtimeId !== 'pi' ? nativeConfigIdentity(host, session) : undefined;
@@ -418,7 +424,8 @@ async function prepareConnection(host: HostCore, entry: SessionEntry): Promise<G
         permissionMode: derivePermissionMode(entry.mode, entry.planExecuting),
         modeController: entry.modeController,
         resumeToken: session?.runtimeResumeToken,
-        hasPriorConversation: !entry.workerRouteHandoff && (
+        ...(handoff ? { nativeConversationId: handoff.id } : {}),
+        hasPriorConversation: !entry.workerRouteHandoff && (!handoff || !includeHostIntro) && (
           entry.messages.some((message) => message.role === 'assistant' && message.id !== entry.assistant?.id) ||
           entry.messages.filter((message) => message.role === 'user' && !message.queued).length > 1),
         forkTranscriptPending: !!(entry.forkTranscriptSource || entry.forkTranscript),

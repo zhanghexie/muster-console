@@ -351,6 +351,8 @@ export interface SessionMeta {
   nativeConfig?: import('./nativeSessionConfig').NativeConfigIntent;
   /** GUI 会话续聊令牌（Pi session id；禁止存绝对路径） */
   runtimeResumeToken?: string;
+  /** Native conversation generation after a user-selected Harness change in this chat. */
+  guiHarnessHandoff?: { id: string; hasHistory?: true };
   /** Storage profile that issued the current native GUI history handle. */
   nativeHistoryStorageKey?: string;
   /** Directory supplied to the engine when it issued the history handle. */

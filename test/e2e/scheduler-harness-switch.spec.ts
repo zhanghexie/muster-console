@@ -130,15 +130,19 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       await panel.getByRole('button', { name: '模型与参数' }).click();
       const picker = win.getByRole('dialog', { name: '模型与参数' });
       await picker.getByRole('tab', { name, exact: true }).press('Space');
-      const apply = picker.getByRole('button', { name: '确认配置' });
+      const apply = picker.getByRole('button', { name: '切换 Harness' });
       await expect(apply).toBeEnabled();
       await expect(win.getByText('会话配置已变化，请重新读取', { exact: true })).toHaveCount(0);
+      const currentHarness = (await win.evaluate(id => window.api.chat.context(id), workspaceId))?.harness;
+      await apply.click();
+      const confirmation = win.getByRole('dialog', { name: `切换到 ${name}？` });
+      await expect(confirmation).toHaveAccessibleDescription(/上下文缓存会失效/);
+      expect((await win.evaluate(id => window.api.chat.context(id), workspaceId))?.harness).toEqual(currentHarness);
       if (screenshot) {
         await win.mouse.move(15, 70);
-        await expect(picker).toHaveAttribute('data-mp-stage', 'in');
         await win.screenshot({ path: info.outputPath(screenshot), animations: 'disabled' });
       }
-      await apply.click();
+      await confirmation.getByRole('button', { name: '继续切换' }).click();
       await expect(picker).toHaveCount(0);
     };
     await send('core baseline marker');

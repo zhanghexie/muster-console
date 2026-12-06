@@ -18,20 +18,22 @@ import { log, push } from './base';
 
 export function prepareHostIntro(host: HostCore, entry: SessionEntry, session?: SessionMeta): GuiHostIntroDelivery {
   const attempt = session?.workerRouting?.attempts.at(-1)?.attempt ?? 0;
-  if (entry.hostIntroDelivery?.attempt === attempt) return entry.hostIntroDelivery;
+  const harnessGeneration = session?.guiHarnessHandoff?.id;
+  const generation = { attempt, ...(harnessGeneration ? { harnessGeneration } : {}) };
+  if (entry.hostIntroDelivery?.attempt === attempt && entry.hostIntroDelivery.harnessGeneration === harnessGeneration) return entry.hostIntroDelivery;
   try {
     const saved = host.store.loadHostIntroDelivery(entry.sessionId);
-    if (saved?.attempt === attempt) return entry.hostIntroDelivery = saved;
+    if (saved?.attempt === attempt && saved.harnessGeneration === harnessGeneration) return entry.hostIntroDelivery = saved;
     // Migrate existing native conversations using prior model activity. A resume
     // token alone can be assigned before any prompt has reached the engine.
-    const delivered = !saved && !!session?.runtimeResumeToken && !entry.workerRouteHandoff &&
+    const delivered = !saved && !harnessGeneration && !!session?.runtimeResumeToken && !entry.workerRouteHandoff &&
       !entry.forkSeed && !entry.forkTranscript && !entry.forkTranscriptSource &&
       entry.messages.some(message => message.role === 'assistant' && message.id !== entry.assistant?.id &&
         (!!message.harness || guiTurnHasProgress(message)));
-    return saveHostIntroDelivery(host, entry, { attempt, delivered });
+    return saveHostIntroDelivery(host, entry, { ...generation, delivered });
   } catch (error) {
     log(host, entry, 'warn', `宿主说明投递记录读取失败：${String(error)}`);
-    return entry.hostIntroDelivery = { attempt, delivered: false };
+    return entry.hostIntroDelivery = { ...generation, delivered: false };
   }
 }
 

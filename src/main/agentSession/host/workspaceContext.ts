@@ -8,7 +8,8 @@ export function beginWorkspaceContext(host: HostCore, entry: SessionEntry): void
   const session = host.ctx.sessions.get(entry.sessionId);
   if (!session) return;
   const captured = captureWorkspaceExecutionContext(host.ctx.config.get(), session, host.ctx.sessions.rootDependencyRoster?.() ?? host.ctx.sessions.list?.());
-  const context = host.store?.withAttachmentReadAccess?.(entry.sessionId, captured) ?? captured;
+  const handoff = session.guiHarnessHandoff;
+  const context = host.store?.withAttachmentReadAccess?.(entry.sessionId, captured, handoff?.hasHistory ? handoff.id : undefined) ?? captured;
   entry.turnWorkspaceContext = context;
   if (!context) return;
   const releases = context.roots.map(root => workspaceRootUsesFor(host.ctx.config).acquire({

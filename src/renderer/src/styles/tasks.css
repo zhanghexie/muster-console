@@ -899,9 +899,6 @@ button.prompt-task-row > * {
 .task-composer-flyout .agent-composer-qip-title { margin-inline-end: auto; }
 .new-task-composer .task-composer-submit { flex: none; white-space: nowrap; }
 .new-task-composer .new-task-harness-trigger { width: auto; min-width: 0; max-width: min(38cqi, 280px); }
-.new-task-composer .new-task-harness-summary { display: inline-flex; align-items: center; max-width: none; font-size: var(--font-control); }
-.new-task-harness-summary > svg { flex: none; }
-.new-task-harness-summary > .c-select-value { white-space: normal; overflow-wrap: anywhere; }
 .new-task-composer .agent-composer-tb-right { min-width: 0; }
 @container task-composer (max-width: 440px) {
   .new-task-composer .agent-composer-toolbar { flex-wrap: wrap; }

@@ -6,6 +6,7 @@ import {afterEach,afterAll,beforeEach,describe,expect,it,vi} from 'vitest';
 import type {AppContext} from '../../../src/main/context';
 import type {SessionMeta} from '../../../src/shared/types';
 import type {GuiChatMessage} from '../../../src/shared/guiWorker';
+import {CORE_DISPATCH_HARNESS} from '../../../src/shared/harnessPicker';
 const env=vi.hoisted(()=>({root:''}));
 vi.mock('electron',()=>({app:{getPath:()=>env.root}}));
 import {AgentSessionHost} from '../../../src/main/agentSession/host/agentSessionHost';
@@ -16,6 +17,7 @@ import * as connections from '../../../src/main/agentSession/host/connection';
 import type {GuiRuntimeConnection} from '../../../src/main/agentSession/types';
 import * as turn from '../../../src/main/agentSession/host/turn';
 import {startTurn} from '../../../src/main/agentSession/host/turn';
+import {retireSessionWriter} from '../../../src/main/agentSession/host/retirement';
 vi.stubGlobal('window',globalThis);
 // turn.ts 与 messaging.ts 互相 import：用 vi.mock(...,importOriginal) 会在加载真实 turn 时
 // 把 messaging 提前求值并捕获真实 startTurn，注册的 mock 对它无效（真实回合还会启动连接、
@@ -47,7 +49,55 @@ function fixture(){
   return{meta,messages,ctx,host:new AgentSessionHost(ctx,{userDataDir:env.root})};
 }
 
+function harnessSwitchFixture() {
+  const { host, ctx, meta } = fixture();
+  ctx.sessions.peek = ctx.sessions.get;
+  ctx.sessions.isChatRuntime = runtime => runtime === 'codex-gui' || runtime === 'pi';
+  ctx.sessions.commitGuiHarnessSwitch = vi.fn(async (_id, replacement, validate, commit) => {
+    validate();
+    Object.assign(meta, replacement);
+    commit(meta);
+  });
+  const connect = vi.fn(async () => { throw new Error('Harness switching must not connect an engine'); });
+  host.registerDriver({ runtimeId: 'pi', connect });
+  return { host, ctx, meta, connect };
+}
+
 describe('GUI browsing owns no execution projection',()=>{
+  it('switches a browsable cold Codex chat to Core using the existing history', async () => {
+    const { host, meta, connect } = harnessSwitchFixture();
+    // Legacy GUI records can have an exited runtime marker while the chat still exists.
+    meta.lifecycle = 'exited';
+    try {
+      expect(host.getHistoryRange(meta.id, undefined, 1)?.messages[0]?.id).toBe('message-2999');
+      expect(host.isOpen(meta.id)).toBe(false);
+      const result = await host.switchGuiHarness(meta.id, CORE_DISPATCH_HARNESS, null, {}, () => {});
+      expect(result).toEqual({ ok: true, applied: 'immediate' });
+      expect(host.isOpen(meta.id)).toBe(true);
+      expect(meta).toMatchObject({ id: 'cold-browse', runtime: 'pi', guiHarnessHandoff: { hasHistory: true } });
+      expect(host.getHistoryRange(meta.id, undefined, 1)?.messages[0]?.id).toBe('message-2999');
+      expect(connect).not.toHaveBeenCalled();
+      expect(startTurn).not.toHaveBeenCalled();
+    } finally { await host.closeAll(); }
+  });
+
+  it('waits for a cold session writer to retire and keeps the session closed if it is archived in the meantime', async () => {
+    const { host, ctx, meta } = harnessSwitchFixture();
+    let finish!: () => void;
+    const released = new Promise<void>(resolve => { finish = resolve; });
+    retireSessionWriter(host, meta.id, () => released);
+    const switched = host.switchGuiHarness(meta.id, CORE_DISPATCH_HARNESS, null, {}, () => {});
+    const asserted = expect(switched).rejects.toThrow('请在归档列表中恢复后再试');
+    try {
+      expect(host.isOpen(meta.id)).toBe(false);
+      meta.archived = true;
+      finish();
+      await asserted;
+      expect(host.isOpen(meta.id)).toBe(false);
+      expect(ctx.sessions.commitGuiHarnessSwitch).not.toHaveBeenCalled();
+    } finally { finish(); await host.closeAll(); }
+  });
+
   it('opens and reads indexed pages without snapshots, retained adapters or pending-fork bodies',async()=>{
     const {host,meta}=fixture();
     const snapshot=vi.spyOn(host.store,'loadSnapshot').mockImplementation(()=>{throw new Error('browsing cannot read complete snapshot');});

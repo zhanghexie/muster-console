@@ -1,145 +1,144 @@
-import React, { useRef, useState } from 'react';
+import React from 'react';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
-import type { AgentRuntimeEntry, SessionMeta, WorkspaceInfo } from '../../src/shared/types';
-import { useSessionHarnessHandover } from '../../src/renderer/src/chatSurface/sessionHarnessHandover';
+import userEvent from '@testing-library/user-event';
+import type { SetModelConfigurationInput, SetModelConfigurationResult } from '../../src/shared/harnessPicker';
 import { ComposerModelCluster } from '../../src/renderer/src/components/agentComposer/ComposerModelCluster';
-import { usePresence, MOTION } from '../../src/renderer/src/components/motion';
+import { useComposerMenus } from '../../src/renderer/src/components/agentComposer/useComposerMenus';
+import { dismissTip, getTipSnapshot } from '../../src/renderer/src/tips';
 import { currentApiMock } from './helpers/api-mock';
 import { pickerCatalog } from './helpers/picker-catalog';
 import { renderTask } from './helpers/task-editor';
 
-const session: SessionMeta = { id: 'source', type: 'terminal', runtime: 'pi', workspaceId: 'ws', name: '源会话', createdAt: 1 };
-const workspace = { id: 'ws', name: 'Fixture', defaultRootId: 'a', rootsRevision: 1,
-  path: 'E:/Fixture', roots: [{ id: 'a', path: 'E:/Fixture' }], openedAt: 1 } as WorkspaceInfo;
-const runtimes = [{ id: 'pi', enabled: true, label: 'Muster Core', surface: 'chat' },
-  { id: 'acp', enabled: true, label: 'ACP', surface: 'chat' },
-  { id: 'claude-code', enabled: true, label: 'Claude Code', surface: 'pty' }] as AgentRuntimeEntry[];
-const draft = { id: 'reserved', sourceId: 'source', workspaceId: 'ws', name: '源会话 ·交接',
-  sourceRoot: { rootId: 'a', path: 'E:/Fixture' }, lockedTask: 'Host-prepared handover', documentPath: 'E:/handover/history.md' };
 const core = { harnessId: 'muster-core', runtimeId: 'pi', surface: 'gui' } as const;
 const qwen = { harnessId: 'qwen-code', runtimeId: 'acp', acpPresetId: 'qwen', surface: 'gui' } as const;
 const cli = { harnessId: 'claude', runtimeId: 'claude-code', surface: 'cli' } as const;
 const model = { providerId: 'acp', modelId: 'qwen-next', label: 'Fixture Qwen Next' };
-const updateModel = vi.fn(async () => ({ ok: true, applied: 'immediate' } as const));
+const updateModel = vi.fn<(input: Omit<SetModelConfigurationInput, 'sessionId'>) => Promise<SetModelConfigurationResult>>();
 
-function Handover({ busy = false, active = true }: { busy?: boolean; active?: boolean }) {
-  const flow = useSessionHarnessHandover({ session, workspace, runtimes, busy, active });
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLDivElement | null>(null);
-  const popup = useRef<HTMLDivElement | null>(null);
-  const presence = usePresence(open, MOTION.menuMs);
-  return <>
-    <ComposerModelCluster interactionActive={active} statusModel="Fixture Core" harnessId={core.harnessId}
-      chatStatus={{ modelPickerTarget: { sessionId: session.id }, onModelConfiguration: updateModel, harnessHandover: flow.action }}
-      showModelMenu={open} setShowModelMenu={setOpen} toggleModelMenu={() => setOpen(value => !value)}
-      modelMenuPresence={presence} modelMenuRef={trigger} modelPopupRef={popup} />
-    {flow.node}
-  </>;
+function ChatPicker({ busy = false, dispatch = false, active = true }: { busy?: boolean; dispatch?: boolean; active?: boolean }) {
+  const menus = useComposerMenus(undefined);
+  return <ComposerModelCluster interactionActive={active} statusModel="Fixture Core" harnessId={core.harnessId}
+    chatStatus={{ modelPickerTarget: dispatch ? { dispatch: { workspaceId: 'ws', selectHarness: true } } : { sessionId: 'source', selectHarness: true },
+      pickerHarness: dispatch ? core : undefined, onModelConfiguration: updateModel, harnessSwitchBusy: busy }}
+    {...menus} />;
 }
 
+const getSwitchDialog = () => screen.findByRole('dialog', { name: '切换到 Qwen Code？' });
+
 beforeEach(() => {
-  updateModel.mockClear();
-  currentApiMock().override('runtimes.availability', async () => ({ runtimes, acpAgents: [{ id: 'qwen', name: 'Qwen Code' }], checkedAt: 1 }));
-  currentApiMock().override('sessions.precheck', async () => ({ isolate: false, dirty: false }));
-  currentApiMock().override('sessions.canvasHandover', async () => draft);
-  currentApiMock().override('sessions.canvasHandoverCancel', async () => ({ ok: true as const }));
+  dismissTip();
+  updateModel.mockReset().mockResolvedValue({ ok: true, applied: 'immediate' });
   currentApiMock().override('agentSession.listHarnessPickerChoices', async () => ({ checkedAt: 1, choices: [
     { ...core, label: 'Muster Core', available: true, status: 'available' as const },
     { ...qwen, label: 'Qwen Code', available: true, status: 'available' as const },
     { ...cli, label: 'Claude Code', available: true, status: 'available' as const }
   ] }));
-  currentApiMock().override('agentSession.readHarnessPickerCatalog', async request => pickerCatalog(request, {
-    harness: core, source: { workspaceId: workspace.id, rootId: 'a', rootsRevision: 1, cwd: 'E:/Fixture' },
-    commitStamp: 'current-model-token', expected: 'stable-source',
-    ...(request.harness?.acpPresetId === 'qwen' ? { models: [model], controls: [
-      { descriptor: { id: 'reasoning', semantic: 'reasoning', label: '思考强度', apply: 'reconnect', supportsDefault: true,
-        options: [{ value: 'high', label: '高' }] }, override: null, effectiveValue: null, source: 'engine' }
-    ] } : request.harness?.surface === 'cli'
-      ? { models: [{ providerId: 'claude', modelId: 'opaque-model', label: 'Sonnet', nativeLaunchModel: 'sonnet' }] } : {})
-  }));
+  currentApiMock().override('agentSession.readHarnessPickerCatalog', async request => {
+    const isQwen = request.harness?.acpPresetId === 'qwen';
+    return pickerCatalog(request, {
+      harness: core, commitStamp: isQwen ? 'target-model-token' : 'current-model-token', expected: 'stable-source',
+      ...(isQwen ? { models: [model], controls: [
+        { descriptor: { id: 'reasoning', semantic: 'reasoning', label: '思考强度', apply: 'reconnect', supportsDefault: true,
+          options: [{ value: 'high', label: '高' }] }, override: null, effectiveValue: null, source: 'engine' }
+      ] } : {})
+    });
+  });
 });
 
-it('saves the current model configuration from the shared Harness picker even during a turn', async () => {
-  renderTask(<Handover busy />);
+it.each([false, true])('saves a same-Harness model during a turn without an extra confirmation (dispatch=%s)', async dispatch => {
+  renderTask(<ChatPicker busy dispatch={dispatch} />);
   fireEvent.click(screen.getByRole('button', { name: '模型与参数' }));
   const picker = within(screen.getByRole('dialog', { name: '模型与参数' }));
   expect(await picker.findByRole('tab', { name: 'Muster Core', selected: true })).toBeTruthy();
   const confirm = await picker.findByRole<HTMLButtonElement>('button', { name: '确认配置' });
   await waitFor(() => expect(confirm.disabled).toBe(false));
   fireEvent.click(confirm);
-  await waitFor(() => expect(updateModel).toHaveBeenCalledWith({ expected: 'current-model-token', model: null, parameters: {} }));
-  expect(currentApiMock().mockOf('sessions.canvasHandover')).not.toHaveBeenCalled();
+  await waitFor(() => expect(updateModel).toHaveBeenCalledWith({ expected: 'current-model-token', model: null, parameters: {},
+    ...(dispatch ? { harness: core } : {}) }));
+  expect(screen.queryByText(/上下文缓存会失效/)).toBeNull();
 });
 
-it('passes the selected Harness, model and parameters to the handover form without a second picker', async () => {
-  const api = currentApiMock();
-  api.override('sessions.delegate', async () => ({ notified: false, queued: true }));
-  const view = renderTask(<Handover busy />);
-  fireEvent.click(screen.getByRole('button', { name: '模型与参数' }));
+it('submits the target Harness to the current session and returns focus to the same picker button', async () => {
+  const view = renderTask(<ChatPicker busy />);
+  const trigger = screen.getByRole('button', { name: '模型与参数' });
+  fireEvent.click(trigger);
   const picker = within(screen.getByRole('dialog', { name: '模型与参数' }));
   fireEvent.click(await picker.findByRole('tab', { name: 'Qwen Code' }));
-  const blocked = await picker.findByRole<HTMLButtonElement>('button', { name: '继续交接' });
-  expect(blocked.disabled).toBe(true);
-  expect(api.mockOf('sessions.canvasHandover')).not.toHaveBeenCalled();
-  view.rerender(<Handover />);
-  fireEvent.click(await picker.findByRole('option', { name: model.label }));
+  const confirm = await picker.findByRole<HTMLButtonElement>('button', { name: '切换 Harness' });
+  await picker.findByRole('option', { name: model.label });
+  expect(confirm.disabled).toBe(true);
+  expect(picker.queryByRole('tab', { name: 'Claude Code' })).toBeNull();
+  fireEvent.click(confirm);
+  expect(updateModel).not.toHaveBeenCalled();
+
+  view.rerender(<ChatPicker />);
+  fireEvent.click(picker.getByRole('option', { name: model.label }));
   const reasoning = await picker.findByRole<HTMLButtonElement>('radio', { name: '高' });
   await waitFor(() => expect(reasoning.disabled).toBe(false));
   fireEvent.click(reasoning);
-  fireEvent.click(picker.getByRole('button', { name: '继续交接' }));
-  const dialog = within(await screen.findByRole('dialog', { name: '新建任务' }));
-  expect(dialog.getByRole('textbox', { name: '本次任务' })).toBeTruthy();
-  expect(dialog.getByText('GUI · Qwen Code · Fixture Qwen Next · 高')).toBeTruthy();
-  expect(dialog.queryByRole('button', { name: '选择 Harness 和模型' })).toBeNull();
+  fireEvent.click(confirm);
+  const dialog = await getSwitchDialog();
+  expect(document.getElementById(dialog.getAttribute('aria-describedby')!)?.textContent).toContain('上下文缓存会失效');
   expect(updateModel).not.toHaveBeenCalled();
-  expect(api.mockOf('sessions.canvasHandover')).toHaveBeenCalledWith('source', 'switch-harness');
-  const begin = dialog.getByRole<HTMLButtonElement>('button', { name: '开始任务' });
-  await waitFor(() => expect(begin.disabled).toBe(false));
-  fireEvent.click(begin);
-  await waitFor(() => expect(api.mockOf('sessions.delegate')).toHaveBeenCalledWith(expect.objectContaining({
-    handoverDraftId: 'reserved', handoverSupplement: '', workspaceId: 'ws', task: 'Host-prepared handover', runtime: 'acp',
-    piModeId: 'qwen', model: { providerId: 'acp', modelId: 'qwen-next' }, modelParameters: { reasoning: 'high' }
-  })));
-  view.unmount();
-  expect(api.mockOf('sessions.canvasHandoverCancel')).not.toHaveBeenCalled();
+  await userEvent.click(within(dialog).getByRole('button', { name: '继续切换' }));
+  await waitFor(() => expect(updateModel).toHaveBeenCalledWith({ expected: 'target-model-token', harness: qwen,
+    model: { providerId: model.providerId, modelId: model.modelId }, parameters: { reasoning: 'high' } }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(document.activeElement).toBe(trigger);
+  expect(currentApiMock().mockOf('sessions.canvasHandover')).not.toHaveBeenCalled();
+  expect(currentApiMock().mockOf('sessions.delegate')).not.toHaveBeenCalled();
 });
 
-it('keeps the same picker open when selecting a CLI handover and passes the native model id', async () => {
-  const api = currentApiMock();
-  api.override('sessions.delegate', async () => ({ notified: false, queued: true }));
-  renderTask(<Handover />);
-  fireEvent.click(screen.getByRole('button', { name: '模型与参数' }));
-  const picker = within(screen.getByRole('dialog', { name: '模型与参数' }));
-  fireEvent.click(picker.getByRole('tab', { name: 'CLI' }));
-  fireEvent.click(await picker.findByRole('tab', { name: 'Claude Code' }));
-  fireEvent.click(await picker.findByRole('option', { name: 'Sonnet' }));
-  const confirm = await picker.findByRole<HTMLButtonElement>('button', { name: '继续交接' });
+it('keeps the selected Harness and reports an unsuccessful switch in the same picker', async () => {
+  updateModel.mockResolvedValue({ ok: false, error: 'The previous engine is still closing.' });
+  renderTask(<ChatPicker />);
+  const trigger = screen.getByRole('button', { name: '模型与参数' });
+  fireEvent.click(trigger);
+  const dialog = screen.getByRole('dialog', { name: '模型与参数' });
+  const picker = within(dialog);
+  fireEvent.click(await picker.findByRole('tab', { name: 'Qwen Code' }));
+  const confirm = await picker.findByRole<HTMLButtonElement>('button', { name: '切换 Harness' });
   await waitFor(() => expect(confirm.disabled).toBe(false));
   fireEvent.click(confirm);
-  const form = within(await screen.findByRole('dialog', { name: '新建任务' }));
-  expect(form.getByText('CLI · Claude Code · Sonnet')).toBeTruthy();
-  const begin = form.getByRole<HTMLButtonElement>('button', { name: '开始任务' });
-  await waitFor(() => expect(begin.disabled).toBe(false));
-  fireEvent.click(begin);
-  await waitFor(() => expect(api.mockOf('sessions.delegate')).toHaveBeenCalledWith(expect.objectContaining({
-    handoverDraftId: 'reserved', runtime: 'claude-code', cliLaunchOptions: { model: 'sonnet' }
-  })));
+  await userEvent.click(within(await getSwitchDialog()).getByRole('button', { name: '继续切换' }));
+  await waitFor(() => expect(getTipSnapshot()?.text).toBe('The previous engine is still closing.'));
+  expect(picker.getByRole('tab', { name: 'Qwen Code', selected: true })).toBeTruthy();
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(document.activeElement).toBe(trigger);
 });
 
-it.each(['close picker', 'leave session'] as const)('cleans a late snapshot after %s', async dismissal => {
-  const api = currentApiMock();
-  let returnDraft!: (value: typeof draft) => void;
-  api.override('sessions.canvasHandover', () => new Promise(resolve => { returnDraft = resolve; }));
-  const view = renderTask(<Handover />);
+it('lets the scheduler cancel, keeps its draft selection, and only applies a confirmed Harness switch', async () => {
+  renderTask(<ChatPicker dispatch />);
+  await userEvent.click(screen.getByRole('button', { name: '模型与参数' }));
+  const picker = within(await screen.findByRole('dialog', { name: '模型与参数' }));
+  await userEvent.click(await picker.findByRole('tab', { name: 'Qwen Code' }));
+  const apply = await picker.findByRole<HTMLButtonElement>('button', { name: '切换 Harness' });
+  await waitFor(() => expect(apply.disabled).toBe(false));
+  await userEvent.click(apply);
+  const dialog = await getSwitchDialog();
+  const cancel = within(dialog).getByRole('button', { name: '取消' });
+  expect(document.activeElement).toBe(cancel);
+  await userEvent.click(cancel);
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '切换到 Qwen Code？' })).toBeNull());
+  expect(document.activeElement).toBe(apply);
+  expect(picker.getByRole('tab', { name: 'Qwen Code', selected: true })).toBeTruthy();
+  expect(updateModel).not.toHaveBeenCalled();
+  await userEvent.click(apply);
+  await userEvent.click(within(await getSwitchDialog()).getByRole('button', { name: '继续切换' }));
+  await waitFor(() => expect(updateModel).toHaveBeenCalledExactlyOnceWith({ expected: 'target-model-token', harness: qwen, model: null, parameters: {} }));
+});
+
+it('discards an outstanding confirmation when its chat stops being active', async () => {
+  const view = renderTask(<ChatPicker />);
   fireEvent.click(screen.getByRole('button', { name: '模型与参数' }));
-  const picker = within(screen.getByRole('dialog', { name: '模型与参数' }));
+  const picker = within(await screen.findByRole('dialog', { name: '模型与参数' }));
   fireEvent.click(await picker.findByRole('tab', { name: 'Qwen Code' }));
-  const proceed = await picker.findByRole<HTMLButtonElement>('button', { name: '继续交接' });
-  await waitFor(() => expect(proceed.disabled).toBe(false));
-  fireEvent.click(proceed);
-  if (dismissal === 'close picker') fireEvent.click(picker.getByRole('button', { name: '取消' }));
-  else view.rerender(<Handover active={false} />);
-  returnDraft(draft);
-  await waitFor(() => expect(api.mockOf('sessions.canvasHandoverCancel')).toHaveBeenCalledWith('reserved'));
-  expect(screen.queryByRole('textbox', { name: '本次任务' })).toBeNull();
+  const apply = await picker.findByRole<HTMLButtonElement>('button', { name: '切换 Harness' });
+  await waitFor(() => expect(apply.disabled).toBe(false));
+  fireEvent.click(apply);
+  const continueSwitch = within(await getSwitchDialog()).getByRole('button', { name: '继续切换' });
+  view.rerender(<ChatPicker active={false} />);
+  fireEvent.click(continueSwitch);
+  expect(updateModel).not.toHaveBeenCalled();
 });

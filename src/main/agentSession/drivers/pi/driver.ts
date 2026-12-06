@@ -165,6 +165,7 @@ export class PiRuntimeDriver implements GuiRuntimeDriver {
    */
   async purge(input: GuiDriverPurgeInput): Promise<void> {
     const tokens = [input.sessionId];
+    if (input.nativeConversationId) tokens.push(input.nativeConversationId);
     // pi 会话 id 可能漂移（扩展 newSession/fork/switchSession 会换 id 写新文件）：
     // 删除/作废前的旧 token 一并清，否则残留到下次启动清扫才被扫掉
     if (input.runtimeResumeToken) tokens.push(input.runtimeResumeToken);
@@ -181,6 +182,7 @@ export class PiRuntimeDriver implements GuiRuntimeDriver {
     for (const m of keep.metas) {
       if (m.runtime !== this.runtimeId) continue;
       live.add(m.id);
+      if (m.guiHarnessHandoff) live.add(m.guiHarnessHandoff.id);
       // 同上：id 漂移后活会话的转录文件名带的是旧 pi id，必须一并保留
       if (m.runtimeResumeToken) live.add(m.runtimeResumeToken);
       if (m.externalSessionId) live.add(m.externalSessionId);

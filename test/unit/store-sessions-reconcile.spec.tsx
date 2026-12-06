@@ -81,6 +81,7 @@ const BASE: Required<SessionMeta> = {
   nativeHistoryCwd: 'E:/demo',
   nativeHistoryDeleteReceipt: '["codex:fixture",["resume-1"]]',
   codexContinuationHistory: [{ sourceId: 'previous', stagingId: 'staging' }],
+  guiHarnessHandoff: { id: 'harness-generation', hasHistory: true },
   piModeId: '',
   modelOverride: {
     providerId: 'p',

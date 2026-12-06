@@ -21,7 +21,7 @@ import { pickerModelGroups, pickerModelRows, pickerModelSelectionLabel, pickerMo
 export { pickerModelRows } from '../../../shared/harnessModelPresentation';
 
 type Source = Extract<HarnessPickerRequest, { source: unknown }>['source'];
-export type PickerBoundTarget = { sessionId: string } | { dispatch: { workspaceId: string; selectHarness?: true } };
+export type PickerBoundTarget = { sessionId: string; selectHarness?: true } | { dispatch: { workspaceId: string; selectHarness?: true } };
 
 export interface PickerInitialSelection {
   harness?: HarnessPickerIdentity;
@@ -55,6 +55,7 @@ interface Props {
   defaultLabel?: string;
   manualModel?: (harness: HarnessPickerIdentity) => boolean;
   validate?: (selection: PickerSelection) => string | undefined;
+  beforeConfirm?: (selection: PickerSelection) => Promise<boolean> | undefined;
   onCancel: () => void;
   onConfirm: (selection: PickerSelection) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
@@ -65,15 +66,15 @@ export function HarnessModelPicker(props: Props): React.JSX.Element {
   if (active && !opening.current.active) opening.current.generation++;
   opening.current.active = active;
   const key = JSON.stringify([props.target, opening.current.generation]);
-  if (props.surfaceSelection && !('dispatch' in props.target)) {
-    return <LaunchPicker key={key} {...props} />;
+  if (props.surfaceSelection && 'source' in props.target) {
+    return <LaunchPicker key={key} {...props} target={props.target} />;
   }
   return <HarnessPickerDraft key={key} {...props} />;
 }
 
-function LaunchPicker(props: Props) {
+function LaunchPicker(props: Props & { target: { source: Source; surface: HarnessPickerIdentity['surface'] } }) {
   const { t } = useTranslation();
-  const initialSurface = 'source' in props.target ? props.target.surface : 'gui';
+  const initialSurface = props.target.surface;
   const [surface, setSurface] = useState(initialSurface);
   const panelId = React.useId();
   const locked = props.surfaceSelection?.cliDisabledReason;
@@ -94,19 +95,18 @@ function LaunchPicker(props: Props) {
     </div>
     {surface === 'gui' && locked ? <span className="new-task-note">{locked}</span> : null}
     <div className="launch-picker-panel" id={panelId} role="tabpanel" aria-labelledby={panelId + surface}>
-      <HarnessPickerDraft key={surface} {...props} target={'source' in props.target ? { ...props.target, surface } : props.target}
-        sessionSurface={'sessionId' in props.target ? surface : undefined} initial={surface === initialSurface ? props.initial : undefined} />
+      <HarnessPickerDraft key={surface} {...props} target={{ ...props.target, surface }}
+        initial={surface === initialSurface ? props.initial : undefined} />
     </div>
   </>;
 }
 
-function HarnessPickerDraft({ target, initial, exact, disabled, active = true, confirmLabel, defaultLabel, manualModel, validate, onCancel, onConfirm, sessionSurface }:
-  Props & { sessionSurface?: HarnessPickerIdentity['surface'] }) {
+function HarnessPickerDraft({ target, initial, exact, disabled, active = true, confirmLabel, defaultLabel, manualModel, validate, beforeConfirm, onCancel, onConfirm }: Props) {
   const { t } = useTranslation();
   const groupLabelPrefix = React.useId();
   const sourceTarget = 'source' in target ? target : undefined;
   const dispatchTarget = 'dispatch' in target && target.dispatch.selectHarness ? target.dispatch.workspaceId : undefined;
-  const sessionId = 'sessionId' in target && sessionSurface ? target.sessionId : undefined;
+  const sessionId = 'sessionId' in target && target.selectHarness ? target.sessionId : undefined;
   const chooseHarness = !!sourceTarget || !!dispatchTarget || !!sessionId;
   const [draft, setDraft] = useState<PickerInitialSelection>(() => initial ?? {});
   const [selectionRevision, setSelectionRevision] = useState(0);
@@ -118,7 +118,7 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   const confirmOwner = useRequestOwner(active);
 
   const sourceKey = dispatchTarget ?? sessionId ?? (sourceTarget && JSON.stringify(sourceTarget.source));
-  const surface = dispatchTarget ? 'gui' : sessionSurface ?? sourceTarget?.surface;
+  const surface = dispatchTarget || sessionId ? 'gui' : sourceTarget?.surface;
   const [availabilityRevision, setAvailabilityRevision] = useState(0);
   const [availability, setAvailability] = useScopedState<{ choices: HarnessPickerChoice[]; error?: string } | undefined>([sourceKey, surface], undefined);
   const choicesQuery = useAsyncQuery(active && chooseHarness ? [sourceKey, surface, availabilityRevision] : null,
@@ -144,8 +144,8 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
   };
   const readTarget = sourceTarget ? identity && { source: sourceTarget.source, harness: identity }
     : dispatchTarget ? identity && { dispatch: { workspaceId: dispatchTarget }, harness: identity }
-      : sessionId ? identity ? { sessionId, harness: identity } : !requestedHarness && surface === 'gui' ? { sessionId } : undefined
-      : 'source' in target ? undefined : target;
+      : sessionId ? identity ? { sessionId, harness: identity } : !requestedHarness ? { sessionId } : undefined
+      : 'sessionId' in target ? { sessionId: target.sessionId } : 'dispatch' in target ? { dispatch: { workspaceId: target.dispatch.workspaceId } } : undefined;
   const targetKey = readTarget && JSON.stringify(readTarget);
   const currentModelKey = modelKey(draft.model);
   const readKey = targetKey ? `${targetKey}\0${currentModelKey}` : '';
@@ -228,8 +228,11 @@ function HarnessPickerDraft({ target, initial, exact, disabled, active = true, c
     if (!canConfirm || committed.current || !selection) return;
     const epoch = confirmOwner.begin();
     committed.current = true;
-    setCommitting(true); setConfirmError('');
+    setConfirmError('');
     try {
+      const confirmation = beforeConfirm?.(selection);
+      if (confirmation && (!await confirmation || !confirmOwner.isCurrent(epoch))) return;
+      setCommitting(true);
       const result = await onConfirm(selection);
       if (confirmOwner.isCurrent(epoch) && !result.ok) setConfirmError(result.error || t('模型切换失败'));
     } catch (error) {

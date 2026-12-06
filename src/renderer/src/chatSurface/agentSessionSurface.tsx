@@ -303,7 +303,7 @@ export class AgentSessionSurfaceStore {
 
   constructor(
     readonly sessionId: string,
-    private readonly runtime: {
+    private runtime: {
       id: string;
       pi: boolean;
       claude: boolean;
@@ -313,6 +313,25 @@ export class AgentSessionSurfaceStore {
   ) {}
 
   get runtimeId(): string { return this.runtime.id; }
+
+  setRuntime(runtime: AgentSessionSurfaceStore['runtime']): void {
+    if (this.runtimeId === runtime.id) return;
+    this.runtime = runtime;
+    this.piModeId = '';
+    this.sessionModel = null;
+    this.modelInfo = null;
+    this.modelParameters = [];
+    this.parameterModelInfo = null;
+    this.codexCatalog = [];
+    this.codexDefaultModel = '';
+    this.codexCatalogWarning = '';
+    this.usage = null;
+    this.slashCommands = [];
+    this.engineMode = null;
+    this.execution = undefined;
+    this.snap = null;
+    this.notify();
+  }
 
   /** Inspection hook for range and payload-retention tests. */
   getPageMapSnapshot(): PageMapSnapshot<GuiChatMessage> {
@@ -1650,8 +1669,21 @@ export class AgentSessionSurfaceStore {
     const operation = this.modelChain.then(async (): Promise<SetModelConfigurationResult> => {
       if (!this.alive || epoch !== this.epoch) return stale();
       const result = await window.api.agentSession.setModelConfiguration({ ...input, sessionId: this.sessionId });
-      if (!this.alive || epoch !== this.epoch) return stale();
+      if (!this.alive || epoch !== this.epoch) return input.harness && result.ok ? result : stale();
       if (!result.ok) return result;
+      if (input.harness && input.harness.runtimeId !== this.runtimeId) return result;
+      const changedPreset = input.harness?.runtimeId === this.runtimeId && this.acp && this.piModeId !== (input.harness.acpPresetId ?? '');
+      if (changedPreset) {
+        this.piModeId = input.harness?.acpPresetId ?? '';
+        this.presetClock++;
+        this.resetHarnessCatalog();
+        this.slashCommands = [];
+        this.engineMode = null;
+        this.usage = null;
+        this.usageClock++;
+        this.modelParameters = [];
+        this.parameterModelInfo = null;
+      }
       const changed = this.sessionModel?.providerId !== input.model?.providerId || this.sessionModel?.modelId !== input.model?.modelId;
       this.sessionModel = input.model;
       this.modelClock++;
@@ -1667,7 +1699,8 @@ export class AgentSessionSurfaceStore {
       if (result.applied === 'next-turn') this.deps?.flashTip(t('下一轮生效'));
       this.snap = null;
       this.notify();
-      this.refreshModelInfo();
+      if (changedPreset) void this.refreshHarnessModelState().then(() => this.loadHarnessCatalog(false));
+      else this.refreshModelInfo();
       return result;
     });
     this.modelChain = operation.then(() => undefined, () => undefined);
@@ -2071,20 +2104,21 @@ export function useAgentSessionSurface(args: {
   const flashTipRef = useRef(flashTip);
   flashTipRef.current = flashTip;
   const storeRef = useRef<AgentSessionSurfaceStore | null>(null);
-  if (!storeRef.current || storeRef.current.sessionId !== sessionId || storeRef.current.runtimeId !== (runtimeId ?? '')) {
+  const runtime = {
+    id: runtimeId ?? '',
+    pi: runtimeId === 'pi',
+    claude: runtimeId === 'claude',
+    acp: runtimeId === 'acp',
+    codex: runtimeId === 'codex-gui'
+  };
+  if (!storeRef.current || storeRef.current.sessionId !== sessionId) {
     storeRef.current?.dispose();
-    storeRef.current = new AgentSessionSurfaceStore(sessionId, {
-      id: runtimeId ?? '',
-      pi: runtimeId === 'pi',
-      claude: runtimeId === 'claude',
-      acp: runtimeId === 'acp',
-      // Claude、Codex、ACP 使用自己的模型目录，不吃全局 llm.providers。
-      codex: runtimeId === 'codex-gui'
-    });
+    storeRef.current = new AgentSessionSurfaceStore(sessionId, runtime);
   }
   const store = storeRef.current;
 
   useEffect(() => {
+    store.setRuntime(runtime);
     if (!visible) return;
     store.attach(runtimeId, {
       flashTip: (text) => flashTipRef.current(text),

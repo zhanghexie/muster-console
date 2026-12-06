@@ -55,7 +55,7 @@ export interface HarnessPickerCatalog {
   parameterWarning?: string;
   selectedModel?: HarnessPickerModelIdentity | null;
   selectedParameters?: ModelParameterValues;
-  /** Harness of the bound session, even when previewing a different launch target. */
+  /** Active session or scheduler Harness, even when previewing a different target. */
   currentHarness?: HarnessPickerIdentity;
   sessionStamp?: string;
   /** Includes the current directory generation; use for a configuration commit. */
@@ -69,6 +69,7 @@ export type HarnessPickerResult = { ok: true; catalog: HarnessPickerCatalog } | 
 export interface SetModelConfigurationInput {
   sessionId: string;
   expected: string;
+  harness?: HarnessPickerIdentity;
   model: HarnessPickerModelIdentity | null;
   /** Complete set of explicit overrides for the chosen model. An empty set follows defaults. */
   parameters: ModelParameterValues;

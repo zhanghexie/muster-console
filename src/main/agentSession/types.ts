@@ -228,6 +228,8 @@ export interface GuiDriverConnectInput {
   /** The selected Core endpoint's catalog capability, frozen with the turn. */
   coreReasoning?: import('../agent/coreReasoningCatalog').CoreReasoningBinding | null;
   sessionId: string;
+  /** Fresh native conversation identity when this logical chat changes Harness. */
+  nativeConversationId?: string;
   /** Host session task identity, when this connection belongs to a background task. */
   taskId?: string;
   /** Human-facing names are host snapshots, never renderer supplied. */
@@ -577,6 +579,7 @@ export interface GuiRuntimeDriver {
 /** purge 输入：sessionId 必有；引擎侧句柄来自删除前的 SessionMeta 快照（clear 场景为作废旧句柄） */
 export interface GuiDriverPurgeInput {
   sessionId: string;
+  nativeConversationId?: string;
   externalSessionId?: string;
   runtimeResumeToken?: string;
 }
@@ -584,7 +587,7 @@ export interface GuiDriverPurgeInput {
 /** sweepOrphans 的保留集：仍存活会话的 id/引擎句柄（含运行中的 hidden 会话）+ 父会话仍存活的 bg 任务 token（形如 `bg-<taskId>`）+ 名单快照时刻（错峰等待不改基准，防睡眠窗口内新建的会话被误删） */
 export interface GuiDriverSweepKeep {
   metas: Array<
-    Pick<SessionMeta, 'id' | 'runtime' | 'externalSessionId' | 'runtimeResumeToken'>
+    Pick<SessionMeta, 'id' | 'runtime' | 'externalSessionId' | 'runtimeResumeToken' | 'guiHarnessHandoff'>
   >;
   bgTokens: string[];
   /** 名单快照时刻（ms epoch）：时效护栏基准，创建晚于它的引擎数据一律不动 */
