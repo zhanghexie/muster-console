@@ -389,7 +389,12 @@ const api = {
       ipcRenderer.invoke('pty:submitComposer', sessionId, text, attachments),
     resize: (sessionId: string, cols: number, rows: number) =>
       ipcRenderer.send('pty:resize', sessionId, cols, rows),
-    getBuffer: (sessionId: string): Promise<string> => ipcRenderer.invoke('pty:getBuffer', sessionId)
+    getBuffer: (sessionId: string): Promise<string> => ipcRenderer.invoke('pty:getBuffer', sessionId),
+    hostQuestions: (sessionId: string): Promise<import('../shared/ipcEvents').IpcEventMap['pty:hostQuestions']['records']> =>
+      ipcRenderer.invoke('pty:hostQuestions', sessionId),
+    answerHostQuestion: (sessionId: string, questionId: string, action: 'answer' | 'abort',
+      answers?: import('../shared/types').ChatUserQuestionView['answers']): Promise<{ ok: boolean }> =>
+      ipcRenderer.invoke('pty:answerHostQuestion', sessionId, questionId, action, answers)
   },
   suggestions: {
     clear: (request: import('../shared/replySuggestions').ClearReplySuggestionsRequest): Promise<import('../shared/replySuggestions').ClearReplySuggestionsResult> =>

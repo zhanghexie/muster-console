@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../../shared/humanInteraction';
 import type { GuiDriverConnectInput, GuiUserQuestionRequest } from '../../types';
 import type { CodexClientHandle, CodexInput, CodexThreadHandle, CodexThreadOptions, CodexTurnOptions } from './protocol';
 import { challengeCodexWorker, codexWorkerAsset, type CodexWorkerLimits } from './workerProcess';
@@ -269,7 +270,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
             return boundedAcpRequest(promise, timeoutMs, `Codex ${method}`, turn.signal);
           };
           const respond = (serverId: RpcId, result: Obj): void => { write({ id: serverId, result }); };
-          const respondError = (serverId: RpcId, message: string): void => { write({ id: serverId, error: { code: -32601, message } }); };
+          const respondError = (serverId: RpcId, message: string, code = -32601): void => { write({ id: serverId, error: { code, message } }); };
           const current = (it: Interaction): boolean => !finished && !it.settled && !it.controller.signal.aborted &&
             options.host.getTurnId?.() === it.hostTurn;
           const denied = (it: Interaction): Obj => it.method === 'item/permissions/requestApproval' ? { permissions: {}, scope: 'turn' }
@@ -283,6 +284,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
               if (!questions || !options.host.requestUserQuestion) { if (current(it)) respond(it.id, denied(it)); return; }
               const answer = await options.host.requestUserQuestion(questions, it.controller.signal);
               if (!current(it)) return;
+              if (answer.kind === 'timedOut') { respondError(it.id, HUMAN_RESPONSE_TIMEOUT_MESSAGE, -32000); return; }
               const answers: Obj = {};
               if (answer.kind === 'answered') for (const value of answer.answers) {
                 if (!questions.questions.some(question => question.id === value.id)) continue;
@@ -310,6 +312,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
               nativeSource: 'Codex', nativeChoices: choices.map(choice => choice.view),
               ...(str(p.reason) ? { reason: str(p.reason) } : {}) }, it.controller.signal);
             if (!current(it)) return;
+            if (decision.timedOut) { respondError(it.id, HUMAN_RESPONSE_TIMEOUT_MESSAGE, -32000); return; }
             const after = evaluate();
             const selected = choices.find(choice => choice.view.id === decision.nativeChoiceId);
             respond(it.id, selected && JSON.stringify(after) === JSON.stringify(before) ? selected.result : denied(it));

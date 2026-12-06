@@ -10,6 +10,7 @@ import type { WorkflowRuntime, WorkflowWorkerOutputOwner } from '../../workflow/
 import { buildHumanAskMapped, describeWorkflowRun, humanAnswerFromOutcome } from '../../../shared/workflow';
 import { hasWorkflowOutputProtocol } from '../../../shared/workflowOutputTools';
 import { t } from '../../../shared/i18n';
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../shared/humanInteraction';
 import { resolveToolActor } from './actors';
 
 function requireWorkflowRuntime(): WorkflowRuntime {
@@ -101,6 +102,7 @@ export const workflowHost = {
     const { name, ask } = rt.pendingHumanAsk(ws, runId);
     if (!ctx.orchestrator) throw new Error(t('调度会话未就绪'));
     const outcome = await ctx.orchestrator.requestUserQuestion(buildHumanAskMapped(name, ask), ws);
+    if (outcome.kind === 'timedOut') throw new Error(HUMAN_RESPONSE_TIMEOUT_MESSAGE);
     const r = humanAnswerFromOutcome(outcome, ask);
     if (!r.ok) {
       return { ok: false, runId, note: t('用户没有作答（卡片被取消、空提交或回合结束），问题仍挂着，之后可再调 workflow.askHuman') };

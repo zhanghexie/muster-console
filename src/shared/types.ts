@@ -667,8 +667,12 @@ export interface ChatUserQuestionItem {
 export interface ChatUserQuestionView {
   questionId: string;
   questions: ChatUserQuestionItem[];
-  status: 'pending' | 'answered' | 'aborted';
+  status: 'pending' | 'answered' | 'aborted' | 'timedOut';
   abortReason?: 'superseded';
+  deadlineAt?: number;
+  /** An approval expressed through the same question response channel. */
+  approval?: true;
+  localOnly?: true;
   answers?: Array<{ id: string; selected: string[]; custom?: string; }>;
   anchorPartIndex?: number;
 }
@@ -724,6 +728,7 @@ export interface ChatMessage {
   sourceAgent?: import('./subagentCharacters').SourceAgentIdentity;
   /** 调度 askQuestion 提问卡（挂在所属 assistant；GUI 会话走 GuiChatMessage.userQuestion） */
   userQuestion?: ChatUserQuestionView;
+  interactionHistory?: import('./humanInteraction').HumanInteraction[];
   /**
    * 当前 assistant 的建议回复（≤3）：空输入框内预览，Tab 才写入草稿。
    * 调度由 ui.suggestReplies 写入；问答待答期间隐藏并清理旧建议。

@@ -14,7 +14,7 @@ import { ModeController } from '../../agent/providers/modeExtension';
 import type { HostCore, SessionEntry } from './internal';
 import { initialGuiWorkerMode } from './internal';
 import { applyInjectQueueChange, cancelStreamingPersist, persistEntry, push } from './base';
-import { rejectSubagentApprovalsFor, resolveUserQuestionInternal } from './approvals';
+import { rejectSubagentApprovalsFor, resolveApprovalInternal, resolveUserQuestionInternal } from './approvals';
 import { disposeNodeReplSession } from '../tools/nodeRepl';
 import { skillTurnBook } from '../../agent/skillInject';
 import { endWorkspaceContext } from './workspaceContext';
@@ -257,8 +257,7 @@ export async function close(
   cancelStreamingPersist(host, sessionId);
   const wasBusy = entry.busy;
   if (entry.activeApproval) {
-    entry.activeApproval.resolve({ approved: false, reason: t('会话已关闭') });
-    entry.activeApproval = null;
+    resolveApprovalInternal(host, entry, entry.activeApproval.approvalId, { approved: false, reason: t('会话已关闭') }, true);
   }
   if (entry.activeUserQuestion) {
     resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, { kind: 'aborted' });

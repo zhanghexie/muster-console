@@ -30,7 +30,6 @@ import { normalizeAgentThinkings } from './agentThinking';
 import { syncPiConfigFromApp } from './piConfigSync';
 import type { PiCompactResult } from '../../shared/piEvents';
 import { interjectHostNotification } from '../agentSession/piInterject';
-import type { CursorAskQuestionMapped } from '../../shared/cursorAskQuestion';
 import type { OrchestratorAskOutcome, OrchestratorHumanWait } from '../../shared/orchestratorAskQuestion';
 import * as buckets from './orchestrator/buckets';
 import * as eventBus from './orchestrator/eventBus';
@@ -407,8 +406,8 @@ export class Orchestrator implements OrchestratorHost {
   }
 
   /** 调度 askQuestion：挂提问卡等用户作答；第二张到达先取消旧卡（见 askQuestions.ts） */
-  requestUserQuestion(mapped: CursorAskQuestionMapped, workspaceId?: string): Promise<OrchestratorAskOutcome> {
-    return askQuestions.requestUserQuestion(this, mapped, workspaceId);
+  requestUserQuestion(mapped: Parameters<typeof askQuestions.requestUserQuestion>[1], workspaceId?: string, signal?: AbortSignal): Promise<OrchestratorAskOutcome> {
+    return askQuestions.requestUserQuestion(this, mapped, workspaceId, signal);
   }
 
   /** Suggestions belong to the active assistant in the calling workspace. */
@@ -445,9 +444,10 @@ export class Orchestrator implements OrchestratorHost {
   /** 渲染层作答/取消（IPC chat:respondUserQuestion） */
   respondUserQuestion(
     workspaceId: string, questionId: string, action: 'answer' | 'abort',
-    answers?: Array<{ id: string; selected: string[]; custom?: string }>
+    answers?: Array<{ id: string; selected: string[]; custom?: string }>,
+    local = false
   ): boolean {
-    return askQuestions.respondUserQuestion(this, workspaceId, questionId, action, answers);
+    return askQuestions.respondUserQuestion(this, workspaceId, questionId, action, answers, local);
   }
 
   /** 另一单 needs_you 通道可读的当前等待态；无挂起卡则 null */

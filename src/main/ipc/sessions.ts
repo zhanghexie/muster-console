@@ -377,6 +377,7 @@ export function registerSessionIpc(ctx: AppContext): void {
   });
   ctx.sessions.onSessionRemoved(session => {
     if (session.type !== 'terminal' || ctx.sessions.isChatRuntime(session.runtime)) return;
+    void ctx.shellApi?.questions.remove(session.id).catch(error => console.error('[PTY question] history removal failed', error));
     const scope = `cli:${session.id}`, userData = app.getPath('userData');
     try { clearAttachments(userData, scope); }
     catch (error) {
@@ -394,6 +395,16 @@ export function registerSessionIpc(ctx: AppContext): void {
       return { ok: false, error: t('远程附件不能引用宿主本地路径，请重新选择文件') };
     return submitCliComposer(sessionId, text, attachments);
   });
+  handle('pty:hostQuestions', (_event, sessionId: string) => {
+    const session = ctx.sessions.peek(sessionId);
+    return session?.type === 'terminal' && !ctx.sessions.isChatRuntime(session.runtime)
+      ? ctx.shellApi?.questions.list(sessionId) ?? [] : [];
+  });
+  handle('pty:answerHostQuestion', (_event, sessionId: string, questionId: string, action: 'answer' | 'abort',
+    answers?: NonNullable<import('../../shared/types').ChatUserQuestionView['answers']>) => ({
+    ok: (action === 'answer' || action === 'abort') &&
+      ctx.shellApi?.questions.respond(sessionId, questionId, action, answers) === true
+  }));
   ipcMain.on('sessions:touch-used', (_e, sessionId: string) => {
     ctx.sessions.touchUsed(sessionId);
   });

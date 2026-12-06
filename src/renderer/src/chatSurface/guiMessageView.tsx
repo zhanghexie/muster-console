@@ -15,7 +15,8 @@ import {
   sanitizeSuggestedReplies
 } from '../../../shared/guiWorker';
 import type { TranscriptInlineCards, TranscriptModelBinding } from './ChatTranscript';
-import { ApprovalCard, DispatchUserQuestionCard, UserQuestionCard } from './guiApprovalCards';
+import { ApprovalCard, UserQuestionCard } from './guiApprovalCards';
+import { isApprovalPending, messageInteractions, type HumanInteractionMessage } from '../../../shared/humanInteraction';
 import { dispatchWaitState } from '../../../shared/orchestratorAskQuestion';
 import { schedulerConversationMessage } from '../../../shared/schedulerForeground';
 import { TurnChangesCard } from './TurnChangesCard';
@@ -77,7 +78,7 @@ export function guiWaitState(
   m: GuiChatMessage | null | undefined
 ): 'approval' | 'question' | null {
   if (!m || m.role !== 'assistant') return null;
-  if (m.approval) return 'approval';
+  if (m.approval && isApprovalPending(m.approval)) return 'approval';
   if (m.userQuestion?.status === 'pending') return 'question';
   return null;
 }
@@ -109,13 +110,20 @@ export function dispatchTranscriptBinding(workspaceId: string): TranscriptModelB
 export function dispatchInlineCards(workspaceId: string, m: ChatMessage): TranscriptInlineCards {
   const cards: TranscriptInlineCards = {};
   if (m.turnChanges) cards.changes = <TurnChangesCard summary={m.turnChanges} target={{ kind: 'dispatch', id: workspaceId, messageId: m.id }} />;
-  if (m.userQuestion) {
-    cards.question = <DispatchUserQuestionCard workspaceId={workspaceId} card={m.userQuestion} />;
-    if (m.userQuestion.anchorPartIndex != null) {
-      cards.questionAnchor = m.userQuestion.anchorPartIndex;
-    }
-  }
+  cards.interactions = settledCards(workspaceId, m);
   return cards;
+}
+
+function settledCards(scope: string, message: HumanInteractionMessage): TranscriptInlineCards['interactions'] {
+  if (!message.approval && !message.userQuestion && !message.interactionHistory?.length) return undefined;
+  return messageInteractions(message).flatMap(item => {
+    if (item.kind === 'approval') return isApprovalPending(item.card) ? [] : [{
+      anchor: item.card.anchorPartIndex, node: <ApprovalCard key={item.card.approvalId} sessionId={scope} approval={item.card} />
+    }];
+    return item.card.status === 'pending' ? [] : [{
+      anchor: item.card.anchorPartIndex, node: <UserQuestionCard key={item.card.questionId} sessionId={scope} card={item.card} />
+    }];
+  });
 }
 
 /** 审批/提问卡插槽内容（贴着所属 assistant 消息按 anchorPartIndex 插进 parts 流） */
@@ -125,15 +133,6 @@ export function guiInlineCards(
 ): TranscriptInlineCards {
   const cards: TranscriptInlineCards = {};
   if (m.turnChanges) cards.changes = <TurnChangesCard summary={m.turnChanges} target={{ kind: 'gui', id: sessionId, messageId: m.id }} />;
-  if (m.approval) {
-    cards.approval = <ApprovalCard key={m.approval.approvalId} sessionId={sessionId} approval={m.approval} />;
-    if (m.approval.anchorPartIndex != null) cards.approvalAnchor = m.approval.anchorPartIndex;
-  }
-  if (m.userQuestion) {
-    cards.question = <UserQuestionCard sessionId={sessionId} card={m.userQuestion} />;
-    if (m.userQuestion.anchorPartIndex != null) {
-      cards.questionAnchor = m.userQuestion.anchorPartIndex;
-    }
-  }
+  cards.interactions = settledCards(sessionId, m);
   return cards;
 }

@@ -37,6 +37,7 @@ export type IpcEventMap = {
   'uiWidget:draft': { sessionId: string; text: string };
   'pty:data': PtyDataEvent;
   'pty:exit': PtyExitEvent;
+  'pty:hostQuestions': { sessionId: string; records: Array<{ createdAt: number; userQuestion: import('./types').ChatUserQuestionView }> };
   'pty:respawn': { sessionId: string };
   'sessions:changed': { sessions: SessionMeta[]; activeId: string | null };
   /** 邮箱索引/回执变化，不触发收发动画。 */
@@ -198,6 +199,7 @@ export const IPC_EVENT_CHANNELS = [
   'uiWidget:draft',
   'pty:data',
   'pty:exit',
+  'pty:hostQuestions',
   'pty:respawn',
   'sessions:changed',
   'messages:changed',

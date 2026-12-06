@@ -551,7 +551,7 @@ export async function abort(host: HostCore, sessionId: string, opts?: { holdQueu
     resolveApprovalInternal(host, entry, entry.activeApproval.approvalId, {
       approved: false,
       reason: t('用户停止了当前回合')
-    });
+    }, true);
   }
   if (entry.activeUserQuestion) {
     resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, { kind: 'aborted' });

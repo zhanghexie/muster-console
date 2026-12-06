@@ -7,7 +7,7 @@ import type { ChatMessage } from '../../../shared/types';
 import type { WorkspaceExecutionContext } from '../../../shared/workspaceExecutionContext';
 import { HOST_NOTIFICATION_TRIGGER } from '../../../shared/hostNotification';
 import { canvasHandoverBackground } from '../../../shared/canvasHandover';
-import { isConfirmed } from '../../../shared/confirmDialog';
+import { HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../shared/humanInteraction';
 import { resolveEffectiveMcpFromApp } from '../../../shared/mcpConfig';
 import { resolveModelParameters, hasConfiguredModelParameterDefault } from '../../../shared/modelParameters';
 import { t } from '../../../shared/i18n';
@@ -74,14 +74,21 @@ function handoverHistoryTool(userData: string, id: string): GuiHostTool {
   };
 }
 
-async function approval(o: OrchestratorHost, req: GuiApprovalRequest, signal: AbortSignal) {
+async function approval(o: OrchestratorHost, workspaceId: string, req: GuiApprovalRequest, signal: AbortSignal): Promise<import('../../agentSession/types').GuiApprovalDecision> {
   const choice = req.nativeChoices?.find(item => ['allow_once', 'approved', 'allow'].includes(item.kind ?? '') &&
     item.scope !== 'persistent' && item.scope !== 'session');
   if (req.nativeChoices && !choice) return { approved: false, reason: 'The Harness did not offer a one-time approval.' };
-  const decision = await o.ctx.ui.confirm(t('调度 Harness 请求权限'), redactSecrets([
-    req.toolName, req.reason, JSON.stringify(req.input, null, 2).slice(0, 6000)
-  ].filter(Boolean).join('\n\n')), { signal, localOnly: true, dangerous: true });
-  return !signal.aborted && isConfirmed(decision) ? { approved: true, nativeChoiceId: choice?.id } : { approved: false };
+  const allow = t('允许');
+  const decision = await requestUserQuestion(o, { approval: true, localOnly: true, timeoutMs: req.timeoutMs,
+    questions: [{ id: 'scheduler-permission', question: t('调度 Harness 请求权限'),
+      detail: redactSecrets([req.toolName, req.reason, JSON.stringify(req.input, null, 2).slice(0, 6000)].filter(Boolean).join('\n\n')),
+      options: [{ label: allow }, { label: t('拒绝') }], intent: { kind: 'plan-review', approve: allow } }]
+  }, workspaceId, signal);
+  if (decision.kind === 'timedOut') return { approved: false, timedOut: true, reason: HUMAN_RESPONSE_TIMEOUT_MESSAGE };
+  const answer = decision.kind === 'answered' && decision.answers.length === 1 ? decision.answers[0] : undefined;
+  return !signal.aborted && answer?.id === 'scheduler-permission' && answer.custom === undefined &&
+    answer.selected.length === 1 && answer.selected[0] === allow
+    ? { approved: true, nativeChoiceId: choice?.id } : { approved: false };
 }
 
 function schedulerTools(o: OrchestratorHost, args: NativeRunArgs, signal: AbortSignal,
@@ -270,14 +277,10 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
       getTurnId: () => active && !signal.aborted ? args.assistant.id : undefined,
       getDesktopTurnId: () => active && !signal.aborted ? bucket.desktopTurnId : undefined,
       requestApproval: (req, cancel) => active && !signal.aborted ?
-        approval(o, req, cancel ? AbortSignal.any([signal, cancel]) : signal) : Promise.resolve({ approved: false }),
+        approval(o, wsId, req, cancel ? AbortSignal.any([signal, cancel]) : signal) : Promise.resolve({ approved: false }),
       requestUserQuestion: async (req, cancel) => {
         if (!active || signal.aborted || cancel?.aborted) return { kind: 'aborted' };
-        const combined = cancel ? AbortSignal.any([signal, cancel]) : signal;
-        const abortQuestion = () => o.abortPendingAsk(wsId);
-        combined.addEventListener('abort', abortQuestion, { once: true });
-        try { return await requestUserQuestion(o, req, wsId); }
-        finally { combined.removeEventListener('abort', abortQuestion); }
+        return requestUserQuestion(o, req, wsId, cancel ? AbortSignal.any([signal, cancel]) : signal);
       },
       log: (level, text) => { if (level !== 'info') console[level]('[scheduler Harness]', wsId, redactSecrets(text)); }
     };

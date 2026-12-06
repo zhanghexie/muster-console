@@ -7,6 +7,7 @@ import { executeProjectedScheduler } from '../../capabilities/projectedScheduler
 import { runWithToolInvocation } from '../../runtimeKernel/toolInvocation';
 import { runAsAgentWorkspace, runAsSchedulerTool } from '../agentScope';
 import { runAsExtensionSchedulerCaller } from '../../extensions/extensionToolCaller';
+import { executeWorkerHostAsk } from '../../agentSession/tools/workerHostAsk';
 
 export function executeSchedulerCatalogTool(ctx: AppContext, projected: readonly ProjectedHostDefinition[],
   name: string, args: unknown, opts: { workspace: WorkspaceExecutionContext; callerId: string; callId: string;
@@ -22,7 +23,14 @@ export function executeSchedulerCatalogTool(ctx: AppContext, projected: readonly
           isCurrent: () => !signal?.aborted,
           resolveSession: ref => { try { return ctx.sessions.get(ctx.sessions.resolveSessionRef({ sessionId: ref }).id); } catch { return undefined; } },
           sessionIdentity: id => ctx.sessions.peek(id),
-          execute
+          execute,
+          async ask() {
+            const orchestrator = ctx.orchestrator;
+            if (!orchestrator) throw new Error('Scheduler question channel is unavailable');
+            const result = await executeWorkerHostAsk(args,
+              (question, cancel) => orchestrator.requestUserQuestion(question, workspace.workspaceId, cancel), signal);
+            return { ok: true, result };
+          }
         }, hidden);
         if (name === 'host.sessions.update') {
           if ((value as { ok: boolean }).ok) return { ok: true, result: value };

@@ -21,6 +21,7 @@
 - **加载反馈**：[品牌加载动效](features/brand-loading.md)
 - **运行诊断**：[运行监视器](features/process-monitor.md)（Electron/受管进程树、紧凑列表、CPU 条形图与手动 CPU/堆快照）
 - **聊天与调度**：[Core 上下文压缩](features/core-context-compression.md) · [ChatSurface 统一合同](features/chat-surface.md) · [聊天转写渲染层](features/chat-transcript.md) · [调度会话存储](features/scheduler-session-storage.md) · [会话内查找](features/chat-find.md) · [会话消息头像](features/chat-message-avatar.md) · [Markdown CJK 强调](features/markdown-cjk-emphasis.md) · [Markdown 数学公式](features/markdown-math.md) · [智能界面（生成式交互 UI）](features/intelligent-ui.md) · [GUI Worker 会话](features/gui-worker-session.md) · [GUI Harness 目录与接入](features/gui-harness-integration.md) · [Runtime Kernel](features/runtime-kernel.md) · [内置 Runtime 与 Harness 接入](features/agent-runtime-registration.md) · [Qwen Code 接入](features/qwen-code.md) · [ACP 通用 driver](features/acp-gui-driver.md) · [Pi 创造模式](features/pi-modes.md) · [后台任务](features/background-tasks.md) · [模型请求窗口](features/model-request-viewer.md) · [Harness 透明模式](features/trajectory-view.md) · [轮次改动与回退](features/turn-checkpoint.md) · [Composer 富输入](features/composer-rich-input.md) · [建议胶囊](features/suggestion-capsules.md) · [排队面板](features/send-queue-panel.md) · [多模态输入](features/multimodal-input.md) · [全局行为规约](features/agent-rules.md) · [触发任务](features/prompt-tasks.md) · [调度事件与守卫](features/orchestrator-events.md) · [调度订阅策略](features/subscription-policy.md) · [宿主→调度上行消息面](features/orchestrator-uplink-messages.md) · [会话互感与调度观测](features/scheduler-observe.md) · [调度长期记忆](features/scheduler-memory.md) · [调度提示词与注入面](features/scheduler-prompt-injection.md)
+- **会话提问与审批**：[输入区请求、倒计时和历史结果](features/human-interactions.md)（桌面、Web 手机和原生 App）
 - **调度手机应用**：[AI 应用平台](features/agent-apps.md)（待办、提醒、Channel 收件、RSS；兼容旧邮箱和飞书记录，工具与手机共用业务）
 - **用户提醒**：[用户待办提醒](features/session-reminders.md)（调度/GUI/CLI 输入框底栏入口，AI 添加、双方完成，按会话持久隔离）
 - **内置浏览器**：[原生 webview 与后台 DOM 工具](features/builtin-browser.md)（多 AI 分页并行、同页工具修改排队；用户直接使用原生网页）
@@ -87,6 +88,7 @@
 | [features/git-operations.md](features/git-operations.md) | **Git 操作与同步反馈**：分区丢弃、错误/未知状态、Stash 恢复警告、紧凑推送回执与远端检查时间/自动检查 |
 | [features/chat-surface.md](features/chat-surface.md) | **ChatSurface 统一合同**：调度、GUI Worker、记忆与安全各自适配，共用转写和 AgentComposer；记忆/安全通过 caps 禁用工程能力与额外页签 |
 | [features/session-reminders.md](features/session-reminders.md) | **用户待办提醒**：调度/GUI/CLI 输入框底栏入口、身份绑定、按会话 SQLite 持久化与原消息定位边界 |
+| [features/human-interactions.md](features/human-interactions.md) | **会话提问与审批**：输入区待办卡、宿主截止时间、可回看答复和审批结果、手机投影 |
 | [features/chat-transcript.md](features/chat-transcript.md) | **聊天转写渲染层（R-23 一期）**：时间衰减（24h 旧回合归档只读不可展开，缺 ts 回落近期）+ 长转录窗口裁剪（>500 条只挂尾部窗口 + 「加载更早」回填 + 停靠点 reveal 跳转；完整虚拟化留二期）+ contain 登记表（锚点 88px/子块 100px 与回滚开关）+ 流式弹簧揭示与滚动跟随（字符预算/工具整行排队/活目标弹簧贴底，2026-10-30） |
 | [features/scheduler-session-storage.md](features/scheduler-session-storage.md) | **调度会话存储**：SQLite 聊天与分页、活动分支、按工作区切换 Harness、跨引擎历史接续和原生重启恢复 |
 | [features/chat-find.md](features/chat-find.md) | **会话内查找**：Ctrl+F 居中浮条搜当前/全部会话 text part；高亮+滚动；与 SearchBar 同视觉 |

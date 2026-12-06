@@ -24,7 +24,7 @@ import type { HostCore, SessionEntry } from './internal';
 import {FORK_TRANSCRIPT_MAX} from './internal';
 import { applyInjectQueueChange, applySignal, cancelStreamingPersist, log, persistEntry, push, syncEntry } from './base';
 import { pushContext } from './usage';
-import { cancelPlanApproval, resolveUserQuestionInternal, takePlanApprovedFeedback } from './approvals';
+import { cancelPlanApproval, resolveApprovalInternal, resolveUserQuestionInternal, takePlanApprovedFeedback } from './approvals';
 import { updatePlanAfterTurn } from './plan';
 import { assertConnectionConfigurationCurrent, ensureConnection } from './connection';
 import { parameterSnapshot } from './modelParameters';
@@ -617,10 +617,8 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
   // 僵尸卡，看板也停在 blocked（finishTurn 的 idle 信号被 active 卡拦住）
   cancelPlanApproval(entry);
   if (entry.activeApproval) {
-    const ap = entry.activeApproval;
-    entry.activeApproval = null;
-    if (entry.assistant) entry.assistant.approval = undefined;
-    ap.resolve({ approved: false, reason: t('回合已结束，审批自动取消') });
+    resolveApprovalInternal(host, entry, entry.activeApproval.approvalId,
+      { approved: false, reason: t('回合已结束，审批自动取消') }, true);
   }
   if (entry.activeUserQuestion) {
     resolveUserQuestionInternal(host, entry, entry.activeUserQuestion.questionId, {

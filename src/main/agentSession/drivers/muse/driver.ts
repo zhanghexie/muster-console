@@ -263,9 +263,9 @@ export class MuseRuntimeDriver implements GuiRuntimeDriver {
         }
         const result = await input.requestUserQuestion({ questions: questions.map(q => ({ id: string(q.id), question: string(q.question),
           header: string(q.header), multiSelect: record(q.selection).mode === 'multiple',
-          options: Array.isArray(q.options) ? q.options.map(record).map(o => ({ label: string(o.label), description: string(o.description) })) : [] })) });
+          options: Array.isArray(q.options) ? q.options.map(record).map(o => ({ label: string(o.label), description: string(o.description) })) : [] })) }, t.signal);
         if (!current()) return;
-        if (result.kind === 'aborted') {
+        if (result.kind !== 'answered') {
           await boundedAcpRequest(t.rpc!.request('userInput/cancel', { commandId: commandId(), sessionId: t.remoteSession, userInputId: requestId }), REQUEST_TIMEOUT, 'Muse 取消提问', t.signal);
           return;
         }

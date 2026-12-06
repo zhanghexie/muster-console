@@ -29,6 +29,13 @@
   background: var(--surface-canvas);
 }
 .cli-terminal-surface { position: absolute; inset: 0; }
+.cli-session-view > .pty-question-history {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-end: 8px;
+  width: min(360px, calc(100% - 16px));
+  z-index: 1;
+}
 .cli-composer-capsule {
   position: absolute; z-index: var(--z-dropdown); left: 0; top: 0;
   max-width: calc(100% - 16px); pointer-events: none;

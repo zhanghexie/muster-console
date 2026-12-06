@@ -22,7 +22,7 @@
 - **GUI 统一网关**：`tools/identity.ts` 和 `tools/gateway.ts` 将实际工具快照绑定到主进程的会话与目录，检查名称冲突、公开 schema、权限和审批后的状态/回合；catalog 结果按 `ok` 投影，不把失败标为成功。内置 Pi、Claude、Cursor、ACP/Codex MCP 和 Muse MCP 复用，原生工具是否经宿主审批仍由引擎能力决定。
 - GUI网关将可信请求ID与宿主turn放入toolInvocation异步作用域，调度Pi传SDK原始tool ID。合并动作继承原调用因果，模型参数不能覆盖；后台脱离调用链时清除来源，语义日志保留来源且不把它混入邮件去重集合。
 - GUI 网关提供单次使用的预检回执，合并调用在执行前逐项检查权限，并在执行时重新核对回合与策略。`tools/projectedGuiTools.ts` 将公开工具连接到原网关与可信会话身份。
-- `tools/ptyHostQuestion.ts` 复用宿主单选、多选和文本框承接 PTY 提问，标题标明 Worker；取消不返回作答。当前对话框队列不能主动关闭已显示的对话框，调用中止后虽不接受回答，界面可能保留至用户关闭或超时；真实界面验收尚待完成。
+- `host.ask` 的调度、GUI 和 Shell API 调用使用同一套问答入参和模型回执，各自绑定发起会话。PTY 的问答经 `agentSession/ptyHostQuestions.ts` 在输入区处理。扩展面板可使用宿主对话框。 [会话提问与审批](human-interactions.md)
 - **schema 边界**：`capabilities/schemaValidation.ts` 用 JSON Schema draft-07 处理 GUI 公开参数和 `X.run` action 参数，`oneOf` 必须恰好命中一支，`not` 按标准执行；未知 schema 关键字明确失败。Claude 的 Zod 投影无法表示的约束仍由主进程网关校验。GUI 不因常驻清单整理而新增开放旧投影中未提供的 `terminal.create` 和 `intent`。
 
 `catalog/hostProjection.ts`、`capabilities/projectedHostRoute.ts` 和 `projectedSessionUpdate.ts` 按原工具来源收窄合并 schema、检测 API 名冲突并保留原权限来源；合并会话更新先逐项预检权限，并在状态变化时返回部分执行结果。批量 `review(processed)` 先全量预检，再逐个清除维度门并归档，审批沿用原 review；执行阶段异常会报告部分结果。迁移要求见 实施计划。

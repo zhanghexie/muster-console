@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { AccessibilityInfo, ActivityIndicator, Animated, Clipboard, FlatList, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import type { MobileApproval, MobileConversation, MobileMessage, MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileQuestionReply } from '@muster/mobile-protocol';
+import type { MobileApproval, MobileConversation, MobileMessage, MobileMessagePart, MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileQuestionReply } from '@muster/mobile-protocol';
 import { conversationTranscript } from '../conversationTranscript';
 import type { MobileDevice, MobileModel, MobileOpenThread, MobileThreadRef } from '../model';
 import { NativeMarkdown, markdownSelectionText } from './NativeMarkdown';
@@ -17,9 +17,22 @@ const END_ALIGNMENT_TOLERANCE = 1;
 const MAX_END_ALIGNMENT_RETRIES = 2;
 
 type ApprovalResult = 'approved' | 'denied';
-type QuestionResult = 'answered' | 'aborted';
+type QuestionResult = { status: 'answered'; answers: MobileQuestionAnswer[] } | { status: 'aborted' };
 type PendingOperation = { kind: 'approval' | 'answer'; id: string };
+type RequestPart = Extract<MobileMessagePart, { kind: 'approval' | 'question' }>;
 type ThreadOverlay = { kind: 'menu' | 'selection'; text: string } | { kind: 'image'; image: ImagePreview };
+
+const subscribeToDeadline = (notify: () => void) => {
+  const timer = setInterval(notify, 250);
+  return () => clearInterval(timer);
+};
+const noSubscription = () => () => {};
+
+function pendingRequest(part: MobileMessagePart, approvals: ReadonlyMap<string, ApprovalResult>, answers: ReadonlyMap<string, QuestionResult>): part is RequestPart {
+  if (part.kind === 'approval') return (part.approval.state === undefined || part.approval.state === 'pending') && !approvals.has(part.approval.id);
+  return part.kind === 'question' && !part.question.answered &&
+    (part.question.status === undefined || part.question.status === 'pending') && !answers.has(part.question.id);
+}
 
 function ApprovalCard({ approval, result, hostName, colors, disabled, busy, respond }: {
   approval: MobileApproval; result?: ApprovalResult; hostName: string; colors: MobileColors; disabled: boolean; busy: boolean; respond: (approved: boolean) => void;
@@ -30,11 +43,14 @@ function ApprovalCard({ approval, result, hostName, colors, disabled, busy, resp
     <View style={[styles.requestCard, { borderColor: colors.line, backgroundColor: waiting ? colors.tint : colors.raised }]}>
       <View style={styles.requestHeading}>
         <Glyph name="shield-checkmark-outline" size={19} color={waiting ? colors.text : colors.secondary} />
-        <Text style={[styles.requestLabel, { color: waiting ? colors.text : colors.secondary }]}>{waiting ? '需要审批' : state === 'approved' ? '已允许' : state === 'denied' ? '已拒绝' : '已处理'}</Text>
+        <Text style={[styles.requestLabel, { color: waiting ? colors.text : colors.secondary }]}>{waiting ? '需要审批' :
+          state === 'approved' ? '已允许' : state === 'denied' ? '已拒绝' : state === 'aborted' ? '已取消' :
+            state === 'timedOut' ? '未处理 · 已超时' : '已处理'}</Text>
       </View>
       <Text style={[styles.requestTitle, { color: colors.text }]}>{approval.title}</Text>
       <Text style={[styles.requestContext, { color: colors.secondary }]}>执行设备 · {hostName}</Text>
       {approval.detail ? <Text style={[styles.code, { color: colors.text, backgroundColor: colors.page }]}>{approval.detail}</Text> : null}
+      {approval.decision ? <Text style={[styles.requestContext, { color: colors.secondary }]}>{approval.decision}</Text> : null}
       {waiting && (approval.canDeny !== false || approval.canApprove !== false) ? (
         <View style={styles.requestActions}>
           {approval.canDeny !== false ? <Button colors={colors} label="拒绝" kind="secondary" style={layout.fill} disabled={disabled || busy}
@@ -65,8 +81,9 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
     const custom = draft.custom?.trim();
     return { id: item.id, selected: custom && !item.multiSelect ? [] : draft.selected, ...(custom ? { custom } : {}) };
   });
-  const aborted = question.status === 'aborted' || (question.status !== 'answered' && result === 'aborted');
-  const closed = aborted || result === 'answered' || question.answered || question.status === 'answered';
+  const timedOut = question.status === 'timedOut';
+  const aborted = question.status === 'aborted' || (question.status !== 'answered' && result?.status === 'aborted');
+  const closed = timedOut || aborted || result?.status === 'answered' || question.answered || question.status === 'answered';
   const canRespond = items.every((item, index) => !!item.textInput?.allowEmpty || !!answers[index].selected.length || !!answers[index].custom?.trim());
   const review = items.length === 1 && items[0].intent?.kind === 'plan-review' && answers[0].selected.includes(items[0].intent.approve ?? '');
 
@@ -74,15 +91,18 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
     <View style={[styles.requestCard, { borderColor: colors.line, backgroundColor: closed ? colors.raised : colors.tint }]}>
       <View style={styles.requestHeading}>
         <Glyph name="chatbubble-ellipses-outline" size={19} color={closed ? colors.secondary : colors.text} />
-        <Text style={[styles.requestLabel, { color: closed ? colors.secondary : colors.text }]}>{aborted
-          ? (question.abortReason === 'superseded' ? '提问已被新消息取代' : '提问已取消') : closed ? '已回答' : 'Agent 有一个问题'}</Text>
+        <Text style={[styles.requestLabel, { color: closed ? colors.secondary : colors.text }]}>{timedOut
+          ? (question.approval ? '未处理 · 已超时' : '未回答 · 已超时') : aborted
+            ? (question.abortReason === 'superseded' ? '提问已被新消息取代' : '提问已取消')
+            : closed ? (question.approval ? '已处理' : '已回答') : (question.approval ? '需要审批' : 'Agent 有一个问题')}</Text>
       </View>
       <Text style={[styles.requestContext, { color: colors.secondary }]}>来自 {hostName}</Text>
       {question.items?.length && question.text && question.text !== items[0]?.text ? <NativeMarkdown text={question.text} colors={colors} /> : null}
       {items.map((item, index) => {
         const next = draftsForCurrentItems[index];
-        const editable = !closed && !disabled && !busy;
-        const recorded = question.answers?.find(answer => answer.id === item.id) ?? (result === 'answered' && !aborted ? answers[index] : undefined);
+        const editable = !closed && !disabled && !busy && !question.localOnly;
+        const recorded = question.answers?.find(answer => answer.id === item.id) ??
+          (result?.status === 'answered' && !aborted && !timedOut ? result.answers.find(answer => answer.id === item.id) : undefined);
         const pickedLabels = recorded?.selected.map(value => item.options?.find(option => option.value === value)?.label ?? value) ?? [];
         const recordedText = recorded?.custom === '' ? '空文本' : recorded?.custom && !recorded.custom.trim() ? '空白文本' : recorded?.custom;
         return (
@@ -94,7 +114,7 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
               {pickedLabels.map((label, position) => <Text key={`${position}-${label}`} style={[styles.optionLabel, { color: colors.accent }]}>{label}</Text>)}
               {recordedText ? <NativeMarkdown text={recordedText} colors={colors} /> : null}
             </View> : null}
-            {!closed ? item.options?.map((option) => {
+            {!closed && !question.localOnly ? item.options?.map((option) => {
               const selected = next.selected.includes(option.value);
               return (
                 <Pressable accessibilityRole={item.multiSelect ? 'checkbox' : 'radio'} accessibilityState={{ checked: selected, disabled: !editable }}
@@ -114,7 +134,7 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
                 </Pressable>
               );
             }) : null}
-            {!closed ? (
+            {!closed && !question.localOnly ? (
               <TextInput testID={`question-input-${question.id}-${item.id}`} accessibilityLabel={`回答${item.text}`} editable={editable}
                 {...inputColors(colors)}
                 value={next.custom ?? ''} onChangeText={(custom) => setDrafts((current) => {
@@ -128,7 +148,8 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
           </View>
         );
       })}
-      {!closed ? <View style={styles.requestActions}>
+      {!closed && question.localOnly ? <Text style={[styles.requestContext, { color: colors.secondary }]}>请在宿主电脑上处理此请求。</Text> : null}
+      {!closed && !question.localOnly ? <View style={styles.requestActions}>
         {question.canAbort ? <Button colors={colors} label="取消提问" kind="secondary" style={layout.fill} testID={`question-abort-${question.id}`}
           disabled={disabled || busy} onPress={() => respond({ abort: true })} /> : null}
         <Button colors={colors} label={busy ? '正在提交…' : review ? '批准计划' : '提交回答'} icon="checkmark-outline" style={layout.fill}
@@ -139,17 +160,70 @@ function QuestionCard({ question, result, hostName, colors, disabled, busy, resp
   );
 }
 
-function MessageRow({ message, previous, detail, hostName, colors, online, mediaVersion, pending, approvalResults, questionResults, approve, answer, reference, model,
+function requestId(part: RequestPart) {
+  return part.kind === 'approval' ? part.approval.id : part.question.id;
+}
+
+function MobilePendingCard({ part, available, colors, height, hostName, pending, reply, visible }: {
+  part: RequestPart; available: boolean; colors: MobileColors; height: number; hostName: string;
+  pending?: PendingOperation; reply: (operation: PendingOperation, value: boolean | MobileQuestionReply) => Promise<void>;
+  visible: boolean;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const card = part.kind === 'approval' ? part.approval : part.question;
+  const deadlineAt = card.deadlineAt;
+  const remaining = useSyncExternalStore(visible && deadlineAt !== undefined ? subscribeToDeadline : noSubscription,
+    () => deadlineAt === undefined ? undefined : Math.max(0, Math.ceil((deadlineAt - Date.now()) / 1000)));
+  const countdown = remaining === undefined ? undefined :
+    `${String(Math.floor(remaining / 60)).padStart(2, '0')}:${String(remaining % 60).padStart(2, '0')}`;
+  const title = part.kind === 'approval' ? part.approval.title : part.question.text;
+  const id = requestId(part);
+  const locked = !available || remaining === 0 || !!pending;
+  return <View style={[styles.requestDockCard, { backgroundColor: colors.raised, borderColor: colors.line }, !visible && styles.requestHidden]}>
+    <Pressable testID={`request-summary-${id}`} accessibilityRole="button" accessibilityState={{ expanded }}
+      style={styles.requestSummary} onPress={() => setExpanded(!expanded)}>
+      <Text numberOfLines={1} style={[styles.requestSummaryText, { color: colors.text }]}>{title}</Text>
+      {countdown ? <Text testID={`request-countdown-${id}`} style={[styles.requestCountdown, { color: colors.secondary }]}>剩余 {countdown}</Text> : null}
+      <Glyph name={expanded ? 'chevron-up' : 'chevron-down'} size={16} color={colors.muted} />
+    </Pressable>
+    <MotionPanel open={expanded} keepMounted>
+      <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled
+        style={{ maxHeight: height > 0 ? Math.min(300, Math.max(84, height * 0.38)) : 240 }}>
+        {part.kind === 'approval' ? <ApprovalCard approval={part.approval} hostName={hostName} colors={colors}
+          disabled={locked} busy={pending?.id === id} respond={value => { void reply({ kind: 'approval', id }, value); }} /> :
+          <QuestionCard question={part.question} hostName={hostName} colors={colors}
+            disabled={locked} busy={pending?.id === id} respond={value => { void reply({ kind: 'answer', id }, value); }} />}
+      </ScrollView>
+    </MotionPanel>
+  </View>;
+}
+
+function MobilePendingRequests({ requests, ...props }: Omit<Parameters<typeof MobilePendingCard>[0], 'part' | 'visible'> & {
+  requests: RequestPart[];
+}) {
+  const [preferred, setPreferred] = useState<string>();
+  if (!requests.length) return null;
+  const selected = Math.max(0, requests.findIndex(part => requestId(part) === preferred));
+  const { colors } = props;
+  return <View testID="composer-pending-requests" style={styles.pendingRequests}>
+    {requests.length > 1 ? <View style={styles.requestNavigation}>
+      <Text style={[styles.requestContext, { color: colors.secondary }]}>{requests.length} 条待处理请求</Text>
+      <Button colors={colors} kind="secondary" label="上一条" disabled={selected === 0} onPress={() => setPreferred(requestId(requests[selected - 1]))} />
+      <Button colors={colors} kind="secondary" label="下一条" disabled={selected === requests.length - 1} onPress={() => setPreferred(requestId(requests[selected + 1]))} />
+    </View> : null}
+    {requests.map((part, index) => <MobilePendingCard key={requestId(part)} part={part} visible={selected === index} {...props} />)}
+  </View>;
+}
+
+function MessageRow({ message, previous, detail, hostName, colors, online, mediaVersion, approvalResults, questionResults, reference, model,
   openImage, openMessageMenu }: {
-  message: MobileMessage; previous?: MobileMessage; detail?: MobileConversation; hostName: string; colors: MobileColors; online: boolean; pending?: PendingOperation;
+  message: MobileMessage; previous?: MobileMessage; detail?: MobileConversation; hostName: string; colors: MobileColors; online: boolean;
   mediaVersion?: number;
-  approvalResults: ReadonlyMap<string, ApprovalResult>; questionResults: ReadonlyMap<string, QuestionResult>; approve: (id: string, approved: boolean) => void;
-  answer: (id: string, value: MobileQuestionReply) => void; reference: MobileThreadRef; model: MobileModel;
+  approvalResults: ReadonlyMap<string, ApprovalResult>; questionResults: ReadonlyMap<string, QuestionResult>; reference: MobileThreadRef; model: MobileModel;
   openImage: (image: ImagePreview) => void; openMessageMenu: (text: string) => void;
 }) {
   const user = message.role === 'user';
   const system = message.role === 'system';
-  const disabled = !online || !!pending;
   const showIdentity = !user && !system && previous?.role !== 'assistant';
   const time = formatConversationTime(message.createdAt);
   const showTime = time && (!previous || message.createdAt - previous.createdAt > 1000 * 60 * 10);
@@ -194,11 +268,9 @@ function MessageRow({ message, previous, detail, hostName, colors, online, media
           </Pressable>;
         }
         if (part.kind === 'approval') return <ApprovalCard key={`approval-${part.approval.id}`} approval={part.approval}
-          result={approvalResults.get(part.approval.id)} hostName={hostName} colors={colors} disabled={disabled}
-          busy={pending?.kind === 'approval' && pending.id === part.approval.id} respond={approved => approve(part.approval.id, approved)} />;
+          result={approvalResults.get(part.approval.id)} hostName={hostName} colors={colors} disabled busy={false} respond={() => {}} />;
         if (part.kind === 'question') return <QuestionCard key={`question-${part.question.id}`} question={part.question}
-          result={questionResults.get(part.question.id)} hostName={hostName} colors={colors} disabled={disabled}
-          busy={pending?.kind === 'answer' && pending.id === part.question.id} respond={value => answer(part.question.id, value)} />;
+          result={questionResults.get(part.question.id)} hostName={hostName} colors={colors} disabled busy={false} respond={() => {}} />;
         if (part.kind === 'notice') return <View key={index} style={[styles.transcriptNotice, { borderColor: colors.line, backgroundColor: colors.raised }]}>
           <NativeMarkdown text={part.text} colors={colors} foreground={part.tone === 'error' ? colors.text : colors.secondary} />
         </View>;
@@ -285,7 +357,19 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   const status = device ? connectionPresentation[device.state] : connectionPresentation.offline;
   const canSend = available && !!thread.data?.canSend;
   const rawMessages = thread.data?.messages;
-  const messages = useMemo(() => conversationTranscript(rawMessages ?? []), [rawMessages]);
+  const projected = useMemo(() => conversationTranscript(rawMessages ?? []), [rawMessages]);
+  const { requests, messages } = useMemo(() => {
+    const requests: RequestPart[] = [];
+    const messages = projected.flatMap(message => {
+      const parts = message.parts?.filter(part => {
+        if (!pendingRequest(part, approvalResults, questionResults)) return true;
+        requests.push(part);
+        return false;
+      });
+      return parts?.length || message.images?.length || message.attachments?.length ? [{ ...message, parts }] : [];
+    });
+    return { requests, messages };
+  }, [projected, approvalResults, questionResults]);
   const authoritativeEmpty = rawMessages?.length === 0 && thread.data?.olderThan === undefined;
   const terminalOutput = rawMessages?.some(message => message.role === 'system' && message.id === `terminal:${thread.ref.id}`);
   const connectionNotice = device?.state === 'connecting' ? '正在重新连接电脑。'
@@ -381,7 +465,10 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
       }
       if (operation.kind === 'answer' && typeof value !== 'boolean') {
         await model.answer(thread.ref, operation.id, value);
-        const result = typeof value === 'object' && !Array.isArray(value) ? 'aborted' : 'answered';
+        const result: QuestionResult = typeof value === 'object' && !Array.isArray(value) ? { status: 'aborted' } : {
+          status: 'answered',
+          answers: Array.isArray(value) ? value : [{ id: operation.id, selected: [], custom: value }]
+        };
         if (attached.current) setQuestionResults((current) => new Map(current).set(operation.id, result));
       }
     } catch (failure) {
@@ -476,6 +563,8 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   const composer = (
     <ThreadComposer colors={colors} model={model} thread={thread} available={available} connecting={device?.state === 'connecting'}
       initialDraft={initialDraft} rememberDraft={rememberDraft}
+      requests={height => <MobilePendingRequests requests={requests} available={available} colors={colors} height={height}
+        hostName={thread.hostName} pending={pending} reply={reply} />}
       dismissOverlay={dismissComposer} error={error} setError={setError} onSent={() => jumpToLatest(false)}>
       {bottomClearance => <>
         <DetailHeader colors={colors} title={detail?.title || (thread.ref.kind === 'agent' ? '调度对话' : 'Worker 会话')}
@@ -535,10 +624,9 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
                   void model.openThread(thread.ref).catch((failure: unknown) => setError(errorText(failure, '未能加载对话。')));
                 }} /> : undefined} />}
               renderItem={({ item, index }) => <MessageRow message={item} previous={messages[index - 1]} detail={detail} hostName={thread.hostName} colors={colors}
-                online={available} mediaVersion={device?.mediaVersion} pending={pending} approvalResults={approvalResults}
+                online={available} mediaVersion={device?.mediaVersion} approvalResults={approvalResults}
                 questionResults={questionResults} reference={thread.ref} model={model}
-                openImage={openImage} openMessageMenu={openMessageMenu}
-                approve={(id, value) => { void reply({ kind: 'approval', id }, value); }} answer={(id, value) => { void reply({ kind: 'answer', id }, value); }} />}
+                openImage={openImage} openMessageMenu={openMessageMenu} />}
             />
             <MotionPanel open={showLatest && !!messages.length} style={[styles.latestPosition, { bottom: bottomClearance + 8 }]}>
               <Pressable testID="thread-jump-latest" accessibilityRole="button" accessibilityLabel="返回最新消息"
@@ -589,6 +677,13 @@ const styles = StyleSheet.create({
   requestTitle: { fontSize: 16, lineHeight: 22, fontWeight: '700' },
   requestContext: { fontSize: 13, lineHeight: 19 },
   requestActions: { flexDirection: 'row', gap: 8, marginTop: 2 },
+  pendingRequests: { gap: 4 },
+  requestNavigation: { flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'space-between' },
+  requestDockCard: { borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
+  requestSummary: { minHeight: 44, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, gap: 8 },
+  requestSummaryText: { flex: 1, minWidth: 0, fontSize: 14, fontWeight: '600' },
+  requestCountdown: { fontSize: 13, fontVariant: ['tabular-nums'] },
+  requestHidden: { display: 'none' },
   transcriptNotice: { borderRadius: 11, borderWidth: StyleSheet.hairlineWidth, padding: 9 },
   questionItem: { gap: 7 },
   recorded: { padding: 8, borderRadius: 8, gap: 4 },

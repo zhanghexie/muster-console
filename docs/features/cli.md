@@ -67,3 +67,7 @@ v1 日志每项保留最近 2000 条并报告截断。启动时会按最后修�
 - 为什么这样设计：成功判定唯一锚点=runs.deliver 明确交付——「不以首轮回复、会话空闲或终端静默推断完成」（与 observe「busy≠成功」同一纪律族），交付前检查关联会话 needs_you/done 且闲置、无执行中 Worker、无待答问题；本机信任边界：loopback 随机端口+独立 Bearer+发现文件（POSIX 0600/目录 0700、Windows 私有 ACL），信任同一 OS 用户并明示不提供同用户恶意进程隔离，拒绝远程地址与 Origin、不打印发现凭证；幂等与恢复：提交幂等键按工作区隔离、同键不同内容拒绝，重启未完成任务标 interrupted 不自动重派、已交付结果保留，cancel 先持久封闭再撤回、终端 Ctrl+C 只表示请求已发送；隔离决策显式：runs.delegate 与 sessions.create 一样必须显式 isolation=shared|isolated（无 auto/默认），非法参数在预留 Worker/写日志/入队前拒绝；退出码与七态状态机稳定（wait 超时不取消任务；日志增量游标+尾部快照标注）。
 - 明确不做：不开放原始 IPC/浏览器控制/配置写入/凭证读取命令；interrupted 不自动重派；产物只给路径引用不提供任意文件下载；外部 Agent 输入带 host 标记、不成为真人记忆写入证据；runs.* 不进 Worker/扩展白名单；`open` 之外的命令不切前台。
 - 歧义点：①「重启后 interrupted 不自动重派」是长期姿态（与 dormant「不隐式拉起」同族）还是未来加显式 resubmit 通道？A=长期（重派=重新执行有副作用的任务，须调用方显式决定；持 runId 可查、可显式补充输入，重新 submit 已覆盖；review 不把缺 resubmit 当 finding）／B=加 resubmit 糖。推荐 A。②「同一 OS 用户信任、不做恶意进程隔离」接受为长期边界吗？A=长期（与 agent-runtime-registration「模块完整性≠沙箱」、extensions「非 OS 沙箱」一致的现实立场，文档已明示；review 不把 Bearer 对同用户进程可读当缺陷）／B=未来加凭证加密/调用方身份。推荐 A。
+
+## 终端宿主问答
+
+终端 Worker 的 `host.ask` 将待处理请求交给当前会话输入区。终端原始输出留在原生终端，会话问答记录由宿主保存。桌面、Web 手机和原生 App 的答复与超时行为见 [会话提问与审批](human-interactions.md)。

@@ -1,5 +1,7 @@
 import { setDispatchHarnessConfiguration } from '../agentSession/harnessPickerCatalog';
-import { handle, ipcCaller, ownIpcResource } from './handle';
+import { handle, ipcCaller, ipcRunContext, ownIpcResource } from './handle';
+import { remoteSchedulerMessage } from '../../shared/humanInteraction';
+import type { ChatMessage } from '../../shared/types';
 import { registerHistorySearchIpc } from './chatSearch';
 import { app, clipboard } from 'electron';
 import { promises as attachmentFs } from 'node:fs';
@@ -207,9 +209,11 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
     )
   );
   registerHistorySearchIpc('chat', id => orchestrator.openHistorySearch(id), id => `dispatch:${id}`);
-  handle('chat:historyRange', (_e, workspaceId?: string, before?: number, limit?: number, targetMessageId?: string) =>
-    orchestrator.getHistoryRange(workspaceId?.trim() || undefined, before, limit, targetMessageId)
-  );
+  handle('chat:historyRange', (_e, workspaceId?: string, before?: number, limit?: number, targetMessageId?: string) => {
+    const page = orchestrator.getHistoryRange(workspaceId?.trim() || undefined, before, limit, targetMessageId);
+    return ipcRunContext()?.caller.kind === 'web'
+      ? { ...page, messages: (page.messages as ChatMessage[]).map(remoteSchedulerMessage) } : page;
+  });
   handle('chat:state', (_e, workspaceId?: string) => {
     const ws = workspaceId?.trim() || orchestrator.activeWorkspaceId;
     return { busy: orchestrator.isBusy(ws), schedulerBackground: orchestrator.isBackgroundBusy(ws) };
@@ -284,7 +288,8 @@ export function registerFsIpc(ctx: AppContext, orchestrator: Orchestrator, watch
       const action = args?.action === 'abort' ? 'abort' : 'answer';
       if (!questionId) return { ok: false };
       return {
-        ok: orchestrator.respondUserQuestion(wsId, questionId, action, args?.answers)
+        ok: orchestrator.respondUserQuestion(wsId, questionId, action, args?.answers,
+          ipcRunContext()?.caller.kind === 'desktop' && !!_e.senderFrame && _e.senderFrame === _e.sender.mainFrame)
       };
     }
   );

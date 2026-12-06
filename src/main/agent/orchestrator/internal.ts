@@ -93,6 +93,9 @@ export function observeSchedulerDesktopSteer(o: OrchestratorHost, bucket: WsAgen
 export interface PendingAsk {
   questionId: string;
   since: number;
+  deadlineAt: number;
+  localOnly?: boolean;
+  dispose(): void;
   resolve: (o: OrchestratorAskOutcome) => void;
 }
 

@@ -644,7 +644,7 @@ test('a restored draft can be sent without editing it again', async () => {
 test('approvals identify the execution host and structured questions send selected values', async () => {
   const thread = opened('desk', 'worker', [
     { id: 'msg-approval', role: 'assistant', text: '在电脑运行检查。', createdAt: updatedAt,
-      approval: { id: 'a', title: '运行测试', detail: 'npm test', canApprove: true, canDeny: true } },
+      approval: { id: 'a', title: '运行测试', detail: 'npm test', canApprove: true, canDeny: true, deadlineAt: Date.now() + 900_000 } },
     { id: 'msg-question', role: 'assistant', text: '', createdAt: updatedAt,
       question: { id: 'q', text: '请确认目标', items: [
         { id: 'target', text: '目标', options: [{ label: '预发布', value: 'stage' }] },
@@ -653,11 +653,18 @@ test('approvals identify the execution host and structured questions send select
   ]);
   const model = makeModel({ thread });
   render(<MobileRoot model={model} />);
+  expect(within(screen.getByTestId('composer-dock')).getByTestId('request-countdown-a')).toBeOnTheScreen();
+  expect(within(screen.getByTestId('composer-dock')).getByTestId('approval-allow-a')).toBeOnTheScreen();
+  expect(within(screen.getByTestId('thread-feed')).queryByTestId('approval-allow-a')).toBeNull();
   expect(screen.getByText('执行设备 · 工作电脑')).toBeOnTheScreen();
   await act(async () => fireEvent.press(screen.getByTestId('approval-allow-a')));
   expect(model.approve).toHaveBeenCalledWith(thread.ref, 'a', true);
   expect(screen.queryByTestId('approval-allow-a')).toBeNull();
   fireEvent.press(screen.getByTestId('question-option-q-target-stage'));
+  fireEvent.press(screen.getByTestId('request-summary-q'));
+  expect(screen.getByTestId('request-summary-q')).toBeCollapsed();
+  fireEvent.press(screen.getByTestId('request-summary-q'));
+  expect(screen.getByTestId('question-option-q-target-stage')).toBeChecked();
   fireEvent.changeText(screen.getByTestId('question-input-q-note'), '回归后发布');
   await act(async () => fireEvent.press(screen.getByTestId('question-submit-q')));
   await waitFor(() => expect(model.answer).toHaveBeenCalledWith(thread.ref, 'q', [
@@ -740,11 +747,12 @@ test('the transcript hides internal parts and preserves rich prose, questions an
   expect(screen.queryByTestId('transcript-tool-background')).toBeNull();
 
   const submit = screen.getByTestId('question-submit-verify');
-  const ordered = [screen.getByTestId('markdown-table'), submit,
+  expect(within(screen.getByTestId('composer-dock')).getByTestId('question-submit-verify')).toBe(submit);
+  const ordered = [screen.getByTestId('markdown-table'),
     screen.getByTestId('markdown-mermaid'), photo, screen.getByText('请核对这张截图。')];
   type OrderedNode = (typeof ordered)[number];
   const renderedOrder = screen.UNSAFE_root.findAll((node: OrderedNode) => ordered.includes(node)).map((node: OrderedNode) => ordered.indexOf(node));
-  expect(renderedOrder).toEqual([0, 1, 2, 3, 4]);
+  expect(renderedOrder).toEqual([0, 1, 2, 3]);
 
   expect(screen.queryByText('已收到设备应答')).toBeNull();
 
@@ -754,6 +762,25 @@ test('the transcript hides internal parts and preserves rich prose, questions an
   expect(model.answer).toHaveBeenCalledWith(thread.ref, 'verify', [{ id: 'scope', selected: ['desk'] }]);
   expect(screen.getByText('已回答')).toBeOnTheScreen();
   expect(screen.queryByTestId('question-submit-verify')).toBeNull();
+  const settledOrder = [screen.getByTestId('markdown-table'), screen.getByText('已回答'), screen.getByTestId('markdown-mermaid')];
+  expect(screen.UNSAFE_root.findAll((node: OrderedNode) => settledOrder.includes(node))
+    .map((node: OrderedNode) => settledOrder.indexOf(node))).toEqual([0, 1, 2]);
+});
+
+test('an expired question and approval stay in the transcript with their original content', () => {
+  const thread = opened('desk', 'worker', [
+    { id: 'q-expired', role: 'assistant', text: '', createdAt: updatedAt,
+      question: { id: 'expired-question', text: '选哪个项目？', status: 'timedOut' } },
+    { id: 'a-expired', role: 'assistant', text: '', createdAt: updatedAt,
+      approval: { id: 'expired-approval', title: '运行检查', detail: 'npm test', state: 'timedOut' } },
+  ]);
+  render(<MobileRoot model={makeModel({ thread })} />);
+  const transcript = within(screen.getByTestId('thread-feed'));
+  expect(transcript.getByText('未回答 · 已超时')).toBeOnTheScreen();
+  expect(transcript.getByText('选哪个项目？')).toBeOnTheScreen();
+  expect(transcript.getByText('未处理 · 已超时')).toBeOnTheScreen();
+  expect(transcript.getByText('npm test')).toBeOnTheScreen();
+  expect(screen.queryByTestId('composer-pending-requests')).toBeNull();
 });
 
 test('raw terminal records stay on the host while the mobile composer remains usable', () => {

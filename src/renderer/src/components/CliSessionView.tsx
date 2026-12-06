@@ -1,6 +1,7 @@
 import { composerObjectReferences, encodeComposerObjectReference } from '../../../shared/composerObjectReferences';
 import { validateComposerObjectReference, navigateComposerObjectReference } from './agentComposer/composerObjectNavigation';
 import { ErrorTip } from './ErrorTip';
+import { PtyQuestionsHistory, PtyQuestionsInput, usePtyQuestions } from '../chatSurface/ptyHostQuestions';
 import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SessionMeta } from '../../../shared/types';
@@ -163,7 +164,9 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
   const hold = useCliTerminalHold({ open, openRef, visible, onCommit: setComposerOpen, onOpenRelease: focusComposer,
     onError: error => flashTip(t('长按切换失败：{{error}}', { error: String(error) })) });
   const holdActive = hold.visual != null;
-  const displayOpen = hold.visual && hold.visual.phase !== 'committed' ? !hold.visual.sourceOpen : open;
+  const hostQuestions = usePtyQuestions(session.id, visible && session.launchKind !== 'shell');
+  const pendingQuestion = hostQuestions.some(item => item.userQuestion.status === 'pending');
+  const displayOpen = hold.visual && hold.visual.phase !== 'committed' ? !hold.visual.sourceOpen : pendingQuestion || open;
   const panelPresence = usePresence(displayOpen);
   const capsulePresence = usePresence(!displayOpen, MOTION.menuMs);
   const onPositionPersistenceError = useCallback(() => flashTip(t('胶囊位置无法保存，重新打开后可能恢复默认')), [flashTip, t]);
@@ -275,6 +278,7 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
         onScanControl={onScanControl} onScanStateChange={setScanActive} onScanEscape={onScanEscape}
         prepareScanCapture={prepareScanCapture}/>
     </div>
+    <PtyQuestionsHistory sessionId={session.id} records={hostQuestions} />
     <div ref={dialogRef} className="cli-composer-dialog mp-panel" style={placement.dialogStyle}
       data-mp-stage={displayOpen ? panelPresence.stage : 'out'} role="dialog" aria-label={t('输入框')}
       data-morph-active={displayOpen || panelPresence.mounted ? 'true' : 'false'}
@@ -289,6 +293,7 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
               onKeyDown={event => placement.onResizeKeyDown(event, edge)}/>;
           })}
           <div className="agent-composer cli-composer" ref={qip.composerRef} onDragOver={inserts.onDragOver} onDrop={inserts.onDrop}>
+            <PtyQuestionsInput sessionId={session.id} records={hostQuestions} />
             <div className="chat-input-row"><div className="chat-input-shell">
               <div className="composer-actions-header">
                 {replyPresence.mounted && replySnapshot ? <div className={`acc${replyPresence.stage === 'in' ? ' is-open' : ''}`}

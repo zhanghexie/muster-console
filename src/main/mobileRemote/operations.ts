@@ -11,6 +11,7 @@ import { tailSummary } from '../../shared/chatTail';
 import { omitGuiHostContextPrefix } from '../../shared/guiHostContext';
 import { guiMessageText, type GuiApprovalView, type GuiChatMessage, type GuiUserQuestionView } from '../../shared/guiWorker';
 import { t } from '../../shared/i18n';
+import { isApprovalPending, messageInteractions, remoteSchedulerMessage } from '../../shared/humanInteraction';
 import { clipObservationText } from '../../shared/sessionObservation';
 import type { ChatImageAttachment, ChatMessage, ChatUserQuestionItem, ChatUserQuestionView, SessionMeta, WorkspaceInfo } from '../../shared/types';
 import type { AgentSessionHost } from '../agentSession/host';
@@ -157,6 +158,10 @@ function projectQuestion(question: Question): MobileQuestion | undefined {
     ...(items.length === 1 && first?.options ? { options: first.options } : {}),
     items,
     status: question.status,
+    ...(question.deadlineAt !== undefined ? { deadlineAt: question.deadlineAt } : {}),
+    ...(question.approval ? { approval: true } : {}),
+    ...(question.localOnly || (question.approval && question.questions.some(item => (item.detail?.length ?? 0) > 3_000))
+      ? { localOnly: true } : {}),
     answered: question.status !== 'pending',
     ...(question.status === 'pending' ? { canAbort: true } : {}),
     ...('abortReason' in question && question.abortReason ? { abortReason: question.abortReason } : {}),
@@ -185,7 +190,10 @@ function projectApproval(approval: GuiApprovalView, pending: boolean): MobileApp
     id: approval.approvalId,
     title: clip(approval.toolName, 240),
     ...(detail ? { detail } : {}),
-    state: pending ? 'pending' : 'resolved',
+    state: pending ? 'pending' : approval.status && approval.status !== 'pending' ? approval.status : 'resolved',
+    ...(approval.deadlineAt !== undefined ? { deadlineAt: approval.deadlineAt } : {}),
+    ...(approval.chosenNativeId ? { decision: clip(approval.nativeChoices?.find(choice => choice.id === approval.chosenNativeId)?.name ?? '', 512) } :
+      approval.decisionReason ? { decision: clip(redactSecrets(approval.decisionReason), 512) } : {}),
     canApprove: pending && complete && (!approval.nativeChoices || !!onceChoice(approval, true)),
     canDeny: pending && (!approval.nativeChoices || !!onceChoice(approval, false))
   };
@@ -202,7 +210,19 @@ function desktopQuestionText(text: string): string {
   return [text, t('完整问题可在桌面工作台查看。')].filter(Boolean).join('\n\n');
 }
 
-function schedulerMessage(message: ChatMessage, media = new MobileTranscriptMedia()): MobileMessage | undefined {
+function mobileInteractionAnchors(message: GuiChatMessage | ChatMessage, pendingApproval = false) {
+  return messageInteractions(message).map(item => {
+    const partIndex = item.card.anchorPartIndex;
+    if (item.kind === 'approval') return { partIndex, part: { kind: 'approval',
+      approval: projectApproval(item.card, pendingApproval && isApprovalPending(item.card)) } satisfies MobileMessagePart };
+    const question = projectQuestion(item.card);
+    return { partIndex, part: question ? { kind: 'question', question } satisfies MobileMessagePart :
+      { kind: 'notice', tone: 'info', text: t('完整问题可在桌面工作台查看。') } satisfies MobileMessagePart };
+  });
+}
+
+function schedulerMessage(source: ChatMessage, media = new MobileTranscriptMedia()): MobileMessage | undefined {
+  const message = remoteSchedulerMessage(source);
   const parts = message.parts?.filter(part => part.kind === 'text');
   const body = parts?.length ? parts.map(part => part.text).join('') : message.content;
   const display = message.role === 'user' ? attachmentDisplay(body) : { text: body, attachments: [] };
@@ -210,10 +230,7 @@ function schedulerMessage(message: ChatMessage, media = new MobileTranscriptMedi
   media.attached(message.images, display.attachments);
   const text = finishText(media.markdown(display.text), message, attachments.length > 0);
   const question = message.userQuestion && projectQuestion(message.userQuestion);
-  const anchors = [];
-  if (question) anchors.push({ partIndex: message.userQuestion?.anchorPartIndex, part: { kind: 'question', question } satisfies MobileMessagePart });
-  else if (message.userQuestion) anchors.push({ partIndex: message.userQuestion.anchorPartIndex,
-    part: { kind: 'notice', tone: 'info', text: t('完整问题可在桌面工作台查看。') } satisfies MobileMessagePart });
+  const anchors = mobileInteractionAnchors(message);
   const tools = message.toolCalls ?? message.archivedTools?.map(toolCall => ({ ...toolCall, arguments: '' })) ?? [];
   const structured = richTranscriptParts({ ...message, fallbackText: display.text || message.archiveSummary || '', anchors,
     parts: message.role === 'user' ? undefined : message.parts?.length ? message.parts : [
@@ -244,11 +261,7 @@ function workerMessage(message: GuiChatMessage, pendingApproval: boolean, genera
   const text = finishText(media.markdown(display.text), message, attachments.length > 0);
   const question = message.userQuestion && projectQuestion(message.userQuestion);
   const approval = message.approval && projectApproval(message.approval, pendingApproval);
-  const anchors = [];
-  if (approval) anchors.push({ partIndex: message.approval?.anchorPartIndex, part: { kind: 'approval', approval } satisfies MobileMessagePart });
-  if (question) anchors.push({ partIndex: message.userQuestion?.anchorPartIndex, part: { kind: 'question', question } satisfies MobileMessagePart });
-  else if (message.userQuestion) anchors.push({ partIndex: message.userQuestion.anchorPartIndex,
-    part: { kind: 'notice', tone: 'info', text: t('完整问题可在桌面工作台查看。') } satisfies MobileMessagePart });
+  const anchors = mobileInteractionAnchors(message, pendingApproval);
   const structured = richTranscriptParts({ ...message, fallbackText: display.text, anchors, generatedImages,
     parts: message.role === 'user' ? undefined : message.parts }, media);
   const images = media.references();
@@ -398,8 +411,13 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
     : plainTextFromPtyBuffer(ctx.pty.getBufferTail(row.id, TERMINAL_LIMIT) ?? '').text;
   const text = clipObservationText(redactSecrets(raw.trim(), collectEnvSecrets(process.env)), TERMINAL_LIMIT, true).text;
   const header = workerConversation(row, workspace, now);
+  const records = ctx.shellApi?.questions.list(row.id) ?? [];
+  const interactions = records.flatMap(record => {
+    const question = projectQuestion(record.userQuestion);
+    return question ? [{ id: question.id, role: 'assistant' as const, text: '', question, createdAt: record.createdAt }] : [];
+  });
   return success({ type: 'thread', ...header, canSend: !row.archived && !!workspace,
-    messages: text ? [{ id: `terminal:${row.id}`, role: 'system', text, createdAt: header.updatedAt }] : [] });
+    messages: [...(text ? [{ id: `terminal:${row.id}`, role: 'system' as const, text, createdAt: header.updatedAt }] : []), ...interactions] });
 }
 
 async function readMobileImage(ctx: AppContext, request: Extract<MobileRequest, { type: 'image' }>, signal?: AbortSignal): Promise<MobileResponseResult> {
@@ -568,13 +586,18 @@ async function mutate(ctx: AppContext, request: Mutation, signal: AbortSignal | 
   }
   const question = target.kind === 'agent' && scheduler?.getHumanWait(workspaceId)?.questionId === request.questionId
     ? findInteraction(scheduler.buckets.get(workspaceId)?.display ?? [], request.questionId)
-    : isGui && gui ? findInteraction(gui.entries.get(target.id)?.messages ?? [], request.questionId) : undefined;
+    : target.kind === 'agent' ? undefined : isGui ? findInteraction(gui?.entries.get(target.id)?.messages ?? [], request.questionId)
+      : findInteraction(ctx.shellApi?.questions.list(target.id) ?? [], request.questionId);
   if (!question) return staleInteraction();
+  if (projectQuestion(question)?.localOnly) {
+    return failure('denied', 'Review this request on the host.');
+  }
   const action = request.abort === true ? 'abort' : 'answer';
   const answers = action === 'answer' ? normalizeAnswers(request, question) : undefined;
   if (action === 'answer' && !answers) return failure('bad_request', 'Answer each question using its available options.');
   const accepted = target.kind === 'agent' ? scheduler?.respondUserQuestion(workspaceId, request.questionId, action, answers)
-    : gui?.respondUserQuestion(target.id, request.questionId, action, answers);
+    : isGui ? gui?.respondUserQuestion(target.id, request.questionId, action, answers)
+      : ctx.shellApi?.questions.respond(target.id, request.questionId, action, answers);
   return accepted ? receipt() : staleInteraction();
 }
 

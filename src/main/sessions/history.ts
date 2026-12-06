@@ -19,7 +19,7 @@ export const readSessionHistory = async (ctx: AppContext, args: { sessionId?: st
           const m = page.messages[i];
           // Cold pages keep empty shells to preserve absolute renderer ordinals.
           // They do not consume an observation line; failed/aborted turns do.
-          if (m.role === 'assistant' && !m.parts.length && !m.error && !m.aborted && !m.plan && !m.turnChanges && !m.userQuestion && !m.approval) continue;
+          if (m.role === 'assistant' && !m.parts.length && !m.error && !m.aborted && !m.plan && !m.turnChanges && !m.userQuestion && !m.approval && !m.interactionHistory?.length) continue;
           lines.unshift(guiChatTailLine(m));
         }
         if (!page.hasEarlier) break;

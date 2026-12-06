@@ -45,6 +45,7 @@ export interface GuiToolExecContext {
 
 export interface GuiApprovalRequest {
   toolCallId: string;
+  timeoutMs?: number;
   toolName: string;
   input: Record<string, unknown>;
   /** 为什么需要审批（如「工作区外路径」） */
@@ -58,6 +59,7 @@ export interface GuiApprovalRequest {
 
 export interface GuiApprovalDecision {
   approved: boolean;
+  timedOut?: true;
   nativeChoiceId?: string;
   reason?: string;
   /** C2 计划门：批准回灌「Approved Plan」文本（driver 注入上下文） */
@@ -69,6 +71,9 @@ export interface GuiApprovalDecision {
 /** 用户提问请求（ask_user_question / 计划审阅；questions 词表与 GuiUserQuestionItem 同形） */
 export interface GuiUserQuestionRequest {
   questions: ChatUserQuestionItem[];
+  timeoutMs?: number;
+  approval?: true;
+  localOnly?: true;
 }
 
 /** 作答结果；driver 侧 reject（或 resolve aborted）表示用户取消作答 */
@@ -77,7 +82,7 @@ export interface GuiUserQuestionResult {
   answers: Array<{ id: string; selected: string[]; custom?: string; }>;
 }
 
-export type GuiUserQuestionOutcome = GuiUserQuestionResult | { kind: 'aborted'; };
+export type GuiUserQuestionOutcome = GuiUserQuestionResult | { kind: 'aborted' } | { kind: 'timedOut' };
 
 export type GuiDriverStreamEvent =
   | { type: 'engine-input'; identity: GuiForkIdentity; text: string }

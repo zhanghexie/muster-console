@@ -161,6 +161,7 @@ export interface TranscriptInlineCards {
   approvalAnchor?: number;
   question?: React.ReactNode;
   questionAnchor?: number;
+  interactions?: ReadonlyArray<{ anchor?: number; node: React.ReactNode }>;
 }
 
 /** harness 回合计量（与 ChatMessageView 的 harnessMetrics prop 同形） */
@@ -1252,6 +1253,7 @@ function ChatTranscriptInner<
                 onFileLink={onFileLink}
                 inlineApproval={cards?.approval}
                 approvalAnchor={cards?.approvalAnchor}
+                inlineInteractions={cards?.interactions}
                 inlineUserQuestion={cards?.question}
                 questionAnchor={cards?.questionAnchor}
                 collapsedTurn={collapsedTurn}

@@ -9,6 +9,7 @@
  * 零 API 态度：不代填厂商凭证；找不到 CLI 或需 authenticate 时给出 setup 指引。
  */
 import { appendGuiHostContext, firstGuiUserMessageContext } from '../../prompt';
+import { HUMAN_RESPONSE_MAX_MS, HUMAN_RESPONSE_TIMEOUT_MESSAGE } from '../../../../shared/humanInteraction';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -540,14 +541,21 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
         }
         const controller = new AbortController();
         interactions.add(controller);
-        const timer = setTimeout(() => controller.abort(), this.deps.approvalTimeoutMs ?? ACP_APPROVAL_TIMEOUT_MS);
+        const timeoutMs = Math.min(this.deps.approvalTimeoutMs ?? ACP_APPROVAL_TIMEOUT_MS, HUMAN_RESPONSE_MAX_MS);
+        const timer = setTimeout(() => controller.abort(HUMAN_RESPONSE_TIMEOUT_MESSAGE), timeoutMs);
         timer.unref?.();
         void (async () => {
           try {
             const parsed = msg.method === 'cursor/ask_question' ? parseCursorQuestions(msg.params) : undefined;
             const request = parsed?.request ?? cursorPlanQuestion(msg.params);
             const aborted = new Promise<{ kind: 'aborted' }>(resolve => controller.signal.addEventListener('abort', () => resolve({ kind: 'aborted' }), { once: true }));
-            const result = await Promise.race([input.requestUserQuestion!(request, controller.signal), aborted]);
+            const result = await Promise.race([input.requestUserQuestion!({
+              ...request, timeoutMs, ...(parsed ? {} : { approval: true })
+            }, controller.signal), aborted]);
+            if (result.kind === 'timedOut' || controller.signal.reason === HUMAN_RESPONSE_TIMEOUT_MESSAGE) {
+              rpc.respondError(requestId, HUMAN_RESPONSE_TIMEOUT_MESSAGE);
+              return;
+            }
             const current = !closed && turnActive && !cancelled && !controller.signal.aborted && (!input.getTurnId || input.getTurnId() === origin);
             rpc.respond(requestId, !current ? { outcome: { outcome: 'cancelled' } }
               : parsed ? cursorQuestionResponse(parsed.questions, result) : cursorPlanResponse(result, request.questions[0]?.options?.[0]?.label));

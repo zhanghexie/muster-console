@@ -1131,6 +1131,7 @@ function ChatMessageViewInner({
   approvalAnchor,
   inlineUserQuestion,
   questionAnchor,
+  inlineInteractions,
   collapsedTurn,
   activityOnly,
   transcriptKey,
@@ -1190,6 +1191,7 @@ function ChatMessageViewInner({
   /** 提问卡：同上 */
   inlineUserQuestion?: React.ReactNode;
   questionAnchor?: number;
+  inlineInteractions?: ReadonlyArray<{ anchor?: number; node: React.ReactNode }>;
   /** 历史轮：工具/思考聚合成折叠头，折叠态真卸载（只保留最后一段正文） */
   collapsedTurn?: boolean;
   activityOnly?: boolean;
@@ -1310,6 +1312,9 @@ function ChatMessageViewInner({
   // 按真实顺序显示）；同消息两张卡（防御路径）按下标排序依次插入
   const shiftAnchor = (index: number): number => index + thinkingInsertions.filter(before => before <= index).length;
   const inlineCards: Array<{ idx: number; node: React.ReactNode }> = [];
+  for (const item of inlineInteractions ?? []) {
+    inlineCards.push({ idx: item.anchor === undefined ? bodyMessage.parts?.length ?? 0 : shiftAnchor(item.anchor), node: item.node });
+  }
   if (inlineApproval) {
     inlineCards.push({ idx: approvalAnchor === undefined ? bodyMessage.parts?.length ?? 0 : shiftAnchor(approvalAnchor), node: inlineApproval });
   }

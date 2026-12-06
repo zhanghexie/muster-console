@@ -32,6 +32,7 @@ import {
   guiTranscriptBinding
 } from './guiMessageView';
 import { ChatTranscript, type TranscriptHarness } from './ChatTranscript';
+import { ComposerInteractions } from './ComposerInteractions';
 import { syncChatSurfaceLayout } from './chatSurfaceLayout';
 import { useSmoothComposerHeight } from './smoothComposerHeight';
 import { useChatSendMotion } from './useChatSendMotion';
@@ -508,7 +509,7 @@ export function ChatSurfaceView(props: {
   const pendingSingleQuestion = useMemo(() => {
     if (caps.surfaceKind !== 'dispatch') return false;
     const question = findAskQuestionAnchor(s.messages as readonly ChatMessage[])?.userQuestion;
-    return question?.status === 'pending' && question.questions.length === 1;
+    return question?.status === 'pending' && !question.approval && question.questions.length === 1;
   }, [caps.surfaceKind, s.messages]);
   const nativeSettings = gui && !!avatarSession?.runtime && avatarSession.runtime !== 'pi';
   const permissionConfiguration = useSessionPermissionConfiguration(gui ? surface.sessionId : undefined, avatarSession?.configurePermissions);
@@ -751,6 +752,9 @@ export function ChatSurfaceView(props: {
         />
       ) : null}
       <div className="agent-chat-composer-wrap" ref={composerWrapRef} {...(replaying ? { inert: '' } : {})}>
+        {!replaying && props.live !== false ? <ComposerInteractions key={surface.sessionId}
+          scope={surface.sessionId} messages={s.messages as readonly (GuiChatMessage | ChatMessage)[]}
+          scheduler={caps.surfaceKind === 'dispatch'} disabled={props.disabled} /> : null}
         {props.composerOverride ?? composer}
       </div>
     </div>

@@ -137,7 +137,7 @@ export async function forkSession(
           function* messages():IterableIterator<GuiChatMessage>{
             for(const message of prefix()){
               const clone=structuredClone(message);
-              delete clone.turnChanges;delete clone.queued;delete clone.approval;delete clone.plan;delete clone.userQuestion;delete clone.retryHint;delete clone.suggestedReplies;
+              delete clone.turnChanges;delete clone.queued;delete clone.approval;delete clone.plan;delete clone.userQuestion;delete clone.interactionHistory;delete clone.retryHint;delete clone.suggestedReplies;
               delete clone.engineInputRef;
               for(const part of clone.parts)if(part.kind==='text')part.text=remap(part.text);
               if(native?.preservesPointIds){const p=host.store.loadForkPoint(sessionId,message.id);if(p&&p.sessionToken===sourceToken)host.store.saveForkPoint(session.id,message.id,{...p,sessionToken:native.token});}

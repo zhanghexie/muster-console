@@ -125,19 +125,19 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 `ChatSurfaceView` 在 `caps.fork` 开启、适配器提供 `actions.fork` 且会话空闲时向转写传入分叉动作。调度适配器关闭该能力，单窗、并排视图和手机聊天共用这个配置。已有调度分支记录沿用[调度会话存储](scheduler-session-storage.md)。`test/unit/orchestrator-fork.spec.tsx` 验证调度的用户和助手消息均无分叉按钮，以及 GUI Worker 按所选消息分叉。`test/e2e/scheduler-chat-scroll.spec.ts` 在 Electron 调度单窗中检查悬停操作条。
 
-## 调度 askQuestion（结构化提问卡）
+## 调度提问与审批
 
-调度 Catalog（1.28.0）注入 `askQuestion`，语义对齐 Worker 侧自定义问卷（`shared/cursorAskQuestion.ts`：title + questions / label / allow_multiple）。不在 Worker 白名单。
+调度通过 `host.ask` 发起确认、文本或结构化提问，和 Worker 共用参数解析。等待期间由 `ComposerInteractions` 在输入区显示请求，结算后仍可在原锚点查看。计时与跨端处理见 [会话提问与审批](human-interactions.md)。
 
-- **工具**：`uiHost.askQuestion` → `Orchestrator.requestUserQuestion`（映射入参、挂卡到当前 assistant、`setBubble('等你回答','confirm')`）→ 用户作答后返回 `{answers}`；取消则工具失败（与 Worker `formatCursorAskQuestionResult` 同文案）。
+- **工具**：`executeWorkerHostAsk` → `Orchestrator.requestUserQuestion`（映射请求、挂卡到当前 assistant、`setBubble('等你回答','confirm')`）。正常作答按请求类型返回确认、文本或选项。截止时间到达时返回超时错误。
 - **回注**：专用通道 `chat:respondUserQuestion`（继续原用户提问回合）。渲染层 `DispatchUserQuestionCard` 复用同一套 `UserQuestionCard` 样式。
-- **等待态**：`ChatMessage.userQuestion` + `dispatchWaitState` 让转写跟随待答消息。结构化消息按正文片段锚点显示卡片。前台投影只保留提问或旧消息只有正文时，卡片显示在消息内容末尾，待答时仍可点选、作答或取消。`Orchestrator.getHumanWait` / `AppContext.onOrchestratorHumanWait` 提供主进程的人机等待状态。
+- **等待态**：`ChatMessage.userQuestion` + `dispatchWaitState` 保留贴底跟随语义。待处理请求在输入区作答、批准或取消。转写按正文片段锚点展示只读结果，旧消息缺锚点时显示在正文末尾。`Orchestrator.getHumanWait` 提供主进程的人机等待状态。
 - **卡片身份隔离**：`UserQuestionCard` 内部表单按 `[sessionId, questionId]` 重挂，调度/GUI 共用。新请求重置选中项、自定义文本、分页和提交中状态；同一请求刷新或分页仍保留草稿。`abortPendingAsk` 只结算主进程旧请求，不能代替 React 状态隔离。
-- **文本输入**：GUI 提问卡可按请求呈现单行或多行文本框及默认值；用户显式提交的空字符串、首尾空格和换行经 IPC 原样保留，取消与提交空文本不同。Worker 的 `host.ask` 适配器使用此能力，但公开工具注册仍随工具面迁移统一切换。
+- **文本输入**：单行或多行文本框支持默认值，显式提交的空字符串、首尾空格和换行经 IPC 原样保留。
 - **呈现边界**：结构化 `askQuestion` / GUI 问卷始终映射到提问卡；系统提示要求需要用户决策的提问走卡片。普通模型正文仍是正文，不按问号等文本特征自动猜测、生成或提交问卷，不能保证任意模型永远遵守提示。
-- **输入框路由**：仅单题、去首尾空白后为单行且精确等于唯一选项 label 的文本快捷作答；不猜编号/字母。自由文本、多行、引用、多题与带附件消息走普通 `chat.send`，自定义答案需在卡内提交。`noteAnnotations.NOTE_ANNOTATION_PREFIX` 是展开端和识别端共享的批注协议标识，含会话/文件/网页批注的文本即使与选项相同也不作答。
+- **输入框路由**：普通单题允许用去首尾空白后精确命中唯一选项的单行文本快捷作答。审批、自定义答案和结构化多题通过输入区卡片处理。自由文本、多行、引用、批注与带附件消息走普通 `chat.send`。
 - **新消息取代**：主进程 `sendPipeline` 成功将用户原文入队后调用 `abortPendingAsk(..., 'superseded')`，提问 Promise 返回 `{kind:'aborted',reason:'superseded'}`，工具按既有取消格式返回；卡片保留 `status:'aborted'` 并带 `abortReason:'superseded'`，显示「已被新消息取代」。原文/附件留在正常队列，原回合退出工具等待后照常续发；队列满、图片校验拒绝或宿主通知不取消提问。GUI `agentSessionSurface` 直接走 `agentSession.send`，没有输入框文本转答案的同款分支。
-- **生命周期**：第二张提问卡到达或 `stop`/回合收口/清空/切历史会话时取消旧卡；重启装载 `sanitizeRestoredAskQuestions` 把 pending 翻 aborted。
+- **生命周期**：新提问取代旧提问时保留此前结算内容。停止回合、清空、切换历史会话或恢复时按各自生命周期取消原等待。桌面和手机切换当前可见页面沿用同一截止时间。
 - **回归**：`test/orchestrator-ask-question.mjs`（注册、挂卡、回注和消毒）、`test/unit/dispatch-ask-question.spec.tsx`（卡渲染和点选回注）、`test/unit/orchestrator-suggested-replies.spec.tsx`（空正文卡和输入框发送边界）、`test/unit/node-main/orchestrator-question-supersede.spec.ts`（受理后解除工具等待与拒收保护）、`test/e2e/question-supersede.spec.ts`（Electron 中作答后恢复原回合，新消息取代待答后照常续发）。
 
 ## 手动上下文压缩（/compact）

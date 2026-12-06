@@ -10,7 +10,7 @@ describe('Worker question answer transport', () => {
     const resolve = vi.fn();
     const entry = { sessionId: 'worker', busy: false, activeUserQuestion: { questionId: 'q', resolve },
       assistant: { userQuestion: { questionId: 'q', questions: [], status: 'pending' } } };
-    const host = { entries: new Map([['worker', entry]]), ctx: {} } as unknown as Parameters<typeof respondUserQuestion>[0];
+    const host = { entries: new Map([['worker', entry]]), subagentApprovals: new Map(), ctx: {} } as unknown as Parameters<typeof respondUserQuestion>[0];
     expect(respondUserQuestion(host, 'worker', 'q', 'answer', [{ id: 'host-text', selected: [], custom: '' }])).toBe(true);
     expect(resolve).toHaveBeenCalledWith({ kind: 'answered', answers: [{ id: 'host-text', selected: [], custom: '' }] });
     expect(entry.assistant.userQuestion).toMatchObject({ status: 'answered', answers: [{ id: 'host-text', selected: [], custom: '' }] });

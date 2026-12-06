@@ -3,13 +3,14 @@
  */
 import React from 'react';
 import { describe, it, expect } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   DispatchUserQuestionCard,
   UserQuestionCard
 } from '../../src/renderer/src/chatSurface/guiApprovalCards';
 import { dispatchTranscriptBinding } from '../../src/renderer/src/chatSurface/guiMessageView';
+import { ComposerInteractions } from '../../src/renderer/src/chatSurface/ComposerInteractions';
 import { currentApiMock } from './helpers/api-mock';
 import { cursorPlanQuestion } from '../../src/main/agentSession/drivers/acp/cursor';
 import type { ChatMessage, ChatUserQuestionView } from '../../src/shared/types';
@@ -83,6 +84,35 @@ describe('调度 askQuestion 提问卡', () => {
     const binding = dispatchTranscriptBinding('ws-1');
     expect(binding.waitStateOf?.(assistant)).toBe('question');
     expect(typeof binding.getInlineCards).toBe('function');
+  });
+
+  it('待答只在输入区显示并实时倒计时，超时和实际答案留在转写', async () => {
+    vi.useFakeTimers();
+    try {
+      const binding = dispatchTranscriptBinding('ws-1');
+      const active = { ...assistant, userQuestion: { ...pending, deadlineAt: Date.now() + 61_000 } };
+      const view = (message: ChatMessage) => <>
+        <div data-testid="input-dock"><ComposerInteractions messages={[message]} scope="ws-1" scheduler /></div>
+        <div data-testid="transcript">{binding.getInlineCards?.(message).interactions?.map((card, index) =>
+          <React.Fragment key={index}>{card.node}</React.Fragment>)}</div>
+      </>;
+      const { rerender } = render(view(active));
+      const dock = within(screen.getByTestId('input-dock'));
+      const transcript = within(screen.getByTestId('transcript'));
+      expect(dock.getByRole('timer').textContent).toBe('剩余 01:01');
+      expect(dock.getByRole('button', { name: 'A' })).toBeTruthy();
+      expect(transcript.queryByText('用哪种架构？')).toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(dock.getByRole('timer').textContent).toBe('剩余 01:00');
+      rerender(view({ ...active, userQuestion: { ...pending, status: 'timedOut' }, interactionHistory: [
+        { kind: 'question', card: { ...pending, questionId: 'older', status: 'answered', answers: [{ id: 'arch', selected: ['B'] }] } }
+      ] }));
+      expect(dock.queryByRole('button', { name: '提交回答' })).toBeNull();
+      expect(transcript.getAllByText('用哪种架构？')).toHaveLength(2);
+      expect(transcript.getByText('B')).toBeTruthy();
+      expect(transcript.getByText('未回答 · 已超时', { selector: '.ac-uq-settled-a' })).toBeTruthy();
+      expect(transcript.queryByRole('button', { name: '提交回答' })).toBeNull();
+    } finally { vi.useRealTimers(); }
   });
 
   it('pending 卡渲染题干与选项；提交走 chat.respondUserQuestion', async () => {
