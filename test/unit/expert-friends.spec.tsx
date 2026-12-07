@@ -1,10 +1,26 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { ExpertFriendSummary } from '../../src/shared/expertFriends';
 import { ExpertFriendsPicker, ExpertFriendSheet, useExpertFriends } from '../../src/renderer/src/panels/ExpertFriends';
 import { KeybindingProvider } from '../../src/renderer/src/keybindings/KeybindingHost';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { currentApiMock } from './helpers/api-mock';
+
+const dialogPrototype = HTMLDialogElement.prototype;
+const showModal = Object.getOwnPropertyDescriptor(dialogPrototype, 'showModal');
+const closeDialog = Object.getOwnPropertyDescriptor(dialogPrototype, 'close');
+beforeAll(() => {
+  Object.defineProperties(dialogPrototype, {
+    showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+    close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } }
+  });
+});
+afterAll(() => {
+  if (showModal) Object.defineProperty(dialogPrototype, 'showModal', showModal);
+  else Reflect.deleteProperty(dialogPrototype, 'showModal');
+  if (closeDialog) Object.defineProperty(dialogPrototype, 'close', closeDialog);
+  else Reflect.deleteProperty(dialogPrototype, 'close');
+});
 
 const friends: ExpertFriendSummary[] = [
   { id: 'ui-1', workspaceId: 'alpha', name: '前端', specialty: '菜单', functions: ['顶栏'], references: [],
@@ -15,14 +31,14 @@ const friends: ExpertFriendSummary[] = [
 
 function Header({ workspaceId }: { workspaceId: string }) {
   const view = useExpertFriends(workspaceId, true);
-  return <><ExpertFriendsPicker view={view} onSelect={view.select} /><ExpertFriendSheet view={view} /></>;
+  return <><ExpertFriendsPicker view={view} /><ExpertFriendSheet view={view} /></>;
 }
 
 function workbench(workspaceId: string) {
   return <StoreProvider><KeybindingProvider><Header workspaceId={workspaceId} /></KeybindingProvider></StoreProvider>;
 }
 
-it('opens on hover without reading the transcript, switches by avatar, and closes the strip before the detail', async () => {
+it('opens a vertical named roster on hover and switches with the up and down keys', async () => {
   const mock = currentApiMock();
   mock.override('expertFriends.list', () => Promise.resolve(friends));
   mock.override('expertFriends.detail', (_workspaceId, id) => Promise.resolve({
@@ -33,19 +49,24 @@ it('opens on hover without reading the transcript, switches by avatar, and close
   await waitFor(() => expect(container.querySelectorAll('.expert-friends-stack img')).toHaveLength(2));
   fireEvent.pointerEnter(trigger, { pointerType: 'mouse' });
   const toolbar = screen.getByRole('toolbar', { name: '切换专家朋友' });
+  expect(toolbar.getAttribute('aria-orientation')).toBe('vertical');
   expect(mock.mockOf('expertFriends.detail')).not.toHaveBeenCalled();
   expect(mock.mockOf('agentSession.send')).not.toHaveBeenCalled();
   const [first, second] = within(toolbar).getAllByRole('button');
+  expect(within(first).getByText('前端')).toBeTruthy();
+  expect(within(second).getByText('验收')).toBeTruthy();
   act(() => first.focus());
-  fireEvent.keyDown(first, { key: 'ArrowRight' });
+  fireEvent.keyDown(first, { key: 'ArrowDown' });
   expect(document.activeElement).toBe(second);
+  fireEvent.keyDown(second, { key: 'ArrowUp' });
+  expect(document.activeElement).toBe(first);
   await act(async () => { fireEvent.click(first); });
   expect(within(screen.getByRole('dialog', { name: '前端' })).getByRole('textbox').getAttribute('contenteditable')).toBe('true');
   await act(async () => { fireEvent.click(second); });
   const sheet = screen.getByRole('dialog', { name: '验收' });
-  expect(within(sheet).getByText('已暂停')).toBeTruthy();
+  expect(within(sheet).getByText('这位专家朋友已暂停，请通过调度恢复后再发消息。')).toBeTruthy();
   expect(within(sheet).getByRole('textbox').getAttribute('aria-disabled')).toBe('true');
-  expect(mock.mockOf('expertFriends.detail')).toHaveBeenLastCalledWith('alpha', 'test-1');
+  expect(mock.mockOf('expertFriends.detail')).not.toHaveBeenCalled();
   fireEvent.keyDown(window, { key: 'Escape' });
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
   expect(screen.getByRole('dialog', { name: '验收' })).toBeTruthy();
@@ -56,7 +77,10 @@ it('opens on hover without reading the transcript, switches by avatar, and close
 
 it('loads the selected conversation, isolates its draft, and sends only to that expert', async () => {
   const mock = currentApiMock();
-  const roster = friends.map(friend => ({ ...friend, state: 'active' }));
+  const roster = friends.map(friend => ({ ...friend, state: 'active' as const, assignment: {
+    id: 'old-assignment', goal: '内部验收委派原文', acceptance: '条件', instructions: '', createdAt: 1,
+    phase: 'completed' as const, report: { text: '内部验收报告原文', at: 2 }
+  } }));
   mock.override('expertFriends.list', async () => roster);
   mock.override('expertFriends.detail', async (_workspaceId, id) => ({
     expert: roster.find(item => item.id === id), workers: [], automations: []
@@ -76,6 +100,8 @@ it('loads the selected conversation, isolates its draft, and sends only to that 
   }
   let ui = await open(/^前端/);
   expect(await ui.findByText('保存的回复 ui-1')).toBeTruthy();
+  expect(ui.queryByText('内部验收委派原文')).toBeNull();
+  expect(ui.queryByText('内部验收报告原文')).toBeNull();
   const editor = ui.getByRole('textbox');
   editor.textContent = '帮我看一下调度面板';
   fireEvent.input(editor, { inputType: 'insertText' });
@@ -94,7 +120,7 @@ it('loads the selected conversation, isolates its draft, and sends only to that 
   expect(mock.mockOf('chat.send')).not.toHaveBeenCalled();
 });
 
-it('drops a late roster after the workspace changes and opens the empty state by click', async () => {
+it('drops a late roster after the workspace changes and offers creation in an empty workspace', async () => {
   const mock = currentApiMock();
   let loadAlpha!: (experts: ExpertFriendSummary[]) => void;
   const old = new Promise<ExpertFriendSummary[]>(resolve => { loadAlpha = resolve; });
@@ -105,11 +131,11 @@ it('drops a late roster after the workspace changes and opens the empty state by
   await waitFor(() => expect(mock.mockOf('expertFriends.list')).toHaveBeenLastCalledWith('beta'));
   await act(async () => loadAlpha(friends));
   fireEvent.click(screen.getByRole('button', { name: '专家朋友' }));
-  expect(await screen.findByText('暂无专家朋友，可在调度对话中创建。')).toBeTruthy();
-  expect(screen.queryByRole('toolbar')).toBeNull();
+  expect(await screen.findByRole('button', { name: '新建专家' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^前端/ })).toBeNull();
 });
 
-it.each([1, 7])('shows all %i avatars in the stack and in the horizontal strip', async count => {
+it.each([1, 7])('shows all %i avatars in the stack and offers creation only below the limit', async count => {
   currentApiMock().override('expertFriends.list', () => Promise.resolve(Array.from({ length: count }, (_, index) => ({
     ...friends[0], id: 'expert-' + index, name: '专家 ' + index
   }))));
@@ -117,5 +143,73 @@ it.each([1, 7])('shows all %i avatars in the stack and in the horizontal strip',
   const trigger = screen.getByRole('button', { name: '专家朋友' });
   await waitFor(() => expect(container.querySelectorAll('.expert-friends-stack img')).toHaveLength(count));
   fireEvent.click(trigger);
-  expect(within(screen.getByRole('toolbar')).getAllByRole('button')).toHaveLength(count);
+  const toolbar = within(screen.getByRole('toolbar'));
+  expect(toolbar.getAllByRole('button')).toHaveLength(count + 1);
+  expect(toolbar.getByRole('button', { name: '新建专家' }).getAttribute('aria-disabled')).toBe(count === 7 ? 'true' : null);
+});
+
+it('creates an expert with a selected built-in avatar and opens the new conversation', async () => {
+  const mock = currentApiMock();
+  let roster = friends.slice();
+  mock.override('expertFriends.list', async () => roster);
+  mock.override('expertFriends.create', async (_workspaceId, input) => {
+    const saved = { ...friends[0], ...input, id: 'new-expert' };
+    roster = [...roster, saved];
+    return saved;
+  });
+  render(workbench('alpha'));
+  const trigger = screen.getByRole('button', { name: '专家朋友' });
+  fireEvent.click(trigger);
+  const create = await screen.findByRole('button', { name: '新建专家' });
+  await waitFor(() => expect(create.hasAttribute('aria-disabled')).toBe(false));
+  fireEvent.click(create);
+  expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  const editor = within(screen.getByRole('dialog', { name: '新建专家' }));
+  expect(editor.getByRole('textbox', { name: '名称' })).toHaveProperty('required', true);
+  fireEvent.change(editor.getByRole('textbox', { name: '名称' }), { target: { value: ' 系统设计 ' } });
+  fireEvent.change(editor.getByRole('textbox', { name: '专长' }), { target: { value: '架构' } });
+  fireEvent.click(editor.getByRole('option', { name: '榫卯' }));
+  fireEvent.click(editor.getByRole('button', { name: /^创建$/ }));
+  expect(await screen.findByRole('dialog', { name: '系统设计' })).toBeTruthy();
+  expect(mock.mockOf('expertFriends.create')).toHaveBeenCalledExactlyOnceWith('alpha', {
+    name: '系统设计', specialty: '架构', avatarId: 'joinery'
+  });
+  expect(mock.mockOf('agentSession.send')).not.toHaveBeenCalled();
+});
+
+it('edits an existing expert in place, shows a save error, and preserves the chat', async () => {
+  const mock = currentApiMock();
+  let roster = friends.slice();
+  mock.override('expertFriends.list', async () => roster);
+  mock.override('expertFriends.update', async (_workspaceId, _id, input) => {
+    if (input.name === '验收') throw new Error('An expert friend with this name already exists.');
+    roster = [{ ...roster[0], ...input }, roster[1]];
+    return roster[0];
+  });
+  mock.override('agentSession.historyRange', async () => ({
+    messages: [{ id: 'old-message', role: 'assistant', parts: [{ kind: 'text', text: '原对话记录' }], ts: 100 }],
+    before: 0, total: 1, hasEarlier: false, busy: false, mode: 'standard'
+  }));
+  render(workbench('alpha'));
+  fireEvent.click(screen.getByRole('button', { name: '专家朋友' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^前端/ }));
+  const existing = within(screen.getByRole('dialog', { name: '前端' }));
+  expect(await existing.findByText('原对话记录')).toBeTruthy();
+  fireEvent.click(existing.getByRole('button', { name: '编辑专家资料' }));
+  const editor = within(screen.getByRole('dialog', { name: '编辑专家资料' }));
+  expect(editor.getByRole('option', { name: '像素' }).getAttribute('aria-selected')).toBe('true');
+  const name = editor.getByRole('textbox', { name: '名称' });
+  const save = editor.getByRole('button', { name: /^保存$/ });
+  expect(name).toHaveProperty('value', '前端');
+  fireEvent.change(name, { target: { value: '验收' } });
+  fireEvent.click(save);
+  expect((await editor.findByRole('alert')).textContent).toContain('already exists');
+  fireEvent.change(name, { target: { value: '前端交互' } });
+  fireEvent.click(editor.getByRole('option', { name: '量子' }));
+  fireEvent.click(save);
+  const renamed = await screen.findByRole('dialog', { name: '前端交互' });
+  expect(within(renamed).getByText('原对话记录')).toBeTruthy();
+  expect(mock.mockOf('expertFriends.update')).toHaveBeenLastCalledWith('alpha', 'ui-1', {
+    name: '前端交互', specialty: '菜单', avatarId: 'quantum'
+  });
 });

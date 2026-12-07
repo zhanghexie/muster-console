@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-test('people chat with the selected expert while work stays in its own session', async ({}, info) => {
+test('people manage and chat with experts while the scheduler delegates and deletes through confirmation', async ({}, info) => {
   const project = path.resolve(__dirname, '../..');
   const workspaceId = 'expert-test';
   const workspace = path.join(info.outputDir, 'workspace');
@@ -25,6 +25,8 @@ test('people chat with the selected expert while work stays in its own session',
   let workerSessionIdFromRunNow: string | undefined;
   let takeoverRequested = false;
   let pauseRequested = false;
+  let disposableId = '';
+  const deletionRequests = new Set<string>();
   const flavor: Record<string, string[]> = {};
   const server = http.createServer(async (req, res) => {
     if (!req.url?.endsWith('/chat/completions')) { res.writeHead(404).end(); return; }
@@ -61,6 +63,12 @@ test('people chat with the selected expert while work stays in its own session',
       } else if (latest.includes('PAUSE_SECOND_EXPERT') && otherExpertId && !pauseRequested) {
         pauseRequested = true;
         tool = { name: 'host_experts_run', args: { action: 'setState', params: { expertId: otherExpertId, state: 'paused' } } };
+      } else {
+        const request = latest.match(/DELETE_DISPOSABLE_[12]/)?.[0];
+        if (request && disposableId && !deletionRequests.has(request)) {
+          deletionRequests.add(request);
+          tool = { name: 'host_experts_run', args: { action: 'delete', params: { expertId: disposableId } } };
+        }
       }
     } else if (tools.includes('host_experts_status')) {
       flavor.expert = tools;
@@ -89,6 +97,7 @@ test('people chat with the selected expert while work stays in its own session',
           break;
         }
         case 6: tool = { name: 'host_experts_status', args: { phase: 'completed', text: '定时 Worker 已向专家回信。' } }; break;
+        case 7: reply = '定时巡检已完成，可以查看回信。'; break;
       }
     } else if (latest.includes('TIMER_WORKER_FIXTURE') && !workerAskedToReply) {
       flavor.worker = tools;
@@ -133,10 +142,19 @@ test('people chat with the selected expert while work stays in its own session',
     const trigger = page.getByRole('button', { name: '专家朋友' });
     const requestsBeforeViewing = calls;
     await trigger.hover();
-    await page.getByRole('button', { name: /验收专家 · 兼容性验收/ }).click();
+    const list = page.getByRole('toolbar', { name: '切换专家朋友' });
+    const first = list.getByRole('button', { name: /界面专家 · 菜单和表头/ });
+    const second = list.getByRole('button', { name: /验收专家 · 兼容性验收/ });
+    await expect(first).toHaveText('界面专家');
+    await expect(second).toHaveText('验收专家');
+    expect((await first.boundingBox())!.y).toBeLessThan((await second.boundingBox())!.y);
+    await second.click();
     const qa = page.getByRole('dialog', { name: '验收专家' });
     await expect(qa.getByRole('textbox')).toBeEditable();
-    await page.getByRole('button', { name: /界面专家 · 菜单和表头/ }).click();
+    await trigger.press('ArrowDown');
+    await expect(second).toBeFocused();
+    await page.locator('.agent-float-panel').filter({ has: trigger }).screenshot({ path: info.outputPath('expert-roster-dark.png') });
+    await first.click();
     const ui = page.getByRole('dialog', { name: '界面专家' });
     const editor = ui.getByRole('textbox');
     await expect(editor).toBeEditable();
@@ -180,7 +198,9 @@ test('people chat with the selected expert while work stays in its own session',
     expect(flavor.expert).toContain('host_automations_run');
     expect(flavor.expert).not.toContain('host_experts_run');
     expect(flavor.worker).not.toContain('host_automations_run');
-    await expect(page.getByRole('dialog', { name: '界面专家' }).getByText('定时 Worker 已向专家回信。', { exact: true })).toBeVisible();
+    expect(details.expert.assignment?.report?.text).toBe('定时 Worker 已向专家回信。');
+    await expect(ui.locator('.chat-list').getByText('定时巡检已完成，可以查看回信。', { exact: true })).toBeVisible();
+    await expect(ui.locator('.expert-friend-summary')).toHaveCount(0);
     await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0];
       window.setMinimumSize(680, 640);
@@ -201,6 +221,52 @@ test('people chat with the selected expert while work stays in its own session',
     const transferred = await page.evaluate(({ ws, id }) => window.api.expertFriends.detail(ws, id), { ws: workspaceId, id: expertId });
     expect(transferred.workers).toEqual([]);
     expect(transferred.automations[0].runs[0].sessionId).toBe(details.workers[0].id);
+
+    await ui.getByRole('button', { name: '编辑专家资料' }).click();
+    const edit = page.getByRole('dialog', { name: '编辑专家资料' });
+    await expect(edit.getByRole('textbox', { name: '名称' })).toBeFocused();
+    await expect(edit.getByRole('textbox', { name: '专长' })).toHaveValue('菜单和表头');
+    await page.screenshot({ path: info.outputPath('expert-editor-light-narrow.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await expect(edit).toBeHidden();
+    await expect(ui.getByRole('button', { name: '编辑专家资料' })).toBeFocused();
+    await ui.getByRole('button', { name: '编辑专家资料' }).click();
+    await edit.getByRole('textbox', { name: '名称' }).fill('界面与交互专家');
+    await edit.getByRole('option', { name: '罗盘' }).click();
+    await edit.getByRole('button', { name: '保存', exact: true }).click();
+    const renamed = page.getByRole('dialog', { name: '界面与交互专家' });
+    await expect(renamed.locator('.chat-list').getByText('定时巡检已完成，可以查看回信。')).toBeVisible();
+    expect((await roster())[0]).toMatchObject({ id: expertId, name: '界面与交互专家', avatarId: 'compass', functions: ['菜单', '头像'] });
+
+    await trigger.click();
+    await list.getByRole('button', { name: '新建专家' }).click();
+    const create = page.getByRole('dialog', { name: '新建专家' });
+    const noModelCalls = calls;
+    await create.getByRole('textbox', { name: '名称' }).fill('手工创建验收专家');
+    await create.getByRole('textbox', { name: '专长' }).fill('测试资料表单');
+    await create.getByRole('option', { name: '榫卯' }).click();
+    await create.getByRole('button', { name: '创建', exact: true }).click();
+    const disposable = page.getByRole('dialog', { name: '手工创建验收专家' });
+    await expect(disposable.getByRole('textbox')).toBeEditable();
+    const created = (await roster()).find(expert => expert.name === '手工创建验收专家');
+    expect(created?.avatarId).toBe('joinery');
+    disposableId = created!.id;
+    expect(calls).toBe(noModelCalls);
+
+    const confirm = page.getByRole('dialog', { name: '永久删除会话' });
+    await page.evaluate(ws => window.api.chat.send('DELETE_DISPOSABLE_1', ws), workspaceId);
+    await expect(confirm.getByText(`手工创建验收专家 (${disposableId})`)).toBeVisible();
+    await confirm.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(confirm).toBeHidden();
+    await expect.poll(() => page.evaluate(async ws => (await window.api.chat.state(ws)).busy, workspaceId)).toBe(false);
+    expect((await roster()).map(expert => expert.id)).toContain(disposableId);
+    await expect(disposable.getByRole('textbox')).toBeEditable();
+
+    await page.evaluate(ws => window.api.chat.send('DELETE_DISPOSABLE_2', ws), workspaceId);
+    await expect(confirm.getByText(`手工创建验收专家 (${disposableId})`)).toBeVisible();
+    await confirm.getByRole('button', { name: '确认执行' }).click();
+    await expect.poll(async () => (await roster()).map(expert => expert.id)).toEqual([expertId, otherExpertId]);
+    await expect(disposable).toBeHidden();
   } finally {
     await app?.close().catch(() => {});
     server.closeAllConnections();

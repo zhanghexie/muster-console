@@ -642,12 +642,28 @@ export class SessionsService {
     return this.deleteSessions(ids, initiatedBy, options, undefined, signal);
   }
 
-  private async deleteSessions(ids: string[], initiatedBy: 'human' | 'agent', options?: SessionDeleteOptions, archiveWorkspaceId?: string, signal?: AbortSignal): Promise<void> {
+  async deleteExpertPermanently(id: string, workspaceId: string, validateOwnership: () => void, signal?: AbortSignal): Promise<void> {
+    const validateExpert = () => {
+      const row = this.peek(id);
+      if (!row?.expertFriend || row.workspaceId !== workspaceId || row.type !== 'terminal') {
+        throw new Error('Expert friend not found in this workspace.');
+      }
+      validateOwnership();
+      if (sessionSubtreePostOrder(this.sessions, id).length !== 1) {
+        throw new Error('Take over this expert’s Workers before deleting it.');
+      }
+    };
+    return this.deleteSessions([id], 'agent', undefined, undefined, signal, validateExpert);
+  }
+
+  private async deleteSessions(ids: string[], initiatedBy: 'human' | 'agent', options?: SessionDeleteOptions, archiveWorkspaceId?: string,
+    signal?: AbortSignal, validateExpert?: () => void): Promise<void> {
     const targets = [...new Set(ids)];
     if (archiveWorkspaceId) this.archiveDeleteTarget(targets[0], archiveWorkspaceId);
+    validateExpert?.();
     for (const id of targets) {
       const row = this.get(id);
-      if (!row || (!row.archived && !archiveWorkspaceId) || row.type === 'scheduled') throw new Error('Only archived work sessions can be permanently deleted');
+      if (!row || (!row.archived && !archiveWorkspaceId && !validateExpert) || row.type === 'scheduled') throw new Error('Only archived work sessions can be permanently deleted');
     }
     const workspaceId = this.get(targets[0])?.workspaceId;
     if (!workspaceId || targets.some(id => this.get(id)?.workspaceId !== workspaceId)) throw new Error('Deletion must target one workspace');
@@ -658,7 +674,7 @@ export class SessionsService {
       signal?.throwIfAborted();
       const callerWorkspace = currentAgentWorkspaceId();
       if (callerWorkspace && callerWorkspace !== workspaceId) throw new Error('Deletion must target the caller’s workspace');
-      const preview = () => targets.map(id => this.buildDeletePreview(id));
+      const preview = () => targets.map(id => this.buildDeletePreview(id, !!validateExpert));
       const before = preview();
       const rows = targets.flatMap(id => sessionSubtreePostOrder(this.sessions, id));
       if (rows.some(row => (row.workspaceId ?? this.resolveWorkspaceId(row.cwd)) !== workspaceId || row.type === 'scheduled')) {
@@ -668,7 +684,9 @@ export class SessionsService {
       const accepted = await this.operationConfirmation?.(t('永久删除会话'), names.join('\n'), signal);
       signal?.throwIfAborted();
       if (!accepted) throw new Error(t('未确认永久删除会话。'));
-      if (preview().some((item, index) => item.fingerprint !== before[index].fingerprint)) {
+      validateExpert?.();
+      if (preview().some((item, index) => item.fingerprint !== before[index].fingerprint ||
+        (validateExpert && item.name !== before[index].name))) {
         throw new Error(t('会话状态已变化，请重新扫描。'));
       }
     }
@@ -757,6 +775,7 @@ export class SessionsService {
           await this.syncNativeHistory(row, 'delete', target);
         }
         assertSameSubtree();
+        validateExpert?.();
         if (options?.keepWorktrees) await this.deleteKeepingWorktrees(rows, assertSameSubtree);
         else this.close(id);
       } finally {

@@ -7,11 +7,12 @@ vi.mock('../../../src/main/metaAgent/messageStore', async importOriginal => ({
   readAgentMessageBody: vi.fn()
 }));
 
-import { assignExpertFriend, createExpertFriend, getExpertFriend, requireExpertScheduler, reportExpertStatus,
+import { assignExpertFriend, createExpertFriend, editExpertFriend, getExpertFriend, requireExpertScheduler, reportExpertStatus,
   setExpertFriendState, takeOverExpertWorker } from '../../../src/main/expertFriends';
 import { authorizeExpertTool } from '../../../src/main/expertFriendPolicy';
 import { servicesHost } from '../../../src/main/capabilities/hosts/services';
 import { sessionsHost } from '../../../src/main/capabilities/hosts/sessions';
+import { expertsHost } from '../../../src/main/capabilities/hosts/experts';
 import { ACTOR_SESSION_ID_ARG } from '../../../src/main/capabilities/hosts/actors';
 import { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } from '../../../src/main/agent/agentScope';
 import { deliverAgentMessage, readAgentLedgerFor } from '../../../src/main/messages/deliver';
@@ -37,15 +38,20 @@ function fixture() {
       listByWorkspace: (workspaceId: string) => rows.filter(row => row.workspaceId === workspaceId && !row.expertFriend),
       isChatRuntime: () => true,
       takeOverExpertWorker: vi.fn(),
+      deleteExpertPermanently: vi.fn(async (id: string, _workspaceId: string, validate: () => void) => {
+        validate();
+        rows.splice(rows.findIndex(row => row.id === id), 1);
+      }),
       createTerminal: async (options: Partial<SessionMeta>) => {
         const row = { ...options, id: String(rows.length + 1), name: options.name!, type: 'terminal', createdAt: Date.now(), sourceRoot: root } as SessionMeta;
         rows.push(row);
         return row;
       },
-      updateExpertFriend: async (id: string, expected: SessionMeta['expertFriend'], next: SessionMeta['expertFriend']) => {
+      updateExpertFriend: async (id: string, expected: SessionMeta['expertFriend'], next: SessionMeta['expertFriend'], name?: string) => {
         const current = rows.find(row => row.id === id)!;
         if (current.expertFriend !== expected) throw new Error('stale profile');
         current.expertFriend = next;
+        if (name !== undefined) current.name = name;
         return current;
       }
     },
@@ -72,6 +78,43 @@ describe('Expert Friends host boundaries', () => {
     await expect(createExpertFriend(ctx, 'beta', { name: 'Other workspace', specialty: 'Fixture' })).resolves.toMatchObject({ workspaceId: 'beta' });
     await setExpertFriendState(ctx, getExpertFriend(ctx, 'alpha', created[0].id), 'archived');
     await expect(createExpertFriend(ctx, 'alpha', { name: 'Replacement', specialty: 'Fixture' })).resolves.toMatchObject({ name: 'Replacement', state: 'active' });
+  });
+
+  it('validates explicitly selected avatars and edits only the supplied profile fields', async () => {
+    const { ctx } = fixture();
+    await expect(createExpertFriend(ctx, 'alpha', {
+      name: 'Invalid', specialty: 'Fixture', avatarId: 'not-an-avatar' as 'pixel'
+    })).rejects.toThrow('built-in expert avatar');
+    const initial = await createExpertFriend(ctx, 'alpha', {
+      name: '架构专家', specialty: '工程', avatarId: 'joinery', functions: ['编排'], references: ['docs/README.md']
+    });
+    expect(initial.avatarId).toBe('joinery');
+    const edited = await editExpertFriend(ctx, getExpertFriend(ctx, 'alpha', initial.id), { name: '工程专家', avatarId: 'rivet' });
+    expect(edited).toMatchObject({
+      id: initial.id, name: '工程专家', specialty: '工程', avatarId: 'rivet', functions: ['编排'], references: ['docs/README.md']
+    });
+  });
+
+  it('only deletes the workspace scheduler’s expert and protects its existing Workers and timers', async () => {
+    const { ctx, rows } = fixture();
+    const target = await createExpertFriend(ctx, 'alpha', { name: '临时验收', specialty: '测试' });
+    const params = { expertId: target.id };
+    await expect(runAsAgentSession(target.id, async () => expertsHost['experts.delete'](ctx, params)))
+      .rejects.toThrow('Only the workspace scheduler');
+    await expect(runAsAgentWorkspace('beta', () => runAsSchedulerTool(async () => expertsHost['experts.delete'](ctx, params))))
+      .rejects.toThrow('not found in this workspace');
+    expect(ctx.sessions.deleteExpertPermanently).not.toHaveBeenCalled();
+    const remove = () => runAsAgentWorkspace('alpha', () => runAsSchedulerTool(async () => expertsHost['experts.delete'](ctx, params)));
+    rows.push({ id: 'settled-worker', name: 'Worker', type: 'terminal', createdAt: 0, workspaceId: 'alpha',
+      parentSessionId: target.id, archived: true });
+    await expect(remove()).rejects.toThrow('Take over');
+    rows[1].parentSessionId = undefined;
+    vi.mocked(ctx.tasks.list).mockReturnValueOnce([{
+      id: 'old-timer', workspaceId: 'alpha', expertSessionId: target.id, enabled: false
+    } as ReturnType<AppContext['tasks']['list']>[number]]);
+    await expect(remove()).rejects.toThrow('Take over');
+    await expect(remove()).resolves.toEqual({ expertId: target.id, deleted: true });
+    expect(rows.map(row => row.id)).toEqual(['settled-worker']);
   });
 
   it('deduplicates an assignment retry and reports verified completion with the same semantic receipt', async () => {

@@ -1,4 +1,4 @@
-import { assignExpertFriend, createExpertFriend, editExpertFriend, getExpertFriend, getExpertWorker, listExpertFriends,
+import { assignExpertFriend, createExpertFriend, deleteExpertFriend, editExpertFriend, getExpertFriend, getExpertWorker, listExpertFriends,
   recordsForExpert, reportExpertStatus, requireExpertCaller, requireExpertScheduler, setExpertFriendState, takeOverExpertWorker } from '../../expertFriends';
 import type { AppContext } from '../../context';
 import type { ExpertAssignmentPhase, ExpertFriendState } from '../../../shared/expertFriends';
@@ -23,6 +23,8 @@ export const expertsHost = {
     assignExpertFriend(ctx, schedulerTarget(ctx, args.expertId), { ...args, instructions: args.instructions ?? '' }),
   'experts.setState': (ctx: AppContext, args: { expertId: string; state: ExpertFriendState }) =>
     setExpertFriendState(ctx, schedulerTarget(ctx, args.expertId), args.state),
+  'experts.delete': (ctx: AppContext, args: { expertId: string }, invocation?: { signal?: AbortSignal }) =>
+    deleteExpertFriend(ctx, schedulerTarget(ctx, args.expertId), invocation?.signal),
   'experts.takeOver': async (ctx: AppContext, args: { expertId: string; target: 'worker' | 'automation'; id: string }) => {
     const expert = schedulerTarget(ctx, args.expertId);
     if (args.target === 'worker') return takeOverExpertWorker(ctx, expert, args.id);

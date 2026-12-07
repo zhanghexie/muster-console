@@ -1126,10 +1126,9 @@ function AgentFloatInner({
                       <path d="M6.2 4A3 3 0 0 1 7 7m-4.2 2.3A3 3 0 0 1 6 10m-2.7 6.8A3 3 0 0 0 7 15m1.5 5.3A3 3 0 0 1 9 17m8.8-13A3 3 0 0 0 17 7m4.2 2.3A3 3 0 0 0 18 10m2.7 6.8A3 3 0 0 1 17 15m-1.5 5.3A3 3 0 0 0 15 17" />
                     </svg>
                   </button>
-                  <ExpertFriendsPicker view={expertView} onSelect={id => {
+                  <ExpertFriendsPicker view={expertView} onOpen={() => {
                     closeMemorySheet();
                     phone.controller.close();
-                    expertView.select(id);
                   }} />
                   </div>
                   <SchedulerIdentity workspace={shownWs} />
