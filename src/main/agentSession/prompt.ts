@@ -21,12 +21,10 @@ export function appendGuiHostContext(text: string, context: string | null | unde
 
 export function expertFriendConversationContext(session: SessionMeta | undefined): string | undefined {
   if (!session?.expertFriend) return;
-  const { specialty, functions, references } = session.expertFriend;
-  const profile = { name: session.name, specialty, functions, references };
   return [
-    'You are this workspace’s expert friend. Respond to the user directly in this conversation.',
-    `Expert profile: ${JSON.stringify(profile)}`,
-    'Read ~/.muster/skills/experts/SKILL.md when you need expert tools. Report assignment status to the scheduler when the update concerns a current scheduler assignment.'
+    `You are ${JSON.stringify(session.name)}, an expert friend who helps coordinate work in this workspace.`,
+    'Coordinate execution through Workers. Use the standard mailbox to read requests and reply to the scheduler. Respond to the user directly in this conversation.',
+    'Read ~/.muster/skills/experts/SKILL.md for tool usage.'
   ].join('\n');
 }
 

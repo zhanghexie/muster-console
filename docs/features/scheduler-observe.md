@@ -4,7 +4,7 @@ sessions.observe 支持显式 mode=directory/detail：directory 只接受列表�
 
 指定 sessionId 读取身份、进程/运行状态、note/share 摘要和最近已结束回复。scheduler 为调用方工作区调度，orchestrator:<workspaceId> 可明确指定；显式 workspaceId 必须与目标一致。phase 为看板状态，busy/lifecycle 为运行状态：phase=idle 可与 busy=true 并存，busy=null 是未知；busy 与回复状态也独立，回复结束不证明任务成功。缺完成依据的旧历史 status=unknown；PTY 保留 terminalTail，lastReply=null，不能把原始终端尾部当 AI 最终回复。
 
-当前工作区的主调度可在目录中按名称、短 ID 和归档状态查专家朋友，条目附 `expertFriend.specialty` 与 `expertFriend.state`。该工作区的调度及专家本人可读取该专家会话的详情。完整专长资料、当前委派和关联任务由 `host.experts.run` 的 `inspect` 返回。 [专家朋友](expert-friends.md)
+当前工作区的主调度可在目录中按名称、短 ID 和归档状态查专家朋友，条目附 `expertFriend.state`。该工作区的调度及专家本人可读取该专家会话的详情。主调度使用会话 ID 向专家寄信，使用 `host.experts.run` 的 `inspect` 查看所辖 Worker 和定时任务。 [专家朋友](expert-friends.md)
 
 工作流派发的 Worker 在目录和详情中带 `workflow`。`runId` 是实际所属运行，`graphId` 是定义 ID，`nodeId`、`roleId`、`attemptId` 表示派活时的节点、角色和尝试。有界重复的新会话带每轮的尝试 ID。早期会话可能只保存了 `runId`，单会话详情可从保留的图快照补齐可核实的定义、节点和角色。普通子代理仍用 `parentSessionId` 表达会话父子关系。用 `host.workflow.run` 的 `get` 动作查询关联运行及节点产物。显式配置了档位或模型的工作流 Worker 也返回既有 `routing` 回执。[图工作流](workflow-graphs.md)
 

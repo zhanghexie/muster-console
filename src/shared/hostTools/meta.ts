@@ -87,7 +87,6 @@ const STATUS: HostToolMeta[] = [
   def('automations.setEnabled', 'status', 'status', NO_PRESETS),
   def('automations.delete', 'status', 'status', NO_PRESETS),
   def('automations.runNow', 'status', 'status', NO_PRESETS),
-  def('experts.status', 'status', 'status', NO_PRESETS),
   def('experts.workers', 'status', 'status', NO_PRESETS),
   def('sessions.setStatus', 'status', 'status', ALL_PRESETS, SELF),
   def('sessions.rename', 'status', 'status', ALL_PRESETS, SELF),

@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { EXPERT_NAME_LIMIT, EXPERT_SPECIALTY_LIMIT, type ExpertFriendSummary } from '../../../shared/expertFriends';
+import { EXPERT_NAME_LIMIT, type ExpertFriendSummary } from '../../../shared/expertFriends';
 import { getSubagentCharacter, SUBAGENT_CHARACTERS, type SubagentCharacterId } from '../../../shared/subagentCharacters';
 import { AvatarPicker } from '../components/AvatarPicker';
 import { usePresenceValue } from '../components/motion';
@@ -52,7 +52,6 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
   const { t } = useTranslation();
   const { workspaceId, expert } = target;
   const [name, setName] = useState(expert?.name ?? '');
-  const [specialty, setSpecialty] = useState(expert?.specialty ?? '');
   const [avatarId, setAvatarId] = useState(target.avatarId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -61,10 +60,10 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!live || saving.current) return;
-    const input = { name: name.trim(), specialty: specialty.trim(), avatarId };
-    if (!input.name || !input.specialty) {
-      setError(t('请填写专家名称和专长。'));
-      (event.currentTarget.elements.namedItem(input.name ? 'specialty' : 'name') as HTMLInputElement | null)?.focus();
+    const input = { name: name.trim(), avatarId };
+    if (!input.name) {
+      setError(t('请填写专家名称。'));
+      (event.currentTarget.elements.namedItem('name') as HTMLInputElement | null)?.focus();
       return;
     }
     const request = owner.begin();
@@ -91,11 +90,6 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
       {t('名称')}
       <input name="name" autoFocus required maxLength={EXPERT_NAME_LIMIT} value={name} disabled={busy}
         onChange={event => { setName(event.target.value); setError(''); }} />
-    </label>
-    <label className="create-ws-field">
-      {t('专长')}
-      <input name="specialty" required maxLength={EXPERT_SPECIALTY_LIMIT} value={specialty} disabled={busy}
-        onChange={event => { setSpecialty(event.target.value); setError(''); }} />
     </label>
     <fieldset disabled={busy}>
       <legend>{t('头像')}</legend>

@@ -1,7 +1,7 @@
-import { assignExpertFriend, createExpertFriend, deleteExpertFriend, editExpertFriend, getExpertFriend, getExpertWorker, listExpertFriends,
-  recordsForExpert, reportExpertStatus, requireExpertCaller, requireExpertScheduler, setExpertFriendState, takeOverExpertWorker } from '../../expertFriends';
+import { createExpertFriend, deleteExpertFriend, editExpertFriend, getExpertFriend, getExpertWorker, listExpertFriends,
+  recordsForExpert, requireExpertCaller, requireExpertScheduler, setExpertFriendState, takeOverExpertWorker } from '../../expertFriends';
 import type { AppContext } from '../../context';
-import type { ExpertAssignmentPhase, ExpertFriendState } from '../../../shared/expertFriends';
+import type { ExpertFriendState } from '../../../shared/expertFriends';
 import { chatHost } from './chat';
 import { sessionsHost } from './sessions';
 import { observeHost } from '../../sessions/observe';
@@ -15,12 +15,10 @@ export const expertsHost = {
     listExpertFriends(ctx, requireExpertScheduler(), args.includeArchived === true),
   'experts.inspect': (ctx: AppContext, args: { expertId: string }) =>
     recordsForExpert(ctx, schedulerTarget(ctx, args.expertId)),
-  'experts.create': (ctx: AppContext, args: { name: string; specialty: string; functions?: string[]; references?: string[]; rootId?: string }) =>
+  'experts.create': (ctx: AppContext, args: { name: string; rootId?: string }) =>
     createExpertFriend(ctx, requireExpertScheduler(), args),
-  'experts.update': (ctx: AppContext, args: { expertId: string; name?: string; specialty?: string; functions?: string[]; references?: string[] }) =>
+  'experts.update': (ctx: AppContext, args: { expertId: string; name: string }) =>
     editExpertFriend(ctx, schedulerTarget(ctx, args.expertId), args),
-  'experts.assign': (ctx: AppContext, args: { expertId: string; goal: string; acceptance: string; instructions?: string }) =>
-    assignExpertFriend(ctx, schedulerTarget(ctx, args.expertId), { ...args, instructions: args.instructions ?? '' }),
   'experts.setState': (ctx: AppContext, args: { expertId: string; state: ExpertFriendState }) =>
     setExpertFriendState(ctx, schedulerTarget(ctx, args.expertId), args.state),
   'experts.delete': (ctx: AppContext, args: { expertId: string }, invocation?: { signal?: AbortSignal }) =>
@@ -30,8 +28,6 @@ export const expertsHost = {
     if (args.target === 'worker') return takeOverExpertWorker(ctx, expert, args.id);
     return ctx.tasks.takeOverExpertTask(args.id, expert.id, expert.workspaceId);
   },
-  'experts.status': (ctx: AppContext, args: { phase: ExpertAssignmentPhase; text: string }) =>
-    reportExpertStatus(ctx, requireExpertCaller(ctx), args.phase, args.text),
   'experts.workers': async (ctx: AppContext, args: { action: 'list' | 'observe' | 'stop' | 'recover' | 'archive'; workerId?: string }) => {
     const expert = requireExpertCaller(ctx);
     if (args.action === 'list') return recordsForExpert(ctx, expert).workers;

@@ -1,7 +1,7 @@
 import type { AppContext } from './context';
 import { expertCaller, getExpertWorker, requireExpertCaller } from './expertFriends';
 
-export const EXPERT_ONLY_TOOLS = ['experts.status', 'experts.workers', 'automations.run'] as const;
+export const EXPERT_ONLY_TOOLS = ['experts.workers', 'automations.run'] as const;
 
 /** Existing GUI abilities with targets the expert can use under normal host guards. */
 export const EXPERT_GUI_TOOLS = new Set([

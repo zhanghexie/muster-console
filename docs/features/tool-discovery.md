@@ -59,7 +59,7 @@ GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目�
 
 - **Worker 常驻项**按 preset 求交：会话通信、状态、intent、观察与事件、记忆、智能界面、摘要共享、后台任务、持久执行、`host.browser.run` 和 MCP 中转。`host.ui.suggestReplies` 为 GUI/ACP 当前活动回合及存活的 PTY Agent 会话提供建议草稿，身份绑定可信调用者；ACP 提供宿主记忆工具，智能界面仍由各 preset 区分。可用提问通道由 `host.ask` 表达。
 - **调度常驻项**包含核心协作、问卷/验收/合入/终端、会话编排与状态、观察与事件、记忆、智能界面、建议回复、策略、UI 问询、网关、应用、事件审核、intent、域级 run 入口及 MCP 中转。
-- **专家朋友**由调度的 `host.experts.run` 管理，`delete` 动作经工作台确认永久删除本区专家。专家的可信 GUI 会话可调用 `host.experts.status`、`host.experts.workers` 和受所有权约束的 `host.automations.run`。实际动作继续由宿主按会话和工作区核验。 [专家朋友](expert-friends.md#调度与权限)
+- **专家朋友**由调度的 `host.experts.run` 管理，`delete` 动作经工作台确认永久删除本区专家。调度和专家通过 `host.mail.send` 与 `host.mail.read` 沟通。专家通过现有工具派 Worker，并可调用 `host.experts.workers` 和受所有权约束的 `host.automations.run`。实际动作由宿主按会话和工作区核验。 [专家朋友](expert-friends.md#调度与权限)
 - 常驻清单只改变披露，仍与当前角色、模式和回合允许范围取交集。**不变量（test/tool-discovery.mjs 守卫）：preset 可见面 ⊆ Worker 常驻清单；调度清单每一项都有 catalog 定义且非 schedulerHidden**——新增工具必须同时进清单，否则不可达。
 - **调度应用**：`host.apps.run` 管理内置与自制 App 的登记、查询及命令调用，使用独立共享 App 合同，不经 runFactory 动作展开；用法位于 `~/.muster/skills/apps/SKILL.md`，该技能纳入宿主供给清单。见 [调度手机应用](agent-apps.md)。
 - **轮次审阅登记**：`host.turnChanges.trackFiles` 对交互式调度和 GUI/ACP Worker 投递；调用者身份由宿主绑定，`begin`/`complete` 只采集当前回合的授权文件，不授予写权限。完整用法在 `~/.muster/skills/turn-changes/SKILL.md`；纯 PTY 无轮次 tracker，不投递。见 [轮次文件改动](turn-checkpoint.md)。

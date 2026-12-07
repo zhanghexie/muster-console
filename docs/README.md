@@ -12,7 +12,7 @@
 - **工具入口**：[宿主工具面：常驻直调+域级 run](features/tool-discovery.md)（常驻清单与域级技能文档） · [GitHub Agent 工具](features/pr-loop.md#agent-调用) · [桌面控制基础设施（开发中）](features/desktop-control.md) · [反馈收集与逐条审核](features/feedback.md)
 - **会话通信**：[邮箱与宿主唤醒](features/session-mailbox.md)（持久寄信、批量正文、游标续收、打断读信与已读回执） · [会话续接与抢占投递](features/resume-wait.md)（一次性条件、回合边界、抢占与至少一次重投）
 - **子代理**：[职业角色与头像](features/subagent-characters.md)（24 个内置头像、宿主轮选、汇报身份）
-- **专家朋友**：[专家朋友](features/expert-friends.md)（按专长委派、所辖 Worker 和定时任务、头像切换）
+- **专家朋友**：[专家朋友](features/expert-friends.md)（邮箱协作、派 Worker、管理定时任务、头像切换）
 - **首次使用与工作区**：[首次设置](features/first-run.md)（本机工具、模型、首个工作区和会话、工作台导览） · [工作区管理](features/workspaces.md)（推荐目录、关闭到零工作区、多文件夹） · [分类图标](features/workspace-icons.md)（36 个软件/游戏透明预设）
 
 - **布局与工作台**：[虚拟屏](features/virtual-screen.md) · [专注模式](features/focus-mode.md) · [中央区分屏](features/center-split.md)（Windows 式 Snap、最多三格、网页式整屏显示、扩展 iframe） · [会话栏折叠](features/sessions-dock.md) · [面板栈](features/panel-history.md) · [UI 状态持久化](features/ui-state-persistence.md) · [命令面板](features/command-palette.md) · [统一搜索条](features/search-bar.md) · [快捷键](features/keybindings.md) · [菜单与悬浮提示](features/menus-and-tooltips.md) · [系统托盘](features/tray.md)
@@ -98,7 +98,7 @@
 | [features/intelligent-ui.md](features/intelligent-ui.md) | **智能界面（生成式交互 UI）**：统一 `ui.render` HTML 创作入口与 20 个公共组件；离线 D3/Three.js（含 OrbitControls）；声明式计算与定位诊断、分页/虚拟表、日期/级联/树/本地文件导入、步骤/清单、分段选择；GUI 自然高度/主动折叠、CLI 自动打开会话专属 UI 聚合页、共享状态与受控动作、模型公开选择、主题字体同步；旧九型模板已移除 |
 | [features/chat-message-avatar.md](features/chat-message-avatar.md) | **会话消息头像**：调度回复使用工作区图标，用户使用自选头像，宿主用方印，跨会话代理用职业头像。支持连续省略和悬浮发送者名 |
 | [features/subagent-characters.md](features/subagent-characters.md) | **子代理职业角色**：24 张内置头像与名字、宿主轮选分配、创建命名、职业身份及旧汇报历史快照；新通信走宿主邮箱 |
-| [features/expert-friends.md](features/expert-friends.md) | **专家朋友**：独立会话、功能委派、所辖 Worker 和定时任务，竖排名册和资料编辑 |
+| [features/expert-friends.md](features/expert-friends.md) | **专家朋友**：独立会话、邮箱协作、所辖 Worker 和定时任务，竖排名册和资料编辑 |
 | [features/gui-worker-session.md](features/gui-worker-session.md) | **GUI Worker 会话**：chat surface runtime（Pi/Claude/**Codex（GUI）**/**ACP**，Cursor 走 ACP；DSH 已移除）；AgentSessionHost + driver 合同、权限与审批、路径点击、打包及鉴权探测；Codex 输出帧限额与图片投影（`image_generation` 的 `savedPath` 在工具卡内联缩略图 + 点击大图；主进程只放行 `generated_images` 根内 realpath 归一的真实图片） |
 | [features/agent-runtime-registration.md](features/agent-runtime-registration.md) | **内置 Runtime 与 Harness 接入**：产品目录、内置 CLI 脚本、GUI Driver、ACP 预设与预检 |
 | [features/qwen-code.md](features/qwen-code.md) | **Qwen Code 接入**：Qwen CLI/ACP、模型与审批选项、Skills 目录和 `~/.qwen/settings.json` MCP 管理 |

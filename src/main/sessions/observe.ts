@@ -101,7 +101,7 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     const routing = s.workerRouting ? workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) : subagentLaunchReceipt(s, chat);
     const expert = s.expertFriend;
     return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy),
-      ...(expert ? { expertFriend: { specialty: expert.specialty, state: expert.state }, archived: expert.state === 'archived' } : {}),
+      ...(expert ? { expertFriend: { state: expert.state }, archived: expert.state === 'archived' } : {}),
       activeTurnMs: turn.activeTurnMs,
       ...(workflow ? { workflow } : {}),
       ...(routing ? { routing } : {}),

@@ -23,9 +23,9 @@ afterAll(() => {
 });
 
 const friends: ExpertFriendSummary[] = [
-  { id: 'ui-1', workspaceId: 'alpha', name: '前端', specialty: '菜单', functions: ['顶栏'], references: [],
+  { id: 'ui-1', workspaceId: 'alpha', name: '前端',
     createdAt: 1, avatarId: 'pixel', state: 'active' },
-  { id: 'test-1', workspaceId: 'alpha', name: '验收', specialty: '三端测试', functions: [], references: [],
+  { id: 'test-1', workspaceId: 'alpha', name: '验收',
     createdAt: 2, avatarId: 'bubble', state: 'paused' }
 ];
 
@@ -166,13 +166,13 @@ it('creates an expert with a selected built-in avatar and opens the new conversa
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
   const editor = within(screen.getByRole('dialog', { name: '新建专家' }));
   expect(editor.getByRole('textbox', { name: '名称' })).toHaveProperty('required', true);
+  expect(editor.queryByRole('textbox', { name: '专长' })).toBeNull();
   fireEvent.change(editor.getByRole('textbox', { name: '名称' }), { target: { value: ' 系统设计 ' } });
-  fireEvent.change(editor.getByRole('textbox', { name: '专长' }), { target: { value: '架构' } });
   fireEvent.click(editor.getByRole('option', { name: '榫卯' }));
   fireEvent.click(editor.getByRole('button', { name: /^创建$/ }));
   expect(await screen.findByRole('dialog', { name: '系统设计' })).toBeTruthy();
   expect(mock.mockOf('expertFriends.create')).toHaveBeenCalledExactlyOnceWith('alpha', {
-    name: '系统设计', specialty: '架构', avatarId: 'joinery'
+    name: '系统设计', avatarId: 'joinery'
   });
   expect(mock.mockOf('agentSession.send')).not.toHaveBeenCalled();
 });
@@ -210,6 +210,6 @@ it('edits an existing expert in place, shows a save error, and preserves the cha
   const renamed = await screen.findByRole('dialog', { name: '前端交互' });
   expect(within(renamed).getByText('原对话记录')).toBeTruthy();
   expect(mock.mockOf('expertFriends.update')).toHaveBeenLastCalledWith('alpha', 'ui-1', {
-    name: '前端交互', specialty: '菜单', avatarId: 'quantum'
+    name: '前端交互', avatarId: 'quantum'
   });
 });

@@ -1,5 +1,5 @@
-import { randomInt, randomUUID, createHash } from 'node:crypto';
-import { EXPERT_NAME_LIMIT, EXPERT_SPECIALTY_LIMIT, MAX_EXPERT_FRIENDS, type ExpertAssignment, type ExpertFriendDetails,
+import { randomInt } from 'node:crypto';
+import { EXPERT_NAME_LIMIT, MAX_EXPERT_FRIENDS, type ExpertFriendDetails,
   type ExpertFriendProfile, type ExpertFriendProfileInput, type ExpertFriendState, type ExpertFriendSummary } from '../shared/expertFriends';
 import { getSubagentCharacter, SUBAGENT_CHARACTERS } from '../shared/subagentCharacters';
 import type { SessionMeta } from '../shared/types';
@@ -44,7 +44,8 @@ export function getExpertFriend(ctx: Pick<AppContext, 'sessions'>, workspaceId: 
 }
 
 function summarize(session: ExpertSession): ExpertFriendSummary {
-  return { ...structuredClone(session.expertFriend), id: session.id, workspaceId: session.workspaceId,
+  const { avatarId, state } = session.expertFriend;
+  return { avatarId, state, id: session.id, workspaceId: session.workspaceId,
     name: session.name, createdAt: session.createdAt, runtimeId: session.runtime, cwd: session.cwd };
 }
 
@@ -67,7 +68,6 @@ export function recordsForExpert(ctx: AppContext, expert: ExpertSession): Expert
   };
 }
 
-type ProfileInput = ExpertFriendProfileInput & { functions?: string[]; references?: string[] };
 const rosterWrites = new WeakMap<AppContext['sessions'], Map<string, Promise<unknown>>>();
 
 async function writeExpertRoster<T>(ctx: AppContext, workspaceId: string, write: () => Promise<T>): Promise<T> {
@@ -79,23 +79,20 @@ async function writeExpertRoster<T>(ctx: AppContext, workspaceId: string, write:
   finally { if (queues.get(workspaceId) === pending) queues.delete(workspaceId); }
 }
 
-function validateExpertProfile(name: string, specialty: string, avatarId?: string): void {
-  if (!name || !specialty) throw new Error('Provide a name and specialty for the expert friend.');
-  if (name.length > EXPERT_NAME_LIMIT || specialty.length > EXPERT_SPECIALTY_LIMIT) {
-    throw new Error(`Use at most ${EXPERT_NAME_LIMIT} characters for the name and ${EXPERT_SPECIALTY_LIMIT} for the specialty.`);
-  }
+function validateExpertProfile(name: string, avatarId?: string): void {
+  if (!name) throw new Error('Provide a name for the expert friend.');
+  if (name.length > EXPERT_NAME_LIMIT) throw new Error(`Use at most ${EXPERT_NAME_LIMIT} characters for the name.`);
   if (avatarId !== undefined && !getSubagentCharacter(avatarId)) throw new Error('Choose a built-in expert avatar.');
 }
 
-export function createExpertFriend(ctx: AppContext, workspaceId: string, input: ProfileInput & { rootId?: string }): Promise<ExpertFriendSummary> {
+export function createExpertFriend(ctx: AppContext, workspaceId: string, input: ExpertFriendProfileInput & { rootId?: string }): Promise<ExpertFriendSummary> {
   return writeExpertRoster(ctx, workspaceId, async () => {
     const roster = listExpertFriends(ctx, workspaceId);
     const name = input.name.trim();
-    const specialty = input.specialty.trim();
-    validateExpertProfile(name, specialty, input.avatarId);
+    validateExpertProfile(name, input.avatarId);
     const existing = roster.find(expert => expert.name.toLowerCase() === name.toLowerCase());
     if (existing) {
-      if (existing.specialty === specialty && (input.avatarId === undefined || input.avatarId === existing.avatarId)) return existing;
+      if (input.avatarId === undefined || input.avatarId === existing.avatarId) return existing;
       throw new Error('An expert friend with this name already exists.');
     }
     if (roster.length >= MAX_EXPERT_FRIENDS) throw new Error('当前工作区已有 7 位专家朋友，归档一位后可再创建。');
@@ -106,7 +103,6 @@ export function createExpertFriend(ctx: AppContext, workspaceId: string, input: 
       ? selection.model && { providerId: selection.model.providerId, modelId: selection.model.modelId }
       : ctx.store.loadAgentModels()[workspaceId];
     const expertFriend: ExpertFriendProfile = {
-      specialty, functions: uniqueTexts(input.functions), references: uniqueTexts(input.references),
       avatarId: input.avatarId ?? available[randomInt(available.length)].id, state: 'active'
     };
     const created = await ctx.sessions.createTerminal({
@@ -120,25 +116,18 @@ export function createExpertFriend(ctx: AppContext, workspaceId: string, input: 
   });
 }
 
-function uniqueTexts(values?: string[]): string[] {
-  return [...new Set((values ?? []).map(value => value.trim()).filter(Boolean))];
-}
-
-export function editExpertFriend(ctx: AppContext, { workspaceId, id }: ExpertSession, input: Partial<ProfileInput>): Promise<ExpertFriendSummary> {
+export function editExpertFriend(ctx: AppContext, { workspaceId, id }: ExpertSession, input: ExpertFriendProfileInput): Promise<ExpertFriendSummary> {
   return writeExpertRoster(ctx, workspaceId, async () => {
     const expert = getExpertFriend(ctx, workspaceId, id);
     const current = expert.expertFriend;
     if (current.state === 'archived' || expert.archived) throw new Error('This expert friend has been archived.');
-    const name = input.name?.trim() ?? expert.name;
-    const specialty = input.specialty?.trim() ?? current.specialty;
-    validateExpertProfile(name, specialty, input.avatarId);
+    const name = input.name.trim();
+    validateExpertProfile(name, input.avatarId);
     if (listExpertFriends(ctx, workspaceId).some(other => other.id !== id && other.name.toLowerCase() === name.toLowerCase())) {
       throw new Error('An expert friend with this name already exists.');
     }
     await ctx.sessions.updateExpertFriend(id, current, {
-      ...current, specialty, avatarId: input.avatarId ?? current.avatarId,
-      functions: input.functions ? uniqueTexts(input.functions) : current.functions,
-      references: input.references ? uniqueTexts(input.references) : current.references
+      ...current, avatarId: input.avatarId ?? current.avatarId
     }, name);
     return summarize(getExpertFriend(ctx, workspaceId, id));
   });
@@ -167,15 +156,7 @@ export async function setExpertFriendState(ctx: AppContext, expert: ExpertSessio
         throw new Error('Archive or take over the expert’s Workers and disable or take over its active timers first.');
       }
     }
-    if (state === 'active' && current.assignment && current.assignment.phase !== 'completed') {
-      // Save the continuation while paused so a crash leaves it waiting with the original mail.
-      await deliverAgentMessage(ctx, { from: `orchestrator:${expert.workspaceId}`, to: expert.id,
-        workspaceId: expert.workspaceId, kind: 'handoff',
-        text: `Resume assignment ${current.assignment.id}: ${current.assignment.goal}. Review progress and unread Worker replies before continuing.`,
-        idempotencyKey: `expert-resume:${current.assignment.id}:${current.pausedAt ?? 0}` });
-    }
-    await ctx.sessions.updateExpertFriend(expert.id, current,
-      { ...current, state, pausedAt: state === 'paused' ? Date.now() : undefined });
+    await ctx.sessions.updateExpertFriend(expert.id, current, { ...current, state });
     ctx.tasks.refreshExpertTasks(expert.id);
     if (state === 'active') {
       requestMailboxWake(ctx, expert.id, expert.workspaceId);
@@ -184,67 +165,6 @@ export async function setExpertFriendState(ctx: AppContext, expert: ExpertSessio
     }
   }
   return summarize(getExpertFriend(ctx, expert.workspaceId, expert.id));
-}
-
-type AssignmentInput = Pick<ExpertAssignment, 'goal' | 'acceptance' | 'instructions'>;
-
-export async function assignExpertFriend(ctx: AppContext, expert: ExpertSession, input: AssignmentInput): Promise<unknown> {
-  const current = expert.expertFriend;
-  if (current.state !== 'active') throw new Error('Resume this expert friend before assigning work.');
-  const goal = input.goal.trim();
-  const acceptance = input.acceptance.trim();
-  if (!goal || !acceptance) throw new Error('Provide a goal and completion criteria.');
-  const instructions = input.instructions.trim();
-  const previous = current.assignment;
-  let assignment = previous;
-  if (!previous || previous.phase === 'completed') {
-    assignment = { id: randomUUID(), goal, acceptance, instructions, createdAt: Date.now(), phase: 'working' };
-    await ctx.sessions.updateExpertFriend(expert.id, current, { ...current, assignment });
-  } else if (goal !== previous.goal || acceptance !== previous.acceptance) {
-    throw new Error('This expert already owns an open assignment. Read its status before assigning a different goal.');
-  }
-  if (!assignment) throw new Error('Expert assignment was not recorded.');
-  const metadata = getExpertFriend(ctx, expert.workspaceId, expert.id).expertFriend;
-  const base = instructions === assignment.instructions;
-  const text = base
-    ? [
-        `Expert friend: ${expert.name} · ${metadata.specialty}`,
-        ...(metadata.functions.length ? [`Responsibilities: ${metadata.functions.join(', ')}`] : []),
-        ...(metadata.references.length ? [`References to read as needed: ${metadata.references.join(', ')}`] : []),
-        `Assignment ${assignment.id}: ${goal}`, `Completion criteria: ${acceptance}`,
-        ...(instructions ? [instructions] : []),
-        'Use host.experts.status to report significant progress, waiting, a blocker, or verified completion. Refer to ~/.muster/skills/experts/SKILL.md for the tool contract.'
-      ].join('\n')
-    : `Follow-up for assignment ${assignment.id}: ${instructions}`;
-  const key = base ? assignment.id : `${assignment.id}:${contentKey(instructions)}`;
-  const mail = await deliverAgentMessage(ctx, { from: `orchestrator:${expert.workspaceId}`, to: expert.id,
-    workspaceId: expert.workspaceId, kind: 'handoff', text, idempotencyKey: `expert-assignment:${key}` });
-  return { expertId: expert.id, assignmentId: assignment.id, messageId: mail.messageId, receipt: mail.receipt };
-}
-
-function contentKey(text: string): string {
-  return createHash('sha256').update(text).digest('hex').slice(0, 32);
-}
-
-export async function reportExpertStatus(ctx: AppContext, expert: ExpertSession, phase: ExpertAssignment['phase'], text: string): Promise<unknown> {
-  const current = expert.expertFriend;
-  const assignment = current.assignment;
-  const report = text.trim();
-  if (!assignment || !report) throw new Error('An assignment and a report are required.');
-  if (assignment.phase === 'completed' && (phase !== 'completed' || assignment.report?.text !== report)) {
-    throw new Error('This assignment has already been completed.');
-  }
-  if (assignment.phase !== phase || assignment.report?.text !== report) {
-    await ctx.sessions.updateExpertFriend(expert.id, current, { ...current, assignment: {
-      ...assignment, phase, report: { text: report, at: Date.now() }
-    } });
-  }
-  if (phase === 'waiting') return { assignmentId: assignment.id, phase };
-  const subject = `${expert.name} · ${phase === 'completed' ? '验收结论' : phase === 'blocked' ? '需要处理' : '进展'}`;
-  const mail = await deliverAgentMessage(ctx, { from: expert.id, to: `orchestrator:${expert.workspaceId}`,
-    workspaceId: expert.workspaceId, kind: 'notice', subject, text: report,
-    idempotencyKey: `expert-report:${assignment.id}:${phase}:${contentKey(report)}` });
-  return { assignmentId: assignment.id, phase, messageId: mail.messageId, receipt: mail.receipt };
 }
 
 export function getExpertWorker(ctx: AppContext, expert: ExpertSession, id: string): SessionMeta {
