@@ -147,6 +147,10 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     };
     await send('core baseline marker');
     await settle(message => message?.content === 'Core baseline response' && !!message.finishedAt);
+    expect((await history()).at(-1)).not.toHaveProperty('turnChanges');
+    await expect(panel.getByRole('button', { name: '审阅改动' })).toHaveCount(0);
+    await expect(panel.getByText('Core baseline response')).toBeVisible();
+    await panel.screenshot({ path: info.outputPath('scheduler-without-turn-review.png'), animations: 'disabled' });
     await pick('DeepSeek', 'scheduler-harness-dark.png');
     await expect.poll(() => win.evaluate(id => window.api.chat.context(id), workspaceId))
       .toMatchObject({ harness: { runtimeId: 'acp', acpPresetId: 'deepseek' } });
@@ -155,6 +159,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     for (const input of ['native initial fixture', 'native without resume fixture']) {
       await send(input);
       await settle(message => message?.content === 'Native response with handover read' && !!message.finishedAt);
+      expect((await history()).at(-1)).not.toHaveProperty('turnChanges');
     }
     await send('native pause fixture');
     await expect.poll(() => fs.existsSync(path.join(cwd, 'pause-reached'))).toBe(true);

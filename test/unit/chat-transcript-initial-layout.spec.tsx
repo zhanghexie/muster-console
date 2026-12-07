@@ -57,17 +57,20 @@ describe('首次贴底的真实高度准备', () => {
     const summary = { id: 'snapshot', state: 'ready' as const, warnings: [], files: [
       { path: 'file.ts', kind: 'modified' as const, added: 1, removed: 0, revertible: true }
     ] };
-    const withSnapshot = [...messages, { id: 'review', role: 'assistant' as const, createdAt: 1, content: '完成', turnChanges: summary }];
+    const withSnapshot = [
+      ...messages.map(message => ({ id: message.id, role: message.role, ts: message.createdAt, parts: [{ kind: 'text' as const, text: message.content }] })),
+      { id: 'review', role: 'assistant' as const, ts: 1, parts: [{ kind: 'text' as const, text: '完成' }], turnChanges: summary }
+    ];
     let resolve!: (result: unknown) => void;
     currentApiMock().mockOf('turnChanges.list').mockReturnValue(new Promise(result => { resolve = result; }));
     const snapshot = { messages: withSnapshot, busy: false, queuedCount: 0, queuedItems: [], status: null, mode: null, preset: null };
-    const surface: ChatSurface = { sessionId: 'snapshot-first', caps: { surfaceKind: 'dispatch', draftKey: 'snapshot-first', images: false },
+    const surface: ChatSurface = { sessionId: 'snapshot-first', caps: { surfaceKind: 'gui-session', draftKey: 'snapshot-first', images: false },
       subscribe: () => () => {}, getSnapshot: () => snapshot,
       actions: { send: async () => true, stop: () => {}, clear: async () => {}, retry: () => {}, cancelQueued: () => {} } };
     const view = render(<StoreProvider><ChatSurfaceView surface={surface} findEnabled={false} /></StoreProvider>);
     const list = view.container.querySelector<HTMLElement>('.chat-list')!;
     expect(list.style.visibility).toBe('hidden');
-    await act(async () => { resolve({ ok: true, entries: [{ target: { kind: 'dispatch', id: 'snapshot-first', messageId: 'review' }, summary }] }); });
+    await act(async () => { resolve({ ok: true, entries: [{ target: { kind: 'gui', id: 'snapshot-first', messageId: 'review' }, summary }] }); });
     expect(list.style.visibility).toBe('');
     expect(list.scrollTop).toBe(list.scrollHeight - list.clientHeight);
     view.unmount();

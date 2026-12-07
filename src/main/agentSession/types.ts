@@ -216,6 +216,8 @@ export interface GuiInputAuthority {
 }
 
 export interface GuiDriverConnectInput {
+  /** Host opt-out for connections that do not collect turn file changes. */
+  fileReviewEnabled?: boolean;
   /** Explicit, host-validated creation selections. Never reconstructed from guiMode. */
   nativeConfig?: NativeConfigIntent;
   /** Host-selected default. Drivers may only apply verified native permission values. */

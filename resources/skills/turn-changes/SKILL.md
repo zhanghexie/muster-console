@@ -1,12 +1,12 @@
 ---
 name: turn-changes
 description: Register exact files for the current Muster Console turn's review when edits lack a trusted pre-write hook.
-x-muster-version: 0.1.34.5
+x-muster-version: 0.1.34.6
 ---
 
 # Turn file review
 
-Supported native file tools are captured automatically in built-in Pi and Claude, and observed in Codex, external Pi, ACP, Muse and ZCode. Observation or an engine-reported patch can be incomplete and does not establish safe undo. Use `host.turnChanges.trackFiles` to supplement coverage whenever the target files are known, especially before shell commands, scripts, or tools that may report paths late. The tool is available only in an active GUI or interactive scheduler turn; plain terminal sessions do not have a turn review tracker.
+Supported native file tools are captured automatically in built-in Pi and Claude, and observed in Codex, external Pi, ACP, Muse and ZCode. Observation or an engine-reported patch can be incomplete and does not establish safe undo. Use `host.turnChanges.trackFiles` to supplement coverage whenever the target files are known, especially before shell commands, scripts, or tools that may report paths late. The tool requires an active GUI Worker turn, including ACP chat sessions.
 
 1. Before any write, await `host.turnChanges.trackFiles({action:"begin", paths:["src/a.ts"]})` and keep the returned `captureId`. Paths are exact, relative to the current execution directory. For another writable workspace root, pass its host-provided `rootId` in `begin`; do not use `..`, absolute paths, or globs.
 2. Perform the intended edit or command.

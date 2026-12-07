@@ -238,7 +238,21 @@ describe('终止消息重新编辑（用户消息悬停操作条）', () => {
     fireEvent.click(await screen.findByRole('button', { name: '重新编辑' }));
     expect((await screen.findByRole('button', { name: '回退后继续' }) as HTMLButtonElement).disabled).toBe(false);
   });
-  it('dispatch uses its own workspace identity and switching surfaces cancels an old decision', async () => {
+  it('dispatch can send and re-edit with a legacy snapshot without listing or reverting it', async () => {
+    const { surface, recallSpy } = makeStatefulGuiSurface(stopped(), false, 'dispatch');
+    const send = vi.fn(async () => true); surface.actions.send = send;
+    render(<StoreProvider><ChatSurfaceView surface={surface}/></StoreProvider>);
+    const editor = screen.getByRole('textbox');
+    editor.textContent = '继续任务'; fireEvent.input(editor); fireEvent.keyDown(editor, { key: 'Enter' });
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    fireEvent.click(await screen.findByRole('button', { name: '重新编辑' }));
+    await waitFor(() => expect(recallSpy).toHaveBeenCalledWith('u'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: '审阅改动' })).toBeNull();
+    expect(currentApiMock().mockOf('turnChanges.list')).not.toHaveBeenCalled();
+    expect(currentApiMock().mockOf('turnChanges.revert')).not.toHaveBeenCalled();
+  });
+  it('switching from a GUI turn to dispatch cancels its pending review decision', async () => {
     const original = makeStatefulGuiSurface(stopped()).surface;
     const surface: ChatSurface = { ...original, sessionId: 'dispatch-workspace', caps: { ...original.caps, surfaceKind: 'dispatch' } };
     const proceed = vi.fn();
@@ -246,16 +260,10 @@ describe('终止消息重新编辑（用户消息悬停操作条）', () => {
       const guard = useInterruptedTurnGuard(value, true);
       return <>{guard.dialog}<button onClick={() => void guard.confirm().then(allow => { if (allow) proceed(value.sessionId); })}>send</button></>;
     }
-    const { rerender } = render(<Guard value={surface}/>);
-    const api = currentApiMock(); api.mockOf('turnChanges.revert').mockResolvedValue({ ok: true, restored: ['a.ts'], conflicts: [] });
-    fireEvent.click(screen.getByRole('button', { name: 'send' }));
-    fireEvent.click(await screen.findByRole('button', { name: '回退后继续' }));
-    await waitFor(() => expect(proceed).toHaveBeenCalledWith('dispatch-workspace'));
-    expect(api.mockOf('turnChanges.revert')).toHaveBeenCalledWith({ kind: 'dispatch', id: 'dispatch-workspace', messageId: 'a' });
-    proceed.mockClear();
+    const { rerender } = render(<Guard value={original}/>);
     fireEvent.click(screen.getByRole('button', { name: 'send' }));
     await screen.findByRole('button', { name: '保留改动并继续' });
-    rerender(<Guard value={original}/>);
+    rerender(<Guard value={surface}/>);
     await act(async () => {});
     expect(proceed).not.toHaveBeenCalled();
   });

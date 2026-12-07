@@ -444,7 +444,8 @@ test('real renderer reports its workspace, opens file and Git tabs, and closes a
     const focusedUtilitySnapshot = await query(workspaceId);
     if (!focusedUtilitySnapshot.ok) throw new Error(focusedUtilitySnapshot.error);
     expect(focusedUtilitySnapshot.snapshot.axis.page).toBe('git');
-    const reviewContent: PanelOpenContent = { kind: 'review', owner: { kind: 'dispatch', id: workspaceId }, messageId: 'review-a' };
+    const reviewContent: PanelOpenContent = { kind: 'review', owner: { kind: 'gui', id: workers[0] }, messageId: 'review-a' };
+    expect(await openContent({ ...reviewContent, owner: { kind: 'dispatch', id: workspaceId } })).toMatchObject({ ok: false });
     const review = await openContent(reviewContent);
     expect(review).toMatchObject({ ok: true, existing: false, selected: false });
     if (!review.ok) throw new Error(review.error);

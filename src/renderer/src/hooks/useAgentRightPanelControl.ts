@@ -106,8 +106,7 @@ export function useAgentRightPanelCommands(options: {
       if (!Object.hasOwn(UTILITY_TITLES, content.sel)) return Promise.reject(new Error('Utility is not available'));
       content = { kind: 'utility', sel: content.sel, title: UTILITY_TITLES[content.sel] };
     } else if (content.kind === 'review') {
-      if (!content.owner || !['gui', 'dispatch'].includes(content.owner.kind) || !content.owner.id ||
-          (content.owner.kind === 'dispatch' && content.owner.id !== requestedWorkspace)) return Promise.reject(new Error('Invalid review owner'));
+      if (content.owner?.kind !== 'gui' || !content.owner.id) return Promise.reject(new Error('Invalid review owner'));
     } else if (content.kind === 'git' || content.kind === 'diff') {
       if (!content.repoPath) return Promise.reject(new Error('Agent Git open requires a repository path'));
       if (content.kind === 'diff' && (!content.filePath || typeof content.staged !== 'boolean')) return Promise.reject(new Error('Agent diff open requires a file path and stage'));

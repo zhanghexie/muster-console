@@ -84,7 +84,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 ## 加会话级功能 checklist（改一处、两表面生效）
 
-轮末文件改动共用 `TurnChangesCard`，由两个 binding 的 `getInlineCards().changes` 提供，在唯一 `ChatTranscript` 中挂于 assistant 后、工具折叠之外。文件悬浮预览 Diff、点击在右侧审阅；`ChatSurfaceView` 的 `useInterruptedTurnGuard` 在中断后重新编辑或新发送前统一询问文件回退，选择取消保留草稿与历史。文件恢复走独立 `turnChanges` IPC；范围、快照与活动回合保护见 [turn-checkpoint.md](turn-checkpoint.md)。
+GUI Worker 的轮末文件改动由 GUI binding 的 `getInlineCards().changes` 提供 `TurnChangesCard`，在唯一 `ChatTranscript` 中挂于 assistant 后、工具折叠之外。文件悬浮预览 Diff、点击在右侧审阅；`ChatSurfaceView` 的 `useInterruptedTurnGuard` 在 GUI Worker 中断后重新编辑或新发送前询问文件回退，选择取消保留草稿与历史。文件恢复走独立 `turnChanges` IPC；范围、快照与活动回合保护见 [turn-checkpoint.md](turn-checkpoint.md)。
 
 1. **共同语义** → `ChatSurfaceActions` 加必选方法（或 `ChatSurfaceSnapshot` 加字段）：
    `tsc` 立刻报缺实现的适配器；补齐各用途实现，不能把通用工程动作隐式授予记忆会话。

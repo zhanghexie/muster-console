@@ -75,7 +75,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: 'Core 原生 core_context 查询当前分支、提交分层摘要及分页取回原始证据。src/main/agent/coreContext.ts' },
   { id: 'core.context-management.projection', target: 'both', channel: 'compact', mode: 'conditional', survivesCompact: true,
     note: '已消费的工具文本可摘录。已闭合文本的净收益达到门槛后，随用户请求或在途工具回合推荐具体折叠边界；模型提交摘要后生成前缀或区间检查点。src/main/agent/coreContext.ts' },
-  { id: 'turn-changes.tool-schema', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
+  { id: 'turn-changes.tool-schema', target: 'worker', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '轮次文件登记工具只绑定调用方当前回合；用法指向 turn-changes 技能，显式登记不授予写权限或自动回退资格。src/main/capabilities/catalog/turnChanges.ts。' },
   { id: 'both.tool-schema.session-reminders', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '提醒工具定义说明何时为用户建待办、如何复用与完成已有项，以及勾选的含义。src/main/capabilities/catalog/sessionReminders.ts。' },

@@ -69,7 +69,7 @@ function InterruptedTurnDialog({ pending, summary, onDecide }: { pending: Pendin
   </div>, document.body);
 }
 
-/** One gate for both surfaces, before destructive recall or a new send after stop. */
+/** Ask about captured GUI file changes before recall or a new send after stop. */
 export function useInterruptedTurnGuard(surface: ChatSurface, enabled: boolean) {
   const { confirm, pending, summary, decide } = useInterruptedDecision(surface, enabled);
   return { confirm, dialog: <InterruptedTurnDialog pending={pending} summary={summary} onDecide={decide}/> };

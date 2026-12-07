@@ -20,7 +20,6 @@ import { previewKindForPath } from '../../../shared/filePreview';
 import { pathKey } from '../../pathKey';
 import { RIGHT_UTILITY_IDS, RIGHT_UTILITY_TITLES, type RightUtilityId } from '../../../shared/rightWorkspace';
 import type { TurnChangeOwner } from '../../../shared/turnChanges';
-import { captureSchedulerWorkspaceContext } from '../../agent/schedulerWorkspaceContext';
 import { MUSTER_EXT_SCHEME } from '../../../shared/protocolSchemes';
 
 type PanelScope = ReturnType<typeof uploadScope>;
@@ -152,16 +151,10 @@ export async function redactPanelSnapshot(ctx: AppContext, snapshot: PanelSnapsh
       const owner = content.owner;
       const session = owner.kind === 'gui' ? ctx.sessions.get(owner.id) : undefined;
       const entry = owner.kind === 'gui' ? ctx.agentSessions?.entries.get(owner.id) : undefined;
-      const bucket = owner.kind === 'dispatch' ? ctx.orchestrator?.buckets.get(owner.id) : undefined;
-      visible = owner.kind === 'gui'
-        ? !!session && !session.archived && session.workspaceId === scope.workspaceId && !!entry && !entry.closed && entry.workspaceId === scope.workspaceId
-        : owner.kind === 'dispatch' && owner.id === scope.workspaceId && !!bucket;
+      visible = !!session && !session.archived && session.workspaceId === scope.workspaceId && !!entry && !entry.closed && entry.workspaceId === scope.workspaceId;
       if (visible && content.repoPath) visible = await allowed(content.repoPath);
       if (visible && content.filePath) {
-        try {
-          const cwd = entry?.cwd ?? (bucket ? captureSchedulerWorkspaceContext(ctx.config.get(), owner.id, bucket.piSession, bucket.piSessionFile, false, undefined, false).cwd : '');
-          visible = !!cwd && !path.isAbsolute(content.filePath) && await allowed(path.resolve(cwd, content.filePath));
-        } catch { visible = false; }
+        visible = !!entry?.cwd && !path.isAbsolute(content.filePath) && await allowed(path.resolve(entry.cwd, content.filePath));
       }
     }
     else if (content.kind === 'extension') {
@@ -394,18 +387,17 @@ export async function openPanelDiff(ctx: AppContext, args: { workspaceId?: strin
 export async function openPanelReview(ctx: AppContext, args: { workspaceId?: string; owner: TurnChangeOwner; messageId?: string; repoPath?: string; filePath?: string; focus?: boolean }, signal?: AbortSignal): Promise<PanelOpenResponse> {
   const scope = uploadScope(ctx, args?.workspaceId, 'Panel');
   const owner = args?.owner;
-  if (!owner || (owner.kind !== 'gui' && owner.kind !== 'dispatch') || typeof owner.id !== 'string' || !owner.id.trim() ||
+  if (owner?.kind !== 'gui' || typeof owner.id !== 'string' || !owner.id.trim() ||
       (args.messageId !== undefined && (typeof args.messageId !== 'string' || !args.messageId.trim())) ||
       (args.filePath !== undefined && (typeof args.filePath !== 'string' || !args.filePath.trim())) ||
       (args.focus !== undefined && typeof args.focus !== 'boolean')) throw new Error('Invalid review target');
   const host = ctx.agentSessions;
-  const session = owner.kind === 'gui' ? ctx.sessions.get(owner.id) : undefined;
-  const entry = owner.kind === 'gui' ? host?.entries.get(owner.id) : undefined;
-  const orchestrator = ctx.orchestrator;
-  const bucket = owner.kind === 'dispatch' ? orchestrator?.buckets.get(owner.id) : undefined;
-  if (owner.kind === 'gui' && (!session || session.archived || session.workspaceId !== scope.workspaceId || !entry || entry.closed || entry.workspaceId !== scope.workspaceId) ||
-      owner.kind === 'dispatch' && (owner.id !== scope.workspaceId || !bucket)) throw new Error('Review owner is not available in the caller workspace');
-  const messages = entry?.messages ?? bucket?.display ?? [];
+  const session = ctx.sessions.get(owner.id);
+  const entry = host?.entries.get(owner.id);
+  if (!session || session.archived || session.workspaceId !== scope.workspaceId || !entry || entry.closed || entry.workspaceId !== scope.workspaceId) {
+    throw new Error('Review owner is not available in the caller workspace');
+  }
+  const messages = entry.messages;
   const selected = args.messageId ? messages.find(m => m.id === args.messageId && m.role === 'assistant' && m.turnChanges)
     : [...messages].reverse().find(m => m.role === 'assistant' && m.turnChanges);
   const selectedChanges = selected?.turnChanges;
@@ -414,14 +406,13 @@ export async function openPanelReview(ctx: AppContext, args: { workspaceId?: str
   if (args.filePath && (!selected?.turnChanges || !selected.turnChanges.files.some(file => file.path === args.filePath))) throw new Error('Review file is unavailable in this turn');
   const isCurrent = (): boolean => {
     scope.assertCurrent();
-    if (owner.kind === 'gui' && (ctx.agentSessions !== host || host?.entries.get(owner.id) !== entry || entry?.closed ||
-        ctx.sessions.get(owner.id) !== session || session?.archived || session?.workspaceId !== scope.workspaceId) ||
-        owner.kind === 'dispatch' && (ctx.orchestrator !== orchestrator || orchestrator?.buckets.get(owner.id) !== bucket)) return false;
-    const current = entry?.messages ?? bucket?.display ?? [];
+    if (ctx.agentSessions !== host || host?.entries.get(owner.id) !== entry || entry.closed ||
+        ctx.sessions.get(owner.id) !== session || session.archived || session.workspaceId !== scope.workspaceId) return false;
+    const current = entry.messages;
     const sameChanges = !selected || selected.turnChanges === selectedChanges && selectedChanges?.id === selectedSnapshotId &&
       (!args.filePath || !!selectedChanges?.files.some(file => file.path === args.filePath));
     if (!sameChanges) return false;
-    if (args.messageId) return !!selected && current.includes(selected as never);
+    if (args.messageId) return !!selected && current.includes(selected);
     return [...current].reverse().find(m => m.role === 'assistant' && m.turnChanges) === selected;
   };
   const repoPath = args.repoPath === undefined ? undefined : await resolvePanelRepo(ctx, scope, args.repoPath);
@@ -429,7 +420,7 @@ export async function openPanelReview(ctx: AppContext, args: { workspaceId?: str
     throw new Error('Review repository does not match the selected turn');
   }
   if (args.filePath) {
-    const ownerCwd = entry?.cwd ?? (bucket ? captureSchedulerWorkspaceContext(ctx.config.get(), owner.id, bucket.piSession, bucket.piSessionFile, false, undefined, false).cwd : '');
+    const ownerCwd = entry.cwd;
     if (!ownerCwd || path.isAbsolute(args.filePath)) throw new Error('Invalid review file path');
     const absolute = path.resolve(ownerCwd, args.filePath);
     if (!pathInExecutionDirectories(absolute, scope.cwd, scope.dirs)) throw new Error('Review file is outside the caller read scope');

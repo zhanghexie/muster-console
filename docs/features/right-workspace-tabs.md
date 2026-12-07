@@ -42,7 +42,7 @@ Windows Electron 的内部桥用例也打开并实际解码一张中栏 PNG，�
 
 标签关闭按钮在悬停、标签内聚焦或标签选中时以 opacity 显现，始终保留原有槽位；按压关闭和工具图标时只对内部 SVG 做微缩。反馈统一使用 `--dur-micro` / `--ease-hover`，快速反向自然续走并服从减少动态偏好。标签标题、按钮命中范围与布局几何保持，关闭仍阻止冒泡选中，键盘和中键操作沿原路径执行。
 
-审阅标签的固定标题和无路径时的悬浮提示随界面语言切换；实际仓库、文件路径和用户提供的标签名称保持原样。
+仅 GUI Worker 支持轮次审阅标签，恢复布局时过滤旧调度审阅标签。审阅标签的固定标题和无路径时的悬浮提示随界面语言切换；实际仓库、文件路径和用户提供的标签名称保持原样。
 
 右页退到虚拟屏露条时，标签管理和资源树的右键菜单收起，审阅内容随右屏平移。切回后继续查看原来的审阅标签。
 
@@ -114,7 +114,7 @@ AI 通过 `host.panel.run` 的 `list` 读取 `snapshot.right.split` 和 `selecte
 | `src/renderer/src/panels/FilesPanel.tsx`、`components/FileEditor.tsx` | 打开前身份解析 / 保存闸口、逐标签 CodeMirror 与格式预览、完整路径和当前文件工具 |
 | `src/renderer/src/panels/gitpanel/` | 仓库树 `resources` 与固定仓库 `content` 两种布局，现有 Git 状态 / 操作 / 历史 / PR 组件复用 |
 | `src/renderer/src/panels/IndependentDiff.tsx` | 固定仓库 / 文件 / 暂存区身份的独立 Diff，范围化 Git 请求与过期响应拦截 |
-| `src/renderer/src/panels/TurnReviewPanel.tsx` | GUI/调度轮次快照的审阅标签，轮次/文件选择、Diff 与安全回退；不混入当前 Git 工作区改动 |
+| `src/renderer/src/panels/TurnReviewPanel.tsx` | GUI Worker 轮次快照的审阅标签，轮次/文件选择、Diff 与安全回退；不混入当前 Git 工作区改动 |
 | `src/renderer/src/components/BrowserPage.tsx`、`BrowserHome.tsx`、`BookmarksPanel.tsx` | 全局 webview owner、内容标签与原生壳同步、地址 / 工具 portal、新标签页与按项目收藏夹树 |
 | `src/shared/bookmarks.ts` | 文件夹与收藏的添加、修改、删除、移动、排序和边界校验 |
 | `src/main/metaAgent/workspaceBookmarks.ts` | 项目收藏文件、旧配置迁移和按项目串行的原子写入 |

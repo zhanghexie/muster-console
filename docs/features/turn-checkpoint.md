@@ -5,15 +5,15 @@
 
 ## 每轮文件改动
 
-快照记录 `repository`（Git 根、分支、起止 commit、scopeStable）：开始和结束分别只读探测。开始身份须在 GUI 实际 send 或调度 provider 调用前完成才可认证；晚到身份只作诊断，不以“尚未收到 SDK 事件”追认为执行前身份。分支或仓库变化时不作为稳定版本依据。记忆证据通过 `TurnChangeService.evidence` 按 snapshotId + owner + turnId 精确读取保存的哈希与 Diff，并重新验证当前授权源根和原始仓库/分支。缺失、越界或范围变化明确返回不可用；不按相同用户原话合并轮次。隔离 Electron 验证真实 Git 捕获及删除快照后的失效提示。
+快照记录 `repository`（Git 根、分支、起止 commit、scopeStable）：开始和结束分别只读探测。开始身份须在 GUI 实际 send 前完成才可认证；晚到身份只作诊断，不以“尚未收到 SDK 事件”追认为执行前身份。分支或仓库变化时不作为稳定版本依据。记忆证据通过 `TurnChangeService.evidence` 按 snapshotId + owner + turnId 精确读取保存的哈希与 Diff，并重新验证当前授权源根和原始仓库/分支。缺失、越界或范围变化明确返回不可用；不按相同用户原话合并轮次。隔离 Electron 验证真实 Git 捕获及删除快照后的失效提示。
 
-聊天只显示当前会话最后一份可读取、且有文件的 ready 快照卡片；失效和更早轮次的卡片不再展示。准备、采集、保存、覆盖不足和快照失败不在聊天中反复展示过程或原始错误；快照列表查询自身失败时显示错误，用户主动打开右侧审阅时可查看真实状态和原因。并发修改静默记录，冲突详情仅在回退结果中显示。
+GUI Worker 聊天只显示当前会话最后一份可读取、且有文件的 ready 快照卡片；失效和更早轮次的卡片不再展示。准备、采集、保存、覆盖不足和快照失败不在聊天中反复展示过程或原始错误；快照列表查询自身失败时显示错误，用户主动打开右侧审阅时可查看真实状态和原因。并发修改静默记录，冲突详情仅在回退结果中显示。
 
 首开已有 ready 文件快照的会话时，转写等待首次可用性检查，文件卡装入后在绘制前即时定位，避免迟到的卡片推动消息滚动；查询超过五秒则提示并显示转写，迟到响应丢弃，聚焦窗口可重试。已显示会话的后续轮次和刷新不重新隐藏转写。
 
 快照中保存的宿主诊断保持原文；审阅、回退和中断确认界面显示时翻译已知原因、诊断前缀及可识别的嵌套宿主错误，路径和未知底层错误保留原文，语言切换不改写历史快照。
 
-GUI 和调度在引擎执行前同步登记 tracker、绑定真实 snapshot ID、owner、消息和可写根；登记不预热、遍历目录或读取文件正文。可靠写前钩子只读取工具声明的路径，轮末只校验已捕获路径并异步保存；审阅不占用引擎 busy 或队列收尾。显式登记用于补充命令改动，无法认证来源的内容只供审阅。纯终端 PTY 不接文件卡。
+GUI Worker 在引擎执行前同步登记 tracker、绑定真实 snapshot ID、owner、消息和可写根；登记不预热、遍历目录或读取文件正文。可靠写前钩子只读取工具声明的路径，轮末只校验已捕获路径并异步保存；审阅不占用引擎 busy 或队列收尾。显式登记用于补充命令改动，无法认证来源的内容只供审阅。调度 Agent 与纯终端 PTY 没有轮次改动采集和审阅。调度的旧快照摘要从聊天和审阅界面略过，磁盘记录沿用现有保留策略。
 
 仅 GUI Worker 的首条宿主说明提示显式登记。工具可用时，提示 Worker 在 shell、脚本等可能漏检的写入前后用 `host.turnChanges.trackFiles` 登记准确路径，具体用法见 `~/.muster/skills/turn-changes/SKILL.md`。
 
@@ -22,10 +22,9 @@ GUI 和调度在引擎执行前同步登记 tracker、绑定真实 snapshot ID�
 - `src/main/turnChanges/service.ts`、`tracker.ts`、`pathCapture.ts`：路径级采集、工具意图校验、净 Diff、碰撞与逐文件安全回退；`files.ts` 负责文本、路径/链接/指纹检查；`storage.ts` 原子保存并有限重试；`runtime.ts` 提供主进程共享实例。旧审阅基线池、预热与监听已经退役。
 - `src/shared/turnChanges.ts`：消息摘要与 IPC 返回类型。正文只带摘要，原文及 Diff 留在 `userData/turn-changes/<uuid>.json`，写入使用临时文件替换。
 - GUI：`agentSession/host/fileChanges.ts` 同步登记 tracker 和真实 snapshot ID，工具起止观察者异常不打断事件泵，收口异步汇总；`turn.ts` 不等待基线，审阅错误不变成 assistant 引擎错误。自动网络续作保留同一 tracker，插话切分后文件卡仍属于发起该物理回合的 assistant。迟到结果须验证 entry、消息和快照身份，clear/retry/close 后不复活旧消息。
-- 调度：`orchestrator/turnExecution.ts` 与 `providers/piProvider.ts` 在同一 provider 回合采集，成功、失败、中止均收口；tracker 在 provider 前同步登记。审阅保存脱离 busy、执行上下文释放和队列处理，迟到发布同时验证桶身份、原消息仍持有和 snapshot ID；插话后文件卡仍挂原始 assistant。
 - `turnChanges/ipc.ts`：`turnChanges:list` / `turnChanges:diff` / `turnChanges:revert`。list 校验会话轮次与快照文件的身份，只返回最后一份可读取的 ready 记录，并保留采集中或失败的诊断摘要；Diff 与回退继续由宿主从当前消息解析快照 ID、身份与可写范围，renderer 不提交磁盘路径或恢复内容。
-- `chatSurface/TurnChangesCard.tsx`：共用文件卡，经 GUI/调度 binding 的 `changes` 插槽装入唯一 `ChatTranscript`，不受工具工作折叠或流式状态影响；`TurnSnapshotVisibilityProvider` 按会话合并一次 list 请求，只显示宿主确认的最新可用轮次，消息变化、窗口重新聚焦或 Diff 读取失败时复查，隐藏会话不请求，不逐卡预取 Diff。卡片内部筛选可用的文件改动。`TurnDiffPreview` portal 到 body，停留后读取，鼠标可移入预览滚动或点「在右侧审阅」；键盘聚焦也可预览，Escape、外点、背景滚动或窗口改变关闭，进出场使用 `usePresenceValue` / `mp-pop`。浮层 Diff 保留原始行、不自动换行，长行在内容区横向滚动，溢出时原生滚动条常显并可拖动（单独覆盖全局透明滚动条规则），表头与外框不随之移动；该规则仅作用于悬浮预览。浮层宽度与所属 turn-changes-card 的实际宽度一致，左边缘对齐卡片（不是内缩的文件行）；ResizeObserver 观察卡片，分屏调整时跟随，超出视口时保留 12px 安全边距。浮层取触发行上下空间较大的一侧并限制高度，不能遮住触发行。首次定位前保持隐藏，layout 阶段确定宽度和边缘锚点；向下用 top、向上用 bottom，异步 Diff/字体加载只向远离触发行的一侧增长，不依赖未定宽面板高度或下一帧 ResizeObserver 修正位置。四周 1px 描边由覆盖内容的 `::after` 绘制（`pointer-events:none`），外阴影仍在容器。`TurnDiffView` 两处复用生产 `FileDiffView`，按轮次和文件身份查询，并丢弃过期响应及其错误回调。
-- `panels/TurnReviewPanel.tsx`：右侧审阅视图，轮次选择、文件列表、完整 Diff 与独立回退结果。统一右侧标签的 `review` 身份按 owner kind/id 去重，选中轮次/文件可恢复，资源树跟随 Git，切会话隐藏保活；Git 工具条眼睛图标打开当前会话审阅。只保存身份与选择，不把文件正文写进 UI 偏好。聊天跳转请求校验工作区和发起时的右侧会话，切区/切会话后不把旧请求落到新作用域。
+- `chatSurface/TurnChangesCard.tsx`：GUI 文件卡，经 GUI binding 的 `changes` 插槽装入唯一 `ChatTranscript`，不受工具工作折叠或流式状态影响；`TurnSnapshotVisibilityProvider` 按会话合并一次 list 请求，只显示宿主确认的最新可用轮次，消息变化、窗口重新聚焦或 Diff 读取失败时复查，隐藏会话不请求，不逐卡预取 Diff。卡片内部筛选可用的文件改动。`TurnDiffPreview` portal 到 body，停留后读取，鼠标可移入预览滚动或点「在右侧审阅」；键盘聚焦也可预览，Escape、外点、背景滚动或窗口改变关闭，进出场使用 `usePresenceValue` / `mp-pop`。浮层 Diff 保留原始行、不自动换行，长行在内容区横向滚动，溢出时原生滚动条常显并可拖动（单独覆盖全局透明滚动条规则），表头与外框不随之移动；该规则仅作用于悬浮预览。浮层宽度与所属 turn-changes-card 的实际宽度一致，左边缘对齐卡片（不是内缩的文件行）；ResizeObserver 观察卡片，分屏调整时跟随，超出视口时保留 12px 安全边距。浮层取触发行上下空间较大的一侧并限制高度，不能遮住触发行。首次定位前保持隐藏，layout 阶段确定宽度和边缘锚点；向下用 top、向上用 bottom，异步 Diff/字体加载只向远离触发行的一侧增长，不依赖未定宽面板高度或下一帧 ResizeObserver 修正位置。四周 1px 描边由覆盖内容的 `::after` 绘制（`pointer-events:none`），外阴影仍在容器。`TurnDiffView` 两处复用生产 `FileDiffView`，按轮次和文件身份查询，并丢弃过期响应及其错误回调。
+- `panels/TurnReviewPanel.tsx`：右侧审阅视图，轮次选择、文件列表、完整 Diff 与独立回退结果。统一右侧标签的 `review` 身份按 owner kind/id 去重，选中轮次/文件可恢复，资源树跟随 Git，切会话隐藏保活；Git 工具条仅在当前为 GUI Worker 会话时提供审阅入口。历史调度审阅页签在恢复布局时被过滤。只保存身份与选择，不把文件正文写进 UI 偏好。聊天跳转请求校验工作区和发起时的右侧会话，切区/切会话后不把旧请求落到新作用域。
 - `chatSurface/TurnRevertControl.tsx`：聊天卡与审阅共用单飞回退动作，结果逐文件显示成功/冲突，快照/读取错误明确展示。
 - 文件卡分为摘要头、文件列表与紧凑底栏。摘要头用 `IconDiff`、文件数徽标和全部文件增删合计建立层级；右侧依次放「回退本轮」与「审阅改动」，两者与交互 UI 的展开/收起共用 28px 高细描边按钮、hover/focus/禁用样式。表头共用 `chat-card-header`：单行最小高 44px、内边距6px/12px、28px 图标底座；文件数与增删汇总同排显示，空间不足时换行，数值来自 base.css 的 `--chat-card-header-*`。列表使用 `surface-canvas` 及配对前景、hover/focus，每行显示路径、增删与原有来源/回退状态，以细分隔线区分；默认只展示前三个文件，左下角「再显示 N 个文件 / 收起文件」控制其余文件，展开采用 usePresence + acc，收起期间隐藏项 inert；新轮次恢复折叠，同轮摘要更新保留用户展开选择。展开后仍在 440px 内滚动与悬浮 Diff，头部数量包括仅记录变化的文件，仅在全部文件都有行数时显示增删合计。安全回退说明和快照警告收进右下角圆形信息按钮的全局 Tooltip（支持悬停与键盘聚焦）；无文件或非 ready 状态的详细警告留在主动审阅面板。400px 以下卡片内操作换行，表头可随内容增高，文件状态另占一行。
 - 只有表头沿用 `surface-raised`，文件列表、底部说明与外壳均为会话同源的 `surface-canvas`，底栏控件配对 canvas 前景；外框使用单层 1px `border-subtle`，无阴影。通过分区底色、分隔与信息层级区分表面。外圆角保持 `--radius-chat-card: 20px`，与用户气泡、问答卡共用；Diff 悬浮预览沿用 `--radius-modal`（10px），预览描边继承容器圆角。
@@ -34,7 +33,7 @@ GUI 和调度在引擎执行前同步登记 tracker、绑定真实 snapshot ID�
 
 ### 中断后继续前的文件确认
 
-`chatSurface/useInterruptedTurnGuard.tsx` 由唯一 `ChatSurfaceView` 接入 GUI 与调度。仅在末轮被手动终止、快照已 ready 且仍有 `revertible && !reverted` 文件时，点击「重新编辑」或发送新输入才询问「回退后继续 / 保留改动并继续 / 取消」。采集中、失败、空快照、只有来源未确认文件或已全部回退时，保留当前文件直接继续；不等待快照，不让审阅阻断输入。`interactionActive` 接 GUI 壳的 `visible` 和手机页面栈的顶层状态；隐藏保活时取消原确认，不冻结后台消息流。
+`chatSurface/useInterruptedTurnGuard.tsx` 由 `ChatSurfaceView` 接入 GUI Worker。仅在末轮被手动终止、快照已 ready 且仍有 `revertible && !reverted` 文件时，点击「重新编辑」或发送新输入才询问「回退后继续 / 保留改动并继续 / 取消」。采集中、失败、空快照、只有来源未确认文件或已全部回退时，保留当前文件直接继续；不等待快照，不让审阅阻断输入。`interactionActive` 接 GUI 壳的 `visible` 和手机页面栈的顶层状态；隐藏保活时取消原确认，不冻结后台消息流。
 
 确认先于 `recallAborted` 移除消息，因此回退 IPC 还能解析该条已就绪快照。仅可操作归属已确认的文件；请求进行中防重复与关闭。部分冲突/失败保留历史和草稿，显示原因后需再次明确选择保留或取消。取消不发送、不移除历史、不修改文件；切表面、关闭表面或出现新活动回合会使旧确认失效。确认框沿用 `mp-scrim` / `mp-panel`，初始聚焦取消并约束 Tab 焦点。
 
@@ -46,9 +45,9 @@ GUI 和调度在引擎执行前同步登记 tracker、绑定真实 snapshot ID�
 
 ### 并行会话同文件记录与回退
 
-不强制创建 worktree，也不暂停模型或禁止写入。不同 GUI/调度 owner 的活动 tracker 触及同一物理路径时，`tracker.ts` 立即标记双方归属不可信，并向双方摘要追加 `concurrentEdits`。同一对活动会话的同一文件去重。已有路径按系统返回的物理规范拼写匹配；尚不存在的路径采用保守匹配。
+不强制创建 worktree，也不暂停模型或禁止写入。不同 GUI Worker 的活动 tracker 触及同一物理路径时，`tracker.ts` 立即标记双方归属不可信，并向双方摘要追加 `concurrentEdits`。同一对活动会话的同一文件去重。已有路径按系统返回的物理规范拼写匹配；尚不存在的路径采用保守匹配。
 
-`turnChanges/ipc.ts` 注册 `collisions.ts` 回调，记录对方会话名，经 GUI 的 sync/persist 或调度的 agent:message/persist 更新仍持有原快照的消息。碰撞随轮次摘要持久化，包括净改动为零的轮次。调度在记忆召回和 provider 执行前发布 collecting 摘要，确保轮中记录关联到原 assistant 消息。
+`turnChanges/ipc.ts` 注册 `collisions.ts` 回调，记录对方会话名，经 GUI 的 sync/persist 更新仍持有原快照的消息。碰撞随轮次摘要持久化，包括净改动为零的轮次。
 
 用户执行「回退本轮」或「回退后继续」时，宿主跳过有碰撞记录的文件，保留当前内容，并在逐文件结果中列出冲突与已记录的会话名。同轮独立且安全的文件仍可回退。若可审阅快照中的文件全部发生碰撞，「回退本轮」仍可用于查看结果。
 
@@ -75,7 +74,7 @@ Shell/脚本不触发轮末扫描。模型可在写入前调用 `host.turnChange
 - `PathCapture` 仅接收工具明确提供的文件路径或显式登记的相对路径，不遍历目录、枚举 Git 索引或创建审阅 watcher。每轮最多 200 个路径、512 个批次，批次采集的原文与终态正文合计最多 64 MiB；轮末会对已收录路径另做一次状态校验。普通文件写前和写后都在 1 MiB 以内（含边界）时，可为无损 UTF-8 文本生成完整 Diff。任一侧超限时，该侧只采集经过路径和打开句柄核验的文件元数据。按存在性判定新增或删除，两侧均存在时根据文件身份、大小和修改时间判定是否修改；无法据此发现保留这些属性的内容改写。列表显示路径和操作，预览解释省略原因，行数未知，不提供回退或正文哈希证据。读取失败、链接和硬链接仍不视为文件不存在。
 - Git 仓库与分支身份异步读取，不阻塞引擎启动；只有启动前读到且轮末仍匹配才标为稳定。身份读得太晚时，文件 Diff 仍可展示，但不能作为已确认仓库范围的知识依据。
 - 原生工具若提供可等待的可信写前与写后边界，首次 before 和最后 after 生成历史 Diff；连续工具之间若发生其他修改、重叠或碰撞则禁止回退。异步事件也按声明的路径观察前后内容，但其时机不受工具执行屏障保证，界面标为「事件观察」，只供审阅，可能漏掉变化。写后到汇总之间再次变化时仍展示工具结束时的 Diff，禁止回退并说明后续变化。
-- 调度 Pi 直接订阅本进程 `agent-core` 的可等待事件；`AgentSession.subscribe` 自身不等待回调，只作观察。内置 GUI Pi 在独立 worker 的 `tool_call` / `tool_result` 钩子等待主进程采集。正文读取异步进行；两个入口仍需真实模型验证，模拟回放不代表所有工具时序已验证。
+- 内置 GUI Pi 在独立 worker 的 `tool_call` / `tool_result` 钩子等待主进程异步采集正文。调度 Core 不订阅轮次审阅事件，调度 Harness 不安装 Pi/Claude 写前采集钩子。
 - Claude GUI SDK 为支持的文件工具注册可等待的 `PreToolUse` / `PostToolUse` / `PostToolUseFailure` 钩子。`agentSession/registerDrivers.ts` 提供共享服务的 tracker 查找函数，写前钩子按会话查找活动 tracker 并绑定回合身份。驱动也从消息流收集文件事件。钩子成功、意图与实际结果相符时才可能回退。真实 SDK 模型会话仍需验证。
 - Codex app-server 自动观察 `fileChange` 的开始、路径更新和完成；引擎提供逐文件 patch 时优先以「引擎报告」展示。当前父回合登记的子代理只将当前子回合的文件和命令事件送入审阅，子代理正文不混入父会话。Codex SDK/JSONL、externalPi/OMP、ACP（包括 Cursor）、Muse 和 ZCode 的结构化文件工具事件也自动观察；路径在进行中出现时补采。externalPi 的编辑结果带 patch 或 ACP 的 diff 内容带前后全文时亦可展示引擎报告，即使完成事件省略该内容。只在完成时得到路径、但无引擎差异的事件不能重建原文；仅凭观察无法保证已在实际写入前读取。各 CLI 的实际事件差异仍需真机逐项验证。
 - 引擎报告的差异不伪造旧文件或回退原文，也不作为文件哈希知识证据；同一文件的多个工具 patch 按片段展示并明确提示，不声称为净变化。单个引擎 patch 最多 1 MiB，本轮累计最多 2 MiB。收到成功报告但正文超限时保留路径与操作，标记仅记录变化。事件观察和引擎报告均不授予自动回退权限。
@@ -87,7 +86,7 @@ Shell/脚本不触发轮末扫描。模型可在写入前调用 `host.turnChange
 
 `test/turn-changes.mjs` 与 `turn-changes-before-images.mjs` 覆盖已有个人内容、连续修改、新增/删除、CRLF、迟到通知、二进制/硬链接和回退冲突；`turn-changes-git.mjs` 覆盖真实 Git、忽略文件及嵌套根；`turn-changes-review.mjs` 覆盖快照保存重试、别名、碰撞、活动目录与 Git 子根。`turn-changes-path-capture.mjs`、`turn-changes-path-service.mjs` 和 `turn-changes-consistency.mjs` 覆盖显式登记、失败、重放及原文采集；`turn-changes-pi-hook.mjs` 用真实 Pi 编辑工具校验多处替换和回退，`turn-changes-pi-session.mjs` 用离线模型输出驱动真实 Pi SDK 会话、等待式钩子和文件工具。
 
-`turn-changes-incremental.mjs` 在千文件目录统计文件正文读取、目录枚举、watcher 和 Git 调用，`--baseline-rescan` 负对照应失败；`turn-changes-limits.mjs` 校验容量与批次上限，以及异步批量读取时事件循环继续运行；`turn-changes-warmup.mjs` 守冷轮和预热入口退役。`turn-changes-pi-scheduler.mjs` 使用已安装的 Pi agent-core 事件分发器验证它会等待写前采集，避免误把不等待的 AgentSession 转发当成屏障。`turn-changes-host-resilience.mjs`、`turn-changes-scheduler-resilience.mjs` 和 `turn-changes-ipc-revert.mjs` 检查队列/保存分离及关闭、清空、换消息后的迟到结果。工具投递与调用者隔离由 `host-projected-catalog.mjs` 和 `test/unit/node-main/turn-changes-track-tool.spec.ts` 覆盖；组件回归含 GUI/手机审阅和空诊断。`test/e2e/turn-changes.spec.ts` 是隔离 Electron 的确定性写入夹具，并非真实模型验收。
+`turn-changes-incremental.mjs` 在千文件目录统计文件正文读取、目录枚举、watcher 和 Git 调用，`--baseline-rescan` 负对照应失败；`turn-changes-limits.mjs` 校验容量与批次上限，以及异步批量读取时事件循环继续运行；`turn-changes-warmup.mjs` 守冷轮和预热入口退役。`turn-changes-host-resilience.mjs` 和 `turn-changes-ipc-revert.mjs` 检查 GUI 队列与保存分离及迟到结果。`turn-changes-scheduler-resilience.mjs` 验证调度执行写入时仍正常完成回合，不创建 tracker 或发布摘要。工具投递与调用者隔离由 `host-projected-catalog.mjs` 和 `test/unit/node-main/turn-changes-track-tool.spec.ts` 覆盖；组件回归含 GUI/手机审阅和空诊断。`test/e2e/turn-changes.spec.ts` 是隔离 Electron 的确定性写入夹具，并非真实模型验收。
 
 `turn-changes-observed.mjs` 覆盖 Codex、ACP、Claude 消息流和真实 external Pi 编辑工具的报告；`turn-changes-claude-hook.mjs` 覆盖写前等待、跨轮次与失败；`turn-changes-harness-drivers.mjs` 用隔离协议进程驱动 Muse/ZCode；`codex-context-app-server.mjs` 覆盖子代理事件归属、迟到事件与正文隔离。
 

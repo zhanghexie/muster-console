@@ -46,6 +46,7 @@ try {
     const reviewEntry = { workspaceId: 'workspace', cwd: workspacePath, closed: false, messages: [reviewMessage] };
     ctx.agentSessions.entries = new Map([['worker', reviewEntry]]);
     const reviewTarget = { owner: { kind: 'gui', id: 'worker' }, messageId: 'turn', filePath: 'readme.txt' };
+    await assert.rejects(openPanelReview(ctx, { ...reviewTarget, owner: { kind: 'dispatch', id: 'workspace' } }), /Invalid review target/);
     await assert.rejects(openPanelReview(ctx, { ...reviewTarget, owner: { kind: 'gui', id: 'other' } }), /caller workspace/);
     await assert.rejects(openPanelReview(ctx, { ...reviewTarget, messageId: 'missing' }), /message is unavailable/);
     await assert.rejects(openPanelReview(ctx, { ...reviewTarget, filePath: '../private.txt' }), /file is unavailable/);

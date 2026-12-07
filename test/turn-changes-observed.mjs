@@ -28,6 +28,20 @@ const accept = async (current, events) => {
   }
 };
 try {
+  const schedulerCodex = new CodexAppServerEventMapper({ fileReviewEnabled: false });
+  const schedulerCodexStream = createCodexStreamState();
+  const changes = [{ path: 'file.txt', kind: 'update', diff: 'fixture diff' }];
+  const codexEvents = schedulerCodex.map('item/completed', { item: { id: 'codex-edit', type: 'fileChange', changes } });
+  assert.deepEqual(schedulerCodex.input('codex-edit'), { changes: [{ path: 'file.txt', kind: 'update' }] });
+  assert.ok(codexEvents.flatMap(event => mapCodexEvent(schedulerCodexStream, event)).some(event =>
+    event.type === 'tool-result' && event.ok && !event.reviewChanges));
+
+  const schedulerAcp = createAcpStreamState(undefined, false);
+  const acpEvents = mapAcpSessionUpdate(schedulerAcp, { sessionUpdate: 'tool_call', toolCallId: 'acp-edit', kind: 'edit',
+    status: 'completed', content: [{ type: 'diff', path: 'file.txt', oldText: 'old', newText: 'new' }] });
+  assert.equal(schedulerAcp.toolDiffs.size, 0);
+  assert.ok(acpEvents.some(event => event.type === 'tool-result' && event.ok && !event.reviewChanges));
+
   fs.writeFileSync(path.join(work, 'source.txt'), 'before\n');
   tracker = start('gui:codex', 'm1');
   const mapper = new CodexAppServerEventMapper(), state = createCodexStreamState();

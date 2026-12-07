@@ -343,7 +343,7 @@ export class AcpRuntimeDriver implements GuiRuntimeDriver {
     if ('error' in launch) throw new Error(launch.error);
 
     const queue = new AsyncEventQueue<GuiDriverStreamEvent>();
-    const streamState = createAcpStreamState(agentId);
+    const streamState = createAcpStreamState(agentId, input.fileReviewEnabled);
 
     let catalogPath: string | undefined;
     let gateway: Awaited<ReturnType<typeof startHostToolGateway>> | undefined;

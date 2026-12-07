@@ -108,10 +108,7 @@ export function dispatchTranscriptBinding(workspaceId: string): TranscriptModelB
 }
 
 export function dispatchInlineCards(workspaceId: string, m: ChatMessage): TranscriptInlineCards {
-  const cards: TranscriptInlineCards = {};
-  if (m.turnChanges) cards.changes = <TurnChangesCard summary={m.turnChanges} target={{ kind: 'dispatch', id: workspaceId, messageId: m.id }} />;
-  cards.interactions = settledCards(workspaceId, m);
-  return cards;
+  return { interactions: settledCards(workspaceId, m) };
 }
 
 function settledCards(scope: string, message: HumanInteractionMessage): TranscriptInlineCards['interactions'] {

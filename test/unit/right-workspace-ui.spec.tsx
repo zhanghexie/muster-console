@@ -400,7 +400,7 @@ describe('production right workspace interactions', () => {
     const view = render(tree());
     await openFile('a.txt');
     const selected = readRightPanelState('ws').selectedTabId;
-    const first = { kind: 'review' as const, owner: { kind: 'dispatch' as const, id: 'ws' }, messageId: 'turn-a', repoPath: 'E:/ws' };
+    const first = { kind: 'review' as const, owner: { kind: 'gui' as const, id: 's1' }, messageId: 'turn-a', repoPath: 'E:/ws' };
     let pending!: ReturnType<typeof openAgentRightContent>;
     act(() => { pending = openAgentRightContent('ws', first); });
     let opened!: Awaited<typeof pending>;
@@ -418,13 +418,27 @@ describe('production right workspace interactions', () => {
     act(() => focusAgentRightTab('ws', opened.tabId));
     await expect(openAgentRightContent('ws', { ...next, messageId: 'turn-c' })).rejects.toThrow(/visible review/);
     expect(readRightPanelState('ws').tabs.find(tab => tab.id === opened.tabId)?.content).toEqual(next);
-    await expect(openAgentRightContent('ws', { ...next, owner: { kind: 'dispatch', id: 'elsewhere' } })).rejects.toThrow(/review owner/);
+    await expect(openAgentRightContent('ws', { ...next, owner: { kind: 'dispatch', id: 'ws' } })).rejects.toThrow(/review owner/);
     act(() => expect(closeAgentRightTab('ws', opened.tabId, JSON.stringify(next))).toEqual({ tabId: opened.tabId, closed: true }));
     expect(readRightPanelState('ws').tabs.some(tab => tab.id === opened.tabId)).toBe(false);
     view.unmount();
   });
+  it('drops a saved scheduler review tab during hydration', async () => {
+    state.cfg.rightWorkspace = { version: 1, panel: 'git', collapsed: false, bookmarks: [], bookmarkDefaultsVersion: 1,
+      tabs: [
+        { id: 'old-review', workspaceId: 'ws', sessionId: 's1', pinned: true, preview: false,
+          content: { kind: 'review', owner: { kind: 'dispatch', id: 'ws' } } },
+        { id: 'git', workspaceId: 'ws', sessionId: 's1', pinned: true, preview: false,
+          content: { kind: 'git', repoPath: 'E:/ws' } }
+      ], selected: { s1: 'old-review' } };
+    const view = render(tree());
+    await waitFor(() => expect(readRightPanelState('ws').tabs.some(tab => tab.content.kind === 'git')).toBe(true));
+    expect(readRightPanelState('ws').tabs.some(tab => tab.content.kind === 'review')).toBe(false);
+    expect(readRightPanelState('ws').selectedTabId).not.toBe('old-review');
+    view.unmount();
+  });
   it('does not replace a pinned review owned by the user', async () => {
-    const content = { kind: 'review' as const, owner: { kind: 'dispatch' as const, id: 'ws' }, messageId: 'turn-a', repoPath: 'E:/ws' };
+    const content = { kind: 'review' as const, owner: { kind: 'gui' as const, id: 's1' }, messageId: 'turn-a', repoPath: 'E:/ws' };
     state.cfg.rightWorkspace = { version: 1, panel: 'git', collapsed: false, bookmarks: [], bookmarkDefaultsVersion: 1,
       tabs: [{ id: 'pinned-review', workspaceId: 'ws', sessionId: 's1', pinned: true, preview: false, origin: 'user', content }], selected: { s1: 'pinned-review' } };
     const view = render(tree());
@@ -437,7 +451,7 @@ describe('production right workspace interactions', () => {
     view.unmount();
   });
   it('keeps a legacy review protected from background replacement after unpinning it', async () => {
-    const content = { kind: 'review' as const, owner: { kind: 'dispatch' as const, id: 'ws' }, messageId: 'turn-a', repoPath: 'E:/ws' };
+    const content = { kind: 'review' as const, owner: { kind: 'gui' as const, id: 's1' }, messageId: 'turn-a', repoPath: 'E:/ws' };
     state.cfg.rightWorkspace = { version: 1, panel: 'git', collapsed: false, bookmarks: [], bookmarkDefaultsVersion: 1,
       tabs: [{ id: 'legacy', workspaceId: 'ws', sessionId: 's1', pinned: true, preview: false, origin: 'agent', content }], selected: { s1: 'legacy' } };
     render(tree());
