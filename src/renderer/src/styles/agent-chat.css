@@ -196,6 +196,8 @@
   background: var(--surface-canvas);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-chat-card);
+  /* 让滚动详情的底色沿外框圆角裁切。 */
+  overflow: clip;
 }
 .composer-requests[inert] { pointer-events: none; }
 .composer-request[hidden], .composer-request > [hidden] { display: none; }
@@ -216,6 +218,7 @@
 }
 .composer-request-summary:hover { background: var(--interaction-hover); }
 .composer-request-summary:focus-visible { outline: 2px solid var(--border-focus); outline-offset: -2px; }
+.composer-request-summary > svg { flex: none; }
 .composer-request-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: var(--font-control); }
 .composer-request-title > span { flex: none; color: var(--fg-secondary); }
 .composer-request-title > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }

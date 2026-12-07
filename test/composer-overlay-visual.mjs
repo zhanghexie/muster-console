@@ -12,6 +12,65 @@ const release = acquireTestLease(root);
 const output = process.env.COMPOSER_OVERLAY_SCREENSHOTS;
 let browser;
 
+async function readPixels(page) {
+  const screenshot = await page.screenshot({ animations: 'disabled', caret: 'hide' });
+  return sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+}
+
+function pixel(image, x, y) {
+  const offset = (y * image.info.width + x) * image.info.channels;
+  return image.data.subarray(offset, offset + image.info.channels);
+}
+
+async function checkApprovalCorners(page, label) {
+  const card = page.locator('.composer-requests');
+  const submit = card.getByRole('button', { name: '提交回答' });
+  await submit.waitFor();
+  if (page.viewportSize().width < 500) {
+    const content = card.locator('.composer-request-content');
+    assert.ok(await content.evaluate(el => el.scrollHeight > el.clientHeight), 'narrow approval has scrollable details');
+    await content.hover();
+    await page.mouse.wheel(0, 360);
+    await page.waitForFunction(() => document.querySelector('.composer-request-content').scrollTop > 0);
+    await page.mouse.move(0, 0);
+  }
+  const radius = await card.evaluate(el => parseFloat(getComputedStyle(el).borderBottomLeftRadius));
+  if (output) await page.screenshot({ path: path.join(output, label + '.png'), animations: 'disabled' });
+
+  // Tint only the outer stroke so it can be separated from the content and background pixels.
+  const tint = await page.addStyleTag({ content: '.composer-requests { border-color: rgb(255 0 128); }' });
+  const painted = await readPixels(page);
+  const box = await card.boundingBox();
+  // Keep the card's size and remove the inner panel's paint to reveal the full stroke.
+  const hideContent = await page.addStyleTag({ content: '.composer-request-content { visibility: hidden; }' });
+  const outline = await readPixels(page);
+  await hideContent.evaluate(el => el.remove());
+  await tint.evaluate(el => el.remove());
+
+  for (const [side, start] of [['left', box.x], ['right', box.x + box.width - radius]]) {
+    let expectedStroke = 0;
+    let paintedStroke = 0;
+    for (let y = Math.ceil(box.y + box.height - radius); y < box.y + box.height; y++) {
+      for (let x = Math.ceil(start); x < start + radius; x++) {
+        const [red, green] = pixel(outline, x, y);
+        const reference = red - green;
+        if (reference < 80) continue;
+        expectedStroke += reference;
+        const [paintedRed, paintedGreen] = pixel(painted, x, y);
+        paintedStroke += Math.min(reference, paintedRed - paintedGreen);
+      }
+    }
+    assert.ok(expectedStroke > 0, `${label}: the ${side} bottom corner has a visible reference stroke`);
+    // Clipping can change antialiasing on the edge shared by the fill and the stroke.
+    assert.ok(paintedStroke >= expectedStroke * 0.8, `${label}: content masks the ${side} bottom corner`);
+  }
+
+  await card.locator('.composer-request-summary').click();
+  await submit.waitFor({ state: 'hidden' });
+  await page.mouse.move(0, 0);
+  if (output) await page.screenshot({ path: path.join(output, label + '-collapsed.png'), animations: 'disabled' });
+}
+
 try {
   const bundle = await build({
     stdin: { resolveDir: root, loader: 'tsx', contents: `
@@ -25,16 +84,23 @@ try {
       import { builtinTheme } from './src/shared/theme';
       import type { ChatSurface } from './src/shared/chatSurface';
 
-      const { theme, suggestions } = (window as any).fixtureSettings;
+      const { theme, suggestions, approval } = (window as any).fixtureSettings;
       applyTheme(builtinTheme(theme)!);
       const snapshot = {
         messages: [{
           id: 'example', role: 'assistant', ts: Date.now(),
           suggestedReplies: suggestions ? ['把第一个方案详细展开', '顺手比较第二个方案', '继续聊聊还有什么选择'] : undefined,
+          userQuestion: approval ? {
+            questionId: 'approval-fixture', status: 'pending' as const, approval: true as const,
+            deadlineAt: Date.now() + 15 * 60_000,
+            questions: [{ id: 'confirm', question: '要处理这批测试产物吗？',
+              detail: '质量盘点发现测试报告和夹具的运行产物还没提交。请确认要如何处理。',
+              options: [{ label: '确认', description: '批准' }, { label: '拒绝' }], multiSelect: true }]
+          } : undefined,
           parts: [{ kind: 'text', text: Array.from({ length: 40 }, (_, i) =>
             '第 ' + (i + 1) + ' 段。先说明自己的感受和需要，同时给对方留出回应的空间。').join('\\n\\n') }]
         }],
-        busy: false, queuedCount: 0, queuedItems: [], mode: null, preset: null, status: null
+        busy: approval, queuedCount: 0, queuedItems: [], mode: null, preset: null, status: null
       };
       const surface: ChatSurface = {
         sessionId: 'overlay-fixture', caps: { surfaceKind: 'gui-session', draftKey: 'overlay-fixture' },
@@ -56,14 +122,16 @@ try {
   });
   if (output) await fs.mkdir(output, { recursive: true });
 
-  for (const [theme, width, height, noGutter, suggestions] of [
+  for (const [theme, width, height, noGutter, suggestions, approval = false] of [
     ['dark', 534, 440, true, false],
     ['light', 390, 440, true, false],
     ['dark', 650, 710, true, true],
-    ['dark', 920, 440, false, false]
+    ['dark', 920, 440, false, false],
+    ['dark', 920, 740, false, false, true],
+    ['light', 390, 610, false, false, true]
   ]) {
     const page = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: 1 });
-    const label = `${theme}-${width}`;
+    const label = `${theme}-${width}${approval ? '-approval' : ''}`;
     await page.route('**/*', route => route.abort());
     await page.setContent('<div id="root"></div>');
     for (const name of ['base', 'float', 'agent-chat', 'markdown', 'chat']) {
@@ -73,7 +141,7 @@ try {
       #root { height: 100vh; background: var(--surface-canvas); }
       ${noGutter ? '.chat-list { scrollbar-width: none; }' : ''}
     ` });
-    await page.evaluate(settings => { window.fixtureSettings = settings; }, { theme, suggestions });
+    await page.evaluate(settings => { window.fixtureSettings = settings; }, { theme, suggestions, approval });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const list = page.locator('.chat-list');
     const column = list.locator('.agent-chat-col');
@@ -84,6 +152,11 @@ try {
       const wrap = surface.querySelector('.agent-chat-composer-wrap');
       return parseFloat(surface.style.getPropertyValue('--composer-overlay-h')) === wrap.offsetHeight;
     });
+    if (approval) {
+      await checkApprovalCorners(page, label);
+      await page.close();
+      continue;
+    }
     const originalScroll = await list.evaluate(el => el.scrollTop);
     await page.mouse.move(60, 100);
     await page.mouse.wheel(0, -480);
@@ -106,19 +179,11 @@ try {
 
     // Paint across the column to test coverage independently of glyph widths.
     await page.addStyleTag({ content: '.agent-chat-col { background: rgb(0, 170, 90); }' });
-    const pixels = async () => {
-      const screenshot = await page.screenshot({ animations: 'disabled', caret: 'hide' });
-      return sharp(screenshot).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-    };
-    const withInk = await pixels();
+    const withInk = await readPixels(page);
     // Clear the ink while leaving message layout and the scroll position intact.
     const hideMessages = await page.addStyleTag({ content: '.agent-chat-col { visibility: hidden; }' });
-    const background = await pixels();
+    const background = await readPixels(page);
     await hideMessages.evaluate(el => el.remove());
-    const pixel = (image, x, y) => {
-      const offset = (y * image.info.width + x) * image.info.channels;
-      return image.data.subarray(offset, offset + image.info.channels);
-    };
     for (const x of [left, right]) {
       assert.notDeepEqual(pixel(withInk, x, top - 4), pixel(background, x, top - 4), `${label}: ink must reach x=${x} above the composer`);
       for (const y of [top + 8, top + 35, Math.floor(box.y + box.height + 4)]) {
@@ -127,7 +192,7 @@ try {
     }
     await page.close();
   }
-  console.log('composer overlay: card dimensions, column alignment and scroll coverage verified');
+  console.log('composer overlay: dimensions, alignment, scroll coverage and approval corners verified');
 } finally {
   await browser?.close();
   release();

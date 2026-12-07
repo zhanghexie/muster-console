@@ -3,7 +3,7 @@
  */
 import React from 'react';
 import { describe, it, expect } from 'vitest';
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
   DispatchUserQuestionCard,
@@ -84,6 +84,29 @@ describe('调度 askQuestion 提问卡', () => {
     const binding = dispatchTranscriptBinding('ws-1');
     expect(binding.waitStateOf?.(assistant)).toBe('question');
     expect(typeof binding.getInlineCards).toBe('function');
+  });
+
+  it('输入区审批卡展开时向下、收起时向右，支持键盘切换', async () => {
+    const user = userEvent.setup();
+    render(<ComposerInteractions messages={[{ ...assistant, userQuestion: { ...pending, approval: true } }]}
+      scope="ws-1" scheduler />);
+    const summary = screen.getByRole('button', { name: /^待审批\s*用哪种架构？$/ });
+    const chevron = () => summary.querySelector('svg path')?.getAttribute('d');
+    expect(summary.getAttribute('aria-expanded')).toBe('true');
+    expect(chevron()).toBe('M4 6l4 4 4-4');
+    expect(screen.getByRole('button', { name: 'A' })).toBeTruthy();
+
+    await user.tab();
+    expect(document.activeElement).toBe(summary);
+    await user.keyboard('[Space]');
+    expect(summary.getAttribute('aria-expanded')).toBe('false');
+    expect(chevron()).toBe('M6 3.5 10.5 8 6 12.5');
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'A' })).toBeNull());
+
+    await user.keyboard('{Enter}');
+    expect(summary.getAttribute('aria-expanded')).toBe('true');
+    expect(chevron()).toBe('M4 6l4 4 4-4');
+    expect(screen.getByRole('button', { name: 'A' })).toBeTruthy();
   });
 
   it('待答只在输入区显示并实时倒计时，超时和实际答案留在转写', async () => {
