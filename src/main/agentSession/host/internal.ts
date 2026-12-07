@@ -121,7 +121,7 @@ export interface SessionEntry {
   planMessageId: string | null;
   /** 连接建立时的 provider/model 快照（切模型检测用） */
   connectionModelKey: string | null;
-  connectionWorkspaceKey?: string;
+  connectionContextKey?: string;
   hostIntroDelivery?: import('../persist').GuiHostIntroDelivery;
   pendingHostIntro?: { context: string; assistantMessageId?: string };
   connectionAdmissionModel?: import('../modelAdmissionPolicy').AdmissionModel;

@@ -18,6 +18,8 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
   const finalReport = '已收到普通 Worker 和定时 Worker 的回信。';
   let requestsSent = 0;
   let mailboxTurnHadRole = false;
+  let expertRoleInUserInput = false;
+  let expertReceivedWorkerIdentity = false;
   let startedDirectWorker = false;
   let createdTimer = false;
   let ranTimer = false;
@@ -26,11 +28,16 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
   let schedulerReadReply = false;
   let expertId = '';
   let otherExpertId = '';
+  const initialInstructions = '检查菜单和快捷键。\n把证据和结果一起回报。';
+  const updatedInstructions = '检查交互回归。\n把未解决的问题列出来。';
+  const settingsQuestion = '现在按什么设定工作？';
   const directQuestions = new Map([
     ['菜单按钮怎么分组？', { name: '界面专家', reply: '建议把相关的菜单操作放在同一组。' }],
-    ['验收时先检查什么？', { name: '验收专家', reply: '建议先检查键盘和鼠标的基本操作。' }]
+    ['验收时先检查什么？', { name: '验收专家', reply: '建议先检查键盘和鼠标的基本操作。' }],
+    [settingsQuestion, { name: '界面专家', reply: '我会检查交互回归，并列出未解决的问题。' }],
+    ['现在怎么称呼你？', { name: '界面与交互专家', reply: '我叫界面与交互专家。' }]
   ]);
-  const recognizedProfiles = new Set<string>();
+  const expertSystems = new Map<string, string>();
   const workerReplies = new Set<string>();
   let workerSessionIdFromRunNow: string | undefined;
   let takeoverRequested = false;
@@ -58,7 +65,8 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
       if (toolResults.includes(finalReport)) schedulerReadReply = true;
       if (latest.includes('CREATE_EXPERTS') && creation < 2) {
         const first = creation++ === 0;
-        tool = { name: 'host_experts_run', args: { action: 'create', params: { name: first ? '界面专家' : '验收专家' } } };
+        const params = first ? { name: '界面专家', instructions: initialInstructions } : { name: '验收专家' };
+        tool = { name: 'host_experts_run', args: { action: 'create', params } };
       } else if (latest.includes('SEND_EXPERT_MAIL') && requestsSent < schedulerRequests.length) {
         tool = { name: 'host_mail_send', args: { to: expertId, text: schedulerRequests[requestsSent++] } };
       } else if (expertReplied && !schedulerReading) {
@@ -81,12 +89,20 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
       }
     } else if (tools.includes('host_experts_workers')) {
       flavor.expert = tools;
-      const chat = [...directQuestions].find(([text]) => latest.includes(text))?.[1];
-      if (chat) {
-        if (latest.includes(chat.name)) recognizedProfiles.add(chat.name);
+      const system = body.messages.filter(message => message.role === 'system').map(message => message.content).join('\n');
+      const roleInSystem = system.includes('Coordinate execution through Workers.') &&
+        system.includes('Answer questions directly.') &&
+        system.includes('Default to isolation=isolated for edits alongside other work') &&
+        system.includes('Verify results against the latest brief, artifacts, tests and repository rules.');
+      expertRoleInUserInput ||= latest.includes('Coordinate execution through Workers.') || latest.includes('## Expert instructions');
+      expertReceivedWorkerIdentity ||= `${system}\n${latest}`.includes('You are the Worker for this chat.');
+      const directQuestion = [...directQuestions].find(([text]) => latest.includes(text));
+      if (directQuestion) {
+        const [question, chat] = directQuestion;
+        if (roleInSystem && system.includes(`You are "${chat.name}", an expert friend`)) expertSystems.set(question, system);
         reply = chat.reply;
       } else if (reversed[0]?.role === 'user') {
-        mailboxTurnHadRole ||= latest.includes('Coordinate execution through Workers.');
+        mailboxTurnHadRole ||= roleInSystem;
         tool = { name: 'host_mail_read', args: {} };
       } else if (!startedDirectWorker && toolResults.includes(schedulerRequests[0])) {
         startedDirectWorker = true;
@@ -153,6 +169,7 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
     expertId = experts[0].id;
     otherExpertId = experts[1].id;
     expect(experts[1].avatarId).not.toBe(experts[0].avatarId);
+    expect(experts[0].instructions).toBe(initialInstructions);
     await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
     const trigger = page.getByRole('button', { name: '专家朋友' });
     const requestsBeforeViewing = calls;
@@ -172,8 +189,16 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
     await first.click();
     const ui = page.getByRole('dialog', { name: '界面专家' });
     const editor = ui.getByRole('textbox');
+    const edit = page.getByRole('dialog', { name: '编辑专家资料' });
     await expect(editor).toBeEditable();
     await expect(ui.getByText('会话还没有消息，直接发消息即可')).toBeVisible();
+    await ui.getByRole('button', { name: '编辑专家资料' }).click();
+    await expect(edit.getByRole('textbox', { name: '专家设定' })).toHaveValue(initialInstructions);
+    await page.keyboard.press('Tab');
+    await expect(edit.getByRole('textbox', { name: '专家设定' })).toBeFocused();
+    await edit.screenshot({ path: info.outputPath('expert-editor-dark.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await expect(edit).toBeHidden();
     expect(calls).toBe(requestsBeforeViewing);
     await editor.fill('菜单按钮怎么分组？');
     await editor.press('Enter');
@@ -192,7 +217,9 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
     await qaEditor.fill('验收时先检查什么？');
     await qaEditor.press('Enter');
     await expect(qa.getByText('建议先检查键盘和鼠标的基本操作。', { exact: true })).toBeVisible();
-    expect(recognizedProfiles).toEqual(new Set(['界面专家', '验收专家']));
+    expect(expertSystems.get('菜单按钮怎么分组？')).toContain(`## Expert instructions\n${initialInstructions}`);
+    expect(expertSystems.get('验收时先检查什么？')).toBeDefined();
+    expect(expertSystems.get('验收时先检查什么？')).not.toContain('## Expert instructions');
 
     await page.evaluate(ws => window.api.chat.send('PAUSE_SECOND_EXPERT', ws), workspaceId);
     await expect(qaEditor).toBeDisabled();
@@ -243,20 +270,46 @@ test('expert friends coordinate Workers and reply to the scheduler through the s
     expect(transferred.automations[0].runs[0].sessionId).toBe(workerSessionIdFromRunNow);
 
     await ui.getByRole('button', { name: '编辑专家资料' }).click();
-    const edit = page.getByRole('dialog', { name: '编辑专家资料' });
     await expect(edit.getByRole('textbox', { name: '名称' })).toBeFocused();
-    await expect(edit.getByRole('textbox')).toHaveCount(1);
+    const setting = edit.getByRole('textbox', { name: '专家设定' });
+    await expect(setting).toHaveValue(initialInstructions);
     await page.screenshot({ path: info.outputPath('expert-editor-light-narrow.png'), animations: 'disabled' });
     await page.keyboard.press('Escape');
     await expect(edit).toBeHidden();
     await expect(ui.getByRole('button', { name: '编辑专家资料' })).toBeFocused();
     await ui.getByRole('button', { name: '编辑专家资料' }).click();
+    await setting.fill('检查交互回归。');
+    await setting.press('Enter');
+    await page.keyboard.insertText('把未解决的问题列出来。');
+    await expect(setting).toHaveValue(updatedInstructions);
+    await edit.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(edit).toBeHidden();
+    expect((await roster())[0]).toMatchObject({ id: expertId, name: '界面专家', instructions: updatedInstructions });
+    await editor.fill(settingsQuestion);
+    await editor.press('Enter');
+    await expect(ui.getByText('我会检查交互回归，并列出未解决的问题。', { exact: true })).toBeVisible();
+    expect(expertSystems.get(settingsQuestion)).toContain(`## Expert instructions\n${updatedInstructions}`);
+    expect(expertSystems.get(settingsQuestion)).not.toContain(initialInstructions);
+    await expect(ui.locator('.chat-list').getByText(outcome)).toBeVisible();
+
+    await ui.getByRole('button', { name: '编辑专家资料' }).click();
+    await expect(setting).toHaveValue(updatedInstructions);
+    await setting.clear();
     await edit.getByRole('textbox', { name: '名称' }).fill('界面与交互专家');
     await edit.getByRole('option', { name: '罗盘' }).click();
     await edit.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(edit).toBeHidden();
     const renamed = page.getByRole('dialog', { name: '界面与交互专家' });
     await expect(renamed.locator('.chat-list').getByText(outcome)).toBeVisible();
     expect((await roster())[0]).toMatchObject({ id: expertId, name: '界面与交互专家', avatarId: 'compass' });
+    const renamedEditor = renamed.getByRole('textbox');
+    await renamedEditor.fill('现在怎么称呼你？');
+    await renamedEditor.press('Enter');
+    await expect(renamed.getByText('我叫界面与交互专家。', { exact: true })).toBeVisible();
+    expect(expertSystems.get('现在怎么称呼你？')).toBeDefined();
+    expect(expertSystems.get('现在怎么称呼你？')).not.toContain('## Expert instructions');
+    expect(expertRoleInUserInput).toBe(false);
+    expect(expertReceivedWorkerIdentity).toBe(false);
 
     await trigger.click();
     await list.getByRole('button', { name: '新建专家' }).click();

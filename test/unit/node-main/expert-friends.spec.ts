@@ -66,8 +66,10 @@ function fixture() {
 }
 
 describe('Expert Friends host boundaries', () => {
-  it('offers name-only creation and uses the existing mailbox instead of assignment tools', () => {
-    expect(EXPERT_FRIENDS_RUN_DOMAIN.actions.find(action => action.action === 'create')?.def.parameters.required).toEqual(['name']);
+  it('offers optional instructions on creation and uses the existing mailbox instead of assignment tools', () => {
+    const parameters = EXPERT_FRIENDS_RUN_DOMAIN.actions.find(action => action.action === 'create')?.def.parameters;
+    expect(parameters?.required).toEqual(['name']);
+    expect(parameters?.properties.instructions).toMatchObject({ type: 'string' });
     expect(EXPERT_TOOL_DEFS.map(tool => tool.name)).not.toContain('experts.assign');
     expect(EXPERT_TOOL_DEFS.map(tool => tool.name)).not.toContain('experts.status');
   });
@@ -101,6 +103,22 @@ describe('Expert Friends host boundaries', () => {
     });
   });
 
+  it('preserves scheduler-provided instructions through rename, editing and clearing', async () => {
+    const { ctx } = fixture();
+    const params = { name: '巡检', instructions: '先检查记录。\n有异常时安排 Worker。' };
+    const created = await runAsAgentWorkspace('alpha', () => runAsSchedulerTool(() => expertsHost['experts.create'](ctx, params)));
+    expect(created.instructions).toBe(params.instructions);
+    await expect(createExpertFriend(ctx, 'alpha', params)).resolves.toMatchObject({ id: created.id });
+    await expect(createExpertFriend(ctx, 'alpha', { ...params, instructions: '其他设定' })).rejects.toThrow('name already exists');
+    const target = getExpertFriend(ctx, 'alpha', created.id);
+    await expect(editExpertFriend(ctx, target, { name: '定时巡检' })).resolves.toMatchObject({ instructions: params.instructions });
+    await expect(editExpertFriend(ctx, target, { name: '定时巡检', instructions: ' 检查新版记录。 ' }))
+      .resolves.toMatchObject({ id: created.id, instructions: '检查新版记录。' });
+    const cleared = await editExpertFriend(ctx, target, { name: '定时巡检', instructions: '  ' });
+    expect(cleared.instructions).toBeUndefined();
+    expect(cleared.id).toBe(created.id);
+  });
+
   it('only deletes the workspace scheduler’s expert and protects its existing Workers and timers', async () => {
     const { ctx, rows } = fixture();
     const target = await createExpertFriend(ctx, 'alpha', { name: '临时验收' });
@@ -128,7 +146,7 @@ describe('Expert Friends host boundaries', () => {
     const expert = await createExpertFriend(ctx, 'alpha', { name: '验收' });
     const session = getExpertFriend(ctx, 'alpha', expert.id);
     Object.assign(session.expertFriend, { specialty: '旧专长', assignment: { goal: '旧事项', phase: 'working' } });
-    expect(listExpertFriends(ctx, 'alpha')).toEqual([expert]);
+    expect(listExpertFriends(ctx, 'alpha')).toEqual([{ ...expert, instructions: '旧专长' }]);
     vi.mocked(deliverAgentMessage).mockClear();
     vi.mocked(deliverAgentMessage).mockResolvedValue({ receipt: 'stored', messageId: 'mail-one',
       target: expert.id, mailboxWorkspaceId: 'alpha', read: false });

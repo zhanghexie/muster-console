@@ -22,7 +22,8 @@ export function registerExpertFriendsIpc(ctx: AppContext): void {
 
 function profileInput(input: ExpertFriendProfileInput): ExpertFriendProfileInput {
   if (typeof input?.name !== 'string' ||
-    (input.avatarId !== undefined && typeof input.avatarId !== 'string')) throw new Error('Invalid expert friend profile.');
-  const { name, avatarId } = input;
-  return { name, avatarId };
+    (input.avatarId !== undefined && typeof input.avatarId !== 'string') ||
+    (input.instructions !== undefined && typeof input.instructions !== 'string')) throw new Error('Invalid expert friend profile.');
+  const { name, avatarId, instructions } = input;
+  return { name, avatarId, instructions };
 }

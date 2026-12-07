@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { EXPERT_NAME_LIMIT, MAX_EXPERT_FRIENDS, type ExpertFriendDetails,
+import { EXPERT_NAME_LIMIT, MAX_EXPERT_FRIENDS, expertFriendInstructions, type ExpertFriendDetails,
   type ExpertFriendProfile, type ExpertFriendProfileInput, type ExpertFriendState, type ExpertFriendSummary } from '../shared/expertFriends';
 import { getSubagentCharacter, SUBAGENT_CHARACTERS } from '../shared/subagentCharacters';
 import type { SessionMeta } from '../shared/types';
@@ -45,7 +45,8 @@ export function getExpertFriend(ctx: Pick<AppContext, 'sessions'>, workspaceId: 
 
 function summarize(session: ExpertSession): ExpertFriendSummary {
   const { avatarId, state } = session.expertFriend;
-  return { avatarId, state, id: session.id, workspaceId: session.workspaceId,
+  const instructions = expertFriendInstructions(session.expertFriend);
+  return { avatarId, state, ...(instructions ? { instructions } : {}), id: session.id, workspaceId: session.workspaceId,
     name: session.name, createdAt: session.createdAt, runtimeId: session.runtime, cwd: session.cwd };
 }
 
@@ -89,10 +90,13 @@ export function createExpertFriend(ctx: AppContext, workspaceId: string, input: 
   return writeExpertRoster(ctx, workspaceId, async () => {
     const roster = listExpertFriends(ctx, workspaceId);
     const name = input.name.trim();
+    const instructions = input.instructions?.trim() || undefined;
     validateExpertProfile(name, input.avatarId);
     const existing = roster.find(expert => expert.name.toLowerCase() === name.toLowerCase());
     if (existing) {
-      if (input.avatarId === undefined || input.avatarId === existing.avatarId) return existing;
+      const sameAvatar = input.avatarId === undefined || input.avatarId === existing.avatarId;
+      const sameInstructions = input.instructions === undefined || instructions === existing.instructions;
+      if (sameAvatar && sameInstructions) return existing;
       throw new Error('An expert friend with this name already exists.');
     }
     if (roster.length >= MAX_EXPERT_FRIENDS) throw new Error('当前工作区已有 7 位专家朋友，归档一位后可再创建。');
@@ -103,7 +107,8 @@ export function createExpertFriend(ctx: AppContext, workspaceId: string, input: 
       ? selection.model && { providerId: selection.model.providerId, modelId: selection.model.modelId }
       : ctx.store.loadAgentModels()[workspaceId];
     const expertFriend: ExpertFriendProfile = {
-      avatarId: input.avatarId ?? available[randomInt(available.length)].id, state: 'active'
+      avatarId: input.avatarId ?? available[randomInt(available.length)].id, state: 'active',
+      ...(instructions ? { instructions } : {})
     };
     const created = await ctx.sessions.createTerminal({
       name, workspaceId, rootId: input.rootId, runtime, expertFriend, activate: false, injectHostIntro: false,
@@ -127,7 +132,8 @@ export function editExpertFriend(ctx: AppContext, { workspaceId, id }: ExpertSes
       throw new Error('An expert friend with this name already exists.');
     }
     await ctx.sessions.updateExpertFriend(id, current, {
-      ...current, avatarId: input.avatarId ?? current.avatarId
+      ...current, avatarId: input.avatarId ?? current.avatarId,
+      ...(input.instructions !== undefined ? { instructions: input.instructions.trim() } : {})
     }, name);
     return summarize(getExpertFriend(ctx, workspaceId, id));
   });

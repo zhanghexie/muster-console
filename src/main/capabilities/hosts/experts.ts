@@ -15,7 +15,7 @@ export const expertsHost = {
     listExpertFriends(ctx, requireExpertScheduler(), args.includeArchived === true),
   'experts.inspect': (ctx: AppContext, args: { expertId: string }) =>
     recordsForExpert(ctx, schedulerTarget(ctx, args.expertId)),
-  'experts.create': (ctx: AppContext, args: { name: string; rootId?: string }) =>
+  'experts.create': (ctx: AppContext, args: { name: string; rootId?: string; instructions?: string }) =>
     createExpertFriend(ctx, requireExpertScheduler(), args),
   'experts.update': (ctx: AppContext, args: { expertId: string; name: string }) =>
     editExpertFriend(ctx, schedulerTarget(ctx, args.expertId), args),

@@ -17,7 +17,8 @@ const managerTools = [
   }),
   definition('experts.inspect', 'Read an expert friend, its owned Workers and scheduled tasks.', { expertId }, ['expertId']),
   definition('experts.create', 'Create an expert friend who can coordinate Workers. Creation saves the profile without sending a model turn.', {
-    name, rootId: { type: 'string', description: 'Source folder in this workspace.' }
+    name, rootId: { type: 'string', description: 'Source folder in this workspace.' },
+    instructions: { type: 'string', description: 'Optional persistent instructions for this expert’s system prompt. Send individual work requests through the mailbox.' }
   }, ['name']),
   definition('experts.update', 'Update an expert friend’s name.', { expertId, name }, ['expertId', 'name']),
   definition('experts.setState', 'Pause, resume or archive an expert. Resolve owned Workers and enabled timers before archiving.', {

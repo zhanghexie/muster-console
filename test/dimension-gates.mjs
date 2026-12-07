@@ -239,16 +239,14 @@ assert.deepEqual(parseDimensionGateConfig(null).disabled, []);
 assert.deepEqual(parseDimensionGateConfig({}).disabled, []);
 assert.deepEqual(parseDimensionGateConfig('{bad json').disabled, []);
 
-/* ---------------- 7. 调度教学注入（对齐 integrate-approval 提示词测试先例） ---------------- */
+/* ---------------- 7. 合入检查失败时由交付负责人处理 ---------------- */
 {
   const { buildDefaultDispatcherAppendBody } = await import(
     pathToFileURL(compile('main/agent/systemPrompt.ts')).href
   );
   const body = buildDefaultDispatcherAppendBody();
-  assert.match(body, /red dimension-gate light/, '调度正文须含交验前置门教学段');
-  assert.match(body, /sessions\.review decision=rejected/);
-  assert.match(body, /force acceptance/);
-  assert.match(body, /Verify results against the latest brief, artifacts, tests and repository rules/, '教学段须引导验收前核对最新需求、交付物、测试和规约');
+  assert.match(body, /Send conflicts or failed merge checks back to the responsible Worker or expert/);
+  assert.doesNotMatch(body, /sessions\.review|force acceptance/);
 }
 
 /* ---------------- 8. 宿主接线（源码守卫；还原即红：删掉接线断言即失败） ---------------- */

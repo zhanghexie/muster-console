@@ -53,8 +53,10 @@ export interface InjectionSource {
 export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'both.tool-schema.expert-friends', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '主调度与专家朋友使用各自的专家工具目录。调用说明指向 ~/.muster/skills/experts/SKILL.md，专家工具依可信会话身份确定范围。src/main/capabilities/catalog/experts.ts。' },
+  { id: 'worker.system.expert-friend-role', target: 'worker', channel: 'system', mode: 'conditional', survivesCompact: true,
+    note: '内置 Pi 的系统提示词附有专家朋友的角色、工作指引和保存的专家设定。名称或设定改动在下次回合的续聊连接上生效。src/main/agentSession/host/connection.ts + prompt.ts。' },
   { id: 'worker.turn-prefix.expert-friend-conversation', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
-    note: '专家朋友的回合附有当前名称和协作职责。专家使用既有邮箱与调度沟通，由 Worker 执行任务。工具用法从专家技能按需读取。src/main/agentSession/host/turn.ts + prompt.ts。' },
+    note: '外部 Harness 在连接的首条适用输入中收到相同的专家角色、工作指引和专家设定。src/main/agentSession/prompt.ts。' },
   { id: 'worker.turn-prefix.expert-friend-timer', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '专家名下定时任务派出的 Worker 在任务正文末尾收到向所属专家回信的简短说明。宿主重验任务归属后登记父会话。src/main/tasks/manager.ts。' },
   { id: 'scheduler.turn-prefix.background-visibility', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
@@ -228,7 +230,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'system',
     mode: 'always',
     survivesCompact: true,
-    note: `调度正文（customBody 或内置默认）与全局行为规约。内置正文先区分答疑、讨论和执行，再指导派活、验收、跟进和记忆。pi appendSystemPrompt 的 ${SCHEDULER_SEGMENTS[0]} 段（MUSTER_PROMPT_SEGMENTS[0]，会话内字节不变）。src/main/agent/systemPrompt.ts buildMetaAgentAppendPrompt`
+    note: `调度正文（customBody 或内置默认）与全局行为规约。内置正文指导答疑、直接派 Worker、使用或创建专家、跟进负责方的交付和合并代码。pi appendSystemPrompt 的 ${SCHEDULER_SEGMENTS[0]} 段（MUSTER_PROMPT_SEGMENTS[0]，会话内字节不变）。src/main/agent/systemPrompt.ts buildMetaAgentAppendPrompt`
   },
   {
     id: 'scheduler.system.catalog-map',

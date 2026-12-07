@@ -148,7 +148,7 @@ it.each([1, 7])('shows all %i avatars in the stack and offers creation only belo
   expect(toolbar.getByRole('button', { name: '新建专家' }).getAttribute('aria-disabled')).toBe(count === 7 ? 'true' : null);
 });
 
-it('creates an expert with a selected built-in avatar and opens the new conversation', async () => {
+it('creates an expert with an avatar and instructions and opens the new conversation', async () => {
   const mock = currentApiMock();
   let roster = friends.slice();
   mock.override('expertFriends.list', async () => roster);
@@ -166,20 +166,22 @@ it('creates an expert with a selected built-in avatar and opens the new conversa
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
   const editor = within(screen.getByRole('dialog', { name: '新建专家' }));
   expect(editor.getByRole('textbox', { name: '名称' })).toHaveProperty('required', true);
-  expect(editor.queryByRole('textbox', { name: '专长' })).toBeNull();
   fireEvent.change(editor.getByRole('textbox', { name: '名称' }), { target: { value: ' 系统设计 ' } });
+  const instructions = editor.getByRole('textbox', { name: '专家设定' });
+  expect(instructions).toHaveProperty('required', false);
+  fireEvent.change(instructions, { target: { value: ' 说明设计建议。\n列出验证结果。 ' } });
   fireEvent.click(editor.getByRole('option', { name: '榫卯' }));
   fireEvent.click(editor.getByRole('button', { name: /^创建$/ }));
   expect(await screen.findByRole('dialog', { name: '系统设计' })).toBeTruthy();
   expect(mock.mockOf('expertFriends.create')).toHaveBeenCalledExactlyOnceWith('alpha', {
-    name: '系统设计', avatarId: 'joinery'
+    name: '系统设计', avatarId: 'joinery', instructions: '说明设计建议。\n列出验证结果。'
   });
   expect(mock.mockOf('agentSession.send')).not.toHaveBeenCalled();
 });
 
 it('edits an existing expert in place, shows a save error, and preserves the chat', async () => {
   const mock = currentApiMock();
-  let roster = friends.slice();
+  let roster = [{ ...friends[0], instructions: '原设定' }, friends[1]];
   mock.override('expertFriends.list', async () => roster);
   mock.override('expertFriends.update', async (_workspaceId, _id, input) => {
     if (input.name === '验收') throw new Error('An expert friend with this name already exists.');
@@ -199,17 +201,20 @@ it('edits an existing expert in place, shows a save error, and preserves the cha
   const editor = within(screen.getByRole('dialog', { name: '编辑专家资料' }));
   expect(editor.getByRole('option', { name: '像素' }).getAttribute('aria-selected')).toBe('true');
   const name = editor.getByRole('textbox', { name: '名称' });
+  const instructions = editor.getByRole('textbox', { name: '专家设定' });
   const save = editor.getByRole('button', { name: /^保存$/ });
   expect(name).toHaveProperty('value', '前端');
+  expect(instructions).toHaveProperty('value', '原设定');
   fireEvent.change(name, { target: { value: '验收' } });
   fireEvent.click(save);
   expect((await editor.findByRole('alert')).textContent).toContain('already exists');
   fireEvent.change(name, { target: { value: '前端交互' } });
+  fireEvent.change(instructions, { target: { value: '优先核对键盘交互。' } });
   fireEvent.click(editor.getByRole('option', { name: '量子' }));
   fireEvent.click(save);
   const renamed = await screen.findByRole('dialog', { name: '前端交互' });
   expect(within(renamed).getByText('原对话记录')).toBeTruthy();
   expect(mock.mockOf('expertFriends.update')).toHaveBeenLastCalledWith('alpha', 'ui-1', {
-    name: '前端交互', avatarId: 'quantum'
+    name: '前端交互', avatarId: 'quantum', instructions: '优先核对键盘交互。'
   });
 });

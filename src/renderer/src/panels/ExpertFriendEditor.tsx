@@ -53,6 +53,8 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
   const { workspaceId, expert } = target;
   const [name, setName] = useState(expert?.name ?? '');
   const [avatarId, setAvatarId] = useState(target.avatarId);
+  const [instructions, setInstructions] = useState(expert?.instructions ?? '');
+  const instructionsId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const owner = useRequestOwner(live ? target : null);
@@ -60,7 +62,7 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!live || saving.current) return;
-    const input = { name: name.trim(), avatarId };
+    const input = { name: name.trim(), avatarId, instructions: instructions.trim() };
     if (!input.name) {
       setError(t('请填写专家名称。'));
       (event.currentTarget.elements.namedItem('name') as HTMLInputElement | null)?.focus();
@@ -91,6 +93,13 @@ function ExpertProfileForm({ target, titleId, live, saving, onClose, onSaved }: 
       <input name="name" autoFocus required maxLength={EXPERT_NAME_LIMIT} value={name} disabled={busy}
         onChange={event => { setName(event.target.value); setError(''); }} />
     </label>
+    <div className="create-ws-field">
+      <label htmlFor={instructionsId}>{t('专家设定')}</label>
+      <textarea id={instructionsId} name="instructions" rows={4} value={instructions} disabled={busy}
+        aria-describedby={`${instructionsId}-help`}
+        onChange={event => { setInstructions(event.target.value); setError(''); }} />
+      <span id={`${instructionsId}-help`}>{t('选填。Muster Core 会将这段设定加入该专家的系统提示词。')}</span>
+    </div>
     <fieldset disabled={busy}>
       <legend>{t('头像')}</legend>
       <AvatarPicker value={subagentAvatarUrl(avatarId)} selectedImagePreset={avatarId} imagePresets={avatarPresets}

@@ -6,6 +6,7 @@ export const EXPERT_NAME_LIMIT = 80;
 export interface ExpertFriendProfileInput {
   name: string;
   avatarId?: SubagentCharacterId;
+  instructions?: string;
 }
 
 export type ExpertFriendState = 'active' | 'paused' | 'archived';
@@ -14,6 +15,13 @@ export type ExpertFriendState = 'active' | 'paused' | 'archived';
 export interface ExpertFriendProfile {
   avatarId: SubagentCharacterId;
   state: ExpertFriendState;
+  instructions?: string;
+}
+
+export function expertFriendInstructions(profile: ExpertFriendProfile): string | undefined {
+  // Preserve the text from profiles saved before the setting was renamed.
+  const stored = profile.instructions ?? ('specialty' in profile ? profile.specialty : undefined);
+  return typeof stored === 'string' ? stored.trim() || undefined : undefined;
 }
 
 export interface ExpertFriendSummary extends ExpertFriendProfile {
