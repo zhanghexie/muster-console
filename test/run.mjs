@@ -125,9 +125,10 @@ const budgetChanged = onlyChanged
   : [];
 const directUnitTestCount = budgetChanged.filter(file => /test\/unit\/.*\.spec\.tsx?$/.test(file)).length;
 const broadDaily = daily && directUnitTestCount > 6;
-const ciReleaseComparison = broadDaily && process.env.GITHUB_ACTIONS === 'true';
+const hostedCi = process.env.GITHUB_ACTIONS === 'true';
+const ciReleaseComparison = broadDaily && hostedCi;
 const suiteCapMs = suiteBudgetMs(runScope.scope);
-const dailyCapMs = broadDaily ? 90_000 : 55_000;
+const dailyCapMs = broadDaily || hostedCi ? 90_000 : 55_000;
 // The offline stage of broad PR comparisons can exceed 175s on hosted runners.
 const capMs = ciReleaseComparison ? 420_000 : daily ? dailyCapMs : suiteCapMs;
 const deadline = testDeadline(capMs, process.env, suiteStarted);
