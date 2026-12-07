@@ -17,9 +17,9 @@ const model: MobileModel = {
 };
 const width = 320;
 
-function scrollEvent(name: 'scrollBeginDrag' | 'scroll' | 'scrollEndDrag' | 'momentumScrollEnd', x: number, speed = 0) {
+function scrollEvent(name: 'scrollBeginDrag' | 'scroll' | 'scrollEndDrag' | 'momentumScrollEnd', x: number, vx = 0, vy = 0) {
   fireEvent(screen.getByTestId('home-tab-pager'), name, {
-    nativeEvent: { contentOffset: { x, y: 0 }, layoutMeasurement: { width, height: 610 }, velocity: { x: speed, y: 0 } },
+    nativeEvent: { contentOffset: { x, y: 0 }, layoutMeasurement: { width, height: 610 }, velocity: { x: vx, y: vy } },
   });
 }
 
@@ -137,11 +137,16 @@ test.each(['android', 'ios'] as const)('keeps the %s bottom bar material during 
   checkMaterial();
 });
 
-test('a deliberate drag under half a page still advances when released', async () => {
+test('iOS settles by drag distance', async () => {
+  jest.replaceProperty(Platform, 'OS', 'ios');
   render(<MobileRoot model={model} />);
   await act(async () => {});
   measureHome();
   const scrollTo = trackScrollTo();
+  scrollEvent('scrollBeginDrag', 0);
+  scrollEvent('scrollEndDrag', 52, 0.65);
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
+
   scrollEvent('scrollBeginDrag', 0);
   scrollEvent('scroll', 105);
   expect(screen.getByTestId('nav-recent')).toBeSelected();
@@ -149,6 +154,63 @@ test('a deliberate drag under half a page still advances when released', async (
   scrollEvent('scrollEndDrag', 105);
   expect(scrollTo).toHaveBeenLastCalledWith({ x: width, animated: true });
   expect(screen.getByTestId('nav-contacts')).toBeSelected();
+});
+
+test('Android turns one page after a shorter slow drag in either direction', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android');
+  render(<MobileRoot model={model} />);
+  await act(async () => {});
+  measureHome();
+  const scrollTo = trackScrollTo();
+
+  scrollEvent('scrollBeginDrag', 0);
+  scrollEvent('scroll', 52);
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
+  scrollEvent('scrollEndDrag', 52);
+  expect(scrollTo).toHaveBeenLastCalledWith({ x: width, animated: true });
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+
+  scrollEvent('scrollBeginDrag', width);
+  scrollEvent('scrollEndDrag', width - 52);
+  expect(scrollTo).toHaveBeenLastCalledWith({ x: 0, animated: true });
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
+});
+
+test('Android uses release velocity to turn after a short flick in either direction', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android');
+  render(<MobileRoot model={model} />);
+  await act(async () => {});
+  measureHome();
+  const scrollTo = trackScrollTo();
+
+  // Android reports finger velocity, which is opposite the scroll offset.
+  scrollEvent('scrollBeginDrag', 0);
+  scrollEvent('scrollEndDrag', 25, -0.65, 0.1);
+  expect(scrollTo).toHaveBeenLastCalledWith({ x: width, animated: true });
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+
+  scrollEvent('scrollBeginDrag', width);
+  scrollEvent('scrollEndDrag', width - 25, 0.65, -0.1);
+  expect(scrollTo).toHaveBeenLastCalledWith({ x: 0, animated: true });
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
+});
+
+test.each([
+  ['a slow short drag', 25, -0.15, 0],
+  ['a release back toward the current page', 25, 0.65, 0],
+  ['a mostly vertical release', 25, -0.65, 0.8],
+  ['a tiny movement', 8, -0.8, 0],
+] as const)('Android stays on the current page after %s', async (_gesture, x, vx, vy) => {
+  jest.replaceProperty(Platform, 'OS', 'android');
+  render(<MobileRoot model={model} />);
+  await act(async () => {});
+  measureHome();
+  const scrollTo = trackScrollTo();
+
+  scrollEvent('scrollBeginDrag', 0);
+  scrollEvent('scrollEndDrag', x, vx, vy);
+  expect(scrollTo).toHaveBeenLastCalledWith({ x: 0, animated: true });
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
 });
 
 test('a tab tap interrupts settling and ignores the superseded momentum event', async () => {
@@ -166,7 +228,8 @@ test('a tab tap interrupts settling and ignores the superseded momentum event', 
   expect(screen.queryByTestId('contacts-feed')).toBeNull();
 });
 
-test('reduced motion snaps an RTL swipe to its intended tab on release', async () => {
+test('Android reduced motion snaps an RTL flick to its intended tab on release', async () => {
+  jest.replaceProperty(Platform, 'OS', 'android');
   jest.replaceProperty(I18nManager, 'isRTL', true);
   jest.mocked(AccessibilityInfo.isReduceMotionEnabled).mockResolvedValue(true);
   render(<MobileRoot model={model} />);
@@ -174,9 +237,9 @@ test('reduced motion snaps an RTL swipe to its intended tab on release', async (
   measureHome();
   const scrollTo = trackScrollTo();
   scrollEvent('scrollBeginDrag', width * 2);
-  scrollEvent('scroll', width * 1.65);
+  scrollEvent('scroll', width * 2 - 25);
   expect(pillX()).toBeLessThan(0);
-  scrollEvent('scrollEndDrag', width * 1.65);
+  scrollEvent('scrollEndDrag', width * 2 - 25, 0.65);
   expect(scrollTo).toHaveBeenLastCalledWith({ x: width, animated: false });
   expect(screen.getByTestId('nav-contacts')).toBeSelected();
 });
