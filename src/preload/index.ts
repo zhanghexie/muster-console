@@ -409,7 +409,11 @@ const api = {
     list: (workspaceId: string): Promise<import('../shared/expertFriends').ExpertFriendSummary[]> =>
       ipcRenderer.invoke('expertFriends:list', workspaceId),
     detail: (workspaceId: string, expertId: string): Promise<import('../shared/expertFriends').ExpertFriendDetails> =>
-      ipcRenderer.invoke('expertFriends:detail', workspaceId, expertId)
+      ipcRenderer.invoke('expertFriends:detail', workspaceId, expertId),
+    create: (workspaceId: string, input: import('../shared/expertFriends').ExpertFriendProfileInput): Promise<import('../shared/expertFriends').ExpertFriendSummary> =>
+      ipcRenderer.invoke('expertFriends:create', workspaceId, input),
+    update: (workspaceId: string, expertId: string, input: import('../shared/expertFriends').ExpertFriendProfileInput): Promise<import('../shared/expertFriends').ExpertFriendSummary> =>
+      ipcRenderer.invoke('expertFriends:update', workspaceId, expertId, input)
   },
   agentSession: {
     describeNativeConfig: (args: { runtimeId: string; presetId?: string; source: { workspaceId: string; rootId: string; rootsRevision?: number; cwd?: string }; refresh?: boolean }):

@@ -1,9 +1,10 @@
 import type { ToolDef } from './types';
 import { buildRunToolDomain, SKILL_ROOT } from './runFactory';
+import { EXPERT_NAME_LIMIT, EXPERT_SPECIALTY_LIMIT } from '../../../shared/expertFriends';
 
 const expertId = { type: 'string', minLength: 1, description: 'Exact expert ID from list.' };
-const name = { type: 'string', minLength: 1, maxLength: 80 };
-const specialty = { type: 'string', minLength: 1, maxLength: 280 };
+const name = { type: 'string', minLength: 1, maxLength: EXPERT_NAME_LIMIT };
+const specialty = { type: 'string', minLength: 1, maxLength: EXPERT_SPECIALTY_LIMIT };
 const functions = { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 120 } };
 const references = { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 250 }, description: 'Relevant skill and documentation paths.' };
 const workerId = { type: 'string', minLength: 1 };
@@ -30,6 +31,7 @@ const managerTools = [
   definition('experts.setState', 'Pause, resume or archive an expert. Resolve owned Workers and enabled timers before archiving.', {
     expertId, state: { type: 'string', enum: ['active', 'paused', 'archived'] }
   }, ['expertId', 'state']),
+  definition('experts.delete', 'Permanently delete one expert and its conversation after direct user confirmation. Take over any Workers and timers first.', { expertId }, ['expertId']),
   definition('experts.takeOver', 'Explicitly transfer one of the expert’s Workers or timers back to the workspace scheduler.', {
     expertId, target: { type: 'string', enum: ['worker', 'automation'] }, id: { type: 'string', minLength: 1 }
   }, ['expertId', 'target', 'id'])

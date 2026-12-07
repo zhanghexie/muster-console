@@ -43,6 +43,7 @@ import { retirePendingConnection } from './retirement';
 import { cancelWorkerHandoff, workerDeliveryPausedMessage } from './workerRoute';
 import { hasWorkerModelMentions } from '../../../shared/workerModelMention';
 import { prepareWorkerModelMentions } from '../../tasks/workerRouting';
+import { expertConversationUnavailable } from '../sessionAvailability';
 
 function forkContextError(entry: SessionEntry): string | undefined {
   return entry.forkPendingError ?? (entry.forkDeliveryState === 'unknown'
@@ -126,12 +127,8 @@ async function sendInner(
    * 空闲开新回合/忙时 steer/steer 失败入队，三种路径都不产生 GuiChatMessage。
    */
   const messagingSession = host.ctx.sessions.get(sessionId);
-  if (messagingSession?.expertFriend) {
-    if (messagingSession.expertFriend.state !== 'active') return { ok: false, error: 'The expert friend is paused or archived.' };
-    if (!opts?.host && !opts?.fromInject && !opts?.nativeMessage) {
-      return { ok: false, error: 'Send assignment instructions through the workspace scheduler.' };
-    }
-  }
+  const unavailable = expertConversationUnavailable(messagingSession);
+  if (unavailable) return { ok: false, error: unavailable };
   if (opts?.workflowAssistantMessageId && (!opts.requireIdle || !opts.workerTask || !opts.fromInject ||
       !opts.messageId || messagingSession?.meta?.workflowAssistantMessageId !== opts.workflowAssistantMessageId)) {
     return { ok: false, error: 'Workflow continuation has no current host assignment.' };
@@ -254,6 +251,10 @@ async function sendInner(
       alreadyInjected: skillTurnBook().injectedOf(entry.sessionId)
     });
     const steerText = skillPrep.text;
+    if (messagingSession?.expertFriend) {
+      const unavailable = expertConversationUnavailable(host.ctx.sessions.get(sessionId));
+      if (unavailable) return { ok: false, error: unavailable };
+    }
     const forkErrorAfterPreparation = forkContextError(entry);
     if (forkErrorAfterPreparation) return { ok: false, error: forkErrorAfterPreparation };
     // TOCTOU 复查：上面的 await 期间回合可能已收口（finishTurn 置 busy=false）或开始
@@ -402,6 +403,8 @@ async function sendInner(
  * 插回原位。
  */
 export function retry(host: HostCore, sessionId: string, messageId?: string): { ok: boolean; error?: string } {
+  const unavailable = expertConversationUnavailable(host.ctx.sessions.get(sessionId));
+  if (unavailable) return { ok: false, error: unavailable };
   const entry = materializeForExecution(host,sessionId);
   if (!entry) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
   if (entry.closed) throw new Error(t('会话已关闭'));

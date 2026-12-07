@@ -15,7 +15,7 @@ import { t } from '../../../shared/i18n';
 import type { GuiSendImage } from '../types';
 import type { GuiRuntimeConnection } from '../types';
 import { GuiDeliveryError } from '../types';
-import { formatGuiHostContext } from '../prompt';
+import { expertFriendConversationContext, formatGuiHostContext } from '../prompt';
 import { normalizeGuiTurnRetryConfig, planGuiTurnRetry, guiTurnHasProgress } from '../../agent/turnRetry';
 import { createPromptAuthorityScope } from '../../agent/turnScope';
 import { isMessagingUserMessageId } from '../../messaging/sessionAuthority';
@@ -314,7 +314,8 @@ export async function startTurn(
       await assignment?.rejectBeforeSubmission();
       throw error;
     }
-    const context = [widgetContext, staleHint, planFeedback, bgDigest?.text, pendingForkTranscript];
+    const expertContext = originalUserText !== undefined ? expertFriendConversationContext(source) : undefined;
+    const context = [expertContext, widgetContext, staleHint, planFeedback, bgDigest?.text, pendingForkTranscript];
     const userInput = knowledgeContext ? `${skillPrep.text}\n\n${knowledgeContext}` : skillPrep.text;
     const prependContext = (prefix: string) => prefix ? `${prefix}\n\n${userInput}` : userInput;
     // Assignment and handoff delivery have their own acknowledgement state.

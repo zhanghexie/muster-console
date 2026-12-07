@@ -1,6 +1,14 @@
 import type { SubagentCharacterId } from './subagentCharacters';
 
 export const MAX_EXPERT_FRIENDS = 7;
+export const EXPERT_NAME_LIMIT = 80;
+export const EXPERT_SPECIALTY_LIMIT = 280;
+
+export interface ExpertFriendProfileInput {
+  name: string;
+  specialty: string;
+  avatarId?: SubagentCharacterId;
+}
 
 export type ExpertFriendState = 'active' | 'paused' | 'archived';
 export type ExpertAssignmentPhase = 'working' | 'waiting' | 'blocked' | 'completed';

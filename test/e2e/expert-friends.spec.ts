@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-test('a scheduler delegates to an expert, switches read-only views, and takes over an expert timer Worker', async ({}, info) => {
+test('people manage and chat with experts while the scheduler delegates and deletes through confirmation', async ({}, info) => {
   const project = path.resolve(__dirname, '../..');
   const workspaceId = 'expert-test';
   const workspace = path.join(info.outputDir, 'workspace');
@@ -15,9 +15,18 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
   let delegated = false;
   let expertStep = 0;
   let expertId = '';
+  let otherExpertId = '';
+  const directQuestions = new Map([
+    ['菜单按钮怎么分组？', { name: '界面专家', specialty: '菜单和表头', reply: '建议把相关的菜单操作放在同一组。' }],
+    ['验收时先检查什么？', { name: '验收专家', specialty: '兼容性验收', reply: '建议先检查键盘和鼠标的基本操作。' }]
+  ]);
+  const recognizedProfiles = new Set<string>();
   let workerAskedToReply = false;
   let workerSessionIdFromRunNow: string | undefined;
   let takeoverRequested = false;
+  let pauseRequested = false;
+  let disposableId = '';
+  const deletionRequests = new Set<string>();
   const flavor: Record<string, string[]> = {};
   const server = http.createServer(async (req, res) => {
     if (!req.url?.endsWith('/chat/completions')) { res.writeHead(404).end(); return; }
@@ -51,10 +60,23 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
         tool = { name: 'host_experts_run', args: { action: 'takeOver', params: {
           expertId, target: 'worker', id: workerSessionIdFromRunNow
         } } };
+      } else if (latest.includes('PAUSE_SECOND_EXPERT') && otherExpertId && !pauseRequested) {
+        pauseRequested = true;
+        tool = { name: 'host_experts_run', args: { action: 'setState', params: { expertId: otherExpertId, state: 'paused' } } };
+      } else {
+        const request = latest.match(/DELETE_DISPOSABLE_[12]/)?.[0];
+        if (request && disposableId && !deletionRequests.has(request)) {
+          deletionRequests.add(request);
+          tool = { name: 'host_experts_run', args: { action: 'delete', params: { expertId: disposableId } } };
+        }
       }
     } else if (tools.includes('host_experts_status')) {
       flavor.expert = tools;
-      switch (++expertStep) {
+      const chat = [...directQuestions].find(([text]) => latest.includes(text))?.[1];
+      if (chat) {
+        if (latest.includes(chat.name) && latest.includes(chat.specialty)) recognizedProfiles.add(chat.name);
+        reply = chat.reply;
+      } else switch (++expertStep) {
         case 1: case 5: tool = { name: 'host_mail_read', args: {} }; break;
         case 2:
           tool = { name: 'host_automations_run', args: { action: 'create', params: {
@@ -75,6 +97,7 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
           break;
         }
         case 6: tool = { name: 'host_experts_status', args: { phase: 'completed', text: '定时 Worker 已向专家回信。' } }; break;
+        case 7: reply = '定时巡检已完成，可以查看回信。'; break;
       }
     } else if (latest.includes('TIMER_WORKER_FIXTURE') && !workerAskedToReply) {
       flavor.worker = tools;
@@ -113,20 +136,59 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
     await expect.poll(() => page.evaluate(async ws => (await window.api.chat.state(ws)).busy, workspaceId)).toBe(false);
     const experts = await roster();
     expertId = experts[0].id;
+    otherExpertId = experts[1].id;
     expect(experts[1].avatarId).not.toBe(experts[0].avatarId);
     await page.locator('.agent-ws-stack-item.is-active .agent-notify-chat').click();
     const trigger = page.getByRole('button', { name: '专家朋友' });
     const requestsBeforeViewing = calls;
     await trigger.hover();
-    await page.getByRole('button', { name: /验收专家 · 兼容性验收/ }).click();
-    await expect(page.getByRole('dialog', { name: '验收专家' })).toBeVisible();
-    await page.getByRole('button', { name: /界面专家 · 菜单和表头/ }).click();
-    await expect(page.getByRole('dialog', { name: '界面专家' })).toBeVisible();
-    await page.locator('.agent-float-panel').filter({ has: trigger }).screenshot({
-      path: info.outputPath('expert-friends-dark.png'), animations: 'disabled'
-    });
-    await expect(page.locator('[data-expert-friend-sheet] [contenteditable=true]')).toHaveCount(0);
+    const list = page.getByRole('toolbar', { name: '切换专家朋友' });
+    const first = list.getByRole('button', { name: /界面专家 · 菜单和表头/ });
+    const second = list.getByRole('button', { name: /验收专家 · 兼容性验收/ });
+    await expect(first).toHaveText('界面专家');
+    await expect(second).toHaveText('验收专家');
+    expect((await first.boundingBox())!.y).toBeLessThan((await second.boundingBox())!.y);
+    await second.click();
+    const qa = page.getByRole('dialog', { name: '验收专家' });
+    await expect(qa.getByRole('textbox')).toBeEditable();
+    await trigger.press('ArrowDown');
+    await expect(second).toBeFocused();
+    await page.locator('.agent-float-panel').filter({ has: trigger }).screenshot({ path: info.outputPath('expert-roster-dark.png') });
+    await first.click();
+    const ui = page.getByRole('dialog', { name: '界面专家' });
+    const editor = ui.getByRole('textbox');
+    await expect(editor).toBeEditable();
+    await expect(ui.getByText('会话还没有消息，直接发消息即可')).toBeVisible();
     expect(calls).toBe(requestsBeforeViewing);
+    await editor.fill('菜单按钮怎么分组？');
+    await editor.press('Enter');
+    await expect(ui.locator('.chat-list').getByText('菜单按钮怎么分组？', { exact: true })).toBeVisible();
+    await expect(editor).toHaveText('');
+    await expect(ui.getByText('建议把相关的菜单操作放在同一组。', { exact: true })).toBeVisible();
+    await expect(ui.getByText(/Expert profile:/)).toHaveCount(0);
+    await page.locator('.agent-float-panel').filter({ has: trigger }).screenshot({
+      path: info.outputPath('expert-chat-dark.png'), animations: 'disabled'
+    });
+    await ui.getByRole('button', { name: '关闭专家详情' }).click();
+    await trigger.hover();
+    await page.getByRole('button', { name: /验收专家 · 兼容性验收/ }).click();
+    await expect(qa.getByText('菜单按钮怎么分组？', { exact: true })).toHaveCount(0);
+    const qaEditor = qa.getByRole('textbox');
+    await qaEditor.fill('验收时先检查什么？');
+    await qaEditor.press('Enter');
+    await expect(qa.getByText('建议先检查键盘和鼠标的基本操作。', { exact: true })).toBeVisible();
+    expect(recognizedProfiles).toEqual(new Set(['界面专家', '验收专家']));
+
+    await page.evaluate(ws => window.api.chat.send('PAUSE_SECOND_EXPERT', ws), workspaceId);
+    await expect(qaEditor).toBeDisabled();
+    await expect(qa.getByText('建议先检查键盘和鼠标的基本操作。', { exact: true })).toBeVisible();
+    const refused = await page.evaluate(id => window.api.agentSession.send(id, '应该保留这个草稿'), otherExpertId);
+    expect(refused).toMatchObject({ ok: false, error: expect.stringContaining('已暂停') });
+    await expect.poll(() => page.evaluate(async ws => (await window.api.chat.state(ws)).busy, workspaceId)).toBe(false);
+    await trigger.hover();
+    await page.getByRole('button', { name: /界面专家 · 菜单和表头/ }).click();
+    await expect(ui.getByText('建议把相关的菜单操作放在同一组。', { exact: true })).toBeVisible();
+    await expect(ui.getByText('验收时先检查什么？', { exact: true })).toHaveCount(0);
     await page.evaluate(ws => window.api.chat.send('DELEGATE_EXPERT', ws), workspaceId);
     await expect.poll(async () => (await roster())[0]?.assignment?.phase, { timeout: 45_000 }).toBe('completed');
     const details = await page.evaluate(({ ws, id }) => window.api.expertFriends.detail(ws, id), { ws: workspaceId, id: expertId });
@@ -136,7 +198,9 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
     expect(flavor.expert).toContain('host_automations_run');
     expect(flavor.expert).not.toContain('host_experts_run');
     expect(flavor.worker).not.toContain('host_automations_run');
-    await expect(page.getByRole('dialog', { name: '界面专家' }).getByText('定时 Worker 已向专家回信。', { exact: true })).toBeVisible();
+    expect(details.expert.assignment?.report?.text).toBe('定时 Worker 已向专家回信。');
+    await expect(ui.locator('.chat-list').getByText('定时巡检已完成，可以查看回信。', { exact: true })).toBeVisible();
+    await expect(ui.locator('.expert-friend-summary')).toHaveCount(0);
     await app.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows()[0];
       window.setMinimumSize(680, 640);
@@ -145,9 +209,9 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(680);
     await page.evaluate(() => window.api.themes.activate('light'));
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-    await trigger.hover();
-    await expect(page.getByRole('toolbar', { name: '切换专家朋友' })).toBeVisible();
-    await page.screenshot({ path: info.outputPath('expert-friends-light-narrow.png'), animations: 'disabled' });
+    await editor.fill('继续帮我看看这个对话。');
+    await expect(editor).toBeInViewport();
+    await page.screenshot({ path: info.outputPath('expert-chat-light-narrow.png'), animations: 'disabled' });
     await expect.poll(() => page.evaluate(async ws => (await window.api.chat.state(ws)).busy, workspaceId)).toBe(false);
     await page.evaluate(ws => window.api.chat.send('TAKE_OVER_EXPERT_WORKER', ws), workspaceId);
     await expect.poll(() => page.evaluate(async id => {
@@ -157,6 +221,52 @@ test('a scheduler delegates to an expert, switches read-only views, and takes ov
     const transferred = await page.evaluate(({ ws, id }) => window.api.expertFriends.detail(ws, id), { ws: workspaceId, id: expertId });
     expect(transferred.workers).toEqual([]);
     expect(transferred.automations[0].runs[0].sessionId).toBe(details.workers[0].id);
+
+    await ui.getByRole('button', { name: '编辑专家资料' }).click();
+    const edit = page.getByRole('dialog', { name: '编辑专家资料' });
+    await expect(edit.getByRole('textbox', { name: '名称' })).toBeFocused();
+    await expect(edit.getByRole('textbox', { name: '专长' })).toHaveValue('菜单和表头');
+    await page.screenshot({ path: info.outputPath('expert-editor-light-narrow.png'), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await expect(edit).toBeHidden();
+    await expect(ui.getByRole('button', { name: '编辑专家资料' })).toBeFocused();
+    await ui.getByRole('button', { name: '编辑专家资料' }).click();
+    await edit.getByRole('textbox', { name: '名称' }).fill('界面与交互专家');
+    await edit.getByRole('option', { name: '罗盘' }).click();
+    await edit.getByRole('button', { name: '保存', exact: true }).click();
+    const renamed = page.getByRole('dialog', { name: '界面与交互专家' });
+    await expect(renamed.locator('.chat-list').getByText('定时巡检已完成，可以查看回信。')).toBeVisible();
+    expect((await roster())[0]).toMatchObject({ id: expertId, name: '界面与交互专家', avatarId: 'compass', functions: ['菜单', '头像'] });
+
+    await trigger.click();
+    await list.getByRole('button', { name: '新建专家' }).click();
+    const create = page.getByRole('dialog', { name: '新建专家' });
+    const noModelCalls = calls;
+    await create.getByRole('textbox', { name: '名称' }).fill('手工创建验收专家');
+    await create.getByRole('textbox', { name: '专长' }).fill('测试资料表单');
+    await create.getByRole('option', { name: '榫卯' }).click();
+    await create.getByRole('button', { name: '创建', exact: true }).click();
+    const disposable = page.getByRole('dialog', { name: '手工创建验收专家' });
+    await expect(disposable.getByRole('textbox')).toBeEditable();
+    const created = (await roster()).find(expert => expert.name === '手工创建验收专家');
+    expect(created?.avatarId).toBe('joinery');
+    disposableId = created!.id;
+    expect(calls).toBe(noModelCalls);
+
+    const confirm = page.getByRole('dialog', { name: '永久删除会话' });
+    await page.evaluate(ws => window.api.chat.send('DELETE_DISPOSABLE_1', ws), workspaceId);
+    await expect(confirm.getByText(`手工创建验收专家 (${disposableId})`)).toBeVisible();
+    await confirm.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(confirm).toBeHidden();
+    await expect.poll(() => page.evaluate(async ws => (await window.api.chat.state(ws)).busy, workspaceId)).toBe(false);
+    expect((await roster()).map(expert => expert.id)).toContain(disposableId);
+    await expect(disposable.getByRole('textbox')).toBeEditable();
+
+    await page.evaluate(ws => window.api.chat.send('DELETE_DISPOSABLE_2', ws), workspaceId);
+    await expect(confirm.getByText(`手工创建验收专家 (${disposableId})`)).toBeVisible();
+    await confirm.getByRole('button', { name: '确认执行' }).click();
+    await expect.poll(async () => (await roster()).map(expert => expert.id)).toEqual([expertId, otherExpertId]);
+    await expect(disposable).toBeHidden();
   } finally {
     await app?.close().catch(() => {});
     server.closeAllConnections();

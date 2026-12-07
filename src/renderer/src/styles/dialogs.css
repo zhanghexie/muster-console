@@ -261,12 +261,41 @@
 }
 
 /* 弹窗标题：17 / 500，头尾不画线（§9） */
-.modal h3 {
+.modal h3,
+.expert-profile-dialog h1 {
   margin-bottom: 12px;
   font-size: var(--font-title);
   font-weight: 500;
   color: var(--fg-primary);
 }
+
+.expert-profile-dialog {
+  box-sizing: border-box;
+  inline-size: min(420px, calc(100vw - 24px));
+  min-inline-size: 0;
+  max-block-size: calc(100dvh - 24px);
+  margin: auto;
+  color: var(--fg-primary);
+  overscroll-behavior: contain;
+}
+
+.expert-profile-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: var(--scrim);
+  transition: opacity var(--dur-panel) var(--ease-standard);
+}
+
+.expert-profile-dialog:is([data-mp-stage='enter'], [data-mp-stage='out'])::backdrop { opacity: 0; }
+.expert-profile-dialog[data-mp-stage='out']::backdrop { transition: opacity var(--dur-exit) var(--ease-exit); }
+:root[data-ui-motion='reduced'] .expert-profile-dialog::backdrop { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+  .expert-profile-dialog::backdrop { transition: none; }
+}
+.expert-profile-dialog h1 { margin-block-start: 0; }
+.expert-profile-dialog fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.expert-profile-dialog legend { margin-block-end: 6px; padding: 0; }
+.expert-profile-error { color: var(--status-danger-fg); overflow-wrap: anywhere; }
 
 /* 标准弹窗头：只有标题 + 关闭钮（§9） */
 .modal-head {

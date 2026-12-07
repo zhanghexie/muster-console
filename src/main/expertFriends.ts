@@ -1,6 +1,7 @@
 import { randomInt, randomUUID, createHash } from 'node:crypto';
-import { MAX_EXPERT_FRIENDS, type ExpertAssignment, type ExpertFriendDetails, type ExpertFriendProfile, type ExpertFriendState, type ExpertFriendSummary } from '../shared/expertFriends';
-import { SUBAGENT_CHARACTERS } from '../shared/subagentCharacters';
+import { EXPERT_NAME_LIMIT, EXPERT_SPECIALTY_LIMIT, MAX_EXPERT_FRIENDS, type ExpertAssignment, type ExpertFriendDetails,
+  type ExpertFriendProfile, type ExpertFriendProfileInput, type ExpertFriendState, type ExpertFriendSummary } from '../shared/expertFriends';
+import { getSubagentCharacter, SUBAGENT_CHARACTERS } from '../shared/subagentCharacters';
 import type { SessionMeta } from '../shared/types';
 import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from './agent/agentScope';
 import type { AppContext } from './context';
@@ -66,20 +67,35 @@ export function recordsForExpert(ctx: AppContext, expert: ExpertSession): Expert
   };
 }
 
-type ProfileInput = { name: string; specialty: string; functions?: string[]; references?: string[] };
-const creationQueues = new WeakMap<AppContext['sessions'], Map<string, Promise<unknown>>>();
+type ProfileInput = ExpertFriendProfileInput & { functions?: string[]; references?: string[] };
+const rosterWrites = new WeakMap<AppContext['sessions'], Map<string, Promise<unknown>>>();
 
-export async function createExpertFriend(ctx: AppContext, workspaceId: string, input: ProfileInput & { rootId?: string }): Promise<ExpertFriendSummary> {
-  let queues = creationQueues.get(ctx.sessions);
-  if (!queues) creationQueues.set(ctx.sessions, queues = new Map());
-  const pending = (queues.get(workspaceId) ?? Promise.resolve()).catch(() => {}).then(async () => {
+async function writeExpertRoster<T>(ctx: AppContext, workspaceId: string, write: () => Promise<T>): Promise<T> {
+  let queues = rosterWrites.get(ctx.sessions);
+  if (!queues) rosterWrites.set(ctx.sessions, queues = new Map());
+  const pending = (queues.get(workspaceId) ?? Promise.resolve()).catch(() => {}).then(write);
+  queues.set(workspaceId, pending);
+  try { return await pending; }
+  finally { if (queues.get(workspaceId) === pending) queues.delete(workspaceId); }
+}
+
+function validateExpertProfile(name: string, specialty: string, avatarId?: string): void {
+  if (!name || !specialty) throw new Error('Provide a name and specialty for the expert friend.');
+  if (name.length > EXPERT_NAME_LIMIT || specialty.length > EXPERT_SPECIALTY_LIMIT) {
+    throw new Error(`Use at most ${EXPERT_NAME_LIMIT} characters for the name and ${EXPERT_SPECIALTY_LIMIT} for the specialty.`);
+  }
+  if (avatarId !== undefined && !getSubagentCharacter(avatarId)) throw new Error('Choose a built-in expert avatar.');
+}
+
+export function createExpertFriend(ctx: AppContext, workspaceId: string, input: ProfileInput & { rootId?: string }): Promise<ExpertFriendSummary> {
+  return writeExpertRoster(ctx, workspaceId, async () => {
     const roster = listExpertFriends(ctx, workspaceId);
     const name = input.name.trim();
     const specialty = input.specialty.trim();
-    if (!name || !specialty) throw new Error('Provide a name and specialty for the expert friend.');
+    validateExpertProfile(name, specialty, input.avatarId);
     const existing = roster.find(expert => expert.name.toLowerCase() === name.toLowerCase());
     if (existing) {
-      if (existing.specialty === specialty) return existing;
+      if (existing.specialty === specialty && (input.avatarId === undefined || input.avatarId === existing.avatarId)) return existing;
       throw new Error('An expert friend with this name already exists.');
     }
     if (roster.length >= MAX_EXPERT_FRIENDS) throw new Error('当前工作区已有 7 位专家朋友，归档一位后可再创建。');
@@ -91,7 +107,7 @@ export async function createExpertFriend(ctx: AppContext, workspaceId: string, i
       : ctx.store.loadAgentModels()[workspaceId];
     const expertFriend: ExpertFriendProfile = {
       specialty, functions: uniqueTexts(input.functions), references: uniqueTexts(input.references),
-      avatarId: available[randomInt(available.length)].id, state: 'active'
+      avatarId: input.avatarId ?? available[randomInt(available.length)].id, state: 'active'
     };
     const created = await ctx.sessions.createTerminal({
       name, workspaceId, rootId: input.rootId, runtime, expertFriend, activate: false, injectHostIntro: false,
@@ -102,29 +118,43 @@ export async function createExpertFriend(ctx: AppContext, workspaceId: string, i
     });
     return summarize(getExpertFriend(ctx, workspaceId, created.id));
   });
-  queues.set(workspaceId, pending);
-  try { return await pending; }
-  finally { if (queues.get(workspaceId) === pending) queues.delete(workspaceId); }
 }
 
 function uniqueTexts(values?: string[]): string[] {
   return [...new Set((values ?? []).map(value => value.trim()).filter(Boolean))];
 }
 
-export async function editExpertFriend(ctx: AppContext, expert: ExpertSession, input: Partial<ProfileInput>): Promise<ExpertFriendSummary> {
-  const current = expert.expertFriend;
-  if (current.state === 'archived') throw new Error('This expert friend has been archived.');
-  const name = input.name?.trim() ?? expert.name;
-  const specialty = input.specialty?.trim() ?? current.specialty;
-  if (!name || !specialty) throw new Error('Provide a name and specialty for the expert friend.');
-  if (listExpertFriends(ctx, expert.workspaceId).some(other => other.id !== expert.id && other.name.toLowerCase() === name.toLowerCase())) {
-    throw new Error('An expert friend with this name already exists.');
-  }
-  await ctx.sessions.updateExpertFriend(expert.id, current, {
-    ...current, specialty, functions: input.functions ? uniqueTexts(input.functions) : current.functions,
-    references: input.references ? uniqueTexts(input.references) : current.references
-  }, name);
-  return summarize(getExpertFriend(ctx, expert.workspaceId, expert.id));
+export function editExpertFriend(ctx: AppContext, { workspaceId, id }: ExpertSession, input: Partial<ProfileInput>): Promise<ExpertFriendSummary> {
+  return writeExpertRoster(ctx, workspaceId, async () => {
+    const expert = getExpertFriend(ctx, workspaceId, id);
+    const current = expert.expertFriend;
+    if (current.state === 'archived' || expert.archived) throw new Error('This expert friend has been archived.');
+    const name = input.name?.trim() ?? expert.name;
+    const specialty = input.specialty?.trim() ?? current.specialty;
+    validateExpertProfile(name, specialty, input.avatarId);
+    if (listExpertFriends(ctx, workspaceId).some(other => other.id !== id && other.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error('An expert friend with this name already exists.');
+    }
+    await ctx.sessions.updateExpertFriend(id, current, {
+      ...current, specialty, avatarId: input.avatarId ?? current.avatarId,
+      functions: input.functions ? uniqueTexts(input.functions) : current.functions,
+      references: input.references ? uniqueTexts(input.references) : current.references
+    }, name);
+    return summarize(getExpertFriend(ctx, workspaceId, id));
+  });
+}
+
+export async function deleteExpertFriend(ctx: AppContext, expert: ExpertSession, signal?: AbortSignal): Promise<{ expertId: string; deleted: true }> {
+  const { id, workspaceId } = expert;
+  const validateOwnership = () => {
+    const workers = ctx.sessions.listByWorkspace(workspaceId).filter(session => session.parentSessionId === id);
+    const timers = ctx.tasks.list(workspaceId).filter(task => task.expertSessionId === id);
+    if (workers.length || timers.length) {
+      throw new Error('Take over this expert’s Workers and timers first with experts.takeOver. Use experts.inspect to find their IDs.');
+    }
+  };
+  await ctx.sessions.deleteExpertPermanently(id, workspaceId, validateOwnership, signal);
+  return { expertId: id, deleted: true };
 }
 
 export async function setExpertFriendState(ctx: AppContext, expert: ExpertSession, state: ExpertFriendState): Promise<ExpertFriendSummary> {

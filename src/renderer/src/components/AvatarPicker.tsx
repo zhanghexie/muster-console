@@ -11,7 +11,7 @@ export interface AvatarPickerProps {
   /** 点选预设 / 采用自定义 emoji */
   onChange?: (next: string) => void;
   /** 选中本地图片文件（裁剪/读 data URL 由调用方处理） */
-  onUpload: (file: File) => void;
+  onUpload?: (file: File) => void;
   error?: string;
   /**
    * 外观设置：输入框一有内容就 onChange（选中即保存）。
@@ -99,7 +99,7 @@ export function AvatarPicker({
           {allowEmoji ? <><span className="avatar-picker-label">Emoji</span>{emojiGrid}</> : null}
         </div> : allowEmoji ? emojiGrid : null}
       </div>
-      <div className="create-ws-avatar-custom">
+      {allowEmoji || onUpload || error ? <div className="create-ws-avatar-custom">
         {allowEmoji ? <><input
           value={customEmoji}
           placeholder={t('自定义 emoji')}
@@ -121,7 +121,7 @@ export function AvatarPicker({
         <button type="button" className="ui-btn tiny" onClick={() => applyCustom()}>
           {t('用 emoji')}
         </button></> : null}
-        <button type="button" className="ui-btn tiny" onClick={() => fileRef.current?.click()}>
+        {onUpload ? <><button type="button" className="ui-btn tiny" onClick={() => fileRef.current?.click()}>
           {t('上传图片')}
         </button>
         <input
@@ -135,9 +135,9 @@ export function AvatarPicker({
             if (file) onUpload(file);
             e.target.value = '';
           }}
-        />
+        /></> : null}
         {error ? <ErrorTip message={error} /> : null}
-      </div>
+      </div> : null}
     </div>
   );
 }

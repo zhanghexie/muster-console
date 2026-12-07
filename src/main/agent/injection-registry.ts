@@ -55,6 +55,8 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: '主调度与专家朋友使用各自的专家工具目录。调用说明指向 ~/.muster/skills/experts/SKILL.md，专家工具依可信会话身份确定范围。src/main/capabilities/catalog/experts.ts。' },
   { id: 'worker.turn-prefix.expert-friend-assignment', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '专家朋友的委派信提供该专家的专长、功能归属、事项和完成条件，长资料仅给路径。恢复未完成委派时经同一会话邮箱投递继续办理。src/main/expertFriends.ts。' },
+  { id: 'worker.turn-prefix.expert-friend-conversation', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
+    note: '用户直接向专家朋友发消息时，宿主在引擎输入中补充当前专家的名称、专长、功能归属与资料路径。聊天记录保留用户原文。src/main/agentSession/host/turn.ts + prompt.ts。' },
   { id: 'worker.turn-prefix.expert-friend-timer', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '专家名下定时任务派出的 Worker 在任务正文末尾收到向所属专家回信的简短说明。宿主重验任务归属后登记父会话。src/main/tasks/manager.ts。' },
   { id: 'scheduler.turn-prefix.background-visibility', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,

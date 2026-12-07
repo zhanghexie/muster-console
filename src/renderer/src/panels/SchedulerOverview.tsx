@@ -130,7 +130,7 @@ const SchedulerOverviewCard = React.memo(function SchedulerOverviewCard({
         <header className="agent-header">
           <SchedulerIdentity workspace={workspace} />
           <div className="scheduler-overview-card-actions">
-            <ExpertFriendsPicker view={expertView} onSelect={expertView.select} />
+            <ExpertFriendsPicker view={expertView} />
             <SchedulerStatusPicker active={active} status={status} kinds={statusKinds}
               onChoose={statusId => onChooseStatus(workspace.id, statusId)} />
             <button type="button" className="agent-chat-clear-btn agent-panel-icon-btn" disabled={!active || busy}

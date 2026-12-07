@@ -117,6 +117,8 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 `AgentFloat` 以调度为主体，表头脑按钮打开正文内底部记忆子系统面板；调度表头不被覆盖，不把两种用途写入 orchestrator 的 workspaceId 桶。记忆 surface 缓存按 workspace 建立独立用途实例，草稿键 `memory:<workspaceId>`，转写身份 `memory:<workspaceId>:<generation>`；调度保持原身份。首次打开记忆子系统才 attach/state，打开或加载历史不 send、不恢复模型。
 
+在同一正文区打开专家朋友时，`ExpertFriendSheet` 用 `useAgentSessionSurface` 按专家会话 ID 接入已有 GUI 历史与 `AgentComposer`。用户发送走该专家会话的普通输入路径，视图切换后按 ID 恢复草稿与阅读位置。 [专家朋友](expert-friends.md#桌面入口)
+
 同工作区两个视图以 xfade/inert 保活，各自保留输入和阅读位置；隐藏视图停止交互与前台动画，后台是否运行由宿主决定。切工作区重新 attach 只读快照，工作区删除 dispose 并逐出；epoch、generation和updatedAt共同拒绝迟到结果。调度 busy 与记忆 running/paused/pending/failed 分离，读历史失败有独立重读动作。
 
 真实 `GuiChatMessage` 文本和工具输入/结果复用现有转写，私有 thinking 被过滤。暂停调专用 setPaused，清空只清记忆转录并换代，不删除知识。输入框沿用 AgentComposer 的草稿、发送失败保稿、输入法回车和模型按钮行为；记忆 surface 的模型动作转发到当前 workspace 的 `chat.switchModel`。真实五工具白名单和空资源加载器在主进程 `memory/curator/` 强制执行。回归见 `test/unit/memory-curator-panel.spec.tsx`，后端范围见 [记忆系统](memory-system.md)。
