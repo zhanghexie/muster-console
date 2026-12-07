@@ -2,37 +2,26 @@ import type { SubagentCharacterId } from './subagentCharacters';
 
 export const MAX_EXPERT_FRIENDS = 7;
 export const EXPERT_NAME_LIMIT = 80;
-export const EXPERT_SPECIALTY_LIMIT = 280;
 
 export interface ExpertFriendProfileInput {
   name: string;
-  specialty: string;
   avatarId?: SubagentCharacterId;
+  instructions?: string;
 }
 
 export type ExpertFriendState = 'active' | 'paused' | 'archived';
-export type ExpertAssignmentPhase = 'working' | 'waiting' | 'blocked' | 'completed';
-
-export interface ExpertAssignment {
-  id: string;
-  goal: string;
-  acceptance: string;
-  instructions: string;
-  createdAt: number;
-  messageId?: string;
-  phase: ExpertAssignmentPhase;
-  report?: { text: string; at: number };
-}
 
 /** Persistent profile on a host-created GUI session. */
 export interface ExpertFriendProfile {
-  specialty: string;
-  functions: string[];
-  references: string[];
   avatarId: SubagentCharacterId;
   state: ExpertFriendState;
-  pausedAt?: number;
-  assignment?: ExpertAssignment;
+  instructions?: string;
+}
+
+export function expertFriendInstructions(profile: ExpertFriendProfile): string | undefined {
+  // Preserve the text from profiles saved before the setting was renamed.
+  const stored = profile.instructions ?? ('specialty' in profile ? profile.specialty : undefined);
+  return typeof stored === 'string' ? stored.trim() || undefined : undefined;
 }
 
 export interface ExpertFriendSummary extends ExpertFriendProfile {

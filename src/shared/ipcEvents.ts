@@ -111,6 +111,7 @@ export type IpcEventMap = {
   'workbench:panelReturned': { token: string };
   'workbench:panelError': { token: string; error: string };
   'workbench:middleClick': Record<string, never>;
+  'workbench:close-in-frame': Record<string, never>;
   'themes:changed': ThemesChangedPayload;
   /** 界面语言变更（主进程侧改 locale 时广播；渲染层切换走本地路径不经此事件） */
   'locale:changed': { locale: AppLocale };
@@ -172,6 +173,7 @@ export type IpcEventMap = {
   'browser:focus-request': import('./browser').BrowserFocusRequest;
   'browser:guest-click': { tabId: string };
   'browser:escape': { tabId: string };
+  'browser:close-shortcut': { tabId: string };
   /** 自动更新状态全量快照（状态迁移即时推；下载进度约 500ms 节流） */
   'updater:status': UpdaterStatus;
   'capabilityManagement:changed': { revision?: number; kind: 'skills' | 'mcp' };
@@ -240,6 +242,7 @@ export const IPC_EVENT_CHANNELS = [
   'workbench:panelReturned',
   'workbench:panelError',
   'workbench:middleClick',
+  'workbench:close-in-frame',
   'themes:changed',
   'locale:changed',
   'terminal:capture-request',
@@ -279,6 +282,7 @@ export const IPC_EVENT_CHANNELS = [
   'browser:focus-request',
   'browser:guest-click',
   'browser:escape',
+  'browser:close-shortcut',
   'updater:status',
   'capabilityManagement:changed',
   'inboundMcp:changed',

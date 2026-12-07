@@ -15,7 +15,7 @@ import { RightContentIcon, RightWorkspaceContentToolbar, rightTabTitle } from '.
 import { SnapDividers } from './SnapDividers';
 
 type Split = ReturnType<typeof useRightWorkspaceSplit>;
-export type RightSnapSource = { id: string; dragging?: boolean };
+export type RightSnapSource = { id: string; dragging?: boolean; replaceOccupied?: boolean };
 
 type RegisterToolbar = (id: string, region: keyof RightContentToolbarHosts, node: HTMLElement | null) => void;
 
@@ -90,14 +90,14 @@ export function RightWorkspaceSnapPicker({ split, tabs, source, container, dismi
   const preview = usePresenceValue(source ? cell : null);
   if (!value || !presence.mounted) return null;
   const close = () => { dismiss(); if (!value.dragging) restoreFocus(); };
-  const commit = (destination: CenterSnapTarget) => { split.commit(value.id, destination); close(); };
+  const commit = (destination: CenterSnapTarget) => { split.commit(value.id, destination, value.replaceOccupied); close(); };
   return <div className="right-snap-overlay">
     {preview.value && preview.presence.mounted && container.current ? createPortal(
       <div className="right-snap-preview center-pane-preview mp-scrim" {...preview.presence.spread}
         style={rightPaneRect(preview.value)} aria-hidden="true"/>, container.current) : null}
     <div ref={root} className="right-snap-position">
       <CenterSnapBar layouts={split.layouts} testIdPrefix="right-snap"
-        currentRefs={split.refs} sourceRef={{ kind: 'tab', tabId: value.id }} target={target} previewFor={destination => split.preview(value.id, destination)}
+        currentRefs={split.refs} sourceRef={{ kind: 'tab', tabId: value.id }} target={target} previewFor={destination => split.preview(value.id, destination, value.replaceOccupied)}
         labelFor={ref => {
           const tab = ref.kind === 'tab' ? tabs.find(item => item.id === ref.tabId) : undefined;
           return tab ? rightTabTitle(tab, t) : t('空面板');

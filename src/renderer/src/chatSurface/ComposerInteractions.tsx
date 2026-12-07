@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   formatHumanCountdown, isApprovalPending, type HumanInteraction, type HumanInteractionMessage
 } from '../../../shared/humanInteraction';
+import { IconChevronDown, IconChevronRight } from '../components/icons';
 import { usePresence, usePresenceValue } from '../components/motion';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { ApprovalCard, DispatchUserQuestionCard, UserQuestionCard, type UserQuestionRespondArgs } from './guiApprovalCards';
@@ -32,6 +33,7 @@ function PendingCard({ item, scope, scheduler, disabled, visible, onRespond }: {
   const detail = usePresence(expanded);
   const title = item.kind === 'approval' ? item.card.toolName : item.card.questions[0]?.question;
   const approval = item.kind === 'approval' || item.card.approval;
+  const Chevron = expanded ? IconChevronDown : IconChevronRight;
   return <div className="composer-request" hidden={!visible}>
     <button type="button" className="composer-request-summary" aria-expanded={expanded} aria-controls={contentId}
       onClick={() => setExpanded(!expanded)}>
@@ -42,7 +44,7 @@ function PendingCard({ item, scope, scheduler, disabled, visible, onRespond }: {
       {remaining !== undefined ? <span role="timer" className="composer-request-countdown">
         {t('剩余 {{time}}', { time: formatHumanCountdown(remaining) })}
       </span> : null}
-      <span aria-hidden="true">{expanded ? '⌃' : '⌄'}</span>
+      <Chevron size={14} />
     </button>
     <div id={contentId} className={`acc${expanded && detail.stage === 'in' ? ' is-open' : ''}`}
       hidden={!detail.mounted} {...detail.spread} {...(!expanded ? { inert: '' } : {})}>

@@ -14,7 +14,7 @@ import { useAppKeybindings } from '../../src/renderer/src/hooks/useAppKeybinding
 
 const ACTIONS = [
   'openSettings', 'findChat', 'toggleGlobalBoard', 'toggleProcessMonitor', 'toggleCenterSplit',
-  'toggleVirtualScreen', 'goBack', 'goForward', 'releaseTerminalFocus',
+  'closeCurrentView', 'goBack', 'goForward', 'releaseTerminalFocus',
   'openQuickFiles', 'findFiles', 'gotoPalette', 'openCommands'
 ] as const;
 
@@ -32,14 +32,15 @@ describe('app global keybinding registration', () => {
 
     expect([...registered.keys()]).toEqual([
       'settings.open', 'chat.find', 'globalBoard.toggle', 'processMonitor.toggle', 'center.split',
-      'virtualScreen.toggle', 'panel.back', 'panel.forward', 'terminal.releaseFocus',
+      'panel.close', 'panel.back', 'panel.forward', 'terminal.releaseFocus',
       'files.quickOpen', 'files.findInFiles', 'palette.goto', 'palette.commands'
     ]);
 
     act(() => {
       registered.get('settings.open')?.();
+      registered.get('panel.close')?.();
       registered.get('palette.commands')?.();
     });
-    expect(calls).toEqual(['openSettings', 'openCommands']);
+    expect(calls).toEqual(['openSettings', 'closeCurrentView', 'openCommands']);
   });
 });

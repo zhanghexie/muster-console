@@ -392,7 +392,9 @@ async function testForkDropsTurnSnapshots() {
   host.registerDriver(makeFakeDriver().driver);
   const row = session('source'); ctx.__sessionsDb.set(row.id,row); openExecution(host, row);
   const snapshot = { id:'original-snapshot',state:'ready',files:[],warnings:[] };
-  host.entries.get(row.id).messages = [{id:'m',role:'assistant',parts:[{kind:'text',text:'done'}],ts:1,turnChanges:snapshot}];
+  host.entries.get(row.id).messages = [{id:'m',role:'assistant',parts:[{kind:'text',text:'done'}],ts:1,finishedAt:2,turnChanges:snapshot}];
+  assert.deepEqual(await host.forkSession(row.id,undefined,{nativeOnly:true,activate:false}),{ok:false,unsupported:true});
+  assert.equal(ctx.__sessionsDb.has('new'),false,'native-only fork reports unsupported before creating a transcript fallback');
   const result = await host.forkSession(row.id,'m');
   assert.equal(result.ok,true);host.store.flushSync();
   assert.equal(host.store.load(result.sessionId)[0].turnChanges,undefined,'fork cannot carry source snapshot authority');

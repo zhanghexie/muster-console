@@ -5,7 +5,8 @@ import { localizeGuiForkError } from '../shared/guiHostError';
 import { forkSupportOf } from '../shared/forkCapability';
 import { runtimeSurface, type SessionMeta } from '../shared/types';
 import type { AppContext } from './context';
-import { handle } from './ipc/handle';
+import { handle, ipcCaller } from './ipc/handle';
+import type { ComposerForkResult } from '../shared/canvasHandover';
 import { discardHandoverDraft, prepareCanvasHandover } from './handover/documents';
 import { localizeSessionUserOperation } from './sessions/userErrors';
 
@@ -59,6 +60,40 @@ async function forkClaude(ctx: AppContext, source: SessionMeta, name: string): P
 }
 
 export function registerCanvasLinkIpc(ctx: AppContext): void {
+  const composerForks = new Set<string>();
+  handle('sessions:composerFork', async (event, args: { sessionId: string; workspaceId: string; name?: string }): Promise<ComposerForkResult> => {
+    const caller = ipcCaller(event);
+    const source = ctx.sessions.get(String(args?.sessionId ?? ''));
+    const host = ctx.agentSessions;
+    if (!caller.id.startsWith('desktop:') || !source?.workspaceId || source.workspaceId !== args?.workspaceId ||
+        source.hidden || source.archived || source.retainedWorktreeOnly || source.worktreeCleanupPending ||
+        !host || !ctx.sessions.isChatRuntime(source.runtime)) {
+      return { ok: false, error: t('会话已关闭') };
+    }
+    if (composerForks.has(source.id)) return { ok: false, error: t('会话正在执行其他操作，请稍后再试') };
+    const name = typeof args.name === 'string' ? args.name.trim().slice(0, 80) : '';
+    composerForks.add(source.id);
+    try {
+      host.open(source);
+      const result = await host.forkSession(source.id, undefined, { name, activate: false, nativeOnly: true });
+      if (result.ok && result.sessionId) return { ok: true, sessionId: result.sessionId };
+      if (!result.unsupported) return { ok: false, error: result.error ? localizeGuiForkError(result.error) : t('fork 失败') };
+      const current = ctx.sessions.get(source.id);
+      if (!caller.isAlive() || !current || current.archived || current.workspaceId !== source.workspaceId ||
+          current.runtime !== source.runtime || current.cwd !== source.cwd) return { ok: false, error: t('会话已关闭') };
+      const userData = app.getPath('userData');
+      const handover = await localizeSessionUserOperation(() => prepareCanvasHandover(ctx, current, userData));
+      const latest = ctx.sessions.get(source.id);
+      if (!caller.isAlive() || !latest || latest.archived || latest.workspaceId !== current.workspaceId ||
+          latest.runtime !== current.runtime || latest.cwd !== current.cwd) {
+        await discardHandoverDraft(userData, handover.id);
+        return { ok: false, error: t('会话已关闭') };
+      }
+      return { ok: true, handover: name ? { ...handover, name } : handover };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    } finally { composerForks.delete(source.id); }
+  });
   handle('sessions:canvasFork', async (_event, sourceId: string) => {
     const source = ctx.sessions.get(String(sourceId ?? ''));
     if (!source || source.hidden) throw new Error(t('会话不存在: {{id}}', { id: sourceId }));

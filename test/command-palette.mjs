@@ -48,7 +48,8 @@ assert.equal(p.cyclePaletteFilter('all', 1), 'sessions');
 assert.equal(p.cyclePaletteFilter('sessions', 1), 'workspaces');
 assert.equal(p.cyclePaletteFilter('files', 1), 'content');
 assert.equal(p.cyclePaletteFilter('content', 1), 'commands');
-assert.equal(p.cyclePaletteFilter('all', -1), 'settings');
+assert.equal(p.cyclePaletteFilter('all', -1), 'tabs');
+assert.equal(p.cyclePaletteFilter('settings', 1), 'bookmarks');
 assert.equal(p.effectivePaletteFilter('>x', 'files'), 'commands');
 assert.equal(p.effectivePaletteFilter('x', 'files'), 'files');
 assert.equal(p.paletteNeedsFiles('all', ''), false);
@@ -157,6 +158,10 @@ assert.equal(empty.workspaces[0].id, 'w1');
 assert.equal(empty.workspaces[0].current, true);
 assert.equal(empty.sessions[0].id, 's1');
 assert.ok(empty.sessions.some((h) => h.id === 's2'));
+
+const withArchive = [...sessions, { ...sessions[0], id: 'archived', name: 'archive-only', archived: true }];
+assert.ok(!p.collectGotoHits(ws, withArchive, '', 'w1', 'archived').sessions.some(hit => hit.id === 'archived'));
+assert.deepEqual(p.collectGotoHits(ws, withArchive, 'archive-only', 'w1', null).sessions, []);
 
 const byName = p.collectGotoHits(ws, sessions, '看板', 'w1', 's1');
 assert.equal(byName.sessions.length, 1);

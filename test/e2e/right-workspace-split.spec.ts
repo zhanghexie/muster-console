@@ -10,13 +10,16 @@ test('right split keeps a file and native webpages live through layout changes',
   const project = path.resolve(__dirname, '../..');
   const cwd = info.outputDir;
   const root = path.join(cwd, 'workspace');
+  const otherRoot = path.join(cwd, 'other-workspace');
   const userData = path.join(cwd, '.dev-sandbox/userData');
   fs.mkdirSync(userData, { recursive: true });
   fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(otherRoot, { recursive: true });
   fs.writeFileSync(path.join(root, 'notes.txt'), 'Static file preview for the split pane.\n');
   fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({
     locale: 'zh-CN', themeId: 'dark', activeWorkspaceId: 'split',
-    workspaces: [{ id: 'split', name: 'Split workspace', path: root, accentOff: true }],
+    workspaces: [{ id: 'split', name: 'Split workspace', path: root, accentOff: true },
+      { id: 'other', name: '另一工作区', path: otherRoot, accentOff: true }],
     webAccess: { enabled: false }, mcp: { enabled: false, servers: [] }
   }));
   fs.writeFileSync(path.join(userData, 'sessions.json'), '[]');
@@ -24,7 +27,7 @@ test('right split keeps a file and native webpages live through layout changes',
   for (const key of ['ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'MUSTER_NO_SANDBOX', 'MUSTER_DEVTOOLS_PORT', 'MUSTER_WEB_PORT']) delete env[key];
 
   const server = http.createServer((req, res) => {
-    const name = req.url === '/second' ? 'Second page' : 'First page';
+    const name = req.url === '/third' ? 'Bookmark page' : req.url === '/second' ? 'Second page' : 'First page';
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     res.end(`<!doctype html><title>${name}</title><main style="padding: 12px; font: 16px system-ui"><h1>${name}</h1><label>Notes <input id="draft"></label></main>`);
   });
@@ -38,6 +41,16 @@ test('right split keeps a file and native webpages live through layout changes',
     const page = await app.firstWindow();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 880));
     await page.locator('.app-shell').waitFor();
+    expect(await page.evaluate(url => window.api.workspaceBookmarks.change('split', { kind: 'add', parentId: null,
+      node: { id: 'test-folder', label: '验收资料', children: [{ id: 'test-bookmark', label: '分屏手册', url }] } }), origin + '/third')).toMatchObject({ ok: true });
+    expect(await page.evaluate(async url => {
+      await window.api.workspaces.switch('other');
+      await window.api.workspaceBookmarks.read('other');
+      const seeded = await window.api.workspaceBookmarks.change('other', { kind: 'add', parentId: null,
+        node: { id: 'other-bookmark', label: '独立收藏', url } });
+      await window.api.workspaces.switch('split');
+      return seeded;
+    }, origin + '/first')).toMatchObject({ ok: true });
     await page.evaluate(() => localStorage.setItem('muster.hSwitchMode', 'click'));
     await page.reload();
     await page.locator('.app-shell').waitFor();
@@ -134,7 +147,7 @@ test('right split keeps a file and native webpages live through layout changes',
     await expect(dividerLine).toHaveCSS('width', '3px');
     await page.mouse.up();
     await expect(pane.locator('[data-snap-resizing]')).toHaveCount(0);
-    await page.mouse.move(x + 65, y);
+    await rows.first().hover();
     await expect(dividerLine).toHaveCSS('width', '1px');
 
     const screenshot = async (name: string) => {
@@ -231,6 +244,63 @@ test('right split keeps a file and native webpages live through layout changes',
       expect(await tool('close', { placement: 'right' })).toMatchObject({ ok: true, selectedTabId: secondTabId, split: null });
       expect((await list()).tabs.map(tab => tab.id)).toEqual(before.tabs.map(tab => tab.id));
       await expect(divider).toHaveCount(0);
+    });
+    await test.step('Ctrl+P searches bookmark folders and opens a native page alongside the selected tab', async () => {
+      const openPalette = async () => {
+        await page.locator('.app-key-sink').focus();
+        await page.keyboard.press('Control+p');
+        const palette = page.getByRole('dialog', { name: '搜索' });
+        await palette.getByRole('tab', { name: '书签' }).click();
+        await palette.getByRole('combobox').fill('验收资料');
+        await expect(palette.getByRole('option', { name: /分屏手册.*验收资料/ })).toBeVisible();
+        return palette;
+      };
+      const palette = await openPalette();
+      await expect(palette.getByRole('button', { name: /在旁边打开/ })).toBeVisible();
+      await page.screenshot({ path: info.outputPath('palette-light.png'), animations: 'disabled' });
+      await page.evaluate(() => window.api.themes.activate('dark'));
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      await page.screenshot({ path: info.outputPath('palette-dark.png'), animations: 'disabled' });
+      const size = await app.evaluate(({ BrowserWindow }) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        const before = { bounds: window.getBounds(), minimum: window.getMinimumSize() };
+        window.setMinimumSize(440, 600);
+        window.setSize(540, 680);
+        return before;
+      });
+      await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThan(600);
+      await expect(palette.getByRole('button', { name: /在旁边打开/ })).toBeInViewport();
+      await page.screenshot({ path: info.outputPath('palette-narrow.png'), animations: 'disabled' });
+      await app.evaluate(({ BrowserWindow }, before) => {
+        const window = BrowserWindow.getAllWindows()[0];
+        window.setMinimumSize(before.minimum[0], before.minimum[1]);
+        window.setBounds(before.bounds);
+      }, size);
+      await expect.poll(() => page.evaluate(() => innerWidth)).toBeGreaterThan(900);
+      await palette.getByRole('combobox').press('Shift+Enter');
+      await expect(palette).not.toBeVisible();
+      await expect(rows).toHaveCount(2);
+      await expect(rows.nth(0).getByRole('textbox', { name: '地址栏' })).toHaveValue(origin + '/second');
+      await expect(rows.nth(1).getByRole('textbox', { name: '地址栏' })).toHaveValue(origin + '/third');
+      await expect(pane.locator('.right-tab[aria-selected="true"]')).toContainText('Bookmark page');
+      expect(await nativeId(second)).toBe(secondId);
+    });
+    await test.step('跨工作区收藏按需搜索，并在来源工作区打开', async () => {
+      await page.locator('.app-key-sink').focus();
+      await page.keyboard.press('Control+p');
+      const palette = page.getByRole('dialog', { name: '搜索' });
+      await palette.getByRole('tab', { name: '书签' }).click();
+      const input = palette.getByRole('combobox');
+      await input.fill('独立收藏');
+      const row = palette.getByRole('option', { name: /独立收藏.*另一工作区/ });
+      await expect(row).toHaveCount(0);
+      const scope = palette.getByRole('button', { name: '所有工作区' });
+      await scope.click();
+      await expect(scope).toHaveAttribute('aria-pressed', 'true');
+      await expect(row).toBeVisible();
+      await input.press('Enter');
+      await expect(page.locator('.work-area')).toHaveAttribute('data-workspace-id', 'other');
+      await expect(pane.locator('.right-tab[aria-selected="true"]')).toContainText('First page');
     });
   } finally {
     try { await app.close(); } finally { server.close(); }

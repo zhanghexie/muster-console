@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import type { AgentRuntimeEntry, SessionMeta, ShellProfile, WorkspaceInfo } from '../../../shared/types';
@@ -13,7 +13,8 @@ import { useRequestOwner } from '../hooks/useRequestOwner';
 import { useScopedState } from '../hooks/useScopedState';
 
 /** Mounted only for an empty pane, keyed by workspace: late creation cannot fill another pane/workspace. */
-export function SplitContentPicker({ choices, sessions, workspace, runtimes, labelFor, onSelect, testIdPrefix, onOpenWorkerSettings }: {
+export function SplitContentPicker({ choices, sessions, workspace, runtimes, labelFor, onSelect, testIdPrefix, onOpenWorkerSettings,
+  searchFocusRequest, onSearchFocused }: {
   choices: SplitPaneRef[];
   sessions: SessionMeta[];
   workspace?: WorkspaceInfo;
@@ -22,9 +23,18 @@ export function SplitContentPicker({ choices, sessions, workspace, runtimes, lab
   onSelect: (ref: SplitPaneRef) => void;
   testIdPrefix: string;
   onOpenWorkerSettings?: () => void;
+  searchFocusRequest?: number;
+  onSearchFocused?: (request: number) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const [query, setQuery] = useState('');
+  const searchRef = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    const input = searchRef.current;
+    if (searchFocusRequest == null || !input || input.closest('[inert], [aria-hidden="true"]')) return;
+    input.focus({ preventScroll: true });
+    if (document.activeElement === input) onSearchFocused?.(searchFocusRequest);
+  }, [searchFocusRequest, onSearchFocused]);
   const [taskOpen, setTaskOpen] = useScopedState([workspace?.id], false);
   const [shellOpen, setShellOpen] = useScopedState([workspace?.id], false);
   const shellPresence = usePresence(shellOpen);
@@ -65,7 +75,7 @@ export function SplitContentPicker({ choices, sessions, workspace, runtimes, lab
     <div className="center-snap-picker">
       <p className="hint-muted">{t('选择内容')}</p>
       <label className="center-snap-search"><IconSearch size={16} />
-        <input type="search" aria-label={t('搜索会话、终端或工具')} placeholder={t('搜索会话、终端或工具')}
+        <input ref={searchRef} type="search" aria-label={t('搜索会话、终端或工具')} placeholder={t('搜索会话、终端或工具')}
           value={query} onChange={event => setQuery(event.target.value)} />
       </label>
       <div className="center-snap-create">

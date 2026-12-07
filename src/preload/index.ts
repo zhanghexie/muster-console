@@ -207,6 +207,8 @@ const api = {
       /** 预检逃生门：true=跳过 runtime 可用性预检强创 */
       force?: boolean;
     }) => ipcRenderer.invoke('sessions:create', opts),
+    composerFork: (args: { sessionId: string; workspaceId: string; name?: string }): Promise<import('../shared/canvasHandover').ComposerForkResult> =>
+      ipcRenderer.invoke('sessions:composerFork', args),
     canvasFork: (sourceId: string): Promise<{ session: SessionMeta; }> =>
       ipcRenderer.invoke('sessions:canvasFork', sourceId),
     canvasHandover: (sourceId: string): Promise<import('../shared/canvasHandover').CanvasHandoverDraft> =>
@@ -924,6 +926,8 @@ const api = {
   workspaceBookmarks: {
     read: (workspaceId: string): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
       ipcRenderer.invoke('workspaceBookmarks:read', workspaceId),
+    peek: (workspaceId: string): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
+      ipcRenderer.invoke('workspaceBookmarks:peek', workspaceId),
     change: (workspaceId: string, change: import('../shared/bookmarks').BookmarkChange): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
       ipcRenderer.invoke('workspaceBookmarks:change', workspaceId, change)
   },

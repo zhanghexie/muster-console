@@ -9,6 +9,8 @@ export const frag: Record<string, string> = {
   '公网信令启动配置不完整，请检查环境变量中的信令地址和密钥。': 'The signaling configuration is incomplete. Check the signaling address and key in the launch environment.',
   '公网信令由启动环境配置，请修改环境变量后重新启动桌面应用。': 'The launch environment configures signaling. Change its variables and restart the desktop app.',
   '公网信令的 STUN 地址无效，请检查启动环境。': 'The signaling STUN addresses are invalid. Check the launch environment.',
+  '无法准备官方公网连接，请检查桌面应用数据目录权限。仍可使用局域网配对。': 'Could not prepare internet pairing. Check the desktop app data folder permissions. Local pairing is still available.',
+  '当前没有可用的手机配对地址，请检查网络连接或远程网关的监听地址。': 'No phone pairing address is available. Check your network connection or the remote gateway listen address.',
   '请输入信令服务的 HTTPS 地址，仅包含域名和可选端口。': 'Enter the HTTPS address of the signaling service, including only the hostname and an optional port.',
   '首次配置或更换信令地址时，请输入该服务的密钥。': 'Enter the signaling service key when setting up or changing its address.',
   '信令密钥需要 32–128 个字母、数字、下划线或连字符。': 'The signaling key must contain 32–128 letters, numbers, underscores, or hyphens.',

@@ -452,12 +452,12 @@ export class ClaudeRuntimeDriver implements GuiRuntimeDriver {
       ...(requestedMode && isClaudePermissionMode(requestedMode.value) ? { permissionMode: requestedMode.value,
         ...(requestedMode.value === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}) } : {}),
       canUseTool: canUseTool as Options['canUseTool'],
-      hooks: createClaudeReviewHooks({
+      ...(input.fileReviewEnabled !== false ? { hooks: createClaudeReviewHooks({
         tracker: () => this.opts.getReviewTracker?.(input.sessionId),
         turnId: () => input.getTurnId?.(),
         isCurrent: () => !closed && turnActive && !aborted,
         log: message => log('warn', message)
-      }),
+      }) } : {}),
       // 原生问卷工具在 headless 下必然自动拒绝；提问由已注册的 MCP host_ask 处理
       disallowedTools: ['AskUserQuestion'],
       ...(input.resumeToken?.trim() ? { resume: input.resumeToken.trim() } : {}),

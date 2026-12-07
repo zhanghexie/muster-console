@@ -192,8 +192,10 @@ async function create(input: PiWorkerCreate): Promise<unknown> {
     toolExtraContent: (name, id, signal, text) => captureImages.content(name, id, signal, text),
     onToolStart: event => captureImages.observeToolStart(event),
     markEvent: event => { const current = generation.getStore(); if (current !== undefined) eventGeneration.set(event, current); },
-    captureStart: event => callHost('review.start', event).then(() => {}),
-    captureEnd: event => callHost('review.end', event).then(() => {}),
+    ...(input.dto.fileReviewEnabled !== false ? {
+      captureStart: event => callHost('review.start', event).then(() => {}),
+      captureEnd: event => callHost('review.end', event).then(() => {})
+    } : {}),
     recordModelCall: value => { void callHost('usage', value).catch(() => {}); }
   });
   connection = await engine.connect(driverInput);

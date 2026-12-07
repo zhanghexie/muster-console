@@ -32,9 +32,6 @@ import { expandWorkflowCommand, parseWorkflowCommand } from '../../../shared/wor
 import { bindModeController, updatePlanCard } from './planModes';
 import { releaseTurnGate } from './turnGate';
 import { beginSchedulerWorkspaceContext, captureSchedulerWorkspaceContext, getSchedulerConnectionContext } from '../schedulerWorkspaceContext';
-import { turnChanges } from '../../turnChanges/runtime';
-import type { TurnChangeTracker } from '../../turnChanges/service';
-import { reviewRootDirs } from '../../turnChanges/rootDirs';
 import { beginSchedulerDesktopTurn, endSchedulerDesktopTurn, observeSchedulerDesktopSteer, type OrchestratorHost } from './internal';
 import type { WsAgentBucket } from './types';
 import type { HostNotificationDelivery } from '../../../shared/hostNotification';
@@ -250,7 +247,6 @@ async function runTurnOwned(
   const wfCmd = host || workbenchRemote ? null : parseWorkflowCommand(text);
   const engineText = wfCmd ? expandWorkflowCommand(wfCmd) : text;
   let releaseWorkspaceContext: (() => void) | undefined;
-  let fileChanges: TurnChangeTracker | undefined;
   try {
     if (workbenchRemote?.signal.aborted) { assistant.aborted = true; return; }
     if (bucket.harnessCleanupFailed) throw new Error(bucket.harnessCleanupFailed);
@@ -261,26 +257,6 @@ async function runTurnOwned(
     const workspaceContext = captureSchedulerWorkspaceContext(o.ctx.config.get(), wsId, bucket.piSession, bucket.piSessionFile, !!initialReset);
     if(forceNewSession||bucket.piSession&&JSON.stringify(getSchedulerConnectionContext(bucket.piSession))!==JSON.stringify(workspaceContext))clearRecall(bucket);
     releaseWorkspaceContext = beginSchedulerWorkspaceContext(o.ctx.config, workspaceContext);
-    assistant.turnChanges = { id: '', state: 'collecting', files: [], warnings: [] };
-    o.emit('agent:message', { ...assistant, workspaceId: wsId });
-    o.persistBucket(wsId);
-    // Register synchronously before the provider; capture does not scan roots.
-    fileChanges = turnChanges().begin(`dispatch:${wsId}`, assistant.id, workspaceContext.cwd, workspaceContext.writableDirectories.map(d => d.path), reviewRootDirs(workspaceContext));
-    // The live summary (real snapshot ID, coverage warnings) is published
-    // synchronously; background preparation never gates the provider.
-    assistant.turnChanges = { ...fileChanges.summary };
-    o.emit('agent:message', { ...assistant, workspaceId: wsId });
-    o.persistBucket(wsId);
-    // Late repository identity lands while this turn's message is still current.
-    const review = fileChanges;
-    void review.ready.then(() => {
-      if (o.buckets.get(wsId) !== bucket) return;
-      if (!bucket.display.includes(assistant)) return;
-      if (assistant.turnChanges?.id !== review.summary.id || assistant.turnChanges?.finalizing || assistant.turnChanges?.state !== 'collecting') return;
-      assistant.turnChanges = { ...review.summary };
-      o.emit('agent:message', { ...assistant, workspaceId: wsId });
-      o.persistBucket(wsId);
-    }).catch(() => { /* ready never rejects */ });
     if (assistant.aborted || schedulerIsClosing(o)) return;
     let checkedText = engineText;
     if (!host && !notification && !workbenchRemote && (hasWorkerModelMentions(engineText) || composerObjectReferences(engineText).length > 0)) {
@@ -294,8 +270,6 @@ async function runTurnOwned(
     if (!host && !notification) o.ctx.schedulerStatus?.remove(wsId);
     if (!external) bindModeController(o, wsId);
     if (!assistant.schedulerBackground) o.ctx.ui.setBubble(t('处理中…'), 'thinking', wsId);
-    try { fileChanges?.markExecutionStarted?.(); }
-    catch (error) { console.error('[orchestrator] review execution boundary failed', error); }
     await runAsAgentWorkspace(wsId, () => runWithSchedulerDesktopTurnSource(() => {
       if (bucket.desktopExecution !== desktopExecution) return undefined;
       const id = bucket.desktopTurnId;
@@ -325,7 +299,6 @@ async function runTurnOwned(
         },
         images,
         assistant,
-        fileChanges,
         forceNewSession,
         openSessionFile: bucket.piSessionFile,
         handoverSeeds: returningToCore ? coreHandoverSeeds(bucket.display, assistant.id, causationId) : undefined,
@@ -406,31 +379,6 @@ async function runTurnOwned(
       catch (error) { console.error('[orchestrator] desktop turn cleanup failed', error); }
     }
     if (returningToCore && (assistant.aborted || assistant.error)) o.invalidatePiSession(wsId);
-    if (fileChanges) {
-      assistant.turnChanges = { ...fileChanges.summary, finalizing: true };
-      o.emit('agent:message', { ...assistant, workspaceId: wsId });
-      o.persistBucket(wsId);
-      // Review settlement is decoupled from the engine lifecycle: busy release,
-      // context release and queue dispatch below never wait for the snapshot.
-      // A late completion only lands while this bucket, message and snapshot
-      // identity are all still current — cleared/replaced turns stay untouched.
-      const review = fileChanges, ownerBucket = bucket;
-      void review.finish().then(summary => {
-        if (o.buckets?.get(wsId) !== ownerBucket || !ownerBucket.display.includes(assistant)) return;
-        if (assistant.turnChanges?.id !== summary.id) return;
-        assistant.turnChanges = { ...summary };
-        o.emit('agent:message', { ...assistant, workspaceId: wsId });
-        o.persistBucket(wsId);
-        if (summary.state === 'ready' && summary.files.length) turnChanges().requestRetention?.(`dispatch:${wsId}`, { id: summary.id, messageId: assistant.id });
-      }).catch(error => {
-        console.error('[orchestrator] turn review settlement failed', error);
-        if (o.buckets?.get(wsId) === ownerBucket && ownerBucket.display.includes(assistant) && assistant.turnChanges?.id === review.summary.id) {
-          assistant.turnChanges = { id: review.summary.id, state: 'error', files: [], warnings: [`改动快照失败：${String(error)}`] };
-          o.emit('agent:message', { ...assistant, workspaceId: wsId });
-          o.persistBucket(wsId);
-        }
-      });
-    }
     releaseWorkspaceContext?.();
     o.abortPendingAsk(wsId);
     // 终态一律读当前占位：插话切分后 error/aborted/工具计数都落在切分后的新
@@ -452,7 +400,6 @@ async function runTurnOwned(
       nextRetryAttempt: (o.autoRetryAttempts.get(wsId) ?? 0) + 1,
       toolCallCount: finalAssistant.toolCalls?.length ?? 0
     });
-    if (assistant.turnChanges?.state === 'error' && !fileChanges) plan.retryDelayMs = null;
     if (workbenchRemote || external) plan.retryDelayMs = null;
     if (finalAssistant.hostEvent === 'pending') plan.retryDelayMs = null; // Durable queue owns pre-consumption retry/backoff.
     if (assistant.schedulerBackground && bucket.queue.some(item => !item.host)) {
@@ -595,7 +542,6 @@ export function stop(o: OrchestratorHost, workspaceId: string): { stopped: boole
     }
     return { stopped: false };
   }
-  if (b.streamingAssistant?.turnChanges?.preparing) b.streamingAssistant.aborted = true;
   try { endSchedulerDesktopTurn(o, b, workspaceId); }
   catch (error) { console.error('[orchestrator] desktop turn stop failed', error); }
   const assistantId = b.streamingAssistant?.id;

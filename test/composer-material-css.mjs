@@ -59,15 +59,16 @@ assert.match(block(base, ':root'), /--shadow-input:\s*none/, '默认去掉输入
 assert.doesNotMatch(float.slice(float.indexOf('.agent-composer-qspanel {'), float.indexOf('.agent-composer-qip-item-tools button {')), /var\(--green\)|var\(--status-success-fg\)/, '队列操作采用中性颜色');
 
 const agentChat = read('agent-chat.css');
+const surface = block(agentChat, '.chat-surface-view');
 assert.doesNotMatch(agentChat, /\.chat-surface-view \.chat-input-shell:focus-within\s*\{/, '不覆盖共享焦点样式');
 assert.doesNotMatch(agentChat, /\.agent-chat-view \.agent-chat-composer-wrap::before/, '输入条不再添加模糊层');
-assert.match(block(agentChat, '.chat-surface-view'), /--composer-fade:\s*var\(--surface-canvas\)/, '输入条垫底使用工作面实底');
+assert.match(surface, /--composer-fade:\s*var\(--surface-canvas\)/, '输入条垫底使用工作面实底');
 assert.doesNotMatch(agentChat, /composer-blurband/, '渐进模糊带已否决');
 
 const widthRule = ':is(.agent-chat-view, .agent-float-panel) :is(.agent-chat-composer-wrap, .chat-history-pos)';
 assert.match(agentChat, /\n\.agent-chat-view \.chat-list,\s*\n\.agent-float-panel \.chat-list \{/, '两处转写都常驻滚动条槽');
 const wrap = block(agentChat, widthRule);
-assert.match(wrap, /--composer-cover:\s*6px/, '输入条左右各比阅读列宽 6px（滚动条让列左移 4px 时也盖得住头像）');
+assert.match(surface, /--composer-cover:\s*6px/, '输入条宽度和消息列内边距共用每侧 6px 覆盖余量');
 assert.match(wrap, /width:\s*min\([\s\S]*var\(--chat-col-max,\s*760px\)\s*\+\s*2\s*\*\s*var\(--composer-cover\)/, 'wrap 宽 = 阅读列宽 + 两侧 cover');
 assert.match(wrap, /100%\s*-\s*2\s*\*\s*var\(--composer-dock-inset\)/, '窄布局左右边距与底部一致');
 assert.match(

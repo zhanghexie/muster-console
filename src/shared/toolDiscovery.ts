@@ -62,7 +62,6 @@ const WORKER_RESIDENT_TOOL_IDS: readonly string[] = [
  * open question #4 (deferred by plan).
  */
 const SCHEDULER_RESIDENT_TOOL_IDS: readonly string[] = [
-  'turnChanges.trackFiles',
   'panel.run', 'desktop.run', 'github.run',
   'feedback.propose', 'feedback.history', 'feedback.assess', 'feedback.withdraw',
   // Core session collaboration (5)

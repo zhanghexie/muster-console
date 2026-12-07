@@ -6,7 +6,7 @@ export type AppKeybindingActions = {
   toggleGlobalBoard: () => void;
   toggleProcessMonitor: () => void;
   toggleCenterSplit: () => void;
-  toggleVirtualScreen: () => void;
+  closeCurrentView: () => void;
   goBack: () => void;
   goForward: () => void;
   releaseTerminalFocus: () => void;
@@ -23,7 +23,7 @@ export function useAppKeybindings(actions: AppKeybindingActions): void {
   useKeybinding('globalBoard.toggle', actions.toggleGlobalBoard);
   useKeybinding('processMonitor.toggle', actions.toggleProcessMonitor);
   useKeybinding('center.split', actions.toggleCenterSplit);
-  useKeybinding('virtualScreen.toggle', actions.toggleVirtualScreen);
+  useKeybinding('panel.close', actions.closeCurrentView);
   useKeybinding('panel.back', actions.goBack);
   useKeybinding('panel.forward', actions.goForward);
   useKeybinding('terminal.releaseFocus', actions.releaseTerminalFocus);

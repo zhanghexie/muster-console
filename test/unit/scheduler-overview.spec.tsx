@@ -30,7 +30,9 @@ async function renderWorkbench(workspaces = [ALPHA, BETA], inline = false): Prom
   mock.override('workspaces.list', () => Promise.resolve(initial));
   mock.override('config.get', () => Promise.resolve({ ...initial, locale: 'zh-CN' }));
   mock.override('chat.send', () => Promise.resolve({ accepted: true }));
-  render(<StoreProvider><KeybindingProvider><TestWorkbench inline={inline} /></KeybindingProvider></StoreProvider>);
+  await act(async () => {
+    render(<StoreProvider><KeybindingProvider><TestWorkbench inline={inline} /></KeybindingProvider></StoreProvider>);
+  });
   return screen.findByRole('button', { name: '展开并排对话' });
 }
 
@@ -53,6 +55,22 @@ describe('调度并排对话', () => {
   beforeEach(() => {
     localStorage.removeItem('muster.schedulerOverviewSizes.v1');
     localStorage.removeItem('muster.schedulerOverviewStatuses.v1');
+  });
+
+  it('快捷键开关调度单窗和并排，并沿用单窗草稿和会话', async () => {
+    const trigger = await renderWorkbench();
+    const press = (key: string, target: Element = document.body) => fireEvent.keyDown(target, { key, ctrlKey: true, shiftKey: true });
+    const single = () => document.querySelector('.agent-float-anchor > .agent-float-panel.is-open');
+    expect(press('D')).toBe(false);
+    await waitFor(() => expect(single()).not.toBeNull());
+    press('O', editor(single()!));
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    press('O', editor(columns()[0]));
+    await waitFor(() => expect(single()).not.toBeNull());
+    press('D', editor(single()!));
+    await waitFor(() => expect(single()).toBeNull());
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(currentApiMock().mockOf('chat.send')).not.toHaveBeenCalled();
   });
 
   it('悬停选状态，按颜色筛选并保留被隐藏列的草稿和编辑器', async () => {

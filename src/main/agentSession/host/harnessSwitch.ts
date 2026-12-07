@@ -90,7 +90,7 @@ export async function switchGuiHarness(host: HostCore, sessionId: string, harnes
       entry.forkResumeGuard = false;
       entry.forkGuardToken = undefined;
       entry.connectionModelKey = null;
-      entry.connectionWorkspaceKey = undefined;
+      entry.connectionContextKey = undefined;
       entry.connectionAdmissionModel = undefined;
       entry.toolset = null;
       entry.nativeConfigIdentity = undefined;

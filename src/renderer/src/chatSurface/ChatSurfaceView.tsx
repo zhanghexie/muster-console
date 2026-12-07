@@ -757,10 +757,10 @@ export function ChatSurfaceView(props: {
       <ChatLinkBoundary cwd={props.cwd} workspaceId={props.workspaceId} sessionId={gui ? surface.sessionId : activeId ?? undefined}
         active={props.interactionActive !== false && props.live !== false && !props.disabled}
         onFileLink={onFileLink} flashTip={flashTip} showWorkspace={store.requestShowWorkspace}>
-        <TurnSnapshotVisibilityProvider owner={{ kind: gui ? 'gui' : 'dispatch', id: surface.sessionId }} messages={transcriptMessages as readonly (GuiChatMessage | ChatMessage)[]}
+        {gui ? <TurnSnapshotVisibilityProvider owner={{ kind: 'gui', id: surface.sessionId }} messages={transcriptMessages as readonly GuiChatMessage[]}
           active={props.interactionActive !== false && props.live !== false && !props.disabled && !replaying}>
-          {transcript(gui)}
-        </TurnSnapshotVisibilityProvider>
+          {transcript(true)}
+        </TurnSnapshotVisibilityProvider> : transcript(false)}
       </ChatLinkBoundary>
       {interrupted.dialog}
       {requestSessionId && <ModelRequestsDialog key={requestSessionId} sessionId={requestSessionId} open={requestViewer.isOpen}

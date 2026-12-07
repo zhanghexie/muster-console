@@ -23,7 +23,7 @@ import { MemoryCuratorView } from '../components/MemoryCuratorView';
 import { ExpertFriendsPicker, ExpertFriendSheet, useExpertFriends } from './ExpertFriends';
 import { AgentPhone, PhoneIcon } from '../agentApps/AgentPhone';
 import { useAgentPhone } from '../agentApps/useAgentPhone';
-import { useOverlayDismiss } from '../keybindings/KeybindingHost';
+import { useChordLabel, useKeybinding, useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { CreateWorkspaceModal } from '../components/CreateWorkspaceModal';
 import { WorkspaceSaveError } from '../components/WorkspaceRootDependencies';
 import { openWorkspaceDependency } from '../workspaceDependencyNavigation';
@@ -100,6 +100,7 @@ interface Props {
   /** 当前激活右侧虚拟屏时保留面板，但不覆盖文件/Git 区域的磨砂遮罩。 */
   backdropBlur?: boolean;
   onOverviewOpenChange?: (open: boolean) => void;
+  onShowScheduler?: () => void;
 }
 
 function isImageAvatar(avatar: string): boolean {
@@ -375,7 +376,8 @@ function AgentFloatInner({
   backdropBlur = true,
   requireWorkspace = true,
   guideNewWorkspace = false,
-  onOverviewOpenChange
+  onOverviewOpenChange,
+  onShowScheduler
 }: Props): React.JSX.Element {
   const {
     bubblesByWs,
@@ -709,6 +711,31 @@ function AgentFloatInner({
     },
     [setChatWorkspaceId, setChatWorkspaceIdAndLoad, phone.controller]
   );
+  const canToggleScheduler = !switching && !workspaceSort.dragging && workspaces.length > 0;
+  const toggleOverview = (): void => {
+    if (overviewOpen) {
+      closeOverview();
+      return;
+    }
+    if (!overviewPresence.mounted) setOverviewSourceId(shownChatId);
+    phone.controller.close();
+    setResetTarget(null);
+    setOverviewRequested(true);
+  };
+  useKeybinding('scheduler.overview', toggleOverview, canToggleScheduler);
+  useKeybinding('scheduler.toggle', () => {
+    const id = overviewOpen ? activeWorkspaceId : chatWorkspaceIdRef.current ?? activeWorkspaceId;
+    if (!id) return;
+    if (overviewOpen) {
+      closeOverview();
+      onShowScheduler?.();
+      if (chatWorkspaceIdRef.current !== id) void setChatWorkspaceIdAndLoad(id);
+      return;
+    }
+    if (chatWorkspaceIdRef.current !== id) onShowScheduler?.();
+    void handleToggleChat(id);
+  }, canToggleScheduler && !!activeWorkspaceId);
+  const overviewChord = useChordLabel('scheduler.overview');
 
   /** 路径拖入：只打开/切换到目标工作区，已打开则不关 */
   const ensureChatOpen = useCallback(
@@ -893,21 +920,12 @@ function AgentFloatInner({
             type="button"
             className="agent-ws-overview-btn"
             aria-label={t(overviewOpen ? '收起并排对话' : '展开并排对话')}
-            title={t(overviewOpen ? '收起并排对话' : '展开并排对话')}
+            title={[t(overviewOpen ? '收起并排对话' : '展开并排对话'), overviewChord].filter(Boolean).join(' · ')}
             aria-expanded={overviewOpen}
             aria-haspopup="dialog"
             aria-controls={overviewPresence.mounted ? overviewId : undefined}
-            disabled={switching || !!workspaceSort.dragging}
-            onClick={() => {
-              if (overviewOpen) {
-                closeOverview();
-                return;
-              }
-              if (!overviewPresence.mounted) setOverviewSourceId(shownChatId);
-              phone.controller.close();
-              setResetTarget(null);
-              setOverviewRequested(true);
-            }}
+            disabled={!canToggleScheduler}
+            onClick={toggleOverview}
           >
             {overviewOpen ? <IconShrink size={13} /> : <IconExpand size={13} />}
           </button>

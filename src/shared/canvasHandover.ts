@@ -9,6 +9,11 @@ export interface CanvasHandoverDraft {
   lockedTask: string;
 }
 
+export type ComposerForkResult =
+  | { ok: true; sessionId: string }
+  | { ok: true; handover: CanvasHandoverDraft }
+  | { ok: false; error: string };
+
 export interface HandoverLineRange { start: number; end: number }
 
 export interface HandoverOverview {

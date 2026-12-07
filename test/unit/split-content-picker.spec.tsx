@@ -112,3 +112,15 @@ it('创建失败展示错误，不填充；卸载后迟到的成功也不填充'
   fireEvent.click(screen.getByRole('button', { name: 'PowerShell' }));
   view.unmount(); await act(async () => resolve(row)); expect(p.onSelect).not.toHaveBeenCalled();
 });
+it('focuses the picker search when the split shortcut requests it, including a second request', () => {
+  const p = props();
+  const onSearchFocused = vi.fn();
+  const view = render(<SplitContentPicker {...p} searchFocusRequest={1} onSearchFocused={onSearchFocused} />);
+  const search = screen.getByRole('searchbox');
+  expect(document.activeElement).toBe(search);
+  expect(onSearchFocused).toHaveBeenCalledWith(1);
+  search.blur();
+  view.rerender(<SplitContentPicker {...p} searchFocusRequest={2} onSearchFocused={onSearchFocused} />);
+  expect(document.activeElement).toBe(search);
+  expect(onSearchFocused).toHaveBeenCalledWith(2);
+});

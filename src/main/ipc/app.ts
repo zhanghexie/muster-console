@@ -89,7 +89,7 @@ export function registerAppIpc(ctx: AppContext): void {
     assertMobilePairingFrame(ctx, event);
     if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };
     try {
-      const invite = ctx.webAccess.createMobileInvite();
+      const invite = await ctx.webAccess.createMobileInvite();
       let qrDataUrl = '';
       try { qrDataUrl = await QRCode.toDataURL(invite.link, { margin: 4, width: 320 }); }
       catch { console.warn('[mobile-remote] unable to render pairing QR'); }

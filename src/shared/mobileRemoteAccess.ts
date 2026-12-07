@@ -6,7 +6,7 @@ export interface PairedMobileDevice {
 }
 
 export interface MobileRendezvousSettings {
-  source: 'environment' | 'saved' | 'none';
+  source: 'official' | 'environment' | 'saved' | 'none';
   origin?: string;
   hasKey: boolean;
 }

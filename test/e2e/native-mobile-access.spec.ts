@@ -15,11 +15,14 @@ import {
 } from '../../packages/mobile-protocol';
 import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite, parseMobileSignalRoutes, type MobileSignalRoutes } from '../../packages/mobile-protocol/wire';
 import { guiMessageText } from '../../src/shared/guiWorker';
+import { OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN } from '../../src/main/mobileRemote/rendezvousSettings';
 
-async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous, testCipher = false }: {
+async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous, officialOrigin, packagedExecutable, testCipher = false }: {
   corruptPairing?: boolean;
   modelBaseUrl?: string;
   rendezvous?: { origin: string; key: string };
+  officialOrigin?: string;
+  packagedExecutable?: string;
   testCipher?: boolean;
 } = {}) {
   const root = path.resolve(__dirname, '../..');
@@ -48,7 +51,13 @@ async function launchGateway({ corruptPairing = false, modelBaseUrl, rendezvous,
   };
   for (const key of ['ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL', 'MUSTER_NO_SANDBOX',
     'MUSTER_DEV_MOBILE_WS', 'MUSTER_DEVTOOLS_PORT', 'MUSTER_MOBILE_RENDEZVOUS_URL',
-    'MUSTER_MOBILE_RENDEZVOUS_KEY', 'MUSTER_MOBILE_STUN_URLS']) delete env[key];
+    'MUSTER_MOBILE_RENDEZVOUS_KEY', 'MUSTER_MOBILE_STUN_URLS', 'MUSTER_MOBILE_DEV_OFFICIAL_ORIGIN']) delete env[key];
+  if (officialOrigin) env.MUSTER_MOBILE_DEV_OFFICIAL_ORIGIN = officialOrigin;
+  if (packagedExecutable) {
+    delete env.MUSTER_SANDBOX;
+    env.MUSTER_PACKAGED_SMOKE = '1';
+    env.MUSTER_PACKAGED_USER_DATA = userData;
+  }
   if (rendezvous) {
     env.MUSTER_MOBILE_RENDEZVOUS_URL = rendezvous.origin;
     env.MUSTER_MOBILE_RENDEZVOUS_KEY = rendezvous.key;
@@ -71,7 +80,10 @@ Object.assign(safeStorage, {
 require(${JSON.stringify(path.join(root, 'out/main/index.js'))});
 `);
     }
-    const launch = () => _electron.launch({ executablePath: require('electron'), args: [entry, '--disable-gpu'], cwd, env });
+    const launch = () => _electron.launch({
+      executablePath: packagedExecutable ?? require('electron'),
+      args: packagedExecutable ? ['--disable-gpu'] : [entry, '--disable-gpu'], cwd, env
+    });
     let app: Awaited<ReturnType<typeof launch>> | undefined = await launch();
     async function close() {
       const current = app;
@@ -750,6 +762,56 @@ test('Cloudflare rendezvous pairs two phones with two desktops and carries only 
     await Promise.allSettled(phones.map(phone => phone.close()));
     await Promise.allSettled(gateways.map(gateway => gateway.cleanup()));
     if (!signalingClosed) await rendezvous.close();
+  }
+});
+
+test('official mobile pairing generates a working first QR without configuration and reconnects after restart', async ({}, info) => {
+  const live = process.env.MUSTER_TEST_OFFICIAL_PUBLIC_RENDEZVOUS === '1';
+  test.skip(!live && process.env.MUSTER_TEST_CLOUDFLARE !== '1', 'Opt in to local Workerd or the existing official service');
+  test.setTimeout(65_000);
+  const runtime = live ? undefined : await import('../../apps/mobile-signaling/test/runtime.mjs');
+  const local = await runtime?.startLocalRendezvous(undefined, { hosted: true });
+  const origin = local?.origin ?? OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN;
+  const endpoint = new URL(MOBILE_CONNECT_PATH, origin).href;
+  const packagedExecutable = live ? process.env.MUSTER_TEST_OFFICIAL_PACKAGED_EXECUTABLE : undefined;
+  const gateway = await launchGateway({ officialOrigin: packagedExecutable ? undefined : origin, packagedExecutable });
+  let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+  try {
+    const page = await gateway.app.firstWindow();
+    await expect(page.locator('.app-shell')).toBeVisible();
+    if (packagedExecutable) {
+      await page.locator('.setup-dialog').getByRole('button', { name: '稍后继续' }).click();
+    }
+    await page.getByRole('button', { name: '设置', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: '设置', exact: true });
+    await settings.getByRole('button', { name: '远程访问', exact: true }).click();
+    const pairing = settings.getByRole('region', { name: 'Muster 手机 App' });
+    await expect(pairing.getByText('自托管信令')).toBeVisible();
+    await expect(pairing.getByLabel('部署密钥')).toHaveCount(0);
+    await expect(pairing.getByLabel('公网信令地址')).toHaveCount(0);
+    const before = await page.evaluate(() => window.api.mobileRemote.status());
+    expect(before).toMatchObject({ rendezvousReady: false, rendezvousSettings: { source: 'official' } });
+
+    await pairing.getByRole('button', { name: '生成配对码', exact: true }).click();
+    await expect(pairing.getByRole('img', { name: '手机 App 配对二维码' })).toBeVisible({ timeout: 10_000 });
+    const link = await pairing.getByRole('textbox', { name: '手机配对链接' }).inputValue();
+    await pairing.screenshot({ path: info.outputPath('official-mobile-pairing-dark.png'), animations: 'disabled' });
+    await page.evaluate(() => window.api.themes.activate('light'));
+    await page.setViewportSize({ width: 800, height: 720 });
+    await pairing.screenshot({ path: info.outputPath('official-mobile-pairing-light-narrow.png'), animations: 'disabled' });
+
+    phone = await connectPhone(link, endpoint);
+    const snapshot = getPayload(await phone.request({ type: 'snapshot' }), 'snapshot');
+    expect(Array.isArray(snapshot.agents)).toBe(true);
+    const reconnect = phone.reconnectLink();
+    await phone.close();
+    const restarted = await (await gateway.restart()).firstWindow();
+    await expect.poll(() => restarted.evaluate(() => window.api.mobileRemote.status().then(status => status.rendezvousReady)),
+      { timeout: 15_000 }).toBe(true);
+    phone = await connectPhone(reconnect, endpoint);
+    expect(getPayload(await phone.request({ type: 'snapshot' }), 'snapshot').agents).toEqual(snapshot.agents);
+  } finally {
+    await Promise.allSettled([phone?.close(), gateway.cleanup(), local?.close()]);
   }
 });
 

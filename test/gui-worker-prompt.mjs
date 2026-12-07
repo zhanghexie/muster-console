@@ -15,7 +15,7 @@ const compile = createSharedCompiler(root, tmp);
 
 const { buildGuiWorkerSystemPrompt } = await import(pathToFileURL(compile('shared/guiWorkerPrompt.ts')).href);
 const { buildWorkerTaskMessage, WORKER_DELEGATION_CONTRACT } = await import(pathToFileURL(compile('shared/workerBrief.ts')).href);
-const { appendGuiHostContext, firstGuiUserMessageContext, formatGuiHostContext } = await import(pathToFileURL(compile('main/agentSession/prompt.ts')).href);
+const { appendGuiHostContext, expertFriendSystemPrompt, firstGuiUserMessageContext, formatGuiHostContext } = await import(pathToFileURL(compile('main/agentSession/prompt.ts')).href);
 const ids = [
   'host.sessions.setStatus', 'host.sessions.create', 'host.mail.send', 'host.waitFor', 'host.sessions.requestIntegrate',
   'host.memory.journal', 'host.memory.search', 'host.memory.note', 'host.memory.remember', 'host.mcp.search', 'host.mcp.call', 'host.ui.suggestReplies',
@@ -42,6 +42,26 @@ try {
   assert.ok(text.length < 2170, 'the first message stays compact with the host introduction, memory and reminders');
   assert.match(text, /^Muster Console opens or resumes your Harness session\. Your Harness makes model calls/);
   assert.match(text, /You are the Worker for this chat\. Your session ID in Muster is gui-session\./);
+  const expertIntro = buildGuiWorkerSystemPrompt({ ...base, isExpertFriend: true });
+  assert.match(expertIntro, /Your session ID in Muster is gui-session\./);
+  assert.doesNotMatch(expertIntro, /You are the Worker for this chat\./);
+  const instructions = '先核对已有记录。\n有缺口就派 Worker。';
+  const expertRole = expertFriendSystemPrompt({ name: '验收', expertFriend: { avatarId: 'pixel', state: 'active', instructions } });
+  assert.equal(expertFriendSystemPrompt({ name: '普通会话' }), undefined);
+  assert.match(expertRole, /Answer questions directly\.[\s\S]*Use Workers for implementation, reproduction, test runs and multi-step investigations\./);
+  assert.match(expertRole, /host\.sessions\.create with asSubagent=true/);
+  assert.match(expertRole, /Default to isolation=isolated for edits alongside other work/);
+  assert.match(expertRole, /Follow up through standard mail.*Use host\.waitFor/);
+  assert.match(expertRole, /Verify results against the latest brief, artifacts, tests and repository rules/);
+  assert.match(expertRole, /For code ready to merge, send the scheduler the commit or worktree reference, verification results and known issues/);
+  assert.doesNotMatch(expertRole, /host\.sessions\.(?:review|integrate)|host\.experts\.run/);
+  assert.ok(expertRole.endsWith(`\n\n## Expert instructions\n${instructions}`));
+  const legacyProfile = { avatarId: 'pixel', state: 'active', specialty: '旧设定' };
+  assert.ok(expertFriendSystemPrompt({ name: '验收', expertFriend: legacyProfile }).endsWith('\n旧设定'));
+  assert.doesNotMatch(expertFriendSystemPrompt({ name: '验收', expertFriend: { ...legacyProfile, instructions: '' } }), /## Expert instructions|旧设定/);
+  const externalContext = firstGuiUserMessageContext({ firstPromptPrefix: expertIntro, systemPromptAppend: expertRole });
+  assert.match(appendGuiHostContext(userText, externalContext), /You are "验收", an expert friend/);
+  assert.doesNotMatch(externalContext, /You are the Worker for this chat\./);
   assert.doesNotMatch(text, /\[Muster Console · GUI Worker\]|AGENTS\.md|CLAUDE\.md|Use the tool names/);
   assert.match(text, /host_mcp_search → host_mcp_call/);
   assert.ok(text.includes('host_sessions_setStatus — 能继续就继续。必须用户行动时，报「需要你」并说清等什么。明确任务已交付并核验、用户无需再操作时，报「完成」。普通对话自然结束即可。'));

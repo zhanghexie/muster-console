@@ -48,8 +48,8 @@ export function forkTranscriptFromSeeds(seeds: GuiSeedMessage[]): string {
  */
 export async function forkSession(
   host: HostCore, sessionId: string, uptoMessageId?: string,
-  opts?: { hidden?: boolean; name?: string; activate?: boolean; messagingOwner?: string }
-): Promise<{ ok: boolean; sessionId?: string; error?: string }> {
+  opts?: { hidden?: boolean; name?: string; activate?: boolean; messagingOwner?: string; nativeOnly?: boolean }
+): Promise<{ ok: boolean; sessionId?: string; error?: string; unsupported?: boolean }> {
   if (!isOpen(host,sessionId)) return {ok:false,error:t('GUI 会话未打开')};
   let entry=host.entries.get(sessionId);
   const src=host.ctx.sessions.get(sessionId);
@@ -61,9 +61,16 @@ export async function forkSession(
   try {
     const pending=entry?null:host.store.loadPendingFork(sessionId);
     if(entry?.forkPendingError||entry?.forkDeliveryState==='unknown'||pending&&pending.state!=='delivered'&&pending.state!=='pending')throw new Error(entry?.forkPendingError??t('分叉上下文尚未完成，请先发送或检查原生历史'));
-    const page=entry?null:host.store.loadRangeSnapshot(sessionId,undefined,1,uptoMessageId);
-    let cut=entry?(uptoMessageId?entry.messages.findIndex(m=>m.id===uptoMessageId):entry.messages.length-1):page!.before+page!.messages.length-1;
-    const selected=entry?entry.messages[cut]:page!.messages.find(m=>!uptoMessageId||m.id===uptoMessageId);
+    const page=entry?null:host.store.loadRangeSnapshot(sessionId,undefined,opts?.nativeOnly && !uptoMessageId ? 120 : 1,uptoMessageId);
+    const messages=entry?.messages??page!.messages;
+    let index=messages.length-1;
+    if (uptoMessageId) index=messages.findIndex(m=>m.id===uptoMessageId);
+    else if (opts?.nativeOnly) {
+      while (index>=0 && !(messages[index].role==='assistant' && messages[index].finishedAt)) index--;
+      if (index<0) return {ok:false,unsupported:true};
+    }
+    let cut=index+(page?.before??0);
+    const selected=messages[index];
     if(!selected||cut<0)return {ok:false,error:t(uptoMessageId?'fork 点不存在（消息可能已被清空）':'会话还没有消息，直接发消息即可')};
     let native:{status:'forked';token:string;preservesPointIds?:boolean}|undefined;
     const sourceToken=src.runtimeResumeToken;
@@ -108,6 +115,7 @@ export async function forkSession(
       }
     }
     assertCurrent();
+    if(opts?.nativeOnly&&!native)return {ok:false,unsupported:true};
     function* prefix():IterableIterator<GuiChatMessage>{
       let cursor=0;
       while(cursor<=cut){

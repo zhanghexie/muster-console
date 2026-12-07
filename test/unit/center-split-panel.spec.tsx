@@ -95,15 +95,34 @@ function selectPrimary(ref: SplitPaneRef) {
   setUtility(ref.kind === 'utility' ? ref.sel : null);
   if (ref.kind === 'session') currentApiMock().emit('sessions:changed', { sessions: rows, activeId: ref.sessionId });
 }
-function Harness({ initialUtility = null }: { initialUtility?: string | null }) {
+function Harness({ initialUtility = null, closeViewRef }: { initialUtility?: string | null; closeViewRef?: React.Ref<() => void> }) {
   const [utility, updateUtility] = React.useState(initialUtility);
   setUtility = updateUtility;
   return <StoreProvider><CenterPanel utilityPanel={utility as never}
+    closeViewRef={closeViewRef}
     onCloseUtilityPanel={() => selectPrimary({ kind: 'session', sessionId: 'a' })}
     onSelectUtilityPanel={selection => selectPrimary({ kind: 'utility', sel: selection! })} /></StoreProvider>;
 }
 const main = () => screen.getByTestId('center-panel');
 const content = (id: string) => screen.getByTestId(`content-${id}`);
+
+it('close-current removes the active pane while preserving the session; singly selected views are deselected', async () => {
+  const close = React.createRef<() => void>();
+  const api = currentApiMock();
+  render(<Harness closeViewRef={close} />);
+  await waitFor(() => expect(content('a').getAttribute('data-visible')).toBe('true'));
+  act(() => {
+    centerSplitToggleShortcut();
+    centerSplitSelectInPane(1, { kind: 'session', sessionId: 'b' });
+  });
+  expect(getCenterSplitState().focused).toBe(1);
+  act(() => close.current?.());
+  expect(getCenterSplitState().open).toBe(false);
+  expect(api.mockOf('sessions.deselect')).not.toHaveBeenCalled();
+  await act(async () => { close.current?.(); });
+  expect(api.mockOf('sessions.deselect')).toHaveBeenCalledExactlyOnceWith('a');
+  expect(api.mockOf('sessions.close')).not.toHaveBeenCalled();
+});
 const input = (id: string) => screen.getByRole('textbox', { name: `输入 ${id}` }) as HTMLTextAreaElement;
 const handle = (slot: CenterPaneSlot) => screen.getByTestId(`center-pane-handle-${slot}`);
 // These are the miniature DOM rectangles, not normalized destination geometry.

@@ -5,6 +5,8 @@ import { useMobileReducedMotion } from './motion';
 
 const reversedTabOrder = [...tabOrder].reverse();
 const lastIndex = tabOrder.length - 1;
+const androidFlickMinDistance = 16;
+const androidFlickMinSpeed = 0.5;
 
 type ScrollEvent = NativeSyntheticEvent<NativeScrollEvent>;
 type Navigation = (position: Animated.AnimatedInterpolation<number>, select: (tab: MobileTab) => void) => ReactNode;
@@ -76,10 +78,16 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
     if (!enabled || !dragging.current) return;
     dragging.current = false;
     const delta = nativeEvent.contentOffset.x - index * width;
-    const next = Math.abs(delta) >= Math.min(96, width * 0.25)
-      ? Math.max(0, Math.min(lastIndex, index + Math.sign(delta))) : index;
-    // Use the same deliberate-drag threshold on both platforms. The position
-    // and indicator stay on the native scroll graph while the chosen page settles.
+    const direction = Math.sign(delta);
+    const distance = Math.abs(delta);
+    const android = Platform.OS === 'android';
+    const dragThreshold = android ? Math.min(48, width * 0.15) : Math.min(96, width * 0.25);
+    const velocity = nativeEvent.velocity;
+    // Android reports finger velocity in dp/ms, opposite to the content offset.
+    const flick = android && velocity && distance >= androidFlickMinDistance &&
+      -velocity.x * direction >= androidFlickMinSpeed && Math.abs(velocity.x) > Math.abs(velocity.y);
+    const next = distance >= dragThreshold || flick
+      ? Math.max(0, Math.min(lastIndex, index + direction)) : index;
     if (next === index) goTo(index, !reduced);
     else select(order[next]);
   }

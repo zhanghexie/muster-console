@@ -71,11 +71,12 @@ try {
   }
   assert.throws(() => routeProjectedHostCall(workflowPty, 'worker', 'host.workflow.readOutput', { list: true, nodeId: 'review' }), /Invalid parameters/);
   assert.ok(!scheduler.find(entry => entry.name === 'host.workflow.run').def.parameters.properties.action.enum.includes('submitOutput'));
-  for (const catalog of [scheduler, workerPresetProjectedCatalog('gui-full', true), workerPresetProjectedCatalog('acp-subset', true)]) {
+  assert.ok(!scheduler.some(entry => entry.name === 'host.turnChanges.trackFiles'));
+  for (const catalog of [workerPresetProjectedCatalog('gui-full', true), workerPresetProjectedCatalog('acp-subset', true)]) {
     const tool = catalog.find(entry => entry.name === 'host.turnChanges.trackFiles');
     assert(tool, 'explicit review capture reaches each supported model surface');
     assert.deepEqual(tool.sources, ['turnChanges.trackFiles']);
-    assert.equal(routeProjectedHostCall(catalog, catalog === scheduler ? 'scheduler' : 'worker', tool.name,
+    assert.equal(routeProjectedHostCall(catalog, 'worker', tool.name,
       { action: 'begin', paths: ['src/a.ts'] }).target, 'turnChanges.trackFiles');
   }
   assert.ok(!pty.some(entry => entry.name === 'host.turnChanges.trackFiles'), 'plain PTY has no review turn tracker');

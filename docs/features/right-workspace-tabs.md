@@ -42,7 +42,7 @@ Windows Electron 的内部桥用例也打开并实际解码一张中栏 PNG，�
 
 标签关闭按钮在悬停、标签内聚焦或标签选中时以 opacity 显现，始终保留原有槽位；按压关闭和工具图标时只对内部 SVG 做微缩。反馈统一使用 `--dur-micro` / `--ease-hover`，快速反向自然续走并服从减少动态偏好。标签标题、按钮命中范围与布局几何保持，关闭仍阻止冒泡选中，键盘和中键操作沿原路径执行。
 
-审阅标签的固定标题和无路径时的悬浮提示随界面语言切换；实际仓库、文件路径和用户提供的标签名称保持原样。
+仅 GUI Worker 支持轮次审阅标签，恢复布局时过滤旧调度审阅标签。审阅标签的固定标题和无路径时的悬浮提示随界面语言切换；实际仓库、文件路径和用户提供的标签名称保持原样。
 
 右页退到虚拟屏露条时，标签管理和资源树的右键菜单收起，审阅内容随右屏平移。切回后继续查看原来的审阅标签。
 
@@ -51,6 +51,10 @@ Windows Electron 的内部桥用例也打开并实际解码一张中栏 PNG，�
 工作面外壳使用 `overflow:clip`，不持有横向滚动位置；标签、工具、资源树和正文各自管理内部滚动。`overflow:hidden` 仍允许 Chromium 为聚焦控件滚动整个外壳，曾使 480px 窄屏抽屉内的网页向左偏移 59px；真实浏览器回归需同时断言完整 guest 边界位于抽屉内，不能只验证中心点可见或按钮能点击。
 
 ## 内容分屏
+
+`Ctrl+Shift+W` 关闭当前右侧活动标签。在分屏中按焦点格内的标签处理；文件先保存编辑状态，关闭后可以撤销。原生网页和 HTML 预览的 iframe 聚焦时，Electron 将快捷键转交到同一关闭入口。
+
+Ctrl+P 可在「已打开」中聚焦原标签，也可从书签、文件和右侧标签的搜索结果按 Shift+Enter 在旁边打开。先复用已显示格，再填空格或扩为三格。三格都已使用时打开现有布局选择器，等用户选落点。
 
 右侧内容标签栏的布局按钮与标签右键「选择分屏布局」打开与中央区共用的 Snap 选择器。也可拖动标签到预设格子，标签之间仍可拖动排序。支持左右、上下、三列均分和两种一大两小布局，最多同时显示三个标签。选择档位与落点后保留已显示的标签，剩余格子可以点选或拖入其他已打开标签。容量不足的预设不可选。拖动分隔条或用方向键调整比例，按 Esc 可取消本次拖动。
 
@@ -110,7 +114,7 @@ AI 通过 `host.panel.run` 的 `list` 读取 `snapshot.right.split` 和 `selecte
 | `src/renderer/src/panels/FilesPanel.tsx`、`components/FileEditor.tsx` | 打开前身份解析 / 保存闸口、逐标签 CodeMirror 与格式预览、完整路径和当前文件工具 |
 | `src/renderer/src/panels/gitpanel/` | 仓库树 `resources` 与固定仓库 `content` 两种布局，现有 Git 状态 / 操作 / 历史 / PR 组件复用 |
 | `src/renderer/src/panels/IndependentDiff.tsx` | 固定仓库 / 文件 / 暂存区身份的独立 Diff，范围化 Git 请求与过期响应拦截 |
-| `src/renderer/src/panels/TurnReviewPanel.tsx` | GUI/调度轮次快照的审阅标签，轮次/文件选择、Diff 与安全回退；不混入当前 Git 工作区改动 |
+| `src/renderer/src/panels/TurnReviewPanel.tsx` | GUI Worker 轮次快照的审阅标签，轮次/文件选择、Diff 与安全回退；不混入当前 Git 工作区改动 |
 | `src/renderer/src/components/BrowserPage.tsx`、`BrowserHome.tsx`、`BookmarksPanel.tsx` | 全局 webview owner、内容标签与原生壳同步、地址 / 工具 portal、新标签页与按项目收藏夹树 |
 | `src/shared/bookmarks.ts` | 文件夹与收藏的添加、修改、删除、移动、排序和边界校验 |
 | `src/main/metaAgent/workspaceBookmarks.ts` | 项目收藏文件、旧配置迁移和按项目串行的原子写入 |

@@ -34,17 +34,17 @@ GUI Worker 有自己的手机摘要。桌面在保存会话时记录最新的可
 
 消息图片和终端截图按目标会话和消息授权读取。点按图片打开独立预览，支持 100% 至 400% 缩放以及放大后平移。App 会对已经读取的图片和工作区头像加密落盘，离线重启后仍可查看。图片和头像共享独立的 48 MiB、96 项缓存，超出上限时优先移除最久未使用的项目。手机在预览时生成系统缓存目录中的临时副本，冷启动、取消配对和授权撤销会清理对应副本。宿主确认会话不可访问时，手机清除该会话的消息图片。Markdown 中的 HTTPS 图片由用户点按后加载并打开预览。超出大小、格式或授权范围的图片会显示状态。非图片附件显示文件名。
 
-首页可左右滑动切换最近对话、工作区及全局看板，底部选中指示器随页面位移同步移动。页面详情、看板筛选、附件面板和模型菜单使用[原生转场](animation-system.md#原生手机-app)。详情从右侧进入，返回时向右退出。Android 预测性返回从任一边缘触发时均遵循这个方向。系统启用「减少动态效果」时直接切换。
+首页可左右滑动切换最近对话、工作区及全局看板，底部选中指示器随页面位移同步移动。Android 慢拖到约 15% 屏宽或 48 dp（取较小值）后松手切到相邻页，快速横甩可以用更短的距离。页面详情、看板筛选、附件面板和模型菜单使用[原生转场](animation-system.md#原生手机-app)。详情从右侧进入，返回时向右退出。Android 预测性返回从任一边缘触发时均遵循这个方向。系统启用「减少动态效果」时直接切换。
 
 首页底栏和会话输入框的外侧留白透明，列表和消息可以从控件下方滚过。Android 首页底栏使用固定的轻透中性色层，拖动、回弹和静止时保持同一底色与不透明度。iOS 首页底栏持续使用原生磨砂。会话输入框在 Android 12 及以上和 iOS 使用原生模糊，旧版 Android 使用半透明底色。列表按底栏实际高度预留末项空间，「最新消息」也跟随输入框高度避让。Android 会话按当前可见的系统键盘调整输入区，键盘收起后恢复底部位置。iOS 会话将顶部安全区偏移传给原生键盘避让容器，使输入框和发送键保持可点按。 [Expo BlurView](https://docs.expo.dev/versions/v56.0.0/sdk/blur-view/)
 
 Android 启动器按系统形状裁剪自适应图标，透明前景中的标志保持在圆形安全区内，深色底层覆盖遮罩。旧式启动器继续显示完整图标。
 
-## 本地使用
+## 扫码配对
 
 1. 启动包含此功能的 Muster Console。开发验证可在项目目录运行 npm run dev，默认使用开发沙箱。
 2. 在桌面打开「设置 → 远程访问 → Muster 手机 App」，选择「生成配对码」。配对码十分钟有效，成功使用一次后即时作废。
-3. 手机到「工作区 → 添加设备」，连到同一局域网后扫码或粘贴链接。开发时也可以在模拟器中打开链接，然后点「连接设备」。
+3. 在手机「工作区 → 添加设备」扫码或粘贴链接。桌面安装版自动接入官方公网信令，手机可以使用移动数据或其他 Wi-Fi。官方信令不可用时，桌面标明配对码仅适用于局域网，两台设备可以连到同一局域网后扫码。
 4. 到第二台电脑重复配对。旧地址因换网无法到达时，从对应电脑重新生成邀请。撤销授权在桌面上的「Muster 手机 App」办理。
 
 iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 SDK 36 使用系统 Internet 能力访问本地信令。安装和构建见[手机工程说明](../../apps/mobile/README.md)。
@@ -59,7 +59,7 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 | [共享契约](../../packages/mobile-protocol/index.ts)、[帧校验](../../packages/mobile-protocol/wire.ts) | 区分调度与 Worker 目标、请求结果、配对版本、大小上限与分帧 |
 | [桌面入口](../../src/renderer/src/components/settings/MobileRemoteSettings.tsx)、[宿主服务](../../src/main/mobileRemote/service.ts) | 一次性二维码、手机授权列表、撤销、直连资料认证和受限 RPC |
 | [业务操作](../../src/main/mobileRemote/operations.ts)、[消息投影](../../src/main/mobileRemote/transcript.ts)、[工作区图标](../../src/main/mobileRemote/workspaceAvatars.ts)、[附件暂存](../../src/main/mobileRemote/uploads.ts) | 从工作区、调度与会话域读取结构化内容及受限媒体，提交显式目标的回复、模型变更、附件、审批和问题处理 |
-| [Cloudflare 信令](../../apps/mobile-signaling/README.md)、[自托管 Node 信令](../../scripts/mobile-rendezvous.mjs)、[桌面信令客户端](../../src/main/mobileRemote/rendezvousClient.ts)、[部署配置](../../src/main/mobileRemote/rendezvousSettings.ts) | 可选的异网协商，保存本机公网配置、注册主机、转发有界的 SDP 请求与响应 |
+| [Cloudflare 信令](../../apps/mobile-signaling/README.md)、[自托管 Node 信令](../../scripts/mobile-rendezvous.mjs)、[桌面信令客户端](../../src/main/mobileRemote/rendezvousClient.ts)、[部署配置](../../src/main/mobileRemote/rendezvousSettings.ts) | 默认异网协商，自动注册宿主或接入自托管部署，转发有界的 SDP 请求与响应 |
 
 工作区图标依赖当前配对宿主返回的元数据。开发时用 `npm run dev -- --watch` 可让 Electron 在主进程模块变更时重新加载。重启同一用户配置下的宿主后，手机会沿用已保存的配对。
 
@@ -75,11 +75,11 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 
 下载也用 192 KiB 分块，单张会话图片最多 8 MiB。宿主从消息及受控的附件、截图目录解析来源，手机使用不透明的图像标识，缓存与配对宿主及会话绑定。自定义头像按内容创建图像标识，宿主核对它仍属于目标工作区，再传最长 144 像素的 PNG 缩略图。
 
-### 可选公网建连
+### 公网建连
 
-局域网通过桌面现有监听端口的 `/mobile/v1/connect` 交换签名的建连元数据。公网可以部署[仓库内的 Cloudflare Worker](../../apps/mobile-signaling/README.md)，也可运行 `node scripts/mobile-rendezvous.mjs` 自托管。手机 App、桌面和信令在同一仓库维护，手机独立打包，信令独立部署。自托管 Node 服务默认绑定 127.0.0.1:7951，公开入口由 HTTPS 反代提供。
+局域网通过桌面现有监听端口的 `/mobile/v1/connect` 交换签名的建连元数据。桌面安装版默认使用 Muster 已部署的 [Cloudflare Worker](../../apps/mobile-signaling/README.md)。首次点击「生成配对码」时，桌面为本机生成注册凭据并连接 Worker，在有界等待内注册成功后把公网地址加入配对码。已有配对时，桌面启动后自动注册。注册凭据存于现有本机配对凭据文件，按信令地址派生，Worker 的每个宿主对象保存首次注册凭据的摘要。后续用同一凭据恢复注册。一次性二维码和手机长期配对授权仍独立签验。
 
-桌面安装后在「设置 → 远程访问 → Muster 手机 App → 公网信令」填写部署的 HTTPS 根地址和同一部署的密钥。保存立即尝试注册，显示「公网信令已连接」后即可生成配对码。地址和加密密钥在本机一起持久化，密钥与地址绑定，重启后重新注册。相同地址可以留空沿用原密钥，更换地址需同时填入新地址的密钥。Windows 使用系统账户保护，macOS 使用钥匙串，Linux 需要 Secret Service 或 KWallet。系统凭据存储不可用时会在设置中提示。 [Electron 系统加密接口](https://www.electronjs.org/docs/latest/api/safe-storage)
+自托管可部署仓库内的 Cloudflare Worker，或运行 `node scripts/mobile-rendezvous.mjs` 并用 HTTPS 反代公开入口，Node 服务默认绑定 127.0.0.1:7951。展开「设置 → 远程访问 → Muster 手机 App → 自托管信令」，填写部署的 HTTPS 根地址和对应的密钥。已保存的自托管配置优先于官方服务，移除配置后安装版恢复官方服务。地址和加密密钥绑定保存，同一地址可留空沿用密钥。Windows 使用系统账户保护，macOS 使用钥匙串，Linux 需要 Secret Service 或 KWallet。官方模式沿用三平台的本机配对存储，无需配置自托管密钥的系统凭据库。 [Electron 系统加密接口](https://www.electronjs.org/docs/latest/api/safe-storage)
 
 保存或移除本机配置只改信令注册，已有 WebRTC 通道和配对授权可以继续使用。配对码含生成时的地址和 STUN。配置变化后，桌面会把新的拨号地址和 STUN 经已认证的直连发给在线手机，手机沿用原授权更新本机记录，保留缓存、草稿与最近对话。`mobileRemote:saveRendezvous` 和状态查询只开放给桌面工作台主窗口，状态包含来源、地址和是否已保存密钥。
 
@@ -90,9 +90,9 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 | MUSTER_MOBILE_RENDEZVOUS_HOST、MUSTER_MOBILE_RENDEZVOUS_PORT | 可选信令监听覆盖 |
 | MUSTER_MOBILE_STUN_URLS | 可选的逗号分隔 STUN 地址，随新的配对码发给手机。有效的非环回 HTTPS 公网信令未配置覆盖时使用 `stun:stun.cloudflare.com:3478` |
 
-本地开发可以在当前工作树根目录的 `.env.muster-mobile.local` 写入 `MUSTER_MOBILE_RENDEZVOUS_URL`、`MUSTER_MOBILE_RENDEZVOUS_KEY` 和可选的 `MUSTER_MOBILE_STUN_URLS`。`npm run dev` 和 `npm run dev:no-sandbox` 都会加载该文件，后者使用正式数据目录。该文件由 Git 忽略。启动环境显式提供地址或密钥时，设置页显示由启动环境管理，需要在同一环境里提供配套的另一项。未提供启动配置时使用桌面设置保存的配置。没有公网配置时可用局域网配对。
+本地开发可以在当前工作树根目录的 `.env.muster-mobile.local` 写入 `MUSTER_MOBILE_RENDEZVOUS_URL`、`MUSTER_MOBILE_RENDEZVOUS_KEY` 和可选的 `MUSTER_MOBILE_STUN_URLS`。`npm run dev` 和 `npm run dev:no-sandbox` 都会加载该文件，后者使用正式数据目录。该文件由 Git 忽略。启动环境显式提供地址或密钥时覆盖桌面设置，需要一并提供两项。源码开发默认使用局域网，可用 `MUSTER_MOBILE_DEV_OFFICIAL_ORIGIN` 指向启用了官方注册模式的测试信令，安装版固定使用官方入口。
 
-公网入口接收手机的 HTTPS `POST /mobile/v1/connect` 和桌面发起的 WSS `/mobile/v1/host`。自托管反向代理保留升级请求的 `Authorization` 和 `X-Muster-Host-Id`。Cloudflare 每台电脑对应一个可休眠的 Durable Object，保留一条供后续建连使用的 WebSocket。同一台电脑上的多部手机共用这条信令注册，每对已配对设备建立自己的加密 WebRTC DataChannel。信令只转发签名的直连协商，采用直连候选地址，聊天、审批、文件和图片均由设备互传。
+公网入口接收手机的 HTTPS `POST /mobile/v1/connect` 和桌面发起的 WSS `/mobile/v1/host`。自托管反向代理保留升级请求的 `Authorization` 和 `X-Muster-Host-Id`。Cloudflare 每台电脑对应一个可休眠的 Durable Object，保留一条供后续建连使用的 WebSocket。同一台电脑上的多部手机共用这条信令注册，每对已配对设备建立自己的加密 WebRTC DataChannel。聊天、审批、文件及图片由设备互传。公网能力依赖两端网络允许 WebRTC 直连，限制直连的 NAT 或防火墙可能接通了信令仍无法建立数据通道。
 
 新配对用邀请下发初始地址。连接到支持地址同步的桌面后，手机从认证完成的 `ready` 或在途的 `signalRoutes` 消息获取最新地址。信令暂时掉线时仍保留部署地址，更换或移除配置时更新后续拨号地址。手机只更新同一份已保存的配对记录，忽略格式错误或无法保存到配对记录的地址，并防止迟到写入影响已撤销或更换的授权。此前只配对过局域网、尚未收到更新的手机，需要先经仍可达的旧地址连上桌面。旧版本继续使用配对时的地址。
 

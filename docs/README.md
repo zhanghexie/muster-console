@@ -12,7 +12,7 @@
 - **工具入口**：[宿主工具面：常驻直调+域级 run](features/tool-discovery.md)（常驻清单与域级技能文档） · [GitHub Agent 工具](features/pr-loop.md#agent-调用) · [桌面控制基础设施（开发中）](features/desktop-control.md) · [反馈收集与逐条审核](features/feedback.md)
 - **会话通信**：[邮箱与宿主唤醒](features/session-mailbox.md)（持久寄信、批量正文、游标续收、打断读信与已读回执） · [会话续接与抢占投递](features/resume-wait.md)（一次性条件、回合边界、抢占与至少一次重投）
 - **子代理**：[职业角色与头像](features/subagent-characters.md)（24 个内置头像、宿主轮选、汇报身份）
-- **专家朋友**：[专家朋友](features/expert-friends.md)（按专长委派、所辖 Worker 和定时任务、头像切换）
+- **专家朋友**：[专家朋友](features/expert-friends.md)（邮箱协作、派 Worker、管理定时任务、头像切换）
 - **首次使用与工作区**：[首次设置](features/first-run.md)（本机工具、模型、首个工作区和会话、工作台导览） · [工作区管理](features/workspaces.md)（推荐目录、关闭到零工作区、多文件夹） · [分类图标](features/workspace-icons.md)（36 个软件/游戏透明预设）
 
 - **布局与工作台**：[虚拟屏](features/virtual-screen.md) · [专注模式](features/focus-mode.md) · [中央区分屏](features/center-split.md)（Windows 式 Snap、最多三格、网页式整屏显示、扩展 iframe） · [会话栏折叠](features/sessions-dock.md) · [面板栈](features/panel-history.md) · [UI 状态持久化](features/ui-state-persistence.md) · [命令面板](features/command-palette.md) · [统一搜索条](features/search-bar.md) · [快捷键](features/keybindings.md) · [菜单与悬浮提示](features/menus-and-tooltips.md) · [系统托盘](features/tray.md)
@@ -51,7 +51,7 @@
 | [features/sessions-dock.md](features/sessions-dock.md) | **会话栏折叠/展开**：左上角品牌 logo 即开关（点击开合，悬停显面板折叠/展开箭头），与专注解耦；折叠不占布局、左缘两层热区（48px 检测带→幽灵把手→24px 唤出区）速览、移开 500ms/Escape/选完即走收回；显隐与调度悬浮层（.agent-float）绑定 |
 | [features/panel-history.md](features/panel-history.md) | **面板历史**：左侧会话/面板/分屏快照与虚拟屏切页（右页只占一步，上限 20）；右侧撤销与重做（工作区/会话隔离，上限 60），按钮与快捷键各管各侧 |
 | [features/ui-state-persistence.md](features/ui-state-persistence.md) | **UI 状态持久化盘点**：需要你已读 + hDock/hiddenView/SplitPane 已落地；批注/树展开待派；中栏实用功能/设置页签/打开文件/命令面板查询已拍板不记 |
-| [features/command-palette.md](features/command-palette.md) | **命令面板**：Ctrl+P 分类万能搜（全部/会话/工作区/文件/内容/命令/设置）；默认全部不搜文件/正文；Ctrl+Shift+F 搜所有文件内容 |
+| [features/command-palette.md](features/command-palette.md) | **命令面板**：Ctrl+P 搜会话、文件、书签、面板、已开标签等，支持在旁边打开；Ctrl+Shift+F 搜所有文件内容 |
 | [features/search-bar.md](features/search-bar.md) | **统一搜索条**：胶囊形 SearchBar（图标/placeholder/计数/清空）接入左栏会话列表与 Git 仓库搜索；Esc 清空失焦 |
 | [features/keybindings.md](features/keybindings.md) | **快捷键系统**：集中目录、设置页双线查找/改绑、加号菜单自定义跨平台系统快捷操作、弹出层 Esc 栈、实用功能右侧 hint |
 | [features/menus-and-tooltips.md](features/menus-and-tooltips.md) | **菜单与悬浮提示**：右键/点击/划词菜单全景清单与条目内容、原生 title 提示密集区、ContextMenu 组件能力边界与待统一项 |
@@ -98,7 +98,7 @@
 | [features/intelligent-ui.md](features/intelligent-ui.md) | **智能界面（生成式交互 UI）**：统一 `ui.render` HTML 创作入口与 20 个公共组件；离线 D3/Three.js（含 OrbitControls）；声明式计算与定位诊断、分页/虚拟表、日期/级联/树/本地文件导入、步骤/清单、分段选择；GUI 自然高度/主动折叠、CLI 自动打开会话专属 UI 聚合页、共享状态与受控动作、模型公开选择、主题字体同步；旧九型模板已移除 |
 | [features/chat-message-avatar.md](features/chat-message-avatar.md) | **会话消息头像**：调度回复使用工作区图标，用户使用自选头像，宿主用方印，跨会话代理用职业头像。支持连续省略和悬浮发送者名 |
 | [features/subagent-characters.md](features/subagent-characters.md) | **子代理职业角色**：24 张内置头像与名字、宿主轮选分配、创建命名、职业身份及旧汇报历史快照；新通信走宿主邮箱 |
-| [features/expert-friends.md](features/expert-friends.md) | **专家朋友**：独立会话、功能委派、所辖 Worker 和定时任务，竖排名册和资料编辑 |
+| [features/expert-friends.md](features/expert-friends.md) | **专家朋友**：独立会话、邮箱协作、所辖 Worker 和定时任务，竖排名册和资料编辑 |
 | [features/gui-worker-session.md](features/gui-worker-session.md) | **GUI Worker 会话**：chat surface runtime（Pi/Claude/**Codex（GUI）**/**ACP**，Cursor 走 ACP；DSH 已移除）；AgentSessionHost + driver 合同、权限与审批、路径点击、打包及鉴权探测；Codex 输出帧限额与图片投影（`image_generation` 的 `savedPath` 在工具卡内联缩略图 + 点击大图；主进程只放行 `generated_images` 根内 realpath 归一的真实图片） |
 | [features/agent-runtime-registration.md](features/agent-runtime-registration.md) | **内置 Runtime 与 Harness 接入**：产品目录、内置 CLI 脚本、GUI Driver、ACP 预设与预检 |
 | [features/qwen-code.md](features/qwen-code.md) | **Qwen Code 接入**：Qwen CLI/ACP、模型与审批选项、Skills 目录和 `~/.qwen/settings.json` MCP 管理 |
@@ -111,7 +111,7 @@
 | [features/core-context-compression.md](features/core-context-compression.md) | **Core 上下文压缩**：已消费结果的原位摘录、跨代检查点和当前分支证据取回 |
 | [features/model-request-viewer.md](features/model-request-viewer.md) | **模型请求录制**：Core 会话、扩展 AI 侧栏与调度共用 `/record-requests` 和「录制中」入口，查看实际 HTTP 正文、对照 Core 压缩来源并导出原始请求 ZIP |
 | [features/trajectory-view.md](features/trajectory-view.md) | **Harness 透明模式**：通过 GUI 会话顶栏菜单在用户气泡中预览已发送的文本，隐藏宿主自动说明，并按引擎支持显示注入快照、插话、模型调用计量和压缩点 |
-| [features/turn-checkpoint.md](features/turn-checkpoint.md) | **轮次文件改动与 checkpoint**：GUI/调度轮末文件卡、悬浮 Diff 与右侧审阅；中断后编辑/发送前询问回退；并行会话同文件冲突静默记录并在回退时说明；可核实归属的文本修改支持回退，内容/文件指纹/活动回合/可写范围校验保留后续修改；shell 和仅有路径的 runtime 事件标明来源未确认。工具边界 checkpoint 元信息继续保留 |
+| [features/turn-checkpoint.md](features/turn-checkpoint.md) | **轮次文件改动与 checkpoint**：GUI Worker 轮末文件卡、悬浮 Diff 与右侧审阅；中断后编辑/发送前询问回退；并行会话同文件冲突静默记录并在回退时说明；可核实归属的文本修改支持回退，内容/文件指纹/活动回合/可写范围校验保留后续修改；shell 和仅有路径的 runtime 事件标明来源未确认。工具边界 checkpoint 元信息继续保留 |
 | [features/composer-rich-input.md](features/composer-rich-input.md) | **Composer 富文本输入**：contenteditable 输入核替代 textarea+镜像层，批注/@文件//技能为原子胶囊（整删/跳光标/真 hover）；同步回路、序列化契约不变、粘贴净化与已知边界 |
 | [features/suggestion-capsules.md](features/suggestion-capsules.md) | **建议胶囊与回复补全**：GUI、调度和 CLI 模型提供最多 3 条建议回复，空输入框灰字预览、胶囊切换、Tab 接受为草稿；调度提问卡选项不进入建议框 |
 | [features/send-queue-panel.md](features/send-queue-panel.md) | **统一排队面板**：自动与手动确认双泳道支持拖拽排序、编辑与删除；忙时 Enter 优先插话，Ctrl/Cmd+Enter 沿用排队分流；队列行「立即」复用插话路径 |
@@ -152,7 +152,7 @@
 | [features/memory-system.md](features/memory-system.md) | **按需Pi记忆系统**：可信候选→空资源五工具会话→自动事务准入，冲突暂停/取代、删除同义禁用、800ms已有向量比较、异步召回版本重检；历史ledger-only；当前目录单源，已移除旧库迁移；用户修订直接生效、停用/恢复/撤销及版本保护 |
 | [features/web-access.md](features/web-access.md) | **网页访问**：主进程 HTTP+WS 网关（静态页/`/media` 字节路由/token 鉴权）+ 渲染层 `window.api` web shim；浏览器远程会话（终端/GUI 聊天）。心跳半开重连、可靠 send 重发、caps 事件过滤、token 只认 query/Cookie；设置「远程访问」页展示网址/二维码/重新生成 |
 | [features/mobile-surface.md](features/mobile-surface.md) | **手机端表面** Web Access 手机版三级页面栈、needs_you 深链与推送、GUI 用户消息与排队、审批卡、PTY 邮箱回复、文件抽屉 |
-| [features/muster-mobile-app.md](features/muster-mobile-app.md) | **Muster 手机 App**：跨设备联系人、原生富会话、独立配对、加密直连、可选 Cloudflare 或自托管公网信令 |
+| [features/muster-mobile-app.md](features/muster-mobile-app.md) | **Muster 手机 App**：跨设备联系人、原生富会话、扫码配对、加密直连、默认官方公网信令，可自托管 |
 | [features/multi-channel-messaging.md](features/multi-channel-messaging.md) | **多渠道消息接入**：工作区 Channels、共享平台来源、手机收发、独立工作台远程授权及 Office 任务；真账号证据分列 |
 | [features/feishu-remote-bridge.md](features/feishu-remote-bridge.md) | **旧飞书桥退役**：已移除独立桥、IPC、绑定与推送；飞书统一走 Channel，保留旧手机来源适配及重新接入说明 |
 | [features/client-mode-lease.md](features/client-mode-lease.md) | **clientMode 契约与 task-run 租约**：hello 强校验（`desktop-continuous\|web-remote-replayable` × deliveryProfile 严格配对，六类拒绝码）；owner/lease 词表（acquire/release、stream_mirror_gap/owner_lost）与互斥纯函数（他主未过期拒绝、过期 reclaim）；先立契约不实现全链路 relay |
@@ -186,6 +186,7 @@
 ## 方案与计划（plans/）
 
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
+- [会话审阅、分叉、旁问和分屏命令](plans/composer-session-slash-commands.md)
 - [Muster 安卓发布验收](plans/mobile-android-release-readiness.md)
 - [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
@@ -203,6 +204,7 @@
 
 `research/` 只保存外部项目、工具、模型或方案的调研；目录清单见[调研索引](research/README.md)。
 
+- [Claude Code 斜杠命令与 Muster 接入建议（2026-12-07）](research/claude-code-slash-commands-2026-12-07.md) — 首批宿主入口、临时旁问和已存在的操作边界。
 - [跨 Harness 账户额度调研（2026-12-06）](research/harness-account-quota-2026-12-06.md) — 各家套餐的真实额度来源、开源复用方案、会话计费账号匹配与验收范围。
 - [T3 Code、Orca、CC Switch 的 Harness 模型、配置与额度（2026-12-06）](research/harness-models-config-quota-2026-12-06.md) — 模型发现、Codex 速度设置、订阅额度采集与 Muster 实施顺序。
 - [Pi 1.8.0 升级与插话调研（2026-12-03）](research/pi-upgrade-steering-2026-12-03.md) — 上游版本变化、1.4.0 与 1.8.0 插话对照和升级兼容性。

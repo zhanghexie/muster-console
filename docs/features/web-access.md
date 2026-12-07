@@ -76,7 +76,7 @@ R1，审计 2026-10-02），解码后的类型化分支才执行带鉴权/owner 
 失败收尾（意外异常记日志并释放该连接，不透传全局）。已被吊销（token 轮换后 close 在途）或已断开
 的连接不再受理任何帧。
 
-原生 App 的局域网信令使用同一个 HTTP 监听器。桌面设置生成只含允许访问的信令地址、随机配对凭据的二维码，手机会话数据经 WebRTC DataChannel 传输。`mobileRemote:` 的配对管理和公网信令配置 IPC 只接收桌面工作台主框架请求，网页 Token、Cookie 和 WS 都不能授权这些操作。修改公网配置只重新注册对外的信令连接。配对凭据文件无法读取时，桌面显示原生 App 的错误原因，浏览器网关仍可使用。 [手机 App 公网配置](muster-mobile-app.md#可选公网建连)
+原生 App 的局域网信令使用同一个 HTTP 监听器。安装版在首次生成二维码或已有手机配对时自动启用官方公网信令。配对码包含已就绪的信令地址和随机配对凭据，手机会话数据经 WebRTC DataChannel 传输。`mobileRemote:` 的配对管理和公网信令配置 IPC 只接收桌面工作台主框架请求，网页 Token、Cookie 和 WS 都不能授权这些操作。修改公网配置只重新注册对外的信令连接。配对凭据文件无法读取时，桌面显示原生 App 的错误原因，浏览器网关仍可使用。 [手机 App 公网配置](muster-mobile-app.md#公网建连)
 
 HTML `srcDoc` 保留不开放同源的沙箱，无法依赖父页 SameSite Cookie。已鉴权父页通过 `fs:createPreview` 创建最多 64 个、固定 1 小时有效的源根只读地址；子资源只接受 GET/HEAD，每次检查根版本、realpath 与目录身份，离开/编辑/切根由 `fs:releasePreview` 撤销。地址不包含完整网关 Token，也不能调用 IPC；普通 `/media/ws`、`/media/ext` 仍要求原有鉴权。资源范围与边界见 [文件预览](file-preview.md)。
 

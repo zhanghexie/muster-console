@@ -7,12 +7,13 @@ vi.mock('../../../src/main/metaAgent/messageStore', async importOriginal => ({
   readAgentMessageBody: vi.fn()
 }));
 
-import { assignExpertFriend, createExpertFriend, editExpertFriend, getExpertFriend, requireExpertScheduler, reportExpertStatus,
+import { createExpertFriend, editExpertFriend, getExpertFriend, listExpertFriends, requireExpertScheduler,
   setExpertFriendState, takeOverExpertWorker } from '../../../src/main/expertFriends';
 import { authorizeExpertTool } from '../../../src/main/expertFriendPolicy';
 import { servicesHost } from '../../../src/main/capabilities/hosts/services';
 import { sessionsHost } from '../../../src/main/capabilities/hosts/sessions';
 import { expertsHost } from '../../../src/main/capabilities/hosts/experts';
+import { EXPERT_FRIENDS_RUN_DOMAIN, EXPERT_TOOL_DEFS } from '../../../src/main/capabilities/catalog/experts';
 import { ACTOR_SESSION_ID_ARG } from '../../../src/main/capabilities/hosts/actors';
 import { runAsAgentSession, runAsAgentWorkspace, runAsSchedulerTool } from '../../../src/main/agent/agentScope';
 import { deliverAgentMessage, readAgentLedgerFor } from '../../../src/main/messages/deliver';
@@ -65,39 +66,62 @@ function fixture() {
 }
 
 describe('Expert Friends host boundaries', () => {
+  it('offers optional instructions on creation and uses the existing mailbox instead of assignment tools', () => {
+    const parameters = EXPERT_FRIENDS_RUN_DOMAIN.actions.find(action => action.action === 'create')?.def.parameters;
+    expect(parameters?.required).toEqual(['name']);
+    expect(parameters?.properties.instructions).toMatchObject({ type: 'string' });
+    expect(EXPERT_TOOL_DEFS.map(tool => tool.name)).not.toContain('experts.assign');
+    expect(EXPERT_TOOL_DEFS.map(tool => tool.name)).not.toContain('experts.status');
+  });
   it('serializes creation, caps each workspace at seven and assigns different persisted avatars', async () => {
     const { ctx } = fixture();
     const requests = Array.from({ length: 8 }, (_, index) => createExpertFriend(ctx, 'alpha', {
-      name: 'Friend ' + index, specialty: 'Fixture'
+      name: 'Friend ' + index
     }));
     const results = await Promise.allSettled(requests);
     const created = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
     expect(created).toHaveLength(7);
     expect(new Set(created.map(expert => expert.avatarId)).size).toBe(7);
     expect(results[7]).toMatchObject({ status: 'rejected' });
-    await expect(createExpertFriend(ctx, 'beta', { name: 'Other workspace', specialty: 'Fixture' })).resolves.toMatchObject({ workspaceId: 'beta' });
+    await expect(createExpertFriend(ctx, 'beta', { name: 'Other workspace' })).resolves.toMatchObject({ workspaceId: 'beta' });
     await setExpertFriendState(ctx, getExpertFriend(ctx, 'alpha', created[0].id), 'archived');
-    await expect(createExpertFriend(ctx, 'alpha', { name: 'Replacement', specialty: 'Fixture' })).resolves.toMatchObject({ name: 'Replacement', state: 'active' });
+    await expect(createExpertFriend(ctx, 'alpha', { name: 'Replacement' })).resolves.toMatchObject({ name: 'Replacement', state: 'active' });
   });
 
-  it('validates explicitly selected avatars and edits only the supplied profile fields', async () => {
+  it('validates explicitly selected avatars and edits the existing profile', async () => {
     const { ctx } = fixture();
     await expect(createExpertFriend(ctx, 'alpha', {
-      name: 'Invalid', specialty: 'Fixture', avatarId: 'not-an-avatar' as 'pixel'
+      name: 'Invalid', avatarId: 'not-an-avatar' as 'pixel'
     })).rejects.toThrow('built-in expert avatar');
     const initial = await createExpertFriend(ctx, 'alpha', {
-      name: '架构专家', specialty: '工程', avatarId: 'joinery', functions: ['编排'], references: ['docs/README.md']
+      name: '架构专家', avatarId: 'joinery'
     });
     expect(initial.avatarId).toBe('joinery');
     const edited = await editExpertFriend(ctx, getExpertFriend(ctx, 'alpha', initial.id), { name: '工程专家', avatarId: 'rivet' });
     expect(edited).toMatchObject({
-      id: initial.id, name: '工程专家', specialty: '工程', avatarId: 'rivet', functions: ['编排'], references: ['docs/README.md']
+      id: initial.id, name: '工程专家', avatarId: 'rivet'
     });
+  });
+
+  it('preserves scheduler-provided instructions through rename, editing and clearing', async () => {
+    const { ctx } = fixture();
+    const params = { name: '巡检', instructions: '先检查记录。\n有异常时安排 Worker。' };
+    const created = await runAsAgentWorkspace('alpha', () => runAsSchedulerTool(() => expertsHost['experts.create'](ctx, params)));
+    expect(created.instructions).toBe(params.instructions);
+    await expect(createExpertFriend(ctx, 'alpha', params)).resolves.toMatchObject({ id: created.id });
+    await expect(createExpertFriend(ctx, 'alpha', { ...params, instructions: '其他设定' })).rejects.toThrow('name already exists');
+    const target = getExpertFriend(ctx, 'alpha', created.id);
+    await expect(editExpertFriend(ctx, target, { name: '定时巡检' })).resolves.toMatchObject({ instructions: params.instructions });
+    await expect(editExpertFriend(ctx, target, { name: '定时巡检', instructions: ' 检查新版记录。 ' }))
+      .resolves.toMatchObject({ id: created.id, instructions: '检查新版记录。' });
+    const cleared = await editExpertFriend(ctx, target, { name: '定时巡检', instructions: '  ' });
+    expect(cleared.instructions).toBeUndefined();
+    expect(cleared.id).toBe(created.id);
   });
 
   it('only deletes the workspace scheduler’s expert and protects its existing Workers and timers', async () => {
     const { ctx, rows } = fixture();
-    const target = await createExpertFriend(ctx, 'alpha', { name: '临时验收', specialty: '测试' });
+    const target = await createExpertFriend(ctx, 'alpha', { name: '临时验收' });
     const params = { expertId: target.id };
     await expect(runAsAgentSession(target.id, async () => expertsHost['experts.delete'](ctx, params)))
       .rejects.toThrow('Only the workspace scheduler');
@@ -117,30 +141,32 @@ describe('Expert Friends host boundaries', () => {
     expect(rows.map(row => row.id)).toEqual(['settled-worker']);
   });
 
-  it('deduplicates an assignment retry and reports verified completion with the same semantic receipt', async () => {
+  it('sends ordinary mail for independent requests and replies even if a legacy record is present', async () => {
     const { ctx } = fixture();
-    const expert = await createExpertFriend(ctx, 'alpha', { name: '验收', specialty: '回归' });
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '验收' });
+    const session = getExpertFriend(ctx, 'alpha', expert.id);
+    Object.assign(session.expertFriend, { specialty: '旧专长', assignment: { goal: '旧事项', phase: 'working' } });
+    expect(listExpertFriends(ctx, 'alpha')).toEqual([{ ...expert, instructions: '旧专长' }]);
     vi.mocked(deliverAgentMessage).mockClear();
     vi.mocked(deliverAgentMessage).mockResolvedValue({ receipt: 'stored', messageId: 'mail-one',
       target: expert.id, mailboxWorkspaceId: 'alpha', read: false });
-    const session = getExpertFriend(ctx, 'alpha', expert.id);
-    const assignment = { goal: '确认验收', acceptance: '结果可核对', instructions: '检查输出' };
-    const first = await assignExpertFriend(ctx, session, assignment);
-    const retry = await assignExpertFriend(ctx, session, assignment);
-    expect(retry).toEqual(first);
-    expect(vi.mocked(deliverAgentMessage).mock.calls[0][1].idempotencyKey)
-      .toBe(vi.mocked(deliverAgentMessage).mock.calls[1][1].idempotencyKey);
-    await expect(assignExpertFriend(ctx, session, { ...assignment, goal: '新的事项' })).rejects.toThrow('open assignment');
-    await reportExpertStatus(ctx, session, 'completed', '验证通过');
-    expect(session.expertFriend.assignment).toMatchObject({ phase: 'completed', report: { text: '验证通过' } });
+    await runAsAgentWorkspace('alpha', () => runAsSchedulerTool(async () => {
+      await sessionsHost['sessions.message'](ctx, { to: expert.id, text: '检查工具栏' });
+      await sessionsHost['sessions.message'](ctx, { to: expert.id, text: '也核对快捷键' });
+    }));
+    expect(vi.mocked(deliverAgentMessage).mock.calls.map(([, mail]) => [mail.from, mail.to, mail.text])).toEqual([
+      ['orchestrator:alpha', expert.id, '检查工具栏'], ['orchestrator:alpha', expert.id, '也核对快捷键']
+    ]);
+    await sessionsHost['sessions.message'](ctx, { to: 'scheduler', text: '验证通过', kind: 'answer',
+      replyTo: 'mail-one', [ACTOR_SESSION_ID_ARG]: expert.id });
     expect(vi.mocked(deliverAgentMessage).mock.lastCall?.[1]).toMatchObject({
-      from: expert.id, to: 'orchestrator:alpha', subject: '验收 · 验收结论', text: '验证通过'
+      from: expert.id, to: 'scheduler', replyToHandle: 'mail-one', text: '验证通过'
     });
   });
 
   it('gives experts scoped dispatch and timers without scheduler identity or cross-owner operations', async () => {
     const { ctx } = fixture();
-    const expert = await createExpertFriend(ctx, 'alpha', { name: '前端', specialty: '工单' });
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '前端' });
     await runAsAgentWorkspace('alpha', () => runAsSchedulerTool(async () => expect(requireExpertScheduler()).toBe('alpha')));
     await runAsAgentSession(expert.id, async () => {
       expect(() => requireExpertScheduler()).toThrow('Only the workspace scheduler');
@@ -163,13 +189,13 @@ describe('Expert Friends host boundaries', () => {
 
   it('finds an expert by name only from its workspace scheduler directory', async () => {
     const { ctx } = fixture();
-    const expert = await createExpertFriend(ctx, 'alpha', { name: '名字过滤验收', specialty: '界面' });
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '名字过滤验收' });
     ctx.resolveBubbleWorkspaceId = () => 'beta';
     const args = { mode: 'directory', nameContains: '名字过滤' } as const;
     expect(observeSessions(ctx, args)).toMatchObject({ count: 0 });
     await runAsAgentWorkspace('alpha', () => runAsSchedulerTool(async () => {
       expect(observeSessions(ctx, args)).toMatchObject({
-        count: 1, sessions: [{ sessionId: expert.id, expertFriend: { specialty: '界面', state: 'active' } }]
+        count: 1, sessions: [{ sessionId: expert.id, expertFriend: { state: 'active' } }]
       });
     }));
     await runAsAgentWorkspace('beta', () => runAsSchedulerTool(async () => {
@@ -180,7 +206,7 @@ describe('Expert Friends host boundaries', () => {
 
   it('forwards the full unread Worker report and routes mail racing a transfer to the scheduler', async () => {
     const { ctx, rows } = fixture();
-    const expert = await createExpertFriend(ctx, 'alpha', { name: '交接验收', specialty: '汇报' });
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '交接验收' });
     const worker: SessionMeta = { id: 'worker', name: 'Worker', type: 'terminal', createdAt: 0, workspaceId: 'alpha', parentSessionId: expert.id };
     rows.push(worker);
     const fullText = '完整运行证据'.repeat(120);
@@ -227,16 +253,16 @@ describe('Expert Friends host boundaries', () => {
       .toBeLessThan(vi.mocked(ctx.sessions.takeOverExpertWorker).mock.invocationCallOrder[0]);
   });
 
-  it('saves a continuation before resuming a paused assignment and wakes the mailbox afterwards', async () => {
+  it('resumes a paused expert through the existing mailbox wake without creating extra mail', async () => {
     const { ctx } = fixture();
-    const expert = await createExpertFriend(ctx, 'alpha', { name: '巡检', specialty: '定时任务' });
+    const expert = await createExpertFriend(ctx, 'alpha', { name: '巡检' });
     const session = getExpertFriend(ctx, 'alpha', expert.id);
-    await assignExpertFriend(ctx, session, { goal: '重复巡检', acceptance: '读到回信', instructions: '' });
+    Object.assign(session.expertFriend, { assignment: { id: 'old', goal: '旧巡检', phase: 'working' } });
     await setExpertFriendState(ctx, session, 'paused');
     vi.mocked(requestMailboxWake).mockClear();
-    const idempotencyKey = `expert-resume:${session.expertFriend.assignment!.id}:${session.expertFriend.pausedAt}`;
+    vi.mocked(deliverAgentMessage).mockClear();
     await expect(setExpertFriendState(ctx, session, 'active')).resolves.toMatchObject({ state: 'active' });
-    expect(vi.mocked(deliverAgentMessage).mock.lastCall?.[1]).toMatchObject({ to: expert.id, idempotencyKey });
+    expect(deliverAgentMessage).not.toHaveBeenCalled();
     expect(requestMailboxWake).toHaveBeenCalledWith(ctx, expert.id, 'alpha');
   });
 });

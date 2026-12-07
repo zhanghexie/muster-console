@@ -2224,25 +2224,6 @@
   min-inline-size: 28px;
 }
 
-.expert-friends-stack {
-  display: flex;
-  align-items: center;
-  isolation: isolate;
-}
-
-.expert-friends-stack > span {
-  display: grid;
-  place-items: center;
-  inline-size: 19px;
-  block-size: 19px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 50%;
-  background: var(--surface-overlay);
-}
-
-.expert-friends-stack > span + span { margin-inline-start: -8px; }
-.expert-friends-stack img { inline-size: 17px; block-size: 17px; }
-
 .expert-friends-popover {
   position: absolute;
   inset-block-start: 100%;
@@ -2319,9 +2300,7 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 .expert-friend-header img { inline-size: 28px; block-size: 28px; }
-.expert-friend-header :is(h2, p) { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.expert-friend-header h2 { font-size: var(--font-ui); }
-.expert-friend-header p { color: var(--fg-muted); }
+.expert-friend-header h2 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--font-ui); }
 .expert-friend-sheet > .chat-surface-view { flex: 1; min-height: 0; }
 .agent-panel-surfaces { position:relative;flex:1;min-width:0;min-height:0;overflow:hidden;isolation:isolate; }
 .agent-panel-purpose-view { display:flex;flex-direction:column;min-width:0;min-height:0; }

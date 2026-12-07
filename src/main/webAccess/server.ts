@@ -11,8 +11,8 @@ import type { MobileRemoteStatus, MobileRendezvousSettings } from '../../shared/
 import { credentialCipher } from '../credentialStorage';
 import { mobileSignalEndpoints } from '../mobileRemote/endpoints';
 import { createMobileOperations } from '../mobileRemote/operations';
-import { mobileStunConfig, startMobileRendezvousClient } from '../mobileRemote/rendezvousClient';
-import { MobileRendezvousSettingsStore, type ResolvedMobileRendezvous } from '../mobileRemote/rendezvousSettings';
+import { mobileStunConfig, rendezvousOrigin, startMobileRendezvousClient } from '../mobileRemote/rendezvousClient';
+import { MobileRendezvousSettingsStore, OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN, type ResolvedMobileRendezvous } from '../mobileRemote/rendezvousSettings';
 import { MobileRemoteService } from '../mobileRemote/service';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Readable } from 'node:stream';
@@ -57,6 +57,14 @@ import { MUSTER_APP_SCHEME, MUSTER_EXT_SCHEME, MUSTER_WS_SCHEME } from '../../sh
 const DEFAULT_PORT = DEFAULT_WEB_ACCESS_PORT;
 const WS_PATH = '/ws';
 const MAX_WS_PAYLOAD = 64 * 1024 * 1024;
+
+function officialMobileOrigin(): string | undefined {
+  if (app.isPackaged) return OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN;
+  const origin = process.env.MUSTER_MOBILE_DEV_OFFICIAL_ORIGIN;
+  if (!origin) return undefined;
+  try { return rendezvousOrigin(origin).origin; }
+  catch { console.error('[mobile-remote] invalid MUSTER_MOBILE_DEV_OFFICIAL_ORIGIN'); return undefined; }
+}
 /** 鉴权通过后由 shim 写入的 Cookie（img/媒体请求不带 query token 时走它） */
 const COOKIE_NAME = 'ma_web_token';
 
@@ -306,7 +314,7 @@ export class WebAccessServer {
 
   getMobileStatus(): MobileRemoteStatus {
     const running = this.mobile !== null && this.work.accepting;
-    const canPair = running && this.mobileEndpoints().length > 0;
+    const canPair = running && (this.mobileEndpoints().length > 0 || this.mobileRendezvousSettings.source === 'official');
     return {
       running,
       canPair,
@@ -320,10 +328,20 @@ export class WebAccessServer {
     };
   }
 
-  createMobileInvite(): { link: string; expiresAt: number } {
+  async createMobileInvite(): Promise<{ link: string; expiresAt: number }> {
     const status = this.getMobileStatus();
-    if (!this.mobile || !status.canPair) throw new Error(status.disabledReason);
-    return this.mobile.createInvite(this.mobileEndpoints());
+    const service = this.mobile;
+    if (!service || !status.canPair) throw new Error(status.disabledReason);
+    if (this.mobileRendezvousSettings.source === 'official') {
+      if (!this.mobileRendezvous) {
+        this.applyMobileRendezvous(this.rendezvousSettingsStore().resolve(process.env), true);
+      }
+      await this.mobileRendezvous?.waitUntilReady();
+      if (this.mobile !== service || !this.work.accepting) throw new Error(t('手机配对服务未启动，请检查桌面远程访问设置。'));
+    }
+    const endpoints = this.mobileEndpoints();
+    if (!endpoints.length) throw new Error(t('当前没有可用的手机配对地址，请检查网络连接或远程网关的监听地址。'));
+    return service.createInvite(endpoints);
   }
 
   revokeMobileDevice(id: string): void {
@@ -342,7 +360,8 @@ export class WebAccessServer {
     return this.mobileRendezvousStore ??= new MobileRendezvousSettingsStore(
       userDataStorage(app.getPath('userData')).file('mobile-rendezvous'),
       credentialCipher('mobile-rendezvous', () => this.ctx?.getWindow() ?? null),
-      process.platform
+      process.platform,
+      officialMobileOrigin()
     );
   }
 
@@ -375,28 +394,35 @@ export class WebAccessServer {
     this.mobileRendezvousReady = false;
   }
 
-  private applyMobileRendezvous(selection: ResolvedMobileRendezvous): void {
+  private applyMobileRendezvous(selection: ResolvedMobileRendezvous, requested = false): void {
     this.mobileRendezvousSettings = selection.settings;
     const { connection, error } = selection;
-    const { valid, urls } = mobileStunConfig(process.env.MUSTER_MOBILE_STUN_URLS, connection?.origin, connection?.key);
+    const key = connection && 'key' in connection ? connection.key : undefined;
+    const official = !!connection && 'official' in connection;
+    const { valid, urls } = mobileStunConfig(process.env.MUSTER_MOBILE_STUN_URLS, connection?.origin, key, official);
     const service = this.mobile;
     service?.setStunUrls(urls);
     const previous = this.mobileRendezvousConnection;
-    if (!this.mobileRendezvous || !valid || !connection || previous?.origin !== connection.origin || previous.key !== connection.key) {
+    const previousKey = previous && 'key' in previous ? previous.key : undefined;
+    if (!this.mobileRendezvous || !valid || !connection || previous?.origin !== connection.origin || previousKey !== key) {
       this.stopMobileRendezvous();
       this.mobileRendezvousMessage = error || (valid ? '' : t('公网信令的 STUN 地址无效，请检查启动环境。'));
-      if (service && connection && valid && this.work.accepting) this.startMobileRendezvous(service, connection);
+      if (service && connection && valid && this.work.accepting && (!official || requested || service.list().length > 0)) {
+        this.startMobileRendezvous(service, connection);
+      }
     }
     service?.refreshSignalRoutes();
   }
 
   private startMobileRendezvous(service: MobileRemoteService, connection: NonNullable<ResolvedMobileRendezvous['connection']>): void {
     // Phones with a live direct channel can save the configured endpoint while its registration is pending.
-    this.mobileRendezvousConnection = connection;
     const generation = this.mobileRendezvousGeneration;
+    const official = 'official' in connection;
     try {
+      const key = 'key' in connection ? connection.key : service.officialRegistrationKey(connection.origin);
+      this.mobileRendezvousConnection = connection;
       this.mobileRendezvous = startMobileRendezvousClient({
-        baseUrl: connection.origin, key: connection.key, hostId: service.host.id,
+        baseUrl: connection.origin, key, official, hostId: service.host.id,
         exchangeSignal: offer => service.exchangeSignal(offer),
         onStatus: ({ ready, reason }) => {
           if (this.mobileRendezvousGeneration !== generation) return;
@@ -406,8 +432,12 @@ export class WebAccessServer {
             : reason === 'connecting' ? t('正在连接公网信令…') : t('公网信令暂时不可达，仍可使用局域网配对。');
         }
       });
-    } catch {
-      this.mobileRendezvousMessage = t('公网信令配置不完整，请检查信令地址、密钥和 STUN 地址。');
+    } catch (error) {
+      this.mobileRendezvousConnection = undefined;
+      this.mobileRendezvousMessage = official
+        ? t('无法准备官方公网连接，请检查桌面应用数据目录权限。仍可使用局域网配对。')
+        : t('公网信令配置不完整，请检查信令地址、密钥和 STUN 地址。');
+      if (official) console.error('[mobile-remote] unable to prepare hosted registration:', error instanceof Error ? error.name : 'unknown');
     }
   }
 

@@ -841,7 +841,8 @@
 }
 
 /* 字段：凹槽底 + hairline（§9 输入） */
-.create-ws-field input {
+.create-ws-field input,
+.expert-profile-dialog textarea {
   --fg-primary: var(--input-fg-primary);
   --border-focus: var(--input-border-focus);
   --fg-secondary: var(--input-fg-secondary);
@@ -887,7 +888,8 @@
   color: var(--fg-muted);
 }
 
-.create-ws-field input:focus {
+.create-ws-field input:focus,
+.expert-profile-dialog textarea:focus {
   outline: none;
   border-color: var(--border-focus);
 }

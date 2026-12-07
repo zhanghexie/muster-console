@@ -7,7 +7,7 @@ const appDirectory = fileURLToPath(new URL('../', import.meta.url));
 const runtime = JSON.parse(await readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
 
 /** Start the production routes in Workerd. Optional instrumentation only exists in the test entry. */
-export async function startLocalRendezvous(key, { observe = false } = {}) {
+export async function startLocalRendezvous(key, { observe = false, hosted = false, registrationLimit } = {}) {
   const options = observe ? {
     stdin: { resolveDir: appDirectory, loader: 'ts', contents: `
       import worker, { HostSignaling as ProductionHost } from './src/index';
@@ -43,8 +43,12 @@ export async function startLocalRendezvous(key, { observe = false } = {}) {
           'signaling.mjs': { type: 'esm', contents: bundle.outputFiles[0].text }
         } },
         env: {
-          MUSTER_MOBILE_RENDEZVOUS_KEY: { type: 'text', value: key },
-          HOSTS: { type: 'durable-object', worker: runtime.name, exportName: 'HostSignaling' }
+          ...(key ? { MUSTER_MOBILE_RENDEZVOUS_KEY: { type: 'text', value: key } } : {}),
+          MUSTER_MOBILE_HOSTED: { type: 'text', value: hosted ? '1' : '0' },
+          HOSTS: { type: 'durable-object', worker: runtime.name, exportName: 'HostSignaling' },
+          ...Object.fromEntries(runtime.ratelimits.map(({ name, namespace_id, simple }) => [name, {
+            type: 'rate-limit', namespace: namespace_id, simple: { ...simple, limit: registrationLimit ?? simple.limit }
+          }]))
         },
         exports: { HostSignaling: { type: 'durable-object', storage: 'sqlite' } }
       },

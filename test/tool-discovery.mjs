@@ -38,11 +38,11 @@ try {
   const scheduler = discovery.residentHostToolIds('scheduler'), worker = discovery.residentHostToolIds('worker');
   // 数量为当前实现快照：域壳化后 panel/desktop 各由 5 项并为 1 项（-8，两角色各减）。
   // 若增减工具，请同时确认 preset ⊆ 常驻不变量与本断言一致。
-  assert.equal(worker.length, 60); assert.equal(scheduler.length, 77);
+  assert.equal(worker.length, 60); assert.equal(scheduler.length, 76);
   assert.ok(scheduler.includes('apps.run') && !worker.includes('apps.run'), 'apps.run is scheduler-only');
   assert.equal(new Set(scheduler).size, scheduler.length, '调度清单无重复');
   assert.equal(new Set(worker).size, worker.length, 'Worker 清单无重复');
-  assert.ok(worker.includes('turnChanges.trackFiles') && scheduler.includes('turnChanges.trackFiles'));
+  assert.ok(worker.includes('turnChanges.trackFiles') && !scheduler.includes('turnChanges.trackFiles'));
   for (const preset of ['gui-full', 'acp-subset']) assert.ok(listHostToolIds(preset).includes('turnChanges.trackFiles'));
   assert.ok(!listHostToolIds('pty-allowlist').includes('turnChanges.trackFiles'));
   for (const id of ['panel.run', 'desktop.run', 'github.run']) {

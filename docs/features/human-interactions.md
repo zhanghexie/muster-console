@@ -2,7 +2,7 @@
 
 ## 交互
 
-调度、GUI Worker 和终端 Worker 的 `host.ask` 支持确认、文本和结构化选择。GUI 的工具审批、后台子代理审批以及等待答复的计划审批也进入会话输入区。待处理卡显示问题或工具名称及剩余时间，可以折叠详情。多条待办共用输入区，使用上一条和下一条切换，每条请求按自身截止时间倒计时。手机 Web 复用桌面组件。原生 App 将卡片放进跟随软键盘的输入区，长内容可独立滚动。
+调度、GUI Worker 和终端 Worker 的 `host.ask` 支持确认、文本和结构化选择。GUI 的工具审批、后台子代理审批以及等待答复的计划审批也进入会话输入区。待处理卡显示问题或工具名称及剩余时间，可以折叠详情。多条待办共用输入区，使用上一条和下一条切换，每条请求按自身截止时间倒计时。桌面与手机 Web 复用同一组件，折叠箭头在展开时向下、收起时向右。长详情在卡片内独立滚动，背景沿外框圆角裁切。原生 App 将卡片放进跟随软键盘的输入区，长内容可独立滚动。
 
 已回答的问题在会话原位置显示题干和实际答案，包括多选、附加文字和显式提交的空文本。审批保留请求内容及用户的决定。到期时，问题显示「未回答 · 已超时」，审批显示「未处理 · 已超时」。PTY 的问答记录与终端原始输出分开保存。桌面和 Web 手机版可展开当前会话的终端问答记录，原生 App 将记录放在会话正文。
 
@@ -24,4 +24,4 @@
 | `src/renderer/src/chatSurface/guiMessageView.tsx` | 在原消息锚点呈现已作答、已处理、取消或超时结果；`interactionHistory` 保留同一轮之前结算的卡片 |
 | `src/main/mobileRemote/operations.ts`、`apps/mobile/src/ui/Thread.tsx` | 原生 App 复用宿主结果与截止时间。正文和输入区根据状态更新 |
 
-回归覆盖期限上限、迟到作答、实际答案、多条待办以及原生手机键盘。宿主边界由 `test/unit/node-main/human-response-deadline.spec.ts` 验证，桌面组件与 Electron 操作分别见 `test/unit/dispatch-ask-question.spec.tsx`、`test/e2e/question-supersede.spec.ts` 和 `test/e2e/mobile-approval.spec.ts`。
+回归覆盖期限上限、迟到作答、实际答案、多条待办以及原生手机键盘。宿主边界由 `test/unit/node-main/human-response-deadline.spec.ts` 验证，桌面组件与 Electron 操作分别见 `test/unit/dispatch-ask-question.spec.tsx`、`test/e2e/question-supersede.spec.ts` 和 `test/e2e/mobile-approval.spec.ts`。`test/composer-overlay-visual.mjs` 检查展开卡片的两侧底部圆角与窄布局中的独立滚动。

@@ -3,7 +3,6 @@ import type { AppContext } from '../context';
 import { handle } from '../ipc/handle';
 import { turnChanges, turnChangesDir } from './runtime';
 import { latestAvailableSnapshot } from './retention';
-import { captureSchedulerWorkspaceContext } from '../agent/schedulerWorkspaceContext';
 import { persistEntry, syncEntry } from '../agentSession/host/base';
 import type { TurnChangeOwner, TurnChangeTarget, TurnReviewEntry } from '../../shared/turnChanges';
 import { t } from '../../shared/i18n';
@@ -12,15 +11,16 @@ import { recordTurnFileCollision } from './collisions';
 /** Metadata only. Diff text remains behind the message-scoped host resolver. */
 export function listTurnReviews(ctx: AppContext, owner: TurnChangeOwner): TurnReviewEntry[] {
   if (!owner || (owner.kind !== 'gui' && owner.kind !== 'dispatch') || typeof owner.id !== 'string') throw new Error(t('无效的会话'));
-  const entry = owner.kind === 'gui' ? ctx.agentSessions?.entries.get(owner.id) : undefined;
+  if (owner.kind === 'dispatch') return [];
+  const entry = ctx.agentSessions?.entries.get(owner.id);
   if (entry?.closed) throw new Error(t('会话已关闭'));
-  const messages = owner.kind === 'gui' ? entry?.messages : ctx.orchestrator?.buckets.get(owner.id)?.display;
+  const messages = entry?.messages;
   if (!messages) throw new Error(t('本轮改动快照不可用'));
   let label = '';
   const reviews: TurnReviewEntry[] = [];
   for (const message of messages) {
-    if (message.role === 'user') label = ('content' in message ? message.content : message.parts.filter(p => p.kind === 'text').map(p => p.kind === 'text' ? p.text : '').join('')).slice(0, 120);
-    if (message.role === 'assistant' && message.turnChanges) reviews.push({ target: { ...owner, messageId: message.id }, summary: message.turnChanges, label, createdAt: 'ts' in message ? message.ts : message.createdAt });
+    if (message.role === 'user') label = message.parts.flatMap(p => p.kind === 'text' ? [p.text] : []).join('').slice(0, 120);
+    if (message.role === 'assistant' && message.turnChanges) reviews.push({ target: { ...owner, messageId: message.id }, summary: message.turnChanges, label, createdAt: message.ts });
   }
   return reviews.reverse();
 }
@@ -30,6 +30,7 @@ export function listTurnReviews(ctx: AppContext, owner: TurnChangeOwner): TurnRe
 export async function listRetainedTurnReviews(ctx: AppContext, owner: TurnChangeOwner): Promise<TurnReviewEntry[]> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const entries = listTurnReviews(ctx, owner);
+    if (!entries.length) return entries;
     const messages = entries.slice().reverse().map(entry => ({ id: entry.target.messageId, role: 'assistant', turnChanges: entry.summary }));
     const latest = await latestAvailableSnapshot(turnChangesDir(), `${owner.kind}:${owner.id}`, messages);
     // A session/history may change while the disk read is in flight.
@@ -60,16 +61,7 @@ function resolve(ctx: AppContext, target: TurnChangeTarget) {
       isCurrent: () => host.entries.get(target.id) === entry && !entry.closed && entry.messages.includes(message),
       publish: () => { persistEntry(host, entry, [message]); syncEntry(host, entry); } };
   }
-  if (target?.kind === 'dispatch') {
-    const host = ctx.orchestrator;
-    const bucket = host?.buckets.get(target.id);
-    const message = bucket?.display.find(m => m.id === target.messageId && m.role === 'assistant');
-    if (!host || !bucket || !message?.turnChanges || message.turnChanges.state !== 'ready') throw new Error(t('本轮改动快照不可用'));
-    const context = captureSchedulerWorkspaceContext(ctx.config.get(), target.id, bucket.piSession, bucket.piSessionFile);
-    return { message, canWrite: (file: string) => pathWritableInContext(file, context), owner: `dispatch:${target.id}`, roots: context.writableDirectories.map(d => d.path),
-      isCurrent: () => host.buckets.get(target.id) === bucket && bucket.display.includes(message),
-      publish: () => { host.emit('agent:message', { ...message, workspaceId: target.id }); host.persistBucket(target.id); } };
-  }
+  if (target?.kind === 'dispatch') throw new Error(t('本轮改动快照不可用'));
   throw new Error(t('无效的会话'));
 }
 

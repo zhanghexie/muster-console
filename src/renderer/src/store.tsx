@@ -480,9 +480,9 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
 
   useDomEvent(window, TURN_REVIEW_EVENT, (event: Event) => {
       const detail = (event as CustomEvent<{ target: TurnChangeTarget; filePath?: string }>).detail;
-      if (!detail?.target || !['gui', 'dispatch'].includes(detail.target.kind) || typeof detail.target.id !== 'string' || typeof detail.target.messageId !== 'string') return;
+      if (detail?.target?.kind !== 'gui' || typeof detail.target.id !== 'string' || typeof detail.target.messageId !== 'string') return;
       const { target, filePath } = detail;
-      const wsId = target.kind === 'dispatch' ? target.id : prevSessionsRef.current.find(s => s.id === target.id)?.workspaceId;
+      const wsId = prevSessionsRef.current.find(s => s.id === target.id)?.workspaceId;
       if (!wsId || wsId !== activeWorkspaceIdRef.current) { flashTip(t('请先切换到该会话所在工作区')); return; }
       postTurnReview({ workspaceId: wsId, sessionId: activeReviewSessionRef.current ?? '', nonce: ++openFileNonceRef.current, content: { kind: 'review', owner: { kind: target.kind, id: target.id }, messageId: target.messageId, filePath } });
       requestShowWorkspace();

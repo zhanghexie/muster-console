@@ -11,7 +11,7 @@ import { derivePermissionMode } from '../../../shared/guiWorkerPolicy';
 import { resolveLlmConfig } from '../../config';
 import { llmConnectionIdentity } from '../../agent/llmConnectionIdentity';
 import { getMemoryService } from '../../memory/runtime';
-import { firstGuiUserMessageContext, formatGuiHostContext, materializeGuiWorkerPrompt } from '../prompt';
+import { expertFriendSystemPrompt, firstGuiUserMessageContext, formatGuiHostContext, materializeGuiWorkerPrompt } from '../prompt';
 import { buildSessionToolset } from '../tools/registry';
 import { buildProjectedGuiTools } from '../tools/projectedGuiTools';
 import type { GuiDriverConnectInput, GuiRuntimeConnection, GuiRuntimeDriver } from '../types';
@@ -114,6 +114,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     return Promise.reject(new Error(t('当前引擎不支持此权限档，请更换权限档后重试')));
   }
   const session = host.ctx.sessions.get(entry.sessionId);
+  const expertPrompt = expertFriendSystemPrompt(session);
   if (requiredResumeToken && session?.runtimeResumeToken !== requiredResumeToken) {
     throw new Error(t('恢复期间会话已变化，请重新发起压缩。'));
   }
@@ -141,7 +142,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
   const workspaceContext = entry.turnWorkspaceContext ??
     (host.store?.withAttachmentReadAccess?.(entry.sessionId, capturedContext, handoff?.hasHistory ? handoff.id : undefined) ?? capturedContext);
   const executionCwd = workspaceContext?.cwd ?? session?.cwd ?? entry.cwd;
-  const workspaceKey = JSON.stringify(workspaceContext ?? null);
+  const contextKey = JSON.stringify([workspaceContext ?? null, expertPrompt]);
   const resolved = resolveConnectionModel({ runtimeId: entry.runtimeId, session, llmNow, resolvedMode });
   const driver = getDriver(host, entry.runtimeId);
   const configurePermissions = session?.configurePermissions === true || !!session?.workerRouting?.attempts.at(-1)?.crossHarness;
@@ -197,11 +198,10 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     ? JSON.stringify([entry.mode, entry.planExecuting])
     : entry.runtimeId === 'pi' || driver?.permissionStrategyHot ? '' : String(configurePermissions);
   const modelKey = `${version ? `${baseModelKey}/${version}` : baseModelKey}/parameters:${parameterKey}/permissions:${permissionKey}${llmIdentity === undefined ? '' : `/llm:${llmIdentity}`}${coreReasoning ? `/reasoning:${JSON.stringify(coreReasoning)}` : ''}`;
-  // 模型切换重建（Cherry reconcile 的精简版）：连接建立时的生效 provider/model 与当前
-  // 不一致 → 拆旧连接（含 MCP），本轮用新模型新建。切模型即「下回合生效」。
+  // 模型、目录或专家角色段有变化时，在下一回合重建连接并沿用原会话历史。
   if (entry.closed || entry.clearing || entry.abortRequested) throw new Error(t('会话已关闭或正在清空'));
   if (entry.connection) {
-    if (entry.connectionModelKey === modelKey && entry.connectionWorkspaceKey === workspaceKey) {
+    if (entry.connectionModelKey === modelKey && entry.connectionContextKey === contextKey) {
       connectionConfigurationChecks.set(entry.connection, assertLlmCurrent);
       if (entry.pendingUsageModelKey === usageModelKey) entry.pendingUsageModelKey = undefined;
       return Promise.resolve(entry.connection);
@@ -210,7 +210,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       host,
       entry,
       'info',
-      `连接配置已变化（模型或工作区目录），重建连接（历史经 resume token 续聊）`
+      '连接配置已变化，重建连接（历史经 resume token 续聊）'
     );
     retireConnection(host, entry);
   }
@@ -237,7 +237,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     assertLlmCurrent();
     if (entry.closed || entry.clearing) throw new Error(t('会话已关闭或正在清空'));
     entry.connectionModelKey = modelKey;
-    entry.connectionWorkspaceKey = workspaceKey;
+    entry.connectionContextKey = contextKey;
     // B2（capability-delivery-mcp-relay-plan）：pi 的进程内 MCP 代理桥已退役——
     // 第三方 MCP 不再直连引擎，经宿主中转（mcp.search/mcp.call）。
     const extensionAgent = host.ctx.extensionSystem?.agent;
@@ -303,7 +303,8 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       ? renderWorkerDirectoryScope(workspaceContext, directoryNote)
       : '';
     const workerPrompt = includeHostIntro ? materializeGuiWorkerPrompt(
-      { id: entry.sessionId, cwd: executionCwd, worktreePath: entry.worktreePath, parentSessionId: session?.parentSessionId },
+      { id: entry.sessionId, cwd: executionCwd, worktreePath: entry.worktreePath,
+        parentSessionId: session?.parentSessionId, expertFriend: session?.expertFriend },
       entry.mode,
       toolset,
       {
@@ -316,7 +317,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     const handoffContext = includeHostIntro && handoff?.hasHistory
       ? await readGuiHarnessHandoffContext(app.getPath('userData'), handoff.id) : '';
     const workerIntro = [workerPrompt?.text, handoffContext].filter(Boolean).join('\n\n');
-    const systemPromptAppend = [persona, extensionPrompt].filter(Boolean).join('\n\n');
+    const systemPromptAppend = [expertPrompt, persona, extensionPrompt].filter(Boolean).join('\n\n');
     let conn: GuiRuntimeConnection;
     const configIdentity = session && entry.runtimeId !== 'pi' ? nativeConfigIdentity(host, session) : undefined;
     const route = session?.workerRouting;
@@ -489,7 +490,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     recordInjectionSnapshot(
       host,
       entry,
-      workerPrompt?.policy ?? '',
+      [expertPrompt, workerPrompt?.policy].filter(Boolean).join('\n\n'),
       memorySection,
       persona,
       conn.engineCapture,

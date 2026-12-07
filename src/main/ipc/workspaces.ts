@@ -62,8 +62,8 @@ export function registerWorkspaceIpc(
 ): void {
   const closingWorkspaces = new Set<string>();
   const bookmarks = new WorkspaceBookmarksStore();
-  const bookmarkOwner = (workspaceId: string) => {
-    if (!workspaceId || ctx.config.get().activeWorkspaceId !== workspaceId) throw new Error(t('收藏夹尚未就绪'));
+  const bookmarkOwner = (workspaceId: string, requireActive = true) => {
+    if (typeof workspaceId !== 'string' || !workspaceId || requireActive && ctx.config.get().activeWorkspaceId !== workspaceId) throw new Error(t('收藏夹尚未就绪'));
     const root = resolveWorkspaceControlRoot(ctx, workspaceId);
     const checkOwner = () => {
       if (closingWorkspaces.has(workspaceId) || resolveWorkspaceControlRoot(ctx, workspaceId) !== root) throw new Error(t('收藏夹尚未就绪'));
@@ -74,6 +74,12 @@ export function registerWorkspaceIpc(
     try {
       const { root, checkOwner } = bookmarkOwner(workspaceId);
       return { ok: true, ...await bookmarks.read(root, checkOwner) };
+    } catch (error) { return { ok: false, error: errorMessage(error) }; }
+  });
+  handle('workspaceBookmarks:peek', async (_e, workspaceId: string): Promise<WorkspaceBookmarksResult> => {
+    try {
+      const { root, checkOwner } = bookmarkOwner(workspaceId, false);
+      return { ok: true, snapshot: await bookmarks.peek(root, checkOwner) };
     } catch (error) { return { ok: false, error: errorMessage(error) }; }
   });
   handle('workspaceBookmarks:change', async (_e, workspaceId: string, change: BookmarkChange): Promise<WorkspaceBookmarksResult> => {

@@ -21,7 +21,8 @@ import { repoMatchesSearchQuery } from '../../../../shared/gitRepoSearch';
 import { useWorkspaceStore, useSessionStore } from '../../store';
 import { useHistoryWsId, usePanelHistory } from '../../panelHistory';
 import { useTrackedRepoSelection } from './useTrackedRepoSelection';
-import { createGitNavigationChannel } from './gitNavigationChannel';
+import { createGitNavigationChannel, GIT_WORKTREE_VIEW_EVENT } from './gitNavigationChannel';
+import { useDomEvent } from '../../hooks/useDomEvent';
 import { useWorkspaceFile } from '../../hooks/useWorkspaceFile';
 import { SplitPane } from '../../components/SplitPane';
 import type { SideToolsTab } from '../../components/SideToolsSwitcher';
@@ -100,6 +101,9 @@ const GitPanelBody = forwardRef<
   const [error, setError] = useState<string | null>(null);
   const [localBusy, setBusy] = useState(false);
   const [detailTab, setDetailTab] = useState<DetailTab>('work');
+  useDomEvent(tabId ? window : null, GIT_WORKTREE_VIEW_EVENT, (event: Event) => {
+    if ((event as CustomEvent<string>).detail === tabId) setDetailTab('work');
+  });
   const [branchPopOpen, setBranchPopOpen] = useState(false);
   const [hideBtnMenu, setHideBtnMenu] = useState<ContextMenuPoint | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);

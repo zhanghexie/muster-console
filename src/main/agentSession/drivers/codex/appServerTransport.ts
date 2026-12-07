@@ -202,13 +202,14 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
           const events = new AsyncEventQueue<unknown>({ maxBuffered: 512 });
           // 生图引用只放行本次 Codex home 的 generated_images：用实际 spawn env 解析根目录
           const generatedImagesRoot = generatedImagesRootFor(options.env);
-          const mapper = new CodexAppServerEventMapper({ generatedImagesRoot });
+          const fileReviewEnabled = options.host.fileReviewEnabled !== false;
+          const mapper = new CodexAppServerEventMapper({ generatedImagesRoot, fileReviewEnabled });
           const requests = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
           const interactions = new Map<string, Interaction>();
           const interactionQueue: Interaction[] = [];
           const childThreads = new Set<string>();
           const childTurns = new Map<string, string>();
-          const childReviewMapper = new CodexAppServerEventMapper({ generatedImagesRoot });
+          const childReviewMapper = fileReviewEnabled ? new CodexAppServerEventMapper({ generatedImagesRoot }) : undefined;
           let draining = false, finished = false, submitted = false, turnId = '', hostTurn = '';
           let nextId = 1, earlyBytes = 0;
           const early: ServerMessage[] = [];
@@ -381,13 +382,13 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
             if (message.id != null) { acceptInteraction(message); return; }
             const eventThread = str(p.threadId);
             if (/^(turn|item)\//.test(method) && !eventThread) throw new Error('Codex 回合事件缺少会话标识');
-            if (eventThread && eventThread !== id && !childThreads.has(eventThread)) return;
+            if (eventThread && eventThread !== id && (!childReviewMapper || !childThreads.has(eventThread))) return;
             const eventTurn = str(p.turnId) || str(obj(p.turn).id);
             if (/^(turn|item)\//.test(method) && !eventTurn) throw new Error('Codex 回合事件缺少回合标识');
             if (eventThread === id && eventTurn && eventTurn !== turnId) return;
             if (eventThread && eventThread !== id && method === 'turn/started') childTurns.set(eventThread, eventTurn);
             const childCurrent = eventThread !== id && childTurns.get(eventThread) === eventTurn && !!eventTurn;
-            if ((method === 'item/started' || method === 'item/completed') && eventThread && (eventThread === id || childCurrent)) {
+            if (childReviewMapper && (method === 'item/started' || method === 'item/completed') && eventThread && (eventThread === id || childCurrent)) {
               const item = obj(p.item);
               if (item.type === 'collabAgentToolCall' && str(item.senderThreadId) === eventThread && Array.isArray(item.receiverThreadIds)) {
                 for (const target of item.receiverThreadIds) if (typeof target === 'string' && target && childThreads.size < 256) childThreads.add(target);
@@ -400,7 +401,7 @@ export function createCodexAppServerClient(options: CodexAppServerClientOptions,
                 childTurns.delete(eventThread);
                 return;
               }
-              if (!childCurrent) return;
+              if (!childReviewMapper || !childCurrent) return;
               const item = obj(p.item);
               const isFileOrShell = (method === 'item/started' || method === 'item/completed') &&
                 (item.type === 'fileChange' || item.type === 'commandExecution');

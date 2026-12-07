@@ -17,9 +17,13 @@ interface SavedRendezvous {
   encryptedKey: string;
 }
 
+export const OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN = 'https://muster-mobile-signaling.1479406235.workers.dev';
+
+type RendezvousConnection = { origin: string; key: string } | { origin: string; official: true };
+
 export interface ResolvedMobileRendezvous {
   settings: MobileRendezvousSettings;
-  connection?: { origin: string; key: string };
+  connection?: RendezvousConnection;
   error?: string;
 }
 
@@ -38,7 +42,21 @@ function emptyRendezvous(): ResolvedMobileRendezvous {
 }
 
 export class MobileRendezvousSettingsStore {
-  constructor(private readonly file: string, private readonly cipher: CredentialCipher, private readonly platform: NodeJS.Platform) {}
+  constructor(
+    private readonly file: string,
+    private readonly cipher: CredentialCipher,
+    private readonly platform: NodeJS.Platform,
+    private readonly officialOrigin?: string
+  ) {}
+
+  private defaultSelection(connect: boolean): ResolvedMobileRendezvous {
+    const origin = this.officialOrigin;
+    if (!origin) return emptyRendezvous();
+    return {
+      settings: { source: 'official', hasKey: false },
+      ...(connect ? { connection: { origin, official: true } } : {})
+    };
+  }
 
   resolve(env: RendezvousEnvironment, connect = true): ResolvedMobileRendezvous {
     if (usesEnvironment(env)) {
@@ -53,7 +71,7 @@ export class MobileRendezvousSettingsStore {
     let settings: MobileRendezvousSettings = { source: 'saved', hasKey: false };
     try {
       const stored = this.readSaved();
-      if (!stored) return emptyRendezvous();
+      if (!stored) return this.defaultSelection(connect);
       settings = { source: 'saved', origin: stored.origin, hasKey: true };
       return connect ? { settings, connection: { origin: stored.origin, key: this.decryptKey(stored) } } : { settings };
     } catch (error) {
@@ -66,7 +84,7 @@ export class MobileRendezvousSettingsStore {
     if (change === null) {
       try { rmSync(this.file, { force: true }); }
       catch { throw new Error(t('无法清除手机公网信令配置，请检查应用数据目录权限后重试。')); }
-      return emptyRendezvous();
+      return this.defaultSelection(true);
     }
 
     const value = ownObject(change);

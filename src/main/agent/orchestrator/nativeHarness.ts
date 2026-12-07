@@ -39,7 +39,7 @@ import type { OrchestratorHost } from './internal';
 import type { WsAgentBucket } from './types';
 
 type NativeRunArgs = Pick<PiRunArgs, 'text' | 'assistant' | 'images' | 'onNotification' | 'notification' | 'onPublish' |
-  'originalUserText' | 'fileChanges' | 'emit' | 'literalText'> & { workspaceContext: WorkspaceExecutionContext; inputId?: string };
+  'originalUserText' | 'emit' | 'literalText'> & { workspaceContext: WorkspaceExecutionContext; inputId?: string };
 
 function handoverHistoryTool(userData: string, id: string): GuiHostTool {
   return {
@@ -125,8 +125,8 @@ function schedulerTools(o: OrchestratorHost, args: NativeRunArgs, signal: AbortS
   return tools;
 }
 
-async function projectEvent(bucket: WsAgentBucket, args: NativeRunArgs, event: GuiDriverStreamEvent): Promise<void> {
-  const { assistant, emit, fileChanges } = args;
+function projectEvent(bucket: WsAgentBucket, args: NativeRunArgs, event: GuiDriverStreamEvent): void {
+  const { assistant, emit } = args;
   switch (event.type) {
     case 'text-delta': {
       assistant.content += event.delta;
@@ -141,13 +141,8 @@ async function projectEvent(bucket: WsAgentBucket, args: NativeRunArgs, event: G
       bucket.harnessUsage = event.usage;
       emit('agent:context', {});
       break;
-    case 'tool-start':
-    case 'tool-update':
-    case 'review-tool-start':
-    case 'review-tool-update': {
-      if (event.reviewLate) fileChanges?.noteRootFailure('Tool activity arrived after execution; some edits may be missing.');
-      else await fileChanges?.toolStart(event.toolCallId, event.toolName, event.input, event.toolKind);
-      if (event.type === 'tool-start' && !assistant.toolCalls?.some(tool => tool.id === event.toolCallId)) {
+    case 'tool-start': {
+      if (!assistant.toolCalls?.some(tool => tool.id === event.toolCallId)) {
         const tool = { id: event.toolCallId, name: event.toolName, arguments: JSON.stringify(event.displayInput ?? event.input),
           status: 'running' as const };
         (assistant.toolCalls ??= []).push(tool);
@@ -155,20 +150,15 @@ async function projectEvent(bucket: WsAgentBucket, args: NativeRunArgs, event: G
       }
       break;
     }
-    case 'tool-result':
-    case 'review-tool-result': {
-      await fileChanges?.toolEnd(event.toolCallId, event.ok, event.patch, false, event.reviewChanges);
+    case 'tool-result': {
       const tool = assistant.toolCalls?.find(item => item.id === event.toolCallId);
       if (tool) {
         tool.status = event.ok ? 'ok' : 'error';
-        if (event.type === 'tool-result') tool.result = event.output;
+        tool.result = event.output;
         emit('agent:message', { ...assistant });
       }
       break;
     }
-    case 'review-warning':
-      fileChanges?.noteRootFailure(event.message);
-      break;
     default:
       break;
   }
@@ -273,6 +263,7 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
       sessionId: `orchestrator:${wsId}`, sessionName: t('调度'), cwd: workspace.cwd, modelCatalogCwd: workspace.cwd,
       workspaceContext: workspace, acpAgent: piModeId, resumeToken: resume?.token, hasPriorConversation: !!resume,
       systemPromptAppend, firstPromptPrefix, hostTools: tools, modelOverride: model, modelParameters: parameters,
+      fileReviewEnabled: false,
       mode: 'default', permissionMode: 'ask', automaticPermissions: false, nativePermissions: true, planExecuting: false,
       modeController: new ModeController('default'), getPolicyState: () => ({ mode: 'default', planExecuting: false }),
       getTurnId: () => active && !signal.aborted ? args.assistant.id : undefined,
@@ -311,7 +302,7 @@ export async function runExternalHarness(o: OrchestratorHost, bucket: WsAgentBuc
         else if (event.type === 'turn-complete') {
           if (event.cancelled) args.assistant.aborted = true;
           return;
-        } else await projectEvent(bucket, args, event);
+        } else projectEvent(bucket, args, event);
       }
       if (!signal.aborted) throw new Error(t('调度 Harness 连接结束，未确认回合完成。'));
     };

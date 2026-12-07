@@ -26,12 +26,6 @@ export const TurnReviewPanel = memo(function TurnReviewPanel({ content, active, 
   useIpcEvent(active && content.owner.kind === 'gui' ? 'agentSession:event' : null, event => {
     if (event.sessionId === content.owner.id && event.kind === 'sync') setRefresh(n => n + 1);
   });
-  useIpcEvent(active && content.owner.kind === 'dispatch' ? 'agent:message' : null, event => {
-    if (event.workspaceId === content.owner.id && event.turnChanges) setRefresh(n => n + 1);
-  });
-  useIpcEvent(active && content.owner.kind === 'dispatch' ? 'agent:history' : null, event => {
-    if (!Array.isArray(event) && event.workspaceId === content.owner.id) setRefresh(n => n + 1);
-  });
   const [local, setLocal] = useState<{ source: TurnReviewEntry[] | undefined; entries: TurnReviewEntry[] }>({ source: query.data, entries: query.data ?? [] });
   if (local.source !== query.data) setLocal({ source: query.data, entries: query.data ?? [] });
   const entries = query.error && !query.loading ? [] : local.source === query.data ? local.entries : query.data ?? [];

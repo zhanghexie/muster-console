@@ -5,7 +5,8 @@ import { useScheduledAnimationFrame } from '../hooks/useScheduledAnimationFrame'
 import { useScopedState } from '../hooks/useScopedState';
 import { useDomEvent } from '../hooks/useDomEvent';
 import { sessionRuntimeLookup } from '../../../shared/retiredServiceRuntimes';
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { readFileEditorStates } from '../fileEditorState';
 import { useTranslation } from 'react-i18next';
 import { useSessionStore, useRuntimesStore, useWorkspaceStore } from '../store';
 import { useLongtaskActiveSession } from '../longtaskDiag';
@@ -412,7 +413,12 @@ function CenterPanelInner({
   backgroundViews = [],
   retainedFiles = [],
   onSettingsHost,
-  settingsVisibility
+  settingsVisibility,
+  settingsDirty = false,
+  closeViewRef,
+  onCloseError,
+  splitSearchFocus,
+  onSplitSearchFocused
 }: {
   utilityPanel: UtilitySelection | null;
   onCloseUtilityPanel: () => void;
@@ -424,6 +430,11 @@ function CenterPanelInner({
   retainedFiles?: ReadonlyArray<{ workspaceId: string; tabId: string; label: string; centerOnly: boolean }>;
   onSettingsHost?: (host: HTMLDivElement | null) => void;
   settingsVisibility?: CenterSettingsVisibility;
+  settingsDirty?: boolean;
+  closeViewRef?: React.Ref<() => void>;
+  onCloseError?: (message: string) => void;
+  splitSearchFocus?: { slot: CenterPaneSlot; request: number } | null;
+  onSplitSearchFocused?: (request: number) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
   const { activeWorkspaceId, workspaces, switchWorkspace } = useWorkspaceStore();
@@ -657,6 +668,29 @@ function CenterPanelInner({
     if (split.open) centerSplitClosePane(slot);
     else if (ref?.kind === 'utility') onCloseUtilityPanel();
   }
+
+  useImperativeHandle(closeViewRef, () => () => {
+    if (split.pendingLayout) return;
+    const slot = fullscreenSlot ?? (split.open ? split.focused : 0);
+    const ref = split.open ? paneRefs[slot] : utilityPanel ? { kind: 'utility' as const, sel: utilityPanel }
+      : active ? { kind: 'session' as const, sessionId: active.id } : undefined;
+    if (!ref) return;
+    if (ref.kind === 'utility' && ref.sel === 'settings' && settingsDirty) {
+      onCloseError?.(t('设置正在使用或有未保存的更改'));
+      return;
+    }
+    if (ref.kind === 'utility' && ref.sel.startsWith('center-file:') && activeWorkspaceId &&
+        readFileEditorStates(activeWorkspaceId).some(editor => editor.active && editor.unsaved)) {
+      onCloseError?.(t('请先保存文件再关闭面板'));
+      return;
+    }
+    if (ref.kind === 'session' && (!split.open || !paneRefs.some((pane, index) => index !== slot && pane.kind !== 'empty'))) {
+      if (split.open) centerSplitClosePane(slot);
+      void window.api.sessions.deselect(ref.sessionId).catch(error => onCloseError?.(String(error)));
+      return;
+    }
+    closePane(slot);
+  });
 
   const renderUtility = (sel: NonNullable<UtilitySelection>, slot: CenterPaneSlot | null): React.ReactNode => {
     const centerOnly = split.open && slot != null;
@@ -990,6 +1024,8 @@ function CenterPanelInner({
         <SplitContentPicker key={`${activeWorkspaceId}:${slot}`} choices={choices} sessions={sessions}
           workspace={workspaces.find(workspace => workspace.id === activeWorkspaceId)} runtimes={runtimes}
           labelFor={paneTitle} testIdPrefix={`center-snap-fill-${slot}`}
+          searchFocusRequest={splitSearchFocus?.slot === slot && visibleSlot === slot ? splitSearchFocus.request : undefined}
+          onSearchFocused={onSplitSearchFocused}
           onOpenWorkerSettings={onOpenSettings ? () => onOpenSettings('worker') : undefined}
           onSelect={choice => centerSplitSelectInPane(slot, choice)} />
       );

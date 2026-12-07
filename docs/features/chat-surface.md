@@ -84,7 +84,7 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 
 ## 加会话级功能 checklist（改一处、两表面生效）
 
-轮末文件改动共用 `TurnChangesCard`，由两个 binding 的 `getInlineCards().changes` 提供，在唯一 `ChatTranscript` 中挂于 assistant 后、工具折叠之外。文件悬浮预览 Diff、点击在右侧审阅；`ChatSurfaceView` 的 `useInterruptedTurnGuard` 在中断后重新编辑或新发送前统一询问文件回退，选择取消保留草稿与历史。文件恢复走独立 `turnChanges` IPC；范围、快照与活动回合保护见 [turn-checkpoint.md](turn-checkpoint.md)。
+GUI Worker 的轮末文件改动由 GUI binding 的 `getInlineCards().changes` 提供 `TurnChangesCard`，在唯一 `ChatTranscript` 中挂于 assistant 后、工具折叠之外。文件悬浮预览 Diff、点击在右侧审阅；`ChatSurfaceView` 的 `useInterruptedTurnGuard` 在 GUI Worker 中断后重新编辑或新发送前询问文件回退，选择取消保留草稿与历史。文件恢复走独立 `turnChanges` IPC；范围、快照与活动回合保护见 [turn-checkpoint.md](turn-checkpoint.md)。
 
 1. **共同语义** → `ChatSurfaceActions` 加必选方法（或 `ChatSurfaceSnapshot` 加字段）：
    `tsc` 立刻报缺实现的适配器；补齐各用途实现，不能把通用工程动作隐式授予记忆会话。
@@ -126,6 +126,8 @@ Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复�
 ## 消息分叉入口
 
 `ChatSurfaceView` 在 `caps.fork` 开启、适配器提供 `actions.fork` 且会话空闲时向转写传入分叉动作。调度适配器关闭该能力，单窗、并排视图和手机聊天共用这个配置。已有调度分支记录沿用[调度会话存储](scheduler-session-storage.md)。`test/unit/orchestrator-fork.spec.tsx` 验证调度的用户和助手消息均无分叉按钮，以及 GUI Worker 按所选消息分叉。`test/e2e/scheduler-chat-scroll.spec.ts` 在 Electron 调度单窗中检查悬停操作条。
+
+桌面 GUI Composer 的 `/fork [名称]` 走 `sessions:composerFork`，从当前会话最新的已结算截点尝试原生分叉。仅在明确不支持时调用 `prepareCanvasHandover` 并由用户确认新任务。普通失败直接返回诊断，避免重复创建。原生分叉与已确认交接都将新会话加入列表，原聊天保留打开或并排入口。消息操作条继续沿用该消息的分叉能力与回退。 [交接文档及取消清理](free-canvas-create.md#4-交接)
 
 ## 调度提问与审批
 

@@ -20,6 +20,7 @@ export class CodexAppServerEventMapper {
   private readonly toolInputs = new Map<string, RecordValue>();
   private readonly startedTools = new Set<string>();
   private readonly fileChanges = new Map<string, RecordValue[]>();
+  private readonly fileReviewEnabled: boolean;
   private fileDiffBytes = 0;
   private fileCoverageWarning = false;
   /** Codex 生成图片的落盘根目录：只有根内真实文件路径能进 Host 事件。 */
@@ -27,8 +28,9 @@ export class CodexAppServerEventMapper {
   private imagePathRejected = false;
   private pendingWarning?: RecordValue;
 
-  constructor(options: { generatedImagesRoot?: string } = {}) {
+  constructor(options: { generatedImagesRoot?: string; fileReviewEnabled?: boolean } = {}) {
     this.generatedImagesRoot = options.generatedImagesRoot ?? generatedImagesRootFor(process.env);
+    this.fileReviewEnabled = options.fileReviewEnabled !== false;
   }
 
   input(itemId: string): RecordValue { return this.toolInputs.get(itemId) ?? {}; }
@@ -139,7 +141,7 @@ export class CodexAppServerEventMapper {
       const movePath = str(rawKind.move_path) || str(rawKind.movePath);
       const previous = files.get(file) ?? {};
       const next: RecordValue = { ...previous, path: file, kind: kind || previous.kind || 'update', ...(movePath ? { movePath } : {}) };
-      if (typeof change.diff === 'string' && change.diff) {
+      if (this.fileReviewEnabled && typeof change.diff === 'string' && change.diff) {
         const oldBytes = typeof previous.diff === 'string' ? Buffer.byteLength(previous.diff) : 0;
         const size = Buffer.byteLength(change.diff);
         bytes -= oldBytes;

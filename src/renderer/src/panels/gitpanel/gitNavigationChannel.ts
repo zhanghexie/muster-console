@@ -15,3 +15,5 @@ export function createGitNavigationChannel() {
   };
 }
 export type GitNavigationChannel = ReturnType<typeof createGitNavigationChannel>;
+
+export const GIT_WORKTREE_VIEW_EVENT = 'muster:git-worktree-view';

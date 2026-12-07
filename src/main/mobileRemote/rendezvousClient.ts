@@ -26,6 +26,7 @@ export interface MobileRendezvousStatus {
 interface MobileRendezvousOptions {
   baseUrl: string;
   key: string;
+  official?: boolean;
   hostId: string;
   exchangeSignal: (offer: unknown) => Promise<{ status: number; body: unknown }>;
   onStatus?: (status: MobileRendezvousStatus) => void;
@@ -50,12 +51,12 @@ export function validRendezvousKey(value: string): boolean {
 }
 
 /** Explicit STUN settings also apply to a LAN-only deployment. */
-export function mobileStunConfig(raw?: string, baseUrl?: string, key?: string): { valid: boolean; urls: string[] } {
+export function mobileStunConfig(raw?: string, baseUrl?: string, key?: string, official = false): { valid: boolean; urls: string[] } {
   const urls = [...new Set((raw ?? '').split(/[,\s]+/).filter(Boolean))];
   if (urls.length > 4 || urls.some(url => url.length > 160 || !MOBILE_STUN_URL.test(url))) {
     return { valid: false, urls: [] };
   }
-  if (!urls.length && baseUrl && key && validRendezvousKey(key)) {
+  if (!urls.length && baseUrl && (official || (key && validRendezvousKey(key)))) {
     try {
       const origin = rendezvousOrigin(baseUrl);
       if (!loopbackHostname(origin.hostname)) urls.push(PUBLIC_STUN);
@@ -65,7 +66,11 @@ export function mobileStunConfig(raw?: string, baseUrl?: string, key?: string): 
 }
 
 /** One outbound control socket. Mobile RPC payloads stay on the paired WebRTC peer. */
-export function startMobileRendezvousClient(options: MobileRendezvousOptions): { connectEndpoint: string; stop(): void } {
+export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
+  connectEndpoint: string;
+  waitUntilReady(): Promise<boolean>;
+  stop(): void;
+} {
   const origin = rendezvousOrigin(options.baseUrl);
   if (!validRendezvousKey(options.key)) throw new Error('MUSTER_MOBILE_RENDEZVOUS_KEY must be a 32–128 character Base64URL or hex key');
   if (!MOBILE_CREDENTIAL_ID.test(options.hostId)) throw new Error('Invalid mobile rendezvous host ID');
@@ -79,10 +84,18 @@ export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
   let resumeKey: string | undefined;
   let retryMs = 1_000;
   let stopped = false;
+  let ready = false;
+  const waiting = new Set<(ready: boolean) => void>();
+
+  function publish(status: MobileRendezvousStatus): void {
+    ready = status.ready;
+    if (status.reason !== 'connecting') for (const complete of waiting) complete(ready);
+    options.onStatus?.(status);
+  }
 
   function retry(): void {
     if (stopped) return;
-    options.onStatus?.({ ready: false, reason: 'unavailable' });
+    publish({ ready: false, reason: 'unavailable' });
     retryTimer = setTimeout(connect, retryMs);
     retryTimer.unref();
     retryMs = Math.min(retryMs * 2, 30_000);
@@ -99,11 +112,14 @@ export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
 
   function connect(): void {
     if (stopped) return;
-    options.onStatus?.({ ready: false, reason: 'connecting' });
+    publish({ ready: false, reason: 'connecting' });
     let ws: WebSocket;
     try {
       ws = new HostSocket(hostEndpoint.href, {
-        headers: { Authorization: `Bearer ${options.key}`, 'X-Muster-Host-Id': options.hostId },
+        headers: {
+          Authorization: `${options.official ? 'MusterHost' : 'Bearer'} ${options.key}`,
+          'X-Muster-Host-Id': options.hostId
+        },
         handshakeTimeout: HANDSHAKE_MS,
         maxPayload: MAX_PAYLOAD,
         perMessageDeflate: false
@@ -163,7 +179,7 @@ export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
         registered = true;
         clearTimeout(handshake);
         retryMs = 1_000;
-        options.onStatus?.({ ready: true });
+        publish({ ready: true });
         return;
       }
       if (frame.type !== 'offer' || typeof frame.id !== 'string' || !MOBILE_CREDENTIAL_ID.test(frame.id)) {
@@ -185,9 +201,23 @@ export function startMobileRendezvousClient(options: MobileRendezvousOptions): {
   connect();
   return {
     connectEndpoint,
+    waitUntilReady() {
+      if (ready || stopped) return Promise.resolve(!stopped);
+      return new Promise(resolve => {
+        const complete = (result: boolean) => {
+          clearTimeout(deadline);
+          waiting.delete(complete);
+          resolve(result);
+        };
+        const deadline = setTimeout(() => complete(false), HANDSHAKE_MS);
+        deadline.unref();
+        waiting.add(complete);
+      });
+    },
     stop() {
       if (stopped) return;
       stopped = true;
+      for (const complete of waiting) complete(false);
       clearTimeout(retryTimer);
       if (socket) disconnect(socket);
     }

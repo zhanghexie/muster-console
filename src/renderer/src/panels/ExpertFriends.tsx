@@ -1,6 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { TFunction } from 'i18next';
 import { MAX_EXPERT_FRIENDS, type ExpertFriendSummary } from '../../../shared/expertFriends';
 import { SUBAGENT_CHARACTERS } from '../../../shared/subagentCharacters';
 import { ChatSurfaceView } from '../chatSurface/ChatSurfaceView';
@@ -76,14 +75,6 @@ export function useExpertFriends(workspaceId: string | null, active: boolean) {
 
 function Avatar({ expert }: { expert: ExpertFriendSummary }) {
   return <img src={subagentAvatarUrl(expert.avatarId)} alt="" draggable={false} />;
-}
-
-function expertStatus(expert: ExpertFriendSummary, t: TFunction): string {
-  if (expert.state === 'paused') return t('已暂停');
-  if (expert.assignment?.phase === 'blocked') return t('需要处理');
-  if (expert.assignment?.phase === 'waiting') return t('等待事件');
-  if (expert.assignment?.phase === 'working') return t('进行中');
-  return t('待命');
 }
 
 export function ExpertFriendsPicker({ view, onOpen }: {
@@ -177,11 +168,9 @@ export function ExpertFriendsPicker({ view, onOpen }: {
         } else setRequested(true);
       }}
       onClick={() => setRequested(true)}>
-      {view.experts.length ? <span className="expert-friends-stack" aria-hidden="true">
-        {view.experts.map(expert => <span key={expert.id}><Avatar expert={expert} /></span>)}
-      </span> : <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
         <circle cx="9" cy="8" r="3" /><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m1 3a5 5 0 0 1 4 5v1" />
-      </svg>}
+      </svg>
     </button>
     {presence.mounted ? <div id={id} className="expert-friends-popover filter-popover-surface mp-pop"
       {...presence.spread} {...(!open ? { inert: '' } : {})} aria-hidden={!open || undefined}>
@@ -189,15 +178,14 @@ export function ExpertFriendsPicker({ view, onOpen }: {
       {view.rosterError ? <button type="button" className="btn" onClick={view.refresh}>{t('重新读取')}</button> : null}
       <div ref={toolbar} className="expert-friends-toolbar" role="toolbar" aria-orientation="vertical"
         aria-label={t('切换专家朋友')} {...{ focusgroup: 'toolbar wrap block' }} onKeyDown={moveFocus}>
-        {view.experts.map(expert => {
-          const label = `${expert.name} · ${expert.specialty} · ${expertStatus(expert, t)}`;
-          return <button key={expert.id} type="button" aria-label={label}
+        {view.experts.map(expert => (
+          <button key={expert.id} type="button" aria-label={expert.state === 'paused' ? `${expert.name} · ${t('已暂停')}` : undefined}
             aria-pressed={view.selectedId === expert.id} tabIndex={nativeFocusGroup ? undefined : focusId === expert.id ? 0 : -1}
             onFocus={() => setFocused(expert.id)} onClick={() => { onOpen?.(); view.select(expert.id); }}>
             <Avatar expert={expert} />
             <span>{expert.name}</span>
-          </button>;
-        })}
+          </button>
+        ))}
         <button type="button" className="expert-friends-create" aria-disabled={!view.canCreate || undefined}
           title={view.atLimit ? t('每个工作区最多创建 {{count}} 位专家朋友', { count: MAX_EXPERT_FRIENDS }) : undefined}
           tabIndex={nativeFocusGroup ? undefined : focusId === 'create' ? 0 : -1}
@@ -237,7 +225,7 @@ export function ExpertFriendSheet({ view }: { view: ReturnType<typeof useExpertF
       {...(!view.open ? { inert: '' } : {})} aria-hidden={!view.open || undefined} {...presence.spread}>
       <header className="expert-friend-header">
         <Avatar expert={expert} />
-        <div><h2 title={expert.name}>{expert.name}</h2><p title={expert.specialty}>{expert.specialty}</p></div>
+        <h2 title={expert.name}>{expert.name}</h2>
         <button type="button" className="agent-chat-clear-btn agent-panel-icon-btn" aria-label={t('编辑专家资料')}
           onClick={event => {
             event.currentTarget.focus({ preventScroll: true });

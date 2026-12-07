@@ -24,9 +24,9 @@ function TurnReviewButton({ repoPath }: { repoPath: string }) {
   const { activeId, sessions } = useSessionStore();
   const { runtimes } = useRuntimesStore();
   const session = sessions.find(s => s.id === activeId);
-  const gui = session && runtimeSurface(runtimes.find(r => r.id === session.runtime)) === 'chat';
+  if (!bridge || !session || runtimeSurface(runtimes.find(r => r.id === session.runtime)) !== 'chat') return null;
   return <button type="button" className="right-icon" title={t('审阅')} aria-label={t('审阅')} onClick={() => {
-    if (bridge) bridge.open({ kind: 'review', owner: gui ? { kind: 'gui', id: session.id } : { kind: 'dispatch', id: bridge.model.workspaceId }, repoPath }, 'keep', bridge.current?.scope ?? 'session');
+    bridge.open({ kind: 'review', owner: { kind: 'gui', id: session.id }, repoPath }, 'keep', bridge.current?.scope ?? 'session');
   }}><IconEye size={14}/></button>;
 }
 

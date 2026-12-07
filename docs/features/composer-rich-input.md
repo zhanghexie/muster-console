@@ -65,6 +65,7 @@ composer-contenteditable-plan。
 - **多根 @ 引用**。路径搜索返回文件与文件夹，包括空文件夹。候选按 FileRef 区分同名项，显示名称、父目录和有歧义时的源根。Tab 补全当前路径，选定源根后继续在该根内查询。Enter 插入高亮的引用，目录继续保留尾随 `/`。目录进入箭头与 Tab 等价。搜索状态、根级失败和部分结果显示在菜单内，普通 Enter 在等待结果时保留草稿。查询改变、菜单关闭或根版本变化会取消未完成的请求并丢弃晚到结果。桌面端文件引用在现有草稿内保留 FileRef 与对象类型，点击胶囊时校验后打开文件或定位目录。发送前宿主根据接收者范围复核，发给引擎的是绝对路径，CLI 保留自身的文件标记格式。 [文件搜索](files-panel.md#数据流--ipc)
 - **@ 筛选与 Harness**。支持会话和页签引用的输入面将「全部、文件、会话、页签」固定在候选列表上方。已有正文、输入关键词、进入目录、等待查询或没有结果时都能切换。点击筛选或在输入框按 Shift+Tab，沿同一顺序循环，保留当前关键词和其余草稿。文件档内的 Tab 补全与返回上一级保留文件档。「全部」档的裸 `@` 以及 `@harness`、`@委派`、`@codex`、`@deepseek` 等匹配引擎或当前模型的查询，把「选择 Harness…」排在第一项，Enter 可打开，匹配的文件和会话继续出现在列表里。关键词匹配使用已知引擎目录和输入面现有元数据。 [Worker 委派配置](worker-routing.md)
 - **会话操作**。在草稿起始处输入 `/`，连接到真实工作会话的 Composer 可选归档、重命名、置顶和取消置顶。重命名弹窗使用全宽名称输入框，打开时聚焦并选中原名称，可直接键入替换。Enter 保存，取消保留原草稿。`/delete` 预览当前输入框所属会话的删除范围和中断影响，确认后由主进程先归档再永久删除。常用宿主命令在当前会话可用时拥有对应名称与别名，菜单省去同名引擎候选。菜单动作只消费触发段，关闭或切换会话会取消未提交的对话框。 [会话生命周期](session-model.md#81-归档后的会话选择)
+- **审阅、分屏和分叉**。桌面工作会话的 `/diff` 在右侧打开来源仓库的工作树改动。GUI 会话的 `/diff turn` 打开本会话最近可审阅的轮次快照。`/split` 打开或复用中央区的空白分屏，将键盘焦点移到该分屏的搜索框，保留已打开的内容。GUI 的 `/fork [名称]` 优先走已结算截点上的原生分叉，确认不支持时打开交接表单。成功创建后保留原会话，提供打开和并排动作。 [消息分叉](chat-surface.md#消息分叉入口) · [中央分屏](center-split.md)
 - **菜单语言**。引用筛选、空状态、命令分组和引用提示随界面语言切换。草稿中的筛选前缀继续使用 `@文件`、`@会话`、`@页签`，也可手动输入 `@file`、`@session`、`@tab`。
 - **会话和页签引用**。`@会话` 与 `@页签` 从当前工作区的可见会话与公开工作面快照中选取。被打开的文件复用文件候选和源根范围。会话与实时页签各保留定位所需的字段，草稿及队列继续使用原有正文存储，恢复时呈现胶囊。实际提交时宿主重新检查接收者、对象及权限，模型可通过现有会话观察或工作面工具按需读取。网页用页签身份、浏览器实例和地址摘要核对导航，地址与页面内容留在浏览器。每条提交至多 40 个对象引用。 [会话观察](scheduler-observe.md) · [工作面页签](right-workspace-tabs.md)
 - **新建任务**。文件和目录仍可搜索、补全并按路径发送。会话、页签与可恢复的文件胶囊需要已存在的接收会话，发送时才能复核接收者实际可读范围。
@@ -141,9 +142,11 @@ composer-contenteditable-plan。
 同约束——不能量 `getBoundingClientRect` 写 left/width（调度浮窗进场 `scale` 会把视口
 坐标量脏，动画结束不重测，输入框偏左）。wrap（`.agent-chat-composer-wrap`，输入条外层容器；其 `background` 即防漏字的遮挡层）
 `bottom:0` + `padding-bottom: var(--composer-dock-inset)`：输入条离窗口底有间距，背景
-（`--composer-fade: var(--bg-panel)`）盖住底 padding 区。GUI 对话页与调度浮窗都用阅读面同色实底，不再挂模糊伪元素；输入条背后和底部间距都不会漏出滚过的文字。GUI 会话与调度浮窗的 wrap 比阅读列左右各宽 `--composer-cover`（6px），
-正好盖住贴列边的头像。水平居中一律按「滚动条透明」算：转写 `scrollbar-gutter: stable`
-只在右侧留常驻槽，`.chat-list` 左 padding 补偿一槽宽（槽宽非定值——thin 随引擎/系统变，
+（`--composer-fade`）使用阅读面同色实底，盖住输入条背后和底部间距。GUI 会话与调度浮窗的
+wrap 每侧比阅读列宽至少 `--composer-cover`（6px）。窄栏下，消息列两侧总留白
+取 `--chat-col-inset + --chat-sb` 与 `--composer-dock-inset + --composer-cover` 的较大值，
+浮动滚动条槽宽为零时也给原圆角留出覆盖余量。转写 `scrollbar-gutter: stable`
+只在右侧留常驻槽，`.chat-list` 从右 padding 扣除槽宽（thin 随引擎/系统变，
 由 `ChatSurfaceView` 布局时实测 `offsetWidth-clientWidth` 写入 `--chat-sb`，禁止 CSS 写死，
 旧 `right: 8px` 即因此错位），消息列中轴恒为视口中线，滚动条出现与否都不移轴。
 wrap 宽度（2026-10-10 用户定稿）：`min(阅读上限+2*cover, 100% - 2*dock-inset)`——
@@ -156,7 +159,8 @@ wrap 宽度（2026-10-10 用户定稿）：`min(阅读上限+2*cover, 100% - 2*d
 `--composer-overlay-h` 含 dock padding。无顶沿渐隐遮罩。`--composer-overlay-h`
 + `--composer-scroll-gap`（24px）给转写 `padding-bottom` 与跳底浮钮让位。待发图片在
 `.chat-input-shell` 内（`ComposerImageStrip`），点缩略图开 `ImageLightbox`。
-`test/composer-overlay.mjs` 锁上述契约。
+`test/composer-overlay.mjs` 检查布局契约，`test/composer-overlay-visual.mjs` 用生产组件
+检查输入卡尺寸、建议行高度、消息列的覆盖余量及滚动后的边缘像素。
 
 **输入条族材质**：`.chat-input-shell` 是唯一外轮廓，使用 resolver 的 `--surface-input`
 （内置浅色由淡灰 `bg-input: #f2f3f5` 派生，与白色阅读面区分；深色仍使用原 `bg-raised`）

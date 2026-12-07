@@ -90,6 +90,7 @@ export const frag: Record<string, string> = {
   '编辑描述': 'Edit description',
   '描述已复制': 'Description copied',
   '复制失败：{{error}}': 'Copy failed: {{error}}',
+  '复制链接': 'Copy link',
   '复制链接失败：{{error}}': 'Failed to copy link: {{error}}',
   '收藏夹尚未就绪': 'Bookmarks are not ready',
   '收藏夹读取失败：{{error}}': 'Could not load bookmarks: {{error}}',

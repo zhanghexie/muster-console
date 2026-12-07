@@ -19,6 +19,7 @@ export function useInterruptedDecision(surface: ChatSurface, enabled: boolean) {
   }, [enabled, snap.busy, pending, summary, decision.settle]);
   const confirm = useCallback((userMessageId?: string): Promise<boolean> => {
     if (!enabled || inFlight.current) return Promise.resolve(false);
+    if (surface.caps.surfaceKind !== 'gui-session') return Promise.resolve(true);
     const current = surface.getSnapshot();
     if (current.busy) return Promise.resolve(true);
     const items = current.messages as readonly { id: string; role: 'user' | 'assistant'; aborted?: boolean; turnChanges?: TurnChanges }[];
@@ -27,7 +28,7 @@ export function useInterruptedDecision(surface: ChatSurface, enabled: boolean) {
     if (!location || !change || change.state !== 'ready' || !change.files.some(file => file.revertible && !file.reverted)) return Promise.resolve(true);
     const token = {};
     inFlight.current = token;
-    return decision.request({ target: { kind: surface.caps.surfaceKind === 'dispatch' ? 'dispatch' : 'gui', id: surface.sessionId, messageId: location.assistantMessageId }, snapshotId: change.id })
+    return decision.request({ target: { kind: 'gui', id: surface.sessionId, messageId: location.assistantMessageId }, snapshotId: change.id })
       .finally(() => { if (inFlight.current === token) inFlight.current = null; });
   }, [surface, enabled, decision.request]);
   return { pending, summary, confirm, decide: decision.settle };

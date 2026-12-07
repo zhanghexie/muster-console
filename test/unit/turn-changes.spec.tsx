@@ -129,10 +129,10 @@ it('failed diff requests show an error instead of an empty successful view',asyn
   render(<TurnChangesCard summary={summary} target={target}/>); fireEvent.mouseEnter(screen.getByRole('button',{name:/src\/a.ts/}));
   await waitFor(()=>expect(screen.getByRole('alert').textContent).toContain('snapshot missing'));
 });
-it('both chat surfaces carry the card; reconciliation notices changed summary',()=>{
+it('only GUI chat shows file changes, including when dispatch history contains an old summary',()=>{
   const gui={id:'m',role:'assistant' as const,parts:[],ts:1,turnChanges:summary};
   expect(guiInlineCards('a',gui).changes).toBeTruthy();
-  expect(dispatchInlineCards('w',{id:'m',role:'assistant',content:'',createdAt:1,turnChanges:summary}).changes).toBeTruthy();
+  expect(dispatchInlineCards('w',{id:'m',role:'assistant',content:'',createdAt:1,turnChanges:summary}).changes).toBeUndefined();
   expect(guiChatMessageEqual(gui,{...gui,turnChanges:{...summary,files:[]}})).toBe(false);
 });
 it('restart converts a collecting snapshot into an explicit error and keeps a snapshot-only message',()=>{

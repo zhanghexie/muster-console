@@ -19,7 +19,6 @@ import { pickSessionTitle } from '../../../shared/sessionTitle';
 import { forkSeedAppendPayloads, type OrchestratorForkSeed } from '../../../shared/orchestratorFork';
 import { lastAssistantOutcome, safeCompactSession, safeSetThinkingLevel } from '../../../shared/piEvents';
 import type { PiAgentEvent, PiCompactResult, PiSessionHandle } from '../../../shared/piEvents';
-import { subscribePiReview } from './reviewEvents';
 import { errorMessage } from '../../../shared/errors';
 import { t } from '../../../shared/i18n';
 import {
@@ -159,7 +158,6 @@ export interface PiRunArgs {
   notification?: HostNotificationDelivery;
   onNotification?: (summary: string, id: string) => void;
   onPiEvent?: (event: PiAgentEvent) => void;
-  fileChanges?: import('../../turnChanges/service').TurnChangeTracker;
   ctx: AppContext;
   /** Captured and held by runTurn before memory injection. Other callers acquire their own lease. */
   workspaceContext?: WorkspaceExecutionContext;
@@ -295,12 +293,8 @@ function subscribePiTurn(
   getAssistant: () => ChatMessage,
   emit: (channel: string, payload: unknown) => void,
   modelId: string,
-  fileChanges?: import('../../turnChanges/service').TurnChangeTracker,
   onPiEvent?: (event: PiAgentEvent) => void
 ): () => void {
-  // The direct agent-core listener is the awaited capture boundary; do not
-  // race it with AgentSession's non-awaiting copy of the same tool events.
-  const hasAwaitedReview = typeof session.agent?.subscribe === 'function';
   /** 最近一次 agent_end 的末条 assistant 状态；settled 时据此判定回合成败 */
   let lastStopReason: string | undefined;
   let lastErrorMessage: string | undefined;
@@ -327,9 +321,6 @@ function subscribePiTurn(
     }
     if (event?.type === 'tool_execution_start') {
       const ev = event as Extract<PiAgentEvent, { type: 'tool_execution_start' }>;
-      // AgentSession forwards events without awaiting listeners. This is only
-      // an observation; the independent agent-core subscription is the barrier.
-      if (!hasAwaitedReview) void fileChanges?.toolStart(String(ev.toolCallId ?? ''), String(ev.toolName ?? ''), (ev.args ?? {}) as Record<string, unknown>);
       const name = String(ev.toolName ?? 'tool');
       const record: ToolCallRecord = {
         id: String(ev.toolCallId ?? Date.now()),
@@ -345,7 +336,6 @@ function subscribePiTurn(
     }
     if (event?.type === 'tool_execution_end') {
       const ev = event as Extract<PiAgentEvent, { type: 'tool_execution_end' }>;
-      if (!hasAwaitedReview) void fileChanges?.toolEnd(String(ev.toolCallId ?? ''), !ev.isError);
       const id = String(ev.toolCallId ?? '');
       const rec = assistant.toolCalls?.find((t) => t.id === id);
       if (rec) {
@@ -805,8 +795,7 @@ async function runScopedPiProvider(args: PiRunArgs, workspaceContext: WorkspaceE
     emitPiContext(session, emit, modelId);
   }
 
-  const unsubReview = subscribePiReview(session, args.fileChanges);
-  const unsub = subscribePiTurn(session, args.getAssistant ?? (() => assistant), emit, modelId, args.fileChanges,
+  const unsub = subscribePiTurn(session, args.getAssistant ?? (() => assistant), emit, modelId,
     event => {
       if (wsId) desktopTurnGrants.observePiMessage(`orchestrator:${wsId}`, event);
       args.onPiEvent?.(event);
@@ -825,7 +814,6 @@ async function runScopedPiProvider(args: PiRunArgs, workspaceContext: WorkspaceE
   } finally {
     emitPiContext(session, emit, modelId);
     unsub();
-    unsubReview();
   }
 }
 

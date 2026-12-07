@@ -53,10 +53,10 @@ export interface InjectionSource {
 export const INJECTION_REGISTRY: readonly InjectionSource[] = [
   { id: 'both.tool-schema.expert-friends', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '主调度与专家朋友使用各自的专家工具目录。调用说明指向 ~/.muster/skills/experts/SKILL.md，专家工具依可信会话身份确定范围。src/main/capabilities/catalog/experts.ts。' },
-  { id: 'worker.turn-prefix.expert-friend-assignment', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
-    note: '专家朋友的委派信提供该专家的专长、功能归属、事项和完成条件，长资料仅给路径。恢复未完成委派时经同一会话邮箱投递继续办理。src/main/expertFriends.ts。' },
+  { id: 'worker.system.expert-friend-role', target: 'worker', channel: 'system', mode: 'conditional', survivesCompact: true,
+    note: '内置 Pi 的系统提示词附有专家朋友的角色、工作指引和保存的专家设定。名称或设定改动在下次回合的续聊连接上生效。src/main/agentSession/host/connection.ts + prompt.ts。' },
   { id: 'worker.turn-prefix.expert-friend-conversation', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
-    note: '用户直接向专家朋友发消息时，宿主在引擎输入中补充当前专家的名称、专长、功能归属与资料路径。聊天记录保留用户原文。src/main/agentSession/host/turn.ts + prompt.ts。' },
+    note: '外部 Harness 在连接的首条适用输入中收到相同的专家角色、工作指引和专家设定。src/main/agentSession/prompt.ts。' },
   { id: 'worker.turn-prefix.expert-friend-timer', target: 'worker', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
     note: '专家名下定时任务派出的 Worker 在任务正文末尾收到向所属专家回信的简短说明。宿主重验任务归属后登记父会话。src/main/tasks/manager.ts。' },
   { id: 'scheduler.turn-prefix.background-visibility', target: 'scheduler', channel: 'turn-prefix', mode: 'conditional', survivesCompact: false,
@@ -75,7 +75,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     note: 'Core 原生 core_context 查询当前分支、提交分层摘要及分页取回原始证据。src/main/agent/coreContext.ts' },
   { id: 'core.context-management.projection', target: 'both', channel: 'compact', mode: 'conditional', survivesCompact: true,
     note: '已消费的工具文本可摘录。已闭合文本的净收益达到门槛后，随用户请求或在途工具回合推荐具体折叠边界；模型提交摘要后生成前缀或区间检查点。src/main/agent/coreContext.ts' },
-  { id: 'turn-changes.tool-schema', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
+  { id: 'turn-changes.tool-schema', target: 'worker', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '轮次文件登记工具只绑定调用方当前回合；用法指向 turn-changes 技能，显式登记不授予写权限或自动回退资格。src/main/capabilities/catalog/turnChanges.ts。' },
   { id: 'both.tool-schema.session-reminders', target: 'both', channel: 'tool-schema', mode: 'conditional', survivesCompact: true,
     note: '提醒工具定义说明何时为用户建待办、如何复用与完成已有项，以及勾选的含义。src/main/capabilities/catalog/sessionReminders.ts。' },
@@ -230,7 +230,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'system',
     mode: 'always',
     survivesCompact: true,
-    note: `调度正文（customBody 或内置默认）与全局行为规约。内置正文先区分答疑、讨论和执行，再指导派活、验收、跟进和记忆。pi appendSystemPrompt 的 ${SCHEDULER_SEGMENTS[0]} 段（MUSTER_PROMPT_SEGMENTS[0]，会话内字节不变）。src/main/agent/systemPrompt.ts buildMetaAgentAppendPrompt`
+    note: `调度正文（customBody 或内置默认）与全局行为规约。内置正文指导答疑、直接派 Worker、使用或创建专家、跟进负责方的交付和合并代码。pi appendSystemPrompt 的 ${SCHEDULER_SEGMENTS[0]} 段（MUSTER_PROMPT_SEGMENTS[0]，会话内字节不变）。src/main/agent/systemPrompt.ts buildMetaAgentAppendPrompt`
   },
   {
     id: 'scheduler.system.catalog-map',

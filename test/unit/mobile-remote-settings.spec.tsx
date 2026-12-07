@@ -15,6 +15,42 @@ const STATUS: MobileRemoteStatus = { running: true, canPair: true, disabledReaso
 const LINK = 'muster-mobile://pair?id=71b91a62693481381fa0c612c7204731';
 
 describe('Native mobile pairing in desktop settings', () => {
+  it('generates the first official pairing code with no configuration and keeps self-hosting optional', async () => {
+    const user = userEvent.setup();
+    const api = currentApiMock();
+    const link = `${LINK}&endpoint=${encodeURIComponent('https://official.example.test/mobile/v1/connect')}`;
+    api.override('mobileRemote.status', async () => ({
+      ...STATUS, rendezvousSettings: { source: 'official', hasKey: false }
+    }));
+    api.override('mobileRemote.createInvite', async () => ({
+      ok: true, invite: { link, expiresAt: Date.now() + 60_000, qrDataUrl: 'data:image/png;base64,YWJj' }
+    }));
+    render(<MobileRemoteSettings active />);
+    const advanced = await screen.findByText('自托管信令');
+    expect(screen.queryByLabelText('部署密钥')).toBeNull();
+    await user.click(screen.getByRole('button', { name: '生成配对码' }));
+    expect(await screen.findByRole('img', { name: '手机 App 配对二维码' })).toBeTruthy();
+    expect(screen.getByLabelText('手机配对链接')).toHaveProperty('value', link);
+    expect(api.mockOf('mobileRemote.saveRendezvous')).not.toHaveBeenCalled();
+    await user.click(advanced);
+    expect(await screen.findByLabelText('部署密钥')).toBeTruthy();
+  });
+
+  it('labels a LAN-only invite when the official route is unavailable', async () => {
+    const api = currentApiMock();
+    api.override('mobileRemote.status', async () => ({
+      ...STATUS, rendezvousSettings: { source: 'official', hasKey: false }, rendezvousReady: false
+    }));
+    const link = `${LINK}&endpoint=${encodeURIComponent('http://192.168.1.20:7950/mobile/v1/connect')}`;
+    api.override('mobileRemote.createInvite', async () => ({
+      ok: true, invite: { link, expiresAt: Date.now() + 60_000, qrDataUrl: '' }
+    }));
+    render(<MobileRemoteSettings active />);
+    await screen.findByText('自托管信令');
+    await userEvent.setup().click(screen.getByRole('button', { name: '生成配对码' }));
+    expect(await screen.findByText('这个配对码仅限局域网。公网信令恢复后可以重新生成。')).toBeTruthy();
+  });
+
   it('creates an on-demand QR, copies the invite and revokes exactly the selected phone', async () => {
     const user = userEvent.setup();
     const api = currentApiMock();
