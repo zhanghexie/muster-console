@@ -112,7 +112,7 @@ export function CliSessionView({ session, visible, style, skillTarget }: Props):
   const menus = useComposerMenus(undefined);
   const composerActive = open && visible;
   const sessionActions = useComposerSessionActions({ workspaceId: session.workspaceId ?? null, sessionId: session.id,
-    sessions, enabled: composerActive && !isWebGateway() && !!session.runtime && session.launchKind !== 'shell' });
+    sessions, workCommands: 'cli', enabled: composerActive && !isWebGateway() && !!session.runtime && session.launchKind !== 'shell' });
   const qip = useQuickInputPhrases({ value: draft.value, applyValue: draft.applyValue, setMenu, editableRef, active: composerActive });
   if (!composerActive && menu) setMenu(null);
   if (!composerActive && menus.showPlusMenu) menus.setShowPlusMenu(false);

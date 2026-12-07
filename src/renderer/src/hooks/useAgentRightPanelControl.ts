@@ -89,7 +89,7 @@ export function useAgentRightPanelCommands(options: {
   splitBody: MutableRefObject<HTMLDivElement | null>; navigation: ExtensionNavigationSnapshot; split: ReturnType<typeof useRightWorkspaceSplit>;
 }): void {
   const current = useRef(options); current.current = options;
-  useEffect(() => registerAgentRightOpen((requestedWorkspace, content, focus) => {
+  useEffect(() => registerAgentRightOpen((requestedWorkspace, content, focus, origin = 'agent') => {
     const { modelRef, panelReadRef, dispatch, sessionsRef, runtimesRef, requestScopeRef, trackAgentOpen } = current.current;
     const currentModel = modelRef.current;
     if (!panelReadRef.current.ready || panelReadRef.current.configWorkspaceId !== currentModel.workspaceId ||
@@ -155,7 +155,7 @@ export function useAgentRightPanelCommands(options: {
     const pending = trackAgentOpen({ key, ...(changedReview ? { expected: JSON.stringify(content) } : {}),
       scope: requestScopeRef.current, focus, existing: !!existing });
     if (existing && !changedReview) dispatch({ type: 'select', id: existing.id });
-    else dispatch({ type: 'openOwned', workspaceId: requestedWorkspace, sessionId: currentModel.sessionId, content, focus, origin: 'agent' });
+    else dispatch({ type: 'openOwned', workspaceId: requestedWorkspace, sessionId: currentModel.sessionId, content, focus, origin });
     return pending;
   }), []);
   const applyLayout = (owner: string, change: RightPanelLayoutChange): void => {

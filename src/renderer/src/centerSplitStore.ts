@@ -33,6 +33,8 @@ export interface CenterSplitBridge {
   canSelectRef?: (ref: SplitPaneRef) => boolean;
   /** Late selections from another workspace must never trigger a corrective navigation. */
   getSelectionScope?: () => string | null;
+  /** App hands keyboard focus to the empty slot's picker after rendering it. */
+  requestSearchFocus?: (slot: CenterPaneSlot) => void;
   /** A utility can close before its selected session is reflected by the App render. */
   getUnderlyingPrimary?: () => SplitPaneRef;
 }
@@ -530,6 +532,35 @@ export function centerSplitToggleShortcut(): CenterPaneSlot | undefined {
   applyConfirmed({ ...state, open: true, secondary: { kind: 'empty' }, dir: prefs.dir,
     ratio: clampRatio(prefs.ratio), focused: 1 });
   return 1;
+}
+/** Add or focus a pane from a visible session without replacing occupied panes. */
+export function centerSplitFromSession(workspaceId: string, sourceId: string, targetId?: string): boolean {
+  if (!bridge || state.pendingLayout || bridge.getSelectionScope?.() !== workspaceId) return false;
+  const primary = bridge.getPrimary();
+  const refs = paneRefs(state, primary);
+  if (!refs.some(ref => ref.kind === 'session' && ref.sessionId === sourceId)) return false;
+  const target: SplitPaneRef = targetId ? { kind: 'session', sessionId: targetId } : { kind: 'empty' };
+  if (!supports(target) || (targetId && bridge.canSelectRef?.(target) === false)) return false;
+  const slot = refs.findIndex(ref => samePaneRef(ref, target));
+  let focused: CenterPaneSlot;
+  if (slot >= 0) {
+    focused = slot as CenterPaneSlot;
+    centerSplitSetFocused(focused);
+  } else if (!state.open) {
+    const opened = centerSplitToggleShortcut();
+    if (opened == null) return false;
+    if (target.kind !== 'empty') return centerSplitSelectInPane(opened, target);
+    focused = opened;
+  } else {
+    const empty = refs.findIndex(ref => ref.kind === 'empty');
+    if (empty > 0) return centerSplitSelectInPane(empty as CenterPaneSlot, target);
+    if (refs.length >= 3) return false;
+    focused = 2;
+    selectAndApply(primary, { ...state, tertiary: target, layoutId: 'thirds',
+      order: [...physicalOrder(), focused], dir: 'row', ratio: .5, ratios: undefined, focused });
+  }
+  if (target.kind === 'empty') bridge.requestSearchFocus?.(focused);
+  return true;
 }
 /** Slot-aware folder navigation. Existing contents are focused rather than duplicated. */
 export function centerSplitSelectInPane(slot: CenterPaneSlot, ref: SplitPaneRef): boolean {

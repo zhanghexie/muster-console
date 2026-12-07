@@ -523,6 +523,9 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const keybindings = useKeybindingsOptional();
   const splitSearchSequence = useRef(0);
   const [splitSearchFocus, setSplitSearchFocus] = useScopedState<{ slot: CenterPaneSlot; request: number } | null>([activeWorkspaceId], null);
+  const requestSplitSearchFocus = useCallback((slot: CenterPaneSlot) => {
+    setSplitSearchFocus({ slot, request: ++splitSearchSequence.current });
+  }, [setSplitSearchFocus]);
   const onSplitSearchFocused = useCallback((request: number) => {
     setSplitSearchFocus(current => current?.request === request ? null : current);
   }, [setSplitSearchFocus]);
@@ -1514,6 +1517,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       return resolveActualCenterSelection(deps.utilityPanel, deps.displayActiveId, deps);
     },
     getSelectionScope: () => splitDepsRef.current.activeWorkspaceId,
+    requestSearchFocus: requestSplitSearchFocus,
     getUnderlyingPrimary: () => {
       const deps = splitDepsRef.current;
       return resolveActualCenterSelection(null, deps.displayActiveId, deps);
@@ -1590,8 +1594,8 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     if (resolveCenterSplitPrimary(deps.utilityPanel, deps.displayActiveId, deps).kind === 'empty') return;
     ensureWorkspaceVisible();
     const slot = centerSplitToggleShortcut();
-    if (slot != null) setSplitSearchFocus({ slot, request: ++splitSearchSequence.current });
-  }, [ensureWorkspaceVisible, setSplitSearchFocus]);
+    if (slot != null) requestSplitSearchFocus(slot);
+  }, [ensureWorkspaceVisible, requestSplitSearchFocus]);
   const openPaletteCenterBeside = (target: SplitPaneRef): boolean => {
     const deps = splitDepsRef.current, state = getCenterSplitState();
     if (switching || wsTransit || state.pendingLayout || !supportsCenterSplitRef(target, deps)) return false;

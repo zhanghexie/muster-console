@@ -309,6 +309,12 @@
   padding: 0;
 }
 .composer-actions-header > .acc { min-width: 0; max-width: 100%; }
+.composer-fork-result { justify-content: flex-end; padding: 0 var(--frame-gap) var(--frame-gap); }
+.composer-fork-result > [role="status"] { flex: 1 1 auto; text-align: end; }
+.composer-fork-result-actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-inline-start: auto; }
+.composer-fork-result .btn { min-block-size: 24px; min-inline-size: 24px; }
+.composer-repository-choices { max-block-size: 45vh; overflow: auto; padding-inline-start: 18px; }
+.composer-repository-choices .btn { max-inline-size: 100%; overflow-wrap: anywhere; white-space: normal; }
 .composer-actions-header > .acc > .acc-body { display: flex; align-items: center; }
 .composer-actions-header:has(.suggestion-capsules, .agent-composer-qscapsule, .composer-cmd-chip, .model-request-shortcut-wrap) { padding: 0 14px; }
 .composer-actions-header .suggestion-capsules,

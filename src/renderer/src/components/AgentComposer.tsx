@@ -126,6 +126,7 @@ function AgentComposerInner({
   const objectsAvailable = !creation && !isWebGateway() && (surfaceKind === 'dispatch' || !!receiverRuntime &&
     (!isChatRuntimeId(receiverRuntime) || getChatCapabilities(receiverRuntime).hostToolsAvailable !== false));
   const sessionActions = useComposerSessionActions({ workspaceId, sessionId, sessions,
+    workCommands: surfaceKind === 'gui-session' ? 'gui' : undefined,
     enabled: !creation && interactionActive && !disabled && !isWebGateway() && (!!sessionId || surfaceKind === 'dispatch') });
   const draftBucket = creation ? null : draftKey ?? workspaceId;
   const inputPendingQuestion = !!pendingQuestion;
@@ -438,6 +439,7 @@ function AgentComposerInner({
       style={flyoutAnchor ? { anchorName } as React.CSSProperties : undefined} onDragOver={inserts.onDragOver} onDrop={inserts.onDrop}>
       {flyoutAnchor ? interactionActive && !modelMention.request && (trigger.presence.mounted || qip.qipPresence.mounted) &&
         <ComposerFlyout anchor={flyoutAnchor}>{suggestions}</ComposerFlyout> : suggestions}
+      {sessionActions.node}
       <div className="chat-input-row">
         <div className="chat-input-shell">
           {!creation && <QueueSendPanel
@@ -675,7 +677,6 @@ function AgentComposerInner({
         onInterrupt={() => void completeFallback('interrupt')}
       />
       <WorkerTargetDialog mention request={modelMention.request} onClose={modelMention.close} onSelect={modelMention.apply} />
-      {sessionActions.node}
     </>
   );
 }

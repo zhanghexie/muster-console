@@ -1,5 +1,16 @@
 /** 服务/统计/任务/弹窗区词条 */
 export const frag: Record<string, string> = {
+  '查看当前工作树改动': 'Show changes in the current worktree',
+  '查看最近一轮文件改动': 'Show file changes from the latest turn',
+  '添加中央分屏': 'Add a center split pane',
+  '分叉会话或通过交接继续': 'Fork the session or continue with a handover',
+  '当前会话没有可用的 Git 仓库': 'This session has no available Git repository',
+  '无法添加分屏，请检查当前布局和空余位置': 'Cannot add a split pane. Check the current layout and available slots.',
+  '分支已创建，沿用当前工作目录': 'Fork created with the current working directory',
+  '交接会话已创建': 'Handover session created',
+  '并排查看': 'Open side by side',
+  '选择仓库': 'Select a repository',
+  '请确认交接任务': 'Confirm the handover task',
   '权限模式': 'Permission Mode',
   '权限配置': 'Permission Profile',
   '审批模式': 'Approval Mode',

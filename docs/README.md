@@ -186,6 +186,7 @@
 ## 方案与计划（plans/）
 
 - [Composer 引用与斜杠命令优化](plans/composer-mentions-and-commands.md)
+- [会话审阅、分叉、旁问和分屏命令](plans/composer-session-slash-commands.md)
 - [Muster 安卓发布验收](plans/mobile-android-release-readiness.md)
 - [统一图运行时与运行工作台](plans/workflow-graph-runtime-and-visualization.md)
 - [渲染层 Effect 迁移](plans/implemented/renderer-effect-migration.md)
@@ -203,6 +204,7 @@
 
 `research/` 只保存外部项目、工具、模型或方案的调研；目录清单见[调研索引](research/README.md)。
 
+- [Claude Code 斜杠命令与 Muster 接入建议（2026-12-07）](research/claude-code-slash-commands-2026-12-07.md) — 首批宿主入口、临时旁问和已存在的操作边界。
 - [跨 Harness 账户额度调研（2026-12-06）](research/harness-account-quota-2026-12-06.md) — 各家套餐的真实额度来源、开源复用方案、会话计费账号匹配与验收范围。
 - [T3 Code、Orca、CC Switch 的 Harness 模型、配置与额度（2026-12-06）](research/harness-models-config-quota-2026-12-06.md) — 模型发现、Codex 速度设置、订阅额度采集与 Muster 实施顺序。
 - [Pi 1.8.0 升级与插话调研（2026-12-03）](research/pi-upgrade-steering-2026-12-03.md) — 上游版本变化、1.4.0 与 1.8.0 插话对照和升级兼容性。

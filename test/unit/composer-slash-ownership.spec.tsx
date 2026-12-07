@@ -5,6 +5,8 @@ import { StoreProvider } from '../../src/renderer/src/store';
 import { AgentComposer } from '../../src/renderer/src/components/AgentComposer';
 import { currentApiMock } from './helpers/api-mock';
 import type { ChatEngineSlashCommand } from '../../src/shared/chatSurface';
+import { __resetCenterSplitForTest, attachCenterSplitBridge, getCenterSplitState } from '../../src/renderer/src/centerSplitStore';
+import { registerAgentRightOpen } from '../../src/renderer/src/rightPanelState';
 
 function typeText(text: string) {
   const editor = screen.getByRole('textbox');
@@ -19,7 +21,8 @@ function setup() {
   const mock = currentApiMock();
   const workspace = { id: 'ws', name: 'Workspace', path: 'E:/workspace', openedAt: 1 };
   mock.override('sessions.list', async () => ({ sessions: [{ id: 'current', name: 'Current', type: 'terminal',
-    workspaceId: 'ws', runtime: 'codex', status: 'running', lifecycle: 'idle', createdAt: 1 }], activeId: 'current' }));
+    workspaceId: 'ws', runtime: 'codex', cwd: 'E:/workspace', worktreePath: 'E:/isolated/task',
+    status: 'running', lifecycle: 'idle', createdAt: 1 }], activeId: 'current' }));
   mock.override('workspaces.list', async () => ({ workspaces: [workspace], activeWorkspaceId: 'ws' }));
   mock.override('agent.listSkills', async () => ({ skills: [] }));
   const onSend = vi.fn(async () => true), onClear = vi.fn(async () => {});
@@ -27,6 +30,7 @@ function setup() {
       { name: 'archive', description: 'ENGINE ARCHIVE' },
       { name: '归档', description: 'ENGINE ARCHIVE ALIAS' },
       { name: 'clear', description: 'ENGINE CLEAR' },
+      { name: 'fork', description: 'ENGINE FORK' },
       { name: 'engine-only', description: 'UNIQUE ENGINE' }
     ];
   const composer = (commands: readonly ChatEngineSlashCommand[]) => <StoreProvider><AgentComposer
@@ -46,7 +50,69 @@ describe('Composer slash command ownership', () => {
     expect(screen.queryByText('ENGINE ARCHIVE')).toBeNull();
     expect(screen.queryByText('ENGINE ARCHIVE ALIAS')).toBeNull();
     expect(screen.queryByText('ENGINE CLEAR')).toBeNull();
+    expect(screen.queryByText('ENGINE FORK')).toBeNull();
     expect(mock.mockOf('sessions.setArchived')).not.toHaveBeenCalled();
+  });
+
+  it('opens the current worktree for /diff, and uses the session snapshot for /diff turn', async () => {
+    const { mock, onSend } = setup();
+    const open = vi.fn(async () => ({ tabId: 'diff', existing: false, selected: true }));
+    const unregister = registerAgentRightOpen(open);
+    const review = vi.fn();
+    window.addEventListener('muster:turn-review', review);
+    try {
+      mock.override('git.listRepoLocations', async () => ({ repos: [{ path: 'E:/workspace', name: 'main' },
+        { path: 'E:/isolated/task', name: 'isolated', worktree: true }], issues: [] }));
+      const target = { kind: 'gui', id: 'current', messageId: 'completed' };
+      mock.override('turnChanges.list', async () => ({ ok: true, entries: [{ target, summary: { state: 'ready', files: [{}] } }] }));
+      typeText('/diff');
+      fireEvent.click(await screen.findByRole('option', { name: /查看当前工作树改动/ }));
+      await waitFor(() => expect(open).toHaveBeenCalledWith('ws', { kind: 'git', repoPath: 'E:/isolated/task' }, true, 'user'));
+      fireEvent.keyDown(typeText('/diff turn'), { key: 'Enter' });
+      await waitFor(() => expect(review.mock.calls[0]?.[0].detail.target).toEqual(target));
+      expect(onSend).not.toHaveBeenCalled();
+    } finally { unregister(); window.removeEventListener('muster:turn-review', review); }
+  });
+
+  it('creates a named fork without switching chats, and puts it in the selected split', async () => {
+    const { mock, onSend } = setup();
+    const requestSearchFocus = vi.fn();
+    attachCenterSplitBridge({ getPrimary: () => ({ kind: 'session', sessionId: 'current' }),
+      getSelectionScope: () => 'ws', requestSearchFocus, selectRef: vi.fn(), getPrefs: () => ({ dir: 'row', ratio: .5 }), savePrefs: vi.fn() });
+    try {
+      mock.override('sessions.composerFork', async () => ({ ok: true, sessionId: 'forked' }));
+      typeText('/split');
+      fireEvent.click(await screen.findByRole('option', { name: /添加中央分屏/ }));
+      expect(getCenterSplitState()).toMatchObject({ open: true, secondary: { kind: 'empty' } });
+      expect(requestSearchFocus.mock.calls).toEqual([[1]]);
+      fireEvent.keyDown(typeText('/split'), { key: 'Enter' });
+      expect(requestSearchFocus.mock.calls).toEqual([[1], [1]]);
+      fireEvent.keyDown(typeText('/fork Alternate approach'), { key: 'Enter' });
+      await waitFor(() => expect(mock.mockOf('sessions.composerFork')).toHaveBeenCalledWith({ sessionId: 'current', workspaceId: 'ws', name: 'Alternate approach' }));
+      const action = await screen.findByRole('button', { name: '并排查看' });
+      expect(mock.mockOf('sessions.select')).not.toHaveBeenCalled();
+      fireEvent.click(action);
+      expect(getCenterSplitState()).toMatchObject({ secondary: { kind: 'session', sessionId: 'forked' }, focused: 1 });
+      expect(requestSearchFocus.mock.calls).toEqual([[1], [1]]);
+      fireEvent.keyDown(typeText('/split'), { key: 'Enter' });
+      expect(getCenterSplitState()).toMatchObject({ secondary: { kind: 'session', sessionId: 'forked' },
+        tertiary: { kind: 'empty' }, focused: 2 });
+      expect(requestSearchFocus.mock.calls).toEqual([[1], [1], [2]]);
+      expect(onSend).not.toHaveBeenCalled();
+    } finally { __resetCenterSplitForTest(); }
+  });
+
+  it('opens the handover form on a prepared fallback and cancels its draft on dismissal', async () => {
+    const { mock, onSend } = setup();
+    mock.override('sessions.composerFork', async () => ({ ok: true, handover: { id: 'draft', sourceId: 'current', workspaceId: 'ws',
+      sourceRoot: { rootId: 'root', path: 'E:/workspace' }, name: 'Continue here', lockedTask: 'Handover background' } }));
+    typeText('/fork');
+    fireEvent.click(await screen.findByRole('option', { name: /分叉会话或通过交接继续/ }));
+    await screen.findByRole('dialog', { name: '新建任务' });
+    expect(mock.mockOf('sessions.delegate')).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '关闭新建任务' }));
+    await waitFor(() => expect(mock.mockOf('sessions.canvasHandoverCancel')).toHaveBeenCalledWith('draft'));
+    expect(onSend).not.toHaveBeenCalled();
   });
 
   it('leaves inline slashes literal while preserving inline mentions and typed legacy /clear', async () => {

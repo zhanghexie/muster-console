@@ -17,12 +17,16 @@ async function bounded(promise: Promise<unknown>, ms: number): Promise<void> {
 
 async function withHandoverApp(info: TestInfo, run: (fixture: {
   app: ElectronApplication; win: Page; userData: string; sourceId: string; longToolOutput: string; readPrompts: () => string[];
-}) => Promise<void>, sourceRuntime: 'pi' | 'acp' = 'acp'): Promise<void> {
+}) => Promise<void>, sourceRuntime: 'pi' | 'acp' = 'acp', initialRepo = false): Promise<void> {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-handover-e2e-'));
   const userData = path.join(cwd, '.dev-sandbox', 'userData');
   const workspace = path.join(cwd, 'workspace'), bin = path.join(cwd, 'bin');
   const ledger = path.join(cwd, 'prompts.jsonl');
   for (const dir of [workspace, bin, path.join(userData, 'agent-sessions'), path.join(userData, 'agent-runtimes')]) fs.mkdirSync(dir, { recursive: true });
+  if (initialRepo) {
+    execFileSync('git', ['init'], { cwd: workspace, stdio: 'ignore' });
+    fs.writeFileSync(path.join(workspace, 'slash-diff-fixture.txt'), 'uncommitted workspace evidence\n');
+  }
   const agent = path.join(cwd, 'fake-acp.cjs');
   fs.writeFileSync(agent, String.raw`
 const fs = require('node:fs');
@@ -104,6 +108,67 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 }
+
+test('Composer slash commands open split, native-unsupported handover, and Git review', async ({}, info) => {
+  test.setTimeout(90_000);
+  await withHandoverApp(info, async ({ app, win, sourceId, userData }) => {
+    await win.evaluate(id => window.api.sessions.select(id), sourceId);
+    const chat = win.locator(`.agent-chat-view[data-session-id="${sourceId}"]`);
+    const composer = chat.locator('[contenteditable=true][role=textbox]');
+    await expect(chat.getByText('后续助手回复')).toBeVisible();
+    const command = async (text: string) => {
+      await composer.fill(text);
+      await composer.press('Enter');
+    };
+    await command('/split');
+    const search = win.getByRole('searchbox', { name: '搜索会话、终端或工具' });
+    await expect(search).toBeFocused({ timeout: 3_000 });
+    await win.keyboard.type('picker');
+    await expect(search).toHaveValue('picker');
+    await command('/split');
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('picker');
+    await win.screenshot({ path: info.outputPath('slash-split.png'), animations: 'disabled' });
+    const originalSize = await app.evaluate(({ BrowserWindow }) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      const [width, height] = window.getContentSize();
+      window.setMinimumSize(0, 0);
+      window.setContentSize(540, 760);
+      return { width, height };
+    });
+    await win.evaluate(() => window.api.themes.activate('light'));
+    await expect(win.locator('html')).toHaveAttribute('data-theme', 'light');
+    const center = win.getByTestId('center-panel');
+    await expect(center).toHaveClass(/is-split-narrow/);
+    await center.getByTestId('center-pane-switch-0').press('Enter');
+    await expect(composer).toBeVisible();
+    await command('/split');
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue('picker');
+    await win.screenshot({ path: info.outputPath('slash-split-light-narrow.png'), animations: 'disabled' });
+    await app.evaluate(({ BrowserWindow }, { width, height }) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), originalSize);
+    await win.evaluate(() => window.api.themes.activate('dark'));
+    await expect(center).not.toHaveClass(/is-split-narrow/);
+    await command('/fork Follow-up');
+    const handover = win.locator('.new-task-dialog.is-handover');
+    await expect(handover).toBeVisible();
+    await expect(handover.locator('.new-task-field-name input')).toHaveValue('Follow-up');
+    await win.screenshot({ path: info.outputPath('slash-handover.png') });
+    await handover.locator('.modal-close').click();
+    await expect(handover).toBeHidden();
+    const root = path.join(userData, 'session-handovers');
+    await expect.poll(() => fs.existsSync(root) ? fs.readdirSync(root).length : 0).toBe(0);
+    await command('/diff');
+    const changedFile = win.getByRole('button', { name: /slash-diff-fixture\.txt/ });
+    await expect(changedFile).toBeVisible({ timeout: 20000 });
+    await win.screenshot({ path: info.outputPath('slash-diff.png') });
+    await win.getByRole('button', { name: '历史', exact: true }).click();
+    await expect(changedFile).toBeHidden();
+    await win.evaluate(id => window.api.sessions.select(id), sourceId);
+    await command('/diff');
+    await expect(changedFile).toBeVisible();
+  }, 'acp', true);
+});
 
 test('交接快照绑定新会话，取消草稿和删除会话分别清理文档', async ({}, info) => {
   test.setTimeout(90_000);

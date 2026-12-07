@@ -300,8 +300,8 @@ export class AgentSessionHost implements HostCore {
   async forkSession(
     sessionId: string,
     uptoMessageId?: string,
-    opts?: { hidden?: boolean; name?: string; activate?: boolean; messagingOwner?: string }
-  ): Promise<{ ok: boolean; sessionId?: string; error?: string }> {
+    opts?: { hidden?: boolean; name?: string; activate?: boolean; messagingOwner?: string; nativeOnly?: boolean }
+  ): Promise<{ ok: boolean; sessionId?: string; error?: string; unsupported?: boolean }> {
     return sessionOps.forkSession(this, sessionId, uptoMessageId, opts);
   }
 
