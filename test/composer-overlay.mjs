@@ -82,10 +82,14 @@ assert.ok(listPad);
 assert.match(listPad[1], /var\(--composer-scroll-gap,\s*24px\)/);
 assert.match(
   listPad[1],
-  /padding-left:\s*calc\(var\(--chat-col-inset,\s*12px\)\s*\+\s*var\(--chat-sb,\s*0px\)\)/,
-  'scrollbar-gutter 只在右留槽：左 padding 须补一槽宽，消息列中轴才恒等于视口中线'
+  /padding-left:\s*var\(--chat-content-inset\)/,
+  '左侧 padding 提供完整边距'
 );
-assert.match(listPad[1], /padding-right:\s*var\(--chat-col-inset/);
+assert.match(
+  listPad[1],
+  /padding-right:\s*calc\(var\(--chat-content-inset\)\s*-\s*var\(--chat-sb,\s*0px\)\)/,
+  '右侧已有常驻滚动条槽，从 padding 扣去实测槽宽以保持同心'
+);
 assert.doesNotMatch(
   listPad[1],
   /composer-dock-inset/,

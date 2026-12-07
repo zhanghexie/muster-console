@@ -141,9 +141,11 @@ composer-contenteditable-plan。
 同约束——不能量 `getBoundingClientRect` 写 left/width（调度浮窗进场 `scale` 会把视口
 坐标量脏，动画结束不重测，输入框偏左）。wrap（`.agent-chat-composer-wrap`，输入条外层容器；其 `background` 即防漏字的遮挡层）
 `bottom:0` + `padding-bottom: var(--composer-dock-inset)`：输入条离窗口底有间距，背景
-（`--composer-fade: var(--bg-panel)`）盖住底 padding 区。GUI 对话页与调度浮窗都用阅读面同色实底，不再挂模糊伪元素；输入条背后和底部间距都不会漏出滚过的文字。GUI 会话与调度浮窗的 wrap 比阅读列左右各宽 `--composer-cover`（6px），
-正好盖住贴列边的头像。水平居中一律按「滚动条透明」算：转写 `scrollbar-gutter: stable`
-只在右侧留常驻槽，`.chat-list` 左 padding 补偿一槽宽（槽宽非定值——thin 随引擎/系统变，
+（`--composer-fade`）使用阅读面同色实底，盖住输入条背后和底部间距。GUI 会话与调度浮窗的
+wrap 每侧比阅读列宽至少 `--composer-cover`（6px）。窄栏下，消息列两侧总留白
+取 `--chat-col-inset + --chat-sb` 与 `--composer-dock-inset + --composer-cover` 的较大值，
+浮动滚动条槽宽为零时也给原圆角留出覆盖余量。转写 `scrollbar-gutter: stable`
+只在右侧留常驻槽，`.chat-list` 从右 padding 扣除槽宽（thin 随引擎/系统变，
 由 `ChatSurfaceView` 布局时实测 `offsetWidth-clientWidth` 写入 `--chat-sb`，禁止 CSS 写死，
 旧 `right: 8px` 即因此错位），消息列中轴恒为视口中线，滚动条出现与否都不移轴。
 wrap 宽度（2026-10-10 用户定稿）：`min(阅读上限+2*cover, 100% - 2*dock-inset)`——
@@ -156,7 +158,8 @@ wrap 宽度（2026-10-10 用户定稿）：`min(阅读上限+2*cover, 100% - 2*d
 `--composer-overlay-h` 含 dock padding。无顶沿渐隐遮罩。`--composer-overlay-h`
 + `--composer-scroll-gap`（24px）给转写 `padding-bottom` 与跳底浮钮让位。待发图片在
 `.chat-input-shell` 内（`ComposerImageStrip`），点缩略图开 `ImageLightbox`。
-`test/composer-overlay.mjs` 锁上述契约。
+`test/composer-overlay.mjs` 检查布局契约，`test/composer-overlay-visual.mjs` 用生产组件
+检查输入卡尺寸、建议行高度、消息列的覆盖余量及滚动后的边缘像素。
 
 **输入条族材质**：`.chat-input-shell` 是唯一外轮廓，使用 resolver 的 `--surface-input`
 （内置浅色由淡灰 `bg-input: #f2f3f5` 派生，与白色阅读面区分；深色仍使用原 `bg-raised`）
