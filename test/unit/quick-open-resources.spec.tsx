@@ -7,6 +7,7 @@ import { StoreProvider } from '../../src/renderer/src/store';
 import { initialRightWorkspace, reduceRightWorkspace, rightContentKey } from '../../src/shared/rightWorkspace';
 import { rightLayoutBeside } from '../../src/shared/rightPanelLayout';
 import { currentApiMock } from './helpers/api-mock';
+import { applyLocaleSetting, getResolvedLocale } from '../../src/shared/i18n';
 import { useRightWorkspaceSplit } from '../../src/renderer/src/hooks/useRightWorkspaceSplit';
 
 const workspace = { id: 'quick-resources', name: '项目', path: '/repo', openedAt: 1 };
@@ -38,6 +39,20 @@ it('按书签文件夹命中并用 Shift+Enter 发出分屏请求', async () => 
     await waitFor(() => expect(test.onClose).toHaveBeenCalledOnce());
     expect(test.open).toHaveBeenCalledWith({ kind: 'bookmark', url: 'https://example.com/manual' }, true);
   } finally { test.finish(); }
+});
+
+it('shows the bookmark copy action in English', async () => {
+  const previous = getResolvedLocale();
+  applyLocaleSetting('en');
+  const test = setup();
+  try {
+    fireEvent.click(screen.getByRole('tab', { name: 'Bookmark' }));
+    fireEvent.change(test.input, { target: { value: '操作手册' } });
+    expect(screen.getByRole('button', { name: 'Copy link' })).toBeTruthy();
+  } finally {
+    test.finish();
+    applyLocaleSetting(previous);
+  }
 });
 
 it('打开实际面板并按已开标签身份跳转', async () => {

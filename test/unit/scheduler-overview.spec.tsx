@@ -30,7 +30,9 @@ async function renderWorkbench(workspaces = [ALPHA, BETA], inline = false): Prom
   mock.override('workspaces.list', () => Promise.resolve(initial));
   mock.override('config.get', () => Promise.resolve({ ...initial, locale: 'zh-CN' }));
   mock.override('chat.send', () => Promise.resolve({ accepted: true }));
-  render(<StoreProvider><KeybindingProvider><TestWorkbench inline={inline} /></KeybindingProvider></StoreProvider>);
+  await act(async () => {
+    render(<StoreProvider><KeybindingProvider><TestWorkbench inline={inline} /></KeybindingProvider></StoreProvider>);
+  });
   return screen.findByRole('button', { name: '展开并排对话' });
 }
 
@@ -59,7 +61,7 @@ describe('调度并排对话', () => {
     const trigger = await renderWorkbench();
     const press = (key: string, target: Element = document.body) => fireEvent.keyDown(target, { key, ctrlKey: true, shiftKey: true });
     const single = () => document.querySelector('.agent-float-anchor > .agent-float-panel.is-open');
-    press('D');
+    expect(press('D')).toBe(false);
     await waitFor(() => expect(single()).not.toBeNull());
     press('O', editor(single()!));
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
