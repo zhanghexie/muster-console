@@ -65,6 +65,24 @@ let bookmarkWriteError: string | null;
 const tree = (active = true, pageVisible = true) => <PanelHistoryProvider><SideToolsPanel active={active} gitEverActive pageVisible={pageVisible}/></PanelHistoryProvider>;
 const contentTabs = () => within(screen.getByRole('tablist', { name: '内容标签页' })).getAllByRole('tab');
 
+it('close-current follows the active tab and leaves an editor open when saving fails', async () => {
+  const close = React.createRef<(browserId?: string) => void>();
+  const api = currentApiMock();
+  render(<PanelHistoryProvider><SideToolsPanel active gitEverActive closeViewRef={close} /></PanelHistoryProvider>);
+  await openFile('a.txt');
+  fireEvent.doubleClick(contentTabs()[0]);
+  await openFile('b.txt');
+  const editor = await editCurrent();
+  api.override('fs.writeTextRef', async () => ({ ok: false, error: '保存失败' }));
+  act(() => editor.dispatch({ changes: { from: 0, insert: 'draft ' } }));
+  await act(async () => { close.current?.(); });
+  expect(contentTabs()).toHaveLength(2);
+  expect(editor.state.doc.toString()).toBe('draft content b.txt');
+  api.override('fs.writeTextRef', async () => ({ ok: true, mtimeMs: 2 }));
+  await act(async () => { close.current?.(); });
+  expect(contentTabs().map(tab => tab.textContent?.trim())).toEqual(['a.txt']);
+});
+
 describe('right tab document fullscreen', () => {
   let element: Element | null, enter: ReturnType<typeof vi.fn>, exit: ReturnType<typeof vi.fn>;
   let descriptors: Array<{ object: object; key: string; descriptor?: PropertyDescriptor }>;

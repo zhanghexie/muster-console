@@ -64,7 +64,8 @@ test('窗口历史：左侧虚拟屏与分屏回放、右侧内容与快捷键�
     await expect(handle(0)).toHaveAttribute('aria-label', '历史会话甲：分屏操作');
     await screenshot('dark-split-restored.png');
 
-    await leftBack.focus(); await page.keyboard.press('Control+Shift+\\');
+    await leftBack.focus(); await page.keyboard.press('Escape');
+    await page.keyboard.press('ArrowRight');
     await expect(page.locator('.main-view')).toHaveClass(/h-git/);
     await pane.getByRole('tab', { name: '文件', exact: true }).click();
     const file = (name: string) => pane.locator(`.right-resource-page.is-shown .file-tree-row[title="${name}"]`);

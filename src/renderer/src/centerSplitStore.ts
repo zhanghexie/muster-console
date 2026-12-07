@@ -513,19 +513,23 @@ export function centerSplitIncoming(ref: SplitPaneRef, side: SplitSide): void {
   const next = { ...extraRef(current, targetSlot, ref), layoutId: undefined, dir, focused: targetSlot };
   selectAndApply(targetSlot === 0 ? ref : primary, next, { ...pendingSelection?.prefs, dir });
 }
-export function centerSplitToggleShortcut(): void {
-  if (!bridge) return;
+export function centerSplitToggleShortcut(): CenterPaneSlot | undefined {
+  if (!bridge || state.pendingLayout) return;
   const primary = bridge.getPrimary();
   if (primary.kind === 'empty' || !supports(primary)) return;
   if (state.open) {
-    const empty = paneRefs(state, primary).findIndex(ref => ref.kind === 'empty');
-    centerSplitSetFocused(empty >= 0 ? empty as CenterPaneSlot : state.focused);
-    return;
+    const refs = paneRefs(state, primary);
+    const empty = refs[state.focused]?.kind === 'empty' ? state.focused : refs.findIndex(ref => ref.kind === 'empty');
+    if (empty < 0) return;
+    const slot = empty as CenterPaneSlot;
+    centerSplitSetFocused(slot);
+    return slot;
   }
   const prefs = bridge.getPrefs();
   recordIntent(primary);
   applyConfirmed({ ...state, open: true, secondary: { kind: 'empty' }, dir: prefs.dir,
     ratio: clampRatio(prefs.ratio), focused: 1 });
+  return 1;
 }
 /** Slot-aware folder navigation. Existing contents are focused rather than duplicated. */
 export function centerSplitSelectInPane(slot: CenterPaneSlot, ref: SplitPaneRef): boolean {

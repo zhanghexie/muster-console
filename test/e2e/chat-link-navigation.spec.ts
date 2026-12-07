@@ -99,7 +99,8 @@ test('会话链接在工作台打开，右键通过真实 IPC 选择系统打开
     await expect(win.locator('.right-content-page.is-shown .file-editor')).toContainText('会话文件预览', { timeout: 20_000 });
 
     // Switch back to the chat and open the localhost URL in the real webview.
-    await win.keyboard.press('Control+Shift+Backslash');
+    await win.locator('.app-key-sink').focus();
+    await win.keyboard.press('ArrowLeft');
     await expect(webLink).toBeVisible();
     await webLink.click();
     const view = win.locator('.right-content-page.is-shown webview');
@@ -109,7 +110,8 @@ test('会话链接在工作台打开，右键通过真实 IPC 选择系统打开
       return app.evaluate(async ({ webContents }, guestId) => webContents.fromId(guestId)?.executeJavaScript('document.title'), id);
     }, { timeout: 20_000 }).toBe('会话链接网页');
 
-    await win.keyboard.press('Control+Shift+Backslash');
+    await win.locator('.app-key-sink').focus();
+    await win.keyboard.press('ArrowLeft');
     await chat.getByRole('link', { name: '查看第 16 行' }).click();
     const activeLine = win.locator('.right-content-page.is-shown .file-editor .cm-line.cm-activeLine');
     await expect(activeLine).toHaveText(targetLine);

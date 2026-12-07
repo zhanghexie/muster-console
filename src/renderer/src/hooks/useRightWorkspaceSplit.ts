@@ -40,10 +40,15 @@ export function useRightWorkspaceSplit(scope: string, tabs: RightTab[], selected
   const styles = layout && !suspended ? new Map(layout.tabIds.flatMap((id, index) => id ? [[id, rightPaneRect(cells[index], true)]] : [])) : undefined;
   const dividers = getCenterSplitDividers(state);
 
-  const preview = (id: string, target: CenterSnapTarget) =>
-    tabs.some(tab => tab.id === id) ? deriveSnapLayout(state, refs, rightPaneRef(id), target, true) : null;
-  const commit = (id: string, target: CenterSnapTarget) => {
-    const candidate = preview(id, target);
+  const preview = (id: string, target: CenterSnapTarget, replaceOccupied = false) => {
+    if (!tabs.some(tab => tab.id === id)) return null;
+    const replace = replaceOccupied && layout?.layoutId === target.layoutId &&
+      layout.tabIds.length === 3 && layout.tabIds.every(Boolean) && !layout.tabIds.includes(id);
+    const retained = replace ? refs.map((ref, index) => index === target.index ? rightPaneRef(null) : ref) : refs;
+    return deriveSnapLayout(state, retained, rightPaneRef(id), target, true);
+  };
+  const commit = (id: string, target: CenterSnapTarget, replaceOccupied = false) => {
+    const candidate = preview(id, target, replaceOccupied);
     if (!candidate || !select(id)) return;
     const ids: (string | null)[] = candidate.panes.map(() => null);
     candidate.panes.forEach((ref, index) => { if (ref.kind === 'tab') ids[candidate.order[index]] = ref.tabId; });

@@ -7,7 +7,7 @@ import type { BookmarkNode } from '../../../shared/rightWorkspace';
 import { HOME_SEARCH_CHANGED, homeSearchEngineLabel, readHomeSearchPreferences, writeHomeSearchPreferences, type HomeSearchPreferences } from '../browserHomePreferences';
 import { useRightWorkspace } from '../rightWorkspace';
 import { useUiStore } from '../store';
-import { bookmarkDisplayLabel } from '../bookmarkDisplay';
+import { bookmarkDisplayLabel, searchBookmarkTree } from '../bookmarkDisplay';
 import { AppConfirmDialog } from './AppConfirmDialog';
 import { BrowserHomeAppearanceDialog, useHomeAppearance } from './BrowserHomeAppearance';
 import { BrowserHomeEditor, BrowserHomeEngines, type HomeEditorRequest } from './BrowserHomeDialogs';
@@ -34,10 +34,6 @@ function pathTo(nodes: BookmarkNode[], id: string, ancestors: BookmarkNode[] = [
     if (path) return path;
   }
   return null;
-}
-
-function flatten(nodes: BookmarkNode[], label: (node: BookmarkNode) => string, ancestors: string[] = []): Array<{ node: BookmarkNode; path: string[] }> {
-  return nodes.flatMap(node => [{ node, path: ancestors }, ...flatten(node.children ?? [], label, [...ancestors, label(node)])]);
 }
 
 function urlsOf(nodes: BookmarkNode[]): string[] {
@@ -126,10 +122,7 @@ export function BrowserHome({ tabId, visible, active, workspaceId, sessionId }: 
   const parentId = navigation.path.length > 1 ? navigation.path[navigation.path.length - 2] : null;
   const parentItems = folderId ? parentId ? findBookmark(nodes, parentId)?.children ?? [] : nodes : [];
   const searchResults = useMemo(() => {
-    const term = query.trim().toLocaleLowerCase();
-    if (!term) return [];
-    const label = (node: BookmarkNode): string => bookmarkDisplayLabel(node, t);
-    return flatten(nodes, label).filter(({ node }) => `${node.label} ${label(node)} ${node.url ?? ''} ${node.description ?? ''}`.toLocaleLowerCase().includes(term)).slice(0, 8);
+    return searchBookmarkTree(nodes, query, node => bookmarkDisplayLabel(node, t)).slice(0, 8);
   }, [nodes, query, t]);
   const defaultEngine = searchPrefs.engines.find(engine => engine.id === searchPrefs.defaultId) ?? searchPrefs.engines[0];
   useLayoutEffect(() => {

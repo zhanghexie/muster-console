@@ -17,3 +17,17 @@ export function bookmarkDisplayLabel(node: BookmarkNode, translate: (key: string
   if (!builtin || node.label !== builtin.label || node.url !== builtin.url || !!node.children !== !!builtin.children) return node.label;
   return translate(builtin.label);
 }
+export function searchBookmarkTree(nodes: readonly BookmarkNode[], query: string, label: (node: BookmarkNode) => string): Array<{ node: BookmarkNode; path: string[] }> {
+  const term = query.trim().toLocaleLowerCase();
+  if (!term) return [];
+  const matches: Array<{ node: BookmarkNode; path: string[] }> = [];
+  function walk(entries: readonly BookmarkNode[], path: string[]): void {
+    for (const node of entries) {
+      const title = label(node);
+      if ([node.label, title, node.url, node.description, ...path].join(' ').toLocaleLowerCase().includes(term)) matches.push({ node, path });
+      if (node.children) walk(node.children, [...path, title]);
+    }
+  }
+  walk(nodes, []);
+  return matches;
+}

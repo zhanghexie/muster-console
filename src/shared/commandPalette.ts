@@ -44,7 +44,10 @@ export const PALETTE_FILTERS = [
   { id: 'files', label: '文件' },
   { id: 'content', label: '内容' },
   { id: 'commands', label: '命令' },
-  { id: 'settings', label: '设置' }
+  { id: 'settings', label: '设置' },
+  { id: 'bookmarks', label: '书签' },
+  { id: 'panels', label: '面板' },
+  { id: 'tabs', label: '已打开' }
 ] as const;
 
 export type PaletteFilter = (typeof PALETTE_FILTERS)[number]['id'];
@@ -420,12 +423,11 @@ export function collectGotoHits(
 
   const sessScored: (GotoHit & { score: number; recency: number; sameWs: boolean })[] = [];
   for (const s of sessions) {
+    if (s.archived) continue;
     const wsName = workspaceNameOf(workspaces, s.workspaceId);
     const kind = sessionKindLabel(s);
     const title = s.type === 'scheduled' && !s.name.trim() ? t('定时任务') : s.name;
-    const bits = [wsName, kind];
-    if (s.archived) bits.push(t('已归档'));
-    const detail = bits.join(' · ');
+    const detail = [wsName, kind].join(' · ');
     const hay = `${title} ${detail} ${s.cwd ?? ''} ${s.id}`;
     const score = q ? scoreGotoText(hay, q) : 0;
     if (q && score < 0) continue;

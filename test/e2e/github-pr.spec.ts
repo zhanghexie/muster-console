@@ -227,7 +227,8 @@ test('connects the built-in GitHub App, grants repository access and confirms pu
   await test.step('切屏保留打开的 PR、选中文件和行内草稿', async () => {
     const switchScreen = async () => {
       await win.locator('.chrome-right-toggle').focus();
-      await win.keyboard.press('Control+Shift+\\');
+      await win.keyboard.press('Escape');
+      await win.keyboard.press(await win.locator('.main-view').evaluate(el => el.classList.contains('h-git')) ? 'ArrowLeft' : 'ArrowRight');
     };
     await inlineComment.evaluate(element => { (element as HTMLElement).dataset.testPrDraft = 'retained'; });
     await switchScreen();

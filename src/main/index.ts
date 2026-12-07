@@ -137,6 +137,7 @@ import { isConfirmed } from '../shared/confirmDialog';
 import { createExtensionAppSystem, type ExtensionAppSystem } from './extensions/extensionAppSystem';
 import { collectStartupSchemes } from './extensions/startupSchemes';
 import { configureBrowserCdpAtBoot } from './browser/cdpBoot';
+import { matchesPanelCloseShortcut } from './panelCloseShortcut';
 import { prepareWorkbenchLoginShellPath } from './shell/loginEnv';
 import { errorMessage } from '../shared/errors';
 import { createTray } from './tray';
@@ -414,6 +415,12 @@ function createWindow(): BrowserWindow {
   // Menu=null 无 Edit 加速键；只补粘贴，避免挂 editMenu 吞掉终端 Ctrl+C
   win.webContents.on('before-input-event', (event, input) => {
     if (input.type !== 'keyDown') return;
+    const frame = win.webContents.focusedFrame;
+    if (frame && frame.parent && win.isFocused() && matchesPanelCloseShortcut(input, bootConfig.get().keybindings)) {
+      event.preventDefault();
+      if (!input.isAutoRepeat) win.webContents.send('workbench:close-in-frame', {});
+      return;
+    }
     if (input.key.toLowerCase() !== 'v') return;
     if (input.alt || input.shift) return;
     const isMac = process.platform === 'darwin';

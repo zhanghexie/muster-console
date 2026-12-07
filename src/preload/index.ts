@@ -924,6 +924,8 @@ const api = {
   workspaceBookmarks: {
     read: (workspaceId: string): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
       ipcRenderer.invoke('workspaceBookmarks:read', workspaceId),
+    peek: (workspaceId: string): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
+      ipcRenderer.invoke('workspaceBookmarks:peek', workspaceId),
     change: (workspaceId: string, change: import('../shared/bookmarks').BookmarkChange): Promise<import('../shared/bookmarks').WorkspaceBookmarksResult> =>
       ipcRenderer.invoke('workspaceBookmarks:change', workspaceId, change)
   },

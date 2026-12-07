@@ -253,11 +253,25 @@ export const KEYBINDING_ACTIONS: readonly KeybindingAction[] = [
     defaultChord: 'ctrl+alt+arrowright'
   },
   {
-    id: 'virtualScreen.toggle',
-    title: '虚拟屏切 Git / 终端',
+    id: 'scheduler.toggle',
+    title: '开关调度 Agent',
+    group: '会话',
+    when: 'always',
+    defaultChord: 'ctrl+shift+d'
+  },
+  {
+    id: 'scheduler.overview',
+    title: '展开或收起并排对话',
+    group: '会话',
+    when: 'always',
+    defaultChord: 'ctrl+shift+o'
+  },
+  {
+    id: 'panel.close',
+    title: '关闭当前窗口',
     group: '导航',
-    when: 'notTyping',
-    defaultChord: 'ctrl+shift+backslash'
+    when: 'always',
+    defaultChord: 'ctrl+shift+w'
   },
   {
     id: 'panel.back',

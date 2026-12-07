@@ -73,11 +73,14 @@ assert.equal(kb.serializeChord(splitEvent), 'ctrl+backslash');
 assert.equal(kb.serializeChord(splitEvent), kb.resolveBinding('center.split'));
 
 // Shift 修饰下 US 布局报告字形（Ctrl+Shift+\ 报 '|'）：必须归一回基准键，
-// 否则 virtualScreen.toggle 默认和弦永不匹配（审计 keybindings F-01）。
 const shiftedGlyph = kb.eventToChord({ key: '|', ctrlKey: true, shiftKey: true, altKey: false, metaKey: false });
 assert.ok(shiftedGlyph);
 assert.equal(kb.serializeChord(shiftedGlyph), 'ctrl+shift+backslash');
-assert.equal(kb.serializeChord(shiftedGlyph), kb.resolveBinding('virtualScreen.toggle'));
+assert.equal(kb.getKeybindingAction('virtualScreen.toggle'), undefined);
+assert.equal(kb.resolveBinding('scheduler.toggle'), 'ctrl+shift+d');
+assert.equal(kb.resolveBinding('scheduler.overview'), 'ctrl+shift+o');
+assert.equal(kb.resolveBinding('panel.close'), 'ctrl+shift+w');
+assert.equal(kb.resolveBinding('panel.close', { 'panel.close': 'alt+w' }), 'alt+w');
 
 assert.equal(kb.resolveBinding('utility.tasks'), 'ctrl+shift+t');
 assert.equal(kb.resolveBinding('utility.tasks', { 'utility.tasks': null }), null);

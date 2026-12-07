@@ -51,7 +51,7 @@
 | [features/sessions-dock.md](features/sessions-dock.md) | **会话栏折叠/展开**：左上角品牌 logo 即开关（点击开合，悬停显面板折叠/展开箭头），与专注解耦；折叠不占布局、左缘两层热区（48px 检测带→幽灵把手→24px 唤出区）速览、移开 500ms/Escape/选完即走收回；显隐与调度悬浮层（.agent-float）绑定 |
 | [features/panel-history.md](features/panel-history.md) | **面板历史**：左侧会话/面板/分屏快照与虚拟屏切页（右页只占一步，上限 20）；右侧撤销与重做（工作区/会话隔离，上限 60），按钮与快捷键各管各侧 |
 | [features/ui-state-persistence.md](features/ui-state-persistence.md) | **UI 状态持久化盘点**：需要你已读 + hDock/hiddenView/SplitPane 已落地；批注/树展开待派；中栏实用功能/设置页签/打开文件/命令面板查询已拍板不记 |
-| [features/command-palette.md](features/command-palette.md) | **命令面板**：Ctrl+P 分类万能搜（全部/会话/工作区/文件/内容/命令/设置）；默认全部不搜文件/正文；Ctrl+Shift+F 搜所有文件内容 |
+| [features/command-palette.md](features/command-palette.md) | **命令面板**：Ctrl+P 搜会话、文件、书签、面板、已开标签等，支持在旁边打开；Ctrl+Shift+F 搜所有文件内容 |
 | [features/search-bar.md](features/search-bar.md) | **统一搜索条**：胶囊形 SearchBar（图标/placeholder/计数/清空）接入左栏会话列表与 Git 仓库搜索；Esc 清空失焦 |
 | [features/keybindings.md](features/keybindings.md) | **快捷键系统**：集中目录、设置页双线查找/改绑、加号菜单自定义跨平台系统快捷操作、弹出层 Esc 栈、实用功能右侧 hint |
 | [features/menus-and-tooltips.md](features/menus-and-tooltips.md) | **菜单与悬浮提示**：右键/点击/划词菜单全景清单与条目内容、原生 title 提示密集区、ContextMenu 组件能力边界与待统一项 |

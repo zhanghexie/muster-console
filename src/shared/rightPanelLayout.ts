@@ -68,6 +68,21 @@ export function sameRightPanelLayout(a: RightPanelLayout, b: RightPanelLayout): 
     first.tabIds.length === second.tabIds.length && first.tabIds.every((id, index) => id === second.tabIds[index]));
 }
 
+/** Fit beside existing panes, preserving their order. A full three-pane layout needs a picker. */
+export function rightLayoutBeside(before: RightPanelLayout, tabId: string): RightPanelLayout | null {
+  const { selectedTabId, split } = before;
+  if (!split) return { selectedTabId: tabId, split: selectedTabId && selectedTabId !== tabId
+    ? normalizeRightPanelSplit({ layoutId: 'halves', tabIds: [selectedTabId, tabId] }) : null };
+  if (split.tabIds.includes(tabId)) return { selectedTabId: tabId, split };
+  const available = split.tabIds.indexOf(null);
+  if (available >= 0) {
+    const tabIds = split.tabIds.map((id, index) => index === available ? tabId : id);
+    return { selectedTabId: tabId, split: { ...split, tabIds } };
+  }
+  if (split.tabIds.length === 2) return { selectedTabId: tabId, split: normalizeRightPanelSplit({ layoutId: 'thirds', tabIds: [...split.tabIds, tabId] }) };
+  return null;
+}
+
 /** Removing a slot keeps the visible order and leaves every tab in the tab strip. */
 export function removeRightPanelSlot(split: RightPanelSplit, selectedTabId: string, slot: number): RightPanelLayout {
   if (!Number.isInteger(slot) || slot < 0 || slot >= split.tabIds.length) throw new Error('Right split slot is unavailable');

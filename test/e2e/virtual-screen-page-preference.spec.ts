@@ -42,7 +42,9 @@ test('virtual screen remembers left and right per workspace across focus and res
   };
   const toggle = async (page: Page) => {
     await page.locator('.chrome-right-toggle').focus();
-    await page.keyboard.press('Control+Shift+\\');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.app-key-sink')).toBeFocused();
+    await page.keyboard.press(await page.locator('.main-view').evaluate(el => el.classList.contains('h-git')) ? 'ArrowLeft' : 'ArrowRight');
   };
   try {
     let page = await launch();
@@ -53,6 +55,40 @@ test('virtual screen remembers left and right per workspace across focus and res
       await expectPage(page, side);
       expect(await remembered(page, a.id)).toBe(side);
     }
+    await page.keyboard.press('Control+Shift+D');
+    const single = page.locator('.agent-float-anchor > .agent-float-panel.is-open');
+    const modelInput = single.getByRole('textbox').first();
+    await expect(modelInput).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expectPage(page, 'left');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.app-key-sink')).toBeFocused();
+    await page.keyboard.press('/');
+    await expect(modelInput).toBeFocused();
+    await page.keyboard.press('Control+Shift+O');
+    const overview = page.getByRole('dialog', { name: '工作区对话' });
+    await expect(overview).toBeVisible();
+    await page.keyboard.press('Control+Shift+O');
+    await expect(modelInput).toBeFocused();
+    await page.keyboard.press('Control+Shift+D');
+    await expect(single).toHaveCount(0);
+    const openPanel = async (name: string, key: string) => {
+      await page.locator('.app-key-sink').focus();
+      await page.keyboard.press('Control+p');
+      const palette = page.getByRole('dialog', { name: '搜索' });
+      await palette.getByRole('tab', { name: '面板' }).click();
+      const input = palette.getByRole('combobox');
+      await input.fill(name);
+      await expect(palette.getByRole('option', { name: new RegExp(name) })).toBeVisible();
+      await input.press(key);
+      await expect(palette).not.toBeVisible();
+    };
+    await openPanel('使用统计', 'Enter');
+    await openPanel('定时任务', 'Shift+Enter');
+    const split = page.getByTestId('center-split-root');
+    await expect(split).toHaveAttribute('data-pane-count', '2');
+    await expect(split.getByTestId('center-pane-handle-0')).toHaveAttribute('aria-label', '使用统计：分屏操作');
+    await expect(split.getByTestId('center-pane-handle-1')).toHaveAttribute('aria-label', '定时任务：分屏操作');
     const legacyA = await page.evaluate(() => window.api.workspaceFile.get());
     expect(legacyA.config.hDock).toBe('git');
 
