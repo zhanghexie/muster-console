@@ -10,13 +10,17 @@ const MAX_PENDING_OFFERS = 8;
 const MAX_OPEN_SOCKETS = 4;
 const REGISTER_MS = 6_000;
 const ANSWER_MS = 18_000;
+const HOSTED_CLAIM_HEADER = 'X-Muster-Hosted-Claim';
+const HOSTED_AUTHORIZATION = /^MusterHost ([a-f0-9]{64})$/;
 
 interface Env {
   HOSTS: DurableObjectNamespace<HostSignaling>;
-  MUSTER_MOBILE_RENDEZVOUS_KEY: string;
+  MUSTER_MOBILE_RENDEZVOUS_KEY?: string;
+  MUSTER_MOBILE_HOSTED?: string;
+  HOST_REGISTRATIONS: RateLimit;
 }
 
-type SocketRegistration = { id: string; deadline: number } | { id: string; resumeKey: string };
+type SocketRegistration = { id: string; deadline: number; hosted?: boolean } | { id: string; resumeKey: string };
 interface PendingOffer {
   socketId: string;
   finish(response: Response): void;
@@ -26,7 +30,7 @@ function socketRegistration(socket: WebSocket): SocketRegistration | undefined {
   const value = ownObject(socket.deserializeAttachment());
   if (!value || !validHostId(value.id)) return undefined;
   if (validResumeKey(value.resumeKey)) return { id: value.id, resumeKey: value.resumeKey };
-  if (typeof value.deadline === 'number') return { id: value.id, deadline: value.deadline };
+  if (typeof value.deadline === 'number') return { id: value.id, deadline: value.deadline, hosted: value.hosted === true };
   return undefined;
 }
 
@@ -36,6 +40,11 @@ function isUpgrade(request: Request): boolean {
 
 function unavailable(): Response {
   return signalError(503, 'unavailable');
+}
+
+async function hostedClaim(key: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export class HostSignaling extends DurableObject<Env> {
@@ -58,6 +67,8 @@ export class HostSignaling extends DurableObject<Env> {
     if (!validHostId(hostId)) return unavailable();
     const path = new URL(request.url).pathname;
     if (path === HOST_PATH && request.headers.get(HOST_HEADER) === hostId && isUpgrade(request)) {
+      const claim = request.headers.get(HOSTED_CLAIM_HEADER);
+      if (claim && !await this.authorizeHosted(claim)) return signalError(401, 'pairing');
       for (const socket of this.ctx.getWebSockets()) {
         const registration = socketRegistration(socket);
         if (registration && 'deadline' in registration && registration.deadline <= Date.now()) {
@@ -68,7 +79,7 @@ export class HostSignaling extends DurableObject<Env> {
       if (open >= MAX_OPEN_SOCKETS) return signalError(429, 'busy');
       const { 0: client, 1: server } = new WebSocketPair();
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ id: randomHex(16), deadline: Date.now() + REGISTER_MS });
+      server.serializeAttachment({ id: randomHex(16), deadline: Date.now() + REGISTER_MS, hosted: !!claim });
       return new Response(null, { status: 101, webSocket: client });
     }
     if (path !== MOBILE_CONNECT_PATH || request.method !== 'POST') return signalError(404, 'path');
@@ -76,6 +87,17 @@ export class HostSignaling extends DurableObject<Env> {
     if (offer instanceof Response) return offer;
     if (offer.hostId !== hostId) return signalError(400, 'offer');
     return this.forward(offer, request.signal);
+  }
+
+  private authorizeHosted(claim: string): Promise<boolean> {
+    return this.ctx.storage.transaction(async storage => {
+      const owner = await storage.get<string>('hosted-owner');
+      if (owner) return equalSecret(owner, claim);
+      // A currently registered deployment-key client still owns its live route.
+      if (this.connectedHost()) return false;
+      await storage.put('hosted-owner', claim);
+      return true;
+    });
   }
 
   private forward(offer: MobileConnectOffer, signal: AbortSignal): Promise<Response> {
@@ -136,7 +158,7 @@ export class HostSignaling extends DurableObject<Env> {
       return;
     }
     const previous = this.connectedHost();
-    if (previous && (typeof frame.resumeKey !== 'string' || !equalSecret(previous.resumeKey, frame.resumeKey))) {
+    if (previous && !registration.hosted && (typeof frame.resumeKey !== 'string' || !equalSecret(previous.resumeKey, frame.resumeKey))) {
       this.closeSocket(socket, 'registration already active', 1008);
       return;
     }
@@ -176,14 +198,24 @@ export default {
     const url = new URL(request.url);
     if (url.search || (url.pathname !== HOST_PATH && url.pathname !== MOBILE_CONNECT_PATH)) return signalError(404, 'path');
     const secret = env.MUSTER_MOBILE_RENDEZVOUS_KEY;
-    if (!configured(secret)) return unavailable();
+    const hosted = env.MUSTER_MOBILE_HOSTED === '1';
+    if (!hosted && !configured(secret)) return unavailable();
     if (url.pathname === HOST_PATH) {
       if (request.method !== 'GET' || !isUpgrade(request)) return signalError(405, 'method');
-      if (!equalSecret(`Bearer ${secret}`, request.headers.get('Authorization') ?? '')) return signalError(401, 'pairing');
       const hostId = request.headers.get(HOST_HEADER);
       if (!validHostId(hostId)) return signalError(400, 'offer');
       const headers = new Headers(request.headers);
+      const authorization = headers.get('Authorization') ?? '';
       headers.delete('Authorization');
+      headers.delete(HOSTED_CLAIM_HEADER);
+      if (!configured(secret) || !equalSecret(`Bearer ${secret}`, authorization)) {
+        const key = hosted ? HOSTED_AUTHORIZATION.exec(authorization)?.[1] : undefined;
+        if (!key) return signalError(401, 'pairing');
+        const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+        const limit = await env.HOST_REGISTRATIONS.limit({ key: ip });
+        if (!limit.success) return signalError(429, 'busy');
+        headers.set(HOSTED_CLAIM_HEADER, await hostedClaim(key));
+      }
       try { return await env.HOSTS.getByName(hostId).fetch(new Request(request, { headers })); }
       catch { return unavailable(); }
     }

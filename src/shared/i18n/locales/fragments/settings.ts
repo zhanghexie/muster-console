@@ -926,6 +926,8 @@ export const frag: Record<string, string> = {
   '正在连接公网信令…': 'Connecting to internet signaling…',
   '公网信令暂时不可达，仍可使用局域网配对。': 'Internet signaling is unavailable. Pairing over the local network is still available.',
   '公网信令': 'Internet signaling',
+  '自托管信令': 'Self-hosted signaling',
+  '这个配对码仅限局域网。公网信令恢复后可以重新生成。': 'This code works on your local network. Generate a new code when internet signaling is available.',
   '由桌面启动环境管理。': 'Managed by the desktop launch environment.',
   '公网信令地址': 'Internet signaling address',
   '填写部署的 HTTPS 根地址，例如 https://signals.example.com。': 'Enter the deployment’s HTTPS origin, such as https://signals.example.com.',

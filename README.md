@@ -32,7 +32,7 @@ Open a session to read Markdown tables and Mermaid diagrams, view images, answer
 
 *Screenshots from the Android app using demo workspaces and conversations.*
 
-Build the mobile app from source and use a desktop build with **Settings → Remote access → Muster mobile app**. Generate a pairing code there, then scan it from **Workspaces → Add device** on your phone. Use the same local network or configure public signaling for direct connections between networks. [Mobile app build instructions](apps/mobile/README.md) · [Pairing and public signaling](docs/features/muster-mobile-app.md)
+Open **Settings → Remote access → Muster mobile app** on the desktop, generate a pairing code, and scan it from **Workspaces → Add device** on your phone. Desktop installations automatically use Muster's signaling service to help the devices connect across networks. [Mobile app build instructions](apps/mobile/README.md) · [Pairing and public signaling](docs/features/muster-mobile-app.md)
 
 ## Coding agent harnesses
 

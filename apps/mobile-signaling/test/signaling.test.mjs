@@ -23,14 +23,57 @@ async function fixture(t, options) {
   return service.origin;
 }
 
-function newSocket(t, origin, hostId, bearer = KEY) {
+function newSocket(t, origin, hostId, bearer = KEY, authorization = `Bearer ${bearer}`) {
   const socket = new WebSocket(origin.replace(/^http/, 'ws') + '/mobile/v1/host', {
-    headers: { Authorization: `Bearer ${bearer}`, 'X-Muster-Host-Id': hostId }
+    headers: { Authorization: authorization, 'X-Muster-Host-Id': hostId }
   });
   socket.on('error', () => {});
   t.after(() => socket.terminate());
   return socket;
 }
+
+test('official registration pins one key per host, including across disconnects, and preserves private deployments', { timeout: 12_000 }, async t => {
+  const origin = await fixture(t, { hosted: true });
+  const keyA = '1'.repeat(64);
+  const keyB = '2'.repeat(64);
+  const hosted = (host, key) => newSocket(t, origin, host, undefined, `MusterHost ${key}`);
+  const a = hosted(HOST_A, keyA);
+  await once(a, 'open');
+  await register(a, HOST_A);
+  const closed = once(a, 'close');
+  a.terminate();
+  await closed;
+
+  const wrongOwner = hosted(HOST_A, keyB);
+  const [, denied] = await once(wrongOwner, 'unexpected-response');
+  assert.equal(denied.statusCode, 401);
+  denied.resume();
+  wrongOwner.terminate();
+
+  const resumed = hosted(HOST_A, keyA);
+  const [, b] = await Promise.all([once(resumed, 'open'), openSocket(t, origin, HOST_B)]);
+  await Promise.all([register(resumed, HOST_A), register(b, HOST_B)]);
+  assert.deepEqual(await (await exchange(origin, resumed, offerFor(HOST_A))).json(), answerFor(HOST_A));
+  assert.deepEqual(await (await exchange(origin, b, offerFor(HOST_B))).json(), answerFor(HOST_B));
+});
+
+test('keeps public host registration opt-in and rate-limits it before allocating routes', { timeout: 12_000 }, async t => {
+  const disabled = await fixture(t);
+  const enabled = await fixture(t, { hosted: true, registrationLimit: 1 });
+  const authorization = `MusterHost ${'3'.repeat(64)}`;
+  for (const [origin, hostId, status] of [[disabled, HOST_A, 401], [enabled, HOST_A, 101], [enabled, HOST_B, 429]]) {
+    const socket = newSocket(t, origin, hostId, undefined, authorization);
+    if (status === 101) {
+      await once(socket, 'open');
+      await register(socket, hostId);
+    } else {
+      const [, response] = await once(socket, 'unexpected-response');
+      assert.equal(response.statusCode, status);
+      response.resume();
+      socket.terminate();
+    }
+  }
+});
 
 async function openSocket(t, origin, hostId) {
   const socket = newSocket(t, origin, hostId);

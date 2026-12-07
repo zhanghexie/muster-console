@@ -54,7 +54,7 @@ const nextOrigin = 'https://second.example.test';
 const firstKey = 'test_first_key_only_this_deployment_01';
 const nextKey = 'test_second_key_only_this_deployment_02';
 
-function fixture(t, platform = 'darwin') {
+function fixture(t, platform = 'darwin', officialOrigin) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-rendezvous-settings-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const file = path.join(root, 'mobile-rendezvous.json');
@@ -75,7 +75,7 @@ function fixture(t, platform = 'darwin') {
       return Buffer.concat([decipher.update(bytes.subarray(28)), decipher.final()]).toString('utf8');
     },
   };
-  const open = () => new MobileRendezvousSettingsStore(file, cipher, platform);
+  const open = () => new MobileRendezvousSettingsStore(file, cipher, platform, officialOrigin);
   return { file, open, storage, store: open() };
 }
 
@@ -182,7 +182,21 @@ test('validation and failed atomic replacement preserve the existing committed c
     { origin: 'http://127.0.0.1:7951', key: nextKey });
 });
 
-test('an unchanged deployment retains its registration and late callbacks cannot change a new deployment', t => {
+test('official defaults do not require a keyring and removing an override restores official pairing on all desktop platforms', t => {
+  for (const platform of ['win32', 'darwin', 'linux']) {
+    const { store, storage } = fixture(t, platform, firstOrigin);
+    const settings = { source: 'official', hasKey: false };
+    assert.deepEqual(store.resolve({}, false), { settings });
+    assert.deepEqual(store.resolve({}), { settings, connection: { origin: firstOrigin, official: true } });
+    assert.equal(storage.probes, 0);
+    const saved = store.save({ origin: nextOrigin, key: nextKey }, {});
+    assert.equal(saved.settings.source, 'saved');
+    assert.deepEqual(store.resolve({}), saved);
+    assert.deepEqual(store.save(null, {}), { settings, connection: { origin: firstOrigin, official: true } });
+  }
+});
+
+test('an unchanged deployment retains its registration and late callbacks cannot change a new deployment', async t => {
   const { store } = fixture(t);
   const server = new WebAccessServer();
   const stunOverride = process.env.MUSTER_MOBILE_STUN_URLS;
@@ -212,10 +226,10 @@ test('an unchanged deployment retains its registration and late callbacks cannot
 
   assert.equal(server.saveMobileRendezvous({ origin: firstOrigin, key: firstKey }).rendezvousReady, false);
   assert.deepEqual(signalRoutes.endpoints, [lan, firstPublic], 'paired phones should learn the pending configured endpoint');
-  assert.deepEqual(server.createMobileInvite().endpoints, [lan]);
+  assert.deepEqual((await server.createMobileInvite()).endpoints, [lan]);
   const first = registrations[0];
   first.options.onStatus({ ready: true });
-  assert.ok(server.createMobileInvite().endpoints.includes(`${firstOrigin}/mobile/v1/connect`));
+  assert.ok((await server.createMobileInvite()).endpoints.includes(`${firstOrigin}/mobile/v1/connect`));
   assert.equal(server.saveMobileRendezvous({ origin: 'https://FIRST.example.test/' }).rendezvousReady, true);
   assert.equal(registrations.length, 1);
   assert.equal(first.stopped, false);
@@ -224,16 +238,16 @@ test('an unchanged deployment retains its registration and late callbacks cannot
   assert.equal(registrations[1].options.hostId, host.id);
   first.options.onStatus({ ready: true });
   assert.equal(server.getMobileStatus().rendezvousReady, false);
-  assert.deepEqual(server.createMobileInvite().endpoints, [lan]);
+  assert.deepEqual((await server.createMobileInvite()).endpoints, [lan]);
   assert.deepEqual(signalRoutes.endpoints, [lan, secondPublic]);
 
   registrations[1].options.onStatus({ ready: true });
   first.options.onStatus({ ready: false, reason: 'unavailable' });
   assert.equal(server.getMobileStatus().rendezvousReady, true);
-  assert.ok(server.createMobileInvite().endpoints.includes(secondPublic));
+  assert.ok((await server.createMobileInvite()).endpoints.includes(secondPublic));
   const advertised = signalRoutes;
   registrations[1].options.onStatus({ ready: false, reason: 'unavailable' });
-  assert.deepEqual(server.createMobileInvite().endpoints, [lan]);
+  assert.deepEqual((await server.createMobileInvite()).endpoints, [lan]);
   assert.equal(signalRoutes, advertised, 'transient WSS status must not announce that the configuration was cleared');
   assert.deepEqual(server.mobileEndpoints('configured'), [lan, secondPublic]);
   assert.deepEqual(stun, ['stun:stun.cloudflare.com:3478']);

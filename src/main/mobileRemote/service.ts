@@ -50,6 +50,7 @@ type RevokedGrant = { id: string; key: string };
 interface StoredMobileCredentials {
   version: 1;
   hostId: string;
+  hostedSecret?: string;
   credentials: Credential[];
   revocations: RevokedGrant[];
 }
@@ -107,7 +108,11 @@ function readCredentials(file: string): StoredMobileCredentials {
       new Set([...parsed.credentials, ...revocations].map(item => item.id)).size !== parsed.credentials.length + revocations.length) {
     throw new Error('手机配对撤销记录损坏，请检查应用诊断日志');
   }
-  return { version: 1, hostId: parsed.hostId, credentials: parsed.credentials, revocations };
+  const hostedSecret = parsed.hostedSecret;
+  if (hostedSecret !== undefined && (typeof hostedSecret !== 'string' || !MOBILE_SECRET.test(hostedSecret))) {
+    throw new Error('手机公网注册凭据文件损坏，请检查应用诊断日志');
+  }
+  return { version: 1, hostId: parsed.hostId, hostedSecret, credentials: parsed.credentials, revocations };
 }
 
 function computeProof(secret: string, input: string): string {
@@ -168,6 +173,15 @@ export class MobileRemoteService {
 
   list(): PairedMobileDevice[] {
     return this.stored.credentials.map(({ id, name, pairedAt }) => ({ id, name, pairedAt, connected: this.active.has(id) }));
+  }
+
+  officialRegistrationKey(origin: string): string {
+    let secret = this.stored.hostedSecret;
+    if (!secret) {
+      secret = randomBytes(32).toString('hex');
+      this.saveCredentials({ ...this.stored, hostedSecret: secret });
+    }
+    return computeProof(secret, JSON.stringify(['muster-mobile-host-v1', origin, this.host.id]));
   }
 
   setStunUrls(stunUrls: string[]): void {
@@ -331,7 +345,10 @@ export class MobileRemoteService {
   }
 
   private persist(credentials: Credential[], revocations = this.stored.revocations): void {
-    const next: StoredMobileCredentials = { ...this.stored, credentials, revocations };
+    this.saveCredentials({ ...this.stored, credentials, revocations });
+  }
+
+  private saveCredentials(next: StoredMobileCredentials): void {
     writeTextAtomicSync(this.file, JSON.stringify(next), { mode: 0o600 });
     this.stored = next;
   }

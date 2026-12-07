@@ -4,8 +4,9 @@ import type { MobilePairingInvite, MobileRemoteStatus, MobileRendezvousChange, M
 import { useDomEvent } from '../../hooks/useDomEvent';
 import { usePollingQuery } from '../../hooks/usePollingQuery';
 import { useTimeoutAfter, useTimeoutAt } from '../../hooks/useTimeoutAfter';
+import { AnimatedDetails } from '../AnimatedDetails';
 import { usePresenceValue } from '../motion';
-import { SettingRow, SettingsSection } from './shared';
+import { Chevron, SettingRow, SettingsSection } from './shared';
 
 const POLL_MS = 2500;
 const COPY_FEEDBACK_MS = 2200;
@@ -46,9 +47,9 @@ function RendezvousForm({ settings, pending, onSave }: {
   }
 
   return (
-    <form method="post" className="mobile-rendezvous settings-subgroup" aria-labelledby={`${id}-title`}
+    <form method="post" className="mobile-rendezvous settings-subgroup" aria-label={t('公网信令')}
       onSubmit={event => { event.preventDefault(); void submit(event.currentTarget, false); }}>
-      <div className="settings-subgroup-heading"><h3 id={`${id}-title`}>{t('公网信令')}</h3></div>
+      {settings.source !== 'official' && <div className="settings-subgroup-heading"><h3>{t('公网信令')}</h3></div>}
       <div className="s-frow">
         <label className="s-frow-label" htmlFor={`${id}-origin`}>{t('公网信令地址')}</label>
         <p className="s-sec-desc" id={`${id}-origin-help`}>{t('填写部署的 HTTPS 根地址，例如 https://signals.example.com。')}</p>
@@ -192,10 +193,14 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
   }
 
   const statusError = query.error ? t('无法读取手机配对状态。') : '';
+  const settings = status?.rendezvousSettings;
+  const official = settings?.source === 'official';
+  const localInvite = official && shownInvite && !new URL(shownInvite.link).searchParams.getAll('endpoint')
+    .some(endpoint => endpoint.startsWith('https://'));
   return (
     <SettingsSection
       title={t('Muster 手机 App')}
-      desc={status?.rendezvousReady
+      desc={official || status?.rendezvousReady
         ? t('在手机 App 的「添加设备」中扫码，App 会尝试直连电脑。')
         : t('手机与电脑连到同一个局域网，或同一个 Tailscale 网络。在手机 App 的「添加设备」中扫码。')}
       item="mobile-remote"
@@ -226,6 +231,7 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
                 time: new Date(shownInvite.expiresAt).toLocaleTimeString(i18n.language, { hour: '2-digit', minute: '2-digit' })
               })}
             </p>
+            {localInvite && <p className="s-sec-desc">{t('这个配对码仅限局域网。公网信令恢复后可以重新生成。')}</p>}
             <label htmlFor={inviteInput} className="s-row-d">{t('手机配对链接')}</label>
             <input id={inviteInput} className="s-input mobile-remote-link" value={shownInvite.link} readOnly />
             <button
@@ -240,7 +246,11 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
           </div>
         </div>
       )}
-      {status?.rendezvousSettings && <RendezvousForm settings={status.rendezvousSettings} pending={pending} onSave={saveRendezvous} />}
+      {official ? (
+        <AnimatedDetails className="s-adv" summary={<><Chevron />{t('自托管信令')}</>}>
+          <RendezvousForm settings={settings} pending={pending} onSave={saveRendezvous} />
+        </AnimatedDetails>
+      ) : settings && <RendezvousForm settings={settings} pending={pending} onSave={saveRendezvous} />}
       {status?.running && (status.devices.length > 0 ? (
         <ul className="s-rows mobile-remote-devices" role="list">
           {status.devices.map(device => (
