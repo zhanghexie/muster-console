@@ -168,11 +168,9 @@ export function ExpertFriendsPicker({ view, onOpen }: {
         } else setRequested(true);
       }}
       onClick={() => setRequested(true)}>
-      {view.experts.length ? <span className="expert-friends-stack" aria-hidden="true">
-        {view.experts.map(expert => <span key={expert.id}><Avatar expert={expert} /></span>)}
-      </span> : <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
         <circle cx="9" cy="8" r="3" /><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m1 3a5 5 0 0 1 4 5v1" />
-      </svg>}
+      </svg>
     </button>
     {presence.mounted ? <div id={id} className="expert-friends-popover filter-popover-surface mp-pop"
       {...presence.spread} {...(!open ? { inert: '' } : {})} aria-hidden={!open || undefined}>

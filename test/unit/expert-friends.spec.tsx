@@ -44,11 +44,11 @@ it('opens a vertical named roster on hover and switches with the up and down key
   mock.override('expertFriends.detail', (_workspaceId, id) => Promise.resolve({
     expert: friends.find(item => item.id === id), workers: [], automations: []
   }));
-  const { container } = render(workbench('alpha'));
+  render(workbench('alpha'));
   const trigger = screen.getByRole('button', { name: '专家朋友' });
-  await waitFor(() => expect(container.querySelectorAll('.expert-friends-stack img')).toHaveLength(2));
   fireEvent.pointerEnter(trigger, { pointerType: 'mouse' });
   const toolbar = screen.getByRole('toolbar', { name: '切换专家朋友' });
+  await within(toolbar).findByRole('button', { name: '前端' });
   expect(toolbar.getAttribute('aria-orientation')).toBe('vertical');
   expect(mock.mockOf('expertFriends.detail')).not.toHaveBeenCalled();
   expect(mock.mockOf('agentSession.send')).not.toHaveBeenCalled();
@@ -135,17 +135,24 @@ it('drops a late roster after the workspace changes and offers creation in an em
   expect(screen.queryByRole('button', { name: /^前端/ })).toBeNull();
 });
 
-it.each([1, 7])('shows all %i avatars in the stack and offers creation only below the limit', async count => {
+it.each([0, 1, 7])('keeps the same button icon with %i experts and displays avatars inside the roster', async count => {
   currentApiMock().override('expertFriends.list', () => Promise.resolve(Array.from({ length: count }, (_, index) => ({
     ...friends[0], id: 'expert-' + index, name: '专家 ' + index
   }))));
-  const { container } = render(workbench('alpha'));
+  render(workbench('alpha'));
   const trigger = screen.getByRole('button', { name: '专家朋友' });
-  await waitFor(() => expect(container.querySelectorAll('.expert-friends-stack img')).toHaveLength(count));
+  const icon = trigger.querySelector('svg');
+  expect(icon?.getAttribute('aria-hidden')).toBe('true');
   fireEvent.click(trigger);
-  const toolbar = within(screen.getByRole('toolbar'));
-  expect(toolbar.getAllByRole('button')).toHaveLength(count + 1);
-  expect(toolbar.getByRole('button', { name: '新建专家' }).getAttribute('aria-disabled')).toBe(count === 7 ? 'true' : null);
+  const roster = screen.getByRole('toolbar', { name: '切换专家朋友' });
+  const toolbar = within(roster);
+  await waitFor(() => {
+    expect(toolbar.getAllByRole('button')).toHaveLength(count + 1);
+    expect(toolbar.getByRole('button', { name: '新建专家' }).getAttribute('aria-disabled')).toBe(count === 7 ? 'true' : null);
+  });
+  expect(trigger.querySelector('svg')).toBe(icon);
+  expect(trigger.querySelector('img')).toBeNull();
+  expect(roster.querySelectorAll('img')).toHaveLength(count);
 });
 
 it('creates an expert with an avatar and instructions and opens the new conversation', async () => {

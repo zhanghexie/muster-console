@@ -2224,25 +2224,6 @@
   min-inline-size: 28px;
 }
 
-.expert-friends-stack {
-  display: flex;
-  align-items: center;
-  isolation: isolate;
-}
-
-.expert-friends-stack > span {
-  display: grid;
-  place-items: center;
-  inline-size: 19px;
-  block-size: 19px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 50%;
-  background: var(--surface-overlay);
-}
-
-.expert-friends-stack > span + span { margin-inline-start: -8px; }
-.expert-friends-stack img { inline-size: 17px; block-size: 17px; }
-
 .expert-friends-popover {
   position: absolute;
   inset-block-start: 100%;
