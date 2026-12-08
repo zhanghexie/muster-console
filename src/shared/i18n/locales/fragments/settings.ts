@@ -904,6 +904,7 @@ export const frag: Record<string, string> = {
   '生成配对码': 'Generate pairing code',
   '重新生成配对码': 'Regenerate pairing code',
   '手机 App 配对二维码': 'Mobile app pairing QR code',
+  '放大二维码': 'Enlarge QR code',
   '一次性配对码，有效期至 {{time}}。请仅向自己的手机出示。': 'One-time pairing code, expires at {{time}}. Scan it with your own phone.',
   '手机配对链接': 'Mobile pairing link',
   '复制配对链接': 'Copy pairing link',

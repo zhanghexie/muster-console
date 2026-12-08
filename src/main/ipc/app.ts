@@ -12,6 +12,7 @@ import { t } from '../../shared/i18n';
 import type { WebAccessStatusInfo } from '../../shared/webAccess';
 import type { MobilePairingInvite, MobileRemoteResult, MobileRemoteStatus } from '../../shared/mobileRemoteAccess';
 import { MOBILE_CREDENTIAL_ID } from '../../../packages/mobile-protocol/wire';
+import { renderMobilePairingQr } from '../mobileRemote/pairingQr';
 import { appendRendererError } from '../logs/rendererError';
 import { applyWindowChrome, type WindowAppearance } from '../windowMaterial';
 
@@ -91,7 +92,7 @@ export function registerAppIpc(ctx: AppContext): void {
     try {
       const invite = await ctx.webAccess.createMobileInvite();
       let qrDataUrl = '';
-      try { qrDataUrl = await QRCode.toDataURL(invite.link, { margin: 4, width: 320 }); }
+      try { qrDataUrl = await renderMobilePairingQr(invite.link); }
       catch { console.warn('[mobile-remote] unable to render pairing QR'); }
       return { ok: true, invite: { ...invite, qrDataUrl } };
     } catch (error) {

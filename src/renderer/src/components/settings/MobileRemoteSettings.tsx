@@ -5,7 +5,9 @@ import { useDomEvent } from '../../hooks/useDomEvent';
 import { usePollingQuery } from '../../hooks/usePollingQuery';
 import { useTimeoutAfter, useTimeoutAt } from '../../hooks/useTimeoutAfter';
 import { AnimatedDetails } from '../AnimatedDetails';
+import { IconExpand } from '../icons';
 import { usePresenceValue } from '../motion';
+import { MobilePairingQrDialog } from './MobilePairingQrDialog';
 import { Chevron, SettingRow, SettingsSection } from './shared';
 
 const POLL_MS = 2500;
@@ -93,6 +95,7 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
   const [refresh, setRefresh] = useState<{ status?: MobileRemoteStatus }>({});
   const [pending, setPending] = useState(false);
   const [invite, setInvite] = useState<MobilePairingInvite | null>(null);
+  const [previewInvite, setPreviewInvite] = useState<MobilePairingInvite | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [copyFeedback, setCopyFeedback] = useState<{ message: string } | null>(null);
@@ -111,6 +114,8 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
   }
   const { presence, value: shownInvite } = usePresenceValue(active && !paired ? invite : null);
   const inviteVisible = !!(active && invite && !paired);
+  const previewQr = inviteVisible && previewInvite === invite ? previewInvite?.qrDataUrl ?? null : null;
+  if (previewInvite && !previewQr) setPreviewInvite(null);
   useTimeoutAt(invite?.expiresAt ?? null, () => {
     if (document.activeElement === copyButton.current) pairButton.current?.focus();
     setInvite(null);
@@ -224,7 +229,17 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
       {presence.mounted && shownInvite && (
         <div className="webaccess-hero mobile-remote-invite mp-panel" {...presence.spread}
           aria-hidden={!inviteVisible || undefined} {...(!inviteVisible ? { inert: '' } : {})}>
-          {shownInvite.qrDataUrl && <img className="webaccess-qr" src={shownInvite.qrDataUrl} alt={t('手机 App 配对二维码')} />}
+          {shownInvite.qrDataUrl && (
+            <button type="button" className="mobile-remote-qr-trigger" aria-haspopup="dialog" aria-label={t('放大二维码')}
+              onClick={event => {
+                if (!inviteVisible) return;
+                event.currentTarget.focus({ preventScroll: true });
+                setPreviewInvite(shownInvite);
+              }}>
+              <img className="mobile-remote-qr-image" src={shownInvite.qrDataUrl} alt={t('手机 App 配对二维码')} draggable={false} />
+              <span className="mobile-remote-qr-trigger-label"><IconExpand size={13} />{t('放大二维码')}</span>
+            </button>
+          )}
           <div className="webaccess-hero-body">
             <p className="s-sec-desc">
               {t('一次性配对码，有效期至 {{time}}。请仅向自己的手机出示。', {
@@ -246,6 +261,9 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
           </div>
         </div>
       )}
+      <MobilePairingQrDialog qrDataUrl={previewQr} onDismiss={() => setPreviewInvite(null)} onClosed={() => {
+        if (active && !inviteVisible && document.activeElement === document.body) pairButton.current?.focus({ preventScroll: true });
+      }} />
       {official ? (
         <AnimatedDetails className="s-adv" summary={<><Chevron />{t('自托管信令')}</>}>
           <RendezvousForm settings={settings} pending={pending} onSave={saveRendezvous} />

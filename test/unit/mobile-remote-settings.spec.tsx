@@ -1,7 +1,9 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MobileRemoteSettings } from '../../src/renderer/src/components/settings/MobileRemoteSettings';
+import { MOTION } from '../../src/renderer/src/components/motion';
+import { KeybindingProvider } from '../../src/renderer/src/keybindings/KeybindingHost';
 import type { MobileRemoteStatus } from '../../src/shared/mobileRemoteAccess';
 import { currentApiMock } from './helpers/api-mock';
 
@@ -13,6 +15,15 @@ const PHONE = {
 };
 const STATUS: MobileRemoteStatus = { running: true, canPair: true, disabledReason: '', devices: [] };
 const LINK = 'muster-mobile://pair?id=71b91a62693481381fa0c612c7204731';
+const QR = 'data:image/png;base64,YWJj';
+
+function mockQrInvite(expiresAt = Date.now() + 60_000) {
+  const api = currentApiMock();
+  api.override('mobileRemote.status', async () => STATUS);
+  api.override('mobileRemote.createInvite', async () => ({
+    ok: true, invite: { link: LINK, expiresAt, qrDataUrl: QR }
+  }));
+}
 
 describe('Native mobile pairing in desktop settings', () => {
   it('generates the first official pairing code with no configuration and keeps self-hosting optional', async () => {
@@ -167,5 +178,84 @@ describe('Native mobile pairing in desktop settings', () => {
     expect(screen.getByText('https://managed.example.test')).toBeTruthy();
     expect(screen.queryByLabelText('部署密钥')).toBeNull();
     expect(screen.queryByRole('button', { name: '移除公网配置' })).toBeNull();
+  });
+});
+
+describe('Mobile pairing QR preview', () => {
+  const prototype = HTMLDialogElement.prototype;
+  const showModal = Object.getOwnPropertyDescriptor(prototype, 'showModal');
+  const close = Object.getOwnPropertyDescriptor(prototype, 'close');
+
+  beforeAll(() => {
+    // jsdom has no modal top layer. Browser verification covers native focus and dismissal.
+    Object.defineProperties(prototype, {
+      showModal: { configurable: true, value(this: HTMLDialogElement) { this.open = true; } },
+      close: { configurable: true, value(this: HTMLDialogElement) { this.open = false; } }
+    });
+  });
+
+  afterAll(() => {
+    if (showModal) Object.defineProperty(prototype, 'showModal', showModal);
+    else Reflect.deleteProperty(prototype, 'showModal');
+    if (close) Object.defineProperty(prototype, 'close', close);
+    else Reflect.deleteProperty(prototype, 'close');
+  });
+
+  async function openQr() {
+    const user = userEvent.setup();
+    mockQrInvite();
+    render(<KeybindingProvider><MobileRemoteSettings active /></KeybindingProvider>);
+    const generate = screen.getByRole('button', { name: '生成配对码' });
+    await waitFor(() => expect(generate.getAttribute('aria-disabled')).toBe('false'));
+    await user.click(generate);
+    const image = await screen.findByRole('img', { name: '手机 App 配对二维码' });
+    const trigger = screen.getByRole('button', { name: '放大二维码' });
+    await user.click(trigger);
+    const dialog = screen.getByRole('dialog', { name: '手机 App 配对二维码' });
+    return { image, trigger, dialog, user };
+  }
+
+  it('shows the original QR bitmap and closes without regenerating the invite', async () => {
+    const { image, trigger, dialog, user } = await openQr();
+    expect(within(dialog).getByRole('img').getAttribute('src')).toBe(image.getAttribute('src'));
+    await user.click(within(dialog).getByRole('button', { name: '关闭' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(trigger.isConnected).toBe(true);
+    expect(currentApiMock().mockOf('mobileRemote.createInvite')).toHaveBeenCalledTimes(1);
+  });
+
+  it('dismisses the preview via Escape, keeping the pairing card', async () => {
+    const { trigger, user } = await openQr();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(trigger.isConnected).toBe(true);
+  });
+
+  it('light-dismisses outside the dialog and keeps clicks inside the QR open', async () => {
+    const { dialog, user } = await openQr();
+    await user.click(within(dialog).getByRole('img'));
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    // Exercise the fallback used by Chromium versions without closedby.
+    fireEvent.pointerDown(dialog, { button: 0, clientX: -1, clientY: -1 });
+    fireEvent.click(dialog, { clientX: -1, clientY: -1 });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  });
+
+  it('dismisses the preview when the one-time invite expires', async () => {
+    vi.useFakeTimers();
+    try {
+      mockQrInvite(Date.now() + 1_000);
+      await act(async () => { render(<MobileRemoteSettings active />); });
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '生成配对码' })); });
+      fireEvent.click(screen.getByRole('button', { name: '放大二维码' }));
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      act(() => vi.advanceTimersByTime(1_000));
+      act(() => vi.advanceTimersByTime(MOTION.exitMs + 100));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('button', { name: '放大二维码' })).toBeNull();
+      expect(screen.getByRole('status').textContent).toBe('配对码已过期，请重新生成。');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
