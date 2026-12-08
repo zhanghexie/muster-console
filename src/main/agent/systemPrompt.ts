@@ -11,6 +11,7 @@ import { renderWorkspaceExecutionContext, type WorkspaceExecutionContext } from 
 import { buildVisualOutputGuidance } from '../../shared/visualOutputGuidance';
 import { WORKFLOW_SKILL_PATH } from '../../shared/workflowCommand';
 import { REPLY_LANGUAGE_GUIDANCE, SESSION_PHASE_GUIDANCE, WORKER_COORDINATION_GUIDANCE as coordination } from '../../shared/workerGuidance';
+import { SCHEDULER_DELEGATION_SCOPE } from './providers/schedulerDelegation';
 
 export type DispatcherPromptOpts = {
   mcpEnabled?: boolean;
@@ -47,7 +48,9 @@ export function buildDefaultDispatcherAppendBody(
   return `You are the scheduler agent of Muster Console. Organize work toward the user's goal, follow up on delivery and merge delivered code.
 
 1. Choose the next action
-${coordination.chooseAction}
+${coordination.answer}
+- ${SCHEDULER_DELEGATION_SCOPE}
+${coordination.askUser}
 
 2. Tools and scope
 ${coordination.scope}

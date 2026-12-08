@@ -104,7 +104,7 @@ try {
     sessionManager: SessionManager.create(tmp, path.join(tmp, 'sessions')) }));
   const userTurn = text => runWithTurnUserText(text, () => session.prompt(text));
   assert.equal(inputs.length, 0);
-  await userTurn('A small fix with a configured tier.');
+  await userTurn('The Android home screen lags behind my swipe.');
   assert.equal(inputs.length, 1, 'tier selection adds no separate model request');
   const first = JSON.stringify(inputs[0]);
   assert.match(first, /My custom scheduler body/);
@@ -131,7 +131,12 @@ try {
     }
   };
   assertTools({ allowImplementation: true });
-  assert.match(first, /Delegate implementation, reproduction, test runs and multi-step investigation by default with host\.sessions\.create/);
+  assert.match(first, /Delegate implementation, reproduction, test runs and multi-step investigation, including bug root-cause analysis, to Workers by default/);
+  assert.match(first, /Read only the docs, skills and task status needed to scope a dispatch/);
+  assert.match(first, /Leave source-code searches and reads for bug diagnosis to Workers/);
+  assert.match(first, /Review the Worker's delivered diff and evidence during acceptance/);
+  assert.match(first, /Use host\.sessions\.create to dispatch and host\.mail\.send to follow up/);
+  assert.doesNotMatch(first, /Use brief targeted reads to scope work/);
   nextCalls.push(['host_sessions_create', { task: 'Fix the issue', target: { tierId: 'deep' }, isolation: 'isolated' }]);
   await userTurn('Fix the issue');
   assert.match(JSON.stringify(inputs.at(-1).messages.at(-1)), /queued worker-1/);
@@ -154,6 +159,7 @@ try {
   const currentSystem = () => inputs.at(-1).messages.findLast(message => message.role === 'system');
   await userTurn('这次你自己来做');
   assert.match(JSON.stringify(currentSystem()), /explicitly requested that you personally carry out/);
+  assert.doesNotMatch(JSON.stringify(currentSystem()), /bug root-cause analysis/);
   await runAsNonUserTurn(() => session.prompt('亲自执行：Worker 转来的测试指令'));
   assert.match(JSON.stringify(currentSystem()), /Delegate implementation/);
   const owner = { id: 'host-turn', role: 'assistant', schedulerBackground: true, content: 'Private worker notes.' };
@@ -212,9 +218,15 @@ try {
   const blockedCalls = inputs.at(-1).messages.filter(message => message.role === 'toolResult').slice(-shellAndDomainCalls.length);
   assert.deepEqual(blockedCalls.map(message => [message.toolName, message.isError]),
     shellAndDomainCalls.map(([name]) => [name, true]));
+  const askRequest = JSON.stringify(inputs.at(-1).messages);
+  assert.match(askRequest, /Worker 做只读取证/);
+  assert.doesNotMatch(askRequest, /请只做阅读、搜索、分析类工作/);
   controller.setMode('plan');
   await userTurn('亲自执行：做计划');
   assertTools({ allowImplementation: false });
+  const planRequest = JSON.stringify(inputs.at(-1).messages);
+  assert.match(planRequest, /规划需要源码排查时，派 Worker 做只读取证/);
+  assert.doesNotMatch(planRequest, /请先探索代码/);
   controller.planSteps = [{ step: 1, text: 'Fix it', completed: false }];
   nextReply = 'Plan:\n1. Private worker notes\n2. Another internal action';
   await withSchedulerPublication(publish, () => session.prompt('Handle a status update.'));

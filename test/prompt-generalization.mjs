@@ -32,6 +32,11 @@ try {
   const [defaultPrompt] = buildMetaAgentAppendPrompt();
   const [, firstSection] = defaultPrompt.split(/\n\d+\. /);
   assert.match(firstSection, /Answer questions directly.*asked to discuss or plan.*within that scope/i);
+  assert.match(firstSection, /Delegate implementation, reproduction, test runs and multi-step investigation, including bug root-cause analysis, to Workers by default/);
+  assert.match(firstSection, /Read only the docs, skills and task status needed to scope a dispatch/);
+  assert.match(firstSection, /Leave source-code searches and reads for bug diagnosis to Workers/);
+  assert.match(firstSection, /Review the Worker's delivered diff and evidence during acceptance/);
+  assert.doesNotMatch(firstSection, /Use targeted reads when current facts matter/);
   assert.doesNotMatch(defaultPrompt, /three targeted read-only tool calls|three minutes/);
   assert.match(defaultPrompt, /Dispatch a Worker directly when a clear brief lets one Worker execute, verify and deliver the task/);
   assert.match(defaultPrompt, /Give work to an Expert Friend.*continued judgment, repeated rounds of Worker coordination/);
