@@ -592,10 +592,12 @@
   white-space: nowrap;
 }
 
-/* 打开入口给任意状态留同一段宽度，行内名称保持稳定。 */
+/* 内容自然撑开胶囊；名称占据剩余空间，使右缘始终贴住行尾。 */
 .agent-notify-chat {
-  flex: 0 0 min(50%, 7.25em);
+  position: relative;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: min(50%, 88px);
   display: grid;
   align-items: center;
   height: var(--ws-count);
@@ -609,19 +611,23 @@
   font-size: var(--font-caption);
 }
 
-.agent-notify-chat.is-open {
-  flex-basis: auto;
+/* 悬停缩短文案时保留进入前的命中范围，避免胶囊从指针下缩走后反复切换。 */
+.agent-notify-chat.is-status-hovered::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: var(--agent-notify-hover-hit-width, 100%);
 }
 
 .agent-notify-chat > .agent-notify-chat-pill {
   justify-content: center;
   min-width: 0;
-  max-width: none;
+  max-width: 100%;
 }
 
 .agent-notify-chat:not(.is-open) > .agent-notify-chat-pill {
   gap: 2px;
-  padding-inline: 4px;
 }
 
 .agent-notify-chat-pill > svg {

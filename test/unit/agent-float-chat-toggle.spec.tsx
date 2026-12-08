@@ -158,6 +158,27 @@ describe('AgentFloat 气泡开合钮', () => {
     expect(chat.textContent).toBe('等你回答');
   });
 
+  it('触控指针和键盘焦点保留实时状态，只有鼠标悬停切换', async () => {
+    seedWorkspaces();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+    const [chat] = chatButtons();
+    chat.getBoundingClientRect = () => ({ width: 88 }) as DOMRect;
+    emitAlphaBubble('thinking', '处理中…');
+    fireEvent.pointerEnter(chat, { pointerType: 'touch' });
+    fireEvent.focus(chat);
+    expect(chat.textContent).toBe('处理中…');
+    fireEvent.pointerLeave(chat, { pointerType: 'touch' });
+    fireEvent.pointerEnter(chat, { pointerType: 'mouse' });
+    expect(chat.textContent).toBe('对话');
+    expect(chat.classList.contains('is-status-hovered')).toBe(true);
+    expect(chat.style.getPropertyValue('--agent-notify-hover-hit-width')).toBe('88px');
+    fireEvent.pointerLeave(chat, { pointerType: 'mouse' });
+    expect(chat.textContent).toBe('处理中…');
+    expect(chat.classList.contains('is-status-hovered')).toBe(false);
+    expect(chat.style.getPropertyValue('--agent-notify-hover-hit-width')).toBe('');
+  });
+
   it('④ 展开后名称仍在，悬停和点击保留「收起」语义', async () => {
     seedWorkspaces();
     const user = userEvent.setup();

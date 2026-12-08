@@ -221,14 +221,21 @@ function WorkspaceNotifyBubble({
         </button>
         <button
           type="button"
-          className={`agent-notify-chat${panelOpen ? ' is-open' : ''}${replyUnread ? ' has-reply-unread' : ''}`}
+          className={`agent-notify-chat${panelOpen ? ' is-open' : ''}${chatHovered && status ? ' is-status-hovered' : ''}${replyUnread ? ' has-reply-unread' : ''}`}
           disabled={switching}
           aria-label={visibleStatus ? `${chatAction} · ${visibleStatus.text}` : undefined}
           aria-expanded={panelOpen}
           onPointerEnter={event => {
-            if (event.pointerType === 'mouse') setChatHovered(true);
+            if (event.pointerType === 'mouse') {
+              // The visible pill shrinks on hover; retain its original hit area until the mouse leaves.
+              event.currentTarget.style.setProperty('--agent-notify-hover-hit-width', `${event.currentTarget.getBoundingClientRect().width}px`);
+              setChatHovered(true);
+            }
           }}
-          onPointerLeave={() => setChatHovered(false)}
+          onPointerLeave={event => {
+            event.currentTarget.style.removeProperty('--agent-notify-hover-hit-width');
+            setChatHovered(false);
+          }}
           onClick={(e) => {
             e.stopPropagation();
             onOpenChat();
