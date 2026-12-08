@@ -17,6 +17,7 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
+import { inspect } from 'node:util';
 import { codexWorktreeFixture, fixtureGit } from './helpers/codex-worktree.mjs';
 import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
 import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
@@ -397,6 +398,7 @@ async function testSessionEventWriteFault(check) {
   const { OrchestratorEventPump, bindOrchestratorEventPump } = require(path.join(root, 'src/main/orchestrator/events.ts'));
   const { FileSessionManager } = require(path.join(root, 'src/main/runtimeKernel/sessionManager.ts'));
   const { SessionEventLog } = require(path.join(root, 'src/main/runtimeKernel/sessionEventLog.ts'));
+  const { pendingEventWriteFlush } = require(path.join(root, 'src/main/agentSession/host/eventWriteFault.ts'));
   const { boardStatusOfSession } = require(path.join(root, 'src/shared/boardStatus.ts'));
   const { formatResumeBrief } = require(path.join(root, 'src/shared/interruptSnapshot.ts'));
   const { attachMailboxWakes } = require(path.join(root, 'src/main/messages/wake.ts'));
@@ -482,6 +484,7 @@ async function testSessionEventWriteFault(check) {
   const err = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', errno: -28 });
   let exhaust = false;
   let registryUnavailable, registryHandoffUnavailable, continuationUnavailable, mailboxUnavailable;
+  let heldReplayIndex;
   fs.openSync = (file, flags, mode) => {
     if (mailboxUnavailable && flags === 'wx' && String(file).startsWith(`${path.join(tmp, 'agent-messages')}${path.sep}`)) throw err;
     return originalOpenSync(file, flags, mode);
@@ -496,6 +499,11 @@ async function testSessionEventWriteFault(check) {
   };
   fs.promises.writeFile = async (file, data, options) => {
     rejectRegistry(file, data);
+    const replay = heldReplayIndex;
+    if (replay && String(file).startsWith(`${eventFile}.index.json.`) && fs.readFileSync(eventFile, 'utf8').includes(replay.delta)) {
+      replay.reached = true;
+      await replay.resume.promise;
+    }
     return originalWrite(file, data, options);
   };
   fs.promises.appendFile = async (file, data, options) => {
@@ -703,6 +711,7 @@ async function testSessionEventWriteFault(check) {
         if (closingCase) {
           const closing = host.close(source.id);
           void closing.catch(() => {});
+          let timedOutWait;
           try {
             assert.equal(host.entries.get(source.id), entry, 'close owns the entry until its retained tail is saved');
             if (closeTimeout) {
@@ -711,17 +720,31 @@ async function testSessionEventWriteFault(check) {
               await assert.rejects(closing, /Timed out waiting for GUI session history/);
               assert.equal(host.entries.get(source.id), entry);
               assert.equal(snapshot().eventWriteFault, undefined);
+              timedOutWait = pendingEventWriteFlush(entry);
+              assert.ok(timedOutWait, 'the timed-out wait remains registered while the write is held');
+              heldReplayIndex = { delta, reached: false, resume: Promise.withResolvers() };
             }
           } finally {
             releaseWrite();
           }
           if (closeTimeout) {
-            await waitUntil('late write after close timed out', () => fs.readFileSync(eventFile, 'utf8').includes(delta));
+            try {
+              await waitUntil('readable replayed delta while the offset index is held', () => heldReplayIndex.reached);
+              assert.equal(writer.pendingBytesCount, 0, 'the tail has been committed before the index write');
+              assert.equal(pendingEventWriteFlush(entry), timedOutWait, 'the readable tail does not settle the drain');
+            } finally {
+              heldReplayIndex.resume.resolve();
+              heldReplayIndex = undefined;
+            }
+            await waitUntil('complete GUI history drain after close timed out', () => !pendingEventWriteFlush(entry));
             await host.close(source.id);
           } else await closing;
           assert.equal(host.entries.has(source.id), false);
           assert.equal(state.closes, 1);
           assert.deepEqual(fs.readFileSync(eventFile).subarray(0, prefix.length), prefix);
+          const savedDeltas = new SessionEventLog(guiRoot, source.id).readAllSync().filter(event => event.type === 'gui-session.delta');
+          assert.deepEqual(savedDeltas.map(event => event.payload.delta), ['已落盘前缀', delta]);
+          assert.ok(savedDeltas[1].seq > heldSeq, 'the replayed delta follows the original held batch');
           assert.equal(new GuiSessionStore(tmp, () => true).loadSnapshot(source.id).messages.at(-1).parts.at(-1).text, delta);
           console.log(`    close${closeTimeout ? ' after timeout and retry' : ''} retained the entry and wrote the rejected delta before releasing the writer`);
           return;
@@ -1056,6 +1079,7 @@ async function testSessionEventWriteFault(check) {
         console.log(`    ledger deltas=${deltas.join(' | ')} duplicates=0`);
       }
     } finally {
+      heldReplayIndex?.resume.resolve();
       exhaust = false;
       registryUnavailable = registryHandoffUnavailable = continuationUnavailable = mailboxUnavailable = false;
       blockWrite = false;
@@ -4922,7 +4946,8 @@ for (const [name, fn] of selected) {
   } catch (e) {
     failed += 1;
     console.error(`  FAIL ${name}`);
-    console.error(`    ${e.stack?.split('\n').slice(0, 6).join('\n    ')}`);
+    if (e instanceof SuppressedError) console.error(inspect(e, { showHidden: true, depth: 8 }));
+    else console.error(`    ${e.stack?.split('\n').slice(0, 6).join('\n    ')}`);
   }
 }
 if (failed > 0) {
