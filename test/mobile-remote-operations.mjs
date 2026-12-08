@@ -590,6 +590,74 @@ test('turn errors and manual stops survive large hidden activity and preserve or
   assert.ok((await read()).some(part => part.kind === 'notice' && part.tone === 'error' && part.text === assistant.error));
 });
 
+test('transcript limits retain one redacted failure and one stop with the truncation notice', async t => {
+  const envKey = 'MUSTER_MOBILE_TEST_OUTCOME_SECRET';
+  const previous = process.env[envKey];
+  const secret = 'synthetic-mobile-transcript-outcome-credential';
+  process.env[envKey] = secret;
+  t.after(() => {
+    if (previous === undefined) delete process.env[envKey];
+    else process.env[envKey] = previous;
+  });
+  const { guiMessages, dispatch } = fixtures();
+  const assistant = guiMessages.at(-1);
+  const body = '保留的回复正文。';
+  assistant.error = `Model failed: ${secret} ${'trace '.repeat(300)}`;
+  assistant.aborted = true;
+
+  for (const reasoning of [
+    Array.from({ length: 48 }, () => 'Large reasoning segment '.repeat(300)),
+    Array.from({ length: 100 }, () => 'Short reasoning segment'),
+  ]) {
+    assistant.parts = [{ kind: 'text', text: body },
+      ...reasoning.map(text => ({ kind: 'thinking', text }))];
+    const { messages } = success(await dispatch({ id: 'outcome-limits', type: 'thread', target: guiWorker }), 'thread');
+    const message = messages.find(row => row.id === assistant.id);
+    const parts = message.parts;
+    assert.ok(message.text.startsWith(body), 'the v1 text fallback retains the reply');
+    assert.deepEqual(parts.filter(part => part.kind === 'text'), [{ kind: 'text', text: body }]);
+    const failure = parts.filter(part => part.kind === 'notice' && part.tone === 'error');
+    const stopped = parts.filter(part => part.kind === 'notice' && part.outcome === 'stopped');
+    assert.equal(failure.length, 1, 'one failure notice');
+    assert.equal(stopped.length, 1, 'one stop notice');
+    assert.ok(!JSON.stringify(message).includes(secret), 'the error never exposes the synthetic diagnostic credential');
+    assert.match(failure[0].text, /^Model failed: \[REDACTED\]/);
+    assert.equal(failure[0].text.slice(-1), '…');
+    assert.equal(failure[0].text.slice(0, -1).length, 1_000, 'the error retains at most 1,000 content characters');
+    const truncated = parts.filter(part => part.kind === 'notice' && part.tone === 'info' && !part.outcome);
+    assert.equal(truncated.length, 1, 'one transcript truncation notice');
+    assert.match(truncated[0].text, /部分会话内容可在桌面工作台查看。|Open the desktop workbench to view the rest of this message\./);
+    assert.ok(JSON.stringify(parts).length <= 96 * 1024 + 512);
+    if (reasoning.length > 96) {
+      assert.equal(parts.filter(part => part.kind === 'text' || part.kind === 'thinking').length, 96, 'the ordinary segment limit');
+    }
+  }
+});
+
+test('transcript budget reserves room for long failure and stop notices', async () => {
+  const { guiMessages, dispatch } = fixtures();
+  const assistant = guiMessages.at(-1);
+  assistant.approval = undefined;
+  assistant.error = `Model failed: ${'diagnostic '.repeat(110)}`;
+  assistant.aborted = true;
+  // The last segment fits without the outcome reservation, but its inclusion
+  // together with the clipped failure and stop would exceed the allowed budget.
+  assistant.parts = [
+    { kind: 'text', text: 'Reply.' },
+    ...Array.from({ length: 16 }, () => ({ kind: 'thinking', text: 'x'.repeat(6_000) })),
+    { kind: 'thinking', text: 'y'.repeat(1_700) }
+  ];
+
+  const { messages } = success(await dispatch({ id: 'outcome-budget', type: 'thread', target: guiWorker }), 'thread');
+  const parts = messages.find(row => row.id === assistant.id).parts;
+  const size = JSON.stringify(parts).length;
+  assert.ok(size <= 96 * 1024 + 512, `transcript with outcomes exceeds the budget: ${size}`);
+  assert.equal(parts.filter(part => part.kind === 'thinking').length, 16, 'the final segment yields to the reserved outcomes');
+  assert.equal(parts.filter(part => part.kind === 'notice' && part.tone === 'error').length, 1);
+  assert.equal(parts.filter(part => part.kind === 'notice' && part.outcome === 'stopped').length, 1);
+  assert.equal(parts.filter(part => part.kind === 'notice' && part.tone === 'info' && !part.outcome).length, 1);
+});
+
 test('the latest page rechecks Worker visibility after the async catalog read', async () => {
   const { ctx, dispatch } = fixtures();
   let finishCatalog;
