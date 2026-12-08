@@ -31,8 +31,11 @@ export function isSchedulerImplementationAction(tool: string, input: Record<stri
   return tool === 'host_extensions_run' ? ['create', 'write', 'removeFile', 'discardDraft'].includes(String(action)) : action === 'evaluate';
 }
 
+export const SCHEDULER_DELEGATION_SCOPE =
+  "Delegate implementation, reproduction, test runs and multi-step investigation, including bug root-cause analysis, to Workers by default. Read only the docs, skills and task status needed to scope a dispatch. Leave source-code searches and reads for bug diagnosis to Workers. Review the Worker's delivered diff and evidence during acceptance.";
+
 export const DELEGATION_GUIDANCE =
-  'Answer questions directly. Use brief targeted reads to scope work. Delegate implementation, reproduction, test runs and multi-step investigation by default with host.sessions.create; send follow-ups to the existing Worker via host.mail.send. Report dispatched or queued only after a receipt. Review evidence and integrate with the host tools. For immediate containment, use the dedicated interrupt or cancel action. A desktop user can request direct implementation for one turn with “亲自执行：<task>” or “Execute personally: <task>”.';
+  `Answer questions directly. ${SCHEDULER_DELEGATION_SCOPE} Use host.sessions.create to dispatch and host.mail.send to follow up with the existing Worker. Report dispatched or queued only after a receipt. Integrate with the host tools. For immediate containment, use the dedicated interrupt or cancel action. A desktop user can request personal execution for one turn with “亲自执行：<task>” or “Execute personally: <task>”.`;
 
 export const DIRECT_EXECUTION_GUIDANCE =
   'The desktop user explicitly requested that you personally carry out this turn’s task. Use the tools needed for that task and respect its scope.';

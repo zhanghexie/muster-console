@@ -25,23 +25,27 @@ import { DELEGATION_GUIDANCE, DIRECT_EXECUTION_GUIDANCE, isSchedulerImplementati
 /** plan 模式直接禁用的工具（ask 同样禁用；bash 保留但走只读白名单） */
 const READONLY_DISABLED_TOOLS = new Set(['edit', 'write']);
 
-const PLAN_CONTEXT = `[PLAN MODE ACTIVE]
-你正处于计划模式——只读探索，用于安全地分析代码。
+const planContext = (role: 'worker' | 'scheduler') => `[PLAN MODE ACTIVE]
+${role === 'scheduler' ? '你正处于计划模式，仅做只读规划。' : '你正处于计划模式——只读探索，用于安全地分析代码。'}
 限制：
 - 内置 edit / write 工具已禁用
 - bash 仅允许只读命令（查看/搜索类）
-请先探索代码，然后输出一份带编号的详细计划，格式：
+${role === 'scheduler'
+  ? '规划需要源码排查时，派 Worker 做只读取证。请依据现有事实和 Worker 提供的证据'
+  : '请先探索代码，然后'}输出一份带编号的详细计划，格式：
 Plan:
 1. 第一步……
 2. 第二步……
 不要尝试做任何修改，只描述你将怎么做。如需澄清可以提问。
 用户可能对计划提出修改意见：收到反馈后输出修订后的完整计划（同格式，不要只回差异）。`;
 
-const ASK_CONTEXT = `[READ-ONLY MODE]
+const askContext = (role: 'worker' | 'scheduler') => `[READ-ONLY MODE]
 用户开启了只读模式：你不允许修改任何东西。
 - 内置 edit / write 工具已禁用
 - bash 仅允许只读命令（查看/搜索类）
-请只做阅读、搜索、分析类工作；如需修改，先向用户说明并获得同意（用户会切换模式后再执行）。`;
+${role === 'scheduler'
+  ? '如需源码排查，派 Worker 做只读取证，再根据证据答复。需要实施时，先向用户说明并获得同意（用户会切换模式后再执行）。'
+  : '请只做阅读、搜索、分析类工作；如需修改，先向用户说明并获得同意（用户会切换模式后再执行）。'}`;
 
 /** pi 扩展 API 的最小结构（与 piProvider 的 PiApi 同风格：宽松类型） */
 interface ModeExtApi {
@@ -234,13 +238,13 @@ export function createModeExtensionFactory(
       if (controller.mode === 'plan' && !controller.executing) {
         if (backgroundTurn) return;
         const result: BeforeAgentStartResult = {
-          message: { customType: 'agent-mode-context', content: PLAN_CONTEXT, display: false }
+          message: { customType: 'agent-mode-context', content: planContext(role), display: false }
         };
         return result;
       }
       if (controller.mode === 'ask') {
         const result: BeforeAgentStartResult = {
-          message: { customType: 'agent-mode-context', content: ASK_CONTEXT, display: false }
+          message: { customType: 'agent-mode-context', content: askContext(role), display: false }
         };
         return result;
       }
