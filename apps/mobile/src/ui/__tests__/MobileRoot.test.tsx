@@ -164,6 +164,29 @@ test('switching to the same session ID on another host never carries over activi
   expect(screen.getByText('处理中…')).toBeOnTheScreen();
 });
 
+test('without live fields an older desktop still shows its receipt, notices and question', () => {
+  const legacy = opened('desk', 'worker', [
+    { id: 'failure', role: 'assistant', text: '', createdAt: updatedAt,
+      parts: [{ kind: 'notice', tone: 'error', text: '桌面请求失败。' }] },
+    { id: 'stop', role: 'assistant', text: '已停止', createdAt: updatedAt + 1,
+      parts: [{ kind: 'notice', tone: 'info', text: '已停止' }] },
+  ]);
+  const data = { ...legacy.data!, phase: 'working' as const };
+  const thread: MobileOpenThread = { ...legacy, data, delivery: 'sent' };
+  const model = makeModel({ thread });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByText('已发出')).toBeOnTheScreen();
+  expect(screen.getByText('桌面请求失败。')).toBeOnTheScreen();
+  expect(screen.getByText('已停止')).toBeOnTheScreen();
+  expect(screen.queryByText('处理中…')).toBeNull();
+
+  const ask: MobileMessage = { id: 'legacy-question', role: 'assistant', text: '', createdAt: updatedAt + 2,
+    question: { id: 'legacy-ask', text: '是否继续？', status: 'pending', options: [{ label: '继续', value: 'yes' }] } };
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...thread, data: { ...data, messages: [...data.messages, ask] } } }} />);
+  expect(screen.getByTestId('question-submit-legacy-ask')).toBeOnTheScreen();
+  expect(screen.queryByText('处理中…')).toBeNull();
+});
+
 test('recent conversations are schedulers, workspaces are grouped by device, and board filters all conversations', () => {
   const model = makeModel();
   render(<MobileRoot model={model} />);

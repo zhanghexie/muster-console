@@ -24,7 +24,6 @@ export const MOBILE_ATTACHMENT_LIMITS: Readonly<MobileAttachmentLimits> = Object
 
 export type MobilePlatform = 'darwin' | 'win32' | 'linux';
 export type MobilePhase = 'working' | 'needs_you' | 'done' | 'error' | 'idle';
-export type MobileTurnState = 'idle' | 'processing' | 'waiting' | 'background';
 
 export interface MobileHost {
   id: string;
@@ -163,16 +162,18 @@ export interface MobileComposer {
   attachments?: MobileAttachmentLimits;
 }
 
+export type MobileTurnState = 'idle' | 'processing' | 'waiting' | 'background';
+
 export interface MobileThread extends MobileConversation {
   type: 'thread';
   messages: MobileMessage[];
   canSend: boolean;
   olderThan?: number;
   composer?: MobileComposer;
-  /** Live scheduler or GUI Worker turn, present only on the latest page from supporting hosts. */
-  turnState?: MobileTurnState;
   /** Digest of the projected latest page. Older history pages omit it. */
   revision?: string;
+  /** Live scheduler or GUI Worker turn, present only on the latest page from supporting hosts. */
+  turnState?: MobileTurnState;
 }
 
 export interface MobileThreadUnchanged {

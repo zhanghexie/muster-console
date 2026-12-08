@@ -1404,6 +1404,47 @@ test('a receipt waits for a fresh live turn, and resume and disconnect invalidat
   client.setForeground(false);
 });
 
+test('a legacy desktop keeps receipts and readable history without reviving an active marker from disk', async () => {
+  jest.useFakeTimers();
+  mockThread.mockResolvedValue({ ...thread, phase: 'working', turnState: 'processing' });
+  const legacyPage: MobileThread = { ...thread, phase: 'working', messages: [
+    { id: 'legacy-error', role: 'assistant', text: '', createdAt: 101,
+      parts: [{ kind: 'notice', tone: 'error', text: '桌面请求失败。' }] },
+    { id: 'legacy-stop', role: 'assistant', text: '已停止', createdAt: 102,
+      parts: [{ kind: 'notice', tone: 'info', text: '已停止' }] },
+  ] };
+  let finishRead!: (value: MobileThread) => void;
+  let head = new Promise<MobileThread>(resolve => { finishRead = resolve; });
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'thread') return head;
+    if (action.type === 'send') return { type: 'receipt' };
+    return snapshot();
+  });
+  const connection = { online: true, close: jest.fn(), request, supportsThreadRevisions: false };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const client = new MobileController();
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().openThread(ref);
+  await jest.advanceTimersByTimeAsync(0);
+
+  const cached = client.getSnapshot().thread;
+  expect(cached?.data).toMatchObject({ phase: 'working', messages: thread.messages });
+  expect(cached?.data).not.toHaveProperty('turnState');
+  expect(cached?.turnState).toBeUndefined();
+
+  finishRead(legacyPage);
+  head = Promise.resolve(legacyPage);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.data?.messages).toEqual(legacyPage.messages);
+  expect(client.getSnapshot().thread?.turnState).toBeUndefined();
+  await client.getSnapshot().send(ref, '请重试');
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(client.getSnapshot().thread).toMatchObject({ delivery: 'sent', turnState: undefined });
+  expect(request).toHaveBeenCalledWith({ type: 'thread', target: active.target });
+  client.setForeground(false);
+});
+
 test('a rejected history backfill cannot advance the negotiated latest revision', async () => {
   jest.useFakeTimers();
   mockThread.mockResolvedValue(undefined);

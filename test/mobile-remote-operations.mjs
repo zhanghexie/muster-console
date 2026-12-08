@@ -18,6 +18,9 @@ let attachmentDir;
 let messagingTurnIdentity;
 let userDataStorage;
 let imageChunkBytes;
+let mobileProtocolVersion;
+let MobileFrameReader;
+let packMobileFrames;
 let parseMobileRequest;
 const attachmentHost = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-mobile-files-'));
 const workerDirectory = path.join(attachmentHost, 'out', 'main', 'attachments');
@@ -63,8 +66,8 @@ try {
   ({ attachmentDir } = require('../src/main/attachments/service.ts'));
   ({ messagingTurnIdentity } = require('../src/main/messaging/sessionAuthority.ts'));
   ({ userDataStorage } = require('../src/main/runtimeKernel/storageRootResolver.ts'));
-  ({ MOBILE_IMAGE_CHUNK_BYTES: imageChunkBytes } = require('../packages/mobile-protocol/index.ts'));
-  ({ parseMobileRequest } = require('../packages/mobile-protocol/wire.ts'));
+  ({ MOBILE_IMAGE_CHUNK_BYTES: imageChunkBytes, MOBILE_PROTOCOL_VERSION: mobileProtocolVersion } = require('../packages/mobile-protocol/index.ts'));
+  ({ MobileFrameReader, packMobileFrames, parseMobileRequest } = require('../packages/mobile-protocol/wire.ts'));
 } finally {
   Module._load = originalLoad;
   if (previousExtension) require.extensions['.ts'] = previousExtension;
@@ -496,13 +499,58 @@ test('live turn revisions use the desktop round, wait and background signals ins
   ]) assert.equal('turnState' in payload, false);
 });
 
-test('turn errors and manual stops survive a large hidden tool and reasoning transcript', async () => {
+test('a legacy phone can send and read the existing v1 message and notice fields on a new desktop', async () => {
+  const { guiMessages, dispatch } = fixtures();
+  const legacyInput = '旧手机版发送的正文';
+  assert.equal(mobileProtocolVersion, 1);
+  async function request(action) {
+    const parsed = parseMobileRequest(action);
+    assert.ok(parsed);
+    const response = { id: parsed.id, ...await dispatch(parsed) };
+    const reader = new MobileFrameReader();
+    const frames = packMobileFrames(response);
+    const decoded = frames.map(frame => reader.read(frame)).at(-1);
+    assert.equal(decoded.kind, 'complete');
+    assert.equal(decoded.value.id, action.id);
+    return decoded.value;
+  }
+  assert.deepEqual(await request({ id: 'legacy-send', type: 'send', target: guiWorker, text: legacyInput }),
+    { id: 'legacy-send', ok: true, data: { type: 'receipt' } });
+  guiMessages.push({ id: 'legacy-stopped', role: 'assistant', ts: 210, parts: [], aborted: true });
+
+  // Old callers request a latest page and consume its previous envelope and message fields.
+  const payload = success(await request({ id: 'legacy-read', type: 'thread', target: guiWorker }), 'thread');
+  assert.equal(payload.turnState, 'idle');
+  const { target, title, phase, canSend, messages } = payload;
+  assert.deepEqual({ target, title, phase, canSend }, { target: guiWorker, title: 'Review', phase: 'needs_you', canSend: true });
+  assert.ok(messages.some(({ role, text }) => role === 'user' && text === legacyInput));
+  const { role, text, parts } = messages.find(message => message.id === 'legacy-stopped');
+  const notice = parts.find(part => part.kind === 'notice');
+  assert.equal(notice.outcome, 'stopped');
+  assert.deepEqual({ role, text, notice: { kind: notice.kind, tone: notice.tone, text: notice.text } },
+    { role: 'assistant', text: '已停止', notice: { kind: 'notice', tone: 'info', text: '已停止' } });
+});
+
+test('turn errors and manual stops survive large hidden activity and preserve ordinary messages', async () => {
   const { guiMessages, dispatch } = fixtures();
   const assistant = guiMessages.at(-1);
-  assistant.parts = Array.from({ length: 48 }, (_, index) => ({ kind: 'thinking', text: (`segment ${index} `).repeat(650) }));
+  const body = '已完成此前的检查。';
+  const user = '检查构建结果。';
+  guiMessages.splice(-1, 0, { id: 'normal-user', role: 'user', ts: 100, parts: [{ kind: 'text', text: user }] });
+  assistant.parts = [
+    { kind: 'text', text: body },
+    ...Array.from({ length: 48 }, (_, index) => ({ kind: 'thinking', text: (`segment ${index} `).repeat(650) }))
+  ];
   assistant.aborted = true;
-  const read = async () => success(await dispatch({ id: 'terminal-notice', type: 'thread', target: guiWorker }), 'thread')
-    .messages.find(message => message.id === assistant.id).parts;
+  const read = async () => {
+    const { messages, turnState } = success(await dispatch({ id: 'terminal-notice', type: 'thread', target: guiWorker }), 'thread');
+    assert.equal(turnState, 'idle');
+    assert.equal(messages.find(message => message.id === 'normal-user')?.text, user);
+    const parts = messages.find(message => message.id === assistant.id).parts;
+    assert.deepEqual(parts.filter(part => part.kind === 'text'), [{ kind: 'text', text: body }]);
+    assert.ok(JSON.stringify(parts).length <= 96 * 1024 + 512);
+    return parts;
+  };
   assert.ok((await read()).some(part => part.kind === 'notice' && part.outcome === 'stopped'));
   assistant.aborted = false;
   assistant.error = 'The model request failed.';
