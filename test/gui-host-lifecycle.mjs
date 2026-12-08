@@ -400,9 +400,9 @@ async function testSessionEventWriteFault(check) {
   const { formatResumeBrief } = require(path.join(root, 'src/shared/interruptSnapshot.ts'));
   const { attachMailboxWakes } = require(path.join(root, 'src/main/messages/wake.ts'));
   const { readAgentLedgerFor } = require(path.join(root, 'src/main/messages/deliver.ts'));
-  const { readAgentMessageBody, resetMessageStoreChainsForTest, setAgentMessagesUserDataDir } = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
+  const { agentMessagesFilePath, readAgentMessageBody, resetMessageStoreChainsForTest, setAgentMessagesUserDataDir } = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
   const { PersistQueue } = require(path.join(root, 'src/main/persistQueue.ts'));
-  const usesWorktree = ['recover', 'full-volume', 'continuation-storage', 'brief-mail', 'interrupt'].includes(check);
+  const usesWorktree = ['recover', 'full-volume', 'continuation-storage', 'brief-mail', 'interrupt', 'ordinary-recovery'].includes(check);
   const repository = usesWorktree ? path.join(tmp, 'repo') : tmp;
   const taskWorktree = path.join(tmp, 'task-tree');
   const worktree = usesWorktree ? codexWorktreeFixture(repository, taskWorktree, 'root') : {};
@@ -551,6 +551,72 @@ async function testSessionEventWriteFault(check) {
       await waitUntil('running tool', () => entry.assistant.parts.some(p => p.kind === 'tool'));
       await writer.flush('before ENOSPC');
       const prefix = fs.readFileSync(eventFile);
+      if (check === 'ordinary-recovery') {
+        const { chatHost } = require(path.join(root, 'src/main/capabilities/hosts/chat.ts'));
+        const { sessionsHost } = require(path.join(root, 'src/main/capabilities/hosts/sessions.ts'));
+        const interrupt = await chatHost['sessions.interrupt'](ctx, { sessionId: source.id });
+        assert.equal(interrupt.snapshotCaptured, true);
+        assert.equal(snapshot().eventWriteFault, undefined);
+        const captured = ctx.sessions.get(source.id).interruptSnapshot;
+        const expectedBrief = formatResumeBrief({ sessionName: source.name, snapshot: captured });
+        assert.match(expectedBrief, /已落盘前缀/);
+        assert.match(expectedBrief, /baseline\.txt/);
+        ctx.sessions.flushPersist();
+        await registry.flush();
+
+        mailboxUnavailable = true;
+        const continuationId = await sessionsHost['sessions.recoverInterrupted'](ctx, { sessionId: source.id }).then(receipt => {
+          assert.equal(receipt.ok, true);
+          assert.equal(receipt.state, 'awaiting-brief');
+          assert.equal(receipt.messageStored, false);
+          assert.match(receipt.error, /ENOSPC/);
+          return receipt.session.id; // Deliberately lose the brief and key.
+        });
+        const savedAtReply = readSaved();
+        // Let a legacy delayed write settle as well, so the reload proves
+        // whether a completed recovery can recover its original brief.
+        ctx.sessions.flushPersist();
+        await registry.flush();
+        const reloaded = new SessionsService(ctx.store, ctx.pty, ctx.config, () => null, { push() {} }, { report() {} },
+          { get: id => ({ id, surface: 'chat', enabled: true }) });
+        fixture.defer(() => reloaded.stopMonitoring());
+        fixture.defer(() => reloaded.cancelPersist());
+        const recoveredCtx = { ...ctx, sessions: reloaded };
+        const key = `recovery-brief:${continuationId}`;
+        const expected = { sessionId: continuationId, brief: expectedBrief, idempotencyKey: key };
+        const retry = await sessionsHost['sessions.recoverInterrupted'](recoveredCtx, { sessionId: source.id });
+        assert.equal(retry.ok, false);
+        assert.deepEqual({ sessionId: retry.sessionId, brief: retry.brief, idempotencyKey: retry.idempotencyKey }, expected);
+        for (const id of [source.id, continuationId]) assert.deepEqual(observeSessions(recoveredCtx, { sessionId: id }).recoveryBrief, expected);
+        assert.equal(savedAtReply.find(row => row.id === source.id).interruptSnapshot, undefined);
+        const savedContinuation = savedAtReply.find(row => row.id === continuationId);
+        assert.equal(savedContinuation.worktreePath, taskWorktree);
+        assert.equal(savedContinuation.meta.recoveryBriefText, expectedBrief);
+        assert.equal(savedContinuation.meta.recoveryBriefKey, key);
+        assert.equal(reloaded.get(source.id).worktreePath, undefined);
+        const projected = reloaded.list().find(row => row.id === continuationId);
+        assert.equal(Object.hasOwn(projected.meta, 'recoveryBriefText'), false);
+        assert.equal(Object.hasOwn(projected.meta, 'recoveryBriefKey'), false);
+
+        const letters = () => readAgentLedgerFor(recoveredCtx, workspace.id).messages.filter(mail => mail.to === continuationId);
+        assert.deepEqual(letters(), []);
+        await stopWakes();
+        mailboxUnavailable = false;
+        const send = () => sessionsHost['sessions.message'](recoveredCtx, {
+          to: retry.sessionId, text: retry.brief, idempotencyKey: retry.idempotencyKey
+        });
+        const [first, second] = await Promise.all([send(), send()]);
+        assert.equal(first.receipt, 'stored');
+        assert.equal(second.messageId, first.messageId);
+        assert.equal(fs.readFileSync(agentMessagesFilePath(workspace.id)).subarray(0, 16).toString(), 'SQLite format 3\0');
+        assert.equal(letters().length, 1);
+        assert.equal(readAgentMessageBody(tmp, workspace.id, letters()[0]), expectedBrief);
+        assert.equal(state.sends.length, 1);
+        console.log('    ordinary interrupt: successor, ownership, brief and key already committed at receipt');
+        console.log('    discarded receipt + disk reload: observe(source and successor) and recover returned the same full brief and key');
+        console.log('    SQLite: two same-key sends saved one full letter; both brief fields absent from the ordinary list');
+        return;
+      }
       if (check === 'slow') {
         state.queue.push({ type: 'text-delta', delta: 'slow-but-healthy' });
         await waitUntil('large write awaiting flush', () => entry.assistant?.parts.at(-1)?.text === 'slow-but-healthy');
@@ -4567,6 +4633,7 @@ async function testBackgroundSessionCloseBarrier() {
 }
 
 const tests = [
+  ['ordinary interrupt recovery keeps its brief after a lost receipt', () => testSessionEventWriteFault('ordinary-recovery')],
   ...['status', 'scheduler', 'stall', 'recover', 'full-volume', 'continuation-storage', 'brief-mail', 'backlog', 'slow', 'interrupt', 'overflow', 'progress'].map(check =>
     [`GUI event write fault: ${check}`, () => testSessionEventWriteFault(check)]),
   ['workbench remote binding uses an existing GUI turn and queues desktop interjections', testWorkbenchRemoteExistingGuiTurn],

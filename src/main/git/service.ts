@@ -6,7 +6,8 @@ import type { GitOperationScope } from '../../shared/gitOperations';
 import type { IntegrationRepositoryRefs } from './approvedIntegration';
 import { type SimpleGit, type StatusResult, type PushResult } from 'simple-git';
 import type { ConfigManager } from '../config';
-import { assertWorktreeDiskSpace, type WorktreeReclaimCandidate } from './worktreeDiskSpace';
+import { assertWorktreeDiskSpace, WorktreeDiskSpaceError } from './worktreeDiskSpace';
+import type { WorktreeReclaimCandidate } from '../../shared/worktreeStoragePolicy';
 import type {
   GitActionResult,
   GitAddRepoResult,
@@ -1711,7 +1712,9 @@ export class GitService {
           retained = (cleanupError as NodeJS.ErrnoException).code !== 'ENOENT';
         }
       }
-      return { ok: false, message: gitErrMessage(err) + (retained ? `；创建失败后目录已保留，请检查：${dir}` : '') };
+      const diagnostic = err instanceof WorktreeDiskSpaceError ? err.message : gitErrMessage(err);
+      return { ok: false, message: diagnostic + (retained ? `；创建失败后目录已保留，请检查：${dir}` : ''),
+        ...(err instanceof WorktreeDiskSpaceError ? { diskSpace: err.diskSpace } : {}) };
     }
 
     let provisionMsg = '';
@@ -1975,15 +1978,16 @@ export class GitService {
     });
     if (!nested.ok) {
       // 整组回滚：嵌套已建部分在 addNestedWorktrees 内自清；这里回收容器根与主分支
-      if (nested.rollbackIncomplete) return { ok: false, message: nested.message + '；' + res.path };
+      const diskSpace = nested.diskSpace ? { diskSpace: nested.diskSpace } : {};
+      if (nested.rollbackIncomplete) return { ok: false, message: nested.message + '；' + res.path, ...diskSpace };
       const removed = await this.worktreeRemove(res.path, { force: true });
-      if (!removed.ok) return { ok: false, message: [nested.message, removed.message, res.path].join('；') };
+      if (!removed.ok) return { ok: false, message: [nested.message, removed.message, res.path].join('；'), ...diskSpace };
       const branch = res.branch ?? sessionWorktreeBranch(sessionId);
       const del = await this.deleteMergedBranch(root, branch, res.baseBranch);
       if (!del.ok) {
         console.warn('[git] 建组回滚删主分支失败（残留可手动清理）', branch, del.message);
       }
-      return { ok: false, message: nested.message };
+      return { ok: false, message: nested.message, ...diskSpace };
     }
     const message = provisionCommands?.length ? await this.runWorktreeProvision(res.path, provisionCommands) : '';
     return { ...res, repos: nested.repos, ...skipped, ...(message ? { message } : {}) };
@@ -2024,10 +2028,11 @@ export class GitService {
       prepared: plan.nested, beforeCreate: async () => { await beforeCreate?.(); await assertPreparedWorktreeGroupCurrent(plan); },
       checkDiskSpace: destination => this.checkWorktreeDiskSpace(destination) });
     if (!nested.ok) {
-      if (nested.rollbackIncomplete) return { ok: false, message: `${nested.message}；${res.path}`,
+      const diskSpace = nested.diskSpace ? { diskSpace: nested.diskSpace } : {};
+      if (nested.rollbackIncomplete) return { ok: false, message: `${nested.message}；${res.path}`, ...diskSpace,
         creationResiduals: [...(nested.creationResiduals ?? []), { path: res.path, mainRepo: plan.main.mainRepo, branch: plan.branch, treeRemoved: false, message: 'dependent child was retained' }] };
       const creationResiduals = await rollbackPreparedTrees([{ repo: plan.main, path: res.path, branch: plan.branch }]);
-      return { ok: false, message: nested.message, ...(creationResiduals.length ? { creationResiduals } : {}) };
+      return { ok: false, message: nested.message, ...diskSpace, ...(creationResiduals.length ? { creationResiduals } : {}) };
     }
     return { ...res, repos: nested.repos };
   }

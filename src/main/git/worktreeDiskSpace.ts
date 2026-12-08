@@ -1,9 +1,13 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { t } from '../../shared/i18n';
-import { BYTES_PER_GIB, DEFAULT_WORKTREE_MIN_FREE_GIB } from '../../shared/worktreeStoragePolicy';
+import { BYTES_PER_GIB, DEFAULT_WORKTREE_MIN_FREE_GIB, type WorktreeDiskSpaceReport, type WorktreeReclaimCandidate } from '../../shared/worktreeStoragePolicy';
 
-export type WorktreeReclaimCandidate = { name: string; paths: string[] };
+export class WorktreeDiskSpaceError extends Error {
+  constructor(message: string, readonly diskSpace: WorktreeDiskSpaceReport) {
+    super(message);
+  }
+}
 
 /** Resolve the real volume even before the configured storage directory exists. */
 async function destinationVolume(destination: string): Promise<{ available: bigint; device: number }> {
@@ -50,12 +54,14 @@ export async function assertWorktreeDiskSpace(
     candidates = await listCandidates?.(volume.device) ?? [];
   } catch (error) {
     console.warn('[worktree] unable to list reclaim candidates', destination, error);
-    throw new Error(`${shortage}\n${t('可回收任务树暂无法核验，请在「本机存储」手动扫描。')}`);
+    const message = `${shortage}\n${t('可回收任务树暂无法核验，请在「本机存储」手动扫描。')}`;
+    throw new WorktreeDiskSpaceError(message, { error: message, candidates: [] });
   }
   const details = candidates.length
     ? t('同卷可回收的已合入任务树（最多显示 8 项）：\n{{trees}}', {
       trees: candidates.map(candidate => `${candidate.name} — ${candidate.paths.join(' · ')}`).join('\n')
     })
     : t('本次检查未找到同卷可安全回收的已合入任务树。');
-  throw new Error(`${shortage}\n${details}`);
+  const message = `${shortage}\n${details}`;
+  throw new WorktreeDiskSpaceError(message, { error: candidates.length ? shortage : message, candidates });
 }

@@ -227,11 +227,15 @@ const cases = {
     const task = setup('default-denies');
     delete task.cfg.worktreeMinFreeGiB;
     const candidate = path.join(fixture, 'merged-archived-tree');
-    task.service.setWorktreeReclaimCandidateReader(async () => [{ name: 'Archived merge', paths: [candidate] }]);
+    const archived = { sessionId: 'archived-merge', name: 'Archived merge', paths: [candidate] };
+    task.service.setWorktreeReclaimCandidateReader(async () => [archived]);
     const result = await atAvailableGiB(1.75, () => task.create('denied-worker'));
     assert.equal(result.ok, false, 'the default must reject before git worktree add below 2 GiB');
     assert.match(result.message, /可用 1\.75 GiB，至少需要 2 GiB/);
     assert.ok(result.message.includes(candidate), 'the refusal names the reclaimable tree');
+    assert.deepEqual(result.diskSpace?.candidates, [archived], 'the unmodified candidate survives task group rollback');
+    assert.match(result.diskSpace.error, /可用 1\.75 GiB，至少需要 2 GiB/);
+    assert.ok(!result.diskSpace.error.includes(candidate), 'candidate paths are separate from the visible summary');
     assert.equal(fs.existsSync(task.storage), false);
     assert.equal(git(task.main, 'branch', '--list', 'ao/*'), '');
   },
@@ -244,7 +248,7 @@ const cases = {
     task.service.setWorktreeReclaimCandidateReader(async device => {
       assert.equal(device, fs.statSync(task.main).dev, 'probe uses the actual destination volume');
       checked = true;
-      return [{ name: 'Archived merge', paths: [candidate] }];
+      return [{ sessionId: 'archived-merge', name: 'Archived merge', paths: [candidate] }];
     });
     const result = await task.create('disk-worker');
     assert.equal(result.ok, false, 'reject before git worktree add');

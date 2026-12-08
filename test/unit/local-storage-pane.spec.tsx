@@ -80,6 +80,30 @@ it('waits for an explicit scan and shows the brand loader only while scanning', 
   await act(async () => finish(structuredClone(snapshot)));
 });
 
+it('locates a candidate by session identity after the manual scan and keeps cleanup behind review', async () => {
+  const api = currentApiMock(), user = userEvent.setup();
+  const targetPath = '\\\\storage\\worktrees\\归档 — 任务';
+  const candidate = { id: 'target', sessionId: 'closed-task', workspaceId: 'closed', category: 'worktrees' as const,
+    name: 'Same task', paths: [targetPath], bytes: 4096, partial: false, action: 'worktree' as const };
+  api.override('localStorage.scan', async () => ({
+    ...snapshot, workspaces: [...snapshot.workspaces, { id: 'closed', name: 'Closed workspace' }],
+    items: [...snapshot.items, { ...candidate, id: 'other', sessionId: 'other', paths: ['C:/another'] }, candidate]
+  }));
+  render(<div className="settings-page"><SettingsContent><LocalStoragePane focusWorktreeSessionId="closed-task" /></SettingsContent></div>);
+  expect(api.mockOf('localStorage.scan')).not.toHaveBeenCalled();
+  await beginScan(user);
+  const pathField = await screen.findByRole('textbox', { name: 'Same task · 目录路径' }) as HTMLInputElement;
+  expect(pathField.readOnly).toBe(true);
+  expect(pathField.value).toBe(targetPath);
+  const row = screen.getByRole('button', { name: /Same task/ });
+  expect(row.getAttribute('aria-expanded')).toBe('true');
+  expect(api.mockOf('localStorage.startCleanup')).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('checkbox', { name: '选择 Same task' }));
+  await user.click(screen.getByRole('button', { name: '检查清理影响' }));
+  expect(screen.getByRole('dialog', { name: '确认清理所选项目？' })).toBeTruthy();
+  expect(api.mockOf('localStorage.startCleanup')).not.toHaveBeenCalled();
+});
+
 it('shows a scan failure and retries only after another user action', async () => {
   const api = mount(), user = userEvent.setup();
   api.mockOf('localStorage.scan').mockRejectedValueOnce(new Error('scan failed')).mockResolvedValueOnce(structuredClone(snapshot));

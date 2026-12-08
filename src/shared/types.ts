@@ -1778,6 +1778,7 @@ export interface GitWorktreeAddResult {
   /** 实际作为起点的 ref（新建分支时缺省 HEAD），供溯源/展示 */
   baseBranch?: string;
   message?: string;
+  diskSpace?: import('./worktreeStoragePolicy').WorktreeDiskSpaceReport;
   source?: { mainRepo: string; commonDir: string; };
 }
 

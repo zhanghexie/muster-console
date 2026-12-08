@@ -36,7 +36,7 @@ import { formatNotifyText, isShellProfileId, runtimeSurface } from '../shared/ty
 import { historicalServiceRuntime } from '../shared/retiredServiceRuntimes';
 import { usesTaskWorktreeLifecycle, assertSingleWorktreeGroup, clearSessionWorktreeMetadata, hasCompleteWorktreeIntegration, hasRegisteredWorktreeCleanupIdentity, normalizeSessionWorktrees, sessionWorktreeGroups, transferSessionWorktrees } from '../shared/sessionWorktrees';
 import { cleanupTaskWorktrees } from './git/worktreeTaskCleanup';
-import type { WorktreeReclaimCandidate } from './git/worktreeDiskSpace';
+import type { WorktreeReclaimCandidate } from '../shared/worktreeStoragePolicy';
 import { assertTaskWorktreeOperationIdle, beginTaskWorktreeOperation, taskWorktreeOwnership } from './git/worktreeTaskOperation';
 import { worktreeSessionReferences } from './storage/sessionDependencies';
 import {
@@ -2288,6 +2288,7 @@ export class SessionsService {
     }
     const brief = formatResumeBrief({ sessionName: src.name, snapshot: snap });
     const activate = opts?.activate ?? INTERRUPT_SNAPSHOT_DEFAULTS.resumeSelect;
+    const sourceArchived = src.archived;
     // 不回退到 snap.worktreePath：worktreePath 被清空只发生在树已删除/丢失之后，
     // 快照里的路径必指向不存在（或宿主已不再跟踪）的目录，续作只认会话现存的树。
     const cwd = src.cwd || src.worktreePath;
@@ -2306,9 +2307,10 @@ export class SessionsService {
       configurePermissions: src.configurePermissions,
       cliLaunchOptions: src.cliLaunchOptions ? { ...src.cliLaunchOptions } : undefined,
       isolate: false,
-      // Publish a storage-fault continuation only after its own log and
-      // the ownership transfer have committed.
-      ...(fault ? { hidden: true, activate: false, prepareGuiSession } : { activate }),
+      hidden: true,
+      activate: false,
+      prepareGuiSession,
+      deferLaunch: !fault,
       inheritSourceGuiConfig: this.isChatRuntime(src.runtime)
     });
     const dst = this.sessions.find((x) => x.id === created.id);
@@ -2318,7 +2320,8 @@ export class SessionsService {
       if (!this.sessions.includes(src) || (worktreeOwner && taskWorktreeOwnership(src) !== worktreeOwner)) throw new Error('worktree task ownership changed during continuation');
       if (src.eventWriteFault && (!fault || !canAttemptSessionEventWriteRecovery(src.eventWriteFault)))
         throw new Error(t('会话 {{id}} 暂不能续作。{{guidance}}', { id: sourceId, guidance: sessionEventWriteGuidance(src.eventWriteFault) }));
-      if (fault && (src.archived || src.interruptSnapshot !== snap || !this.sessions.includes(dst) || dst.archived || !dst.hidden))
+      if ((fault && src.archived) || src.archived !== sourceArchived || src.interruptSnapshot !== snap ||
+          !this.sessions.includes(dst) || dst.archived || !dst.hidden)
         throw new Error(t('续作期间会话已变化'));
       if (fault && dst.meta?.launchError) throw new Error(dst.meta.launchError);
     };
@@ -2329,14 +2332,11 @@ export class SessionsService {
           if (row.worktreeGroups?.borrowedFrom === source.id) row.worktreeGroups = { ...row.worktreeGroups, borrowedFrom: target.id };
         }
       }
-      target.meta = { ...target.meta, resumedFrom: source.id };
+      target.meta = { ...target.meta, resumedFrom: source.id,
+        recoveryBriefText: brief, recoveryBriefKey: recoveryBriefIdempotencyKey(target.id) };
+      // Keep the existing persisted lineage field for both kinds of interruption.
+      source.meta = { ...source.meta, eventWriteRecoveredTo: target.id };
       delete source.interruptSnapshot;
-      if (fault) {
-        source.meta = { ...source.meta, eventWriteRecoveredTo: target.id };
-        // Commit the brief with the new owner before attempting its separate mailbox write.
-        target.meta.recoveryBriefText = brief;
-        target.meta.recoveryBriefKey = recoveryBriefIdempotencyKey(target.id);
-      }
       if (source.eventWriteFault && source.eventWriteFault.storage !== 'saved') {
         source.eventWriteFault = { ...source.eventWriteFault, resumedTo: target.id, updatedAt: now };
       } else delete source.eventWriteFault;
@@ -2344,25 +2344,20 @@ export class SessionsService {
     try {
       validateHandoff();
       const now = Date.now();
-      if (fault) {
-        try {
-          await this.persister.flushStrict(validateHandoff, rows => {
-            const nextSource = { ...src };
-            const nextTarget = { ...dst, hidden: undefined };
-            const nextRows = rows.map(row => row === src ? nextSource : row.worktreeGroups?.borrowedFrom === src.id ? { ...row } : row);
-            handoff(nextSource, nextTarget, nextRows, now);
-            return [...nextRows, nextTarget];
-          }, () => {
-            handoff(src, dst, this.sessions, now);
-            delete dst.hidden;
-          });
-        } catch (error) {
-          validateHandoff();
-          throw storageRecoveryError(sourceId, error);
-        }
-      } else {
-        handoff(src, dst, this.sessions, now);
-        this.persist();
+      try {
+        await this.persister.flushStrict(validateHandoff, rows => {
+          const nextSource = { ...src };
+          const nextTarget = { ...dst, hidden: undefined };
+          const nextRows = rows.map(row => row === src ? nextSource : row.worktreeGroups?.borrowedFrom === src.id ? { ...row } : row);
+          handoff(nextSource, nextTarget, nextRows, now);
+          return [...nextRows, nextTarget];
+        }, () => {
+          handoff(src, dst, this.sessions, now);
+          delete dst.hidden;
+        });
+      } catch (error) {
+        validateHandoff();
+        throw storageRecoveryError(sourceId, error);
       }
     } catch (error) {
       // session-model F-01：createTerminal 之后的归属复核失败时，回收本次创建的
@@ -2370,18 +2365,20 @@ export class SessionsService {
       try {
         // The unpublished continuation may have borrowed path metadata.
         // The failed handoff leaves the real tree owned by the source.
-        if (fault) clearSessionWorktreeMetadata(dst);
+        clearSessionWorktreeMetadata(dst);
         this.close(dst.id, { allowUnarchived: true });
       } catch (closeErr) {
         console.error('[sessions] 续作归属复核失败后回收空壳会话失败', dst.id, closeErr);
       }
       throw error;
     }
-    if (fault) {
-      this.applySelectDisplay(dst, activate);
-      this.usageStats?.recordSessionCreated('agent', dst.runtime);
-    }
+    this.applySelectDisplay(dst, activate);
+    this.usageStats?.recordSessionCreated('agent', dst.runtime);
     this.broadcast();
+    if (!fault) {
+      if (this.isChatRuntime(dst.runtime)) await this.launchTerminal(dst, 'start');
+      else void this.launchTerminal(dst, 'start', undefined, undefined, true);
+    }
     return { session: this.get(dst.id)!, brief, sourceId: src.id };
   }
 
@@ -3244,7 +3241,7 @@ export class SessionsService {
       if (!paths.length) continue;
       try {
         const result = await this.preflightLocalStorageWorktree(row.id, new Set([row.id]), false);
-        if (result.ok) candidates.push({ name: row.name, paths });
+        if (result.ok) candidates.push({ sessionId: row.id, name: row.name, paths });
       } catch (error) {
         // A concurrently referenced or locked tree is not a candidate for this refusal.
         console.warn('[worktree] reclaim candidate preflight stopped', row.id, error);

@@ -46,6 +46,7 @@ import { jumpToSession } from '../sessionJump';
 import { ContextMenu } from '../components/ContextMenu';
 import { runSessionRestart, sessionRestartActions } from '../sessionRestartActions';
 import { NewTaskDialog } from '../components/NewTaskDialog';
+import { createTaskSession, delegateTaskSession } from '../taskCreation';
 import { rememberQueuedHandover, useQueuedHandoverPlacement } from './freeCanvas/useQueuedHandoverPlacement';
 import { AppConfirmDialog } from '../components/AppConfirmDialog';
 import { AppLogo } from '../components/AppLogo';
@@ -1031,7 +1032,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         } : undefined}
         onDelegate={async ({ task, attachments, submissionId, supplement, runtime, isolate, name, advanced, source, isolationGroups }) => {
           const seed = taskSeed;
-          const r = await window.api.sessions.delegate({
+          const r = await delegateTaskSession({
             task, submissionId, ...(attachments?.length ? { attachments } : {}),
             runtime,
             isolate,
@@ -1057,8 +1058,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         }}
         onBlankSession={async (runtime, name, advanced, source, isolation) => {
           const seed = taskSeed;
-          await window.api.sessions
-            .create({ runtime, ...(name ? { name } : {}), ...advanced, ...source, ...isolation })
+          await createTaskSession({ runtime, ...(name ? { name } : {}), ...advanced, ...source, ...isolation })
             .then((s) => {
               if (seed.world && s?.id) {
                 freeCanvasRef.current?.placeSession(

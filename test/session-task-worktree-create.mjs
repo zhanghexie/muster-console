@@ -14,8 +14,10 @@ require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileMo
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }, fileName: filename
 }).outputText, filename);
 const originalLoad = Module._load;
+const ipcHandlers = new Map();
 Module._load = function(request) {
-  if (request === 'electron') return { app: { getPath: () => os.tmpdir(), isReady: () => true }, ipcMain: { handle() {}, on() {} } };
+  if (request === 'electron') return { app: { getPath: () => os.tmpdir(), isReady: () => true },
+    ipcMain: { handle(name, handler) { ipcHandlers.set(name, handler); }, on() {} } };
   return originalLoad.apply(this, arguments);
 };
 const { SessionsService } = require(path.join(project, 'src/main/sessions.ts'));
@@ -62,6 +64,42 @@ fs.appendFileSync(${JSON.stringify(preparationTrace)},JSON.stringify({tag:proces
   const service = { config, sessions: rows, createTerminalCtx: () => flow, isChatRuntime: () => false };
   const create = opts => SessionsService.prototype.createTerminal.call(service, opts);
   const selections = [{ rootId: 'a', relativePath: '' }, { rootId: 'b', relativePath: '' }];
+  // Exercise the installed desktop handler over the real session and Git creation path.
+  const { registerSessionIpc } = require(path.join(project, 'src/main/ipc/sessions.ts'));
+  registerSessionIpc({ sessions: { createTerminal: create, onSessionRemoved() {} } });
+  const request = { workspaceId: 'ws', rootId: 'a', isolate: true, isolationGroups: selections, force: true };
+  const sender = { id: 1, isDestroyed: () => false };
+  const candidate = { sessionId: 'archived-owner', name: 'Same — name', paths: [path.join(fixture, '回收 · 目录')] };
+  gitService.setWorktreeReclaimCandidateReader(async () => [candidate]);
+  const statfs = fs.promises.statfs, logError = console.error, diagnostics = [];
+  try {
+    fs.promises.statfs = async () => ({ bsize: 1n, bavail: 3n * (1024n ** 3n) / 4n });
+    console.error = (...args) => {
+      if (args[0] === '[ipc] sessions:create failed:') diagnostics.push(args);
+      else logError(...args);
+    };
+    const handler = ipcHandlers.get('sessions:create');
+    const outcome = await handler({ sender }, { ...request, reportWorktreeDiskSpace: true });
+    assert.equal(outcome.ok, false);
+    assert.equal(outcome.reason, 'worktree-disk-space');
+    assert.match(outcome.error, /目标卷空间不足.*可用 0\.75 GiB，至少需要 1 GiB.*本机存储/);
+    assert.ok(!outcome.error.includes('Error invoking remote method'));
+    assert.deepEqual(outcome.candidates, [candidate]);
+    let legacyError;
+    await assert.rejects(handler({ sender }, request), error => {
+      legacyError = error;
+      return error.message.includes(candidate.paths[0]);
+    });
+    assert.equal(diagnostics[0][0], '[ipc] sessions:create failed:');
+    assert.ok(diagnostics[0][1].message.startsWith(`隔离 worktree 创建失败: ${outcome.error}\n`));
+    assert.ok(diagnostics[0][1].message.endsWith(`${candidate.name} — ${candidate.paths[0]}`));
+    assert.equal(diagnostics[1][1], legacyError);
+    assert.equal(rows.length, 0);
+  } finally {
+    fs.promises.statfs = statfs;
+    console.error = logError;
+  }
+  console.log('ok sessions:create separates disk-space summary and candidates from the complete diagnostic');
   const starting = create({ workspaceId: 'ws', rootId: 'a', cwd: path.join(a, 'src'), isolate: true, isolationGroups: selections });
   assert.deepEqual(workspaceRootUsesFor(config).list('ws').map(use => use.rootId).sort(), ['a', 'b'], 'source validation itself holds every selected root');
   await probeEntered;

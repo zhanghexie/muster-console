@@ -134,6 +134,7 @@ export function SettingsModal({
   onClose,
   initialTab = 'general',
   focusItem,
+  focusWorktreeSessionId,
   stage = 'in',
   presentation = 'modal',
   active = true,
@@ -147,6 +148,7 @@ export function SettingsModal({
   setupGuide?: 'model' | 'theme';
   initialTab?: SettingsTab;
   focusItem?: string;
+  focusWorktreeSessionId?: string;
   /** presence 进出场阶段（App 侧 usePresence 驱动；缺省 in 兼容直接挂载） */
   stage?: PresenceStage;
   /** Embedded mode is prepared for the panel host; keep one instance across presentations. */
@@ -270,6 +272,11 @@ export function SettingsModal({
   if (previousFocusItem !== focusItem) {
     setPreviousFocusItem(focusItem);
     if (focusItem) setFocus(f => ({ id: focusItem, n: (f?.n ?? 0) + 1 }));
+  }
+  const [previousWorktreeFocus, setPreviousWorktreeFocus] = useState(focusWorktreeSessionId);
+  if (previousWorktreeFocus !== focusWorktreeSessionId) {
+    setPreviousWorktreeFocus(focusWorktreeSessionId);
+    if (focusWorktreeSessionId) setTab('localStorage');
   }
 
   const draftReady = cfg !== null;
@@ -479,7 +486,7 @@ export function SettingsModal({
       case 'keybindings':
         return <KeybindingsPane active={tab === 'keybindings'} />;
       case 'localStorage':
-        return <LocalStoragePane />;
+        return <LocalStoragePane focusWorktreeSessionId={focusWorktreeSessionId} />;
       case 'about':
         return <AboutPane />;
     }

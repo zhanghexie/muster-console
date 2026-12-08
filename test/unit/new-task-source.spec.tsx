@@ -6,6 +6,8 @@ import { NewTaskDialog } from '../../src/renderer/src/components/NewTaskDialog';
 import { currentApiMock } from './helpers/api-mock';
 import { pickerCatalog } from './helpers/picker-catalog';
 import { dismissTip, getTipSnapshot } from '../../src/renderer/src/tips';
+import { createTaskSession, OpenWorktreeStorage } from '../../src/renderer/src/taskCreation';
+import userEvent from '@testing-library/user-event';
 
 beforeEach(() => dismissTip());
 
@@ -37,6 +39,45 @@ const submit = () => screen.getByRole('button', { name: '开始任务' });
 // 「运行方式」下拉被 Harness picker 触发器取代；当前选中的 Harness 名称显示在这里。
 const harnessTrigger = () => screen.getByRole('button', { name: '选择 Harness 和模型' });
 const isolationTrigger = () => screen.getByRole('button', { name: '工作区隔离' });
+
+it.each(['C:\\项目\\a；b', '/Volumes/开发/a；b', '/mnt/work/a；b'])(
+  'removes the create IPC prefix while retaining diagnostics and the path %s', async destination => {
+    const p = props();
+    const diagnostic = `空间不足（${destination}）。可用 0.75 GiB，至少需要 2 GiB。请打开本机存储。\nfatal: ${destination} already exists`;
+    p.onBlankSession.mockRejectedValue(new Error(`Error invoking remote method 'sessions:create': Error: ${diagnostic}`));
+    renderTask(<NewTaskDialog {...p} />);
+    const blank = screen.getByRole('button', { name: '新建空白' });
+    await waitFor(() => expect(blank).toHaveProperty('disabled', false));
+    await userEvent.click(blank);
+    await waitFor(() => expect(getTipSnapshot()?.text).toBe(diagnostic));
+    expect(p.onClose).not.toHaveBeenCalled();
+  }
+);
+
+it('shows a persistent low-space notice and opens Local Storage at the selected candidate', async () => {
+  const p = props(), api = currentApiMock(), user = userEvent.setup();
+  const path = '\\\\storage\\worktrees\\已归档 — 检出';
+  const summary = '目标卷空间不足。可用 0.75 GiB，至少需要 2 GiB。请打开本机存储。';
+  const openStorage = vi.fn();
+  api.override('sessions.create', async () => ({
+    ok: false, reason: 'worktree-disk-space', error: summary,
+    candidates: [{ sessionId: 'closed-workspace-task', name: '已归档任务', paths: [path] }]
+  }));
+  p.onBlankSession.mockImplementation(async () => { await createTaskSession({ runtime: 'pi', isolate: true }); });
+  renderTask(<OpenWorktreeStorage.Provider value={openStorage}><NewTaskDialog {...p} /></OpenWorktreeStorage.Provider>);
+  const blank = screen.getByRole('button', { name: '新建空白' });
+  await waitFor(() => expect(blank).toHaveProperty('disabled', false));
+  await user.click(blank);
+  expect(await screen.findByText(summary)).toBeTruthy();
+  expect(getTipSnapshot()?.text ?? '').not.toContain('Error invoking remote method');
+  expect(p.onClose).not.toHaveBeenCalled();
+  const candidate = screen.getByRole('button', { name: '在本机存储中查看 已归档任务' });
+  expect(candidate.title).toBe(path);
+  await user.click(candidate);
+  expect(openStorage).toHaveBeenCalledExactlyOnceWith('closed-workspace-task');
+  expect(p.onClose).toHaveBeenCalledOnce();
+  expect(api.mockOf('localStorage.startCleanup')).not.toHaveBeenCalled();
+});
 
 it('CLI 也按默认第二根预检，提交携工作区/根/版本；不是旧 path', async () => {
   const p = props(); renderTask(<NewTaskDialog {...p} />);

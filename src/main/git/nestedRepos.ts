@@ -19,6 +19,8 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
+import { WorktreeDiskSpaceError } from './worktreeDiskSpace';
+import type { WorktreeDiskSpaceReport } from '../../shared/worktreeStoragePolicy';
 import type {
   GitMergeIsolateResult,
   GitRepoIntegrateEntry,
@@ -421,7 +423,7 @@ export async function addNestedWorktrees(opts: {
   prepared?: readonly PreparedWorktreeRepo[];
   beforeCreate?: () => Promise<void>;
   checkDiskSpace?: (destination: string) => Promise<void>;
-}): Promise<{ ok: true; repos: WorktreeRepoRef[] } | { ok: false; message: string; rollbackIncomplete?: boolean; creationResiduals?: GitWorktreeCreationResidual[] }> {
+}): Promise<{ ok: true; repos: WorktreeRepoRef[] } | { ok: false; message: string; diskSpace?: WorktreeDiskSpaceReport; rollbackIncomplete?: boolean; creationResiduals?: GitWorktreeCreationResidual[] }> {
   const branch = sessionWorktreeBranch(opts.sessionId);
   const created: WorktreeRepoRef[] = [];
   const createdWts: Array<{ repo: string; worktree: string; attempted?: boolean }> = [];
@@ -466,6 +468,7 @@ export async function addNestedWorktrees(opts: {
       return {
         ok: false,
         rollbackIncomplete: leftovers.length > 0,
+        ...(err instanceof WorktreeDiskSpaceError ? { diskSpace: err.diskSpace } : {}),
         ...(creationResiduals.length ? { creationResiduals } : {}),
         message: t('嵌套仓 {{repo}} 建树失败: {{error}}', {
           repo: rel,

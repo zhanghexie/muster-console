@@ -6,6 +6,7 @@ import type { SplitPaneRef } from '../../../shared/centerSplit';
 import { AppLogo } from './AppLogo';
 import { IconSearch, IconTerminal } from './icons';
 import { NewTaskDialog } from './NewTaskDialog';
+import { createTaskSession, delegateTaskSession } from '../taskCreation';
 import { usePresence } from './motion';
 import { useOverlayDismiss } from '../keybindings/KeybindingHost';
 import { useAsyncQuery } from '../hooks/useAsyncQuery';
@@ -133,11 +134,11 @@ export function SplitContentPicker({ choices, sessions, workspace, runtimes, lab
       onOpenWorkerSettings={onOpenWorkerSettings ? () => { setTaskOpen(false); onOpenWorkerSettings(); } : undefined}
       onBlankSession={async (runtime, name, advanced, source, isolation) => {
         const request = requestOwner.begin();
-        created(await window.api.sessions.create({ runtime, name: name || undefined, ...advanced, ...source, ...isolation, activate: false }), request);
+        created(await createTaskSession({ runtime, name: name || undefined, ...advanced, ...source, ...isolation, activate: false }), request);
       }}
       onDelegate={async ({ task, attachments, submissionId, runtime, isolate, isolationGroups, name, advanced, source }) => {
         const request = requestOwner.begin();
-        const result = await window.api.sessions.delegate({ task, submissionId, ...(attachments?.length ? { attachments } : {}), runtime, isolate, isolationGroups, name: name || undefined, ...advanced, ...source, select: false });
+        const result = await delegateTaskSession({ task, submissionId, ...(attachments?.length ? { attachments } : {}), runtime, isolate, isolationGroups, name: name || undefined, ...advanced, ...source, select: false });
         created(result.session, request);
         return result;
       }} />

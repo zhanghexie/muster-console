@@ -33,6 +33,7 @@ import { prewarmQuickOpenFiles } from './components/useQuickOpenQueries';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ExtensionUiDialogLazy } from './components/ExtensionUiDialogLazy';
 import type { SettingsTab } from './components/settings/SettingsModal';
+import { OpenWorktreeStorage } from './taskCreation';
 import { SettingsSurfacePortal } from './components/settings/SettingsSurfacePortal';
 import { normalizeSettingsTab } from '../../shared/commandPalette';
 import { WorkspaceSkeleton } from './components/WorkspaceSkeleton';
@@ -394,6 +395,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const observedCenterSplit = useCenterSplit();
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [settingsFocus, setSettingsFocus] = useState<string | undefined>();
+  const [worktreeStorageFocus, setWorktreeStorageFocus] = useState<string | undefined>();
   // 弹窗 presence：开关驱动进出场（可打断），退场期间保留最后内容
   const settingsPresence = usePresence(settingsOpen);
   const settingsDock = useRightDock();
@@ -419,6 +421,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
     // 旧页签 id（如 integrations）在此归一为现役页签，外部 deep link 不断链
     if (tab) setSettingsTab(normalizeSettingsTab(tab));
     setSettingsFocus(focusId);
+    setWorktreeStorageFocus(undefined);
     setSettingsOpen(true);
   }, []);
   const openSetupSettings = (kind: 'model' | 'theme'): void => {
@@ -497,6 +500,11 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
   const [utilityPanel, setUtilityPanelState] = useState<UtilitySelection | null>(null);
   /** 全局看板（顶栏滑出遮幕）：顶栏按钮 / 鼠标中键 toggle / 快捷键 / 探出条点击 */
   const [globalBoardOpen, setGlobalBoardOpen] = useState(false);
+  const openWorktreeStorage = useCallback((sessionId: string): void => {
+    setGlobalBoardOpen(false);
+    openSettings('localStorage');
+    setWorktreeStorageFocus(sessionId);
+  }, [openSettings]);
   const [processMonitorOpen, setProcessMonitorOpen] = useState(false);
   const [viewW, setViewW] = useState(1200);
   const [viewH, setViewH] = useState(800);
@@ -2172,6 +2180,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
 
   return (
     <WorkspaceTransitContext.Provider value={transitSwitch}>
+    <OpenWorktreeStorage.Provider value={openWorktreeStorage}>
     <div className="app-shell" ref={setAppShell}>
       <LeftNavigationRecorder {...leftNavigationOptions} navigationRef={leftNavigationRef}/>
       <div ref={keySinkRef} className="app-key-sink" tabIndex={-1} role="group" aria-label={t('工作台键盘导航')} />
@@ -2331,6 +2340,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
           <SettingsModal
             initialTab={settingsTab}
             focusItem={settingsFocus}
+            focusWorktreeSessionId={worktreeStorageFocus}
             stage={settingsPresence.mounted ? settingsPresence.stage : 'in'}
             presentation={settingsPresence.mounted ? 'modal' : 'embedded'}
             active={settingsPresence.mounted || settingsVisible || settingsRightShown}
@@ -2342,6 +2352,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
               if (settingsPresence.mounted) {
                 setSettingsOpen(false);
                 setSettingsFocus(undefined);
+                setWorktreeStorageFocus(undefined);
               } else {
                 if (settingsDocked && activeWorkspaceId) requestRightPin({ workspaceId: activeWorkspaceId, ref: { kind: 'utility', sel: 'settings' }, command: 'unpin' });
                 closeUtilityPanel();
@@ -2390,6 +2401,7 @@ export function App({ onWorkspaceClosePendingChange, setup }: {
       <ChatAutoOpener />
       <CliRunNavigation />
     </div>
+    </OpenWorktreeStorage.Provider>
     </WorkspaceTransitContext.Provider>
   );
 }

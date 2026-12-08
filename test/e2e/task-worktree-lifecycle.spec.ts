@@ -79,6 +79,9 @@ fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({tag:process.argv[2],c
     }, { threshold: denyAtGiB, request });
     expect(rejected).toContain('目标卷空间不足');
     expect(rejected).toContain('本机存储');
+    const refusal = await win.evaluate(request => window.api.sessions.create({ ...request, reportWorktreeDiskSpace: true }), request);
+    expect(refusal).toMatchObject({ ok: false, reason: 'worktree-disk-space', error: expect.stringContaining('本机存储'), candidates: [] });
+    expect(JSON.stringify(refusal)).not.toContain('Error invoking remote method');
     expect(fs.existsSync(path.join(fixture, 'managed tasks'))).toBe(false);
     expect(await win.evaluate(async () => (await window.api.config.get()).worktreeReclaimArtifacts)).toBe(false);
     await win.evaluate(() => window.api.config.update({ worktreeMinFreeGiB: 1 }));

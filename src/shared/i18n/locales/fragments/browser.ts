@@ -72,6 +72,7 @@ export const frag: Record<string, string> = {
   '{{count}} 项': '{{count}} items',
   '移动到': 'Move to',
   '链接已复制': 'Link copied',
+  '复制链接': 'Copy link',
   '已选中': 'Selected',
   '剪切': 'Cut',
   '网址': 'URL',

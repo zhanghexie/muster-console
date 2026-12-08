@@ -212,7 +212,7 @@ function WorktreeStoragePolicy(): React.JSX.Element {
   </form>;
 }
 
-export function LocalStoragePane(): React.JSX.Element {
+export function LocalStoragePane({ focusWorktreeSessionId }: { focusWorktreeSessionId?: string } = {}): React.JSX.Element {
   const { t, i18n } = useTranslation();
   const [snapshot, setSnapshot] = useState<LocalStorageSnapshot | null>(null);
   const [knownWorkspaces, setKnownWorkspaces] = useState<LocalStorageSnapshot['workspaces']>([]);
@@ -248,10 +248,26 @@ export function LocalStoragePane(): React.JSX.Element {
   const restoreReviewFocus = useRef(false);
   const resetDetailScroll = (): void => { if (detailRef.current) detailRef.current.scrollTop = 0; };
   const locale = i18n.resolvedLanguage || i18n.language || 'zh-CN';
+  const [locatedWorktree, setLocatedWorktree] = useState<string>();
+  if (!focusWorktreeSessionId && locatedWorktree) setLocatedWorktree(undefined);
+  if (focusWorktreeSessionId && focusWorktreeSessionId !== locatedWorktree && snapshot && !loading && !cleaning && !confirm) {
+    setLocatedWorktree(focusWorktreeSessionId);
+    const item = snapshot.items.find(item => item.category === 'worktrees' && item.sessionId === focusWorktreeSessionId);
+    if (item) {
+      if (scope !== 'all') { setScope('all'); setSelected({}); setAppData({}); }
+      setCategory('worktrees');
+      setAvailability('all');
+      setQuery(item.paths[0] ?? item.name);
+      setFocused(item.id);
+      setLimit(100);
+    } else {
+      setError(t('扫描结果中没有此任务树，请重新扫描。'));
+    }
+  }
   const refresh = useCallback(async () => {
     const request = scanOwner.begin();
     setHasScanned(true); setLoading(true); setError(''); setPathErrors({}); setShowResultDetails(false);
-    setSnapshot(null); setSelected({}); setAppData({}); setFocused('');
+    setSnapshot(null); setSelected({}); setAppData({}); setFocused(''); setLocatedWorktree(undefined);
     try {
       const value = await window.api.localStorage.scan();
       if (scanOwner.isCurrent(request)) {
@@ -314,7 +330,9 @@ export function LocalStoragePane(): React.JSX.Element {
     }
     return itemName(a, t).localeCompare(itemName(b, t), locale, { numeric: true, sensitivity: 'base' });
   });
-  const detail = filtered.find(item => item.id === focused);
+  const detailIndex = filtered.findIndex(item => item.id === focused);
+  const detail = filtered[detailIndex];
+  const shownLimit = Math.max(limit, detailIndex + 1);
   const selection = (snapshot?.items ?? []).filter(item => selected[item.id] && item.action);
   const itemsById = useMemo(() => new Map((snapshot?.items ?? []).map(item => [item.id, item])), [snapshot]);
   const plan = confirm && snapshot ? planLocalStorageCleanup(snapshot.items, snapshot.dependencies ?? [], selection.map(item => item.id)) : null;
@@ -486,7 +504,7 @@ export function LocalStoragePane(): React.JSX.Element {
             <span>{search || availability !== 'all' ? t('{{n}} / {{total}} 项', { n: filtered.length, total: group.length }) : filtered.length === 1 ? t('1 项') : t('{{n}} 项', { n: filtered.length })}</span>
           </div>
           {!group.length ? <p className="local-storage-empty">{t('当前范围没有此类数据。')}</p> : !filtered.length && <p className="local-storage-empty">{t('没有匹配的项目。')}</p>}
-          <div className="local-storage-items">{filtered.slice(0, limit).map(item => <React.Fragment key={item.id}>
+          <div className="local-storage-items">{filtered.slice(0, shownLimit).map(item => <React.Fragment key={item.id}>
             <div className={`local-storage-row${detail?.id === item.id ? ' is-focused' : ''}`}>
               <input type="checkbox" aria-label={t('选择 {{name}}', { name: itemName(item, t) })} title={!item.action ? reasonText(item.reason, t) : undefined} checked={!!selected[item.id]} disabled={!item.action || loading || cleaning || (!selected[item.id] && selection.length >= MAX_LOCAL_STORAGE_SELECTION)}
                 onChange={event => { const checked = event.target.checked; setSelected(previous => ({ ...previous, [item.id]: checked })); if (!checked) setAppData(previous => { const next = { ...previous }; delete next[item.id]; return next; }); }} />
@@ -509,7 +527,7 @@ export function LocalStoragePane(): React.JSX.Element {
               {item.action === 'app' && <label className="local-storage-app-option"><input type="checkbox" disabled={cleaning} checked={!!appData[item.id]} onChange={event => setAppData(previous => ({ ...previous, [item.id]: event.target.checked }))} />{t('卸载时同时删除此工作区的应用数据')}</label>}
             </section></div></div>}
           </React.Fragment>)}</div>
-          {limit < filtered.length && <button className="btn tiny" type="button" onClick={() => setLimit(n => n + 100)}>{t('显示更多')}</button>}
+          {shownLimit < filtered.length && <button className="btn tiny" type="button" onClick={() => setLimit(shownLimit + 100)}>{t('显示更多')}</button>}
         </div>
       </div>
       {selection.length >= MAX_LOCAL_STORAGE_SELECTION && <p className="local-storage-note">{t('每次最多处理 {{n}} 项。', { n: MAX_LOCAL_STORAGE_SELECTION })}</p>}

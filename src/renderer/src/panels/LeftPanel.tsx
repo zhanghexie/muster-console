@@ -37,6 +37,7 @@ import { matchSessionListQuery } from '../../../shared/sessionListSearch';
 import { buildSessionTree, countChildSessions, flattenSessionTree, sessionSubtreePostOrder } from '../../../shared/sessionTree';
 import { AppConfirmDialog } from '../components/AppConfirmDialog';
 import { NewTaskDialog, type NewTaskAdvanced, type NewTaskIsolation } from '../components/NewTaskDialog';
+import { createTaskSession, delegateTaskSession } from '../taskCreation';
 import type { TaskSourceTarget } from '../components/TaskSourceField';
 import { useArchiveFlow } from '../components/sessionArchiveFlow';
 import { useSessionDeleteFlow } from '../components/sessionDeleteFlow';
@@ -685,7 +686,7 @@ function LeftPanelInner({
 
   const createTerminal = async (runtime: string, name?: string, advanced?: NewTaskAdvanced, source?: TaskSourceTarget, isolation?: NewTaskIsolation): Promise<void> => {
     setOpenCreateMenu(null);
-    await window.api.sessions.create({
+    await createTaskSession({
       runtime,
       ...(source ?? { workspaceId: workspace?.id, rootsRevision: workspace?.rootsRevision }),
       ...(name ? { name } : {}),
@@ -1214,7 +1215,7 @@ function LeftPanelInner({
           onOpenSettings('worker');
         } : undefined}
         onDelegate={async ({ task, attachments, submissionId, runtime, isolate, isolationGroups, name, advanced, source }) => {
-          return window.api.sessions.delegate({
+          return delegateTaskSession({
             task, submissionId, ...(attachments?.length ? { attachments } : {}),
             runtime,
             isolate,

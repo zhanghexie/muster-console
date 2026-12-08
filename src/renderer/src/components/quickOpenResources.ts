@@ -24,21 +24,21 @@ export function quickOpenBookmarkRows(trees: readonly { workspaceId: string; wor
 }
 
 export function quickOpenPanelRows(workspaceId: string, nodes: ExtensionNavigationNode[], workflow: WorkflowNavigation | undefined,
-  registered: (id: string) => boolean, translate: (key: string) => string): QuickOpenResource[] {
+  registered: (id: string) => boolean, t: (key: string) => string): QuickOpenResource[] {
   const panel = (selection: string, title: string, detail: string, searchText?: string, beside = true): QuickOpenResource =>
     ({ key: `panel:${selection}`, kind: 'panel', selection, title, detail, searchText, beside });
   const builtin = Object.entries(RIGHT_UTILITY_TITLES).filter(([id]) => id !== 'settings').map(([id, title]) =>
-    panel(id, translate(title), translate('实用工具'), id === 'memory' ? translate('记忆中心') : id === 'ext-manager' ? translate('扩展中心') : undefined));
+    panel(id, t(title), t('实用工具'), id === 'memory' ? t('记忆中心') : id === 'ext-manager' ? t('扩展中心') : undefined));
   const actions = [
-    ['scheduler.toggle', '调度 Agent'], ['scheduler.overview', '展开并排对话'], ['processMonitor.toggle', '运行监视器']
+    ['scheduler.toggle', t('调度 Agent')], ['scheduler.overview', t('展开并排对话')], ['processMonitor.toggle', t('运行监视器')]
   ].filter(([id]) => registered(id)).map(([id, title]): QuickOpenResource => ({
-    key: `panel-action:${id}`, kind: 'panel-action', actionId: id, title: translate(title), detail: translate('面板')
+    key: `panel-action:${id}`, kind: 'panel-action', actionId: id, title, detail: t('面板')
   }));
   const extensions = nodes.flatMap(node => node.kind === 'extension' ? [panel(`nav:${node.id}`, node.title,
-    navigationPath(nodes, node.parentId).map(parent => parent.title).join(' / ') || translate('扩展'), node.description,
+    navigationPath(nodes, node.parentId).map(parent => parent.title).join(' / ') || t('扩展'), node.description,
     !node.placement || node.placement === 'center')] : []);
   const workflows = (workflow?.definitions ?? []).filter(item => item.available || item.activeCount > 0).map(item =>
-    panel(workflowDefinitionSelection(workspaceId, item.workflowId), item.name, translate('工作流')));
+    panel(workflowDefinitionSelection(workspaceId, item.workflowId), item.name, t('工作流')));
   return [...builtin, ...actions, ...workflows, ...extensions];
 }
 

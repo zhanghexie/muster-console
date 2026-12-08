@@ -911,6 +911,12 @@ button.prompt-task-row > * {
 .new-task-dialog .new-task-field-name input:focus { outline: none; border-color: var(--border-focus); }
 .new-task-feedback { display: flex; flex: 0 0 48px; flex-direction: column; gap: 4px; box-sizing: border-box; min-height: 0; overflow-y: auto; overflow-wrap: anywhere; padding: 6px 4px; scrollbar-gutter: stable; }
 .new-task-feedback:focus-visible { outline: 1px solid var(--border-focus); outline-offset: -1px; }
+.new-task-feedback.has-disk-space-error { flex: 0 1 auto; max-height: 40dvh; }
+.new-task-disk-space { display: grid; gap: 4px; font-size: var(--font-caption); color: var(--fg-secondary); }
+.new-task-disk-space p, .new-task-disk-space ul { margin: 0; }
+.new-task-disk-space p:first-child { color: var(--status-danger-fg); white-space: pre-line; }
+.new-task-disk-space ul { padding: 0; list-style: none; }
+.new-task-disk-space .ui-btn { max-width: 100%; height: auto; white-space: normal; text-align: start; text-decoration: underline; }
 .new-task-isolation-menu { box-sizing: border-box; padding: 8px; }
 .new-task-isolation-options { display: flex; flex-direction: column; gap: 2px; }
 .new-task-isolation-option { width: 100%; min-height: 32px; padding: 6px 9px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--fg-secondary); font: inherit; text-align: left; cursor: pointer; }

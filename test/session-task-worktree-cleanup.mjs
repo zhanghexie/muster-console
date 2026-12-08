@@ -109,11 +109,15 @@ try {
   assert.equal(refused.ok, false);
   assert.ok(refused.message.includes(automatic.groups[0].path) && refused.message.includes(automatic.groups[1].path),
     `the refusal names safe archived trees on the target volume: ${refused.message}`);
+  assert.deepEqual(refused.diskSpace?.candidates, [{
+    sessionId: automatic.owner.id, name: automatic.owner.name, paths: automatic.groups.map(group => group.path)
+  }]);
   assert.equal(fs.existsSync(automatic.cfg.worktreeStorageRoot), false);
   automatic.service.sessions.push({ id: 'borrower', type: 'terminal', cwd: automatic.groups[1].path });
   const refusedWithBorrower = await automatic.service.git.addSessionWorktree(automatic.groups[0].source.mainRepo, 'low-space-worker');
   assert.equal(refusedWithBorrower.ok, false);
   assert.equal(refusedWithBorrower.message.includes(automatic.groups[1].path), false, 'trees referenced by another session are excluded');
+  assert.deepEqual(refusedWithBorrower.diskSpace?.candidates, []);
   automatic.service.sessions.pop();
   const recovered = await automatic.service.cleanupArchivedWorktree(automatic.owner.id);
   assert.equal(recovered.ok, true, recovered.message);

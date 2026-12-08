@@ -31,7 +31,7 @@ GUI 的事实日志收到实际写入错误后，宿主立即发布 `SessionMeta
 
 封闭种类：session.phase、session.note、session.activity、session.lifecycle、pipeline.verdict、git.dirty、git.commit、git.integrate。没有自由伪造内置事实的 API，也没有共享任务表事实。
 
-相位、胶囊、活动和生命周期来自 SessionMeta；pipeline 使用 judgePipelineWorker；Git 使用会话记录的来源仓和主隔离树，不能把单树摘要当成所有隔离组汇总。合入成败另记有条数和字节上限的事件账本。默认观察仅读会话快照；includeGit:true 或 facts 显式请求才读取配置并收集相关事实。
+相位、胶囊、活动和生命周期来自 SessionMeta；pipeline 使用 judgePipelineWorker；Git 使用会话记录的来源仓和主隔离树，不能把单树摘要当成所有隔离组汇总。合入成败另记有条数和字节上限的事件账本。默认观察仅读会话快照；includeGit:true 或 facts 显式请求才读取配置并收集相关事实。普通中断和日志故障后的续作均可在源会话或续作会话的观察详情读回 `recoveryBrief`，目录投影省略简报和补发键。参见 [中断快照](session-model.md#7-中断快照与带上下文续作r12)。
 
 ## 订阅与投递
 
