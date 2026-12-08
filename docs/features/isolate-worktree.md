@@ -51,7 +51,7 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 
 无隔离 worktree 的会话调用会抛错，不通知调度。调度未就绪同样抛错。
 
-协调文案由 `src/shared/integrateRequest.ts` 生成，与派活时的「任务已直接拉起」一样走 `orchestrator.send`（busy 则排队）。
+`src/shared/integrateRequest.ts` 生成协调文案，由 `messages/deliver.ts` 保存为邮件正文。邮件要求调度先取得受派审查方的技术结论并确认用户可见效果，再请求合入。宿主按工作区策略执行审批与合入门禁，自动合入关闭时逐单确认。
 
 多组任务使用 `worktreeTaskWorker.ts`：全部来源根与任务/仓操作锁在首 await 前占用；全部成员身份、注册、锁、分支/提交与状态先预检，再深处先提交。needs_you 检查全部组但不提交，提示按 rootId/groupId/嵌套路径区分。requestIntegrate 逐仓机械快照，不碰源检出用户文件/索引；子模块先提交子仓，再快照父仓 gitlink。钩子失败、晚到提交、身份变化或最终仍脏时阻断 notice，保留前序提交与失败仓索引；重试使用真实 Git 状态。发送前再次校验所有权和物理身份，结果/持久待处理请求/协调文案带全部固定组映射，不随默认根/排序变化转移。主仓注册按实际路径核对；Git 将吸收型子模块主检出记为 gitdir 时，用本地 core.worktree 精确反解，不能仅凭 commonDir 相同准入伪造主仓。真实 Git、实际请求入口、三层嵌套、子模块和部分失败回归见 `test/task-worktree-worker-guard.mjs`。Worker 宿主 Git 命令通过 gitEnvironment.ts 清除继承的仓库定位/索引/局部配置环境，显式固定 --work-tree，保留全局配置与认证环境；真实重定向回归确认源仓 HEAD/索引不变。既有准备命令、Node PTY 与 GUI 跨组释放回归保持，新增 source-cwd 模式另有定向验收。
 
