@@ -1234,6 +1234,8 @@ export interface AppConfig {
   activeWorkspaceId: string;
   /** Absolute application-managed worktree storage root; unset uses the host default. */
   worktreeStorageRoot?: string;
+  worktreeReclaimArtifacts?: boolean;
+  worktreeMinFreeGiB?: number;
   defaultRuntime: AgentRuntimeKey;
   /** 仅三端 key；不可新增其它 runtime */
   runtimeOverrides: Partial<Record<AgentRuntimeKey, RuntimeOverride>>;
@@ -1822,6 +1824,7 @@ export interface SessionWorktreeRepoCleanupResult {
   target?: string;
   headCommit?: string;
   commonDir?: string;
+  artifacts?: Array<{ path: string; bytes: number; links: number; removed: boolean }>;
   message?: string;
 }
 

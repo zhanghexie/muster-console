@@ -12,7 +12,7 @@ export function workerWaitGuidance(tool: string): string {
   return `Arm ${tool} for a reply or event and keep working.`;
 }
 
-export const WORKER_ISOLATION_GUIDANCE = 'Use the assigned isolated worktree and commit before needs_you.';
+export const WORKER_ISOLATION_GUIDANCE = 'Use the assigned isolated worktree and commit before needs_you. Keep review inputs until review passes. Just before requesting integration, preserve evidence in the primary checkout’s ignored .tmp/ and clear reproducible artifacts from every assigned tree. Follow ~/.muster/skills/sessions/SKILL.md for the cleanup and retry steps.';
 
 /** Default working rules for the scheduler and expert friends coordinating Workers. */
 export const WORKER_COORDINATION_GUIDANCE = {

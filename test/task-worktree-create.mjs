@@ -47,7 +47,7 @@ function setup(suffix, folders, extraRoots = []) {
   const workspace = { id: `ws-${suffix}`, name: 'Multi', path: folders[0], controlRoot: folders[0], rootsRevision: 1,
     roots, defaultRootId: 'a' };
   const cfg = { workspace: folders[0], workspaces: [workspace], activeWorkspaceId: workspace.id,
-    worktreeStorageRoot: path.join(fixture, `managed-${suffix}`) };
+    worktreeStorageRoot: path.join(fixture, `managed-${suffix}`), worktreeMinFreeGiB: 1 };
   const config = { get: () => cfg };
   const service = new GitService(config);
   return { workspace, cfg, config, service };

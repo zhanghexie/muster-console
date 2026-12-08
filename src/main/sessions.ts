@@ -34,8 +34,9 @@ import type {
 } from '../shared/types';
 import { formatNotifyText, isShellProfileId, runtimeSurface } from '../shared/types';
 import { historicalServiceRuntime } from '../shared/retiredServiceRuntimes';
-import { usesTaskWorktreeLifecycle, assertSingleWorktreeGroup, clearSessionWorktreeMetadata, hasRegisteredWorktreeCleanupIdentity, normalizeSessionWorktrees, sessionWorktreeGroups, transferSessionWorktrees } from '../shared/sessionWorktrees';
+import { usesTaskWorktreeLifecycle, assertSingleWorktreeGroup, clearSessionWorktreeMetadata, hasCompleteWorktreeIntegration, hasRegisteredWorktreeCleanupIdentity, normalizeSessionWorktrees, sessionWorktreeGroups, transferSessionWorktrees } from '../shared/sessionWorktrees';
 import { cleanupTaskWorktrees } from './git/worktreeTaskCleanup';
+import type { WorktreeReclaimCandidate } from './git/worktreeDiskSpace';
 import { assertTaskWorktreeOperationIdle, beginTaskWorktreeOperation, taskWorktreeOwnership } from './git/worktreeTaskOperation';
 import { worktreeSessionReferences } from './storage/sessionDependencies';
 import {
@@ -870,6 +871,7 @@ export class SessionsService {
       .loadSessions()
       .filter((s) => !(s.type === 'terminal' && s.launchKind === 'shell') && !s.hidden)
       .map((s) => this.normalizeLoadedSession(s));
+    this.git?.setWorktreeReclaimCandidateReader(device => this.listWorktreeReclaimCandidates(device));
     for (const s of this.sessions) {
       if (s.type === 'terminal') s.status = 'idle';
     }
@@ -3209,6 +3211,30 @@ export class SessionsService {
     return { ok: false, message: t('未通过 worktree 安全检查，已保留。') };
   }
 
+  /** Called only on low disk. Candidates have to pass the same read-only checks as storage cleanup. */
+  private async listWorktreeReclaimCandidates(device: number): Promise<WorktreeReclaimCandidate[]> {
+    const candidates: WorktreeReclaimCandidate[] = [];
+    const rows = this.sessions.filter(row => row.archived && !row.hidden && row.worktreeGroups &&
+      hasRegisteredWorktreeCleanupIdentity(row) && hasCompleteWorktreeIntegration(row.worktreeGroups));
+    for (const row of rows) {
+      if (candidates.length >= 8) break;
+      const paths: string[] = [];
+      for (const group of row.worktreeGroups!.groups) {
+        const stat = await fs.promises.lstat(group.path).catch(() => undefined);
+        if (stat?.isDirectory() && stat.dev === device) paths.push(group.path);
+      }
+      if (!paths.length) continue;
+      try {
+        const result = await this.preflightLocalStorageWorktree(row.id, new Set([row.id]), false);
+        if (result.ok) candidates.push({ name: row.name, paths });
+      } catch (error) {
+        // A concurrently referenced or locked tree is not a candidate for this refusal.
+        console.warn('[worktree] reclaim candidate preflight stopped', row.id, error);
+      }
+    }
+    return candidates;
+  }
+
   /** Retry archive cleanup or apply a confirmed storage plan after all dependents have been removed. */
   async cleanupArchivedWorktree(id: string, storage?: { discard: boolean }): Promise<{ ok: boolean; message?: string }> {
     const session = this.sessions.find(s => s.id === id);
@@ -3369,6 +3395,7 @@ export class SessionsService {
       resolveWorkspaceId: (cwd) => this.resolveWorkspaceId(cwd),
       persist: () => this.persist(),
       flushPersist: () => this.flushPersist(),
+      flushCleanup: validate => this.persister.flushStrict(validate),
       broadcast: () => this.broadcast(),
       findSession: (id) => this.sessions.find((x) => x.id === id),
       sessions: () => this.sessions
