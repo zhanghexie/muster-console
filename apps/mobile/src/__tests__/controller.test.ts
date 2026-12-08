@@ -1430,8 +1430,8 @@ test('a legacy desktop keeps receipts and readable history without reviving an a
 
   const cached = client.getSnapshot().thread;
   expect(cached?.data).toMatchObject({ phase: 'working', messages: thread.messages });
-  expect(cached?.data).not.toHaveProperty('turnState');
   expect(cached?.turnState).toBeUndefined();
+  expect(cached?.data).not.toHaveProperty('turnState');
 
   finishRead(legacyPage);
   head = Promise.resolve(legacyPage);
@@ -1442,6 +1442,53 @@ test('a legacy desktop keeps receipts and readable history without reviving an a
   await jest.advanceTimersByTimeAsync(1300);
   expect(client.getSnapshot().thread).toMatchObject({ delivery: 'sent', turnState: undefined });
   expect(request).toHaveBeenCalledWith({ type: 'thread', target: active.target });
+  client.setForeground(false);
+});
+
+test('another conversation on the same connection waits for its own turn observation', async () => {
+  jest.useFakeTimers();
+  const history = fakeHistory({ ...thread, turnState: 'processing' }, new Map());
+  const client = new MobileController();
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().openThread(ref);
+  expect(client.getSnapshot().thread?.turnState).toBe('processing');
+
+  const secondRef: MobileThreadRef = { hostId: host, ...empty.target };
+  const secondPage: MobileThread = { ...empty, type: 'thread', canSend: true, messages: [] };
+  mockThread.mockResolvedValue(secondPage);
+  let finishHead!: (page: MobileThread) => void;
+  const awaitingHead = new Promise<MobileThread>(resolve => { finishHead = resolve; });
+  history.request.mockImplementation(async action => action.type === 'thread' ? awaitingHead : snapshot());
+  await client.getSnapshot().openThread(secondRef);
+  expect(client.getSnapshot().thread?.ref).toEqual(secondRef);
+  expect(client.getSnapshot().thread?.data?.phase).toBe('working');
+  expect(client.getSnapshot().thread?.turnState).toBeUndefined();
+  finishHead(secondPage);
+  await jest.advanceTimersByTimeAsync(0);
+  client.setForeground(false);
+});
+
+test.each<MobileThread['messages'][number]>([
+  { id: 'finished', role: 'assistant', text: '处理完成。', createdAt: 102 },
+  { id: 'failed', role: 'assistant', text: '请求失败。', createdAt: 102,
+    parts: [{ kind: 'notice', tone: 'error', text: '请求失败。' }] },
+  { id: 'stopped', role: 'assistant', text: '已停止', createdAt: 102,
+    parts: [{ kind: 'notice', tone: 'info', text: '已停止', outcome: 'stopped' }] },
+])('a $id round ends processing even if the board phase is still working', async settled => {
+  jest.useFakeTimers();
+  const current: MobileThread = { ...thread, phase: 'working', turnState: 'processing' };
+  const history = fakeHistory(current, new Map());
+  const client = new MobileController();
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().openThread(ref);
+  expect(client.getSnapshot().thread?.turnState).toBe('processing');
+  history.setLatest({ ...current, turnState: 'idle', messages: [...current.messages, settled] });
+
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(client.getSnapshot().thread?.data?.messages.at(-1)).toEqual(settled);
+  expect(client.getSnapshot().thread?.turnState).toBe('idle');
   client.setForeground(false);
 });
 

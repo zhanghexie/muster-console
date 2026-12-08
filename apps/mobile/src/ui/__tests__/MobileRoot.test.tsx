@@ -130,6 +130,8 @@ test('waiting, failure, manual stop and a lost connection replace the processing
   view.rerender(<MobileRoot model={{ ...model, thread: { ...waiting, turnState: 'waiting' } }} />);
   expect(screen.queryByText('处理中…')).toBeNull();
   expect(within(screen.getByTestId('composer-dock')).getByTestId('question-submit-permission')).toBeOnTheScreen();
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...waiting, turnState: 'processing' } }} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
 
   view.rerender(<MobileRoot model={{ ...model, thread }} />);
   expect(screen.getByText('处理中…')).toBeOnTheScreen();
@@ -175,10 +177,10 @@ test('without live fields an older desktop still shows its receipt, notices and 
   const thread: MobileOpenThread = { ...legacy, data, delivery: 'sent' };
   const model = makeModel({ thread });
   const view = render(<MobileRoot model={model} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
   expect(screen.getByText('已发出')).toBeOnTheScreen();
   expect(screen.getByText('桌面请求失败。')).toBeOnTheScreen();
   expect(screen.getByText('已停止')).toBeOnTheScreen();
-  expect(screen.queryByText('处理中…')).toBeNull();
 
   const ask: MobileMessage = { id: 'legacy-question', role: 'assistant', text: '', createdAt: updatedAt + 2,
     question: { id: 'legacy-ask', text: '是否继续？', status: 'pending', options: [{ label: '继续', value: 'yes' }] } };
