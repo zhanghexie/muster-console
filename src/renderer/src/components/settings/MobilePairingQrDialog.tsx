@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useNativeDialog } from '../../hooks/useNativeDialog';
 import { useOverlayDismiss } from '../../keybindings/KeybindingHost';
 import { IconClose } from '../icons';
-import { usePresenceValue } from '../motion';
+import { usePresence } from '../motion';
 
 function isOutsideDialog(event: MouseEvent<HTMLDialogElement>): boolean {
   const { currentTarget, target, clientX, clientY } = event;
@@ -13,7 +13,8 @@ function isOutsideDialog(event: MouseEvent<HTMLDialogElement>): boolean {
     clientY < bounds.top || clientY > bounds.bottom);
 }
 
-export function MobilePairingQrDialog({ qrDataUrl, onDismiss, onClosed }: {
+export function MobilePairingQrDialog({ open, qrDataUrl, onDismiss, onClosed }: {
+  open: boolean;
   qrDataUrl: string | null;
   onDismiss: () => void;
   onClosed: () => void;
@@ -22,9 +23,9 @@ export function MobilePairingQrDialog({ qrDataUrl, onDismiss, onClosed }: {
   const headingId = useId();
   const dialog = useRef<HTMLDialogElement>(null);
   const pressedOutside = useRef(false);
-  const { presence, value } = usePresenceValue(qrDataUrl);
-  useOverlayDismiss(!!qrDataUrl && presence.mounted && presence.stage !== 'out', onDismiss);
-  useNativeDialog(dialog, presence.mounted, !!qrDataUrl);
+  const presence = usePresence(open);
+  useOverlayDismiss(open && presence.mounted && presence.stage !== 'out', onDismiss);
+  useNativeDialog(dialog, presence.mounted, open);
 
   const fallbackLightDismiss = !('closedBy' in HTMLDialogElement.prototype);
   // Keep the shell connected through native close so the browser can restore focus.
@@ -44,14 +45,14 @@ export function MobilePairingQrDialog({ qrDataUrl, onDismiss, onClosed }: {
         if (pressedOutside.current && isOutsideDialog(event)) onDismiss();
         pressedOutside.current = false;
       } : undefined}>
-      {value && <>
+      {presence.mounted && <>
         <div className="modal-head">
           <h1 id={headingId}>{t('手机 App 配对二维码')}</h1>
           <button type="button" className="modal-close" aria-label={t('关闭')} onClick={onDismiss} autoFocus>
             <IconClose size={16} />
           </button>
         </div>
-        <img className="mobile-remote-qr-image" src={value} alt={t('手机 App 配对二维码')} draggable={false} />
+        {qrDataUrl && <img className="mobile-remote-qr-image" src={qrDataUrl} alt={t('手机 App 配对二维码')} draggable={false} />}
       </>}
     </dialog>,
     document.body

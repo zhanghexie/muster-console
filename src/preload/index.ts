@@ -827,8 +827,10 @@ const api = {
       ipcRenderer.invoke('mobileRemote:status'),
     saveRendezvous: (change: import('../shared/mobileRemoteAccess').MobileRendezvousChange | null): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
       ipcRenderer.invoke('mobileRemote:saveRendezvous', change),
-    createInvite: (): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ invite: import('../shared/mobileRemoteAccess').MobilePairingInvite }>> =>
-      ipcRenderer.invoke('mobileRemote:createInvite'),
+    createInvite: (endpoint?: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ invite: import('../shared/mobileRemoteAccess').MobilePairingInvite; status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:createInvite', endpoint),
+    cancelInvite: (id: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:cancelInvite', id),
     revoke: (id: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
       ipcRenderer.invoke('mobileRemote:revoke', id)
   },

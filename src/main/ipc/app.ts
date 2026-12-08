@@ -86,18 +86,30 @@ export function registerAppIpc(ctx: AppContext): void {
       return { ok: false, error: error instanceof Error ? error.message : t('无法保存手机公网信令配置。') };
     }
   });
-  handle('mobileRemote:createInvite', async (event): Promise<MobileRemoteResult<{ invite: MobilePairingInvite }>> => {
+  handle('mobileRemote:createInvite', async (event, endpoint?: unknown): Promise<MobileRemoteResult<{ invite: MobilePairingInvite; status: MobileRemoteStatus }>> => {
     assertMobilePairingFrame(ctx, event);
     if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };
     try {
-      const invite = await ctx.webAccess.createMobileInvite();
+      if (endpoint !== undefined && (typeof endpoint !== 'string' || !endpoint)) {
+        return { ok: false, error: t('所选配对地址已不可用，请重新选择。') };
+      }
+      const invite = await ctx.webAccess.createMobileInvite(endpoint);
       let qrDataUrl = '';
       try { qrDataUrl = await renderMobilePairingQr(invite.link); }
       catch { console.warn('[mobile-remote] unable to render pairing QR'); }
-      return { ok: true, invite: { ...invite, qrDataUrl } };
+      const status = mobileRemoteStatus(ctx);
+      if (status.pendingInviteId !== invite.id) return { ok: false, error: t('配对码已失效，请重新生成。') };
+      return { ok: true, invite: { ...invite, qrDataUrl }, status };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : t('无法生成手机配对链接。') };
     }
+  });
+  handle('mobileRemote:cancelInvite', (event, id: unknown): MobileRemoteResult<{ status: MobileRemoteStatus }> => {
+    assertMobilePairingFrame(ctx, event);
+    if (!ctx.webAccess) return { ok: false, error: mobileRemoteStatus(ctx).disabledReason };
+    if (typeof id !== 'string' || !MOBILE_CREDENTIAL_ID.test(id)) return { ok: false, error: t('无效的手机标识。') };
+    ctx.webAccess.cancelMobileInvite(id);
+    return { ok: true, status: mobileRemoteStatus(ctx) };
   });
   handle('mobileRemote:revoke', (event, id: unknown): MobileRemoteResult<{ status: MobileRemoteStatus }> => {
     assertMobilePairingFrame(ctx, event);

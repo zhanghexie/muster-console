@@ -5,8 +5,9 @@ import { useDomEvent } from '../../hooks/useDomEvent';
 import { usePollingQuery } from '../../hooks/usePollingQuery';
 import { useTimeoutAfter, useTimeoutAt } from '../../hooks/useTimeoutAfter';
 import { AnimatedDetails } from '../AnimatedDetails';
+import { CustomSelect } from '../CustomSelect';
 import { IconExpand } from '../icons';
-import { usePresenceValue } from '../motion';
+import { usePresence } from '../motion';
 import { MobilePairingQrDialog } from './MobilePairingQrDialog';
 import { Chevron, SettingRow, SettingsSection } from './shared';
 
@@ -95,7 +96,8 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
   const [refresh, setRefresh] = useState<{ status?: MobileRemoteStatus }>({});
   const [pending, setPending] = useState(false);
   const [invite, setInvite] = useState<MobilePairingInvite | null>(null);
-  const [previewInvite, setPreviewInvite] = useState<MobilePairingInvite | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [selectedEndpoint, setSelectedEndpoint] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [copyFeedback, setCopyFeedback] = useState<{ message: string } | null>(null);
@@ -105,17 +107,18 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
   const canUseCommands = 'CommandEvent' in window;
   const query = usePollingQuery(active ? [refresh] : null, () => window.api.mobileRemote.status(), () => POLL_MS);
   const status = query.data ?? (active && !query.error ? refresh.status : undefined);
-  const inviteId = invite && new URL(invite.link).searchParams.get('id');
-  const paired = status?.devices.some(device => device.id === inviteId);
-  if (invite && paired) {
+  const paired = status?.devices.some(device => device.id === invite?.id);
+  const inactiveInvite = !!(invite && status && status.pendingInviteId !== invite.id);
+  if (invite && (paired || inactiveInvite)) {
     setInvite(null);
     setCopyFeedback(null);
-    setNotice(t('手机配对完成。'));
+    setNotice(paired ? t('手机配对完成。') : t('配对码已失效，请重新生成。'));
   }
-  const { presence, value: shownInvite } = usePresenceValue(active && !paired ? invite : null);
-  const inviteVisible = !!(active && invite && !paired);
-  const previewQr = inviteVisible && previewInvite === invite ? previewInvite?.qrDataUrl ?? null : null;
-  if (previewInvite && !previewQr) setPreviewInvite(null);
+  const shownInvite = active && !paired && !inactiveInvite ? invite : null;
+  const inviteVisible = shownInvite !== null;
+  const presence = usePresence(inviteVisible);
+  const previewOpen = !!shownInvite?.qrDataUrl && previewId === shownInvite.id;
+  if (previewId && !previewOpen) setPreviewId(null);
   useTimeoutAt(invite?.expiresAt ?? null, () => {
     if (document.activeElement === copyButton.current) pairButton.current?.focus();
     setInvite(null);
@@ -140,17 +143,42 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
     }
   }, true);
 
-  async function createInvite(): Promise<void> {
+  async function createInvite(endpoint = selectedEndpoint): Promise<void> {
     setPending(true);
     setError('');
     setNotice('');
     setCopyFeedback(null);
     try {
-      const result = await window.api.mobileRemote.createInvite();
-      if (result.ok) setInvite(result.invite);
+      const result = await window.api.mobileRemote.createInvite(endpoint || undefined);
+      if (result.ok) {
+        setSelectedEndpoint(endpoint);
+        setInvite(result.invite);
+        setRefresh({ status: result.status });
+      }
       else setError(result.error);
     } catch {
       setError(t('无法生成手机配对链接。'));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function cancelInvite(id: string): Promise<void> {
+    setPending(true);
+    setError('');
+    try {
+      const result = await window.api.mobileRemote.cancelInvite(id);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      pairButton.current?.focus();
+      setInvite(null);
+      setCopyFeedback(null);
+      setRefresh({ status: result.status });
+      setNotice(t('配对码已取消。'));
+    } catch {
+      setError(t('无法取消配对码，请稍后重试。'));
     } finally {
       setPending(false);
     }
@@ -200,8 +228,9 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
   const statusError = query.error ? t('无法读取手机配对状态。') : '';
   const settings = status?.rendezvousSettings;
   const official = settings?.source === 'official';
-  const localInvite = official && shownInvite && !new URL(shownInvite.link).searchParams.getAll('endpoint')
-    .some(endpoint => endpoint.startsWith('https://'));
+  const localInvite = shownInvite?.endpoint.startsWith('http://');
+  const endpoints = status?.pairingEndpoints ?? [];
+  const routeUnavailable = !!(status && selectedEndpoint && !endpoints.includes(selectedEndpoint));
   return (
     <SettingsSection
       title={t('Muster 手机 App')}
@@ -213,9 +242,9 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
         type="button"
         className="btn tiny"
         ref={pairButton}
-        aria-disabled={pending || !(status?.canPair || statusError)}
+        aria-disabled={pending || !(status?.canPair || statusError) || routeUnavailable}
         onClick={() => {
-          if (pending) return;
+          if (pending || routeUnavailable) return;
           if (statusError) setRefresh({});
           else if (status?.canPair) void createInvite();
         }}
@@ -225,16 +254,28 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
     >
       {status?.disabledReason && <p className="s-sec-desc">{status.disabledReason}</p>}
       {status?.rendezvousMessage && <p className="s-sec-desc">{status.rendezvousMessage}</p>}
+      {(endpoints.length > 1 || routeUnavailable) && (
+        <CustomSelect ariaLabel={t('配对地址')} value={selectedEndpoint} disabled={pending}
+          onChange={endpoint => {
+            if (inviteVisible) void createInvite(endpoint);
+            else setSelectedEndpoint(endpoint);
+          }}
+          placeholder={t('所选配对地址已不可用，请重新选择。')}
+          options={[{ value: '', label: t('自动选择配对地址') }, ...endpoints.map(endpoint => ({
+            value: endpoint, label: new URL(endpoint).origin
+          }))]} />
+      )}
       <div className="mobile-remote-feedback" role="status">{error || statusError || copyFeedback?.message || notice}</div>
-      {presence.mounted && shownInvite && (
+      {presence.mounted && (
         <div className="webaccess-hero mobile-remote-invite mp-panel" {...presence.spread}
           aria-hidden={!inviteVisible || undefined} {...(!inviteVisible ? { inert: '' } : {})}>
+          {shownInvite && <>
           {shownInvite.qrDataUrl && (
             <button type="button" className="mobile-remote-qr-trigger" aria-haspopup="dialog" aria-label={t('放大二维码')}
               onClick={event => {
                 if (!inviteVisible) return;
                 event.currentTarget.focus({ preventScroll: true });
-                setPreviewInvite(shownInvite);
+                setPreviewId(shownInvite.id);
               }}>
               <img className="mobile-remote-qr-image" src={shownInvite.qrDataUrl} alt={t('手机 App 配对二维码')} draggable={false} />
               <span className="mobile-remote-qr-trigger-label"><IconExpand size={13} />{t('放大二维码')}</span>
@@ -258,10 +299,15 @@ export function MobileRemoteSettings({ active }: { active: boolean }): React.JSX
             >
               {t('复制配对链接')}
             </button>
+            <button type="button" className="btn tiny mobile-remote-copy" disabled={pending}
+              onClick={() => void cancelInvite(shownInvite.id)}>
+              {t('取消配对码')}
+            </button>
           </div>
+          </>}
         </div>
       )}
-      <MobilePairingQrDialog qrDataUrl={previewQr} onDismiss={() => setPreviewInvite(null)} onClosed={() => {
+      <MobilePairingQrDialog open={previewOpen} qrDataUrl={shownInvite?.qrDataUrl ?? null} onDismiss={() => setPreviewId(null)} onClosed={() => {
         if (active && !inviteVisible && document.activeElement === document.body) pairButton.current?.focus({ preventScroll: true });
       }} />
       {official ? (

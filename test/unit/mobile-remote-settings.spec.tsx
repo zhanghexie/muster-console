@@ -5,6 +5,7 @@ import { MobileRemoteSettings } from '../../src/renderer/src/components/settings
 import { MOTION } from '../../src/renderer/src/components/motion';
 import { KeybindingProvider } from '../../src/renderer/src/keybindings/KeybindingHost';
 import type { MobileRemoteStatus } from '../../src/shared/mobileRemoteAccess';
+import { formatMobilePairingCode } from '../../packages/mobile-protocol/wire';
 import { currentApiMock } from './helpers/api-mock';
 
 const PHONE = {
@@ -14,34 +15,40 @@ const PHONE = {
   pairedAt: 1796000000000
 };
 const STATUS: MobileRemoteStatus = { running: true, canPair: true, disabledReason: '', devices: [] };
-const LINK = 'muster-mobile://pair?id=71b91a62693481381fa0c612c7204731';
+const ID = '71b91a62693481381fa0c612c7204731';
+const HTTPS = 'https://official.example.test/mobile/v1/connect';
+const LAN = 'http://192.168.1.20:7950/mobile/v1/connect';
 const QR = 'data:image/png;base64,YWJj';
+const linkFor = (endpoint: string) => formatMobilePairingCode({
+  endpoint, pairingId: 'A'.repeat(43), exchangeToken: 'B'.repeat(42) + 'A'
+})!;
+const LINK = linkFor(HTTPS);
+
+function inviteResult(status: MobileRemoteStatus, endpoint = HTTPS, expiresAt = Date.now() + 60_000, id = ID) {
+  status.pendingInviteId = id;
+  return { ok: true as const, status: { ...status }, invite: { id, endpoint, link: linkFor(endpoint), expiresAt, qrDataUrl: QR } };
+}
 
 function mockQrInvite(expiresAt = Date.now() + 60_000) {
   const api = currentApiMock();
-  api.override('mobileRemote.status', async () => STATUS);
-  api.override('mobileRemote.createInvite', async () => ({
-    ok: true, invite: { link: LINK, expiresAt, qrDataUrl: QR }
-  }));
+  const status = { ...STATUS };
+  api.override('mobileRemote.status', async () => ({ ...status }));
+  api.override('mobileRemote.createInvite', async () => inviteResult(status, HTTPS, expiresAt));
 }
 
 describe('Native mobile pairing in desktop settings', () => {
   it('generates the first official pairing code with no configuration and keeps self-hosting optional', async () => {
     const user = userEvent.setup();
     const api = currentApiMock();
-    const link = `${LINK}&endpoint=${encodeURIComponent('https://official.example.test/mobile/v1/connect')}`;
-    api.override('mobileRemote.status', async () => ({
-      ...STATUS, rendezvousSettings: { source: 'official', hasKey: false }
-    }));
-    api.override('mobileRemote.createInvite', async () => ({
-      ok: true, invite: { link, expiresAt: Date.now() + 60_000, qrDataUrl: 'data:image/png;base64,YWJj' }
-    }));
+    const status: MobileRemoteStatus = { ...STATUS, rendezvousSettings: { source: 'official', hasKey: false } };
+    api.override('mobileRemote.status', async () => ({ ...status }));
+    api.override('mobileRemote.createInvite', async () => inviteResult(status));
     render(<MobileRemoteSettings active />);
     const advanced = await screen.findByText('自托管信令');
     expect(screen.queryByLabelText('部署密钥')).toBeNull();
     await user.click(screen.getByRole('button', { name: '生成配对码' }));
     expect(await screen.findByRole('img', { name: '手机 App 配对二维码' })).toBeTruthy();
-    expect(screen.getByLabelText('手机配对链接')).toHaveProperty('value', link);
+    expect(screen.getByLabelText('手机配对链接')).toHaveProperty('value', LINK);
     expect(api.mockOf('mobileRemote.saveRendezvous')).not.toHaveBeenCalled();
     await user.click(advanced);
     expect(await screen.findByLabelText('部署密钥')).toBeTruthy();
@@ -49,13 +56,11 @@ describe('Native mobile pairing in desktop settings', () => {
 
   it('labels a LAN-only invite when the official route is unavailable', async () => {
     const api = currentApiMock();
-    api.override('mobileRemote.status', async () => ({
+    const status: MobileRemoteStatus = {
       ...STATUS, rendezvousSettings: { source: 'official', hasKey: false }, rendezvousReady: false
-    }));
-    const link = `${LINK}&endpoint=${encodeURIComponent('http://192.168.1.20:7950/mobile/v1/connect')}`;
-    api.override('mobileRemote.createInvite', async () => ({
-      ok: true, invite: { link, expiresAt: Date.now() + 60_000, qrDataUrl: '' }
-    }));
+    };
+    api.override('mobileRemote.status', async () => ({ ...status }));
+    api.override('mobileRemote.createInvite', async () => inviteResult(status, LAN));
     render(<MobileRemoteSettings active />);
     await screen.findByText('自托管信令');
     await userEvent.setup().click(screen.getByRole('button', { name: '生成配对码' }));
@@ -67,9 +72,7 @@ describe('Native mobile pairing in desktop settings', () => {
     const api = currentApiMock();
     let status = { ...STATUS, devices: [PHONE] };
     api.override('mobileRemote.status', async () => status);
-    api.override('mobileRemote.createInvite', async () => ({
-      ok: true, invite: { link: LINK, expiresAt: Date.now() + 60_000, qrDataUrl: 'data:image/png;base64,YWJj' }
-    }));
+    api.override('mobileRemote.createInvite', async () => inviteResult(status));
     api.override('mobileRemote.revoke', async () => {
       status = STATUS;
       return { ok: true, status };
@@ -92,6 +95,33 @@ describe('Native mobile pairing in desktop settings', () => {
     await screen.findByText('还没有配对的手机。');
     expect(screen.queryByRole('button', { name: '撤销授权 · Test iPhone' })).toBeNull();
     expect(document.activeElement).toBe(pairButton);
+  });
+
+  it('switches a live QR to the chosen LAN endpoint and cancels only the replacement code', async () => {
+    const user = userEvent.setup();
+    const api = currentApiMock();
+    const status: MobileRemoteStatus = { ...STATUS, pairingEndpoints: [HTTPS, LAN] };
+    api.override('mobileRemote.status', async () => ({ ...status }));
+    const replacementId = 'd'.repeat(32);
+    api.override('mobileRemote.createInvite', async (endpoint = HTTPS) =>
+      inviteResult(status, endpoint, undefined, endpoint === LAN ? replacementId : ID));
+    api.override('mobileRemote.cancelInvite', async () => {
+      delete status.pendingInviteId;
+      return { ok: true, status: { ...status } };
+    });
+    render(<MobileRemoteSettings active />);
+    await user.click(await screen.findByRole('button', { name: '生成配对码' }));
+    expect((await screen.findByRole('textbox', { name: '手机配对链接' }) as HTMLInputElement).value).toBe(LINK);
+    await user.click(screen.getByRole('button', { name: '配对地址' }));
+    expect(await screen.findByRole('option', { name: 'https://official.example.test' })).toBeTruthy();
+    await user.click(await screen.findByRole('option', { name: 'http://192.168.1.20:7950' }));
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '手机配对链接' })).toHaveProperty('value', linkFor(LAN)));
+    expect(api.mockOf('mobileRemote.createInvite').mock.calls).toEqual([[undefined], [LAN]]);
+    expect(status.pendingInviteId).toBe(replacementId);
+    await user.click(await screen.findByRole('button', { name: '取消配对码' }));
+    expect(api.mockOf('mobileRemote.cancelInvite')).toHaveBeenCalledWith(replacementId);
+    expect(await screen.findByText('配对码已取消。')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '放大二维码' })).toBeNull();
   });
 
   it('explains an unavailable listener and never creates an invite while pairing is unavailable', async () => {

@@ -226,19 +226,20 @@ test('real WebRTC operations continue after the signaling service shuts down', {
   });
   const service = new MobileRemoteService(join(fixture.path, 'mobile-remote.json'), profile, {
     async dispatch() { return { ok: true, data }; }
-  });
+  }, undefined, async () => true);
   fixture.defer(() => service.stop());
   let registered = false;
   const client = startMobileRendezvousClient({
     baseUrl: relay.origin, key: KEY, hostId: service.host.id,
     onStatus: status => { registered = status.ready; },
-    exchangeSignal: signal => service.exchangeSignal(signal)
+    exchangeSignal: signal => service.exchangeSignal(signal, client.connectEndpoint)
   });
   fixture.defer(() => client.stop());
   await eventually(() => registered);
-  const invite = wire.parseMobileInvite(service.createInvite([client.connectEndpoint]).link);
+  const invite = wire.parseMobilePairingCode(service.createInvite(client.connectEndpoint).link);
   assert.ok(invite);
-  const proof = input => createHmac('sha256', Buffer.from(invite.secret, 'hex')).update(input).digest('hex');
+  const ids = Buffer.from(invite.pairingId, 'base64url').toString('hex');
+  const proof = input => createHmac('sha256', Buffer.from(invite.exchangeToken, 'base64url')).update(input).digest('hex');
 
   const pc = new RTCPeerConnection({ iceServers: [], iceUseDefaultStunServer: false, iceAdditionalHostAddresses: ['127.0.0.1'] });
   fixture.defer(() => pc.close());
@@ -254,7 +255,7 @@ test('real WebRTC operations continue after the signaling service shuts down', {
   });
   await pc.setLocalDescription(await pc.createOffer());
   const input = {
-    v: protocol.MOBILE_PROTOCOL_VERSION, hostId: invite.host.id, credentialId: invite.credentialId,
+    v: protocol.MOBILE_PROTOCOL_VERSION, hostId: ids.slice(0, 32), credentialId: ids.slice(32),
     nonce: randomBytes(32).toString('hex'), deviceName: 'Test phone', sdp: pc.localDescription.sdp
   };
   const signedOffer = { ...input, proof: proof(protocol.offerProofInput(input)) };

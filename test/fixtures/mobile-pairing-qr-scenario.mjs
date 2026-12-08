@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { expect } from '@playwright/test';
-import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { prepareZXingModule, readBarcodes } from 'zxing-wasm/reader';
 import { renderMobilePairingQr } from '../../src/main/mobileRemote/pairingQr.ts';
@@ -18,17 +17,24 @@ async function scan(image) {
 function assertScanned(assert, result, link, state) {
   const { code, width, height } = result;
   assert.ok(code?.isValid, `${state}: ZXing could not decode the ${width}×${height} bitmap`);
-  assert.equal(new TextDecoder().decode(code.bytes), link, `${state}: decoded invite differs`);
+  const payload = new TextDecoder().decode(code.bytes);
+  assert.equal(payload, link, `${state}: decoded invite differs`);
   const version = Number(JSON.parse(code.extra).Version);
-  console.log(`${state}: decoded ${width}×${height} bitmap, v${version} (${17 + 4 * version}×${17 + 4 * version} modules)`);
+  const modules = 17 + 4 * version;
+  const pitch = Math.min(width, height) / (modules + 8);
+  assert.ok(version >= 1 && version <= 8, `${state}: QR exceeds version 8`);
+  assert.ok(Buffer.byteLength(payload) <= 190, `${state}: QR payload exceeds 190 bytes`);
+  assert.deepEqual([...new URL(payload).searchParams.keys()], ['address', 'pairingId', 'exchangeToken']);
+  console.log(JSON.stringify({ state, width, height, version, modules, pitch, payloadBytes: Buffer.byteLength(payload), payload }));
   return version;
 }
 
 function assertQuietZone(assert, { data, width, height }, version, state) {
   const modules = 17 + 4 * version;
   const quiet = Math.floor(width * 4 / (modules + 8));
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
+  // A fractional locator edge can include a background pixel in the screenshot.
+  for (let y = 1; y < height - 1; y++) {
+    for (let x = 1; x < width - 1; x++) {
       if (x >= quiet && x < width - quiet && y >= quiet && y < height - quiet) continue;
       const pixel = (y * width + x) * 4;
       assert.ok(Math.min(data[pixel], data[pixel + 1], data[pixel + 2], data[pixel + 3]) >= 245,
@@ -38,7 +44,7 @@ function assertQuietZone(assert, { data, width, height }, version, state) {
 }
 
 export default async function ({ page, theme, width, capture, assert }) {
-  await page.clock.setFixedTime(1_899_999_400_000);
+  await page.clock.setFixedTime(1_899_999_880_000);
   const links = await page.evaluate(() => window.__uiFixture.links);
   const link = links.official;
   await page.evaluate(src => { window.__uiFixture.qrDataUrl = src; }, await renderMobilePairingQr(link));
@@ -54,7 +60,9 @@ export default async function ({ page, theme, width, capture, assert }) {
   const inlineState = `${theme}/${width} inline`;
   const inlineResult = await scan(sharp(inlineBitmap));
   const version = assertScanned(assert, inlineResult, link, inlineState);
-  assert.ok(version < QRCode.create(link).version, `${inlineState}: pairing QR is as dense as the old M symbol`);
+  assert.equal((await inline.boundingBox()).width, 240, `${inlineState}: expected 240 CSS px preview`);
+  assert.ok(inlineResult.width / (17 + 4 * version + 8) >= 4, `${inlineState}: less than four pixels per module`);
+  assertQuietZone(assert, inlineResult, version, inlineState);
   assertScanned(assert, await scan(sharp(inlineBitmap).resize(180, 180).blur(0.5)), link, `${inlineState} downsampled`);
 
   const trigger = page.getByRole('button', { name: '放大二维码' });
@@ -86,14 +94,19 @@ export default async function ({ page, theme, width, capture, assert }) {
   await expect(trigger).toBeFocused();
   assert.equal(await page.evaluate(() => window.__uiFixture.createInviteCalls), 1);
 
-  // Production PNGs for LAN-only and multi-interface invites must also decode byte for byte.
+  // Exercise the displayed LAN code as well as the public signaling code.
   if (theme === 'light' && width === 780) {
-    for (const [name, invite] of Object.entries({ lan: links.lan, multiRoute: links.multiRoute })) {
-      const png = Buffer.from((await renderMobilePairingQr(invite)).split(',')[1], 'base64');
-      const result = await scan(sharp(png));
-      const version = assertScanned(assert, result, invite, name);
-      assert.ok(version < QRCode.create(invite).version, `${name}: invite did not get a smaller QR version`);
-      assertQuietZone(assert, result, version, name);
-    }
+    await page.evaluate(src => {
+      window.__uiFixture.route = 'lan';
+      window.__uiFixture.qrDataUrl = src;
+    }, await renderMobilePairingQr(links.lan));
+    await page.getByRole('button', { name: '重新生成配对码' }).click();
+    await expect(page.getByRole('textbox', { name: '手机配对链接' })).toHaveValue(links.lan);
+    await page.mouse.move(0, 0);
+    await capture('lan-inline');
+    const result = await scan(sharp(await inline.screenshot({ animations: 'disabled' })));
+    const lanVersion = assertScanned(assert, result, links.lan, 'light/780 lan-inline');
+    assertQuietZone(assert, result, lanVersion, 'light/780 lan-inline');
+    assert.ok(result.width / (17 + 4 * lanVersion + 8) >= 4);
   }
 }

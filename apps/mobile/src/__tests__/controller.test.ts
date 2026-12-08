@@ -1,7 +1,7 @@
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
-import type { MobileAction, MobileConversation, MobileSnapshot, MobileThread } from '@muster/mobile-protocol';
-import { formatMobileInvite, type MobileInvite, type MobileSignalRoutes } from '@muster/mobile-protocol/wire';
+import { MOBILE_DEFAULT_PUBLIC_STUN, type MobileAction, type MobileConversation, type MobileSnapshot, type MobileThread } from '@muster/mobile-protocol';
+import { formatMobileInvite, formatMobilePairingCode, type MobileInvite, type MobileSignalRoutes } from '@muster/mobile-protocol/wire';
 import { MobileActionError, MobileConnectionError } from '../connection';
 import { MobileController } from '../controller';
 import type { CachedMobileThread, MobileCacheScope, RecentConversationState, TextSendAttempt } from '../conversationCache';
@@ -95,6 +95,17 @@ jest.mock('../conversationCache', () => ({
 
 const host = 'a'.repeat(32);
 const otherHost = 'b'.repeat(32);
+
+function shortCode(record: MobileInvite): string {
+  function compact(hex: string) {
+    return Buffer.from(hex, 'hex').toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  }
+  const link = formatMobilePairingCode({ endpoint: record.endpoints[0]!, pairingId: compact(record.host.id + record.credentialId),
+    exchangeToken: compact(record.secret) });
+  if (!link) throw new Error('Invalid pairing fixture');
+  return link;
+}
+
 const invite = (id: string): MobileInvite => ({
   host: { id, name: '已配对电脑', platform: 'darwin' },
   credentialId: 'c'.repeat(32), secret: 'd'.repeat(64), endpoints: ['https://signals.example.test/mobile/v1/connect'],
@@ -1913,7 +1924,7 @@ test('a fresh pairing can authenticate while the saved-device handshake queue is
     if (record.host.id !== freshInvite.host.id) return handshake(record, signal);
     return Promise.resolve({
       connection: { online: true, close: jest.fn(), request: jest.fn().mockResolvedValue(snapshot()) },
-      host: record.host, endpoint: record.endpoints[0], pairedSecret: freshSecret,
+      host: freshInvite.host, endpoint: record.endpoints[0], pairedSecret: freshSecret,
     });
   });
   const client = new MobileController();
@@ -1922,8 +1933,8 @@ test('a fresh pairing can authenticate while the saved-device handshake queue is
   const urgent = client.getSnapshot().retryHost(records[3]!.host.id);
   expect(attempts).toHaveLength(3);
 
-  await client.getSnapshot().pair(formatMobileInvite(freshInvite));
-  expect(mockSaveHost).toHaveBeenCalledWith(expect.objectContaining({ ...freshInvite, secret: freshSecret }));
+  await client.getSnapshot().pair(shortCode(freshInvite));
+  expect(mockSaveHost).toHaveBeenCalledWith(expect.objectContaining({ ...freshInvite, secret: freshSecret, stunUrls: [MOBILE_DEFAULT_PUBLIC_STUN] }));
   expect(client.getSnapshot().devices.find(device => device.id === freshInvite.host.id)?.state).toBe('online');
   expect(peak()).toBe(3);
   expect(attempts).toHaveLength(3);
@@ -2186,9 +2197,9 @@ test('a network switch while saving a consumed invite reconnects with the new gr
   client.updateNetworkRoute('wifi');
   await client.start();
   client.setForeground(true);
-  const pairing = client.getSnapshot().pair(formatMobileInvite(record));
+  const pairing = client.getSnapshot().pair(shortCode(record));
   await jest.advanceTimersByTimeAsync(0);
-  expect(mockSaveHost).toHaveBeenCalledWith({ ...record, secret: grant });
+  expect(mockSaveHost).toHaveBeenCalledWith({ ...record, secret: grant, stunUrls: [MOBILE_DEFAULT_PUBLIC_STUN] });
   const routes = { endpoints: ['https://new.example.test/mobile/v1/connect'], stunUrls: [] };
   initial.signalRoutes = routes;
   client.updateNetworkRoute('cellular');
@@ -2203,6 +2214,12 @@ test('a network switch while saving a consumed invite reconnects with the new gr
   client.setForeground(false);
 });
 
+test('rejects the old full invite before dialing', async () => {
+  const client = new MobileController();
+  await expect(client.getSnapshot().pair(formatMobileInvite(invite(host)))).rejects.toThrow('配对短码');
+  expect(mockConnect).not.toHaveBeenCalled();
+});
+
 test('a fresh invite cannot attach a desktop without a new pairing credential', async () => {
   mockReadHosts.mockResolvedValueOnce([]);
   const record = invite(host);
@@ -2211,7 +2228,7 @@ test('a fresh invite cannot attach a desktop without a new pairing credential', 
     connection, host: record.host, endpoint: record.endpoints[0], pairedSecret: record.secret,
   });
   const client = new MobileController();
-  await expect(client.getSnapshot().pair(formatMobileInvite(record))).rejects.toThrow('电脑未提供新的授权凭据');
+  await expect(client.getSnapshot().pair(shortCode(record))).rejects.toThrow('电脑未提供新的授权凭据');
   expect(connection.close).toHaveBeenCalledTimes(1);
   expect(connection.request).not.toHaveBeenCalled();
   expect(mockSaveHost).not.toHaveBeenCalled();
@@ -2237,7 +2254,7 @@ test('a route update during the first paired snapshot is available before the ne
   client.updateNetworkRoute('wifi');
   await client.start();
   client.setForeground(true);
-  const pairing = client.getSnapshot().pair(formatMobileInvite(record));
+  const pairing = client.getSnapshot().pair(shortCode(record));
   await jest.advanceTimersByTimeAsync(0);
   expect(initial.request).toHaveBeenCalledWith({ type: 'snapshot' });
   initial.signalRoutes = learned;

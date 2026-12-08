@@ -13,7 +13,7 @@ import {
   revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
   type MobileAction, type MobileConnectAnswer, type MobileConnectOffer, type MobilePayload, type MobileResponse
 } from '../../packages/mobile-protocol';
-import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite, parseMobileSignalRoutes, type MobileSignalRoutes } from '../../packages/mobile-protocol/wire';
+import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite, parseMobilePairingCode, parseMobileSignalRoutes, type MobileSignalRoutes } from '../../packages/mobile-protocol/wire';
 import { guiMessageText } from '../../src/shared/guiWorker';
 import { OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN } from '../../src/main/mobileRemote/rendezvousSettings';
 
@@ -80,10 +80,22 @@ Object.assign(safeStorage, {
 require(${JSON.stringify(path.join(root, 'out/main/index.js'))});
 `);
     }
-    const launch = () => _electron.launch({
-      executablePath: packagedExecutable ?? require('electron'),
-      args: packagedExecutable ? ['--disable-gpu'] : [entry, '--disable-gpu'], cwd, env
-    });
+    const launch = async () => {
+      const instance = await _electron.launch({
+        executablePath: packagedExecutable ?? require('electron'),
+        args: packagedExecutable ? ['--disable-gpu'] : [entry, '--disable-gpu'], cwd, env
+      });
+      await instance.evaluate(({ dialog }) => {
+        const native = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<Electron.MessageBoxReturnValue>;
+        dialog.showMessageBox = ((...args: unknown[]) => {
+          const options = args.at(-1) as Electron.MessageBoxOptions;
+          return options.message === '允许这台手机配对？'
+            ? Promise.resolve({ response: options.signal?.aborted ? 0 : 1, checkboxChecked: false })
+            : native(...args);
+        }) as typeof dialog.showMessageBox;
+      });
+      return instance;
+    };
     let app: Awaited<ReturnType<typeof launch>> | undefined = await launch();
     async function close() {
       const current = app;
@@ -151,7 +163,8 @@ test('desktop settings show a native pairing QR and the legacy token cannot acce
     const link = await pairing.getByRole('textbox', { name: '手机配对链接' }).inputValue();
     const web = await page.evaluate(() => window.api.webAccess.status());
     const endpoint = `http://127.0.0.1:${web.port}${MOBILE_CONNECT_PATH}`;
-    expect(parseMobileInvite(link)?.endpoints).toEqual([endpoint]);
+    expect(parseMobilePairingCode(link)?.endpoint).toBe(endpoint);
+    expect(parseMobileInvite(link)).toBeNull();
     await pairing.getByRole('button', { name: '复制配对链接' }).click();
     await expect(pairing.getByRole('status')).toHaveText('已复制配对链接。');
     await pairing.screenshot({ path: info.outputPath('native-mobile-pairing-dark.png'), animations: 'disabled' });
@@ -191,7 +204,13 @@ test('a damaged native pairing store preserves the authenticated legacy web gate
 });
 
 async function connectPhone(link: string, signalingEndpoint?: string) {
-  const invite = parseMobileInvite(link);
+  const short = parseMobilePairingCode(link);
+  const ids = short ? Buffer.from(short.pairingId, 'base64url').toString('hex') : '';
+  // A reconnect link represents the phone's retained authorization, not a scan input.
+  const invite = short ? {
+    host: { id: ids.slice(0, 32) }, credentialId: ids.slice(32), secret: Buffer.from(short.exchangeToken, 'base64url').toString('hex'),
+    endpoints: [short.endpoint], stunUrls: []
+  } : parseMobileInvite(link);
   if (!invite) throw new Error('Desktop returned an invalid mobile invite');
   if (signalingEndpoint) expect(invite.endpoints).toContain(signalingEndpoint);
   const proof = (value: string) => createHmac('sha256', Buffer.from(invite.secret, 'hex')).update(value).digest('hex');
@@ -261,7 +280,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
       close: () => connection.close(),
       reconnectLink() {
         if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
-        return formatMobileInvite({ ...invite, secret: pairedSecret });
+        return formatMobileInvite({ ...invite, ...(signalRoutes ?? {}), host: answer.host, secret: pairedSecret });
       },
       async receivedRevocation(): Promise<boolean> {
         if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
@@ -737,7 +756,7 @@ test('desktop rendezvous settings survive restart and clearing them keeps an est
     const next = await page.evaluate(() => window.api.mobileRemote.createInvite());
     if (!next.ok) throw new Error('The isolated desktop could not generate a LAN invitation');
     const web = await page.evaluate(() => window.api.webAccess.status());
-    expect(parseMobileInvite(next.invite.link)?.endpoints).toEqual([`http://127.0.0.1:${web.port}${MOBILE_CONNECT_PATH}`]);
+    expect(parseMobilePairingCode(next.invite.link)?.endpoint).toBe(`http://127.0.0.1:${web.port}${MOBILE_CONNECT_PATH}`);
   } finally {
     await Promise.allSettled([phone?.close(), gateway?.cleanup(), relay.close()]);
   }
@@ -759,8 +778,9 @@ test('a LAN-paired phone learns new signaling routes over its authorized channel
     await expect.poll(status).toMatchObject({ canPair: true, rendezvousReady: false });
     const initial = await page.evaluate(() => window.api.mobileRemote.createInvite());
     if (!initial.ok) throw new Error('LAN invitation is unavailable');
-    const endpoints = parseMobileInvite(initial.invite.link)?.endpoints;
-    expect(endpoints).toHaveLength(1);
+    const code = parseMobilePairingCode(initial.invite.link);
+    if (!code) throw new Error('Malformed LAN invitation');
+    const endpoints = [code.endpoint];
     phone = await connectPhone(initial.invite.link);
     expect(phone.signalRoutes()?.endpoints).toEqual(endpoints);
     const grant = parseMobileInvite(phone.reconnectLink());

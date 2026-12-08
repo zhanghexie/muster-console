@@ -7,5 +7,5 @@ await runComponentCapture([
   '--styles', 'base,dialogs,settings,keyboard-focus',
   '--themes', 'light,dark', '--widths', '780,390', '--height', '610',
   '--font', 'system-ui', '--allow-fallback-font',
-  '--out', '.tmp/ui-captures/mobile-pairing-qr'
+  '--out', '.tmp/ui-captures/mobile-pairing-short-code'
 ]);

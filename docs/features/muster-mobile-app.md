@@ -47,13 +47,17 @@ Android 启动器按系统形状裁剪自适应图标，透明前景中的标志
 ## 扫码配对
 
 1. 启动包含此功能的 Muster Console。开发验证可在项目目录运行 npm run dev，默认使用开发沙箱。
-2. 在桌面打开「设置 → 远程访问 → Muster 手机 App」，选择「生成配对码」。点击二维码或「放大二维码」可以放大同一张码，关闭按钮、Esc 和点击遮罩都能退出，焦点回到二维码入口。配对码十分钟有效，成功使用一次后即时作废。
-3. 在手机「工作区 → 添加设备」扫码或粘贴链接。桌面安装版自动接入官方公网信令，手机可以使用移动数据或其他 Wi-Fi。官方信令不可用时，桌面标明配对码仅适用于局域网，两台设备可以连到同一局域网后扫码。
+2. 在桌面打开「设置 → 远程访问 → Muster 手机 App」，选择「生成配对码」。有多个可用地址时可以选用手机可达的地址。点击二维码可放大同一张码，用关闭按钮、Esc 或点击遮罩退出，焦点回到二维码入口。配对码两分钟有效，只接受一次签名建连请求。点「取消配对码」、重新生成或超时都会结束该邀请。
+3. 在手机「工作区 → 添加设备」扫码或粘贴链接，再在电脑的确认框里允许配对。桌面安装版自动接入官方公网信令，手机可以使用移动数据或其他 Wi-Fi。官方信令不可用时也可使用局域网地址，两台设备连到同一网络后扫码。
 4. 到第二台电脑重复配对。旧地址因换网无法到达时，从对应电脑重新生成邀请。撤销授权在桌面上的「Muster 手机 App」办理。
 
 iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 SDK 36 使用系统 Internet 能力访问本地信令。安装和构建见[手机工程说明](../../apps/mobile/README.md)。
 
-`mobileRemote:createInvite` 在桌面主进程用 [配对码渲染器](../../src/main/mobileRemote/pairingQr.ts) 把完整配对链接编码为 PNG。显示屏使用 L 档纠错和四模块白色静区，二维码模块数随主机名称和信令地址数量变化。链接仍包含协议版本、主机标识和名称、平台、一次性凭据、信令地址及可选 STUN 地址。普通视图和 [放大视图](../../src/renderer/src/components/settings/MobilePairingQrDialog.tsx) 读取同一张 PNG，邀请失效时收起放大视图。浏览器回归用 ZXing 解码真实组件的浅深主题位图，逐字节核对普通视图和放大视图里的配对链接。可运行 `node test/mobile-pairing-qr-visual.mjs` 复验。
+**旧 App 无法配对新桌面，无回退入口。** 新版 App 的添加设备入口只接受短码。已配对设备继续使用已保存的授权重连。Android 用户需更新到本次 Beta 的 App 才能新配对，首个 GitHub 更新包需手动覆盖安装一次。
+
+`mobileRemote:createInvite` 把 [配对短码](../../packages/mobile-protocol/wire.ts) 编码为 PNG。短码只载一条信令地址、`pairingId` 和 `exchangeToken`，最多 190 字节。地址过长时桌面提示选择较短的可达地址。`pairingId` 把主机 ID 和待配对 ID 编在一起，`exchangeToken` 是 32 随机字节的一次性密钥的紧凑表示。显示采用 L 档纠错和四模块白色静区，符号最多 V8。普通视图和 [放大视图](../../src/renderer/src/components/settings/MobilePairingQrDialog.tsx) 使用同一张 PNG。浏览器回归用 ZXing 解码真实组件的浅深主题位图，逐字节核对两种视图的短码。可运行 `node test/mobile-pairing-qr-visual.mjs` 复验。
+
+自动选择优先使用已注册的公网或自托管信令，否则使用首选局域网地址。短码每次只载一条地址，电脑有多个网卡或加入组网时，可以选择手机实际可达的地址。已有二维码时切换地址会立即生成新码，旧邀请随之作废。
 
 ## 宿主和通信
 
@@ -69,7 +73,9 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 
 工作区图标依赖当前配对宿主返回的元数据。开发时用 `npm run dev -- --watch` 可让 Electron 在主进程模块变更时重新加载。重启同一用户配置下的宿主后，手机会沿用已保存的配对。
 
-手机和宿主先交换配对密钥证明。连接元数据绑定主机 ID、设备、一次性 nonce 和 SDP 指纹，服务端校验后才分配连接。宿主确认加密的 WebRTC DataChannel 建立后生成独立的长期授权、使原配对码失效，并只通过该通道把新凭据交给手机。会话数据也通过该通道有序传输。每台手机可单独撤销，独立的设置 IPC 仅桌面主 Frame 可以调用。
+手机和宿主用一次性令牌生成 HMAC-SHA256 证明，绑定主机 ID、待配对 ID、设备、nonce 和含 DTLS 指纹的 SDP。局域网 HTTP 与公网 HTTPS 传输同一份签名协议。公网使用现有 HTTPS/WSS 证书信任链。原始令牌只在待配对记录和扫码/粘贴链路中短暂存在，不写日志、会话快照或遥测。首个有效请求占用当前邀请。长久授权由桌面在认证后的 WebRTC DTLS DataChannel 打开且用户确认后生成，并只经此通道交给手机。成功、拒绝、取消、过期和建连失败都清掉待配对记录。每台手机可单独撤销，设置 IPC 仅桌面主 Frame 可以调用。
+
+同网的中间人可中继或干扰证明交换。HMAC 绑定的 SDP 可拦截指纹替换，中继者无法从证明中取得令牌或解出 DTLS 通道里的长期密钥。已经看到二维码的人可以抢先提交有效请求。桌面确认框可拒绝意外请求，显示的手机类型由对方提供，用户应仅在自己刚扫码时允许。
 
 桌面撤销一台手机时删除原授权，保留最近 256 条由授权派生的撤销证明。手机重连收到与本次请求绑定的有效证明后，清除相应配对和本机缓存。旧桌面或代理返回无证明的拒绝时，手机保留本地记录并提示核对桌面授权。撤销应答兼容现有信令的四字段格式。
 
@@ -105,14 +111,14 @@ iOS 要允许相机和局域网访问。Android 要允许相机访问，目标 S
 
 自托管可部署仓库内的 Cloudflare Worker，或运行 `node scripts/mobile-rendezvous.mjs` 并用 HTTPS 反代公开入口，Node 服务默认绑定 127.0.0.1:7951。展开「设置 → 远程访问 → Muster 手机 App → 自托管信令」，填写部署的 HTTPS 根地址和对应的密钥。已保存的自托管配置优先于官方服务，移除配置后安装版恢复官方服务。地址和加密密钥绑定保存，同一地址可留空沿用密钥。Windows 使用系统账户保护，macOS 使用钥匙串，Linux 需要 Secret Service 或 KWallet。官方模式沿用三平台的本机配对存储，无需配置自托管密钥的系统凭据库。 [Electron 系统加密接口](https://www.electronjs.org/docs/latest/api/safe-storage)
 
-保存或移除本机配置只改信令注册，已有 WebRTC 通道和配对授权可以继续使用。配对码含生成时的地址和 STUN。配置变化后，桌面会把新的拨号地址和 STUN 经已认证的直连发给在线手机，手机沿用原授权更新本机记录，保留缓存、草稿与最近对话。`mobileRemote:saveRendezvous` 和状态查询只开放给桌面工作台主窗口，状态包含来源、地址和是否已保存密钥。
+保存或移除本机配置会更新信令注册并取消当前待配对邀请。已有 WebRTC 通道和配对授权可以继续使用。短码只携带一条初始拨号地址，手机首次 HTTPS 建连使用默认公网 STUN，LAN 初次建连使用本地候选。认证后桌面沿用现有 `ready` 和 `signalRoutes` 下发完整拨号地址和 STUN，手机用原授权更新本机记录，保留缓存、草稿与最近对话。`mobileRemote:saveRendezvous` 和状态查询只开放给桌面工作台主窗口，状态包含来源、地址和是否已保存密钥。
 
 | 变量 | 设置位置与作用 |
 |---|---|
 | MUSTER_MOBILE_RENDEZVOUS_KEY | 信令服务端部署密钥，32–128 个 Base64URL 或十六进制字符。桌面也可通过运行环境提供同一密钥 |
 | MUSTER_MOBILE_RENDEZVOUS_URL | 桌面填写信令服务 HTTPS origin；本机测试也接受环回 HTTP |
 | MUSTER_MOBILE_RENDEZVOUS_HOST、MUSTER_MOBILE_RENDEZVOUS_PORT | 可选信令监听覆盖 |
-| MUSTER_MOBILE_STUN_URLS | 可选的逗号分隔 STUN 地址，随新的配对码发给手机。有效的非环回 HTTPS 公网信令未配置覆盖时使用 `stun:stun.cloudflare.com:3478` |
+| MUSTER_MOBILE_STUN_URLS | 可选的逗号分隔 STUN 地址，用于桌面建连并在认证后下发手机。有效的非环回 HTTPS 公网信令未配置覆盖时使用 `stun:stun.cloudflare.com:3478` |
 
 本地开发可以在当前工作树根目录的 `.env.muster-mobile.local` 写入 `MUSTER_MOBILE_RENDEZVOUS_URL`、`MUSTER_MOBILE_RENDEZVOUS_KEY` 和可选的 `MUSTER_MOBILE_STUN_URLS`。`npm run dev` 和 `npm run dev:no-sandbox` 都会加载该文件，后者使用正式数据目录。该文件由 Git 忽略。启动环境显式提供地址或密钥时覆盖桌面设置，需要一并提供两项。源码开发默认使用局域网，可用 `MUSTER_MOBILE_DEV_OFFICIAL_ORIGIN` 指向启用了官方注册模式的测试信令，安装版固定使用官方入口。
 

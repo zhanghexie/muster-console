@@ -4,19 +4,21 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { RTCDataChannel, RTCPeerConnection } from 'werift';
 import {
   answerProofInput, MOBILE_CHANNEL_LABEL, MOBILE_PROTOCOL_VERSION, offerProofInput,
+  MOBILE_PAIRING_LIFETIME_MS,
   MOBILE_REVOCATION_CHALLENGE_BYTES, MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
   revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
   type MobileConnectAnswer, type MobileConnectOffer, type MobileHost, type MobileRequest, type MobileResponseResult, type MobileSnapshot, type MobileSnapshotPage
 } from '../../../packages/mobile-protocol';
 import {
-  formatMobileInvite, MobileFrameReader, MOBILE_CREDENTIAL_ID, MOBILE_MAX_JSON, MOBILE_SECRET,
+  formatMobilePairingCode, MobileFrameReader, MOBILE_CREDENTIAL_ID, MOBILE_MAX_JSON, MOBILE_SECRET,
   ownObject, packMobileFrames, parseMobileOffer, parseMobileRequest, parseMobileSignalRoutes, type MobileSignalRoutes
 } from '../../../packages/mobile-protocol/wire';
 import { writeTextAtomicSync } from '../atomicJson';
+import { t } from '../../shared/i18n';
 import { AcceptedWork } from '../net/acceptedWork';
 import { MobileUploads, type MobileReceivedAttachment } from './uploads';
 
-const INVITE_LIFETIME_MS = 10 * 60_000;
+const NONCE_LIFETIME_MS = 10 * 60_000;
 const OPEN_TIMEOUT_MS = 22_000;
 const MAX_SIGNAL_BYTES = 160_000;
 const MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
@@ -68,8 +70,23 @@ interface Peer {
   controller: AbortController;
   requests: number;
   ready: boolean;
+  pendingInvite?: PendingInvite;
   signalRoutes?: MobileSignalRoutes;
   snapshot?: PagedSnapshot;
+}
+
+interface PendingInvite {
+  id: string;
+  endpoint: string;
+  proofKey: string;
+  expiresAt: number;
+  timer: ReturnType<typeof setTimeout>;
+  controller: AbortController;
+  claimed: boolean;
+}
+
+function pairingDeviceName(name: string): string {
+  return name === 'Muster · iOS' || name === 'Muster · Android' ? name : 'Muster';
 }
 
 function validCredential(value: unknown): value is Credential {
@@ -149,7 +166,7 @@ async function readSignal(req: IncomingMessage): Promise<unknown> {
 export class MobileRemoteService {
   readonly host: MobileHost;
   private stored: StoredMobileCredentials;
-  private invite: { id: string; secret: string; expiresAt: number } | undefined;
+  private invite: PendingInvite | undefined;
   private readonly seenNonces = new Map<string, number>();
   private readonly peers = new Set<Peer>();
   private readonly active = new Map<string, Peer>();
@@ -165,7 +182,8 @@ export class MobileRemoteService {
     private readonly file: string,
     profile: Omit<MobileHost, 'id'>,
     private readonly operations: MobileOperations,
-    private readonly readSignalEndpoints?: () => string[]
+    private readonly readSignalEndpoints?: () => string[],
+    private readonly confirmPairing: (deviceName: string, signal: AbortSignal) => Promise<boolean> = async () => false
   ) {
     this.stored = readCredentials(file);
     this.host = { ...profile, id: this.stored.hostId };
@@ -206,25 +224,54 @@ export class MobileRemoteService {
     return routes;
   }
 
-  createInvite(endpoints: string[]): { link: string; expiresAt: number } {
+  createInvite(endpoint: string): { id: string; link: string; expiresAt: number; endpoint: string } {
     if (!this.work.accepting) throw new Error('手机远控服务已停止');
-    if (!endpoints.length) throw new Error('当前没有可用的局域网地址，请检查网络或防火墙');
     if (this.stored.credentials.length >= MAX_DEVICES) throw new Error('请先撤销不再使用的手机授权');
-    const offer = {
-      id: randomBytes(16).toString('hex'),
-      secret: randomBytes(32).toString('hex'),
-      expiresAt: Date.now() + INVITE_LIFETIME_MS
+    const id = randomBytes(16).toString('hex');
+    const key = randomBytes(32);
+    const pairingId = Buffer.from(this.host.id + id, 'hex').toString('base64url');
+    const link = formatMobilePairingCode({ endpoint, pairingId, exchangeToken: key.toString('base64url') });
+    if (!link) throw new Error(t('信令地址过长或格式不受支持，请选择较短的配对地址。'));
+    const expiresAt = Date.now() + MOBILE_PAIRING_LIFETIME_MS;
+    this.cancelInvite();
+    const timer = setTimeout(() => this.cancelInvite(id), MOBILE_PAIRING_LIFETIME_MS);
+    timer.unref();
+    const normalizedEndpoint = new URL(endpoint).href;
+    this.invite = {
+      id, endpoint: normalizedEndpoint, expiresAt, timer, proofKey: key.toString('hex'), claimed: false, controller: new AbortController()
     };
-    if (this.invite) {
-      for (const peer of this.peers) if (peer.id === this.invite.id && !peer.ready) this.drop(peer);
+    return { id, link, expiresAt, endpoint: normalizedEndpoint };
+  }
+
+  pendingInviteId(): string | undefined {
+    return this.liveInvite()?.id;
+  }
+
+  cancelInvite(id = this.invite?.id): boolean {
+    const invite = this.invite;
+    if (!invite || invite.id !== id) return false;
+    this.finishInvite(invite);
+    return true;
+  }
+
+  private liveInvite(): PendingInvite | undefined {
+    const invite = this.invite;
+    if (invite && invite.expiresAt <= Date.now()) {
+      this.finishInvite(invite);
+      return undefined;
     }
-    this.invite = offer;
-    return {
-      link: formatMobileInvite({
-        host: this.host, credentialId: offer.id, secret: offer.secret, endpoints, stunUrls: this.stunUrls
-      }),
-      expiresAt: offer.expiresAt
-    };
+    return invite;
+  }
+
+  private finishInvite(invite: PendingInvite, authorizedPeer?: Peer): void {
+    if (this.invite !== invite) return;
+    this.invite = undefined;
+    invite.proofKey = '';
+    clearTimeout(invite.timer);
+    invite.controller.abort();
+    for (const peer of this.peers) {
+      if (peer.pendingInvite === invite && peer !== authorizedPeer) this.drop(peer);
+    }
   }
 
   revoke(id: string): void {
@@ -238,7 +285,7 @@ export class MobileRemoteService {
 
   stopAdmission(): void {
     this.work.stopAdmission();
-    this.invite = undefined;
+    this.cancelInvite();
     for (const peer of this.peers) this.drop(peer);
   }
 
@@ -262,7 +309,7 @@ export class MobileRemoteService {
     writeSignal(res, result.status, result.body);
   }
 
-  async exchangeSignal(raw: unknown): Promise<{ status: number; body: unknown }> {
+  async exchangeSignal(raw: unknown, rendezvousEndpoint?: string): Promise<{ status: number; body: unknown }> {
     const rejected = (status: number, error: string) => ({ status, body: { error } });
     if (!this.work.accepting) return rejected(503, 'unavailable');
     return this.work.run(async () => {
@@ -272,27 +319,34 @@ export class MobileRemoteService {
       const now = Date.now();
       for (const [nonce, expiry] of this.seenNonces) if (expiry <= now) this.seenNonces.delete(nonce);
       const nonce = offer.credentialId + ':' + offer.nonce;
-      const secret = this.secretFor(offer.credentialId);
+      const knownSecret = this.pairedSecret(offer.credentialId);
+      const invite = knownSecret ? undefined : this.liveInvite();
+      const matchesRoute = invite && (rendezvousEndpoint ? invite.endpoint === rendezvousEndpoint : invite.endpoint.startsWith('http://'));
+      const pending = invite?.id === offer.credentialId && !invite.claimed && matchesRoute
+        ? invite : undefined;
+      const secret = knownSecret ?? pending?.proofKey;
       if (!secret) return this.rejectPairing(offer);
       if (!matchesProof(offer.proof, computeProof(secret, offerProofInput(offer)))) return rejected(401, 'pairing');
       if (this.seenNonces.has(nonce)) return rejected(409, 'nonce');
       if (this.seenNonces.size >= 2048 || this.creating + this.peers.size - this.active.size >= MAX_PENDING_OFFERS) {
         return rejected(429, 'busy');
       }
-      this.seenNonces.set(nonce, now + INVITE_LIFETIME_MS);
+      this.seenNonces.set(nonce, now + NONCE_LIFETIME_MS);
+      if (pending) pending.claimed = true;
+      const stillAuthorized = () => pending ? this.liveInvite() === pending : this.pairedSecret(offer.credentialId) === knownSecret;
       this.creating++;
       let peer: Peer | undefined;
       try {
         const { RTCPeerConnection } = await import('werift');
         if (!this.work.accepting) return rejected(503, 'unavailable');
-        if (this.secretFor(offer.credentialId) !== secret) return this.rejectPairing(offer);
+        if (!stillAuthorized()) return this.rejectPairing(offer);
         const pc = new RTCPeerConnection({
           iceServers: this.stunUrls.map(urls => ({ urls })),
           iceUseDefaultStunServer: false,
           bundlePolicy: 'max-bundle'
         });
         const connection: Peer = {
-          id: offer.credentialId, pc, controller: new AbortController(), ready: false, requests: 0,
+          id: offer.credentialId, pc, controller: new AbortController(), ready: false, requests: 0, pendingInvite: pending,
           timer: setTimeout(() => this.drop(connection), OPEN_TIMEOUT_MS)
         };
         peer = connection;
@@ -300,11 +354,12 @@ export class MobileRemoteService {
         pc.connectionStateChange.subscribe(state => {
           if (state === 'closed' || state === 'failed') this.drop(connection);
         });
-        pc.onDataChannel.subscribe(channel => this.attachChannel(connection, channel, secret, offer.deviceName));
+        const deviceName = pending ? pairingDeviceName(offer.deviceName) : offer.deviceName;
+        pc.onDataChannel.subscribe(channel => this.attachChannel(connection, channel, knownSecret, deviceName));
         await pc.setRemoteDescription({ type: 'offer', sdp: offer.sdp });
         await pc.setLocalDescription(await pc.createAnswer());
         const sdp = pc.localDescription?.sdp;
-        if (this.secretFor(offer.credentialId) !== secret) {
+        if (!stillAuthorized()) {
           this.drop(connection);
           return this.rejectPairing(offer);
         }
@@ -316,6 +371,7 @@ export class MobileRemoteService {
         return { status: 200, body: { ...answer, proof: computeProof(secret, answerProofInput(offer, answer)) } };
       } catch (error) {
         if (peer) this.drop(peer);
+        else if (pending) this.finishInvite(pending);
         console.warn('[mobile-remote] ICE negotiation failed:', error instanceof Error ? error.name : 'unknown');
         return rejected(503, 'connection');
       } finally {
@@ -337,11 +393,8 @@ export class MobileRemoteService {
     return { status: 200, body: { ...answer, proof: computeProof(grant.key, revocationAnswerProofInput(offer, answer)) } };
   }
 
-  private secretFor(id: string): string | undefined {
-    const paired = this.stored.credentials.find(entry => entry.id === id);
-    if (paired) return paired.secret;
-    const invite = this.invite;
-    return invite && invite.id === id && invite.expiresAt > Date.now() ? invite.secret : undefined;
+  private pairedSecret(id: string): string | undefined {
+    return this.stored.credentials.find(entry => entry.id === id)?.secret;
   }
 
   private persist(credentials: Credential[], revocations = this.stored.revocations): void {
@@ -353,7 +406,7 @@ export class MobileRemoteService {
     this.stored = next;
   }
 
-  private attachChannel(peer: Peer, channel: RTCDataChannel, secret: string, deviceName: string): void {
+  private attachChannel(peer: Peer, channel: RTCDataChannel, knownSecret: string | undefined, deviceName: string): void {
     if (peer.channel || channel.label !== MOBILE_CHANNEL_LABEL || !channel.ordered ||
         channel.maxPacketLifeTime != null || channel.maxRetransmits != null || !this.peers.has(peer)) {
       this.drop(peer);
@@ -361,23 +414,33 @@ export class MobileRemoteService {
     }
     peer.channel = channel;
     const reader = new MobileFrameReader();
-    const onOpen = () => {
-      if (peer.ready) return;
-      if (!this.peers.has(peer) || !this.work.accepting || this.secretFor(peer.id) !== secret) {
+    let opening = false;
+    const onOpen = async () => {
+      if (opening) return;
+      opening = true;
+      const invite = peer.pendingInvite;
+      const authorized = () => this.peers.has(peer) && this.work.accepting &&
+        (invite ? this.liveInvite() === invite : this.pairedSecret(peer.id) === knownSecret);
+      if (!authorized()) {
         this.drop(peer);
         return;
       }
       let pairedSecret: string | undefined;
       try {
-        if (!this.stored.credentials.some(entry => entry.id === peer.id)) {
+        if (invite) {
+          // Keep the original invite deadline while the desktop confirmation is visible.
+          clearTimeout(peer.timer);
+          if (!await this.confirmPairing(deviceName, invite.controller.signal) || !authorized()) {
+            this.send(peer, { type: 'connectionError', message: '桌面未批准这次配对。请重新生成配对码。' });
+            this.drop(peer);
+            return;
+          }
           pairedSecret = randomBytes(32).toString('hex');
           this.persist([...this.stored.credentials, {
             id: peer.id, secret: pairedSecret, name: deviceName, pairedAt: Date.now()
           }]);
-          if (this.invite?.id === peer.id) this.invite = undefined;
-          for (const pending of this.peers) {
-            if (pending !== peer && pending.id === peer.id) this.drop(pending);
-          }
+          this.finishInvite(invite, peer);
+          peer.pendingInvite = undefined;
         }
       } catch {
         this.send(peer, { type: 'connectionError', message: '无法保存手机授权，请检查宿主存储权限' });
@@ -394,7 +457,7 @@ export class MobileRemoteService {
       this.send(peer, { type: 'ready', pairedSecret, snapshotPages: true, threadRevisions: true, signalRoutes });
     };
     channel.stateChanged.subscribe(state => {
-      if (state === 'open') onOpen();
+      if (state === 'open') void onOpen();
       if (state === 'closing' || state === 'closed') this.drop(peer);
     });
     channel.bufferedAmountLowThreshold = SIGNAL_ROUTE_BUFFER_THRESHOLD;
@@ -406,7 +469,7 @@ export class MobileRemoteService {
       if (frame.kind === 'invalid') { this.drop(peer); return; }
       if (frame.kind === 'complete') this.receive(peer, frame.value);
     });
-    if (channel.readyState === 'open') onOpen();
+    if (channel.readyState === 'open') void onOpen();
   }
 
   private receive(peer: Peer, value: unknown): void {
@@ -543,6 +606,7 @@ export class MobileRemoteService {
 
   private drop(peer: Peer): void {
     if (!this.peers.delete(peer)) return;
+    if (peer.pendingInvite) this.finishInvite(peer.pendingInvite);
     if (this.active.get(peer.id) === peer) this.active.delete(peer.id);
     clearTimeout(peer.timer);
     peer.controller.abort();

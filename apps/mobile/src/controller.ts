@@ -1,11 +1,11 @@
 import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
-  MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
+  MOBILE_DEFAULT_PUBLIC_STUN, MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
   type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileTarget, type MobileThread
 } from '@muster/mobile-protocol';
 import {
-  MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, formatMobileInvite, parseMobileInvite,
+  MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, formatMobileInvite, parseMobileInvite, parseMobilePairingCode,
   type MobileInvite, type MobileSignalRoutes
 } from '@muster/mobile-protocol/wire';
 import { attachmentDraftPreviewsAvailable, uploadAttachment } from './attachments';
@@ -620,8 +620,17 @@ export class MobileController {
 
   private async pair(raw: string): Promise<void> {
     await this.start();
-    const invite = parseMobileInvite(raw);
-    if (!invite) throw new Error('这个配对码不是有效的 Muster 手机配对邀请。请从电脑端的「远程访问」重新生成。');
+    const code = parseMobilePairingCode(raw);
+    if (!code) throw new Error('这个配对码不是此版本支持的 Muster 配对短码。请从更新后的电脑重新生成。');
+    const decode = (value: string) => Buffer.from(value.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    const ids = decode(code.pairingId).toString('hex');
+    const invite = {
+      host: { id: ids.slice(0, 32) },
+      credentialId: ids.slice(32),
+      secret: decode(code.exchangeToken).toString('hex'),
+      endpoints: [code.endpoint],
+      stunUrls: code.endpoint.startsWith('https://') ? [MOBILE_DEFAULT_PUBLIC_STUN] : []
+    };
     const id = invite.host.id;
     if (this.pairing.has(id)) throw new Error('正在配对这台电脑，请稍等。');
     const attempt = new AbortController();
@@ -637,7 +646,7 @@ export class MobileController {
       pending.close();
     };
     try {
-      const result = await connectMobileHost(invite, attempt.signal);
+      const result = await connectMobileHost(invite, attempt.signal, true);
       connection = result.connection;
       if (!result.pairedSecret || result.pairedSecret === invite.secret) {
         throw new MobileConnectionError('电脑未提供新的授权凭据，请更新电脑端并重新生成配对码。', 'protocol');
