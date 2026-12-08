@@ -9,6 +9,7 @@ import { useMobileReducedMotion } from './motion';
 
 type PageScroll = NativeSyntheticEvent<{ currentPage: number; currentPageOffsetFraction: number }>;
 type SettledPage = NativeSyntheticEvent<{ position: number }>;
+type ScrollInProgress = NativeSyntheticEvent<{ isScrollInProgress: boolean }>;
 type DragInteraction = NativeSyntheticEvent<{ kind: 'start' | 'stop' | 'cancel' }>;
 type PagerHandle = {
   animateScrollToPage: (page: number) => Promise<void>;
@@ -25,6 +26,7 @@ const NativePager = requireNativeView<{
   modifiers: ReturnType<typeof fillMaxSize>[];
   onPageScroll: (event: PageScroll) => void;
   onSettledPageChange: (event: SettledPage) => void;
+  onScrollInProgressChange: (event: ScrollInProgress) => void;
   onDragInteraction: (event: DragInteraction) => void;
   children: ReactNode;
 }>('ExpoUI', 'HorizontalPagerView');
@@ -43,10 +45,31 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
   const settledPage = useRef(index);
   const previousSelection = useRef(index);
   const requestedPage = useRef<{ index: number } | null>(null);
+  const nativePage = useRef({ aligned: index as number | null, reported: index, scrolling: false });
+
+  const confirmSettled = useCallback(() => {
+    const { aligned, reported, scrolling } = nativePage.current;
+    // Compose can report the nearest page between the drag and the fling, without repeating it at the snap.
+    if (scrolling || aligned === null || aligned !== reported) return;
+    const tab = tabOrder[aligned];
+    if (!tab) return;
+    settledPage.current = aligned;
+    if (requestedPage.current && requestedPage.current.index !== aligned) return;
+    requestedPage.current = null;
+    if (aligned !== previousSelection.current) select(tab);
+  }, [select]);
 
   const handleScroll = useMemo(() => Animated.event([{
     nativeEvent: { currentPage: page, currentPageOffsetFraction: fraction },
-  }], { useNativeDriver: true }), [page, fraction]);
+  }], {
+    useNativeDriver: true,
+    listener: ({ nativeEvent: { currentPage, currentPageOffsetFraction } }: PageScroll) => {
+      const aligned = currentPageOffsetFraction === 0 ? currentPage : null;
+      if (nativePage.current.aligned === aligned) return;
+      nativePage.current.aligned = aligned;
+      if (aligned !== null) confirmSettled();
+    },
+  }), [confirmSettled, page, fraction]);
   const position = useMemo(() => Animated.add(page, fraction).interpolate({
     inputRange: [0, lastIndex], outputRange: [0, lastIndex], extrapolate: 'clamp',
   }), [page, fraction]);
@@ -73,12 +96,13 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
   }, [enabled, goTo, index, reduced]);
 
   function handleSettled({ nativeEvent: { position: next } }: SettledPage) {
-    const tab = tabOrder[next];
-    if (!tab) return;
-    settledPage.current = next;
-    if (requestedPage.current && requestedPage.current.index !== next) return;
-    requestedPage.current = null;
-    if (tab !== selected) select(tab);
+    nativePage.current.reported = next;
+    confirmSettled();
+  }
+
+  function handleScrollInProgress({ nativeEvent: { isScrollInProgress } }: ScrollInProgress) {
+    nativePage.current.scrolling = isScrollInProgress;
+    if (!isScrollInProgress) confirmSettled();
   }
 
   function handleDrag({ nativeEvent: { kind } }: DragInteraction) {
@@ -93,7 +117,7 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
     <Host style={styles.fill} layoutDirection={rtl ? 'rightToLeft' : 'leftToRight'}>
       <Pager ref={pager} testID="home-tab-pager" initialPage={initialPage} userScrollEnabled={enabled}
         beyondViewportPageCount={lastIndex} modifiers={fill} onPageScroll={handleScroll}
-        onSettledPageChange={handleSettled} onDragInteraction={handleDrag}>
+        onSettledPageChange={handleSettled} onScrollInProgressChange={handleScrollInProgress} onDragInteraction={handleDrag}>
         {tabOrder.map(tab => <RNHostView key={tab} style={StyleSheet.absoluteFill} modifiers={fill}>
           <View style={[styles.fill, { direction: rtl ? 'rtl' : 'ltr' }]} pointerEvents={tab === selected ? 'auto' : 'none'}
             accessibilityElementsHidden={tab !== selected} importantForAccessibility={tab === selected ? 'auto' : 'no-hide-descendants'}>

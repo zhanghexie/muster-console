@@ -19,7 +19,7 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 
 [手机动画基础层](../../apps/mobile/src/ui/motion.tsx) 使用 React Native 的原生动画驱动，将面板、退场、菜单和微交互档的时长与曲线映射到 `Animated`。首页分页容器保活三个列表及各自滚动位置，只有选中页接收点击和无障碍焦点。看板切换过滤条件时仅列表内容浮现。
 
-[Android 首页分页](../../apps/mobile/src/ui/HomeTabStage.android.tsx) 通过 Expo UI 承载 Compose `HorizontalPager`。Compose 处理手势、脱手速度和吸附。原生 `onPageScroll` 直接把页号与页内偏移送入底栏的 `Animated` 图，`onSettledPageChange` 才更新选中页。底栏点按和配对等显式导航可发起原生跳页，选中回写不会重发滚动命令。相比此前的 `ScrollView`，这里移除了松手后的 JS 重定向，也绕开了 RN Android `pagingEnabled` 用速度预测目标后重新启动平滑滚动的路径。
+[Android 首页分页](../../apps/mobile/src/ui/HomeTabStage.android.tsx) 通过 Expo UI 承载 Compose `HorizontalPager`。Compose 处理手势、脱手速度和吸附。原生 `onPageScroll` 直接把页号与页内偏移送入底栏的 `Animated` 图。Compose 在拖动结束和惯性开始之间可能提前报告 `settledPage`。适配层收到落定页号后，还要等原生滚动结束、对应页偏移归零，才更新选中状态。底栏点按和配对等显式导航可发起原生跳页。手势落定时只写选中状态，滚动由 Compose 完成。
 
 [iOS 首页分页](../../apps/mobile/src/ui/HomeTabStage.tsx) 沿用 `Animated.ScrollView`、原生位置指示器及按位移切到相邻页的交互。两个平台共用 `HomeTabStage` 接口。
 

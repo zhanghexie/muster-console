@@ -52,6 +52,10 @@ function progress(currentPage: number, currentPageOffsetFraction: number) {
   fireEvent(pager(), 'pageScroll', { nativeEvent: { currentPage, currentPageOffsetFraction } });
 }
 
+function scrolling(isScrollInProgress: boolean) {
+  fireEvent(pager(), 'scrollInProgressChange', { nativeEvent: { isScrollInProgress } });
+}
+
 function settle(position: number) {
   progress(position, 0);
   fireEvent(pager(), 'settledPageChange', { nativeEvent: { position } });
@@ -119,6 +123,31 @@ test('releasing a drag leaves native paging in charge and selects only the final
   expect(screen.getByTestId('contacts-feed')).toBeOnTheScreen();
   expect(screen.queryByTestId('recent-feed')).toBeNull();
   expect(screen.getByTestId('recent-feed', { includeHiddenElements: true })).toBeOnTheScreen();
+  expect(mockAnimateScrollToPage).not.toHaveBeenCalled();
+  expect(mockScrollToPage).not.toHaveBeenCalled();
+});
+
+test.each(['position', 'idle'])('a slow drag waits for the last native %s event after the early settled page', async lastEvent => {
+  await renderHome();
+  drag('start');
+  scrolling(true);
+  progress(0, 0.4);
+  progress(1, -0.29);
+  drag('stop');
+  // Compose reports the closest page between the drag and the snap and may emit it only once.
+  fireEvent(pager(), 'settledPageChange', { nativeEvent: { position: 1 } });
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
+  expect(screen.queryByTestId('contacts-feed')).toBeNull();
+
+  progress(1, -0.1);
+  if (lastEvent === 'position') scrolling(false);
+  else progress(1, 0);
+  expect(screen.getByTestId('nav-recent')).toBeSelected();
+
+  if (lastEvent === 'position') progress(1, 0);
+  else scrolling(false);
+  expect(screen.getByTestId('nav-contacts')).toBeSelected();
+  expect(screen.getByTestId('contacts-feed')).toBeOnTheScreen();
   expect(mockAnimateScrollToPage).not.toHaveBeenCalled();
   expect(mockScrollToPage).not.toHaveBeenCalled();
 });
@@ -194,7 +223,7 @@ test('RTL keeps logical indices and the native indicator moves toward the next t
   expect(screen.UNSAFE_getByType(Host).props.layoutDirection).toBe('rightToLeft');
   expect(Animated.event).toHaveBeenCalledWith([{ nativeEvent: {
     currentPage: expect.any(Animated.Value), currentPageOffsetFraction: expect.any(Animated.Value),
-  } }], { useNativeDriver: true });
+  } }], expect.objectContaining({ useNativeDriver: true }));
   expect(pager().props.beyondViewportPageCount).toBe(2);
 
   drag('start');
