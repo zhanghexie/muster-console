@@ -202,8 +202,12 @@ function targetKey(ref: Pick<MobileThreadRef, 'kind' | 'id'>): string {
   return JSON.stringify([ref.kind, ref.id]);
 }
 
-function recentConversation(item: MobileSnapshot['agents'][number]): boolean {
+function hasConversationActivity(item: MobileConversation): boolean {
   return !item.archived && (item.hasMessages ?? Boolean(item.preview?.trim()));
+}
+
+function recentConversation(item: MobileConversation): boolean {
+  return item.excludeFromRecents !== true && hasConversationActivity(item);
 }
 
 function recentPreview(item: MobileConversation): string {
@@ -1030,7 +1034,7 @@ export class MobileController {
 
   private backgroundSummary(slot: DeviceSlot, { kind, id }: MobileTarget): MobileConversation | undefined {
     const row = (kind === 'agent' ? slot.view.agents : slot.view.conversations).find(row => row.target.id === id);
-    return row && recentConversation(row) ? row : undefined;
+    return row && hasConversationActivity(row) ? row : undefined;
   }
 
   private hasObservedUnreadBody(slot: DeviceSlot, summary: MobileConversation): boolean {
@@ -1142,7 +1146,7 @@ export class MobileController {
   private chooseBackgroundThread(slot: DeviceSlot, jobs: readonly BackgroundThread[]): BackgroundThread | undefined {
     const connection = slot.connection;
     if (!connection?.online || slot.snapshotConnection !== connection) return undefined;
-    const summaries = [...slot.view.agents, ...slot.view.conversations].filter(recentConversation)
+    const summaries = [...slot.view.agents, ...slot.view.conversations].filter(hasConversationActivity)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_STATE_LIMIT);
     for (const summary of summaries) {
       const ref = { hostId: slot.view.id, ...summary.target };
@@ -1381,18 +1385,25 @@ export class MobileController {
     const items = [...snapshot.agents, ...snapshot.conversations];
     const rows = items.filter(recentConversation)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_STATE_LIMIT);
-    const newest = Math.max(-1, ...Array.from(state.activity.values(), row => row[1]));
     const activity = new Map(state.activity);
     const dismissed = new Map(state.dismissed);
     const emptyTargets = new Set(state.emptyTargets);
     let changed = false;
     for (const item of items) {
+      if (item.excludeFromRecents === true) {
+        const key = targetKey(item.target);
+        const hadActivity = activity.delete(key);
+        const wasEmpty = emptyTargets.delete(key);
+        changed ||= hadActivity || wasEmpty;
+        continue;
+      }
       if (item.archived || item.hasMessages !== false) continue;
       const key = targetKey(item.target);
       if (emptyTargets.has(key)) continue;
       emptyTargets.add(key);
       changed = true;
     }
+    const newest = Math.max(-1, ...Array.from(activity.values(), row => row[1]));
     for (const item of rows) {
       const key = targetKey(item.target);
       const previous = activity.get(key);

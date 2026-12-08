@@ -354,7 +354,12 @@ function readSnapshot(ctx: AppContext): MobileResponseResult {
   const agents = workspaces.map(workspace => schedulerConversation(ctx, workspace,
     ctx.orchestrator?.getHistoryRange(workspace.id, undefined, 12).messages ?? []));
   const conversations = ctx.sessions.list().filter(isGlobalBoardSession)
-    .map(row => workerConversation(row, workspaceMap.get(row.workspaceId ?? ''), now));
+    .map(row => {
+      const conversation = workerConversation(row, workspaceMap.get(row.workspaceId ?? ''), now);
+      const notice = row.meta?.workerCompletionNotice;
+      if (notice === 'enabled' || notice === 'silent') conversation.excludeFromRecents = true;
+      return conversation;
+    });
   return success({ type: 'snapshot', agents, conversations });
 }
 
