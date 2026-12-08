@@ -162,6 +162,23 @@ export function noteSlotFreed(workspaceId: string): void {
   pumpRef?.onSlotFreed(workspaceId);
 }
 
+export function noteSessionEventWriteFailed(opts: {
+  workspaceId?: string;
+  sessionId: string;
+  sessionName: string;
+  detail: string;
+}): void {
+  if (!opts.workspaceId) return;
+  pumpRef?.enqueue({
+    kind: 'session_event_write_failed',
+    workspaceId: opts.workspaceId,
+    sessionId: opts.sessionId,
+    sessionName: opts.sessionName,
+    detail: clipOrchDetail(opts.detail),
+    touchActivity: false
+  });
+}
+
 export class OrchestratorEventPump {
   private queues = new Map<string, OrchEvent[]>();
   /** 策略判为 digest 的事件：不单独唤醒，随下一次 flush 捎带（上限 ORCH_DIGEST_MAX） */
@@ -295,6 +312,10 @@ export class OrchestratorEventPump {
 
   /** Only session lifecycle signals expire with the worker; workspace risks remain actionable. */
   private sessionEventAllowed(kind: OrchEventKind, sessionId?: string, trigger?: string): boolean {
+    if (kind === 'session_event_write_failed' && sessionId) {
+      const session = this.deps.ctx.sessions.get(sessionId);
+      return !!session && !session.hidden && !session.archived;
+    }
     if (!sessionId || !['phase', 'turn_end', 'turn_error', 'heartbeat_stale', 'needs_you_stale', 'worker_route_blocked'].includes(kind)) return true;
     const session = this.deps.ctx.sessions.get(sessionId);
     if (!session || session.hidden || session.archived || !isOrchestratedWorker(session)) return false;

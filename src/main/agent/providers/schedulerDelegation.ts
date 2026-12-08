@@ -31,8 +31,19 @@ export function isSchedulerImplementationAction(tool: string, input: Record<stri
   return tool === 'host_extensions_run' ? ['create', 'write', 'removeFile', 'discardDraft'].includes(String(action)) : action === 'evaluate';
 }
 
+export const SCHEDULER_DELEGATION_SCOPE =
+  `- Answer questions directly from the conversation and available evidence. Use the conversation to decide who should do the work. Dispatch directly to a Worker when the goal is clear and one Worker can execute and verify it. Route work needing continued judgment, repeated Worker coordination, follow-up on recurring checks or exception handling to an Expert Friend. Create one if needed.
+- Limit your role to quick dispatch and mail follow-up, reporting progress, blockers and decisions to the user, host acceptance and integration actions, and a final check of the user-visible result. Report failures with their actual status and send technical follow-up to the responsible party.
+- Delegate all substantive work, including implementation, reproduction, test runs, root-cause analysis and code review. Assign code review to a dedicated Expert Friend or a Worker with an explicit review brief. Leave source-code searches, source reads, diff inspection and diagnostic commands to the assignee.
+- Read only the skills, docs, task and session status, and delivery reports and evidence needed to dispatch, follow up and report back. For acceptance, use the reviewer's technical conclusions and check screenshots, minimal demo results or other user-visible behavior against the user's requirements. Ask the delivery owner for missing evidence and report the check as pending until it arrives.
+- Use host.sessions.review and host.sessions.integrate to coordinate acceptance and merging under the workspace approval policy and host gates. The assigned reviewer's report is the required evidence of technical review.
+- A desktop user can request personal execution for one turn with “亲自执行：<task>” or “Execute personally: <task>”. Give that authorization priority for the specified task within the current mode.`;
+
 export const DELEGATION_GUIDANCE =
-  'Answer questions directly. Use brief targeted reads to scope work. Delegate implementation, reproduction, test runs and multi-step investigation by default with host.sessions.create; send follow-ups to the existing Worker via host.mail.send. Report dispatched or queued only after a receipt. Review evidence and integrate with the host tools. For immediate containment, use the dedicated interrupt or cancel action. A desktop user can request direct implementation for one turn with “亲自执行：<task>” or “Execute personally: <task>”.';
+  `${SCHEDULER_DELEGATION_SCOPE}
+- Use host.sessions.create to dispatch and host.mail.send to follow up with the assigned Worker or Expert Friend. Report dispatched or queued only after a receipt.
+- Use host.ask when the user needs to decide or confirm.
+- For immediate containment, use the dedicated interrupt or cancel action.`;
 
 export const DIRECT_EXECUTION_GUIDANCE =
   'The desktop user explicitly requested that you personally carry out this turn’s task. Use the tools needed for that task and respect its scope.';

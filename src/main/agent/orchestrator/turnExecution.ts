@@ -40,6 +40,7 @@ import { schedulerIsClosing, trackSchedulerWork } from './lifecycle';
 import { hasWorkerModelMentions } from '../../../shared/workerModelMention';
 import { prepareWorkerModelMentions } from '../../tasks/workerRouting';
 import type { SchedulerWorkbenchRemoteTurn } from './internal';
+import { messagingAssistantIdForUserMessage } from '../../messaging/sessionAuthority';
 
 /** 建 assistant 占位并执行回合（send / 排队续发共用） */
 export async function startTurn(
@@ -518,7 +519,10 @@ export async function drainQueue(o: OrchestratorHost, bucket: WsAgentBucket, wsI
     delete qm.queued;
     o.emit('agent:message', { ...qm, workspaceId: wsId });
   }
-  await startTurn(o, bucket, wsId, next.text, next.images, next.host, undefined, next.host ? undefined : next.desktopInstructionId, next.id);
+  // The host-generated ID survives queue restoration and keeps remote input literal at dispatch.
+  const assistantId = messagingAssistantIdForUserMessage(next.id);
+  const remoteTurn = assistantId ? { assistantId, signal: new AbortController().signal, settle() {} } : undefined;
+  await startTurn(o, bucket, wsId, next.text, next.images, next.host, undefined, next.host ? undefined : next.desktopInstructionId, next.id, remoteTurn);
 }
 
 /** 手动停止当前回合：中止 Pi 生成与在途工具；排队消息保留，回合结束后继续 */

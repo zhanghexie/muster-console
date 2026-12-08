@@ -194,6 +194,14 @@ export interface SessionEntry {
    * 那个是「最近一次回合开始」，收口不清）。sessions.observe 的 activeTurnMs 据此算。
    */
   activeTurnStartedAt?: number;
+  eventWriteDeadline?: ReturnType<typeof setTimeout>;
+  /** Edits awaiting the first successful drain of the failed batch. */
+  deferredEventWrite?: Set<GuiChatMessage> | 'replace';
+  deferEventWrite?: boolean;
+  eventWriteDrain?: Promise<void>;
+  eventWriteCleanup?: Promise<void>;
+  eventWriteProgress?: string;
+  resumeQueueAfterEventWrite?: boolean;
   /** Stable engine execution identity, even when steering splits a visible assistant message. */
   activeExecutionTurnId?: string;
   memoryAuthority?: ReturnType<typeof import('../../agent/turnScope').createPromptAuthorityScope>;

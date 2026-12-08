@@ -1,5 +1,5 @@
 import { desktopTurnGrants } from '../desktop/turnGrant';
-import { sendSessionMail } from '../messages/assignment';
+import { sendSessionMail, storeSessionRecoveryBrief } from '../messages/assignment';
 import { prepareComposerObjectReferences } from '../tasks/composerObjectReferences';
 import { isolationRecommendation } from '../sessions/isolationPolicy';
 import { app, ipcMain, Notification } from 'electron';
@@ -30,6 +30,20 @@ import { localizeMailboxUserText } from '../../shared/mailboxUserErrors';
 import { openForUserAction } from '../agentSession/host/lifecycle';
 import { isChatRuntimeId } from '../../shared/agentRuntimeCapabilities';
 import { errorMessage } from '../../shared/errors';
+import { WorktreeDiskSpaceError } from '../git/worktreeDiskSpace';
+import type { WorktreeDiskSpaceFailure } from '../../shared/worktreeStoragePolicy';
+
+function runSessionCreation<T>(channel: string, reportDiskSpace: boolean | undefined, operation: () => Promise<T>): Promise<T | WorktreeDiskSpaceFailure> {
+  return localizeSessionUserOperation(async (): Promise<T | WorktreeDiskSpaceFailure> => {
+    try {
+      return await operation();
+    } catch (error) {
+      if (reportDiskSpace !== true || !(error instanceof WorktreeDiskSpaceError)) throw error;
+      console.error(`[ipc] ${channel} failed:`, error);
+      return { ok: false, reason: 'worktree-disk-space', ...error.diskSpace };
+    }
+  });
+}
 
 export function registerSessionIpc(ctx: AppContext): void {
   const extensionLaunchMeta = (source: import('../../shared/boardTodo').ExtensionTaskSource, workspaceId?: string, rootId?: string, runtime?: string) => {
@@ -76,6 +90,7 @@ export function registerSessionIpc(ctx: AppContext): void {
         thinking?: 'off' | 'low' | 'medium' | 'high' | 'max';
         /** 预检逃生门：true=跳过 runtime 可用性预检强创 */
         force?: boolean;
+        reportWorktreeDiskSpace?: boolean;
       }
     ) => {
       const {
@@ -97,7 +112,7 @@ export function registerSessionIpc(ctx: AppContext): void {
         thinking,
         force
       } = opts ?? {};
-      return localizeSessionUserOperation(async () => ctx.sessions.createTerminal({
+      return runSessionCreation('sessions:create', opts?.reportWorktreeDiskSpace, async () => ctx.sessions.createTerminal({
         ...(opts?.extensionSource ? { meta: await extensionLaunchMeta(opts.extensionSource, workspaceId, rootId, runtime) } : {}),
         activate: opts?.activate,
         name,
@@ -163,8 +178,9 @@ export function registerSessionIpc(ctx: AppContext): void {
         handoverSupplement?: string;
         attachments?: ChatImageAttachment[];
         submissionId?: string;
+        reportWorktreeDiskSpace?: boolean;
       }
-    ) => localizeSessionUserOperation(async () => {
+    ) => runSessionCreation('tasks:delegate', input?.reportWorktreeDiskSpace, async () => {
       const { task, runtime, workspaceId, rootId, rootsRevision, cwd, isolationGroups, isolate, name,
         guiMode, configurePermissions, nativeConfig, piModeId, model, thinking, modelParameters, cliLaunchOptions } = input ?? { task: '' };
       const attachments = input?.attachments?.length
@@ -257,19 +273,8 @@ export function registerSessionIpc(ctx: AppContext): void {
   });
   handle('sessions:resumeInterrupted', async (_e, sessionId: string) => {
     const r = await ctx.sessions.resumeInterrupted(String(sessionId ?? '').trim());
-    try {
-      const delivery = (await sendSessionMail(ctx, {
-        sessionId: r.session.id,
-        text: r.brief
-      }));
-      return { ...r, messageStored: true, messageId: delivery.messageId };
-    } catch (err) {
-      return {
-        ...r,
-        messageStored: false,
-        error: localizeMailboxUserText(err instanceof Error ? err.message : String(err))
-      };
-    }
+    const delivery = await storeSessionRecoveryBrief(ctx, r.session.id, r.brief);
+    return { ...r, session: ctx.sessions.get(r.session.id) ?? r.session, ...delivery };
   });
   // T1.7：Git 页 diff 评论回注。统一先存信，由邮箱唤醒层提醒读信。
   handle('sessions:sendMessage', async (_event, args: { sessionId: string; text: string; idempotencyKey?: string }): Promise<SessionMessageIpcResult> => {

@@ -57,6 +57,16 @@ function makeOffer(invite, sdp, revokeProof = false) {
   return { ...input, proof: hmac(invite.secret, protocol.offerProofInput(input)) };
 }
 
+function readShortInvite(link) {
+  const code = wire.parseMobilePairingCode(link);
+  assert.ok(code, 'desktop must generate the single short pairing format');
+  const id = Buffer.from(code.pairingId, 'base64url').toString('hex');
+  return {
+    host: { id: id.slice(0, 32) }, credentialId: id.slice(32),
+    secret: Buffer.from(code.exchangeToken, 'base64url').toString('hex')
+  };
+}
+
 async function listener(service) {
   const server = createServer((req, res) => {
     if (req.url === protocol.MOBILE_CONNECT_PATH) void service.handleSignal(req, res);
@@ -116,6 +126,60 @@ test('authenticated dialing routes normalize valid endpoints and reject malforme
     { endpoints: [endpoint], stunUrls: [stun.replace('stun:', 'turn:')] },
     { endpoints: [endpoint], stunUrls: [`stun:${'a'.repeat(160)}`] },
   ]) assert.equal(wire.parseMobileSignalRoutes(invalid), null);
+});
+
+test('short pairing payload encodes only the selected route and compact one-time credentials', () => {
+  const fields = { pairingId: 'A'.repeat(43), exchangeToken: 'B'.repeat(42) + 'A' };
+  const local = 'http://192.168.1.10:7950/mobile/v1/connect';
+  const official = 'https://muster-mobile-signaling.1479406235.workers.dev/mobile/v1/connect';
+  for (const endpoint of [local, official, 'http://[::1]:7950/mobile/v1/connect']) {
+    const link = wire.formatMobilePairingCode({ endpoint, ...fields });
+    assert.ok(link);
+    assert.ok(Buffer.byteLength(link) <= 190);
+    assert.deepEqual([...new URL(link).searchParams.keys()], ['address', 'pairingId', 'exchangeToken']);
+    assert.deepEqual(wire.parseMobilePairingCode(link), { endpoint, ...fields });
+    assert.equal(wire.parseMobilePairingCode(link + '&secret=unexpected'), null);
+    assert.equal(wire.parseMobileInvite(link), null);
+  }
+  assert.equal(wire.formatMobilePairingCode({ endpoint: `https://${'a'.repeat(63)}.${'b'.repeat(63)}.test/mobile/v1/connect`, ...fields }), null);
+  assert.equal(wire.formatMobilePairingCode({ endpoint: 'http://public.example.test/mobile/v1/connect', ...fields }), null);
+  assert.equal(wire.parseMobilePairingCode(wire.formatMobileInvite({
+    host: { id: 'a'.repeat(32), name: 'fixture', platform: 'linux' }, credentialId: 'b'.repeat(32),
+    secret: 'c'.repeat(64), endpoints: [local]
+  })), null);
+});
+
+test('short invite is bound to the current pending record and removed on cancellation or expiry', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'muster-short-pairing-'));
+  const host = new MobileRemoteService(path.join(dir, 'credentials.json'), { platform: 'linux', name: 'fixture' }, {});
+  try {
+    const route = 'https://signal.example.test/mobile/v1/connect';
+    const first = host.createInvite(route);
+    const current = host.createInvite(route);
+    const invite = readShortInvite(current.link);
+    const sdp = 'v=0\r\n';
+    assert.equal(host.cancelInvite(first.id), false, 'stale cancellation must not clear a replacement invite');
+    assert.equal(host.pendingInviteId(), current.id);
+    assert.equal((await host.exchangeSignal(makeOffer(readShortInvite(first.link), sdp), route)).status, 401);
+    assert.equal((await host.exchangeSignal(makeOffer({ ...invite, credentialId: first.id }, sdp), route)).status, 401, 'proof must match the current pending ID');
+    assert.equal((await host.exchangeSignal(makeOffer({ ...invite, secret: readShortInvite(first.link).secret }, sdp), route)).status, 401);
+    assert.equal((await host.exchangeSignal(makeOffer(invite, sdp))).status, 401, 'HTTPS code cannot be downgraded to the LAN listener');
+    assert.equal((await host.exchangeSignal(makeOffer(invite, sdp), 'https://other.example.test/mobile/v1/connect')).status, 401);
+    assert.equal(host.cancelInvite(current.id), true);
+    assert.equal((await host.exchangeSignal(makeOffer(invite, sdp), route)).status, 401, 'cancelled invite rejects a signed offer');
+    const startingAt = Date.now();
+    const expiring = host.createInvite(route);
+    assert.ok(expiring.expiresAt - startingAt >= 120_000 && expiring.expiresAt - Date.now() <= 120_000,
+      'the pairing deadline is two minutes');
+    t.mock.method(Date, 'now', () => expiring.expiresAt);
+    assert.equal((await host.exchangeSignal(makeOffer(readShortInvite(expiring.link), sdp), route)).status, 401, 'expired invite rejects a signed offer');
+    assert.equal(host.pendingInviteId(), undefined);
+    assert.equal(host.invite, undefined);
+  } finally {
+    t.mock.restoreAll();
+    await host.stop();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('staged bytes belong to the live pairing connection and remain leased until dispatch finishes', () => {
@@ -183,7 +247,9 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     }
   };
   let dialingEndpoints = [];
-  const host = new MobileRemoteService(file, { platform: 'darwin', name: '隔离宿主' }, operations, () => dialingEndpoints);
+  let approvePairing;
+  const host = new MobileRemoteService(file, { platform: 'darwin', name: '隔离宿主' }, operations, () => dialingEndpoints,
+    async () => new Promise(resolve => { approvePairing = resolve; }));
   const signaling = await listener(host);
   const client = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle', iceAdditionalHostAddresses: ['127.0.0.1'] });
   const channel = client.createDataChannel(protocol.MOBILE_CHANNEL_LABEL, { ordered: true });
@@ -194,12 +260,11 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     if (shot.kind === 'complete') received.push(shot.value);
   });
   try {
-    const { link } = host.createInvite([signaling.url]);
-    const invite = wire.parseMobileInvite(link);
-    assert(invite);
+    const { link } = host.createInvite(signaling.url);
+    const invite = readShortInvite(link);
     dialingEndpoints = [signaling.url, 'https://old.example.test/mobile/v1/connect'];
-    assert.equal(wire.parseMobileInvite(link.replace('127.0.0.1', '198.18.0.1')), null);
-    assert.equal(wire.parseMobileInvite(link + '&stun=turn%3Apublic.example.com'), null);
+    assert.equal(wire.parseMobilePairingCode(link.replace('127.0.0.1', '198.18.0.1')), null);
+    assert.equal(wire.parseMobilePairingCode(link + '&stun=turn%3Apublic.example.com'), null);
     await client.setLocalDescription(await client.createOffer());
     const offer = makeOffer(invite, client.localDescription.sdp, true);
     assert.equal((await post(signaling.url, { ...offer, deviceName: 'Different name' })).status, 401);
@@ -212,11 +277,16 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     assert.equal(accepted.status, 200, JSON.stringify(accepted.body));
     assert.equal(accepted.body.proof, hmac(invite.secret, protocol.answerProofInput(offer, accepted.body)));
     assert.equal(host.list().length, 0, 'signaling alone never admits a paired grant');
-    assert.equal((await post(signaling.url, offer)).status, 409, 'nonce cannot be reused');
+    assert.equal((await post(signaling.url, makeOffer(invite, offer.sdp))).status, 401, 'pending invite admits only one signed offer');
     // The ready frame must read the latest host routes, even after SDP is answered.
     dialingEndpoints = [signaling.url, 'https://current.example.test/mobile/v1/connect'];
     await client.setRemoteDescription({ type: 'answer', sdp: accepted.body.sdp });
+    await waitFor(() => approvePairing, 'desktop confirmation was not requested');
+    assert.equal(host.list().length, 0, 'an authenticated channel still needs desktop confirmation');
+    assert.equal(received.some(item => item.type === 'ready'), false);
+    approvePairing(true);
     const ready = await waitFor(() => received.find(item => item.type === 'ready'), 'DataChannel did not become ready');
+    assert.equal(host.pendingInviteId(), undefined, 'successful exchange removes its pending invite');
     assert.equal(ready.snapshotPages, true);
     assert.equal(ready.threadRevisions, true);
     assert.deepEqual(ready.signalRoutes, { endpoints: dialingEndpoints, stunUrls: [] });
@@ -229,6 +299,7 @@ test('signed signal connects a real direct DataChannel, persists a scoped grant 
     const stored = JSON.parse(await readFile(file, 'utf8'));
     assert.equal(stored.hostId, invite.host.id);
     assert.equal(stored.credentials[0].secret, paired.secret);
+    assert.equal(JSON.stringify(stored).includes(invite.secret), false, 'one-time secret never persists');
 
     const liveRoutes = () => received.filter(item => item.type === 'signalRoutes');
     assert.equal(liveRoutes().length, 0, 'ready is the first authenticated route message');

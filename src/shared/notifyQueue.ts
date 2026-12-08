@@ -12,6 +12,7 @@ export const ORCH_EVENT_KINDS = [
   'settle_warn',
   'dim_gate_red',
   'worker_route_blocked',
+  'session_event_write_failed',
   'fact',
   'event.subscription',
   'workflow'
@@ -142,6 +143,7 @@ const KIND_LABEL: Record<OrchEventKind, string> = {
   settle_warn: '收口提醒',
   dim_gate_red: '维度门红灯',
   worker_route_blocked: '路由交付不确定',
+  session_event_write_failed: '会话记录写入失败',
   fact: '订阅',
   'event.subscription': '事件订阅',
   workflow: '工作流'

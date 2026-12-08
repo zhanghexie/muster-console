@@ -1119,11 +1119,14 @@ app.whenReady().then(async () => {
           close: (id, opts) => agentSessions.close(id, opts),
           refresh: (id) => void agentSessions.refresh(id),
           release: (id) => agentSessions.release(id),
+          waitForEventWriteInterruption: (id) => agentSessions.waitForEventWriteInterruption(id),
+          prepareStorageRecovery: (id) => agentSessions.prepareStorageRecovery(id),
           nativeHistory: (s) => s.runtime ? agentSessions.drivers.get(s.runtime)?.nativeHistory : undefined
         });
         agentSessions.onPush((p) => {
           if (p.kind !== 'busy' || p.busy !== false) return;
           ctx.workerDelivery?.observeGuiTurn(p.sessionId, () => agentSessions.observe(p.sessionId)?.lastReply);
+          if (p.outcome === 'storage_error') return; // The failed writer already alerted the scheduler.
           if (p.outcome === 'network_error') {
             orchEventPump?.onTurnFailed(p.sessionId, {
               error: p.error,

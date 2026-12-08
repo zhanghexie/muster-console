@@ -24,17 +24,43 @@ import { noteForkResumeToken } from './forkDelivery';
 import { resolveApprovalInternal, resolveUserQuestionInternal } from './approvals';
 import { confirmWorkerAssignment, noteWorkerNativeEnd, noteWorkerNativeStart } from './workerRoute';
 import { classifyWorkerRuntimeFailure } from '../../tasks/workerRoutingPolicy';
+import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
+import { GuiEventWriteFlushTimeout, interruptForEventWriteFault, waitForConsumerEventWriteFlush } from './eventWriteFault';
 
 export function consumeEvents(host: HostCore, entry: SessionEntry, conn: GuiRuntimeConnection): void {
   void (async () => {
     let retiredForFailure = false;
     try {
       for await (const ev of conn.events) {
-        if (host.entries.get(entry.sessionId) !== entry || entry.connection !== conn) break;
+        const pending = waitForConsumerEventWriteFlush(entry);
+        if (pending) await pending;
+        if (entry.closed || host.entries.get(entry.sessionId) !== entry || entry.connection !== conn) break;
         handleEvent(host, entry, ev);
+        // Leave later driver events in the stream while this event's write
+        // waits for capacity, including edits made during turn settlement.
+        const deferred = waitForConsumerEventWriteFlush(entry);
+        if (deferred) await deferred;
       }
     } catch (e) {
       if (!entry.closed && host.entries.get(entry.sessionId) === entry && entry.connection === conn) {
+        if (e instanceof GuiEventWriteFlushTimeout) {
+          retiredForFailure = true;
+          if (entry.busy) {
+            entry.abortRequested = true;
+            entry.abortError = e.message;
+            entry.holdQueueAfterTurn = true;
+            void stopBeforeDispatch(host, entry, conn).catch(error => log(host, entry, 'error', String(error)));
+          } else retireConnection(host, entry);
+          return;
+        }
+        if (e instanceof SessionEventWriteBackpressure) {
+          // The live message already contains the delta that could not fit.
+          // Stop the producer before another event can overtake that suffix.
+          await Promise.resolve();
+          try { await interruptForEventWriteFault(host, entry); }
+          catch (error) { log(host, entry, 'error', String(error)); }
+          return;
+        }
         // Error handling may immediately dispatch a queued turn. Detach this
         // dead connection and register its cleanup before dispatch can start.
         retireConnection(host, entry);
@@ -48,7 +74,7 @@ export function consumeEvents(host: HostCore, entry: SessionEntry, conn: GuiRunt
       }
     } finally {
       // 流结束但回合未收口（driver 违约/进程崩溃）：兜底收口
-      if (host.entries.get(entry.sessionId) === entry && entry.connection === conn) {
+      if (!entry.closed && host.entries.get(entry.sessionId) === entry && entry.connection === conn) {
         // Retire before finishing the turn: finishTurn can immediately start a
         // queued message, which must not reuse this ended stream.
         retireConnection(host, entry);
@@ -62,7 +88,7 @@ export function consumeEvents(host: HostCore, entry: SessionEntry, conn: GuiRunt
           }
         }
       } else if (
-        !retiredForFailure && host.entries.get(entry.sessionId) === entry &&
+        !entry.closed && !retiredForFailure && host.entries.get(entry.sessionId) === entry &&
         entry.connection === null &&
         entry.busy &&
         !entry.connecting && detachedConnectionOwnsTurn(conn, entry)
@@ -77,7 +103,7 @@ export function consumeEvents(host: HostCore, entry: SessionEntry, conn: GuiRunt
         finishTurn(host, entry);
       }
     }
-  })();
+  })().catch(error => log(host, entry, 'error', `事件流收尾异常: ${String(error)}`));
 }
 
 /**

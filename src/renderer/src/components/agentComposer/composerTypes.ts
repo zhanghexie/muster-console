@@ -63,6 +63,7 @@ export interface Props {
   busy: boolean;
   schedulerBackground?: boolean;
   disabled?: boolean;
+  placeholder?: string;
   /** False when a kept-alive conversation cannot receive interaction. */
   interactionActive?: boolean;
   /** 当前回复关联的可选草稿，空输入框内预览，Tab 接受。 */

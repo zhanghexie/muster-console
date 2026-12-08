@@ -23,10 +23,14 @@ export interface MobileRemoteStatus {
   rendezvousReady?: boolean;
   rendezvousMessage?: string;
   rendezvousSettings?: MobileRendezvousSettings;
+  pairingEndpoints?: string[];
+  pendingInviteId?: string;
   devices: PairedMobileDevice[];
 }
 
 export interface MobilePairingInvite {
+  id: string;
+  endpoint: string;
   link: string;
   expiresAt: number;
   qrDataUrl: string;

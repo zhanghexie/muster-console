@@ -28,6 +28,7 @@ OrchestratorEventPump（src/main/orchestrator/events.ts）按工作区归并事�
 | slot_free | 派活队列有待处理且出现空位 |
 | settle_warn、dim_gate_red | 收口或维度门异常 |
 | worker_route_blocked | Worker 路由交付不确定（blocked）；心跳守卫不覆盖该状态，去重键为 attempt |
+| session_event_write_failed | GUI 会话事实日志写入失败，每段故障首报，附原因和处理建议 |
 | fact、workflow | 内部结构化事实/工作流通知；不作为订阅正文直投入口 |
 
 共享任务状态翻转、旧正文注入排队/排空、专用通信审计副本入口均已移除。会话最终回复通过 sessions.observe 观察，不能由一次 turn_end 推断任务完成或代收件人标读。

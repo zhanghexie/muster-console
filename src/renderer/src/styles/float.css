@@ -530,7 +530,7 @@
   min-width: 0;
   height: 100%;
   margin: 0;
-  padding: 0 0 0 14px;
+  padding: 0 0 0 10px;
   border: none;
   background: transparent;
   color: var(--fg-secondary);
@@ -592,40 +592,52 @@
   white-space: nowrap;
 }
 
-/* 常驻开合钮：收起态「对话」、对话中「收起」；不靠 hover 显隐 */
+/* 打开入口给任意状态留同一段宽度，行内名称保持稳定。 */
 .agent-notify-chat {
-  flex-shrink: 0;
-  display: inline-flex;
+  flex: 0 0 min(50%, 7.25em);
+  min-width: 0;
+  display: grid;
   align-items: center;
-  justify-content: center;
   height: var(--ws-count);
   margin: 0 3px 0 0;
-  padding: 0 10px;
+  padding: 0;
   border: none;
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--fg-secondary);
   cursor: pointer;
   font-family: inherit;
-  font-size: var(--font-ui);
-  line-height: 1;
-  overflow: hidden;
-  transition:
-    color var(--dur-micro) var(--ease-hover),
-    background var(--dur-micro) var(--ease-hover);
+  font-size: var(--font-caption);
 }
 
-.agent-notify-chat-label {
+.agent-notify-chat.is-open {
+  flex-basis: auto;
+}
+
+.agent-notify-chat > .agent-notify-chat-pill {
+  justify-content: center;
+  min-width: 0;
+  max-width: none;
+}
+
+.agent-notify-chat:not(.is-open) > .agent-notify-chat-pill {
+  gap: 2px;
+  padding-inline: 4px;
+}
+
+.agent-notify-chat-pill > svg {
   flex-shrink: 0;
-  white-space: nowrap;
 }
 
-.agent-notify-chat:hover:not(:disabled) {
+.agent-notify-chat:hover:not(:disabled, .has-reply-unread) > .agent-notify-chat-pill {
+  color: var(--fg-selected-primary);
+  background: var(--interaction-selected-hover);
+}
+
+.agent-notify-chat:active:not(:disabled, .has-reply-unread) > .agent-notify-chat-pill {
   color: var(--fg-primary);
-  background: var(--interaction-hover);
+  background: var(--interaction-pressed);
 }
 
-.agent-notify-chat:active:not(:disabled),
 .agent-chat-clear-btn:active:not(:disabled) {
   background: var(--interaction-pressed);
 }
@@ -638,7 +650,10 @@
 
 .agent-notify-chat:disabled {
   cursor: default;
-  opacity: 1; color: var(--fg-disabled);
+}
+
+.agent-notify-chat:disabled > .agent-notify-chat-pill {
+  color: var(--fg-disabled);
 }
 
 .agent-notify-body:disabled {
@@ -649,20 +664,10 @@
 /* 通知状态语义色（design.md §1.3：waiting=需要注意→黄，error→红） */
 .agent-notify-bubble.is-waiting .agent-notify-text { color: var(--status-warning-fg); }
 
-/* 调度回合进行中（思考中/生成中/执行工具…）：文案呼吸，一眼看出在干活 */
-.agent-notify-bubble.is-live .agent-notify-text {
-  animation: bubble-live-breathe var(--dur-breath) var(--ease-loop) infinite;
-}
-
 /* 调度回复未读直接使用「需要用户」黄色对话按钮。 */
-.agent-notify-chat.has-reply-unread {
-  background: var(--status-warning-bg);
-  color: var(--status-warning-fg);
-}
-
-.agent-notify-chat.has-reply-unread:hover:not(:disabled) {
-  background: var(--status-warning-bg);
-  color: var(--status-warning-fg);
+.agent-notify-chat.has-reply-unread > .agent-notify-chat-pill {
+  --status-neutral-bg: var(--status-warning-bg);
+  --status-neutral-fg: var(--status-warning-fg);
 }
 
 .agent-scheduler-reply-preview-card {
@@ -691,17 +696,6 @@
   max-width: 360px;
   overflow-wrap: anywhere;
   white-space: normal;
-}
-
-@keyframes bubble-live-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    /* 文字在呼吸中仍要可读，低谷不压到 0.75 以下 */
-    opacity: 0.75;
-  }
 }
 
 .agent-ws-add-btn {

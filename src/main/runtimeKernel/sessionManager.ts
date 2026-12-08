@@ -3,6 +3,7 @@ import path from 'node:path';
 import type { EventEnvelope, SessionHandleContract } from './contracts';
 import type { SessionManager } from './kernelContracts';
 import { SessionEventLog } from './sessionEventLog';
+import type { SessionEventWriteState } from './sessionEventWriteError';
 
 export type SessionNamespace = 'plugin' | 'scheduler' | 'gui';
 export interface SessionLogHandle extends SessionHandleContract {
@@ -14,6 +15,7 @@ export interface SessionLogHandle extends SessionHandleContract {
   readAllSync(): EventEnvelope[];
   flushSync(): void;
   deleteSync(): void;
+  subscribeWriteFailure(listener: (state: SessionEventWriteState) => void): () => void;
 }
 export interface SessionLogFactory {
   openSync(namespace: SessionNamespace, sessionId: string): SessionLogHandle;
@@ -52,7 +54,7 @@ export class FileSessionManager implements SessionManager, SessionLogFactory {
       if (existing.isClosing()) throw new Error(`Session is released: ${sessionId}`);
       return existing.handle;
     }
-    const log = new SessionEventLog(this.directory(namespace), sessionId);
+    const log = new SessionEventLog(this.directory(namespace), sessionId, { retainDuringWriteFailure: namespace === 'gui' });
     const operations = new Set<Promise<unknown>>();
     const subscriptions = new Set<() => void>();
     let closing = false;
@@ -66,6 +68,11 @@ export class FileSessionManager implements SessionManager, SessionLogFactory {
       operations.add(operation);
       void operation.then(() => operations.delete(operation), () => operations.delete(operation));
       return operation;
+    };
+    const trackSubscription = (off: () => void) => {
+      const unsubscribe = (): void => { off(); subscriptions.delete(unsubscribe); };
+      subscriptions.add(unsubscribe);
+      return unsubscribe;
     };
     const handle: SessionLogHandle = {
       sessionId,
@@ -82,10 +89,11 @@ export class FileSessionManager implements SessionManager, SessionLogFactory {
       deleteSync: () => { assertActive(); log.deleteSync(); },
       subscribeLive: listener => {
         assertActive();
-        const off = log.subscribeLive(listener);
-        const unsubscribe = (): void => { off(); subscriptions.delete(unsubscribe); };
-        subscriptions.add(unsubscribe);
-        return unsubscribe;
+        return trackSubscription(log.subscribeLive(listener));
+      },
+      subscribeWriteFailure: listener => {
+        assertActive();
+        return trackSubscription(log.subscribeWriteFailure(listener));
       }
     };
     const release = (): Promise<void> => {

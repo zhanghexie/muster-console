@@ -57,6 +57,8 @@ GUI 原生会话重显可用已完整加载的消息版本做条件历史读取�
 
 Gui 消息工具映射在 `guiToolDisplay.ts` 按不可变源工具弱引用复用，正文 delta 不再串行化旧工具参数；id/name/input/status/output/patch 变化仍失效。工具卡保留 React.memo 边界。对应成本与更新契约由 snapshot-stability、shell-subscription、avatar-context-stability、gui-tool-display 与 chat-tool-card-memo 回归覆盖；真实性能见 [performance.md](performance.md)。
 
+GUI 转写保持可读、可选和可复制。宿主通过会话元数据发布写入故障时，`ChatSurfaceView` 显示可读屏的错误提示，暂停输入，保留手动中断或续作入口。故障提示的「中断」与输入框的停止动作共用 `agentSessionSurface` 的中断入口，故障视图负责提示中断请求失败。详见 [GUI Worker](gui-worker-session.md#会话事件写入故障)。
+
 ## 关键文件
 
 调度模型菜单的思考档沿用工作区级 `chat:setThinking`，当前模型档位随上下文状态传入统一 Composer；`contextSeq` 防止迟到上下文覆盖较新的模型状态，切档响应同时校验工作区生命周期和模型身份。

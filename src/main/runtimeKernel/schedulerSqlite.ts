@@ -450,6 +450,12 @@ export class SchedulerSqliteStore {
     return Number(this.db.prepare('SELECT COALESCE(MAX(ordinal),-1) AS last FROM scheduler_message').get()!.last);
   }
 
+  get queuedConversationCount(): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS count FROM scheduler_message
+      WHERE role='user' AND json_type(meta_json, '$.queued') IS 'true' AND ${FOREGROUND}`).get();
+    return Number(row?.count ?? 0);
+  }
+
   foregroundSearchPage(after: number, through: number, limit: number) {
     const rows = this.db.prepare(`SELECT * FROM scheduler_message WHERE ${FOREGROUND} AND ordinal>? AND ordinal<=?
       ORDER BY ordinal LIMIT ?`).all(after, through, limit) as StoredMessage[];

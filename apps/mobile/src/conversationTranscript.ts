@@ -15,7 +15,8 @@ export function conversationTranscript(raw: readonly MobileMessage[]): MobileMes
     });
     // A thinking-only turn can carry a host-generated informational notice.
     // Keep failure details and prompts that need action on the phone.
-    if (parts.some(part => part.kind === 'thinking') && visible.every(part => part.kind === 'notice' && part.tone === 'info')) {
+    if (parts.some(part => part.kind === 'thinking') &&
+        visible.every(part => part.kind === 'notice' && part.tone === 'info' && !part.outcome)) {
       visible.length = 0;
     }
     const standaloneMedia = message.attachments?.length || message.images?.some(image => !image.source);

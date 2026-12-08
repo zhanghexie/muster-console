@@ -1,6 +1,6 @@
 # 调度面板入口与未读回复气泡
 
-> 状态：实现说明（2026-11-08）：调度不再进入全局看板，也不再显示状态胶囊；入口由左栏工作区右侧的未读回复气泡承载。
+> 状态：工作区行右侧的对话胶囊承载实时状态与未读标记。全局看板展示 Worker 会话。
 
 输入框底栏的「模型与参数」可为本工作区选择已启用且通过预检的 GUI Harness、模型与参数，等当前回合结束后确认。选择在重启后保留，调度面继续显示同一工作区聊天。引擎运行及接续见 [调度会话存储](scheduler-session-storage.md#交互调度切换-harness)。
 
@@ -10,18 +10,20 @@
 
 `Ctrl+Shift+D` 开关调度单窗，打开时使用活动工作区；在并排视图按下会转到活动工作区的单窗。`Ctrl+Shift+O` 开关并排对话，收起回到此前单窗或工作台。两项可在设置的快捷键页改绑，也会作为命令出现在 Ctrl+P。
 
-- 调度会话出现前台助手回复或显式发布的后台结论后，如果对应面板没有打开，工作区胶囊上的「对话」按钮改为需要用户的黄色；鼠标悬浮工作区行时才显示正文预览卡。预览卡只显示回复内容，不显示 Agent 名称、时间或状态文案。
+- 行内主体始终显示工作区名。关闭对话时，右侧按钮默认显示最近一次 `ui:bubble` 的非空闲状态和共用状态图标，空闲或无状态时显示「对话」。鼠标移入按钮后显示「对话」，移出后恢复最新状态。打开对话后，按钮持续显示「收起」。两态都使用常驻的 `StatusBadge` 底色。
+- 调度会话出现前台助手回复或显式发布的后台结论后，如果对应面板没有打开，右侧胶囊使用未读黄色；鼠标悬浮工作区行时才显示正文预览卡。预览卡只显示回复正文。
 - 预览卡的横向位置在工作区行右侧，底边始终对齐对应胶囊底边；卡片按正文自然撑高，正文超出视口时在卡片内滚动。工作区名由纵向位置表达，不重复写进卡片。
 - 预览卡最大宽度 360px；卡片内容完整显示，靠近窗口底部时向上增长，但底边仍贴着当前工作区胶囊底边。
 - 悬浮预览不会改变已读状态；点击预览卡或打开调度对话才写入已读水位。新消息使用稳定 message id 重新触发提醒；打开其他工作区不会清除它们的未读标记。
 - 工作区列表折叠时，隐藏工作区的黄色对话按钮随行隐藏；展开后各工作区恢复自己的未读标记。
-- 调度状态仍可供主进程唤醒、审批和运行逻辑使用，但不再参与左栏视觉入口或全局看板归列。
+- 调度主动上报的持久相位供主进程唤醒、审批和运行逻辑使用，左栏入口消费的是实时 `ui:bubble`。[看板状态](board-status.md)
 
 ## 关键文件与入口
 
 | 文件 | 内容 |
 |---|---|
-| `src/renderer/src/panels/AgentFloat.tsx` | 工作区栈、折叠状态、面板打开状态、未读水位接线和气泡层入口 |
+| `src/renderer/src/panels/AgentFloat.tsx` | 工作区栈、对话按钮、折叠状态、面板打开状态、未读水位接线和气泡层入口 |
+| `src/renderer/src/panels/workspaceBubbleLabel.ts` | 实时文案、空闲回退和共用状态图标的映射 |
 | `src/renderer/src/panels/SchedulerOverview.tsx` | 工作面级并排视图、可见列已读水位、每列重置、尺寸偏好与整理过渡 |
 | `src/renderer/src/panels/SchedulerOverviewResize.tsx` | 每列调整宽高的指针和键盘交互 |
 | `src/renderer/src/panels/SchedulerOverviewStatus.tsx` | 面板状态圆点、状态筛选与类型编辑 |
@@ -31,7 +33,8 @@
 | `src/renderer/src/panels/SchedulerReplyBubble.tsx` | 调度历史尾部订阅、正文提取、纵向锚点测量、展开态/折叠态气泡渲染 |
 | `src/renderer/src/panels/schedulerReplyRead.ts` | `workspaceId → assistant messageId` 已读水位，存储在 `localStorage` |
 | `src/shared/boardReplyPreview.ts` | 提取最后一句正文和稳定 `messageId`，句末表情随正文保留 |
-| `src/renderer/src/styles/float.css` | 黄色未读对话按钮、调度面板磨砂遮罩、悬浮正文卡和 reduced-motion/presence 视觉规则 |
+| `src/renderer/src/styles/float.css` | 对话胶囊的宽度、未读色、调度面板磨砂遮罩、悬浮正文卡和 reduced-motion/presence 视觉规则 |
+| `test/unit/agent-float-chat-toggle.spec.tsx` | 名称、实时状态、鼠标悬停、胶囊底与开合交互 |
 | `src/renderer/src/panels/BoardPanel.tsx` | 只渲染 Worker 会话；不再创建调度卡 |
 | `test/unit/agent-ws-scheduler-entry.spec.tsx` | 正文-only、纵向位置、折叠汇总和点击展开回归 |
 | `test/unit/board-scheduler-entry.spec.tsx` | 看板不再生成调度卡和调度胶囊回归 |
@@ -46,9 +49,9 @@ workspaces（store）
        ├─ agent:history / agent:message / agent:token → 最新 assistant 正文 + messageId
        └─ schedulerReplyRead（localStorage 水位）→ unreadReplyIds
 
-unreadReplyIds + WorkspaceStackItem（工作区行 DOM）
-  └─ 未读时将工作区行右侧「对话」按钮改为需要用户的黄色
-       └─ hover → SchedulerReplyPreviewCard（正文-only，mp-pop）
+ui:bubble → store.bubblesByWs → WorkspaceStackItem → 对话按钮的实时文案和图标
+unreadReplyIds → WorkspaceStackItem → 对话按钮的未读底色
+  └─ 悬停工作区行 → SchedulerReplyPreviewCard（正文，mp-pop）
 
 点击正文气泡 → openScheduler(wsId) → AgentFloat 面板打开 → markRead(wsId, messageId)
 ```
@@ -61,7 +64,7 @@ unreadReplyIds + WorkspaceStackItem（工作区行 DOM）
 
 记忆旁的专家朋友入口从正文底部打开所选专家的会话。专家对话复用 GUI 会话的转写和输入，按专家 ID 隔离历史、草稿和发送。并排列从各列的表头切换本工作区的专家。 [专家朋友](expert-friends.md#桌面入口)
 
-单窗、并排对话与手机调度聊天都将调度回复显示为左侧工作区头像和气泡，气泡底色与普通会话阅读面一致。连续回复共用首条消息的头像。前台等待正文时在调度的回复气泡内显示「处理中…」，首段正文在同一气泡接续。提问卡、计划卡、轮次交付和失败反馈显示在对话内。详情见 [调度会话存储](scheduler-session-storage.md)。
+单窗、并排对话与手机调度聊天都将调度回复显示为左侧工作区头像和气泡，气泡底色与普通会话阅读面一致。连续回复共用首条消息的头像。桌面对话前台等待正文时在调度的回复气泡内显示「处理中…」，首段正文在同一气泡接续。提问卡、计划卡、轮次交付和失败反馈显示在对话内。原生手机 App 在输入框上方显示实时回合和排队状态。 [调度会话存储](scheduler-session-storage.md) · [手机会话交互](muster-mobile-app.md)
 
 重置继续使用 `ChatResetDialog`、`usePresenceValue`、`mp-panel/mp-scrim`；确认后才清空当前调度对话，记忆提示词只追加到草稿，不自动发送。
 

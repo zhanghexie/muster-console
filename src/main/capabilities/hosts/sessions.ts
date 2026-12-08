@@ -1,5 +1,6 @@
 import { createSessionWithTask } from './creation';
-import { sendSessionMail } from '../../messages/assignment';
+import { sendSessionMail, storeSessionRecoveryBrief } from '../../messages/assignment';
+import { SessionAlreadyContinuedError } from '../../../shared/interruptSnapshot';
 import { requireSessionIsolation, requireExplicitRepoSets, type SessionIsolation } from '../../../shared/sessionIsolation';
 import { randomUUID } from 'node:crypto';
 import type { AppContext } from '../../context';
@@ -906,19 +907,14 @@ export const sessionsHost = {
       if (!ctx.agentSessions) throw new Error('GUI Worker host is unavailable.');
       return ctx.agentSessions.retryInitialWorkerDelivery(sessionId);
     }
-    const r = await ctx.sessions.resumeInterrupted(sessionId, {
-      activate: args?.select === true
-    });
-    await sendSessionMail(ctx, {
-      sessionId: r.session.id,
-      text: r.brief
-    });
-    return {
-      ok: true,
-      sourceId: r.sourceId,
-      session: slimSessionMeta(r.session),
-      messageStored: true,
-      message: t('已开续作会话并将中断简报保存到邮箱（worktree 归属已移交）。')
-    };
+    try {
+      const r = await ctx.sessions.resumeInterrupted(sessionId, { activate: args?.select === true });
+      const delivery = await storeSessionRecoveryBrief(ctx, r.session.id, r.brief);
+      return { ok: true, sourceId: r.sourceId, session: slimSessionMeta(ctx.sessions.get(r.session.id) ?? r.session), ...delivery };
+    } catch (error) {
+      if (!(error instanceof SessionAlreadyContinuedError)) throw error;
+      const continuation = error.recoveryBrief ?? { sessionId: error.continuationId };
+      return { ok: false, sourceId: error.sourceId, error: error.message, ...continuation };
+    }
   }
 };

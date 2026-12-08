@@ -30,9 +30,7 @@ export function quickOpenPanelRows(workspaceId: string, nodes: ExtensionNavigati
   const builtin = Object.entries(RIGHT_UTILITY_TITLES).filter(([id]) => id !== 'settings').map(([id, title]) =>
     panel(id, t(title), t('实用工具'), id === 'memory' ? t('记忆中心') : id === 'ext-manager' ? t('扩展中心') : undefined));
   const actions = [
-    ['scheduler.toggle', t('调度 Agent')],
-    ['scheduler.overview', t('展开并排对话')],
-    ['processMonitor.toggle', t('运行监视器')]
+    ['scheduler.toggle', t('调度 Agent')], ['scheduler.overview', t('展开并排对话')], ['processMonitor.toggle', t('运行监视器')]
   ].filter(([id]) => registered(id)).map(([id, title]): QuickOpenResource => ({
     key: `panel-action:${id}`, kind: 'panel-action', actionId: id, title, detail: t('面板')
   }));

@@ -13,6 +13,7 @@ import { jumpToSession } from '../../sessionJump';
 import { useRuntimesStore, useUiActionsStore, useWorkspaceStore } from '../../store';
 import { AppConfirmDialog } from '../AppConfirmDialog';
 import { NewTaskDialog } from '../NewTaskDialog';
+import { delegateTaskSession } from '../../taskCreation';
 import { notifyComposerError } from './composerNotice';
 
 export type ComposerWorkAction = 'diff' | 'diff-turn' | 'split' | 'fork';
@@ -137,7 +138,7 @@ export const ComposerWorkActions = forwardRef<{ execute: (action: ComposerWorkAc
       onDelegate={async ({ advanced, source, supplement, ...input }) => {
         if (!handover.open) throw new Error(t('请确认交接任务'));
         const token = forkRequest.begin();
-        const result = await window.api.sessions.delegate({ ...input, ...advanced, ...source, select: false,
+        const result = await delegateTaskSession({ ...input, ...advanced, ...source, select: false,
           handoverDraftId: handover.draft.id, handoverSupplement: supplement ?? '' });
         if (result.session && forkRequest.isCurrent(token)) setCreated({ id: result.session.id, fork: false });
         return result;

@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   loadSchedulerHistoryRange,
+  loadSchedulerQueuedConversationCount,
   loadSchedulerSessionMetadata,
   loadSchedulerSessionSnapshot,
   openColdSchedulerSearch,
@@ -139,6 +140,21 @@ describe('SchedulerSessionAdapter SQLite projection', () => {
       restored.recordEdit({ upsert: [{ message: restored.snapshot().display[1] }], removeIds: ['before'], moveToTail: ['q'] });
       expect(loadSchedulerHistoryRange(dir, ws).messages.map(row => row.id)).toEqual(['after', 'q']);
     } finally { db.close(); }
+  });
+
+  it('counts persisted foreground queue entries independently of the latest history page', () => {
+    const dir = root(), ws = 'cold-queue';
+    expect(loadSchedulerQueuedConversationCount(dir, ws)).toBe(0);
+    const display = [
+      message('phone', 'waiting in queue', Date.now(), { role: 'user', queued: true }),
+      message('host', 'internal event', Date.now(), { role: 'user', queued: true, host: true }),
+      message('later', 'newer reply'),
+    ];
+    const adapter = open(dir, ws, { display, api: [] });
+    expect(loadSchedulerHistoryRange(dir, ws, undefined, 1).messages.map(row => row.id)).toEqual(['later']);
+    expect(loadSchedulerQueuedConversationCount(dir, ws)).toBe(1);
+    adapter.recordEdit({ removeIds: ['phone'] });
+    expect(loadSchedulerQueuedConversationCount(dir, ws)).toBe(0);
   });
 
   it('owns one cold connection per query and closes on completion, truncation and read failures', async () => {

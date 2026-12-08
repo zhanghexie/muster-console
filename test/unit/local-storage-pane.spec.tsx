@@ -35,6 +35,30 @@ async function beginScan(user: ReturnType<typeof userEvent.setup>) {
 }
 afterEach(() => act(() => applyLocaleSetting('zh-CN')));
 
+it('saves the reclaim switch and the minimum free space without scanning', async () => {
+  const api = currentApiMock(), user = userEvent.setup();
+  const config = await window.api.config.get();
+  api.override('config.update', async patch => ({ ...config, ...patch }));
+  render(<div className="settings-page"><SettingsContent><LocalStoragePane /></SettingsContent></div>);
+  const reclaim = await screen.findByRole('checkbox', { name: '归档时回收可再生产物' }) as HTMLInputElement;
+  const minimum = screen.getByRole('spinbutton', { name: '建树最低剩余空间（GiB）' }) as HTMLInputElement;
+  await waitFor(() => expect(reclaim.matches(':disabled')).toBe(false));
+  expect(reclaim.checked).toBe(true);
+  expect(minimum.value).toBe('2');
+  reclaim.focus();
+  await user.keyboard(' ');
+  await user.clear(minimum);
+  await user.type(minimum, '0');
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  expect(api.mockOf('config.update')).not.toHaveBeenCalled();
+  await user.clear(minimum);
+  await user.type(minimum, '12');
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(api.mockOf('config.update')).toHaveBeenCalledWith({ worktreeReclaimArtifacts: false, worktreeMinFreeGiB: 12 }));
+  expect(reclaim.checked).toBe(false);
+  expect(api.mockOf('localStorage.scan')).not.toHaveBeenCalled();
+});
+
 it('waits for an explicit scan and shows the brand loader only while scanning', async () => {
   const api = mount(), user = userEvent.setup();
   let finish!: (value: LocalStorageSnapshot) => void;
@@ -54,6 +78,30 @@ it('waits for an explicit scan and shows the brand loader only while scanning', 
   await user.click(screen.getByRole('button', { name: '重新扫描' }));
   expect(api.mockOf('localStorage.scan')).toHaveBeenCalledTimes(2);
   await act(async () => finish(structuredClone(snapshot)));
+});
+
+it('locates a candidate by session identity after the manual scan and keeps cleanup behind review', async () => {
+  const api = currentApiMock(), user = userEvent.setup();
+  const targetPath = '\\\\storage\\worktrees\\归档 — 任务';
+  const candidate = { id: 'target', sessionId: 'closed-task', workspaceId: 'closed', category: 'worktrees' as const,
+    name: 'Same task', paths: [targetPath], bytes: 4096, partial: false, action: 'worktree' as const };
+  api.override('localStorage.scan', async () => ({
+    ...snapshot, workspaces: [...snapshot.workspaces, { id: 'closed', name: 'Closed workspace' }],
+    items: [...snapshot.items, { ...candidate, id: 'other', sessionId: 'other', paths: ['C:/another'] }, candidate]
+  }));
+  render(<div className="settings-page"><SettingsContent><LocalStoragePane focusWorktreeSessionId="closed-task" /></SettingsContent></div>);
+  expect(api.mockOf('localStorage.scan')).not.toHaveBeenCalled();
+  await beginScan(user);
+  const pathField = await screen.findByRole('textbox', { name: 'Same task · 目录路径' }) as HTMLInputElement;
+  expect(pathField.readOnly).toBe(true);
+  expect(pathField.value).toBe(targetPath);
+  const row = screen.getByRole('button', { name: /Same task/ });
+  expect(row.getAttribute('aria-expanded')).toBe('true');
+  expect(api.mockOf('localStorage.startCleanup')).not.toHaveBeenCalled();
+  await user.click(screen.getByRole('checkbox', { name: '选择 Same task' }));
+  await user.click(screen.getByRole('button', { name: '检查清理影响' }));
+  expect(screen.getByRole('dialog', { name: '确认清理所选项目？' })).toBeTruthy();
+  expect(api.mockOf('localStorage.startCleanup')).not.toHaveBeenCalled();
 });
 
 it('shows a scan failure and retries only after another user action', async () => {

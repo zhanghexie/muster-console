@@ -31,6 +31,7 @@ import {
   dispatchTranscriptBinding,
   guiTranscriptBinding
 } from './guiMessageView';
+import { abortAgentSession } from './agentSessionSurface';
 import { ChatTranscript, type TranscriptHarness } from './ChatTranscript';
 import { ComposerInteractions } from './ComposerInteractions';
 import { syncChatSurfaceLayout } from './chatSurfaceLayout';
@@ -63,6 +64,8 @@ import { ChatMessageView } from '../components/ChatMessageView';
 import { ToolActivityIcon } from '../components/ActivityIcons';
 import { IconChevronDown } from '../components/icons';
 import { usePollingQuery } from '../hooks/usePollingQuery';
+import { canAttemptSessionEventWriteRecovery, sessionEventWriteGuidance, sessionEventWriteTitle } from '../../../shared/sessionEventWriteFault';
+import { showTip } from '../tips';
 
 function BackgroundTurnDetails({ turnId, read, active, cwd, onFileLink }: {
   turnId: string;
@@ -134,7 +137,30 @@ export function ChatSurfaceView(props: {
   const interrupted = useInterruptedTurnGuard(surface, props.live !== false && props.interactionActive !== false && !props.disabled);
   const avatarWorkspace = props.workspaceId ? workspaces.find((w) => w.id === props.workspaceId) : undefined;
   const avatarSession = sessions.find((session) => session.id === surface.sessionId);
-  const canSwitchHarness = gui && !replaying && !isWebGateway() && props.remindersEnabled !== false &&
+  const writeFault = gui && !replaying && !avatarSession?.archived ? avatarSession?.eventWriteFault : undefined;
+  const busy = s.busy && !writeFault;
+  const composerDisabled = props.disabled || !!writeFault;
+  const faultActionsDisabled = !!props.disabled || props.interactionActive === false || props.live === false;
+  const [resumingId, setResumingId] = useState<string | null>(null);
+  const [recoverError, setRecoverError] = useState<{ sessionId: string; message: string } | null>(null);
+  const resumeAfterWriteFault = async () => {
+    const id = surface.sessionId;
+    setResumingId(id);
+    setRecoverError(null);
+    try {
+      const result = await window.api.sessions.resumeInterrupted(id);
+      if (result.messageStored === false) {
+        const message = result.message ?? result.error;
+        if (message) showTip(message, { tone: 'error' });
+      }
+      await window.api.sessions.select(result.session.id);
+    } catch (error) {
+      setRecoverError({ sessionId: id, message: error instanceof Error ? error.message : String(error) });
+    } finally {
+      setResumingId(current => current === id ? null : current);
+    }
+  };
+  const canSwitchHarness = gui && !writeFault && !replaying && !isWebGateway() && props.remindersEnabled !== false &&
     !!avatarWorkspace && !!avatarSession && !avatarSession.archived && !avatarSession.hidden;
   const encodedSkillNames = avatarSession?.meta?.extensionSkillNames;
   const extensionSkillNames = useMemo(() => extensionSkillNamesFromMeta(encodedSkillNames), [encodedSkillNames]);
@@ -172,7 +198,7 @@ export function ChatSurfaceView(props: {
   }, []);
   // 输入条高度弹簧（2026-10-31）：内容高度变化经弹簧逐帧写 wrap 显式 height，
   // 建议回复轮次变化时先按自然高度定位；其他高度变化由 RO 联动平滑让位。
-  const foregroundBusy = s.busy && !s.schedulerBackground;
+  const foregroundBusy = busy && !s.schedulerBackground;
   const replySuggestions = useMemo(
     () => currentSuggestedReplies(s.messages, foregroundBusy, caps.surfaceKind),
     [s.messages, foregroundBusy, caps.surfaceKind]
@@ -587,7 +613,7 @@ export function ChatSurfaceView(props: {
       requestRecordingShortcut={requestShortcut}
       permissionConfiguration={permissionControl}
       nativeSettings={nativeSettings ? <NativeSessionConfigControl key={surface.sessionId}
-        sessionId={surface.sessionId} busy={s.busy} disabled={props.disabled || props.live === false}
+        sessionId={surface.sessionId} busy={busy} disabled={composerDisabled || props.live === false}
         configuration={{ enabled: permissionConfiguration.enabled, disabled: permissionConfiguration.saving,
           onChange: enabled => void permissionConfiguration.change(enabled) }} /> : undefined}
       draftKey={caps.draftKey}
@@ -603,13 +629,14 @@ export function ChatSurfaceView(props: {
       skillTarget={caps.surfaceKind === 'dispatch' ? 'pi-dispatcher' : guiSkillTargetForRuntime(avatarContext.runtimeId, runtimes)}
       allowImages={caps.images !== false && (!nativeScheduler || status?.supportsImages !== false)}
       plusMenu={caps.plusMenu}
-      busy={s.busy}
+      busy={busy}
       schedulerBackground={s.schedulerBackground}
       replySuggestions={replySuggestions}
       reserveReplySuggestions={gui || caps.surfaceKind === 'dispatch'}
       pendingQuestion={pendingSingleQuestion}
       onClearReplySuggestions={onClearReplySuggestions}
-      disabled={props.disabled}
+      disabled={composerDisabled}
+      placeholder={writeFault ? '' : undefined}
       queuedItems={s.queuedItems}
       onCancelQueued={surface.actions.cancelQueued}
       onSendNow={preferSteerOnBusy ? sendNowAction : undefined}
@@ -647,8 +674,8 @@ export function ChatSurfaceView(props: {
     />
   );
 
-  const forkProps = caps.fork && forkAction && !s.busy ? { onFork } : {};
-  const editAbortedProps = recallAbortedAction && !s.busy ? { onEditAborted } : {};
+  const forkProps = caps.fork && forkAction && !s.busy && !writeFault ? { onFork } : {};
+  const editAbortedProps = recallAbortedAction && !s.busy && !writeFault ? { onEditAborted } : {};
   const notesHost = props.notesHost;
   const notesEnabled = !!(caps.notes && notesHost);
   const selArea = notesEnabled ? 'gui-chat' : 'agent-chat';
@@ -684,7 +711,7 @@ export function ChatSurfaceView(props: {
         model={guiBinding}
         interactionActive={props.interactionActive !== false && props.live !== false && !props.disabled}
         messages={transcriptMessages as readonly GuiChatMessage[]}
-        busy={s.busy}
+        busy={busy}
         page={s.page}
         hasEarlier={s.historyHasEarlier}
         onLoadEarlier={surface.actions.loadEarlier}
@@ -717,7 +744,7 @@ export function ChatSurfaceView(props: {
         interactionActive={props.interactionActive !== false && props.live !== false && !props.disabled}
         messages={transcriptMessages as readonly ChatMessage[]}
         busy={foregroundBusy}
-        planActionDisabled={s.busy}
+        planActionDisabled={s.busy || !!writeFault}
         page={s.page}
         hasEarlier={s.historyHasEarlier}
         onLoadEarlier={surface.actions.loadEarlier}
@@ -731,7 +758,7 @@ export function ChatSurfaceView(props: {
         header={props.header}
         footer={background}
         selArea={selArea}
-        onRetry={s.busy ? undefined : surface.actions.retry}
+        onRetry={s.busy || writeFault ? undefined : surface.actions.retry}
         onCancelQueued={surface.actions.cancelQueued}
         onPlanAction={planAction ? onPlanAction : undefined}
         mode={s.mode}
@@ -750,6 +777,18 @@ export function ChatSurfaceView(props: {
       ref={setSurfaceNodeRef}
       className={`chat-surface-view${props.className ? ` ${props.className}` : ''}`}
     >
+      {writeFault && <div className="chat-event-write-fault">
+        <div role="alert">
+          <strong>{sessionEventWriteTitle(writeFault.reason)} ({writeFault.code})</strong>
+          <p>{recoverError?.sessionId === surface.sessionId ? recoverError.message : sessionEventWriteGuidance(writeFault)}</p>
+        </div>
+        {!writeFault.cleanup && s.busy && <button type="button" className="ui-btn compact" disabled={faultActionsDisabled}
+          onClick={() => void abortAgentSession(surface.sessionId).catch(error => {
+            showTip(error instanceof Error ? error.message : String(error), { tone: 'error' });
+          })}>{t('中断')}</button>}
+        {canAttemptSessionEventWriteRecovery(writeFault) && <button type="button" className="ui-btn compact"
+          disabled={resumingId === surface.sessionId || faultActionsDisabled} onClick={() => void resumeAfterWriteFault()}>{t('带上下文续作')}</button>}
+      </div>}
       {s.historyLoading ? <BrandLoading>{t('正在读取历史消息…')}</BrandLoading> : s.historyError ? <div>
         <p role="alert">{localizeKnowledgeHostText(localizeGuiHostError(s.historyError))}</p>
         {surface.actions.retryHistory && <button type="button" className="ui-btn tiny" onClick={surface.actions.retryHistory}>{t('重新读取历史')}</button>}
@@ -789,7 +828,7 @@ export function ChatSurfaceView(props: {
       <div className="agent-chat-composer-wrap" ref={composerWrapRef} {...(replaying ? { inert: '' } : {})}>
         {!replaying && props.live !== false ? <ComposerInteractions key={surface.sessionId}
           scope={surface.sessionId} messages={s.messages as readonly (GuiChatMessage | ChatMessage)[]}
-          scheduler={caps.surfaceKind === 'dispatch'} disabled={props.disabled} /> : null}
+          scheduler={caps.surfaceKind === 'dispatch'} disabled={composerDisabled} /> : null}
         {props.composerOverride ?? composer}
       </div>
     </div>

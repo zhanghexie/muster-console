@@ -183,7 +183,7 @@ const api = {
       activeId: string | null;
       schedulerByWs?: Record<string, import('../shared/schedulerStatus').SchedulerStatus>;
     }> => ipcRenderer.invoke('sessions:list'),
-    create: (opts?: {
+    create: <Report extends boolean = false>(opts?: {
       extensionSource?: import('../shared/boardTodo').ExtensionTaskSource;
       cliLaunchOptions?: import('../shared/cliLaunchOptions').CliLaunchOptions;
       activate?: boolean;
@@ -206,7 +206,9 @@ const api = {
       modelParameters?: import('../shared/modelParameters').ModelParameterValues;
       /** 预检逃生门：true=跳过 runtime 可用性预检强创 */
       force?: boolean;
-    }) => ipcRenderer.invoke('sessions:create', opts),
+      reportWorktreeDiskSpace?: Report;
+    }): Promise<import('../shared/worktreeStoragePolicy').WorktreeCreationResult<SessionMeta, Report>> =>
+      ipcRenderer.invoke('sessions:create', opts),
     composerFork: (args: { sessionId: string; workspaceId: string; name?: string }): Promise<import('../shared/canvasHandover').ComposerForkResult> =>
       ipcRenderer.invoke('sessions:composerFork', args),
     canvasFork: (sourceId: string): Promise<{ session: SessionMeta; }> =>
@@ -260,7 +262,7 @@ const api = {
       ipcRenderer.invoke('sessions:previewForceRemoveUnregistered', id, path),
     forceRemoveUnregistered: (id: string, token: string): Promise<{ ok: boolean; message?: string }> =>
       ipcRenderer.invoke('sessions:forceRemoveUnregistered', id, token),
-    delegate: (input: {
+    delegate: <Report extends boolean = false>(input: {
       extensionSource?: import('../shared/boardTodo').ExtensionTaskSource;
       cliLaunchOptions?: import('../shared/cliLaunchOptions').CliLaunchOptions;
       select?: boolean;
@@ -285,7 +287,9 @@ const api = {
       handoverSupplement?: string;
       attachments?: import('../shared/types').ChatImageAttachment[];
       submissionId?: string;
-    }): Promise<import('../shared/types').TaskDelegateResult> => ipcRenderer.invoke('tasks:delegate', input),
+      reportWorktreeDiskSpace?: Report;
+    }): Promise<import('../shared/worktreeStoragePolicy').WorktreeCreationResult<import('../shared/types').TaskDelegateResult, Report>> =>
+      ipcRenderer.invoke('tasks:delegate', input),
     recommendIsolate: (): Promise<boolean> => ipcRenderer.invoke('sessions:recommendIsolate'),
     /** 新建任务预检：隔离推荐 + 主仓 dirty（null=git 不可用未知） */
     precheck: (workspaceId?: string, rootId?: string, rootsRevision?: number): Promise<{ isolate: boolean; dirty: boolean | null; }> =>
@@ -297,6 +301,12 @@ const api = {
       session: SessionMeta;
       brief: string;
       sourceId: string;
+      messageStored?: boolean;
+      messageId?: string;
+      idempotencyKey?: string;
+      state?: 'awaiting-brief';
+      message?: string;
+      error?: string;
       injected?: boolean;
       queued?: boolean;
     }> => ipcRenderer.invoke('sessions:resumeInterrupted', id),
@@ -817,8 +827,10 @@ const api = {
       ipcRenderer.invoke('mobileRemote:status'),
     saveRendezvous: (change: import('../shared/mobileRemoteAccess').MobileRendezvousChange | null): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
       ipcRenderer.invoke('mobileRemote:saveRendezvous', change),
-    createInvite: (): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ invite: import('../shared/mobileRemoteAccess').MobilePairingInvite }>> =>
-      ipcRenderer.invoke('mobileRemote:createInvite'),
+    createInvite: (endpoint?: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ invite: import('../shared/mobileRemoteAccess').MobilePairingInvite; status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:createInvite', endpoint),
+    cancelInvite: (id: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
+      ipcRenderer.invoke('mobileRemote:cancelInvite', id),
     revoke: (id: string): Promise<import('../shared/mobileRemoteAccess').MobileRemoteResult<{ status: import('../shared/mobileRemoteAccess').MobileRemoteStatus }>> =>
       ipcRenderer.invoke('mobileRemote:revoke', id)
   },

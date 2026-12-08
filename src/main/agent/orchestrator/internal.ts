@@ -25,7 +25,7 @@ export interface SchedulerSendOptions {
   requireIdle?: boolean;
   schedulerWake?: true;
   beforeStart?: () => boolean;
-  onAccepted?: () => void;
+  onAccepted?: (queued?: boolean) => void;
   messageId?: string;
   desktopInstructionNoted?: boolean;
   onSkipped?: (error?: unknown) => void;
@@ -33,7 +33,7 @@ export interface SchedulerSendOptions {
   workbenchRemote?: SchedulerWorkbenchRemoteTurn;
 }
 
-/** Trusted in-process IM submission. No transport identities enter the scheduler. */
+/** Trusted in-process remote submission. No transport identities enter the scheduler. */
 export interface SchedulerWorkbenchRemoteTurn {
   assistantId: string;
   signal: AbortSignal;

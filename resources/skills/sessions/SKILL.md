@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.12
+x-muster-version: 0.1.36
 name: sessions
 description: Reference for host.sessions.create routing, session management, and host.mail.read pagination.
 ---
@@ -67,6 +67,7 @@ A `targetRef` is bound to the workspace source, expires when superseded, and mus
 - `host.sessions.update` — the scheduler can change `pinned`, `orchestrated`, `model`, `thinking`, `archived` or `name` for a target session. A Worker can change `name` on its own session or change `archived` on a direct child identified by `sessionId`. The response reports which actions completed if an update partially fails.
 - `host.sessions.isolate` — preview or append isolated repos to an existing session.
 - `host.sessions.review` / `integrate` — acceptance and integration. Use `approval=auto` for a ready delivery. The workspace automatic integration switch controls whether the merge needs confirmation.
+- `host.sessions.requestIntegrate` — the Worker sends this after review passes and just before the scheduler is ready to integrate. For review, send the commit and evidence separately and keep dependencies and build output in the worktree until the reviewer is done. Before cleanup, copy screenshots and other required evidence to an ignored, untracked `.tmp/` folder in the primary checkout, verify the copies, and include their paths in the handoff. Then clear only reproducible, Git-ignored outputs from every assigned repository, such as its `node_modules/`, `out/`, `dist/`, and task-local `.tmp/`. Remove a symlink or Windows Junction as a link and leave its target intact. Verify both a clean Git status and the absence of those outputs before requesting integration. Report any remaining files or blocked cleanup to the scheduler. If integration fails and the task needs rework, the Worker reruns the repository preparation or reinstalls dependencies from its lockfile in the same task tree. Tell the scheduler which preparation is needed and whether its time or disk cost blocks the retry.
 - `host.sessions.search` — find sessions by text.
 - `host.sessions.setStatus` — report `phase: "needs_you"` for required user action and say what is needed. Report `phase: "done"` when an explicit task is delivered, verified and needs no user action. End ordinary conversation naturally. The host determines idle from turn activity. An optional `note` of up to 10 Unicode characters updates the capsule.
 - `host.sessions.interrupt` / `delete` / `select` / `recover` / `restart` — lifecycle operations; all require explicit session IDs. Permanent deletion requires one direct user confirmation for the exact archived targets and descendants. Restart discards CLI continuation context.
@@ -76,6 +77,10 @@ A `targetRef` is bound to the workspace source, expires when superseded, and mus
 `host.sessions.observe({ sessionId })` shows the provider's HTTP status, code and message in `routing.providerError` when available. A blocked Core Worker with `routing.retryInitialDelivery: true` can retry its original task in the same session. Correct the setting with `host.sessions.update({ sessionId, thinking: 'high' })`, then call `host.sessions.recover({ sessionId, retryInitialDelivery: true })`. This form is available to the scheduler in the Worker's workspace. It keeps the previous failure in `routeAttempts` and returns `state: 'starting'` when the new attempt is accepted. Mail saved during the block can wake the Worker when it is idle again. The old Token Plan GLM-5.4 error can also be recovered when the saved first reply contains the exact HTTP rejection and has no recorded progress.
 
 For `delivery-unknown`, inspect the last reply and existing tool results before any replay. A disconnect or unfinished tool call can leave work in progress. The ordinary `host.sessions.recover({ sessionId, select? })` uses an interruption snapshot to create a continuation session and transfer its worktree.
+
+After an ordinary interrupt or an event log fault, `recover` saves the brief with the continuation before attempting mail delivery. A receipt with `state: "awaiting-brief"` and `messageStored: false` includes the new `session.id`, the full `brief`, and an `idempotencyKey`. If that receipt is lost, read `recoveryBrief` in `host.sessions.observe` detail for the source or continuation. A repeated `recover` of the source returns `ok: false` with the existing `sessionId`, `brief`, and `idempotencyKey`. Use the same sender and call `host.mail.send({ to: continuationId, text: brief, idempotencyKey })` to resend that brief. Inspect available history and the worktree before replaying instructions. When a session has no snapshot, the error gives the specific `host.sessions.interrupt` call to use before retrying.
+
+For `eventWriteFault` in `host.sessions.observe`, follow its `guidance` to restore the affected storage. The host retries pending writes and captures an interruption snapshot when it ends the turn. Once the old engine is retired, `host.sessions.recover({ sessionId })` can create a continuation while the old log is still retrying. If recovery data cannot be saved, keep the app open, restore storage, and retry the same call.
 
 ## Reading session mail
 

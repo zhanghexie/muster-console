@@ -34,6 +34,17 @@ function pendingRequest(part: MobileMessagePart, approvals: ReadonlyMap<string, 
     (part.question.status === undefined || part.question.status === 'pending') && !answers.has(part.question.id);
 }
 
+function ThreadFeedback({ label, colors }: { label?: string; colors: MobileColors }) {
+  const previous = useRef(label);
+  useLayoutEffect(() => {
+    if (label) previous.current = label;
+  }, [label]);
+  const text = label ?? previous.current;
+  return <MotionPanel open={!!label}>
+    {text ? <Notice text={text} colors={colors} /> : null}
+  </MotionPanel>;
+}
+
 function ApprovalCard({ approval, result, hostName, colors, disabled, busy, respond }: {
   approval: MobileApproval; result?: ApprovalResult; hostName: string; colors: MobileColors; disabled: boolean; busy: boolean; respond: (approved: boolean) => void;
 }) {
@@ -374,6 +385,16 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   const terminalOutput = rawMessages?.some(message => message.role === 'system' && message.id === `terminal:${thread.ref.id}`);
   const connectionNotice = device?.state === 'connecting' ? '正在重新连接电脑。'
     : thread.error ?? (!available ? '设备离线。恢复连接后可以发送和审批。' : undefined);
+  const turnLabel = requests.length ? undefined
+    : thread.turnState === 'processing' ? '处理中…'
+    : thread.turnState === 'background' ? '调度正在后台处理'
+    : thread.turnState === 'waiting' ? '等待你的操作，请查看电脑。'
+    : thread.delivery === 'queued' && thread.ref.kind === 'worker' ? '已加入桌面邮箱队列'
+    : thread.delivery === 'sent' ? '已发出' : undefined;
+  const queueLabel = thread.ref.kind !== 'agent' ? undefined
+    : thread.delivery === 'queued' ? '已发出，排队中'
+    : thread.queuedCount ? `${thread.queuedCount} 条消息排队中` : undefined;
+  const feedbackLabel = [turnLabel, queueLabel].filter(Boolean).join(' · ') || undefined;
 
   const cancelEndAlignment = useCallback(() => {
     const { frame } = alignment.current;
@@ -563,8 +584,12 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
   const composer = (
     <ThreadComposer colors={colors} model={model} thread={thread} available={available} connecting={device?.state === 'connecting'}
       initialDraft={initialDraft} rememberDraft={rememberDraft}
-      requests={height => <MobilePendingRequests requests={requests} available={available} colors={colors} height={height}
-        hostName={thread.hostName} pending={pending} reply={reply} />}
+      requests={height => <>
+        {available && !thread.error && (thread.turnState || thread.delivery || thread.queuedCount !== undefined)
+          ? <ThreadFeedback label={feedbackLabel} colors={colors} /> : null}
+        <MobilePendingRequests requests={requests} available={available} colors={colors} height={height}
+          hostName={thread.hostName} pending={pending} reply={reply} />
+      </>}
       dismissOverlay={dismissComposer} error={error} setError={setError} onSent={() => jumpToLatest(false)}>
       {bottomClearance => <>
         <DetailHeader colors={colors} title={detail?.title || (thread.ref.kind === 'agent' ? '调度对话' : 'Worker 会话')}

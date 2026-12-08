@@ -29,6 +29,7 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
   const [contentOffset] = useState(() => ({ x: width * index, y: 0 }));
   const [offset] = useState(() => new Animated.Value(contentOffset.x));
   const dragging = useRef(false);
+  const awaitingMomentum = useRef<number | null>(null);
   const anchor = useRef({ width, index, enabled, reduced });
 
   // Scroll events feed the indicator entirely on the native animation graph.
@@ -38,6 +39,7 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
     outputRange: rtl ? [lastIndex, 0] : [0, lastIndex], extrapolate: 'clamp' }), [offset, rtl, width]);
 
   const goTo = useCallback((nextIndex: number, animated: boolean) => {
+    awaitingMomentum.current = null;
     const x = nextIndex * width;
     if (!animated) offset.setValue(x);
     pager.current?.scrollTo({ x, animated });
@@ -59,11 +61,16 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
     anchor.current = { width, index, enabled, reduced };
     if (previous.width === width && previous.index === index && previous.enabled === enabled && previous.reduced === reduced) return;
     dragging.current = false;
+    // Selection caused by an Android flick must not interrupt native paging momentum.
+    if (awaitingMomentum.current === index && previous.index !== index && previous.width === width &&
+      previous.enabled && enabled && previous.reduced === reduced && !reduced) return;
     goTo(index, previous.width === width && previous.index !== index && previous.enabled && enabled && !reduced);
   }, [enabled, goTo, index, reduced, width]);
 
   function choose(tab: MobileTab) {
-    if (tab === selected && dragging.current) goTo(index, !reduced);
+    const wasAwaitingMomentum = awaitingMomentum.current !== null;
+    awaitingMomentum.current = null;
+    if (tab === selected && (dragging.current || wasAwaitingMomentum)) goTo(index, !reduced);
     dragging.current = false;
     select(tab);
   }
@@ -89,7 +96,16 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
     const next = distance >= dragThreshold || flick
       ? Math.max(0, Math.min(lastIndex, index + direction)) : index;
     if (next === index) goTo(index, !reduced);
-    else select(order[next]);
+    else {
+      if (flick && !reduced) awaitingMomentum.current = next;
+      select(order[next]);
+    }
+  }
+
+  function endMomentum({ nativeEvent }: ScrollEvent) {
+    if (awaitingMomentum.current === null) return;
+    awaitingMomentum.current = null;
+    if (Math.round(nativeEvent.contentOffset.x / width) !== index) goTo(index, !reduced);
   }
 
   return <View style={styles.stage} onLayout={event => setMeasuredWidth(event.nativeEvent.layout.width)} testID="home-tab-stage">
@@ -97,7 +113,8 @@ export function HomeTabStage({ selected, enabled, select, pages, renderNavigatio
       scrollEnabled={enabled} bounces={false} overScrollMode="never" showsHorizontalScrollIndicator={false}
       automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never" scrollsToTop={false}
       scrollEventThrottle={16} onScroll={handleScroll} contentOffset={contentOffset}
-      onScrollBeginDrag={() => { dragging.current = enabled; }} onScrollEndDrag={endDrag}
+      onScrollBeginDrag={() => { awaitingMomentum.current = null; dragging.current = enabled; }}
+      onScrollEndDrag={endDrag} onMomentumScrollEnd={endMomentum}
       onTouchCancel={Platform.OS === 'ios' ? cancelDrag : undefined} style={styles.pager}>
       {order.map(tab => <View key={tab} pointerEvents={tab === selected ? 'auto' : 'none'}
         accessibilityElementsHidden={tab !== selected} importantForAccessibility={tab === selected ? 'auto' : 'no-hide-descendants'}

@@ -142,6 +142,14 @@ export function usesTaskWorktreeLifecycle(session: WorktreeFields): boolean {
   return !!state && (state.cwdPolicy === 'source' || state.groups.length > 1);
 }
 
+/** A task merge receipt is distinct from a branch that merely starts on its target. */
+export function hasCompleteWorktreeIntegration(state: SessionWorktreeGroups): boolean {
+  return state.groups.every(group => [{ path: '', branch: group.branch }, ...group.repos].every(repo =>
+    group.integration?.some(entry => entry.repo === repo.path && entry.branch === repo.branch &&
+      !!entry.headCommit && !!entry.target &&
+      (entry.status === 'merged' || entry.status === 'already-merged' || entry.status === 'skipped-unchanged'))));
+}
+
 /** Storage may discard only branches and checkouts with recorded source identity. */
 export function hasRegisteredWorktreeCleanupIdentity(session: WorktreeFields): boolean {
   try {

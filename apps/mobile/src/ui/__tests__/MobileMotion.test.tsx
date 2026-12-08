@@ -2,9 +2,11 @@
 
 import { act, fireEvent, render, screen } from '@testing-library/react-native';
 import { AccessibilityInfo, Animated, Dimensions, Modal, Text } from 'react-native';
-import type { MobileModel, MobileOpenThread } from '../../model';
+import type { MobileDevice, MobileModel, MobileOpenThread } from '../../model';
 import { MobileRoot } from '../MobileRoot';
 import { MobileMotionProvider, MotionPanel } from '../motion';
+import { ThreadScreen } from '../Thread';
+import { useMobileTheme } from '../theme';
 
 jest.mock('@expo/vector-icons/Ionicons', () => () => null);
 jest.mock('expo-status-bar', () => ({ StatusBar: () => null }));
@@ -224,4 +226,32 @@ test('turning on reduced motion finishes an in-progress menu exit and skips new 
   view.rerender(panel(false));
   expect(screen.queryByTestId('panel-label', { includeHiddenElements: true })).toBeNull();
   expect(timings).toHaveLength(count);
+});
+
+test('the processing notice finishes its exit and skips later transitions with reduced motion', () => {
+  const ref = { hostId: 'desk', kind: 'worker', id: 'worker' } as const;
+  const device: MobileDevice = { id: 'desk', name: '桌面', platform: 'darwin', state: 'online', agents: [], conversations: [] };
+  function Conversation({ processing }: { processing: boolean }) {
+    const { colors } = useMobileTheme();
+    return <ThreadScreen colors={colors} model={model} close={model.closeThread} initialDraft="" rememberDraft={model.rememberDraftText}
+      device={device}
+      thread={{ ref, hostName: '桌面', loading: false, turnState: processing ? 'processing' : 'idle' }} />;
+  }
+  const thread = (processing: boolean) => <MobileMotionProvider><Conversation processing={processing} /></MobileMotionProvider>;
+  const view = render(thread(true));
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  expect(timings.slice(-2).map(({ config }) => config.useNativeDriver)).toEqual([true, true]);
+  view.rerender(thread(false));
+  expect(screen.getByText('处理中…', { includeHiddenElements: true })).toBeOnTheScreen();
+  const exit = timings.slice(-2);
+  act(() => setReduced?.(true));
+  expect(exit.every(({ stop }) => stop.mock.calls.length > 0)).toBe(true);
+  expect(screen.queryByText('处理中…', { includeHiddenElements: true })).toBeNull();
+
+  const before = timings.length;
+  view.rerender(thread(true));
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  view.rerender(thread(false));
+  expect(screen.queryByText('处理中…', { includeHiddenElements: true })).toBeNull();
+  expect(timings).toHaveLength(before);
 });

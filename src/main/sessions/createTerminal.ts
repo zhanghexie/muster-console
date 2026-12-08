@@ -1,5 +1,6 @@
 import { assertTaskWorktreeOperationIdle, taskWorktreeOwnership } from '../git/worktreeTaskOperation';
 import { projectPrimaryWorktree } from '../../shared/sessionWorktrees';
+import { WorktreeDiskSpaceError } from '../git/worktreeDiskSpace';
 /**
  * createTerminal 双分支（2026-09-26 sessions.ts → sessions/ 拆分，行为保持）：
  * - shell 分支（createShellTerminalSession）与 agent 分支（createAgentTerminalSession）
@@ -122,6 +123,8 @@ export interface CreateTerminalOptions {
   deferModelValidation?: boolean;
   /** Host-only: prepare a GUI fork before the session is registered or broadcast. */
   prepareGuiSession?: (session: SessionMeta) => void | Promise<void>;
+  /** Host-only: the caller starts the continuation after publishing the staged row. */
+  deferLaunch?: boolean;
   /**
    * claude-code 原生 fork：用源 CLI session id `--resume` + `--fork-session`，
    * 新会话自己的 externalSessionId 仍走 allocate。
@@ -453,7 +456,8 @@ export async function createAgentTerminalSession(
         const details = result.residuals.map(item => `${item.treeRemoved ? '' : item.path + '；'}${item.mainRepo}；${item.branch}；${item.message}`).join('\n');
         if (details) ctx.notify.push({ workspaceId: target.workspaceId, sessionId, sessionName: opts.name ?? t('新会话'), kind: 'error', toast: true,
           text: t('隔离创建回滚有遗留资源：{{details}}', { details }) });
-        throw new Error(t('隔离 worktree 创建失败: {{message}}', { message: [result.message, details].filter(Boolean).join('\n') }));
+        const message = t('隔离 worktree 创建失败: {{message}}', { message: [result.message, details].filter(Boolean).join('\n') });
+        throw result.diskSpace ? new WorktreeDiskSpaceError(message, result.diskSpace) : new Error(message);
       }
       taskCreation = result;
       worktreeGroups = result.state;
@@ -477,7 +481,8 @@ export async function createAgentTerminalSession(
       // 无嵌套仓返回 repos=[]，行为与单仓 addSessionWorktree 完全一致
       const res = await ctx.git.addSessionWorktreeGroup(mainRepo, sessionId, opts.repoSet, provision);
       if (!res.ok || !res.path) {
-        throw new Error(t('隔离 worktree 创建失败: {{message}}', { message: res.message ?? t('未知错误') }));
+        const message = t('隔离 worktree 创建失败: {{message}}', { message: res.message ?? t('未知错误') });
+        throw res.diskSpace ? new WorktreeDiskSpaceError(message, res.diskSpace) : new Error(message);
       }
       isolateCwd = res.path;
       worktreePath = res.path;
@@ -589,6 +594,8 @@ export async function createAgentTerminalSession(
       toast: true
     });
   }
+
+  if (opts.hidden && opts.deferLaunch) return ctx.get(session.id)!;
 
   // GUI（chat surface）Worker：不吃 CLI 的 initialPrompt / 宿主介绍注入——
   // 首次任务由邮箱保存并提醒收信；内部交接指令由专用管线处理

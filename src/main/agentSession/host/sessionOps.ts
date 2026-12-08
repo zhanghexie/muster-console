@@ -226,6 +226,9 @@ async function releaseOwned(host:HostCore,sessionId:string):Promise<void>{
  * 停当前回合、拆连接（含 MCP）、清历史文件与内存、清续聊令牌；entry 保留（下次 send 重连）。
  */
 export async function clear(host: HostCore, sessionId: string): Promise<void> {
+  if (host.ctx.sessions.get(sessionId)?.eventWriteFault?.storage === 'pending') {
+    throw new Error(t('会话仍有记录等待写入，请恢复存储后再清空。'));
+  }
   const entry = materializeForExecution(host,sessionId);
   if (!entry || entry.closed) throw new Error(t('GUI 会话未打开: {{id}}', { id: sessionId }));
   if (entry.workerSwitch) throw new Error(t('会话正在执行其他操作，请稍后再试'));

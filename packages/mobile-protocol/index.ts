@@ -1,6 +1,9 @@
 export const MOBILE_PROTOCOL_VERSION = 1;
 export const MOBILE_CONNECT_PATH = '/mobile/v1/connect';
 export const MOBILE_PAIR_SCHEME = 'muster-mobile:';
+export const MOBILE_PAIRING_CODE_MAX_BYTES = 190;
+export const MOBILE_PAIRING_LIFETIME_MS = 120_000;
+export const MOBILE_DEFAULT_PUBLIC_STUN = 'stun:stun.cloudflare.com:3478';
 export const MOBILE_CHANNEL_LABEL = 'muster-mobile-v1';
 export const MOBILE_WORKSPACE_AVATAR_PREFIX = 'muster-mobile-avatar:';
 export const MOBILE_ATTACHMENT_CHUNK_BYTES = 192 * 1024;
@@ -49,6 +52,8 @@ export interface MobileConversation {
   /** A built-in workspace icon token, an uploaded avatar reference, or an older emoji. */
   icon?: string;
   archived?: boolean;
+  /** Keep this conversation accessible on the board while omitting it from Recents. */
+  excludeFromRecents?: true;
 }
 
 export interface MobileSnapshot {
@@ -135,7 +140,7 @@ export type MobileMessagePart =
   | { kind: 'approval'; approval: MobileApproval }
   | { kind: 'plan'; status: 'pending' | 'executing' | 'done' | 'abandoned'; markdown?: string; steps: { step: number; text: string; completed: boolean }[] }
   | { kind: 'changes'; state: 'collecting' | 'ready' | 'error'; files: { path: string; kind: 'added' | 'modified' | 'deleted'; added: number | null; removed: number | null }[] }
-  | { kind: 'notice'; tone: 'info' | 'error'; text: string };
+  | { kind: 'notice'; tone: 'info' | 'error'; text: string; outcome?: 'stopped' };
 
 export interface MobileMessage {
   id: string;
@@ -162,6 +167,8 @@ export interface MobileComposer {
   attachments?: MobileAttachmentLimits;
 }
 
+export type MobileTurnState = 'idle' | 'processing' | 'waiting' | 'background';
+
 export interface MobileThread extends MobileConversation {
   type: 'thread';
   messages: MobileMessage[];
@@ -170,6 +177,10 @@ export interface MobileThread extends MobileConversation {
   composer?: MobileComposer;
   /** Digest of the projected latest page. Older history pages omit it. */
   revision?: string;
+  /** Live scheduler or GUI Worker turn, present only on the latest page from supporting hosts. */
+  turnState?: MobileTurnState;
+  /** Conversation messages in the desktop scheduler queue, on its latest page only. */
+  queuedCount?: number;
 }
 
 export interface MobileThreadUnchanged {

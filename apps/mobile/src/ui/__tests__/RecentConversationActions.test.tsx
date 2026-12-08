@@ -61,7 +61,7 @@ test('opens actionable long-press menus with host-scoped pin and unread labels',
   expect(model.setRecentPinned).toHaveBeenLastCalledWith(desk, false);
 });
 
-test('close confirms for the exact conversation and hardware back dismisses the menu', async () => {
+test('close immediately removes the exact conversation and hardware back dismisses the menu', async () => {
   const model = makeModel();
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   render(<Scenario model={model} />);
@@ -71,12 +71,23 @@ test('close confirms for the exact conversation and hardware back dismisses the 
   expect(model.removeRecent).not.toHaveBeenCalled();
 
   fireEvent(screen.getByTestId('recent-other-shared'), 'longPress');
-  fireEvent.press(screen.getByTestId('recent-close'));
-  expect(alert).toHaveBeenCalledWith('从最近对话移除？', expect.stringContaining('家里电脑'),
-    expect.arrayContaining([expect.objectContaining({ text: '取消' }), expect.objectContaining({ text: '移除' })]),
-    expect.objectContaining({ cancelable: true }));
-  expect(model.removeRecent).not.toHaveBeenCalled();
-  await act(async () => alert.mock.calls[0][2]?.find(button => button.text === '移除')?.onPress?.());
+  await act(async () => fireEvent.press(screen.getByTestId('recent-close')));
   expect(model.removeRecent).toHaveBeenCalledWith(other);
+  expect(alert).not.toHaveBeenCalled();
   expect(screen.queryByTestId('recent-actions')).toBeNull();
+});
+
+test('an immediate removal failure is shown after the long-press menu closes', async () => {
+  const model = makeModel();
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  model.removeRecent.mockRejectedValueOnce(new Error('本机写入失败'));
+  render(<Scenario model={model} />);
+  fireEvent(screen.getByTestId('recent-other-shared'), 'longPress');
+  await act(async () => fireEvent.press(screen.getByTestId('recent-close')));
+
+  expect(model.removeRecent).toHaveBeenCalledWith(other);
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith('无法从最近对话移除', '本机写入失败');
+  expect(screen.queryByTestId('recent-actions')).toBeNull();
+  expect(screen.getByTestId('recent-other-shared')).toBeOnTheScreen();
 });

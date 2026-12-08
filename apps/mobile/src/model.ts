@@ -1,4 +1,4 @@
-import type { MobileConversation, MobileHost, MobileQuestionReply, MobileTarget, MobileThread } from '@muster/mobile-protocol';
+import type { MobileConversation, MobileHost, MobileQuestionReply, MobileTarget, MobileThread, MobileTurnState } from '@muster/mobile-protocol';
 
 export type MobileThreadRef = MobileTarget & { hostId: string };
 export const MOBILE_DRAFT_TEXT_LIMIT = 12_000;
@@ -23,6 +23,10 @@ export interface MobileOpenThread {
   ref: MobileThreadRef;
   hostName: string;
   data?: MobileThread;
+  /** Current foreground connection observation, independent of cached history. */
+  turnState?: MobileTurnState;
+  queuedCount?: number;
+  delivery?: 'sent' | 'queued';
   loading: boolean;
   error?: string;
   draftSaveError?: string;
@@ -44,7 +48,7 @@ export interface MobileModel {
   pair(invite: string): Promise<void>;
   removeHost(id: string): Promise<void>;
   retryHost(id: string): Promise<void>;
-  openThread(ref: MobileThreadRef): Promise<void>;
+  openThread(ref: MobileThreadRef, options?: { fromBoard: true }): Promise<void>;
   removeRecent(ref: MobileThreadRef): Promise<void>;
   setRecentPinned?(ref: MobileThreadRef, pinned: boolean): Promise<void>;
   closeThread(): void;

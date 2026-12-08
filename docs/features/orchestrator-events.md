@@ -15,6 +15,7 @@
 | 空位释放且仍有排队 | onSlotFreed | 唤醒 |
 | 合入受阻、维度门红灯 | enqueue | 唤醒 |
 | 路由交付不确定（Worker routing 进 `blocked`） | sessions.noteWorkerRoute → noteWorkerRouteBlocked（`worker_route_blocked`，attempt 去重） | 唤醒 |
+| GUI 会话事件写失败 | writer 失败边沿 → `session_event_write_failed` | 每段持续故障唤醒一次，附会话 ID、原因与处理建议 |
 | Worker 任务仓检查重试耗尽或快照失败 | workerTreeGuard → merge_blocked（worker-tree-guard key） | 同一持续问题去重后交调度，不回注 Worker、不刷新心跳 |
 | 心跳 / needs_you 超时 | tickGuards | 唤醒，去重状态持久化 |
 | 部分采纳、PR 已合并待核对 | settleNotify / prMergedWatch → settle_warn | 唤醒 |
@@ -33,6 +34,10 @@
 - 该事件不刷新心跳活动（`enqueue` 的 touchActivity 缺省只对 phase/turn_end 生效），因此不会把「停在交付不确定」伪装成活跃会话。
 
 回归：`test/worker-route-blocked-event.mjs`（首报唤醒、同 attempt 去重、新 attempt 再报、手工会话/hidden/归档/done 过滤、策略底线强制 wake、单漏斗源码守卫）。
+
+## 会话事件写入故障
+
+`session_event_write_failed` 经现有编排队列寄给工作区调度，范围包括可见的手工会话。重复写入失败由 writer 退避，同一段持续故障只入队一次。策略底线保留 `wake`。如果调度邮箱也写失败，编排泵保留队列并重试，诊断日志记录当次故障。故障检查、退避和收口由宿主完成，无需唤醒故障 Worker。
 
 ## 持久化与唤醒
 

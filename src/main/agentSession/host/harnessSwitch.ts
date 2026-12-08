@@ -23,6 +23,7 @@ export async function switchGuiHarness(host: HostCore, sessionId: string, harnes
   const assertSourceCurrent = () => {
     const current = host.ctx.sessions.get(sessionId);
     assertGuiSessionAvailable(current);
+    if (current.eventWriteFault) throw new Error(t('请先处理会话的存储错误。'));
     if (host.ctx.sessions.peek(sessionId) !== session) throw new Error(t('会话、模型或目录来源已变化，请重新选择。'));
     assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
     assertCatalogCurrent();

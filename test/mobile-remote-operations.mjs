@@ -18,6 +18,9 @@ let attachmentDir;
 let messagingTurnIdentity;
 let userDataStorage;
 let imageChunkBytes;
+let mobileProtocolVersion;
+let MobileFrameReader;
+let packMobileFrames;
 let parseMobileRequest;
 const attachmentHost = fs.mkdtempSync(path.join(os.tmpdir(), 'muster-mobile-files-'));
 const workerDirectory = path.join(attachmentHost, 'out', 'main', 'attachments');
@@ -63,8 +66,8 @@ try {
   ({ attachmentDir } = require('../src/main/attachments/service.ts'));
   ({ messagingTurnIdentity } = require('../src/main/messaging/sessionAuthority.ts'));
   ({ userDataStorage } = require('../src/main/runtimeKernel/storageRootResolver.ts'));
-  ({ MOBILE_IMAGE_CHUNK_BYTES: imageChunkBytes } = require('../packages/mobile-protocol/index.ts'));
-  ({ parseMobileRequest } = require('../packages/mobile-protocol/wire.ts'));
+  ({ MOBILE_IMAGE_CHUNK_BYTES: imageChunkBytes, MOBILE_PROTOCOL_VERSION: mobileProtocolVersion } = require('../packages/mobile-protocol/index.ts'));
+  ({ MobileFrameReader, packMobileFrames, parseMobileRequest } = require('../packages/mobile-protocol/wire.ts'));
 } finally {
   Module._load = originalLoad;
   if (previousExtension) require.extensions['.ts'] = previousExtension;
@@ -127,6 +130,7 @@ function fixtures() {
     getHistoryRange: (id, before, n, exact) => { assert.equal(id, 'gui'); return page(guiMessages, before, n, exact); },
     open: row => calls.push(['opened', row.id]),
     isBusy: () => false,
+    getActiveTurnStartedAt: () => undefined,
     sendWorkbenchRemoteInput(id, args) {
       calls.push(['gui-msg', id, args]);
       const { userMessageId } = messagingTurnIdentity(args.requestId);
@@ -147,6 +151,9 @@ function fixtures() {
     getHistoryRange: (id, before, n, exact) => page(schedulerMessages[id], before, n, exact),
     getHumanWait: id => id === 'b' && question.status === 'pending' ? { questionId: question.questionId, since: 140 } : null,
     isBusy: () => false,
+    queuedConversationCount: id => schedulerMessages[id].filter(message => message.queued && !message.host).length,
+    backgroundTurn: () => undefined,
+    currentAssistantMessageId: () => null,
     getCurrentSessionFile(id) { return this.files.get(id); },
     schedulerModelFor: id => selectedSchedulerModels.get(id),
     checkSendImages: () => ({ ok: true }),
@@ -158,9 +165,11 @@ function fixtures() {
     async send(text, id, images, options) {
       await Promise.resolve();
       if (!options.beforeStart()) { options.onSkipped(); return; }
+      const queued = this.isBusy(id);
+      if (queued && options.requireIdle) { options.onSkipped(); return; }
       calls.push(['scheduler-msg', id, text, options, images]);
-      schedulerMessages[id].push({ id: options.messageId, role: 'user', content: text, createdAt: 150, images });
-      options.onAccepted();
+      schedulerMessages[id].push({ id: options.messageId, role: 'user', content: text, createdAt: 150, images, queued });
+      options.onAccepted(queued);
     },
     respondUserQuestion(id, questionId, action, answers) {
       calls.push(['question', id, questionId, action, answers]);
@@ -214,6 +223,27 @@ test('snapshots combine actual scheduler contacts with visible top-level board s
     ['gui', 'needs_you', false], ['pty', 'idle', false], ['archive', 'done', true], ['unassigned', 'idle', false]
   ]);
   assert.equal(snapshot.conversations[0].preview, 'Need approval');
+});
+
+test('snapshot keeps the board phase and excludes recents by durable scheduler assignment, not current tracking', async () => {
+  const { ctx, dispatch } = fixtures();
+  const base = { ...ctx.sessions.get('gui'), activity: undefined, mobileActivity: { updatedAt: 101, preview: 'Visible reply' } };
+  const wait = { value: 'needs_you', source: 'model', ts: 101 };
+  ctx.sessions.list = () => [
+    { ...base, id: 'delegated-waiting', orchestrated: true, meta: { workerCompletionNotice: 'enabled' }, phase: wait },
+    { ...base, id: 'delegated-released', orchestrated: false, meta: { workerCompletionNotice: 'silent' },
+      phase: { ...wait, value: 'done' } },
+    { ...base, id: 'user-adopted', orchestrated: true, phase: wait },
+    { ...base, id: 'subagent', parentSessionId: 'delegated-waiting', phase: wait },
+  ];
+
+  const snapshot = success(await dispatch({ id: 'assignment-recents', type: 'snapshot' }), 'snapshot');
+  assert.deepEqual(snapshot.conversations.map(({ target, phase, hasMessages, excludeFromRecents }) =>
+    [target.id, phase, hasMessages, excludeFromRecents]), [
+    ['delegated-waiting', 'needs_you', true, true],
+    ['delegated-released', 'done', true, true],
+    ['user-adopted', 'needs_you', true, undefined],
+  ]);
 });
 
 test('scheduler activity and tool output alone do not mark an untouched contact as a recent conversation', async () => {
@@ -458,6 +488,192 @@ test('latest thread revisions change with projected content, media, questions, a
   failed(await read(thread.revision), 'not_found');
 });
 
+test('live turn revisions use the desktop round, wait and background signals instead of board phase', async () => {
+  const { ctx, scheduler, dispatch } = fixtures();
+  const gui = ctx.agentSessions;
+  const guiRead = async revision => success(await dispatch({ id: 'live-gui', type: 'thread', target: guiWorker, revision }), 'thread');
+  const idle = await guiRead();
+  assert.equal(idle.phase, 'needs_you');
+  assert.equal(idle.turnState, 'idle');
+
+  gui.getActiveTurnStartedAt = () => 200;
+  const waiting = await guiRead(idle.revision);
+  assert.equal(waiting.turnState, 'waiting');
+  gui.entries.get('gui').activeApproval = null;
+  const processing = await guiRead(waiting.revision);
+  assert.equal(processing.turnState, 'processing');
+  gui.getActiveTurnStartedAt = () => undefined;
+  assert.equal((await guiRead(processing.revision)).turnState, 'idle');
+
+  const agentRead = async revision => success(await dispatch({ id: 'live-agent', type: 'thread', target: agent, revision }), 'thread');
+  assert.equal((await agentRead()).turnState, 'waiting');
+  scheduler.getHumanWait = () => null;
+  scheduler.isBusy = () => true;
+  const occupied = await agentRead();
+  assert.equal(occupied.phase, 'working');
+  assert.equal(occupied.turnState, 'idle');
+  scheduler.currentAssistantMessageId = () => 'active-assistant';
+  const active = await agentRead(occupied.revision);
+  assert.equal(active.turnState, 'processing');
+  scheduler.backgroundTurn = () => ({ id: 'active-assistant' });
+  assert.equal((await agentRead(active.revision)).turnState, 'background');
+  for (const payload of [
+    success(await dispatch({ id: 'old', type: 'thread', target: guiWorker, before: 1 }), 'thread'),
+    success(await dispatch({ id: 'terminal', type: 'thread', target: ptyWorker }), 'thread'),
+  ]) assert.equal('turnState' in payload, false);
+});
+
+test('a legacy phone can send and read the existing v1 message and notice fields on a new desktop', async () => {
+  const { guiMessages, dispatch, scheduler } = fixtures();
+  const legacyInput = '旧手机版发送的正文';
+  assert.equal(mobileProtocolVersion, 1);
+  async function request(action) {
+    const parsed = parseMobileRequest(action);
+    assert.ok(parsed);
+    const response = { id: parsed.id, ...await dispatch(parsed) };
+    const reader = new MobileFrameReader();
+    const frames = packMobileFrames(response);
+    const decoded = frames.map(frame => reader.read(frame)).at(-1);
+    assert.equal(decoded.kind, 'complete');
+    assert.equal(decoded.value.id, action.id);
+    return decoded.value;
+  }
+  assert.deepEqual(await request({ id: 'legacy-send', type: 'send', target: guiWorker, text: legacyInput }),
+    { id: 'legacy-send', ok: true, data: { type: 'receipt' } });
+  scheduler.isBusy = () => true;
+  for (const [queuedTarget, id] of [[agent, 'legacy-scheduler-send'], [ptyWorker, 'legacy-mail-send']]) {
+    assert.deepEqual(await request({ id, type: 'send', target: queuedTarget, text: legacyInput }),
+      { id, ok: true, data: { type: 'receipt', queued: true } });
+  }
+  const queuedPage = success(await request({ id: 'legacy-scheduler-read', type: 'thread', target: agent }), 'thread');
+  assert.equal(Object.keys(queuedPage).at(-1), 'queuedCount');
+  assert.equal(queuedPage.queuedCount, 1);
+  assert.ok(queuedPage.messages.some(message => message.text === legacyInput));
+  guiMessages.push({ id: 'legacy-stopped', role: 'assistant', ts: 210, parts: [], aborted: true });
+
+  // Old callers request a latest page and consume its previous envelope and message fields.
+  const payload = success(await request({ id: 'legacy-read', type: 'thread', target: guiWorker }), 'thread');
+  assert.equal(payload.turnState, 'idle');
+  const { target, title, phase, canSend, messages } = payload;
+  assert.deepEqual({ target, title, phase, canSend }, { target: guiWorker, title: 'Review', phase: 'needs_you', canSend: true });
+  assert.ok(messages.some(({ role, text }) => role === 'user' && text === legacyInput));
+  const { role, text, parts } = messages.find(message => message.id === 'legacy-stopped');
+  const notice = parts.find(part => part.kind === 'notice');
+  assert.equal(notice.outcome, 'stopped');
+  assert.deepEqual({ role, text, notice: { kind: notice.kind, tone: notice.tone, text: notice.text } },
+    { role: 'assistant', text: '已停止', notice: { kind: 'notice', tone: 'info', text: '已停止' } });
+});
+
+test('turn errors and manual stops survive large hidden activity and preserve ordinary messages', async () => {
+  const { guiMessages, dispatch } = fixtures();
+  const assistant = guiMessages.at(-1);
+  const body = '已完成此前的检查。';
+  const user = '检查构建结果。';
+  guiMessages.splice(-1, 0, { id: 'normal-user', role: 'user', ts: 100, parts: [{ kind: 'text', text: user }] });
+  assistant.parts = [
+    { kind: 'text', text: body },
+    ...Array.from({ length: 48 }, (_, index) => ({ kind: 'thinking', text: (`segment ${index} `).repeat(650) }))
+  ];
+  assistant.aborted = true;
+  const read = async () => {
+    const { messages, turnState } = success(await dispatch({ id: 'terminal-notice', type: 'thread', target: guiWorker }), 'thread');
+    assert.equal(turnState, 'idle');
+    assert.equal(messages.find(message => message.id === 'normal-user')?.text, user);
+    const parts = messages.find(message => message.id === assistant.id).parts;
+    assert.deepEqual(parts.filter(part => part.kind === 'text'), [{ kind: 'text', text: body }]);
+    assert.ok(JSON.stringify(parts).length <= 96 * 1024 + 512);
+    return parts;
+  };
+  assert.ok((await read()).some(part => part.kind === 'notice' && part.outcome === 'stopped'));
+  assistant.aborted = false;
+  assistant.error = 'The model request failed.';
+  assert.ok((await read()).some(part => part.kind === 'notice' && part.tone === 'error' && part.text === assistant.error));
+});
+
+test('transcript limits retain one redacted failure and one stop with the truncation notice', async t => {
+  const envKey = 'MUSTER_MOBILE_TEST_OUTCOME_SECRET';
+  const previous = process.env[envKey];
+  const secret = 'synthetic-mobile-transcript-outcome-credential';
+  process.env[envKey] = secret;
+  t.after(() => {
+    if (previous === undefined) delete process.env[envKey];
+    else process.env[envKey] = previous;
+  });
+  const { guiMessages, dispatch } = fixtures();
+  const assistant = guiMessages.at(-1);
+  const body = '保留的回复正文。';
+  assistant.error = `Model failed: ${secret} ${'trace '.repeat(300)}`;
+  assistant.aborted = true;
+
+  for (const reasoning of [
+    Array.from({ length: 48 }, () => 'Large reasoning segment '.repeat(300)),
+    Array.from({ length: 100 }, () => 'Short reasoning segment'),
+  ]) {
+    assistant.parts = [{ kind: 'text', text: body },
+      ...reasoning.map(text => ({ kind: 'thinking', text }))];
+    const { messages } = success(await dispatch({ id: 'outcome-limits', type: 'thread', target: guiWorker }), 'thread');
+    const message = messages.find(row => row.id === assistant.id);
+    const parts = message.parts;
+    assert.ok(message.text.startsWith(body), 'the v1 text fallback retains the reply');
+    assert.deepEqual(parts.filter(part => part.kind === 'text'), [{ kind: 'text', text: body }]);
+    const failure = parts.filter(part => part.kind === 'notice' && part.tone === 'error');
+    const stopped = parts.filter(part => part.kind === 'notice' && part.outcome === 'stopped');
+    assert.equal(failure.length, 1, 'one failure notice');
+    assert.equal(stopped.length, 1, 'one stop notice');
+    assert.ok(!JSON.stringify(message).includes(secret), 'the error never exposes the synthetic diagnostic credential');
+    assert.match(failure[0].text, /^Model failed: \[REDACTED\]/);
+    assert.equal(failure[0].text.slice(-1), '…');
+    assert.equal(failure[0].text.slice(0, -1).length, 1_000, 'the error retains at most 1,000 content characters');
+    const truncated = parts.filter(part => part.kind === 'notice' && part.tone === 'info' && !part.outcome);
+    assert.equal(truncated.length, 1, 'one transcript truncation notice');
+    assert.match(truncated[0].text, /部分会话内容可在桌面工作台查看。|Open the desktop workbench to view the rest of this message\./);
+    assert.ok(JSON.stringify(parts).length <= 96 * 1024 + 512);
+    if (reasoning.length > 96) {
+      assert.equal(parts.filter(part => part.kind === 'text' || part.kind === 'thinking').length, 96, 'the ordinary segment limit');
+    }
+  }
+});
+
+test('transcript budget reserves room for long failure and stop notices', async () => {
+  const { guiMessages, dispatch } = fixtures();
+  const assistant = guiMessages.at(-1);
+  assistant.approval = undefined;
+  assistant.error = `Model failed: ${'diagnostic '.repeat(110)}`;
+  assistant.aborted = true;
+  // The last segment fits without the outcome reservation, but its inclusion
+  // together with the clipped failure and stop would exceed the allowed budget.
+  assistant.parts = [
+    { kind: 'text', text: 'Reply.' },
+    ...Array.from({ length: 16 }, () => ({ kind: 'thinking', text: 'x'.repeat(6_000) })),
+    { kind: 'thinking', text: 'y'.repeat(1_700) }
+  ];
+
+  const { messages } = success(await dispatch({ id: 'outcome-budget', type: 'thread', target: guiWorker }), 'thread');
+  const parts = messages.find(row => row.id === assistant.id).parts;
+  const size = JSON.stringify(parts).length;
+  assert.ok(size <= 96 * 1024 + 512, `transcript with outcomes exceeds the budget: ${size}`);
+  assert.equal(parts.filter(part => part.kind === 'thinking').length, 16, 'the final segment yields to the reserved outcomes');
+  assert.equal(parts.filter(part => part.kind === 'notice' && part.tone === 'error').length, 1);
+  assert.equal(parts.filter(part => part.kind === 'notice' && part.outcome === 'stopped').length, 1);
+  assert.equal(parts.filter(part => part.kind === 'notice' && part.tone === 'info' && !part.outcome).length, 1);
+});
+
+test('the latest page rechecks Worker visibility after the async catalog read', async () => {
+  const { ctx, dispatch } = fixtures();
+  let finishCatalog;
+  const pendingCatalog = new Promise(resolve => { finishCatalog = resolve; });
+  const originalCatalog = ctx.readModelCatalog;
+  ctx.readModelCatalog = async params => {
+    await pendingCatalog;
+    return originalCatalog(params);
+  };
+  const pending = dispatch({ id: 'live-read', type: 'thread', target: guiWorker });
+  const visibleBefore = ctx.sessions.get;
+  ctx.sessions.get = id => id === guiWorker.id ? { ...visibleBefore(id), hidden: true } : visibleBefore(id);
+  finishCatalog();
+  failed(await pending, 'not_found');
+});
+
 test('rich history keeps the desktop part order and shows previous answers without stale approval actions', async () => {
   const { ctx, dispatch, guiMessages, schedulerMessages } = fixtures();
   const workerReply = guiMessages[1];
@@ -650,28 +866,37 @@ test('pairing advertises the bound network and is unavailable through web IPC', 
   assert.deepEqual(mobileSignalEndpoints('127.0.0.1', 80, interfaces), ['http://127.0.0.1/mobile/v1/connect']);
   assert.deepEqual(mobileSignalEndpoints('::1', 7950, interfaces), ['http://[::1]:7950/mobile/v1/connect']);
   assert.deepEqual(mobileSignalEndpoints('1.1.1.1', 7950, interfaces), []);
-  for (const channel of ['mobileRemote:status', 'mobileRemote:createInvite', 'mobileRemote:revoke']) {
+  for (const channel of ['mobileRemote:status', 'mobileRemote:createInvite', 'mobileRemote:cancelInvite', 'mobileRemote:revoke']) {
     assert.equal(isWebIpcAllowed(channel, []), false);
   }
 });
 
 test('scheduler sends route by supplied workspace, queue status is explicit and a duplicate admits at most one turn', async () => {
-  const { dispatch, scheduler, calls, ctx } = fixtures();
+  const { dispatch, scheduler, calls, ctx, schedulerMessages } = fixtures();
   const send = { id: 'phone-a-send', type: 'send', target: agent, text: '/clear' };
   const [first, duplicate] = await Promise.all([dispatch(send), dispatch(send)]);
   assert.deepEqual(first, duplicate);
   assert.equal(success(first, 'receipt').queued, undefined);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 3), ['scheduler-msg', 'b', '/clear']);
-  assert.equal(calls[0][3].requireIdle, true);
+  assert.equal(calls[0][3].requireIdle, undefined);
   assert.ok(calls[0][3].workbenchRemote.assistantId);
   failed(await dispatch({ ...send, text: 'Changed content' }), 'bad_request');
   // A recreated operation registry simulates a reconnect or restart with durable scheduler history.
   success(await createMobileOperations(ctx).dispatch(send), 'receipt');
   assert.equal(calls.length, 1);
   scheduler.isBusy = () => true;
-  failed(await dispatch({ ...send, id: 'second-message' }), 'busy');
-  assert.equal(calls.length, 1);
+  const queued = { ...send, id: 'second-message' };
+  assert.equal(success(await dispatch(queued), 'receipt').queued, true);
+  assert.equal(success(await createMobileOperations(ctx).dispatch(queued), 'receipt').queued, true);
+  assert.equal(calls.length, 2);
+  const read = { id: 'read-queue', type: 'thread', target: agent };
+  const latest = success(await dispatch(read), 'thread');
+  assert.equal(latest.queuedCount, 1);
+  assert.equal((await dispatch({ ...read, before: 2 })).data.queuedCount, undefined);
+  schedulerMessages.b.at(-1).queued = false;
+  assert.equal(success(await createMobileOperations(ctx).dispatch(queued), 'receipt').queued, undefined);
+  assert.equal(success(await dispatch({ ...read, revision: latest.revision }), 'thread').queuedCount, 0);
   scheduler.isBusy = () => false;
   scheduler.send = async (_text, id, _images, options) => {
     scheduler.files.set(id, 'switched-session');

@@ -13,6 +13,7 @@ import { PI_PUBLIC_BASE_URLS, piProviderPresetId } from '../shared/piCatalog';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defaultWorktreeStorageRoot } from './git/workspaceResolve';
+import { DEFAULT_WORKTREE_MIN_FREE_GIB, validWorktreeMinFreeGiB } from '../shared/worktreeStoragePolicy';
 import { randomUUID } from 'node:crypto';
 import {
   isAgentRuntimeKey,
@@ -151,6 +152,8 @@ const DEFAULT_CONFIG: AppConfig = {
   workspace: defaultWorkspaceRoot(),
   workspaces: [],
   activeWorkspaceId: '',
+  worktreeReclaimArtifacts: true,
+  worktreeMinFreeGiB: DEFAULT_WORKTREE_MIN_FREE_GIB,
   defaultRuntime: 'pi',
   runtimeOverrides: {
     'cursor-cli': { extraArgs: [...DEFAULT_CURSOR_EXTRA_ARGS] }
@@ -728,6 +731,8 @@ function normalizeConfig(parsed: Partial<AppConfig>, fallbackLlm?: LlmConfig): A
     disabledAcpAgents: normalizeDisabledAcpAgents(parsed.disabledAcpAgents),
     runtimeOverrides,
     worktreeStorageRoot: typeof parsed.worktreeStorageRoot === 'string' && path.isAbsolute(parsed.worktreeStorageRoot.trim()) ? path.resolve(parsed.worktreeStorageRoot.trim()) : undefined,
+    worktreeReclaimArtifacts: parsed.worktreeReclaimArtifacts === undefined || parsed.worktreeReclaimArtifacts === true,
+    worktreeMinFreeGiB: validWorktreeMinFreeGiB(parsed.worktreeMinFreeGiB) ? parsed.worktreeMinFreeGiB : DEFAULT_WORKTREE_MIN_FREE_GIB,
     mcp: normalizeMcp(parsed.mcp),
     mcpByWorkspace: normalizeMcpByWorkspace(parsed.mcpByWorkspace),
     dispatcherAppendPrompt:
@@ -935,6 +940,12 @@ export class ConfigManager {
     if (patch.worktreeStorageRoot?.trim() && !path.isAbsolute(patch.worktreeStorageRoot.trim())) {
       throw new Error(t('worktree 存储目录必须是绝对路径'));
     }
+    if (patch.worktreeMinFreeGiB !== undefined && !validWorktreeMinFreeGiB(patch.worktreeMinFreeGiB)) {
+      throw new Error(t('worktree 空间门槛请输入大于或等于 1 的整数 GiB。'));
+    }
+    if (patch.worktreeReclaimArtifacts !== undefined && typeof patch.worktreeReclaimArtifacts !== 'boolean') {
+      throw new Error(t('无效的 worktree 产物回收设置。'));
+    }
     if (patch.userAvatar !== undefined) {
       patch = {
         ...patch,
@@ -988,8 +999,10 @@ export class ConfigManager {
       const revision = prev.rootsRevision ?? 0;
       return { ...next, rootsRevision: revision + (signature(prev) === signature(next) ? 0 : 1) };
     });
+    const previous = this.config;
     this.config = normalized;
-    this.save();
+    try { this.save(); }
+    catch (error) { this.config = previous; throw error; }
     this.applyShellEnv();
     const openaiChanged = prevOpenai !== JSON.stringify(this.config.openai);
     const llmChanged = prevLlm !== JSON.stringify(this.config.llm);
@@ -1038,6 +1051,8 @@ export class ConfigManager {
       closedWorkspaces: this.config.closedWorkspaces,
       activeWorkspaceId: this.config.activeWorkspaceId,
       worktreeStorageRoot: this.config.worktreeStorageRoot,
+      worktreeReclaimArtifacts: this.config.worktreeReclaimArtifacts,
+      worktreeMinFreeGiB: this.config.worktreeMinFreeGiB,
       defaultRuntime: this.config.defaultRuntime,
       runtimeOverrides: this.config.runtimeOverrides,
       mcp: this.config.mcp,

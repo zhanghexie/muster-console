@@ -305,6 +305,14 @@ export function loadSchedulerHistoryRange(rootDir: string, workspaceId: string, 
   } finally { store.close(); }
 }
 
+export function loadSchedulerQueuedConversationCount(rootDir: string, workspaceId: string): number {
+  const sessionId = resolveSchedulerSessionId(rootDir, workspaceId);
+  if (!fs.existsSync(schedulerSqlitePath(rootDir, sessionId))) return 0;
+  const store = new SchedulerSqliteStore(rootDir, sessionId);
+  try { return store.queuedConversationCount; }
+  finally { store.close(); }
+}
+
 /** Own one connection per cold search. Keep no read transaction across yields
  * so a concurrent writer or checkpoint never waits for this search to resume. */
 export function openColdSchedulerSearch(rootDir: string, workspaceId: string): SearchCursor {

@@ -129,7 +129,7 @@ describe('调度表面：提问卡不进入建议输入', () => {
     seed();
     const message = pendingAskMessage({ suggestedReplies: ['方案A', '方案B', '方案C'] });
     render(<StoreProvider><ChatSurfaceView surface={makeDispatchSurface([userTurn(), message], busy)} workspaceId="ws-a" /></StoreProvider>);
-    expect(await screen.findByText('用哪种架构？')).toBeTruthy();
+    expect(await screen.findByText('用哪种架构？', { selector: '.ac-uq-q' })).toBeTruthy();
     expect(suggestionLabels()).toEqual([]);
     expect(document.querySelector('.composer-ghost-suggestion')).toBeNull();
     expect(screen.getByRole('button', { name: '方案A' })).toBeTruthy();

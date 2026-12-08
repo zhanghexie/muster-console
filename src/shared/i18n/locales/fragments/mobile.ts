@@ -10,6 +10,7 @@ export const frag: Record<string, string> = {
   '邮件详情可在桌面工作台查看。': 'Open the desktop workbench to view the email.',
   '部分会话内容可在桌面工作台查看。': 'Open the desktop workbench to view the rest of this message.',
   '已排队': 'Queued',
+  '发送未受理，请稍后重试': 'Message not accepted. Try again shortly.',
   '回复达到长度限制': 'The reply reached the length limit.',
   '此轮仅返回了思考过程': 'The model only returned its reasoning for this turn.',
   '无法处理附件，请重新发送': 'Could not process the attachments. Please resend.',

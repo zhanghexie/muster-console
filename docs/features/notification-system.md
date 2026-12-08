@@ -117,7 +117,7 @@ Worker 协议里的 `ui.setBubble` 已废弃（shellApi 返回 400 并指向 pha
 ## 3. 渲染层消费
 
 - store.tsx 订阅 `ui:bubble`，状态 `bubblesByWs`；唯一消费组件 AgentFloat。
-- **WorkspaceNotifyBubble**：主体按钮切工作区/关对话，chat 钮开关对话。live 模式显示调度回合态并呼吸动画（error 红）。
+- **WorkspaceNotifyBubble** 的主体显示工作区名并支持切区或关闭当前对话。右侧胶囊开合对话，关闭时展示实时状态，悬停时显示「对话」。已打开时显示「收起」。处理、待答与错误复用会话的状态图标。[调度面板入口](scheduler-panel-entry.md)
 - 通知数据链（`ui:notify`/`ui:notifies`/`notifiesByWs`/计数胶囊/通知中心/`ui:openNotify` 回跳展开）已随面板移除整体删除；渲染层不再订阅任何通知历史。
 - 系统 toast / 通知中心历史点击：主进程 `onNotifyClick`（ipc.ts）聚焦主窗 + 切工作区 + `sessions.select`（真实 sessionId 才选，见 `shouldSelectNotifySession`）。`select` 发 `sessions:reveal`，渲染层 **StoreProvider** 的 `subscribeRevealNeedsRead` 把该会话标为「需要你」已读（与看板/左栏的 `jumpToSession` 同一套语义）。App 的 reveal 监听只切页/收板，不再标已读——避免切区时重绑拆掉监听导致未读挂死。
 

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import type { EventEnvelope, SessionHandleContract, SessionRangeQuery } from './contracts';
+import { classifySessionEventWriteError, SessionEventWriteBackpressure, type SessionEventWriteState } from './sessionEventWriteError';
 import {
   DEFAULT_SESSION_EVENT_OFFSET_STRIDE,
   SessionEventOffsetIndex,
@@ -43,9 +44,16 @@ export type SessionEventLogOptions = {
   offsetIndexStride?: number;
   /** Maximum encoded bytes retained before the write-behind append. */
   maxPendingBytes?: number;
+  /** Let an already active GUI producer retain output during the recovery window. */
+  retainDuringWriteFailure?: boolean;
 };
 
 type PendingBatch = { data: string | Buffer; count: number; bytes: number; lastSeq: number };
+
+/** A synchronous append must wait for the active flush to make room. */
+export class SessionEventFlushBackpressure extends Error {
+  constructor(message: string, readonly flushed: Promise<void>) { super(message); }
+}
 
 /** File-backed append-only session log used by scheduler and GUI adapters. */
 export class SessionEventLog implements SessionHandleContract {
@@ -54,16 +62,19 @@ export class SessionEventLog implements SessionHandleContract {
   private readonly recentEventSeqById = new Map<string, number>();
   private readonly pending: Array<{ event: EventEnvelope; serialized: string; bytes: number }> = [];
   private readonly listeners = new Set<(event: EventEnvelope) => void>();
+  private readonly writeFailureListeners = new Set<(state: SessionEventWriteState) => void>();
   private readonly writeBehindMs: number;
   private readonly createEventId: () => string;
   private readonly offsetIndexStride: number;
   private readonly maxPendingBytes: number;
+  private readonly retainDuringWriteFailure: boolean;
   private offsetIndex: SessionEventOffsetIndex;
   private loaded = false;
   private loadPromise: Promise<void> | null = null;
   private flushPromise: Promise<void> | null = null;
   private flushTimer: { timeout: ReturnType<typeof setTimeout>; delayMs: number } | null = null;
-  private lastFlushFailure: { error: Error; retryMs: number } | undefined;
+  private lastFlushFailure: { error: Error; retryMs: number; code: string } | undefined;
+  private wroteSinceFailure = false;
   private failedAppendEnd: number | undefined;
   private eventCount = 0;
   private persistedEventCount = 0;
@@ -83,6 +94,7 @@ export class SessionEventLog implements SessionHandleContract {
     this.createEventId = options.createEventId ?? randomUUID;
     this.offsetIndexStride = options.offsetIndexStride ?? DEFAULT_SESSION_EVENT_OFFSET_STRIDE;
     this.maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
+    this.retainDuringWriteFailure = options.retainDuringWriteFailure ?? false;
     if (!Number.isSafeInteger(this.maxPendingBytes) || this.maxPendingBytes < 1) throw new Error('Session pending byte limit is invalid');
     this.offsetIndex = new SessionEventOffsetIndex(this.offsetIndexStride);
   }
@@ -127,17 +139,20 @@ export class SessionEventLog implements SessionHandleContract {
     // event again at flush doubled CPU and transient allocations.
     const serialized = this.serializeEvent(next);
     const bytes = Buffer.byteLength(serialized, 'utf8') + 1;
+    if (this.lastFlushFailure && (!this.retainDuringWriteFailure || bytes > this.maxPendingBytes - this.pendingBytes)) {
+      const { error } = this.lastFlushFailure;
+      throw new SessionEventWriteBackpressure(`Cannot append session event ${next.type} (${bytes} bytes): ${error.message}`, { cause: error.cause });
+    }
     if (bytes > this.maxPendingBytes) {
       throw new Error(`Session event ${next.type} is ${bytes} bytes, exceeding the per-event limit of ${this.maxPendingBytes} bytes`);
-    }
-    if (this.lastFlushFailure) {
-      const { error } = this.lastFlushFailure;
-      throw new Error(`Cannot append session event ${next.type} (${bytes} bytes): ${error.message}`, { cause: error.cause });
     }
     if (bytes > this.maxPendingBytes - this.pendingBytes) {
       if (!synchronous) return this.flushPromise ?? this.flush('append-backpressure');
       if (this.flushPromise) {
-        throw new Error(`Session event ${next.type} (${bytes} bytes) is backpressured by an in-flight flush (${this.pendingBytes}/${this.maxPendingBytes} bytes pending)`);
+        throw new SessionEventFlushBackpressure(
+          `Session event ${next.type} (${bytes} bytes) is backpressured by an in-flight flush (${this.pendingBytes}/${this.maxPendingBytes} bytes pending)`,
+          this.flushPromise
+        );
       }
       this.flushSync();
     }
@@ -287,6 +302,20 @@ export class SessionEventLog implements SessionHandleContract {
     return () => this.listeners.delete(listener);
   }
 
+  subscribeWriteFailure(listener: (state: SessionEventWriteState) => void): () => void {
+    this.writeFailureListeners.add(listener);
+    if (this.lastFlushFailure) listener(this.wroteSinceFailure ? 'progress' :
+      { error: this.lastFlushFailure.error, pendingBytes: this.pendingBytes });
+    return () => { this.writeFailureListeners.delete(listener); };
+  }
+
+  private publishWriteFailure(state: SessionEventWriteState): void {
+    for (const listener of this.writeFailureListeners) {
+      try { listener(state); }
+      catch (error) { console.error('[runtime-kernel] write failure listener failed:', this.sessionId, error); }
+    }
+  }
+
   async flush(reason: string): Promise<void> {
     await this.ensureLoaded();
     if (this.flushPromise) return this.flushPromise;
@@ -296,6 +325,7 @@ export class SessionEventLog implements SessionHandleContract {
       await this.flushPromise;
     } finally {
       this.flushPromise = null;
+      this.publishWriteRecovery();
       this.scheduleFlush();
     }
   }
@@ -317,6 +347,7 @@ export class SessionEventLog implements SessionHandleContract {
       }
     }
     this.persistOffsetIndexSync();
+    this.publishWriteRecovery();
   }
 
   deleteSync(): void {
@@ -333,6 +364,7 @@ export class SessionEventLog implements SessionHandleContract {
     this.persistedEventCount = 0;
     this.persistedFileStamp = undefined;
     this.lastFlushFailure = undefined;
+    this.wroteSinceFailure = false;
     this.failedAppendEnd = undefined;
     this.nextByteOffset = 0;
     this.offsetIndex = new SessionEventOffsetIndex(this.offsetIndexStride);
@@ -820,23 +852,41 @@ export class SessionEventLog implements SessionHandleContract {
     this.persistedEventCount = batch.lastSeq;
     this.persistedFileStamp = undefined;
     this.failedAppendEnd = undefined;
-    this.lastFlushFailure = undefined;
     try {
       const stamp = this.fileStampSync();
       if (stamp.byteLength === this.persistedByteLength) this.persistedFileStamp = stamp;
     } catch (error) {
       console.error(`[runtime-kernel] session event index stamp failed: ${this.indexFile}`, error);
     }
+    if (this.lastFlushFailure && !this.wroteSinceFailure) {
+      this.wroteSinceFailure = true;
+      this.publishWriteFailure('progress');
+    }
+  }
+
+  private publishWriteRecovery(): void {
+    if (this.lastFlushFailure && this.pending.length === 0) {
+      this.lastFlushFailure = undefined;
+      this.wroteSinceFailure = false;
+      this.publishWriteFailure('drained');
+    }
   }
 
   private recordFlushFailure(reason: string, cause: unknown): Error {
+    const { code } = classifySessionEventWriteError(cause);
+    const changed = this.lastFlushFailure?.code !== code;
+    const newFailure = changed || this.wroteSinceFailure;
+    this.wroteSinceFailure = false;
     const retryMs = Math.min((this.lastFlushFailure?.retryMs ?? WRITE_BEHIND_MS / 2) * 2, MAX_FLUSH_RETRY_MS);
-    const error = new Error(`Session event flush failed (${this.pendingBytes} bytes pending): ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
-    this.lastFlushFailure = { error, retryMs };
-    const first = this.pending[0];
-    console.error('[runtime-kernel] session event flush failed:', {
-      sessionId: this.sessionId, reason, pendingBytes: this.pendingBytes, eventType: first?.event.type, eventBytes: first?.bytes, retryMs
-    }, cause);
+    const error = new SessionEventWriteBackpressure(`Session event flush failed (${this.pendingBytes} bytes pending): ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    this.lastFlushFailure = { error, retryMs, code };
+    if (changed) {
+      const first = this.pending[0];
+      console.error('[runtime-kernel] session event flush failed:', {
+        sessionId: this.sessionId, reason, pendingBytes: this.pendingBytes, eventType: first?.event.type, eventBytes: first?.bytes, retryMs
+      }, cause);
+    }
+    if (newFailure) this.publishWriteFailure({ error, pendingBytes: this.pendingBytes });
     return error;
   }
 

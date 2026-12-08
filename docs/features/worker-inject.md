@@ -14,7 +14,7 @@ sessionsHost / 桌面新建任务 → tasks/delegate.delegateTask → 来源/仓
 
 ### 调度权威与不可逆动作边界
 
-`src/shared/workerBrief.ts` 的英文派活契约随 CLI 任务简报，以及 GUI 委派和 GUI 定时任务的首条聊天消息投递。由调度或父 Worker 委派的任务由调度调整范围、验收口径和实现细节。任务疑问发 `host.mail.send to=scheduler`，有父会话时发 `to=parent`。推送、发布、修改凭据、删除数据和对外发送仍需用户明确批准。任务树交付就绪且满足任务明确的验收条件后，Worker 可用 `host.sessions.requestIntegrate` 通知调度，实际合入由宿主按工作区授权和审核结论决定。[隔离 worktree](isolate-worktree.md)
+`src/shared/workerBrief.ts` 的英文派活契约随 CLI 任务简报，以及 GUI 委派和 GUI 定时任务的首条聊天消息投递。由调度或父 Worker 委派的任务由调度调整范围、验收口径和实现细节。任务疑问发 `host.mail.send to=scheduler`，有父会话时发 `to=parent`。推送、发布、修改凭据、删除数据和对外发送仍需用户明确批准。现有隔离指引要求 Worker 保留审查环境，审查通过、调度准备合入时先备份证据到主仓忽略的 `.tmp/`，再清理可再生产物并核对 Git 状态。完成后用 `host.sessions.requestIntegrate` 通知调度，实际合入由宿主按工作区授权和审核结论决定。[隔离 worktree](isolate-worktree.md)
 
 通用任务入口也接受桌面直接提交和定时任务，所以文本以“由调度派出时”为条件，不把所有首信都宣称为调度派活。CLI 无任务的 `buildHostIntro` 不含契约；旧版 GUI 首信及已受理消息的恢复沿用原正文和回执，不为追加契约重投。新建 GUI 任务使用共享的 `formatGuiHostContext` 将契约包装为 `<muster_host_context source="automatic">` 前缀。任务正文在块外原样投递，附件处理沿用既有路径。宿主在任务消息上写入 `workerTask` 来源标记，普通气泡和排队预览据此省略前缀，[Harness 透明](trajectory-view.md) 预览也隐藏成对的宿主块。`editQueued` 保存排队条目时保留派活标记，正文改动沿用原块，开头显式提供新块时以新块为准。宿主将完整文本同步写入队列和转写。
 

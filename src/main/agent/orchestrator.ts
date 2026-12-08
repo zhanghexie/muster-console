@@ -8,13 +8,13 @@
  */
 import type { AppContext } from '../context';
 import { schedulerSearchCursor, type SearchCursor } from '../chatHistorySearch';
-import { openColdSchedulerSearch } from '../runtimeKernel/schedulerSession';
+import { loadSchedulerQueuedConversationCount, openColdSchedulerSearch } from '../runtimeKernel/schedulerSession';
 import { app } from 'electron';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { randomUUID } from 'node:crypto';
 import type { DisplayItemSink } from '../../shared/displayItems';
 import { CHAT_HISTORY_PAGE_SIZE, resolveChatHistoryWindow } from '../../shared/chatHistory';
-import { schedulerForegroundHistoryPage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
+import { isSchedulerBackgroundMessage, schedulerForegroundHistoryPage, type SchedulerHistoryScope } from '../../shared/schedulerForeground';
 import {
   type AgentContextStatus,
   type AgentMode,
@@ -121,6 +121,14 @@ export class Orchestrator implements OrchestratorHost {
 
   isBusy(workspaceId: string): boolean {
     return this.buckets.get(workspaceId)?.busy === true;
+  }
+
+  queuedConversationCount(workspaceId: string): number {
+    const bucket = this.buckets.get(workspaceId);
+    if (!bucket) return loadSchedulerQueuedConversationCount(app.getPath('userData'), workspaceId);
+    if (!bucket.queue.length) return 0;
+    const queued = new Set(bucket.queue.map(message => message.id));
+    return bucket.display.filter(message => queued.has(message.id) && !isSchedulerBackgroundMessage(message)).length;
   }
 
   backgroundTurn(workspaceId: string): ChatMessage | undefined {

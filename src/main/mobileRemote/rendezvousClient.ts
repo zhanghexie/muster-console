@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws';
-import { MOBILE_CONNECT_PATH } from '../../../packages/mobile-protocol';
+import { MOBILE_CONNECT_PATH, MOBILE_DEFAULT_PUBLIC_STUN } from '../../../packages/mobile-protocol';
 import { MOBILE_CREDENTIAL_ID, MOBILE_SECRET, MOBILE_STUN_URL, ownObject, parseMobileOffer } from '../../../packages/mobile-protocol/wire';
 
 const HOST_PATH = '/mobile/v1/host';
@@ -8,7 +8,6 @@ const HANDSHAKE_MS = 6_000;
 const MAX_PAYLOAD = 160_256;
 const MAX_PENDING = 8;
 const KEY = /^[a-zA-Z0-9_-]{32,128}$/;
-const PUBLIC_STUN = 'stun:stun.cloudflare.com:3478';
 
 // The repo's minimal ws declaration only declares the one-argument constructor.
 const HostSocket = WebSocket as unknown as new (url: string, options: {
@@ -59,7 +58,7 @@ export function mobileStunConfig(raw?: string, baseUrl?: string, key?: string, o
   if (!urls.length && baseUrl && (official || (key && validRendezvousKey(key)))) {
     try {
       const origin = rendezvousOrigin(baseUrl);
-      if (!loopbackHostname(origin.hostname)) urls.push(PUBLIC_STUN);
+      if (!loopbackHostname(origin.hostname)) urls.push(MOBILE_DEFAULT_PUBLIC_STUN);
     } catch { /* The caller reports the invalid signaling configuration. */ }
   }
   return { valid: true, urls };

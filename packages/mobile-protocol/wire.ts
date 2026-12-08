@@ -6,6 +6,7 @@ import {
   MOBILE_IMAGE_MAX_BYTES,
   MOBILE_CONNECT_PATH,
   MOBILE_PAIR_SCHEME,
+  MOBILE_PAIRING_CODE_MAX_BYTES,
   MOBILE_PROTOCOL_VERSION,
   type MobileConnectOffer,
   type MobileHost,
@@ -37,6 +38,38 @@ export interface MobileInvite {
 export interface MobileSignalRoutes {
   endpoints: string[];
   stunUrls: string[];
+}
+
+export interface MobilePairingCode {
+  endpoint: string;
+  /** Base64url of the 16-byte host ID followed by the 16-byte pending invite ID. */
+  pairingId: string;
+  /** Base64url of the 32-byte one-time key for the signed offer. */
+  exchangeToken: string;
+}
+
+const PAIRING_CODE_PREFIX = MOBILE_PAIR_SCHEME + '//pair/v2?';
+const PAIRING_CODE_FIELDS = /^address=((?:http:\/\/)?[a-zA-Z0-9.:[\]-]+)&pairingId=([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])&exchangeToken=([A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/;
+
+export function formatMobilePairingCode(code: MobilePairingCode): string | null {
+  const endpoint = parseSignalEndpoint(code.endpoint);
+  if (!endpoint) return null;
+  const url = new URL(endpoint);
+  const address = url.protocol === 'http:' ? `http://${url.host}` : url.host;
+  const fields = `address=${address}&pairingId=${code.pairingId}&exchangeToken=${code.exchangeToken}`;
+  const link = PAIRING_CODE_PREFIX + fields;
+  return link.length <= MOBILE_PAIRING_CODE_MAX_BYTES && PAIRING_CODE_FIELDS.test(fields) ? link : null;
+}
+
+export function parseMobilePairingCode(raw: string): MobilePairingCode | null {
+  const link = raw.trim();
+  if (link.length > MOBILE_PAIRING_CODE_MAX_BYTES || !link.startsWith(PAIRING_CODE_PREFIX)) return null;
+  const fields = PAIRING_CODE_FIELDS.exec(link.slice(PAIRING_CODE_PREFIX.length));
+  if (!fields) return null;
+  const [, address, pairingId, exchangeToken] = fields;
+  const origin = address.startsWith('http://') ? address : `https://${address}`;
+  const code = { endpoint: origin + MOBILE_CONNECT_PATH, pairingId, exchangeToken };
+  return formatMobilePairingCode(code) === link ? code : null;
 }
 
 export function mobilePlatform(value: unknown): value is MobileHost['platform'] {

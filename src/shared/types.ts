@@ -224,6 +224,8 @@ export interface TaskDelegateResult {
 }
 
 export interface SessionMeta {
+  /** Host-side failure to write this GUI session's event log. */
+  eventWriteFault?: import('./sessionEventWriteFault').SessionEventWriteFault;
   /** Set only by the host's expert-friend creation path. */
   expertFriend?: import('./expertFriends').ExpertFriendProfile;
   /** A scheduler now owns replies addressed to the previous expert parent. */
@@ -1232,6 +1234,8 @@ export interface AppConfig {
   activeWorkspaceId: string;
   /** Absolute application-managed worktree storage root; unset uses the host default. */
   worktreeStorageRoot?: string;
+  worktreeReclaimArtifacts?: boolean;
+  worktreeMinFreeGiB?: number;
   defaultRuntime: AgentRuntimeKey;
   /** 仅三端 key；不可新增其它 runtime */
   runtimeOverrides: Partial<Record<AgentRuntimeKey, RuntimeOverride>>;
@@ -1774,6 +1778,7 @@ export interface GitWorktreeAddResult {
   /** 实际作为起点的 ref（新建分支时缺省 HEAD），供溯源/展示 */
   baseBranch?: string;
   message?: string;
+  diskSpace?: import('./worktreeStoragePolicy').WorktreeDiskSpaceReport;
   source?: { mainRepo: string; commonDir: string; };
 }
 
@@ -1820,6 +1825,7 @@ export interface SessionWorktreeRepoCleanupResult {
   target?: string;
   headCommit?: string;
   commonDir?: string;
+  artifacts?: Array<{ path: string; bytes: number; links: number; removed: boolean }>;
   message?: string;
 }
 

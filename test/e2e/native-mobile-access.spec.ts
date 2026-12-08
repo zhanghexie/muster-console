@@ -13,7 +13,7 @@ import {
   revocationAnswerProofInput, revocationChallengeInput, revocationKeyInput, revokedMobileSdp,
   type MobileAction, type MobileConnectAnswer, type MobileConnectOffer, type MobilePayload, type MobileResponse
 } from '../../packages/mobile-protocol';
-import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite, parseMobileSignalRoutes, type MobileSignalRoutes } from '../../packages/mobile-protocol/wire';
+import { formatMobileInvite, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, MobileFrameReader, ownObject, packMobileFrames, parseMobileInvite, parseMobilePairingCode, parseMobileSignalRoutes, type MobileSignalRoutes } from '../../packages/mobile-protocol/wire';
 import { guiMessageText } from '../../src/shared/guiWorker';
 import { OFFICIAL_MOBILE_RENDEZVOUS_ORIGIN } from '../../src/main/mobileRemote/rendezvousSettings';
 
@@ -80,10 +80,22 @@ Object.assign(safeStorage, {
 require(${JSON.stringify(path.join(root, 'out/main/index.js'))});
 `);
     }
-    const launch = () => _electron.launch({
-      executablePath: packagedExecutable ?? require('electron'),
-      args: packagedExecutable ? ['--disable-gpu'] : [entry, '--disable-gpu'], cwd, env
-    });
+    const launch = async () => {
+      const instance = await _electron.launch({
+        executablePath: packagedExecutable ?? require('electron'),
+        args: packagedExecutable ? ['--disable-gpu'] : [entry, '--disable-gpu'], cwd, env
+      });
+      await instance.evaluate(({ dialog }) => {
+        const native = dialog.showMessageBox.bind(dialog) as (...args: unknown[]) => Promise<Electron.MessageBoxReturnValue>;
+        dialog.showMessageBox = ((...args: unknown[]) => {
+          const options = args.at(-1) as Electron.MessageBoxOptions;
+          return options.message === '允许这台手机配对？'
+            ? Promise.resolve({ response: options.signal?.aborted ? 0 : 1, checkboxChecked: false })
+            : native(...args);
+        }) as typeof dialog.showMessageBox;
+      });
+      return instance;
+    };
     let app: Awaited<ReturnType<typeof launch>> | undefined = await launch();
     async function close() {
       const current = app;
@@ -151,7 +163,8 @@ test('desktop settings show a native pairing QR and the legacy token cannot acce
     const link = await pairing.getByRole('textbox', { name: '手机配对链接' }).inputValue();
     const web = await page.evaluate(() => window.api.webAccess.status());
     const endpoint = `http://127.0.0.1:${web.port}${MOBILE_CONNECT_PATH}`;
-    expect(parseMobileInvite(link)?.endpoints).toEqual([endpoint]);
+    expect(parseMobilePairingCode(link)?.endpoint).toBe(endpoint);
+    expect(parseMobileInvite(link)).toBeNull();
     await pairing.getByRole('button', { name: '复制配对链接' }).click();
     await expect(pairing.getByRole('status')).toHaveText('已复制配对链接。');
     await pairing.screenshot({ path: info.outputPath('native-mobile-pairing-dark.png'), animations: 'disabled' });
@@ -191,7 +204,13 @@ test('a damaged native pairing store preserves the authenticated legacy web gate
 });
 
 async function connectPhone(link: string, signalingEndpoint?: string) {
-  const invite = parseMobileInvite(link);
+  const short = parseMobilePairingCode(link);
+  const ids = short ? Buffer.from(short.pairingId, 'base64url').toString('hex') : '';
+  // A reconnect link represents the phone's retained authorization, not a scan input.
+  const invite = short ? {
+    host: { id: ids.slice(0, 32) }, credentialId: ids.slice(32), secret: Buffer.from(short.exchangeToken, 'base64url').toString('hex'),
+    endpoints: [short.endpoint], stunUrls: []
+  } : parseMobileInvite(link);
   if (!invite) throw new Error('Desktop returned an invalid mobile invite');
   if (signalingEndpoint) expect(invite.endpoints).toContain(signalingEndpoint);
   const proof = (value: string) => createHmac('sha256', Buffer.from(invite.secret, 'hex')).update(value).digest('hex');
@@ -261,7 +280,7 @@ async function connectPhone(link: string, signalingEndpoint?: string) {
       close: () => connection.close(),
       reconnectLink() {
         if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
-        return formatMobileInvite({ ...invite, secret: pairedSecret });
+        return formatMobileInvite({ ...invite, ...(signalRoutes ?? {}), host: answer.host, secret: pairedSecret });
       },
       async receivedRevocation(): Promise<boolean> {
         if (!pairedSecret) throw new Error('No scoped grant was issued to the isolated phone');
@@ -304,18 +323,97 @@ function completeTurn(response: ServerResponse, text: string): void {
   response.end(chunk({ content: text }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n');
 }
 
-test('a Worker question without prose reaches the mobile recent summary and can be answered', async () => {
-  const question = '要先验证哪个版本？';
-  const reply = '已收到选择。';
+test('a phone queues a busy scheduler turn and receives its literal reply after dequeue', async () => {
+  const firstText = '桌面端先开始排队验收。';
+  const queuedText = '/clear';
+  const cancelText = '从桌面撤回这条排队消息。';
+  const reply = '已按原文处理手机排队消息。';
+  const held = new Map<string, ServerResponse>();
   const model = createServer((request, response) => {
     if (request.method !== 'POST') { response.end('{}'); return; }
     let body = '';
     request.setEncoding('utf8');
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
-      const { messages } = JSON.parse(body) as { messages: { role: string; tool_call_id?: string }[] };
+      const { messages } = JSON.parse(body) as { messages: { role: string; content?: unknown }[] };
+      const latest = JSON.stringify(messages.filter(message => message.role === 'user').at(-1)?.content ?? '');
+      const key = [firstText, queuedText, cancelText].find(text => latest.includes(text));
+      if (key) held.set(key, response);
+      else completeTurn(response, '夹具待命。');
+    });
+  });
+  await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
+  const modelBaseUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`;
+  let gateway: Awaited<ReturnType<typeof launchGateway>> | undefined;
+  let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+  try {
+    gateway = await launchGateway({ modelBaseUrl });
+    const page = await gateway.app.firstWindow();
+    await expect(page.locator('.app-shell')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.api.mobileRemote.status().then(status => status.canPair))).toBe(true);
+    const { workspaceId, link } = await page.evaluate(async () => {
+      const { activeWorkspaceId: workspaceId } = await window.api.workspaces.list();
+      const invitation = await window.api.mobileRemote.createInvite();
+      if (!workspaceId || !invitation.ok) throw new Error('Scheduler fixture or pairing unavailable');
+      return { workspaceId, link: invitation.invite.link };
+    });
+    const client = phone = await connectPhone(link);
+    const target = { kind: 'agent', id: workspaceId } as const;
+    const read = async () => getPayload(await client.request({ type: 'thread', target }), 'thread');
+    const send = async (text: string) => getPayload(await client.request({ type: 'send', target, text }), 'receipt');
+    const start = await page.evaluate(({ firstText, workspaceId }) => window.api.chat.send(firstText, workspaceId), { firstText, workspaceId });
+    expect(start.accepted).toBe(true);
+    await expect.poll(() => held.has(firstText)).toBe(true);
+    const active = await read();
+    expect(active).toMatchObject({ turnState: 'processing', queuedCount: 0 });
+
+    expect(await send(queuedText)).toEqual({ type: 'receipt', queued: true });
+    const queued = getPayload(await client.request({ type: 'thread', target, revision: active.revision }), 'thread');
+    expect(queued).toMatchObject({ turnState: 'processing', queuedCount: 1 });
+    expect(queued.messages).toContainEqual(expect.objectContaining({ role: 'user', text: queuedText }));
+    expect(held.has(queuedText)).toBe(false);
+
+    expect(await send(cancelText)).toEqual({ type: 'receipt', queued: true });
+    const withCancelled = await read();
+    expect(withCancelled.queuedCount).toBe(2);
+    const messageId = withCancelled.messages.find(message => message.text === cancelText)?.id;
+    if (!messageId) throw new Error('Could not identify queued message for cancellation');
+    expect(await page.evaluate(({ messageId, workspaceId }) => window.api.chat.cancelQueued(messageId, workspaceId), { messageId, workspaceId })).toBe(true);
+    expect((await read()).queuedCount).toBe(1);
+
+    completeTurn(held.get(firstText)!, '桌面消息已结束。');
+    await expect.poll(() => held.has(queuedText)).toBe(true);
+    expect(await read()).toMatchObject({ turnState: 'processing', queuedCount: 0 });
+    completeTurn(held.get(queuedText)!, reply);
+    await expect.poll(read).toMatchObject({ turnState: 'idle', queuedCount: 0,
+      messages: expect.arrayContaining([expect.objectContaining({ role: 'assistant', text: reply })]) });
+    expect(held.has(cancelText)).toBe(false);
+  } finally {
+    await phone?.close();
+    await gateway?.cleanup();
+    model.closeAllConnections();
+    await new Promise<void>(resolve => model.close(() => resolve()));
+  }
+});
+
+test('a Worker question without prose reaches the mobile recent summary and can be answered', async () => {
+  const prompt = '开始验收。';
+  const question = '要先验证哪个版本？';
+  const reply = '已收到选择。';
+  let deliverQuestion: (() => void) | undefined;
+  const model = createServer((request, response) => {
+    if (request.method !== 'POST') { response.end('{}'); return; }
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const { messages } = JSON.parse(body) as { messages: { role: string; content?: unknown; tool_call_id?: string }[] };
       if (messages.some(message => message.role === 'tool' && message.tool_call_id === 'mobile-question')) {
         completeTurn(response, reply);
+        return;
+      }
+      if (!messages.some(message => message.role === 'user' && JSON.stringify(message.content ?? '').includes(prompt))) {
+        completeTurn(response, '夹具待命。');
         return;
       }
       const choice = { id: 'which', question, options: [{ label: '候选版' }, { label: '正式版' }] };
@@ -325,8 +423,10 @@ test('a Worker question without prose reaches the mobile recent summary and can 
       const chunk = (value: object, finish_reason: string | null) => `data: ${JSON.stringify({
         id: 'native-mobile-question', object: 'chat.completion.chunk', choices: [{ index: 0, delta: value, finish_reason }]
       })}\n\n`;
-      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      response.end(chunk(delta, null) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n');
+      deliverQuestion = () => {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end(chunk(delta, null) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n');
+      };
     });
   });
   await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
@@ -358,12 +458,17 @@ test('a Worker question without prose reaches the mobile recent summary and can 
     expect(empty.hasMessages).not.toBe(true);
     expect(empty.preview).toBeUndefined();
 
-    getPayload(await client.request({ type: 'send', target, text: '开始验收。' }), 'receipt');
+    const readThread = async () => getPayload(await client.request({ type: 'thread', target }), 'thread');
+    expect((await readThread()).turnState).toBe('idle');
+    getPayload(await client.request({ type: 'send', target, text: prompt }), 'receipt');
+    await expect.poll(() => !!deliverQuestion).toBe(true);
+    expect((await readThread()).turnState).toBe('processing');
+    deliverQuestion?.();
     await expect.poll(readRow, { timeout: 20_000 }).toMatchObject({
       hasMessages: true, preview: expect.stringContaining(question)
     });
-    const readCard = async () => getPayload(await client.request({ type: 'thread', target }), 'thread')
-      .messages.find(message => message.question?.text.includes(question));
+    const readCard = async () => (await readThread()).messages.find(message => message.question?.text.includes(question));
+    expect((await readThread()).turnState).toBe('waiting');
     const card = await readCard();
     expect(card?.text).toBe('');
     const questionId = card?.question?.id;
@@ -372,6 +477,7 @@ test('a Worker question without prose reaches the mobile recent summary and can 
     await expect.poll(readCard, { timeout: 15_000 }).toMatchObject({
       text: expect.stringContaining(reply), question: { status: 'answered', answers: [{ id: 'which', selected: ['候选版'] }] }
     });
+    await expect.poll(async () => (await readThread()).turnState).toBe('idle');
     await expect.poll(readRow).toMatchObject({ preview: expect.stringContaining(reply) });
   } finally {
     await phone?.close();
@@ -650,7 +756,7 @@ test('desktop rendezvous settings survive restart and clearing them keeps an est
     const next = await page.evaluate(() => window.api.mobileRemote.createInvite());
     if (!next.ok) throw new Error('The isolated desktop could not generate a LAN invitation');
     const web = await page.evaluate(() => window.api.webAccess.status());
-    expect(parseMobileInvite(next.invite.link)?.endpoints).toEqual([`http://127.0.0.1:${web.port}${MOBILE_CONNECT_PATH}`]);
+    expect(parseMobilePairingCode(next.invite.link)?.endpoint).toBe(`http://127.0.0.1:${web.port}${MOBILE_CONNECT_PATH}`);
   } finally {
     await Promise.allSettled([phone?.close(), gateway?.cleanup(), relay.close()]);
   }
@@ -672,8 +778,9 @@ test('a LAN-paired phone learns new signaling routes over its authorized channel
     await expect.poll(status).toMatchObject({ canPair: true, rendezvousReady: false });
     const initial = await page.evaluate(() => window.api.mobileRemote.createInvite());
     if (!initial.ok) throw new Error('LAN invitation is unavailable');
-    const endpoints = parseMobileInvite(initial.invite.link)?.endpoints;
-    expect(endpoints).toHaveLength(1);
+    const code = parseMobilePairingCode(initial.invite.link);
+    if (!code) throw new Error('Malformed LAN invitation');
+    const endpoints = [code.endpoint];
     phone = await connectPhone(initial.invite.link);
     expect(phone.signalRoutes()?.endpoints).toEqual(endpoints);
     const grant = parseMobileInvite(phone.reconnectLink());

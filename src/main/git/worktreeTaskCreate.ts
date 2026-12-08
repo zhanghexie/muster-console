@@ -15,6 +15,8 @@ import { normalizeRepoSetInput, nestedWorktreePath } from './nestedRepos';
 import { assertPreparedWorktreeGroupCurrent, assertPreparedWorktreeCwd, type PreparedWorktreeGroup } from './worktreeCreatePlan';
 import { rollbackPreparedTrees } from './worktreeRollback';
 import { validateSessionWorktreeGroups } from '../../shared/sessionWorktrees';
+import { WorktreeDiskSpaceError } from './worktreeDiskSpace';
+import type { WorktreeDiskSpaceReport } from '../../shared/worktreeStoragePolicy';
 
 type Config = { get(): AppConfig };
 export type TaskWorktreeCreateResult = {
@@ -23,7 +25,7 @@ export type TaskWorktreeCreateResult = {
   /** Host-only publication guard/cleanup; never serialized into SessionMeta. */
   assertCurrent(): void;
   rollback(): Promise<GitWorktreeCreationResidual[]>;
-} | { ok: false; message: string; residuals: GitWorktreeCreationResidual[] };
+} | { ok: false; message: string; diskSpace?: WorktreeDiskSpaceReport; residuals: GitWorktreeCreationResidual[] };
 
 /** This input validator is also used before the session creator's first await. */
 export function normalizeWorktreeGroupSelections(input: unknown): WorkspaceWorktreeGroupSelection[] {
@@ -165,7 +167,11 @@ export async function createTaskWorktreeGroups(ctx: { config: Config; git: GitSe
     };
     for (const item of prepared) {
       const result = await ctx.git.materializeSessionWorktreeGroup(item.plan, beforeCreate);
-      if (!result.ok || !result.path) { residuals.push(...(result.creationResiduals ?? [])); throw new Error(result.message ?? 'worktree creation failed'); }
+      if (!result.ok || !result.path) {
+        residuals.push(...(result.creationResiduals ?? []));
+        const message = result.message ?? 'worktree creation failed';
+        throw result.diskSpace ? new WorktreeDiskSpaceError(message, result.diskSpace) : new Error(message);
+      }
       created.push(item);
     }
     await beforeCreate();
@@ -200,6 +206,7 @@ export async function createTaskWorktreeGroups(ctx: { config: Config; git: GitSe
     return { ok: true, state, cwd, warnings, assertCurrent: assertTaskTreesCurrent, rollback, skipped: prepared.filter(item => item.skipped.length).map(item => ({ rootId: item.rootId, mainRepo: item.plan.main.mainRepo, repos: item.skipped })) };
   } catch (error) {
     await rollback();
-    return { ok: false, message: String((error as Error).message ?? error), residuals };
+    return { ok: false, message: String((error as Error).message ?? error), residuals,
+      ...(error instanceof WorktreeDiskSpaceError ? { diskSpace: error.diskSpace } : {}) };
   } finally { for (const release of releases) release(); }
 }

@@ -68,6 +68,7 @@ function AgentComposerInner({
   busy,
   schedulerBackground,
   disabled,
+  placeholder,
   interactionActive = true,
   replySuggestions,
   reserveReplySuggestions = false,
@@ -499,7 +500,7 @@ function AgentComposerInner({
               noteTokens={noteTokens}
               disabled={inputLocked}
               placeholder={
-                qip.cmdMode === 'quickInput'
+                placeholder ?? (qip.cmdMode === 'quickInput'
                   ? t('输入即搜索，↑↓ 选择，Enter 插入')
                   : creation ? creation.placeholder
                   : inputPendingQuestion && !imgs.images.length
@@ -514,7 +515,7 @@ function AgentComposerInner({
                           : t('Agent 正在工作，输入内容发送后将排队…')
                     : allowImages
                       ? t('对 Agent 说点什么（可粘贴/选择文件，/ 快捷指令，Enter 发送）')
-                      : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）')
+                      : t('对 Agent 说点什么（/ 快捷指令，Enter 发送）'))
               }
               onChange={inserts.onEditorChange}
               onCaretMove={inserts.onEditorCaretMove}

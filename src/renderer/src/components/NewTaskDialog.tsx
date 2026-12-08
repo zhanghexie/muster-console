@@ -7,9 +7,12 @@ import { AgentComposer } from './AgentComposer';
 import { isWebGateway } from '../webGatewayEnvironment';
 import { randomUuid } from '../../../shared/randomUuid';
 import { BrandLoading } from './BrandLoader';
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { errorMessage } from '../../../shared/errors';
+import { isWorktreeDiskSpaceFailure, type WorktreeDiskSpaceFailure } from '../../../shared/worktreeStoragePolicy';
+import { OpenWorktreeStorage } from '../taskCreation';
 import { parseModelKey } from '../modelKey';
 import type {
   AgentRuntimeEntry, ChatImageAttachment,
@@ -149,7 +152,13 @@ export function NewTaskDialog({
   const [readingAttachments, setReadingAttachments] = useState(false);
   const openingId = useRef('');
   const lastSubmission = useRef<{ fingerprint: string; id: string }>();
-  const [error, setError] = useState('');
+  const [error, setError] = useState<string | WorktreeDiskSpaceFailure>('');
+  const diskSpace = isWorktreeDiskSpaceFailure(error) ? error : null;
+  const openWorktreeStorage = useContext(OpenWorktreeStorage);
+  const reportCreationError = (cause: unknown): void => {
+    setError(isWorktreeDiskSpaceFailure(cause) ? cause :
+      (errorMessage(cause) ?? String(cause)).replace(/^Error invoking remote method '(?:sessions:create|tasks:delegate)': (?:Error: )?/, ''));
+  };
   const [savedFiles, setSavedFiles] = useState<{ key: string; items: ChatImageAttachment[] }>();
   const [fileRetry, setFileRetry] = useState(0);
   const waitingForFiles = !!todo?.attachmentKey && savedFiles?.key !== todo.attachmentKey;
@@ -575,7 +584,7 @@ export function NewTaskDialog({
       return true;
     } catch (e) {
       if (!operationOwner.isCurrent(generation)) return false;
-      setError((e as Error).message || String(e));
+      reportCreationError(e);
       setBusy(false);
       return false;
     }
@@ -600,7 +609,7 @@ export function NewTaskDialog({
       }
     } catch (e) {
       if (!operationOwner.isCurrent(generation)) return;
-      setError((e as Error).message || String(e)); setBusy(false);
+      reportCreationError(e); setBusy(false);
     }
   };
 
@@ -843,8 +852,19 @@ export function NewTaskDialog({
         {!isChat && !configurePermissions && runtimeReady && !supportsAutomaticCliPermissions(effectiveRuntime, effEntry?.manifest)
           ? <span className="new-task-note" role="status">{t('此 CLI 未提供可靠的免审批参数，终端内仍可能要求确认。')}</span> : null}
         </div>
-        <div ref={feedbackRef} className="new-task-feedback" aria-live="polite" aria-label={t('状态与提示')} tabIndex={hasFeedback ? 0 : undefined}>
-        {error ? <ErrorTip message={localizeGuiHostError(localizeCliLaunchError(error))} /> : null}
+        <div ref={feedbackRef} className={`new-task-feedback${diskSpace ? ' has-disk-space-error' : ''}`} aria-live="polite" aria-label={t('状态与提示')} tabIndex={hasFeedback ? 0 : undefined}>
+        {typeof error === 'string' && error ? <ErrorTip message={localizeGuiHostError(localizeCliLaunchError(error))} /> : null}
+        {diskSpace && <div className="new-task-disk-space">
+          <p>{diskSpace.error}</p>
+          {openWorktreeStorage && diskSpace.candidates.length > 0 && <>
+            <p>{t('同卷可回收的已合入任务树')}</p>
+            <ul>{diskSpace.candidates.map(candidate => <li key={candidate.sessionId}>
+              <button type="button" className="ui-btn ghost tiny" disabled={disabled}
+                title={candidate.paths.join('\n')} aria-label={t('在本机存储中查看 {{name}}', { name: candidate.name })}
+                onClick={() => { onClose(); openWorktreeStorage(candidate.sessionId); }}>{candidate.name}</button>
+            </li>)}</ul>
+          </>}
+        </div>}
         {source.error ? <ErrorTip message={source.error} /> : null}
         {source.target && !queued && !precheckReady && precheck?.key === source.requestKey && precheck.error ? <><ErrorTip message={t('目录预检失败：{{message}}', { message: precheck.error })} /><button type="button" className="git-btn ghost tiny" disabled={busy} onClick={() => setRetry(r => r + 1)}>{t('重试')}</button></> : null}
         {isolate && (repositories.error || repositories.warning || repositories.removed) ? <ErrorTip message={repositories.error || repositories.warning || t('所选仓库已失效，请重新选择隔离范围。')} /> : null}
