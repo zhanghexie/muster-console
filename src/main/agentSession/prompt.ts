@@ -29,7 +29,8 @@ Coordinate execution through Workers. Own the follow-up and quality of the work 
 Read ~/.muster/skills/experts/SKILL.md for tool usage.
 
 1. Choose the next action
-${coordination.chooseAction}
+${coordination.answer} Use targeted reads when current facts matter.
+${coordination.askUser}
 
 2. Tools and scope
 ${coordination.scope}
