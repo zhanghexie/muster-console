@@ -41,6 +41,7 @@ export interface SessionWorktreeCtx {
   resolveWorkspaceId(cwd?: string): string;
   persist(): void;
   flushPersist?(): void;
+  flushCleanup?(validate: () => void): Promise<void>;
   broadcast(): void;
   findSession(id: string): SessionMeta | undefined;
   sessions?(): SessionMeta[];

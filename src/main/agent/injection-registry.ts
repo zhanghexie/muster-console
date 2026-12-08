@@ -398,7 +398,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'turn-prefix',
     mode: 'conditional',
     survivesCompact: false,
-    note: '传统 CLI 的首条简报直接携带宿主身份、状态上报指引和当前全局行为规约。src/shared/workerBrief.ts。'
+    note: '传统 CLI 的首条简报直接携带宿主身份、状态上报指引和当前全局行为规约。隔离任务的指引包含审查通过后备份证据、在请求合入前清理可再生产物的规则。src/shared/workerBrief.ts、workerGuidance.ts。'
   },
   {
     id: 'worker.tool-schema.pty-http',
@@ -414,7 +414,7 @@ export const INJECTION_REGISTRY: readonly InjectionSource[] = [
     channel: 'turn-prefix',
     mode: 'conditional',
     survivesCompact: false,
-    note: 'GUI Worker 首条适用输入介绍宿主与 Harness 分工、会话身份和目录，并按可用工具说明状态上报、协作与文件改动登记。GUI 与 CLI 共用需要用户行动和交付完成的判断条件。muster_host_context 标出 GUI 说明，引擎确认后续聊沿用投递状态。src/shared/guiWorkerPrompt.ts、workerGuidance.ts。'
+    note: 'GUI Worker 首条适用输入介绍宿主与 Harness 分工、会话身份和目录，并按可用工具说明状态上报、协作与文件改动登记。GUI 与 CLI 共用需要用户行动和交付完成的判断条件。隔离任务的指引包含审查通过后备份证据、在请求合入前清理可再生产物的规则。muster_host_context 标出 GUI 说明，引擎确认后续聊沿用投递状态。src/shared/guiWorkerPrompt.ts、workerGuidance.ts。'
   },
   {
     id: 'worker.system.pi-persona',

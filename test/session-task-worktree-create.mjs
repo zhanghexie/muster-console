@@ -37,7 +37,7 @@ try {
     fs.writeFileSync(path.join(folder, 'src', 'same.txt'), 'baseline');
     git(folder, 'add', '.'); git(folder, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'base');
   }
-  const cfg = { defaultRuntime: 'pi', workspace: b, activeWorkspaceId: 'ws', worktreeStorageRoot: crossDriveFixture ?? path.join(fixture, 'managed'),
+  const cfg = { defaultRuntime: 'pi', workspace: b, activeWorkspaceId: 'ws', worktreeStorageRoot: crossDriveFixture ?? path.join(fixture, 'managed'), worktreeMinFreeGiB: 1,
     workspaces: [{ id: 'ws', name: 'Multi', path: b, controlRoot: a, defaultRootId: 'b', rootsRevision: 1, roots: [{ id: 'a', path: a }, { id: 'b', path: b }] }] };
   const config = { get: () => cfg }, gitService = new GitService(config), rows = [], launches = [], notices = [];
   const { readWorktreePreparation, saveWorktreePreparation } = require(path.join(project, 'src/main/git/worktreePreparationSettings.ts'));

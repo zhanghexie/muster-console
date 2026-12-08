@@ -1,11 +1,13 @@
 import { useRequestOwner } from '../../hooks/useRequestOwner';
+import { useAsyncQuery } from '../../hooks/useAsyncQuery';
 import { ErrorTip, ErrorTipDetails } from '../ErrorTip';
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LocalStorageAction, LocalStorageCategory, LocalStorageCleanupResult, LocalStorageItem, LocalStorageReason, LocalStorageSnapshot } from '../../../../shared/localStorage';
 import { MAX_LOCAL_STORAGE_SELECTION } from '../../../../shared/localStorage';
 import { planLocalStorageCleanup } from '../../../../shared/localStoragePlan';
 import { storageMaintenanceCopy } from '../../../../shared/storageMaintenance';
+import { DEFAULT_WORKTREE_MIN_FREE_GIB, validWorktreeMinFreeGiB } from '../../../../shared/worktreeStoragePolicy';
 import { AppConfirmDialog } from '../AppConfirmDialog';
 import { BrandLoading } from '../BrandLoader';
 import { usePresence, usePresenceValue } from '../motion';
@@ -165,6 +167,49 @@ function applyCleanupResults(snapshot: LocalStorageSnapshot, chosen: string[], r
     }
     return [item];
   }) };
+}
+
+function WorktreeStoragePolicy(): React.JSX.Element {
+  const { t } = useTranslation();
+  const description = useId();
+  const initial = useAsyncQuery([], () => window.api.config.get());
+  const [saved, setSaved] = useState<{ reclaim: boolean; minimum: number }>();
+  const [draft, setDraft] = useState<{ reclaim?: boolean; minimum?: string }>({});
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [invalid, setInvalid] = useState(false);
+  const config = saved ?? (initial.data && { reclaim: initial.data.worktreeReclaimArtifacts !== false,
+    minimum: initial.data.worktreeMinFreeGiB ?? DEFAULT_WORKTREE_MIN_FREE_GIB });
+  const reclaim = draft.reclaim ?? config?.reclaim ?? true;
+  const minimum = draft.minimum ?? String(config?.minimum ?? DEFAULT_WORKTREE_MIN_FREE_GIB);
+  const requestError = error || (initial.error ? String(initial.error) : '');
+  const save = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!config || saving) return;
+    const value = Number(minimum);
+    if (!validWorktreeMinFreeGiB(value)) { setInvalid(true); return; }
+    setSaving(true); setError('');
+    try {
+      const next = await window.api.config.update({ worktreeReclaimArtifacts: reclaim, worktreeMinFreeGiB: value });
+      setSaved({ reclaim: next.worktreeReclaimArtifacts !== false, minimum: next.worktreeMinFreeGiB ?? DEFAULT_WORKTREE_MIN_FREE_GIB });
+      setDraft({});
+    } catch (cause) { setError(t('保存失败：{{error}}', { error: String(cause) })); }
+    finally { setSaving(false); }
+  };
+  return <form className="settings-group-body local-storage-policy" onSubmit={event => void save(event)}>
+    <fieldset disabled={!config || saving}>
+      <label><input type="checkbox" checked={reclaim} aria-describedby={description}
+        onChange={event => setDraft({ ...draft, reclaim: event.target.checked })} />{t('归档时回收可再生产物')}</label>
+      <div className="local-storage-policy-limit">
+        <label>{t('建树最低剩余空间（GiB）')}<input className="s-input" type="number" min={1} max={Number.MAX_SAFE_INTEGER} step={1}
+          required value={minimum} aria-describedby={description} aria-invalid={invalid || undefined}
+          onChange={event => { setInvalid(false); setDraft({ ...draft, minimum: event.target.value }); }} /></label>
+        <button type="submit" className="btn tiny">{t('保存')}</button>
+      </div>
+    </fieldset>
+    <p id={description}>{t('已合入的归档任务可回收白名单内的 Git 忽略产物。白名单外的忽略文件仍会保留。目标卷低于门槛时会停止建树（默认 {{minimum}} GiB）。', { minimum: DEFAULT_WORKTREE_MIN_FREE_GIB })}</p>
+    {(invalid || requestError) && <p role="alert">{invalid ? t('worktree 空间门槛请输入大于或等于 1 的整数 GiB。') : requestError}</p>}
+  </form>;
 }
 
 export function LocalStoragePane(): React.JSX.Element {
@@ -392,6 +437,7 @@ export function LocalStoragePane(): React.JSX.Element {
   };
 
   return <div className="local-storage" data-settings-item="localStorage">
+    <WorktreeStoragePolicy />
     <div className="local-storage-heading">
       <div className="local-storage-heading-copy"><h2>{t('存储项目')}</h2>
         <div className="local-storage-summary" aria-live="polite">{snapshot ? <>{t('已统计文件')} <strong>{summarySize}</strong><span aria-hidden="true"> · </span>{t('{{n}} 项可清理', { n: scoped.filter(item => !!item.action).length })}</> : loading ? t('扫描中…') : hasScanned ? t('等待重新扫描') : t('尚未扫描')}</div>

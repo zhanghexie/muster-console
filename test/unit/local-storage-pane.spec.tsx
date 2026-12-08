@@ -35,6 +35,30 @@ async function beginScan(user: ReturnType<typeof userEvent.setup>) {
 }
 afterEach(() => act(() => applyLocaleSetting('zh-CN')));
 
+it('saves the reclaim switch and the minimum free space without scanning', async () => {
+  const api = currentApiMock(), user = userEvent.setup();
+  const config = await window.api.config.get();
+  api.override('config.update', async patch => ({ ...config, ...patch }));
+  render(<div className="settings-page"><SettingsContent><LocalStoragePane /></SettingsContent></div>);
+  const reclaim = await screen.findByRole('checkbox', { name: '归档时回收可再生产物' }) as HTMLInputElement;
+  const minimum = screen.getByRole('spinbutton', { name: '建树最低剩余空间（GiB）' }) as HTMLInputElement;
+  await waitFor(() => expect(reclaim.matches(':disabled')).toBe(false));
+  expect(reclaim.checked).toBe(true);
+  expect(minimum.value).toBe('2');
+  reclaim.focus();
+  await user.keyboard(' ');
+  await user.clear(minimum);
+  await user.type(minimum, '0');
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  expect(api.mockOf('config.update')).not.toHaveBeenCalled();
+  await user.clear(minimum);
+  await user.type(minimum, '12');
+  await user.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() => expect(api.mockOf('config.update')).toHaveBeenCalledWith({ worktreeReclaimArtifacts: false, worktreeMinFreeGiB: 12 }));
+  expect(reclaim.checked).toBe(false);
+  expect(api.mockOf('localStorage.scan')).not.toHaveBeenCalled();
+});
+
 it('waits for an explicit scan and shows the brand loader only while scanning', async () => {
   const api = mount(), user = userEvent.setup();
   let finish!: (value: LocalStorageSnapshot) => void;
