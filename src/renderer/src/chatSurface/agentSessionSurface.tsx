@@ -62,6 +62,10 @@ import { harnessModelSelectionKey, type HarnessModelSelections } from '../../../
 const EMPTY_QUEUED: ReadonlyArray<ChatQueuedItem> = [];
 const GUI_HISTORY_PAGE_SIZE = 120;
 
+export function abortAgentSession(sessionId: string): Promise<void> {
+  return window.api.agentSession.abort(sessionId);
+}
+
 function capabilitiesOf(runtimeId?: string): ChatRuntimeCaps | null {
   if (runtimeId && runtimeId in CHAT_RUNTIME_CAPABILITIES) {
     return CHAT_RUNTIME_CAPABILITIES[runtimeId as keyof typeof CHAT_RUNTIME_CAPABILITIES];
@@ -1413,7 +1417,7 @@ export class AgentSessionSurfaceStore {
   }
 
   stop(): void {
-    void window.api.agentSession.abort(this.sessionId);
+    void abortAgentSession(this.sessionId);
   }
 
   /** 手动压缩：乐观插入进行中分割线；成败由 compaction 事件收口，失败再摘线。

@@ -31,6 +31,7 @@ import {
   dispatchTranscriptBinding,
   guiTranscriptBinding
 } from './guiMessageView';
+import { abortAgentSession } from './agentSessionSurface';
 import { ChatTranscript, type TranscriptHarness } from './ChatTranscript';
 import { ComposerInteractions } from './ComposerInteractions';
 import { syncChatSurfaceLayout } from './chatSurfaceLayout';
@@ -782,7 +783,7 @@ export function ChatSurfaceView(props: {
           <p>{recoverError?.sessionId === surface.sessionId ? recoverError.message : sessionEventWriteGuidance(writeFault)}</p>
         </div>
         {!writeFault.cleanup && s.busy && <button type="button" className="ui-btn compact" disabled={faultActionsDisabled}
-          onClick={() => void window.api.agentSession.abort(surface.sessionId).catch(error => {
+          onClick={() => void abortAgentSession(surface.sessionId).catch(error => {
             showTip(error instanceof Error ? error.message : String(error), { tone: 'error' });
           })}>{t('中断')}</button>}
         {canAttemptSessionEventWriteRecovery(writeFault) && <button type="button" className="ui-btn compact"
