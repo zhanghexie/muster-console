@@ -44,7 +44,7 @@ it('saves the reclaim switch and the minimum free space without scanning', async
   const minimum = screen.getByRole('spinbutton', { name: '建树最低剩余空间（GiB）' }) as HTMLInputElement;
   await waitFor(() => expect(reclaim.matches(':disabled')).toBe(false));
   expect(reclaim.checked).toBe(true);
-  expect(minimum.value).toBe('10');
+  expect(minimum.value).toBe('2');
   reclaim.focus();
   await user.keyboard(' ');
   await user.clear(minimum);

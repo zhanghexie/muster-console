@@ -18,7 +18,9 @@ const replacements = {
   ignored: ['main/git/worktreeArtifacts.ts', 'if (unknown)', 'if (false && unknown)'],
   tracked: ['main/git/worktreeTaskCleanup.ts', "(await git(item.tree, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all'])).length", 'false'],
   unmerged: ['main/git/worktreeTaskCleanup.ts', /if \(mode === 'archive'\)\s+throw new Error\('task branch has unmerged commits'\);/, 'item.merged = true;'],
+  'default-floor': ['shared/worktreeStoragePolicy.ts', 'DEFAULT_WORKTREE_MIN_FREE_GIB = 2;', 'DEFAULT_WORKTREE_MIN_FREE_GIB = 10;'],
   disk: ['main/git/worktreeDiskSpace.ts', 'if (volume.available >= BigInt(minimum) * BigInt(BYTES_PER_GIB))', 'if (true)'],
+  'root-link': ['main/git/worktreeArtifacts.ts', 'const stat = await fs.lstat(file);', 'const stat = await fs.stat(file);'],
   links: ['main/git/worktreeArtifacts.ts', 'await fs.unlink(entry.file);', 'if (!entry.stat.isSymbolicLink()) await fs.unlink(entry.file);']
 };
 if (mutation) {
@@ -35,8 +37,9 @@ const { createTaskWorktreeGroups } = await load('main/git/worktreeTaskCreate.ts'
 const { resolveSessionTarget } = await load('main/sessions/targets.ts');
 const { cleanupTaskWorktrees } = await load('main/git/worktreeTaskCleanup.ts');
 const { integrateTaskWorktrees } = await load('main/git/worktreeTaskIntegrate.ts');
+const { planWorktreeArtifacts, removeWorktreeArtifact } = await load('main/git/worktreeArtifacts.ts');
 const { normalizeSessionWorktrees } = await load('shared/sessionWorktrees.ts');
-const { BYTES_PER_GIB } = await load('shared/worktreeStoragePolicy.ts');
+const { BYTES_PER_GIB, DEFAULT_WORKTREE_MIN_FREE_GIB } = await load('shared/worktreeStoragePolicy.ts');
 const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, env: gitEnv, windowsHide: true, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
@@ -88,6 +91,16 @@ async function fixtureTask(name, options = {}) {
   };
   return { ...task, owner, tree, branch, baseline, notices, flushed, add,
     archive: () => cleanupTaskWorktrees(ctx, owner, 'archive') };
+}
+
+async function atAvailableGiB(available, run) {
+  const statfs = fs.promises.statfs;
+  fs.promises.statfs = async (_folder, options) => {
+    assert.equal(options?.bigint, true);
+    return { bsize: 1n, bavail: BigInt(Math.round(available * BYTES_PER_GIB)) };
+  };
+  try { return await run(); }
+  finally { fs.promises.statfs = statfs; }
 }
 
 const cases = {
@@ -169,6 +182,20 @@ const cases = {
     assert.deepEqual(task.flushed[0].worktreeGroups.groups[0].cleanup[0].artifacts.map(item => [item.bytes, item.links]),
       [[0, 1], [0, 1]], 'target bytes are never measured through a link');
   },
+  async 'root-link'() {
+    const tree = path.join(fixture, 'linked-artifact-tree');
+    const target = path.join(fixture, 'shared-asset-target');
+    fs.mkdirSync(tree);
+    fs.mkdirSync(target);
+    const marker = path.join(target, 'shared.txt'), link = path.join(tree, 'node_modules');
+    fs.writeFileSync(marker, 'Shared artifact contents');
+    fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const [plan] = await planWorktreeArtifacts(tree, ['node_modules']);
+    assert.deepEqual({ path: plan.path, bytes: plan.bytes, links: plan.links }, { path: 'node_modules', bytes: 0, links: 1 });
+    await removeWorktreeArtifact(plan);
+    assert.throws(() => fs.lstatSync(link), { code: 'ENOENT' });
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'Shared artifact contents');
+  },
   async boundaries() {
     const tracked = await fixtureTask('tracked-under-root');
     tracked.add('node_modules/licence', 'committed source');
@@ -187,6 +214,26 @@ const cases = {
     assert.equal(outcome.ok, false);
     assert.match(outcome.message, /another Git repository|\.tmp\/scratch/);
     assert.equal(fs.existsSync(path.join(nested.tree, '.tmp/scratch/.git')), true);
+  },
+  async 'default-allows-7.2gib'() {
+    const task = setup('default-allows');
+    delete task.cfg.worktreeMinFreeGiB;
+    const result = await atAvailableGiB(7.2, () => task.create('allowed-worker'));
+    assert.equal(result.ok, true, `the default must allow a worktree at 7.2 GiB: ${result.message ?? ''}`);
+    assert.equal(DEFAULT_WORKTREE_MIN_FREE_GIB, 2);
+    assert.equal(git(result.state.groups[0].path, 'rev-parse', '--is-inside-work-tree'), 'true');
+  },
+  async 'default-denies-below-2gib'() {
+    const task = setup('default-denies');
+    delete task.cfg.worktreeMinFreeGiB;
+    const candidate = path.join(fixture, 'merged-archived-tree');
+    task.service.setWorktreeReclaimCandidateReader(async () => [{ name: 'Archived merge', paths: [candidate] }]);
+    const result = await atAvailableGiB(1.75, () => task.create('denied-worker'));
+    assert.equal(result.ok, false, 'the default must reject before git worktree add below 2 GiB');
+    assert.match(result.message, /可用 1\.75 GiB，至少需要 2 GiB/);
+    assert.ok(result.message.includes(candidate), 'the refusal names the reclaimable tree');
+    assert.equal(fs.existsSync(task.storage), false);
+    assert.equal(git(task.main, 'branch', '--list', 'ao/*'), '');
   },
   async disk() {
     const task = setup('disk');

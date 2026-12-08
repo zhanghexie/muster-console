@@ -30,7 +30,7 @@ export const frag: Record<string, string> = {
   '任务 worktree': 'Task worktrees',
   '归档时回收可再生产物': 'Reclaim reproducible artifacts on archive',
   '建树最低剩余空间（GiB）': 'Minimum free space for new worktrees (GiB)',
-  '已合入的归档任务可回收白名单内的 Git 忽略产物。目标卷低于门槛时会停止建树。': 'Archiving merged tasks can reclaim allowlisted, Git-ignored artifacts. Worktree creation stops when the destination volume is below the minimum.',
+  '已合入的归档任务可回收白名单内的 Git 忽略产物。白名单外的忽略文件仍会保留。目标卷低于门槛时会停止建树（默认 {{minimum}} GiB）。': 'Archiving merged tasks can reclaim allowlisted, Git-ignored artifacts. Other ignored files are kept. Worktree creation stops when the destination volume falls below the minimum ({{minimum}} GiB by default).',
   'worktree 空间门槛请输入大于或等于 1 的整数 GiB。': 'Enter a whole number of GiB, at least 1.',
   '无效的 worktree 产物回收设置。': 'Invalid worktree artifact cleanup setting.',
   '任务组或分支仍有未通过的安全检查，产物已保留。': 'A repository in this group or the task branch failed a safety check. Artifacts were kept.',

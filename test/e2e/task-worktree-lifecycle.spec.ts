@@ -27,7 +27,7 @@ test('真实多组创建失败保留资源，重启续作移交与部分归档�
   const workspace = { id: 'create', name: '多组创建', path: sources[1].path, controlRoot: sources[0].path,
     roots: sources, defaultRootId: 'b', rootsRevision: 0, openedAt: 0 };
   fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({ locale: 'zh-CN', workspace: workspace.path, workspaces: [workspace],
-    activeWorkspaceId: workspace.id, defaultRuntime: 'fixture-task', worktreeStorageRoot: path.join(fixture, 'managed tasks'), worktreeMinFreeGiB: 1,
+    activeWorkspaceId: workspace.id, defaultRuntime: 'fixture-task', worktreeStorageRoot: path.join(fixture, 'managed tasks'),
     mcp: { enabled: false, servers: [] }, openai: { baseUrl: '', apiKey: '', model: '' } }));
   const trace = path.join(fixture, 'preparation.ndjson'), prepare = path.join(fixture, 'prepare.cjs'), launched = path.join(fixture, 'launched.json');
   fs.writeFileSync(prepare, `const fs=require('node:fs'),path=require('node:path');
@@ -69,6 +69,7 @@ fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({tag:process.argv[2],c
     const registered = win.evaluate(value => window.api.runtimes.register(value), manifest);
     await win.getByTestId('confirm-mask').getByRole('button', { name: '确认执行', exact: true }).click();
     expect((await registered).ok).toBe(true);
+    expect(await win.evaluate(async () => (await window.api.config.get()).worktreeMinFreeGiB)).toBe(2);
     const { bavail, bsize } = fs.statfsSync(fixture, { bigint: true });
     const denyAtGiB = Number((bavail * bsize) / (1024n ** 3n)) + 2;
     const rejected = await win.evaluate(async ({ threshold, request }) => {

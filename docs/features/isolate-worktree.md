@@ -117,7 +117,7 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 
 `worktreeCreatePlan.ts` 捕获各仓 HEAD/起点提交及父仓 gitlink，计划冻结且只由创建它的 GitService 实例认领；写 Git 前重新检查来源、基线和存储身份。新任务按稳定 workspaceId + 物理 commonDir + sessionId 放置，默认根/排序/同仓别名不改变 namespace。目的地固定到捕获的物理路径，存储 Junction 换目标时拒绝继续创建，并可回滚旧目的地；不搬动历史路径。每组保存准确 `baseCommit`，submodule 从父仓的 gitlink 提交开始，允许其源 HEAD 已领先该提交。
 
-每个任务仓的 `git worktree add` 前用最近存在的物理父目录查询目标卷的可用空间。默认门槛 10 GiB，参考已观测到约 7.4G 的依赖、桌面构建和模拟器产物，为检出和后续准备预留余量。低于门槛即拒绝，提示路径、可用空间和门槛，列出同卷、已归档且经过只读安全预检的已合入任务树，可从归档会话的 worktree 详情重试安全清理，或在「本机存储」手动扫描。探测失败会给出权限或存储位置的处理方法。此检查在每个仓开始前采样，无法为其他进程或后续准备命令预留容量；建组中途空间变化走原有回滚。
+每个任务仓的 `git worktree add` 前用最近存在的物理父目录查询目标卷的可用空间。固定默认门槛为 2 GiB，给日常检出设一条容易预测的最低余量。同一任务的依赖、桌面构建和模拟器产物曾合计约 7.4G，运行重型准备命令的机器可按需调高门槛或更换存储卷。低于门槛即拒绝，提示路径、可用空间和门槛，列出同卷、已归档且经过只读安全预检的已合入任务树。可从归档会话的 worktree 详情重试安全清理，或在「本机存储」手动扫描。探测失败会给出权限或存储位置的处理方法。此检查在每个仓开始前采样，无法为其他进程或后续准备命令预留容量。建组中途空间变化走原有回滚。
 
 全部组与嵌套树存在后才 provision：管理根的旧 `worktreeProvisionCommands` 在主容器执行一次；`worktreeRepoProvisionCommands` 按 rootId + 相对仓路径在对应隔离仓根执行，仅匹配实际所选范围，未隔离的源根不执行。已有单组请求遇到适用仓级配方时也使用创建事务，旧区级命令仍执行一次。环境变量为 `MUSTER_WORKSPACE_ID`、`MUSTER_WORKSPACE_CONTROL_ROOT`、`MUSTER_WORKTREE_PRIMARY` 与 `MUSTER_WORKTREE_GROUPS_JSON`（各组 rootId/sourcePath/worktreePath 映射）。每条命令前及会话行发布前重验任务树路径/commonDir/分支，命令普通失败保留完整任务并告警。源检出脏文件不复制进任务，返回具体来源提示。
 

@@ -207,7 +207,7 @@ function WorktreeStoragePolicy(): React.JSX.Element {
         <button type="submit" className="btn tiny">{t('保存')}</button>
       </div>
     </fieldset>
-    <p id={description}>{t('已合入的归档任务可回收白名单内的 Git 忽略产物。目标卷低于门槛时会停止建树。')}</p>
+    <p id={description}>{t('已合入的归档任务可回收白名单内的 Git 忽略产物。白名单外的忽略文件仍会保留。目标卷低于门槛时会停止建树（默认 {{minimum}} GiB）。', { minimum: DEFAULT_WORKTREE_MIN_FREE_GIB })}</p>
     {(invalid || requestError) && <p role="alert">{invalid ? t('worktree 空间门槛请输入大于或等于 1 的整数 GiB。') : requestError}</p>}
   </form>;
 }
