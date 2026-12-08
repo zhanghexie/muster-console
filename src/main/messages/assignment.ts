@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { t } from '../../shared/i18n';
+import { localizeMailboxUserText } from '../../shared/mailboxUserErrors';
 import { initialAssignmentStatus, isPendingInitialAssignment, type AgentMessageLedgerEntry } from '../../shared/agentMessage';
 import { clipObservationText } from '../../shared/sessionObservation';
 import type { AppContext } from '../context';
@@ -66,6 +67,24 @@ export async function sendSessionMail(ctx: AppContext, args: { sessionId: string
     ...(args.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
     ...(args.initialAssignment ? { initialAssignment: true as const } : {}) });
   return { ...result, ...identity, textChars: result.textChars ?? text.trim().length };
+}
+
+/** The same sender can safely resend a continuation's brief using its receipt. */
+export async function storeSessionRecoveryBrief(ctx: AppContext, sessionId: string, brief: string) {
+  const idempotencyKey = `recovery-brief:${sessionId}`;
+  try {
+    const delivery = await sendSessionMail(ctx, { sessionId, text: brief, idempotencyKey });
+    return { messageStored: true as const, messageId: delivery.messageId,
+      message: t('已开续作会话并将中断简报保存到邮箱（worktree 归属已移交）。') };
+  } catch (error) {
+    const session = ctx.sessions.get(sessionId);
+    if (session && !session.archived && ctx.sessions.isChatRuntime(session.runtime) && !ctx.agentSessions?.isBusy(sessionId)) {
+      ctx.sessions.applyActivitySignal(sessionId, 'waiting_input', 'gui-recovery-brief');
+    }
+    return { state: 'awaiting-brief' as const, messageStored: false as const, brief, idempotencyKey,
+      error: localizeMailboxUserText(error instanceof Error ? error.message : String(error)),
+      message: t('续作会话 {{id}} 已建立，简报尚未保存到邮箱。请补发原简报。', { id: sessionId }) };
+  }
 }
 
 const ASSIGNMENT_BODY_BUDGET = 3600;

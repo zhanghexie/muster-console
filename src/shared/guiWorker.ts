@@ -799,7 +799,7 @@ export type GuiWorkerPush = (
       busy: boolean;
       queued: number;
       /** 收口原因：网络/传输中止用尽续作后上报调度，不走普通 turn_end */
-      outcome?: 'network_error';
+      outcome?: 'network_error' | 'storage_error';
       error?: string;
       retryAttempts?: number;
     }

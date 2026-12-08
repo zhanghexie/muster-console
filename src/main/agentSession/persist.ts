@@ -37,6 +37,7 @@ import type { GuiNativeForkPoint, GuiSeedMessage } from './types';
 import { GuiSessionEventAdapter, guiProjectionChecksum, type GuiSessionCheckpoint, type GuiSessionProjection } from '../runtimeKernel/guiSession';
 import { messageRangeIndexPath, readMessageRangeIndex, writeMessageRangeIndex, writeMessageRangeIndexFromJson, readMessageCheckpointProperty } from '../runtimeKernel/messageRangeIndex';
 import type { SessionLogFactory } from '../runtimeKernel/sessionManager';
+import type { SessionEventWriteState } from '../runtimeKernel/sessionEventWriteError';
 
 export interface PendingGuiFork {
   state: 'preparing' | 'pending' | 'sending' | 'unknown' | 'delivered' | 'clearing';
@@ -102,13 +103,15 @@ export class GuiSessionStore {
   private eventRoot: string;
   private queue: PersistQueue;
   private eventAdapters = new Map<string, GuiSessionEventAdapter>();
+  private writeFailureSubscriptions = new Map<string, () => void>();
   private liveSessionIds = new Set<string>();
   private releasingSessionIds = new Set<string>();
   private readonly touchedClearMarkers = new Set<string>();
   private readonly forkPreparationIds=new Set<string>();
 
   constructor(userDataDir: string, private readonly liveThinkingOnly: () => boolean = () => true,
-    private readonly startupLiveIds: ReadonlySet<string> = new Set(), private readonly sessionFactory?: SessionLogFactory) {
+    private readonly startupLiveIds: ReadonlySet<string> = new Set(), private readonly sessionFactory?: SessionLogFactory,
+    private readonly onWriteFailure?: (sessionId: string, state: SessionEventWriteState) => void) {
     this.dir = userDataStorage(userDataDir).resolve('app', 'agent-sessions');
     this.forkDir = userDataStorage(userDataDir).resolve('app', 'agent-fork-pending');
     this.forkContextDir=userDataStorage(userDataDir).resolve('app', 'agent-fork-context');
@@ -262,6 +265,20 @@ export class GuiSessionStore {
       });
   }
 
+  /** Verify the continuation's own log and checkpoint before it inherits the worktree. */
+  async prepareStorageRecovery(sessionId: string): Promise<void> {
+    try {
+      await this.saveSnapshotStrict(sessionId, () => ({ messages: [], lastUsage: null, injections: [], compactions: [] }), () => {});
+    } catch (writeError) {
+      try { this.delete(sessionId); }
+      catch (cleanupError) { console.warn('[agent-session] cannot clean up an unpublished continuation:', sessionId, cleanupError); }
+      await this.sessionFactory?.release(sessionId, 'gui').catch(error => {
+        console.warn('[agent-session] cannot release an unpublished continuation writer:', sessionId, error);
+      });
+      throw writeError;
+    }
+  }
+
   private readRaw(sessionId: string): PersistedSession | null {
     const file = this.fileName(sessionId);
     const absolute = this.scopedLeaf('agent-sessions', file, id => id);
@@ -336,7 +353,29 @@ export class GuiSessionStore {
   /** Keep the hot projection only while a GUI host entry is open. */
   retain(sessionId: string, initial?: GuiSessionProjection): void {
     this.liveSessionIds.add(sessionId);
-    this.eventAdapter(sessionId, initial);
+    const adapter = this.eventAdapter(sessionId, initial);
+    if (this.onWriteFailure && !this.writeFailureSubscriptions.has(sessionId)) {
+      const unsubscribe = adapter.subscribeWriteFailure(failure => {
+        // A synchronous backpressure flush can fail inside a projection update.
+        // Host recovery always starts outside that update.
+        queueMicrotask(() => {
+          if (this.eventAdapters.get(sessionId) !== adapter) return;
+          try { this.onWriteFailure?.(sessionId, failure); }
+          catch (error) { console.error('[agent-session] write failure projection failed:', sessionId, error); }
+        });
+      });
+      this.writeFailureSubscriptions.set(sessionId, unsubscribe);
+    }
+  }
+
+  private evictEventAdapter(sessionId: string): void {
+    this.writeFailureSubscriptions.get(sessionId)?.();
+    this.writeFailureSubscriptions.delete(sessionId);
+    this.eventAdapters.delete(sessionId);
+  }
+
+  async flushEvents(sessionId: string, reason: string): Promise<void> {
+    await this.eventAdapters.get(sessionId)?.flush(reason);
   }
 
   /** Drain and evict a closed session's projection so cold sessions do not pin history in memory. */
@@ -350,7 +389,7 @@ export class GuiSessionStore {
       if (this.eventAdapters.get(sessionId) !== adapter || this.liveSessionIds.has(sessionId)) return;
       this.queue.drop(this.fileName(sessionId));
       this.writeSnapshotSync(sessionId, adapter);
-      this.eventAdapters.delete(sessionId);
+      this.evictEventAdapter(sessionId);
       await this.sessionFactory?.release(sessionId, 'gui');
     } finally {
       this.releasingSessionIds.delete(sessionId);
@@ -519,7 +558,7 @@ export class GuiSessionStore {
   ): void {
     const live = this.liveSessionIds.has(sessionId);
     const cached = this.eventAdapters.get(sessionId);
-    if (!live && cached && !cached.hasUnflushedWrites) this.eventAdapters.delete(sessionId);
+    if (!live && cached && !cached.hasUnflushedWrites) this.evictEventAdapter(sessionId);
     const adapter = live
       ? this.eventAdapter(sessionId)
       : cached?.hasUnflushedWrites
@@ -538,7 +577,7 @@ export class GuiSessionStore {
       adapter.flushSync();
       this.queue.drop(this.fileName(sessionId));
       this.writeSnapshotSync(sessionId, adapter);
-      if (this.eventAdapters.get(sessionId) === adapter) this.eventAdapters.delete(sessionId);
+      if (this.eventAdapters.get(sessionId) === adapter) this.evictEventAdapter(sessionId);
     }
   }
 
@@ -596,7 +635,7 @@ export class GuiSessionStore {
     for (const [sessionId, adapter] of this.eventAdapters) {
       adapter.flushSync();
       this.writeSnapshotSync(sessionId, adapter);
-      if (!this.liveSessionIds.has(sessionId)) this.eventAdapters.delete(sessionId);
+      if (!this.liveSessionIds.has(sessionId)) this.evictEventAdapter(sessionId);
     }
   }
 
@@ -604,7 +643,7 @@ export class GuiSessionStore {
     await Promise.all([...this.eventAdapters.values()].map(adapter => adapter.flush('store')));
     await this.queue.flush();
     for (const sessionId of this.eventAdapters.keys()) {
-      if (!this.liveSessionIds.has(sessionId)) this.eventAdapters.delete(sessionId);
+      if (!this.liveSessionIds.has(sessionId)) this.evictEventAdapter(sessionId);
     }
   }
 
@@ -658,7 +697,7 @@ export class GuiSessionStore {
     this.queue.drop(name);
     this.liveSessionIds.delete(sessionId);
     const adapter = this.eventAdapters.get(sessionId);
-    this.eventAdapters.delete(sessionId);
+    this.evictEventAdapter(sessionId);
     try { adapter?.deleteSync(); }
     catch (error) { errors.push(t('会话事件历史清理失败：{{error}}', { error: String(error) })); }
     if (!adapter) {

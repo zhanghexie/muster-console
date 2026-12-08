@@ -17,6 +17,14 @@ PTY 生命周期、看板与读屏门控共用泛化 active 的 30 秒置信窗�
 
 sessions.setStatus 的 note 是给人看的胶囊；share.set 是给其他会话看的工作摘要。R5 后常驻清单即全部可用面：工具原生注册直调，复杂域经 X.run 单入口（无发现层）。
 
+## GUI 会话事件写入故障
+
+GUI 的事实日志收到实际写入错误后，宿主立即发布 `SessionMeta.eventWriteFault`。`sessions.observe` 看到 `lifecycle=blocked`、`activity=blocked`、`busy=false`、`activeTurnMs=null`，并返回错误原因、系统码、失败时待写字节、最近状态时间及恢复建议。原生进程的状态单独维护，确认资源退役前仍可为 running。已路由的 Worker 显示 `routing.reason=session-event-write`，保留原尝试账本，磁盘故障期间暂停首轮重投和切档。
+
+计时从首次写失败起算。持续 15 秒没有任何批次写通时，宿主结束原回合并请求现有连接的退役。这个窗口容纳 200 ms 到 6.4 s 的六次退避尝试，正常的长工具调用、静默引擎或尚未返回错误的慢写不启动计时。只要有一个批次写通，宿主取消计时，后续有新的实际失败才重新起算。短故障积压全部写通后恢复输入。已经收口的回合在旧资源退役后可显式续作。故障的首次边沿进入 `session_event_write_failed` 编排事件，不记作 Worker 心跳。
+
+收口取消该回合的交互，回退仍运行的工具卡，并保留已有转写。宿主在内存完成收口，写入通道恢复后再保存终态。进程和工作区资源仍归原连接的退役屏障，资源无法确认释放时显示错误并阻止工作树移交。写入恢复、快照和进程边界分别见 [事实日志](runtime-kernel.md#事实日志投影与范围读取)、[中断快照](session-model.md#7-中断快照与带上下文续作r12) 与 [GUI Worker](gui-worker-session.md#会话事件写入故障)。
+
 ## 内置事实与查询
 
 封闭种类：session.phase、session.note、session.activity、session.lifecycle、pipeline.verdict、git.dirty、git.commit、git.integrate。没有自由伪造内置事实的 API，也没有共享任务表事实。

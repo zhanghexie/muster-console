@@ -26,6 +26,7 @@ import { guiReplyLine } from '../../../shared/boardReplyPreview';
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
 import { assertGuiSessionAvailable } from '../sessionAvailability';
 import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation';
+import { clearEventWriteDeadline } from './eventWriteFault';
 
 const shutdowns = new WeakMap<HostCore, Promise<void>>();
 
@@ -251,6 +252,7 @@ export async function close(
     return;
   }
   entry.closed = true;
+  clearEventWriteDeadline(entry);
   entry.workerSwitchAbort?.abort();
   entry.queue = [];
   applyInjectQueueChange(host, entry);

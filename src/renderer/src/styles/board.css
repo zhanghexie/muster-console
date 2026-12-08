@@ -817,6 +817,8 @@
 .board-tone-error .board-card-state { background: var(--status-danger-bg); color: var(--status-danger-fg); }
 .board-tone-done .board-card-state { background: var(--status-success-bg); color: var(--status-success-fg); }
 .board-card-summary { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: 6px; color: var(--fg-secondary); }
+.board-card-failure { overflow-wrap: anywhere; }
+.board-card-failure strong { color: var(--status-danger-fg); }
 .board-card-summary .board-card-capsule:not(.error) { color: var(--fg-secondary); font-weight: 400; }
 .worker-delivery-report .confirm-modal { width: min(640px, calc(100% - 32px)); min-width: 0; }
 

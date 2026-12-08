@@ -2,6 +2,7 @@
 import type { GuiChatMessage } from './guiWorker';
 import type { ChatMessage, SessionMeta } from './types';
 import type { SessionShareEntry } from './runtimeFacts';
+import { sessionEventWriteGuidance, sessionEventWriteTitle } from './sessionEventWriteFault';
 
 export const OBSERVE_REPLY_CHARS = 6000;
 export const OBSERVE_TERMINAL_CHARS = 4000;
@@ -95,10 +96,14 @@ export function sessionObservation(s: SessionMeta, share?: SessionShareEntry, bu
     processStatus: s.status ?? null,
     runtimePresence: s.runtimePresence ?? null,
     launchError: typeof s.meta?.launchError === 'string' ? clipObservationText(s.meta.launchError, 1000).text : null,
+    ...(s.eventWriteFault ? { eventWriteFault: {
+      ...s.eventWriteFault, message: sessionEventWriteTitle(s.eventWriteFault.reason),
+      guidance: sessionEventWriteGuidance(s.eventWriteFault)
+    } } : {}),
     activity: s.activity?.kind ?? null, phase: s.phase?.value ?? null, busy,
     summary,
     // lastUsedAt includes UI navigation; observing must not manufacture work activity.
-    updatedAt: Math.max(s.createdAt, s.activity?.ts ?? 0, s.liveStatus?.ts ?? 0,
+    updatedAt: Math.max(s.createdAt, s.activity?.ts ?? 0, s.liveStatus?.ts ?? 0, s.eventWriteFault?.updatedAt ?? 0,
       s.phase?.ts ?? 0, share?.updatedAt ?? 0)
   };
 }

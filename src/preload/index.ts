@@ -297,6 +297,12 @@ const api = {
       session: SessionMeta;
       brief: string;
       sourceId: string;
+      messageStored?: boolean;
+      messageId?: string;
+      idempotencyKey?: string;
+      state?: 'awaiting-brief';
+      message?: string;
+      error?: string;
       injected?: boolean;
       queued?: boolean;
     }> => ipcRenderer.invoke('sessions:resumeInterrupted', id),

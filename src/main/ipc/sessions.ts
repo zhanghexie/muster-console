@@ -1,5 +1,5 @@
 import { desktopTurnGrants } from '../desktop/turnGrant';
-import { sendSessionMail } from '../messages/assignment';
+import { sendSessionMail, storeSessionRecoveryBrief } from '../messages/assignment';
 import { prepareComposerObjectReferences } from '../tasks/composerObjectReferences';
 import { isolationRecommendation } from '../sessions/isolationPolicy';
 import { app, ipcMain, Notification } from 'electron';
@@ -257,19 +257,8 @@ export function registerSessionIpc(ctx: AppContext): void {
   });
   handle('sessions:resumeInterrupted', async (_e, sessionId: string) => {
     const r = await ctx.sessions.resumeInterrupted(String(sessionId ?? '').trim());
-    try {
-      const delivery = (await sendSessionMail(ctx, {
-        sessionId: r.session.id,
-        text: r.brief
-      }));
-      return { ...r, messageStored: true, messageId: delivery.messageId };
-    } catch (err) {
-      return {
-        ...r,
-        messageStored: false,
-        error: localizeMailboxUserText(err instanceof Error ? err.message : String(err))
-      };
-    }
+    const delivery = await storeSessionRecoveryBrief(ctx, r.session.id, r.brief);
+    return { ...r, session: ctx.sessions.get(r.session.id) ?? r.session, ...delivery };
   });
   // T1.7：Git 页 diff 评论回注。统一先存信，由邮箱唤醒层提醒读信。
   handle('sessions:sendMessage', async (_event, args: { sessionId: string; text: string; idempotencyKey?: string }): Promise<SessionMessageIpcResult> => {

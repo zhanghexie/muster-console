@@ -27,6 +27,7 @@ export function acceptMessagingInput(host: HostCore, sessionId: string, input: M
       !isMessagingId(input.requestId) || text.length > 64 * 1024 || (!text && !input.images?.length)) {
     return { status: 'rejected' };
   }
+  if (session.eventWriteFault) return { status: 'retryable' };
   if (!host.openedSessionIds.has(sessionId)) return { status: 'retryable' };
   const entry = materializeForExecution(host, sessionId);
   if (entry.closed || entry.clearing || entry.forking || entry.workerSwitch || (!workbenchBound && entry.mode !== 'ask') ||

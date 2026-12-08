@@ -22,6 +22,7 @@ import { materializeForExecution, open } from './lifecycle';
 import { runOutsideAgentScope } from '../../agent/agentScope';
 import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation';
 import { parameterSnapshot } from './modelParameters';
+import { eventWriteBlockMessage } from './eventWriteFault';
 
 export type WorkerFailureBoundary = 'settled' | 'not-submitted' | 'unknown';
 
@@ -91,6 +92,8 @@ export function workerDeliveryPausedMessage(entry: SessionEntry, route: WorkerRo
 /** Explicit retry of a rejected first Core request. Keep the logical session and the failed reply. */
 export async function retryInitialWorkerDelivery(host: HostCore, sessionId: string): Promise<{ ok: true; sessionId: string; attempt: number; state: 'starting' }> {
   const session = host.ctx.sessions.get(sessionId);
+  const storageBlock = eventWriteBlockMessage(host, sessionId);
+  if (storageBlock) throw new Error(storageBlock);
   const route = session?.workerRouting;
   const attempt = route?.attempts.at(-1);
   if (!session || session.archived || session.hidden || session.runtime !== 'pi' || session.phase?.value === 'done' || route?.phase !== 'blocked' || !attempt) {
@@ -99,7 +102,8 @@ export async function retryInitialWorkerDelivery(host: HostCore, sessionId: stri
   assertTaskWorktreeOperationIdle(host.ctx.config, sessionId);
   open(host, session);
   const entry = materializeForExecution(host, sessionId);
-  const available = (): boolean => !entry.busy && !entry.pendingSends && !entry.closed && !entry.clearing && !entry.forking &&
+  const available = (): boolean => !host.ctx.sessions.get(sessionId)?.eventWriteFault &&
+    !entry.busy && !entry.pendingSends && !entry.closed && !entry.clearing && !entry.forking &&
     !entry.nativeDeliveryInFlight && !entry.activeWorkerHostTools && !entry.openWorkerNativeTools?.size;
   if (entry.workerSwitch || !available()) throw new Error('Worker is busy. Wait for the current operation to finish before retrying delivery.');
   const rejected = rejectedInitialDelivery(entry, route);

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SessionEventLog } from '../../src/main/runtimeKernel/sessionEventLog';
+import { classifySessionEventWriteError } from '../../src/main/runtimeKernel/sessionEventWriteError';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -24,6 +25,32 @@ function encodedBytes(envelope: ReturnType<typeof event>, seq: number): number {
 }
 
 describe('SessionEventLog', () => {
+  it.each([
+    ['darwin', { code: 'ENOSPC', errno: -28 }, 'disk-full'],
+    ['darwin', { code: 'EACCES', errno: -13 }, 'permission'],
+    ['darwin', { code: 'EROFS', errno: -30 }, 'read-only'],
+    ['darwin', { code: 'Unknown system error -69', errno: -69 }, 'quota'],
+    ['linux', { code: 'ENOSPC', errno: -28 }, 'disk-full'],
+    ['linux', { code: 'EACCES', errno: -13 }, 'permission'],
+    ['linux', { code: 'EROFS', errno: -30 }, 'read-only'],
+    ['linux', { code: 'EDQUOT', errno: -122 }, 'quota'],
+    ['linux', { code: 'UNKNOWN', errno: -122 }, 'quota'],
+    ['win32', { code: 'ENOSPC', errno: -4055 }, 'disk-full'],
+    ['win32', { errno: 112 }, 'disk-full'],
+    ['win32', { code: 112 }, 'disk-full'],
+    ['win32', { win32Code: 39 }, 'disk-full'],
+    ['win32', { code: 'EPERM', errno: -4048 }, 'permission'],
+    ['win32', { win32Code: 5 }, 'permission'],
+    ['win32', { code: 'EROFS', win32Code: 19 }, 'read-only'],
+    ['win32', { code: 'ERROR_DISK_QUOTA_EXCEEDED' }, 'quota'],
+    ['win32', { code: 'UNKNOWN', win32Code: 1295 }, 'quota'],
+    ['win32', { code: 'EIO' }, 'io']
+  ] as const)('classifies %s write errors (%j) through the cause chain', (platform, properties, reason) => {
+    const filesystemError = Object.assign(new Error('localized filesystem failure'), properties);
+    const wrapped = new Error('Cannot append', { cause: new Error('Flush failed', { cause: filesystemError }) });
+    expect(classifySessionEventWriteError(wrapped, platform).reason).toBe(reason);
+  });
+
   it('keeps accepted batches readable during async flush and replays a shared writer without duplicates', async () => {
     const root = createRoot(), log = new SessionEventLog(root, 'flush-race', { writeBehindMs: 60_000 });
     log.appendSync(event('flush-race', 'message', { text: 'first' }));

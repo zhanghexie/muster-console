@@ -46,7 +46,7 @@ Core 在同一次受管请求的 OpenAI Completions、Responses 和 Anthropic Me
 
 - 观测面（拉）：`sessions.observe` 的 routing 回执与 `routeAttempts` 保留所选模型、档位、尝试与故障原因，供人或调度主动诊断。可用时 `providerError` 提供 HTTP 状态、错误码与脱敏消息。全局看板卡片不展示模型路由摘要或尝试详情折叠块，状态与自由视图均聚焦任务和会话状态。读取到「交付不确定」不代表有人被叫醒。
 - `routing.candidateDiagnostics` 按声明候选顺序给出 `rank`、候选身份与 `skipped`／`failed`／`selected` 阶段，区分重复配置、冷却、模型或参数无效、目录不可确认、Harness 不可用、权限及工作流交付能力不兼容。详细说明使用宿主固定文案，不复制可能含凭据的外部错误。记录有界保留最近 192 项；`selected` 表示已通过启动校验并选择尝试启动，之后仍可能有启动失败记录。启动前所有候选耗尽时，错误正文也带逐候选摘要，并附结构化诊断；即使没有创建会话，工作流失败节点沿既有错误详情即可查看。配置保存与实际启动复用 `validateWorkerConfig`，启动仍重新核对当前目录。诊断不改变明确后继档、提交前切换或未知交付不重试的边界。
-- 唤醒面（推）：`blocked` 落库后由 `sessions.noteWorkerRoute` 发一条 `worker_route_blocked` 编排事件（去重键 = attempt），默认唤醒调度。
+- 唤醒面（推）：`blocked` 落库后由 `sessions.noteWorkerRoute` 发一条 `worker_route_blocked` 编排事件（去重键 = attempt），默认唤醒调度。GUI 会话日志写失败使用独立的 `session_event_write_failed`，`sessions.observe` 临时以 `session-event-write` 显示阻塞及存储建议，原路由尝试保留。
 
 关键区别：心跳/停滞守卫只覆盖 working/quiet，`idle`/`blocked` 本来就不在资格内，所以停在「交付不确定」既不会报停滞也不会刷心跳——不新增这条事件时只能靠人工巡检。不要把 blocked 当成停滞去放宽守卫，也不要靠 sleep 轮询兜底。事件去重、策略底线与测试见 [编排事件与调度唤醒](orchestrator-events.md#路由交付不确定worker_route_blocked)。
 

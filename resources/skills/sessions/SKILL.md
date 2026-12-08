@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.12
+x-muster-version: 0.1.36
 name: sessions
 description: Reference for host.sessions.create routing, session management, and host.mail.read pagination.
 ---
@@ -76,6 +76,8 @@ A `targetRef` is bound to the workspace source, expires when superseded, and mus
 `host.sessions.observe({ sessionId })` shows the provider's HTTP status, code and message in `routing.providerError` when available. A blocked Core Worker with `routing.retryInitialDelivery: true` can retry its original task in the same session. Correct the setting with `host.sessions.update({ sessionId, thinking: 'high' })`, then call `host.sessions.recover({ sessionId, retryInitialDelivery: true })`. This form is available to the scheduler in the Worker's workspace. It keeps the previous failure in `routeAttempts` and returns `state: 'starting'` when the new attempt is accepted. Mail saved during the block can wake the Worker when it is idle again. The old Token Plan GLM-5.4 error can also be recovered when the saved first reply contains the exact HTTP rejection and has no recorded progress.
 
 For `delivery-unknown`, inspect the last reply and existing tool results before any replay. A disconnect or unfinished tool call can leave work in progress. The ordinary `host.sessions.recover({ sessionId, select? })` uses an interruption snapshot to create a continuation session and transfer its worktree.
+
+For `eventWriteFault` in `host.sessions.observe`, follow its `guidance` to restore the affected storage. The host retries pending writes and captures an interruption snapshot when it ends the turn. Once the old engine is retired, ordinary `host.sessions.recover({ sessionId })` can create a continuation while the old log is still retrying. If recovery data cannot be saved, keep the app open, restore storage, and retry the same call. If the source already has a continuation, use the returned session reference. A receipt with `state: "awaiting-brief"` and `messageStored: false` includes the new `session.id`, the full `brief`, and an `idempotencyKey`. Use the same sender and call `host.mail.send({ to: session.id, text: brief, idempotencyKey })` to resend that brief. Inspect available history and the worktree before replaying instructions. When a session has no snapshot, the error gives the specific `host.sessions.interrupt` call to use before retrying.
 
 ## Reading session mail
 

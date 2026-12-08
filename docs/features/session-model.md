@@ -89,7 +89,13 @@ Catalog：`sessions.setModel({sessionId, providerId, modelId})`（两者都空=�
 
 **产品默认（保守）**：无按天 TTL（保留到续作消费或归档/删除）；启动**不**自动开续作会话；续作默认 `select=false` 不抢焦点。
 
-入口：右键「带上下文续作」/ Catalog `sessions.recoverInterrupted`（左栏悬浮「续作」按钮已删除，悬停会话行不再出现续作入口）。等价于同 cwd 另开会话 + 续作简报；若源会话有隔离 worktree，归属移交到新会话（源字段清空，避免双会话抢同一树、归档误删）。回归：`test/interrupt-snapshot.mjs`；UI：`test/unit/left-session-no-resume-hover.spec.tsx`。
+「带上下文续作」可从会话右键菜单、写入故障提示和 Catalog `sessions.recoverInterrupted` 发起，模型入口为 `host.sessions.recover`。它沿用同 cwd 创建续作会话和保存简报的流程。源会话有隔离工作树时，归属移交到新会话，保留目录和未提交文件，源会话的工作树字段清空。同一源会话的续作互斥。
+
+GUI 事实日志故障触发中断后，宿主在旧引擎退役时采集快照。快照先保留在内存。旧日志写通或调用 `recover` 时，注册表严格保存快照。显式 `recover` 核验续作会话自己的日志可写，再原子保存续作会话和工作树归属，最后发布会话并保存简报。旧日志单独故障时可直接续作，旧会话继续补写，并显示续作会话 ID。注册表或新日志仍不可写时保留源会话归属与快照，错误含系统码、会话 ID、存储处理建议与直接重试入口。成功移交后，同一源快照的后续调用返回现有续作会话引用，积压写通后仍可查到。
+
+如果会话和归属已经保存、邮箱简报保存失败，GUI 续作会话显示等待输入，工具返回 `state: "awaiting-brief"`、`messageStored: false`、新会话 ID、完整简报与 `idempotencyKey`。调用方可沿用同一发件身份，将简报和该键交给 `host.mail.send`。相同补发只落一封，邮件存好才按现有规则唤醒续作会话。
+
+上次异常退出未确认的写入和进程状态在重启后标为未知。调用方核对现有历史和残留进程后可显式续作。其他没有中断快照的会话会收到带具体 ID 的 `host.sessions.interrupt` 和 `host.sessions.recover` 调用指引。回归见 `test/interrupt-snapshot.mjs` 和 `test/gui-host-lifecycle.mjs`，桌面交互见 `test/unit/session-event-write-fault.spec.tsx`。
 
 ## 8. 切换工作区时的选中恢复（2026-09-16）
 

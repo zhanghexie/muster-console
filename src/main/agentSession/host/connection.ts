@@ -387,6 +387,8 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
     }
     try {
       assertLlmCurrent();
+      const storageFault = host.ctx.sessions.get(entry.sessionId)?.eventWriteFault;
+      if (storageFault) throw new Error(t('请先处理会话的存储错误。'));
       conn = await driver.connect({
         nativeConfig: nativeIntent,
         automaticPermissions: !configurePermissions,
@@ -451,7 +453,7 @@ async function prepareConnection(host: HostCore, entry: SessionEntry, requiredRe
       if (e instanceof ConnectionCleanupError) markRetirementFailure(host, entry.sessionId, e);
       throw e;
     }
-    if (entry.closed || entry.clearing) {
+    if (entry.closed || entry.clearing || entry.eventWriteCleanup) {
       // close/release 抢在 connect 落地前执行：这条迟到连接无人认领，就地回收，
       // 否则引擎子进程可能常驻泄漏
       try {

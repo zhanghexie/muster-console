@@ -47,6 +47,7 @@ import type { ComposerReplySuggestions } from '../../../shared/replySuggestions'
 import * as suggestions from './suggestions';
 import { captureSessionHarnessModelExpected, sameSessionHarnessModelExpected, type SessionHarnessModelExpected } from '../harnessModelIdentity';
 import { GuiWorkerAdapterRegistry } from '../guiWorkerAdapter';
+import { onEventWriteFailure } from './eventWriteFault';
 
 export class AgentSessionHost implements HostCore {
   get semanticRoot(): string { return this.userDataDir; }
@@ -81,7 +82,8 @@ export class AgentSessionHost implements HostCore {
       ...this.ctx.store.loadSessions().map(session => session.id),
       ...this.ctx.sessions.engineSweepRoster().map(session => session.id)
     ]);
-    this.store = new GuiSessionStore(opts.userDataDir, () => this.ctx.config.get().liveThinkingOnly !== false, startupLiveIds, ctx.sessionLogs);
+    this.store = new GuiSessionStore(opts.userDataDir, () => this.ctx.config.get().liveThinkingOnly !== false, startupLiveIds, ctx.sessionLogs,
+      (sessionId, failure) => onEventWriteFailure(this, sessionId, failure));
   }
 
   registerDriver(driver: GuiRuntimeDriver): void {
@@ -407,6 +409,14 @@ export class AgentSessionHost implements HostCore {
 
   async abort(sessionId: string, opts?: { holdQueue?: boolean }): Promise<void> {
     await messaging.abort(this, sessionId, opts);
+  }
+
+  async waitForEventWriteInterruption(sessionId: string): Promise<void> {
+    await this.entries.get(sessionId)?.eventWriteCleanup;
+  }
+
+  async prepareStorageRecovery(sessionId: string): Promise<void> {
+    await this.store.prepareStorageRecovery(sessionId);
   }
 
   /** GUI refresh：中止当前回合，并重置持久化用量（重开对话不当成旧占用） */

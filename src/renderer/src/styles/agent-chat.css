@@ -134,6 +134,28 @@
 }
 
 
+.chat-event-write-fault {
+  flex: 0 0 auto;
+  width: min(var(--chat-col-max), calc(100% - 2 * var(--composer-dock-inset)));
+  align-self: center;
+  margin-block: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--canvas-status-danger-border);
+  border-radius: var(--radius-chat-card);
+  color: var(--canvas-status-danger-fg);
+  font-size: var(--font-caption);
+  overflow-wrap: anywhere;
+}
+
+.chat-event-write-fault p {
+  margin: 4px 0 0;
+  color: var(--canvas-fg-primary);
+}
+
+.chat-event-write-fault button {
+  margin-top: 8px;
+}
+
 /* 历史面板和输入条取同一个会话容器的宽度，祖先的进场变换不影响对齐。 */
 :is(.agent-chat-composer-wrap, .chat-history-pos) {
   width: min(var(--chat-col-max, 760px), calc(100% - 2 * var(--chat-col-inset, 12px)));

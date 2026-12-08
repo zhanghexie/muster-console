@@ -24,6 +24,8 @@ import { noteForkResumeToken } from './forkDelivery';
 import { resolveApprovalInternal, resolveUserQuestionInternal } from './approvals';
 import { confirmWorkerAssignment, noteWorkerNativeEnd, noteWorkerNativeStart } from './workerRoute';
 import { classifyWorkerRuntimeFailure } from '../../tasks/workerRoutingPolicy';
+import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
+import { interruptForEventWriteFault } from './eventWriteFault';
 
 export function consumeEvents(host: HostCore, entry: SessionEntry, conn: GuiRuntimeConnection): void {
   void (async () => {
@@ -35,6 +37,14 @@ export function consumeEvents(host: HostCore, entry: SessionEntry, conn: GuiRunt
       }
     } catch (e) {
       if (!entry.closed && host.entries.get(entry.sessionId) === entry && entry.connection === conn) {
+        if (e instanceof SessionEventWriteBackpressure) {
+          // The live message already contains the delta that could not fit.
+          // Stop the producer before another event can overtake that suffix.
+          await Promise.resolve();
+          try { await interruptForEventWriteFault(host, entry); }
+          catch (error) { log(host, entry, 'error', String(error)); }
+          return;
+        }
         // Error handling may immediately dispatch a queued turn. Detach this
         // dead connection and register its cleanup before dispatch can start.
         retireConnection(host, entry);

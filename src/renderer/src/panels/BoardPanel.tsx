@@ -8,6 +8,7 @@ import { useSessionStore, useRuntimesStore, useUiStore, useWorkspaceStore } from
 import { useWorkspaceTransitSwitch } from '../workspaceTransit';
 import type { SessionMeta } from '../../../shared/types';
 import { currentWorkerDelivery } from '../../../shared/workerDelivery';
+import { sessionEventWriteGuidance, sessionEventWriteTitle } from '../../../shared/sessionEventWriteFault';
 import {
   boardStatusOfSession,
   isGlobalBoardSession,
@@ -412,15 +413,16 @@ export function BoardPanel({ onClose, onOpenWorkerSettings, active = true, workf
 const toFreeItem = useCallback(
     (s: SessionMeta, now: number): FreeCanvasItem => {
       const harness = sessionHarness(s, runtimeLabelOf(s.runtime));
+      const fault = s.eventWriteFault;
       return {
       id: s.id,
       name: s.name,
       runtimeLabel: harness?.name ?? runtimeLabelOf(s.runtime),
       harnessId: harness?.id,
       status: boardStatusOfSession(s, now),
-      liveLabel: s.liveStatus?.label,
-      liveKind: s.liveStatus?.kind,
-      liveSummary: s.liveStatus?.summary,
+      liveLabel: fault ? sessionEventWriteTitle(fault.reason) : s.liveStatus?.label,
+      liveKind: fault ? 'error' : s.liveStatus?.kind,
+      liveSummary: fault ? sessionEventWriteGuidance(fault) : s.liveStatus?.summary,
       branch: s.worktreeBranch,
       branchTitle: s.worktreePath,
       workspaceName: workspaceNameOf(s.workspaceId),
@@ -450,6 +452,7 @@ const renderCard = (item: CardItem): React.JSX.Element => {
     const gateRed = isDimensionGateRedSession(item.s);
     const harness = sessionHarness(item.s, runtimeLabelOf(item.s.runtime));
     const delivery = currentWorkerDelivery(item.s);
+    const fault = item.s.archived ? undefined : item.s.eventWriteFault;
     const isRenaming = !isFreeView && renaming?.id === item.s.id;
     return (
       <BoardCard
@@ -462,9 +465,10 @@ const renderCard = (item: CardItem): React.JSX.Element => {
         runtimeLabel={harness?.name ?? runtimeLabelOf(item.s.runtime)}
         harnessId={harness?.id}
         status={item.status}
-        liveLabel={item.s.liveStatus?.label}
-        liveKind={item.s.liveStatus?.kind}
-        liveSummary={item.s.liveStatus?.summary}
+        liveLabel={fault ? undefined : item.s.liveStatus?.label}
+        liveKind={fault ? 'error' : item.s.liveStatus?.kind}
+        liveSummary={fault ? sessionEventWriteGuidance(fault) : item.s.liveStatus?.summary}
+        failureTitle={fault ? sessionEventWriteTitle(fault.reason) : undefined}
         branch={item.s.worktreeBranch}
         branchTitle={item.s.worktreePath}
         orphanWorktree={!!item.s.meta?.orphanWorktree}

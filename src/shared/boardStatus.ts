@@ -145,6 +145,7 @@ export function boardZoneOf(status: BoardStatus): BoardZone {
 }
 
 export function boardStatusOfSession(s: SessionMeta, now: number = Date.now()): BoardStatus {
+  if (s.eventWriteFault && !s.archived) return 'error';
   return deriveBoardStatus({
     type: s.type,
     lifecycle: s.lifecycle,

@@ -224,6 +224,8 @@ export interface TaskDelegateResult {
 }
 
 export interface SessionMeta {
+  /** Host-side failure to write this GUI session's event log. */
+  eventWriteFault?: import('./sessionEventWriteFault').SessionEventWriteFault;
   /** Set only by the host's expert-friend creation path. */
   expertFriend?: import('./expertFriends').ExpertFriendProfile;
   /** A scheduler now owns replies addressed to the previous expert parent. */

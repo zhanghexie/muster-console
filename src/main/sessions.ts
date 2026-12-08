@@ -126,6 +126,8 @@ import { notifyDelegateSlotFreed } from './tasks/delegateQueue';
 import { turnChangesDir } from './turnChanges/runtime';
 import { purgeTurnChangesForSessions } from './turnChanges/cleanup';
 import { noteDimensionGateRed, noteWorkerRouteBlocked } from './orchestrator/events';
+import { canAttemptSessionEventWriteRecovery, sessionEventWriteGuidance, sessionEventWriteRemedy, type SessionEventWriteFault } from '../shared/sessionEventWriteFault';
+import { classifySessionEventWriteError } from './runtimeKernel/sessionEventWriteError';
 import { collectDimensionGates } from './dimensionGates/runner';
 import {
   dimensionGateBadgeLabel,
@@ -160,6 +162,12 @@ function capLaunchError(msg: string): string {
   return `${msg.slice(0, MAX_LAUNCH_ERROR_CHARS)}${t('…（省略 {{n}} 字符）', { n: msg.length - MAX_LAUNCH_ERROR_CHARS })}`;
 }
 
+function storageRecoveryError(id: string, error: unknown): Error {
+  const { reason, code } = classifySessionEventWriteError(error);
+  return new Error(t('无法保存会话 {{id}} 的续作数据（{{code}}）。{{remedy}} 请保持应用打开，恢复存储后再次点击「带上下文续作」，或调用 host.sessions.recover({sessionId: "{{id}}"})。',
+    { id, code, remedy: sessionEventWriteRemedy(reason) }), { cause: error });
+}
+
 /** CreateTerminalOptions 拆至 sessions/createTerminal.ts；原路径 re-export 保持对外 import 不变 */
 export type { CreateTerminalOptions } from './sessions/createTerminal';
 
@@ -186,6 +194,8 @@ export interface ChatSessionBridge {
    * 必须可 await——删 worktree 前要等 GUI 子进程释放目录锁（见 releaseThenCleanup）。
    */
   release(id: string): void | Promise<void>;
+  waitForEventWriteInterruption?(id: string): Promise<void>;
+  prepareStorageRecovery?(id: string): Promise<void>;
   nativeHistory?(s: Readonly<SessionMeta>): import('./agentSession/types').GuiRuntimeDriver['nativeHistory'];
 }
 
@@ -203,6 +213,7 @@ export class SessionsService {
   private sessions: SessionMeta[];
   private archiveCleanupPending = new Set<string>();
   private deletingSessions = new Set<string>();
+  private recoveringInterruptions = new Set<string>();
   private beforeArchiveGuards?: Set<(sessions: readonly ArchiveGuardTarget[]) => void>;
 
   /** Synchronous safety preflight; a failure leaves the archive batch unchanged. */
@@ -1248,6 +1259,10 @@ export class SessionsService {
     delete s.queuedInjects;
     delete s.runtimePresence;
     delete s.lastOutputAt;
+    if (s.eventWriteFault) {
+      s.eventWriteFault = { ...s.eventWriteFault, cleanup: s.eventWriteFault.cleanup === 'released' ? 'released' : 'unknown',
+        storage: s.eventWriteFault.storage === 'pending' ? 'unknown' : s.eventWriteFault.storage };
+    }
     // 执行事实只对当前宿主生命周期有效，不能从磁盘恢复未结束的工具计数。
     if (s.activity) s.activity = { kind: s.activity.kind, event: s.activity.event, ts: s.activity.ts };
     const defaultRuntime = this.config.get().defaultRuntime;
@@ -1713,6 +1728,13 @@ export class SessionsService {
     // 归档 / lifecycle=exited / 行上 status=exited 必须露出来——否则 get() 投影
     // 把已结束 GUI 会话盖成 running，sessions.message 会误走 delivered 并 open 复活。
     if (this.isChatRuntime(s.runtime)) {
+      const fault = s.eventWriteFault;
+      if (fault && !s.archived) return {
+        ...base,
+        lifecycle: 'blocked',
+        activity: { kind: 'blocked', event: 'gui-event-write-failed', ts: fault.updatedAt },
+        runtimePresence: s.status === 'idle' ? 'dormant' : s.status === 'exited' ? 'exited' : s.status === 'starting' ? 'starting' : 'running'
+      };
       if (s.archived || s.lifecycle === 'exited' || s.status === 'exited') {
         return { ...base, status: 'exited' as const, runtimePresence: 'exited' };
       }
@@ -2160,10 +2182,38 @@ export class SessionsService {
   }
 
   /** Persist the same recovery snapshot before a host-managed interruption. */
-  async captureManagedInterruptSnapshot(id: string, now = Date.now(), progress?: string) {
+  async captureManagedInterruptSnapshot(id: string, now = Date.now(), progress?: string, mode?: 'storage-fault' | 'storage-recovery') {
     const s = this.sessions.find(item => item.id === id);
     if (!s || s.archived || s.type !== 'terminal' || s.launchKind === 'shell') throw new Error(t('目标不是可中断的受管会话'));
     const identity = JSON.stringify([s.cwd, s.runtime, s.externalSessionId, s.worktreePath, s.worktreeGroups]);
+    const validate = () => {
+      if (!this.sessions.includes(s) || s.archived || JSON.stringify([s.cwd, s.runtime, s.externalSessionId, s.worktreePath, s.worktreeGroups]) !== identity)
+        throw new Error(t('捕获快照期间会话已变化，未发送中断'));
+    };
+    const record = async (captured: NonNullable<SessionMeta['interruptSnapshot']>) => {
+      validate();
+      const snapshot = mode ? s.interruptSnapshot ?? captured : captured;
+      if (!mode) {
+        s.interruptSnapshot = snapshot;
+        this.persist();
+      } else if (!s.eventWriteFault || !canAttemptSessionEventWriteRecovery(s.eventWriteFault)) {
+        throw new Error(t('捕获快照期间会话已变化，未发送中断'));
+      } else {
+        // Keep the snapshot in memory even when the registry itself cannot
+        // commit. Explicit recovery verifies that independent writer first.
+        s.interruptSnapshot = snapshot;
+        if (mode === 'storage-recovery' || s.eventWriteFault.storage !== 'pending') {
+          await this.persister.flushStrict(() => {
+            validate();
+            if (s.interruptSnapshot !== snapshot || !s.eventWriteFault || !canAttemptSessionEventWriteRecovery(s.eventWriteFault))
+              throw new Error(t('捕获快照期间会话已变化，未发送中断'));
+          });
+        }
+      }
+      this.broadcast();
+      return { snapshot, brief: formatResumeBrief({ sessionName: s.name, snapshot }) };
+    };
+    if (mode && s.interruptSnapshot) return record(s.interruptSnapshot);
     const groups = s.worktreeGroups?.groups;
     const roots = groups ? groups.flatMap(group => [group.path, ...group.repos.map(repo => path.join(group.path, repo.path))])
       : [s.worktreePath || s.cwd].filter((folder): folder is string => !!folder);
@@ -2175,14 +2225,8 @@ export class SessionsService {
       uncommitted.push(...files.map(file => roots.length > 1 ? `${root}: ${file}` : file));
       if (files.length) worktreeClean = false;
     }
-    if (!this.sessions.includes(s) || s.archived || JSON.stringify([s.cwd, s.runtime, s.externalSessionId, s.worktreePath, s.worktreeGroups]) !== identity)
-      throw new Error(t('捕获快照期间会话已变化，未发送中断'));
-    const snapshot = buildInterruptSnapshot({ session: s, now, uncommitted, worktreeClean,
-      worktreeStatusUnknown, progress, reason: 'preemption' });
-    s.interruptSnapshot = snapshot;
-    this.persist();
-    this.broadcast();
-    return { snapshot, brief: formatResumeBrief({ sessionName: s.name, snapshot }) };
+    return record(buildInterruptSnapshot({ session: s, now, uncommitted, worktreeClean,
+      worktreeStatusUnknown, progress, reason: 'preemption' }));
   }
 
   /**
@@ -2193,12 +2237,37 @@ export class SessionsService {
     sourceId: string,
     opts?: { activate?: boolean }
   ): Promise<{ session: SessionMeta; brief: string; sourceId: string }> {
+    if (this.recoveringInterruptions.has(sourceId)) throw new Error(t('会话 {{id}} 正在续作，请稍候。', { id: sourceId }));
+    this.recoveringInterruptions.add(sourceId);
+    try { return await this.resumeInterruptedOnce(sourceId, opts); }
+    finally { this.recoveringInterruptions.delete(sourceId); }
+  }
+
+  private async resumeInterruptedOnce(
+    sourceId: string,
+    opts?: { activate?: boolean }
+  ): Promise<{ session: SessionMeta; brief: string; sourceId: string }> {
     const src = this.sessions.find((x) => x.id === sourceId);
     if (!src) throw new Error(t('会话不存在: {{id}}', { id: sourceId }));
+    const priorContinuation = src.meta?.eventWriteRecoveredTo;
+    if (priorContinuation && (!src.interruptSnapshot || src.eventWriteFault?.resumedTo))
+      throw new Error(t('会话 {{source}} 已续作到会话 {{id}}。', { source: sourceId, id: priorContinuation }));
+    if (src.eventWriteFault?.cleanup === 'released') {
+      await this.chatBridge?.waitForEventWriteInterruption?.(sourceId);
+    }
+    const fault = src.eventWriteFault;
+    if (fault && !canAttemptSessionEventWriteRecovery(fault)) {
+      throw new Error(t('会话 {{id}} 暂不能续作。{{guidance}}', { id: sourceId, guidance: sessionEventWriteGuidance(fault) }));
+    }
     assertTaskWorktreeOperationIdle(this.config, sourceId);
-    const worktreeOwner = usesTaskWorktreeLifecycle(src) ? taskWorktreeOwnership(src) : undefined;
+    const worktreeOwner = fault || usesTaskWorktreeLifecycle(src) ? taskWorktreeOwnership(src) : undefined;
+    if (fault) {
+      try { await this.captureManagedInterruptSnapshot(sourceId, Date.now(), undefined, 'storage-recovery'); }
+      catch (error) { throw storageRecoveryError(sourceId, error); }
+      assertTaskWorktreeOperationIdle(this.config, sourceId);
+    }
     const snap = src.interruptSnapshot;
-    if (!snap) throw new Error(t('该会话没有中断快照'));
+    if (!snap) throw new Error(t('会话 {{id}} 尚未生成中断快照。请先调用 host.sessions.interrupt({sessionId: "{{id}}"})，再调用 host.sessions.recover({sessionId: "{{id}}"})。', { id: sourceId }));
     if (src.type !== 'terminal' || src.launchKind === 'shell') {
       throw new Error(t('不是可续作的工作会话: {{id}}', { id: sourceId }));
     }
@@ -2206,6 +2275,12 @@ export class SessionsService {
     // 不回退到 snap.worktreePath：worktreePath 被清空只发生在树已删除/丢失之后，
     // 快照里的路径必指向不存在（或宿主已不再跟踪）的目录，续作只认会话现存的树。
     const cwd = src.cwd || src.worktreePath;
+    const prepareGuiSession = fault ? async (session: SessionMeta) => {
+      const bridge = this.chatBridge;
+      if (!bridge?.prepareStorageRecovery) throw new Error(t('GUI 会话宿主未就绪，无法预检'));
+      try { await bridge.prepareStorageRecovery(session.id); }
+      catch (error) { throw storageRecoveryError(sourceId, error); }
+    } : undefined;
     const created = await this.createTerminal({
       name: t('{{name}} · 续作', { name: src.name }),
       runtime: src.runtime,
@@ -2215,31 +2290,76 @@ export class SessionsService {
       configurePermissions: src.configurePermissions,
       cliLaunchOptions: src.cliLaunchOptions ? { ...src.cliLaunchOptions } : undefined,
       isolate: false,
-      activate,
+      // Publish a storage-fault continuation only after its own log and
+      // the ownership transfer have committed.
+      ...(fault ? { hidden: true, activate: false, prepareGuiSession } : { activate }),
       inheritSourceGuiConfig: this.isChatRuntime(src.runtime)
     });
     const dst = this.sessions.find((x) => x.id === created.id);
     if (!dst) throw new Error(t('续作会话创建失败'));
-    try {
+    const validateHandoff = () => {
       assertTaskWorktreeOperationIdle(this.config, sourceId);
       if (!this.sessions.includes(src) || (worktreeOwner && taskWorktreeOwnership(src) !== worktreeOwner)) throw new Error('worktree task ownership changed during continuation');
+      if (src.eventWriteFault && (!fault || !canAttemptSessionEventWriteRecovery(src.eventWriteFault)))
+        throw new Error(t('会话 {{id}} 暂不能续作。{{guidance}}', { id: sourceId, guidance: sessionEventWriteGuidance(src.eventWriteFault) }));
+      if (fault && (src.archived || src.interruptSnapshot !== snap || !this.sessions.includes(dst) || dst.archived || !dst.hidden))
+        throw new Error(t('续作期间会话已变化'));
+      if (fault && dst.meta?.launchError) throw new Error(dst.meta.launchError);
+    };
+    const handoff = (source: SessionMeta, target: SessionMeta, rows: SessionMeta[], now: number) => {
+      if (source.worktreePath) {
+        transferSessionWorktrees(source, target);
+        for (const row of rows) {
+          if (row.worktreeGroups?.borrowedFrom === source.id) row.worktreeGroups = { ...row.worktreeGroups, borrowedFrom: target.id };
+        }
+      }
+      target.meta = { ...target.meta, resumedFrom: source.id };
+      delete source.interruptSnapshot;
+      if (fault) source.meta = { ...source.meta, eventWriteRecoveredTo: target.id };
+      if (source.eventWriteFault && source.eventWriteFault.storage !== 'saved') {
+        source.eventWriteFault = { ...source.eventWriteFault, resumedTo: target.id, updatedAt: now };
+      } else delete source.eventWriteFault;
+    };
+    try {
+      validateHandoff();
+      const now = Date.now();
+      if (fault) {
+        try {
+          await this.persister.flushStrict(validateHandoff, rows => {
+            const nextSource = { ...src };
+            const nextTarget = { ...dst, hidden: undefined };
+            const nextRows = rows.map(row => row === src ? nextSource : row.worktreeGroups?.borrowedFrom === src.id ? { ...row } : row);
+            handoff(nextSource, nextTarget, nextRows, now);
+            return [...nextRows, nextTarget];
+          }, () => {
+            handoff(src, dst, this.sessions, now);
+            delete dst.hidden;
+          });
+        } catch (error) {
+          validateHandoff();
+          throw storageRecoveryError(sourceId, error);
+        }
+      } else {
+        handoff(src, dst, this.sessions, now);
+        this.persist();
+      }
     } catch (error) {
       // session-model F-01：createTerminal 之后的归属复核失败时，回收本次创建的
       // 空壳续作会话（无简报、未接管快照），否则左栏遗留需手动归档+删除的孤儿行。
       try {
+        // The unpublished continuation may have borrowed path metadata.
+        // The failed handoff leaves the real tree owned by the source.
+        if (fault) clearSessionWorktreeMetadata(dst);
         this.close(dst.id, { allowUnarchived: true });
       } catch (closeErr) {
         console.error('[sessions] 续作归属复核失败后回收空壳会话失败', dst.id, closeErr);
       }
       throw error;
     }
-    if (src.worktreePath) {
-      transferSessionWorktrees(src, dst);
-      for (const borrower of this.sessions) if (borrower.worktreeGroups?.borrowedFrom === src.id) borrower.worktreeGroups.borrowedFrom = dst.id;
+    if (fault) {
+      this.applySelectDisplay(dst, activate);
+      this.usageStats?.recordSessionCreated('agent', dst.runtime);
     }
-    dst.meta = { ...(dst.meta ?? {}), resumedFrom: src.id };
-    delete src.interruptSnapshot;
-    this.persist();
     this.broadcast();
     const brief = formatResumeBrief({ sessionName: src.name, snapshot: snap });
     return { session: this.get(dst.id)!, brief, sourceId: src.id };
@@ -3173,6 +3293,7 @@ export class SessionsService {
       delete s.activity;
       delete s.firstSignalAt;
     }
+    if (kind === 'active' && event?.startsWith('gui-') && s.status === 'idle' && !s.eventWriteFault) s.status = 'running';
     if (s.firstSignalAt === undefined) {
       s.firstSignalAt = Date.now();
     }
@@ -3213,6 +3334,22 @@ export class SessionsService {
       next: boardStatusOfSession(s),
       source: 'hook'
     });
+  }
+
+  setGuiEventWriteFault(id: string, fault: SessionEventWriteFault | undefined, engineStopped = false): void {
+    const s = this.peek(id);
+    if (!s) return;
+    if (fault) s.eventWriteFault = fault;
+    else delete s.eventWriteFault;
+    if (engineStopped && !s.archived) {
+      s.status = 'idle';
+      s.activity = { kind: 'idle', event: 'gui-turn-end', ts: Date.now() };
+      this.applyLifecycle(s, 'idle', { notify: false, deferPublish: true });
+    }
+    if (!s.hidden) {
+      this.persist();
+      this.broadcast();
+    }
   }
 
   /**

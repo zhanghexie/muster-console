@@ -34,6 +34,7 @@ import { MAX_QUEUE } from './internal';
 import { applyInjectQueueChange, getDriver, log, persistEntry, push, syncEntry } from './base';
 import { pushContext } from './usage';
 import { stampCompactionTokens } from './events';
+import { eventWriteBlockMessage, interruptForEventWriteFault } from './eventWriteFault';
 import { resolveApprovalInternal, resolveUserQuestionInternal } from './approvals';
 import { rejectImagesForSessionModel } from './usage';
 import { isMessagingUserMessageId, MESSAGING_SESSION_OWNER } from '../../messaging/sessionAuthority';
@@ -127,6 +128,8 @@ async function sendInner(
    * 空闲开新回合/忙时 steer/steer 失败入队，三种路径都不产生 GuiChatMessage。
    */
   const messagingSession = host.ctx.sessions.get(sessionId);
+  const storageBlock = eventWriteBlockMessage(host, sessionId);
+  if (storageBlock) return { ok: false, error: opts?.requireIdle ? 'busy' : storageBlock };
   const unavailable = expertConversationUnavailable(messagingSession);
   if (unavailable) return { ok: false, error: unavailable };
   if (opts?.workflowAssistantMessageId && (!opts.requireIdle || !opts.workerTask || !opts.fromInject ||
@@ -251,6 +254,8 @@ async function sendInner(
       alreadyInjected: skillTurnBook().injectedOf(entry.sessionId)
     });
     const steerText = skillPrep.text;
+    const storageBlock = eventWriteBlockMessage(host, sessionId);
+    if (storageBlock) return { ok: false, error: storageBlock };
     if (messagingSession?.expertFriend) {
       const unavailable = expertConversationUnavailable(host.ctx.sessions.get(sessionId));
       if (unavailable) return { ok: false, error: unavailable };
@@ -403,6 +408,8 @@ async function sendInner(
  * 插回原位。
  */
 export function retry(host: HostCore, sessionId: string, messageId?: string): { ok: boolean; error?: string } {
+  const storageBlock = eventWriteBlockMessage(host, sessionId);
+  if (storageBlock) return { ok: false, error: storageBlock };
   const unavailable = expertConversationUnavailable(host.ctx.sessions.get(sessionId));
   if (unavailable) return { ok: false, error: unavailable };
   const entry = materializeForExecution(host,sessionId);
@@ -536,6 +543,10 @@ export function recallAborted(
 export async function abort(host: HostCore, sessionId: string, opts?: { holdQueue?: boolean }): Promise<void> {
   const entry = host.entries.get(sessionId);
   if (!entry || entry.closed) return;
+  if (eventWriteBlockMessage(host, sessionId)) {
+    await interruptForEventWriteFault(host, entry);
+    return;
+  }
   cancelWorkerHandoff(host, entry);
   if (!entry.busy) return;
   if (entry.abortPreparing) {
@@ -623,6 +634,8 @@ export async function compactSession(
   instructions?: string,
   resume = false
 ): Promise<GuiCompactResult> {
+  const storageBlock = eventWriteBlockMessage(host, sessionId);
+  if (storageBlock) return { ok: false, error: storageBlock };
   let entry = host.entries.get(sessionId);
   const session = resume ? host.ctx.sessions.get(sessionId) : undefined;
   if (session && !getChatCapabilities(session.runtime ?? '').manualCompact) {

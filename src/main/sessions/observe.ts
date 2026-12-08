@@ -81,7 +81,7 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   if (scheduler) return schedulerSnapshot(true);
   const snapshot = (s: NonNullable<typeof target>, includeRoutingDiagnostics = false) => {
     const chat = ctx.sessions.isChatRuntime(s.runtime ?? '');
-    const busy = s.archived || s.runtimePresence === 'dormant' || s.lifecycle === 'exited' ? false : chat
+    const busy = s.eventWriteFault || s.archived || s.runtimePresence === 'dormant' || s.lifecycle === 'exited' ? false : chat
       ? ctx.agentSessions?.isBusy(s.id) ?? null
       : s.lifecycle === 'working' ? true : s.lifecycle === 'idle' ? false : null;
     const turnStartedAt = chat
@@ -98,7 +98,10 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
       ...(meta?.workflowRoleId ? { roleId: meta.workflowRoleId } : {}),
       ...(meta?.workflowAttemptId ? { attemptId: meta.workflowAttemptId } : {})
     } : undefined;
-    const routing = s.workerRouting ? workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) : subagentLaunchReceipt(s, chat);
+    const workerRouting = s.workerRouting ? workerRouteReceipt(s.workerRouting, includeRoutingDiagnostics) : undefined;
+    const routing = workerRouting && s.eventWriteFault
+      ? { ...workerRouting, state: 'blocked', reason: 'session-event-write', retryInitialDelivery: undefined }
+      : workerRouting ?? subagentLaunchReceipt(s, chat);
     const expert = s.expertFriend;
     return { ...sessionObservation(s, ctx.awareness?.getShare(s.id), busy),
       ...(expert ? { expertFriend: { state: expert.state }, archived: expert.state === 'archived' } : {}),
@@ -121,7 +124,7 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
     })), routeAttemptCount: target.workerRouting.attempts.length } : {}) };
     if (ctx.sessions.isChatRuntime(target.runtime ?? '')) {
       const detail = ctx.agentSessions?.observe(target.id);
-      return { ...base, ...(detail ? { busy: detail.busy,
+      return { ...base, ...(detail ? { busy: target.eventWriteFault ? false : detail.busy,
         updatedAt: Math.max(base.updatedAt, detail.updatedAt) } : {}),
         transcript: detail ? 'structured' : 'unavailable', lastReply: detail?.lastReply ?? null,
         retry: detail?.retry ?? null };

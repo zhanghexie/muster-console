@@ -17,6 +17,8 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { codexWorktreeFixture, fixtureGit } from './helpers/codex-worktree.mjs';
+import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
+import { ownMailboxWakes } from './helpers/mailbox-fixture.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 fs.mkdirSync(path.join(root, '.tmp'), { recursive: true });
@@ -384,6 +386,418 @@ function makeHost(tmp, extraConfig = {}) {
   const ctx = makeCtx(tmp, extraConfig);
   const host = new AgentSessionHost(ctx, { userDataDir: tmp });
   return { host, ctx };
+}
+
+async function testSessionEventWriteFault(check) {
+  await using fixture = createTemporaryFixture('gui-event-write-fault-');
+  const tmp = fixture.path;
+  const { SessionsService } = require(path.join(root, 'src/main/sessions.ts'));
+  const { observeSessions } = require(path.join(root, 'src/main/sessions/observe.ts'));
+  const { OrchestratorEventPump, bindOrchestratorEventPump } = require(path.join(root, 'src/main/orchestrator/events.ts'));
+  const { FileSessionManager } = require(path.join(root, 'src/main/runtimeKernel/sessionManager.ts'));
+  const { SessionEventLog } = require(path.join(root, 'src/main/runtimeKernel/sessionEventLog.ts'));
+  const { boardStatusOfSession } = require(path.join(root, 'src/shared/boardStatus.ts'));
+  const { formatResumeBrief } = require(path.join(root, 'src/shared/interruptSnapshot.ts'));
+  const { attachMailboxWakes } = require(path.join(root, 'src/main/messages/wake.ts'));
+  const { readAgentLedgerFor } = require(path.join(root, 'src/main/messages/deliver.ts'));
+  const { readAgentMessageBody, resetMessageStoreChainsForTest, setAgentMessagesUserDataDir } = require(path.join(root, 'src/main/metaAgent/messageStore.ts'));
+  const { PersistQueue } = require(path.join(root, 'src/main/persistQueue.ts'));
+  const usesWorktree = ['recover', 'full-volume', 'continuation-storage', 'brief-mail', 'interrupt'].includes(check);
+  const repository = usesWorktree ? path.join(tmp, 'repo') : tmp;
+  const taskWorktree = path.join(tmp, 'task-tree');
+  const worktree = usesWorktree ? codexWorktreeFixture(repository, taskWorktree, 'root') : {};
+  const dirtyFile = path.join(taskWorktree, 'src', 'baseline.txt');
+  if (usesWorktree) {
+    fs.writeFileSync(dirtyFile, 'uncommitted task edits');
+    fs.writeFileSync(path.join(taskWorktree, 'untracked.txt'), 'untracked evidence');
+  }
+  const workspace = { id: 'write-fault-fixture', path: repository, roots: [{ id: 'root', path: repository }] };
+  const source = { id: 'event-fault', name: 'Codex write failure', type: 'terminal', runtime: 'codex-gui',
+    launchKind: 'agent', workspaceId: workspace.id, cwd: repository, createdAt: Date.now() - 1000, orchestrated: true, ...worktree };
+  const ctx = makeCtx(tmp, { workspaces: [workspace], activeWorkspaceId: workspace.id, defaultRuntime: source.runtime });
+  const published = [];
+  ctx.getWindow = () => ({ webContents: { send: (channel, value) => published.push([channel, structuredClone(value)]) } });
+  ctx.pty = { isRunning: () => false, getStatus: () => 'idle' };
+  ctx.workspaces = { list: () => [workspace] };
+  ctx.resolveBubbleWorkspaceId = () => workspace.id;
+  const registry = new PersistQueue(tmp);
+  const registryFile = path.join(tmp, 'sessions.json');
+  fs.writeFileSync(registryFile, JSON.stringify([source]));
+  const readSaved = () => JSON.parse(fs.readFileSync(registryFile, 'utf8'));
+  fixture.defer(() => registry.flush());
+  ctx.store = {
+    loadSessions: readSaved, saveSessions: rows => registry.write('sessions.json', rows),
+    saveSessionsStrict: (getRows, commit) => registry.writeStrict('sessions.json', getRows, commit, { coexist: true }),
+    loadEndedSessionRefs: () => [], saveEndedSessionRefs() {}
+  };
+  const { GitService } = require(path.join(root, 'src/main/git/service.ts'));
+  ctx.sessions = new SessionsService(ctx.store, ctx.pty, ctx.config, ctx.getWindow, { push() {} }, { report() {}, clearSession() {} },
+    { get: id => ({ id, surface: 'chat', enabled: true }) }, usesWorktree ? new GitService(ctx.config) : undefined);
+  ctx.sessions.bindAgentSessions({ probeRuntime: async () => ({ status: 'available' }) });
+  fixture.defer(() => ctx.sessions.stopMonitoring());
+  fixture.defer(() => ctx.sessions.cancelPersist());
+  const originalAppend = fs.promises.appendFile;
+  const originalOpenSync = fs.openSync;
+  const originalWrite = fs.promises.writeFile;
+  const originalWriteSync = fs.writeFileSync;
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const guiRoot = path.join(tmp, 'agent-session-events');
+  const eventFile = path.join(guiRoot, `${source.id}.ndjson`);
+  const manager = new FileSessionManager(path.join(tmp, 'session-logs'), { gui: guiRoot });
+  const limitedWriter = check === 'overflow' ? new SessionEventLog(guiRoot, source.id, {
+    maxPendingBytes: 4096, retainDuringWriteFailure: true
+  }) : undefined;
+  ctx.sessionLogs = limitedWriter ? {
+    openSync: (ns, id) => ns === 'gui' && id === source.id ? limitedWriter : manager.openSync(ns, id),
+    release: async (id, ns) => ns === 'gui' && id === source.id ? limitedWriter.flush('release') : manager.release(id, ns)
+  } : manager;
+  const writer = ctx.sessionLogs.openSync('gui', source.id);
+  fixture.defer(() => manager.dispose());
+  const host = ctx.agentSessions = new AgentSessionHost(ctx, { userDataDir: tmp });
+  ctx.sessions.setChatSessionBridge({ open: session => host.open(session), close: (id, opts) => host.close(id, opts),
+    waitForEventWriteInterruption: id => host.waitForEventWriteInterruption(id),
+    prepareStorageRecovery: id => host.prepareStorageRecovery(id) });
+  const { driver, state } = makeFakeDriver(source.runtime);
+  host.registerDriver(driver);
+  fixture.defer(() => host.closeAll());
+  let releaseClose;
+  const closeGate = new Promise(resolve => { releaseClose = resolve; });
+  fixture.defer(() => releaseClose());
+  let pendingDeadline;
+  let failures = 0;
+  let writeDiagnostics = 0;
+  const originalConsoleError = console.error;
+  console.error = (message, ...args) => {
+    if (message === '[runtime-kernel] session event flush failed:' && args[0]?.sessionId === source.id) writeDiagnostics++;
+    originalConsoleError(message, ...args);
+  };
+  let blockWrite, releaseWrite;
+  let writesToPass = 0;
+  const err = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC', errno: -28 });
+  let exhaust = false;
+  let registryUnavailable, registryHandoffUnavailable, continuationUnavailable, mailboxUnavailable;
+  fs.openSync = (file, flags, mode) => {
+    if (mailboxUnavailable && flags === 'wx' && String(file).startsWith(`${path.join(tmp, 'agent-messages')}${path.sep}`)) throw err;
+    return originalOpenSync(file, flags, mode);
+  };
+  const rejectRegistry = (file, data) => {
+    if (String(file).startsWith(`${registryFile}.`) &&
+        (registryUnavailable || (registryHandoffUnavailable && String(data).includes('"resumedFrom"')))) throw err;
+  };
+  fs.writeFileSync = (file, data, options) => {
+    rejectRegistry(file, data);
+    return originalWriteSync(file, data, options);
+  };
+  fs.promises.writeFile = async (file, data, options) => {
+    rejectRegistry(file, data);
+    return originalWrite(file, data, options);
+  };
+  fs.promises.appendFile = async (file, data, options) => {
+    if (continuationUnavailable && String(file).startsWith(`${guiRoot}${path.sep}`) && String(file) !== eventFile)
+      throw Object.assign(new Error('EROFS: read-only continuation log'), { code: 'EROFS' });
+    if (String(file) === eventFile && blockWrite && writesToPass-- <= 0) {
+      blockWrite = false;
+      await new Promise(resolve => { releaseWrite = resolve; });
+    }
+    if (String(file) !== eventFile || !exhaust) return originalAppend(file, data, options);
+    if (++failures === 1) await originalAppend(file, Buffer.from(data).subarray(0, 19));
+    throw err;
+  };
+  globalThis.setTimeout = (callback, delay, ...args) => {
+    if (delay !== 15_000) return originalSetTimeout(callback, delay, ...args);
+    assert.equal(pendingDeadline, undefined, 'one stall deadline per storage incident');
+    pendingDeadline = { fire: callback, unref() {} };
+    return pendingDeadline;
+  };
+  globalThis.clearTimeout = handle => {
+    if (handle && handle === pendingDeadline) pendingDeadline = undefined;
+    else originalClearTimeout(handle);
+  };
+  fixture.defer(() => {
+    fs.promises.appendFile = originalAppend;
+    fs.openSync = originalOpenSync;
+    fs.promises.writeFile = originalWrite;
+    fs.writeFileSync = originalWriteSync;
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+    console.error = originalConsoleError;
+    releaseWrite?.();
+  });
+  const pump = new OrchestratorEventPump({ ctx, setTimeout: () => 0, clearTimeout() {},
+    policyFor: () => ({ version: 1, timing: {}, guards: {},
+      rules: [{ id: 'mute', match: { kind: 'session_event_write_failed' }, action: 'mute' }] }) });
+  bindOrchestratorEventPump(pump);
+  fixture.defer(async () => { bindOrchestratorEventPump(null); await pump.shutdown(); });
+  ctx.orchestrator = { isBusy: () => false, send: async (_text, _ws, _images, options) => options.onSkipped(), onEvent: () => () => {} };
+  fixture.defer(() => resetMessageStoreChainsForTest());
+  const previousMailboxRoot = globalThis.__musterMessageStoreUserDataDir;
+  setAgentMessagesUserDataDir(tmp);
+  fixture.defer(() => { globalThis.__musterMessageStoreUserDataDir = previousMailboxRoot; });
+  {
+    const stopWakes = ownMailboxWakes(fixture, ctx, attachMailboxWakes);
+    try {
+      host.open(ctx.sessions.get(source.id));
+      assert.equal((await host.send(source.id, 'run a long terminal command')).ok, true);
+      await waitUntil('driver connect', () => state.resolveConnect);
+      state.resolveConnect();
+      await waitUntil('native dispatch', () => state.sends.length === 1);
+      const entry = host.entries.get(source.id);
+      const snapshot = () => observeSessions(ctx, { sessionId: source.id });
+      const before = snapshot();
+      assert.equal(before.busy, true);
+      state.queue.push({ type: 'text-delta', delta: '已落盘前缀' });
+      state.queue.push({ type: 'tool-start', toolName: 'terminal', toolCallId: 'command', input: { command: 'fixture' } });
+      await waitUntil('running tool', () => entry.assistant.parts.some(p => p.kind === 'tool'));
+      await writer.flush('before ENOSPC');
+      const prefix = fs.readFileSync(eventFile);
+      if (check === 'slow') {
+        state.queue.push({ type: 'text-delta', delta: 'slow-but-healthy' });
+        await waitUntil('large write awaiting flush', () => entry.assistant?.parts.at(-1)?.text === 'slow-but-healthy');
+        blockWrite = true;
+        const flush = writer.flush('slow healthy writer');
+        await waitUntil('write stalled in filesystem', () => releaseWrite);
+        const now = Date.now;
+        try {
+          Date.now = () => now() + 60_000;
+          assert.equal(snapshot().busy, true);
+          assert.ok(snapshot().activeTurnMs > 15_000);
+          assert.equal(snapshot().eventWriteFault, undefined);
+          assert.equal(pendingDeadline, undefined);
+          assert.equal(state.closes, 0);
+        } finally { Date.now = now; releaseWrite(); }
+        await flush;
+        assert.equal(snapshot().busy, true);
+        console.log('    slow healthy write: 60s observed, no stall timer, no engine retirement');
+        return;
+      }
+      exhaust = true;
+      state.queue.push({ type: 'text-delta', delta: '待写 UTF-8 正文' });
+      await waitUntil('unsaved delta', () => entry.assistant?.parts.at(-1)?.text === '待写 UTF-8 正文');
+      await assert.rejects(writer.flush('inject ENOSPC'), /ENOSPC/);
+      const seen = snapshot();
+      if (check === 'status') {
+        assert.deepEqual([seen.lifecycle, seen.activity, seen.busy, seen.activeTurnMs], ['blocked', 'blocked', false, null]);
+        assert.ok(seen.updatedAt > before.updatedAt, 'fault timestamp advances observation');
+        assert.equal(seen.eventWriteFault.code, 'ENOSPC');
+        assert.match(seen.eventWriteFault.guidance, /释放空间/);
+        assert.equal(boardStatusOfSession(ctx.sessions.get(source.id)), 'error');
+        assert.ok(published.some(([channel, view]) => channel === 'sessions:changed' &&
+          view.sessions.some(row => row.id === source.id && row.eventWriteFault?.code === 'ENOSPC')));
+        assert.match((await host.send(source.id, 'do not start a model round')).error, /ENOSPC/);
+        assert.equal(state.sends.length, 1);
+        console.log(`    visible=blocked code=${seen.eventWriteFault.code} busy=${seen.busy} activeTurnMs=${seen.activeTurnMs}`);
+      } else if (check === 'scheduler') {
+        await assert.rejects(writer.flush('retry ENOSPC'), /ENOSPC/);
+        assert.equal(writeDiagnostics, 1, 'same failure does not spam diagnostic output');
+        const events = pump.peek(workspace.id);
+        assert.equal(events.length, 1, 'one actionable event despite retry failure and mute rule');
+        assert.equal(events[0].kind, 'session_event_write_failed');
+        assert.match(events[0].detail, /ENOSPC.*释放空间/);
+        assert.equal(await pump.flush(workspace.id), 'send');
+        const mail = readAgentLedgerFor(ctx, workspace.id).messages.find(row => row.to === `orchestrator:${workspace.id}`);
+        assert.match(readAgentMessageBody(tmp, workspace.id, mail), /会话记录写入失败.*ENOSPC/);
+        console.log(`    scheduler receipt=${mail.receipt} event=${events[0].kind}`);
+      } else if (usesWorktree) {
+        const { sessionsHost } = require(path.join(root, 'src/main/capabilities/hosts/sessions.ts'));
+        const recover = () => sessionsHost['sessions.recoverInterrupted'](ctx, { sessionId: source.id });
+        if (check !== 'brief-mail') await stopWakes(); // Verify durable mail without launching another fake engine.
+        await assert.rejects(ctx.sessions.resumeInterrupted(source.id), /event-fault.*释放空间/);
+        if (check === 'recover') {
+          const ordinary = { ...source, id: 'no-snapshot' };
+          ctx.sessions.sessions.push(ordinary);
+          await assert.rejects(ctx.sessions.resumeInterrupted(ordinary.id),
+            /host\.sessions\.interrupt\(\{sessionId: "no-snapshot"\}\).*host\.sessions\.recover/);
+          ctx.sessions.sessions.pop();
+        }
+        if (check === 'interrupt') {
+          const { chatHost } = require(path.join(root, 'src/main/capabilities/hosts/chat.ts'));
+          assert.equal(snapshot().busy, false, 'display is blocked before the user interrupts');
+          const receipt = await chatHost['sessions.interrupt'](ctx, { sessionId: source.id });
+          assert.equal(receipt.snapshotCaptured, true);
+          assert.equal(receipt.historyPreserved, true);
+          assert.equal(host.isBusy(source.id), false);
+          assert.equal(state.closes, 1);
+          assert.match(JSON.stringify(host.getHistory(source.id).messages), /已落盘前缀.*待写 UTF-8 正文/);
+        } else {
+          assert.ok(pendingDeadline, 'stalled turn must have a deadline');
+          pendingDeadline.fire();
+        }
+        await waitUntil('snapshot at interruption', () => ctx.sessions.get(source.id)?.interruptSnapshot);
+        const interrupted = ctx.sessions.get(source.id).interruptSnapshot;
+        assert.equal(interrupted.worktreeClean, false);
+        assert.ok(interrupted.uncommitted.some(file => file.endsWith('src/baseline.txt')));
+        assert.ok(interrupted.uncommitted.some(file => file.endsWith('untracked.txt')));
+        assert.match(interrupted.progress, /待写 UTF-8/);
+        const ids = () => ctx.sessions.list().map(row => row.id);
+        if (check === 'full-volume') {
+          registryUnavailable = true;
+          const actionable = /event-fault.*ENOSPC.*释放空间.*本机存储.*host\.sessions\.recover\(\{sessionId: "event-fault"\}\)/;
+          await assert.rejects(recover(), actionable);
+          assert.deepEqual(ids(), [source.id]);
+          assert.deepEqual(ctx.sessions.get(source.id).interruptSnapshot, interrupted);
+          assert.equal(ctx.sessions.get(source.id).worktreePath, taskWorktree);
+          assert.match(JSON.stringify(host.getHistory(source.id).messages), /已落盘前缀.*待写 UTF-8 正文/);
+          assert.match(JSON.stringify(host.observe(source.id).lastReply), /待写 UTF-8 正文/);
+          registryUnavailable = false;
+          registryHandoffUnavailable = true;
+          await assert.rejects(recover(), actionable);
+          assert.deepEqual(ids(), [source.id]);
+          assert.deepEqual(ctx.sessions.engineSweepRoster().map(row => row.id), [source.id]);
+          assert.equal(readSaved().find(row => row.id === source.id).worktreePath, taskWorktree);
+          registryHandoffUnavailable = false;
+          console.log('    registry ENOSPC before creation and at handoff: no successor published; snapshot and original ownership preserved; exact recover retry shown');
+        } else if (check === 'continuation-storage') {
+          continuationUnavailable = true;
+          await assert.rejects(recover(), /event-fault.*EROFS.*恢复为可写.*host\.sessions\.recover/);
+          assert.deepEqual(ctx.sessions.engineSweepRoster().map(row => row.id), [source.id]);
+          assert.equal(ctx.sessions.get(source.id).worktreePath, taskWorktree);
+          continuationUnavailable = false;
+          console.log('    successor EROFS: session and worktree handoff withheld until the successor writer is writable');
+        } else if (check === 'brief-mail') {
+          mailboxUnavailable = true;
+        }
+        const recovering = recover();
+        await assert.rejects(ctx.sessions.resumeInterrupted(source.id), /正在续作/);
+        const recovered = await recovering;
+        assert.equal(recovered.ok, true);
+        const continuationId = recovered.session.id;
+        if (check === 'brief-mail') {
+          assert.equal(recovered.state, 'awaiting-brief');
+          assert.equal(recovered.messageStored, false);
+          assert.equal(recovered.brief, formatResumeBrief({ sessionName: source.name, snapshot: interrupted }));
+          assert.match(recovered.message, new RegExp(continuationId));
+          assert.match(recovered.message, /简报尚未保存到邮箱.*补发/);
+          assert.match(recovered.error, /ENOSPC/);
+          assert.equal(boardStatusOfSession(ctx.sessions.get(continuationId)), 'waiting');
+          assert.equal(observeSessions(ctx, { sessionId: continuationId }).busy, false);
+          assert.equal(host.entries.has(continuationId), false, 'missing brief starts no engine');
+          assert.equal(state.sends.length, 1);
+          const letters = () => readAgentLedgerFor(ctx, workspace.id).messages.filter(mail => mail.to === continuationId);
+          assert.deepEqual(letters(), []);
+          await stopWakes(); // Manual resend below verifies storage and deduplication only.
+          mailboxUnavailable = false;
+          const send = () => sessionsHost['sessions.message'](ctx, {
+            to: continuationId, text: recovered.brief, idempotencyKey: recovered.idempotencyKey
+          });
+          const [first, retry] = await Promise.all([send(), send()]);
+          assert.equal(first.receipt, 'stored');
+          assert.equal(retry.messageId, first.messageId);
+          assert.equal(letters().length, 1);
+          assert.equal(readAgentMessageBody(tmp, workspace.id, letters()[0]), recovered.brief);
+          console.log('    mailbox ENOSPC: awaiting-brief, zero successor rounds; both manual sends saved one complete brief under the same receipt');
+        } else assert.equal(recovered.messageStored, true);
+        assert.equal(ctx.sessions.get(continuationId).worktreePath, taskWorktree);
+        assert.equal(readSaved().find(row => row.id === continuationId).worktreePath, taskWorktree);
+        assert.equal(readSaved().find(row => row.id === source.id).meta.eventWriteRecoveredTo, continuationId);
+        assert.ok(published.filter(([channel]) => channel === 'sessions:changed').every(([, view]) =>
+          view.sessions.every(row => row.id !== continuationId || row.worktreePath === taskWorktree)), 'never publish a successor without ownership');
+        assert.equal(ctx.sessions.get(source.id).worktreePath, undefined);
+        assert.equal(ctx.sessions.get(source.id).interruptSnapshot, undefined);
+        assert.equal(ctx.sessions.get(source.id).eventWriteFault.resumedTo, continuationId);
+        await assert.rejects(recover(), new RegExp(continuationId));
+        await assert.rejects(writer.flush('old writer still cannot save after recovery'), /ENOSPC/);
+        assert.deepEqual(fs.readFileSync(eventFile).subarray(0, prefix.length), prefix);
+        assert.equal(fs.readFileSync(dirtyFile, 'utf8'), 'uncommitted task edits');
+        assert.equal(fs.readFileSync(path.join(taskWorktree, 'untracked.txt'), 'utf8'), 'untracked evidence');
+        assert.match(fixtureGit(taskWorktree, 'status', '--porcelain'), /M src\/baseline.txt\n\?\? untracked.txt/);
+        exhaust = false;
+        await waitUntil('old writer retries after handoff', () => !snapshot().eventWriteFault);
+        assert.equal(ctx.sessions.get(source.id).interruptSnapshot, undefined, 'drain cannot arm a second recovery');
+        await assert.rejects(recover(), new RegExp(continuationId));
+        assert.deepEqual(ids(), [source.id, continuationId]);
+        assert.deepEqual(readSaved().filter(row => row.worktreePath === taskWorktree).map(row => row.id), [continuationId]);
+        const transcript = new GuiSessionStore(tmp).loadSnapshot(source.id).messages.at(-1);
+        assert.match(transcript.error, /磁盘空间不足/);
+        assert.ok(transcript.finishedAt);
+        assert.notEqual(transcript.parts.find(part => part.kind === 'tool').tool.status, 'running');
+        console.log(`    recover after ${check === 'interrupt' ? 'manual interruption' : 'automatic snapshot'} ok=${recovered.ok} old writer=ENOSPC brief mail=${recovered.messageStored} worktree=durably transferred dirty and untracked files=preserved old history=drained`);
+      } else if (check === 'stall') {
+        const close = state.conn.close;
+        state.conn.close = async () => { await closeGate; await close(); };
+        assert.equal(host.isBusy(source.id), true, 'native producer still owns the grace window');
+        assert.ok(pendingDeadline, 'failed writer has a 15-second stall deadline');
+        const beforeStopSeq = writer.readAllSync().at(-1).seq;
+        const beforeStopFailures = failures;
+        pendingDeadline.fire();
+        assert.equal(host.isBusy(source.id), false, 'deadline ends the real host turn');
+        assert.equal(host.getActiveTurnStartedAt(source.id), undefined);
+        assert.equal(snapshot().runtimePresence, 'running', 'process release remains unconfirmed');
+        assert.equal(snapshot().eventWriteFault.cleanup, 'pending');
+        assert.notEqual(entry.messages.at(-1).parts.find(part => part.kind === 'tool').tool.status, 'running');
+        assert.equal(writer.readAllSync().at(-1).seq, beforeStopSeq, 'error settlement must not append to the failed log');
+        assert.equal(failures, beforeStopFailures, 'settlement does not retry the failed writer');
+        await assert.rejects(ctx.sessions.resumeInterrupted(source.id), /event-fault/);
+        releaseClose();
+        await waitUntil('engine retirement', () => snapshot().eventWriteFault?.cleanup === 'released');
+        assert.equal(snapshot().runtimePresence, 'dormant');
+        assert.equal(state.sends.length, 1);
+        console.log(`    stalled deadline=15000ms activeTurnMs=${snapshot().activeTurnMs} engine=${snapshot().runtimePresence} settlement writes=0`);
+      } else if (check === 'overflow') {
+        host.store.recordInjection(source.id, { at: Date.now(), segments: [
+          { source: 'fixture', chars: 3200, hash: 'fill-batch', text: 'a'.repeat(3200) }
+        ] });
+        const budgetSeq = writer.readAllSync().at(-1).seq;
+        const overflow = '超过剩余队列容量的正文'.repeat(35);
+        state.queue.push({ type: 'text-delta', delta: overflow });
+        await waitUntil('backpressure interrupts producer', () => !host.isBusy(source.id));
+        assert.equal(writer.readAllSync().at(-1).seq, budgetSeq, 'overflow cannot exceed the writer byte limit');
+        exhaust = false;
+        await waitUntil('overflow transcript recovered', () => snapshot().eventWriteFault?.storage === 'saved');
+        const adapter = new GuiSessionStore(tmp, () => true);
+        assert.ok(JSON.stringify(adapter.loadSnapshot(source.id).messages).includes(overflow));
+        console.log('    bounded queue overflow: producer stopped, complete rejected delta saved after the original batch');
+      } else if (check === 'progress') {
+        // Queue another GUI event while the first retry is in flight. Let the
+        // original batch succeed, then hold the following append without an error.
+        const delayed = fs.promises.appendFile;
+        let appended = false;
+        fs.promises.appendFile = async (file, data, options) => {
+          if (!appended && String(file) === eventFile) {
+            appended = true;
+            host.store.recordDelta(source.id, entry.assistant.id, 'text', ' next batch');
+          }
+          return delayed(file, data, options);
+        };
+        blockWrite = true;
+        writesToPass = 1;
+        exhaust = false;
+        const firstRetry = writer.flush('successful batch and slow successor');
+        await waitUntil('second batch has no failure receipt yet', () => releaseWrite);
+        assert.equal(pendingDeadline, undefined, 'a successful batch cancels the failure deadline before the queue empties');
+        assert.equal(host.isBusy(source.id), true);
+        // Renew the failure on a real failed append and verify a fresh arming.
+        exhaust = true;
+        releaseWrite();
+        await assert.rejects(firstRetry, /ENOSPC/);
+        assert.ok(pendingDeadline, 'a new write rejection re-arms the deadline');
+        assert.equal(pump.peek(workspace.id).length, 1);
+        console.log('    successful intermediate batch clears deadline; another real rejection re-arms without a second alert');
+      } else {
+        assert.deepEqual(fs.readFileSync(eventFile).subarray(0, prefix.length), prefix, 'failure cannot alter the committed prefix');
+        state.queue.push({ type: 'text-delta', delta: ' 与失败后收到的增量' });
+        await waitUntil('retained live delta', () => entry.assistant?.parts.at(-1)?.text.endsWith('增量'));
+        exhaust = false;
+        await waitUntil('automatic backlog flush', () => snapshot().eventWriteFault === undefined);
+        const reopened = new SessionEventLog(guiRoot, source.id).readAllSync();
+        const deltas = reopened.filter(event => event.type === 'gui-session.delta').map(event => event.payload.delta);
+        assert.deepEqual(deltas, ['已落盘前缀', '待写 UTF-8 正文', ' 与失败后收到的增量']);
+        assert.equal(snapshot().eventWriteFault, undefined);
+        assert.equal(pendingDeadline, undefined);
+        assert.equal(snapshot().busy, true, 'temporary fault does not cancel a live engine');
+        assert.equal(state.sends.length, 1, 'disk recovery does not start a model turn');
+        console.log(`    ledger deltas=${deltas.join(' | ')} duplicates=0`);
+      }
+    } finally {
+      exhaust = false;
+      registryUnavailable = registryHandoffUnavailable = continuationUnavailable = mailboxUnavailable = false;
+      blockWrite = false;
+      releaseWrite?.();
+      releaseClose();
+      try { await writer.flush('restore fixture storage'); }
+      finally { await stopWakes(); }
+    }
+  }
 }
 
 async function testForkDropsTurnSnapshots() {
@@ -4131,6 +4545,8 @@ async function testBackgroundSessionCloseBarrier() {
 }
 
 const tests = [
+  ...['status', 'scheduler', 'stall', 'recover', 'full-volume', 'continuation-storage', 'brief-mail', 'backlog', 'slow', 'interrupt', 'overflow', 'progress'].map(check =>
+    [`GUI event write fault: ${check}`, () => testSessionEventWriteFault(check)]),
   ['workbench remote binding uses an existing GUI turn and queues desktop interjections', testWorkbenchRemoteExistingGuiTurn],
   ['messaging Session uses scoped literal remote authority', testMessagingSessionUsesLiteralRemoteAuthority],
   ['messaging result files distinguish fast receipt from replay and disclose unfinished files', testMessagingArtifactReceiptBoundary],

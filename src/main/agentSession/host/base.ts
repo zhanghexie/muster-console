@@ -10,6 +10,7 @@ import { t } from '../../../shared/i18n';
 import { advanceGuiLiveSequence, advanceGuiMessagesVersion, guiMessagesVersion } from './messagesVersion';
 import { guiReplyLine } from '../../../shared/boardReplyPreview';
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
+import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
 
 const GUI_SYNC_TAIL_SIZE = 120;
 
@@ -163,8 +164,23 @@ export function persistEntry(host: HostCore, entry: SessionEntry, changes: reado
     workerRecentActivity(entry.messages, entry.runtimeId));
   // Also cover message edits persisted without a UI push (for example hidden lifecycle work).
   advanceGuiMessagesVersion(entry);
-  host.store.save(entry.sessionId, changes === 'replace' ? entry.messages : changes.filter((message): message is GuiChatMessage => !!message),
-    entry.lastUsage, changes==='replace'?entry.injections:undefined, changes==='replace'?entry.compactions:undefined, changes !== 'replace');
+  const messages = changes === 'replace' ? entry.messages : changes.filter((message): message is GuiChatMessage => !!message);
+  const retain = () => {
+    if (changes === 'replace') entry.deferredEventWrite = 'replace';
+    else if (entry.deferredEventWrite !== 'replace') {
+      entry.deferredEventWrite ??= new Set();
+      for (const message of messages) entry.deferredEventWrite.add(message);
+    }
+  };
+  if (entry.deferEventWrite) { retain(); return; }
+  try {
+    host.store.save(entry.sessionId, messages,
+      entry.lastUsage, changes==='replace'?entry.injections:undefined, changes==='replace'?entry.compactions:undefined, changes !== 'replace');
+  } catch (error) {
+    if (!(error instanceof SessionEventWriteBackpressure)) throw error;
+    retain();
+    if (!host.ctx.sessions.get(entry.sessionId)?.eventWriteFault?.cleanup && entry.busy) throw error;
+  }
 }
 
 export function applySignal(
@@ -182,7 +198,12 @@ export function scheduleStreamingPersist(host: HostCore, entry: SessionEntry): v
   const timer = setTimeout(() => {
     host.streamPersistTimers.delete(entry.sessionId);
     if (host.entries.get(entry.sessionId) === entry && !entry.closed) {
-      persistEntry(host, entry, []);
+      try { persistEntry(host, entry, []); }
+      catch (error) {
+        // Background accounting must not escape a timer callback during a
+        // write fault. The writer reports the failure and owns the retry.
+        log(host, entry, 'error', String(error));
+      }
     }
   }, 2000);
   timer.unref?.();
