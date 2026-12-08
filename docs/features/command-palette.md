@@ -79,7 +79,7 @@ openCommandPalette(goto|command|file|content) → 全部 | 命令 | 文件 | 内
 
 ## 验证
 
-`quick-open-resources.spec.tsx` 覆盖按书签文件夹搜索、面板定位、按身份聚焦原标签、归档与恢复、分屏的原格复用和明确替换。`workspace-bookmarks.mjs` 验证跨区读取已有与旧格式收藏，以及查找期间关闭工作区的失败路径。`right-workspace-split.spec.ts` 用本地真实网页验证跨工作区打开与在旁边显示，检查原网页实例保活并记录深色、浅色和窄窗口截图。
+`quick-open-resources.spec.tsx` 覆盖按书签文件夹搜索、英文「Copy link」入口、面板定位、按身份聚焦原标签、归档与恢复、分屏的原格复用和明确替换。`workspace-bookmarks.mjs` 验证跨区读取已有与旧格式收藏，以及查找期间关闭工作区的失败路径。`right-workspace-split.spec.ts` 用本地真实网页验证跨工作区打开与在旁边显示，检查原网页实例保活并记录深色、浅色和窄窗口截图。
 
 `quick-open-content.spec.tsx` 与 `quick-open-roots.spec.tsx` 覆盖空查询、防抖、键盘导航/行号、同名来源、异步新增会话后保留所选文件、查询往返复位、部分失败/截断、根版本变化、A→B→A 的晚到结果及已加载缓存恢复、共享请求最后消费者取消；`quick-open-roots.spec.tsx` 另守住 `mp-panel-fly` 与磨砂遮罩骨架。查询后端回归见文件面板文档。独立 Electron E2E 通过文件工具栏实际打开文件/内容搜索，以原生方向键和 Enter 打开第二根文件，验证文本与磁盘隔离。Chromium 生产组件夹具的深浅主题与 390px 截图位于 `.tmp/ui-captures/quick-open-motion/`，已逐张查看；真实 Electron 截图本轮因已有同 userData 实例占用单实例锁未完成。
 
