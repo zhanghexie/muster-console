@@ -44,7 +44,7 @@ export interface MobileModel {
   pair(invite: string): Promise<void>;
   removeHost(id: string): Promise<void>;
   retryHost(id: string): Promise<void>;
-  openThread(ref: MobileThreadRef): Promise<void>;
+  openThread(ref: MobileThreadRef, options?: { fromBoard: true }): Promise<void>;
   removeRecent(ref: MobileThreadRef): Promise<void>;
   setRecentPinned?(ref: MobileThreadRef, pinned: boolean): Promise<void>;
   closeThread(): void;

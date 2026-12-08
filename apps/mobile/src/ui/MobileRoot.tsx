@@ -160,8 +160,9 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
     setRoute((current) => current === route ? undefined : current);
   }
 
-  function open(ref: MobileThreadRef) {
-    void model.openThread(ref).catch((error: unknown) => {
+  function open(ref: MobileThreadRef, fromBoard = false) {
+    const opening = fromBoard ? model.openThread(ref, { fromBoard: true }) : model.openThread(ref);
+    void opening.catch((error: unknown) => {
       Alert.alert('无法打开会话', errorText(error, '请确认设备已连接后再试。'));
     });
   }
@@ -218,7 +219,7 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
               contacts: <Contacts model={model} colors={colors} open={open} pair={pair} deviceDetails={(id) => setRoute({ type: 'device', id })}
                 bottomClearance={homeBottomClearance} lockScreen={paired && androidConnection?.available ? { running: androidConnection.running,
                   open: () => setRoute({ type: 'settings', focusLockScreen: true }) } : undefined} />,
-              board: <Board model={model} colors={colors} open={open} pair={pair} active={tab === 'board' && !detail} filter={filter} selectFilter={selectFilter}
+              board: <Board model={model} colors={colors} open={ref => open(ref, true)} pair={pair} active={tab === 'board' && !detail} filter={filter} selectFilter={selectFilter}
                 bottomClearance={homeBottomClearance} />,
             }} />
         </View>

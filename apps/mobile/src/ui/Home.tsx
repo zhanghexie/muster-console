@@ -223,19 +223,11 @@ export function Recent({ model, colors, open, pair, contacts, settings, active =
     setMenu(current => current ? { ...current, open: false } : current);
   }
 
-  function confirmRemove(item: OwnedConversation) {
-    const { conversation, device } = item;
-    const title = conversation.title || conversation.workspaceName;
-    const location = conversation.target.kind === 'agent' ? '工作区' : '全局看板';
-    Alert.alert('从最近对话移除？', `「${title}」 · ${device.name}\n你可以随时从${location}重新打开。`, [
-      { text: '取消', style: 'cancel', onPress: dismissMenu },
-      { text: '移除', onPress: () => {
-        dismissMenu();
-        void model.removeRecent(openTarget(item)).catch((error: unknown) => {
-          Alert.alert('无法从最近对话移除', errorText(error, '请稍后重试。'));
-        });
-      } },
-    ], { cancelable: true, onDismiss: dismissMenu });
+  function removeFromRecents(item: OwnedConversation) {
+    dismissMenu();
+    void model.removeRecent(openTarget(item)).catch((error: unknown) => {
+      Alert.alert('无法从最近对话移除', errorText(error, '请稍后重试。'));
+    });
   }
 
   return (
@@ -265,7 +257,7 @@ export function Recent({ model, colors, open, pair, contacts, settings, active =
       ItemSeparatorComponent={ListGap}
       />
       <RecentActions open={menuOpen} item={menu?.item} pinned={menuPinned} colors={colors} dismiss={dismissMenu}
-        requestClose={() => { if (menu) confirmRemove(menu.item); }}
+        requestClose={() => { if (menu) removeFromRecents(menu.item); }}
         togglePin={menu && model.setRecentPinned ? () => {
           dismissMenu();
           void model.setRecentPinned?.(openTarget(menu.item), !menuPinned).catch((error: unknown) => {
