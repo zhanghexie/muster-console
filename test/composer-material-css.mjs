@@ -100,9 +100,9 @@ assert.match(
   '对话中也不恢复浮起投影'
 );
 
-const stackCollapse = block(left, '.left-ws-slot .agent-ws-stack-item.is-chatting .agent-notify-chat');
-assert.match(stackCollapse, /box-shadow:\s*none/, '栈行收起不能出现第二套边框');
-assert.doesNotMatch(stackCollapse, /background:|inset|border:/, '栈行收起不因展开态变成独立卡片');
+const stackCollapse = block(float, '.agent-notify-chat.is-open');
+assert.match(stackCollapse, /flex-basis:\s*auto/, '栈行收起使用紧凑按钮，把剩余宽度留给名称');
+assert.doesNotMatch(stackCollapse, /background:|box-shadow:|border:/, '栈行收起沿用同一胶囊底色');
 assert.match(block(left, '.session-capsule'), /background:\s*var\(--status-neutral-bg\)/, '所有胶囊共用resolved状态背景');
 assert.match(block(left, '.session-rail-status'), /background:\s*var\(--status-neutral-bg\)/, '单行胶囊保持共享状态背景');
 assert.match(block(left, '.session-capsule.dim'), /opacity:\s*1/, '退出态标签仍应可读');

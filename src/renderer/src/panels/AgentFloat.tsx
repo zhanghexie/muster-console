@@ -30,11 +30,14 @@ import { openWorkspaceDependency } from '../workspaceDependencyNavigation';
 import { MOTION, prefersReducedMotion, usePresence, usePresenceValue } from '../components/motion';
 import { useWorkspaceTransitSwitch } from '../workspaceTransit';
 import { IconChevronDown, IconExpand, IconRefresh, IconShrink } from '../components/icons';
+import { StatusBadge } from '../components/StatusBadge';
+import { SessionStatusIcon } from '../components/StatusIcon';
 import { useWorkspaceReorder } from '../hooks/useWorkspaceReorder';
 import { ContextMenu, type ContextMenuPoint } from '../components/ContextMenu';
 import { AppConfirmDialog } from '../components/AppConfirmDialog';
 import { ChatResetDialog, type ChatResetTarget } from '../components/ChatResetDialog';
 import type {
+  BubbleState,
   WorkspaceInfo,
   WorkspaceRootDependency
 } from '../../../shared/types';
@@ -43,7 +46,7 @@ import {
   agentInsertFromDataTransfer
 } from '../../../shared/fileDropPaths';
 import { appendDraft } from '../composerDrafts';
-import { resolveBubbleLabel } from './workspaceBubbleLabel';
+import { resolveBubbleStatus } from './workspaceBubbleLabel';
 import { maxPanelHeight, panelOriginY } from './agentFloatGeom';
 import { workspaceNeedsYouCount } from '../../../shared/schedulerStatus';
 import {
@@ -142,7 +145,7 @@ function Face({
   );
 }
 
-/** 列表旁工作区胶囊：主体切换工作区，右侧保留常驻「对话 / 收起」开合钮。 */
+/** 主体保留工作区名，右侧常驻的对话按钮承载实时状态。 */
 function WorkspaceNotifyBubble({
   ws,
   integratedAvatar,
@@ -164,7 +167,7 @@ function WorkspaceNotifyBubble({
   isActive: boolean;
   panelOpen: boolean;
   /** 调度回合实时状态（ui:bubble；思考中/生成中/执行工具…） */
-  live?: { text: string; status: string };
+  live?: BubbleState;
   /** 仅 Worker needs_you */
   needsCount?: number;
   /** 调度最新 assistant 回复未读；正文预览由行级悬浮卡承载 */
@@ -176,22 +179,16 @@ function WorkspaceNotifyBubble({
   onWorkspaceContextMenu: (e: React.MouseEvent) => void;
 }): React.JSX.Element {
   const { t } = useTranslation();
-  const liveActive = !!live && live.status !== 'idle';
-  const { text: displayText, mode } = resolveBubbleLabel({
-    panelOpen,
-    workspaceName: ws.name,
-    liveText: live?.status === 'error' ? t('操作失败') : live?.text,
-    liveActive
-  });
-  const liveClass =
-    mode === 'live' && live?.status !== 'error' ? 'is-waiting is-live' : '';
+  const [chatHovered, setChatHovered] = useState(false);
+  const chatAction = panelOpen ? t('收起') : t('对话');
+  const status = panelOpen ? undefined : resolveBubbleStatus(live);
+  const visibleStatus = chatHovered ? undefined : status;
   const needs = needsCount && needsCount > 0 ? needsCount : 0;
-  const needsClass = !liveClass && needs > 0 ? ' is-waiting' : '';
 
   return (
     <div className="agent-notify-wrap">
       <ErrorTip message={isActive && live?.status === 'error' ? live.text : null} />
-      <div className={`agent-notify-bubble${liveClass ? ` ${liveClass}` : ''}${needsClass}`}>
+      <div className={`agent-notify-bubble${needs > 0 ? ' is-waiting' : ''}`}>
         {integratedAvatar ? (
           <Face
             avatar={faceOf(ws)}
@@ -215,7 +212,7 @@ function WorkspaceNotifyBubble({
             else onPick();
           }}
         >
-          <span className="agent-notify-text">{displayText}</span>
+          <span className="agent-notify-text">{ws.name}</span>
           {needs > 0 ? (
             <span className="agent-notify-needs" aria-label={t('需要你 {{n}}', { n: needs })}>
               {needs > 99 ? '99+' : needs}
@@ -226,12 +223,21 @@ function WorkspaceNotifyBubble({
           type="button"
           className={`agent-notify-chat${panelOpen ? ' is-open' : ''}${replyUnread ? ' has-reply-unread' : ''}`}
           disabled={switching}
+          aria-label={visibleStatus ? `${chatAction} · ${visibleStatus.text}` : undefined}
+          aria-expanded={panelOpen}
+          onPointerEnter={event => {
+            if (event.pointerType === 'mouse') setChatHovered(true);
+          }}
+          onPointerLeave={() => setChatHovered(false)}
           onClick={(e) => {
             e.stopPropagation();
             onOpenChat();
           }}
         >
-          <span className="agent-notify-chat-label">{panelOpen ? t('收起') : t('对话')}</span>
+          <StatusBadge className="agent-notify-chat-pill">
+            {visibleStatus && <SessionStatusIcon status={visibleStatus.icon} size={12} />}
+            <span className="session-capsule-label">{visibleStatus?.text ?? chatAction}</span>
+          </StatusBadge>
         </button>
       </div>
     </div>
@@ -262,7 +268,7 @@ function WorkspaceStackItem({
   switching: boolean;
   isActive: boolean;
   isChatting: boolean;
-  live?: { text: string; status: string };
+  live?: BubbleState;
   needsCount?: number;
   replyUnread?: boolean;
   replyText?: string;
