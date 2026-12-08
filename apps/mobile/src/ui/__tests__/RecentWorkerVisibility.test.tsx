@@ -123,7 +123,7 @@ test.each(['android', 'ios'] as const)('keeps live delegated activity off Recent
   fireEvent.press(boardTab);
   fireEvent.press(screen.getByRole('button', { name: '需要你，1 个会话' }));
   fireEvent.press(screen.getByRole('button', { name: '派活会话，需要你，已配对电脑' }));
-  expect(openThread).toHaveBeenCalledWith(owned(worker));
+  expect(openThread).toHaveBeenCalledWith(owned(worker), { fromBoard: true });
   expect(working.recent).toEqual([owned(scheduler), owned(manual)]);
   expect(model.recent).toEqual([owned(scheduler), owned(manual)]);
   expect(model.unreadRecent).toEqual([]);

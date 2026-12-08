@@ -62,6 +62,8 @@ interface RecentState {
   observation?: number;
 }
 
+type ConversationActivity = Pick<MobileConversation, 'updatedAt' | 'preview'>;
+
 interface DeviceSlot {
   invite: MobileInvite;
   preferredEndpoint?: string;
@@ -70,6 +72,7 @@ interface DeviceSlot {
   scope: MobileCacheScope;
   view: MobileDevice;
   recent: RecentState;
+  legacyBoardPreviews: Map<string, { activity?: ConversationActivity }>;
   deniedThreads: Set<string>;
   recentWrites: Promise<void>;
   observation: number;
@@ -159,6 +162,7 @@ interface BackgroundImage {
 
 interface Detail {
   view: MobileOpenThread;
+  openedFromBoard?: boolean;
   read?: PendingRead;
   paging?: Promise<void>;
   cacheRead?: Promise<void>;
@@ -202,19 +206,15 @@ function targetKey(ref: Pick<MobileThreadRef, 'kind' | 'id'>): string {
   return JSON.stringify([ref.kind, ref.id]);
 }
 
-function hasConversationActivity(item: MobileConversation): boolean {
-  return !item.archived && (item.hasMessages ?? Boolean(item.preview?.trim()));
-}
-
 function recentConversation(item: MobileConversation): boolean {
-  return item.excludeFromRecents !== true && hasConversationActivity(item);
+  return item.excludeFromRecents !== true && !item.archived && (item.hasMessages ?? Boolean(item.preview?.trim()));
 }
 
-function recentPreview(item: MobileConversation): string {
+function recentPreview(item: Pick<MobileConversation, 'preview'>): string {
   return item.preview?.trim().slice(0, 280) ?? '';
 }
 
-function sameActivity(first: MobileConversation, second: MobileConversation): boolean {
+function sameActivity(first: ConversationActivity, second: ConversationActivity): boolean {
   return first.updatedAt === second.updatedAt && recentPreview(first) === recentPreview(second);
 }
 
@@ -247,6 +247,14 @@ function restoreRecentState(state?: RecentConversationState): RecentState {
     emptyTargets: new Set(state?.emptyTargets),
     observation: state?.observation,
   };
+}
+
+function dismissRecentAt(state: RecentState, key: string, updatedAt: number): RecentState {
+  if (state.dismissed.get(key) === updatedAt) return state;
+  const dismissed = new Map(state.dismissed);
+  dismissed.delete(key);
+  dismissed.set(key, updatedAt);
+  return { ...state, dismissed: new Map([...dismissed].slice(-RECENT_STATE_LIMIT)) };
 }
 
 function preferEndpoint(endpoints: string[], connected: string): string[] {
@@ -324,6 +332,7 @@ function newSlot(invite: MobileInvite): DeviceSlot {
     scope: { hostId: invite.host.id, credentialId: invite.credentialId },
     view: { ...invite.host, mediaVersion: ++mediaVersion, state: 'offline', agents: [], conversations: [] },
     recent: restoreRecentState(),
+    legacyBoardPreviews: new Map(),
     deniedThreads: new Set(),
     backgroundActivity: new Map(),
     backgroundImages: new Map(),
@@ -544,8 +553,14 @@ export class MobileController {
 
   private materialize(): MobileModel {
     const threadSlot = this.detail && this.slots.get(this.detail.view.ref.hostId);
-    const recent = [...this.slots.values()].flatMap(({ view, recent: state }) => [...view.agents, ...view.conversations]
-      .filter(item => recentConversation(item) && (state.dismissed.get(targetKey(item.target)) ?? -1) < item.updatedAt)
+    const recent = [...this.slots.values()].flatMap(({ view, recent: state, legacyBoardPreviews }) => [...view.agents, ...view.conversations]
+      .filter(item => {
+        if (!recentConversation(item)) return false;
+        const key = targetKey(item.target);
+        const boardPreview = legacyBoardPreviews.get(key);
+        return (state.dismissed.get(key) ?? -1) < item.updatedAt &&
+          (!boardPreview || (boardPreview.activity !== undefined && !sameActivity(boardPreview.activity, item)));
+      })
       .map(item => {
         const key = targetKey(item.target);
         return { ref: { hostId: view.id, ...item.target }, title: item.title, updatedAt: item.updatedAt,
@@ -562,7 +577,7 @@ export class MobileController {
       pair: invite => this.pair(invite),
       removeHost: id => this.removeHost(id),
       retryHost: id => this.retryHost(id),
-      openThread: ref => this.openThread(ref),
+      openThread: (ref, options) => this.openThread(ref, options?.fromBoard),
       removeRecent: ref => this.removeRecent(ref),
       setRecentPinned: (ref, pinned) => this.setRecentPinned(ref, pinned),
       closeThread: () => this.closeThread(),
@@ -1034,7 +1049,7 @@ export class MobileController {
 
   private backgroundSummary(slot: DeviceSlot, { kind, id }: MobileTarget): MobileConversation | undefined {
     const row = (kind === 'agent' ? slot.view.agents : slot.view.conversations).find(row => row.target.id === id);
-    return row && hasConversationActivity(row) ? row : undefined;
+    return row && recentConversation(row) ? row : undefined;
   }
 
   private hasObservedUnreadBody(slot: DeviceSlot, summary: MobileConversation): boolean {
@@ -1056,7 +1071,7 @@ export class MobileController {
 
   private offerBackgroundImages(round: BackgroundThreadRound, slot: DeviceSlot, summary: MobileConversation, data: MobileThread): void {
     const key = targetKey(summary.target);
-    if (this.backgroundImageRound !== round || !this.backgroundThreadLeaseCurrent(round.lease, round.epoch) ||
+    if (!recentConversation(summary) || this.backgroundImageRound !== round || !this.backgroundThreadLeaseCurrent(round.lease, round.epoch) ||
         !round.scanned.has(slot) || !slot.connection?.online || slot.snapshotConnection !== slot.connection ||
         this.slots.get(slot.scope.hostId) !== slot || slot.deniedThreads.has(key) || targetKey(data.target) !== key ||
         !this.cache.hasThread(slot.scope, summary.target)) return;
@@ -1146,7 +1161,7 @@ export class MobileController {
   private chooseBackgroundThread(slot: DeviceSlot, jobs: readonly BackgroundThread[]): BackgroundThread | undefined {
     const connection = slot.connection;
     if (!connection?.online || slot.snapshotConnection !== connection) return undefined;
-    const summaries = [...slot.view.agents, ...slot.view.conversations].filter(hasConversationActivity)
+    const summaries = [...slot.view.agents, ...slot.view.conversations].filter(recentConversation)
       .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, RECENT_STATE_LIMIT);
     for (const summary of summaries) {
       const ref = { hostId: slot.view.id, ...summary.target };
@@ -1291,7 +1306,7 @@ export class MobileController {
     if (!slot.connection?.online) throw new Error(slot.view.error ?? '电脑暂时无法连接。');
   }
 
-  private async openThread(ref: MobileThreadRef): Promise<void> {
+  private async openThread(ref: MobileThreadRef, fromBoard = false): Promise<void> {
     const slot = this.slots.get(ref.hostId);
     if (!slot) throw new Error('这台电脑已移除。');
     if (slot.view.state === 'revoked') throw new Error(slot.view.error ?? '电脑已撤销授权，请重新配对。');
@@ -1300,10 +1315,20 @@ export class MobileController {
       if (sameTarget(job.ref, ref)) job.attempt.abort();
     }
     const key = targetKey(ref);
+    const previous = this.detail;
+    const openedFromBoard = fromBoard || Boolean(previous?.openedFromBoard && sameTarget(previous.view.ref, ref));
+    const summary = openedFromBoard && ref.kind === 'worker' ? slot.view.conversations.find(item => item.target.id === ref.id) : undefined;
+    const legacyPreview = summary && summary.hasMessages === undefined && summary.excludeFromRecents !== true && !summary.archived &&
+      (!recentConversation(summary) || (slot.recent.dismissed.get(key) ?? -1) >= summary.updatedAt);
     const detail: Detail = { view: { ref, hostName: slot.view.name, loading: true, draftSaveError: slot.textDrafts.get(key)?.error,
-      draftDenied: slot.deniedThreads.has(key) || undefined, attachmentDraftReady: false }, paged: false, historyCheckpoints: new Map() };
+      draftDenied: slot.deniedThreads.has(key) || undefined, attachmentDraftReady: false }, openedFromBoard, paged: false, historyCheckpoints: new Map() };
     this.flushActiveDraft();
     this.detail = detail;
+    if (legacyPreview) {
+      slot.legacyBoardPreviews.delete(key);
+      slot.legacyBoardPreviews.set(key, {});
+      if (slot.legacyBoardPreviews.size > RECENT_STATE_LIMIT) slot.legacyBoardPreviews.delete(slot.legacyBoardPreviews.keys().next().value!);
+    }
     const draft = this.restoreComposerDrafts(slot, detail);
     this.publish();
     const cached = this.cache.readThread(slot.scope, ref).then(record => {
@@ -1320,16 +1345,56 @@ export class MobileController {
       this.publish();
     });
     detail.cacheRead = cached;
-    void this.updateRecent(slot, state => {
-      if (!state.dismissed.has(key)) return state;
-      const dismissed = new Map(state.dismissed);
-      dismissed.delete(key);
-      return { ...state, dismissed };
-    }).catch(() => {});
+    if (!openedFromBoard) {
+      void this.updateRecent(slot, state => {
+        if (!state.dismissed.has(key)) return state;
+        const dismissed = new Map(state.dismissed);
+        dismissed.delete(key);
+        return { ...state, dismissed };
+      }).catch(() => {});
+    }
     const live = this.readActiveThread(true);
+    const boardPreview = legacyPreview ? this.recordLegacyBoardPreview(slot, detail, live) : undefined;
     await Promise.all([cached, draft]);
     detail.cacheRead = undefined;
     if (!detail.view.data) await live;
+    await boardPreview;
+  }
+
+  private async recordLegacyBoardPreview(slot: DeviceSlot, detail: Detail, read: Promise<void>): Promise<void> {
+    const { ref } = detail.view;
+    const key = targetKey(ref);
+    const preview = slot.legacyBoardPreviews.get(key);
+    if (!preview) return;
+    const current = () => this.slots.get(ref.hostId) === slot && slot.view.state !== 'revoked' && slot.legacyBoardPreviews.get(key) === preview;
+    try {
+      await read;
+      if (!current()) return;
+      const data = detail.view.data;
+      const verified = detail.latestPageVersion !== undefined || detail.latestPageRevision !== undefined;
+      if (verified && data?.hasMessages === true && targetKey(data.target) === key) {
+        // The first live page can backfill a legacy desktop summary. Dismiss only that activity.
+        preview.activity = { updatedAt: data.updatedAt, preview: data.preview };
+        await this.updateRecent(slot, state => {
+          const summary = slot.view.conversations.find(item => item.target.id === ref.id);
+          if (!current() || !summary || summary.archived || summary.excludeFromRecents === true ||
+              (summary.hasMessages !== undefined && !sameActivity(summary, data))) return state;
+          const activity = new Map(state.activity);
+          activity.set(key, [key, data.updatedAt, recentPreview(data), false]);
+          const emptyTargets = new Set(state.emptyTargets);
+          emptyTargets.delete(key);
+          return dismissRecentAt({ ...state, emptyTargets,
+            activity: new Map([...activity].sort((a, b) => b[1][1] - a[1][1]).slice(0, RECENT_STATE_LIMIT)),
+          }, key, Math.max(state.dismissed.get(key) ?? -1, data.updatedAt));
+        });
+      }
+      if (current()) slot.legacyBoardPreviews.delete(key);
+    } catch {
+      // Keep the preview boundary in memory if the recent state could not be saved.
+      if (current() && !preview.activity) slot.legacyBoardPreviews.delete(key);
+    } finally {
+      this.publish();
+    }
   }
 
   private async removeRecent(ref: MobileThreadRef): Promise<void> {
@@ -1338,13 +1403,7 @@ export class MobileController {
     const item = items?.find(conversation => conversation.target.id === ref.id);
     if (!slot || !item) return;
     const key = targetKey(ref);
-    await this.updateRecent(slot, state => {
-      if (state.dismissed.get(key) === item.updatedAt) return state;
-      const dismissed = new Map(state.dismissed);
-      dismissed.delete(key);
-      dismissed.set(key, item.updatedAt);
-      return { ...state, dismissed: new Map([...dismissed].slice(-RECENT_STATE_LIMIT)) };
-    });
+    await this.updateRecent(slot, state => dismissRecentAt(state, key, item.updatedAt));
   }
 
   private async setRecentPinned(ref: MobileThreadRef, pinned: boolean): Promise<void> {

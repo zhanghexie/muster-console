@@ -509,6 +509,88 @@ test('retains recent items when dismissal cannot be saved', async () => {
   expect(client.getSnapshot().recent).toEqual([ref]);
 });
 
+test('viewing a manual conversation on the board keeps its dismissal until a mobile send adds activity', async () => {
+  jest.useFakeTimers();
+  const worker: MobileConversation = { ...active, target: { kind: 'worker', id: 'manual' }, phase: 'needs_you' };
+  const opened = { hostId: host, ...worker.target };
+  let current = worker;
+  const deviceSnapshot = () => ({ ...snapshot(), conversations: [current] });
+  mockSnapshot.mockResolvedValue(deviceSnapshot());
+  mockThread.mockResolvedValue({ ...thread, ...worker });
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'snapshot') return deviceSnapshot();
+    if (action.type === 'send') {
+      current = { ...worker, updatedAt: 101, preview: action.text };
+      return { type: 'receipt' };
+    }
+    return { ...thread, ...current };
+  });
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  const client = new MobileController();
+  await client.start();
+  await client.getSnapshot().openThread(opened, { fromBoard: true });
+  expect(client.getSnapshot().recent).toContainEqual(opened);
+  client.getSnapshot().closeThread();
+  await client.getSnapshot().removeRecent(opened);
+
+  await client.getSnapshot().openThread(opened, { fromBoard: true });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.ref).toEqual(opened);
+  expect(client.getSnapshot().recent).not.toContainEqual(opened);
+  await client.getSnapshot().openThread(opened);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().recent).not.toContainEqual(opened);
+
+  await client.getSnapshot().send(opened, '手机端的新消息');
+  await client.getSnapshot().refresh();
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().recent).toContainEqual(opened);
+});
+
+test.each(['thread-first', 'snapshot-first', 'new-activity-first'] as const)(
+  'viewing legacy board history preserves new activity but leaves the historical backfill out of Recents (%s)', async order => {
+    jest.useFakeTimers();
+    const legacy: MobileConversation = { ...active, target: { kind: 'worker', id: 'legacy-manual' },
+      phase: 'needs_you', updatedAt: 90, hasMessages: undefined, preview: undefined };
+    const backfill: MobileConversation = { ...legacy, hasMessages: true, updatedAt: 100, preview: '历史回复' };
+    const newActivity = { ...backfill, updatedAt: order === 'new-activity-first' ? 101 : backfill.updatedAt, preview: '真正的新回复' };
+    const opened = { hostId: host, ...legacy.target };
+    let current = legacy;
+    const deviceSnapshot = () => ({ ...snapshot(), conversations: [current] });
+    mockSnapshot.mockResolvedValue(deviceSnapshot());
+    mockThread.mockResolvedValue(undefined);
+    let finish!: (page: MobileThread) => void;
+    const page = new Promise<MobileThread>(resolve => { finish = resolve; });
+    const request = jest.fn(async (action: MobileAction) => action.type === 'snapshot' ? deviceSnapshot() : page);
+    mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+    const client = new MobileController();
+    await client.start();
+    const opening = client.getSnapshot().openThread(opened, { fromBoard: true });
+    await jest.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledWith({ type: 'thread', target: legacy.target });
+
+    if (order !== 'thread-first') {
+      current = order === 'snapshot-first' ? backfill : newActivity;
+      await client.getSnapshot().refresh();
+      expect(client.getSnapshot().recent).not.toContainEqual(opened);
+    }
+    finish({ ...thread, ...backfill, messages: [message('legacy-history', backfill.updatedAt, backfill.preview)] });
+    await opening;
+    if (order === 'thread-first') {
+      current = backfill;
+      await client.getSnapshot().refresh();
+    }
+    if (order !== 'new-activity-first') {
+      expect(client.getSnapshot().recent).not.toContainEqual(opened);
+      current = newActivity;
+      client.getSnapshot().closeThread();
+      await client.getSnapshot().refresh();
+    }
+    await jest.advanceTimersByTimeAsync(0);
+    expect(client.getSnapshot().recent).toContainEqual(opened);
+    expect(client.getSnapshot().unreadRecent).toContainEqual(opened);
+  });
+
 test.each([200, 199])('marks the first visible reply to a known empty contact unread at time %i', async activityTime => {
   jest.useFakeTimers();
   const previous = { ...active, updatedAt: 200, preview: '已有回复' };
@@ -2241,6 +2323,98 @@ test.each(['stop', 'open-close', 'hidden', 'host-only', 'stale'] as const)('an u
   expect(mockWriteThread).not.toHaveBeenCalled();
   expect(locked.getSnapshot().unreadRecent).toContainEqual(opened);
   locked.setKeepConnected(false);
+});
+
+test.each(['no cached body', 'current cached body', 'outdated cached body'] as const)('background prefetch skips a dispatched Worker with %s and still fetches an adopted manual conversation', async cacheState => {
+  jest.useFakeTimers();
+  // A scheduler-adopted manual session has no excludeFromRecents in the desktop projection.
+  const adopted: MobileConversation = { ...active, target: { kind: 'worker', id: 'user-adopted' }, preview: '手工会话的回复' };
+  const delegated: MobileConversation = { ...adopted, target: { kind: 'worker', id: 'delegated' }, phase: 'needs_you',
+    updatedAt: 200, preview: '派活会话的回复', excludeFromRecents: true };
+  const current: MobileSnapshot = { type: 'snapshot', agents: [], conversations: [adopted, delegated] };
+  const adoptedKey = JSON.stringify([adopted.target.kind, adopted.target.id]);
+  const delegatedKey = JSON.stringify([delegated.target.kind, delegated.target.id]);
+  mockSnapshot.mockResolvedValue({ ...current, observation: 8 });
+  mockRecentState.mockResolvedValue({ entries: [], pinned: [delegatedKey], observation: 8, activity: [
+    [adoptedKey, adopted.updatedAt, adopted.preview, true, true],
+    [delegatedKey, delegated.updatedAt, delegated.preview, true, true],
+  ] });
+  const imageId = 'a'.repeat(32);
+  const bodyFor = ({ target, updatedAt, phase, preview }: MobileConversation): MobileThread => ({
+    ...thread, target, updatedAt, phase, preview,
+    messages: [{ ...message(`${target.id}-reply`, updatedAt, preview), images: [{ id: imageId }] }],
+  });
+  const cached = new Map<string, CachedMobileThread>();
+  const older = message('delegated-earlier', 150);
+  const delegatedBody = bodyFor(delegated);
+  if (cacheState === 'current cached body') cached.set(delegated.target.id, delegatedBody);
+  if (cacheState === 'outdated cached body') cached.set(delegated.target.id, {
+    ...delegatedBody, updatedAt: older.createdAt, preview: older.text, messages: [older],
+  });
+  mockHasThread.mockImplementation((_scope, target: MobileConversation['target']) => cached.has(target.id));
+  mockThread.mockImplementation(async (_scope, target: MobileConversation['target']) => cached.get(target.id));
+  mockCreateThread.mockImplementation(async (_scope, value: CachedMobileThread) => {
+    cached.set(value.target.id, value);
+    return 'committed';
+  });
+  mockWriteThread.mockResolvedValue('committed');
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'snapshot') return current;
+    if (action.type === 'thread') return action.target.id === delegated.target.id
+      ? { ...delegatedBody, messages: [older, ...delegatedBody.messages] } : bodyFor(adopted);
+    throw new Error('Unexpected action');
+  });
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  const locked = new MobileController();
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  await jest.advanceTimersByTimeAsync(0);
+  locked.setKeepConnected(false);
+
+  expect(request.mock.calls.map(([action]) => action)).toEqual([{ type: 'snapshot' }, { type: 'thread', target: adopted.target }]);
+  expect(mockThread).not.toHaveBeenCalled();
+  expect(mockWriteThread).not.toHaveBeenCalled();
+  expect(mockCreateThread).toHaveBeenCalledTimes(1);
+  expect(mockCreateThread).toHaveBeenCalledWith(expect.objectContaining({ hostId: host }),
+    expect.objectContaining({ target: adopted.target }), expect.any(Function));
+  expect(mockPrefetchImages.mock.calls.map(([, action]) => action)).toEqual([
+    { type: 'image', target: adopted.target, messageId: 'user-adopted-reply', imageId },
+  ]);
+});
+
+test('background prefetch accepts an older desktop Worker and fences its image when the desktop marks it', async () => {
+  jest.useFakeTimers();
+  const legacy: MobileConversation = { ...active, target: { kind: 'worker', id: 'legacy-dispatched' }, phase: 'needs_you' };
+  let current = legacy;
+  const imageId = 'a'.repeat(32);
+  const body = { ...thread, ...legacy, messages: [{ ...thread.messages[0]!, images: [{ id: imageId }] }] };
+  mockHasThread.mockReturnValue(true);
+  mockThread.mockResolvedValue(body);
+  mockSnapshot.mockResolvedValue({ type: 'snapshot', agents: [], conversations: [legacy] });
+  const request = jest.fn(async (action: MobileAction) =>
+    action.type === 'snapshot' ? { type: 'snapshot', agents: [], conversations: [current] } : body);
+  mockConnect.mockResolvedValue({ connection: { online: true, close: jest.fn(), request }, host: invite(host).host });
+  let finish!: (complete: boolean) => void;
+  mockPrefetchImages.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+  const locked = new MobileController();
+  await locked.start();
+  locked.setKeepConnected(true, true);
+  try {
+    await jest.advanceTimersByTimeAsync(0);
+    const [, action, readImage, , stillEligible] = mockPrefetchImages.mock.calls[0]!;
+    expect(action).toEqual({ type: 'image', target: legacy.target, messageId: 'answer', imageId });
+    expect(stillEligible()).toBe(true);
+
+    current = { ...legacy, excludeFromRecents: true };
+    await jest.advanceTimersByTimeAsync(30_000);
+    expect(stillEligible()).toBe(false);
+    await expect(readImage(action)).rejects.toThrow('图片同步已取消');
+    expect(request.mock.calls.every(([requestAction]) => requestAction.type === 'snapshot')).toBe(true);
+  } finally {
+    locked.setKeepConnected(false);
+    finish(false);
+    await jest.advanceTimersByTimeAsync(0);
+  }
 });
 
 test('a cold locked peer queues only an opaque image from a previously cached body', async () => {

@@ -113,12 +113,12 @@ test('recent conversations are schedulers, workspaces are grouped by device, and
   expect(screen.getByTestId('board-agent-remote-p')).toBeOnTheScreen();
   expect(screen.queryByText('从未对话')).toBeNull();
   fireEvent.press(screen.getByTestId('board-agent-remote-p'));
-  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'agent', id: 'p' });
+  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'agent', id: 'p' }, { fromBoard: true });
   expect(screen.getByText('已归档会话')).toBeOnTheScreen();
   fireEvent.press(screen.getByTestId('board-filter-archived'));
   expect(screen.queryByText('排查连接')).toBeNull();
   fireEvent.press(screen.getByTestId('worker-remote-shared'));
-  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'worker', id: 'shared' });
+  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'remote', kind: 'worker', id: 'shared' }, { fromBoard: true });
 });
 
 test('recent and board message previews flatten line breaks and truncate after one line', () => {
@@ -233,7 +233,7 @@ test('an appearance write failure leaves the current theme selected', async () =
   expect(screen.getByRole('radio', { name: '深色' })).toBeEnabled();
 });
 
-test('removing a recent item confirms a local change and leaves the same target in Contacts and Board', async () => {
+test('removing a recent item is immediate and leaves the same target in Contacts and Board', async () => {
   const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
   const removeRecent = jest.fn<Promise<void>, [MobileThreadRef]>()
     .mockRejectedValueOnce(new Error('本机写入失败')).mockResolvedValue(undefined);
@@ -242,22 +242,20 @@ test('removing a recent item confirms a local change and leaves the same target 
   const openCloseAction = () => {
     expect(screen.queryByTestId('recent-close')).toBeNull();
     fireEvent(screen.getByTestId('recent-desk-p'), 'longPress');
-    fireEvent.press(screen.getByTestId('recent-close'));
+    return act(async () => fireEvent.press(screen.getByTestId('recent-close')));
   };
-  openCloseAction();
-  expect(alert).toHaveBeenLastCalledWith('从最近对话移除？', expect.stringContaining('从工作区重新打开'),
-    expect.arrayContaining([expect.objectContaining({ text: '取消', style: 'cancel' })]), expect.objectContaining({ cancelable: true }));
+  await openCloseAction();
   expect(model.openThread).not.toHaveBeenCalled();
-  expect(removeRecent).not.toHaveBeenCalled();
-
-  const confirm = () => alert.mock.lastCall?.[2]?.find(button => button.text === '移除')?.onPress?.();
-  await act(async () => confirm());
+  expect(removeRecent).toHaveBeenCalledTimes(1);
   expect(removeRecent).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'agent', id: 'p' });
-  expect(alert).toHaveBeenLastCalledWith('无法从最近对话移除', '本机写入失败');
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith('无法从最近对话移除', '本机写入失败');
   expect(screen.getByTestId('recent-desk-p')).toBeOnTheScreen();
 
-  openCloseAction();
-  await act(async () => confirm());
+  alert.mockClear();
+  await openCloseAction();
+  expect(removeRecent).toHaveBeenCalledTimes(2);
+  expect(alert).not.toHaveBeenCalled();
   view.rerender(<MobileRoot model={{ ...model, recent: model.recent.filter(ref => ref.hostId !== 'desk') }} />);
   expect(screen.queryByTestId('recent-desk-p')).toBeNull();
   expect(screen.getByTestId('recent-remote-p')).toBeOnTheScreen();
@@ -306,9 +304,9 @@ test('board separates scheduler and worker IDs on the same device', () => {
   render(<MobileRoot model={model} />);
   fireEvent.press(screen.getByTestId('nav-board'));
   fireEvent.press(screen.getByTestId('worker-desk-shared'));
-  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'worker', id: 'shared' });
+  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'worker', id: 'shared' }, { fromBoard: true });
   fireEvent.press(screen.getByTestId('board-agent-desk-shared'));
-  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'agent', id: 'shared' });
+  expect(model.openThread).toHaveBeenLastCalledWith({ hostId: 'desk', kind: 'agent', id: 'shared' }, { fromBoard: true });
 });
 
 test('idle board entries are still reachable under working and have no separate filter', () => {
