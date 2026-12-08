@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { fileURLToPath } from 'node:url';
 import { codexWorktreeFixture, fixtureGit } from './helpers/codex-worktree.mjs';
 import { createTemporaryFixture } from './helpers/temporary-fixture.mjs';
@@ -445,8 +446,10 @@ async function testSessionEventWriteFault(check) {
   const guiRoot = path.join(tmp, 'agent-session-events');
   const eventFile = path.join(guiRoot, `${source.id}.ndjson`);
   const manager = new FileSessionManager(path.join(tmp, 'session-logs'), { gui: guiRoot });
-  const limitedWriter = check === 'overflow' ? new SessionEventLog(guiRoot, source.id, {
-    maxPendingBytes: 4096, retainDuringWriteFailure: true
+  const healthyBackpressure = check.startsWith('healthy-');
+  const byteLimit = 4096;
+  const limitedWriter = check === 'overflow' || healthyBackpressure ? new SessionEventLog(guiRoot, source.id, {
+    maxPendingBytes: byteLimit, retainDuringWriteFailure: true
   }) : undefined;
   ctx.sessionLogs = limitedWriter ? {
     openSync: (ns, id) => ns === 'gui' && id === source.id ? limitedWriter : manager.openSync(ns, id),
@@ -465,6 +468,8 @@ async function testSessionEventWriteFault(check) {
   const closeGate = new Promise(resolve => { releaseClose = resolve; });
   fixture.defer(() => releaseClose());
   let pendingDeadline;
+  const oldWriterRetryScope = new AsyncLocalStorage();
+  let oldWriterRetry;
   let failures = 0;
   let writeDiagnostics = 0;
   const originalConsoleError = console.error;
@@ -505,6 +510,11 @@ async function testSessionEventWriteFault(check) {
     throw err;
   };
   globalThis.setTimeout = (callback, delay, ...args) => {
+    if (oldWriterRetryScope.getStore() === writer) {
+      assert.equal(oldWriterRetry, undefined, 'only the source writer retry timer is held');
+      oldWriterRetry = { delay, fire: () => callback(...args), unref() {} };
+      return oldWriterRetry;
+    }
     if (delay !== 15_000) return originalSetTimeout(callback, delay, ...args);
     assert.equal(pendingDeadline, undefined, 'one stall deadline per storage incident');
     pendingDeadline = { fire: callback, unref() {} };
@@ -512,6 +522,7 @@ async function testSessionEventWriteFault(check) {
   };
   globalThis.clearTimeout = handle => {
     if (handle && handle === pendingDeadline) pendingDeadline = undefined;
+    else if (handle && handle === oldWriterRetry) oldWriterRetry = undefined;
     else originalClearTimeout(handle);
   };
   fixture.defer(() => {
@@ -549,6 +560,10 @@ async function testSessionEventWriteFault(check) {
       state.queue.push({ type: 'text-delta', delta: '已落盘前缀' });
       state.queue.push({ type: 'tool-start', toolName: 'terminal', toolCallId: 'command', input: { command: 'fixture' } });
       await waitUntil('running tool', () => entry.assistant.parts.some(p => p.kind === 'tool'));
+      if (check === 'healthy-dispatch') {
+        const queued = await host.send(source.id, 'start after history is saved', undefined, { fromInject: true });
+        assert.equal(queued.queued, true);
+      }
       await writer.flush('before ENOSPC');
       const prefix = fs.readFileSync(eventFile);
       if (check === 'ordinary-recovery') {
@@ -635,6 +650,150 @@ async function testSessionEventWriteFault(check) {
         await flush;
         assert.equal(snapshot().busy, true);
         console.log('    slow healthy write: 60s observed, no stall timer, no engine retirement');
+        return;
+      }
+      if (healthyBackpressure) {
+        const delta = '超过健康在途批次的剩余容量'.repeat(16);
+        const following = '，排空后继续';
+        const closeTimeout = check === 'healthy-close-timeout';
+        const closingCase = check === 'healthy-close' || closeTimeout;
+        const consumerTimeout = check === 'healthy-timeout';
+        const failureCase = check === 'healthy-failure';
+        const dispatchCase = check === 'healthy-dispatch';
+        const continues = check === 'healthy-delta';
+        const deltaCase = continues || closingCase || consumerTimeout || failureCase;
+        const assistant = entry.assistant;
+        let elapseDeadline;
+        if (closeTimeout || consumerTimeout) {
+          const timeout = AbortSignal.timeout;
+          AbortSignal.timeout = ms => {
+            if (ms !== 15_000) return timeout(ms);
+            const deadline = new AbortController();
+            elapseDeadline = () => deadline.abort(new DOMException('fixture held write expired', 'TimeoutError'));
+            return deadline.signal;
+          };
+          fixture.defer(() => { AbortSignal.timeout = timeout; });
+        }
+        host.store.recordInjection(source.id, { at: Date.now(), segments: [
+          { source: 'fixture', chars: 3550, hash: 'held-healthy-batch', text: 'a'.repeat(3550) }
+        ] });
+        assert.ok(byteLimit - writer.pendingBytesCount < Buffer.byteLength(delta));
+        const heldSeq = writer.readAllSync().at(-1).seq;
+        blockWrite = true;
+        const flush = writer.flush('held healthy batch near byte limit');
+        await waitUntil('healthy append is in flight', () => releaseWrite);
+        assert.equal(snapshot().eventWriteFault, undefined);
+        if (deltaCase) {
+          state.queue.push({ type: 'text-delta', delta });
+          if (continues) state.queue.push({ type: 'text-delta', delta: following });
+        }
+        if (continues || !deltaCase) state.queue.push({ type: 'turn-complete' });
+        await waitUntil('first event reached the held writer', () => state.queue.items.length === (continues ? 2 : 0));
+        if (deltaCase) {
+          assert.equal(assistant.parts.at(-1).text, delta, 'keep the tail in the live message and pause later events');
+          assert.equal(host.isBusy(source.id), true);
+          assert.equal(published.some(([, value]) => value.kind === 'delta' && value.delta === delta), false);
+        }
+        assert.equal(writer.readAllSync().at(-1).seq, heldSeq, 'no writes can overtake the held batch');
+        assert.deepEqual(fs.readFileSync(eventFile), prefix);
+        assert.equal(snapshot().eventWriteFault, undefined);
+        assert.equal(pendingDeadline, undefined);
+        assert.equal(state.closes, 0);
+
+        if (closingCase) {
+          const closing = host.close(source.id);
+          void closing.catch(() => {});
+          try {
+            assert.equal(host.entries.get(source.id), entry, 'close owns the entry until its retained tail is saved');
+            if (closeTimeout) {
+              assert.ok(elapseDeadline, 'an in-flight write has a bounded wait');
+              elapseDeadline();
+              await assert.rejects(closing, /Timed out waiting for GUI session history/);
+              assert.equal(host.entries.get(source.id), entry);
+              assert.equal(snapshot().eventWriteFault, undefined);
+            }
+          } finally {
+            releaseWrite();
+          }
+          if (closeTimeout) {
+            await waitUntil('late write after close timed out', () => fs.readFileSync(eventFile, 'utf8').includes(delta));
+            await host.close(source.id);
+          } else await closing;
+          assert.equal(host.entries.has(source.id), false);
+          assert.equal(state.closes, 1);
+          assert.deepEqual(fs.readFileSync(eventFile).subarray(0, prefix.length), prefix);
+          assert.equal(new GuiSessionStore(tmp, () => true).loadSnapshot(source.id).messages.at(-1).parts.at(-1).text, delta);
+          console.log(`    close${closeTimeout ? ' after timeout and retry' : ''} retained the entry and wrote the rejected delta before releasing the writer`);
+          return;
+        }
+        if (failureCase) {
+          exhaust = true;
+          releaseWrite();
+          await assert.rejects(flush, /ENOSPC/);
+          await waitUntil('real failure interrupts the waiting producer', () => snapshot().eventWriteFault?.cleanup === 'released');
+          assert.equal(snapshot().eventWriteFault.code, 'ENOSPC');
+          assert.equal(host.isBusy(source.id), false);
+          assert.equal(pump.peek(workspace.id).length, 1);
+          exhaust = false;
+          await waitUntil('real failure recovery saves the rejected tail', () => snapshot().eventWriteFault?.storage === 'saved');
+          const restored = new GuiSessionStore(tmp, () => true).loadSnapshot(source.id).messages.at(-1);
+          assert.equal(restored.parts.at(-1).text, delta);
+          assert.equal(restored.aborted, true);
+          assert.ok(restored.finishedAt);
+          console.log('    real ENOSPC after a healthy wait used fault recovery and saved the refused delta');
+          return;
+        }
+        if (consumerTimeout) {
+          assert.ok(elapseDeadline, 'the event pump has a bounded wait');
+          elapseDeadline();
+          await waitUntil('producer stops at the pressure deadline', () => !host.isBusy(source.id));
+          assert.equal(state.closes, 1);
+          assert.equal(snapshot().eventWriteFault, undefined);
+          assert.deepEqual(fs.readFileSync(eventFile), prefix);
+          releaseWrite();
+          await waitUntil('timed-out turn reaches disk', () => fs.readFileSync(eventFile, 'utf8').includes('"finishedAt":'));
+          const restored = new GuiSessionStore(tmp, () => true).loadSnapshot(source.id).messages.at(-1);
+          assert.equal(restored.parts.at(-1).text, delta);
+          assert.equal(restored.aborted, true);
+          assert.match(restored.error, /Timed out waiting for GUI session history/);
+          assert.equal(pump.peek(workspace.id).length, 0);
+          console.log('    pressure deadline stopped the producer and the original writer still saved the tail in order');
+          return;
+        }
+        let committedAtDispatch;
+        if (dispatchCase) {
+          assert.equal(entry.queue.length, 1, 'the next turn stays queued until the terminal transcript is written');
+          assert.equal(state.sends.length, 1);
+          const send = state.conn.send;
+          state.conn.send = (...args) => {
+            committedAtDispatch = fs.readFileSync(eventFile, 'utf8').includes('"finishedAt":');
+            return send(...args);
+          };
+        }
+        releaseWrite();
+        await flush;
+        await waitUntil('terminal message reached disk', () => fs.readFileSync(eventFile, 'utf8').includes('"finishedAt":'));
+        assert.deepEqual(fs.readFileSync(eventFile).subarray(0, prefix.length), prefix);
+        const restored = new GuiSessionStore(tmp, () => true).loadSnapshot(source.id).messages.find(message => message.id === assistant.id);
+        const text = restored.parts.filter(part => part.kind === 'text').map(part => part.text);
+        assert.deepEqual(text, deltaCase ? ['已落盘前缀', delta + following] : ['已落盘前缀']);
+        assert.ok(restored.finishedAt);
+        assert.equal(restored.error, undefined);
+        assert.equal(restored.aborted, undefined);
+        assert.equal(snapshot().eventWriteFault, undefined);
+        assert.equal(pump.peek(workspace.id).length, 0);
+        assert.equal(state.closes, 0);
+        if (dispatchCase) {
+          await waitUntil('queued dispatch after recovery', () => state.sends.length === 2);
+          assert.equal(committedAtDispatch, true, 'terminal history is on disk when the next turn is submitted');
+          assert.equal(entry.queue.length, 0);
+          assert.ok(state.sends[1].endsWith('start after history is saved'));
+          console.log('    queued turn started once after the terminal message reached disk');
+          return;
+        }
+        assert.equal(host.isBusy(source.id), false);
+        assert.equal(state.sends.length, 1);
+        console.log(`    healthy backpressure at ${deltaCase ? 'delta' : 'finish'}: original batch and terminal transcript saved in order, one native turn`);
         return;
       }
       exhaust = true;
@@ -744,10 +903,11 @@ async function testSessionEventWriteFault(check) {
           assert.equal(state.sends.length, 1);
           const letters = () => readAgentLedgerFor(ctx, workspace.id).messages.filter(mail => mail.to === continuationId);
           assert.deepEqual(letters(), []);
-          const reloaded = new SessionsService(ctx.store, {}, ctx.config, () => null, { push() {} }, { report() {} },
+          const reloaded = new SessionsService(ctx.store, ctx.pty, ctx.config, () => null, { push() {} }, { report() {} },
             { get: id => ({ id, surface: 'chat', enabled: true }) });
           reloaded.cancelPersist();
           fixture.defer(() => reloaded.stopMonitoring());
+          reloaded.pollLifecycles(); // Exercise the timer callback even on fast hosts.
           const recoveredCtx = { ...ctx, sessions: reloaded };
           const expectedBrief = formatResumeBrief({ sessionName: source.name, snapshot: interrupted });
           const retained = observeSessions(recoveredCtx, { sessionId: source.id }).recoveryBrief;
@@ -769,6 +929,7 @@ async function testSessionEventWriteFault(check) {
           assert.equal(letters().length, 1);
           assert.equal(readAgentMessageBody(tmp, workspace.id, letters()[0]), expectedBrief);
           console.log('    lost first reply: reloaded registry returned the complete brief and the same key via observe and recover; two sends saved one letter');
+          console.log('    reloaded registry completed a lifecycle poll with the fixture PTY manager');
           console.log('    mailbox ENOSPC: awaiting-brief, zero successor rounds');
         } else assert.equal(messageStored, true);
         assert.equal(ctx.sessions.get(continuationId).worktreePath, taskWorktree);
@@ -787,8 +948,26 @@ async function testSessionEventWriteFault(check) {
         assert.equal(fs.readFileSync(dirtyFile, 'utf8'), 'uncommitted task edits');
         assert.equal(fs.readFileSync(path.join(taskWorktree, 'untracked.txt'), 'utf8'), 'untracked evidence');
         assert.match(fixtureGit(taskWorktree, 'status', '--porcelain'), /M src\/baseline.txt\n\?\? untracked.txt/);
+        if (check === 'recover') {
+          while (failures < 3) await assert.rejects(writer.flush('reach recovery backoff'), /ENOSPC/);
+        }
+        // Observe the writer's actual scheduled retry without relying on how
+        // many backoff intervals elapsed during the worktree handoff.
+        await assert.rejects(oldWriterRetryScope.run(writer, () => writer.flush('hold old writer retry')), /ENOSPC/);
+        assert.ok(oldWriterRetry, 'the failed writer schedules its own retry');
+        if (check === 'recover') assert.ok(oldWriterRetry.delay >= 1600, 'covers a retry beyond the old 1200 ms window');
+        assert.equal(snapshot().eventWriteFault.code, 'ENOSPC');
+        let oldWriterDrains = 0;
+        const stopObserving = writer.subscribeWriteFailure(change => { if (change === 'drained') oldWriterDrains++; });
+        const retry = oldWriterRetry;
+        oldWriterRetry = undefined;
         exhaust = false;
-        await waitUntil('old writer retries after handoff', () => !snapshot().eventWriteFault);
+        try {
+          retry.fire();
+          await waitUntil('scheduled old writer retry drains after handoff', () => !snapshot().eventWriteFault);
+          assert.equal(oldWriterDrains, 1);
+        } finally { stopObserving(); }
+        console.log(`    old writer retry delay=${retry.delay}ms reached one recovery through its scheduled callback`);
         assert.equal(ctx.sessions.get(source.id).interruptSnapshot, undefined, 'drain cannot arm a second recovery');
         const repeatAfterDrain = await recover();
         assert.equal(repeatAfterDrain.ok, false);
@@ -4636,6 +4815,8 @@ const tests = [
   ['ordinary interrupt recovery keeps its brief after a lost receipt', () => testSessionEventWriteFault('ordinary-recovery')],
   ...['status', 'scheduler', 'stall', 'recover', 'full-volume', 'continuation-storage', 'brief-mail', 'backlog', 'slow', 'interrupt', 'overflow', 'progress'].map(check =>
     [`GUI event write fault: ${check}`, () => testSessionEventWriteFault(check)]),
+  ...['delta', 'finish', 'dispatch', 'close', 'close-timeout', 'timeout', 'failure'].map(boundary =>
+    [`GUI event write healthy backpressure: ${boundary}`, () => testSessionEventWriteFault(`healthy-${boundary}`)]),
   ['workbench remote binding uses an existing GUI turn and queues desktop interjections', testWorkbenchRemoteExistingGuiTurn],
   ['messaging Session uses scoped literal remote authority', testMessagingSessionUsesLiteralRemoteAuthority],
   ['messaging result files distinguish fast receipt from replay and disclose unfinished files', testMessagingArtifactReceiptBoundary],

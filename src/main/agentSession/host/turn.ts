@@ -45,7 +45,7 @@ import { resolveSessionTarget } from '../../sessions/targets';
 import { assertWorkspaceExecutionContextCurrent } from '../../workspaceExecutionContext';
 import { classifyWorkerRuntimeFailure, type WorkerRuntimeFailure } from '../../tasks/workerRoutingPolicy';
 import { handleWorkerRouteFailure, rejectWorkerAssignment, type WorkerFailureBoundary } from './workerRoute';
-import { eventWriteBlockMessage, interruptForEventWriteFault } from './eventWriteFault';
+import { eventWriteBlockMessage, interruptForEventWriteFault, pendingEventWriteFlush } from './eventWriteFault';
 import { SessionEventWriteBackpressure } from '../../runtimeKernel/sessionEventWriteError';
 
 function sendEngineTurn(host: HostCore, entry: SessionEntry, conn: GuiRuntimeConnection, text: string, images: GuiSendImage[] | undefined,
@@ -829,7 +829,7 @@ export function finishTurn(host: HostCore, entry: SessionEntry, opts?: { outcome
 
 export function dispatchAfterTurn(host: HostCore, entry: SessionEntry): void {
   if (entry.closed || entry.clearing || entry.busy) return;
-  if (eventWriteBlockMessage(host, entry.sessionId)) {
+  if (pendingEventWriteFlush(entry) || eventWriteBlockMessage(host, entry.sessionId)) {
     entry.resumeQueueAfterEventWrite = true;
     return;
   }

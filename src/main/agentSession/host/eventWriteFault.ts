@@ -2,13 +2,15 @@ import {
   sessionEventWriteGuidance, sessionEventWriteRemedy, sessionEventWriteTitle,
   type SessionEventWriteFault
 } from '../../../shared/sessionEventWriteFault';
+import type { GuiChatMessage } from '../../../shared/guiWorker';
 import { noteSessionEventWriteFailed } from '../../orchestrator/events';
 import { captureGuiWorkContext } from '../workSnapshot';
 import { disposeNodeReplSession } from '../tools/nodeRepl';
 import { requestMailboxWake } from '../../messages/wake';
-import { classifySessionEventWriteError, type SessionEventWriteState } from '../../runtimeKernel/sessionEventWriteError';
+import { SessionEventFlushBackpressure } from '../../runtimeKernel/sessionEventLog';
+import { classifySessionEventWriteError, SessionEventWriteBackpressure, type SessionEventWriteState } from '../../runtimeKernel/sessionEventWriteError';
 import type { HostCore, SessionEntry } from './internal';
-import { log, persistEntry } from './base';
+import { log, persistEntry, retainEventWrite, saveDeferredEventWrite, syncEntry } from './base';
 import { retirementBarrier, retireConnection, retirePendingConnection, retireSessionResource } from './retirement';
 import { dispatchAfterTurn, finishTurn } from './turn';
 import { endWorkspaceContext } from './workspaceContext';
@@ -16,6 +18,109 @@ import { endWorkspaceContext } from './workspaceContext';
 // Six retries at 0.2/0.4/0.8/1.6/3.2/6.4 seconds fit before this deadline.
 // Only a failed writer can arm it. A quiet, healthy engine never hits it.
 export const GUI_EVENT_WRITE_STALL_MS = 15_000;
+
+const GUI_IN_FLIGHT_WRITE_WAIT_MS = 15_000;
+const inFlightWriteDrains = new WeakMap<SessionEntry, { wait: Promise<void>; consumer: AbortController }>();
+
+export function pendingEventWriteFlush(entry: SessionEntry): Promise<void> | undefined {
+  return inFlightWriteDrains.get(entry)?.wait;
+}
+
+export class GuiEventWriteFlushTimeout extends Error {
+  constructor() { super('Timed out waiting for GUI session history to reach disk. Retry once the write completes.'); }
+}
+
+function waitUntilAborted(write: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+    void write.then(() => {
+      signal.removeEventListener('abort', stop);
+      resolve();
+    }, error => {
+      signal.removeEventListener('abort', stop);
+      reject(error);
+    });
+  });
+}
+
+export function waitForConsumerEventWriteFlush(entry: SessionEntry): Promise<void> | undefined {
+  const pending = inFlightWriteDrains.get(entry);
+  return pending && waitUntilAborted(pending.wait, pending.consumer.signal);
+}
+
+export function cancelConsumerEventWriteFlush(entry: SessionEntry): void {
+  inFlightWriteDrains.get(entry)?.consumer.abort();
+}
+
+export function deferForEventWriteFlush(host: HostCore, entry: SessionEntry, pressure: SessionEventFlushBackpressure,
+  rejected?: { write(): void; message?: GuiChatMessage }): void {
+  if (inFlightWriteDrains.has(entry)) {
+    if (rejected?.message) retainEventWrite(entry, [rejected.message]);
+    return;
+  }
+
+  entry.deferEventWrite = true;
+  const ownsHistory = () => host.entries.get(entry.sessionId) === entry && !entry.clearing;
+  const drain = (async () => {
+    let flushed = pressure.flushed;
+    try {
+      for (;;) {
+        await flushed;
+        if (!ownsHistory()) return;
+        try {
+          // Replay only the refused append. The driver event has already changed
+          // the live message, and repeating it would duplicate the delta.
+          const replayed = !!rejected;
+          rejected?.write();
+          rejected = undefined;
+          const savedEdits = saveDeferredEventWrite(host, entry);
+          if (!replayed && !savedEdits) break;
+          flushed = host.store.flushEvents(entry.sessionId, 'gui-in-flight-backpressure');
+        } catch (error) {
+          if (!(error instanceof SessionEventFlushBackpressure)) throw error;
+          flushed = error.flushed;
+        }
+      }
+      entry.deferEventWrite = false;
+    } catch (error) {
+      if (ownsHistory() && rejected?.message) retainEventWrite(entry, [rejected.message]);
+      // A real write failure is projected in a microtask by GuiSessionStore.
+      // Only that failure can enter the storage interruption path.
+      await Promise.resolve();
+      if (ownsHistory() && error instanceof SessionEventWriteBackpressure && entry.deferredEventWrite &&
+          host.ctx.sessions.get(entry.sessionId)?.eventWriteFault?.storage === 'pending') {
+        void Promise.resolve().then(() => interruptForEventWriteFault(host, entry))
+          .catch(failure => log(host, entry, 'error', String(failure)));
+      } else {
+        entry.deferEventWrite = false;
+      }
+      throw error;
+    } finally {
+      inFlightWriteDrains.delete(entry);
+      if (!ownsHistory()) {
+        entry.deferEventWrite = false;
+        entry.deferredEventWrite = undefined;
+      }
+    }
+    if (ownsHistory() && !entry.closed) {
+      syncEntry(host, entry);
+      if (entry.resumeQueueAfterEventWrite) dispatchAfterTurn(host, entry);
+    }
+  })();
+  // Bound callers' wait without releasing the entry or retrying a write that
+  // the filesystem still owns. The same drain can complete after the deadline.
+  const deadline = AbortSignal.timeout(GUI_IN_FLIGHT_WRITE_WAIT_MS);
+  const wait = waitUntilAborted(drain, deadline).catch(error => {
+    if (deadline.aborted && error === deadline.reason) throw new GuiEventWriteFlushTimeout();
+    throw error;
+  });
+  inFlightWriteDrains.set(entry, { wait, consumer: new AbortController() });
+  void wait.catch(error => {
+    if (!(error instanceof SessionEventWriteBackpressure)) log(host, entry, 'error', String(error));
+  });
+}
 
 export function eventWriteBlockMessage(host: HostCore, sessionId: string): string | undefined {
   const fault = host.ctx.sessions.get(sessionId)?.eventWriteFault;

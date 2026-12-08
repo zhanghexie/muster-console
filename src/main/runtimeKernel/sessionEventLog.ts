@@ -50,6 +50,11 @@ export type SessionEventLogOptions = {
 
 type PendingBatch = { data: string | Buffer; count: number; bytes: number; lastSeq: number };
 
+/** A synchronous append must wait for the active flush to make room. */
+export class SessionEventFlushBackpressure extends Error {
+  constructor(message: string, readonly flushed: Promise<void>) { super(message); }
+}
+
 /** File-backed append-only session log used by scheduler and GUI adapters. */
 export class SessionEventLog implements SessionHandleContract {
   private readonly file: string;
@@ -144,7 +149,10 @@ export class SessionEventLog implements SessionHandleContract {
     if (bytes > this.maxPendingBytes - this.pendingBytes) {
       if (!synchronous) return this.flushPromise ?? this.flush('append-backpressure');
       if (this.flushPromise) {
-        throw new Error(`Session event ${next.type} (${bytes} bytes) is backpressured by an in-flight flush (${this.pendingBytes}/${this.maxPendingBytes} bytes pending)`);
+        throw new SessionEventFlushBackpressure(
+          `Session event ${next.type} (${bytes} bytes) is backpressured by an in-flight flush (${this.pendingBytes}/${this.maxPendingBytes} bytes pending)`,
+          this.flushPromise
+        );
       }
       this.flushSync();
     }

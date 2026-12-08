@@ -26,7 +26,7 @@ import { guiReplyLine } from '../../../shared/boardReplyPreview';
 import { workerRecentActivity } from '../../mobileRemote/recentActivity';
 import { assertGuiSessionAvailable } from '../sessionAvailability';
 import { assertTaskWorktreeOperationIdle } from '../../git/worktreeTaskOperation';
-import { clearEventWriteDeadline } from './eventWriteFault';
+import { cancelConsumerEventWriteFlush, clearEventWriteDeadline, eventWriteBlockMessage, pendingEventWriteFlush } from './eventWriteFault';
 
 const shutdowns = new WeakMap<HostCore, Promise<void>>();
 
@@ -275,6 +275,20 @@ export async function close(
   // Register the in-flight connection before removing the entry, so a quick
   // reopen of the same session still waits for its cleanup.
   retirePendingConnection(host, entry, entry.connecting, conn);
+  const write = pendingEventWriteFlush(entry);
+  if (write) {
+    cancelConsumerEventWriteFlush(entry);
+    // Pending edits still belong to this entry until they reach disk. A failed
+    // or timed-out close keeps the entry available to the recovery writer.
+    await write;
+    if (host.entries.get(sessionId) !== entry) {
+      if (!host.entries.has(sessionId)) await close(host, sessionId, opts);
+      return;
+    }
+  }
+  if (entry.deferEventWrite && entry.deferredEventWrite) {
+    throw new Error(eventWriteBlockMessage(host, sessionId) ?? 'GUI session history is still pending. Retry closing once the write completes.');
+  }
   host.entries.delete(sessionId);
   try {
     // A close requested while driver.connect is still pending must not make
