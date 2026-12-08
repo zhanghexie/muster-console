@@ -73,6 +73,8 @@ Beta 以之前已公开、离本轮最近的版本为对比基线。正式版以
 
 把示例里的版本、渠道和说明文件替换成本次实际值。默认 Beta 用 `beta`，正式版用 `stable`。`RELEASE_SOURCE_BETA` 仅在用户明确给了 Beta 标签时填写。默认晋升使用 workflow 检查时最新公开的 Beta。
 
+`gh workflow run --json` 的客户端校验要求每个输入值都是字符串；即使 workflow 将字段定义为 `boolean`，也要传 JSON 字符串 `"true"` 或 `"false"`。`workflow_dispatch` 接收的输入值以字符串传递，取值不变，语义保持一致。
+
 ```sh
 git fetch origin main --tags
 export RELEASE_TAG=v0.1.36-beta.2
@@ -85,12 +87,12 @@ node --input-type=module -e '
   import { readFileSync } from "node:fs";
   const env = process.env;
   console.log(JSON.stringify({
-    quality_only: false,
-    signed_release: true,
+    quality_only: "false",
+    signed_release: "true",
     windows_signing: "unsigned",
     mac_signing: "self-signed",
-    publish_release: true,
-    desktop_only: false,
+    publish_release: "true",
+    desktop_only: "false",
     release_channel: env.RELEASE_CHANNEL,
     release_tag: env.RELEASE_TAG,
     release_commit: env.RELEASE_COMMIT,
