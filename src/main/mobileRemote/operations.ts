@@ -397,7 +397,8 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
     const tail = before !== undefined ? scheduler.getHistoryRange(workspace.id, undefined, 12).messages : page.messages;
     return success({ type: 'thread', ...schedulerConversation(ctx, workspace, tail), canSend: true,
       ...mobileHistoryPage(page, schedulerMessage),
-      ...(composer ? { composer, turnState: schedulerTurnState(scheduler, workspace.id) } : {}) });
+      ...(composer ? { composer, turnState: schedulerTurnState(scheduler, workspace.id),
+        queuedCount: scheduler.queuedConversationCount(workspace.id) } : {}) });
   }
   const worker = currentWorker(ctx, target.id);
   if (!worker) return unavailable();
@@ -477,9 +478,8 @@ async function sendScheduler(ctx: AppContext, scheduler: Orchestrator, workspace
   if (prior) {
     const matches = await matchesMobileInput(prior.content, text, files, `scheduler:${workspaceId}`);
     if (!isCurrent()) return unavailable();
-    return matches ? receipt() : failure('bad_request', 'Request ID was already used.');
+    return matches ? receipt(prior.queued === true) : failure('bad_request', 'Request ID was already used.');
   }
-  if (scheduler.isBusy(workspaceId)) return failure('busy', t('Agent 正忙，请稍后再执行'));
   let discard: (() => void) | undefined;
   let images: ChatImageAttachment[] | undefined;
   let modelCurrent = () => true;
@@ -496,11 +496,11 @@ async function sendScheduler(ctx: AppContext, scheduler: Orchestrator, workspace
   }
   const turnSignal = new AbortController().signal;
   const result = await new Promise<MobileResponseResult>(resolve => {
-    const rejected = () => resolve(!isCurrent() ? unavailable() : !modelCurrent() ? retryModel()
-      : failure('busy', 'Scheduler is busy. Try again when it is idle.'));
+    const rejected = (error?: unknown) => resolve(!isCurrent() ? unavailable() : !modelCurrent() ? retryModel()
+      : failure('busy', error instanceof Error ? error.message : t('发送未受理，请稍后重试')));
     void scheduler.send(text, workspaceId, images, {
-      messageId: userMessageId, requireIdle: true, beforeStart: () => isCurrent() && modelCurrent(),
-      onAccepted: () => resolve(receipt()), onSkipped: rejected,
+      messageId: userMessageId, beforeStart: () => isCurrent() && modelCurrent(),
+      onAccepted: queued => resolve(receipt(queued)), onSkipped: rejected,
       workbenchRemote: { assistantId: assistantMessageId, signal: turnSignal, settle() {} }
     }).then(rejected, () => resolve(failure('failed', 'The host could not confirm submission. Check the conversation before resending.')));
   });
@@ -635,8 +635,9 @@ export function createMobileOperations(ctx: AppContext) {
         // Hash the visible projection, including the cursor and composer. A
         // message can change while streaming without acquiring a new ID.
         const revision = createHash('sha256').update(JSON.stringify(result.data)).digest('hex');
+        const { queuedCount, ...thread } = result.data;
         return request.revision === revision ? success({ type: 'threadUnchanged', revision })
-          : success({ ...result.data, revision });
+          : success({ ...thread, revision, ...(queuedCount === undefined ? {} : { queuedCount }) });
       }
       if (request.type === 'image') return await readMobileImage(ctx, request, signal);
       if (request.type === 'workspaceAvatar') {

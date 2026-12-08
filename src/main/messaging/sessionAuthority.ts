@@ -23,6 +23,10 @@ export function isMessagingUserMessageId(id: string | undefined): boolean {
   return !!id && /^im(?:-local)?-user-[a-f0-9]{64}$/.test(id);
 }
 
+export function messagingAssistantIdForUserMessage(id: string): string | undefined {
+  return isMessagingUserMessageId(id) ? id.replace('-user-', '-assistant-') : undefined;
+}
+
 export function isMessagingAssistantMessageId(id: string | undefined): boolean {
   return !!id && /^im(?:-local)?-assistant-[a-f0-9]{64}$/.test(id);
 }

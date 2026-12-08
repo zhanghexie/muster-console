@@ -206,6 +206,7 @@ export function ThreadComposer({ children, colors, model, thread, available, con
                   testID="composer-model" onPress={showModels} disabled={toolsDisabled} expanded={chooserOpen} /> : null}
                 <TextInput testID="composer-input" accessibilityLabel="消息" value={draft} onChangeText={updateDraft} maxLength={MOBILE_DRAFT_TEXT_LIMIT}
                   {...inputColors(colors)}
+                  underlineColorAndroid="transparent"
                   onFocus={() => { if (trayOpen) setMenu(undefined); }}
                   placeholder={available ? (thread.data && !canSend ? '只读会话' : '输入消息') : '连接设备后发送'} placeholderTextColor={colors.secondary}
                   multiline scrollEnabled editable={canSend && draftReady} autoCorrect={false} autoCapitalize="sentences"

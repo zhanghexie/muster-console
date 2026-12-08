@@ -25,6 +25,7 @@ export interface MobileOpenThread {
   data?: MobileThread;
   /** Current foreground connection observation, independent of cached history. */
   turnState?: MobileTurnState;
+  queuedCount?: number;
   delivery?: 'sent' | 'queued';
   loading: boolean;
   error?: string;

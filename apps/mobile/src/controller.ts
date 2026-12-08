@@ -2,7 +2,7 @@ import { Buffer } from 'buffer';
 import { sha256 } from '@noble/hashes/sha2.js';
 import {
   MOBILE_SNAPSHOT_MAX_BYTES, MOBILE_SNAPSHOT_MAX_PAGES, MOBILE_SNAPSHOT_PAGE_BYTES,
-  type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileTarget, type MobileThread, type MobileTurnState
+  type MobileAction, type MobileConversation, type MobileMessage, type MobileQuestionReply, type MobileSnapshot, type MobileTarget, type MobileThread
 } from '@muster/mobile-protocol';
 import {
   MOBILE_CREDENTIAL_ID, MOBILE_SNAPSHOT_REVISION, MOBILE_THREAD_REVISION, formatMobileInvite, parseMobileInvite,
@@ -157,6 +157,8 @@ interface BackgroundImage {
   retryAt: number;
 }
 
+type ThreadActivity = Pick<MobileThread, 'turnState' | 'queuedCount'>;
+
 interface Detail {
   view: MobileOpenThread;
   read?: PendingRead;
@@ -166,8 +168,8 @@ interface Detail {
   historyCheckpoints: Map<string, number>;
   paged: boolean;
   latestPageVersion?: string;
-  latestPageRevision?: { connection: MobileConnection; value: string; turnState?: MobileTurnState };
-  feedback?: { connection: MobileConnection; turnState?: MobileTurnState; delivery?: MobileOpenThread['delivery'] };
+  latestPageRevision?: ThreadActivity & { connection: MobileConnection; value: string };
+  feedback?: ThreadActivity & { connection: MobileConnection; delivery?: MobileOpenThread['delivery'] };
   hiddenHistory?: { connection: MobileConnection; epoch: number; head: string; before: number };
   savedVersion?: string;
   pendingCache?: PendingThreadCache;
@@ -181,8 +183,8 @@ function rememberHistoryCheckpoint(checkpoints: Map<string, number>, page: Mobil
 }
 
 function loadedThreadCache(record: CachedMobileThread) {
-  const { historyCheckpoints, turnState, ...visible } = record;
-  const data = historyCheckpoints || turnState !== undefined ? visible : record;
+  const { historyCheckpoints, turnState, queuedCount, ...visible } = record;
+  const data = historyCheckpoints || turnState !== undefined || queuedCount !== undefined ? visible : record;
   return { data, historyCheckpoints: new Map(historyCheckpoints), paged: data.olderThan !== undefined,
     cachedFirstMessageId: data.olderThan === undefined ? data.messages[0]?.id : undefined };
 }
@@ -192,7 +194,7 @@ function threadForCache(data: MobileThread, checkpoints: Map<string, number>): C
     const cacheableIds = new Set(data.messages.slice(-CACHED_THREAD_MESSAGE_LIMIT).map(message => message.id));
     for (const id of checkpoints.keys()) if (!cacheableIds.has(id)) checkpoints.delete(id);
   }
-  const { turnState: _live, ...cached } = data;
+  const { turnState: _turnState, queuedCount: _queuedCount, ...cached } = data;
   return { ...cached, historyCheckpoints: checkpoints.size ? [...checkpoints] : undefined };
 }
 
@@ -565,7 +567,7 @@ export class MobileController {
       devices: [...this.slots.values()].map(slot => slot.view), recent: recent.map(item => item.ref),
       pinnedRecent: recent.filter(item => item.pinned).map(item => item.ref),
       unreadRecent: recent.filter(item => item.unread).map(item => item.ref),
-      thread: detail && { ...detail.view, turnState: feedback?.turnState, delivery: feedback?.delivery },
+      thread: detail && { ...detail.view, turnState: feedback?.turnState, queuedCount: feedback?.queuedCount, delivery: feedback?.delivery },
       refresh: () => this.refresh(),
       pair: invite => this.pair(invite),
       removeHost: id => this.removeHost(id),
@@ -1521,11 +1523,12 @@ export class MobileController {
     if (current?.slot.scope.hostId === ref.hostId && targetKey(current.candidate.action.target) === targetKey(ref)) current.attempt.abort();
   }
 
-  private updateThreadTurn(detail: Detail, connection: MobileConnection, turnState: MobileTurnState | undefined): boolean {
+  private updateThreadActivity(detail: Detail, connection: MobileConnection, { turnState, queuedCount }: ThreadActivity): boolean {
     const previous = detail.feedback?.connection === connection ? detail.feedback : undefined;
-    const delivery = turnState !== undefined && previous?.delivery === 'sent' ? undefined : previous?.delivery;
-    if (previous?.turnState === turnState && previous?.delivery === delivery) return false;
-    detail.feedback = { connection, turnState, delivery };
+    let delivery = previous?.delivery;
+    if ((delivery === 'sent' && turnState !== undefined) || (delivery === 'queued' && queuedCount !== undefined)) delivery = undefined;
+    if (previous?.turnState === turnState && previous?.queuedCount === queuedCount && previous?.delivery === delivery) return false;
+    detail.feedback = { connection, turnState, queuedCount, delivery };
     return true;
   }
 
@@ -1568,9 +1571,9 @@ export class MobileController {
         if (!currentRead()) return;
         const invalidRevision = () => new MobileConnectionError('电脑返回了不支持的会话版本。', 'protocol');
         if (data.type === 'threadUnchanged') {
-          if (!knownRevision || knownRevision !== data.revision || !detail.view.data) throw invalidRevision();
-          const turnChanged = this.updateThreadTurn(detail, connection, knownPage?.turnState);
-          if (turnChanged || detail.view.error || detail.view.loading) {
+          if (!knownPage || knownPage.value !== data.revision || !detail.view.data) throw invalidRevision();
+          const activityChanged = this.updateThreadActivity(detail, connection, knownPage);
+          if (activityChanged || detail.view.error || detail.view.loading) {
             detail.view = { ...detail.view, loading: false, error: undefined };
             this.publish();
           }
@@ -1578,9 +1581,9 @@ export class MobileController {
           return;
         }
         if (data.type !== 'thread' || targetKey(data.target) !== key) throw new Error('电脑没有返回对应的会话。');
-        const { revision, turnState, ...latest } = data;
+        const { revision, turnState, queuedCount, ...latest } = data;
         if (supportsRevisions && (typeof revision !== 'string' || !MOBILE_THREAD_REVISION.test(revision))) throw invalidRevision();
-        if (this.updateThreadTurn(detail, connection, turnState)) this.publish();
+        if (this.updateThreadActivity(detail, connection, { turnState, queuedCount })) this.publish();
         // Start disk and network work together, but reconcile only once both
         // can contribute. A fast host must not overwrite the cached prefix.
         if (detail.cacheRead) await detail.cacheRead;
@@ -1619,7 +1622,7 @@ export class MobileController {
         detail.paged ||= next.olderThan !== latest.olderThan;
         detail.cachedFirstMessageId = undefined;
         detail.latestPageVersion = supportsRevisions ? undefined : head;
-        detail.latestPageRevision = supportsRevisions && revision !== undefined ? { connection, value: revision, turnState } : undefined;
+        detail.latestPageRevision = supportsRevisions && revision !== undefined ? { connection, value: revision, turnState, queuedCount } : undefined;
         detail.view = { ...detail.view, data: next, draftDenied: undefined, loading: false, error: undefined };
         this.persistThread(slot, detail, next);
         this.markRecentRead(detail, activityBeforeRequest);
@@ -2122,7 +2125,8 @@ export class MobileController {
     const showReceipt = action.type === 'send' && submittedDetail && this.detail === submittedDetail &&
       sameTarget(submittedDetail.view.ref, ref) && slot.connection === connection && connection.online;
     if (showReceipt) {
-      submittedDetail.feedback = { connection, delivery: queued ? 'queued' : 'sent' };
+      const previous = queued && submittedDetail.feedback?.connection === connection ? submittedDetail.feedback : undefined;
+      submittedDetail.feedback = { ...previous, connection, delivery: queued ? 'queued' : 'sent' };
       // A read dispatched before admission cannot vouch for the newly sent message.
       submittedDetail.read = undefined;
       this.publish();

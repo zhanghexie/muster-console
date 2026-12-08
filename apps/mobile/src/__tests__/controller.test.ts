@@ -1406,7 +1406,7 @@ test('a receipt waits for a fresh live turn, and resume and disconnect invalidat
 
 test('a legacy desktop keeps receipts and readable history without reviving an active marker from disk', async () => {
   jest.useFakeTimers();
-  mockThread.mockResolvedValue({ ...thread, phase: 'working', turnState: 'processing' });
+  mockThread.mockResolvedValue({ ...thread, phase: 'working', turnState: 'processing', queuedCount: 4 });
   const legacyPage: MobileThread = { ...thread, phase: 'working', messages: [
     { id: 'legacy-error', role: 'assistant', text: '', createdAt: 101,
       parts: [{ kind: 'notice', tone: 'error', text: '桌面请求失败。' }] },
@@ -1431,7 +1431,9 @@ test('a legacy desktop keeps receipts and readable history without reviving an a
   const cached = client.getSnapshot().thread;
   expect(cached?.data).toMatchObject({ phase: 'working', messages: thread.messages });
   expect(cached?.turnState).toBeUndefined();
+  expect(cached?.queuedCount).toBeUndefined();
   expect(cached?.data).not.toHaveProperty('turnState');
+  expect(cached?.data).not.toHaveProperty('queuedCount');
 
   finishRead(legacyPage);
   head = Promise.resolve(legacyPage);
@@ -1442,6 +1444,69 @@ test('a legacy desktop keeps receipts and readable history without reviving an a
   await jest.advanceTimersByTimeAsync(1300);
   expect(client.getSnapshot().thread).toMatchObject({ delivery: 'sent', turnState: undefined });
   expect(request).toHaveBeenCalledWith({ type: 'thread', target: active.target });
+  client.setForeground(false);
+});
+
+test('scheduler queue receipts and counts are scoped to the foreground connection and clear after host cancellation', async () => {
+  jest.useFakeTimers();
+  mockThread.mockResolvedValue(undefined);
+  const secondRef: MobileThreadRef = { hostId: host, ...empty.target };
+  const activePage = { ...thread, revision: 'a'.repeat(64), turnState: 'processing', queuedCount: 0 } as const;
+  const queuedPage = { ...activePage, revision: 'b'.repeat(64), queuedCount: 1 };
+  let head: unknown = activePage;
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'send') return { type: 'receipt', queued: true };
+    if (action.type === 'thread') return action.target.id === ref.id ? head
+      : { ...empty, type: 'thread', canSend: true, revision: 'c'.repeat(64), messages: [], turnState: 'idle', queuedCount: 0 };
+    return snapshot();
+  });
+  const connection = { online: true, close: jest.fn(), supportsThreadRevisions: true, request,
+    onClose: undefined as ((error: Error) => void) | undefined };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const client = new MobileController();
+  const state = () => client.getSnapshot().thread;
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().openThread(ref);
+  expect(state()).toMatchObject({ turnState: 'processing', queuedCount: 0 });
+
+  let respond!: (page: unknown) => void;
+  head = new Promise(resolve => { respond = resolve; });
+  await client.getSnapshot().send(ref, '调度忙时仍发出');
+  expect(state()).toMatchObject({ delivery: 'queued', turnState: 'processing', queuedCount: 0 });
+  respond(queuedPage);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(state()).toMatchObject({ delivery: undefined, queuedCount: 1 });
+  expect(state()?.data).not.toHaveProperty('queuedCount');
+  expect(mockWriteThread.mock.lastCall?.[1]).not.toHaveProperty('queuedCount');
+
+  client.setForeground(false);
+  head = new Promise(resolve => { respond = resolve; });
+  client.setForeground(true);
+  expect(state()?.queuedCount).toBeUndefined();
+  await jest.advanceTimersByTimeAsync(0);
+  respond({ type: 'threadUnchanged', revision: queuedPage.revision });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(state()?.queuedCount).toBe(1);
+
+  await client.getSnapshot().openThread(secondRef);
+  expect(state()).toMatchObject({ ref: secondRef, queuedCount: 0 });
+  head = { ...activePage, revision: 'd'.repeat(64) };
+  await client.getSnapshot().openThread(ref);
+  expect(state()).toMatchObject({ ref, queuedCount: 0, delivery: undefined });
+  head = queuedPage;
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(state()?.queuedCount).toBe(1);
+  head = { ...activePage, revision: 'e'.repeat(64) };
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(state()).toMatchObject({ queuedCount: 0, delivery: undefined, turnState: 'processing' });
+
+  head = queuedPage;
+  await jest.advanceTimersByTimeAsync(1300);
+  expect(state()?.queuedCount).toBe(1);
+  connection.online = false;
+  connection.onClose?.(new MobileConnectionError('电脑已断开'));
+  expect(state()).toMatchObject({ queuedCount: undefined, delivery: undefined, turnState: undefined });
   client.setForeground(false);
 });
 

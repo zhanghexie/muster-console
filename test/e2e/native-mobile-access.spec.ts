@@ -304,6 +304,79 @@ function completeTurn(response: ServerResponse, text: string): void {
   response.end(chunk({ content: text }, null) + chunk({}, 'stop') + 'data: [DONE]\n\n');
 }
 
+test('a phone queues a busy scheduler turn and receives its literal reply after dequeue', async () => {
+  const firstText = '桌面端先开始排队验收。';
+  const queuedText = '/clear';
+  const cancelText = '从桌面撤回这条排队消息。';
+  const reply = '已按原文处理手机排队消息。';
+  const held = new Map<string, ServerResponse>();
+  const model = createServer((request, response) => {
+    if (request.method !== 'POST') { response.end('{}'); return; }
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      const { messages } = JSON.parse(body) as { messages: { role: string; content?: unknown }[] };
+      const latest = JSON.stringify(messages.filter(message => message.role === 'user').at(-1)?.content ?? '');
+      const key = [firstText, queuedText, cancelText].find(text => latest.includes(text));
+      if (key) held.set(key, response);
+      else completeTurn(response, '夹具待命。');
+    });
+  });
+  await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
+  const modelBaseUrl = `http://127.0.0.1:${(model.address() as AddressInfo).port}/v1`;
+  let gateway: Awaited<ReturnType<typeof launchGateway>> | undefined;
+  let phone: Awaited<ReturnType<typeof connectPhone>> | undefined;
+  try {
+    gateway = await launchGateway({ modelBaseUrl });
+    const page = await gateway.app.firstWindow();
+    await expect(page.locator('.app-shell')).toBeVisible();
+    await expect.poll(() => page.evaluate(() => window.api.mobileRemote.status().then(status => status.canPair))).toBe(true);
+    const { workspaceId, link } = await page.evaluate(async () => {
+      const { activeWorkspaceId: workspaceId } = await window.api.workspaces.list();
+      const invitation = await window.api.mobileRemote.createInvite();
+      if (!workspaceId || !invitation.ok) throw new Error('Scheduler fixture or pairing unavailable');
+      return { workspaceId, link: invitation.invite.link };
+    });
+    const client = phone = await connectPhone(link);
+    const target = { kind: 'agent', id: workspaceId } as const;
+    const read = async () => getPayload(await client.request({ type: 'thread', target }), 'thread');
+    const send = async (text: string) => getPayload(await client.request({ type: 'send', target, text }), 'receipt');
+    const start = await page.evaluate(({ firstText, workspaceId }) => window.api.chat.send(firstText, workspaceId), { firstText, workspaceId });
+    expect(start.accepted).toBe(true);
+    await expect.poll(() => held.has(firstText)).toBe(true);
+    const active = await read();
+    expect(active).toMatchObject({ turnState: 'processing', queuedCount: 0 });
+
+    expect(await send(queuedText)).toEqual({ type: 'receipt', queued: true });
+    const queued = getPayload(await client.request({ type: 'thread', target, revision: active.revision }), 'thread');
+    expect(queued).toMatchObject({ turnState: 'processing', queuedCount: 1 });
+    expect(queued.messages).toContainEqual(expect.objectContaining({ role: 'user', text: queuedText }));
+    expect(held.has(queuedText)).toBe(false);
+
+    expect(await send(cancelText)).toEqual({ type: 'receipt', queued: true });
+    const withCancelled = await read();
+    expect(withCancelled.queuedCount).toBe(2);
+    const messageId = withCancelled.messages.find(message => message.text === cancelText)?.id;
+    if (!messageId) throw new Error('Could not identify queued message for cancellation');
+    expect(await page.evaluate(({ messageId, workspaceId }) => window.api.chat.cancelQueued(messageId, workspaceId), { messageId, workspaceId })).toBe(true);
+    expect((await read()).queuedCount).toBe(1);
+
+    completeTurn(held.get(firstText)!, '桌面消息已结束。');
+    await expect.poll(() => held.has(queuedText)).toBe(true);
+    expect(await read()).toMatchObject({ turnState: 'processing', queuedCount: 0 });
+    completeTurn(held.get(queuedText)!, reply);
+    await expect.poll(read).toMatchObject({ turnState: 'idle', queuedCount: 0,
+      messages: expect.arrayContaining([expect.objectContaining({ role: 'assistant', text: reply })]) });
+    expect(held.has(cancelText)).toBe(false);
+  } finally {
+    await phone?.close();
+    await gateway?.cleanup();
+    model.closeAllConnections();
+    await new Promise<void>(resolve => model.close(() => resolve()));
+  }
+});
+
 test('a Worker question without prose reaches the mobile recent summary and can be answered', async () => {
   const prompt = '开始验收。';
   const question = '要先验证哪个版本？';

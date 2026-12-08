@@ -2,9 +2,10 @@
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
 import { useState, type ReactNode, type RefObject } from 'react';
+import { Platform } from 'react-native';
 import type { MobileMessage, MobileThread } from '@muster/mobile-protocol';
 import { pickAttachments } from '../../attachments';
-import type { MobileDevice, MobileDraftAttachment, MobileModel, MobileThreadRef } from '../../model';
+import type { MobileDevice, MobileDraftAttachment, MobileModel, MobileOpenThread, MobileThreadRef } from '../../model';
 import { ThreadScreen } from '../Thread';
 import { useMobileTheme } from '../theme';
 
@@ -27,12 +28,13 @@ const options = [
 ];
 
 function Fixture({ send = async () => {}, setModel = async () => {}, saveAttachments = async () => {}, startAttachments = [],
-  messages = [], dismissOverlay, state = 'online', allowed = true }: {
+  messages = [], dismissOverlay, state = 'online', allowed = true, activity }: {
   send?: MobileModel['send']; setModel?: NonNullable<MobileModel['setModel']>; startAttachments?: MobileDraftAttachment[]; messages?: MobileMessage[];
   saveAttachments?: NonNullable<MobileModel['rememberDraftAttachments']>;
   dismissOverlay?: RefObject<(() => boolean) | undefined>;
   state?: MobileDevice['state'];
   allowed?: boolean;
+  activity?: Pick<MobileOpenThread, 'turnState' | 'queuedCount' | 'delivery'>;
 }) {
   const [modelId, writeModel] = useState('default');
   const [attachments, writeAttachments] = useState<readonly MobileDraftAttachment[]>(startAttachments);
@@ -50,7 +52,7 @@ function Fixture({ send = async () => {}, setModel = async () => {}, saveAttachm
     setModel: async (ref, id) => { await setModel(ref, id); writeModel(id); },
     send: async (ref, text, draft) => { await send(ref, text, draft); writeAttachments([]); },
   };
-  return <ThreadScreen model={model} thread={{ ref: target, hostName: device.name, data, loading: false }} device={currentDevice}
+  return <ThreadScreen model={model} thread={{ ref: target, hostName: device.name, data, loading: false, ...activity }} device={currentDevice}
     initialDraft="" rememberDraft={() => {}} colors={colors} close={() => {}} dismissOverlay={dismissOverlay} />;
 }
 
@@ -85,6 +87,20 @@ test('attachment entry, draft and send share one input frame and the tray closes
   expect(input).toHaveDisplayValue('保留草稿');
 });
 
+test('the Android capsule uses only the shell border and keeps its native text input editable', () => {
+  const android = jest.replaceProperty(Platform, 'OS', 'android');
+  try {
+    render(<Fixture />);
+    const input = screen.getByTestId('composer-input');
+    expect(input).toHaveProp('underlineColorAndroid', 'transparent');
+    expect(input).toHaveProp('editable', true);
+    fireEvent.changeText(input, '发送前可编辑');
+    expect(input).toHaveDisplayValue('发送前可编辑');
+  } finally {
+    android.restore();
+  }
+});
+
 test('the chooser changes the selected model on this host and retains text when a switch fails', async () => {
   const setModel = jest.fn<Promise<void>, [MobileThreadRef, string]>()
     .mockRejectedValueOnce(new Error('设备拒绝切换')).mockResolvedValueOnce(undefined);
@@ -99,6 +115,43 @@ test('the chooser changes the selected model on this host and retains text when 
   expect(screen.queryByText('选择模型')).toBeNull();
   expect(screen.getByLabelText('切换模型，Vision One')).toBeOnTheScreen();
   expect(screen.getByTestId('composer-input')).toHaveDisplayValue('保留这段内容');
+});
+
+test('a busy scheduler still accepts input, shows its queue receipt and clears the count on dequeue', async () => {
+  const send = jest.fn(async () => {});
+  const view = render(<Fixture activity={{ turnState: 'processing', queuedCount: 0 }} send={send} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  fireEvent.changeText(screen.getByTestId('composer-input'), '请继续检查');
+  expect(screen.getByTestId('send-message')).toBeEnabled();
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(send).toHaveBeenCalledWith(target, '请继续检查', undefined);
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('');
+
+  view.rerender(<Fixture activity={{ turnState: 'processing', delivery: 'queued' }} />);
+  expect(screen.getByText('处理中… · 已发出，排队中')).toBeOnTheScreen();
+  view.rerender(<Fixture activity={{ turnState: 'processing', queuedCount: 1 }} />);
+  expect(screen.getByText('处理中… · 1 条消息排队中')).toBeOnTheScreen();
+  view.rerender(<Fixture activity={{ turnState: 'processing', queuedCount: 0 }} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  expect(screen.queryByText(/排队中/)).toBeNull();
+  view.rerender(<Fixture activity={{ turnState: 'idle', queuedCount: 0 }} messages={[
+    { id: 'after-queue', role: 'assistant', text: '处理完毕。', createdAt: 1 },
+  ]} />);
+  expect(screen.getByText('处理完毕。')).toBeOnTheScreen();
+  expect(screen.queryByText('处理中…')).toBeNull();
+});
+
+test.each([
+  ['支持宿主排队', { turnState: 'processing', queuedCount: 8 } as const, '排队消息已达上限（8 条），请等 Agent 完成后再发'],
+  ['旧桌面', undefined, 'Agent 正忙，请稍后再执行'],
+])('%s拒绝发送时显示宿主错误并保留草稿', async (_host, activity, reason) => {
+  const send = jest.fn(async () => { throw new Error(reason); });
+  render(<Fixture activity={activity} send={send} />);
+  fireEvent.changeText(screen.getByTestId('composer-input'), '重试时还要这段话');
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(screen.getByText(reason)).toBeOnTheScreen();
+  expect(screen.getByTestId('composer-input')).toHaveDisplayValue('重试时还要这段话');
+  expect(screen.queryByText(/已发出/)).toBeNull();
 });
 
 test('native picker results stay as drafts until a file-only send is confirmed', async () => {

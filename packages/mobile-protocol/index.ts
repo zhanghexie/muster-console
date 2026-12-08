@@ -174,6 +174,8 @@ export interface MobileThread extends MobileConversation {
   revision?: string;
   /** Live scheduler or GUI Worker turn, present only on the latest page from supporting hosts. */
   turnState?: MobileTurnState;
+  /** Conversation messages in the desktop scheduler queue, on its latest page only. */
+  queuedCount?: number;
 }
 
 export interface MobileThreadUnchanged {

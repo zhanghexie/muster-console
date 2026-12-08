@@ -151,6 +151,7 @@ function fixtures() {
     getHistoryRange: (id, before, n, exact) => page(schedulerMessages[id], before, n, exact),
     getHumanWait: id => id === 'b' && question.status === 'pending' ? { questionId: question.questionId, since: 140 } : null,
     isBusy: () => false,
+    queuedConversationCount: id => schedulerMessages[id].filter(message => message.queued && !message.host).length,
     backgroundTurn: () => undefined,
     currentAssistantMessageId: () => null,
     getCurrentSessionFile(id) { return this.files.get(id); },
@@ -164,9 +165,11 @@ function fixtures() {
     async send(text, id, images, options) {
       await Promise.resolve();
       if (!options.beforeStart()) { options.onSkipped(); return; }
+      const queued = this.isBusy(id);
+      if (queued && options.requireIdle) { options.onSkipped(); return; }
       calls.push(['scheduler-msg', id, text, options, images]);
-      schedulerMessages[id].push({ id: options.messageId, role: 'user', content: text, createdAt: 150, images });
-      options.onAccepted();
+      schedulerMessages[id].push({ id: options.messageId, role: 'user', content: text, createdAt: 150, images, queued });
+      options.onAccepted(queued);
     },
     respondUserQuestion(id, questionId, action, answers) {
       calls.push(['question', id, questionId, action, answers]);
@@ -500,7 +503,7 @@ test('live turn revisions use the desktop round, wait and background signals ins
 });
 
 test('a legacy phone can send and read the existing v1 message and notice fields on a new desktop', async () => {
-  const { guiMessages, dispatch } = fixtures();
+  const { guiMessages, dispatch, scheduler } = fixtures();
   const legacyInput = '旧手机版发送的正文';
   assert.equal(mobileProtocolVersion, 1);
   async function request(action) {
@@ -516,6 +519,15 @@ test('a legacy phone can send and read the existing v1 message and notice fields
   }
   assert.deepEqual(await request({ id: 'legacy-send', type: 'send', target: guiWorker, text: legacyInput }),
     { id: 'legacy-send', ok: true, data: { type: 'receipt' } });
+  scheduler.isBusy = () => true;
+  for (const [queuedTarget, id] of [[agent, 'legacy-scheduler-send'], [ptyWorker, 'legacy-mail-send']]) {
+    assert.deepEqual(await request({ id, type: 'send', target: queuedTarget, text: legacyInput }),
+      { id, ok: true, data: { type: 'receipt', queued: true } });
+  }
+  const queuedPage = success(await request({ id: 'legacy-scheduler-read', type: 'thread', target: agent }), 'thread');
+  assert.equal(Object.keys(queuedPage).at(-1), 'queuedCount');
+  assert.equal(queuedPage.queuedCount, 1);
+  assert.ok(queuedPage.messages.some(message => message.text === legacyInput));
   guiMessages.push({ id: 'legacy-stopped', role: 'assistant', ts: 210, parts: [], aborted: true });
 
   // Old callers request a latest page and consume its previous envelope and message fields.
@@ -771,22 +783,31 @@ test('pairing advertises the bound network and is unavailable through web IPC', 
 });
 
 test('scheduler sends route by supplied workspace, queue status is explicit and a duplicate admits at most one turn', async () => {
-  const { dispatch, scheduler, calls, ctx } = fixtures();
+  const { dispatch, scheduler, calls, ctx, schedulerMessages } = fixtures();
   const send = { id: 'phone-a-send', type: 'send', target: agent, text: '/clear' };
   const [first, duplicate] = await Promise.all([dispatch(send), dispatch(send)]);
   assert.deepEqual(first, duplicate);
   assert.equal(success(first, 'receipt').queued, undefined);
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].slice(0, 3), ['scheduler-msg', 'b', '/clear']);
-  assert.equal(calls[0][3].requireIdle, true);
+  assert.equal(calls[0][3].requireIdle, undefined);
   assert.ok(calls[0][3].workbenchRemote.assistantId);
   failed(await dispatch({ ...send, text: 'Changed content' }), 'bad_request');
   // A recreated operation registry simulates a reconnect or restart with durable scheduler history.
   success(await createMobileOperations(ctx).dispatch(send), 'receipt');
   assert.equal(calls.length, 1);
   scheduler.isBusy = () => true;
-  failed(await dispatch({ ...send, id: 'second-message' }), 'busy');
-  assert.equal(calls.length, 1);
+  const queued = { ...send, id: 'second-message' };
+  assert.equal(success(await dispatch(queued), 'receipt').queued, true);
+  assert.equal(success(await createMobileOperations(ctx).dispatch(queued), 'receipt').queued, true);
+  assert.equal(calls.length, 2);
+  const read = { id: 'read-queue', type: 'thread', target: agent };
+  const latest = success(await dispatch(read), 'thread');
+  assert.equal(latest.queuedCount, 1);
+  assert.equal((await dispatch({ ...read, before: 2 })).data.queuedCount, undefined);
+  schedulerMessages.b.at(-1).queued = false;
+  assert.equal(success(await createMobileOperations(ctx).dispatch(queued), 'receipt').queued, undefined);
+  assert.equal(success(await dispatch({ ...read, revision: latest.revision }), 'thread').queuedCount, 0);
   scheduler.isBusy = () => false;
   scheduler.send = async (_text, id, _images, options) => {
     scheduler.files.set(id, 'switched-session');

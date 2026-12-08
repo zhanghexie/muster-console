@@ -120,10 +120,11 @@ async function sendInner(
   }
 
   const bucket = o.ensureBucket(wsId);
-  if (opts?.messageId && bucket.display.some(m => m.id === opts.messageId)) {
-    if (opts.beforeStart?.() !== false) opts.onAccepted?.(); else opts.onSkipped?.();
+  const prior = opts?.messageId ? bucket.display.find(m => m.id === opts.messageId) : undefined;
+  if (prior) {
+    if (opts?.beforeStart?.() !== false) opts?.onAccepted?.(prior.queued === true); else opts?.onSkipped?.();
     onAdmitted?.();
-    releaseGateTokenOnly(o, opts.gateToken);
+    releaseGateTokenOnly(o, opts?.gateToken);
     return;
   }
   const messageId = opts?.messageId ?? randomUUID();
@@ -145,9 +146,10 @@ async function sendInner(
   if (opts?.workbenchRemote?.signal.aborted) return;
   // Another call may have admitted the same stable request while compaction
   // awaited I/O. Recheck before queue mutation or a second model dispatch.
-  if (opts?.messageId && bucket.display.some(message => message.id === opts.messageId)) {
-    if (opts.beforeStart?.() !== false) opts.onAccepted?.(); else opts.onSkipped?.();
-    onAdmitted?.(); releaseGateTokenOnly(o, opts.gateToken); return;
+  const admitted = opts?.messageId ? bucket.display.find(m => m.id === opts.messageId) : undefined;
+  if (admitted) {
+    if (opts?.beforeStart?.() !== false) opts?.onAccepted?.(admitted.queued === true); else opts?.onSkipped?.();
+    onAdmitted?.(); releaseGateTokenOnly(o, opts?.gateToken); return;
   }
   // External CLI admission is atomic with model dispatch. Busy work remains in its
   // own persistent queue; never silently discard it in the bounded chat queue.
@@ -160,14 +162,20 @@ async function sendInner(
     // 满闸 drain 撞上忙区的极 rare 路径：token 就地释放（排队消息并入该区现有链，
     // 链自身持有原 token 或本就是人链——自治链=一槽，不叠加占位）
     releaseGateTokenOnly(o, opts?.gateToken);
+    if (opts?.workbenchRemote && opts.beforeStart?.() === false) {
+      opts.onSkipped?.();
+      return;
+    }
     // busy 时排队：消息先进 display（queued 标记），回合正常结束后自动续发
     if (bucket.queue.length >= MAX_AGENT_QUEUE) {
+      const reason = t('排队消息已达上限（{{n}} 条），请等 Agent 完成后再发', { n: MAX_AGENT_QUEUE });
+      if (opts?.workbenchRemote) opts.onSkipped?.(new Error(reason));
       o.ctx.notify.push({
         workspaceId: wsId,
         sessionId: `orchestrator:${wsId}`,
         sessionName: t('调度'),
         kind: 'error',
-        text: formatNotifyText(t('调度'), t('排队消息已达上限（{{n}} 条），请等 Agent 完成后再发', { n: MAX_AGENT_QUEUE })),
+        text: formatNotifyText(t('调度'), reason),
         update: true,
         updateKey: `orch-queue-full:${wsId}`,
         toast: true
@@ -188,10 +196,10 @@ async function sendInner(
     bucket.queue.push({ id: queuedMsg.id, text, images, host: opts?.host,
       ...(humanInstruction ? { desktopInstructionId: messageId } : {}) });
     // 先受理用户原文再解除工具等待；宿主通知不代表用户放弃作答。
-    if (!opts?.host) abortPendingAsk(o, wsId, 'superseded');
+    if (!opts?.host && !opts?.workbenchRemote) abortPendingAsk(o, wsId, 'superseded');
     try { o.emit('agent:message', { ...queuedMsg, workspaceId: wsId }); }
     catch (error) { bucket.queue.pop(); bucket.display.splice(bucket.display.indexOf(queuedMsg), 1); throw error; }
-    onAdmitted?.(); opts?.onAccepted?.();
+    onAdmitted?.(); opts?.onAccepted?.(true);
     o.persistBucket(wsId);
     return;
   }
