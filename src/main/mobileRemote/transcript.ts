@@ -66,8 +66,6 @@ function additionalParts(options: RichPartsOptions, media: MobileTranscriptMedia
     path: safeDetail(file.path, 240) ?? '', kind: file.kind, added: file.added, removed: file.removed
   })) });
   if (options.retryHint) parts.push({ kind: 'notice', tone: 'info', text: safeDetail(options.retryHint, 500) ?? '' });
-  if (options.error) parts.push({ kind: 'notice', tone: 'error', text: safeDetail(options.error, 1_000) ?? '' });
-  if (options.aborted) parts.push({ kind: 'notice', tone: 'info', text: t('已停止') });
   if (options.queued) parts.push({ kind: 'notice', tone: 'info', text: t('已排队') });
   if (options.outputNotice === 'length') parts.push({ kind: 'notice', tone: 'info', text: t('回复达到长度限制') });
   if (options.outputNotice === 'reasoning-only') parts.push({ kind: 'notice', tone: 'info', text: t('此轮仅返回了思考过程') });
@@ -82,7 +80,10 @@ export function richTranscriptParts(options: RichPartsOptions, media: MobileTran
   // Reserve the full question/approval payload. Cutting one of its options
   // would change what the mobile user can actually authorize or answer.
   const queue = [...options.anchors];
-  let budget = PART_BUDGET - JSON.stringify(queue).length;
+  const outcome: MobileMessagePart[] = [];
+  if (options.error) outcome.push({ kind: 'notice', tone: 'error', text: safeDetail(options.error, 1_000) ?? '' });
+  if (options.aborted) outcome.push({ kind: 'notice', tone: 'info', text: t('已停止'), outcome: 'stopped' });
+  let budget = PART_BUDGET - JSON.stringify(queue).length - JSON.stringify(outcome).length;
   for (const item of (options.displayItems ?? []).slice(0, 8)) {
     queue.push({ partIndex: item.anchorPartIndex, part: { kind: 'notice', tone: 'info',
       text: item.kind === 'widget' ? t('交互部件可在桌面工作台查看。') : t('邮件详情可在桌面工作台查看。') } });
@@ -110,5 +111,6 @@ export function richTranscriptParts(options: RichPartsOptions, media: MobileTran
   while (nextAnchor < queue.length) result.push(queue[nextAnchor++]!.part);
   for (const part of additionalParts(options, media)) if (!append(part)) truncated = true;
   if (truncated) result.push({ kind: 'notice', tone: 'info', text: t('部分会话内容可在桌面工作台查看。') });
+  result.push(...outcome);
   return result;
 }

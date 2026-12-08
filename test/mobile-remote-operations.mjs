@@ -127,6 +127,7 @@ function fixtures() {
     getHistoryRange: (id, before, n, exact) => { assert.equal(id, 'gui'); return page(guiMessages, before, n, exact); },
     open: row => calls.push(['opened', row.id]),
     isBusy: () => false,
+    getActiveTurnStartedAt: () => undefined,
     sendWorkbenchRemoteInput(id, args) {
       calls.push(['gui-msg', id, args]);
       const { userMessageId } = messagingTurnIdentity(args.requestId);
@@ -147,6 +148,8 @@ function fixtures() {
     getHistoryRange: (id, before, n, exact) => page(schedulerMessages[id], before, n, exact),
     getHumanWait: id => id === 'b' && question.status === 'pending' ? { questionId: question.questionId, since: 140 } : null,
     isBusy: () => false,
+    backgroundTurn: () => undefined,
+    currentAssistantMessageId: () => null,
     getCurrentSessionFile(id) { return this.files.get(id); },
     schedulerModelFor: id => selectedSchedulerModels.get(id),
     checkSendImages: () => ({ ok: true }),
@@ -456,6 +459,70 @@ test('latest thread revisions change with projected content, media, questions, a
   assert.equal((await refresh()).composer.modelId, selected.id);
   ctx.workspaces.list = () => [];
   failed(await read(thread.revision), 'not_found');
+});
+
+test('live turn revisions use the desktop round, wait and background signals instead of board phase', async () => {
+  const { ctx, scheduler, dispatch } = fixtures();
+  const gui = ctx.agentSessions;
+  const guiRead = async revision => success(await dispatch({ id: 'live-gui', type: 'thread', target: guiWorker, revision }), 'thread');
+  const idle = await guiRead();
+  assert.equal(idle.phase, 'needs_you');
+  assert.equal(idle.turnState, 'idle');
+
+  gui.getActiveTurnStartedAt = () => 200;
+  const waiting = await guiRead(idle.revision);
+  assert.equal(waiting.turnState, 'waiting');
+  gui.entries.get('gui').activeApproval = null;
+  const processing = await guiRead(waiting.revision);
+  assert.equal(processing.turnState, 'processing');
+  gui.getActiveTurnStartedAt = () => undefined;
+  assert.equal((await guiRead(processing.revision)).turnState, 'idle');
+
+  const agentRead = async revision => success(await dispatch({ id: 'live-agent', type: 'thread', target: agent, revision }), 'thread');
+  assert.equal((await agentRead()).turnState, 'waiting');
+  scheduler.getHumanWait = () => null;
+  scheduler.isBusy = () => true;
+  const occupied = await agentRead();
+  assert.equal(occupied.phase, 'working');
+  assert.equal(occupied.turnState, 'idle');
+  scheduler.currentAssistantMessageId = () => 'active-assistant';
+  const active = await agentRead(occupied.revision);
+  assert.equal(active.turnState, 'processing');
+  scheduler.backgroundTurn = () => ({ id: 'active-assistant' });
+  assert.equal((await agentRead(active.revision)).turnState, 'background');
+  for (const payload of [
+    success(await dispatch({ id: 'old', type: 'thread', target: guiWorker, before: 1 }), 'thread'),
+    success(await dispatch({ id: 'terminal', type: 'thread', target: ptyWorker }), 'thread'),
+  ]) assert.equal('turnState' in payload, false);
+});
+
+test('turn errors and manual stops survive a large hidden tool and reasoning transcript', async () => {
+  const { guiMessages, dispatch } = fixtures();
+  const assistant = guiMessages.at(-1);
+  assistant.parts = Array.from({ length: 48 }, (_, index) => ({ kind: 'thinking', text: (`segment ${index} `).repeat(650) }));
+  assistant.aborted = true;
+  const read = async () => success(await dispatch({ id: 'terminal-notice', type: 'thread', target: guiWorker }), 'thread')
+    .messages.find(message => message.id === assistant.id).parts;
+  assert.ok((await read()).some(part => part.kind === 'notice' && part.outcome === 'stopped'));
+  assistant.aborted = false;
+  assistant.error = 'The model request failed.';
+  assert.ok((await read()).some(part => part.kind === 'notice' && part.tone === 'error' && part.text === assistant.error));
+});
+
+test('the latest page rechecks Worker visibility after the async catalog read', async () => {
+  const { ctx, dispatch } = fixtures();
+  let finishCatalog;
+  const pendingCatalog = new Promise(resolve => { finishCatalog = resolve; });
+  const originalCatalog = ctx.readModelCatalog;
+  ctx.readModelCatalog = async params => {
+    await pendingCatalog;
+    return originalCatalog(params);
+  };
+  const pending = dispatch({ id: 'live-read', type: 'thread', target: guiWorker });
+  const visibleBefore = ctx.sessions.get;
+  ctx.sessions.get = id => id === guiWorker.id ? { ...visibleBefore(id), hidden: true } : visibleBefore(id);
+  finishCatalog();
+  failed(await pending, 'not_found');
 });
 
 test('rich history keeps the desktop part order and shows previous answers without stale approval actions', async () => {

@@ -1353,6 +1353,57 @@ test('invalid negotiated revisions preserve the last good page and a replacement
   client.setForeground(false);
 });
 
+test('a receipt waits for a fresh live turn, and resume and disconnect invalidate older observations', async () => {
+  jest.useFakeTimers();
+  mockThread.mockResolvedValue(undefined);
+  const idleRevision = 'a'.repeat(64);
+  const activeRevision = 'b'.repeat(64);
+  let reply: unknown = { ...thread, revision: idleRevision, turnState: 'idle' };
+  const request = jest.fn(async (action: MobileAction) => {
+    if (action.type === 'send') return { type: 'receipt' };
+    if (action.type === 'thread') return reply;
+    return snapshot();
+  });
+  const connection = { online: true, close: jest.fn(), supportsThreadRevisions: true, request,
+    onClose: undefined as ((error: Error) => void) | undefined };
+  mockConnect.mockResolvedValue({ connection, host: invite(host).host, endpoint: invite(host).endpoints[0] });
+  const client = new MobileController();
+  await client.start();
+  client.setForeground(true);
+  await client.getSnapshot().openThread(ref);
+  expect(client.getSnapshot().thread?.turnState).toBe('idle');
+
+  let showProcessing!: (page: MobileThread) => void;
+  reply = new Promise<MobileThread>(resolve => { showProcessing = resolve; });
+  await client.getSnapshot().send(ref, '检查一下');
+  expect(client.getSnapshot().thread).toMatchObject({ delivery: 'sent', turnState: undefined });
+  const activePage: MobileThread = { ...thread, revision: activeRevision, turnState: 'processing' };
+  showProcessing(activePage);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread).toMatchObject({ delivery: undefined, turnState: 'processing' });
+  expect(mockWriteThread.mock.lastCall?.[1]).not.toHaveProperty('turnState');
+
+  let stalePoll!: (page: MobileThread) => void;
+  reply = new Promise<MobileThread>(resolve => { stalePoll = resolve; });
+  await jest.advanceTimersByTimeAsync(1300);
+  client.setForeground(false);
+  let confirmResume!: (page: unknown) => void;
+  reply = new Promise(resolve => { confirmResume = resolve; });
+  client.setForeground(true);
+  stalePoll(activePage);
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.turnState).toBeUndefined();
+  confirmResume({ type: 'threadUnchanged', revision: activeRevision });
+  await jest.advanceTimersByTimeAsync(0);
+  expect(client.getSnapshot().thread?.turnState).toBe('processing');
+
+  connection.online = false;
+  connection.onClose?.(new MobileConnectionError('电脑已断开'));
+  expect(client.getSnapshot().devices[0]?.state).toBe('offline');
+  expect(client.getSnapshot().thread?.turnState).toBeUndefined();
+  client.setForeground(false);
+});
+
 test('a rejected history backfill cannot advance the negotiated latest revision', async () => {
   jest.useFakeTimers();
   mockThread.mockResolvedValue(undefined);

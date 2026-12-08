@@ -89,6 +89,81 @@ function opened(hostId: string, kind: 'agent' | 'worker' = 'worker', messages: M
     data: { ...conversation, type: 'thread', messages, canSend: true } };
 }
 
+test('a confirmed send is followed by live processing and clears when the desktop reply finishes', async () => {
+  const thread = opened('desk', 'agent');
+  const model = makeModel({ thread });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
+  fireEvent.changeText(screen.getByTestId('composer-input'), '请检查构建');
+  await act(async () => fireEvent.press(screen.getByTestId('send-message')));
+  expect(model.send).toHaveBeenCalledWith(thread.ref, '请检查构建');
+  expect(screen.queryByText('处理中…')).toBeNull();
+
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...thread, delivery: 'sent' } }} />);
+  expect(screen.getByText('已发出')).toBeOnTheScreen();
+
+  const messages: MobileMessage[] = [{ id: 'user', role: 'user', text: '请检查构建', createdAt: updatedAt }];
+  function show(next: MobileOpenThread = thread) {
+    view.rerender(<MobileRoot model={{ ...model, thread: { ...next, data: { ...thread.data!, messages: [...messages] } } }} />);
+  }
+  show({ ...thread, turnState: 'processing' });
+  expect(within(screen.getByTestId('composer-dock')).getByText('处理中…')).toBeOnTheScreen();
+  expect(screen.queryByText('已发出')).toBeNull();
+  messages.push({ id: 'reply', role: 'assistant', text: '构建通过。', createdAt: updatedAt + 1 });
+  show({ ...thread, turnState: 'processing' });
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  show({ ...thread, turnState: 'idle' });
+  expect(screen.queryByText('处理中…')).toBeNull();
+  expect(screen.getByText('构建通过。')).toBeOnTheScreen();
+});
+
+test('waiting, failure, manual stop and a lost connection replace the processing indicator', () => {
+  const thread = { ...opened('desk'), turnState: 'processing' as const };
+  const model = makeModel({ thread });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+
+  const waiting = opened('desk', 'worker', [{
+    id: 'ask', role: 'assistant', text: '', createdAt: updatedAt,
+    question: { id: 'permission', text: '可以继续吗？', status: 'pending', options: [{ label: '继续', value: 'yes' }] },
+  }]);
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...waiting, turnState: 'waiting' } }} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
+  expect(within(screen.getByTestId('composer-dock')).getByTestId('question-submit-permission')).toBeOnTheScreen();
+
+  view.rerender(<MobileRoot model={{ ...model, thread }} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  const settled = opened('desk', 'worker', [
+    { id: 'failed', role: 'assistant', text: '', createdAt: updatedAt,
+      parts: [{ kind: 'notice', tone: 'error', text: '桌面模型请求失败。' }] },
+    { id: 'stopped', role: 'assistant', text: '已停止', createdAt: updatedAt + 1,
+      parts: [{ kind: 'thinking', text: '内部思考' }, { kind: 'notice', tone: 'info', text: '已停止', outcome: 'stopped' }] },
+  ]);
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...settled, turnState: 'idle' } }} />);
+  expect(screen.queryByText('处理中…')).toBeNull();
+  expect(screen.getByText('桌面模型请求失败。')).toBeOnTheScreen();
+  expect(screen.getByText('已停止')).toBeOnTheScreen();
+
+  view.rerender(<MobileRoot model={{ ...model, thread }} />);
+  const offline: MobileDevice = { ...hosts[0]!, state: 'offline' };
+  view.rerender(<MobileRoot model={{ ...model, devices: [offline], thread }} />);
+  expect(screen.queryByText('处理中…', { includeHiddenElements: true })).toBeNull();
+  expect(screen.getByText('设备离线。恢复连接后可以发送和审批。')).toBeOnTheScreen();
+});
+
+test('switching to the same session ID on another host never carries over activity or infers it from the board', () => {
+  const thread = { ...opened('desk'), turnState: 'processing' as const };
+  const devices = [hosts[0]!, { ...hosts[1]!, state: 'online' as const }];
+  const model = makeModel({ thread, devices });
+  const view = render(<MobileRoot model={model} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+  const cached = opened('remote');
+  view.rerender(<MobileRoot model={{ ...model, thread: { ...cached, data: { ...cached.data!, phase: 'working' } } }} />);
+  expect(screen.queryByText('处理中…', { includeHiddenElements: true })).toBeNull();
+  view.rerender(<MobileRoot model={model} />);
+  expect(screen.getByText('处理中…')).toBeOnTheScreen();
+});
+
 test('recent conversations are schedulers, workspaces are grouped by device, and board filters all conversations', () => {
   const model = makeModel();
   render(<MobileRoot model={model} />);

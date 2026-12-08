@@ -1,4 +1,4 @@
-import type { MobileConversation, MobileHost, MobileQuestionReply, MobileTarget, MobileThread } from '@muster/mobile-protocol';
+import type { MobileConversation, MobileHost, MobileQuestionReply, MobileTarget, MobileThread, MobileTurnState } from '@muster/mobile-protocol';
 
 export type MobileThreadRef = MobileTarget & { hostId: string };
 export const MOBILE_DRAFT_TEXT_LIMIT = 12_000;
@@ -23,6 +23,9 @@ export interface MobileOpenThread {
   ref: MobileThreadRef;
   hostName: string;
   data?: MobileThread;
+  /** Current foreground connection observation, independent of cached history. */
+  turnState?: MobileTurnState;
+  delivery?: 'sent' | 'queued';
   loading: boolean;
   error?: string;
   draftSaveError?: string;

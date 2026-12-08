@@ -305,17 +305,23 @@ function completeTurn(response: ServerResponse, text: string): void {
 }
 
 test('a Worker question without prose reaches the mobile recent summary and can be answered', async () => {
+  const prompt = '开始验收。';
   const question = '要先验证哪个版本？';
   const reply = '已收到选择。';
+  let deliverQuestion: (() => void) | undefined;
   const model = createServer((request, response) => {
     if (request.method !== 'POST') { response.end('{}'); return; }
     let body = '';
     request.setEncoding('utf8');
     request.on('data', chunk => { body += chunk; });
     request.on('end', () => {
-      const { messages } = JSON.parse(body) as { messages: { role: string; tool_call_id?: string }[] };
+      const { messages } = JSON.parse(body) as { messages: { role: string; content?: unknown; tool_call_id?: string }[] };
       if (messages.some(message => message.role === 'tool' && message.tool_call_id === 'mobile-question')) {
         completeTurn(response, reply);
+        return;
+      }
+      if (!messages.some(message => message.role === 'user' && JSON.stringify(message.content ?? '').includes(prompt))) {
+        completeTurn(response, '夹具待命。');
         return;
       }
       const choice = { id: 'which', question, options: [{ label: '候选版' }, { label: '正式版' }] };
@@ -325,8 +331,10 @@ test('a Worker question without prose reaches the mobile recent summary and can 
       const chunk = (value: object, finish_reason: string | null) => `data: ${JSON.stringify({
         id: 'native-mobile-question', object: 'chat.completion.chunk', choices: [{ index: 0, delta: value, finish_reason }]
       })}\n\n`;
-      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
-      response.end(chunk(delta, null) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n');
+      deliverQuestion = () => {
+        response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        response.end(chunk(delta, null) + chunk({}, 'tool_calls') + 'data: [DONE]\n\n');
+      };
     });
   });
   await new Promise<void>(resolve => model.listen(0, '127.0.0.1', resolve));
@@ -358,12 +366,17 @@ test('a Worker question without prose reaches the mobile recent summary and can 
     expect(empty.hasMessages).not.toBe(true);
     expect(empty.preview).toBeUndefined();
 
-    getPayload(await client.request({ type: 'send', target, text: '开始验收。' }), 'receipt');
+    const readThread = async () => getPayload(await client.request({ type: 'thread', target }), 'thread');
+    expect((await readThread()).turnState).toBe('idle');
+    getPayload(await client.request({ type: 'send', target, text: prompt }), 'receipt');
+    await expect.poll(() => !!deliverQuestion).toBe(true);
+    expect((await readThread()).turnState).toBe('processing');
+    deliverQuestion?.();
     await expect.poll(readRow, { timeout: 20_000 }).toMatchObject({
       hasMessages: true, preview: expect.stringContaining(question)
     });
-    const readCard = async () => getPayload(await client.request({ type: 'thread', target }), 'thread')
-      .messages.find(message => message.question?.text.includes(question));
+    const readCard = async () => (await readThread()).messages.find(message => message.question?.text.includes(question));
+    expect((await readThread()).turnState).toBe('waiting');
     const card = await readCard();
     expect(card?.text).toBe('');
     const questionId = card?.question?.id;
@@ -372,6 +385,7 @@ test('a Worker question without prose reaches the mobile recent summary and can 
     await expect.poll(readCard, { timeout: 15_000 }).toMatchObject({
       text: expect.stringContaining(reply), question: { status: 'answered', answers: [{ id: 'which', selected: ['候选版'] }] }
     });
+    await expect.poll(async () => (await readThread()).turnState).toBe('idle');
     await expect.poll(readRow).toMatchObject({ preview: expect.stringContaining(reply) });
   } finally {
     await phone?.close();

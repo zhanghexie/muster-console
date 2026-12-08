@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type {
   MobileApproval, MobileComposer, MobileConversation, MobileError, MobileMessage, MobileMessagePart, MobilePayload, MobilePhase,
-  MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileRequest, MobileResponseResult, MobileTarget
+  MobileQuestion, MobileQuestionAnswer, MobileQuestionItem, MobileRequest, MobileResponseResult, MobileTarget, MobileTurnState
 } from '../../../packages/mobile-protocol';
 import { attachmentDisplay } from '../../shared/attachmentDisplay';
 import { boardStatusOfSession, isGlobalBoardSession } from '../../shared/boardStatus';
@@ -370,6 +370,20 @@ async function readComposer(ctx: AppContext, target: MobileTarget, signal?: Abor
   }
 }
 
+function schedulerTurnState(scheduler: Orchestrator, workspaceId: string): MobileTurnState {
+  if (scheduler.getHumanWait(workspaceId)) return 'waiting';
+  if (scheduler.backgroundTurn(workspaceId)) return 'background';
+  return scheduler.currentAssistantMessageId(workspaceId) ? 'processing' : 'idle';
+}
+
+function guiTurnState(gui: AgentSessionHost, sessionId: string): MobileTurnState {
+  if (gui.getActiveTurnStartedAt(sessionId) === undefined) return 'idle';
+  const entry = gui.entries.get(sessionId);
+  if (entry?.activeUserQuestion || entry?.activeApproval ||
+      [...gui.subagentApprovals.values()].some(approval => approval.sessionId === sessionId)) return 'waiting';
+  return 'processing';
+}
+
 async function readThread(ctx: AppContext, target: MobileTarget, before?: number, signal?: AbortSignal): Promise<MobileResponseResult> {
   const workspaces = ctx.workspaces.list();
   if (target.kind === 'agent') {
@@ -377,18 +391,26 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
     if (!workspace) return unavailable();
     const scheduler = ctx.orchestrator;
     if (!scheduler) return failure('busy', 'Scheduler is starting. Try again shortly.');
+    const composer = before === undefined ? await readComposer(ctx, target, signal) : undefined;
+    if (composer && (ctx.orchestrator !== scheduler || !openWorkspace(ctx, workspace.id))) return unavailable();
     const page = scheduler.getHistoryRange(workspace.id, before, PAGE_SIZE);
     const tail = before !== undefined ? scheduler.getHistoryRange(workspace.id, undefined, 12).messages : page.messages;
-    const composer = before === undefined ? await readComposer(ctx, target, signal) : undefined;
     return success({ type: 'thread', ...schedulerConversation(ctx, workspace, tail), canSend: true,
-      ...mobileHistoryPage(page, schedulerMessage), ...(composer ? { composer } : {}) });
+      ...mobileHistoryPage(page, schedulerMessage),
+      ...(composer ? { composer, turnState: schedulerTurnState(scheduler, workspace.id) } : {}) });
   }
-  const row = currentWorker(ctx, target.id);
-  if (!row) return unavailable();
-  const workspace = workspaces.find(workspace => workspace.id === row.workspaceId);
+  const worker = currentWorker(ctx, target.id);
+  if (!worker) return unavailable();
+  const workspace = workspaces.find(workspace => workspace.id === worker.workspaceId);
   const now = Date.now();
-  if (ctx.sessions.isChatRuntime(row.runtime)) {
-    const page = ctx.agentSessions?.getHistoryRange(row.id, before, PAGE_SIZE);
+  if (ctx.sessions.isChatRuntime(worker.runtime)) {
+    const gui = ctx.agentSessions;
+    if (!gui) return failure('busy', t('GUI 会话宿主未就绪'));
+    const composer = !worker.archived && workspace && before === undefined ? await readComposer(ctx, target, signal) : undefined;
+    const row = composer ? currentWorker(ctx, target.id) : worker;
+    if (!row || row.workspaceId !== worker.workspaceId || row.runtime !== worker.runtime || ctx.agentSessions !== gui) return unavailable();
+    const canSend = !row.archived && !!workspace;
+    const page = gui.getHistoryRange(row.id, before, PAGE_SIZE);
     if (!page) return failure('busy', t('GUI 会话宿主未就绪'));
     let header = workerConversation(row, workspace, now);
     if (before === undefined && row.mobileActivity === undefined) {
@@ -401,23 +423,21 @@ async function readThread(ctx: AppContext, target: MobileTarget, before?: number
         header = workerConversation({ ...current, mobileActivity: activity }, workspace, now);
       }
     }
-    const canSend = !row.archived && !!workspace;
-    const composer = canSend && before === undefined ? await readComposer(ctx, target, signal) : undefined;
     return success({ type: 'thread', ...header, canSend,
       ...mobileHistoryPage(page, message => workerMessage(message, liveMobileApproval(ctx, row, message), row.runtime === 'codex-gui')),
-      ...(composer ? { composer } : {}) });
+      ...(canSend && composer ? { composer, turnState: guiTurnState(gui, row.id) } : {}) });
   }
-  const raw = row.archived ? ctx.sessions.archivedTerminalHistory(row.id)
-    : plainTextFromPtyBuffer(ctx.pty.getBufferTail(row.id, TERMINAL_LIMIT) ?? '').text;
+  const raw = worker.archived ? ctx.sessions.archivedTerminalHistory(worker.id)
+    : plainTextFromPtyBuffer(ctx.pty.getBufferTail(worker.id, TERMINAL_LIMIT) ?? '').text;
   const text = clipObservationText(redactSecrets(raw.trim(), collectEnvSecrets(process.env)), TERMINAL_LIMIT, true).text;
-  const header = workerConversation(row, workspace, now);
-  const records = ctx.shellApi?.questions.list(row.id) ?? [];
+  const header = workerConversation(worker, workspace, now);
+  const records = ctx.shellApi?.questions.list(worker.id) ?? [];
   const interactions = records.flatMap(record => {
     const question = projectQuestion(record.userQuestion);
     return question ? [{ id: question.id, role: 'assistant' as const, text: '', question, createdAt: record.createdAt }] : [];
   });
-  return success({ type: 'thread', ...header, canSend: !row.archived && !!workspace,
-    messages: [...(text ? [{ id: `terminal:${row.id}`, role: 'system' as const, text, createdAt: header.updatedAt }] : []), ...interactions] });
+  return success({ type: 'thread', ...header, canSend: !worker.archived && !!workspace,
+    messages: [...(text ? [{ id: `terminal:${worker.id}`, role: 'system' as const, text, createdAt: header.updatedAt }] : []), ...interactions] });
 }
 
 async function readMobileImage(ctx: AppContext, request: Extract<MobileRequest, { type: 'image' }>, signal?: AbortSignal): Promise<MobileResponseResult> {

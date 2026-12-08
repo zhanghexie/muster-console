@@ -24,6 +24,7 @@ export const MOBILE_ATTACHMENT_LIMITS: Readonly<MobileAttachmentLimits> = Object
 
 export type MobilePlatform = 'darwin' | 'win32' | 'linux';
 export type MobilePhase = 'working' | 'needs_you' | 'done' | 'error' | 'idle';
+export type MobileTurnState = 'idle' | 'processing' | 'waiting' | 'background';
 
 export interface MobileHost {
   id: string;
@@ -135,7 +136,7 @@ export type MobileMessagePart =
   | { kind: 'approval'; approval: MobileApproval }
   | { kind: 'plan'; status: 'pending' | 'executing' | 'done' | 'abandoned'; markdown?: string; steps: { step: number; text: string; completed: boolean }[] }
   | { kind: 'changes'; state: 'collecting' | 'ready' | 'error'; files: { path: string; kind: 'added' | 'modified' | 'deleted'; added: number | null; removed: number | null }[] }
-  | { kind: 'notice'; tone: 'info' | 'error'; text: string };
+  | { kind: 'notice'; tone: 'info' | 'error'; text: string; outcome?: 'stopped' };
 
 export interface MobileMessage {
   id: string;
@@ -168,6 +169,8 @@ export interface MobileThread extends MobileConversation {
   canSend: boolean;
   olderThan?: number;
   composer?: MobileComposer;
+  /** Live scheduler or GUI Worker turn, present only on the latest page from supporting hosts. */
+  turnState?: MobileTurnState;
   /** Digest of the projected latest page. Older history pages omit it. */
   revision?: string;
 }
