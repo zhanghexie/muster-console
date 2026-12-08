@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@config-plugins/react-native-webrtc": "15.0.2",
+    "@expo/ui": "~56.0.26",
     "@expo/vector-icons": "^15.0.2",
     "@muster/mobile-protocol": "file:../../packages/mobile-protocol",
     "@noble/hashes": "^2.4.0",
@@ -57,6 +58,16 @@
     "pngjs": "3.4.0",
     "react-test-renderer": "19.2.3",
     "typescript": "~6.0.3"
+  },
+  "overrides": {
+    "react-dom": "19.2.3"
+  },
+  "expo": {
+    "autolinking": {
+      "ios": {
+        "exclude": ["@expo/ui"]
+      }
+    }
   },
   "jest": {
     "preset": "jest-expo",

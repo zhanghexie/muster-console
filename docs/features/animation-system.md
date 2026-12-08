@@ -17,13 +17,17 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 
 ## 原生手机 App
 
-[手机动画基础层](../../apps/mobile/src/ui/motion.tsx) 使用 React Native 的原生动画驱动，将面板、退场、菜单和微交互档的时长与曲线映射到 `Animated`。[首页分页容器](../../apps/mobile/src/ui/HomeTabStage.tsx) 保留三个列表和各自滚动位置，横滑和回弹由原生水平滚动处理。底栏选中指示器直接读取同一个原生滚动位置，手指拖动、回弹和点按页签滑动时持续同步。松手时按位移确定相邻目标页。Android 短甩还可在页面位移至少 16 dp、手指沿拖动方向的横向速度达到 0.5 dp/ms 且快于纵向速度时切页；未启用减少动态效果时跟随原生惯性落页，若最终落点与选中页不一致则校正。只有当前页接收点击和无障碍焦点。看板切换过滤条件时仅列表内容浮现。
+[手机动画基础层](../../apps/mobile/src/ui/motion.tsx) 使用 React Native 的原生动画驱动，将面板、退场、菜单和微交互档的时长与曲线映射到 `Animated`。首页分页容器保活三个列表及各自滚动位置，只有选中页接收点击和无障碍焦点。看板切换过滤条件时仅列表内容浮现。
+
+[Android 首页分页](../../apps/mobile/src/ui/HomeTabStage.android.tsx) 通过 Expo UI 承载 Compose `HorizontalPager`。Compose 处理手势、脱手速度和吸附。原生 `onPageScroll` 直接把页号与页内偏移送入底栏的 `Animated` 图，`onSettledPageChange` 才更新选中页。底栏点按和配对等显式导航可发起原生跳页，选中回写不会重发滚动命令。相比此前的 `ScrollView`，这里移除了松手后的 JS 重定向，也绕开了 RN Android `pagingEnabled` 用速度预测目标后重新启动平滑滚动的路径。
+
+[iOS 首页分页](../../apps/mobile/src/ui/HomeTabStage.tsx) 沿用 `Animated.ScrollView`、原生位置指示器及按位移切到相邻页的交互。两个平台共用 `HomeTabStage` 接口。
 
 会话、设备和添加设备沿用原生 `Modal` 的独立窗口和键盘避让。会话页从原生显示回调和首屏布局完成后启动横滑。长会话先定位到底部，准备中的详情不可点击或触达。等待超过一段面板入场时长才显示加载提示。退出保留最后一个页面到滑动结束。模型选择、图片预览、消息操作菜单和输入框的附件托盘使用同一套在场控制。托盘展开前收起键盘，输入框重新聚焦时收起托盘，退场中的托盘不接收点击。系统「减少动态效果」在切换过程中打开时，动画结束于当前目标状态，退场内容立即释放。
 
 详情窗口从右侧滑入，关闭时向右滑出。Android 14 及以上的详情窗口通过原生返回分发器接收左右边缘的手势进度，两侧均推动页面向右退出。取消时回到原位，提交后从当前位置完成退场。手势先交给当前输入法或详情内打开的菜单、图片与文本预览。
 
-原生组件回归见 [MobileMotion.test.tsx](../../apps/mobile/src/ui/__tests__/MobileMotion.test.tsx)。桌面渲染器仍使用本页的 CSS token 和 presence。
+手机组件回归见 [Android 首页](../../apps/mobile/src/ui/__tests__/HomeSwipeAndroid.test.tsx)、[iOS 首页](../../apps/mobile/src/ui/__tests__/HomeSwipe.test.tsx) 和 [MobileMotion.test.tsx](../../apps/mobile/src/ui/__tests__/MobileMotion.test.tsx)。首页用例模拟原生事件，脱手手感需在原生 App 中验收。桌面渲染器仍使用本页的 CSS token 和 presence。
 
 ## 浏览器自有 picker 的限定例外
 
