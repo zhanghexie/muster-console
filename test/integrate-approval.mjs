@@ -93,7 +93,7 @@ const {
     branch: 'ao/id-1'
   });
   assert.match(msg, /approval=auto/);
-  assert.match(msg, /required/);
+  assert.match(msg, /策略关闭时逐单确认/);
   assert.match(msg, /sessions_integrate/);
 }
 

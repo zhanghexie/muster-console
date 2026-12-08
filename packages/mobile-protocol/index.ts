@@ -49,6 +49,8 @@ export interface MobileConversation {
   /** A built-in workspace icon token, an uploaded avatar reference, or an older emoji. */
   icon?: string;
   archived?: boolean;
+  /** Keep this conversation accessible on the board while omitting it from Recents. */
+  excludeFromRecents?: true;
 }
 
 export interface MobileSnapshot {

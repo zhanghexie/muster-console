@@ -225,6 +225,27 @@ test('snapshots combine actual scheduler contacts with visible top-level board s
   assert.equal(snapshot.conversations[0].preview, 'Need approval');
 });
 
+test('snapshot keeps the board phase and excludes recents by durable scheduler assignment, not current tracking', async () => {
+  const { ctx, dispatch } = fixtures();
+  const base = { ...ctx.sessions.get('gui'), activity: undefined, mobileActivity: { updatedAt: 101, preview: 'Visible reply' } };
+  const wait = { value: 'needs_you', source: 'model', ts: 101 };
+  ctx.sessions.list = () => [
+    { ...base, id: 'delegated-waiting', orchestrated: true, meta: { workerCompletionNotice: 'enabled' }, phase: wait },
+    { ...base, id: 'delegated-released', orchestrated: false, meta: { workerCompletionNotice: 'silent' },
+      phase: { ...wait, value: 'done' } },
+    { ...base, id: 'user-adopted', orchestrated: true, phase: wait },
+    { ...base, id: 'subagent', parentSessionId: 'delegated-waiting', phase: wait },
+  ];
+
+  const snapshot = success(await dispatch({ id: 'assignment-recents', type: 'snapshot' }), 'snapshot');
+  assert.deepEqual(snapshot.conversations.map(({ target, phase, hasMessages, excludeFromRecents }) =>
+    [target.id, phase, hasMessages, excludeFromRecents]), [
+    ['delegated-waiting', 'needs_you', true, true],
+    ['delegated-released', 'done', true, true],
+    ['user-adopted', 'needs_you', true, undefined],
+  ]);
+});
+
 test('scheduler activity and tool output alone do not mark an untouched contact as a recent conversation', async () => {
   const { dispatch, scheduler, schedulerMessages } = fixtures();
   scheduler.isBusy = id => id === 'a';
