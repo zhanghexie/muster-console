@@ -141,7 +141,10 @@ import {
   buildInterruptSnapshot,
   formatResumeBrief,
   INTERRUPT_SNAPSHOT_DEFAULTS,
-  isInFlightForInterrupt
+  isInFlightForInterrupt,
+  recoveryBriefIdempotencyKey,
+  SessionAlreadyContinuedError,
+  type SessionRecoveryBrief
 } from '../shared/interruptSnapshot';
 
 /** 启动失败信息上限：完整 ANSI 终端帧可达 37 万字符，仅保留头部 + 省略标记 */
@@ -1723,6 +1726,10 @@ export class SessionsService {
           }
         : s.liveStatus;
     const { archiveTerminalText: _archiveTerminalText, ...base } = s;
+    if (base.meta?.recoveryBriefText !== undefined) {
+      const { recoveryBriefText: _brief, recoveryBriefKey: _key, ...meta } = base.meta;
+      base.meta = meta;
+    }
     if (live !== s.liveStatus) base.liveStatus = live;
     if (this.archiveCleanupPending?.has(s.id) || this.deletingSessions?.has(s.id)) base.worktreeCleanupPending = true;
     if (s.type !== 'terminal') return base;
@@ -2245,6 +2252,12 @@ export class SessionsService {
     finally { this.recoveringInterruptions.delete(sourceId); }
   }
 
+  getRecoveryBrief(sessionId: string): SessionRecoveryBrief | undefined {
+    const meta = this.peek(sessionId)?.meta;
+    if (typeof meta?.recoveryBriefText !== 'string' || meta.recoveryBriefKey !== recoveryBriefIdempotencyKey(sessionId)) return undefined;
+    return { sessionId, brief: meta.recoveryBriefText, idempotencyKey: meta.recoveryBriefKey };
+  }
+
   private async resumeInterruptedOnce(
     sourceId: string,
     opts?: { activate?: boolean }
@@ -2253,7 +2266,7 @@ export class SessionsService {
     if (!src) throw new Error(t('会话不存在: {{id}}', { id: sourceId }));
     const priorContinuation = src.meta?.eventWriteRecoveredTo;
     if (priorContinuation && (!src.interruptSnapshot || src.eventWriteFault?.resumedTo))
-      throw new Error(t('会话 {{source}} 已续作到会话 {{id}}。', { source: sourceId, id: priorContinuation }));
+      throw new SessionAlreadyContinuedError(sourceId, priorContinuation, this.getRecoveryBrief(priorContinuation));
     if (src.eventWriteFault?.cleanup === 'released') {
       await this.chatBridge?.waitForEventWriteInterruption?.(sourceId);
     }
@@ -2273,6 +2286,7 @@ export class SessionsService {
     if (src.type !== 'terminal' || src.launchKind === 'shell') {
       throw new Error(t('不是可续作的工作会话: {{id}}', { id: sourceId }));
     }
+    const brief = formatResumeBrief({ sessionName: src.name, snapshot: snap });
     const activate = opts?.activate ?? INTERRUPT_SNAPSHOT_DEFAULTS.resumeSelect;
     // 不回退到 snap.worktreePath：worktreePath 被清空只发生在树已删除/丢失之后，
     // 快照里的路径必指向不存在（或宿主已不再跟踪）的目录，续作只认会话现存的树。
@@ -2317,7 +2331,12 @@ export class SessionsService {
       }
       target.meta = { ...target.meta, resumedFrom: source.id };
       delete source.interruptSnapshot;
-      if (fault) source.meta = { ...source.meta, eventWriteRecoveredTo: target.id };
+      if (fault) {
+        source.meta = { ...source.meta, eventWriteRecoveredTo: target.id };
+        // Commit the brief with the new owner before attempting its separate mailbox write.
+        target.meta.recoveryBriefText = brief;
+        target.meta.recoveryBriefKey = recoveryBriefIdempotencyKey(target.id);
+      }
       if (source.eventWriteFault && source.eventWriteFault.storage !== 'saved') {
         source.eventWriteFault = { ...source.eventWriteFault, resumedTo: target.id, updatedAt: now };
       } else delete source.eventWriteFault;
@@ -2363,7 +2382,6 @@ export class SessionsService {
       this.usageStats?.recordSessionCreated('agent', dst.runtime);
     }
     this.broadcast();
-    const brief = formatResumeBrief({ sessionName: src.name, snapshot: snap });
     return { session: this.get(dst.id)!, brief, sourceId: src.id };
   }
 

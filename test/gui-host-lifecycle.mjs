@@ -659,34 +659,52 @@ async function testSessionEventWriteFault(check) {
         }
         const recovering = recover();
         await assert.rejects(ctx.sessions.resumeInterrupted(source.id), /正在续作/);
-        const recovered = await recovering;
-        assert.equal(recovered.ok, true);
-        const continuationId = recovered.session.id;
+        // Keep only the lineage and delivery state. The brief and key from
+        // the first reply are unavailable when the caller resumes.
+        const { continuationId, messageStored } = await recovering.then(receipt => {
+          assert.equal(receipt.ok, true);
+          if (check === 'brief-mail') {
+            assert.equal(receipt.state, 'awaiting-brief');
+            assert.match(receipt.message, /简报尚未保存到邮箱.*补发/);
+            assert.match(receipt.error, /ENOSPC/);
+          }
+          return { continuationId: receipt.session.id, messageStored: receipt.messageStored };
+        });
         if (check === 'brief-mail') {
-          assert.equal(recovered.state, 'awaiting-brief');
-          assert.equal(recovered.messageStored, false);
-          assert.equal(recovered.brief, formatResumeBrief({ sessionName: source.name, snapshot: interrupted }));
-          assert.match(recovered.message, new RegExp(continuationId));
-          assert.match(recovered.message, /简报尚未保存到邮箱.*补发/);
-          assert.match(recovered.error, /ENOSPC/);
+          assert.equal(messageStored, false);
           assert.equal(boardStatusOfSession(ctx.sessions.get(continuationId)), 'waiting');
           assert.equal(observeSessions(ctx, { sessionId: continuationId }).busy, false);
           assert.equal(host.entries.has(continuationId), false, 'missing brief starts no engine');
           assert.equal(state.sends.length, 1);
           const letters = () => readAgentLedgerFor(ctx, workspace.id).messages.filter(mail => mail.to === continuationId);
           assert.deepEqual(letters(), []);
+          const reloaded = new SessionsService(ctx.store, {}, ctx.config, () => null, { push() {} }, { report() {} },
+            { get: id => ({ id, surface: 'chat', enabled: true }) });
+          reloaded.cancelPersist();
+          fixture.defer(() => reloaded.stopMonitoring());
+          const recoveredCtx = { ...ctx, sessions: reloaded };
+          const expectedBrief = formatResumeBrief({ sessionName: source.name, snapshot: interrupted });
+          const retained = observeSessions(recoveredCtx, { sessionId: source.id }).recoveryBrief;
+          assert.deepEqual(retained, { sessionId: continuationId, brief: expectedBrief, idempotencyKey: `recovery-brief:${continuationId}` });
+          assert.deepEqual(observeSessions(recoveredCtx, { sessionId: continuationId }).recoveryBrief, retained);
+          assert.equal(reloaded.list().find(row => row.id === continuationId).meta.recoveryBriefText, undefined);
+          const retryReceipt = await sessionsHost['sessions.recoverInterrupted'](recoveredCtx, { sessionId: source.id });
+          assert.equal(retryReceipt.ok, false);
+          assert.match(retryReceipt.error, new RegExp(continuationId));
+          assert.deepEqual({ sessionId: retryReceipt.sessionId, brief: retryReceipt.brief, idempotencyKey: retryReceipt.idempotencyKey }, retained);
           await stopWakes(); // Manual resend below verifies storage and deduplication only.
           mailboxUnavailable = false;
           const send = () => sessionsHost['sessions.message'](ctx, {
-            to: continuationId, text: recovered.brief, idempotencyKey: recovered.idempotencyKey
+            to: retained.sessionId, text: retained.brief, idempotencyKey: retained.idempotencyKey
           });
           const [first, retry] = await Promise.all([send(), send()]);
           assert.equal(first.receipt, 'stored');
           assert.equal(retry.messageId, first.messageId);
           assert.equal(letters().length, 1);
-          assert.equal(readAgentMessageBody(tmp, workspace.id, letters()[0]), recovered.brief);
-          console.log('    mailbox ENOSPC: awaiting-brief, zero successor rounds; both manual sends saved one complete brief under the same receipt');
-        } else assert.equal(recovered.messageStored, true);
+          assert.equal(readAgentMessageBody(tmp, workspace.id, letters()[0]), expectedBrief);
+          console.log('    lost first reply: reloaded registry returned the complete brief and the same key via observe and recover; two sends saved one letter');
+          console.log('    mailbox ENOSPC: awaiting-brief, zero successor rounds');
+        } else assert.equal(messageStored, true);
         assert.equal(ctx.sessions.get(continuationId).worktreePath, taskWorktree);
         assert.equal(readSaved().find(row => row.id === continuationId).worktreePath, taskWorktree);
         assert.equal(readSaved().find(row => row.id === source.id).meta.eventWriteRecoveredTo, continuationId);
@@ -695,7 +713,9 @@ async function testSessionEventWriteFault(check) {
         assert.equal(ctx.sessions.get(source.id).worktreePath, undefined);
         assert.equal(ctx.sessions.get(source.id).interruptSnapshot, undefined);
         assert.equal(ctx.sessions.get(source.id).eventWriteFault.resumedTo, continuationId);
-        await assert.rejects(recover(), new RegExp(continuationId));
+        const repeat = await recover();
+        assert.equal(repeat.ok, false);
+        assert.equal(repeat.sessionId, continuationId);
         await assert.rejects(writer.flush('old writer still cannot save after recovery'), /ENOSPC/);
         assert.deepEqual(fs.readFileSync(eventFile).subarray(0, prefix.length), prefix);
         assert.equal(fs.readFileSync(dirtyFile, 'utf8'), 'uncommitted task edits');
@@ -704,14 +724,16 @@ async function testSessionEventWriteFault(check) {
         exhaust = false;
         await waitUntil('old writer retries after handoff', () => !snapshot().eventWriteFault);
         assert.equal(ctx.sessions.get(source.id).interruptSnapshot, undefined, 'drain cannot arm a second recovery');
-        await assert.rejects(recover(), new RegExp(continuationId));
+        const repeatAfterDrain = await recover();
+        assert.equal(repeatAfterDrain.ok, false);
+        assert.equal(repeatAfterDrain.sessionId, continuationId);
         assert.deepEqual(ids(), [source.id, continuationId]);
         assert.deepEqual(readSaved().filter(row => row.worktreePath === taskWorktree).map(row => row.id), [continuationId]);
         const transcript = new GuiSessionStore(tmp).loadSnapshot(source.id).messages.at(-1);
         assert.match(transcript.error, /磁盘空间不足/);
         assert.ok(transcript.finishedAt);
         assert.notEqual(transcript.parts.find(part => part.kind === 'tool').tool.status, 'running');
-        console.log(`    recover after ${check === 'interrupt' ? 'manual interruption' : 'automatic snapshot'} ok=${recovered.ok} old writer=ENOSPC brief mail=${recovered.messageStored} worktree=durably transferred dirty and untracked files=preserved old history=drained`);
+        console.log(`    recover after ${check === 'interrupt' ? 'manual interruption' : 'automatic snapshot'} ok=true old writer=ENOSPC brief mail=${messageStored} worktree=durably transferred dirty and untracked files=preserved old history=drained`);
       } else if (check === 'stall') {
         const close = state.conn.close;
         state.conn.close = async () => { await closeGate; await close(); };

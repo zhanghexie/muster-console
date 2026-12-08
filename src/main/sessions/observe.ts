@@ -113,11 +113,15 @@ export function observeSessions(ctx: AppContext, args: ObserveSessionsArgs = {})
   if (target) {
     const observed = snapshot(target, true);
     const delivery = currentWorkerDelivery(target);
+    const continuedTo = target.meta?.eventWriteRecoveredTo;
+    const recoveryBrief = ctx.sessions.getRecoveryBrief?.(target.id) ??
+      (continuedTo ? ctx.sessions.getRecoveryBrief?.(continuedTo) : undefined);
     const owner = observed.workflow;
     const retainedOrigin = owner && (!owner.graphId || !owner.nodeId)
       ? getWorkflowRuntime()?.workflowSessionOrigin(workspaceId, owner.runId, target.id) : undefined;
     const base = { ...observed, ...(retainedOrigin ? { workflow: { ...owner!, ...retainedOrigin } } : {}),
       ...(delivery ? { delivery } : {}),
+      ...(recoveryBrief ? { recoveryBrief } : {}),
       ...(target.workerRouting ? { routeAttempts: target.workerRouting.attempts.slice(-8).map(attempt => ({
       attempt: attempt.attempt, tierId: attempt.tierId, harnessId: attempt.config.harnessId, state: attempt.state, reason: attempt.reason,
       ...(attempt.providerError ? { providerError: attempt.providerError } : {})

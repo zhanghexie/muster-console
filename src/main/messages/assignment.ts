@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { t } from '../../shared/i18n';
 import { localizeMailboxUserText } from '../../shared/mailboxUserErrors';
+import { recoveryBriefIdempotencyKey } from '../../shared/interruptSnapshot';
 import { initialAssignmentStatus, isPendingInitialAssignment, type AgentMessageLedgerEntry } from '../../shared/agentMessage';
 import { clipObservationText } from '../../shared/sessionObservation';
 import type { AppContext } from '../context';
@@ -71,7 +72,7 @@ export async function sendSessionMail(ctx: AppContext, args: { sessionId: string
 
 /** The same sender can safely resend a continuation's brief using its receipt. */
 export async function storeSessionRecoveryBrief(ctx: AppContext, sessionId: string, brief: string) {
-  const idempotencyKey = `recovery-brief:${sessionId}`;
+  const idempotencyKey = recoveryBriefIdempotencyKey(sessionId);
   try {
     const delivery = await sendSessionMail(ctx, { sessionId, text: brief, idempotencyKey });
     return { messageStored: true as const, messageId: delivery.messageId,

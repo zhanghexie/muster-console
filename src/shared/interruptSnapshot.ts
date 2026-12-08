@@ -36,6 +36,22 @@ export interface InterruptSnapshot {
   cwd?: string;
 }
 
+export interface SessionRecoveryBrief {
+  sessionId: string;
+  brief: string;
+  idempotencyKey: string;
+}
+
+export function recoveryBriefIdempotencyKey(sessionId: string): string {
+  return `recovery-brief:${sessionId}`;
+}
+
+export class SessionAlreadyContinuedError extends Error {
+  constructor(readonly sourceId: string, readonly continuationId: string, readonly recoveryBrief?: SessionRecoveryBrief) {
+    super(t('会话 {{source}} 已续作到会话 {{id}}。', { source: sourceId, id: continuationId }));
+  }
+}
+
 export function lastActivityAtOf(s: Pick<SessionMeta, 'lastUsedAt' | 'createdAt' | 'liveStatus' | 'phase'>): number {
   return Math.max(s.lastUsedAt ?? 0, s.liveStatus?.ts ?? 0, s.phase?.ts ?? 0, s.createdAt);
 }
