@@ -8,6 +8,7 @@ import { RTCPeerConnection } from 'react-native-webrtc';
 import {
   answerProofInput,
   MOBILE_CHANNEL_LABEL,
+  MOBILE_PAIRING_LIFETIME_MS,
   MOBILE_PROTOCOL_VERSION,
   MOBILE_REVOCATION_CHALLENGE_BYTES,
   offerProofInput,
@@ -47,6 +48,8 @@ interface NativeWebRtcEvents {
   addEventListener(event: string, listener: NativeWebRtcListener): void;
   removeEventListener(event: string, listener: NativeWebRtcListener): void;
 }
+
+type MobileDialInvite = Omit<MobileInvite, 'host'> & { host: Pick<MobileHost, 'id'> };
 
 // The module inherits this API at runtime. Its published EventTarget import
 // points to a subpath absent from the dependency's TypeScript export map.
@@ -191,7 +194,8 @@ const publicBrokerFailures = [
   { status: 429, error: 'busy', message: '公网信令繁忙，请稍后重试。' },
 ] as const;
 
-async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, deadline: ReturnType<typeof scopedTimeout>): Promise<{
+async function signalHost(invite: MobileDialInvite, sdp: string, plan: SignalPlan, deadline: ReturnType<typeof scopedTimeout>,
+  pairing: boolean): Promise<{
   answer: MobileConnectAnswer;
   route: SignalAttempt;
 }> {
@@ -228,10 +232,14 @@ async function signalHost(invite: MobileInvite, sdp: string, plan: SignalPlan, d
     try {
       const response = await fetch(endpoint, {
         method: 'POST', signal: request.signal,
+        ...(pairing ? { redirect: 'error' as const } : {}),
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify(offer)
       });
       if (request.signal.aborted) continue;
+      if (pairing && response.url && response.url !== endpoint) {
+        throw new MobileConnectionError('配对信令尝试重定向。请在电脑上重新生成配对码。', 'protocol');
+      }
       if (publicSignal && Number.isInteger(response.status) && response.status >= 200 && response.status <= 599) {
         publicHttpStatus = response.status;
       }
@@ -500,7 +508,7 @@ export class MobileConnection {
   }
 }
 
-export async function connectMobileHost(invite: MobileInvite, signal: AbortSignal): Promise<{
+export async function connectMobileHost(invite: MobileDialInvite, signal: AbortSignal, pairing = false): Promise<{
   connection: MobileConnection;
   host: MobileHost;
   endpoint: string;
@@ -509,6 +517,7 @@ export async function connectMobileHost(invite: MobileInvite, signal: AbortSigna
   const attempts = signalAttempts(invite.endpoints);
   const plan: SignalPlan = { remaining: attempts, hasPublic: attempts.some(route => route.public), localHeadStartExpired: false };
   const deadline = scopedTimeout(signal, plan.hasPublic ? PUBLIC_CONNECT_MS : CONNECT_MS);
+  const approvalDeadline = pairing ? scopedTimeout(signal, MOBILE_PAIRING_LIFETIME_MS) : undefined;
   let earlierTransportFailure: unknown;
   try {
     while (true) {
@@ -529,7 +538,7 @@ export async function connectMobileHost(invite: MobileInvite, signal: AbortSigna
         await waitForGathering(peer, deadline.signal);
         const sdp = peer.localDescription?.sdp ?? '';
         assertDirectSdp(sdp);
-        const { answer, route } = await signalHost(invite, sdp, plan, deadline);
+        const { answer, route } = await signalHost(invite, sdp, plan, deadline, pairing);
         answeredRoute = route;
         if (plan.remaining.some(route => !route.retry || plan.localHeadStartExpired)) {
           // An open channel may already have consumed a one-use invite on the
@@ -538,7 +547,7 @@ export async function connectMobileHost(invite: MobileInvite, signal: AbortSigna
         }
         const transportDeadline = probe ?? deadline;
         await waitForNativeStep(() => peer.setRemoteDescription({ type: 'answer', sdp: answer.sdp }), transportDeadline, DIRECT_CONNECTION_FAILURE);
-        const pairedSecret = await current.waitReady(transportDeadline.signal);
+        const pairedSecret = await current.waitReady(approvalDeadline?.signal ?? transportDeadline.signal);
         connected = true;
         return { connection: current, host: answer.host, endpoint: route.endpoint, pairedSecret };
       } catch (error) {
@@ -562,5 +571,8 @@ export async function connectMobileHost(invite: MobileInvite, signal: AbortSigna
         }
       }
     }
-  } finally { deadline.dispose(); }
+  } finally {
+    approvalDeadline?.dispose();
+    deadline.dispose();
+  }
 }

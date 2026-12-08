@@ -255,6 +255,21 @@ test('an existing LAN-only invite keeps its route order and full LAN answer budg
   result.connection.close();
 });
 
+test('a LAN short-code exchange posts an HMAC proof without the one-time key', async () => {
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_endpoint, init) => answer(init));
+  const connected = connectMobileHost(invite([LAN]), new AbortController().signal, true);
+  await jest.advanceTimersByTimeAsync(0);
+  const result = await connected;
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  const [endpoint, init] = fetcher.mock.calls[0];
+  expect(endpoint).toBe(LAN);
+  expect(init?.redirect).toBe('error');
+  expect(String(init?.body)).not.toContain(secret);
+  expect(String(init?.body)).not.toContain('exchangeToken');
+  expect(Object.keys(readOffer(init)).sort()).toEqual(['credentialId', 'deviceName', 'hostId', 'nonce', 'proof', 'sdp', 'v']);
+  result.connection.close();
+});
+
 test('mixed pairing reaches public signaling before the second LAN URL and awaits its full authenticated answer', async () => {
   mockGatherMs = 4_500;
   const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation((endpoint, init) =>

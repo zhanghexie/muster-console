@@ -1,4 +1,4 @@
-import { app, ipcMain } from 'electron';
+import { app, dialog, ipcMain } from 'electron';
 import fsp from 'node:fs/promises';
 import http from 'node:http';
 import { AcceptedWork } from '../net/acceptedWork';
@@ -314,13 +314,16 @@ export class WebAccessServer {
 
   getMobileStatus(): MobileRemoteStatus {
     const running = this.mobile !== null && this.work.accepting;
-    const canPair = running && (this.mobileEndpoints().length > 0 || this.mobileRendezvousSettings.source === 'official');
+    const pairingEndpoints = running ? this.mobileEndpoints() : [];
+    const canPair = running && (pairingEndpoints.length > 0 || this.mobileRendezvousSettings.source === 'official');
     return {
       running,
       canPair,
       rendezvousReady: this.mobileRendezvousReady,
       rendezvousMessage: this.mobileRendezvousMessage,
       rendezvousSettings: this.mobileRendezvousSettings,
+      pairingEndpoints,
+      pendingInviteId: running ? this.mobile?.pendingInviteId() : undefined,
       disabledReason: running
         ? canPair ? '' : t('当前监听地址不支持手机配对，请检查远程网关的监听地址。')
         : this.mobileDisabledReason || this.disabledReason || t('手机配对服务未启动，请检查桌面远程访问设置。'),
@@ -328,11 +331,11 @@ export class WebAccessServer {
     };
   }
 
-  async createMobileInvite(): Promise<{ link: string; expiresAt: number }> {
+  async createMobileInvite(selectedEndpoint?: string): Promise<{ id: string; link: string; expiresAt: number; endpoint: string }> {
     const status = this.getMobileStatus();
     const service = this.mobile;
     if (!service || !status.canPair) throw new Error(status.disabledReason);
-    if (this.mobileRendezvousSettings.source === 'official') {
+    if (!selectedEndpoint && this.mobileRendezvousSettings.source === 'official') {
       if (!this.mobileRendezvous) {
         this.applyMobileRendezvous(this.rendezvousSettingsStore().resolve(process.env), true);
       }
@@ -340,8 +343,17 @@ export class WebAccessServer {
       if (this.mobile !== service || !this.work.accepting) throw new Error(t('手机配对服务未启动，请检查桌面远程访问设置。'));
     }
     const endpoints = this.mobileEndpoints();
-    if (!endpoints.length) throw new Error(t('当前没有可用的手机配对地址，请检查网络连接或远程网关的监听地址。'));
-    return service.createInvite(endpoints);
+    if (selectedEndpoint && !endpoints.includes(selectedEndpoint)) {
+      throw new Error(t('所选配对地址已不可用，请重新选择。'));
+    }
+    const rendezvousEndpoint = this.mobileRendezvousReady ? this.mobileRendezvous?.connectEndpoint : undefined;
+    const endpoint = selectedEndpoint ?? rendezvousEndpoint ?? endpoints[0];
+    if (!endpoint) throw new Error(t('当前没有可用的手机配对地址，请检查网络连接或远程网关的监听地址。'));
+    return service.createInvite(endpoint);
+  }
+
+  cancelMobileInvite(id: string): void {
+    this.mobile?.cancelInvite(id);
   }
 
   revokeMobileDevice(id: string): void {
@@ -352,6 +364,7 @@ export class WebAccessServer {
   saveMobileRendezvous(change: unknown): MobileRemoteStatus {
     if (!this.ctx || !this.work.accepting) throw new Error(this.getMobileStatus().disabledReason);
     const selection = this.rendezvousSettingsStore().save(change, process.env);
+    this.mobile?.cancelInvite();
     this.applyMobileRendezvous(selection);
     return this.getMobileStatus();
   }
@@ -376,7 +389,19 @@ export class WebAccessServer {
         userDataStorage(userData).file('mobile-remote'),
         { name: os.hostname().trim().slice(0, 96) || 'Muster', platform },
         createMobileOperations(ctx),
-        () => this.mobileEndpoints('configured')
+        () => this.mobileEndpoints('configured'),
+        async (name, signal) => {
+          const window = ctx.getWindow();
+          if (!window || window.isDestroyed() || !window.isVisible() || signal.aborted) return false;
+          const { response } = await dialog.showMessageBox(window, {
+            type: 'question',
+            message: t('允许这台手机配对？'),
+            detail: t('仅在你刚刚用自己的手机扫描配对码后允许。请求设备：{{name}}。', { name }),
+            buttons: [t('取消'), t('允许配对')],
+            defaultId: 0, cancelId: 0, noLink: true, signal
+          });
+          return !signal.aborted && response === 1;
+        }
       );
     } catch (error) {
       this.mobileDisabledReason = t('手机配对凭据无法读取，请检查桌面诊断日志后重启。');
@@ -421,9 +446,10 @@ export class WebAccessServer {
     try {
       const key = 'key' in connection ? connection.key : service.officialRegistrationKey(connection.origin);
       this.mobileRendezvousConnection = connection;
+      const endpoint = new URL(MOBILE_CONNECT_PATH, connection.origin).href;
       this.mobileRendezvous = startMobileRendezvousClient({
         baseUrl: connection.origin, key, official, hostId: service.host.id,
-        exchangeSignal: offer => service.exchangeSignal(offer),
+        exchangeSignal: offer => service.exchangeSignal(offer, endpoint),
         onStatus: ({ ready, reason }) => {
           if (this.mobileRendezvousGeneration !== generation) return;
           this.mobileRendezvousReady = ready;

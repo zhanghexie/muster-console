@@ -1,6 +1,9 @@
 export const MOBILE_PROTOCOL_VERSION = 1;
 export const MOBILE_CONNECT_PATH = '/mobile/v1/connect';
 export const MOBILE_PAIR_SCHEME = 'muster-mobile:';
+export const MOBILE_PAIRING_CODE_MAX_BYTES = 190;
+export const MOBILE_PAIRING_LIFETIME_MS = 120_000;
+export const MOBILE_DEFAULT_PUBLIC_STUN = 'stun:stun.cloudflare.com:3478';
 export const MOBILE_CHANNEL_LABEL = 'muster-mobile-v1';
 export const MOBILE_WORKSPACE_AVATAR_PREFIX = 'muster-mobile-avatar:';
 export const MOBILE_ATTACHMENT_CHUNK_BYTES = 192 * 1024;

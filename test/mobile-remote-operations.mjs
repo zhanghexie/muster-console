@@ -866,7 +866,7 @@ test('pairing advertises the bound network and is unavailable through web IPC', 
   assert.deepEqual(mobileSignalEndpoints('127.0.0.1', 80, interfaces), ['http://127.0.0.1/mobile/v1/connect']);
   assert.deepEqual(mobileSignalEndpoints('::1', 7950, interfaces), ['http://[::1]:7950/mobile/v1/connect']);
   assert.deepEqual(mobileSignalEndpoints('1.1.1.1', 7950, interfaces), []);
-  for (const channel of ['mobileRemote:status', 'mobileRemote:createInvite', 'mobileRemote:revoke']) {
+  for (const channel of ['mobileRemote:status', 'mobileRemote:createInvite', 'mobileRemote:cancelInvite', 'mobileRemote:revoke']) {
     assert.equal(isWebIpcAllowed(channel, []), false);
   }
 });
