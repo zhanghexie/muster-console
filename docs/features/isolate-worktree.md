@@ -47,6 +47,8 @@ Codex GUI 和 Codex CLI 在启动前由 `workspaceExecutionContext.ts` 从登记
 
 ## 2. Worker：`sessions.requestIntegrate`
 
+技术审查用提交 SHA 和验证证据交接。审查方在任务树跑完验证、调度即将合入时，Worker 先把截图等必需证据复制到主仓未跟踪且已忽略的 `.tmp/`，核对副本并在交接里给出路径。然后在每个任务仓清理可重建且被 Git 忽略的依赖与构建产物，链接只解除链接本身。确认 Git 状态为空且没有可再生产物后，再调用 `sessions.requestIntegrate`。遇到未知文件或无法清理时报告调度。合入失败需要返工时，Worker 在原任务树重跑准备命令或按锁文件恢复依赖，并向调度说明需要的准备、耗时和磁盘不足等阻塞。
+
 Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经令牌可省略 sessionId。**不是 dangerous**（不执行合入；请求前可能做 P11 机械快照提交）。内部走 R10 上行通道（通信单通道）：消息账本 `kind=ask`（tag=notice、meta.intent=integrate，askId 为回复句柄），调度文案仍含【请合入隔离 worktree】。
 
 无隔离 worktree 的会话调用会抛错，不通知调度。调度未就绪同样抛错。
@@ -115,6 +117,8 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 
 `worktreeCreatePlan.ts` 捕获各仓 HEAD/起点提交及父仓 gitlink，计划冻结且只由创建它的 GitService 实例认领；写 Git 前重新检查来源、基线和存储身份。新任务按稳定 workspaceId + 物理 commonDir + sessionId 放置，默认根/排序/同仓别名不改变 namespace。目的地固定到捕获的物理路径，存储 Junction 换目标时拒绝继续创建，并可回滚旧目的地；不搬动历史路径。每组保存准确 `baseCommit`，submodule 从父仓的 gitlink 提交开始，允许其源 HEAD 已领先该提交。
 
+每个任务仓的 `git worktree add` 前用最近存在的物理父目录查询目标卷的可用空间。默认门槛 10 GiB，参考已观测到约 7.4G 的依赖、桌面构建和模拟器产物，为检出和后续准备预留余量。低于门槛即拒绝，提示路径、可用空间和门槛，列出同卷、已归档且经过只读安全预检的已合入任务树，可从归档会话的 worktree 详情重试安全清理，或在「本机存储」手动扫描。探测失败会给出权限或存储位置的处理方法。此检查在每个仓开始前采样，无法为其他进程或后续准备命令预留容量；建组中途空间变化走原有回滚。
+
 全部组与嵌套树存在后才 provision：管理根的旧 `worktreeProvisionCommands` 在主容器执行一次；`worktreeRepoProvisionCommands` 按 rootId + 相对仓路径在对应隔离仓根执行，仅匹配实际所选范围，未隔离的源根不执行。已有单组请求遇到适用仓级配方时也使用创建事务，旧区级命令仍执行一次。环境变量为 `MUSTER_WORKSPACE_ID`、`MUSTER_WORKSPACE_CONTROL_ROOT`、`MUSTER_WORKTREE_PRIMARY` 与 `MUSTER_WORKTREE_GROUPS_JSON`（各组 rootId/sourcePath/worktreePath 映射）。每条命令前及会话行发布前重验任务树路径/commonDir/分支，命令普通失败保留完整任务并告警。源检出脏文件不复制进任务，返回具体来源提示。
 
 编辑工作区的“隔离准备命令”由 `useWorktreePreparationResource` 按工作区和可见状态持有配置、仓库读取及保存，懒加载所编辑工作区的管理根配置，支持工作区命令、仓级配方及“自动隔离排除”；排除项使用 rootId + 相对仓路径保存到 `git.worktreeIsolationExclusions`，其子仓同样排除。参考仓仍能在 Git 中浏览；显式选仓可覆盖自动排除。自动排除的仓不运行其准备命令。每个命令框保留整段多行文本。“保存准备命令”独立保存命令及排除项，不执行命令，取消工作区表单不撤销已明确保存的配置。`worktreePreparationSettings.ts` 校验工作区版本、管理根与源根物理路径和配置版本后同步比较写入，仅补丁修改上述三个 Git 配置字段；旧保存调用省略 exclusions 时保留原清单。其他窗口修改配置、源根变化、读取/解析失败均报错并保留草稿/原文件。配方中已移除来源仍显示，可由用户删除；刷新仓库不覆盖命令及排除草稿，重新加载配置才丢弃草稿。配置读取失败时队列在真正入队前拒绝，不留下“报错但已入队”的任务。
@@ -131,7 +135,7 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 
 按嵌套深处先、主容器后清理，脏/锁/身份变化/删除失败保留必要祖先，独立安全组可先完成。`group.cleanup` 逐仓保存树/分支是否已删除、观察到的 SHA/commonDir、状态与原因；每次树或分支删除后立即刷盘再继续，合入结果也改为立即刷盘。缺失目录只定向移除它自己的注册，不做全仓 prune；解除子模块后恢复空 gitlink 目录。已删除子树重新出现目录时阻止父容器删除。Windows 短暂目录占用可重试，每次都重验身份和脏树。
 
-分支只在已合入且未被其他 worktree 使用时删除；Git ref 事务同时核对目标 SHA 并比较删除任务 SHA，晚到的新提交或目标变化保留分支。归档保留未合入树；明确删除会话时可移除干净树并保留未合入分支，通知其位置；放弃操作可移除已核实的脏树。普通归档和删除还检查 Git 忽略的文件（含依赖或构建产物），存在即保留；已登记的嵌套任务树分别检查。其他树、注册或分支残留保留完整组集合及归档会话行/历史，隐藏所有者转为可见并落盘；重启按真实资源续清理。对已归档但仍有遗留树的任务会话，再次 `sessions.setArchived(id, true)` 会重跑一次安全清理（处理保留原因后即可收尾；清理进行中则照常报操作占用）。部分清理或丢失任意成员阻止重新启动，不改去默认根。全部资源处理完成或已安全解除对保留分支的关联后才清除新旧字段；新模式 cwd 不变，旧模式回原来源子目录；删除会话行和历史在此之后。
+分支只在已合入且未被其他 worktree 使用时删除；Git ref 事务同时核对目标 SHA 并比较删除任务 SHA，晚到的新提交或目标变化保留分支。归档保留未合入树；明确删除会话时可移除无遗留产物的干净树并保留未合入分支，通知其位置；放弃操作可移除已核实的脏树。普通归档和删除逐仓检查 Git 忽略的文件。有完整任务合入记录、记录所用提交仍对应当前分支、且实际目标仍包含它时，才按 §7.4 回收可再生产物。白名单外的忽略文件和缺少合入记录的历史树仍保留并通知。其他树、注册或分支残留保留完整组集合及归档会话行/历史，隐藏所有者转为可见并落盘；重启按真实资源续清理。对已归档但仍有遗留树的任务会话，再次 `sessions.setArchived(id, true)` 会重跑一次安全清理（处理保留原因后即可收尾；清理进行中则照常报操作占用）。部分清理或丢失任意成员阻止重新启动。全部资源处理完成或已安全解除对保留分支的关联后才清除新旧字段；新模式 cwd 不变，旧模式回原来源子目录；删除会话行和历史在此之后。
 
 永久删除入口等待任务级安全清理；清理失败保留会话，并在看板或左栏显示可关闭的原因弹窗。若目录和 Git 注册均已不存在、分支仍在且没有可信的已删树记录，用户明确删除会话时只解除该项关联，保留分支并通知其仓库和名称；不据此声称分支归属或删除分支。目录仍存在、身份异常、未提交或 Git 忽略的文件、其他引用资源时继续保留会话。看板和左栏的「放弃并清理」显示返回的失败原因，仍不可绕过身份校验。
 
@@ -153,7 +157,7 @@ Catalog `1.19.0`。在 Worker 白名单与 GUI `HOST_STATUS_TOOL_IDS`。CLI 经�
 - **provision 按目标工作区管理根读取**：`createTerminal` 按 workspaceId/rootId 固定源身份，`worktreeProvisionCommands` 从该区 controlRoot 读取。旧单组在全部嵌套仓建完后执行，新多组事务在全部组/嵌套仓建完后执行；命令失败保留工作目录并告警。建组返回后若来源失效，不产生会话行，回滚未完成时明确通知遗留路径/分支。准备命令设置已接入公开创建入口，普通多根创建入口与完整生命周期继续收口。
 - **归档收尾**（`cleanupWorktreeOnArchive`）：删树前先查 `isBranchMergedIntoDefault`——分支有未合入提交时整树保留，`meta.orphanWorktree='unmerged'` 徽标 + 通知（此前「干净」只看未提交改动，已提交未合入的工作会被静默埋进 `ao/*` 分支）；干净才删，删后 `deleteMergedBranch` 顺手删分支。`deleteMergedBranch` 有 merge-base 兜底：HEAD 停在别的分支时，对默认分支校验祖先关系后才 `-D`（等价安全）；判不了按未合入保留。GUI 会话归档时经 `releaseThenCleanup` **先 await `chatBridge.release` 再删树**（桥接层不得 `void release(...)` 丢弃 Promise）；integrate 定时器若发现已归档但仍有 `worktreePath`，会再跑一遍拆链+清理（人手动先归档但锁失败时的补刀）。
 - **删除会话也收尾**：人工永久删除先看子树和 Git 预览。旧单组与新版任务在正常删除时等待安全清理，受阻保留记录。显式选择「删除会话，保留 worktree」会先释放运行时，再持久化仅用于本机存储管理的 worktree 所有权，之后移除会话和历史。保留目录操作没有 Git 删除副作用。
-- 遗留徽标 `meta.orphanWorktree`：`dirty`（未提交改动）/ `unmerged`（分支未合入）/ `locked`（删除失败，目录锁等）；旧数据 `'1'` 渲染层按 dirty 处理。归档卡片右键「清理 worktree」→ `discardWorktree`（force 删树，已合入分支一并删、未合入保留并说明）。
+- 遗留徽标 `meta.orphanWorktree` 用 `dirty` 表示未提交改动或须保留的忽略文件，`unmerged` 表示分支未合入，`locked` 表示身份无法核实、目录锁或删除失败等。旧数据 `'1'` 按 dirty 显示。归档会话的 worktree 详情可以重试安全清理；「放弃并清理」仍需确认，才能走原有强制清理路径。
 - **丢失处理**（`healMissingWorktree`）在 respawn 或选中 GUI 会话时检查 worktree。采用来源 cwd 格式的任务和旧 Codex 单树会话均保留隔离登记并阻止继续执行。其他旧单树会话沿用主仓恢复及「worktree 丢失」通知。
 - 左栏和看板的永久删除面向已归档会话。调度通过 `sessions.delete` 删除时直接请求人工确认并复核具体目标，整批须为同工作区的已归档工作会话。设置「本机存储」提供单独的人工确认，允许停止并清理普通工作会话。Shell 退出和关闭工作区等宿主入口可以传 `allowUnarchived`。
 - **归档分流**：左栏和看板依据实际执行状态与 worktree 影响确认。运行中的会话及后代先提示停止，隔离工作树按 Git 状态清理，与手动完成标记无关。清理顺序先子会话后父会话。
@@ -303,8 +307,10 @@ UE 类工程的真实形态：主仓 + `Plugins/` 下每插件一个**嵌套独�
 - **逐仓判定**：树脏 → 保留；分支未合入（**对该仓 base/target** 校验，不是默认分支——
   feature base 的零改动仓=base tip，按默认分支判会误保留）→ 保留；干净已合入 → 拆树 +
   删已合入分支。任一嵌套树保留 → **容器根必须一起保留**（保留树目录在容器内），归档徽标
-  （unmerged > dirty > locked 优先级）+ 通知列保留仓路径；`discardWorktree`（放弃并清理）
+  和通知列保留仓路径；`discardWorktree`（放弃并清理）
   对嵌套仓 force 拆树、分支仍只删已合入。
+- **可再生产物**：精确相对仓根路径包括 `node_modules/`、`out/`、`dist/`、`.tmp/` 和 `apps/mobile/` 下的 `node_modules/`、`.build/`、`dist/`、`coverage/`。Git 必须忽略整项，且索引中不能含其成员；登记的嵌套任务仓单独检查。`build/` 含打包源资源，`.dev-sandbox/` 可含可写工作区和运行数据，均排除在白名单外。功能默认开启，用户可以在「本机存储」关闭。
+- **清单与验证**：回收前盘点产物路径、文件逻辑字节及链接数量。只遍历同卷真实目录，发现独立 Git 仓、异常类型或身份变化就保留。Windows Junction 与 macOS/Linux 符号链接只 unlink 链接，目标不计入逻辑字节。清理前后等待会话登记写入，主进程日志保留逐仓计划和结果；目录与 Git 登记双重确认后才记树已删。成功通知含产物路径和逻辑字节；逻辑字节可能与卷实际释放量不同。失败保留仍在的目录和分支、已经完成的步骤及原因。
 - **UI**：左栏会话名的 worktree 标记带组大小（如「3仓」=主仓+2 嵌套，静态徽标，无新面板）。
 
 ### 7.5 一期边界（如实清单）
@@ -364,6 +370,8 @@ UE 类工程的真实形态：主仓 + `Plugins/` 下每插件一个**嵌套独�
 | `src/main/git/worktreeTaskIntegrate.ts` | 全任务合入预检、逐仓结果落盘、部分失败停止及重启续作 |
 | `src/main/git/submoduleMergeState.ts` | 验证本任务嵌套合并造成的 gitlink 变化，保留用户索引/子仓工作 |
 | `src/main/git/worktreeCreatePlan.ts` | 固定源身份/提交与 gitlink、冻结计划、物理目的地与写前重验 |
+| `src/main/git/worktreeDiskSpace.ts` | 目标卷余量守卫、同卷可回收任务清单 |
+| `src/main/git/worktreeArtifacts.ts` | 白名单、忽略规则与索引检查、无链接跟随的盘点与删除 |
 | `src/main/git/worktreeRollback.ts` | 逆依赖回滚、新工作/未知所有权保护与分支比较删除 |
 | `src/main/git/nestedRepos.ts` | R-18b 多仓组：发现（含健全性：HEAD + rev-parse）/ 建组（整组回滚）/ 容器排除 / 零改动双检 / 全或无预检（merge-tree）/ 组级合入 / 逐仓清理 / locks∩容器简报提示（无 electron） |
 | `src/main/git/adopt.ts` | hunk 级原子采纳（五性质，无 electron，可注入 git） |

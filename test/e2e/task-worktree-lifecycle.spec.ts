@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 test('真实多组创建失败保留资源，重启续作移交与部分归档可恢复', async () => {
   test.setTimeout(240_000);
   const project = path.resolve(__dirname, '../..');
+  fs.mkdirSync(path.join(project, '.tmp'), { recursive: true });
   const fixture = fs.mkdtempSync(path.join(project, '.tmp', 'task-lifecycle-e2e-'));
   const userData = path.join(fixture, '.dev-sandbox/userData'); fs.mkdirSync(userData, { recursive: true });
   const emptyGitConfig = path.join(fixture, 'empty.gitconfig'); fs.writeFileSync(emptyGitConfig, '');
@@ -26,7 +27,7 @@ test('真实多组创建失败保留资源，重启续作移交与部分归档�
   const workspace = { id: 'create', name: '多组创建', path: sources[1].path, controlRoot: sources[0].path,
     roots: sources, defaultRootId: 'b', rootsRevision: 0, openedAt: 0 };
   fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({ locale: 'zh-CN', workspace: workspace.path, workspaces: [workspace],
-    activeWorkspaceId: workspace.id, defaultRuntime: 'fixture-task', worktreeStorageRoot: path.join(fixture, 'managed tasks'),
+    activeWorkspaceId: workspace.id, defaultRuntime: 'fixture-task', worktreeStorageRoot: path.join(fixture, 'managed tasks'), worktreeMinFreeGiB: 1,
     mcp: { enabled: false, servers: [] }, openai: { baseUrl: '', apiKey: '', model: '' } }));
   const trace = path.join(fixture, 'preparation.ndjson'), prepare = path.join(fixture, 'prepare.cjs'), launched = path.join(fixture, 'launched.json');
   fs.writeFileSync(prepare, `const fs=require('node:fs'),path=require('node:path');
@@ -36,16 +37,7 @@ fs.appendFileSync(${JSON.stringify(trace)},JSON.stringify({tag:process.argv[2],c
   const command = (tag: string) => `"${process.execPath}" "${prepare}" ${tag}`;
   const child = path.join(fixture, 'worker.cjs');
   fs.writeFileSync(child, `require('node:fs').writeFileSync(${JSON.stringify(launched)},JSON.stringify({cwd:process.cwd(),pid:process.pid}));process.stdin.resume();setInterval(()=>{},1000);`);
-  const runtimeRoot = path.join(userData, 'agent-runtimes'); fs.mkdirSync(path.join(runtimeRoot, 'scripts'), { recursive: true });
-  const builtin = path.join(project, 'src/main/runtime/builtins');
-  fs.cpSync(path.join(builtin, 'scripts'), path.join(runtimeRoot, 'scripts'), { recursive: true });
-  const registry = JSON.parse(fs.readFileSync(path.join(builtin, 'registry.json'), 'utf8'));
-  for (const runtime of registry.runtimes) runtime.enabled = false;
-  registry.runtimes.push({ id: 'fixture-task', label: 'Local task', script: 'fixture-task.mjs', enabled: true, surface: 'pty', updatedAt: 0 });
-  fs.writeFileSync(path.join(runtimeRoot, 'registry.json'), JSON.stringify(registry));
-  fs.writeFileSync(path.join(runtimeRoot, 'scripts/fixture-task.mjs'), `import{randomUUID}from'node:crypto';
-export async function allocate(){return{sessionId:randomUUID()};}
-export function resolveLaunch(){return{command:${JSON.stringify(process.execPath)},args:[${JSON.stringify(child)}]};}`);
+  const manifest = { id: 'fixture-task', label: 'Local task', terminal: { command: process.execPath, args: [child] } };
   const diagnostics: string[] = [], pids = new Set<number>();
   const artifacts = path.join(fixture, 'artifacts'); fs.mkdirSync(artifacts);
   let app: Awaited<ReturnType<typeof _electron.launch>> | undefined;
@@ -55,6 +47,7 @@ export function resolveLaunch(){return{command:${JSON.stringify(process.execPath
     app.process().stderr?.on('data', value => diagnostics.push(String(value)));
     win = await app.firstWindow();
     await win.locator('.app-shell').waitFor({ timeout: 60_000 });
+    await win.evaluate(() => window.api.app.bootWait());
   };
   const stop = async () => {
     if (!app) return;
@@ -70,14 +63,29 @@ export function resolveLaunch(){return{command:${JSON.stringify(process.execPath
   const row = (id: string) => win.evaluate(async id => (await (window as any).api.sessions.list()).sessions.find((item: any) => item.id === id), id);
   const request = { name: '生命周期任务', runtime: 'fixture-task', workspaceId: workspace.id, rootId: 'b', rootsRevision: 0,
     cwd: path.join(sources[1].path, 'Plugins/Same'), isolate: true,
-    isolationGroups: sources.map(source => ({ rootId: source.id, relativePath: '' })) };
+    isolationGroups: sources.map(source => ({ rootId: source.id, relativePath: '', repoSet: ['Plugins/Same'] })) };
   try {
     await launch();
+    const registered = win.evaluate(value => window.api.runtimes.register(value), manifest);
+    await win.getByTestId('confirm-mask').getByRole('button', { name: '确认执行', exact: true }).click();
+    expect((await registered).ok).toBe(true);
+    const { bavail, bsize } = fs.statfsSync(fixture, { bigint: true });
+    const denyAtGiB = Number((bavail * bsize) / (1024n ** 3n)) + 2;
+    const rejected = await win.evaluate(async ({ threshold, request }) => {
+      await window.api.config.update({ worktreeMinFreeGiB: threshold, worktreeReclaimArtifacts: false });
+      try { await (window as any).api.sessions.create(request); return ''; }
+      catch (error) { return String(error); }
+    }, { threshold: denyAtGiB, request });
+    expect(rejected).toContain('目标卷空间不足');
+    expect(rejected).toContain('本机存储');
+    expect(fs.existsSync(path.join(fixture, 'managed tasks'))).toBe(false);
+    expect(await win.evaluate(async () => (await window.api.config.get()).worktreeReclaimArtifacts)).toBe(false);
+    await win.evaluate(() => window.api.config.update({ worktreeMinFreeGiB: 1 }));
     // Real Git post-checkout failure happens after the second group's checkout exists.
     // That failed creation has no verified ownership, so preserve it and report its location.
     const hooks = path.join(fixture, 'failing-hooks'); fs.mkdirSync(hooks);
     const marker = path.join(fixture, 'checkout-failed');
-    fs.writeFileSync(path.join(hooks, 'post-checkout'), `#!/bin/sh\nprintf failed > '${marker.replace(/\\/g, '/')}'\nexit 1\n`);
+    fs.writeFileSync(path.join(hooks, 'post-checkout'), `#!/bin/sh\nprintf failed > '${marker.replace(/\\/g, '/')}'\nexit 1\n`, { mode: 0o755 });
     git(sources[1].path, 'config', 'core.hooksPath', hooks);
     const beforeRows = (await win.evaluate(() => (window as any).api.sessions.list())).sessions.map((item: any) => item.id);
     const failed = await win.evaluate(async request => {
@@ -111,27 +119,32 @@ export function resolveLaunch(){return{command:${JSON.stringify(process.execPath
     const heads = sources.flatMap(source => [source.path, path.join(source.path, 'Plugins/Same')]).map(source => ({ source, head: git(source, 'rev-parse', 'HEAD') }));
     await stop(); await expect.poll(() => dead(firstWorker.pid)).toBe(true);
     await launch();
+    expect(await win.evaluate(async () => {
+      const config = await window.api.config.get();
+      return [config.worktreeMinFreeGiB, config.worktreeReclaimArtifacts];
+    })).toEqual([1, false]);
     await expect.poll(async () => Boolean((await row(created.id))?.interruptSnapshot)).toBe(true);
     expect((await row(created.id)).worktreeGroups).toEqual(state);
     expect(fs.readFileSync(path.join(nested, 'same.txt'), 'utf8')).toBe('uncommitted second nested work\n');
     const continued = await win.evaluate(async id => (window as any).api.sessions.resumeInterrupted(id), created.id);
     expect(continued.session.worktreeGroups).toEqual(state);
-    expect(key(continued.session.cwd)).toBe(key(nested));
+    expect(key(continued.session.cwd)).toBe(key(request.cwd));
     expect((await row(created.id)).worktreeGroups).toBeUndefined();
     expect((await row(created.id)).interruptSnapshot).toBeUndefined();
     await expect.poll(() => JSON.parse(fs.readFileSync(launched, 'utf8')).pid).not.toBe(firstWorker.pid);
     const nextWorker = JSON.parse(fs.readFileSync(launched, 'utf8')); pids.add(nextWorker.pid);
-    expect(key(nextWorker.cwd)).toBe(key(nested));
-    await win.evaluate(async id => (window as any).api.sessions.setArchived(id, true), created.id);
+    expect(key(nextWorker.cwd)).toBe(key(request.cwd));
+    await win.evaluate(id => window.api.sessions.setArchived(id, true, undefined, [id]), created.id);
     for (const group of state.groups) expect(fs.existsSync(group.path)).toBe(true);
 
     const reviewed = await win.evaluate(async id => {
+      await window.api.sessions.setPhase(id, { value: 'needs_you' });
       try { await (window as any).api.sessions.review({ sessionId: id, decision: 'passed' }); return ''; }
       catch (error) { return String(error); }
     }, continued.session.id);
     expect(reviewed).toContain('b/Plugins/Same'); expect(reviewed).toContain('未提交');
     for (const source of heads) expect(git(source.source, 'rev-parse', 'HEAD')).toBe(source.head);
-    await win.evaluate(async id => (window as any).api.sessions.setArchived(id, true), continued.session.id);
+    await win.evaluate(id => window.api.sessions.setArchived(id, true, undefined, [id]), continued.session.id);
     await expect.poll(async () => (await row(continued.session.id))?.meta?.orphanWorktree, { timeout: 30_000 }).toBe('dirty');
     await expect.poll(() => dead(nextWorker.pid)).toBe(true);
     const first = state.groups.find((group: any) => group.sourceRoot.rootId === 'a');
@@ -152,7 +165,7 @@ export function resolveLaunch(){return{command:${JSON.stringify(process.execPath
     expect(fs.readFileSync(path.join(nested, 'same.txt'), 'utf8')).toBe('uncommitted second nested work\n');
     // Resolve only the fixture's unsaved edit, then retry the public archive path.
     fs.writeFileSync(path.join(nested, 'same.txt'), 'base\n');
-    await win.evaluate(async id => (window as any).api.sessions.setArchived(id, true), continued.session.id);
+    await win.evaluate(id => window.api.sessions.setArchived(id, true, undefined, [id]), continued.session.id);
     await expect.poll(async () => (await row(continued.session.id))?.worktreeGroups, { timeout: 30_000 }).toBeUndefined();
     for (const group of state.groups) expect(fs.existsSync(group.path)).toBe(false);
     for (const source of heads) {

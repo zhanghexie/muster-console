@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { SessionMeta, SessionWorktreeGroup, SessionWorktreeRepoCleanupResult } from '../../shared/types';
 import { formatNotifyText } from '../../shared/types';
-import { clearSessionWorktreeMetadata, sessionWorktreeGroups } from '../../shared/sessionWorktrees';
+import { clearSessionWorktreeMetadata, hasCompleteWorktreeIntegration, sessionWorktreeGroups } from '../../shared/sessionWorktrees';
 import { t } from '../../shared/i18n';
 import { pathKey } from '../pathKey';
 import { controlRootFor, requireSourceRoot, requireWorkspace, sourceRootsFor } from '../workspacePaths';
@@ -14,12 +14,13 @@ import { nestedRepoMainPath, nestedWorktreePath, sortNestedPaths } from './neste
 import { resolveDefaultBranch } from './mergeIsolate';
 import { beginTaskWorktreeOperation, taskWorktreeOwnership } from './worktreeTaskOperation';
 import type { SessionWorktreeCtx } from './worktreeSessionOps';
-import { gitCommandEnvironment } from './gitEnvironment';
+import { gitCommandArgs, gitCommandEnvironment } from './gitEnvironment';
 import { worktreeSessionReferences } from '../storage/sessionDependencies';
+import { planWorktreeArtifacts, removeWorktreeArtifact, worktreeArtifactPaths, type WorktreeArtifactPlan } from './worktreeArtifacts';
 
 const exec = promisify(execFile);
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await exec('git', args, { cwd, env: gitCommandEnvironment(), windowsHide: true, encoding: 'utf8', timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
+  const { stdout } = await exec('git', gitCommandArgs(args), { cwd, env: gitCommandEnvironment(), windowsHide: true, encoding: 'utf8', timeout: 15_000, maxBuffer: 4 * 1024 * 1024 });
   return stdout;
 }
 function physical(folder: string): string {
@@ -46,7 +47,9 @@ function reason(error: unknown): string {
 }
 function displayReason(message: string): string {
   if (message === 'task checkout has uncommitted changes') return t('worktree 有未提交改动，已保留');
-  if (message === 'task checkout has ignored files') return t('worktree 有被 Git 忽略的文件，已保留');
+  if (message.startsWith('task checkout has ignored files: ')) {
+    return `${t('worktree 有被 Git 忽略的文件，已保留')} ${message.slice('task checkout has ignored files: '.length)}`;
+  }
   if (message === 'task branch has unmerged commits') return t('分支有未合入提交，已保留');
   if (message === 'unregistered task branch ownership cannot be verified') return t('无法确认未登记分支的归属，已保留');
   if (message === 'confirmed directory identity or source scope changed' || message === 'confirmed directory identity changed') return t('目录身份已变化，请重新检查。');
@@ -87,6 +90,9 @@ interface Item {
   exists?: boolean;
   head?: string;
   targetHead?: string;
+  merged?: boolean;
+  artifactPaths?: string[];
+  artifactPlans?: WorktreeArtifactPlan[];
   gitlinkParent?: Item;
   previous?: SessionWorktreeRepoCleanupResult;
   detachedBranch?: 'unverified' | 'unmerged';
@@ -163,7 +169,7 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
   const assertOwner = () => {
     if (ctx.findSession(session.id) !== session || taskWorktreeOwnership(session) !== fingerprint) throw new Error('worktree task ownership changed');
   };
-  const save = () => {
+  const save = (broadcast = true) => {
     assertOwner();
     if (checking) return;
     for (const group of session.worktreeGroups!.groups) {
@@ -172,7 +178,13 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
     }
     // Hidden runtime rows are normally excluded from persistence; residual ownership must survive restart.
     delete session.hidden;
-    ctx.persist(); ctx.flushPersist?.(); ctx.broadcast();
+    ctx.persist(); ctx.flushPersist?.();
+    if (broadcast) ctx.broadcast();
+  };
+  const saveArtifactProgress = async () => {
+    save(false);
+    await ctx.flushCleanup?.(assertOwner);
+    ctx.broadcast();
   };
   const retain = (item: Item, message: string) => { item.entry.status = 'retained'; item.entry.message = message; };
   const retainAncestors = () => {
@@ -195,7 +207,8 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
         items.push({ group, repo: repo.path, branch: repo.branch, baseBranch: repo.baseBranch, previous,
           tree: repo.path ? nestedWorktreePath(group.path, repo.path) : group.path,
           main: repo.path ? nestedRepoMainPath(group.source!.mainRepo, repo.path) : group.source!.mainRepo,
-          entry: { repo: repo.path, branch: repo.branch, status: 'not-started', treeRemoved: false, branchRemoved: false, ...(target ? { target } : {}) } });
+          entry: { repo: repo.path, branch: repo.branch, status: 'not-started', treeRemoved: false, branchRemoved: false,
+            ...(target ? { target } : {}), ...(previous?.artifacts ? { artifacts: structuredClone(previous.artifacts) } : {}) } });
       }
     }
     const workspaceId = ctx.workspaceIdFor(session);
@@ -208,6 +221,13 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
     const sources = [session.sourceRoot, ...groups.groups.map(group => group.sourceRoot), ...(groups.sourceRoots ?? [])]
       .filter((source): source is NonNullable<SessionMeta['sourceRoot']> => !!source)
       .map(source => ({ source, physical: source.physicalPath ?? physical(source.path) }));
+    const assertNoWorkspaceFolder = (group: SessionWorktreeGroup) => {
+      const config = ctx.config.get();
+      if ([...config.workspaces, ...(config.closedWorkspaces ?? [])].some(workspace =>
+        [controlRootFor(workspace), ...sourceRootsFor(workspace).map(root => root.path)].some(root => inside(anchoredPath(root), pathKey(group.path))))) {
+        throw new Error(t('此 worktree 已登记为工作区文件夹，请先在工作区设置中解除引用。'));
+      }
+    };
     const assertScope = () => {
       assertOwner();
       const config = workspaceConfig();
@@ -222,10 +242,7 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
       }
       for (const group of groups.groups) {
         if (anchoredPath(group.path) !== pathKey(group.path)) throw new Error('task container physical path changed');
-        if (opts?.storage && config.workspaces.some(workspace =>
-          [controlRootFor(workspace), ...sourceRootsFor(workspace).map(root => root.path)].some(root => inside(anchoredPath(root), pathKey(group.path))))) {
-          throw new Error(t('此 worktree 已登记为工作区文件夹，请先在工作区设置中解除引用。'));
-        }
+        if (opts?.storage) assertNoWorkspaceFolder(group);
         if (!opts?.storage && ctx.sessions?.().some(other => other.id !== session.id && ((!other.archived && other.cwd && inside(anchoredPath(other.cwd), pathKey(group.path))) ||
           (other.worktreePath && inside(anchoredPath(other.worktreePath), pathKey(group.path))) || other.worktreeGroups?.borrowedFrom === session.id || other.worktreeGroups?.groups.some(ref => inside(pathKey(ref.path), pathKey(group.path)))))) {
           throw new Error('task checkout is still used by another session');
@@ -257,20 +274,20 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
         } else if (fs.existsSync(item.tree)) throw new Error('a directory appeared at the missing task path');
       }
     };
+    const integratedTask = hasCompleteWorktreeIntegration(groups);
+    const mayReclaim = (item: Item) => integratedTask && item.merged && ctx.config.get().worktreeReclaimArtifacts !== false &&
+      item.group.integration?.some(entry => entry.repo === item.repo && entry.branch === item.branch && entry.headCommit === item.head);
     const checkRefs = async (item: Item) => {
       assertIdentity(item);
       const head = (await git(item.main, ['rev-parse', '--verify', '--quiet', `refs/heads/${item.branch}`])).trim();
       if (head !== item.head) throw new Error('worktree task commit changed after preflight');
       if (item.registered && !item.entry.treeRemoved && item.exists && mode !== 'discard' &&
-        (await git(item.tree, ['status', '--porcelain', '-z', '--untracked-files=all'])).length) throw new Error('task checkout has uncommitted changes');
+        (await git(item.tree, ['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all'])).length) throw new Error('task checkout has uncommitted changes');
       if (item.registered && !item.entry.treeRemoved && item.exists && mode !== 'discard') {
-        const ignored = (await git(item.tree, ['ls-files', '--others', '--ignored', '--exclude-standard', '-z']))
-          .split('\0').filter(Boolean);
         // Nested task checkouts are inspected independently before their parent.
         const ownedChildren = items.filter(child => child !== item && child.group.id === item.group.id && inside(pathKey(child.tree), pathKey(item.tree)));
-        if (ignored.some(file => !ownedChildren.some(child => inside(pathKey(path.resolve(item.tree, file)), pathKey(child.tree))))) {
-          throw new Error('task checkout has ignored files');
-        }
+        item.artifactPaths = await worktreeArtifactPaths(item.tree, ownedChildren.map(child => item.repo ? child.repo.slice(item.repo.length + 1) : child.repo),
+          !!mayReclaim(item), args => git(item.tree, args));
       }
       assertIdentity(item);
     };
@@ -333,15 +350,16 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
         }
         item.head = head; item.entry.headCommit = head;
         if (item.registered && !registration[0]!.includes(`HEAD ${head}`)) throw new Error('task registration commit changed');
-        await checkRefs(item);
-        if (opts?.storage && opts.forceBranches) continue;
-        item.entry.target ||= await resolveDefaultBranch(item.main);
-        item.targetHead = (await git(item.main, ['rev-parse', `refs/heads/${item.entry.target}^{commit}`])).trim();
-        try { await git(item.main, ['merge-base', '--is-ancestor', head, item.targetHead]); }
-        catch (error) {
-          if ((error as { code?: unknown }).code !== 1) throw error;
-          if (mode === 'archive') throw new Error('task branch has unmerged commits');
+        if (!(opts?.storage && opts.forceBranches)) {
+          item.entry.target ||= await resolveDefaultBranch(item.main);
+          item.targetHead = (await git(item.main, ['rev-parse', `refs/heads/${item.entry.target}^{commit}`])).trim();
+          try { await git(item.main, ['merge-base', '--is-ancestor', head, item.targetHead]); item.merged = true; }
+          catch (error) {
+            if ((error as { code?: unknown }).code !== 1) throw error;
+            if (mode === 'archive') throw new Error('task branch has unmerged commits');
+          }
         }
+        await checkRefs(item);
       } catch (error) { retain(item, reason(error)); }
     }
     if (duplicate) throw new Error('duplicate task repository common directory');
@@ -361,7 +379,13 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
     for (const item of items) {
       if (item.entry.status !== 'not-started') continue;
       if (item.forceUnregistered) continue;
-      try { await checkRefs(item); } catch (error) { retain(item, reason(error)); }
+      try {
+        await checkRefs(item);
+        if (item.artifactPaths?.length) {
+          assertNoWorkspaceFolder(item.group);
+          item.artifactPlans = await planWorktreeArtifacts(item.tree, item.artifactPaths);
+        }
+      } catch (error) { retain(item, reason(error)); }
     }
     retainAncestors(); save();
     if (checking) {
@@ -395,9 +419,36 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
           for (const delay of [0, 600, 1600, 3200]) {
             if (delay) await new Promise(resolve => setTimeout(resolve, delay));
             await checkRefs(item);
-            const live = records(await git(item.main, ['worktree', 'list', '--porcelain', '-z'])).find(fields => atPath(fields, item.tree));
+            const registrations = records(await git(item.main, ['worktree', 'list', '--porcelain', '-z']));
+            const live = registrations.find(fields => atPath(fields, item.tree));
             if (!live || !live.includes(`branch refs/heads/${item.branch}`) || live.some(field => field.startsWith('locked'))) throw new Error('task registration changed after preflight');
             assertIdentity(item);
+            if (item.artifactPaths?.length) {
+              const plans = item.artifactPlans ?? [];
+              if (plans.map(plan => plan.path).join('\0') !== item.artifactPaths.join('\0')) throw new Error('worktree artifacts changed after preflight');
+              if (items.some(peer => peer.group.id === item.group.id && peer.entry.status === 'retained') ||
+                  registrations.some(fields => fields !== live && fields.includes(`branch refs/heads/${item.branch}`))) {
+                throw new Error(t('任务组或分支仍有未通过的安全检查，产物已保留。'));
+              }
+              const reports = plans.map(plan => ({ path: plan.path, bytes: plan.bytes, links: plan.links, removed: false }));
+              item.entry.artifacts = [...(item.entry.artifacts ?? []).filter(report => !item.artifactPaths!.includes(report.path)), ...reports];
+              await saveArtifactProgress();
+              console.info('[worktree] artifact reclaim planned', { sessionId: session.id, path: item.tree, artifacts: reports });
+              await checkRefs(item);
+              if (!mayReclaim(item) || plans.map(plan => plan.path).join('\0') !== item.artifactPaths?.join('\0') ||
+                  (await git(item.main, ['rev-parse', `refs/heads/${item.entry.target}^{commit}`])).trim() !== item.targetHead) {
+                throw new Error('worktree artifact cleanup authorization or target changed after preflight');
+              }
+              assertIdentity(item);
+              assertNoWorkspaceFolder(item.group);
+              for (const [index, plan] of plans.entries()) {
+                await removeWorktreeArtifact(plan);
+                reports[index]!.removed = true;
+                await saveArtifactProgress();
+              }
+              await checkRefs(item);
+              if (item.artifactPaths.length) throw new Error('worktree artifacts reappeared during cleanup');
+            }
             try {
               await git(item.main, ['-c', 'submodule.recurse=false', 'worktree', 'remove', ...(mode === 'discard' || opts?.forceBranches ? ['--force'] : []), item.tree]);
               break;
@@ -405,10 +456,12 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
               if (delay === 3200 || !/permission denied|unable to unlink|directory not empty|could not remove|failed to delete/i.test(reason(error))) throw error;
             }
           }
-          if (opts?.storage && fs.lstatSync(item.tree, { throwIfNoEntry: false })) {
+          if (fs.lstatSync(item.tree, { throwIfNoEntry: false })) {
             throw new Error(t('Git 已移除登记，但目录仍存在。已保留分支，请检查目录内的文件或链接。'));
           }
-          item.entry.treeRemoved = true; save();
+          item.entry.treeRemoved = true;
+          if (item.entry.artifacts) await saveArtifactProgress();
+          else save();
           if (item.gitlinkParent && fs.existsSync(item.gitlinkParent.tree)) {
             assertIdentity(item.gitlinkParent);
             if (anchoredPath(item.tree) !== pathKey(item.tree)) throw new Error('gitlink directory identity changed');
@@ -445,8 +498,12 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
         assertIdentity(item);
         await deleteMergedRef(item);
         item.entry.branchRemoved = true; item.entry.status = 'removed'; delete item.entry.message;
-        save(); ctx.git?.invalidateRepoCaches([item.main, item.tree]);
-      } catch (error) { retain(item, reason(error)); retainAncestors(); save(); }
+        if (item.entry.artifacts) await saveArtifactProgress();
+        else save();
+        ctx.git?.invalidateRepoCaches([item.main, item.tree]);
+      } catch (error) {
+        retain(item, reason(error)); retainAncestors(); save();
+      }
     }
     assertScope();
     if (opts?.forceUnregistered) {
@@ -468,6 +525,10 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
         : t('任务 worktree 清理完成：{{repos}} 个仓', { repos: items.length });
       if (detached.length) ctx.notify.push({ workspaceId: ctx.workspaceIdFor(session), sessionId: session.id, sessionName: session.name,
         label: t('遗留 worktree'), text: formatNotifyText(session.name, message), toast: true });
+      const reclaimed = items.flatMap(item => (item.entry.artifacts ?? []).filter(artifact => artifact.removed)
+        .map(artifact => `${path.join(item.tree, artifact.path)} (${artifact.bytes} B)`));
+      if (reclaimed.length) ctx.notify.push({ workspaceId: ctx.workspaceIdFor(session), sessionId: session.id, sessionName: session.name,
+        label: t('任务 worktree'), text: t('已回收可再生产物（文件逻辑大小）：\n{{artifacts}}', { artifacts: reclaimed.join('\n') }), toast: true });
       return { ok: true, message };
     }
   } catch (error) {
@@ -476,9 +537,14 @@ export async function cleanupTaskWorktrees(ctx: SessionWorktreeCtx, session: Ses
     stopped = reason(error);
     for (const item of items) if (item.entry.status === 'not-started') retain(item, stopped);
     save();
-  } finally { for (const release of releases) release(); operation.release(); }
+  } finally {
+    if (!checking) for (const item of items) {
+      if (item.entry.artifacts?.length) console.info('[worktree] artifact reclaim result', { sessionId: session.id, path: item.tree, ...item.entry });
+    }
+    for (const release of releases) release(); operation.release();
+  }
   session.meta = { ...session.meta, orphanWorktree: items.some(item => !item.entry.treeRemoved && /uncommitted|ignored files/.test(item.entry.message ?? '')) ? 'dirty' :
-    items.some(item => item.entry.treeRemoved && !item.entry.branchRemoved) ? 'unmerged' : 'locked' };
+    items.some(item => /unmerged commits/.test(item.entry.message ?? '') || (item.entry.treeRemoved && !item.entry.branchRemoved)) ? 'unmerged' : 'locked' };
   const details = [...items.filter(item => item.entry.status === 'retained').map(item => `${item.group.sourceRoot!.rootId}/${item.repo || '.'}: ${item.tree} (${displayReason(item.entry.message ?? '')})`), ...(stopped ? [displayReason(stopped)] : [])].join('\n');
   const message = t('任务 worktree 已保留：{{details}}', { details });
   session.meta.worktreeCleanupIssue = message;

@@ -99,6 +99,8 @@ const INSTANT_KEYS = [
   'workspaces',
   'activeWorkspaceId',
   'workspace',
+  'worktreeReclaimArtifacts',
+  'worktreeMinFreeGiB',
   'keybindings',
   'systemShortcuts',
   'locale',

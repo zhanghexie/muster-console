@@ -420,6 +420,7 @@ export async function addNestedWorktrees(opts: {
   /** Task-wide preflight pins all nested commits before any group is materialized. */
   prepared?: readonly PreparedWorktreeRepo[];
   beforeCreate?: () => Promise<void>;
+  checkDiskSpace?: (destination: string) => Promise<void>;
 }): Promise<{ ok: true; repos: WorktreeRepoRef[] } | { ok: false; message: string; rollbackIncomplete?: boolean; creationResiduals?: GitWorktreeCreationResidual[] }> {
   const branch = sessionWorktreeBranch(opts.sessionId);
   const created: WorktreeRepoRef[] = [];
@@ -436,6 +437,7 @@ export async function addNestedWorktrees(opts: {
     const repoMain = nestedRepoMainPath(opts.mainRepo, rel);
     const wt = nestedWorktreePath(opts.containerRoot, rel);
     try {
+      await opts.checkDiskSpace?.(wt);
       await opts.beforeCreate?.();
       const parent = created.filter((r) => rel.startsWith(`${r.path}/`))
         .sort((a, b) => b.path.length - a.path.length)[0]?.path ?? '';

@@ -6,6 +6,7 @@ import type { GitOperationScope } from '../../shared/gitOperations';
 import type { IntegrationRepositoryRefs } from './approvedIntegration';
 import { type SimpleGit, type StatusResult, type PushResult } from 'simple-git';
 import type { ConfigManager } from '../config';
+import { assertWorktreeDiskSpace, type WorktreeReclaimCandidate } from './worktreeDiskSpace';
 import type {
   GitActionResult,
   GitAddRepoResult,
@@ -223,6 +224,16 @@ export class GitService {
   private summaryCursor = 0;
 
   constructor(private readonly config: ConfigManager) {}
+
+  private worktreeReclaimCandidates?: (device: number) => Promise<WorktreeReclaimCandidate[]>;
+
+  setWorktreeReclaimCandidateReader(read: (device: number) => Promise<WorktreeReclaimCandidate[]>): void {
+    this.worktreeReclaimCandidates = read;
+  }
+
+  private checkWorktreeDiskSpace(destination: string): Promise<void> {
+    return assertWorktreeDiskSpace(destination, this.config.get().worktreeMinFreeGiB, this.worktreeReclaimCandidates);
+  }
 
   private rootsKey(workspace: WorkspaceInfo): string {
     return JSON.stringify([workspace.rootsRevision ?? 0, sourceRootsFor(workspace),
@@ -1673,6 +1684,7 @@ export class GitService {
     let reservation: Awaited<ReturnType<typeof fs.stat>> | undefined;
     try {
       if (this.operationScope.getStore()) await this.assertAllowed(root);
+      if (taskId || preparedPath) await this.checkWorktreeDiskSpace(dir);
       await beforeWrite?.();
       // Never adopt even an empty pre-existing destination after a short-key
       // collision. Git's branch creation remains exclusive for concurrent adds.
@@ -1958,7 +1970,8 @@ export class GitService {
       mainRepo: root,
       sessionId,
       repoRelPaths: selected.targets,
-      containerRoot: res.path
+      containerRoot: res.path,
+      checkDiskSpace: destination => this.checkWorktreeDiskSpace(destination)
     });
     if (!nested.ok) {
       // 整组回滚：嵌套已建部分在 addNestedWorktrees 内自清；这里回收容器根与主分支
@@ -2008,7 +2021,8 @@ export class GitService {
     res.baseBranch = plan.main.baseBranch;
     const nested = await addNestedWorktrees({ mainRepo: plan.main.mainRepo, sessionId: plan.sessionId,
       repoRelPaths: plan.nested.map(repo => repo.relativePath), containerRoot: res.path,
-      prepared: plan.nested, beforeCreate: async () => { await beforeCreate?.(); await assertPreparedWorktreeGroupCurrent(plan); } });
+      prepared: plan.nested, beforeCreate: async () => { await beforeCreate?.(); await assertPreparedWorktreeGroupCurrent(plan); },
+      checkDiskSpace: destination => this.checkWorktreeDiskSpace(destination) });
     if (!nested.ok) {
       if (nested.rollbackIncomplete) return { ok: false, message: `${nested.message}；${res.path}`,
         creationResiduals: [...(nested.creationResiduals ?? []), { path: res.path, mainRepo: plan.main.mainRepo, branch: plan.branch, treeRemoved: false, message: 'dependent child was retained' }] };

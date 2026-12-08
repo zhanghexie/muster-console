@@ -56,7 +56,9 @@ function setup(name) {
     awareness: null, usageStats: null, ptyMgr: { kill: () => events.push('kill'), isRunning: () => false },
     chatBridge: { async release() { events.push('release'); }, async close() { events.push('purge'); }, open() { events.push('open'); } },
     persister: { schedule() {}, flush: () => disk.push(structuredClone(service.sessions)),
-      async flushStrict(validate, projectRows, commit) { validate(); disk.push(structuredClone(projectRows(service.sessions))); commit(); } },
+      async flushStrict(validate, projectRows = rows => rows, commit = () => {}) {
+        validate(); disk.push(structuredClone(projectRows(service.sessions))); commit();
+      } },
     broadcast() {
       const row = service.sessions.find(row => row.id === owner.id), saved = disk.at(-1)?.find(row => row.id === owner.id);
       if (!row?.worktreeGroups) return;
@@ -69,7 +71,7 @@ function setup(name) {
     }
   });
   service.git = new GitService(service.config);
-  return { service, owner, groups, events, disk, notices, persistenceErrors };
+  return { service, owner, groups, cfg, events, disk, notices, persistenceErrors };
 }
 async function until(task, predicate) {
   const deadline = Date.now() + 30_000;
@@ -84,14 +86,38 @@ try {
   automatic.owner.archived = false;
   automatic.owner.cwd = automatic.owner.sourceRoot.cwd;
   automatic.owner.worktreeGroups.cwdPolicy = 'source';
+  automatic.cfg.worktreeReclaimArtifacts = false;
+  for (const group of automatic.groups) {
+    fs.appendFileSync(path.join(group.source.commonDir, 'info', 'exclude'), '\n/node_modules/\n');
+    fs.mkdirSync(path.join(group.path, 'node_modules'));
+    fs.writeFileSync(path.join(group.path, 'node_modules', 'dependency'), 'generated');
+  }
   const integrateCtx = { ...automatic.service.worktreeCtx(), awareness: null, emitRuntimeFacts() {},
     setPhase() {}, setLiveStatus() {}, recordAcceptance() {},
     setArchived: (id, archived) => automatic.service.setArchived(id, archived),
     archiveReleaseThenCleanup: session => automatic.service.archiveReleaseThenCleanup(session) };
   const mergeResult = await integrateSessionWorktree(integrateCtx, automatic.owner.id, { skipNpmInstall: true, skipTypecheck: true });
   assert.equal(mergeResult.cleanup, 'scheduled');
-  await until(automatic, () => automatic.owner.archived && !automatic.owner.worktreeGroups);
-  assert.ok(automatic.groups.every(group => !fs.existsSync(group.path)), 'merge schedules actual archive and safe Git cleanup');
+  await until(automatic, () => automatic.owner.archived && automatic.owner.meta?.orphanWorktree === 'dirty');
+  assert.ok(automatic.groups.every(group => fs.existsSync(group.path)), 'the off switch preserves ignored artifacts after integration');
+  automatic.cfg.worktreeReclaimArtifacts = true;
+  const { bavail, bsize } = fs.statfsSync(automatic.groups[0].path, { bigint: true });
+  automatic.cfg.worktreeMinFreeGiB = Number((bavail * bsize) / (1024n ** 3n)) + 2;
+  automatic.cfg.worktreeStorageRoot = path.join(fixture, 'low-space-storage');
+  automatic.service.git.setWorktreeReclaimCandidateReader(device => automatic.service.listWorktreeReclaimCandidates(device));
+  const refused = await automatic.service.git.addSessionWorktree(automatic.groups[0].source.mainRepo, 'low-space-worker');
+  assert.equal(refused.ok, false);
+  assert.ok(refused.message.includes(automatic.groups[0].path) && refused.message.includes(automatic.groups[1].path),
+    `the refusal names safe archived trees on the target volume: ${refused.message}`);
+  assert.equal(fs.existsSync(automatic.cfg.worktreeStorageRoot), false);
+  automatic.service.sessions.push({ id: 'borrower', type: 'terminal', cwd: automatic.groups[1].path });
+  const refusedWithBorrower = await automatic.service.git.addSessionWorktree(automatic.groups[0].source.mainRepo, 'low-space-worker');
+  assert.equal(refusedWithBorrower.ok, false);
+  assert.equal(refusedWithBorrower.message.includes(automatic.groups[1].path), false, 'trees referenced by another session are excluded');
+  automatic.service.sessions.pop();
+  const recovered = await automatic.service.cleanupArchivedWorktree(automatic.owner.id);
+  assert.equal(recovered.ok, true, recovered.message);
+  assert.ok(automatic.groups.every(group => !fs.existsSync(group.path)), 'archive retry uses safe Git cleanup to reclaim the artifacts');
 
   const clean = setup('clean'); let releaseEngine;
   const gate = new Promise(resolve => { releaseEngine = resolve; });
