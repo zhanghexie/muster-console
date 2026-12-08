@@ -1,5 +1,5 @@
 /**
- * 工作区气泡文案态单测。
+ * 工作区对话按钮实时文案与图标单测。
  * 运行: node test/workspace-bubble-label.mjs
  * 注：workspaceBubbleLabel.ts 迁移 i18n 后带相对依赖（shared/i18n），
  * 用 createSharedCompiler 编译入口+依赖（i18next 用临时 shim）。
@@ -20,34 +20,20 @@ const outFile = compile('renderer/src/panels/workspaceBubbleLabel.ts');
 const mod = await import(pathToFileURL(outFile).href);
 
 assert.deepEqual(
-  mod.resolveBubbleLabel({ panelOpen: true, workspaceName: 'ws' }),
-  { text: '正在对话', mode: 'docked' }
+  mod.resolveBubbleStatus({ status: 'tool', text: ' 执行工具 run_tests… ' }),
+  { text: '执行工具 run_tests…', icon: 'working' }
 );
-// 调度回合实时态抢显示
 assert.deepEqual(
-  mod.resolveBubbleLabel({
-    panelOpen: false,
-    workspaceName: 'ws',
-    liveText: '执行工具 run_tests…',
-    liveActive: true
-  }),
-  { text: '执行工具 run_tests…', mode: 'live' }
+  mod.resolveBubbleStatus({ status: 'confirm', text: '等你回答' }),
+  { text: '等你回答', icon: 'waiting' }
 );
-// live 空文案回落工作区名
 assert.deepEqual(
-  mod.resolveBubbleLabel({
-    panelOpen: false,
-    workspaceName: 'ws',
-    liveText: '  ',
-    liveActive: true
-  }),
-  { text: 'ws', mode: 'name' }
+  mod.resolveBubbleStatus({ status: 'error', text: '请求失败' }),
+  { text: '操作失败', icon: 'error' }
 );
-// idle 态显示工作区名
-assert.deepEqual(
-  mod.resolveBubbleLabel({ panelOpen: false, workspaceName: 'ws' }),
-  { text: 'ws', mode: 'name' }
-);
+assert.equal(mod.resolveBubbleStatus({ status: 'streaming', text: '  ' }), undefined);
+assert.equal(mod.resolveBubbleStatus({ status: 'idle', text: '待命' }), undefined);
+assert.equal(mod.resolveBubbleStatus(), undefined);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('workspace-bubble-label: ok');

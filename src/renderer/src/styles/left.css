@@ -245,16 +245,7 @@
 }
 
 .left-ws-slot .agent-notify-chat {
-  box-shadow: none;
-  height: 22px;
   margin: 0;
-  padding: 0 9px;
-  font-size: var(--font-caption);
-}
-
-.left-ws-slot .agent-ws-stack-item.is-chatting .agent-notify-chat {
-  color: var(--fg-secondary);
-  box-shadow: none;
 }
 
 /* 恢复 float.css 已有的 dock 收缩：margin-left 让位，flex 跟缩，右缘固定。

@@ -78,7 +78,7 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 
 `MOTION`（motion.tsx）与每个 `--dur-*` 一一对应（`microMs`…`breathMs`），键与值都由 `test/motion-token-sync.mjs` 校验；渲染层禁止再定义具名时长常量（`WS_SLIDE_MS` 之类，同一守卫拦截），JS 侧计时一律读 `MOTION`。`test/motion-skeleton-css.mjs` 守 styles 下无字面量时长（reduced-motion 兜底的 `0.01ms`/`0s` 除外）。
 
-循环装饰只有两档节拍：快档 `--dur-loop`（闪烁/旋转）、慢档 `--dur-breath`（呼吸/起伏），大面积慢物体取慢档的倍数。看板探出采用 20px 上下浮动（`g-board-peek-bob`，`--peek-breath=calc(var(--dur-breath) * 1.75)`，默认 3.15 秒），并叠加用户指定的 Libraries.dev `border-beam` 的 line 彩色底边装饰，流动周期传入 `MOTION.breathMs * 1.5`（默认 2.7 秒）；库内部的渐变角度、滤镜与装饰淡入由库生成，不用于面板进出场。Beam 常驻包裹真实 BoardPanel 内容，两种装饰都只在探出落定时运行，悬停/聚焦同时暂停浮动与光效流动/呼吸/闪光（保留光效淡入），减少动态关闭浮动并仅隐藏装饰伪元素/光晕，展开/退场即时停止循环与装饰；不隐藏或重挂载内容容器。旧看板反光与渐变灯带保持移除。文字类呼吸（气泡「运行中」）低谷不低于 0.75 透明度，保证可读。
+循环装饰只有两档节拍：快档 `--dur-loop`（闪烁/旋转）、慢档 `--dur-breath`（呼吸/起伏），大面积慢物体取慢档的倍数。看板探出采用 20px 上下浮动（`g-board-peek-bob`，`--peek-breath=calc(var(--dur-breath) * 1.75)`，默认 3.15 秒），并叠加用户指定的 Libraries.dev `border-beam` 的 line 彩色底边装饰，流动周期传入 `MOTION.breathMs * 1.5`（默认 2.7 秒）；库内部的渐变角度、滤镜与装饰淡入由库生成，不用于面板进出场。Beam 常驻包裹真实 BoardPanel 内容，两种装饰都只在探出落定时运行，悬停/聚焦同时暂停浮动与光效流动/呼吸/闪光（保留光效淡入），减少动态关闭浮动并仅隐藏装饰伪元素/光晕，展开/退场即时停止循环与装饰；不隐藏或重挂载内容容器。旧看板反光与渐变灯带保持移除。工作区对话胶囊切换实时文案时即时更新，运行中和待答图标沿用共用循环装饰与减少动态效果设置。
 
 运行态 spinner 相位：CSS `animation` 从各元素挂载时刻起表，后出现的缺口会永久错开。`IconSpinner` 挂载时写 `animation-delay: -(now % --dur-loop)`（`motion.tsx` 的 `spinnerPhaseDelayMs`），任意时刻缺口朝向一致。禁止拉长 `--dur-loop` 掩盖错位，也勿在 CSS 覆写 delay。
 
