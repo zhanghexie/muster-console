@@ -254,6 +254,7 @@ const styles = StyleSheet.create({
   list: { gap: 3 },
   listItem: { flexDirection: 'row', gap: 7 },
   marker: { minWidth: 15, textAlign: 'right' },
-  itemBody: { flex: 1, minWidth: 0, gap: 5 },
+  // A content-sized bubble needs the body's intrinsic width before the row wraps.
+  itemBody: { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 5 },
   rule: { height: StyleSheet.hairlineWidth, marginVertical: 4 },
 });

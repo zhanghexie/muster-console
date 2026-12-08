@@ -64,6 +64,27 @@ beforeEach(() => {
 });
 afterEach(() => jest.restoreAllMocks());
 
+test('shows the full Chinese list item in a user bubble with a separate image attachment', async () => {
+  const bodyText = '手机端打开会话后应显示这段完整说明，2.翻阅较早的消息时保留正在看的位置，3.长按正文可以复制，回到会话后仍能查看图片4.最后检查图片下方的中文长文本能在窄屏自然换行。';
+  const text = `1. ${bodyText}`;
+  render(<Preview message={{
+    id: 'user-list', role: 'user', text, createdAt: 1,
+    parts: [{ kind: 'text', text }],
+    images: [{ id: 'attachment', name: '会话截图.jpg', mimeType: 'image/jpeg' }],
+  }} />);
+
+  const card = screen.getByTestId('message-image-attachment');
+  await waitFor(() => expect(within(card).UNSAFE_getByType(Image).props.source).toEqual({ uri }));
+  expect(screen.getByText('1.')).toBeVisible();
+  const body = screen.getByText(bodyText);
+  expect(body).toBeVisible();
+  // Jest can see the text node even when native Yoga measures its container at zero width.
+  let container = body.parent;
+  while (container && typeof container.type !== 'string') container = container.parent;
+  expect(StyleSheet.flatten(container?.props.style)?.flex).toBeUndefined();
+  expect(container).toHaveStyle({ flexGrow: 1, flexShrink: 1 });
+});
+
 test('tapping a downloaded message image opens an independent preview with zoom and close controls', async () => {
   render(<Preview message={{ id: 'photo', role: 'assistant', text: '', createdAt: 1, images: [{ id: 'one', name: '工作截图' }] }} />);
   const card = screen.getByTestId('message-image-one');
