@@ -18,6 +18,9 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-profiles-'));
 const compile = createSharedCompiler(root, tmp);
 const outFile = compile('main/shell/profiles.ts');
 const mod = await import(pathToFileURL(outFile).href);
+// 模块加载即后台预热（默认探测走进程级缓存）；先等它落定，瞬时错误用例才能
+// 确定地从「无缓存」状态开始，而不是和真机预热竞速。
+await mod.listShellProfilesAsync();
 
 const env = {
   SystemRoot: 'C:\\Windows',
@@ -187,6 +190,193 @@ function norm(p) {
   mod.setManualGitBashPath(null);
   assert.equal(mod.getManualGitBashPath(), null);
   console.log('ok: setManualGitBashPath round-trips and clears');
+}
+
+// ---- 瞬时探测失败（EMFILE）：告警一次、不固化残缺缓存、可自愈 ----
+// 只有默认探测路径（不传 deps）才走 defaultExists / existsMemo / cachedProfiles，
+// 所以这里伪造 POSIX 文件系统并只让目标 shell 的 existsSync 抛瞬时错误，不碰真机 shell。
+
+/**
+ * 等上一轮后台预热/同步兜底探测落定，再清空进程级缓存与预热 promise。
+ * setManualGitBashPath 变化即作废缓存（含 cachedGitBash），传 null 恢复自动探测。
+ */
+async function resetProfileCaches() {
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  mod.setManualGitBashPath('__muster_reset__');
+  mod.setManualGitBashPath(null);
+}
+
+const zshPath = '/bin/zsh';
+const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/bash`;
+
+{
+  const realExistsSync = fs.existsSync;
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const realShell = process.env.SHELL;
+  const realPath = process.env.PATH;
+  const realWarn = console.warn;
+  const warns = [];
+  let failCode = 'EMFILE';
+  let failRemaining = 1; // > 0 剩余抛错次数（抛完即视为存在）；0 不抛；-1 一直抛
+  let hostHasShells = true; // false 模拟确定性「本机无可用 shell」
+  let probes = 0;
+
+  const warnsForBash = () => warns.filter((line) => line.includes(bashProbePath));
+
+  try {
+    console.warn = (...args) => {
+      warns.push(args.map(String).join(' '));
+    };
+    fs.existsSync = (p) => {
+      probes++;
+      if (p === bashProbePath) {
+        if (failRemaining !== 0) {
+          if (failRemaining > 0) failRemaining--;
+          const error = new Error(`injected ${failCode}`);
+          error.code = failCode;
+          throw error;
+        }
+        return hostHasShells;
+      }
+      return hostHasShells && p === zshPath;
+    };
+    process.env.SHELL = bashProbePath;
+    process.env.PATH = '';
+    Object.defineProperty(process, 'platform', {
+      value: 'linux',
+      writable: realPlatform.writable,
+      enumerable: realPlatform.enumerable,
+      configurable: realPlatform.configurable
+    });
+    await resetProfileCaches();
+
+    // 第一次：EMFILE → 未确定（本次按未找到继续），告警含路径与错误码
+    const first = await mod.listShellProfilesAsync();
+    assert.deepEqual(first.map((p) => p.id), ['zsh'], '未确定探测本次按未找到继续');
+    assert.equal(warnsForBash().length, 1, '瞬时探测失败应告警且只告警一次');
+    assert.ok(warnsForBash()[0].includes('EMFILE'), '告警需含错误码');
+    assert.ok(warnsForBash()[0].includes(bashProbePath), '告警需含探测路径');
+
+    // 未确定结果不得固化：下一次调用重新探测并自愈
+    probes = 0;
+    const second = await mod.listShellProfilesAsync();
+    assert.deepEqual(second.map((p) => p.id), ['zsh', 'bash'], '瞬时失败后应能自愈');
+    assert.ok(probes > 0, '未确定结果不得写缓存，下一次应重新探测');
+
+    // 自愈后的确定性结果进入进程级缓存
+    probes = 0;
+    const third = await mod.listShellProfilesAsync();
+    assert.deepEqual(third.map((p) => p.id), ['zsh', 'bash']);
+    assert.equal(probes, 0, '确定性结果应命中进程级缓存');
+
+    // 同路径同类错误再次出现：已有诊断线索，不重复刷屏
+    failRemaining = 1;
+    await resetProfileCaches();
+    const repeated = await mod.listShellProfilesAsync();
+    assert.deepEqual(repeated.map((p) => p.id), ['zsh']);
+    assert.equal(warnsForBash().length, 1, '同路径同类错误不重复告警');
+    assert.deepEqual((await mod.listShellProfilesAsync()).map((p) => p.id), ['zsh', 'bash']);
+
+    // ENOENT：确定的「不存在」，不告警且结果可缓存
+    failCode = 'ENOENT';
+    failRemaining = -1;
+    await resetProfileCaches();
+    const enoent = await mod.listShellProfilesAsync();
+    assert.deepEqual(enoent.map((p) => p.id), ['zsh']);
+    assert.equal(warnsForBash().length, 1, 'ENOENT 不是瞬时故障，不应告警');
+    probes = 0;
+    const enoentCached = await mod.listShellProfilesAsync();
+    assert.deepEqual(enoentCached.map((p) => p.id), ['zsh']);
+    assert.equal(probes, 0, '确定性不存在应缓存');
+
+    // 同步兜底路径同样不得固化未确定结果（缓存为 null 时直接现算）
+    failCode = 'EMFILE';
+    failRemaining = 1;
+    await resetProfileCaches();
+    assert.deepEqual(mod.listShellProfiles().map((p) => p.id), ['zsh']);
+    assert.deepEqual(mod.listShellProfiles().map((p) => p.id), ['zsh', 'bash']);
+    probes = 0;
+    assert.deepEqual(mod.listShellProfiles().map((p) => p.id), ['zsh', 'bash']);
+    assert.equal(probes, 0, '同步路径的确定性结果也应缓存');
+
+    // 确定性「无可用 shell」仍快速失败：空列表进缓存，不再探测
+    failRemaining = 0;
+    hostHasShells = false;
+    await resetProfileCaches();
+    assert.deepEqual(await mod.listShellProfilesAsync(), []);
+    probes = 0;
+    assert.deepEqual(await mod.listShellProfilesAsync(), []);
+    assert.deepEqual(mod.listShellProfiles(), []);
+    assert.equal(probes, 0, '确定无可用 shell 应缓存空列表');
+  } finally {
+    fs.existsSync = realExistsSync;
+    Object.defineProperty(process, 'platform', realPlatform);
+    if (realShell === undefined) delete process.env.SHELL;
+    else process.env.SHELL = realShell;
+    if (realPath === undefined) delete process.env.PATH;
+    else process.env.PATH = realPath;
+    console.warn = realWarn;
+    await resetProfileCaches();
+  }
+  console.log('ok: transient existsSync failures warn once, stay uncached and self-heal');
+}
+
+// ---- Git Bash 默认探测同样不固化未确定结果 ----
+{
+  const realExistsSync = fs.existsSync;
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const realPath = process.env.PATH;
+  const realProgramFiles = process.env.ProgramFiles;
+  const realWarn = console.warn;
+  const gitBash = path.join('C:\\Program Files', 'Git', 'bin', 'bash.exe');
+  const warns = [];
+  let remaining = 1;
+  let probes = 0;
+  try {
+    console.warn = (...args) => {
+      warns.push(args.map(String).join(' '));
+    };
+    fs.existsSync = (p) => {
+      probes++;
+      if (p === gitBash) {
+        if (remaining > 0) {
+          remaining--;
+          const error = new Error('injected EMFILE');
+          error.code = 'EMFILE';
+          throw error;
+        }
+        return true;
+      }
+      return false;
+    };
+    process.env.PATH = '';
+    process.env.ProgramFiles = 'C:\\Program Files';
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      writable: realPlatform.writable,
+      enumerable: realPlatform.enumerable,
+      configurable: realPlatform.configurable
+    });
+    await resetProfileCaches();
+
+    assert.equal(mod.detectGitBashPath(), null, '瞬时失败本次按未找到继续');
+    assert.equal(warns.filter((line) => line.includes(gitBash)).length, 1);
+    assert.ok(warns.find((line) => line.includes(gitBash)).includes('EMFILE'));
+    assert.equal(norm(mod.detectGitBashPath()), norm(gitBash), '未确定不得固化，下一次应自愈');
+    probes = 0;
+    assert.equal(norm(mod.detectGitBashPath()), norm(gitBash));
+    assert.equal(probes, 0, '确定性 Git Bash 结果应缓存');
+  } finally {
+    fs.existsSync = realExistsSync;
+    Object.defineProperty(process, 'platform', realPlatform);
+    if (realPath === undefined) delete process.env.PATH;
+    else process.env.PATH = realPath;
+    if (realProgramFiles === undefined) delete process.env.ProgramFiles;
+    else process.env.ProgramFiles = realProgramFiles;
+    console.warn = realWarn;
+    await resetProfileCaches();
+  }
+  console.log('ok: Git Bash detection does not cache transient failures');
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });

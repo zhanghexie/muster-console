@@ -7,6 +7,9 @@ import { isShellProfileId } from '../../shared/types';
 import { CMD_UTF8_ARGS, POWERSHELL_UTF8_BOOT } from '../encoding/winUtf8';
 import { t } from '../../shared/i18n';
 
+/** 存在性探测三态：yes/no 是确定结果，unknown 表示探测本身失败（瞬时 EMFILE 等） */
+type ExistsProbe = 'yes' | 'no' | 'unknown';
+
 export interface ShellProbeDeps {
   exists: (filePath: string) => boolean;
   which: (command: string) => string | null;
@@ -22,6 +25,14 @@ export interface ShellProbeDeps {
   manualGitBashPath?: string | null;
 }
 
+/**
+ * 默认探测 deps：额外记录「本次探测是否出现未确定结果」。
+ * 只用于缓存决策——残缺列表照常返回给本次调用，但不固化到进程级缓存。
+ */
+interface TrackedShellProbeDeps extends ShellProbeDeps {
+  indeterminate: () => boolean;
+}
+
 /** 配置档显示名（仅展示；匹配一律走 id） */
 const PROFILE_LABELS: Record<ShellProfileId, string> = {
   powershell: 'Windows PowerShell',
@@ -33,16 +44,44 @@ const PROFILE_LABELS: Record<ShellProfileId, string> = {
   bash: 'bash'
 };
 
-function defaultExists(filePath: string): boolean {
+/** 已告警的「错误码 + 路径」：同一路径同类瞬时错误只 warn 一次，避免刷屏 */
+const warnedExistsFailures = new Set<string>();
+
+function existsErrorCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  return typeof code === 'string' && code ? code : 'UNKNOWN';
+}
+
+/**
+ * 存在性探测：ENOENT 是确定的「不存在」；其它异常（EMFILE/ENFILE 等瞬时资源错误）
+ * 记一次 warn（含路径与错误码）后按「未确定」返回——本次解析按未找到继续，但调用方
+ * 不得把它固化成确定结果（existsMemo / cachedProfiles / cachedGitBash 都不写）。
+ */
+function probeExists(filePath: string): ExistsProbe {
   try {
-    return fs.existsSync(filePath);
-  } catch {
-    return false;
+    return fs.existsSync(filePath) ? 'yes' : 'no';
+  } catch (error) {
+    const code = existsErrorCode(error);
+    if (code === 'ENOENT') return 'no';
+    const key = `${code}\u0000${filePath}`;
+    if (!warnedExistsFailures.has(key)) {
+      warnedExistsFailures.add(key);
+      console.warn(
+        `[shell-profiles] 存在性探测失败（按未确定处理，不固化缓存）: ${filePath} (${code})`
+      );
+    }
+    return 'unknown';
   }
 }
 
+function defaultExists(filePath: string, onIndeterminate?: () => void): boolean {
+  const probe = probeExists(filePath);
+  if (probe === 'unknown') onIndeterminate?.();
+  return probe === 'yes';
+}
+
 /** 在 PATH 中找可执行文件；Windows 下补 .exe */
-function defaultWhich(command: string): string | null {
+function defaultWhich(command: string, onIndeterminate?: () => void): string | null {
   const pathEnv = process.env.PATH ?? '';
   const exts =
     process.platform === 'win32'
@@ -56,7 +95,7 @@ function defaultWhich(command: string): string | null {
     if (!dir) continue;
     for (const name of names) {
       const full = path.join(dir, name);
-      if (defaultExists(full)) return full;
+      if (defaultExists(full, onIndeterminate)) return full;
     }
   }
   return null;
@@ -84,14 +123,19 @@ function wslDistroTextHasEntry(out: Buffer): boolean {
     .some((l) => l.length > 0);
 }
 
-function defaultDeps(): ShellProbeDeps {
+function defaultDeps(): TrackedShellProbeDeps {
+  let indeterminate = false;
+  const markUnknown = () => {
+    indeterminate = true;
+  };
   return {
-    exists: defaultExists,
-    which: defaultWhich,
+    exists: (filePath) => defaultExists(filePath, markUnknown),
+    which: (command) => defaultWhich(command, markUnknown),
     hasWslDistro: defaultHasWslDistro,
     env: process.env,
     platform: process.platform,
-    manualGitBashPath: manualGitBashOverride
+    manualGitBashPath: manualGitBashOverride,
+    indeterminate: () => indeterminate
   };
 }
 
@@ -161,8 +205,11 @@ function resolveCmd(deps: ShellProbeDeps): ShellProfile | null {
 export function detectGitBashPath(deps: Partial<ShellProbeDeps> = {}): string | null {
   if (!deps || Object.keys(deps).length === 0) {
     if (cachedGitBash !== undefined) return cachedGitBash;
-    cachedGitBash = detectGitBashPathWith(defaultDeps());
-    return cachedGitBash;
+    const d = defaultDeps();
+    const found = detectGitBashPathWith(d);
+    // 未确定（瞬时 EMFILE 等）不等于「本机没有 Git Bash」：保留 undefined，下次重试
+    if (!d.indeterminate()) cachedGitBash = found;
+    return found;
   }
   return detectGitBashPathWith({ ...defaultDeps(), ...deps });
 }
@@ -294,8 +341,11 @@ export function listShellProfiles(deps: Partial<ShellProbeDeps> = {}): ShellProf
   if (!deps || Object.keys(deps).length === 0) {
     if (cachedProfiles) return cachedProfiles.map(cloneProfile);
     void warmProfiles();
-    cachedProfiles = resolveProfilesWith(defaultDeps());
-    return cachedProfiles.map(cloneProfile);
+    const d = defaultDeps();
+    const resolved = resolveProfilesWith(d);
+    // 有未确定探测时不固化残缺列表：本次照常返回，下次调用重新探测
+    if (!d.indeterminate()) cachedProfiles = resolved;
+    return resolved.map(cloneProfile);
   }
   return resolveProfilesWith({ ...defaultDeps(), ...deps });
 }
@@ -304,7 +354,7 @@ export function listShellProfiles(deps: Partial<ShellProbeDeps> = {}): ShellProf
 export async function listShellProfilesAsync(): Promise<ShellProfile[]> {
   if (cachedProfiles) return cachedProfiles.map(cloneProfile);
   const warmed = await warmProfiles();
-  if (warmed.length > 0) return warmed.map(cloneProfile);
+  if (warmed.profiles.length > 0) return warmed.profiles.map(cloneProfile);
   // 预热失败（极罕见）：退回同步现算
   return listShellProfiles();
 }
@@ -336,7 +386,7 @@ export async function resolveShellLaunchAsync(id: string): Promise<ResolvedLaunc
 /** 默认探测结果缓存（undefined = 尚未探测；null = 探过且无 Git Bash） */
 let cachedGitBash: string | null | undefined;
 let cachedProfiles: ShellProfile[] | null = null;
-let warmPromise: Promise<ShellProfile[]> | null = null;
+let warmPromise: Promise<WarmupOutcome> | null = null;
 
 /**
  * 用户手工指定的 Git Bash 路径（null = 未指定/已清空）。
@@ -418,45 +468,73 @@ function hasWslDistroAsync(): Promise<boolean> {
  * 异步探好昂贵事实（wsl / PATH×PATHEXT 扫描），再交给现有同步解析器：
  * 解析器剩余的少量定点 existsSync 可忽略，逻辑零复制。
  */
-async function probeFactsDeps(): Promise<ShellProbeDeps> {
+async function probeFactsDeps(): Promise<TrackedShellProbeDeps> {
   const commands = ['pwsh', 'cmd', 'wsl', 'git', 'bash'];
   const found = await Promise.all(commands.map((c) => whichAsync(c)));
   const whichMap = new Map<string, string | null>(commands.map((c, i) => [c, found[i] ?? null]));
   const wslPath = whichMap.get('wsl') ?? null;
   const wslOk = !!wslPath && (await hasWslDistroAsync());
+  let indeterminate = false;
+  const markUnknown = () => {
+    indeterminate = true;
+  };
   const existsMemo = new Map<string, boolean>();
   return {
     exists: (p: string) => {
-      let v = existsMemo.get(p);
-      if (v === undefined) {
-        v = defaultExists(p);
-        existsMemo.set(p, v);
+      const memo = existsMemo.get(p);
+      if (memo !== undefined) return memo;
+      const probe = probeExists(p);
+      if (probe === 'unknown') {
+        // 未确定结果不进 existsMemo：同一路径在后续解析/下一次预热中可重新探测
+        markUnknown();
+        return false;
       }
-      return v;
+      const value = probe === 'yes';
+      existsMemo.set(p, value);
+      return value;
     },
-    which: (c) => whichMap.get(c) ?? defaultWhich(c),
+    which: (c) => whichMap.get(c) ?? defaultWhich(c, markUnknown),
     hasWslDistro: () => wslOk,
     env: process.env,
     platform: process.platform,
-    manualGitBashPath: manualGitBashOverride
+    manualGitBashPath: manualGitBashOverride,
+    indeterminate: () => indeterminate
   };
 }
 
-async function warmupProfilesOnce(): Promise<ShellProfile[]> {
+/** 预热结果：settled=false 表示出现未确定/失败，缓存未写入，下一次调用需重试 */
+interface WarmupOutcome {
+  profiles: ShellProfile[];
+  settled: boolean;
+}
+
+async function warmupProfilesOnce(): Promise<WarmupOutcome> {
   try {
     const deps = await probeFactsDeps();
-    cachedProfiles = resolveProfilesWith(deps);
+    const profiles = resolveProfilesWith(deps);
+    if (deps.indeterminate()) {
+      // 有未确定探测：残缺列表只给本次调用，不固化（含 cachedGitBash）
+      return { profiles, settled: false };
+    }
+    cachedProfiles = profiles;
     cachedGitBash = detectGitBashPathWith(deps);
-    return cachedProfiles;
+    return { profiles, settled: true };
   } catch {
-    // 预热失败不落缓存：后续同步调用按旧路径现算兜底
-    return [];
+    // 预热失败不落缓存：后续同步调用按旧路径现算兜底，并允许下一次重试
+    return { profiles: [], settled: false };
   }
 }
 
-function warmProfiles(): Promise<ShellProfile[]> {
-  warmPromise ??= warmupProfilesOnce();
-  return warmPromise;
+function warmProfiles(): Promise<WarmupOutcome> {
+  if (warmPromise) return warmPromise;
+  const current = warmupProfilesOnce().then((outcome) => {
+    // 未确定/失败不占住进程级缓存：清掉已完成的 promise，下一次重新探测；
+    // 确定性结果（含「无可用 shell」空列表）继续命中缓存。
+    if (!outcome.settled && warmPromise === current) warmPromise = null;
+    return outcome;
+  });
+  warmPromise = current;
+  return current;
 }
 
 // 模块加载即后台预热一次：进程内后续 shell 探测全部命中缓存，
