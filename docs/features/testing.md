@@ -171,7 +171,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 前两次 jobs=4 运行出现的失败都与本轮删改无关（第一次 7 个、第二次 1 个），已逐项修掉；第三次（rebase 到 818ed1b 后）0 失败。明细：
 
-- `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 另修了宿主 `ELECTRON_RUN_AS_NODE=1` 会让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题（启动前剔除该变量）。
+- `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 曾修宿主 `ELECTRON_RUN_AS_NODE=1` 让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题；该变量现由 `test/helpers/e2eEnvironment.mjs` 统一剔除，无需在各 spec 里单独处理（见下「Electron E2E」）。
 - `extensions-domain-source-layout`：用例用 `path.join('C:', ...)` 拼期望值，属**驱动器相对路径**，在 C 盘检出上解析成 `<cwd>\Users\...` 与产品结果不符（E 盘检出碰巧通过）。改为固定根路径后通过。
 - `gui-recall-delivery`：`host.send()` 后固定 `sleep(35)` 等正文，jobs=4 下不够（消息还没组装完就断言）。已改为 8s 有界轮询（断言不变，失守仍超时红），单独连跑 3 次通过；第二次全量仍是它单点红，其余全绿。
 - `awareness-scheduler-identity`：第一次运行红在末尾 `fs.rmSync(tmp)` 的 Windows `EPERM`（基线日志同一文件同样红）。原因是 `metaAgent/messageStore` 的模块级邮箱连接缓存仍持有句柄；改为 teardown 前调用已有的 `resetMessageStoreChainsForTest()` 后通过。
@@ -242,6 +242,7 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 ## Electron E2E（test/e2e/）
 
 - `playwright.config.ts`：`workers: 1`（所有 spec 共享 `.dev-sandbox`）、`retries: 1`、trace `retain-on-failure`。每次命令把产物写到独立的 `test-results/run-<UUID>/`（Git 忽略）。`test/helpers/e2e-artifacts.ts` 根据命令退出状态清理本次默认目录。整轮通过即清理，失败、中断或超时则保留产物。自动清理遇到占用或权限问题会打印路径和错误。
+- **启动环境**：子进程 env 一律由 `test/helpers/e2eEnvironment.mjs` 产生（`scripts/test-e2e.mjs` 使用），它注入 `TEST_DEADLINE` / `NODE_ENV_ELECTRON_VITE` 并**剔除宿主泄漏的 `ELECTRON_RUN_AS_NODE`**——带该变量的 shell 里启动 Electron 会退化成 Node，拒绝 Playwright 的 `--inspect=0 --remote-debugging-port=0`（退出码 9，报 `Process failed to launch!`）。`playwright.config.ts` 顶部同样 `delete process.env.ELECTRON_RUN_AS_NODE`，覆盖直跑 `npx playwright test`。回归用例 `test/e2e-environment.mjs`（契约 + 调用点 grep 守卫）。
 - 验收截图用 `npm run test:e2e -- test/e2e/<文件>.spec.ts --output .tmp/ui-captures/<验收名>`。显式指定的目录会保留，直跑 `npx playwright test` 也支持该参数。为每次验收指定独立路径，Playwright 会在下次使用同一输出路径时清空它。Playwright 交互 UI 会保留结果供浏览。
 - 启动夹具 `test/e2e/fixtures/electron.ts`（worker 级、auto）：
   1. 先跑 `scripts/reset-dev-sandbox.mjs` 还原沙箱基准；
