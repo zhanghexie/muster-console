@@ -69,7 +69,8 @@ try {
     assert.equal(routeProjectedHostCall(workflowPty, 'worker', name, args).target, id);
     assert.throws(() => routeProjectedHostCall(workflowPty, 'worker', name, { ...args, runId: 'other' }), /additional properties/);
   }
-  assert.throws(() => routeProjectedHostCall(workflowPty, 'worker', 'host.workflow.readOutput', { list: true, nodeId: 'review' }), /Invalid parameters/);
+  // The model-facing root has no union; conflicting selectors are rejected by the workflow runtime.
+  assert.equal(routeProjectedHostCall(workflowPty, 'worker', 'host.workflow.readOutput', { list: true, nodeId: 'review' }).target, 'workflow.readOutput');
   assert.ok(!scheduler.find(entry => entry.name === 'host.workflow.run').def.parameters.properties.action.enum.includes('submitOutput'));
   assert.ok(!scheduler.some(entry => entry.name === 'host.turnChanges.trackFiles'));
   for (const catalog of [workerPresetProjectedCatalog('gui-full', true), workerPresetProjectedCatalog('acp-subset', true)]) {
