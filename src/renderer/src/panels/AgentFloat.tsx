@@ -70,8 +70,8 @@ const PANEL_SIZE_KEY = 'muster.agentPanelSize';
 const OVERVIEW_STAGE_KEY = 'muster.schedulerOverviewStage.v1';
 const PANEL_MIN_W = 360;
 const PANEL_MIN_H = 260;
-/** 与 GUI 会话阅读列（860）+ Composer 壳（884）对齐，拖宽不再铺满视口 */
-const PANEL_MAX_W = 900;
+/** 高于阅读列 920 + 两侧留白，拖宽不再铺满视口 */
+const PANEL_MAX_W = 1060;
 /** 应用持久尺寸时的保守余量（工作区列表 + 间距 + 屏幕内边） */
 const PANEL_APPLY_SAFE_W = 320;
 

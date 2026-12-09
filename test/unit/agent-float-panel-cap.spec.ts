@@ -28,6 +28,7 @@ describe('agent-float 面板高度上限', () => {
     const block = css.slice(css.indexOf('.agent-float.is-expanded .agent-float-panel {'));
     const maxHeight = /max-height:\s*([^;]+);/.exec(block)?.[1] ?? '';
     expect(maxHeight).toMatch(/calc\(100vh - 48px\)/);
+    expect(maxHeight).toMatch(/100vh \* 2 \/ 3/);
     expect(block).not.toMatch(/calc\(100vh - 24px\)/);
     expect(block).not.toMatch(/calc\(100vh - 56px\)/);
   });

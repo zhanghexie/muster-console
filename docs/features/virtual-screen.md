@@ -87,7 +87,7 @@ Git 变更、提交历史和独立 Diff 共用 `FileDiffView`：统一 Diff 将�
 ### 2.3 Agent 悬浮
 
 - **收起**（左下）：头像；仅当 `bubble.text` 非空时显示右侧汽泡。点击头像/汽泡展开。
-- **展开**：左侧悬浮面板（默认约 520px 宽，聊天列上限 760px 居中；拖宽上限 900px），含完整聊天；点面板外空白收起。面板根挂在虚拟屏胶片层内，始终绑定左侧工作页并随其横向切页移动；切到右侧 Git/文件页时面板随左侧工作页移出视口，同时移除全屏磨砂遮罩，避免遮挡文件内容。展开态面板**出现在左栏右侧，左下角与中栏会话面板卡片完全重合**：锚点行距归零（左缘=左栏列右缘 leftW）、bottom=--frame-gap（与 ws-stage 底内收同值=卡片底缘），圆角与会话卡片共用 `--radius-page` 和 `--corner-shape-page`（2026-10-10 用户定稿，此前 12px/12px 各差一截）；默认高 520px，上限为视口高度的 2/3 与 100vh−48px 中较小者，空会话也使用该高度。用户拖拽保存的高度优先，并按当前视口限制。
+- **展开**：左侧悬浮面板（默认约 520px 宽，聊天列上限 920px 居中；拖宽上限 1060px），含完整聊天；点面板外空白收起。面板根挂在虚拟屏胶片层内，始终绑定左侧工作页并随其横向切页移动；切到右侧 Git/文件页时面板随左侧工作页移出视口，同时移除全屏磨砂遮罩，避免遮挡文件内容。展开态面板**出现在左栏右侧，左下角与中栏会话面板卡片完全重合**：锚点行距归零（左缘=左栏列右缘 leftW）、bottom=--frame-gap（与 ws-stage 底内收同值=卡片底缘），圆角与会话卡片共用 `--radius-page` 和 `--corner-shape-page`（2026-10-10 用户定稿，此前 12px/12px 各差一截）；默认高 520px，上限为视口高度的 2/3 与 100vh−48px 中较小者，空会话也使用该高度。用户拖拽保存的高度优先，并按当前视口限制。
 - `busy` / 确认框 / 气泡 `confirm|error` → **自动展开**。
 - 不占文档流；`z-index` 高于工作区条带。
 
@@ -179,7 +179,7 @@ hOffset = (hVs && hDock === 'git')
 | `virtualScreenPagePreference.ts` | 本机页位存储、旧值兼容及存储失败时的内存页位 |
 | `SplitExpandControl.tsx` | 把手显隐、长按和键盘菜单、纵向拖选与横向调宽 |
 | `styles/base.css`（由 `styles.css` 导入） | `.h-strip` / `.workspace-page` / 两页间隔、圆角与分割条布局 |
-| `styles/agent-chat.css` | 中栏会话聊天列 760px 上限居中 |
+| `styles/agent-chat.css` | 中栏会话聊天列 920px 上限居中 |
 | `TerminalView.tsx` | xterm；VS 动画后 fit |
 | `AgentFloat.tsx` | 调度悬浮层 |
 | `gitpanel/`（GitPanel 拆分，入口 `panels/GitPanel.tsx` 垫片） | Git UI |

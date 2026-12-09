@@ -42,7 +42,7 @@
   flex-direction: row;
   align-items: flex-end;
   gap: 8px;
-  max-width: min(calc(100vw - 24px), 1160px);
+  max-width: min(calc(100vw - 24px), 1320px);
   overflow: visible;
   pointer-events: none;
 }
