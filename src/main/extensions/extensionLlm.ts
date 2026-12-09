@@ -45,6 +45,37 @@ function emptyCompletionError(hitOutputLimit: boolean, hasReasoning: boolean, to
     : t('LLM 达到输出上限（{{tokens}} Token）且未生成正文，请提高 maxTokens', { tokens }));
 }
 
+function responseRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+}
+
+/** Responses API returns either a convenience text field or typed content parts. */
+function parseResponsesText(value: unknown): string {
+  const data = responseRecord(value);
+  if (typeof data.output_text === 'string') return data.output_text;
+  const output = Array.isArray(data.output) ? data.output : [];
+  return output.map(item => {
+    const content = responseRecord(item).content;
+    if (!Array.isArray(content)) return '';
+    return content.filter(part => responseRecord(part).type === 'output_text')
+      .map(part => responseRecord(part).text)
+      .filter((part): part is string => typeof part === 'string').join('');
+  }).join('');
+}
+
+/** The active provider's wire protocol; extension calls only speak the OpenAI shapes below. */
+function extensionChatProvider(config: Pick<AppConfig, 'openai' | 'llm'>): { name?: string; api: string } {
+  const { openai, llm } = config;
+  const providers = llm?.providers ?? [];
+  const provider = providers.find(item => item.id === llm?.activeProviderId && item.baseUrl === openai.baseUrl)
+    ?? providers.find(item => item.baseUrl === openai.baseUrl);
+  return { name: provider?.name, api: provider?.api ?? 'openai-completions' };
+}
+
+function unsupportedProtocol(name: string | undefined, api: string): Error {
+  return new Error(t('「{{name}}」的 {{api}} 协议暂不支持扩展 LLM 调用，请换 OpenAI 兼容模型', { name, api }));
+}
+
 function completionRequest(extId: string, rawMessages: unknown, rawOpts: unknown): CompletionRequest {
   const request = validateLlmChatRequest(rawMessages, rawOpts);
   if (!request.ok) throw new Error(request.error);
@@ -135,6 +166,12 @@ export async function llmChat(
     remember(false, { error });
     throw new Error(error);
   }
+  const { name, api } = extensionChatProvider(config);
+  if (api !== 'openai-completions' && api !== 'openai-responses') {
+    const error = unsupportedProtocol(name ?? openai.model, api);
+    remember(false, { error: error.message });
+    throw error;
+  }
   const running = llmInFlight.get(concurrencyKey) ?? 0;
   if (running >= LLM_PER_EXT_CONCURRENCY) {
     const error = t('LLM 请求过于频繁（每面板最多 2 个在途）');
@@ -149,27 +186,53 @@ export async function llmChat(
   if (signal?.aborted) cancel();
   const timer = setTimeout(() => { interrupted ??= 'timeout'; controller.abort(); }, v.timeoutMs);
   try {
-    const url = openai.baseUrl.replace(/\/+$/, '') + '/chat/completions';
-    const { response: res, errorBody } = await fetchChatCompletion(url, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${openai.apiKey}`
-      },
-      body: completionBody(ctx, config, v, false)
-    });
-    if (!res.ok) {
-      const body = redactLlmKey(errorBody ?? await res.text().catch(() => ''), openai.apiKey.trim());
-      throw new Error(`LLM ${res.status}: ${body.slice(0, 200) || res.statusText}`);
-    }
-    const data = (await res.json()) as CompletionResponse | null;
-    controller.signal.throwIfAborted();
-    const choice = data?.choices?.[0];
-    const text = choice?.message?.content;
-    if (typeof text !== 'string' || !text.trim()) {
-      throw emptyCompletionError(choice?.finish_reason === 'length',
-        hasCompletionReasoning(data?.usage, choice?.message?.reasoning_content), v.maxTokens);
+    const base = openai.baseUrl.replace(/\/+$/, '');
+    let text: string;
+    if (api === 'openai-responses') {
+      const res = await fetch(`${base}/responses`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openai.apiKey}`,
+          'api-key': openai.apiKey
+        },
+        body: JSON.stringify({ model: openai.model, input: v.messages, stream: false,
+          ...(v.maxTokens === undefined ? {} : { max_output_tokens: v.maxTokens }) })
+      });
+      if (!res.ok) {
+        const body = redactLlmKey(await res.text().catch(() => ''), openai.apiKey.trim());
+        throw new Error(`LLM ${res.status}: ${body.slice(0, 200) || res.statusText}`);
+      }
+      const data: unknown = await res.json();
+      controller.signal.throwIfAborted();
+      text = parseResponsesText(data);
+      if (!text.trim()) {
+        throw emptyCompletionError(responseRecord(data).status === 'incomplete', false, v.maxTokens);
+      }
+    } else {
+      const { response: res, errorBody } = await fetchChatCompletion(`${base}/chat/completions`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${openai.apiKey}`
+        },
+        body: completionBody(ctx, config, v, false)
+      });
+      if (!res.ok) {
+        const body = redactLlmKey(errorBody ?? await res.text().catch(() => ''), openai.apiKey.trim());
+        throw new Error(`LLM ${res.status}: ${body.slice(0, 200) || res.statusText}`);
+      }
+      const data = (await res.json()) as CompletionResponse | null;
+      controller.signal.throwIfAborted();
+      const choice = data?.choices?.[0];
+      const value: unknown = choice?.message?.content;
+      if (typeof value !== 'string' || !value.trim()) {
+        throw emptyCompletionError(choice?.finish_reason === 'length',
+          hasCompletionReasoning(data?.usage, choice?.message?.reasoning_content), v.maxTokens);
+      }
+      text = value;
     }
     remember(true, { text });
     return { text };
@@ -220,6 +283,17 @@ export async function llmChatStream(
     const error = t('请先在模型设置中配置可用的文本模型');
     remember(false, { error });
     throw new Error(error);
+  }
+  const { name, api } = extensionChatProvider(config);
+  if (api !== 'openai-completions' && api !== 'openai-responses') {
+    const error = unsupportedProtocol(name ?? openai.model, api);
+    remember(false, { error: error.message });
+    throw error;
+  }
+  if (api === 'openai-responses') {
+    const { text } = await llmChat(ctx, extId, rawMessages, rawOpts, concurrencyKey, signal);
+    onDelta(text);
+    return { text };
   }
   const running = llmInFlight.get(concurrencyKey) ?? 0;
   if (running >= LLM_PER_EXT_CONCURRENCY) {
