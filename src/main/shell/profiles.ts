@@ -420,17 +420,25 @@ export function getManualGitBashPath(): string | null {
   return manualGitBashOverride;
 }
 
-async function existsAsync(p: string): Promise<boolean> {
+async function existsAsync(
+  filePath: string,
+  onIndeterminate?: () => void
+): Promise<ProbeState> {
   try {
-    await fsp.access(p);
-    return true;
-  } catch {
-    return false;
+    await fsp.access(filePath);
+    return 'yes';
+  } catch (error) {
+    const code = probeFailureCode(error);
+    if (code === 'ENOENT') return 'no';
+    // fsp.access 会真实 reject EMFILE/ENFILE 等：与同步探测同口径，未确定不固化
+    warnIndeterminate(filePath, code);
+    onIndeterminate?.();
+    return 'unknown';
   }
 }
 
-/** defaultWhich 的异步版：fs.promises 扫 PATH×PATHEXT，不堵主线程 */
-async function whichAsync(command: string): Promise<string | null> {
+/** defaultWhich 的异步版：fs.promises 扫 PATH×PATHEXT，不堵主线程；未确定结果不上报匹配 */
+async function whichAsync(command: string, onIndeterminate?: () => void): Promise<string | null> {
   const pathEnv = process.env.PATH ?? '';
   const exts =
     process.platform === 'win32'
@@ -443,7 +451,8 @@ async function whichAsync(command: string): Promise<string | null> {
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir) continue;
     for (const name of names) {
-      if (await existsAsync(path.join(dir, name))) return path.join(dir, name);
+      const full = path.join(dir, name);
+      if ((await existsAsync(full, onIndeterminate)) === 'yes') return full;
     }
   }
   return null;
@@ -481,13 +490,13 @@ function hasWslDistroAsync(): Promise<WslDistroProbe> {
  */
 async function probeFactsDeps(): Promise<TrackedShellProbeDeps> {
   const commands = ['pwsh', 'cmd', 'wsl', 'git', 'bash'];
-  const found = await Promise.all(commands.map((c) => whichAsync(c)));
-  const whichMap = new Map<string, string | null>(commands.map((c, i) => [c, found[i] ?? null]));
-  const wslPath = whichMap.get('wsl') ?? null;
   let indeterminate = false;
   const markUnknown = () => {
     indeterminate = true;
   };
+  const found = await Promise.all(commands.map((c) => whichAsync(c, markUnknown)));
+  const whichMap = new Map<string, string | null>(commands.map((c, i) => [c, found[i] ?? null]));
+  const wslPath = whichMap.get('wsl') ?? null;
   let wslOk = false;
   if (wslPath) {
     const probe = await hasWslDistroAsync();

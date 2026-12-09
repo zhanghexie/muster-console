@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import fsp from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
@@ -325,6 +326,100 @@ const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/ba
     await resetProfileCaches();
   }
   console.log('ok: transient existsSync failures warn once, stay uncached and self-heal');
+}
+
+// ---- 异步 PATH 扫描（fsp.access）瞬时失败同样不固化 ----
+{
+  const realAccess = fsp.access;
+  const realExistsSync = fs.existsSync;
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const realPath = process.env.PATH;
+  const realSystemRoot = process.env.SystemRoot;
+  const realProgramFiles = process.env.ProgramFiles;
+  const realWarn = console.warn;
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-access-probe-'));
+  const cmdOnPath = path.join(binDir, 'cmd.exe');
+  fs.writeFileSync(cmdOnPath, '');
+  const powershellPath = path.join(
+    'C:\\Windows',
+    'System32',
+    'WindowsPowerShell',
+    'v1.0',
+    'powershell.exe'
+  );
+  const warns = [];
+  let accessFailures = 1;
+  let accessCalls = 0;
+  let syncProbes = 0;
+  try {
+    console.warn = (...args) => {
+      warns.push(args.map(String).join(' '));
+    };
+    // 只有 powershell 走同步 existsSync；PATH 上的 cmd 模拟「异步扫描才看得见」
+    fs.existsSync = (p) => {
+      syncProbes++;
+      return p === powershellPath;
+    };
+    // 第一次扫描 PATH 上的 cmd 时 access 瞬时失败；其它路径按 ENOENT 结束
+    fsp.access = async (p) => {
+      accessCalls++;
+      if (p === cmdOnPath) {
+        if (accessFailures > 0) {
+          accessFailures--;
+          const error = new Error('injected EMFILE');
+          error.code = 'EMFILE';
+          throw error;
+        }
+        return;
+      }
+      const error = new Error('injected ENOENT');
+      error.code = 'ENOENT';
+      throw error;
+    };
+    process.env.PATH = binDir;
+    process.env.SystemRoot = 'C:\\Windows';
+    process.env.ProgramFiles = 'C:\\Program Files';
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      writable: realPlatform.writable,
+      enumerable: realPlatform.enumerable,
+      configurable: realPlatform.configurable
+    });
+    await resetProfileCaches();
+
+    // 第一次：fsp.access EMFILE → 该次按未找到继续（cmd 缺席），不得固化残缺列表
+    const first = await mod.listShellProfilesAsync();
+    assert.deepEqual(first.map((p) => p.id), ['powershell'], 'PATH 扫描失败时本次按未找到继续');
+    const accessWarns = warns.filter((line) => line.includes(cmdOnPath));
+    assert.equal(accessWarns.length, 1, 'fsp.access 失败应告警一次');
+    assert.ok(accessWarns[0].includes('EMFILE'), '告警需含错误码');
+
+    // 未确定结果未固化：access 恢复后重新扫 PATH 并自愈
+    const second = await mod.listShellProfilesAsync();
+    assert.deepEqual(second.map((p) => p.id), ['powershell', 'cmd'], 'access 恢复后应自愈');
+    assert.equal(second[1].command, cmdOnPath);
+
+    accessCalls = 0;
+    syncProbes = 0;
+    const third = await mod.listShellProfilesAsync();
+    assert.deepEqual(third.map((p) => p.id), ['powershell', 'cmd']);
+    assert.equal(accessCalls, 0, '确定性结果不得重新扫 PATH');
+    assert.equal(syncProbes, 0, '确定性结果不得重新同步探测');
+  } finally {
+    fsp.access = realAccess;
+    fs.existsSync = realExistsSync;
+    Object.defineProperty(process, 'platform', realPlatform);
+    if (realPath === undefined) delete process.env.PATH;
+    else process.env.PATH = realPath;
+    if (realSystemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = realSystemRoot;
+    if (realProgramFiles === undefined) delete process.env.ProgramFiles;
+    else process.env.ProgramFiles = realProgramFiles;
+    console.warn = realWarn;
+    fs.rmSync(binDir, { recursive: true, force: true });
+    await resetProfileCaches();
+  }
+  console.log('ok: async PATH access failure stays uncached and self-heals');
 }
 
 // ---- wsl 发行版探测失败同样按未确定处理（不固化「没有 wsl」）----
