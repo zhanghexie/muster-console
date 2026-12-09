@@ -116,7 +116,7 @@ HTTP 上报示例
 1. 会话仍在跑、未 exited。
 2. **前两路失效**：超过宽限（90s）没有任何 hook activity，且没有 `source=model` 的 `done|needs_you`；或 hook/model 信号已过期（普通信号 5min，泛化 active 与生命周期/看板共用 30s）。已收到明确的 idle 信号时直接使用宿主判定，直到新活动到来。有在途执行事实、新鲜 hook active 或 model `done|needs_you` 则不准调。未恢复 PTY 不启动、不读屏。
 3. **内容变了**：pty 尾部文本 hash ≠ 上次评估 hash；不变直接跳过。
-4. **节流**：每会话最少间隔 45s、全局同时只 1 个 in-flight；失败冷却加倍且**不写 lastHash**（冷却后可对同一屏重试）。无 API key / baseUrl 则整档停用。
+4. **节流**：每会话最少间隔 45s、全局同时只 1 个 in-flight；失败冷却加倍且**不写 lastHash**（冷却后可对同一屏重试）。无 API key / baseUrl，或没有可用的文本模型（空串 / `default` / `undefined` 等占位名）则整档停用、不出网。输出上限 8 tokens 的字段按端点选：官方 `max_completion_tokens`、兼容端点 `max_tokens`；兼容端点若以 `unsupported_parameter`(`max_tokens`) 拒收，则切一次 `max_completion_tokens` 重试（只切一次，401 与超时不被掩盖）。
 
 请求开始即节流；结果返回后重验会话对象、分类代次、activity/phase 引用、最近输出时刻和当前屏幕 hash。新输入、信号变化、重启、退出、移除、换屏会丢弃旧结果；旧失败也不污染新代次冷却。
 
