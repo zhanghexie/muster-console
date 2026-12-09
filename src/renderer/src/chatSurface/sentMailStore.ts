@@ -41,6 +41,27 @@ export function subscribeSentMailPreviews(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+/**
+ * 会话删除后的节选清理：节选按发件会话归属（from）。删掉的 Worker/专家不该在
+ * 本机缓存里继续留最多 100 条 UI 已不可达的信。只在实际删到东西时重写并通知。
+ */
+export function pruneSentMailPreviews(senderIds: Iterable<string>): void {
+  const doomed = new Set(senderIds);
+  if (!doomed.size) return;
+  const current = getSentMailPreviews();
+  const kept = current.filter(letter => !doomed.has(letter.from));
+  if (kept.length === current.length) return;
+  previews = kept;
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(kept));
+    saveFailed = false;
+  } catch (error) {
+    /* 清理写失败不打断删除流程，也不弹「保存失败」（那是丢数据提示）：最坏只是盘上多留几条 UI 已不可达的节选 */
+    console.warn('[sent-mail] could not prune previews', error);
+  }
+  listeners.forEach(listener => listener());
+}
+
 /** The activity event is emitted after the ledger commits. Departure is a pending write. */
 export function recordSentMailPreview(letter: MailActivity): void {
   if (!isSentPreview(letter)) return;
