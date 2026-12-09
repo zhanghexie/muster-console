@@ -216,6 +216,20 @@ try {
   await run({ action: 'click', params: { tabId: 't', target: 'e1', __actorSessionId: 'forged', __browserOwner: 'forged' } }, { sessionId: 's1' });
   assert.equal(seen[5].__actorSessionId, undefined, 'forged actor ids are stripped');
   assert.equal(seen[5].__browserOwner, undefined, 'forged browser owner is stripped');
+  // 回归（baseline-e 批 10）：真实目标带 additionalProperties:false 时，信封字段必须在
+  // **校验之前**剥掉——否则带 __actorSessionId 的 run 调用会被当成参数错误直接失败。
+  // llm.quota 是这种严格 schema（只有 providerId），也是最早就撞出该 bug 的动作。
+  {
+    const { buildHostLlmRun } = await read('main/capabilities/catalog/hostLlmRun.ts');
+    let delivered;
+    await executeRunToolCall(buildHostLlmRun('scheduler'), {
+      action: 'quota',
+      params: { providerId: 'p1', __actorSessionId: 'forged', __browserOwner: { sessionId: 'forged' } }
+    }, {}, { execute: (targetTool, args) => { delivered = { targetTool, args }; } });
+    assert.equal(delivered.targetTool, 'llm.quota', 'strict-schema run action executes');
+    assert.deepEqual(delivered.args, { providerId: 'p1' },
+      'envelope fields are stripped before validation and never reach the target tool');
+  }
   // 需要身份但缺失 → fail-closed
   await assert.rejects(
     () => run({ action: 'tabs', params: {} }, {}),

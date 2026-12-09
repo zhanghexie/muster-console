@@ -17,7 +17,7 @@
 - **面板工具**：模型面只有 `host.panel.run`（action = list/open/split/focus/close）。`host.panel.open` 的 `kind` 判别仍保留在内部真源，`run` 的 `params` 按真实 action 用 `assertToolArguments` 校验完整分支；`split` 与 `close` 支持按右侧标签 ID 布局、按格位收起和解散分屏，`list` 返回右侧分屏快照。参数说明见 `~/.muster/skills/panel/SKILL.md`。
 - **GitHub 工具**：`host.github.run` 在调度及 GUI、ACP、PTY preset 注册。动作按实际的读取或编辑档执行，使用调用方工作区与 GitHub App 授权，确认后才能开 PR 或发评审。见 [GitHub PR 创建与审查](pr-loop.md#agent-调用)。
 - **MCP 中转**：第三方 MCP server 经常驻 `host.mcp.search` / `host.mcp.call` 两工具走宿主中转（McpHub 唯一出口）。搜索默认给摘要，按需请求参数 schema。调用可传 `resultPaths`，在进入模型上下文前筛选 JSON 结果字段。见 [MCP 设置](mcp-settings.md#连接与诊断)。
-- **执行路由**：run 入口按 action 展开真实目标再执行——GUI 面在 `agentSession/tools/catalogHostTools.ts`、Shell API 在 `protocol/shellApi.ts`、调度面（piProvider 直调 `executeTool`）在 `capabilities/executor.ts` 内展开（同一 `runRouter`/`runFactory` 机制）。身份绑定、权限与直接人工确认、取消信号、使用统计（按真实 action 记录）都落在真实目标上。
+- **执行路由**：run 入口按 action 展开真实目标再执行——GUI 面在 `agentSession/tools/catalogHostTools.ts`、Shell API 在 `protocol/shellApi.ts`、调度面（piProvider 直调 `executeTool`）在 `capabilities/executor.ts` 内展开（同一 `runRouter`/`runFactory` 机制）。信封字段（`__actorSessionId`/`__browserOwner`）在校验之前统一剥离（`capabilities/internalEnvelope.ts` 单清单，直连绑定、run 预检与投影路由共用），模型伪造的身份既不会撞 `additionalProperties:false`，也不会透传到目标。身份绑定、权限与直接人工确认、取消信号、使用统计（按真实 action 记录）都落在真实目标上。
 - **权限**：`agentSession/tools/policy.ts` 先展开 run 入口，再按真实目标校验。Core 与内置调度应用自己的权限档。外部 Harness 的原生审批由引擎协议提供，宿主保留工具身份、范围、显式规则和业务授权。未知 action 与无效参数返回可纠正的错误。
 - **GUI 统一网关**：`tools/identity.ts` 和 `tools/gateway.ts` 将实际工具快照绑定到主进程的会话与目录，检查名称冲突、公开 schema、权限和审批后的状态/回合；catalog 结果按 `ok` 投影，不把失败标为成功。内置 Pi、Claude、Cursor、ACP/Codex MCP 和 Muse MCP 复用，原生工具是否经宿主审批仍由引擎能力决定。
 - GUI网关将可信请求ID与宿主turn放入toolInvocation异步作用域，调度Pi传SDK原始tool ID。合并动作继承原调用因果，模型参数不能覆盖；后台脱离调用链时清除来源，语义日志保留来源且不把它混入邮件去重集合。
@@ -55,7 +55,7 @@ GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目�
 
 ## 常驻清单（R4 扩容 − R5 发现层 2 项）
 
-工具说明按「职责 + 调用关键边界」压缩；默认值、参数作用域及非显然约束放对应参数，避免顶层重复参数树。域入口保留职责、action 枚举与技能路径；params 为必填对象，无参数时传 `{}`。身份绑定、确认、取消、回执、隔离等语义不能因压缩丢失。**体积守卫已改为分域预算**（`test/catalog-summary-slim.mjs`）：单域默认 5,000 字符，超限必须登记「现值 + 理由」，登记值同时作为上限防回涨；全局 48,000 仅作目标值打印差额，不再硬断言。2026-11-12 实测四面：scheduler 70 工具/55,629 字符（距目标差 7,629）、gui-full 54/43,993、acp-subset 50/39,948、pty-allowlist 46/40,120。该口径不含模型 API 包装与历史消息，单位为字符。
+工具说明按「职责 + 调用关键边界」压缩；默认值、参数作用域及非显然约束放对应参数，避免顶层重复参数树。域入口保留职责、action 枚举与技能路径；params 为必填对象，无参数时传 `{}`。身份绑定、确认、取消、回执、隔离等语义不能因压缩丢失。**体积守卫已改为分域预算**（`test/catalog-summary-slim.mjs`）：单域默认 5,000 字符，超限必须登记「现值 + 理由」，登记值同时作为上限防回涨；全局 48,000 仅作目标值打印差额，不再硬断言。2026-12-09 实测四面：scheduler 73 工具/55,287 字符（距目标差 7,287）、gui-full 60/46,068、acp-subset 56/41,964、pty-allowlist 52/42,374；总量 ratchet 取现值（无免费增长额度）。该口径不含模型 API 包装与历史消息，单位为字符。
 
 - **Worker 常驻项**按 preset 求交：会话通信、状态、intent、观察与事件、记忆、智能界面、摘要共享、后台任务、持久执行、`host.browser.run` 和 MCP 中转。`host.ui.suggestReplies` 为 GUI/ACP 当前活动回合及存活的 PTY Agent 会话提供建议草稿，身份绑定可信调用者；ACP 提供宿主记忆工具，智能界面仍由各 preset 区分。可用提问通道由 `host.ask` 表达。
 - **调度常驻项**包含核心协作、问卷/验收/合入/终端、会话编排与状态、观察与事件、记忆、智能界面、建议回复、策略、UI 问询、网关、应用、事件审核、intent、域级 run 入口及 MCP 中转。
@@ -79,6 +79,7 @@ GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目�
 | resources/skills/desktop/SKILL.md / panel/SKILL.md | 两域壳的参数唯一真源（含 `act` 内层 action 的说明） |
 | src/main/capabilities/executor.ts | 执行器；run 入口在内部展开真实目标；使用统计按真实 action |
 | src/main/capabilities/runRouter.ts | GUI/Shell API 入口的 run 展开（解析+身份绑定，不执行） |
+| src/main/capabilities/internalEnvelope.ts | 内部信封字段（`__actorSessionId`/`__browserOwner`）唯一清单与剥离；直连绑定、run 预检、投影路由共用，禁止各写一份 delete 列表 |
 | src/shared/hostTools/meta.ts | Worker 权限档/身份绑定/GUI-PTY-ACP preset（R5 后无 discovery 组） |
 | src/main/agentSession/tools/discovery.ts | GUI 面常驻过滤（无发现代理生成） |
 | src/main/agentSession/tools/policy.ts | 先展开后决策（run 分支）；deny 理由英文 |

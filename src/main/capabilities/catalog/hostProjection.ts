@@ -29,7 +29,7 @@ function sessionUpdateDefinition(sources: readonly string[]): ToolDef {
     projected.clearModel = { type: 'boolean', description: 'Set true to clear the model override; omit when setting model.' };
   }
   return { ...HOST_SESSION_UPDATE_DEF,
-    description: `${HOST_SESSION_UPDATE_DEF.description} Provide at least one field besides sessionId.`,
+    description: `${HOST_SESSION_UPDATE_DEF.description} Provide one field besides sessionId.`,
     parameters: { type: 'object', additionalProperties: false, properties: projected } as ToolDef['parameters'] };
 }
 
