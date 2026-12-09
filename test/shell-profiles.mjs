@@ -437,6 +437,8 @@ const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/ba
   const cmdPath = path.join('C:\\Windows', 'System32', 'cmd.exe');
   const warns = [];
   let distroFailures = 1;
+  let distroOutput = 'Ubuntu\n';
+  let execCalls = 0;
   let probes = 0;
   try {
     console.warn = (...args) => {
@@ -448,6 +450,7 @@ const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/ba
     };
     // wsl.exe 探测不碰真机：第一次返回瞬时失败（EMFILE），之后输出 UTF-16LE 发行版列表
     childProcess.execFile = (_file, _args, _options, callback) => {
+      execCalls++;
       if (distroFailures > 0) {
         distroFailures--;
         const error = new Error('injected EMFILE');
@@ -455,7 +458,7 @@ const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/ba
         callback(error);
         return {};
       }
-      callback(null, Buffer.from('Ubuntu\n', 'utf16le'));
+      callback(null, Buffer.from(distroOutput, 'utf16le'));
       return {};
     };
     syncBuiltinESMExports();
@@ -486,6 +489,26 @@ const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/ba
     const third = await mod.listShellProfilesAsync();
     assert.deepEqual(third.map((p) => p.id), ['cmd', 'wsl']);
     assert.equal(probes, 0, 'wsl 确定性结果应命中进程级缓存');
+
+    // 正常空输出 = 确定的「无发行版」：不告警、不进 unknown、结果可缓存
+    const wslWarnsBeforeEmpty = warns.filter((line) => line.includes(wslExe)).length;
+    distroOutput = '';
+    await resetProfileCaches();
+    execCalls = 0;
+    const noDistro = await mod.listShellProfilesAsync();
+    assert.deepEqual(noDistro.map((p) => p.id), ['cmd'], '空输出是确定的没有发行版');
+    assert.equal(execCalls, 1, '空输出也应真实探测一次');
+    assert.equal(
+      warns.filter((line) => line.includes(wslExe)).length,
+      wslWarnsBeforeEmpty,
+      '确定无发行版不应告警'
+    );
+    probes = 0;
+    execCalls = 0;
+    const noDistroCached = await mod.listShellProfilesAsync();
+    assert.deepEqual(noDistroCached.map((p) => p.id), ['cmd']);
+    assert.equal(execCalls, 0, '确定无发行版应缓存，不再调用 wsl.exe');
+    assert.equal(probes, 0, '确定无发行版应缓存，不再重新探测');
   } finally {
     fs.existsSync = realExistsSync;
     childProcess.execFile = realExecFile;

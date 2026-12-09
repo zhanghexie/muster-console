@@ -131,7 +131,7 @@ shellPath 的两处消费都做了死值防护：
 - `test/shell-profiles.mjs`：探测优先级（手工值 > 标准 > git 兄弟 > PATH；stub 排除）、
   手工值不存在回落、setManualGitBashPath 回环；瞬时探测失败（注入 existsSync EMFILE、
   fsp.access EMFILE、wsl 探测失败）不固化残缺缓存、告警去重、重置后重新告警、
-  ENOENT 确定不存在并缓存；
+  ENOENT 确定不存在并缓存；wsl 正常空输出视为确定无发行版，不告警且缓存；
 - `test/pi-shell-env.mjs`：resolvePiShellEnv 优先级、无 bash 兜底产出引导段、POSIX 不干预；
 - `test/pi-shell-path-sync.mjs`：syncPiShellPath 宿主标记/幂等/挪盘解冻/手工尊重/死手工值覆盖；
 - `test/bg-tasks.mjs`：`pickBgShellProfile` 选档（auto 优先 git-bash / 回落 profiles[0] / 强制
