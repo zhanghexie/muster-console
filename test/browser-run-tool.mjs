@@ -148,15 +148,32 @@ try {
   assert.equal(inspected.ok, true);
   assert.equal(inspected.result.caller, 'se-1');
   assert.equal(inspected.result.args.__actorSessionId, 'se-1');
-  await assert.rejects(() => extensions.execute({ action: 'inspect', params: { __actorSessionId: 'forged' } },
-    { sessionId: 'se-1' }), /additional properties/);
+  // 批 10：内部信封字段（internalEnvelope.ts）在参数校验与执行前统一剥离，再按目标绑定
+  // 重注入可信身份。所以伪造不再报 additionalProperties 参数错误——但不能直接删掉校验：
+  // 必须断言伪造值被丢弃、身份仍来自可信会话，且无可信会话时伪造值也顶替不了身份。
+  const forgedActor = JSON.parse(await extensions.execute(
+    { action: 'inspect', params: { __actorSessionId: 'forged' } }, { sessionId: 'se-1' }));
+  assert.equal(forgedActor.ok, true, '伪造信封字段被剥离，不再当作参数错误');
+  assert.equal(forgedActor.result.caller, 'se-1', '执行器身份取自可信会话，不取自模型参数');
+  assert.equal(forgedActor.result.args.__actorSessionId, 'se-1', '伪造值被丢弃后按 actor 绑定重注入');
+  assert.notEqual(forgedActor.result.args.__actorSessionId, 'forged');
+  // 鉴权未绕过：没有已认证调用方时，伪造值也不会变成身份（注入源只能是可信会话）。
+  const forgedAnon = JSON.parse(await extensions.execute(
+    { action: 'inspect', params: { __actorSessionId: 'forged' } }, {}));
+  assert.equal(forgedAnon.ok, true);
+  assert.equal(forgedAnon.result.args.__actorSessionId, undefined, '无可信会话时不会凭空注入身份');
+  assert.equal(forgedAnon.result.caller, undefined, '伪造值不进入 agent 作用域');
   await assert.rejects(() => extensions.execute({ action: 'run', params: { id: 'demo', command: 'go' } },
     { sessionId: 'se-1' }), /Unknown action "run"/);
 
   let payload = JSON.parse(await runTool.execute(
-    { action: 'click', params: { tabId: 't1', target: 'e12' } }, { sessionId: 'se-1' }));
+    // 伪造 owner 也当普通参数送达执行层：剥离后必须按真实会话重绑，且同包其它参数原样透传。
+    { action: 'click', params: { tabId: 't1', target: 'e12', __browserOwner: { workspaceId: 'ws-forged', sessionId: 'forged' } } },
+    { sessionId: 'se-1' }));
   assert.equal(payload.ok, true);
   assert.equal(browserCalls.at(-1).tool, 'browser.click');
+  assert.equal(browserCalls.at(-1).args.tabId, 't1', '定向剥离：非信封参数原样透传');
+  assert.equal(browserCalls.at(-1).args.target, 'e12', '定向剥离：非信封参数原样透传');
   assert.deepEqual(browserCalls.at(-1).args.__browserOwner, { workspaceId: 'ws-1', sessionId: 'se-1' },
     'identity binds on the resolved target name (real bindWorkerToolArgs)');
   assert.ok(usageCalls.some(([name]) => name === 'browser.click'), 'usage records the real action');
