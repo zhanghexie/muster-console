@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { emitTree } from './helpers/transpile.mjs';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
@@ -21,50 +22,20 @@ const compilerOptions = {
   esModuleInterop: true
 };
 
-function rewriteImports(src) {
-  return src
-    .replace(/import type \{[^}]+\} from '[^']+';?\r?\n/g, '')
-    .replace(/from '\.\.\/\.\.\/shared\/([^']+)'/g, (_m, rel) => `from '../../shared/${rel.replace(/\.mjs$/, '')}.mjs'`)
-    .replace(/from '\.\.\/shell\/([^']+)'/g, (_m, rel) => `from '../shell/${rel.replace(/\.mjs$/, '')}.mjs'`)
-    // F-04 引入的 ../atomicJson（原子写）；单条精确改写避免误伤 ../../shared 等前缀
-    .replace(/from '\.\.\/atomicJson'/g, "from '../atomicJson.mjs'")
-    .replace(/from '\.\/([^']+)'/g, (_m, rel) => `from './${rel.replace(/\.mjs$/, '')}.mjs'`);
-}
-
-function emit(outPath, srcPath) {
-  const src = fs.readFileSync(srcPath, 'utf8');
-  const { outputText } = ts.transpileModule(rewriteImports(src), {
-    compilerOptions,
-    fileName: srcPath
-  });
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, outputText, 'utf8');
-}
-
+/**
+ * 依赖图由 emitTree 跟随 piConfigSync 的真实相对 import 递归生成，
+ * 不再手写 emit 清单（清单漏一项就是 ERR_MODULE_NOT_FOUND 假红）。
+ * 只有两个无法离线跑的真实依赖开桩：i18n 文案表与 git-bash 本机探测。
+ */
 function compileBundle() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fllm-'));
-  fs.mkdirSync(path.join(tmp, 'main', 'shell'), { recursive: true });
-  fs.writeFileSync(
-    path.join(tmp, 'main', 'shell', 'profiles.mjs'),
-    'export function detectGitBashPath() { return null; }',
-    'utf8'
-  );
-  emit(path.join(tmp, 'shared', 'thinkingLevels.mjs'), path.join(root, 'src', 'shared', 'thinkingLevels.ts'));
-  // piConfigSync re-export normalizePiBaseUrl 自 shared/piCatalog（探针/设置页共用真源）
-  emit(path.join(tmp, 'shared', 'piCatalog.mjs'), path.join(root, 'src', 'shared', 'piCatalog.ts'));
-  // F-04 原子写依赖（此前漏发导致本测试在 HEAD 即红）
-  emit(path.join(tmp, 'main', 'atomicJson.mjs'), path.join(root, 'src', 'main', 'atomicJson.ts'));
-  fs.mkdirSync(path.join(tmp, 'shared'), { recursive: true });
-  fs.writeFileSync(
-    path.join(tmp, 'shared', 'i18n.mjs'),
-    'export function t(key, opts) { return opts ? key.replace(/\\{\\{(\\w+)\\}\\}/g, (_, k) => opts[k] ?? "") : key; }\n',
-    'utf8'
-  );
-  emit(path.join(tmp, 'shared', 'modelCapabilities.mjs'), path.join(root, 'src', 'shared', 'modelCapabilities.ts'));
-  for (const file of ['piConfigSync', 'coreReasoningCatalog', 'coreReasoningSeed', 'piReasoningCatalog']) {
-    emit(path.join(tmp, 'main', 'agent', `${file}.mjs`), path.join(root, 'src', 'main', 'agent', `${file}.ts`));
-  }
-  return { tmp, entry: path.join(tmp, 'main', 'agent', 'piConfigSync.mjs') };
+  const entry = emitTree(tmp, root, ts, compilerOptions, 'src/main/agent/piConfigSync.ts', {
+    stubs: {
+      'shared/i18n.ts': 'export function t(key, opts) { return opts ? key.replace(/\\{\\{(\\w+)\\}\\}/g, (_, k) => opts[k] ?? "") : key; }',
+      'main/shell/profiles.ts': 'export function detectGitBashPath() { return null; }'
+    }
+  });
+  return { tmp, entry };
 }
 
 const { entry } = compileBundle();

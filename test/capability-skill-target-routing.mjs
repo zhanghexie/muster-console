@@ -6,34 +6,74 @@ import path from 'node:path';
 import { builtinModules, createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtinHarnessFixtures } from './helpers/harness-fixtures.mjs';
+import { collectExports } from './helpers/ts-exports.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporaryParent = os.tmpdir();
 const temporary = fs.mkdtempSync(path.join(temporaryParent, 'metaagent-skill-target-routing-'));
 const require = createRequire(import.meta.url);
 const bundle = path.join(temporary, 'routing.mjs');
-const boundaries = [
-  [/agentSession[\\/]host[\\/]base\.ts$/, `export const applyInjectQueueChange=()=>{},applySignal=()=>{},cancelStreamingPersist=()=>{},log=()=>{},persistEntry=()=>{},push=()=>{},syncEntry=()=>{},getDriver=()=>({supportsImages:false});`],
-  [/agentSession[\\/]host[\\/]workspaceContext\.ts$/, `export const beginWorkspaceContext=()=>{},endWorkspaceContext=()=>{};`],
-  [/agentSession[\\/]host[\\/]usage\.ts$/, `export const pushContext=()=>{},rejectImagesForSessionModel=()=>null;`],
-  [/agentSession[\\/]host[\\/]events\.ts$/, `export const stampCompactionTokens=()=>{};`],
-  [/agentSession[\\/]host[\\/]approvals\.ts$/, `export const resolveApprovalInternal=()=>{},resolveUserQuestionInternal=()=>{},takePlanApprovedFeedback=()=>null,rejectSubagentApprovalsFor=()=>{},cancelPlanApproval=()=>{};`],
-  [/agentSession[\\/]host[\\/]plan\.ts$/, `export const updatePlanAfterTurn=()=>{};`],
-  [/agentSession[\\/]host[\\/]connection\.ts$/, `export const ensureConnection=async(_host,entry)=>entry.connection; export const assertConnectionConfigurationCurrent=()=>{};`],
-  [/agentSession[\\/]host[\\/]modelParameters\.ts$/, `export const parameterSnapshot=async()=>({values:{}});`],
-  [/agentSession[\\/]host[\\/]readStateTrack\.ts$/, `export const takeReadStateHint=()=>null;`],
-  [/agent[\\/]skillInject\.ts$/, `export const prepareEngineSkillText=async(text,options)=>{globalThis.__routingRequests.push({text,...options});return {text:'expanded:'+options.target, injectedIds:[]}}; export const skillTurnBook=()=>({beginTurn:()=>({}),current:()=>({}),injectedOf:()=>[],noteInjected:()=>{},endTurn:()=>{}});`],
-  [/workspaceExecutionContext\.ts$/, `export const captureWorkspaceExecutionContext=()=>({roots:[],mappings:[]}); export const assertWorkspaceExecutionContextCurrent=()=>{}; export const pathInExecutionDirectories=()=>false;`],
-  [/git[\\/]worktreeTaskOperation\.ts$/, `export const assertTaskWorktreeOperationIdle=()=>{};`],
-  [/memory[\\/]runtime\.ts$/, `export const flushBeforeCompaction=async()=>{}; export const getMemoryService=()=>undefined,resolveMemoryWorkspaceRoot=()=>undefined;`],
-  [/agentSession[\\/]host[\\/]fileChanges\.ts$/, `export const beginFileChanges=async()=>{},finishFileChanges=()=>{},markFileChangeExecution=()=>{},liveTurnRepository=()=>undefined;`],
-  [/browser[\\/]turnShotCapture\.ts$/, `export const captureTurnShots=async()=>{};`]
+// Stubs are generated from each boundary's real export list (see helpers/ts-exports.mjs),
+// so a renamed or added product export cannot silently break the esbuild graph again.
+// `behaviours` only carries what a no-op cannot model; every other export is a no-op.
+const boundarySources = [
+  ['src/main/agentSession/host/base.ts', { getDriver: '() => ({ supportsImages: false })' }],
+  ['src/main/agentSession/host/workspaceContext.ts', {}],
+  ['src/main/agentSession/host/usage.ts', { rejectImagesForSessionModel: '() => null' }],
+  ['src/main/agentSession/host/events.ts', {}],
+  ['src/main/agentSession/host/approvals.ts', { takePlanApprovedFeedback: '() => null' }],
+  ['src/main/agentSession/host/plan.ts', {}],
+  ['src/main/agentSession/host/connection.ts', { ensureConnection: 'async (_host, entry) => entry.connection' }],
+  ['src/main/agentSession/host/modelParameters.ts', { parameterSnapshot: 'async () => ({ values: {} })' }],
+  ['src/main/agentSession/host/readStateTrack.ts', { takeReadStateHint: '() => null' }],
+  ['src/main/agent/skillInject.ts', {
+    SKILL_INJECT_LOG_NAME: `'skill-inject.ndjson'`,
+    prepareEngineSkillText: `async (text, options) => {
+      globalThis.__routingRequests.push({ text, ...options });
+      return { text: 'expanded:' + options.target, injectedIds: [] };
+    }`,
+    skillTurnBook: `() => ({ beginTurn: () => ({}), current: () => ({}), injectedOf: () => [], noteInjected: () => {}, endTurn: () => {} })`
+  }],
+  ['src/main/workspaceExecutionContext.ts', {
+    captureWorkspaceExecutionContext: '() => ({ roots: [], mappings: [] })',
+    pathInExecutionDirectories: '() => false'
+  }],
+  ['src/main/git/worktreeTaskOperation.ts', {}],
+  ['src/main/memory/runtime.ts', {}],
+  ['src/main/agentSession/host/fileChanges.ts', {}],
+  ['src/main/browser/turnShotCapture.ts', {}]
 ];
+
+/** One stub module body: real exports, explicit behaviour where it matters. */
+function boundaryStub(relativeSource, behaviours) {
+  const absolute = path.join(root, relativeSource);
+  if (!fs.existsSync(absolute)) throw new Error(`[boundary] missing source file ${relativeSource}`);
+  const declarations = [];
+  const exported = new Set();
+  for (const { name, kind } of collectExports(absolute)) {
+    exported.add(name);
+    if (Object.hasOwn(behaviours, name)) declarations.push(`export const ${name} = ${behaviours[name]};`);
+    else if (kind === 'class') declarations.push(`export class ${name} {}`);
+    else if (kind === 'value') throw new Error(`[boundary] ${relativeSource} exports the value '${name}' but the fixture has no behaviour for it; add one to boundarySources`);
+    else if (kind === 'unknown') throw new Error(`[boundary] ${relativeSource} exports '${name}' whose kind could not be resolved; classify it before stubbing`);
+    else declarations.push(`export const ${name} = () => undefined;`);
+  }
+  for (const name of Object.keys(behaviours)) {
+    if (!exported.has(name)) throw new Error(`[boundary] ${relativeSource} no longer exports '${name}'; drop the stale behaviour from boundarySources`);
+  }
+  return declarations.join('\n');
+}
+
+const boundaryStubs = new Map(boundarySources.map(([relativeSource, behaviours]) =>
+  [path.normalize(path.join(root, relativeSource)), boundaryStub(relativeSource, behaviours)]));
 try {
   await require('esbuild').build({ stdin: { contents: `export { startTurn } from './src/main/agentSession/host/turn'; export { send } from './src/main/agentSession/host/messaging';`,
     resolveDir: root, loader: 'ts' }, outfile: bundle, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent',
     plugins: [{ name: 'isolated-host-boundaries', setup(build) {
       build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export const app={getPath:()=>${JSON.stringify(temporary)}}; export const ipcMain={handle(){},on(){}}; export const shell={},dialog={},webContents={},clipboard={},nativeImage={},protocol={},session={}; export class BrowserWindow{} export class WebContentsView{} export class Notification{}`, loader: 'js' }));
-      for (const [filter, contents] of boundaries) build.onLoad({ filter }, () => ({ contents, loader: 'ts' }));
+      build.onLoad({ filter: /\.tsx?$/ }, args => {
+        const contents = boundaryStubs.get(path.normalize(args.path));
+        return contents === undefined ? undefined : { contents, loader: 'ts' };
+      });
       build.onResolve({ filter: /^[^./]/ }, args => {
         if (args.path === 'electron') return { path: 'electron-fixture', namespace: 'fixture' };
         if (args.path.startsWith('node:') || builtinModules.includes(args.path)) return;
