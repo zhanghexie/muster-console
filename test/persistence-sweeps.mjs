@@ -158,8 +158,8 @@ function testWiringCallsSweeps() {
   assert.ok(canvas.includes('prepareCanvasHandover('), 'canvasLink 通过受管交接文档服务准备交接');
   const documents = src('main/handover/documents.ts');
   assert.ok(documents.includes('handoverSessionDirectory(userData, id)'), '交接文档写入会话隔离目录');
-  assert.ok(sessions.includes('sweepOrphanHandovers(app.getPath(\'userData\'), new Set(this.sessions.map(session => session.id)))'), '启动清理遗留草稿时保护现有会话');
-  assert.ok(sessions.includes('deleteSessionHandover(app.getPath(\'userData\'), id)'), '删除会话同步释放交接文档');
+  assert.match(sessions, /sweepOrphanHandovers\(app\.getPath\('userData'\), new Set\(this\.sessions\.flatMap\(session =>\s*session\.guiHarnessHandoff\?\.hasHistory \? \[session\.id, session\.guiHarnessHandoff\.id\] : \[session\.id\]\)\)\)/, '启动清理遗留草稿时保护现有会话（含 GUI 交接 id）');
+  assert.match(sessions, /void Promise\.all\(ids\.map\(handoverId => deleteSessionHandover\(app\.getPath\('userData'\), handoverId\)\)\)/, '删除会话同步释放交接文档（含 GUI 交接 id）');
 }
 
 const tests = [
