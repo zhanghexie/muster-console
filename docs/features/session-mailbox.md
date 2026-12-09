@@ -95,6 +95,14 @@ Worker 的界面用信封展示收发。调度只在前台寄信时展示信封�
 - IPC 预览最多带 1400 个 UTF-16 代码单元，完整正文在邮箱读取。动效关闭时可显示已存信件的静态信纸。动画层不拦截输入，查看预览不标已读。
 - 普通会话的 GUI/PTY 共用 `CenterPanel` 会话格覆盖层；调度共用 `AgentFloat` 覆盖层。分屏中各可见会话独立展示，无 harness 专用收发动画协议。
 
+### 桌面对话中的已发送邮件
+
+GUI Worker 与专家朋友的转写末尾显示「已发送」，附收件方、主题和时间。最新一封直接显示摘要，点开摘要阅读正文；其它记录可从「更早的已发送邮件」展开。与来信共用信封标识和只读 Markdown。长信在摘要标明「信件节选」，最多可看已随事件到达的 1400 个 UTF-16 代码单元。
+
+`StoreProvider` 订阅已提交的 `messages:activity`，`sentMailStore.ts` 按存储工作区和邮件 ID 去重，在桌面渲染层 `localStorage` 保留最近 100 条节选。切换、重开会话或重新加载工作台可找回本机缓存，正文默认收起。写入失败时提示用户，本次运行仍可查看。渲染按事件里的寄件会话 `from` 匹配，跨区寄件仍显示在原会话；事件携带的存储工作区是收件侧账本的位置。入口是 `ChatTranscript` 的 `SentMailHistory`，展开和收起沿用 `usePresence` 与 `mp-panel`。
+
+覆盖从启用起桌面实际收到的落盘事件。历史寄件、窗口后台未广播的寄件、前台事件未投影的邮件、超出节选的正文均需通过宿主邮箱工具读取。预览计划事件 `messages:departure` 只负责信封动画。该入口只保存界面节选，邮件列表查询、搜索、分页与已读回执仍由原邮箱处理。当前桌面没有会话邮件未读角标，调度态势的邮箱未读数按收件地址统计。调度转写与终端 TUI 沿用各自原有入口。
+
 ## SQLite v1 存储边界
 
 邮箱文件由 `StorageManifest` 和 `safeScopedKey` 解析为 `userData/agent-messages/<key>.sqlite`，完整正文保存在同一 purpose 下的 `<key>-bodies/<sha256(messageId)>.txt` 不可变文件。消息状态、回执、已读信息和发送状态按消息 ID 在 SQLite 行表中增量更新，行内只保存正文预览和正文文件名；WAL、`synchronous=FULL`、事务和进程级写链覆盖写入与恢复。进程内复用每个 mailbox 的 SQLite 连接，追加只读取 sequence、重复 ID 和 replyTo 索引，不重建完整 ledger。`test/unit/node-main/mailbox-storage.spec.ts` 覆盖正文文件、10,000 条消息追加与恢复。旧 `.muster/messages.json` 只由发布前 reset 清理，运行时不读取、不迁移、不双写。索引损坏或数据库无法打开时保留原文件并返回明确错误，旧的内嵌正文列式 schema 直接 fail-closed。
@@ -214,7 +222,9 @@ Claude Channels 为厂商研究预览：仅在启动参数明确提供 `--danger
 - `test/fixtures/mailbox-notice*.{tsx,mjs}`：生产组件/CSS，深浅主题与 780/390px 字号、换行、身份验收。
 - `test/mailbox-presentation.mjs`、`test/unit/mail-envelope.spec.tsx`：待寄阶段无账本条目、上飞起点提交、提交失败时取消飞行、后台绕过同一账本的待寄邮件、幂等重试、合并上限、反向时钟、减少动态效果与清理。`test/fixtures/mail-envelope*.{tsx,mjs}` 在真实浏览器校验待提交时垂直轨道停在原位、双向轨道、上下同步与 780/390px 深浅主题。`test/e2e/mail-envelope-departure.spec.ts` 覆盖实际工具在分屏的收发顺序、隐藏窗口立即存信和切回前台不重放。
 
-信件在本机 userData，跨机器或多宿主共享邮箱不在本次范围。未新增平台系统 API；Windows Electron 验证与跨平台共用代码测试不能代替 macOS/Linux 真机验收。PTY 没有原生事务性消息 ID，进程在键入提交与写提醒回执之间崩溃时无法保证严格一次；正文与读取状态仍持久保留，失败不会假报已读。界面未新增独立邮箱面板，模型通过既有工具访问。
+信件在本机 userData，跨机器或多宿主共享邮箱不在本次范围。未新增平台系统 API；各平台的 Electron 验证结果按实际运行环境记录。PTY 没有原生事务性消息 ID，进程在键入提交与写提醒回执之间崩溃时无法保证严格一次；正文与读取状态仍持久保留，失败不会假报已读。完整的会话邮箱由既有宿主工具查询，桌面对话展示实际读到的来信页与收到落盘事件的寄件节选。
+
+- `test/unit/sent-mail-history.spec.tsx` 覆盖实际 Worker 和专家入口、方向、落盘前后、重复事件、切换或重开和正文展开。 `test/mailbox-receive.mjs` 核对寄件续页、分箱游标与收件未读计数。 `test/e2e/mail-envelope-departure.spec.ts` 覆盖真实 Electron 分屏发信、落盘后展开，以及重载渲染进程后恢复寄件节选。
 
 
 ## 明确的分页参数

@@ -5,6 +5,12 @@ import { DEFAULT_SUBAGENT_CHARACTER_ID } from '../../../shared/subagentCharacter
 import { ChatMessageAvatar } from './ChatMessageAvatar';
 import { subagentAvatarUrl } from '../subagentAvatars';
 
+export function MailLetterMark() {
+  return <svg className="read-mail-letter-mark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+    <rect x="3" y="5" width="18" height="14" rx="1" /><path d="m3 6 9 7 9-7" />
+  </svg>;
+}
+
 export function ReadMailCards({ pages }: { pages: ReadMailPresentation[] }) {
   const { t } = useTranslation();
   return <>{pages.map(page => <div className="chat-msg assistant is-left-aligned" data-mail-read={page.key} key={page.key}>
@@ -12,7 +18,7 @@ export function ReadMailCards({ pages }: { pages: ReadMailPresentation[] }) {
     <div className="chat-msg-col">
       <div className="chat-body"><div className="chat-text read-mail-letter">
         <div className="read-mail-letter-heading">
-          <svg className="read-mail-letter-mark" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="1" /><path d="m3 6 9 7 9-7" /></svg>
+          <MailLetterMark />
           <span>{page.sender.name} · {t('来信')}{page.subject ? ` · ${page.hostEvent ? t('事件通知：{{kind}}', { kind: page.subject.slice(EVENT_NOTIFICATION_SUBJECT_PREFIX.length) }) : page.subject}` : ''}</span>
         </div>
         <MarkdownBody className="read-mail-letter-body" text={page.text} displayOnly />

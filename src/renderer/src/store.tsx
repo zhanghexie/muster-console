@@ -43,6 +43,8 @@ import { isChatRuntimeId } from '../../shared/agentRuntimeCapabilities';
 import { clearDraft } from './composerDrafts';
 import { clearAttachmentDraft } from './composerAttachmentDrafts';
 import { resolveCenterActiveId } from '../../shared/workspaceActiveSession';
+import { recordSentMailPreview } from './chatSurface/sentMailStore';
+import { isWebGateway } from './webGatewayEnvironment';
 
 /**
  * 会话删除的渲染层残留清理：GUI/CLI 草稿、待发附件与 GUI tosend 队列由渲染层管理，
@@ -594,6 +596,7 @@ export function StoreProvider({ children }: { children: React.ReactNode; }): Rea
     applySessions(sessions);
     setActiveId(activeId);
   });
+  useIpcEvent(isWebGateway() ? null : 'messages:activity', recordSentMailPreview);
   useIpcEvent('scheduler:status', payload => setSchedulerByWs(payload.byWorkspace ?? {}));
   useIpcEvent('workspaces:changed', payload => {
     if (payload.workspaceAccentDefault) setWorkspaceAccentDefault(payload.workspaceAccentDefault);

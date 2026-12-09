@@ -57,14 +57,22 @@ test('分屏寄信在上飞起点写入邮箱，切到后台直接寄信', async
     };
     const outgoing = page.locator(`[data-mailbox-id="${sender.id}"] .mail-envelope-scene`);
     const incoming = page.locator(`[data-mailbox-id="${receiver.id}"] .mail-envelope-scene`);
+    const senderChat = page.locator(`.agent-chat-view[data-session-id="${sender.id}"]`);
+    const savedMail = senderChat.getByRole('button', { name: /已发送.*收件代理.*分屏真实寄信/ });
     const pending = send('分屏真实寄信');
     void pending.catch(() => {});
     await expect(outgoing).toHaveAttribute('data-phase', 'preview');
     expect(subjects()).not.toContain('分屏真实寄信');
     await expect(incoming).toHaveCount(0);
+    await expect(savedMail).toHaveCount(0);
     await page.screenshot({ path: info.outputPath('split-send-preview.png') });
     await pending;
     expect(subjects()).toContain('分屏真实寄信');
+    await expect(savedMail).toBeVisible();
+    await savedMail.click();
+    await expect(senderChat.getByText('界面核对已完成。', { exact: true })).toBeVisible();
+    const receiverChat = page.locator(`.agent-chat-view[data-session-id="${receiver.id}"]`);
+    await expect(receiverChat.getByRole('region', { name: '已发送邮件' })).toHaveCount(0);
     await expect(incoming).toHaveAttribute('data-phase', 'preview');
     await page.screenshot({ path: info.outputPath('split-receive-preview.png') });
     await expect(incoming).toHaveCount(0);
@@ -80,6 +88,15 @@ test('分屏寄信在上飞起点写入邮箱，切到后台直接寄信', async
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.show());
     await page.bringToFront();
     await expect(page.locator('.mail-envelope-scene')).toHaveCount(0);
+    await expect(senderChat.getByRole('button', { name: /已发送.*后台新信/ })).toHaveCount(0);
+
+    await page.reload();
+    await page.locator('.app-shell').waitFor();
+    await page.evaluate(id => window.api.sessions.select(id), sender.id);
+    await expect(savedMail).toBeVisible();
+    await expect(savedMail).toHaveAttribute('aria-expanded', 'false');
+    await savedMail.click();
+    await expect(senderChat.getByText('界面核对已完成。', { exact: true })).toBeVisible();
   } finally {
     await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 0); }).catch(() => {});
     await app.close();
