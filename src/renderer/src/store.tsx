@@ -43,7 +43,7 @@ import { isChatRuntimeId } from '../../shared/agentRuntimeCapabilities';
 import { clearDraft } from './composerDrafts';
 import { clearAttachmentDraft } from './composerAttachmentDrafts';
 import { resolveCenterActiveId } from '../../shared/workspaceActiveSession';
-import { recordSentMailPreview } from './chatSurface/sentMailStore';
+import { pruneSentMailPreviews, recordSentMailPreview } from './chatSurface/sentMailStore';
 import { isWebGateway } from './webGatewayEnvironment';
 
 /**
@@ -54,8 +54,11 @@ import { isWebGateway } from './webGatewayEnvironment';
 function pruneRemovedSessionLocals(prev: SessionMeta[], next: SessionMeta[]): void {
   if (!prev.length) return;
   const nextIds = new Set(next.map((s) => s.id));
+  /** 被删会话 id：不论会话类型都连带清掉其寄件节选（节选按 from 归属） */
+  const removed = new Set<string>();
   for (const s of prev) {
     if (nextIds.has(s.id)) continue;
+    removed.add(s.id);
     if (s.type === 'terminal' && s.launchKind !== 'shell' && (!s.runtime || !isChatRuntimeId(s.runtime))) {
       const key = `cli-session:${s.id}`;
       clearAttachmentDraft(key);
@@ -73,6 +76,7 @@ function pruneRemovedSessionLocals(prev: SessionMeta[], next: SessionMeta[]): vo
       /* localStorage 异常等情况非关键路径，忽略 */
     }
   }
+  pruneSentMailPreviews(removed);
 }
 
 /** 气泡默认态：text 保持中文原文作 key（模块级常量不翻），消费点经 t() 翻译 */
