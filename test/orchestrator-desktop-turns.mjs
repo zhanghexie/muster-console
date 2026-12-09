@@ -127,15 +127,48 @@ try {
     await new Promise(resolve => setImmediate(resolve));
   }
 
-  // Acceptance precedes even the first microcompaction await. A message queued
-  // before Stop must retain that exact identity when it is eventually drained.
+  // A human send must render immediately even while idle maintenance is still
+  // pending. Otherwise the composer looks stuck and the message only appears
+  // after Stop aborts the (unrelated) compaction.
+  {
+    const f = fixture(), compact = deferred(), shown = [];
+    f.o.maybeIdleMicrocompact = () => compact.promise;
+    f.o.emit = (channel, value) => { if (channel === 'agent:message' && value.role === 'user') shown.push(value.content); };
+    globalThis.__desktopSchedulerProvider = async () => {};
+    const sending = sendPipeline.send(f.o, 'visible before maintenance', 'ws');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(shown, ['visible before maintenance'], 'human message must be published before idle maintenance settles');
+    assert.ok(f.bucket.display.some(m => m.role === 'user' && m.content === 'visible before maintenance'),
+      'human message must be visible while idle maintenance is pending');
+    compact.resolve();
+    await sending;
+  }
+
+  // Autonomous wakes keep the idle-maintenance gate: only interactive sends skip it.
   {
     const f = fixture(), compact = deferred();
+    let calls = 0;
+    f.o.maybeIdleMicrocompact = () => { calls += 1; return compact.promise; };
+    globalThis.__desktopSchedulerProvider = async () => {};
+    const sending = sendPipeline.send(f.o, 'host wake', 'ws', undefined, { host: true, gateToken: 'slot' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1, 'host wakes must still try idle microcompaction');
+    compact.resolve();
+    await sending;
+  }
+
+  // A host wake may already be compacting when the user sends. Admission must not
+  // await that maintenance: the message shows up immediately as queued. Stop must
+  // not discard it or resend it as a fresh post-Stop turn.
+  {
+    const f = fixture();
     f.bucket.busy = true;
-    f.o.maybeIdleMicrocompact = () => compact.promise;
+    f.o.maybeIdleMicrocompact = () => { throw new Error('human admission must not await maintenance'); };
     const sending = sendPipeline.send(f.o, 'queued before stop', 'ws');
     assert.equal(f.notes.length, 1, 'human acceptance must be recorded synchronously');
-    compact.resolve(); await sending;
+    assert.ok(f.bucket.display.some(m => m.role === 'user' && m.content === 'queued before stop'),
+      'a human message sent during maintenance must be visible as queued');
+    await sending;
     const queued = f.bucket.queue[0];
     assert.equal(queued.id, f.notes[0].id);
     assert.equal(queued.desktopInstructionId, f.notes[0].id);
@@ -145,6 +178,8 @@ try {
     await execution.drainQueue(f.o, f.bucket, 'ws');
     assert.match(rejected, /predates the latest stop/);
     assert.equal(f.begins.at(-1)[4], queued.id);
+    assert.equal(f.bucket.display.filter(m => m.role === 'user' && m.content === 'queued before stop').length, 1,
+      'Stop must not lose a human message that was already accepted while maintenance was running');
   }
 
   {

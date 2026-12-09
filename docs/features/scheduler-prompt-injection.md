@@ -164,11 +164,19 @@ buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览�
 等大 tool result）只有 0.8 阈值的整会话压缩可清，小毛病动大手术。B1 加两级触发
 （真源 `src/shared/microcompactPolicy.ts`，判定纯函数、与 autoCompact.ts 同层同风格）：
 
-1. **idle 触发（主路径，挂事件唤醒）**：`orchestrator.send` 非忙碌路径在进回合前调
-   `maybeIdleMicrocompact`——上次 assistant 完成距今 ≥ 阈值（缺省 30 分钟，
-   `autoCompact.micro.idleMinutes` 可配）先试清理再进回合。关闭自动压缩总开关或微压缩开关时跳过。原理：调度长空闲时
-   prompt cache 本就过期，清理零缓存代价（ZCode `compact/microcompact.ts`
-   TimeBased 同思路，「清理挑缓存已死时动手」）。
+1. **idle 触发（主路径，挂事件唤醒）**：`orchestrator.send` 的**非人工唤醒**路径
+   （host 事件、通知、远程工作台）在忙判定前串行调用 `maybeIdleMicrocompact`——上次
+   assistant 完成距今 ≥ 阈值（缺省 30 分钟，`autoCompact.micro.idleMinutes` 可配）先试
+   清理再进回合。桌面人工发送**不走该钩子**：消息必须先渲染、回合必须立即开始；压缩
+   可能持续数十秒，而 Stop 只中断回合不取消 `abortCompaction`，否则会表现成「发送无
+   响应、消息不显示、终止后才发出」。人工回合仍由 0.8 阈值自动压缩兜底。若 host 唤醒
+   已在进行 idle 压缩，此时人工发送按忙时排队并立即显示，压缩收口后照常 drain；Stop
+   不取消该压缩，但不会再出现「消息只在终止后出现」。Stop 前已受理的排队消息保留在
+   转写中，且不会作为 Stop 后的新回合重发。不额外增加「维护中」提示：宿主维护期间
+   UI 已是忙态、消息按排队立即可见，单独提示既与排队/停止语义重叠，也无法给出可靠的
+   剩余时长。关闭自动压缩总开关或微压缩开关
+   时跳过。原理：调度长空闲时 prompt cache 本就过期，清理零缓存代价
+   （ZCode `compact/microcompact.ts` TimeBased 同思路，「清理挑缓存已死时动手」）。
 2. **token 兜底**：`maybeAutoCompact` 走 `decideSchedulerCompactChain`——全量阈值默认 80%，达到其 75% 时开始评估微压缩，即默认占用 60%。估算能节省至少 2,000 tokens 才执行，达到全量阈值时优先全量压缩。busy/总开关/能力位与全量压缩同闸互斥
    （复用 `decideAutoCompact` 判定，与手动 /compact 一把闸）。
 
