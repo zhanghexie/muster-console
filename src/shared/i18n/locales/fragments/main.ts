@@ -738,6 +738,7 @@ export const frag: Record<string, string> = {
   '提示词为空': 'Prompt is empty',
   '选中文本为空': 'Selected text is empty',
   '「{{name}}」的 {{api}} 协议暂不支持文本工具，请换 OpenAI 兼容模型': '"{{name}}" does not support text tools via the {{api}} protocol yet; use an OpenAI-compatible model',
+  '「{{name}}」的 {{api}} 协议暂不支持扩展 LLM 调用，请换 OpenAI 兼容模型': '"{{name}}" does not support extension LLM calls via the {{api}} protocol yet; use an OpenAI-compatible model',
   '模型返回空内容': 'Model returned empty content',
   '请求超时（>{{n}}s）': 'Request timed out (>{{n}}s)',
 

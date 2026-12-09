@@ -208,3 +208,47 @@ describe('extension LLM streaming', () => {
     expect(upstream.aborted).toBe(true);
   });
 });
+
+describe('extension LLM protocol routing', () => {
+  const provider = (api: LlmProviderConfig['api']): LlmProviderConfig => ({
+    id: 'azure', name: 'Azure OpenAI', baseUrl: 'http://fixture/v1', apiKey: 'fixture', api, models: [{ id: 'gpt-fixture' }]
+  });
+
+  it('posts the Responses API shape when the active provider uses openai-responses', async () => {
+    const { ctx, record } = context(provider('openai-responses'));
+    const fetch = completion({ output_text: 'responses 文本' });
+    const result = await llmChat(ctx, 'responses', messages, { maxTokens: 64 });
+    expect(result).toEqual({ text: 'responses 文本' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://fixture/v1/responses');
+    expect(JSON.parse(String(init.body))).toMatchObject({ model: 'gpt-fixture', input: messages, stream: false, max_output_tokens: 64 });
+    const body = JSON.parse(String(init.body));
+    expect(body).not.toHaveProperty('messages');
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('max_completion_tokens');
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'responses 文本' }));
+  });
+
+  it('rejects a provider protocol it cannot speak instead of posting a completions-shaped body', async () => {
+    const { ctx, record } = context(provider('anthropic-messages'));
+    const fetch = completion({ choices: [{ message: { content: '不该走到这里' } }] });
+    await expect(llmChat(ctx, 'anthropic', messages)).rejects.toThrow('协议暂不支持扩展 LLM 调用');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: expect.stringContaining('协议暂不支持扩展 LLM 调用') }));
+  });
+
+  it('serves a responses-protocol stream call from one non-streaming request', async () => {
+    const { ctx, record } = context(provider('openai-responses'));
+    const fetch = completion({ output: [{ content: [{ type: 'output_text', text: '流式文本' }] }] });
+    const onDelta = vi.fn();
+    const result = await llmChatStream(ctx, 'responses-stream', messages, {}, onDelta, 'responses-stream');
+    expect(result).toEqual({ text: '流式文本' });
+    expect(onDelta).toHaveBeenCalledExactlyOnceWith('流式文本');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toBe('http://fixture/v1/responses');
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: '流式文本' }));
+  });
+});
