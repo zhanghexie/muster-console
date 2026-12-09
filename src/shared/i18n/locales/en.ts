@@ -16,6 +16,7 @@ import { frag as workflowGraphRunFrag } from './fragments/workflow-graph-run';
 import { frag as workflowRunErrorsFrag } from './fragments/workflow-run-errors';
 import { frag as workflowPanelRedesignFrag } from './fragments/workflow-panel-redesign';
 import { frag as chatFrag } from './fragments/chat';
+import { frag as runtimeNpmToolsFrag } from './fragments/runtime-npm-tools';
 import { frag as memoryCuratorFrag } from './fragments/memoryCurator';
 import { frag as dataFrag } from './fragments/data';
 import { frag as extFrag } from './fragments/ext';
@@ -1586,6 +1587,7 @@ export const en: Record<string, string> = {
   ...workflowRunErrorsFrag,
   ...workflowPanelRedesignFrag,
   ...chatFrag,
+  ...runtimeNpmToolsFrag,
   ...memoryCuratorFrag,
   ...dataFrag,
   ...extFrag,

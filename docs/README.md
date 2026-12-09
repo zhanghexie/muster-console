@@ -34,6 +34,7 @@
 > 新功能落地时：写 `features/<名>.md` 并**在能力地图加一个链接**（规则见文末约定）。
 
 - **工作流**：[图工作流与运行工作台](features/workflow-graphs.md)
+- **Harness 安装**：[设置页 npm 工具安装与更新](features/settings-npm-tools.md)
 
 ## 功能实现说明（features/）
 
@@ -101,6 +102,7 @@
 | [features/expert-friends.md](features/expert-friends.md) | **专家朋友**：独立会话、邮箱协作、所辖 Worker 和定时任务，竖排名册和资料编辑 |
 | [features/gui-worker-session.md](features/gui-worker-session.md) | **GUI Worker 会话**：chat surface runtime（Pi/Claude/**Codex（GUI）**/**ACP**，Cursor 走 ACP；DSH 已移除）；AgentSessionHost + driver 合同、权限与审批、路径点击、打包及鉴权探测；Codex 输出帧限额与图片投影（`image_generation` 的 `savedPath` 在工具卡内联缩略图 + 点击大图；主进程只放行 `generated_images` 根内 realpath 归一的真实图片） |
 | [features/agent-runtime-registration.md](features/agent-runtime-registration.md) | **内置 Runtime 与 Harness 接入**：产品目录、内置 CLI 脚本、GUI Driver、ACP 预设与预检 |
+| [features/settings-npm-tools.md](features/settings-npm-tools.md) | **npm 工具安装与更新**：注册包名、版本与 prefix 探测、桌面授权、进度和跨平台验证 |
 | [features/qwen-code.md](features/qwen-code.md) | **Qwen Code 接入**：Qwen CLI/ACP、模型与审批选项、Skills 目录和 `~/.qwen/settings.json` MCP 管理 |
 | [features/runtime-kernel.md](features/runtime-kernel.md) | **Runtime Kernel**：域依赖、LifecycleScope、启动失败回收和调度事件泵的首个真实域接入 |
 | [features/acp-gui-driver.md](features/acp-gui-driver.md) | **ACP 通用 GUI driver（T5.2）**：JSON-RPC NDJSON over stdio 子集；OpenCode/Gemini 预设；五事件合同；mcpServers 注入宿主工具 |

@@ -567,6 +567,7 @@
       "manifest": {
         "id": "codebuddy-cli",
         "label": "CodeBuddy Code",
+        "npmPackage": "@tencent-ai/codebuddy-code",
         "installUrl": "https://www.codebuddy.cn/docs/cli/installation",
         "terminal": { "command": "codebuddy", "args": [] },
         "chat": {

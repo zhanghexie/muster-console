@@ -1,0 +1,56 @@
+.runtime-npm-tool {
+  min-width: 0;
+}
+
+.runtime-npm-tool code,
+.runtime-npm-tool dd,
+.runtime-npm-tool pre {
+  overflow-wrap: anywhere;
+}
+
+.runtime-npm-versions {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 16px;
+  margin: 4px 0 8px;
+  font-size: var(--font-ui);
+}
+
+.runtime-npm-versions dt {
+  color: var(--fg-secondary);
+}
+
+.runtime-npm-versions dd {
+  margin: 0;
+}
+
+.runtime-npm-tool p {
+  margin: 8px 0 0;
+}
+
+.runtime-npm-result {
+  color: var(--fg-secondary);
+}
+
+.runtime-npm-issue {
+  margin-top: 8px;
+  font-size: var(--font-ui);
+  color: var(--fg-secondary);
+}
+
+.runtime-npm-issue[role='alert'] > p {
+  color: var(--status-danger-fg);
+}
+
+.runtime-npm-issue pre,
+.runtime-npm-log {
+  margin: 8px 0 0;
+  padding: 8px;
+  max-block-size: 9rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: var(--surface-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-control);
+  font-size: var(--font-ui);
+}
