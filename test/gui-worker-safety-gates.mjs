@@ -9,12 +9,33 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-safety-'));
 try {
   const compile = createSharedCompiler(root, tmp);
   const entryPath = compile('main/agentSession/host/approvals.ts');
-  // base 的替身按真实 base.ts 的导出清单生成（产品新增/删除导出时不再靠手改清单跟进）；
-  // 本用例只验审批与策略判定，横切落盘/推送一律空实现
-  const baseExports = [...fs.readFileSync(path.join(root, 'src/main/agentSession/host/base.ts'), 'utf8')
-    .matchAll(/^export (async )?function (\w+)/gm)]
-    .map(([, isAsync, name]) => isAsync ? `export const ${name}=async()=>undefined;` : `export const ${name}=()=>{};`);
-  fs.writeFileSync(path.join(tmp, 'main/agentSession/host/base.mjs'), baseExports.join(' '));
+  // base 的替身按真实 base.ts 的导出清单生成（产品新增/删除导出时不再靠手改清单跟进），
+  // 且两种声明形态都认：`export function f` 与 `export const f = (…) => …`（源码改写法时不丢导出）。
+  // 默认桩「调用即抛」：产品将来开始依赖某个 base 调用的返回值时，这里不会静默通过。
+  // 登记为空实现的只有本用例不关心的横切副作用（持久化 / 推送 / 信号 / 注入队列）。
+  const NOOP_BASE = new Set(['push', 'syncEntry', 'persistEntry', 'applySignal', 'applyInjectQueueChange']);
+  const renderBaseStubs = (source) => {
+    const found = [
+      ...[...source.matchAll(/^export (async )?function (\w+)/gm)].map(([, isAsync, name]) => ({ name, isAsync: Boolean(isAsync) })),
+      ...[...source.matchAll(/^export const (\w+)\s*=\s*(async\s+)?(?:function\b|\([^)]*\)\s*=>|[\w$]+\s*=>)/gm)]
+        .map(([, name, isAsync]) => ({ name, isAsync: Boolean(isAsync) }))
+    ];
+    return found.map(({ name, isAsync }) => (NOOP_BASE.has(name)
+      ? `export const ${name}=${isAsync ? 'async ' : ''}()=>undefined;`
+      : `export const ${name}=${isAsync ? 'async ' : ''}()=>{ throw new Error('unexpected base call: ${name}'); };`)).join('\n');
+  };
+  const baseStubs = renderBaseStubs(fs.readFileSync(path.join(root, 'src/main/agentSession/host/base.ts'), 'utf8'));
+  for (const name of NOOP_BASE) {
+    assert.match(baseStubs, new RegExp(`export const ${name}=(?:async )?\\(\\)=>undefined;`), `NOOP_BASE 里的 '${name}' 已不是 base.ts 的导出，删掉这条登记`);
+  }
+  fs.writeFileSync(path.join(tmp, 'main/agentSession/host/base.mjs'), baseStubs);
+  // 生成器自检：const 形态同样被识别；登记之外的导出一旦被调用必须立刻抛错。
+  const constForm = renderBaseStubs('export const probeProbe = async () => 1;\nexport function probeFn() {}\n');
+  assert.match(constForm, /export const probeFn=\(\)=>\{ throw new Error\('unexpected base call: probeFn'\); \};/);
+  assert.match(constForm, /export const probeProbe=async \(\)=>\{ throw new Error\('unexpected base call: probeProbe'\); \};/);
+  const stubbedBase = await import('data:text/javascript,' + encodeURIComponent(baseStubs));
+  assert.throws(() => stubbedBase.getDriver(), /unexpected base call: getDriver/);
+  assert.equal(stubbedBase.push(), undefined, 'registered no-op stubs stay empty');
   // 只替工具定义查表（真源在 shared/hostTools）；权限档取 meta 里 browser.run 的 'browser'
   fs.writeFileSync(path.join(tmp, 'main/agentSession/tools/catalogHostTools.mjs'), [
     "export const CATALOG_HOST_TOOL_IDS=['browser.run'];",

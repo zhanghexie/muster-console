@@ -22,12 +22,19 @@ try {
   assert.equal(typeof chromium.launch, 'function', 'compiled fixtures inside the checkout resolve repository node_modules');
 
   // 断言失败不会走测试自己的 finally；进程退出兜底必须删掉残留目录。
+  // 所有夹具共用单个 exit handler：否则每个夹具都注册一个，线程上夹具多了会撞 MaxListeners 警告。
   const child = execFileSync(process.execPath, ['--input-type=module', '-e', `
     import { createFixtureDirectory } from ${JSON.stringify(pathToFileURL(path.join(root, 'test/helpers/shared-compile.mjs')).href)};
-    console.log(createFixtureDirectory(${JSON.stringify(root)}, 'exit-cleanup-probe-'));
+    const dirs = Array.from({ length: 3 }, () => createFixtureDirectory(${JSON.stringify(root)}, 'exit-cleanup-probe-'));
+    console.log(JSON.stringify({ dirs, exitListeners: process.listenerCount('exit') }));
   `], { encoding: 'utf8' }).trim();
+  const { dirs, exitListeners } = JSON.parse(child);
+  assert.equal(exitListeners, 1, 'all fixture directories share one exit handler');
   const asUrlPath = value => value.replaceAll('\\', '/');
-  assert.ok(asUrlPath(child).startsWith(`${asUrlPath(path.join(root, '.tmp'))}/`), 'child fixture root stays inside the checkout');
-  assert.equal(fs.existsSync(child), false, 'fixture directories are removed when the process exits');
-  console.log('shared-compile fixture root: inside checkout, resolves node_modules, removed on exit');
+  assert.equal(dirs.length, 3);
+  for (const childDir of dirs) {
+    assert.ok(asUrlPath(childDir).startsWith(`${asUrlPath(path.join(root, '.tmp'))}/`), 'child fixture root stays inside the checkout');
+    assert.equal(fs.existsSync(childDir), false, 'fixture directories are removed when the process exits');
+  }
+  console.log('shared-compile fixture root: inside checkout, resolves node_modules, one exit handler removes all on exit');
 } finally { fs.rmSync(dir, { recursive: true, force: true }); }

@@ -22,8 +22,8 @@ const ts = require('typescript');
  * 必须落在仓库内：编译产物里的裸包 import（如 main/browser 图谱的 playwright-core）
  * 只由 ESM 沿**父目录链**解析 node_modules，放到 os.tmpdir() 就脱离了仓库目录链，
  * 会以 `Cannot find package 'playwright-core' imported from /var/folders/…` 假红。
- * 不能靠 NODE_PATH 或把测试专用包升为产品依赖；worktree 迁出时 node_modules 在
- * 主仓根，解析同样沿本树向上走到它。
+ * 不能靠 NODE_PATH 或把测试专用包升为产品依赖。隔离 worktree 没有自己的 node_modules
+ * （在主仓根）时要自备软链/依赖；解析只沿本树向上，不会去主仓找。
  */
 export function createFixtureDirectory(root, prefix) {
   const base = path.join(root, '.tmp');
@@ -31,11 +31,26 @@ export function createFixtureDirectory(root, prefix) {
   const directory = fs.mkdtempSync(path.join(base, prefix));
   // 兜底删除：断言失败时不会走到测试的 finally，而产品侧的延迟写入（如语义索引）
   // 会在 finally 删除后重建目录；进程退出前再收一次，避免在仓内 .tmp/ 残留。
-  process.once('exit', () => {
-    try { fs.rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 20 }); }
-    catch (error) { console.error(`[fixture] cleanup failed: ${directory}`, error); }
-  });
+  // 所有夹具共用单个 exit handler（每个夹具注册一个会触发 MaxListeners 警告）。
+  pendingFixtureDirectories.add(directory);
+  installFixtureExitHook();
   return directory;
+}
+
+/** 等待进程退出时兜底删除的夹具目录。 */
+const pendingFixtureDirectories = new Set();
+let fixtureExitHookInstalled = false;
+
+function installFixtureExitHook() {
+  if (fixtureExitHookInstalled) return;
+  fixtureExitHookInstalled = true;
+  process.once('exit', () => {
+    for (const directory of pendingFixtureDirectories) {
+      try { fs.rmSync(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 20 }); }
+      catch (error) { console.error(`[fixture] cleanup failed: ${directory}`, error); }
+    }
+    pendingFixtureDirectories.clear();
+  });
 }
 
 /** 纯类型 import/export 在运行期没有对应导出，转译前整行删掉（与 emitTree 一致） */

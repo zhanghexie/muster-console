@@ -10,6 +10,8 @@
  * （esbuild 输出已规范化为 `import { a, b as c } from "electron"`），源码新增 electron
  * 导入时桩自动跟上。语义仍要按名字登记 `behaviours`；没登记的名字退化为宽松代理桩，
  * 并在 stderr 打一行提示——既不静默假绿，也不把「夹具没跟上」升级成解析期崩溃。
+ * 调用方必须接收返回值并断言 `unknown.length === 0`（新导出要么登记语义，要么显式确认
+ * 它不该被调用），否则未登记集合会长期沉默。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -54,7 +56,7 @@ const LOOSE_STUB = `const loose = (name) => new Proxy(function () {}, {
  * @param options.source 产物源码（esbuild 输出），用于推导导出名单；可传多份（多个产物树取并集）
  * @param options.behaviours 导出名 → 表达式源码（需要的真实语义）
  * @param options.prelude 追加在生成文件头部的源码行（如 `import { EventEmitter } from 'node:events';`）
- * @returns {{ names: string[], loose: string[] }} 全部导出名与退化为代理桩的名字
+ * @returns {{ names: string[], unknown: string[] }} 全部导出名与退化为代理桩（未登记）的名字
  */
 export function writeElectronStub(packageDir, { source, behaviours = {}, prelude = [], label = 'electron-stub' } = {}) {
   const names = [...electronImportNames(source)].sort();
@@ -75,5 +77,5 @@ export function writeElectronStub(packageDir, { source, behaviours = {}, prelude
   fs.mkdirSync(packageDir, { recursive: true });
   fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: 'electron', type: 'module', main: 'index.mjs' }));
   fs.writeFileSync(path.join(packageDir, 'index.mjs'), `${body}\n`);
-  return { names, loose: unknown };
+  return { names, unknown };
 }
