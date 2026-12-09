@@ -30,6 +30,9 @@ async function play() {
       insertStyleRules: ['img[data-muster-demo-surface] { display: block !important; }'] });
     let lastRevision: string | undefined;
     next.on('event-cast', () => {
+      // 首次写入完整快照会清掉 iframe 窗口上的监听（document.open），
+      // 每个事件后再补挂一次；同一函数重复 addEventListener 是幂等的。
+      bindKeys(next);
       const frame = next.iframe.contentDocument?.documentElement;
       if (!frame) return;
       const { theme, appearanceRevision } = frame.dataset;
@@ -57,18 +60,24 @@ async function play() {
   window.addEventListener('resize', () => fit(player));
   const { totalTime } = player.getMetaData();
   if (offset > totalTime) throw new Error(t('起点超过本条记录的时长 {{seconds}} 秒。', { seconds: (totalTime / 1000).toFixed(1) }));
-  window.addEventListener('keydown', e => {
+  // 回放 iframe 会拿到焦点（例如录制里的点击或自动聚焦），按键不会再冒泡到
+  // 播放器窗口；同源 iframe 上补挂同一个处理器，Space/Home 才能始终生效。
+  function bindKeys(current: Replayer) {
+    try { current.iframe.contentWindow?.addEventListener('keydown', onKey); } catch { /* 跨源时忽略 */ }
+  }
+  function onKey(e: KeyboardEvent) {
     if (e.repeat || !['Space', 'Home'].includes(e.code)) return;
     e.preventDefault();
     if (e.code === 'Home' || ended) {
       // Start each take with a clean DOM mirror, including after the final snapshot.
       player.destroy();
       size = { width, height }; ended = false; running = true;
-      player = createPlayer(); fit(player); player.play(offset);
+      player = createPlayer(); fit(player); player.play(offset); bindKeys(player);
     }
     else if (running) { pausedAt = player.getCurrentTime(); player.pause(); running = false; }
     else { player.play(pausedAt); running = true; }
-  });
-  fit(player); status.replaceChildren(); player.play(offset);
+  }
+  window.addEventListener('keydown', onKey);
+  fit(player); status.replaceChildren(); player.play(offset); bindKeys(player);
 }
 void play().catch(error => { status.textContent = t('无法回放：{{error}}', { error: String(error) }); });

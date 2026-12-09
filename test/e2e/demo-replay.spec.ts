@@ -86,8 +86,10 @@ test('已有项目 → 调度建 Worker → 离线回放 → 还原基准 → �
     await panel.getByRole('button', { name: '发送', exact: true }).click();
     await expect(panel.getByText(reply, { exact: true }).last()).toBeVisible({ timeout: 22000 });
     await expect.poll(() => author.evaluate(async name => (await window.api.sessions.list()).sessions.some(s => s.name === name), name)).toBe(true);
-    await panel.getByRole('button', { name: /1 个工具调用/ }).click();
-    await expect(panel.getByRole('button', { name: /1 个工具调用/ })).toHaveAttribute('aria-expanded', 'true');
+    // 交互调度只显示正文投影：工具调用不再渲染折叠卡（ChatMessageView 的
+    // plainSchedulerReply；对照 scheduler-background.spec.ts 的同款断言）。
+    // 工具执行结果由下面的会话创建断言覆盖。
+    await expect(panel.locator('.chat-msg.is-scheduler-reply .chat-text', { hasText: reply })).toHaveCount(1);
     await author.screenshot({ path: info.outputPath('01-author.png') });
     await expect(cli('--demo-delete')).rejects.toThrow();
     // Leave a recording cue on screen long enough to inspect it in the replay.
@@ -137,14 +139,18 @@ test('已有项目 → 调度建 Worker → 离线回放 → 还原基准 → �
     const viewer = await launch('--demo-run', '--replay');
     const reconstruction = viewer.frameLocator('.replayer-wrapper > iframe');
     await expect(reconstruction.getByText(reply, { exact: true }).last()).toBeVisible({ timeout: 22000 });
-    await expect(reconstruction.getByRole('button', { name: /1 个工具调用/ })).toHaveAttribute('aria-expanded', 'true');
+    // 回放同样沿用正文投影，不出现工具折叠卡；工具调用的可见结果是暂停后
+    // 会话行里的「片头校对」（记录时由 host_sessions_create 创建）。
+    await expect(reconstruction.locator('.chat-msg.is-scheduler-reply', { hasText: reply })).toBeVisible();
+    // 暂停在回复场景：此时回放界面的键盘处理必须先于后续断言生效（iframe 持有
+    // 焦点时 Space/Home 也要可用，见 play.ts 的同源 iframe 监听）。
     await viewer.keyboard.press('Space');
-    await expect(reconstruction.locator('.session-item').filter({ hasText: name }).first()).toBeVisible();
     expect(await viewer.evaluate(() => typeof window.api)).toBe('undefined');
     expect(await viewer.locator('.replayer-wrapper > iframe').getAttribute('sandbox')).not.toContain('allow-scripts');
     expect(requests).toBe(before);
     await viewer.screenshot({ path: info.outputPath('02-replay.png') });
     await viewer.keyboard.press('Space');
+    await expect(reconstruction.locator('.session-item').filter({ hasText: name }).first()).toBeVisible({ timeout: 20000 });
     await expect(reconstruction.locator('.session-item.active').filter({ hasText: child.name }).first()).toBeVisible({ timeout: 20000 });
     await expect(reconstruction.locator('.agent-chat-view.is-shown').getByText(childReply, { exact: true }).last()).toBeVisible();
     await viewer.screenshot({ path: info.outputPath('04-child-replay.png') });
