@@ -80,14 +80,6 @@ const SELF = { bind: 'self' } as const;
 const ACTOR = { bind: 'actor' } as const;
 
 const STATUS: HostToolMeta[] = [
-  // Only the expert connection projects automations.run. The actions retain permission classes.
-  def('automations.list', 'observe', 'read', NO_PRESETS),
-  def('automations.create', 'status', 'status', NO_PRESETS),
-  def('automations.update', 'status', 'status', NO_PRESETS),
-  def('automations.setEnabled', 'status', 'status', NO_PRESETS),
-  def('automations.delete', 'status', 'status', NO_PRESETS),
-  def('automations.runNow', 'status', 'status', NO_PRESETS),
-  def('experts.workers', 'status', 'status', NO_PRESETS),
   def('sessions.setStatus', 'status', 'status', ALL_PRESETS, SELF),
   def('sessions.rename', 'status', 'status', ALL_PRESETS, SELF),
   def('sessions.requestIntegrate', 'status', 'status', ALL_PRESETS, SELF),
@@ -95,6 +87,23 @@ const STATUS: HostToolMeta[] = [
   def('ui.notify', 'status', 'status', ALL_PRESETS, SELF),
   def('ui.reminders', 'status', 'status', ALL_PRESETS, ACTOR),
   def('ui.suggestReplies', 'status', 'status', ALL_PRESETS, ACTOR)
+];
+
+/**
+ * 专家连接专属的内部动作目标（automations.run 展开后的直调名，以及 experts.workers）。
+ * 身份不从参数来：automationScope()/requireExpertCaller() 读 agentScope 的调用链（ALS），
+ * 且这些 schema 是 additionalProperties:false —— 若声明 bind（self 写 sessionId、actor 写
+ * __actorSessionId）反而会被参数校验拒绝。因此它们不声明 bind，也不属于 HOST_STATUS_TOOL_IDS
+ * 的状态四件套守卫面；presets 全空，普通 Worker/GUI/ACP 永远看不到。
+ */
+const EXPERT_SCOPE: HostToolMeta[] = [
+  def('automations.list', 'observe', 'read', NO_PRESETS),
+  def('automations.create', 'status', 'status', NO_PRESETS),
+  def('automations.update', 'status', 'status', NO_PRESETS),
+  def('automations.setEnabled', 'status', 'status', NO_PRESETS),
+  def('automations.delete', 'status', 'status', NO_PRESETS),
+  def('automations.runNow', 'status', 'status', NO_PRESETS),
+  def('experts.workers', 'status', 'status', NO_PRESETS)
 ];
 
 const FEEDBACK: HostToolMeta[] = [
@@ -369,6 +378,7 @@ const MCP: readonly HostToolMeta[] = [
 
 export const HOST_TOOL_METAS: readonly HostToolMeta[] = [
   ...FEEDBACK,
+  ...EXPERT_SCOPE,
   ...STATUS,
   ...COMMUNICATION,
   ...OBSERVE,
@@ -421,6 +431,7 @@ export function hostToolMcpName(id: string): string {
 }
 
 export const HOST_STATUS_TOOL_IDS = STATUS.map((m) => m.id);
+export const HOST_EXPERT_SCOPE_TOOL_IDS = EXPERT_SCOPE.map((m) => m.id);
 export const HOST_COMMUNICATION_TOOL_IDS = COMMUNICATION.map((m) => m.id);
 export const HOST_OBSERVE_TOOL_IDS = OBSERVE.map((m) => m.id);
 export const HOST_SHARE_TOOL_IDS = SHARE.map((m) => m.id);

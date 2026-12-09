@@ -28,7 +28,7 @@ PTY stdio 的普通工具调用在 HTTP 请求体顶层设置 `resultView: "mode
 
 截图中的警告源于缺少声明，不能据此断言引擎不支持 MCP。现已补齐保留的 13 个新 PTY 入口和 `pi-external` / `omp` 两个 GUI 入口。DeepSeek CLI 按产品目录移除：官方 Harness 不附带官方 TUI，不能以第三方终端产品替代；其 ACP 聊天接入不受本项影响。
 
-文件策略共 16 项（原有 Claude/Cursor/Gemini/Codex/OpenCode 5 项 + 新增 11 项）。`builtinMcp.ts` 解析环境覆盖、已有配置和三平台路径。`mcpEntry.ts` 生成固定字段，声明只接受数据。
+文件策略当前 19 项（数量以 `registry.json` 的 `config-file` 声明为准；最早的 5 项为 Claude/Cursor/Gemini/Codex/OpenCode，其余随后续内置目录补齐）。`builtinMcp.ts` 解析环境覆盖、已有配置和三平台路径。`mcpEntry.ts` 生成固定字段，声明只接受数据。
 
 | CLI | 用户配置与关键字段 |
 | --- | --- |
@@ -43,6 +43,7 @@ PTY stdio 的普通工具调用在 HTTP 请求体顶层设置 `resultView: "mode
 | Muse | XDG `muse/settings.json`；文档 `schema_version: 1`、`mcp_servers`、`transport: stdio` |
 | ZCode | `~/.zcode/cli/config.json`；`mcp.servers`、`type: stdio`、`features.mcp: true`；显式关闭时保留并报错 |
 | MiMo | `MIMOCODE_CONFIG`，或 `MIMOCODE_HOME/config`，否则 XDG/mimocode；兼容 json/jsonc/config.json；`mcp`，command 数组 |
+| MiniMax Code | 数据目录默认 `~/.minimax`（`MINIMAX_DATA_DIR` 整体替换，`MAVIS_DATA_DIR` 为兼容回退，已存在的兼容配置优先复用）；`<data-dir>/mcp.json`，服务键 `mcpServers`。其配置归一化在缺省 `type` 时按 `command`/`url` 推断传输，因此沿用默认 entry 风格（不写 `type`）。[官方文档](https://agent.minimax.io/docs/code/agents/mcp.md) |
 
 Kilo/MiMo 同时存在多个候选文件、相对覆盖路径、inline/config-dir 覆盖时明确要求处理。Windows Cline/Command Code 的原生 MCP 客户端使用 `shell: true`，含空格的 Electron 路径经固定 `cmd.exe /d /s /c` 包装。macOS/Linux 保持直接 argv。无法安全表示 `%`、`!` 或换行的路径明确报错。Muse 保留已有 `schema_version`，缺省时写入 `1`。ZCode 尊重显式关闭的 MCP 开关。
 

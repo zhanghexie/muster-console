@@ -41,6 +41,17 @@ try {
     assert.equal(codebuddy.path, paths.join(homeDir, '.codebuddy', '.mcp.json'));
     assert.ok(targets.statuses.filter(s => ['runtime:pi-external-cli', 'runtime:omp-cli', 'runtime:pi-external', 'runtime:omp'].includes(s.id)).every(s => s.state === 'session'));
     const custom = platform === 'win32' ? 'D:\\custom' : '/custom';
+    const minimax = targets.files.find(file => file.id === 'minimax-code-cli');
+    assert.equal(minimax.path, paths.join(homeDir, '.minimax', 'mcp.json'), 'MiniMax Code 全局 MCP 位于数据目录根部');
+    assert.deepEqual(minimax.serversKey, ['mcpServers']);
+    const minimaxEntry = entries.find(entry => entry.id === 'minimax-code-cli');
+    assert.equal(harnessMcpTargets([minimaxEntry], { ...context, env: { MINIMAX_DATA_DIR: custom } }).files[0].path, paths.join(custom, 'mcp.json'), 'MINIMAX_DATA_DIR 必须整体替换数据目录');
+    const minimaxRelative = harnessMcpTargets([minimaxEntry], { ...context, env: { MINIMAX_DATA_DIR: 'relative' } });
+    assert.deepEqual(minimaxRelative.files, [], '相对 MINIMAX_DATA_DIR 不得落成数据目录');
+    assert.match(minimaxRelative.statuses[0]?.error ?? '', /absolute/, 'homeOverride 只接受绝对路径（错误落在 statuses，不抛）');
+    // 默认 entry 风格（{command,args,env}，不写 type）已足够：MiniMax Code 的配置归一化 aH() 以 command 推断 stdio，type 仅可选覆盖。
+    assert.equal(minimax.entryStyle, undefined, 'MiniMax Code 不要求 type 字段，沿用默认 entry 风格');
+    assert.equal(minimaxEntry.integrations.mcp.fallbacks?.[0]?.homeOverride?.env, 'MAVIS_DATA_DIR', 'MAVIS_DATA_DIR 为官方兼容回退，须同样支持整体替换数据目录');
     for (const [dialect, variable, suffix] of [['kimi', 'KIMI_CODE_HOME', 'mcp.json'], ['copilot', 'COPILOT_HOME', 'mcp-config.json'], ['hermes', 'HERMES_HOME', 'config.yaml'], ['mimo', 'MIMOCODE_HOME', 'config/mimocode.json'], ['qwen', 'QWEN_HOME', 'settings.json']]) {
       assert.equal(builtinMcpFile(dialect, { ...context, env: { [variable]: custom } }).path, paths.join(custom, suffix));
       assert.throws(() => builtinMcpFile(dialect, { ...context, env: { [variable]: 'relative' } }), /absolute/);
@@ -66,6 +77,12 @@ try {
   const legacyBuddy = path.join(context.homeDir, '.codebuddy', 'mcp.json');
   write(legacyBuddy, '// legacy server configuration\n{"mcpServers":{"existing":{"command":"keep"}}}');
   assert.equal(harnessMcpTargets([buddy], context).files[0].path, legacyBuddy);
+  const minimaxFallback = entries.find(entry => entry.id === 'minimax-code-cli');
+  const mavisRoot = path.join(tmp, 'mavis');
+  const primaryMcp = path.join(context.homeDir, '.minimax', 'mcp.json');
+  assert.equal(harnessMcpTargets([minimaxFallback], { ...context, env: { MAVIS_DATA_DIR: mavisRoot } }).files[0].path, primaryMcp, 'MAVIS 配置不存在时回落到默认数据目录');
+  write(path.join(mavisRoot, 'mcp.json'), '{}');
+  assert.equal(harnessMcpTargets([minimaxFallback], { ...context, env: { MAVIS_DATA_DIR: mavisRoot } }).files[0].path, path.join(mavisRoot, 'mcp.json'), '已存在的 MAVIS 兼容配置必须优先复用');
   for (const file of targets.files) {
     const raw = file.format === 'yaml' ? '# keep yaml comment\nmodel: kept\nmcp_servers:\n  other:\n    command: keep\n'
       : file.format === 'toml' ? 'model = "kept"\n' : '{"model":"kept"}';
