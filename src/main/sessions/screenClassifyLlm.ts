@@ -5,7 +5,7 @@ import type { OpenAIConfig } from '../../shared/types';
 import type { SessionPhaseKind } from '../../shared/types';
 import { parseScreenClassifyOutput, SCREEN_CLASSIFY_MAX_CHARS } from '../../shared/screenClassify';
 import { usableLlmModelId } from '../../shared/llmModelSelection';
-import { chatCompletionOutputLimit } from '../agent/openaiChatCompletions';
+import { chatCompletionOutputLimit, fetchChatCompletion } from '../agent/openaiChatCompletions';
 
 /** 读屏是后台旁路，超时就当 unknown，别把生命周期轮询拖住 */
 const CLASSIFY_TIMEOUT_MS = 12_000;
@@ -40,25 +40,35 @@ export async function classifyTerminalScreen(
   const timer = setTimeout(() => ac.abort(), CLASSIFY_TIMEOUT_MS);
   try {
     ac.signal.throwIfAborted();
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`,
-        'api-key': key
+    // 走既有实现：网关若拒 max_tokens，它只切一次 max_completion_tokens，401/超时照旧上抛。
+    const { response: res } = await fetchChatCompletion(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${key}`,
+          'api-key': key
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: SYSTEM },
+            { role: 'user', content: text || '(empty screen)' }
+          ],
+          // 官方端点只认 max_completion_tokens；旧字段会被 400 拒掉。
+          ...chatCompletionOutputLimit(base, 8),
+          stream: false
+        }),
+        signal: ac.signal
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: SYSTEM },
-          { role: 'user', content: text || '(empty screen)' }
-        ],
-        // 官方端点只认 max_completion_tokens；旧字段会被 400 拒掉。
-        ...chatCompletionOutputLimit(base, 8),
-        stream: false
-      }),
-      signal: ac.signal
-    });
+      {
+        limit: 8,
+        onRetry: () => {
+          console.warn('[sessions] screen classify: endpoint rejected max_tokens, retrying once with max_completion_tokens');
+        }
+      }
+    );
     if (!res.ok) throw new Error(`classify HTTP ${res.status}`);
     const json = (await res.json()) as {
       choices?: Array<{ message?: { content?: string } }>;

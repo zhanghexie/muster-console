@@ -1,5 +1,5 @@
 /**
- * 读屏分类请求体：占位/空模型名不出网，官方端点不发 max_tokens。
+ * 读屏分类请求体：占位/空模型名不出网，输出上限字段按端点选择，代理拒绝旧字段时只切一次。
  * Run: node test/screen-classify-llm.mjs
  */
 import assert from 'node:assert/strict';
@@ -22,10 +22,15 @@ const answer = content => new Response(JSON.stringify({ choices: [{ message: { c
   status: 200,
   headers: { 'content-type': 'application/json' }
 });
+// 网关拒绝旧字段时的真实错误体：code=unsupported_parameter, param=max_tokens。
+const rejectLegacyField = () => new Response(JSON.stringify({
+  error: { message: 'Unsupported parameter: max_tokens', code: 'unsupported_parameter', param: 'max_tokens' }
+}), { status: 400, headers: { 'content-type': 'application/json' } });
+let responder = () => answer('needs_you');
 // 只记录请求体，不发真实网络。
 globalThis.fetch = async (url, init) => {
   requests.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) });
-  return answer('needs_you');
+  return responder(requests.length);
 };
 console.warn = (...args) => { warnings.push(args.map(String).join(' ')); };
 
@@ -35,7 +40,11 @@ const cfg = (over = {}) => ({
   model: 'gpt-5',
   ...over
 });
-const reset = () => { requests.length = 0; warnings.length = 0; };
+const reset = () => {
+  requests.length = 0;
+  warnings.length = 0;
+  responder = () => answer('needs_you');
+};
 
 // 逐项收集失败，让两个红点在同一轮里都露出来，而不是首个断言就中断。
 const failures = [];
@@ -90,11 +99,32 @@ await check('自定义端点保留 max_tokens', async () => {
   assert.equal('max_completion_tokens' in requests[0].body, false);
 });
 
+// 代理转发官方 OpenAI 时，旧字段被 400 拒；读屏必须复用 fetchChatCompletion 的那一次切换。
+const proxy = { baseUrl: 'https://gateway.example.com/v1', model: 'gpt-5' };
+
+await check('代理拒绝 max_tokens 后只切一次 max_completion_tokens 并正常分类', async () => {
+  reset();
+  responder = n => (n === 1 ? rejectLegacyField() : answer('needs_you'));
+  assert.equal(await classifyTerminalScreen(cfg(proxy), 'done'), 'needs_you');
+  assert.equal(requests.length, 2, `应只重试一次（实际 ${requests.length} 次请求）`);
+  assert.equal(requests[0].body.max_tokens, 8);
+  assert.equal(requests[1].body.max_completion_tokens, 8, '重试必须改发 max_completion_tokens');
+  assert.equal('max_tokens' in requests[1].body, false, '重试不得同时带旧字段');
+  assert.equal(requests[1].body.model, 'gpt-5', '重试沿用同一模型与请求体');
+});
+
+await check('重试仍 400 时只切一次、不循环', async () => {
+  reset();
+  responder = () => rejectLegacyField();
+  await assert.rejects(() => classifyTerminalScreen(cfg(proxy), 'done'), /classify HTTP 400/);
+  assert.equal(requests.length, 2, `不得循环重试（实际 ${requests.length} 次请求）`);
+});
+
 globalThis.fetch = realFetch;
 console.warn = realWarn;
 if (failures.length) {
   console.error(failures.map(failure => `FAIL ${failure}`).join('\n'));
   process.exitCode = 1;
 } else {
-  console.log('screen-classify-llm ok: 5 cases (placeholder guard, reason log, output limit field)');
+  console.log('screen-classify-llm ok: 7 cases (placeholder guard, reason log, output limit field, single field switch)');
 }
