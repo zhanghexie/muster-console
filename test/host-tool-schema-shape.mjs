@@ -7,10 +7,16 @@
  *   [invalid_client_tool_schema] host_sessions_update: tool parameter root must be
  *   an object type (root schema is an anyOf/oneOf union with a non-object branch)
  *
- * Contract: every schema actually sent to a model has
+ * Contract for every schema actually sent to a model:
  *   - root `type: 'object'`
- *   - no root `oneOf` / `allOf`
- *   - every root `anyOf` branch explicitly typed as an object
+ *   - no root `oneOf` / `allOf` / `anyOf`
+ *   - no union branch that is `{type:'null'}` or a scalar
+ * "At least one field" style constraints live in the description and the
+ * executor, so strict providers only ever see a plain object header.
+ *
+ * Legacy/internal catalog definitions may keep server-side assertion unions;
+ * they are not the model surface, but any union branch that remains must still
+ * be explicitly object-typed.
  *
  * Property-level unions (e.g. facts.kinds: string | array) remain legal JSON
  * Schema and are not flagged.
@@ -31,7 +37,7 @@ const problems = [];
 const seenSurfaces = new Map();
 let checked = 0;
 
-function checkTool(surface, name, parameters) {
+function checkTool(surface, name, parameters, { modelSurface }) {
   checked += 1;
   seenSurfaces.set(surface, (seenSurfaces.get(surface) ?? 0) + 1);
   const at = `${surface} :: ${name}`;
@@ -42,19 +48,24 @@ function checkTool(surface, name, parameters) {
   if (parameters.type !== 'object') {
     problems.push(`${at}: root type is ${JSON.stringify(parameters.type)}, expected 'object'`);
   }
-  for (const keyword of ['oneOf', 'allOf']) {
-    if (parameters[keyword] !== undefined) problems.push(`${at}: root has '${keyword}'`);
-  }
-  if (parameters.anyOf !== undefined) {
-    if (!Array.isArray(parameters.anyOf) || parameters.anyOf.length === 0) {
-      problems.push(`${at}: root anyOf is not a non-empty array`);
-    } else {
-      parameters.anyOf.forEach((branch, index) => {
-        if (!branch || typeof branch !== 'object' || branch.type !== 'object') {
-          problems.push(`${at}: root anyOf[${index}] is not typed 'object'`);
-        }
-      });
+  if (modelSurface) {
+    for (const keyword of ['oneOf', 'allOf', 'anyOf']) {
+      if (parameters[keyword] !== undefined) problems.push(`${at}: model-facing root has '${keyword}'`);
     }
+    return;
+  }
+  for (const keyword of ['oneOf', 'allOf', 'anyOf']) {
+    const branches = parameters[keyword];
+    if (branches === undefined) continue;
+    if (!Array.isArray(branches) || branches.length === 0) {
+      problems.push(`${at}: root ${keyword} is not a non-empty array`);
+      continue;
+    }
+    branches.forEach((branch, index) => {
+      if (!branch || typeof branch !== 'object' || branch.type !== 'object') {
+        problems.push(`${at}: root ${keyword}[${index}] is not typed 'object'`);
+      }
+    });
   }
 }
 
@@ -113,12 +124,14 @@ try {
     .filter(id => !GUI_EXCLUSIONS.has(id))
     .map(id => ({ name: id, def: getToolDef(id) ?? { parameters: {} } })));
 
+  const LEGACY_SURFACES = new Set(['gui-catalog-legacy']);
   for (const [surface, entries] of surfaces) {
     if (!Array.isArray(entries) || entries.length === 0) {
       problems.push(`${surface}: projected catalog is empty`);
       continue;
     }
-    for (const entry of entries) checkTool(surface, entry.name, entry.def?.parameters);
+    const modelSurface = !LEGACY_SURFACES.has(surface);
+    for (const entry of entries) checkTool(surface, entry.name, entry.def?.parameters, { modelSurface });
   }
 
   checkNamed(surfaces.get('scheduler') ?? [], 'scheduler', [
@@ -129,18 +142,24 @@ try {
   ]);
 
   const update = (surfaces.get('scheduler') ?? []).find(entry => entry.name === 'host.sessions.update');
-  const model = update?.def?.parameters?.properties?.model;
+  const updateProperties = update?.def?.parameters?.properties;
+  const model = updateProperties?.model;
   if (!model) {
     problems.push('host.sessions.update: model property is missing');
   } else {
-    const branches = model.anyOf ?? model.oneOf;
-    if (!Array.isArray(branches) || branches.length !== 2) {
-      problems.push('host.sessions.update: model must be a two-branch nullable union');
-    } else {
-      const types = branches.map(branch => branch?.type).sort();
-      if (JSON.stringify(types) !== JSON.stringify(['null', 'object'])) {
-        problems.push(`host.sessions.update: model branches must be typed object+null, got ${JSON.stringify(types)}`);
-      }
+    if (model.type !== 'object') problems.push(`host.sessions.update: model must be an object, got ${JSON.stringify(model.type)}`);
+    for (const keyword of ['anyOf', 'oneOf', 'type']) {
+      if (keyword === 'type') continue;
+      if (model[keyword] !== undefined) problems.push(`host.sessions.update: model must not use ${keyword}`);
+    }
+  }
+  if (updateProperties?.clearModel?.type !== 'boolean') {
+    problems.push('host.sessions.update: clearModel boolean is missing');
+  }
+  const workerUpdate = (surfaces.get('worker-gui') ?? []).find(entry => entry.name === 'host.sessions.update');
+  for (const field of ['model', 'clearModel']) {
+    if (workerUpdate?.def?.parameters?.properties?.[field] !== undefined) {
+      problems.push(`worker-gui: host.sessions.update must not expose ${field}`);
     }
   }
 

@@ -18,6 +18,12 @@ try {
   assert.equal(operations[0].args.name, 'title');
   assert.throws(() => plan({ sessionId: 'child', model: { providerId: 'p', modelId: 'm', unexpected: true } }, scheduler, child), /model requires/);
   assert.deepEqual(operations[3].args, { sessionId: 'child' });
+  assert.deepEqual(plan({ sessionId: 'child', clearModel: true }, scheduler, child),
+    [{ tool: 'sessions.setModel', args: { sessionId: 'child' } }]);
+  assert.throws(() => plan({ sessionId: 'child', clearModel: false }, scheduler, child), /At least one/);
+  assert.throws(() => plan({ sessionId: 'child', clearModel: true, model: null }, scheduler, child), /cannot be combined/);
+  assert.throws(() => plan({ sessionId: 'child', clearModel: 'yes' }, scheduler, child), /clearModel must be a boolean/);
+  assert.throws(() => plan({ sessionId: 'worker', clearModel: true }, worker, self), /only to the scheduler/);
   assert.deepEqual(plan({ sessionId: 'worker', name: 'self' }, worker, self)[0].args, { sessionId: 'worker', name: 'self' });
   assert.deepEqual(plan({ sessionId: 'child', archived: true }, worker, child)[0].args,
     { sessionIds: ['child'], archived: true, __actorSessionId: 'worker' });
