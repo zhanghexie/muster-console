@@ -16,7 +16,8 @@ try {
     fs.writeFileSync(path.join(temp, `main/capabilities/hosts/${name}.mjs`), body);
   }
   fs.writeFileSync(path.join(temp, 'main/capabilities/hosts/creation.mjs'), "export async function createSessionWithTask() { throw new Error('not used in this test'); }\n");
-  fs.writeFileSync(compile('main/messages/assignment.ts'), "export const sendSessionMail = async (ctx,args) => {ctx.injected.push(args);return {stored:true};};");
+  // 替身只覆盖本用例用到的邮件注入入口；同模块其余导出照旧（sessions.ts 也用 storeSessionRecoveryBrief）
+  fs.writeFileSync(compile('main/messages/assignment.ts'), "export const sendSessionMail = async (ctx,args) => {ctx.injected.push(args);return {stored:true};};\nexport const storeSessionRecoveryBrief = async (ctx, sessionId, brief) => ({ session: { id: sessionId }, brief, idempotencyKey: 'test', stored: true });");
   const { executeTool } = await import(pathToFileURL(entry).href);
   const session = { id: 'review', name: 'Review', type: 'terminal', phase: {value:'needs_you'}, worktreePath:'tree', worktreeBranch:'ao/review' };
   const confirmations = [], acceptances = [], injected = [], merged = [], operationConfirms = [], processed = [];
