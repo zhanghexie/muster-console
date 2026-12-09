@@ -40,8 +40,8 @@ export { WorkspaceFsWatcher } from './src/main/workspaceFsWatcher';
 const workspacesModule = pathToFileURL(compile('main/workspaces.ts'));
 
 // electron 桩的导出名单由两棵产物树静态扫描得到（源码新增 electron 导入时自动跟上），
-// 这里只登记本测试需要的语义。
-writeElectronStub(path.join(output, 'node_modules', 'electron'), {
+// 这里只登记本测试需要的语义；返回的 unknown 必须为空。
+const electronStub = writeElectronStub(path.join(output, 'node_modules', 'electron'), {
   source: [fs.readFileSync(bundle, 'utf8'), readModuleSources(output)],
   prelude: [`import { EventEmitter } from 'node:events';`],
   behaviours: {
@@ -54,6 +54,7 @@ writeElectronStub(path.join(output, 'node_modules', 'electron'), {
     dialog: `{}`
   }
 });
+assert.deepEqual(electronStub.unknown, [], 'electron 具名导入必须全部登记语义（当前路径不需要的给空对象）');
 const { registerWorkspaceIpc, registerFsIpc, invokeIpcChannel, WorkspaceFsWatcher, registerScopedIpc, LifecycleScope, app } = await import(pathToFileURL(bundle));
 const { WorkspaceService } = await import(workspacesModule);
 const a = path.join(fixture, 'a'); const b = path.join(fixture, 'b'); fs.mkdirSync(a); fs.mkdirSync(b);

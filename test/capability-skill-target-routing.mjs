@@ -14,15 +14,32 @@ const require = createRequire(import.meta.url);
 const bundle = path.join(temporary, 'routing.mjs');
 // Stubs are generated from each boundary's real export list (see helpers/ts-exports.mjs),
 // so a renamed or added product export cannot silently break the esbuild graph again.
-// `behaviours` only carries what a no-op cannot model; every other export is a no-op.
+// `behaviours` carries the real semantics the routing path needs. The few remaining
+// exports this case touches are registered as explicit no-ops (persistence, pushes,
+// file-change/workspace bookkeeping); every other export throws when called.
 const boundarySources = [
-  ['src/main/agentSession/host/base.ts', { getDriver: '() => ({ supportsImages: false })' }],
-  ['src/main/agentSession/host/workspaceContext.ts', {}],
+  ['src/main/agentSession/host/base.ts', {
+    getDriver: '() => ({ supportsImages: false })',
+    // 持久化/推送/注入队列：本用例只验路由，写盘与订阅信号不在范围内。
+    push: '() => undefined',
+    syncEntry: '() => undefined',
+    persistEntry: '() => undefined',
+    applySignal: '() => undefined',
+    applyInjectQueueChange: '() => undefined'
+  }],
+  ['src/main/agentSession/host/workspaceContext.ts', {
+    // 被调用，但与路由无关：开回合记录工作区上下文；本用例不校验上下文漂移。
+    beginWorkspaceContext: '() => undefined'
+  }],
   ['src/main/agentSession/host/usage.ts', { rejectImagesForSessionModel: '() => null' }],
   ['src/main/agentSession/host/events.ts', {}],
   ['src/main/agentSession/host/approvals.ts', { takePlanApprovedFeedback: '() => null' }],
   ['src/main/agentSession/host/plan.ts', {}],
-  ['src/main/agentSession/host/connection.ts', { ensureConnection: 'async (_host, entry) => entry.connection' }],
+  ['src/main/agentSession/host/connection.ts', {
+    ensureConnection: 'async (_host, entry) => entry.connection',
+    // 被调用，但与路由无关：守卫查连接配置漂移；夹具连接未登记覆盖，真实实现同样直接返回。
+    assertConnectionConfigurationCurrent: '() => undefined'
+  }],
   ['src/main/agentSession/host/modelParameters.ts', { parameterSnapshot: 'async () => ({ values: {} })' }],
   ['src/main/agentSession/host/readStateTrack.ts', { takeReadStateHint: '() => null' }],
   ['src/main/agent/skillInject.ts', {
@@ -35,11 +52,24 @@ const boundarySources = [
   }],
   ['src/main/workspaceExecutionContext.ts', {
     captureWorkspaceExecutionContext: '() => ({ roots: [], mappings: [] })',
-    pathInExecutionDirectories: '() => false'
+    pathInExecutionDirectories: '() => false',
+    // 被调用，但与路由无关：夹具回合没有捕获上下文，真实实现同样在 context 为空时直接返回。
+    assertWorkspaceExecutionContextCurrent: '() => undefined'
   }],
-  ['src/main/git/worktreeTaskOperation.ts', {}],
-  ['src/main/memory/runtime.ts', {}],
-  ['src/main/agentSession/host/fileChanges.ts', {}],
+  ['src/main/git/worktreeTaskOperation.ts', {
+    // 被调用，但与路由无关：夹具任务占用表为空，真实实现同样直接返回。
+    assertTaskWorktreeOperationIdle: '() => undefined'
+  }],
+  ['src/main/memory/runtime.ts', {
+    // 被调用，但与路由无关：夹具没有工作区记忆根，真实实现同样返回 null（知识检索因此跳过）。
+    resolveMemoryWorkspaceRoot: '() => null'
+  }],
+  ['src/main/agentSession/host/fileChanges.ts', {
+    // 被调用，但与路由无关：本用例只验路由，不记录文件改动与回合仓库快照。
+    beginFileChanges: '() => undefined',
+    liveTurnRepository: '() => undefined',
+    markFileChangeExecution: '() => undefined'
+  }],
   ['src/main/browser/turnShotCapture.ts', {}]
 ];
 
@@ -55,7 +85,7 @@ function boundaryStub(relativeSource, behaviours) {
     else if (kind === 'class') declarations.push(`export class ${name} {}`);
     else if (kind === 'value') throw new Error(`[boundary] ${relativeSource} exports the value '${name}' but the fixture has no behaviour for it; add one to boundarySources`);
     else if (kind === 'unknown') throw new Error(`[boundary] ${relativeSource} exports '${name}' whose kind could not be resolved; classify it before stubbing`);
-    else declarations.push(`export const ${name} = () => undefined;`);
+    else declarations.push(`export const ${name} = (...args) => { throw new Error('unexpected ${relativeSource} call: ${name}'); };`);
   }
   for (const name of Object.keys(behaviours)) {
     if (!exported.has(name)) throw new Error(`[boundary] ${relativeSource} no longer exports '${name}'; drop the stale behaviour from boundarySources`);
@@ -66,6 +96,12 @@ function boundaryStub(relativeSource, behaviours) {
 const boundaryStubs = new Map(boundarySources.map(([relativeSource, behaviours]) =>
   [path.normalize(path.join(root, relativeSource)), boundaryStub(relativeSource, behaviours)]));
 try {
+  // 默认桩必须「调用即抛」：未登记语义的导出被路由路径调用时会立即失败，而不是静默返回 undefined。
+  const baseStubModule = await import('data:text/javascript,' + encodeURIComponent(
+    boundaryStubs.get(path.normalize(path.join(root, 'src/main/agentSession/host/base.ts')))
+  ));
+  assert.throws(() => baseStubModule.retainEventWrite(), /unexpected src\/main\/agentSession\/host\/base\.ts call: retainEventWrite/);
+  assert.equal(baseStubModule.push(), undefined, 'registered no-op stubs stay empty');
   await require('esbuild').build({ stdin: { contents: `export { startTurn } from './src/main/agentSession/host/turn'; export { send } from './src/main/agentSession/host/messaging';`,
     resolveDir: root, loader: 'ts' }, outfile: bundle, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent',
     plugins: [{ name: 'isolated-host-boundaries', setup(build) {

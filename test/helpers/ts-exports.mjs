@@ -61,9 +61,27 @@ function localDeclarations(sourceFile) {
 
 /**
  * Export entries of one TypeScript source file, in source order.
+ * `export * from './x'` is expanded recursively (shared dependencies expand per branch;
+ * cycles stop at the second visit). Explicit exports win over names pulled in by `export *`.
  * @returns {{name: string, kind: string}[]}
  */
 export function collectExports(file) {
+  return [...collectExportsInto(file, new Set()).values()];
+}
+
+/** @param {Set<string>} visiting files on the current expansion branch (cycle guard) */
+function collectExportsInto(file, visiting) {
+  const resolved = path.resolve(file);
+  if (visiting.has(resolved)) return new Map();
+  visiting.add(resolved);
+  try {
+    return collectFileExports(resolved, visiting);
+  } finally {
+    visiting.delete(resolved);
+  }
+}
+
+function collectFileExports(file, visiting) {
   const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
   const { declarations, imports } = localDeclarations(source);
   const exported = new Map();
@@ -80,12 +98,20 @@ export function collectExports(file) {
         if (ts.isIdentifier(decl.name)) add(decl.name.text, variableKind(decl));
       }
     } else if (ts.isExportDeclaration(statement)) {
-      // `export {A}` / `export {A as B}` / `export {A} from './x'` / `export type {A}`.
-      // Must be handled unconditionally: the product code re-exports imported
-      // bindings this way, and esbuild requires them to exist on the stub.
+      // `export {A}` / `export {A as B}` / `export {A} from './x'` / `export type {A}` /
+      // `export * from './x'`. Must be handled unconditionally: the product code re-exports
+      // imported bindings this way, and esbuild requires them to exist on the stub.
       const clause = statement.exportClause;
       const typeOnlyDeclaration = Boolean(statement.isTypeOnly);
-      if (clause && ts.isNamedExports(clause)) {
+      if (!clause && statement.moduleSpecifier) {
+        // Star re-export: splice in the target's public surface. Type-only stars are erased.
+        if (!typeOnlyDeclaration) {
+          const target = resolveRelativeSource(file, statement.moduleSpecifier.text);
+          for (const entry of collectExportsInto(target, visiting).values()) {
+            if (!exported.has(entry.name)) exported.set(entry.name, entry);
+          }
+        }
+      } else if (clause && ts.isNamedExports(clause)) {
         for (const spec of clause.elements) {
           if (typeOnlyDeclaration || spec.isTypeOnly) continue; // erased at compile time
           const name = spec.name.text;

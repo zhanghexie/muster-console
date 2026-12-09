@@ -29,16 +29,19 @@ plugins: [{ name: 'boundaries', setup(build) {
   });
 } }] });
 // electron 桩的导出名单由产物静态扫描得到（源码新增 electron 导入时自动跟上），
-// 这里只登记本测试需要的语义。
-writeElectronStub(electron, {
+// 这里只登记本测试需要的语义；返回的 unknown 必须为空，否则新导出会静默退化成宽松代理。
+const electronStub = writeElectronStub(electron, {
   source: fs.readFileSync(bundle, 'utf8'),
   behaviours: {
     app: `{ getPath: () => ${JSON.stringify(temp)}, once() {} }`,
     ipcMain: `{ handle() {}, on() {} }`,
     shell: `{}`,
-    webContents: `{ getAllWebContents: () => [], fromId: () => undefined }`
+    webContents: `{ getAllWebContents: () => [], fromId: () => undefined }`,
+    // 预期不被调用：给空对象而不是宽松代理，避免真被调用时静默通过。
+    clipboard: `{}`
   }
 });
+assert.deepEqual(electronStub.unknown, [], 'electron 具名导入必须全部登记语义（当前路径不需要的给空对象）');
 const { registerFsIpc, invokeIpcChannel, buildBriefWithNamedSkills, workspaceRootUsesFor, captureWorkspaceExecutionContext: capture } = await import(pathToFileURL(bundle).href);
 try {
   const a = path.join(temp, 'a'); const b = path.join(temp, 'b'); fs.mkdirSync(a); fs.mkdirSync(b);

@@ -246,6 +246,16 @@ assert.deepEqual(parseDimensionGateConfig('{bad json').disabled, []);
   );
   const body = buildDefaultDispatcherAppendBody();
   assert.match(body, /Send conflicts or failed merge checks back to the responsible Worker or expert/);
+  // 行为型断言（不锁具体措辞）：默认 body 里教 host.sessions.review 的那句必须同时覆盖
+  // 「打回/退回」与「验收/通过」两条语义；全段不得教跳过/强制/绕过维度门。
+  const reviewSentences = body.split(/(?<=[.!?])\s+/).filter(sentence => sentence.includes('host.sessions.review'));
+  assert.ok(reviewSentences.length >= 1, '默认 body 必须教 host.sessions.review 的用法');
+  const sendsBack = /\b(?:send|hand|return|reject)\w*\b[^.]*\bback\b|\breturn\b|\breject\b/i;
+  const accepts = /\b(?:accept\w*|passed|approv\w*)\b/i;
+  assert.ok(reviewSentences.some(sentence => sendsBack.test(sentence) && accepts.test(sentence)),
+    '至少一句 host.sessions.review 的说明同时覆盖「打回/退回」与「验收/通过」');
+  assert.doesNotMatch(body, /\b(?:skip|bypass|force|override)\b[^.]{0,40}\bgates?\b/i,
+    '默认 body 不得教跳过/强制/绕过维度门');
   // 39200908 允许调度用 host.sessions.review 打回或给无需合入的工作记验收；禁区仍是
   // 「让 prompt 教模型强制验收/绕过红灯」（旧教学段的 force acceptance / decision= 捷径）。
   assert.doesNotMatch(body, /force acceptance|sessions\.review decision=/);
