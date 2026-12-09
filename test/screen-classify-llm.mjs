@@ -29,9 +29,10 @@ const rejectLegacyField = () => new Response(JSON.stringify({
 let responder = () => answer('needs_you');
 // 只记录请求体，不发真实网络。
 globalThis.fetch = async (url, init) => {
-  requests.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')) });
+  requests.push({ url: String(url), body: JSON.parse(String(init?.body ?? '{}')), headers: new Headers(init?.headers) });
   return responder(requests.length);
 };
+const sessionHeader = request => request.headers.get('x-opencode-session');
 console.warn = (...args) => { warnings.push(args.map(String).join(' ')); };
 
 const cfg = (over = {}) => ({
@@ -88,6 +89,22 @@ await check('官方端点用 max_completion_tokens，不带 max_tokens', async (
   assert.equal(request.body.stream, false);
 });
 
+await check('opencode.ai 端点带 x-opencode-session，其它域一个都不带', async () => {
+  reset();
+  assert.equal(
+    await classifyTerminalScreen(cfg({ baseUrl: 'https://api.opencode.ai/v1', model: 'qwen' }), 'done'),
+    'needs_you'
+  );
+  assert.equal(requests.length, 1);
+  assert.ok(sessionHeader(requests[0]), 'opencode.ai 必须带会话头，缺失时服务端 400 MissingSessionID');
+  reset();
+  assert.equal(
+    await classifyTerminalScreen(cfg({ baseUrl: 'https://llm.example.com/v1', model: 'qwen' }), 'done'),
+    'needs_you'
+  );
+  assert.equal(sessionHeader(requests[0]), null, '其它域不得带会话头');
+});
+
 await check('自定义端点保留 max_tokens', async () => {
   reset();
   assert.equal(
@@ -126,5 +143,5 @@ if (failures.length) {
   console.error(failures.map(failure => `FAIL ${failure}`).join('\n'));
   process.exitCode = 1;
 } else {
-  console.log('screen-classify-llm ok: 7 cases (placeholder guard, reason log, output limit field, single field switch)');
+  console.log('screen-classify-llm ok: 8 cases (placeholder guard, reason log, output limit field, single field switch, session header)');
 }

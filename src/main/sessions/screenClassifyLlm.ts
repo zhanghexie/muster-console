@@ -6,6 +6,7 @@ import type { SessionPhaseKind } from '../../shared/types';
 import { parseScreenClassifyOutput, SCREEN_CLASSIFY_MAX_CHARS } from '../../shared/screenClassify';
 import { usableLlmModelId } from '../../shared/llmModelSelection';
 import { chatCompletionOutputLimit, fetchChatCompletion } from '../agent/openaiChatCompletions';
+import { providerSessionHeaders } from '../agent/providerSessionHeaders';
 
 /** 读屏是后台旁路，超时就当 unknown，别把生命周期轮询拖住 */
 const CLASSIFY_TIMEOUT_MS = 12_000;
@@ -48,7 +49,9 @@ export async function classifyTerminalScreen(
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${key}`,
-          'api-key': key
+          'api-key': key,
+          // opencode.ai 系缺 `x-opencode-session` 会被 400 MissingSessionID，其它域不加
+          ...providerSessionHeaders(base)
         },
         body: JSON.stringify({
           model,

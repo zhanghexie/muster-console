@@ -12,6 +12,7 @@ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAus
 const imageRequests = [];
 const textRequests = [];
 let unknownRequests = 0;
+const textHeaders = [];
 const server = http.createServer((req, res) => {
   if (req.url === '/custom/images/generations') {
     let text = '';
@@ -40,6 +41,7 @@ const server = http.createServer((req, res) => {
     req.on('data', chunk => { text += chunk; });
     req.on('end', () => {
       textRequests.push({ url: req.url, body: JSON.parse(text) });
+      textHeaders.push({ url: req.url, authorization: req.headers.authorization, apiKey: req.headers['api-key'] });
       const payload = req.url === '/v1/responses'
         ? { output: [{ content: [{ type: 'output_text', text: 'responses 文本' }] }] }
         : { choices: [{ message: { content: '文本结果' } }] };
@@ -75,6 +77,13 @@ try {
   const responsesGateway = new ExtensionModelGateway({ get: () => ({ llm: { activeProviderId: 'azure', activeModelId: 'gpt-x', providers: [{ id: 'azure', name: 'Azure', baseUrl, apiKey: 'secret', api: 'openai-responses', models: [{ id: 'gpt-x', modalities: ['text'] }] }] } }) }, media);
   assert.equal((await responsesGateway.invoke('ws:desk', { modality: 'text', prompt: 'hi' })).text, 'responses 文本');
   assert.deepEqual(textRequests.at(-1), { url: '/v1/responses', body: { model: 'gpt-x', input: [{ role: 'user', content: 'hi' }], stream: false } });
+  // B：Azure 直连归入 responses 分支；两种鉴权头同时在，普通 completions 不多发 api-key。
+  const azureGateway = new ExtensionModelGateway({ get: () => ({ llm: { activeProviderId: 'azure', activeModelId: 'gpt-x', providers: [{ id: 'azure', name: 'Azure', baseUrl, apiKey: 'secret', api: 'azure-openai-responses', models: [{ id: 'gpt-x', modalities: ['text'] }] }] } }) }, media);
+  assert.equal((await azureGateway.invoke('ws:desk', { modality: 'text', prompt: 'hi' })).text, 'responses 文本');
+  assert.equal(textHeaders.at(-1).url, '/v1/responses', 'Azure 直连必须发 /responses');
+  assert.equal(textHeaders.at(-1).authorization, 'Bearer secret');
+  assert.equal(textHeaders.at(-1).apiKey, 'secret', 'Azure 必须带 api-key');
+  assert.equal(textHeaders[0].apiKey, undefined, '普通 completions 不得多发 api-key');
   const nativeGateway = new ExtensionModelGateway({ get: () => ({ llm: { activeProviderId: 'claude', activeModelId: 'claude', providers: [{ id: 'claude', name: 'Claude', baseUrl, apiKey: 'secret', api: 'anthropic-messages', models: [{ id: 'claude', modalities: ['text'] }] }] } }) }, media);
   const beforeNative = { text: textRequests.length, unknown: unknownRequests };
   await assert.rejects(() => nativeGateway.invoke('ws:desk', { modality: 'text', prompt: 'hi' }), /协议暂不支持文本调用/);
@@ -106,5 +115,27 @@ try {
   const visionGateway = new ExtensionModelGateway({ get: () => ({ llm: { providers: [{ id: 'chat', name: 'Chat', baseUrl, models: [{ id: 'vision', multimodal: true }] }] } }) }, media);
   assert.deepEqual(visionGateway.list()[0].modalities, ['text']);
   media.stop();
+
+  // 会话头按实际请求域注入：opencode.ai 系必带，其它域一个都不带。
+  const realFetch = globalThis.fetch;
+  const sent = [];
+  globalThis.fetch = async (url, init) => {
+    sent.push({ url: String(url), headers: new Headers(init?.headers) });
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), {
+      status: 200, headers: { 'content-type': 'application/json' }
+    });
+  };
+  const gatewayOf = (baseUrl, api) => new ExtensionModelGateway({
+    get: () => ({ llm: { activeProviderId: 'p', activeModelId: 'm', providers: [{
+      id: 'p', name: 'P', baseUrl, apiKey: 'secret', api, models: [{ id: 'm', modalities: ['text'] }]
+    }] } })
+  }, media);
+  try {
+    await gatewayOf('https://api.opencode.ai/v1').invoke('ws:desk', { modality: 'text', prompt: 'hi' });
+    assert.equal(sent.at(-1).url, 'https://api.opencode.ai/v1/chat/completions');
+    assert.ok(sent.at(-1).headers.get('x-opencode-session'), '网关对 opencode.ai 必须带会话头');
+    await gatewayOf('https://llm.example.com/v1').invoke('ws:desk', { modality: 'text', prompt: 'hi' });
+    assert.equal(sent.at(-1).headers.get('x-opencode-session'), null, '其它域不得带会话头');
+  } finally { globalThis.fetch = realFetch; }
   console.log('extensions-model-gateway: ok');
 } finally { server.close(); await fs.rm(temp, { recursive: true, force: true }); }

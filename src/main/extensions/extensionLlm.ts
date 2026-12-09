@@ -8,6 +8,7 @@ import { bundledCoreReasoningCatalog, coreReasoningMatchesEndpoint, findCoreReas
 import { chatCompletionOutputLimit, fetchChatCompletion, isOfficialOpenAiEndpoint, redactLlmKey } from '../agent/openaiChatCompletions';
 import { getPiCatalogModel } from '../agent/piConfigSync';
 import { applyCoreReasoning } from '../agent/piReasoning';
+import { providerSessionHeaders } from '../agent/providerSessionHeaders';
 
 const LLM_PER_EXT_CONCURRENCY = 2;
 const llmInFlight = new Map<string, number>();
@@ -82,6 +83,14 @@ function completionRequest(extId: string, rawMessages: unknown, rawOpts: unknown
   const explicitTemperature = typeof (rawOpts as { temperature?: unknown } | null)?.temperature === 'number';
   const input = { ...request, explicitTemperature };
   return extId === 'daily-report' ? { ...input, maxTokens: undefined, defaultThinking: 'light' } : input;
+}
+
+/**
+ * Responses 协议的思考档位用 `reasoning.effort`（与 caps/hosts/llm 探针、piReasoning 同形）；
+ * `light` 与 completions 一致地映射为 `low`；`off`/未传不下发，由端点用自身默认。
+ */
+function responsesReasoningEffort(thinking: CompletionRequest['thinking']): string | undefined {
+  return thinking === 'light' ? 'low' : thinking === 'medium' || thinking === 'high' ? thinking : undefined;
 }
 
 function completionBody(ctx: AppContext, config: Pick<AppConfig, 'openai' | 'llm'>,
@@ -189,16 +198,20 @@ export async function llmChat(
     const base = openai.baseUrl.replace(/\/+$/, '');
     let text: string;
     if (api === 'openai-responses') {
+      const effort = responsesReasoningEffort(v.thinking);
       const res = await fetch(`${base}/responses`, {
         method: 'POST',
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${openai.apiKey}`,
-          'api-key': openai.apiKey
+          'api-key': openai.apiKey,
+          // opencode.ai 系缺 `x-opencode-session` 会被 400 MissingSessionID，其它域不加
+          ...providerSessionHeaders(openai.baseUrl)
         },
         body: JSON.stringify({ model: openai.model, input: v.messages, stream: false,
-          ...(v.maxTokens === undefined ? {} : { max_output_tokens: v.maxTokens }) })
+          ...(v.maxTokens === undefined ? {} : { max_output_tokens: v.maxTokens }),
+          ...(effort ? { reasoning: { effort } } : {}) })
       });
       if (!res.ok) {
         const body = redactLlmKey(await res.text().catch(() => ''), openai.apiKey.trim());
@@ -216,7 +229,8 @@ export async function llmChat(
         signal: controller.signal,
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${openai.apiKey}`
+          Authorization: `Bearer ${openai.apiKey}`,
+          ...providerSessionHeaders(openai.baseUrl)
         },
         body: completionBody(ctx, config, v, false)
       });
@@ -309,7 +323,11 @@ export async function llmChatStream(
   try {
     const { response: res, errorBody } = await fetchChatCompletion(openai.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST', signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openai.apiKey}` },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${openai.apiKey}`,
+        ...providerSessionHeaders(openai.baseUrl)
+      },
       body: completionBody(ctx, config, v, true)
     });
     if (!res.ok) {

@@ -4,6 +4,7 @@ import { configuredLlmModel, usableLlmModelId } from '../../shared/llmModelSelec
 import type { ExtensionMediaAsset } from './extensionMediaStore';
 import type { ExtensionMediaStore } from './extensionMediaStore';
 import { assertCredentialStorage } from '../agentApps/credentialPolicy';
+import { providerSessionHeaders } from '../agent/providerSessionHeaders';
 
 const MAX_RESULT_BYTES = 250 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: Record<LlmModality, number> = { text: 240_000, image: 300_000, video: 900_000, asr: 300_000, tts: 300_000 };
@@ -143,13 +144,15 @@ export class ExtensionModelGateway {
     const timeoutMs = typeof input.timeoutMs === 'number' && Number.isInteger(input.timeoutMs) ? Math.max(5_000, Math.min(DEFAULT_TIMEOUT_MS[modality as LlmModality], input.timeoutMs)) : DEFAULT_TIMEOUT_MS[modality as LlmModality];
     if (modality === 'text') {
       const api = provider.api ?? 'openai-completions';
-      if (api !== 'openai-completions' && api !== 'openai-responses') throw new Error(`「${provider.name}」的 ${api} 协议暂不支持文本调用，请换 OpenAI 兼容模型`);
+      // Azure 直连与 openai-responses 同形状：都走 `/responses`，并额外带 `api-key`（见 openaiClient/extensionLlm）
+      const responsesLike = api === 'openai-responses' || api === 'azure-openai-responses';
+      if (api !== 'openai-completions' && !responsesLike) throw new Error(`「${provider.name}」的 ${api} 协议暂不支持文本调用，请换 OpenAI 兼容模型`);
       const messages = Array.isArray(input.messages) ? input.messages : [{ role: 'user', content: typeof input.prompt === 'string' ? input.prompt : '' }];
       const extra = typeof input.input === 'object' ? input.input : {};
-      const response = api === 'openai-responses'
-        ? await this.requestJson(provider, undefined, { model: model.id, input: messages, stream: false, ...extra }, timeoutMs, '/responses')
+      const response = responsesLike
+        ? await this.requestJson(provider, undefined, { model: model.id, input: messages, stream: false, ...extra }, timeoutMs, '/responses', 'POST', { 'api-key': provider.apiKey })
         : await this.requestJson(provider, undefined, { model: model.id, messages, ...extra }, timeoutMs, '/chat/completions');
-      const text = api === 'openai-responses' ? parseResponsesText(response) : pathValue(response, 'choices.0.message.content');
+      const text = responsesLike ? parseResponsesText(response) : pathValue(response, 'choices.0.message.content');
       if (typeof text !== 'string' || !text) throw new Error('模型返回空文本');
       return { modality: 'text', text };
     }
@@ -168,9 +171,9 @@ export class ExtensionModelGateway {
     return { url, base };
   }
 
-  private async requestJson(provider: LlmProviderConfig, configured: string | undefined, body: unknown, timeoutMs: number, standard = '', method: 'GET' | 'POST' = 'POST'): Promise<unknown> {
+  private async requestJson(provider: LlmProviderConfig, configured: string | undefined, body: unknown, timeoutMs: number, standard = '', method: 'GET' | 'POST' = 'POST', extraHeaders: Record<string, string> = {}): Promise<unknown> {
     const { url } = this.endpoint(provider, configured, standard);
-    const response = await this.fetch(provider, url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }, timeoutMs);
+    const response = await this.fetch(provider, url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json', ...extraHeaders }, body: JSON.stringify(body) }) }, timeoutMs);
     const text = await response.text();
     if (!response.ok) throw new Error(`模型服务 HTTP ${response.status}: ${text.slice(0, 300)}`);
     try { return JSON.parse(text); } catch { throw new Error('模型服务返回了无效 JSON'); }
@@ -240,6 +243,8 @@ export class ExtensionModelGateway {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const headers = new Headers(init.headers); if (authorize) headers.set('Authorization', `Bearer ${provider.apiKey}`);
+      // 会话头按真实目标域注入：媒体下载地址可能是第三方 CDN，不能把 opencode 会话 id 发出去
+      for (const [key, value] of Object.entries(providerSessionHeaders(url.href))) headers.set(key, value);
       return await fetch(url, { ...init, headers, signal: controller.signal });
     } catch (error) { throw new Error(error instanceof Error && error.name === 'AbortError' ? '模型请求超时' : errorText(error)); }
     finally { clearTimeout(timer); }
