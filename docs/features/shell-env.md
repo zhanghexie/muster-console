@@ -39,6 +39,25 @@ Codex GUI 的 `drivers/codex/env.ts` 也复用 `utf8ChildEnv` 给官方 SDK/CLI 
 pi 自身裸探测只认第 2、4 条且不排除 stub——这就是历史上自定义安装盘下 bash 工具报
 "No bash shell found"、或误用 WSL stub 的根因。
 
+## 探测失败与缓存语义
+
+本层是**防御性硬化 + 诊断增强**：Node 自带的 `fs.existsSync` 内部 catch 一切，不会向调用方
+抛 `EMFILE`/`ENFILE`/`EACCES`；真实会 reject 的是异步 `fsp.access`（PATH 扫描），加上测试/
+调用方注入的 `exists` deps。原始 flake 的真因尚未定位，本单不宣称已修复它。
+
+`profiles.ts` 的探测是三态的：`ENOENT` 是确定的「不存在」；其它异常（启动瞬间的
+`EMFILE`/`ENFILE`、`wsl.exe -l` 超时/失败等）按「未确定」处理。本次解析仍按未找到继续
+（不阻塞其它可用 Shell），但不会把结果当成确定事实：
+
+- 未确定结果不写同步 `existsMemo`，也不写进程级 `cachedProfiles` / `cachedGitBash`，也不占住
+  后台预热的 promise；下一次调用重新探测，瞬时故障恢复后自动补齐。确定性结果（包括
+  「本机确实没有可用 shell」的空列表）照常缓存并快速失败。
+- 未确定探测记一条 `console.warn`，格式：
+  `[shell-profiles] 探测失败（按未确定处理，不固化缓存）: <路径> (<错误码>)`。
+  同一路径 + 错误码在进程内只告警一次；`setManualGitBashPath()` 重置探测缓存时同时清空
+  告警去重集，用户改完设置后同类错误会重新可见。看到这条日志说明当时探测失败、结果可重试，
+  不是「本机没有该 Shell」的结论。
+
 ## GUI Pi 会话接线（2026-09-25 修复）
 
 driver `connect()` 用 `SettingsManager.inMemory(input.piSettings)` 构造设置，**不读**隔离目录
@@ -110,7 +129,9 @@ shellPath 的两处消费都做了死值防护：
 ## 测试
 
 - `test/shell-profiles.mjs`：探测优先级（手工值 > 标准 > git 兄弟 > PATH；stub 排除）、
-  手工值不存在回落、setManualGitBashPath 回环；
+  手工值不存在回落、setManualGitBashPath 回环；瞬时探测失败（注入 existsSync EMFILE、
+  fsp.access EMFILE、wsl 探测失败）不固化残缺缓存、告警去重、重置后重新告警、
+  ENOENT 确定不存在并缓存；wsl 正常空输出视为确定无发行版，不告警且缓存；
 - `test/pi-shell-env.mjs`：resolvePiShellEnv 优先级、无 bash 兜底产出引导段、POSIX 不干预；
 - `test/pi-shell-path-sync.mjs`：syncPiShellPath 宿主标记/幂等/挪盘解冻/手工尊重/死手工值覆盖；
 - `test/bg-tasks.mjs`：`pickBgShellProfile` 选档（auto 优先 git-bash / 回落 profiles[0] / 强制
