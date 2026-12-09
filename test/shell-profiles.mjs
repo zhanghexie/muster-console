@@ -3,7 +3,9 @@
  * 运行: node test/shell-profiles.mjs
  */
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -217,7 +219,7 @@ const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/ba
   const realWarn = console.warn;
   const warns = [];
   let failCode = 'EMFILE';
-  let failRemaining = 1; // > 0 剩余抛错次数（抛完即视为存在）；0 不抛；-1 一直抛
+  let failRemaining = 2; // > 0 剩余抛错次数（抛完即视为存在）；0 不抛；-1 一直抛
   let hostHasShells = true; // false 模拟确定性「本机无可用 shell」
   let probes = 0;
 
@@ -257,33 +259,37 @@ const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/ba
     assert.ok(warnsForBash()[0].includes('EMFILE'), '告警需含错误码');
     assert.ok(warnsForBash()[0].includes(bashProbePath), '告警需含探测路径');
 
-    // 未确定结果不得固化：下一次调用重新探测并自愈
+    // 未确定结果不得固化：第二次仍失败并重新探测（同路径同类错误不重复告警）
     probes = 0;
     const second = await mod.listShellProfilesAsync();
-    assert.deepEqual(second.map((p) => p.id), ['zsh', 'bash'], '瞬时失败后应能自愈');
+    assert.deepEqual(second.map((p) => p.id), ['zsh']);
     assert.ok(probes > 0, '未确定结果不得写缓存，下一次应重新探测');
+    assert.equal(warnsForBash().length, 1, '同路径同类错误不重复告警');
 
-    // 自愈后的确定性结果进入进程级缓存
-    probes = 0;
+    // 探测恢复后自愈；确定性结果进入进程级缓存
     const third = await mod.listShellProfilesAsync();
-    assert.deepEqual(third.map((p) => p.id), ['zsh', 'bash']);
+    assert.deepEqual(third.map((p) => p.id), ['zsh', 'bash'], '瞬时失败后应能自愈');
+    probes = 0;
+    const cached = await mod.listShellProfilesAsync();
+    assert.deepEqual(cached.map((p) => p.id), ['zsh', 'bash']);
     assert.equal(probes, 0, '确定性结果应命中进程级缓存');
 
-    // 同路径同类错误再次出现：已有诊断线索，不重复刷屏
+    // 重置缓存/告警去重集后，同类瞬时错误重新告警一次（否则用户改完设置再也看不到线索）
     failRemaining = 1;
     await resetProfileCaches();
-    const repeated = await mod.listShellProfilesAsync();
-    assert.deepEqual(repeated.map((p) => p.id), ['zsh']);
-    assert.equal(warnsForBash().length, 1, '同路径同类错误不重复告警');
+    const afterReset = await mod.listShellProfilesAsync();
+    assert.deepEqual(afterReset.map((p) => p.id), ['zsh']);
+    assert.equal(warnsForBash().length, 2, '重置后同类错误应重新告警一次');
     assert.deepEqual((await mod.listShellProfilesAsync()).map((p) => p.id), ['zsh', 'bash']);
 
     // ENOENT：确定的「不存在」，不告警且结果可缓存
+    const warnsBeforeEnoent = warnsForBash().length;
     failCode = 'ENOENT';
     failRemaining = -1;
     await resetProfileCaches();
     const enoent = await mod.listShellProfilesAsync();
     assert.deepEqual(enoent.map((p) => p.id), ['zsh']);
-    assert.equal(warnsForBash().length, 1, 'ENOENT 不是瞬时故障，不应告警');
+    assert.equal(warnsForBash().length, warnsBeforeEnoent, 'ENOENT 不是瞬时故障，不应告警');
     probes = 0;
     const enoentCached = await mod.listShellProfilesAsync();
     assert.deepEqual(enoentCached.map((p) => p.id), ['zsh']);
@@ -319,6 +325,88 @@ const bashProbePath = `/__muster_shell_probe_${process.pid}_${Date.now()}/bin/ba
     await resetProfileCaches();
   }
   console.log('ok: transient existsSync failures warn once, stay uncached and self-heal');
+}
+
+// ---- wsl 发行版探测失败同样按未确定处理（不固化「没有 wsl」）----
+{
+  const realExistsSync = fs.existsSync;
+  const realExecFile = childProcess.execFile;
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  const realPath = process.env.PATH;
+  const realSystemRoot = process.env.SystemRoot;
+  const realProgramFiles = process.env.ProgramFiles;
+  const realWarn = console.warn;
+  const wslDir = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-wsl-probe-'));
+  const wslExe = path.join(wslDir, 'wsl.exe');
+  fs.writeFileSync(wslExe, '');
+  const cmdPath = path.join('C:\\Windows', 'System32', 'cmd.exe');
+  const warns = [];
+  let distroFailures = 1;
+  let probes = 0;
+  try {
+    console.warn = (...args) => {
+      warns.push(args.map(String).join(' '));
+    };
+    fs.existsSync = (p) => {
+      probes++;
+      return p === cmdPath;
+    };
+    // wsl.exe 探测不碰真机：第一次返回瞬时失败（EMFILE），之后输出 UTF-16LE 发行版列表
+    childProcess.execFile = (_file, _args, _options, callback) => {
+      if (distroFailures > 0) {
+        distroFailures--;
+        const error = new Error('injected EMFILE');
+        error.code = 'EMFILE';
+        callback(error);
+        return {};
+      }
+      callback(null, Buffer.from('Ubuntu\n', 'utf16le'));
+      return {};
+    };
+    syncBuiltinESMExports();
+    process.env.PATH = wslDir;
+    process.env.SystemRoot = 'C:\\Windows';
+    process.env.ProgramFiles = 'C:\\Program Files';
+    Object.defineProperty(process, 'platform', {
+      value: 'win32',
+      writable: realPlatform.writable,
+      enumerable: realPlatform.enumerable,
+      configurable: realPlatform.configurable
+    });
+    await resetProfileCaches();
+
+    // 第一次：wsl 探测失败 → 未确定，本次不给出 wsl，但不得固化「本机没有 wsl」
+    const first = await mod.listShellProfilesAsync();
+    assert.deepEqual(first.map((p) => p.id), ['cmd'], 'wsl 探测失败时本次不给出 wsl');
+    const wslWarns = warns.filter((line) => line.includes(wslExe));
+    assert.equal(wslWarns.length, 1, 'wsl 探测失败应告警一次');
+    assert.ok(wslWarns[0].includes('EMFILE'), 'wsl 告警需含错误码');
+
+    probes = 0;
+    const second = await mod.listShellProfilesAsync();
+    assert.deepEqual(second.map((p) => p.id), ['cmd', 'wsl'], 'wsl 探测恢复后应自愈');
+    assert.ok(probes > 0, 'wsl 未确定不得写缓存，下一次应重新探测');
+
+    probes = 0;
+    const third = await mod.listShellProfilesAsync();
+    assert.deepEqual(third.map((p) => p.id), ['cmd', 'wsl']);
+    assert.equal(probes, 0, 'wsl 确定性结果应命中进程级缓存');
+  } finally {
+    fs.existsSync = realExistsSync;
+    childProcess.execFile = realExecFile;
+    syncBuiltinESMExports();
+    Object.defineProperty(process, 'platform', realPlatform);
+    if (realPath === undefined) delete process.env.PATH;
+    else process.env.PATH = realPath;
+    if (realSystemRoot === undefined) delete process.env.SystemRoot;
+    else process.env.SystemRoot = realSystemRoot;
+    if (realProgramFiles === undefined) delete process.env.ProgramFiles;
+    else process.env.ProgramFiles = realProgramFiles;
+    console.warn = realWarn;
+    fs.rmSync(wslDir, { recursive: true, force: true });
+    await resetProfileCaches();
+  }
+  console.log('ok: wsl distro probe failure stays uncached and self-heals');
 }
 
 // ---- Git Bash 默认探测同样不固化未确定结果 ----
