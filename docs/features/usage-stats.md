@@ -60,10 +60,10 @@ usage.llmCall(id) → 扩展LLM完整记录
 | Codex | App Server `account/rateLimits/read`，使用当前工作区配置和官方 ChatGPT 会话；展示来源返回的限额桶、重置时间和 Credits |
 | Claude Code | 原生 Agent SDK 实验性用量读取；仅走原生订阅，隔离配置启用时可分别显示工作台与本机配置 |
 | MiniMax Code | 使用本机 `mcode` 当前选中的官方 Token Plan Key 查询套餐窗口与重置时间。OAuth 登录保留原生 `/status` 查看入口。 [MiniMax CLI 官方说明](https://github.com/MiniMax-AI/minimax-code#2-sign-in-or-bring-your-own-api-key) |
-| Muster Core | 列出当前设置中的启用服务商；直连官方 MiniMax Coding Plan、DeepSeek、OpenRouter，分别读取额度窗口、账户余额、当前 API Key 预算 |
+| Muster Core | 列出当前设置中的启用服务商；直连官方 MiniMax Coding Plan、DeepSeek、OpenRouter、OpenCode Go，分别读取额度窗口、账户余额、当前 API Key 预算、Go 的 5 小时/周/月用量窗口 |
 | 其余 Harness | 显示可用性和额度覆盖状态；有已知官方查看方式时提供控制台、文档或命令入口 |
 
-窗口百分比、余额、无限制与重置时间保留各来源口径。确实读到的零显示为零；未知、未登录、无返回、频率限制和失败各自显示。每项显示查询时间，重置后可手动重新读取。单次刷新最多并发两个来源，同时进行的刷新共用同一来源尚在进行的查询。快照绑定当前工作区，主进程不持久化额度数据和查询结果。凭据只在主进程现有连接中使用；Core 仅允许预设官方 HTTPS 源且禁止重定向。IPC 仅限桌面端。
+窗口百分比、余额、无限制与重置时间保留各来源口径。确实读到的零显示为零；未知、未登录、无返回、频率限制和失败各自显示。服务商端点返回 401 时显示「请检查登录或凭据」；OpenCode Go 的 403（Key 未被 Go 套餐覆盖）显示「当前连接无此套餐额度」；无可识别的官方额度源时显示「暂无额度来源」。每项显示查询时间，重置后可手动重新读取。单次刷新最多并发两个来源，同时进行的刷新共用同一来源尚在进行的查询。快照绑定当前工作区，主进程不持久化额度数据和查询结果。凭据只在主进程现有连接中使用；Core 仅允许预设官方 HTTPS 源且禁止重定向。IPC 仅限桌面端。
 
 各 Harness 的计费口径与可用数据源见[额度调研](../research/harness-account-quota-2026-12-06.md)。
 

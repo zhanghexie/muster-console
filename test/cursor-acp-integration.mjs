@@ -2,13 +2,12 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cursor-acp-test-'));
+const tmp = createFixtureDirectory(root, 'cursor-acp-test-');
 const compile = createSharedCompiler(root, tmp);
 const { AcpRuntimeDriver } = await import(pathToFileURL(compile('main/agentSession/drivers/acp/driver.ts')).href);
 const { NdjsonRpc } = await import(pathToFileURL(compile('main/agentSession/drivers/acp/jsonRpc.ts')).href);

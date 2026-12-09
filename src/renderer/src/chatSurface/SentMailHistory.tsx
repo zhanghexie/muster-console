@@ -31,8 +31,7 @@ function MailDisclosure({ summary, summaryClass, children }: {
 
 function SentMailCard({ letter }: { letter: MailActivity }) {
   const { t } = useTranslation();
-  const recipient = letter.to.startsWith('orchestrator:') && letter.toName === '调度'
-    ? t('调度') : letter.toName || letter.to;
+  const recipient = letter.to.startsWith('orchestrator:') ? t('调度') : letter.toName || letter.to;
   const date = new Date(letter.ts);
   return <article className="sent-mail-card">
     <MailDisclosure summaryClass="read-mail-letter-heading sent-mail-summary" summary={<>

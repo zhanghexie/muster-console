@@ -7,10 +7,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { installFakeNativeClis } from './helpers/fake-native-cli.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const scriptsDir = path.join(root, 'src/main/runtime/builtins/scripts');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-codex-gemini-'));
+// resolveLaunch 经 findCliOnPath 要求在 PATH 上发现同名可执行文件；开发机/CI 不一定装了
+// codex、gemini，缺它们时该合同测试会停在环境假设上而不是被测行为上。
+const clis = installFakeNativeClis(tmp, ['codex', 'gemini']);
 
 const codex = await import(pathToFileURL(path.join(scriptsDir, 'codex.mjs')).href);
 const gemini = await import(pathToFileURL(path.join(scriptsDir, 'gemini.mjs')).href);
@@ -290,5 +294,6 @@ function assertBareLaunch(launch, bin, extraArgs) {
   console.log('ok: builtin registry 白名单（codex/gemini 条目 + 脚本落盘）');
 }
 
+clis.restore();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('[ok] runtime-codex-gemini');

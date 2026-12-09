@@ -1,12 +1,11 @@
 /** Codex 目录的实际 stdio 子进程合同，及原生 app-server 的模型与档位传输。无厂商推理。 */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-models-'));
+const tmp = createFixtureDirectory(root, 'codex-models-');
 const compile = createSharedCompiler(root, path.join(tmp, 'compiled'));
 const { queryCodexModels } = await import(pathToFileURL(compile('main/agentSession/drivers/codex/models.ts')));
 const { CodexRuntimeDriver } = await import(pathToFileURL(compile('main/agentSession/drivers/codex/driver.ts')));
@@ -128,7 +127,7 @@ rl.on('line', line => {
     assert.equal(turn.effort, effort, 'native reasoning override or default');
   }
 } finally {
-  assert.ok(tmp.startsWith(os.tmpdir() + path.sep));
+  assert.ok(tmp.startsWith(path.join(root, '.tmp') + path.sep));
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 console.log('ok codex-models (stdio catalog, config fallback, errors, native thread and turn RPC)');

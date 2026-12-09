@@ -7,6 +7,7 @@ import { KeybindingProvider } from '../../src/renderer/src/keybindings/Keybindin
 import { ExpertFriendSheet, ExpertFriendsPicker, useExpertFriends } from '../../src/renderer/src/panels/ExpertFriends';
 import { StoreProvider } from '../../src/renderer/src/store';
 import { getTipSnapshot } from '../../src/renderer/src/tips';
+import { applyLocaleSetting } from '../../src/shared/i18n';
 import { currentApiMock } from './helpers/api-mock';
 
 const outgoing: MailActivity = {
@@ -58,7 +59,7 @@ it('keeps the incoming card and adds only confirmed outgoing mail to its own Wor
     api.emit('messages:activity', outgoing);
     api.emit('messages:activity', { ...outgoing, id: 'incoming-preview', from: 'inbound-only', to: outgoing.from, subject: '实时来信' });
   });
-  const summary = await screen.findByRole('button', { name: /已发送.*验收调度.*交付说明/ });
+  const summary = await screen.findByRole('button', { name: /已发送.*调度.*交付说明/ });
   expect(summary.querySelector('time')?.dateTime).toBe('2026-12-08T09:15:00.000Z');
   expect(summary.getAttribute('aria-expanded')).toBe('false');
   expect(screen.queryByText(outgoing.text)).toBeNull();
@@ -76,6 +77,26 @@ it('keeps the incoming card and adds only confirmed outgoing mail to its own Wor
   expect(screen.queryByRole('button', { name: /已发送.*交付说明/ })).toBeNull();
   rerender(workbench(worker(outgoing.from)));
   expect(await screen.findByRole('button', { name: /已发送.*交付说明/ })).toBeTruthy();
+});
+
+it('identifies the scheduler by mailbox address, not the Chinese display name', async () => {
+  const api = currentApiMock();
+  await act(async () => { applyLocaleSetting('en'); });
+  try {
+    render(workbench(worker(outgoing.from)));
+    act(() => {
+      api.emit('messages:activity', outgoing);
+      api.emit('messages:activity', { ...outgoing, id: 'sent-to-worker', to: 'worker-recipient',
+        toName: '集成 Worker', subject: 'Worker 交付' });
+    });
+    const workerSummary = await screen.findByRole('button', { name: /Sent.*集成 Worker.*Worker 交付/ });
+    expect(workerSummary.textContent).not.toContain('Dispatcher');
+    fireEvent.click(screen.getByRole('button', { name: 'Earlier sent mail (1)' }));
+    const schedulerSummary = await screen.findByRole('button', { name: /Sent.*Dispatcher.*交付说明/ });
+    expect(schedulerSummary.textContent).not.toContain('验收调度');
+  } finally {
+    await act(async () => { applyLocaleSetting('zh-CN'); });
+  }
 });
 
 it('retains confirmed sends for an expert while their panel is closed and can reopen older entries', async () => {
