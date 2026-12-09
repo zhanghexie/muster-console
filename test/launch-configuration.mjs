@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
-const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'launch-configuration-'));
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
+const root=process.cwd();
+const tmp=createFixtureDirectory(root,'launch-configuration-');
 try {
- const compile=createSharedCompiler(process.cwd(),tmp);
+ const compile=createSharedCompiler(root,tmp);
  const read=async name=>import(pathToFileURL(compile(name)).href);
  const {resolveLaunchConfiguration: resolve}=await read('shared/guiInheritMeta.ts');
  const chat=id=>['pi','cursor','codex-gui','claude','acp'].includes(id);

@@ -79,6 +79,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 ### 离线夹具清理
 
 - 用 `test/helpers/temporary-fixture.mjs` 创建独占目录，以 `await using` 和 `fixture.defer` 按逆序清理。默认落系统临时目录；编译产物需要沿目录树解析真实依赖时，可传入当前检出的 `workspaceRoot`，落其 `.tmp`。先停止接收新任务并等在途写入、监听和进程退出，再关 SQLite，最后删除目录。
+- 编译进夹具的 `src/main` 图谱必须留在仓内：用 `createSharedCompiler` 的测试走 `createFixtureDirectory(root, '<name>-')`（`test/helpers/shared-compile.mjs`，落 `<仓库>/.tmp/`）。裸包 import 只由 ESM 沿**父目录链**解析 `node_modules`，产物写到 `os.tmpdir()` 就脱离了仓库目录链，`main/browser` 图谱里的 `playwright-core` 之类会以 `Cannot find package … imported from /var/folders/…` 假红（2026-12 一次 14 个离线测试因此集体失败）。不要用 `NODE_PATH` 或把仅测试需要的包升为产品依赖；helper 在进程退出时兜底删除，覆盖断言失败与产品侧延迟写入重建目录的情况。
 - 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
 - 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
 - 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
