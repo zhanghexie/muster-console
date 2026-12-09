@@ -11,7 +11,8 @@ import {
   type LlmProviderConfig,
   type LlmThinkingFormat
 } from '../../../shared/types';
-import { redactProbeKey, selectProbeModelHint, testLlmConnection } from '../../agent/openaiClient';
+import { selectProbeModelHint, testLlmConnection } from '../../agent/openaiClient';
+import { chatCompletionOutputLimit, fetchChatCompletion, redactLlmKey } from '../../agent/openaiChatCompletions';
 import { computeLlmQuota, normalizeQuotaWindowMs, type QuotaSample } from '../../../shared/llmQuota';
 
 const API_KEY_MASK = '***configured***';
@@ -377,20 +378,22 @@ async function probeThinking(
   }
   const body = responsesStyle
     ? { model, input: prompt, max_output_tokens: PROBE_MAX_TOKENS, ...extra }
-    : { model, messages: [{ role: 'user', content: prompt }], max_tokens: PROBE_MAX_TOKENS, ...extra };
+    : { model, messages: [{ role: 'user', content: prompt }], ...chatCompletionOutputLimit(base, PROBE_MAX_TOKENS), ...extra };
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
   try {
-    const res = await fetch(url, {
+    const init = {
       method: 'POST',
       signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(body)
-    });
-    const text = await res.text();
+    };
+    const { response: res, errorBody } = responsesStyle ? { response: await fetch(url, init), errorBody: undefined }
+      : await fetchChatCompletion(url, init);
+    const text = errorBody ?? await res.text();
     if (!res.ok) {
-      return { ok: false, status: res.status, ...(text ? { error: redactProbeKey(text, apiKey).slice(0, 600) } : {}) };
+      return { ok: false, status: res.status, ...(text ? { error: redactLlmKey(text, apiKey).slice(0, 600) } : {}) };
     }
     let usage: Record<string, Record<string, unknown>> = {};
     try {
@@ -408,7 +411,7 @@ async function probeThinking(
     };
   } catch (e) {
     const aborted = e instanceof Error && e.name === 'AbortError';
-    return { ok: false, error: aborted ? t('探测超时') : redactProbeKey((e as Error).message, apiKey) };
+    return { ok: false, error: aborted ? t('探测超时') : redactLlmKey((e as Error).message, apiKey) };
   } finally {
     clearTimeout(timer);
   }

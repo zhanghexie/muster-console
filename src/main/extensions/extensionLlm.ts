@@ -5,6 +5,8 @@ import { errorMessage } from '../../shared/errors';
 import { t } from '../../shared/i18n';
 import { usableLlmModelId } from '../../shared/llmModelSelection';
 import { bundledCoreReasoningCatalog, coreReasoningMatchesEndpoint, findCoreReasoning, findPublishedReasoning } from '../agent/coreReasoningCatalog';
+import { chatCompletionOutputLimit, fetchChatCompletion, isOfficialOpenAiEndpoint, redactLlmKey } from '../agent/openaiChatCompletions';
+import { getPiCatalogModel } from '../agent/piConfigSync';
 import { applyCoreReasoning } from '../agent/piReasoning';
 
 const LLM_PER_EXT_CONCURRENCY = 2;
@@ -13,6 +15,7 @@ const llmInFlight = new Map<string, number>();
 type CompletionRequest = Omit<Extract<LlmChatValidation, { ok: true }>, 'maxTokens'> & {
   maxTokens?: number;
   defaultThinking?: 'light';
+  explicitTemperature: boolean;
 };
 
 interface CompletionMessage {
@@ -45,20 +48,25 @@ function emptyCompletionError(hitOutputLimit: boolean, hasReasoning: boolean, to
 function completionRequest(extId: string, rawMessages: unknown, rawOpts: unknown): CompletionRequest {
   const request = validateLlmChatRequest(rawMessages, rawOpts);
   if (!request.ok) throw new Error(request.error);
-  return extId === 'daily-report' ? { ...request, maxTokens: undefined, defaultThinking: 'light' } : request;
+  const explicitTemperature = typeof (rawOpts as { temperature?: unknown } | null)?.temperature === 'number';
+  const input = { ...request, explicitTemperature };
+  return extId === 'daily-report' ? { ...input, maxTokens: undefined, defaultThinking: 'light' } : input;
 }
 
 function completionBody(ctx: AppContext, config: Pick<AppConfig, 'openai' | 'llm'>,
   request: CompletionRequest, stream: boolean): string {
   const { openai, llm } = config;
+  const provider = llm?.providers.find(item => item.id === llm.activeProviderId && item.baseUrl === openai.baseUrl);
+  const selectedModel = provider?.models.find(model => model.id === openai.model);
+  const openAiReasoning = isOfficialOpenAiEndpoint(openai.baseUrl) &&
+    (selectedModel?.reasoning === true || getPiCatalogModel('openai', openai.model)?.reasoning === true);
   const body = { model: openai.model, messages: request.messages,
-    ...(request.maxTokens === undefined ? {} : { max_tokens: request.maxTokens }),
-    temperature: request.temperature, stream };
+    ...(request.maxTokens === undefined ? {} : chatCompletionOutputLimit(openai.baseUrl, request.maxTokens)),
+    ...(openAiReasoning && !request.explicitTemperature ? {} : { temperature: request.temperature }), stream };
   const thinking = request.thinking ?? request.defaultThinking;
   if (!thinking) return JSON.stringify(body);
 
   const protocol = 'openai-completions';
-  const provider = llm?.providers.find(item => item.id === llm.activeProviderId && item.baseUrl === openai.baseUrl);
   if (provider?.api && provider.api !== protocol) return JSON.stringify(body);
   const selected = thinking === 'light' ? 'low' : thinking;
   const target = { id: provider?.id ?? '', baseUrl: openai.baseUrl };
@@ -68,7 +76,7 @@ function completionBody(ctx: AppContext, config: Pick<AppConfig, 'openai' | 'llm
     findPublishedReasoning(catalog.extra, target, protocol, body.model);
   if (binding) return JSON.stringify(applyCoreReasoning(body, binding, selected));
 
-  if (!request.thinking || (provider && !provider.models.find(model => model.id === body.model)?.reasoning)) {
+  if (!request.thinking || (provider && !selectedModel?.reasoning)) {
     return JSON.stringify(body);
   }
   const profile = provider?.thinking;
@@ -142,7 +150,7 @@ export async function llmChat(
   const timer = setTimeout(() => { interrupted ??= 'timeout'; controller.abort(); }, v.timeoutMs);
   try {
     const url = openai.baseUrl.replace(/\/+$/, '') + '/chat/completions';
-    const res = await fetch(url, {
+    const { response: res, errorBody } = await fetchChatCompletion(url, {
       method: 'POST',
       signal: controller.signal,
       headers: {
@@ -152,7 +160,7 @@ export async function llmChat(
       body: completionBody(ctx, config, v, false)
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
+      const body = redactLlmKey(errorBody ?? await res.text().catch(() => ''), openai.apiKey.trim());
       throw new Error(`LLM ${res.status}: ${body.slice(0, 200) || res.statusText}`);
     }
     const data = (await res.json()) as CompletionResponse | null;
@@ -225,13 +233,13 @@ export async function llmChatStream(
   if (signal?.aborted) cancel();
   const timer = setTimeout(() => { interrupted ??= 'timeout'; controller.abort(); }, v.timeoutMs);
   try {
-    const res = await fetch(openai.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
+    const { response: res, errorBody } = await fetchChatCompletion(openai.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST', signal: controller.signal,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openai.apiKey}` },
       body: completionBody(ctx, config, v, true)
     });
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
+      const body = redactLlmKey(errorBody ?? await res.text().catch(() => ''), openai.apiKey.trim());
       throw new Error(`LLM ${res.status}: ${body.slice(0, 200) || res.statusText}`);
     }
     if (!res.body) throw new Error(t('LLM 未返回流式响应体'));

@@ -4,7 +4,7 @@
 
 `ExtensionModelGateway` 从现有 `llm.providers` 配置解析 provider 和 model。文本走 OpenAI 兼容 chat completions；图片、TTS 和 ASR 走标准 OpenAI 风格端点；视频使用 provider 的 `media.video.submitPath`、`pollPath`、可选 `statusPath` 和 `resultPath` 做提交与轮询。模型能力由 provider/model 的 `modalities` 和 endpoint 配置合并推导，没有声明的能力会被宿主拒绝。模型描述中的 `isDefault` 标记宿主当前选择，扩展的「跟随默认」据此选模型。
 
-`llm.chat` 和 `llm.chatStream` 通过 `extensionLlm.ts` 调用同一个 Chat Completions 请求构造器。宿主按扩展身份为 `daily-report` 省略 `max_tokens`，输出预算由端点决定；其他扩展仍可通过 `maxTokens` 设置 1–8192，默认 1024。扩展可通过 `thinking` 请求 `off`、`light`、`medium` 或 `high`。宿主按实际端点、协议、模型匹配 Core 思考目录，只下发已支持的目录档位，`light` 对应 `low`。日报未传 `thinking` 时仅对目录支持的端点请求 `light`，其他情况不加默认思考参数。自定义连接可为声明的推理模型使用已配置的档位映射、effort 开关和 Qwen/DeepSeek 思考字段。
+`llm.chat` 和 `llm.chatStream` 通过 `extensionLlm.ts` 调用同一个 Chat Completions 请求构造器。宿主为 `daily-report` 省略输出预算，其他扩展可通过 `maxTokens` 设置 1–8192，默认 1024。官方 OpenAI 端点使用 `max_completion_tokens`。其他端点先使用 `max_tokens`，收到明确拒绝该字段的 `400 unsupported_parameter` 时在原预算和超时内切换一次。官方 OpenAI 的已识别推理模型省略隐式 `temperature`，显式设置由调用方控制。扩展可通过 `thinking` 请求 `off`、`light`、`medium` 或 `high`。宿主按实际端点、协议、模型匹配 Core 思考目录，只下发已支持的目录档位，`light` 对应 `low`。日报未传 `thinking` 时仅对目录支持的端点请求 `light`，其他情况不加默认思考参数。自定义连接可为声明的推理模型使用已配置的档位映射、effort 开关和 Qwen/DeepSeek 思考字段。
 
 同步完成与流式结束均检查 `finish_reason`。`length` 且没有正文时，若 `reasoning_content` 或 usage 中的思考 Token 证明存在思考，错误会提示思考耗尽预算；没有思考证据时提示达到输出上限。错误只在请求明确发送上限时显示该上限；预算由端点决定时建议缩短输入或更换模型，而不是提高一个未发送的 `maxTokens`。流式增量、调用结果和扩展 LLM 用量明细不输出思考正文。默认模型由宿主设置决定。
 

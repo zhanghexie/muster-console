@@ -5,28 +5,41 @@ import { test, expect } from './fixtures/electron';
 test.use({ isolatedSandbox: true, isolateUserHome: true });
 
 for (const [themeId, width] of [['dark', 1200], ['light', 1100]] as const) {
-  test(`connection probes use the draft and preserve model errors (${themeId})`, async ({ appCtx }, info) => {
+  test(`connection probes use the draft and preserve upstream errors (${themeId})`, async ({ appCtx }, info) => {
     const fixtureToken = randomUUID();
     const allowedModel = 'fixture-available';
     const deniedModel = 'fixture-denied';
     const errorBody = JSON.stringify({
       error: { message: 'The model does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' }
     }, null, 2);
-    const requests: Array<{ method?: string; url?: string; model?: string; authenticated: boolean }> = [];
+    const unsupportedCap = JSON.stringify({
+      error: { message: 'Use max_completion_tokens instead.', code: 'unsupported_parameter', param: 'max_tokens' }
+    });
+    const rejectedRetry = JSON.stringify({ error: { message: 'The changed parameter was also rejected.', code: 'invalid_value' } });
+    let rejectRetry = false;
+    const requests: Array<{
+      method?: string; url?: string; model?: string; authenticated: boolean; cap?: number; hasLegacyCap?: true;
+    }> = [];
     const server = http.createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(chunk);
       const body = Buffer.concat(chunks).toString();
-      const model = body ? JSON.parse(body).model as string : undefined;
+      const payload = body ? JSON.parse(body) as { model?: string; max_completion_tokens?: number; max_tokens?: number } : {};
+      const { model, max_completion_tokens: cap } = payload;
       const authenticated = req.headers.authorization === `Bearer ${fixtureToken}`;
-      requests.push({ method: req.method, url: req.url, model, authenticated });
+      requests.push({ method: req.method, url: req.url, model, authenticated, cap, hasLegacyCap: 'max_tokens' in payload ? true : undefined });
       res.setHeader('Content-Type', 'application/json');
       if (!authenticated) { res.writeHead(401).end(); return; }
       if (req.method === 'GET' && req.url === '/v1/models') {
         res.end(JSON.stringify({ data: [{ id: allowedModel }] }));
         return;
       }
-      if (req.url === '/v1/chat/completions' && model === allowedModel) { res.end('{}'); return; }
+      if (req.url === '/v1/chat/completions' && model === allowedModel) {
+        if (cap === undefined) { res.writeHead(400).end(unsupportedCap); return; }
+        if (rejectRetry) { res.writeHead(400).end(rejectedRetry); return; }
+        res.end('{}');
+        return;
+      }
       res.writeHead(404).end(errorBody);
     });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -80,8 +93,17 @@ for (const [themeId, width] of [['dark', 1200], ['light', 1100]] as const) {
       await probe.click();
       await expect(provider.getByRole('status')).toContainText('连通测试成功');
       await expect(tip).toBeHidden();
-      expect(requests.at(-1)).toEqual({ method: 'POST', url: '/v1/chat/completions', model: allowedModel, authenticated: true });
-      expect(requests).toHaveLength(3);
+      const allowedRequest = { method: 'POST', url: '/v1/chat/completions', model: allowedModel, authenticated: true };
+      expect(requests.slice(2)).toEqual([allowedRequest, { ...allowedRequest, cap: 1 }]);
+
+      rejectRetry = true;
+      await probe.click();
+      const failed = win.locator('.app-tip.is-error').filter({ hasText: 'The changed parameter was also rejected.' });
+      await expect(failed).toContainText(`HTTP 400: ${unsupportedCap}`);
+      await expect(failed).toContainText(`HTTP 400: ${rejectedRetry}`);
+      await expect(failed).toContainText('请核对供应商地址及模型支持的 API 格式后重试。');
+      expect(requests.slice(4)).toEqual([allowedRequest, { ...allowedRequest, cap: 1 }]);
+      await win.screenshot({ path: info.outputPath(`token-limit-${themeId}.png`), animations: 'disabled' });
     } finally {
       server.closeAllConnections();
       await new Promise<void>(resolve => server.close(() => resolve()));

@@ -1,5 +1,5 @@
 ---
-x-muster-version: 0.1.35
+x-muster-version: 0.1.36
 name: llm
 description: Parameter reference for host.llm.run — model provider configurations (list providers, upsert, set default, test connection with thinking probes). Read this before passing params to any host.llm.run action.
 ---
@@ -39,6 +39,7 @@ host.llm.run({ action, params })
 - `upsertProvider` / `setDefault` are dangerous (confirm dialog); `listProviders` / `testConnection` are read-only probes.
 - `reasoning: true` on a model is the master switch for sending thinking parameters — a thinking model must be marked or no thinking params go out.
 - `modelList: true` confirms model listing. A probe with a model checks a minimal inference payload. Thinking probes check the supplied fields. Instruction roles and tools are verified in a conversation.
+- Chat Completions may switch the budget field once when the endpoint returns HTTP 400 with `unsupported_parameter` for `max_tokens`. A failure after that switch includes the provider diagnostics and a hint to check the model's API format and endpoint.
 - For openai-completions, `compat.supportsDeveloperRole: false` keeps system instructions; `true` allows developer instructions for reasoning models. Custom endpoints, unknown endpoint metadata and unlisted models default to system; verified catalog models keep their declared capabilities. No vendor-specific gateway detection is used. Other protocols ignore this field. The non-sensitive override is returned by `listProviders`.
 - `thinking.thinkingFormat` / `reasoningEffortField` only take effect on the openai-completions protocol; other protocols handle thinking natively.
 - The first provider is selected when none exists. Use `setDefault` to switch the active provider or model.

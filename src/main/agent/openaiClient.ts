@@ -3,21 +3,13 @@ import { usableLlmModelId } from '../../shared/llmModelSelection';
 import { normalizeAnthropicBaseUrl, normalizePiBaseUrl } from '../../shared/piCatalog';
 import { isOfficialDeepSeekEndpoint } from '../../shared/providerModelCatalog';
 import type { LlmApiProtocol, LlmTestResult } from '../../shared/types';
+import { chatCompletionOutputLimit, fetchChatCompletion, isOfficialOpenAiEndpoint, readOpenAiError, redactLlmKey } from './openaiChatCompletions';
 
 /** 设置页「测试连接」的等待上限：够慢网握手，又不至于让按钮转到用户放弃 */
 const LLM_PROBE_TIMEOUT_MS = 12_000;
 
 export const selectProbeModelHint = (): string => t('请先在模型列表中选择或添加一个可用模型，再测试连通性。');
-
-export function redactProbeKey(text: string, key: string): string {
-  return key ? text.replaceAll(key, '••••') : text;
-}
-
-function isModelNotFound(status: number, body: string): boolean {
-  if (status !== 404) return false;
-  try { return JSON.parse(body)?.error?.code === 'model_not_found'; }
-  catch { return false; }
-}
+const retryLimitHint = (): string => t('自动切换输出参数后仍未连通。请核对供应商地址及模型支持的 API 格式后重试。');
 
 /** Test a configured model or use model discovery to check a model-free draft. */
 export async function testLlmConnection(args: {
@@ -29,10 +21,11 @@ export async function testLlmConnection(args: {
   const startedAt = Date.now();
   if (!args.baseUrl.trim()) return { ok: false, error: t('请先填写服务商地址') };
   const model = usableLlmModelId(args.model);
+  const isChatApi = args.api === undefined || args.api === 'openai-completions';
   const isResponsesApi = args.api === 'openai-responses';
   const isAnthropicApi = args.api === 'anthropic-messages';
   const listModels = !model;
-  if (listModels && args.api !== undefined && args.api !== 'openai-completions' && !isResponsesApi) {
+  if (listModels && !isChatApi && !isResponsesApi) {
     return { ok: false, error: selectProbeModelHint() };
   }
   // F-01：非 anthropic 协议复用运行时同款 /v1 归一化——网关 baseUrl 不带 /vN 时
@@ -49,34 +42,44 @@ export async function testLlmConnection(args: {
   const apiKey = args.apiKey.trim();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LLM_PROBE_TIMEOUT_MS);
+  let firstLimitError: string | undefined;
+  const diagnostic = (error: string): string => firstLimitError ? `${firstLimitError}\n${error}` : error;
   try {
     const authHeaders: Record<string, string> = isAnthropicApi
       ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
       : { Authorization: `Bearer ${apiKey}`, 'api-key': apiKey };
-    const init: RequestInit = { redirect: 'manual', signal: controller.signal };
+    const init = { redirect: 'manual' as const, signal: controller.signal };
+    let res: Response;
+    let errorBody: string | undefined;
     if (model) {
-      // Official OpenAI reasoning models require max_completion_tokens.
-      const tokenLimit = base.toLowerCase() === 'https://api.openai.com/v1'
-        ? { max_completion_tokens: 1 } : { max_tokens: 1 };
+      // Use a small limit on verified endpoints. Other compatible gateways choose their own default.
+      const tokenLimit = !isChatApi ? { max_tokens: 1 }
+        : isOfficialOpenAiEndpoint(base) || isOfficialDeepSeekEndpoint(base) ? chatCompletionOutputLimit(base, 1) : {};
       const payload = isResponsesApi
         ? { model, input: 'hi', max_output_tokens: 16 }
         : { model, messages: [{ role: 'user', content: 'hi' }], ...tokenLimit };
-      init.method = 'POST';
-      init.headers = { 'Content-Type': 'application/json', ...authHeaders };
-      init.body = JSON.stringify(payload);
+      const post = { ...init, method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify(payload) };
+      if (isChatApi) {
+        ({ response: res, errorBody } = await fetchChatCompletion(url, post, {
+          limit: 1,
+          onRetry: body => { firstLimitError = `HTTP 400: ${redactLlmKey(body, apiKey).slice(0, 300)}`; }
+        }));
+      } else {
+        res = await fetch(url, post);
+      }
     } else {
-      init.method = 'GET';
-      init.headers = { Accept: 'application/json', ...authHeaders };
+      res = await fetch(url, { ...init, method: 'GET', headers: { Accept: 'application/json', ...authHeaders } });
     }
-    const res = await fetch(url, init);
     const durationMs = Date.now() - startedAt;
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
-      const hint = isModelNotFound(res.status, body)
+      const body = errorBody ?? await res.text().catch(() => '');
+      const hint = res.status === 404 && readOpenAiError(body)?.code === 'model_not_found'
         ? t('供应商不接受该模型。请在模型列表选择或添加可用模型后重试。')
-        : listModels && [404, 405, 501].includes(res.status) ? selectProbeModelHint() : undefined;
-      const error = redactProbeKey(body || res.statusText, apiKey).slice(0, 300);
-      return { ok: false, durationMs, error: `HTTP ${res.status}: ${error}`, hint };
+        : listModels && [404, 405, 501].includes(res.status) ? selectProbeModelHint()
+          : firstLimitError ? retryLimitHint() : undefined;
+      const error = redactLlmKey(body || res.statusText, apiKey).slice(0, 300);
+      return { ok: false, durationMs, error: diagnostic(`HTTP ${res.status}: ${error}`), hint };
     }
     if (listModels) {
       const listing = await res.json().catch(() => null) as { data?: Array<{ id?: unknown } | null> } | null;
@@ -89,11 +92,8 @@ export async function testLlmConnection(args: {
     return { ok: true, durationMs };
   } catch (e) {
     const durationMs = Date.now() - startedAt;
-    return {
-      ok: false,
-      durationMs,
-      error: (e as Error).name === 'AbortError' ? t('连接超时（12秒未响应）') : redactProbeKey((e as Error).message, apiKey)
-    };
+    const error = (e as Error).name === 'AbortError' ? t('连接超时（12秒未响应）') : redactLlmKey((e as Error).message, apiKey);
+    return { ok: false, durationMs, error: diagnostic(error), hint: firstLimitError ? retryLimitHint() : undefined };
   } finally {
     clearTimeout(timer);
   }

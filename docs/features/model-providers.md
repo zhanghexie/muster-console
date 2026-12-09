@@ -87,10 +87,12 @@ pi 目录分支按「id 命中目录 **且** baseUrl 与目录官方端点一致
 
 [首次设置](first-run.md)直达模型服务商设置，在同一页面添加多个模型、测试与保存。设置页用当前草稿，通过 `config:testLlm` 调用 `agent/openaiClient.ts`。`llm.testConnection` 也调用该探针，显式传入的模型优先。两条入口均优先使用本供应商已选中的模型，其次取本供应商首个可用的已配置模型。
 
-- 有模型时发送一个小型推理请求。Anthropic Messages 请求 `{base}/v1/messages`，保留网关前缀和原生鉴权。OpenAI Responses 请求 `{base}/responses`，设置页可从匹配端点的目录模型取得此协议。Chat Completions 请求 `{base}/chat/completions`，用 `normalizePiBaseUrl` 补齐版本路径。OpenAI 官方 Chat Completions 使用 `max_completion_tokens`，其他兼容端点沿用 `max_tokens`。
+- 有模型时发送小型推理请求。Anthropic Messages 请求 `{base}/v1/messages`，保留网关前缀、原生鉴权和必需的 `max_tokens`。OpenAI Responses 请求 `{base}/responses`，保留 `max_output_tokens`，设置页可从匹配端点的目录模型取得此协议。Chat Completions 请求 `{base}/chat/completions`，用 `normalizePiBaseUrl` 补齐版本路径。OpenAI 官方以 `max_completion_tokens` 限制输出，DeepSeek 官方用 `max_tokens`，其他兼容端点的常规探针先只发 `model` 和 `messages`，由端点决定输出预算。
 - 未选模型的新建 OpenAI 兼容配置使用同一端点的 `GET /models`，官方 DeepSeek 使用根路径 `/models`。验证通过时显示「模型列表可访问」，结果只确认列表接口。列表缺失、空列表或无法使用列表探测时，引导到模型列表选择或添加。探针不写入草稿、目录缓存或默认模型。思考差分探针必须有模型，沿用其 completions/responses 请求。
 - `default`、`undefined` 和空白一律不作为探针模型。HTTP 错误保留状态与原始正文的现有 300 字符展示，遮蔽回显的凭据。`404 model_not_found` 同时提示选择或添加有权限的模型。探针沿用 12 秒超时且不跟随重定向。
+- Chat Completions 仅在 HTTP 400、`error.code === "unsupported_parameter"` 且 `error.param === "max_tokens"` 时尝试切换为 `max_completion_tokens`。初次请求已用新字段时无需重试。切换最多一次，两次共用原超时、端点和凭据。日志只记录 HTTP 状态与字段切换动作。切换后仍失败会同时保留两次的错误正文并给出核对地址和 API 格式的指引。`src/main/agent/openaiChatCompletions.ts` 也处理思考差分探针、扩展文本 LLM 和划词工具收到的同形拒绝，保持它们原有的输出预算。
 - `llm.upsertProvider` 新建时允许空模型列表。Core 对话和调度运行时解析跳过历史占位值，无可用模型时本地提示配置。兼容配置镜像只带有效默认模型，扩展文本 LLM 也会在发请求前检查模型 ID。
+- Core GUI 和调度对话由 Pi SDK 依据实际模型的 API 和 `compat.maxTokensField` 序列化输出预算。标准 Chat Completions 用 `max_completion_tokens`，声明旧兼容能力的模型仍用 `max_tokens`，Responses 用 `max_output_tokens`。常规探针省略采样与流式参数。真实模型对 `temperature`、`top_p`、流式用量和工具参数的支持随模型与协议而异，模型列表探测不验证这些能力。[OpenAI 参数兼容说明](https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4)
 
 本地回归见 `test/llm-connection.mjs`、`test/model-provider-catalog-quirks.mjs`、`test/pi-provider-errors.mjs`、`test/unit/model-provider-catalog.spec.tsx` 和 `test/e2e/provider-connection-probe.spec.ts`。官方协议参考 [OpenAI 模型列表](https://developers.openai.com/api/reference/resources/models/methods/list)、[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 与 [DeepSeek 模型列表](https://api-docs.deepseek.com/api/list-models/)。
 

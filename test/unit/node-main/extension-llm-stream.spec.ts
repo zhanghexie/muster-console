@@ -27,6 +27,31 @@ function completion(result: object) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('extension LLM completions', () => {
+  it('uses the current output limit field and omits the sampling default for a known OpenAI reasoning model', async () => {
+    const provider: LlmProviderConfig = {
+      id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture',
+      models: [{ id: 'reasoning-fixture', reasoning: true }]
+    };
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if ('max_tokens' in body || 'temperature' in body) return Response.json({
+        error: { code: 'unsupported_parameter', param: 'max_tokens' }
+      }, { status: 400 });
+      return Response.json({ choices: [{ message: { content: 'ok' } }] });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(llmChat(context(provider).ctx, 'text', messages, { maxTokens: 72 })).resolves.toEqual({ text: 'ok' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      model: 'reasoning-fixture', messages, stream: false, max_completion_tokens: 72
+    });
+
+    const explicit = completion({ choices: [{ message: { content: 'ok' } }] });
+    await llmChat(context(provider).ctx, 'text', messages, { maxTokens: 72, temperature: 0.6 });
+    expect(JSON.parse(String(explicit.mock.calls[0][1]?.body))).toMatchObject({ temperature: 0.6 });
+  });
+
   it('leaves the daily report output budget to the endpoint even when the caller sends no options', async () => {
     const { ctx, record } = context(tokenPlanProvider);
     const fetch = completion({ choices: [{ finish_reason: 'stop', message: { content: '# Work log' } }] });
@@ -103,6 +128,28 @@ describe('extension LLM completions', () => {
 });
 
 describe('extension LLM streaming', () => {
+  it('keeps the limit and streams once after a gateway rejects the legacy field', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      sent.push(body);
+      if ('max_tokens' in body) return Response.json({
+        error: { code: 'unsupported_parameter', param: 'max_tokens' }
+      }, { status: 400 });
+      return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n');
+    });
+    vi.stubGlobal('fetch', fetch);
+    const onDelta = vi.fn();
+
+    await expect(llmChatStream(context().ctx, 'relay', messages, { maxTokens: 72 }, onDelta)).resolves.toEqual({ text: 'ok' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(sent).toEqual([
+      { model: 'fixture', messages, stream: true, temperature: 0.3, max_tokens: 72 },
+      { model: 'fixture', messages, stream: true, temperature: 0.3, max_completion_tokens: 72 }
+    ]);
+    expect(onDelta).toHaveBeenCalledExactlyOnceWith('ok');
+  });
+
   it('parses OpenAI SSE deltas and records one completed call', async () => {
     const chunks = [
       'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n',

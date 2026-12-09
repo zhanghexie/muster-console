@@ -814,6 +814,8 @@ export const en: Record<string, string> = {
   '供应商不接受该模型。请在模型列表选择或添加可用模型后重试。':
     'The provider rejected this model. Select or add an available model in the model list and try again.',
   '供应商未返回可用模型列表。': 'The provider returned no usable models.',
+  '自动切换输出参数后仍未连通。请核对供应商地址及模型支持的 API 格式后重试。':
+    'The connection still failed after switching the output limit field. Check the provider URL and the model’s supported API format, then try again.',
   'API 格式': 'API format',
   'Chat Completions (/v1/chat/completions) - 兼容大部分第三方':
     'Chat Completions (/v1/chat/completions) - works with most third-party providers',

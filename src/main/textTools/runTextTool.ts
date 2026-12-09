@@ -10,6 +10,7 @@ import type {
   TextToolRunResult
 } from '../../shared/types';
 import { resolveLlmConfig } from '../config';
+import { chatCompletionOutputLimit, fetchChatCompletion, redactLlmKey } from '../agent/openaiChatCompletions';
 import { t } from '../../shared/i18n';
 
 const RUN_TIMEOUT_MS = 60_000;
@@ -214,7 +215,7 @@ export async function runTextTool(
       content = parseResponsesOutput((await res.json()) as unknown);
     } else {
       const url = /\/v\d+$/i.test(base) ? `${base}/chat/completions` : `${base}/v1/chat/completions`;
-      const res = await fetch(url, {
+      const { response: res, errorBody } = await fetchChatCompletion(url, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -223,7 +224,7 @@ export async function runTextTool(
             { role: 'system', content: prompt },
             { role: 'user', content: text }
           ],
-          max_tokens: MAX_OUTPUT_TOKENS,
+          ...chatCompletionOutputLimit(base, MAX_OUTPUT_TOKENS),
           // 传 onDelta 即流式：首个 token 一出就往卡片推，不再等全文
           stream: Boolean(onDelta),
           ...(thinkingParams ?? {})
@@ -231,7 +232,7 @@ export async function runTextTool(
         signal: ac.signal
       });
       if (!res.ok) {
-        const body = await res.text().catch(() => '');
+        const body = redactLlmKey(errorBody ?? await res.text().catch(() => ''), key);
         throw new Error(`LLM ${res.status}: ${body.slice(0, 200) || res.statusText}`);
       }
       content =

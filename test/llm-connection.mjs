@@ -16,6 +16,12 @@ const connectionHint = /请先在模型列表中选择或添加一个可用模�
 const modelError = JSON.stringify({
   error: { message: 'The requested model does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' }
 }, null, 2);
+const unsupportedLimit = JSON.stringify({
+  error: { message: 'Use max_completion_tokens instead.', code: 'unsupported_parameter', param: 'max_tokens' }
+});
+const rejectedRetry = JSON.stringify({
+  error: { message: 'The changed parameter was also rejected.', code: 'unsupported_parameter', param: 'max_tokens' }
+});
 const requests = [];
 const server = http.createServer((req, res) => {
   let body = '';
@@ -41,6 +47,15 @@ const server = http.createServer((req, res) => {
       res.writeHead(401).end(`Invalid key ${req.headers['api-key']}`);
       return;
     }
+    if (req.url.startsWith('/token-cap-')) {
+      const modernLimit = payload?.max_completion_tokens;
+      if (req.url.startsWith('/token-cap-unrelated/')) {
+        res.writeHead(400).end(JSON.stringify({ error: { code: 'unsupported_parameter', param: 'temperature' } }));
+        return;
+      }
+      if (modernLimit === undefined) { res.writeHead(400).end(unsupportedLimit); return; }
+      if (req.url.startsWith('/token-cap-failure/')) { res.writeHead(400).end(rejectedRetry); return; }
+    }
     if (req.url.endsWith('/models')) {
       const data = req.url === '/empty/v1/models' ? [] : [{ id: 'fixture-chat' }];
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ data }));
@@ -58,6 +73,35 @@ const server = http.createServer((req, res) => {
 try {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
+  const probe = basePath => testLlmConnection({ baseUrl: origin + basePath, apiKey: 'fixture', model: 'fixture-chat' });
+  const log = console.info;
+  const retryLogs = [];
+  console.info = (...args) => retryLogs.push(args.join(' '));
+  try {
+    let start = requests.length;
+    const recovered = await probe('/token-cap-success');
+    assert.equal(recovered.ok, true, 'a gateway rejecting max_tokens must be retried with the current field');
+    assert.deepEqual(requests.slice(start).map(({ body }) => body), [
+      { model: 'fixture-chat', messages: [{ role: 'user', content: 'hi' }] },
+      { model: 'fixture-chat', messages: [{ role: 'user', content: 'hi' }], max_completion_tokens: 1 }
+    ]);
+
+    start = requests.length;
+    const rejected = await probe('/token-cap-failure');
+    assert.equal(rejected.ok, false);
+    assert.equal(requests.length - start, 2, 'even an identical rejection cannot start a third request');
+    assert.equal(rejected.error, `HTTP 400: ${unsupportedLimit}\nHTTP 400: ${rejectedRetry}`);
+    assert.match(rejected.hint ?? '', /请核对.*API 格式/);
+
+    start = requests.length;
+    assert.equal((await probe('/token-cap-unrelated')).ok, false);
+    assert.equal(requests.length - start, 1);
+    assert.equal(retryLogs.length, 2);
+    assert.ok(retryLogs.every(line => /unsupported_parameter.*max_tokens.*max_completion_tokens/.test(line)));
+  } finally {
+    console.info = log;
+  }
+
   for (const trailing of ['', '///', '/v1', '/v1/']) {
     const result = await testLlmConnection({
       api: 'anthropic-messages',
@@ -91,7 +135,7 @@ try {
     assert.equal(request.headers['x-api-key'], undefined);
     assert.deepEqual(request.body, api === 'openai-responses'
       ? { model: 'fixture-chat', input: 'hi', max_output_tokens: 16 }
-      : { model: 'fixture-chat', messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 });
+      : { model: 'fixture-chat', messages: [{ role: 'user', content: 'hi' }] });
   }
 
   for (const api of [undefined, 'openai-responses']) {
@@ -164,6 +208,13 @@ try {
     providerId: 'draft', model: 'default', thinkingProbe: { effort: 'low' }
   }), connectionHint);
   assert.equal(requests.length, count, '思考探针必须有真实模型');
+  const thinking = await llmHost['llm.testConnection'](context, {
+    baseUrl: `${origin}/token-cap-success/v1`, apiKey: 'fixture', model: 'fixture-chat', thinkingProbe: { effort: 'low' }
+  });
+  assert.equal(thinking.ok, true);
+  assert.deepEqual(requests.slice(count).map(({ body }) => [
+    body.max_tokens, body.max_completion_tokens, body.reasoning_effort
+  ]), [[1024, undefined, 'low'], [undefined, 1024, 'low']]);
 
   // Exact official paths and payloads without any external provider traffic.
   const localhostFetch = globalThis.fetch;
