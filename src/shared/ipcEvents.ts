@@ -100,6 +100,7 @@ export type IpcEventMap = {
   'fs:changed': FsChangedPayload;
   'runtimes:changed': AgentRuntimeEntry[];
   'runtimes:availabilityChanged': Record<string, never>;
+  'runtimes:npmProgress': import('./runtimeNpmTools').RuntimeNpmProgress;
   'extensions:changed': Record<string, never>;
   'extensionCenter:installProgress': import('./extensionCenter').ExtensionCenterInstallSnapshot;
   'workbench:changed': import('./extension').ExtensionNavigationSnapshot;
@@ -231,6 +232,7 @@ export const IPC_EVENT_CHANNELS = [
   'fs:changed',
   'runtimes:changed',
   'runtimes:availabilityChanged',
+  'runtimes:npmProgress',
   'extensions:changed',
   'extensionCenter:installProgress',
   'workbench:changed',

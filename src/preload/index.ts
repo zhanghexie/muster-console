@@ -889,6 +889,10 @@ const api = {
     list: (): Promise<AgentRuntimeEntry[]> => ipcRenderer.invoke('runtimes:list'),
     register: (manifest: import('../shared/types').RegisterRuntimeManifestArgs): Promise<import('../shared/types').RuntimeMutationResult> => ipcRenderer.invoke('runtimes:register', manifest),
     availability: (force?: boolean): Promise<import('../shared/runtimeAvailability').RuntimeAvailabilitySnapshot> => ipcRenderer.invoke('runtimes:availability', force === true),
+    npmStatus: (id: string): Promise<import('../shared/runtimeNpmTools').RuntimeNpmSnapshot> =>
+      ipcRenderer.invoke('runtimes:npmStatus', id),
+    npmApply: (request: import('../shared/runtimeNpmTools').RuntimeNpmRequest): Promise<import('../shared/runtimeNpmTools').RuntimeNpmSnapshot> =>
+      ipcRenderer.invoke('runtimes:npmApply', request),
     get: (id: string): Promise<AgentRuntimeDetail> => ipcRenderer.invoke('runtimes:get', id),
     update: (args: UpdateRuntimeArgs): Promise<RuntimeMutationResult> =>
       ipcRenderer.invoke('runtimes:update', args),

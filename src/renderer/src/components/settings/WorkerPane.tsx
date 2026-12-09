@@ -37,6 +37,7 @@ import { SettingsPathField, canRevealSettingsPath } from './SettingsPathField';
 import { normalizeRuntimeManifest } from '../../../../shared/runtimeManifest';
 import { HarnessCatalogRefresh } from './HarnessCatalogRefresh';
 import { WorkerRoutingPane, type WorkerRoutingDraftController } from './WorkerRoutingPane';
+import { RuntimeNpmTool } from './RuntimeNpmTool';
 type RuntimeDraft = { label: string; extraArgs: string; };
 
 
@@ -302,6 +303,7 @@ export function WorkerPane({
   </SettingRow>;
   const renderProduct = (product: WorkerProduct): React.JSX.Element => {
     const core = product.entry?.id === 'muster-core';
+    const npmPackage = product.entry?.npmPackage ?? product.manifestEntry?.manifest?.npmPackage;
     const modes = <div className="worker-mode-rows">
       {product.runtime ? <SettingRow title={t('工作台聊天')} desc={t('在工作台内查看消息、工具记录与审批')}>
         <Switch label={t('启用 {{name}} 工作台聊天', { name: product.name })} disabled={runtimeBusy}
@@ -327,6 +329,7 @@ export function WorkerPane({
         <a className="worker-attribution" href="https://github.com/earendil-works/pi" target="_blank" rel="noreferrer">{t('Pi 项目及许可')}</a>
       </div> : <WorkerDetailViews requestedView={focusItem === 'worker-claude-gui' && product.key === 'product:claude' ? 'chat' : undefined} views={[
         { id: 'general', label: t('通用'), content: <>
+          {npmPackage ? <RuntimeNpmTool id={product.key} packageName={npmPackage} active={active && selected === product.key}/> : null}
           <SettingsDetailSection title={t('基本信息')}>{modes}
           <SettingRow title={t('账号与配置')} desc={relationship}/>
           {product.runtime && product.terminal ? <p className="worker-scope-note">{t('模型菜单与参数只作用于工作台聊天；终端启动参数只作用于原生终端。')}</p> : null}

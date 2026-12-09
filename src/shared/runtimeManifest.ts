@@ -1,4 +1,5 @@
 import { normalizeHarnessIntegration, type HarnessIntegration } from './harnessIntegration';
+import { isNpmPackageName } from './runtimeNpmTools';
 
 export interface RuntimeManifestChoice {
   value: string;
@@ -25,6 +26,7 @@ export interface RuntimeManifest {
   id: string;
   label: string;
   installUrl?: string;
+  npmPackage?: string;
   terminal?: { command: string; args?: string[] };
   chat?: { transport: 'acp'; command: string; args?: string[]; mcpPermissionMetadata?: AcpMcpPermissionMetadata };
   capabilities?: RuntimeManifestCapabilities;
@@ -57,7 +59,7 @@ function args(value: unknown): string[] {
 }
 
 export function normalizeRuntimeManifest(raw: unknown): RuntimeManifest {
-  const value = fields(raw, ['id', 'label', 'installUrl', 'terminal', 'chat', 'capabilities', 'integrations']);
+  const value = fields(raw, ['id', 'label', 'installUrl', 'npmPackage', 'terminal', 'chat', 'capabilities', 'integrations']);
   if (typeof value.id !== 'string' || !idPattern.test(value.id) || !safeText(value.label)) throw new Error('Invalid Runtime Manifest id or label');
   const terminal = value.terminal === undefined ? undefined : fields(value.terminal, ['command', 'args']);
   const chat = value.chat === undefined ? undefined : fields(value.chat, ['transport', 'command', 'args', 'mcpPermissionMetadata']);
@@ -75,6 +77,8 @@ export function normalizeRuntimeManifest(raw: unknown): RuntimeManifest {
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('Runtime Manifest installation URL must be a public HTTPS link without credentials or parameters');
     installUrl = url.href;
   }
+  const npmPackage = value.npmPackage;
+  if (npmPackage !== undefined && !isNpmPackageName(npmPackage)) throw new Error('Invalid Runtime Manifest npm package name');
   const integrations = normalizeHarnessIntegration(value.integrations);
   if (integrations?.mcp && (!terminal || !['config-file', 'unsupported'].includes(integrations.mcp.strategy) ||
       (integrations.mcp.strategy === 'config-file' && integrations.mcp.dialect))) {
@@ -92,6 +96,7 @@ export function normalizeRuntimeManifest(raw: unknown): RuntimeManifest {
   return {
     id: String(value.id), label: String(value.label).trim(),
     ...(installUrl ? { installUrl } : {}),
+    ...(npmPackage ? { npmPackage } : {}),
     ...(terminal ? { terminal: { command: String(terminal.command), args: args(terminal.args) } } : {}),
     ...(chat ? { chat: { transport: 'acp' as const, command: String(chat.command), args: args(chat.args),
       ...(mcpPermissionMetadata ? { mcpPermissionMetadata } : {}) } } : {}),

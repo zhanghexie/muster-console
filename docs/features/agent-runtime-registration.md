@@ -4,6 +4,8 @@
 
 Runtime Manifest 用一份 JSON 声明原生终端、ACP 聊天或两者。桌面用户可在「设置 → Harness 接入 → 默认与通用」提交 JSON。调度 AI 可调用 `host.runtimes.run({ action: "register", params: { manifest } })` 提交同一格式。确认框展示主进程解析后的绝对程序路径、启动参数及集成配置。有终端入口时标题标注「终端仅启动」。用户确认后立即可选，重启后继续可用。
 
+可选 `npmPackage` 声明入口对应的 npm 包名。包名随 Manifest 展示并经原确认流程保存，注册仍要求已安装的可执行文件。设置页在原 npm prefix 内处理安装与更新。动作与路径检测见 [设置页 npm 工具安装与更新](settings-npm-tools.md)。
+
 内置目录也可随应用分发 Manifest。CodeBuddy Code 的产品、CLI `codebuddy`、聊天 `codebuddy --acp`、终端启动选项和 MCP / Skills 路径全部写在 `src/main/runtime/builtins/registry.json`。现有脚本和特殊协议仍使用各自的内置适配器。CodeBuddy 的程序和登录由本机 CLI 提供，工作台按已有安装发现流程查找程序。
 
 MiniMax Code 在内置目录声明 `minimax-code` ACP 预设和 `minimax-code-cli` 终端。终端使用 Manifest 的 `mcode` 入口，聊天使用 `mcode acp`。两者在设置中显示为同一个产品，可分别启用。预检及两种启动方式共用 `manifestLaunch.ts` 的本机程序发现。安装路径、认证和模型能力见 [MiniMax Code](acp-gui-driver.md#minimax-code)。

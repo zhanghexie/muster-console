@@ -26,6 +26,7 @@ import { getCapabilitiesView } from '../agent/capabilitiesView';
 import { confirmRuntimeRegistration, runtimesHost } from '../capabilities/hosts/runtimes';
 import { preflightAllRuntimes, preflightRuntime } from '../runtime/preflight';
 import { invalidateRuntimeAvailability, readRuntimeAvailability } from '../runtime/availability';
+import { registerRuntimeNpmIpc } from './runtimeNpmTools';
 import {
   ensureMetaAgentScaffold,
   patchWorkspaceFile,
@@ -193,6 +194,7 @@ export function registerWorkspaceIpc(
   handle('capabilities:get', () => getCapabilitiesView(ctx));
 
   // ---------- Agent Runtime 注册表（与 Catalog runtimes.* 同一 RuntimeHost）----------
+  registerRuntimeNpmIpc(ctx);
   handle('runtimes:list', () => ctx.runtimes.list());
   handle('runtimes:register', async (_e, raw: RegisterRuntimeManifestArgs) => {
     try {
