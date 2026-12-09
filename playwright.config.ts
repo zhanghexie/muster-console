@@ -5,6 +5,12 @@ import { testDeadline } from './test/helpers/resources.mjs';
 import { E2E_RUN_ID_PATTERN, e2eOutputDir } from './test/helpers/e2e-artifacts';
 import { randomUUID } from 'node:crypto';
 
+// 宿主 shell（IDE / 代理 runner）导出 ELECTRON_RUN_AS_NODE=1 时，Playwright worker 与
+// Electron 子进程都会继承它：Electron 二进制退化为 Node，拒绝 Playwright 注入的
+// `--inspect=0 --remote-debugging-port=0`，所有启动报 "Process failed to launch!"。
+// 直接 `npx playwright test` 绕过 scripts/test-e2e.mjs 时也要就地清掉。
+delete process.env.ELECTRON_RUN_AS_NODE;
+
 acquireTestLease(__dirname);
 // Explicit full runs may extend the ceiling; the default entry keeps 175s.
 const e2eBudgetMs = Number(process.env.MUSTER_E2E_GLOBAL_TIMEOUT_MS) || 175_000;
