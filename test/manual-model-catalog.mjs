@@ -3,15 +3,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'manual-model-catalog-'));
+const root = process.cwd();
+const tmp = createFixtureDirectory(root, 'manual-model-catalog-');
 try {
-  const compile = createSharedCompiler(process.cwd(), path.join(tmp, 'compiled'));
+  const compile = createSharedCompiler(root, path.join(tmp, 'compiled'));
   const load = entry => import(pathToFileURL(compile(entry)).href);
   const acpEntry = 'main/agentSession/drivers/acp/models.ts';
   compile(acpEntry);
-  fs.writeFileSync(compile('main/agentSession/drivers/acp/agents.ts'), `
+  // 只替换预设与启动命令，其余导出转发真实模块，避免源码新增导出时夹具链接失败。
+  const realAgents = compile('main/agentSession/drivers/acp/agents.ts');
+  fs.copyFileSync(realAgents, path.join(path.dirname(realAgents), 'agents.real.mjs'));
+  fs.writeFileSync(realAgents, `
+    export * from './agents.real.mjs';
     export function getAcpPresets() { return [{ id: 'fixture' }, { id: 'qwen' }]; }
     export function resolveAcpLaunch() { return { command: 'fixture', args: [] }; }
   `);

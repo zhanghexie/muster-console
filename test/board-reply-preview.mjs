@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 import ts from 'typescript';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'board-reply-preview-'));
+const tmp = createFixtureDirectory(root, 'board-reply-preview-');
 try {
   const compile = createSharedCompiler(root, tmp);
   const load = async p => import(pathToFileURL(compile(p)).href);
@@ -63,7 +62,7 @@ try {
   assert.equal(broadcasts, 2);
   console.log('board reply metadata projection ok');
 } finally {
-  const resolved = fs.realpathSync(tmp), parent = fs.realpathSync(os.tmpdir());
+  const resolved = fs.realpathSync(tmp), parent = fs.realpathSync(path.join(root, '.tmp'));
   assert.equal(path.dirname(resolved), parent);
   assert.ok(path.basename(resolved).startsWith('board-reply-preview-'));
   fs.rmSync(resolved, { recursive: true, force: true });

@@ -1,19 +1,25 @@
 /** Actual runTurn holds all roots before recall awaits and cleans up a failed recall. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'scheduler-turn-'));
+const temp = createFixtureDirectory(repo, 'scheduler-turn-');
 const compiled = path.join(temp, 'compiled');
 const compile = createSharedCompiler(repo, compiled);
 const entry = compile('main/agent/orchestrator/turnExecution.ts');
 const boundary = (rel, code) => fs.writeFileSync(path.join(compiled, rel), code);
+/** 只覆盖测试控制的入口，其余导出转发真实模块：源码里的值/类型导入都要能在链接期解析。 */
+const boundaryFromReal = (rel, code) => {
+  const real = compile(rel.replace(/\.mjs$/, '.ts'));
+  const copy = path.join(path.dirname(real), `${path.basename(real, '.mjs')}.real.mjs`);
+  fs.copyFileSync(real, copy);
+  boundary(rel, `export * from './${path.basename(copy)}';\n${code}`);
+};
 boundary('main/agent/providers/piProvider.mjs', 'export const abortPiTurn = () => {}; export const disposePiSessionResources = async () => {}; export const runPiProvider = args => globalThis.__schedulerFixtureRun(args);');
-boundary('main/agent/providers/modeExtension.mjs', 'export const getModeController = () => globalThis.__schedulerFixtureMode;');
+boundaryFromReal('main/agent/providers/modeExtension.mjs', 'export const getModeController = () => globalThis.__schedulerFixtureMode;');
 boundary('main/agent/orchestrator/planModes.mjs', 'export const bindModeController = () => {}; export const updatePlanCard = () => {};');
 boundary('main/agent/orchestrator/turnGate.mjs', 'export const releaseTurnGate = () => {};');
 boundary('main/agent/orchestrator/memoryInjection.mjs', 'export const composeReadPathTurnText = (...args) => globalThis.__schedulerFixtureRecall(...args);');
@@ -21,7 +27,7 @@ boundary('main/turnChanges/runtime.mjs', 'export const turnChanges = () => ({ be
 // 桶生命周期的附件清理是外部边界；本夹具不启动 Electron 或附件 Worker。
 const { app } = await import(pathToFileURL(path.join(compiled, 'node_modules/electron/index.cjs')).href);
 app.getPath = () => temp;
-boundary('main/attachments/service.mjs', 'export const clearAttachments = () => {};');
+boundaryFromReal('main/attachments/service.mjs', 'export const clearAttachments = () => {};');
 const { startTurn, retry, recallAborted } = await import(pathToFileURL(entry).href);
 const { ensureBucket } = await import(pathToFileURL(compile('main/agent/orchestrator/buckets.ts')).href);
 const { workspaceRootUsesFor } = await import(pathToFileURL(compile('main/workspaceRootUses.ts')).href);
@@ -52,8 +58,11 @@ try {
   assert.equal(bucket.busy, true);
   assert.deepEqual(workspaceRootUsesFor(config).list('ws').map(use => use.rootId).sort(), ['a', 'b'], 'registered synchronously before recall');
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(bucket.display.at(-1).turnChanges?.state, 'collecting', 'the live dispatch message must own its tracker before recall/provider work');
-  assert.ok(events.some(e => e.name === 'agent:message' && e.turnChanges?.state === 'collecting'), 'publish collecting metadata so collision updates can match the dispatch message');
+  // b25fea0b 已把改动审阅从调度器移到会话宿主：调度器只发布派发消息，不再挂 turnChanges。
+  const dispatch = bucket.display.at(-1);
+  assert.equal(bucket.streamingAssistant, dispatch, 'the live dispatch message is owned by the bucket before recall/provider work');
+  assert.equal(dispatch.turnChanges, undefined, 'scheduler dispatch no longer publishes turn-change review metadata');
+  assert.ok(events.some(e => e.name === 'agent:message' && e.id === dispatch.id), 'publish the dispatch message before recall/provider work');
   rejectRecall(new Error('fixture recall failed'));
   await failedTurn;
   assert.equal(bucket.busy, false, 'recall rejection is inside the turn cleanup');

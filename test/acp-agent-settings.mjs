@@ -2,12 +2,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-agent-settings-'));
+const tmp = createFixtureDirectory(root, 'acp-agent-settings-');
 const compiler = createSharedCompiler(root, path.join(tmp, 'compiled'));
 const load = rel => import(pathToFileURL(compiler(rel)));
 try {
@@ -61,7 +60,7 @@ try {
   console.log('acp-agent-settings: normalization, live cached selection, preflight isolation and connect guard passed');
 } finally {
   const resolved = path.resolve(tmp);
-  assert.equal(path.dirname(resolved), path.resolve(os.tmpdir()));
+  assert.equal(path.dirname(resolved), path.join(root, '.tmp'));
   assert.ok(path.basename(resolved).startsWith('acp-agent-settings-'));
   fs.rmSync(resolved, { recursive: true, force: true });
 }

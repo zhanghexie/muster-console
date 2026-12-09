@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-quota-'));
+const temp = createFixtureDirectory(root, 'harness-quota-');
 try {
   const compile = createSharedCompiler(root, temp);
   const { decodeCodexQuota, decodeClaudeQuota, decodeCoreQuota, coreQuotaEndpoint } =

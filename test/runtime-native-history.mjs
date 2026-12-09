@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'runtime-native-history-')));
+const temp = fs.realpathSync(createFixtureDirectory(repo, 'runtime-native-history-'));
 const compile = createSharedCompiler(repo, path.join(temp, 'compiled'));
 const { probeOpenCodeHistory, updateOpenCodeHistory } =
   await import(pathToFileURL(compile('main/agentSession/drivers/acp/opencodeHistory.ts')).href);
