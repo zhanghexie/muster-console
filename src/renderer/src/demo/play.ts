@@ -67,6 +67,13 @@ async function play() {
   }
   function onKey(e: KeyboardEvent) {
     if (e.repeat || !['Space', 'Home'].includes(e.code)) return;
+    // 回放 iframe 里是真实 DOM：输入框内的 Space/Home 保持原生输入语义，
+    // 输入法合成中也不接管。不能用 instanceof HTMLElement：iframe 事件
+    // 的目标来自另一个 realm，构造器与播放器页面不同。
+    const target = e.target as { tagName?: string; isContentEditable?: boolean } | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' ||
+      target.tagName === 'SELECT' || target.isContentEditable)) return;
+    if (e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     if (e.code === 'Home' || ended) {
       // Start each take with a clean DOM mirror, including after the final snapshot.

@@ -138,18 +138,24 @@ test('已有项目 → 调度建 Worker → 离线回放 → 还原基准 → �
     expect(recorded).toMatch(/\d{8}T\d{9}Z-/);
     const viewer = await launch('--demo-run', '--replay');
     const reconstruction = viewer.frameLocator('.replayer-wrapper > iframe');
+    // 先证明暂停真的生效：录制约 0.8s 打开调度面板、约 1.8s 出现回复。
+    // 在回复前按 Space 暂停并等 1.5s；若 iframe 键盘监听失效（bindKeys
+    // 被还原），回放会继续，1.5s 内就出现会话行，下面的 toHaveCount(0) 转红。
+    await expect(reconstruction.locator('.agent-float-panel.is-open')).toBeVisible({ timeout: 15000 });
+    // 在回放 iframe 内部真实按键（Locator.press 聚焦帧内 body）：父窗口监听
+    // 收不到 iframe 内的按键，只能靠 iframe 上的同源监听，还原 bindKeys 即转红。
+    await reconstruction.locator('body').press('Space');
+    await viewer.waitForTimeout(1500);
+    await expect(reconstruction.locator('.session-item').filter({ hasText: name })).toHaveCount(0);
+    await reconstruction.locator('body').press('Space');
     await expect(reconstruction.getByText(reply, { exact: true }).last()).toBeVisible({ timeout: 22000 });
     // 回放同样沿用正文投影，不出现工具折叠卡；工具调用的可见结果是暂停后
     // 会话行里的「片头校对」（记录时由 host_sessions_create 创建）。
     await expect(reconstruction.locator('.chat-msg.is-scheduler-reply', { hasText: reply })).toBeVisible();
-    // 暂停在回复场景：此时回放界面的键盘处理必须先于后续断言生效（iframe 持有
-    // 焦点时 Space/Home 也要可用，见 play.ts 的同源 iframe 监听）。
-    await viewer.keyboard.press('Space');
     expect(await viewer.evaluate(() => typeof window.api)).toBe('undefined');
     expect(await viewer.locator('.replayer-wrapper > iframe').getAttribute('sandbox')).not.toContain('allow-scripts');
     expect(requests).toBe(before);
     await viewer.screenshot({ path: info.outputPath('02-replay.png') });
-    await viewer.keyboard.press('Space');
     await expect(reconstruction.locator('.session-item').filter({ hasText: name }).first()).toBeVisible({ timeout: 20000 });
     await expect(reconstruction.locator('.session-item.active').filter({ hasText: child.name }).first()).toBeVisible({ timeout: 20000 });
     await expect(reconstruction.locator('.agent-chat-view.is-shown').getByText(childReply, { exact: true }).last()).toBeVisible();
