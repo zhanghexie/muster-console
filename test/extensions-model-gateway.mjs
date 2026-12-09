@@ -77,11 +77,13 @@ try {
   const responsesGateway = new ExtensionModelGateway({ get: () => ({ llm: { activeProviderId: 'azure', activeModelId: 'gpt-x', providers: [{ id: 'azure', name: 'Azure', baseUrl, apiKey: 'secret', api: 'openai-responses', models: [{ id: 'gpt-x', modalities: ['text'] }] }] } }) }, media);
   assert.equal((await responsesGateway.invoke('ws:desk', { modality: 'text', prompt: 'hi' })).text, 'responses 文本');
   assert.deepEqual(textRequests.at(-1), { url: '/v1/responses', body: { model: 'gpt-x', input: [{ role: 'user', content: 'hi' }], stream: false } });
-  // B：Azure 直连归入 responses 分支；两种鉴权头同时在，普通 completions 不多发 api-key。
+  assert.equal(textHeaders.at(-1).authorization, 'Bearer secret', '普通 responses 仍带 Bearer');
+  assert.equal(textHeaders.at(-1).apiKey, 'secret', '普通 responses 保持既有 api-key');
+  // B：Azure 直连归入 responses 分支；Azure 只发 api-key、跳过 Bearer，普通 completions 不多发 api-key。
   const azureGateway = new ExtensionModelGateway({ get: () => ({ llm: { activeProviderId: 'azure', activeModelId: 'gpt-x', providers: [{ id: 'azure', name: 'Azure', baseUrl, apiKey: 'secret', api: 'azure-openai-responses', models: [{ id: 'gpt-x', modalities: ['text'] }] }] } }) }, media);
   assert.equal((await azureGateway.invoke('ws:desk', { modality: 'text', prompt: 'hi' })).text, 'responses 文本');
   assert.equal(textHeaders.at(-1).url, '/v1/responses', 'Azure 直连必须发 /responses');
-  assert.equal(textHeaders.at(-1).authorization, 'Bearer secret');
+  assert.equal(textHeaders.at(-1).authorization, undefined, 'Azure 只发 api-key，跳过 Bearer（双凭据头可能被判非法）');
   assert.equal(textHeaders.at(-1).apiKey, 'secret', 'Azure 必须带 api-key');
   assert.equal(textHeaders[0].apiKey, undefined, '普通 completions 不得多发 api-key');
   const nativeGateway = new ExtensionModelGateway({ get: () => ({ llm: { activeProviderId: 'claude', activeModelId: 'claude', providers: [{ id: 'claude', name: 'Claude', baseUrl, apiKey: 'secret', api: 'anthropic-messages', models: [{ id: 'claude', modalities: ['text'] }] }] } }) }, media);

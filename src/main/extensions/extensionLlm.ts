@@ -8,7 +8,7 @@ import { bundledCoreReasoningCatalog, coreReasoningMatchesEndpoint, findCoreReas
 import { chatCompletionOutputLimit, fetchChatCompletion, isOfficialOpenAiEndpoint, redactLlmKey } from '../agent/openaiChatCompletions';
 import { getPiCatalogModel } from '../agent/piConfigSync';
 import { applyCoreReasoning } from '../agent/piReasoning';
-import { providerSessionHeaders } from '../agent/providerSessionHeaders';
+import { mergeProviderSessionHeaders } from '../agent/providerSessionHeaders';
 
 const LLM_PER_EXT_CONCURRENCY = 2;
 const llmInFlight = new Map<string, number>();
@@ -202,13 +202,12 @@ export async function llmChat(
       const res = await fetch(`${base}/responses`, {
         method: 'POST',
         signal: controller.signal,
-        headers: {
+        // 已带同名头时原样保留（将来调用方带真实 sessionId 不被合成 id 覆盖），其它域不加
+        headers: mergeProviderSessionHeaders({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${openai.apiKey}`,
-          'api-key': openai.apiKey,
-          // opencode.ai 系缺 `x-opencode-session` 会被 400 MissingSessionID，其它域不加
-          ...providerSessionHeaders(openai.baseUrl)
-        },
+          'api-key': openai.apiKey
+        }, openai.baseUrl),
         body: JSON.stringify({ model: openai.model, input: v.messages, stream: false,
           ...(v.maxTokens === undefined ? {} : { max_output_tokens: v.maxTokens }),
           ...(effort ? { reasoning: { effort } } : {}) })
@@ -227,11 +226,10 @@ export async function llmChat(
       const { response: res, errorBody } = await fetchChatCompletion(`${base}/chat/completions`, {
         method: 'POST',
         signal: controller.signal,
-        headers: {
+        headers: mergeProviderSessionHeaders({
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${openai.apiKey}`,
-          ...providerSessionHeaders(openai.baseUrl)
-        },
+          Authorization: `Bearer ${openai.apiKey}`
+        }, openai.baseUrl),
         body: completionBody(ctx, config, v, false)
       });
       if (!res.ok) {
@@ -323,11 +321,10 @@ export async function llmChatStream(
   try {
     const { response: res, errorBody } = await fetchChatCompletion(openai.baseUrl.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST', signal: controller.signal,
-      headers: {
+      headers: mergeProviderSessionHeaders({
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${openai.apiKey}`,
-        ...providerSessionHeaders(openai.baseUrl)
-      },
+        Authorization: `Bearer ${openai.apiKey}`
+      }, openai.baseUrl),
       body: completionBody(ctx, config, v, true)
     });
     if (!res.ok) {
