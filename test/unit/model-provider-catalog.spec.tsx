@@ -100,6 +100,71 @@ async function openAddMenu(): Promise<HTMLElement> {
   return await waitFor(() => document.querySelector('.llm-add-menu-panel') as HTMLElement);
 }
 
+describe('模型服务商 · 连通性探测', () => {
+  it('uses the selected model even if it is not the first configured model', async () => {
+    const { cfg, patches } = makeCfg({ activeModelId: 'deepseek-flash' });
+    cfg.llm!.providers[0]!.models.push({ id: 'deepseek-flash' });
+    currentApiMock().override('config.testLlm', async () => ({ ok: true, durationMs: 12 }));
+    renderPane(cfg, patches);
+
+    await userEvent.click(screen.getByRole('button', { name: '测试连通性' }));
+
+    expect(currentApiMock().mockOf('config.testLlm').mock.calls[0]?.[0].model).toBe('deepseek-flash');
+    expect((await screen.findByRole('status')).textContent).toContain('连通测试成功');
+  });
+
+  it('shows a successful model-list probe without claiming inference succeeded', async () => {
+    const { cfg, patches } = makeCfg({ activeModelId: '' });
+    cfg.llm!.providers[0]!.models = [];
+    currentApiMock().override('config.testLlm', async () => ({ ok: true, durationMs: 12, modelList: true }));
+    renderPane(cfg, patches);
+
+    await userEvent.click(screen.getByRole('button', { name: '测试连通性' }));
+
+    expect(currentApiMock().mockOf('config.testLlm').mock.calls[0]?.[0].model).toBeUndefined();
+    expect((await screen.findByRole('status')).textContent).toContain('模型列表可访问');
+  });
+
+  it('uses Responses for a selected Responses model at its catalog endpoint', async () => {
+    const model = { id: 'responses-model', api: 'openai-responses' };
+    const provider = {
+      id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture', models: [model]
+    };
+    const view: PiCatalogView = { providers: [{ ...provider, authMethods: ['apiKey'] }] };
+    const { cfg, patches } = makeCfg({ providers: [provider], activeProviderId: provider.id, activeModelId: model.id });
+    currentApiMock().override('config.piCatalog', async () => view);
+    currentApiMock().override('config.testLlm', async () => ({ ok: true, durationMs: 12 }));
+    renderPane(cfg, patches);
+    await waitFor(() => expect(screen.getByRole('region', { name: 'OpenAI' }).hasAttribute('data-catalog')).toBe(true));
+
+    await userEvent.click(screen.getByRole('button', { name: '测试连通性' }));
+
+    const request = currentApiMock().mockOf('config.testLlm').mock.calls[0]?.[0];
+    expect(request.model).toBe(model.id);
+    expect(request.api).toBe('openai-responses');
+  });
+
+  it('shows recovery guidance and the provider JSON together, then clears the tip on retry', async () => {
+    const { cfg, patches } = makeCfg();
+    const detail = 'HTTP 404: {\n  "error": {"code":"model_not_found","message":"Access denied"}\n}';
+    const hint = '供应商不接受该模型。请在模型列表选择或添加可用模型后重试。';
+    const probe = vi.fn()
+      .mockResolvedValueOnce({ ok: false, error: detail, hint })
+      .mockResolvedValueOnce({ ok: true, durationMs: 12 });
+    currentApiMock().override('config.testLlm', probe);
+    renderPane(cfg, patches);
+    const button = screen.getByRole('button', { name: '测试连通性' });
+
+    await userEvent.click(button);
+    await waitFor(() => expect(getTipSnapshot()?.text).toContain(detail));
+    expect(getTipSnapshot()?.text).toContain(hint);
+
+    await userEvent.click(button);
+    expect((await screen.findByRole('status')).textContent).toContain('连通测试成功');
+    expect(getTipSnapshot()).toBeNull();
+  });
+});
+
 describe('模型服务商 · pi 目录驱动', () => {
   const tokenPlan = {
     id: 'qwen-token-plan-cn', name: 'Qwen Token Plan CN', apiKey: 'fixture-key',

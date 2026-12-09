@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { t } from '../../shared/i18n';
 import { normalizePiBaseUrl } from '../../shared/piCatalog';
-import { parseProviderReasoningEffort, type ProviderModelCatalogRequest, type ProviderModelCatalogSnapshot } from '../../shared/providerModelCatalog';
+import { isOfficialDeepSeekEndpoint, parseProviderReasoningEffort, type ProviderModelCatalogRequest, type ProviderModelCatalogSnapshot } from '../../shared/providerModelCatalog';
 import { writeJsonAtomicSync } from '../atomicJson';
 import { userDataStorage } from '../runtimeKernel/storageRootResolver';
 import { readCatalogBody, readCatalogText } from './coreReasoningCatalog';
@@ -26,7 +26,7 @@ function endpoint(args: ProviderModelCatalogRequest): { url: URL; headers: Recor
   const anthropic = api === 'anthropic-messages';
   // DeepSeek's official model discovery endpoint is rooted at `/models`, while
   // its OpenAI-compatible inference endpoints use `/v1/...`.
-  const officialDeepSeek = /^https:\/\/api\.deepseek\.com(?:\/v\d+)?$/i.test(base);
+  const officialDeepSeek = isOfficialDeepSeekEndpoint(base);
   if (!['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'mistral-conversations'].includes(api)) {
     throw new Error(t('此协议暂不支持刷新模型目录，请手动添加模型。'));
   }

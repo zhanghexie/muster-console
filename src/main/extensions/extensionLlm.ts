@@ -3,6 +3,7 @@ import type { AppConfig } from '../../shared/types';
 import { validateLlmChatRequest, type LlmChatValidation } from '../../shared/extensions';
 import { errorMessage } from '../../shared/errors';
 import { t } from '../../shared/i18n';
+import { usableLlmModelId } from '../../shared/llmModelSelection';
 import { bundledCoreReasoningCatalog, coreReasoningMatchesEndpoint, findCoreReasoning, findPublishedReasoning } from '../agent/coreReasoningCatalog';
 import { applyCoreReasoning } from '../agent/piReasoning';
 
@@ -121,6 +122,11 @@ export async function llmChat(
     remember(false, { error });
     throw new Error(error);
   }
+  if (!usableLlmModelId(openai.model)) {
+    const error = t('请先在模型设置中配置可用的文本模型');
+    remember(false, { error });
+    throw new Error(error);
+  }
   const running = llmInFlight.get(concurrencyKey) ?? 0;
   if (running >= LLM_PER_EXT_CONCURRENCY) {
     const error = t('LLM 请求过于频繁（每面板最多 2 个在途）');
@@ -201,6 +207,11 @@ export async function llmChatStream(
   };
   if (!openai.apiKey?.trim() || !openai.baseUrl?.trim()) {
     const error = t('宿主未配置 LLM（设置中填写 OpenAI 兼容 baseUrl/apiKey）'); remember(false, { error }); throw new Error(error);
+  }
+  if (!usableLlmModelId(openai.model)) {
+    const error = t('请先在模型设置中配置可用的文本模型');
+    remember(false, { error });
+    throw new Error(error);
   }
   const running = llmInFlight.get(concurrencyKey) ?? 0;
   if (running >= LLM_PER_EXT_CONCURRENCY) {

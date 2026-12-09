@@ -20,6 +20,7 @@ import type {
   LlmThinkingFormat
 } from '../../../../shared/types';
 import { LLM_THINKING_FORMATS } from '../../../../shared/types';
+import { configuredLlmModel } from '../../../../shared/llmModelSelection';
 import type { PiCatalogModel } from '../../../../shared/piCatalog';
 import { indexModelInputSpecifications, normalizePiBaseUrl, piAccountEndpoint, piProviderPresetId, resolveCoreModelInput } from '../../../../shared/piCatalog';
 import { CustomSelect } from '../CustomSelect';
@@ -472,8 +473,7 @@ export function ModelProviderPane({
     const nextLlm = updater(structuredClone(currentLlm));
     const activeP =
       nextLlm.providers.find((p) => p.id === nextLlm.activeProviderId) || nextLlm.providers[0];
-    const activeM =
-      activeP?.models.find((m) => m.id === nextLlm.activeModelId) || activeP?.models[0];
+    const activeM = activeP && configuredLlmModel(activeP, nextLlm.activeModelId);
     nextLlm.activeProviderId = activeP?.id ?? '';
     nextLlm.activeModelId = activeM?.id ?? '';
     set({
@@ -541,21 +541,29 @@ export function ModelProviderPane({
     if (setupGuide) setGuideStep(CONNECTION_STEP);
   };
 
+  const connectionErrorMessage = (result: LlmTestResult): string => {
+    const message = t('✖ 连通失败: {{error}}', { error: result.error });
+    return result.hint ? `${message}\n${result.hint}` : message;
+  };
+
   const handleTestProvider = async (provider: LlmProviderConfig): Promise<void> => {
     const previous = testStates[provider.id]?.result;
     const currentTip = getTipSnapshot();
-    if (previous?.ok === false && currentTip?.text === t('✖ 连通失败: {{error}}', { error: previous.error })) dismissTip(currentTip.id);
+    if (previous?.ok === false && currentTip?.text === connectionErrorMessage(previous)) dismissTip(currentTip.id);
     setTestStates((prev) => ({ ...prev, [provider.id]: { testing: true } }));
     const redactKey = (message: string): string => {
       const key = provider.apiKey.trim();
       return key ? message.replaceAll(key, '••••') : message;
     };
     try {
+      const model = configuredLlmModel(provider, currentLlm.activeProviderId === provider.id ? currentLlm.activeModelId : undefined);
+      const catalogApi = !provider.api && model && isCatalogProvider(provider)
+        ? catalogModelOf(provider.id, model.id)?.api : undefined;
       const res = await window.api.config.testLlm({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
-        model: provider.models[0]?.id,
-        api: provider.api
+        model: model?.id,
+        api: catalogApi === 'openai-responses' ? catalogApi : provider.api
       });
       const result = res.ok ? res : { ...res, error: redactKey(res.error ?? '') };
       setTestStates((prev) => ({ ...prev, [provider.id]: { testing: false, result } }));
@@ -1053,8 +1061,10 @@ export function ModelProviderPane({
                       </button>
                       </div>
                       {testState?.result && (testState.result.ok ? (
-                        <p className="llm-connection-result is-ok" role="status">{t('✔ 连通测试成功 ({{durationMs}}ms)', { durationMs: testState.result.durationMs })}</p>
-                      ) : <ErrorTip message={t('✖ 连通失败: {{error}}', { error: testState.result.error })} />)}
+                        <p className="llm-connection-result is-ok" role="status">{testState.result.modelList
+                          ? t('✔ 模型列表可访问 ({{durationMs}}ms)', { durationMs: testState.result.durationMs })
+                          : t('✔ 连通测试成功 ({{durationMs}}ms)', { durationMs: testState.result.durationMs })}</p>
+                      ) : <ErrorTip message={connectionErrorMessage(testState.result)} />)}
                     </FieldRow>
 
                     {!isCatalog && (

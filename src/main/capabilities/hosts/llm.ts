@@ -1,6 +1,7 @@
 import type { AppContext } from '../../context';
 import { mergeModelAttachmentPolicy } from '../../../shared/attachmentPolicy';
 import { t } from '../../../shared/i18n';
+import { configuredLlmModel, usableLlmModelId } from '../../../shared/llmModelSelection';
 import {
   LLM_THINKING_FORMATS,
   GUI_THINKING_LEVELS,
@@ -10,7 +11,7 @@ import {
   type LlmProviderConfig,
   type LlmThinkingFormat
 } from '../../../shared/types';
-import { testLlmConnection } from '../../agent/openaiClient';
+import { redactProbeKey, selectProbeModelHint, testLlmConnection } from '../../agent/openaiClient';
 import { computeLlmQuota, normalizeQuotaWindowMs, type QuotaSample } from '../../../shared/llmQuota';
 
 const API_KEY_MASK = '***configured***';
@@ -154,7 +155,7 @@ function upsertProviderInto(
   if (Array.isArray(args.models)) {
     const list = (args.models as Array<Record<string, unknown>>)
       .map((m): LlmProviderConfig['models'][number] | null => {
-        const mid = typeof m?.id === 'string' ? m.id.trim() : '';
+        const mid = usableLlmModelId(m?.id);
         if (!mid) return null;
         const old = cur?.models.find(model => model.id === mid);
         return {
@@ -173,7 +174,6 @@ function upsertProviderInto(
       .filter((m): m is LlmProviderConfig['models'][number] => m !== null);
     if (list.length > 0) models = list;
   }
-  if (models.length === 0) models = [{ id: 'default', name: 'default' }];
 
   const thinking = mergeThinking(cur?.thinking, args.thinking as Record<string, unknown> | undefined);
   let compat = cur?.compat;
@@ -231,7 +231,7 @@ export const llmHost = {
     if (!llm.activeProviderId) {
       // 无任何激活项时首个入库的服务商自动成为激活项，否则保持不动
       llm.activeProviderId = provider.id;
-      llm.activeModelId = llm.activeModelId || provider.models[0]?.id || 'default';
+      llm.activeModelId = configuredLlmModel(provider)?.id ?? '';
     }
     // 总闸告警：思考分支在 pi-ai 侧挂在 model.reasoning 上，没标记就整段静默跳过
     const warnings: string[] = [];
@@ -263,8 +263,9 @@ export const llmHost = {
     const provider = llm.providers.find((p) => p.id === providerId);
     if (!provider) throw new Error(t('服务商不存在') + `: ${providerId}`);
     if (provider.enabled === false) throw new Error(t('服务商已禁用，请先在设置里启用') + `: ${providerId}`);
-    const nextModel = modelId || provider.models[0]?.id || 'default';
-    if (!provider.models.some((m) => m.id === nextModel)) {
+    const nextModel = modelId || configuredLlmModel(provider)?.id;
+    if (!nextModel) throw new Error(t('请先在模型设置中配置可用的文本模型'));
+    if (!usableLlmModelId(nextModel) || !provider.models.some((m) => m.id === nextModel)) {
       throw new Error(`${t('该服务商没有此模型')}: ${nextModel}`);
     }
     llm.activeProviderId = providerId;
@@ -295,18 +296,20 @@ export const llmHost = {
     let baseUrl = typeof args?.baseUrl === 'string' ? args.baseUrl.trim() : '';
     let apiKey = typeof args?.apiKey === 'string' ? args.apiKey.trim() : '';
     let api = typeof args?.api === 'string' ? args.api.trim() : '';
-    let model = typeof args?.model === 'string' ? args.model.trim() : '';
+    let model = usableLlmModelId(args?.model);
     if (providerId) {
-      const provider = ctx.config.get().llm?.providers.find((p) => p.id === providerId);
+      const llm = ctx.config.get().llm;
+      const provider = llm?.providers.find((p) => p.id === providerId);
       if (!provider) throw new Error(t('服务商不存在') + `: ${providerId}`);
       baseUrl = baseUrl || provider.baseUrl;
       if (!apiKey || apiKey === API_KEY_MASK) apiKey = provider.apiKey;
       api = api || provider.api || 'openai-completions';
-      model = model || ctx.config.get().llm?.activeModelId || provider.models[0]?.id || 'default';
+      model ??= configuredLlmModel(provider, llm?.activeProviderId === providerId ? llm.activeModelId : undefined)?.id;
     } else if (!baseUrl) {
       throw new Error(t('需要 providerId 或 baseUrl'));
     }
     if (args?.thinkingProbe && typeof args.thinkingProbe === 'object') {
+      if (!model) throw new Error(selectProbeModelHint());
       return probeThinking(baseUrl, apiKey, api || 'openai-completions', model, args.thinkingProbe);
     }
     return testLlmConnection({
@@ -357,7 +360,6 @@ async function probeThinking(
   model: string,
   probe: { effort?: string; thinking?: string; prompt?: string }
 ): Promise<Record<string, unknown>> {
-  if (!model) throw new Error(t('需要 providerId 或 baseUrl'));
   const responsesStyle = api === 'openai-responses' || api === 'azure-openai-responses';
   if (api !== 'openai-completions' && !responsesStyle) {
     throw new Error(t('思考探针仅支持 openai-completions / openai-responses 协议'));
@@ -388,7 +390,7 @@ async function probeThinking(
     });
     const text = await res.text();
     if (!res.ok) {
-      return { ok: false, status: res.status, ...(text ? { error: text.slice(0, 600) } : {}) };
+      return { ok: false, status: res.status, ...(text ? { error: redactProbeKey(text, apiKey).slice(0, 600) } : {}) };
     }
     let usage: Record<string, Record<string, unknown>> = {};
     try {
@@ -406,7 +408,7 @@ async function probeThinking(
     };
   } catch (e) {
     const aborted = e instanceof Error && e.name === 'AbortError';
-    return { ok: false, ...(aborted ? { error: t('探测超时') } : { error: (e as Error).message }) };
+    return { ok: false, error: aborted ? t('探测超时') : redactProbeKey((e as Error).message, apiKey) };
   } finally {
     clearTimeout(timer);
   }

@@ -807,7 +807,13 @@ export const en: Record<string, string> = {
   '测试连通性': 'Test connection',
   '删除此供应商': 'Delete this provider',
   '✔ 连通测试成功 ({{durationMs}}ms)': '✔ Connection test succeeded ({{durationMs}}ms)',
+  '✔ 模型列表可访问 ({{durationMs}}ms)': '✔ Model list reachable ({{durationMs}}ms)',
   '✖ 连通失败: {{error}}': '✖ Connection failed: {{error}}',
+  '请先在模型列表中选择或添加一个可用模型，再测试连通性。':
+    'Select or add an available model in the model list, then test the connection again.',
+  '供应商不接受该模型。请在模型列表选择或添加可用模型后重试。':
+    'The provider rejected this model. Select or add an available model in the model list and try again.',
+  '供应商未返回可用模型列表。': 'The provider returned no usable models.',
   'API 格式': 'API format',
   'Chat Completions (/v1/chat/completions) - 兼容大部分第三方':
     'Chat Completions (/v1/chat/completions) - works with most third-party providers',

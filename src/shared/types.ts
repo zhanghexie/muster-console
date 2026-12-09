@@ -969,6 +969,8 @@ export interface LlmTestResult {
   ok: boolean;
   durationMs?: number;
   error?: string;
+  hint?: string;
+  modelList?: true;
 }
 
 /** 划词浮条的「文本工具」：名称 + 提示词，选中文本作为 user 消息交给模型 */

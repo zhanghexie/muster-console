@@ -11,12 +11,18 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'llm-connection-'));
 const compile = createSharedCompiler(root, tmp);
 const { testLlmConnection } = await import(pathToFileURL(compile('main/agent/openaiClient.ts')).href);
+const { llmHost } = await import(pathToFileURL(compile('main/capabilities/hosts/llm.ts')).href);
+const connectionHint = /请先在模型列表中选择或添加一个可用模型/;
+const modelError = JSON.stringify({
+  error: { message: 'The requested model does not exist or you do not have access to it.', type: 'invalid_request_error', code: 'model_not_found' }
+}, null, 2);
 const requests = [];
 const server = http.createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => { body += chunk; });
   req.on('end', () => {
-    requests.push({ url: req.url, method: req.method, headers: req.headers, body: JSON.parse(body) });
+    const payload = body ? JSON.parse(body) : undefined;
+    requests.push({ url: req.url, method: req.method, headers: req.headers, body: payload });
     if (req.url === '/error/v1/messages') {
       res.writeHead(401, { 'Content-Type': 'text/plain' });
       res.end('Invalid API key');
@@ -25,6 +31,23 @@ const server = http.createServer((req, res) => {
     if (req.url === '/redirect/v1/chat/completions') {
       res.writeHead(307, { Location: '/unexpected/v1/chat/completions' });
       res.end();
+      return;
+    }
+    if (req.url === '/no-list/v1/models') {
+      res.writeHead(405).end('model listing unavailable');
+      return;
+    }
+    if (req.url === '/echo/v1/chat/completions') {
+      res.writeHead(401).end(`Invalid key ${req.headers['api-key']}`);
+      return;
+    }
+    if (req.url.endsWith('/models')) {
+      const data = req.url === '/empty/v1/models' ? [] : [{ id: 'fixture-chat' }];
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ data }));
+      return;
+    }
+    if (payload?.model === 'denied-model' || !payload?.model || /^(default|undefined|gpt-4o)$/.test(payload.model)) {
+      res.writeHead(404, { 'Content-Type': 'application/json' }).end(modelError);
       return;
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -58,27 +81,114 @@ try {
   }
 
   for (const api of [undefined, 'openai-completions', 'openai-responses']) {
-    const result = await testLlmConnection({ baseUrl: `${origin}/v1/`, apiKey: 'fixture-openai-key', api });
+    const result = await testLlmConnection({ baseUrl: `${origin}/v1/`, apiKey: 'fixture-openai-key', api, model: ' fixture-chat ' });
     assert.equal(result.ok, true);
     const request = requests.at(-1);
     assert.equal(request.url, api === 'openai-responses' ? '/v1/responses' : '/v1/chat/completions');
+    assert.equal(request.method, 'POST');
     assert.equal(request.headers.authorization, 'Bearer fixture-openai-key');
     assert.equal(request.headers['api-key'], 'fixture-openai-key');
     assert.equal(request.headers['x-api-key'], undefined);
     assert.deepEqual(request.body, api === 'openai-responses'
-      ? { model: 'gpt-4o', input: 'hi', max_output_tokens: 16 }
-      : { model: 'default', messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 });
+      ? { model: 'fixture-chat', input: 'hi', max_output_tokens: 16 }
+      : { model: 'fixture-chat', messages: [{ role: 'user', content: 'hi' }], max_tokens: 1 });
   }
+
+  for (const api of [undefined, 'openai-responses']) {
+    for (const model of [undefined, '', '  ', ' default ', ' undefined ']) {
+      const count = requests.length;
+      const result = await testLlmConnection({ baseUrl: `${origin}/gateway`, apiKey: 'fixture-openai-key', api, model });
+      const request = requests.at(-1);
+      assert.equal(request.method, 'GET', `缺少可用模型时改用列表探测（原请求 model=${JSON.stringify(request.body?.model)}）`);
+      assert.equal(request.url, '/gateway/v1/models');
+      assert.equal(request.body, undefined, 'GET 不携带 model 或其他请求体');
+      assert.equal(request.headers.authorization, 'Bearer fixture-openai-key');
+      assert.equal(requests.length, count + 1);
+      assert.equal(result.ok, true);
+      assert.equal(result.modelList, true);
+    }
+  }
+
+  const invalidModel = await testLlmConnection({
+    baseUrl: origin, apiKey: 'fixture-openai-key', model: 'denied-model'
+  });
+  assert.equal(invalidModel.ok, false);
+  assert.equal(requests.at(-1).body.model, 'denied-model');
+  assert.equal(invalidModel.error, `HTTP 404: ${modelError}`, '保留 HTTP 状态和服务商 JSON');
+  assert.match(invalidModel.hint ?? '', /请在模型列表选择或添加可用模型后重试/);
+
+  const listMissing = await testLlmConnection({ baseUrl: `${origin}/no-list`, apiKey: 'fixture-openai-key' });
+  assert.equal(listMissing.ok, false);
+  assert.equal(listMissing.error, 'HTTP 405: model listing unavailable');
+  assert.match(listMissing.hint ?? '', connectionHint);
+  const listEmpty = await testLlmConnection({ baseUrl: `${origin}/empty`, apiKey: 'fixture-openai-key' });
+  assert.equal(listEmpty.ok, false);
+  assert.match(listEmpty.hint ?? '', connectionHint);
+  const echoed = await testLlmConnection({
+    baseUrl: `${origin}/echo`, apiKey: 'fixture-echo-token', model: 'fixture-chat'
+  });
+  assert.equal(echoed.error, 'HTTP 401: Invalid key ••••');
+  let count = requests.length;
+  const noModel = await testLlmConnection({ baseUrl: origin, apiKey: 'fixture-anthropic-key', api: 'anthropic-messages' });
+  assert.equal(noModel.ok, false);
+  assert.match(noModel.error ?? '', connectionHint);
+  assert.equal(requests.length, count, '没有可用的列表探测时在本地报错');
 
   const rejected = await testLlmConnection({
     api: 'anthropic-messages', baseUrl: `${origin}/error`, apiKey: 'bad-key', model: 'mimo-v2-pro'
   });
   assert.equal(rejected.ok, false);
   assert.equal(rejected.error, 'HTTP 401: Invalid API key', '保留服务商真实错误');
-  const redirected = await testLlmConnection({ baseUrl: `${origin}/redirect`, apiKey: 'fixture-redirect-key' });
+  count = requests.length;
+  const redirected = await testLlmConnection({ baseUrl: `${origin}/redirect`, apiKey: 'fixture-redirect-key', model: 'fixture-chat' });
   assert.equal(redirected.ok, false);
   assert.match(redirected.error ?? '', /^HTTP 307:/);
-  assert.equal(requests.length, 9, '每次探活只发送一个请求，重定向不转发 Key');
+  assert.equal(requests.length, count + 1, '每次探活只发送一个请求，重定向不转发 Key');
+
+  const localConfig = { llm: {
+    activeProviderId: 'other', activeModelId: 'other-model',
+    providers: [
+      { id: 'other', baseUrl: origin, apiKey: 'fixture-openai-key', models: [{ id: 'other-model' }] },
+      { id: 'checked', baseUrl: origin, apiKey: 'fixture-openai-key', models: [{ id: 'default' }, { id: 'fixture-chat' }] }
+    ]
+  } };
+  const context = { config: { get: () => localConfig, update: patch => Object.assign(localConfig, patch) } };
+  await llmHost['llm.testConnection'](context, { providerId: 'checked' });
+  assert.equal(requests.at(-1).body.model, 'fixture-chat', '探针使用这家供应商的模型，即使另一家是全局默认');
+  const added = llmHost['llm.upsertProvider'](context, { id: 'draft', baseUrl: origin });
+  assert.deepEqual(added.provider.models, [], '未设置模型不生成占位配置');
+  await llmHost['llm.testConnection'](context, { providerId: 'draft' });
+  assert.equal(requests.at(-1).url, '/v1/models');
+  count = requests.length;
+  await assert.rejects(async () => llmHost['llm.testConnection'](context, {
+    providerId: 'draft', model: 'default', thinkingProbe: { effort: 'low' }
+  }), connectionHint);
+  assert.equal(requests.length, count, '思考探针必须有真实模型');
+
+  // Exact official paths and payloads without any external provider traffic.
+  const localhostFetch = globalThis.fetch;
+  const officialUrls = [];
+  globalThis.fetch = (url, init) => {
+    officialUrls.push(url);
+    return localhostFetch(origin + new URL(url).pathname, init);
+  };
+  try {
+    assert.equal((await testLlmConnection({ baseUrl: 'https://api.openai.com', apiKey: 'fixture' })).ok, true);
+    assert.equal((await testLlmConnection({ baseUrl: 'https://api.deepseek.com/v1', apiKey: 'fixture' })).ok, true);
+    assert.equal((await testLlmConnection({ baseUrl: 'https://api.openai.com', apiKey: 'fixture', model: 'fixture-reasoning' })).ok, true);
+    assert.deepEqual(officialUrls, [
+      'https://api.openai.com/v1/models', 'https://api.deepseek.com/models', 'https://api.openai.com/v1/chat/completions'
+    ]);
+    assert.deepEqual(requests.at(-1).body, {
+      model: 'fixture-reasoning', messages: [{ role: 'user', content: 'hi' }], max_completion_tokens: 1
+    });
+  } finally {
+    globalThis.fetch = localhostFetch;
+  }
+
+  assert.ok(requests.filter(request => request.method === 'POST').every(
+    request => typeof request.body?.model === 'string' && !/^(?:default|undefined)?$/i.test(request.body.model.trim())
+  ), '所有推理探针都携带有效模型 ID');
 } finally {
   server.closeAllConnections();
   if (server.listening) await new Promise((resolve) => server.close(resolve));
@@ -86,4 +196,4 @@ try {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-console.log('ok   llm-connection (Anthropic/OpenAI paths, headers, payloads, HTTP errors)');
+console.log('ok   llm-connection (configured model IDs, /models fallback, HTTP errors, host entry)');

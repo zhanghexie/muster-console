@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { llmChat } from '../../../src/main/extensions/extensionLlm';
+import { llmChat, llmChatStream } from '../../../src/main/extensions/extensionLlm';
 import { EXTENSION_LLM_TIMEOUT_MS } from '../../../src/shared/extensions';
 import type { AppContext } from '../../../src/main/context';
 const messages = [{ role: 'user', content: 'hello' }];
-function context() {
+function context(model = 'fixture') {
   const record = vi.fn();
-  const ctx = { config: { get: () => ({ openai: { baseUrl: 'http://fixture/v1', apiKey: 'fixture', model: 'fixture' } }) }, usage: { recordExtLlmCall: record } } as unknown as AppContext;
+  const ctx = { config: { get: () => ({ openai: { baseUrl: 'http://fixture/v1', apiKey: 'fixture', model } }) }, usage: { recordExtLlmCall: record } } as unknown as AppContext;
   return { ctx, record };
 }
 function pendingFetch() {
@@ -19,6 +19,15 @@ function pendingFetch() {
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 describe('extension LLM cancellation', () => {
+  it.each(['default', 'undefined', ' '])('rejects the placeholder model %j before either request', async model => {
+    const { ctx } = context(model);
+    const fetch = vi.fn(async () => new Response('', { status: 404 }));
+    vi.stubGlobal('fetch', fetch);
+    await expect(llmChat(ctx, 'fixture', messages)).rejects.toThrow('配置可用的文本模型');
+    await expect(llmChatStream(ctx, 'fixture', messages, undefined, vi.fn())).rejects.toThrow('配置可用的文本模型');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('does not start a fetch for an already cancelled call', async () => {
     const { ctx } = context(), { fetch } = pendingFetch(); const controller = new AbortController(); controller.abort();
     await expect(llmChat(ctx, 'pre', messages, undefined, 'pre', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });

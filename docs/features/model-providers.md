@@ -83,15 +83,16 @@ pi 目录分支按「id 命中目录 **且** baseUrl 与目录官方端点一致
 
 模型编辑草稿保留上下文和图片开关的显式值。自动字段读取当前目录，目录刷新时保留已输入的修改。只打开再保存仍会跟随目录。最大输出及推理标记按打开时的预填差异保存。新写入的图片开关标记显式意图。旧版手动添加时保存的 `false` 若没有显式标记或其他模型覆盖，并且该端点经核验支持图片，会按自动值解析。
 
-[首次设置](first-run.md)直达模型服务商设置，在同一页面添加多个模型、测试与保存。设置页与 `llm.testConnection` 共用 `agent/openaiClient.ts` 的连通性探针。
-`anthropic-messages` 请求 `{base}/v1/messages`，归一化时保留网关前缀并将尾部 `/v1` 合并成一段，发送 `x-api-key` 与
-`anthropic-version:2023-06-01`，载荷为 `model/messages/max_tokens:1`；
-`openai-responses` 请求 `{base}/responses`，其余 completions 系协议请求
-`{base}/chat/completions`——非 anthropic 协议的 base 先经 `normalizePiBaseUrl`
-补 `/vN`（model-providers F-01：探针结论须与运行时一致，网关不带 /vN 不再误报失败）。
-HTTP 错误正文（含 3xx）、12 秒超时与延迟回报保持共用，凭据只发往填写的地址。协议路径/认证/载荷及错误回报的本地 HTTP
-回归见 `test/llm-connection.mjs`（归一化差异回归 `test/model-provider-catalog-quirks.mjs`）。
-思考差分探针仍只支持 completions/responses。
+### 测试连通性
+
+[首次设置](first-run.md)直达模型服务商设置，在同一页面添加多个模型、测试与保存。设置页用当前草稿，通过 `config:testLlm` 调用 `agent/openaiClient.ts`。`llm.testConnection` 也调用该探针，显式传入的模型优先。两条入口均优先使用本供应商已选中的模型，其次取本供应商首个可用的已配置模型。
+
+- 有模型时发送一个小型推理请求。Anthropic Messages 请求 `{base}/v1/messages`，保留网关前缀和原生鉴权。OpenAI Responses 请求 `{base}/responses`，设置页可从匹配端点的目录模型取得此协议。Chat Completions 请求 `{base}/chat/completions`，用 `normalizePiBaseUrl` 补齐版本路径。OpenAI 官方 Chat Completions 使用 `max_completion_tokens`，其他兼容端点沿用 `max_tokens`。
+- 未选模型的新建 OpenAI 兼容配置使用同一端点的 `GET /models`，官方 DeepSeek 使用根路径 `/models`。验证通过时显示「模型列表可访问」，结果只确认列表接口。列表缺失、空列表或无法使用列表探测时，引导到模型列表选择或添加。探针不写入草稿、目录缓存或默认模型。思考差分探针必须有模型，沿用其 completions/responses 请求。
+- `default`、`undefined` 和空白一律不作为探针模型。HTTP 错误保留状态与原始正文的现有 300 字符展示，遮蔽回显的凭据。`404 model_not_found` 同时提示选择或添加有权限的模型。探针沿用 12 秒超时且不跟随重定向。
+- `llm.upsertProvider` 新建时允许空模型列表。Core 对话和调度运行时解析跳过历史占位值，无可用模型时本地提示配置。兼容配置镜像只带有效默认模型，扩展文本 LLM 也会在发请求前检查模型 ID。
+
+本地回归见 `test/llm-connection.mjs`、`test/model-provider-catalog-quirks.mjs`、`test/pi-provider-errors.mjs`、`test/unit/model-provider-catalog.spec.tsx` 和 `test/e2e/provider-connection-probe.spec.ts`。官方协议参考 [OpenAI 模型列表](https://developers.openai.com/api/reference/resources/models/methods/list)、[OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) 与 [DeepSeek 模型列表](https://api-docs.deepseek.com/api/list-models/)。
 
 ## Core 官方端点思考档位目录
 

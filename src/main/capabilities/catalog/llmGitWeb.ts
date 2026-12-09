@@ -98,7 +98,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
       additionalProperties: false,
       properties: {
         providerId: { type: 'string', description: 'Provider id' },
-        modelId: { type: 'string', description: 'Model id; defaults to the provider\'s first model' }
+        modelId: { type: 'string', description: 'Model id; defaults to the provider\'s first usable configured model' }
       },
       required: ['providerId']
     }
@@ -116,7 +116,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
         baseUrl: { type: 'string', description: 'API base URL (draft test)' },
         apiKey: { type: 'string', description: 'API key (draft test; may be empty)' },
         api: { type: 'string', description: 'API protocol, default openai-completions' },
-        model: { type: 'string', description: 'Model id; defaults to the current default model' },
+        model: { type: 'string', description: 'Model id; when omitted, use the selected provider\'s configured model or try listing models. Thinking probes require a model.' },
         thinkingProbe: {
           type: 'object',
           additionalProperties: false,
