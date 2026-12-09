@@ -1,0 +1,62 @@
+import type { MailActivity } from '../../../shared/mailActivity';
+import { t } from '../../../shared/i18n';
+import { showTip } from '../tips';
+
+const STORAGE_KEY = 'muster.sent-mail-previews.v1';
+const MAX_PREVIEWS = 100;
+const listeners = new Set<() => void>();
+let previews: readonly MailActivity[] | undefined;
+let saveFailed = false;
+
+export function sentMailKey(letter: MailActivity): string {
+  return `${letter.mailboxWorkspaceId}:${letter.id}`;
+}
+
+function isSentPreview(value: unknown): value is MailActivity {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Partial<MailActivity>;
+  return typeof row.from === 'string' && !!row.from && !['host', 'human', 'scheduler'].includes(row.from) &&
+    !row.from.startsWith('orchestrator:') && typeof row.to === 'string' && row.from !== row.to &&
+    typeof row.id === 'string' && typeof row.mailboxWorkspaceId === 'string' &&
+    typeof row.fromName === 'string' && typeof row.toName === 'string' &&
+    (row.subject === undefined || typeof row.subject === 'string') &&
+    typeof row.ts === 'number' && Number.isFinite(new Date(row.ts).getTime()) &&
+    typeof row.text === 'string' && typeof row.totalChars === 'number' && row.totalChars >= row.text.length;
+}
+
+export function getSentMailPreviews(): readonly MailActivity[] {
+  if (previews) return previews;
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '[]');
+    previews = Array.isArray(saved) ? saved.filter(isSentPreview).slice(-MAX_PREVIEWS) : [];
+  } catch (error) {
+    console.warn('[sent-mail] could not restore previews', error);
+    previews = [];
+  }
+  return previews;
+}
+
+export function subscribeSentMailPreviews(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+/** The activity event is emitted after the ledger commits. Departure is a pending write. */
+export function recordSentMailPreview(letter: MailActivity): void {
+  if (!isSentPreview(letter)) return;
+  const current = getSentMailPreviews();
+  const key = sentMailKey(letter);
+  if (current.some(row => sentMailKey(row) === key)) return;
+  previews = [...current, letter].slice(-MAX_PREVIEWS);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(previews));
+    saveFailed = false;
+  } catch (error) {
+    if (!saveFailed) {
+      console.warn('[sent-mail] could not save previews', error);
+      showTip(t('已发送邮件的节选无法保存到本机，重开后可能丢失。'), { tone: 'error' });
+    }
+    saveFailed = true;
+  }
+  listeners.forEach(listener => listener());
+}

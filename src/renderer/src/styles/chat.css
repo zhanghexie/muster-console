@@ -700,6 +700,46 @@
 }
 .read-mail-letter-body { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 
+.sent-mail-history { display: grid; min-inline-size: 0; gap: 8px; }
+.sent-mail-earlier { justify-self: start; }
+.sent-mail-earlier-list { max-block-size: min(26rem, 42vh); overflow-y: auto; }
+.sent-mail-card {
+  min-inline-size: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-chat-card);
+  background: var(--surface-raised);
+}
+.sent-mail-summary {
+  box-sizing: border-box;
+  inline-size: 100%;
+  margin: 0;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: inherit;
+  background: none;
+  font-family: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.sent-mail-summary:hover { background: var(--interaction-hover); }
+.sent-mail-summary-copy {
+  display: grid;
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.sent-mail-subject { color: var(--fg-primary); }
+.sent-mail-summary time { flex: none; }
+.sent-mail-chevron { flex: none; align-self: center; }
+[aria-expanded="true"] > .sent-mail-chevron { transform: rotate(180deg); }
+.sent-mail-content {
+  margin-inline: 14px;
+  padding-block: 10px 12px;
+  border-block-start: 1px solid var(--border-subtle);
+  max-block-size: min(26rem, 42vh);
+  overflow: auto;
+}
+
 /* Read-mail cards are nested within the assistant's tool results but own their bubbles. */
 .chat-msg.chat-quiet.assistant:not(.is-right-aligned):not(.is-left-aligned):not(.is-scheduler-reply) .chat-text:not([data-mail-read] .chat-text) {
   background: transparent;
