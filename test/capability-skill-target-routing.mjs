@@ -27,14 +27,17 @@ const boundarySources = [
     applySignal: '() => undefined',
     applyInjectQueueChange: '() => undefined'
   }],
-  ['src/main/agentSession/host/workspaceContext.ts', { beginWorkspaceContext: '() => undefined' }],
+  ['src/main/agentSession/host/workspaceContext.ts', {
+    // 被调用，但与路由无关：开回合记录工作区上下文；本用例不校验上下文漂移。
+    beginWorkspaceContext: '() => undefined'
+  }],
   ['src/main/agentSession/host/usage.ts', { rejectImagesForSessionModel: '() => null' }],
   ['src/main/agentSession/host/events.ts', {}],
   ['src/main/agentSession/host/approvals.ts', { takePlanApprovedFeedback: '() => null' }],
   ['src/main/agentSession/host/plan.ts', {}],
   ['src/main/agentSession/host/connection.ts', {
     ensureConnection: 'async (_host, entry) => entry.connection',
-    // 配置齐备性由产品保障；路由用例不需要它在夹具里抛错。
+    // 被调用，但与路由无关：守卫查连接配置漂移；夹具连接未登记覆盖，真实实现同样直接返回。
     assertConnectionConfigurationCurrent: '() => undefined'
   }],
   ['src/main/agentSession/host/modelParameters.ts', { parameterSnapshot: 'async () => ({ values: {} })' }],
@@ -50,11 +53,19 @@ const boundarySources = [
   ['src/main/workspaceExecutionContext.ts', {
     captureWorkspaceExecutionContext: '() => ({ roots: [], mappings: [] })',
     pathInExecutionDirectories: '() => false',
+    // 被调用，但与路由无关：夹具回合没有捕获上下文，真实实现同样在 context 为空时直接返回。
     assertWorkspaceExecutionContextCurrent: '() => undefined'
   }],
-  ['src/main/git/worktreeTaskOperation.ts', { assertTaskWorktreeOperationIdle: '() => undefined' }],
-  ['src/main/memory/runtime.ts', { resolveMemoryWorkspaceRoot: '() => undefined' }],
+  ['src/main/git/worktreeTaskOperation.ts', {
+    // 被调用，但与路由无关：夹具任务占用表为空，真实实现同样直接返回。
+    assertTaskWorktreeOperationIdle: '() => undefined'
+  }],
+  ['src/main/memory/runtime.ts', {
+    // 被调用，但与路由无关：夹具没有工作区记忆根，真实实现同样返回 null（知识检索因此跳过）。
+    resolveMemoryWorkspaceRoot: '() => null'
+  }],
   ['src/main/agentSession/host/fileChanges.ts', {
+    // 被调用，但与路由无关：本用例只验路由，不记录文件改动与回合仓库快照。
     beginFileChanges: '() => undefined',
     liveTurnRepository: '() => undefined',
     markFileChangeExecution: '() => undefined'
