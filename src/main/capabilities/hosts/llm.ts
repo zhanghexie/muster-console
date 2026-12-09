@@ -13,6 +13,7 @@ import {
 } from '../../../shared/types';
 import { selectProbeModelHint, testLlmConnection } from '../../agent/openaiClient';
 import { chatCompletionOutputLimit, fetchChatCompletion, redactLlmKey } from '../../agent/openaiChatCompletions';
+import { providerSessionHeaders } from '../../agent/providerSessionHeaders';
 import { computeLlmQuota, normalizeQuotaWindowMs, type QuotaSample } from '../../../shared/llmQuota';
 
 const API_KEY_MASK = '***configured***';
@@ -386,7 +387,8 @@ async function probeThinking(
     const init = {
       method: 'POST',
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      // opencode.ai 系缺 `x-opencode-session` 会被服务端 400，其它供应商不加
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}`, ...providerSessionHeaders(base) },
       body: JSON.stringify(body)
     };
     const { response: res, errorBody } = responsesStyle ? { response: await fetch(url, init), errorBody: undefined }

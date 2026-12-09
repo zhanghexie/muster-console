@@ -11,6 +11,7 @@ import type {
 } from '../../shared/types';
 import { resolveLlmConfig } from '../config';
 import { chatCompletionOutputLimit, fetchChatCompletion, redactLlmKey } from '../agent/openaiChatCompletions';
+import { providerSessionHeaders } from '../agent/providerSessionHeaders';
 import { t } from '../../shared/i18n';
 
 const RUN_TIMEOUT_MS = 60_000;
@@ -192,7 +193,9 @@ export async function runTextTool(
       'Content-Type': 'application/json',
       // 同时带两种鉴权头：多数服务认 Bearer，Azure/小米 MiMo 等认 api-key
       Authorization: `Bearer ${key}`,
-      'api-key': key
+      'api-key': key,
+      // opencode.ai 系缺 `x-opencode-session` 会被服务端 400，其它供应商不加
+      ...providerSessionHeaders(base)
     };
     let content: string;
     if (api === 'openai-responses') {

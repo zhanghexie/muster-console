@@ -4,6 +4,7 @@ import { normalizeAnthropicBaseUrl, normalizePiBaseUrl } from '../../shared/piCa
 import { isOfficialDeepSeekEndpoint } from '../../shared/providerModelCatalog';
 import type { LlmApiProtocol, LlmTestResult } from '../../shared/types';
 import { chatCompletionOutputLimit, fetchChatCompletion, isOfficialOpenAiEndpoint, readOpenAiError, redactLlmKey } from './openaiChatCompletions';
+import { providerSessionHeaders } from './providerSessionHeaders';
 
 /** 设置页「测试连接」的等待上限：够慢网握手，又不至于让按钮转到用户放弃 */
 const LLM_PROBE_TIMEOUT_MS = 12_000;
@@ -48,6 +49,8 @@ export async function testLlmConnection(args: {
     const authHeaders: Record<string, string> = isAnthropicApi
       ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
       : { Authorization: `Bearer ${apiKey}`, 'api-key': apiKey };
+    // opencode.ai 系缺 `x-opencode-session` 会被服务端 400，其它供应商不加
+    const sessionHeaders = providerSessionHeaders(base);
     const init = { redirect: 'manual' as const, signal: controller.signal };
     let res: Response;
     let errorBody: string | undefined;
@@ -58,7 +61,7 @@ export async function testLlmConnection(args: {
       const payload = isResponsesApi
         ? { model, input: 'hi', max_output_tokens: 16 }
         : { model, messages: [{ role: 'user', content: 'hi' }], ...tokenLimit };
-      const post = { ...init, method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders },
+      const post = { ...init, method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders, ...sessionHeaders },
         body: JSON.stringify(payload) };
       if (isChatApi) {
         ({ response: res, errorBody } = await fetchChatCompletion(url, post, {
@@ -69,7 +72,7 @@ export async function testLlmConnection(args: {
         res = await fetch(url, post);
       }
     } else {
-      res = await fetch(url, { ...init, method: 'GET', headers: { Accept: 'application/json', ...authHeaders } });
+      res = await fetch(url, { ...init, method: 'GET', headers: { Accept: 'application/json', ...authHeaders, ...sessionHeaders } });
     }
     const durationMs = Date.now() - startedAt;
     if (!res.ok) {
