@@ -18,6 +18,22 @@ const fixture = name => {
   const options = { files: defaultInboundMcpEngineFiles(home), ownershipFile: path.join(temporary, name, 'userData', 'inbound-mcp-managed.json') };
   fs.mkdirSync(home, { recursive: true }); return options;
 };
+// 声明的引擎集合才是契约：每个声明文件必须拿到一条状态，除预期失败的引擎外都必须真的写入宿主条目。
+// 按 id 逐引擎核对（而不是硬编码引擎个数）：新声明（如 minimax）自动进入断言，
+// 不会因为它被写进默认文件集就把断言退回旧的三个。
+const unconfiguredIds = (result, options) => options.files
+  .filter(file => result.engines.find(engine => engine.id === file.id)?.state !== 'configured')
+  .map(file => file.id);
+const assertDeclaredEnginesConfigured = (result, options, failed, expected = launch) => {
+  assert.deepEqual(result.engines.map(engine => engine.id), options.files.map(file => file.id), 'one status per declared engine, in declaration order');
+  assert.deepEqual(unconfiguredIds(result, options), [failed.id], `only ${failed.id} may stay unconfigured`);
+  for (const file of options.files) {
+    if (file === failed) continue;
+    const servers = (file.serversKey ?? ['mcpServers']).reduce((value, key) => value?.[key], json(file.path));
+    assert.equal(servers?.muster?.command, expected.command, `${file.id}: declared engine must really hold the host entry`);
+    assert.deepEqual(servers?.muster?.args, expected.args, `${file.id}: declared engine must hold this launch identity`);
+  }
+};
 let checks = 0;
 const test = (label, run) => { run(); console.log(`ok ${++checks} - ${label}`); };
 try {
@@ -39,10 +55,13 @@ try {
     assert.equal(fs.readFileSync(options.ownershipFile, 'utf8'), ledger);
   });
   test('invalid JSON and root/server-map schemas preserve exact original bytes, while other engines can configure', () => {
+    // 第 4 引擎（minimax，批11）必须在默认文件集里；否则下面的「其余引擎都 configured」会静默退化成三引擎版本。
+    assert.ok(fixture('declared').files.some(file => file.id === 'minimax-code-cli' && file.path.endsWith(`${path.sep}.minimax${path.sep}mcp.json`)), 'the MiniMax MCP target must stay declared');
     for (const [name, input] of [['json', '{"secret":"fixture",'], ['array', '[]'], ['null', 'null'], ['servers-array', '{"mcpServers":[]}'], ['servers-null', '{"mcpServers":null}']]) {
       const options = fixture(name); const bad = options.files[2]; write(bad.path, input);
       const result = ensureInboundMcpSetup(launch, options);
-      assert.deepEqual(result.engines.map(engine => engine.state), ['configured', 'configured', 'error']);
+      assert.equal(result.ok, false);
+      assertDeclaredEnginesConfigured(result, options, bad);
       assert.equal(fs.readFileSync(bad.path, 'utf8'), input);
       assert.equal(readInboundMcpSetupStatus(launch, options).ok, false);
     }
@@ -84,7 +103,10 @@ try {
         if (target === blocked) throw Object.assign(new Error('fixture denied'), { code: 'EACCES' });
         return original.call(this, file, target);
       };
-      const result = ensureInboundMcpSetup(next, options); assert.deepEqual(result.engines.map(engine => engine.state), ['configured', 'configured', 'error']);
+      const result = ensureInboundMcpSetup(next, options);
+      assert.equal(result.ok, false);
+      assertDeclaredEnginesConfigured(result, options, options.files[2], next);
+      assert.deepEqual(json(options.files[2].path).mcpServers.muster.args, launch.args, 'the blocked engine keeps its previous entry');
     } finally { fs.renameSync = original; }
     const ledger = json(options.ownershipFile); assert.ok(ledger.engines.gemini.some(item => item.args[0] === launch.args[0]));
     const latest = { ...launch, args: [path.join(temporary, 'entry-3.mjs')] };
