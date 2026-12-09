@@ -19,11 +19,18 @@ const UPDATE_FIELDS: Readonly<Record<string, readonly string[]>> = {
 function sessionUpdateDefinition(sources: readonly string[]): ToolDef {
   const fields = [...new Set(sources.flatMap(source => UPDATE_FIELDS[source] ?? []))];
   if (!fields.length) throw new Error('Session update projection has no authorized source');
-  const properties = HOST_SESSION_UPDATE_DEF.parameters.properties;
-  return { ...HOST_SESSION_UPDATE_DEF, parameters: { ...HOST_SESSION_UPDATE_DEF.parameters,
-    properties: Object.fromEntries(['sessionId', ...fields].map(field => [field, properties[field]])),
-    anyOf: fields.map(field => ({ required: [field] }))
-  } as ToolDef['parameters'] };
+  const properties = HOST_SESSION_UPDATE_DEF.parameters.properties as Record<string, Record<string, unknown>>;
+  const projected: Record<string, Record<string, unknown>> =
+    Object.fromEntries(['sessionId', ...fields].map(field => [field, properties[field]]));
+  if (fields.includes('model')) {
+    projected.model = { type: 'object', additionalProperties: false,
+      properties: { providerId: { type: 'string', minLength: 1 }, modelId: { type: 'string', minLength: 1 } },
+      required: ['providerId', 'modelId'], description: 'Model override for the target session.' };
+    projected.clearModel = { type: 'boolean', description: 'Set true to clear the model override; omit when setting model.' };
+  }
+  return { ...HOST_SESSION_UPDATE_DEF,
+    description: `${HOST_SESSION_UPDATE_DEF.description} Provide at least one field besides sessionId.`,
+    parameters: { type: 'object', additionalProperties: false, properties: projected } as ToolDef['parameters'] };
 }
 
 function askDefinition(role: 'scheduler' | 'worker', sources: readonly string[]): ToolDef {
@@ -34,11 +41,7 @@ function askDefinition(role: 'scheduler' | 'worker', sources: readonly string[])
   ];
   if (!kinds.length) throw new Error('Question projection has no authorized source');
   return { ...HOST_ASK_DEF, parameters: { ...HOST_ASK_DEF.parameters,
-    properties: { ...HOST_ASK_DEF.parameters.properties, kind: { type: 'string', enum: kinds } },
-    oneOf: HOST_ASK_DEF.parameters.oneOf?.filter(variant => {
-      const properties = variant.properties as Record<string, { const?: string }> | undefined;
-      return !!properties?.kind?.const && kinds.includes(properties.kind.const);
-    })
+    properties: { ...HOST_ASK_DEF.parameters.properties, kind: { type: 'string', enum: kinds } }
   } };
 }
 
@@ -48,16 +51,11 @@ function reviewDefinition(source: ToolDef, sources: readonly string[]): ToolDef 
   }
   if (!sources.includes('sessions.completeAndArchive')) return source;
   return { ...source,
-    description: `${source.description} Batch targets are prevalidated atomically.`,
+    description: `${source.description} Batch targets are prevalidated atomically. Use sessionId for one target, or sessionIds with decision=processed for a batch.`,
     parameters: { ...source.parameters, additionalProperties: false,
       properties: { ...source.parameters.properties,
         sessionIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, description: 'Batch targets, for processed only.' } },
-      required: ['decision'],
-      oneOf: [
-        { required: ['sessionId'], not: { required: ['sessionIds'] } },
-        { required: ['sessionIds'], properties: { decision: { const: 'processed' } },
-          not: { anyOf: [{ required: ['sessionId'] }, { required: ['skipDimensionGate'] }] } }
-      ]
+      required: ['decision']
     }
   };
 }

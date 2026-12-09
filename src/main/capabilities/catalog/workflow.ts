@@ -38,10 +38,6 @@ export const WORKFLOW_TOOL_DEFS: ToolDef[] = [
         offset: { type: 'integer', minimum: 0 },
         maxChars: { type: 'integer', minimum: 32, maximum: 8000, description: 'Page size limit, default 4000.' }
       },
-      oneOf: [
-        { required: ['list'], properties: { list: { const: true } }, not: { required: ['nodeId'] } },
-        { properties: { list: { const: false } } }
-      ],
       additionalProperties: false
     }
   },

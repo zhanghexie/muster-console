@@ -145,7 +145,7 @@ export const RUNTIMES_TERMINAL_CHAT_TOOL_DEFS: ToolDef[] = [
             quietMs: { type: 'integer', minimum: 50, maximum: 5000, description: "Continuous output silence; not proof of completion." },
             timeoutMs: { type: 'integer', minimum: 1, maximum: 30000, description: "Default 15000ms; timeout still returns current frame/text." }
           },
-          oneOf: [{ required: ['text'] }, { required: ['quietMs'] }]
+          oneOf: [{ type: 'object', required: ['text'] }, { type: 'object', required: ['quietMs'] }]
         }
       }
     }
