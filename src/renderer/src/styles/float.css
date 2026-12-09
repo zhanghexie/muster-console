@@ -50,13 +50,39 @@
 .agent-float-backdrop {
   position: fixed;
   inset: 0;
-  bottom: calc(-1 * var(--frame-gap, 4px));
   z-index: 0;
-  pointer-events: auto;
+  pointer-events: none;
 }
 
-.agent-float-backdrop[data-agent-backdrop-interactive='false'] {
-  pointer-events: none;
+/* 宽屏 fixed 跟着 h-strip。向上铺过顶栏，保留左页原有的面板锚位。 */
+html:not(.is-narrow) .h-strip .agent-float-backdrop {
+  inset-block: calc(-1 * var(--chrome-bar-h)) calc(-1 * var(--frame-gap));
+  left: calc(-1 * var(--scheduler-backdrop-overscan, 0px));
+}
+
+html:not(.is-narrow) .ws-stage:not(.is-sliding):has(.agent-float-backdrop) {
+  overflow-clip-margin: var(--chrome-bar-h);
+}
+
+/* 速览会将工作面向右移，遮罩向左补足窗口宽度，命中仍从工作面开始。 */
+html:not(.is-narrow) .sessions-peek .h-strip {
+  --scheduler-backdrop-overscan: var(--sessions-col-w);
+}
+
+html:not(.is-narrow) .sessions-peek :is(.ws-stage:not(.is-sliding), .work-area):has(.agent-float-backdrop) {
+  overflow: visible;
+}
+
+/* 速览保留工作区栈原本独立的提升层级。 */
+html:not(.is-narrow) .main-view.sessions-peek:has(.agent-float-backdrop) > .sessions-float {
+  z-index: auto;
+}
+
+.agent-float-backdrop[data-agent-backdrop-interactive='true']::after {
+  content: '';
+  position: absolute;
+  inset: var(--chrome-bar-h) 0 0 var(--scheduler-backdrop-overscan, 0px);
+  pointer-events: auto;
 }
 
 .agent-float-anchor > .agent-float-panel,
@@ -849,60 +875,72 @@
   --composer-fade: var(--glass-float);
 }
 
-/* 并排对话铺满工作面，保留应用顶栏和系统窗口控件。 */
+/* 并排磨砂从窗口顶边开始，面板与点击区仍在顶栏下方。 */
 .scheduler-overview {
   --scheduler-overview-inset: clamp(12px, 2vw, 24px);
   --scheduler-overview-gap: 12px;
   --scheduler-overview-pad-top: 4px;
   --scheduler-overview-pad-bottom: 14px;
   position: fixed;
-  inset: 36px 0 0;
+  inset: 0;
   z-index: var(--z-popover);
-}
-
-.scheduler-overview[data-mp-stage='out'] {
   pointer-events: none;
 }
 
-.scheduler-overview-backdrop,
 .scheduler-overview-sheet {
   position: absolute;
-  inset: 0;
+  inset: var(--chrome-bar-h) 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-areas: 'conversations tools';
+  pointer-events: auto;
 }
 
-.scheduler-overview-sheet {
+.scheduler-overview-sheet[data-mp-stage='out'] {
+  pointer-events: none;
+}
+
+.scheduler-overview-tools {
+  --scheduler-overview-tool-size: 28px;
+  --scheduler-overview-tool-gap: 8px;
+  position: relative;
+  z-index: 1;
+  grid-area: tools;
+  align-self: end;
   display: flex;
   flex-direction: column;
-}
-
-.scheduler-overview-header {
-  display: flex;
-  flex: none;
   align-items: center;
-  justify-content: space-between;
-  padding: 8px var(--scheduler-overview-inset) 6px;
+  gap: var(--scheduler-overview-tool-gap);
+  margin-inline-end: var(--scheduler-overview-inset);
+  margin-block-end: var(--scheduler-overview-pad-bottom);
 }
 
-.scheduler-overview-header h2 {
-  font-size: var(--font-title);
-  font-weight: 500;
-  color: var(--fg-primary);
+@media (pointer: coarse) {
+  .scheduler-overview-tools {
+    --scheduler-overview-tool-size: 44px;
+  }
 }
 
-.scheduler-overview-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.scheduler-overview-tools > button,
+.scheduler-status-filter-trigger {
+  min-inline-size: var(--scheduler-overview-tool-size);
+  min-block-size: var(--scheduler-overview-tool-size);
 }
 
-.scheduler-overview-header-actions > button {
+.scheduler-overview-tools > button {
   color: var(--fg-secondary);
 }
 
+.scheduler-stage-toggle[aria-pressed='true'],
+.scheduler-stage-toggle[aria-pressed='true']:hover:not(:disabled) {
+  color: var(--fg-selected-primary);
+  background: var(--interaction-selected);
+}
+
 .scheduler-overview-scroller {
+  grid-area: conversations;
   display: flex;
-  flex: 1;
-  min-block-size: 0;
   container-type: inline-size;
   overflow-x: auto;
   overflow-y: hidden;
@@ -916,13 +954,14 @@
   outline-offset: -2px;
 }
 
-.scheduler-overview-scroller:has(.scheduler-overview-slot[data-resizing], .scheduler-overview-track[data-arranging]) {
+.scheduler-overview-scroller:has(.scheduler-overview-slot[data-resizing], .scheduler-overview-track:is([data-arranging], [data-stage-motion], [data-scheduler-reordering])) {
   scroll-snap-type: none;
   overflow-anchor: none;
 }
 
 /* 正的剩余空间由两侧 auto margin 平分，溢出时从首列开始滚动。 */
 .scheduler-overview-track {
+  position: relative;
   display: flex;
   flex: none;
   align-items: flex-end;
@@ -947,6 +986,280 @@
   display: none;
 }
 
+.scheduler-overview-reorder-handle {
+  min-inline-size: 0;
+  border-radius: var(--radius-control);
+  cursor: grab;
+  touch-action: none;
+}
+
+.scheduler-overview-reorder-handle > .agent-panel-identity {
+  pointer-events: none;
+}
+
+:is(.scheduler-overview-reorder-handle, .scheduler-stage-thumbnail)[data-scheduler-reorder] {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.scheduler-stage-thumbnail[data-scheduler-reorder] .scheduler-stage-thumbnail-label {
+  touch-action: none;
+}
+
+[data-scheduler-reorder][data-scheduler-pressing] {
+  background: var(--interaction-hover);
+}
+
+.scheduler-overview-track[data-scheduler-reordering],
+.scheduler-overview-track[data-scheduler-reordering] [data-scheduler-reorder] {
+  cursor: grabbing;
+}
+
+.scheduler-overview-track[data-scheduler-reordering] {
+  overflow: clip;
+}
+
+.scheduler-overview-slot:is([data-scheduler-dragging], [data-scheduler-drop-settling]) {
+  position: relative;
+  z-index: 4;
+}
+
+.scheduler-overview-slot[data-scheduler-dragging] {
+  pointer-events: none;
+}
+
+.scheduler-overview-slot[data-scheduler-dragging='inline'] {
+  transform: translateX(var(--scheduler-reorder-offset, 0px));
+}
+
+.scheduler-overview-slot[data-scheduler-dragging='block'] {
+  transform: translateY(var(--scheduler-reorder-offset, 0px));
+}
+
+.scheduler-overview-slot:is([data-scheduler-dragging='block'], [data-scheduler-drop-settling]) {
+  --scheduler-thumbnail-shadow: var(--shadow-card);
+}
+
+.scheduler-overview-track[data-stage-manager]:has(> [data-stage-panel='thumbnail']:is([data-scheduler-dragging='block'], [data-scheduler-drop-settling])) {
+  --scheduler-stage-label-visibility: hidden;
+}
+
+.scheduler-overview-slot[data-scheduler-dragging='block'],
+.scheduler-overview-track:not([data-scheduler-reordering]) > .scheduler-overview-slot[data-scheduler-drop-settling] {
+  --scheduler-stage-label-visibility: visible;
+}
+
+.scheduler-overview-slot[data-scheduler-dragging] .scheduler-overview-panel-motion {
+  box-shadow: var(--shadow-pop);
+  border-radius: var(--radius-small);
+}
+
+.scheduler-overview-track[data-scheduler-reorder-target]::after {
+  content: '';
+  position: absolute;
+  z-index: 5;
+  border-radius: var(--radius-pill);
+  background: var(--border-focus);
+  pointer-events: none;
+}
+
+.scheduler-overview-track[data-scheduler-reorder-target='inline']::after {
+  inset-block: var(--scheduler-overview-pad-top) var(--scheduler-overview-pad-bottom);
+  left: var(--scheduler-reorder-marker);
+  inline-size: 2px;
+}
+
+.scheduler-overview-track[data-scheduler-reorder-target='block']::after {
+  z-index: 3;
+  top: var(--scheduler-reorder-marker);
+  inset-inline-start: var(--scheduler-overview-inset);
+  inline-size: calc(var(--scheduler-stage-panel-w) * var(--scheduler-stage-scale));
+  block-size: 2px;
+}
+
+.scheduler-overview-title,
+.scheduler-overview-reorder-announcement {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.scheduler-overview-panel-motion,
+.scheduler-overview-panel-view {
+  display: flex;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  /* 减少档的全局极短时长仍会触发默认的 all。只由下方动效规则开启过渡。 */
+  transition-property: none;
+}
+
+.scheduler-overview-panel-motion {
+  position: relative;
+  transform-origin: top left;
+  transform: var(--scheduler-stage-invert, none);
+}
+
+.scheduler-overview-scroller:has(> .scheduler-overview-track[data-stage-manager]) {
+  display: block;
+  container-type: size;
+  overflow: hidden auto;
+  overscroll-behavior-block: contain;
+  scroll-snap-type: none;
+  overflow-anchor: none;
+}
+
+.scheduler-overview-track[data-stage-manager] {
+  --scheduler-stage-scale: 0.17;
+  --scheduler-stage-panel-w: calc(100cqi - 2 * var(--scheduler-overview-inset));
+  --scheduler-stage-panel-h: max(0px, calc(100cqb - var(--scheduler-overview-pad-top) - var(--scheduler-overview-pad-bottom)));
+  --scheduler-stage-preview-h: calc(var(--scheduler-stage-panel-h) * var(--scheduler-stage-scale));
+  --scheduler-stage-label-h: 22px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0;
+  align-items: start;
+  min-block-size: 100%;
+  overflow: clip;
+  isolation: isolate;
+}
+
+.scheduler-overview-track[data-stage-manager]:has(> [data-stage-panel='thumbnail']:not([hidden])) {
+  --scheduler-stage-panel-w: calc((100cqi - 2 * var(--scheduler-overview-inset) - var(--scheduler-overview-gap)) / (1 + var(--scheduler-stage-scale)));
+  grid-template-columns: calc(var(--scheduler-stage-panel-w) * var(--scheduler-stage-scale)) var(--scheduler-stage-panel-w);
+  grid-template-rows: repeat(var(--scheduler-stage-thumbnails), calc(var(--scheduler-stage-preview-h) + var(--scheduler-stage-label-h) + var(--scheduler-overview-gap))) minmax(0, 1fr);
+  column-gap: var(--scheduler-overview-gap);
+}
+
+.scheduler-overview-slot[data-stage-panel] {
+  inline-size: 100%;
+}
+
+.scheduler-overview-slot[data-stage-panel='main'] {
+  position: sticky;
+  inset-block-start: var(--scheduler-overview-pad-top);
+  z-index: 2;
+  grid-column: -2;
+  grid-row: 1 / -1;
+  block-size: var(--scheduler-stage-panel-h);
+}
+
+.scheduler-overview-slot[data-stage-panel='thumbnail'] {
+  position: relative;
+  grid-column: 1;
+  block-size: var(--scheduler-stage-preview-h);
+}
+
+.scheduler-overview-slot[data-stage-panel='thumbnail'] .scheduler-overview-panel-view {
+  position: absolute;
+  inset: 0 auto auto 0;
+  inline-size: var(--scheduler-stage-panel-w);
+  block-size: var(--scheduler-stage-panel-h);
+  transform-origin: top left;
+  pointer-events: none;
+}
+
+/* 按缩略图的显示尺寸裁圆角，飞行期间沿用原面板的裁切。 */
+.scheduler-overview-slot[data-stage-panel='thumbnail'] .scheduler-overview-panel-motion:not([data-stage-moving]) {
+  overflow: clip;
+  border-radius: var(--radius-card);
+  box-shadow: var(--scheduler-thumbnail-shadow, var(--shadow-tooltip));
+}
+
+.scheduler-overview-slot[data-stage-panel='thumbnail'] .scheduler-overview-panel-motion:not([data-stage-moving])::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--surface-edge);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.scheduler-stage-thumbnail {
+  position: absolute;
+  inset: 0 0 calc(-1 * var(--scheduler-stage-label-h));
+  z-index: 3;
+  display: flex;
+  align-items: end;
+  justify-content: flex-start;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--font-caption);
+  cursor: pointer;
+}
+
+.scheduler-stage-thumbnail-label {
+  display: flex;
+  visibility: var(--scheduler-stage-label-visibility, visible);
+  align-items: center;
+  gap: 2px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  block-size: var(--scheduler-stage-label-h);
+}
+
+.scheduler-overview-slot:is([data-scheduler-dragging='block'], [data-scheduler-drop-settling]) .scheduler-stage-thumbnail-label {
+  padding-inline-end: 4px;
+  border-radius: var(--radius-small);
+  background: rgb(from var(--glass-float) r g b);
+}
+
+.scheduler-stage-thumbnail-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  font-size: var(--font-control);
+  line-height: 1;
+  inline-size: 20px;
+  block-size: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-small);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-page);
+  transform: translateY(-8px);
+}
+
+.scheduler-stage-thumbnail-icon img {
+  display: block;
+  inline-size: 1em;
+  block-size: 1em;
+  border-radius: var(--radius-pill);
+  object-fit: cover;
+}
+
+.scheduler-stage-thumbnail-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scheduler-stage-thumbnail:hover {
+  color: var(--fg-primary);
+}
+
+.scheduler-stage-thumbnail:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.scheduler-overview-track[data-stage-manager] .scheduler-overview-resizer {
+  display: none;
+}
+
+.scheduler-overview-card[tabindex='-1']:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
 .scheduler-overview-empty {
   align-self: center;
   display: grid;
@@ -958,7 +1271,9 @@
 
 /* 沿用终态的滚动条状态。居中时允许各列越过轨道，直到滚动区边界。 */
 .scheduler-overview-scroller:has(> .scheduler-overview-track[data-arranging][data-arrange-fits]),
-.scheduler-overview-track[data-arranging]:not([data-arrange-fits]) {
+.scheduler-overview-track[data-arranging]:not([data-stage-manager], [data-arrange-fits]),
+.scheduler-overview-scroller:has(> .scheduler-overview-track[data-stage-motion][data-stage-fits]),
+.scheduler-overview-track[data-stage-motion]:not([data-stage-manager], [data-stage-fits]) {
   overflow: clip;
 }
 
@@ -977,6 +1292,10 @@
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-ui-motion='reduced']) .scheduler-overview-track[data-arranging='play'] > .scheduler-overview-slot {
+    transition: transform var(--dur-panel) var(--ease-standard);
+  }
+
+  :root:not([data-ui-motion='reduced']) .scheduler-overview-track[data-stage-motion='play'] .scheduler-overview-panel-motion {
     transition: transform var(--dur-panel) var(--ease-standard);
   }
 
@@ -1001,6 +1320,10 @@
   padding-inline-end: 26px;
 }
 
+.scheduler-overview-track[data-stage-manager] .scheduler-overview-card .agent-header {
+  padding-inline-end: 12px;
+}
+
 .scheduler-overview-card-actions {
   display: flex;
   flex: none;
@@ -1008,8 +1331,11 @@
   gap: 4px;
 }
 
-.scheduler-status-picker,
 .scheduler-status-filter {
+  display: flex;
+}
+
+.scheduler-status-picker {
   position: relative;
 }
 
@@ -1052,16 +1378,16 @@
 
 .scheduler-status-menu {
   z-index: calc(var(--z-dropdown) + 1);
-  inset-block-start: calc(100% + 6px);
-  inset-inline-end: 0;
+  inset-block-end: 0;
+  inset-inline-end: calc(100% + var(--scheduler-overview-tool-gap));
   display: flex;
   flex-direction: column;
   gap: 4px;
-  inline-size: min(308px, calc(100vw - 110px));
-  max-block-size: min(480px, calc(100dvh - 96px));
+  inline-size: min(308px, calc(100vw - 2 * var(--scheduler-overview-inset) - var(--scheduler-overview-tool-size) - var(--scheduler-overview-tool-gap)));
+  max-block-size: min(480px, calc(100dvh - var(--chrome-bar-h) - var(--scheduler-overview-pad-top) - var(--scheduler-overview-pad-bottom)));
   padding: 6px;
   overflow: auto;
-  transform-origin: top right;
+  transform-origin: bottom right;
 }
 
 .scheduler-status-items {

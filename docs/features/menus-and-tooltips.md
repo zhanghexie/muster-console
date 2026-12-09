@@ -55,7 +55,7 @@
 |------|------|
 | 顶栏扩展动作（ChromeBar） | 直接按钮 + 溢出 ⋯ 菜单 + 扩展子菜单（▸）；按钮 title 拼接「（首次运行需确认）（有子菜单）」 |
 | 顶栏工作区下拉（ChromeBar） | 工作区列表（当前徽标）/ 打开工作区… / 工作区设置… / Dev 沙箱项 |
-| 调度并排对话 | 圆点悬浮展开状态色条，顶栏漏斗打开可多选的状态筛选与类型编辑弹层。色条和弹层复用 mp-pop，Esc 先关闭当前层 |
+| 调度并排对话 | 圆点悬浮展开状态色条，右下角漏斗向左打开可多选的状态筛选与类型编辑弹层。色条和弹层复用 mp-pop，Esc 先关闭当前层 |
 | 全局看板 | 漏斗弹层分组多选工作区和面板，保留当前工作区与全选快捷动作。和调度并排筛选共用 `FilterCheckbox`、状态圆点及浮层材质 |
 | Composer + 面板 | 添加图片 / 引用文件 / 命令（/技能）；/ 斜杠命令面板（本地命令 + skills） |
 | GitPanel 排序菜单 | 名称 / 最近修改 / 未提交变动 |
@@ -107,7 +107,7 @@ React 18 尚未识别富内容 select 的 DOM 嵌套：公共组件只通过 DOM
 
 ## 边界
 
-- 全局 Tooltip 测量锚点和实际提示尺寸，优先上方居中，上方空间不足则下方；上下都放不下才选左右侧（优先向窗口内部，必要时翻到另一侧），最后平移回视口 8px 安全边距。提示与锚点间距 6px；宽度最多 360px 且不超过视口宽度减 16px，窄窗口长文换行后再判方向。所有接管的 title 共用此规则，无需逐按钮指定坐标；`test/unit/tooltip-placement.spec.tsx` 守工具栏同排避让、键盘聚焦、四边与多行几何。此策略减少横向工具栏遮挡，不识别正文重要性，空间不足时仍可能覆盖内容。
+- 全局 Tooltip 测量锚点和实际提示尺寸，通常优先上方居中，然后尝试下方与左右侧。竖排控件可设 `data-tooltip-side`，优先从侧面提示，腾出上下相邻按钮。侧面优先朝向窗口内部，必要时翻到另一侧。提示与锚点间距 6px，视口留 8px 安全边距，宽度最多 360px。窄窗口长文换行后再判方向。`test/unit/tooltip-placement.spec.tsx` 覆盖横排和竖排按钮避让、键盘聚焦、四边与多行几何。
 - Electron 不弹默认右键菜单，未处理区域右键无任何反应（非 bug）。
 - Tooltip 测量使用 `offsetWidth/offsetHeight`，不使用受 mp-pop scale 影响的提示 `getBoundingClientRect`；否则入场/退场反转结束后真实尺寸变大，会吞掉锚点间距和边缘留白。Chromium 定向夹具 `test/fixtures/tooltip-placement.tsx` 与 `tooltip-placement-scenario.mjs` 使用生产组件/样式、真实悬停，覆盖深浅主题、780/320px、上下翻转与长文边界；通过 ui-verification 的 `capture-component.mjs --fixture test/fixtures/tooltip-placement.tsx --scenario test/fixtures/tooltip-placement-scenario.mjs --target main --styles base,dialogs --out .tmp/tooltip-placement/captures --themes dark,light --widths 780,320 --height 600` 复验。
 - `window.confirm/alert/prompt` 全仓未使用，确认统一走 AppConfirmDialog。

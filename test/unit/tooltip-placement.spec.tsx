@@ -19,13 +19,13 @@ describe('TooltipHost 统一定位', () => {
     vi.useRealTimers();
   });
 
-  function show(anchor: DOMRect, size = rect(0, 0, 100, 30), focus = false, scale = 1) {
+  function show(anchor: DOMRect, size = rect(0, 0, 100, 30), { focus = false, scale = 1, side = false } = {}) {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       return this.classList.contains('app-tooltip') ? rect(0, 0, size.width * scale, size.height * scale) : anchor;
     });
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(size.width);
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(size.height);
-    const view = render(<><TooltipHost /><button title="历史">历史按钮</button><button>相邻按钮</button></>);
+    const view = render(<><TooltipHost /><button title="历史" data-tooltip-side={side ? '' : undefined}>历史按钮</button><button>相邻按钮</button></>);
     const button = view.getByText('历史按钮');
     if (focus) fireEvent.focusIn(button);
     else fireEvent.mouseOver(button);
@@ -42,11 +42,19 @@ describe('TooltipHost 统一定位', () => {
   });
 
   it('键盘聚焦沿用上方优先规则', () => {
-    expect(show(rect(260, 100, 28, 28), undefined, true)).toEqual({ left: 224, top: 64 });
+    expect(show(rect(260, 100, 28, 28), undefined, { focus: true })).toEqual({ left: 224, top: 64 });
+  });
+
+  it('竖排按钮优先从侧面显示提示，留出上下相邻按钮', () => {
+    expect(show(rect(24, 510, 28, 28), undefined, { side: true })).toEqual({ left: 58, top: 509 });
+  });
+
+  it('侧面放不下时保留上下定位的回退', () => {
+    expect(show(rect(386, 100, 28, 28), rect(0, 0, 400, 30), { focus: true, side: true })).toEqual({ left: 200, top: 64 });
   });
 
   it.each([0.98, 0.985])('入场或退场反转的 scale=%s 不影响测量尺寸与安全边距', (scale) => {
-    expect(show(rect(764, 100, 28, 28), undefined, false, scale)).toEqual({ left: 692, top: 64 });
+    expect(show(rect(764, 100, 28, 28), undefined, { scale })).toEqual({ left: 692, top: 64 });
   });
 
   it('靠顶按钮上方不够时翻到下方', () => {

@@ -84,3 +84,7 @@ export function workspaceIconUrl(value?: string): string | undefined {
 export function workspaceAvatarImageSrc(value?: string): string | undefined {
   return workspaceIconUrl(value) ?? (value && isImageAvatarSrc(value) ? value : undefined);
 }
+
+export function workspaceAvatarValue(value?: string): string {
+  return value?.trim() || '🤖';
+}

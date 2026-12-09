@@ -162,9 +162,11 @@ CenterPanel 以 selection 为 key 在同一父节点下渲染层列表（当前�
 - 视图切换：Files↔Git 侧工具页、设置页签（滚动下放各页，含通知偏好免打扰 acc 手风琴）、对话↔轨迹、文件编辑↔预览（CM 保活）、Git 工作↔历史——均「先出后入」；**工作会话切换**（terminal-wrap/agent-chat-view）叠放保活 + `xfade-instant` 瞬切；Git PR 页签为常驻列表无独立进出场骨架
 - 调度对话浮窗（AgentFloat）：`usePresenceValue(chatWorkspaceId)` 驱动面板与公共磨砂遮罩，退场中再点头像可回弹，开着换区只换内容不重播，见 [sessions-dock.md](sessions-dock.md)
 - 调度并排对话：`usePresenceValue` 驱动整组在场，`mp-scrim` 淡入同单窗的磨砂遮罩。各列在独立尺寸的槽位中用 `mp-panel` 从工作区栏方向飞入，复用单窗缩放原点计算，以 `--dur-stagger` 错峰并封顶三步。拖动只更新槽位布局，每帧至多一次。收起各列同时飞回，退场时冻结会话内容，中途重开沿当前插值继续并跳过错峰。减少动态效果时立即切换，见 [调度面板入口](scheduler-panel-entry.md#并排对话)。
+- 工作区对话排序：长按标题或缩略图后，原槽位里的活面板以 `transform` 跟随指针，落点线指示目标。松手一次提交 DOM 顺序，按松手前的绘制位置平移补偿，使用 `--dur-panel` 和 `--ease-standard` 落位。取消返回原位，减少动态效果时立即落位。[台前调度](scheduler-stage-manager.md)
 - 图片查看器：用图片地址驱动 `usePresence`，让独立磨砂遮罩淡入淡出。关闭立即隐藏图片和工具条、释放 Esc 与命中，退场中重开沿当前遮罩透明度反转。
 - 调度面板整理：读取各槽位的原始边界，提交默认尺寸后通过 `transform` 把每列绘制回原边界，再以 `--dur-panel` / `--ease-standard` 同步平移与缩放到新布局。逻辑尺寸一次提交，滚动范围由槽位布局确定。整理使用外层槽位，开合继续由内层 `mp-panel` 驱动。再次拖拽接管布局，减少动态效果即时复位。
-- 调度状态色条和筛选弹层复用 `usePresence` 与 `mp-pop`。色条从当前圆点左侧展开，筛选弹层跟随顶栏漏斗。动作区退场时立即停用交互，减少动态效果即时切换。
+- [台前调度](scheduler-stage-manager.md)的模式及焦点切换使用面板外层的 FLIP `transform`，与活内容的等比缩放分层。连点先读取当前绘制矩形，提交新布局并取消旧 `CSSTransition` 后，用平移和两轴缩放让面板从原位置继续。时长和曲线沿用 `--dur-panel` / `--ease-standard`。减少动态效果时直接显示目标。展开视图的进出场继续走 `usePresenceValue` 和 `mp-panel` / `mp-scrim`。
+- 调度状态色条和筛选弹层复用 `usePresence` 与 `mp-pop`。色条从当前圆点左侧展开，筛选弹层从右下角控制区左侧展开。动作区退场时立即停用交互，减少动态效果即时切换。
 - 调度应用手机（AgentPhone）：透明外层覆盖调度面板，`usePresence/mp-panel` 向上滑入/向下滑出；App 页使用原型的 WP8 Turnstile Feather，旧磁贴翻出与新内容飞入交错进行。场景层透明、只让子元素旋转/淡出，避免实底新页掩盖旧磁贴；自动展示节奏较快但保留完整可见切换，token 时长/错峰有界，退出页 inert，结束清除3D变换，见 [agent-apps.md](agent-apps.md)。
 - 手机 toast：`ma-toast-in` 为一次性内容入场（仅 opacity keyframes + token 时长），非面板进出场
 - 面板：中栏工具面板（keyed 层列表，A→B 先出后入 + 开关；网页/扩展层退场后 display:none 保活，切区清理）、左栏工具/会话/终端分组栈（presence + acc，收起保留工具首行或会话/终端当前项，隐藏项 inert，原 DOM 保活）、任务详情手风琴、看板归档列（grid 轨道过渡）、Git 仓库列表收起（宽度收拢）、**会话回合折叠体（ChatMessageView，2026-10-31）**：折叠头置顶 + acc 0fr↔1fr 展开/收起，`usePresence` 延迟卸载播退场；稳态收起 wrapper 不挂载（真卸载契约不变，见 chat-transcript.md）、**会话内全部 details 展开（AnimatedDetails，2026-10-31）**：工具卡详情/思考卡/harness 标注，收起零挂载 + acc 过渡、**输入条高度弹簧（2026-10-31）**：composer 高度与转写让位同弹簧联动

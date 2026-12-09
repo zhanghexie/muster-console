@@ -92,7 +92,7 @@ test('已有项目 → 调度建 Worker → 离线回放 → 还原基准 → �
     await expect(cli('--demo-delete')).rejects.toThrow();
     // Leave a recording cue on screen long enough to inspect it in the replay.
     await author.waitForTimeout(1400);
-    await author.locator('.agent-float-backdrop').click({ position: { x: 12, y: 30 } });
+    await author.locator('.agent-float-backdrop').click({ position: { x: 12, y: 60 } });
     const parent = await author.evaluate(async workspaceId => {
       const parent = await window.api.sessions.create({ workspaceId, rootId: 'existing', runtime: 'pi', name: '字幕编辑' });
       await window.api.agentSession.setMode(parent.id, 'auto');

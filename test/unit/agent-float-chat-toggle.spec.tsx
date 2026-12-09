@@ -369,12 +369,14 @@ describe('AgentFloat 气泡开合钮', () => {
     expect(css).not.toContain('--agent-float-page-left');
   });
 
-  it('调度磨砂层覆盖工作面，但只抬高底部工作区列表', () => {
+  it('调度磨砂层铺到顶栏，点击区从顶栏下方开始，底部工作区列表保留原层级', () => {
     const css = readFileSync(
       resolve(__dirname, '../../src/renderer/src/styles/float.css'),
       'utf8'
     ).replace(/\/\*[\s\S]*?\*\//g, '');
-    expect(css).toMatch(/\.agent-float-backdrop\s*\{[^}]*inset:\s*0[^}]*bottom:\s*calc\(-1\s*\*\s*var\(--frame-gap/);
+    expect(css).toMatch(/\.agent-float-backdrop\s*\{[^}]*inset:\s*0[^}]*pointer-events:\s*none/);
+    expect(css).toMatch(/\.h-strip\s+\.agent-float-backdrop\s*\{[^}]*inset-block:\s*calc\(-1\s*\*\s*var\(--chrome-bar-h\)\)/);
+    expect(css).toMatch(/\.agent-float-backdrop\[data-agent-backdrop-interactive='true'\]::after\s*\{[^}]*inset:\s*var\(--chrome-bar-h\)[^}]*pointer-events:\s*auto/);
     const leftCss = readFileSync(
       resolve(__dirname, '../../src/renderer/src/styles/left.css'),
       'utf8'

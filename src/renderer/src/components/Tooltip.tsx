@@ -182,9 +182,8 @@ export function TooltipHost(): React.JSX.Element | null {
     if (shownTip?.topLayer && element && !element.matches(':popover-open')) element.showPopover();
   }, [shownTip?.topLayer, presence.mounted]);
 
-  // 统一优先上下，避免提示覆盖工具栏同排按钮：上方能放就放上方，否则尝试下方；
-  // 上下都放不下才贴左右两侧（左半弹右、右半弹左，首选侧放不下翻另一侧）；
-  // 四周都放不下时下方兜底；最后整体夹回视口；pending 阶段先量尺寸
+  // 横排控件优先上下，data-tooltip-side 让竖排控件优先左右。侧面优先朝向视口内部。
+  // 四周都放不下时下方兜底，最后整体夹回视口。
   useLayoutEffect(() => {
     if (!tip || tip.stage !== 'pending') return;
     const el = targetRef.current;
@@ -198,13 +197,14 @@ export function TooltipHost(): React.JSX.Element | null {
     const fitsLeft = rect.left - GAP - w >= MARGIN;
     const fitsBelow = rect.bottom + GAP + h <= window.innerHeight - MARGIN;
     const fitsAbove = rect.top - GAP - h >= MARGIN;
+    const useVertical = !el.hasAttribute('data-tooltip-side') || (!fitsRight && !fitsLeft);
     const centerX = rect.left + rect.width / 2;
     let left: number;
     let top: number;
-    if (fitsAbove) {
+    if (useVertical && fitsAbove) {
       left = centerX - w / 2;
       top = rect.top - GAP - h;
-    } else if (fitsBelow) {
+    } else if (useVertical && fitsBelow) {
       left = centerX - w / 2;
       top = rect.bottom + GAP;
     } else if (fitsLeft || fitsRight) {

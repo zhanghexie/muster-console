@@ -6,7 +6,7 @@ import { useScheduledTimeout } from '../hooks/useScheduledTimeout';
 import { useScopedState } from '../hooks/useScopedState';
 import { ErrorTip } from '../components/ErrorTip';
 import React, { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { workspaceAvatarImageSrc, workspaceIconUrl } from '../workspaceIcons';
+import { workspaceAvatarImageSrc, workspaceAvatarValue, workspaceIconUrl } from '../workspaceIcons';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
@@ -64,10 +64,10 @@ import { SchedulerReplyPreviewCard, schedulerReplyUnreadIds, useSchedulerReplySn
 import { useSchedulerReplyRead } from './schedulerReplyRead';
 import { SchedulerConversation, SchedulerIdentity, schedulerMessageRole, useSchedulerActionStyle } from './SchedulerConversation';
 import { SchedulerOverview } from './SchedulerOverview';
-const FALLBACK_AVATAR = '🤖';
 const subscribeEmpty = (): (() => void) => () => undefined;
 
 const PANEL_SIZE_KEY = 'muster.agentPanelSize';
+const OVERVIEW_STAGE_KEY = 'muster.schedulerOverviewStage.v1';
 const PANEL_MIN_W = 360;
 const PANEL_MIN_H = 260;
 /** 与 GUI 会话阅读列（860）+ Composer 壳（884）对齐，拖宽不再铺满视口 */
@@ -106,31 +106,23 @@ interface Props {
   onShowScheduler?: () => void;
 }
 
-function isImageAvatar(avatar: string): boolean {
-  return !!workspaceAvatarImageSrc(avatar);
-}
-
-function faceOf(ws?: WorkspaceInfo | null): string {
-  if (ws?.avatar?.trim()) return ws.avatar.trim();
-  return FALLBACK_AVATAR;
-}
-
 function Face({
-  avatar,
+  avatar: value,
   className,
   title,
   disabled,
   onClick,
   onContextMenu
 }: {
-  avatar: string;
+  avatar?: string;
   className?: string;
   title?: string;
   disabled?: boolean;
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }): React.JSX.Element {
-  const img = isImageAvatar(avatar);
+  const avatar = workspaceAvatarValue(value);
+  const image = workspaceAvatarImageSrc(avatar);
   return (
     <button
       type="button"
@@ -140,7 +132,7 @@ function Face({
       onClick={onClick}
       onContextMenu={onContextMenu}
     >
-      {img ? <img className="agent-avatar-img" src={workspaceAvatarImageSrc(avatar)} alt="" draggable={false} /> : avatar}
+      {image ? <img className="agent-avatar-img" src={image} alt="" draggable={false} /> : avatar}
     </button>
   );
 }
@@ -191,7 +183,7 @@ function WorkspaceNotifyBubble({
       <div className={`agent-notify-bubble${needs > 0 ? ' is-waiting' : ''}`}>
         {integratedAvatar ? (
           <Face
-            avatar={faceOf(ws)}
+            avatar={ws.avatar}
             title={t('{{name}}\n单击打开/关闭对话 · 右键菜单 · 拖入文件打开面板', { name: ws.name })}
             disabled={switching}
             onClick={(e) => {
@@ -344,7 +336,7 @@ function WorkspaceStackItem({
     >
       {!integratedAvatar ? (
         <Face
-          avatar={faceOf(ws)}
+          avatar={ws.avatar}
           title={t('{{name}}\n单击打开/关闭对话 · 右键菜单 · 拖入文件打开面板', { name: ws.name })}
           disabled={switching}
           onClick={(e) => {
@@ -433,6 +425,15 @@ function AgentFloatInner({
   const workspaceSort = useWorkspaceReorder(workspaces, switching, () => setWsCollapsed(false));
   const [overviewRequested, setOverviewRequested] = useScopedState([workspaces.length > 0], false);
   const [overviewSourceId, setOverviewSourceId] = useState<string | null>(null);
+  const [stageManager, setStageManager] = useState(() => {
+    try { return sessionStorage.getItem(OVERVIEW_STAGE_KEY) === 'stage'; }
+    catch { return false; }
+  });
+  const changeOverviewLayout = (stage: boolean): void => {
+    setStageManager(stage);
+    try { sessionStorage.setItem(OVERVIEW_STAGE_KEY, stage ? 'stage' : 'split'); }
+    catch { flashTip(t('台前调度偏好保存失败')); }
+  };
   const overviewOpen = overviewRequested && workspaces.length > 0;
   const { presence: overviewPresence, value: overviewWorkspaces } = usePresenceValue(
     overviewOpen ? workspaceSort.ordered : null
@@ -1227,6 +1228,7 @@ function AgentFloatInner({
       {overviewWorkspaces && overviewPresence.mounted ? (
         <SchedulerOverview id={overviewId} open={overviewOpen} presence={overviewPresence} workspaces={overviewWorkspaces}
           selectedWorkspaceId={chatWorkspaceId ?? activeWorkspaceId}
+          stageManager={stageManager} onStageManagerChange={changeOverviewLayout}
           singleNotes={overviewSourceNotes}
           replies={schedulerReplies} markRead={replyRead.markRead}
           getWorkspaceAnchor={getOverviewAnchor}

@@ -1,15 +1,20 @@
 import React, { useState } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { KeybindingProvider } from '../../src/renderer/src/keybindings/KeybindingHost';
+import { closeTopOverlay } from '../../src/renderer/src/keybindings/overlayStack';
 import { AgentFloat } from '../../src/renderer/src/panels/AgentFloat';
 import { StoreProvider, useUiActionsStore } from '../../src/renderer/src/store';
 import { getDraft } from '../../src/renderer/src/composerDrafts';
+import { setInteractionPreferences } from '../../src/renderer/src/interactionPreferences';
 import { resetOrchestratorListenersForTest } from '../../src/renderer/src/chatSurface/orchestratorSurface';
 import { currentApiMock } from './helpers/api-mock';
 import type { WorkspaceInfo } from '../../src/shared/types';
+import { workspaceIconValue } from '../../src/shared/workspaceIcons';
+import { WORKSPACE_SORT_HOLD_MS } from '../../src/renderer/src/hooks/useWorkspaceReorder';
 
 const ALPHA: WorkspaceInfo = { id: 'overview-alpha', name: 'Alpha', path: '/example/alpha', openedAt: 1 };
 const BETA: WorkspaceInfo = { id: 'overview-beta', name: 'Beta', path: '/example/beta', openedAt: 2 };
+const GAMMA: WorkspaceInfo = { id: 'overview-gamma', name: 'Gamma', path: '/example/gamma', openedAt: 3 };
 
 function TestWorkbench({ inline }: { inline: boolean }): React.JSX.Element {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
@@ -51,10 +56,298 @@ function type(editor: HTMLElement, value: string): void {
   fireEvent.input(editor);
 }
 
+function expandedOverview() {
+  const dialog = screen.getByRole('dialog', { name: '工作区对话' });
+  const button = within(dialog).getByRole('button', { name: '台前调度' });
+  return {
+    dialog,
+    button,
+    thumbnail: (name: string) => within(dialog).getByRole('button', { name: `聚焦 ${name} 面板` }),
+    panel: (name: string) => within(dialog).getByRole('region', { name })
+  };
+}
+
+function deferredTransition() {
+  let resolve!: () => void;
+  const promise = new Promise<void>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+function panelOrder(track: Element): string[] {
+  return Array.from(track.querySelectorAll<HTMLElement>(':scope > [data-scheduler-workspace]'),
+    slot => slot.dataset.schedulerWorkspace!);
+}
+
+function pointer(target: Element | Window, name: string, x: number, y: number, pointerId = 1): void {
+  fireEvent(target, Object.assign(new MouseEvent(name, { clientX: x, clientY: y, bubbles: true, cancelable: true }),
+    { pointerId, isPrimary: true, pointerType: 'mouse' }));
+}
+
+function mockPanelRects(track: HTMLElement): void {
+  const viewport = new DOMRect(0, 76, 800, 600);
+  vi.spyOn(track, 'getBoundingClientRect').mockReturnValue(viewport);
+  vi.spyOn(track.parentElement!, 'getBoundingClientRect').mockReturnValue(viewport);
+  for (const slot of track.querySelectorAll<HTMLElement>('[data-scheduler-workspace]')) {
+    vi.spyOn(slot, 'getBoundingClientRect').mockImplementation(() => {
+      const slots = Array.from(track.querySelectorAll<HTMLElement>('[data-scheduler-workspace]:not([hidden])'));
+      if (!track.hasAttribute('data-stage-manager')) return new DOMRect(24 + 252 * slots.indexOf(slot), 80, 240, 560);
+      if (slot.dataset.stagePanel === 'main') return new DOMRect(150, 80, 620, 560);
+      const thumbnails = slots.filter(item => item.dataset.stagePanel === 'thumbnail');
+      return new DOMRect(24, 80 + 124 * thumbnails.indexOf(slot), 105, 95);
+    });
+  }
+}
+
 describe('调度并排对话', () => {
   beforeEach(() => {
     localStorage.removeItem('muster.schedulerOverviewSizes.v1');
     localStorage.removeItem('muster.schedulerOverviewStatuses.v1');
+    sessionStorage.removeItem('muster.schedulerOverviewStage.v1');
+    sessionStorage.removeItem('muster.schedulerOverviewOrder.v1');
+  });
+
+  it('长按标题横向换序，原会话与草稿保活，收起再展开仍使用该顺序', async () => {
+    const trigger = await renderWorkbench([ALPHA, BETA, GAMMA]);
+    const originalSidebar = localStorage.getItem('muster.workspaceOrder.v1');
+    fireEvent.click(trigger);
+    const { dialog, panel } = expandedOverview();
+    const track = dialog.querySelector<HTMLElement>('.scheduler-overview-track')!;
+    const alpha = panel('Alpha');
+    const composer = editor(alpha);
+    const handle = within(alpha).getByRole('group', { name: '调整 Alpha 面板顺序' });
+    mockPanelRects(track);
+    type(composer, '拖动以后保留');
+    vi.useFakeTimers();
+    try {
+      pointer(handle, 'pointerdown', 80, 96);
+      act(() => vi.advanceTimersByTime(WORKSPACE_SORT_HOLD_MS - 1));
+      pointer(window, 'pointermove', 700, 96);
+      pointer(window, 'pointerup', 700, 96);
+      expect(panelOrder(track)).toEqual([ALPHA.id, BETA.id, GAMMA.id]);
+
+      pointer(handle, 'pointerdown', 80, 96);
+      act(() => vi.advanceTimersByTime(WORKSPACE_SORT_HOLD_MS));
+      pointer(window, 'pointermove', 700, 96);
+      act(() => vi.advanceTimersByTime(20));
+      expect(panelOrder(track)).toEqual([ALPHA.id, BETA.id, GAMMA.id]);
+      expect(track.querySelector('[data-scheduler-dragging]')).toBe(alpha.closest('[data-scheduler-workspace]'));
+      pointer(window, 'pointerup', 700, 96);
+      expect(panelOrder(track)).toEqual([BETA.id, GAMMA.id, ALPHA.id]);
+      expect(panel('Alpha')).toBe(alpha);
+      expect(editor(alpha)).toBe(composer);
+      expect(composer.textContent).toBe('拖动以后保留');
+      expect(localStorage.getItem('muster.workspaceOrder.v1')).toBe(originalSidebar);
+      expect(JSON.parse(sessionStorage.getItem('muster.schedulerOverviewOrder.v1')!)).toEqual(panelOrder(track));
+    } finally { vi.useRealTimers(); }
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '收起并排对话' }));
+    await waitFor(() => expect(dialog.isConnected).toBe(false));
+    fireEvent.click(trigger);
+    expect(panelOrder(expandedOverview().dialog.querySelector('.scheduler-overview-track')!)).toEqual([BETA.id, GAMMA.id, ALPHA.id]);
+    expect(currentApiMock().mockOf('workspaces.switch')).not.toHaveBeenCalled();
+  });
+
+  it('缩略图长按纵向排序且松手不换焦，Esc 取消，短按和键盘仍可操作', async () => {
+    fireEvent.click(await renderWorkbench([ALPHA, BETA, GAMMA]));
+    const { button, dialog, panel, thumbnail } = expandedOverview();
+    fireEvent.click(button);
+    const alpha = panel('Alpha');
+    const beta = thumbnail('Beta');
+    const track = dialog.querySelector<HTMLElement>('.scheduler-overview-track')!;
+    mockPanelRects(track);
+    vi.useFakeTimers();
+    try {
+      pointer(beta, 'pointerdown', 62, 120);
+      expect(fireEvent.keyDown(beta, { key: 'Escape' })).toBe(false);
+      pointer(beta, 'pointerup', 62, 120);
+      fireEvent.click(beta, { detail: 1 });
+      expect(panel('Alpha')).toBe(alpha);
+
+      pointer(beta, 'pointerdown', 62, 120);
+      act(() => vi.advanceTimersByTime(WORKSPACE_SORT_HOLD_MS));
+      pointer(window, 'pointermove', 62, 280);
+      expect(fireEvent.keyDown(beta, { key: 'Escape' })).toBe(false);
+      pointer(window, 'pointerup', 62, 280);
+      expect(panelOrder(track)).toEqual([ALPHA.id, BETA.id, GAMMA.id]);
+      expect(panel('Alpha')).toBe(alpha);
+
+      pointer(beta, 'pointerdown', 62, 120);
+      act(() => vi.advanceTimersByTime(WORKSPACE_SORT_HOLD_MS));
+      pointer(window, 'pointerup', 62, 280, 2);
+      expect(track.querySelector('[data-scheduler-dragging]')).not.toBeNull();
+      const betaSlot = beta.closest<HTMLElement>('[data-scheduler-workspace]')!;
+      const settling = deferredTransition();
+      const cancel = vi.fn();
+      Object.defineProperty(betaSlot, 'getAnimations', { value: () => [{ finished: settling.promise, cancel }] });
+      pointer(window, 'pointermove', 62, 280);
+      pointer(window, 'pointerup', 62, 280);
+      fireEvent.click(beta, { detail: 1 });
+      expect(panelOrder(track)).toEqual([ALPHA.id, GAMMA.id, BETA.id]);
+      expect(panel('Alpha')).toBe(alpha);
+      expect(thumbnail('Beta')).toBe(beta);
+      expect(track.querySelector('[data-scheduler-drop-settling]')).toBe(betaSlot);
+      await act(async () => settling.resolve());
+      expect(track.querySelector('[data-scheduler-drop-settling]')).toBeNull();
+
+      act(() => setInteractionPreferences({ motion: 'reduced' }));
+      act(() => beta.focus());
+      fireEvent.keyDown(beta, { key: 'ArrowUp', shiftKey: true });
+      expect(panelOrder(track)).toEqual([ALPHA.id, BETA.id, GAMMA.id]);
+      expect(document.activeElement).toBe(beta);
+      expect(track.hasAttribute('data-arranging')).toBe(false);
+      pointer(beta, 'pointerdown', 62, 120);
+      pointer(beta, 'pointerup', 62, 120);
+      fireEvent.click(beta, { detail: 1 });
+      expect(panel('Beta')).toBeTruthy();
+    } finally {
+      act(() => setInteractionPreferences({ motion: 'system' }));
+      vi.useRealTimers();
+    }
+  });
+
+  it('打开台前调度时沿用当前聚焦，等比缩放活面板并通过缩略图切换，草稿与实例保留', async () => {
+    const trigger = await renderWorkbench([
+      { ...ALPHA, avatar: workspaceIconValue('design') }, { ...BETA, avatar: ' 🧪 ' }
+    ]);
+    const workspaceRow = within(trigger.closest<HTMLElement>('.agent-ws-stack')!).getByRole('button', { name: ALPHA.name })
+      .closest('.agent-ws-stack-item');
+    const listIcon = workspaceRow?.querySelector('.agent-float-avatar img');
+    expect(listIcon?.getAttribute('src')).toContain('/design.webp');
+    fireEvent.click(trigger);
+    const { dialog, button, thumbnail, panel } = expandedOverview();
+    const alpha = panel('Alpha');
+    const beta = panel('Beta');
+    const betaEditor = editor(beta);
+    const alphaEditor = editor(alpha);
+    type(betaEditor, '保留当前草稿');
+    act(() => betaEditor.focus());
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.previousElementSibling).toBe(within(dialog).getByRole('button', { name: '整理' }));
+    fireEvent.click(button);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(panel('Beta')).toBe(beta);
+    expect(within(dialog).queryByRole('region', { name: 'Alpha' })).toBeNull();
+    const alphaView = alpha.parentElement!;
+    expect(alphaView.hasAttribute('inert')).toBe(true);
+    expect(alphaView.style.transform).toMatch(/^scale\([^,]+\)$/);
+    expect(beta.parentElement!.style.transform).toBe('');
+    const alphaIcon = thumbnail('Alpha').querySelector('[aria-hidden="true"] img');
+    expect(alphaIcon?.getAttribute('src')).toBe(listIcon?.getAttribute('src'));
+    expect(alphaIcon?.getAttribute('alt')).toBe('');
+    expect(alphaIcon?.parentElement?.nextElementSibling?.textContent).toBe(ALPHA.name);
+
+    const mock = currentApiMock();
+    await act(async () => {
+      const content = '缩略图实时回复';
+      const message = { id: 'stage-live-reply', role: 'assistant', content,
+        parts: [{ kind: 'text', text: content }], createdAt: Date.now() };
+      mock.emit('agent:message', { ...message, workspaceId: ALPHA.id });
+      mock.emit('agent:done', { workspaceId: ALPHA.id, message });
+    });
+    expect(await within(alpha).findByText('缩略图实时回复')).toBeTruthy();
+    fireEvent.click(alphaIcon!);
+    expect(panel('Alpha')).toBe(alpha);
+    expect(document.activeElement).toBe(alpha);
+    expect(editor(alpha)).toBe(alphaEditor);
+    expect(beta.querySelector('[contenteditable]')).toBe(betaEditor);
+    expect(betaEditor.textContent).toBe('保留当前草稿');
+    expect(thumbnail('Beta').querySelector('[aria-hidden="true"]')?.textContent).toBe('🧪');
+    fireEvent.click(button);
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(columns()).toEqual([alpha, beta]);
+    expect(mock.mockOf('workspaces.switch')).not.toHaveBeenCalled();
+    expect(mock.mockOf('chat.send')).not.toHaveBeenCalled();
+  });
+
+  it('缩起并重新展开仍使用台前调度，过滤掉焦点时提升一块可见面板', async () => {
+    const trigger = await renderWorkbench();
+    fireEvent.click(trigger);
+    let overview = expandedOverview();
+    fireEvent.click(within(overview.panel('Alpha')).getByRole('button', { name: '更改面板状态（未标记）' }));
+    fireEvent.click(within(overview.panel('Alpha')).getByRole('button', { name: '进行中' }));
+    fireEvent.click(overview.button);
+    fireEvent.click(within(overview.dialog).getByRole('button', { name: '收起并排对话' }));
+    await waitFor(() => expect(overview.dialog.isConnected).toBe(false));
+
+    fireEvent.click(trigger);
+    overview = expandedOverview();
+    expect(overview.button.getAttribute('aria-pressed')).toBe('true');
+    const alpha = overview.panel('Alpha');
+    expect(overview.thumbnail('Beta')).toBeTruthy();
+    const filter = within(overview.dialog).getByRole('button', { name: '按状态筛选' });
+    fireEvent.click(filter);
+    fireEvent.click(within(overview.dialog).getByRole('checkbox', { name: '进行中' }));
+    expect(overview.panel('Beta')).toBeTruthy();
+    expect(alpha.isConnected).toBe(true);
+    expect(within(overview.dialog).queryByRole('button', { name: /^聚焦 .* 面板$/ })).toBeNull();
+  });
+
+  it('减少动态效果时直接提交布局与焦点，不读取动画起点', async () => {
+    setInteractionPreferences({ motion: 'reduced' });
+    try {
+      fireEvent.click(await renderWorkbench());
+      const { dialog, button, thumbnail, panel } = expandedOverview();
+      const track = dialog.querySelector<HTMLElement>('.scheduler-overview-track')!;
+      const geometry = vi.spyOn(panel('Alpha').closest('.scheduler-overview-panel-motion')!, 'getBoundingClientRect');
+      fireEvent.click(button);
+      fireEvent.click(thumbnail('Beta'));
+      expect(panel('Beta')).toBeTruthy();
+      expect(geometry).not.toHaveBeenCalled();
+      expect(track.hasAttribute('data-stage-motion')).toBe(false);
+      fireEvent.click(button);
+      expect(columns()).toHaveLength(2);
+    } finally {
+      act(() => setInteractionPreferences({ motion: 'system' }));
+    }
+  });
+
+  it('连点从当前绘制矩形继续，上一轮过渡结束不会清理下一轮', async () => {
+    fireEvent.click(await renderWorkbench([ALPHA, BETA, GAMMA]));
+    const { dialog, button, thumbnail, panel } = expandedOverview();
+    fireEvent.click(button);
+    const track = dialog.querySelector<HTMLElement>('.scheduler-overview-track')!;
+    const layers = Array.from(track.querySelectorAll<HTMLElement>('.scheduler-overview-panel-motion'));
+    expect(layers).toHaveLength(3);
+    let paintedAlpha: DOMRect | undefined;
+    const first = deferredTransition();
+    const second = deferredTransition();
+    const cancelFirst = vi.fn(() => { paintedAlpha = undefined; });
+    let animation = first;
+    for (const [index, layer] of layers.entries()) {
+      const slot = layer.parentElement!;
+      const bounds = () => slot.dataset.stagePanel === 'thumbnail'
+        ? new DOMRect(24, 56 + index * 160, 102, 136) : new DOMRect(180, 56, 600, 800);
+      vi.spyOn(slot, 'getBoundingClientRect').mockImplementation(bounds);
+      vi.spyOn(layer, 'getBoundingClientRect').mockImplementation(() => index === 0 && paintedAlpha ? paintedAlpha : bounds());
+      Object.defineProperty(layer, 'getAnimations', { value: () => [{
+        finished: animation.promise, cancel: animation === first ? cancelFirst : vi.fn()
+      }] });
+    }
+    const preparedAlpha: string[] = [];
+    Object.defineProperty(track, 'offsetWidth', { get: () => {
+      preparedAlpha.push(layers[0].style.getPropertyValue('--scheduler-stage-invert'));
+      return 804;
+    } });
+
+    fireEvent.click(thumbnail('Beta'));
+    expect(panel('Beta')).toBeTruthy();
+    expect(track.dataset.stageMotion).toBe('play');
+    expect(layers[0].hasAttribute('data-stage-moving')).toBe(true);
+    expect(layers[2].hasAttribute('data-stage-moving')).toBe(false);
+    paintedAlpha = new DOMRect(93, 80, 360, 480);
+    animation = second;
+    fireEvent.click(thumbnail('Alpha'));
+    expect(panel('Alpha')).toBeTruthy();
+    expect(cancelFirst).toHaveBeenCalled();
+    expect(preparedAlpha).toEqual([
+      `translate(156px, 0px) scale(${600 / 102}, ${800 / 136})`,
+      'translate(-87px, 24px) scale(0.6, 0.6)'
+    ]);
+    await act(async () => first.resolve());
+    expect(track.dataset.stageMotion).toBe('play');
+    await act(async () => second.resolve());
+    expect(track.hasAttribute('data-stage-motion')).toBe(false);
+    expect(track.querySelector('[data-stage-moving]')).toBeNull();
   });
 
   it('快捷键开关调度单窗和并排，并沿用单窗草稿和会话', async () => {
@@ -100,6 +393,7 @@ describe('调度并排对话', () => {
 
     fireEvent.keyDown(filter, { key: 'Escape' });
     expect(filter.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(filter);
     expect(screen.getByRole('dialog', { name: '工作区对话' })).toBe(overview);
   });
 
@@ -137,7 +431,7 @@ describe('调度并排对话', () => {
     expect(within(columns()[0]).getByRole('button', { name: '更改面板状态（未标记）' })).toBeTruthy();
   });
 
-  it('从停靠栈头展开折叠列表里的全部工作区，退场中可反转，Esc 后归还焦点', async () => {
+  it('从停靠栈头展开全部工作区，退场中可反转，Esc 保持展开且按钮收起后归还焦点', async () => {
     const trigger = await renderWorkbench();
     const stack = trigger.closest('.agent-ws-stack')!;
     expect(trigger.nextElementSibling?.getAttribute('title')).toBe('新建工作区');
@@ -163,10 +457,36 @@ describe('调度并排对话', () => {
     expect(screen.getByRole('dialog', { name: '工作区对话' })).toBe(overview);
     expect(editor(columns()[1])).toBe(betaEditor);
 
-    fireEvent.keyDown(collapse, { key: 'Escape' });
+    expect(fireEvent.keyDown(collapse, { key: 'Escape' })).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByRole('dialog', { name: '工作区对话' })).toBe(overview);
+    fireEvent.click(collapse);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
     await waitFor(() => expect(overview.isConnected).toBe(false));
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('台前调度中 Esc 关闭确认框并保留视图，关闭当前窗口命令仍可收起', async () => {
+    const trigger = await renderWorkbench();
+    fireEvent.click(trigger);
+    const { dialog, button, panel } = expandedOverview();
+    fireEvent.click(button);
+    const alpha = panel('Alpha');
+    const reset = within(alpha).getByRole('button', { name: '重置' });
+    fireEvent.click(reset);
+    const confirmation = screen.getByRole('dialog', { name: '重置调度会话？' });
+    expect(fireEvent.keyDown(confirmation, { key: 'Escape' })).toBe(false);
+    expect(confirmation.getAttribute('data-mp-stage')).toBe('out');
+    expect(currentApiMock().mockOf('chat.clear')).not.toHaveBeenCalled();
+
+    const input = editor(alpha);
+    act(() => input.focus());
+    expect(fireEvent.keyDown(input, { key: 'Escape' })).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect(screen.getByRole('dialog', { name: '工作区对话' })).toBe(dialog);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    act(() => { expect(closeTopOverlay()).toBe(true); });
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('仅点击空白处收起，面板内交互、拖出面板和取消手势保持展开', async () => {

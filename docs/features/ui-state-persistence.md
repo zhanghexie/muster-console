@@ -72,6 +72,8 @@
 | BgTasks 面板尺寸 | **已落地** | `localStorage` `bg-tasks-pop-size` | |
 | 调度并排面板尺寸 | **已落地** | `localStorage` `muster.schedulerOverviewSizes.v1` | 按工作区保存调整过的宽度或高度，读取时随窗口尺寸裁切。「整理」清除尺寸偏好，恢复自适应布局。 |
 | 调度并排状态与筛选 | **已落地** | `localStorage` `muster.schedulerOverviewStatuses.v1` | 保存状态类型的名称和颜色、工作区标记及筛选隐藏项。删除类型后清除对应标记和筛选项。 |
+| 工作区对话布局 | **会话态** | `sessionStorage` `muster.schedulerOverviewStage.v1` | 收起再展开仍使用上次选择的并排或[台前调度](scheduler-stage-manager.md)。 |
+| 工作区对话顺序 | **会话态** | `sessionStorage` `muster.schedulerOverviewOrder.v1` | 并排与台前共用拖动后的面板顺序。首次使用左栏列表顺序，新增工作区补在会话自定义顺序末尾。 |
 | 通知历史 | **会话态该丢** | 无（`NotifyStore` 纯内存） | 应用内通知面板已移除；系统 toast 是唯一出口。账本只供 800ms 去重 / `updateKey` / `notify:list` 调试。重启丢历史符合现产品。 |
 | 面板开合：会话栏 | **已落地** | `localStorage` `muster.sessionsOpen.v1` | |
 | 面板开合：专注 / 虚拟屏 / 当前页 / 分栏比 | **已落地** | `workspace.json` 保存开关和比例，当前页保存在本机 `localStorage` | 进入专注前的布局快照存在 `focusRestoreRef`，切区时丢弃。重启后退出专注时从工作区布局和本机页位恢复。见 §1.1 |
