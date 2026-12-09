@@ -9,8 +9,18 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'worker-safety-'));
 try {
   const compile = createSharedCompiler(root, tmp);
   const entryPath = compile('main/agentSession/host/approvals.ts');
-  fs.writeFileSync(path.join(tmp, 'main/agentSession/host/base.mjs'), 'export const applySignal=()=>{}; export const persistEntry=()=>{}; export const syncEntry=()=>{}; export const getDriver=()=>undefined; export const push=()=>{}; export const log=()=>{}; export const applyInjectQueueChange=()=>{}; export const cancelStreamingPersist=()=>{};');
-  fs.writeFileSync(path.join(tmp, 'main/agentSession/tools/catalogHostTools.mjs'), "export const CATALOG_HOST_TOOL_IDS=['browser.run'];");
+  // base 的替身按真实 base.ts 的导出清单生成（产品新增/删除导出时不再靠手改清单跟进）；
+  // 本用例只验审批与策略判定，横切落盘/推送一律空实现
+  const baseExports = [...fs.readFileSync(path.join(root, 'src/main/agentSession/host/base.ts'), 'utf8')
+    .matchAll(/^export (async )?function (\w+)/gm)]
+    .map(([, isAsync, name]) => isAsync ? `export const ${name}=async()=>undefined;` : `export const ${name}=()=>{};`);
+  fs.writeFileSync(path.join(tmp, 'main/agentSession/host/base.mjs'), baseExports.join(' '));
+  // 只替工具定义查表（真源在 shared/hostTools）；权限档取 meta 里 browser.run 的 'browser'
+  fs.writeFileSync(path.join(tmp, 'main/agentSession/tools/catalogHostTools.mjs'), [
+    "export const CATALOG_HOST_TOOL_IDS=['browser.run'];",
+    "export const catalogHostTool=(ctx,id)=>({id,label:id,description:'',parameters:{},permissionClass:'browser',resultFormat:'execute-result-json',execute:async()=>({ok:false,error:'catalog tool stub'})});",
+    "export const buildCatalogHostTools=(ctx)=>CATALOG_HOST_TOOL_IDS.map(id=>catalogHostTool(ctx,id));"
+  ].join('\n'));
   const { decideToolCallPermission } = await import(pathToFileURL(compile('main/agentSession/tools/policy.ts')).href);
   const autoPolicy = command => decideToolCallPermission({ mode:'auto', planExecuting:false, engineToolName:'bash', input:{command}, cwd:tmp, hostToolIds:[], hostClassOf:()=> 'shell', userRules:[] });
   assert.equal(autoPolicy('git push origin main').decision,'auto');

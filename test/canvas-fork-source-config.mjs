@@ -17,6 +17,7 @@ Module._load = function(request) {
   return originalLoad.apply(this, arguments);
 };
 const { createAgentTerminalSession } = require('../src/main/sessions/createTerminal.ts');
+const { SessionPersister } = require('../src/main/sessions/persister.ts');
 const { resolveSessionTarget } = require('../src/main/sessions/targets.ts');
 const { forkSession } = require('../src/main/agentSession/host/sessionOps.ts');
 const { SessionsService } = require('../src/main/sessions.ts');
@@ -100,10 +101,14 @@ try {
   // Resuming after a restart has the same absent per-cwd model catalog as a
   // fork. Exercise the real resume orchestration and the real session factory.
   source.interruptSnapshot = { interruptedAt: 1, lastActivityAt: 1, uncommitted: [], worktreeClean: true };
-  const resume = {
+  // 桩 this 继承真实原型：resumeInterrupted 是重入守护壳，转发到原型上的
+  // resumeInterruptedOnce；实例字段（重入闩、续作落盘器）按真实构造器的初始值补
+  const resume = Object.assign(Object.create(SessionsService.prototype), {
     ...context,
+    recoveringInterruptions: new Set(),
+    persister: new SessionPersister({ saveSessionsStrict: async (snapshot, commit) => { snapshot(); commit?.(); }, saveSessions() {} }, () => rows),
     createTerminal: options => createAgentTerminalSession(context, { ...options, force: true }, target)
-  };
+  });
   const resumed = await SessionsService.prototype.resumeInterrupted.call(resume, source.id);
   assert.deepEqual(resumed.session.modelOverride, source.modelOverride);
   assert.deepEqual(resumed.session.modelParameters, source.modelParameters);

@@ -115,23 +115,25 @@ const makeHealCtx = (rows, notices) => ({
   const src = {
     id: 'se-src', type: 'terminal', launchKind: 'agent', name: '被打断', workspaceId: 'ws',
     cwd: mainRepo, lifecycle: 'idle',
-    interruptSnapshot: { createdAt: 1, uncommitted: [], worktreeClean: true }
+    interruptSnapshot: { interruptedAt: 1, lastActivityAt: 1, uncommitted: [], worktreeClean: true }
   };
   const dst = { id: 'se-dst', type: 'terminal', name: '被打断 · 续作', workspaceId: 'ws', cwd: mainRepo };
   const rows = [src];
   const closed = [];
   const notices = [];
   await assert.rejects(
-    SessionsService.prototype.resumeInterrupted.call({
+    SessionsService.prototype.resumeInterrupted.call(Object.assign(Object.create(SessionsService.prototype), {
       sessions: rows,
       config: { get: () => cfg },
       isChatRuntime: () => false,
+      // 真实构造器初始化的实例字段：续作重入闩
+      recoveringInterruptions: new Set(),
       // createTerminal 成功后模拟「复核窗口内源会话归属变化」：src 被移出注册表
       createTerminal: async () => { rows.splice(rows.indexOf(src), 1); rows.push(dst); return dst; },
       close: (id, opts) => closed.push([id, opts]),
       worktreeCtx: () => makeHealCtx(rows, notices),
       persist() {}, broadcast() {}
-    }, 'se-src'),
+    }), 'se-src'),
     /ownership changed/
   );
   assert.deepEqual(
