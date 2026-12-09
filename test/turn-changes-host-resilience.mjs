@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { acquireTestLease } from './helpers/lease.mjs';
+import { lifecyclePrelude } from './helpers/lifecycle-probe.mjs';
 
 const originalFlag = process.argv.indexOf('--original');
 const originalCommit = originalFlag < 0 ? undefined : process.argv[originalFlag + 1];
@@ -13,11 +14,7 @@ if (originalFlag >= 0 && !/^[0-9a-f]{7,40}$/i.test(originalCommit ?? '')) {
 
 const root = process.cwd(), releaseLease = acquireTestLease(root);
 const tmp = fs.mkdtempSync(path.join(root, '.tmp', 'review-host-acceptance-'));
-let source = fs.readFileSync(path.join(root, 'test/gui-host-lifecycle.mjs'), 'utf8').split('const tests = [')[0];
-const declaration = "const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');";
-assert(source.includes(declaration), 'lifecycle fixture root declaration changed; recheck the generator');
-source = source.replace(declaration, `const root = ${JSON.stringify(root)};`)
-  .replace("from './helpers/codex-worktree.mjs'", `from ${JSON.stringify(new URL('./helpers/codex-worktree.mjs', import.meta.url).href)}`);
+let source = lifecyclePrelude(root);
 source = source.replace('let piStub = null;', 'let piStub = null; let acceptanceService;');
 if(originalCommit) {
   const marker="const source = fs.readFileSync(filename, 'utf8');";

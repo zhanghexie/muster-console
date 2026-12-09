@@ -115,7 +115,9 @@ const makeHealCtx = (rows, notices) => ({
   const src = {
     id: 'se-src', type: 'terminal', launchKind: 'agent', name: '被打断', workspaceId: 'ws',
     cwd: mainRepo, lifecycle: 'idle',
-    interruptSnapshot: { createdAt: 1, uncommitted: [], worktreeClean: true }
+    // InterruptSnapshot 现行字段见 src/shared/interruptSnapshot.ts:20-37（interruptedAt/lastActivityAt），
+    // 旧 fixture 的 createdAt 已不存在，formatResumeBrief 会直接抛 Invalid time value。
+    interruptSnapshot: { interruptedAt: 1, lastActivityAt: 1, uncommitted: [], worktreeClean: true }
   };
   const dst = { id: 'se-dst', type: 'terminal', name: '被打断 · 续作', workspaceId: 'ws', cwd: mainRepo };
   const rows = [src];
@@ -124,6 +126,9 @@ const makeHealCtx = (rows, notices) => ({
   await assert.rejects(
     SessionsService.prototype.resumeInterrupted.call({
       sessions: rows,
+      // f3f82a89 把续作拆成「重入守卫包装 + resumeInterruptedOnce」，fixture 需提供守卫集合与实体方法
+      recoveringInterruptions: new Set(),
+      resumeInterruptedOnce: SessionsService.prototype.resumeInterruptedOnce,
       config: { get: () => cfg },
       isChatRuntime: () => false,
       // createTerminal 成功后模拟「复核窗口内源会话归属变化」：src 被移出注册表

@@ -10,6 +10,7 @@ import { assertGuiSessionAvailable } from '../../../src/main/agentSession/sessio
 import { unixShortcutCommand } from '../../../src/main/systemShortcutCommand';
 import { createSystemShortcutSender, shortcutScript } from '../../../src/main/systemShortcuts';
 import { localizeSessionUserOperation } from '../../../src/main/sessions/userErrors';
+import { WorktreeDiskSpaceError } from '../../../src/main/git/worktreeDiskSpace';
 import { deliverAgentMessage } from '../../../src/main/messages/deliver';
 import { localizeMailboxUserText } from '../../../src/shared/mailboxUserErrors';
 
@@ -17,18 +18,27 @@ vi.mock('electron', () => ({ app: { getPath: () => '.', getAppPath: () => '.' } 
 vi.mock('../../../src/main/config', () => ({ resolveLlmConfig: vi.fn() }));
 
 /** Exercise the actual registered handler while replacing its I/O dependencies. */
-function handler(file: string, channel: string, dependencies: Record<string, unknown>): (...args: any[]) => any {
+function handler(file: string, channel: string, dependencies: Record<string, unknown>, moduleHelpers: string[] = []): (...args: any[]) => any {
   const source = fs.readFileSync(path.join(process.cwd(), file), 'utf8');
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   let callback: ts.Node | undefined;
+  const declarations = new Map<string, ts.FunctionDeclaration>();
   const visit = (node: ts.Node): void => {
+    if (ts.isFunctionDeclaration(node) && node.name && node.parent === ast) declarations.set(node.name.text, node);
     if (ts.isCallExpression(node) && node.expression.getText(ast) === 'handle' &&
         ts.isStringLiteral(node.arguments[0]) && node.arguments[0].text === channel) callback = node.arguments[1];
     ts.forEachChild(node, visit);
   };
   visit(ast);
   if (!callback) throw new Error(`Missing IPC handler: ${channel}`);
-  const code = ts.transpileModule(`return (${callback.getText(ast)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  // 模块级 helper（如 runSessionCreation）与被测 handler 同处一个作用域：注入真实实现而不是
+  // 自写替身，否则「本地化发生在真实包装层」会被替身测成永真；它的其余依赖仍走注入表。
+  const helperSource = moduleHelpers.map(name => {
+    const declaration = declarations.get(name);
+    if (!declaration) throw new Error(`Missing module helper: ${name}`);
+    return declaration.getText(ast);
+  }).join('\n');
+  const code = ts.transpileModule(`${helperSource}\nreturn (${callback.getText(ast)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function(...Object.keys(dependencies), code)(...Object.values(dependencies));
 }
 
@@ -165,9 +175,11 @@ it('localizes a removed scheduled task without performing an update', () => {
 it('localizes session creation and delegation errors only at the user IPC boundary', async () => {
   const failure = new Error('父会话已归档或删除，不能创建子代理');
   const ctx = { sessions: { createTerminal: vi.fn(async () => { throw failure; }) } };
-  const create = handler('src/main/ipc/sessions.ts', 'sessions:create', { ctx, localizeSessionUserOperation });
+  const create = handler('src/main/ipc/sessions.ts', 'sessions:create',
+    { ctx, localizeSessionUserOperation, WorktreeDiskSpaceError }, ['runSessionCreation']);
   const delegateTask = vi.fn(async () => { throw new Error('CLI 启动参数 --model 缺少值'); });
-  const delegate = handler('src/main/ipc/sessions.ts', 'tasks:delegate', { ctx, delegateTask, localizeSessionUserOperation });
+  const delegate = handler('src/main/ipc/sessions.ts', 'tasks:delegate',
+    { ctx, delegateTask, localizeSessionUserOperation, WorktreeDiskSpaceError }, ['runSessionCreation']);
   applyLocaleSetting('en');
   await expect(create(null, {})).rejects.toThrow('The parent session was archived or deleted; a subagent cannot be created.');
   await expect(delegate(null, { task: 'x', isolate: false })).rejects.toThrow('The CLI launch argument --model is missing a value.');
