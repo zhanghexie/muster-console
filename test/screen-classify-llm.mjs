@@ -117,7 +117,17 @@ await check('重试仍 400 时只切一次、不循环', async () => {
   reset();
   responder = () => rejectLegacyField();
   await assert.rejects(() => classifyTerminalScreen(cfg(proxy), 'done'), /classify HTTP 400/);
-  assert.equal(requests.length, 2, `不得循环重试（实际 ${requests.length} 次请求）`);
+  // 两个反向错误分开报：只发 1 次说明没切换字段，3 次以上说明在循环重试。
+  assert.ok(requests.length >= 2, `首次 400 后必须切一次 max_completion_tokens（实际只发 ${requests.length} 次请求）`);
+  assert.equal(requests.length, 2, `切换后不得继续循环重试（实际 ${requests.length} 次请求）`);
+});
+
+// 401 是鉴权/额度层拒绝，重发同一请求只会重复失败并浪费配额：读屏应原样上抛给调用方的冷却逻辑。
+await check('401 不重试，原样抛出 classify HTTP 401', async () => {
+  reset();
+  responder = () => new Response('', { status: 401 });
+  await assert.rejects(() => classifyTerminalScreen(cfg(proxy), 'done'), /classify HTTP 401/);
+  assert.equal(requests.length, 1, `401 不得重试（实际 ${requests.length} 次请求）`);
 });
 
 globalThis.fetch = realFetch;
@@ -126,5 +136,5 @@ if (failures.length) {
   console.error(failures.map(failure => `FAIL ${failure}`).join('\n'));
   process.exitCode = 1;
 } else {
-  console.log('screen-classify-llm ok: 7 cases (placeholder guard, reason log, output limit field, single field switch)');
+  console.log('screen-classify-llm ok: 8 cases (placeholder guard, reason log, output limit field, single field switch, no retry on 401)');
 }
