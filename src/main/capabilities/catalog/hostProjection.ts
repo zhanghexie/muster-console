@@ -22,7 +22,7 @@ function sessionUpdateDefinition(sources: readonly string[]): ToolDef {
   const properties = HOST_SESSION_UPDATE_DEF.parameters.properties;
   return { ...HOST_SESSION_UPDATE_DEF, parameters: { ...HOST_SESSION_UPDATE_DEF.parameters,
     properties: Object.fromEntries(['sessionId', ...fields].map(field => [field, properties[field]])),
-    anyOf: fields.map(field => ({ required: [field] }))
+    anyOf: fields.map(field => ({ type: 'object', required: [field] }))
   } as ToolDef['parameters'] };
 }
 
@@ -35,7 +35,7 @@ function askDefinition(role: 'scheduler' | 'worker', sources: readonly string[])
   if (!kinds.length) throw new Error('Question projection has no authorized source');
   return { ...HOST_ASK_DEF, parameters: { ...HOST_ASK_DEF.parameters,
     properties: { ...HOST_ASK_DEF.parameters.properties, kind: { type: 'string', enum: kinds } },
-    oneOf: HOST_ASK_DEF.parameters.oneOf?.filter(variant => {
+    anyOf: HOST_ASK_DEF.parameters.anyOf?.filter(variant => {
       const properties = variant.properties as Record<string, { const?: string }> | undefined;
       return !!properties?.kind?.const && kinds.includes(properties.kind.const);
     })
@@ -53,9 +53,9 @@ function reviewDefinition(source: ToolDef, sources: readonly string[]): ToolDef 
       properties: { ...source.parameters.properties,
         sessionIds: { type: 'array', minItems: 1, items: { type: 'string', minLength: 1 }, description: 'Batch targets, for processed only.' } },
       required: ['decision'],
-      oneOf: [
-        { required: ['sessionId'], not: { required: ['sessionIds'] } },
-        { required: ['sessionIds'], properties: { decision: { const: 'processed' } },
+      anyOf: [
+        { type: 'object', required: ['sessionId'], not: { required: ['sessionIds'] } },
+        { type: 'object', required: ['sessionIds'], properties: { decision: { const: 'processed' } },
           not: { anyOf: [{ required: ['sessionId'] }, { required: ['skipDimensionGate'] }] } }
       ]
     }

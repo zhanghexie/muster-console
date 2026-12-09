@@ -15,7 +15,7 @@ export const HOST_ASK_DEF: ToolDef = {
       detail: { type: 'string' }, message: { type: 'string' }, defaultValue: { type: 'string' },
       placeholder: { type: 'string' }, multiline: { type: 'boolean' }, questions: questionProperties.questions },
     required: ['kind'],
-    oneOf: [
+    anyOf: [
       { type: 'object', properties: { kind: kind('confirm'), title: string, detail: { type: 'string' } }, required: ['kind', 'title'], additionalProperties: false },
       { type: 'object', properties: { kind: kind('text'), title: string, message: { type: 'string' }, defaultValue: { type: 'string' }, placeholder: { type: 'string' }, multiline: { type: 'boolean' } }, required: ['kind', 'title'], additionalProperties: false },
       // The enclosing schema validates the full questions shape. The branch
@@ -33,10 +33,10 @@ export const HOST_SESSION_UPDATE_DEF: ToolDef = {
     properties: {
       sessionId: { type: 'string', minLength: 1 }, name: string,
       pinned: { type: 'boolean' }, archived: { type: 'boolean' }, orchestrated: { type: 'boolean' },
-      model: { oneOf: [{ type: 'null' }, { type: 'object', additionalProperties: false,
-        properties: { providerId: string, modelId: string }, required: ['providerId', 'modelId'] }] },
+      model: { anyOf: [{ type: 'object', additionalProperties: false,
+        properties: { providerId: string, modelId: string }, required: ['providerId', 'modelId'] }, { type: 'null' }] },
       thinking: { enum: ['off', 'low', 'medium', 'high', 'max', null] }
     },
-    anyOf: ['name', 'pinned', 'archived', 'orchestrated', 'model', 'thinking'].map(field => ({ required: [field] }))
+    anyOf: ['name', 'pinned', 'archived', 'orchestrated', 'model', 'thinking'].map(field => ({ type: 'object', required: [field] }))
   } as ToolDef['parameters']
 };

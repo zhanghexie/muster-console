@@ -64,7 +64,7 @@ try {
   assert.deepEqual(Object.keys(get(worker, 'host.sessions.update').parameters.properties).sort(), ['archived', 'name', 'sessionId']);
   const confirmOnly = projectHostDefinitions('scheduler', ['ui.confirm'], resolve);
   assert.deepEqual(get(confirmOnly, 'host.ask').parameters.properties.kind.enum, ['confirm']);
-  assert.equal(get(confirmOnly, 'host.ask').parameters.oneOf.length, 1);
+  assert.equal(get(confirmOnly, 'host.ask').parameters.anyOf.length, 1);
   assertToolArguments(get(confirmOnly, 'host.ask').parameters, { kind: 'confirm', title: 'Proceed?' }, 'host.ask');
   assert.throws(() => assertToolArguments(get(confirmOnly, 'host.ask').parameters, { kind: 'text', title: 'Proceed?' }, 'host.ask'), /Invalid parameters/);
   assertToolArguments(get(renameOnly, 'host.sessions.update').parameters, { name: 'name' }, 'host.sessions.update');
