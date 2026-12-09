@@ -3,6 +3,7 @@
  * 规则表在 shared/hostTools meta 的 bind 字段；这里只做机械应用，禁止在调用方另写一份。
  */
 import { hostToolBinding } from '../../shared/hostTools';
+import { stripInternalEnvelope } from './internalEnvelope';
 import { ACTOR_SESSION_ID_ARG } from './hosts/actors';
 
 interface BindingSessionLookup {
@@ -32,9 +33,8 @@ export function bindWorkerToolArgs(
   args: Record<string, unknown> | null | undefined,
   sessionId: string
 ): Record<string, unknown> {
-  const out: Record<string, unknown> = { ...(args ?? {}) };
-  delete out[ACTOR_SESSION_ID_ARG];
-  delete out.__browserOwner;
+  // 内部信封字段的清单与 run 入口/投影路由共用（internalEnvelope），不要在此另写一份。
+  const out: Record<string, unknown> = stripInternalEnvelope(args ?? {});
   const binding = hostToolBinding(toolName);
   if (binding === 'actor') {
     out[ACTOR_SESSION_ID_ARG] = sessionId;

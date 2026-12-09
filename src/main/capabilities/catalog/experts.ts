@@ -31,7 +31,7 @@ const managerTools = [
 ];
 
 export const EXPERT_FRIENDS_RUN_DOMAIN = buildRunToolDomain({
-  prefix: 'experts.', purpose: 'Manage Expert Friends in this workspace. Communicate with them through host.mail.send and host.mail.read. Only the workspace scheduler can manage friends.',
+  prefix: 'experts.', purpose: 'Manage Expert Friends in this workspace. Only the workspace scheduler can manage friends.',
   skillPath
 }, managerTools);
 

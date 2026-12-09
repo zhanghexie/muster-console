@@ -4,7 +4,7 @@ export type SessionIsolation = 'shared' | 'isolated';
 
 export const isolationProperty = {
   type: 'string', enum: ['shared', 'isolated'],
-  description: 'Explicit choice, no default: shared=existing checkout; isolated=new task tree without uncommitted changes. Read-only review may share; independent/parallel edits should isolate even if clean.'
+  description: 'Explicit choice, no default: shared=existing checkout; isolated=new task tree without uncommitted changes.'
 };
 
 /** Validate model choices before any queue, resource or durable reservation is created. */

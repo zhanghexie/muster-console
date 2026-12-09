@@ -30,9 +30,10 @@ export function routeProjectedHostCall(entries: readonly ProjectedHostDefinition
   if (role !== 'scheduler' && role !== 'worker') throw new Error('Invalid host route role');
   const entry = entries.find(item => item.name === name);
   if (!entry || entry.def.name !== name) throw new Error('Unknown host tool');
-  assertToolArguments(entry.def.parameters as Record<string, unknown>, raw, name);
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Host tool parameters must be an object');
+  // 先剥内部信封再校验：direct 与 run 两种路由同一个口径；信封字段不得被当成参数错误。
   const args = stripForgedIdentity(raw as Record<string, unknown>);
+  assertToolArguments(entry.def.parameters as Record<string, unknown>, args, name);
   if (name === 'host.ask') {
     const route = routeHostAsk(args);
     const permissionSource = role === 'worker' ? 'askQuestion' : route.tool;
@@ -45,7 +46,7 @@ export function routeProjectedHostCall(entries: readonly ProjectedHostDefinition
     const call = resolveRunToolCall(buildHostLlmRun(restricted ? 'worker' : 'scheduler', entry.sources.includes('llm.quota')), args);
     const permissionSource = call.targetTool === 'llm.quota' && entry.sources.includes('llm.quota') ? 'llm.quota' : 'llm.run';
     if (!entry.sources.includes(permissionSource)) throw new Error('LLM action source is not authorized');
-    return { kind: 'direct', target: call.targetTool, permissionSource, args: stripForgedIdentity(call.args) };
+    return { kind: 'direct', target: call.targetTool, permissionSource, args: call.args };
   }
   const target = SESSION_TARGETS[name] ?? entry.sources[0];
   const permissionSource = entry.sources.includes(target) ? target

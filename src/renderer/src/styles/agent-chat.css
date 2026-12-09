@@ -243,7 +243,7 @@
 .composer-request-summary > svg { flex: none; }
 .composer-request-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: var(--font-control); }
 .composer-request-title > span { flex: none; color: var(--fg-secondary); }
-.composer-request-title > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.composer-request-title > strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .composer-request-countdown {
   flex: none;
   margin-inline-start: auto;

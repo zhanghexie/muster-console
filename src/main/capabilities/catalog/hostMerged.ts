@@ -22,7 +22,7 @@ export const HOST_ASK_DEF: ToolDef = {
 
 export const HOST_SESSION_UPDATE_DEF: ToolDef = {
   name: 'host.sessions.update', dangerous: false,
-  description: 'Update one or more session fields. Workers may rename themselves or archive direct children; other fields require scheduler identity. Partial failures report completed effects.',
+  description: 'Update one or more session fields. Workers may rename themselves or archive direct children; other fields need scheduler identity. Partial failures report completed effects.',
   parameters: {
     type: 'object', additionalProperties: false,
     properties: {
