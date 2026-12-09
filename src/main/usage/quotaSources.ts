@@ -91,7 +91,7 @@ export function decodeClaudeQuota(raw: unknown): QuotaResult {
   return quotaResult(windows);
 }
 
-export type CoreQuotaSource = 'deepseek' | 'openrouter' | 'minimax';
+export type CoreQuotaSource = 'deepseek' | 'openrouter' | 'minimax' | 'opencode-go';
 
 export interface CoreQuotaEndpoint {
   source: CoreQuotaSource;
@@ -120,6 +120,11 @@ export function coreQuotaEndpoint(baseUrl: string): CoreQuotaEndpoint | undefine
     const origin = MINIMAX_QUOTA_ORIGINS[url.hostname];
     return { source: 'minimax', url: `${origin}/v1/token_plan/remains` };
   }
+  // OpenCode Go 官方用量端点：与推理共用同一 Key（personal / service account），
+  // 只认精确的 opencode.ai 主域与其 Go 推理前缀，避免把 Key 转发给子域或其它路径。
+  if (url.hostname === 'opencode.ai' && ['/inference/go', '/inference/go/v1'].includes(pathname)) {
+    return { source: 'opencode-go', url: 'https://opencode.ai/inference/go/v1/usage' };
+  }
 }
 
 export function decodeCoreQuota(source: CoreQuotaSource, raw: unknown, observedAt: number): QuotaResult {
@@ -137,6 +142,20 @@ export function decodeCoreQuota(source: CoreQuotaSource, raw: unknown, observedA
     const row = record(response.data), remaining = amount(row.limit_remaining);
     if (row.limit === null && row.limit_remaining === null) return quotaResult([{ period: 'other', unlimited: true }]);
     return quotaResult([], remaining === undefined ? [] : [{ type: 'key-budget', amount: remaining, currency: 'USD' }]);
+  }
+  if (source === 'opencode-go') {
+    // https://opencode.ai/inference/go/v1/usage: rolling/weekly/monthly 各一个 meter，
+    // percent 是已用比例（0-100 整数），resetsAt 为 ISO 8601；rate-limited 表示该窗口已用尽。
+    const usage = record(response.usage);
+    const windows: HarnessQuotaWindow[] = [];
+    for (const [key, period] of [['rolling', 'five-hour'], ['weekly', 'week'], ['monthly', 'month']] as const) {
+      const row = record(usage[key]);
+      const used = percent(row.percent) ?? (row.status === 'rate-limited' ? 100 : undefined);
+      const resetsAt = dateTime(row.resetsAt);
+      if (used === undefined && resetsAt === undefined) continue;
+      windows.push({ period, remainingPercent: used === undefined ? undefined : 100 - used, resetsAt });
+    }
+    return quotaResult(windows);
   }
   const meta = record(response.base_resp);
   if (typeof meta.status_code === 'number' && meta.status_code !== 0) return { status: 'failed' };
@@ -189,6 +208,8 @@ export async function requestCoreQuota(endpoint: CoreQuotaEndpoint, key: string,
     });
     if (response.ok) return decodeCoreQuota(endpoint.source, await boundedJson(response), Date.now());
     await response.body?.cancel().catch(() => {});
+    // OpenCode Go 文档：403 表示该 Key 未被 Go 套餐覆盖（如工作区没有有效订阅），不是凭据问题。
+    if (response.status === 403 && endpoint.source === 'opencode-go') return { status: 'other-route' };
     if (response.status === 401 || response.status === 403) return { status: 'sign-in' };
     if (response.status === 429) return { status: 'rate-limited' };
     return { status: 'failed' };

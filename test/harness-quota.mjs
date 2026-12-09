@@ -38,8 +38,17 @@ try {
 
   assert.deepEqual(coreQuotaEndpoint('https://api.deepseek.com/v1/'), { source: 'deepseek', url: 'https://api.deepseek.com/user/balance' });
   assert.deepEqual(coreQuotaEndpoint('https://api.minimaxi.com/anthropic'), { source: 'minimax', url: 'https://api.minimaxi.com/v1/token_plan/remains' });
+  // OpenCode Go：官方用量端点与推理同 Key；只认主域 + Go 推理前缀，不再向其它路径转发 Key。
+  for (const baseUrl of ['https://opencode.ai/inference/go', 'https://opencode.ai/inference/go/', 'https://opencode.ai/inference/go/v1']) {
+    assert.deepEqual(coreQuotaEndpoint(baseUrl), { source: 'opencode-go', url: 'https://opencode.ai/inference/go/v1/usage' }, baseUrl);
+  }
   for (const url of ['http://api.deepseek.com', 'https://api.deepseek.com.example.org', 'https://key@api.deepseek.com', 'https://api.deepseek.com/proxy']) {
     assert.equal(coreQuotaEndpoint(url), undefined);
+  }
+  for (const url of ['http://opencode.ai/inference/go', 'https://api.opencode.ai/inference/go', 'https://opencode.ai/inference/custom/abc',
+    'https://opencode.ai/inference/go?x=1', 'https://key@opencode.ai/inference/go', 'https://opencode.ai:8443/inference/go',
+    'https://opencode.ai/inference/go/chat']) {
+    assert.equal(coreQuotaEndpoint(url), undefined, url);
   }
   const now = Date.now();
   const minimax = decodeCoreQuota('minimax', { model_remains: [{ model_name: 'general', current_interval_total_count: 0,
@@ -52,6 +61,21 @@ try {
     [{ type: 'balance', amount: '0.00', currency: 'CNY' }]);
   assert.equal(decodeCoreQuota('openrouter', { data: { limit: null, limit_remaining: null } }, now).windows[0].unlimited, true);
   assert.equal(decodeCoreQuota('openrouter', { data: { limit: 50, limit_remaining: null } }, now).status, 'no-data');
+  // 官方示例响应：percent 是已用比例，resetsAt 为 ISO 8601，rate-limited 表示该窗口已用尽。
+  const opencode = decodeCoreQuota('opencode-go', { usage: {
+    rolling: { status: 'ok', percent: 30, resetsAt: '2026-11-21T15:00:00.000Z' },
+    weekly: { status: 'rate-limited', percent: 100, resetsAt: '2026-11-23T00:00:00.000Z' },
+    monthly: { status: 'ok', percent: 50, resetsAt: '2026-12-01T00:00:00.000Z' }
+  } }, now);
+  assert.equal(opencode.status, 'ready');
+  assert.deepEqual(opencode.windows.map(window => [window.period, window.remainingPercent, window.resetsAt]), [
+    ['five-hour', 70, Date.parse('2026-11-21T15:00:00.000Z')],
+    ['week', 0, Date.parse('2026-11-23T00:00:00.000Z')],
+    ['month', 50, Date.parse('2026-12-01T00:00:00.000Z')]
+  ]);
+  assert.equal(decodeCoreQuota('opencode-go', { usage: { rolling: { status: 'rate-limited' } } }, now).windows[0].remainingPercent, 0);
+  assert.equal(decodeCoreQuota('opencode-go', { usage: { rolling: { status: 'weird', percent: 140 } } }, now).status, 'no-data');
+  assert.equal(decodeCoreQuota('opencode-go', {}, now).status, 'no-data');
   assert.equal(isWebIpcAllowed('usage:harness-quotas', [true]), false);
 
   const requestPaths = [];
@@ -94,6 +118,28 @@ try {
   assert.equal((await readCoreAccountQuota({ ...provider, baseUrl: 'https://api.deepseek.com.example.test/v1' }, signal, async () => { contacted = true; })).status, 'unsupported');
   assert.equal(contacted, false);
 
+  // OpenCode Go：同一个 Key 查询官方用量端点；401=Key 无效，403=Key 未被 Go 套餐覆盖。
+  const opencodeProvider = { baseUrl: 'https://opencode.ai/inference/go', apiKey: key };
+  const opencodeUsage = { usage: {
+    rolling: { status: 'ok', percent: 30, resetsAt: '2026-11-21T15:00:00.000Z' },
+    weekly: { status: 'rate-limited', percent: 100, resetsAt: '2026-11-23T00:00:00.000Z' },
+    monthly: { status: 'ok', percent: 50, resetsAt: '2026-12-01T00:00:00.000Z' }
+  } };
+  assert.equal((await readCoreAccountQuota(opencodeProvider, signal, async (url, opts) => {
+    assert.equal(url, 'https://opencode.ai/inference/go/v1/usage');
+    assert.equal(opts.redirect, 'error');
+    assert.equal(opts.headers.Authorization, `Bearer ${key}`);
+    assert.equal(opts.headers.Accept, 'application/json');
+    return Response.json(opencodeUsage);
+  })).windows.map(window => window.remainingPercent).join(','), '70,0,50');
+  assert.equal((await readCoreAccountQuota(opencodeProvider, signal, async () => new Response('', { status: 403 }))).status, 'other-route');
+  assert.equal((await readCoreAccountQuota(opencodeProvider, signal, async () => new Response('', { status: 401 }))).status, 'sign-in');
+  assert.equal((await readCoreAccountQuota(opencodeProvider, signal, async () => new Response('', { status: 500 }))).status, 'failed');
+  assert.equal((await readCoreAccountQuota(opencodeProvider, signal, async () => Response.json({ usage: null }))).status, 'no-data');
+  assert.equal((await readCoreAccountQuota({ baseUrl: 'https://opencode.ai/inference/go', apiKey: '' }, signal, async () => {
+    throw new Error('missing key must not reach the network');
+  })).status, 'not-configured');
+
   const entry = (id, label = id, enabled = true) => ({ id, label, enabled, surface: 'chat', builtin: true });
   const rows = harnessQuotaInventory({ cfg: { disabledAcpAgents: ['cursor'] }, entries: [
     entry('pi'), entry('claude'), entry('codex-gui'), entry('codex'), entry('acp'), entry('muse-gui'), entry('opencode', 'OpenCode CLI', false),
@@ -112,6 +158,15 @@ try {
     ['Custom Harness', 'unsupported']
   ]);
   assert.equal(rows.find(row => row.id === 'minimax-code').help.command, '/status');
+  // 面板必须列出 OpenCode Go 并可查询（不再落到「暂无额度来源」）。
+  const opencodeInventory = harnessQuotaInventory({ entries: [entry('pi')], cfg: { llm: { providers: [
+    { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go', apiKey: key, enabled: true },
+    { id: 'opencode-go-off', name: 'Disabled Go', baseUrl: 'https://opencode.ai/inference/go', apiKey: key, enabled: false }
+  ] } } });
+  assert.deepEqual(opencodeInventory[0].readings, [{ id: 'opencode-go', status: 'unchecked', label: 'OpenCode Go' }]);
+  assert.equal(harnessQuotaInventory({ entries: [entry('pi')], cfg: { llm: { providers: [
+    { id: 'opencode-go', name: 'OpenCode Go', baseUrl: 'https://opencode.ai/inference/go', apiKey: '', enabled: true }
+  ] } } })[0].readings[0].status, 'not-configured');
   assert.deepEqual(harnessQuotaInventory({ entries: [entry('pi', 'Muster Core', false)], cfg: {} }), []);
 
   const entries = [entry('pi'), entry('custom', 'Custom Harness')];
