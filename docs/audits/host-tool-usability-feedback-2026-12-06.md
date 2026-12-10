@@ -8,7 +8,7 @@
 |---|---|---|
 | 1 自动化 | 未来一次性任务的延时超过 Node 计时器上限时会提前触发。长延时改用分段等待，到点重新判断。当前产品允许立即保存自动化，旧的低频审批说明已同步。手动 `runNow` 可运行停用的任务，保留其启停状态。 | `test/prompt-tasks-manager.mjs` |
 | 2 自定义事件订阅 | 已批准的事件支持裸 ID 和 `event.<id>`。当前源码中两种写法均可通过，并补了公开工具、调度与 Worker 身份的回归。已修正裸 ID 与持久事件类型匹配不一致的问题。无效种类会提示当前可订阅范围。 | `test/event-subscription-permissions.mjs`、`test/events-register.mjs` |
-| 3 扩展发布 | 全局扩展发布和更新需要人工确认。确认绑定待发布内容。停用的本地全局包可申请确认卸载，作者可丢弃自己的草稿。 | `test/extensions-unified-publish.mjs`、`test/e2e/extensions-publish-confirmation.spec.ts` |
+| 3 扩展发布 | 全局扩展发布和更新需要人工确认。确认绑定待发布内容。停用的本地全局包可申请确认卸载，作者可丢弃自己的草稿。 | `test/extensions-unified-publish.mjs`、`test/e2e/extensions-build-package.spec.ts`、`test/e2e/host-business-confirmations.spec.ts` |
 | 4 工作流启动 | 当前代码已接入指纹确认。补测首次、已信任、已变更、用户拒绝和调用取消，并核对确认后的指纹重检。 | `test/workflow-wiring.mjs` |
 | 5 记忆历史分页 | history 路由此前漏传游标及日期过滤。续页推进到同日下一条，日期范围内的截断保留游标。 | `test/memory-journal-host-binding.mjs` |
 | 6 桌面只读列表 | 默认元数据列表使用调用身份及原有审计，可在没有可见桌面任务时取得显示器 ID。截图缺 ID 时指向正确入口。应用发现、窗口选择和截图仍由各自的活动及授权检查控制。 | `test/desktop-metadata-runtime.mjs`、`test/catalog-executor.mjs` |

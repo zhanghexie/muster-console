@@ -25,7 +25,9 @@ Electron 消息专项使用隔离应用数据和替代传输。`logical-channels
 
 用户目标：日常验证一分钟内；显式全量保留完整覆盖并允许较长时间；低并发，不默认安装 Git 测试钩子。测试保留在仓库，缩小默认执行范围；超时或未完成不能返回通过。
 
-历史 WebView 迁移 spike、旧侧栏状态演示、分屏手柄/Snap、手机 Metro、旧配色及毛玻璃/原生材质小样只验证独立原型，不覆盖当前产品，已从测试套件移除；历史原型仍保留。正式浏览器、侧栏、分屏、手机和窗口材质由产品组件及视觉/Electron 回归覆盖，覆盖场景并非与原型测试逐项相同。旧的 `e2e.mjs`、`check-ui.mjs` 和已退役浏览器冒烟脚本也已移除，现行端到端入口见下文。
+历史 WebView 迁移 spike、旧侧栏状态演示、分屏手柄/Snap、手机 Metro、旧配色及毛玻璃/原生材质小样已退出测试套件。现行浏览器、侧栏、分屏、手机和窗口材质由对应产品组件及视觉/Electron 回归覆盖。
+
+已结束的开发验收也退出 E2E。WebView 容器切换验收和 CSS 锚定探针由现行浏览器回归覆盖产品行为，旧侧栏脚本只服务独立原型。知识治理切换验收使用的旧标签和空库开局由现行知识治理测试接替。旧 GitLab 反馈验收依赖开发机凭据，当前反馈回归走 GitHub 审核流程。驱动注册验收依赖当时存放于 `.tmp/packaged` 的本地产物，现行 MCP stdio 回归和发布 smoke 使用各自的正式入口。
 
 ```bash
 npm test                         # 日常有界验证，同 test:changed
@@ -209,7 +211,7 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 
 ## 类型检查（scripts/typecheck.mjs）
 
-合入回归覆盖真实 Git 合入及候选和目标提交变化（`test/scheduler-integration.mjs`）、调度身份与维度门（`test/review-approval.mjs`）、逐仓冲突（`test/integrate-conflict-report.mjs`）、桌面结果通知（`test/integration-notifications.mjs`）。`test/e2e/worktree-workspace-settings.spec.ts` 通过真实 Electron 验证工作区设置可编辑隔离准备命令，并检查旧的合入开关和 IPC 已移除。
+合入回归覆盖真实 Git 合入及候选和目标提交变化（`test/scheduler-integration.mjs`）、调度身份与维度门（`test/review-approval.mjs`）、逐仓冲突（`test/integrate-conflict-report.mjs`）、桌面结果通知（`test/integration-notifications.mjs`）。`test/e2e/workspace-icons.spec.ts` 在工作区设置中编辑、保存并读取隔离准备命令，同时检查旧的合入开关和 IPC 已移除。
 
 `npm run typecheck` 用最多 2 个进程执行四套 `tsc --noEmit`，均开 `incremental`（buildinfo 在 `.tmp/tsbuildinfo/`）；与其他测试入口共用 checkout 互斥：
 
@@ -245,6 +247,16 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 - 假定时器推进触发 setState 时要包 `act(() => { vi.advanceTimersByTime(...) })`（fireEvent 之外的定时器回调 React 不会自动 flush）。
 
 ## Electron E2E（test/e2e/）
+
+Electron E2E 优先覆盖真实 preload/IPC 与应用生命周期、系统集成、跨进程或跨设备链路。同一入口、隔离环境和关键边界已有 E2E 时，把相关断言放进那条现有场景。组件状态、失败反馈、规则和存储分支优先在组件或主进程测试枚举，已有 Chromium 视觉专项的布局断言沿用该专项。
+
+| 回归场景 | 当前覆盖 |
+| --- | --- |
+| 搜索后归档当前会话、确认与失败反馈 | `test/unit/session-archive-selection.spec.tsx`、`test/unit/session-archive-flow.spec.tsx`、`test/session-archive-selection.mjs`，真实归档 IPC 由 `task-worktree-lifecycle.spec.ts` 验证 |
+| 空分屏内筛选工作区、创建终端并保持主会话 | `workbench-view-shortcuts.spec.ts` 与 `test/unit/split-content-picker.spec.tsx` |
+| 轮次快照显示、持久化与清理 | `test/unit/turn-snapshot-visibility.spec.tsx`、`test/unit/node-main/turn-snapshot-retention-ipc.spec.ts`、`test/turn-changes-retention.mjs`、`test/turn-changes-cleanup.mjs`，真实 Electron 的轮末 Diff IPC 由 `turn-changes.spec.ts` 验证 |
+| 全局扩展发布取消、草稿保留与项目作用域直接发布 | `extensions-build-package.spec.ts` 复用同一个隔离应用和 HTTP 工具入口，GUI Worker 审批由 `host-business-confirmations.spec.ts` 验证 |
+| 个人符号、工作区图标和隔离准备命令 | `workspace-icons.spec.ts` 共用同一个配置档和一次应用重启 |
 
 - `playwright.config.ts`：`workers: 1`（所有 spec 共享 `.dev-sandbox`）、`retries: 1`、trace `retain-on-failure`。每次命令把产物写到独立的 `test-results/run-<UUID>/`（Git 忽略）。`test/helpers/e2e-artifacts.ts` 根据命令退出状态清理本次默认目录。整轮通过即清理，失败、中断或超时则保留产物。自动清理遇到占用或权限问题会打印路径和错误。
 - **启动环境**：子进程 env 一律由 `test/helpers/e2eEnvironment.mjs` 产生（`scripts/test-e2e.mjs` 使用），它注入 `TEST_DEADLINE` / `NODE_ENV_ELECTRON_VITE` 并**剔除宿主泄漏的 `ELECTRON_RUN_AS_NODE`**——带该变量的 shell 里启动 Electron 会退化成 Node，拒绝 Playwright 的 `--inspect=0 --remote-debugging-port=0`（退出码 9，报 `Process failed to launch!`）。`playwright.config.ts` 顶部同样 `delete process.env.ELECTRON_RUN_AS_NODE`，覆盖直跑 `npx playwright test`。回归用例 `test/e2e-environment.mjs`（契约 + 调用点 grep 守卫）。

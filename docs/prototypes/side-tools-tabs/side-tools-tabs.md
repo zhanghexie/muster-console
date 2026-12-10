@@ -51,8 +51,7 @@ Git 面板显示工作区、嵌套仓库和外部仓库。点仓库打开或聚�
 - 状态与组件：[side-tools-tabs.tsx](side-tools-tabs.tsx)。`reduceTabs` 管理打开来源、预览复用、会话 / 项目归属、关闭恢复、历史与资源面板。回放旧临时预览不会覆盖后来编辑的文件。
 - 样式：[side-tools-tabs.css](side-tools-tabs.css)。产品深浅主题与 6px 页缝；菜单、面板和树使用现有 `usePresence` / `usePresenceValue`、`MOTION`、`acc` / `mp-panel`。动画 token 从 `base.css` 提取。
 - 生成器：[build-side-tools-tabs.mjs](../../../scripts/build-side-tools-tabs.mjs)。生成同名 HTML 片段，内嵌 React 与附件图片，Lucide 由预览宿主提供。
-- 组件测试 spec（side-tools-tabs-prototype.spec.tsx）已于 2026-10-10 测试清理移除：生产行为已由生产 SideToolsPanel spec 等价覆盖；浏览器布局回归仍用下行 check.js。
-- 浏览器布局回归：[side-tools-tabs-prototype.check.js](../../../test/e2e/side-tools-tabs-prototype.check.js)。Playwright CLI 的 `run-code` 回调，检查图标胶囊、内容与右侧树联动、手动切换保留内容、收起时联动、会话切换、顶栏位置、活动标签滚动、768 / 480 / 320px 布局与收起恢复；不是生产 Electron 测试，也不会被 `.spec.ts` 的 E2E 配置自动运行。
+- 原型定向组件用例和一次性 Chromium 布局验收脚本均已退出测试目录。生产右侧工作区的交互与保活验收见 [真实工作区 E2E](../../../test/e2e/right-workspace.spec.ts)。
 
 生成：`node scripts/build-side-tools-tabs.mjs`。HTML 是对话片段，先用 visualize 技能的 `scripts/render.py` 包装，再本地预览：
 
@@ -62,13 +61,6 @@ node scripts/build-side-tools-tabs.mjs --serve
 ```
 
 `--serve` 只在 localhost 提供已包装的 `preview.html`，端口由终端输出。`--visual-copy <absolute-path>` 将片段复制到当前对话授权的预览目录。组件在支持的对话宿主中通过 `widgetState` 保存有意义的交互，载入时不主动写入。
-
-从仓库根目录打开本地页面并取得新的浏览器快照后，可用 Playwright CLI 运行布局回归；Windows 的包裹层若吞掉多行参数，使用已安装 / 缓存的实际 CLI 入口：
-
-```powershell
-$taskCheck = Get-Content -LiteralPath 'test/e2e/side-tools-tabs-prototype.check.js' -Raw
-playwright-cli --session=right-tabs-prototype run-code $taskCheck
-```
 
 ## 验证与边界
 

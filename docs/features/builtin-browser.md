@@ -86,7 +86,7 @@ Agent 调用
 
 `BrowserPage` 在冷启动就订阅标签与挂载请求，不依赖用户先访问浏览器工作面。后台 mount 请求只创建目标 webview，不选中内容标签、不展开工作面，也不调用 `focus()`。 右侧分屏可同时呈现多个 guest，`BrowserPage` 按右侧槽位调整各 guest 的显示位置。用户在已显示的 guest 中点击时，`BrowserTabService` 从当前代且宿主窗口在前台的原生鼠标事件发出 `browser:guest-click`，渲染端按当前分屏与标签归属复核后更新工具栏焦点。StrictMode 的 effect 重放不应退役仍连接的 guest；实际节点断开后才上报 detach。
 
-跨中右栏放置仍未接入。Windows 隔离 Electron 探针显示，即使使用 `moveBefore` 移动包含 `<webview>` 的 DOM 容器，guest 仍换代且未保存输入丢失，不能套用扩展 iframe 的移动方式。另一个最小夹具 `test/e2e/webview-anchor-probe.spec.ts` 保持 webview 父节点固定，通过 CSS 锚点变更位置和跟随平移，guest 身份、脚本状态与输入值保持；简单平移动画逐帧位置误差小于 1 像素。鼠标命中和 guest 输入事件通过，物理键盘路由未验证。锚定层不会自动继承目标的裁切，须另行同步裁切；夹具验证了显式裁切和遮挡命中。这只是方案探索，不代表已接入工作台或验证多标签、真实虚拟屏动画、全套弹层和 macOS/Linux 真机。
+跨中右栏放置仍未接入。历史 Windows Electron 探针中，使用 `moveBefore` 移动包含 `<webview>` 的 DOM 容器会使 guest 换代并丢失未保存的输入。固定 webview 父节点并通过 CSS 锚点移动时，探针观察到 guest 身份、脚本状态与输入值保持，简单平移动画逐帧位置误差小于 1 像素；显式同步裁切后，鼠标命中和遮挡符合预期。探针未接入产品，已退出 E2E。生产 guest 在布局切换时的存活与交互由 `test/e2e/right-workspace-split.spec.ts` 和 `test/e2e/browser-webview-regression.spec.ts` 覆盖。
 
 同一夹具中，固定定位的网页层放在固定的两层裁切容器内，可分别锚定目标和祖先，矩形交集、圆角与祖先平移期间仍保持 guest；把网页层改为绝对定位的试验未对齐目标。当前结论只覆盖夹具中的 CSS 形状，尚未证明工作台所有祖先样式、透明度、滚动和合成顺序。
 
