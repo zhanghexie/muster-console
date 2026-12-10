@@ -80,7 +80,6 @@ export const frag = {
   '模型设置未保存，请重试。': 'Model settings were not saved. Try again.',
   '正在读取模型供应商…': 'Loading model providers…',
   '模型供应商': 'Model provider',
-  'API 协议': 'API protocol',
   '接口地址': 'API endpoint',
   '从供应商控制台获取 Key。测试会发送一条短请求，通过后设为默认模型。': 'Get a key from the provider’s console. Muster sends one short test request, then sets the default model.',
   '稍后配置': 'Set up later',

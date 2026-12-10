@@ -62,7 +62,7 @@
 - sessions.search({path?,commit?,q?,workspaceId?}) 按路径/提交/关键词检索落盘转写；默认本区含归档，*=本机全部区。见 [session-search.md](session-search.md)。
 - sessions.setArchived、completeAndArchive、delete 保留批量生命周期；`completeAndArchive` 任一目标无法解析或状态不符时整批拒绝。AI 删除直接请求人工确认，许可绑定具体整枝目标并在执行前复核；任一未归档目标仍整批拒绝。UI 点击删除由可信 IPC 标记为人工，保留原有入口。
 - `sessions.review` 的单次 `processed` 会清除维度门并归档，不合入。工具面迁移中的批量 `host.sessions.review(processed)` 尚未注册；其执行底座先校验全部目标，再逐个清门和归档，并沿用单次 review 的审批。执行中途异常会报告已处理目标与结果不确定的目标，调用方应先检查状态再重试。
-- 隔离任务的自动合入授权按所属工作区存储。调度用 `sessions.integrate` 请求，按工作区策略、逐单人工确认及 Git 预检执行。工作区开关关闭时需要当次人工确认。批准绑定任务树、候选与目标提交。自动完成才在 `acceptanceLog` 标记 `approval=auto`，尝试经过人工或部分合入时在工作区记录实际结果。[隔离 worktree](isolate-worktree.md#3-调度sessionsintegrate)
+- 隔离任务由当前工作区可信绑定的调度核对交付后调用 `sessions.integrate`；Worker 只请求调度处理。宿主不维护工作区自动合入开关、权限档或合入确认流程，Git 身份和冲突预检仍必须通过。成功通知及验收账本保留，看板用户主动验收沿用原确认。[隔离 worktree](isolate-worktree.md#3-调度sessionsintegrate)
 
 ## 5. 会话级模型 / 思考档（P10）
 
@@ -125,7 +125,7 @@ Composer 的 `/delete` 绑定当前输入框的工作会话。`sessions:previewA
 
 归档或关闭前可注册同步的整批安全预检，失败时不改会话归档状态或当前选择；异步预检会被拒绝。桌面授权的代次失效可接入此门，相关组合目前尚未在应用启动时绑定，见[桌面控制基础设施](desktop-control.md)。
 
-回归覆盖：`test/session-archive-selection.mjs` 使用真实 `SessionsService` 检查顺序、边界与无效提示；`test/unit/session-archive-selection.spec.tsx` 检查左栏点击、搜索和右键；`test/e2e/session-archive-selection.spec.ts` 覆盖 Electron 中从点击归档到选中下一行的链路。
+回归由 `test/session-archive-selection.mjs` 使用真实 `SessionsService` 检查顺序、边界与无效提示。`test/unit/session-archive-selection.spec.tsx` 验证过滤后通过行内按钮和右键归档时传递可见候选，并按主进程广播选中下一行。`test/unit/session-archive-flow.spec.tsx` 验证确认、错误文本及关闭反馈；`test/e2e/task-worktree-lifecycle.spec.ts` 验证真实归档 IPC 和资源状态。
 
 ## 9. 跨工作区 select 不抢中栏（2026-09-17）
 

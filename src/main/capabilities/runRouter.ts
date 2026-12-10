@@ -9,7 +9,7 @@
 import { resolveRunToolCall } from './catalog/runFactory';
 import { runToolDomainOf } from './catalog/runTools';
 import { bindWorkerToolArgs } from './workerBinding';
-import { ACTOR_SESSION_ID_ARG } from './hosts/actors';
+import { stripInternalEnvelope } from './internalEnvelope';
 
 export interface RunToolRoute {
   action: string;
@@ -19,13 +19,9 @@ export interface RunToolRoute {
   args: Record<string, unknown>;
 }
 
-/** 匿名（无令牌/无会话）调用：剥掉模型伪造的身份字段，不落入宿主特权 */
-export function stripForgedIdentity(args: Record<string, unknown>): Record<string, unknown> {
-  const out = { ...args };
-  delete out[ACTOR_SESSION_ID_ARG];
-  delete out.__browserOwner;
-  return out;
-}
+/** 匿名（无令牌/无会话）调用：剥掉模型伪造的身份字段，不落入宿主特权。
+ * 清单与直连工具绑定共用 internalEnvelope。 */
+export const stripForgedIdentity = stripInternalEnvelope;
 
 /**
  * 展开一次 run 调用（只解析与绑定，不执行）：

@@ -135,14 +135,18 @@ async function sendInner(
   if (humanInstruction && !opts?.desktopInstructionNoted) {
     o.ctx.desktopTurns?.().noteUserInstruction(`orchestrator:${wsId}`, messageId);
   }
-  // B1 idle 触发（主路径，挂事件唤醒）：调度被事件/人唤醒时，若上次回合完成已久
+  // B1 idle 触发（主路径，挂事件唤醒）：调度被宿主事件唤醒时，若上次回合完成已久
   // （prompt cache 本就过期——「清理挑缓存已死时动手」，ZCode TimeBased 同思路），
-  // 先试微压缩再进回合。放在 busy 判定**之前**：微压缩期间新到的消息走 busy 排队
-  // 分支；压缩完 compactSession 收口 drain 若已抢开回合（busy 翻 true），本消息同样
-  // 自然落队，不会并发双回合。微压缩自带 compactSession busy 窗，与手动 /compact、
+  // 先试微压缩再进回合。
+  // 人工发送不参与：它是交互路径，消息必须先可见、回合必须立即开始；压缩可能持续
+  // 几十秒，期间 Stop 也不会中断它（stop 只 abort 回合，不 abortCompaction），会表现
+  // 成「发送无响应、消息不显示、终止后才发出」。0.8 阈值自动压缩仍在回合内兜底。
+  // 非人工唤醒保留「放在 busy 判定之前」的串行语义：微压缩期间新到的消息走 busy
+  // 排队分支；压缩完 compactSession 收口 drain 若已抢开回合（busy 翻 true），本消息
+  // 同样自然落队，不会并发双回合。微压缩自带 compactSession busy 窗，与手动 /compact、
   // 0.8 自动压缩互斥；失败 fail-open 不挡回合。
   if (humanInstruction) desktopTurnGrants.nextUserMessage(`orchestrator:${wsId}`);
-  await o.maybeIdleMicrocompact(wsId);
+  if (!humanInstruction) await o.maybeIdleMicrocompact(wsId);
   if (opts?.workbenchRemote?.signal.aborted) return;
   // Another call may have admitted the same stable request while compaction
   // awaited I/O. Recheck before queue mutation or a second model dispatch.

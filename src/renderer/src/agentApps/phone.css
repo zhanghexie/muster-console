@@ -2,6 +2,16 @@
 .agent-phone-panel[data-mp-stage='enter'],.agent-phone-panel[data-mp-stage='out'] { transform:translateY(24%); opacity:0; pointer-events:none; }
 .agent-phone-panel[data-mp-stage='in'] { transform:translateY(0); opacity:1; }
 .agent-phone-panel[data-mp-stage='out'] { transition-duration:var(--dur-exit); transition-timing-function:var(--ease-exit); }
+.agent-phone-panel.is-embedded {
+  /* Reserve room for the case outside the logical device bounds. */
+  --phone-width: min(310px, 72cqi, 52cqb);
+  --ap-scale: calc(var(--phone-width) / 356px);
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  inline-size: var(--phone-width);
+  block-size: calc(var(--phone-width) * 1480 / 806);
+}
 /* Layout zoom keeps the logical phone size without a scaled compositor ancestor
    around the scrolling, rotating tiles. */
 .ap-device { position:relative; width:356px; aspect-ratio:806/1480; isolation:isolate; zoom:var(--ap-scale,1); }

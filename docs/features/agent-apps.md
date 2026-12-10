@@ -1,12 +1,12 @@
 # 调度 AI 的手机应用
 
-手机控制器统一发布手动与自动打开边沿；调度面板订阅该事件以关闭互斥面板并在需要时展开，关闭父面板不会因既有打开状态再次触发。
+浮层手机控制器统一发布手动与自动打开边沿，调度面板订阅该事件以关闭互斥面板并在需要时展开。关闭父面板不会因既有打开状态再次触发。并排列内的手机由表头手动打开，打开期间可跟随该工作区的应用操作。各手机共享自动跟随偏好。
 
 手机通过 Channel 应用从全局目录选择本工作区使用的 Channel。绑定后，当前调度 Agent 和手机可以阅读、搜索和发送获授权来源的消息。原短信与邮箱的持久记录、连接及后台任务由兼容层读取。[消息接入](multi-channel-messaging.md) 统一 Channel 产品与验收账本
 
 模型出口对 `host.apps.run` 的直接 install 成功结果返回安装后的 sdkVersion、id、name、version、homeView、permissions 及其他告警/证据，省略调用者刚提交的 collections、commands、views、icon、description 和 notificationHint。installFromLibrary 的调用者只提交库 ID，因此回执保留完整 collections、commands（含固定 patch 和宿主补全的 presentation）及不含 html 的 views，提供选择命令、参数字段和页面入口所需的定义；只去 icon、description、notificationHint 和页面 HTML。不能依赖 describe 补齐这些基本合同：它返回完整安装对象，额外的 HTML、定义指纹和库元数据可能使最终信封超过 12k。describe 仍显式读取完整定义，query/call、图像资产路径和外发回执不套用安装投影；安装回执不证明页面已渲染。命令或字段定义本身特别大时仍受既有总预算限制，本轮没有新增分页。服务、手机 IPC 和持久化保留原始定义，见逐动作回执审计。
 
-应用和数据归属工作区。人在调度面板点击手机可操作同一份持久数据。手机以约 310px 宽的透明外层覆盖在调度面板上方，调度输出和输入仍保持可用。再次点手机按钮、按 Escape 或在主页按返回可收起。默认磁贴包括待办、提醒、Channel 和 RSS/Atom 阅读器。黄色 Lumia 930 外壳、WP 排版和三键导航沿用原型，工作台和原型共用一份机身图片。[机身素材说明](../prototypes/agent-apps-metro/assets/README.md)
+应用和数据归属工作区。人在调度面板点击手机可操作同一份持久数据。单窗和台前调度将手机浮层锚定到对应会话，默认外层约 310px 宽。并排时各列的手机在列内居中，按列宽与可用高度缩放，可同时打开多列的手机。同一列切换记忆、专家和手机时收起上一项。再次点手机按钮、按 Escape 或在主页按返回可收起。默认磁贴包括待办、提醒、Channel 和 RSS/Atom 阅读器。黄色 Lumia 930 外壳、WP 排版和三键导航沿用原型，工作台和原型共用一份机身图片。[机身素材说明](../prototypes/agent-apps-metro/assets/README.md)
 
 旧邮箱使用 IMAP/SMTP，旧手机消息使用专用飞书机器人。外部消息只有通过单独的远程输入配对和授权才能操作既有工作台会话。待办截止时间和唤醒提醒各自持久化。
 
@@ -36,8 +36,8 @@
 | 宿主接线 | `src/main/agentApps/wiring.ts`、`credentialPolicy.ts` | 系统凭据托管、外发安全服务接线、订阅策略、内部通知和空闲唤醒 |
 | 模型工具 | `src/main/capabilities/{catalog,hosts}/agentApps.ts` | 调度专用 `host.apps.run`，由可信调用作用域固定工作区/身份 |
 | 人工桥 | `src/main/ipc/agentApps.ts`、`src/preload/index.ts` | 同服务调用、无副作用查询、账户管理 |
-| 手机入口 | `src/renderer/src/panels/AgentFloat.tsx` | 顶栏右侧、收起前的手机按钮，手机订阅不依赖聊天面板打开；自动展示可展开调度输出，手机不让聊天区域 inert |
-| 展示与页面 | `src/renderer/src/agentApps/` | presentation、useAgentPhone、AgentPhone、phonePosition、AppDataView、commandPresentation、CustomAppView、PhoneSettings、FeishuConnectionSetup、phone.css |
+| 手机入口 | `src/renderer/src/panels/AgentFloat.tsx`、`SchedulerOverview.tsx`、`SchedulerPanelHeader.tsx` | 表头右侧入口绑定点击的工作区。单窗与台前使用浮层，普通工作台上的自动展示可展开调度输出。并排列各自打开内嵌手机，聊天区域保持可操作 |
+| 展示与页面 | `src/renderer/src/agentApps/` | presentation、useAgentPhone、AgentPhone、phonePosition、AppDataView、commandPresentation、CustomAppView、PhoneSettings、phone.css |
 | 作者真源 | `resources/skills/apps/SKILL.md` | 英文调用说明、完整最小包、受控 handler、页面 SDK 与验收方法 |
 
 `src/main/index.ts` 创建服务并在 IPC 注册后启动，退出时等待后台服务停止；它枚举所有已配置工作区，不依赖当前选区。新模型说明及通知注入已登记在 `src/main/agent/injection-registry.ts`。

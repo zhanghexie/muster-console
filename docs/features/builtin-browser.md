@@ -86,7 +86,7 @@ Agent 调用
 
 `BrowserPage` 在冷启动就订阅标签与挂载请求，不依赖用户先访问浏览器工作面。后台 mount 请求只创建目标 webview，不选中内容标签、不展开工作面，也不调用 `focus()`。 右侧分屏可同时呈现多个 guest，`BrowserPage` 按右侧槽位调整各 guest 的显示位置。用户在已显示的 guest 中点击时，`BrowserTabService` 从当前代且宿主窗口在前台的原生鼠标事件发出 `browser:guest-click`，渲染端按当前分屏与标签归属复核后更新工具栏焦点。StrictMode 的 effect 重放不应退役仍连接的 guest；实际节点断开后才上报 detach。
 
-跨中右栏放置仍未接入。Windows 隔离 Electron 探针显示，即使使用 `moveBefore` 移动包含 `<webview>` 的 DOM 容器，guest 仍换代且未保存输入丢失，不能套用扩展 iframe 的移动方式。另一个最小夹具 `test/e2e/webview-anchor-probe.spec.ts` 保持 webview 父节点固定，通过 CSS 锚点变更位置和跟随平移，guest 身份、脚本状态与输入值保持；简单平移动画逐帧位置误差小于 1 像素。鼠标命中和 guest 输入事件通过，物理键盘路由未验证。锚定层不会自动继承目标的裁切，须另行同步裁切；夹具验证了显式裁切和遮挡命中。这只是方案探索，不代表已接入工作台或验证多标签、真实虚拟屏动画、全套弹层和 macOS/Linux 真机。
+跨中右栏放置仍未接入。历史 Windows Electron 探针中，使用 `moveBefore` 移动包含 `<webview>` 的 DOM 容器会使 guest 换代并丢失未保存的输入。固定 webview 父节点并通过 CSS 锚点移动时，探针观察到 guest 身份、脚本状态与输入值保持，简单平移动画逐帧位置误差小于 1 像素；显式同步裁切后，鼠标命中和遮挡符合预期。探针未接入产品，已退出 E2E。生产 guest 在布局切换时的存活与交互由 `test/e2e/right-workspace-split.spec.ts` 和 `test/e2e/browser-webview-regression.spec.ts` 覆盖。
 
 同一夹具中，固定定位的网页层放在固定的两层裁切容器内，可分别锚定目标和祖先，矩形交集、圆角与祖先平移期间仍保持 guest；把网页层改为绝对定位的试验未对齐目标。当前结论只覆盖夹具中的 CSS 形状，尚未证明工作台所有祖先样式、透明度、滚动和合成顺序。
 
@@ -241,7 +241,8 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 | `test/e2e/browser-background-parallel.spec.ts` | 真实 Worker token、冷挂载、AB 后台 DOM 动作与宿主/前景 C 原生键入、网站同步/延迟 focus、先人工激活后切走、同页 FIFO、跨页进展、失败恢复、maUi 状态与人工手势门 |
 | `test/e2e/browser-execution-preview.spec.ts` | 文件名沿用历史；当前测真实 webview 像素和用户原生输入/Unicode 提交/Tab/拖拽/双轴滚轮、实际重叠浮层、防穿透、视口、下载与可播放录屏 |
 | `test/e2e/browser-webview-regression.spec.ts` | 冷启动观察、原生工作面/露条、跨工作区 guest 与草稿/页面内存保留、明确能力拒绝 |
-| `test/browser-crash-policy.mjs` / `test/unit/browser-crash-overlay.spec.tsx` / `test/e2e/browser-crash-recovery.spec.ts` | 崩溃退避、上限、错误卡/重试及真实 guest 生命周期与连接恢复 |
+| `test/browser-crash-policy.mjs` / `test/browser-tab-lifecycle.mjs` | 退避策略和上限。用可控计时验证关闭、换代、显式导航取消以及耗尽后无自动重载 |
+| `test/unit/browser-crash-overlay.spec.tsx` / `test/e2e/browser-crash-recovery.spec.ts` | 错误卡与重试交互。真实 Electron 验证关闭销毁、崩溃后历史与连接恢复，以及宿主渲染进程重载后同一标签的错误卡和 Retry |
 | `test/browser-guest-registry.mjs` / `test/browser-viewport-policy.mjs` | 身份注册表与视口边界 |
 | `test/browser-recording-policy.mjs` / `test/browser-webm-muxer.mjs` / `test/browser-turn-shot-policy.mjs` | 录屏采集/封装与回合截图归属 |
 | `test/unit/browser-picker-appearance.spec.tsx` | 拾取器 tip/box 外观和取消清理；不替代原生页面命中验收 |

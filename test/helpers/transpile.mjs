@@ -21,9 +21,11 @@ const RELATIVE_SPECIFIER = /(from\s+|import\s*\(\s*)'(\.[^']*)'/g;
  * @param ts      typescript 模块
  * @param compilerOptions  transpileModule 选项
  * @param entryRel 入口相对仓库根的路径，如 'src/main/extensions/service.ts'
+ * @param options.stubs  { 'src/相对路径.ts': '替代源码' }：命中即写桩、不再递归
+ *                       （给 electron/i18n/本机探测这类无法离线加载的真实依赖用）
  * @returns 入口产物的绝对路径
  */
-export function emitTree(outDir, root, ts, compilerOptions, entryRel) {
+export function emitTree(outDir, root, ts, compilerOptions, entryRel, { stubs = {} } = {}) {
   const srcRoot = path.join(root, 'src');
   const done = new Set();
 
@@ -31,6 +33,15 @@ export function emitTree(outDir, root, ts, compilerOptions, entryRel) {
     const rel = path.relative(srcRoot, absTs);
     if (done.has(rel)) return;
     done.add(rel);
+
+    const stub = stubs[rel.split(path.sep).join('/')];
+    if (stub !== undefined) {
+      const { outputText } = ts.transpileModule(stub, { compilerOptions, fileName: `${absTs}.fixture-stub.ts` });
+      const outPath = path.join(outDir, rel.replace(/\.ts$/, '.mjs'));
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, outputText, 'utf-8');
+      return;
+    }
 
     const source = fs.readFileSync(absTs, 'utf-8').replace(TYPE_ONLY, '');
     const deps = [];

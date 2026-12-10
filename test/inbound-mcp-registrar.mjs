@@ -71,10 +71,13 @@ assert.equal(
 
 // B3 regression: the registrar only ever writes the muster entry. User-authored
 // third-party engine config (other top-level keys, other mcpServers entries, even a
-// stale self entry) must survive installs untouched, across all three engines.
+// stale self entry) must survive installs untouched, across every declared engine —
+// the MiniMax target (batch 11) joined the default JSON file set, so it is seeded too
+// and asserted to be an update, not a create.
 const home2 = path.join(tmp, 'home2');
 fs.mkdirSync(path.join(home2, '.cursor'), { recursive: true });
 fs.mkdirSync(path.join(home2, '.gemini'), { recursive: true });
+fs.mkdirSync(path.join(home2, '.minimax'), { recursive: true });
 
 const thirdPartyStdio = {
   command: 'npx',
@@ -97,11 +100,13 @@ const seeded = {
     }
   },
   cursor: { schemaVersion: 1, mcpServers: { remote: thirdPartyHttp } },
-  gemini: { theme: 'dark', mcpServers: { remote: thirdPartyHttp, local: thirdPartyStdio } }
+  gemini: { theme: 'dark', mcpServers: { remote: thirdPartyHttp, local: thirdPartyStdio } },
+  minimax: { mcpServers: { remote: thirdPartyHttp, local: thirdPartyStdio } }
 };
 fs.writeFileSync(path.join(home2, '.claude.json'), JSON.stringify(seeded.claude, null, 2), 'utf8');
 fs.writeFileSync(path.join(home2, '.cursor', 'mcp.json'), JSON.stringify(seeded.cursor, null, 2), 'utf8');
 fs.writeFileSync(path.join(home2, '.gemini', 'settings.json'), JSON.stringify(seeded.gemini, null, 2), 'utf8');
+fs.writeFileSync(path.join(home2, '.minimax', 'mcp.json'), JSON.stringify(seeded.minimax, null, 2), 'utf8');
 
 const files2 = defaultInboundMcpEngineFiles(home2);
 const launch2 = {
@@ -116,6 +121,8 @@ const preview2 = previewInboundMcpInstall(launch2, files2);
 assert.equal(preview2.command, launch2.command);
 assert.deepEqual(preview2.args, launch2.args);
 assert.ok(preview2.files.every((f) => f.action === 'update'));
+// 预置了 minimax 配置的 home 必须是 update；只有夹具没跟上新引擎时才会退化成 create。
+assert.equal(preview2.files.find((f) => f.id === 'minimax-code-cli').action, 'update');
 assert.deepEqual(
   Object.keys(preview2).sort(),
   ['args', 'command', 'files', 'fingerprint'],
@@ -152,11 +159,18 @@ const expectThirdPartyUntouched = (after, before, engine) => {
 expectThirdPartyUntouched(readJson(path.join(home2, '.claude.json')), seeded.claude, 'claude');
 expectThirdPartyUntouched(readJson(path.join(home2, '.cursor', 'mcp.json')), seeded.cursor, 'cursor');
 expectThirdPartyUntouched(readJson(path.join(home2, '.gemini', 'settings.json')), seeded.gemini, 'gemini');
+expectThirdPartyUntouched(readJson(path.join(home2, '.minimax', 'mcp.json')), seeded.minimax, 'minimax');
 
 // The self entry is fully owned by the registrar: exactly the launch identity,
 // stale extra fields dropped, and never disabled.
 const claude2 = readJson(path.join(home2, '.claude.json'));
 assert.deepEqual(claude2.mcpServers.muster, {
+  command: launch2.command,
+  args: launch2.args,
+  env: launch2.env
+});
+const minimax2 = readJson(path.join(home2, '.minimax', 'mcp.json'));
+assert.deepEqual(minimax2.mcpServers.muster, {
   command: launch2.command,
   args: launch2.args,
   env: launch2.env

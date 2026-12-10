@@ -5,7 +5,7 @@ import { expect, repoRoot, test } from './fixtures/electron';
 
 test.use({ isolatedSandbox: true });
 
-test('一键打包草稿直接发布，启用后从项目顶栏在绑定终端运行 npm', async ({ appCtx }, info) => {
+test('扩展草稿按作用域确认发布，一键打包从项目顶栏在绑定终端运行 npm', async ({ appCtx }, info) => {
   const platform = {
     darwin: { label: 'macOS', script: 'build:mac', shellProfileId: 'zsh' },
     win32: { label: 'Windows', script: 'build:win', shellProfileId: 'powershell' },
@@ -36,7 +36,9 @@ test('一键打包草稿直接发布，启用后从项目顶栏在绑定终端�
     return worker.statusToken;
   }, project);
   const userData = await app.evaluate(({ app }) => app.getPath('userData'));
-  const { toolUrl } = JSON.parse(await readFile(path.join(userData, 'shell-api.json'), 'utf8')) as { toolUrl: string };
+  const discovery = path.join(userData, 'shell-api.json');
+  await expect.poll(() => existsSync(discovery)).toBe(true);
+  const { toolUrl } = JSON.parse(await readFile(discovery, 'utf8')) as { toolUrl: string };
   const author = async (action: string, params: Record<string, unknown>) => {
     const response = await fetch(toolUrl, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
       body: JSON.stringify({ name: 'host.extensions.run', arguments: { action, params } }), signal: AbortSignal.timeout(15_000) });
@@ -112,6 +114,36 @@ test('一键打包草稿直接发布，启用后从项目顶栏在绑定终端�
   const state = await win.evaluate(() => window.api.sessions.list());
   expect(state.sessions.find(session => session.id === state.activeId)).toMatchObject({
     name: '一键打包 v1.2.4', cwd: project, shellProfileId: platform.shellProfileId
+  });
+
+  await test.step('取消全局发布后草稿仍可编辑', async () => {
+    const id = 'e2e-publish-confirmation';
+    const { draftId } = await author('create', { id, scope: 'global' });
+    const manifest = { id, name: '发布确认测试', scope: 'global', surface: { kind: 'sidebar', entry: 'panel.html' },
+      domain: { entry: 'domain.mjs', queries: [], commands: [], events: [] }, permissions: [] };
+    await author('write', { draftId, path: 'extension.json', text: JSON.stringify(manifest) });
+    await author('write', { draftId, path: 'panel.html', text: '<p>Publish confirmation fixture</p>' });
+    await author('write', { draftId, path: 'domain.mjs', text: 'export function createDomainRuntime() { return { getSnapshot: async () => ({ version: 1, state: {}, availableCommands: [], capturedAt: new Date().toISOString() }) }; }' });
+    const installed = path.join(userData, 'extensions', 'global', id);
+
+    let settled = false;
+    const submission = author('submit', { draftId }).finally(() => { settled = true; });
+    void submission.catch(() => {});
+    const confirmation = win.getByRole('dialog', { name: '发布全局扩展', exact: true });
+    await expect(confirmation).toBeVisible();
+    await expect(confirmation).toContainText(id);
+    await expect(confirmation).toContainText(/package-extension:[a-f0-9]{64}/);
+    const fingerprint = (await confirmation.innerText()).match(/package-extension:[a-f0-9]{64}/)?.[0];
+    expect(settled).toBe(false);
+    expect(existsSync(installed)).toBe(false);
+    await win.screenshot({ path: info.outputPath('global-extension-confirmation.png'), animations: 'disabled' });
+    await confirmation.getByRole('button', { name: '取消', exact: true }).click();
+    expect(await submission).toMatchObject({ status: 'cancelled', fingerprint });
+    await expect(confirmation).toBeHidden();
+    expect(existsSync(installed)).toBe(false);
+    expect(await author('list', { scope: 'global', id })).toMatchObject({ total: 0, global: [] });
+    expect(await author('write', { draftId, path: 'panel.html', text: '<p>Edited after refusing publication</p>' }))
+      .toMatchObject({ draftId, path: 'panel.html' });
   });
 
   const otherProject = await realpath(await mkdtemp(path.join(sandbox, '另一项目 ')));

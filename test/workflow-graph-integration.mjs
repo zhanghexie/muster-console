@@ -328,6 +328,7 @@ try {
   assert.deepEqual((await runtime.readWorkerOutput(consumer, {})).value, { objective: 'Verify explicit delivery' });
   assert.equal((await runtime.readWorkerOutput(consumer, { list: true })).value.find(item => item.nodeId === 'producer').summary,
     'Reviewed primary evidence');
+  await assert.rejects(async () => runtime.readWorkerOutput(consumer, { list: true, nodeId: 'producer' }), /请指定单个上游节点/);
   await assert.rejects(async () => runtime.readWorkerOutput(consumer, { nodeId: 'sibling' }));
   await assert.rejects(async () => runtime.readWorkerOutput(consumer, { nodeId: 'consumer' }));
   await assert.rejects(async () => runtime.readWorkerOutput({ ...consumer, runId: retryRun.runId }, { nodeId: 'producer' }));

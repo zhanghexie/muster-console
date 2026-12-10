@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { writeElectronStub, readModuleSources } from './helpers/electron-stub.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-config-ipc-'));
@@ -16,13 +17,6 @@ const shim = (name, source) => {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, type: 'module', main: 'index.mjs' }));
   fs.writeFileSync(path.join(dir, 'index.mjs'), source);
 };
-shim('electron', `
-import { EventEmitter } from 'node:events';
-export const app = Object.assign(new EventEmitter(), { getPath: () => ${JSON.stringify(fixture)}, getAppPath: () => ${JSON.stringify(project)}, getName: () => 'test' });
-export const ipcMain = { handle() {}, on() {}, removeHandler() {}, removeListener() {} }; export const dialog = {}; export const clipboard = {};
-export const shell = {}; export const protocol = {}; export const session = { defaultSession: {} };
-export const nativeImage = {}; export class BrowserWindow {} export class WebContentsView {} export class Notification {}
-`);
 shim('playwright-core', 'export const chromium = {}; export default { chromium };');
 shim('fast-xml-parser', `export { XMLParser } from ${JSON.stringify(import.meta.resolve('fast-xml-parser'))};`);
 // Workspace activation now loads the real snapshot service. Resolve its CJS
@@ -42,8 +36,27 @@ export { WorkspaceFsWatcher } from './src/main/workspaceFsWatcher';
 `, resolveDir: project, loader: 'ts' },
   outfile: bundle, platform: 'node', format: 'esm', bundle: true, packages: 'external', logLevel: 'silent'
 });
+// createSharedCompiler 的镜像树是惰性 emit 的；先摊开再扫，否则导出的名单会漏掉它。
+const workspacesModule = pathToFileURL(compile('main/workspaces.ts'));
+
+// electron 桩的导出名单由两棵产物树静态扫描得到（源码新增 electron 导入时自动跟上），
+// 这里只登记本测试需要的语义；返回的 unknown 必须为空。
+const electronStub = writeElectronStub(path.join(output, 'node_modules', 'electron'), {
+  source: [fs.readFileSync(bundle, 'utf8'), readModuleSources(output)],
+  prelude: [`import { EventEmitter } from 'node:events';`],
+  behaviours: {
+    app: `Object.assign(new EventEmitter(), { getPath: () => ${JSON.stringify(fixture)}, getAppPath: () => ${JSON.stringify(project)}, getName: () => 'test' })`,
+    ipcMain: `{ handle() {}, on() {}, removeHandler() {}, removeListener() {} }`,
+    webContents: `{ getAllWebContents: () => [], fromId: () => undefined }`,
+    shell: `{}`,
+    clipboard: `{}`,
+    // 预期不被调用：给空对象而不是宽松代理，避免真被调用时静默通过。
+    dialog: `{}`
+  }
+});
+assert.deepEqual(electronStub.unknown, [], 'electron 具名导入必须全部登记语义（当前路径不需要的给空对象）');
 const { registerWorkspaceIpc, registerFsIpc, invokeIpcChannel, WorkspaceFsWatcher, registerScopedIpc, LifecycleScope, app } = await import(pathToFileURL(bundle));
-const { WorkspaceService } = await import(pathToFileURL(compile('main/workspaces.ts')));
+const { WorkspaceService } = await import(workspacesModule);
 const a = path.join(fixture, 'a'); const b = path.join(fixture, 'b'); fs.mkdirSync(a); fs.mkdirSync(b);
 let cfg = { activeWorkspaceId: 'multi', workspace: a, locale: 'zh-CN', workspaces: [{ id: 'multi', name: 'Multi',
   path: a, controlRoot: a, rootsRevision: 3, defaultRootId: 'a', roots: [{ id: 'a', path: a }, { id: 'b', path: b }] }] };
@@ -62,7 +75,7 @@ const agentSessions = {
 const workspaces = new WorkspaceService(config); workspaces.setRootRemovalGuard(() => 'running task uses b');
 let extensionRefreshes = 0;
 const ctx = {
-  config, workspaces, agentSessions, sessions: { list: () => [], onAutoMergeChanged: () => () => {} }, getWindow: () => null,
+  config, workspaces, agentSessions, sessions: { list: () => [] }, getWindow: () => null,
   extensionSystem: { refresh: () => { extensionRefreshes++; } }
 };
 const orchestrator = { invalidatePiSession: () => { invalidations++; } };
@@ -84,10 +97,10 @@ const exitListenersBefore = app.listenerCount('before-quit');
 registerScopedIpc('workspace-query-fixture', queryScope, () => registerFsIpc(ctx, orchestrator, watcher));
 assert.equal(pathSubscribers, 1);
 assert.equal(app.listenerCount('before-quit'), exitListenersBefore + 1);
-await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0], {
-  id: 'web-test', kind: 'web', isAlive: () => true
-}), /Web IPC permission denied/);
-await assert.rejects(invokeIpcChannel('workspaces:setAutoMerge', ['multi', true, 0]), /requires the desktop workbench/);
+for (const channel of ['workspaces:getAutoMerge', 'workspaces:setAutoMerge']) {
+  await assert.rejects(invokeIpcChannel(channel, ['multi', true, 0]), /无此通道/,
+    'retired automatic-integration settings must not register an IPC handler');
+}
 const original = structuredClone(cfg);
 const patches = [
   { workspaces: [{ ...cfg.workspaces[0], roots: [{ id: 'a', path: a }] }] },
@@ -138,6 +151,11 @@ const beforeProviderSave = invalidations;
 const llm = { providers: [{ id: 'relay', name: 'Relay', baseUrl: 'https://relay.example.test/v1', apiKey: 'fixture',
   models: [{ id: 'model', reasoning: true }], compat: { supportsDeveloperRole: false } }], activeProviderId: 'relay', activeModelId: 'model' };
 await invokeIpcChannel('config:update', [{ llm }]);
+await assert.rejects(invokeIpcChannel('config:update', [
+  { llm: { ...llm, providers: [] }, frameEffects: false }, null
+]), /模型配置已更新/);
+assert.deepEqual(cfg.llm, llm, 'stale Settings drafts cannot undo a model config edit');
+await invokeIpcChannel('config:update', [{ llm }, structuredClone(llm)]);
 assert.equal(invalidations, beforeProviderSave, 'provider changes must not dispose a running scheduler turn');
 await invokeIpcChannel('config:update', [{ ...structuredClone(cfg), llm: { ...llm, providers: [{ ...llm.providers[0], compat: { supportsDeveloperRole: true } }] } }]);
 assert.equal(invalidations, beforeProviderSave, 'saving the whole settings form with only provider changes also preserves the current turn');

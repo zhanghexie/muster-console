@@ -158,6 +158,27 @@ describe('AgentFloat 气泡开合钮', () => {
     expect(chat.textContent).toBe('等你回答');
   });
 
+  it('触控指针和键盘焦点保留实时状态，只有鼠标悬停切换', async () => {
+    seedWorkspaces();
+    render(<DockedFloat />);
+    await screen.findByTitle(/Alpha/);
+    const [chat] = chatButtons();
+    chat.getBoundingClientRect = () => ({ width: 88 }) as DOMRect;
+    emitAlphaBubble('thinking', '处理中…');
+    fireEvent.pointerEnter(chat, { pointerType: 'touch' });
+    fireEvent.focus(chat);
+    expect(chat.textContent).toBe('处理中…');
+    fireEvent.pointerLeave(chat, { pointerType: 'touch' });
+    fireEvent.pointerEnter(chat, { pointerType: 'mouse' });
+    expect(chat.textContent).toBe('对话');
+    expect(chat.classList.contains('is-status-hovered')).toBe(true);
+    expect(chat.style.getPropertyValue('--agent-notify-hover-hit-width')).toBe('88px');
+    fireEvent.pointerLeave(chat, { pointerType: 'mouse' });
+    expect(chat.textContent).toBe('处理中…');
+    expect(chat.classList.contains('is-status-hovered')).toBe(false);
+    expect(chat.style.getPropertyValue('--agent-notify-hover-hit-width')).toBe('');
+  });
+
   it('④ 展开后名称仍在，悬停和点击保留「收起」语义', async () => {
     seedWorkspaces();
     const user = userEvent.setup();
@@ -348,12 +369,14 @@ describe('AgentFloat 气泡开合钮', () => {
     expect(css).not.toContain('--agent-float-page-left');
   });
 
-  it('调度磨砂层覆盖工作面，但只抬高底部工作区列表', () => {
+  it('调度磨砂层铺到顶栏，点击区从顶栏下方开始，底部工作区列表保留原层级', () => {
     const css = readFileSync(
       resolve(__dirname, '../../src/renderer/src/styles/float.css'),
       'utf8'
     ).replace(/\/\*[\s\S]*?\*\//g, '');
-    expect(css).toMatch(/\.agent-float-backdrop\s*\{[^}]*inset:\s*0[^}]*bottom:\s*calc\(-1\s*\*\s*var\(--frame-gap/);
+    expect(css).toMatch(/\.agent-float-backdrop\s*\{[^}]*inset:\s*0[^}]*pointer-events:\s*none/);
+    expect(css).toMatch(/\.h-strip\s+\.agent-float-backdrop\s*\{[^}]*inset-block:\s*calc\(-1\s*\*\s*var\(--chrome-bar-h\)\)/);
+    expect(css).toMatch(/\.agent-float-backdrop\[data-agent-backdrop-interactive='true'\]::after\s*\{[^}]*inset:\s*var\(--chrome-bar-h\)[^}]*pointer-events:\s*auto/);
     const leftCss = readFileSync(
       resolve(__dirname, '../../src/renderer/src/styles/left.css'),
       'utf8'

@@ -308,11 +308,9 @@ const MIN = 60_000;
     /schedule\.kind === 'once'/,
     'skip/confirm 的 return 必须包在 once 判定内'
   );
-  assert.match(
-    armSrc,
-    /const delay = Math\.max\(0, task\.nextRunAt - Date\.now\(\)\)/,
-    'arm() 尾部必须用推进后的 nextRunAt 挂表'
-  );
+  assert.match(armSrc,
+    /const delay = Math\.max\(0, \(task\.nextRunAt \?\? 0\) - Date\.now\(\)\)/,
+    'arm() 尾部必须用推进后的 nextRunAt 挂表');
 
   // M1：create/update 必须走 validateMaxRuns
   assert.match(managerSrc, /validateMaxRuns\(options\.maxRuns\)/, 'create 必须校验 maxRuns（M1）');

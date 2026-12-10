@@ -37,7 +37,7 @@ muster run result <runId>
 
 当前 CLI 任务进入调度回合时，Core 的原生 `read` 可以读取通知列出的原始任务、当前输入与调度指南。宿主按工作区核对本回合登记的文件真实路径和文件身份，回合结束释放授权。相关目录仍受会话目录约束，文件被替换后需要重新受理。回归见 `test/unit/node-main/cli-instruction-read.spec.ts`。
 
-调度通过 runs.get/delegate/progress/ask/deliver/fail 协调；交付前检查关联会话已 needs_you／done 且闲置、无执行中 Worker、无待答问题和未消化指令。结果带 summary/artifacts/verification，不自动合入／归档，不代替现有人工确认。没有明确交付、问题或执行者的调度回合明确失败；已有 Worker 则继续等待调度收口。
+调度通过 runs.get/delegate/progress/ask/deliver/fail 协调；交付前检查关联会话已 needs_you／done 且闲置、无执行中 Worker、无待答问题和未消化指令。结果带 summary/artifacts/verification；运行交付本身不自动合入／归档。调度核对交付后可自主调用 sessions.integrate，宿主不再追加合入确认；看板用户主动验收保留原确认。没有明确交付、问题或执行者的调度回合明确失败；已有 Worker 则继续等待调度收口。
 
 模型侧 `host.dispatch.run` 的 ask、deliver、fail 回执仅在实际保存值与本次输入完全一致时省去重复正文，保留 run 状态、关联 Worker、提问 ID 和其他返回字段；不一致或新增内容原样返回。`get` 与外部 CLI 的完整结果不受影响。`get` 返回原任务的 `taskPath`，不返回待处理追加输入正文或路径；每次追加输入的路径由调度通知提供。
 

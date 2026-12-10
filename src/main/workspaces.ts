@@ -6,6 +6,7 @@ import type { ConfigManager } from './config';
 import { defaultWorkspaceRoot } from './defaultWorkspaceRoot';
 import { defaultCwdFor, normalizeWorkspaceRoots, sourcePathKey, sourceRootsFor } from './workspacePaths';
 import { registeredControlRootFor } from '../shared/workspaceRoots';
+import { MAX_OPEN_WORKSPACES } from '../shared/workspaceLimits';
 import { pathKey } from './pathKey';
 import type {
   WorkspaceInfo,
@@ -73,12 +74,38 @@ export class WorkspaceService {
   /** 打开目录为工作区；已打开则切换过去。兼容旧调用 open(dirPath?) */
   async open(arg?: string | WorkspaceOpenOptions): Promise<WorkspaceSwitchResult> {
     const opts = normalizeOpenArg(arg);
+    const roots = opts.roots;
+    if (roots !== undefined) {
+      if (!Array.isArray(roots) || !roots.length) return { ok: false, message: t('至少保留一个源文件夹') };
+      for (const root of roots) {
+        if (!root || typeof root.id !== 'string' || !root.id || typeof root.path !== 'string' || !path.isAbsolute(root.path)) {
+          return { ok: false, message: t('不是有效目录') };
+        }
+      }
+    }
+    let resolved = roots?.[0].path ?? (opts.path?.trim() ? path.resolve(opts.path.trim()) : '');
+    if (!resolved) {
+      const picked = await this.pickDirectory();
+      if (!picked.ok || !picked.path) return { ok: false, message: picked.message ?? 'cancelled' };
+      resolved = picked.path;
+    }
+
+    const c = this.config.get();
+    const controlRoot = roots
+      ? roots.find(root => root.id === (opts.controlRootId ?? roots[0].id))?.path
+      : resolved;
+    if (!controlRoot) return { ok: false, message: t('管理根不在源文件夹列表中') };
+    const findOpen = (key: string) => c.workspaces.find(workspace => !workspace.rootsError && sourcePathKey(registeredControlRootFor(workspace)) === key);
+    const atLimit = c.workspaces.length >= MAX_OPEN_WORKSPACES;
+    const limitReached = () => ({ ok: false, message: t('最多同时打开 {{limit}} 个工作区，请先关闭一个工作区', { limit: MAX_OPEN_WORKSPACES }) });
+
     // 新建页的推荐根可能还不存在：只在提交时、且目标确实是推荐根时
     // 才落盘，避免首启凭空建目录，也不给任意路径开自动建目录的口子。
     if (opts.ensureRecommendedRoot) {
       const recommended = path.resolve(defaultWorkspaceRoot());
-      const targets = opts.roots?.map((root) => root.path) ?? (opts.path?.trim() ? [opts.path.trim()] : []);
+      const targets = roots?.map((root) => root.path) ?? (opts.path?.trim() ? [opts.path.trim()] : []);
       if (targets.some((target) => pathKey(path.resolve(target)) === pathKey(recommended))) {
+        if (atLimit && !findOpen(sourcePathKey(controlRoot))) return limitReached();
         try {
           fs.mkdirSync(recommended, { recursive: true });
           if (!fs.statSync(recommended).isDirectory()) {
@@ -89,23 +116,14 @@ export class WorkspaceService {
         }
       }
     }
-    if (opts.roots !== undefined) {
+    if (roots) {
       try {
-        if (!Array.isArray(opts.roots) || !opts.roots.length) throw new Error(t('至少保留一个源文件夹'));
-        for (const root of opts.roots) {
-          if (!root || typeof root.id !== 'string' || !root.id || typeof root.path !== 'string' || !path.isAbsolute(root.path) || !fs.statSync(root.path).isDirectory()) {
+        for (const root of roots) {
+          if (!fs.statSync(root.path).isDirectory()) {
             throw new Error(t('不是有效目录'));
           }
         }
       } catch (err) { return { ok: false, message: (err as Error).message }; }
-    }
-    let resolved = opts.roots?.length ? opts.roots[0].path : opts.path?.trim() ? path.resolve(opts.path.trim()) : '';
-    if (!resolved) {
-      const picked = await this.pickDirectory();
-      if (!picked.ok || !picked.path) {
-        return { ok: false, message: picked.message ?? 'cancelled' };
-      }
-      resolved = picked.path;
     }
 
     try {
@@ -116,15 +134,10 @@ export class WorkspaceService {
       return { ok: false, message: t('目录不存在') };
     }
 
-    const c = this.config.get();
-    const controlRoot = opts.roots
-      ? opts.roots.find((r) => r.id === (opts.controlRootId ?? opts.roots![0].id))?.path
-      : resolved;
-    if (!controlRoot) return { ok: false, message: t('管理根不在源文件夹列表中') };
     const key = sourcePathKey(controlRoot);
-    const existing = c.workspaces.find((w) => !w.rootsError && sourcePathKey(registeredControlRootFor(w)) === key);
+    const existing = findOpen(key);
     if (existing) {
-      if (opts.roots !== undefined) {
+      if (roots) {
         return { ok: false, message: t('管理根已被其他工作区使用，请选择其他文件夹') };
       }
       // 已存在：可更新名称/头像后切过去
@@ -143,6 +156,7 @@ export class WorkspaceService {
       }
       return this.switchTo(existing.id);
     }
+    if (atLimit) return limitReached();
 
     const closed = c.closedWorkspaces?.find(w => sourcePathKey(w.rootsError ? w.path : registeredControlRootFor(w)) === key);
     if (closed) {
@@ -162,8 +176,8 @@ export class WorkspaceService {
       openedAt: Date.now()
     };
     try {
-      if (opts.roots) {
-        ws = normalizeWorkspaceRoots({ ...ws, roots: opts.roots, defaultRootId: opts.defaultRootId ?? opts.roots[0].id, controlRoot });
+      if (roots) {
+        ws = normalizeWorkspaceRoots({ ...ws, roots, defaultRootId: opts.defaultRootId ?? roots[0].id, controlRoot });
       } else ws = normalizeWorkspaceRoots(ws);
     } catch (err) { return { ok: false, message: (err as Error).message }; }
     if (opts.avatar?.trim()) ws.avatar = opts.avatar.trim();

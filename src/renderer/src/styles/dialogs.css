@@ -823,10 +823,6 @@
 .worktree-preparation-recipe > strong { overflow-wrap: anywhere; }
 .worktree-preparation-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
-.workspace-auto-merge { min-width: 0; overflow-wrap: anywhere; }
-.workspace-auto-merge > ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.workspace-auto-merge > ul > li { display: grid; gap: 4px; padding-block: 6px; border-top: 1px solid var(--border-subtle); }
-.workspace-auto-merge p { margin: 0; color: var(--fg-secondary); font-size: var(--font-caption); }
 
 /* 字段标签 = 分组标题规格：11 / 500 / --text-3 / 0.02em（§5） */
 .create-ws-field {

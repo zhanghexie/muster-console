@@ -62,7 +62,7 @@ assert.match(
   '对话页 dock 使用阅读面实底'
 );
 assert.doesNotMatch(stripped, /\.agent-chat-view \.agent-chat-composer-wrap::before|backdrop-filter/, '输入区不再使用模糊层');
-assert.match(surface[1], /--chat-col-max:\s*760px/, '阅读列上限与 .agent-chat-col 同源');
+assert.match(surface[1], /--chat-col-max:\s*920px/, '阅读列上限与 .agent-chat-col 同源');
 assert.match(surface[1], /--chat-col-inset:\s*12px/, '左右 inset 与 .chat-list padding 同源');
 
 const col = stripped.match(/\.agent-chat-col\s*\{([^}]+)\}/);

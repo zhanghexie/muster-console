@@ -19,14 +19,22 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const Module = require('node:module');
-require.extensions['.ts'] = (module, filename) =>
-  module._compile(
-    ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
-      fileName: filename
-    }).outputText,
-    filename
-  );
+// TS 的 CommonJS 输出会把 `import.meta.url` 原样留着（它是 ESM-only 语法），Node 24 的
+// Module#_compile 一旦看到它就把整段当 ESM 执行，于是 `exports is not defined`。
+// 这里改写为 CommonJS 等价物；若还有别的 import.meta 用法就点名报错，
+// 而不是留给下一个读栈的人一句难解的 ESM 报错。
+require.extensions['.ts'] = (module, filename) => {
+  const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    fileName: filename
+  }).outputText;
+  const patched = output.replace(/\bimport\.meta\.url\b/g, "require('node:url').pathToFileURL(__filename).href");
+  const unsupported = [...new Set(patched.match(/\bimport\.meta\.[A-Za-z_$][\w$]*/g) ?? [])];
+  if (unsupported.length) {
+    throw new Error(`[ts-hook] ${path.relative(root, filename)} 使用了不受支持的 ${unsupported.join(', ')}`);
+  }
+  module._compile(patched, filename);
+};
 
 const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'web-access-dispatch-'));
 const closeOwnerCalls = [];
@@ -61,7 +69,6 @@ Module._load = function (request, parent, isMain) {
 };
 const { WebAccessServer } = require(path.join(root, 'src/main/webAccess/server.ts'));
 const { handle, ipcCaller } = require(path.join(root, 'src/main/ipc/handle.ts'));
-Module._load = originalLoad;
 
 // 全局 unhandledRejection 侦测：任何逃逸（还原修复的形态）立即失败退出，
 // 不被顶层 await 的评估 rejection 静默吞掉（否则 exit 0 掩盖红）
@@ -425,7 +432,11 @@ const ok = (name) => {
     await racing.stop();
   }
 }
+// 覆盖保持到跑完：后续块还会 require 更多 src/main 模块（usage、i18n …），
+// 它们的 `import { app } from 'electron'` 同样需要指到桩（真包在 Electron 运行时外
+// 只导出可执行文件路径）。只拦 electron 与四个被替换的 .ts，其余照走原加载器。
 assert.equal(rejections.length, 0, '全程零 unhandledRejection');
+Module._load = originalLoad;
 console.log(`web-access-server-dispatch: ${passed} 组断言全绿`);
 fs.rmSync(fixture, { recursive: true, force: true });
 

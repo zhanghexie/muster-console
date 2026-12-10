@@ -19,12 +19,14 @@ import type {
   LlmTestResult,
   LlmThinkingFormat
 } from '../../../../shared/types';
-import { LLM_THINKING_FORMATS } from '../../../../shared/types';
+import { LLM_THINKING_FORMATS, NEW_LLM_PROVIDER_API } from '../../../../shared/types';
+import { configuredLlmModel } from '../../../../shared/llmModelSelection';
 import type { PiCatalogModel } from '../../../../shared/piCatalog';
 import { indexModelInputSpecifications, normalizePiBaseUrl, piAccountEndpoint, piProviderPresetId, resolveCoreModelInput } from '../../../../shared/piCatalog';
 import { CustomSelect } from '../CustomSelect';
 import { AppConfirmDialog } from '../AppConfirmDialog';
 import { SettingsDetailHeader } from './SettingsDetailHeader';
+import { LlmConfigJsonEditor } from './LlmConfigJsonEditor';
 import { AdvancedDetails, FieldRow, SettingRow, SettingsSection, Switch } from './shared';
 import { usePresence } from '../motion';
 import { useOverlayDismiss } from '../../keybindings/KeybindingHost';
@@ -222,7 +224,7 @@ const PRESET_PROVIDERS: Array<{
     name: '自定义 OpenAI 兼容',
     id: 'custom',
     baseUrl: 'https://api.example.com/v1',
-    api: 'openai-completions',
+    api: NEW_LLM_PROVIDER_API,
     models: [{ id: 'gpt-4o', name: 'gpt-4o', multimodal: true, contextWindow: 128000 }]
   }
 ];
@@ -343,8 +345,8 @@ export function ModelProviderPane({
   /**
    * 目录供应商判定（model-providers F-03）：id 命中目录且 baseUrl 与目录官方端点一致
    * （normalizePiBaseUrl 归一化比对，与 pi 同步/探针同款真源）。存量「旧 preset id +
-   * 企业网关/反代」条目不被目录收编——否则 baseUrl 只读、协议/思考控件被隐藏，
-   * 端点被静默替换且无逃生门。目录无端点信息时无从比对，维持 id 命中判定（不回归）。
+   * 企业网关/反代」按自定义端点处理，保留可编辑的地址和完整协议设置。
+   * 目录缺少端点信息时沿用供应商 ID 匹配。
    */
   const isCatalogProvider = (prov: Pick<LlmProviderConfig, 'id' | 'baseUrl'>): boolean => {
     const id = catalogModelMap.has(prov.id) ? prov.id : piProviderPresetId(prov.id);
@@ -405,6 +407,7 @@ export function ModelProviderPane({
           name: p.name,
           baseUrl: p.baseUrl || '',
           modelCount: p.models.length,
+          ...(p.id === 'openai' ? { api: NEW_LLM_PROVIDER_API } : {}),
           fromCatalog: true,
           models: p.models.map((m) => ({ id: m.id, name: m.name || m.id }))
         })),
@@ -472,8 +475,7 @@ export function ModelProviderPane({
     const nextLlm = updater(structuredClone(currentLlm));
     const activeP =
       nextLlm.providers.find((p) => p.id === nextLlm.activeProviderId) || nextLlm.providers[0];
-    const activeM =
-      activeP?.models.find((m) => m.id === nextLlm.activeModelId) || activeP?.models[0];
+    const activeM = activeP && configuredLlmModel(activeP, nextLlm.activeModelId);
     nextLlm.activeProviderId = activeP?.id ?? '';
     nextLlm.activeModelId = activeM?.id ?? '';
     set({
@@ -500,7 +502,7 @@ export function ModelProviderPane({
         name: entry.name,
         baseUrl: entry.baseUrl,
         apiKey: '',
-        // 目录原生条目不预填 api：pi 侧由目录决定各模型协议；静态项保留原协议
+        // 命中目录路由的模型沿用原生协议，api 用作目录外模型的协议。
         ...(entry.api ? { api: entry.api } : {}),
         // New providers start with no selected model. The catalog is only a source
         // of candidates; the user explicitly chooses which models to add.
@@ -527,7 +529,7 @@ export function ModelProviderPane({
         name: t('自定义供应商'),
         baseUrl: 'https://api.example.com/v1',
         apiKey: '',
-        api: 'openai-completions',
+        api: NEW_LLM_PROVIDER_API,
         // New custom providers also start empty; add a model manually or refresh
         // the endpoint and select candidates from its returned directory.
         models: [],
@@ -541,21 +543,30 @@ export function ModelProviderPane({
     if (setupGuide) setGuideStep(CONNECTION_STEP);
   };
 
+  const connectionErrorMessage = (result: LlmTestResult): string => {
+    const message = t('✖ 连通失败: {{error}}', { error: result.error });
+    return result.hint ? `${message}\n${result.hint}` : message;
+  };
+
   const handleTestProvider = async (provider: LlmProviderConfig): Promise<void> => {
     const previous = testStates[provider.id]?.result;
     const currentTip = getTipSnapshot();
-    if (previous?.ok === false && currentTip?.text === t('✖ 连通失败: {{error}}', { error: previous.error })) dismissTip(currentTip.id);
+    if (previous?.ok === false && currentTip?.text === connectionErrorMessage(previous)) dismissTip(currentTip.id);
     setTestStates((prev) => ({ ...prev, [provider.id]: { testing: true } }));
     const redactKey = (message: string): string => {
       const key = provider.apiKey.trim();
       return key ? message.replaceAll(key, '••••') : message;
     };
     try {
+      const model = configuredLlmModel(provider, currentLlm.activeProviderId === provider.id ? currentLlm.activeModelId : undefined);
+      const catalogApi = model && isCatalogProvider(provider)
+        ? catalogModelOf(provider.id, model.id)?.api : undefined;
       const res = await window.api.config.testLlm({
         baseUrl: provider.baseUrl,
         apiKey: provider.apiKey,
-        model: provider.models[0]?.id,
-        api: provider.api
+        model: model?.id,
+        api: catalogApi === 'openai-responses' || catalogApi === 'openai-completions' || catalogApi === 'anthropic-messages'
+          ? catalogApi : provider.api
       });
       const result = res.ok ? res : { ...res, error: redactKey(res.error ?? '') };
       setTestStates((prev) => ({ ...prev, [provider.id]: { testing: false, result } }));
@@ -803,6 +814,8 @@ export function ModelProviderPane({
         item="agent-provider"
         desc={t('配置调度 Agent 与内置 Agent 使用的模型；外部 Agent 的账号在各自设置中管理。')}
         side={
+          <>
+          <LlmConfigJsonEditor value={currentLlm} onApply={next => updateLlm(() => next)} />
           <div className="llm-add-anchor">
             <button
               type="button"
@@ -899,6 +912,7 @@ export function ModelProviderPane({
               </div>
             ) : null}
           </div>
+          </>
         }
       >
         <div className="llm-provider-layout">
@@ -984,11 +998,11 @@ export function ModelProviderPane({
                       </FieldRow>
                     )}
 
-                    {!isCatalog && (
-                      <SettingRow item="agent-api-format" title={t('API 格式')} desc={t('大多数三方服务选第一个就行')}>
+                    <SettingRow item="agent-api-format" title={isCatalog ? t('目录外模型的 API 协议') : t('API 协议')}
+                      desc={isCatalog ? t('已匹配的模型使用目录协议。') : undefined}>
                         <CustomSelect
                           className="s-select is-wide"
-                          ariaLabel={t('API 格式')}
+                          ariaLabel={isCatalog ? t('目录外模型的 API 协议') : t('API 协议')}
                           value={currentProvider.api || 'openai-completions'}
                           onChange={(v) => {
                             const val = v as LlmApiProtocol;
@@ -999,19 +1013,15 @@ export function ModelProviderPane({
                             });
                           }}
                           options={[
-                            {
-                              value: 'openai-completions',
-                              label: t('Chat Completions (/v1/chat/completions) - 兼容大部分第三方')
-                            },
-                            { value: 'openai-responses', label: t('Responses (/responses) - OpenAI 官方新格式') },
-                            { value: 'anthropic-messages', label: t('Anthropic Messages (/v1/messages) - Claude 官方格式') },
-                            { value: 'google-generative-ai', label: t('Google Generative AI - Gemini 格式') },
-                            { value: 'mistral-conversations', label: t('Mistral Conversations - Mistral 格式') },
-                            { value: 'azure-openai-responses', label: t('Azure OpenAI Responses - 微软 Azure 格式') }
+                            { value: 'openai-responses', label: 'Responses (/v1/responses)' },
+                            { value: 'openai-completions', label: 'Chat Completions (/v1/chat/completions)' },
+                            { value: 'anthropic-messages', label: 'Anthropic Messages (/v1/messages)' },
+                            { value: 'google-generative-ai', label: 'Google Generative AI' },
+                            { value: 'mistral-conversations', label: 'Mistral Conversations' },
+                            { value: 'azure-openai-responses', label: 'Azure OpenAI Responses' }
                           ]}
                         />
-                      </SettingRow>
-                    )}
+                    </SettingRow>
 
                     <FieldRow label="API Key" item="agent-api-key">
                       <div className="llm-password-input-wrap">
@@ -1053,8 +1063,10 @@ export function ModelProviderPane({
                       </button>
                       </div>
                       {testState?.result && (testState.result.ok ? (
-                        <p className="llm-connection-result is-ok" role="status">{t('✔ 连通测试成功 ({{durationMs}}ms)', { durationMs: testState.result.durationMs })}</p>
-                      ) : <ErrorTip message={t('✖ 连通失败: {{error}}', { error: testState.result.error })} />)}
+                        <p className="llm-connection-result is-ok" role="status">{testState.result.modelList
+                          ? t('✔ 模型列表可访问 ({{durationMs}}ms)', { durationMs: testState.result.durationMs })
+                          : t('✔ 连通测试成功 ({{durationMs}}ms)', { durationMs: testState.result.durationMs })}</p>
+                      ) : <ErrorTip message={connectionErrorMessage(testState.result)} />)}
                     </FieldRow>
 
                     {!isCatalog && (

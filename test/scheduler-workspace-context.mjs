@@ -74,7 +74,7 @@ try {
   assert.equal(measureSchedulerInjection(segments)[2].name, 'workspace-context');
   assert.ok(segments[2].includes(JSON.stringify(a)) && segments[2].includes(JSON.stringify(b)));
 
-  let schedulerCall; const ctx = { config, ui: { confirm: async () => ({ confirmed: true }) } };
+  let schedulerCall; const ctx = { config };
   createSchedulerDirectoryExtension(ctx, next)({ on: (name, callback) => { if (name === 'tool_call') schedulerCall = callback; } });
   let guiCall;
   createPiApprovalExtension({ cwd: b, workspaceContext: next, sessionId: 'worker', hostToolIds: [], hostClassOf: () => 'edit',
@@ -118,14 +118,17 @@ try {
   await read.execute('read', { path: path.join(a, "quote'.txt") });
   assert.equal(resolvePiToolPath('read', path.join(a, "quote'.txt"), b), readPath, 'native read fallback parity');
   fs.mkdirSync(path.join(a, '.muster'));
-  fs.writeFileSync(path.join(a, '.muster', 'tool-rules.json'), JSON.stringify({ rules: [{ tool: 'write', action: 'ask' }] }));
-  let approve;
-  ctx.ui.confirm = () => new Promise(resolve => { approve = resolve; });
-  const pendingApproval = schedulerCall({ toolName: 'write', input: { path: allowed, content: '' } });
-  assert.equal(typeof approve, 'function', 'user tool rule is read from the fixed management root');
+  // 规则只从管理根 a 读（policy.ts resolveUserRules 取 controlRoot）：只存在于工具 cwd b 的 deny 规则不得影响调度判定。
+  fs.mkdirSync(path.join(b, '.muster'));
+  fs.writeFileSync(path.join(b, '.muster', 'tool-rules.json'), JSON.stringify({ rules: [{ tool: 'write', action: 'deny', reason: 'cwd rule' }] }));
+  assert.equal((await schedulerCall({ toolName: 'write', input: { path: allowed, content: '' } }))?.block, undefined,
+    'tool cwd rule must not govern the scheduler');
+  const controlRules = path.join(a, '.muster', 'tool-rules.json');
+  fs.writeFileSync(controlRules, JSON.stringify({ rules: [{ tool: 'write', action: 'deny', reason: 'control root rule' }] }));
+  assert.deepEqual(await schedulerCall({ toolName: 'write', input: { path: allowed, content: '' } }),
+    { block: true, reason: 'control root rule' }, 'user tool rule is read from the fixed management root');
+  fs.unlinkSync(controlRules);
   originalB.path = outside;
-  approve({ confirmed: true });
-  assert.equal((await pendingApproval).block, true, 'approval cannot preserve a retargeted source');
   assert.equal((await schedulerCall({ toolName: 'write', input: { path: allowed, content: '' } })).block, true, 'retargeted snapshot fails closed');
   originalB.path = b;
   const userData = path.join(temp, 'scheduler-data'); fs.mkdirSync(userData);

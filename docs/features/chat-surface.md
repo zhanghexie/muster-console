@@ -94,7 +94,8 @@ GUI Worker 的轮末文件改动由 GUI binding 的 `getInlineCards().changes` �
    视图（ChatSurfaceView/ChatTranscript/Composer）按 caps 一处渲染。
 3. **渲染** → 只改 ChatSurfaceView / ChatTranscript / AgentComposer（叶子），
    不进壳（AgentFloat/AgentChatView）。
-4. **护栏** → `test/surface-parity.mjs`：新必选动作加进 REQUIRED_ACTIONS；
+4. **护栏** → `tsc` 检查适配器构造的必选动作和能力位。`test/surface-parity.mjs`
+   检查调度与 GUI 适配器保留可选的 `recallAborted` 接线，以及壳层调用边界。
    壳不得出现 `window.api.chat.*` / `window.api.agentSession.*`
    （豁免：会话文件管理 sessionsList/sessionOpen/sessionRename/sessionDelete 与交互卡）。
 5. 同步本文档与 [gui-worker-session.md](gui-worker-session.md)。
@@ -137,7 +138,7 @@ GUI Worker 的轮末文件改动由 GUI binding 的 `getInlineCards().changes` �
 
 - **工具**：`executeWorkerHostAsk` → `Orchestrator.requestUserQuestion`（映射请求、挂卡到当前 assistant、`setBubble('等你回答','confirm')`）。正常作答按请求类型返回确认、文本或选项。截止时间到达时返回超时错误。
 - **回注**：专用通道 `chat:respondUserQuestion`（继续原用户提问回合）。渲染层 `DispatchUserQuestionCard` 复用同一套 `UserQuestionCard` 样式。
-- **等待态**：`ChatMessage.userQuestion` + `dispatchWaitState` 保留贴底跟随语义。待处理请求在输入区作答、批准或取消。转写按正文片段锚点展示只读结果，旧消息缺锚点时显示在正文末尾。`Orchestrator.getHumanWait` 提供主进程的人机等待状态。
+- **等待态**：`ChatMessage.userQuestion` + `dispatchWaitState` 保留贴底跟随语义。待处理请求在输入区作答、批准或取消。转写按正文片段锚点展示问答结果，旧消息缺锚点时显示在正文末尾。调度审批结算后不再显示。`Orchestrator.getHumanWait` 提供主进程的人机等待状态。
 - **卡片身份隔离**：`UserQuestionCard` 内部表单按 `[sessionId, questionId]` 重挂，调度/GUI 共用。新请求重置选中项、自定义文本、分页和提交中状态；同一请求刷新或分页仍保留草稿。`abortPendingAsk` 只结算主进程旧请求，不能代替 React 状态隔离。
 - **文本输入**：单行或多行文本框支持默认值，显式提交的空字符串、首尾空格和换行经 IPC 原样保留。
 - **呈现边界**：结构化 `askQuestion` / GUI 问卷始终映射到提问卡；系统提示要求需要用户决策的提问走卡片。普通模型正文仍是正文，不按问号等文本特征自动猜测、生成或提交问卷，不能保证任意模型永远遵守提示。

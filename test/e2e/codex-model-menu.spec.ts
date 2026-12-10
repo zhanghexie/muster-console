@@ -34,6 +34,7 @@ const rl = require('node:readline').createInterface({ input: process.stdin });
 let threadId = 'fixture-thread';
 const defaultModel = 'cli-default';
 let resumed = false;
+let schedulerPermissions;
 let tools = {};
 rl.on('line', line => {
   const request = JSON.parse(line);
@@ -55,20 +56,30 @@ rl.on('line', line => {
       { model: defaultModel, displayName: 'CLI Default', isDefault: true, ...parameters },
       { model: 'chosen', displayName: 'Selected Codex', ...parameters }
     ], nextCursor: null } });
-  } else if (request.method === 'permissionProfile/list' || request.method === 'collaborationMode/list') {
+  } else if (request.method === 'permissionProfile/list') {
+    reply({ result: { data: [':workspace', ':danger-full-access'].map(id => ({ id, allowed: true })), nextCursor: null } });
+  } else if (request.method === 'collaborationMode/list') {
     reply({ result: { data: [], nextCursor: null } });
   } else if (request.method === 'thread/start' || request.method === 'thread/resume') {
     tools = Object.fromEntries((params.config?.['mcp_servers.muster']?.enabled_tools ?? []).map(name => [name, {}]));
     threadId = Object.hasOwn(tools, 'scheduler_publish') ? 'fixture-scheduler-thread' : 'fixture-thread';
     resumed = params.threadId === threadId;
     if (params.threadId && !resumed) { reply({ error: { code: -32602, message: 'Wrong fixture thread' } }); return; }
-    reply({ result: { thread: { id: threadId }, cwd: params.cwd, model: params.model ?? defaultModel } });
+    schedulerPermissions = threadId === 'fixture-scheduler-thread'
+      ? { activePermissionProfile: { id: ':workspace' }, approvalPolicy: 'on-request' } : undefined;
+    reply({ result: { thread: { id: threadId }, cwd: params.cwd, model: params.model ?? defaultModel, ...schedulerPermissions } });
+  } else if (request.method === 'thread/settings/update' && schedulerPermissions) {
+    if (params.permissions) schedulerPermissions.activePermissionProfile = { id: params.permissions };
+    if (params.approvalPolicy) schedulerPermissions.approvalPolicy = params.approvalPolicy;
+    reply({ result: {} });
+    console.log(JSON.stringify({ method: 'thread/settings/updated', params: { threadId, threadSettings: schedulerPermissions } }));
   } else if (request.method === 'mcpServerStatus/list') {
     reply({ result: { data: [{ name: 'muster', runtimeStatus: 'connected', tools }] } });
   } else if (request.method === 'turn/start') {
     const model = params.model ?? defaultModel;
     fs.appendFileSync(process.env.TEST_CODEX_MODEL_LEDGER, JSON.stringify({ model, resume: resumed, threadId,
       effort: params.effort ?? null, explicitModel: params.model ?? null, cwd: params.cwd ?? process.cwd(),
+      permissions: schedulerPermissions,
       text: params.input?.find(item => item.type === 'text')?.text }) + '\n');
     const turnId = 'fixture-turn';
     reply({ result: { turn: { id: turnId } } });
@@ -131,10 +142,13 @@ rl.on('line', line => {
       const last = messages.at(-1);
       return last?.finishedAt ? last.error ?? last.content : undefined;
     }, { timeout: 15_000 }).toBe('model:chosen');
-    const sent = fs.readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { text: string; resume: boolean; threadId: string })
+    const sent = fs.readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line) as {
+      text: string; resume: boolean; threadId: string; permissions?: unknown
+    })
       .find(entry => entry.text.includes(prompt));
     expect(sent).toBeDefined();
     expect(sent?.threadId).toBe('fixture-scheduler-thread');
+    expect(sent?.permissions).toEqual({ activePermissionProfile: { id: ':danger-full-access' }, approvalPolicy: 'never' });
     return sent!;
   };
   let app: ElectronApplication | undefined;

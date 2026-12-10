@@ -96,6 +96,8 @@ export function ChatSurfaceView(props: {
   live?: boolean;
   /** 常驻保活的壳隐藏时，取消只属于当前交互现场的确认。 */
   interactionActive?: boolean;
+  /** Live, inert previews can keep transcript layout and follow-bottom active. */
+  transcriptActive?: boolean;
   /** 输入条禁用（面板进场动画期间等） */
   disabled?: boolean;
   /** Display a recorded conversation while keeping scroll and tool-card expansion interactive. */
@@ -140,6 +142,7 @@ export function ChatSurfaceView(props: {
   const writeFault = gui && !replaying && !avatarSession?.archived ? avatarSession?.eventWriteFault : undefined;
   const busy = s.busy && !writeFault;
   const composerDisabled = props.disabled || !!writeFault;
+  const transcriptActive = props.live !== false && (props.transcriptActive ?? (props.interactionActive !== false && !props.disabled));
   const faultActionsDisabled = !!props.disabled || props.interactionActive === false || props.live === false;
   const [resumingId, setResumingId] = useState<string | null>(null);
   const [recoverError, setRecoverError] = useState<{ sessionId: string; message: string } | null>(null);
@@ -709,7 +712,7 @@ export function ChatSurfaceView(props: {
     isGui ? (
       <ChatTranscript<GuiChatMessage>
         model={guiBinding}
-        interactionActive={props.interactionActive !== false && props.live !== false && !props.disabled}
+        interactionActive={transcriptActive}
         messages={transcriptMessages as readonly GuiChatMessage[]}
         busy={busy}
         page={s.page}
@@ -741,7 +744,7 @@ export function ChatSurfaceView(props: {
     ) : (
       <ChatTranscript<ChatMessage>
         model={dispatchBinding}
-        interactionActive={props.interactionActive !== false && props.live !== false && !props.disabled}
+        interactionActive={transcriptActive}
         messages={transcriptMessages as readonly ChatMessage[]}
         busy={foregroundBusy}
         planActionDisabled={s.busy || !!writeFault}

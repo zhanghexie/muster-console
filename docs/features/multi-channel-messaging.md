@@ -73,7 +73,7 @@ AI Office 单列为独立任务连接器。邮箱支持普通收发，远程输�
 - WhatsApp 使用上游 Baileys 的 linked-device 接入。Matrix E2EE 保留上游实验边界，Olm WASM 随运行依赖加载。邮箱按上游条件使用 IMAP/SMTP 或外部 Agently。普通 `From` 和 `Authentication-Results` 头不能用于授权远程输入。
 - 独立 `FeishuBridge` 已删除，飞书遥控统一使用 Channel 授权和 `WorkbenchMessagingHost`。旧手机飞书或邮箱连接可作为 Channel 来源，由原消费者继续收取。原手机飞书的远程输入限已验证的普通聊天，线程继续走原收件路径。飞书 CLI 与 SDK 按实际 AppID 仲裁收件，标准 IMAP 按主机、端口、登录名和文件夹仲裁，确认原连接退出后释放所有权。IMAP 判定仅规范化主机大小写、末尾点和 `INBOX` 大小写，登录名与其他文件夹逐字比较。邮箱别名、域名别名及其他平台账户无跨连接身份合并。
 - 在全局设置新接入的平台账号由主进程持有，独立于工作区。旧手机来源在全局目录中仍指向原工作区的连接器、凭据、游标和历史。原工作区未打开时，桌面来源会提示重开原工作区，或连接新账号后替换来源。可在「设置 → Channels → 连接账号 → 已有连接」检查原连接。访问原历史仍依赖原工作区。
-- 已有原生 `ConversationRouter`、SQLite 受理账本和 `ConnectionSupervisor` 保留用于合同验证；当前生产渠道桥使用自己的状态与队列。它们独立测试通过不能证明所有生产渠道已有 SQLite inbox/outbox、消费游标事务或跨重启恰好一次。
+- 未接入生产的原生 `ConversationRouter`、SQLite 受理账本和连接管理合同实现已清除。当前渠道桥使用自己的状态与队列；不能据此认定所有渠道已有 SQLite inbox/outbox、消费游标事务或跨重启恰好一次。
 
 ## 验证证据和未验收范围
 

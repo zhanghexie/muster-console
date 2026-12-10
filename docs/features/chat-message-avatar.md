@@ -52,7 +52,7 @@
 - `test/user-avatar-config.mjs`：缺省、emoji 落盘、image 文件、重启 hydrate、显示名往返、全部 24 个内置 id 保存/重启、非法 id 拒绝以及上传/内置/emoji 切换
 - `test/unit/chat-message-avatar.spec.tsx`：调度回复头像随工作区图标变化，连续回复省略头像，调度回复与注入分别分组。覆盖 Worker 普通回复、宿主及用户的头像布局，悬浮名字、时间、设置修改与省略位。
 - `test/unit/user-avatar-settings.spec.tsx`：24 个符号逐个点选、保存 id、设置预览和消息头像即时更新、旧主进程回写 emoji:scout 的恢复、用户设置无 emoji 控件、显示名/失败回滚、上传和通用选择器旧调用兼容
-- `test/e2e/user-symbol-avatar.spec.ts`：独立沙箱，现场遗留 emoji:scout 配置恢复、真实设置入口点选/保存、无 emoji 控件、完整应用退出重启仍选中符号；不调用外部模型
+- `test/e2e/workspace-icons.spec.ts` 在同一个隔离应用内验证工作区图标和个人内置符号。覆盖旧 `emoji:scout` 配置恢复、真实设置入口点选保存，以及重启后的选择与图像加载。
 
 ## 设计初衷（2026-10-26 与用户定稿）
 

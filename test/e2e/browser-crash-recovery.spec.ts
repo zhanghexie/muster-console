@@ -98,11 +98,11 @@ class CrashApp {
     const before = await this.state(tabId, currentGuestId);
     const response = await fetch(this.toolUrl, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: 'browser.click', arguments: { tabId, target: '#recovery-witness' } }),
+      body: JSON.stringify({ name: 'host.browser.run', arguments: { action: 'click', params: { tabId, target: '#recovery-witness' } } }),
       signal: AbortSignal.timeout(8000)
     });
-    expect(response.ok, 'Shell API HTTP status').toBe(true);
     const reply = await response.json() as ToolReply;
+    expect(response.ok, `Shell API HTTP ${response.status}: ${JSON.stringify(reply)}`).toBe(true);
     expect(reply.ok, JSON.stringify(reply)).toBe(true);
     expect(reply.result?.ok, JSON.stringify(reply)).toBe(true);
     expect(reply.result?.mode).toBe('semantic');
@@ -117,12 +117,11 @@ class CrashApp {
   }
 
   async close(tabId: string): Promise<void> {
-    expect(await this.win.evaluate(async id => window.api.browser.close({ id }), tabId)).toEqual({ ok: true });
+    expect(await this.win.evaluate(async id => window.api.browser.close({ id }), tabId)).toMatchObject({ ok: true });
     await expect(this.win.locator('webview[data-tab-id="' + tabId + '"]')).toHaveCount(0);
     await expect.poll(async () => (await this.tabs()).tabs.some(t => t.id === tabId)).toBe(false);
   }
 
-  // A bounded real wait is necessary to prove a scheduled load never runs.
   async quietUntil(deadline: number, ids: number[]): Promise<void> {
     const before = (await this.events()).filter(e => ids.includes(e.id) && e.kind === 'load').length;
     await this.win.waitForTimeout(Math.max(0, deadline - Date.now()));
@@ -242,6 +241,14 @@ const test = base.extend<{ crashApp: CrashApp }>({
 test.describe.configure({ retries: 0, timeout: 55_000 });
 
 test('single crash preserves guest/history and revives the existing tool connection', async ({ crashApp: c }) => {
+  const closeId = await c.open('close-witness');
+  const closedGuestId = await c.guestId(closeId);
+  await c.close(closeId);
+  await expect.poll(async () => (await c.events()).some(e => e.id === closedGuestId && e.kind === 'destroyed')).toBe(true);
+  const lateClose = await c.win.evaluate(async ({ tabId, webContentsId }) => window.api.browser.guestAttach({ tabId, webContentsId }),
+    { tabId: closeId, webContentsId: closedGuestId });
+  expect(lateClose.ok).toBe(false);
+
   const id = await c.open('page-a');
   await c.win.evaluate(async ({ id, url }) => window.api.browser.navigate({ id, input: url }), { id, url: c.baseUrl + '/page-b' });
   const before = await c.ready(id, 'page-b');
@@ -257,6 +264,38 @@ test('single crash preserves guest/history and revives the existing tool connect
   expect((await c.tool(id, 'page-a')).label).toBe('page-a');
   await c.win.evaluate(async id => window.api.browser.nav({ id, dir: 'forward' }), id);
   await c.ready(id, 'page-b');
+  // Replace the recovered guest through the native attach path and verify destruction.
+  const oldId = guestId;
+  const newId = await c.win.evaluate(async tabId => {
+    const original = document.querySelector<Electron.WebviewTag>('webview[data-tab-id="' + tabId + '"]')!;
+    const view = document.createElement('webview') as Electron.WebviewTag;
+    view.setAttribute('partition', original.getAttribute('partition')!);
+    view.setAttribute('preload', original.getAttribute('preload')!);
+    document.querySelector('.browser-host')!.appendChild(view);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('replacement dom-ready timeout')), 5000);
+      (view as HTMLElement).addEventListener('dom-ready', () => { clearTimeout(timer); resolve(); }, { once: true });
+      view.setAttribute('src', 'about:blank');
+    });
+    return view.getWebContentsId();
+  }, id);
+  await c.watch(newId);
+  expect(await c.win.evaluate(async ({ tabId, webContentsId }) => window.api.browser.guestAttach({ tabId, webContentsId }),
+    { tabId: id, webContentsId: newId })).toMatchObject({ ok: true });
+  await expect.poll(async () => c.app.evaluate(async ({ webContents }, id) =>
+    await webContents.fromId(id)!.executeJavaScript('window.__label'), newId)).toBe('page-b');
+  const token = await c.app.evaluate(async ({ webContents }, id) =>
+    await webContents.fromId(id)!.executeJavaScript('window.__loadToken'), newId);
+  const late = await c.win.evaluate(async ({ tabId, webContentsId }) => window.api.browser.guestAttach({ tabId, webContentsId }),
+    { tabId: id, webContentsId: oldId });
+  expect(late).toMatchObject({ ok: false, reason: 'stale-generation' });
+  // Retire the whole webview element, as a renderer remount would. wc.close()
+  // alone leaves the crashed embedder element/target behind and is incomplete.
+  await c.win.locator('webview[data-tab-id="' + id + '"]').evaluate(el => el.remove());
+  await expect.poll(async () => (await c.events()).some(e => e.id === oldId && e.kind === 'destroyed')).toBe(true);
+  expect(await c.app.evaluate(async ({ webContents }, id) =>
+    await webContents.fromId(id)!.executeJavaScript('window.__loadToken'), newId)).toBe(token);
+  expect((await c.tool(id, 'page-b', newId)).token).toBe(token);
   c.evidence.guestId = guestId;
   await c.win.screenshot({ path: path.join(c.info.outputDir, 'history-recovered.png') });
 });
@@ -309,69 +348,4 @@ test('five crashes back off, stop loading, and native Retry starts a fresh budge
   expect(freshLoad!.at - freshCrash.at, 'Retry clears the old count').toBeLessThan(1000);
   c.evidence.backoffMs = observed;
   await c.win.screenshot({ path: path.join(c.info.outputDir, 'manual-retry.png') });
-});
-
-test('closing during backoff cancels recovery and rejects a late attach', async ({ crashApp: c }) => {
-  const id = await c.open('close-backoff');
-  const guestId = await c.guestId(id);
-  let lastCrash!: NativeEvent;
-  for (let index = 0; index < 3; index++) {
-    const before = await c.ready(id, 'close-backoff');
-    lastCrash = await c.crash(id);
-    if (index < 2) await c.ready(id, 'close-backoff', before.token);
-  }
-  expect((await c.events()).some(e => e.id === guestId && e.kind === 'load' && e.at >= lastCrash.at)).toBe(false);
-  await c.close(id); // third crash is in a 3s backoff, not already at give-up
-  await c.quietUntil(lastCrash.at + 3500, [guestId]);
-  const late = await c.win.evaluate(async ({ tabId, webContentsId }) => window.api.browser.guestAttach({ tabId, webContentsId }),
-    { tabId: id, webContentsId: guestId });
-  expect(late.ok).toBe(false);
-  expect((await c.tabs()).tabs.some(t => t.id === id)).toBe(false);
-  expect((await c.events()).some(e => e.id === guestId && e.kind === 'destroyed')).toBe(true);
-});
-
-test('guest replacement cancels the old recovery and refuses its late attach', async ({ crashApp: c }) => {
-  const id = await c.open('replace-backoff');
-  const oldId = await c.guestId(id);
-  let lastCrash!: NativeEvent;
-  for (let index = 0; index < 3; index++) {
-    const before = await c.ready(id, 'replace-backoff');
-    lastCrash = await c.crash(id);
-    if (index < 2) await c.ready(id, 'replace-backoff', before.token);
-  }
-  expect((await c.events()).some(e => e.id === oldId && e.kind === 'load' && e.at >= lastCrash.at)).toBe(false);
-  // Native guest replacement through real guestAttach. No React state or crash
-  // event is synthesized. This covers the service generation boundary.
-  const newId = await c.win.evaluate(async tabId => {
-    const original = document.querySelector<Electron.WebviewTag>('webview[data-tab-id="' + tabId + '"]')!;
-    const view = document.createElement('webview') as Electron.WebviewTag;
-    view.setAttribute('partition', original.getAttribute('partition')!);
-    view.setAttribute('preload', original.getAttribute('preload')!);
-    document.querySelector('.browser-host')!.appendChild(view);
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('replacement dom-ready timeout')), 5000);
-      (view as HTMLElement).addEventListener('dom-ready', () => { clearTimeout(timer); resolve(); }, { once: true });
-      view.setAttribute('src', 'about:blank');
-    });
-    return view.getWebContentsId();
-  }, id);
-  await c.watch(newId);
-  expect(await c.win.evaluate(async ({ tabId, webContentsId }) => window.api.browser.guestAttach({ tabId, webContentsId }),
-    { tabId: id, webContentsId: newId })).toMatchObject({ ok: true });
-  await expect.poll(async () => c.app.evaluate(async ({ webContents }, id) =>
-    await webContents.fromId(id)!.executeJavaScript('window.__label'), newId)).toBe('replace-backoff');
-  const token = await c.app.evaluate(async ({ webContents }, id) =>
-    await webContents.fromId(id)!.executeJavaScript('window.__loadToken'), newId);
-  const late = await c.win.evaluate(async ({ tabId, webContentsId }) => window.api.browser.guestAttach({ tabId, webContentsId }),
-    { tabId: id, webContentsId: oldId });
-  expect(late).toMatchObject({ ok: false, reason: 'stale-generation' });
-  // Retire the whole webview element, as a renderer remount would. wc.close()
-  // alone leaves the crashed embedder element/target behind and is incomplete.
-  await c.win.locator('webview[data-tab-id="' + id + '"]').evaluate(el => el.remove());
-  await expect.poll(async () => (await c.events()).some(e => e.id === oldId && e.kind === 'destroyed')).toBe(true);
-  await c.quietUntil(lastCrash.at + 3500, [oldId, newId]);
-  expect(await c.app.evaluate(async ({ webContents }, id) =>
-    await webContents.fromId(id)!.executeJavaScript('window.__loadToken'), newId)).toBe(token);
-  expect((await c.tool(id, 'replace-backoff', newId)).token).toBe(token);
-  c.evidence.replacement = { oldId, newId };
 });

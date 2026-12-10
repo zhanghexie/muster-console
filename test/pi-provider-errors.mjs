@@ -93,6 +93,26 @@ const usage = new UsageStatsService({ loadUsageStats: () => ({}), loadUsageLlmCa
 try {
   const driver = new PiRuntimeDriver({ config: { get: () => cfg, reloadFromDisk: () => cfg }, usage, bgTasks: null }, { userDataDir: tmp });
   assert.equal((await driver.probe()).status, 'available');
+  const legacy = structuredClone(cfg);
+  legacy.llm.providers[0].models = [{ id: 'default', name: 'default' }];
+  legacy.llm.activeModelId = 'default';
+  const legacyDriver = new PiRuntimeDriver({
+    config: { get: () => legacy, reloadFromDisk: () => legacy }, usage, bgTasks: null
+  }, { userDataDir: tmp });
+  const legacyProbe = await legacyDriver.probe();
+  assert.equal(legacyProbe.status, 'not_configured', '历史占位模型不能通过真实会话的连接预检');
+  assert.match(legacyProbe.problems[0].message, /配置可用的文本模型/);
+  const connectInput = {
+    sessionId: 'provider-fixture', cwd: tmp, systemPromptAppend: '', mode: 'auto',
+    planExecuting: false, modeController: new ModeController('default'), hostTools: [], nativeTools: [],
+    getTurnId: () => 'provider-fixture-turn', getPolicyState: () => ({ mode: 'auto', planExecuting: false }),
+    requestApproval: async () => ({ approved: true }), piSettings: { retry: { enabled: false } },
+    managedWorkerRouting: true, log() {}
+  };
+  await assert.rejects(legacyDriver.connect(connectInput), /配置可用的文本模型/);
+  assert.equal(requestCount, 0);
+  legacy.llm.providers[0].models.push(cfg.llm.providers[0].models[0]);
+
   const missing = structuredClone(cfg);
   missing.llm.providers.push({ ...structuredClone(missing.llm.providers[0]), id: 'chosen' });
   missing.llm.providers[0].apiKey = '';
@@ -113,7 +133,7 @@ try {
     return { status: 'not_configured', problems: [{ code: 'config_missing', message: 'fixture rejection' }] };
   } } }, { runtime: 'pi', inheritMeta: { piModeId: 'pinned', modelOverride: selected } }, { sourceRoot: { path: tmp }, cwd: tmp }), /fixture rejection/);
   assert.deepEqual(admitted, ['pi', 'pinned', selected], 'sessions.create gate 透传会话初始模型与模式');
-  conn = await driver.connect({ sessionId: 'provider-fixture', cwd: tmp, systemPromptAppend: '', mode: 'auto', planExecuting: false, modeController: new ModeController('default'), hostTools: [], nativeTools: [], getTurnId: () => 'provider-fixture-turn', getPolicyState: () => ({ mode: 'auto', planExecuting: false }), requestApproval: async () => ({ approved: true }), piSettings: { retry: { enabled: false } }, managedWorkerRouting: true, log() {} });
+  conn = await legacyDriver.connect(connectInput);
   const stream = conn.events[Symbol.asyncIterator]();
   for (const [index, code] of [200, 401, 402, 429, 400, 200].entries()) {
     status = code;

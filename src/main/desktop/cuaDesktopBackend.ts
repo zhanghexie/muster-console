@@ -56,6 +56,7 @@ export function createCuaDesktopBackend(options: {
       if (bridge) return bridge;
       runtime = new CuaSemanticRuntime({ platform: options.platform, createConnection: connect, resolveTarget: resolve,
         onCleanupError: options.reportStopError,
+        assertInputAllowed: options.assertInputAllowed,
         runPersistedAction: createCuaVisibleAction(options.dispatcher, request => captureInvocationCuaSlot(options.selector, request),
           options.assertInputAllowed) });
       return bridge = new CuaVisibleBridge({ runtime, activity: options.activity, resolveTarget: resolve, reportStopError: options.reportStopError });

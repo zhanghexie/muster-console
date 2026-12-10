@@ -151,6 +151,7 @@ test('reports initial viewport readiness once the measured long conversation rea
   const feed = screen.getByTestId('thread-feed');
   fireEvent(feed, 'layout', { nativeEvent: { layout: { width: 380, height: 300 } } });
   fireEvent(feed, 'contentSizeChange', 380, 1100);
+  fireEvent(screen.getByTestId('thread-latest-row'), 'layout', { nativeEvent: { layout: { width: 380, height: 500 } } });
   expect(ready).not.toHaveBeenCalled();
   const scroll = (y: number) => fireEvent.scroll(feed, { nativeEvent: {
     contentSize: { height: 1100 }, contentOffset: { y }, layoutMeasurement: { height: 300 },

@@ -69,7 +69,7 @@ CLI Worker 的可信身份由进程启动投递：`MUSTER_HOST=1`、`MUSTER_SHEL
 
 `test/worker-brief.mjs` 和 `test/gui-worker-prompt.mjs` 检查契约内容与任务组合；`test/delegate-launch.mjs` 覆盖 GUI 实际发送、来源、附件、长度及幂等回执，`test/prompt-tasks-manager.mjs` 覆盖定时 GUI 首信。`test/e2e/acp-tool-display.spec.ts` 通过 Electron 和 Qwen ACP 夹具验证首条任务气泡与实际引擎输入。`test/e2e/codex-model-menu.spec.ts` 用本地模型和 Codex app-server 夹具验证 Core Worker 创建隔离子会话，并核对 Codex 原生回合的工作树、模型、思考档与任务正文。`test/worker-routing.mjs` 覆盖权限变化，`test/session-task-worktree-create.mjs` 使用真实 Git 验证注册前拒绝时的回滚。`test/worker-initial-assignment.mjs` 和 `test/gui-host-lifecycle.mjs` 覆盖旧首信的正文续页、原生输入和回执。
 
-worktree 创建/所有权、多仓来源/版本校验、真实文件碰撞、用户验收与合入确认保留，见 [隔离 worktree](isolate-worktree.md)。父对子即时纠偏用 [邮箱 interrupt](session-mailbox.md)；其他低频管理从 [工具发现](tool-discovery.md) 查询。
+worktree 创建/所有权、多仓来源/版本校验、真实文件碰撞及看板用户主动验收确认保留；调度核对交付后自主调用合入，见 [隔离 worktree](isolate-worktree.md)。父对子即时纠偏用 [邮箱 interrupt](session-mailbox.md)；其他低频管理从 [工具发现](tool-discovery.md) 查询。
 
 主要实现：src/main/tasks/delegate.ts、tasks/delegateQueue.ts、capabilities/hosts/{sessions,creation}.ts、messages/{assignment,deliver,transport}.ts、sessions/createTerminal.ts。跨平台进程与提交动作继续由既有 runtime/PTY 适配器处理。
 

@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 import { codexWorktreeFixture, fixtureGit } from './helpers/codex-worktree.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-context-'));
+const tmp = createFixtureDirectory(root, 'codex-context-');
 const compiled = path.join(tmp, 'compiled');
 const compile = createSharedCompiler(root, compiled);
 const { createCodexAppServerClient } = await import(pathToFileURL(compile('main/agentSession/drivers/codex/appServerTransport.ts')).href);

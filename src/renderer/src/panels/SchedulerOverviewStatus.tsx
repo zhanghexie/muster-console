@@ -172,7 +172,7 @@ export function SchedulerOverviewFilter({ open, onOpenChange, triggerRef, status
     <div ref={hostRef} className="scheduler-status-filter">
       <button ref={triggerRef} type="button" className="agent-chat-clear-btn agent-panel-icon-btn scheduler-status-filter-trigger"
         aria-label={label} title={label} aria-expanded={open} aria-controls={presence.mounted ? id : undefined}
-        data-filtered={filtered || undefined} onClick={() => onOpenChange(!open)}>
+        data-tooltip-side="" data-filtered={filtered || undefined} onClick={() => onOpenChange(!open)}>
         <IconFilter size={16} />
       </button>
       {presence.mounted ? (

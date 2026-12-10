@@ -90,25 +90,15 @@ for (const [shell, marker] of [
   }
 }
 
-// ── ④ 合同必选成员两个适配器都实现（协议演进漏一边 = 这里红）──
-const REQUIRED_ACTIONS = [
-  'send',
-  'stop',
-  'clear',
-  'retry',
-  'recallAborted',
-  'cancelQueued'
-];
-const REQUIRED_CAPS = ['surfaceKind', 'draftKey'];
+// ── ④ recallAborted 在合同中可选，但两个现行适配器都应提供 ──
+// 必选动作及能力字段由两个构造器的 ChatSurface/ChatSurfaceCaps 类型检查。
 for (const adapter of [
   'src/renderer/src/chatSurface/orchestratorSurface.tsx',
   'src/renderer/src/chatSurface/agentSessionSurface.tsx'
 ]) {
   const src = read(adapter);
-  for (const member of [...REQUIRED_ACTIONS, ...REQUIRED_CAPS]) {
-    if (src.includes(member)) ok(`${adapter.split('/').pop()} 含 ${member}`);
-    else bad(`${adapter.split('/').pop()} 缺合同成员 ${member}`);
-  }
+  if (src.includes('recallAborted')) ok(`${adapter.split('/').pop()} 含 recallAborted`);
+  else bad(`${adapter.split('/').pop()} 缺 recallAborted`);
 }
 
 {

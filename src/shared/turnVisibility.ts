@@ -103,7 +103,7 @@ const PROMPT_TASK_HIDDEN: TurnHiddenTools = {
     'sessions.review',
     'sessions.completeAndArchive',
     'sessions.setOrchestrated',
-    // 合入面（requestIntegrate/integrate）：worktree 合入是交互域审批动作。
+    // 交付和合入属于工作区调度能力。
     'sessions.requestIntegrate',
     'sessions.integrate',
     // 跨会话留言/回复：调度协调行为，任务轮自言自语场景不需要。

@@ -52,7 +52,7 @@ export function fromApiName(apiName: string): string {
 }
 
 function withDangerousConfirmParams(def: ToolDef): ToolDef {
-  if (!def.dangerous) return def;
+  if (!def.dangerous || def.name === 'sessions.integrate' || def.name === 'sessions.review') return def;
   return {
     ...def,
     parameters: {

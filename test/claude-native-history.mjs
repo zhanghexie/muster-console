@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'claude-history-test-')));
+const temp = fs.realpathSync(createFixtureDirectory(repo, 'claude-history-test-'));
 const compiled = path.join(temp, 'compiled');
 const packageDir = path.dirname(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'));
 const scope = path.join(compiled, 'node_modules', '@anthropic-ai');

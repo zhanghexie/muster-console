@@ -70,11 +70,13 @@ const TOOL_NAMES = catalog.TOOL_DEFS.map(t=>t.name);
   assert.equal(catalog.getToolDef('runtimes.driverTrustStatus'), undefined, '暂停期间模型看不到自定义 Driver 信任状态');
   assert.equal(catalog.getToolDef('runtimes.confirmDriverTrust'), undefined, '模型不得获得信任授予工具');
   const ig = catalog.getToolDef('sessions.integrate');
-  assert.equal(ig.confirmAction, '合入', '确认动词不变');
-  assert.ok('confirmNote' in ig.parameters.properties, '危险工具经 getToolDef 注入 confirmNote');
+  assert.equal(ig.confirmAction, undefined);
+  assert.ok(!('confirmNote' in ig.parameters.properties));
+  assert.ok('note' in ig.parameters.properties);
   assert.ok(!('confirmNote' in catalog.getToolDef('sessions.observe').parameters.properties), '非危险工具不注入 confirmNote');
   // 原始 TOOL_DEFS 不得被注入污染（注入只发生在 getToolDef/getCatalogInfo 投影层）
-  assert.ok(!('confirmNote' in catalog.TOOL_DEFS.find((t) => t.name === 'sessions.integrate').parameters.properties), 'TOOL_DEFS 原始条目不被投影污染');
+  assert.ok('confirmNote' in catalog.getToolDef('sessions.delete').parameters.properties);
+  assert.ok(!('confirmNote' in catalog.TOOL_DEFS.find((t) => t.name === 'sessions.delete').parameters.properties), 'TOOL_DEFS 原始条目不被投影污染');
 }
 
 // Model tools no longer accept runtime registration of ext.* names.

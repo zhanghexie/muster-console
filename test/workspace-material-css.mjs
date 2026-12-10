@@ -19,30 +19,30 @@ assert.match(left, /html\.is-narrow \.sessions-column \.left-panel\s*\{[^}]*--ra
 assert.match(left, /\.session-rail-status\.dim\s*\{\s*opacity:\s*1;\s*color:\s*var\(--status-neutral-fg\)/, 'dim capsules retain readable text on tinted dark and light frames');
 
 const materialRules = [...css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)];
-const vibrancyBody = "html[data-native-material='vibrancy'] body";
+const nativeBody = "html:is([data-native-material='mica'], [data-native-material='vibrancy']) body";
 const glassScrim = '.backdrop-blur-overlay.mp-scrim';
-const vibrancyBackdropRoot = `${vibrancyBody}:has(${glassScrim})`;
-const backdropRootRule = materialRules.find(([, selector]) => selector.trim() === vibrancyBackdropRoot);
-assert.ok(backdropRootRule, 'Vibrancy needs a renderer backdrop root while a glass scrim is mounted');
+const nativeBackdropRoot = `${nativeBody}:has(${glassScrim})`;
+const backdropRootRule = materialRules.find(([, selector]) => selector.trim() === nativeBackdropRoot);
+assert.ok(backdropRootRule, 'Mica and Vibrancy need a renderer backdrop root while a glass scrim is mounted');
 assert.match(backdropRootRule[2], /^\s*will-change:\s*opacity;\s*$/);
+
+const micaBackdropColor = "html[data-native-material='mica']";
+const micaBackdropColorRule = materialRules.find(([, selector]) => selector.trim() === micaBackdropColor);
+assert.match(micaBackdropColorRule?.[2] ?? '', /^\s*--glass-scrim-underlay:\s*var\(--bg-frame\);\s*$/);
+const underlayRule = materialRules.find(([, selector]) => selector.trim() === `${nativeBackdropRoot}::before`);
+assert.match(underlayRule?.[2] ?? '', /background:\s*var\(--glass-scrim-underlay, color-mix\(in srgb, var\(--surface-frame\) 25%, black\)\);/);
 
 const vibrancyResizeBackdropRoot = "html[data-native-material='vibrancy'] .main-view.h-vs-on.is-reshaping .work-area";
 const resizeBackdropRule = materialRules.find(([, selector]) => selector.trim() === vibrancyResizeBackdropRoot);
 assert.ok(resizeBackdropRule, 'Vibrancy needs a work-area backdrop root while the virtual screen is resizing');
 assert.match(resizeBackdropRule[2], /^\s*will-change:\s*opacity;\s*$/);
 
-const vibrancyBackdropSelectors = new Set([
-  vibrancyBackdropRoot,
-  `${vibrancyBackdropRoot}::before`,
-  `${vibrancyBody}:has(${glassScrim}[data-mp-stage='in'])::before`,
-  vibrancyResizeBackdropRoot
-]);
-// Frame transparency is shared by Mica and Vibrancy. The temporary glass
-// backdrop root and underlay apply only over Vibrancy.
+const materialOverrides = new Set([micaBackdropColor, vibrancyResizeBackdropRoot]);
+// Frame transparency and glass scrim layering are shared by Mica and Vibrancy.
 const nativeRules = materialRules.filter(([, selector]) => selector.includes('data-native-material'));
 assert.ok(nativeRules.length >= 8, 'native material rules must exist');
 for (const [, selector] of nativeRules) {
-  if (vibrancyBackdropSelectors.has(selector.trim())) continue;
+  if (materialOverrides.has(selector.trim())) continue;
   assert.ok(
     selector.includes("[data-native-material='mica']") && selector.includes("[data-native-material='vibrancy']"),
     `native selector must pair mica with vibrancy: ${selector.trim().slice(0, 80)}`

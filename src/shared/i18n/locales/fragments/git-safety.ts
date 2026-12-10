@@ -14,7 +14,7 @@ export const frag: Record<string, string> = {
   '【宿主提示】无法完成任务仓检查或快照，交付检查未通过。请调度检查仓库状态和宿主诊断日志；已有提交会保留。': '[Host notice] The task repository check or snapshot could not finish, so delivery verification did not pass. The scheduler should inspect repository state and host diagnostics. Existing commits are preserved.',
   '【宿主提示】任务仓的未提交改动已保存为宿主快照，请在交付说明中注明。': '[Host notice] Uncommitted task changes were saved as a host snapshot. Mention this in the delivery report.',
   '【宿主提示 · P5】本回合开始仅 {{seconds}} 秒就报了 needs_you。读文档、写码、跑测试时只更新 note；确需等待用户时请补充 reason。看板未撤销。': '[Host notice · P5] needs_you was reported only {{seconds}} seconds into this turn. Update only note while reading, coding or testing; provide reason when user action is needed. The board status was not reverted.',
-  '【宿主提示 · P11】任务仓仍有未提交改动。请先在{{scope}}提交后再交付。未提交文件（共 {{total}} 个）：{{files}}。宿主不会替你决定提交说明；用户明确同意合入前不要 requestIntegrate。': '[Host notice · P11] The task repository has uncommitted changes. Commit in {{scope}} before delivery. Uncommitted files ({{total}} total): {{files}}. The host will not choose your commit message; do not requestIntegrate before the user explicitly approves integration.',
+  '【宿主提示 · P11】任务仓仍有未提交改动。请先在{{scope}}提交后再交付。未提交文件（共 {{total}} 个）：{{files}}。请填写提交说明。交付就绪后调用 requestIntegrate，由调度决定是否合入。': '[Host notice · P11] The task repository has uncommitted changes. Commit in {{scope}} before delivery. Uncommitted files ({{total}} total): {{files}}. Write a commit message. Call requestIntegrate when the delivery is ready so the scheduler can decide whether to merge.',
   '各任务仓目录': 'each task repository directory',
   '本任务仓目录': 'this task repository directory',
   '丢弃未暂存改动': 'Discard unstaged changes',

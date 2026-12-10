@@ -83,8 +83,8 @@ Worker 协议里的 `ui.setBubble` 已废弃（shellApi 返回 400 并指向 pha
 | 定时任务结束 | ✅ | tasks/manager（无 key，新条目） |
 | 扩展动作完成 | ✅ | extensions service（key 每次唯一；面板移除后由静默改 toast） |
 | ui.notify（Agent 主动） | ✅ | uiHost misc.ts（桌面弹由 emit 单路负责，**不二次直弹**） |
-| sessions.integrate `approval=auto` 合入成功 | ✅ | executor 跳过确认后门（`integrate-auto:<sessionId>`）；验收账本另写 `approval=auto` |
-| 手动合入失败（integrate required / review / requestIntegrate） | ✅ | `integrateWorktree` / requestIntegrate 宿主（`integrate-fail:<sessionId>`）；文案含失败原因。调度 `approval=auto` 失败不弹，只走编排事件 `merge_blocked` |
+| 调度 sessions.integrate 合入成功 | ✅ | 合入成功通知与验收账本继续留痕；不再表示某种 approval 权限档 |
+| 人工看板合入或 requestIntegrate 失败 | ✅ | `integrateWorktree` / requestIntegrate 宿主（`integrate-fail:<sessionId>`）；文案含失败原因。调度 `sessions.integrate` 失败不弹，只走编排事件 `merge_blocked` |
 | 渲染层未捕获错误（P15） | ✅ | `app:report-renderer-error`（ErrorBoundary / window.onerror；落盘 `userData/logs/renderer-errors.ndjson`，文案带面板 label） |
 | 自动更新：发现新版 | ✅ | updater（`updater:progress`） |
 | 自动更新：下载进度 | ❌ | 不推通知——任务栏进度条/「关于」页承载细粒度进度（面板移除后进度条目无宿主，进度推送整体取消） |
@@ -98,7 +98,7 @@ Worker 协议里的 `ui.setBubble` 已废弃（shellApi 返回 400 并指向 pha
 
 ### updateKey 家族
 
-`lifecycle:<sessionId>` / `phase:<sessionId>` / `worktree:<id>` / `worktree-close:<id>` / `integrate-auto:<sessionId>` / `integrate-fail:<sessionId>` / `orch-plan-done|orch-error|orch-clear-busy|orch-queue-full:<wsId>` 原地更新；`ext:<extId>:run:<uuid>` 每次唯一（有意）；task 无 key；`updater:progress` 全程同键（发现 → 已就绪/下载失败 一条通知走完），归属「发现更新那一刻」的活动工区（快照固定，切工区不分裂；`updater:install-fallback` 异键兜底提示）。
+`lifecycle:<sessionId>` / `phase:<sessionId>` / `worktree:<id>` / `worktree-close:<id>` / `integrate:<sessionId>` / `integrate-fail:<sessionId>` / `orch-plan-done|orch-error|orch-clear-busy|orch-queue-full:<wsId>` 原地更新；`ext:<extId>:run:<uuid>` 每次唯一（有意）；task 无 key；`updater:progress` 全程同键（发现 → 已就绪/下载失败 一条通知走完），归属「发现更新那一刻」的活动工区（快照固定，切工区不分裂；`updater:install-fallback` 异键兜底提示）。
 
 > v5 起条目只存在于内存账本（toast 去重/同键原地更新依赖），没有任何应用内 UI 消费；hook 卡住态（blocked/waiting_input）与 phase 翻转共用 `phase:<sessionId>`（同一会话的「需要你」一条）。
 
@@ -146,7 +146,7 @@ catalog `ui.notify`（dangerous:false，Worker 白名单内）→ `uiHost['ui.no
 | 超时 / 无窗口 | `cancelledBy=timeout`（可重试） |
 | 重试建议 | 仅 `backdrop` 与 `timeout` 可重试；`button`/`close`/`esc` 不要重试 |
 | 危险门文案 | 标题=工作区名 · 调度/Worker；副标题=角色 · 工具点号名；主区一句话意图 + `confirmSummary` 人话参数 + 可选 `confirmNote`/`reason`；模型向描述折进「详情」。参数含 `sessionId`/`worktreePath`/`ids` 时复用会话查询，摘要显示会话名、隔离树/cwd、隔离分支、phase/lifecycle（查不到才回落裸 id）；`sessions.delete` 列表化展示「会话名 + 最后活跃时间」；`sessions.review` 按本次 `decision` 写清动作与后果（通过→有树合入 main 并结任务 / 无树标记已处理；打回重做；搁置仍留需要你列；标记已处理仅归档），并附验收备注 `note` 摘要，禁止 catalog 枚举或 `decision: passed` 键值对 |
-| 按钮 | 默认「确认执行」；`sessions.integrate` 为「确认合入」；`sessions.delete` 为「确认删除」；`sessions.review` 随 decision 为「确认通过并合入」/「确认通过并归档」/「确认打回重做」/「确认搁置」/「确认标记已处理」 |
+| 按钮 | 默认「确认执行」；看板用户主动合入为「确认合入」，调度 `sessions.integrate` 不弹确认；`sessions.delete` 为「确认删除」；`sessions.review` 随 decision 为「确认通过并合入」/「确认通过并归档」/「确认打回重做」/「确认搁置」/「确认标记已处理」 |
 | 其它危险工具 | `automations.*` 的 `serviceId` 显示定时任务名，并用人话写清创建/修改/启用/停用/删除/立即执行；`themes.remove` 的 `id` 显示主题名；`runtimes.*` / `dynamicTools.*` / `llm.upsertProvider` / `llm.setDefault` 展示本次动作+目标对象+后果（摘要省略 `apiKey`/`scriptSource`）。`extensions.run` 仍走兜底（只有 id、确认层无标题反查），不另参数化；`memory.remove` 已退役（治理归记忆中心面板） |
 
 Catalog `ui.confirm` 与 extension 扩展面板 `ma.ui.confirm` 返回 `{confirmed}`，拒绝时附加 `cancelledBy`；调用方应检查 `confirmed`。内部 `ctx.ui.confirm` 返回 `ConfirmResult`，调用方用 `isConfirmed()`。缺省只传 title/detail 时确认框仍渲染原来的 `<pre class="confirm-detail">`，不强制结构化主区。

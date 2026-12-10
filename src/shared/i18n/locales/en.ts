@@ -16,6 +16,7 @@ import { frag as workflowGraphRunFrag } from './fragments/workflow-graph-run';
 import { frag as workflowRunErrorsFrag } from './fragments/workflow-run-errors';
 import { frag as workflowPanelRedesignFrag } from './fragments/workflow-panel-redesign';
 import { frag as chatFrag } from './fragments/chat';
+import { frag as runtimeNpmToolsFrag } from './fragments/runtime-npm-tools';
 import { frag as memoryCuratorFrag } from './fragments/memoryCurator';
 import { frag as dataFrag } from './fragments/data';
 import { frag as extFrag } from './fragments/ext';
@@ -807,7 +808,15 @@ export const en: Record<string, string> = {
   '测试连通性': 'Test connection',
   '删除此供应商': 'Delete this provider',
   '✔ 连通测试成功 ({{durationMs}}ms)': '✔ Connection test succeeded ({{durationMs}}ms)',
+  '✔ 模型列表可访问 ({{durationMs}}ms)': '✔ Model list reachable ({{durationMs}}ms)',
   '✖ 连通失败: {{error}}': '✖ Connection failed: {{error}}',
+  '请先在模型列表中选择或添加一个可用模型，再测试连通性。':
+    'Select or add an available model in the model list, then test the connection again.',
+  '供应商不接受该模型。请在模型列表选择或添加可用模型后重试。':
+    'The provider rejected this model. Select or add an available model in the model list and try again.',
+  '供应商未返回可用模型列表。': 'The provider returned no usable models.',
+  '自动切换输出参数后仍未连通。请核对供应商地址及模型支持的 API 格式后重试。':
+    'The connection still failed after switching the output limit field. Check the provider URL and the model’s supported API format, then try again.',
   'API 格式': 'API format',
   'Chat Completions (/v1/chat/completions) - 兼容大部分第三方':
     'Chat Completions (/v1/chat/completions) - works with most third-party providers',
@@ -1586,6 +1595,7 @@ export const en: Record<string, string> = {
   ...workflowRunErrorsFrag,
   ...workflowPanelRedesignFrag,
   ...chatFrag,
+  ...runtimeNpmToolsFrag,
   ...memoryCuratorFrag,
   ...dataFrag,
   ...extFrag,

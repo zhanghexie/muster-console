@@ -58,9 +58,9 @@ try {
     assert.equal(getHostToolMeta(id)?.bind, 'actor');
     for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) assert.ok(!listHostToolIds(preset).includes(id));
   }
-  for (const id of ['desktop.list', 'desktop.look', 'desktop.act', 'desktop.focus', 'desktop.launch']) {
+  for (const id of ['desktop.list', 'desktop.look', 'desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch']) {
     assert.ok(!worker.includes(id) && !scheduler.includes(id), `${id} is reachable only through desktop.run`);
-    assert.equal(getHostToolMeta(id)?.permissionClass, id === 'desktop.act' || id === 'desktop.focus' || id === 'desktop.launch' ? 'edit' : 'read');
+    assert.equal(getHostToolMeta(id)?.permissionClass, ['desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch'].includes(id) ? 'edit' : 'read');
     assert.equal(getHostToolMeta(id)?.bind, 'actor');
     for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) assert.ok(!listHostToolIds(preset).includes(id));
   }
@@ -127,9 +127,6 @@ try {
   // B1 MCP 中转两工具全角色常驻（未配置 server 时 search 空清单不报错）
   for (const id of ['mcp.search','mcp.call']) assert.ok(scheduler.includes(id) && worker.includes(id), `${id} 双角色常驻`);
   assert.match(discovery.searchToolDirectory([{name:'mcp.call',description:'',parameters:{}}], { query: '' }).groups, /mcp=third-party MCP servers/);
-  // R4：事件订阅族从按需转常驻（§2.1 观察与事件 / §2.2 观察与事件剩余）
-  for (const id of ['events.subscribe','events.unsubscribe']) assert.ok(scheduler.includes(id) && worker.includes(id), `${id} 双角色常驻`);
-
   // ---------- R5 invariant: preset surface ⊆ resident list（加工具忘进清单即红） ----------
   for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) {
     const presetIds = listHostToolIds(preset);

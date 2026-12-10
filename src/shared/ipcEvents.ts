@@ -59,7 +59,6 @@ export type IpcEventMap = {
   /** 显式聚焦会话：关中栏工具/扩展面板，并切回终端工作页 */
   'sessions:reveal': { sessionId: string };
   'workspaces:changed': { workspaces: WorkspaceInfo[]; activeWorkspaceId: string; workspaceAccentDefault?: import('./workspaceAccent').WorkspaceAccentDefault };
-  'workspace:autoMergeChanged': import('./workspaceAutoMerge').WorkspaceAutoMergeSnapshot;
   'agent:message': ChatMessage & { workspaceId?: string; eventSeq?: number };
   'agent:token': AgentTokenEvent;
   'agent:thinking': AgentThinkingEvent;
@@ -100,6 +99,7 @@ export type IpcEventMap = {
   'fs:changed': FsChangedPayload;
   'runtimes:changed': AgentRuntimeEntry[];
   'runtimes:availabilityChanged': Record<string, never>;
+  'runtimes:npmProgress': import('./runtimeNpmTools').RuntimeNpmProgress;
   'extensions:changed': Record<string, never>;
   'extensionCenter:installProgress': import('./extensionCenter').ExtensionCenterInstallSnapshot;
   'workbench:changed': import('./extension').ExtensionNavigationSnapshot;
@@ -211,7 +211,6 @@ export const IPC_EVENT_CHANNELS = [
   'sessions:handover',
   'sessions:reveal',
   'workspaces:changed',
-  'workspace:autoMergeChanged',
   'agent:message',
   'agent:token',
   'agent:thinking',
@@ -231,6 +230,7 @@ export const IPC_EVENT_CHANNELS = [
   'fs:changed',
   'runtimes:changed',
   'runtimes:availabilityChanged',
+  'runtimes:npmProgress',
   'extensions:changed',
   'extensionCenter:installProgress',
   'workbench:changed',
@@ -290,3 +290,8 @@ export const IPC_EVENT_CHANNELS = [
   'app:boot:ready',
   'app:second-instance'
 ] as const satisfies readonly IpcEventChannel[];
+
+// Every typed event is eligible for preload subscriptions and the web relay.
+// `satisfies` rejects extra channels; this check also rejects omissions.
+type AssertComplete<T extends never> = T;
+export type MissingIpcEventChannels = AssertComplete<Exclude<IpcEventChannel, (typeof IPC_EVENT_CHANNELS)[number]>>;

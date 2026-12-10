@@ -1,12 +1,12 @@
 ---
-x-muster-version: 0.1.18
+x-muster-version: 0.1.20
 name: desktop
 description: Reference for host.desktop tools, desktop metadata and platform capability limits.
 ---
 
 # Desktop tools
 
-Call `host.desktop.run({ action, params })`. Actions: `list`, `look`, `act`, `focus`, `launch`; `params` holds the arguments named below unchanged. The resident schema only enumerates the actions — these parameter lists are the authoritative reference.
+Call `host.desktop.run({ action, params })`. Available actions are `list`, `look`, `act`, `sequence`, `focus`, and `launch`. The resident schema enumerates the actions. Pass the parameters below in `params`.
 
 `act` carries a second, inner `action` inside `params` (the input type: `click`, `double_click`, `type`, `key`, `scroll`, `move`, `hover`, `drag`, `set_value`). The outer `action` names the tool, the inner one names the input; they are never the same field.
 
@@ -25,6 +25,30 @@ For the same window workflow on Windows, macOS, Linux X11 and supported native W
 3. `act` with `{ action: "click", requestId, target: { windowId, captureId, x, y } }` uses pixels of that window screenshot. `double_click` uses the same target shape and you can specify a left, right or middle `button`. Supply the same `surfaceId` when it was included in `look`. Each screenshot permits one action. An identical request can replay the same receipt within the live observation. Look again after acting or if the target changed.
 
 Semantic actions use `target: { windowId, snapshotId, ref }` for `click`, or include `value` for `set_value` when advertised. `delivery` may be `"background"` or `"foreground"`. Pass only coordinates or only a semantic reference for an action. If a native Wayland compositor cannot bind a screenshot to the specified window, `look(mode: "both")` returns `window_capture_unavailable`. Try a visible supported window, check the compositor or portal, or request `mode: "semantic"` if the tree is available.
+
+## Window sequences
+
+Use `sequence` for one or more background semantic actions in one tool call. Select a `windowId` from `list({ view: "windows" })`. Use one stable `requestId` for the whole sequence. The sequence can run as long as the window selection, desktop lease, and tool call remain valid. Each step finds a unique control by its exact `label` and optional exact `role` from the current accessibility tree, runs the action in the background, and reads a fresh tree. Supported actions are `click` and `set_value` (requires `value` and backend support).
+
+```js
+host.desktop.run({
+  action: "sequence",
+  params: {
+    windowId,
+    requestId: "settings-1",
+    steps: [
+      { action: "click", target: { label: "Settings" }, expect: { label: "Apply" } },
+      { action: "click", target: { label: "Apply" }, expect: { label: "Saved" } }
+    ]
+  }
+})
+```
+
+`expect` is optional. Its `state` defaults to `present` and also accepts `absent`, `selected`, and `unselected`. Choose a condition that demonstrates the intended change. A failed expectation, unavailable or incomplete tree, ambiguous target, or backend refusal stops the sequence. Read `result.sequence` for the counts of dispatched and verified steps, the first stopped step (one-based, or null), and a summary of the latest labeled controls. Already dispatched steps can have taken effect. When a condition was omitted, the corresponding step was dispatched and observed without a success assertion. Use `look(mode: "both")` if you need to inspect pixels.
+
+Keep the same request ID and parameters when checking an interrupted call. A recorded or uncertain sequence is never replayed automatically. Inspect the current window before issuing a new request for the remaining actions. The operation uses the same desktop write permission, visible Stop control and window identity checks as `act`. Windows, macOS, X11 and supported Wayland sessions use the same contract. Background delivery and control coverage depend on the platform adapter, application and compositor. If the backend refuses background delivery, inspect the window and choose a supported action explicitly.
+
+## Screenshots and display input
 
 The Codex GUI and Claude GUI MCP routes can also return an `image/png` content block alongside the text result. Scheduler Pi and GUI Pi can return an image block when the current model supports image input; GUI Pi requires a direct `look` call from the assistant, not a nested tool call. Other routes may return only the path and metadata; do not assume a path is itself an image delivered to the model. Claude's image may be resized: its separate `imageView` reports the delivered `width` and `height` and original `captureWidth` and `captureHeight`. Convert image points to capture pixels with `x * captureWidth / width` and `y * captureHeight / height` before calling `act`. When no `imageView` is returned, use the capture pixel dimensions as reported and do not assume an engine's internal image processing preserves them. Pi may retain images in native session history and resend them in later model requests.
 

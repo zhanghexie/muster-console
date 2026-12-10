@@ -19,7 +19,7 @@ import {
   type KeybindingOverrides,
   type KeybindingSearchRow
 } from '../../../shared/keybindings';
-import { closeTopOverlay, getSetupInteractionLock, overlayDepth, popOverlay, pushOverlay } from './overlayStack';
+import { canDismissTopOverlayWithEscape, closeTopOverlay, getSetupInteractionLock, overlayDepth, popOverlay, pushOverlay } from './overlayStack';
 import { t } from '../../../shared/i18n';
 import { resolveCtrlFSurface } from './findSurface';
 
@@ -223,7 +223,8 @@ export function KeybindingProvider({ children }: { children: React.ReactNode }):
         // overlay. Preventing its default here would leave the picker open.
         if (typeof CSS !== 'undefined' && CSS.supports('appearance', 'base-select')
           && document.querySelector('select.c-select-native:open')) return;
-        if (overlayDepth() === 0) return;
+        const canDismiss = plain && ev.key === 'Escape' ? canDismissTopOverlayWithEscape() : overlayDepth() > 0;
+        if (!canDismiss) return;
         ev.preventDefault();
         ev.stopPropagation();
         closeTopOverlay();
@@ -275,14 +276,14 @@ export function useKeybinding(id: string, handler: Handler, enabled = true): voi
   }, [register, id, enabled]);
 }
 
-export function useOverlayDismiss(open: boolean, onClose: () => void): void {
+export function useOverlayDismiss(open: boolean, onClose: () => void, { dismissOnEscape = true } = {}): void {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const id = pushOverlay(() => closeRef.current());
+    const id = pushOverlay(() => closeRef.current(), dismissOnEscape);
     return () => popOverlay(id);
-  }, [open]);
+  }, [open, dismissOnEscape]);
 }
 
 export function KeyChordHint({

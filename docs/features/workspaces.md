@@ -10,6 +10,8 @@
 
 AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区。会话已有显式 workspaceId 和独立 cwd；变更工作区默认根不修改会话 cwd。普通源根可跨工作区重用，管理根不能共用。离线根保留登记；外部配置结构损坏保留原记录和 rootsError，拒绝访问并反馈，避免整个配置回到首启默认值。
 
+同一宿主最多同时打开 16 个工作区。`WorkspaceService.open()` 在新增登记、恢复已关闭工作区和按需创建推荐目录前校验剩余名额。已打开的工作区仍可切换、编辑和关闭。左栏「＋」在满额时提示先关闭一个工作区，关闭释放一个名额。旧配置若已超过上限，保留已打开的记录，降到 16 以下才能继续新增或恢复。
+
 跨面板编辑请求由当前 Store 的有界待消费通道合并到最新工作区，订阅后消费并清除；创建工作区表单按打开状态与编辑目标身份初始化，关闭或切换目标会使旧请求失效；打开时延迟聚焦名称输入框，关闭前取消待执行的聚焦。
 
 首启不自动创建工作区。`DEFAULT_CONFIG.workspaces = []`、`activeWorkspaceId = ''`，`workspace` 只是推荐 cwd 投影。推荐根由 `src/main/defaultWorkspaceRoot.ts` 的 `defaultWorkspaceRoot()` 解析为用户主目录下的 `Muster`，三平台使用同一目录名，由 `path.join` 解析分隔符。推荐目录在用户选择该路径并提交创建时按需建立。
@@ -81,7 +83,7 @@ AppConfig.workspaces 保存逻辑分组，activeWorkspaceId 表示 UI 当前区�
 
 ## 生命周期/数据流
 
-桌面「编辑工作区 → 更多设置」提供自动合入开关、说明和设置错误提示。最近合入记录显示状态和任务名。没有开关记录时默认开启，有记录时读取最后保存的值。开关经 `workspaces:getAutoMerge` / `workspaces:setAutoMerge` 读取和保存，编辑表单关闭后继续生效，主进程通过 `workspace:autoMergeChanged` 推送该区状态。关闭会撤销进行中的自动许可。确认流程与记录见 [隔离 worktree](isolate-worktree.md)。
+合入由绑定的调度核对交付后自主决定；工作区编辑不提供自动合入开关或最近合入历史小区，也不提供对应读写 IPC。看板用户主动验收保留原确认，见 [隔离 worktree](isolate-worktree.md)。
 
 1. 创建：普通入口批量选择源文件夹，提交 roots/defaultRootId/controlRootId；旧单目录接口继续兼容。新条目生成 workspaceId，源根校验真实目录，管理根冲突拒绝。旧 open(path) 按管理根查找已有区并切换。
 2. 激活：applyWorkspaceActivation解析 controlRoot、确保脚手架、绑定扩展/调度桶、恢复会话选中、同步watcher、为全部源根后台预热轮次文件基线、广播workspaces:changed并重放主题。启动恢复、源根编辑与关闭活动区后的回退激活也接预热；不等待扫描完成，预热期间发送按文件写前采集，碰撞与安全回退边界见 [轮次快照](turn-checkpoint.md)。

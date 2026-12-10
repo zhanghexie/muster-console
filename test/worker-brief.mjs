@@ -38,7 +38,10 @@ assert.match(brief, /do not ask the user to confirm changes to task scope, accep
 assert.match(brief, /Use the scheduler and its host approval flow for integration/);
 assert.match(brief, /Push, publication, credential changes, data deletion, and external sending require explicit user approval/);
 assert.match(brief, /Respect explicit user instructions and existing tool permissions/);
-assert.ok(intro.length < 1980, 'keep the static CLI introduction compact with the reminder workflow');
+// 静态介绍体积上限：4c81cbaf（调度为任务 authority）、6a66d230（隐藏自动 worker 上下文）、
+// 0501efee（自动合入策略门）三处产品文案扩充后现为 2236 字符；上限留约 160 字符余量，
+// 再推入整段新规则时转红。
+assert.ok(intro.length < 2400, 'keep the static CLI introduction compact with the reminder workflow');
 
 for (const input of [intro, brief]) {
   assert.match(input, /MUSTER_HOST=1/);

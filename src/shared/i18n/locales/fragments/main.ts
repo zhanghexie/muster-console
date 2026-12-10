@@ -129,6 +129,7 @@ export const frag: Record<string, string> = {
   '至少保留一个源文件夹': 'Keep at least one source folder',
   '管理根不在源文件夹列表中': 'The management folder is missing from the source folders',
   '管理根已被其他工作区使用，请选择其他文件夹': 'Another workspace uses this management folder. Select another folder',
+  '最多同时打开 {{limit}} 个工作区，请先关闭一个工作区': 'You can have up to {{limit}} workspaces open. Close one first.',
   '源文件夹已变更，请重新打开工作区设置': 'Source folders have changed. Reopen workspace settings',
   '不能直接修改源文件夹路径，请先解除关联再添加': 'Remove the folder association before adding it at a different path',
   '源文件夹已在列表中': 'This source folder is already in the list',
@@ -389,15 +390,10 @@ export const frag: Record<string, string> = {
   'phase 必须是 needs_you 或 done，空闲由宿主判断': 'phase must be needs_you or done. The host determines when the session is idle.',
   'phase 与 note 至少传一个': 'pass at least one of phase or note',
   '等验收': 'Awaiting your review',
-  '已通知调度合入。确认框会在调度调用 sessions.integrate 时弹出。':
-    'Dispatcher notified to merge. The confirm dialog appears when it calls sessions.integrate.',
-  '已通知调度合入。调度会按策略决定是否弹确认（缺省弹）。':
-    'Dispatcher notified to merge. It decides whether to show a confirm dialog (shown by default).',
-  '免审批合入': 'Merged without confirmation',
-  '调度免审批合入「{{name}}」→ {{target}}':
-    'Dispatcher auto-merged "{{name}}" into {{target}} without confirmation',
-  '调度免审批合入「{{name}}」→ {{target}}（{{note}}）':
-    'Dispatcher auto-merged "{{name}}" into {{target}} without confirmation ({{note}})',
+  '调度合入': 'Scheduler merge',
+  '调度已合入「{{name}}」→ {{target}}': 'Scheduler merged "{{name}}" into {{target}}',
+  '调度已合入「{{name}}」': 'Scheduler merged "{{name}}"',
+  '{{message}}（{{note}}）': '{{message}} ({{note}})',
   '合入失败': 'Merge failed',
   '合入「{{name}}」失败：{{reason}}': 'Failed to merge "{{name}}": {{reason}}',
   '未知原因': 'unknown reason',
@@ -433,9 +429,6 @@ export const frag: Record<string, string> = {
   'Worker': 'Worker',
   '{{workspace}} · {{role}}': '{{workspace}} · {{role}}',
   '{{role}} · {{tool}}': '{{role}} · {{tool}}',
-  '把「{{name}}」合入 {{target}}': 'Merge "{{name}}" into {{target}}',
-  '把会话 {{id}} 合入 {{target}}': 'Merge session {{id}} into {{target}}',
-  '合入到 {{target}}': 'Merge into {{target}}',
   '确认合入': 'Confirm merge',
   '确认{{action}}': 'Confirm {{action}}',
   '该会话': 'this session',
@@ -738,6 +731,7 @@ export const frag: Record<string, string> = {
   '提示词为空': 'Prompt is empty',
   '选中文本为空': 'Selected text is empty',
   '「{{name}}」的 {{api}} 协议暂不支持文本工具，请换 OpenAI 兼容模型': '"{{name}}" does not support text tools via the {{api}} protocol yet; use an OpenAI-compatible model',
+  '「{{name}}」的 {{api}} 协议暂不支持扩展 LLM 调用，请换 OpenAI 兼容模型': '"{{name}}" does not support extension LLM calls via the {{api}} protocol yet; use an OpenAI-compatible model',
   '模型返回空内容': 'Model returned empty content',
   '请求超时（>{{n}}s）': 'Request timed out (>{{n}}s)',
 

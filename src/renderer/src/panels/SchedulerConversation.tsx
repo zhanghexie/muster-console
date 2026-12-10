@@ -49,7 +49,7 @@ export function SchedulerIdentity({ workspace }: { workspace?: WorkspaceInfo }):
 }
 
 type ConversationProps = Pick<React.ComponentProps<typeof ChatSurfaceView>,
-  'surface' | 'live' | 'interactionActive' | 'disabled' | 'notesHost' | 'findEnabled'> & {
+  'surface' | 'live' | 'interactionActive' | 'transcriptActive' | 'disabled' | 'notesHost' | 'findEnabled'> & {
   workspace?: WorkspaceInfo;
 };
 

@@ -15,7 +15,7 @@ import { isIsolatedWorktreePath } from '../../shared/worktreePath';
 import { usesTaskWorktreeLifecycle, sessionWorktreeGroups, validateSessionWorktreeGroups } from '../../shared/sessionWorktrees';
 import { guardTaskWorktrees, type TaskWorkerSnapshotResult } from '../git/worktreeTaskWorker';
 import type { IntegrateWorktreeGroup } from '../../shared/integrateRequest';
-import { readGitDirectories } from '../git/repoIdentity';
+import { physicalGitPath, readGitDirectories } from '../git/repoIdentity';
 import { pathKey } from '../pathKey';
 import { taskWorktreeOwnership } from '../git/worktreeTaskOperation';
 import { t } from '../../shared/i18n';
@@ -69,21 +69,21 @@ function verifyLinkedTree(cwd: string, branch?: string, expectedCommon?: string)
   try {
     const dirs = readGitDirectories(cwd);
     if (!dirs || !fs.statSync(path.join(cwd, '.git')).isFile()) throw new Error();
-    const physical = (folder: string) => pathKey(fs.realpathSync(folder));
-    const tree = physical(cwd), privateDir = physical(dirs.gitDir), common = physical(dirs.commonDir);
+    const tree = pathKey(physicalGitPath(cwd));
+    const privateDir = physicalGitPath(dirs.gitDir), common = physicalGitPath(dirs.commonDir);
     const relative = path.relative(path.join(common, 'worktrees'), privateDir);
     const back = path.resolve(privateDir, fs.readFileSync(path.join(privateDir, 'gitdir'), 'utf8').trim());
     const head = fs.readFileSync(path.join(privateDir, 'HEAD'), 'utf8').trim();
-    if (privateDir === common || !relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ||
-      physical(path.dirname(back)) !== tree || path.basename(back) !== '.git' ||
-      (expectedCommon && physical(expectedCommon) !== common) ||
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ||
+      pathKey(physicalGitPath(path.dirname(back))) !== tree || path.basename(back) !== '.git' ||
+      (expectedCommon && pathKey(physicalGitPath(expectedCommon)) !== pathKey(common)) ||
       (branch ? head !== `ref: refs/heads/${branch}` : !head.startsWith('ref: refs/heads/'))) throw new Error();
     for (const dir of [privateDir, common]) {
       for (const marker of ['locked', 'index.lock', 'HEAD.lock', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer']) {
         if (fs.existsSync(path.join(dir, marker))) throw new Error(`repository has an active Git operation: ${marker}`);
       }
     }
-    return JSON.stringify({ tree, privateDir, common, head });
+    return JSON.stringify({ tree, privateDir: pathKey(privateDir), common: pathKey(common), head });
   } catch (error) {
     if (isTransientWorkerTreeError(error)) throw error;
     throw new Error(`git status cannot verify linked worktree identity: ${cwd}`);

@@ -60,18 +60,23 @@ describe('归档当前会话后的列表选中', () => {
     expect(sessionRow('current')).toBeNull();
   });
 
-  it('搜索过滤后，右键归档选择当前可见的下一行', async () => {
+  it.each(['行内按钮', '右键菜单'])('搜索过滤后，%s归档选择当前可见的下一行', async entry => {
     setup();
     await screen.findByText('计划甲');
     fireEvent.click(screen.getByRole('button', { name: '搜索工作会话' }));
     fireEvent.change(screen.getByPlaceholderText('搜索工作会话…'), { target: { value: '计划' } });
     await waitFor(() => expect(sessionRow('filtered')).toBeNull());
-    fireEvent.contextMenu(sessionRow('current'));
-    fireEvent.click(await screen.findByText('归档'));
+    if (entry === '右键菜单') {
+      fireEvent.contextMenu(sessionRow('current'));
+      fireEvent.click(await screen.findByText('归档'));
+    } else {
+      fireEvent.click(within(sessionRow('current')).getByRole('button', { name: '归档' }));
+    }
     expect(currentApiMock().mockOf('sessions.setArchived')).toHaveBeenCalledWith(
       'current', true, { activeId: 'current', nextId: 'next' }
     );
     await waitFor(() => expect(sessionRow('next').getAttribute('aria-current')).toBe('true'));
+    expect(sessionRow('current')).toBeNull();
   });
 
   it('按 worktree 保留项筛选并只预览勾选的归档会话', async () => {

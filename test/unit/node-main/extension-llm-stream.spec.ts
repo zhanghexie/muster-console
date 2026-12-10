@@ -27,6 +27,31 @@ function completion(result: object) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('extension LLM completions', () => {
+  it('uses the current output limit field and omits the sampling default for a known OpenAI reasoning model', async () => {
+    const provider: LlmProviderConfig = {
+      id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture',
+      models: [{ id: 'reasoning-fixture', reasoning: true }]
+    };
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if ('max_tokens' in body || 'temperature' in body) return Response.json({
+        error: { code: 'unsupported_parameter', param: 'max_tokens' }
+      }, { status: 400 });
+      return Response.json({ choices: [{ message: { content: 'ok' } }] });
+    });
+    vi.stubGlobal('fetch', fetch);
+
+    await expect(llmChat(context(provider).ctx, 'text', messages, { maxTokens: 72 })).resolves.toEqual({ text: 'ok' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({
+      model: 'reasoning-fixture', messages, stream: false, max_completion_tokens: 72
+    });
+
+    const explicit = completion({ choices: [{ message: { content: 'ok' } }] });
+    await llmChat(context(provider).ctx, 'text', messages, { maxTokens: 72, temperature: 0.6 });
+    expect(JSON.parse(String(explicit.mock.calls[0][1]?.body))).toMatchObject({ temperature: 0.6 });
+  });
+
   it('leaves the daily report output budget to the endpoint even when the caller sends no options', async () => {
     const { ctx, record } = context(tokenPlanProvider);
     const fetch = completion({ choices: [{ finish_reason: 'stop', message: { content: '# Work log' } }] });
@@ -103,6 +128,28 @@ describe('extension LLM completions', () => {
 });
 
 describe('extension LLM streaming', () => {
+  it('keeps the limit and streams once after a gateway rejects the legacy field', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      sent.push(body);
+      if ('max_tokens' in body) return Response.json({
+        error: { code: 'unsupported_parameter', param: 'max_tokens' }
+      }, { status: 400 });
+      return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n');
+    });
+    vi.stubGlobal('fetch', fetch);
+    const onDelta = vi.fn();
+
+    await expect(llmChatStream(context().ctx, 'relay', messages, { maxTokens: 72 }, onDelta)).resolves.toEqual({ text: 'ok' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(sent).toEqual([
+      { model: 'fixture', messages, stream: true, temperature: 0.3, max_tokens: 72 },
+      { model: 'fixture', messages, stream: true, temperature: 0.3, max_completion_tokens: 72 }
+    ]);
+    expect(onDelta).toHaveBeenCalledExactlyOnceWith('ok');
+  });
+
   it('parses OpenAI SSE deltas and records one completed call', async () => {
     const chunks = [
       'data: {"choices":[{"delta":{"content":"hello"}}]}\n\n',
@@ -159,5 +206,123 @@ describe('extension LLM streaming', () => {
     controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(upstream.aborted).toBe(true);
+  });
+});
+
+describe('extension LLM protocol routing', () => {
+  const provider = (api: LlmProviderConfig['api']): LlmProviderConfig => ({
+    id: 'azure', name: 'Azure OpenAI', baseUrl: 'http://fixture/v1', apiKey: 'fixture', api, models: [{ id: 'gpt-fixture' }]
+  });
+
+  it('posts the Responses API shape when the active provider uses openai-responses', async () => {
+    const { ctx, record } = context(provider('openai-responses'));
+    const fetch = completion({ output_text: 'responses 文本' });
+    const result = await llmChat(ctx, 'responses', messages, { maxTokens: 64 });
+    expect(result).toEqual({ text: 'responses 文本' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://fixture/v1/responses');
+    expect(JSON.parse(String(init.body))).toMatchObject({ model: 'gpt-fixture', input: messages, stream: false, max_output_tokens: 64 });
+    const body = JSON.parse(String(init.body));
+    expect(body).not.toHaveProperty('messages');
+    expect(body).not.toHaveProperty('max_tokens');
+    expect(body).not.toHaveProperty('max_completion_tokens');
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: 'responses 文本' }));
+  });
+
+  it('rejects a provider protocol it cannot speak instead of posting a completions-shaped body', async () => {
+    const { ctx, record } = context(provider('anthropic-messages'));
+    const fetch = completion({ choices: [{ message: { content: '不该走到这里' } }] });
+    await expect(llmChat(ctx, 'anthropic', messages)).rejects.toThrow('协议暂不支持扩展 LLM 调用');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: expect.stringContaining('协议暂不支持扩展 LLM 调用') }));
+  });
+
+  it('serves a responses-protocol stream call from one non-streaming request', async () => {
+    const { ctx, record } = context(provider('openai-responses'));
+    const fetch = completion({ output: [{ content: [{ type: 'output_text', text: '流式文本' }] }] });
+    const onDelta = vi.fn();
+    const result = await llmChatStream(ctx, 'responses-stream', messages, {}, onDelta, 'responses-stream');
+    expect(result).toEqual({ text: '流式文本' });
+    expect(onDelta).toHaveBeenCalledExactlyOnceWith('流式文本');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0]?.[0]).toBe('http://fixture/v1/responses');
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ ok: true, text: '流式文本' }));
+  });
+});
+
+describe('extension LLM provider session headers', () => {
+  const SESSION = 'x-opencode-session';
+  const provider = (baseUrl: string, api?: LlmProviderConfig['api']): LlmProviderConfig => ({
+    id: 'opencode', name: 'OpenCode', baseUrl, apiKey: 'fixture', api, models: [{ id: 'fixture' }]
+  });
+  const sessionOf = (fetch: ReturnType<typeof vi.fn>): string | null =>
+    new Headers(fetch.mock.calls[0][1]?.headers).get(SESSION);
+
+  it('adds the session header for completions only on opencode.ai', async () => {
+    const inside = completion({ choices: [{ message: { content: 'ok' } }] });
+    await llmChat(context(provider('https://api.opencode.ai/v1')).ctx, 'text', messages);
+    expect(sessionOf(inside)).toBeTruthy();
+
+    const outside = completion({ choices: [{ message: { content: 'ok' } }] });
+    await llmChat(context(provider('https://llm.example.com/v1')).ctx, 'text', messages);
+    expect(sessionOf(outside)).toBeNull();
+  });
+
+  it('adds the session header for the responses protocol only on opencode.ai', async () => {
+    const inside = completion({ output_text: 'ok' });
+    await llmChat(context(provider('https://api.opencode.ai/v1', 'openai-responses')).ctx, 'text', messages);
+    expect(inside.mock.calls[0][0]).toBe('https://api.opencode.ai/v1/responses');
+    expect(sessionOf(inside)).toBeTruthy();
+
+    const outside = completion({ output_text: 'ok' });
+    await llmChat(context(provider('https://llm.example.com/v1', 'openai-responses')).ctx, 'text', messages);
+    expect(sessionOf(outside)).toBeNull();
+  });
+
+  it('adds the session header for the streaming completions request', async () => {
+    const inside = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'));
+    vi.stubGlobal('fetch', inside);
+    await llmChatStream(context(provider('https://api.opencode.ai/v1')).ctx, 'stream', messages, {}, () => {});
+    expect(sessionOf(inside)).toBeTruthy();
+
+    const outside = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'));
+    vi.stubGlobal('fetch', outside);
+    await llmChatStream(context(provider('https://llm.example.com/v1')).ctx, 'stream', messages, {}, () => {});
+    expect(sessionOf(outside)).toBeNull();
+  });
+});
+
+describe('extension LLM responses reasoning', () => {
+  const responses = () => {
+    const provider: LlmProviderConfig = {
+      id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', apiKey: 'fixture',
+      api: 'openai-responses', models: [{ id: 'reasoning-fixture', reasoning: true }]
+    };
+    const fetch = completion({ output_text: 'ok' });
+    return { ctx: context(provider).ctx, fetch };
+  };
+  const bodyOf = (fetch: ReturnType<typeof vi.fn>) => JSON.parse(String(fetch.mock.calls[0][1]?.body));
+
+  it('forwards the thinking level as reasoning.effort', async () => {
+    const high = responses();
+    await llmChat(high.ctx, 'text', messages, { thinking: 'high' });
+    expect(bodyOf(high.fetch).reasoning).toEqual({ effort: 'high' });
+
+    const light = responses();
+    await llmChat(light.ctx, 'text', messages, { thinking: 'light' });
+    expect(bodyOf(light.fetch).reasoning).toEqual({ effort: 'low' });
+  });
+
+  it('omits reasoning when thinking is off or unset', async () => {
+    for (const opts of [{}, { thinking: 'off' }]) {
+      const { ctx, fetch } = responses();
+      await llmChat(ctx, 'text', messages, opts);
+      expect('reasoning' in bodyOf(fetch)).toBe(false);
+    }
   });
 });

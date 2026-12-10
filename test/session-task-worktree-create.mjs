@@ -141,18 +141,9 @@ fs.appendFileSync(${JSON.stringify(preparationTrace)},JSON.stringify({tag:proces
   service.get = id => structuredClone(rows.find(row => row.id === id));
   service.peek = id => rows.find(row => row.id === id);
   service.captureIntegrationRefs = SessionsService.prototype.captureIntegrationRefs;
-  service.operationConfirmation = async (title, body, signal) => {
-    confirmations.push({ title, body });
-    assert.equal(title, '合入隔离任务');
-    assert.equal(signal.aborted, false);
-    for (const group of session.worktreeGroups.groups) {
-      assert.ok(body.includes(group.path));
-      assert.ok(body.includes(git(group.path, 'rev-parse', 'HEAD')));
-    }
-    return true;
-  };
+  service.operationConfirmation = async () => { throw new Error('integration must not confirm'); };
   const integrated = await SessionsService.prototype.integrateWorktree.call(service, session.id, { skipNpmInstall: true, skipTypecheck: true });
-  assert.equal(confirmations.length, 1, 'all-group integration asks for exactly one human confirmation');
+  assert.equal(confirmations.length, 0, 'scheduler decides integration without a second confirmation');
   assert.equal(integrated.merged, true); assert.equal(integrated.groups.length, 2); assert.equal(integrated.cleanup, 'scheduled');
   assert.equal(phases.length, 1); assert.equal(acceptances.length, 1);
   for (const group of session.worktreeGroups.groups) {

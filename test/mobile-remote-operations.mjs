@@ -442,6 +442,27 @@ test('thread revisions are accepted only on unpaged reads and require a valid di
   }
 });
 
+test('scheduler history projects a pending approval but omits its result and older approval cards', async () => {
+  const { dispatch, schedulerMessages } = fixtures();
+  const assistant = schedulerMessages.b[1];
+  const approval = { questionId: 'permission', approval: true, localOnly: true, status: 'pending',
+    questions: [{ id: 'scheduler-permission', question: 'Harness permission', detail: 'Local only', options: [{ label: 'Allow' }] }] };
+  assistant.userQuestion = approval;
+  assistant.interactionHistory = [
+    { kind: 'question', card: { ...approval, questionId: 'previous-permission', status: 'answered' } },
+    { kind: 'question', card: { questionId: 'ordinary', status: 'answered', questions: [{ id: 'q', question: 'Choose' }],
+      answers: [{ id: 'q', selected: [], custom: 'Answer' }] } }
+  ];
+  const read = async () => success(await dispatch({ id: 'permissions', type: 'thread', target: agent }), 'thread')
+    .messages.find(message => message.id === assistant.id);
+  assert.equal((await read()).question.status, 'pending');
+  assistant.userQuestion = { ...approval, status: 'answered', answers: [{ id: 'scheduler-permission', selected: ['Allow'] }] };
+  const settled = await read();
+  assert.equal(settled.question, undefined);
+  assert.deepEqual(settled.parts.filter(part => part.kind === 'question').map(part => part.question.id), ['ordinary']);
+  assert.equal(settled.text, assistant.content);
+});
+
 test('latest thread revisions change with projected content, media, questions, and composer or busy state', async () => {
   const { ctx, scheduler, schedulerMessages, dispatch } = fixtures();
   const assistant = schedulerMessages.b[1];

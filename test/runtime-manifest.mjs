@@ -25,7 +25,7 @@ try {
   };
   let host = await open();
   const manifest = {
-    id: 'manifest-fixture', label: 'Fixture Runtime', installUrl: 'https://example.org/install',
+    id: 'manifest-fixture', label: 'Fixture Runtime', installUrl: 'https://example.org/install', npmPackage: '@fixture/runtime',
     terminal: { command: process.execPath, args: ['--model', 'old', '--fixed'] },
     chat: { transport: 'acp', command: process.execPath, args: ['--acp'] },
     capabilities: { model: true, reasoning: { flag: '--effort', levels: ['high'] } },
@@ -45,6 +45,9 @@ try {
   assert.equal(host.get(manifest.id), undefined);
   assert.equal(getAcpPresets(userDataDir).some(preset => preset.id === manifest.id), false);
   await assert.rejects(confirmRuntimeRegistration(context(), { ...manifest, scriptSource: 'invalid' }), /unknown fields/);
+  for (const npmPackage of ['@fixture/runtime@latest', '../runtime', 'https://example.org/package', 'runtime; echo hello', '-g']) {
+    await assert.rejects(confirmRuntimeRegistration(context(), { ...manifest, npmPackage }), /Invalid Runtime Manifest npm package/);
+  }
   await assert.rejects(confirmRuntimeRegistration(context(), { ...manifest, id: 'qwen' }), /qwen/);
   await assert.rejects(confirmRuntimeRegistration(context(), { ...manifest, terminal: { command: path.join(tmp, 'missing.exe') } }), /not found/);
   assert.equal(reviewCount, 1);
@@ -67,6 +70,7 @@ try {
   assert.deepEqual(resolveAcpLaunch(manifest.id, undefined, presets).args, ['--acp']);
   const codeBuddy = presets.find(preset => preset.id === 'codebuddy-cli');
   assert.ok(codeBuddy?.manifest);
+  assert.equal(host.get('codebuddy-cli').manifest.npmPackage, '@tencent-ai/codebuddy-code');
   assert.equal(codeBuddy.mcpPermissionMetadata?.toolNameKey, 'codebuddy.ai/toolName');
   host.restoreBuiltins();
   assert.ok(host.get(manifest.id));

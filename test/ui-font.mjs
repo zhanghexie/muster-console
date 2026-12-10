@@ -121,5 +121,16 @@ for (const file of collectCss(path.join(root, 'src/renderer/src'))) {
   });
 }
 
+/* ---------- 强调层级：composer 待审批/待回答标题用 500（全应用唯一强调档） ----------
+ * 该标题与次要色标签（--fg-secondary）同排：层级由字号/颜色 + 500 共同承担，
+ * 不靠 600/700 单打。改回 400 会把标题与正文拉平，故在这里锁住 500。 ---------- */
+{
+  const chatCss = read(path.join('src/renderer/src/styles/agent-chat.css'));
+  assert.match(chatCss, /\.composer-request-title > strong\s*\{[^}]*font-weight:\s*500\s*;/,
+    'composer 请求标题保留 500 强调档');
+  assert.match(chatCss, /\.composer-request-title > span\s*\{[^}]*color:\s*var\(--fg-secondary\)/,
+    'composer 请求标题的标签保持次要色，标题层级不靠字重单打');
+}
+
 console.log('ui-font: 解析/栈映射/字阶/接线守卫全部通过');
 fs.rmSync(tmp, { recursive: true, force: true });

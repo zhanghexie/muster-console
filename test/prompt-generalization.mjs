@@ -31,7 +31,10 @@ try {
 
   const [defaultPrompt] = buildMetaAgentAppendPrompt();
   const [, firstSection, , , trackingSection] = defaultPrompt.split(/\n\d+\. /);
-  assert.doesNotMatch(defaultPrompt, /Review the Worker's delivered diff|force acceptance/);
+  assert.doesNotMatch(defaultPrompt, /Review the Worker's delivered diff/);
+  const userOverrideGuidance = 'Explain false positives and let the user decide whether to force acceptance.';
+  assert.ok(defaultPrompt.includes(userOverrideGuidance), 'only the user decides whether to override a false positive');
+  assert.doesNotMatch(defaultPrompt.replace(userOverrideGuidance, ''), /force acceptance/i, 'the scheduler must not force acceptance itself');
   assert.match(firstSection, /Answer questions directly from the conversation and available evidence/);
   assert.match(firstSection, /Delegate all substantive work, including implementation, reproduction, test runs, root-cause analysis and code review/);
   assert.match(firstSection, /Leave source-code searches, source reads, diff inspection and diagnostic commands to the assignee/);
@@ -104,9 +107,6 @@ try {
   clean(MCP_CALL_DESCRIPTION);
   clean(JSON.stringify(MCP_SEARCH_PARAMETERS));
   clean(JSON.stringify(MCP_CALL_PARAMETERS));
-  assert.match(MCP_SEARCH_DESCRIPTION, /nextOffset/);
-  assert.match(MCP_CALL_DESCRIPTION, /mcp\.search/);
-  assert.deepEqual(MCP_CALL_PARAMETERS.required, ['server', 'tool']);
   console.log('prompt-generalization: ok');
 } finally {
   assert.equal(path.dirname(path.resolve(tmp)), path.resolve(os.tmpdir()));

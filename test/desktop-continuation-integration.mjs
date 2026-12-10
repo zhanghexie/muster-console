@@ -81,8 +81,19 @@ try {
     for (const wait of waits) assert.equal(ctx.resumeWait.store.fire(wait.id, `fixture:${wait.id}`, '{}'), true);
     await ctx.resumeWait.tick();
   }
-  function takeGui() {
-    const item = gui.shift(); assert.ok(item, 'text continuation must be delivered');
+  // A continuation is only meaningful for the waits it was issued for. Popping the
+  // oldest queued text would let a leftover authorized proof stand in for the wait
+  // under test, hiding a real gate failure (or inventing one).
+  function deliveredIds(wait) {
+    return new Set(ctx.resumeWait.store.history(wait.id).map(item => item.deliveryId).filter(Boolean));
+  }
+  function takeGui(...waits) {
+    assert.ok(waits.length > 0, 'takeGui must name the waits whose continuation it consumes');
+    const ids = new Set(waits.flatMap(wait => [...deliveredIds(wait)]));
+    assert.ok(ids.size > 0, 'the waits under test must have a delivery on record');
+    const index = gui.findIndex(item => ids.has(item.opts.messageId));
+    assert.ok(index >= 0, 'no queued continuation belongs to the waits under test');
+    const item = gui.splice(index, 1)[0];
     assert.equal(ctx.resumeWait.acknowledge('worker', item.opts.messageId), true);
     return item.opts.desktopContinuation;
   }
@@ -106,11 +117,11 @@ try {
   assert.equal(ledger.isResumed('worker'), true);
   close(); attach(); // source, stop generation and owner resume are all read back from SQLite
   await fire(fresh);
-  const freshProof = takeGui();
+  const freshProof = takeGui(fresh);
   assert.equal(await use('worker', 'fresh-auto', freshProof), 'dispatched', 'a post-stop authorized wait survives restart');
   turns.end('worker', 'fresh-auto');
   await fire(old);
-  const oldProof = takeGui();
+  const oldProof = takeGui(old);
   await assert.rejects(use('worker', 'old-auto', oldProof), /continuation|instruction/i, 'a later user message cannot revive a pre-stop wait');
   await assert.rejects(use('other-owner', 'wrong-owner', freshProof), /continuation|instruction/i, 'one owner cannot borrow another source');
 
@@ -118,7 +129,7 @@ try {
   turns.begin('worker', 'arm-more', () => true, false, undefined, { continuation: freshProof, workspaceId: 'ws' });
   const tampered = await armGui('arm-more', 'immutable wait');
   await ctx.resumeWait.awaitDesktopSources([tampered]);
-  await fire(tampered); const tamperedProof = takeGui();
+  await fire(tampered); const tamperedProof = takeGui(tampered);
   const db = new DatabaseSync(path.join(data, 'event-log.sqlite'));
   db.prepare('UPDATE resume_waits SET note=? WHERE id=?').run('forged', tampered.id); db.close();
   await assert.rejects(use('worker', 'tampered-auto', tamperedProof), /continuation/i);
@@ -128,7 +139,7 @@ try {
   const unknown = hostArm('unknown source');
   await ctx.resumeWait.awaitDesktopSources([known]);
   await fire(known, unknown);
-  const mixed = takeGui();
+  const mixed = takeGui(known, unknown);
   await assert.rejects(use('worker', 'mixed-auto', mixed), /continuation/i, 'one unknown source freezes a whole batch');
 
   // A changed task binding cannot inherit the prior task's continuation.
@@ -158,11 +169,13 @@ try {
   // Native preemption delivers text, while an untrusted source immediately blocks its active desktop turn.
   user('worker', 'preempt-user');
   await turns.use('worker', 'preempt-user', 'fixture', async () => 'before-preempt');
-  const goodPreempt = await armGui('preempt-user', 'trusted preempt', { priority: 'preempt' });
-  await ctx.resumeWait.awaitDesktopSources([goodPreempt]);
+  // Preemption is latched against the active turn at arm time, so the session must
+  // already be busy with a desktop turn when the wait is issued.
   const entry = { busy: true, activeExecutionTurnId: 'engine', activeDesktopTurnId: 'preempt-user',
     connection: { async receiveMessage(message) { steered.push(message.text); return { status: 'accepted', method: 'steered' }; } } };
   entries.set('worker', entry); guiBusy = true;
+  const goodPreempt = await armGui('preempt-user', 'trusted preempt', { priority: 'preempt' });
+  await ctx.resumeWait.awaitDesktopSources([goodPreempt]);
   await fire(goodPreempt);
   assert.equal(await turns.use('worker', 'preempt-user', 'fixture', async () => 'after-valid-preempt'), 'after-valid-preempt');
   const noSource = hostArm('untrusted preempt', 'preempt');
@@ -176,7 +189,8 @@ try {
   const staleSource = await armGui('newer', 'stale inbound', { current: false });
   await ctx.resumeWait.awaitDesktopSources([staleSource]);
   await fire(staleSource);
-  await assert.rejects(use('worker', 'stale-source-auto', takeGui()), /continuation/i);
+  await assert.rejects(use('worker', 'stale-source-auto', takeGui(staleSource)), /continuation/i,
+    'a stale inbound identity must not sign a wait');
 
   // Real HTTP headers bind the old desktop turn even if the request body
   // completes after a new user instruction; the wait still delivers as text.
@@ -206,7 +220,7 @@ try {
   const slowWait = ctx.resumeWait.store.get(JSON.parse(httpResult.text).id);
   await ctx.resumeWait.awaitDesktopSources([slowWait]);
   await fire(slowWait);
-  await assert.rejects(use('worker', 'slow-http-auto', takeGui()), /continuation/i,
+  await assert.rejects(use('worker', 'slow-http-auto', takeGui(slowWait)), /continuation/i,
     'a slow old request cannot borrow the newer desktop turn');
   gateway.close(); gateway = undefined;
 
@@ -239,7 +253,7 @@ try {
   const pendingWait = await armGui('pending-user', 'pending authorization');
   assert.equal(ctx.resumeWait.desktopSourcesPending([pendingWait]), true);
   await fire(pendingWait);
-  const pendingProof = takeGui();
+  const pendingProof = takeGui(pendingWait);
   assert.equal(pendingProof.pending(), true, 'source readiness does not delay text delivery');
   const pendingUse = use('worker', 'pending-auto', pendingProof);
   let completed = false; void pendingUse.finally(() => { completed = true; }).catch(() => {});
@@ -255,8 +269,8 @@ try {
   holdRelease = true; releaseStop = undefined;
   const preemptStop = turns.stop();
   user('worker', 'pending-preempt-user');
-  const pendingPreempt = await armGui('pending-preempt-user', 'pending preempt', { priority: 'preempt' });
   entry.activeDesktopTurnId = 'pending-preempt-user'; guiBusy = true;
+  const pendingPreempt = await armGui('pending-preempt-user', 'pending preempt', { priority: 'preempt' });
   await fire(pendingPreempt);
   assert.ok(steered.some(text => text.includes('pending preempt')), 'pending proof must not delay preempted text');
   const preemptUse = turns.use('worker', 'pending-preempt-user', 'fixture', async () => 'post-preempt');
@@ -281,7 +295,7 @@ try {
   log.close(); log = undefined; ledger.close(); ledger = undefined;
   attach();
   await fire(closingWait);
-  await assert.rejects(use('worker', 'after-closed-source', takeGui()), /continuation/i,
+  await assert.rejects(use('worker', 'after-closed-source', takeGui(closingWait)), /continuation/i,
     'an uncommitted source stays unavailable after restart');
 
   // If a second stop wins while the source is pending, the stale instruction
@@ -294,7 +308,7 @@ try {
   const racingWait = await armGui('racing-user', 'second stop wins');
   const secondStop = turns.stop();
   await fire(racingWait);
-  const racingProof = takeGui();
+  const racingProof = takeGui(racingWait);
   const racingUse = use('worker', 'racing-auto', racingProof);
   void racingUse.catch(() => {});
   holdRelease = false; releaseStop();

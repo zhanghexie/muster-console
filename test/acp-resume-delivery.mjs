@@ -1,15 +1,15 @@
 /** ACP prompt receipts and host continuations use the real driver/RPC/state machine, without a model. */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'acp-resume-delivery-'));
-const compile = createSharedCompiler(process.cwd(), path.join(tmp, 'compiled'));
+const root = process.cwd();
+const tmp = createFixtureDirectory(root, 'acp-resume-delivery-');
+const compile = createSharedCompiler(root, path.join(tmp, 'compiled'));
 const load = file => import(pathToFileURL(compile(file)).href);
 const { AcpRuntimeDriver } = await load('main/agentSession/drivers/acp/driver.ts');
 const { NdjsonRpc } = await load('main/agentSession/drivers/acp/jsonRpc.ts');

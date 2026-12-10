@@ -4,6 +4,10 @@ import { inheritRecordedDesktopOutcome, isRecordedDesktopOutcome } from './recor
 import { CuaTransport, type CuaConnection, type CuaSetValueDelivery } from './cuaTransport';
 import { CuaSemanticSession, CuaUncertainActionError, CuaWindowCaptureError, type CuaWindowPoint } from './cuaSemanticSession';
 import { PreDispatchFailure, PreDispatchRecoveryRequired } from './preDispatchFailure';
+import { cuaEffectKey, isCuaWindowSequenceEffect, type CuaSemanticEffect } from './cuaEffect';
+import { runCuaWindowSequence, type CuaWindowSequenceStep } from './cuaWindowSequence';
+
+export type { CuaSemanticEffect } from './cuaEffect';
 
 /** These values are supplied by the host execution context, never by a model. */
 export interface CuaSemanticActor {
@@ -35,10 +39,10 @@ export interface CuaSemanticConnection extends CuaConnection {
 
 export type CuaSemanticPage = ReturnType<CuaSemanticSession['page']>;
 export type CuaSemanticObservation = Awaited<ReturnType<CuaSemanticSession['observe']>>;
-export type CuaSemanticEffect = Awaited<ReturnType<CuaSemanticSession['act']>>;
 export type CuaSemanticAction = { snapshotId: string; requestId: string } & (
   { action: 'click' | 'set_value'; ref: string; value?: string; delivery?: 'background' | 'foreground' } |
-  { action: 'click'; point: CuaWindowPoint }
+  { action: 'click'; point: CuaWindowPoint } |
+  { action: 'sequence'; steps: readonly CuaWindowSequenceStep[] }
 );
 export type CuaPersistedOutcome =
   | { outcome: 'dispatched'; value: CuaSemanticEffect; invocationId?: string }
@@ -51,7 +55,7 @@ export type CuaPersistedOutcome =
  */
 export type CuaPersistedAction = (
   request: Readonly<{ actor: CuaSemanticActor; hostWindowId: string; requestId: string; fingerprint: string;
-    action: 'click' | 'set_value'; targetGeneration: string; isTargetCurrent(): boolean; isCurrent(): boolean }>,
+    action: CuaSemanticAction['action']; targetGeneration: string; isTargetCurrent(): boolean; isCurrent(): boolean }>,
   dispatch: (signal?: AbortSignal) => Promise<CuaSemanticEffect>,
   signal?: AbortSignal
 ) => Promise<CuaPersistedOutcome>;
@@ -62,6 +66,7 @@ export interface CuaSemanticRuntimeOptions {
   createConnection?: () => CuaSemanticConnection;
   resolveTarget(actor: CuaSemanticActor, hostWindowId: string, signal?: AbortSignal): CuaSemanticTarget | Promise<CuaSemanticTarget>;
   runPersistedAction?: CuaPersistedAction;
+  assertInputAllowed?(): void;
   maxSessions?: number;
   ttlMs?: number;
   platform?: NodeJS.Platform;
@@ -89,9 +94,10 @@ const unknownOutcome = (effect: CuaSemanticEffect['effect'] = 'unknown', invocat
   outcome: 'unknown' as const, ok: false as const, delivery: 'unknown' as const, effect,
   verification: 'not_performed' as const, ...(invocationId ? { invocationId } : {}), ...(persistence ? { persistence } : {})
 });
-const sameEffect = (left: CuaSemanticEffect, right: CuaSemanticEffect | undefined): boolean => !!right &&
-  left.ok === right.ok && left.delivery === right.delivery && left.effect === right.effect &&
-  left.verification === right.verification && left.code === right.code;
+const sameEffect = (left: CuaSemanticEffect, right: CuaSemanticEffect): boolean => {
+  const key = cuaEffectKey(left);
+  return key !== undefined && key === cuaEffectKey(right);
+};
 
 /**
  * Host-only session registry. It never accepts native IDs from a tool caller.
@@ -233,7 +239,9 @@ export class CuaSemanticRuntime {
 
   async act(actor: CuaSemanticActor, request: CuaSemanticAction, signal?: AbortSignal) {
     const captured = this.captureActor(actor);
-    if (!request || !opaque(request.snapshotId) || !opaque(request.requestId) || ('point' in request
+    if (!request || !opaque(request.snapshotId) || !opaque(request.requestId) || (request.action === 'sequence'
+      ? !Array.isArray(request.steps) || !request.steps.length
+      : 'point' in request
       ? request.action !== 'click' || !request.point || ![1, 2].includes(request.point.count) ||
         (request.point.button !== undefined && !['left', 'middle', 'right'].includes(request.point.button))
       : !opaque(request.ref) ||
@@ -241,7 +249,10 @@ export class CuaSemanticRuntime {
         (request.action === 'set_value' && (typeof request.value !== 'string' || request.value.length > 4096)))) {
       throw new CuaSemanticRuntimeError('invalid', 'Invalid Cua window action');
     }
-    const action = Object.freeze('point' in request
+    const action = Object.freeze(request.action === 'sequence'
+      ? { action: request.action, snapshotId: request.snapshotId, requestId: request.requestId,
+        steps: structuredClone(request.steps) }
+      : 'point' in request
       ? { snapshotId: request.snapshotId, requestId: request.requestId, action: request.action,
         point: Object.freeze({ x: request.point.x, y: request.point.y, count: request.point.count, button: request.point.button }) }
       : { snapshotId: request.snapshotId, ref: request.ref, requestId: request.requestId,
@@ -258,8 +269,8 @@ export class CuaSemanticRuntime {
       let persisted: CuaPersistedOutcome | undefined;
       try {
         this.assertEntry(entry, captured, signal);
-        if (action.point) entry.session!.validatePoint(action.snapshotId, action.point);
-        else {
+        if ('point' in action && action.point) entry.session!.validatePoint(action.snapshotId, action.point);
+        else if (action.action !== 'sequence') {
           if (!entry.refs.has(action.ref)) throw new CuaSemanticRuntimeError('stale', 'Cua semantic reference is unavailable');
           if (action.action === 'set_value' && entry.delivery === 'unavailable') {
             throw new CuaSemanticRuntimeError('invalid', 'Semantic set_value is unavailable');
@@ -277,8 +288,12 @@ export class CuaSemanticRuntime {
         this.assertEntry(entry, captured, signal);
         // The durable wrapper can bind a request id to its full arguments without
         // persisting the typed value, native handle or element token in plaintext.
-        const argumentsForReceipt = action.point ? [action.snapshotId, action.action, action.point] :
-          [action.snapshotId, action.ref, action.action, action.value, action.delivery];
+        const argumentsForReceipt = action.action === 'sequence' ? [action.action, action.steps.map(step => [
+          step.action, step.target.label, step.target.role ?? null, step.action === 'set_value' ? step.value : null,
+          step.expect ? [step.expect.label, step.expect.role ?? null, step.expect.state ?? 'present'] : null
+        ])] :
+          action.point ? [action.snapshotId, action.action, action.point] :
+            [action.snapshotId, action.ref, action.action, action.value, action.delivery];
         const fingerprint = createHash('sha256').update(JSON.stringify([captured.sessionId, captured.taskId, captured.turnId,
           entry.hostWindowId, entry.target!.generation, ...argumentsForReceipt])).digest('hex');
         const dispatch = (inner?: AbortSignal): Promise<CuaSemanticEffect> => {
@@ -290,8 +305,18 @@ export class CuaSemanticRuntime {
             const effective = inner ? AbortSignal.any([operationSignal, inner]) : operationSignal;
             const stopInnerAbort = this.closeOnAbort(entry, inner);
             try {
-              actionValue = action.point ? await entry.session!.clickPoint(action.snapshotId, action.point, effective)
-                : await entry.session!.act(action.snapshotId, action.ref, action.action, action.value, effective, action.delivery);
+              const session = entry.session!;
+              if (action.action === 'sequence') {
+                actionValue = await runCuaWindowSequence(session, session.page(action.snapshotId, 0), action.steps, effective,
+                  async () => {
+                    this.assertEntry(entry, captured, effective);
+                    await this.verifyTarget(entry, effective);
+                    this.assertEntry(entry, captured, effective);
+                  }, this.options.assertInputAllowed);
+              } else {
+                actionValue = action.point ? await session.clickPoint(action.snapshotId, action.point, effective) :
+                  await session.act(action.snapshotId, action.ref, action.action, action.value, effective, action.delivery);
+              }
               return actionValue;
             } catch (error) { actionError = error; throw error; }
             finally { stopInnerAbort(); settled = true; }
@@ -322,6 +347,10 @@ export class CuaSemanticRuntime {
           (entry.expiresAt === undefined || entry.expiresAt > this.now());
         const known = persisted?.outcome === 'dispatched' && invoked && settled && !!actionValue && !actionError &&
           stillCurrent && currentAfterCleanup && sameEffect(actionValue, persisted.value);
+        if (action.action === 'sequence' && persisted?.outcome === 'dispatched' && !invoked && !actionError &&
+            stillCurrent && currentAfterCleanup && isCuaWindowSequenceEffect(persisted.value)) {
+          return { outcome: 'dispatched' as const, ...persisted.value, ...(id ? { invocationId: id } : {}) };
+        }
         if (!known) {
           const outcome = unknownOutcome(effect, id, persistence);
           // A verified prior request did not enter this backend invocation.

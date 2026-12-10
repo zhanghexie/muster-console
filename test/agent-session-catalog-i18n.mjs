@@ -28,7 +28,7 @@ function t(key, params) {
 }
 const sent = [];
 const mocks = {
-  './handle': { handle: (name, cb) => handlers.set(name, cb), ipcCaller: () => ({ id: 1, isAlive: () => true }) },
+  './handle': { handle: (name, cb) => handlers.set(name, cb), ipcCaller: () => ({ id: 1, isAlive: () => true }), ownIpcResource: () => {} },
   './chatSearch': { registerHistorySearchIpc: () => {} },
   '../../shared/i18n': { t },
   electron: { app: { getPath: () => root } },

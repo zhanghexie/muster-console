@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { createSharedCompiler } from './helpers/shared-compile.mjs';
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-activity-'));
+import { createFixtureDirectory, createSharedCompiler } from './helpers/shared-compile.mjs';
+const root = process.cwd();
+const tmp = createFixtureDirectory(root, 'usage-activity-');
 try {
-  const compile = createSharedCompiler(process.cwd(), tmp);
+  const compile = createSharedCompiler(root, tmp);
   const { UsageStatsService } = await import(pathToFileURL(compile('main/usage/service.ts')).href);
   const { mergeUsageDays, emptyUsageDay, usageDayKey } = await import(pathToFileURL(compile('shared/usageStats.ts')).href);
   let days = {}, failures = [];

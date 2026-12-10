@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import sharp from 'sharp';
 import { virtualScreenPageKey } from '../../src/renderer/src/virtualScreenPagePreference';
 
 const root = path.resolve(__dirname, '../..');
@@ -309,6 +310,71 @@ test('production frame combines raw Mica and one pure workspace tint across head
   }
 });
 
+test('scheduler overview blurs sidebar text over the window material', async ({}, info) => {
+  const { app, sandbox } = await launchFrameApp('scheduler-overview-sidebar');
+  try {
+    const page = await app.firstWindow();
+    const html = page.locator('html');
+    await expect(html).toHaveAttribute('data-native-material', expectedFrameMaterial());
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1200, 780));
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const stack = page.locator('.left-ws-slot .agent-ws-stack');
+    await expect(stack.locator('.agent-ws-stack-item')).toHaveCount(3);
+    await page.evaluate(async () => {
+      const { workspaces, activeWorkspaceId } = await window.api.workspaces.list();
+      // A centered single column leaves the entire sidebar visible behind the glass.
+      for (const workspace of workspaces) {
+        if (workspace.id === activeWorkspaceId) continue;
+        const result = await window.api.workspaces.close(workspace.id);
+        if (!result.ok) throw new Error(`Could not close the fixture workspace: ${result.message}`);
+      }
+    });
+    await expect(stack.locator('.agent-ws-stack-item')).toHaveCount(1);
+    const overview = page.locator('.scheduler-overview');
+    const backdrop = overview.locator('.scheduler-overview-backdrop');
+    const sidebar = page.locator('.sessions-column .utility-navigation');
+    const edges = async (name: string) => {
+      const bounds = (await sidebar.boundingBox())!;
+      const clip = { x: Math.ceil(bounds.x) + 4, y: Math.ceil(bounds.y) + 4,
+        width: Math.floor(bounds.width) - 8, height: Math.floor(bounds.height) - 8 };
+      const png = await page.screenshot({ clip, scale: 'css', path: info.outputPath(name + '.png') });
+      const { data, info: { width, height } } = await sharp(png).greyscale().raw().toBuffer({ resolveWithObject: true });
+      let count = 0;
+      for (let y = 0; y < height; y++) {
+        for (let x = 1; x < width; x++) {
+          const i = y * width + x;
+          if (Math.abs(data[i] - data[i - 1]) > 12) count++;
+        }
+      }
+      return count;
+    };
+
+    for (const theme of ['dark', 'light'] as const) {
+      await page.evaluate(theme => window.api.themes.activate(theme), theme);
+      await expect(html).toHaveAttribute('data-theme', theme);
+      await page.mouse.move(600, 400);
+      const clearEdges = await edges(`${theme}-sidebar`);
+      expect(clearEdges).toBeGreaterThan(100);
+      await stack.locator('.agent-ws-stack-label').hover();
+      await stack.locator('.agent-ws-overview-btn').click();
+      await page.mouse.move(600, 400);
+      await expect(backdrop).toHaveCSS('opacity', '1');
+      const card = overview.locator('.scheduler-overview-card');
+      await expect(card).toHaveCSS('opacity', '1');
+      const sidebarBounds = (await sidebar.boundingBox())!;
+      expect((await card.boundingBox())!.x).toBeGreaterThanOrEqual(sidebarBounds.x + sidebarBounds.width);
+      const blurredEdges = await edges(`${theme}-sidebar-blurred`);
+      expect(blurredEdges, `${theme} sidebar should lose its sharp text and icon edges under the scrim`).toBeLessThan(clearEdges * 0.1);
+      await overview.getByRole('button', { name: /^(收起并排对话|Collapse side-by-side chats)$/ }).click();
+      await expect(overview).toHaveCount(0);
+    }
+  } finally {
+    await app.evaluate(({ app }) => app.exit(0)).catch(() => {});
+    await app.close().catch(() => {});
+    await fs.rm(sandbox, { recursive: true, force: true });
+  }
+});
+
 test('scheduler chat and image viewer use the shared glass backdrop', async ({}, info) => {
   test.setTimeout(50_000);
   const { app, sandbox } = await launchFrameApp('scheduler-backdrop');
@@ -329,7 +395,7 @@ test('scheduler chat and image viewer use the shared glass backdrop', async ({},
     const stack = page.locator('.left-ws-slot');
     const backdrop = page.locator('.agent-float-backdrop');
     const body = page.locator('body');
-    const glassRoot = material === 'vibrancy' ? 'opacity' : 'auto';
+    const glassRoot = material === 'solid' ? 'auto' : 'opacity';
     const glass = 'blur(16px) saturate(1.2)';
     const image = await fs.readFile(path.join(root, 'build', 'icon.png'));
     const surfaces = ['.sessions-column .utility-navigation', '.sessions-column .left-panel-scroll', '.terminal-page', '.git-page']

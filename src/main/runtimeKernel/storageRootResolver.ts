@@ -44,7 +44,6 @@ export type StoragePurpose =
   | 'extension'
   | 'capability-management'
   | 'capability-home'
-  | 'automatic-integration'
   | 'agent-runtimes'
   | 'agent-messages'
   | 'feishu-qr'
@@ -93,7 +92,6 @@ const PURPOSE_SEGMENT: Record<StoragePurpose, string> = {
   'extension': 'extension',
   'capability-management': 'capability-management',
   'capability-home': 'capability-home',
-  'automatic-integration': 'automatic-integration',
   'agent-runtimes': 'agent-runtimes',
   'agent-messages': 'agent-messages',
   'feishu-qr': 'feishu-qr',

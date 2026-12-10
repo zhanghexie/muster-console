@@ -85,11 +85,12 @@ lines.on('line', line => {
     await expect(toggle).toHaveAttribute('aria-checked', 'true');
     expect(await win.evaluate(async id => (await window.api.sessions.list()).sessions.find(session => session.id === id)?.configurePermissions, sessionId)).toBe(true);
     await chat.getByRole('button', { name: '刷新引擎设置' }).click();
-    const mode = chat.getByRole('button', { name: 'Native workspace mode' });
-    await expect(mode).toContainText('Engine Build');
-    await mode.click();
-    await win.getByRole('option', { name: 'Architect v2' }).click();
-    await expect(mode).toContainText('Architect v2');
+    const mode = chat.getByRole('combobox', { name: 'Native workspace mode' });
+    await expect(mode).toHaveValue(JSON.stringify('engine-build'));
+    await mode.press('Space');
+    await win.keyboard.press('End');
+    await win.keyboard.press('Enter');
+    await expect(mode).toHaveValue(JSON.stringify('architect-v2'));
     await win.keyboard.press('Escape');
     const sent = await win.evaluate(id => window.api.agentSession.send(id, 'Read the fixture.'), sessionId);
     expect(sent.ok, JSON.stringify(sent)).toBe(true);

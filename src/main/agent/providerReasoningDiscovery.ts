@@ -3,6 +3,7 @@ import { parseProviderReasoningEffort, type ProviderReasoningEffort } from '../.
 import { providerReasoningBaseUrl, readCatalogBody, type ProviderReasoningTarget } from './coreReasoningCatalog';
 import { isCatalogRecord } from './piReasoningCatalog';
 import { fetchProviderModelCatalog, ProviderModelCatalogHttpError } from './providerModelCatalog';
+import { providerSessionHeaders, withProviderSessionHeaders } from './providerSessionHeaders';
 
 function effortFromRejection(raw: unknown): ProviderReasoningEffort | undefined {
   if (!isCatalogRecord(raw)) return;
@@ -23,8 +24,10 @@ export async function discoverProviderReasoningEffort(target: ProviderReasoningT
   const base = providerReasoningBaseUrl(target.baseUrl);
   if (!base || target.api !== 'openai-completions') return { warning: t('当前模型无法检测思考档位，请重新选择。') };
   const apiKey = target.apiKey.trim();
+  // 目录请求在 providerModelCatalog 内部自建 headers，只能包注入的 fetch 补 opencode 会话头
+  const sessionRequest = withProviderSessionHeaders(request, base);
   try {
-    const snapshot = await fetchProviderModelCatalog(target, signal, request);
+    const snapshot = await fetchProviderModelCatalog(target, signal, sessionRequest);
     const effort = snapshot.models.find(model => model.id === target.modelId)?.reasoningEffort;
     if (effort) return { effort };
   } catch (error) {
@@ -40,7 +43,7 @@ export async function discoverProviderReasoningEffort(target: ProviderReasoningT
     const response = await request(`${base}/chat/completions`, {
       method: 'POST', redirect: 'error', credentials: 'omit', signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]),
       headers: { Accept: 'application/json', 'Content-Type': 'application/json',
-        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), ...providerSessionHeaders(base) },
       body: JSON.stringify({ model: target.modelId, messages: [{ role: 'user', content: 'Hi' }],
         reasoning_effort: '__muster_effort_probe__', max_tokens: 1, stream: true })
     });

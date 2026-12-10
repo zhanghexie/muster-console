@@ -1,5 +1,6 @@
 import { scopedGlobalVisibleRequestId, type GlobalVisibleRequest } from './globalVisibleActionDispatcher';
 import type { GlobalDesktopBackendResult } from './globalDesktopWriteBarrier';
+import { cuaEffectKey, isCuaWindowSequenceEffect } from './cuaEffect';
 
 const windowsActions = new Set(['win32.click', 'win32.double_click', 'win32.move', 'win32.hover', 'win32.drag',
   'win32.scroll', 'win32.type', 'win32.key', 'win32.focus', 'win32.launch']);
@@ -34,6 +35,8 @@ export function classifyDesktopActionResult(request: GlobalVisibleRequest, value
       ? Number.isSafeInteger(item.pid) && (item.pid as number) > 0 : item.pid === undefined;
     if (item.delivery === 'dispatched' && item.effect === 'unverifiable' && item.verification === 'not_performed' && validPid &&
         Object.keys(item).every(key => ['delivery', 'effect', 'verification', 'pid'].includes(key))) return { outcome: 'known', value };
+  } else if (request.action === 'cua.sequence') {
+    if (isCuaWindowSequenceEffect(item) && cuaEffectKey(item) !== undefined) return { outcome: 'known', value };
   } else if (request.action === 'cua.click' || request.action === 'cua.set_value' || macActions.has(request.action)) {
     const knownEffect = (item.ok === true && (item.effect === 'confirmed' || item.effect === 'unverifiable')) ||
       (item.ok === false && (item.effect === 'refused' || item.effect === 'not_applied'));

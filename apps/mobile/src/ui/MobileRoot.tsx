@@ -130,6 +130,7 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
   const [tab, selectTab] = useState<MobileTab>('recent');
   const [filter, selectFilter] = useState<BoardFilter>('all');
   const [route, setRoute] = useState<DetailRoute>();
+  const [threadOpenSequence, setThreadOpenSequence] = useState(0);
   const [homeBottomClearance, setHomeBottomClearance] = useState(initialNavigationHeight);
   const dismissThreadOverlay = useRef<ThreadOverlayBack | undefined>(undefined);
   const active = model.thread;
@@ -161,6 +162,7 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
   }
 
   function open(ref: MobileThreadRef, fromBoard = false) {
+    setThreadOpenSequence(sequence => sequence + 1);
     const opening = fromBoard ? model.openThread(ref, { fromBoard: true }) : model.openThread(ref);
     void opening.catch((error: unknown) => {
       Alert.alert('无法打开会话', errorText(error, '请确认设备已连接后再试。'));
@@ -185,7 +187,7 @@ function MobileNavigation({ model: source, incomingInvite, androidConnection, ad
     detail = { key: `pair-${pairing.incoming?.sequence ?? 0}`, render: (visible) => <PairScreen colors={colors} pair={model.pair}
       close={closeRoute} initialInvite={pairing.incoming?.url} visible={visible} /> };
   } else if (active) {
-    detail = { key: `thread-${draftKey}`, waitsForViewport: true, render: (_visible, viewportReady) => <ThreadScreen thread={{ ...active, hostName: activeDevice?.name ?? active.hostName }}
+    detail = { key: `thread-${draftKey}-${threadOpenSequence}`, waitsForViewport: true, render: (_visible, viewportReady) => <ThreadScreen thread={{ ...active, hostName: activeDevice?.name ?? active.hostName }}
       device={activeDevice} colors={colors} model={model} close={closeDetail} dismissOverlay={dismissThreadOverlay}
       initialConversation={initialConversation} initialDraft={model.draftText(active.ref) ?? ''}
       onInitialViewportReady={viewportReady}

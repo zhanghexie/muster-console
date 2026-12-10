@@ -4748,7 +4748,9 @@ textarea:is(.s-input) {
   bottom: 20px;
   z-index: var(--z-sticky);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 10px;
   width: max-content;
   max-width: calc(100% - 48px);
@@ -4776,7 +4778,14 @@ textarea:is(.s-input) {
   width: var(--savebar-retained-width, max-content);
   min-height: var(--savebar-retained-height, 0px);
 }
-.settings-savebar-message-slot { display: grid; min-width: 0; }
+.settings-savebar-message-slot {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 1 0 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.settings-savebar > .btn { flex: none; }
 .settings-savebar-copy-layer {
   grid-area: 1 / 1;
   display: inline-flex;
@@ -4798,7 +4807,7 @@ textarea:is(.s-input) {
 .settings-savebar-copy-layer[aria-hidden='true'] { pointer-events: none; }
 
 .settings-savebar-msg {
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .settings-savebar-msg.is-ok {

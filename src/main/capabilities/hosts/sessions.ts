@@ -13,6 +13,7 @@ import { captureWorktreeSelectionSources } from '../../git/worktreeSelectionSour
 import { holdPendingSource } from '../../workspaceRootUses';
 import type { GuiWorkerMode, SessionMeta } from '../../../shared/types';
 import { currentAgentSessionId, currentAgentWorkspaceId, isSchedulerInvocation } from '../../agent/agentScope';
+import type { integrateSessionWorktree } from '../../git/worktreeIntegrate';
 import { executeSessionUpdate, planSessionUpdate, type SessionUpdateInput } from '../sessionUpdate';
 import { capsuleForSetStatus, normalizeSetStatus } from '../../../shared/setStatus';
 import { phaseWriteBlocked } from '../../../shared/boardStatus';
@@ -37,13 +38,11 @@ import {
   beforeRequestIntegrate
 } from '../../agentSession/workerTreeGuard';
 import { t } from '../../../shared/i18n';
-import { pickConfirmNote } from '../../../shared/confirmDialog';
 import { normalizeCloseBatchIds, planCloseBatch } from '../../../shared/sessionCloseBatch';
 import {
   buildIntegrateFailNotifyPush,
-  resolveIntegrateApproval,
-  shouldNotifyUserOnIntegrateFail
-} from '../../../shared/integrateApproval';
+  buildSchedulerIntegrationNotice
+} from '../../../shared/integrateNotifications';
 import {
   AGENT_MESSAGE_SCHEDULER_TARGET,
   AGENT_MESSAGE_TEXT_MAX,
@@ -113,6 +112,42 @@ function notifyUserIntegrateFail(
     );
   } catch (notifyErr) {
     console.error('[sessions] integrate fail notify failed', notifyErr);
+  }
+}
+
+function requireSchedulerIntegrationWorkspace(): string {
+  const workspaceId = currentAgentWorkspaceId();
+  if (!isSchedulerInvocation() || !workspaceId) {
+    throw new Error('Integration requires an authenticated scheduler bound to a workspace');
+  }
+  return workspaceId;
+}
+
+function assertIntegrationWorkspace(s: SessionMeta, workspaceId: string): void {
+  if (s.workspaceId && s.workspaceId !== workspaceId) {
+    throw new Error('Integration requires the scheduler of the task workspace');
+  }
+}
+
+function notifySchedulerIntegration(
+  ctx: AppContext,
+  s: SessionMeta,
+  workspaceId: string,
+  merge: Awaited<ReturnType<typeof integrateSessionWorktree>>,
+  note?: string
+): void {
+  if (!merge.merged || !ctx.notify?.push) return;
+  const repoTargets = [
+    ...(merge.repos ?? []),
+    ...(merge.groups ?? []).flatMap(group => group.repos)
+  ].flatMap(repo => repo.target ? [repo.target] : []);
+  const target = merge.target || [...new Set(repoTargets)].join(', ');
+  try {
+    ctx.notify.push(buildSchedulerIntegrationNotice({
+      workspaceId, sessionId: s.id, sessionName: s.name, target, note
+    }));
+  } catch (err) {
+    console.error('[sessions] scheduler integration notify failed', err);
   }
 }
 
@@ -510,6 +545,11 @@ export const sessionsHost = {
     }
 
     if (args.decision === 'passed') {
+      const isolated = Boolean(s.worktreePath && s.worktreeBranch);
+      const schedulerWorkspace = isolated && options?.initiatedBy !== 'human'
+        ? requireSchedulerIntegrationWorkspace()
+        : undefined;
+      if (schedulerWorkspace) assertIntegrationWorkspace(s, schedulerWorkspace);
       if (hasRedGate(s.dimensionGates) && args?.skipDimensionGate !== true) {
         throw new Error(
           t(
@@ -521,11 +561,13 @@ export const sessionsHost = {
       const overrideNote = hasRedGate(s.dimensionGates)
         ? dimensionGateOverrideNote(dimensionGateDetailText(s.dimensionGates))
         : undefined;
-      if (s.worktreePath && s.worktreeBranch) {
+      if (isolated) {
         const merge = await ctx.sessions.integrateWorktree(s.id, {
-          notifyUserOnFail: shouldNotifyUserOnIntegrateFail('sessions.review')
+          acceptanceNote: note,
+          notifyUserOnFail: options?.initiatedBy === 'human'
         }, options?.initiatedBy, options?.signal);
-        // 强制验收留痕（approval=auto 先例：重启可查）；integrate 自带的 passed 痕照记
+        if (schedulerWorkspace) notifySchedulerIntegration(ctx, s, schedulerWorkspace, merge, note);
+        // 强制验收附记维度门证据，合入自身仍记录正常验收。
         if (overrideNote) {
           ctx.sessions.recordAcceptance(s.id, { at: Date.now(), decision: 'passed', note: overrideNote });
         }
@@ -731,14 +773,19 @@ export const sessionsHost = {
       skipNpmInstall?: boolean;
       skipTypecheck?: boolean;
       onGateFail?: 'warn' | 'abort';
-      approval?: string;
+      note?: string;
     },
     invocation?: { signal?: AbortSignal }
   ) => {
+    const workspaceId = requireSchedulerIntegrationWorkspace();
     const resolved = ctx.sessions.resolveSessionRef({
       sessionId: args?.sessionId,
       externalSessionId: args?.externalSessionId
     });
+    const s = ctx.sessions.get(resolved.id);
+    if (!s) throw new Error(t('会话不存在: {{id}}', { id: resolved.id }));
+    assertIntegrationWorkspace(s, workspaceId);
+    const note = args?.note?.trim();
     const merge = await ctx.sessions.integrateWorktree(resolved.id, {
       targetBranch: args?.target?.trim() || undefined,
       message: args?.message?.trim() || undefined,
@@ -747,13 +794,10 @@ export const sessionsHost = {
       skipNpmInstall: args?.skipNpmInstall === true,
       skipTypecheck: args?.skipTypecheck === true,
       onGateFail: args?.onGateFail === 'abort' ? 'abort' : 'warn',
-      approval: resolveIntegrateApproval(args?.approval),
-      confirmNote: pickConfirmNote(args as Record<string, unknown>) || undefined
-    }, 'agent', invocation?.signal);
-
-    return {
-      ...merge,
-    };
+      acceptanceNote: note
+    }, 'scheduler', invocation?.signal);
+    notifySchedulerIntegration(ctx, s, workspaceId, merge, note);
+    return merge;
   },
 
   'sessions.requestIntegrate': async (
@@ -789,7 +833,7 @@ export const sessionsHost = {
       ) as string[];
       const question = buildIntegrateRequestMessage({ sessionId: s.id, sessionName: s.name,
         branch: s.worktreeBranch, note: noteParts.join('\n'), worktreeGroups: treeGuard.worktreeGroups });
-      // 合入协调事实随同一封任务信保存；回执与审批仍独立。
+      // 合入协调事实随任务信保存，回执只表示信件已存。
       const result = await deliverAgentMessage(ctx, {
         from: s.id,
         to: AGENT_MESSAGE_SCHEDULER_TARGET,
@@ -821,7 +865,7 @@ export const sessionsHost = {
         ...(treeGuard.dirty ? { dirtyWorktree: true } : {})
       };
     } catch (err) {
-      if (sessionForNotify && shouldNotifyUserOnIntegrateFail('sessions.requestIntegrate')) {
+      if (sessionForNotify) {
         notifyUserIntegrateFail(ctx, sessionForNotify, err);
       }
       throw err;

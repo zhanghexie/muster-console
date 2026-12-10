@@ -2,6 +2,36 @@ import type { ToolDef } from './types';
 import { DESKTOP_SKILL_PATH } from '../../metaAgent/hostSkillPaths';
 
 const text = { type: 'string', minLength: 1 };
+const requestId = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._-]+$' };
+const controlSelector = {
+  type: 'object', additionalProperties: false, required: ['label'],
+  properties: { label: { ...text, maxLength: 256, pattern: '\\S' }, role: { ...text, maxLength: 64 } }
+};
+export const desktopSequenceParameters: ToolDef['parameters'] = {
+  type: 'object', additionalProperties: false, required: ['windowId', 'requestId', 'steps'],
+  properties: {
+    windowId: { ...text, maxLength: 256, pattern: '\\S' },
+    requestId,
+    steps: {
+      type: 'array', minItems: 1,
+      items: {
+        type: 'object', additionalProperties: false, required: ['action', 'target'],
+        properties: {
+          action: { enum: ['click', 'set_value'] },
+          target: controlSelector,
+          value: { type: 'string', maxLength: 4096 },
+          expect: { ...controlSelector, properties: {
+            ...controlSelector.properties, state: { enum: ['present', 'absent', 'selected', 'unselected'] }
+          } }
+        },
+        oneOf: [
+          { properties: { action: { const: 'click' } }, not: { required: ['value'] } },
+          { properties: { action: { const: 'set_value' } }, required: ['value'] }
+        ]
+      }
+    }
+  }
+};
 const description = `See ${DESKTOP_SKILL_PATH} for capability and platform boundaries.`;
 export const DESKTOP_TOOL_DEFS: ToolDef[] = [
   { name: 'desktop.list', description: `List desktop metadata, application discovery, or select a window for look with view=windows. ${description}`,
@@ -29,6 +59,8 @@ export const DESKTOP_TOOL_DEFS: ToolDef[] = [
         text: { type: 'string', minLength: 1, maxLength: 1024 }, keys: { type: 'array', minItems: 1, maxItems: 8,
           items: { anyOf: [{ type: 'integer', minimum: 1, maximum: 255 }, { type: 'string', minLength: 1, maxLength: 32, pattern: '^[A-Za-z0-9_-]+$' }] } } }, required: ['windowId'] },
       verify: { type: 'boolean' } }, required: ['action', 'target', 'requestId'] } },
+  { name: 'desktop.sequence', description: 'Observe one selected window, run background semantic actions, and check the updated controls after each step.',
+    dangerous: false, parameters: desktopSequenceParameters },
   { name: 'desktop.focus', description: `Bring a captured window to the foreground on Windows or macOS. Pass its windowId as surfaceId with a stable requestId. ${description}`,
     dangerous: false, parameters: { type: 'object', additionalProperties: false, properties: { surfaceId: text, requestId: { type: 'string', minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9._-]+$' } }, required: ['surfaceId', 'requestId'] } },
   { name: 'desktop.launch', description: `Launch an installed app with a stable requestId. Windows accepts an absolute executable path. macOS accepts the bundle identifier from application discovery. ${description}`,

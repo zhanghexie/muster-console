@@ -3,21 +3,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { removeWorkspaceFixture } from './helpers/workspace-fixture.mjs';
+import { lifecyclePrelude } from './helpers/lifecycle-probe.mjs';
 
 // Reuse the real GUI Host and controlled driver fixture; do not run its full suite.
 const root = process.cwd();
 fs.mkdirSync(path.join(root, '.tmp'), { recursive: true });
 const temp = fs.mkdtempSync(path.join(root, '.tmp', 'gui-desktop-retry-stop-'));
 try {
-  const file = path.join(root, 'test/gui-host-lifecycle.mjs');
-  const original = fs.readFileSync(file, 'utf8');
-  const split = original.indexOf('const tests = [');
-  assert.ok(split > 0, 'GUI lifecycle fixture boundary changed');
-  let source = original.slice(0, split);
-  const declaration = "const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');";
-  assert.ok(source.includes(declaration), 'GUI lifecycle fixture root changed');
-  source = source.replace(declaration, `const root = ${JSON.stringify(root)};`)
-    .replace("from './helpers/codex-worktree.mjs'", `from ${JSON.stringify(new URL('./helpers/codex-worktree.mjs', import.meta.url).href)}`);
+  let source = lifecyclePrelude(root);
   if (process.env.MUSTER_TEST_GUI_RETRY_ORIGINAL === '1') {
     const loader = "  const source = fs.readFileSync(filename, 'utf8');";
     assert.ok(source.includes(loader), 'GUI lifecycle loader changed');

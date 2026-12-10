@@ -6,34 +6,110 @@ import path from 'node:path';
 import { builtinModules, createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { builtinHarnessFixtures } from './helpers/harness-fixtures.mjs';
+import { collectExports } from './helpers/ts-exports.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const temporaryParent = os.tmpdir();
 const temporary = fs.mkdtempSync(path.join(temporaryParent, 'metaagent-skill-target-routing-'));
 const require = createRequire(import.meta.url);
 const bundle = path.join(temporary, 'routing.mjs');
-const boundaries = [
-  [/agentSession[\\/]host[\\/]base\.ts$/, `export const applyInjectQueueChange=()=>{},applySignal=()=>{},cancelStreamingPersist=()=>{},log=()=>{},persistEntry=()=>{},push=()=>{},syncEntry=()=>{},getDriver=()=>({supportsImages:false});`],
-  [/agentSession[\\/]host[\\/]workspaceContext\.ts$/, `export const beginWorkspaceContext=()=>{},endWorkspaceContext=()=>{};`],
-  [/agentSession[\\/]host[\\/]usage\.ts$/, `export const pushContext=()=>{},rejectImagesForSessionModel=()=>null;`],
-  [/agentSession[\\/]host[\\/]events\.ts$/, `export const stampCompactionTokens=()=>{};`],
-  [/agentSession[\\/]host[\\/]approvals\.ts$/, `export const resolveApprovalInternal=()=>{},resolveUserQuestionInternal=()=>{},takePlanApprovedFeedback=()=>null,rejectSubagentApprovalsFor=()=>{},cancelPlanApproval=()=>{};`],
-  [/agentSession[\\/]host[\\/]plan\.ts$/, `export const updatePlanAfterTurn=()=>{};`],
-  [/agentSession[\\/]host[\\/]connection\.ts$/, `export const ensureConnection=async(_host,entry)=>entry.connection; export const assertConnectionConfigurationCurrent=()=>{};`],
-  [/agentSession[\\/]host[\\/]modelParameters\.ts$/, `export const parameterSnapshot=async()=>({values:{}});`],
-  [/agentSession[\\/]host[\\/]readStateTrack\.ts$/, `export const takeReadStateHint=()=>null;`],
-  [/agent[\\/]skillInject\.ts$/, `export const prepareEngineSkillText=async(text,options)=>{globalThis.__routingRequests.push({text,...options});return {text:'expanded:'+options.target, injectedIds:[]}}; export const skillTurnBook=()=>({beginTurn:()=>({}),current:()=>({}),injectedOf:()=>[],noteInjected:()=>{},endTurn:()=>{}});`],
-  [/workspaceExecutionContext\.ts$/, `export const captureWorkspaceExecutionContext=()=>({roots:[],mappings:[]}); export const assertWorkspaceExecutionContextCurrent=()=>{}; export const pathInExecutionDirectories=()=>false;`],
-  [/git[\\/]worktreeTaskOperation\.ts$/, `export const assertTaskWorktreeOperationIdle=()=>{};`],
-  [/memory[\\/]runtime\.ts$/, `export const flushBeforeCompaction=async()=>{}; export const getMemoryService=()=>undefined,resolveMemoryWorkspaceRoot=()=>undefined;`],
-  [/agentSession[\\/]host[\\/]fileChanges\.ts$/, `export const beginFileChanges=async()=>{},finishFileChanges=()=>{},markFileChangeExecution=()=>{},liveTurnRepository=()=>undefined;`],
-  [/browser[\\/]turnShotCapture\.ts$/, `export const captureTurnShots=async()=>{};`]
+// Stubs are generated from each boundary's real export list (see helpers/ts-exports.mjs),
+// so a renamed or added product export cannot silently break the esbuild graph again.
+// `behaviours` carries the real semantics the routing path needs. The few remaining
+// exports this case touches are registered as explicit no-ops (persistence, pushes,
+// file-change/workspace bookkeeping); every other export throws when called.
+const boundarySources = [
+  ['src/main/agentSession/host/base.ts', {
+    getDriver: '() => ({ supportsImages: false })',
+    // 持久化/推送/注入队列：本用例只验路由，写盘与订阅信号不在范围内。
+    push: '() => undefined',
+    syncEntry: '() => undefined',
+    persistEntry: '() => undefined',
+    applySignal: '() => undefined',
+    applyInjectQueueChange: '() => undefined'
+  }],
+  ['src/main/agentSession/host/workspaceContext.ts', {
+    // 被调用，但与路由无关：开回合记录工作区上下文；本用例不校验上下文漂移。
+    beginWorkspaceContext: '() => undefined'
+  }],
+  ['src/main/agentSession/host/usage.ts', { rejectImagesForSessionModel: '() => null' }],
+  ['src/main/agentSession/host/events.ts', {}],
+  ['src/main/agentSession/host/approvals.ts', { takePlanApprovedFeedback: '() => null' }],
+  ['src/main/agentSession/host/plan.ts', {}],
+  ['src/main/agentSession/host/connection.ts', {
+    ensureConnection: 'async (_host, entry) => entry.connection',
+    // 被调用，但与路由无关：守卫查连接配置漂移；夹具连接未登记覆盖，真实实现同样直接返回。
+    assertConnectionConfigurationCurrent: '() => undefined'
+  }],
+  ['src/main/agentSession/host/modelParameters.ts', { parameterSnapshot: 'async () => ({ values: {} })' }],
+  ['src/main/agentSession/host/readStateTrack.ts', { takeReadStateHint: '() => null' }],
+  ['src/main/agent/skillInject.ts', {
+    SKILL_INJECT_LOG_NAME: `'skill-inject.ndjson'`,
+    prepareEngineSkillText: `async (text, options) => {
+      globalThis.__routingRequests.push({ text, ...options });
+      return { text: 'expanded:' + options.target, injectedIds: [] };
+    }`,
+    skillTurnBook: `() => ({ beginTurn: () => ({}), current: () => ({}), injectedOf: () => [], noteInjected: () => {}, endTurn: () => {} })`
+  }],
+  ['src/main/workspaceExecutionContext.ts', {
+    captureWorkspaceExecutionContext: '() => ({ roots: [], mappings: [] })',
+    pathInExecutionDirectories: '() => false',
+    // 被调用，但与路由无关：夹具回合没有捕获上下文，真实实现同样在 context 为空时直接返回。
+    assertWorkspaceExecutionContextCurrent: '() => undefined'
+  }],
+  ['src/main/git/worktreeTaskOperation.ts', {
+    // 被调用，但与路由无关：夹具任务占用表为空，真实实现同样直接返回。
+    assertTaskWorktreeOperationIdle: '() => undefined'
+  }],
+  ['src/main/memory/runtime.ts', {
+    // 被调用，但与路由无关：夹具没有工作区记忆根，真实实现同样返回 null（知识检索因此跳过）。
+    resolveMemoryWorkspaceRoot: '() => null'
+  }],
+  ['src/main/agentSession/host/fileChanges.ts', {
+    // 被调用，但与路由无关：本用例只验路由，不记录文件改动与回合仓库快照。
+    beginFileChanges: '() => undefined',
+    liveTurnRepository: '() => undefined',
+    markFileChangeExecution: '() => undefined'
+  }],
+  ['src/main/browser/turnShotCapture.ts', {}]
 ];
+
+/** One stub module body: real exports, explicit behaviour where it matters. */
+function boundaryStub(relativeSource, behaviours) {
+  const absolute = path.join(root, relativeSource);
+  if (!fs.existsSync(absolute)) throw new Error(`[boundary] missing source file ${relativeSource}`);
+  const declarations = [];
+  const exported = new Set();
+  for (const { name, kind } of collectExports(absolute)) {
+    exported.add(name);
+    if (Object.hasOwn(behaviours, name)) declarations.push(`export const ${name} = ${behaviours[name]};`);
+    else if (kind === 'class') declarations.push(`export class ${name} {}`);
+    else if (kind === 'value') throw new Error(`[boundary] ${relativeSource} exports the value '${name}' but the fixture has no behaviour for it; add one to boundarySources`);
+    else if (kind === 'unknown') throw new Error(`[boundary] ${relativeSource} exports '${name}' whose kind could not be resolved; classify it before stubbing`);
+    else declarations.push(`export const ${name} = (...args) => { throw new Error('unexpected ${relativeSource} call: ${name}'); };`);
+  }
+  for (const name of Object.keys(behaviours)) {
+    if (!exported.has(name)) throw new Error(`[boundary] ${relativeSource} no longer exports '${name}'; drop the stale behaviour from boundarySources`);
+  }
+  return declarations.join('\n');
+}
+
+const boundaryStubs = new Map(boundarySources.map(([relativeSource, behaviours]) =>
+  [path.normalize(path.join(root, relativeSource)), boundaryStub(relativeSource, behaviours)]));
 try {
+  // 默认桩必须「调用即抛」：未登记语义的导出被路由路径调用时会立即失败，而不是静默返回 undefined。
+  const baseStubModule = await import('data:text/javascript,' + encodeURIComponent(
+    boundaryStubs.get(path.normalize(path.join(root, 'src/main/agentSession/host/base.ts')))
+  ));
+  assert.throws(() => baseStubModule.retainEventWrite(), /unexpected src\/main\/agentSession\/host\/base\.ts call: retainEventWrite/);
+  assert.equal(baseStubModule.push(), undefined, 'registered no-op stubs stay empty');
   await require('esbuild').build({ stdin: { contents: `export { startTurn } from './src/main/agentSession/host/turn'; export { send } from './src/main/agentSession/host/messaging';`,
     resolveDir: root, loader: 'ts' }, outfile: bundle, bundle: true, platform: 'node', format: 'esm', packages: 'external', logLevel: 'silent',
     plugins: [{ name: 'isolated-host-boundaries', setup(build) {
       build.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `export const app={getPath:()=>${JSON.stringify(temporary)}}; export const ipcMain={handle(){},on(){}}; export const shell={},dialog={},webContents={},clipboard={},nativeImage={},protocol={},session={}; export class BrowserWindow{} export class WebContentsView{} export class Notification{}`, loader: 'js' }));
-      for (const [filter, contents] of boundaries) build.onLoad({ filter }, () => ({ contents, loader: 'ts' }));
+      build.onLoad({ filter: /\.tsx?$/ }, args => {
+        const contents = boundaryStubs.get(path.normalize(args.path));
+        return contents === undefined ? undefined : { contents, loader: 'ts' };
+      });
       build.onResolve({ filter: /^[^./]/ }, args => {
         if (args.path === 'electron') return { path: 'electron-fixture', namespace: 'fixture' };
         if (args.path.startsWith('node:') || builtinModules.includes(args.path)) return;

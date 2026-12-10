@@ -23,6 +23,17 @@ const readline = require('node:readline');
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n');
 let gateway = {};
 let current;
+let permissionMode = 'default';
+const permissionReplies = new Map();
+const configOptions = () => [{ id: 'permissionMode', name: 'Permission Mode', type: 'select', category: 'permissions',
+  currentValue: permissionMode, options: [{ value: 'default', name: 'Default' }, { value: 'yolo', name: 'Full access' }] }];
+const requestPermission = (id, sessionId, options) => new Promise(resolve => {
+  const requestId = 'permission-' + id;
+  permissionReplies.set(requestId, resolve);
+  send({ id: requestId, method: 'session/request_permission', params: { sessionId, options,
+    toolCall: { toolCallId: requestId, kind: 'tool', rawInput: { toolName: 'mcp__muster__host_ui_reminders', params: { action: 'list' } } }
+  } });
+});
 const tool = async (name, args) => (await fetch(gateway.MUSTER_HOST_TOOLS_URL, {
   method: 'POST',
   body: JSON.stringify({ token: gateway.MUSTER_HOST_TOOLS_TOKEN, name, arguments: args })
@@ -30,10 +41,19 @@ const tool = async (name, args) => (await fetch(gateway.MUSTER_HOST_TOOLS_URL, {
 readline.createInterface({ input: process.stdin }).on('line', async line => {
   const msg = JSON.parse(line);
   const result = value => send({ id: msg.id, result: value });
+  const permission = permissionReplies.get(msg.id);
+  if (permission) {
+    permissionReplies.delete(msg.id);
+    return permission(msg.result?.outcome);
+  }
   if (msg.method === 'initialize') return result({ protocolVersion: 1, agentCapabilities: { loadSession: false }, authMethods: [] });
   if (msg.method === 'session/new') {
     gateway = Object.fromEntries(msg.params.mcpServers.flatMap(server => server.env.map(item => [item.name, item.value])));
-    return result({ sessionId: 'scheduler-acp-' + process.pid });
+    return result({ sessionId: 'scheduler-acp-' + process.pid, configOptions: configOptions() });
+  }
+  if (msg.method === 'session/set_config_option' && msg.params.configId === 'permissionMode' && msg.params.value === 'yolo') {
+    permissionMode = msg.params.value;
+    return result({ configOptions: configOptions() });
   }
   if (msg.method === 'session/cancel' && current) {
     send({ id: current, result: { stopReason: 'cancelled' } });
@@ -51,6 +71,18 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       return send({ id: msg.id, error: { code: -32603, message: 'Native diagnostic fixture' } });
     }
     try {
+      const decision = await requestPermission('once', msg.params.sessionId, [
+        { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
+        { optionId: 'remember', name: 'Allow always', kind: 'allow_always' },
+        { optionId: 'allow', name: 'Allow once', kind: 'allow_once' }
+      ]);
+      if (decision?.optionId !== 'allow' || permissionMode !== 'yolo') throw new Error('Scheduler did not start with automatic full access');
+      const declined = await requestPermission('reject-only', msg.params.sessionId, [
+        { optionId: 'reject', name: 'Reject', kind: 'reject_once' }
+      ]);
+      if (declined?.outcome !== 'cancelled') throw new Error('Scheduler accepted a request without an allow option');
+      const reminders = await tool('host_ui_reminders', { action: 'list' });
+      if (reminders.isError) throw new Error('scheduler reminders unavailable: ' + reminders.text);
       const policy = await tool('host_scheduler_policy_get', {});
       if (policy.isError) throw new Error('scheduler tool unavailable: ' + policy.text);
       const previous = await tool('scheduler_history', { line: 1, count: 60 });
@@ -160,7 +192,12 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       await send(input);
       await settle(message => message?.content === 'Native response with handover read' && !!message.finishedAt);
       expect((await history()).at(-1)).not.toHaveProperty('turnChanges');
+      expect((await history()).at(-1)).not.toHaveProperty('userQuestion');
+      await expect(panel.getByRole('switch', { name: '配置权限' })).toHaveCount(0);
+      await expect(panel.getByText('调度 Harness 请求权限')).toHaveCount(0);
     }
+    await expect(panel.getByText('Native response with handover read').last()).toBeVisible();
+    await panel.screenshot({ path: info.outputPath('scheduler-full-access-dark.png'), animations: 'disabled' });
     await send('native pause fixture');
     await expect.poll(() => fs.existsSync(path.join(cwd, 'pause-reached'))).toBe(true);
     const busySwitch = await win.evaluate(async workspaceId => {
@@ -194,6 +231,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
       window.setMinimumSize(480, 620);
       window.setSize(480, 760);
     });
+    await panel.screenshot({ path: info.outputPath('scheduler-full-access-light-narrow.png'), animations: 'disabled' });
     await pick('Muster Core', 'scheduler-harness-light-narrow.png');
     await expect.poll(() => win.evaluate(id => window.api.chat.context(id), workspaceId))
       .toMatchObject({ harness: { runtimeId: 'pi' } });

@@ -33,11 +33,12 @@
 ## 交互调度切换 Harness
 
 - 输入框模型菜单复用 GUI Harness 目录。预检、模型白名单、模型参数和目录代际沿用任务配置的来源与校验。跨 Harness 切换时，确认框提示上下文缓存会失效，点「继续切换」才按工作区写入 `agent-models.json`。取消或按 Esc 回到选择器。同一 Harness 内的模型及参数变更直接提交，旧配置默认继续使用 Muster Core。切换期间的忙状态与工作区来源在提交时重验。原有 Core 模型和思考档可在选回 Core 时使用。记忆会话和其他专用 Pi 消费者继续使用已配置的 Core 模型。
-- `agentSession:readHarnessPickerCatalog` 的 dispatch 请求带目标 Harness 时按调度源目录预览，`chat:switchModel` 带同一目标及快照代际时保存。预览和保存不发送模型回合。调度自主唤醒、人工输入、排队与重试共用 `orchestrator/turnExecution.ts`；外部 Harness 使用同一套 GUI Driver 和调度工具投影，宿主审批仍接收本轮原生审批。支持的模型、图片、原生文件权限与接续能力取决于引擎。
+- `agentSession:readHarnessPickerCatalog` 的 dispatch 请求带目标 Harness 时按调度源目录预览，`chat:switchModel` 带同一目标及快照代际时保存。预览和保存不发送模型回合。调度自主唤醒、人工输入、排队与重试共用 `orchestrator/turnExecution.ts`。外部 Harness 使用同一套 GUI Driver 和调度工具投影，调用投影工具时传递解析后的参数。支持的模型、图片、原生文件权限与接续能力取决于引擎。
+- 调度的工具权限固定为全自动，模型菜单和会话配置都不提供权限选项。Core 的目录门控继续执行路径检查、显式拒绝与参数改写，允许范围内的工具无需手动审批。`orchestrator/nativeHarness.ts` 每轮在新建和接续时启用适配器支持的最高原生权限。引擎仍请求授权时，宿主只处理活动回合，优先返回原生单次允许，其次使用会话允许。引擎只提供持久允许或拒绝时，宿主返回无可用允许项。宿主业务能力授权和引擎或操作系统强制限制继续生效。用户提问和计划确认独立走会话输入区，已结算的调度审批从会话转写隐藏。
 - 外部连接按回合创建和回收。已结算的引擎提供续聊标识时，SQLite 的 `harness_checkpoint` 以原生配置、来源和最近回合绑定接续。新引擎或未声明恢复能力的引擎收到程序生成的 [交接历史](free-canvas-create.md#4-交接)，其中近期摘录来自可见聊天正文。`scheduler_history` 按游标读取该文档，模型只传行号与偏移。快照省略排队输入、当前输入、工具载荷、后台过程和图片，过期快照复用交接目录清理。切回 Core 时将有界的近期正文写入新 Pi 会话，首次正常结算后与新 Pi 指针一并提交。完整聊天仍从同一个活动 SQLite 会话分页读取。
 - 调度说明的内容摘要随 `harness_checkpoint` 中已结算的原生会话标识保存。说明要在实际发送文本中出现并成功结算才登记摘要。同一原生会话的后续回合和应用重启后的续聊复用这份回执。旧记录缺少摘要、说明改动或新建原生会话时，会在下一次适用回合投递说明。
 - 外部回合失败或停止后保留转写，后续由历史继续。宿主结构化通知要等原生回合成功结算才确认消费。创建、提交或回收异常在原调度聊天中呈现；回收未确认时提示重启。Core 的计划档、请求录制、原生插话和手动压缩依赖 Core。外部调度按顺序消费排队输入。
-- `test/e2e/scheduler-harness-switch.spec.ts` 用本地模型及模拟 ACP 测试真实 Electron 中的选型、历史读取、停止、诊断和重启。`test/e2e/codex-model-menu.spec.ts` 通过模拟 Codex app-server 核对调度首条发送、同线程续聊、重启和说明变更的 `turn/start` 文本。厂商登录、模型推理与实际能力需要相应服务和平台环境。
+- `test/e2e/scheduler-harness-switch.spec.ts` 用本地模型及模拟 ACP 测试真实 Electron 中的选型、最高权限、原生授权回执、历史读取、停止、诊断和重启。`test/e2e/codex-model-menu.spec.ts` 通过模拟 Codex app-server 核对调度首条发送、同线程续聊、重启和说明变更的 `turn/start` 文本。厂商登录、模型推理与实际能力需要相应服务和平台环境。
 
 ## 已知边界
 

@@ -25,7 +25,9 @@ Electron 消息专项使用隔离应用数据和替代传输。`logical-channels
 
 用户目标：日常验证一分钟内；显式全量保留完整覆盖并允许较长时间；低并发，不默认安装 Git 测试钩子。测试保留在仓库，缩小默认执行范围；超时或未完成不能返回通过。
 
-历史 WebView 迁移 spike、旧侧栏状态演示、分屏手柄/Snap、手机 Metro、旧配色及毛玻璃/原生材质小样只验证独立原型，不覆盖当前产品，已从测试套件移除；历史原型仍保留。正式浏览器、侧栏、分屏、手机和窗口材质由产品组件及视觉/Electron 回归覆盖，覆盖场景并非与原型测试逐项相同。旧的 `e2e.mjs`、`check-ui.mjs` 和已退役浏览器冒烟脚本也已移除，现行端到端入口见下文。
+历史 WebView 迁移 spike、旧侧栏状态演示、分屏手柄/Snap、手机 Metro、旧配色及毛玻璃/原生材质小样已退出测试套件。现行浏览器、侧栏、分屏、手机和窗口材质由对应产品组件及视觉/Electron 回归覆盖。
+
+已结束的开发验收也退出 E2E。WebView 容器切换验收和 CSS 锚定探针由现行浏览器回归覆盖产品行为，旧侧栏脚本只服务独立原型。知识治理切换验收使用的旧标签和空库开局由现行知识治理测试接替。旧 GitLab 反馈验收依赖开发机凭据，当前反馈回归走 GitHub 审核流程。驱动注册验收依赖当时存放于 `.tmp/packaged` 的本地产物，现行 MCP stdio 回归和发布 smoke 使用各自的正式入口。
 
 ```bash
 npm test                         # 日常有界验证，同 test:changed
@@ -79,9 +81,14 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 ### 离线夹具清理
 
 - 用 `test/helpers/temporary-fixture.mjs` 创建独占目录，以 `await using` 和 `fixture.defer` 按逆序清理。默认落系统临时目录；编译产物需要沿目录树解析真实依赖时，可传入当前检出的 `workspaceRoot`，落其 `.tmp`。先停止接收新任务并等在途写入、监听和进程退出，再关 SQLite，最后删除目录。
+- 编译进夹具的 `src/main` 图谱必须留在仓内：用 `createSharedCompiler` 的测试走 `createFixtureDirectory(root, '<name>-')`（`test/helpers/shared-compile.mjs`，落 `<仓库>/.tmp/`）。裸包 import 只由 ESM 沿**父目录链**解析 `node_modules`，产物写到 `os.tmpdir()` 就脱离了仓库目录链，`main/browser` 图谱里的 `playwright-core` 之类会以 `Cannot find package … imported from /var/folders/…` 假红（2026-12 一次 14 个离线测试因此集体失败）。不要用 `NODE_PATH` 或把仅测试需要的包升为产品依赖；隔离 worktree 没有自己的 `node_modules`（在主仓根）时需自备依赖或软链，解析不会回溯到主仓。helper 在进程退出时兜底删除，覆盖断言失败与产品侧延迟写入重建目录的情况；所有夹具共用一个 exit handler。
+- **按真实导出面生成桩**用 `test/helpers/ts-exports.mjs` 的 `collectExports(file)`（`test/ts-exports.mjs` 覆盖）。它按 TypeScript AST 读顶层声明与 export 语句，返回 `{ name, kind }`；`export * from './x'` 递归展开（当前展开分支上防环；菱形共享依赖每个分支都展开），`export type *` 跳过，解析不到的 specifier 直接抛错。为什么不用正则/手写清单：产品新增或改名导出时必须让夹具跟着响亮失败，而不是缺一个名字后到运行期才崩。限制：只处理顶层导出面；`export * as ns` 与 default 记为 binding/`default`，kind（function/class/value/binding/unknown）是启发式，`value`/`unknown` 需要调用方补语义或显式处理。
+- **相对依赖改写/桩**用 `test/helpers/import-stubs.mjs` 的 `rewriteImports`：`realModules` 登记真实源码或已编译产物，`stubModules` 用 `values` 逐名提供 JS 表达式，只给 import 子句里**实际出现**的具名导入生成 `export const name = …`。用 AST 而非正则，是因为源码增删具名导入时正则会静默失配（桩不生效或加载真实重模块）。限制：不支持 namespace import 与 default import（两者显式抛错，要求改用具名导入或登记真实模块）；未登记的相对依赖直接报错；`values` 缺名即报错，没有隐式 no-op。
+- **electron 桩**用 `test/helpers/electron-stub.mjs` 的 `writeElectronStub(packageDir, options)`：扫描 esbuild 产物里的 `from "electron"` 具名导入，生成临时 electron 包。导出名单来自产物而非手写，源码新增 electron 导入时桩自动跟上；语义按名字登记 `behaviours`，未登记的名字退化为宽松代理并在 stderr 提示，同时由返回值 `unknown` 暴露。限制：只识别 ESM 具名导入/再导出（`import * as`、default 不覆盖）；调用方必须接收返回值并断言 `unknown.length === 0`，新导出要么登记语义，要么显式给空对象表示当前路径不该调用它。
 - 邮箱用 `test/helpers/mailbox-fixture.mjs` 显式接管 `attachMailboxWakes`，退出时取消订阅并等 `drain()`，之后才能调用同一测试模块的 `resetMessageStoreChainsForTest`。事件路由用 `shutdown()`，Git 文件监听用 `shutdown()` 等关闭；调度日志适配器要显式 `close()`。只测落盘的调度桩应按真实协议结束唤醒准入，而不是留下一个没有回执的 Promise。
 - 临时目录删除前验证真实路径；异步有界重试允许 Windows 短暂占用恢复，耗尽重试仍报错，不把 `EPERM` 算成功。断言和清理同时失败时保留两者。`node test/run.mjs temporary-fixture.mjs` 覆盖真实 SQLite/WAL 与 watcher、Windows 持锁释放、持续错误以及目录被链接替换。
 - 真实 PTY 用 `test/helpers/owned-pty-fixture.mjs` 接生产进程 owner，确认退出和输出线程关闭后才删夹具；子进程出口和 `AttachConsole failed` 一并检查。Git 身份验证用临时真实仓库和 linked worktree：夹具只写自己的 Git 配置，避免逐项启动 Git；钩子篡改 ref 的逆例仍执行真实钩子。CLI 参数测试固定测试二进制，分别检查 Windows `cmd.exe` 包装参数与原生 argv，不挑机器上碰巧安装的 CLI。
+- 复用 `test/gui-host-lifecycle.mjs` 前置段的生成式 probe（`turn-changes-host-resilience.mjs`、`gui-desktop-retry-stop.mjs`）一律经 `test/helpers/lifecycle-probe.mjs` 的 `lifecyclePrelude(root)` 拼装：它把 `root` 钉到真实检出，并把前置段**全部** `./helpers/*` 相对导入改写成绝对 file URL。生成物落在 `.tmp/<name>/`，自己手写导入改写只会复刻一部分 helper，运行期报 `ERR_MODULE_NOT_FOUND`。
 - `task-worktree-worker-guard.mjs` 的多仓深层快照单独分片；其余真实子模块、钩子和身份变更场景分布在另外三个分片。夹具禁用无关的自动维护，子模块先提交到源仓再创建 linked worktree，不重复拆建。该文件自 2026-11-29 起改为手动专项（见下文「发布前全量瘦身」）：guard 与 `worktreeTaskWorker` 源码变更时手动 `node test/task-worktree-worker-guard.mjs`，不进 `test:full`。
 
 ### 为什么移出默认档
@@ -171,7 +178,7 @@ npm run test:full -- --full       # 显式类型检查 + 全部离线测试 + �
 
 前两次 jobs=4 运行出现的失败都与本轮删改无关（第一次 7 个、第二次 1 个），已逐项修掉；第三次（rebase 到 818ed1b 后）0 失败。明细：
 
-- `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 另修了宿主 `ELECTRON_RUN_AS_NODE=1` 会让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题（启动前剔除该变量）。
+- `desktop-inventory-electron`、`desktop-metadata-electron`、`codex-ask-question`、`board-workspace-heading-visual`：首次运行缺 `out/` 构建；`npm run build` 后单独重跑全部通过。其中 `board-workspace-heading-visual` 曾修宿主 `ELECTRON_RUN_AS_NODE=1` 让 Playwright 启动 Electron 报 "bad option: --remote-debugging-port" 的环境问题；该变量现由 `test/helpers/e2eEnvironment.mjs` 统一剔除，无需在各 spec 里单独处理（见下「Electron E2E」）。
 - `extensions-domain-source-layout`：用例用 `path.join('C:', ...)` 拼期望值，属**驱动器相对路径**，在 C 盘检出上解析成 `<cwd>\Users\...` 与产品结果不符（E 盘检出碰巧通过）。改为固定根路径后通过。
 - `gui-recall-delivery`：`host.send()` 后固定 `sleep(35)` 等正文，jobs=4 下不够（消息还没组装完就断言）。已改为 8s 有界轮询（断言不变，失守仍超时红），单独连跑 3 次通过；第二次全量仍是它单点红，其余全绿。
 - `awareness-scheduler-identity`：第一次运行红在末尾 `fs.rmSync(tmp)` 的 Windows `EPERM`（基线日志同一文件同样红）。原因是 `metaAgent/messageStore` 的模块级邮箱连接缓存仍持有句柄；改为 teardown 前调用已有的 `resetMessageStoreChainsForTest()` 后通过。
@@ -204,7 +211,7 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 
 ## 类型检查（scripts/typecheck.mjs）
 
-自动合入按工作区开关决定是否逐单确认，并执行 Git 提交身份校验和预检。合入后的 `npm install` 与 typecheck 遵循合入参数及仓库设置。定向用例为 `auto-merge-policy.mjs`、`integrate-approval.mjs`、`review-approval.mjs` 和 `task-worktree-integrate.mjs`。`test/unit/workspace-auto-merge.spec.tsx` 验证开关即时保存和近期合入状态。`test/e2e/workspace-auto-merge.spec.ts` 验证桌面开关默认开启、关闭后重启仍保持关闭。
+合入回归覆盖真实 Git 合入及候选和目标提交变化（`test/scheduler-integration.mjs`）、调度身份与维度门（`test/review-approval.mjs`）、逐仓冲突（`test/integrate-conflict-report.mjs`）、桌面结果通知（`test/integration-notifications.mjs`）。`test/e2e/workspace-icons.spec.ts` 在工作区设置中编辑、保存并读取隔离准备命令，同时检查旧的合入开关和 IPC 已移除。
 
 `npm run typecheck` 用最多 2 个进程执行四套 `tsc --noEmit`，均开 `incremental`（buildinfo 在 `.tmp/tsbuildinfo/`）；与其他测试入口共用 checkout 互斥：
 
@@ -241,7 +248,18 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
 
 ## Electron E2E（test/e2e/）
 
+Electron E2E 优先覆盖真实 preload/IPC 与应用生命周期、系统集成、跨进程或跨设备链路。同一入口、隔离环境和关键边界已有 E2E 时，把相关断言放进那条现有场景。组件状态、失败反馈、规则和存储分支优先在组件或主进程测试枚举，已有 Chromium 视觉专项的布局断言沿用该专项。
+
+| 回归场景 | 当前覆盖 |
+| --- | --- |
+| 搜索后归档当前会话、确认与失败反馈 | `test/unit/session-archive-selection.spec.tsx`、`test/unit/session-archive-flow.spec.tsx`、`test/session-archive-selection.mjs`，真实归档 IPC 由 `task-worktree-lifecycle.spec.ts` 验证 |
+| 空分屏内筛选工作区、创建终端并保持主会话 | `workbench-view-shortcuts.spec.ts` 与 `test/unit/split-content-picker.spec.tsx` |
+| 轮次快照显示、持久化与清理 | `test/unit/turn-snapshot-visibility.spec.tsx`、`test/unit/node-main/turn-snapshot-retention-ipc.spec.ts`、`test/turn-changes-retention.mjs`、`test/turn-changes-cleanup.mjs`，真实 Electron 的轮末 Diff IPC 由 `turn-changes.spec.ts` 验证 |
+| 全局扩展发布取消、草稿保留与项目作用域直接发布 | `extensions-build-package.spec.ts` 复用同一个隔离应用和 HTTP 工具入口，GUI Worker 审批由 `host-business-confirmations.spec.ts` 验证 |
+| 个人符号、工作区图标和隔离准备命令 | `workspace-icons.spec.ts` 共用同一个配置档和一次应用重启 |
+
 - `playwright.config.ts`：`workers: 1`（所有 spec 共享 `.dev-sandbox`）、`retries: 1`、trace `retain-on-failure`。每次命令把产物写到独立的 `test-results/run-<UUID>/`（Git 忽略）。`test/helpers/e2e-artifacts.ts` 根据命令退出状态清理本次默认目录。整轮通过即清理，失败、中断或超时则保留产物。自动清理遇到占用或权限问题会打印路径和错误。
+- **启动环境**：子进程 env 一律由 `test/helpers/e2eEnvironment.mjs` 产生（`scripts/test-e2e.mjs` 使用），它注入 `TEST_DEADLINE` / `NODE_ENV_ELECTRON_VITE` 并**剔除宿主泄漏的 `ELECTRON_RUN_AS_NODE`**——带该变量的 shell 里启动 Electron 会退化成 Node，拒绝 Playwright 的 `--inspect=0 --remote-debugging-port=0`（退出码 9，报 `Process failed to launch!`）。`playwright.config.ts` 顶部同样 `delete process.env.ELECTRON_RUN_AS_NODE`，覆盖直跑 `npx playwright test`。回归用例 `test/e2e-environment.mjs`（契约 + 调用点 grep 守卫）。
 - 验收截图用 `npm run test:e2e -- test/e2e/<文件>.spec.ts --output .tmp/ui-captures/<验收名>`。显式指定的目录会保留，直跑 `npx playwright test` 也支持该参数。为每次验收指定独立路径，Playwright 会在下次使用同一输出路径时清空它。Playwright 交互 UI 会保留结果供浏览。
 - 启动夹具 `test/e2e/fixtures/electron.ts`（worker 级、auto）：
   1. 先跑 `scripts/reset-dev-sandbox.mjs` 还原沙箱基准；
@@ -251,7 +269,7 @@ npm run hooks:uninstall           # 仅卸载指向 scripts/githooks 的本地�
   5. 结束 `app.close()` 优雅退出，超时兜底 `taskkill /T /F` 杀进程树（该 app 关闭=最小化到托盘，且 pty shell 是子进程）。
 - `mockLlm` 夹具（懒加载，只有用到的 spec 才拉起）：spawn `test/mock-llm.mjs`（18034）；端口已被占用时复用外部实例不负责停。
 - 演示旋钮（给人看的时候用）：`PW_CONFIRM_PAUSE_MS=2500`（确认框点击前驻留，chat-guard）、`PW_LINGER_MS=3000`（关 app 前驻留）。注意 `electron.launch` 不支持 slowMo（playwright 1.63 静默忽略，勿再试）。
-- 现有 spec：`smoke.spec.ts`（骨架渲染 + preload 桥 + console 零错误）、`sandbox-fixture.spec.ts`（dev-sandbox 基准校验，收编 ui-sandbox.mjs 的 CDP 分支）、`chat-guard.spec.ts`（Agent 管线 + 危险操作确认门，收编 e2e.mjs）、`mobile-approval.spec.ts`（T5.6 GUI 审批卡 → respondApproval，与手机 L3 同卡）、`notify-bus.spec.ts`（通知总线）、`github-pr.spec.ts`（真实应用、Git 和 IPC，模拟 GitHub App 登录及确认发布评审）。原 `file-trigger.spec.ts`（file 事件触发 e2e）已随定时任务简化、file/webhook/phase 事件触发退役（2026-11-02）一并移除，定时任务现行验收见 `test/prompt-tasks-*.mjs`。
+- 现有 spec：`smoke.spec.ts`（骨架渲染 + preload 桥 + console 零错误）、`demo-replay.spec.ts`（普通启动保留开发沙箱和三个演示工作区）、`sandbox-fixture.spec.ts`（实际切换工作区、Git 分支、媒体、会话状态和 IPC 重置）、`chat-guard.spec.ts`（Agent 管线 + 危险操作确认门，收编 e2e.mjs）、`mobile-approval.spec.ts`（T5.6 GUI 审批卡 → respondApproval，与手机 L3 同卡）、`notify-bus.spec.ts`（通知总线）、`github-pr.spec.ts`（真实应用、Git 和 IPC，模拟 GitHub App 登录及确认发布评审）。原 `file-trigger.spec.ts`（file 事件触发 e2e）已随定时任务简化、file/webhook/phase 事件触发退役（2026-11-02）一并移除，定时任务现行验收见 `test/prompt-tasks-*.mjs`。
 - 断言经 `page.evaluate(() => window.api.xxx())` 走真 preload 桥；弹窗交互用 locator（`.confirm-modal`——注意 ConfirmDialog 与 AppConfirmDialog 共用该类名）。
 - **契约时效**：收编时发现 e2e.mjs 三处过时契约——`.columns` 布局类已不存在；toolCall 取消语义从 `status:'cancelled'` 改为结果载荷 `{ok:false,cancelled:true}`；toolCall.result 是 `{content:[{type:'text',text:'<内层JSON>'}]}` 两层信封。收编旧脚本时先对照现行为再断言。
 
@@ -299,12 +317,12 @@ CI 类型检查步骤用 `NODE_OPTIONS=--max-old-space-size=4096` 为冷缓存�
 
 | 脚本 | 内容 | 状态 |
 |------|------|------|
-| ui-sandbox.mjs(CDP 分支) | 沙箱校验 | **已收编**（sandbox-fixture）；脚本仍供 `npm run test:ui` 使用 |
+| ui-sandbox.mjs | `npm run test:ui` 重置开发沙箱，离线验证实际种子、媒体格式和模板内容 | 真实应用路径见 `demo-replay` 和 `sandbox-fixture` |
 | e2e2.mjs | 手工 CDP 自测：多终端存活隔离、restartConversation 代理、邮箱存信、不自动输入正文、状态胶囊 | 待收编；需要单独启动 CDP9222/mock18034，本轮仅语法校验；当前自动化邮箱主链见 subagent-role-avatar.spec.ts |
 | theme-ui-verify.mjs | 主题切换流程 | 待收编 |
 | gui-chat-cdp.mjs / preview-cdp.mjs / browser-cdp-smoke.mjs | dev 实例 + 指定 devtools 端口（9333/9334） | 待收编（改走构建产物启动即可去掉端口约定） |
 | web-access.mjs / web-mobile.mjs | 网关 + 手机表面（自带 build+launch，自包含） | 待收编（可平移为 playwright spec，浏览器侧用系统 Chrome） |
-| terminal-raster-smoke.mjs / pi-electron-smoke.mjs | 派生进程冒烟（要 API key/网络的除外） | 待评估 |
+| terminal-raster-smoke.mjs | 离屏 Electron 终端栅格化 PNG 冒烟 | 待评估 |
 
 ## 升级时顺手修掉的真 bug（E2E 首跑即拦下）
 

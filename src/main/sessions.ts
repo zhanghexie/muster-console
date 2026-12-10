@@ -6,9 +6,6 @@ import {
   archiveAffectedSessions, NativeSessionHistoryError, sessionMayInterrupt, type NativeSessionHistoryAction,
   type NativeSessionHistoryTarget, type SessionDeleteOptions, type SessionDeletePreview
 } from '../shared/sessionLifecycle';
-import { AUTO_MERGE_POLICY_VERSION, type AutoMergeAttempt, type WorkspaceAutoMergeSnapshot } from '../shared/workspaceAutoMerge';
-import { WorkspaceAutoMergeStore } from './git/autoMergeStore';
-import { redactSecrets } from './redactSecrets';
 import { pathKey } from './pathKey';
 import { deriveAutoSessionName } from '../shared/sessionAutoName';
 import { cliArgsForSession, effectiveCliLaunchOptions } from '../shared/cliLaunchOptions';
@@ -28,9 +25,7 @@ import type {
   TerminalRestartIntent,
   SessionPhase,
   SessionPhaseKind,
-  StructuredActivityKind,
-  GitMergeIsolateResult,
-  GitRepoIntegrateEntry
+  StructuredActivityKind
 } from '../shared/types';
 import { formatNotifyText, isShellProfileId, runtimeSurface } from '../shared/types';
 import { historicalServiceRuntime } from '../shared/retiredServiceRuntimes';
@@ -43,7 +38,6 @@ import {
   appendAcceptanceLog,
   type ReviewDecision
 } from '../shared/boardReview';
-import { shouldNotifyUserOnIntegrateFail, shouldSkipIntegrateConfirm, type IntegrateApproval } from '../shared/integrateApproval';
 import type { Store } from './store';
 import type { ConfigManager } from './config';
 import { resolveLlmConfig } from './config';
@@ -83,7 +77,6 @@ import {
 } from './git/worktreeSessionOps';
 import {
   integrateSessionWorktree,
-  WorktreeIntegrationError,
   type IntegrateWorktreeOpts,
   type SessionIntegrateCtx
 } from './git/worktreeIntegrate';
@@ -429,31 +422,6 @@ export class SessionsService {
 
   setOperationConfirmation(confirm: NonNullable<SessionsService['operationConfirmation']>): void {
     this.operationConfirmation = confirm;
-  }
-
-  private readonly autoMerge = new WorkspaceAutoMergeStore(
-    path.join(userDataStorage(app.getPath('userData')).resolve('app', 'automatic-integration'), 'settings.json'),
-    path.join(app.getPath('userData'), 'safety', 'automatic-integration.json')
-  );
-
-  private assertAutoMergeWorkspace(workspaceId: string): void {
-    if (typeof workspaceId !== 'string' || this.config.get().workspaces.filter(workspace => workspace.id === workspaceId && !workspace.rootsError).length !== 1) {
-      throw new Error(t('自动合入工作区已关闭或不可用。'));
-    }
-  }
-
-  autoMergeSnapshot(workspaceId: string): WorkspaceAutoMergeSnapshot {
-    this.assertAutoMergeWorkspace(workspaceId);
-    return this.autoMerge.snapshot(workspaceId);
-  }
-
-  setAutoMergeEnabled(workspaceId: string, enabled: boolean, revision: number): WorkspaceAutoMergeSnapshot {
-    this.assertAutoMergeWorkspace(workspaceId);
-    return this.autoMerge.setEnabled(workspaceId, enabled, revision);
-  }
-
-  onAutoMergeChanged(listener: (snapshot: WorkspaceAutoMergeSnapshot) => void): () => void {
-    return this.autoMerge.onChanged(listener);
   }
 
   private async captureIntegrationRefs(row: SessionMeta, targetOverride?: string): Promise<IntegrationRepositoryRefs[]> {
@@ -3500,108 +3468,40 @@ export class SessionsService {
   async integrateWorktree(
     sessionId: string,
     opts?: IntegrateWorktreeOpts,
-    initiatedBy: 'human' | 'agent' = 'agent',
+    initiatedBy: 'human' | 'scheduler' = 'scheduler',
     signal?: AbortSignal
-  ): Promise<{
-    merged: boolean;
-    alreadyMerged?: boolean;
-    target?: string;
-    branch?: string;
-    cleanup: 'scheduled' | 'retained';
-    approval: IntegrateApproval;
-    message: string;
-    warnings?: string[];
-    gates?: GitMergeIsolateResult['gates'];
-    /** R-18b 多仓组逐仓清单（repo='' 为主仓） */
-    repos?: GitRepoIntegrateEntry[];
-    groups?: import('../shared/types').SessionWorktreeGroupIntegrationResult[];
-  }> {
+  ): ReturnType<typeof integrateSessionWorktree> {
     const row = this.peek(sessionId);
     if (!row) throw new Error('Session not found');
-    const merge = async (options?: IntegrateWorktreeOpts) => {
-      const current = this.get(sessionId);
-      if (!current) throw new Error('Session not found');
-      if (usesTaskWorktreeLifecycle(current)) return integrateSessionWorktree(this.integrateCtx(), sessionId, options);
-      const operation = beginTaskWorktreeOperation(this.config, sessionId, 'integrate');
-      try { return await integrateSessionWorktree(this.integrateCtx(), sessionId, options); }
-      finally { operation.release(); }
-    };
-    if (initiatedBy === 'human') return merge(opts);
-
     const workspaceId = row.workspaceId ?? this.resolveWorkspaceId(row.cwd);
     const boundWorkspaceId = currentAgentWorkspaceId();
-    if (!workspaceId || (boundWorkspaceId && boundWorkspaceId !== workspaceId)) throw new Error('Integration must target the caller’s workspace');
+    if (!workspaceId || (initiatedBy === 'scheduler' && boundWorkspaceId && boundWorkspaceId !== workspaceId)) {
+      throw new Error('Integration must target the caller’s workspace');
+    }
     const ownership = taskWorktreeOwnership(row);
-    const policy = opts?.approval === 'auto' ? this.autoMerge.policy(workspaceId) : undefined;
-    const automatic = shouldSkipIntegrateConfirm('sessions.integrate', opts, policy?.enabled);
-    const approval = automatic ? 'auto' : 'required';
-    const options: IntegrateWorktreeOpts = { ...opts, approval };
-    const controller = new AbortController();
-    const operationSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    const policyChanged = () => new Error(t('自动合入设置已变化，请重新提交合入。'));
+    const workspace = this.config.get().workspaces.find(item => item.id === workspaceId);
+    const workspacePath = workspace?.path;
+    const rootsRevision = workspace?.rootsRevision;
     const assertCurrent = () => {
-      operationSignal.throwIfAborted();
-      if (this.peek(sessionId) !== row || taskWorktreeOwnership(row) !== ownership) {
+      signal?.throwIfAborted();
+      const currentWorkspace = this.config.get().workspaces.find(item => item.id === workspaceId);
+      if (!workspace || !currentWorkspace || currentWorkspace.rootsError || currentWorkspace.path !== workspacePath ||
+        currentWorkspace.rootsRevision !== rootsRevision || this.peek(sessionId) !== row || taskWorktreeOwnership(row) !== ownership) {
         throw new Error(t('合入任务已变化，请重新提交合入。'));
       }
-      if (automatic) {
-        this.assertAutoMergeWorkspace(workspaceId);
-        if (this.autoMerge.policy(workspaceId).revision !== policy?.revision) throw policyChanged();
-      }
     };
-    const unsubscribe = automatic ? this.autoMerge.onChanged(snapshot => {
-      if (snapshot.workspaceId === workspaceId && snapshot.policy.revision !== policy?.revision) controller.abort(policyChanged());
-    }) : undefined;
-    const attempt: AutoMergeAttempt | undefined = policy && {
-      id: randomUUID(), sessionId, sessionName: row.name, startedAt: Date.now(),
-      policyVersion: AUTO_MERGE_POLICY_VERSION, policyRevision: policy.revision, status: automatic ? 'pending' : 'manual', repositories: []
-    };
-    const writeAttempt = () => { if (attempt) this.autoMerge.record(workspaceId, attempt); };
-    try {
-      assertCurrent();
-      const repositories = await this.captureIntegrationRefs(row, options.targetBranch);
-      const approvedIntegration = bindApprovedIntegration({ repositories }, assertCurrent);
-      const details = repositories.map(repo => ({
-        root: repo.root, commit: repo.source, target: repo.targetRef.replace(/^refs\/heads\//, ''), targetCommit: repo.target
-      }));
-      if (attempt) attempt.repositories = details;
-      writeAttempt();
-      assertCurrent();
-      if (!automatic) {
-        const mergeOptions = JSON.stringify({
-          message: options.message, noFf: options.noFf, stashMain: options.stashMain, skipNpmInstall: options.skipNpmInstall,
-          skipTypecheck: options.skipTypecheck, onGateFail: options.onGateFail
-        }, null, 2);
-        const body = [
-          row.name, ...details.map(repo => `${repo.root}\n${repo.commit} → ${repo.target} (${repo.targetCommit})`),
-          options.confirmNote, mergeOptions !== '{}' ? mergeOptions : undefined
-        ].filter(Boolean).join('\n\n');
-        const accepted = await this.operationConfirmation?.(t('合入隔离任务'), body, operationSignal);
-        assertCurrent();
-        if (!accepted) throw new Error(t('未确认合入隔离任务。'));
-      }
-      assertCurrent();
-      const result = await merge({ ...options, approvedIntegration,
-        notifyUserOnFail: shouldNotifyUserOnIntegrateFail('sessions.integrate', { approval }) });
-      if (attempt) {
-        attempt.status = automatic ? 'merged' : 'manual-merged';
-        if (result.warnings?.length) attempt.reason = redactSecrets(result.warnings.join('\n')).slice(0, 3000);
-        try { writeAttempt(); }
-        catch (error) {
-          console.error('[auto-merge] could not persist merge outcome', error);
-          result.warnings = [...(result.warnings ?? []), t('合入已完成，无法保存自动合入记录。')];
-        }
-      }
-      return result;
-    } catch (error) {
-      if (attempt) {
-        attempt.status = error instanceof WorktreeIntegrationError && error.partial ? 'partial' : 'failed';
-        attempt.reason = redactSecrets(errorMessage(error)).slice(0, 3000);
-        try { writeAttempt(); }
-        catch (auditError) { console.error('[auto-merge] could not persist failure', auditError); }
-      }
-      throw error;
-    } finally { unsubscribe?.(); }
+    const optionsSnapshot = { ...opts };
+    assertCurrent();
+    const repositories = await this.captureIntegrationRefs(row, optionsSnapshot.targetBranch);
+    assertCurrent();
+    const approvedIntegration = bindApprovedIntegration({ repositories }, assertCurrent);
+    const options: IntegrateWorktreeOpts = { ...optionsSnapshot, initiatedBy, approvedIntegration };
+    const current = this.get(sessionId);
+    if (!current) throw new Error('Session not found');
+    if (usesTaskWorktreeLifecycle(current)) return integrateSessionWorktree(this.integrateCtx(), sessionId, options);
+    const operation = beginTaskWorktreeOperation(this.config, sessionId, 'integrate');
+    try { assertCurrent(); return await integrateSessionWorktree(this.integrateCtx(), sessionId, options); }
+    finally { operation.release(); }
   }
 
   /**

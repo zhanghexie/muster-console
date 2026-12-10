@@ -1,12 +1,13 @@
 import path from 'node:path';
 import { app, shell } from 'electron';
-import { handle, ownIpcResource } from './handle';
+import { handle } from './handle';
 import { readWaitingTips } from '../waitingTips';
 import type { AppContext } from '../context';
 import {closeMemoryCurator,refreshMemoryCurators,restoreMemoryCurators} from '../memory/curatorBindings';
 import type { Orchestrator } from '../agent/orchestrator';
 import type {
   AppConfig,
+  LlmConfig,
   SandboxInfo,
   UpdateRuntimeArgs,
   RegisterRuntimeManifestArgs,
@@ -15,7 +16,7 @@ import type {
 } from '../../shared/types';
 import { testLlmConnection } from '../agent/openaiClient';
 import { resolveLlmConfig } from '../config';
-import { primePiCatalogSnapshot, getPiCatalogForUi } from '../agent/piConfigSync';
+import { primePiCatalogSnapshot, getPiCatalogForUi, piPublicCatalogSource } from '../agent/piConfigSync';
 import { ProviderModelCatalogStore } from '../agent/providerModelCatalog';
 import type { ProviderModelCatalogRequest, ProviderModelCatalogResult } from '../../shared/providerModelCatalog';
 import { getCatalogInfo } from '../capabilities/catalog';
@@ -26,6 +27,7 @@ import { getCapabilitiesView } from '../agent/capabilitiesView';
 import { confirmRuntimeRegistration, runtimesHost } from '../capabilities/hosts/runtimes';
 import { preflightAllRuntimes, preflightRuntime } from '../runtime/preflight';
 import { invalidateRuntimeAvailability, readRuntimeAvailability } from '../runtime/availability';
+import { registerRuntimeNpmIpc } from './runtimeNpmTools';
 import {
   ensureMetaAgentScaffold,
   patchWorkspaceFile,
@@ -109,7 +111,7 @@ export function registerWorkspaceIpc(
   handle('config:waitingTips', () => readWaitingTips(app.getPath('userData'), app.isPackaged
     ? path.join(process.resourcesPath, 'waiting-tips.json')
     : path.resolve(__dirname, '../../resources/waiting-tips.json')));
-  handle('config:update', async (_e, patch: Partial<AppConfig>) => {
+  handle('config:update', async (_e, patch: Partial<AppConfig>, expectedLlm?: LlmConfig | null) => {
     const current = ctx.config.get();
     // Release channel changes go through the updater so pending installers keep their channel.
     const { workerRoutingDefault, workerRoutingByWorkspace, workerRoutingWorkspaceRevisions, updateChannel: _updateChannel, ...ordinaryPatch } = patch;
@@ -136,6 +138,10 @@ export function registerWorkspaceIpc(
     // Persisting them must not dispose a session that is still executing a turn.
     const sessionConfig = (value: AppConfig) => JSON.stringify({ ...value, llm: undefined, openai: undefined });
     const previousSessionConfig = sessionConfig(current);
+    if (patch.llm !== undefined && expectedLlm !== undefined &&
+        JSON.stringify(expectedLlm) !== JSON.stringify(ctx.config.get().llm ?? null)) {
+      throw new Error(t('模型配置已更新。请重新读取后再编辑。'));
+    }
     const next = ctx.config.update(patch);
     if(patch.memoryConsolidation!==undefined)await refreshMemoryCurators(ctx);
     if (['llm', 'openai', 'cursor', 'claude', 'defaultRuntime', 'disabledAcpAgents'].some(key => Object.prototype.hasOwnProperty.call(patch, key))) {
@@ -181,6 +187,11 @@ export function registerWorkspaceIpc(
     try {
       if (!provider || typeof provider.id !== 'string' || typeof provider.baseUrl !== 'string' || typeof provider.apiKey !== 'string'
         || (provider.api !== undefined && typeof provider.api !== 'string')) throw new Error(t('模型目录请求无效'));
+      if (refresh === true) {
+        await primePiCatalogSnapshot();
+        const source = piPublicCatalogSource(provider);
+        if (source) void ctx.coreReasoningCatalog?.refreshPiProvider(source.providerId, source.generatedAt, AbortSignal.timeout(7500));
+      }
       const snapshot = refresh === true ? await providerCatalogs.refresh(provider) : providerCatalogs.read(provider);
       if (refresh === true && snapshot) {
         try { ctx.coreReasoningCatalog?.rememberProviderEfforts(provider, snapshot.models); }
@@ -193,6 +204,7 @@ export function registerWorkspaceIpc(
   handle('capabilities:get', () => getCapabilitiesView(ctx));
 
   // ---------- Agent Runtime 注册表（与 Catalog runtimes.* 同一 RuntimeHost）----------
+  registerRuntimeNpmIpc(ctx);
   handle('runtimes:list', () => ctx.runtimes.list());
   handle('runtimes:register', async (_e, raw: RegisterRuntimeManifestArgs) => {
     try {
@@ -341,13 +353,6 @@ export function registerWorkspaceIpc(
   }));
   handle('workspaces:getWorktreePreparation', (_e, workspaceId: string) => readWorktreePreparation(ctx.config.get(), workspaceId));
   handle('workspaces:saveWorktreePreparation', (_e, input: import('../../shared/worktreePreparation').WorktreePreparationUpdate) => saveWorktreePreparation(ctx.config.get(), input));
-  handle('workspaces:getAutoMerge', (_e, workspaceId: string) => ctx.sessions.autoMergeSnapshot(workspaceId));
-  handle('workspaces:setAutoMerge', (event, workspaceId: string, enabled: boolean, revision: number) => {
-    const owner = ctx.getWindow()?.webContents;
-    if (!owner || owner !== event?.sender || event.senderFrame !== owner.mainFrame) throw new Error('Auto-merge consent requires the desktop workbench');
-    return ctx.sessions.setAutoMergeEnabled(workspaceId, enabled, revision);
-  });
-  ownIpcResource(ctx.sessions.onAutoMergeChanged(snapshot => ctx.getWindow()?.webContents.send('workspace:autoMergeChanged', snapshot)));
   handle('workspaces:pickDir', async (_e, multiple?: boolean) => ctx.workspaces.pickDirectory(multiple === true));
   handle('workspaces:open', async (_e, arg?: string | WorkspaceOpenOptions) => {
     if (openingWorkspace || closingWorkspaces.size) return { ok: false, message: 'Workspace transition is pending' };

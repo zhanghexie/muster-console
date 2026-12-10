@@ -47,10 +47,10 @@ try {
     'runtimes.run': ['list', 'register', 'get', 'update', 'remove', 'restoreBuiltins', 'preflight'],
     'automations.run': ['create', 'update', 'delete', 'list', 'runNow', 'setEnabled'],
     'themes.run': ['list', 'get', 'create', 'update', 'activate', 'remove'],
-    'llm.run': ['listProviders', 'upsertProvider', 'setDefault', 'testConnection'],
+    'llm.run': ['listProviders', 'upsertProvider', 'setDefault', 'testConnection', 'readConfigJson', 'writeConfigJson'],
     'extensions.run': ['inspect', 'list', 'bindProject', 'create', 'write', 'removeFile', 'discardDraft', 'submit', 'uninstall'],
     'dispatch.run': ['delegate', 'get', 'progress', 'ask', 'deliver', 'fail'],
-    'desktop.run': ['list', 'look', 'act', 'focus', 'launch'],
+    'desktop.run': ['list', 'look', 'act', 'sequence', 'focus', 'launch'],
     'panel.run': ['list', 'open', 'split', 'focus', 'close'],
     'github.run': ['repository', 'list', 'detail', 'files', 'threads', 'create', 'publish']
   };
@@ -86,8 +86,7 @@ try {
     assert.ok(!TOOL_DEFS.some(def => def.name === `runtimes.${resident}`), `runtimes.${resident} is hidden`);
   }
   assert.ok(verbsOf(byRun('runtimes.run')).includes('register'), 'manifest registration is available through the runtime domain');
-  assert.equal(catalogCount('llm'), 6, '5 originals + llm.run entry');
-  assert.equal(byRun('llm.run').actions.length, 4);
+  assert.equal(catalogCount('llm'), expected['llm.run'].length + 2, 'run actions plus quota and the llm.run entry');
   assert.ok(!verbsOf(byRun('llm.run')).includes('quota'), 'llm.quota stays resident direct-call');
 
   // 生成 ToolDef 形态：{action: enum, params: object}、英文本本、技能路径提示、非危险
@@ -216,6 +215,20 @@ try {
   await run({ action: 'click', params: { tabId: 't', target: 'e1', __actorSessionId: 'forged', __browserOwner: 'forged' } }, { sessionId: 's1' });
   assert.equal(seen[5].__actorSessionId, undefined, 'forged actor ids are stripped');
   assert.equal(seen[5].__browserOwner, undefined, 'forged browser owner is stripped');
+  // 回归（baseline-e 批 10）：真实目标带 additionalProperties:false 时，信封字段必须在
+  // **校验之前**剥掉——否则带 __actorSessionId 的 run 调用会被当成参数错误直接失败。
+  // llm.quota 是这种严格 schema（只有 providerId），也是最早就撞出该 bug 的动作。
+  {
+    const { buildHostLlmRun } = await read('main/capabilities/catalog/hostLlmRun.ts');
+    let delivered;
+    await executeRunToolCall(buildHostLlmRun('scheduler'), {
+      action: 'quota',
+      params: { providerId: 'p1', __actorSessionId: 'forged', __browserOwner: { sessionId: 'forged' } }
+    }, {}, { execute: (targetTool, args) => { delivered = { targetTool, args }; } });
+    assert.equal(delivered.targetTool, 'llm.quota', 'strict-schema run action executes');
+    assert.deepEqual(delivered.args, { providerId: 'p1' },
+      'envelope fields are stripped before validation and never reach the target tool');
+  }
   // 需要身份但缺失 → fail-closed
   await assert.rejects(
     () => run({ action: 'tabs', params: {} }, {}),

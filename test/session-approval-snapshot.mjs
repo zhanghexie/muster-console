@@ -14,29 +14,27 @@ try {
   const { sessionWorktreeGroups } = await load('shared/sessionWorktrees.ts');
   const { taskWorktreeOwnership } = await load('main/git/worktreeTaskOperation.ts');
   const { pathKey } = await load('main/pathKey.ts');
-  const { shouldSkipIntegrateConfirm } = await load('shared/integrateApproval.ts');
   let agentWorkspaceId = 'ws', merged = 0, deleted = 0, mergedOptions;
   const Gate = compileApprovalMethods('src/main/sessions.ts', 'SessionsService', [
     'captureIntegrationRefs', 'integrateWorktree', 'deletePermanently', 'deleteSessions', 'buildDeletePreview', 'assertArchiveAllowed', 'isExecuting'
   ], {
-    path, pathKey, sessionSubtreePostOrder, sessionWorktreeGroups, taskWorktreeOwnership, shouldSkipIntegrateConfirm,
+    path, pathKey, sessionSubtreePostOrder, sessionWorktreeGroups, taskWorktreeOwnership,
     currentAgentWorkspaceId: () => agentWorkspaceId,
     resolveDefaultBranch: async () => 'main',
     integrateSessionWorktree: async (_ctx, _id, options) => { options.approvedIntegration?.assertCurrent(); merged++; mergedOptions = options; return { merged: true }; },
     assertTaskWorktreeOperationIdle() {}, assertSingleWorktreeGroup() {},
-    cleanupSessionWorktreeOnClose: async () => true, clearSessionWorktreeMetadata() {},
-    WorktreeIntegrationError: class extends Error {}
+    cleanupSessionWorktreeOnClose: async () => true, clearSessionWorktreeMetadata() {}
   });
   const gate = new Gate();
-  let row, opts, refs;
+  let row, opts, refs, beforeRefsReturn;
   const reset = () => {
-    agentWorkspaceId = 'ws';
+    agentWorkspaceId = 'ws'; beforeRefsReturn = undefined;
     row = { id: 'task', name: 'Task', type: 'terminal', workspaceId: 'ws', cwd: '/source', archived: true,
       worktreePath: '/task', worktreeSource: { mainRepo: '/source', commonDir: '/source/.git' },
       worktreeBranch: 'feature', worktreeBaseBranch: 'main' };
     opts = { targetBranch: 'main', stashMain: true };
     refs = [];
-    Object.assign(gate, { sessions: [row], config: {}, get: id => gate.sessions.find(item => item.id === id),
+    Object.assign(gate, { sessions: [row], config: { get: () => ({ workspaces: [{ id: 'ws', path: '/source' }] }) }, get: id => gate.sessions.find(item => item.id === id),
       peek: id => gate.sessions.find(item => item.id === id), resolveWorkspaceId: () => 'ws', integrateCtx: () => ({}),
       close: () => { deleted++; }, markArchived: target => { target.archived = true; }, broadcast() {},
       releaseTaskWorktreeSession: async () => {}, worktreeReferencedByOtherSession: () => false, worktreeCtx: () => ({}),
@@ -44,12 +42,12 @@ try {
       operationConfirmation: async () => true,
       git: { integrationRefs: async (root, main, branch, target) => {
         const result = { root, sourceRef: `refs/heads/${branch}`, targetRef: `refs/heads/${target}`, source: 'candidate', target: 'target', head: 'candidate' };
-        refs.push({ main, ...result }); return result;
+        refs.push({ main, ...result }); beforeRefsReturn?.(); return result;
       } }
     });
   };
   reset();
-  gate.operationConfirmation = async () => { Object.assign(row, { phase: { value: 'done' }, summary: 'delivered', lastUsedAt: 3 }); return true; };
+  beforeRefsReturn = () => { Object.assign(row, { phase: { value: 'done' }, summary: 'delivered', lastUsedAt: 3 }); };
   await gate.integrateWorktree('task', opts);
   assert.equal(merged, 1, 'telemetry changes do not invalidate integration identity');
   reset(); agentWorkspaceId = 'other';
@@ -57,11 +55,11 @@ try {
   await assert.rejects(gate.deletePermanently(['task']), /caller’s workspace/);
 
   reset();
-  gate.operationConfirmation = async () => { opts.targetBranch = 'release'; opts.stashMain = false; return true; };
+  beforeRefsReturn = () => { opts.targetBranch = 'release'; opts.stashMain = false; };
   await gate.integrateWorktree('task', opts);
   assert.equal(mergedOptions.targetBranch, 'main'); assert.equal(mergedOptions.stashMain, true);
   reset();
-  gate.operationConfirmation = async () => { row.worktreeSource.mainRepo = '/other'; return true; };
+  beforeRefsReturn = () => { row.worktreeSource.mainRepo = '/other'; };
   await assert.rejects(gate.integrateWorktree('task', opts), /合入任务已变化/);
 
   reset();

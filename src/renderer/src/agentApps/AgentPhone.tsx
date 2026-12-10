@@ -37,13 +37,20 @@ function Scene({ active, route, turn, direction, fast, children }: { active: boo
   if (!presence.mounted) return null;
   return <section className="ap-scene mp-panel" {...presence.spread} data-app={route.appId ?? (route.settings ? 'settings' : 'home')} data-active={active} data-direction={direction} data-flight={moving ? 'moving' : 'idle'} data-fast={fast} aria-hidden={!active} {...(!active ? { inert: '' } : {}) as object}>{children}</section>;
 }
-export function AgentPhone({ workspaceId, workspaceName, phone, anchor, anchorReady }: { workspaceId: string; workspaceName: string; phone: ReturnType<typeof useAgentPhone>; anchor?: React.RefObject<HTMLElement | null>; anchorReady?: boolean }) {
+export function AgentPhone({ workspaceId, workspaceName, phone, anchor, anchorReady, embedded = false }: {
+  workspaceId: string;
+  workspaceName: string;
+  phone: ReturnType<typeof useAgentPhone>;
+  anchor?: React.RefObject<HTMLElement | null>;
+  anchorReady?: boolean;
+  embedded?: boolean;
+}) {
   const { t } = useTranslation();
   const phaseText = { running: t('执行中'), succeeded: t('已完成'), failed: t('失败'), cancelled: t('已取消') };
   const { controller, state, setAuto } = phone;
   const keybindings = useKeybindingsOptional();
   const presence = usePresence(state.open);
-  const position = usePhonePosition(presence.mounted, anchor, anchorReady);
+  const position = usePhonePosition(presence.mounted && !embedded, anchor, anchorReady);
   const [revision, setRevision] = useState(0), [refreshRevision, setRefreshRevision] = useState(0);
   const query = useAsyncQuery(state.open ? [workspaceId, refreshRevision] : null, () => window.api.agentApps.snapshot(workspaceId));
   const snapshot = state.open && query.data?.workspaceId === workspaceId ? query.data : undefined;
@@ -98,7 +105,10 @@ export function AgentPhone({ workspaceId, workspaceName, phone, anchor, anchorRe
     </>;
   };
   if (!presence.mounted) return null;
-  return createPortal(<aside className="agent-phone-panel mp-panel" data-overlay-root style={position} {...presence.spread} role="region" aria-label={t('{{name}}的手机', { name: workspaceName })} aria-hidden={!state.open} {...(!state.open ? { inert: '' } : {}) as object} onKeyDown={e => { if (!keybindings && e.key === 'Escape' && !e.nativeEvent.isComposing) { e.stopPropagation(); controller.close(); } }}>
+  const panel = <aside className={`agent-phone-panel mp-panel${embedded ? ' is-embedded' : ''}`}
+    data-overlay-root style={embedded ? undefined : position} {...presence.spread} role="region"
+    aria-label={t('{{name}}的手机', { name: workspaceName })} aria-hidden={!state.open} {...(!state.open ? { inert: '' } : {}) as object}
+    onKeyDown={e => { if (!keybindings && e.key === 'Escape' && !e.nativeEvent.isComposing) { e.stopPropagation(); controller.close(); } }}>
     <div className="ap-device">
       <img className="ap-frame" src={lumiaFrame} alt={t('黄色 Lumia 930')} draggable={false}/>
       <div className="ap-screen" onFocusCapture={e => { if (e.target.matches('input,textarea,select,[contenteditable="true"]')) controller.interact(true); }} onBlurCapture={e => { if (!(e.relatedTarget instanceof Element) || !e.relatedTarget.matches('input,textarea,select,[contenteditable="true"]')) controller.interact(false); }}>
@@ -110,5 +120,6 @@ export function AgentPhone({ workspaceId, workspaceName, phone, anchor, anchorRe
       {/* The frame image supplies the three symbols; buttons are transparent hit areas. */}
       <nav className="ap-hardware" aria-label={t('手机导航')}><button type="button" aria-label={t('返回')} onClick={back}/><button type="button" aria-label={t('手机主页')} onClick={() => navigate({})}/><button type="button" aria-label={t('手机搜索')} onClick={() => { controller.interact(true); setSearchOpen(true); requestAnimationFrame(() => searchInput.current?.focus()); }}/></nav>
     </div>
-  </aside>, document.body);
+  </aside>;
+  return embedded ? panel : createPortal(panel, document.body);
 }

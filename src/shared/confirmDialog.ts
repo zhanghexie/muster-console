@@ -241,17 +241,6 @@ export function buildDangerousConfirmSummary(opts: {
   const unique = dedupeSnapshots(found.map((x) => x.session));
 
 
-  if (toolName === 'sessions.integrate') {
-    const target =
-      typeof args.target === 'string' && args.target.trim() ? args.target.trim() : 'main';
-    const s = unique[0];
-    const head = s?.name?.trim()
-      ? t('把「{{name}}」合入 {{target}}', { name: s.name.trim(), target })
-      : catalogSummary?.trim() || integrateConfirmSummary(args);
-    const ctx = s ? formatConfirmSessionContext(s).split('\n').slice(1).join('\n') : '';
-    return ctx ? `${head}\n${ctx}` : head;
-  }
-
   if ((toolName === 'sessions.review' || toolName === 'host.sessions.review') && args.decision === 'processed' && Array.isArray(args.sessionIds)) {
     const lines = [t('批量标记 {{n}} 个会话已处理：归档并清除维度门，不合入', { n: args.sessionIds.length })];
     for (const item of opts.sessions ?? []) lines.push(item.session ? formatConfirmSessionContext(item.session) : t('未找到会话 {{id}}', { id: item.ref }));
@@ -299,15 +288,6 @@ export function firstSentence(text: string): string {
   const m = s.match(/^[\s\S]+?[。.!！？?\n]/);
   const line = (m ? m[0] : s).trim();
   return line.length > 160 ? `${line.slice(0, 157)}…` : line;
-}
-
-export function integrateConfirmSummary(args: Record<string, unknown>): string {
-  const target =
-    typeof args.target === 'string' && args.target.trim() ? args.target.trim() : 'main';
-  const id = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
-  return id
-    ? t('把会话 {{id}} 合入 {{target}}', { id, target })
-    : t('合入到 {{target}}', { target });
 }
 
 function reviewSessionTitle(args: Record<string, unknown>, session?: ConfirmSessionSnapshot): string {

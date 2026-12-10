@@ -1,7 +1,6 @@
-/** sessions 组·验收编排与跨会话协作（review…integrate）（catalog 拆分：数据自原 catalog.ts 原样搬移，勿在此改动行为） */
+/** sessions 组的验收与跨会话协作能力 */
 import type { ToolDef } from './types';
 import { sessionIdProp } from './types';
-import { integrateConfirmSummary, reviewConfirmSummary } from '../../../shared/confirmDialog';
 import { ESCALATE_BUDGET_LIMIT } from '../../../shared/escalateBudget';
 import { SESSION_PHASE_GUIDANCE, SESSION_PHASE_LABELS } from '../../../shared/workerGuidance';
 import { MODEL_STATUS_PHASES } from '../../../shared/setStatus';
@@ -11,9 +10,8 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.review',
     summary: "Accept, send back, defer or process",
     description:
-      "Review acceptance. passed integrates isolated worktrees with confirmation. processed clears dimension gates. Send back red gates first. Override only a verified false positive. Overrides are recorded.",
+      "Review delivery. For isolated worktrees, passed merges under the task workspace scheduler. processed clears dimension gates. A red dimension gate blocks passed: send back first; override only a verified false positive. Overrides are recorded.",
     dangerous: true,
-    confirmSummary: (args) => reviewConfirmSummary(args),
     parameters: {
       type: 'object',
       properties: {
@@ -21,13 +19,13 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
         decision: {
           type: 'string',
           enum: ['passed', 'rejected', 'deferred', 'processed'],
-          description: "passed=merge isolated tree, else complete+archive; rejected=mail send-back note; deferred=park in needs-you list; processed=complete+archive without merging."
+          description: "passed=merge isolated tree, else complete+archive; rejected=mail send-back; deferred=park in needs-you; processed=complete+archive, no merge."
         },
         note: { type: 'string', description: "Send-back body or review note." },
         skipDimensionGate: {
           type: 'boolean',
           description:
-            "For passed only: override a red gate ONLY for a verified false positive; recorded in acceptance history."
+            "For passed only: override a red gate ONLY for a verified false positive; recorded in history."
         }
       },
       required: ['sessionId', 'decision']
@@ -37,7 +35,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.setStatus',
     summary: "Report phase or update status capsule",
     description:
-      `${SESSION_PHASE_GUIDANCE} Supply phase or note. Omit sessionId for your own session. Budget: ${ESCALATE_BUDGET_LIMIT} attention notifications per session. If refused, do not retry.`,
+      `${SESSION_PHASE_GUIDANCE} Supply phase or note. Omit sessionId for your own session. Budget: ${ESCALATE_BUDGET_LIMIT} attention notifications per session. If refused, don't retry.`,
     dangerous: false,
     parameters: {
       type: 'object',
@@ -60,12 +58,12 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
           type: 'string',
           maxLength: 10,
           description:
-            "Choose any status text up to 10 Unicode characters; no preset vocabulary. Does not change phase; defaults by phase. Longer text is rejected."
+            "Any text up to 10 characters; no preset vocabulary. Does not change phase; defaults by phase. Longer text is rejected."
         },
         reason: {
           type: 'string',
           description:
-            "Required for needs_you within 60s of turn start. For a blocker, give one focused question with attempts/blocker/evidence."
+            "Required for needs_you within 60s of turn start; for a blocker give one focused question (attempts/blocker/evidence)."
         },
         kind: {
           type: 'string',
@@ -115,7 +113,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
     name: 'sessions.requestIntegrate',
     schedulerHidden: true,
     description:
-      'Sends the scheduler a request to review and integrate the committed isolated task tree. Use when the delivery is ready and any explicit task acceptance conditions are met. The scheduler requests approval=auto and the host enforces the workspace policy.',
+      'Ask the scheduler to evaluate and merge the committed isolated task tree once the delivery meets the task acceptance conditions.',
     dangerous: false,
     parameters: {
       type: 'object',
@@ -188,21 +186,19 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
   {
     name: 'sessions.integrate',
     description:
-      "Integrate committed isolated worktrees into their target branches. Dirty trees and overlapping changes block. Post-merge npm/typecheck gates apply. Multi-repo: any preflight conflict rejects all. Execution can partially succeed.",
+      "Merge a verified, committed isolated task tree into its target branch. Only its workspace scheduler can call this. Dirty task trees and overlapping target changes block. Post-merge npm/typecheck gates apply. Multi-repo preflight conflicts block all repositories; execution failures may leave partial results.",
     dangerous: true,
-    confirmAction: '合入',
-    confirmSummary: (args) => integrateConfirmSummary(args),
     parameters: {
       type: 'object',
       properties: {
         ...sessionIdProp,
         target: {
           type: 'string',
-          description: "Default: each repo's recorded base; legacy fallback origin/HEAD or main/master. Explicit branch applies to all repos; missing in any rejects all."
+          description: "Default: each repo's recorded base (legacy: origin/HEAD or main/master). Explicit branch applies to all repos; missing in any rejects all."
         },
         message: {
           type: 'string',
-          description: "Merge commit message; default Git text, or host-generated with noFf."
+          description: "Merge commit message; default Git text (host text with noFf)."
         },
         noFf: {
           type: 'boolean',
@@ -211,7 +207,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
         stashMain: {
           type: 'boolean',
           description:
-            "Default false. Stash only overlapping main-repo files, then pop after merge. Not forwarded by sessions.review."
+            "Default false: stash overlapping main-repo files, then pop after merge. Not forwarded by sessions.review."
         },
         skipNpmInstall: {
           type: 'boolean',
@@ -226,12 +222,7 @@ export const SESSIONS_OPS_TOOL_DEFS: ToolDef[] = [
           enum: ['warn', 'abort'],
           description: "Verification failure: warn (default) keeps merge; abort rolls it back."
         },
-        approval: {
-          type: 'string',
-          enum: ['auto', 'required'],
-          description:
-            "required (default) asks for confirmation. Use auto for ready deliveries. With workspace automatic integration off, auto asks for confirmation."
-        }
+        note: { type: 'string', description: "Optional acceptance note to record with the merge." }
       }
     }
   },

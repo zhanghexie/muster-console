@@ -6,6 +6,8 @@ export interface SessionUpdateInput {
   archived?: boolean;
   orchestrated?: boolean;
   model?: { providerId: string; modelId: string } | null;
+  /** Model-facing replacement for `model: null`: true clears the override. */
+  clearModel?: boolean;
   thinking?: 'off' | 'low' | 'medium' | 'high' | 'max' | null;
 }
 export type SessionUpdateOperation =
@@ -23,9 +25,9 @@ export function planSessionUpdate(
   target: { id: string; parentSessionId?: string }
 ): SessionUpdateOperation[] {
   if (!input || !target?.id || input.sessionId !== target.id) throw new Error('Invalid session update target');
-  const allowed = new Set(['sessionId', 'name', 'pinned', 'archived', 'orchestrated', 'model', 'thinking']);
+  const allowed = new Set(['sessionId', 'name', 'pinned', 'archived', 'orchestrated', 'model', 'clearModel', 'thinking']);
   if (Object.keys(input).some(key => !allowed.has(key))) throw new Error('Unknown session update field');
-  const keys = Object.keys(input).filter(key => key !== 'sessionId');
+  const keys = Object.keys(input).filter(key => key !== 'sessionId' && !(key === 'clearModel' && input.clearModel === false));
   if (!keys.length) throw new Error('At least one session update field is required');
   if (input.name !== undefined && (typeof input.name !== 'string' || !input.name.trim())) throw new Error('name must be non-empty');
   for (const field of ['pinned', 'archived', 'orchestrated'] as const) {
@@ -36,12 +38,15 @@ export function planSessionUpdate(
        Object.keys(input.model).some(key => key !== 'providerId' && key !== 'modelId') ||
        typeof input.model.providerId !== 'string' || typeof input.model.modelId !== 'string' ||
        !input.model.providerId.trim() || !input.model.modelId.trim())) throw new Error('model requires providerId and modelId, or null');
+  if (input.clearModel !== undefined && typeof input.clearModel !== 'boolean') throw new Error('clearModel must be a boolean');
+  if (input.clearModel === true && input.model !== undefined) throw new Error('model and clearModel cannot be combined');
   if (input.thinking !== undefined && input.thinking !== null &&
       !['off', 'low', 'medium', 'high', 'max'].includes(input.thinking)) throw new Error('Invalid thinking level');
   if (caller.kind === 'worker') {
     if (input.name !== undefined && target.id !== caller.sessionId) throw new Error('Worker can rename only its own session');
     if (input.archived !== undefined && target.parentSessionId !== caller.sessionId) throw new Error('Worker can archive only its direct child');
-    if (input.pinned !== undefined || input.orchestrated !== undefined || input.model !== undefined || input.thinking !== undefined) {
+    if (input.pinned !== undefined || input.orchestrated !== undefined || input.model !== undefined ||
+        input.clearModel === true || input.thinking !== undefined) {
       throw new Error('This update field is available only to the scheduler');
     }
   }
@@ -51,6 +56,7 @@ export function planSessionUpdate(
   if (input.pinned !== undefined) operations.push({ tool: 'sessions.setPinned', args: { sessionId: id, pinned: input.pinned } });
   if (input.orchestrated !== undefined) operations.push({ tool: 'sessions.setOrchestrated', args: { sessionId: id, orchestrated: input.orchestrated } });
   if (input.model !== undefined) operations.push({ tool: 'sessions.setModel', args: { sessionId: id, ...(input.model ?? {}) } });
+  else if (input.clearModel === true) operations.push({ tool: 'sessions.setModel', args: { sessionId: id } });
   if (input.thinking !== undefined) operations.push({ tool: 'sessions.setThinking', args: { sessionId: id, level: input.thinking } });
   // Archiving can stop the target. Always do it after the other requested updates.
   if (input.archived !== undefined) operations.push({ tool: 'sessions.setArchived', args: { sessionIds: [id], archived: input.archived,

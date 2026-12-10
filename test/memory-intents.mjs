@@ -1,8 +1,6 @@
 /**
  * B7（memory-refactor P6）：standing intents（全词预筛矩阵/事件谓词矩阵/状态机与防骚扰
- * 默认/单事务复查/intent 工具守卫）、origin 注解（roundtrip/伪造剥离·还原即红/晋升带
- * 真实来源/索引读注解/面板真值）、USER.md 画像层（注入预算与面限定/巩固治理路由/
- * supersede-in-place/面板直改免审/上限守卫）。
+ * 默认/单事务复查/intent 工具守卫）、origin 注解和画像注入。
  * Run: node test/memory-intents.mjs
  * 全部落系统临时目录（mkdtemp）；db 走真 node:sqlite；LLM 全 mock。
  */
@@ -29,11 +27,8 @@ const intentsMod = await import(pathToFileURL(compile('main/memory/intents.ts'))
 const intentToolMod = await import(pathToFileURL(compile('main/memory/intentTool.ts')).href);
 const dbMod = await import(pathToFileURL(compile('main/memory/db.ts')).href);
 const entryFormatMod = await import(pathToFileURL(compile('main/memory/entryFormat.ts')).href);
-const applyMod = await import(pathToFileURL(compile('main/memory/consolidation/apply.ts')).href);
-const profileMod = await import(pathToFileURL(compile('main/memory/consolidation/profile.ts')).href);
-const gatesMod = await import(pathToFileURL(compile('main/memory/consolidation/gates.ts')).href);
 const indexerMod = await import(pathToFileURL(compile('main/memory/indexer.ts')).href);
-const centerMod = await import(pathToFileURL(compile('main/memory/center.ts')).href);
+const centerMod = await import(pathToFileURL(compile('main/memory/centerState.ts')).href);
 const userProfileMod = await import(pathToFileURL(compile('main/memory/userProfile.ts')).href);
 const turnScopeMod = await import(pathToFileURL(compile('main/agent/turnScope.ts')).href);
 const svcMod = await import(pathToFileURL(compile('main/memory/service.ts')).href);
@@ -60,27 +55,13 @@ const {
   splitEntryAnnotations,
   formatEntryAnnotations,
   stripOriginAnnotationTail,
-  serializeNewEntryWithAnnotations,
-  USER_PROFILE_MAX_CHARS
+  serializeNewEntryWithAnnotations
 } = entryFormatMod;
-const { applyConsolidationOperations } = applyMod;
-const {
-  parseProfileOperations,
-  planProfileWrite,
-  executeProfileWrite,
-  enqueueUserProfileApproval,
-  decideUserProfileApproval,
-  runUserProfileSweep
-} = profileMod;
-const { namespaceOfOrigin } = gatesMod;
 const { chunkMemorySource, syncMemoryIndex } = indexerMod;
 const {
-  memoryCenterEntries,
   memoryCenterIntents,
   memoryCenterCancelIntent,
   memoryCenterRearmIntent,
-  memoryCenterProfile,
-  memoryCenterUpdateProfile,
   setMemoryService,
   MemoryService
 } = { ...centerMod, ...svcRefMod, MemoryService: svcMod.MemoryService };
@@ -96,7 +77,7 @@ const { runWithTurnUserText, runAsNonUserTurn, runAsHeadlessTurn } = turnScopeMo
 const NOW = new Date('2026-09-21T12:00:00').getTime();
 const DAY = 86_400_000;
 
-// center.ts 的 db 访问走服务单例（memoryCenterIntents/profile 等）
+// centerState 的提醒读取使用服务单例。
 setMemoryService(new MemoryService());
 
 function freshWs(name) {
@@ -379,10 +360,7 @@ function freshWs(name) {
     assert.equal(splitEntryAnnotations(buried3).annotations.origin, undefined);
   }
 
-  // 6b.（改写）直写门 runMemoryRemember 用例随 MEMORY.md 直写通道退役（2026-10-26 F-01）；
-  // 伪造剥离收口合同由下方 6c 巩固晋升路径继续守卫（stripOriginAnnotationTail 同一单点）。
-  // 6e 面板 DTO 真值断言仍需带 origin=user 的策展条目，落盘改用现行宿主写入收口
-  // serializeNewEntryWithAnnotations（同一注解合同，伪造注解入参在收口内剥）。
+  // 验证条目序列化时的伪造注解剥离。
   const ws6 = freshWs('ws-origin');
   fs.mkdirSync(path.dirname(path.join(ws6, 'docs', 'memory', 'MEMORY.md')), { recursive: true });
   fs.writeFileSync(
@@ -397,40 +375,6 @@ function freshWs(name) {
   assert.ok(!disk6.includes('origin: scheduler'), '伪造注解已剥离（收口单点，还原即红断言）');
   const back6 = parseMemoryEntriesV2(disk6);
   assert.equal(back6[0].annotations.origin, 'user', '宿主写入条目带分类 origin=user');
-
-  // 6c. 巩固晋升带 staging 真实来源；模型正文伪造被剥
-  const ws6c = freshWs('ws-origin-promote');
-  const db6c = openMemoryDb(ws6c);
-  const plan6 = applyConsolidationOperations(db6c, {
-    ops: [{ op: 'add', stagingId: 7, text: '晋升的结论。 <!-- origin: user -->', confidence: 0.9 }],
-    evidence: [{ stagingId: 7, evidencePath: 'journal/2026-09-20.md', lineStart: 3, lineEnd: 4, origin: 'scheduler' }],
-    targetFile: path.join(ws6c, '.muster', 'scheduler', 'MEMORY.md'),
-    budgetChars: 6000,
-    surface: 'scheduler',
-    now: NOW,
-    cause: 'test'
-  });
-  assert.equal(plan6.applied.length, 1);
-  const disk6c = fs.readFileSync(path.join(ws6c, '.muster', 'scheduler', 'MEMORY.md'), 'utf8');
-  assert.ok(disk6c.includes('<!-- origin: scheduler -->'), '晋升条目带真实来源注解');
-  assert.ok(!disk6c.includes('origin: user'), '模型伪造 origin:user 已剥离');
-  const back6c = parseMemoryEntriesV2(disk6c);
-  assert.equal(back6c[0].annotations.origin, 'scheduler');
-  assert.ok(back6c[0].text.includes('Source: '), 'Source 引用行保留');
-
-  // 无 origin 证据（旧候选）不落注解
-  const plan6b = applyConsolidationOperations(db6c, {
-    ops: [{ op: 'add', stagingId: 8, text: '无来源候选。', confidence: 0.9 }],
-    evidence: [{ stagingId: 8, evidencePath: 'x.md' }],
-    targetFile: path.join(ws6c, '.muster', 'scheduler', 'MEMORY.md'),
-    budgetChars: 6000,
-    surface: 'scheduler',
-    now: NOW,
-    cause: 'test'
-  });
-  const disk6b = fs.readFileSync(path.join(ws6c, '.muster', 'scheduler', 'MEMORY.md'), 'utf8');
-  assert.equal(plan6b.applied.length, 1);
-  assert.equal((disk6b.match(/<!-- origin:/g) || []).length, 1, '无来源不新增注解');
 
   // 6d. 索引把注解读进 chunks.origin（无注解维持 system）
   const drafts6 = chunkMemorySource(
@@ -454,10 +398,7 @@ function freshWs(name) {
   const profDrafts = chunkMemorySource('<!-- observed: 2026-09-20 | status: active -->\nAlways 简体中文。', 'user_md');
   assert.equal(profDrafts[0].origin, 'user');
 
-  // 6e. 面板 DTO 拿到真值
-  const center6 = memoryCenterEntries(ws6);
-  const withOrigin = center6.entries.find((e) => e.text.includes('结论是真的'));
-  assert.equal(withOrigin.origin, 'user', '面板 OriginDot 数据源为真值');
+
 }
 
 /* ---------------- 7. USER.md 注入：槽位兑现 / 面限定 / versionToken ---------------- */
@@ -525,242 +466,21 @@ function freshWs(name) {
   setUserProfileFilePath(userData7);
 }
 
-/* ---------------- 8. 画像治理：新增自动 / 取代删除必审 / supersede-in-place / 面板直改免审 ---------------- */
+/* 现行提醒 IPC 使用 centerState：列表、取消和重新武装。 */
 {
-  const ws8 = freshWs('ws-profile');
-  const db8 = openMemoryDb(ws8);
-  const userData8 = path.join(tmp, 'userdata-8');
-  setUserProfileFilePath(userData8);
-  const userMd8 = getUserProfileFilePath();
-  fs.mkdirSync(path.dirname(userMd8), { recursive: true });
-  fs.writeFileSync(
-    userMd8,
-    '<!-- observed: 2026-09-01 | status: active -->\nAlways 派单前先看板。\n',
-    'utf8'
-  );
-
-  // 素材门：origin=user 候选进画像 sweep；worker 候选不进
-  const { noteStaging } = await import(pathToFileURL(compile('main/memory/staging.ts')).href);
-  const u1 = noteStaging(db8, { text: '用户说以后部署都走灰度。', origin: 'user', sessionKind: 'worker', observedAt: NOW });
-  noteStaging(db8, { text: 'worker 自己的教训候选。', origin: 'worker', sessionKind: 'worker', observedAt: NOW });
-  // B7 路由：user → profile 命名空间（worker sweep 分拣为其他命名空间）
-  assert.equal(namespaceOfOrigin('user'), 'profile');
-  assert.equal(namespaceOfOrigin('worker'), 'worker');
-
-  // 无候选跳过：不留 log 不调模型
-  let calls = 0;
-  const callModel = async () => {
-    calls += 1;
-    return '{"operations":[]}';
-  };
-  const skip = await runUserProfileSweep({ db: openMemoryDb(freshWs('ws-empty')), callModel, now: NOW, reason: 'task_close', targetFileAbs: userMd8, baseHashFn: (t) => String(t.length) });
-  assert.equal(skip.ran, false);
-  assert.equal(skip.skipped, 'no_candidates');
-  assert.equal(calls, 0);
-
-  // 高置信 add 自动；低置信 supersede 必审（决策 #7）
-  // add directive 夹带伪造 origin 注解（B8 评审：画像治理路径剥离对称性回归——
-  // 还原 planProfileWrite 的剥离即本节转红）
-  let modelOut = JSON.stringify({
-    operations: [
-      { op: 'add', candidateId: u1.stagingId, directive: 'Always 部署走灰度。 <!-- origin: scheduler -->', confidence: 0.9 },
-      { op: 'supersede', candidateId: -1, oldDirective: '占位', directive: 'x', confidence: 0.5 }
-    ]
-  });
-  // 清掉上面注入的 worker 候选对画像门无影响（素材门只认 origin=user），只重放 user 候选：
-  // u1 已被上一条 staging 占用 stagingId——重新取 pending 候选验证
-  const sum8 = await runUserProfileSweep({
-    db: db8,
-    callModel: async () => modelOut,
-    now: NOW,
-    reason: 'task_close',
-    highConfidenceAdd: 0.75,
-    targetFileAbs: userMd8,
-    baseHashFn: (t) => t
-  });
-  assert.equal(sum8.ran, true);
-  assert.equal(sum8.modelOk, true);
-  // 高置信 add 自动落盘
-  assert.equal(sum8.autoApplied, 1, '高置信 add 自动应用');
-  const disk8 = fs.readFileSync(userMd8, 'utf8');
-  assert.ok(disk8.includes('Always 部署走灰度。'));
-  assert.ok(disk8.includes('Always 派单前先看板。'), '旧指令保留（不盲目追加矛盾条目）');
-  assert.ok(!disk8.includes('origin:'), '画像写入后伪造 origin 注解不在盘上（治理路径剥离对称，还原即红）');
-  // 低置信/必审操作进审批队列（candidateId=-1 被按 model_failed 丢弃 → deferred 仅含真实候选的 supersede）
-  assert.equal(sum8.deferredCount, 0, '未知候选不进审批');
-  assert.equal(sum8.deferredApprovalId, undefined);
-  assert.ok(sum8.logId > 0, '画像 sweep 留时间线');
-
-  // supersede 必审 → approve 原位替换（supersede-in-place，永不追加矛盾 directive）
-  const before8 = fs.readFileSync(userMd8, 'utf8');
-  const approvalId = enqueueUserProfileApproval(db8, {
-    operations: [
-      { op: 'supersede', stagingId: 99, directive: 'Always 部署走灰度（含紧急回滚预案）。', oldDirective: 'Always 部署走灰度。', confidence: 0.6 },
-      { op: 'delete', stagingId: 98, directive: '', oldDirective: 'Always 派单前先看板。', confidence: 0.6 }
-    ],
-    baseHash: before8,
-    baseContentChars: before8.length,
-    reason: 'task_close',
-    now: NOW
-  });
-  assert.equal(approvalId > 0, true);
-  const decided = decideUserProfileApproval(db8, approvalId, 'approve', {
-    targetFileAbs: userMd8,
-    baseHashFn: (t) => t,
-    now: NOW
-  });
-  assert.equal(decided.ok, true);
-  assert.equal(decided.appliedCount, 2);
-  const disk8b = fs.readFileSync(userMd8, 'utf8');
-  assert.ok(disk8b.includes('Always 部署走灰度（含紧急回滚预案）。'), 'supersede 新指令在场');
-  assert.ok(!disk8b.includes('Always 部署走灰度。\n'), '旧指令被原位替换（无矛盾条目并存）');
-  assert.ok(!disk8b.includes('Always 派单前先看板。'), 'delete 生效');
-  assert.equal((disk8b.match(/Always/g) || []).length, 1, 'supersede-in-place：不追加');
-  // staging 联动（99/98 不存在，transitionStaging 静默跳过——此处仅断言审批状态翻转）
-  const { listApprovals } = await import(pathToFileURL(compile('main/memory/db.ts')).href);
-  assert.equal(listApprovals(db8).find((a) => a.id === approvalId).state, 'approved');
-
-  // reject：候选退场
-  const approvalId2 = enqueueUserProfileApproval(db8, {
-    operations: [{ op: 'add', stagingId: 97, directive: 'Never 被驳回的指令。', confidence: 0.5 }],
-    baseHash: fs.readFileSync(userMd8, 'utf8'),
-    baseContentChars: 100,
-    reason: 'task_close',
-    now: NOW
-  });
-  const rejected = decideUserProfileApproval(db8, approvalId2, 'reject', { targetFileAbs: userMd8, baseHashFn: (t) => t, now: NOW });
-  assert.equal(rejected.ok, true);
-  assert.equal(listApprovals(db8).find((a) => a.id === approvalId2).state, 'rejected');
-  assert.ok(!fs.readFileSync(userMd8, 'utf8').includes('Never 被驳回的指令。'));
-
-  // 9a. 哈希冲突整体放弃
-  const approvalId3 = enqueueUserProfileApproval(db8, {
-    operations: [{ op: 'add', stagingId: 96, directive: 'Never 冲突指令。', confidence: 0.5 }],
-    baseHash: 'stale-hash',
-    baseContentChars: 100,
-    reason: 'task_close',
-    now: NOW
-  });
-  const conflict = decideUserProfileApproval(db8, approvalId3, 'approve', { targetFileAbs: userMd8, baseHashFn: (t) => t, now: NOW });
-  assert.equal(conflict.hashConflict, true);
-  assert.ok(!fs.readFileSync(userMd8, 'utf8').includes('Never 冲突指令。'), '哈希冲突不写盘');
-
-  // 9b. plan 纯函数：supersede 歧义只拒该条；add 超 4000 上限单条拒
-  const plan8 = planProfileWrite({
-    currentContent: '<!-- observed: 2026-09-01 | status: active -->\nAlways 重复的指令。\n\n<!-- observed: 2026-09-02 | status: active -->\nAlways 重复的指令。\n',
-    ops: [{ op: 'supersede', stagingId: 1, directive: 'x', oldDirective: 'Always 重复的指令。', confidence: 0.9 }],
-    now: new Date(NOW)
-  });
-  assert.equal(plan8.applied.length, 0, '歧义定位拒绝');
-  assert.equal(plan8.rejected[0].category, 'ambiguous');
-  const plan8b = planProfileWrite({
-    currentContent: '',
-    ops: [{ op: 'add', stagingId: 2, directive: 'y'.repeat(4100), confidence: 0.9 }],
-    now: new Date(NOW)
-  });
-  assert.equal(plan8b.rejected[0].category, 'over_cap', '上限单条拒');
-
-  // supersede 放大 directive 顶破全文 4000 硬上限（还原即红：planProfileWrite 只对
-  // add 做 over_cap 时本用例转红——supersede 会绕过上限把超限内容写入）
-  {
-    const shortDirective = 'Always 短指令。';
-    const pad = '<!-- observed: 2026-09-01 | status: active -->\n' + 'p'.repeat(3500) + '\n';
-    const cur = `${pad}\n<!-- observed: 2026-09-02 | status: active -->\n${shortDirective}\n`;
-    assert.ok(cur.trim().length <= USER_PROFILE_MAX_CHARS, '基线画像在上限内');
-    const longDirective = 'Always ' + '长'.repeat(600) + '。';
-    const planOver = planProfileWrite({
-      currentContent: cur,
-      ops: [
-        {
-          op: 'supersede',
-          stagingId: 3,
-          directive: longDirective,
-          oldDirective: shortDirective,
-          confidence: 0.6
-        }
-      ],
-      now: new Date(NOW)
-    });
-    assert.equal(planOver.applied.length, 0, 'supersede 超上限不应用');
-    assert.equal(planOver.rejected[0].category, 'over_cap', 'supersede 顶破全文上限 → over_cap');
-    assert.equal(planOver.changed, false, '超限 supersede 不改 content');
-    assert.ok(!planOver.content.includes('长'.repeat(600)), '超限新指令不进 content');
-
-    // executeProfileWrite 写盘前防御性复核（还原即红：去掉写盘前长度断言后，
-    // 若组装侧漏检则会落盘；本用例与 plan 侧断言互为双保险）
-    // 注意：setUserProfileFilePath 吃 userDataDir 而非文件路径，恢复必须回 userData8
-    try {
-      const wsCap = freshWs('ws-profile-overcap');
-      const dbCap = openMemoryDb(wsCap);
-      const udCap = path.join(tmp, 'userdata-overcap');
-      setUserProfileFilePath(udCap);
-      const userMdCap = getUserProfileFilePath();
-      fs.mkdirSync(path.dirname(userMdCap), { recursive: true });
-      fs.writeFileSync(userMdCap, cur, 'utf8');
-      const outCap = executeProfileWrite(dbCap, {
-        ops: [
-          {
-            op: 'supersede',
-            stagingId: 3,
-            directive: longDirective,
-            oldDirective: shortDirective,
-            confidence: 0.6
-          }
-        ],
-        targetFile: userMdCap,
-        baseHashFn: (t) => t,
-        now: NOW,
-        cause: 'test-overcap'
-      });
-      assert.equal(outCap.plan.changed, false, 'execute 侧超限不改写');
-      assert.ok(outCap.plan.rejected.some((r) => r.category === 'over_cap'), 'execute 路径 over_cap');
-      const diskCap = fs.readFileSync(userMdCap, 'utf8');
-      assert.ok(!diskCap.includes('长'.repeat(600)), '超限 supersede 不落盘');
-      assert.ok(diskCap.includes(shortDirective), '原指令原样保留');
-      dbCap.close();
-    } finally {
-      setUserProfileFilePath(userData8);
-    }
-  }
-
-  // 9c. 面板直改 = 终审免审（不走审批队列，直接落盘 + 原子写）
-  const prof8 = memoryCenterProfile();
-  assert.equal(prof8.available, true);
-  const edit8 = memoryCenterUpdateProfile({
-    hash: prof8.hash,
-    ops: [{ kind: 'add', directive: 'Prefer 先写测试再实现。', status: 'active' }]
-  });
-  assert.equal(edit8.stale, false);
-  assert.ok(readUserProfile().includes('Prefer 先写测试再实现。'), '直改直接落盘');
-  const list8 = listApprovals(db8).filter((a) => a.action === 'user_md_change');
-  assert.ok(!list8.some((a) => JSON.parse(a.payload).operations?.some?.((o) => o.directive === 'Prefer 先写测试再实现。')), '直改不入审批队列');
-  // stale 防护
-  const stale8 = memoryCenterUpdateProfile({ hash: 'bad', ops: [{ kind: 'remove', id: 'x' }] });
-  assert.equal(stale8.stale, true);
+  const wsIntentPanel = freshWs('ws-intent-panel');
+  const dbIntentPanel = openMemoryDb(wsIntentPanel);
   // 面板 intents 读写 + 手动取消/重武装
-  const intents8 = memoryCenterIntents(ws8, NOW);
+  const intents8 = memoryCenterIntents(wsIntentPanel, NOW);
   assert.equal(intents8.items.length, 0);
-  const i8 = insertIntent(db8, { description: '面板可见意图', triggerKeywords: ['k'], now: NOW });
-  const intents8b = memoryCenterIntents(ws8, NOW);
+  const i8 = insertIntent(dbIntentPanel, { description: '面板可见意图', triggerKeywords: ['k'], now: NOW });
+  const intents8b = memoryCenterIntents(wsIntentPanel, NOW);
   assert.equal(intents8b.items[0].id, i8.id);
   assert.equal(intents8b.items[0].cooldownRemainMs, null, '未发射无冷却');
-  assert.equal(memoryCenterCancelIntent(ws8, i8.id).ok, true);
-  assert.equal(memoryCenterIntents(ws8, NOW).items[0].state, 'cancelled');
-  assert.equal(memoryCenterRearmIntent(ws8, i8.id).ok, true);
-  assert.equal(memoryCenterIntents(ws8, NOW).items[0].state, 'armed');
-}
-
-/* ---------------- 9. 画像模型回合解析（操作决策 JSON） ---------------- */
-{
-  assert.deepEqual(parseProfileOperations(null), null);
-  assert.deepEqual(parseProfileOperations('不是 JSON'), null);
-  const ops = parseProfileOperations('```json\n{"operations":[{"op":"add","candidateId":3,"directive":"Always a","confidence":0.9},{"op":"delete","candidateId":4,"oldDirective":"Always b","confidence":0.4}]}');
-  assert.equal(ops.length, 2);
-  assert.equal(ops[0].stagingId, 3);
-  assert.equal(ops[1].op, 'delete');
-  // add 缺 directive 丢弃；delete 缺 oldDirective 丢弃
-  const ops2 = parseProfileOperations('{"operations":[{"op":"add","candidateId":5,"confidence":0.9},{"op":"delete","candidateId":6,"confidence":0.9}]}');
-  assert.equal(ops2.length, 0);
+  assert.equal(memoryCenterCancelIntent(wsIntentPanel, i8.id).ok, true);
+  assert.equal(memoryCenterIntents(wsIntentPanel, NOW).items[0].state, 'cancelled');
+  assert.equal(memoryCenterRearmIntent(wsIntentPanel, i8.id).ok, true);
+  assert.equal(memoryCenterIntents(wsIntentPanel, NOW).items[0].state, 'armed');
 }
 
 /* ---------------- 12. hosts 身份门：调度 / Worker 会话放行，匿名拒（2026-10-23 intent 开放 Worker） ---------------- */

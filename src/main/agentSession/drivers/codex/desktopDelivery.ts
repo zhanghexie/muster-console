@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { currentGuiExecutionTurn } from '../../../agent/agentScope';
 import type { CuaHostDeliverySlot } from '../../../desktop/cuaVisibleAction';
+import { cuaEffectKey } from '../../../desktop/cuaEffect';
 import type { CuaPersistedAction, CuaSemanticEffect } from '../../../desktop/cuaSemanticRuntime';
 import type { DesktopDeliveryLease } from '../../../desktop/desktopTurns';
 import type { VisibleIndicatorEpoch } from '../../../desktop/visibleActionCoordinator';
@@ -27,14 +28,6 @@ const calls = new AsyncLocalStorage<Call>();
 export function hasCodexDesktopDeliveryScope(): boolean { return calls.getStore() !== undefined; }
 const live = (fn: () => boolean): boolean => { try { return fn() === true; } catch { return false; } };
 
-function effectKey(value: unknown): string | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const item = value as Record<string, unknown>;
-  if (typeof item.ok !== 'boolean' || typeof item.delivery !== 'string' || typeof item.effect !== 'string' ||
-      typeof item.verification !== 'string' || (item.code !== undefined && typeof item.code !== 'string')) return undefined;
-  return JSON.stringify([item.ok, item.delivery, item.effect, item.verification, item.code ?? null]);
-}
-
 function win32EffectKey(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
@@ -55,8 +48,7 @@ function matches(result: GuiHostToolResult, candidate: Candidate): boolean {
     const body = value as Record<string, unknown>;
     if (body.outcome !== 'dispatched' || body.invocationId !== candidate.invocationId) return false;
     return candidate.kind === 'cua'
-      ? Object.keys(body).every(key => ['outcome', 'invocationId', 'ok', 'delivery', 'effect', 'verification', 'code'].includes(key)) &&
-        effectKey(body) === candidate.effect
+      ? cuaEffectKey(body, true) === candidate.effect
       : Object.keys(body).every(key => ['outcome', 'invocationId', 'value'].includes(key)) && win32EffectKey(body.value) === candidate.effect;
   } catch { return false; }
 }
@@ -90,7 +82,7 @@ export function captureCodexCuaDeliverySlot(request: Parameters<CuaPersistedActi
     captureBase(request.actor, context, request.isTargetCurrent.bind(request));
   return Object.freeze({ lease: guardedLease, indicatorEpoch, isIndicatorCurrent: indicatorCurrent, isTargetCurrent: targetCurrent,
     stageDelivery(invocationId: string, value: CuaSemanticEffect, acknowledge: Candidate['acknowledge']): void {
-      const effect = effectKey(value);
+      const effect = cuaEffectKey(value);
       if (!call.active || !current() || call.candidate || !/^[0-9a-f-]{36}$/i.test(invocationId) ||
           !effect || typeof acknowledge !== 'function') throw new Error('The Codex desktop delivery candidate is invalid');
       const globalStage = call.owner.stageGlobal(invocationId, value, guardedLease.signal, current);

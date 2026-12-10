@@ -29,6 +29,8 @@ export interface ToolDef {
     properties: Record<string, unknown>;
     additionalProperties?: boolean;
     oneOf?: Record<string, unknown>[];
+    /** Disjunctive constraint across object branches; root schemas keep type:'object'. */
+    anyOf?: Record<string, unknown>[];
     required?: string[];
   };
 }

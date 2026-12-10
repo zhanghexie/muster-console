@@ -801,8 +801,8 @@ const api = {
   config: {
     get: (): Promise<AppConfig> => ipcRenderer.invoke('config:get'),
     waitingTips: (): Promise<import('../shared/waitingTips').WaitingTipsResult> => ipcRenderer.invoke('config:waitingTips'),
-    update: (patch: Partial<AppConfig>): Promise<AppConfig> =>
-      ipcRenderer.invoke('config:update', patch),
+    update: (patch: Partial<AppConfig>, expectedLlm?: AppConfig['llm'] | null): Promise<AppConfig> =>
+      expectedLlm === undefined ? ipcRenderer.invoke('config:update', patch) : ipcRenderer.invoke('config:update', patch, expectedLlm),
     testLlm: (provider: {
       baseUrl: string;
       apiKey: string;
@@ -889,6 +889,10 @@ const api = {
     list: (): Promise<AgentRuntimeEntry[]> => ipcRenderer.invoke('runtimes:list'),
     register: (manifest: import('../shared/types').RegisterRuntimeManifestArgs): Promise<import('../shared/types').RuntimeMutationResult> => ipcRenderer.invoke('runtimes:register', manifest),
     availability: (force?: boolean): Promise<import('../shared/runtimeAvailability').RuntimeAvailabilitySnapshot> => ipcRenderer.invoke('runtimes:availability', force === true),
+    npmStatus: (id: string): Promise<import('../shared/runtimeNpmTools').RuntimeNpmSnapshot> =>
+      ipcRenderer.invoke('runtimes:npmStatus', id),
+    npmApply: (request: import('../shared/runtimeNpmTools').RuntimeNpmRequest): Promise<import('../shared/runtimeNpmTools').RuntimeNpmSnapshot> =>
+      ipcRenderer.invoke('runtimes:npmApply', request),
     get: (id: string): Promise<AgentRuntimeDetail> => ipcRenderer.invoke('runtimes:get', id),
     update: (args: UpdateRuntimeArgs): Promise<RuntimeMutationResult> =>
       ipcRenderer.invoke('runtimes:update', args),
@@ -913,8 +917,6 @@ const api = {
     replyCloseFinish: (requestId: string, payload: { ok: true } | { ok: false; error: string }) => ipcRenderer.send(`workspace:close-finish:${requestId}`, payload),
     getWorktreePreparation: (workspaceId: string): Promise<import('../shared/worktreePreparation').WorktreePreparationSnapshot> => ipcRenderer.invoke('workspaces:getWorktreePreparation', workspaceId),
     saveWorktreePreparation: (input: import('../shared/worktreePreparation').WorktreePreparationUpdate): Promise<import('../shared/worktreePreparation').WorktreePreparationSnapshot> => ipcRenderer.invoke('workspaces:saveWorktreePreparation', input),
-    getAutoMerge: (workspaceId: string): Promise<import('../shared/workspaceAutoMerge').WorkspaceAutoMergeSnapshot> => ipcRenderer.invoke('workspaces:getAutoMerge', workspaceId),
-    setAutoMerge: (workspaceId: string, enabled: boolean, revision: number): Promise<import('../shared/workspaceAutoMerge').WorkspaceAutoMergeSnapshot> => ipcRenderer.invoke('workspaces:setAutoMerge', workspaceId, enabled, revision),
     list: (): Promise<{ workspaces: WorkspaceInfo[]; activeWorkspaceId: string; recommendedRoot: string; recommendedName: string; }> =>
       ipcRenderer.invoke('workspaces:list'),
     pickDir: (multiple?: boolean): Promise<{ ok: boolean; path?: string; paths?: string[]; message?: string; }> =>

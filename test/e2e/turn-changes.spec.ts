@@ -147,7 +147,10 @@ test('轮末 Diff 经真实 IPC 展示，并发冲突只在回退时提示', asy
   `);
   let app: Awaited<ReturnType<typeof electron.launch>> | undefined;
   try {
-    buildSync({ entryPoints: [main], outfile: path.join(dir, 'main.cjs'), platform: 'node', format: 'cjs', bundle: true, external: ['electron'] });
+    // The fixture lives under the checkout, so Electron can load native and
+    // dynamically loaded package files from node_modules without bundling them.
+    buildSync({ entryPoints: [main], outfile: path.join(dir, 'main.cjs'), platform: 'node', format: 'cjs',
+      bundle: true, packages: 'external' });
     buildSync({ entryPoints: [path.join(root, 'src/preload/index.ts')], outfile: path.join(dir, 'preload.cjs'), platform: 'node', format: 'cjs', bundle: true, external: ['electron'] });
     buildSync({ entryPoints: [renderer], outfile: path.join(dir, 'renderer.js'), platform: 'browser', format: 'iife', bundle: true, jsx: 'automatic', loader: { '.woff2': 'file', '.woff': 'file' }, define: { 'process.env.NODE_ENV': '"production"' } });
     const env: Record<string, string> = {};

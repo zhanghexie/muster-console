@@ -17,13 +17,17 @@ CLI 输入区使用 `usePresence` + `mp-panel`/`mp-pop` 从胶囊位置缩放进
 
 ## 原生手机 App
 
-[手机动画基础层](../../apps/mobile/src/ui/motion.tsx) 使用 React Native 的原生动画驱动，将面板、退场、菜单和微交互档的时长与曲线映射到 `Animated`。[首页分页容器](../../apps/mobile/src/ui/HomeTabStage.tsx) 保留三个列表和各自滚动位置，横滑和回弹由原生水平滚动处理。底栏选中指示器直接读取同一个原生滚动位置，手指拖动、回弹和点按页签滑动时持续同步。松手时按位移确定相邻目标页。Android 短甩还可在页面位移至少 16 dp、手指沿拖动方向的横向速度达到 0.5 dp/ms 且快于纵向速度时切页；未启用减少动态效果时跟随原生惯性落页，若最终落点与选中页不一致则校正。只有当前页接收点击和无障碍焦点。看板切换过滤条件时仅列表内容浮现。
+[手机动画基础层](../../apps/mobile/src/ui/motion.tsx) 使用 React Native 的原生动画驱动，将面板、退场、菜单和微交互档的时长与曲线映射到 `Animated`。首页分页容器保活三个列表及各自滚动位置，只有选中页接收点击和无障碍焦点。看板切换过滤条件时仅列表内容浮现。
+
+[Android 首页分页](../../apps/mobile/src/ui/HomeTabStage.android.tsx) 通过 Expo UI 承载 Compose `HorizontalPager`。Compose 处理手势、脱手速度和吸附。原生 `onPageScroll` 直接把页号与页内偏移送入底栏的 `Animated` 图。Compose 在拖动结束和惯性开始之间可能提前报告 `settledPage`。适配层收到落定页号后，还要等原生滚动结束、对应页偏移归零，才更新选中状态。底栏点按和配对等显式导航可发起原生跳页。手势落定时只写选中状态，滚动由 Compose 完成。
+
+[iOS 首页分页](../../apps/mobile/src/ui/HomeTabStage.tsx) 沿用 `Animated.ScrollView`、原生位置指示器及按位移切到相邻页的交互。两个平台共用 `HomeTabStage` 接口。
 
 会话、设备和添加设备沿用原生 `Modal` 的独立窗口和键盘避让。会话页从原生显示回调和首屏布局完成后启动横滑。长会话先定位到底部，准备中的详情不可点击或触达。等待超过一段面板入场时长才显示加载提示。退出保留最后一个页面到滑动结束。模型选择、图片预览、消息操作菜单和输入框的附件托盘使用同一套在场控制。托盘展开前收起键盘，输入框重新聚焦时收起托盘，退场中的托盘不接收点击。系统「减少动态效果」在切换过程中打开时，动画结束于当前目标状态，退场内容立即释放。
 
 详情窗口从右侧滑入，关闭时向右滑出。Android 14 及以上的详情窗口通过原生返回分发器接收左右边缘的手势进度，两侧均推动页面向右退出。取消时回到原位，提交后从当前位置完成退场。手势先交给当前输入法或详情内打开的菜单、图片与文本预览。
 
-原生组件回归见 [MobileMotion.test.tsx](../../apps/mobile/src/ui/__tests__/MobileMotion.test.tsx)。桌面渲染器仍使用本页的 CSS token 和 presence。
+手机组件回归见 [Android 首页](../../apps/mobile/src/ui/__tests__/HomeSwipeAndroid.test.tsx)、[iOS 首页](../../apps/mobile/src/ui/__tests__/HomeSwipe.test.tsx) 和 [MobileMotion.test.tsx](../../apps/mobile/src/ui/__tests__/MobileMotion.test.tsx)。首页用例模拟原生事件，脱手手感需在原生 App 中验收。桌面渲染器仍使用本页的 CSS token 和 presence。
 
 ## 浏览器自有 picker 的限定例外
 
@@ -119,7 +123,7 @@ transition 改目标值即从**当前插值位置**续走——退场中途重�
 
 退场档：面板类退场 `--dur-exit`，菜单类（`mp-pop`）与视图淡出（`xfade`）退场 `--dur-micro`。
 
-顶栏飞入面板的上层卡片与 `.mp-scrim-layer.backdrop-blur-overlay.mp-scrim` 是同一定位容器内的兄弟层。外壳负责定位与层叠，磨砂遮罩在下层淡入淡出，内容卡片保持实底并仅过渡位移，避免收起时父子透明度叠乘透出工作台文字。macOS Vibrancy 下，临时背景采样边界避免原生窗框上残留上一帧，框色衬底按同一遮罩阶段和 token 淡入淡出，详见 [窗口背景](frame-backdrop.md)。关闭即释放命中，退场期保留 DOM 以支持反向打开。全局看板的遮罩由展开状态驱动，收回到探条和完全关闭均淡出，稳定探条没有遮罩。`test/e2e/panel-exit-layering.spec.ts` 在虚拟屏双页布局检查四个面板的退场和材质分支。
+顶栏飞入面板的上层卡片与 `.mp-scrim-layer.backdrop-blur-overlay.mp-scrim` 是同一定位容器内的兄弟层。外壳负责定位与层叠，磨砂遮罩在下层淡入淡出，内容卡片保持实底并仅过渡位移，避免收起时父子透明度叠乘透出工作台文字。Mica 和 Vibrancy 下，临时背景采样边界始终覆盖在场的磨砂遮罩，框色衬底按同一遮罩阶段和 token 淡入淡出，详见 [窗口背景](frame-backdrop.md)。关闭即释放命中，退场期保留 DOM 以支持反向打开。全局看板的遮罩由展开状态驱动，收回到探条和完全关闭均淡出，稳定探条没有遮罩。`test/e2e/panel-exit-layering.spec.ts` 在虚拟屏双页布局检查四个面板的退场和材质分支。
 
 全局看板状态/自由视图使用 xfade 常驻骨架的 `board-slide` 修饰：保持 opacity=1，以 `--dur-panel` / `--ease-standard` 做双向 translateX 平移，退出层延迟 visibility 收口，隐藏层即时 inert/aria-hidden，父层裁剪。两层不重挂载，连续切换从当前插值反向续走。`test/unit/board-card-layout.spec.tsx` 守状态、保活和样式契约。
 
@@ -157,10 +161,12 @@ CenterPanel 以 selection 为 key 在同一父节点下渲染层列表（当前�
 - 虚拟屏把手、提示、加减号胶囊和长按调节菜单复用 `mp-pop`。菜单以把手为原点，在胶囊大小和完整菜单大小之间双向缩放和淡化，展开与收起共用 `--dur-micro` 和对称曲线 `--ease-loop`。横拖或退出时菜单立即释放命中。胶囊横拖期间独立保留，随分割线移动。轻微动态档缩小伸缩幅度，减少动态效果时即时切换。
 - 视图切换：Files↔Git 侧工具页、设置页签（滚动下放各页，含通知偏好免打扰 acc 手风琴）、对话↔轨迹、文件编辑↔预览（CM 保活）、Git 工作↔历史——均「先出后入」；**工作会话切换**（terminal-wrap/agent-chat-view）叠放保活 + `xfade-instant` 瞬切；Git PR 页签为常驻列表无独立进出场骨架
 - 调度对话浮窗（AgentFloat）：`usePresenceValue(chatWorkspaceId)` 驱动面板与公共磨砂遮罩，退场中再点头像可回弹，开着换区只换内容不重播，见 [sessions-dock.md](sessions-dock.md)
-- 调度并排对话：`usePresenceValue` 驱动整组在场，`mp-scrim` 淡入同单窗的磨砂遮罩。各列在独立尺寸的槽位中用 `mp-panel` 从工作区栏方向飞入，复用单窗缩放原点计算，以 `--dur-stagger` 错峰并封顶三步。拖动只更新槽位布局，每帧至多一次。收起各列同时飞回，退场时冻结会话内容，中途重开沿当前插值继续并跳过错峰。减少动态效果时立即切换，见 [调度面板入口](scheduler-panel-entry.md#并排对话)。
+- 调度并排对话与台前调度：`useSchedulerOverviewPresence` 分别以 `usePresence` 驱动磨砂和前景。实际磨砂淡入完成后，各列用 `mp-panel` 从工作区栏方向飞入，以 `--dur-stagger` 错峰并封顶三步。缩略图边框、标签与控制区跟随前景的在场阶段。收起时磨砂保持覆盖，等前景退完才淡出。退场冻结会话内容，中途重开沿当前透明度恢复，磨砂到位后才显示前景。减少动态效果时即时开合。[调度面板入口](scheduler-panel-entry.md#并排对话)
+- 工作区对话排序：长按标题或缩略图后，原槽位里的活面板以 `transform` 跟随指针，落点线指示目标。松手一次提交 DOM 顺序，按松手前的绘制位置平移补偿，使用 `--dur-panel` 和 `--ease-standard` 落位。取消返回原位，减少动态效果时立即落位。[台前调度](scheduler-stage-manager.md)
 - 图片查看器：用图片地址驱动 `usePresence`，让独立磨砂遮罩淡入淡出。关闭立即隐藏图片和工具条、释放 Esc 与命中，退场中重开沿当前遮罩透明度反转。
 - 调度面板整理：读取各槽位的原始边界，提交默认尺寸后通过 `transform` 把每列绘制回原边界，再以 `--dur-panel` / `--ease-standard` 同步平移与缩放到新布局。逻辑尺寸一次提交，滚动范围由槽位布局确定。整理使用外层槽位，开合继续由内层 `mp-panel` 驱动。再次拖拽接管布局，减少动态效果即时复位。
-- 调度状态色条和筛选弹层复用 `usePresence` 与 `mp-pop`。色条从当前圆点左侧展开，筛选弹层跟随顶栏漏斗。动作区退场时立即停用交互，减少动态效果即时切换。
+- [台前调度](scheduler-stage-manager.md)的模式及焦点切换使用槽位外层的 FLIP `transform`，与缩略图的等比缩放分层。连点先读取当前绘制矩形，提交新布局并取消旧 `CSSTransition` 后，用平移和两轴缩放让面板从原位置继续。时长和曲线沿用 `--dur-panel` / `--ease-standard`。减少动态效果时直接显示目标。
+- 调度状态色条和筛选弹层复用 `usePresence` 与 `mp-pop`。色条从当前圆点左侧展开，筛选弹层从右下角控制区左侧展开。动作区退场时立即停用交互，减少动态效果即时切换。
 - 调度应用手机（AgentPhone）：透明外层覆盖调度面板，`usePresence/mp-panel` 向上滑入/向下滑出；App 页使用原型的 WP8 Turnstile Feather，旧磁贴翻出与新内容飞入交错进行。场景层透明、只让子元素旋转/淡出，避免实底新页掩盖旧磁贴；自动展示节奏较快但保留完整可见切换，token 时长/错峰有界，退出页 inert，结束清除3D变换，见 [agent-apps.md](agent-apps.md)。
 - 手机 toast：`ma-toast-in` 为一次性内容入场（仅 opacity keyframes + token 时长），非面板进出场
 - 面板：中栏工具面板（keyed 层列表，A→B 先出后入 + 开关；网页/扩展层退场后 display:none 保活，切区清理）、左栏工具/会话/终端分组栈（presence + acc，收起保留工具首行或会话/终端当前项，隐藏项 inert，原 DOM 保活）、任务详情手风琴、看板归档列（grid 轨道过渡）、Git 仓库列表收起（宽度收拢）、**会话回合折叠体（ChatMessageView，2026-10-31）**：折叠头置顶 + acc 0fr↔1fr 展开/收起，`usePresence` 延迟卸载播退场；稳态收起 wrapper 不挂载（真卸载契约不变，见 chat-transcript.md）、**会话内全部 details 展开（AnimatedDetails，2026-10-31）**：工具卡详情/思考卡/harness 标注，收起零挂载 + acc 过渡、**输入条高度弹簧（2026-10-31）**：composer 高度与转写让位同弹簧联动

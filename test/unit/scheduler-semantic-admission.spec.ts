@@ -42,9 +42,11 @@ describe('scheduler sendNow receipt', () => {
     await sending;
   });
 
-  it('reports the actual queue disposition if the scheduler becomes busy before admission', async () => {
+  it('reports the actual queue disposition when the scheduler is already busy at admission', async () => {
     const f = fixture();
-    f.host.maybeIdleMicrocompact = async () => { f.bucket.busy = true; };
+    // 人工发送在受理前不再有异步维护窗口（消息必须先可见），这里锁定「受理时确有
+    // 并发忙区」时 sendNow 仍按真实落点回 queued，而不是乐观报 sent。
+    f.bucket.busy = true;
     await expect(sendNow(f.host, 'manually confirmed', 'ws')).resolves.toBe('queued');
     expect(f.bucket.queue).toHaveLength(1);
     expect(f.host.startTurn).not.toHaveBeenCalled();

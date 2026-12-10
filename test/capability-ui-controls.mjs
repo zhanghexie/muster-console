@@ -1,7 +1,7 @@
 /**
  * Capability management must reuse the themed CustomSelect rather than reintroduce
- * native select popups. Scan the production pane and its local settings children;
- * Also prevent new native popups anywhere in the renderer. Only CustomSelect owns a themed base-select; the fallback has no native popup.
+ * native select popups throughout the renderer. Only CustomSelect owns a themed
+ * base-select; the fallback has no native popup.
  * Run: node test/capability-ui-controls.mjs
  */
 import assert from 'node:assert/strict';
@@ -42,32 +42,6 @@ assert.equal(nativeSelectSites(parse('fixture.tsx', '/* <select/> */ const note 
 assert.equal(nativeSelectSites(parse('fixture.tsx', 'const ui = <select><option/></select>;')).length, 1);
 assert.equal(nativeSelectSites(parse('fixture.tsx', 'const ui = React.createElement("select", {});')).length, 1);
 
-const visited = new Set();
-const violations = [];
-function scan(file) {
-  if (visited.has(file)) return;
-  visited.add(file);
-  const sourceFile = parse(file, fs.readFileSync(file, 'utf8'));
-  for (const site of nativeSelectSites(sourceFile)) {
-    const position = sourceFile.getLineAndCharacterOfPosition(site.getStart(sourceFile));
-    violations.push(`${path.relative(root, file).replaceAll('\\', '/')}:${position.line + 1}:${position.character + 1}`);
-  }
-  // Follow only settings-local children. A refactor cannot hide a native popup in
-  // another component while shared controls remain free to own their semantics.
-  for (const statement of sourceFile.statements) {
-    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) continue;
-    const specifier = statement.moduleSpecifier.text;
-    if (!specifier.startsWith('.')) continue;
-    const imported = path.resolve(path.dirname(file), specifier);
-    const relative = path.relative(settingsDir, imported);
-    if (relative.startsWith('..') || path.isAbsolute(relative)) continue;
-    const child = [imported, `${imported}.tsx`, `${imported}.ts`, path.join(imported, 'index.tsx'), path.join(imported, 'index.ts')]
-      .find(candidate => /\.tsx?$/.test(candidate) && fs.existsSync(candidate) && fs.statSync(candidate).isFile());
-    if (child) scan(child);
-  }
-}
-scan(pane);
-assert.deepEqual(violations, [], `Capability management native select controls must use CustomSelect:\n${violations.join('\n')}`);
 const renderer = path.join(root, 'src/renderer/src');
 const legacyCounts = new Map([
   ['components/CustomSelect.tsx', 1],
@@ -92,7 +66,7 @@ function guardNewControls(directory) {
   }
 }
 guardNewControls(renderer);
-console.log(`capability-ui-controls: ${visited.size} capability settings file(s) without native selects; ${rendererFiles} renderer file(s) checked for new controls`);
+console.log(`capability-ui-controls: ${rendererFiles} renderer file(s) checked for native selects`);
 
 const shared = fs.readFileSync(path.join(renderer, 'components/CustomSelect.tsx'), 'utf8');
 assert.match(shared, /CSS\.supports\('appearance', 'base-select'\)/, 'native picker must be feature detected');

@@ -224,7 +224,7 @@ type HostToolBoundaryInput = Omit<ToolCallPolicyInput, 'mode' | 'planExecuting' 
 type ToolPolicyInput = ToolCallPolicyInput | (HostToolBoundaryInput & { native: true; checkDirectories: boolean });
 
 /** 桌面写动作：与 `desktop/turnGrant` 覆盖的动作集合保持一致。 */
-const DESKTOP_WRITE_TOOLS = new Set(['desktop.act', 'desktop.focus', 'desktop.launch']);
+const DESKTOP_WRITE_TOOLS = new Set(['desktop.act', 'desktop.sequence', 'desktop.focus', 'desktop.launch']);
 
 function resolveUserRules(input: HostToolBoundaryInput): readonly GuiUserToolRule[] {
   if (input.userRules !== undefined) return input.userRules;

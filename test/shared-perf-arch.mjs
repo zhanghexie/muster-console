@@ -1,5 +1,5 @@
 /**
- * pathKey / ptyBuffer / chatHistory / errors / ipcEvents
+ * ptyBuffer / chatHistory / errors
  * Run: node test/shared-perf-arch.mjs
  */
 import assert from 'node:assert/strict';
@@ -28,13 +28,9 @@ function compile(rel) {
   return out;
 }
 
-const pathKeyMod = await import(pathToFileURL(compile('src/shared/pathKey.ts')).href);
 const ptyMod = await import(pathToFileURL(compile('src/shared/ptyBuffer.ts')).href);
 const chatMod = await import(pathToFileURL(compile('src/shared/chatHistory.ts')).href);
 const errMod = await import(pathToFileURL(compile('src/shared/errors.ts')).href);
-
-assert.equal(pathKeyMod.pathKey('D:/Foo/Bar'), pathKeyMod.pathKey('D:\\Foo\\Bar'));
-assert.equal(pathKeyMod.pathKey('D:/Foo/Bar/'), pathKeyMod.pathKey('D:/Foo/Bar'));
 
 const buf = ptyMod.createPtyChunkBuf();
 ptyMod.appendPtyChunk(buf, 'hello');

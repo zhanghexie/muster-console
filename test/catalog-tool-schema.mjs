@@ -66,11 +66,12 @@ const { validateToolArguments } = await import(piAiHref);
   }
   assert.deepEqual(bad, [], `parameters 结构非法：\n${bad.join('\n')}`);
 
-  // R3b run 入口规约：八域信封 schema 只含 action/params（枚举词表 + 对象参数），
+  // run 入口规约：信封 schema 只含 action/params（枚举词表 + 对象参数），
   // 不得混入 arguments_json（会教模型绕过信封形态）；required 固定 [action, params]。
   {
     const { RUN_TOOL_DEFS } = await import(pathToFileURL(compile('main/capabilities/catalog/runTools.ts')).href);
-    assert.equal(RUN_TOOL_DEFS.length, 12, 'eleven skill domains plus resident session management');
+    // 5f965a31 加入 EXPERT_FRIENDS_RUN_DOMAIN（expert friends），域数 12→13。
+    assert.equal(RUN_TOOL_DEFS.length, 13, 'twelve skill domains plus resident session management');
     for (const def of RUN_TOOL_DEFS) {
       const keys = Object.keys(def.parameters.properties).sort();
       assert.deepEqual(keys, ['action', 'params'], `${def.name}: envelope properties are exactly action/params`);
@@ -100,7 +101,7 @@ const { validateToolArguments } = await import(piAiHref);
       'automations.list',
       'browser.tabs',
       'extensions.inspect',
-      'extensions.list',
+      // extensions.list 在 aa63cfbc 获得分页/过滤参数（id/scope/offset/limit），不再是泛型兜底。
       'llm.listProviders',
       'panel.list',
       'runtimes.list',
@@ -191,18 +192,31 @@ const { validateToolArguments } = await import(piAiHref);
     piSrc.includes('resolve: resolveToolCallArgs,'),
     'execute 必须经双形态判定纯函数'
   );
+  // 48a37b74 把 scheduler catalog 执行体搬到 providers/schedulerCatalogTool.ts：piProvider 只转交 resolvedArgs，
+  // JSON.stringify 在目标模块的 execute 里完成，两段都要接上才算「双形态结果落到 executor 参数」。
+  const schedulerToolSrc = fs.readFileSync(path.join(root, 'src/main/agent/providers/schedulerCatalogTool.ts'), 'utf8');
   assert.ok(
-    piSrc.includes('JSON.stringify(resolvedArgs ?? {})'),
+    piSrc.includes('execute: resolvedArgs => executeSchedulerCatalogTool(ctx, projected, def.name, resolvedArgs, {') &&
+      schedulerToolSrc.includes('executeTool(ctx, target, JSON.stringify(params), { signal })'),
     '双形态结果必须落到 executor 参数'
   );
 
   // 用仓库真 pi-ai 校验器过一遍全部真实 schema（模拟 pi 引擎对每个注册工具的实际
   // 调用路径：validateToolArguments(tool, toolCall)——枚举/oneOf/coercion 都走真代码）。
   // 参数填充规则：required 键按 property.type 造最小合法值（enum 取首项）。
+  const withBranch = (base, branch) => ({
+    ...base,
+    ...branch,
+    properties: { ...base?.properties, ...branch.properties },
+    required: [...new Set([...(base?.required ?? []), ...(branch.required ?? [])])]
+  });
   const fill = (prop) => {
     if (prop.const !== undefined) return prop.const;
     if (Array.isArray(prop.enum)) return prop.enum[0];
-    if (Array.isArray(prop.oneOf)) return fill({type:prop.type,...prop.oneOf[0]});
+    if (Array.isArray(prop.oneOf)) {
+      const { oneOf, ...base } = prop;
+      return fill(withBranch(base, oneOf[0]));
+    }
     switch (prop.type) {
       case 'boolean':
         return true;
@@ -225,9 +239,7 @@ const { validateToolArguments } = await import(piAiHref);
     for (const key of new Set([...(def.parameters.required ?? []), ...(def.parameters.oneOf?.[0]?.required ?? [])])) {
       const common = def.parameters.properties[key];
       const branch = def.parameters.oneOf?.[0]?.properties?.[key];
-      const prop = branch ? { ...common, ...branch,
-        properties: { ...common?.properties, ...branch.properties },
-        required: [...new Set([...(common?.required ?? []), ...(branch.required ?? [])])] } : common;
+      const prop = branch ? withBranch(common, branch) : common;
       args[key] = prop ? fill(prop) : 'x';
     }
     if (def.name.startsWith('github.') && args.version) {

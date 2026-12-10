@@ -128,6 +128,7 @@ test('a conversation waits for its first measured viewport before sliding into v
   expect(timings).toHaveLength(before);
   expect(screen.queryByText('已定位的正文')).toBeNull();
 
+  fireEvent(screen.getByTestId('thread-latest-row', { includeHiddenElements: true }), 'layout', { nativeEvent: { layout: { width: 300, height: 110 } } });
   fireEvent(feed, 'contentSizeChange', 300, 110);
   expect(timings.slice(before).map(({ config }) => config.duration)).toEqual([280, 280]);
   expect(screen.getByText('已定位的正文')).toBeOnTheScreen();
@@ -146,6 +147,57 @@ test('a conversation waits for its first measured viewport before sliding into v
   expect(setOffset).not.toHaveBeenCalledWith(Dimensions.get('window').width / 2);
   fireEvent(back, 'back', { type: 'invoke' });
   expect(model.closeThread).not.toHaveBeenCalled();
+});
+
+test('reopening the same conversation during its exit starts a new viewport', () => {
+  const ref = { hostId: 'desk', kind: 'worker', id: 'worker' } as const;
+  const conversation = { target: { kind: 'worker', id: 'worker' }, title: '合成会话', workspaceId: 'demo',
+    workspaceName: '演示', phase: 'idle', updatedAt: 1, preview: '最新正文' } as const;
+  const otherConversation = { ...conversation, target: { kind: 'worker', id: 'other' }, title: '另一会话' } as const;
+  const device: MobileDevice = { id: 'desk', name: '桌面', platform: 'darwin', state: 'online', agents: [], conversations: [conversation, otherConversation] };
+  const thread: MobileOpenThread = { ref, hostName: '桌面', loading: false, data: {
+    type: 'thread', target: ref, title: '合成会话', workspaceId: 'demo', workspaceName: '演示', phase: 'idle', updatedAt: 1, canSend: true,
+    messages: [{ id: 'one', role: 'assistant', text: '最新正文', createdAt: 1 }],
+  } };
+  const otherRef = { ...ref, id: 'other' };
+  const visibleModel = { ...model, devices: [device], recent: [ref, otherRef] };
+  const view = render(<MobileRoot model={{ ...visibleModel, thread }} />);
+  fireEvent(screen.UNSAFE_getByType(Modal), 'show');
+  let feed = screen.getByTestId('thread-feed', { includeHiddenElements: true });
+  fireEvent(feed, 'layout', { nativeEvent: { layout: { width: 300, height: 300 } } });
+  fireEvent(feed, 'contentSizeChange', 300, 1100);
+  fireEvent(screen.getByTestId('thread-latest-row', { includeHiddenElements: true }), 'layout', { nativeEvent: { layout: { width: 300, height: 1100 } } });
+  fireEvent.scroll(feed, { nativeEvent: { contentSize: { height: 1100 }, contentOffset: { y: 800 }, layoutMeasurement: { height: 300 } } });
+  fireEvent(feed, 'scrollBeginDrag');
+  fireEvent.scroll(feed, { nativeEvent: { contentSize: { height: 1100 }, contentOffset: { y: 100 }, layoutMeasurement: { height: 300 } } });
+  fireEvent(feed, 'scrollEndDrag', { nativeEvent: {} });
+  expect(screen.getByTestId('thread-jump-latest', { includeHiddenElements: true })).toBeOnTheScreen();
+
+  // Keep the exit animation unfinished, then enter through the recent list.
+  view.rerender(<MobileRoot model={visibleModel} />);
+  fireEvent.press(screen.getByTestId('recent-desk-worker', { includeHiddenElements: true }));
+  view.rerender(<MobileRoot model={{ ...visibleModel, thread }} />);
+  feed = screen.getByTestId('thread-feed', { includeHiddenElements: true });
+  expect(screen.queryByTestId('thread-jump-latest', { includeHiddenElements: true })).toBeNull();
+  expect(screen.queryByText('最新正文')).toBeNull();
+  expect(feed).toBeOnTheScreen();
+  fireEvent(feed, 'layout', { nativeEvent: { layout: { width: 300, height: 300 } } });
+  fireEvent(feed, 'contentSizeChange', 300, 1100);
+  fireEvent(screen.getByTestId('thread-latest-row', { includeHiddenElements: true }), 'layout', { nativeEvent: { layout: { width: 300, height: 1100 } } });
+  fireEvent.scroll(feed, { nativeEvent: { contentSize: { height: 1100 }, contentOffset: { y: 800 }, layoutMeasurement: { height: 300 } } });
+  expect(screen.getByText('最新正文')).toBeOnTheScreen();
+
+  // A different conversation and then this one each get an independent feed.
+  const other = { ...thread, ref: otherRef, data: { ...thread.data!, target: otherRef } };
+  view.rerender(<MobileRoot model={visibleModel} />);
+  fireEvent.press(screen.getByTestId('recent-desk-other', { includeHiddenElements: true }));
+  view.rerender(<MobileRoot model={{ ...visibleModel, thread: other }} />);
+  expect(screen.queryByText('最新正文')).toBeNull();
+  view.rerender(<MobileRoot model={visibleModel} />);
+  fireEvent.press(screen.getByTestId('recent-desk-worker', { includeHiddenElements: true }));
+  view.rerender(<MobileRoot model={{ ...visibleModel, thread }} />);
+  expect(screen.queryByText('最新正文')).toBeNull();
+  expect(screen.queryByTestId('thread-jump-latest', { includeHiddenElements: true })).toBeNull();
 });
 
 test.each(['left', 'right'] as const)('Android back from the %s edge uses the same right exit and supports cancellation', edge => {

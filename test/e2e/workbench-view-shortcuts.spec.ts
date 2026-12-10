@@ -3,16 +3,21 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 
-test('workbench keyboard closes the current view and focuses the split search', async ({}, info) => {
+test('workbench shortcuts open the scoped split picker, fill a slot and close the active view', async ({}, info) => {
   const project = path.resolve(__dirname, '../..');
   const root = info.outputPath('workspace');
+  const otherRoot = info.outputPath('other-workspace');
   const userData = info.outputPath('.dev-sandbox/userData');
   fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(otherRoot, { recursive: true });
   fs.mkdirSync(userData, { recursive: true });
   fs.writeFileSync(path.join(root, 'notes.txt'), 'Keyboard test file\n');
   fs.writeFileSync(path.join(root, 'preview.html'), '<!doctype html><title>Keyboard frame</title><button>Focus HTML preview</button>');
   fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({ locale: 'zh-CN', themeId: 'dark',
-    activeWorkspaceId: 'shortcut', workspaces: [{ id: 'shortcut', name: '快捷键验收', path: root, accentOff: true }],
+    activeWorkspaceId: 'shortcut', workspaces: [
+      { id: 'shortcut', name: '快捷键验收', path: root, accentOff: true },
+      { id: 'other', name: '另一工作区', path: otherRoot }
+    ],
     webAccess: { enabled: false }, mcp: { enabled: false, servers: [] } }));
   fs.writeFileSync(path.join(userData, 'sessions.json'), '[]');
   const env = { ...process.env, MUSTER_SANDBOX: '1', MUSTER_INSTANCE_ID: `view-shortcuts-${process.pid}` } as Record<string, string>;
@@ -35,13 +40,16 @@ test('workbench keyboard closes the current view and focuses the split search', 
     }, width);
     await resize(1450);
     await page.locator('.app-shell').waitFor();
-    const ids = await page.evaluate(async cwd => {
+    const { ids, foreignId } = await page.evaluate(async ({ cwd, otherCwd }) => {
       const options = { cwd, workspaceId: 'shortcut', runtime: 'pi', force: true };
       const a = await window.api.sessions.create({ ...options, name: '快捷会话甲' });
       const b = await window.api.sessions.create({ ...options, name: '快捷会话乙' });
+      const foreign = await window.api.sessions.create({
+        ...options, cwd: otherCwd, workspaceId: 'other', name: '快捷会话外区', activate: false
+      });
       await window.api.sessions.select(a.id);
-      return [a.id, b.id];
-    }, root);
+      return { ids: [a.id, b.id], foreignId: foreign.id };
+    }, { cwd: root, otherCwd: otherRoot });
     const handle = (slot: number) => page.getByTestId(`center-pane-handle-${slot}`);
     const center = page.getByTestId('center-panel');
     const picker = center.getByRole('searchbox', { name: '搜索会话、终端或工具' });
@@ -49,6 +57,8 @@ test('workbench keyboard closes the current view and focuses the split search', 
     await expect(handle(0)).toHaveAttribute('aria-label', '快捷会话甲：分屏操作');
     await handle(0).press('Control+\\');
     await expect(picker).toBeFocused();
+    await expect(page.getByTestId(`center-snap-fill-1-${ids[1]}`)).toBeVisible();
+    await expect(page.getByTestId(`center-snap-fill-1-${foreignId}`)).toHaveCount(0);
     await page.keyboard.type('zzz');
     await expect(picker).toHaveValue('zzz');
     await page.screenshot({ path: info.outputPath('dark-split-input.png'), animations: 'disabled' });
@@ -57,6 +67,22 @@ test('workbench keyboard closes the current view and focuses the split search', 
     await handle(1).press('Control+Shift+w');
     await expect(center).not.toHaveClass(/is-split/);
     await expect(handle(0)).toHaveAttribute('aria-label', '快捷会话甲：分屏操作');
+
+    await test.step('create a terminal in the empty slot without selecting it as the primary session', async () => {
+      await handle(0).press('Control+\\');
+      await expect(picker).toBeFocused();
+      await center.getByRole('button', { name: '新建终端', exact: true }).click();
+      await page.getByRole('dialog', { name: '选择 Shell' }).locator('.split-shell-list button').first().click();
+      await expect(picker).toHaveCount(0);
+      const state = await page.evaluate(() => window.api.sessions.list());
+      const created = state.sessions.filter(session => ![...ids, foreignId].includes(session.id));
+      expect(state.activeId).toBe(ids[0]);
+      expect(created).toHaveLength(1);
+      expect(created[0].workspaceId).toBe('shortcut');
+      await expect(handle(1)).toHaveAttribute('aria-label', `${created[0].name}：分屏操作`);
+      await handle(1).press('Control+Shift+w');
+      await expect(center).not.toHaveClass(/is-split/);
+    });
 
     await resize(540);
     await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThan(560);

@@ -69,7 +69,7 @@ const widthRule = ':is(.agent-chat-view, .agent-float-panel) :is(.agent-chat-com
 assert.match(agentChat, /\n\.agent-chat-view \.chat-list,\s*\n\.agent-float-panel \.chat-list \{/, '两处转写都常驻滚动条槽');
 const wrap = block(agentChat, widthRule);
 assert.match(surface, /--composer-cover:\s*6px/, '输入条宽度和消息列内边距共用每侧 6px 覆盖余量');
-assert.match(wrap, /width:\s*min\([\s\S]*var\(--chat-col-max,\s*760px\)\s*\+\s*2\s*\*\s*var\(--composer-cover\)/, 'wrap 宽 = 阅读列宽 + 两侧 cover');
+assert.match(wrap, /width:\s*min\([\s\S]*var\(--chat-col-max,\s*920px\)\s*\+\s*2\s*\*\s*var\(--composer-cover\)/, 'wrap 宽 = 阅读列宽 + 两侧 cover');
 assert.match(wrap, /100%\s*-\s*2\s*\*\s*var\(--composer-dock-inset\)/, '窄布局左右边距与底部一致');
 assert.match(
   block(agentChat, '.agent-float-panel .chat-list'),
@@ -100,9 +100,10 @@ assert.match(
   '对话中也不恢复浮起投影'
 );
 
-const stackCollapse = block(float, '.agent-notify-chat.is-open');
-assert.match(stackCollapse, /flex-basis:\s*auto/, '栈行收起使用紧凑按钮，把剩余宽度留给名称');
-assert.doesNotMatch(stackCollapse, /background:|box-shadow:|border:/, '栈行收起沿用同一胶囊底色');
+const stackChat = block(float, '.agent-notify-chat');
+assert.match(stackChat, /flex:\s*0\s+1\s+auto/, '栈行对话与收起都按内容收紧');
+assert.match(stackChat, /max-width:\s*min\(50%,\s*88px\)/, '长状态限制宽度并给工作区名称留空间');
+assert.doesNotMatch(float, /\.agent-notify-chat\.is-open\s*\{[^}]*(?:background|box-shadow|border)\s*:/, '栈行收起沿用同一胶囊底色');
 assert.match(block(left, '.session-capsule'), /background:\s*var\(--status-neutral-bg\)/, '所有胶囊共用resolved状态背景');
 assert.match(block(left, '.session-rail-status'), /background:\s*var\(--status-neutral-bg\)/, '单行胶囊保持共享状态背景');
 assert.match(block(left, '.session-capsule.dim'), /opacity:\s*1/, '退出态标签仍应可读');

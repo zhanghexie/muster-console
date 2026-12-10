@@ -15,16 +15,19 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 await using fixture = createTemporaryFixture('sessions-close-batch-');
 const compile = createSharedCompiler(root, fixture.path);
 
-const { CATALOG_VERSION, getToolDef, WORKER_TOOL_ALLOWLIST, isWorkerAllowedTool, isExtensionHostTool } =
+const { getToolDef, WORKER_TOOL_ALLOWLIST, isWorkerAllowedTool, isExtensionHostTool } =
   await import(pathToFileURL(compile('main/capabilities/catalog.ts')).href);
 
-assert.ok(Number(CATALOG_VERSION.split('.')[1] || 0) >= 37, `Catalog 版本随 R-18b 多仓组 bump（≥1.37，当前 ${CATALOG_VERSION}）`);
 const def = getToolDef('sessions.delete');
 assert.ok(def, '应有 sessions.delete');
 assert.equal(def.dangerous, true);
 assert.equal(def.confirmAction, '删除');
 assert.deepEqual(def.parameters.required, ['sessionIds']);
-assert.match(def.description, /one direct human confirmation/);
+// 批 10 把「一次直接人工确认」细化为「对 exact batch 的一次人工确认」：
+// 确认粒度是整批（任一目标不合法就排除整批），不能退化成逐个目标确认/放行。
+assert.match(def.description, /one human confirmation/);
+assert.match(def.description, /for the exact batch/);
+assert.match(def.description, /rejects the batch/);
 assert.match(def.description, /archived targets and their descendants/);
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.delete'), false);
 assert.equal(isWorkerAllowedTool('sessions.delete'), false);

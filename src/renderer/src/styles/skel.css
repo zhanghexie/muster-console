@@ -238,7 +238,7 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  width: min(var(--chat-col-max, 760px), calc(100% - 2 * var(--chat-col-inset, 12px)));
+  width: min(var(--chat-col-max, 920px), calc(100% - 2 * var(--chat-col-inset, 12px)));
   max-width: none;
   margin-inline: auto;
   padding: 18px 16px 0;
@@ -261,7 +261,7 @@
   left: 0;
   right: 0;
   width: min(
-    calc(var(--chat-col-max, 760px) + 12px),
+    calc(var(--chat-col-max, 920px) + 12px),
     calc(100% - 2 * var(--composer-dock-inset, 14px))
   );
   margin-inline: auto;

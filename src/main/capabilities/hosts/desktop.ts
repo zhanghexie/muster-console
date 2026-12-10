@@ -17,11 +17,16 @@ import { normalizeWin32Keys } from '../../desktop/win32KeyNames';
 import { CuaWindowCaptureError } from '../../desktop/cuaSemanticSession';
 import { CuaDriverUnavailableError } from '../../desktop/cuaDriverPath';
 import { CUA_WINDOW_ID_PREFIX } from '../../desktop/cuaWindowList';
+import { desktopSequenceParameters } from '../catalog/desktop';
+import { assertToolArguments } from '../schemaValidation';
+import { stripInternalEnvelope } from '../internalEnvelope';
+import type { CuaWindowSequenceStep } from '../../desktop/cuaWindowSequence';
 
 type DesktopLookArgs = { surfaceId?: string; region?: DisplayCaptureRegion; waitForStable?: DisplayCaptureStability; windowOffset?: number;
   mode?: 'image' | 'semantic' | 'both'; windowId?: string; snapshotId?: string; offset?: number };
 type DesktopListArgs = { displayOffset?: number; windowOffset?: number; limit?: number; view?: 'metadata' | 'applications' | 'windows';
   query?: string; status?: 'all' | 'running' | 'installed_not_running'; snapshotId?: string; offset?: number };
+type DesktopSequenceArgs = { windowId: string; requestId: string; steps: CuaWindowSequenceStep[] };
 
 function operationCapabilities(ctx: AppContext, runtime: DesktopRuntime, mac = runtime === 'macos' ? ctx.desktopMac?.status() : undefined) {
   return desktopOperationCapabilities(runtime, { capture: !!ctx.desktopMetadata && !!ctx.desktopScreen,
@@ -466,10 +471,46 @@ export async function controlDesktop(ctx: AppContext, action: 'act' | 'focus' | 
   });
 }
 
+export async function sequenceDesktop(ctx: AppContext, args: DesktopSequenceArgs, signal?: AbortSignal,
+  runtime = desktopRuntime(process.platform, process.env)) {
+  assertToolArguments(desktopSequenceParameters, stripInternalEnvelope(args), 'desktop.sequence');
+  if (!ctx.desktopTurns || !ctx.desktopSemanticControl || !ctx.desktopWindowList) return unsupported(ctx, 'sequence', signal, runtime);
+  if (runtime === 'macos') {
+    const failure = macPreflight(ctx, 'sequence', ['screenRecording', 'accessibility'], signal, true, true);
+    if (failure) return failure;
+  }
+  return withDesktopActivity(ctx, true, signal, async (active, lease) => {
+    if (!lease) throw new PreDispatchFailure('A visible desktop run is required');
+    if (runtime === 'macos' && ctx.desktopMac?.secureInput?.()) {
+      return desktopOperationFailure(runtime, 'sequence', 'secure_input_active', macSecureInputMessage);
+    }
+    let actor: Awaited<ReturnType<typeof captureIdentity>>;
+    let bridge: ReturnType<NonNullable<AppContext['desktopSemanticControl']>>;
+    let snapshotId: string;
+    try {
+      actor = bindDesktopActorToRun(await captureIdentity(ctx, active), lease);
+      bridge = ctx.desktopSemanticControl!();
+      ({ snapshotId } = await bridge.observe(actor, lease, undefined, args.windowId, active));
+    } catch (error) {
+      if (error instanceof CuaDriverUnavailableError) return desktopOperationFailure(runtime, 'sequence', error.code, error.message);
+      throw new PreDispatchFailure(error);
+    }
+    try {
+      return await bridge.act(actor, lease, undefined, args.windowId, {
+        action: 'sequence', snapshotId, requestId: args.requestId, steps: args.steps
+      }, active);
+    } catch (error) {
+      if (error instanceof MacSecureInputActiveError) return desktopOperationFailure(runtime, 'sequence', 'secure_input_active', macSecureInputMessage);
+      throw error;
+    }
+  });
+}
+
 export const desktopHost = {
   'desktop.list': (ctx: AppContext, args: DesktopListArgs, options?: { signal?: AbortSignal }) => listDesktop(ctx, args, options?.signal),
   'desktop.look': (ctx: AppContext, args: DesktopLookArgs, options?: { signal?: AbortSignal }) => lookDesktop(ctx, args, options?.signal),
   'desktop.act': (ctx: AppContext, args: unknown, options?: { signal?: AbortSignal }) => controlDesktop(ctx, 'act', args, options?.signal),
+  'desktop.sequence': (ctx: AppContext, args: DesktopSequenceArgs, options?: { signal?: AbortSignal }) => sequenceDesktop(ctx, args, options?.signal),
   'desktop.focus': (ctx: AppContext, args: unknown, options?: { signal?: AbortSignal }) => controlDesktop(ctx, 'focus', args, options?.signal),
   'desktop.launch': (ctx: AppContext, args: unknown, options?: { signal?: AbortSignal }) => controlDesktop(ctx, 'launch', args, options?.signal)
 };

@@ -15,6 +15,7 @@
  */
 import type { ToolDef } from './types';
 import { ACTOR_SESSION_ID_ARG } from '../hosts/actors';
+import { stripInternalEnvelope } from '../internalEnvelope';
 import { assertToolArguments } from '../schemaValidation';
 import { hostToolBinding, hostToolPermissionClass } from '../../../shared/hostTools';
 import type { HostToolBinding } from '../../../shared/hostTools';
@@ -162,7 +163,9 @@ export function resolveRunToolCall(domain: RunToolDomain, rawArgs: Record<string
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
     throw new Error(`${domain.runName} action "${entry.action}" requires "params" to be an object; pass {} when it takes no arguments.`);
   }
-  const args = { ...(params as Record<string, unknown>) };
+  // 信封字段必须先剥再校验：真实目标常有 additionalProperties:false，模型伪造的
+  // __actorSessionId/__browserOwner 撞上去会被当成参数错误，而不是可纠正的身份问题。
+  const args = stripInternalEnvelope(params as Record<string, unknown>);
   assertToolArguments(entry.def.parameters as Record<string, unknown>, args, `${domain.runName} action "${entry.action}"`);
   return { action: entry.action, targetTool: entry.targetTool, args };
 }
@@ -199,10 +202,8 @@ function applyIdentityBinding(
   args: Record<string, unknown>,
   sessionId: string | undefined
 ): Record<string, unknown> {
-  const out = { ...args };
-  // 与 bindWorkerToolArgs 一致：先剥模型自报的身份字段
-  delete out[ACTOR_SESSION_ID_ARG];
-  delete out.__browserOwner;
+  // 与 bindWorkerToolArgs 共用同一份清单：先剥模型自报的身份字段
+  const out = stripInternalEnvelope(args);
   if (!entry.binding) return out;
   if (!sessionId) {
     throw new Error(`${entry.targetTool} via ${domain.runName} requires an authenticated caller identity (${entry.binding} binding); refusing unauthenticated call.`);
@@ -302,7 +303,7 @@ export const RUN_TOOL_DOMAIN_SPECS: readonly RunToolDomainSpec[] = [
     // 低频且跨平台能力不确定：常驻整域 schema 不划算（5 个动作 ~4.6k 字符），
     // 收成域壳后由 desktop/SKILL.md 承载参数细节。
     prefix: 'desktop.',
-    purpose: 'Read displays and windows and control the desktop where the current platform supports it.',
+    purpose: 'Read displays and windows. Control them on supported platforms.',
     skillPath: `${SKILL_ROOT}/desktop/SKILL.md`
   },
   {

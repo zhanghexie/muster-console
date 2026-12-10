@@ -7,7 +7,6 @@ for(const file of ['KnowledgeCenter','KnowledgePanel','KnowledgeHistory','Knowle
  function visit(node){
   if((ts.isJsxOpeningElement(node)||ts.isJsxSelfClosingElement(node))&&ts.isIdentifier(node.tagName)){
    const tag=node.tagName.text;
-   assert.notEqual(tag,'select',`${file}: use CustomSelect`);
    if(tag==='input'||tag==='textarea'){
     const attrs=node.attributes.properties;
     const type=attrs.find(a=>ts.isJsxAttribute(a)&&a.name.text==='type')?.initializer;
@@ -25,4 +24,4 @@ for(const [,selector,body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)){
  if(!/\.knowledge-/.test(selector)||!/(?:\binput\b|\btextarea\b|\.ui-input|\.c-select-trigger)/.test(selector))continue;
  assert.doesNotMatch(body,/(?:^|;)\s*(?:background(?:-\w+)?|color|border(?:-\w+)?|padding(?:-\w+)?|box-shadow|outline(?:-\w+)?|font(?:-\w+)?)\s*:/,'memory controls own layout, not a parallel skin');
 }
-console.log('memory-control-contract: all memory inputs and dropdowns use shared controls');
+console.log('memory-control-contract: memory inputs use shared controls');

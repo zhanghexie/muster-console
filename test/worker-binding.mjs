@@ -24,7 +24,7 @@ const { bindWorkerToolArgs, workerToolRequiresToken } = await import(
 const { ACTOR_SESSION_ID_ARG, ACTOR_BOUND_TOOL_IDS } = await import(
   pathToFileURL(compile('main/capabilities/hosts/actors.ts')).href
 );
-const { HOST_TOOL_METAS, HOST_STATUS_TOOL_IDS, PTY_HOST_TOOL_ALLOWLIST } = await import(
+const { HOST_TOOL_METAS, HOST_STATUS_TOOL_IDS, HOST_EXPERT_SCOPE_TOOL_IDS, PTY_HOST_TOOL_ALLOWLIST } = await import(
   pathToFileURL(compile('shared/hostTools/index.ts')).href
 );
 
@@ -102,8 +102,31 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   for(const id of ['memory.search','memory.list','memory.note','memory.remember'])assert.ok(ACTOR_BOUND_TOOL_IDS.includes(id),`${id} 必须绑定真实会话身份`);
   assert.ok(!PTY_HOST_TOOL_ALLOWLIST.includes('memory.remember'),'CLI会话令牌没有原始用户授权面');
   const catalogBacked = HOST_TOOL_METAS.filter((m) => !m.schema && m.group !== 'browser');
-  const unbound = catalogBacked.filter((m) => m.permissionClass === 'status' && !m.bind).map((m) => m.id);
+  // 只有 Worker 可见面（presets 非空）才按参数收身份；专家连接专属动作读 ALS 调用链认身份，
+  // 声明 bind 反而会被 additionalProperties:false 的参数校验拒绝（见 meta.ts EXPERT_SCOPE 注释）
+  const statusGuarded = catalogBacked.filter((m) => m.permissionClass === 'status' && m.presets.length > 0);
+  const unbound = statusGuarded.filter((m) => !m.bind).map((m) => m.id);
   assert.deepEqual(unbound, [], `status 档工具须声明 bind：${unbound.join(', ')}`);
+  // 空 presets 不自动免检：状态档里未投影给 Worker 的工具必须逐个登记在专家范围清单，
+  // 避免以后新增工具靠「没 presets」静默逃出绑定校验。
+  for (const meta of catalogBacked.filter((m) => m.permissionClass === 'status' && m.presets.length === 0)) {
+    assert.ok(HOST_EXPERT_SCOPE_TOOL_IDS.includes(meta.id), `${meta.id}: 空 presets 的状态工具必须在 HOST_EXPERT_SCOPE_TOOL_IDS 显式登记`);
+  }
+  // 反向断言：守卫集不得整体豁免，清空/漏掉任一 presets 都会让上面的断言失效
+  assert.ok(statusGuarded.length >= HOST_STATUS_TOOL_IDS.length, '状态守卫集不得小于状态四件套');
+  for (const id of HOST_STATUS_TOOL_IDS) {
+    const meta = catalogBacked.find((m) => m.id === id);
+    assert.ok(meta, `${id} 必须仍在状态守卫目录面内`);
+    if (meta.permissionClass === 'status') {
+      assert.ok(statusGuarded.some((m) => m.id === id), `${id} 必须留在状态守卫集里`);
+    }
+  }
+  for (const id of HOST_EXPERT_SCOPE_TOOL_IDS) {
+    const meta = HOST_TOOL_METAS.find((m) => m.id === id);
+    assert.ok(meta, `${id} 必须仍在目录里`);
+    assert.deepEqual(meta.presets, [], `${id} 不得投影给普通 Worker`);
+    assert.equal(meta.bind, undefined, `${id} 按调用链认身份，不声明参数绑定`);
+  }
 }
 
 // 缺令牌拒绝：self 与 actor 都要令牌。回归点：原先只拦 actor，self 工具无令牌时不进绑定，
@@ -153,6 +176,7 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     requestAbort: () => { const controller = new AbortController(); return { controller, signal: controller.signal, dispose() {} }; },
     runToolDomainOf, expandRunToolCall, ptyProjectedCatalog, resolveProjectedHostApiName, routeProjectedHostCall, executeProjectedPty,
     hasWorkflowOutputProtocol, isWorkflowOutputTool,
+    PtyHostQuestions: (await import(pathToFileURL(compile('main/agentSession/ptyHostQuestions.ts')).href)).PtyHostQuestions,
     exports: {}, ACTOR_SESSION_ID_ARG, bindWorkerToolArgs, workerToolRequiresToken,
     parseJsonBufferFlexible: buffer => JSON.parse(buffer.toString('utf8')),
     isWorkerAllowedTool: () => true,
@@ -202,7 +226,10 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   worker.meta = { ...workerMeta, workflowOutputProtocol: 'explicit-v1' };
   assert.ok((await listedTools()).includes(submitName));
   assert.ok((await listedTools()).includes(readName));
-  assert.equal((await post('/v1/tool', { ...submitOutput, arguments: { ...submitOutput.arguments, __actorSessionId: 'forged' } }, bound)).status, 400);
+  // 模型自报的身份不算数：内部信封字段先剥离，再按令牌注入真实调用方（400 是旧实现的期望，现由 bind 层机械覆盖）。
+  const forged = await post('/v1/tool', { ...submitOutput, arguments: { ...submitOutput.arguments, __actorSessionId: 'forged' } }, bound);
+  assert.equal(forged.status, 200, forged.text);
+  assert.deepEqual(calls.at(-1).args, { output: { result: 'ready' }, __actorSessionId: worker.id }, '伪造的 __actorSessionId 必须被丢弃，只认令牌身份');
   assert.equal((await post('/v1/tool', submitOutput, bound)).status, 200);
   assert.equal(calls.at(-1).name, 'workflow.submitOutput');
   assert.equal(calls.at(-1).opts.callingSessionId, worker.id);
@@ -240,14 +267,17 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
   assert.deepEqual(JSON.parse(rawStatus.text), { ok: true, sessionId: worker.id, matchedBy: 'statusToken',
     phase: 'needs_you', refused: true, message: 'budget spent', warnings: ['budget spent'] });
   {
-    // create 现在 additionalProperties:false：模型伪造的身份字段在 schema 阶段即被拒绝，
-    // 不再依赖后续剥离（显式失败优于静默忽略）。
+    // bind 层先剥离模型伪造的内部信封字段，再按令牌注入真实身份；schema 校验看不到该字段，
+    // 因此不是「400 拒绝」而是「静默丢弃 + 覆盖」。断言点改为伪造值绝不生效。
     const q = new PassThrough(); q.method = 'POST'; q.url = '/v1/tool'; q.headers = { authorization: 'Bearer bound-token' };
     const response = { writeHead(code) { this.code = code; }, end(body) { this.body = JSON.parse(body); } };
     const done = server.handle(q, response);
     q.end(JSON.stringify({ name: 'host.sessions.create', arguments: { isolation: 'shared', __actorSessionId: 'forged' } }));
     await done;
-    assert.equal(response.code, 400, 'forged identity fields are rejected by the create schema');
+    assert.equal(response.code, 200, JSON.stringify(response.body));
+    assert.equal(calls.at(-1).name, 'sessions.create');
+    assert.equal(calls.at(-1).args.__actorSessionId, 'se-me', '伪造身份不得生效，只认 Bearer 令牌');
+    assert.equal(JSON.stringify(calls.at(-1).args).includes('forged'), false);
   }
   {
     const q = new PassThrough(); q.method = 'POST'; q.url = '/v1/tool'; q.headers = { authorization: 'Bearer bound-token' };
@@ -279,10 +309,14 @@ for (const tool of ACTOR_BOUND_TOOL_IDS) {
     }
   }
   {
+    // 内部信封只存在于顶层参数；嵌套 params 里的同名字段只是普通数据，不得当身份用。
+    // 信封剥离（workerBinding）发生在执行前，所以是 200 + 身份仍为令牌调用方，而不是 400。
     const q = new PassThrough(); q.method = 'POST'; q.url = '/v1/tool'; q.headers = { authorization: 'Bearer bound-token' };
     const response = { writeHead(code) { this.code = code; }, end(body) { this.body = JSON.parse(body); } };
     const done = server.handle(q, response); q.end(JSON.stringify({ name: 'host.extensions.run', arguments: { action: 'inspect', params: { __actorSessionId: 'forged' } } })); await done;
-    assert.equal(response.code, 400, 'CLI rejects forged identity fields before execution');
+    assert.equal(response.code, 200, 'CLI 执行前已剥离顶层信封，嵌套同名字段不会触发参数错误');
+    assert.equal(calls.at(-1).opts.callingSessionId, 'se-me');
+    assert.equal(calls.at(-1).args.__actorSessionId, 'se-me', '嵌套伪造字段不得成为调用身份');
   }
   {
     const q = new PassThrough(); q.method = 'POST'; q.url = '/v1/tool'; q.headers = {};

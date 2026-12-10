@@ -21,9 +21,11 @@ try {
   fs.mkdirSync(electronDir, { recursive: true });
   fs.appendFileSync(path.join(electronDir, 'index.cjs'), `module.exports.app.getPath = () => ${JSON.stringify(tmp)};\n`);
   const catalog = await load('main/capabilities/catalog.ts');
-  const workerOnly = ['sessions.requestIntegrate', 'workflow.submitOutput', 'workflow.readOutput'];
-  assert.deepEqual(new Set(catalog.SCHEDULER_HIDDEN_TOOL_NAMES), new Set(workerOnly));
-  for (const name of workerOnly) {
+  // b25fea0b 把 turnChanges.trackFiles 标为 schedulerHidden：调度不再采集/审阅轮次改动，
+  // 但 GUI Worker 仍可见可调（docs/features/turn-checkpoint.md），所以它属于隐藏集且 workerVisible。
+  const hiddenFromScheduler = ['turnChanges.trackFiles', 'sessions.requestIntegrate', 'workflow.submitOutput', 'workflow.readOutput'];
+  assert.deepEqual(new Set(catalog.SCHEDULER_HIDDEN_TOOL_NAMES), new Set(hiddenFromScheduler));
+  for (const name of hiddenFromScheduler) {
     assert.equal(catalog.getCatalogInfo().tools.find(tool => tool.name === `host.${name}`)?.workerVisible, true, name);
   }
   for (const name of ['sessions.create', 'sessions.observe', 'sessions.message', 'mcp.search', 'mcp.call']) {

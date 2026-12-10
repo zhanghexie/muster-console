@@ -246,7 +246,21 @@ assert.deepEqual(parseDimensionGateConfig('{bad json').disabled, []);
   );
   const body = buildDefaultDispatcherAppendBody();
   assert.match(body, /Send conflicts or failed merge checks back to the responsible Worker or expert/);
-  assert.doesNotMatch(body, /sessions\.review|force acceptance/);
+  // 行为型断言（不锁具体措辞）：默认 body 里教 host.sessions.review 的那句必须同时覆盖
+  // 「打回/退回」与「验收/通过」两条语义；全段不得教跳过/强制/绕过维度门。
+  const reviewSentences = body.split(/(?<=[.!?])\s+/).filter(sentence => sentence.includes('host.sessions.review'));
+  assert.ok(reviewSentences.length >= 1, '默认 body 必须教 host.sessions.review 的用法');
+  const sendsBack = /\b(?:send|hand|return|reject)\w*\b[^.]*\bback\b|\breturn\b|\breject\b/i;
+  const accepts = /\b(?:accept\w*|passed|approv\w*)\b/i;
+  assert.ok(reviewSentences.some(sentence => sendsBack.test(sentence) && accepts.test(sentence)),
+    '至少一句 host.sessions.review 的说明同时覆盖「打回/退回」与「验收/通过」');
+  assert.doesNotMatch(body, /\b(?:skip|bypass|force|override)\b[^.]{0,40}\bgates?\b/i,
+    '默认 body 不得教跳过/强制/绕过维度门');
+  const rejectGuidance = 'Send genuine issues back with host.sessions.review decision=rejected.';
+  const userOverrideGuidance = 'Explain false positives and let the user decide whether to force acceptance.';
+  assert.ok(body.includes(rejectGuidance), 'red gates with genuine issues must be sent back');
+  assert.ok(body.includes(userOverrideGuidance), 'users decide whether to override false positives');
+  assert.doesNotMatch(body.replace(rejectGuidance, '').replace(userOverrideGuidance, ''), /force acceptance|sessions\.review decision=/i);
 }
 
 /* ---------------- 8. 宿主接线（源码守卫；还原即红：删掉接线断言即失败） ---------------- */

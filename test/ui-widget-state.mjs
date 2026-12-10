@@ -10,8 +10,6 @@ import { createSharedCompiler } from './helpers/shared-compile.mjs';
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'ma-widget-state-'));
 try {
   const compile = createSharedCompiler(process.cwd(), path.join(temporary, 'compiled'));
-  const { IPC_EVENT_CHANNELS } = await import(pathToFileURL(compile('shared/ipcEvents.ts')).href);
-  for (const event of ['uiWidget:changed', 'uiWidget:updated', 'uiWidget:draft']) assert.ok(IPC_EVENT_CHANNELS.includes(event), `real preload must allow ${event}`);
   const { UiWidgetStore, replaceUiWidgetFile } = await import(pathToFileURL(compile('main/uiWidgetStore.ts')).href);
   const { buildExternalFileUrl } = await import(pathToFileURL(compile('shared/filePreview.ts')).href);
   const pendingFile = path.join(temporary, 'replace.tmp'), destination = path.join(temporary, 'replace.json');

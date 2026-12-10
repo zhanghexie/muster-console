@@ -6,7 +6,6 @@ import { sessionRemindersHost } from './hosts/sessionReminders';
 import { workerOptionsHost } from './hosts/workerOptions';
 import type { AppContext } from '../context';
 import { errorMessage } from '../../shared/errors';
-import { pickConfirmNote } from '../../shared/confirmDialog';
 import { modelToolResult } from '../../shared/modelToolResult';
 import { RESULT_MAX_CHARS } from '../../shared/toolResultBudget';
 import { t } from '../../shared/i18n';
@@ -46,7 +45,6 @@ import { uiWidgetsHost } from './hosts/uiWidgets';
 import { suggestedRepliesHost } from './hosts/suggestedReplies';
 import { splitCaptureDisplay } from '../../shared/terminalCapture';
 import type { ConfirmCancelledBy } from '../../shared/confirmDialog';
-import { buildIntegrateAutoApprovalTrace } from '../../shared/integrateApproval';
 import { expertsHost } from './hosts/experts';
 import { authorizeExpertTool } from '../expertFriendPolicy';
 import { assertToolArguments } from './schemaValidation';
@@ -107,7 +105,7 @@ export { RESULT_MAX_CHARS };
  * 能力执行器：Agent tool-call 的唯一落地入口。
  * - 未知工具 / 参数解析失败 → 明确报错（回填给模型，不假成功）
  * - 业务处理器保留各自的权限及明确人工确认门
- * - sessions.review 的合入由服务确认；其他验收状态沿处理器执行。
+ * - 模型合入由任务所在工作区的调度发起，宿主执行 Git 校验。
  * - 合入成功按既有回执留痕
  */
 export async function executeTool(
@@ -261,10 +259,6 @@ async function executeToolInner(
       return { ok: false, code: result.code, result,
         error: 'message' in result && typeof result.message === 'string' ? result.message : result.code };
     }
-    if (dotName === 'sessions.integrate' && result && typeof result === 'object' &&
-        'approval' in result && result.approval === 'auto' && 'merged' in result && result.merged === true) {
-      emitIntegrateAutoApprovalTrace(ctx, args, 'target' in result && typeof result.target === 'string' ? result.target : undefined);
-    }
     return {
       ok: true,
       result,
@@ -272,43 +266,6 @@ async function executeToolInner(
     };
   } catch (e) {
     return { ok: false, ...(opts.signal?.aborted ? { cancelled: true } : {}), error: errorMessage(e) };
-  }
-}
-
-/** 免审批合入成功后的桌面 toast（NotifyStore 内存账本 + toast）；验收账本由 integrateWorktree 落盘 */
-function emitIntegrateAutoApprovalTrace(ctx: AppContext, args: Record<string, unknown>, mergedTarget?: string): void {
-  const sid = typeof args.sessionId === 'string' ? args.sessionId.trim() : '';
-  let sess = sid ? ctx.sessions.get(sid) : undefined;
-  if (!sess && sid) {
-    try {
-      const resolved = ctx.sessions.resolveSessionRef({ sessionId: sid });
-      sess = ctx.sessions.get(resolved.id);
-    } catch {
-      /* 合入已成功，会话可能刚归档 */
-    }
-  }
-  const target =
-    mergedTarget || (typeof args.target === 'string' && args.target.trim() ? args.target.trim() : 'main');
-  const trace = buildIntegrateAutoApprovalTrace({
-    sessionName: sess?.name,
-    sessionId: sess?.id || sid,
-    target,
-    note: pickConfirmNote(args)
-  });
-  try {
-    const workspaceId = sess?.workspaceId?.trim() || ctx.resolveBubbleWorkspaceId();
-    ctx.notify.push({
-      workspaceId,
-      sessionId: sess?.id || sid || `notify:${workspaceId}`,
-      sessionName: sess?.name || trace.sessionName,
-      label: trace.label,
-      kind: 'info',
-      text: trace.text,
-      updateKey: trace.updateKey,
-      toast: true
-    });
-  } catch {
-    /* 留痕失败不影响已成功的合入 */
   }
 }
 

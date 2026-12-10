@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { currentGuiExecutionTurn } from '../../../agent/agentScope';
 import type { CuaHostDeliverySlot } from '../../../desktop/cuaVisibleAction';
+import { cuaEffectKey } from '../../../desktop/cuaEffect';
 import type { CuaPersistedAction, CuaSemanticEffect } from '../../../desktop/cuaSemanticRuntime';
 import type { DesktopDeliveryLease } from '../../../desktop/desktopTurns';
 import type { VisibleAcknowledgementOutcome, VisibleIndicatorEpoch } from '../../../desktop/visibleActionCoordinator';
@@ -25,14 +26,6 @@ const unknown = (): VisibleAcknowledgementOutcome => ({ outcome: 'unknown', reas
 /** Presence only: a stale scope must never fall back to a different delivery engine. */
 export function hasGuiPiDesktopDeliveryScope(): boolean { return calls.getStore() !== undefined; }
 
-function effectKey(value: unknown): string | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const item = value as Record<string, unknown>;
-  if (typeof item.ok !== 'boolean' || typeof item.delivery !== 'string' || typeof item.effect !== 'string' ||
-      typeof item.verification !== 'string' || (item.code !== undefined && typeof item.code !== 'string')) return undefined;
-  return JSON.stringify([item.ok, item.delivery, item.effect, item.verification, item.code ?? null]);
-}
-
 function win32EffectKey(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const item = value as Record<string, unknown>;
@@ -53,8 +46,7 @@ function matches(result: GuiHostToolResult, candidate: Candidate): boolean {
     const body = value as Record<string, unknown>;
     if (body.outcome !== 'dispatched' || body.invocationId !== candidate.invocationId) return false;
     return candidate.kind === 'cua'
-      ? Object.keys(body).every(key => ['outcome', 'invocationId', 'ok', 'delivery', 'effect', 'verification', 'code'].includes(key)) &&
-        effectKey(body) === candidate.effect
+      ? cuaEffectKey(body, true) === candidate.effect
       : Object.keys(body).every(key => ['outcome', 'invocationId', 'value'].includes(key)) && win32EffectKey(body.value) === candidate.effect;
   } catch { return false; }
 }
@@ -87,7 +79,7 @@ export function captureGuiPiCuaDeliverySlot(request: Parameters<CuaPersistedActi
     captureBase(request.actor, context, request.isTargetCurrent.bind(request));
   return Object.freeze({ lease: guardedLease, indicatorEpoch, isIndicatorCurrent: indicatorCurrent, isTargetCurrent: targetCurrent,
     stageDelivery(invocationId: string, value: CuaSemanticEffect, acknowledge: Candidate['acknowledge']): void {
-      const effect = effectKey(value);
+      const effect = cuaEffectKey(value);
       if (!call.active || !current() || call.candidate || !/^[0-9a-f-]{36}$/i.test(invocationId) || !effect || typeof acknowledge !== 'function') {
         call.poisoned = true; call.lifetime.abort(); throw new Error('The GUI Pi desktop delivery candidate is invalid');
       }

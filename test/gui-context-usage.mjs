@@ -174,6 +174,8 @@ function makeHost(tmp) {
     sessions: {
       engineSweepRoster: () => [],
       get: (id) => sessionsDb.get(id),
+      // peek 返回原始行（不经 project），与 SessionsService 的引用相等判定语义一致
+      peek: (id) => sessionsDb.get(id),
       applyActivitySignal: () => {},
       touchUsed: () => {},
       updateGuiMode: () => {},

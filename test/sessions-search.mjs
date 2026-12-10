@@ -54,11 +54,10 @@ const { sessionsHost } = await import(
   pathToFileURL(compile('main/capabilities/hosts/sessions.ts')).href
 );
 
-const { CATALOG_VERSION, getToolDef, WORKER_TOOL_ALLOWLIST } = await import(
+const { getToolDef, WORKER_TOOL_ALLOWLIST } = await import(
   pathToFileURL(compile('main/capabilities/catalog.ts')).href
 );
 
-assert.ok(Number(CATALOG_VERSION.split('.')[1] || 0) >= 37, `Catalog 版本随 R-18b 多仓组 bump（≥1.37，当前 ${CATALOG_VERSION}）`);
 assert.ok(getToolDef('sessions.search'));
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.search'), true);
 assert.equal(getToolDef('sessions.search').dangerous, false);

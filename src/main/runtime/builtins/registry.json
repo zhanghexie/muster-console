@@ -496,7 +496,20 @@
         "id": "minimax-code-cli",
         "label": "MiniMax Code CLI",
         "installUrl": "https://code.minimax.io/docs/cli/quick-start",
-        "terminal": { "command": "mcode", "args": [] }
+        "terminal": { "command": "mcode", "args": [] },
+        "integrations": {
+          "mcp": {
+            "strategy": "config-file",
+            "format": "json",
+            "base": "home",
+            "path": ".minimax/mcp.json",
+            "serversKey": ["mcpServers"],
+            "homeOverride": { "env": "MINIMAX_DATA_DIR", "path": "mcp.json" },
+            "fallbacks": [
+              { "base": "home", "path": ".minimax/mcp.json", "homeOverride": { "env": "MAVIS_DATA_DIR", "path": "mcp.json" } }
+            ]
+          }
+        }
       }
     },
     {
@@ -567,6 +580,7 @@
       "manifest": {
         "id": "codebuddy-cli",
         "label": "CodeBuddy Code",
+        "npmPackage": "@tencent-ai/codebuddy-code",
         "installUrl": "https://www.codebuddy.cn/docs/cli/installation",
         "terminal": { "command": "codebuddy", "args": [] },
         "chat": {

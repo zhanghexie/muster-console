@@ -413,7 +413,10 @@ try {
   const providerSource = fs.readFileSync(path.join(root, 'src/main/agent/providers/piProvider.ts'), 'utf8');
   assert.match(providerSource, /executeSchedulerPiTool\(\{ delivery: opts\.delivery, id: _id, name: apiName, signal, params/);
   assert.match(providerSource, /serializeModelToolResult\(result, def\.name, \(args/);
-  assert.match(providerSource, /return \{ ok: false, result: value, error: \(value as \{ failed\?: \{ error: string \} \}\)\.failed\?\.error \}/,
+  // 48a37b74 把调度 catalog 派发拆到 providers/schedulerCatalogTool.ts，部分回执映射随之外移。
+  assert.match(providerSource, /execute: resolvedArgs => executeSchedulerCatalogTool\(ctx, projected, def\.name, resolvedArgs, \{/);
+  const schedulerCatalogSource = fs.readFileSync(path.join(root, 'src/main/agent/providers/schedulerCatalogTool.ts'), 'utf8');
+  assert.match(schedulerCatalogSource, /return \{ ok: false, result: value, error: \(value as \{ failed\?: \{ error: string \} \}\)\.failed\?\.error \}/,
     'the real scheduler registration passes the known partial receipt as data');
   assert.match(providerSource, /delivery\.attach\(created\.session\.agent\)/);
   assert.match(providerSource, /sessionDeliveries\.get\(session\)\?\.endTurn\(\)/);

@@ -336,8 +336,8 @@ const {
 
 // ── 8) 还原转红锚：B1 判定必须挂在 orchestrator 的 autoCompact 链上 ──
 // 自查方式：把 orchestrator 的 maybeAutoCompact 换回直调 decideAutoCompact（摘掉
-// decideSchedulerCompactChain），或删掉 send() 里的 maybeIdleMicrocompact 唤醒钩子，
-// 本节断言即转红。源码文本锚是最接近「链路接线」的可离线守卫（真实类依赖 electron）。
+// decideSchedulerCompactChain），或删掉 send() 里非人工唤醒的 maybeIdleMicrocompact
+// 钩子，本节断言即转红。源码文本锚是最接近「链路接线」的可离线守卫（真实类依赖 electron）。
 {
   // 拆分后 autoCompact 链接线在 src/main/agent/orchestrator/compaction.ts、
   // send 唤醒钩子在 sendPipeline.ts：守卫读「门面 + 子模块全量」拼接源（拆分 2026-09-26）
@@ -359,8 +359,13 @@ const {
     'orchestrator 不得绕过微压缩链直调 decideAutoCompact（0.60 档会被跳过）'
   );
   assert.ok(
-    src.includes('await o.maybeIdleMicrocompact(wsId)'),
-    'send() 唤醒路径必须挂 idle 微压缩钩子'
+    src.includes('if (!humanInstruction) await o.maybeIdleMicrocompact(wsId)'),
+    'send() 只允许非人工唤醒挂 idle 微压缩钩子（人工发送必须先可见、回合立即开始）'
+  );
+  assert.match(
+    src,
+    /if \(plan\.retryDelayMs === null\) \{\s*o\.maybeAutoCompact\(wsId\);/,
+    '人工发送跳过 idle 维护后，回合收口仍须执行 0.8 阈值自动压缩兜底'
   );
   // 两处调用点（token-pressure 的 ac.micro / idle 的 mc）各自必须传 keepRecent——
   // 计数断言使任一处单独还原为硬编码缺省都转红

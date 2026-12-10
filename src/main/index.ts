@@ -145,7 +145,7 @@ import { applyLocaleSetting, t } from '../shared/i18n';
 import { detectGitBashPath } from './shell/profiles';
 import type { BootResult } from '../shared/boot';
 import { CoreReasoningCatalogStore } from './agent/coreReasoningCatalog';
-import { piReasoningSources, setPublishedModelInputSpecifications } from './agent/piConfigSync';
+import { piReasoningSources, setLivePiCatalog, setPublishedModelInputSpecifications } from './agent/piConfigSync';
 import { userDataStorage } from './runtimeKernel/storageRootResolver';
 import { installMainConsoleCapture, appendMainLog } from './logs/mainLog';
 import { CrashConsoleRing, CRASH_CONSOLE_DUMP_MAX, buildRenderGoneEntry, formatChildGoneLine } from '../shared/crashContext';
@@ -1270,7 +1270,9 @@ app.whenReady().then(async () => {
       const coreReasoningCatalog = new CoreReasoningCatalogStore(
         path.join(userDataStorage(app.getPath('userData')).resolve('app', 'cache'), 'core-reasoning-v1.json'),
         () => {
-          setPublishedModelInputSpecifications(coreReasoningCatalog.snapshot.capabilities);
+          const catalog = coreReasoningCatalog.snapshot;
+          setPublishedModelInputSpecifications(catalog.capabilities);
+          setLivePiCatalog(catalog.pi);
           ctx.getWindow()?.webContents.send('agentSession:coreReasoningCatalogUpdated', {});
           void ctx.agentSessions?.refreshModelParameters();
           orchestrator.emitContextStatus(orchestrator.activeWorkspaceId);

@@ -1,5 +1,10 @@
 import type { PiCatalogModel } from './piCatalog';
 
+/** DeepSeek's official model list lives at the root, including for /v1 inference configurations. */
+export function isOfficialDeepSeekEndpoint(baseUrl: string): boolean {
+  return /^https:\/\/api\.deepseek\.com(?:\/v\d+)?$/i.test(baseUrl.trim().replace(/\/+$/, ''));
+}
+
 /** Connection draft: refreshing never saves or edits the provider configuration. */
 export interface ProviderModelCatalogRequest {
   id: string;

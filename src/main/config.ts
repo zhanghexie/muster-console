@@ -10,6 +10,7 @@ import { isUpdateChannel, type UpdateChannel } from '../shared/updater';
 import { t } from '../shared/i18n';
 import { parseModelParameterProfiles } from '../shared/modelParameters';
 import { PI_PUBLIC_BASE_URLS, piProviderPresetId } from '../shared/piCatalog';
+import { configuredLlmModel } from '../shared/llmModelSelection';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defaultWorktreeStorageRoot } from './git/workspaceResolve';
@@ -25,6 +26,7 @@ import {
   type CursorConfig,
   GUI_THINKING_LEVELS,
   type GuiThinkingLevel,
+  LLM_API_PROTOCOLS,
   type LlmConfig,
   type LlmModality,
   type LlmModelConfig,
@@ -475,23 +477,14 @@ function normalizeProvider(raw: unknown): LlmProviderConfig | null {
   const enabled = p.enabled !== false;
   const api =
     typeof p.api === 'string' &&
-    [
-      'openai-completions',
-      'openai-responses',
-      'anthropic-messages',
-      'google-generative-ai',
-      'mistral-conversations',
-      'azure-openai-responses'
-    ].includes(p.api)
+    (LLM_API_PROTOCOLS as readonly string[]).includes(p.api)
       ? (p.api as import('../shared/types').LlmApiProtocol)
       : undefined;
   let models: LlmModelConfig[] = [];
   if (Array.isArray(p.models)) {
     models = p.models.map(normalizeModel).filter((m): m is LlmModelConfig => !!m);
   }
-  // An explicitly empty list is meaningful in settings: a newly created provider
-  // must wait for the user to choose models from its catalog. Runtime resolution
-  // still has a synthetic `default` fallback when a caller tries to use it.
+  // An explicitly empty list stays empty until the user configures a model.
   const thinking = normalizeThinking(p.thinking);
   const rawCompat = p.compat && typeof p.compat === 'object' && !Array.isArray(p.compat)
     ? p.compat as Record<string, unknown> : undefined;
@@ -562,9 +555,7 @@ function normalizeLlm(
     activeProviderId = activeProvider.id;
   }
 
-  if (!activeProvider.models.some((m) => m.id === activeModelId)) {
-    activeModelId = activeProvider.models[0]?.id || '';
-  }
+  activeModelId = configuredLlmModel(activeProvider, activeModelId)?.id ?? '';
 
   return {
     providers,
@@ -602,7 +593,8 @@ export function resolveLlmConfig(
   config: AppConfig,
   target?: { providerId?: string; modelId?: string }
 ): { provider: LlmProviderConfig; model: LlmModelConfig; openai: OpenAIConfig;
-  catalogInput?: Pick<LlmModelConfig, 'contextWindow' | 'multimodal'> } {
+  catalogInput?: Pick<LlmModelConfig, 'contextWindow' | 'multimodal'>;
+  catalogRoute?: ReturnType<typeof getConfiguredModelSyncDefaults>['catalogRoute'] } {
   const llm = config.llm ?? normalizeLlm(undefined, config.openai);
   const targetProviderId = target?.providerId?.trim() || llm.activeProviderId;
   let provider = llm.providers.find((p) => p.id === targetProviderId);
@@ -618,8 +610,8 @@ export function resolveLlmConfig(
   }
   const targetModelId =
     target?.modelId?.trim() ||
-    (provider.id === llm.activeProviderId ? llm.activeModelId : provider.models[0]?.id);
-  const model = provider.models.find((m) => m.id === targetModelId) || provider.models[0] || { id: '', name: '' };
+    (provider.id === llm.activeProviderId ? llm.activeModelId : undefined);
+  const model = configuredLlmModel(provider, targetModelId) ?? { id: '', name: '' };
   const inferred = getConfiguredModelSyncDefaults(provider, model);
   const resolvedModel: LlmModelConfig = {
     ...model,
@@ -632,6 +624,7 @@ export function resolveLlmConfig(
     provider,
     model: resolvedModel,
     ...(inferred.catalogInput ? { catalogInput: inferred.catalogInput } : {}),
+    ...(inferred.catalogRoute ? { catalogRoute: inferred.catalogRoute } : {}),
     openai: {
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
@@ -707,12 +700,10 @@ function normalizeConfig(parsed: Partial<AppConfig>, fallbackLlm?: LlmConfig): A
   try { modelParameterProfiles = parseModelParameterProfiles(parsed.modelParameterProfiles); }
   catch (error) { console.error('[config] invalid model parameter profiles', error); modelParameterProfiles = []; }
   const activeProv = llm.providers.find((p) => p.id === llm.activeProviderId) || llm.providers[0];
-  const activeModel =
-    activeProv?.models.find((m) => m.id === llm.activeModelId) || activeProv?.models[0];
   const openai: OpenAIConfig = {
     baseUrl: activeProv?.baseUrl ?? '',
     apiKey: activeProv?.apiKey ?? '',
-    model: activeModel?.id ?? ''
+    model: llm.activeModelId
   };
 
   return {

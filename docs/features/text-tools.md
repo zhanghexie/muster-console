@@ -18,7 +18,7 @@
 | `src/shared/textTools.ts` | 内置翻译定义、AI 帮写元提示词、`normalizeTextTools` 校验 |
 | `src/shared/types.ts` | `TextToolFunction` / `TextToolsConfig` / `TextToolRunRequest` / `TextToolRunResult`，挂在 `AppConfig.textTools?` |
 | `src/main/config.ts` | `DEFAULT_CONFIG.textTools`（含内置翻译）、normalize 调用、save 白名单 |
-| `src/main/textTools/runTextTool.ts` | 执行器：模型回落解析 + 非流式请求（60s 超时、输入截断 24k 字、max_tokens 4096） |
+| `src/main/textTools/runTextTool.ts` | 执行器：模型回落、60s 请求预算、输入截断 24k 字和 4096 输出 Token 上限 |
 | `src/main/ipc/textTools.ts` | `textTools:run` IPC（入参收紧 + 长度钳制） |
 | `src/preload/index.ts` | `window.api.textTools.run(req)` |
 | `src/renderer/src/components/textToolsClient.ts` | 配置缓存（浮条打开时刷新） |
@@ -48,6 +48,8 @@
 ```
 
 配置读写复用既有 `config:get/update`，无新增配置通道。anthropic-messages 等其他协议返回明确报错「暂不支持，请换 OpenAI 兼容模型」；错误文案统一走 `t()`（缺凭证报「「{{name}}」未配置 baseUrl/apiKey（设置 → 模型服务商）」，LLM 上游返回体等诊断细节保留原文）。
+
+Chat Completions 官方 OpenAI 端点使用 `max_completion_tokens`。其他兼容端点先使用 `max_tokens`，仅在收到明确拒绝该字段的 `400 unsupported_parameter` 时换名重试一次。两次请求共享超时和输出预算。Responses 使用 `max_output_tokens`。
 
 结果卡宿主挂在 `App.tsx` 根部（**不随浮条卸载**——浮条点击即收起，卡片要独立存活展示进行中/结果）。
 

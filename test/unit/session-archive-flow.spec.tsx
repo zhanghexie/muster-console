@@ -45,8 +45,11 @@ it('shows archive and restore failures instead of silently discarding them', asy
   await waitFor(() => expect(screen.queryByText('会话恢复失败')).toBeNull());
   fireEvent.click(screen.getByText('archive'));
   fireEvent.click(screen.getByRole('button', { name: /^归档$/ }));
-  expect(await screen.findByText('会话归档失败')).toBeTruthy();
-  expect(screen.getByText(/epoch storage unavailable/)).toBeTruthy();
+  const failure = await screen.findByRole('dialog', { name: '会话归档失败' });
+  expect(failure.textContent).toContain('epoch storage unavailable');
+  expect(failure.textContent).not.toContain('Error invoking remote method');
+  fireEvent.click(screen.getByRole('button', { name: '知道了' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: '会话归档失败' })).toBeNull());
 });
 
 it('puts cancel in focus and requires confirmation to stop an executing session marked done', async () => {

@@ -65,7 +65,12 @@ try {
   }
   // Exercise the actual producers as well as the public-name dispatcher.
   const automationArgs = { automationId: 'a', prompt: large };
-  const updated = await servicesHost['automations.update']({ tasks: { update: (id, patch) => ({ ...task, ...patch, id }) } }, automationArgs);
+  // 真实 ctx.resolveBubbleWorkspaceId = currentAgentWorkspaceId() ?? orchestrator ?? activeWorkspaceId，
+  // 且 tasks.get 供 assertAutomationTarget 读取目标；测试直调 host 时必须补真实语义的桩。
+  const updated = await servicesHost['automations.update']({
+    resolveBubbleWorkspaceId: () => 'ws-1',
+    tasks: { get: id => (id === task.id ? task : undefined), update: (id, patch) => ({ ...task, ...patch, id }) }
+  }, automationArgs);
   const llmConfig = { llm: { providers: [], activeProviderId: '', activeModelId: '' } };
   const stored = llmHost['llm.upsertProvider']({ config: { get: () => llmConfig, update: patch => Object.assign(llmConfig, patch) } },
     { id: 'p', baseUrl: 'https://example.invalid/v1', models: provider.models });

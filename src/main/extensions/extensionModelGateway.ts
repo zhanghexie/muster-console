@@ -1,8 +1,10 @@
 import type { LlmModality, LlmModelConfig, LlmProviderConfig } from '../../shared/types';
 import { normalizePiBaseUrl } from '../../shared/piCatalog';
+import { configuredLlmModel, usableLlmModelId } from '../../shared/llmModelSelection';
 import type { ExtensionMediaAsset } from './extensionMediaStore';
 import type { ExtensionMediaStore } from './extensionMediaStore';
 import { assertCredentialStorage } from '../agentApps/credentialPolicy';
+import { mergeProviderSessionHeaders } from '../agent/providerSessionHeaders';
 
 const MAX_RESULT_BYTES = 250 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: Record<LlmModality, number> = { text: 240_000, image: 300_000, video: 900_000, asr: 300_000, tts: 300_000 };
@@ -21,6 +23,18 @@ function pathValue(value: unknown, path: string | undefined): unknown {
   }, value);
 }
 function errorText(value: unknown): string { return value instanceof Error ? value.message : String(value); }
+function parseResponsesText(value: unknown): string {
+  const data = record(value);
+  if (typeof data.output_text === 'string') return data.output_text;
+  const output = Array.isArray(data.output) ? data.output : [];
+  return output.map(item => {
+    const content = record(item).content;
+    if (!Array.isArray(content)) return '';
+    return content.filter(part => record(part).type === 'output_text')
+      .map(part => record(part).text)
+      .filter((part): part is string => typeof part === 'string').join('');
+  }).join('');
+}
 function safeRemoteUrl(value: string, base: URL): URL {
   let url: URL;
   try { url = new URL(value, base); } catch { throw new Error('模型返回了无效媒体地址'); }
@@ -119,15 +133,29 @@ export class ExtensionModelGateway {
     if (!config) throw new Error('宿主未配置模型服务');
     const provider = config.providers.find(item => item.id === (typeof input.providerId === 'string' ? input.providerId : config.activeProviderId)) ?? config.providers.find(item => item.enabled !== false);
     if (!provider || provider.enabled === false || !provider.baseUrl.trim() || !provider.apiKey.trim()) throw new Error('模型服务商未配置或已禁用');
-    const model = provider.models.find(item => item.id === (typeof input.modelId === 'string' ? input.modelId : config.activeModelId)) ?? provider.models[0];
-    if (!model) throw new Error('模型不存在');
+    const requested = typeof input.modelId === 'string' ? input.modelId.trim() : undefined;
+    const explicit = requested ? usableLlmModelId(requested) : undefined;
+    const model = explicit
+      ? provider.models.find(item => item.id === explicit)
+      : requested ? undefined : configuredLlmModel(provider, provider.id === config.activeProviderId ? config.activeModelId : undefined);
+    if (!model) throw new Error(requested ? `模型不存在：${requested}` : '模型不存在');
     const capabilities = mediaFor(model, provider);
     if (!capabilities.includes(modality as LlmModality)) throw new Error(`模型未声明 ${modality} 能力`);
     const timeoutMs = typeof input.timeoutMs === 'number' && Number.isInteger(input.timeoutMs) ? Math.max(5_000, Math.min(DEFAULT_TIMEOUT_MS[modality as LlmModality], input.timeoutMs)) : DEFAULT_TIMEOUT_MS[modality as LlmModality];
     if (modality === 'text') {
+      const api = provider.api ?? 'openai-completions';
+      // Azure 直连与 openai-responses 同形状：都走 `/responses`，并额外带 `api-key`（见 openaiClient/extensionLlm）
+      const responsesLike = api === 'openai-responses' || api === 'azure-openai-responses';
+      const azure = api === 'azure-openai-responses';
+      if (api !== 'openai-completions' && !responsesLike) throw new Error(`「${provider.name}」的 ${api} 协议暂不支持文本调用，请换 OpenAI 兼容模型`);
       const messages = Array.isArray(input.messages) ? input.messages : [{ role: 'user', content: typeof input.prompt === 'string' ? input.prompt : '' }];
-      const response = await this.requestJson(provider, undefined, { model: model.id, messages, ...(typeof input.input === 'object' ? input.input : {}) }, timeoutMs, '/chat/completions');
-      const text = pathValue(response, 'choices.0.message.content');
+      const extra = typeof input.input === 'object' ? input.input : {};
+      // Azure 只认 api-key（Bearer 需要 Entra token），双凭据头在部分网关会被判非法；
+      // 非 Azure 的 Responses 保持既有 Bearer + api-key 组合。
+      const response = responsesLike
+        ? await this.requestJson(provider, undefined, { model: model.id, input: messages, stream: false, ...extra }, timeoutMs, '/responses', 'POST', { 'api-key': provider.apiKey }, !azure)
+        : await this.requestJson(provider, undefined, { model: model.id, messages, ...extra }, timeoutMs, '/chat/completions');
+      const text = responsesLike ? parseResponsesText(response) : pathValue(response, 'choices.0.message.content');
       if (typeof text !== 'string' || !text) throw new Error('模型返回空文本');
       return { modality: 'text', text };
     }
@@ -146,9 +174,9 @@ export class ExtensionModelGateway {
     return { url, base };
   }
 
-  private async requestJson(provider: LlmProviderConfig, configured: string | undefined, body: unknown, timeoutMs: number, standard = '', method: 'GET' | 'POST' = 'POST'): Promise<unknown> {
+  private async requestJson(provider: LlmProviderConfig, configured: string | undefined, body: unknown, timeoutMs: number, standard = '', method: 'GET' | 'POST' = 'POST', extraHeaders: Record<string, string> = {}, authorize = true): Promise<unknown> {
     const { url } = this.endpoint(provider, configured, standard);
-    const response = await this.fetch(provider, url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }) }, timeoutMs);
+    const response = await this.fetch(provider, url, { method, ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json', ...extraHeaders }, body: JSON.stringify(body) }) }, timeoutMs, authorize);
     const text = await response.text();
     if (!response.ok) throw new Error(`模型服务 HTTP ${response.status}: ${text.slice(0, 300)}`);
     try { return JSON.parse(text); } catch { throw new Error('模型服务返回了无效 JSON'); }
@@ -218,6 +246,11 @@ export class ExtensionModelGateway {
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const headers = new Headers(init.headers); if (authorize) headers.set('Authorization', `Bearer ${provider.apiKey}`);
+      // 会话头按真实目标域注入：媒体下载地址可能是第三方 CDN，不能把 opencode 会话 id 发出去；
+      // 调用方已带同名头时原样保留（merge 契约），不被合成 id 覆盖
+      for (const [key, value] of Object.entries(mergeProviderSessionHeaders(Object.fromEntries(headers), url.href))) {
+        if (!headers.has(key)) headers.set(key, value);
+      }
       return await fetch(url, { ...init, headers, signal: controller.signal });
     } catch (error) { throw new Error(error instanceof Error && error.name === 'AbortError' ? '模型请求超时' : errorText(error)); }
     finally { clearTimeout(timer); }

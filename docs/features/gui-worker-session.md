@@ -168,7 +168,7 @@ src/renderer/src/components/
   AgentComposer.tsx             Composer 编排壳（实现体在同目录 agentComposer/：左侧加号附件面板（图片/@文件/命令；plusMenu）+ 图片多模态）
   MarkdownBody.tsx              非 http(s) 链接一律走 onFileLink；```mermaid 围栏渲成图（懒加载 pele）；CJK 强调兼容见 markdown-cjk-emphasis.md
   MermaidBlock.tsx              mermaid 语法 SVG（pele 引擎：懒加载、同步 render、CSS 变量主题零重渲、流式失败回退源码）；点击弹出可缩放查看器
-src/renderer/src/styles/agent-chat.css  会话壳 + 列宽上限（760px 居中）+ quiet/悬浮条样式
+src/renderer/src/styles/agent-chat.css  会话壳 + 列宽上限（920px 居中）+ quiet/悬浮条样式
 src/renderer/src/styles/chat.css        工具卡可视化（.tool-diff 红绿变量）+ 加号面板样式
 ```
 
@@ -248,7 +248,7 @@ GUI 每次开始回合同步捕获 `WorkspaceExecutionContext`：工作区 ID/�
 - **会话历史面板**：右键人工用户消息气泡弹出 `chatSurface/ChatHistoryPanel.tsx`，调度 Agent / GUI Worker / 后台任务子代理共用 `ChatTranscript` 入口，列宽与输入框对齐。列表只列非 queued 且有正文或图片的人工用户消息；宿主通栏、调度/代理注入不建停靠点。气泡复制按钮旁和历史列表内的书签均可切换收藏，顶部「仅看收藏」筛选当前转写的收藏。悬浮预览已加载的提问和该轮 AI 回复的最后一个非空正文片段，点击条目跳到对应回合并保持面板打开。面板外点击、Escape 或 ✕ 关闭。停靠点由 `buildTurnRailStops`（`src/shared/chatTurnRail.ts`；`test/turn-rail.mjs`）派生，兼容调度消息仅有 `content`、没有 `parts` 的形状；气泡入口按当前行判断收藏资格，历史面板挂载时才提取停靠点和回复预览。收藏保存及历史回填见 [chat-transcript.md](chat-transcript.md)。
 - **quiet 观感**（`ChatMessageView` 的 `quiet`，调度面板与 GUI 会话都开）：无角色行；助手正文直接落在面板底色（无气泡）；用户消息保留右侧气泡。操作条在**消息下方文档流内常驻占位**（时间 / 复制 / fork / 有批注时「批注N」），平时仅透明度隐藏、悬停/焦点显形。fork 由 `caps.fork` 门控：GUI 走 `agentSession:fork`，调度面板走 `chat:fork`（见 [chat-surface.md](chat-surface.md)「调度会话 fork」）。样式在 `chat.css` 的 `.chat-msg.chat-quiet`，不绑 `.agent-chat-view`。
 - **小米 MiMo 思考流**：Pi `thinkingFormat: deepseek` 在无 reasoningEffort 时会发 `thinking:disabled`；配置侧对 MiMo 设 `thinkingLevelMap.off=null`，GUI/调度 createAgentSession 与每回合 send 显式 `thinkingLevel=medium`，避免误关默认开启的 `reasoning_content` 流。
-- **列宽上限**：消息列 `.agent-chat-col` 与 Composer 内层宽 760px 居中（`.agent-chat-composer-wrap > .agent-composer`）。输入条悬浮于贯穿全高的会话流底部，底沿渐隐。调度悬浮面板拖宽上限为 900px。用户与调度回复在头像对侧由 `.chat-body` 留出 4% 空间，再由气泡根据可用宽度换行，短消息仍沿各自的头像侧对齐。
+- **列宽上限**：消息列 `.agent-chat-col` 与 Composer 内层宽 920px 居中（`.agent-chat-composer-wrap > .agent-composer`）。输入条悬浮于贯穿全高的会话流底部，底沿渐隐。调度悬浮面板拖宽上限为 1060px。用户与调度回复在头像对侧由 `.chat-body` 留出 4% 空间，再由气泡根据可用宽度换行，短消息仍沿各自的头像侧对齐。
 - **mermaid（pele 引擎，2026-10-24 自 mermaid.js 11.17.2 替换）**：` ```mermaid ` 围栏（`language-mermaid`）走 `MermaidBlock` 渲 SVG；pele 懒加载、同步 render、无临时 DOM（原 mermaid 的串行队列/initialize 均不再需要）；流式半成品解析失败时显示源码虚线框；主题色走 SVG 内联 `var(--pele-*)` + 容器映射（markdown.css，对位原 themeVariables），切主题零重渲、仅字体就绪重渲一次。输出剥标签/滤 `javascript:` 链接/限额（50k 字符、5000 边、4MB SVG），安全回归见 `test/pele-security.mjs`；源码 classDef 的字面填充节点由 `contrastMermaidLabels` 按亮度配对比文字色（浅青开始节点白字不可读问题，深浅主题均成立）。`normalizeMermaidSvg` 继续管根标签尺寸：剥内联 max-width/height、写 viewBox 像素尺寸 + aspect-ratio（历史上 mermaid 百分比宽度致图瘪成一条的同一防线）。图按自然尺寸绘制：超容器宽只缩小、永不放大，容器内水平/垂直居中（2026-10-24 定案，旧的 is-sized 容器拉满列宽+SVG 绝对铺满模式已删——窄长图会被无谓放大）。点击预览弹出全屏查看器（滚轮缩放、拖动平移、Esc 关闭）。文件面板 `.md` 预览同一路径。
   成功图形使用按字体环境、字体就绪阶段、字体族和源码区分的内存缓存，最多 32 条或约 4MB 字符存储。重新挂载时首帧直接显示缓存 SVG，避免固定 160ms 源码占位替换引起滚动偏移。缓存仅接收无 DOM id 的成功图形，以隔离多个实例的片段引用。新源码仍走流式防抖。
 
@@ -407,7 +407,7 @@ Muster Core connect 用工作台 `resolveLlmConfigWithReload` 解析服务商和
 
 从新建任务直接启动时，`AgentSessionHost.send` 投递 automatic 派活块和块外的完整任务文本，沿用聊天转写和引擎投递路径。GUI 定时任务同样在首条消息前加契约；空会话及旧首信恢复不追加。已注册轮次文件登记工具时，GUI 首条宿主说明提醒 Worker 在审阅可能漏检的文件改动前后登记准确路径，用法见 [轮次文件改动](turn-checkpoint.md)。
 
-调度直接或经父 Worker 派活时，调度有权调整范围、验收口径及实现细节，任务疑问通过 `host.mail.send` 发给调度或父会话，无需向用户确认这些调整。合入、推送、发布、凭据修改、数据删除和对外发送仍需用户明确批准；现有用户指令和工具权限不因契约改变，隔离树 `requestIntegrate` 仍在用户明确批准后调用。契约以调度派活为条件，因为桌面用户也可直接创建任务；详情见 [Worker 创建与任务投递](worker-inject.md#调度权威与不可逆动作边界)。
+调度直接或经父 Worker 派活时，调度有权调整范围、验收口径及实现细节。任务疑问通过 `host.mail.send` 发给调度或父会话。隔离树交付就绪后调用 `requestIntegrate`，由工作区调度决定是否合入。推送、发布、凭据修改、数据删除和对外发送仍需明确授权。详情见 [Worker 创建与任务投递](worker-inject.md#调度权威与不可逆动作边界)。
 
 已注册 `host.sessions.create` 时，首条宿主说明提示 Worker 可把独立子任务交给子代理，传 `asSubagent: true`、`task` 和显式 `isolation`。可用 `inherit: true` 沿用父会话启动设置，也可传 `target: {targetRef}` 选择具体 Harness 和模型。「完全访问」的 Muster Core 父会话可在当前来源使用精确引用启动跨 Harness 子代理。完整创建用法见 [Worker 创建与任务投递](worker-inject.md)。
 

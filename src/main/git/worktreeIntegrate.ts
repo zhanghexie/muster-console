@@ -15,12 +15,7 @@ import type {
   SessionPhaseKind
 } from '../../shared/types';
 import { usesTaskWorktreeLifecycle, assertSingleWorktreeGroup, projectPrimaryWorktree, syncSingleWorktreeGroup } from '../../shared/sessionWorktrees';
-import {
-  buildIntegrateFailNotifyPush,
-  integrateAutoAcceptanceNote,
-  resolveIntegrateApproval,
-  type IntegrateApproval
-} from '../../shared/integrateApproval';
+import { buildIntegrateFailNotifyPush } from '../../shared/integrateNotifications';
 import type { ReviewDecision } from '../../shared/boardReview';
 import type { RuntimeFact } from '../../shared/runtimeFacts';
 import { t } from '../../shared/i18n';
@@ -36,9 +31,9 @@ export const INTEGRATE_ARCHIVE_DELAY_MS = 2_500;
 /** integrate 入参（原 sessions.integrateWorktree 内联签名的具名化，结构逐字段一致） */
 export type IntegrateWorktreeOpts = {
   targetBranch?: string;
-  approval?: IntegrateApproval;
-  confirmNote?: string;
-  /** 人手动触发（确认门 / review）失败时弹桌面 toast；调度 auto 免批不传 */
+  initiatedBy?: 'human' | 'scheduler';
+  acceptanceNote?: string;
+  /** 人手动触发（review）失败时弹桌面 toast；调度不传 */
   notifyUserOnFail?: boolean;
   /** Host binding for the exact repositories, commits and current merge authorization. */
   approvedIntegration?: ApprovedIntegration;
@@ -63,7 +58,7 @@ export interface SessionIntegrateCtx extends SessionWorktreeCtx {
   archiveReleaseThenCleanup(s: SessionMeta): Promise<void>;
 }
 
-/** 人手动合入失败：桌面 toast（调度 auto 免批走编排事件，不走这里） */
+/** 人手动合入失败：桌面 toast（调度走编排事件，不走这里） */
 function notifyIntegrateFail(
   ctx: SessionIntegrateCtx,
   s: SessionMeta,
@@ -85,11 +80,12 @@ function notifyIntegrateFail(
   }
 }
 
-/** approval=auto 时的验收账本备注输入（confirmNote） */
-export function acceptanceNoteFor(
-  opts: { approval?: IntegrateApproval; confirmNote?: string } & MergeIsolateOptions
-): { acceptanceNote?: string } {
-  return opts.confirmNote?.trim() ? { acceptanceNote: opts.confirmNote.trim() } : {};
+/** Preserve the scheduler's delivery note in the normal acceptance ledger. */
+export function acceptanceNoteFor(opts: Pick<IntegrateWorktreeOpts, 'initiatedBy' | 'acceptanceNote'>): { acceptanceNote?: string } {
+  const note = opts.acceptanceNote?.trim();
+  return opts.initiatedBy === 'scheduler'
+    ? { acceptanceNote: ['source=scheduler', note].filter(Boolean).join(' · ') }
+    : note ? { acceptanceNote: note } : {};
 }
 
 /**
@@ -101,7 +97,6 @@ function finishIntegrate(
   result: {
     merged: boolean;
     cleanup: 'scheduled' | 'retained';
-    approval: IntegrateApproval;
     message: string;
     warnings?: string[];
     gates?: GitMergeIsolateResult['gates'];
@@ -118,7 +113,6 @@ function finishIntegrate(
   target?: string;
   branch?: string;
   cleanup: 'scheduled' | 'retained';
-  approval: IntegrateApproval;
   message: string;
   warnings?: string[];
   gates?: GitMergeIsolateResult['gates'];
@@ -155,9 +149,7 @@ function finishIntegrate(
   ctx.recordAcceptance(s.id, {
     at: Date.now(),
     decision: 'passed',
-    ...(result.approval === 'auto'
-      ? { note: integrateAutoAcceptanceNote(result.acceptanceNote) }
-      : {})
+    ...(result.acceptanceNote ? { note: result.acceptanceNote } : {})
   });
   const completedPhase = ctx.findSession(sessionId)?.phase;
   if (result.cleanup === 'scheduled') setTimeout(() => {
@@ -185,7 +177,6 @@ function finishIntegrate(
     ...(result.target !== undefined ? { target: result.target } : {}),
     ...(result.branch !== undefined ? { branch: result.branch } : {}),
     cleanup: result.cleanup,
-    approval: result.approval,
     ...(result.warnings ? { warnings: result.warnings } : {}),
     ...(result.gates ? { gates: result.gates } : {}),
     ...(result.repos ? { repos: result.repos } : {}),
@@ -210,7 +201,6 @@ export async function integrateSessionWorktree(
   target?: string;
   branch?: string;
   cleanup: 'scheduled' | 'retained';
-  approval: IntegrateApproval;
   message: string;
   warnings?: string[];
   gates?: GitMergeIsolateResult['gates'];
@@ -228,8 +218,7 @@ export async function integrateSessionWorktree(
         ok: task.ok, message: task.message, branch: s.worktreeBranch });
       if (fact) ctx.emitRuntimeFacts([fact]);
       if (!task.ok) throw new WorktreeIntegrationError(task.message, task.groups.some(group => group.repos.some(repo => repo.status === 'merged')));
-      return finishIntegrate(ctx, s, { merged: true, cleanup: 'scheduled',
-        approval: resolveIntegrateApproval(opts?.approval), ...(opts && acceptanceNoteFor(opts)),
+      return finishIntegrate(ctx, s, { merged: true, cleanup: 'scheduled', ...(opts && acceptanceNoteFor(opts)),
         groups: task.groups, ...(task.warnings.length ? { warnings: task.warnings } : {}),
         message: t('{{message}}。本会话即将归档并安全清理 worktree；无法安全清理的内容会保留。', { message: task.message }) });
     }
@@ -310,7 +299,6 @@ export async function integrateSessionWorktree(
     return finishIntegrate(ctx, s, {
       merged: true,
       cleanup: 'scheduled',
-      approval: resolveIntegrateApproval(opts?.approval),
       ...(opts && acceptanceNoteFor(opts)),
       repos: group.entries,
       message: t('{{message}}。本会话即将结束并删除 worktree，不要再改文件。', {
@@ -361,7 +349,6 @@ export async function integrateSessionWorktree(
     target: merge.target,
     branch: merge.branch,
     cleanup: 'scheduled',
-    approval: resolveIntegrateApproval(opts?.approval),
     ...(opts && acceptanceNoteFor(opts)),
     ...(merge.warnings ? { warnings: merge.warnings } : {}),
     ...(merge.gates ? { gates: merge.gates } : {}),

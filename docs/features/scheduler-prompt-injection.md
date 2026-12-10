@@ -37,7 +37,7 @@
 
 任务简报、隔离、跟进与汇报的通用规则由调度内置正文和专家系统提示词共用。直派 Worker 对自己的交付质量负责，专家可针对性读取源码、自查交付或组织 Worker 核验。代码审查交专职专家朋友或收到明确审查简报的 Worker。调度接收技术结论，并对照用户要求查看截图、最简演示结果或其他用户可见行为。缺少证据时，请交付方补充并如实汇报待验证状态。
 
-`host.sessions.review` 和 `host.sessions.integrate` 承担宿主编排、审批与门禁，技术审查以受派审查方的报告为依据。调度用 `host.sessions.review` 打回交付或处理无需合入的验收。技术结论和效果确认均满足交付标准，并收到可合入回报后，用 `host.sessions.integrate` 按宿主审批流程逐个合入。合入冲突和检查失败交原负责人处理，并按实际结果反馈用户。 [共用工作指引](../../src/shared/workerGuidance.ts) · [专家角色提示词](expert-friends.md#角色提示词)
+`host.sessions.review` 和 `host.sessions.integrate` 承担宿主编排与门禁，技术审查以受派审查方的报告为依据。调度用 `host.sessions.review` 打回交付或处理无需合入的验收。技术结论和效果确认均满足交付标准，并收到可合入回报后，由当前工作区绑定的调度决定是否用 `host.sessions.integrate` 逐个合入。宿主核对调用身份、Git 状态和候选及目标 SHA。看板上的人工验收保留确认。合入冲突和检查失败交原负责人处理，并按实际结果反馈用户。 [共用工作指引](../../src/shared/workerGuidance.ts) · [专家角色提示词](expert-friends.md#角色提示词)
 
 调度提示词分为 stable 正文/用户规约/回复语言、dynamic 能力附录、workspace-context 目录快照。内置正文由 `buildDefaultDispatcherAppendBody()` 生成，设置了自定义正文时使用该正文。回复语言规则以英文给出，使用自定义正文时同样生效。用户指定回复语言时遵从指定，否则跟随用户最近用自己的话表达请求时所用的语言。R5 后调度常驻清单即全部可用面：工具原生注册带 schema 直调，九域经 X.run 单入口（executor 内按 action 展开真实目标），无发现层；回合裁剪共用当前范围。
 
@@ -97,7 +97,7 @@ pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单�
 
 调度只有一个 cwd。新对话采用 `defaultRootId`，已有会话通过 Pi JSONL 的 `metaagent-workspace-source` custom entry 保存 workspaceId、rootId、源根/管理根物理身份与 cwd；custom entry 不进入模型历史。冷启动在加载 SDK 前只读取首条 session header 来确定 cwd，打开 SDK 会话后重验 custom entry。旧会话从 header 推导来源后补 metadata，损坏或已移除的来源明确拒绝。修改默认根或排序不移动已有会话；目录快照或模型改变时重建连接，继续打开同一个会话文件。清空对话后才按新默认根开始。
 
-`directoryExtension.ts` 接到 Pi 的原生文件工具 `tool_call`，共用 GUI 文件策略。检查读写目录、所有补丁/移动目标和用户规则改写后的目标，审批等待后重验快照。Pi 特有的 `~`、`@`、file URI、Windows shell 盘符路径及 read 的 Unicode 文件名回退由 `piToolPaths.ts` 解析，原生参数本身不改写；与安装的原生工具执行目标有回归对照。现有 ask/plan 扩展仍负责模式及 shell；bash、外部 MCP、可执行扩展不构成 OS 文件系统沙箱。
+`directoryExtension.ts` 接到 Pi 的原生文件工具 `tool_call`，共用 GUI 文件策略。调度在每次调用检查目录快照、所有补丁和移动目标以及用户规则改写后的目标，允许范围内自动授权。Pi 特有的 `~`、`@`、file URI、Windows shell 盘符路径及 read 的 Unicode 文件名回退由 `piToolPaths.ts` 解析，原生参数本身不改写；与安装的原生工具执行目标有回归对照。现有 ask/plan 扩展仍负责模式及 shell；bash、外部 MCP、可执行扩展不构成 OS 文件系统沙箱。
 
 目录事实注册为 A3 `scheduler.system.workspace-context`，按第三段 `workspace-context` 独立计量。`chat:context` 和设置页 `capabilities:get` 共用装配器：忙时展示当前操作快照，空闲展示下一轮目录范围，保留历史 cwd；不可用来源显示错误段，执行则拒绝。设置页 MCP 信息也按目标工作区解析。目录事实不把宿主协议正文复制进提示词。
 
@@ -107,7 +107,7 @@ pi 落地（边界事实）: agent-session.js:754 把数组 \n\n join 成【单�
 
 SDK 等待结束后，分叉重新校验目录和聊天桶状态；期间发生发送、清空、打开或另一次分叉时，旧操作返回失败并只清理自己尚未绑定的新文件。文件已经绑定后若落盘通知失败，返回错误与文件路径，保留档案供恢复；清理失败也返回路径和原因。所有路径均释放本次占用。
 
-验证：`test/scheduler-workspace-context.mjs` 覆盖真实 SessionManager、原生文件工具路径、目录快照、占用、预览及审批后换根；`test/scheduler-turn-workspace.mjs` 运行实际回合状态机的记忆等待/失败收口；`test/scheduler-fork-source.mjs` 用真实 SDK 档案和实际分叉状态机验证来源继承、用户消息立即重开、原档案不变、占用、并发冲突与失败清理；`test/e2e/scheduler-workspace-context.spec.ts` 通过独立 Electron 与本地模型验证实际写盘、范围撤销、默认根切换、用户消息分叉冷启动续聊和真实压缩后的 cwd。恢复原路径解析、将记忆等待移出 try，或恢复分叉的默认目录/延迟写盘/无状态重验行为，临时夹具均会转红。
+验证：`test/scheduler-workspace-context.mjs` 覆盖真实 SessionManager、原生文件工具路径、管理根工具规则、目录快照失效、占用和预览；`test/scheduler-turn-workspace.mjs` 运行实际回合状态机的记忆等待/失败收口；`test/scheduler-fork-source.mjs` 用真实 SDK 档案和实际分叉状态机验证来源继承、用户消息立即重开、原档案不变、占用、并发冲突与失败清理；`test/e2e/scheduler-workspace-context.spec.ts` 通过独立 Electron 与本地模型验证实际写盘、范围撤销、默认根切换、用户消息分叉冷启动续聊和真实压缩后的 cwd。恢复原路径解析、将记忆等待移出 try，或恢复分叉的默认目录/延迟写盘/无状态重验行为，临时夹具均会转红。
 
 ## 工具注册（R5：常驻直调）
 
@@ -164,11 +164,19 @@ buildCatalogAppendix 的短指引用于调度提示词和设置页只读预览�
 等大 tool result）只有 0.8 阈值的整会话压缩可清，小毛病动大手术。B1 加两级触发
 （真源 `src/shared/microcompactPolicy.ts`，判定纯函数、与 autoCompact.ts 同层同风格）：
 
-1. **idle 触发（主路径，挂事件唤醒）**：`orchestrator.send` 非忙碌路径在进回合前调
-   `maybeIdleMicrocompact`——上次 assistant 完成距今 ≥ 阈值（缺省 30 分钟，
-   `autoCompact.micro.idleMinutes` 可配）先试清理再进回合。关闭自动压缩总开关或微压缩开关时跳过。原理：调度长空闲时
-   prompt cache 本就过期，清理零缓存代价（ZCode `compact/microcompact.ts`
-   TimeBased 同思路，「清理挑缓存已死时动手」）。
+1. **idle 触发（主路径，挂事件唤醒）**：`orchestrator.send` 的**非人工唤醒**路径
+   （host 事件、通知、远程工作台）在忙判定前串行调用 `maybeIdleMicrocompact`——上次
+   assistant 完成距今 ≥ 阈值（缺省 30 分钟，`autoCompact.micro.idleMinutes` 可配）先试
+   清理再进回合。桌面人工发送**不走该钩子**：消息必须先渲染、回合必须立即开始；压缩
+   可能持续数十秒，而 Stop 只中断回合不取消 `abortCompaction`，否则会表现成「发送无
+   响应、消息不显示、终止后才发出」。人工回合仍由 0.8 阈值自动压缩兜底。若 host 唤醒
+   已在进行 idle 压缩，此时人工发送按忙时排队并立即显示，压缩收口后照常 drain；Stop
+   不取消该压缩，但不会再出现「消息只在终止后出现」。Stop 前已受理的排队消息保留在
+   转写中，且不会作为 Stop 后的新回合重发。不额外增加「维护中」提示：宿主维护期间
+   UI 已是忙态、消息按排队立即可见，单独提示既与排队/停止语义重叠，也无法给出可靠的
+   剩余时长。关闭自动压缩总开关或微压缩开关
+   时跳过。原理：调度长空闲时 prompt cache 本就过期，清理零缓存代价
+   （ZCode `compact/microcompact.ts` TimeBased 同思路，「清理挑缓存已死时动手」）。
 2. **token 兜底**：`maybeAutoCompact` 走 `decideSchedulerCompactChain`——全量阈值默认 80%，达到其 75% 时开始评估微压缩，即默认占用 60%。估算能节省至少 2,000 tokens 才执行，达到全量阈值时优先全量压缩。busy/总开关/能力位与全量压缩同闸互斥
    （复用 `decideAutoCompact` 判定，与手动 /compact 一把闸）。
 

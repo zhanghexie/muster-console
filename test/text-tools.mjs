@@ -375,5 +375,26 @@ await streamErrorCase({ message: 'Insufficient quota', code: 'insufficient_quota
 await streamErrorCase('rate limit exceeded');
 console.log('✔ 流中途 error 块：中断并抛出真实错误（对象/裸字符串两形态）');
 
+const modern = structuredClone(config);
+const openAi = modern.llm.providers.find(provider => provider.id === 'openai');
+openAi.api = 'openai-completions';
+openAi.models = [{ id: 'fixture-reasoning', reasoning: true }];
+const modernRequests = [];
+globalThis.fetch = async (url, init) => {
+  const payload = JSON.parse(init.body);
+  modernRequests.push({ url, payload });
+  if ('max_tokens' in payload) {
+    return Response.json({ error: { code: 'unsupported_parameter', param: 'max_tokens' } }, { status: 400 });
+  }
+  return Response.json({ choices: [{ message: { content: 'OK' } }] });
+};
+await runner.runTextTool(modern, { name: 'T', prompt: 'P', text: 'x', providerId: 'openai', noThinking: false });
+assert.equal(modernRequests.length, 1);
+assert.equal(modernRequests[0].url, 'https://api.openai.com/v1/chat/completions');
+assert.equal(modernRequests[0].payload.model, 'fixture-reasoning');
+assert.equal(modernRequests[0].payload.max_completion_tokens, 4096);
+assert.equal('max_tokens' in modernRequests[0].payload, false);
+console.log('✔ 文本工具正式请求使用 Chat Completions 的现代输出上限字段');
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('text-tools 全部通过');

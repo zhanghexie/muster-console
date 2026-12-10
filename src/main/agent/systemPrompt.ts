@@ -67,7 +67,8 @@ ${coordination.workerBrief}
 ${coordination.mailFollowUp}
 - host.sessions.setStatus — ${SESSION_PHASE_GUIDANCE} Omit sessionId for your own status or title. Use a short task title and rename with host.sessions.update when the topic becomes clear or changes. Bring blocked permission dialogs to the user and leave the confirmation to them.
 - The Worker is responsible for quality on a directly dispatched task. The Expert Friend is responsible for quality on work they coordinate. Base acceptance on the reviewer's technical conclusions and the final user-visible check. Ask the delivery owner for missing evidence and keep acceptance pending. Use host.sessions.review to send a delivery back or record acceptance for work that needs no merge.
-- When both checks support acceptance and the responsible party reports code ready to merge, use host.sessions.integrate one worktree at a time with approval='auto'. With the workspace automatic-integration policy off, approval='auto' requires per-operation human confirmation. Use approval='required' when the task or user requires explicit approval. Preserve other changes. Send conflicts or failed merge checks back to the responsible Worker or expert and report the actual merge result.
+- Inspect the cause of a red dimension-gate light. Send genuine issues back with host.sessions.review decision=rejected. Explain false positives and let the user decide whether to force acceptance.
+- When the technical and user-visible checks support acceptance, decide whether to integrate each isolated delivery as the scheduler bound to its workspace. Use host.sessions.integrate for verified deliveries. Preserve other changes. Send conflicts or failed merge checks back to the responsible Worker or expert and report the actual result.
 - Permanently delete archived sessions only through host.sessions.delete; the host asks for direct human confirmation of the exact resolved batch and descendants.
 
 5. Follow-up and reminders

@@ -2,9 +2,9 @@
 
 `host.desktop.list` 提供只读元数据。Windows、macOS、Linux X11 和满足合成器依赖的原生 Wayland 在主入口装配可见桌面运行时，共用 Cua 窗口选择、截图、语义读取和点击。Windows 和 macOS 还支持聚焦、启动与显示器坐标下的拖拽、滚动和键盘输入。显示器截图由 Electron 提供，Linux 需要能唯一匹配显示器的截图源。默认元数据里的窗口观察 ID 仅供观察。
 
-> 2026-11-12 披露形态变更：模型面只剩 `host.desktop.run({action, params})` 一个入口（action 为 `list/look/act/focus/launch`），五个 `host.desktop.*` 直调名仍作为内部真源与权限档来源存在，参数细节见 `~/.muster/skills/desktop/SKILL.md`。本文其余段落沿用内部名描述实现，不代表模型可直接调用这些名字。
+> 模型通过 `host.desktop.run({action, params})` 调用 `list/look/act/sequence/focus/launch`。本文沿用内部动作名描述实现和权限，参数见 `~/.muster/skills/desktop/SKILL.md`。
 >
-> 同一变更把 `act/focus/launch` 的权限档从 `read` 提到 `edit`，并让工具面审批认桌面回合授权：`turnGrant` 有效（同回合、30 分钟内）时 policy 不再叠加审批卡，只读门（plan/ask）仍直接拒绝。判定点在 `agentSession/tools/policy.ts` 的 `DESKTOP_WRITE_TOOLS` 分支，回归见 `test/desktop-turn-grant-policy.mjs`。
+> `act/sequence/focus/launch` 使用 `edit` 权限档。工具审批认同回合 30 分钟内的 `turnGrant`，只读门（plan/ask）仍拒绝这些动作。判定点在 `agentSession/tools/policy.ts` 的 `DESKTOP_WRITE_TOOLS` 分支，回归见 `test/desktop-turn-grant-policy.mjs`。
 
 ## 电脑操作状态与 macOS 授权
 
@@ -25,6 +25,12 @@ macOS 检测到 Secure Input 时，输入和聚焦返回 `secure_input_active`�
 `test/desktop-setup.mjs` 模拟各平台的状态和错误分支。`test/e2e/desktop-setup.spec.ts` 使用真实 Electron preload、IPC 与卡片，替换 TCC 状态并截获系统设置链接。macOS 真机验收需从设置检查和桌面工具失败两个入口验证缺项，然后点开深链、手动勾选授权、重检、彻底退出重开再确认。开发版与签名安装版分别验证。Windows、Linux X11 和原生 Wayland 的本次引导仅有代码与模拟验证。
 
 ## 窗口截图与点击
+
+`host.desktop.run(action: "sequence")` 在一个可见桌面租约内执行同一窗口的连续动作。调用者传入 `list(view: "windows")` 签发的窗口选择、至少一个步骤及整个序列的 `requestId`。序列长度受工具调用、窗口选择和桌面租约的有效期约束。先读语义树，以控件的精确标签和可选角色定位，后台点击或在驱动支持时设置值。每次操作后重新读取语义树，可以断言某个控件出现、消失、选中或未选中。树不完整、控件不唯一、后端拒绝或断言失败时停止。结果指出派发步数、满足断言的步数和最近观测到的控件摘要。需要看图时调用窗口 `look`。
+
+序列复用窗口身份、可见停止、宿主写权限和全局动作派发。序列内保持一个私有 Cua 会话，换树后使用新引用，每次写前复核同一原生窗口和取消状态。整段序列在一个持久请求内记录，模型端送达跟踪核对完整结果。中断后可以观察当前窗口，再用新请求提交剩余步骤。Windows、macOS、X11 和受支持的 Wayland 使用同一协议，动作能力取决于目标应用与后端。参数和示例见 [desktop 技能](../../resources/skills/desktop/SKILL.md)。实现入口见 [桌面工具处理器](../../src/main/capabilities/hosts/desktop.ts) 与 [序列执行](../../src/main/desktop/cuaWindowSequence.ts)。
+
+[窗口/动作模拟测试](../../test/desktop-cua-window-control.mjs) 覆盖 Windows、macOS、X11 和 Wayland。Windows 真机验收可在准备固定版 Cua 驱动后，设置 `MUSTER_TEST_CUA_SEQUENCE=1` 并执行 `node test/desktop-cua-visible-electron.mjs`。夹具用真实 Electron 和 Cua 在被遮挡的窗口内连续点击六次，核对每次界面变更和系统前台窗口。macOS、Linux 和真实模型任务需单独验收。
 
 `list(view: "windows")` 从 Cua 的可见窗口签发有界、同回合的选择引用，支持 `windowOffset` 与 `limit`。`look(mode: "both", windowId)` 在私有 Cua 会话里一次读取 PNG 和语义树，返回 `window-pixel-v1` 坐标与 Muster 签发的 `captureId`。`act` 用 `target: { windowId, captureId, x, y }` 点击或双击，底层把该图像对应的私有 Cua 引用交回同一驱动会话。Windows 和 macOS 的聚焦与显示器坐标输入使用显示器 `look` 的窗口 ID，传入 Cua 列表的 ID 时返回 `display_window_required`。滚动和拖拽的 `params.surfaceId` 与 `params.target` 同级。`target.x/y` 从返回图像左上角计像素，裁剪后仍以裁剪图像为原点。整屏坐标点击返回 `window_capture_required`。
 

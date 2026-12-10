@@ -170,4 +170,4 @@ Shell/脚本不触发轮末扫描。模型可在写入前调用 `host.turnChange
 - 旧调度快照只用工作区标识归属，不能区分同一工作区中不同历史调度会话。按用户选择，同一工作区只留一份调度快照，包括清理其他历史调度会话的记录；当前会话有可验证引用时按消息顺序选，否则按文件修改时间近似选择一份可读取记录。回退可能改写旧记录的修改时间，因此无法保证无引用的遗留记录按真实轮次先后排序。
 - 快照被回收后，消息摘要可能仍在，但聊天和轮次审阅不再显示该 ready 快照；依赖它的 Diff、回退和证据不可用。删除快照不回退工作区文件。
 - 历史 `baseline-cache/` 不再用于审阅采集；本次不自动删除已有磁盘缓存。
-- `test/turn-changes-retention.mjs`、`turn-changes-cleanup.mjs` 和 `test/unit/node-main/turn-snapshot-persistence.spec.ts` 验证消息顺序、落盘后再清理、不可用记录回退、并发保护、会话删除及历史读取失败；`test/unit/turn-snapshot-visibility.spec.tsx`、`test/e2e/turn-snapshot-retention.spec.ts` 覆盖卡片筛选、过期响应和隔离 Electron 的真实 IPC 与清理。Chromium 生产组件截图脚本为 `test/turn-snapshot-visibility-visual.mjs`。
+- `test/turn-changes-retention.mjs`、`turn-changes-cleanup.mjs` 和 `test/unit/node-main/turn-snapshot-persistence.spec.ts` 验证消息顺序、落盘后再清理、不可用记录回退、并发保护、会话删除及历史读取失败。`test/unit/turn-snapshot-visibility.spec.tsx` 验证卡片筛选、消息更新和过期响应，`test/unit/node-main/turn-snapshot-retention-ipc.spec.ts` 验证列表 IPC 的快照选择。`test/e2e/turn-changes.spec.ts` 在隔离 Electron 中通过生产 preload 和主进程处理器验证 Diff IPC。Chromium 生产组件截图脚本为 `test/turn-snapshot-visibility-visual.mjs`。

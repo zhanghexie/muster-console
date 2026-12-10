@@ -15,6 +15,7 @@ const QUESTION_INPUT_LIMIT = 4_096;
 const LATEST_THRESHOLD = 58;
 const END_ALIGNMENT_TOLERANCE = 1;
 const MAX_END_ALIGNMENT_RETRIES = 2;
+const INITIAL_FEED_ROWS = 10;
 
 type ApprovalResult = 'approved' | 'denied';
 type QuestionResult = { status: 'answered'; answers: MobileQuestionAnswer[] } | { status: 'aborted' };
@@ -381,6 +382,13 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     });
     return { requests, messages };
   }, [projected, approvalResults, questionResults]);
+  // Freeze the initial window for this feed. VirtualizedList otherwise begins
+  // with the oldest rows and its native content end may not include the tail.
+  const initialRowIndex = useRef<number | undefined>(undefined);
+  const laidOutLatest = useRef<string | undefined>(undefined);
+  if (!messages.length) initialRowIndex.current = undefined;
+  else if (initialRowIndex.current === undefined) initialRowIndex.current = Math.max(0, messages.length - INITIAL_FEED_ROWS);
+  const latestRowKey = messages.length ? messages[messages.length - 1].id || String(messages.length - 1) : undefined;
   const authoritativeEmpty = rawMessages?.length === 0 && thread.data?.olderThan === undefined;
   const terminalOutput = rawMessages?.some(message => message.role === 'system' && message.id === `terminal:${thread.ref.id}`);
   const connectionNotice = device?.state === 'connecting' ? '正在重新连接电脑。'
@@ -460,7 +468,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
     if (isLoadingOlder.current || !available) return;
     setError('');
     scrollMode.current = 'reading';
-    userScroll.current = true;
+    userScroll.current = false;
     cancelEndAlignment();
     isLoadingOlder.current = true;
     setLoadingOlder(true);
@@ -507,6 +515,7 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
 
   function reportInitialViewport() {
     if (initialViewportReady.current) return;
+    if (latestRowKey !== undefined && laidOutLatest.current !== latestRowKey) return;
     initialViewportReady.current = true;
     onInitialViewportReady?.();
   }
@@ -535,7 +544,6 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
       pending.retries--;
       scrollToEnd(false);
       if (pending.retries) confirmEndAlignment();
-      else reportInitialViewport();
     });
   }
 
@@ -553,6 +561,9 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
       if (distance > END_ALIGNMENT_TOLERANCE) confirmEndAlignment();
       return;
     }
+    // Native layout changes also emit scroll events. Only a user gesture can
+    // change whether this viewport follows or stays in history.
+    if (!userScroll.current) return;
     const away = distance >= LATEST_THRESHOLD;
     scrollMode.current = away ? 'reading' : 'follow';
     setShowLatest(away);
@@ -602,11 +613,15 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
         ) : (
           <View style={layout.fill}>
             <FlatList
+              key={messages.length ? 'messages' : 'empty'}
               testID="thread-feed"
               overScrollMode="never"
               bounces={false}
               ref={list}
               data={messages}
+              initialNumToRender={INITIAL_FEED_ROWS}
+              initialScrollIndex={initialRowIndex.current ? initialRowIndex.current : undefined}
+              onScrollToIndexFailed={() => { followLayout(); }}
               style={layout.fill}
               keyExtractor={(message, index) => message.id || String(index)}
               contentContainerStyle={[styles.feed, { paddingBottom: feedPadding + bottomClearance }]}
@@ -621,12 +636,18 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
                 userScroll.current = true;
                 scrollMode.current = 'reading';
               }}
-              onScrollEndDrag={() => {
+              onScrollEndDrag={event => {
+                if (event.nativeEvent.contentSize && event.nativeEvent.contentOffset && event.nativeEvent.layoutMeasurement) trackScroll(event);
                 dragging.current = false;
+                userScroll.current = false;
                 if (endOffset() <= END_ALIGNMENT_TOLERANCE) followLayout();
+              }}
+              onMomentumScrollBegin={() => {
+                if (scrollMode.current !== 'jumping') userScroll.current = true;
               }}
               onMomentumScrollEnd={event => {
                 trackScroll(event);
+                userScroll.current = false;
                 if (scrollMode.current === 'jumping') jumpToLatest(false);
               }}
               onLayout={({ nativeEvent }) => {
@@ -648,10 +669,15 @@ export function ThreadScreen({ colors, close, model, thread, device, initialConv
                 action={available && thread.error ? <Button colors={colors} kind="secondary" label="重新加载" onPress={() => {
                   void model.openThread(thread.ref).catch((failure: unknown) => setError(errorText(failure, '未能加载对话。')));
                 }} /> : undefined} />}
-              renderItem={({ item, index }) => <MessageRow message={item} previous={messages[index - 1]} detail={detail} hostName={thread.hostName} colors={colors}
-                online={available} mediaVersion={device?.mediaVersion} approvalResults={approvalResults}
-                questionResults={questionResults} reference={thread.ref} model={model}
-                openImage={openImage} openMessageMenu={openMessageMenu} />}
+              renderItem={({ item, index }) => <View testID={index === messages.length - 1 ? 'thread-latest-row' : undefined} onLayout={index === messages.length - 1 ? () => {
+                laidOutLatest.current = item.id || String(index);
+                followLayout();
+              } : undefined}>
+                <MessageRow message={item} previous={messages[index - 1]} detail={detail} hostName={thread.hostName} colors={colors}
+                  online={available} mediaVersion={device?.mediaVersion} approvalResults={approvalResults}
+                  questionResults={questionResults} reference={thread.ref} model={model}
+                  openImage={openImage} openMessageMenu={openMessageMenu} />
+              </View>}
             />
             <MotionPanel open={showLatest && !!messages.length} style={[styles.latestPosition, { bottom: bottomClearance + 8 }]}>
               <Pressable testID="thread-jump-latest" accessibilityRole="button" accessibilityLabel="返回最新消息"

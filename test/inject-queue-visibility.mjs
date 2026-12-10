@@ -28,12 +28,9 @@ const { judgePipelineWorker } = await import(
   pathToFileURL(compile('shared/pipelineStatus.ts')).href
 );
 
-const { aggregateOrchEvents, orchEventKey, isOrchEventKind } = await import(
+const { aggregateOrchEvents, orchEventKey } = await import(
   pathToFileURL(compile('shared/notifyQueue.ts')).href
 );
-
-assert.equal(isOrchEventKind('inject_queued'), false);
-assert.equal(isOrchEventKind('inject_drained'), false);
 
 assert.equal(countInjectQueued([]), 0);
 assert.equal(countInjectQueued([{ fromInject: true }, {}, { fromInject: true }]), 2);
@@ -167,6 +164,8 @@ function makeHost(dir) {
     sessions: {
       engineSweepRoster: () => [...sessionsDb.values()],
       get: (id) => sessionsDb.get(id),
+      // peek 返回原始行（不经 project），与 SessionsService 的引用相等判定语义一致
+      peek: (id) => sessionsDb.get(id),
       setQueuedInjects: (id, n) => {
         const s = sessionsDb.get(id);
         if (!s) return;

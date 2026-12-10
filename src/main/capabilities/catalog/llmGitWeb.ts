@@ -2,6 +2,7 @@
 import type { ToolDef } from './types';
 import { llmSetActiveConfirmSummary, llmUpsertProviderConfirmSummary } from '../../../shared/confirmDialog';
 import { GUI_THINKING_LEVELS } from '../../../shared/thinkingLevels';
+import { LLM_CONFIG_JSON_MAX_LENGTH } from '../../../shared/llmConfigJson';
 
 export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
   // ---------- llm（模型服务商配置） ----------
@@ -14,9 +15,28 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
     parameters: { type: 'object', additionalProperties: false, properties: {} }
   },
   {
+    name: 'llm.readConfigJson',
+    description: 'Read the model-provider configuration as JSON with API keys masked. Requires reading all pages before editing. Continue by passing nextOffset as offset and the same revision.',
+    dangerous: false,
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: { offset: { type: 'integer', minimum: 0 }, revision: { type: 'string' } }
+    }
+  },
+  {
+    name: 'llm.writeConfigJson',
+    description: 'Replace the complete model-provider configuration using the JSON returned by readConfigJson and its revision. Can remove providers and models and change the default. Keep API key masks intact. Editing plaintext credentials is available in Settings.',
+    dangerous: true,
+    parameters: {
+      type: 'object', additionalProperties: false,
+      properties: { json: { type: 'string', maxLength: LLM_CONFIG_JSON_MAX_LENGTH }, revision: { type: 'string' } },
+      required: ['json', 'revision']
+    }
+  },
+  {
     name: 'llm.upsertProvider',
     description:
-      'Add or update a model provider config (shows a user confirmation). An existing id updates, unspecified fields keep their values; an empty or masked apiKey keeps the old key. Does not change the default provider (switch with llm.setDefault). Verify thinking-parameter spellings first via llm.testConnection with thinkingProbe differential tests before persisting; a thinking model must be marked reasoning:true for thinking parameters to be sent (persist warnings will remind you)',
+      'Add or update a model provider config. An existing id updates, unspecified fields keep their values; an empty or masked apiKey keeps the old key. Does not change the default provider (switch with llm.setDefault). Verify thinking-parameter spellings first via llm.testConnection with thinkingProbe differential tests before persisting; a thinking model must be marked reasoning:true for thinking parameters to be sent (persist warnings will remind you)',
     dangerous: true,
     confirmAction: '保存',
     confirmSummary: (args) => llmUpsertProviderConfirmSummary(args),
@@ -31,7 +51,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
         api: {
           type: 'string',
           description:
-            'API protocol, default openai-completions. Options: openai-completions / openai-responses / anthropic-messages / google-generative-ai / mistral-conversations / azure-openai-responses'
+            'API protocol. New providers default to openai-responses. An existing provider keeps its current protocol when omitted. Options: openai-completions / openai-responses / anthropic-messages / google-generative-ai / mistral-conversations / azure-openai-responses'
         },
         models: {
           type: 'array',
@@ -89,7 +109,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
   {
     name: 'llm.setDefault',
     description:
-      'Switch the app\'s default model provider/model (shows a user confirmation; affects the model used by all later conversations and tasks). The model id must be in that provider\'s model list',
+      'Switch the app\'s default model provider/model (affects the model used by later conversations and tasks). The model id must be in that provider\'s model list',
     dangerous: true,
     confirmAction: '切换',
     confirmSummary: (args) => llmSetActiveConfirmSummary(args),
@@ -98,7 +118,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
       additionalProperties: false,
       properties: {
         providerId: { type: 'string', description: 'Provider id' },
-        modelId: { type: 'string', description: 'Model id; defaults to the provider\'s first model' }
+        modelId: { type: 'string', description: 'Model id; defaults to the provider\'s first usable configured model' }
       },
       required: ['providerId']
     }
@@ -116,7 +136,7 @@ export const LLM_GIT_WEB_TOOL_DEFS: ToolDef[] = [
         baseUrl: { type: 'string', description: 'API base URL (draft test)' },
         apiKey: { type: 'string', description: 'API key (draft test; may be empty)' },
         api: { type: 'string', description: 'API protocol, default openai-completions' },
-        model: { type: 'string', description: 'Model id; defaults to the current default model' },
+        model: { type: 'string', description: 'Model id; when omitted, use the selected provider\'s configured model or try listing models. Thinking probes require a model.' },
         thinkingProbe: {
           type: 'object',
           additionalProperties: false,

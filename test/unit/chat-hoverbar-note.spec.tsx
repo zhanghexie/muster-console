@@ -44,34 +44,10 @@ const note: TranscriptNote = {
 };
 
 describe('消息操作行「批注N」', () => {
-  it('有批注时 hoverbar 渲染可点击的「批注1」按钮，不是纯文字', () => {
-    const { container } = render(
-      <ChatTranscript
-        messages={[assistant()]}
-        busy={false}
-        sessionId="s-note"
-        model={model}
-        notes={[note]}
-        onFork={() => {}}
-      />
-    );
-    const bar = container.querySelector('.chat-hoverbar');
-    expect(bar).toBeTruthy();
-    const btn = within(bar as HTMLElement).getByRole('button', { name: '批注1' });
-    expect(btn.tagName).toBe('BUTTON');
-    expect(btn.classList.contains('chat-hoverbar-btn')).toBe(true);
-    expect(btn.textContent).toBe('批注1');
-    // 同排还有复制；「批注1」不能只是 hoverbar 里的裸文本节点
-    const bare = Array.from(bar!.childNodes).filter(
-      (n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').includes('批注')
-    );
-    expect(bare).toHaveLength(0);
-  });
-
-  it('点击操作行「批注1」展开批注气泡（锚点未量到也能开）', async () => {
+  it('批注按钮可点击并展开气泡（锚点未量到也能开）', async () => {
     const user = userEvent.setup();
     const onNoteUpdate = vi.fn();
-    render(
+    const { container } = render(
       <ChatTranscript
         messages={[assistant()]}
         busy={false}
@@ -82,7 +58,17 @@ describe('消息操作行「批注N」', () => {
         onFork={() => {}}
       />
     );
-    await user.click(screen.getByRole('button', { name: '批注1' }));
+    const bar = container.querySelector('.chat-hoverbar');
+    expect(bar).toBeTruthy();
+    const btn = within(bar as HTMLElement).getByRole('button', { name: '批注1' });
+    expect(btn.tagName).toBe('BUTTON');
+    expect(btn.classList.contains('chat-hoverbar-btn')).toBe(true);
+    expect(btn.textContent).toBe('批注1');
+    const bare = Array.from(bar!.childNodes).filter(
+      (n) => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').includes('批注')
+    );
+    expect(bare).toHaveLength(0);
+    await user.click(btn);
     expect(document.querySelector('.msg-note-bubble-quote')).toBeNull();
     expect(screen.getByPlaceholderText('批注内容…')).toBeTruthy();
     expect((screen.getByPlaceholderText('批注内容…') as HTMLInputElement).value).toBe('这里写错了');

@@ -36,6 +36,8 @@ import { isStaleTurn } from '../../../shared/chatStaleTurn';
 import { shouldOmitRepeatedAvatar, type ChatAvatarContext } from '../../../shared/userAvatar';
 import { ChatMessageView } from '../components/ChatMessageView';
 import { CompactDivider } from '../components/CompactDivider';
+import { isWebGateway } from '../webGatewayEnvironment';
+import { SentMailHistory } from './SentMailHistory';
 import {
   HarnessCompactDivider,
   HarnessDrawer,
@@ -1992,6 +1994,8 @@ function ChatTranscriptInner<
             />
           ) : null}
           {props.footer}
+          {props.avatarContext?.surfaceKind === 'gui-session' && !props.replaying && !isWebGateway() &&
+            <SentMailHistory key={sessionId} sessionId={sessionId} />}
         </div>
       </div>
       {jumpPresence.mounted ? (

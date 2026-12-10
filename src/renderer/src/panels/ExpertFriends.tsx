@@ -77,9 +77,10 @@ function Avatar({ expert }: { expert: ExpertFriendSummary }) {
   return <img src={subagentAvatarUrl(expert.avatarId)} alt="" draggable={false} />;
 }
 
-export function ExpertFriendsPicker({ view, onOpen }: {
+export function ExpertFriendsPicker({ view, onOpen, interactive = true }: {
   view: ReturnType<typeof useExpertFriends>;
   onOpen?: () => void;
+  interactive?: boolean;
 }) {
   const { t } = useTranslation();
   const [requested, setRequested] = useState(false);
@@ -90,7 +91,7 @@ export function ExpertFriendsPicker({ view, onOpen }: {
   const jumpToToolbar = useRef(false);
   const restoringFocus = useRef(false);
   const id = useId();
-  const open = requested && view.available;
+  const open = requested && view.available && interactive;
   const presence = usePresence(open, MOTION.microMs);
   const nativeFocusGroup = typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype;
   const focusId = focused === 'create' ? focused : view.experts.find(item => item.id === focused)?.id ??
@@ -110,8 +111,8 @@ export function ExpertFriendsPicker({ view, onOpen }: {
     if (event.target instanceof Node && !root.current?.contains(event.target)) dismiss();
   });
   useLayoutEffect(() => {
-    if (!view.available) dismiss();
-  }, [view.available]);
+    if (!view.available || !interactive) dismiss();
+  }, [view.available, interactive]);
   useLayoutEffect(() => {
     if (!open) return;
     const close = () => dismiss(true);
@@ -200,7 +201,7 @@ export function ExpertFriendsPicker({ view, onOpen }: {
   </div>;
 }
 
-function ExpertConversation({ expert, live }: { expert: ExpertFriendSummary; live: boolean }) {
+function ExpertConversation({ expert, live, interactive }: { expert: ExpertFriendSummary; live: boolean; interactive: boolean }) {
   const { t } = useTranslation();
   const surface = useAgentSessionSurface({ sessionId: expert.id, visible: live, runtimeId: expert.runtimeId, variant: 'extension' });
   const empty = useSyncExternalStore(surface.subscribe, () => {
@@ -209,16 +210,17 @@ function ExpertConversation({ expert, live }: { expert: ExpertFriendSummary; liv
   });
   const paused = expert.state === 'paused';
   return <ChatSurfaceView surface={surface} cwd={expert.cwd} workspaceId={expert.workspaceId} live={live}
-    interactionActive={live} disabled={!live || paused} remindersEnabled={false} findEnabled={live}
+    interactionActive={live && interactive} transcriptActive={interactive ? undefined : live}
+    disabled={!live || paused || !interactive} remindersEnabled={false} findEnabled={live && interactive}
     header={paused || empty ? <div className="empty-hint memory-curator-welcome">
       <p className="hint-muted">{paused ? t('这位专家朋友已暂停，请通过调度恢复后再发消息。') : t('会话还没有消息，直接发消息即可')}</p>
     </div> : undefined} />;
 }
 
-export function ExpertFriendSheet({ view }: { view: ReturnType<typeof useExpertFriends> }) {
+export function ExpertFriendSheet({ view, interactive = true }: { view: ReturnType<typeof useExpertFriends>; interactive?: boolean }) {
   const { t } = useTranslation();
   const { presence, value: expert } = view.sheet;
-  useOverlayDismiss(view.open && !view.editor, () => (view.pickerDismiss.current ?? view.close)());
+  useOverlayDismiss(interactive && view.open && !view.editor, () => (view.pickerDismiss.current ?? view.close)());
   return <>{presence.mounted && expert ? <div className="agent-memory-sheet-host" data-expert-friend-sheet={expert.id}>
     <div className="agent-memory-sheet-backdrop mp-scrim" {...presence.spread} aria-hidden="true" onClick={view.close} />
     <section className="agent-memory-sheet expert-friend-sheet mp-panel" role="dialog" aria-label={expert.name}
@@ -234,9 +236,9 @@ export function ExpertFriendSheet({ view }: { view: ReturnType<typeof useExpertF
         <button type="button" className="agent-chat-clear-btn agent-panel-icon-btn" aria-label={t('关闭专家详情')}
           onClick={view.close}><IconChevronDown size={18} /></button>
       </header>
-      <ExpertConversation key={expert.id} expert={expert} live={view.open} />
+      <ExpertConversation key={expert.id} expert={expert} live={view.open} interactive={interactive} />
     </section>
   </div> : null}
-    <ExpertFriendEditor target={view.editor} onClose={view.closeEditor} onSaved={view.saveEditor} />
+    <ExpertFriendEditor target={interactive ? view.editor : null} onClose={view.closeEditor} onSaved={view.saveEditor} />
   </>;
 }

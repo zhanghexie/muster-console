@@ -44,7 +44,7 @@ export function parsePorcelainPaths(porcelain: string): string[] {
 
 export function dirtyTreeRemindMessage(paths: string[], multipleGroups = false): string {
   const shown = paths.slice(0, 12);
-  return t('【宿主提示 · P11】任务仓仍有未提交改动。请先在{{scope}}提交后再交付。未提交文件（共 {{total}} 个）：{{files}}。宿主不会替你决定提交说明；用户明确同意合入前不要 requestIntegrate。', {
+  return t('【宿主提示 · P11】任务仓仍有未提交改动。请先在{{scope}}提交后再交付。未提交文件（共 {{total}} 个）：{{files}}。请填写提交说明。交付就绪后调用 requestIntegrate，由调度决定是否合入。', {
     scope: multipleGroups ? t('各任务仓目录') : t('本任务仓目录'), total: paths.length, files: shown.join(', ')
   });
 }
