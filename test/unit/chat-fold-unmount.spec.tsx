@@ -97,7 +97,7 @@ describe('折叠历史轮真卸载（性能回归）', () => {
     expect(screen.queryByText('开头说明')).toBeNull(); // 中间正文卸载
   });
 
-  it('展开：先挂首屏量，帧批次补齐全部卡（不丢卡）', async () => {
+  it('展开挂 acc 折叠体，先挂首屏量并分帧补齐全部卡', async () => {
     const parts: ChatDisplayPart[] = [
       ...Array.from({ length: 100 }, (_, i) => mkTool(i)).map<ChatDisplayPart>((toolCall) => ({
         kind: 'tool',
@@ -106,13 +106,19 @@ describe('折叠历史轮真卸载（性能回归）', () => {
       { kind: 'text', text: '完' }
     ];
     mountMsg({ id: 'm2', role: 'assistant', parts });
+    expect(document.querySelector('.turn-fold-body')).toBeNull();
     fireEvent.click(document.querySelector('.turn-fold')!);
     openToolGroups();
+    const wrap = document.querySelector('.turn-fold-body')!;
+    expect(wrap.classList.contains('acc')).toBe(true);
+    expect(wrap.classList.contains('is-open')).toBe(true);
+    expect(wrap.querySelector('.tool-call-block')).toBeTruthy();
     const first = cards();
     expect(first).toBeGreaterThan(0);
     expect(first).toBeLessThanOrEqual(40); // 首屏量起挂，不一次性全挂
     await flushFrames();
     expect(cards()).toBe(100); // 帧批次补齐，一张不丢
+    expect(wrap.querySelectorAll('.tool-call-block')).toHaveLength(100);
   });
 
   it('纯正文消息：没有折叠头，中间正文绝不能藏', () => {
@@ -163,26 +169,6 @@ describe('折叠头置顶与展开/收起动画（2026-10-31）', () => {
     fireEvent.click(document.querySelector('.turn-fold')!);
     expect(body.firstElementChild!.classList.contains('turn-fold')).toBe(true); // 展开后仍在最前
     expect(document.querySelector('.turn-fold-body')!.querySelector('.chat-text')?.textContent).toContain('开场白');
-  });
-
-  it('展开挂 acc 折叠体（is-open），卡片在折叠体内渐进补齐', async () => {
-    const parts: ChatDisplayPart[] = [
-      ...Array.from({ length: 50 }, (_, i) => mkTool(i)).map((toolCall) => ({
-        kind: 'tool' as const,
-        toolCall
-      })),
-      { kind: 'text', text: '完' }
-    ];
-    mountMsg({ id: 'acc', role: 'assistant', parts });
-    expect(document.querySelector('.turn-fold-body')).toBeNull(); // 稳态收起不挂载 wrapper
-    fireEvent.click(document.querySelector('.turn-fold')!);
-    openToolGroups();
-    const wrap = document.querySelector('.turn-fold-body')!;
-    expect(wrap.classList.contains('acc')).toBe(true); // acc 骨架在场
-    expect(wrap.classList.contains('is-open')).toBe(true);
-    expect(wrap.querySelector('.tool-call-block')).toBeTruthy(); // 卡在折叠体内
-    await flushFrames();
-    expect(wrap.querySelectorAll('.tool-call-block').length).toBe(50); // 渐进补齐不丢卡
   });
 
   it('收起：退场窗口内内容仍在（播完动画），退场后真卸载恢复', async () => {

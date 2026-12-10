@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { mock } from 'node:test';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
 
@@ -39,6 +40,32 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 const tick = () => new Promise(resolve => setImmediate(resolve));
+// Capture the third recovery timer without waiting three seconds. Other timers
+// retain their normal behavior; even a cancelled callback can be invoked to
+// model a callback already dequeued when the guest changes.
+async function withRecoveryTimer(guest, action) {
+  const originalSet = globalThis.setTimeout, originalClear = globalThis.clearTimeout;
+  let timer;
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    if (delay !== 3000) return originalSet(fn, delay, ...args);
+    assert.equal(timer, undefined, 'only one third-attempt timer expected');
+    timer = { run: () => fn(...args), cancelled: false };
+    return timer;
+  };
+  globalThis.clearTimeout = handle => {
+    if (handle === timer && timer) timer.cancelled = true;
+    else originalClear(handle);
+  };
+  try {
+    for (let n = 0; n < 3; n++) guest.emit('render-process-gone', {}, { reason: 'crashed' });
+    assert.ok(timer, 'third crash schedules recovery');
+    await action(timer);
+    assert.equal(timer.cancelled, true, 'lifecycle transition cancels pending recovery');
+  } finally {
+    globalThis.setTimeout = originalSet;
+    globalThis.clearTimeout = originalClear;
+  }
+}
 const rejectsSoon = async (promise, pattern) => {
   let timer;
   try {
@@ -739,11 +766,38 @@ try {
     assert.equal(await f.svc.wheelForward(id, { tabId: id, x: NaN, y: 0, deltaX: 0, deltaY: 1 }), false);
     assert.equal(guest.commands.length, count);
   });
+  await check('closing during backoff cancels recovery and rejects a dequeued callback and late attach', async () => {
+    const { svc, id, guest } = await nativePage();
+    await withRecoveryTimer(guest, async timer => {
+      svc.closeTab(id);
+      timer.run();
+      assert.equal(guest.reloads, 0, 'dequeued timer cannot reload a closed guest');
+      assert.equal(svc.guestAttach(id, guest.id).reason, 'closed');
+    });
+  });
+  await check('replacing during backoff cancels recovery and rejects the old generation', async () => {
+    const f = setup(), id = f.svc.createTab('about:blank'), old = new Guest(), next = new Guest();
+    f.svc.guestAttach(id, old.id);
+    await withRecoveryTimer(old, async timer => {
+      f.svc.guestAttach(id, next.id);
+      timer.run();
+      assert.equal(old.reloads, 0, 'dequeued timer cannot reload the retired guest');
+      assert.equal(next.reloads, 0);
+      assert.equal(f.svc.guestAttach(id, old.id).reason, 'stale-generation');
+      old.emit('render-process-gone', {}, { reason: 'crashed' });
+      assert.equal(old.reloads, 0);
+    });
+  });
   await check('give-up survives guest replacement; Retry loads the saved URL instead of blank', async () => {
     const f = setup(), id = f.svc.createTab('https://crash.test/'), old = new Guest();
     f.svc.guestAttach(id, old.id); await tick();
-    for (let n = 0; n < 5; n++) old.emit('render-process-gone', {}, { reason: 'crashed' });
-    assert.equal(f.svc.snapshot().tabs.find(tab => tab.id === id).crashed, true);
+    mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      for (let n = 0; n < 5; n++) old.emit('render-process-gone', {}, { reason: 'crashed' });
+      assert.equal(f.svc.snapshot().tabs.find(tab => tab.id === id).crashed, true);
+      mock.timers.tick(9000);
+      assert.equal(old.reloads, 0, 'give-up must not schedule a later reload on the original guest');
+    } finally { mock.timers.reset(); }
     const replacement = new Guest(); replacement.url = '';
     f.svc.guestAttach(id, replacement.id); await tick();
     assert.deepEqual(replacement.loads, [], 'replacement must respect the exhausted recovery budget');
@@ -766,9 +820,9 @@ try {
   await check('explicit navigation cancels the previous document recovery timer', async () => {
     const f = setup(), id = f.svc.createTab('https://crash.test/'), guest = new Guest();
     f.svc.guestAttach(id, guest.id); await tick();
-    for (let n = 0; n < 3; n++) guest.emit('render-process-gone', {}, { reason: 'crashed' });
-    await f.svc.navigate(id, 'https://new.test/');
-    await new Promise(resolve => setTimeout(resolve, 3200));
+    await withRecoveryTimer(guest, async () => {
+      await f.svc.navigate(id, 'https://new.test/');
+    });
     assert.equal(guest.reloads, 0, 'old backoff must not reload the new document');
     assert.deepEqual(guest.loads, ['https://crash.test/', 'https://new.test/']);
   });

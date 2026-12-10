@@ -25,9 +25,6 @@ try {
   const { ipcMain } = await import(pathToFileURL(path.join(electronDir, 'index.js')).href);
   const { requestRendererOnce } = await import(pathToFileURL(compile('main/ipc/rendererRequest.ts')).href);
   const { UiBridge } = await import(pathToFileURL(compile('main/uiBridge.ts')).href);
-  const { IPC_EVENT_CHANNELS } = await import(pathToFileURL(compile('shared/ipcEvents.ts')).href);
-  assert.ok(IPC_EVENT_CHANNELS.includes('ui:confirmClosed'), 'desktop and Web relay allow closure events');
-
   function windowFixture() {
     const win = new EventEmitter();
     win.isDestroyed = () => false;

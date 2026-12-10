@@ -290,3 +290,8 @@ export const IPC_EVENT_CHANNELS = [
   'app:boot:ready',
   'app:second-instance'
 ] as const satisfies readonly IpcEventChannel[];
+
+// Every typed event is eligible for preload subscriptions and the web relay.
+// `satisfies` rejects extra channels; this check also rejects omissions.
+type AssertComplete<T extends never> = T;
+export type MissingIpcEventChannels = AssertComplete<Exclude<IpcEventChannel, (typeof IPC_EVENT_CHANNELS)[number]>>;

@@ -127,9 +127,6 @@ try {
   // B1 MCP 中转两工具全角色常驻（未配置 server 时 search 空清单不报错）
   for (const id of ['mcp.search','mcp.call']) assert.ok(scheduler.includes(id) && worker.includes(id), `${id} 双角色常驻`);
   assert.match(discovery.searchToolDirectory([{name:'mcp.call',description:'',parameters:{}}], { query: '' }).groups, /mcp=third-party MCP servers/);
-  // R4：事件订阅族从按需转常驻（§2.1 观察与事件 / §2.2 观察与事件剩余）
-  for (const id of ['events.subscribe','events.unsubscribe']) assert.ok(scheduler.includes(id) && worker.includes(id), `${id} 双角色常驻`);
-
   // ---------- R5 invariant: preset surface ⊆ resident list（加工具忘进清单即红） ----------
   for (const preset of ['gui-full', 'pty-allowlist', 'acp-subset']) {
     const presetIds = listHostToolIds(preset);

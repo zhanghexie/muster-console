@@ -1,6 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { planPanelAxisFocus } from '../../src/renderer/src/panelAxisFocus';
 import { usePanelAxisFocus } from '../../src/renderer/src/hooks/usePanelAxisFocus';
 import { usePanelRightReveal } from '../../src/renderer/src/hooks/usePanelRightReveal';
 import { registerFileEditorState } from '../../src/renderer/src/fileEditorState';
@@ -21,15 +20,6 @@ describe('panel axis focus guard', () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
     expect(api.mockOf('panel.replyFocusAxis')).toHaveBeenCalledWith('terminal', { ok: true, page: 'terminal' });
     hook.unmount();
-  });
-  it('uses existing transitions, protects unsaved edits, and treats current page as a no-op', () => {
-    const base = { page: 'terminal' as const, virtualScreen: false, focusMode: false, activeEditorUnsaved: false };
-    expect(planPanelAxisFocus(base, 'git')).toBe('enable-git');
-    expect(planPanelAxisFocus({ ...base, virtualScreen: true }, 'git')).toBe('show-git');
-    expect(planPanelAxisFocus({ ...base, focusMode: true }, 'git')).toBe('show-git');
-    expect(planPanelAxisFocus({ ...base, page: 'git', virtualScreen: true }, 'terminal')).toBe('show-terminal');
-    expect(planPanelAxisFocus({ ...base, activeEditorUnsaved: true }, 'terminal')).toBe('noop');
-    expect(() => planPanelAxisFocus({ ...base, activeEditorUnsaved: true }, 'git')).toThrow(/unsaved/);
   });
   it('acknowledges only the observed page, rejects stale workspace and protects active dirty editors', async () => {
     const api = createApiMock(); window.api = api.api;

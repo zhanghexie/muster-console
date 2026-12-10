@@ -140,7 +140,6 @@ assert.equal(
 
 const catalogOut = compile('main/capabilities/catalog.ts');
 const {
-  CATALOG_VERSION,
   getToolDef,
   WORKER_TOOL_ALLOWLIST,
   EXTENSION_HOST_TOOLS,
@@ -148,8 +147,6 @@ const {
   isExtensionHostTool,
   catalogAppendixText
 } = await import(pathToFileURL(catalogOut).href);
-
-assert.ok(Number(CATALOG_VERSION.split('.')[1] || 0) >= 37, `Catalog 版本随 R-18b 多仓组 bump（≥1.37，当前 ${CATALOG_VERSION}）`);
 
 // A6 后 dynamic 附录：组职责在 pi Available tools 行内标注，附录只点名白名单条目
 // （全文随工具定义注册，不复述）；组行不再出现（详见 catalog-summary-slim.mjs）
@@ -167,25 +164,14 @@ assert.ok(setStatus, '应有 sessions.setStatus');
 assert.equal(setStatus.parameters.required, undefined, 'phase/note 至少传一个，由 executor 校验');
 assert.match(setStatus.description, /Omit sessionId for your own session/, 'Catalog 写明调度缺省报到本会话');
 assert.ok(getToolDef('sessions.observe'));
-assert.ok(getToolDef('sessions.observe'));
-assert.ok(getToolDef('sessions.search'));
 assert.ok(getToolDef('llm.quota'));
-assert.ok(getToolDef('sessions.observe'));
 assert.ok(getToolDef('events.subscribe'));
 assert.ok(getToolDef('events.unsubscribe'));
-assert.ok(getToolDef('sessions.observe'));
 assert.ok(getToolDef('share.set'));
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.observe'), true);
-assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.observe'), true);
-assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.search'), true);
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('llm.quota'), true);
-assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.observe'), true);
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('events.subscribe'), true);
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('events.unsubscribe'), true);
-assert.equal(WORKER_TOOL_ALLOWLIST.includes('events.register'), true);
-assert.equal(WORKER_TOOL_ALLOWLIST.includes('events.emit'), true);
-assert.equal(WORKER_TOOL_ALLOWLIST.includes('events.review'), false);
-assert.equal(WORKER_TOOL_ALLOWLIST.includes('sessions.observe'), true);
 assert.equal(WORKER_TOOL_ALLOWLIST.includes('share.set'), true);
 assert.equal(getToolDef('sessions.setPhase'), undefined, '旧 setPhase 已合并');
 assert.equal(getToolDef('sessions.setLiveStatus'), undefined, '旧 setLiveStatus 已合并');

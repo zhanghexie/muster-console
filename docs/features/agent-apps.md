@@ -37,7 +37,7 @@
 | 模型工具 | `src/main/capabilities/{catalog,hosts}/agentApps.ts` | 调度专用 `host.apps.run`，由可信调用作用域固定工作区/身份 |
 | 人工桥 | `src/main/ipc/agentApps.ts`、`src/preload/index.ts` | 同服务调用、无副作用查询、账户管理 |
 | 手机入口 | `src/renderer/src/panels/AgentFloat.tsx`、`SchedulerOverview.tsx`、`SchedulerPanelHeader.tsx` | 表头右侧入口绑定点击的工作区。单窗与台前使用浮层，普通工作台上的自动展示可展开调度输出。并排列各自打开内嵌手机，聊天区域保持可操作 |
-| 展示与页面 | `src/renderer/src/agentApps/` | presentation、useAgentPhone、AgentPhone、phonePosition、AppDataView、commandPresentation、CustomAppView、PhoneSettings、FeishuConnectionSetup、phone.css |
+| 展示与页面 | `src/renderer/src/agentApps/` | presentation、useAgentPhone、AgentPhone、phonePosition、AppDataView、commandPresentation、CustomAppView、PhoneSettings、phone.css |
 | 作者真源 | `resources/skills/apps/SKILL.md` | 英文调用说明、完整最小包、受控 handler、页面 SDK 与验收方法 |
 
 `src/main/index.ts` 创建服务并在 IPC 注册后启动，退出时等待后台服务停止；它枚举所有已配置工作区，不依赖当前选区。新模型说明及通知注入已登记在 `src/main/agent/injection-registry.ts`。

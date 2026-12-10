@@ -241,7 +241,8 @@ Agent 专用 CDP 代理对 `Runtime.evaluate` 与 `Runtime.callFunctionOn` 强�
 | `test/e2e/browser-background-parallel.spec.ts` | 真实 Worker token、冷挂载、AB 后台 DOM 动作与宿主/前景 C 原生键入、网站同步/延迟 focus、先人工激活后切走、同页 FIFO、跨页进展、失败恢复、maUi 状态与人工手势门 |
 | `test/e2e/browser-execution-preview.spec.ts` | 文件名沿用历史；当前测真实 webview 像素和用户原生输入/Unicode 提交/Tab/拖拽/双轴滚轮、实际重叠浮层、防穿透、视口、下载与可播放录屏 |
 | `test/e2e/browser-webview-regression.spec.ts` | 冷启动观察、原生工作面/露条、跨工作区 guest 与草稿/页面内存保留、明确能力拒绝 |
-| `test/browser-crash-policy.mjs` / `test/unit/browser-crash-overlay.spec.tsx` / `test/e2e/browser-crash-recovery.spec.ts` | 崩溃退避、上限、错误卡/重试及真实 guest 生命周期与连接恢复 |
+| `test/browser-crash-policy.mjs` / `test/browser-tab-lifecycle.mjs` | 退避策略和上限。用可控计时验证关闭、换代、显式导航取消以及耗尽后无自动重载 |
+| `test/unit/browser-crash-overlay.spec.tsx` / `test/e2e/browser-crash-recovery.spec.ts` | 错误卡与重试交互。真实 Electron 验证关闭销毁、崩溃后历史与连接恢复，以及宿主渲染进程重载后同一标签的错误卡和 Retry |
 | `test/browser-guest-registry.mjs` / `test/browser-viewport-policy.mjs` | 身份注册表与视口边界 |
 | `test/browser-recording-policy.mjs` / `test/browser-webm-muxer.mjs` / `test/browser-turn-shot-policy.mjs` | 录屏采集/封装与回合截图归属 |
 | `test/unit/browser-picker-appearance.spec.tsx` | 拾取器 tip/box 外观和取消清理；不替代原生页面命中验收 |

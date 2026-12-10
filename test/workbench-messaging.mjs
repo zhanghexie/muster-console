@@ -17,6 +17,7 @@ let WorkbenchMessagingHost;
 let messagingTurnIdentity;
 let sendWorkbenchRemote;
 let openSession;
+let conversationKey;
 try {
   require.extensions['.ts'] = (module, filename) => {
     module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
@@ -32,6 +33,7 @@ try {
     return originalLoad.call(this, request, parent, isMain);
   };
   ({ WorkbenchMessagingHost } = require('../src/main/messaging/workbenchBridge.ts'));
+  ({ conversationKey } = require('../src/main/messaging/contracts.ts'));
   ({ messagingTurnIdentity } = require('../src/main/messaging/sessionAuthority.ts'));
   ({ sendWorkbenchRemote } = require('../src/main/agent/orchestrator/workbenchRemote.ts'));
   ({ openSession } = require('../src/main/agent/orchestrator/sessions.ts'));
@@ -40,6 +42,20 @@ try {
   if (previousExtension) require.extensions['.ts'] = previousExtension;
   else delete require.extensions['.ts'];
 }
+
+test('conversation keys preserve account, conversation and thread identity', () => {
+  const address = { channelKey: 'fake', botId: 'bot-1', conversationId: 'chat' };
+  const keys = [
+    { channelKey: 'fake:bot', botId: 'one', conversationId: 'chat' },
+    { channelKey: 'fake', botId: 'bot:one', conversationId: 'chat' },
+    { ...address, conversationId: 'chat:thread' },
+    { ...address, threadId: 'thread' },
+    address,
+    { ...address, botId: 'bot-2' }
+  ].map(conversationKey);
+  assert.equal(new Set(keys).size, keys.length);
+  assert.equal(conversationKey(address), conversationKey({ ...address, threadId: undefined }));
+});
 
 const workspaces = [{ id: 'one', name: 'Planning' }, { id: 'two', name: 'Delivery' }];
 const workers = [

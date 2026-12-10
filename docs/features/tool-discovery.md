@@ -91,7 +91,7 @@ GUI、调度和 PTY 的合并更新共用 `projectedSessionTarget.ts` 固定目�
 
 不依赖 SDK 在回合中热注册。配置变化仍服从原连接刷新边界。PTY 不获得 GUI 专属能力。已删除：发现层（tools.search/tools.call 及 hosts/discovery.ts、catalog/discovery.ts、discoveryScope.ts）、browser 直调名投影（25 名退为内部真源）、runs.* 直调名（dispatch.run 收敛）。技能文档与工具面的同步义务见 AGENTS.md feature-docs 段。
 
-验证入口：test/tool-discovery.mjs（含 preset ⊆ 常驻不变量）、test/host-tools-simplification.mjs（静态 168 + 协议契约）、test/browser-run-tool.mjs、test/run-domains-wiring.mjs（调度直调 run 展开）、test/run-factory.mjs、test/worker-binding.mjs、test/host-protocol-tiering.mjs 和受控 Electron 的 subagent-role-avatar / cli-runs。平台共用目录/权限实现；真机证据须分别报告。
+验证入口包括 `test/tool-discovery.mjs`（preset ⊆ 常驻）、`test/host-tools-simplification.mjs`、`test/browser-run-tool.mjs`、`test/run-domains-wiring.mjs`、`test/run-factory.mjs`、`test/worker-binding.mjs`，以及受控 Electron 的 `subagent-role-avatar` 和 `cli-runs`。脚手架安全清理旧生成协议文件由 `test/metaagent-scaffold.mjs` 覆盖。平台共用目录和权限实现，真机证据分别报告。
 
 
 ## 创建合同

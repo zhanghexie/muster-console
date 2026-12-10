@@ -227,6 +227,8 @@ test('无 demo 参数仍使用原来的开发沙箱', async ({}, info) => {
   try {
     const page = await app.firstWindow();
     await expect(page.locator('.app-shell')).toBeVisible();
+    const boot = await page.evaluate(() => window.api.app.bootWait());
+    expect(boot, JSON.stringify(boot)).toMatchObject({ ok: true });
     const details = await page.evaluate(async () => ({
       info: await window.api.sandbox.getInfo(), canRecord: !!window.demoRecording,
       projects: (await window.api.workspaces.list()).workspaces.map(w => w.id)

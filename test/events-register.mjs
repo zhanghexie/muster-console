@@ -47,7 +47,7 @@ const { ACTOR_SESSION_ID_ARG } = await import(
 const { runAsSchedulerTool } = await import(
   pathToFileURL(compile('main/agent/agentScope.ts')).href
 );
-const { CATALOG_VERSION, getToolDef, WORKER_TOOL_ALLOWLIST, isWorkerAllowedTool } = await import(
+const { getToolDef, WORKER_TOOL_ALLOWLIST, isWorkerAllowedTool } = await import(
   pathToFileURL(compile('main/capabilities/catalog.ts')).href
 );
 
@@ -144,7 +144,6 @@ assert.equal(projectCustomEventFact({
 // Catalog / 白名单：review 不进 Worker
 // ---------------------------------------------------------------------------
 {
-  assert.ok(Number(CATALOG_VERSION.split('.')[1] || 0) >= 37, `Catalog 版本随 R-18b 多仓组 bump（≥1.37，当前 ${CATALOG_VERSION}）`);
   for (const id of ['events.register', 'events.review', 'events.emit']) {
     assert.ok(getToolDef(id), `应有 ${id}`);
     assert.equal(getToolDef(id).dangerous, false);

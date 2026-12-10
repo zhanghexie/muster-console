@@ -269,7 +269,7 @@ Electron E2E 优先覆盖真实 preload/IPC 与应用生命周期、系统集成
   5. 结束 `app.close()` 优雅退出，超时兜底 `taskkill /T /F` 杀进程树（该 app 关闭=最小化到托盘，且 pty shell 是子进程）。
 - `mockLlm` 夹具（懒加载，只有用到的 spec 才拉起）：spawn `test/mock-llm.mjs`（18034）；端口已被占用时复用外部实例不负责停。
 - 演示旋钮（给人看的时候用）：`PW_CONFIRM_PAUSE_MS=2500`（确认框点击前驻留，chat-guard）、`PW_LINGER_MS=3000`（关 app 前驻留）。注意 `electron.launch` 不支持 slowMo（playwright 1.63 静默忽略，勿再试）。
-- 现有 spec：`smoke.spec.ts`（骨架渲染 + preload 桥 + console 零错误）、`sandbox-fixture.spec.ts`（dev-sandbox 基准校验，收编 ui-sandbox.mjs 的 CDP 分支）、`chat-guard.spec.ts`（Agent 管线 + 危险操作确认门，收编 e2e.mjs）、`mobile-approval.spec.ts`（T5.6 GUI 审批卡 → respondApproval，与手机 L3 同卡）、`notify-bus.spec.ts`（通知总线）、`github-pr.spec.ts`（真实应用、Git 和 IPC，模拟 GitHub App 登录及确认发布评审）。原 `file-trigger.spec.ts`（file 事件触发 e2e）已随定时任务简化、file/webhook/phase 事件触发退役（2026-11-02）一并移除，定时任务现行验收见 `test/prompt-tasks-*.mjs`。
+- 现有 spec：`smoke.spec.ts`（骨架渲染 + preload 桥 + console 零错误）、`demo-replay.spec.ts`（普通启动保留开发沙箱和三个演示工作区）、`sandbox-fixture.spec.ts`（实际切换工作区、Git 分支、媒体、会话状态和 IPC 重置）、`chat-guard.spec.ts`（Agent 管线 + 危险操作确认门，收编 e2e.mjs）、`mobile-approval.spec.ts`（T5.6 GUI 审批卡 → respondApproval，与手机 L3 同卡）、`notify-bus.spec.ts`（通知总线）、`github-pr.spec.ts`（真实应用、Git 和 IPC，模拟 GitHub App 登录及确认发布评审）。原 `file-trigger.spec.ts`（file 事件触发 e2e）已随定时任务简化、file/webhook/phase 事件触发退役（2026-11-02）一并移除，定时任务现行验收见 `test/prompt-tasks-*.mjs`。
 - 断言经 `page.evaluate(() => window.api.xxx())` 走真 preload 桥；弹窗交互用 locator（`.confirm-modal`——注意 ConfirmDialog 与 AppConfirmDialog 共用该类名）。
 - **契约时效**：收编时发现 e2e.mjs 三处过时契约——`.columns` 布局类已不存在；toolCall 取消语义从 `status:'cancelled'` 改为结果载荷 `{ok:false,cancelled:true}`；toolCall.result 是 `{content:[{type:'text',text:'<内层JSON>'}]}` 两层信封。收编旧脚本时先对照现行为再断言。
 
@@ -317,12 +317,12 @@ CI 类型检查步骤用 `NODE_OPTIONS=--max-old-space-size=4096` 为冷缓存�
 
 | 脚本 | 内容 | 状态 |
 |------|------|------|
-| ui-sandbox.mjs(CDP 分支) | 沙箱校验 | **已收编**（sandbox-fixture）；脚本仍供 `npm run test:ui` 使用 |
+| ui-sandbox.mjs | `npm run test:ui` 重置开发沙箱，离线验证实际种子、媒体格式和模板内容 | 真实应用路径见 `demo-replay` 和 `sandbox-fixture` |
 | e2e2.mjs | 手工 CDP 自测：多终端存活隔离、restartConversation 代理、邮箱存信、不自动输入正文、状态胶囊 | 待收编；需要单独启动 CDP9222/mock18034，本轮仅语法校验；当前自动化邮箱主链见 subagent-role-avatar.spec.ts |
 | theme-ui-verify.mjs | 主题切换流程 | 待收编 |
 | gui-chat-cdp.mjs / preview-cdp.mjs / browser-cdp-smoke.mjs | dev 实例 + 指定 devtools 端口（9333/9334） | 待收编（改走构建产物启动即可去掉端口约定） |
 | web-access.mjs / web-mobile.mjs | 网关 + 手机表面（自带 build+launch，自包含） | 待收编（可平移为 playwright spec，浏览器侧用系统 Chrome） |
-| terminal-raster-smoke.mjs / pi-electron-smoke.mjs | 派生进程冒烟（要 API key/网络的除外） | 待评估 |
+| terminal-raster-smoke.mjs | 离屏 Electron 终端栅格化 PNG 冒烟 | 待评估 |
 
 ## 升级时顺手修掉的真 bug（E2E 首跑即拦下）
 

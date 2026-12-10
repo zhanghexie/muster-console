@@ -49,7 +49,6 @@ Windows 11 22H2（build 22621）及以上的桌面主窗口默认启用 Electron
 
 - `test/frame-backdrop.mjs` 验证旧数据解析、壁纸文件兼容，以及实色框与旧样式未挂载；额外守卫设置遮底必须使用显式 `has-settings-page`，仅透明隐藏两个直接父容器，禁止设置遮底规则展开后代通配符或写 visibility，防止祖先 `:has(settings-page)` 或后代继承隐藏引发整树样式失效。
 - `test/unit/theme-pane-frame-fx.spec.tsx` 验证外观页无旧效果入口。
-- `test/unit/frame-backdrop-picker.spec.tsx` 仅守旧组件和配置兼容，不代表产品入口仍在。
 - `test/unit/workspace-material.spec.tsx` 验证材质开关、卸载清理与主题切换。
 - `test/window-material.mjs` 验证 Windows 版本门槛、macOS Vibrancy 启用/失败复位/主题切换不重装、原生能力缺失/失败降级、每窗口状态、实际主题深浅，以及 ThemeService 和 IPC 使用统一同步路径（含 darwin 窗口经 IPC 回报 `vibrancy`）。
 - `test/unit/window-chrome.spec.tsx` 验证宿主确认前保持实底、深浅主题同步、Mica 与 Vibrancy 确认、浏览器回退、过期响应忽略与拒绝调用降级。

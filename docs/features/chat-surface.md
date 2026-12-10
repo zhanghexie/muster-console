@@ -94,7 +94,8 @@ GUI Worker 的轮末文件改动由 GUI binding 的 `getInlineCards().changes` �
    视图（ChatSurfaceView/ChatTranscript/Composer）按 caps 一处渲染。
 3. **渲染** → 只改 ChatSurfaceView / ChatTranscript / AgentComposer（叶子），
    不进壳（AgentFloat/AgentChatView）。
-4. **护栏** → `test/surface-parity.mjs`：新必选动作加进 REQUIRED_ACTIONS；
+4. **护栏** → `tsc` 检查适配器构造的必选动作和能力位。`test/surface-parity.mjs`
+   检查调度与 GUI 适配器保留可选的 `recallAborted` 接线，以及壳层调用边界。
    壳不得出现 `window.api.chat.*` / `window.api.agentSession.*`
    （豁免：会话文件管理 sessionsList/sessionOpen/sessionRename/sessionDelete 与交互卡）。
 5. 同步本文档与 [gui-worker-session.md](gui-worker-session.md)。

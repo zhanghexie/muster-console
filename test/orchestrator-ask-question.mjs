@@ -14,11 +14,10 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-ask-'));
 const compile = createSharedCompiler(root, tmp);
 
 const catalogOut = compile('main/capabilities/catalog.ts');
-const { CATALOG_VERSION, getToolDef, WORKER_TOOL_ALLOWLIST, isWorkerAllowedTool } = await import(
+const { getToolDef, WORKER_TOOL_ALLOWLIST, isWorkerAllowedTool } = await import(
   pathToFileURL(catalogOut).href
 );
 
-assert.ok(Number(CATALOG_VERSION.split('.')[1] || 0) >= 37, `Catalog 版本随 R-18b 多仓组 bump（≥1.37，当前 ${CATALOG_VERSION}）`);
 const def = getToolDef('askQuestion');
 assert.ok(def, '调度 Catalog 应有 askQuestion');
 assert.equal(def.dangerous, false);

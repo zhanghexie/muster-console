@@ -14,7 +14,7 @@ const root = path.resolve(__dirname, '..');
 
 const compileTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'metaagent-scaffold-compile-'));
 const compile = createSharedCompiler(root, compileTmp);
-// 树式转译：scaffold 及其依赖（hostProtocol/workspaceFile/shared/i18n…）自动镜像带上
+// 树式转译：scaffold 及其依赖自动镜像带上
 const entry = compile('main/metaAgent/scaffold.ts');
 
 const {
